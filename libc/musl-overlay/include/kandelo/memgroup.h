@@ -17,6 +17,7 @@
 
 #define MEMGROUP_GPU (1u)
 #define MEMGROUP_CLOEXEC (1u)
+#define MEMGROUP_JOIN_EXISTING (1u)
 #define MEMGROUP_RIGHT_JOIN (1u)
 #define MEMGROUP_RIGHT_ADMIN (2u)
 #define MEMGROUP_RIGHT_READ (4u)
@@ -35,7 +36,9 @@
 __attribute__((import_module("kandelo.memgroup.v1"), import_name("__kandelo_memgroup_v1")))
 int __kandelo_memgroup_v1(void *arg, int size, int op);
 
-/* MEMGROUP_OP_CREATE: returns a group descriptor carrying every right. */
+/* MEMGROUP_OP_CREATE: returns a group descriptor carrying every right, or,
+ * for an existing group joined with MEMGROUP_JOIN_EXISTING, the rights its
+ * mode grants the caller. */
 struct memgroup_create {
 	uint64_t memory_bytes; /* budget in bytes, rounded up by the kernel; not 0 */
 	uint32_t maximum_processes; /* 0: no quota of its own */
@@ -43,7 +46,7 @@ struct memgroup_create {
 	uint32_t flags; /* MEMGROUP_GPU */
 	uint32_t mode; /* permission bits, 0700 style */
 	uint32_t fd_flags; /* MEMGROUP_CLOEXEC */
-	uint32_t reserved; /* 0 */
+	uint32_t options; /* MEMGROUP_JOIN_EXISTING: open a live group of this name instead of EEXIST */
 	char name[32]; /* NUL-terminated, or empty for no name */
 };
 

@@ -82,6 +82,28 @@ pub enum Backend {
     Grouped(MemoryGroupId),
 }
 
+/// Whether `proc` may allocate GPU-scanned storage: its image runs in the
+/// group the machine's GPU device serves.
+///
+/// The DRM ioctl and `mmap` paths ask this with only the process in hand,
+/// so it reads the kernel's ledger, as procfs does. A unit test builds a
+/// table of its own, which that ledger knows nothing of; there the ledger's
+/// rule is tested directly (`MemoryGroups::image_serves_gpu`) and this
+/// answers only whether the process is in a group.
+pub(crate) fn process_may_use_gpu(proc: &Process) -> bool {
+    if proc.memory.group_virtual_extent().is_none() {
+        return false;
+    }
+    #[cfg(not(test))]
+    {
+        crate::process_table::global_memory_groups().image_serves_gpu(proc.pid, proc.exec_generation)
+    }
+    #[cfg(test)]
+    {
+        true
+    }
+}
+
 fn install_fd(proc: &mut Process, descriptor: Descriptor, cloexec: bool) -> Result<i32, Errno> {
     let path = crate::IoBuffer::formatted(format_args!("anon_inode:memgroup:{}", descriptor.raw_group()))?;
     let flags = if cloexec { wasm_posix_shared::fd_flags::FD_CLOEXEC } else { 0 };
@@ -133,7 +155,7 @@ impl ProcessTable {
         arg: &mut [u8],
     ) -> Result<i32, Errno> {
         match op {
-            MEMGROUP_OP_CREATE => self.memgroup_create(pid, arg),
+            MEMGROUP_OP_CREATE => self.memgroup_create(host, pid, arg),
             MEMGROUP_OP_OPEN => self.memgroup_open(pid, arg),
             MEMGROUP_OP_SET_EXEC => self.memgroup_set_exec(pid, arg),
             MEMGROUP_OP_STAT => self.memgroup_stat(host, pid, arg),
@@ -142,11 +164,24 @@ impl ProcessTable {
         }
     }
 
-    fn memgroup_create(&mut self, pid: u32, arg: &mut [u8]) -> Result<i32, Errno> {
+    fn memgroup_create(&mut self, host: &mut dyn HostIO, pid: u32, arg: &mut [u8]) -> Result<i32, Errno> {
         let request: MemgroupCreate = read_record(arg)?;
-        if request.reserved != 0 || request.fd_flags & !MEMGROUP_FD_FLAGS != 0 {
+        if request.options & !MEMGROUP_CREATE_OPTIONS != 0 || request.fd_flags & !MEMGROUP_FD_FLAGS != 0 {
             return Err(Errno::EINVAL);
         }
+        let cloexec = request.fd_flags & MEMGROUP_CLOEXEC != 0;
+        if request.options & MEMGROUP_JOIN_EXISTING != 0 {
+            let name = name_bytes(&request.name).ok_or(Errno::EINVAL)?;
+            if name.is_empty() {
+                return Err(Errno::EINVAL);
+            }
+            if let Some(existing) = self.joinable_group_named(name) {
+                return self.open_group_for(pid, existing, None, cloexec);
+            }
+        }
+        // A group whose last member has just exited has ended; reclaim it
+        // now, so its name, its budget and the GPU are free for this one.
+        self.settle_memory_group_lifetimes(host);
         let proc = self.get(pid).ok_or(Errno::ESRCH)?;
         let attributes = MemoryGroupAttributes {
             memory_bytes: request.memory_bytes,
@@ -171,7 +206,55 @@ impl ProcessTable {
             mode: attributes.mode,
         };
         let proc = self.get_mut(pid).ok_or(Errno::ESRCH)?;
-        install_fd(proc, descriptor, request.fd_flags & MEMGROUP_CLOEXEC != 0)
+        install_fd(proc, descriptor, cloexec)
+    }
+
+    /// The live named group a `JOIN_EXISTING` create or launch joins instead
+    /// of creating. A group that is stopping is not joinable: the caller
+    /// gets a new group of that name once the old one has given it up.
+    fn joinable_group_named(&mut self, name: &[u8]) -> Option<MemoryGroupId> {
+        let groups = self.memory_groups();
+        let group = groups.find_by_name(name)?;
+        groups.snapshot(group).is_ok_and(|snapshot| snapshot.accepting).then_some(group)
+    }
+
+    /// Install a descriptor for `group` with the rights its mode grants the
+    /// caller. `requested` limits them to what an `OPEN` asked for and makes
+    /// a missing one `EACCES`; without it the caller gets every right it is
+    /// entitled to, which must include the join right.
+    fn open_group_for(
+        &mut self,
+        pid: u32,
+        group: MemoryGroupId,
+        requested: Option<u32>,
+        cloexec: bool,
+    ) -> Result<i32, Errno> {
+        // A group the host created for itself is not a guest's to open.
+        if self.memory_groups().host_owned(group)? {
+            return Err(Errno::EACCES);
+        }
+        let identity = self.memory_groups().identity(group)?;
+        let proc = self.get(pid).ok_or(Errno::ESRCH)?;
+        let granted = identity.rights_for(
+            proc.effective_uid(),
+            proc.effective_gid(),
+            proc.supplementary_groups(),
+        );
+        let rights = match requested {
+            Some(requested) if requested & !granted != 0 => return Err(Errno::EACCES),
+            Some(requested) => requested,
+            None if granted & MEMGROUP_RIGHT_JOIN == 0 => return Err(Errno::EACCES),
+            None => granted,
+        };
+        let descriptor = Descriptor {
+            hold: self.memory_groups().hold(group)?,
+            rights,
+            uid: identity.uid,
+            gid: identity.gid,
+            mode: identity.mode,
+        };
+        let proc = self.get_mut(pid).ok_or(Errno::ESRCH)?;
+        install_fd(proc, descriptor, cloexec)
     }
 
     fn memgroup_open(&mut self, pid: u32, arg: &mut [u8]) -> Result<i32, Errno> {
@@ -192,29 +275,7 @@ impl ProcessTable {
             }
             self.memory_groups().find_by_name(name).ok_or(Errno::ENOENT)?
         };
-        // A group the host created for itself is not a guest's to open.
-        if self.memory_groups().host_owned(group)? {
-            return Err(Errno::EACCES);
-        }
-        let identity = self.memory_groups().identity(group)?;
-        let proc = self.get(pid).ok_or(Errno::ESRCH)?;
-        let granted = identity.rights_for(
-            proc.effective_uid(),
-            proc.effective_gid(),
-            proc.supplementary_groups(),
-        );
-        if request.rights & !granted != 0 {
-            return Err(Errno::EACCES);
-        }
-        let descriptor = Descriptor {
-            hold: self.memory_groups().hold(group)?,
-            rights: request.rights,
-            uid: identity.uid,
-            gid: identity.gid,
-            mode: identity.mode,
-        };
-        let proc = self.get_mut(pid).ok_or(Errno::ESRCH)?;
-        install_fd(proc, descriptor, request.fd_flags & MEMGROUP_CLOEXEC != 0)
+        self.open_group_for(pid, group, Some(request.rights), request.fd_flags & MEMGROUP_CLOEXEC != 0)
     }
 
     fn memgroup_set_exec(&mut self, pid: u32, arg: &mut [u8]) -> Result<i32, Errno> {
@@ -547,6 +608,16 @@ impl ProcessTable {
         }
     }
 
+    /// Whether the machine's GPU device serves the group this process's
+    /// image runs in. The device has one backing to address, so it serves
+    /// one group; a process in another group, or in none, is refused.
+    pub fn process_group_serves_gpu(&self, pid: u32) -> Result<bool, Errno> {
+        match self.process_memory_group(pid)? {
+            Some(group) => self.memory_groups_ref().serves_gpu(group),
+            None => Ok(false),
+        }
+    }
+
     /// Whether `group` is the one `pid`'s image may be admitted to.
     ///
     /// - A committed exec names its group; no other admits it.
@@ -574,9 +645,22 @@ impl ProcessTable {
     /// same operations a guest performs with `CREATE` and `SET_EXEC`.
     pub fn launch_create_memory_group(
         &mut self,
+        host: &mut dyn HostIO,
         pid: u32,
         mut attributes: MemoryGroupAttributes,
+        join_existing: bool,
     ) -> Result<MemoryGroupId, Errno> {
+        if join_existing {
+            let name = name_bytes(&attributes.name).ok_or(Errno::EINVAL)?;
+            if name.is_empty() {
+                return Err(Errno::EINVAL);
+            }
+            if self.joinable_group_named(name).is_some() {
+                let name = attributes.name;
+                return self.launch_join_memory_group(pid, name_bytes(&name).unwrap_or(&[]));
+            }
+        }
+        self.settle_memory_group_lifetimes(host);
         let proc = self.get(pid).ok_or(Errno::ESRCH)?;
         attributes.uid = proc.effective_uid();
         attributes.gid = proc.effective_gid();
@@ -643,7 +727,7 @@ mod tests {
             flags: 0,
             mode,
             fd_flags: MEMGROUP_CLOEXEC,
-            reserved: 0,
+            options: 0,
             name: name_field(name),
         }
     }
@@ -726,9 +810,13 @@ mod tests {
         let mut short = alloc::vec![0u8; size_of::<MemgroupCreate>() - 1];
         assert_eq!(f.table.memgroup_request(&mut NoopHost, pid, MEMGROUP_OP_CREATE, &mut short), Err(Errno::EINVAL));
         assert_eq!(f.table.memgroup_request(&mut NoopHost, pid, 99, &mut [0u8; 8]), Err(Errno::EINVAL));
-        let mut reserved = create_request(b"", 0o700);
-        reserved.reserved = 1;
-        assert_eq!(request(&mut f, pid, MEMGROUP_OP_CREATE, reserved).0, Err(Errno::EINVAL));
+        let mut options = create_request(b"", 0o700);
+        options.options = 1 << 3;
+        assert_eq!(request(&mut f, pid, MEMGROUP_OP_CREATE, options).0, Err(Errno::EINVAL));
+        // Joining an existing group needs a name to find it by.
+        let mut unnamed = create_request(b"", 0o700);
+        unnamed.options = MEMGROUP_JOIN_EXISTING;
+        assert_eq!(request(&mut f, pid, MEMGROUP_OP_CREATE, unnamed).0, Err(Errno::EINVAL));
         let mut flags = create_request(b"", 0o700);
         flags.fd_flags = 1 << 4;
         assert_eq!(request(&mut f, pid, MEMGROUP_OP_CREATE, flags).0, Err(Errno::EINVAL));
@@ -801,6 +889,92 @@ mod tests {
         assert_eq!(open(&mut f, pid, b"temp", MEMGROUP_RIGHT_READ), Err(Errno::ENOENT));
         assert_eq!(f.table.memory_groups().resolve_group(by_id), Err(Errno::ENOENT));
         assert_eq!(f.table.memory_groups().machine().reserved_bytes, 0);
+    }
+
+    #[test]
+    fn create_can_join_a_live_group_of_the_same_name() {
+        let mut f = fixture();
+        let owner = user(&mut f, 1000, 100, &[]);
+        let peer = user(&mut f, 1001, 100, &[]);
+        let stranger = user(&mut f, 1002, 200, &[]);
+        let join = |name: &[u8], mode: u32| MemgroupCreate {
+            options: MEMGROUP_JOIN_EXISTING,
+            memory_bytes: 2 * SIZE,
+            ..create_request(name, mode)
+        };
+
+        // The first caller creates the group; it gets every right.
+        let first = request(&mut f, owner, MEMGROUP_OP_CREATE, join(b"desktop", 0o750)).0.unwrap();
+        let created = stat(&mut f, owner, first).unwrap();
+        assert_eq!((created.rights, created.memory_bytes), (MEMGROUP_RIGHTS, 2 * SIZE));
+
+        // A second caller joins it. The group's attributes do not change,
+        // and the descriptor carries what the mode grants that caller.
+        let mut other = join(b"desktop", 0o700);
+        other.memory_bytes = SIZE;
+        let second = request(&mut f, peer, MEMGROUP_OP_CREATE, other).0.unwrap();
+        let joined = stat(&mut f, peer, second).unwrap();
+        assert_eq!(joined.id, created.id);
+        assert_eq!((joined.memory_bytes, joined.mode), (2 * SIZE, 0o750));
+        assert_eq!(joined.rights, MEMGROUP_RIGHT_JOIN | MEMGROUP_RIGHT_READ);
+        assert_eq!(f.table.memory_groups().machine().groups, 1);
+
+        // Joining needs the join right, and a name to join by.
+        assert_eq!(request(&mut f, stranger, MEMGROUP_OP_CREATE, join(b"desktop", 0o750)).0, Err(Errno::EACCES));
+        assert_eq!(request(&mut f, owner, MEMGROUP_OP_CREATE, join(b"", 0o750)).0, Err(Errno::EINVAL));
+        // Without the option, an existing name is still an error.
+        assert_eq!(
+            request(&mut f, owner, MEMGROUP_OP_CREATE, create_request(b"desktop", 0o750)).0,
+            Err(Errno::EEXIST),
+        );
+        let mut unknown = join(b"desktop", 0o750);
+        unknown.options |= 1 << 5;
+        assert_eq!(request(&mut f, owner, MEMGROUP_OP_CREATE, unknown).0, Err(Errno::EINVAL));
+    }
+
+    #[test]
+    fn create_reclaims_a_group_that_has_ended_before_using_its_name() {
+        let mut f = fixture();
+        let pid = f.pid;
+        let mut gpu = create_request(b"display", 0o700);
+        gpu.flags = MEMGROUP_GPU;
+        let (first, _) = request(&mut f, pid, MEMGROUP_OP_CREATE, gpu);
+        // A second GPU group is refused while the first is live.
+        let mut second = create_request(b"other", 0o700);
+        second.flags = MEMGROUP_GPU;
+        assert_eq!(request(&mut f, pid, MEMGROUP_OP_CREATE, second).0, Err(Errno::EBUSY));
+
+        // Its last reference closes. No lifetime pass has run yet, but the
+        // next create runs one, so the name and the GPU are free at once.
+        let (proc, _) = f.table.process_and_advisory_locks(pid).unwrap();
+        sys_close(proc, &mut NoopHost, first.unwrap()).unwrap();
+        gpu.options = MEMGROUP_JOIN_EXISTING;
+        let again = request(&mut f, pid, MEMGROUP_OP_CREATE, gpu).0.unwrap();
+        let again = stat(&mut f, pid, again).unwrap();
+        // It is a new group: this caller created it, so it has every right.
+        assert_eq!(again.rights, MEMGROUP_RIGHTS);
+        assert_eq!(again.flags & MEMGROUP_GPU, MEMGROUP_GPU);
+        assert_eq!(f.table.memory_groups().machine().groups, 1);
+    }
+
+    #[test]
+    fn the_gpu_serves_only_the_group_created_with_it() {
+        let mut f = fixture();
+        let pid = f.pid;
+        let plain = create(&mut f, pid, b"build", 0o700);
+        let mut gpu = create_request(b"display", 0o700);
+        gpu.flags = MEMGROUP_GPU;
+        let display = request(&mut f, pid, MEMGROUP_OP_CREATE, gpu).0.unwrap();
+        let plain = group_of(&mut f, pid, plain);
+        let display = group_of(&mut f, pid, display);
+        let groups = f.table.memory_groups();
+        assert_eq!(groups.serves_gpu(plain), Ok(false));
+        assert_eq!(groups.serves_gpu(display), Ok(true));
+        assert_eq!(groups.gpu_group(), Some(display));
+        // An image no group admitted is not served.
+        assert!(!groups.image_serves_gpu(pid, 0));
+        // A process outside every group is not served either.
+        assert_eq!(f.table.process_group_serves_gpu(pid), Ok(false));
     }
 
     #[test]
@@ -931,6 +1105,52 @@ mod tests {
         let own = open(&mut f, pid, b"g", MEMGROUP_RIGHT_JOIN).unwrap();
         assert_eq!(set_exec(&mut f, pid, own), Ok(0));
         assert_eq!(f.table.launch_memory_group(pid), Ok(LaunchTarget::Requested(group)));
+    }
+
+    /// A set-user-ID root file holding `bytes`, prepared for exec by `f.pid`
+    /// running as an unprivileged user.
+    fn set_id_target(f: &mut Fixture, bytes: &[u8]) -> u32 {
+        use crate::exec_target::{self, PreparedExecOwner};
+        use crate::syscalls::{sys_fchmod, sys_open, sys_write};
+        use wasm_posix_shared::flags::{AT_FDCWD, O_CLOEXEC, O_CREAT, O_RDWR, O_TRUNC};
+        // On the root filesystem: `/tmp` is mounted `nosuid`.
+        const PATH: &[u8] = b"/memgroup-set-id";
+        let pid = f.pid;
+        let (proc, locks) = f.table.process_and_advisory_locks(pid).unwrap();
+        let fd = sys_open(proc, &mut NoopHost, PATH, O_CREAT | O_TRUNC | O_RDWR | O_CLOEXEC, 0o755).unwrap();
+        assert_eq!(sys_write(proc, &mut NoopHost, fd, bytes).unwrap(), bytes.len());
+        sys_fchmod(proc, &mut NoopHost, fd, 0o4755).unwrap();
+        sys_close(proc, &mut NoopHost, fd).unwrap();
+        proc.install_credentials(Credentials::from_ids(1000, 1000));
+        let generation = proc.exec_generation;
+        let owner = PreparedExecOwner::Process { pid, caller_tid: pid, generation };
+        let token = exec_target::prepare(proc, locks, &mut NoopHost, owner, AT_FDCWD, PATH, 0).unwrap();
+        let mut observed = alloc::vec![0; bytes.len()];
+        assert_eq!(exec_target::read(proc, &mut NoopHost, pid, token, 0, &mut observed).unwrap(), bytes.len());
+        token
+    }
+
+    #[test]
+    fn a_grouped_image_ignores_set_id_bits() {
+        // Every member of a group can read and write a grouped image's
+        // memory, so credentials it gained from a set-user-ID bit would be
+        // the whole group's. The bit is honored for an ordinary image and
+        // ignored for a grouped one.
+        let mut f = fixture();
+        let pid = f.pid;
+        let ordinary = set_id_target(&mut f, ORDINARY);
+        f.table.commit_exec_target(&mut NoopHost, pid, pid, ordinary).unwrap();
+        assert_eq!(f.table.get(pid).unwrap().effective_uid(), 0, "an ordinary set-user-ID image gains its owner");
+
+        let mut f = fixture();
+        let pid = f.pid;
+        let build = set_id_target(&mut f, &grouped(3));
+        let fd = create(&mut f, pid, b"g", 0o700);
+        set_exec(&mut f, pid, fd).unwrap();
+        f.table.commit_exec_target(&mut NoopHost, pid, pid, build).unwrap();
+        let proc = f.table.get(pid).unwrap();
+        assert_eq!(proc.exec_generation, 1);
+        assert_eq!(proc.effective_uid(), 1000, "a grouped image keeps the caller's credentials");
     }
 
     #[test]
