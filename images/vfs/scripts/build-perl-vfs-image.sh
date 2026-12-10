@@ -36,5 +36,5 @@ disk="$stage/perl.kandelo-disk"
 env -u SOURCE_DATE_EPOCH "${xtask[@]}" vfs-image build images/vfs/manifests/perl.kandelo-manifest images/rootfs \
   --standalone-product --max-size "$((16 * 1024 * 1024))" --compress \
   --artifact "perl-stdlib=$stage/stdlib" -o "$disk"
-node --import tsx scripts/check-image-layout.ts "$disk"
+node --import tsx scripts/check-image-layout.ts --build-reader "$disk"
 mv -f -- "$disk" "$output"

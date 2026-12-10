@@ -53,5 +53,5 @@ node --import tsx "$guest_stage" state "$stage/prewarm.kandelo-disk" "$WASM_POSI
 disk="$stage/wordpress.kandelo-disk"
 "${xtask[@]}" vfs-image build "${plan[@]}" --artifact "sqlite-data=$stage/sqlite-data" \
   --artifact "opcache=$stage/opcache" --compress -o "$disk"
-node --import tsx scripts/check-image-layout.ts --require-demo-config --require-session wordpress "$disk"
+node --import tsx scripts/check-image-layout.ts --build-reader --require-demo-config --require-session wordpress "$disk"
 mv -f -- "$disk" "$output"

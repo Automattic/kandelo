@@ -47,6 +47,6 @@ env -u SOURCE_DATE_EPOCH "${xtask[@]}" vfs-image build \
     images/vfs/manifests/products/python.kandelo-manifest images/rootfs \
     --standalone-product --resolver-artifacts --max-size 268435456 --compress \
     -o "$stage/python.kandelo-disk"
-node --import tsx scripts/check-image-layout.ts --require-demo-config "$stage/python.kandelo-disk"
+node --import tsx scripts/check-image-layout.ts --build-reader --require-demo-config "$stage/python.kandelo-disk"
 mv -f -- "$stage/python.kandelo-disk" "$output"
 ls -lh -- "$output"

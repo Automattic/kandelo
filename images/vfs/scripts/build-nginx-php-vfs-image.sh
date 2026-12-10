@@ -70,7 +70,7 @@ vfs="$stage/nginx-php-vfs.kandelo-disk"
   --artifact "opcache=$stage/opcache" \
   --artifact "dinit=$WASM_POSIX_DEP_DINIT_DIR/dinit.wasm" \
   --artifact "dinitctl=$WASM_POSIX_DEP_DINIT_DIR/dinitctl.wasm" -o "$vfs"
-node --import tsx scripts/check-image-layout.ts --require-demo-config --require-session nginx-php-vfs "$vfs"
+node --import tsx scripts/check-image-layout.ts --build-reader --require-demo-config --require-session nginx-php-vfs "$vfs"
 
 if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
   export WASM_POSIX_INSTALL_LOCAL_MIRROR=0

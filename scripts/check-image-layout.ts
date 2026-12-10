@@ -1,5 +1,6 @@
 /** Audit a Kandelo-provided product, without reading or fetching lazy files. */
 import { readFileSync } from "node:fs";
+import { resolveBinary } from "../host/src/binary-resolver";
 import { KandeloImageFs } from "../images/vfs/lib/kandelo-image-fs";
 import { assertKandeloFilesystemLayout } from "../images/vfs/scripts/filesystem-layout";
 import { readKandeloDemoConfigFromVfs } from "../web-libs/kandelo-session/src/demo-config-vfs";
@@ -8,9 +9,12 @@ import { MAX_SESSION_MANIFEST_BYTES, parsePackageSessions } from "../web-libs/ka
 const paths: string[] = [];
 const sessions: string[] = [];
 let requireDemo = false;
+let useBuildReader = false;
 for (let i = 2; i < process.argv.length; i++) {
   const arg = process.argv[i]!;
-  if (arg === "--require-demo-config") {
+  if (arg === "--build-reader") {
+    useBuildReader = true;
+  } else if (arg === "--require-demo-config") {
     requireDemo = true;
   } else if (arg === "--require-session") {
     const owner = process.argv[++i];
@@ -23,10 +27,15 @@ for (let i = 2; i < process.argv.length; i++) {
   }
 }
 if (!paths.length) {
-  throw new Error("Usage: check-image-layout.ts [--require-demo-config] [--require-session PACKAGE] IMAGE.kandelo-disk [...]");
+  throw new Error("Usage: check-image-layout.ts [--build-reader] [--require-demo-config] [--require-session PACKAGE] IMAGE.kandelo-disk [...]");
 }
+// Product recipes audit before the resolver can publish their projection.
+const reader = useBuildReader
+  ? new URL("../local-binaries/kandelo_image_module32.wasm", import.meta.url)
+  : resolveBinary("kandelo_image_module32.wasm");
+const moduleBytes = readFileSync(reader);
 for (const path of paths) {
-  const fs = KandeloImageFs.create();
+  const fs = KandeloImageFs.create(moduleBytes);
   fs.loadImage(new Uint8Array(readFileSync(path)));
   assertKandeloFilesystemLayout(fs);
   if (requireDemo && readKandeloDemoConfigFromVfs(fs) === null) {

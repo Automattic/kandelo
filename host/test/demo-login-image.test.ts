@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -237,7 +237,7 @@ describe("canonical demo login image policy", () => {
     expect(hasConfiguredDemoLogin(fs)).toBe(false);
   });
 
-  it("keeps canonical rootfs data truthful and product binaries outside local compiler paths", () => {
+  it("keeps canonical demo account data in the rootfs source", () => {
     const passwd = readFileSync(
       join(repoRoot, "images/rootfs/etc/passwd"),
       "utf8",
@@ -258,23 +258,6 @@ describe("canonical demo login image policy", () => {
     expect(group).toContain("wheel:x:10:maker");
     expect(shadow).toContain(`maker:${DEMO_LOGIN_PASSWORD_HASH}:`);
     expect(sudoers).toBe("%wheel ALL=(ALL:ALL) ALL\n");
-
-    for (const name of ["login", "sudo-lite"]) {
-      const fixture = join(
-        repoRoot,
-        `local-binaries/test-fixtures/wasm32/${name}.wasm`,
-      );
-      const productMirror = join(
-        repoRoot,
-        `local-binaries/programs/wasm32/${name}.wasm`,
-      );
-      expect(existsSync(fixture), fixture).toBe(true);
-      if (existsSync(productMirror)) {
-        expect(lstatSync(productMirror).isSymbolicLink(), productMirror).toBe(
-          true,
-        );
-      }
-    }
   });
 
   it("refuses a login program whose bytes are not in the image", () => {

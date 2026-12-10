@@ -94,5 +94,5 @@ env -u SOURCE_DATE_EPOCH "${xtask[@]}" vfs-image build \
   --artifact "wasm-opt=$(realpath -- "$KANDELO_SDK_WASM_OPT")" --artifact "config-site=$REPO_ROOT/sdk/config.site" \
   --artifact "resource-headers=$(realpath -- "$stage/resources")" --artifact "musl-copyright=$musl_license" \
   -o "$stage/kandelo-sdk.kandelo-disk"
-node --import tsx scripts/check-image-layout.ts "$stage/kandelo-sdk.kandelo-disk"
+node --import tsx scripts/check-image-layout.ts --build-reader "$stage/kandelo-sdk.kandelo-disk"
 mv -f -- "$stage/kandelo-sdk.kandelo-disk" "$output"

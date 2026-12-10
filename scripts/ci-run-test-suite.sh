@@ -603,6 +603,12 @@ case "$suite" in
         install_node_deps
         check_vitest_evidence_coverage "$REPO_ROOT" "$vitest_inventory_dir/evidence"
         if [ "$group" = "exact-abi-source" ]; then
+            # This workspace contains the rootfs fixture and its source. Tests
+            # that create or inspect VFS images need the exact reader as well.
+            image_module_builder="$REPO_ROOT/crates/kandelo-image-module/build-wasm.sh"
+            if ! bash "$image_module_builder" --verify-fresh; then
+                bash "$image_module_builder"
+            fi
             run_exact_abi_source_vitest "$vitest_inventory_dir"
             exit 0
         fi

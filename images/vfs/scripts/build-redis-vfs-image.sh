@@ -51,7 +51,7 @@ env -u SOURCE_DATE_EPOCH "${xtask[@]}" vfs-image build \
   --artifact "dinit=$WASM_POSIX_DEP_DINIT_DIR/dinit.wasm" \
   --artifact "dinitctl=$WASM_POSIX_DEP_DINIT_DIR/dinitctl.wasm" \
   --artifact "services=$REPO_ROOT/images/rootfs/etc/services" -o "$vfs"
-node --import tsx scripts/check-image-layout.ts --require-demo-config --require-session redis-vfs "$vfs"
+node --import tsx scripts/check-image-layout.ts --build-reader --require-demo-config --require-session redis-vfs "$vfs"
 
 # Mirror into local-binaries/ so the @binaries/ Vite alias resolves for
 # pages/redis/main.ts. See sibling build-nginx-vfs-image.sh for rationale.
