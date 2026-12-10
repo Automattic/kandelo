@@ -41,7 +41,8 @@ for package in mariadb bash dash coreutils dinit grep diffutils perl-browser-bun
       dependency="$(dirname "$projected")"
       case "$package" in
         mariadb)
-          if [ ! -f "$dependency/mysqltest.wasm" ] || [ ! -f "$dependency/share/mysql/mysql_system_tables.sql" ] || \
+          if [ ! -f "$dependency/mysqltest.wasm" ] || [ ! -f "$dependency/mariadb-dump.wasm" ] || \
+             [ ! -f "$dependency/share/mysql/mysql_system_tables.sql" ] || \
              [ ! -f "$dependency/share/mysql/mysql_system_tables_data.sql" ]; then dependency=; fi
           ;;
         dinit)
@@ -82,6 +83,16 @@ tables="$WASM_POSIX_DEP_MARIADB_DIR/share/mysql"
   printf '\nCREATE DATABASE IF NOT EXISTS test;\n'
 } > "$stage/bootstrap.sql"
 
+# Treat mysqltest comment lines as MTR's SQL bootstrap converter does. The
+# SQL client takes the delimiter token without the command's trailing semicolon.
+{
+  for fixture in mtr_warnings.sql mtr_check.sql; do
+    awk '/^[[:space:]]*--/ { next } $0 == "delimiter ||;" { print "delimiter ||"; next } { print }' \
+      "$stage/mysql-test/include/$fixture"
+    printf '\ndelimiter ;\n'
+  done
+} > "$stage/mtr-schema.sql"
+
 products=images/vfs/manifests/products
 manifest="$products/mariadb-test.kandelo-manifest"
 disk="$stage/mariadb-test.kandelo-disk"
@@ -92,6 +103,7 @@ env -u SOURCE_DATE_EPOCH "${xtask[@]}" vfs-image build "$manifest#layout" images
   --manifest-fragment "$manifest#bootstrap-scripts" --manifest-fragment "$manifest#$suite" \
   --manifest-fragment "$manifest#fixtures" --manifest-fragment "$manifest#sql" \
   --manifest-fragment "$manifest#test-interpreters" \
+  --manifest-fragment "$manifest#maintenance" \
   --manifest-fragment "$products/dinit.kandelo-manifest#binaries" \
   --manifest-fragment "$products/dinit.kandelo-manifest#accounts" \
   --manifest-fragment "$products/dinit.kandelo-manifest#services" \
@@ -99,6 +111,7 @@ env -u SOURCE_DATE_EPOCH "${xtask[@]}" vfs-image build "$manifest#layout" images
   --manifest-fragment "$manifest#services" \
   --standalone-product --resolver-artifacts --max-size "$((256 * 1024 * 1024))" --compress \
   "${programs[@]}" --artifact "bootstrap-sql=$stage/bootstrap.sql" \
+  --artifact "mtr-schema=$stage/mtr-schema.sql" \
   --artifact "services=$REPO_ROOT/images/rootfs/etc/services" --artifact "mysql-test=$stage/mysql-test" \
   -o "$disk"
 node --import tsx scripts/check-image-layout.ts "$disk"

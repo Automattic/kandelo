@@ -17,4 +17,4 @@ commit      = "UNPUBLISHED"
 # consistent function signature in its bundled line editor's history search.
 # Revision 8 uses guest runtime paths and remaps build paths in diagnostics.
 # Revision 9: SDK link flags change the executable bytes.
-revision    = 9
+revision    = 10

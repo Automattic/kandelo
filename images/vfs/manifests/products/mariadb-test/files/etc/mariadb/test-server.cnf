@@ -1,4 +1,5 @@
 [client]
+user=root
 port=3306
 socket=/run/mysqld/mysql.sock
 

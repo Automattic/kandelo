@@ -413,7 +413,7 @@ grep -F 'PCRE2_SOURCE_DIR="$(kandelo_package_source_dependency_dir pcre2-source)
     fail "MariaDB SourceOnly build bypasses its resolver-injected pcre2 source"
 
 # MariaDB must cross-compile against a work-owned private sysroot. Exercise the
-# real recipe up to its cross-CMake boundary while a synchronized competitor
+# real recipe up to its cross-CMake boundary while the configure fixture
 # removes libc++ from the selected SDK seed. The private projection must retain
 # libc++ and the shared seed must not receive package headers or libraries.
 mariadb_fixture="$TEST_ROOT/mariadb-private-sysroot"
@@ -451,7 +451,6 @@ mkdir -p \
 cp "$mariadb" "$mariadb_recipe/build-mariadb.sh"
 package_test_copy_recipe "$REPO_ROOT" "$mariadb_repo" mariadb
 cp -R "$REPO_ROOT/sdk/cmake/." "$mariadb_repo/sdk/cmake/"
-cp "$REPO_ROOT/sdk/activate.sh" "$mariadb_repo/sdk/"
 printf '__wasm32__\n' >"$mariadb_work/source/mysys/my_gethwaddr.c"
 printf 'system tables\n' \
     >"$mariadb_work/source/scripts/mysql_system_tables.sql"
@@ -502,13 +501,9 @@ if [ "$1" = "${EXPECTED_MARIADB_PCRE2_SOURCE:?}" ]; then
     exit 0
 fi
 [ -f "${OBSERVED_PCRE2_CONFIGURE:?}" ] || exit 72
-: >"${MARIADB_COMPETITOR_START:?}"
-attempt=0
-while [ ! -e "${MARIADB_COMPETITOR_DONE:?}" ]; do
-    attempt=$((attempt + 1))
-    [ "$attempt" -lt 1000 ] || exit 73
-    sleep 0.01
-done
+# A competing build can remove the shared headers before CMake reads them.
+# Trigger that mutation at the cross-configure boundary after sysroot staging.
+rm -rf -- "${EXPECTED_MARIADB_SEED:?}/include/c++/v1"
 if [ -e "${EXPECTED_MARIADB_CROSS_BUILD:?}/CMakeCache.txt" ]; then
     echo "fixture: MariaDB reused its stale cross CMake cache" >&2
     exit 78
@@ -552,6 +547,20 @@ case " $* " in
     mkdir -p client
     printf 'fixture mysqltest\n' >client/mariadb-test.wasm
     ;;
+  *" mariadb-admin "*)
+    for target in "$@"; do
+        case "$target" in
+            -j*) continue ;;
+            mariadb-tzinfo-to-sql) directory=sql ;;
+            my_print_defaults) directory=extra ;;
+            mariadb-admin|mariadb-binlog|mariadb-check|mariadb-dump|mariadb-show|mariadb-slap|mariadb-upgrade)
+                directory=client ;;
+            *) exit 79 ;;
+        esac
+        mkdir -p "$directory"
+        printf 'fixture %s\n' "$target" >"$directory/$target.wasm"
+    done
+    ;;
   *) [ -f install-prefix ] || exit 79 ;;
 esac
 SH
@@ -573,19 +582,6 @@ chmod 0755 \
     "$mariadb_fake_bin/cmake" \
     "$mariadb_fake_bin/make"
 
-mariadb_competitor_start="$mariadb_fixture/competitor-start"
-mariadb_competitor_done="$mariadb_fixture/competitor-done"
-(
-    attempt=0
-    while [ ! -e "$mariadb_competitor_start" ]; do
-        attempt=$((attempt + 1))
-        [ "$attempt" -lt 1000 ] || exit 77
-        sleep 0.01
-    done
-    rm -rf "$mariadb_seed/include/c++/v1"
-    : >"$mariadb_competitor_done"
-) &
-mariadb_competitor_pid=$!
 set +e
 env \
     PATH="$mariadb_fake_bin:$PATH" \
@@ -595,8 +591,6 @@ env \
     EXPECTED_MARIADB_WORK="$mariadb_work" \
     EXPECTED_MARIADB_CROSS_BUILD="$mariadb_work/cross-build" \
     EXPECTED_MARIADB_SEED="$mariadb_seed" \
-    MARIADB_COMPETITOR_START="$mariadb_competitor_start" \
-    MARIADB_COMPETITOR_DONE="$mariadb_competitor_done" \
     OBSERVED_MARIADB_SYSROOT="$mariadb_fixture/observed-sysroot" \
     WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
     WASM_POSIX_DEP_NAME=mariadb \
@@ -612,17 +606,15 @@ env \
         >"$mariadb_fixture/stdout" 2>"$mariadb_fixture/stderr"
 mariadb_status=$?
 set -e
-if ! wait "$mariadb_competitor_pid"; then
-    cat "$mariadb_fixture/stdout" >&2
-    cat "$mariadb_fixture/stderr" >&2
-    fail "MariaDB sysroot competitor did not complete"
-fi
 [ "$mariadb_status" -eq 0 ] || {
     cat "$mariadb_fixture/stdout" >&2
     cat "$mariadb_fixture/stderr" >&2
     fail "MariaDB cross build did not retain libcxx in a work-owned private sysroot"
 }
 for runtime_member in \
+    mariadb-admin.wasm mariadb-binlog.wasm mariadb-check.wasm \
+    mariadb-dump.wasm mariadb-show.wasm mariadb-slap.wasm \
+    mariadb-tzinfo-to-sql.wasm mariadb-upgrade.wasm my_print_defaults.wasm \
     share/mysql/mysql_system_tables.sql \
     share/mysql/mysql_system_tables_data.sql; do
     [ -f "$mariadb_out/$runtime_member" ] ||
@@ -640,7 +632,7 @@ if grep -F "$mariadb_seed" \
     fail "MariaDB cross CMake cache retained the shared sysroot"
 fi
 [ ! -e "$mariadb_seed/include/c++/v1" ] ||
-    fail "MariaDB fixture competitor did not remove the seed libcxx headers"
+    fail "MariaDB fixture did not remove the shared libcxx headers"
 for shared_path in \
     "$mariadb_seed/lib/libc++.a" \
     "$mariadb_seed/lib/libc++abi.a" \

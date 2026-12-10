@@ -76,7 +76,7 @@ else
 fi
 export WASM_POSIX_SYSROOT="$SDK_SYSROOT"
 
-NPROC="$(sysctl -n hw.ncpu 2>/dev/null || nproc)"
+NPROC="${WASM_POSIX_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc)}"
 HOST_CC_COMMAND="${HOST_CC:-}"
 HOST_CXX_COMMAND="${HOST_CXX:-}"
 if [ -n "${NIX_CC_FOR_BUILD:-}" ]; then
@@ -569,6 +569,31 @@ else
     echo "WARNING: mysqltest not found at $MYSQLTEST_BIN (skipping)" >&2
 fi
 
+# Build the upstream utilities invoked by mysql-test and administrative clients.
+utility_sources=(
+    client/mariadb-admin
+    client/mariadb-binlog
+    client/mariadb-check
+    client/mariadb-dump
+    client/mariadb-show
+    client/mariadb-slap
+    sql/mariadb-tzinfo-to-sql
+    client/mariadb-upgrade
+    extra/my_print_defaults
+)
+utility_targets=()
+for utility in "${utility_sources[@]}"; do
+    utility_targets+=("${utility##*/}")
+done
+UTILITY_LOG="$CROSS_BUILD_DIR/build-mariadb-utilities.log"
+if ! make -j"$NPROC" "${utility_targets[@]}" > "$UTILITY_LOG" 2>&1; then
+    tail -60 "$UTILITY_LOG" >&2
+    exit 1
+fi
+for utility in "${utility_sources[@]}"; do
+    cp "$CROSS_BUILD_DIR/$utility.wasm" "$INSTALL_DIR/bin/${utility##*/}.wasm"
+done
+
 # --- Copy mysql-test suite data ---
 # MariaDB 10.5 layout: main test suite is in mysql-test/main/ (not t/ and r/).
 # The .test and .result files are both in main/.
@@ -632,6 +657,12 @@ if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
             WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
             WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
             install_local_binary mariadb "$INSTALL_DIR/bin/mysqltest.wasm" mysqltest.wasm || true
+    for utility in "${utility_targets[@]}"; do
+        WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
+            WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
+            WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
+            install_local_binary mariadb "$INSTALL_DIR/bin/$utility.wasm" "$utility.wasm"
+    done
     for system_table in \
         mysql_system_tables.sql \
         mysql_system_tables_data.sql; do
@@ -649,6 +680,10 @@ else
     [ -f "$INSTALL_DIR/bin/mysqltest.wasm" ] && \
         WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
             install_local_binary mariadb "$INSTALL_DIR/bin/mysqltest.wasm" mysqltest.wasm || true
+    for utility in "${utility_targets[@]}"; do
+        WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
+            install_local_binary mariadb "$INSTALL_DIR/bin/$utility.wasm" "$utility.wasm"
+    done
     for system_table in \
         mysql_system_tables.sql \
         mysql_system_tables_data.sql; do
