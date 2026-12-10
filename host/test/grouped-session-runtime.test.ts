@@ -198,9 +198,9 @@ it('inspects independent group counters without allocation or double-counting sh
     const usage = await host.getMemoryGroupUsage();
     expect(usage).toHaveLength(1);
     const live = usage[0];
-    expect(live?.admission).toMatchObject({ maximumPages: 2048, maximumProcesses: 4, maximumTasks: 8,
+    expect(live?.admission).toMatchObject({ maximumBytes: 2048 * 65536, maximumProcesses: 4, maximumTasks: 8,
       processes: 1, tasks: 1, images: 1, quarantinedTasks: 0 });
-    expect(live?.backing).toMatchObject({ images: 1, replicas: 1, sharedObjects: 1, sharedPages: 2, sharedImageReferences: 1 });
+    expect(live?.backing).toMatchObject({ images: 1, replicas: 1, sharedObjects: 1, sharedBytes: 2 * 65536, sharedImageReferences: 1 });
     expect(await host.getMemoryGroupUsage()).toEqual(usage);
     expect(Object.isFrozen(usage) && Object.isFrozen(live) && Object.isFrozen(live!.admission)).toBe(true);
     host.appendStdinData(child.pid, new TextEncoder().encode('x'));
@@ -235,7 +235,7 @@ it.each([false, true])('destroys a live memory group through kernel-selected sto
     await host.init();
     const child = await host.spawnFromVfs('/bin/inspection', ['inspection'], { memoryGroup: INSPECTION_GROUP, onStarted: () => {} });
     await expect.poll(() => stdout, { timeout: 30_000 }).toContain('inspection-ready');
-    expect((await host.getMemoryGroupUsage())[0]?.backing).toMatchObject({ images: 1, sharedObjects: 1, sharedPages: 2 });
+    expect((await host.getMemoryGroupUsage())[0]?.backing).toMatchObject({ images: 1, sharedObjects: 1, sharedBytes: 2 * 65536 });
     if (stopped) expect(await host.signalProcess(child.pid, 19)).toBe(true);
     await host.destroy(); host = undefined;
     expect(await child.exit).toBe(137);

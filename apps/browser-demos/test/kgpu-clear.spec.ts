@@ -82,7 +82,7 @@ async function machine(page: import('@playwright/test').Page, arms: Array<{ path
                 // The kernel counts pins over every group. A group that ended
                 // with its last member has none: its backing is dropped
                 // only once nothing pins it.
-                try { return (await host.getMemoryGroupUsage())[0]?.backing?.devicePinnedFrames ?? 0; }
+                try { return (await host.getMemoryGroupUsage())[0]?.backing?.devicePinnedBytes ?? 0; }
                 catch (error) {
                     if (attempt >= 100 || !/EAGAIN/.test(String(error))) throw error;
                     await new Promise(resolve => setTimeout(resolve, 10));

@@ -3377,7 +3377,6 @@ export class LiveKernelHost implements KernelHost {
         // merged or summed.
         const prefix = "kandelo.memory_group";
         out.push({ k: `${prefix}.count`, v: String(groups.length) });
-        out.push({ k: `${prefix}.pageBytes`, v: "65536" });
         for (const usage of groups) {
           const group = `${prefix}.${usage.admission.group}`;
           for (const section of ["admission", "backing"] as const) {

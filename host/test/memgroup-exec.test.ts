@@ -151,7 +151,7 @@ describe('exec into a memory group', () => {
       expect(usage).toHaveLength(2);
       expect(new Set(usage.map(group => group.admission.group)).size).toBe(2);
       for (const group of usage) {
-        expect(group.admission).toMatchObject({ maximumPages: 32 * MiB / 65536, processes: 1, images: 1 });
+        expect(group.admission).toMatchObject({ maximumBytes: 32 * MiB, processes: 1, images: 1 });
         expect(group.backing).toMatchObject({ images: 1, replicas: 1 });
       }
       expect(output.stdout).toContain('proc image=one\n');

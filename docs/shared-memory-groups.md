@@ -531,8 +531,8 @@ counters under Internals → Config → Kernel, as `kandelo.memory_group.count`
 and one `kandelo.memory_group.<id>.admission.*` and `.backing.*` block per
 live group. Opening or refreshing that view
 requests a new snapshot through `KernelHost.getKernelState()`; it creates no
-group. Inspection does not start programs in a group. `pageBytes` is 65,536,
-and a `backing` value of `unallocated` means the group has no backing yet.
+group. Inspection does not start programs in a group. Every size is in
+bytes, and a `backing` value of `unallocated` means the group has no backing yet.
 A machine replacement during inspection rejects the old response rather than
 showing another machine's counters. Errors remain visible in the Inspector.
 If a guest holds the allocator lock, the call rejects with `EAGAIN` instead of
@@ -542,15 +542,16 @@ A guest reads the same ledger from `/proc/kandelo/memgroups`.
 `admission` reports the kernel identity, effective limits and live/pending task,
 process, image, backing and quarantine counts. `backing` is `null` until backing
 exists; otherwise it reports allocator, shared-object, replica, native-observer
-and mapping-staging counters. It also reports `devicePinnedFrames`: the frames
+and mapping-staging counters. It also reports `devicePinnedBytes`: the memory
 device pins still hold (`kernel_device_pinned_frames`), which a kgpu device may
 still read or write and the allocator will not reuse. The kernel counts it over
 every group, so each record repeats the machine's one number; only the group
-that has the GPU can hold such pins. Page counts in these records use 64 KiB
-units, the kernel's granule. `allocatedPages` counts live pool allocations
-once; `sharedPages` counts unique object pages, not the sum across aliases.
-`physicalExtentPages` is the current common buffer capacity,
-`highWaterPages` is the allocator high-water mark and `maximumPages` is the
+that has the GPU can hold such pins. Every size in these records is in bytes.
+The kernel accounts in 64 KiB granules, so each is a multiple of 65,536, but
+the granule is not part of the record. `allocatedBytes` counts live pool
+allocations once; `sharedBytes` counts unique object memory, not the sum
+across aliases. `physicalExtentBytes` is the current common buffer capacity,
+`highWaterBytes` is the allocator high-water mark and `maximumBytes` is the
 group's reserved budget. A backing stays available for reuse while its group
 lives; returning pages to the allocator does not shrink its buffer, and the
 kernel drops the whole backing when the group ends.
@@ -841,8 +842,8 @@ allocation in one does not move the other. An exec generation counts only its
 own table. `PROT_NONE` still names a frame, so it stays resident. Discarding
 advice, including `MADV_DONTNEED`, does not remove the entry. Unmap removes
 the entry but does not shrink the extent and does not forget a frame that the
-pool still charges. Control pages, scratch, pool high-water, `maximum_pages`,
-and group-wide `allocatedPages` are not this number.
+pool still charges. Control pages, scratch, pool high-water, the group's
+budget and group-wide `allocatedBytes` are not this number.
 
 A live ordinary process has no page table of guest frames. Its `VmRSS` line
 is `0 kB`. That zero is the count of resident guest frames, so it is not the

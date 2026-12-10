@@ -98,15 +98,15 @@ test('copies live group accounting and unique shared storage through the public 
     }, { root, out });
     writeFileSync(info.outputPath('result.json'), JSON.stringify({ engine: info.project.name, inputs, result, pageErrors }, null, 2) + '\n');
     expect(result.initial).toEqual([]);
-    expect(result.live?.admission).toMatchObject({ maximumPages: 2048, maximumProcesses: 4, maximumTasks: 8,
+    expect(result.live?.admission).toMatchObject({ maximumBytes: 2048 * 65536, maximumProcesses: 4, maximumTasks: 8,
         processes: 1, tasks: 1, images: 1, quarantinedTasks: 0 });
-    expect(result.live?.backing).toMatchObject({ images: 1, replicas: 1, sharedObjects: 1, sharedPages: 2, sharedImageReferences: 1 });
+    expect(result.live?.backing).toMatchObject({ images: 1, replicas: 1, sharedObjects: 1, sharedBytes: 2 * 65536, sharedImageReferences: 1 });
     // Each read is a new point-in-time snapshot: the blocked read can acquire a
     // pending completion between replies. Earlier copied state must stay intact,
     // while both snapshots describe the same live group and shared storage.
     expect(result.live).toEqual(result.liveSnapshot);
     expect(result.reread?.admission).toEqual(result.live?.admission);
-    expect(result.reread?.backing).toMatchObject({ images: 1, replicas: 1, sharedObjects: 1, sharedPages: 2, sharedImageReferences: 1 });
+    expect(result.reread?.backing).toMatchObject({ images: 1, replicas: 1, sharedObjects: 1, sharedBytes: 2 * 65536, sharedImageReferences: 1 });
     expect(result.frozen).toBe(true);
     expect(result.code).toBe(0);
     // Every image, replica and shared object retired: the kernel dropped the

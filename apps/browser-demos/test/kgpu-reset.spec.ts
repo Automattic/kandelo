@@ -80,7 +80,7 @@ test('webgl_context_loss_reports_reset_and_restarts', async ({ page }, info) => 
         });
         const pinned = async (): Promise<number> => {
             for (let attempt = 0; ; attempt++) {
-                try { return (await host.getMemoryGroupUsage())[0]?.backing?.devicePinnedFrames ?? 0; }
+                try { return (await host.getMemoryGroupUsage())[0]?.backing?.devicePinnedBytes ?? 0; }
                 catch (error) {
                     if (attempt >= 100 || !/EAGAIN/.test(String(error))) throw error;
                     await new Promise(resolve => setTimeout(resolve, 10));

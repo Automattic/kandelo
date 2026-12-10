@@ -310,15 +310,16 @@ function makeVfs(
 // ── LiveKernelHost ─────────────────────────────────────────────────────
 
 describe("LiveKernelHost: optional memory-group inspection", () => {
+  const MiB = 1024 * 1024;
   const snapshot = () => validateMemoryGroupUsage({
-    admission: { group: 7, maximumPages: 8192, maximumProcesses: 100, maximumTasks: 200,
+    admission: { group: 7, maximumBytes: 512 * MiB, maximumProcesses: 100, maximumTasks: 200,
       processes: 4, tasks: 5, quarantinedTasks: 1, backings: 1, images: 4, accepting: true },
     backing: { group: 7, images: 3, replicas: 8, exposedReplicas: 2, quarantinedReplicas: 1,
-      allocatedPages: 96, pendingWaitDrains: 1, nativeObservers: 2, mappingStagingBytes: 1024,
-      retainedMappingReferences: 6, sharedObjects: 1, sharedPages: 4, sharedImageReferences: 5,
-      maximumPages: 8192, highWaterPages: 120, physicalExtentPages: 128,
+      allocatedBytes: 6 * MiB, pendingWaitDrains: 1, nativeObservers: 2, mappingStagingBytes: 1024,
+      retainedMappingReferences: 6, sharedObjects: 1, sharedBytes: 262144, sharedImageReferences: 5,
+      maximumBytes: 512 * MiB, highWaterBytes: 7 * MiB, physicalExtentBytes: 8 * MiB,
       pausedImages: 1, unacknowledgedReplicas: 1, waitQueueLock: 0, waitQueueNodes: 2,
-      pendingCompletions: 1, devicePinnedFrames: 0 },
+      pendingCompletions: 1, devicePinnedBytes: 0 },
   })!;
 
   it("reads unique group counters only on request and leaves SDK snapshots unchanged", async () => {
@@ -330,22 +331,24 @@ describe("LiveKernelHost: optional memory-group inspection", () => {
     const values = Object.fromEntries((await host.getKernelState()).map(row => [row.k, row.v]));
     expect(values).toMatchObject({
       "kandelo.memory_group.count": "1",
-      "kandelo.memory_group.pageBytes": "65536",
       "kandelo.memory_group.7.admission.group": "7",
       "kandelo.memory_group.7.admission.accepting": "true",
-      "kandelo.memory_group.7.backing.allocatedPages": "96",
-      "kandelo.memory_group.7.backing.sharedPages": "4",
+      "kandelo.memory_group.7.admission.maximumBytes": String(512 * MiB),
+      "kandelo.memory_group.7.backing.allocatedBytes": String(6 * MiB),
+      "kandelo.memory_group.7.backing.sharedBytes": "262144",
       "kandelo.memory_group.7.backing.sharedImageReferences": "5",
-      "kandelo.memory_group.7.backing.physicalExtentPages": "128",
+      "kandelo.memory_group.7.backing.physicalExtentBytes": String(8 * MiB),
       "kandelo.memory_group.7.backing.mappingStagingBytes": "1024",
     });
     expect(inspect).toHaveBeenCalledTimes(1);
-    values["kandelo.memory_group.7.backing.sharedPages"] = "999";
-    expect(usage.backing?.sharedPages).toBe(4);
+    values["kandelo.memory_group.7.backing.sharedBytes"] = "999";
+    expect(usage.backing?.sharedBytes).toBe(262144);
     inspect.mockResolvedValueOnce([{ ...usage, backing: null }]);
     const fresh = await host.getKernelState();
     expect(fresh).toContainEqual({ k: "kandelo.memory_group.7.backing", v: "unallocated" });
-    expect(fresh.some(row => row.k === "kandelo.memory_group.7.backing.sharedPages")).toBe(false);
+    expect(fresh.some(row => row.k === "kandelo.memory_group.7.backing.sharedBytes")).toBe(false);
+    // Every size is in bytes: no row states a page count or a page size.
+    expect(fresh.filter(row => /page/i.test(row.k))).toEqual([]);
   });
 
   // Each live group keeps its own counters under its kernel id: none are
@@ -353,7 +356,7 @@ describe("LiveKernelHost: optional memory-group inspection", () => {
   it("lists every live group's counters under its own id", async () => {
     const first = snapshot();
     const second = validateMemoryGroupUsage({
-      admission: { ...first.admission, group: 9, maximumPages: 1024, processes: 2, tasks: 2, quarantinedTasks: 0 },
+      admission: { ...first.admission, group: 9, maximumBytes: 64 * MiB, processes: 2, tasks: 2, quarantinedTasks: 0 },
       backing: null,
     })!;
     const host = new LiveKernelHost();
@@ -363,13 +366,12 @@ describe("LiveKernelHost: optional memory-group inspection", () => {
     expect(values).toMatchObject({
       "kandelo.memory_group.count": "2",
       "kandelo.memory_group.7.admission.processes": "4",
-      "kandelo.memory_group.7.admission.maximumPages": "8192",
-      "kandelo.memory_group.7.backing.allocatedPages": "96",
+      "kandelo.memory_group.7.admission.maximumBytes": String(512 * MiB),
+      "kandelo.memory_group.7.backing.allocatedBytes": String(6 * MiB),
       "kandelo.memory_group.9.admission.processes": "2",
-      "kandelo.memory_group.9.admission.maximumPages": "1024",
+      "kandelo.memory_group.9.admission.maximumBytes": String(64 * MiB),
       "kandelo.memory_group.9.backing": "unallocated",
     });
-    expect(rows.filter(row => row.k === "kandelo.memory_group.pageBytes")).toHaveLength(1);
     expect(new Set(rows.map(row => row.k)).size).toBe(rows.length);
   });
 
