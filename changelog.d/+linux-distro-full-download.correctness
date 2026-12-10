@@ -1,0 +1,1 @@
+Linux can boot in the browser when a host serves only complete disk images. Kandelo verifies the full download before using it and continues to read on demand from hosts that support byte ranges.

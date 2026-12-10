@@ -125,10 +125,13 @@ under `__kandelo_linux_run/v0.3.0-261130-3ef745b/`. The credits link to the
 source index. A build with the source directory absent omits the release
 assets. A build with incomplete or mismatched inputs fails.
 
-Serve that directory at the app's deployment path with HTTP Range support.
-Serve EROFS images and source archives with identity encoding, including
-for range requests. Their offsets and digests refer to the original bytes.
-Keep the files at their versioned URLs for the lifetime of the release.
+Serve that directory at the app's deployment path. HTTP Range support lets
+the browser read just the parts of the EROFS image it needs. If the server
+returns the whole image, Kandelo verifies its size and SHA-256 and reads
+from a local browser URL. The full download starts only after Linux consent.
+Serve EROFS images and source archives with identity encoding for range
+requests. Their offsets and digests refer to the original bytes. Keep the
+files at their versioned URLs for the lifetime of the release.
 
 [Unkernel release]: https://github.com/pithings/unkernel/releases/tag/v0.3.0-261130-3ef745b
 [pinned kernel build and patches]: https://github.com/pithings/unkernel/tree/v0.3.0-261130-3ef745b/kernel
