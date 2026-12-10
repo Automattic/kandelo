@@ -75,9 +75,12 @@ async function leaveDetachedTmuxSession(page: Page, cycle: number): Promise<void
 }
 
 test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress survive repeated constrained-budget switches", async ({ page }, info) => {
-  // Four complete cycles can exceed twenty minutes on slower runners. Each
-  // boot and activity still has its own deadline throughout the run.
-  test.setTimeout(1_500_000);
+  const cycles = 4;
+  const startupBudgetMs = 5 * 60_000;
+  const cycleBudgetMs = 9 * 60_000;
+  // Reserve time for startup and bound each complete switch cycle. Each activity also has
+  // its own deadline so a stalled service fails at the affected step.
+  test.setTimeout(startupBudgetMs + cycles * cycleBudgetMs);
   const required = process.env.KANDELO_MEMORY_SWITCH_REQUIRED === "1";
   // This follows the same external-data boundary as the Quake demo spec.
   const archive = await fetch(QUAKE_ZIP_URL, { method: "HEAD" }).catch(() => null);
@@ -105,7 +108,7 @@ test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress s
   // history.pushState also emits framenavigated, and timeOrigin precision can
   // vary. This document token changes on a real navigation or crash reload.
   const realmId = await memoryBoundaryRealmId(page);
-  for (let cycle = 0; cycle < 4; cycle++) {
+  const runCycle = async (cycle: number) => {
     if (cycle > 0) await launch(page, "fbDOOM", "doom");
     await expectGameFrame(page);
     await launch(page, "Quake (software)", "quake");
@@ -277,5 +280,8 @@ test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress s
     expect(runtimeFailures).toEqual([]);
     expect(await memoryBoundaryRealmId(page),
       "demo switching must preserve the original browser realm").toBe(realmId);
+  };
+  for (let cycle = 0; cycle < cycles; cycle++) {
+    await test.step(`Switch cycle ${cycle + 1}`, () => runCycle(cycle), { timeout: cycleBudgetMs });
   }
 });
