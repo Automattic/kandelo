@@ -296,14 +296,15 @@ Decided with the maintainer:
   platform and whether Kandelo's Ruby reports its platform as Ruby does
   elsewhere. A fork patch or upstream change comes only if that fails.
 
-Open:
-
-1. **Who publishes the base image.** A workflow's `GITHUB_TOKEN` can push
-   only to its own organization's packages. The base image could be built
-   by the fork's `Dockerfile` itself, from an Automattic/kandelo commit (one
-   workflow, no token, but every image build rebuilds Kandelo), by a
-   workflow in Automattic/kandelo holding a `kandelo-dev` token, or by a
-   small `kandelo-dev` repository that builds a pinned Kandelo commit.
+- **Who publishes the base image.** `kandelo-dev/brew`'s `docker.yml`
+  builds it in a job before the `brew` image, from a pinned
+  Automattic/kandelo commit. Automattic/kandelo is public, so the checkout
+  needs no token, and the job pushes to `ghcr.io/kandelo-dev` with the
+  fork's own `GITHUB_TOKEN`. The fork's `docker.yml` needs a patch anyway:
+  upstream's runs only when `github.repository_owner == 'Homebrew'`, tags
+  `ghcr.io/homebrew/...`, and builds one image per Ubuntu release. The tap
+  is not used: its workflows are only the ones `brew tap-new` generates.
+  Moving to a newer Kandelo is a commit to the fork that changes the pin.
 
 ## Validation plan
 
@@ -333,6 +334,6 @@ tap. The sdk-sandbox Linux CI job (Landlock) covers delegation on Linux.
 3. Base image Dockerfile and build script, multi-arch.
 4. The fork's `Dockerfile` on the base image, as a `kandelo-dev/brew` patch.
 5. The local runner-replay test above.
-6. Publishing: the base image (open question 1), then the fork's
-   `docker.yml`.
+6. The fork's `docker.yml`: a base image job from the pinned Kandelo
+   commit, then the `brew` image.
 7. The tap's `tests.yml` image name.
