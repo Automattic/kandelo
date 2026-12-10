@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { extractZipEntry, parseZipCentralDirectory } from "../../src/vfs/zip";
 import { cargoProjectFiles, cargoProjectBinaryFiles } from "./cargo-project";
-import { tryResolveBinary, tryResolveBinaries } from "../../src/binary-resolver";
+import { resolveBinary, tryResolveBinary, tryResolveBinaries } from "../../src/binary-resolver";
 
 export function resolveRustCargoArtifacts(): Array<string | null> {
   const bundle = process.env.KANDELO_GUEST_RUST_SDK_BUNDLE;
@@ -19,7 +20,7 @@ export function resolveRustCargoArtifacts(): Array<string | null> {
 }
 
 export async function createRustCargoImage(bundle: Uint8Array, extraFiles: Record<string, string | Uint8Array> = {}) {
-  const fs = KandeloImageFs.create();
+  const fs = KandeloImageFs.create(readFileSync(resolveBinary("kandelo_image_module32.wasm")));
   fs.setImageCapacity(6 * 1024 ** 3);
   const directories = new Set<string>();
   function mkdir(path: string, mode = 0o755) {

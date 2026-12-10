@@ -18,7 +18,7 @@ test.beforeAll(async () => {
   test.setTimeout(900_000);
   directory = mkdtempSync(join(process.env.KANDELO_AGENT_SCRATCH_DIR ?? tmpdir(), "kandelo-browser-backtrace-"));
   const program = readFileSync(buildRustBacktraceFixture(directory));
-  const image = KandeloImageFs.create();
+  const image = KandeloImageFs.create(readFileSync(resolveBinary("kandelo_image_module32.wasm")));
   image.mkdir("/usr");
   image.mkdir("/usr/bin");
   image.writeFile(guest, program, 0o755);
