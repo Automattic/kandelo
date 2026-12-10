@@ -110,6 +110,7 @@ depends_on = [
   "modeset-docs@0.1.0",
   "sdl2-demo-docs@0.1.0",
   "kandelo-exchange-docs@0.1.0",
+  "kandelo-memgroup-docs@0.1.0",
   "linux-run@0.1.0",
   "linux-run-docs@0.1.0",
   "wasm-fork-instrument-docs@0.1.0",

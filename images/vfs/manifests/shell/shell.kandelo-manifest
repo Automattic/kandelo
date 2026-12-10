@@ -367,6 +367,7 @@ lazy-archive url=kandelo-lazy:programs/wasm32/jq-docs.zip base=/usr required=sha
 lazy-archive url=kandelo-lazy:programs/wasm32/kandelo-cc-docs.zip base=/usr required=share/man/man1/kandelo-cc.1 package=kandelo-cc-docs id=kandelo-cc-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/kandelo-desktop-docs.zip base=/usr required=share/man/man1/kandelo-terminal.1 package=kandelo-desktop-docs id=kandelo-desktop-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/kandelo-exchange-docs.zip base=/usr required=share/man/man1/kandelo-exchange.1 package=kandelo-exchange-docs id=kandelo-exchange-docs
+lazy-archive url=kandelo-lazy:programs/wasm32/kandelo-memgroup-docs.zip base=/usr required=share/man/man1/kandelo-memgroup.1 package=kandelo-memgroup-docs id=kandelo-memgroup-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/less-docs.zip base=/usr required=share/man/man1/less.1 package=less-docs id=less-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/lhasa-docs.zip base=/usr required=share/man/man1/lha.1 package=lhasa-docs id=lhasa-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/linux-run-docs.zip base=/usr required=share/man/man1/linux-run.1 package=linux-run-docs id=linux-run-docs

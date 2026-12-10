@@ -590,6 +590,10 @@ name = "kandelo-memgroup"
 class = "platform"
 
 [[packages]]
+name = "kandelo-memgroup-docs"
+class = "browser-product"
+
+[[packages]]
 name = "linux-run"
 class = "browser-product"
 
