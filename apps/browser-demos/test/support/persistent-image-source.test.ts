@@ -9,6 +9,9 @@ test("image source streams uncached bytes and rejects later image requests witho
     if (request.url === "/assets/image.kandelo-disk?version=1") {
       response.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": bytes.length });
       response.end(bytes);
+    } else if (request.url === "/assets/image.kandelo-disk?import&url") {
+      response.writeHead(200, { "Content-Type": "text/javascript" });
+      response.end('export default "/assets/image.kandelo-disk";');
     } else if (request.url === "/styles.css" && request.headers.accept?.includes("text/css")) {
       response.writeHead(200, { "Content-Type": "text/css" }).end("body { color: black; }");
     } else { response.writeHead(200).end("other asset"); }
@@ -35,12 +38,21 @@ test("image source streams uncached bytes and rejects later image requests witho
     assert.equal(refusedVariant.status, 503);
     await refusedVariant.arrayBuffer();
     assert.deepEqual(source.observations(), { imageRequests: 3, refusedImageRequests: 2 });
+    const moduleUrl = new URL("/assets/image.kandelo-disk?import&url", source.url);
+    const urlModule = await fetch(moduleUrl);
+    assert.equal(urlModule.status, 200);
+    assert.equal(await urlModule.text(), 'export default "/assets/image.kandelo-disk";');
+    assert.deepEqual(source.observations(), { imageRequests: 3, refusedImageRequests: 2 });
+    moduleUrl.searchParams.set("cacheBust", "disk-variant");
+    const refusedModuleVariant = await fetch(moduleUrl);
+    assert.equal(refusedModuleVariant.status, 503);
+    await refusedModuleVariant.arrayBuffer();
     const other = await fetch(new URL("/assets/program.wasm", source.url));
     assert.equal(await other.text(), "other asset");
     const stylesheet = await fetch(new URL("/styles.css", source.url), { headers: { Accept: "text/css,*/*;q=0.1" } });
     assert.equal(stylesheet.headers.get("Content-Type"), "text/css");
     assert.equal(await stylesheet.text(), "body { color: black; }");
-    assert.deepEqual(source.observations(), { imageRequests: 3, refusedImageRequests: 2 });
+    assert.deepEqual(source.observations(), { imageRequests: 4, refusedImageRequests: 3 });
   } finally {
     await source.close();
     await new Promise<void>((resolve, reject) => { upstream.close(error => error ? reject(error) : resolve()); upstream.closeAllConnections(); });
