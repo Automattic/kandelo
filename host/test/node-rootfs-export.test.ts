@@ -384,11 +384,12 @@ describe("NodeKernelHost rootfs export contract", () => {
       let exported: Uint8Array;
       try {
         await first.init(asArrayBuffer(kernel));
-        const staged = new Uint8Array([9, 8, 7, 6]);
-        await first.writeFileToVfs("/var/lib/ingested", staged, 0o620);
+        const source = Buffer.from([0, 9, 8, 7, 6, 0]);
+        await first.writeFileToVfs("/var/lib/ingested", source.subarray(1, -1), 0o620);
         await expect(
           first.readFileFromVfs("/var/lib/ingested"),
-        ).resolves.toEqual(staged);
+        ).resolves.toEqual(Uint8Array.of(9, 8, 7, 6));
+        expect([...source]).toEqual([0, 9, 8, 7, 6, 0]);
         exported = await first.exportRootfsImage();
       } finally {
         await first.destroy();
