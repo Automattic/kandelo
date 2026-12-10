@@ -40,7 +40,6 @@ use crate::ofd::FileType;
 use crate::pipe::{AncillaryFds, IntoAncillaryFds, PipeBuffer, DEFAULT_PIPE_CAPACITY};
 use crate::process::{HostAppendOutcome, HostIO, Process};
 use crate::signal::SignalHandler;
-use crate::socket::UnixDgramEndpoint;
 use wasm_posix_shared::mmap::MAP_ANONYMOUS;
 use wasm_posix_shared::signal::{
     NSIG, SIGKILL, SIGSTOP, SIGXFSZ, SIG_BLOCK, SIG_DFL, SIG_IGN, SIG_SETMASK, SIG_UNBLOCK,
@@ -3936,6 +3935,9 @@ pub fn drain_deferred_scm_rights_releases(
         if let Some(handle) = released.secondary_host_close {
             let _ = host.host_close(handle);
         }
+        if let Some(handle) = released.network_close {
+            let _ = host.host_net_close(handle);
+        }
         apply_dri_release_effects(0, released.dri_effects, host);
     }
 }
@@ -3972,6 +3974,7 @@ pub fn validate_scm_rights_transfer_metadata(
     host_handle: i64,
 ) -> Result<(), Errno> {
     match file_type {
+        FileType::Socket if host_handle < 0 => Ok(()),
         FileType::Socket | FileType::Epoll => Err(Errno::EOPNOTSUPP),
         FileType::Regular if host_handle < 0 => {
             crate::descriptor_backing::is_live_managed_ofd(file_type, host_handle)
@@ -4091,6 +4094,10 @@ pub fn snapshot_scm_rights_fd(
             return Err(Errno::EOPNOTSUPP);
         }
     }
+    if ofd.file_type == FileType::Socket {
+        let index = crate::socket::SocketTable::index_from_ofd_handle(ofd.host_handle)?;
+        in_flight.socket_snapshot = Some(proc.sockets.transfer_at(index)?);
+    }
     in_flight.prime_bo = prime_bo;
     in_flight.dri_snapshot = dri_snapshot;
     in_flight.sync_state = ofd.dri_state.as_deref()
@@ -4109,6 +4116,9 @@ pub fn validate_scm_rights_in_flight_fd(
     entry: &crate::pipe::InFlightFd,
 ) -> Result<(), Errno> {
     validate_scm_rights_transfer_metadata(entry.file_type, entry.host_handle)?;
+    if (entry.file_type == FileType::Socket) != entry.socket_snapshot.is_some() {
+        return Err(Errno::EOPNOTSUPP);
+    }
     match entry.file_type {
         FileType::Pipe if entry.host_handle < 0 => {
             let pipe_idx = decode_scm_rights_kernel_pipe_handle(entry.host_handle)?;
@@ -4177,6 +4187,7 @@ pub fn install_scm_rights_fds_with_flags(proc: &mut Process, in_flight: impl Int
     if new_fds.try_reserve_exact(in_flight.len()).is_err() { return new_fds; }
     for mut entry in in_flight {
         if !entry.owns_reference() || validate_scm_rights_in_flight_fd(&entry).is_err() { continue; }
+        if entry.retained_socket().is_some() && proc.sockets.prepare_additional(1).is_err() { continue; }
         let fd = match proc.fd_table.reserve() { Ok(fd) => fd, Err(_) => continue };
         let prepared = proc.ofd_table.prepare_transferred(entry.ofd_id, entry.file_id, entry.file_type,
             entry.status_flags, entry.host_handle, entry.offset, entry.shared_state(), entry.path.clone());
@@ -4203,7 +4214,11 @@ pub fn install_scm_rights_fds_with_flags(proc: &mut Process, in_flight: impl Int
         if let Some(state) = entry.take_dri_state() {
             prepared.value_mut().dri_state = Some(state);
         }
-        let index = proc.ofd_table.publish(prepared, entry.host_handle);
+        let handle = match entry.take_socket() {
+            Some(endpoint) => -(proc.sockets.publish_endpoint(endpoint) as i64 + 1),
+            None => entry.host_handle,
+        };
+        let index = proc.ofd_table.publish(prepared, handle);
         proc.fd_table.install_reserved(fd, OpenFileDescRef(index), fd_flags).expect("received descriptor reservation changed");
         entry.transfer_reference();
         new_fds.push(fd);
@@ -4464,18 +4479,7 @@ fn release_ofd_reference_with_preclosed(
             }
             FileType::Socket => {
                 let sock_idx = (-(host_handle + 1)) as usize;
-                let unix_dgram_send_state_changed =
-                    proc.sockets.get(sock_idx).is_some_and(|sock| {
-                        sock.domain == crate::socket::SocketDomain::Unix
-                            && sock.sock_type == crate::socket::SocketType::Dgram
-                    });
                 if let Some(sock) = proc.sockets.get(sock_idx) {
-                    if sock.bind_path.is_some() {
-                        let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-                        // WHY: bind_path is only the original sockaddr and may
-                        // have been renamed then reused by another endpoint.
-                        registry.remove_owner_exact(proc.pid, sock_idx);
-                    }
                     if sock.domain == crate::socket::SocketDomain::Inet
                         && sock.sock_type == crate::socket::SocketType::Dgram
                     {
@@ -4497,70 +4501,9 @@ fn release_ofd_reference_with_preclosed(
                             crate::socket::tcp6_unregister(proc.pid, sock_idx);
                         }
                     }
-                    // Connected AF_INET socket: drop one cross-process ref
-                    // (fork/spawn share host_net_handle by value). Only the
-                    // last close actually tears down the host connection —
-                    // otherwise a parent that closed first would kill its
-                    // child's view of the socket.
-                    if let Some(net_handle) = sock.host_net_handle {
-                        if crate::socket::host_net_handle_close_ref(net_handle) {
-                            let _ = host.host_net_close(net_handle);
-                        }
-                    }
-                    // Drop our reference to the shared listener backlog (if any).
-                    // The slot is freed when the last process holding the
-                    // listener closes it.
-                    if let Some(shared_idx) = sock.shared_backlog_idx {
-                        unsafe {
-                            crate::socket::shared_listener_backlog_table().dec_ref(shared_idx)
-                        };
-                    }
-                    let orderly_tcp_close = matches!(
-                        (sock.domain, sock.sock_type),
-                        (
-                            crate::socket::SocketDomain::Inet | crate::socket::SocketDomain::Inet6,
-                            crate::socket::SocketType::Stream,
-                        )
-                    );
-                    if let Some(send_idx) = sock.send_buf_idx {
-                        let pipe = unsafe { crate::pipe::global_pipe_table().get_mut(send_idx) };
-                        if let Some(pipe) = pipe {
-                            pipe.close_write_end();
-                            unsafe { crate::pipe::global_pipe_table().free_if_closed(send_idx) };
-                        }
-                    }
-                    if let Some(recv_idx) = sock.recv_buf_idx {
-                        let pipe = unsafe { crate::pipe::global_pipe_table().get_mut(recv_idx) };
-                        if let Some(pipe) = pipe {
-                            if orderly_tcp_close {
-                                pipe.close_read_end_orderly();
-                            } else {
-                                pipe.close_read_end();
-                            }
-                            unsafe { crate::pipe::global_pipe_table().free_if_closed(recv_idx) };
-                        }
-                    }
                 }
-                // `peer_idx` names a slot in the owning process's socket
-                // table, so clear references before freeing the slot: a later
-                // allocation must not receive data intended for the closed
-                // endpoint. An AF_UNIX datagram association with a peer in
-                // another process records that owner, and the same slot number
-                // means nothing in this table, so it must survive untouched.
-                for peer_idx in 0..proc.sockets.len() {
-                    if let Some(peer) = proc.sockets.get_mut(peer_idx) {
-                        if peer.peer_owner_pid.is_none() && peer.peer_idx == Some(sock_idx) {
-                            peer.peer_idx = None;
-                        }
-                    }
-                }
-                proc.sockets.free(sock_idx);
-                // Closing either endpoint can invalidate a process-local
-                // AF_UNIX datagram association. Retry blocked sends and
-                // readiness waits so they observe ECONNREFUSED/EPERM instead
-                // of waiting until an unrelated timeout.
-                if unix_dgram_send_state_changed {
-                    crate::wakeup::push_datagram_writable();
+                if let Some(handle) = proc.sockets.retire(sock_idx) {
+                    let _ = host.host_net_close(handle);
                 }
             }
             FileType::EventFd => {
@@ -5453,11 +5396,12 @@ pub fn sys_read(
             let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
             let domain = sock.domain;
             let sock_type = sock.sock_type;
-            let shut_rd = socket_read_shutdown(sock);
+            let shut_rd = socket_read_shutdown(&sock);
             if shut_rd {
                 return Ok(0);
             }
             if sock_type != SocketType::Stream {
+                drop(sock);
                 return sys_recv(proc, host, fd, buf, 0);
             }
             match domain {
@@ -6038,12 +5982,13 @@ pub fn sys_write(
             let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
             let domain = sock.domain;
             let sock_type = sock.sock_type;
-            let shut_wr = socket_write_shutdown(sock);
+            let shut_wr = socket_write_shutdown(&sock);
             if shut_wr {
                 proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
                 return Err(Errno::EPIPE);
             }
             if sock_type != SocketType::Stream {
+                drop(sock);
                 return sys_send(proc, host, fd, buf, 0);
             }
             match domain {
@@ -7230,7 +7175,7 @@ impl TransferOutput {
             return Ok(requested);
         };
         let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
-        if socket_write_shutdown(sock) {
+        if socket_write_shutdown(&sock) {
             proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
             return Err(Errno::EPIPE);
         }
@@ -12782,12 +12727,14 @@ pub fn sys_socketpair(
         Err(error) => { proc.cancel_descriptor(first); return Err(error); }
     };
     let prepared_sockets = (|| {
-        let first = SocketInfo::try_new(SocketDomain::Unix, stype, 0)?;
-        let second = SocketInfo::try_new(SocketDomain::Unix, stype, 0)?;
+        use crate::socket::PreparedSocketEndpoint;
+
+        let first = PreparedSocketEndpoint::new(SocketInfo::try_new(SocketDomain::Unix, stype, 0)?)?;
+        let second = PreparedSocketEndpoint::new(SocketInfo::try_new(SocketDomain::Unix, stype, 0)?)?;
         proc.sockets.prepare_additional(2)?;
         Ok((first, second))
     })();
-    let (mut sock_a, mut sock_b) = match prepared_sockets {
+    let (endpoint_a, endpoint_b) = match prepared_sockets {
         Ok(sockets) => sockets,
         Err(error) => {
             proc.cancel_descriptor(first);
@@ -12813,6 +12760,8 @@ pub fn sys_socketpair(
         None
     };
 
+    let mut sock_a = endpoint_a.borrow_mut();
+    let mut sock_b = endpoint_b.borrow_mut();
     sock_a.state = SocketState::Connected;
     sock_a.peer_cred = Some(socket_peer_cred(proc));
 
@@ -12828,24 +12777,14 @@ pub fn sys_socketpair(
         sock_b.global_pipes = true;
     }
 
-    let sock_a_idx = proc.sockets.publish_prepared(sock_a);
-    let sock_b_idx = proc.sockets.publish_prepared(sock_b);
+    drop(sock_a);
+    drop(sock_b);
+    let sock_a_idx = proc.sockets.publish_prepared(endpoint_a);
+    let sock_b_idx = proc.sockets.publish_prepared(endpoint_b);
 
-    // Set peer indices. Both halves record the peer's slot -- a stream pair
-    // needs it too, for MSG_OOB -- and a datagram pair's endpoint identity is
-    // what the send and receive filters compare. `unix_dgram_peer` is the one
-    // that must not answer for a stream socket, and it enforces that itself.
-    let endpoint_a = unix_dgram_endpoint_in(proc, sock_a_idx)?;
-    let endpoint_b = unix_dgram_endpoint_in(proc, sock_b_idx)?;
-    let owner_pid = proc.pid;
-    proc.sockets
-        .get_mut(sock_a_idx)
-        .unwrap()
-        .set_unix_dgram_peer(owner_pid, endpoint_b);
-    proc.sockets
-        .get_mut(sock_b_idx)
-        .unwrap()
-        .set_unix_dgram_peer(owner_pid, endpoint_a);
+    if stype == SocketType::Dgram {
+        proc.sockets.link_local_peers(sock_a_idx, sock_b_idx);
+    }
 
     let fd_flags = if sock_type & SOCK_CLOEXEC != 0 { FD_CLOEXEC } else { 0 };
     let fd0 = proc.publish_descriptor(first, -((sock_a_idx as i64) + 1), fd_flags);
@@ -13268,13 +13207,13 @@ fn udp_bind_socket(
     addr: [u8; 4],
     port: u16,
 ) -> Result<(), Errno> {
-    if !bind_device_allows_ipv4(proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?, addr, true) {
+    if !bind_device_allows_ipv4(&*proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?, addr, true) {
         return Err(Errno::EADDRNOTAVAIL);
     }
 
     let reuse_addr = {
         let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
-        udp_reuse_addr(sock)
+        udp_reuse_addr(&sock)
     };
     let assigned_port = if port == 0 {
         allocate_udp_ephemeral_port(proc, sock_idx, addr, reuse_addr)?
@@ -13289,7 +13228,7 @@ fn udp_bind_socket(
         }
     }
 
-    let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+    let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
     sock.bind_addr = addr;
     sock.bind_port = assigned_port;
     if sock.state == crate::socket::SocketState::Unbound {
@@ -13370,7 +13309,7 @@ fn udp_take_socket_error(proc: &mut Process, sock_idx: usize) -> Result<(), Errn
     if err == 0 {
         return Ok(());
     }
-    if let Some(sock) = proc.sockets.get_mut(sock_idx) {
+    if let Some(mut sock) = proc.sockets.get_mut(sock_idx) {
         sock.connect_error = 0;
     }
     Err(Errno::from_u32(err).unwrap_or(Errno::EIO))
@@ -13449,7 +13388,7 @@ pub fn sys_setsockopt_ipv4_multicast(
         return Err(Errno::ENOTSOCK);
     }
     let sock_idx = (-(ofd.host_handle + 1)) as usize;
-    let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+    let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
     if sock.domain != SocketDomain::Inet || sock.sock_type != SocketType::Dgram {
         return Err(Errno::ENOPROTOOPT);
     }
@@ -13466,7 +13405,7 @@ pub fn sys_setsockopt_ipv4_multicast(
 
     match optname {
         IP_ADD_MEMBERSHIP | MCAST_JOIN_GROUP => {
-            let membership = ipv4_multicast_membership_mut(sock, group, interface_addr, None)?;
+            let membership = ipv4_multicast_membership_mut(&mut sock, group, interface_addr, None)?;
             membership.any_source = true;
             sock.set_option(IPPROTO_IP, optname, 1)?;
             Ok(())
@@ -13479,7 +13418,7 @@ pub fn sys_setsockopt_ipv4_multicast(
         }
         IP_BLOCK_SOURCE | MCAST_BLOCK_SOURCE => {
             let source = source.ok_or(Errno::EINVAL)?;
-            let membership = ipv4_multicast_membership_mut(sock, group, interface_addr, Some((source, true)))?;
+            let membership = ipv4_multicast_membership_mut(&mut sock, group, interface_addr, Some((source, true)))?;
             if !membership.blocked_sources.contains(&source) {
                 membership.blocked_sources.push(source);
             }
@@ -13500,7 +13439,7 @@ pub fn sys_setsockopt_ipv4_multicast(
         }
         IP_ADD_SOURCE_MEMBERSHIP | MCAST_JOIN_SOURCE_GROUP => {
             let source = source.ok_or(Errno::EINVAL)?;
-            let membership = ipv4_multicast_membership_mut(sock, group, interface_addr, Some((source, false)))?;
+            let membership = ipv4_multicast_membership_mut(&mut sock, group, interface_addr, Some((source, false)))?;
             if !membership.included_sources.contains(&source) {
                 membership.included_sources.push(source);
             }
@@ -13517,7 +13456,7 @@ pub fn sys_setsockopt_ipv4_multicast(
                 sock.ipv4_multicast_memberships[idx]
                     .included_sources
                     .retain(|s| *s != source);
-                ipv4_multicast_leave_if_empty(sock, idx);
+                ipv4_multicast_leave_if_empty(&mut sock, idx);
             }
             sock.set_option(IPPROTO_IP, optname, 1)?;
             Ok(())
@@ -13556,7 +13495,7 @@ fn udp_purge_unaccepted_datagrams(proc: &mut Process, sock_idx: usize) -> Result
     if !connected {
         return Ok(());
     }
-    let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+    let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
     sock.dgram_queue
         .retain(|d| d.src_addr == peer_addr && d.src_port == peer_port);
     Ok(())
@@ -13619,7 +13558,7 @@ fn udp_send_datagram(
         }
     }
     if !bind_device_allows_ipv4(
-        proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?,
+        &*proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?,
         dst_addr,
         false,
     ) {
@@ -13647,7 +13586,8 @@ fn udp_send_datagram(
 
         let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
         let loop_enabled = sock.get_option(IPPROTO_IP, IP_MULTICAST_LOOP).unwrap_or(1) != 0;
-        let outgoing_interface = udp_multicast_interface(sock, host);
+        let outgoing_interface = udp_multicast_interface(&sock, host);
+        drop(sock);
         if src_addr == [0; 4] {
             src_addr = outgoing_interface;
         }
@@ -13668,6 +13608,7 @@ fn udp_send_datagram(
             let accepts = proc
                 .sockets
                 .get(endpoint.sock_idx)
+                .as_ref()
                 .map(|sock| {
                     udp_socket_accepts_multicast_datagram(
                         sock,
@@ -13681,15 +13622,14 @@ fn udp_send_datagram(
             if !accepts {
                 continue;
             }
-            if let Some(target) = proc.sockets.get_mut(endpoint.sock_idx) {
-                udp_queue_datagram(target, || Ok(Datagram {
+            if let Some(mut target) = proc.sockets.get_mut(endpoint.sock_idx) {
+                udp_queue_datagram(&mut target, || Ok(Datagram {
                     data: crate::IoBuffer::copy_from(buf)?,
                     src_addr,
                     src_addr6: [0; 16],
                     dst_addr,
                     dst_addr6: [0; 16],
                     src_port,
-                    src_sock_idx: Some(sock_idx),
                     src_endpoint_id: 0,
                     ipv6_tclass: 0,
                     src_pid,
@@ -13705,7 +13645,7 @@ fn udp_send_datagram(
         return match host.host_udp_send(&src_addr, src_port, &dst_addr, dst_port, buf) {
             Ok(n) => Ok(n),
             Err(Errno::ECONNREFUSED) if state == SocketState::Connected => {
-                if let Some(sock) = proc.sockets.get_mut(sock_idx) {
+                if let Some(mut sock) = proc.sockets.get_mut(sock_idx) {
                     sock.connect_error = Errno::ECONNREFUSED as u32;
                 }
                 Ok(buf.len())
@@ -13723,20 +13663,20 @@ fn udp_send_datagram(
         let accepts = proc
             .sockets
             .get(endpoint.sock_idx)
+            .as_ref()
             .map(|sock| udp_socket_accepts_datagram(sock, src_addr, src_port))
             .unwrap_or(false);
         if !accepts {
             continue;
         }
-        if let Some(target) = proc.sockets.get_mut(endpoint.sock_idx) {
-            udp_queue_datagram(target, || Ok(Datagram {
+        if let Some(mut target) = proc.sockets.get_mut(endpoint.sock_idx) {
+            udp_queue_datagram(&mut target, || Ok(Datagram {
                 data: crate::IoBuffer::copy_from(buf)?,
                 src_addr,
                 src_addr6: [0; 16],
                 dst_addr,
                 dst_addr6: [0; 16],
                 src_port,
-                src_sock_idx: Some(sock_idx),
                 src_endpoint_id: 0,
                 ipv6_tclass: 0,
                 src_pid,
@@ -13750,7 +13690,7 @@ fn udp_send_datagram(
     }
 
     if !delivered && state == SocketState::Connected {
-        if let Some(sock) = proc.sockets.get_mut(sock_idx) {
+        if let Some(mut sock) = proc.sockets.get_mut(sock_idx) {
             sock.connect_error = Errno::ECONNREFUSED as u32;
         }
     }
@@ -13758,124 +13698,63 @@ fn udp_send_datagram(
     Ok(buf.len())
 }
 
-/// The machine-wide identity and credentials of one AF_UNIX datagram sender.
-///
-/// Carried as plain scalars so delivery into another process's socket table
-/// never needs a reference back to the sending `Process`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct UnixDgramSender {
-    endpoint: UnixDgramEndpoint,
-    uid: u32,
-    gid: u32,
-}
+/// Check a named AF_UNIX datagram target for both connect and send.
+fn check_unix_datagram_target(target: &crate::socket::SocketInfo, sender_id: u64) -> Result<(), Errno> {
+    use crate::socket::{SocketDomain, SocketState, SocketType};
 
-impl UnixDgramSender {
-    fn of(proc: &Process, sock_idx: usize) -> Result<Self, Errno> {
-        Ok(UnixDgramSender {
-            endpoint: unix_dgram_endpoint_in(proc, sock_idx)?,
-            uid: proc.real_uid(),
-            gid: proc.real_gid(),
-        })
+    if target.domain != SocketDomain::Unix
+        || target.sock_type != SocketType::Dgram
+        || !matches!(target.state, SocketState::Bound | SocketState::Connected)
+    {
+        return Err(Errno::ECONNREFUSED);
     }
+    if !unix_dgram_target_accepts_sender(target, sender_id) {
+        return Err(Errno::EPERM);
+    }
+    Ok(())
 }
 
-/// Name the socket endpoint currently occupying `sock_idx` in `owner`.
-///
-/// Always read fresh from the slot, never remembered, so the identity belongs
-/// to the socket that is there now.
-fn unix_dgram_endpoint_in(owner: &Process, sock_idx: usize) -> Result<UnixDgramEndpoint, Errno> {
-    let sock = owner.sockets.get(sock_idx).ok_or(Errno::ECONNREFUSED)?;
-    Ok(UnixDgramEndpoint {
-        pid: owner.pid,
-        sock_idx,
-        endpoint_id: sock.endpoint_id,
-    })
-}
-
-/// Queue one AF_UNIX datagram into a bound target socket, wherever its process
-/// lives.
-///
-/// Every refusal an AF_UNIX datagram send can report about its destination is
-/// decided here from the target's own state: wrong type or unbound is
-/// `ECONNREFUSED`, a target that selected another peer is `EPERM`, a read-shut
-/// target is `EPIPE`, and a full reliable queue is `EAGAIN`. Keeping them in
-/// one place is what lets the cross-process path report the same errno the
-/// process-local path would.
-fn unix_dgram_deliver(
-    target: &mut crate::socket::SocketInfo,
-    destination: UnixDgramEndpoint,
-    sender: UnixDgramSender,
+fn send_unix_datagram(
+    proc: &Process,
+    src_sock_idx: usize,
+    destination_id: u64,
     buf: &[u8],
     ancillary_fds: AncillaryFds,
 ) -> Result<usize, Errno> {
     use crate::socket::Datagram;
 
-    // A recorded association outlives its peer's `close()`, and the freed slot
-    // is handed to the next socket allocated in that process. The endpoint the
-    // caller named must still be the one in the slot.
-    if target.endpoint_id != destination.endpoint_id {
-        return Err(Errno::ECONNREFUSED);
-    }
-    if target.domain != crate::socket::SocketDomain::Unix
-        || target.sock_type != crate::socket::SocketType::Dgram
-        || !matches!(
-            target.state,
-            crate::socket::SocketState::Bound | crate::socket::SocketState::Connected
-        )
-    {
-        return Err(Errno::ECONNREFUSED);
-    }
-    if !unix_dgram_target_accepts_sender(target, destination.pid, sender.endpoint) {
-        return Err(Errno::EPERM);
-    }
-    // A read-shut AF_UNIX datagram peer cannot accept another reliable
-    // message. Report the broken association before constructing a payload;
-    // the send wrapper supplies SIGPIPE unless MSG_NOSIGNAL was requested.
+    let sender_id = {
+        let sender = proc.sockets.get(src_sock_idx).ok_or(Errno::EBADF)?;
+        if sender.shut_wr {
+            return Err(Errno::EPIPE);
+        }
+        sender.endpoint_id
+    };
+    let endpoint = crate::socket::unix_endpoint(destination_id).ok_or(Errno::ECONNREFUSED)?;
+    let mut target = endpoint.borrow_mut();
+    check_unix_datagram_target(&target, sender_id)?;
     if target.shut_rd {
         return Err(Errno::EPIPE);
     }
-    unix_queue_datagram(target, || {
-        // Reserve queue capacity before allocating or copying a payload. A
-        // full reliable queue must fail with EAGAIN without constructing a
-        // detached data/control message.
-        let data = crate::IoBuffer::copy_from(buf)?;
+    unix_queue_datagram(&mut target, || {
+        // A full reliable queue must refuse the send before copying payload
+        // bytes or transferring any of the caller's descriptor references.
         Ok(Datagram {
-            data,
+            data: crate::IoBuffer::copy_from(buf)?,
             src_addr: [0; 4],
             src_addr6: [0; 16],
             dst_addr: [0; 4],
             dst_addr6: [0; 16],
             src_port: 0,
-            src_sock_idx: Some(sender.endpoint.sock_idx),
-            src_endpoint_id: sender.endpoint.endpoint_id,
+            src_endpoint_id: sender_id,
             ipv6_tclass: 0,
-            src_pid: sender.endpoint.pid,
-            src_uid: sender.uid,
-            src_gid: sender.gid,
+            src_pid: proc.pid,
+            src_uid: proc.real_uid(),
+            src_gid: proc.real_gid(),
             ancillary_fds,
         })
     })?;
     Ok(buf.len())
-}
-
-fn unix_dgram_send_to_sock(
-    proc: &mut Process,
-    src_sock_idx: usize,
-    destination: UnixDgramEndpoint,
-    buf: &[u8],
-    ancillary_fds: AncillaryFds,
-) -> Result<usize, Errno> {
-    let shut_wr = proc.sockets.get(src_sock_idx).ok_or(Errno::EBADF)?.shut_wr;
-    if shut_wr {
-        return Err(Errno::EPIPE);
-    }
-
-    let sender = UnixDgramSender::of(proc, src_sock_idx)?;
-    let target = proc
-        .sockets
-        .get_mut(destination.sock_idx)
-        .ok_or(Errno::ECONNREFUSED)?;
-    unix_dgram_deliver(target, destination, sender, buf, ancillary_fds)
 }
 
 fn finish_datagram_send(
@@ -13900,7 +13779,7 @@ fn udp6_bind_socket(
     if !(is_loopback_addr6(addr) || is_unspecified_addr6(addr)) {
         return Err(Errno::EADDRNOTAVAIL);
     }
-    if !bind_device_allows_ipv6(proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?, addr) {
+    if !bind_device_allows_ipv6(&*proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?, addr) {
         return Err(Errno::EADDRNOTAVAIL);
     }
 
@@ -13935,7 +13814,7 @@ fn udp6_bind_socket(
     };
     crate::socket::udp6_register(proc.pid, sock_idx, addr, assigned_port, reuse_addr)?;
 
-    let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+    let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
     sock.bind_addr6 = addr;
     sock.bind_port = assigned_port;
     if sock.state == SocketState::Unbound {
@@ -13965,63 +13844,33 @@ fn udp6_socket_accepts_datagram(
     true
 }
 
-/// Whether a bound AF_UNIX datagram socket accepts a message from this exact
-/// sending endpoint.
-///
-/// A socket index alone cannot name a sender machine-wide: two processes have
-/// independent socket tables and reuse the same slot numbers. The identity is
-/// the `(pid, slot)` pair, with a `None` owner on the target meaning its
-/// selected peer lives in its own process.
-fn unix_dgram_target_accepts_sender(
-    target: &crate::socket::SocketInfo,
-    target_owner_pid: u32,
-    sender: UnixDgramEndpoint,
-) -> bool {
-    use crate::socket::SocketState;
-
-    target.state != SocketState::Connected
-        || target.unix_dgram_peer(target_owner_pid) == Some(sender)
+/// Forked senders keep their socket identity, while the datagram carries
+/// the credentials of the process that made this particular send.
+fn unix_dgram_target_accepts_sender(target: &crate::socket::SocketInfo, sender_id: u64) -> bool {
+    target.state != crate::socket::SocketState::Connected
+        || target.unix_dgram_peer_id() == Some(sender_id)
 }
 
-fn unix_dgram_matches_peer(
-    peer: UnixDgramEndpoint,
-    datagram: &crate::socket::Datagram,
-) -> bool {
-    datagram.src_pid == peer.pid
-        && datagram.src_sock_idx == Some(peer.sock_idx)
-        && datagram.src_endpoint_id == peer.endpoint_id
-}
-
-/// Record an AF_UNIX datagram association and drop queued messages the new
-/// peer selection excludes.
-///
-/// `peer_owner_pid` is `None` for a peer in this process, so a fork child keeps
-/// pointing at its own copied table. Shared by the process-local `connect()`
-/// arm and the machine-wide retry so both leave identical socket state.
 fn unix_dgram_install_association(
-    proc: &mut Process,
+    proc: &Process,
     sock_idx: usize,
-    peer: UnixDgramEndpoint,
+    peer_id: u64,
 ) -> Result<(), Errno> {
     use crate::socket::SocketState;
 
-    let owner_pid = proc.pid;
-    let send_state_changed = {
-        let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+    let (endpoint_id, send_state_changed) = {
+        let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
         let association_changed = sock.state != SocketState::Connected
-            || sock.unix_dgram_peer(owner_pid) != Some(peer);
-        sock.set_unix_dgram_peer(owner_pid, peer);
+            || sock.unix_dgram_peer_id() != Some(peer_id);
+        sock.set_unix_dgram_peer(peer_id);
         sock.state = SocketState::Connected;
         let queued_before = sock.dgram_queue.len();
-        sock.dgram_queue
-            .retain(|datagram| unix_dgram_matches_peer(peer, datagram));
-        association_changed || sock.dgram_queue.len() != queued_before
+        sock.dgram_queue.retain(|datagram| datagram.src_endpoint_id == peer_id);
+        (sock.endpoint_id, association_changed || sock.dgram_queue.len() != queued_before)
     };
-    // Connecting changes both this socket's destination and which senders it
-    // accepts. Even if a selected peer's messages keep the queue full,
-    // rejected writers must wake to observe EPERM.
+    // Connecting can make blocked writers eligible to receive EPERM.
     if send_state_changed {
-        crate::wakeup::push_datagram_writable();
+        crate::socket::notify_unix_datagram_writable(endpoint_id);
     }
     Ok(())
 }
@@ -14031,7 +13880,6 @@ fn unix_dgram_install_association(
 /// data that the following recv would reject.
 fn dgram_matches_connected_peer(
     sock: &crate::socket::SocketInfo,
-    owner_pid: u32,
     datagram: &crate::socket::Datagram,
 ) -> bool {
     use crate::socket::{SocketDomain, SocketState};
@@ -14047,8 +13895,8 @@ fn dgram_matches_connected_peer(
             datagram.src_addr6 == sock.peer_addr6 && datagram.src_port == sock.peer_port
         }
         SocketDomain::Unix => sock
-            .unix_dgram_peer(owner_pid)
-            .is_some_and(|peer| unix_dgram_matches_peer(peer, datagram)),
+            .unix_dgram_peer_id()
+            .is_some_and(|peer| datagram.src_endpoint_id == peer),
         SocketDomain::Netlink => false,
     }
 }
@@ -14070,7 +13918,7 @@ fn udp6_send_datagram(
     if !is_loopback_addr6(dst_addr) {
         return Err(Errno::ENETUNREACH);
     }
-    if !bind_device_allows_ipv6(proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?, dst_addr) {
+    if !bind_device_allows_ipv6(&*proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?, dst_addr) {
         return Err(Errno::ENETUNREACH);
     }
 
@@ -14110,6 +13958,7 @@ fn udp6_send_datagram(
         let accepts = proc
             .sockets
             .get(idx)
+            .as_ref()
             .map(|sock| {
                 sock.domain == SocketDomain::Inet6
                     && sock.sock_type == SocketType::Dgram
@@ -14121,15 +13970,14 @@ fn udp6_send_datagram(
         if !accepts {
             continue;
         }
-        if let Some(target) = proc.sockets.get_mut(idx) {
-            udp_queue_datagram(target, || Ok(Datagram {
+        if let Some(mut target) = proc.sockets.get_mut(idx) {
+            udp_queue_datagram(&mut target, || Ok(Datagram {
                 data: crate::IoBuffer::copy_from(buf)?,
                 src_addr: [0; 4],
                 src_addr6: src_addr,
                 dst_addr: [0; 4],
                 dst_addr6: dst_addr,
                 src_port,
-                src_sock_idx: Some(sock_idx),
                 src_endpoint_id: 0,
                 ipv6_tclass: 0,
                 src_pid,
@@ -14143,7 +13991,7 @@ fn udp6_send_datagram(
     }
 
     if !delivered && state == SocketState::Connected {
-        if let Some(sock) = proc.sockets.get_mut(sock_idx) {
+        if let Some(mut sock) = proc.sockets.get_mut(sock_idx) {
             sock.connect_error = Errno::ECONNREFUSED as u32;
         }
     }
@@ -14172,6 +14020,7 @@ pub fn inject_udp_datagram_into(
         let accepts = proc
             .sockets
             .get(endpoint.sock_idx)
+            .as_ref()
             .map(|sock| {
                 if multicast {
                     udp_socket_accepts_multicast_datagram(
@@ -14189,15 +14038,14 @@ pub fn inject_udp_datagram_into(
         if !accepts {
             continue;
         }
-        if let Some(target) = proc.sockets.get_mut(endpoint.sock_idx) {
-            udp_queue_datagram(target, || Ok(Datagram {
+        if let Some(mut target) = proc.sockets.get_mut(endpoint.sock_idx) {
+            udp_queue_datagram(&mut target, || Ok(Datagram {
                 data: crate::IoBuffer::copy_from(data)?,
                 src_addr,
                 src_addr6: [0; 16],
                 dst_addr,
                 dst_addr6: [0; 16],
                 src_port,
-                src_sock_idx: None,
                 src_endpoint_id: 0,
                 ipv6_tclass: 0,
                 src_pid: 0,
@@ -14274,7 +14122,7 @@ pub fn cross_process_loopback_udp_route(
         if sock.get_option(IPPROTO_IP, IP_MULTICAST_LOOP).unwrap_or(1) == 0 {
             return None;
         }
-        Some(udp_multicast_interface(sock, host))
+        Some(udp_multicast_interface(&sock, host))
     } else {
         None
     };
@@ -14320,7 +14168,7 @@ pub fn deliver_cross_process_loopback_udp(
         endpoints.iter().any(|endpoint| {
             endpoint.pid == route.sender_pid
                 && sender.sockets.get(endpoint.sock_idx).is_some_and(|sock| {
-                    udp_socket_accepts_datagram(sock, route.src_addr, route.src_port)
+                    udp_socket_accepts_datagram(&sock, route.src_addr, route.src_port)
                 })
         })
     });
@@ -14339,32 +14187,29 @@ pub fn deliver_cross_process_loopback_udp(
         let accepts = target.sockets.get(endpoint.sock_idx).is_some_and(|sock| {
             if let Some(interface) = route.multicast_interface {
                 udp_socket_accepts_multicast_datagram(
-                    sock,
+                    &sock,
                     route.dst_addr,
                     route.src_addr,
                     route.src_port,
                     interface,
                 )
             } else {
-                udp_socket_accepts_datagram(sock, route.src_addr, route.src_port)
+                udp_socket_accepts_datagram(&sock, route.src_addr, route.src_port)
             }
         });
         if !accepts {
             continue;
         }
-        let Some(socket) = target.sockets.get_mut(endpoint.sock_idx) else {
+        let Some(mut socket) = target.sockets.get_mut(endpoint.sock_idx) else {
             continue;
         };
-        udp_queue_datagram(socket, || Ok(Datagram {
+        udp_queue_datagram(&mut socket, || Ok(Datagram {
             data: crate::IoBuffer::copy_from(data)?,
             src_addr: route.src_addr,
             src_addr6: [0; 16],
             dst_addr: route.dst_addr,
             dst_addr6: [0; 16],
             src_port: route.src_port,
-            // Socket indices are process-local and cannot name the sender from
-            // the receiving process.
-            src_sock_idx: None,
             src_endpoint_id: 0,
             ipv6_tclass: 0,
             src_pid: route.sender_pid,
@@ -14383,7 +14228,7 @@ pub fn deliver_cross_process_loopback_udp(
         // receiver in its own socket arena. Cross-process delivery proves that
         // provisional error false for this send.
         if let Some(sender) = table.get_mut(route.sender_pid) {
-            if let Some(socket) = sender.sockets.get_mut(route.sender_sock_idx) {
+            if let Some(mut socket) = sender.sockets.get_mut(route.sender_sock_idx) {
                 socket.connect_error = 0;
             }
         }
@@ -14391,201 +14236,33 @@ pub fn deliver_cross_process_loopback_udp(
     delivered
 }
 
-// ── Cross-process AF_UNIX datagram routing ──────────────────────────────────
-//
-// An AF_UNIX datagram's received messages live in the owning process's
-// `SocketTable`, and a syscall holds `&mut Process` derived from
-// `GLOBAL_PROCESS_TABLE`'s `UnsafeCell`. Re-entering that table while such a
-// reference is live would alias the caller, so the process-local `connect()`
-// and send arms refuse an endpoint another process owns and the exported
-// wrappers retry here, with the whole table in hand, once every direct
-// `Process` reference has reached its last use. This is the same deferral
-// `cross_process_unix_connect` uses for AF_UNIX streams and
-// `deliver_cross_process_loopback_udp` uses for IPv4 loopback datagrams.
-
-/// The socket slot behind `fd`, when it is an AF_UNIX datagram socket.
-///
-/// Also the gate the exported wrappers use to decide whether an
-/// `ECONNREFUSED` from the process-local path is worth retrying machine-wide:
-/// no other socket family or type routes through these functions.
-pub fn unix_datagram_socket_index(proc: &Process, fd: i32) -> Option<usize> {
-    use crate::socket::{SocketDomain, SocketType};
-
-    let ofd_idx = resolve_io_ofd(proc, fd).ok()?;
-    let ofd = proc.ofd_table.get(ofd_idx)?;
-    if ofd.file_type != FileType::Socket {
-        return None;
-    }
-    let sock_idx = (-(ofd.host_handle + 1)) as usize;
-    let sock = proc.sockets.get(sock_idx)?;
-    (sock.domain == SocketDomain::Unix && sock.sock_type == SocketType::Dgram).then_some(sock_idx)
-}
-
-/// Resolve the machine-wide destination of one AF_UNIX datagram operation.
-///
-/// `addr` is a `sendto`/`connect` destination; `None` uses the socket's
-/// recorded association, as `send()` does. A destination in the caller's own
-/// process belongs to the process-local path, which has already decided this
-/// attempt, so it is reported as refused rather than routed twice.
-fn foreign_unix_datagram_target(
-    proc: &mut Process,
-    host: &mut dyn HostIO,
-    sock_idx: usize,
-    addr: Option<&[u8]>,
-) -> Result<ForeignUnixDgramTarget, Errno> {
-    use crate::socket::SocketState;
-
-    let target = match addr {
-        // An explicit address resolves to whichever endpoint owns the name
-        // now; its identity is read from the owning process below.
-        Some(addr) => {
-            let (pid, sock_idx) = resolve_unix_datagram_owner(proc, host, addr)?;
-            ForeignUnixDgramTarget::Named { pid, sock_idx }
-        }
-        None => {
-            let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
-            if sock.state != SocketState::Connected {
-                return Err(Errno::EDESTADDRREQ);
-            }
-            match sock.unix_dgram_peer(proc.pid) {
-                Some(peer) if sock.peer_owner_pid.is_some() => {
-                    ForeignUnixDgramTarget::Recorded(peer)
-                }
-                _ => return Err(Errno::ECONNREFUSED),
-            }
-        }
-    };
-    if target.pid() == proc.pid {
-        return Err(Errno::ECONNREFUSED);
-    }
-    Ok(target)
-}
-
-/// How a machine-wide datagram destination was named.
-///
-/// A `Recorded` association must keep the exact endpoint it connected to, so
-/// slot reuse in the peer process is refused. A `Named` destination is a fresh
-/// registry resolution, so its identity is simply whatever occupies the slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ForeignUnixDgramTarget {
-    Named { pid: u32, sock_idx: usize },
-    Recorded(UnixDgramEndpoint),
-}
-
-impl ForeignUnixDgramTarget {
-    fn pid(self) -> u32 {
-        match self {
-            ForeignUnixDgramTarget::Named { pid, .. } => pid,
-            ForeignUnixDgramTarget::Recorded(peer) => peer.pid,
-        }
-    }
-
-    /// Resolve to an exact endpoint against the owning process.
-    fn endpoint(self, owner: &Process) -> Result<UnixDgramEndpoint, Errno> {
-        match self {
-            ForeignUnixDgramTarget::Named { sock_idx, .. } => {
-                unix_dgram_endpoint_in(owner, sock_idx)
-            }
-            ForeignUnixDgramTarget::Recorded(peer) => Ok(peer),
-        }
-    }
-}
-
-/// Associate an AF_UNIX datagram socket with an endpoint another process owns.
-///
-/// Validates the foreign endpoint exactly as the process-local arm validates a
-/// local one — wrong type, unbound, or a target that selected a different peer
-/// keep their `ECONNREFUSED`/`EPERM` — and changes this socket's association
-/// only after that validation passes.
-pub fn cross_process_unix_dgram_connect(
+#[cfg(test)]
+fn cross_process_unix_dgram_connect(
     table: &mut crate::process_table::ProcessTable,
-    my_pid: u32,
+    pid: u32,
     host: &mut dyn HostIO,
     fd: i32,
     addr: &[u8],
 ) -> Result<(), Errno> {
-    let (sock_idx, sender, target) = {
-        let proc = table.get_mut(my_pid).ok_or(Errno::ESRCH)?;
-        let sock_idx = unix_datagram_socket_index(proc, fd).ok_or(Errno::ECONNREFUSED)?;
-        let target = foreign_unix_datagram_target(proc, host, sock_idx, Some(addr))?;
-        (sock_idx, UnixDgramSender::of(proc, sock_idx)?, target)
-    };
-
-    let destination = {
-        use crate::socket::{SocketDomain, SocketState, SocketType};
-        let peer_proc = table.get(target.pid()).ok_or(Errno::ECONNREFUSED)?;
-        let destination = target.endpoint(peer_proc)?;
-        let peer = peer_proc
-            .sockets
-            .get(destination.sock_idx)
-            .ok_or(Errno::ECONNREFUSED)?;
-        if peer.domain != SocketDomain::Unix
-            || peer.sock_type != SocketType::Dgram
-            || !matches!(peer.state, SocketState::Bound | SocketState::Connected)
-        {
-            return Err(Errno::ECONNREFUSED);
-        }
-        if !unix_dgram_target_accepts_sender(peer, destination.pid, sender.endpoint) {
-            return Err(Errno::EPERM);
-        }
-        destination
-    };
-
-    let proc = table.get_mut(my_pid).ok_or(Errno::ESRCH)?;
-    unix_dgram_install_association(proc, sock_idx, destination)
+    sys_connect(table.get_mut(pid).ok_or(Errno::ESRCH)?, host, fd, addr)
 }
 
-/// Send one AF_UNIX datagram to an endpoint another process owns.
-///
-/// `addr` is a `sendto` destination; `None` uses the socket's recorded
-/// association, as `send()` does. The result is the same the process-local
-/// path would produce if the endpoint were in this process, including
-/// `EAGAIN` for a full reliable queue and `SIGPIPE` alongside `EPIPE` unless
-/// `MSG_NOSIGNAL` was requested.
-pub fn cross_process_unix_dgram_send(
+#[cfg(test)]
+fn cross_process_unix_dgram_send(
     table: &mut crate::process_table::ProcessTable,
-    my_pid: u32,
+    pid: u32,
     host: &mut dyn HostIO,
     fd: i32,
     buf: &[u8],
     flags: u32,
     addr: Option<&[u8]>,
 ) -> Result<usize, Errno> {
-    let prepared = {
-        let proc = table.get_mut(my_pid).ok_or(Errno::ESRCH)?;
-        let result = unix_datagram_socket_index(proc, fd)
-            .ok_or(Errno::ECONNREFUSED)
-            .and_then(|sock_idx| {
-                // Same order as `unix_dgram_send_to_sock`: a write-shut sender
-                // is EPIPE before any destination is considered.
-                if proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?.shut_wr {
-                    return Err(Errno::EPIPE);
-                }
-                let target = foreign_unix_datagram_target(proc, host, sock_idx, addr)?;
-                Ok((UnixDgramSender::of(proc, sock_idx)?, target))
-            });
-        // Every failure, including a locally decided one, owes the caller the
-        // same SIGPIPE treatment the process-local path gives it.
-        match result {
-            Ok(prepared) => prepared,
-            Err(error) => return finish_datagram_send(proc, flags, Err(error)),
-        }
-    };
-
-    let (sender, target) = prepared;
-    let result = match table.get_mut(target.pid()) {
-        Some(peer_proc) => target.endpoint(peer_proc).and_then(|destination| {
-            let peer = peer_proc
-                .sockets
-                .get_mut(destination.sock_idx)
-                .ok_or(Errno::ECONNREFUSED)?;
-            unix_dgram_deliver(peer, destination, sender, buf, AncillaryFds::new())
-        }),
-        None => Err(Errno::ECONNREFUSED),
-    };
-
-    let proc = table.get_mut(my_pid).ok_or(Errno::ESRCH)?;
-    finish_datagram_send(proc, flags, result)
+    let proc = table.get_mut(pid).ok_or(Errno::ESRCH)?;
+    if let Some(addr) = addr {
+        sys_sendto(proc, host, fd, buf, flags, addr)
+    } else {
+        sys_send(proc, host, fd, buf, flags)
+    }
 }
 
 /// getsockname -- get local socket address.
@@ -14723,22 +14400,23 @@ pub fn sys_shutdown(
     if !matches!(how, SHUT_RD | SHUT_WR | SHUT_RDWR) {
         return Err(Errno::EINVAL);
     }
-    let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
-    if let Some(handle) = sock.host_net_handle {
+    let host_shutdown = {
+        let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
         let changes_read = matches!(how, SHUT_RD | SHUT_RDWR) && !sock.shut_rd;
         let changes_write = matches!(how, SHUT_WR | SHUT_RDWR) && !sock.shut_wr;
-        if changes_read || changes_write {
-            // Apply host shutdown before changing kernel flags. An unsupported
-            // adapter must not masquerade as a successful half-close.
-            host.host_net_shutdown(handle, how)?;
-        }
+        sock.host_net_handle.filter(|_| changes_read || changes_write)
+    };
+    if let Some(handle) = host_shutdown {
+        // Apply host shutdown before changing kernel flags. An unsupported
+        // adapter must not masquerade as a successful half-close.
+        host.host_net_shutdown(handle, how)?;
     }
     // Taking the resource indexes makes shutdown idempotent and prevents a
     // later close, process exit, fork, or SCM_RIGHTS transfer from dropping or
     // resurrecting the same pipe reference. Explicit SHUT_RD is a hard receive
     // refusal; only normal close uses TCP's orderly orphaned-receive state.
     let (send_idx, recv_idx, datagram_send_state_changed) = {
-        let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+        let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
         let is_unix_dgram = sock.domain == crate::socket::SocketDomain::Unix
             && sock.sock_type == crate::socket::SocketType::Dgram;
         let was_shut_rd = sock.shut_rd;
@@ -14803,16 +14481,12 @@ pub fn sys_shutdown(
     // targetable pipe. A read-side or write-side shutdown changes whether the
     // next send blocks or fails, so ask the host to retry them broadly.
     if datagram_send_state_changed {
-        crate::wakeup::push_datagram_writable();
         if matches!(how, SHUT_RD | SHUT_RDWR) {
-            if let Some(id) = proc.sockets.get(sock_idx).and_then(|s| s.poll_identity.get()) {
-                crate::epoll::notify(
-                    crate::epoll::Source::DatagramCapacity(id),
-                    wasm_posix_shared::epoll::EPOLLOUT
-                        | wasm_posix_shared::epoll::EPOLLWRNORM
-                        | wasm_posix_shared::epoll::EPOLLWRBAND,
-                );
+            if let Some(socket) = proc.sockets.get(sock_idx) {
+                crate::socket::notify_unix_datagram_writable(socket.endpoint_id);
             }
+        } else {
+            crate::wakeup::push_datagram_writable();
         }
     }
     notify_socket_readiness(
@@ -14874,6 +14548,7 @@ pub fn sys_send(
                 }
                 let dst_addr = sock.peer_addr;
                 let dst_port = sock.peer_port;
+                drop(sock);
                 let result = udp_send_datagram(proc, host, sock_idx, buf, dst_addr, dst_port);
                 return finish_datagram_send(proc, flags, result);
             }
@@ -14883,23 +14558,15 @@ pub fn sys_send(
                 }
                 let dst_addr = sock.peer_addr6;
                 let dst_port = sock.peer_port;
+                drop(sock);
                 let result = udp6_send_datagram(proc, sock_idx, buf, dst_addr, dst_port);
                 return finish_datagram_send(proc, flags, result);
             }
             SocketDomain::Unix if sock.state == SocketState::Connected => {
-                // An association with a peer in another process is reached by
-                // `cross_process_unix_dgram_send`, which can borrow that
-                // process's socket table. `peer_idx` means nothing in this
-                // table, so refuse rather than index it.
-                if sock.peer_owner_pid.is_some_and(|pid| pid != proc.pid) {
-                    return Err(Errno::ECONNREFUSED);
-                }
-                let destination = sock.unix_dgram_peer(proc.pid);
-                if let Some(destination) = destination {
-                    let result = unix_dgram_send_to_sock(proc, sock_idx, destination, buf, AncillaryFds::new());
-                    return finish_datagram_send(proc, flags, result);
-                }
-                return Err(Errno::ECONNREFUSED);
+                let destination_id = sock.unix_dgram_peer_id().ok_or(Errno::ECONNREFUSED)?;
+                drop(sock);
+                let result = send_unix_datagram(proc, sock_idx, destination_id, buf, AncillaryFds::new());
+                return finish_datagram_send(proc, flags, result);
             }
             SocketDomain::Unix => {}
             SocketDomain::Netlink => return Err(Errno::EOPNOTSUPP),
@@ -14908,40 +14575,25 @@ pub fn sys_send(
     if sock.state != SocketState::Connected {
         return Err(Errno::ENOTCONN);
     }
-    if socket_write_shutdown(sock) {
+    if socket_write_shutdown(&sock) {
         if flags & MSG_NOSIGNAL == 0 {
             proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
         }
         return Err(Errno::EPIPE);
     }
 
-    // MSG_OOB: store the last byte as out-of-band data on the peer socket.
     if flags & MSG_OOB != 0 {
-        if buf.is_empty() {
-            return Err(Errno::EINVAL);
+        let byte = *buf.last().ok_or(Errno::EINVAL)?;
+        let send_idx = sock.send_buf_idx;
+        drop(sock);
+        let result = send_idx
+            .and_then(|idx| unsafe { crate::pipe::global_pipe_table().get_mut(idx) })
+            .ok_or(Errno::EPIPE)
+            .and_then(|pipe| pipe.send_urgent(byte));
+        if result == Err(Errno::EPIPE) && flags & MSG_NOSIGNAL == 0 {
+            proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
         }
-        let oob_byte = buf[buf.len() - 1];
-        // For loopback, peer_idx points to a socket in the same process.
-        // Cross-process streams use the global pipe path and do not have a
-        // process-local OOB peer. A closed or absent peer is a truthful EPIPE,
-        // never a successful write or an opportunity to target a reused slot.
-        let Some(peer_idx) = sock.peer_idx else {
-            if flags & MSG_NOSIGNAL == 0 {
-                proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
-            }
-            return Err(Errno::EPIPE);
-        };
-        let Some(peer_sock) = proc.sockets.get_mut(peer_idx) else {
-            if flags & MSG_NOSIGNAL == 0 {
-                proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
-            }
-            return Err(Errno::EPIPE);
-        };
-        peer_sock.oob_byte = Some(oob_byte);
-        if let Some(id) = peer_sock.poll_identity.get() {
-            crate::epoll::notify(crate::epoll::Source::Description(id), 2);
-        }
-        return Ok(buf.len());
+        return result.map(|()| buf.len());
     }
 
     match sock.domain {
@@ -14951,6 +14603,7 @@ pub fn sys_send(
                 let nosignal = flags & MSG_NOSIGNAL != 0;
                 let sigpipe_was_pending =
                     proc.signals.is_pending(wasm_posix_shared::signal::SIGPIPE);
+                drop(sock);
                 let result = sys_write(proc, host, fd, buf);
                 // MSG_NOSIGNAL: suppress SIGPIPE raised by write.
                 if nosignal && !sigpipe_was_pending {
@@ -14974,6 +14627,7 @@ pub fn sys_send(
             // above. The remaining AF_UNIX path is pipe-backed SOCK_STREAM.
             let nosignal = flags & MSG_NOSIGNAL != 0;
             let sigpipe_was_pending = proc.signals.is_pending(wasm_posix_shared::signal::SIGPIPE);
+            drop(sock);
             let result = sys_write(proc, host, fd, buf);
             // MSG_NOSIGNAL: suppress SIGPIPE raised by write
             if nosignal && !sigpipe_was_pending {
@@ -15016,26 +14670,26 @@ pub fn sys_recv(
             SocketDomain::Inet | SocketDomain::Inet6 | SocketDomain::Unix
         )
     {
+        drop(sock);
         let (n, _) = sys_recvfrom(proc, host, fd, buf, flags, &mut [])?;
         return Ok(n);
     }
     if sock.state != SocketState::Connected {
         return Err(Errno::ENOTCONN);
     }
-    if socket_read_shutdown(sock) {
+    if socket_read_shutdown(&sock) {
         return Ok(0);
     }
 
-    // MSG_OOB: read out-of-band byte stored on this socket.
     if flags & MSG_OOB != 0 {
-        let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
-        if let Some(byte) = sock.oob_byte.take() {
-            if !buf.is_empty() {
-                buf[0] = byte;
-            }
-            return Ok(1);
+        let byte = sock.recv_buf_idx
+            .and_then(|idx| unsafe { crate::pipe::global_pipe_table().get_mut(idx) })
+            .and_then(|pipe| pipe.receive_urgent(flags & MSG_PEEK != 0))
+            .ok_or(Errno::EINVAL)?;
+        if let Some(first) = buf.first_mut() {
+            *first = byte;
         }
-        return Err(Errno::EINVAL); // no OOB data available
+        return Ok(1);
     }
 
     match sock.domain {
@@ -15107,19 +14761,16 @@ pub fn sys_getsockopt(proc: &mut Process, fd: i32, level: u32, optname: u32) -> 
             }),
             // Linux semantics: return cached errno and clear it.
             SO_ERROR => {
+                drop(sock);
+                let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
                 let mut stream_error = 0;
                 for index in [sock.recv_buf_idx, sock.send_buf_idx].into_iter().flatten() {
-                    if let Some(pipe) = unsafe {crate::pipe::global_pipe_table().get_mut(index)} {
+                    if let Some(pipe) = unsafe { crate::pipe::global_pipe_table().get_mut(index) } {
                         stream_error = stream_error.max(pipe.take_stream_error());
                     }
                 }
-                let err = sock.connect_error;
-                if err != 0 {
-                    if let Some(s) = proc.sockets.get_mut(sock_idx) {
-                        s.connect_error = 0;
-                    }
-                }
-                Ok(if err != 0 {err} else {stream_error})
+                let err = core::mem::take(&mut sock.connect_error);
+                Ok(if err != 0 { err } else { stream_error })
             }
             SO_ACCEPTCONN => Ok(if sock.state == SocketState::Listening {
                 1
@@ -15165,7 +14816,7 @@ pub fn sys_getsockopt(proc: &mut Process, fd: i32, level: u32, optname: u32) -> 
             _ => Err(Errno::ENOPROTOOPT),
         },
         IPPROTO_IPV6 => match optname {
-            IPV6_V6ONLY => Ok(u32::from(ipv6_v6only(sock))),
+            IPV6_V6ONLY => Ok(u32::from(ipv6_v6only(&sock))),
             IPV6_MULTICAST_IF | IPV6_MULTICAST_HOPS | IPV6_MULTICAST_LOOP | IPV6_RECVPKTINFO
             | IPV6_RECVTCLASS | IPV6_DONTFRAG | IPV6_TCLASS => {
                 Ok(sock.get_option(level, optname).unwrap_or(0))
@@ -15313,7 +14964,7 @@ pub fn sys_setsockopt_linger(
         return Err(Errno::EOPNOTSUPP);
     }
     let sock_idx = (-(ofd.host_handle + 1)) as usize;
-    let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+    let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
     sock.set_option(
         wasm_posix_shared::socket::SOL_SOCKET,
         wasm_posix_shared::socket::SO_LINGER,
@@ -15336,7 +14987,7 @@ pub fn sys_setsockopt_bindtodevice(
         return Err(Errno::ENOTSOCK);
     }
     let sock_idx = (-(ofd.host_handle + 1)) as usize;
-    let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+    let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
     if !matches!(
         sock.domain,
         crate::socket::SocketDomain::Inet | crate::socket::SocketDomain::Inet6
@@ -15419,7 +15070,7 @@ pub fn sys_setsockopt_tcp_congestion(
         return Err(Errno::ENOENT);
     }
     let sock_idx = (-(ofd.host_handle + 1)) as usize;
-    let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+    let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
     if !matches!(
         sock.domain,
         crate::socket::SocketDomain::Inet | crate::socket::SocketDomain::Inet6
@@ -15489,7 +15140,7 @@ pub fn sys_setsockopt(
     }
 
     let sock_idx = (-(ofd.host_handle + 1)) as usize;
-    let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+    let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
 
     match level {
         SOL_SOCKET => match optname {
@@ -15594,7 +15245,7 @@ pub fn sys_setsockopt_timeout(
         return Err(Errno::ENOTSOCK);
     }
     let sock_idx = (-(ofd.host_handle + 1)) as usize;
-    let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+    let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
     if optname == SO_RCVTIMEO {
         sock.recv_timeout_us = timeout_us;
     } else {
@@ -15635,12 +15286,14 @@ pub fn sys_bind(
             let (ip, port) = parse_sockaddr_in(addr)?;
 
             if sock.sock_type == SocketType::Dgram {
+                drop(sock);
                 return udp_bind_socket(proc, host, sock_idx, ip, port);
             }
-            if !bind_device_allows_ipv4(sock, ip, true) {
+            if !bind_device_allows_ipv4(&sock, ip, true) {
                 return Err(Errno::EADDRNOTAVAIL);
             }
 
+            drop(sock);
             let assigned_port = if port == 0 {
                 let p = proc.next_ephemeral_port;
                 proc.next_ephemeral_port = proc.next_ephemeral_port.wrapping_add(1);
@@ -15652,7 +15305,7 @@ pub fn sys_bind(
                 port
             };
             crate::socket::tcp_register(proc.pid, sock_idx, ip, assigned_port)?;
-            let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+            let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
             sock.bind_addr = ip;
             sock.bind_port = assigned_port;
             sock.state = SocketState::Bound;
@@ -15661,16 +15314,18 @@ pub fn sys_bind(
         SocketDomain::Inet6 => {
             let (ip, port) = parse_sockaddr_in6(addr)?;
             if sock.sock_type == SocketType::Dgram {
+                drop(sock);
                 return udp6_bind_socket(proc, sock_idx, ip, port);
             }
             if !(is_loopback_addr6(ip) || is_unspecified_addr6(ip)) {
                 return Err(Errno::EADDRNOTAVAIL);
             }
-            if !bind_device_allows_ipv6(sock, ip) {
+            if !bind_device_allows_ipv6(&sock, ip) {
                 return Err(Errno::EADDRNOTAVAIL);
             }
 
-            let dual_stack = is_unspecified_addr6(ip) && !ipv6_v6only(sock);
+            let dual_stack = is_unspecified_addr6(ip) && !ipv6_v6only(&sock);
+            drop(sock);
             let assigned_port = if port == 0 {
                 if proc.next_ephemeral_port < 49152 {
                     proc.next_ephemeral_port = 49152;
@@ -15712,13 +15367,14 @@ pub fn sys_bind(
                     return Err(err);
                 }
             }
-            let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+            let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
             sock.bind_addr6 = ip;
             sock.bind_port = assigned_port;
             sock.state = SocketState::Bound;
             Ok(())
         }
         SocketDomain::Unix => {
+            drop(sock);
             // sockaddr_un: family(2) + sun_path (null-terminated, up to 108 bytes)
             // Extract path: starts at offset 2, null-terminated
             let path_bytes = checked_sockaddr_un_path(addr)?;
@@ -15759,8 +15415,9 @@ pub fn sys_bind(
             // O_EXCL so a pre-existing path turns into EADDRINUSE, matching the
             // registry contract below. Other host_open errors, such as ENOENT
             // for a missing parent directory, propagate unchanged.
+            let endpoint_id = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?.endpoint_id;
             let prepared_name = unsafe { crate::unix_socket::global_unix_socket_registry() }
-                .prepare_registration(&resolved, proc.pid, sock_idx)?;
+                .prepare_registration(&resolved, endpoint_id)?;
             // `/dev/log` is the one name under `/dev` that bind may create: the
             // name a syslog daemon listens on. Devfs owns that name's existence
             // but keeps no inode for it -- the registry entry published below
@@ -15853,7 +15510,8 @@ pub fn sys_bind(
                 return Err(Errno::EADDRINUSE);
             }
 
-            let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+            proc.sockets.mark_unix_bound(sock_idx);
+            let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
             // WHY: the registry owns the canonical lookup key. The socket
             // retains the bounded historical name so getsockname() cannot
             // expand a short relative bind into an unbounded canonical path.
@@ -15862,9 +15520,10 @@ pub fn sys_bind(
             Ok(())
         }
         SocketDomain::Netlink => {
+            drop(sock);
             let (port, groups) = crate::netlink::parse_sockaddr(addr)?;
             let pid = proc.pid;
-            let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+            let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
             sock.netlink_port = if port == 0 { pid } else { port };
             sock.netlink_groups = groups;
             sock.state = SocketState::Bound;
@@ -15942,7 +15601,7 @@ fn sys_listen_impl(
     }
 
     let own_cred = socket_peer_cred(proc);
-    let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+    let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
     let prepared_backlog = if sock.shared_backlog_idx.is_none() {
         Some(unsafe { crate::socket::shared_listener_backlog_table().try_alloc()? })
     } else { None };
@@ -15995,7 +15654,7 @@ fn sys_listen_impl(
             // The host transport is IPv4. Register only a genuine dual-stack
             // wildcard listener there; native ::1 and V6ONLY listeners stay
             // on the kernel's IPv6 loopback path and cannot admit IPv4 peers.
-            if is_unspecified_addr6(sock.bind_addr6) && !ipv6_v6only(sock) {
+            if is_unspecified_addr6(sock.bind_addr6) && !ipv6_v6only(&sock) {
                 let _ = host.host_net_listen(fd, port, &[127, 0, 0, 1]);
             }
         }
@@ -16035,85 +15694,94 @@ pub fn sys_accept(proc: &mut Process, _host: &mut dyn HostIO, fd: i32) -> Result
         return Err(Errno::EINVAL);
     }
 
+    drop(sock);
+
     proc.open_descriptor(FileType::Socket, accepted_status_flags, b"/dev/socket", 0, |proc, _| {
-        let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
-        // All listeners use a shared cross-process accept queue. The accepted
-        // SocketInfo is created lazily in whichever process wins accept().
-        if let Some(shared_idx) = sock.shared_backlog_idx {
-            let domain = sock.domain;
-            let bind_addr = sock.bind_addr;
-            let bind_addr6 = sock.bind_addr6;
-            let bind_path = sock.bind_path.as_deref().map(crate::IoBuffer::copy_from).transpose()?;
-            let bind_port = sock.bind_port;
-            let mut accepted = SocketInfo::try_new(domain, SocketType::Stream, 0)?;
-            proc.sockets.prepare_additional(1)?;
-            let pending = unsafe { crate::socket::shared_listener_backlog_table().pop(shared_idx) };
-            if let Some(pc) = pending {
-                accepted.state = SocketState::Connected;
-                accepted.recv_buf_idx = Some(pc.recv_pipe_idx);
-                accepted.send_buf_idx = Some(pc.send_pipe_idx);
-                accepted.bind_port = bind_port;
-                match domain {
-                    SocketDomain::Inet => {
-                        accepted.bind_addr = if pc.local_addr == [0;4] {bind_addr} else {pc.local_addr};
-                        accepted.peer_addr = pc.peer_addr;
-                    }
-                    SocketDomain::Inet6 => {
-                        accepted.bind_addr6 = bind_addr6;
-                        accepted.peer_addr6 = if pc.peer_is_ipv6 {
-                            pc.peer_addr6
-                        } else {
-                            ipv4_mapped_addr6(pc.peer_addr)
-                        };
-                    }
-                    SocketDomain::Unix => {
-                        accepted.bind_path = bind_path;
-                    }
-                    SocketDomain::Netlink => return Err(Errno::EOPNOTSUPP),
-                }
-                accepted.peer_port = pc.peer_port;
-                accepted.peer_cred = pc.peer_cred;
-                accepted.global_pipes = true;
-                let accepted_sock_idx = proc.sockets.publish_prepared(accepted);
-                if domain == SocketDomain::Unix && pc.peer_pid == proc.pid {
-                    if let Some(peer_idx) = pc.peer_sock_idx {
-                        let peer_matches = proc.sockets.get(peer_idx).is_some_and(|peer| {
-                            peer.domain == SocketDomain::Unix
-                                && peer.sock_type == SocketType::Stream
-                                && peer.state == SocketState::Connected
-                                && peer.send_buf_idx == Some(pc.recv_pipe_idx)
-                                && peer.recv_buf_idx == Some(pc.send_pipe_idx)
-                        });
-                        if peer_matches {
-                            proc.sockets.get_mut(accepted_sock_idx).unwrap().peer_idx = Some(peer_idx);
-                            proc.sockets.get_mut(peer_idx).unwrap().peer_idx = Some(accepted_sock_idx);
-                        }
-                    }
-                }
-                return Ok(-((accepted_sock_idx as i64) + 1));
+        let (shared_idx, domain, bind_addr, bind_addr6, bind_path, bind_port) = {
+            let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
+            let shared_idx = sock.shared_backlog_idx.ok_or(Errno::EAGAIN)?;
+            if unsafe { crate::socket::shared_listener_backlog_table().len(shared_idx) } == 0 {
+                return Err(Errno::EAGAIN);
             }
-            // Shared queue empty — retain the inline fallback for legacy/manual
-            // listener state, then return EAGAIN if both queues are empty.
-            let _ = SocketType::Stream; // silence unused-import warning if path unused
-            let _ = SocketDomain::Inet;
+            (
+                shared_idx,
+                sock.domain,
+                sock.bind_addr,
+                sock.bind_addr6,
+                sock.bind_path.as_deref().map(crate::IoBuffer::copy_from).transpose()?,
+                sock.bind_port,
+            )
+        };
+        // Reserve a descriptor and the accepted endpoint before consuming
+        // the backlog entry. A failed accept leaves its data and rights queued.
+        let endpoint = crate::socket::PreparedSocketEndpoint::new(SocketInfo::try_new(
+            domain, SocketType::Stream, 0,
+        )?)?;
+        proc.sockets.prepare_additional(1)?;
+        let pending = unsafe { crate::socket::shared_listener_backlog_table().pop(shared_idx) }
+            .ok_or(Errno::EAGAIN)?;
+        let mut accepted = endpoint.borrow_mut();
+        accepted.state = SocketState::Connected;
+        accepted.recv_buf_idx = Some(pending.recv_pipe_idx);
+        accepted.send_buf_idx = Some(pending.send_pipe_idx);
+        accepted.bind_port = bind_port;
+        match domain {
+            SocketDomain::Inet => {
+                accepted.bind_addr = if pending.local_addr == [0; 4] { bind_addr } else { pending.local_addr };
+                accepted.peer_addr = pending.peer_addr;
+            }
+            SocketDomain::Inet6 => {
+                accepted.bind_addr6 = bind_addr6;
+                accepted.peer_addr6 = if pending.peer_is_ipv6 {
+                    pending.peer_addr6
+                } else {
+                    ipv4_mapped_addr6(pending.peer_addr)
+                };
+            }
+            SocketDomain::Unix => accepted.bind_path = bind_path,
+            SocketDomain::Netlink => unreachable!("netlink accept refused before consuming a connection"),
         }
-
-        let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
-        if sock.listen_backlog.is_empty() {
-            return Err(Errno::EAGAIN);
-        }
-        let accepted_sock_idx = sock.listen_backlog.remove(0);
-
-        Ok(-((accepted_sock_idx as i64) + 1))
+        accepted.peer_port = pending.peer_port;
+        accepted.peer_cred = pending.peer_cred;
+        accepted.global_pipes = true;
+        drop(accepted);
+        let accepted_idx = proc.sockets.publish_prepared(endpoint);
+        Ok(-((accepted_idx as i64) + 1))
     })
 }
 
-fn prepare_inline_stream_accept(proc: &mut Process, listener_idx: usize) -> Result<crate::socket::SocketInfo, Errno> {
-    let domain = proc.sockets.get(listener_idx).ok_or(Errno::ECONNREFUSED)?.domain;
-    let accepted = crate::socket::SocketInfo::try_new(domain, crate::socket::SocketType::Stream, 0)?;
-    proc.sockets.prepare_additional(1)?;
-    proc.sockets.get_mut(listener_idx).ok_or(Errno::ECONNREFUSED)?.listen_backlog.try_reserve(1)?;
-    Ok(accepted)
+/// Give the listener's shared queue the server-side pipe ends. The caller
+/// publishes the corresponding client-side state and readiness after success.
+fn enqueue_local_stream_connection(
+    proc: &Process,
+    listener_idx: usize,
+    connection: impl FnOnce(usize, usize) -> crate::socket::PendingConnection,
+) -> Result<(usize, usize, Option<u32>), Errno> {
+    let listener = proc.sockets.get(listener_idx).ok_or(Errno::ECONNREFUSED)?;
+    enqueue_stream_connection(&listener, connection)
+}
+
+fn enqueue_stream_connection(
+    listener: &crate::socket::SocketInfo,
+    connection: impl FnOnce(usize, usize) -> crate::socket::PendingConnection,
+) -> Result<(usize, usize, Option<u32>), Errno> {
+    let backlog_idx = listener.shared_backlog_idx.ok_or(Errno::ECONNREFUSED)?;
+    let wake_idx = listener.accept_wake_idx;
+    let unix = listener.domain == crate::socket::SocketDomain::Unix;
+    let backlogs = unsafe { crate::socket::shared_listener_backlog_table() };
+    backlogs.prepare_push(backlog_idx)?;
+    let pipes = unsafe { crate::pipe::global_pipe_table() };
+    let (to_server, to_client) = if unix {
+        pipes.try_alloc_unix_stream_pair()?
+    } else {
+        pipes.try_alloc_pair(PipeBuffer::try_new(65536)?, PipeBuffer::try_new(65536)?)?
+    };
+    if !backlogs.publish_prepared(backlog_idx, connection(to_server, to_client)) {
+        pipes.discard_unclaimed(to_server);
+        pipes.discard_unclaimed(to_client);
+        return Err(Errno::ECONNREFUSED);
+    }
+    Ok((to_server, to_client, wake_idx))
 }
 
 /// Connect a socket to an address.
@@ -16123,10 +15791,7 @@ fn prepare_inline_stream_accept(proc: &mut Process, listener_idx: usize) -> Resu
 /// pushes a pending connection to the listener's backlog.
 /// Non-loopback AF_INET streams delegate to the host via `host_net_connect`;
 /// AF_INET6 currently exposes only local `::`/`::1` stream routing.
-/// For AF_UNIX SOCK_STREAM, performs same-process connect via the global
-/// UnixSocketRegistry (cross-process connect is handled in wasm_api.rs).
-/// For AF_UNIX SOCK_DGRAM, connects validate a live same-process datagram
-/// endpoint; unsupported cross-process routing fails without misdelivery.
+/// Unix names resolve to the live bound endpoint across all processes.
 pub fn sys_connect(
     proc: &mut Process,
     host: &mut dyn HostIO,
@@ -16164,14 +15829,16 @@ fn sys_connect_impl(
         return Err(Errno::ENOTSOCK);
     }
     let sock_idx = (-(ofd.host_handle + 1)) as usize;
-    let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
+    let domain = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?.domain;
 
-    match sock.domain {
+    match domain {
         SocketDomain::Inet | SocketDomain::Inet6 => {
+            let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
             if sock.sock_type == SocketType::Dgram && sock.domain == SocketDomain::Inet {
                 let family = sockaddr_family(addr)?;
                 if family == 0 {
-                    let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+                    drop(sock);
+                    let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
                     sock.peer_addr = [0, 0, 0, 0];
                     sock.udp_source_addr = None;
                     sock.peer_port = 0;
@@ -16198,7 +15865,7 @@ fn sys_connect_impl(
                         return Err(Errno::EACCES);
                     }
                 }
-                if !bind_device_allows_ipv4(sock, ip, false) {
+                if !bind_device_allows_ipv4(&sock, ip, false) {
                     return Err(Errno::ENETUNREACH);
                 }
 
@@ -16225,9 +15892,10 @@ fn sys_connect_impl(
                     host.host_udp_source_address(&ip)?
                 };
                 let source = if sock.bind_addr != [0; 4] { sock.bind_addr } else { routed_source };
+                drop(sock);
                 udp_ensure_bound(proc, host, sock_idx, udp_route_local_addr(ip))?;
                 {
-                    let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+                    let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
                     sock.state = SocketState::Connected;
                     sock.udp_source_addr = Some(source);
                     sock.peer_addr = ip;
@@ -16256,15 +15924,16 @@ fn sys_connect_impl(
                     if !is_loopback_addr6(ip6) {
                         return Err(Errno::ENETUNREACH);
                     }
-                    if !bind_device_allows_ipv6(sock, ip6) {
+                    if !bind_device_allows_ipv6(&sock, ip6) {
                         return Err(Errno::ENETUNREACH);
                     }
+                    drop(sock);
                     udp6_ensure_bound(
                         proc,
                         sock_idx,
                         [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
                     )?;
-                    let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+                    let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
                     sock.peer_addr6 = ip6;
                     sock.peer_port = port;
                     sock.state = SocketState::Connected;
@@ -16282,10 +15951,11 @@ fn sys_connect_impl(
                 } else {
                     raw_ip6
                 };
-                if !bind_device_allows_ipv6(sock, ip6) {
+                if !bind_device_allows_ipv6(&sock, ip6) {
                     return Err(Errno::ENETUNREACH);
                 }
 
+                drop(sock);
                 // AF_INET6 support is currently local-loopback. That is enough
                 // to model standard bind/listen/getsockname behavior and makes
                 // unsupported remote IPv6 fail deterministically instead of
@@ -16306,58 +15976,42 @@ fn sys_connect_impl(
                     }
                 }
                 let listener_idx = listener_idx.ok_or(Errno::ECONNREFUSED)?;
-                let mut accepted_sock = prepare_inline_stream_accept(proc, listener_idx)?;
-
-                let (pipe_a_idx, pipe_b_idx) = unsafe {
-                    crate::pipe::global_pipe_table()
-                        .try_alloc_pair(PipeBuffer::try_new(65536)?, PipeBuffer::try_new(65536)?)?
+                let (client_addr6, bound_port) = {
+                    let client = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
+                    let addr = if is_unspecified_addr6(client.bind_addr6) { ip6 } else { client.bind_addr6 };
+                    (addr, client.bind_port)
                 };
-
-                let client_sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
-                let client_addr6 = if is_unspecified_addr6(client_sock.bind_addr6) {
-                    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
-                } else {
-                    client_sock.bind_addr6
-                };
-                let mut client_port = client_sock.bind_port;
-                if client_port == 0 {
-                    client_port = proc.next_ephemeral_port;
-                    proc.next_ephemeral_port = proc.next_ephemeral_port.wrapping_add(1);
-                    if proc.next_ephemeral_port == 0 {
-                        proc.next_ephemeral_port = 49152;
-                    }
+                let client_port = if bound_port == 0 { proc.next_ephemeral_port } else { bound_port };
+                let (pipe_a_idx, pipe_b_idx, accept_wake_idx) =
+                    enqueue_local_stream_connection(proc, listener_idx, |recv_pipe_idx, send_pipe_idx| {
+                        crate::socket::PendingConnection {
+                            local_addr: [0; 4],
+                            peer_addr: [0; 4],
+                            peer_addr6: client_addr6,
+                            peer_is_ipv6: true,
+                            peer_port: client_port,
+                            peer_cred: None,
+                            recv_pipe_idx,
+                            send_pipe_idx,
+                            host_connection_id: 0,
+                        }
+                    })?;
+                if bound_port == 0 {
+                    bump_ephemeral_port(proc);
                 }
 
-                let listener = proc.sockets.get(listener_idx).ok_or(Errno::EBADF)?;
-                accepted_sock.state = SocketState::Connected;
-                accepted_sock.recv_buf_idx = Some(pipe_a_idx);
-                accepted_sock.send_buf_idx = Some(pipe_b_idx);
-                accepted_sock.global_pipes = true;
-                accepted_sock.bind_addr6 = listener.bind_addr6;
-                accepted_sock.bind_port = listener.bind_port;
-                accepted_sock.peer_addr6 = client_addr6;
-                accepted_sock.peer_port = client_port;
-                let accepted_idx = proc.sockets.publish_prepared(accepted_sock);
-
-                let listener = proc.sockets.get_mut(listener_idx).ok_or(Errno::EBADF)?;
-                listener.listen_backlog.push(accepted_idx);
-                let accept_wake_idx = listener.accept_wake_idx;
-
-                let client = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+                let mut client = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
                 client.send_buf_idx = Some(pipe_a_idx);
                 client.recv_buf_idx = Some(pipe_b_idx);
                 client.state = SocketState::Connected;
                 client.peer_addr6 = ip6;
                 client.peer_port = port;
-                client.peer_idx = Some(accepted_idx);
                 client.global_pipes = true;
                 if client.bind_port == 0 {
                     client.bind_port = client_port;
                     client.bind_addr6 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
                 }
 
-                let accepted = proc.sockets.get_mut(accepted_idx).ok_or(Errno::EBADF)?;
-                accepted.peer_idx = Some(sock_idx);
 
                 if let Some(idx) = accept_wake_idx {
                     crate::wakeup::push_accept(idx);
@@ -16370,18 +16024,21 @@ fn sys_connect_impl(
             // connection allocates pipes or an external connection reaches
             // HostIO and changes the socket to Connecting.
             let (ip, port) = parse_sockaddr_in(addr)?;
-            if !bind_device_allows_ipv4(sock, ip, false) {
+            if !bind_device_allows_ipv4(&sock, ip, false) {
                 return Err(Errno::ENETUNREACH);
             }
 
             // Check for loopback address (127.0.0.1)
             let is_loopback = ip == [127, 0, 0, 1];
 
-            if is_loopback && sock.domain == SocketDomain::Inet {
+            if is_loopback && domain == SocketDomain::Inet {
+                let socket_type = sock.sock_type;
+                drop(sock);
                 // UDP DGRAM connect: just record peer address (no listener needed)
-                if sock.sock_type == SocketType::Dgram {
+                if socket_type == SocketType::Dgram {
                     let client_sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
                     let mut client_port = client_sock.bind_port;
+                    drop(client_sock);
                     if client_port == 0 {
                         client_port = proc.next_ephemeral_port;
                         proc.next_ephemeral_port = proc.next_ephemeral_port.wrapping_add(1);
@@ -16389,7 +16046,7 @@ fn sys_connect_impl(
                             proc.next_ephemeral_port = 49152;
                         }
                     }
-                    let client = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+                    let mut client = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
                     client.state = SocketState::Connected;
                     client.peer_addr = ip;
                     client.peer_port = port;
@@ -16411,7 +16068,7 @@ fn sys_connect_impl(
                             && match s.domain {
                                 SocketDomain::Inet => s.bind_addr == [0; 4] || s.bind_addr == ip,
                                 SocketDomain::Inet6 => {
-                                    is_unspecified_addr6(s.bind_addr6) && !ipv6_v6only(s)
+                                    is_unspecified_addr6(s.bind_addr6) && !ipv6_v6only(&s)
                                 }
                                 SocketDomain::Unix | SocketDomain::Netlink => false,
                             }
@@ -16422,77 +16079,43 @@ fn sys_connect_impl(
                     }
                 }
                 let listener_idx = listener_idx.ok_or(Errno::ECONNREFUSED)?;
-                let mut accepted_sock = prepare_inline_stream_accept(proc, listener_idx)?;
-
-                // Allocate two pipe buffers for bidirectional data:
-                //   pipe_a: client writes → server reads
-                //   pipe_b: server writes → client reads
-                let pipe_table = unsafe { crate::pipe::global_pipe_table() };
-                let (pipe_a_idx, pipe_b_idx) = pipe_table.try_alloc_pair(
-                    PipeBuffer::try_new(65536)?, PipeBuffer::try_new(65536)?,
-                )?;
-
-                // Assign ephemeral port/addr to client if unbound
-                let client_sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
-                let client_addr = if client_sock.bind_addr == [0; 4] {
-                    [127, 0, 0, 1]
-                } else {
-                    client_sock.bind_addr
+                let (client_addr, bound_port) = {
+                    let client = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
+                    let addr = if client.bind_addr == [0; 4] { ip } else { client.bind_addr };
+                    (addr, client.bind_port)
                 };
-                let mut client_port = client_sock.bind_port;
-                if client_port == 0 {
-                    client_port = proc.next_ephemeral_port;
-                    proc.next_ephemeral_port = proc.next_ephemeral_port.wrapping_add(1);
-                    if proc.next_ephemeral_port == 0 {
-                        proc.next_ephemeral_port = 49152;
-                    }
+                let client_port = if bound_port == 0 { proc.next_ephemeral_port } else { bound_port };
+                let (pipe_a_idx, pipe_b_idx, accept_wake_idx) =
+                    enqueue_local_stream_connection(proc, listener_idx, |recv_pipe_idx, send_pipe_idx| {
+                        crate::socket::PendingConnection {
+                            local_addr: [0; 4],
+                            peer_addr: client_addr,
+                            peer_addr6: [0; 16],
+                            peer_is_ipv6: false,
+                            peer_port: client_port,
+                            peer_cred: None,
+                            recv_pipe_idx,
+                            send_pipe_idx,
+                            host_connection_id: 0,
+                        }
+                    })?;
+                if bound_port == 0 {
+                    bump_ephemeral_port(proc);
                 }
-
-                // Create the server side in the listener's domain. An IPv4
-                // client accepted by a dual-stack IPv6 wildcard listener is
-                // reported as an IPv4-mapped IPv6 peer.
-                let listener = proc.sockets.get(listener_idx).ok_or(Errno::EBADF)?;
-                let listener_domain = listener.domain;
-                let listener_addr = listener.bind_addr;
-                let listener_addr6 = listener.bind_addr6;
-                let listener_port = listener.bind_port;
-                accepted_sock.state = SocketState::Connected;
-                accepted_sock.recv_buf_idx = Some(pipe_a_idx); // reads from pipe_a (client's writes)
-                accepted_sock.send_buf_idx = Some(pipe_b_idx); // writes to pipe_b (client's reads)
-                accepted_sock.bind_port = listener_port;
-                if listener_domain == SocketDomain::Inet6 {
-                    accepted_sock.bind_addr6 = listener_addr6;
-                    accepted_sock.peer_addr6 = ipv4_mapped_addr6(client_addr);
-                } else {
-                    accepted_sock.bind_addr = listener_addr;
-                    accepted_sock.peer_addr = client_addr;
-                }
-                accepted_sock.peer_port = client_port;
-                accepted_sock.global_pipes = true;
-                let accepted_idx = proc.sockets.publish_prepared(accepted_sock);
-
-                // Push to listener's backlog
-                let listener = proc.sockets.get_mut(listener_idx).ok_or(Errno::EBADF)?;
-                listener.listen_backlog.push(accepted_idx);
-                let accept_wake_idx = listener.accept_wake_idx;
 
                 // Connect client socket with cross-connected pipes
-                let client = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+                let mut client = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
                 client.send_buf_idx = Some(pipe_a_idx); // writes to pipe_a (server's reads)
                 client.recv_buf_idx = Some(pipe_b_idx); // reads from pipe_b (server's writes)
                 client.state = SocketState::Connected;
                 client.peer_addr = ip;
                 client.peer_port = port;
-                client.peer_idx = Some(accepted_idx);
                 client.global_pipes = true;
                 if client.bind_port == 0 {
                     client.bind_port = client_port;
                     client.bind_addr = [127, 0, 0, 1];
                 }
 
-                // Set peer_idx on accepted socket for OOB data exchange
-                let accepted = proc.sockets.get_mut(accepted_idx).ok_or(Errno::EBADF)?;
-                accepted.peer_idx = Some(sock_idx);
 
                 if let Some(idx) = accept_wake_idx {
                     crate::wakeup::push_accept(idx);
@@ -16510,22 +16133,25 @@ fn sys_connect_impl(
                 // enter this branch.
                 let net_handle = if let Some(handle) = sock.host_net_handle { handle } else { crate::socket::allocate_host_net_handle()? };
                 let was_connecting = sock.state == SocketState::Connecting;
+                let bind_addr = sock.bind_addr;
+                let bind_port = sock.bind_port;
+                drop(sock);
                 if !was_connecting {
                     let peer = socket_peer_cred(proc);
-                    if sock.bind_port != 0 || sock.bind_addr != [0; 4] {
+                    if bind_port != 0 || bind_addr != [0; 4] {
                         host.host_net_connect_from(
-                            net_handle, &ip, port, sock.bind_addr, sock.bind_port, peer,
+                            net_handle, &ip, port, bind_addr, bind_port, peer,
                         )?;
                     } else {
                         host.host_net_connect(net_handle, &ip, port, peer)?;
                     }
-                    let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+                    let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
                     sock.state = SocketState::Connecting;
                     sock.host_net_handle = Some(net_handle);
                 }
                 match host.host_net_connect_status(net_handle) {
                     Ok(()) => {
-                        let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+                        let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
                         sock.state = SocketState::Connected;
                         if let Ok((addr,port)) = host.host_net_local_endpoint(net_handle) { sock.bind_addr=addr; sock.bind_port=port; }
                         Ok(())
@@ -16536,7 +16162,7 @@ fn sys_connect_impl(
                         Errno::EINPROGRESS
                     }),
                     Err(e) => {
-                        let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+                        let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
                         sock.state = SocketState::Closed;
                         sock.connect_error = e as u32;
                         Err(e)
@@ -16545,171 +16171,52 @@ fn sys_connect_impl(
             }
         }
         SocketDomain::Unix => {
-            let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
-            if sock.sock_type == SocketType::Dgram {
-                let path_bytes = checked_sockaddr_un_path(addr)?;
-                let resolved = if path_bytes.first().copied() == Some(0) {
-                    if path_bytes.len() < 2 {
-                        return Err(Errno::EINVAL);
-                    }
-                    path_bytes.to_vec()
-                } else {
-                    let path_end = path_bytes
-                        .iter()
-                        .position(|&b| b == 0)
-                        .unwrap_or(path_bytes.len());
-                    if path_end == 0 {
-                        return Err(Errno::EINVAL);
-                    }
-                    resolve_namespace_path(
-                        proc,
-                        host,
-                        &path_bytes[..path_end],
-                        PathResolveOptions::FOLLOW,
-                    )?
-                    .path
-                };
-                let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-                let peer = registry.lookup(&resolved).ok_or(Errno::ECONNREFUSED)?;
-                // This arm holds only the calling process's socket table, so
-                // it cannot validate or associate with an endpoint another
-                // process owns. `cross_process_unix_dgram_connect` retries
-                // machine-wide once this borrow has ended; refuse truthfully
-                // here instead of indexing this table with another process's
-                // slot number.
-                if peer.pid != proc.pid {
-                    return Err(Errno::ECONNREFUSED);
-                }
-                let peer_idx = peer.sock_idx;
-                let sender = UnixDgramSender::of(proc, sock_idx)?;
-                let destination = unix_dgram_endpoint_in(proc, peer_idx)?;
-                let target = proc.sockets.get(peer_idx).ok_or(Errno::ECONNREFUSED)?;
-                if target.domain != SocketDomain::Unix
-                    || target.sock_type != SocketType::Dgram
-                    || !matches!(target.state, SocketState::Bound | SocketState::Connected)
-                {
-                    return Err(Errno::ECONNREFUSED);
-                }
-                if !unix_dgram_target_accepts_sender(target, destination.pid, sender.endpoint) {
-                    return Err(Errno::EPERM);
-                }
-
-                unix_dgram_install_association(proc, sock_idx, destination)?;
-                return Ok(());
-            }
-            if sock.state == SocketState::Connected {
+            let (socket_type, state) = proc.sockets.get(sock_idx)
+                .map(|sock| (sock.sock_type, sock.state))
+                .ok_or(Errno::EBADF)?;
+            if socket_type != SocketType::Dgram && state == SocketState::Connected {
                 return Err(Errno::EISCONN);
             }
+            let endpoint_id = resolve_unix_endpoint_id(proc, host, addr)?;
+            let endpoint = crate::socket::unix_endpoint(endpoint_id).ok_or(Errno::ECONNREFUSED)?;
+            let target = endpoint.borrow();
+            if socket_type == SocketType::Dgram {
+                let sender = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
+                check_unix_datagram_target(&target, sender.endpoint_id)?;
+                drop(sender);
+                drop(target);
+                return unix_dgram_install_association(proc, sock_idx, endpoint_id);
+            }
 
-            // Parse sockaddr_un to get the path
-            let path_bytes = checked_sockaddr_un_path(addr)?;
-            let resolved = if path_bytes.first().copied() == Some(0) {
-                if path_bytes.len() < 2 {
-                    return Err(Errno::EINVAL);
-                }
-                path_bytes.to_vec()
-            } else {
-                let path_end = path_bytes
-                    .iter()
-                    .position(|&b| b == 0)
-                    .unwrap_or(path_bytes.len());
-                if path_end == 0 {
-                    return Err(Errno::EINVAL);
-                }
-                resolve_namespace_path(
-                    proc,
-                    host,
-                    &path_bytes[..path_end],
-                    PathResolveOptions::FOLLOW,
-                )?
-                .path
-            };
-
-            // Look up the path in the global Unix socket registry
-            let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-            let entry = registry.lookup(&resolved).ok_or(Errno::ECONNREFUSED)?;
-
-            // Only same-process connect is handled here; cross-process is in wasm_api.rs
-            if entry.pid != proc.pid {
+            if target.domain != SocketDomain::Unix
+                || target.sock_type != SocketType::Stream
+                || target.state != SocketState::Listening
+            {
                 return Err(Errno::ECONNREFUSED);
             }
-            let listener_sock_idx = entry.sock_idx;
-
-            // Verify listener is actually listening
-            let listener = proc
-                .sockets
-                .get(listener_sock_idx)
-                .ok_or(Errno::ECONNREFUSED)?;
-            if listener.state != SocketState::Listening {
-                return Err(Errno::ECONNREFUSED);
-            }
-            let shared_idx = listener.shared_backlog_idx;
-            let accept_wake_idx = listener.accept_wake_idx;
-            let listener_cred = listener.peer_cred;
+            let listener_cred = target.peer_cred;
             let own_cred = socket_peer_cred(proc);
-            let prepared_accepted = if let Some(shared_idx) = shared_idx {
-                unsafe { crate::socket::shared_listener_backlog_table().prepare_push(shared_idx)?; }
-                None
-            } else { Some(prepare_inline_stream_accept(proc, listener_sock_idx)?) };
-
-            // Create pipe pair for bidirectional communication (in global table for fork safety)
-            let pipe_table = unsafe { crate::pipe::global_pipe_table() };
-            let (pipe_a_idx, pipe_b_idx) = pipe_table.try_alloc_unix_stream_pair()?;
-
-            if let Some(shared_idx) = shared_idx {
-                let pending = crate::socket::PendingConnection {
-                    local_addr: [0;4],
-                    peer_addr: [0; 4],
-                    peer_addr6: [0; 16],
-                    peer_is_ipv6: false,
-                    peer_port: 0,
-                    peer_pid: proc.pid,
-                    peer_sock_idx: Some(sock_idx),
-                    peer_cred: Some(own_cred),
-                    recv_pipe_idx: pipe_a_idx,
-                    send_pipe_idx: pipe_b_idx,
-                    host_connection_id: 0,
-                };
-                if !unsafe {
-                    crate::socket::shared_listener_backlog_table().publish_prepared(shared_idx, pending)
-                } {
-                    pipe_table.discard_unclaimed(pipe_a_idx);
-                    pipe_table.discard_unclaimed(pipe_b_idx);
-                    return Err(Errno::ECONNREFUSED);
-                }
-
-                let client = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
-                client.send_buf_idx = Some(pipe_a_idx);
-                client.recv_buf_idx = Some(pipe_b_idx);
-                client.state = SocketState::Connected;
-                client.peer_idx = None;
-                client.peer_cred = listener_cred;
-                client.global_pipes = true;
-            } else {
-                // Defensive compatibility for manually restored listener state
-                // without a shared queue.
-                let mut accepted_sock = prepared_accepted.expect("inline accept was not prepared");
-                accepted_sock.state = SocketState::Connected;
-                accepted_sock.recv_buf_idx = Some(pipe_a_idx);
-                accepted_sock.send_buf_idx = Some(pipe_b_idx);
-                accepted_sock.peer_cred = Some(own_cred);
-                accepted_sock.global_pipes = true;
-                let accepted_idx = proc.sockets.publish_prepared(accepted_sock);
-
-                proc.sockets
-                    .get_mut(listener_sock_idx)
-                    .ok_or(Errno::EBADF)?
-                    .listen_backlog
-                    .push(accepted_idx);
-                let client = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
-                client.send_buf_idx = Some(pipe_a_idx);
-                client.recv_buf_idx = Some(pipe_b_idx);
-                client.state = SocketState::Connected;
-                client.peer_idx = Some(accepted_idx);
-                client.peer_cred = listener_cred;
-                client.global_pipes = true;
-                proc.sockets.get_mut(accepted_idx).unwrap().peer_idx = Some(sock_idx);
-            }
+            let (pipe_a_idx, pipe_b_idx, accept_wake_idx) =
+                enqueue_stream_connection(&target, |recv_pipe_idx, send_pipe_idx| {
+                    crate::socket::PendingConnection {
+                        local_addr: [0; 4],
+                        peer_addr: [0; 4],
+                        peer_addr6: [0; 16],
+                        peer_is_ipv6: false,
+                        peer_port: 0,
+                        peer_cred: Some(own_cred),
+                        recv_pipe_idx,
+                        send_pipe_idx,
+                        host_connection_id: 0,
+                    }
+                })?;
+            drop(target);
+            let mut client = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+            client.send_buf_idx = Some(pipe_a_idx);
+            client.recv_buf_idx = Some(pipe_b_idx);
+            client.state = SocketState::Connected;
+            client.peer_cred = listener_cred;
+            client.global_pipes = true;
 
             if let Some(idx) = accept_wake_idx {
                 crate::wakeup::push_accept(idx);
@@ -16743,17 +16250,12 @@ pub fn sys_getaddrinfo(
     Ok(written)
 }
 
-/// Send a message on a socket to a specific address.
-///
-/// For AF_INET DGRAM sockets with a loopback destination, finds the target
-/// bound DGRAM socket and pushes the datagram to its queue.
-/// Resolve an AF_UNIX datagram destination address to the `(pid, slot)` pair
-/// that owns the bound endpoint, wherever on the machine it lives.
-fn resolve_unix_datagram_owner(
+/// Resolve an AF_UNIX address in the caller's namespace to its bound endpoint.
+fn resolve_unix_endpoint_id(
     proc: &mut Process,
     host: &mut dyn HostIO,
     addr: &[u8],
-) -> Result<(u32, usize), Errno> {
+) -> Result<u64, Errno> {
     let path_bytes = checked_sockaddr_un_path(addr)?;
     let resolved = if path_bytes.first().copied() == Some(0) {
         if path_bytes.len() < 2 {
@@ -16777,27 +16279,7 @@ fn resolve_unix_datagram_owner(
         .path
     };
     let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-    let peer = registry.lookup(&resolved).ok_or(Errno::ECONNREFUSED)?;
-    Ok((peer.pid, peer.sock_idx))
-}
-
-/// Resolve an AF_UNIX datagram destination that this process can reach on its
-/// own.
-///
-/// An endpoint owned by another process is refused here and retried by
-/// `cross_process_unix_dgram_send`, which can borrow that process's socket
-/// table. Returning its slot number would mean indexing the caller's table
-/// with an index that means nothing in it.
-fn resolve_unix_datagram_destination(
-    proc: &mut Process,
-    host: &mut dyn HostIO,
-    addr: &[u8],
-) -> Result<usize, Errno> {
-    let (pid, sock_idx) = resolve_unix_datagram_owner(proc, host, addr)?;
-    if pid != proc.pid {
-        return Err(Errno::ECONNREFUSED);
-    }
-    Ok(sock_idx)
+    registry.lookup(&resolved).ok_or(Errno::ECONNREFUSED)
 }
 
 pub fn sys_sendto(
@@ -16819,20 +16301,22 @@ pub fn sys_sendto(
         return Err(Errno::ENOTSOCK);
     }
     let sock_idx = (-(ofd.host_handle + 1)) as usize;
-    let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
+    let (state, socket_type, domain, shut_wr) = proc.sockets.get(sock_idx)
+        .map(|sock| (sock.state, sock.sock_type, sock.domain, sock.shut_wr))
+        .ok_or(Errno::EBADF)?;
 
     if addr.is_empty() {
-        if sock.state == SocketState::Connected {
+        if state == SocketState::Connected {
             return sys_send(proc, host, fd, buf, flags);
         }
         return Err(Errno::EDESTADDRREQ);
     }
 
-    if sock.sock_type != SocketType::Dgram {
+    if socket_type != SocketType::Dgram {
         return Err(Errno::EOPNOTSUPP);
     }
 
-    let result = match sock.domain {
+    let result = match domain {
         SocketDomain::Inet => {
             let (dst_ip, dst_port) = parse_sockaddr_in(addr)?;
             udp_send_datagram(proc, host, sock_idx, buf, dst_ip, dst_port)
@@ -16841,10 +16325,10 @@ pub fn sys_sendto(
             let (dst_ip, dst_port) = parse_sockaddr_in6(addr)?;
             udp6_send_datagram(proc, sock_idx, buf, dst_ip, dst_port)
         }
+        SocketDomain::Unix if shut_wr => Err(Errno::EPIPE),
         SocketDomain::Unix => {
-            let peer_idx = resolve_unix_datagram_destination(proc, host, addr)?;
-            let destination = unix_dgram_endpoint_in(proc, peer_idx)?;
-            unix_dgram_send_to_sock(proc, sock_idx, destination, buf, AncillaryFds::new())
+            let destination_id = resolve_unix_endpoint_id(proc, host, addr)?;
+            send_unix_datagram(proc, sock_idx, destination_id, buf, AncillaryFds::new())
         }
         SocketDomain::Netlink => Err(Errno::EOPNOTSUPP),
     };
@@ -16881,7 +16365,7 @@ fn recv_datagram_message(
         return Err(Errno::ENOTSOCK);
     }
     let sock_idx = (-(ofd.host_handle + 1)) as usize;
-    let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
+    let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
 
     if sock.sock_type == SocketType::Stream {
         return Err(Errno::EOPNOTSUPP);
@@ -16902,11 +16386,10 @@ fn recv_datagram_message(
     }
 
     let pid = proc.pid;
-    let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
     let datagram_idx = sock
         .dgram_queue
         .iter()
-        .position(|d| dgram_matches_connected_peer(sock, pid, d));
+        .position(|d| dgram_matches_connected_peer(&sock, d));
     if datagram_idx.is_none() {
         if sock.state == SocketState::Connected && sock.connect_error != 0 {
             let err = sock.connect_error;
@@ -16940,9 +16423,6 @@ fn recv_datagram_message(
         )
     } else {
         let mut datagram = sock.dgram_queue.remove(datagram_idx);
-        if let Some(id) = sock.poll_identity.get() {
-            crate::epoll::notify(crate::epoll::Source::DatagramCapacity(id), 0x304);
-        }
         let copy_len = buf.len().min(datagram.data.len());
         buf[..copy_len].copy_from_slice(&datagram.data[..copy_len]);
         let ancillary_fds = if receive_ancillary {
@@ -16959,7 +16439,7 @@ fn recv_datagram_message(
         )
     };
     if !peek && was_full && domain == SocketDomain::Unix {
-        crate::wakeup::push_datagram_writable();
+        crate::socket::notify_unix_datagram_writable(sock.endpoint_id);
     }
 
     let copy_len = buf.len().min(full_len);
@@ -17407,42 +16887,38 @@ fn poll_check_depth(
                 let sock_idx = (-(ofd.host_handle + 1)) as usize;
                 if let Some(sock) = proc.sockets.get(sock_idx) {
                     use crate::socket::{SocketState, SocketType};
-                    let stream_write_shutdown = sock.sock_type != SocketType::Dgram && socket_write_shutdown(sock);
+                    let stream_write_shutdown = sock.sock_type != SocketType::Dgram && socket_write_shutdown(&sock);
                     // Full local shutdown is a hangup, not a synthetic error.
                     // Datagram sockets handle shutdown readiness below: read shutdown
                     // is EOF-like for poll, while write shutdown suppresses POLLOUT.
-                    if sock.sock_type != SocketType::Dgram && socket_write_shutdown(sock)
-                        && socket_read_shutdown(sock)
+                    if sock.sock_type != SocketType::Dgram && socket_write_shutdown(&sock)
+                        && socket_read_shutdown(&sock)
                     {
                         revents |= POLLHUP;
                     }
                     if sock.sock_type != SocketType::Dgram
-                        && socket_read_shutdown(sock) {
+                        && socket_read_shutdown(&sock) {
                         revents |= pollfd.events & POLLRDHUP;
                     }
-                    if sock.oob_byte.is_some() {
+                    if sock.recv_buf_idx
+                        .and_then(|idx| unsafe { crate::pipe::global_pipe_table().get(idx) })
+                        .is_some_and(crate::pipe::PipeBuffer::has_urgent)
+                    {
                         revents |= pollfd.events & POLLPRI;
                     }
                     if sock.sock_type != SocketType::Dgram
-                        && socket_read_shutdown(sock)
+                        && socket_read_shutdown(&sock)
                         && (pollfd.events & POLLIN != 0)
                     {
                         revents |= POLLIN;
                     }
-                    // Listening socket: POLLIN if backlog has pending connections.
-                    if sock.state == SocketState::Listening {
-                        let mut has_pending = !sock.listen_backlog.is_empty();
-                        if !has_pending {
-                            if let Some(shared_idx) = sock.shared_backlog_idx {
-                                has_pending = unsafe {
-                                    crate::socket::shared_listener_backlog_table().len(shared_idx)
-                                        > 0
-                                };
-                            }
-                        }
-                        if has_pending && (pollfd.events & POLLIN != 0) {
-                            revents |= POLLIN;
-                        }
+                    if sock.state == SocketState::Listening
+                        && pollfd.events & POLLIN != 0
+                        && sock.shared_backlog_idx.is_some_and(|index| {
+                            unsafe { crate::socket::shared_listener_backlog_table().len(index) > 0 }
+                        })
+                    {
+                        revents |= POLLIN;
                     }
                     if sock.domain == crate::socket::SocketDomain::Netlink
                         && pollfd.events & POLLOUT != 0
@@ -17457,67 +16933,28 @@ fn poll_check_depth(
                         if sock.connect_error != 0 {
                             revents |= POLLERR;
                         }
-                        if socket_write_shutdown(sock) {
+                        if socket_write_shutdown(&sock) {
                             revents |= POLLHUP;
                         }
-                        if pollfd.events & POLLIN != 0 && socket_read_shutdown(sock) {
+                        if pollfd.events & POLLIN != 0 && socket_read_shutdown(&sock) {
                             revents |= POLLIN;
                         } else if pollfd.events & POLLIN != 0
                             && sock
                                 .dgram_queue
                                 .iter()
-                                .any(|d| dgram_matches_connected_peer(sock, proc.pid, d))
+                                .any(|d| dgram_matches_connected_peer(&sock, d))
                         {
                             revents |= POLLIN;
                         }
-                        // Writable readiness must agree with what the next
-                        // send would do, so a peer in another process is
-                        // looked up through the disjoint peer borrows this
-                        // check already receives. The epoll path passes an
-                        // empty slice (it has already borrowed the owner out
-                        // of `peers`), so an epoll interest in a socket whose
-                        // peer is foreign still reports POLLOUT optimistically
-                        // and the following send reports EAGAIN.
-                        let unix_peer_queue_full = sock.domain == crate::socket::SocketDomain::Unix
-                            && sock.state == SocketState::Connected
-                            && sock
-                                .unix_dgram_peer(proc.pid)
-                                .and_then(|destination| {
-                                    let owner: &Process = if destination.pid == proc.pid {
-                                        proc
-                                    } else {
-                                        peers
-                                            .iter()
-                                            .map(|peer| &**peer)
-                                            .find(|peer| peer.pid == destination.pid)?
-                                    };
-                                    let peer = owner.sockets.get(destination.sock_idx)?;
-                                    // A stranger that took over the slot is
-                                    // not this socket's peer, and the send
-                                    // will refuse rather than block.
-                                    (peer.endpoint_id == destination.endpoint_id)
-                                        .then_some((destination, peer))
-                                })
-                                .is_some_and(|(destination, peer)| {
-                                    peer.domain == crate::socket::SocketDomain::Unix
-                                        && peer.sock_type == SocketType::Dgram
-                                        && matches!(
-                                            peer.state,
-                                            SocketState::Bound | SocketState::Connected
-                                        )
+                        let unix_peer_queue_full = sock.state == SocketState::Connected
+                            && sock.unix_dgram_peer_id().and_then(crate::socket::unix_endpoint)
+                                .is_some_and(|endpoint| {
+                                    let peer = endpoint.borrow();
+                                    check_unix_datagram_target(&peer, sock.endpoint_id).is_ok()
                                         && !peer.shut_rd
-                                        && unix_dgram_endpoint_in(proc, sock_idx).is_ok_and(
-                                            |sender| {
-                                                unix_dgram_target_accepts_sender(
-                                                    peer,
-                                                    destination.pid,
-                                                    sender,
-                                                )
-                                            },
-                                        )
                                         && peer.dgram_queue.len() >= UDP_DATAGRAM_QUEUE_LIMIT
                                 });
-                        if pollfd.events & POLLOUT != 0 && !socket_write_shutdown(sock)
+                        if pollfd.events & POLLOUT != 0 && !socket_write_shutdown(&sock)
                             && !unix_peer_queue_full {
                             revents |= POLLOUT;
                         }
@@ -17532,7 +16969,7 @@ fn poll_check_depth(
                             }
                             if !pipe.is_write_end_open() {
                                 revents |= pollfd.events & POLLRDHUP;
-                                if socket_write_shutdown(sock)
+                                if socket_write_shutdown(&sock)
                                     || sock.domain == crate::socket::SocketDomain::Unix
                                         && sock
                                             .send_buf_idx
@@ -17573,9 +17010,12 @@ fn poll_check_depth(
                         && sock.recv_buf_idx.is_none()
                         && sock.send_buf_idx.is_none()
                     {
-                        match sock.state {
+                        let net_handle = sock.host_net_handle.unwrap();
+                        let state = sock.state;
+                        let connect_error = sock.connect_error;
+                        drop(sock);
+                        match state {
                             SocketState::Connected => {
-                                let net_handle = sock.host_net_handle.unwrap();
                                 match host.host_net_readiness(net_handle) {
                                     Ok(host_facts) => {
                                         // A sticky asynchronous error reaches
@@ -17584,7 +17024,7 @@ fn poll_check_depth(
                                         if let Some(errno) =
                                             crate::net_readiness::reported_errno(host_facts)
                                         {
-                                            if let Some(s) = proc.sockets.get_mut(sock_idx) {
+                                            if let Some(mut s) = proc.sockets.get_mut(sock_idx) {
                                                 s.connect_error = errno;
                                             }
                                         }
@@ -17594,7 +17034,7 @@ fn poll_check_depth(
                                         );
                                     }
                                     Err(e) => {
-                                        if let Some(s) = proc.sockets.get_mut(sock_idx) {
+                                        if let Some(mut s) = proc.sockets.get_mut(sock_idx) {
                                             s.connect_error = e as u32;
                                         }
                                         revents |= POLLERR;
@@ -17602,10 +17042,9 @@ fn poll_check_depth(
                                 }
                             }
                             SocketState::Connecting => {
-                                let net_handle = sock.host_net_handle.unwrap();
                                 match host.host_net_connect_status(net_handle) {
                                     Ok(()) => {
-                                        if let Some(s) = proc.sockets.get_mut(sock_idx) {
+                                        if let Some(mut s) = proc.sockets.get_mut(sock_idx) {
                                             s.state = SocketState::Connected;
                                                 if let Ok((addr,port)) = host.host_net_local_endpoint(net_handle) {s.bind_addr=addr;s.bind_port=port;}
                                         }
@@ -17614,7 +17053,7 @@ fn poll_check_depth(
                                                 if let Some(errno) =
                                                     crate::net_readiness::reported_errno(host_facts)
                                                 {
-                                                    if let Some(s) = proc.sockets.get_mut(sock_idx)
+                                                    if let Some(mut s) = proc.sockets.get_mut(sock_idx)
                                                     {
                                                         s.connect_error = errno;
                                                     }
@@ -17625,7 +17064,7 @@ fn poll_check_depth(
                                                 );
                                             }
                                             Err(e) => {
-                                                if let Some(s) = proc.sockets.get_mut(sock_idx) {
+                                                if let Some(mut s) = proc.sockets.get_mut(sock_idx) {
                                                     s.state = SocketState::Closed;
                                                     s.connect_error = e as u32;
                                                 }
@@ -17635,7 +17074,7 @@ fn poll_check_depth(
                                     }
                                     Err(Errno::EAGAIN) => {}
                                     Err(e) => {
-                                        if let Some(s) = proc.sockets.get_mut(sock_idx) {
+                                        if let Some(mut s) = proc.sockets.get_mut(sock_idx) {
                                             s.state = SocketState::Closed;
                                             s.connect_error = e as u32;
                                         }
@@ -17656,7 +17095,7 @@ fn poll_check_depth(
                             // waiting for a connection that had already
                             // failed, until its own timeout.
                             SocketState::Closed => {
-                                if sock.connect_error != 0 {
+                                if connect_error != 0 {
                                     revents |= POLLERR;
                                 }
                                 revents |= pollfd.events & (POLLIN | POLLOUT);
@@ -18507,15 +17946,10 @@ pub(crate) fn sys_ioctl_local(
             return Err(Errno::ENOTSOCK);
         }
         let sock_idx = (-(ofd.host_handle + 1)) as usize;
-        let atmark: i32 = if let Some(sock) = proc.sockets.get(sock_idx) {
-            if sock.oob_byte.is_some() {
-                1
-            } else {
-                0
-            }
-        } else {
-            0
-        };
+        let atmark = i32::from(proc.sockets.get(sock_idx)
+            .and_then(|sock| sock.recv_buf_idx)
+            .and_then(|idx| unsafe { crate::pipe::global_pipe_table().get(idx) })
+            .is_some_and(crate::pipe::PipeBuffer::has_urgent));
         buf[0..4].copy_from_slice(&atmark.to_le_bytes());
         return Ok(());
     }
@@ -19930,36 +19364,8 @@ fn epoll_sources(proc: &Process, fd: i32) -> Result<Vec<crate::epoll::Source>, E
                 .get((-(ofd.host_handle + 1)) as usize)
                 .ok_or(Errno::EBADF)?;
             sock.poll_identity.set(Some(ofd.ofd_id));
-            if sock.sock_type == crate::socket::SocketType::Dgram {
-                // `peer_idx` is a slot in the OWNING process's socket table,
-                // so it may only be resolved against this table when the peer
-                // lives here -- `peer_owner_pid` is `None` exactly then.
-                // Searching this table for a foreign slot number matches an
-                // unrelated local socket, which would key
-                // `Source::DatagramCapacity` to the wrong description: an
-                // edge-triggered EPOLLOUT waiter would never wake when the
-                // real peer drained, and draining the unrelated socket would
-                // report a spurious one.
-                //
-                // Known gap, deliberately left visible: an EPOLLET EPOLLOUT
-                // waiter on a datagram socket connected across processes is
-                // not notified when its peer drains. Doing so needs the
-                // foreign socket's `poll_identity`, which is in another
-                // process's table and out of reach here. Level-triggered
-                // `epoll`, `poll` and `select` re-evaluate readiness when
-                // they run and are unaffected.
-                let peer_is_local = sock.peer_owner_pid.is_none();
-                if let Some(peer_idx) = sock.peer_idx.filter(|_| peer_is_local) {
-                    if let Some((_, peer_ofd)) = proc.ofd_table.iter().find(|(_, o)| {
-                        o.file_type == FileType::Socket && o.host_handle == -(peer_idx as i64 + 1)
-                    }) {
-                        peer_ofd.mark_epoll_watched();
-                        if let Some(peer) = proc.sockets.get(peer_idx) {
-                            peer.poll_identity.set(Some(peer_ofd.ofd_id));
-                        }
-                        sources.push(Source::DatagramCapacity(peer_ofd.ofd_id));
-                    }
-                }
+            if let Some(peer_id) = sock.unix_dgram_peer_id() {
+                sources.push(Source::DatagramCapacity(peer_id));
             }
             if let Some(idx) = sock.recv_buf_idx {
                 sources.push(Source::Pipe(idx as u32, crate::wakeup::WAKE_READABLE));
@@ -20460,7 +19866,7 @@ fn epoll_interest_readiness(
     poll_check_depth(owner, host, &mut pollfd, depth, &mut []);
     let mut ready = pollfd[0].revents as u16 as u32;
     if let Some(sock) = socket_idx.and_then(|idx| owner.sockets.get(idx)) {
-        ready = epoll_socket_readiness(sock, ready);
+        ready = epoll_socket_readiness(&sock, ready);
     }
     Ok(ready & interest.events & !(wasm_posix_shared::poll::POLLNVAL as u32))
 }
@@ -21950,24 +21356,6 @@ impl VectorIoKind {
 pub enum GuestIoOutcome {
     Complete(usize),
     EntropyPending(i64),
-    /// Finish through ProcessTable after the sender borrow ends. Keep the
-    /// admitted snapshot owned across that handoff and any queue-full retry.
-    UnixDatagramWrite(crate::blocked_retry::PendingVectorIo),
-}
-
-/// Complete a refused process-local write without reading guest memory again.
-/// The caller must retain its active retry binding until this returns.
-pub fn complete_guest_unix_datagram_write(
-    table: &mut crate::process_table::ProcessTable, pid: u32,
-    host: &mut dyn HostIO, tid: u32, syscall: u32, fd: i32,
-    request: crate::blocked_retry::PendingVectorIo,
-) -> Result<GuestIoOutcome, Errno> {
-    let result = cross_process_unix_dgram_send(table, pid, host, fd, &request.outgoing, 0, None);
-    if result == Err(Errno::EAGAIN) {
-        let (proc, locks) = table.process_and_advisory_locks(pid).ok_or(Errno::ESRCH)?;
-        ensure_blocking_retry_vector_binding(proc, locks, host, tid, syscall, fd, request)?;
-    }
-    result.map(GuestIoOutcome::Complete)
 }
 
 fn start_entropy_read(proc: &mut Process, host: &mut dyn HostIO, tid: u32,
@@ -22143,10 +21531,6 @@ fn execute_vector_request(proc: &mut Process, host: &mut dyn HostIO,
     };
 
     match outcome {
-        Err(Errno::ECONNREFUSED) if kind == VectorIoKind::Write
-            && unix_datagram_socket_index(proc, fd).is_some() => {
-            Ok(GuestIoOutcome::UnixDatagramWrite(request))
-        }
         // Nothing was transferred: `sys_write` returns a short count whenever
         // any byte moved, so retaining and replaying the whole request can
         // never move the same byte twice.
@@ -23089,7 +22473,7 @@ pub fn sys_sendmsg(
         return Err(Errno::ENOTSOCK);
     }
     let sock_idx = (-(ofd.host_handle + 1)) as usize;
-    let (domain, socket_type, state, shut_wr, send_buf_idx, recorded_peer, peer_owner_pid) = {
+    let (domain, socket_type, state, shut_wr, send_buf_idx, recorded_peer) = {
         let socket = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
         (
             socket.domain,
@@ -23097,8 +22481,7 @@ pub fn sys_sendmsg(
             socket.state,
             socket.shut_wr,
             socket.send_buf_idx,
-            socket.unix_dgram_peer(proc.pid),
-            socket.peer_owner_pid,
+            socket.unix_dgram_peer_id(),
         )
     };
 
@@ -23113,28 +22496,17 @@ pub fn sys_sendmsg(
         .try_for_each(crate::pipe::InFlightFd::retain_reference)?;
 
     match socket_type {
+        SocketType::Dgram if shut_wr => finish_datagram_send(proc, flags, Err(Errno::EPIPE)),
         SocketType::Dgram => {
-            let destination = if let Some(addr) = addr {
-                let peer_idx = resolve_unix_datagram_destination(proc, host, addr)?;
-                unix_dgram_endpoint_in(proc, peer_idx)?
+            let destination_id = if let Some(addr) = addr {
+                resolve_unix_endpoint_id(proc, host, addr)?
             } else {
                 if state != SocketState::Connected {
                     return Err(Errno::EDESTADDRREQ);
                 }
-                // `sendmsg()` has no machine-wide retry: its blocking-retry
-                // binding must be decided inside this borrow of the sender,
-                // and the retry can only run after that borrow ends. Refuse
-                // rather than index this table with a foreign slot number.
-                // Callers that need a cross-process endpoint use
-                // `send()`/`sendto()`, as musl's `syslog(3)` does. See
-                // docs/posix-status.md, `sendmsg()` / `recvmsg()`.
-                if peer_owner_pid.is_some_and(|pid| pid != proc.pid) {
-                    return Err(Errno::ECONNREFUSED);
-                }
                 recorded_peer.ok_or(Errno::ECONNREFUSED)?
             };
-            let result =
-                unix_dgram_send_to_sock(proc, sock_idx, destination, iov_base, ancillary_fds);
+            let result = send_unix_datagram(proc, sock_idx, destination_id, iov_base, ancillary_fds);
             finish_datagram_send(proc, flags, result)
         }
         SocketType::Stream => {
@@ -23199,7 +22571,7 @@ pub(crate) fn recvmsg_output_shape(proc: &Process, fd: i32, capacity: usize, fla
     let socket = proc.sockets.get(recvmsg_socket_index(proc, fd)?).ok_or(Errno::EBADF)?;
     if socket.shut_rd { return Ok((0, 0)); }
     if socket.sock_type == SocketType::Dgram {
-        let message = socket.dgram_queue.iter().find(|d| dgram_matches_connected_peer(socket, proc.pid, d));
+        let message = socket.dgram_queue.iter().find(|d| dgram_matches_connected_peer(&socket, d));
         let Some(message) = message else { return Ok((0, 0)); };
         let address = match socket.domain {
             SocketDomain::Inet => write_sockaddr_in(&mut [], message.src_addr, message.src_port),
@@ -26472,7 +25844,7 @@ pub(crate) mod tests {
             proc, host, &mut locks, 0, syscall_nr, fd, iov_addr, iovcnt, 4, kind,
         ).map(|outcome| match outcome {
             GuestIoOutcome::Complete(n) => n,
-            GuestIoOutcome::EntropyPending(_) | GuestIoOutcome::UnixDatagramWrite(_) => panic!("ordinary vector unexpectedly yielded"),
+            GuestIoOutcome::EntropyPending(_) => panic!("ordinary vector unexpectedly yielded"),
         })
     }
 
@@ -28741,10 +28113,13 @@ pub(crate) mod tests {
         proc.cancel_descriptor(second);
         let baseline = crate::io_buffer::IO_MEMORY.usage().0;
         let descriptor_bytes = held - baseline;
-        let defaults = crate::socket::SocketInfo::new(crate::socket::SocketDomain::Unix,
-            crate::socket::SocketType::Stream, 0);
+        let endpoint = crate::socket::PreparedSocketEndpoint::new(crate::socket::SocketInfo::new(
+            crate::socket::SocketDomain::Unix,
+            crate::socket::SocketType::Stream,
+            0,
+        )).unwrap();
         let socket_default_bytes = 2 * (crate::io_buffer::IO_MEMORY.usage().0 - baseline);
-        drop(defaults);
+        drop(endpoint);
         let active = unsafe { crate::pipe::global_pipe_table() }.count_active();
         for available in [0, descriptor_bytes + socket_default_bytes - 1] {
             let _limit = crate::io_buffer::test_budget(baseline + available);
@@ -33111,15 +32486,13 @@ pub(crate) mod tests {
         let inet6_stream = sys_socket(&mut proc, &mut host, AF_INET6, SOCK_STREAM, 0).unwrap();
         let epoll = sys_epoll_create1(&mut proc, 0).unwrap();
 
-        for fd in [
-            unix_stream_a,
-            unix_stream_b,
-            unix_dgram,
-            inet_dgram,
-            inet6_stream,
-            epoll,
-        ] {
+        for fd in [inet_dgram, inet6_stream, epoll] {
             assert_scm_rights_snapshot_rejected_without_retain(&proc, fd);
+        }
+        for fd in [unix_stream_a, unix_stream_b, unix_dgram] {
+            let snapshot = snapshot_scm_rights_fd(&proc, fd).unwrap();
+            assert!(!snapshot.owns_reference());
+            assert!(!crate::ofd::has_in_flight_ofd(snapshot.ofd_id));
         }
 
         for device in [
@@ -33218,6 +32591,76 @@ pub(crate) mod tests {
         for fd in [rejected_fd, sender, receiver] {
             sys_close_with_locks(&mut proc, &mut locks, &mut host, fd).unwrap();
         }
+    }
+
+    #[test]
+    fn socket_rights_cycle_releases_only_after_last_external_receiver_closes() {
+        use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM, SOCK_STREAM};
+
+        let _guard = SCM_RIGHTS_LIFETIME_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for carrier in [SOCK_STREAM, SOCK_DGRAM] {
+            let mut proc = Process::new(70_892);
+            let mut host = MockHostIO::new();
+            let mut locks = AdvisoryLockManager::new();
+            let (first_send, first_receive) = sys_socketpair(&mut proc, &mut host, AF_UNIX, carrier, 0).unwrap();
+            let (second_receive, second_send) = sys_socketpair(&mut proc, &mut host, AF_UNIX, carrier, 0).unwrap();
+            let (reader, writer) = sys_pipe2(&mut proc, O_NONBLOCK).unwrap();
+            let target = snapshot_scm_rights_fd(&proc, second_receive).unwrap();
+            let writer_id = scm_rights_test_ofd_id(&proc, writer);
+            let cycle = vec![
+                snapshot_scm_rights_fd(&proc, first_receive).unwrap(),
+                snapshot_scm_rights_fd(&proc, writer).unwrap(),
+            ];
+            assert_eq!(sys_sendmsg(&mut proc, &mut host, first_send, b"a", 0, None, vec![target]), Ok(1));
+            assert_eq!(sys_sendmsg(&mut proc, &mut host, second_send, b"b", 0, None, cycle), Ok(1));
+
+            for fd in [first_send, second_send, second_receive, writer] {
+                sys_close_with_locks(&mut proc, &mut locks, &mut host, fd).unwrap();
+            }
+            assert!(crate::ofd::has_in_flight_ofd(writer_id));
+            assert_eq!(sys_read(&mut proc, &mut host, reader, &mut [0; 1]), Err(Errno::EAGAIN));
+            {
+                let usage = crate::io_buffer::IO_MEMORY.usage().0;
+                let _limit = crate::io_buffer::test_budget(usage);
+                sys_close_with_locks(&mut proc, &mut locks, &mut host, first_receive).unwrap();
+            }
+            assert!(!crate::ofd::has_in_flight_ofd(writer_id));
+            assert_eq!(sys_read(&mut proc, &mut host, reader, &mut [0; 1]), Ok(0));
+            sys_close_with_locks(&mut proc, &mut locks, &mut host, reader).unwrap();
+        }
+    }
+
+    #[test]
+    fn socket_rights_in_pending_accept_follow_listener_reachability() {
+        use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM};
+
+        let _guard = SCM_RIGHTS_LIFETIME_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut proc = Process::new(70_894);
+        let mut host = MockHostIO::new();
+        let mut locks = AdvisoryLockManager::new();
+        let listener = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
+        let client = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
+        let (reader, writer) = sys_pipe2(&mut proc, O_NONBLOCK).unwrap();
+        let address = b"\x01\0\0rights-pending-accept";
+        sys_bind(&mut proc, &mut host, listener, address).unwrap();
+        sys_listen(&mut proc, &mut host, listener, 1).unwrap();
+        sys_connect(&mut proc, &mut host, client, address).unwrap();
+
+        let rights = vec![
+            snapshot_scm_rights_fd(&proc, listener).unwrap(),
+            snapshot_scm_rights_fd(&proc, writer).unwrap(),
+        ];
+        assert_eq!(sys_sendmsg(&mut proc, &mut host, client, b"p", 0, None, rights), Ok(1));
+        sys_close_with_locks(&mut proc, &mut locks, &mut host, client).unwrap();
+        sys_close_with_locks(&mut proc, &mut locks, &mut host, writer).unwrap();
+        assert_eq!(sys_read(&mut proc, &mut host, reader, &mut [0; 1]), Err(Errno::EAGAIN));
+        sys_close_with_locks(&mut proc, &mut locks, &mut host, listener).unwrap();
+        assert_eq!(sys_read(&mut proc, &mut host, reader, &mut [0; 1]), Ok(0));
+        sys_close_with_locks(&mut proc, &mut locks, &mut host, reader).unwrap();
     }
 
     #[test]
@@ -33500,6 +32943,7 @@ pub(crate) mod tests {
             .dgram_queue
             .iter()
             .all(|datagram| datagram.ancillary_fds.is_empty()),);
+        drop(receiver_socket);
         assert!(!crate::ofd::has_in_flight_ofd(carried_ofd_id));
         let deferred_failed = crate::pipe::deferred_in_flight_release_state();
         assert_eq!(deferred_failed.0, deferred_before.0 + 1);
@@ -36128,9 +35572,10 @@ pub(crate) mod tests {
         sys_setrlimit(&mut proc, 7, 4096, 4096).unwrap();
         let low_fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
         let sock_idx = test_socket_idx(&proc, low_fd);
-        let listener = proc.sockets.get_mut(sock_idx).unwrap();
+        let mut listener = proc.sockets.get_mut(sock_idx).unwrap();
         listener.state = SocketState::Listening;
         listener.accept_wake_idx = Some(77);
+        drop(listener);
 
         let high_fd = sys_fcntl(&mut proc, low_fd, F_DUPFD, 2048).unwrap();
         assert_eq!(high_fd, 2048);
@@ -36945,6 +36390,7 @@ pub(crate) mod tests {
             .unwrap();
         let sock = proc.sockets.get((-(ofd.host_handle + 1)) as usize).unwrap();
         let indexes = [sock.recv_buf_idx.unwrap(), sock.send_buf_idx.unwrap()];
+        drop(sock);
         sys_send(&mut proc, &mut host, client, b"discard", 0).unwrap();
         for index in indexes {
             unsafe { crate::pipe::global_pipe_table().get_mut(index).unwrap() }
@@ -37024,6 +36470,7 @@ pub(crate) mod tests {
         let sock = proc.sockets.get(sock0_idx).unwrap();
         assert!(sock.send_buf_idx.is_none());
         assert!(sock.recv_buf_idx.is_none());
+        drop(sock);
         assert_eq!(
             sys_send(&mut proc, &mut host, fd0, b"after-shutdown", MSG_NOSIGNAL),
             Err(Errno::EPIPE),
@@ -37532,6 +36979,7 @@ pub(crate) mod tests {
         assert_eq!(socket.state, SocketState::Unbound);
         assert_eq!(socket.bind_addr, [0; 4]);
         assert_eq!(socket.bind_port, 0);
+        drop(socket);
         assert_eq!(proc.next_ephemeral_port, initial_ephemeral_port);
 
         address[0] = AF_INET as u8;
@@ -37753,6 +37201,7 @@ pub(crate) mod tests {
         assert_eq!(socket.state, SocketState::Unbound);
         assert_eq!(socket.host_net_handle, None);
         assert_eq!(proc.next_ephemeral_port, initial_ephemeral_port);
+        drop(socket);
         assert!(host.net_connect_calls.is_empty());
 
         address[0] = AF_INET as u8;
@@ -37983,7 +37432,7 @@ pub(crate) mod tests {
         let ofd = proc.ofd_table.get(entry.ofd_ref.0).unwrap();
         let idx = (-(ofd.host_handle + 1)) as usize;
         let loopback = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
-        let sock = proc.sockets.get_mut(idx).unwrap();
+        let mut sock = proc.sockets.get_mut(idx).unwrap();
         sock.state = crate::socket::SocketState::Connected;
         sock.peer_addr6 = loopback;
         sock.peer_port = 7000;
@@ -37994,7 +37443,6 @@ pub(crate) mod tests {
             dst_addr: [0; 4],
             dst_addr6: loopback,
             src_port: 7000,
-            src_sock_idx: None,
             src_endpoint_id: 0,
             ipv6_tclass: 0,
             src_pid: 0,
@@ -38002,6 +37450,7 @@ pub(crate) mod tests {
             src_gid: 0,
             ancillary_fds: crate::pipe::AncillaryFds::new(),
         }).unwrap();
+        drop(sock);
 
         let mut pfd = WasmPollFd {
             fd,
@@ -38023,7 +37472,6 @@ pub(crate) mod tests {
                 dst_addr: [0; 4],
                 dst_addr6: loopback,
                 src_port: 7000,
-                src_sock_idx: None,
                 src_endpoint_id: 0,
                 ipv6_tclass: 0,
                 src_pid: 0,
@@ -38052,12 +37500,10 @@ pub(crate) mod tests {
         let ofd = proc.ofd_table.get(entry.ofd_ref.0).unwrap();
         let idx = (-(ofd.host_handle + 1)) as usize;
         const PEER_ENDPOINT_ID: u64 = 4242;
-        let sock = proc.sockets.get_mut(idx).unwrap();
+        let mut sock = proc.sockets.get_mut(idx).unwrap();
         sock.state = crate::socket::SocketState::Connected;
-        sock.set_unix_dgram_peer(
-            owner_pid,
-            UnixDgramEndpoint { pid: owner_pid, sock_idx: 7, endpoint_id: PEER_ENDPOINT_ID },
-        );
+        sock.set_unix_dgram_peer(PEER_ENDPOINT_ID);
+        drop(sock);
         let mut queue_from = |proc: &mut Process, src_pid: u32, src_endpoint_id: u64| {
             proc.sockets
                 .get_mut(idx)
@@ -38070,7 +37516,6 @@ pub(crate) mod tests {
                     dst_addr: [0; 4],
                     dst_addr6: [0; 16],
                     src_port: 0,
-                    src_sock_idx: Some(7),
                     src_endpoint_id,
                     ipv6_tclass: 0,
                     src_pid,
@@ -38086,8 +37531,8 @@ pub(crate) mod tests {
             revents: 0,
         };
 
-        // Same slot number, another process: not this socket's peer.
-        queue_from(&mut proc, 9999, PEER_ENDPOINT_ID);
+        // Same slot number in another process does not identify the peer.
+        queue_from(&mut proc, 9999, PEER_ENDPOINT_ID + 2);
         assert_eq!(
             sys_poll(&mut proc, &mut host, core::slice::from_mut(&mut pfd), 0).unwrap(),
             0
@@ -38101,7 +37546,8 @@ pub(crate) mod tests {
             0
         );
 
-        queue_from(&mut proc, owner_pid, PEER_ENDPOINT_ID);
+        // The same endpoint can send from an inherited descriptor.
+        queue_from(&mut proc, 9999, PEER_ENDPOINT_ID);
         assert_eq!(
             sys_poll(&mut proc, &mut host, core::slice::from_mut(&mut pfd), 0).unwrap(),
             1
@@ -39467,7 +38913,8 @@ pub(crate) mod tests {
         let ofd = proc.ofd_table.get(proc.fd_table.get(fd).unwrap().ofd_ref.0).unwrap();
         let socket = proc.sockets.get((-(ofd.host_handle + 1)) as usize).unwrap();
         assert_eq!(socket.bind_addr, [0; 4]);
-        assert_eq!(socket.clone().udp_source_addr, Some([192, 0, 2, 10]));
+        assert_eq!(socket.udp_source_addr, Some([192, 0, 2, 10]));
+        drop(socket);
         sys_connect(&mut proc, &mut host, fd, &[0u8; 16]).unwrap();
         sys_getsockname(&proc, fd, &mut name).unwrap();
         assert_eq!(&name[4..8], &[0; 4]);
@@ -39560,12 +39007,39 @@ pub(crate) mod tests {
             Errno::EPIPE,
         );
         assert!(proc.signals.is_pending(wasm_posix_shared::signal::SIGPIPE));
-        assert!(proc
-            .sockets
-            .get(replacement_idx)
-            .unwrap()
-            .oob_byte
-            .is_none());
+        let mut atmark = [0; 4];
+        sys_ioctl(&mut proc, &mut host, replacement_fd, 0x8905, &mut atmark).unwrap();
+        assert_eq!(i32::from_le_bytes(atmark), 0);
+    }
+
+    #[test]
+    fn forked_stream_consumes_pending_urgent_data_once() {
+        use wasm_posix_shared::socket::*;
+
+        let mut host = MockHostIO::new();
+        let mut table = crate::process_table::ProcessTable::new();
+        let parent_pid = table.create_process().unwrap();
+        let (sender, receiver) = {
+            let parent = table.get_mut(parent_pid).unwrap();
+            let (sender, receiver) = sys_socketpair(parent, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
+            assert_eq!(sys_send(parent, &mut host, sender, b"X", MSG_OOB), Ok(1));
+            (sender, receiver)
+        };
+        let child_pid = table.fork_process_for_caller(parent_pid, parent_pid).unwrap();
+        let mut byte = [0];
+        let child = table.get_mut(child_pid).unwrap();
+        assert_eq!(sys_recv(child, &mut host, receiver, &mut byte, MSG_OOB | MSG_PEEK), Ok(1));
+        assert_eq!(&byte, b"X");
+        assert_eq!(sys_recv(child, &mut host, receiver, &mut byte, MSG_OOB), Ok(1));
+        assert_eq!(&byte, b"X");
+
+        let parent = table.get_mut(parent_pid).unwrap();
+        assert_eq!(sys_recv(parent, &mut host, receiver, &mut byte, MSG_OOB), Err(Errno::EINVAL));
+        for pid in [child_pid, parent_pid] {
+            let proc = table.get_mut(pid).unwrap();
+            sys_close(proc, &mut host, sender).unwrap();
+            sys_close(proc, &mut host, receiver).unwrap();
+        }
     }
 
     // ---- prctl tests ----
@@ -44153,6 +43627,7 @@ impl HostIO for TrackingHostIO {
         let sock_idx = (-(ofd.host_handle + 1)) as usize;
         let sock = proc.sockets.get(sock_idx).unwrap();
         assert_eq!(sock.state, crate::socket::SocketState::Connected);
+        drop(sock);
 
         // Server should have a pending connection
         let accepted_fd = sys_accept(&mut proc, &mut host, server_fd).unwrap();
@@ -44434,9 +43909,6 @@ impl HostIO for TrackingHostIO {
             5678,
         );
 
-        // Cleanup
-        let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-        registry.cleanup_process(9020);
     }
 
     #[test]
@@ -44461,8 +43933,6 @@ impl HostIO for TrackingHostIO {
             Err(Errno::EADDRINUSE)
         );
 
-        let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-        registry.cleanup_process(9031);
     }
 
     #[test]
@@ -44491,9 +43961,6 @@ impl HostIO for TrackingHostIO {
         let fd2 = sys_socket(&mut proc, &mut host, 1, 1, 0).unwrap();
         sys_bind(&mut proc, &mut host, fd2, &addr[..2 + path.len() + 1]).unwrap();
 
-        // Cleanup
-        let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-        registry.cleanup_process(9021);
     }
 
     #[test]
@@ -44534,9 +44001,6 @@ impl HostIO for TrackingHostIO {
         assert!(n >= 2 + path.len());
         assert_eq!(&buf[2..2 + path.len()], path);
 
-        // Cleanup
-        let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-        registry.cleanup_process(9022);
     }
 
     #[test]
@@ -44584,7 +44048,6 @@ impl HostIO for TrackingHostIO {
         assert_eq!(name[path_offset + path.len()], 0);
         assert_eq!(name[path_offset + path.len() + 1], 0xa5);
 
-        unsafe { crate::unix_socket::global_unix_socket_registry() }.cleanup_process(9038);
     }
 
     #[test]
@@ -44618,7 +44081,6 @@ impl HostIO for TrackingHostIO {
         assert_eq!(name_len, addr.len());
         assert_eq!(&name[..name_len], addr.as_slice());
 
-        unsafe { crate::unix_socket::global_unix_socket_registry() }.cleanup_process(9039);
     }
 
     #[test]
@@ -44645,7 +44107,6 @@ impl HostIO for TrackingHostIO {
         assert_eq!(n, addrlen);
         assert_eq!(&name[..addrlen], &addr[..addrlen]);
 
-        unsafe { crate::unix_socket::global_unix_socket_registry() }.cleanup_process(9023);
     }
 
     #[test]
@@ -44675,7 +44136,6 @@ impl HostIO for TrackingHostIO {
         let n = sys_read(&mut proc, &mut host, accepted_fd, &mut buf).unwrap();
         assert_eq!(&buf[..n], b"abstract");
 
-        unsafe { crate::unix_socket::global_unix_socket_registry() }.cleanup_process(9024);
     }
 
     #[test]
@@ -45548,6 +45008,65 @@ impl HostIO for NetMock {
     }
 
     #[test]
+    fn local_tcp_listener_shares_pending_connections_and_closes_abandoned_halves() {
+        use wasm_posix_shared::socket::*;
+
+        for domain in [AF_INET, AF_INET6] {
+            let mut table = crate::process_table::ProcessTable::new();
+            let mut host = MockHostIO::new();
+            let parent_pid = table.create_process().unwrap();
+            let mut addr = [0u8; 28];
+            addr[0] = domain as u8;
+            let (listener, address_len) = {
+                let parent = table.get_mut(parent_pid).unwrap();
+                let fd = sys_socket(parent, &mut host, domain, SOCK_STREAM, 0).unwrap();
+                sys_bind(parent, &mut host, fd, &addr).unwrap();
+                sys_listen(parent, &mut host, fd, 4).unwrap();
+                (fd, sys_getsockname(parent, fd, &mut addr).unwrap())
+            };
+            if domain == AF_INET {
+                addr[4..8].copy_from_slice(&[127, 0, 0, 1]);
+            } else {
+                addr[23] = 1;
+            }
+            let child_pid = table.fork_process_for_caller(parent_pid, parent_pid).unwrap();
+            let sender = {
+                let parent = table.get_mut(parent_pid).unwrap();
+                let fd = sys_socket(parent, &mut host, domain, SOCK_STREAM, 0).unwrap();
+                sys_connect(parent, &mut host, fd, &addr[..address_len]).unwrap();
+                assert_eq!(sys_send(parent, &mut host, fd, b"X", MSG_OOB), Ok(1));
+                fd
+            };
+            let child = table.get_mut(child_pid).unwrap();
+            let accepted = sys_accept(child, &mut host, listener).unwrap();
+            let mut byte = [0];
+            assert_eq!(sys_recv(child, &mut host, accepted, &mut byte, MSG_OOB), Ok(1));
+            assert_eq!(&byte, b"X");
+            sys_close(child, &mut host, accepted).unwrap();
+
+            let parent = table.get_mut(parent_pid).unwrap();
+            assert_eq!(sys_accept(parent, &mut host, listener), Err(Errno::EAGAIN));
+            sys_close(parent, &mut host, sender).unwrap();
+            let pending = sys_socket(parent, &mut host, domain, SOCK_STREAM, 0).unwrap();
+            sys_connect(parent, &mut host, pending, &addr[..address_len]).unwrap();
+            let (send_idx, recv_idx) = {
+                let sock = parent.sockets.get(test_socket_idx(parent, pending)).unwrap();
+                (sock.send_buf_idx.unwrap(), sock.recv_buf_idx.unwrap())
+            };
+            sys_close(parent, &mut host, listener).unwrap();
+            sys_close(table.get_mut(child_pid).unwrap(), &mut host, listener).unwrap();
+
+            let parent = table.get_mut(parent_pid).unwrap();
+            assert_eq!(sys_send(parent, &mut host, pending, b"X", MSG_NOSIGNAL), Err(Errno::EPIPE));
+            assert_eq!(sys_recv(parent, &mut host, pending, &mut byte, 0), Ok(0));
+            sys_close(parent, &mut host, pending).unwrap();
+            let pipes = unsafe { crate::pipe::global_pipe_table() };
+            assert!(pipes.get(send_idx).is_none());
+            assert!(pipes.get(recv_idx).is_none());
+        }
+    }
+
+    #[test]
     fn test_tcp_loopback() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -45887,37 +45406,24 @@ impl HostIO for NetMock {
         use super::*;
         use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM, SOCK_STREAM};
 
-        /// Leave the global registry free of these pids' sockets on entry and
-        /// on exit, including when an assertion fails, so one failing test
-        /// cannot cascade into the rest.
-        struct Release(Vec<u32>);
+        // /dev/log remains a devfs pathname after the socket closes.
+        struct DevLogCleanup;
 
-        impl Release {
-            fn new(pids: &[u32]) -> Self {
-                let guard = Release(pids.to_vec());
-                guard.run();
+        impl DevLogCleanup {
+            fn new() -> Self {
+                let guard = Self;
+                guard.unlink();
                 guard
             }
 
-            /// Also release this pid, without disturbing what is already
-            /// registered. Fork children get their pid after the guard that
-            /// must outlive them was built.
-            fn also(&mut self, pid: u32) {
-                self.0.push(pid);
-            }
-
-            fn run(&self) {
-                let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-                for pid in &self.0 {
-                    registry.cleanup_process(*pid);
-                }
-                registry.unregister(b"/dev/log");
+            fn unlink(&self) {
+                unsafe { crate::unix_socket::global_unix_socket_registry() }.unregister(b"/dev/log");
             }
         }
 
-        impl Drop for Release {
+        impl Drop for DevLogCleanup {
             fn drop(&mut self) {
-                self.run();
+                self.unlink();
             }
         }
 
@@ -45961,43 +45467,10 @@ impl HostIO for NetMock {
         }
 
         #[test]
-        fn only_an_af_unix_datagram_socket_enters_the_machine_wide_path() {
-            let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let mut proc = Process::new(9130);
-            let mut host = MockHostIO::new();
-
-            let dgram = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_DGRAM, 0).unwrap();
-            assert_eq!(
-                unix_datagram_socket_index(&proc, dgram),
-                Some(test_socket_idx(&proc, dgram)),
-            );
-
-            let stream = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
-            assert_eq!(unix_datagram_socket_index(&proc, stream), None);
-            let inet = sys_socket(
-                &mut proc,
-                &mut host,
-                wasm_posix_shared::socket::AF_INET,
-                SOCK_DGRAM,
-                0,
-            )
-            .unwrap();
-            assert_eq!(unix_datagram_socket_index(&proc, inet), None);
-
-            let (read_end, _write_end) = sys_pipe(&mut proc).unwrap();
-            assert_eq!(unix_datagram_socket_index(&proc, read_end), None);
-            assert_eq!(unix_datagram_socket_index(&proc, 4242), None);
-        }
-
-        /// The hazard the process-local refusals exist for: socket slot
-        /// numbers are process-local, so a foreign peer's slot can name a
-        /// perfectly valid, completely unrelated socket in the caller's own
-        /// table. Each local arm must refuse rather than deliver there.
-        #[test]
-        fn the_process_local_arms_never_index_their_own_table_with_a_foreign_slot() {
+        fn datagram_routing_ignores_colliding_process_slots() {
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let (mut table, receiver_pid, sender_pid) = two_process_table();
-            let _release = Release::new(&[receiver_pid, sender_pid]);
+            let _release = DevLogCleanup::new();
             let mut host = MockHostIO::new();
 
             let (recv_fd, recv_addr) = bind_dgram_in(
@@ -46039,83 +45512,21 @@ impl HostIO for NetMock {
                     .len()
             };
 
-            // connect(): must not associate with the colliding local slot.
-            assert_eq!(
-                sys_connect(
-                    table.get_mut(sender_pid).unwrap(),
-                    &mut host,
-                    send_fd,
-                    &recv_addr,
-                )
-                .unwrap_err(),
-                Errno::ECONNREFUSED,
-            );
-            assert_eq!(
-                table
-                    .get(sender_pid)
-                    .unwrap()
-                    .sockets
-                    .get(test_socket_idx(table.get(sender_pid).unwrap(), send_fd))
-                    .unwrap()
-                    .state,
-                crate::socket::SocketState::Unbound,
-            );
-
-            // sendto(): must not queue into the colliding local slot.
-            assert_eq!(
-                sys_sendto(
-                    table.get_mut(sender_pid).unwrap(),
-                    &mut host,
-                    send_fd,
-                    b"misrouted",
-                    0,
-                    &recv_addr,
-                )
-                .unwrap_err(),
-                Errno::ECONNREFUSED,
-            );
+            let sender = table.get_mut(sender_pid).unwrap();
+            sys_connect(sender, &mut host, send_fd, &recv_addr).unwrap();
+            assert_eq!(sys_send(sender, &mut host, send_fd, b"connected", 0), Ok(9));
+            assert_eq!(sys_sendto(sender, &mut host, send_fd, b"named", 0, &recv_addr), Ok(5));
             assert_eq!(decoy_queue_len(&table), 0);
-
-            // send() on a socket already associated with the foreign peer:
-            // `peer_idx` means nothing in this table.
-            cross_process_unix_dgram_connect(&mut table, sender_pid, &mut host, send_fd, &recv_addr)
-                .unwrap();
-            assert_eq!(
-                sys_send(
-                    table.get_mut(sender_pid).unwrap(),
-                    &mut host,
-                    send_fd,
-                    b"misrouted",
-                    0,
-                )
-                .unwrap_err(),
-                Errno::ECONNREFUSED,
-            );
-            assert_eq!(decoy_queue_len(&table), 0);
-
-            // The machine-wide path reaches the real endpoint.
-            assert_eq!(
-                cross_process_unix_dgram_send(
-                    &mut table, sender_pid, &mut host, send_fd, b"routed", 0, None,
-                )
-                .unwrap(),
-                6,
-            );
-            assert_eq!(decoy_queue_len(&table), 0);
-            assert_eq!(
-                receive(&mut table, &mut host, receiver_pid, recv_fd).unwrap(),
-                b"routed",
-            );
+            assert_eq!(receive(&mut table, &mut host, receiver_pid, recv_fd).unwrap(), b"connected");
+            assert_eq!(receive(&mut table, &mut host, receiver_pid, recv_fd).unwrap(), b"named");
         }
 
-        /// The mirror of the slot-collision hazard: `close()` clears
-        /// `peer_idx` references to the slot it frees, and that slot number
-        /// means nothing in another process's table.
+        /// Closing a different socket cannot invalidate a peer with the same slot number.
         #[test]
         fn closing_a_local_socket_does_not_clear_a_foreign_association() {
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let (mut table, receiver_pid, sender_pid) = two_process_table();
-            let _release = Release::new(&[receiver_pid, sender_pid]);
+            let _release = DevLogCleanup::new();
             let mut host = MockHostIO::new();
 
             let (recv_fd, recv_addr) = bind_dgram_in(
@@ -46147,8 +45558,10 @@ impl HostIO for NetMock {
 
             let sender = table.get(sender_pid).unwrap();
             let sock = sender.sockets.get(test_socket_idx(sender, send_fd)).unwrap();
-            assert_eq!(sock.peer_owner_pid, Some(receiver_pid));
-            assert!(sock.peer_idx.is_some());
+            let receiver = table.get(receiver_pid).unwrap();
+            let expected = receiver.sockets.get(test_socket_idx(receiver, recv_fd)).unwrap().endpoint_id;
+            assert_eq!(sock.unix_dgram_peer_id(), Some(expected));
+            drop(sock);
             assert_eq!(
                 cross_process_unix_dgram_send(
                     &mut table, sender_pid, &mut host, send_fd, b"survived", 0, None,
@@ -46173,7 +45586,7 @@ impl HostIO for NetMock {
         fn a_peer_that_closed_and_whose_slot_was_reused_is_refused() {
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let (mut table, receiver_pid, sender_pid) = two_process_table();
-            let _release = Release::new(&[receiver_pid, sender_pid]);
+            let _release = DevLogCleanup::new();
             let mut host = MockHostIO::new();
 
             let (recv_fd, recv_addr) =
@@ -46267,41 +45680,15 @@ impl HostIO for NetMock {
         fn a_datagram_sent_from_another_process_reaches_the_bound_peer() {
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let (mut table, receiver_pid, sender_pid) = two_process_table();
-            let _release = Release::new(&[receiver_pid, sender_pid]);
+            let _release = DevLogCleanup::new();
             let mut host = MockHostIO::new();
 
             let (recv_fd, recv_addr) =
                 bind_dgram_in(&mut table, &mut host, receiver_pid, b"/tmp/xp-dgram-recv.sock");
             let send_fd = unbound_dgram_in(&mut table, &mut host, sender_pid);
 
-            // The process-local path still refuses truthfully: it holds only
-            // the sender's socket table.
-            assert_eq!(
-                sys_sendto(
-                    table.get_mut(sender_pid).unwrap(),
-                    &mut host,
-                    send_fd,
-                    b"across",
-                    0,
-                    &recv_addr,
-                )
-                .unwrap_err(),
-                Errno::ECONNREFUSED,
-            );
-
-            assert_eq!(
-                cross_process_unix_dgram_send(
-                    &mut table,
-                    sender_pid,
-                    &mut host,
-                    send_fd,
-                    b"across",
-                    0,
-                    Some(&recv_addr),
-                )
-                .unwrap(),
-                6,
-            );
+            let sender = table.get_mut(sender_pid).unwrap();
+            assert_eq!(sys_sendto(sender, &mut host, send_fd, b"across", 0, &recv_addr), Ok(6));
             assert_eq!(
                 receive(&mut table, &mut host, receiver_pid, recv_fd).unwrap(),
                 b"across",
@@ -46312,7 +45699,7 @@ impl HostIO for NetMock {
         fn connect_to_a_cross_process_pathname_peer_succeeds() {
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let (mut table, receiver_pid, sender_pid) = two_process_table();
-            let _release = Release::new(&[receiver_pid, sender_pid]);
+            let _release = DevLogCleanup::new();
             let mut host = MockHostIO::new();
 
             let (recv_fd, recv_addr) = bind_dgram_in(
@@ -46323,23 +45710,16 @@ impl HostIO for NetMock {
             );
             let send_fd = unbound_dgram_in(&mut table, &mut host, sender_pid);
 
-            assert_eq!(
-                sys_connect(
-                    table.get_mut(sender_pid).unwrap(),
-                    &mut host,
-                    send_fd,
-                    &recv_addr,
-                )
-                .unwrap_err(),
-                Errno::ECONNREFUSED,
-            );
             cross_process_unix_dgram_connect(&mut table, sender_pid, &mut host, send_fd, &recv_addr)
                 .unwrap();
 
             let sender = table.get(sender_pid).unwrap();
             let sock = sender.sockets.get(test_socket_idx(sender, send_fd)).unwrap();
             assert_eq!(sock.state, crate::socket::SocketState::Connected);
-            assert_eq!(sock.peer_owner_pid, Some(receiver_pid));
+            let receiver = table.get(receiver_pid).unwrap();
+            let expected = receiver.sockets.get(test_socket_idx(receiver, recv_fd)).unwrap().endpoint_id;
+            assert_eq!(sock.unix_dgram_peer_id(), Some(expected));
+            drop(sock);
 
             // `send()` with no address uses the recorded association.
             assert_eq!(
@@ -46365,7 +45745,7 @@ impl HostIO for NetMock {
         fn syslog_sequence_from_another_process_reaches_a_daemon_bound_to_dev_log() {
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let (mut table, daemon_pid, client_pid) = two_process_table();
-            let _release = Release::new(&[daemon_pid, client_pid]);
+            let _release = DevLogCleanup::new();
             let mut host = MockHostIO::new();
 
             // The daemon half of musl's contract: bind the hardcoded name.
@@ -46375,49 +45755,10 @@ impl HostIO for NetMock {
             // musl `_vsyslog`: socket(AF_UNIX, SOCK_DGRAM|SOCK_CLOEXEC, 0),
             // connect("/dev/log"), send(). No sendto, no stream fallback.
             let client_fd = unbound_dgram_in(&mut table, &mut host, client_pid);
-            assert_eq!(
-                sys_connect(
-                    table.get_mut(client_pid).unwrap(),
-                    &mut host,
-                    client_fd,
-                    &log_addr,
-                )
-                .unwrap_err(),
-                Errno::ECONNREFUSED,
-            );
-            cross_process_unix_dgram_connect(
-                &mut table,
-                client_pid,
-                &mut host,
-                client_fd,
-                &log_addr,
-            )
-            .unwrap();
+            let client = table.get_mut(client_pid).unwrap();
+            sys_connect(client, &mut host, client_fd, &log_addr).unwrap();
             let message = b"<13>Nov  7 00:00:00 test: hello";
-            assert_eq!(
-                sys_send(
-                    table.get_mut(client_pid).unwrap(),
-                    &mut host,
-                    client_fd,
-                    message,
-                    0,
-                )
-                .unwrap_err(),
-                Errno::ECONNREFUSED,
-            );
-            assert_eq!(
-                cross_process_unix_dgram_send(
-                    &mut table,
-                    client_pid,
-                    &mut host,
-                    client_fd,
-                    message,
-                    0,
-                    None,
-                )
-                .unwrap(),
-                message.len(),
-            );
+            assert_eq!(sys_send(client, &mut host, client_fd, message, 0), Ok(message.len()));
             assert_eq!(
                 receive(&mut table, &mut host, daemon_pid, daemon_fd).unwrap(),
                 message,
@@ -46428,7 +45769,7 @@ impl HostIO for NetMock {
         fn a_missing_or_wrong_type_peer_still_returns_econnrefused() {
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let (mut table, other_pid, sender_pid) = two_process_table();
-            let _release = Release::new(&[other_pid, sender_pid]);
+            let _release = DevLogCleanup::new();
             let mut host = MockHostIO::new();
 
             let send_fd = unbound_dgram_in(&mut table, &mut host, sender_pid);
@@ -46494,34 +45835,7 @@ impl HostIO for NetMock {
                 Errno::ECONNREFUSED,
             );
 
-            // A peer in the sender's own process belongs to the process-local
-            // path, which already decided this attempt.
-            let (_local_fd, local_addr) =
-                bind_dgram_in(&mut table, &mut host, sender_pid, b"/tmp/xp-dgram-local.sock");
-            assert_eq!(
-                cross_process_unix_dgram_connect(
-                    &mut table,
-                    sender_pid,
-                    &mut host,
-                    send_fd,
-                    &local_addr,
-                )
-                .unwrap_err(),
-                Errno::ECONNREFUSED,
-            );
-            assert_eq!(
-                cross_process_unix_dgram_send(
-                    &mut table,
-                    sender_pid,
-                    &mut host,
-                    send_fd,
-                    b"x",
-                    0,
-                    Some(&local_addr),
-                )
-                .unwrap_err(),
-                Errno::ECONNREFUSED,
-            );
+
         }
 
         #[test]
@@ -46532,7 +45846,7 @@ impl HostIO for NetMock {
         fn a_departed_peer_whose_pid_was_reused_is_refused() {
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let (mut table, receiver_pid, sender_pid) = two_process_table();
-            let mut release = Release::new(&[receiver_pid, sender_pid]);
+            let _release = DevLogCleanup::new();
             let mut host = MockHostIO::new();
 
             let path = b"/tmp/xp-dgram-pid-reuse.sock";
@@ -46557,7 +45871,7 @@ impl HostIO for NetMock {
                 reborn_pid, receiver_pid,
                 "the test needs the pid actually reused",
             );
-            release.also(reborn_pid);
+
 
             // A pathname socket's name outlives its owner until `unlink`, as
             // POSIX requires, so the replacement must clear it first or bind
@@ -46609,7 +45923,7 @@ impl HostIO for NetMock {
         fn the_peer_exiting_makes_further_sends_fail_truthfully() {
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let (mut table, receiver_pid, sender_pid) = two_process_table();
-            let _release = Release::new(&[receiver_pid, sender_pid]);
+            let _release = DevLogCleanup::new();
             let mut host = MockHostIO::new();
 
             let (_recv_fd, recv_addr) =
@@ -46654,7 +45968,7 @@ impl HostIO for NetMock {
         fn fork_inheritance_of_a_bound_datagram_socket_still_resolves() {
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let (mut table, receiver_pid, sender_pid) = two_process_table();
-            let mut release = Release::new(&[receiver_pid, sender_pid]);
+            let _release = DevLogCleanup::new();
             let mut host = MockHostIO::new();
 
             let (recv_fd, recv_addr) = bind_dgram_in(
@@ -46666,7 +45980,7 @@ impl HostIO for NetMock {
             let child_pid = table
                 .fork_process_for_caller(receiver_pid, receiver_pid)
                 .unwrap();
-            release.also(child_pid);
+
             let send_fd = unbound_dgram_in(&mut table, &mut host, sender_pid);
 
             // The parent remains the registry's lookup target.
@@ -46714,7 +46028,7 @@ impl HostIO for NetMock {
         fn a_cross_process_peer_connected_elsewhere_returns_eperm() {
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let (mut table, receiver_pid, sender_pid) = two_process_table();
-            let _release = Release::new(&[receiver_pid, sender_pid]);
+            let _release = DevLogCleanup::new();
             let mut host = MockHostIO::new();
 
             let (recv_fd, recv_addr) =
@@ -46765,7 +46079,7 @@ impl HostIO for NetMock {
         fn a_read_shut_cross_process_peer_returns_epipe_and_raises_sigpipe() {
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let (mut table, receiver_pid, sender_pid) = two_process_table();
-            let _release = Release::new(&[receiver_pid, sender_pid]);
+            let _release = DevLogCleanup::new();
             let mut host = MockHostIO::new();
 
             let (recv_fd, recv_addr) =
@@ -46828,7 +46142,7 @@ impl HostIO for NetMock {
         fn guest_write_to_foreign_full_queue_retains_snapshot_and_exact_ofd() {
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let (mut table, receiver_pid, sender_pid) = two_process_table();
-            let _release = Release::new(&[receiver_pid, sender_pid]);
+            let _release = DevLogCleanup::new();
             let mut host = MockHostIO::new();
             let (recv_fd, addr) = bind_dgram_in(&mut table, &mut host, receiver_pid,
                 b"/tmp/xp-guest-write.sock");
@@ -46839,16 +46153,11 @@ impl HostIO for NetMock {
             }
             host.proc_memory.resize(4096 + 65537, 0);
             host.proc_memory.fill(0x61);
-            let request = {
+            {
                 let (proc, locks) = table.process_and_advisory_locks(sender_pid).unwrap();
-                match sys_guest_io(proc, &mut host, locks, sender_pid, Syscall::Write as u32,
-                    fd, 4096, 65537, 0).unwrap() {
-                    GuestIoOutcome::UnixDatagramWrite(request) => request,
-                    other => panic!("expected foreign send, got {other:?}"),
-                }
-            };
-            assert_eq!(complete_guest_unix_datagram_write(&mut table, sender_pid, &mut host,
-                sender_pid, Syscall::Write as u32, fd, request), Err(Errno::EAGAIN));
+                assert_eq!(sys_guest_io(proc, &mut host, locks, sender_pid, Syscall::Write as u32,
+                    fd, 4096, 65537, 0), Err(Errno::EAGAIN));
+            }
             host.proc_memory.clear();
             let token = {
                 let (proc, locks) = table.process_and_advisory_locks(sender_pid).unwrap();
@@ -46859,16 +46168,11 @@ impl HostIO for NetMock {
                 token
             };
             receive(&mut table, &mut host, receiver_pid, recv_fd).unwrap();
-            let request = {
+            {
                 let (proc, locks) = table.process_and_advisory_locks(sender_pid).unwrap();
-                match sys_guest_io(proc, &mut host, locks, sender_pid, Syscall::Write as u32,
-                    fd, 4096, 65537, 0).unwrap() {
-                    GuestIoOutcome::UnixDatagramWrite(request) => request,
-                    other => panic!("expected retained foreign send, got {other:?}"),
-                }
-            };
-            assert_eq!(complete_guest_unix_datagram_write(&mut table, sender_pid, &mut host,
-                sender_pid, Syscall::Write as u32, fd, request), Ok(GuestIoOutcome::Complete(65537)));
+                assert_eq!(sys_guest_io(proc, &mut host, locks, sender_pid, Syscall::Write as u32,
+                    fd, 4096, 65537, 0), Ok(GuestIoOutcome::Complete(65537)));
+            }
             for _ in 1..UDP_DATAGRAM_QUEUE_LIMIT {
                 assert_eq!(receive(&mut table, &mut host, receiver_pid, recv_fd).unwrap(), b"fill");
             }
@@ -46886,7 +46190,7 @@ impl HostIO for NetMock {
 
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let (mut table, receiver_pid, sender_pid) = two_process_table();
-            let _release = Release::new(&[receiver_pid, sender_pid]);
+            let _release = DevLogCleanup::new();
             let mut host = MockHostIO::new();
 
             let (recv_fd, recv_addr) =
@@ -46909,8 +46213,13 @@ impl HostIO for NetMock {
                 Errno::EAGAIN,
             );
 
-            // Writable readiness must agree with the send: poll already
-            // receives the peer processes it needs to see a foreign queue.
+            use wasm_posix_shared::epoll::{EPOLLET, EPOLLOUT};
+
+            let sender = table.get_mut(sender_pid).unwrap();
+            let epfd = sys_epoll_create1(sender, 0).unwrap();
+            sys_epoll_ctl(sender, epfd, 1, send_fd, EPOLLET | EPOLLOUT, 42).unwrap();
+            assert_eq!(sys_epoll_pwait(sender, &mut host, epfd, 1, 0, None).unwrap().0, 0);
+
             let mut pollfd = WasmPollFd {
                 fd: send_fd,
                 events: POLLOUT,
@@ -46933,6 +46242,12 @@ impl HostIO for NetMock {
 
             // Draining one datagram restores both capacity and readiness.
             receive(&mut table, &mut host, receiver_pid, recv_fd).unwrap();
+            let sender = table.get_mut(sender_pid).unwrap();
+            let (count, events) = sys_epoll_pwait(sender, &mut host, epfd, 1, 0, None).unwrap();
+            assert_eq!(count, 1);
+            assert_eq!(events[0].0 & EPOLLOUT, EPOLLOUT);
+            assert_eq!(sys_epoll_pwait(sender, &mut host, epfd, 1, 0, None).unwrap().0, 0);
+
             let (sender, mut peers) = table.process_and_peers(sender_pid).unwrap();
             assert_eq!(
                 sys_poll_with_peers(
@@ -46960,7 +46275,7 @@ impl HostIO for NetMock {
         fn the_receivers_connected_peer_filter_accepts_a_foreign_sender() {
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let (mut table, receiver_pid, sender_pid) = two_process_table();
-            let mut release = Release::new(&[receiver_pid, sender_pid]);
+            let _release = DevLogCleanup::new();
             let mut host = MockHostIO::new();
 
             let (recv_fd, recv_addr) = bind_dgram_in(
@@ -47002,7 +46317,7 @@ impl HostIO for NetMock {
 
             // A third socket in a third process is not the selected peer.
             let third_pid = table.create_process().unwrap();
-            release.also(third_pid);
+
             let third_fd = unbound_dgram_in(&mut table, &mut host, third_pid);
             assert_eq!(
                 cross_process_unix_dgram_send(
@@ -47023,9 +46338,11 @@ impl HostIO for NetMock {
         fn fork_preserves_a_cross_process_datagram_association() {
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let (mut table, receiver_pid, sender_pid) = two_process_table();
-            let mut release = Release::new(&[receiver_pid, sender_pid]);
+            let _release = DevLogCleanup::new();
             let mut host = MockHostIO::new();
 
+            // Keep the foreign peer outside the sender's local socket slots.
+            let _earlier_socket = unbound_dgram_in(&mut table, &mut host, receiver_pid);
             let (recv_fd, recv_addr) = bind_dgram_in(
                 &mut table,
                 &mut host,
@@ -47033,20 +46350,22 @@ impl HostIO for NetMock {
                 b"/tmp/xp-dgram-fork-assoc.sock",
             );
             let send_fd = unbound_dgram_in(&mut table, &mut host, sender_pid);
+            let sender = table.get(sender_pid).unwrap();
+            let receiver = table.get(receiver_pid).unwrap();
+            assert!(test_socket_idx(receiver, recv_fd) >= sender.sockets.len());
             cross_process_unix_dgram_connect(&mut table, sender_pid, &mut host, send_fd, &recv_addr)
                 .unwrap();
 
             let child_pid = table
                 .fork_process_for_caller(sender_pid, sender_pid)
                 .unwrap();
-            release.also(child_pid);
+
             let child = table.get(child_pid).unwrap();
             let child_sock = child.sockets.get(test_socket_idx(child, send_fd)).unwrap();
-            assert_eq!(
-                child_sock.peer_owner_pid,
-                Some(receiver_pid),
-                "a fork child must inherit the foreign owner of its association",
-            );
+            let receiver = table.get(receiver_pid).unwrap();
+            let expected = receiver.sockets.get(test_socket_idx(receiver, recv_fd)).unwrap().endpoint_id;
+            assert_eq!(child_sock.unix_dgram_peer_id(), Some(expected));
+            drop(child_sock);
 
             assert_eq!(
                 cross_process_unix_dgram_send(
@@ -47210,6 +46529,7 @@ impl HostIO for NetMock {
         assert_eq!(socket.bind_port, 0);
         assert_eq!(proc.next_ephemeral_port, initial_ephemeral_port);
         assert!(host.net_connect_calls.is_empty());
+        drop(socket);
 
         destination[0] = AF_INET as u8;
         let matching_family =
@@ -47639,7 +46959,7 @@ impl HostIO for NetMock {
         for (pid, receiver) in &receivers {
             let proc = table.get_mut(*pid).unwrap();
             let idx = test_socket_idx(proc, *receiver);
-            let sock = proc.sockets.get_mut(idx).unwrap();
+            let mut sock = proc.sockets.get_mut(idx).unwrap();
             assert_eq!(sock.dgram_queue.remove(0).data, b"all");
             assert!(
                 sock.dgram_queue.is_empty(),
@@ -48290,7 +47610,6 @@ impl HostIO for NetMock {
         let n = sys_read(&mut proc, &mut host, server_fd, &mut buf).unwrap();
         assert_eq!(&buf[..n], b"unix-dgram");
 
-        unsafe { crate::unix_socket::global_unix_socket_registry() }.cleanup_process(9025);
     }
 
     #[test]
@@ -48379,7 +47698,7 @@ impl HostIO for NetMock {
             );
         }
         assert_eq!(
-            unix_queue_datagram(proc.sockets.get_mut(recv_idx).unwrap(), || {
+            unix_queue_datagram(&mut proc.sockets.get_mut(recv_idx).unwrap(), || {
                 panic!("a full Unix datagram queue must not construct a blocked payload")
             }),
             Err(Errno::EAGAIN),
@@ -48683,11 +48002,11 @@ impl HostIO for NetMock {
             sys_sendto(&mut proc, &mut host, dgram_fd, b"wrong type", 0, addr).unwrap_err(),
             Errno::ECONNREFUSED,
         );
-        unsafe { crate::unix_socket::global_unix_socket_registry() }.cleanup_process(9026);
+
     }
 
     #[test]
-    fn test_unix_dgram_cross_process_target_cannot_misindex_sender_socket() {
+    fn test_cross_process_unix_datagram_delivers_rights_to_the_bound_endpoint() {
         let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
         let mut receiver = Process::new(9027);
         let mut sender = Process::new(9028);
@@ -48702,28 +48021,28 @@ impl HostIO for NetMock {
         let addr = &addr[..2 + path.len() + 1];
         sys_bind(&mut receiver, &mut host, recv_fd, addr).unwrap();
 
-        // This is slot zero in each process. Discarding the registry PID would
-        // enqueue into the sender's unrelated slot-zero socket.
+        // Both sockets occupy the same slot in their separate process tables.
         let send_fd = sys_socket(&mut sender, &mut host, AF_UNIX, SOCK_DGRAM, 0).unwrap();
-        assert_eq!(
-            sys_sendto(
-                &mut sender,
-                &mut host,
-                send_fd,
-                b"must not misdeliver",
-                0,
-                addr
-            )
-            .unwrap_err(),
-            Errno::ECONNREFUSED,
-        );
-        let send_entry = sender.fd_table.get(send_fd).unwrap();
-        let send_ofd = sender.ofd_table.get(send_entry.ofd_ref.0).unwrap();
-        let send_idx = (-(send_ofd.host_handle + 1)) as usize;
+        let send_idx = test_socket_idx(&sender, send_fd);
+        assert_eq!(send_idx, test_socket_idx(&receiver, recv_fd));
+        let event_fd = sys_eventfd2(&mut sender, 7, 0).unwrap();
+        let right = snapshot_scm_rights_fd(&sender, event_fd).unwrap();
+        assert_eq!(sys_sendmsg(&mut sender, &mut host, send_fd, b"x", 0, Some(addr), vec![right]), Ok(1));
         assert!(sender.sockets.get(send_idx).unwrap().dgram_queue.is_empty());
+        sys_close(&mut sender, &mut host, event_fd).unwrap();
 
-        unsafe { crate::unix_socket::global_unix_socket_registry() }.cleanup_process(9027);
-        unsafe { crate::unix_socket::global_unix_socket_registry() }.cleanup_process(9028);
+        let mut payload = [0; 1];
+        let message = sys_recvmsg(&mut receiver, &mut host, recv_fd, &mut payload, MSG_DONTWAIT, &mut []).unwrap();
+        assert_eq!(message.return_len, 1);
+        assert_eq!(&payload, b"x");
+        let received = install_scm_rights_fds(&mut receiver, message.ancillary_fds);
+        assert_eq!(received.len(), 1);
+        let mut counter = [0; 8];
+        assert_eq!(sys_read(&mut receiver, &mut host, received[0], &mut counter), Ok(8));
+        assert_eq!(u64::from_le_bytes(counter), 7);
+        sys_close(&mut receiver, &mut host, received[0]).unwrap();
+        sys_close(&mut receiver, &mut host, recv_fd).unwrap();
+        sys_close(&mut sender, &mut host, send_fd).unwrap();
     }
 
     #[test]
@@ -48773,7 +48092,6 @@ impl HostIO for NetMock {
             .dgram_queue
             .is_empty());
 
-        unsafe { crate::unix_socket::global_unix_socket_registry() }.cleanup_process(9039);
     }
 
     #[test]
@@ -48790,7 +48108,7 @@ impl HostIO for NetMock {
 
         let second = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_DGRAM, 0).unwrap();
         sys_bind(&mut proc, &mut host, second, &addr).unwrap();
-        unsafe { crate::unix_socket::global_unix_socket_registry() }.cleanup_process(9029);
+
     }
 
     #[test]
@@ -48898,6 +48216,7 @@ impl HostIO for NetMock {
             accepted_sock.peer_addr6,
             [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 127, 0, 0, 1]
         );
+        drop(accepted_sock);
 
         sys_close(&mut proc, &mut host, accepted).unwrap();
         sys_close(&mut proc, &mut host, client4).unwrap();
@@ -48962,7 +48281,7 @@ impl HostIO for NetMock {
         fn packet(bytes: &[u8]) -> Result<Datagram, Errno> {
             Ok(Datagram { data: crate::IoBuffer::copy_from(bytes)?,
                 src_addr: [0; 4], src_addr6: [0; 16], dst_addr: [0; 4], dst_addr6: [0; 16],
-                src_port: 0, src_sock_idx: None, src_endpoint_id: 0, ipv6_tclass: 0,
+                src_port: 0, src_endpoint_id: 0, ipv6_tclass: 0,
                 src_pid: 0, src_uid: 0, src_gid: 0,
                 ancillary_fds: AncillaryFds::new() })
         }
@@ -49047,7 +48366,7 @@ impl HostIO for NetMock {
             let ofd = proc.ofd_table.get(entry.ofd_ref.0).unwrap();
             (-(ofd.host_handle + 1)) as usize
         };
-        udp_queue_datagram(proc.sockets.get_mut(recv_idx).unwrap(), || {
+        udp_queue_datagram(&mut proc.sockets.get_mut(recv_idx).unwrap(), || {
             panic!("a full UDP queue must not construct a dropped payload")
         });
 
@@ -64737,28 +64056,23 @@ impl HostIO for RelSymlinkMock {
             sys_bind(proc, host, fd, &sockaddr(path)).map(|()| fd)
         }
 
-        /// Leaves the global registry without `/dev/log` and without `pid`'s
-        /// sockets on entry and, via `Drop`, on exit -- including when an
-        /// assertion fails, so one failing test cannot cascade into the rest.
-        struct Release(u32);
+        struct Release;
 
         impl Release {
-            fn new(pid: u32) -> Self {
-                let guard = Release(pid);
-                guard.run();
+            fn new() -> Self {
+                let guard = Self;
+                guard.unlink();
                 guard
             }
 
-            fn run(&self) {
-                let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-                registry.cleanup_process(self.0);
-                registry.unregister(b"/dev/log");
+            fn unlink(&self) {
+                unsafe { crate::unix_socket::global_unix_socket_registry() }.unregister(b"/dev/log");
             }
         }
 
         impl Drop for Release {
             fn drop(&mut self) {
-                self.run();
+                self.unlink();
             }
         }
 
@@ -64781,7 +64095,7 @@ impl HostIO for RelSymlinkMock {
         #[test]
         fn binding_dev_log_creates_the_socket_instead_of_erofs() {
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let _release = Release::new(9101);
+            let _release = Release::new();
             let mut proc = Process::new(1);
             let mut host = MockHostIO::new();
             proc.set_pid_for_test(9101);
@@ -64796,7 +64110,7 @@ impl HostIO for RelSymlinkMock {
         #[test]
         fn a_second_bind_of_dev_log_returns_eaddrinuse() {
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let _release = Release::new(9102);
+            let _release = Release::new();
             let mut proc = Process::new(1);
             let mut host = MockHostIO::new();
             proc.set_pid_for_test(9102);
@@ -64812,7 +64126,7 @@ impl HostIO for RelSymlinkMock {
         fn dev_log_appears_in_dev_listings_and_stats_as_a_socket() {
             use wasm_posix_shared::flags::AT_FDCWD;
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let _release = Release::new(9103);
+            let _release = Release::new();
             let mut proc = Process::new(1);
             let mut host = MockHostIO::new();
             proc.set_pid_for_test(9103);
@@ -64836,7 +64150,7 @@ impl HostIO for RelSymlinkMock {
             // it is unlinked.
             sys_close(&mut proc, &mut host, fd).unwrap();
             assert_eq!(sys_stat(&mut proc, &mut host, b"/dev/log").unwrap().st_mode & S_IFMT, S_IFSOCK);
-            _release.run();
+            _release.unlink();
             assert_eq!(sys_stat(&mut proc, &mut host, b"/dev/log").map(|_| ()), Err(Errno::ENOENT));
         }
 
@@ -64848,7 +64162,7 @@ impl HostIO for RelSymlinkMock {
         /// remember is still EROFS, because nothing would.
         fn chmod_of_dev_log_accepts_the_mode_it_already_has_and_refuses_a_change() {
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let _release = Release::new(9113);
+            let _release = Release::new();
             let mut proc = Process::new(1);
             let mut host = MockHostIO::new();
             proc.set_pid_for_test(9113);
@@ -64887,7 +64201,7 @@ impl HostIO for RelSymlinkMock {
         #[test]
         fn unlinking_dev_log_releases_the_name_for_rebinding() {
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let _release = Release::new(9104);
+            let _release = Release::new();
             let mut proc = Process::new(1);
             let mut host = MockHostIO::new();
             proc.set_pid_for_test(9104);
@@ -64908,7 +64222,7 @@ impl HostIO for RelSymlinkMock {
         #[test]
         fn other_new_names_under_dev_still_return_erofs() {
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let _release = Release::new(9105);
+            let _release = Release::new();
             let mut proc = Process::new(1);
             let mut host = MockHostIO::new();
             proc.set_pid_for_test(9105);
@@ -64983,7 +64297,7 @@ impl HostIO for RelSymlinkMock {
         #[test]
         fn only_root_may_create_or_remove_dev_log() {
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let _release = Release::new(9106);
+            let _release = Release::new();
             let mut user = Process::new(1);
             let mut host = MockHostIO::new();
             user.set_pid_for_test(9106);
@@ -65001,7 +64315,7 @@ impl HostIO for RelSymlinkMock {
         #[test]
         fn connecting_to_dev_log_reaches_the_bound_endpoint() {
             let _lock = UNIX_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let _release = Release::new(9108);
+            let _release = Release::new();
             let mut proc = Process::new(1);
             let mut host = MockHostIO::new();
             proc.set_pid_for_test(9108);

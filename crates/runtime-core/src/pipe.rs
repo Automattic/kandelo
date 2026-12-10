@@ -84,6 +84,8 @@ pub struct InFlightFd {
     /// For kernel-backed pipe FDs: the exact reference transferred to the
     /// receiver. Non-pipe descriptors leave this as `None`.
     pub pipe_ref_kind: Option<InFlightPipeRefKind>,
+    pub(crate) socket_snapshot: Option<crate::socket::SocketTransfer>,
+    retained_socket: Option<crate::socket::SocketEndpoint>,
     /// For DRM prime-bo FDs: the bo sidecar, without which the fd arrives as a
     /// plain CharDevice and the receiver's `PRIME_FD_TO_HANDLE` import fails.
     pub prime_bo: Option<crate::ofd::PrimeBoState>,
@@ -166,6 +168,8 @@ impl InFlightFd {
             shared_state,
             path,
             pipe_ref_kind: None,
+            socket_snapshot: None,
+            retained_socket: None,
             prime_bo: None,
             dri_snapshot: None,
             sync_state: None,
@@ -181,6 +185,7 @@ impl InFlightFd {
             host_handle: self.host_handle,
             pipe_ref_kind: self.pipe_ref_kind,
             prime_bo_id: self.prime_bo.as_ref().map(|pb| pb.bo_id),
+            socket: None,
             dri_state: None,
         }
     }
@@ -195,6 +200,7 @@ impl InFlightFd {
         // able to bypass sendmsg's complete-batch validation and retain a
         // description the receiver cannot reconstruct.
         crate::syscalls::validate_scm_rights_in_flight_fd(self)?;
+        let socket = self.socket_snapshot.as_ref().map(|snapshot| snapshot.retain()).transpose()?;
         let dri = self.dri_snapshot.as_ref().map(|snapshot| snapshot.retain()).transpose()?;
         reserve_deferred_in_flight_release()?;
         if let Err(err) = crate::ofd::retain_in_flight_ofd(self.ofd_id) {
@@ -214,6 +220,8 @@ impl InFlightFd {
             crate::dri::with_registry(|r| r.incref(pb.bo_id));
         }
         self.retained_dri = dri;
+        if socket.is_some() { crate::socket::retain_queued_socket_right(); }
+        self.retained_socket = socket;
         self.owns_reference = true;
         Ok(())
     }
@@ -223,6 +231,7 @@ impl InFlightFd {
     pub fn transfer_reference(&mut self) {
         debug_assert!(self.owns_reference);
         debug_assert!(self.retained_dri.is_none(), "DRM ownership must be installed before transfer");
+        debug_assert!(self.retained_socket.is_none(), "socket ownership must be installed before transfer");
         if self.owns_reference {
             transfer_in_flight_resource(self.release_metadata());
             // The receiver increfs before this call, so dropping the queued
@@ -256,6 +265,8 @@ impl InFlightFd {
             shared_state: self.shared_state.clone(),
             path,
             pipe_ref_kind: self.pipe_ref_kind,
+            socket_snapshot: self.socket_snapshot.clone(),
+            retained_socket: None,
             prime_bo: self.prime_bo.clone(),
             dri_snapshot: self.dri_snapshot.clone(),
             sync_state: self.sync_state.clone(),
@@ -266,6 +277,16 @@ impl InFlightFd {
             cloned.retain_reference()?;
         }
         Ok(cloned)
+    }
+
+    pub(crate) fn retained_socket(&self) -> Option<&crate::socket::SocketEndpoint> {
+        self.retained_socket.as_ref()
+    }
+
+    pub(crate) fn take_socket(&mut self) -> Option<crate::socket::SocketEndpoint> {
+        let endpoint = self.retained_socket.take()?;
+        crate::socket::release_queued_socket_right();
+        Some(endpoint)
     }
 
     pub fn take_dri_state(&mut self) -> Option<crate::IoBox<crate::ofd::DriOfdState>> {
@@ -291,6 +312,7 @@ impl Drop for InFlightFd {
             crate::ofd::note_possibly_orphaned_ofd_locks();
         }
         let mut release = self.release_metadata();
+        release.socket = self.take_socket();
         release.dri_state = self.retained_dri.take();
         enqueue_deferred_in_flight_release(release);
     }
@@ -308,6 +330,7 @@ pub struct DeferredInFlightFdRelease {
     /// the queued entry owns a bo reference from `retain_reference` onward,
     /// so a message discarded before recvmsg must give it back.
     pub prime_bo_id: Option<u32>,
+    socket: Option<crate::socket::SocketEndpoint>,
     pub dri_state: Option<crate::IoBox<crate::ofd::DriOfdState>>,
 }
 
@@ -318,6 +341,7 @@ pub struct ReleasedInFlightFd {
     pub final_ofd_reference: bool,
     pub host_close: Option<i64>,
     pub secondary_host_close: Option<i64>,
+    pub network_close: Option<i32>,
     /// Ordered graphics retirement effects, including discarded PRIME holds.
     pub dri_effects: Vec<crate::syscalls::DriReleaseEffect>,
 }
@@ -409,6 +433,9 @@ fn enqueue_deferred_in_flight_release(release: DeferredInFlightFdRelease) {
 }
 
 pub fn pop_deferred_in_flight_release() -> Option<DeferredInFlightFdRelease> {
+    if deferred_in_flight_releases().records.is_empty() {
+        crate::socket::collect_socket_rights_cycles();
+    }
     let queue = deferred_in_flight_releases();
     let release = queue.records.pop();
     queue.reclaim_empty();
@@ -421,7 +448,7 @@ pub fn pop_deferred_in_flight_release() -> Option<DeferredInFlightFdRelease> {
 /// the ordinary host-TCP path pays only a queue-length check while any future
 /// ancillary-capable caller cannot strand a deferred backing release.
 pub fn has_deferred_in_flight_releases() -> bool {
-    !deferred_in_flight_releases().records.is_empty()
+    !deferred_in_flight_releases().records.is_empty() || crate::socket::socket_rights_collection_pending()
 }
 
 #[cfg(test)]
@@ -464,7 +491,7 @@ fn retain_in_flight_resource(release: DeferredInFlightFdRelease) -> Result<(), E
                 pty.slave_refs = pty.slave_refs.checked_add(1).ok_or(Errno::EOVERFLOW)?;
             }
         }
-        FileType::Socket | FileType::Epoll => return Err(Errno::EOPNOTSUPP),
+        FileType::Epoll => return Err(Errno::EOPNOTSUPP),
         _ => {}
     }
     Ok(())
@@ -568,6 +595,7 @@ pub fn release_deferred_in_flight_resource(
         final_ofd_reference,
         host_close,
         secondary_host_close,
+        network_close: release.socket.and_then(crate::socket::SocketEndpoint::retire),
         dri_effects,
     }
 }
@@ -605,6 +633,8 @@ pub struct PipeBuffer {
     orphaned_read: bool,
     /// Sticky transport failure shared by inherited socket pipe endpoints.
     stream_error: u32,
+    /// Urgent data belongs to the receive half even before accept or after fork.
+    urgent_byte: Option<u8>,
     socket_read_shutdown: bool,
     socket_write_shutdown: bool,
     tcp_connection_id: u32,
@@ -662,6 +692,7 @@ impl PipeBuffer {
     pub fn shutdown_read(&mut self) {
         if !self.socket_read_shutdown {
             self.socket_read_shutdown = true;
+            self.urgent_byte = None;
             self.head = 0;
             self.tail = 0;
             self.len = 0;
@@ -754,6 +785,7 @@ impl PipeBuffer {
         );
         self.stream_error = error as u32;
         self.stream_error_pending = true;
+        self.urgent_byte = None;
         self.head = 0;
         self.tail = 0;
         self.len = 0;
@@ -768,6 +800,27 @@ impl PipeBuffer {
     pub fn stream_error(&self) -> Option<Errno> {
         Errno::from_u32(self.stream_error)
     }
+    pub(crate) fn send_urgent(&mut self, byte: u8) -> Result<(), Errno> {
+        if !self.has_readers() || !self.is_read_end_open() {
+            return Err(Errno::EPIPE);
+        }
+        self.urgent_byte = Some(byte);
+        crate::wakeup::push_urgent(self.pipe_idx);
+        Ok(())
+    }
+
+    pub(crate) fn has_urgent(&self) -> bool {
+        self.urgent_byte.is_some()
+    }
+
+    pub(crate) fn receive_urgent(&mut self, peek: bool) -> Option<u8> {
+        if peek {
+            self.urgent_byte
+        } else {
+            self.urgent_byte.take()
+        }
+    }
+
     pub fn take_stream_error(&mut self) -> u32 {
         let error = if self.stream_error_pending {
             self.stream_error
@@ -813,6 +866,7 @@ impl PipeBuffer {
             in_flight_write_count: 0,
             orphaned_read: false,
             stream_error: 0,
+            urgent_byte: None,
             socket_read_shutdown: false,
             socket_write_shutdown: false,
             tcp_connection_id: 0,
@@ -1324,6 +1378,14 @@ impl PipeBuffer {
         Ok(n)
     }
 
+    pub(crate) fn visit_ancillary(&self, mut visit: impl FnMut(&AncillaryFds)) {
+        for batch in self.ancillary_fds.iter() { visit(&batch.fds); }
+    }
+
+    pub(crate) fn discard_ancillary(&mut self) {
+        self.ancillary_fds.clear();
+    }
+
     /// Write stream bytes and attach one retained SCM_RIGHTS batch to the
     /// exact successfully written range.
     ///
@@ -1569,6 +1631,7 @@ impl PipeBuffer {
         self.read_count = self.read_count.saturating_sub(1);
         if self.read_count == 0 {
             self.orphaned_read = false;
+            self.urgent_byte = None;
             self.head = 0;
             self.tail = 0;
             self.len = 0;
@@ -1595,6 +1658,7 @@ impl PipeBuffer {
     pub fn close_read_end_orderly(&mut self) {
         self.read_count = self.read_count.saturating_sub(1);
         if self.read_count == 0 {
+            self.urgent_byte = None;
             self.head = 0;
             self.tail = 0;
             self.len = 0;
@@ -2050,9 +2114,9 @@ impl PipeTable {
 
     /// Drop ancillary queues whose carrier has no externally owned reader.
     ///
-    /// Socket descriptors are rejected before retain, so queued rights no
-    /// longer form graph edges between carrier pipes. A direct sweep is both
-    /// sufficient and less likely to imply that lossy socket snapshots exist.
+    /// This handles buffers with no reader even locally. Unix socket endpoint
+    /// reachability is also checked after deferred releases, since a socket
+    /// with a live receive end may itself be reachable only through rights.
     fn collect_unreachable_ancillary(&mut self) {
         for index in 0..self.pipes.len() {
             loop {
@@ -2266,7 +2330,7 @@ mod tests {
             queue.reserved -= 1;
             queue.records.push(DeferredInFlightFdRelease {
                 ofd_id: OfdId(23), file_type: FileType::Regular, host_handle: 27,
-                pipe_ref_kind: None, prime_bo_id: None, dri_state: None,
+                pipe_ref_kind: None, prime_bo_id: None, socket: None, dri_state: None,
             });
             queue.reclaim_empty();
             assert_eq!(queue.records.len(), 1);

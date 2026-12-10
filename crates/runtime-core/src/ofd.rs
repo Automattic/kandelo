@@ -924,14 +924,6 @@ impl Drop for SharedOfdStateInner {
     fn drop(&mut self) {
         if let Some(id) = self.vfs_watch.get() { crate::vfs_events::retire(id); }
         if let Some(id) = self.epoll_identity.get() {
-            // A sender waiting on this datagram receiver's full queue can
-            // write without blocking once its last owner closes (and fail).
-            crate::epoll::notify(
-                crate::epoll::Source::DatagramCapacity(id),
-                wasm_posix_shared::epoll::EPOLLOUT
-                    | wasm_posix_shared::epoll::EPOLLWRNORM
-                    | wasm_posix_shared::epoll::EPOLLWRBAND,
-            );
             crate::epoll::forget(id);
         }
     }
