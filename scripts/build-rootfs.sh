@@ -240,6 +240,15 @@ fi
 
 mkdir -p "$(dirname "$OUT")"
 
+# The package graph stages its build readers before running image recipes.
+# Standalone builds, including the package-free CI fixture, own this prerequisite.
+if [ "${ROOTFS_STAGE_RESOLVER_BINARIES:-0}" != "1" ]; then
+    image_module_builder=crates/kandelo-image-module/build-wasm.sh
+    if ! bash "$image_module_builder" --verify-fresh; then
+        bash "$image_module_builder"
+    fi
+fi
+
 # Provisioning, not lookup: this materializes the `binaries/` tier (a checkout
 # that fetched release archives has nothing else). Which copy of a package the
 # image then records is the resolver's decision alone, made by the generator
@@ -304,7 +313,7 @@ esac
     --max-size "$ROOTFS_MAX_SIZE" \
     "${metadata_args[@]}"
 
-node --import tsx scripts/check-image-layout.ts "$OUT"
+node --import tsx scripts/check-image-layout.ts --build-reader "$OUT"
 
 SIZE=$(wc -c < "$OUT" | tr -d ' ')
 echo "==> Built $OUT ($SIZE bytes)"

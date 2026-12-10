@@ -34,7 +34,7 @@ env -u SOURCE_DATE_EPOCH "${xtask[@]}" vfs-image build \
   --standalone-product --resolver-artifacts --max-size 268435456 --compress \
   --artifact "todo-app=$REPO_ROOT/images/vfs/ruby-todo-app" \
   --artifact "services=$REPO_ROOT/images/rootfs/etc/services" -o "$vfs"
-node --import tsx scripts/check-image-layout.ts --require-demo-config --require-session ruby-todo-vfs "$vfs"
+node --import tsx scripts/check-image-layout.ts --build-reader --require-demo-config --require-session ruby-todo-vfs "$vfs"
 
 if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
   export WASM_POSIX_INSTALL_LOCAL_MIRROR=0

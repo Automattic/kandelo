@@ -43,4 +43,4 @@ VFS="$OUT_DIR/kandelo-build-image.kandelo-disk"
     'images/vfs/manifests/build-image.kandelo-manifest#*' images/rootfs \
     --base "$EAGER_ROOTFS" --eager-overlay --created-by build-kandelo-build-image \
     --resolver-artifacts --compress -o "$VFS"
-node --import tsx scripts/check-image-layout.ts "$VFS"
+node --import tsx scripts/check-image-layout.ts --build-reader "$VFS"

@@ -71,5 +71,5 @@ env -u SOURCE_DATE_EPOCH "${xtask[@]}" vfs-image build "$manifest#base" images/r
   --artifact "bash=$(realpath -- "$bash_wasm")" --artifact "gawk=$(realpath -- "$awk_wasm")" \
   --artifact "sqlite-source=$(realpath -- "$source_tree")" --artifact "tcl-runtime=$(realpath -- "$tcl_runtime")" \
   -o "$disk"
-node --import tsx scripts/check-image-layout.ts "$disk"
+node --import tsx scripts/check-image-layout.ts --build-reader "$disk"
 mv -f -- "$disk" "$output"

@@ -124,7 +124,10 @@ manual audit, run under the repository dev shell:
 node --import tsx scripts/check-image-layout.ts IMAGE.kandelo-disk
 ```
 
-This checks duplicate command locations, shipped files under `/usr/local`
+The manual audit loads its reader through the selected package resolver.
+Image build recipes pass `--build-reader` to use the image module staged
+by the build before the package projection is published.
+It checks duplicate command locations, shipped files under `/usr/local`
 and retired nonstandard roots without fetching lazy content. It does not
 replace a placement review or prove that every installed application treats
 `/usr` as read-only. Image path changes require rebuilding the affected

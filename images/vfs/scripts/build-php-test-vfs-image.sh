@@ -32,6 +32,8 @@ env -u SOURCE_DATE_EPOCH "$(cat "$stage/xtask-path")" vfs-image build "$manifest
   --base "$(cat "$stage/base-path")" --product-overlay --max-size "$(cat "$stage/maximum-bytes")" --compress \
   --artifact "php=$(cat "$stage/php-path")" --artifact "extensions=$stage/extensions" --artifact "phpt=$stage/phpt" \
   ${inputs[@]+"${inputs[@]}"} -o "$disk"
+# The test image overlays an already resolved rootfs. Use the same
+# resolved reader instead of requiring a separate build-tree copy.
 node --import tsx scripts/check-image-layout.ts "$disk"
 mv -f -- "$disk" "$output"
 mv -f -- "$stage/metadata.json" "$output.meta.json"

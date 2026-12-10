@@ -71,5 +71,5 @@ env -u SOURCE_DATE_EPOCH "${xtask[@]}" vfs-image build \
   --artifact "mariadbd=$(realpath -- "$WASM_POSIX_DEP_MARIADB_DIR/mariadbd.wasm")" \
   --artifact "bootstrap-sql=$(realpath -- "$stage/bootstrap.sql")" \
   --artifact "services=$REPO_ROOT/images/rootfs/etc/services" -o "$disk"
-node --import tsx scripts/check-image-layout.ts "$disk"
+node --import tsx scripts/check-image-layout.ts --build-reader "$disk"
 mv -f -- "$disk" "$output"
