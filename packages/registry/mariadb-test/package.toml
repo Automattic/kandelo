@@ -13,6 +13,7 @@ depends_on = [
   "coreutils@9.6",
   "grep@3.11",
   "diffutils@3.10",
+  "patch@2.8",
   "perl-browser-bundle@5.40.3",
 ]
 

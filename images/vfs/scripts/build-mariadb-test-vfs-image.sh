@@ -23,7 +23,7 @@ else
   [ -n "$host_target" ] || { echo "ERROR: rustc did not report its host target" >&2; exit 1; }
   xtask=(cargo run --locked --quiet -p xtask --target "$host_target" --)
 fi
-for package in mariadb bash dash coreutils dinit grep diffutils perl-browser-bundle; do
+for package in mariadb bash dash coreutils dinit grep diffutils patch perl-browser-bundle; do
   key="WASM_POSIX_DEP_$(tr '[:lower:]-' '[:upper:]_' <<< "$package")_DIR"
   if [ -z "${!key:-}" ]; then
     if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
@@ -42,8 +42,10 @@ for package in mariadb bash dash coreutils dinit grep diffutils perl-browser-bun
       case "$package" in
         mariadb)
           if [ ! -f "$dependency/mysqltest.wasm" ] || [ ! -f "$dependency/mariadb-dump.wasm" ] || \
+             [ ! -s "$dependency/mariadb-conv.wasm" ] || [ ! -s "$dependency/mariadb-plugin.wasm" ] || \
              [ ! -s "$dependency/mariadb-errmsg.zip" ] || \
              [ ! -f "$dependency/share/mysql/mysql_system_tables.sql" ] || \
+             [ ! -f "$dependency/share/mysql/mysql_performance_tables.sql" ] || \
              [ ! -f "$dependency/share/mysql/mysql_system_tables_data.sql" ]; then dependency=; fi
           ;;
         dinit)
@@ -64,7 +66,8 @@ for binding in "bash=$WASM_POSIX_DEP_BASH_DIR/bash.wasm" "dash=$WASM_POSIX_DEP_D
   "coreutils=$WASM_POSIX_DEP_COREUTILS_DIR/coreutils.wasm" "dinit=$WASM_POSIX_DEP_DINIT_DIR/dinit.wasm" \
   "dinitctl=$WASM_POSIX_DEP_DINIT_DIR/dinitctl.wasm" "mariadbd=$WASM_POSIX_DEP_MARIADB_DIR/mariadbd.wasm" \
   "mariadb=$WASM_POSIX_DEP_MARIADB_DIR/mariadb.wasm" "mysqltest=$WASM_POSIX_DEP_MARIADB_DIR/mysqltest.wasm" \
-  "grep=$WASM_POSIX_DEP_GREP_DIR/grep.wasm" "diff=$WASM_POSIX_DEP_DIFFUTILS_DIR/diff.wasm"; do
+  "grep=$WASM_POSIX_DEP_GREP_DIR/grep.wasm" "diff=$WASM_POSIX_DEP_DIFFUTILS_DIR/diff.wasm" \
+  "patch=$WASM_POSIX_DEP_PATCH_DIR/patch.wasm"; do
   program="${binding#*=}"
   [ -s "$program" ] || { echo "ERROR: MariaDB test program is missing or empty: $program" >&2; exit 1; }
   programs+=(--artifact "${binding%%=*}=$(realpath -- "$program")")
@@ -88,10 +91,17 @@ awk -v vardir=/var/lib/kandelo-tests/mariadb/var '
   /^[[:space:]]*log-bin-trust-function-creators[[:space:]]*=/ { functions++; print }
   /^[[:space:]]*loose-innodb_buffer_pool_size[[:space:]]*=/ { pool++; print }
   /^[[:space:]]*loose-innodb_log_file_size[[:space:]]*=/ { redo++; print }
+  /^[[:space:]]*loose-enable-performance-schema[[:space:]]*$/ {
+    perf_schema++; print "performance-schema=ON"
+  }
+  /^[[:space:]]*loose-performance-schema-[^[:space:]=]+[[:space:]]*=/ { print }
   /^[[:space:]]*secure-file-priv[[:space:]]*=[[:space:]]*@ENV\.MYSQLTEST_VARDIR[[:space:]]*$/ {
     imports++; print "secure-file-priv=" vardir
   }
-  END { if (engine != 1 || stats != 1 || functions != 1 || pool != 1 || redo != 1 || imports != 1) exit 1 }
+  END {
+    if (engine != 1 || stats != 1 || functions != 1 || pool != 1 || redo != 1 || imports != 1 || perf_schema != 1)
+      exit 1
+  }
 ' "$stage/mysql-test/include/default_mysqld.cnf" >> "$stage/my.cnf" || {
   echo "ERROR: expected exactly one upstream MTR default for each selected setting" >&2
   exit 1
@@ -101,6 +111,10 @@ tables="$WASM_POSIX_DEP_MARIADB_DIR/share/mysql"
 {
   printf 'use mysql;\n'
   cat "$tables/mysql_system_tables.sql"
+  printf '\n'
+  # MTR runs this before loading the system table data. It also reserves
+  # the schema name when the server is built without Performance Schema.
+  cat "$tables/mysql_performance_tables.sql"
   printf '\n'
   cat "$tables/mysql_system_tables_data.sql"
   printf '\n'
@@ -138,7 +152,7 @@ env -u SOURCE_DATE_EPOCH "${xtask[@]}" vfs-image build "$manifest#layout" images
   --manifest-fragment "$products/dinit.kandelo-manifest#runtime" \
   --manifest-fragment "$manifest#services" \
   --standalone-product --resolver-artifacts --max-size "$((256 * 1024 * 1024))" --compress \
-  "${programs[@]}" --artifact "bootstrap-sql=$stage/bootstrap.sql" \
+  "${programs[@]}" --artifact "bootstrap-sql=$stage/bootstrap.sql" --artifact "system-tables=$tables" \
   --artifact "test-server-config=$stage/my.cnf" \
   --artifact "message-catalogs=$stage/message-catalogs" --artifact "mtr-schema=$stage/mtr-schema.sql" \
   --artifact "services=$REPO_ROOT/images/rootfs/etc/services" --artifact "mysql-test=$stage/mysql-test" \

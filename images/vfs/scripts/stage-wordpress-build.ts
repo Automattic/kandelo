@@ -60,11 +60,12 @@ function prepareMariaDbInputs(source: string, output: string, systemTables: stri
     }
   }
   const tables = readFileSync(join(systemTables, "mysql_system_tables.sql"), "utf8");
+  const performance = readFileSync(join(systemTables, "mysql_performance_tables.sql"), "utf8");
   const data = readFileSync(join(systemTables, "mysql_system_tables_data.sql"), "utf8");
   return {
     "wordpress-source-path": patchedSource,
     "mysql-benchmark": MYSQL_BENCHMARK_PHP,
-    "bootstrap-sql": `use mysql;\n${tables}\n${data}\nCREATE DATABASE IF NOT EXISTS wordpress;\n`,
+    "bootstrap-sql": `use mysql;\n${tables}\n${performance}\n${data}\nCREATE DATABASE IF NOT EXISTS wordpress;\n`,
   };
 }
 

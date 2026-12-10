@@ -43,8 +43,16 @@ name = "mariadb-check"
 wasm = "mariadb-check.wasm"
 
 [[outputs]]
+name = "mariadb-conv"
+wasm = "mariadb-conv.wasm"
+
+[[outputs]]
 name = "mariadb-dump"
 wasm = "mariadb-dump.wasm"
+
+[[outputs]]
+name = "mariadb-plugin"
+wasm = "mariadb-plugin.wasm"
 
 [[outputs]]
 name = "mariadb-show"
@@ -67,6 +75,50 @@ name = "my_print_defaults"
 wasm = "my_print_defaults.wasm"
 
 [[outputs]]
+name = "mariadb-client-test"
+wasm = "mariadb-client-test.wasm"
+
+[[outputs]]
+name = "mariadb-import"
+wasm = "mariadb-import.wasm"
+
+[[outputs]]
+name = "perror"
+wasm = "perror.wasm"
+
+[[outputs]]
+name = "replace"
+wasm = "replace.wasm"
+
+[[outputs]]
+name = "aria_chk"
+wasm = "aria_chk.wasm"
+
+[[outputs]]
+name = "aria_pack"
+wasm = "aria_pack.wasm"
+
+[[outputs]]
+name = "myisam_ftdump"
+wasm = "myisam_ftdump.wasm"
+
+[[outputs]]
+name = "myisamchk"
+wasm = "myisamchk.wasm"
+
+[[outputs]]
+name = "myisamlog"
+wasm = "myisamlog.wasm"
+
+[[outputs]]
+name = "myisampack"
+wasm = "myisampack.wasm"
+
+[[outputs]]
+name = "my_safe_process"
+wasm = "my_safe_process.wasm"
+
+[[outputs]]
 name = "mariadb-errmsg"
 wasm = "mariadb-errmsg.zip"
 fork_instrumentation = "disabled"
@@ -79,4 +131,34 @@ mode = 420
 [[runtime_files]]
 artifact = "share/mysql/mysql_system_tables_data.sql"
 guest_path = "/usr/share/mysql/mysql_system_tables_data.sql"
+mode = 420
+
+[[runtime_files]]
+artifact = "share/mysql/fill_help_tables.sql"
+guest_path = "/usr/share/mysql/fill_help_tables.sql"
+mode = 420
+
+[[runtime_files]]
+artifact = "share/mysql/maria_add_gis_sp_bootstrap.sql"
+guest_path = "/usr/share/mysql/maria_add_gis_sp_bootstrap.sql"
+mode = 420
+
+[[runtime_files]]
+artifact = "share/mysql/mysql_fix_privilege_tables.sql"
+guest_path = "/usr/share/mysql/mysql_fix_privilege_tables.sql"
+mode = 420
+
+[[runtime_files]]
+artifact = "share/mysql/mysql_performance_tables.sql"
+guest_path = "/usr/share/mysql/mysql_performance_tables.sql"
+mode = 420
+
+[[runtime_files]]
+artifact = "share/mysql/mysql_test_data_timezone.sql"
+guest_path = "/usr/share/mysql/mysql_test_data_timezone.sql"
+mode = 420
+
+[[runtime_files]]
+artifact = "share/mysql/mysql_test_db.sql"
+guest_path = "/usr/share/mysql/mysql_test_db.sql"
 mode = 420

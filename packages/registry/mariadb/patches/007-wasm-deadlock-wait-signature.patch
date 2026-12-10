@@ -1,0 +1,31 @@
+# Purpose: Declare the replication wait callback in the SQL header shared
+# by its implementation and InnoDB's caller.
+# Reason: InnoDB declared the callback void while the SQL layer implemented
+# it as int. wasm-ld links that mismatched call to a trap, which terminates
+# mariadbd in mysql-test/main/long_unique_bugs.test with binary logging on.
+# Justification: A shared declaration lets the C++ compiler check both
+# translation units and keeps wait reporting and victim selection intact.
+# Exit: Drop this patch when the packaged MariaDB release uses matching
+# declarations for thd_rpl_deadlock_check.
+# @suggest-upstream
+
+--- a/sql/sql_class.h
++++ b/sql/sql_class.h
+@@ -212,6 +212,7 @@
+ extern "C" LEX_CSTRING *thd_current_db(MYSQL_THD thd);
+ extern "C" int thd_current_status(MYSQL_THD thd);
+ extern "C" enum enum_server_command thd_current_command(MYSQL_THD thd);
++extern "C" int thd_rpl_deadlock_check(MYSQL_THD thd, MYSQL_THD other_thd);
+
+ /**
+   @class CSET_STRING
+--- a/storage/innobase/lock/lock0lock.cc
++++ b/storage/innobase/lock/lock0lock.cc
+@@ -68,7 +68,6 @@
+ after lock_reset_lock_and_trx_wait() has been called. */
+ static void lock_grant_after_reset(lock_t* lock);
+
+-extern "C" void thd_rpl_deadlock_check(MYSQL_THD thd, MYSQL_THD other_thd);
+ extern "C" int thd_need_wait_reports(const MYSQL_THD thd);
+ extern "C" int thd_need_ordering_with(const MYSQL_THD thd, const MYSQL_THD other_thd);
+ #ifdef HAVE_REPLICATION

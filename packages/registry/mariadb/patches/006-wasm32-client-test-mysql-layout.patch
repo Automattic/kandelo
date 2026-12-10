@@ -1,0 +1,20 @@
+# Accept the wasm32 MYSQL client structure layout in the upstream test driver.
+# The SDK aligns 64-bit fields to eight bytes on wasm32, so the driver reports
+# 968 bytes where MariaDB's generic ILP32 assertion expects 964. That assertion
+# otherwise prevents the upstream client-test executable from compiling.
+# Remove this patch when MariaDB accounts for wasm32 alignment in this check.
+# @suggest-upstream
+
+diff --git a/tests/mysql_client_fw.c b/tests/mysql_client_fw.c
+--- a/tests/mysql_client_fw.c
++++ b/tests/mysql_client_fw.c
+@@ -1433,6 +1433,9 @@ int main(int argc, char **argv)
+ #ifdef _WIN32
+   /* must be the same in C/C and embedded, 1208 on 64bit, 968 on 32bit */
+   compile_time_assert(sizeof(MYSQL) == 60*sizeof(void*)+728);
++#elif defined(__wasm32__)
++  /* Wasm32 aligns the 64-bit fields to eight bytes and rounds MYSQL up to 968. */
++  compile_time_assert(sizeof(MYSQL) == 968);
+ #else
+   /* must be the same in C/C and embedded, 1272 on 64bit, 964 on 32bit */
+   compile_time_assert(sizeof(MYSQL) == 77*sizeof(void*)+656);

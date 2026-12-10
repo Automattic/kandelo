@@ -17,4 +17,7 @@ commit      = "UNPUBLISHED"
 # consistent function signature in its bundled line editor's history search.
 # Revision 8 uses guest runtime paths and remaps build paths in diagnostics.
 # Revision 9: SDK link flags change the executable bytes.
-revision    = 11
+# Revision 15 includes the client test executable required by upstream MTR.
+# Revision 17 links Performance Schema and keeps the stock MTR tools.
+# Revision 17 also aligns the InnoDB deadlock wait callback signature.
+revision    = 17

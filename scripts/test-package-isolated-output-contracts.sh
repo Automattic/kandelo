@@ -456,6 +456,9 @@ printf 'system tables\n' \
     >"$mariadb_work/source/scripts/mysql_system_tables.sql"
 printf 'system table data\n' \
     >"$mariadb_work/source/scripts/mysql_system_tables_data.sql"
+for sql_fixture in fill_help_tables mysql_performance_tables mysql_test_data_timezone mysql_test_db; do
+    printf 'fixture %s\n' "$sql_fixture" >"$mariadb_work/source/scripts/$sql_fixture.sql"
+done
 : >"$mariadb_seed/lib/libc.a"
 printf 'seed atomic\n' >"$mariadb_seed/include/c++/v1/atomic"
 : >"$mariadb_libcxx/lib/libc++.a"
@@ -550,18 +553,29 @@ case " $* " in
     printf 'fixture mysqltest\n' >client/mariadb-test.wasm
     ;;
   *" mariadb-admin "*)
+    mkdir -p scripts
+    printf 'fixture GIS bootstrap SQL\n' >scripts/maria_add_gis_sp_bootstrap.sql
+    printf 'fixture upgrade SQL\n' >scripts/mysql_fix_privilege_tables.sql
     for target in "$@"; do
         case "$target" in
             -j*) continue ;;
             mariadb-tzinfo-to-sql) directory=sql ;;
-            my_print_defaults) directory=extra ;;
-            mariadb-admin|mariadb-binlog|mariadb-check|mariadb-dump|mariadb-show|mariadb-slap|mariadb-upgrade)
+            my_print_defaults|perror|replace) directory=extra ;;
+            aria_chk|aria_pack) directory=storage/maria ;;
+            myisam_ftdump|myisamchk|myisamlog|myisampack) directory=storage/myisam ;;
+            my_safe_process) directory=mysql-test/lib/My/SafeProcess ;;
+            mariadb-client-test) directory=tests ;;
+            mariadb-admin|mariadb-binlog|mariadb-check|mariadb-conv|mariadb-dump|mariadb-import|mariadb-plugin|mariadb-show|mariadb-slap|mariadb-upgrade)
                 directory=client ;;
             *) exit 79 ;;
         esac
         mkdir -p "$directory"
         printf 'fixture %s\n' "$target" >"$directory/$target.wasm"
     done
+    ;;
+  *" mariadb-client-test "*)
+    mkdir -p tests
+    printf 'fixture client test\n' >tests/mariadb-client-test.wasm
     ;;
   *) [ -f install-prefix ] || exit 79 ;;
 esac
@@ -615,7 +629,12 @@ set -e
 }
 for runtime_member in \
     mariadb-admin.wasm mariadb-binlog.wasm mariadb-check.wasm \
-    mariadb-dump.wasm mariadb-show.wasm mariadb-slap.wasm \
+    mariadb-client-test.wasm mariadb-conv.wasm mariadb-dump.wasm mariadb-import.wasm mariadb-plugin.wasm mariadb-show.wasm mariadb-slap.wasm \
+    aria_chk.wasm aria_pack.wasm my_safe_process.wasm myisam_ftdump.wasm myisamchk.wasm \
+    myisamlog.wasm myisampack.wasm perror.wasm replace.wasm \
+    share/mysql/fill_help_tables.sql share/mysql/maria_add_gis_sp_bootstrap.sql \
+    share/mysql/mysql_fix_privilege_tables.sql share/mysql/mysql_performance_tables.sql \
+    share/mysql/mysql_test_data_timezone.sql share/mysql/mysql_test_db.sql \
     mariadb-tzinfo-to-sql.wasm mariadb-upgrade.wasm my_print_defaults.wasm \
     share/mysql/mysql_system_tables.sql \
     share/mysql/mysql_system_tables_data.sql; do

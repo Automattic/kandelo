@@ -448,7 +448,7 @@ cmake "$SRC_DIR" \
     -DPLUGIN_SPHINX=NO \
     -DPLUGIN_COLUMNSTORE=NO \
     -DPLUGIN_S3=NO \
-    -DPLUGIN_PERFSCHEMA=NO \
+    -DPLUGIN_PERFSCHEMA=STATIC \
     -DPLUGIN_CRACKLIB_PASSWORD_CHECK=NO \
     -DPLUGIN_AUTH_GSSAPI=NO \
     -DPLUGIN_AUTH_PAM=NO \
@@ -485,6 +485,15 @@ else
     exit 1
 fi
 
+# The stock mysql-test-run initializes MYSQL_CLIENT_TEST before selecting
+# cases. Build the real upstream client test program with the same SDK.
+echo "==> Building MariaDB client test executable..."
+CLIENT_TEST_LOG="$CROSS_BUILD_DIR/build-mariadb-client-test.log"
+if ! make -j"$NPROC" mariadb-client-test > "$CLIENT_TEST_LOG" 2>&1; then
+    cat "$CLIENT_TEST_LOG" >&2
+    exit 1
+fi
+
 # Build mysqld. Capture full output to a log so a failed build doesn't
 # bury the actual diagnostic in `tail -N`. Show the tail on success and
 # the relevant error context on failure.
@@ -512,6 +521,56 @@ else
     exit 1
 fi
 
+# Build the upstream utilities invoked by mysql-test and administrative clients.
+utility_sources=(
+    client/mariadb-admin
+    client/mariadb-binlog
+    client/mariadb-check
+    client/mariadb-conv
+    client/mariadb-dump
+    client/mariadb-import
+    tests/mariadb-client-test
+    client/mariadb-plugin
+    client/mariadb-show
+    client/mariadb-slap
+    sql/mariadb-tzinfo-to-sql
+    client/mariadb-upgrade
+    extra/my_print_defaults
+    extra/perror
+    extra/replace
+    storage/maria/aria_chk
+    storage/maria/aria_pack
+    storage/myisam/myisam_ftdump
+    storage/myisam/myisamchk
+    storage/myisam/myisamlog
+    storage/myisam/myisampack
+    mysql-test/lib/My/SafeProcess/my_safe_process
+)
+utility_targets=()
+for utility in "${utility_sources[@]}"; do
+    utility_targets+=("${utility##*/}")
+done
+UTILITY_LOG="$CROSS_BUILD_DIR/build-mariadb-utilities.log"
+if ! make -j"$NPROC" "${utility_targets[@]}" > "$UTILITY_LOG" 2>&1; then
+    tail -60 "$UTILITY_LOG" >&2
+    exit 1
+fi
+mkdir -p "$INSTALL_DIR/bin"
+for utility in "${utility_sources[@]}"; do
+    cp "$CROSS_BUILD_DIR/$utility.wasm" "$INSTALL_DIR/bin/${utility##*/}.wasm"
+done
+
+system_table_sources=(
+    "$SRC_DIR/scripts/fill_help_tables.sql"
+    "$SRC_DIR/scripts/mysql_performance_tables.sql"
+    "$SRC_DIR/scripts/mysql_system_tables.sql"
+    "$SRC_DIR/scripts/mysql_system_tables_data.sql"
+    "$SRC_DIR/scripts/mysql_test_data_timezone.sql"
+    "$SRC_DIR/scripts/mysql_test_db.sql"
+    "$CROSS_BUILD_DIR/scripts/maria_add_gis_sp_bootstrap.sql"
+    "$CROSS_BUILD_DIR/scripts/mysql_fix_privilege_tables.sql"
+)
+
 # Check if mariadbd was built (10.5+ renames mysqld → mariadbd)
 MYSQLD_BIN="$CROSS_BUILD_DIR/sql/mariadbd.wasm"
 if [ -f "$MYSQLD_BIN" ]; then
@@ -527,14 +586,13 @@ if [ -f "$MYSQLD_BIN" ]; then
 
     # Copy the declared bootstrap SQL runtime members. These files are part of
     # MariaDB's package contract, so missing upstream source is a build error.
-    for system_table in \
-        mysql_system_tables.sql \
-        mysql_system_tables_data.sql; do
-        [ -f "$SRC_DIR/scripts/$system_table" ] || {
-            echo "ERROR: MariaDB source is missing scripts/$system_table" >&2
+    for system_table_source in "${system_table_sources[@]}"; do
+        system_table="${system_table_source##*/}"
+        [ -f "$system_table_source" ] || {
+            echo "ERROR: MariaDB bootstrap SQL is missing: $system_table_source" >&2
             exit 1
         }
-        cp "$SRC_DIR/scripts/$system_table" "$INSTALL_DIR/share/mysql/"
+        cp "$system_table_source" "$INSTALL_DIR/share/mysql/"
     done
 
     # Include all catalogs emitted by the pinned comp_err generator.
@@ -575,31 +633,6 @@ if [ -f "$MYSQLTEST_BIN" ]; then
 else
     echo "WARNING: mysqltest not found at $MYSQLTEST_BIN (skipping)" >&2
 fi
-
-# Build the upstream utilities invoked by mysql-test and administrative clients.
-utility_sources=(
-    client/mariadb-admin
-    client/mariadb-binlog
-    client/mariadb-check
-    client/mariadb-dump
-    client/mariadb-show
-    client/mariadb-slap
-    sql/mariadb-tzinfo-to-sql
-    client/mariadb-upgrade
-    extra/my_print_defaults
-)
-utility_targets=()
-for utility in "${utility_sources[@]}"; do
-    utility_targets+=("${utility##*/}")
-done
-UTILITY_LOG="$CROSS_BUILD_DIR/build-mariadb-utilities.log"
-if ! make -j"$NPROC" "${utility_targets[@]}" > "$UTILITY_LOG" 2>&1; then
-    tail -60 "$UTILITY_LOG" >&2
-    exit 1
-fi
-for utility in "${utility_sources[@]}"; do
-    cp "$CROSS_BUILD_DIR/$utility.wasm" "$INSTALL_DIR/bin/${utility##*/}.wasm"
-done
 
 # --- Copy mysql-test suite data ---
 # MariaDB 10.5 layout: main test suite is in mysql-test/main/ (not t/ and r/).
@@ -674,9 +707,8 @@ if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
         WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled \
         WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
         install_local_binary mariadb "$INSTALL_DIR/bin/mariadb-errmsg.zip" mariadb-errmsg.zip
-    for system_table in \
-        mysql_system_tables.sql \
-        mysql_system_tables_data.sql; do
+    for system_table_source in "${system_table_sources[@]}"; do
+        system_table="${system_table_source##*/}"
         WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
             WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
             install_local_runtime_file mariadb \
@@ -698,9 +730,8 @@ else
     WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled \
         WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
         install_local_binary mariadb "$INSTALL_DIR/bin/mariadb-errmsg.zip" mariadb-errmsg.zip
-    for system_table in \
-        mysql_system_tables.sql \
-        mysql_system_tables_data.sql; do
+    for system_table_source in "${system_table_sources[@]}"; do
+        system_table="${system_table_source##*/}"
         WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
             install_local_runtime_file mariadb \
                 "$INSTALL_DIR/share/mysql/$system_table" \
