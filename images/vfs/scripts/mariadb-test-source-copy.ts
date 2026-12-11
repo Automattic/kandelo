@@ -115,10 +115,30 @@ function adjustDumpNoBinlogFixture(source: Uint8Array): Uint8Array {
   return new TextEncoder().encode(text.replace(merged, () => streams));
 }
 
+export function useDeterministicMariaDbDumpDnsFixture(source: Uint8Array): Uint8Array {
+  // The upstream fixture contains legacy bytes. Latin-1 keeps each byte
+  // distinct while the ASCII host and expected diagnostic are rewritten.
+  const text = Buffer.from(source).toString("latin1");
+  const host = "-hunknownhost --dump-slave";
+  const diagnostic = "/'unknownhost' \\(.*\\)/'unknownhost'/";
+  for (const entry of [host, diagnostic]) {
+    const offset = text.indexOf(entry);
+    if (offset === -1 || offset !== text.lastIndexOf(entry)) {
+      throw new Error("MariaDB mysqldump no longer has the expected unknown host check");
+    }
+  }
+  // The .invalid suffix makes resolution fail on both the Node and browser
+  // hosts before the client tries to open a MySQL connection.
+  return Buffer.from(text
+    .replace(host, "-hunknownhost.invalid --dump-slave")
+    .replace(diagnostic, "/'unknownhost\\.invalid' \\(.*\\)/'unknownhost'/"), "latin1");
+}
+
 function readPortableMainTestSource(path: string): Uint8Array {
   const source = requireRegularTestSource(path);
   const name = basename(path);
   if (name === "mysqldump-no-binlog.test") return adjustDumpNoBinlogFixture(source);
+  if (name === "mysqldump.test") return useDeterministicMariaDbDumpDnsFixture(source);
   const plan = hostnameDependentExplainPlans.find(({ test }) => name === `${test}.test`);
   return plan ? adjustHostnameDependentExplainFixture(source, plan) : source;
 }
@@ -302,6 +322,12 @@ export function stageMariaDbTestSources(
     }
   }
   stageStatTableSettings(mysqlTestDir, destination);
+  // Direct runners boot one supervised server. Delegate cases that use the
+  // upstream restart protocol to the stock suite instead of killing that server.
+  for (const name of ["kill_mysqld.inc", "shutdown_mysqld.inc", "start_mysqld.inc"]) {
+    const include = join(destination, "include", name);
+    writeFileSync(include, "--skip Requires mysql-test-run server supervision\n" + readFileSync(include, "utf8"));
+  }
   // Stock MTR recognizes have_debug.inc in suite.pm before running the case.
   // A direct mysqltest invocation needs the same guard inside the fixture.
   appendMysqlTestInclude(join(destination, "include", "have_debug.inc"), [

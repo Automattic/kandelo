@@ -13,6 +13,7 @@ import {
   readMariaDbTestResult,
   stageMariaDbTestSources,
   curatedMariaDbTestNames,
+  useDeterministicMariaDbDumpDnsFixture,
 } from "../../images/vfs/scripts/mariadb-test-source-copy";
 import { readProductManifest } from "../../images/vfs/scripts/product-manifest";
 
@@ -29,6 +30,9 @@ function withMariaDbSource(run: (root: string, stage: string) => void): void {
     writeFileSync(join(root, "main", "README"), "not a test");
     writeFileSync(join(root, "include", "helper.inc"), "include");
     writeFileSync(join(root, "include", "have_debug.inc"), "# Upstream suite.pm checks the server build\n");
+    for (const name of ["kill_mysqld.inc", "shutdown_mysqld.inc", "start_mysqld.inc"]) {
+      writeFileSync(join(root, "include", name), "--write_line restart mysql.expect\n");
+    }
     writeFileSync(join(root, "include", "have_stat_tables.inc"), "--echo check for statistics tables\n");
     writeFileSync(join(root, "include", "have_stat_tables.opt"), "--use-stat-tables='complementary'\n");
     writeFileSync(join(root, "include", "default_mysqld.cnf"), "[mysqld]\nuse_stat_tables=preferably\n");
@@ -47,6 +51,22 @@ function withMariaDbSource(run: (root: string, stage: string) => void): void {
 }
 
 describe("MariaDB test source closure", () => {
+  it("uses a reserved dump hostname and preserves the fixture bytes", () => {
+    const legacyPrefix = Buffer.from([0xc4, 0x0a]);
+    const options = Buffer.from([
+      "--replace_regex /mariadb-dump\\.exe/mariadb-dump/ /'unknownhost' \\(.*\\)/'unknownhost'/",
+      "--error 2",
+      "--exec $MYSQL_DUMP -hunknownhost --dump-slave nulldb 2>&1",
+      "",
+    ].join("\n"));
+    const input = Buffer.concat([legacyPrefix, options]);
+    const result = Buffer.from(useDeterministicMariaDbDumpDnsFixture(input));
+    expect(result.subarray(0, 2)).toEqual(legacyPrefix);
+    expect(result.subarray(2).toString()).toContain("-hunknownhost.invalid --dump-slave");
+    expect(result.subarray(2).toString()).toContain("/'unknownhost\\.invalid' \\(.*\\)/'unknownhost'/");
+    expect(result.subarray(2).toString()).toContain("--error 2");
+  });
+
   it("keeps the artifact and browser runner on one curated selection", () => {
     const repoRoot = resolve(import.meta.dirname, "../..");
     const runner = readFileSync(
@@ -74,6 +94,20 @@ describe("MariaDB test source closure", () => {
       expect(readFileSync(join(stage, "suite/binlog/include/binlog_xa_prepare_connection.inc"), "utf8")).toBe(
         "required fixture",
       );
+    });
+  });
+
+  it("delegates guest server control to the stock runner", () => {
+    withMariaDbSource((root, stage) => {
+      stageMariaDbTestSources(root, stage, { includeAll: false, curatedTests: ["selected"] });
+
+      for (const name of ["kill_mysqld.inc", "shutdown_mysqld.inc", "start_mysqld.inc"]) {
+        const searchPath = join("include", name);
+        expect(readFileSync(join(stage, searchPath), "utf8")).toBe(
+          "--skip Requires mysql-test-run server supervision\n--write_line restart mysql.expect\n",
+        );
+        expect(readFileSync(join(root, searchPath), "utf8")).toBe("--write_line restart mysql.expect\n");
+      }
     });
   });
 

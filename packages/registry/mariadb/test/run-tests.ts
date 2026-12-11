@@ -8,7 +8,6 @@ import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
 import { readGuestJob } from "../../../../host/test/fixtures/guest-job";
 import { resolveBinary } from "../../../../host/src/binary-resolver";
 import { hostMountSpecFromProductMounts, type VfsMountIntentV1 } from "../../../../host/src/vfs/product-mount-contract";
-import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import catalog from "../../../../images/vfs/products/generated/catalog.json";
 import { MARIADB_GID, MARIADB_UID } from "../../../../images/vfs/scripts/mariadb-image-helpers";
 import {
@@ -18,6 +17,7 @@ import {
 import { ensureSourceExtract } from "../../../../images/vfs/scripts/source-extract-helper";
 
 import { MARIADB_TEST_ROOT as testRoot, MARIADB_TEST_SOCKET, mariaDbTestEnvironment } from "./environment";
+import { mariaDbTestNamesInImage } from "./image-cases";
 
 const testDirectory = `${testRoot}/main`;
 const port = 3306;
@@ -25,23 +25,6 @@ const bootTimeoutMs = 120_000;
 const repoRoot = fileURLToPath(new URL("../../../..", import.meta.url));
 const legacySuite = join(repoRoot, "packages/registry/mariadb/mariadb-install/mysql-test");
 const curatedTests = new Set(curatedMariaDbTestNames());
-
-function testNamesInImage(image: Uint8Array): string[] {
-  const fs = KandeloImageFs.create(readFileSync(resolveBinary("kandelo_image_module32.wasm")));
-  fs.loadImage(image);
-  const directory = fs.opendir(testDirectory);
-  const names: string[] = [];
-  try {
-    for (let entry = fs.readdir(directory); entry; entry = fs.readdir(directory)) {
-      if (/^[A-Za-z0-9_-]+\.test$/.test(entry.name) && !entry.name.startsWith("__")) {
-        names.push(entry.name.slice(0, -".test".length));
-      }
-    }
-  } finally {
-    fs.closedir(directory);
-  }
-  return names.sort();
-}
 
 interface ResultFiles {
   directory: string;
@@ -176,7 +159,7 @@ async function runGuest(
 async function main(): Promise<void> {
   const imagePath = process.env.MARIADB_TEST_IMAGE ?? resolveBinary("programs/wasm32/mariadb-test.kandelo-disk");
   const image = readFileSync(imagePath);
-  const available = new Set(testNamesInImage(image));
+  const available = new Set(mariaDbTestNamesInImage(image));
   const args = process.argv.slice(2);
   if (args[0] === "--list" && args.length === 1) {
     console.log(`${available.size} tests available:\n${[...available].map(name => `  ${name}`).join("\n")}`);
