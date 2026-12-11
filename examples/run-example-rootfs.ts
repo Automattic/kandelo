@@ -3,7 +3,7 @@ import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, r
 import { basename, dirname, join, posix } from "node:path";
 
 import { resolveRootfsArtifact } from "../host/src/node-kernel-host";
-import { tryResolveBinaries } from "../host/src/binary-resolver";
+import { resolveBinary, tryResolveBinaries } from "../host/src/binary-resolver";
 import {
   MAX_CLOSED_LAZY_ASSETS,
   MAX_CLOSED_LAZY_ASSET_BYTES,
@@ -44,18 +44,19 @@ function readExactArtifact(path: string, size: number, url: string): Uint8Array 
 
 export function prepareDefaultRunExampleRootfs(): ReturnType<typeof prepareRunExampleRootfs> {
   const { selectedPath } = resolveRootfsArtifact();
-  return prepareRunExampleRootfs(readFileSync(selectedPath));
+  const imageModule = readFileSync(resolveBinary("kandelo_image_module32.wasm"));
+  return prepareRunExampleRootfs(readFileSync(selectedPath), imageModule);
 }
 
 /** Bind the canonical rootfs's deferred files to verified local artifacts. */
-export function prepareRunExampleRootfs(image: Uint8Array): {
+export function prepareRunExampleRootfs(image: Uint8Array, imageModule?: Uint8Array): {
   rootfsImage: Uint8Array;
   rootfsLazyUrlBase: string;
   rootfsLazyAssets: ClosedLazyAsset[];
 } {
   const rootfsImage = new Uint8Array(image);
   const sources = new Map<string, number>();
-  for (const { url, size } of KandeloImageFs.readImageLazyFileSources(rootfsImage)) {
+  for (const { url, size } of KandeloImageFs.readImageLazyFileSources(rootfsImage, imageModule)) {
     // The canonical rootfs names local program artifacts. Do not turn a
     // transport hint into an arbitrary host path or ambient network fetch.
     const segments = url.split("/");
