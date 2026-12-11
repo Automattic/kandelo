@@ -128,7 +128,45 @@ The same probes on a Node host-mounted file returned the native filesystem's
 preferred I/O size and allocation. The new host reported an explicit version
 mismatch when given the old kernel.
 
-The syscall-I/O, stdin-throughput, process-lifecycle, spawn-scratch,
+### Workloads after rebasing to develop
+
+Compared develop `cef48e740` and the rebased change `f4849de04` on the same
+Mac with Node 24.22.1 and Chromium 159.0.8154.6. Each checkout built its kernel and used
+its own host code. Both sides ran the same frozen ABI 56 guest programs and
+fixtures to isolate the runtime change. Five pairs alternated which revision
+went first. Another worktree had a single compiler job active during the
+measurements. The timings apply to these workloads on this machine.
+
+| Workload | Develop median | Rebased median | Range of changes across pairs |
+|---|---:|---:|---:|
+| gawk, 8 MiB on Node | 631 ms | 310 ms | −51% to −50% |
+| gawk, 8 MiB on Chromium | 426 ms | 147 ms | −66% to −65% |
+| Nginx and PHP-FPM, one warm `/info.php` request on Node | 9.03 ms | 8.90 ms | −7.0% to +4.8% |
+| MariaDB InnoDB, one compressed-table write and read-back on Node | 193 ms | 189 ms | −8.4% to +3.4% |
+| Nginx and PHP-FPM, startup and cache check on Chromium | 1,217 ms | 1,214 ms | −4.1% to +1.5% |
+| MariaDB InnoDB, startup and compressed-table check on Chromium | 2,999 ms | 2,999 ms | −0.5% to +2.4% |
+
+The gawk timer includes a fresh guest process and excludes image staging and
+machine initialization. Output stayed at 104,858 lines, and a separate Node
+profile recorded 8,193 versus 257 reads, including EOF. The PHP-FPM figure is
+the median of five run medians, each over 20 warm requests through Nginx. The
+MariaDB figure includes launching `mysqltest`, inserting 128 rows, flushing
+the table, and reading it back. Database initialization is outside that timed
+interval. The Chromium app timers include guest service startup, the requests
+or SQL checks, and teardown. The app ranges cross zero on both hosts.
+
+The PHP probe reported a 32 KiB I/O preference and one allocated sector for
+a 210-byte file written into the running Node image. The FastCGI cache probe
+returned a miss followed by a hit with the same response body on both hosts.
+Chromium reported eight sectors for the PHP probe embedded in its image.
+The MariaDB probe read back all 128 rows and 262,144 payload bytes on both
+revisions and both hosts.
+The tablespace reported 393,216 logical bytes on both. Its allocated bytes
+went from zero to 393,216 and its preferred I/O size went from zero to 32 KiB.
+
+The full syscall-I/O, stdin-throughput, process-lifecycle, spawn-scratch,
 WordPress, and wasm32 and wasm64 MariaDB Aria and InnoDB benchmark suites
-were not compared on Node or Chromium.
+were not compared on either host. The app probes used the frozen guest
+images after the canonical browser gallery build pulled in a Rust toolchain
+rebuild.
 The Erlang ring suite is disabled in the benchmark runner.
