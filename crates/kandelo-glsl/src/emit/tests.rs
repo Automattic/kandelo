@@ -3,11 +3,11 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use super::*;
-use crate::{LinkInput, Stage, compile, link};
+use crate::{LinkInput, Stage, Version, compile, link};
 
 #[track_caller]
 fn shader(stage: Stage, src: &str) -> CompiledShader {
-    let c = compile(stage, &[src]);
+    let c = compile(stage, Version::V100, &[src]);
     assert!(c.ok(), "expected {src:?} to compile:\n{}", c.log());
     c
 }
@@ -21,6 +21,7 @@ fn emitted_with(v: &str, f: &str, bindings: &[(&str, u32)]) -> Emitted {
         vertex: &vs,
         fragment: &fs,
         attrib_bindings: &bindings,
+        feedback: Default::default(),
     });
     assert!(p.ok(), "expected to link:\n{v}\n{f}\n{}", p.log());
     emit(&p)
@@ -30,6 +31,27 @@ fn emitted_with(v: &str, f: &str, bindings: &[(&str, u32)]) -> Emitted {
 fn emitted(v: &str, f: &str) -> Emitted {
     emitted_with(v, f, &[])
 }
+
+/// A GLSL ES 3.00 program, compiled as an OpenGL ES 3.0 context does.
+#[track_caller]
+fn emitted_300(v: &str, f: &str) -> Emitted {
+    let compile = |stage, src: &str| {
+        let c = crate::compile(stage, Version::V300, &[src]);
+        assert!(c.ok(), "expected {src:?} to compile:\n{}", c.log());
+        c
+    };
+    let (vs, fs) = (compile(Stage::Vertex, v), compile(Stage::Fragment, f));
+    let p = link(LinkInput {
+        vertex: &vs,
+        fragment: &fs,
+        attrib_bindings: &[],
+        feedback: Default::default(),
+    });
+    assert!(p.ok(), "expected to link:\n{v}\n{f}\n{}", p.log());
+    emit(&p)
+}
+
+const VS_300: &str = "#version 300 es\nin highp vec4 p;\nvoid main() { gl_Position = p; }\n";
 
 const VS: &str = "void main() { gl_Position = vec4(0.0); }\n";
 const FS: &str = "precision mediump float;\nvoid main() { gl_FragColor = vec4(1.0); }\n";
@@ -160,6 +182,26 @@ fn texture_function_mapping() {
             .count(),
         4
     );
+}
+
+#[test]
+fn a_lookup_bias_is_clamped_to_the_reported_limit() {
+    // ES 3.0 clamps a lookup's bias to GL_MAX_TEXTURE_LOD_BIAS (OpenGL ES
+    // 3.0.6 §3.8.10), which the renderer's limit may exceed.
+    let v = "attribute vec4 p;\nvarying vec4 o;\nvoid main() { o = p; gl_Position = p; }\n";
+    let f = "precision mediump float;\nuniform sampler2D t;\nuniform float b;\nvarying vec4 o;\n\
+             void main() { gl_FragColor = texture2D(t, o.xy, b) + texture2D(t, o.xy) \
+             + texture2DProj(t, o, b * 2.0); }\n";
+    let e = emitted(v, f);
+    has(&e.fragment, "texture(_kt, _ko.xy, clamp(_kb, -14.0, 14.0))");
+    has(&e.fragment, "textureProj(_kt, _ko, clamp((_kb * 2.0), -14.0, 14.0))");
+    assert_eq!(e.fragment.matches(", -14.0, 14.0)").count(), 2, "{}", e.fragment);
+    let v = "#version 300 es\nin vec4 p;\nout vec2 o;\nvoid main() { o = p.xy; gl_Position = p; }\n";
+    let f = "#version 300 es\nprecision mediump float;\nuniform sampler2D t;\nuniform float b;\nin vec2 o;\n\
+             out vec4 c;\nvoid main() { c = textureOffset(t, o, ivec2(1), b) + textureLod(t, o, b); }\n";
+    let e = emitted_300(v, f);
+    has(&e.fragment, ", clamp(_kb, -14.0, 14.0))");
+    assert_eq!(e.fragment.matches(", -14.0, 14.0)").count(), 1, "{}", e.fragment);
 }
 
 #[test]
@@ -557,33 +599,33 @@ fn standard_derivatives_extension() {
     let use_them = "gl_FragColor = vec4(dFdx(v.x), dFdy(v), fwidth(v.y));";
     // Without the extension the functions do not exist, and a shader may
     // declare its own.
-    assert!(!compile(Stage::Fragment, &[&fs("", use_them)]).ok());
+    assert!(!compile(Stage::Fragment, Version::V100, &[&fs("", use_them)]).ok());
     let own = "precision mediump float;\nfloat dFdx(float x) { return x; }\nvarying vec2 v;\n\
                void main() { gl_FragColor = vec4(dFdx(v.x)); }\n";
-    assert!(compile(Stage::Fragment, &[own]).ok());
+    assert!(compile(Stage::Fragment, Version::V100, &[own]).ok());
     for behavior in ["enable", "require"] {
         let head = format!("#extension GL_OES_standard_derivatives : {behavior}\n");
-        let c = compile(Stage::Fragment, &[&fs(&head, use_them)]);
+        let c = compile(Stage::Fragment, Version::V100, &[&fs(&head, use_them)]);
         assert!(c.ok(), "{behavior}: {}", c.log());
         assert!(c.log().is_empty(), "{behavior}: {}", c.log());
     }
     let warn = "#extension GL_OES_standard_derivatives : warn\n";
-    let c = compile(Stage::Fragment, &[&fs(warn, use_them)]);
+    let c = compile(Stage::Fragment, Version::V100, &[&fs(warn, use_them)]);
     assert!(c.ok(), "{}", c.log());
     assert!(c.log().contains("WARNING"), "{}", c.log());
     let off = "#extension GL_OES_standard_derivatives : enable\n#extension all : disable\n";
-    assert!(!compile(Stage::Fragment, &[&fs(off, use_them)]).ok());
+    assert!(!compile(Stage::Fragment, Version::V100, &[&fs(off, use_them)]).ok());
     // The macro is defined in both stages; the functions are fragment-only.
     let macro_check = "#if GL_OES_standard_derivatives != 1\n#error\n#endif\n";
-    assert!(compile(Stage::Fragment, &[&fs(macro_check, "")]).ok());
+    assert!(compile(Stage::Fragment, Version::V100, &[&fs(macro_check, "")]).ok());
     let vs = format!(
         "#extension GL_OES_standard_derivatives : enable\n{macro_check}\
          void main() {{ gl_Position = vec4(0.0); }}\n"
     );
-    assert!(compile(Stage::Vertex, &[&vs]).ok());
+    assert!(compile(Stage::Vertex, Version::V100, &[&vs]).ok());
     let vs_use = "#extension GL_OES_standard_derivatives : enable\nattribute float a;\n\
                   void main() { gl_Position = vec4(dFdx(a)); }\n";
-    assert!(!compile(Stage::Vertex, &[vs_use]).ok());
+    assert!(!compile(Stage::Vertex, Version::V100, &[vs_use]).ok());
     // GLSL ES 3.00 has them in its core: no directive is emitted.
     let head = "#extension GL_OES_standard_derivatives : enable\n";
     let v = "attribute vec2 p;\nvarying vec2 v;\nvoid main() { v = p; gl_Position = vec4(p, 0.0, 1.0); }\n";
@@ -610,26 +652,26 @@ fn egl_image_external_extension() {
     };
     for behavior in ["enable", "require", "warn"] {
         let head = format!("#extension GL_OES_EGL_image_external : {behavior}\n");
-        let c = compile(Stage::Fragment, &[&fs(&head)]);
+        let c = compile(Stage::Fragment, Version::V100, &[&fs(&head)]);
         assert!(c.ok(), "{behavior}: {}", c.log());
     }
     // Without it the word is an ordinary identifier: the declaration is a
     // syntax error, and a shader may name a variable so.
-    assert!(!compile(Stage::Fragment, &[&fs("")]).ok());
+    assert!(!compile(Stage::Fragment, Version::V100, &[&fs("")]).ok());
     let own = "precision mediump float;\nfloat samplerExternalOES = 1.0;\n\
                void main() { gl_FragColor = vec4(samplerExternalOES); }\n";
-    assert!(compile(Stage::Fragment, &[own]).ok(), "{}", compile(Stage::Fragment, &[own]).log());
+    assert!(compile(Stage::Fragment, Version::V100, &[own]).ok(), "{}", compile(Stage::Fragment, Version::V100, &[own]).log());
     // The macro is defined to 1.
     let macro_check = "#if GL_OES_EGL_image_external != 1\n#error\n#endif\n";
-    assert!(compile(Stage::Fragment, &[&format!("{macro_check}{FS}")]).ok());
+    assert!(compile(Stage::Fragment, Version::V100, &[&format!("{macro_check}{FS}")]).ok());
     // A default precision statement takes it; no bias or LOD forms exist.
     let head = "#extension GL_OES_EGL_image_external : require\n";
     let precision = format!("{head}precision highp samplerExternalOES;\nprecision mediump float;\n\
                              uniform samplerExternalOES t;\nvoid main() {{ gl_FragColor = texture2D(t, vec2(0.0)); }}\n");
-    assert!(compile(Stage::Fragment, &[&precision]).ok());
+    assert!(compile(Stage::Fragment, Version::V100, &[&precision]).ok());
     let bias = format!("{head}precision mediump float;\nuniform samplerExternalOES t;\n\
                         void main() {{ gl_FragColor = texture2D(t, vec2(0.0), 1.0); }}\n");
-    assert!(!compile(Stage::Fragment, &[&bias]).ok());
+    assert!(!compile(Stage::Fragment, Version::V100, &[&bias]).ok());
     let v = "attribute vec2 p;\nvarying vec2 v;\nvoid main() { v = p; gl_Position = vec4(p, 0.0, 1.0); }\n";
     let e = emitted(v, &fs(head));
     has(&e.fragment, "sampler2D");
@@ -638,7 +680,7 @@ fn egl_image_external_extension() {
     // Reflection names the extension's type.
     let vs = shader(Stage::Vertex, v);
     let fsc = shader(Stage::Fragment, &fs(head));
-    let p = link(LinkInput { vertex: &vs, fragment: &fsc, attrib_bindings: &[] });
+    let p = link(LinkInput { vertex: &vs, fragment: &fsc, attrib_bindings: &[], feedback: Default::default() });
     assert!(p.ok(), "{}", p.log());
     let tex = p.uniforms.iter().find(|u| u.name == "tex").expect("an active uniform");
     assert_eq!(tex.ty, crate::reflect::gl::SAMPLER_EXTERNAL_OES);
@@ -797,13 +839,12 @@ fn sampler_operands_of_sequences_and_selections_do_not_compile() {
         "gl_FragColor = g((1.0, u));",
         "gl_FragColor = vec4((c ? u : w).f);",
     ] {
-        let c = compile(Stage::Fragment, &[&fs(s, body)]);
+        let c = compile(Stage::Fragment, Version::V100, &[&fs(s, body)]);
         assert!(!c.ok(), "{body} compiles");
         assert!(c.log().contains("§4.1.7"), "{body}: {}", c.log());
     }
     assert!(
-        compile(
-            Stage::Fragment,
+        compile(Stage::Fragment, Version::V100,
             &[&fs(s, "gl_FragColor = g(u) + texture2D(a, vec2(0.0));")]
         )
         .ok()
@@ -1250,4 +1291,341 @@ fn flip_point_coord_t() {
     let e = emitted(VS, fs);
     has(&e.fragment, "vec2(gl_PointCoord.x, (0.5 + _gFlip.x * (gl_PointCoord.y - 0.5)))");
     glslang_accepts(&e);
+}
+
+#[test]
+fn fragment_outputs_300() {
+    // Each output is a plain variable the wrapper main copies to the
+    // output at its location: a float one clamped where bit L of
+    // _gFlip.z marks draw buffer L fixed-point, and scaled as
+    // gl_FragColor is; an integer one unchanged; an array element by
+    // element, each element at its own location.
+    let fs = "#version 300 es\nprecision mediump float;\n\
+              layout(location = 0) out vec3 c;\nlayout(location = 1) out vec2 a[2];\n\
+              layout(location = 3) out highp ivec2 i;\n\
+              void main() { c = vec3(1.0); a[0] = vec2(0.5); a[1] = vec2(0.25); i = ivec2(7); }\n";
+    let e = emitted_300(VS_300, fs);
+    has(&e.fragment, "mediump vec3 _kc;\n");
+    has(&e.fragment, "layout(location=0) out mediump vec3 _gOut0;\n");
+    has(
+        &e.fragment,
+        "layout(location=1) out mediump vec2 _gOut1[2];\n",
+    );
+    has(&e.fragment, "layout(location=3) out highp ivec2 _gOut3;\n");
+    has(&e.fragment, "void _kmain()");
+    has(
+        &e.fragment,
+        "_gOut0 = (mod(floor(_gFlip.z / 1.0), 2.0) != 0.0 ? clamp(_kc, 0.0, 1.0) : _kc) * _gBlendSrc.xyz;\n",
+    );
+    has(
+        &e.fragment,
+        "_gOut1[0] = (mod(floor(_gFlip.z / 2.0), 2.0) != 0.0 ? clamp(_ka[0], 0.0, 1.0) : _ka[0]) * _gBlendSrc.xy;\n",
+    );
+    has(
+        &e.fragment,
+        "_gOut1[1] = (mod(floor(_gFlip.z / 4.0), 2.0) != 0.0 ? clamp(_ka[1], 0.0, 1.0) : _ka[1]) * _gBlendSrc.xy;\n",
+    );
+    has(&e.fragment, "_gOut3 = _ki;\n");
+    glslang_accepts(&e);
+
+    // A single output without a location takes location 0; an integer
+    // one alone needs no blend uniform.
+    let fs = "#version 300 es\nout highp uint n;\nvoid main() { n = 3u; }\n";
+    let e = emitted_300(VS_300, fs);
+    has(&e.fragment, "layout(location=0) out highp uint _gOut0;\n");
+    lacks(&e.fragment, "_gBlendSrc");
+    glslang_accepts(&e);
+}
+
+#[test]
+fn instance_and_vertex_ids_300() {
+    // gl_InstanceID and gl_VertexID are WebGL 2's own built-ins, so they
+    // pass through by name and are no vertex inputs the driver binds; an
+    // integer input keeps its type.
+    let vs = "#version 300 es\nin highp vec4 p;\nin highp ivec2 k;\nflat out highp int n;\n\
+              void main() { n = gl_InstanceID + gl_VertexID + k.x; gl_Position = p + vec4(float(gl_InstanceID)); }\n";
+    let fs = "#version 300 es\nprecision mediump float;\nflat in highp int n;\nout vec4 o;\n\
+              void main() { o = vec4(float(n)); }\n";
+    let e = emitted_300(vs, fs);
+    has(&e.vertex, "gl_InstanceID");
+    has(&e.vertex, "gl_VertexID");
+    lacks(&e.vertex, "_kgl_");
+    has(&e.vertex, "in highp ivec2 _kk;\n");
+    let names: Vec<&str> = e.attributes.iter().map(|(_, name)| name.as_str()).collect();
+    assert_eq!(names.len(), 2, "{:?}", e.attributes);
+    assert!(names.contains(&"_kp") && names.contains(&"_kk"), "{:?}", e.attributes);
+    glslang_accepts(&e);
+}
+
+#[test]
+fn interpolation_qualifiers_300() {
+    let vs = "#version 300 es\nin highp vec4 p;\nflat out highp ivec2 i;\n\
+              smooth centroid out mediump vec4 c;\ninvariant flat out highp float f;\n\
+              void main() { i = ivec2(p.xy); c = p; f = p.z; gl_Position = p; }\n";
+    let fs = "#version 300 es\nprecision mediump float;\nflat in highp ivec2 i;\n\
+              smooth centroid in vec4 c;\nflat in highp float f;\nout vec4 o;\n\
+              void main() { o = c + vec4(i, f, 0.0); }\n";
+    let e = emitted_300(vs, fs);
+    has(&e.vertex, "flat out highp ivec2 _ki;\n");
+    has(&e.vertex, "centroid out mediump vec4 _kc;\n");
+    has(&e.vertex, "invariant flat out highp float _kf;\n");
+    has(&e.fragment, "flat in highp ivec2 _ki;\n");
+    has(&e.fragment, "centroid in mediump vec4 _kc;\n");
+    glslang_accepts(&e);
+}
+
+#[test]
+fn uniform_blocks_300() {
+    // Every active block is declared std140 with its members' matrix
+    // order; a packed block no stage uses is inactive and left out, a
+    // std140 one is active whether used or not (OpenGL ES 3.0.6
+    // §2.12.6).
+    let vs = "#version 300 es\nlayout(row_major) uniform A { mat2x3 m; float x; } a[2];\n\
+              uniform B { vec4 v; };\nlayout(packed) uniform P { float y; };\n\
+              layout(std140) uniform K { float z; };\nin highp vec4 p;\n\
+              void main() { gl_Position = p + vec4(a[1].m * vec2(a[0].x), 0.0) + v; }\n";
+    let e = emitted_300(
+        vs,
+        "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main() { o = vec4(1.0); }\n",
+    );
+    has(
+        &e.vertex,
+        "layout(std140) uniform _kA {\n  layout(row_major) highp mat2x3 _km;\n  \
+         layout(row_major) highp float _kx;\n} _ka[2];\n",
+    );
+    has(
+        &e.vertex,
+        "layout(std140) uniform _kB {\n  highp vec4 _kv;\n};\n",
+    );
+    has(&e.vertex, "layout(std140) uniform _kK {");
+    lacks(&e.vertex, "_kP");
+    has(&e.vertex, "_ka[1]._km");
+    let blocks: Vec<(&str, &str)> = e
+        .blocks
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    assert_eq!(
+        blocks,
+        [
+            ("A[0]", "_kA[0]"),
+            ("A[1]", "_kA[1]"),
+            ("B", "_kB"),
+            ("K", "_kK")
+        ]
+    );
+    // Block members are not default-block uniforms.
+    assert!(e.uniforms.is_empty(), "{:?}", e.uniforms);
+    glslang_accepts(&e);
+}
+
+#[test]
+fn constant_arrays_300() {
+    let vs = "#version 300 es\nin highp vec4 p;\nstruct S { int a[2]; uint u; };\n\
+              const S s = S(int[2](1, -2), 3u);\nconst mat2x3 m = mat2x3(1.0);\n\
+              void main() { const float f[2] = float[2](0.5, 1.5); \
+              gl_Position = p + vec4(m * vec2(f[1]), float(s.a[1]) + float(s.u)); }\n";
+    let e = emitted_300(
+        vs,
+        "#version 300 es\nprecision mediump float;\nout vec4 o;\nvoid main() { o = vec4(1.0); }\n",
+    );
+    has(&e.vertex, "float[2](0.5, 1.5)");
+    has(&e.vertex, "int[2](1, (-2))");
+    has(&e.vertex, "3u)");
+    has(&e.vertex, "mat2x3(1.0, 0.0, 0.0, 0.0, 1.0, 0.0)");
+    glslang_accepts(&e);
+}
+
+// ---- Texture swizzle (OpenGL ES 3.0.6 §3.9.2.1) ---------------------------
+
+/// The index argument of each `_gSwz(<call>, <index>)` whose call starts
+/// with `call`, in order.
+fn swizzle_indices(text: &str, call: &str) -> Vec<String> {
+    let open = format!("_gSwz({call}");
+    let mut out = Vec::new();
+    for (at, _) in text.match_indices(&open) {
+        let (mut depth, mut last_comma) = (0, None);
+        for (i, c) in text[at..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' if depth == 1 => {
+                    out.push(text[at + last_comma.unwrap() + 2..at + i].to_string());
+                    break;
+                }
+                ')' => depth -= 1,
+                ',' if depth == 1 => last_comma = Some(i),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// The driver location of each emitted uniform path in `paths`.
+fn locations_of(e: &Emitted, paths: &[&str]) -> Vec<i32> {
+    paths
+        .iter()
+        .map(|p| e.uniforms.iter().find(|(_, n)| n == p).unwrap_or_else(|| panic!("{p}: {:?}", e.uniforms)).0)
+        .collect()
+}
+
+#[test]
+fn es3_context_swizzles_every_lookup_but_texture_size() {
+    let f = "#version 300 es\nprecision mediump float;\nuniform sampler2D s;\nuniform highp isampler2D i;\n\
+             uniform highp usampler3D u;\nuniform mediump sampler2DShadow d;\nuniform samplerCube c;\n\
+             out vec4 o;\nvoid main() { o = texture(s, vec2(0.5)) + textureLod(s, vec2(0.5), 1.0) \
+             + vec4(texelFetch(i, ivec2(0), 0)) + vec4(textureGrad(u, vec3(0.0), vec3(0.0), vec3(0.0))) \
+             + vec4(texture(d, vec3(0.5))) + textureProjOffset(s, vec3(0.5), ivec2(1)) \
+             + texture(c, vec3(1.0)) + vec4(vec2(textureSize(s, 0)), 0.0, 0.0); }\n";
+    let e = emitted_300(VS_300, f);
+    let t = &e.fragment;
+    // Each sampler's elements in declaration order: s 0, i 1, u 2, d 3, c 4.
+    assert_eq!(swizzle_indices(t, "texture(_ks,"), ["0"]);
+    assert_eq!(swizzle_indices(t, "textureLod(_ks,"), ["0"]);
+    assert_eq!(swizzle_indices(t, "textureProjOffset(_ks,"), ["0"]);
+    assert_eq!(swizzle_indices(t, "texelFetch(_ki,"), ["1"]);
+    assert_eq!(swizzle_indices(t, "textureGrad(_ku,"), ["2"]);
+    assert_eq!(swizzle_indices(t, "texture(_kd,"), ["3"]);
+    assert_eq!(swizzle_indices(t, "texture(_kc,"), ["4"]);
+    // A size is no lookup.
+    has(t, "textureSize(_ks, 0)");
+    lacks(t, "_gSwz(textureSize");
+    // The uniform, the code lookup and one overload per result type, a
+    // shadow lookup's float among them, before the user's declarations.
+    has(t, "uniform highp uvec4 _gSwizzleF[2];\n");
+    has(t, "highp uint _gSwzCode(highp int k) {\n  return _gSwizzleF[k >> 3][(k >> 1) & 3] >> uint((k & 1) * 16);\n}\n");
+    has(
+        t,
+        "highp vec4 _gSwz(highp vec4 v, highp int k) {\n  highp uint c = _gSwzCode(k);\n  \
+         highp float e[8] = float[8](v.x, v.y, v.z, v.w, 0.0, 1.0, 0.0, 0.0);\n  \
+         return vec4(e[c & 7u], e[(c >> 3) & 7u], e[(c >> 6) & 7u], e[(c >> 9) & 7u]);\n}\n",
+    );
+    has(t, "highp ivec4 _gSwz(highp ivec4 v, highp int k) {");
+    has(t, "highp int e[8] = int[8](v.x, v.y, v.z, v.w, 0, 1, 0, 0);");
+    has(t, "highp uvec4 _gSwz(highp uvec4 v, highp int k) {");
+    has(t, "highp uint e[8] = uint[8](v.x, v.y, v.z, v.w, 0u, 1u, 0u, 0u);");
+    // (r, 0, 0, 1), swizzled, and its first component (§3.9.2.1).
+    has(
+        t,
+        "highp float _gSwz(highp float v, highp int k) {\n  highp uint c = _gSwzCode(k);\n  \
+         highp float e[8] = float[8](v, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0);\n  return e[c & 7u];\n}\n",
+    );
+    assert!(t.find("_gSwizzleF[2]").unwrap() < t.find("uniform lowp sampler2D _ks").unwrap());
+    // The driver fills the codes from each element's location.
+    assert_eq!(e.swizzle, [Vec::new(), locations_of(&e, &["_ks", "_ki", "_ku", "_kd", "_kc"])]);
+    // The vertex shader makes no lookup, so declares no swizzle uniform.
+    lacks(&e.vertex, "_gSwizzleV");
+    lacks(&e.vertex, "_gSwz");
+}
+
+#[test]
+fn es3_context_swizzles_glsl_es_100_and_vertex_lookups() {
+    // An ES 3.0 context's textures have a swizzle whatever the language
+    // version of the shader sampling them.
+    let v = "attribute vec4 p;\nuniform sampler2D vt;\nvarying vec4 o;\n\
+             void main() { o = texture2DLod(vt, p.xy, 0.0); gl_Position = p; }\n";
+    let f = "precision mediump float;\nuniform sampler2D a;\nuniform samplerCube b;\nvarying vec4 o;\n\
+             void main() { gl_FragColor = texture2D(b == b ? a : a, o.xy) + textureCube(b, o.xyz) + texture2DProj(a, o); }\n";
+    let f = f.replace("b == b ? a : a", "a");
+    let e = emitted_300(v, &f);
+    assert_eq!(swizzle_indices(&e.vertex, "textureLod(_kvt,"), ["0"]);
+    has(&e.vertex, "uniform highp uvec4 _gSwizzleV[2];\n");
+    has(&e.vertex, "return _gSwizzleV[k >> 3]");
+    lacks(&e.vertex, "_gSwizzleF");
+    assert_eq!(swizzle_indices(&e.fragment, "texture(_ka,"), ["0"]);
+    assert_eq!(swizzle_indices(&e.fragment, "textureProj(_ka,"), ["0"]);
+    assert_eq!(swizzle_indices(&e.fragment, "texture(_kb,"), ["1"]);
+    lacks(&e.fragment, "_gSwizzleV");
+    assert_eq!(e.swizzle, [locations_of(&e, &["_kvt"]), locations_of(&e, &["_ka", "_kb"])]);
+    // An ES 2.0 context has no swizzle: none of it is emitted.
+    let e = emitted(v, &f);
+    for t in [&e.vertex, &e.fragment] {
+        lacks(t, "_gSwz");
+        lacks(t, "_gk");
+    }
+    assert_eq!(e.swizzle, [Vec::<i32>::new(), Vec::new()]);
+}
+
+#[test]
+fn sampler_parameters_carry_their_element_index() {
+    // A function parameter holding samplers takes the index of its first
+    // element; parts of a uniform are runs of indices from their first.
+    let f = "#version 300 es\nprecision mediump float;\n\
+             struct S { sampler2D a; float x; sampler2D b[2]; };\n\
+             uniform sampler2D s0;\nuniform S u;\nuniform S w[2];\nout vec4 o;\n\
+             vec4 one(sampler2D);\n\
+             vec4 field(S p) { return texture(p.b[1], vec2(0.5)) + one(p.a); }\n\
+             vec4 arr(sampler2D t[2]) { return texture(t[1], vec2(0.5)) + one(t[0]); }\n\
+             vec4 one(sampler2D t) { return texture(t, vec2(0.5)); }\n\
+             void main() { o = one(s0) + one(u.b[1]) + field(u) + field(w[1]) + arr(w[0].b) \
+             + texture(w[1].b[0], vec2(0.5)) + u.x * w[0].x; }\n";
+    let e = emitted_300(VS_300, f);
+    let t = &e.fragment;
+    // s0 is 0; u's a, b[0], b[1] are 1 to 3; w[0]'s 4 to 6, w[1]'s 7 to 9.
+    has(t, "_kone(_ks0, 0)");
+    has(t, "_kone(_ku._kb[1], 3)");
+    has(t, "_kfield(_ku, 1)");
+    has(t, "_kfield(_kw[1], 7)");
+    has(t, "_karr(_kw[0]._kb, 5)");
+    assert_eq!(swizzle_indices(t, "texture(_kw[1]._kb[0],"), ["8"]);
+    // The prototype and the definitions take the hidden parameter.
+    has(t, "mediump vec4 _kone(lowp sampler2D, highp int);\n");
+    let hidden = |f: &str, p: &str| {
+        let head = format!("{f}({p}, highp int ");
+        let at = t.find(&head).unwrap_or_else(|| panic!("{head} in {t}"));
+        let rest = &t[at + head.len()..];
+        let name = rest.split(')').next().unwrap().to_string();
+        assert!(name.starts_with("_gk"), "{rest}");
+        name
+    };
+    let k = hidden("mediump vec4 _kone", "lowp sampler2D _kt");
+    assert_eq!(swizzle_indices(t, "texture(_kt,"), [k]);
+    let k = hidden("mediump vec4 _kfield", "_gsS _kp");
+    assert_eq!(swizzle_indices(t, "texture(_kp._kb[1],"), [format!("{k} + 2")]);
+    has(t, &format!("_kone(_kp._ka, {k})"));
+    let k = hidden("mediump vec4 _karr", "lowp sampler2D _kt[2]");
+    assert_eq!(swizzle_indices(t, "texture(_kt[1],"), [format!("{k} + 1")]);
+    has(t, &format!("_kone(_kt[0], {k})"));
+    // The elements' locations in that order: the linker's leaf order.
+    let paths = [
+        "_ks0", "_ku._ka", "_ku._kb[0]", "_ku._kb[1]", "_kw[0]._ka", "_kw[0]._kb[0]", "_kw[0]._kb[1]",
+        "_kw[1]._ka", "_kw[1]._kb[0]", "_kw[1]._kb[1]",
+    ];
+    assert_eq!(e.swizzle[1], locations_of(&e, &paths));
+}
+
+#[test]
+fn loop_indexed_sampler_arguments_index_the_selected_element() {
+    // GLSL ES 1.00 in an ES 3.0 context: a loop index selects the
+    // element, clamped as the selection is, and its code follows.
+    let f = "precision mediump float;\nuniform sampler2D s[3];\nvarying vec4 o;\nfloat k;\n\
+             vec4 f(sampler2D t) { return texture2D(t, o.xy); }\n\
+             void g(sampler2D t) { k = texture2D(t, o.xy).x; }\n\
+             void main() { vec4 c = vec4(0.0); float z = (g(s[1]), 1.0); \
+             for (int i = 0; i < 3; i++) { c += texture2D(s[i], o.xy) + f(s[i]); } gl_FragColor = c * z; }\n";
+    let v = "attribute vec4 p;\nvarying vec4 o;\nvoid main() { o = p; gl_Position = p; }\n";
+    let e = emitted_300(v, f);
+    let t = &e.fragment;
+    assert_eq!(swizzle_indices(t, "_gh"), ["clamp(_ki, 0, 2)"]);
+    // A user function's helper passes the hidden index through.
+    has(t, "(_gi0_0 <= 0 ? _kf(_gr0[0], _gp1) : _gi0_0 == 1 ? _kf(_gr0[1], _gp1) : _kf(_gr0[2], _gp1))");
+    has(t, "(_ks, _ki, clamp(_ki, 0, 2))");
+    // A void function as an operand of `,` goes through a forwarder that
+    // takes the hidden index too.
+    has(t, "lowp int _gw0(lowp sampler2D _gp0, highp int _gk0) {\n  _kg(_gp0, _gk0);\n  return 0;\n}\n");
+    has(t, "_gw0(_ks[1], 1)");
+    assert_eq!(e.swizzle[1], locations_of(&e, &["_ks[0]", "_ks[1]", "_ks[2]"]));
+}
+
+#[test]
+fn swizzle_codes_pack_two_to_a_word() {
+    assert_eq!(SWIZZLE_IDENTITY, 0b011_010_001_000);
+    assert_eq!(swizzle_code([5, 4, 3, 0]), 5 | 4 << 3 | 3 << 6);
+    let codes: Vec<u32> = (0..17).map(|k| 0x100 + k).collect();
+    let words = pack_swizzles(codes.iter().copied());
+    // Element k is word k / 2, half k % 2: `_gSwizzleF[k >> 3][(k >> 1) & 3]`.
+    for (k, code) in codes.iter().enumerate().take(16) {
+        assert_eq!((words[k / 2] >> (16 * (k % 2))) & 0xffff, *code, "{k}");
+    }
+    assert_eq!(words.len(), 4 * SWIZZLE_VECTORS);
 }

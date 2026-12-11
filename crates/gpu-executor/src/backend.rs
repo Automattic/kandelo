@@ -20,8 +20,9 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use kgpu_stream::{
-    AttribPointer, DrawState, FramebufferAttach, ImageCreate, TextureCopy, TextureCopySub, TextureImage, TextureKeep,
-    TextureSubImage,
+    AttribIPointer, AttribPointer, BlitFramebuffer, ClearBuffer, DrawState, FramebufferAttach, FramebufferAttachLayer,
+    ImageCreate, InvalidateFramebuffer, RenderbufferStorageMultisample, TexCopySub, TexImage, TexStorage,
+    TexSubImage, TexSubImageFromBuffer, TextureCopy, TextureCopySub, TextureImage, TextureKeep, TextureSubImage,
 };
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::Extent;
@@ -41,6 +42,13 @@ pub struct ReadTarget {
     pub offset: u32,
     pub len: u32,
 }
+
+/// `Backend::query_result`: the segment's result is not available yet.
+pub const QUERY_PENDING: i32 = 0;
+/// `Backend::query_result`: no sample of the segment's draws passed.
+pub const QUERY_NONE: i32 = 1;
+/// `Backend::query_result`: some sample of the segment's draws passed.
+pub const QUERY_PASSED: i32 = 2;
 
 /// What the primary plane shows in a present (slice 5 Task 8b).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +118,23 @@ pub fn letterbox(mode: [u32; 2], display: [u32; 2]) -> [u32; 4] {
     [((dw - w) / 2) as u32, ((dh - h) / 2) as u32, w as u32, h as u32]
 }
 
+/// The rectangle of one depth-stencil image `Backend::depth_stencil_sub_image`
+/// writes: `width` x `height` texels at (`x`, `y`) of image `level` of
+/// `target` of texture `texture` (a 2D texture, a cube map face, or a 2D
+/// array texture, whose image's layer `layer` it is; `layer` is 0
+/// otherwise).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DepthStencilRegion {
+    pub texture: u32,
+    pub target: u32,
+    pub level: i32,
+    pub x: i32,
+    pub y: i32,
+    pub layer: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
 /// The capabilities `Backend::set_enabled` switches, by their WebGL 2
 /// enumerants.
 pub const CAP_SCISSOR_TEST: u32 = 0x0C11;
@@ -145,12 +170,28 @@ impl Twin {
 /// byte ranges of the memory group's backing, and its interface table's
 /// (location, name) pairs, which the executor has checked
 /// (`kgpu_stream::prog::Interface`).
+///
+/// `varyings` are the vertex outputs the program captures in transform
+/// feedback, by emitted name in capture order, and `mode` their buffer mode
+/// (`prog::INTERLEAVED_ATTRIBS` or `SEPARATE_ATTRIBS`): the backend gives
+/// them to the platform before the link, as WebGL 2 requires. A program
+/// that captures none has no varyings and mode 0.
+///
+/// `blocks` are the program's uniform blocks, by emitted name in block
+/// index order: once the program links, the backend makes block `i` read
+/// uniform buffer binding point `i` (`uniformBlockBinding`), whatever
+/// index the platform gave it. A name the platform does not find is a
+/// refusal, as a failed link is: the guest driver reflected the block as
+/// active.
 #[derive(Clone, Copy, Debug)]
 pub struct ProgramSource<'a> {
     pub vertex: &'a [Extent],
     pub fragment: &'a [Extent],
     pub attributes: &'a [(u32, &'a str)],
     pub uniforms: &'a [(u32, &'a str)],
+    pub varyings: &'a [&'a str],
+    pub mode: u32,
+    pub blocks: &'a [&'a str],
 }
 
 /// GL's `NO_ERROR` and `OUT_OF_MEMORY` (ES 3.0.6 §2.5), as `get_error`
@@ -243,10 +284,41 @@ pub trait Backend {
     /// platform refused it, as for a framebuffer object it finds
     /// incomplete) is a negative errno.
     fn clear(&mut self, context: u32, mask: u32) -> Result<(), i32>;
+    /// Clear one buffer of the bound target as `clear` does, to the
+    /// values `clear` names (`glClearBuffer*`, stream version 24): a color
+    /// buffer by its draw buffer index, as floats, signed or unsigned
+    /// integers (`fb::CLEAR_FLOAT`, `CLEAR_INT`, `CLEAR_UINT`), or the
+    /// depth, stencil or both. The executor has checked the record
+    /// (`ClearBuffer::valid`) and that a target is bound; the guest
+    /// driver sends only a kind that matches the buffer's format.
+    fn clear_buffer(&mut self, context: u32, clear: &ClearBuffer) -> Result<(), i32>;
+    /// Copy between two of the context's framebuffers (`glBlitFramebuffer`,
+    /// stream version 24): framebuffer object `blit.read`'s read buffer,
+    /// depth or stencil (0: the bound surface's) into `blit.draw`'s draw
+    /// buffers, depth or stencil, rectangle `src` onto `dst`, under the
+    /// context's scissor alone (ES 3.0.6 §4.3.3). The executor has checked
+    /// the record (`BlitFramebuffer::valid`), that each framebuffer is
+    /// live and that a surface is bound where one is named; the guest
+    /// driver decides every rule between the two framebuffers' buffers,
+    /// and a platform refusal waits for `check`. With a `blit.resolve`
+    /// the read framebuffer is multisampled and `src` and `dst` mirror
+    /// each other: the backend resolves `src` into single-sampled images
+    /// of the resolve's formats and size over the same rectangle, without
+    /// the scissor, then blits that copy `src` onto `dst` as above, and
+    /// lets the images go. The bound target is unchanged.
+    fn blit_framebuffer(&mut self, context: u32, blit: &BlitFramebuffer) -> Result<(), i32>;
+    /// Make the attachments `invalidate.attachments` names (bit `i` for
+    /// `fb::ATTACHMENTS[i]`) of framebuffer object `invalidate.framebuffer`
+    /// (0: the bound surface's color, depth and stencil) undefined in its
+    /// rectangle (`glInvalidateSubFramebuffer`, stream version 24). The
+    /// executor has checked the record and the framebuffer.
+    fn invalidate_framebuffer(&mut self, context: u32, invalidate: &InvalidateFramebuffer) -> Result<(), i32>;
     /// Read `w*h` pixels of the bound target into `dst`, as RGBA bytes
     /// (`type_` `tex::UNSIGNED_BYTE`, a fixed-point color buffer) or RGBA
-    /// floats (`tex::FLOAT`, a floating-point one): exactly `dst.len`
-    /// bytes (`w*h*4` or `w*h*16`), which the platform hands the kernel
+    /// floats (`tex::FLOAT`, a floating-point one), or from stream version
+    /// 24 another of `fb::read_type_since` in `fb::read_format(type_)`:
+    /// exactly `dst.len` bytes (`fb::read_pixel_bytes` each), which the
+    /// platform hands the kernel
     /// worker to write at that table entry (ruling G5; the GPU worker never
     /// writes guest memory). The executor has checked that a surface is
     /// bound and that the entry is a WRITE buffer holding `dst.offset +
@@ -305,9 +377,65 @@ pub trait Backend {
     /// memory (`image.buffer` is unused), as `texture_sub_image` does from
     /// guest memory.
     fn texture_sub_image_bytes(&mut self, context: u32, image: &TextureSubImage, src: &[u8]) -> Result<(), i32>;
-    /// Set one of `tex::PARAMS` to a value `tex::param_valid` accepts.
-    /// A failure is a negative errno; a platform refusal waits for `check`.
+    /// Specify image `image.level` of a 3D or 2D array texture the context
+    /// holds (`image.target` is its target), `image.depth` images or layers
+    /// of `image.width`x`image.height`: `src` is `None` for unspecified
+    /// contents, or exactly the tight bytes of every image in turn, each
+    /// bottom row first, as byte ranges of the memory group's backing. The
+    /// executor has checked the sizes against `tex::max_size` and
+    /// `tex::max_depth`, and the combination against ES 3.0.6 Tables 3.2
+    /// and 3.3. Failure (the platform refused it) is a negative errno.
+    fn tex_image_3d(&mut self, context: u32, image: &TexImage, src: Option<&[Extent]>) -> Result<(), i32>;
+    /// Replace a region of a 3D or 2D array image from exactly its tight
+    /// bytes, as `tex_image_3d` lays them out.
+    fn tex_sub_image_3d(&mut self, context: u32, image: &TexSubImage, src: &[Extent]) -> Result<(), i32>;
+    /// As `tex_sub_image_3d` from tight bytes in executor memory
+    /// (`image.buffer` is unused).
+    fn tex_sub_image_3d_bytes(&mut self, context: u32, image: &TexSubImage, src: &[u8]) -> Result<(), i32>;
+    /// Write `depth` and `stencil`, one value of each per texel of
+    /// `region` in rows bottom first, into a `DEPTH32F_STENCIL8` image the
+    /// context holds, as an upload of `FLOAT_32_UNSIGNED_INT_24_8_REV`
+    /// texels would (ES 3.0.6 §3.8.3). WebGL 2 takes no data of that type,
+    /// so the backend draws them: the image is attached as the depth and
+    /// stencil of a framebuffer of its own, with its texture's base and
+    /// maximum levels set to `region.level` for the draw and restored
+    /// after it, and a draw over the rectangle writes each depth (depth
+    /// test ALWAYS) and each stencil bit. Nothing a context's later calls
+    /// read is left changed: they bind and apply their own state again.
+    /// The executor has clamped each depth to [0, 1] and checked the
+    /// region. A failure is a negative errno, `-ENOTSUP` for an image the
+    /// platform cannot attach (nothing is written); a platform refusal
+    /// waits for `check`.
+    fn depth_stencil_sub_image(&mut self, context: u32, region: &DepthStencilRegion, depth: &[f32], stencil: &[u8])
+        -> Result<(), i32>;
+    /// Replace a region of layer `copy.zoffset` of a 3D or 2D array image
+    /// from the bound target's color buffer. The executor calls it only
+    /// for an unflipped copy in which no component changes size
+    /// (`kgpu_stream::tex::copy_converts`), which WebGL 2 copies as one.
+    fn tex_copy_sub_3d(&mut self, context: u32, copy: &TexCopySub) -> Result<(), i32>;
+    /// Replace a region of any image (a 2D image, a cube face, or a 3D or
+    /// 2D array image's z range) from the other-data twin of buffer
+    /// `upload.buffer`, laid out as `upload` says (`tex::unpack_end`; WebGL
+    /// 2's upload with the twin bound to `PIXEL_UNPACK_BUFFER` and the
+    /// row length, image height and alignment set for the call). The
+    /// executor has made the twin, and checked the region, the pair, the
+    /// layout and that its bytes lie inside the store. A failure is a
+    /// negative errno; a platform refusal waits for `check`.
+    fn tex_sub_image_from_buffer(&mut self, context: u32, upload: &TexSubImageFromBuffer) -> Result<(), i32>;
+    /// Give a texture the context holds all `storage.levels` of its
+    /// images at once and make it immutable (ES 3.0.6 §3.8.4; WebGL 2's
+    /// `texStorage2D` or `texStorage3D` for `storage.target`). The executor
+    /// has checked the record (`TexStorage::valid`) and that it names the
+    /// texture's own target. A failure is a negative errno; a platform
+    /// refusal waits for `check`.
+    fn tex_storage(&mut self, context: u32, storage: &TexStorage) -> Result<(), i32>;
+    /// Set an integer or enum parameter (`tex::param_since`; not
+    /// `tex::param_is_float`) to a value `tex::param_valid` accepts. A
+    /// failure is a negative errno; a platform refusal waits for `check`.
     fn texture_param(&mut self, context: u32, texture: u32, pname: u32, value: u32) -> Result<(), i32>;
+    /// Set a floating-point parameter (`tex::param_is_float`: a level of
+    /// detail limit) to `value`, as `texture_param` sets the others.
+    fn texture_param_f(&mut self, context: u32, texture: u32, pname: u32, value: f32) -> Result<(), i32>;
     /// Derive levels 1.. from level 0.
     fn generate_mipmap(&mut self, context: u32, texture: u32) -> Result<(), i32>;
     /// Create buffer `buffer`'s platform buffer of type `twin` in the
@@ -329,11 +457,51 @@ pub trait Backend {
     /// bytes `src` covers; the executor has checked the region lies inside
     /// the store.
     fn buffer_sub_data(&mut self, context: u32, buffer: u32, twin: Twin, offset: u32, src: &[Extent]) -> Result<(), i32>;
-    /// Give the twin opposite `from`, just created, the `size` bytes of
-    /// `from`'s store and `usage`, copied on the platform without a guest
-    /// wait (for WebGL 2 a `getBufferSubData` of `from`, since WebGL 2
-    /// copies no data between the two types). Failure is a negative errno.
+    /// Give the twin opposite `from` the `size` bytes of `from`'s store
+    /// and `usage`, copied on the platform without a guest wait (for WebGL
+    /// 2 a `getBufferSubData` of `from`, since WebGL 2 copies no data
+    /// between the two types): a twin just created, or one whose store
+    /// `from` has overtaken (`read_pixels_to_buffer`). Failure is a
+    /// negative errno.
     fn seed_buffer(&mut self, context: u32, buffer: u32, from: Twin, size: u32, usage: u32) -> Result<(), i32>;
+    /// Copy `size` bytes at `read_offset` of buffer `read`'s `twin` to
+    /// `write_offset` of buffer `write`'s `twin` (`copyBufferSubData`,
+    /// stream version 24). Both twins exist and are of one type, since
+    /// WebGL 2 copies no data between the two; the executor has checked
+    /// both regions lie inside their stores and, in one buffer, do not
+    /// overlap. A failure is a negative errno; a platform refusal waits
+    /// for `check`.
+    #[allow(clippy::too_many_arguments)]
+    fn copy_buffer(
+        &mut self,
+        context: u32,
+        twin: Twin,
+        read: u32,
+        write: u32,
+        read_offset: u32,
+        write_offset: u32,
+        size: u32,
+    ) -> Result<(), i32>;
+    /// Read `w`x`h` pixels of the bound target at (`x`, `y`) as
+    /// `read_pixels` does (`type_` `tex::UNSIGNED_BYTE` or `tex::FLOAT`),
+    /// in tight rows bottom to top, into the other-data twin of buffer
+    /// `buffer` at `offset`, on the platform with no wait (WebGL 2's
+    /// `readPixels` with that twin bound to `PIXEL_PACK_BUFFER`, stream
+    /// version 24). The executor has made the twin and checked the rows
+    /// lie inside its store. A failure is a negative errno; a platform
+    /// refusal waits for `check`.
+    #[allow(clippy::too_many_arguments)]
+    fn read_pixels_to_buffer(
+        &mut self,
+        context: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        type_: u32,
+        buffer: u32,
+        offset: u32,
+    ) -> Result<(), i32>;
     /// Copy the `dst.len` store bytes at `offset` of a twin into `dst`, as
     /// `read_pixels` does (the executor has checked the region lies inside
     /// the store and the entry is a WRITE buffer that holds them). The
@@ -374,6 +542,14 @@ pub trait Backend {
     /// `check`, which comes before any other context's work (ruling G4).
     fn uniform(&mut self, context: u32, program: u32, location: u32, type_: u32, count: u32, values: &[u32])
         -> Result<(), i32>;
+    /// Make uniform buffer binding point `index` (below
+    /// `limits::MAX_UNIFORM_BUFFER_BINDINGS`) read `size` bytes at
+    /// `offset` of the other-data twin of `buffer`, which exists, for the
+    /// context's next draw (`bindBufferRange`); buffer 0: bind nothing
+    /// there. The executor has checked the range lies inside the store,
+    /// at the driver's offset alignment, and binds nothing at every point
+    /// it bound after the draw. A platform refusal waits for `check`.
+    fn uniform_buffer(&mut self, context: u32, index: u32, buffer: u32, offset: u32, size: u32) -> Result<(), i32>;
     /// Make generic attribute `index`'s array read the other-data twin of
     /// `pointer.buffer`, which exists, with the layout `pointer` gives. The
     /// executor has checked it against `kgpu_stream::vtx`. The context's
@@ -393,6 +569,35 @@ pub trait Backend {
     /// target, which an incomplete texture samples as (§3.8.2). Destroying
     /// a texture leaves the units that held it sampling black.
     fn texture_bind(&mut self, context: u32, unit: u32, target: u32, texture: u32);
+    /// Make texture unit `unit` sample a 1x1 texture of `target` of
+    /// sampler kind `kind` (`uni::SampleKind`: int, uint or shadow) in the
+    /// context's later draws, as an incomplete texture samples for such a
+    /// sampler: (0, 0, 0, 1), or 0 for a shadow sampler (ES 3.0.6
+    /// §3.9.2.1). WebGL 2 draws a sampler only from a texture of its own
+    /// kind, so `texture_bind`'s float black texture cannot serve. The
+    /// executor decided the kind; the backend only binds it.
+    fn texture_bind_black(&mut self, context: u32, unit: u32, target: u32, kind: u32);
+    /// Create sampler object `sampler` in the context with the initial
+    /// parameters (ES 3.0.6 Table 6.10; WebGL 2's `createSampler`). The
+    /// executor has checked the name is nonzero and free. Failure is a
+    /// negative errno.
+    fn create_sampler(&mut self, context: u32, sampler: u32) -> Result<(), i32>;
+    /// Release one sampler. Every unit that sampled with it samples with
+    /// its texture's own parameters again, as after `sampler_bind` of 0.
+    fn destroy_sampler(&mut self, context: u32, sampler: u32);
+    /// Set an integer or enum parameter of a sampler the context holds
+    /// (`tex::sampler_param`, not `tex::param_is_float`) to a value
+    /// `tex::param_valid` accepts. A failure is a negative errno; a
+    /// platform refusal waits for `check`.
+    fn sampler_param(&mut self, context: u32, sampler: u32, pname: u32, value: u32) -> Result<(), i32>;
+    /// Set a level of detail limit of a sampler (`tex::param_is_float`) to
+    /// `value`, as `sampler_param` sets the others.
+    fn sampler_param_f(&mut self, context: u32, sampler: u32, pname: u32, value: f32) -> Result<(), i32>;
+    /// Make texture unit `unit` sample with the context's sampler
+    /// `sampler` in its later draws, whatever texture it holds; 0: with
+    /// the texture's own parameters (ES 3.0.6 §3.8.2). The guest driver
+    /// decided which, unit by unit; the backend only binds it.
+    fn sampler_bind(&mut self, context: u32, unit: u32, sampler: u32);
     /// Draw with the context's state into its bound target: its program,
     /// vertex arrays, current values, textures and draw state, applied to
     /// the platform as the draw needs them (other contexts share it). A
@@ -402,6 +607,75 @@ pub trait Backend {
     /// `buffer`'s element twin, which the executor made.
     fn draw_indexed(&mut self, context: u32, mode: u32, count: u32, type_: u32, buffer: u32, offset: u32)
         -> Result<(), i32>;
+    /// As `attrib_pointer`, of integer components the context's draws read
+    /// as integers (`vertexAttribIPointer`, stream version 24).
+    fn attrib_i_pointer(&mut self, context: u32, pointer: &AttribIPointer) -> Result<(), i32>;
+    /// Set one generic attribute's current value to four signed or, if
+    /// `unsigned`, unsigned integers (the words' bits).
+    fn attrib_current_i(&mut self, context: u32, index: u32, unsigned: bool, value: [u32; 4]);
+    /// Make one generic attribute's array advance once every `divisor`
+    /// instances (0: once a vertex). Vertex array state, as the pointer is.
+    fn attrib_divisor(&mut self, context: u32, index: u32, divisor: u32);
+    /// As `draw`, `instances` times.
+    fn draw_instanced(&mut self, context: u32, mode: u32, first: u32, count: u32, instances: u32) -> Result<(), i32>;
+    /// Make transform feedback binding point `index` write the `size`
+    /// bytes at `offset` of buffer `buffer`'s other-data twin, which
+    /// exists; buffer 0 (with offset and size 0) unbinds the point. The
+    /// executor binds the points of one `feedback_draw` just before it and
+    /// unbinds them just after, so no capture binding outlives the draw.
+    /// A platform refusal is a negative errno.
+    fn feedback_range(&mut self, context: u32, index: u32, buffer: u32, offset: u32, size: u32) -> Result<(), i32>;
+    /// As `draw_instanced`, while capturing the program's transform
+    /// feedback varyings, in primitive mode `mode`, into the bound points
+    /// from their starts; with `discard`, under `GL_RASTERIZER_DISCARD`.
+    /// The capture begins and ends within the call, after the draw's state
+    /// is applied (WebGL 2 refuses a program change while it captures), and
+    /// no other binding of the captured buffers may remain (WebGL 2
+    /// refuses the draw): the executor detached the context's arrays from
+    /// them (`attrib_detach`), and the backend releases its own scratch
+    /// bindings first.
+    #[allow(clippy::too_many_arguments)]
+    fn feedback_draw(&mut self, context: u32, mode: u32, first: u32, count: u32, instances: u32, discard: bool)
+        -> Result<(), i32>;
+    /// Make generic attribute `index`'s array read no buffer, disabled.
+    fn attrib_detach(&mut self, context: u32, index: u32);
+    /// Make `segment` of the context's occlusion queries (stream version
+    /// 24): a new platform query object, begun on `target` (a
+    /// `kgpu_stream::query::TARGETS` target; WebGL 2's `beginQuery`), so
+    /// the draws until `query_end` count toward it. The executor has ended
+    /// every other segment of `target`, of any context, first, and names
+    /// each segment once. A failure is a negative errno; a platform
+    /// refusal waits for `check`.
+    fn query_begin(&mut self, context: u32, segment: u32, target: u32) -> Result<(), i32>;
+    /// End the segment active on `target` (`endQuery`), which the
+    /// context began.
+    fn query_end(&mut self, context: u32, target: u32);
+    /// Whether ended segment `segment`'s result is available, and what it
+    /// is: `QUERY_PENDING`, `QUERY_NONE` (no sample passed) or
+    /// `QUERY_PASSED`; a negative errno if the platform cannot answer.
+    /// WebGL 2 makes a result available only between tasks, as it signals
+    /// a fence (WebGL 2.0 §5.14).
+    fn query_result(&mut self, context: u32, segment: u32) -> i32;
+    /// Delete segment `segment`'s platform query object; it is not active.
+    fn query_delete(&mut self, context: u32, segment: u32);
+    /// Hand `bytes` to the kernel worker as a readback at `dst` now, not
+    /// at a run's check (`run_checked`): an occlusion query's result, which
+    /// the executor collects on its poll, outside any run, once the GPU has
+    /// answered it, and posts before the submission's `Retired`. A failure
+    /// is a negative errno.
+    fn post_readback(&mut self, context: u32, dst: ReadTarget, bytes: &[u8]) -> Result<(), i32>;
+    /// As `draw_indexed`, `instances` times.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_indexed_instanced(
+        &mut self,
+        context: u32,
+        mode: u32,
+        count: u32,
+        type_: u32,
+        buffer: u32,
+        offset: u32,
+        instances: u32,
+    ) -> Result<(), i32>;
     /// Create renderbuffer `renderbuffer` in the context with no storage.
     /// The executor has checked the name is nonzero and free. Failure is a
     /// negative errno.
@@ -413,6 +687,13 @@ pub trait Backend {
     /// of `kgpu_stream::fb::RENDERBUFFER_FORMATS`; both dimensions are in
     /// `0..=MAX_RENDERBUFFER_SIZE`. Failure is a negative errno.
     fn renderbuffer_storage(&mut self, context: u32, renderbuffer: u32, internalformat: u32, width: i32, height: i32)
+        -> Result<(), i32>;
+    /// `renderbuffer_storage` of `storage.samples` samples (stream version
+    /// 24): the executor has checked the count is 1 to
+    /// `limits::MAX_SAMPLES`, which the renderer offers
+    /// (`REQUIRED_LIMITS_ES3`), and the format a version 24 renderbuffer
+    /// format that is not integer (`RenderbufferStorageMultisample::valid`).
+    fn renderbuffer_storage_multisample(&mut self, context: u32, storage: &RenderbufferStorageMultisample)
         -> Result<(), i32>;
     /// Create framebuffer object `framebuffer` with nothing attached. The
     /// executor has checked the name is nonzero and free.
@@ -426,6 +707,17 @@ pub trait Backend {
     /// it names is live, with a face of the texture's target and level 0.
     /// A failure is a negative errno; a platform refusal waits for `check`.
     fn framebuffer_attach(&mut self, context: u32, attach: &FramebufferAttach) -> Result<(), i32>;
+    /// Attach a layer of a 3D or 2D array texture's level to one
+    /// attachment point of a framebuffer object, or detach the point
+    /// (texture 0; stream version 24). The executor has checked the
+    /// framebuffer, the point, the texture's target and the level and
+    /// layer.
+    fn framebuffer_attach_layer(&mut self, context: u32, attach: &FramebufferAttachLayer) -> Result<(), i32>;
+    /// Set framebuffer object `framebuffer`'s draw buffers (bit `i` of
+    /// `draw` draws fragment color `i` into color attachment `i`, else
+    /// nothing) and read buffer (`fb::READ_NONE` or a color attachment;
+    /// stream version 24).
+    fn framebuffer_buffers(&mut self, context: u32, framebuffer: u32, draw: u32, read: u32) -> Result<(), i32>;
     /// Make a framebuffer object the target of later clears, reads and
     /// copies; 0 makes the bound surface the target again.
     fn bind_framebuffer(&mut self, context: u32, framebuffer: u32);
@@ -471,22 +763,35 @@ pub trait Backend {
     /// row first. The executor calls it in a device run, so a platform
     /// refusal (out of memory) faults the device, never a context.
     fn bo_create(&mut self, bo: u32, width: u32, height: u32, rgb_only: bool) -> Result<(), i32>;
-    /// Free BO `bo`'s storage, and any window depth and stencil storage
-    /// it anchors; no record names it again.
+    /// Free BO `bo`'s storage, and any window depth, stencil and
+    /// multisampled storage it anchors; no record names it again.
     fn bo_destroy(&mut self, bo: u32);
     /// Make `surface` of `context` a window surface (stream version 17):
     /// no color buffer until `surface_color`, and depth and stencil of
     /// `depth_bits` and `stencil_bits` from device storage keyed by
-    /// (`anchor_bo`, the bits), of the anchor's `width` x `height`, made at
-    /// its first use and shared by every surface with that key.
+    /// (`anchor_bo`, the bits, `samples`), of the anchor's `width` x
+    /// `height`, made at its first use and shared by every surface with
+    /// that key. With `samples` other than 0 (stream version 24; 1 to
+    /// `limits::MAX_SAMPLES`, as `renderbuffer_storage_multisample`
+    /// takes) that storage also holds a color buffer of the anchor's
+    /// format (RGB8 when `rgb_only`), and color, depth and stencil all have
+    /// that many samples: the window's draws and clears go there, and
+    /// `surface_resolve` resolves them into its color BO.
     #[allow(clippy::too_many_arguments)]
     fn surface_bo(&mut self, context: u32, surface: u32, anchor_bo: u32, width: u32, height: u32,
-        rgb_only: bool, depth_bits: u8, stencil_bits: u8) -> Result<(), i32>;
+        rgb_only: bool, depth_bits: u8, stencil_bits: u8, samples: u8) -> Result<(), i32>;
     /// Window surface `surface`'s color buffer becomes BO `bo`'s storage:
-    /// draws, clears and reads with it bound go straight to the BO. `None`
+    /// draws, clears and reads with it bound go straight to the BO, or for
+    /// a multisampled window its reads and copies, and its resolves. `None`
     /// detaches it (stream version 18): after a swap the window holds no
     /// BO the display shows.
     fn surface_color(&mut self, context: u32, surface: u32, bo: Option<u32>) -> Result<(), i32>;
+    /// Resolve multisampled window surface `surface`'s color samples into
+    /// its color BO (stream version 24), over the whole window and rectangle
+    /// for rectangle, so the BO keeps the multisampled storage's top-row-
+    /// first orientation; no scissor or write mask applies. The executor
+    /// has checked the surface is a multisampled window with a color BO.
+    fn surface_resolve(&mut self, context: u32, surface: u32) -> Result<(), i32>;
     /// Zero BO `bo`, which a faulted run wrote (ruling G4): every channel,
     /// whatever write masks or scissor any context set.
     fn zero_bo(&mut self, bo: u32) -> Result<(), i32>;
@@ -638,7 +943,31 @@ impl Backend for NullBackend {
     fn texture_sub_image_bytes(&mut self, _: u32, _: &TextureSubImage, _: &[u8]) -> Result<(), i32> {
         Err(ENODEV)
     }
+    fn tex_image_3d(&mut self, _: u32, _: &TexImage, _: Option<&[Extent]>) -> Result<(), i32> {
+        Ok(())
+    }
+    fn tex_sub_image_3d(&mut self, _: u32, _: &TexSubImage, _: &[Extent]) -> Result<(), i32> {
+        Ok(())
+    }
+    fn depth_stencil_sub_image(&mut self, _: u32, _: &DepthStencilRegion, _: &[f32], _: &[u8]) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn tex_sub_image_3d_bytes(&mut self, _: u32, _: &TexSubImage, _: &[u8]) -> Result<(), i32> {
+        Ok(())
+    }
+    fn tex_copy_sub_3d(&mut self, _: u32, _: &TexCopySub) -> Result<(), i32> {
+        Ok(())
+    }
+    fn tex_sub_image_from_buffer(&mut self, _: u32, _: &TexSubImageFromBuffer) -> Result<(), i32> {
+        Ok(())
+    }
+    fn tex_storage(&mut self, _: u32, _: &TexStorage) -> Result<(), i32> {
+        Ok(())
+    }
     fn texture_param(&mut self, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn texture_param_f(&mut self, _: u32, _: u32, _: u32, _: f32) -> Result<(), i32> {
         Err(ENODEV)
     }
     fn generate_mipmap(&mut self, _: u32, _: u32) -> Result<(), i32> {
@@ -660,6 +989,12 @@ impl Backend for NullBackend {
     fn read_buffer(&mut self, _: u32, _: u32, _: Twin, _: u32, _: ReadTarget) -> Result<(), i32> {
         Err(ENODEV)
     }
+    fn copy_buffer(&mut self, _: u32, _: Twin, _: u32, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn read_pixels_to_buffer(&mut self, _: u32, _: i32, _: i32, _: i32, _: i32, _: u32, _: u32, _: u32) -> Result<(), i32> {
+        Err(ENODEV)
+    }
     fn read_guest(&mut self, _: &[Extent], _: &mut [u8]) -> Result<(), i32> {
         Err(ENODEV)
     }
@@ -671,6 +1006,9 @@ impl Backend for NullBackend {
     fn uniform(&mut self, _: u32, _: u32, _: u32, _: u32, _: u32, _: &[u32]) -> Result<(), i32> {
         Ok(())
     }
+    fn uniform_buffer(&mut self, _: u32, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
+        Err(ENODEV)
+    }
     fn attrib_pointer(&mut self, _: u32, _: &AttribPointer) -> Result<(), i32> {
         Err(ENODEV)
     }
@@ -678,10 +1016,51 @@ impl Backend for NullBackend {
     fn attrib_current(&mut self, _: u32, _: u32, _: [f32; 4]) {}
     fn draw_state(&mut self, _: u32, _: &DrawState) {}
     fn texture_bind(&mut self, _: u32, _: u32, _: u32, _: u32) {}
+    fn texture_bind_black(&mut self, _: u32, _: u32, _: u32, _: u32) {}
+    fn create_sampler(&mut self, _: u32, _: u32) -> Result<(), i32> {
+        Ok(())
+    }
+    fn destroy_sampler(&mut self, _: u32, _: u32) {}
+    fn sampler_param(&mut self, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn sampler_param_f(&mut self, _: u32, _: u32, _: u32, _: f32) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn sampler_bind(&mut self, _: u32, _: u32, _: u32) {}
     fn draw(&mut self, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
         Ok(())
     }
     fn draw_indexed(&mut self, _: u32, _: u32, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
+        Ok(())
+    }
+    fn attrib_i_pointer(&mut self, _: u32, _: &AttribIPointer) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn attrib_current_i(&mut self, _: u32, _: u32, _: bool, _: [u32; 4]) {}
+    fn attrib_divisor(&mut self, _: u32, _: u32, _: u32) {}
+    fn draw_instanced(&mut self, _: u32, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
+        Ok(())
+    }
+    fn feedback_range(&mut self, _: u32, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn feedback_draw(&mut self, _: u32, _: u32, _: u32, _: u32, _: u32, _: bool) -> Result<(), i32> {
+        Ok(())
+    }
+    fn attrib_detach(&mut self, _: u32, _: u32) {}
+    fn query_begin(&mut self, _: u32, _: u32, _: u32) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn query_end(&mut self, _: u32, _: u32) {}
+    fn query_result(&mut self, _: u32, _: u32) -> i32 {
+        ENODEV
+    }
+    fn query_delete(&mut self, _: u32, _: u32) {}
+    fn post_readback(&mut self, _: u32, _: ReadTarget, _: &[u8]) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn draw_indexed_instanced(&mut self, _: u32, _: u32, _: u32, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
         Ok(())
     }
     fn create_renderbuffer(&mut self, _: u32, _: u32) -> Result<(), i32> {
@@ -695,6 +1074,24 @@ impl Backend for NullBackend {
         Err(ENODEV)
     }
     fn destroy_framebuffer(&mut self, _: u32, _: u32) {}
+    fn clear_buffer(&mut self, _: u32, _: &ClearBuffer) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn blit_framebuffer(&mut self, _: u32, _: &BlitFramebuffer) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn invalidate_framebuffer(&mut self, _: u32, _: &InvalidateFramebuffer) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn renderbuffer_storage_multisample(&mut self, _: u32, _: &RenderbufferStorageMultisample) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn framebuffer_attach_layer(&mut self, _: u32, _: &FramebufferAttachLayer) -> Result<(), i32> {
+        Err(ENODEV)
+    }
+    fn framebuffer_buffers(&mut self, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
+        Err(ENODEV)
+    }
     fn framebuffer_attach(&mut self, _: u32, _: &FramebufferAttach) -> Result<(), i32> {
         Err(ENODEV)
     }
@@ -728,10 +1125,14 @@ impl Backend for NullBackend {
         Ok(())
     }
     fn bo_destroy(&mut self, _: u32) {}
-    fn surface_bo(&mut self, _: u32, _: u32, _: u32, _: u32, _: u32, _: bool, _: u8, _: u8) -> Result<(), i32> {
+    fn surface_bo(&mut self, _: u32, _: u32, _: u32, _: u32, _: u32, _: bool, _: u8, _: u8, _: u8)
+        -> Result<(), i32> {
         Err(-(Errno::ENODEV as i32))
     }
     fn surface_color(&mut self, _: u32, _: u32, _: Option<u32>) -> Result<(), i32> {
+        Err(-(Errno::ENODEV as i32))
+    }
+    fn surface_resolve(&mut self, _: u32, _: u32) -> Result<(), i32> {
         Err(-(Errno::ENODEV as i32))
     }
     fn zero_bo(&mut self, _: u32) -> Result<(), i32> {
@@ -902,11 +1303,50 @@ pub enum Call {
         image: TextureSubImage,
         src: Vec<u8>,
     },
+    TexImage3d {
+        context: u32,
+        image: TexImage,
+        src: Option<Vec<Extent>>,
+    },
+    TexSubImage3d {
+        context: u32,
+        image: TexSubImage,
+        src: Vec<Extent>,
+    },
+    TexSubImage3dBytes {
+        context: u32,
+        image: TexSubImage,
+        src: Vec<u8>,
+    },
+    DepthStencilSubImage {
+        context: u32,
+        region: DepthStencilRegion,
+        depth: Vec<f32>,
+        stencil: Vec<u8>,
+    },
+    TexCopySub3d {
+        context: u32,
+        copy: TexCopySub,
+    },
+    TexSubImageFromBuffer {
+        context: u32,
+        upload: TexSubImageFromBuffer,
+    },
+    TexStorage {
+        context: u32,
+        storage: TexStorage,
+    },
     TextureParam {
         context: u32,
         texture: u32,
         pname: u32,
         value: u32,
+    },
+    TextureParamF {
+        context: u32,
+        texture: u32,
+        pname: u32,
+        value: f32,
     },
     GenerateMipmap {
         context: u32,
@@ -951,6 +1391,25 @@ pub enum Call {
         offset: u32,
         dst: ReadTarget,
     },
+    CopyBuffer {
+        context: u32,
+        twin: Twin,
+        read: u32,
+        write: u32,
+        read_offset: u32,
+        write_offset: u32,
+        size: u32,
+    },
+    ReadPixelsToBuffer {
+        context: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        type_: u32,
+        buffer: u32,
+        offset: u32,
+    },
     CreateProgram {
         context: u32,
         program: u32,
@@ -958,6 +1417,9 @@ pub enum Call {
         fragment: Vec<Extent>,
         attributes: Vec<(u32, alloc::string::String)>,
         uniforms: Vec<(u32, alloc::string::String)>,
+        varyings: Vec<alloc::string::String>,
+        mode: u32,
+        blocks: Vec<alloc::string::String>,
     },
     DestroyProgram {
         context: u32,
@@ -979,6 +1441,13 @@ pub enum Call {
         context: u32,
         pointer: AttribPointer,
     },
+    UniformBuffer {
+        context: u32,
+        index: u32,
+        buffer: u32,
+        offset: u32,
+        size: u32,
+    },
     AttribEnable {
         context: u32,
         index: u32,
@@ -999,6 +1468,37 @@ pub enum Call {
         target: u32,
         texture: u32,
     },
+    TextureBindBlack {
+        context: u32,
+        unit: u32,
+        target: u32,
+        kind: u32,
+    },
+    CreateSampler {
+        context: u32,
+        sampler: u32,
+    },
+    DestroySampler {
+        context: u32,
+        sampler: u32,
+    },
+    SamplerParam {
+        context: u32,
+        sampler: u32,
+        pname: u32,
+        value: u32,
+    },
+    SamplerParamF {
+        context: u32,
+        sampler: u32,
+        pname: u32,
+        value: f32,
+    },
+    SamplerBind {
+        context: u32,
+        unit: u32,
+        sampler: u32,
+    },
     Draw {
         context: u32,
         mode: u32,
@@ -1012,6 +1512,78 @@ pub enum Call {
         type_: u32,
         buffer: u32,
         offset: u32,
+    },
+    AttribIPointer {
+        context: u32,
+        pointer: AttribIPointer,
+    },
+    AttribCurrentI {
+        context: u32,
+        index: u32,
+        unsigned: bool,
+        value: [u32; 4],
+    },
+    AttribDivisor {
+        context: u32,
+        index: u32,
+        divisor: u32,
+    },
+    DrawInstanced {
+        context: u32,
+        mode: u32,
+        first: u32,
+        count: u32,
+        instances: u32,
+    },
+    DrawIndexedInstanced {
+        context: u32,
+        mode: u32,
+        count: u32,
+        type_: u32,
+        buffer: u32,
+        offset: u32,
+        instances: u32,
+    },
+    FeedbackRange {
+        context: u32,
+        index: u32,
+        buffer: u32,
+        offset: u32,
+        size: u32,
+    },
+    FeedbackDraw {
+        context: u32,
+        mode: u32,
+        first: u32,
+        count: u32,
+        instances: u32,
+        discard: bool,
+    },
+    AttribDetach {
+        context: u32,
+        index: u32,
+    },
+    QueryBegin {
+        context: u32,
+        segment: u32,
+        target: u32,
+    },
+    QueryEnd {
+        context: u32,
+        target: u32,
+    },
+    QueryResult {
+        context: u32,
+        segment: u32,
+    },
+    QueryDelete {
+        context: u32,
+        segment: u32,
+    },
+    PostReadback {
+        context: u32,
+        dst: ReadTarget,
+        bytes: Vec<u8>,
     },
     CreateRenderbuffer {
         context: u32,
@@ -1040,6 +1612,32 @@ pub enum Call {
         context: u32,
         attach: FramebufferAttach,
     },
+    FramebufferAttachLayer {
+        context: u32,
+        attach: FramebufferAttachLayer,
+    },
+    FramebufferBuffers {
+        context: u32,
+        framebuffer: u32,
+        draw: u32,
+        read: u32,
+    },
+    ClearBuffer {
+        context: u32,
+        clear: ClearBuffer,
+    },
+    BlitFramebuffer {
+        context: u32,
+        blit: BlitFramebuffer,
+    },
+    InvalidateFramebuffer {
+        context: u32,
+        invalidate: InvalidateFramebuffer,
+    },
+    RenderbufferStorageMultisample {
+        context: u32,
+        storage: RenderbufferStorageMultisample,
+    },
     BindFramebuffer {
         context: u32,
         framebuffer: u32,
@@ -1062,6 +1660,11 @@ pub enum Call {
         rgb_only: bool,
         depth_bits: u8,
         stencil_bits: u8,
+        samples: u8,
+    },
+    SurfaceResolve {
+        context: u32,
+        surface: u32,
     },
     SurfaceColor {
         context: u32,
@@ -1138,8 +1741,9 @@ pub enum Call {
 /// recorded as calls, so call sequences stay those of the commands; they
 /// signal at once unless `hold_fences(true)`, report `-EIO` once `lost`,
 /// and `fence_insert_result` makes insertion fail with that errno. Its renderer meets every required
-/// limit exactly unless `parameters` overrides a value; parameter queries
-/// are counted, not recorded as calls.
+/// limit exactly, OpenGL ES 3.0's (`REQUIRED_LIMITS_ES3`) included, unless
+/// `parameters` overrides a value; parameter queries are counted, not
+/// recorded as calls.
 #[derive(Debug)]
 pub struct RecordingBackend {
     pub calls: Vec<Call>,
@@ -1152,6 +1756,8 @@ pub struct RecordingBackend {
     pub clear_result: Result<(), i32>,
     pub draw_result: Result<(), i32>,
     pub blit_result: Result<(), i32>,
+    /// What `depth_stencil_sub_image` answers (after recording the call).
+    pub depth_stencil_result: Result<(), i32>,
     pub read_pixel: fn(i32, i32) -> [u8; 4],
     pub create_program_result: Result<(), i32>,
     pub uniform_result: Result<(), i32>,
@@ -1198,6 +1804,10 @@ pub struct RecordingBackend {
     pub diags: Vec<alloc::string::String>,
     /// What `capture_write` and `capture_copy` appended (from `guest`).
     pub capture: Vec<u8>,
+    /// What `query_result` answers for a segment: the last answer listed
+    /// for it, else `query_default`.
+    pub query_answers: Vec<(u32, i32)>,
+    pub query_default: i32,
 }
 
 impl RecordingBackend {
@@ -1213,6 +1823,7 @@ impl RecordingBackend {
             clear_result: Ok(()),
             draw_result: Ok(()),
             blit_result: Ok(()),
+            depth_stencil_result: Ok(()),
             read_pixel: |x, y| [x as u8, y as u8, 0x40, 0xff],
             create_program_result: Ok(()),
             uniform_result: Ok(()),
@@ -1238,6 +1849,8 @@ impl RecordingBackend {
             checked: Vec::new(),
             diags: Vec::new(),
             capture: Vec::new(),
+            query_answers: Vec::new(),
+            query_default: QUERY_NONE,
         }
     }
 
@@ -1429,8 +2042,46 @@ impl Backend for RecordingBackend {
         self.record(Call::TextureSubImageBytes { context, image: *image, src: src.to_vec() })?;
         Ok(())
     }
+    fn tex_image_3d(&mut self, context: u32, image: &TexImage, src: Option<&[Extent]>) -> Result<(), i32> {
+        self.record(Call::TexImage3d { context, image: *image, src: src.map(<[Extent]>::to_vec) })?;
+        Ok(())
+    }
+    fn tex_sub_image_3d(&mut self, context: u32, image: &TexSubImage, src: &[Extent]) -> Result<(), i32> {
+        self.record(Call::TexSubImage3d { context, image: *image, src: src.to_vec() })?;
+        Ok(())
+    }
+    fn depth_stencil_sub_image(&mut self, context: u32, region: &DepthStencilRegion, depth: &[f32], stencil: &[u8])
+        -> Result<(), i32> {
+        self.record(Call::DepthStencilSubImage {
+            context,
+            region: *region,
+            depth: depth.to_vec(),
+            stencil: stencil.to_vec(),
+        })?;
+        self.depth_stencil_result
+    }
+    fn tex_sub_image_3d_bytes(&mut self, context: u32, image: &TexSubImage, src: &[u8]) -> Result<(), i32> {
+        self.record(Call::TexSubImage3dBytes { context, image: *image, src: src.to_vec() })?;
+        Ok(())
+    }
+    fn tex_copy_sub_3d(&mut self, context: u32, copy: &TexCopySub) -> Result<(), i32> {
+        self.record(Call::TexCopySub3d { context, copy: *copy })?;
+        Ok(())
+    }
+    fn tex_sub_image_from_buffer(&mut self, context: u32, upload: &TexSubImageFromBuffer) -> Result<(), i32> {
+        self.record(Call::TexSubImageFromBuffer { context, upload: *upload })?;
+        Ok(())
+    }
+    fn tex_storage(&mut self, context: u32, storage: &TexStorage) -> Result<(), i32> {
+        self.record(Call::TexStorage { context, storage: *storage })?;
+        Ok(())
+    }
     fn texture_param(&mut self, context: u32, texture: u32, pname: u32, value: u32) -> Result<(), i32> {
         self.record(Call::TextureParam { context, texture, pname, value })?;
+        self.texture_param_result
+    }
+    fn texture_param_f(&mut self, context: u32, texture: u32, pname: u32, value: f32) -> Result<(), i32> {
+        self.record(Call::TextureParamF { context, texture, pname, value })?;
         self.texture_param_result
     }
     fn generate_mipmap(&mut self, context: u32, texture: u32) -> Result<(), i32> {
@@ -1461,6 +2112,33 @@ impl Backend for RecordingBackend {
         self.record(Call::ReadBuffer { context, buffer, twin, offset, dst })?;
         Ok(())
     }
+    fn copy_buffer(
+        &mut self,
+        context: u32,
+        twin: Twin,
+        read: u32,
+        write: u32,
+        read_offset: u32,
+        write_offset: u32,
+        size: u32,
+    ) -> Result<(), i32> {
+        self.record(Call::CopyBuffer { context, twin, read, write, read_offset, write_offset, size })?;
+        Ok(())
+    }
+    fn read_pixels_to_buffer(
+        &mut self,
+        context: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        type_: u32,
+        buffer: u32,
+        offset: u32,
+    ) -> Result<(), i32> {
+        self.record(Call::ReadPixelsToBuffer { context, x, y, w, h, type_, buffer, offset })?;
+        Ok(())
+    }
     fn read_guest(&mut self, src: &[Extent], out: &mut [u8]) -> Result<(), i32> {
         let mut at = 0;
         for e in src {
@@ -1480,6 +2158,9 @@ impl Backend for RecordingBackend {
             fragment: p.fragment.to_vec(),
             attributes: owned(p.attributes),
             uniforms: owned(p.uniforms),
+            varyings: p.varyings.iter().map(|&n| alloc::string::String::from(n)).collect(),
+            mode: p.mode,
+            blocks: p.blocks.iter().map(|&n| alloc::string::String::from(n)).collect(),
         })?;
         if self.lose_on_create_program {
             self.lost = true;
@@ -1495,6 +2176,10 @@ impl Backend for RecordingBackend {
     fn uniform(&mut self, context: u32, program: u32, location: u32, type_: u32, count: u32, values: &[u32]) -> Result<(), i32> {
         self.record(Call::Uniform { context, program, location, count, type_, values: values.to_vec() })?;
         self.uniform_result
+    }
+    fn uniform_buffer(&mut self, context: u32, index: u32, buffer: u32, offset: u32, size: u32) -> Result<(), i32> {
+        self.record(Call::UniformBuffer { context, index, buffer, offset, size })?;
+        Ok(())
     }
     fn attrib_pointer(&mut self, context: u32, pointer: &AttribPointer) -> Result<(), i32> {
         self.record(Call::AttribPointer { context, pointer: *pointer })?;
@@ -1512,12 +2197,91 @@ impl Backend for RecordingBackend {
     fn texture_bind(&mut self, context: u32, unit: u32, target: u32, texture: u32) {
         let _ = self.record(Call::TextureBind { context, unit, target, texture });
     }
+    fn texture_bind_black(&mut self, context: u32, unit: u32, target: u32, kind: u32) {
+        let _ = self.record(Call::TextureBindBlack { context, unit, target, kind });
+    }
+    fn create_sampler(&mut self, context: u32, sampler: u32) -> Result<(), i32> {
+        self.record(Call::CreateSampler { context, sampler })?;
+        Ok(())
+    }
+    fn destroy_sampler(&mut self, context: u32, sampler: u32) {
+        let _ = self.record(Call::DestroySampler { context, sampler });
+    }
+    fn sampler_param(&mut self, context: u32, sampler: u32, pname: u32, value: u32) -> Result<(), i32> {
+        self.record(Call::SamplerParam { context, sampler, pname, value })?;
+        Ok(())
+    }
+    fn sampler_param_f(&mut self, context: u32, sampler: u32, pname: u32, value: f32) -> Result<(), i32> {
+        self.record(Call::SamplerParamF { context, sampler, pname, value })?;
+        Ok(())
+    }
+    fn sampler_bind(&mut self, context: u32, unit: u32, sampler: u32) {
+        let _ = self.record(Call::SamplerBind { context, unit, sampler });
+    }
     fn draw(&mut self, context: u32, mode: u32, first: u32, count: u32) -> Result<(), i32> {
         self.record(Call::Draw { context, mode, first, count })?;
         self.draw_result
     }
     fn draw_indexed(&mut self, context: u32, mode: u32, count: u32, type_: u32, buffer: u32, offset: u32) -> Result<(), i32> {
         self.record(Call::DrawIndexed { context, mode, count, type_, buffer, offset })?;
+        self.draw_result
+    }
+    fn attrib_i_pointer(&mut self, context: u32, pointer: &AttribIPointer) -> Result<(), i32> {
+        self.record(Call::AttribIPointer { context, pointer: *pointer })?;
+        Ok(())
+    }
+    fn attrib_current_i(&mut self, context: u32, index: u32, unsigned: bool, value: [u32; 4]) {
+        let _ = self.record(Call::AttribCurrentI { context, index, unsigned, value });
+    }
+    fn attrib_divisor(&mut self, context: u32, index: u32, divisor: u32) {
+        let _ = self.record(Call::AttribDivisor { context, index, divisor });
+    }
+    fn draw_instanced(&mut self, context: u32, mode: u32, first: u32, count: u32, instances: u32) -> Result<(), i32> {
+        self.record(Call::DrawInstanced { context, mode, first, count, instances })?;
+        self.draw_result
+    }
+    fn feedback_range(&mut self, context: u32, index: u32, buffer: u32, offset: u32, size: u32) -> Result<(), i32> {
+        self.record(Call::FeedbackRange { context, index, buffer, offset, size })?;
+        Ok(())
+    }
+    fn feedback_draw(&mut self, context: u32, mode: u32, first: u32, count: u32, instances: u32, discard: bool)
+        -> Result<(), i32> {
+        self.record(Call::FeedbackDraw { context, mode, first, count, instances, discard })?;
+        self.draw_result
+    }
+    fn attrib_detach(&mut self, context: u32, index: u32) {
+        let _ = self.record(Call::AttribDetach { context, index });
+    }
+    fn query_begin(&mut self, context: u32, segment: u32, target: u32) -> Result<(), i32> {
+        self.record(Call::QueryBegin { context, segment, target })
+    }
+    fn query_end(&mut self, context: u32, target: u32) {
+        let _ = self.record(Call::QueryEnd { context, target });
+    }
+    fn query_result(&mut self, context: u32, segment: u32) -> i32 {
+        let _ = self.record(Call::QueryResult { context, segment });
+        if self.lost {
+            return -(Errno::EIO as i32);
+        }
+        self.query_answers.iter().rev().find(|(s, _)| *s == segment).map_or(self.query_default, |&(_, a)| a)
+    }
+    fn query_delete(&mut self, context: u32, segment: u32) {
+        let _ = self.record(Call::QueryDelete { context, segment });
+    }
+    fn post_readback(&mut self, context: u32, dst: ReadTarget, bytes: &[u8]) -> Result<(), i32> {
+        self.record(Call::PostReadback { context, dst, bytes: bytes.to_vec() })
+    }
+    fn draw_indexed_instanced(
+        &mut self,
+        context: u32,
+        mode: u32,
+        count: u32,
+        type_: u32,
+        buffer: u32,
+        offset: u32,
+        instances: u32,
+    ) -> Result<(), i32> {
+        self.record(Call::DrawIndexedInstanced { context, mode, count, type_, buffer, offset, instances })?;
         self.draw_result
     }
     fn create_renderbuffer(&mut self, context: u32, renderbuffer: u32) -> Result<(), i32> {
@@ -1543,6 +2307,31 @@ impl Backend for RecordingBackend {
         self.record(Call::FramebufferAttach { context, attach: *attach })?;
         Ok(())
     }
+    fn framebuffer_attach_layer(&mut self, context: u32, attach: &FramebufferAttachLayer) -> Result<(), i32> {
+        self.record(Call::FramebufferAttachLayer { context, attach: *attach })?;
+        Ok(())
+    }
+    fn framebuffer_buffers(&mut self, context: u32, framebuffer: u32, draw: u32, read: u32) -> Result<(), i32> {
+        self.record(Call::FramebufferBuffers { context, framebuffer, draw, read })?;
+        Ok(())
+    }
+    fn clear_buffer(&mut self, context: u32, clear: &ClearBuffer) -> Result<(), i32> {
+        self.record(Call::ClearBuffer { context, clear: *clear })?;
+        self.clear_result
+    }
+    fn blit_framebuffer(&mut self, context: u32, blit: &BlitFramebuffer) -> Result<(), i32> {
+        self.record(Call::BlitFramebuffer { context, blit: *blit })?;
+        Ok(())
+    }
+    fn invalidate_framebuffer(&mut self, context: u32, invalidate: &InvalidateFramebuffer) -> Result<(), i32> {
+        self.record(Call::InvalidateFramebuffer { context, invalidate: *invalidate })?;
+        Ok(())
+    }
+    fn renderbuffer_storage_multisample(&mut self, context: u32, storage: &RenderbufferStorageMultisample)
+        -> Result<(), i32> {
+        self.record(Call::RenderbufferStorageMultisample { context, storage: *storage })?;
+        Ok(())
+    }
     fn bind_framebuffer(&mut self, context: u32, framebuffer: u32) {
         let _ = self.record(Call::BindFramebuffer { context, framebuffer });
     }
@@ -1557,8 +2346,11 @@ impl Backend for RecordingBackend {
         let _ = self.record(Call::BoDestroy { bo });
     }
     fn surface_bo(&mut self, context: u32, surface: u32, anchor: u32, width: u32, height: u32, rgb_only: bool,
-        depth_bits: u8, stencil_bits: u8) -> Result<(), i32> {
-        self.record(Call::SurfaceBo { context, surface, anchor, width, height, rgb_only, depth_bits, stencil_bits })
+        depth_bits: u8, stencil_bits: u8, samples: u8) -> Result<(), i32> {
+        self.record(Call::SurfaceBo { context, surface, anchor, width, height, rgb_only, depth_bits, stencil_bits, samples })
+    }
+    fn surface_resolve(&mut self, context: u32, surface: u32) -> Result<(), i32> {
+        self.record(Call::SurfaceResolve { context, surface })
     }
     fn surface_color(&mut self, context: u32, surface: u32, bo: Option<u32>) -> Result<(), i32> {
         self.record(Call::SurfaceColor { context, surface, bo })
@@ -1647,8 +2439,10 @@ impl Backend for RecordingBackend {
         if let Some(&(_, v)) = self.parameters.iter().find(|(k, _)| *k == (pname, index)) {
             return v;
         }
-        kgpu_stream::REQUIRED_LIMITS
+        // ES 3.0's requirement is the higher where both name a value.
+        kgpu_stream::REQUIRED_LIMITS_ES3
             .iter()
+            .chain(kgpu_stream::REQUIRED_LIMITS)
             .find(|l| (l.pname, l.index) == (pname, index))
             .map_or(f64::NAN, |l| f64::from(l.value))
     }

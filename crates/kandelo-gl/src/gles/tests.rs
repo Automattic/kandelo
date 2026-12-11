@@ -13,6 +13,7 @@ const EIO: i32 = -5;
 const PBUFFER_ES2: [EGLint; 5] =
     [egl::EGL_SURFACE_TYPE, egl::EGL_PBUFFER_BIT, egl::EGL_RENDERABLE_TYPE, egl::EGL_OPENGL_ES2_BIT, egl::EGL_NONE];
 const ES2: [EGLint; 3] = [egl::EGL_CONTEXT_CLIENT_VERSION, 2, egl::EGL_NONE];
+pub(super) const ES3: [EGLint; 3] = [egl::EGL_CONTEXT_CLIENT_VERSION, 3, egl::EGL_NONE];
 
 /// The driver over a fake device, with the lock modeled: `waits` counts the
 /// waits made through `Gpu::wait`, which cannot run inside `locked`.
@@ -73,7 +74,7 @@ impl Gl {
         g
     }
 
-    fn config(&mut self) -> usize {
+    pub(super) fn config(&mut self) -> usize {
         let (mut configs, mut n) = ([0usize; 1], 0);
         assert_eq!(self.drv.choose_config(DISPLAY, &PBUFFER_ES2, Some(&mut configs), Some(&mut n)), 1);
         configs[0]
@@ -100,19 +101,47 @@ impl Gl {
 
     /// A context current with a `width`x`height` pbuffer: its surface name.
     pub(super) fn current_pbuffer(width: EGLint, height: EGLint) -> (Self, u32) {
+        Self::current_pbuffer_with(width, height, &ES2)
+    }
+
+    /// An OpenGL ES 3.0 context current with a `width`x`height` pbuffer.
+    pub(super) fn current_es3(width: EGLint, height: EGLint) -> (Self, u32) {
+        Self::current_pbuffer_with(width, height, &ES3)
+    }
+
+    fn current_pbuffer_with(width: EGLint, height: EGLint, attribs: &[EGLint]) -> (Self, u32) {
         let mut g = Self::init();
-        let (c, s) = (g.context(), g.pbuffer(width, height));
+        let config = g.config();
+        let c = g.drv.create_context(&mut g.dev, DISPLAY, config, NO_HANDLE, attribs);
+        assert_ne!(c, NO_HANDLE);
+        let s = g.pbuffer(width, height);
         assert_eq!(g.make_current(s, c), 1);
         let name = g.drv.surface(s).unwrap().name();
         (g, name)
     }
 
+    /// An OpenGL ES 3.0 context current with a `width`x`height` pbuffer
+    /// of EGL config `id` (as `current_pbuffer_config`).
+    pub(super) fn current_es3_config(id: EGLint, width: EGLint, height: EGLint) -> Self {
+        let mut g = Self::init();
+        let config = egl::config::by_key(id).map(|c| egl::config_handle(c.key())).unwrap();
+        let c = g.drv.create_context(&mut g.dev, DISPLAY, config, NO_HANDLE, &ES3);
+        let attribs = [egl::EGL_WIDTH, width, egl::EGL_HEIGHT, height, egl::EGL_NONE];
+        let s = g.drv.create_pbuffer_surface(DISPLAY, config, &attribs);
+        assert_eq!(g.make_current(s, c), 1);
+        g
+    }
+
     /// A context current with a 4x4 pbuffer of EGL config `id` (1: no
     /// depth or stencil, 2: depth 24, 3: depth 24 and stencil 8).
     pub(super) fn current_pbuffer_config(id: EGLint) -> Self {
+        Self::current_config_with(id, &ES2)
+    }
+
+    fn current_config_with(id: EGLint, context: &[EGLint]) -> Self {
         let mut g = Self::init();
         let config = egl::config::by_key(id).map(|c| egl::config_handle(c.key())).unwrap();
-        let c = g.drv.create_context(&mut g.dev, DISPLAY, config, NO_HANDLE, &ES2);
+        let c = g.drv.create_context(&mut g.dev, DISPLAY, config, NO_HANDLE, context);
         let attribs = [egl::EGL_WIDTH, 4, egl::EGL_HEIGHT, 4, egl::EGL_NONE];
         let s = g.drv.create_pbuffer_surface(DISPLAY, config, &attribs);
         assert_eq!(g.make_current(s, c), 1);
@@ -133,7 +162,7 @@ impl Gl {
             .log()
             .iter()
             .filter_map(|c| match c {
-                Call::Submit { commands, buffers, .. } if !commands.is_empty() => {
+                Call::Submit { commands, buffers, .. } if !crate::kgpu::is_probe(commands) => {
                     Some((commands.clone(), buffers.clone()))
                 }
                 _ => None,
@@ -296,6 +325,121 @@ fn get_calls_make_no_device_calls() {
         clear(&mut g, GL_COLOR_BUFFER_BIT);
     }
     assert_eq!(g.dev.calls(), calls, "no kgpu trip until a flush");
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+}
+
+#[test]
+fn extension_list_is_the_extension_string() {
+    let joined: Vec<&str> = EXTENSION_LIST.iter().map(|e| e.to_str().unwrap()).collect();
+    assert_eq!(joined.join(" "), EXTENSIONS.to_str().unwrap());
+}
+
+#[test]
+fn get_string_i_lists_the_extensions() {
+    let (mut g, _) = Gl::current_es3(4, 4);
+    let n = get(&mut g, es3::GL_NUM_EXTENSIONS).unwrap().integers();
+    assert_eq!(n.1, 1);
+    assert_eq!(n.0[0] as usize, EXTENSION_LIST_ES3.len());
+    for (i, name) in EXTENSION_LIST_ES3.iter().enumerate() {
+        assert_eq!(get_string_i(&mut g, GL_EXTENSIONS, i as GLuint), Some(*name));
+    }
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    assert_eq!(get_string_i(&mut g, GL_EXTENSIONS, EXTENSION_LIST_ES3.len() as GLuint), None);
+    assert_eq!(get_error(&mut g), GL_INVALID_VALUE);
+    assert_eq!(get_string_i(&mut g, GL_VENDOR, 0), None);
+    assert_eq!(get_error(&mut g), GL_INVALID_ENUM);
+    // An ES 3.0 entry point: ES 2.0 does not define it.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    assert_eq!(get_string_i(&mut g, GL_EXTENSIONS, 0), None);
+    assert_eq!(get_error(&mut g), GL_INVALID_OPERATION);
+}
+
+#[test]
+fn version_queries_are_es3_only() {
+    let (mut g, _) = Gl::current_es3(4, 4);
+    assert_eq!(get(&mut g, es3::GL_MAJOR_VERSION).unwrap(), state::Value::int(3));
+    assert_eq!(get(&mut g, es3::GL_MINOR_VERSION).unwrap(), state::Value::int(0));
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    for pname in [es3::GL_MAJOR_VERSION, es3::GL_MINOR_VERSION, es3::GL_NUM_EXTENSIONS] {
+        assert!(get(&mut g, pname).is_none());
+        assert_eq!(get_error(&mut g), GL_INVALID_ENUM, "{pname:#x}");
+    }
+}
+
+#[test]
+fn es3_enums_on_an_es2_context_stay_invalid_enum() {
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    for pname in [es3::GL_MAX_3D_TEXTURE_SIZE, es3::GL_UNIFORM_BUFFER_BINDING, es3::GL_RASTERIZER_DISCARD] {
+        assert!(get(&mut g, pname).is_none());
+        assert_eq!(get_error(&mut g), GL_INVALID_ENUM, "{pname:#x}");
+    }
+    assert_eq!(state(&mut g, |s| s.is_enabled(es3::GL_RASTERIZER_DISCARD)), Some(GL_FALSE));
+    assert_eq!(get_error(&mut g), GL_INVALID_ENUM);
+    assert!(diags().is_empty());
+}
+
+#[test]
+fn unmodeled_es3_enum_aborts_on_an_es3_context_after_unlock() {
+    // Not an error ES 3.0 would raise: the call says it is not implemented.
+    // Any ES 3.0 token glGet does not answer takes this path, a format as
+    // well as a parameter not modeled yet.
+    let (g, _) = Gl::current_es3(4, 4);
+    let shared = Mutex::new(g);
+    let call = || get(&mut &shared, es3::GL_RGBA32F);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
+    assert!(r.is_err(), "an unmodeled enum must not answer");
+    assert!(!shared.is_poisoned(), "the abort ran under the driver lock");
+    assert_eq!(diags(), ["kandelo-gl: OpenGL ES 3.0 enum 0x8814 not implemented\n"]);
+    // Values that are not ES 3.0 enums are still GL_INVALID_ENUM.
+    let mut g = shared.into_inner().unwrap();
+    assert!(get(&mut g, 0x1234).is_none());
+    assert_eq!(get_error(&mut g), GL_INVALID_ENUM);
+}
+
+#[test]
+fn es3_tokens_match_the_gles3_header() {
+    let header = include_str!("../../../../libc/musl-overlay/include/GLES3/gl3.h");
+    let start = header.find("#ifndef GL_ES_VERSION_3_0").unwrap();
+    let end = header.find("#endif /* GL_ES_VERSION_3_0 */").unwrap();
+    let defines: Vec<(&str, &str)> = header[start..end]
+        .lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace();
+            (w.next() == Some("#define")).then(|| (w.next().unwrap(), w.next().unwrap_or("")))
+        })
+        .filter(|(name, _)| *name != "GL_ES_VERSION_3_0")
+        .collect();
+    let parse = |v: &str| u64::from_str_radix(v.trim_start_matches("0x").trim_end_matches(['u', 'l']), 16).unwrap();
+    let mut ours: Vec<(&str, u64)> = es3::HEADER_ENUMS.iter().map(|&(n, v)| (n, u64::from(v))).collect();
+    for (n, v) in [
+        ("GL_MAP_READ_BIT", es3::GL_MAP_READ_BIT),
+        ("GL_MAP_WRITE_BIT", es3::GL_MAP_WRITE_BIT),
+        ("GL_MAP_INVALIDATE_RANGE_BIT", es3::GL_MAP_INVALIDATE_RANGE_BIT),
+        ("GL_MAP_INVALIDATE_BUFFER_BIT", es3::GL_MAP_INVALIDATE_BUFFER_BIT),
+        ("GL_MAP_FLUSH_EXPLICIT_BIT", es3::GL_MAP_FLUSH_EXPLICIT_BIT),
+        ("GL_MAP_UNSYNCHRONIZED_BIT", es3::GL_MAP_UNSYNCHRONIZED_BIT),
+        ("GL_SYNC_FLUSH_COMMANDS_BIT", es3::GL_SYNC_FLUSH_COMMANDS_BIT),
+        ("GL_INVALID_INDEX", u32::from(es3::GL_INVALID_INDEX)),
+    ] {
+        ours.push((n, u64::from(v)));
+    }
+    ours.push(("GL_TIMEOUT_IGNORED", es3::GL_TIMEOUT_IGNORED));
+    let mut theirs: Vec<(&str, u64)> = defines.iter().map(|&(n, v)| (n, parse(v))).collect();
+    ours.sort_unstable();
+    theirs.sort_unstable();
+    assert_eq!(ours, theirs);
+    assert_eq!(es3::HEADER_ENUMS.len(), 312);
+}
+
+#[test]
+fn version_strings_follow_the_context() {
+    let (mut g, _) = Gl::current_es3(4, 4);
+    assert_eq!(get_string(&mut g, GL_VERSION), Some(c"OpenGL ES 3.0 kandelo-gl"));
+    assert_eq!(get_string(&mut g, GL_SHADING_LANGUAGE_VERSION), Some(c"OpenGL ES GLSL ES 3.00"));
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    assert_eq!(get_string(&mut g, GL_VERSION), Some(c"OpenGL ES 2.0 kandelo-gl"));
+    assert_eq!(get_string(&mut g, GL_SHADING_LANGUAGE_VERSION), Some(c"OpenGL ES GLSL ES 1.00"));
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
 }
 
@@ -1156,8 +1300,10 @@ fn gl_functions_are_in_get_proc_address() {
     assert_eq!(clear as usize, glClear as *const () as usize);
     let draw = egl::get_proc_address(b"glDrawArrays").unwrap();
     assert_eq!(draw as usize, glDrawArrays as *const () as usize);
-    // Not GLES 2.0 core: ES 3.0, and an extension's suffixed name.
-    for name in ["glDrawArraysInstanced", "glGenVertexArraysOES", "glclear", "gl"] {
+    // ES 3.0's functions resolve too (their stubs, until implemented).
+    assert!(egl::get_proc_address(b"glDrawArraysInstanced").is_some());
+    // Not GLES core: an extension's suffixed name, and no function at all.
+    for name in ["glGenVertexArraysOES", "glclear", "gl"] {
         assert!(egl::get_proc_address(name.as_bytes()).is_none(), "{name}");
     }
 }
@@ -1165,7 +1311,15 @@ fn gl_functions_are_in_get_proc_address() {
 /// The GLES 2.0 header's prototypes: name, parameter declarations (with
 /// their names) and return type.
 fn gl2_header_prototypes() -> Vec<(String, Vec<String>, String)> {
-    let header = include_str!("../../../../libc/musl-overlay/include/GLES2/gl2.h");
+    header_prototypes(include_str!("../../../../libc/musl-overlay/include/GLES2/gl2.h"))
+}
+
+/// The GLES 3.0 header's prototypes, ES 2.0's included, in header order.
+fn gl3_header_prototypes() -> Vec<(String, Vec<String>, String)> {
+    header_prototypes(include_str!("../../../../libc/musl-overlay/include/GLES3/gl3.h"))
+}
+
+fn header_prototypes(header: &str) -> Vec<(String, Vec<String>, String)> {
     header
         .lines()
         .filter_map(|line| {
@@ -1228,9 +1382,14 @@ fn canonical_rust(ty: &str) -> (String, Vec<bool>) {
 }
 
 #[test]
-fn every_gl2_header_function_is_exported() {
-    let header: Vec<String> = gl2_header_prototypes().into_iter().map(|(name, _, _)| name).collect();
-    assert_eq!(header.len(), 142, "GLES 2.0 has 142 functions");
+fn every_gl3_header_function_is_exported() {
+    let es2: Vec<String> = gl2_header_prototypes().into_iter().map(|(name, _, _)| name).collect();
+    assert_eq!(es2.len(), 142, "GLES 2.0 has 142 functions");
+    let header: Vec<String> = gl3_header_prototypes().into_iter().map(|(name, _, _)| name).collect();
+    assert_eq!(header.len(), 246, "GLES 3.0 has 142 + 104 functions");
+    for name in &es2 {
+        assert!(header.contains(name), "gl3.h lacks GLES 2.0's {name}");
+    }
     // GL_EXT_robustness's entry points are extension functions, not
     // gl2.h's (ruling G6).
     // GL_OES_EGL_image's (slice 5 Task 7) too.
@@ -1240,12 +1399,19 @@ fn every_gl2_header_function_is_exported() {
         "glReadnPixelsKHR", "glGetnUniformfvKHR", "glGetnUniformivKHR"];
     let implemented: Vec<&str> =
         egl::exported_names().iter().copied().filter(|n| n.starts_with("gl") && !robustness.contains(n)).collect();
-    let stubbed = stubs::STUB_NAMES;
+    let stubbed: Vec<&str> = stubs::STUB_NAMES.iter().chain(stubs::ES3_STUB_NAMES).copied().collect();
     // A name is implemented or a stub, never both (that would not link).
-    for name in stubbed {
+    for name in &stubbed {
         assert!(!implemented.contains(name), "{name} is both implemented and a stub");
     }
-    let mut exported: Vec<&str> = implemented.iter().chain(stubbed).copied().collect();
+    // Each list holds its own version's functions.
+    for name in stubs::STUB_NAMES {
+        assert!(es2.iter().any(|n| n == name), "{name} is not GLES 2.0");
+    }
+    for name in stubs::ES3_STUB_NAMES {
+        assert!(!es2.iter().any(|n| n == name), "{name} is GLES 2.0");
+    }
+    let mut exported: Vec<&str> = implemented.iter().chain(&stubbed).copied().collect();
     exported.sort_unstable();
     let mut expected: Vec<&str> = header.iter().map(String::as_str).collect();
     expected.sort_unstable();
@@ -1257,7 +1423,46 @@ fn every_gl2_header_function_is_exported() {
         .collect();
     addresses.sort_unstable();
     addresses.dedup();
-    assert_eq!(addresses.len(), 142);
+    assert_eq!(addresses.len(), 246);
+}
+
+#[test]
+fn es3_stub_signatures_match_the_gles3_header() {
+    let header = gl3_header_prototypes();
+    assert_eq!(stubs::ES3_STUB_SIGNATURES.len(), stubs::ES3_STUB_NAMES.len());
+    for &(name, params, ret) in stubs::ES3_STUB_SIGNATURES {
+        let (_, c_params, c_ret) = header.iter().find(|(n, _, _)| n == name).unwrap_or_else(|| panic!("{name}"));
+        let c: Vec<_> = c_params.iter().map(|p| canonical_c(p)).collect();
+        let rust: Vec<_> = params.iter().map(|p| canonical_rust(p)).collect();
+        assert_eq!(rust, c, "{name} parameters");
+        // A return type has no name; give it one for the parser.
+        let ret = if ret.is_empty() { "void" } else { ret };
+        assert_eq!(canonical_rust(ret), canonical_c(&format!("{c_ret} r")), "{name} return type");
+    }
+}
+
+#[test]
+fn es3_function_on_an_es2_context_is_invalid_operation() {
+    // ES 2.0 does not define the call: the program sees an error, not an
+    // abort, and nothing reaches the GPU.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let calls = g.dev.calls();
+    stubs::unmodeled_es3(&mut g, "glBindVertexArray");
+    assert_eq!(get_error(&mut g), GL_INVALID_OPERATION);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    assert!(diags().is_empty());
+    assert_eq!(g.dev.calls(), calls);
+}
+
+#[test]
+fn unmodeled_es3_function_aborts_on_an_es3_context_after_unlock() {
+    let (g, _) = Gl::current_es3(4, 4);
+    let shared = Mutex::new(g);
+    let call = || stubs::unmodeled_es3(&mut &shared, "glBindVertexArray");
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
+    assert!(r.is_err(), "an unmodeled function must not return");
+    assert!(!shared.is_poisoned(), "not_implemented ran under the driver lock");
+    assert_eq!(diags(), ["kandelo-gl: glBindVertexArray not implemented\n"]);
 }
 
 #[test]
@@ -1757,6 +1962,22 @@ fn invalid_enums_and_values() {
 }
 
 #[test]
+fn es3_blending_takes_min_max_and_a_saturating_destination() {
+    // ES 3.0.6 §4.1.7 adds the MIN and MAX equations, and its Table 4.2
+    // takes SRC_ALPHA_SATURATE as a destination factor too.
+    let (mut g, _) = Gl::current_es3(4, 4);
+    gl(&mut g, |s| s.blend_equation_separate(es3::GL_MIN, es3::GL_MAX));
+    gl(&mut g, |s| s.blend_func_separate(GL_ONE, GL_SRC_ALPHA_SATURATE, GL_ONE, GL_SRC_ALPHA_SATURATE));
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    assert_eq!(ints(&mut g, GL_BLEND_EQUATION_RGB), [es3::GL_MIN as i32]);
+    assert_eq!(ints(&mut g, GL_BLEND_EQUATION_ALPHA), [es3::GL_MAX as i32]);
+    assert_eq!(ints(&mut g, GL_BLEND_DST_RGB), [GL_SRC_ALPHA_SATURATE as i32]);
+    assert_eq!(ints(&mut g, GL_BLEND_DST_ALPHA), [GL_SRC_ALPHA_SATURATE as i32]);
+    gl(&mut g, |s| s.blend_equation_separate(0x8009, GL_FUNC_ADD));
+    assert_eq!(get_error(&mut g), GL_INVALID_ENUM);
+}
+
+#[test]
 fn setters_store_and_clamp_as_the_spec_says() {
     let (mut g, _) = Gl::current_pbuffer(4, 4);
     gl(&mut g, |s| {
@@ -1931,7 +2152,7 @@ fn vertex_attrib_state_round_trip() {
     ] {
         f(&mut g);
         let value = gl(&mut g, |s| s.vertex_attrib_query(5, GL_CURRENT_VERTEX_ATTRIB)).unwrap();
-        v.copy_from_slice(&value.floats().0);
+        v.copy_from_slice(&value.floats().0[..4]);
         assert_eq!(v, want);
     }
     // Errors: a bad index is INVALID_VALUE, a bad pname INVALID_ENUM.
@@ -2298,6 +2519,21 @@ fn linker_limits_are_the_reported_limits() {
         let (mut g, _) = Gl::current_pbuffer(4, 4);
         assert_eq!(ints(&mut g, pname), [value], "{pname:#x}");
     }
+    // An ES 3.0 context reports, and GLSL ES 3.00 packs against, ES 3.0's
+    // minimums; the renderer must give the reserved vectors beyond them,
+    // and each stage's swizzle uniform, which only ES 3.0 shaders declare.
+    assert_eq!(limits::SWIZZLE_UNIFORM_VECTORS, kandelo_glsl::SWIZZLE_VECTORS as i32);
+    assert_eq!(check::MAX_VERTEX_UNIFORM_VECTORS_300, limits::MAX_VERTEX_UNIFORM_VECTORS_ES3);
+    assert_eq!(check::MAX_FRAGMENT_UNIFORM_VECTORS_300, limits::MAX_FRAGMENT_UNIFORM_VECTORS_ES3);
+    for (pname, value) in [
+        (GL_MAX_VERTEX_UNIFORM_VECTORS, 256),
+        (GL_MAX_FRAGMENT_UNIFORM_VECTORS, 224),
+        (GL_MAX_VARYING_VECTORS, check::MAX_VARYING_VECTORS),
+        (GL_MAX_VERTEX_ATTRIBS, check::MAX_VERTEX_ATTRIBS),
+    ] {
+        let (mut g, _) = Gl::current_es3(4, 4);
+        assert_eq!(ints(&mut g, pname), [value], "{pname:#x}");
+    }
     // The emitter clamps gl_PointSize to the range glGetFloatv reports
     // (GLES 2.0.25 §3.3).
     assert_eq!(kandelo_glsl::POINT_SIZE_RANGE, limits::ALIASED_POINT_SIZE_RANGE.map(|v| v as f32));
@@ -2306,7 +2542,7 @@ fn linker_limits_are_the_reported_limits() {
 // ---- GL_EXT_robustness and the loss diagnostic (slice 5 Task 4, G6) ----
 
 /// A context created with `attribs`, current with a 4x4 pbuffer.
-fn current_with(attribs: &[EGLint]) -> Gl {
+pub(super) fn current_with(attribs: &[EGLint]) -> Gl {
     let mut g = Gl::init();
     let config = g.config();
     let c = g.drv.create_context(&mut g.dev, DISPLAY, config, NO_HANDLE, attribs);

@@ -12,7 +12,7 @@
 //! fence cases at the end drive `flush` and `poll` themselves.
 
 use super::*;
-use crate::backend::{Call, NullBackend, ReadTarget, RecordingBackend, Twin};
+use crate::backend::{Call, DepthStencilRegion, NullBackend, ReadTarget, RecordingBackend, Twin};
 use kgpu_stream::RECORD_HEADER_SIZE;
 use kgpu_stream::{
     CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Encoder, MAX_SURFACE_DIM, StateBlock,
@@ -226,6 +226,23 @@ fn clear_and_readback_records_calls() {
     // The backend is handed the entry and the length the read fills, never
     // the guest extents: the GPU worker posts the bytes, and the kernel
     // worker writes them (ruling G5).
+    expected.extend(clear_and_read_calls(7, target(1, 0, 64)));
+    assert_eq!(exec.backend().calls, expected);
+}
+
+#[test]
+fn version_23_stream_from_an_already_linked_program_runs() {
+    // A GL program links the driver statically, so one linked before the
+    // version 24 bump keeps submitting version 23 streams. Their records are
+    // encoded as before, and the executor runs them unchanged.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let mut s = clear_and_read(7);
+    s[4..6].copy_from_slice(&kgpu_stream::KGPU_STREAM_MIN_VERSION.to_le_bytes());
+    let dst = [ext(0x2000, 64)];
+    let r = submit(7, 1, s.len(), &[(KGPU_ACCESS_WRITE, &dst)]);
+    assert_eq!(exec.answer(&r, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    let mut expected = vec![Call::CreateContext { context: 7 }];
     expected.extend(clear_and_read_calls(7, target(1, 0, 64)));
     assert_eq!(exec.backend().calls, expected);
 }
@@ -1265,6 +1282,42 @@ fn renderer_below_the_driver_s_limits_refuses_contexts() {
 }
 
 #[test]
+fn es3_limits_refuse_only_the_contexts_that_ask_for_them() {
+    // WebGL 2's own fragment minimum serves OpenGL ES 2.0 but is two
+    // vectors short of what an ES 3.0 context needs: a context that asks
+    // for ES 3.0's limits faults with ENOTSUP, named once, and the
+    // renderer keeps serving the rest.
+    let mut backend = RecordingBackend::new();
+    backend.parameters.push(((kgpu_stream::limits::GL_MAX_FRAGMENT_UNIFORM_VECTORS, 0), 224.0));
+    let mut exec = Executor::new(backend);
+    assert_eq!(create(&mut exec, 7), completion(CompletionKind::ContextReady, 7, 0, 0));
+    let es3 = stream(7, |e| e.command(&Command::RequireEs3Limits).unwrap());
+    assert_eq!(run(&mut exec, 7, 1, &es3), completion(CompletionKind::ContextLost, 7, 1, ENOTSUP));
+    let below = "kgpu: the renderer is below OpenGL ES 3.0 limit 0x8dfd[0] (has 224); it serves OpenGL ES 2.0 only";
+    assert_eq!(exec.backend().diags.iter().filter(|d| d.as_str() == below).count(), 1);
+    assert_eq!(create(&mut exec, 8), completion(CompletionKind::ContextReady, 8, 0, 0));
+    assert_eq!(run(&mut exec, 8, 1, &clear_and_read(8)), completion(CompletionKind::Retired, 8, 1, 0));
+    assert_eq!(create(&mut exec, 9), completion(CompletionKind::ContextReady, 9, 0, 0));
+    let es3 = stream(9, |e| e.command(&Command::RequireEs3Limits).unwrap());
+    assert_eq!(run(&mut exec, 9, 1, &es3), completion(CompletionKind::ContextLost, 9, 1, ENOTSUP));
+    assert_eq!(exec.backend().diags.iter().filter(|d| d.as_str() == below).count(), 1);
+
+    // A renderer that meets them is asked once.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let queried = exec.backend().parameter_queries;
+    let es3 = stream(7, |e| e.command(&Command::RequireEs3Limits).unwrap());
+    assert_eq!(run(&mut exec, 7, 1, &es3), completion(CompletionKind::Retired, 7, 1, 0));
+    assert_eq!(run(&mut exec, 7, 2, &es3), completion(CompletionKind::Retired, 7, 2, 0));
+    assert_eq!(exec.backend().parameter_queries, queried + kgpu_stream::REQUIRED_LIMITS_ES3.len());
+
+    // A version 23 stream cannot ask: the record is newer than it.
+    let mut old = stream(7, |e| e.command(&Command::RequireEs3Limits).unwrap());
+    old[4..6].copy_from_slice(&kgpu_stream::KGPU_STREAM_MIN_VERSION.to_le_bytes());
+    assert_faults_before_running(&old, EPROTO);
+}
+
+#[test]
 fn limits_are_checked_once_per_renderer() {
     let mut exec = recording();
     create(&mut exec, 7);
@@ -1827,8 +1880,8 @@ fn buffer_names_usages_and_sizes_follow_the_table() {
     assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::ContextLost, 7, 1, ENOENT));
     faults(&[Command::BufferCreate { buffer: 1 }, Command::BufferCreate { buffer: 1 }], EEXIST);
     faults(&[Command::BufferCreate { buffer: 0 }], EINVAL);
-    // A usage GLES 2.0 does not have, and a store past MAX_SIZE.
-    faults(&[Command::BufferCreate { buffer: 1 }, data(1, 1, 0x88E1)], EINVAL);
+    // A usage neither GLES 2.0 nor ES 3.0 has, and a store past MAX_SIZE.
+    faults(&[Command::BufferCreate { buffer: 1 }, data(1, 1, 0x88E3)], EINVAL);
     faults(&[Command::BufferCreate { buffer: 1 }, data(1, buf::MAX_SIZE + 1, buf::STATIC_DRAW)], EINVAL);
     // The largest store runs, and a destroyed name is unknown again.
     let mut exec = recording();
@@ -1891,13 +1944,21 @@ fn attach_unknown_object_faults() {
         ENOENT,
     );
     // Names, formats, sizes, attachment points, kinds, targets and levels
-    // outside GLES 2.0's are EINVAL; duplicates EEXIST.
+    // outside GLES 2.0's are EINVAL in a version 23 stream (OpenGL ES
+    // 3.0's are version 24's, `es3_framebuffer_records`); duplicates
+    // EEXIST.
+    let v23 = |commands: &[Command]| {
+        let mut s = encode(commands);
+        s[4..6].copy_from_slice(&23u16.to_le_bytes());
+        s
+    };
     assert_faults_before_running(&encode(&[rb_create(0)]), EINVAL);
     assert_faults_before_running(&encode(&[rb_create(1), rb_create(1)]), EEXIST);
     assert_faults_before_running(&encode(&[Command::FramebufferCreate { framebuffer: 0 }]), EINVAL);
     assert_faults_before_running(&encode(&[fb_create, fb_create]), EEXIST);
     // DEPTH24_STENCIL8: a WebGL 2 format, but no GLES 2.0 one.
-    assert_faults_before_running(&encode(&[rb_create(1), rb_storage(1, 0x88F0, 1, 1)]), EINVAL);
+    assert_faults_before_running(&v23(&[rb_create(1), rb_storage(1, 0x88F0, 1, 1)]), EINVAL);
+    assert_faults_before_running(&encode(&[rb_create(1), rb_storage(1, tex::RGB32F, 1, 1)]), EINVAL);
     // GL_OES_rgb8_rgba8's two formats are storage like Table 4.5's.
     let mut exec = recording();
     create(&mut exec, 7);
@@ -1915,7 +1976,8 @@ fn attach_unknown_object_faults() {
     assert_faults_before_running(&encode(&[rb_create(1), rb_storage(1, fb::RGB565, max + 1, 1)]), EINVAL);
     assert_faults_before_running(&encode(&[rb_create(1), rb_storage(1, fb::RGB565, 1, -1)]), EINVAL);
     let with_rb = |a: Command| encode(&[fb_create, rb_create(2), a]);
-    assert_faults_before_running(&with_rb(attach(1, 0x8CE1, fb::RENDERBUFFER, 2, fb::RENDERBUFFER)), EINVAL);
+    assert_faults_before_running(&v23(&[fb_create, rb_create(2), attach(1, 0x8CE1, fb::RENDERBUFFER, 2, fb::RENDERBUFFER)]), EINVAL);
+    assert_faults_before_running(&with_rb(attach(1, 0x8CE4, fb::RENDERBUFFER, 2, fb::RENDERBUFFER)), EINVAL);
     assert_faults_before_running(&with_rb(attach(1, fb::COLOR_ATTACHMENT0, 0x1234, 2, fb::RENDERBUFFER)), EINVAL);
     assert_faults_before_running(&with_rb(attach(1, fb::COLOR_ATTACHMENT0, fb::RENDERBUFFER, 2, tex::TEXTURE_2D)), EINVAL);
     assert_faults_before_running(&with_rb(attach(1, fb::COLOR_ATTACHMENT0, fb::NONE, 2, 0)), EINVAL);
@@ -1925,7 +1987,12 @@ fn attach_unknown_object_faults() {
         framebuffer: 1, attachment: fb::COLOR_ATTACHMENT0, kind: fb::TEXTURE, name: 2,
         target: tex::CUBE_MAP_POSITIVE_X, level: 1,
     });
-    assert_faults_before_running(&with_tex(level1), EINVAL);
+    assert_faults_before_running(&v23(&[fb_create, Command::TextureCreate { texture: 2, target: tex::TEXTURE_CUBE_MAP }, level1]), EINVAL);
+    let level99 = Command::FramebufferAttach(kgpu_stream::FramebufferAttach {
+        framebuffer: 1, attachment: fb::COLOR_ATTACHMENT0, kind: fb::TEXTURE, name: 2,
+        target: tex::CUBE_MAP_POSITIVE_X, level: 99,
+    });
+    assert_faults_before_running(&with_tex(level99), EINVAL);
     // A valid cube-face attachment and a detach run.
     let mut exec = recording();
     create(&mut exec, 7);
@@ -1933,6 +2000,217 @@ fn attach_unknown_object_faults() {
     assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
     let s = encode(&[attach(1, fb::COLOR_ATTACHMENT0, fb::NONE, 0, 0)]);
     assert_eq!(run(&mut exec, 7, 2, &s), completion(CompletionKind::Retired, 7, 2, 0));
+}
+
+#[test]
+fn blit_invalidate_and_multisample_records() {
+    use kgpu_stream::{BlitFramebuffer, InvalidateFramebuffer, RenderbufferStorageMultisample, fb};
+    let surface = Command::SurfaceCreate { surface: 5, width: 8, height: 8, depth_bits: 24, stencil_bits: 8, format: 0 };
+    let blit = BlitFramebuffer {
+        read: 1, draw: 0, src: [0, 0, 4, 4], dst: [4, 8, 0, 4], mask: CLEAR_COLOR_BIT | CLEAR_DEPTH_BIT,
+        filter: tex::NEAREST, resolve: Default::default(),
+    };
+    let invalidate = InvalidateFramebuffer { framebuffer: 0, attachments: 0b110, x: 1, y: 2, w: 3, h: 4 };
+    let storage = RenderbufferStorageMultisample { renderbuffer: 3, samples: 4, internalformat: fb::RGBA8, width: 4, height: 4 };
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let s = encode(&[
+        surface,
+        Command::SurfaceBind { surface: 5 },
+        Command::FramebufferCreate { framebuffer: 1 },
+        rb_create(3),
+        Command::RenderbufferStorageMultisample(storage),
+        attach(1, fb::COLOR_ATTACHMENT0, fb::RENDERBUFFER, 3, fb::RENDERBUFFER),
+        Command::BlitFramebuffer(blit),
+        Command::InvalidateFramebuffer(invalidate),
+        Command::InvalidateFramebuffer(InvalidateFramebuffer { framebuffer: 1, attachments: 0b100001, ..invalidate }),
+    ]);
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    let calls = &exec.backend().calls;
+    let at = calls.iter().position(|c| matches!(c, Call::RenderbufferStorageMultisample { .. })).unwrap();
+    assert_eq!(calls[at], Call::RenderbufferStorageMultisample { context: 7, storage });
+    assert!(calls.contains(&Call::BlitFramebuffer { context: 7, blit }));
+    assert!(calls.contains(&Call::InvalidateFramebuffer { context: 7, invalidate }));
+    // Neither binds a framebuffer: the blit names both of its own.
+    assert!(!calls.iter().any(|c| matches!(c, Call::BindFramebuffer { .. })));
+
+    // Each violation faults before anything runs.
+    let fbo = Command::FramebufferCreate { framebuffer: 1 };
+    let with_surface = |c: Command| encode(&[surface, Command::SurfaceBind { surface: 5 }, fbo, c]);
+    // A blit of the surface with none bound, of an unknown framebuffer,
+    // with a mask or filter ES 3.0 refuses.
+    assert_faults_before_running(&encode(&[fbo, Command::BlitFramebuffer(blit)]), EINVAL);
+    assert_faults_before_running(&with_surface(Command::BlitFramebuffer(BlitFramebuffer { read: 2, ..blit })), ENOENT);
+    assert_faults_before_running(&with_surface(Command::BlitFramebuffer(BlitFramebuffer { mask: 0, ..blit })), EINVAL);
+    assert_faults_before_running(
+        &with_surface(Command::BlitFramebuffer(BlitFramebuffer { filter: tex::LINEAR, ..blit })),
+        EINVAL,
+    );
+    // A resolve reaches the backend whole; one that names no depth format
+    // for a mask with depth faults.
+    let resolve =
+        kgpu_stream::BlitResolve { width: 4, height: 4, color: fb::RGBA8, depth: tex::DEPTH24_STENCIL8, stencil: 0 };
+    let resolved = BlitFramebuffer { resolve, ..blit };
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let s = encode(&[surface, Command::SurfaceBind { surface: 5 }, fbo, Command::BlitFramebuffer(resolved)]);
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    assert!(exec.backend().calls.contains(&Call::BlitFramebuffer { context: 7, blit: resolved }));
+    let no_depth = kgpu_stream::BlitResolve { depth: 0, ..resolve };
+    assert_faults_before_running(
+        &with_surface(Command::BlitFramebuffer(BlitFramebuffer { resolve: no_depth, ..blit })),
+        EINVAL,
+    );
+    // An invalidation of the surface's fourth point, of a negative size,
+    // of the surface with none bound, of an unknown framebuffer.
+    let inv = |i: InvalidateFramebuffer| Command::InvalidateFramebuffer(i);
+    assert_faults_before_running(&with_surface(inv(InvalidateFramebuffer { attachments: 0b1000, ..invalidate })), EINVAL);
+    assert_faults_before_running(&with_surface(inv(InvalidateFramebuffer { w: -1, ..invalidate })), EINVAL);
+    assert_faults_before_running(&encode(&[inv(invalidate)]), EINVAL);
+    assert_faults_before_running(&encode(&[inv(InvalidateFramebuffer { framebuffer: 4, ..invalidate })]), ENOENT);
+    // Multisampled storage of an integer format, of more samples than
+    // MAX_SAMPLES, of none, past the size limit, of an unknown renderbuffer.
+    let ms = |r: RenderbufferStorageMultisample| encode(&[rb_create(3), Command::RenderbufferStorageMultisample(r)]);
+    assert_faults_before_running(&ms(RenderbufferStorageMultisample { internalformat: tex::RGBA8UI, ..storage }), EINVAL);
+    assert_faults_before_running(&ms(RenderbufferStorageMultisample { samples: 5, ..storage }), EINVAL);
+    assert_faults_before_running(&ms(RenderbufferStorageMultisample { samples: 0, ..storage }), EINVAL);
+    let max = kgpu_stream::limits::MAX_RENDERBUFFER_SIZE;
+    assert_faults_before_running(&ms(RenderbufferStorageMultisample { width: max + 1, ..storage }), EINVAL);
+    assert_faults_before_running(&encode(&[Command::RenderbufferStorageMultisample(storage)]), ENOENT);
+    // A version 23 stream has none of them.
+    let mut s = encode(&[rb_create(3), Command::RenderbufferStorageMultisample(storage)]);
+    s[4..6].copy_from_slice(&23u16.to_le_bytes());
+    assert_faults_before_running(&s, EPROTO);
+}
+
+#[test]
+fn es3_framebuffer_records() {
+    use kgpu_stream::{ClearBuffer, FramebufferAttachLayer, fb};
+    let fb_create = Command::FramebufferCreate { framebuffer: 1 };
+    let array = Command::TextureCreate { texture: 2, target: tex::TEXTURE_2D_ARRAY };
+    let layer = |attachment, texture, level, layer| {
+        Command::FramebufferAttachLayer(FramebufferAttachLayer { framebuffer: 1, attachment, texture, level, layer })
+    };
+    let buffers = |draw, read| Command::FramebufferBuffers { framebuffer: 1, draw, read };
+    let color = ClearBuffer { buffer: fb::CLEAR_COLOR, drawbuffer: 2, kind: fb::CLEAR_UINT, value: [1, 2, 3, 4], depth: 0.0, stencil: 0 };
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let s = encode(&[
+        fb_create,
+        array,
+        rb_create(3),
+        rb_storage(3, tex::RGBA32UI, 4, 4),
+        layer(fb::COLOR_ATTACHMENT2, 2, 1, 5),
+        attach(1, fb::COLOR_ATTACHMENT3, fb::RENDERBUFFER, 3, fb::RENDERBUFFER),
+        buffers(0b1101, fb::COLOR_ATTACHMENT3),
+        Command::FramebufferBind { framebuffer: 1 },
+        Command::ClearBuffer(color),
+        layer(fb::COLOR_ATTACHMENT2, 0, 0, 0),
+    ]);
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    assert_eq!(
+        exec.backend().calls[5..],
+        [
+            Call::FramebufferAttachLayer {
+                context: 7,
+                attach: FramebufferAttachLayer { framebuffer: 1, attachment: fb::COLOR_ATTACHMENT2, texture: 2, level: 1, layer: 5 },
+            },
+            Call::FramebufferAttach {
+                context: 7,
+                attach: kgpu_stream::FramebufferAttach {
+                    framebuffer: 1, attachment: fb::COLOR_ATTACHMENT3, kind: fb::RENDERBUFFER, name: 3,
+                    target: fb::RENDERBUFFER, level: 0,
+                },
+            },
+            Call::FramebufferBuffers { context: 7, framebuffer: 1, draw: 0b1101, read: fb::COLOR_ATTACHMENT3 },
+            Call::BindFramebuffer { context: 7, framebuffer: 1 },
+            Call::ClearBuffer { context: 7, clear: color },
+            Call::FramebufferAttachLayer {
+                context: 7,
+                attach: FramebufferAttachLayer { framebuffer: 1, attachment: fb::COLOR_ATTACHMENT2, texture: 0, level: 0, layer: 0 },
+            },
+        ]
+    );
+    // Destroying a texture attached by layer detaches it first.
+    let s = encode(&[layer(fb::COLOR_ATTACHMENT1, 2, 0, 0), Command::TextureDestroy { texture: 2 }]);
+    assert_eq!(run(&mut exec, 7, 2, &s), completion(CompletionKind::Retired, 7, 2, 0));
+    let calls = &exec.backend().calls;
+    assert!(calls.iter().any(|c| *c == Call::FramebufferAttach {
+        context: 7,
+        attach: kgpu_stream::FramebufferAttach {
+            framebuffer: 1, attachment: fb::COLOR_ATTACHMENT1, kind: fb::NONE, name: 0, target: 0, level: 0,
+        },
+    }));
+
+    // Each violation faults before anything runs.
+    let with = |c: Command| encode(&[fb_create, array, c]);
+    // A layer past the level's depth, a level past the target's, a 2D
+    // texture, an unknown texture, a detach with a level.
+    let max_depth = tex::max_depth(tex::TEXTURE_2D_ARRAY, 0).unwrap();
+    assert_faults_before_running(&with(layer(fb::COLOR_ATTACHMENT0, 2, 0, max_depth)), EINVAL);
+    assert_faults_before_running(&with(layer(fb::COLOR_ATTACHMENT0, 2, 0, -1)), EINVAL);
+    assert_faults_before_running(&with(layer(fb::COLOR_ATTACHMENT0, 2, 99, 0)), EINVAL);
+    assert_faults_before_running(&with(layer(fb::COLOR_ATTACHMENT0, 9, 0, 0)), ENOENT);
+    assert_faults_before_running(&with(layer(fb::COLOR_ATTACHMENT0, 0, 1, 0)), EINVAL);
+    assert_faults_before_running(&with(layer(0x8CE4, 2, 0, 0)), EINVAL);
+    assert_faults_before_running(
+        &encode(&[fb_create, Command::TextureCreate { texture: 2, target: tex::TEXTURE_2D }, layer(fb::COLOR_ATTACHMENT0, 2, 0, 0)]),
+        EINVAL,
+    );
+    // Draw buffers past the four color attachments, a read buffer that is
+    // no color attachment, an unknown framebuffer.
+    assert_faults_before_running(&with(buffers(0b10000, fb::READ_NONE)), EINVAL);
+    assert_faults_before_running(&with(buffers(1, fb::COLOR_ATTACHMENT0 + 4)), EINVAL);
+    assert_faults_before_running(&with(buffers(1, fb::DEPTH_ATTACHMENT)), EINVAL);
+    assert_faults_before_running(&encode(&[buffers(1, fb::READ_NONE)]), ENOENT);
+    // A clear record outside its rules, or with no target bound.
+    let clear = |c: ClearBuffer| encode(&[fb_create, Command::FramebufferBind { framebuffer: 1 }, Command::ClearBuffer(c)]);
+    assert_faults_before_running(&clear(ClearBuffer { drawbuffer: 4, ..color }), EINVAL);
+    assert_faults_before_running(&clear(ClearBuffer { buffer: fb::CLEAR_DEPTH, ..color }), EINVAL);
+    assert_faults_before_running(&encode(&[Command::ClearBuffer(color)]), EINVAL);
+    // A version 23 stream has none of them, nor OpenGL ES 3.0's read types.
+    let mut s = encode(&[fb_create, buffers(1, fb::READ_NONE)]);
+    s[4..6].copy_from_slice(&23u16.to_le_bytes());
+    assert_faults_before_running(&s, EPROTO);
+}
+
+#[test]
+fn es3_read_types_size_their_reads() {
+    use kgpu_stream::fb;
+    // An unsigned integer read writes 16 bytes a pixel, a packed one 4.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let s = encode(&[
+        Command::FramebufferCreate { framebuffer: 1 },
+        Command::FramebufferBind { framebuffer: 1 },
+        Command::ReadPixels { x: 0, y: 0, w: 2, h: 2, type_: tex::UNSIGNED_INT, buffer: 0 },
+    ]);
+    let small = [ext(0x2000, 63)];
+    let r = submit(7, 1, s.len(), &[(KGPU_ACCESS_WRITE, &small)]);
+    assert_eq!(exec.answer(&r, &s).kind, CompletionKind::ContextLost);
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let dst = [ext(0x2000, 64)];
+    let r = submit(7, 1, s.len(), &[(KGPU_ACCESS_WRITE, &dst)]);
+    assert_eq!(exec.answer(&r, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    assert!(exec.backend().calls.iter().any(|c| matches!(c, Call::ReadPixels { type_: tex::UNSIGNED_INT, .. })));
+    // A packed read fits w*h*4.
+    let s = encode(&[Command::ReadPixels { x: 0, y: 0, w: 2, h: 2, type_: tex::UNSIGNED_INT_2_10_10_10_REV, buffer: 0 }]);
+    let exact = [ext(0x2000, 16)];
+    let r = submit(7, 2, s.len(), &[(KGPU_ACCESS_WRITE, &exact)]);
+    assert_eq!(exec.answer(&r, &s), completion(CompletionKind::Retired, 7, 2, 0));
+    // Into a pack buffer, an integer read's offset is a multiple of 4.
+    let pack = |offset| Command::ReadPixelsToBuffer(kgpu_stream::ReadPixelsToBuffer {
+        x: 0, y: 0, w: 1, h: 1, type_: tex::INT, buffer: 4, offset, stride: 16, flip: false,
+    });
+    let with_buffer = |c| encode(&[
+        Command::FramebufferCreate { framebuffer: 1 }, Command::FramebufferBind { framebuffer: 1 },
+        Command::BufferCreate { buffer: 4 },
+        Command::BufferData { buffer: 4, size: 64, usage: buf::STATIC_DRAW, src: buf::NO_SOURCE, target: buf::ARRAY_BUFFER, src_offset: 0 },
+        c,
+    ]);
+    assert_faults_before_running(&with_buffer(pack(2)), EINVAL);
+    let _ = fb::read_unit(tex::INT);
 }
 
 #[test]
@@ -2489,7 +2767,10 @@ fn vertex_records_follow_webgl() {
         (AttribPointer { size: 0, ..base }, EINVAL),
         (AttribPointer { size: 5, ..base }, EINVAL),
         (AttribPointer { type_: vtx::FIXED, ..base }, EINVAL),
-        (AttribPointer { type_: 0x1404, ..base }, EINVAL),
+        (AttribPointer { type_: 0x140D, ..base }, EINVAL),
+        (AttribPointer { type_: vtx::INT_2_10_10_10_REV, size: 3, ..base }, EINVAL),
+        (AttribPointer { type_: vtx::HALF_FLOAT, offset: 1, ..base }, EINVAL),
+        (AttribPointer { type_: vtx::UNSIGNED_INT_2_10_10_10_REV, size: 4, stride: 6, ..base }, EINVAL),
         (AttribPointer { stride: 256, type_: vtx::UNSIGNED_BYTE, ..base }, EINVAL),
         (AttribPointer { stride: -4, ..base }, EINVAL),
         (AttribPointer { stride: 6, ..base }, EINVAL),
@@ -2508,11 +2789,21 @@ fn vertex_records_follow_webgl() {
         AttribPointer { stride: 255, type_: vtx::UNSIGNED_BYTE, ..base },
         AttribPointer { offset: 2, type_: vtx::SHORT, stride: 254, ..base },
         AttribPointer { index: vtx::MAX_ATTRIBS - 1, size: 1, normalized: true, ..base },
+        AttribPointer { type_: vtx::HALF_FLOAT, offset: 2, stride: 6, size: 3, ..base },
+        AttribPointer { type_: vtx::INT_2_10_10_10_REV, size: 4, normalized: true, stride: 4, ..base },
+        AttribPointer { type_: vtx::UNSIGNED_INT, size: 2, offset: 4, ..base },
     ] {
         let mut exec = recording();
         create(&mut exec, 7);
         let s = encode(&[Command::BufferCreate { buffer: 1 }, Command::AttribPointer(p), Command::BufferDestroy { buffer: 1 }]);
         assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0), "{p:?}");
+    }
+    // ES 3.0's types are newer than a version 23 stream.
+    for type_ in vtx::ES3_TYPES {
+        let p = AttribPointer { type_, size: 4, ..base };
+        let mut old = with(p);
+        old[4..6].copy_from_slice(&kgpu_stream::KGPU_STREAM_MIN_VERSION.to_le_bytes());
+        assert_faults_before_running(&old, EINVAL);
     }
 }
 
@@ -2545,17 +2836,43 @@ fn disabled_array_uses_current_value() {
 /// A program's sources at 0x100 and 0x200 of the recording backend's
 /// guest memory, and its interface table at 0x400, as entries 0, 1 and 2.
 fn program_memory(exec: &mut Executor<RecordingBackend>, attributes: &[(u32, &str)], uniforms: &[(u32, &str, u32)]) -> [Extent; 3] {
-    let len = kgpu_stream::prog::interface_len(attributes, uniforms).unwrap();
+    program_memory_capturing(exec, attributes, uniforms, &[])
+}
+
+/// `program_memory` with a table that also names captured varyings.
+fn program_memory_capturing(
+    exec: &mut Executor<RecordingBackend>,
+    attributes: &[(u32, &str)],
+    uniforms: &[(u32, &str, u32)],
+    varyings: &[&str],
+) -> [Extent; 3] {
+    let len = kgpu_stream::prog::interface_len(attributes, uniforms, varyings, &[]).unwrap();
     let guest = &mut exec.backend_mut().guest;
     guest.resize(0x400 + len, 0);
     guest[0x100..0x108].copy_from_slice(b"vertex!!");
     guest[0x200..0x206].copy_from_slice(b"frag!!");
-    kgpu_stream::prog::write_interface(&mut guest[0x400..0x400 + len], attributes, uniforms);
+    kgpu_stream::prog::write_interface(&mut guest[0x400..0x400 + len], attributes, uniforms, varyings, &[]);
     [ext(0x100, 8), ext(0x200, 6), ext(0x400, len as u32)]
 }
 
 fn create_program(program: u32, attributes: u32, uniforms: u32) -> Command {
-    Command::ProgramCreate(kgpu_stream::ProgramCreate { program, vertex: 0, fragment: 1, interface: 2, attributes, uniforms })
+    capturing_program(program, attributes, uniforms, 0, 0)
+}
+
+/// `create_program` of a program capturing `varyings` in `mode`: a
+/// `ProgramCreateEs3` record unless both are 0.
+fn capturing_program(program: u32, attributes: u32, uniforms: u32, varyings: u32, mode: u32) -> Command {
+    Command::ProgramCreate(kgpu_stream::ProgramCreate {
+        program,
+        vertex: 0,
+        fragment: 1,
+        interface: 2,
+        attributes,
+        uniforms,
+        varyings,
+        mode,
+        blocks: 0,
+    })
 }
 
 fn run_program(exec: &mut Executor<RecordingBackend>, seqno: u64, commands: &[Command], memory: &[Extent; 3]) -> Completion {
@@ -2588,6 +2905,9 @@ fn use_and_destroy_lifecycle() {
                 fragment: vec![ext(0x200, 6)],
                 attributes: owned(&attributes),
                 uniforms: uniforms.iter().map(|&(l, n, _)| (l, n.to_string())).collect(),
+                varyings: vec![],
+                mode: 0,
+                blocks: vec![],
             },
             Call::UseProgram { context: 7, program: 5 },
         ]
@@ -2638,7 +2958,8 @@ fn malformed_program_records_fault_before_running() {
         (create_program(5, 17, 0), None, EINVAL),
         (
             Command::ProgramCreate(kgpu_stream::ProgramCreate {
-                program: 5, vertex: 3, fragment: 1, interface: 2, attributes: 1, uniforms: 1,
+                program: 5, vertex: 3, fragment: 1, interface: 2, attributes: 1, uniforms: 1, varyings: 0, mode: 0,
+                blocks: 0,
             }),
             None,
             EINVAL,
@@ -2673,6 +2994,70 @@ fn malformed_program_records_fault_before_running() {
     let next = kgpu_stream::prog::MAX_PROGRAMS as u32 + 1;
     let last = run_program(&mut exec, seqno + 1, &[create_program(next, 1, 1)], &memory);
     assert_eq!(last, completion(CompletionKind::ContextLost, 7, seqno + 1, ENOSPC));
+}
+
+#[test]
+fn feedback_programs_give_the_backend_their_varyings() {
+    // A ProgramCreateEs3 record's table names the captured varyings
+    // after its uniforms; the backend gets them, in capture order, with
+    // the buffer mode, to set before the link.
+    use kgpu_stream::prog::{INTERLEAVED_ATTRIBS, SEPARATE_ATTRIBS};
+    let attributes = [(0, "_kpos")];
+    let uniforms = [(0, "_ku", uni::FLOAT)];
+    let varyings = ["gl_Position", "_kv", "_ka[2]"];
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let memory = program_memory_capturing(&mut exec, &attributes, &uniforms, &varyings);
+    let commands = [capturing_program(5, 1, 1, 3, INTERLEAVED_ATTRIBS), Command::ProgramUse { program: 5 }];
+    assert_eq!(run_program(&mut exec, 1, &commands, &memory), completion(CompletionKind::Retired, 7, 1, 0));
+    assert_eq!(
+        calls_after(&exec, 1)[0],
+        Call::CreateProgram {
+            context: 7,
+            program: 5,
+            vertex: vec![ext(0x100, 8)],
+            fragment: vec![ext(0x200, 6)],
+            attributes: vec![(0, "_kpos".to_string())],
+            uniforms: vec![(0, "_ku".to_string())],
+            varyings: varyings.iter().map(|v| v.to_string()).collect(),
+            mode: INTERLEAVED_ATTRIBS,
+            blocks: vec![],
+        }
+    );
+    // Separate buffers take at most MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS
+    // varyings; a count the table does not hold, or a name it refuses,
+    // faults before anything runs.
+    let five = ["_ka", "_kb", "_kc", "_kd", "_ke"];
+    for (names, command, edit) in [
+        (&five[..], capturing_program(5, 1, 1, 5, SEPARATE_ATTRIBS), None),
+        (&five[..4], capturing_program(5, 1, 1, 4, SEPARATE_ATTRIBS), Some(b'-')),
+        (&varyings[..2], capturing_program(5, 1, 1, 3, INTERLEAVED_ATTRIBS), None),
+        (&varyings[..], capturing_program(5, 1, 1, 65, INTERLEAVED_ATTRIBS), None),
+    ] {
+        let mut exec = recording();
+        create(&mut exec, 7);
+        let memory = program_memory_capturing(&mut exec, &attributes, &uniforms, names);
+        if let Some(byte) = edit {
+            // The first varying's name, the last name in the table but
+            // for those after it.
+            let len = memory[2].len as usize;
+            let tail: usize = names[1..].iter().map(|n| n.len() + 1).sum();
+            let at = 0x400 + len - tail - names[0].len() - 1;
+            exec.backend_mut().guest[at] = byte;
+        }
+        let before = exec.backend().calls.len();
+        let commands = [Command::BufferCreate { buffer: 1 }, command];
+        assert_eq!(
+            run_program(&mut exec, 1, &commands, &memory),
+            completion(CompletionKind::ContextLost, 7, 1, EINVAL),
+            "{command:?}"
+        );
+        assert_eq!(calls_after(&exec, before), [Call::DestroyContext { context: 7 }], "{command:?}");
+    }
+    // A version 23 stream cannot carry one.
+    let mut old = encode(&[capturing_program(5, 1, 1, 1, SEPARATE_ATTRIBS)]);
+    old[4..6].copy_from_slice(&kgpu_stream::KGPU_STREAM_MIN_VERSION.to_le_bytes());
+    assert_faults_before_running(&old, EPROTO);
 }
 
 #[test]
@@ -2806,9 +3191,51 @@ fn uniform_data_uploads_inline_and_staged() {
 }
 
 #[test]
+fn es3_uniform_types_need_a_version_24_stream() {
+    // OpenGL ES 3.0's unsigned and non-square matrix uniforms upload as any
+    // other type does, in a version 24 stream; a version 23 stream, which
+    // only a driver without them writes, may not name them.
+    use kgpu_stream::uni::{FLOAT_MAT2x3, INLINE, UNSIGNED_INT_VEC2};
+    let uniforms = [(0, "_ku", UNSIGNED_INT_VEC2), (1, "_km", FLOAT_MAT2x3)];
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let memory = program_memory(&mut exec, &[], &uniforms);
+    let matrix: Vec<u32> = (1..=6).map(|i| (i as f32).to_bits()).collect();
+    let commands = [
+        create_program(5, 0, 2),
+        uniform(5, 0, 1, UNSIGNED_INT_VEC2, INLINE, &[7, u32::MAX]),
+        uniform(5, 1, 1, FLOAT_MAT2x3, INLINE, &matrix),
+    ];
+    assert_eq!(run_program(&mut exec, 1, &commands, &memory), completion(CompletionKind::Retired, 7, 1, 0));
+    assert_eq!(
+        calls_after(&exec, 1)[1..],
+        [
+            Call::Uniform {
+                context: 7,
+                program: 5,
+                location: 0,
+                count: 1,
+                type_: UNSIGNED_INT_VEC2,
+                values: vec![7, u32::MAX],
+            },
+            Call::Uniform { context: 7, program: 5, location: 1, count: 1, type_: FLOAT_MAT2x3, values: matrix },
+        ]
+    );
+
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let memory = program_memory(&mut exec, &[], &uniforms);
+    let mut s = encode(&[create_program(5, 0, 2)]);
+    s[4..6].copy_from_slice(&kgpu_stream::KGPU_STREAM_MIN_VERSION.to_le_bytes());
+    let tables: &[(u32, &[Extent])] =
+        &[(KGPU_ACCESS_READ, &memory[0..1]), (KGPU_ACCESS_READ, &memory[1..2]), (KGPU_ACCESS_READ, &memory[2..3])];
+    assert_eq!(run_with(&mut exec, 1, &s, tables), completion(CompletionKind::ContextLost, 7, 1, EINVAL));
+}
+
+#[test]
 fn malformed_uniform_data_faults_before_running() {
-    // Each upload is checked before anything runs: a live program, a GLES
-    // 2.0 uniform type, a count of elements whose every location the
+    // Each upload is checked before anything runs: a live program, a
+    // uniform type, a count of elements whose every location the
     // program's interface table holds, and values inline exactly when
     // they fit the record, else in a READ entry holding them.
     use kgpu_stream::uni::{FLOAT, FLOAT_MAT4, FLOAT_VEC4, INLINE, SAMPLER_2D};
@@ -2965,6 +3392,138 @@ fn draw_ready() -> Executor<RecordingBackend> {
 }
 
 #[test]
+fn uniform_buffer_bindings_serve_the_next_draw_only() {
+    use kgpu_stream::draw;
+    let mut exec = draw_ready();
+    let before = exec.backend().calls.len();
+    let tri = Command::Draw { mode: draw::TRIANGLES, first: 0, count: 3 };
+    let bind = |index, buffer, offset, size| Command::UniformBufferBind { index, buffer, offset, size };
+    let call = |index, buffer, offset, size| Call::UniformBuffer { context: 7, index, buffer, offset, size };
+    let element = Command::BufferData {
+        buffer: 4,
+        size: 512,
+        usage: buf::STATIC_DRAW,
+        src: buf::NO_SOURCE,
+        target: buf::ELEMENT_ARRAY_BUFFER,
+        src_offset: 0,
+    };
+    let commands = [
+        Command::BufferCreate { buffer: 4 },
+        element,
+        bind(0, 2, 0, 8),
+        bind(23, 4, 256, 256),
+        tri,
+        // Nothing stays bound for a later draw.
+        tri,
+        // A binding no draw follows is undone at the run's end.
+        bind(5, 2, 0, 4),
+    ];
+    assert_eq!(run(&mut exec, 7, 2, &encode(&commands)), completion(CompletionKind::Retired, 7, 2, 0));
+    assert_eq!(
+        calls_after(&exec, before),
+        [
+            Call::CreateBuffer { context: 7, buffer: 4, twin: Twin::Element },
+            Call::BufferData {
+                context: 7,
+                buffer: 4,
+                twin: Twin::Element,
+                size: 512,
+                usage: buf::STATIC_DRAW,
+                src: None,
+            },
+            call(0, 2, 0, 8),
+            // A block reads the other-data twin, seeded from the element
+            // one (Ruling S15).
+            Call::CreateBuffer { context: 7, buffer: 4, twin: Twin::Other },
+            Call::SeedBuffer { context: 7, buffer: 4, from: Twin::Element, size: 512, usage: buf::STATIC_DRAW },
+            call(23, 4, 256, 256),
+            Call::Draw { context: 7, mode: draw::TRIANGLES, first: 0, count: 3 },
+            call(0, 0, 0, 0),
+            call(23, 0, 0, 0),
+            Call::Draw { context: 7, mode: draw::TRIANGLES, first: 0, count: 3 },
+            call(5, 2, 0, 4),
+            call(5, 0, 0, 0),
+        ]
+    );
+    // Each malformed binding faults before anything runs: a point past
+    // MAX_UNIFORM_BUFFER_BINDINGS, an offset off the alignment, an empty
+    // range, one past the store, and an unknown buffer.
+    for (command, status) in [
+        (bind(24, 2, 0, 8), EINVAL),
+        (bind(0, 8, 128, 4), EINVAL),
+        (bind(0, 2, 0, 0), EINVAL),
+        (bind(0, 2, 0, 9), EINVAL),
+        (bind(0, 8, 256, 257), EINVAL),
+        (bind(0, 9, 0, 4), ENOENT),
+    ] {
+        let mut exec = draw_ready();
+        let before = exec.backend().calls.len();
+        let s = encode(&[Command::BufferCreate { buffer: 8 }, data(8, 512, buf::STATIC_DRAW, buf::NO_SOURCE), command]);
+        assert_eq!(run(&mut exec, 7, 2, &s), completion(CompletionKind::ContextLost, 7, 2, status), "{command:?}");
+        assert_eq!(calls_after(&exec, before), [Call::DestroyContext { context: 7 }], "{command:?}");
+    }
+}
+
+#[test]
+fn programs_give_the_backend_their_uniform_blocks() {
+    // A ProgramCreateEs3 record's table names the blocks after any
+    // captured varyings, in block order: the backend binds block i to
+    // point i.
+    let attributes = [(0, "_kpos")];
+    let uniforms = [(0, "_ku", uni::FLOAT)];
+    let blocks = ["_kB", "_kA[0]", "_kA[1]"];
+    let ready = || {
+        let mut exec = recording();
+        create(&mut exec, 7);
+        let len = kgpu_stream::prog::interface_len(&attributes, &uniforms, &["_kv"], &blocks).unwrap();
+        let guest = &mut exec.backend_mut().guest;
+        guest.resize(0x400 + len, 0);
+        guest[0x100..0x108].copy_from_slice(b"vertex!!");
+        guest[0x200..0x206].copy_from_slice(b"frag!!");
+        kgpu_stream::prog::write_interface(&mut guest[0x400..0x400 + len], &attributes, &uniforms, &["_kv"], &blocks);
+        (exec, [ext(0x100, 8), ext(0x200, 6), ext(0x400, len as u32)])
+    };
+    let (mut exec, memory) = ready();
+    let create = |varyings, mode, blocks| {
+        Command::ProgramCreate(kgpu_stream::ProgramCreate {
+            program: 5,
+            vertex: 0,
+            fragment: 1,
+            interface: 2,
+            attributes: 1,
+            uniforms: 1,
+            varyings,
+            mode,
+            blocks,
+        })
+    };
+    let interleaved = kgpu_stream::prog::INTERLEAVED_ATTRIBS;
+    let retired = completion(CompletionKind::Retired, 7, 1, 0);
+    assert_eq!(run_program(&mut exec, 1, &[create(1, interleaved, 3)], &memory), retired);
+    assert_eq!(
+        calls_after(&exec, 1),
+        [Call::CreateProgram {
+            context: 7,
+            program: 5,
+            vertex: vec![ext(0x100, 8)],
+            fragment: vec![ext(0x200, 6)],
+            attributes: vec![(0, "_kpos".to_string())],
+            uniforms: vec![(0, "_ku".to_string())],
+            varyings: vec!["_kv".to_string()],
+            mode: interleaved,
+            blocks: blocks.iter().map(|b| b.to_string()).collect(),
+        }]
+    );
+    // A count the table does not hold, or past MAX_BLOCKS, faults before
+    // anything runs.
+    for command in [create(1, interleaved, 4), create(0, 0, kgpu_stream::prog::MAX_BLOCKS + 1)] {
+        let (mut exec, memory) = ready();
+        let lost = completion(CompletionKind::ContextLost, 7, 1, EINVAL);
+        assert_eq!(run_program(&mut exec, 1, &[command], &memory), lost);
+    }
+}
+
+#[test]
 fn draw_records_follow_webgl() {
     use kgpu_stream::{DrawState, draw};
     let mut exec = draw_ready();
@@ -3015,7 +3574,7 @@ fn draw_records_follow_webgl() {
     let no_width = DrawState { line_width: 0.0, ..DrawState::INITIAL };
     let nan_offset = DrawState { polygon_offset: [f32::NAN, 0.0], ..DrawState::INITIAL };
     let infinite_offset = DrawState { polygon_offset: [0.0, f32::INFINITY], ..DrawState::INITIAL };
-    let saturate_dst = DrawState { blend_func: [draw::ONE, draw::SRC_ALPHA_SATURATE, draw::ONE, draw::ZERO], ..DrawState::INITIAL };
+    let bad_equation = DrawState { blend_equation: [draw::MAX, 0x8009], ..DrawState::INITIAL };
     let tri = |first, count| Command::Draw { mode: draw::TRIANGLES, first, count };
     let indexed = |count, type_, buffer, offset| Command::DrawIndexed { mode: draw::TRIANGLES, count, type_, buffer, offset };
     for (command, status) in [
@@ -3027,7 +3586,7 @@ fn draw_records_follow_webgl() {
         (Command::DrawState(no_width), EINVAL),
         (Command::DrawState(nan_offset), EINVAL),
         (Command::DrawState(infinite_offset), EINVAL),
-        (Command::DrawState(saturate_dst), EINVAL),
+        (Command::DrawState(bad_equation), EINVAL),
         (Command::TextureBind { unit: 32, target: tex::TEXTURE_2D, texture: 0 }, EINVAL),
         (Command::TextureBind { unit: 0, target: 0x0de0, texture: 0 }, EINVAL),
         (Command::TextureBind { unit: 0, target: tex::TEXTURE_CUBE_MAP, texture: 3 }, EINVAL),
@@ -3092,6 +3651,72 @@ fn deferred(exec: &mut Executor<RecordingBackend>, context: u32, seqno: u64, s: 
 
 fn retired(context: u32, seqno: u64) -> Completion {
     completion(CompletionKind::Retired, context, seqno, 0)
+}
+
+
+#[test]
+fn black_textures_of_each_sampler_kind() {
+    // Version 24: an integer, unsigned integer or shadow sampler's black
+    // texture reaches the backend as the kind the driver chose, on a unit
+    // of any target; float black stays TextureBind's texture 0.
+    use kgpu_stream::uni::SampleKind;
+    let mut exec = draw_ready();
+    let before = exec.backend().calls.len();
+    let commands = [
+        Command::TextureBindBlack { unit: 31, target: tex::TEXTURE_2D, kind: SampleKind::Int as u32 },
+        Command::TextureBindBlack { unit: 1, target: tex::TEXTURE_CUBE_MAP, kind: SampleKind::Uint as u32 },
+        Command::TextureBindBlack { unit: 2, target: tex::TEXTURE_2D, kind: SampleKind::Shadow as u32 },
+        Command::TextureBindBlack { unit: 3, target: tex::TEXTURE_3D, kind: SampleKind::Int as u32 },
+        Command::TextureBindBlack { unit: 4, target: tex::TEXTURE_2D_ARRAY, kind: SampleKind::Shadow as u32 },
+    ];
+    assert_eq!(run(&mut exec, 7, 2, &encode(&commands)), completion(CompletionKind::Retired, 7, 2, 0));
+    assert_eq!(
+        calls_after(&exec, before),
+        [
+            Call::TextureBindBlack { context: 7, unit: 31, target: tex::TEXTURE_2D, kind: 1 },
+            Call::TextureBindBlack { context: 7, unit: 1, target: tex::TEXTURE_CUBE_MAP, kind: 2 },
+            Call::TextureBindBlack { context: 7, unit: 2, target: tex::TEXTURE_2D, kind: 3 },
+            Call::TextureBindBlack { context: 7, unit: 3, target: tex::TEXTURE_3D, kind: 1 },
+            Call::TextureBindBlack { context: 7, unit: 4, target: tex::TEXTURE_2D_ARRAY, kind: 3 },
+        ]
+    );
+    // A unit past the last, a target no unit binds, and the float kind or
+    // no kind at all fault before anything runs.
+    for command in [
+        Command::TextureBindBlack { unit: 32, target: tex::TEXTURE_2D, kind: 1 },
+        Command::TextureBindBlack { unit: 0, target: tex::CUBE_MAP_POSITIVE_X, kind: 1 },
+        Command::TextureBindBlack { unit: 0, target: tex::TEXTURE_2D, kind: SampleKind::Float as u32 },
+        Command::TextureBindBlack { unit: 0, target: tex::TEXTURE_2D, kind: 4 },
+    ] {
+        let mut exec = draw_ready();
+        let before = exec.backend().calls.len();
+        let s = encode(&[Command::BufferCreate { buffer: 8 }, command]);
+        assert_eq!(run(&mut exec, 7, 2, &s), completion(CompletionKind::ContextLost, 7, 2, EINVAL), "{command:?}");
+        assert_eq!(calls_after(&exec, before), [Call::DestroyContext { context: 7 }], "{command:?}");
+    }
+}
+
+#[test]
+fn es3_sampler_uniforms_name_units_webgl_takes() {
+    // OpenGL ES 3.0's sampler types upload a texture unit as sampler2D
+    // does, below MAX_COMBINED_TEXTURE_IMAGE_UNITS, in a version 24 stream.
+    use kgpu_stream::uni::{INLINE, INT_SAMPLER_2D, SAMPLER_2D_SHADOW, UNSIGNED_INT_SAMPLER_CUBE};
+    let uniforms = [(0, "_ki", INT_SAMPLER_2D), (1, "_ku", UNSIGNED_INT_SAMPLER_CUBE), (2, "_ks", SAMPLER_2D_SHADOW)];
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let memory = program_memory(&mut exec, &[], &uniforms);
+    let commands = [
+        create_program(5, 0, 3),
+        uniform(5, 0, 1, INT_SAMPLER_2D, INLINE, &[3]),
+        uniform(5, 1, 1, UNSIGNED_INT_SAMPLER_CUBE, INLINE, &[31]),
+        uniform(5, 2, 1, SAMPLER_2D_SHADOW, INLINE, &[0]),
+    ];
+    assert_eq!(run_program(&mut exec, 1, &commands, &memory), completion(CompletionKind::Retired, 7, 1, 0));
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let memory = program_memory(&mut exec, &[], &uniforms);
+    let commands = [create_program(5, 0, 3), uniform(5, 1, 1, UNSIGNED_INT_SAMPLER_CUBE, INLINE, &[32])];
+    assert_eq!(run_program(&mut exec, 1, &commands, &memory), completion(CompletionKind::ContextLost, 7, 1, EINVAL));
 }
 
 #[test]
@@ -3284,6 +3909,471 @@ fn readback_batch_retires_earlier_pending_batches_first() {
     exec.flush();
     assert_eq!(exec.poll(usize::MAX), [retired(1, 1), retired(2, 2)]);
     assert_eq!(exec.backend().fences_deleted, 1);
+}
+
+#[test]
+fn instancing_records_follow_webgl_2() {
+    use kgpu_stream::{AttribIPointer, draw};
+    // OpenGL ES 3.0's integer arrays and current values, divisors and
+    // instanced draws reach the backend as sent.
+    let mut exec = draw_ready();
+    let before = exec.backend().calls.len();
+    let ipointer = AttribIPointer { index: 1, buffer: 2, size: 2, type_: vtx::INT, stride: 8, offset: 0 };
+    let commands = [
+        Command::AttribIPointer(ipointer),
+        Command::AttribDivisor { index: 1, divisor: 3 },
+        Command::AttribCurrentI { index: 2, unsigned: true, value: [u32::MAX, 1, 2, 3] },
+        Command::AttribCurrentI { index: 3, unsigned: false, value: [(-5i32) as u32, 0, 0, 1] },
+        Command::DrawInstanced { mode: draw::TRIANGLES, first: 0, count: 3, instances: 10 },
+        Command::DrawIndexedInstanced {
+            mode: draw::TRIANGLES,
+            count: 3,
+            type_: draw::UNSIGNED_SHORT,
+            buffer: 2,
+            offset: 2,
+            instances: draw::MAX_INSTANCES,
+        },
+    ];
+    assert_eq!(run(&mut exec, 7, 2, &encode(&commands)), completion(CompletionKind::Retired, 7, 2, 0));
+    assert_eq!(
+        calls_after(&exec, before),
+        [
+            Call::AttribIPointer { context: 7, pointer: ipointer },
+            Call::AttribDivisor { context: 7, index: 1, divisor: 3 },
+            Call::AttribCurrentI { context: 7, index: 2, unsigned: true, value: [u32::MAX, 1, 2, 3] },
+            Call::AttribCurrentI { context: 7, index: 3, unsigned: false, value: [(-5i32) as u32, 0, 0, 1] },
+            Call::DrawInstanced { context: 7, mode: draw::TRIANGLES, first: 0, count: 3, instances: 10 },
+            // An indexed draw reads the element twin (Ruling S15).
+            Call::CreateBuffer { context: 7, buffer: 2, twin: Twin::Element },
+            Call::SeedBuffer { context: 7, buffer: 2, from: Twin::Other, size: 8, usage: buf::STATIC_DRAW },
+            Call::DrawIndexedInstanced {
+                context: 7,
+                mode: draw::TRIANGLES,
+                count: 3,
+                type_: draw::UNSIGNED_SHORT,
+                buffer: 2,
+                offset: 2,
+                instances: draw::MAX_INSTANCES,
+            },
+        ]
+    );
+
+    // An integer array obeys AttribPointer's layout rules with the integer
+    // types, and every record names an attribute below the limit.
+    let base = AttribIPointer { index: 0, buffer: 1, size: 4, type_: vtx::UNSIGNED_INT, stride: 0, offset: 0 };
+    let with = |p: AttribIPointer| encode(&[Command::BufferCreate { buffer: 1 }, Command::AttribIPointer(p)]);
+    for (p, status) in [
+        (AttribIPointer { index: vtx::MAX_ATTRIBS, ..base }, EINVAL),
+        (AttribIPointer { size: 0, ..base }, EINVAL),
+        (AttribIPointer { size: 5, ..base }, EINVAL),
+        (AttribIPointer { type_: vtx::FLOAT, ..base }, EINVAL),
+        (AttribIPointer { type_: vtx::FIXED, ..base }, EINVAL),
+        (AttribIPointer { stride: 256, type_: vtx::BYTE, ..base }, EINVAL),
+        (AttribIPointer { stride: -4, ..base }, EINVAL),
+        (AttribIPointer { stride: 6, ..base }, EINVAL),
+        (AttribIPointer { offset: 2, ..base }, EINVAL),
+        (AttribIPointer { offset: 1, type_: vtx::UNSIGNED_SHORT, ..base }, EINVAL),
+        (AttribIPointer { buffer: 2, ..base }, ENOENT),
+    ] {
+        assert_faults_before_running(&with(p), status);
+    }
+    let limit = vtx::MAX_ATTRIBS;
+    let current = Command::AttribCurrentI { index: limit, unsigned: false, value: [0; 4] };
+    assert_faults_before_running(&encode(&[current]), EINVAL);
+    assert_faults_before_running(&encode(&[Command::AttribDivisor { index: limit, divisor: 1 }]), EINVAL);
+    for p in [
+        AttribIPointer { stride: 255, type_: vtx::UNSIGNED_BYTE, size: 1, ..base },
+        AttribIPointer { index: limit - 1, offset: 4, stride: 252, type_: vtx::INT, ..base },
+    ] {
+        let mut exec = recording();
+        create(&mut exec, 7);
+        assert_eq!(run(&mut exec, 7, 1, &with(p)), completion(CompletionKind::Retired, 7, 1, 0), "{p:?}");
+    }
+
+    // An instanced draw obeys its uninstanced form's rules, and WebGL 2
+    // takes the instance count as a GLsizei.
+    let tri = |first, count, instances| Command::DrawInstanced { mode: draw::TRIANGLES, first, count, instances };
+    let indexed_in = |buffer, count, type_, offset, instances| Command::DrawIndexedInstanced {
+        mode: draw::TRIANGLES,
+        count,
+        type_,
+        buffer,
+        offset,
+        instances,
+    };
+    let indexed = |count, type_, offset, instances| indexed_in(2, count, type_, offset, instances);
+    for (command, status) in [
+        (Command::DrawInstanced { mode: 7, first: 0, count: 3, instances: 1 }, EINVAL),
+        (tri(1, draw::MAX_VERTICES, 1), EINVAL),
+        (tri(0, 3, draw::MAX_INSTANCES + 1), EINVAL),
+        (indexed(1, 0x1404, 0, 1), EINVAL),
+        (indexed(1, draw::UNSIGNED_SHORT, 1, 1), EINVAL),
+        (indexed(4, draw::UNSIGNED_SHORT, 2, 1), EINVAL),
+        (indexed(1, draw::UNSIGNED_SHORT, 0, draw::MAX_INSTANCES + 1), EINVAL),
+        (indexed_in(9, 1, draw::UNSIGNED_BYTE, 0, 1), ENOENT),
+    ] {
+        let mut exec = draw_ready();
+        let before = exec.backend().calls.len();
+        let s = encode(&[command]);
+        assert_eq!(run(&mut exec, 7, 2, &s), completion(CompletionKind::ContextLost, 7, 2, status), "{command:?}");
+        assert_eq!(calls_after(&exec, before), [Call::DestroyContext { context: 7 }], "{command:?}");
+    }
+    // An instanced draw needs a target and a program in use too.
+    for setup in [Command::SurfaceBind { surface: 0 }, Command::ProgramUse { program: 0 }] {
+        let mut exec = draw_ready();
+        let s = encode(&[setup, tri(0, 3, 2)]);
+        assert_eq!(run(&mut exec, 7, 2, &s), completion(CompletionKind::ContextLost, 7, 2, EINVAL), "{setup:?}");
+    }
+
+    // A version 23 stream cannot carry them: each is newer than it.
+    for command in [
+        Command::AttribIPointer(ipointer),
+        Command::AttribCurrentI { index: 0, unsigned: false, value: [0; 4] },
+        Command::AttribDivisor { index: 0, divisor: 1 },
+        tri(0, 3, 1),
+        indexed(1, draw::UNSIGNED_SHORT, 0, 1),
+    ] {
+        let mut old = encode(&[command]);
+        old[4..6].copy_from_slice(&kgpu_stream::KGPU_STREAM_MIN_VERSION.to_le_bytes());
+        assert_faults_before_running(&old, EPROTO);
+    }
+}
+
+/// Context 7 with surface 1 bound and program 5 in use, capturing two
+/// varyings into separate buffers; buffer 2 holds 64 bytes of other data
+/// and buffer 3 32 bytes of element data.
+fn feedback_ready() -> Executor<RecordingBackend> {
+    use kgpu_stream::prog::SEPARATE_ATTRIBS;
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let memory = program_memory_capturing(&mut exec, &[(0, "_kpos")], &[], &["gl_Position", "_kv"]);
+    let data = |buffer, size, target| Command::BufferData {
+        buffer,
+        size,
+        usage: buf::STATIC_DRAW,
+        src: buf::NO_SOURCE,
+        target,
+        src_offset: 0,
+    };
+    let commands = [
+        Command::SurfaceCreate { surface: 1, width: 4, height: 4, depth_bits: 0, stencil_bits: 0, format: 0 },
+        Command::SurfaceBind { surface: 1 },
+        capturing_program(5, 1, 0, 2, SEPARATE_ATTRIBS),
+        Command::ProgramUse { program: 5 },
+        Command::BufferCreate { buffer: 2 },
+        data(2, 64, buf::ARRAY_BUFFER),
+        Command::BufferCreate { buffer: 3 },
+        data(3, 32, buf::ELEMENT_ARRAY_BUFFER),
+    ];
+    assert_eq!(run_program(&mut exec, 1, &commands, &memory), completion(CompletionKind::Retired, 7, 1, 0));
+    exec
+}
+
+#[test]
+fn feedback_draws_capture_within_the_record() {
+    use kgpu_stream::{FeedbackDraw, FeedbackRange, draw};
+    // Each capturing draw binds its ranges, draws with capture on, and
+    // unbinds them again, so no WebGL 2 binding outlives the record; a
+    // buffer with an element twin has it re-seeded from the captured data.
+    let mut exec = feedback_ready();
+    let before = exec.backend().calls.len();
+    let mut ranges = [FeedbackRange::default(); draw::FEEDBACK_POINTS];
+    ranges[0] = FeedbackRange { buffer: 2, offset: 16, size: 48 };
+    ranges[1] = FeedbackRange { buffer: 3, offset: 0, size: 32 };
+    let f = FeedbackDraw { mode: draw::TRIANGLES, first: 0, count: 3, instances: 2, discard: true, ranges };
+    let commands = [Command::AttribDetach { index: 4 }, Command::FeedbackDraw(f)];
+    assert_eq!(run(&mut exec, 7, 2, &encode(&commands)), completion(CompletionKind::Retired, 7, 2, 0));
+    let calls = calls_after(&exec, before).to_vec();
+    let at = calls.iter().position(|c| matches!(c, Call::FeedbackRange { .. })).unwrap();
+    // Buffer 3 had only its element twin: the capture writes the other
+    // twin, made and seeded first.
+    assert_eq!(
+        calls[..at],
+        [
+            Call::AttribDetach { context: 7, index: 4 },
+            Call::CreateBuffer { context: 7, buffer: 3, twin: Twin::Other },
+            Call::SeedBuffer { context: 7, buffer: 3, from: Twin::Element, size: 32, usage: buf::STATIC_DRAW },
+        ]
+    );
+    assert_eq!(
+        calls[at..],
+        [
+            Call::FeedbackRange { context: 7, index: 0, buffer: 2, offset: 16, size: 48 },
+            Call::FeedbackRange { context: 7, index: 1, buffer: 3, offset: 0, size: 32 },
+            Call::FeedbackDraw { context: 7, mode: draw::TRIANGLES, first: 0, count: 3, instances: 2, discard: true },
+            Call::FeedbackRange { context: 7, index: 0, buffer: 0, offset: 0, size: 0 },
+            Call::FeedbackRange { context: 7, index: 1, buffer: 0, offset: 0, size: 0 },
+            Call::SeedBuffer { context: 7, buffer: 3, from: Twin::Other, size: 32, usage: buf::STATIC_DRAW },
+        ]
+    );
+
+    // A refused capture still unbinds its ranges before the context faults.
+    let mut exec = feedback_ready();
+    exec.backend_mut().draw_result = Err(EIO);
+    let before = exec.backend().calls.len();
+    let mut one = [FeedbackRange::default(); draw::FEEDBACK_POINTS];
+    one[0] = FeedbackRange { buffer: 2, offset: 0, size: 16 };
+    one[1] = FeedbackRange { buffer: 3, offset: 16, size: 16 };
+    let f = FeedbackDraw { mode: 0, first: 0, count: 1, instances: 1, discard: false, ranges: one };
+    let s = encode(&[Command::FeedbackDraw(f)]);
+    assert_eq!(run(&mut exec, 7, 2, &s).kind, CompletionKind::ContextLost);
+    let calls = calls_after(&exec, before);
+    let draw_at = calls.iter().position(|c| matches!(c, Call::FeedbackDraw { .. })).unwrap();
+    assert_eq!(calls[draw_at + 1], Call::FeedbackRange { context: 7, index: 0, buffer: 0, offset: 0, size: 0 });
+}
+
+#[test]
+fn feedback_records_fault_before_running() {
+    use kgpu_stream::{FeedbackDraw, FeedbackRange, draw};
+    // A capturing draw names a capture mode, ranges for exactly the
+    // points the program in use captures into, each of distinct buffers,
+    // word aligned and within the buffer's store.
+    let range = |buffer, offset, size| FeedbackRange { buffer, offset, size };
+    let with = |a: FeedbackRange, b: FeedbackRange, c: FeedbackRange| {
+        let mut ranges = [FeedbackRange::default(); draw::FEEDBACK_POINTS];
+        ranges[0] = a;
+        ranges[1] = b;
+        ranges[2] = c;
+        ranges
+    };
+    let none = FeedbackRange::default();
+    let good = FeedbackDraw {
+        mode: draw::TRIANGLES,
+        first: 0,
+        count: 3,
+        instances: 1,
+        discard: false,
+        ranges: with(range(2, 0, 64), range(3, 0, 32), none),
+    };
+    for (f, status) in [
+        (FeedbackDraw { mode: 2, ..good }, EINVAL),
+        (FeedbackDraw { mode: 5, ..good }, EINVAL),
+        (FeedbackDraw { instances: 0, ..good }, EINVAL),
+        (FeedbackDraw { instances: draw::MAX_INSTANCES + 1, ..good }, EINVAL),
+        (FeedbackDraw { first: 1, count: draw::MAX_VERTICES, ..good }, EINVAL),
+        (FeedbackDraw { ranges: with(none, none, none), ..good }, EINVAL),
+        (FeedbackDraw { ranges: with(range(2, 0, 64), none, range(3, 0, 32)), ..good }, EINVAL),
+        (FeedbackDraw { ranges: with(range(2, 0, 64), range(2, 0, 32), none), ..good }, EINVAL),
+        (FeedbackDraw { ranges: with(range(2, 2, 60), range(3, 0, 32), none), ..good }, EINVAL),
+        (FeedbackDraw { ranges: with(range(2, 0, 62), range(3, 0, 32), none), ..good }, EINVAL),
+        (FeedbackDraw { ranges: with(range(2, 0, 0), range(3, 0, 32), none), ..good }, EINVAL),
+        (FeedbackDraw { ranges: with(range(2, 4, 64), range(3, 0, 32), none), ..good }, EINVAL),
+        (FeedbackDraw { ranges: with(range(2, 0, 64), range(9, 0, 32), none), ..good }, ENOENT),
+        // The program captures into two points, not one or three.
+        (FeedbackDraw { ranges: with(range(2, 0, 64), none, none), ..good }, EINVAL),
+        (FeedbackDraw { ranges: with(range(2, 0, 32), range(3, 0, 32), range(2, 32, 32)), ..good }, EINVAL),
+    ] {
+        let mut exec = feedback_ready();
+        let before = exec.backend().calls.len();
+        let s = encode(&[Command::FeedbackDraw(f)]);
+        assert_eq!(run(&mut exec, 7, 2, &s), completion(CompletionKind::ContextLost, 7, 2, status), "{f:?}");
+        assert_eq!(calls_after(&exec, before), [Call::DestroyContext { context: 7 }], "{f:?}");
+    }
+    // A program that captures nothing cannot be drawn with capture, and
+    // an array index past the limit cannot be detached.
+    let mut exec = draw_ready();
+    let s = encode(&[Command::FeedbackDraw(FeedbackDraw { ranges: with(range(2, 0, 8), none, none), ..good })]);
+    assert_eq!(run(&mut exec, 7, 2, &s), completion(CompletionKind::ContextLost, 7, 2, EINVAL));
+    assert_faults_before_running(&encode(&[Command::AttribDetach { index: vtx::MAX_ATTRIBS }]), EINVAL);
+
+    // A version 23 stream cannot carry either record.
+    for command in [Command::FeedbackDraw(good), Command::AttribDetach { index: 0 }] {
+        let mut old = encode(&[command]);
+        old[4..6].copy_from_slice(&kgpu_stream::KGPU_STREAM_MIN_VERSION.to_le_bytes());
+        assert_faults_before_running(&old, EPROTO);
+    }
+}
+
+#[test]
+fn buffer_copies_go_twin_to_twin() {
+    // ES 3.0.6 §2.10.5's copies: each twin the destination has takes the
+    // copy from the source's twin of its type, made and seeded first if
+    // the source lacks it, since WebGL 2 copies no data between element
+    // and other data.
+    let (other, element) = (Twin::Other, Twin::Element);
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let indices = Command::BufferData { buffer: 2, size: 16, usage: buf::STATIC_DRAW, src: buf::NO_SOURCE, target: buf::ELEMENT_ARRAY_BUFFER, src_offset: 0 };
+    let copy = |read, write, read_offset, write_offset, size| Command::BufferCopy { read, write, read_offset, write_offset, size };
+    let s = encode(&[
+        Command::BufferCreate { buffer: 1 },
+        Command::BufferCreate { buffer: 2 },
+        data(1, 16, buf::DYNAMIC_COPY, buf::NO_SOURCE),
+        indices,
+        copy(1, 2, 0, 4, 8),
+    ]);
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    assert_eq!(
+        calls_after(&exec, 1)[4..],
+        [
+            Call::CreateBuffer { context: 7, buffer: 1, twin: element },
+            Call::SeedBuffer { context: 7, buffer: 1, from: other, size: 16, usage: buf::DYNAMIC_COPY },
+            Call::CopyBuffer { context: 7, twin: element, read: 1, write: 2, read_offset: 0, write_offset: 4, size: 8 },
+        ]
+    );
+    // Buffer 1 now has both twins: a copy into it writes both, making
+    // buffer 2's other-data twin first. A copy inside one buffer between
+    // regions that only touch is fine, and an empty copy touches nothing.
+    let before = exec.backend().calls.len();
+    let s = encode(&[copy(2, 1, 12, 0, 4), copy(1, 1, 0, 8, 8), copy(1, 2, 16, 16, 0)]);
+    assert_eq!(run(&mut exec, 7, 2, &s), completion(CompletionKind::Retired, 7, 2, 0));
+    let within = |twin| Call::CopyBuffer { context: 7, twin, read: 1, write: 1, read_offset: 0, write_offset: 8, size: 8 };
+    assert_eq!(
+        calls_after(&exec, before),
+        [
+            Call::CreateBuffer { context: 7, buffer: 2, twin: other },
+            Call::SeedBuffer { context: 7, buffer: 2, from: element, size: 16, usage: buf::STATIC_DRAW },
+            Call::CopyBuffer { context: 7, twin: other, read: 2, write: 1, read_offset: 12, write_offset: 0, size: 4 },
+            Call::CopyBuffer { context: 7, twin: element, read: 2, write: 1, read_offset: 12, write_offset: 0, size: 4 },
+            within(other),
+            within(element),
+        ]
+    );
+
+    // Each region lies inside its store, and regions of one buffer do not
+    // overlap; both buffers are live.
+    let setup = [Command::BufferCreate { buffer: 1 }, Command::BufferCreate { buffer: 2 }, data(1, 16, buf::STATIC_DRAW, buf::NO_SOURCE), data(2, 8, buf::STATIC_DRAW, buf::NO_SOURCE)];
+    for (command, status) in [
+        (copy(1, 2, 0, 1, 8), EINVAL),
+        (copy(2, 1, 1, 0, 8), EINVAL),
+        (copy(1, 2, u32::MAX, 0, 1), EINVAL),
+        (copy(1, 1, 0, 7, 8), EINVAL),
+        (copy(1, 1, 8, 1, 8), EINVAL),
+        (copy(1, 3, 0, 0, 1), ENOENT),
+        (copy(3, 1, 0, 0, 0), ENOENT),
+    ] {
+        let mut commands = setup.to_vec();
+        commands.push(command);
+        assert_faults_before_running(&encode(&commands), status);
+    }
+}
+
+#[test]
+fn read_usages_reach_webgl_as_drawing_usages() {
+    // A READ usage reaches either twin as the drawing usage of the same
+    // frequency (seeding a new twin is `pack_reads_land_in_the_other_twin`);
+    // other usages pass unchanged.
+    // [RUNTIME-WORKAROUND: CHROMIUM-READ-USAGE-SHADOW-COPY] The mapping
+    // this pins exists only for that defect.
+    let (other, element) = (Twin::Other, Twin::Element);
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let before = exec.backend().calls.len();
+    let data = |buffer, usage, target| Command::BufferData { buffer, size: 16, usage, src: buf::NO_SOURCE, target, src_offset: 0 };
+    let s = encode(&[
+        Command::BufferCreate { buffer: 4 },
+        data(4, buf::STATIC_READ, buf::ELEMENT_ARRAY_BUFFER),
+        data(4, buf::DYNAMIC_READ, buf::ARRAY_BUFFER),
+        Command::BufferCreate { buffer: 5 },
+        data(5, buf::STREAM_READ, buf::ARRAY_BUFFER),
+        data(5, buf::STREAM_COPY, buf::ARRAY_BUFFER),
+    ]);
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    let stores: Vec<_> = calls_after(&exec, before).iter().filter(|c| matches!(c, Call::BufferData { .. })).cloned().collect();
+    let call = |buffer, twin, usage| Call::BufferData { context: 7, buffer, twin, size: 16, usage, src: None };
+    assert_eq!(
+        stores,
+        [
+            call(4, element, buf::STATIC_DRAW),
+            call(4, element, buf::DYNAMIC_DRAW),
+            call(5, other, buf::STREAM_DRAW),
+            call(5, other, buf::STREAM_COPY),
+        ]
+    );
+}
+
+#[test]
+fn pack_reads_land_in_the_other_twin() {
+    // A read into a pixel pack buffer: WebGL 2 binds only other data
+    // there, so the read makes that twin, and an element twin is seeded
+    // from it again afterwards.
+    let (other, element) = (Twin::Other, Twin::Element);
+    let read = |x, y, w, h, offset, stride, flip| {
+        Command::ReadPixelsToBuffer(kgpu_stream::ReadPixelsToBuffer {
+            x, y, w, h, type_: tex::UNSIGNED_BYTE, buffer: 4, offset, stride, flip,
+        })
+    };
+    let setup = [
+        Command::SurfaceCreate { surface: 1, width: 4, height: 4, depth_bits: 0, stencil_bits: 0, format: 0 },
+        Command::SurfaceBind { surface: 1 },
+        Command::BufferCreate { buffer: 4 },
+        Command::BufferData { buffer: 4, size: 64, usage: buf::STREAM_READ, src: buf::NO_SOURCE, target: buf::ELEMENT_ARRAY_BUFFER, src_offset: 0 },
+    ];
+    let mut exec = recording();
+    create(&mut exec, 7);
+    assert_eq!(run(&mut exec, 7, 1, &encode(&setup)), completion(CompletionKind::Retired, 7, 1, 0));
+    let before = exec.backend().calls.len();
+    // Tight rows bottom up are one platform read; padded or flipped rows
+    // are read one at a time, each to its place.
+    let s = encode(&[read(1, 1, 2, 2, 8, 8, false), read(0, 2, 1, 2, 1, 12, true), read(0, 0, 0, 3, 0, 0, false)]);
+    assert_eq!(run(&mut exec, 7, 2, &s), completion(CompletionKind::Retired, 7, 2, 0));
+    let to = |x, y, w, h, offset| Call::ReadPixelsToBuffer { context: 7, x, y, w, h, type_: tex::UNSIGNED_BYTE, buffer: 4, offset };
+    // Each twin is seeded with the drawing usage of the store's frequency
+    // (`webgl_usage`).
+    let seed = Call::SeedBuffer { context: 7, buffer: 4, from: other, size: 64, usage: buf::STREAM_DRAW };
+    assert_eq!(
+        calls_after(&exec, before),
+        [
+            Call::CreateBuffer { context: 7, buffer: 4, twin: other },
+            Call::SeedBuffer { context: 7, buffer: 4, from: element, size: 64, usage: buf::STREAM_DRAW },
+            to(1, 1, 2, 2, 8),
+            seed.clone(),
+            to(0, 2, 1, 1, 13),
+            to(0, 3, 1, 1, 1),
+            seed,
+        ]
+    );
+    // A read is not a readback: the guest waits for nothing it returns.
+
+    // A float read's offset and stride are multiples of 4; every row lies
+    // inside the store; the type is one ReadPixels reads; a target is bound.
+    let float = |offset, stride| {
+        Command::ReadPixelsToBuffer(kgpu_stream::ReadPixelsToBuffer {
+            x: 0, y: 0, w: 1, h: 2, type_: tex::FLOAT, buffer: 4, offset, stride, flip: false,
+        })
+    };
+    let half = Command::ReadPixelsToBuffer(kgpu_stream::ReadPixelsToBuffer {
+        x: 0, y: 0, w: 1, h: 1, type_: tex::HALF_FLOAT, buffer: 4, offset: 0, stride: 8, flip: false,
+    });
+    for (command, status) in [
+        (float(2, 16), EINVAL),
+        (float(0, 18), EINVAL),
+        (float(36, 16), EINVAL),
+        (float(32, 16), 0),
+        (float(0, 16), 0),
+        (read(0, 0, 2, 2, 0, 4, false), EINVAL),
+        (read(0, 0, 4, 4, 1, 16, false), EINVAL),
+        (read(0, 0, -1, 1, 0, 0, false), EINVAL),
+        (read(0, 0, 1, -1, 0, 4, false), EINVAL),
+        (half, EINVAL),
+    ] {
+        let mut commands = setup.to_vec();
+        commands.push(command);
+        let mut exec = recording();
+        create(&mut exec, 7);
+        let want = if status == 0 { CompletionKind::Retired } else { CompletionKind::ContextLost };
+        assert_eq!(run(&mut exec, 7, 1, &encode(&commands)), completion(want, 7, 1, status), "{command:?}");
+    }
+    let mut unbound = setup.to_vec();
+    unbound[1] = Command::SurfaceBind { surface: 0 };
+    unbound.push(read(0, 0, 1, 1, 0, 4, false));
+    assert_faults_before_running(&encode(&unbound), EINVAL);
+    let mut unknown = setup[..2].to_vec();
+    unknown.push(read(0, 0, 1, 1, 0, 4, false));
+    assert_faults_before_running(&encode(&unknown), ENOENT);
+
+    // A version 23 stream can carry neither record, nor an ES 3.0 usage.
+    let es3_usage = [Command::BufferCreate { buffer: 1 }, data(1, 4, buf::STATIC_COPY, buf::NO_SOURCE)];
+    let mut exec = recording();
+    create(&mut exec, 7);
+    assert_eq!(run(&mut exec, 7, 1, &encode(&es3_usage)), completion(CompletionKind::Retired, 7, 1, 0));
+    let copy = Command::BufferCopy { read: 1, write: 1, read_offset: 0, write_offset: 0, size: 0 };
+    for commands in [&es3_usage[..], &[copy][..], &[read(0, 0, 0, 0, 0, 0, false)][..]] {
+        let mut old = encode(commands);
+        old[4..6].copy_from_slice(&kgpu_stream::KGPU_STREAM_MIN_VERSION.to_le_bytes());
+        let status = if commands.len() == 2 { EINVAL } else { EPROTO };
+        assert_faults_before_running(&old, status);
+    }
 }
 
 #[test]
@@ -3922,7 +5012,7 @@ const SIBLING: u32 = 9;
 /// `color`, both BO entries of `submit_listing`), binds it and clears it.
 fn window_clear(context: u32, color: u32) -> Vec<u8> {
     stream(context, |e| {
-        e.command(&Command::SurfaceBo { surface: WINDOW, anchor: 1, depth_bits: 24, stencil_bits: 8 }).unwrap();
+        e.command(&Command::SurfaceBo { surface: WINDOW, anchor: 1, depth_bits: 24, stencil_bits: 8, samples: 0 }).unwrap();
         e.command(&Command::SurfaceColor { surface: WINDOW, buffer: color }).unwrap();
         e.surface_bind(WINDOW).unwrap();
         e.viewport(0, 0, 4, 4).unwrap();
@@ -3949,7 +5039,7 @@ fn surface_color_renders_into_listed_bo() {
         vec![]);
     let calls: Vec<_> = exec.backend().calls.iter().filter(|c| !matches!(c, Call::BoCreate { .. } | Call::CreateContext { .. })).cloned().collect();
     assert_eq!(&calls[..3], &[
-        Call::SurfaceBo { context: 1, surface: WINDOW, anchor: 3, width: 4, height: 4, rgb_only: false, depth_bits: 24, stencil_bits: 8 },
+        Call::SurfaceBo { context: 1, surface: WINDOW, anchor: 3, width: 4, height: 4, rgb_only: false, depth_bits: 24, stencil_bits: 8, samples: 0 },
         Call::SurfaceColor { context: 1, surface: WINDOW, bo: Some(4) },
         Call::BindSurface { context: 1, surface: WINDOW },
     ]);
@@ -4100,7 +5190,7 @@ fn anchor_never_written() {
     create(&mut exec, 1);
     with_bos(&mut exec, &[3, 4]);
     let s = stream(1, |e| {
-        e.command(&Command::SurfaceBo { surface: WINDOW, anchor: 1, depth_bits: 0, stencil_bits: 0 }).unwrap();
+        e.command(&Command::SurfaceBo { surface: WINDOW, anchor: 1, depth_bits: 0, stencil_bits: 0, samples: 0 }).unwrap();
         e.command(&Command::SurfaceColor { surface: WINDOW, buffer: 1 }).unwrap();
     });
     assert_eq!(exec.handle_record(&submit_listing(1, 10, &s, &[(KGPU_ACCESS_READ | KGPU_ACCESS_WRITE, 3)]), &s),
@@ -4133,7 +5223,7 @@ fn faulted_run_bo_writes_zeroed() {
         buffer_offset: 0,
     };
     let s = stream(1, |e| {
-        e.command(&Command::SurfaceBo { surface: WINDOW, anchor: 1, depth_bits: 0, stencil_bits: 0 }).unwrap();
+        e.command(&Command::SurfaceBo { surface: WINDOW, anchor: 1, depth_bits: 0, stencil_bits: 0, samples: 0 }).unwrap();
         e.command(&Command::SurfaceColor { surface: WINDOW, buffer: 2 }).unwrap();
         e.surface_bind(WINDOW).unwrap();
         e.texture_create(SIBLING, tex::TEXTURE_2D).unwrap();
@@ -4340,6 +5430,40 @@ fn bound_sibling_framebuffer_is_written_whatever_the_model_targets() {
 }
 
 #[test]
+fn blit_reads_its_read_framebuffer_s_bos_and_writes_its_draw_framebuffer_s() {
+    // A sibling read by a blit needs only READ; one written needs WRITE.
+    // Neither framebuffer is bound: the blit names both.
+    use kgpu_stream::BlitFramebuffer;
+    let blit = |read, draw| {
+        Command::BlitFramebuffer(BlitFramebuffer {
+            read, draw, src: [0, 0, 4, 4], dst: [0, 0, 4, 4], mask: CLEAR_COLOR_BIT, filter: tex::NEAREST,
+            resolve: Default::default(),
+        })
+    };
+    let setup = [
+        Command::TextureCreate { texture: SIBLING, target: tex::TEXTURE_2D },
+        Command::TextureFromBo { texture: SIBLING, buffer: 1 },
+        Command::FramebufferCreate { framebuffer: FRAMEBUFFER },
+        attach(FRAMEBUFFER, fb::COLOR_ATTACHMENT0, fb::TEXTURE, SIBLING, tex::TEXTURE_2D),
+        Command::FramebufferCreate { framebuffer: 9 },
+    ];
+    let rw = KGPU_ACCESS_READ | KGPU_ACCESS_WRITE;
+    for (read, draw, access, lost) in
+        [(FRAMEBUFFER, 9, KGPU_ACCESS_READ, false), (9, FRAMEBUFFER, KGPU_ACCESS_READ, true), (9, FRAMEBUFFER, rw, false)]
+    {
+        let mut exec = recording();
+        create(&mut exec, 1);
+        with_bos(&mut exec, &[3]);
+        let s = encode_for(1, &setup);
+        assert_eq!(handle(&mut exec, &submit_listing(1, 10, &s, &[(rw, 3)]), &s), vec![]);
+        let s = encode_for(1, &[blit(read, draw)]);
+        let done = handle(&mut exec, &submit_listing(1, 11, &s, &[(access, 3)]), &s);
+        let want = if lost { vec![completion(CompletionKind::ContextLost, 1, 11, EACCES)] } else { vec![] };
+        assert_eq!(done, want, "read {read} draw {draw}");
+    }
+}
+
+#[test]
 fn storage_less_bo_reads_zero_and_faults_only_writers() {
     // Task 7 review M2: a BO the renderer refused storage for. A context
     // that samples it (a compositor importing a client's buffer) gets a
@@ -4371,6 +5495,135 @@ fn storage_less_bo_reads_zero_and_faults_only_writers() {
     // The sampling context is untouched.
     let s = encode_for(1, &[Command::TextureParam { texture: SIBLING, pname: tex::TEXTURE_MIN_FILTER, value: tex::LINEAR }]);
     assert_eq!(handle(&mut exec, &submit_listing(1, 12, &s, &[(KGPU_ACCESS_READ, 3)]), &s), vec![]);
+}
+
+/// A stream that makes window `WINDOW` of `samples` samples with depth 24
+/// and stencil 8 (anchor entry 1, color entry 2), binds it, clears it and
+/// resolves it.
+fn multisampled_window_clear(context: u32, samples: u8) -> Vec<u8> {
+    stream(context, |e| {
+        e.command(&Command::SurfaceBo { surface: WINDOW, anchor: 1, depth_bits: 24, stencil_bits: 8, samples }).unwrap();
+        e.command(&Command::SurfaceColor { surface: WINDOW, buffer: 2 }).unwrap();
+        e.surface_bind(WINDOW).unwrap();
+        e.viewport(0, 0, 4, 4).unwrap();
+        e.clear(CLEAR_COLOR_BIT | CLEAR_DEPTH_BIT).unwrap();
+        e.command(&Command::SurfaceResolve { surface: WINDOW }).unwrap();
+    })
+}
+
+#[test]
+fn multisampled_window_clears_its_samples_and_resolves_into_its_frame() {
+    // Stream version 24: the window's storage has its samples, the clear
+    // goes to it through the bound window, and the resolve writes the
+    // frame the window names, so a fault zeroes that frame.
+    let mut exec = recording();
+    create(&mut exec, 1);
+    with_bos(&mut exec, &[3, 4]);
+    let s = multisampled_window_clear(1, 4);
+    let listing = [(KGPU_ACCESS_READ, 3), (KGPU_ACCESS_WRITE, 4)];
+    assert_eq!(handle(&mut exec, &submit_listing(1, 10, &s, &listing), &s), vec![]);
+    let calls: Vec<_> = exec
+        .backend()
+        .calls
+        .iter()
+        .filter(|c| matches!(c, Call::SurfaceBo { .. } | Call::Clear { .. } | Call::SurfaceResolve { .. }))
+        .cloned()
+        .collect();
+    assert_eq!(calls, vec![
+        Call::SurfaceBo { context: 1, surface: WINDOW, anchor: 3, width: 4, height: 4, rgb_only: false, depth_bits: 24, stencil_bits: 8, samples: 4 },
+        Call::Clear { context: 1, mask: CLEAR_COLOR_BIT | CLEAR_DEPTH_BIT },
+        Call::SurfaceResolve { context: 1, surface: WINDOW },
+    ]);
+    // A later stream that only resolves must list the frame WRITE.
+    let resolve = encode_for(1, &[Command::SurfaceResolve { surface: WINDOW }]);
+    assert_eq!(handle(&mut exec, &submit_listing(1, 11, &resolve, &listing), &resolve), vec![]);
+    assert_eq!(exec.handle_record(&submit_listing(1, 12, &resolve, &[(KGPU_ACCESS_READ, 3), (KGPU_ACCESS_READ, 4)]), &resolve),
+        Some(completion(CompletionKind::ContextLost, 1, 12, EACCES)));
+}
+
+#[test]
+fn surface_resolve_needs_a_multisampled_window_with_a_frame() {
+    // Each refusal comes before anything runs.
+    let listing = [(KGPU_ACCESS_READ, 3), (KGPU_ACCESS_WRITE, 4)];
+    let cases: [(&str, Vec<Command>, i32); 5] = [
+        ("more samples than MAX_SAMPLES", vec![Command::SurfaceBo {
+            surface: WINDOW, anchor: 1, depth_bits: 0, stencil_bits: 0, samples: kgpu_stream::limits::MAX_SAMPLES as u8 + 1,
+        }], EINVAL),
+        ("a single-sampled window", vec![
+            Command::SurfaceBo { surface: WINDOW, anchor: 1, depth_bits: 0, stencil_bits: 0, samples: 0 },
+            Command::SurfaceColor { surface: WINDOW, buffer: 2 },
+            Command::SurfaceResolve { surface: WINDOW },
+        ], EINVAL),
+        ("no frame yet", vec![
+            Command::SurfaceBo { surface: WINDOW, anchor: 1, depth_bits: 0, stencil_bits: 0, samples: 4 },
+            Command::SurfaceResolve { surface: WINDOW },
+        ], EINVAL),
+        ("the frame detached", vec![
+            Command::SurfaceBo { surface: WINDOW, anchor: 1, depth_bits: 0, stencil_bits: 0, samples: 4 },
+            Command::SurfaceColor { surface: WINDOW, buffer: 2 },
+            Command::SurfaceColor { surface: WINDOW, buffer: kgpu_stream::SURFACE_COLOR_NONE },
+            Command::SurfaceResolve { surface: WINDOW },
+        ], EINVAL),
+        ("no such surface", vec![Command::SurfaceResolve { surface: WINDOW }], ENOENT),
+    ];
+    for (why, commands, errno) in cases {
+        let mut exec = recording();
+        create(&mut exec, 1);
+        with_bos(&mut exec, &[3, 4]);
+        let before = exec.backend().calls.len();
+        let s = encode_for(1, &commands);
+        assert_eq!(exec.handle_record(&submit_listing(1, 10, &s, &listing), &s),
+            Some(completion(CompletionKind::ContextLost, 1, 10, errno)), "{why}");
+        assert!(exec.backend().calls[before..].iter().all(|c| !matches!(c, Call::SurfaceBo { .. } | Call::SurfaceResolve { .. })),
+            "{why}");
+    }
+}
+
+#[test]
+fn multisampled_window_storage_counts_each_sample_plane() {
+    // A window's samples are device storage at the BO rate per plane and
+    // sample: a color plane, and a depth and stencil plane if it has
+    // either. Over 2048x2048 frames (16 MiB a plane), two 4096x4096 BOs
+    // and the window's two frames leave 96 MiB of the 256 MiB budget: 4
+    // samples of color (64 MiB) fit, 4 of color and depth (128 MiB) do
+    // not, and the refused stream makes no storage.
+    let (max, side) = (kgpu_stream::MAX_SURFACE_DIM, 2048);
+    let setup = |exec: &mut Executor<RecordingBackend>| {
+        create(exec, 1);
+        for bo in [5, 6] {
+            assert_eq!(exec.handle_record(&bo_create(bo, max, max, ARGB8888), &[]), Some(retired(0, 0)));
+        }
+        for bo in [3, 4] {
+            assert_eq!(exec.handle_record(&bo_create(bo, side, side, ARGB8888), &[]), Some(retired(0, 0)));
+        }
+    };
+    let window = |depth_bits: u8, stencil_bits: u8| {
+        encode_for(1, &[
+            Command::SurfaceBo { surface: WINDOW, anchor: 1, depth_bits, stencil_bits, samples: 4 },
+            Command::SurfaceColor { surface: WINDOW, buffer: 2 },
+        ])
+    };
+    let listing = [(KGPU_ACCESS_READ, 3), (KGPU_ACCESS_WRITE, 4)];
+    let mut exec = recording();
+    setup(&mut exec);
+    let s = window(24, 8);
+    assert_eq!(exec.handle_record(&submit_listing(1, 10, &s, &listing), &s),
+        Some(completion(CompletionKind::ContextLost, 1, 10, ENOMEM)));
+    assert!(!exec.backend().calls.iter().any(|c| matches!(c, Call::SurfaceBo { .. })));
+    let mut exec = recording();
+    setup(&mut exec);
+    let persistent = exec.persistent_bytes();
+    let s = window(0, 0);
+    assert_eq!(handle(&mut exec, &submit_listing(1, 10, &s, &listing), &s), vec![]);
+    assert!(exec.backend().calls.iter().any(|c| matches!(c, Call::SurfaceBo { samples: 4, .. })));
+    // The storage goes with its anchor: with it freed, a third 64 MiB BO
+    // fits (with only the anchor freed, it would not).
+    assert!(exec.persistent_bytes() > persistent);
+    let destroy = encode_for(1, &[Command::SurfaceDestroy { surface: WINDOW }]);
+    assert_eq!(handle(&mut exec, &submit_listing(1, 11, &destroy, &[]), &destroy), vec![]);
+    assert_eq!(exec.handle_record(&bo_destroy(3), &[]), Some(retired(0, 0)));
+    assert_eq!(exec.handle_record(&bo_create(7, max, max, ARGB8888), &[]), Some(retired(0, 0)));
+    assert_eq!(exec.bos().get(&7).map(|bo| bo.stored), Some(true));
 }
 
 #[test]
@@ -4963,7 +6216,7 @@ fn faulted_run_after_detach_without_display_record_leaves_front_intact() {
     create(&mut exec, 1);
     with_bos(&mut exec, &[3, 4]);
     let frame = stream(1, |e| {
-        e.command(&Command::SurfaceBo { surface: WINDOW, anchor: 1, depth_bits: 0, stencil_bits: 0 }).unwrap();
+        e.command(&Command::SurfaceBo { surface: WINDOW, anchor: 1, depth_bits: 0, stencil_bits: 0, samples: 0 }).unwrap();
         e.command(&Command::SurfaceColor { surface: WINDOW, buffer: 2 }).unwrap();
         e.surface_bind(WINDOW).unwrap();
         e.viewport(0, 0, 4, 4).unwrap();
@@ -4997,7 +6250,7 @@ fn faulted_run_after_swap_leaves_scanned_front_intact() {
     create(&mut exec, 1);
     with_bos(&mut exec, &[3, 4]);
     let frame = stream(1, |e| {
-        e.command(&Command::SurfaceBo { surface: WINDOW, anchor: 1, depth_bits: 0, stencil_bits: 0 }).unwrap();
+        e.command(&Command::SurfaceBo { surface: WINDOW, anchor: 1, depth_bits: 0, stencil_bits: 0, samples: 0 }).unwrap();
         e.command(&Command::SurfaceColor { surface: WINDOW, buffer: 2 }).unwrap();
         e.surface_bind(WINDOW).unwrap();
         e.viewport(0, 0, 4, 4).unwrap();
@@ -5791,9 +7044,98 @@ fn texture_rg_copies_go_through_memory() {
 }
 
 #[test]
+fn sized_copies_reach_the_backend_as_one_copy() {
+    // OpenGL ES 3.0 copies into sized images (stream version 24): the
+    // guest driver has matched the component sizes (ES 3.0.6 §3.8.5), so
+    // CopyTexImage2D names the sized format and a sub-copy one Table 3.15
+    // pair on both sides, each one platform copy.
+    let uint = (tex::RGBA_INTEGER, tex::UNSIGNED_INT);
+    let copy = TextureCopy {
+        texture: 1, face: tex::TEXTURE_2D, level: 0, internalformat: tex::RGBA8UI, x: 1, y: 1, width: 2, height: 2,
+        flip_y: false,
+    };
+    let sub = sub_copy(uint.0, uint.1, uint, 2, 2);
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let s = stream(7, |e| {
+        e.surface_create(SURFACE, 64, 64, 0, 0, 0).unwrap();
+        e.surface_bind(SURFACE).unwrap();
+        e.texture_create(1, tex::TEXTURE_2D).unwrap();
+        e.texture_copy(&copy).unwrap();
+        e.texture_copy_sub(&sub).unwrap();
+    });
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    assert_eq!(
+        exec.backend().calls[4..],
+        [Call::TextureCopy { context: 7, copy }, Call::TextureCopySub { context: 7, copy: sub }]
+    );
+
+    // From a window, an RG8 image is specified empty as RG bytes and
+    // filled through executor memory, rows reversed.
+    let mut exec = recording();
+    exec.backend_mut().read_pixel = |_, _| [10, 20, 30, 40];
+    create(&mut exec, 7);
+    let flipped = TextureCopy { internalformat: tex::RG8, flip_y: true, ..copy };
+    let s = stream(7, |e| {
+        e.surface_create(SURFACE, 4, 4, 0, 0, 0).unwrap();
+        e.surface_bind(SURFACE).unwrap();
+        e.texture_create(1, tex::TEXTURE_2D).unwrap();
+        e.texture_copy(&flipped).unwrap();
+    });
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    let calls = &exec.backend().calls;
+    let empty = TextureImage {
+        format: tex::RG, internalformat: tex::RG8, type_: tex::UNSIGNED_BYTE,
+        ..image(1, tex::TEXTURE_2D, 2, 2, tex::NO_BUFFER)
+    };
+    assert!(calls.contains(&Call::TextureImage { context: 7, image: empty, src: None }), "{calls:?}");
+    let rg = [10, 20, 10, 20, 10, 20, 10, 20];
+    let bytes = calls.iter().any(|c| matches!(c, Call::TextureSubImageBytes { src, .. } if *src == rg));
+    assert!(bytes, "{calls:?}");
+    assert!(calls.iter().all(|c| !matches!(c, Call::TextureCopy { .. } | Call::TextureCopySub { .. })));
+
+    // Refused: a flipped copy of a format an RGBA8 window does not match,
+    // a depth format, an ES 3.0 pair flipped or against another pair.
+    let int = (tex::RGBA_INTEGER, tex::INT);
+    let float = (tex::RGBA, tex::FLOAT);
+    let surface = (tex::RGBA, tex::UNSIGNED_BYTE);
+    for bad in [
+        Command::TextureCopy(TextureCopy { internalformat: tex::RGBA8UI, flip_y: true, ..copy }),
+        Command::TextureCopy(TextureCopy { internalformat: tex::RGB565, flip_y: true, ..copy }),
+        Command::TextureCopy(TextureCopy { internalformat: tex::DEPTH_COMPONENT16, ..copy }),
+        Command::TextureCopy(TextureCopy { internalformat: 0x1234, ..copy }),
+        Command::TextureCopySub(TextureCopySub { flip_y: true, ..sub }),
+        Command::TextureCopySub(sub_copy(int.0, int.1, uint, 2, 2)),
+        Command::TextureCopySub(sub_copy(float.0, float.1, surface, 2, 2)),
+        Command::TextureCopySub(sub_copy(surface.0, surface.1, float, 2, 2)),
+    ] {
+        let s = stream(7, |e| {
+            e.surface_create(SURFACE, 64, 64, 0, 0, 0).unwrap();
+            e.surface_bind(SURFACE).unwrap();
+            e.texture_create(1, tex::TEXTURE_2D).unwrap();
+            e.command(&bad).unwrap();
+        });
+        let mut exec = recording();
+        create(&mut exec, 7);
+        assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::ContextLost, 7, 1, EINVAL), "{bad:?}");
+    }
+    // A version 23 stream, which only a driver without OpenGL ES 3.0
+    // writes, names neither, and faults before running.
+    for c in [Command::TextureCopy(copy), Command::TextureCopySub(sub)] {
+        let mut s = stream(7, |e| {
+            e.surface_create(SURFACE, 64, 64, 0, 0, 0).unwrap();
+            e.surface_bind(SURFACE).unwrap();
+            e.texture_create(1, tex::TEXTURE_2D).unwrap();
+            e.command(&c).unwrap();
+        });
+        s[4..6].copy_from_slice(&kgpu_stream::KGPU_STREAM_MIN_VERSION.to_le_bytes());
+        assert_faults_before_running(&s, EINVAL);
+    }
+}
+
+#[test]
 fn fbo_flip_after_preflushed_next_frame() {
-    // wlroots' pattern (slice 5 Task 10 review M6, left to slice 7 Task
-    // 1): one context renders frame A into BO 3 through a framebuffer
+    // wlroots' pattern: one context renders frame A into BO 3 through a framebuffer
     // object whose color is a dma-buf renderbuffer sibling, and flushes
     // (its native fence, with no swap to detach a window frame); it
     // starts frame B in BO 4 and flushes again before the atomic commit's
@@ -5990,7 +7332,7 @@ fn replay_capture_packs_and_replays_to_the_same_calls() {
 fn replay_version_mismatch_fails_loudly() {
     let (capture, _, _) = captured_session();
     let mut replay = pack(&capture, [0; 32]).unwrap();
-    let old = kgpu_stream::KGPU_STREAM_VERSION - 1;
+    let old = kgpu_stream::KGPU_STREAM_MIN_VERSION - 1;
     replay[10..12].copy_from_slice(&old.to_le_bytes());
     let message = format!(
         "replay recorded at stream version {old}; this executor is {}; re-record with `scripts/record-kgpu-replays.sh`",
@@ -6055,6 +7397,591 @@ fn replay_fails_when_a_record_answers_otherwise() {
     }
     assert_eq!(frames, vec![1, 2]);
     assert_eq!(replayer.finish(), Ok(2));
+}
+
+// OpenGL ES 3.0's image specifications (stream version 24).
+
+fn tex_image(texture: u32, target: u32, internalformat: u32, format: u32, type_: u32, buffer: u32) -> TexImage {
+    TexImage {
+        texture, target, level: 0, internalformat, width: 2, height: 2, depth: 1, format, type_, buffer,
+        buffer_offset: 0,
+    }
+}
+
+#[test]
+fn es3_images_reach_the_backend_as_named() {
+    // WebGL 2 takes every Table 3.2 row as it is: the sized internal
+    // format, the pair and the type reach the backend unchanged, with
+    // exactly the tight bytes of the image.
+    let src = [ext(0x3000, 256)];
+    for &(internalformat, format, type_, bytes) in &tex::SIZED_PAIRS {
+        if !tex::webgl_takes_data(type_) {
+            continue;
+        }
+        let mut exec = recording();
+        create(&mut exec, 7);
+        let image = tex_image(5, tex::CUBE_MAP_POSITIVE_X + 2, internalformat, format, type_, 0);
+        let sub = TexSubImage {
+            texture: 5, target: tex::CUBE_MAP_POSITIVE_X + 2, level: 0, x: 1, y: 0, z: 0, width: 1, height: 2, depth: 1,
+            format, type_, buffer: 0, buffer_offset: 4,
+        };
+        let s = stream(7, |e| {
+            e.texture_create(5, tex::TEXTURE_CUBE_MAP).unwrap();
+            e.command(&Command::TexImage(image)).unwrap();
+            e.command(&Command::TexSubImage(sub)).unwrap();
+        });
+        assert_eq!(
+            run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]),
+            completion(CompletionKind::Retired, 7, 1, 0),
+            "{internalformat:#x}"
+        );
+        let face = tex::CUBE_MAP_POSITIVE_X + 2;
+        let want = TextureImage {
+            texture: 5, face, level: 0, internalformat, width: 2, height: 2, format, type_, buffer: 0,
+            buffer_offset: 0,
+        };
+        let want_sub = TextureSubImage {
+            texture: 5, face, level: 0, x: 1, y: 0, width: 1, height: 2, format, type_, buffer: 0, buffer_offset: 4,
+        };
+        assert_eq!(
+            exec.backend().calls[2..],
+            [
+                Call::TextureImage { context: 7, image: want, src: Some(vec![ext(0x3000, 4 * bytes)]) },
+                Call::TextureSubImage { context: 7, image: want_sub, src: vec![ext(0x3004, 2 * bytes)] },
+            ],
+            "{internalformat:#x}"
+        );
+    }
+    // Table 3.3's unsized rows too, and an image without data.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let image = tex_image(5, tex::TEXTURE_2D, tex::LUMINANCE, tex::LUMINANCE, tex::UNSIGNED_BYTE, tex::NO_BUFFER);
+    let s = stream(7, |e| {
+        e.texture_create(5, tex::TEXTURE_2D).unwrap();
+        e.command(&Command::TexImage(image)).unwrap();
+    });
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    let want = TextureImage {
+        texture: 5, face: tex::TEXTURE_2D, level: 0, internalformat: tex::LUMINANCE, width: 2, height: 2,
+        format: tex::LUMINANCE, type_: tex::UNSIGNED_BYTE, buffer: tex::NO_BUFFER, buffer_offset: 0,
+    };
+    assert_eq!(exec.backend().calls.last(), Some(&Call::TextureImage { context: 7, image: want, src: None }));
+}
+
+#[test]
+fn es3_images_outside_the_tables_fault() {
+    let none = tex::NO_BUFFER;
+    let faults = |command: Command, target: u32| {
+        let s = stream(7, |e| {
+            e.texture_create(5, target).unwrap();
+            e.command(&command).unwrap();
+        });
+        assert_faults_before_running(&s, EINVAL);
+    };
+    let rgba8 = tex_image(5, tex::TEXTURE_2D, tex::RGBA8, tex::RGBA, tex::UNSIGNED_BYTE, none);
+    let image = |t: TexImage| Command::TexImage(t);
+    // A combination of neither table, an unsized format with another
+    // format, and an unsized one with an ES 3.0 type.
+    faults(image(TexImage { type_: tex::FLOAT, ..rgba8 }), tex::TEXTURE_2D);
+    faults(image(TexImage { internalformat: tex::RGB, ..rgba8 }), tex::TEXTURE_2D);
+    faults(image(TexImage { internalformat: tex::RGBA, type_: tex::FLOAT, ..rgba8 }), tex::TEXTURE_2D);
+    faults(image(TexImage { internalformat: 0, ..rgba8 }), tex::TEXTURE_2D);
+    // A 2D image or a cube face has depth 1; sizes, levels and faces
+    // follow TextureImage's rules.
+    faults(image(TexImage { depth: 2, ..rgba8 }), tex::TEXTURE_2D);
+    faults(image(TexImage { depth: 0, ..rgba8 }), tex::TEXTURE_2D);
+    faults(image(TexImage { width: -1, ..rgba8 }), tex::TEXTURE_2D);
+    faults(image(TexImage { level: 13, ..rgba8 }), tex::TEXTURE_2D);
+    faults(image(TexImage { target: tex::CUBE_MAP_POSITIVE_X, width: 4, ..rgba8 }), tex::TEXTURE_CUBE_MAP);
+    faults(image(rgba8), tex::TEXTURE_CUBE_MAP);
+    // A depth and stencil image is no 3D image (ES 3.0.6 §3.8.3).
+    let d32f = TexImage {
+        target: tex::TEXTURE_3D,
+        internalformat: tex::DEPTH32F_STENCIL8,
+        format: tex::DEPTH_STENCIL,
+        type_: tex::FLOAT_32_UNSIGNED_INT_24_8_REV,
+        ..rgba8
+    };
+    faults(image(d32f), tex::TEXTURE_3D);
+    let src = [ext(0x3000, 64)];
+
+    let sub = TexSubImage {
+        texture: 5, target: tex::TEXTURE_2D, level: 0, x: 0, y: 0, z: 0, width: 1, height: 1, depth: 1,
+        format: tex::RGBA, type_: tex::FLOAT, buffer: 0, buffer_offset: 0,
+    };
+    let sub_faults = |t: TexSubImage| {
+        let s = stream(7, |e| {
+            e.texture_create(5, tex::TEXTURE_2D).unwrap();
+            e.command(&Command::TexSubImage(t)).unwrap();
+        });
+        let mut exec = recording();
+        create(&mut exec, 7);
+        assert_eq!(
+            run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]),
+            completion(CompletionKind::ContextLost, 7, 1, EINVAL),
+            "{t:?}"
+        );
+    };
+    sub_faults(TexSubImage { format: tex::RGB_INTEGER, type_: tex::UNSIGNED_INT_2_10_10_10_REV, ..sub });
+    sub_faults(TexSubImage { z: 1, ..sub });
+    sub_faults(TexSubImage { depth: 2, ..sub });
+    sub_faults(TexSubImage { x: -1, ..sub });
+    // Its source must hold the region's tight bytes.
+    sub_faults(TexSubImage { width: 5, ..sub });
+    let texels = TexSubImage { format: tex::DEPTH_STENCIL, type_: tex::FLOAT_32_UNSIGNED_INT_24_8_REV, ..sub };
+    sub_faults(TexSubImage { width: 9, ..texels });
+}
+
+/// A `FLOAT_32_UNSIGNED_INT_24_8_REV` texel: `depth`, then `word`, whose
+/// low byte is the stencil index (ES 3.0.6 Table 3.5).
+fn ds_texel(depth: f32, word: u32) -> [u8; 8] {
+    let mut t = [0; 8];
+    t[..4].copy_from_slice(&depth.to_le_bytes());
+    t[4..].copy_from_slice(&word.to_le_bytes());
+    t
+}
+
+/// Every `DepthStencilSubImage` call, and every image specification
+/// before it, from `calls`.
+fn depth_stencil_calls(calls: &[Call]) -> Vec<Call> {
+    calls
+        .iter()
+        .filter(|c| {
+            matches!(c, Call::DepthStencilSubImage { .. } | Call::TextureImage { .. } | Call::TexImage3d { .. })
+        })
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn depth_stencil_texels_are_split_and_drawn() {
+    // WebGL 2 takes no data of FLOAT_32_UNSIGNED_INT_24_8_REV: the image
+    // is specified empty, and the texels are split into their depth,
+    // clamped to [0, 1] (a NaN is 0), and the second word's low byte,
+    // then drawn into the region.
+    let f32_248 = tex::FLOAT_32_UNSIGNED_INT_24_8_REV;
+    let texels: Vec<[u8; 8]> = vec![
+        ds_texel(0.25, 0xFFFF_FF05),
+        ds_texel(-1.0, 0x80),
+        ds_texel(2.0, 0xAB),
+        ds_texel(f32::NAN, 0x1FF),
+        ds_texel(0.5, 0x7),
+        ds_texel(1.0, 0),
+    ];
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let guest = &mut exec.backend_mut().guest;
+    guest.resize(0x4000, 0);
+    for (i, t) in texels.iter().enumerate() {
+        guest[0x3000 + 8 * i..0x3008 + 8 * i].copy_from_slice(t);
+    }
+    let image = tex_image(5, tex::TEXTURE_2D, tex::DEPTH32F_STENCIL8, tex::DEPTH_STENCIL, f32_248, 0);
+    // One column of two texels, the last two of the entry.
+    let sub = TexSubImage {
+        texture: 5, target: tex::TEXTURE_2D, level: 0, x: 1, y: 0, z: 0, width: 1, height: 2, depth: 1,
+        format: tex::DEPTH_STENCIL, type_: f32_248, buffer: 0, buffer_offset: 32,
+    };
+    let s = stream(7, |e| {
+        e.texture_create(5, tex::TEXTURE_2D).unwrap();
+        e.command(&Command::TexImage(image)).unwrap();
+        e.command(&Command::TexSubImage(sub)).unwrap();
+    });
+    let src = [ext(0x3000, 48)];
+    assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::Retired, 7, 1, 0));
+    let empty = TextureImage {
+        texture: 5, face: tex::TEXTURE_2D, level: 0, internalformat: tex::DEPTH32F_STENCIL8, width: 2, height: 2,
+        format: tex::DEPTH_STENCIL, type_: f32_248, buffer: tex::NO_BUFFER, buffer_offset: 0,
+    };
+    let region = DepthStencilRegion {
+        texture: 5, target: tex::TEXTURE_2D, level: 0, x: 0, y: 0, layer: 0, width: 2, height: 2,
+    };
+    assert_eq!(depth_stencil_calls(&exec.backend().calls), [
+        Call::TextureImage { context: 7, image: empty, src: None },
+        Call::DepthStencilSubImage {
+            context: 7,
+            region,
+            depth: vec![0.25, 0.0, 1.0, 0.0],
+            stencil: vec![0x05, 0x80, 0xAB, 0xFF],
+        },
+        Call::DepthStencilSubImage {
+            context: 7,
+            region: DepthStencilRegion { x: 1, width: 1, ..region },
+            depth: vec![0.5, 1.0],
+            stencil: vec![0x7, 0],
+        },
+    ]);
+}
+
+#[test]
+fn depth_stencil_texels_of_array_images_are_drawn_layer_by_layer() {
+    let f32_248 = tex::FLOAT_32_UNSIGNED_INT_24_8_REV;
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let guest = &mut exec.backend_mut().guest;
+    guest.resize(0x4000, 0);
+    for i in 0..3 {
+        guest[0x3000 + 8 * i..0x3008 + 8 * i].copy_from_slice(&ds_texel(0.125 * i as f32, 10 + i as u32));
+    }
+    let array = tex::TEXTURE_2D_ARRAY;
+    let image = TexImage {
+        width: 1, height: 1, depth: 2, ..tex_image(5, array, tex::DEPTH32F_STENCIL8, tex::DEPTH_STENCIL, f32_248, 0)
+    };
+    let sub = TexSubImage {
+        texture: 5, target: array, level: 0, x: 0, y: 0, z: 1, width: 1, height: 1, depth: 1,
+        format: tex::DEPTH_STENCIL, type_: f32_248, buffer: 0, buffer_offset: 16,
+    };
+    let s = stream(7, |e| {
+        e.texture_create(5, array).unwrap();
+        e.command(&Command::TexImage(image)).unwrap();
+        e.command(&Command::TexSubImage(sub)).unwrap();
+    });
+    let src = [ext(0x3000, 24)];
+    assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::Retired, 7, 1, 0));
+    let layer = |layer, depth: f32, stencil: u8| Call::DepthStencilSubImage {
+        context: 7,
+        region: DepthStencilRegion { texture: 5, target: array, level: 0, x: 0, y: 0, layer, width: 1, height: 1 },
+        depth: vec![depth],
+        stencil: vec![stencil],
+    };
+    let empty = TexImage { buffer: tex::NO_BUFFER, ..image };
+    assert_eq!(depth_stencil_calls(&exec.backend().calls), [
+        Call::TexImage3d { context: 7, image: empty, src: None },
+        layer(0, 0.0, 10),
+        layer(1, 0.125, 11),
+        layer(1, 0.25, 12),
+    ]);
+}
+
+#[test]
+fn large_depth_stencil_uploads_are_split_in_chunks() {
+    // `COPY_CHUNK_BYTES` of texels at a time: rows of 4096 texels (32 KiB)
+    // go 8 at a time, so 10 rows are two draws.
+    let f32_248 = tex::FLOAT_32_UNSIGNED_INT_24_8_REV;
+    let (width, height) = (4096usize, 10usize);
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let guest = &mut exec.backend_mut().guest;
+    guest.resize(width * height * 8, 0);
+    for (i, t) in guest.chunks_exact_mut(8).enumerate() {
+        t.copy_from_slice(&ds_texel(0.0, i as u32));
+    }
+    let sub = TexSubImage {
+        texture: 5, target: tex::TEXTURE_2D, level: 0, x: 0, y: 0, z: 0, width: width as i32,
+        height: height as i32, depth: 1, format: tex::DEPTH_STENCIL, type_: f32_248, buffer: 0, buffer_offset: 0,
+    };
+    let s = stream(7, |e| {
+        e.texture_create(5, tex::TEXTURE_2D).unwrap();
+        e.command(&Command::TexSubImage(sub)).unwrap();
+    });
+    let src = [ext(0, (width * height * 8) as u32)];
+    assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]), completion(CompletionKind::Retired, 7, 1, 0));
+    let calls = depth_stencil_calls(&exec.backend().calls);
+    let chunks: Vec<(i32, i32, usize, u8)> = calls
+        .iter()
+        .map(|c| match c {
+            Call::DepthStencilSubImage { region, depth, stencil, .. } => {
+                assert_eq!(depth.len(), stencil.len());
+                (region.y, region.height, depth.len(), stencil[width])
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    // Each chunk's second row starts at texel `width` of the chunk.
+    assert_eq!(chunks, [(0, 8, 8 * width, width as u8), (8, 2, 2 * width, (9 * width) as u8)]);
+}
+
+#[test]
+fn a_depth_stencil_image_the_platform_cannot_attach_faults() {
+    let f32_248 = tex::FLOAT_32_UNSIGNED_INT_24_8_REV;
+    let mut exec = recording();
+    create(&mut exec, 7);
+    exec.backend_mut().guest.resize(0x4000, 0);
+    exec.backend_mut().depth_stencil_result = Err(ENOTSUP);
+    let image = tex_image(5, tex::TEXTURE_2D, tex::DEPTH32F_STENCIL8, tex::DEPTH_STENCIL, f32_248, 0);
+    let s = stream(7, |e| {
+        e.texture_create(5, tex::TEXTURE_2D).unwrap();
+        e.command(&Command::TexImage(image)).unwrap();
+    });
+    let src = [ext(0x3000, 32)];
+    assert_eq!(
+        run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]),
+        completion(CompletionKind::ContextLost, 7, 1, ENOTSUP)
+    );
+}
+
+fn volume_image(target: u32, width: i32, height: i32, depth: i32, buffer: u32) -> TexImage {
+    TexImage {
+        texture: 5, target, level: 0, internalformat: tex::RGBA8, width, height, depth, format: tex::RGBA,
+        type_: tex::UNSIGNED_BYTE, buffer, buffer_offset: 0,
+    }
+}
+
+#[test]
+fn volume_images_reach_the_backend_3d_calls() {
+    // A 3D or 2D array image and a region of its images reach the
+    // backend's 3D calls with exactly their tight bytes, every image in
+    // turn; a 2D image still reaches the 2D calls.
+    let src = [ext(0x3000, 256)];
+    for target in [tex::TEXTURE_3D, tex::TEXTURE_2D_ARRAY] {
+        let image = volume_image(target, 2, 2, 3, 0);
+        let sub = TexSubImage {
+            texture: 5, target, level: 0, x: 1, y: 0, z: 1, width: 1, height: 2, depth: 2, format: tex::RGBA,
+            type_: tex::UNSIGNED_BYTE, buffer: 0, buffer_offset: 8,
+        };
+        let s = stream(7, |e| {
+            e.texture_create(5, target).unwrap();
+            e.command(&Command::TexImage(image)).unwrap();
+            e.command(&Command::TexSubImage(sub)).unwrap();
+            e.command(&Command::TexImage(TexImage { level: 1, width: 1, height: 1, buffer: tex::NO_BUFFER, ..image }))
+                .unwrap();
+        });
+        let mut exec = recording();
+        create(&mut exec, 7);
+        assert_eq!(
+            run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]),
+            completion(CompletionKind::Retired, 7, 1, 0),
+            "{target:#x}"
+        );
+        let empty = TexImage { level: 1, width: 1, height: 1, buffer: tex::NO_BUFFER, ..image };
+        assert_eq!(
+            exec.backend().calls[2..],
+            [
+                Call::TexImage3d { context: 7, image, src: Some(vec![ext(0x3000, 48)]) },
+                Call::TexSubImage3d { context: 7, image: sub, src: vec![ext(0x3008, 16)] },
+                Call::TexImage3d { context: 7, image: empty, src: None },
+            ],
+            "{target:#x}"
+        );
+    }
+}
+
+#[test]
+fn volume_images_follow_their_limits() {
+    // ES 3.0.6 §3.8.3: a 3D image is at most MAX_3D_TEXTURE_SIZE in each
+    // size at level 0, halving with each level; a 2D array image has at
+    // most MAX_ARRAY_TEXTURE_LAYERS layers at every level.
+    let none = tex::NO_BUFFER;
+    let runs = |target: u32, command: Command, version: Option<u16>| {
+        let mut s = stream(7, |e| {
+            e.texture_create(5, target).unwrap();
+            e.command(&command).unwrap();
+        });
+        if let Some(version) = version {
+            s[4..6].copy_from_slice(&version.to_le_bytes());
+        }
+        let mut exec = recording();
+        create(&mut exec, 7);
+        run(&mut exec, 7, 1, &s).status
+    };
+    let image = |target, w, h, d| Command::TexImage(volume_image(target, w, h, d, none));
+    let at = |level, t: Command| match t {
+        Command::TexImage(t) => Command::TexImage(TexImage { level, ..t }),
+        _ => unreachable!(),
+    };
+    for (target, command, status) in [
+        (tex::TEXTURE_3D, image(tex::TEXTURE_3D, 256, 256, 256), 0),
+        (tex::TEXTURE_3D, image(tex::TEXTURE_3D, 1, 1, 0), 0),
+        (tex::TEXTURE_3D, image(tex::TEXTURE_3D, 1, 1, 257), EINVAL),
+        (tex::TEXTURE_3D, image(tex::TEXTURE_3D, 257, 1, 1), EINVAL),
+        (tex::TEXTURE_3D, at(8, image(tex::TEXTURE_3D, 1, 1, 1)), 0),
+        (tex::TEXTURE_3D, at(1, image(tex::TEXTURE_3D, 1, 1, 129)), EINVAL),
+        (tex::TEXTURE_3D, at(9, image(tex::TEXTURE_3D, 1, 1, 1)), EINVAL),
+        (tex::TEXTURE_3D, image(tex::TEXTURE_3D, 1, 1, -1), EINVAL),
+        (tex::TEXTURE_2D_ARRAY, image(tex::TEXTURE_2D_ARRAY, 2, 2, 256), 0),
+        (tex::TEXTURE_2D_ARRAY, at(5, image(tex::TEXTURE_2D_ARRAY, 1, 1, 256)), 0),
+        (tex::TEXTURE_2D_ARRAY, image(tex::TEXTURE_2D_ARRAY, 2, 2, 257), EINVAL),
+        // An image names its texture's own target, and a non-square one
+        // is no cube face.
+        (tex::TEXTURE_2D, image(tex::TEXTURE_3D, 1, 1, 1), EINVAL),
+        (tex::TEXTURE_3D, image(tex::TEXTURE_2D_ARRAY, 1, 1, 1), EINVAL),
+        (tex::TEXTURE_2D_ARRAY, image(tex::TEXTURE_2D_ARRAY, 4, 1, 1), 0),
+    ] {
+        assert_eq!(runs(target, command, None), status, "{target:#x} {command:?}");
+    }
+    // A sub-image's region starts at or past 0 in each size and lies
+    // within the limits.
+    let sub = TexSubImage {
+        texture: 5, target: tex::TEXTURE_3D, level: 0, x: 0, y: 0, z: 0, width: 1, height: 1, depth: 1,
+        format: tex::RGBA, type_: tex::UNSIGNED_BYTE, buffer: 0, buffer_offset: 0,
+    };
+    let src = [ext(0x3000, 64)];
+    for (t, status) in [
+        (sub, 0),
+        (TexSubImage { z: 255, ..sub }, 0),
+        (TexSubImage { z: -1, ..sub }, EINVAL),
+        (TexSubImage { z: 256, ..sub }, EINVAL),
+        (TexSubImage { depth: -1, ..sub }, EINVAL),
+        // Its source holds the region's tight bytes.
+        (TexSubImage { depth: 17, ..sub }, EINVAL),
+    ] {
+        let s = stream(7, |e| {
+            e.texture_create(5, tex::TEXTURE_3D).unwrap();
+            e.command(&Command::TexSubImage(t)).unwrap();
+        });
+        let mut exec = recording();
+        create(&mut exec, 7);
+        let want = if status == 0 { CompletionKind::Retired } else { CompletionKind::ContextLost };
+        assert_eq!(run_with(&mut exec, 1, &s, &[(KGPU_ACCESS_READ, &src)]), completion(want, 7, 1, status), "{t:?}");
+    }
+    // A version 23 stream, which only a driver without these targets
+    // writes, creates and binds none of them and sets no WRAP_R.
+    let v23 = Some(kgpu_stream::KGPU_STREAM_MIN_VERSION);
+    let wrap_r = Command::TextureParam { texture: 5, pname: tex::TEXTURE_WRAP_R, value: tex::REPEAT };
+    let bind = |target| Command::TextureBind { unit: 0, target, texture: 0 };
+    assert_eq!(runs(tex::TEXTURE_2D, wrap_r, v23), EINVAL);
+    assert_eq!(runs(tex::TEXTURE_2D, wrap_r, None), 0);
+    assert_eq!(runs(tex::TEXTURE_2D, bind(tex::TEXTURE_3D), v23), EINVAL);
+    assert_eq!(runs(tex::TEXTURE_2D, bind(tex::TEXTURE_2D_ARRAY), v23), EINVAL);
+    assert_eq!(runs(tex::TEXTURE_2D, bind(tex::TEXTURE_3D), None), 0);
+    let mut s = stream(7, |e| e.texture_create(5, tex::TEXTURE_3D).unwrap());
+    s[4..6].copy_from_slice(&kgpu_stream::KGPU_STREAM_MIN_VERSION.to_le_bytes());
+    assert_faults_before_running(&s, EINVAL);
+}
+
+#[test]
+fn layer_copies_reach_the_backend() {
+    // glCopyTexSubImage3D: a copy in which no component changes size is
+    // one platform copy into the layer; a flipped or converting one is
+    // read as RGBA8 and uploaded into that layer through executor memory.
+    let setup = [
+        Command::SurfaceCreate { surface: 1, width: 4, height: 4, depth_bits: 0, stencil_bits: 0, format: 0 },
+        Command::SurfaceBind { surface: 1 },
+    ];
+    let copy = TexCopySub {
+        texture: 5, target: tex::TEXTURE_2D_ARRAY, level: 0, xoffset: 1, yoffset: 0, zoffset: 2, x: 0, y: 1,
+        width: 2, height: 2, format: tex::RGBA, type_: tex::UNSIGNED_BYTE, source_format: tex::RGBA,
+        source_type: tex::UNSIGNED_BYTE, flip_y: false,
+    };
+    let image = TexImage {
+        format: tex::RGBA,
+        internalformat: tex::RGBA,
+        ..volume_image(tex::TEXTURE_2D_ARRAY, 4, 4, 3, tex::NO_BUFFER)
+    };
+    let s = stream(7, |e| {
+        setup.iter().for_each(|c| e.command(c).unwrap());
+        e.texture_create(5, tex::TEXTURE_2D_ARRAY).unwrap();
+        e.command(&Command::TexImage(image)).unwrap();
+        e.command(&Command::TexCopySub(copy)).unwrap();
+        e.command(&Command::TexCopySub(TexCopySub { flip_y: true, ..copy })).unwrap();
+        e.command(&Command::TexCopySub(TexCopySub { source_type: tex::UNSIGNED_SHORT_4_4_4_4, ..copy })).unwrap();
+    });
+    let mut exec = recording();
+    create(&mut exec, 7);
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    let calls = exec.backend().calls.clone();
+    let at = calls.iter().position(|c| matches!(c, Call::TexImage3d { .. })).unwrap();
+    let layer = |y, src: Vec<u8>| Call::TexSubImage3dBytes {
+        context: 7,
+        image: TexSubImage {
+            texture: 5, target: tex::TEXTURE_2D_ARRAY, level: 0, x: 1, y, z: 2, width: 2, height: 2, depth: 1,
+            format: tex::RGBA, type_: tex::UNSIGNED_BYTE, buffer: 0, buffer_offset: 0,
+        },
+        src,
+    };
+    let read = Call::ReadRgba8 { context: 7, x: 0, y: 1, w: 2, h: 2 };
+    let rows = match &calls[at + 3] {
+        Call::TexSubImage3dBytes { src, .. } => src.clone(),
+        other => panic!("{other:?}"),
+    };
+    let straight = match &calls[at + 5] {
+        Call::TexSubImage3dBytes { src, .. } => src.clone(),
+        other => panic!("{other:?}"),
+    };
+    // The flipped copy holds the same two rows, reversed.
+    assert_eq!(straight.len(), 16);
+    assert_eq!(rows, [&straight[8..], &straight[..8]].concat());
+    assert_eq!(
+        calls[at + 1..],
+        [
+            Call::TexCopySub3d { context: 7, copy },
+            read.clone(),
+            layer(0, rows),
+            read,
+            layer(0, straight.clone()),
+        ]
+    );
+    // Only a 3D or 2D array image takes a layer copy, into a region of
+    // one layer of it, with a pair WebGL 2 copies.
+    for (t, target) in [
+        (TexCopySub { target: tex::TEXTURE_2D, ..copy }, tex::TEXTURE_2D),
+        (TexCopySub { zoffset: -1, ..copy }, tex::TEXTURE_2D_ARRAY),
+        (TexCopySub { zoffset: 256, ..copy }, tex::TEXTURE_2D_ARRAY),
+        (TexCopySub { format: tex::RGBA_INTEGER, type_: tex::INT, ..copy }, tex::TEXTURE_2D_ARRAY),
+    ] {
+        let s = stream(7, |e| {
+            setup.iter().for_each(|c| e.command(c).unwrap());
+            e.texture_create(5, target).unwrap();
+            e.command(&Command::TexCopySub(t)).unwrap();
+        });
+        assert_faults_before_running(&s, EINVAL);
+    }
+}
+
+#[test]
+fn unpack_buffer_uploads_read_the_other_twin() {
+    // An upload from a pixel unpack buffer: WebGL 2 binds only other data
+    // there, so the upload makes that twin, and hands the backend the
+    // record's layout.
+    let setup = [
+        Command::BufferCreate { buffer: 4 },
+        Command::BufferData {
+            buffer: 4, size: 64, usage: buf::STREAM_DRAW, src: buf::NO_SOURCE, target: buf::ELEMENT_ARRAY_BUFFER,
+            src_offset: 0,
+        },
+    ];
+    let upload = kgpu_stream::TexSubImageFromBuffer {
+        texture: 5, target: tex::TEXTURE_3D, level: 0, x: 0, y: 0, z: 0, width: 2, height: 2, depth: 2,
+        format: tex::RGBA, type_: tex::UNSIGNED_BYTE, buffer: 4, offset: 0, row_length: 0, image_height: 0,
+        alignment: 4,
+    };
+    let s = stream(7, |e| {
+        setup.iter().for_each(|c| e.command(c).unwrap());
+        e.texture_create(5, tex::TEXTURE_3D).unwrap();
+        e.command(&Command::TexSubImageFromBuffer(upload)).unwrap();
+    });
+    let mut exec = recording();
+    create(&mut exec, 7);
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    let calls = exec.backend().calls.clone();
+    let at = calls.iter().position(|c| matches!(c, Call::CreateBuffer { twin: Twin::Other, .. })).unwrap();
+    assert_eq!(
+        calls[at..],
+        [
+            Call::CreateBuffer { context: 7, buffer: 4, twin: Twin::Other },
+            Call::SeedBuffer { context: 7, buffer: 4, from: Twin::Element, size: 64, usage: buf::STREAM_DRAW },
+            Call::TexSubImageFromBuffer { context: 7, upload },
+        ]
+    );
+    // The bytes lie inside the store, at an offset of a multiple of the
+    // type's size, in a region of the texture's target.
+    let float = kgpu_stream::TexSubImageFromBuffer { type_: tex::FLOAT, width: 1, height: 1, depth: 1, ..upload };
+    let f32_image = TexImage {
+        internalformat: tex::RGBA32F,
+        type_: tex::FLOAT,
+        ..volume_image(tex::TEXTURE_3D, 1, 1, 1, tex::NO_BUFFER)
+    };
+    for (t, status) in [
+        (upload, 0),
+        (kgpu_stream::TexSubImageFromBuffer { offset: 1, ..upload }, 0),
+        (kgpu_stream::TexSubImageFromBuffer { offset: 33, ..upload }, EINVAL),
+        (kgpu_stream::TexSubImageFromBuffer { row_length: 8, ..upload }, EINVAL),
+        (kgpu_stream::TexSubImageFromBuffer { z: -1, ..upload }, EINVAL),
+        (kgpu_stream::TexSubImageFromBuffer { target: tex::TEXTURE_2D, ..upload }, EINVAL),
+        (kgpu_stream::TexSubImageFromBuffer { buffer: 9, ..upload }, ENOENT),
+        (float, 0),
+        (kgpu_stream::TexSubImageFromBuffer { offset: 2, ..float }, EINVAL),
+    ] {
+        let s = stream(7, |e| {
+            setup.iter().for_each(|c| e.command(c).unwrap());
+            e.texture_create(5, tex::TEXTURE_3D).unwrap();
+            e.command(&Command::TexImage(f32_image)).unwrap();
+            e.command(&Command::TexSubImageFromBuffer(t)).unwrap();
+        });
+        let mut exec = recording();
+        create(&mut exec, 7);
+        let want = if status == 0 { CompletionKind::Retired } else { CompletionKind::ContextLost };
+        assert_eq!(run(&mut exec, 7, 1, &s), completion(want, 7, 1, status), "{t:?}");
+    }
 }
 
 /// The committed replays (tests/graphics/replays/, slice 7 Task 11): each
@@ -6140,4 +8067,524 @@ mod committed {
         named.sort_unstable();
         assert_eq!(named, tested, "every committed replay needs its replay_<name>_plans_without_fault test");
     }
+}
+
+#[test]
+fn es3_texture_params_reach_the_backend() {
+    // OpenGL ES 3.0's level range, level of detail range and depth
+    // comparison (ES 3.0.6 §3.8.7): the integer and enum ones reach the
+    // backend's integer call, a level of detail its float call with the
+    // value word's float. Each is version 24's, with Table 3.16's values.
+    let params = [
+        (tex::TEXTURE_BASE_LEVEL, 2),
+        (tex::TEXTURE_MAX_LEVEL, 5),
+        (tex::TEXTURE_COMPARE_MODE, tex::COMPARE_REF_TO_TEXTURE),
+        (tex::TEXTURE_COMPARE_FUNC, draw::ALWAYS),
+        (tex::TEXTURE_MIN_LOD, (-2.5f32).to_bits()),
+        (tex::TEXTURE_MAX_LOD, 3.25f32.to_bits()),
+    ];
+    let s = stream(7, |e| {
+        e.texture_create(5, tex::TEXTURE_2D).unwrap();
+        for (pname, value) in params {
+            e.command(&Command::TextureParam { texture: 5, pname, value }).unwrap();
+        }
+    });
+    let mut exec = recording();
+    create(&mut exec, 7);
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    let got: Vec<_> = exec
+        .backend()
+        .calls
+        .iter()
+        .filter(|c| matches!(c, Call::TextureParam { .. } | Call::TextureParamF { .. }))
+        .cloned()
+        .collect();
+    let int = |pname, value| Call::TextureParam { context: 7, texture: 5, pname, value };
+    let float = |pname, value| Call::TextureParamF { context: 7, texture: 5, pname, value };
+    assert_eq!(
+        got,
+        [
+            int(tex::TEXTURE_BASE_LEVEL, 2),
+            int(tex::TEXTURE_MAX_LEVEL, 5),
+            int(tex::TEXTURE_COMPARE_MODE, tex::COMPARE_REF_TO_TEXTURE),
+            int(tex::TEXTURE_COMPARE_FUNC, draw::ALWAYS),
+            float(tex::TEXTURE_MIN_LOD, -2.5),
+            float(tex::TEXTURE_MAX_LOD, 3.25),
+        ]
+    );
+    let runs = |pname, value, version: u16| {
+        let mut s = stream(7, |e| {
+            e.texture_create(5, tex::TEXTURE_2D).unwrap();
+            e.command(&Command::TextureParam { texture: 5, pname, value }).unwrap();
+        });
+        s[4..6].copy_from_slice(&version.to_le_bytes());
+        let mut exec = recording();
+        create(&mut exec, 7);
+        run(&mut exec, 7, 1, &s).status
+    };
+    let v23 = kgpu_stream::KGPU_STREAM_MIN_VERSION;
+    let v24 = kgpu_stream::KGPU_STREAM_VERSION;
+    assert_eq!(runs(tex::TEXTURE_BASE_LEVEL, 1, v23), EINVAL);
+    assert_eq!(runs(tex::TEXTURE_MAX_LOD, 0, v23), EINVAL);
+    assert_eq!(runs(tex::TEXTURE_BASE_LEVEL, -1i32 as u32, v24), EINVAL);
+    assert_eq!(runs(tex::TEXTURE_COMPARE_MODE, tex::LINEAR, v24), EINVAL);
+    assert_eq!(runs(tex::TEXTURE_COMPARE_FUNC, draw::ALWAYS + 1, v24), EINVAL);
+    assert_eq!(runs(tex::TEXTURE_MAX_LEVEL, 0, v24), 0);
+}
+
+#[test]
+fn tex_storage_reaches_the_backend_for_its_own_target() {
+    // ES 3.0.6 §3.8.4: every level at once, checked against the record's
+    // rules and the texture's own target before the backend sees it.
+    let storage = kgpu_stream::TexStorage {
+        texture: 5,
+        target: tex::TEXTURE_3D,
+        levels: 3,
+        internalformat: tex::RGBA8,
+        width: 4,
+        height: 2,
+        depth: 8,
+    };
+    let runs = |created: u32, t: kgpu_stream::TexStorage| {
+        let s = stream(7, |e| {
+            e.texture_create(5, created).unwrap();
+            e.command(&Command::TexStorage(t)).unwrap();
+        });
+        let mut exec = recording();
+        create(&mut exec, 7);
+        let status = run(&mut exec, 7, 1, &s).status;
+        let calls: Vec<_> =
+            exec.backend().calls.iter().filter(|c| matches!(c, Call::TexStorage { .. })).cloned().collect();
+        (status, calls)
+    };
+    assert_eq!(runs(tex::TEXTURE_3D, storage), (0, vec![Call::TexStorage { context: 7, storage }]));
+    let cube = kgpu_stream::TexStorage { target: tex::TEXTURE_CUBE_MAP, width: 8, height: 8, depth: 1, ..storage };
+    assert_eq!(runs(tex::TEXTURE_CUBE_MAP, cube).0, 0);
+    let depth = kgpu_stream::TexStorage { internalformat: tex::DEPTH24_STENCIL8, ..storage };
+    assert_eq!(runs(tex::TEXTURE_2D_ARRAY, kgpu_stream::TexStorage { target: tex::TEXTURE_2D_ARRAY, ..depth }).0, 0);
+    for (created, t) in [
+        (tex::TEXTURE_2D_ARRAY, storage),
+        (tex::TEXTURE_3D, kgpu_stream::TexStorage { levels: 5, ..storage }),
+        (tex::TEXTURE_3D, kgpu_stream::TexStorage { internalformat: tex::RGBA, ..storage }),
+        (tex::TEXTURE_3D, depth),
+        (tex::TEXTURE_CUBE_MAP, kgpu_stream::TexStorage { width: 4, ..cube }),
+    ] {
+        assert_eq!(runs(created, t), (EINVAL, vec![]), "{t:?}");
+    }
+}
+
+#[test]
+fn sampler_objects_reach_the_backend_and_keep_their_table() {
+    // ES 3.0.6 §3.8.2: a sampler is created, parameterized (a level of
+    // detail by the float call), bound to units and destroyed, in stream
+    // order; the backend sees each call as the record named it.
+    let s = stream(7, |e| {
+        e.command(&Command::SamplerCreate { sampler: 3 }).unwrap();
+        e.command(&Command::SamplerParam { sampler: 3, pname: tex::TEXTURE_MIN_FILTER, value: tex::NEAREST })
+            .unwrap();
+        e.command(&Command::SamplerParam { sampler: 3, pname: tex::TEXTURE_MAX_LOD, value: 1.5f32.to_bits() })
+            .unwrap();
+        e.command(&Command::SamplerParam {
+            sampler: 3,
+            pname: tex::TEXTURE_COMPARE_MODE,
+            value: tex::COMPARE_REF_TO_TEXTURE,
+        })
+        .unwrap();
+        e.command(&Command::SamplerBind { unit: draw::UNITS - 1, sampler: 3 }).unwrap();
+        e.command(&Command::SamplerBind { unit: 0, sampler: 0 }).unwrap();
+        e.command(&Command::SamplerDestroy { sampler: 3 }).unwrap();
+        // The name is free again once destroyed.
+        e.command(&Command::SamplerCreate { sampler: 3 }).unwrap();
+    });
+    let mut exec = recording();
+    create(&mut exec, 7);
+    assert_eq!(run(&mut exec, 7, 1, &s), completion(CompletionKind::Retired, 7, 1, 0));
+    let got: Vec<_> = exec
+        .backend()
+        .calls
+        .iter()
+        .filter(|c| {
+            matches!(
+                c,
+                Call::CreateSampler { .. }
+                    | Call::DestroySampler { .. }
+                    | Call::SamplerParam { .. }
+                    | Call::SamplerParamF { .. }
+                    | Call::SamplerBind { .. }
+            )
+        })
+        .cloned()
+        .collect();
+    assert_eq!(
+        got,
+        [
+            Call::CreateSampler { context: 7, sampler: 3 },
+            Call::SamplerParam { context: 7, sampler: 3, pname: tex::TEXTURE_MIN_FILTER, value: tex::NEAREST },
+            Call::SamplerParamF { context: 7, sampler: 3, pname: tex::TEXTURE_MAX_LOD, value: 1.5 },
+            Call::SamplerParam {
+                context: 7,
+                sampler: 3,
+                pname: tex::TEXTURE_COMPARE_MODE,
+                value: tex::COMPARE_REF_TO_TEXTURE
+            },
+            Call::SamplerBind { context: 7, unit: draw::UNITS - 1, sampler: 3 },
+            Call::SamplerBind { context: 7, unit: 0, sampler: 0 },
+            Call::DestroySampler { context: 7, sampler: 3 },
+            Call::CreateSampler { context: 7, sampler: 3 },
+        ]
+    );
+    // The table outlives the stream: a later stream names the sampler.
+    let later = stream(7, |e| {
+        e.command(&Command::SamplerBind { unit: 1, sampler: 3 }).unwrap();
+    });
+    assert_eq!(run(&mut exec, 7, 2, &later).status, 0);
+}
+
+#[test]
+fn sampler_records_are_refused_outside_their_rules() {
+    let runs = |commands: &[Command]| {
+        let s = stream(7, |e| {
+            e.command(&Command::SamplerCreate { sampler: 3 }).unwrap();
+            for c in commands {
+                e.command(c).unwrap();
+            }
+        });
+        let mut exec = recording();
+        create(&mut exec, 7);
+        run(&mut exec, 7, 1, &s).status
+    };
+    let param = |pname, value| Command::SamplerParam { sampler: 3, pname, value };
+    // Names: 0, a live one again, and ones never created.
+    assert_eq!(runs(&[Command::SamplerCreate { sampler: 0 }]), EINVAL);
+    assert_eq!(runs(&[Command::SamplerCreate { sampler: 3 }]), EEXIST);
+    assert_eq!(runs(&[Command::SamplerDestroy { sampler: 4 }]), ENOENT);
+    assert_eq!(runs(&[Command::SamplerBind { unit: 0, sampler: 4 }]), ENOENT);
+    assert_eq!(runs(&[param(tex::TEXTURE_MIN_FILTER, tex::NEAREST), Command::SamplerDestroy { sampler: 3 }]), 0);
+    assert_eq!(runs(&[Command::SamplerDestroy { sampler: 3 }, param(tex::TEXTURE_WRAP_S, tex::REPEAT)]), ENOENT);
+    // A unit past the executor's.
+    assert_eq!(runs(&[Command::SamplerBind { unit: draw::UNITS, sampler: 3 }]), EINVAL);
+    // Only a sampler object's parameters, each with a legal value: no
+    // level range, which only a texture object has.
+    assert_eq!(runs(&[param(tex::TEXTURE_BASE_LEVEL, 0)]), EINVAL);
+    assert_eq!(runs(&[param(tex::TEXTURE_MAX_LEVEL, 4)]), EINVAL);
+    assert_eq!(runs(&[param(tex::TEXTURE_WRAP_R, tex::LINEAR)]), EINVAL);
+    assert_eq!(runs(&[param(tex::TEXTURE_MAG_FILTER, tex::NEAREST_MIPMAP_NEAREST)]), EINVAL);
+    assert_eq!(runs(&[param(tex::TEXTURE_COMPARE_FUNC, draw::ALWAYS + 1)]), EINVAL);
+    assert_eq!(runs(&[param(tex::TEXTURE_WRAP_R, tex::MIRRORED_REPEAT)]), 0);
+    assert_eq!(runs(&[param(tex::TEXTURE_MIN_LOD, f32::NAN.to_bits())]), 0);
+    // The table's limit.
+    let mut s = vec![0u8; 16 * (MAX_SAMPLERS_PER_CONTEXT + 2)];
+    let mut e = Encoder::new(&mut s, 7);
+    for sampler in 1..=MAX_SAMPLERS_PER_CONTEXT as u32 + 1 {
+        e.command(&Command::SamplerCreate { sampler }).unwrap();
+    }
+    let n = e.finish().unwrap();
+    s.truncate(n);
+    let mut exec = recording();
+    create(&mut exec, 7);
+    assert_eq!(run(&mut exec, 7, 1, &s).status, ENOSPC);
+    // Version 23 streams have no sampler records at all.
+    let mut v23 = stream(7, |e| {
+        e.command(&Command::SamplerCreate { sampler: 3 }).unwrap();
+    });
+    v23[4..6].copy_from_slice(&kgpu_stream::KGPU_STREAM_MIN_VERSION.to_le_bytes());
+    let mut exec = recording();
+    create(&mut exec, 7);
+    assert_eq!(run(&mut exec, 7, 1, &v23).status, EPROTO);
+}
+
+/// An occlusion query of `target` on context 7, as `QueryBegin` and
+/// `QueryEnd` name it; the end's result goes to entry 0 (`run`'s and
+/// `deferred`'s 64-byte WRITE entry).
+fn query_records(target: u32) -> (Command, Command) {
+    (Command::QueryBegin { target }, Command::QueryEnd { target, dst: 0 })
+}
+
+/// The query calls among `calls`, the result posts included.
+fn query_calls(calls: &[Call]) -> Vec<Call> {
+    calls
+        .iter()
+        .filter(|c| {
+            matches!(
+                c,
+                Call::QueryBegin { .. }
+                    | Call::QueryEnd { .. }
+                    | Call::QueryResult { .. }
+                    | Call::QueryDelete { .. }
+                    | Call::PostReadback { .. }
+            )
+        })
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn occlusion_query_segments_cover_its_draws_and_post_before_retirement() {
+    use crate::backend::{QUERY_NONE, QUERY_PASSED, QUERY_PENDING};
+    use kgpu_stream::{draw, query};
+    // A query's segment begins at the draw after its begin, and any
+    // command a backend may draw for (here a texture creation) ends it,
+    // so the next draw begins another. The result is the OR of the
+    // segments, posted once the GPU has answered them, before the batch's
+    // `Retired`.
+    let mut exec = draw_ready();
+    let before = exec.backend().calls.len();
+    let tri = Command::Draw { mode: draw::TRIANGLES, first: 0, count: 3 };
+    let (begin, end) = query_records(query::ANY_SAMPLES_PASSED);
+    let commands = [begin, tri, Command::TextureCreate { texture: 9, target: tex::TEXTURE_2D }, tri, end];
+    exec.backend_mut().hold_fences(true);
+    exec.backend_mut().query_default = QUERY_PENDING;
+    deferred(&mut exec, 7, 2, &encode(&commands));
+    exec.flush();
+    let calls = calls_after(&exec, before).to_vec();
+    let asp = query::ANY_SAMPLES_PASSED;
+    let first = calls.iter().position(|c| matches!(c, Call::QueryBegin { .. })).unwrap();
+    assert!(matches!(calls[first + 1], Call::Draw { .. }));
+    assert_eq!(calls[first + 2], Call::QueryEnd { context: 7, target: asp });
+    assert!(matches!(calls[first + 3], Call::CreateTexture { .. }));
+    assert_eq!(
+        query_calls(&calls),
+        [
+            Call::QueryBegin { context: 7, segment: 1, target: asp },
+            Call::QueryEnd { context: 7, target: asp },
+            Call::QueryBegin { context: 7, segment: 2, target: asp },
+            Call::QueryEnd { context: 7, target: asp },
+        ]
+    );
+    // The fence holds the batch, and then the unanswered segment does.
+    assert_eq!(exec.poll(usize::MAX), []);
+    exec.backend_mut().hold_fences(false);
+    assert_eq!(exec.poll(usize::MAX), []);
+    assert_eq!(exec.pending(), 1);
+    exec.backend_mut().query_answers = vec![(1, QUERY_NONE), (2, QUERY_PASSED)];
+    let mark = exec.backend().calls.len();
+    assert_eq!(exec.poll(usize::MAX), [retired(7, 2)]);
+    assert_eq!(
+        query_calls(calls_after(&exec, mark)),
+        [
+            Call::QueryResult { context: 7, segment: 1 },
+            Call::QueryDelete { context: 7, segment: 1 },
+            Call::QueryResult { context: 7, segment: 2 },
+            Call::QueryDelete { context: 7, segment: 2 },
+            Call::PostReadback { context: 7, dst: target(2, 0, 4), bytes: vec![1, 0, 0, 0] },
+        ]
+    );
+
+    // A segment that passed answers the query: the rest are deleted
+    // unasked, and a query no sample passed answers 0.
+    let mut exec = draw_ready();
+    let (begin, end) = query_records(query::ANY_SAMPLES_PASSED_CONSERVATIVE);
+    let tex = |texture| Command::TextureCreate { texture, target: tex::TEXTURE_2D };
+    let commands = [begin, tri, tex(9), tri, end];
+    exec.backend_mut().query_answers = vec![(1, QUERY_PASSED)];
+    let mark = exec.backend().calls.len();
+    assert_eq!(run(&mut exec, 7, 2, &encode(&commands)), retired(7, 2));
+    let calls = query_calls(calls_after(&exec, mark));
+    assert_eq!(
+        calls[4..],
+        [
+            Call::QueryResult { context: 7, segment: 1 },
+            Call::QueryDelete { context: 7, segment: 1 },
+            Call::QueryDelete { context: 7, segment: 2 },
+            Call::PostReadback { context: 7, dst: target(2, 0, 4), bytes: vec![1, 0, 0, 0] },
+        ]
+    );
+    // No draw, no segment: the result is 0 at once.
+    let mark = exec.backend().calls.len();
+    let (begin, end) = query_records(query::ANY_SAMPLES_PASSED);
+    assert_eq!(run(&mut exec, 7, 3, &encode(&[begin, tex(10), end])), retired(7, 3));
+    assert_eq!(
+        query_calls(calls_after(&exec, mark)),
+        [Call::PostReadback { context: 7, dst: target(3, 0, 4), bytes: vec![0, 0, 0, 0] }]
+    );
+}
+
+#[test]
+fn occlusion_query_segments_end_when_another_context_runs() {
+    use crate::backend::QUERY_PASSED;
+    use kgpu_stream::{draw, query};
+    // Every kgpu context shares one platform context: a query's segment
+    // ends before another context's work, whose draws it must not count,
+    // and its next draw begins another segment. Both targets segment
+    // alike.
+    let mut exec = draw_ready();
+    create(&mut exec, 8);
+    let tri = Command::Draw { mode: draw::TRIANGLES, first: 0, count: 3 };
+    let asp = query::ANY_SAMPLES_PASSED;
+    let conservative = query::ANY_SAMPLES_PASSED_CONSERVATIVE;
+    let before = exec.backend().calls.len();
+    deferred(&mut exec, 7, 2, &encode(&[Command::QueryBegin { target: asp }, Command::QueryBegin { target: conservative }, tri]));
+    deferred(&mut exec, 8, 1, &setup_clear(8));
+    deferred(
+        &mut exec,
+        7,
+        3,
+        &encode(&[tri, Command::QueryEnd { target: asp, dst: 0 }, Command::QueryEnd { target: conservative, dst: query::NO_RESULT }]),
+    );
+    exec.backend_mut().query_answers = vec![(3, QUERY_PASSED)];
+    exec.flush();
+    assert_eq!(exec.poll(usize::MAX), [retired(7, 3), retired(8, 1)]);
+    let calls = calls_after(&exec, before).to_vec();
+    let other = calls.iter().position(|c| matches!(c, Call::CreateSurface { context: 8, .. })).unwrap();
+    // Context 7's segments ended before context 8's first call.
+    assert_eq!(
+        query_calls(&calls[..other]),
+        [
+            Call::QueryBegin { context: 7, segment: 1, target: asp },
+            Call::QueryBegin { context: 7, segment: 2, target: conservative },
+            Call::QueryEnd { context: 7, target: asp },
+            Call::QueryEnd { context: 7, target: conservative },
+        ]
+    );
+    assert_eq!(
+        query_calls(&calls[other..]),
+        [
+            Call::QueryBegin { context: 7, segment: 3, target: asp },
+            Call::QueryBegin { context: 7, segment: 4, target: conservative },
+            Call::QueryEnd { context: 7, target: asp },
+            // The conservative query is deleted with no result.
+            Call::QueryEnd { context: 7, target: conservative },
+            Call::QueryDelete { context: 7, segment: 2 },
+            Call::QueryDelete { context: 7, segment: 4 },
+            // Segment 1 answered none, segment 3 passed.
+            Call::QueryResult { context: 7, segment: 1 },
+            Call::QueryDelete { context: 7, segment: 1 },
+            Call::QueryResult { context: 7, segment: 3 },
+            Call::QueryDelete { context: 7, segment: 3 },
+            Call::PostReadback { context: 7, dst: target(3, 0, 4), bytes: vec![1, 0, 0, 0] },
+        ]
+    );
+}
+
+#[test]
+fn a_query_active_across_batches_keeps_only_unanswered_segments() {
+    use kgpu_stream::{draw, query};
+    // A query left active across runs folds each answered segment in at
+    // the poll, so its segments do not pile up.
+    let mut exec = draw_ready();
+    let tri = Command::Draw { mode: draw::TRIANGLES, first: 0, count: 3 };
+    let asp = query::ANY_SAMPLES_PASSED;
+    let mark = exec.backend().calls.len();
+    assert_eq!(run(&mut exec, 7, 2, &encode(&[Command::QueryBegin { target: asp }, tri])), retired(7, 2));
+    assert_eq!(run(&mut exec, 7, 3, &encode(&[tri])), retired(7, 3));
+    assert_eq!(
+        query_calls(calls_after(&exec, mark)),
+        [
+            Call::QueryBegin { context: 7, segment: 1, target: asp },
+            Call::QueryEnd { context: 7, target: asp },
+            Call::QueryResult { context: 7, segment: 1 },
+            Call::QueryDelete { context: 7, segment: 1 },
+            Call::QueryBegin { context: 7, segment: 2, target: asp },
+            Call::QueryEnd { context: 7, target: asp },
+            Call::QueryResult { context: 7, segment: 2 },
+            Call::QueryDelete { context: 7, segment: 2 },
+        ]
+    );
+    let mark = exec.backend().calls.len();
+    assert_eq!(run(&mut exec, 7, 4, &encode(&[Command::QueryEnd { target: asp, dst: 0 }])), retired(7, 4));
+    assert_eq!(
+        query_calls(calls_after(&exec, mark)),
+        [Call::PostReadback { context: 7, dst: target(4, 0, 4), bytes: vec![0, 0, 0, 0] }]
+    );
+}
+
+#[test]
+fn a_query_result_keeps_a_batch_that_ends_in_a_read_fenced() {
+    use kgpu_stream::{draw, query};
+    // A batch whose last command is a read retires at its flush, but a
+    // query result in it needs the GPU's answer, so the batch is fenced.
+    let mut exec = draw_ready();
+    let tri = Command::Draw { mode: draw::TRIANGLES, first: 0, count: 3 };
+    let (begin, end) = query_records(query::ANY_SAMPLES_PASSED);
+    let read = Command::BufferRead { buffer: 2, offset: 0, size: 4, dst: 0 };
+    let fences = exec.backend().fences_inserted;
+    deferred(&mut exec, 7, 2, &encode(&[begin, tri, end, read]));
+    exec.flush();
+    assert_eq!(exec.backend().fences_inserted, fences + 1);
+    assert_eq!(exec.poll(usize::MAX), [retired(7, 2)]);
+    // Without one, the read's shortcut stands.
+    deferred(&mut exec, 7, 3, &encode(&[read]));
+    exec.flush();
+    assert_eq!(exec.backend().fences_inserted, fences + 1);
+}
+
+#[test]
+fn a_faulted_or_destroyed_context_ends_and_forgets_its_queries() {
+    use crate::backend::QUERY_PENDING;
+    use kgpu_stream::{draw, query};
+    let tri = Command::Draw { mode: draw::TRIANGLES, first: 0, count: 3 };
+    let asp = query::ANY_SAMPLES_PASSED;
+    // A fault ends the open segment before the context's objects go, and
+    // drops its result still waiting in a fenced batch.
+    let mut exec = draw_ready();
+    exec.backend_mut().query_default = QUERY_PENDING;
+    deferred(&mut exec, 7, 2, &encode(&[Command::QueryBegin { target: asp }, tri, Command::QueryEnd { target: asp, dst: 0 }]));
+    exec.flush();
+    assert_eq!(exec.poll(usize::MAX), []);
+    let mark = exec.backend().calls.len();
+    exec.backend_mut().draw_result = Err(EIO);
+    let s = encode(&[Command::QueryBegin { target: asp }, tri]);
+    assert_eq!(run(&mut exec, 7, 3, &s), completion(CompletionKind::ContextLost, 7, 3, EPROTO));
+    let calls = calls_after(&exec, mark).to_vec();
+    let destroyed = calls.iter().position(|c| *c == Call::DestroyContext { context: 7 }).unwrap();
+    assert_eq!(
+        query_calls(&calls[..destroyed]),
+        [
+            Call::QueryBegin { context: 7, segment: 2, target: asp },
+            Call::QueryEnd { context: 7, target: asp },
+            Call::QueryDelete { context: 7, segment: 2 },
+            Call::QueryDelete { context: 7, segment: 1 },
+        ]
+    );
+    exec.backend_mut().query_default = crate::backend::QUERY_PASSED;
+    exec.poll(usize::MAX);
+    assert!(!exec.backend().calls.iter().any(|c| matches!(c, Call::PostReadback { .. })));
+
+    // A destroy ends and deletes an active query's segments.
+    let mut exec = draw_ready();
+    exec.backend_mut().query_default = QUERY_PENDING;
+    deferred(&mut exec, 7, 2, &encode(&[Command::QueryBegin { target: asp }, tri]));
+    let mark = exec.backend().calls.len();
+    assert_eq!(exec.answer(&control(SubmissionKind::ContextDestroy, 7), &[]).kind, CompletionKind::Retired);
+    assert_eq!(
+        query_calls(calls_after(&exec, mark)),
+        [Call::QueryEnd { context: 7, target: asp }, Call::QueryDelete { context: 7, segment: 1 }]
+    );
+}
+
+#[test]
+fn query_records_fault_before_running() {
+    use kgpu_stream::query;
+    let asp = query::ANY_SAMPLES_PASSED;
+    let begin = Command::QueryBegin { target: asp };
+    let end = |dst| Command::QueryEnd { target: asp, dst };
+    // Another target, a second begin of an active target, an end of one
+    // with no active query, and a result entry that is no WRITE entry of
+    // the table.
+    for commands in [
+        vec![Command::QueryBegin { target: 0x8C88 }],
+        vec![begin, Command::QueryEnd { target: 0x8C88, dst: 0 }],
+        vec![begin, begin],
+        vec![end(0)],
+        vec![begin, end(0), end(query::NO_RESULT)],
+        vec![begin, end(1)],
+    ] {
+        assert_faults_before_running(&encode(&commands), EINVAL);
+    }
+    // An entry too small for the result.
+    let mut exec = recording();
+    create(&mut exec, 7);
+    let s = encode(&[begin, end(0)]);
+    let small = [ext(0x2000, 3)];
+    assert_eq!(
+        exec.answer(&submit(7, 1, s.len(), &[(KGPU_ACCESS_WRITE, &small)]), &s),
+        completion(CompletionKind::ContextLost, 7, 1, EINVAL)
+    );
+    let read = [ext(0x2000, 4)];
+    let mut exec = recording();
+    create(&mut exec, 7);
+    assert_eq!(
+        exec.answer(&submit(7, 1, s.len(), &[(KGPU_ACCESS_READ, &read)]), &s),
+        completion(CompletionKind::ContextLost, 7, 1, EINVAL)
+    );
 }

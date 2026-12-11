@@ -53,7 +53,7 @@ pub struct Listing {
     renderbuffers: BTreeMap<u32, Bo>,
     /// Framebuffer objects: name -> (kind, name) at each attachment point
     /// (`fb::ATTACHMENTS` order).
-    framebuffers: BTreeMap<u32, [Option<(u32, u32)>; 3]>,
+    framebuffers: BTreeMap<u32, [Option<(u32, u32)>; fb::ATTACHMENTS.len()]>,
     bound_framebuffer: u32,
     /// Each unit's 2D texture.
     units: [u32; UNITS],
@@ -72,20 +72,30 @@ impl Listing {
         }
     }
 
-    /// The sibling at framebuffer object `framebuffer`'s color point.
-    fn framebuffer_color(&self, framebuffer: u32) -> Option<Bo> {
-        let (kind, name) = self.framebuffers.get(&framebuffer).and_then(|points| points[0])?;
-        self.sibling(kind, name)
+    /// The siblings at framebuffer object `framebuffer`'s color points,
+    /// in color attachment order: the executor holds every one through
+    /// a bind, whichever the draw buffers select.
+    fn framebuffer_colors(&self, framebuffer: u32) -> Vec<Bo> {
+        let Some(points) = self.framebuffers.get(&framebuffer) else { return Vec::new() };
+        (0..fb::COLOR_ATTACHMENTS)
+            .filter_map(|i| points[fb::color_point(i)].and_then(|(kind, name)| self.sibling(kind, name)))
+            .collect()
     }
 
-    /// The draw target's color BO and, for a window, its anchor.
-    fn target(&self) -> (Option<Bo>, Option<Bo>) {
-        if self.bound_framebuffer != 0 {
-            return (self.framebuffer_color(self.bound_framebuffer), None);
+    /// The draw target's color BOs and, for a window, its anchor.
+    fn target(&self) -> (Vec<Bo>, Option<Bo>) {
+        self.named_target(self.bound_framebuffer)
+    }
+
+    /// `target` of framebuffer object `framebuffer`, or of the bound
+    /// surface for 0, whatever is bound.
+    fn named_target(&self, framebuffer: u32) -> (Vec<Bo>, Option<Bo>) {
+        if framebuffer != 0 {
+            return (self.framebuffer_colors(framebuffer), None);
         }
         match self.windows.get(&self.bound_surface) {
-            Some(&(anchor, color)) => (color, Some(anchor)),
-            None => (None, None),
+            Some(&(anchor, color)) => (color.into_iter().collect(), Some(anchor)),
+            None => (Vec::new(), None),
         }
     }
 
@@ -109,11 +119,11 @@ impl Listing {
     pub fn apply(&mut self, command: &Command, bo: Option<Bo>) -> Vec<(Bo, u32)> {
         let mut out = Vec::new();
         let target = |l: &Self, out: &mut Vec<(Bo, u32)>, color_access: u32| {
-            let (color, anchor) = l.target();
+            let (colors, anchor) = l.target();
             if let Some(anchor) = anchor {
                 out.push((anchor, READ));
             }
-            if let Some(color) = color {
+            for color in colors {
                 out.push((color, color_access));
             }
         };
@@ -129,6 +139,12 @@ impl Listing {
                     window.1 = color;
                 }
                 if let Some(color) = color {
+                    out.push((color, WRITE));
+                }
+            }
+            // A multisampled window's resolve writes its color BO.
+            Command::SurfaceResolve { surface } => {
+                if let Some(&(_, Some(color))) = self.windows.get(&surface) {
                     out.push((color, WRITE));
                 }
             }
@@ -148,7 +164,7 @@ impl Listing {
                 }
             }
             Command::FramebufferCreate { framebuffer } => {
-                self.framebuffers.insert(framebuffer, [None; 3]);
+                self.framebuffers.insert(framebuffer, [None; fb::ATTACHMENTS.len()]);
             }
             Command::FramebufferDestroy { framebuffer } => {
                 self.framebuffers.remove(&framebuffer);
@@ -172,7 +188,25 @@ impl Listing {
                 if let Some(sibling) = self.sibling(a.kind, a.name) {
                     out.push((sibling, WRITE));
                 }
-                if let Some(color) = self.framebuffer_color(a.framebuffer) {
+                for color in self.framebuffer_colors(a.framebuffer) {
+                    out.push((color, WRITE));
+                }
+            }
+            // A 3D or 2D array texture is never a sibling, but the bind the
+            // attach makes holds the framebuffer's other color points, as
+            // setting its draw and read buffers does.
+            Command::FramebufferAttachLayer(a) => {
+                let attached = (a.texture != 0).then_some((fb::TEXTURE, a.texture));
+                let i = fb::attachment_index(a.attachment);
+                if let (Some(points), Some(i)) = (self.framebuffers.get_mut(&a.framebuffer), i) {
+                    points[i] = attached;
+                }
+                for color in self.framebuffer_colors(a.framebuffer) {
+                    out.push((color, WRITE));
+                }
+            }
+            Command::FramebufferBuffers { framebuffer, .. } => {
+                for color in self.framebuffer_colors(framebuffer) {
                     out.push((color, WRITE));
                 }
             }
@@ -194,6 +228,8 @@ impl Listing {
             // may close the handle once the queue is empty, so no later
             // command may list it.
             Command::TextureImage(kgpu_stream::TextureImage { texture, .. })
+            | Command::TexImage(kgpu_stream::TexImage { texture, .. })
+            | Command::TexStorage(kgpu_stream::TexStorage { texture, .. })
             | Command::TextureFromImage { texture, .. } => {
                 self.textures.remove(&texture);
             }
@@ -211,14 +247,19 @@ impl Listing {
                     *unit = 0;
                 }
             }
-            Command::RenderbufferStorage { renderbuffer, .. } => {
+            Command::RenderbufferStorage { renderbuffer, .. }
+            | Command::RenderbufferStorageMultisample(kgpu_stream::RenderbufferStorageMultisample {
+                renderbuffer, ..
+            }) => {
                 self.renderbuffers.remove(&renderbuffer);
             }
             Command::RenderbufferDestroy { renderbuffer } => {
                 self.renderbuffers.remove(&renderbuffer);
                 self.detach_everywhere(fb::RENDERBUFFER, renderbuffer);
             }
-            Command::TextureSubImage(kgpu_stream::TextureSubImage { texture, .. }) => {
+            Command::TextureSubImage(kgpu_stream::TextureSubImage { texture, .. })
+            | Command::TexSubImage(kgpu_stream::TexSubImage { texture, .. })
+            | Command::TexSubImageFromBuffer(kgpu_stream::TexSubImageFromBuffer { texture, .. }) => {
                 if let Some(bo) = self.textures.get(&texture) {
                     out.push((*bo, WRITE));
                 }
@@ -229,6 +270,9 @@ impl Listing {
                     out.push((*bo, WRITE));
                 }
             }
+            // A 3D or 2D array texture is never a BO's sibling, so a copy
+            // into one of its layers only reads the target.
+            Command::TexCopySub(_) => target(self, &mut out, READ),
             Command::TextureParam { texture, .. } => {
                 if let Some(bo) = self.textures.get(&texture) {
                     out.push((*bo, READ));
@@ -242,8 +286,20 @@ impl Listing {
                     }
                 }
             }
-            Command::Clear { .. } => target(self, &mut out, WRITE),
-            Command::Draw { .. } | Command::DrawIndexed { .. } => {
+            // A black texture is no BO's: the unit then samples none.
+            Command::TextureBindBlack { unit, target: bound, .. } => {
+                if bound == tex::TEXTURE_2D && (unit as usize) < UNITS {
+                    self.units[unit as usize] = 0;
+                }
+            }
+            Command::Clear { .. } | Command::ClearBuffer(_) => target(self, &mut out, WRITE),
+            Command::Draw { .. }
+            | Command::DrawIndexed { .. }
+            | Command::DrawInstanced { .. }
+            | Command::DrawIndexedInstanced { .. }
+            // A capture also writes buffers, which are never a BO's: its
+            // BOs are a draw's, as the executor lists them.
+            | Command::FeedbackDraw(_) => {
                 target(self, &mut out, WRITE);
                 for &texture in &self.units {
                     if let Some(bo) = self.textures.get(&texture) {
@@ -251,7 +307,26 @@ impl Listing {
                     }
                 }
             }
-            Command::ReadPixels { .. } => target(self, &mut out, READ),
+            Command::ReadPixels { .. } | Command::ReadPixelsToBuffer(_) => target(self, &mut out, READ),
+            // Every color BO of the read side is read and every one of the
+            // draw side written, whatever the buffers select; a BO on both
+            // sides is listed once, for writing.
+            Command::BlitFramebuffer(b) => {
+                let (reads, read_anchor) = self.named_target(b.read);
+                let (writes, draw_anchor) = self.named_target(b.draw);
+                for bo in reads.into_iter().chain(read_anchor).chain(draw_anchor) {
+                    if !writes.contains(&bo) {
+                        out.push((bo, READ));
+                    }
+                }
+                out.extend(writes.into_iter().map(|bo| (bo, WRITE)));
+            }
+            // Invalidating makes the contents undefined: a write.
+            Command::InvalidateFramebuffer(i) => {
+                let (colors, anchor) = self.named_target(i.framebuffer);
+                out.extend(anchor.map(|bo| (bo, READ)));
+                out.extend(colors.into_iter().map(|bo| (bo, WRITE)));
+            }
             _ => {}
         }
         out

@@ -182,6 +182,13 @@ pub fn enum_not_implemented(function: &str, value: u32) -> ! {
     end(format_args!("{function} {value:#06x} not implemented"))
 }
 
+/// A GL call on an OpenGL ES 3.0 context received one of ES 3.0's enums
+/// that the model does not cover yet. No entry point is named: the check
+/// is shared by every call that takes the enum.
+pub fn es3_enum_not_implemented(value: u32) -> ! {
+    end(format_args!("OpenGL ES 3.0 enum {value:#06x} not implemented"))
+}
+
 /// Writes the not-implemented diagnostic and ends the process.
 fn end(message: fmt::Arguments) -> ! {
     diag(message);

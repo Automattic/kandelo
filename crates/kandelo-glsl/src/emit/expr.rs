@@ -1,15 +1,17 @@
 //! Expressions (see the module documentation of [`super`]): every
 //! operator parenthesized, texture functions renamed, dynamic indices
-//! clamped and their stores guarded (ruling F2), sampler-array arguments
-//! selected by helpers (ruling F1), and no `,` operand or `?:` result of
-//! a type WebGL 2 refuses there (forwarders, [`Forward`]).
+//! clamped and their stores guarded, sampler-array arguments selected by
+//! helpers, texture lookups swizzled and
+//! sampler indices passed to functions where the stage applies a
+//! swizzle, and no `,` operand or `?:` result of a type WebGL 2 refuses
+//! there (forwarders, [`Forward`]).
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use super::stage::{Emitter, Forward, float_literal, int_literal, literal};
+use super::stage::{Emitter, Forward, SWZ_TYPES, float_literal, int_literal, literal};
 use crate::Stage;
 use crate::ast::*;
 use crate::builtins::BuiltinId;
@@ -31,6 +33,12 @@ fn binary_text(op: BinaryOp) -> &'static str {
         BinaryOp::LogicalAnd => " && ",
         BinaryOp::LogicalXor => " ^^ ",
         BinaryOp::LogicalOr => " || ",
+        BinaryOp::Modulo => " % ",
+        BinaryOp::ShiftLeft => " << ",
+        BinaryOp::ShiftRight => " >> ",
+        BinaryOp::BitAnd => " & ",
+        BinaryOp::BitXor => " ^ ",
+        BinaryOp::BitOr => " | ",
     }
 }
 
@@ -41,6 +49,12 @@ fn assign_text(op: AssignOp) -> &'static str {
         AssignOp::Divide => " /= ",
         AssignOp::Add => " += ",
         AssignOp::Subtract => " -= ",
+        AssignOp::Modulo => " %= ",
+        AssignOp::ShiftLeft => " <<= ",
+        AssignOp::ShiftRight => " >>= ",
+        AssignOp::BitAnd => " &= ",
+        AssignOp::BitXor => " ^= ",
+        AssignOp::BitOr => " |= ",
     }
 }
 
@@ -59,8 +73,7 @@ fn builtin_name(id: BuiltinId) -> &'static str {
 fn index_len(ty: Type) -> u32 {
     match (ty.array, ty.base) {
         (Some(n), _) => n,
-        (None, Base::Vector(_, n) | Base::Matrix(n)) => u32::from(n),
-        _ => 1,
+        _ => ty.indexed().map_or(1, |(_, n)| n),
     }
 }
 
@@ -116,6 +129,15 @@ impl Emitter<'_> {
         match &e.kind {
             ExprKind::Identifier(sym, id) => self.reference(*sym, *id, out),
             ExprKind::IntConstant(v) => int_literal(*v as i32, out),
+            ExprKind::UintConstant(v) => {
+                let _ = write!(out, "{v}u");
+            }
+            ExprKind::Length(base) => {
+                // The size is known, and the operand has no effect to
+                // keep: `length()` does not evaluate it (§5.9).
+                let n = self.type_of(base).array.unwrap_or(0);
+                let _ = write!(out, "{n}");
+            }
             ExprKind::FloatConstant(f) => float_literal(*f, out),
             ExprKind::BoolConstant(b) => out.push_str(if *b { "true" } else { "false" }),
             ExprKind::Index(base, index, kind) => {
@@ -195,8 +217,10 @@ impl Emitter<'_> {
         match &e.kind {
             ExprKind::Identifier(..)
             | ExprKind::IntConstant(_)
+            | ExprKind::UintConstant(_)
             | ExprKind::FloatConstant(_)
-            | ExprKind::BoolConstant(_) => true,
+            | ExprKind::BoolConstant(_)
+            | ExprKind::Length(_) => true,
             ExprKind::Index(base, index, _) => self.is_pure(base) && self.is_pure(index),
             ExprKind::Field(base, _) => self.is_pure(base),
             ExprKind::Call(call) => {
@@ -204,7 +228,10 @@ impl Emitter<'_> {
                     && call.args.iter().all(|a| self.is_pure(a))
             }
             ExprKind::Unary(op, x) => {
-                matches!(op, UnaryOp::Plus | UnaryOp::Minus | UnaryOp::Not) && self.is_pure(x)
+                matches!(
+                    op,
+                    UnaryOp::Plus | UnaryOp::Minus | UnaryOp::Not | UnaryOp::BitNot
+                ) && self.is_pure(x)
             }
             ExprKind::Binary(chain) => {
                 self.is_pure(&chain.first) && chain.rest.iter().all(|l| self.is_pure(&l.operand))
@@ -350,6 +377,11 @@ impl Emitter<'_> {
                     let name = format!("_gp{j}");
                     self.param(p.direction, p.ty, p.precision, &name, &mut t);
                     args.push(name);
+                    // The parameter's hidden sampler index (`prototype`).
+                    if self.swizzle && self.c.types.contains_sampler(p.ty) {
+                        let _ = write!(t, ", highp int _gk{j}");
+                        args.push(format!("_gk{j}"));
+                    }
                 }
                 t.push_str(") {\n  ");
                 self.function_name(func.name, &mut t);
@@ -382,11 +414,15 @@ impl Emitter<'_> {
             UnaryOp::Plus => "+",
             UnaryOp::Minus => "-",
             UnaryOp::Not => "!",
+            UnaryOp::BitNot => "~",
             UnaryOp::PreIncrement => "++",
             UnaryOp::PreDecrement => "--",
             UnaryOp::PostIncrement | UnaryOp::PostDecrement => "",
         };
-        let writes = !matches!(op, UnaryOp::Plus | UnaryOp::Minus | UnaryOp::Not);
+        let writes = !matches!(
+            op,
+            UnaryOp::Plus | UnaryOp::Minus | UnaryOp::Not | UnaryOp::BitNot
+        );
         if writes && self.has_dynamic_index(operand) {
             self.guarded_store(operand, Store::Unary(op), None, out);
             return;
@@ -446,7 +482,10 @@ impl Emitter<'_> {
                     return;
                 }
                 "gl_PointCoord" => {
-                    let _ = write!(out, "vec2(gl_PointCoord.x, (0.5 + {f}.x * (gl_PointCoord.y - 0.5)))");
+                    let _ = write!(
+                        out,
+                        "vec2(gl_PointCoord.x, (0.5 + {f}.x * (gl_PointCoord.y - 0.5)))"
+                    );
                     return;
                 }
                 _ => {}
@@ -469,13 +508,13 @@ impl Emitter<'_> {
         const SWIZZLE: [&str; 5] = ["", ".x", ".xy", ".xyz", ""];
         out.push('(');
         match ty.base {
-            Base::Matrix(n) => {
-                let _ = write!(out, "mat{n}(");
-                for c in 0..u32::from(n) {
+            Base::Matrix(cols, rows) => {
+                let _ = write!(out, "{}(", ty.base.basic_name().expect("a matrix"));
+                for c in 0..u32::from(cols) {
                     if c > 0 {
                         out.push_str(", ");
                     }
-                    let _ = write!(out, "_ga{}{}", at + c, SWIZZLE[usize::from(n)]);
+                    let _ = write!(out, "_ga{}{}", at + c, SWIZZLE[usize::from(rows)]);
                 }
                 out.push(')');
             }
@@ -702,15 +741,72 @@ impl Emitter<'_> {
     }
 
     /// A call. `valued` asks for a value WebGL 2 accepts as an operand
-    /// of `,` or `?:`: a void call then goes through a forwarder.
+    /// of `,` or `?:`: a void call then goes through a forwarder. A
+    /// texture lookup the stage swizzles is `_gSwz(<lookup>, <index of
+    /// the sampler element>)`: every built-in function whose first
+    /// parameter is a sampler, but `textureSize` (OpenGL ES 3.0.6
+    /// §3.9.2.1 swizzles what a lookup returns; a size is no lookup).
     fn call(&mut self, e: &Expr, call: &Call, out: &mut String, valued: bool) {
+        let lookup = match (call.target, call.args.first()) {
+            (Target::Builtin(id), Some(sampler)) if self.swizzle && self.type_of(sampler).is_sampler() => {
+                let ret = self.type_of(e);
+                let mut name = String::new();
+                self.type_name(ret, &mut name);
+                let bit = SWZ_TYPES.iter().position(|t| t.0 == name);
+                debug_assert!(
+                    bit.is_some() || builtin_name(BuiltinId(id)) == "textureSize",
+                    "a sampler built-in of another result: {name}"
+                );
+                bit.filter(|_| builtin_name(BuiltinId(id)) != "textureSize").map(|b| (b, sampler))
+            }
+            _ => None,
+        };
+        let Some((bit, sampler)) = lookup else {
+            return self.call_unswizzled(e, call, out, valued);
+        };
+        self.swizzles |= 1 << bit;
+        let index = self.sampler_index(sampler);
+        out.push_str("_gSwz(");
+        self.call_unswizzled(e, call, out, valued);
+        let _ = write!(out, ", {index})");
+    }
+
+    /// Argument `a` of a call, clamped to the level-of-detail bias range
+    /// if it is a lookup's `bias`.
+    fn argument(&mut self, a: &Expr, bias: bool, out: &mut String) {
+        if !bias {
+            return self.expr(a, out);
+        }
+        let most = crate::check::MAX_TEXTURE_LOD_BIAS;
+        out.push_str("clamp(");
+        self.expr(a, out);
+        let _ = write!(out, ", {:?}, {most:?})", -most);
+    }
+
+    /// A call, as [`Self::call`] describes, but for the swizzle.
+    fn call_unswizzled(&mut self, e: &Expr, call: &Call, out: &mut String, valued: bool) {
         let mut name = String::new();
         let mut params: Vec<(ParameterDirection, Option<Precision>)> = Vec::new();
         let mut ret_precision = None;
         let mut function = None;
         match call.target {
-            Target::Constructor => self.type_name(self.type_of(e), &mut name),
-            Target::Builtin(id) => name.push_str(builtin_name(BuiltinId(id))),
+            Target::Constructor => self.array_type_name(self.type_of(e), &mut name),
+            Target::Builtin(id) => {
+                let id = BuiltinId(id);
+                name.push_str(builtin_name(id));
+                // `modf`'s out argument is stored like a user function's.
+                let t = id.template();
+                params = (0..t.params.len())
+                    .map(|j| {
+                        let dir = if t.is_out(j) {
+                            ParameterDirection::Out
+                        } else {
+                            ParameterDirection::In
+                        };
+                        (dir, None)
+                    })
+                    .collect();
+            }
             Target::Function(i) => {
                 let f = &self.c.functions[i as usize];
                 self.long.user(&mut name, &self.unit.symbols[f.name]);
@@ -728,6 +824,13 @@ impl Emitter<'_> {
             }
             Target::Unresolved => debug_assert!(false, "an unresolved call in a checked shader"),
         }
+        // A lookup's bias argument, clamped to the reported limit
+        // (`check::MAX_TEXTURE_LOD_BIAS`), as ES 3.0 clamps it (OpenGL ES
+        // 3.0.6 §3.8.10): the renderer's own limit may be larger.
+        let bias = match call.target {
+            Target::Builtin(id) if BuiltinId(id).template().bias => call.args.len().checked_sub(1),
+            _ => None,
+        };
         let direction = |j: usize| params.get(j).map_or(ParameterDirection::In, |p| p.0);
         let precision = |j: usize| params.get(j).and_then(|p| p.1);
         let ret = self.type_of(e);
@@ -759,7 +862,11 @@ impl Emitter<'_> {
                 if j > 0 {
                     out.push_str(", ");
                 }
-                self.expr(a, out);
+                self.argument(a, bias == Some(j), out);
+                if function.is_some() && self.swizzle && self.c.types.contains_sampler(self.type_of(a)) {
+                    let index = self.sampler_index(a);
+                    let _ = write!(out, ", {index}");
+                }
             }
             out.push(')');
             if flip_y {
@@ -777,9 +884,19 @@ impl Emitter<'_> {
             let ty = self.type_of(a);
             let dir = direction(j);
             let p = precision(j);
+            // A user function's sampler parameter is followed by its hidden
+            // index (`Emitter::prototype`), evaluated where the call is:
+            // an index has no effect (a constant or a loop index).
+            let hidden = (function.is_some() && self.swizzle && self.c.types.contains_sampler(ty)).then(|| Slot::Value {
+                text: self.sampler_index(a),
+                ty: Type::INT,
+                direction: ParameterDirection::In,
+                precision: Some(Precision::High),
+            });
             if self.sampler_is_dynamic(a) {
                 if let Some(path) = self.path(a) {
                     slots.push(Slot::Sampler { path, ty });
+                    slots.extend(hidden);
                     continue;
                 }
             }
@@ -795,13 +912,14 @@ impl Emitter<'_> {
                     && call.args[j..].iter().all(|b| self.is_pure(b)));
             if in_place {
                 let mut text = String::new();
-                self.expr(a, &mut text);
+                self.argument(a, bias == Some(j), &mut text);
                 slots.push(Slot::Value {
                     text,
                     ty,
                     direction: dir,
                     precision: p,
                 });
+                slots.extend(hidden);
                 continue;
             }
             let t = self.temp("_gp", ty, p);
@@ -814,7 +932,8 @@ impl Emitter<'_> {
             };
             match (dir, path) {
                 (ParameterDirection::In, _) => {
-                    let text = self.expr_text(a);
+                    let mut text = String::new();
+                    self.argument(a, bias == Some(j), &mut text);
                     items.push(self.copy(&t, &text, ty, p, false));
                 }
                 (_, Some(mut path)) => {

@@ -11,6 +11,7 @@ const T: EGLBoolean = EGL_TRUE as EGLBoolean;
 const F: EGLBoolean = EGL_FALSE as EGLBoolean;
 const PBUFFER_ES2: [EGLint; 5] = [EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE];
 const ES2: [EGLint; 3] = [EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE];
+const ES3: [EGLint; 3] = [EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE];
 
 struct Egl {
     drv: Driver,
@@ -58,14 +59,13 @@ impl Egl {
         self.make_current(NO_HANDLE, NO_HANDLE)
     }
 
-    /// Every context's submissions; the device probe's empty one is left
-    /// out.
+    /// Every context's submissions; the device probe's is left out.
     fn submits(&self) -> Vec<Vec<Command>> {
         self.dev
             .log()
             .iter()
             .filter_map(|c| match c {
-                Call::Submit { commands, .. } if !commands.is_empty() => Some(commands.clone()),
+                Call::Submit { commands, .. } if !crate::kgpu::is_probe(commands) => Some(commands.clone()),
                 _ => None,
             })
             .collect()
@@ -92,11 +92,12 @@ fn initialize_reports_1_5() {
     let (mut major, mut minor) = (0, 0);
     assert_eq!(e.drv.initialize(&mut e.dev, DISPLAY, Some(&mut major), Some(&mut minor)), T);
     assert_eq!((major, minor, error()), (1, 5, EGL_SUCCESS));
-    // The probe creates one kgpu context, waits for an empty submission
-    // on it (a renderer that refuses contexts loses it), and destroys it.
+    // The probe creates one kgpu context, waits for a submission on it
+    // that asks for OpenGL ES 3.0's limits (a renderer that refuses
+    // contexts, or is below those limits, loses it), and destroys it.
     assert_eq!(e.dev.log(), [
         Call::ContextCreate,
-        Call::Submit { context: 1, stream_context: 1, commands: vec![], buffers: vec![] },
+        Call::Submit { context: 1, stream_context: 1, commands: vec![Command::RequireEs3Limits], buffers: vec![] },
         Call::Wait { context: 1, seqno: 1, timeout_ns: -1 },
         Call::ContextDestroy { context: 1 },
     ]);
@@ -180,7 +181,8 @@ fn query_strings_exact() {
     assert_eq!(q(&mut e, DISPLAY, EGL_VERSION), Some("1.5 kandelo-gl"));
     assert_eq!(q(&mut e, DISPLAY, EGL_CLIENT_APIS), Some("OpenGL_ES"));
     assert_eq!(q(&mut e, DISPLAY, EGL_EXTENSIONS), Some(
-        "EGL_KHR_surfaceless_context EGL_KHR_no_config_context EGL_EXT_create_context_robustness \
+        "EGL_KHR_create_context EGL_KHR_surfaceless_context EGL_KHR_no_config_context \
+         EGL_EXT_create_context_robustness \
          EGL_KHR_fence_sync EGL_KHR_wait_sync EGL_ANDROID_native_fence_sync EGL_KHR_image_base \
          EGL_EXT_image_dma_buf_import EGL_EXT_image_dma_buf_import_modifiers EGL_KHR_gl_texture_2D_image \
          EGL_KHR_gl_texture_cubemap_image EGL_KHR_gl_renderbuffer_image"
@@ -244,8 +246,10 @@ fn three_configs_with_exact_attribs() {
             // Ruling S9: a pbuffer keeps its contents, so preserving can
             // be requested.
             (EGL_SURFACE_TYPE, EGL_PBUFFER_BIT | EGL_SWAP_BEHAVIOR_PRESERVED_BIT),
-            (EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT),
-            (EGL_CONFORMANT, EGL_OPENGL_ES2_BIT),
+            // Both APIs are offered; neither passes its required
+            // conformance tests, so neither is claimed conformant.
+            (EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT | EGL_OPENGL_ES3_BIT),
+            (EGL_CONFORMANT, 0),
             (EGL_COLOR_BUFFER_TYPE, EGL_RGB_BUFFER),
             (EGL_CONFIG_CAVEAT, EGL_NONE),
             (EGL_MAX_PBUFFER_WIDTH, 4096),
@@ -358,14 +362,87 @@ fn depth_stencil_configs_choose() {
 }
 
 #[test]
-fn es1_and_es3_contexts_bad_match() {
+fn es3_contexts() {
+    let mut e = Egl::init();
+    // Every config offers ES 3.0.
+    let es3 = [EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_NONE];
+    let mut n = 0;
+    assert_eq!(e.drv.choose_config(DISPLAY, &es3, None, Some(&mut n)), T);
+    assert_eq!(n, 3);
+    let config = e.config();
+    // ES 3.0 by either name, with a config or with EGL_NO_CONFIG_KHR.
+    let by_client_version = e.drv.create_context(&mut e.dev, DISPLAY, config, NO_HANDLE, &ES3);
+    assert_ne!(by_client_version, NO_HANDLE, "error {:#x}", error());
+    let by_major_minor = [EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 0, EGL_NONE];
+    let no_config = e.drv.create_context(&mut e.dev, DISPLAY, NO_HANDLE, NO_HANDLE, &by_major_minor);
+    assert_ne!(no_config, NO_HANDLE, "error {:#x}", error());
+    let es2 = e.drv.create_context(&mut e.dev, DISPLAY, config, NO_HANDLE, &ES2);
+    // As EGL_KHR_create_context clients ask (dEQP does, for any ES 3.x),
+    // with the flags an OpenGL ES context may set.
+    let flags = EGL_CONTEXT_OPENGL_DEBUG_BIT_KHR | EGL_CONTEXT_OPENGL_ROBUST_ACCESS_BIT_KHR;
+    let khr = [EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 0, EGL_CONTEXT_FLAGS_KHR, flags, EGL_NONE];
+    let khr = e.drv.create_context(&mut e.dev, DISPLAY, config, NO_HANDLE, &khr);
+    assert_ne!(khr, NO_HANDLE, "error {:#x}", error());
+    for (context, version) in [(by_client_version, 3), (no_config, 3), (es2, 2), (khr, 3)] {
+        let mut v = -1;
+        assert_eq!(e.drv.query_context(DISPLAY, context, EGL_CONTEXT_CLIENT_VERSION, Some(&mut v)), T);
+        assert_eq!(v, version);
+    }
+}
+
+#[test]
+fn a_renderer_below_es3_limits_offers_es2_only() {
+    // The executor loses the probe context that asked for ES 3.0's limits
+    // with ENOTSUP; a second probe, which does not ask, is accepted.
+    diags();
+    let mut e = Egl::new();
+    e.dev.fail_next(FakeOp::Wait, -5);
+    e.dev.set_status(1, -95, 0);
+    assert_eq!(e.drv.initialize(&mut e.dev, DISPLAY, None, None), T);
+    assert_eq!(e.dev.log(), [
+        Call::ContextCreate,
+        Call::Submit { context: 1, stream_context: 1, commands: vec![Command::RequireEs3Limits], buffers: vec![] },
+        Call::Wait { context: 1, seqno: 1, timeout_ns: -1 },
+        Call::Status { context: 1 },
+        Call::ContextDestroy { context: 1 },
+        Call::ContextCreate,
+        Call::Submit { context: 2, stream_context: 2, commands: vec![], buffers: vec![] },
+        Call::Wait { context: 2, seqno: 2, timeout_ns: -1 },
+        Call::ContextDestroy { context: 2 },
+    ]);
+    assert_eq!(diags(), [
+        "kandelo-gl: eglInitialize: the renderer is below OpenGL ES 3.0's limits, so it offers OpenGL ES 2.0 only\n"
+    ]);
+    // No config offers ES 3.0, and no ES 3.0 context is made.
+    let es3 = [EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_NONE];
+    let mut n = -1;
+    assert_eq!(e.drv.choose_config(DISPLAY, &es3, None, Some(&mut n)), T);
+    assert_eq!(n, 0);
+    let config = e.config();
+    let mut renderable = 0;
+    assert_eq!(e.drv.get_config_attrib(DISPLAY, config, EGL_RENDERABLE_TYPE, Some(&mut renderable)), T);
+    assert_eq!(renderable, EGL_OPENGL_ES2_BIT);
+    let by_major_minor = [EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 0, EGL_NONE];
+    for config in [config, NO_HANDLE] {
+        assert_eq!(e.drv.create_context(&mut e.dev, DISPLAY, config, NO_HANDLE, &ES3), NO_HANDLE);
+        assert_eq!(error(), EGL_BAD_MATCH);
+        assert_eq!(e.drv.create_context(&mut e.dev, DISPLAY, config, NO_HANDLE, &by_major_minor), NO_HANDLE);
+        assert_eq!(error(), EGL_BAD_MATCH);
+        assert_ne!(e.drv.create_context(&mut e.dev, DISPLAY, config, NO_HANDLE, &ES2), NO_HANDLE);
+    }
+}
+
+#[test]
+fn es1_es3x_and_later_contexts_bad_match() {
     let mut e = Egl::init();
     let config = e.config();
     let calls = e.dev.calls();
     for attribs in [
         &[EGL_NONE][..],
         &[EGL_CONTEXT_CLIENT_VERSION, 1, EGL_NONE],
-        &[EGL_CONTEXT_MAJOR_VERSION, 3, EGL_NONE],
+        &[EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 1, EGL_NONE],
+        &[EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 2, EGL_NONE],
+        &[EGL_CONTEXT_MAJOR_VERSION, 4, EGL_NONE],
         &[EGL_CONTEXT_MAJOR_VERSION, 2, EGL_CONTEXT_MINOR_VERSION, 1, EGL_NONE],
     ] {
         assert_eq!(e.drv.create_context(&mut e.dev, DISPLAY, config, NO_HANDLE, attribs), NO_HANDLE);
@@ -375,6 +452,13 @@ fn es1_and_es3_contexts_bad_match() {
     let gl = [EGL_CONTEXT_MAJOR_VERSION, 2, EGL_CONTEXT_OPENGL_PROFILE_MASK, 1, EGL_NONE];
     assert_eq!(e.drv.create_context(&mut e.dev, DISPLAY, config, NO_HANDLE, &gl), NO_HANDLE);
     assert_eq!(error(), EGL_BAD_ATTRIBUTE);
+    // EGL_KHR_create_context's flags: forward compatibility is OpenGL's,
+    // and undefined bits are refused.
+    for flags in [EGL_CONTEXT_OPENGL_FORWARD_COMPATIBLE_BIT_KHR, 0x8, 0x100] {
+        let attribs = [EGL_CONTEXT_MAJOR_VERSION, 2, EGL_CONTEXT_FLAGS_KHR, flags, EGL_NONE];
+        assert_eq!(e.drv.create_context(&mut e.dev, DISPLAY, config, NO_HANDLE, &attribs), NO_HANDLE);
+        assert_eq!(error(), EGL_BAD_ATTRIBUTE, "{flags:#x}");
+    }
     assert_eq!(e.dev.calls(), calls, "a refused context makes no kgpu call");
     // ES 2.0 by either name, with a config or with EGL_NO_CONFIG_KHR.
     let c = e.drv.create_context(&mut e.dev, DISPLAY, config, NO_HANDLE, &ES2);

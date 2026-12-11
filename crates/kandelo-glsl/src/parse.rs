@@ -46,17 +46,21 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::Stage;
 use crate::ast::*;
 use crate::lex::{self, Keyword, Lexeme, Literal};
 use crate::log::{Diagnostics, Quoted};
 use crate::pp::token::{Punct, Token};
 use crate::source::SourceLoc;
 use crate::symbol::Symbols;
+use crate::types::{Dim, Sampler, Scalar};
+use crate::{Stage, Version};
 
 /// Expressions, statements or structures nested deeper than this are a
 /// compile error (ruling E7). Operator and `else if` chains do not count.
 pub const MAX_NESTING: usize = 64;
+
+/// GLSL ES 3.00's longest identifier, in characters (§3.8).
+pub const MAX_IDENTIFIER_LENGTH_300: usize = 1024;
 
 /// Parses one compilation unit's tokens. Returns `None` when an error was
 /// reported to `diags`.
@@ -66,7 +70,7 @@ pub fn parse(
     symbols: Symbols,
     diags: &mut Diagnostics,
 ) -> Option<TranslationUnit> {
-    parse_with(stage, tokens, symbols, false, diags)
+    parse_with(stage, Version::V100, tokens, symbols, false, diags)
 }
 
 /// [`parse`], with GL_OES_EGL_image_external enabled or not: where it is,
@@ -75,16 +79,22 @@ pub fn parse(
 /// only for shaders that enable it).
 pub fn parse_with(
     stage: Stage,
+    version: Version,
     tokens: Vec<Token>,
     symbols: Symbols,
     external_image: bool,
     diags: &mut Diagnostics,
 ) -> Option<TranslationUnit> {
-    if !lex::check(&tokens, &symbols, diags) {
+    if !lex::check(&tokens, &symbols, version, diags) {
         return None;
     }
-    let external = if external_image { symbols.lookup("samplerExternalOES") } else { None };
+    let external = if external_image {
+        symbols.lookup("samplerExternalOES")
+    } else {
+        None
+    };
     let mut parser = Parser {
+        version,
         external,
         tokens: &tokens,
         symbols: &symbols,
@@ -103,6 +113,7 @@ pub fn parse_with(
     drop(tokens);
     Some(TranslationUnit {
         stage,
+        version,
         decls,
         symbols,
     })
@@ -114,6 +125,8 @@ struct Abort;
 type PResult<T> = Result<T, Abort>;
 
 struct Parser<'a, 'd> {
+    /// The unit's language version, which decides the keywords.
+    version: Version,
     tokens: &'a [Token],
     /// `samplerExternalOES`'s symbol, when GL_OES_EGL_image_external is
     /// enabled: its identifier is then the keyword.
@@ -127,28 +140,58 @@ struct Parser<'a, 'd> {
     descent: usize,
 }
 
-/// The type a keyword names, if it names one.
+/// The type a keyword names, if it names one. The lexer makes the 3.00
+/// type names keywords only in 3.00 units.
 fn is_basic_type(k: Keyword) -> Option<BasicType> {
+    use Dim::*;
+    use Keyword as K;
+    use Scalar::*;
+    let v = BasicType::Vector;
+    let m = BasicType::Matrix;
+    let s = |dim, scalar, shadow| BasicType::Sampler(Sampler::new(dim, scalar, shadow));
     Some(match k {
-        Keyword::Void => BasicType::Void,
-        Keyword::Float => BasicType::Float,
-        Keyword::Int => BasicType::Int,
-        Keyword::Bool => BasicType::Bool,
-        Keyword::Vec2 => BasicType::Vec2,
-        Keyword::Vec3 => BasicType::Vec3,
-        Keyword::Vec4 => BasicType::Vec4,
-        Keyword::BVec2 => BasicType::BVec2,
-        Keyword::BVec3 => BasicType::BVec3,
-        Keyword::BVec4 => BasicType::BVec4,
-        Keyword::IVec2 => BasicType::IVec2,
-        Keyword::IVec3 => BasicType::IVec3,
-        Keyword::IVec4 => BasicType::IVec4,
-        Keyword::Mat2 => BasicType::Mat2,
-        Keyword::Mat3 => BasicType::Mat3,
-        Keyword::Mat4 => BasicType::Mat4,
-        Keyword::Sampler2D => BasicType::Sampler2D,
-        Keyword::SamplerCube => BasicType::SamplerCube,
-        Keyword::SamplerExternalOes => BasicType::SamplerExternalOes,
+        K::Void => BasicType::Void,
+        K::Float => v(Float, 1),
+        K::Int => v(Int, 1),
+        K::Uint => v(Uint, 1),
+        K::Bool => v(Bool, 1),
+        K::Vec2 => v(Float, 2),
+        K::Vec3 => v(Float, 3),
+        K::Vec4 => v(Float, 4),
+        K::BVec2 => v(Bool, 2),
+        K::BVec3 => v(Bool, 3),
+        K::BVec4 => v(Bool, 4),
+        K::IVec2 => v(Int, 2),
+        K::IVec3 => v(Int, 3),
+        K::IVec4 => v(Int, 4),
+        K::UVec2 => v(Uint, 2),
+        K::UVec3 => v(Uint, 3),
+        K::UVec4 => v(Uint, 4),
+        K::Mat2 | K::Mat2x2 => m(2, 2),
+        K::Mat3 | K::Mat3x3 => m(3, 3),
+        K::Mat4 | K::Mat4x4 => m(4, 4),
+        K::Mat2x3 => m(2, 3),
+        K::Mat2x4 => m(2, 4),
+        K::Mat3x2 => m(3, 2),
+        K::Mat3x4 => m(3, 4),
+        K::Mat4x2 => m(4, 2),
+        K::Mat4x3 => m(4, 3),
+        K::Sampler2D => s(D2, Float, false),
+        K::Sampler3D => s(D3, Float, false),
+        K::SamplerCube => s(Cube, Float, false),
+        K::Sampler2DArray => s(D2Array, Float, false),
+        K::SamplerExternalOes => s(External, Float, false),
+        K::Sampler2DShadow => s(D2, Float, true),
+        K::SamplerCubeShadow => s(Cube, Float, true),
+        K::Sampler2DArrayShadow => s(D2Array, Float, true),
+        K::ISampler2D => s(D2, Int, false),
+        K::ISampler3D => s(D3, Int, false),
+        K::ISamplerCube => s(Cube, Int, false),
+        K::ISampler2DArray => s(D2Array, Int, false),
+        K::USampler2D => s(D2, Uint, false),
+        K::USampler3D => s(D3, Uint, false),
+        K::USamplerCube => s(Cube, Uint, false),
+        K::USampler2DArray => s(D2Array, Uint, false),
         _ => return None,
     })
 }
@@ -156,10 +199,7 @@ fn is_basic_type(k: Keyword) -> Option<BasicType> {
 /// `constructor_identifier`'s keywords: the basic types except `void` and
 /// the samplers.
 fn is_constructor(t: BasicType) -> bool {
-    !matches!(
-        t,
-        BasicType::Void | BasicType::Sampler2D | BasicType::SamplerCube | BasicType::SamplerExternalOes
-    )
+    !matches!(t, BasicType::Void | BasicType::Sampler(_))
 }
 
 fn precision_of(k: Keyword) -> Option<Precision> {
@@ -171,55 +211,74 @@ fn precision_of(k: Keyword) -> Option<Precision> {
     })
 }
 
-/// The binary operators by precedence, lowest first (§5.1).
+/// The binary operators by precedence, lowest first (3.00 §5.1; 1.00
+/// §5.1 orders its subset the same way). The parser refuses 1.00's
+/// reserved ones before asking.
 fn binary_op(p: Punct) -> Option<(BinaryOp, u8)> {
     Some(match p {
         Punct::OrOr => (BinaryOp::LogicalOr, 1),
         Punct::XorXor => (BinaryOp::LogicalXor, 2),
         Punct::AndAnd => (BinaryOp::LogicalAnd, 3),
-        Punct::EqualEqual => (BinaryOp::Equal, 4),
-        Punct::NotEqual => (BinaryOp::NotEqual, 4),
-        Punct::Less => (BinaryOp::Less, 5),
-        Punct::Greater => (BinaryOp::Greater, 5),
-        Punct::LessEqual => (BinaryOp::LessEqual, 5),
-        Punct::GreaterEqual => (BinaryOp::GreaterEqual, 5),
-        Punct::Plus => (BinaryOp::Add, 6),
-        Punct::Minus => (BinaryOp::Subtract, 6),
-        Punct::Star => (BinaryOp::Multiply, 7),
-        Punct::Slash => (BinaryOp::Divide, 7),
+        Punct::Pipe => (BinaryOp::BitOr, 4),
+        Punct::Caret => (BinaryOp::BitXor, 5),
+        Punct::Ampersand => (BinaryOp::BitAnd, 6),
+        Punct::EqualEqual => (BinaryOp::Equal, 7),
+        Punct::NotEqual => (BinaryOp::NotEqual, 7),
+        Punct::Less => (BinaryOp::Less, 8),
+        Punct::Greater => (BinaryOp::Greater, 8),
+        Punct::LessEqual => (BinaryOp::LessEqual, 8),
+        Punct::GreaterEqual => (BinaryOp::GreaterEqual, 8),
+        Punct::LeftShift => (BinaryOp::ShiftLeft, 9),
+        Punct::RightShift => (BinaryOp::ShiftRight, 9),
+        Punct::Plus => (BinaryOp::Add, 10),
+        Punct::Minus => (BinaryOp::Subtract, 10),
+        Punct::Star => (BinaryOp::Multiply, 11),
+        Punct::Slash => (BinaryOp::Divide, 11),
+        Punct::Percent => (BinaryOp::Modulo, 11),
         _ => return None,
     })
 }
 
-fn assign_op(p: Punct) -> Option<AssignOp> {
+fn assign_op(p: Punct, version: Version) -> Option<AssignOp> {
+    if is_reserved_operator(p, version) {
+        return None;
+    }
     Some(match p {
         Punct::Equal => AssignOp::Assign,
         Punct::StarEqual => AssignOp::Multiply,
         Punct::SlashEqual => AssignOp::Divide,
         Punct::PlusEqual => AssignOp::Add,
         Punct::MinusEqual => AssignOp::Subtract,
+        Punct::PercentEqual => AssignOp::Modulo,
+        Punct::LeftShiftEqual => AssignOp::ShiftLeft,
+        Punct::RightShiftEqual => AssignOp::ShiftRight,
+        Punct::AndEqual => AssignOp::BitAnd,
+        Punct::XorEqual => AssignOp::BitXor,
+        Punct::OrEqual => AssignOp::BitOr,
         _ => return None,
     })
 }
 
-/// The operators §5.1 reserves.
-fn is_reserved_operator(p: Punct) -> bool {
-    matches!(
-        p,
-        Punct::Percent
-            | Punct::Tilde
-            | Punct::Ampersand
-            | Punct::Pipe
-            | Punct::Caret
-            | Punct::LeftShift
-            | Punct::RightShift
-            | Punct::PercentEqual
-            | Punct::LeftShiftEqual
-            | Punct::RightShiftEqual
-            | Punct::AndEqual
-            | Punct::OrEqual
-            | Punct::XorEqual
-    )
+/// The operators GLSL ES 1.00's §5.1 reserves; GLSL ES 3.00 defines them
+/// all.
+fn is_reserved_operator(p: Punct, version: Version) -> bool {
+    version == Version::V100
+        && matches!(
+            p,
+            Punct::Percent
+                | Punct::Tilde
+                | Punct::Ampersand
+                | Punct::Pipe
+                | Punct::Caret
+                | Punct::LeftShift
+                | Punct::RightShift
+                | Punct::PercentEqual
+                | Punct::LeftShiftEqual
+                | Punct::RightShiftEqual
+                | Punct::AndEqual
+                | Punct::OrEqual
+                | Punct::XorEqual
+        )
 }
 
 /// The levels below `e`'s parent.
@@ -235,10 +294,14 @@ impl Parser<'_, '_> {
     }
 
     fn peek_at(&self, ahead: usize) -> Option<Lexeme> {
-        self.tokens.get(self.pos + ahead).map(|t| match lex::classify(t) {
-            Lexeme::Identifier if Some(t.sym) == self.external => Lexeme::Keyword(Keyword::SamplerExternalOes),
-            other => other,
-        })
+        self.tokens
+            .get(self.pos + ahead)
+            .map(|t| match lex::classify(t, self.version) {
+                Lexeme::Identifier if Some(t.sym) == self.external => {
+                    Lexeme::Keyword(Keyword::SamplerExternalOes)
+                }
+                other => other,
+            })
     }
 
     fn peek(&self) -> Option<Lexeme> {
@@ -293,7 +356,8 @@ impl Parser<'_, '_> {
         let message = match self.tokens.get(self.pos) {
             Some(t) => {
                 let text = &self.symbols[t.sym];
-                if matches!(lex::classify(t), Lexeme::Punct(p) if is_reserved_operator(p)) {
+                if matches!(lex::classify(t, self.version), Lexeme::Punct(p) if is_reserved_operator(p, self.version))
+                {
                     format!("operator '{text}' is reserved (§5.1)")
                 } else {
                     format!(
@@ -319,6 +383,16 @@ impl Parser<'_, '_> {
     fn identifier(&mut self, what: &str) -> PResult<Name> {
         if self.peek() == Some(Lexeme::Identifier) {
             let t = self.bump();
+            // GLSL ES 3.00 §3.8: "the maximum length of an identifier is
+            // 1024 characters"; longer is an error. 1.00 sets no limit.
+            let len = self.symbols[t.sym].len();
+            if self.version == Version::V300 && len > MAX_IDENTIFIER_LENGTH_300 {
+                let message = format!(
+                    "an identifier of {len} characters is too long: GLSL ES 3.00 allows at \
+                     most {MAX_IDENTIFIER_LENGTH_300} (§3.8)"
+                );
+                return Err(self.error(t.loc, message));
+            }
             Ok(Name {
                 sym: t.sym,
                 loc: t.loc,
@@ -383,6 +457,7 @@ impl Parser<'_, '_> {
             ExprKind::Identifier(..)
             | ExprKind::IntConstant(_)
             | ExprKind::FloatConstant(_)
+            | ExprKind::UintConstant(_)
             | ExprKind::BoolConstant(_) => 0,
             ExprKind::Index(a, b, _) | ExprKind::Assign(_, a, b) => depth(a).max(depth(b)),
             // A chain or a sequence is no level of its own.
@@ -403,7 +478,7 @@ impl Parser<'_, '_> {
                     ty: TypeId::NONE,
                 });
             }
-            ExprKind::Field(a, _) | ExprKind::Unary(_, a) => depth(a),
+            ExprKind::Field(a, _) | ExprKind::Unary(_, a) | ExprKind::Length(a) => depth(a),
             ExprKind::Call(c) => c.args.iter().map(depth).max().unwrap_or(0),
             ExprKind::Conditional(a, b, c) => depth(a).max(depth(b)).max(depth(c)),
         };
@@ -458,7 +533,30 @@ impl Parser<'_, '_> {
             let v = self.invariant_list(loc)?;
             return Ok(Self::variables(v, loc));
         }
-        let ty = self.fully_specified_type()?;
+        let qualifier = self.type_qualifier()?;
+        if let Some(q) = &qualifier {
+            if self.version == Version::V300 {
+                if self.eat_punct(Punct::Semicolon) {
+                    return Ok(ExternalDeclaration::Declaration(Declaration {
+                        kind: DeclarationKind::Default(q.clone()),
+                        loc,
+                    }));
+                }
+                if self.peek() == Some(Lexeme::Identifier)
+                    && self.peek_at(1) == Some(Lexeme::Punct(Punct::LeftBrace))
+                {
+                    let block = self.interface_block(qualifier.unwrap())?;
+                    return Ok(ExternalDeclaration::Declaration(Declaration {
+                        kind: DeclarationKind::Block(Box::new(block)),
+                        loc,
+                    }));
+                }
+            }
+        }
+        let ty = FullySpecifiedType {
+            qualifier,
+            ty: self.type_specifier()?,
+        };
         if self.eat_punct(Punct::Semicolon) {
             let v = VariableDeclaration {
                 head: DeclarationHead::Type(ty),
@@ -551,7 +649,7 @@ impl Parser<'_, '_> {
     }
 
     /// `[ constant_expression ]` or `= initializer` after a declared name;
-    /// not both (an array cannot be initialized in GLSL ES 1.00).
+    /// in GLSL ES 1.00 not both (an array cannot be initialized there).
     fn declarator_rest(&mut self, name: Name) -> PResult<Declarator> {
         let mut d = Declarator {
             name,
@@ -561,19 +659,123 @@ impl Parser<'_, '_> {
             value: None,
         };
         if self.is_punct(Punct::LeftBracket) {
-            d.array_size = Some(Box::new(self.array_size()?));
-        } else if self.eat_punct(Punct::Equal) {
+            d.array_size = Some(self.array_size()?);
+            if self.version == Version::V100 {
+                return Ok(d);
+            }
+        }
+        if self.eat_punct(Punct::Equal) {
             d.initializer = Some(Box::new(self.assignment()?));
         }
         Ok(d)
     }
 
-    /// `[ constant_expression ]`.
-    fn array_size(&mut self) -> PResult<Expr> {
-        self.expect_punct(Punct::LeftBracket)?;
+    /// `[ constant_expression ]`, or in GLSL ES 3.00 also `[ ]`.
+    fn array_size(&mut self) -> PResult<ArraySize> {
+        let open = self.expect_punct(Punct::LeftBracket)?;
+        if self.version == Version::V300 && self.eat_punct(Punct::RightBracket) {
+            return Ok(ArraySize::Unsized(open.loc));
+        }
         let size = self.descend(|p| p.conditional())?;
         self.expect_punct(Punct::RightBracket)?;
-        Ok(size)
+        Ok(ArraySize::Sized(Box::new(size)))
+    }
+
+    /// An `array_size` if `[` is next.
+    fn optional_array_size(&mut self) -> PResult<Option<ArraySize>> {
+        if self.is_punct(Punct::LeftBracket) {
+            Ok(Some(self.array_size()?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// GLSL ES 3.00: after `type_qualifier`, at the block name: `IDENTIFIER
+    /// { members } [IDENTIFIER [array]] ;` (§4.3.7). ES 3.00 has uniform
+    /// blocks only.
+    fn interface_block(&mut self, qualifier: Qualifier) -> PResult<InterfaceBlock> {
+        if qualifier.kind != Some(StorageQualifier::Uniform)
+            || qualifier.invariant
+            || qualifier.interpolation.is_some()
+            || qualifier.centroid
+        {
+            return Err(self.error(
+                qualifier.loc,
+                "an interface block is qualified 'uniform' and optionally by layout \
+                 qualifiers: GLSL ES 3.00 has only uniform blocks (§4.3.7)",
+            ));
+        }
+        let name = self.declared_name("a block name")?;
+        self.expect_punct(Punct::LeftBrace)?;
+        let mut members = Vec::new();
+        loop {
+            let member_qualifier = self.qualifier_300(true)?;
+            if let Some(q) = &member_qualifier {
+                let only_layout = matches!(q.kind, None | Some(StorageQualifier::Uniform))
+                    && !q.invariant
+                    && q.interpolation.is_none()
+                    && !q.centroid;
+                if !only_layout {
+                    return Err(self.error(
+                        q.loc,
+                        "a uniform block member can be qualified only by layout qualifiers \
+                         and 'uniform' (§4.3.7)",
+                    ));
+                }
+            }
+            if self.is_keyword(Keyword::Struct) {
+                let at = self.loc();
+                return Err(self.error(
+                    at,
+                    "a block member cannot declare a structure: declare it before the block \
+                     (§4.3.7)",
+                ));
+            }
+            let ty = self.type_specifier()?;
+            let declarators = self.field_declarators()?;
+            members.push(BlockMember {
+                qualifier: member_qualifier,
+                ty,
+                declarators,
+            });
+            if self.eat_punct(Punct::RightBrace) {
+                break;
+            }
+        }
+        let (instance, array_size) = if self.peek() == Some(Lexeme::Identifier) {
+            let instance = self.declared_name("an instance name")?;
+            (Some(instance), self.optional_array_size()?)
+        } else {
+            (None, None)
+        };
+        if !self.eat_punct(Punct::Semicolon) {
+            return Err(self.unexpected("an instance name or ';'"));
+        }
+        Ok(InterfaceBlock {
+            qualifier,
+            name,
+            members,
+            instance,
+            array_size,
+            var: VarId::NONE,
+        })
+    }
+
+    /// `IDENTIFIER [array] ( , IDENTIFIER [array] )* ;` in a structure or
+    /// block.
+    fn field_declarators(&mut self) -> PResult<Vec<FieldDeclarator>> {
+        let mut declarators = Vec::new();
+        loop {
+            let name = self.declared_name("a field name")?;
+            let array_size = self.optional_array_size()?;
+            declarators.push(FieldDeclarator { name, array_size });
+            if self.eat_punct(Punct::Semicolon) {
+                return Ok(declarators);
+            }
+            if !self.eat_punct(Punct::Comma) {
+                return Err(self.unexpected("',' or ';'"));
+            }
+        }
     }
 
     /// After `fully_specified_type IDENTIFIER (`: the parameters and `)`.
@@ -607,7 +809,15 @@ impl Parser<'_, '_> {
     /// `parameter_declaration`.
     fn parameter(&mut self) -> PResult<Parameter> {
         let loc = self.loc();
-        let qualifier = self.type_qualifier()?;
+        // GLSL ES 3.00's `in` and `out` are parameter directions here, so
+        // only `const` is a type qualifier (§6.1.1).
+        let qualifier = if self.version == Version::V100 {
+            self.type_qualifier()?
+        } else if self.eat_keyword(Keyword::Const) {
+            Some(Qualifier::storage(StorageQualifier::Const, loc))
+        } else {
+            None
+        };
         let direction = match self.peek() {
             Some(Lexeme::Keyword(Keyword::In)) => Some(ParameterDirection::In),
             Some(Lexeme::Keyword(Keyword::Out)) => Some(ParameterDirection::Out),
@@ -623,11 +833,7 @@ impl Parser<'_, '_> {
         } else {
             None
         };
-        let array_size = if self.is_punct(Punct::LeftBracket) {
-            Some(Box::new(self.array_size()?))
-        } else {
-            None
-        };
+        let array_size = self.optional_array_size()?;
         Ok(Parameter {
             qualifier,
             direction,
@@ -641,6 +847,9 @@ impl Parser<'_, '_> {
 
     /// `type_qualifier`, if one is next.
     fn type_qualifier(&mut self) -> PResult<Option<Qualifier>> {
+        if self.version == Version::V300 {
+            return self.qualifier_300(false);
+        }
         let loc = self.loc();
         let kind = match self.peek() {
             Some(Lexeme::Keyword(Keyword::Const)) => StorageQualifier::Const,
@@ -657,7 +866,171 @@ impl Parser<'_, '_> {
             _ => return Ok(None),
         };
         self.pos += 1;
-        Ok(Some(Qualifier { kind, loc }))
+        Ok(Some(Qualifier::storage(kind, loc)))
+    }
+
+    /// GLSL ES 3.00's `type_qualifier`, if one is next: `layout(...)`,
+    /// `invariant`, `smooth` or `flat`, then `[centroid] in`, `[centroid]
+    /// out`, `uniform` or `const`, each at most once and in that order
+    /// (§4.7). A declaration needs the storage qualifier; a block
+    /// `member` may have layout qualifiers alone.
+    fn qualifier_300(&mut self, member: bool) -> PResult<Option<Qualifier>> {
+        let loc = self.loc();
+        let mut q = Qualifier {
+            kind: None,
+            loc,
+            layout: Vec::new(),
+            invariant: false,
+            interpolation: None,
+            centroid: false,
+        };
+        // The order class of the last qualifier, and its spelling.
+        let mut last: Option<(u8, &'static str)> = None;
+        loop {
+            let Some(Lexeme::Keyword(k)) = self.peek() else {
+                break;
+            };
+            let (class, word) = match k {
+                Keyword::Layout => (0, "layout"),
+                Keyword::Invariant => (1, "invariant"),
+                Keyword::Smooth => (2, "smooth"),
+                Keyword::Flat => (2, "flat"),
+                Keyword::Centroid => (3, "centroid"),
+                Keyword::In => (3, "in"),
+                Keyword::Out => (3, "out"),
+                Keyword::Uniform => (3, "uniform"),
+                Keyword::Const => (3, "const"),
+                _ => break,
+            };
+            let at = self.loc();
+            if let Some((prev_class, prev)) = last {
+                if class < prev_class {
+                    return Err(self.error(
+                        at,
+                        format!(
+                            "'{word}' must come before '{prev}': qualifiers are ordered layout, \
+                             invariant, interpolation, storage, precision (§4.7)"
+                        ),
+                    ));
+                }
+                if class == prev_class {
+                    return Err(self.error(
+                        at,
+                        format!(
+                            "'{word}' after '{prev}': a declaration has at most one {} (§4.7)",
+                            [
+                                "layout qualifier",
+                                "invariant qualifier",
+                                "interpolation qualifier",
+                                "storage qualifier",
+                            ][usize::from(class)]
+                        ),
+                    ));
+                }
+            }
+            self.pos += 1;
+            match k {
+                Keyword::Layout => q.layout = self.layout_ids()?,
+                Keyword::Invariant => q.invariant = true,
+                Keyword::Smooth => q.interpolation = Some(Interpolation::Smooth),
+                Keyword::Flat => q.interpolation = Some(Interpolation::Flat),
+                Keyword::Centroid => {
+                    q.centroid = true;
+                    q.kind = Some(match self.peek() {
+                        Some(Lexeme::Keyword(Keyword::In)) => StorageQualifier::In,
+                        Some(Lexeme::Keyword(Keyword::Out)) => StorageQualifier::Out,
+                        _ => return Err(self.unexpected("'in' or 'out' after 'centroid'")),
+                    });
+                    self.pos += 1;
+                }
+                Keyword::In => q.kind = Some(StorageQualifier::In),
+                Keyword::Out => q.kind = Some(StorageQualifier::Out),
+                Keyword::Uniform => q.kind = Some(StorageQualifier::Uniform),
+                _ => q.kind = Some(StorageQualifier::Const),
+            }
+            last = Some((class, word));
+        }
+        let Some((_, word)) = last else {
+            return Ok(None);
+        };
+        if matches!(self.peek(), Some(Lexeme::Keyword(k)) if precision_of(k).is_some())
+            && self.is_qualifier_word_at(1)
+        {
+            let at = self.loc();
+            return Err(self.error(
+                at,
+                "a precision qualifier must come after every other qualifier (§4.7)",
+            ));
+        }
+        if q.kind.is_none()
+            && !(member && !q.layout.is_empty() && !q.invariant && q.interpolation.is_none())
+        {
+            let at = self.loc();
+            return Err(self.error(
+                at,
+                format!("'{word}' must be followed by a storage qualifier ('in', 'out' or 'uniform') (§4.7)"),
+            ));
+        }
+        Ok(Some(q))
+    }
+
+    /// After `layout`: `( layout_qualifier_id ( , layout_qualifier_id )*
+    /// )`, where an id is `IDENTIFIER [ = INTCONSTANT ]` (GLSL ES 3.00
+    /// §4.3.8).
+    fn layout_ids(&mut self) -> PResult<Vec<LayoutId>> {
+        self.expect_punct(Punct::LeftParen)?;
+        let mut ids = Vec::new();
+        loop {
+            let name = self.identifier("a layout qualifier name")?;
+            let mut value = None;
+            if self.eat_punct(Punct::Equal) {
+                if self.peek() != Some(Lexeme::Number) {
+                    return Err(self.unexpected("an integer constant"));
+                }
+                let t = self.bump();
+                match lex::number(&self.symbols[t.sym], self.version) {
+                    Ok(Literal::Int(v)) => value = Some(v),
+                    _ => {
+                        let message = format!(
+                            "a layout qualifier's value must be a signed integer constant, not \
+                             '{}' (§4.3.8)",
+                            Quoted(&self.symbols[t.sym])
+                        );
+                        return Err(self.error(t.loc, message));
+                    }
+                }
+            }
+            ids.push(LayoutId { name, value });
+            if self.eat_punct(Punct::RightParen) {
+                return Ok(ids);
+            }
+            if !self.eat_punct(Punct::Comma) {
+                return Err(self.unexpected("',' or ')'"));
+            }
+        }
+    }
+
+    /// Whether a type qualifier word is next: after a precision qualifier,
+    /// which must come last (§4.7).
+    fn is_qualifier_word(&self) -> bool {
+        self.is_qualifier_word_at(0)
+    }
+
+    fn is_qualifier_word_at(&self, ahead: usize) -> bool {
+        matches!(
+            self.peek_at(ahead),
+            Some(Lexeme::Keyword(
+                Keyword::Layout
+                    | Keyword::Invariant
+                    | Keyword::Smooth
+                    | Keyword::Flat
+                    | Keyword::Centroid
+                    | Keyword::In
+                    | Keyword::Out
+                    | Keyword::Uniform
+                    | Keyword::Const
+            ))
+        )
     }
 
     fn fully_specified_type(&mut self) -> PResult<FullySpecifiedType> {
@@ -685,11 +1058,24 @@ impl Parser<'_, '_> {
         };
         if precision.is_some() {
             self.pos += 1;
+            if self.version == Version::V300 && self.is_qualifier_word() {
+                let at = self.loc();
+                return Err(self.error(
+                    at,
+                    "a precision qualifier must come after every other qualifier (§4.7)",
+                ));
+            }
         }
         let kind = self.type_specifier_no_prec()?;
+        let array_size = if self.version == Version::V300 {
+            self.optional_array_size()?
+        } else {
+            None
+        };
         Ok(TypeSpecifier {
             precision,
             kind,
+            array_size,
             loc,
         })
     }
@@ -722,22 +1108,7 @@ impl Parser<'_, '_> {
         let mut fields = Vec::new();
         loop {
             let ty = self.type_specifier()?;
-            let mut declarators = Vec::new();
-            loop {
-                let name = self.declared_name("a field name")?;
-                let array_size = if self.is_punct(Punct::LeftBracket) {
-                    Some(Box::new(self.array_size()?))
-                } else {
-                    None
-                };
-                declarators.push(FieldDeclarator { name, array_size });
-                if self.eat_punct(Punct::Semicolon) {
-                    break;
-                }
-                if !self.eat_punct(Punct::Comma) {
-                    return Err(self.unexpected("',' or ';'"));
-                }
-            }
+            let declarators = self.field_declarators()?;
             fields.push(StructField { ty, declarators });
             if self.eat_punct(Punct::RightBrace) {
                 break;
@@ -883,6 +1254,28 @@ impl Parser<'_, '_> {
                     _ => StmtKind::Discard,
                 }
             }
+            Some(Lexeme::Keyword(Keyword::Switch)) => {
+                self.bump();
+                self.expect_punct(Punct::LeftParen)?;
+                let selector = Box::new(self.expression()?);
+                self.expect_punct(Punct::RightParen)?;
+                if !self.is_punct(Punct::LeftBrace) {
+                    return Err(self.unexpected("'{' after 'switch (...)'"));
+                }
+                let body = Box::new(self.block(true)?);
+                StmtKind::Switch { selector, body }
+            }
+            Some(Lexeme::Keyword(Keyword::Case)) => {
+                self.bump();
+                let value = Box::new(self.descend(|p| p.conditional())?);
+                self.expect_punct(Punct::Colon)?;
+                StmtKind::Case(value)
+            }
+            Some(Lexeme::Keyword(Keyword::Default)) => {
+                self.bump();
+                self.expect_punct(Punct::Colon)?;
+                StmtKind::Default
+            }
             Some(Lexeme::Keyword(Keyword::Return)) => {
                 self.bump();
                 let value = if self.is_punct(Punct::Semicolon) {
@@ -915,7 +1308,12 @@ impl Parser<'_, '_> {
     /// basic type followed by `(` is a constructor call, and an identifier
     /// followed by an identifier is a declaration whose type is a
     /// structure name (the grammar's TYPE_NAME IDENTIFIER).
+    ///
+    /// In GLSL ES 3.00 a type may be followed by an array size: `float[2]
+    /// a` declares, `float[2](...)` constructs, and an identifier followed
+    /// by `[ ... ]` and an identifier declares (`S[2] a`).
     fn is_declaration_start(&self) -> bool {
+        let v300 = self.version == Version::V300;
         match self.peek() {
             Some(Lexeme::Keyword(k)) => match k {
                 Keyword::Const
@@ -928,13 +1326,48 @@ impl Parser<'_, '_> {
                 | Keyword::Mediump
                 | Keyword::Highp
                 | Keyword::Struct => true,
-                _ if is_basic_type(k).is_some() => {
-                    self.peek_at(1) != Some(Lexeme::Punct(Punct::LeftParen))
+                Keyword::Layout
+                | Keyword::Smooth
+                | Keyword::Flat
+                | Keyword::Centroid
+                | Keyword::In
+                | Keyword::Out => v300,
+                _ if is_basic_type(k).is_some() => match self.peek_at(1) {
+                    Some(Lexeme::Punct(Punct::LeftParen)) => false,
+                    Some(Lexeme::Punct(Punct::LeftBracket)) if v300 => {
+                        self.after_brackets(1) != Some(Lexeme::Punct(Punct::LeftParen))
+                    }
+                    _ => true,
+                },
+                _ => false,
+            },
+            Some(Lexeme::Identifier) => match self.peek_at(1) {
+                Some(Lexeme::Identifier) => true,
+                Some(Lexeme::Punct(Punct::LeftBracket)) if v300 => {
+                    self.after_brackets(1) == Some(Lexeme::Identifier)
                 }
                 _ => false,
             },
-            Some(Lexeme::Identifier) => self.peek_at(1) == Some(Lexeme::Identifier),
             _ => false,
+        }
+    }
+
+    /// The lexeme after the bracketed group that opens `ahead` tokens on.
+    fn after_brackets(&self, ahead: usize) -> Option<Lexeme> {
+        let mut depth = 0usize;
+        let mut i = ahead;
+        loop {
+            match self.peek_at(i)? {
+                Lexeme::Punct(Punct::LeftBracket) => depth += 1,
+                Lexeme::Punct(Punct::RightBracket) => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return self.peek_at(i + 1);
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
         }
     }
 
@@ -979,7 +1412,7 @@ impl Parser<'_, '_> {
     fn assignment(&mut self) -> PResult<Expr> {
         let lhs = self.unary()?;
         let op = match self.peek() {
-            Some(Lexeme::Punct(p)) => assign_op(p),
+            Some(Lexeme::Punct(p)) => assign_op(p, self.version),
             _ => None,
         };
         let Some(op) = op else {
@@ -1015,7 +1448,9 @@ impl Parser<'_, '_> {
     /// The binary operator next, if any; a reserved one is an error.
     fn next_binary_op(&mut self) -> PResult<Option<(BinaryOp, u8)>> {
         match self.peek() {
-            Some(Lexeme::Punct(p)) if is_reserved_operator(p) => Err(self.unexpected("")),
+            Some(Lexeme::Punct(p)) if is_reserved_operator(p, self.version) => {
+                Err(self.unexpected(""))
+            }
             Some(Lexeme::Punct(p)) => Ok(binary_op(p)),
             _ => Ok(None),
         }
@@ -1077,7 +1512,10 @@ impl Parser<'_, '_> {
             Some(Lexeme::Punct(Punct::Bang)) => UnaryOp::Not,
             Some(Lexeme::Punct(Punct::PlusPlus)) => UnaryOp::PreIncrement,
             Some(Lexeme::Punct(Punct::MinusMinus)) => UnaryOp::PreDecrement,
-            Some(Lexeme::Punct(Punct::Tilde)) => return Err(self.unexpected("")),
+            Some(Lexeme::Punct(Punct::Tilde)) if self.version == Version::V100 => {
+                return Err(self.unexpected(""));
+            }
+            Some(Lexeme::Punct(Punct::Tilde)) => UnaryOp::BitNot,
             _ => return self.postfix(),
         };
         let loc = self.bump().loc;
@@ -1100,7 +1538,16 @@ impl Parser<'_, '_> {
                 Some(Lexeme::Punct(Punct::Dot)) => {
                     self.bump();
                     let field = self.identifier("a field or swizzle name after '.'")?;
-                    ExprKind::Field(Box::new(e), field)
+                    if self.version == Version::V300
+                        && &self.symbols[field.sym] == "length"
+                        && self.eat_punct(Punct::LeftParen)
+                    {
+                        // GLSL ES 3.00's one method (§5.9).
+                        self.expect_punct(Punct::RightParen)?;
+                        ExprKind::Length(Box::new(e))
+                    } else {
+                        ExprKind::Field(Box::new(e), field)
+                    }
                 }
                 Some(Lexeme::Punct(Punct::PlusPlus)) => {
                     self.bump();
@@ -1122,8 +1569,15 @@ impl Parser<'_, '_> {
         let loc = self.loc();
         match self.peek() {
             Some(Lexeme::Identifier) => {
+                let array_constructor = self.version == Version::V300
+                    && self.peek_at(1) == Some(Lexeme::Punct(Punct::LeftBracket))
+                    && self.after_brackets(1) == Some(Lexeme::Punct(Punct::LeftParen));
                 let t = self.bump();
                 let name = Name { sym: t.sym, loc };
+                if array_constructor {
+                    let size = self.array_size()?;
+                    return self.call_with(Callee::Name(name), Some(size), loc);
+                }
                 if self.is_punct(Punct::LeftParen) {
                     return self.call(Callee::Name(name), loc);
                 }
@@ -1139,17 +1593,23 @@ impl Parser<'_, '_> {
             }
             Some(Lexeme::Keyword(k)) if is_basic_type(k).is_some_and(is_constructor) => {
                 self.bump();
+                let size = if self.version == Version::V300 {
+                    self.optional_array_size()?
+                } else {
+                    None
+                };
                 if !self.is_punct(Punct::LeftParen) {
                     return Err(self.unexpected("'(' after a constructor's type"));
                 }
-                self.call(Callee::Constructor(is_basic_type(k).unwrap()), loc)
+                self.call_with(Callee::Constructor(is_basic_type(k).unwrap()), size, loc)
             }
             Some(Lexeme::Number) => {
                 let t = self.bump();
                 // lex::check accepted every number before parsing began.
-                let kind = match lex::number(&self.symbols[t.sym]) {
+                let kind = match lex::number(&self.symbols[t.sym], self.version) {
                     Ok(Literal::Int(v)) => ExprKind::IntConstant(v),
                     Ok(Literal::Float(v)) => ExprKind::FloatConstant(v),
+                    Ok(Literal::Uint(v)) => ExprKind::UintConstant(v),
                     Err(why) => return Err(self.error(loc, why)),
                 };
                 Ok(Self::leaf(kind, loc))
@@ -1174,6 +1634,16 @@ impl Parser<'_, '_> {
     /// After a callee, at `(`: the arguments and `)`. `f()` and `f(void)`
     /// have none.
     fn call(&mut self, callee: Callee, loc: SourceLoc) -> PResult<Expr> {
+        self.call_with(callee, None, loc)
+    }
+
+    /// [`Self::call`] of an array constructor when `array_size` is set.
+    fn call_with(
+        &mut self,
+        callee: Callee,
+        array_size: Option<ArraySize>,
+        loc: SourceLoc,
+    ) -> PResult<Expr> {
         self.bump();
         let mut args = Vec::new();
         if self.is_keyword(Keyword::Void)
@@ -1195,6 +1665,7 @@ impl Parser<'_, '_> {
         self.node(
             ExprKind::Call(Box::new(Call {
                 callee,
+                array_size,
                 args,
                 target: Target::Unresolved,
             })),

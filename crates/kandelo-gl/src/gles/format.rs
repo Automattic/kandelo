@@ -153,6 +153,90 @@ pub unsafe fn repack(pixels: *const u8, layout: Layout, height: usize, bgra: boo
     Some(tight)
 }
 
+/// Where a 3D upload's region lies in its source (ES 3.0.6 §3.7.1,
+/// Figure 3.2), in bytes from the source's start: its first byte, the
+/// distance between its rows and between its images, each row's bytes,
+/// and one past its last byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VolumeLayout {
+    pub start: u64,
+    pub stride: u64,
+    pub image_stride: u64,
+    pub row: u64,
+    pub end: u64,
+}
+
+/// The layout of a `width`x`height`x`depth` region of `bpp`-byte pixels
+/// under `unpack` with `GL_UNPACK_IMAGE_HEIGHT` `image_height` (0: the
+/// height) and `GL_UNPACK_SKIP_IMAGES` `skip_images`: rows as
+/// `client_layout`'s, each image `image_height` rows, and the region
+/// starting `skip_images` images in. A 2D upload passes 0 for both, as ES
+/// 3.0 ignores them there (§3.7.1). `None` if a byte offset overflows.
+/// An empty region reads nothing: its end is its start.
+pub fn volume_layout(
+    size: [usize; 3],
+    bpp: usize,
+    unpack: Unpack,
+    image_height: i32,
+    skip_images: i32,
+) -> Option<VolumeLayout> {
+    let [width, height, depth] = size.map(|v| v as u64);
+    let bpp = bpp as u64;
+    let row = width.checked_mul(bpp)?;
+    let groups = if unpack.row_length > 0 { unpack.row_length as u64 } else { width };
+    let stride = groups.checked_mul(bpp)?.checked_next_multiple_of(unpack.alignment as u64)?;
+    let rows = if image_height > 0 { image_height as u64 } else { height };
+    let image_stride = rows.checked_mul(stride)?;
+    let start = (skip_images as u64)
+        .checked_mul(image_stride)?
+        .checked_add((unpack.skip_rows as u64).checked_mul(stride)?)?
+        .checked_add((unpack.skip_pixels as u64).checked_mul(bpp)?)?;
+    let end = if width == 0 || height == 0 || depth == 0 {
+        start
+    } else {
+        start
+            .checked_add((depth - 1).checked_mul(image_stride)?)?
+            .checked_add((height - 1).checked_mul(stride)?)?
+            .checked_add(row)?
+    };
+    Some(VolumeLayout { start, stride, image_stride, row, end })
+}
+
+/// Copies rows `rows` of images `images` of `layout`'s region from client
+/// memory into tight rows, image after image, or `None` if the staging
+/// buffer cannot be allocated. With `bgra`, each pixel is a
+/// `GL_BGRA_EXT` one, stored as `repack` stores it: as RGBA.
+///
+/// # Safety
+/// `pixels` is readable for every byte `layout` selects, as GLES requires
+/// of the caller, and every offset of `layout` fits a `usize` past it.
+pub unsafe fn repack_region(
+    pixels: *const u8,
+    layout: VolumeLayout,
+    images: core::ops::Range<usize>,
+    rows: core::ops::Range<usize>,
+    bgra: bool,
+) -> Option<Vec<u8>> {
+    let row = layout.row as usize;
+    let mut tight = staging(row * images.len() * rows.len())?;
+    for z in images {
+        for r in rows.clone() {
+            let at = layout.start as usize + z * layout.image_stride as usize + r * layout.stride as usize;
+            // SAFETY: row r of image z lies inside the region, which the
+            // caller's memory holds.
+            let src = unsafe { core::slice::from_raw_parts(pixels.add(at), row) };
+            if bgra {
+                for px in src.chunks_exact(4) {
+                    tight.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+                }
+            } else {
+                tight.extend_from_slice(src);
+            }
+        }
+    }
+    Some(tight)
+}
+
 /// An empty staging buffer with room for `len` bytes, or `None` if the
 /// heap cannot supply it.
 pub fn staging(len: usize) -> Option<Vec<u8>> {

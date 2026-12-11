@@ -5,9 +5,10 @@
 //! (VK-GL-CTS `framework/opengl/gluShaderLibrary.cpp`, `ShaderParser`) and
 //! the specialization in `modules/glshared/glsShaderLibraryCase.cpp` and
 //! `framework/common/tcuStringTemplate.cpp`, at the pinned revision in
-//! `packages/registry/graphics-cts/package.toml`. Only what the GLES 2
-//! corpus (`data/gles2/shaders/*.test`, GLSL ES 1.00) uses is supported;
-//! anything else is reported as a parse error rather than guessed at.
+//! `packages/registry/graphics-cts/package.toml`. Only what the GLES 2 and
+//! GLES 3 corpora (`data/gles{2,3}/shaders/*.test`, GLSL ES 1.00 and 3.00)
+//! use is supported; anything else is reported as a parse error rather
+//! than guessed at.
 //!
 //! The format:
 //!
@@ -64,6 +65,53 @@ pub enum Requirement {
     ExactlyOneDrawBuffer,
 }
 
+/// The GLSL ES version a case targets (`version <n> es`), which decides
+/// the declarations dEQP generates (`glslVersionUsesInOutQualifiers`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Version {
+    Es100,
+    Es300,
+}
+
+impl Version {
+    /// `glu::getGLSLVersionDeclaration`.
+    fn declaration(self) -> &'static str {
+        match self {
+            Version::Es100 => "#version 100",
+            Version::Es300 => "#version 300 es",
+        }
+    }
+
+    fn in_out(self) -> bool {
+        self == Version::Es300
+    }
+
+    /// `in`/`attribute` for vertex inputs.
+    fn vertex_in(self) -> &'static str {
+        if self.in_out() { "in" } else { "attribute" }
+    }
+
+    /// `out`/`varying` for vertex outputs.
+    fn vertex_out(self) -> &'static str {
+        if self.in_out() { "out" } else { "varying" }
+    }
+
+    /// `in`/`varying` for fragment inputs.
+    fn fragment_in(self) -> &'static str {
+        if self.in_out() { "in" } else { "varying" }
+    }
+
+    /// The fragment colour: GLSL ES 3.00 declares its own output.
+    fn frag_color(self) -> &'static str {
+        if self.in_out() { "dEQP_FragColor" } else { "gl_FragColor" }
+    }
+
+    /// The output declaration `frag_color` needs, if any.
+    fn frag_color_declaration(self) -> &'static str {
+        if self.in_out() { "layout(location = 0) out mediump vec4 dEQP_FragColor;\n" } else { "" }
+    }
+}
+
 /// A case after `both` splitting and specialization: what dEQP compiles.
 #[derive(Clone, Debug)]
 pub struct Case {
@@ -71,6 +119,7 @@ pub struct Case {
     /// `dEQP-GLES2.functional.shaders.`).
     pub name: String,
     pub expect: Expect,
+    pub version: Version,
     pub requirements: Vec<Requirement>,
     /// The shader objects of the program, one source string each.
     pub shaders: Vec<(Stage, String)>,
@@ -393,6 +442,7 @@ fn is_int_or_ivec(ty: &str) -> bool {
 struct RawCase {
     name: String,
     expect: Expect,
+    version: Version,
     requirements: Vec<Requirement>,
     values: ValueBlock,
     both: Option<String>,
@@ -445,6 +495,8 @@ fn parse_case_body(p: &mut Parser, name: String) -> Result<RawCase, String> {
     let mut case = RawCase {
         name,
         expect: Expect::Pass,
+        // gluShaderLibrary.cpp: DEFAULT_GLSL_VERSION.
+        version: Version::Es100,
         requirements: Vec::new(),
         values: ValueBlock::default(),
         both: None,
@@ -491,9 +543,11 @@ fn parse_case_body(p: &mut Parser, name: String) -> Result<RawCase, String> {
                 if es {
                     p.advance()?;
                 }
-                if !(n == "100" && es) {
-                    return Err(p.error("only version 100 es is supported (GLES 2 corpus)"));
-                }
+                case.version = match (n.as_str(), es) {
+                    ("100", true) => Version::Es100,
+                    ("300", true) => Version::Es300,
+                    _ => return Err(p.error("only versions 100 es and 300 es are supported")),
+                };
             }
             "require" => {
                 p.advance()?;
@@ -782,21 +836,20 @@ fn gen_compare_op(out: &mut String, dst: &str, values: &ValueBlock, non_float_pr
     }
 }
 
-const VERSION_100: &str = "#version 100";
-
 /// `genVertexShader`: the partner vertex shader of a fragment-only case.
-fn gen_vertex_shader(values: &ValueBlock) -> String {
+fn gen_vertex_shader(version: Version, values: &ValueBlock) -> String {
+    let (vin, vout) = (version.vertex_in(), version.vertex_out());
     let mut s = String::new();
-    let _ = writeln!(s, "{VERSION_100}");
+    let _ = writeln!(s, "{}", version.declaration());
     s.push_str("precision highp float;\nprecision highp int;\n\n");
-    s.push_str("attribute highp vec4 dEQP_Position;\n");
+    let _ = writeln!(s, "{vin} highp vec4 dEQP_Position;");
     for v in &values.inputs {
         let ft = float_type(&v.ty);
-        let _ = writeln!(s, "attribute {ft} a_{};", v.name);
+        let _ = writeln!(s, "{vin} {ft} a_{};", v.name);
         if scalar_type(&v.ty) == Scalar::Float {
-            let _ = writeln!(s, "varying {ft} {};", v.name);
+            let _ = writeln!(s, "{vout} {ft} {};", v.name);
         } else {
-            let _ = writeln!(s, "varying {ft} v_{};", v.name);
+            let _ = writeln!(s, "{vout} {ft} v_{};", v.name);
         }
     }
     s.push_str("\nvoid main()\n{\n    gl_Position = dEQP_Position;\n");
@@ -812,48 +865,55 @@ fn gen_vertex_shader(values: &ValueBlock) -> String {
 }
 
 /// `genFragmentShader`: the partner fragment shader of a vertex-only case
-/// (GLSL ES 1.00: mediump, `gl_FragColor`).
-fn gen_fragment_shader(values: &ValueBlock) -> String {
+/// (`mediump` in GLSL ES 1.00, `highp` in 3.00).
+fn gen_fragment_shader(version: Version, values: &ValueBlock) -> String {
+    let fin = version.fragment_in();
+    let prec = if version == Version::Es100 { "mediump" } else { "highp" };
     let mut s = String::new();
-    let _ = writeln!(s, "{VERSION_100}");
-    s.push_str("precision mediump float;\nprecision mediump int;\n\n");
+    let _ = writeln!(s, "{}", version.declaration());
+    let _ = write!(s, "precision {prec} float;\nprecision {prec} int;\n\n");
+    if version.in_out() {
+        s.push_str(version.frag_color_declaration());
+        s.push('\n');
+    }
     gen_compare_functions(&mut s, values, true);
     s.push('\n');
     for v in &values.outputs {
         let ft = float_type(&v.ty);
         if scalar_type(&v.ty) == Scalar::Float {
-            let _ = writeln!(s, "varying {ft} {};", v.name);
+            let _ = writeln!(s, "{fin} {ft} {};", v.name);
         } else {
-            let _ = writeln!(s, "varying {ft} v_{};", v.name);
+            let _ = writeln!(s, "{fin} {ft} v_{};", v.name);
         }
         let _ = writeln!(s, "uniform {} ref_{};", v.ty, v.name);
     }
     s.push_str("\nvoid main()\n{\n    ");
-    gen_compare_op(&mut s, "gl_FragColor", values, "v_");
+    gen_compare_op(&mut s, version.frag_color(), values, "v_");
     s.push_str("}\n");
     s
 }
 
 /// `specializeVertexShader` (a `both` case's vertex half).
-fn specialize_vertex(src: &str, values: &ValueBlock) -> Result<String, String> {
-    let mut decl = String::from("attribute highp vec4 dEQP_Position;\n");
+fn specialize_vertex(version: Version, src: &str, values: &ValueBlock) -> Result<String, String> {
+    let (vin, vout) = (version.vertex_in(), version.vertex_out());
+    let mut decl = format!("{vin} highp vec4 dEQP_Position;\n");
     let mut setup = String::new();
     let mut output = String::from("gl_Position = dEQP_Position;\n");
     for v in &values.inputs {
         let ft = float_type(&v.ty);
         if scalar_type(&v.ty) == Scalar::Float {
-            let _ = writeln!(decl, "attribute {ft} {};", v.name);
+            let _ = writeln!(decl, "{vin} {ft} {};", v.name);
         } else {
-            let _ = writeln!(decl, "attribute {ft} a_{};", v.name);
+            let _ = writeln!(decl, "{vin} {ft} a_{};", v.name);
             let _ = writeln!(setup, "{} {} = {}(a_{});", v.ty, v.name, v.ty, v.name);
         }
     }
     for v in &values.outputs {
         let ft = float_type(&v.ty);
         if scalar_type(&v.ty) == Scalar::Float {
-            let _ = writeln!(decl, "varying {ft} {};", v.name);
+            let _ = writeln!(decl, "{vout} {ft} {};", v.name);
         } else {
-            let _ = writeln!(decl, "varying {ft} v_{};", v.name);
+            let _ = writeln!(decl, "{vout} {ft} v_{};", v.name);
             let _ = writeln!(decl, "{} {};", v.ty, v.name);
             let _ = writeln!(output, "v_{} = {ft}({});", v.name, v.name);
         }
@@ -868,18 +928,20 @@ fn specialize_vertex(src: &str, values: &ValueBlock) -> Result<String, String> {
 }
 
 /// `specializeFragmentShader` (a `both` case's fragment half).
-fn specialize_fragment(src: &str, values: &ValueBlock) -> Result<String, String> {
+fn specialize_fragment(version: Version, src: &str, values: &ValueBlock) -> Result<String, String> {
+    let fin = version.fragment_in();
     let mut decl = String::new();
     let mut setup = String::new();
     let mut output = String::new();
     gen_compare_functions(&mut decl, values, false);
-    gen_compare_op(&mut output, "gl_FragColor", values, "");
+    gen_compare_op(&mut output, version.frag_color(), values, "");
+    decl.push_str(version.frag_color_declaration());
     for v in &values.inputs {
         let ft = float_type(&v.ty);
         if scalar_type(&v.ty) == Scalar::Float {
-            let _ = writeln!(decl, "varying {ft} {};", v.name);
+            let _ = writeln!(decl, "{fin} {ft} {};", v.name);
         } else {
-            let _ = writeln!(decl, "varying {ft} v_{};", v.name);
+            let _ = writeln!(decl, "{fin} {ft} v_{};", v.name);
             let offset = if is_int_or_ivec(&v.ty) {
                 " * 1.0025"
             } else {
@@ -900,7 +962,7 @@ fn specialize_fragment(src: &str, values: &ValueBlock) -> Result<String, String>
         ("DECLARATIONS", decl),
         ("SETUP", setup),
         ("OUTPUT", output),
-        ("POSITION_FRAG_COLOR", "gl_FragColor".to_string()),
+        ("POSITION_FRAG_COLOR", version.frag_color().to_string()),
     ]);
     fill_template(src, &params)
 }
@@ -915,14 +977,15 @@ fn uniform_declarations(out: &mut String, values: &ValueBlock) {
 }
 
 /// `generateVertexSpecialization` (a complete case's vertex shader).
-fn complete_vertex(src: &str, values: &ValueBlock) -> Result<String, String> {
-    let mut decl = String::from("attribute highp vec4 dEQP_Position;\n");
+fn complete_vertex(version: Version, src: &str, values: &ValueBlock) -> Result<String, String> {
+    let vin = version.vertex_in();
+    let mut decl = format!("{vin} highp vec4 dEQP_Position;\n");
     let mut setup = String::new();
     for v in &values.inputs {
         if scalar_type(&v.ty) == Scalar::Float {
-            let _ = writeln!(decl, "attribute {} {};", v.ty, v.name);
+            let _ = writeln!(decl, "{vin} {} {};", v.ty, v.name);
         } else {
-            let _ = writeln!(decl, "attribute {} a_{};", float_type(&v.ty), v.name);
+            let _ = writeln!(decl, "{vin} {} a_{};", float_type(&v.ty), v.name);
             let _ = writeln!(setup, "{} {} = {}(a_{});", v.ty, v.name, v.ty, v.name);
         }
     }
@@ -939,11 +1002,12 @@ fn complete_vertex(src: &str, values: &ValueBlock) -> Result<String, String> {
 }
 
 /// `generateFragmentSpecialization` (a complete case's fragment shader).
-fn complete_fragment(src: &str, values: &ValueBlock) -> Result<String, String> {
+fn complete_fragment(version: Version, src: &str, values: &ValueBlock) -> Result<String, String> {
     let mut decl = String::new();
     let mut output = String::new();
     gen_compare_functions(&mut decl, values, false);
-    gen_compare_op(&mut output, "gl_FragColor", values, "");
+    gen_compare_op(&mut output, version.frag_color(), values, "");
+    decl.push_str(version.frag_color_declaration());
     for v in &values.outputs {
         let _ = writeln!(decl, "uniform {} ref_{};", v.ty, v.name);
         let _ = writeln!(decl, "{} {};", v.ty, v.name);
@@ -952,7 +1016,7 @@ fn complete_fragment(src: &str, values: &ValueBlock) -> Result<String, String> {
     let params = BTreeMap::from([
         ("FRAGMENT_DECLARATIONS", decl),
         ("FRAGMENT_OUTPUT", output),
-        ("FRAG_COLOR", "gl_FragColor".to_string()),
+        ("FRAG_COLOR", version.frag_color().to_string()),
     ]);
     fill_template(src, &params)
 }
@@ -966,32 +1030,35 @@ fn specialize(path: &[String], raw: RawCase, out: &mut Vec<Case>) -> Result<(), 
         out.push(Case {
             name: format!("{base}_vertex"),
             expect: raw.expect,
+            version: raw.version,
             requirements: raw.requirements.clone(),
             shaders: vec![
-                (Stage::Vertex, specialize_vertex(both, &raw.values)?),
-                (Stage::Fragment, gen_fragment_shader(&raw.values)),
+                (Stage::Vertex, specialize_vertex(raw.version, both, &raw.values)?),
+                (Stage::Fragment, gen_fragment_shader(raw.version, &raw.values)),
             ],
         });
         out.push(Case {
             name: format!("{base}_fragment"),
             expect: raw.expect,
+            version: raw.version,
             requirements: raw.requirements,
             shaders: vec![
-                (Stage::Vertex, gen_vertex_shader(&raw.values)),
-                (Stage::Fragment, specialize_fragment(both, &raw.values)?),
+                (Stage::Vertex, gen_vertex_shader(raw.version, &raw.values)),
+                (Stage::Fragment, specialize_fragment(raw.version, both, &raw.values)?),
             ],
         });
     } else {
         let mut shaders = Vec::new();
         for src in &raw.vertex {
-            shaders.push((Stage::Vertex, complete_vertex(src, &raw.values)?));
+            shaders.push((Stage::Vertex, complete_vertex(raw.version, src, &raw.values)?));
         }
         for src in &raw.fragment {
-            shaders.push((Stage::Fragment, complete_fragment(src, &raw.values)?));
+            shaders.push((Stage::Fragment, complete_fragment(raw.version, src, &raw.values)?));
         }
         out.push(Case {
             name: base,
             expect: raw.expect,
+            version: raw.version,
             requirements: raw.requirements,
             shaders,
         });

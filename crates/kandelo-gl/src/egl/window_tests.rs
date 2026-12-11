@@ -3,7 +3,7 @@
 //! (slice 5 Task 9).
 
 use super::*;
-use crate::gles::{self, GL_COLOR_BUFFER_BIT, GL_NO_ERROR, Gpu};
+use crate::gles::{self, GL_COLOR_BUFFER_BIT, GL_NO_ERROR, GLenum, GLuint, Gpu};
 use crate::kgpu::{Buffer, Call, Device, FakeDevice, FakeGbmSurface, KGPU_ACCESS_READ, KGPU_ACCESS_WRITE};
 use kgpu_stream::{Command, SURFACE_COLOR_NONE};
 use std::vec::Vec;
@@ -108,7 +108,7 @@ impl W {
             .log()
             .iter()
             .filter_map(|c| match c {
-                Call::Submit { context, commands, buffers, .. } if !commands.is_empty() => {
+                Call::Submit { context, commands, buffers, .. } if !crate::kgpu::is_probe(commands) => {
                     Some((*context, commands.clone(), buffers.clone()))
                 }
                 _ => None,
@@ -173,12 +173,12 @@ fn gbm_platform_needs_libgbm() {
 }
 
 #[test]
-fn six_configs_on_gbm_three_surfaceless() {
+fn twelve_configs_on_gbm_three_surfaceless() {
     let mut w = W::new();
     let dpy = w.display();
     assert_eq!(w.drv.initialize(&mut w.dev, DISPLAY, None, None), T);
     let ids = |w: &mut W, dpy: usize| {
-        let (mut configs, mut n) = ([0usize; 8], 0);
+        let (mut configs, mut n) = ([0usize; 16], 0);
         assert_eq!(w.drv.get_configs(dpy, Some(&mut configs), Some(&mut n)), T);
         configs[..n as usize]
             .iter()
@@ -189,7 +189,7 @@ fn six_configs_on_gbm_three_surfaceless() {
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(ids(&mut w, dpy), [1, 2, 3, 4, 5, 6]);
+    assert_eq!(ids(&mut w, dpy), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
     assert_eq!(ids(&mut w, DISPLAY), [1, 2, 3]);
     // A config belongs to its display.
     let surfaceless = config_handle(1);
@@ -204,12 +204,15 @@ fn six_configs_on_gbm_three_surfaceless() {
     assert_eq!(v, 0);
     assert_eq!(w.drv.get_config_attrib(dpy, c4, EGL_NATIVE_VISUAL_ID, Some(&mut v)), T);
     assert_eq!(v, config::DRM_FORMAT_XRGB8888);
-    let (mut chosen, mut n) = ([0usize; 8], 0);
+    let (mut chosen, mut n) = ([0usize; 16], 0);
     let rgb = [EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE];
     assert_eq!(w.drv.choose_config(dpy, &rgb, Some(&mut chosen), Some(&mut n)), T);
-    // The RGB8 configs, smaller buffer size first, then the RGBA8 ones.
-    assert_eq!(n, 6);
+    // The RGB8 configs, smaller buffer size first, then the RGBA8 ones;
+    // within each, the single-sampled ones before their multisampled
+    // twins (EGL 1.5 §3.4.1.2: buffer size, then sample buffers).
+    assert_eq!(n, 12);
     assert_eq!(chosen[0], c4);
+    assert_eq!(&chosen[..12], [4, 5, 6, 10, 11, 12, 1, 2, 3, 7, 8, 9].map(window::window_config));
 }
 
 #[test]
@@ -329,7 +332,7 @@ fn swap_order_submit_finish_no_copy() {
     let submits = w.submits();
     assert_eq!(submits.len(), 1);
     let (_, commands, buffers) = &submits[0];
-    assert_eq!(commands[0], Command::SurfaceBo { surface: n, anchor: 0, depth_bits: 0, stencil_bits: 0 });
+    assert_eq!(commands[0], Command::SurfaceBo { surface: n, anchor: 0, depth_bits: 0, stencil_bits: 0, samples: 0 });
     assert_eq!(commands[1], Command::SurfaceBind { surface: n });
     let color = commands.iter().position(|c| *c == Command::SurfaceColor { surface: n, buffer: 1 }).unwrap();
     let clear = commands.iter().position(|c| matches!(c, Command::Clear { .. })).unwrap();
@@ -415,7 +418,7 @@ fn window_surface_current_with_second_context() {
     let submits = w.submits();
     let of = |k: u32| submits.iter().filter(|(c, _, _)| *c == k).flat_map(|(_, c, _)| c.clone()).collect::<Vec<_>>();
     for k in [k1, k2] {
-        assert!(of(k).contains(&Command::SurfaceBo { surface: n, anchor: 0, depth_bits: 0, stencil_bits: 0 }));
+        assert!(of(k).contains(&Command::SurfaceBo { surface: n, anchor: 0, depth_bits: 0, stencil_bits: 0, samples: 0 }));
         assert!(of(k).contains(&Command::SurfaceColor { surface: n, buffer: 1 }));
     }
     assert_eq!(w.gbm_calls().iter().filter(|c| matches!(c, Call::GbmPrepare { .. })).count(), 1);
@@ -569,4 +572,257 @@ fn pending_capsule_release_retried_by_the_next_entry() {
     assert_eq!(gles::call_egl(&mut w, |d, _| d.get_current_context()), NO_HANDLE);
     assert!(native::used_capsules_for_test().is_empty());
     assert_eq!(w.gbm_calls().iter().filter(|c| matches!(c, Call::GbmReleasePending { .. })).count(), 2);
+}
+
+// --- Multisampled windows: configs 7-12, twins of 1-6 ---
+
+const ES3: [EGLint; 3] = [EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE];
+
+impl W {
+    /// A GBM display with an OpenGL ES 3.0 context current on the 4x2
+    /// window through window config `id`.
+    fn current_es3(id: EGLint) -> (Self, usize, usize, usize) {
+        let mut w = W::new();
+        let dpy = w.display();
+        let config = window::window_config(id);
+        let c = w.drv.create_context(&mut w.dev, dpy, config, NO_HANDLE, &ES3);
+        assert_ne!(c, NO_HANDLE, "error {:#x}", thread::get_error());
+        let s = w.window(dpy, config);
+        assert_eq!(w.drv.make_current(&mut w.dev, dpy, s, s, c), T);
+        (w, dpy, c, s)
+    }
+
+    /// Every command submitted so far, flushing the current context first.
+    fn sent(&mut self) -> Vec<Command> {
+        gles::flush(self);
+        self.submits().into_iter().flat_map(|(_, commands, _)| commands).collect()
+    }
+}
+
+fn int(w: &mut W, pname: GLenum) -> i32 {
+    gles::get(w, pname).expect("a value").integers().0[0]
+}
+
+/// A framebuffer object of one single-sampled `format` renderbuffer at
+/// `point`, 4x2 like the window, bound for drawing.
+fn draw_fbo(w: &mut W, format: GLenum, point: GLenum) -> GLuint {
+    use crate::gles::es3::GL_DRAW_FRAMEBUFFER;
+    let (mut fbo, mut rb) = (0, 0);
+    unsafe {
+        gles::gen_framebuffers(w, 1, &mut fbo);
+        gles::gen_renderbuffers(w, 1, &mut rb);
+    }
+    gles::state(w, |s| s.bind_renderbuffer(gles::GL_RENDERBUFFER, rb)).unwrap();
+    gles::renderbuffer_storage(w, gles::GL_RENDERBUFFER, format, 4, 2);
+    gles::state(w, |s| s.bind_framebuffer(GL_DRAW_FRAMEBUFFER, fbo)).unwrap();
+    gles::framebuffer_renderbuffer(w, GL_DRAW_FRAMEBUFFER, point, gles::GL_RENDERBUFFER, rb);
+    assert_eq!(gles::get_error(w), GL_NO_ERROR);
+    fbo
+}
+
+fn position(commands: &[Command], f: impl Fn(&Command) -> bool) -> usize {
+    commands.iter().position(f).expect("the command was sent")
+}
+
+#[test]
+fn multisampled_twins_follow_the_window_configs() {
+    // IDs 1-6 keep every attribute; 7-12 are their twins with one
+    // multisample buffer of 4 samples, windows only, and no preserved bit.
+    let mut w = W::new();
+    let dpy = w.display();
+    let attr = |w: &mut W, id: EGLint, a: EGLint| {
+        let mut v = -1;
+        assert_eq!(w.drv.get_config_attrib(dpy, window::window_config(id), a, Some(&mut v)), T);
+        v
+    };
+    let same = [
+        EGL_RED_SIZE, EGL_GREEN_SIZE, EGL_BLUE_SIZE, EGL_ALPHA_SIZE, EGL_BUFFER_SIZE, EGL_DEPTH_SIZE,
+        EGL_STENCIL_SIZE, EGL_NATIVE_VISUAL_ID, EGL_RENDERABLE_TYPE, EGL_CONFORMANT, EGL_CONFIG_CAVEAT,
+    ];
+    for id in 1..=6 {
+        assert_eq!((attr(&mut w, id, EGL_SAMPLE_BUFFERS), attr(&mut w, id, EGL_SAMPLES)), (0, 0), "config {id}");
+        assert_eq!(attr(&mut w, id, EGL_SURFACE_TYPE), EGL_WINDOW_BIT | EGL_PBUFFER_BIT, "config {id}");
+        let twin = id + 6;
+        assert_eq!(attr(&mut w, twin, EGL_CONFIG_ID), twin);
+        assert_eq!((attr(&mut w, twin, EGL_SAMPLE_BUFFERS), attr(&mut w, twin, EGL_SAMPLES)), (1, 4), "config {twin}");
+        assert_eq!(attr(&mut w, twin, EGL_SURFACE_TYPE), EGL_WINDOW_BIT, "config {twin}");
+        for a in same {
+            assert_eq!(attr(&mut w, twin, a), attr(&mut w, id, a), "config {twin} attribute {a:#x}");
+        }
+    }
+    // Choosing, for OpenGL ES 2.0 (EGL_RENDERABLE_TYPE's default is
+    // OpenGL ES 1.x, which no config offers).
+    let choose = |w: &mut W, list: &[EGLint]| {
+        let mut full = std::vec![EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT];
+        full.extend_from_slice(list);
+        let (mut out, mut n) = ([0usize; 16], 0);
+        assert_eq!(w.drv.choose_config(dpy, &full, Some(&mut out), Some(&mut n)), T);
+        out[..n as usize].to_vec()
+    };
+    let twins = [10, 11, 12, 7, 8, 9].map(window::window_config);
+    assert_eq!(choose(&mut w, &[EGL_SAMPLES, 4, EGL_NONE]), twins);
+    assert_eq!(choose(&mut w, &[EGL_SAMPLE_BUFFERS, 1, EGL_NONE]), twins);
+    assert_eq!(choose(&mut w, &[EGL_SAMPLE_BUFFERS, 1, EGL_SAMPLES, 1, EGL_NONE]), twins);
+    assert_eq!(choose(&mut w, &[EGL_SAMPLES, 5, EGL_NONE]), []);
+    assert_eq!(choose(&mut w, &[EGL_SAMPLES, 4, EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_NONE]), []);
+    // A request that names no samples still gets today's first config,
+    // and a request for 8-bit alpha and 24-bit depth its single-sampled
+    // configs before their twins.
+    assert_eq!(choose(&mut w, &[EGL_NONE])[0], window::window_config(4));
+    let alpha_depth = [EGL_ALPHA_SIZE, 8, EGL_DEPTH_SIZE, 24, EGL_NONE];
+    assert_eq!(choose(&mut w, &alpha_depth), [2, 3, 8, 9].map(window::window_config));
+}
+
+#[test]
+fn multisampled_window_surfaces_are_windows_only_and_destroy_their_buffers() {
+    let (mut w, dpy, _, s) = W::current_es3(12);
+    // No pbuffer of a twin.
+    let p = w.drv.create_pbuffer_surface(dpy, window::window_config(12), &[EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE]);
+    assert_eq!(p, NO_HANDLE);
+    assert_eq!(thread::get_error(), EGL_BAD_MATCH);
+    // A swap destroys the color buffer, as for every window, and the
+    // resolve is the implementation's (no box filter).
+    let mut v = 0;
+    assert_eq!(w.drv.query_surface(dpy, s, EGL_SWAP_BEHAVIOR, Some(&mut v)), T);
+    assert_eq!(v, EGL_BUFFER_DESTROYED);
+    assert_eq!(w.drv.surface_attrib(dpy, s, EGL_SWAP_BEHAVIOR, EGL_BUFFER_PRESERVED), F);
+    assert_eq!(thread::get_error(), EGL_BAD_MATCH);
+    assert_eq!(w.drv.surface_attrib(dpy, s, EGL_MULTISAMPLE_RESOLVE, EGL_MULTISAMPLE_RESOLVE_BOX), F);
+    assert_eq!(thread::get_error(), EGL_BAD_MATCH);
+}
+
+#[test]
+fn multisampled_window_draws_into_samples_and_resolves_at_swap() {
+    use crate::gles::{GL_SAMPLE_BUFFERS, GL_SAMPLES};
+    let (mut w, dpy, _, s) = W::current_es3(12);
+    let n = w.drv.surface(s).unwrap().name();
+    // The default framebuffer is multisampled (ES 3.0.6 §4.4.4.2).
+    assert_eq!((int(&mut w, GL_SAMPLE_BUFFERS), int(&mut w, GL_SAMPLES)), (1, 4));
+    gles::clear(&mut w, GL_COLOR_BUFFER_BIT);
+    assert_eq!(w.swap(dpy, s), T);
+    let submits = w.submits();
+    assert_eq!(submits.len(), 1);
+    let (_, commands, buffers) = &submits[0];
+    // Registered with its samples, depth and stencil.
+    assert_eq!(commands[0], Command::SurfaceBo { surface: n, anchor: 0, depth_bits: 24, stencil_bits: 8, samples: 4 });
+    // The clear goes to the samples; the swap resolves them into the
+    // frame, then detaches the frame it hands over.
+    let clear = position(commands, |c| matches!(c, Command::Clear { .. }));
+    let resolve = position(commands, |c| *c == Command::SurfaceResolve { surface: n });
+    assert!(clear < resolve);
+    assert_eq!(commands[resolve + 1], Command::SurfaceColor { surface: n, buffer: SURFACE_COLOR_NONE });
+    assert_eq!(commands.len(), resolve + 2);
+    assert_eq!(buffers, &[bo(10, KGPU_ACCESS_READ), bo(11, KGPU_ACCESS_WRITE)]);
+    assert_eq!(w.fake().lock_front(), Some(11));
+    // A framebuffer object of its own is single-sampled.
+    draw_fbo(&mut w, crate::gles::es3::GL_RGBA8, gles::GL_COLOR_ATTACHMENT0);
+    assert_eq!((int(&mut w, GL_SAMPLE_BUFFERS), int(&mut w, GL_SAMPLES)), (0, 0));
+}
+
+#[test]
+fn single_sampled_window_never_resolves() {
+    let (mut w, dpy, _, s) = W::current_es3(6);
+    assert_eq!((int(&mut w, gles::GL_SAMPLE_BUFFERS), int(&mut w, gles::GL_SAMPLES)), (0, 0));
+    gles::clear(&mut w, GL_COLOR_BUFFER_BIT);
+    let mut pixel = [0u8; 4];
+    unsafe { gles::read_pixels(&mut w, 0, 0, 1, 1, gles::GL_RGBA, gles::GL_UNSIGNED_BYTE, pixel.as_mut_ptr()) };
+    assert_eq!(w.swap(dpy, s), T);
+    let commands = w.sent();
+    assert!(!commands.iter().any(|c| matches!(c, Command::SurfaceResolve { .. })));
+    assert!(commands.iter().any(|c| matches!(c, Command::SurfaceBo { samples: 0, .. })));
+}
+
+#[test]
+fn multisampled_window_reads_and_copies_resolve_first() {
+    // ES 3.0.6 §4.3.2 and §3.8.5 refuse reads and copies of a multisampled
+    // framebuffer object only; the default framebuffer's are of its
+    // resolved samples (EGL 1.5 §3.4).
+    let (mut w, _, _, s) = W::current_es3(12);
+    let n = w.drv.surface(s).unwrap().name();
+    gles::clear(&mut w, GL_COLOR_BUFFER_BIT);
+    let mut pixels = [0u8; 4 * 8];
+    unsafe { gles::read_pixels(&mut w, 0, 0, 4, 2, gles::GL_RGBA, gles::GL_UNSIGNED_BYTE, pixels.as_mut_ptr()) };
+    assert_eq!(gles::get_error(&mut w), GL_NO_ERROR);
+    let mut texture = 0;
+    unsafe { gles::gen_textures(&mut w, 1, &mut texture) };
+    gles::state(&mut w, |st| st.bind_texture(gles::GL_TEXTURE_2D, texture)).unwrap();
+    gles::copy_tex_image_2d(&mut w, gles::GL_TEXTURE_2D, 0, gles::GL_RGB, 0, 0, 4, 2, 0);
+    assert_eq!(gles::get_error(&mut w), GL_NO_ERROR);
+    gles::copy_tex_sub_image_2d(&mut w, gles::GL_TEXTURE_2D, 0, 0, 0, 1, 0, 2, 2);
+    assert_eq!(gles::get_error(&mut w), GL_NO_ERROR);
+    let commands = w.sent();
+    let resolves: Vec<usize> = commands
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| (*c == Command::SurfaceResolve { surface: n }).then_some(i))
+        .collect();
+    let read = position(&commands, |c| matches!(c, Command::ReadPixels { .. }));
+    let copy = position(&commands, |c| matches!(c, Command::TextureCopy(t) if t.flip_y));
+    let sub = position(&commands, |c| matches!(c, Command::TextureCopySub(t) if t.flip_y));
+    // One resolve before each, after the clear.
+    let clear = position(&commands, |c| matches!(c, Command::Clear { .. }));
+    assert_eq!(resolves.len(), 3, "{commands:?}");
+    assert!(clear < resolves[0] && resolves[0] < read && read < resolves[1]);
+    assert!(resolves[1] < copy && copy < resolves[2] && resolves[2] < sub);
+    // A multisampled framebuffer object is still refused.
+    use crate::gles::es3::{GL_READ_FRAMEBUFFER, GL_RGBA8};
+    let (mut fbo, mut rb) = (0, 0);
+    unsafe {
+        gles::gen_framebuffers(&mut w, 1, &mut fbo);
+        gles::gen_renderbuffers(&mut w, 1, &mut rb);
+    }
+    gles::state(&mut w, |st| st.bind_renderbuffer(gles::GL_RENDERBUFFER, rb)).unwrap();
+    gles::renderbuffer_storage_multisample(&mut w, gles::GL_RENDERBUFFER, 4, GL_RGBA8, 4, 2);
+    gles::state(&mut w, |st| st.bind_framebuffer(GL_READ_FRAMEBUFFER, fbo)).unwrap();
+    gles::framebuffer_renderbuffer(&mut w, GL_READ_FRAMEBUFFER, gles::GL_COLOR_ATTACHMENT0, gles::GL_RENDERBUFFER, rb);
+    assert_eq!(gles::get_error(&mut w), GL_NO_ERROR);
+    unsafe { gles::read_pixels(&mut w, 0, 0, 1, 1, gles::GL_RGBA, gles::GL_UNSIGNED_BYTE, pixels.as_mut_ptr()) };
+    assert_eq!(gles::get_error(&mut w), gles::GL_INVALID_OPERATION);
+    gles::copy_tex_image_2d(&mut w, gles::GL_TEXTURE_2D, 0, gles::GL_RGB, 0, 0, 1, 1, 0);
+    assert_eq!(gles::get_error(&mut w), gles::GL_INVALID_OPERATION);
+}
+
+#[test]
+fn multisampled_window_blits_resolve_out_and_refuse_in() {
+    use crate::gles::es3::{GL_DEPTH24_STENCIL8, GL_DRAW_FRAMEBUFFER, GL_READ_FRAMEBUFFER, GL_RGBA8};
+    use crate::gles::{GL_DEPTH_BUFFER_BIT, GL_INVALID_OPERATION, GL_NEAREST, GL_STENCIL_BUFFER_BIT};
+    let (mut w, _, _, s) = W::current_es3(12);
+    let n = w.drv.surface(s).unwrap().name();
+    gles::clear(&mut w, GL_COLOR_BUFFER_BIT);
+    let fbo = draw_fbo(&mut w, GL_RGBA8, gles::GL_COLOR_ATTACHMENT0);
+    let from = w.sent().len();
+    // Out of the window, rectangle for rectangle: a resolve. The window
+    // is stored top row first, so the executor resolves into an image of
+    // the window's own format (RGB8) and flips that copy.
+    gles::blit_framebuffer(&mut w, [0, 0, 4, 2], [0, 0, 4, 2], GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    assert_eq!(gles::get_error(&mut w), GL_NO_ERROR);
+    let commands = w.sent()[from..].to_vec();
+    let blit = commands.iter().find_map(|c| if let Command::BlitFramebuffer(b) = c { Some(*b) } else { None }).unwrap();
+    assert_eq!((blit.read, blit.src, blit.dst), (0, [0, 2, 4, 0], [0, 0, 4, 2]));
+    let resolve = kgpu_stream::BlitResolve { width: 4, height: 2, color: kgpu_stream::fb::RGB8, depth: 0, stencil: 0 };
+    assert_eq!(blit.resolve, resolve);
+    // The blit reads the samples themselves: no resolve into the frame.
+    assert!(!commands.iter().any(|c| *c == Command::SurfaceResolve { surface: n }));
+    // Other rectangles are refused (§4.3.3), as is a blit into the
+    // multisampled window.
+    gles::blit_framebuffer(&mut w, [0, 0, 2, 2], [0, 0, 4, 2], GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    assert_eq!(gles::get_error(&mut w), GL_INVALID_OPERATION);
+    gles::state(&mut w, |st| {
+        st.bind_framebuffer(GL_READ_FRAMEBUFFER, fbo);
+        st.bind_framebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    })
+    .unwrap();
+    gles::blit_framebuffer(&mut w, [0, 0, 4, 2], [0, 0, 4, 2], GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    assert_eq!(gles::get_error(&mut w), GL_INVALID_OPERATION);
+    // Depth and stencil resolve out of it into a buffer of their format.
+    gles::state(&mut w, |st| st.bind_framebuffer(GL_READ_FRAMEBUFFER, 0)).unwrap();
+    draw_fbo(&mut w, GL_DEPTH24_STENCIL8, crate::gles::es3::GL_DEPTH_STENCIL_ATTACHMENT);
+    let from = w.sent().len();
+    let mask = GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
+    gles::blit_framebuffer(&mut w, [0, 0, 4, 2], [0, 0, 4, 2], mask, GL_NEAREST);
+    assert_eq!(gles::get_error(&mut w), GL_NO_ERROR);
+    let commands = w.sent()[from..].to_vec();
+    let blit = commands.iter().find_map(|c| if let Command::BlitFramebuffer(b) = c { Some(*b) } else { None }).unwrap();
+    let ds = kgpu_stream::tex::DEPTH24_STENCIL8;
+    assert_eq!(blit.resolve, kgpu_stream::BlitResolve { width: 4, height: 2, color: 0, depth: ds, stencil: ds });
 }

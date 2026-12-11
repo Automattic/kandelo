@@ -5,7 +5,11 @@
 //!
 //! Ownership: the GL vertex array state is `State`'s (tables 6.2 and
 //! 6.16), one entry per generic attribute location, so two attributes a
-//! program aliases to one location share it (§2.10.4, slice 4b F3). This
+//! program aliases to one location share it (§2.10.4). On an
+//! ES 3.0 context that state is the bound vertex array object's (ES 3.0.6
+//! §2.10), which `State` swaps in at the bind; the executor has a single
+//! vertex array state, so a bind encodes nothing and the next draw sends
+//! what differs from the object last drawn with, as for any change. This
 //! module owns the lowering of that state to the executor and what the
 //! executor's state holds (`VertexSent`), and the draw calls themselves
 //! (`draw_arrays`, `draw_elements`, at the end of this file), which call
@@ -39,12 +43,28 @@
 //! WebGL refuses a draw with an enabled array that has no buffer. A
 //! disabled array's current value is sent when it differs from the
 //! executor's (initially 0, 0, 0, 1, as GL's).
+//!
+//! OpenGL ES 3.0 adds integer arrays and current values, instance
+//! divisors and instanced draws (ES 3.0.6 §2.9.3). An integer array goes
+//! out as `AttribIPointer` and an integer current value as
+//! `AttribCurrentI`; a divisor as `AttribDivisor`, only where it differs.
+//! An array with divisor d reads elements `0..ceil(instances / d)`
+//! whatever the vertex range, so that is what staging copies (at element
+//! 0) and what the range check covers; a draw that is not instanced reads
+//! element 0, as one instance. An ES 2.0 context sets none of these, so
+//! its draws encode no version 24 record. WebGL 2 refuses a draw whose
+//! array or current value is of another kind (float, signed or unsigned
+//! integer) than the shader input it feeds, where ES 3.0.6 §2.9 leaves the
+//! result undefined: such a draw is skipped with no GL error
+//! (`inputs_match`).
 
-use super::state::{Attrib, MAX_VERTEX_ATTRIBS};
+use super::es3;
+use super::state::{Attrib, Current, IndexedBinding, MAX_VERTEX_ATTRIBS, REPORT_UNIFORM_BUFFER, ValueKind};
 use super::*;
 use crate::kgpu::Device;
+use alloc::string::String;
 use alloc::vec::Vec;
-use kgpu_stream::{AttribPointer, buf, draw, vtx};
+use kgpu_stream::{AttribIPointer, AttribPointer, buf, draw, vtx};
 
 /// One staged array: its location, the tight copy of the draw's vertex
 /// range, and how the executor reads it from its staging buffer.
@@ -56,9 +76,13 @@ pub struct StagedArray {
     /// `GL_FLOAT` for a `GL_FIXED` array, else the array's type.
     pub type_: GLenum,
     pub normalized: bool,
+    /// An integer array (`glVertexAttribIPointer`).
+    pub integer: bool,
     /// The tight stride: `size` times the type's size.
     pub stride: u32,
-    /// Where vertex `first` goes in the staging buffer: `first * stride`.
+    /// Where the first element copied goes in the staging buffer: vertex
+    /// `first` at `first * stride`, or element 0 at 0 for an array with a
+    /// divisor.
     pub offset: u32,
 }
 
@@ -68,14 +92,35 @@ pub struct StagedArrays {
     pub arrays: Vec<StagedArray>,
 }
 
+/// An array as the executor reads it: an `AttribPointer`, or with
+/// `integer` the `AttribIPointer` of the same fields (never normalized).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Array {
+    pointer: AttribPointer,
+    integer: bool,
+}
+
+impl Array {
+    fn record(self) -> Command {
+        let p = self.pointer;
+        if self.integer {
+            let (index, buffer, size, type_, stride, offset) = (p.index, p.buffer, p.size, p.type_, p.stride, p.offset);
+            Command::AttribIPointer(AttribIPointer { index, buffer, size, type_, stride, offset })
+        } else {
+            Command::AttribPointer(p)
+        }
+    }
+}
+
 /// What the executor's vertex array state holds for one location, as
 /// encoded: its array (`None` until one is sent), whether it is enabled,
-/// and its current value, bitwise.
+/// its divisor, and its current value, bitwise and of its kind.
 #[derive(Clone, Copy, Debug)]
 struct SentAttrib {
-    pointer: Option<AttribPointer>,
+    array: Option<Array>,
     enabled: bool,
-    current: [u32; 4],
+    divisor: u32,
+    current: Current,
 }
 
 /// The executor's vertex array state, each location's staging buffer
@@ -88,9 +133,11 @@ pub struct VertexSent {
     index_staging: Option<(u32, u32)>,
     /// The out-of-range draw diagnostic was written (once per context).
     range_reported: bool,
+    /// The input kind mismatch diagnostic was written (once per context).
+    kind_reported: bool,
+    /// The unrestartable index diagnostic was written (once per context).
+    restart_reported: bool,
 }
-
-const INITIAL_CURRENT: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 impl Default for VertexSent {
     fn default() -> Self {
@@ -102,8 +149,15 @@ impl VertexSent {
     /// A new executor context's: no arrays, all disabled, GL's initial
     /// current values.
     pub const fn new() -> Self {
-        let attrib = SentAttrib { pointer: None, enabled: false, current: bits(INITIAL_CURRENT) };
-        Self { attribs: [attrib; MAX_VERTEX_ATTRIBS], staging: [None; MAX_VERTEX_ATTRIBS], index_staging: None, range_reported: false }
+        let attrib = SentAttrib { array: None, enabled: false, divisor: 0, current: Current::INITIAL };
+        Self {
+            attribs: [attrib; MAX_VERTEX_ATTRIBS],
+            staging: [None; MAX_VERTEX_ATTRIBS],
+            index_staging: None,
+            range_reported: false,
+            kind_reported: false,
+            restart_reported: false,
+        }
     }
 
     /// A draw read the arrays enabled for the executor: their locations'
@@ -116,30 +170,55 @@ impl VertexSent {
             a.current = UNKNOWN_CURRENT;
         }
     }
+
+    /// The locations whose array reads one of executor buffers `buffers`,
+    /// now recorded as pointing at none and disabled, as the
+    /// `AttribDetach` records the caller sends leave them.
+    fn detach(&mut self, buffers: &[u32]) -> Vec<u32> {
+        let mut detached = Vec::new();
+        for (index, a) in self.attribs.iter_mut().enumerate() {
+            if a.array.is_some_and(|array| buffers.contains(&array.pointer.buffer)) {
+                (a.array, a.enabled) = (None, false);
+                detached.push(index as u32);
+            }
+        }
+        detached
+    }
 }
 
-/// A current value no `AttribCurrent` sends: NaN bits a GL value never
-/// compares equal to, since the comparison is bitwise against what the
-/// application set, and an application NaN has the quiet bit.
-const UNKNOWN_CURRENT: [u32; 4] = [0x7f80_0001; 4];
+/// A current value no `AttribCurrent` sends: float NaN bits a GL value
+/// never compares equal to, since the comparison is bitwise against what
+/// the application set, and an application NaN has the quiet bit.
+const UNKNOWN_CURRENT: Current = Current { kind: ValueKind::Float, bits: [0x7f80_0001; 4] };
 
-const fn bits(v: [f32; 4]) -> [u32; 4] {
-    [v[0].to_bits(), v[1].to_bits(), v[2].to_bits(), v[3].to_bits()]
+/// The generic attribute locations an attribute of GL type `ty` takes: a
+/// matrix one per column (ES 3.0.6 §2.11.5).
+fn columns(ty: GLenum) -> i32 {
+    match ty {
+        GL_FLOAT_MAT2 | es3::GL_FLOAT_MAT2x3 | es3::GL_FLOAT_MAT2x4 => 2,
+        GL_FLOAT_MAT3 | es3::GL_FLOAT_MAT3x2 | es3::GL_FLOAT_MAT3x4 => 3,
+        GL_FLOAT_MAT4 | es3::GL_FLOAT_MAT4x2 | es3::GL_FLOAT_MAT4x3 => 4,
+        _ => 1,
+    }
 }
 
-/// The locations the current executable's attributes read, as a mask: a
-/// matrix reads one per column.
+/// The kind of value a shader input of GL type `ty` reads.
+fn input_kind(ty: GLenum) -> ValueKind {
+    match ty {
+        GL_INT | GL_INT_VEC2 | GL_INT_VEC3 | GL_INT_VEC4 => ValueKind::Int,
+        GL_UNSIGNED_INT | es3::GL_UNSIGNED_INT_VEC2 | es3::GL_UNSIGNED_INT_VEC3 | es3::GL_UNSIGNED_INT_VEC4 => {
+            ValueKind::Uint
+        }
+        _ => ValueKind::Float,
+    }
+}
+
+/// The locations the current executable's attributes read, as a mask.
 fn consumed(gl: &State) -> u32 {
     let Some(program) = gl.executable() else { return 0 };
     let mut mask = 0;
     for a in &program.attributes {
-        let columns = match a.ty {
-            GL_FLOAT_MAT2 => 2,
-            GL_FLOAT_MAT3 => 3,
-            GL_FLOAT_MAT4 => 4,
-            _ => 1,
-        };
-        for l in a.location..a.location + columns {
+        for l in a.location..a.location + columns(a.ty) {
             if (0..MAX_VERTEX_ATTRIBS as i32).contains(&l) {
                 mask |= 1 << l;
             }
@@ -148,10 +227,31 @@ fn consumed(gl: &State) -> u32 {
     mask
 }
 
+/// The buffer keys a draw reads: those of the enabled arrays the current
+/// program reads from buffers and those at the binding points its
+/// uniform blocks read.
+fn read_buffers(gl: &State) -> Vec<GLuint> {
+    let mask = consumed(gl);
+    let arrays = (0..MAX_VERTEX_ATTRIBS)
+        .filter(|&i| mask & (1 << i) != 0)
+        .map(|i| gl.attrib(i))
+        .filter(|a| a.enabled && a.buffer != 0)
+        .map(|a| a.buffer);
+    let blocks = gl.uniform_block_buffers().into_iter().map(|(_, binding)| binding.buffer).filter(|&b| b != 0);
+    arrays.chain(blocks).collect()
+}
+
+/// The elements an array with `divisor` reads in a draw of `instances`
+/// instances (ES 3.0.6 §2.9.3: instance `i` reads element
+/// `floor(i / divisor)`), `None` for an array read per vertex.
+fn instanced_elements(divisor: u32, instances: u32) -> Option<u32> {
+    (divisor != 0).then(|| instances.div_ceil(divisor))
+}
+
 /// How the executor can read an array.
 enum Source {
     /// In place, from its buffer.
-    Direct(AttribPointer),
+    Direct(Array),
     /// Through a staging copy.
     Staged,
     /// Not at all: its buffer has no store yet. A draw that reads it reads
@@ -159,18 +259,25 @@ enum Source {
     None,
 }
 
-/// The bytes of one component of a GLES 2.0 attribute type.
-fn component_size(type_: GLenum) -> usize {
-    match type_ {
-        GL_BYTE | GL_UNSIGNED_BYTE => 1,
-        GL_SHORT | GL_UNSIGNED_SHORT => 2,
-        _ => 4,
+/// The bytes of one vertex's `size` components of an attribute type: a
+/// packed ES 3.0 type holds all four in one 4-byte word (ES 3.0.6 §2.9);
+/// otherwise `size` components of 1 (bytes), 2 (shorts, half floats) or 4
+/// bytes (`GL_FIXED`, floats and 32-bit integers).
+fn element_size(type_: GLenum, size: GLint) -> usize {
+    if vtx::is_packed(type_) {
+        return 4;
     }
+    let component = match type_ {
+        GL_BYTE | GL_UNSIGNED_BYTE => 1,
+        GL_SHORT | GL_UNSIGNED_SHORT | es3::GL_HALF_FLOAT => 2,
+        _ => 4,
+    };
+    size as usize * component
 }
 
 /// The stride an array's vertices are apart: its own, or tight for 0.
 fn stride_of(a: &Attrib) -> usize {
-    if a.stride == 0 { a.size as usize * component_size(a.type_) } else { a.stride as usize }
+    if a.stride == 0 { element_size(a.type_, a.size) } else { a.stride as usize }
 }
 
 fn source(gl: &State, index: usize, a: &Attrib) -> Source {
@@ -178,14 +285,15 @@ fn source(gl: &State, index: usize, a: &Attrib) -> Source {
         return Source::Staged;
     }
     let Some(exec) = gl.buffer(a.buffer).exec() else { return Source::None };
-    let (Some(unit), Ok(offset)) = (vtx::type_size(a.type_), u32::try_from(a.pointer)) else {
+    let unit = if a.integer { vtx::integer_type_size(a.type_) } else { vtx::type_size(a.type_) };
+    let (Some(unit), Ok(offset)) = (unit, u32::try_from(a.pointer)) else {
         return Source::Staged;
     };
     let stride = stride_of(a);
     if stride > vtx::MAX_STRIDE as usize || stride % unit as usize != 0 || offset % unit != 0 {
         return Source::Staged;
     }
-    Source::Direct(AttribPointer {
+    let pointer = AttribPointer {
         index: index as u32,
         buffer: exec,
         size: a.size,
@@ -193,7 +301,8 @@ fn source(gl: &State, index: usize, a: &Attrib) -> Source {
         normalized: a.normalized,
         stride: stride as i32,
         offset,
-    })
+    };
+    Source::Direct(Array { pointer, integer: a.integer })
 }
 
 /// Copies one vertex's `size` components of `type_` from `src` into
@@ -224,25 +333,33 @@ pub(crate) fn staged_buffers(gl: &State) -> Vec<GLuint> {
     names
 }
 
-/// What a draw of `count` vertices from `first` does before its draw
-/// record: reads back the buffers staging needs and has no copy of
-/// (`buffer::read_back`, waiting without the driver lock), then stages
-/// the arrays and brings the executor's vertex array state to the GL
-/// state. `None` if the context is lost, has none current, or the read
-/// back failed (its error, if any, is recorded); else the staging result.
-pub(crate) fn prepare_arrays<G: Gpu>(g: &mut G, call: &'static str, first: u32, count: u32) -> Option<Result<(), GLenum>> {
+/// What a draw of `count` vertices from `first`, and `instances`
+/// instances, does before its draw record: reads back the buffers staging
+/// needs and has no copy of (`buffer::read_back`, waiting without the
+/// driver lock), then stages the arrays and brings the executor's vertex
+/// array state to the GL state. `None` if the context is lost, has none
+/// current, or the read back failed (its error, if any, is recorded); else
+/// the staging result.
+pub(crate) fn prepare_arrays<G: Gpu>(
+    g: &mut G,
+    call: &'static str,
+    first: u32,
+    count: u32,
+    instances: u32,
+) -> Option<Result<(), GLenum>> {
     if !buffer::read_back(g, call, staged_buffers) {
         return None;
     }
     with_context(g, |c, dev| {
-        let staged = c.stage_vertex_range(dev, first, count)?;
+        let staged = c.stage_vertex_range(dev, first, count, instances)?;
         c.sync_vertex_arrays(dev, call, staged)
     })
 }
 
 impl Context {
-    /// Stages the arrays of a draw of `count` vertices from `first` that
-    /// the executor cannot read in place (module docs). `GL_OUT_OF_MEMORY`
+    /// Stages the arrays of a draw of `count` vertices from `first`, and
+    /// `instances` instances, that the executor cannot read in place
+    /// (module docs). `GL_OUT_OF_MEMORY`
     /// if a staging store would pass `buf::MAX_SIZE` or a copy cannot be
     /// allocated; `GL_INVALID_OPERATION` for a buffer array whose range
     /// passes its store, which the draw's range check rules out first (it
@@ -253,9 +370,10 @@ impl Context {
         dev: &mut impl Device,
         first: u32,
         count: u32,
+        instances: u32,
     ) -> Result<StagedArrays, GLenum> {
         let mut staged = StagedArrays::default();
-        if count == 0 {
+        if count == 0 || instances == 0 {
             return Ok(staged);
         }
         let mask = consumed(&self.gl);
@@ -278,11 +396,16 @@ impl Context {
             if !staged_here(&self.gl, index) {
                 continue;
             }
-            let element = a.size as usize * component_size(a.type_);
+            let element = element_size(a.type_, a.size);
             let type_ = if a.type_ == GL_FIXED { GL_FLOAT } else { a.type_ };
             // Tight, and a multiple of the type's size, as WebGL requires.
-            let stride = a.size as u64 * component_size(type_) as u64;
-            let (first, count) = (u64::from(first), u64::from(count));
+            let stride = element_size(type_, a.size) as u64;
+            // An instanced array's elements are numbered from 0 by
+            // instance, not by vertex.
+            let (first, count) = match instanced_elements(a.divisor, instances) {
+                Some(elements) => (0, u64::from(elements)),
+                None => (u64::from(first), u64::from(count)),
+            };
             if (first + count) * stride > u64::from(buf::MAX_SIZE) {
                 return Err(GL_OUT_OF_MEMORY);
             }
@@ -317,6 +440,7 @@ impl Context {
                 size: a.size,
                 type_,
                 normalized: a.normalized,
+                integer: a.integer,
                 stride: stride as u32,
                 offset: (first * stride) as u32,
             });
@@ -326,8 +450,9 @@ impl Context {
 
     /// Encodes what brings the executor's vertex array state to the GL
     /// state for a draw that `staged` was staged for: the staged uploads,
-    /// then, location by location, each array, enable and current value
-    /// that differs from what the executor holds (module docs).
+    /// then, location by location, each array, enable, divisor (of an
+    /// enabled array) and current value that differs from what the
+    /// executor holds (module docs).
     /// `GL_OUT_OF_MEMORY` if a staging buffer would pass the executor's
     /// buffer limit; what was encoded before stays encoded and recorded.
     pub(crate) fn sync_vertex_arrays(
@@ -343,27 +468,36 @@ impl Context {
         }
         for index in 0..MAX_VERTEX_ATTRIBS {
             let a = self.gl.attrib(index);
-            let pointer = match by_location[index].take() {
+            let array = match by_location[index].take() {
                 Some(s) => Some(self.upload_staged(dev, call, s)?),
                 None if a.enabled => match source(&self.gl, index, &a) {
-                    Source::Direct(pointer) => Some(pointer),
+                    Source::Direct(array) => Some(array),
                     Source::Staged | Source::None => None,
                 },
                 None => None,
             };
             let sent = self.gl.vertex_sent_mut().attribs[index];
-            let enabled = pointer.is_some();
-            if let Some(p) = pointer.filter(|&p| sent.pointer != Some(p)) {
-                self.push(dev, call, Command::AttribPointer(p));
-                self.gl.vertex_sent_mut().attribs[index].pointer = Some(p);
+            let enabled = array.is_some();
+            if let Some(array) = array.filter(|&array| sent.array != Some(array)) {
+                self.push(dev, call, array.record());
+                self.gl.vertex_sent_mut().attribs[index].array = Some(array);
             }
             if enabled != sent.enabled {
                 self.push(dev, call, Command::AttribEnable { index: index as u32, enabled });
                 self.gl.vertex_sent_mut().attribs[index].enabled = enabled;
             }
-            if !enabled && bits(a.current) != sent.current {
-                self.push(dev, call, Command::AttribCurrent { index: index as u32, value: a.current });
-                self.gl.vertex_sent_mut().attribs[index].current = bits(a.current);
+            if enabled && a.divisor != sent.divisor {
+                self.push(dev, call, Command::AttribDivisor { index: index as u32, divisor: a.divisor });
+                self.gl.vertex_sent_mut().attribs[index].divisor = a.divisor;
+            }
+            if !enabled && a.current != sent.current {
+                let index = index as u32;
+                let record = match a.current.kind {
+                    ValueKind::Float => Command::AttribCurrent { index, value: a.current.floats() },
+                    kind => Command::AttribCurrentI { index, unsigned: kind == ValueKind::Uint, value: a.current.bits },
+                };
+                self.push(dev, call, record);
+                self.gl.vertex_sent_mut().attribs[index as usize].current = a.current;
             }
         }
         Ok(())
@@ -371,7 +505,7 @@ impl Context {
 
     /// Uploads one staged array into its location's staging buffer,
     /// creating or growing it first, and returns the array that reads it.
-    fn upload_staged(&mut self, dev: &mut impl Device, call: &'static str, s: StagedArray) -> Result<AttribPointer, GLenum> {
+    fn upload_staged(&mut self, dev: &mut impl Device, call: &'static str, s: StagedArray) -> Result<Array, GLenum> {
         let len = s.bytes.len() as u32;
         // `stage_vertex_range` bounded the end by `buf::MAX_SIZE`.
         let need = s.offset + len;
@@ -394,7 +528,7 @@ impl Context {
         self.gl.vertex_sent_mut().staging[s.location] = Some((exec, size.max(need)));
         let offset = s.offset;
         self.push_upload(dev, call, |src, src_offset| Command::BufferSubData { buffer: exec, offset, size: len, src, src_offset }, s.bytes);
-        Ok(AttribPointer {
+        let pointer = AttribPointer {
             index: s.location as u32,
             buffer: exec,
             size: s.size,
@@ -402,35 +536,46 @@ impl Context {
             normalized: s.normalized,
             stride: s.stride as i32,
             offset: 0,
-        })
+        };
+        Ok(Array { pointer, integer: s.integer })
     }
 }
 
 /// The smallest and largest of the first `count` indices of `type_`
-/// (`GL_UNSIGNED_BYTE` or `GL_UNSIGNED_SHORT`, little-endian) in `data`:
-/// the vertex range an indexed draw reads (F7). The caller reads a buffer
+/// (`GL_UNSIGNED_BYTE`, `GL_UNSIGNED_SHORT` or `GL_UNSIGNED_INT`,
+/// little-endian) in `data`: the vertex range an indexed draw reads (F7).
+/// With `restart`, the type's largest value ends a primitive and names no
+/// vertex (ES 3.0.6 §2.9.1), so it is left out. The caller reads a buffer
 /// without a driver copy back first (`buffer::read_back`, Ruling F8b).
-/// `None` if `count` is 0,
-/// `data` holds fewer than `count` indices, or the type is another.
-pub fn index_range(type_: GLenum, data: &[u8], count: usize) -> Option<(u32, u32)> {
-    let width = match type_ {
-        GL_UNSIGNED_BYTE => 1,
-        GL_UNSIGNED_SHORT => 2,
-        _ => return None,
-    };
+/// `None` if `count` is 0, `data` holds fewer than `count` indices, the
+/// type is another, or with `restart` every index is the restart value.
+pub fn index_range(type_: GLenum, data: &[u8], count: usize, restart: bool) -> Option<(u32, u32)> {
+    let width = draw::index_size(type_)? as usize;
     let bytes = data.get(..count.checked_mul(width)?)?;
-    let index = |c: &[u8]| if width == 1 { u32::from(c[0]) } else { u32::from(u16::from_le_bytes([c[0], c[1]])) };
-    let mut chunks = bytes.chunks_exact(width).map(index);
-    let first = chunks.next()?;
-    Some(chunks.fold((first, first), |(lo, hi), i| (lo.min(i), hi.max(i))))
+    let index = |c: &[u8]| match width {
+        1 => u32::from(c[0]),
+        2 => u32::from(u16::from_le_bytes([c[0], c[1]])),
+        _ => u32::from_le_bytes([c[0], c[1], c[2], c[3]]),
+    };
+    let skip = restart.then(|| restart_index(width));
+    let mut indices = bytes.chunks_exact(width).map(index).filter(|&i| Some(i) != skip);
+    let first = indices.next()?;
+    Some(indices.fold((first, first), |(lo, hi), i| (lo.min(i), hi.max(i))))
 }
 
-/// The largest of the first `count` indices (`index_range`).
+/// The largest of the first `count` indices (`index_range`, restart off).
 pub fn max_index(type_: GLenum, data: &[u8], count: usize) -> Option<u32> {
-    index_range(type_, data, count).map(|(_, hi)| hi)
+    index_range(type_, data, count, false).map(|(_, hi)| hi)
 }
 
-// --- Draws (§2.8, §2.10.5, §4.4.5): `glDrawArrays` and `glDrawElements`. --
+/// The fixed restart index of indices `width` bytes wide: the type's
+/// largest value (ES 3.0.6 §2.9.1), which WebGL 2 always restarts at.
+fn restart_index(width: usize) -> u32 {
+    if width >= 4 { u32::MAX } else { (1 << (8 * width)) - 1 }
+}
+
+// --- Draws (§2.8, §2.10.5, §4.4.5): `glDrawArrays` and `glDrawElements`,
+// and ES 3.0's instanced forms (ES 3.0.6 §2.9.3). ---------------------------
 
 /// What the checks of a draw leave to do: the vertices it reads, and for
 /// an indexed draw its indices.
@@ -441,6 +586,16 @@ struct DrawPlan {
     /// `glDrawArrays`' first vertex and count.
     first: u32,
     count: u32,
+    /// An instanced draw's instance count (at least 1); `None` for a draw
+    /// that is not instanced, which reads instance 0 alone.
+    instances: Option<u32>,
+}
+
+impl DrawPlan {
+    /// The instances the draw reads, for staging and range checks.
+    fn instances(&self) -> u32 {
+        self.instances.unwrap_or(1)
+    }
 }
 
 /// Where an indexed draw's indices are.
@@ -456,13 +611,35 @@ enum Indices {
 
 /// The checks every draw makes first, in this order (GLES 2.0.25 §2.8,
 /// §2.10.3, §2.10.5, §4.4.5, plan constraints): an unknown mode is
-/// `GL_INVALID_ENUM`, a negative count `GL_INVALID_VALUE`, an incomplete
-/// framebuffer `GL_INVALID_FRAMEBUFFER_OPERATION`. With no program in use
+/// `GL_INVALID_ENUM`, a negative count or instance count (ES 3.0.6
+/// §2.9.3) `GL_INVALID_VALUE`, an incomplete framebuffer
+/// `GL_INVALID_FRAMEBUFFER_OPERATION`. With no program in use
 /// the draw does nothing and is no error (§2.10.3: "the results ... are
 /// undefined. However, this is not an error"). Samplers of different
 /// types on one unit are `GL_INVALID_OPERATION` (§2.10.5). `Ok(false)`:
-/// nothing to draw, with no error.
-fn check_draw(c: &mut Context, mode: GLenum, count: GLsizei) -> Result<bool, ()> {
+/// nothing to draw, with no error. A draw that is not instanced passes 1.
+///
+/// Transform feedback's errors follow (`feedback::check_draw`).
+///
+/// Then the ES 3.0 state a valid draw that draws something may meet:
+/// with `GL_RASTERIZER_DISCARD` on, a draw has no effect unless transform
+/// feedback captures it (ES 3.0.6 §3.1: every primitive is discarded
+/// before rasterization, and transform feedback is the only stage before
+/// it with an effect), so nothing is sent. A mapped buffer the draw would
+/// read, through an array, the element binding or a uniform block's
+/// binding point, is `GL_INVALID_OPERATION` (§2.10.3). The model does not
+/// cover a blend WebGL 2 would clamp for some draw buffers and not
+/// others, nor an external texture sampled through a sampler object
+/// (`State::unmodeled_sampling`), so such a draw ends the process
+/// (`State::refuse_unimplemented`) rather than draw something else.
+fn check_draw(
+    c: &mut Context,
+    call: &str,
+    mode: GLenum,
+    count: GLsizei,
+    instances: GLsizei,
+    indexed: bool,
+) -> Result<bool, ()> {
     let fail = |c: &mut Context, error| {
         c.gl.set_error(error);
         Err(())
@@ -470,40 +647,149 @@ fn check_draw(c: &mut Context, mode: GLenum, count: GLsizei) -> Result<bool, ()>
     if !draw::MODES.contains(&mode) {
         return fail(c, GL_INVALID_ENUM);
     }
-    if count < 0 {
+    if count < 0 || instances < 0 {
         return fail(c, GL_INVALID_VALUE);
     }
     if !c.gl.framebuffer_complete() {
         return fail(c, GL_INVALID_FRAMEBUFFER_OPERATION);
     }
+    // ES 3.0.6 §2.10.3: a draw may not source a mapped buffer, through an
+    // enabled array or, for an indexed draw, the element array binding.
+    let mapped = |name: GLuint| name != 0 && c.gl.buffer(name).mapped();
+    let elements = c.gl.buffer_binding(GL_ELEMENT_ARRAY_BUFFER).unwrap_or(0);
+    if (indexed && mapped(elements))
+        || (0..MAX_VERTEX_ATTRIBS).any(|i| {
+            let a = c.gl.attrib(i);
+            a.enabled && mapped(a.buffer)
+        })
+    {
+        return fail(c, GL_INVALID_OPERATION);
+    }
+    match super::feedback::check_draw(&mut c.gl, call, mode, count as u32, instances as u32, indexed) {
+        Ok(()) => {}
+        Err(Some(error)) => return fail(c, error),
+        Err(None) => return Err(()),
+    }
     if c.gl.executable().is_none() {
         return Ok(false);
+    }
+    // §2.10.3 again: a buffer at a binding point an active uniform block
+    // reads.
+    if c.gl.uniform_block_buffers().iter().any(|&(_, b)| b.buffer != 0 && c.gl.buffer(b.buffer).mapped()) {
+        return fail(c, GL_INVALID_OPERATION);
     }
     if c.gl.programs().sampler_conflict().is_some() {
         return fail(c, GL_INVALID_OPERATION);
     }
-    // A zero-count draw draws nothing, so nothing is sent.
-    Ok(count != 0)
+    // A draw of no instances, or of fewer vertices than one of its
+    // primitives, draws nothing (§2.6.1 ignores an incomplete primitive),
+    // so nothing is sent.
+    // [RUNTIME-WORKAROUND: FIREFOX-SHORT-UBYTE-DRAW-RESTART] Sending one
+    // would not only be waste: on Firefox an `GL_UNSIGNED_BYTE` one stops
+    // later draws from restarting at index 0xFF.
+    let discarded = c.gl.rasterizer_discard() && c.gl.feedback().capturing().is_none();
+    if count < primitive_vertices(mode) || instances == 0 || discarded {
+        return Ok(false);
+    }
+    if c.gl.blend_fold_split() {
+        c.gl.refuse_unimplemented(alloc::format!(
+            "{call}: a constant blend factor WebGL 2 refuses with its destination factor, a blend color outside \
+             [0, 1], and both fixed-point and floating-point draw buffers: a blend factor clamped for some draw \
+             buffers and not others"
+        ));
+        return Err(());
+    }
+    if let Some(what) = c.gl.unmodeled_sampling(call) {
+        c.gl.refuse_unimplemented(what);
+        return Err(());
+    }
+    Ok(true)
+}
+
+/// The bytes of a binding's buffer a block reads from its start: the
+/// whole store for `glBindBufferBase`, else the range clipped to the store
+/// (OpenGL ES 3.0.6 §2.12.6.5); 0 for no buffer.
+fn uniform_buffer_bytes(c: &Context, binding: IndexedBinding) -> u32 {
+    if binding.buffer == 0 {
+        return 0;
+    }
+    let store = i64::from(c.gl.buffer(binding.buffer).size);
+    let size = if binding.size == 0 { store } else { binding.size.min(store - binding.start) };
+    size.clamp(0, i64::from(u32::MAX)) as u32
+}
+
+/// Whether every active uniform block of the executable reads a buffer
+/// holding its data size from its binding's start, and if not, the
+/// diagnostic (once per context) and `false`: §2.12.6.5 leaves such a
+/// draw's shader results undefined and WebGL 2 refuses it, so the draw is
+/// skipped with no GL error, as one whose arrays fall short is
+/// (`arrays_cover`).
+fn uniform_buffers_cover(c: &mut Context, call: &str) -> bool {
+    let short = c.gl.uniform_block_buffers().into_iter().enumerate().find_map(|(index, (needs, binding))| {
+        let bytes = uniform_buffer_bytes(c, binding);
+        (bytes < needs).then_some((index, needs, binding.buffer, bytes))
+    });
+    let Some((index, needs, buffer, bytes)) = short else { return true };
+    if c.gl.first_report(REPORT_UNIFORM_BUFFER) {
+        let name = c.gl.executable().map_or(String::new(), |l| l.blocks[index].name.clone());
+        let holds =
+            if buffer == 0 { String::from("no buffer") } else { alloc::format!("{bytes} bytes of buffer {buffer}") };
+        crate::diag(format_args!(
+            "{call}: uniform block {name} reads {holds} at its binding point, short of its {needs} bytes; WebGL 2 \
+             refuses such a draw, so it is skipped"
+        ));
+    }
+    false
+}
+
+/// The records that bind the range each active uniform block reads at the
+/// executor's binding point of the block's own index (`kgpu_stream::prog`)
+/// for the next draw record. `uniform_buffers_cover` found every range at
+/// least the block's data size, so each is nonempty and inside its store.
+fn uniform_buffer_records(c: &Context) -> Vec<Command> {
+    let blocks = c.gl.uniform_block_buffers();
+    let mut records = Vec::with_capacity(blocks.len());
+    for (index, (_, binding)) in blocks.into_iter().enumerate() {
+        let size = uniform_buffer_bytes(c, binding);
+        let buffer = c.gl.buffer(binding.buffer).exec().expect("a nonempty store has an executor buffer");
+        records.push(Command::UniformBufferBind { index: index as u32, buffer, offset: binding.start as u32, size });
+    }
+    records
+}
+
+/// The fewest vertices one primitive of `mode` takes (§2.6.1): a point
+/// one, the line modes two, the triangle modes three.
+fn primitive_vertices(mode: GLenum) -> GLsizei {
+    match mode {
+        0 => 1,
+        1..=3 => 2,
+        _ => 3,
+    }
 }
 
 /// Review focus 1: whether each enabled array the program reads from a
-/// buffer holds vertices `0..=last` it will read, and if not, the
-/// diagnostic (once per context) and `false`: GLES 2.0 leaves a read past
-/// a buffer undefined and WebGL 2 refuses it, so the draw is skipped with
-/// no GL error. Client arrays are the application's promise (§2.8).
-fn arrays_cover(c: &mut Context, call: &str, last: u32) -> bool {
+/// buffer holds the elements it will read, vertices `0..=last`, or for an
+/// array with a divisor the elements `instances` instances read, and if
+/// not, the diagnostic (once per context) and `false`: GLES 2.0 leaves a
+/// read past a buffer undefined and WebGL 2 refuses it, so the draw is
+/// skipped with no GL error. Client arrays are the application's promise
+/// (§2.8).
+fn arrays_cover(c: &mut Context, call: &str, last: u32, instances: u32) -> bool {
     let mask = consumed(&c.gl);
     for index in (0..MAX_VERTEX_ATTRIBS).filter(|&i| mask & (1 << i) != 0) {
         let a = c.gl.attrib(index);
         if !a.enabled || a.buffer == 0 {
             continue;
         }
-        let end = a.pointer as u64 + u64::from(last) * stride_of(&a) as u64 + (a.size as usize * component_size(a.type_)) as u64;
+        // `instances` is at least 1, so an instanced array reads at least
+        // element 0.
+        let last = instanced_elements(a.divisor, instances).map_or(last, |n| n - 1);
+        let end = a.pointer as u64 + u64::from(last) * stride_of(&a) as u64 + element_size(a.type_, a.size) as u64;
         if end > u64::from(c.gl.buffer(a.buffer).size) {
             if !c.gl.vertex_sent_mut().range_reported {
                 c.gl.vertex_sent_mut().range_reported = true;
                 crate::diag(format_args!(
-                    "{call}: attribute {index} reads past the end of buffer {} (vertex {last}); the draw is \
+                    "{call}: attribute {index} reads past the end of buffer {} (element {last}); the draw is \
                      skipped (GLES 2.0 leaves it undefined, WebGL 2 refuses it)",
                     a.buffer
                 ));
@@ -514,15 +800,154 @@ fn arrays_cover(c: &mut Context, call: &str, last: u32) -> bool {
     true
 }
 
+/// Whether each input of the current program reads its array or current
+/// value as the kind it holds (float, signed or unsigned integer), and if
+/// not, the diagnostic (once per context) and `false`. ES 3.0.6 §2.9
+/// leaves such a draw's result undefined and WebGL 2 refuses it, so the
+/// draw is skipped with no GL error. An enabled array holds floats unless
+/// `glVertexAttribIPointer` set it, then its type's signedness; a disabled
+/// one, its current value's kind. An ES 2.0 context holds floats only.
+fn inputs_match(c: &mut Context, call: &str) -> bool {
+    let Some(program) = c.gl.executable() else { return true };
+    let mismatch = program.attributes.iter().find_map(|input| {
+        let want = input_kind(input.ty);
+        (input.location..input.location + columns(input.ty))
+            .filter(|&l| (0..MAX_VERTEX_ATTRIBS as i32).contains(&l))
+            .find(|&l| {
+                let a = c.gl.attrib(l as usize);
+                let have = match (a.enabled, a.integer) {
+                    (true, true) => ValueKind::of_integer_type(a.type_),
+                    (true, false) => ValueKind::Float,
+                    (false, _) => a.current.kind,
+                };
+                have != want
+            })
+            .map(|l| (input.name.clone(), l))
+    });
+    let Some((name, location)) = mismatch else { return true };
+    if !c.gl.vertex_sent_mut().kind_reported {
+        c.gl.vertex_sent_mut().kind_reported = true;
+        crate::diag(format_args!(
+            "{call}: input {name} reads attribute {location} as another kind (float, int or uint) than it holds; \
+             the draw is skipped (OpenGL ES 3.0 leaves it undefined, WebGL 2 refuses it)"
+        ));
+    }
+    false
+}
+
+/// Whether each sampler of the current program reads a texture of its
+/// kind (float, signed or unsigned integer, or depth comparison:
+/// `Texture::sample_kind`), and if not, the diagnostic (once per context)
+/// and `false`. ES 3.0.6 §2.12.9.4 and §3.8.16 leave such a draw's
+/// results undefined and WebGL 2 refuses it, so the draw is skipped with
+/// no GL error. A texture that is not complete is no mismatch: its
+/// sampler reads the black texture of its own kind (§3.8.13).
+fn samplers_match(c: &mut Context, call: &str) -> bool {
+    let Some((name, unit, texture)) = c.gl.sampler_kind_mismatch() else { return true };
+    if c.gl.first_kind_report() {
+        crate::diag(format_args!(
+            "{call}: sampler {name} (unit {unit}) reads texture {texture} of another kind (float, int, uint or \
+             depth comparison) than it returns; the draw is skipped (OpenGL ES 3.0 leaves it undefined, WebGL 2 \
+             refuses it)"
+        ));
+    }
+    false
+}
+
+/// Whether each color the current program writes is of its draw buffer's
+/// kind (float for a fixed- or floating-point buffer, int or uint for an
+/// integer one), and if not, the diagnostic (once per context) and
+/// `false`. ES 3.0.6 §3.9.2.3 leaves such a draw's result undefined and
+/// WebGL 2 refuses it, so the draw is skipped with no GL error. A GLSL ES
+/// 1.00 shader's `gl_FragColor` or `gl_FragData[0]` is a float color for
+/// draw buffer 0; a draw buffer that is `GL_NONE`, or has no image, takes
+/// any.
+fn outputs_match(c: &mut Context, call: &str) -> bool {
+    use super::framebuffer::ColorClass;
+    let Some(program) = c.gl.executable() else { return true };
+    let colors = c.gl.draw_colors();
+    let fits = |location: usize, kind: ValueKind| match colors.get(location).copied().flatten() {
+        None => true,
+        Some(color) => match color.class {
+            ColorClass::Fixed | ColorClass::Float => kind == ValueKind::Float,
+            ColorClass::Int => kind == ValueKind::Int,
+            ColorClass::Uint => kind == ValueKind::Uint,
+        },
+    };
+    let legacy = (program.uses.frag_color || program.uses.frag_data) && !fits(0, ValueKind::Float);
+    let mismatch = program.outputs.iter().find_map(|o| {
+        let kind = input_kind(o.ty);
+        (0..o.array.unwrap_or(1) as i32)
+            .map(|i| (o.location + i) as usize)
+            .find(|&l| !fits(l, kind))
+            .map(|l| (o.name.clone(), l))
+    });
+    let mismatch = match mismatch {
+        Some(m) => m,
+        None if legacy => (alloc::string::String::from("gl_FragColor"), 0),
+        None => return true,
+    };
+    if c.gl.first_report(state::REPORT_OUTPUT_KIND) {
+        crate::diag(format_args!(
+            "{call}: output {} writes draw buffer {} as another kind (float, int or uint) than its color buffer \
+             holds; the draw is skipped (OpenGL ES 3.0 leaves it undefined, WebGL 2 refuses it)",
+            mismatch.0, mismatch.1
+        ));
+    }
+    false
+}
+
+/// Whether blending is off or every color buffer drawn to can be
+/// blended, and if not, the diagnostic (once per context) and `false`.
+/// A 32-bit float color buffer blends only with `GL_EXT_float_blend`,
+/// which is not exposed: ES 3.0 with `GL_EXT_color_buffer_float` leaves
+/// the result undefined and WebGL 2 refuses the draw, so it is skipped
+/// with no GL error. Integer color buffers are not blended (§4.1.7).
+fn blend_supported(c: &mut Context, call: &str) -> bool {
+    use super::framebuffer::ColorClass;
+    if !c.gl.blend_enabled() {
+        return true;
+    }
+    let float32 = |color: &super::framebuffer::Color| color.class == ColorClass::Float && color.bits.contains(&32);
+    let Some(i) = c.gl.draw_colors().iter().position(|color| color.as_ref().is_some_and(float32)) else {
+        return true;
+    };
+    if c.gl.first_report(state::REPORT_FLOAT_BLEND) {
+        crate::diag(format_args!(
+            "{call}: blending into draw buffer {i}, a 32-bit float color buffer, needs GL_EXT_float_blend, which \
+             is not supported; the draw is skipped (WebGL 2 refuses it)"
+        ));
+    }
+    false
+}
+
 /// `glDrawArrays` (§2.8).
 pub fn draw_arrays(g: &mut impl Gpu, mode: GLenum, first: GLint, count: GLsizei) {
-    let call = "glDrawArrays";
+    arrays(g, "glDrawArrays", mode, first, count, None)
+}
+
+/// `glDrawArraysInstanced` (ES 3.0.6 §2.9.3); an ES 2.0 context refuses
+/// it with `GL_INVALID_OPERATION`.
+pub fn draw_arrays_instanced(g: &mut impl Gpu, mode: GLenum, first: GLint, count: GLsizei, instances: GLsizei) {
+    if with_context(g, |c, _| require_es3(c)) == Some(true) {
+        arrays(g, "glDrawArraysInstanced", mode, first, count, Some(instances))
+    }
+}
+
+fn arrays(
+    g: &mut impl Gpu,
+    call: &'static str,
+    mode: GLenum,
+    first: GLint,
+    count: GLsizei,
+    instances: Option<GLsizei>,
+) {
     let plan = with_context(g, |c, _| {
         if first < 0 && draw::MODES.contains(&mode) && count >= 0 {
             c.gl.set_error(GL_INVALID_VALUE);
             return None;
         }
-        match check_draw(c, mode, count) {
+        match check_draw(c, call, mode, count, instances.unwrap_or(1), false) {
             Ok(true) => {}
             _ => return None,
         }
@@ -532,7 +957,8 @@ pub fn draw_arrays(g: &mut impl Gpu, mode: GLenum, first: GLint, count: GLsizei)
             c.gl.set_error(GL_INVALID_VALUE);
             return None;
         }
-        Some(DrawPlan { mode, indexed: None, first: first as u32, count: count as u32 })
+        let instances = instances.map(|n| n as u32);
+        Some(DrawPlan { mode, indexed: None, first: first as u32, count: count as u32, instances })
     })
     .flatten();
     if let Some(plan) = plan {
@@ -541,21 +967,91 @@ pub fn draw_arrays(g: &mut impl Gpu, mode: GLenum, first: GLint, count: GLsizei)
 }
 
 /// `glDrawElements` (§2.8): `GL_UNSIGNED_BYTE` and `GL_UNSIGNED_SHORT`
-/// indices (`GL_UNSIGNED_INT` needs `GL_OES_element_index_uint`, which is
-/// not exposed), from the element buffer at the offset `indices`, or from
-/// client memory with none bound.
+/// indices, and in an ES 3.0 context `GL_UNSIGNED_INT` (an ES 2.0 one
+/// would need `GL_OES_element_index_uint`, which is not exposed), from the
+/// element buffer at the offset `indices`, or from client memory with none
+/// bound.
 ///
 /// # Safety
 /// With no element buffer bound, `indices` is readable for `count`
 /// indices of `type_`, as GLES requires of the caller.
 pub unsafe fn draw_elements(g: &mut impl Gpu, mode: GLenum, count: GLsizei, type_: GLenum, indices: *const core::ffi::c_void) {
-    let call = "glDrawElements";
+    // SAFETY: as the contract says.
+    unsafe { elements(g, "glDrawElements", mode, count, type_, indices, None) }
+}
+
+/// `glDrawElementsInstanced` (ES 3.0.6 §2.9.3), as `draw_elements`; an
+/// ES 2.0 context refuses it with `GL_INVALID_OPERATION`.
+///
+/// # Safety
+/// As `draw_elements`.
+pub unsafe fn draw_elements_instanced(
+    g: &mut impl Gpu,
+    mode: GLenum,
+    count: GLsizei,
+    type_: GLenum,
+    indices: *const core::ffi::c_void,
+    instances: GLsizei,
+) {
+    if with_context(g, |c, _| require_es3(c)) == Some(true) {
+        // SAFETY: as the contract says.
+        unsafe { elements(g, "glDrawElementsInstanced", mode, count, type_, indices, Some(instances)) }
+    }
+}
+
+/// `glDrawRangeElements` (ES 3.0.6 §2.9.3): `glDrawElements` with the
+/// promise that every index is in `[start, end]`. The promise is only a
+/// hint (indices outside it are not an error), and the driver scans the
+/// indices for their range anyway, so it is checked (`end < start` is
+/// `GL_INVALID_VALUE`) and not used. An ES 2.0 context refuses it with
+/// `GL_INVALID_OPERATION`.
+///
+/// # Safety
+/// As `draw_elements`.
+pub unsafe fn draw_range_elements(
+    g: &mut impl Gpu,
+    mode: GLenum,
+    start: GLuint,
+    end: GLuint,
+    count: GLsizei,
+    type_: GLenum,
+    indices: *const core::ffi::c_void,
+) {
+    let checked = with_context(g, |c, _| {
+        if !require_es3(c) {
+            return false;
+        }
+        if end < start {
+            c.gl.set_error(GL_INVALID_VALUE);
+            return false;
+        }
+        true
+    });
+    if checked == Some(true) {
+        // SAFETY: as the contract says.
+        unsafe { elements(g, "glDrawRangeElements", mode, count, type_, indices, None) }
+    }
+}
+
+/// # Safety
+/// As `draw_elements`.
+unsafe fn elements(
+    g: &mut impl Gpu,
+    call: &'static str,
+    mode: GLenum,
+    count: GLsizei,
+    type_: GLenum,
+    indices: *const core::ffi::c_void,
+    instances: Option<GLsizei>,
+) {
     let plan = with_context(g, |c, dev| {
-        if draw::MODES.contains(&mode) && !draw::INDEX_TYPES.contains(&type_) {
+        // ES 3.0 makes `GL_UNSIGNED_INT` indices core (§2.9.3).
+        let es3_uint = type_ == GL_UNSIGNED_INT && c.gl.api() == state::Api::Es3;
+        if draw::MODES.contains(&mode) && !draw::INDEX_TYPES.contains(&type_) && !es3_uint {
             c.gl.set_error(GL_INVALID_ENUM);
             return None;
         }
-        match check_draw(c, mode, count) {
+        match check_draw(c, call, mode, count, instances.unwrap_or(1), true) {
             Ok(true) => {}
             _ => return None,
         }
@@ -592,7 +1088,8 @@ pub unsafe fn draw_elements(g: &mut impl Gpu, mode: GLenum, count: GLsizei, type
                 }
             }
         };
-        Some(DrawPlan { mode, indexed: Some((type_, count as u32, source)), first: 0, count: count as u32 })
+        let instances = instances.map(|n| n as u32);
+        Some(DrawPlan { mode, indexed: Some((type_, count as u32, source)), first: 0, count: count as u32, instances })
     })
     .flatten();
     let Some(plan) = plan else { return };
@@ -616,7 +1113,7 @@ pub unsafe fn draw_elements(g: &mut impl Gpu, mode: GLenum, count: GLsizei, type
 /// draw record.
 fn run_draw(g: &mut impl Gpu, call: &'static str, mut plan: DrawPlan) {
     // A Wayland window's frame is reserved first, without the driver
-    // lock (slice 5 Task 10, `egl::window::reserve_present`).
+    // lock (`egl::window::reserve_present`).
     crate::egl::window::reserve_present(g);
     let range = with_context(g, |c, dev| -> Option<(u32, u32)> {
         let (lo, hi) = match &plan.indexed {
@@ -629,17 +1126,43 @@ fn run_draw(g: &mut impl Gpu, call: &'static str, mut plan: DrawPlan) {
                     }
                     Indices::Widened { .. } => unreachable!("stage_indices, below, makes it"),
                 };
-                index_range(*type_, data, *count as usize).expect("the range check covered the indices")
+                let restart = c.gl.primitive_restart();
+                let Some((lo, hi)) = index_range(*type_, data, *count as usize, restart) else {
+                    // The range check covered the indices, so every one is
+                    // the restart value: no primitive has a vertex.
+                    debug_assert!(restart);
+                    return None;
+                };
+                if !restart && hi == u32::MAX {
+                    if !c.gl.vertex_sent_mut().restart_reported {
+                        c.gl.vertex_sent_mut().restart_reported = true;
+                        crate::diag(format_args!(
+                            "{call}: index 4294967295 is past GL_MAX_ELEMENT_INDEX; WebGL 2 always restarts at \
+                             it, so with GL_PRIMITIVE_RESTART_FIXED_INDEX off the draw is skipped"
+                        ));
+                    }
+                    return None;
+                }
+                (lo, hi)
             }
         };
-        if !arrays_cover(c, call, hi) {
+        let reads = read_buffers(&c.gl);
+        if !arrays_cover(c, call, hi, plan.instances())
+            || !inputs_match(c, call)
+            || !samplers_match(c, call)
+            || !outputs_match(c, call)
+            || !blend_supported(c, call)
+            || !uniform_buffers_cover(c, call)
+            || !super::feedback::sources_ok(&mut c.gl, call, &reads)
+        {
             return None;
         }
         // Indices WebGL cannot read in place are staged now, before the
         // program, uniforms and arrays are queued, so a GL_OUT_OF_MEMORY
         // leaves nothing of the draw behind.
         if let Some((type_, count, source)) = &mut plan.indexed {
-            if let Err(error) = stage_indices(c, dev, type_, *count, source, hi) {
+            let restart = c.gl.primitive_restart();
+            if let Err(error) = stage_indices(c, dev, type_, *count, source, hi, restart) {
                 c.gl.set_error(error);
                 return None;
             }
@@ -656,7 +1179,7 @@ fn run_draw(g: &mut impl Gpu, call: &'static str, mut plan: DrawPlan) {
     let Some((lo, hi)) = range else { return };
     // Client staging covers [lo, hi] at its own vertex numbers, in a store
     // of [0, hi]: WebGL 2 has no base vertex to renumber a range from 0.
-    match prepare_arrays(g, call, lo, hi - lo + 1) {
+    match prepare_arrays(g, call, lo, hi - lo + 1, plan.instances()) {
         Some(Ok(())) => {}
         Some(Err(error)) => {
             state(g, |s| s.set_error(error));
@@ -670,8 +1193,12 @@ fn run_draw(g: &mut impl Gpu, call: &'static str, mut plan: DrawPlan) {
         if !c.color_ready(dev) {
             return;
         }
+        let (mode, instances) = (plan.mode, plan.instances);
         let draw_record = match plan.indexed {
-            None => Command::Draw { mode: plan.mode, first: plan.first, count: plan.count },
+            None => match instances {
+                None => Command::Draw { mode, first: plan.first, count: plan.count },
+                Some(instances) => Command::DrawInstanced { mode, first: plan.first, count: plan.count, instances },
+            },
             Some((type_, count, source)) => {
                 let (buffer, offset) = match source {
                     Indices::Buffer { buffer, offset } => {
@@ -683,7 +1210,10 @@ fn run_draw(g: &mut impl Gpu, call: &'static str, mut plan: DrawPlan) {
                     },
                     Indices::Widened { exec, offset } => (exec, offset as u32),
                 };
-                Command::DrawIndexed { mode: plan.mode, count, type_, buffer, offset }
+                match instances {
+                    None => Command::DrawIndexed { mode, count, type_, buffer, offset },
+                    Some(instances) => Command::DrawIndexedInstanced { mode, count, type_, buffer, offset, instances },
+                }
             }
         };
         let target = match c.gl.sync_target() {
@@ -704,14 +1234,14 @@ fn run_draw(g: &mut impl Gpu, call: &'static str, mut plan: DrawPlan) {
         let binds = match c.gl.sync_samplers() {
             Ok(binds) => binds,
             Err(texture) => {
-                // GLES 2.0 §4.4.3: a texture sampled while it is the color
-                // image drawn to gives undefined results; WebGL 2 refuses
+                // GLES 2.0 §4.4.3: a texture sampled while it is an image
+                // drawn to gives undefined results; WebGL 2 refuses
                 // the draw. Skipped, with no GL error, and reported once
                 // per context.
                 if c.gl.first_feedback_report() {
                     crate::diag(format_args!(
-                        "{call}: texture {texture} is sampled while it is the color image drawn to (a feedback \
-                         loop); the draw is skipped"
+                        "{call}: texture {texture} is sampled while it is an image drawn to (a feedback loop); \
+                         the draw is skipped"
                     ));
                 }
                 return;
@@ -720,12 +1250,37 @@ fn run_draw(g: &mut impl Gpu, call: &'static str, mut plan: DrawPlan) {
         for command in binds {
             c.push(dev, call, command);
         }
-        c.push(dev, call, draw_record);
+        // Each draw record's uniform buffer bindings serve it alone
+        // (`UniformBufferBind`), so the second pass sends them again.
+        let uniform_buffers = uniform_buffer_records(c);
+        for &command in &uniform_buffers {
+            c.push(dev, call, command);
+        }
+        // While transform feedback captures, the first pass is the
+        // capture. WebGL 2 refuses it while an array of the bound vertex
+        // array holds a buffer it writes, which no array the draw reads
+        // does (`feedback::sources_ok`), so the others are let go of.
+        let discard = c.gl.rasterizer_discard();
+        let capture = super::feedback::plan(&c.gl, mode, plan.first, plan.count, instances.unwrap_or(1), discard);
+        if let Some((f, _)) = &capture {
+            let written: Vec<u32> = f.ranges[..f.points()].iter().map(|r| r.buffer).collect();
+            for index in c.gl.vertex_sent_mut().detach(&written) {
+                c.push(dev, call, Command::AttribDetach { index });
+            }
+        }
+        c.push(dev, call, capture.as_ref().map_or(draw_record, |(f, _)| Command::FeedbackDraw(*f)));
+        if let Some((f, keys)) = &capture {
+            super::feedback::captured(&mut c.gl, f, keys);
+        }
         // F10: the second pass, the same vertices under the other face's
-        // stencil state (`State::draw_state`).
-        if let Some(second) = passes.second {
+        // stencil state (`State::draw_state`), drawn and not captured;
+        // with the rasterizer discarding, there is nothing to draw.
+        if let Some(second) = passes.second.filter(|_| !(capture.is_some() && discard)) {
             if let Some(draw_state) = c.gl.sync_draw_state(second) {
                 c.push(dev, call, draw_state);
+            }
+            for &command in &uniform_buffers {
+                c.push(dev, call, command);
             }
             c.push(dev, call, draw_record);
         }
@@ -743,8 +1298,10 @@ fn run_draw(g: &mut impl Gpu, call: &'static str, mut plan: DrawPlan) {
 ///   to the next type (`GL_UNSIGNED_BYTE` to `GL_UNSIGNED_SHORT`,
 ///   `GL_UNSIGNED_SHORT` to `GL_UNSIGNED_INT`), and `type_` with them:
 ///   WebGL 2 always restarts the primitive at that index (WebGL 2.0 §5.18,
-///   ES 3.0.6 §2.9.1 `PRIMITIVE_RESTART_FIXED_INDEX`), where GLES 2.0
-///   draws it as a vertex. The wider type's largest value never occurs.
+///   ES 3.0.6 §2.9.1 `PRIMITIVE_RESTART_FIXED_INDEX`), where GLES 2.0, and
+///   ES 3.0 with `restart` off, draw it as a vertex. The wider type's
+///   largest value never occurs. With `restart` on, the indices mean what
+///   WebGL 2 reads, and pass as they are.
 ///
 /// Indices at an aligned offset of an element buffer are widened once for
 /// the whole store, into the buffer's widened copy (`buffer::Widened`),
@@ -765,9 +1322,10 @@ fn stage_indices(
     count: u32,
     source: &mut Indices,
     hi: u32,
+    restart: bool,
 ) -> Result<(), GLenum> {
     let size = draw::index_size(*type_).expect("checked") as usize;
-    let widen = (*type_ == GL_UNSIGNED_BYTE && hi == 0xff) || (*type_ == GL_UNSIGNED_SHORT && hi == 0xffff);
+    let widen = !restart && (size < 4 && hi == restart_index(size));
     let staged = match *source {
         Indices::Buffer { offset, .. } if offset % size == 0 && !widen => return Ok(()),
         Indices::Buffer { .. } | Indices::Client(_) if !widen => None,

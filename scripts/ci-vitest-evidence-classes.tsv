@@ -311,8 +311,13 @@ host/test/kgpu-host-lifecycle.test.ts	source-only
 host/test/kgpu-host.test.ts	prepared-product
 host/test/kgpu-replay-backing.test.ts	source-only
 host/test/kgpu-ring.test.ts	source-only
+host/test/kgpu-webgl2-depth-stencil.test.ts	source-only
+host/test/kgpu-webgl2-feedback.test.ts	source-only
 host/test/kgpu-webgl2-half-float.test.ts	source-only
 host/test/kgpu-webgl2-images.test.ts	source-only
+host/test/kgpu-webgl2-occlusion.test.ts	source-only
+host/test/kgpu-webgl2-resolve.test.ts	source-only
+host/test/kgpu-webgl2-window-msaa.test.ts	source-only
 host/test/kifs-v3-guest.test.ts	prepared-product
 host/test/klogctl.test.ts	prepared-product
 host/test/kmsg-poll.test.ts	prepared-product

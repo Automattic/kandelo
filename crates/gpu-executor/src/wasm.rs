@@ -30,11 +30,13 @@ use wasm_posix_shared::kgpu::{
 };
 
 use crate::Executor;
-use crate::backend::{Backend, ProgramSource, ReadTarget, Twin};
+use crate::backend::{Backend, DepthStencilRegion, ProgramSource, ReadTarget, Twin};
 use alloc::vec::Vec;
 use kgpu_stream::DrawState;
 use kgpu_stream::{
-    AttribPointer, FramebufferAttach, ImageCreate, TextureCopy, TextureCopySub, TextureImage, TextureKeep, TextureSubImage,
+    AttribIPointer, AttribPointer, BlitFramebuffer, ClearBuffer, FramebufferAttach, FramebufferAttachLayer, ImageCreate,
+    InvalidateFramebuffer, RenderbufferStorageMultisample, TexCopySub, TexImage, TexStorage, TexSubImage,
+    TexSubImageFromBuffer, TextureCopy, TextureCopySub, TextureImage, TextureKeep, TextureSubImage,
 };
 
 // The backend's upload imports read extent arrays in place, in the record
@@ -193,6 +195,110 @@ unsafe extern "C" {
         height: i32,
         flip_y: u32,
     ) -> i32;
+    /// `has_src` 0: unspecified contents, and the extent arguments are 0.
+    #[link_name = "tex_image_3d"]
+    fn import_tex_image_3d(
+        context: u32,
+        texture: u32,
+        target: u32,
+        level: i32,
+        internalformat: u32,
+        width: i32,
+        height: i32,
+        depth: i32,
+        format: u32,
+        type_: u32,
+        has_src: u32,
+        extents_ptr: u32,
+        extent_count: u32,
+    ) -> i32;
+    #[link_name = "tex_sub_image_3d"]
+    fn import_tex_sub_image_3d(
+        context: u32,
+        texture: u32,
+        target: u32,
+        level: i32,
+        x: i32,
+        y: i32,
+        z: i32,
+        width: i32,
+        height: i32,
+        depth: i32,
+        format: u32,
+        type_: u32,
+        extents_ptr: u32,
+        extent_count: u32,
+    ) -> i32;
+    /// Writes `count` f32 depths at `depth_ptr` and `count` stencil
+    /// indices at `stencil_ptr` of executor memory into a depth-stencil
+    /// image (`Backend::depth_stencil_sub_image`).
+    #[link_name = "depth_stencil_sub_image"]
+    fn import_depth_stencil_sub_image(
+        context: u32,
+        texture: u32,
+        target: u32,
+        level: i32,
+        x: i32,
+        y: i32,
+        layer: i32,
+        width: i32,
+        height: i32,
+        depth_ptr: u32,
+        stencil_ptr: u32,
+        count: u32,
+    ) -> i32;
+    /// Uploads `[ptr, ptr+len)` of executor memory.
+    #[link_name = "tex_sub_image_3d_bytes"]
+    fn import_tex_sub_image_3d_bytes(
+        context: u32,
+        texture: u32,
+        target: u32,
+        level: i32,
+        x: i32,
+        y: i32,
+        z: i32,
+        width: i32,
+        height: i32,
+        depth: i32,
+        format: u32,
+        type_: u32,
+        ptr: u32,
+        len: u32,
+    ) -> i32;
+    #[link_name = "tex_copy_sub_3d"]
+    fn import_tex_copy_sub_3d(
+        context: u32,
+        texture: u32,
+        target: u32,
+        level: i32,
+        xoffset: i32,
+        yoffset: i32,
+        zoffset: i32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    ) -> i32;
+    #[link_name = "tex_sub_image_from_buffer"]
+    fn import_tex_sub_image_from_buffer(
+        context: u32,
+        texture: u32,
+        target: u32,
+        level: i32,
+        x: i32,
+        y: i32,
+        z: i32,
+        width: i32,
+        height: i32,
+        depth: i32,
+        format: u32,
+        type_: u32,
+        buffer: u32,
+        offset: u32,
+        row_length: i32,
+        image_height: i32,
+        alignment: u32,
+    ) -> i32;
     /// Reads into `[ptr, ptr+len)` of executor memory.
     #[link_name = "read_rgba8"]
     fn import_read_rgba8(context: u32, x: i32, y: i32, w: i32, h: i32, ptr: u32, len: u32) -> i32;
@@ -212,8 +318,21 @@ unsafe extern "C" {
         ptr: u32,
         len: u32,
     ) -> i32;
+    #[link_name = "tex_storage"]
+    fn import_tex_storage(
+        context: u32,
+        texture: u32,
+        target: u32,
+        levels: i32,
+        internalformat: u32,
+        width: i32,
+        height: i32,
+        depth: i32,
+    ) -> i32;
     #[link_name = "texture_param"]
     fn import_texture_param(context: u32, texture: u32, pname: u32, value: u32) -> i32;
+    #[link_name = "texture_param_f"]
+    fn import_texture_param_f(context: u32, texture: u32, pname: u32, value: f32) -> i32;
     #[link_name = "generate_mipmap"]
     fn import_generate_mipmap(context: u32, texture: u32) -> i32;
     #[link_name = "create_buffer"]
@@ -245,6 +364,30 @@ unsafe extern "C" {
         attributes: u32,
         uniforms: u32,
     ) -> i32;
+    /// `create_program` of a program that captures `varyings` in
+    /// transform feedback in buffer mode `mode` (0 and 0 for none), or
+    /// declares `blocks` uniform blocks (at least one of the two): their
+    /// triples follow the uniforms', the varyings' in capture order with
+    /// each index as its location, then the blocks' in block order with
+    /// each block index as its location (`ProgramSource`). A separate
+    /// import rather than three more arguments to `create_program`, so a
+    /// shell that predates it fails to instantiate the executor instead of
+    /// dropping them.
+    #[link_name = "create_program_es3"]
+    fn import_create_program_es3(
+        context: u32,
+        program: u32,
+        vertex_ptr: u32,
+        vertex_count: u32,
+        fragment_ptr: u32,
+        fragment_count: u32,
+        names_ptr: u32,
+        attributes: u32,
+        uniforms: u32,
+        varyings: u32,
+        mode: u32,
+        blocks: u32,
+    ) -> i32;
     #[link_name = "destroy_program"]
     fn import_destroy_program(context: u32, program: u32);
     #[link_name = "use_program"]
@@ -256,6 +399,12 @@ unsafe extern "C" {
     /// Posts the region, as `read_pixels` does (`Backend::read_buffer`).
     #[link_name = "read_buffer"]
     fn import_read_buffer(context: u32, buffer: u32, twin: u32, offset: u32, seqno: u64, entry: u32, at: u32, len: u32) -> i32;
+    #[link_name = "copy_buffer"]
+    fn import_copy_buffer(context: u32, twin: u32, read: u32, write: u32, read_offset: u32, write_offset: u32, size: u32) -> i32;
+    #[link_name = "read_pixels_to_buffer"]
+    fn import_read_pixels_to_buffer(context: u32, x: i32, y: i32, w: i32, h: i32, type_: u32, buffer: u32, offset: u32) -> i32;
+    #[link_name = "uniform_buffer"]
+    fn import_uniform_buffer(context: u32, index: u32, buffer: u32, offset: u32, size: u32) -> i32;
     #[link_name = "attrib_pointer"]
     fn import_attrib_pointer(context: u32, index: u32, buffer: u32, size: i32, type_: u32, normalized: u32, stride: i32, offset: u32) -> i32;
     #[link_name = "attrib_enable"]
@@ -266,10 +415,59 @@ unsafe extern "C" {
     fn import_draw_state(context: u32, words_ptr: u32, words: u32);
     #[link_name = "texture_bind"]
     fn import_texture_bind(context: u32, unit: u32, target: u32, texture: u32);
+    #[link_name = "texture_bind_black"]
+    fn import_texture_bind_black(context: u32, unit: u32, target: u32, kind: u32);
+    #[link_name = "create_sampler"]
+    fn import_create_sampler(context: u32, sampler: u32) -> i32;
+    #[link_name = "destroy_sampler"]
+    fn import_destroy_sampler(context: u32, sampler: u32);
+    #[link_name = "sampler_param"]
+    fn import_sampler_param(context: u32, sampler: u32, pname: u32, value: u32) -> i32;
+    #[link_name = "sampler_param_f"]
+    fn import_sampler_param_f(context: u32, sampler: u32, pname: u32, value: f32) -> i32;
+    #[link_name = "sampler_bind"]
+    fn import_sampler_bind(context: u32, unit: u32, sampler: u32);
     #[link_name = "draw"]
     fn import_draw(context: u32, mode: u32, first: u32, count: u32) -> i32;
     #[link_name = "draw_indexed"]
     fn import_draw_indexed(context: u32, mode: u32, count: u32, type_: u32, buffer: u32, offset: u32) -> i32;
+    #[link_name = "attrib_i_pointer"]
+    fn import_attrib_i_pointer(context: u32, index: u32, buffer: u32, size: i32, type_: u32, stride: i32, offset: u32) -> i32;
+    /// `unsigned` is 0 or 1; the components are the words' bits.
+    #[link_name = "attrib_current_i"]
+    fn import_attrib_current_i(context: u32, index: u32, unsigned: u32, x: u32, y: u32, z: u32, w: u32);
+    #[link_name = "attrib_divisor"]
+    fn import_attrib_divisor(context: u32, index: u32, divisor: u32);
+    #[link_name = "draw_instanced"]
+    fn import_draw_instanced(context: u32, mode: u32, first: u32, count: u32, instances: u32) -> i32;
+    #[link_name = "feedback_range"]
+    fn import_feedback_range(context: u32, index: u32, buffer: u32, offset: u32, size: u32) -> i32;
+    /// `discard` is 0 or 1.
+    #[link_name = "feedback_draw"]
+    fn import_feedback_draw(context: u32, mode: u32, first: u32, count: u32, instances: u32, discard: u32) -> i32;
+    #[link_name = "attrib_detach"]
+    fn import_attrib_detach(context: u32, index: u32);
+    #[link_name = "query_begin"]
+    fn import_query_begin(context: u32, segment: u32, target: u32) -> i32;
+    #[link_name = "query_end"]
+    fn import_query_end(context: u32, target: u32);
+    #[link_name = "query_result"]
+    fn import_query_result(context: u32, segment: u32) -> i32;
+    #[link_name = "query_delete"]
+    fn import_query_delete(context: u32, segment: u32);
+    /// The bytes are `[ptr, ptr+len)` of executor memory, copied at once.
+    #[link_name = "post_readback"]
+    fn import_post_readback(context: u32, seqno: u64, entry: u32, at: u32, ptr: u32, len: u32) -> i32;
+    #[link_name = "draw_indexed_instanced"]
+    fn import_draw_indexed_instanced(
+        context: u32,
+        mode: u32,
+        count: u32,
+        type_: u32,
+        buffer: u32,
+        offset: u32,
+        instances: u32,
+    ) -> i32;
     #[link_name = "create_renderbuffer"]
     fn import_create_renderbuffer(context: u32, renderbuffer: u32) -> i32;
     #[link_name = "destroy_renderbuffer"]
@@ -284,6 +482,32 @@ unsafe extern "C" {
     fn import_framebuffer_attach(context: u32, framebuffer: u32, attachment: u32, kind: u32, name: u32, target: u32, level: i32) -> i32;
     #[link_name = "bind_framebuffer"]
     fn import_bind_framebuffer(context: u32, framebuffer: u32);
+    #[link_name = "framebuffer_attach_layer"]
+    fn import_framebuffer_attach_layer(context: u32, framebuffer: u32, attachment: u32, texture: u32, level: i32, layer: i32) -> i32;
+    #[link_name = "framebuffer_buffers"]
+    fn import_framebuffer_buffers(context: u32, framebuffer: u32, draw: u32, read: u32) -> i32;
+    /// `value` is the color's four words, a float's bits for
+    /// `fb::CLEAR_FLOAT`.
+    #[link_name = "clear_buffer"]
+    #[allow(clippy::too_many_arguments)]
+    fn import_clear_buffer(context: u32, buffer: u32, drawbuffer: i32, kind: u32, v0: u32, v1: u32, v2: u32, v3: u32,
+        depth: f32, stencil: i32) -> i32;
+    /// `src` and `dst` are each rectangle's x0, y0, x1, y1; the last five
+    /// are `BlitResolve`'s width, height, color, depth and stencil, all 0
+    /// for a direct blit.
+    #[link_name = "blit_framebuffer"]
+    #[allow(clippy::too_many_arguments)]
+    fn import_blit_framebuffer(context: u32, read: u32, draw: u32, sx0: i32, sy0: i32, sx1: i32, sy1: i32, dx0: i32,
+        dy0: i32, dx1: i32, dy1: i32, mask: u32, filter: u32, resolve_width: i32, resolve_height: i32,
+        resolve_color: u32, resolve_depth: u32, resolve_stencil: u32) -> i32;
+    /// `attachments` has bit `i` for `fb::ATTACHMENTS[i]`.
+    #[link_name = "invalidate_framebuffer"]
+    #[allow(clippy::too_many_arguments)]
+    fn import_invalidate_framebuffer(context: u32, framebuffer: u32, attachments: u32, x: i32, y: i32, w: i32, h: i32)
+        -> i32;
+    #[link_name = "renderbuffer_storage_multisample"]
+    fn import_renderbuffer_storage_multisample(context: u32, renderbuffer: u32, samples: i32, internalformat: u32,
+        width: i32, height: i32) -> i32;
     #[link_name = "is_lost"]
     fn import_is_lost() -> i32;
     /// A fence id (nonzero), or a negative errno.
@@ -311,9 +535,11 @@ unsafe extern "C" {
     fn import_bo_destroy(bo: u32);
     #[link_name = "surface_bo"]
     fn import_surface_bo(context: u32, surface: u32, anchor: u32, width: u32, height: u32, rgb_only: u32,
-        depth_bits: u32, stencil_bits: u32) -> i32;
+        depth_bits: u32, stencil_bits: u32, samples: u32) -> i32;
     #[link_name = "surface_color"]
     fn import_surface_color(context: u32, surface: u32, bo: u32) -> i32;
+    #[link_name = "surface_resolve"]
+    fn import_surface_resolve(context: u32, surface: u32) -> i32;
     #[link_name = "zero_bo"]
     fn import_zero_bo(bo: u32) -> i32;
     #[link_name = "texture_from_bo"]
@@ -548,8 +774,73 @@ impl Backend for ImportBackend {
             )
         })
     }
+    fn tex_image_3d(&mut self, context: u32, t: &TexImage, src: Option<&[Extent]>) -> Result<(), i32> {
+        let (has, ptr, count) = match src {
+            Some(src) => (1, src.as_ptr() as u32, src.len() as u32),
+            None => (0, 0, 0),
+        };
+        status(unsafe {
+            import_tex_image_3d(
+                context, t.texture, t.target, t.level, t.internalformat, t.width, t.height, t.depth, t.format,
+                t.type_, has, ptr, count,
+            )
+        })
+    }
+    fn tex_sub_image_3d(&mut self, context: u32, t: &TexSubImage, src: &[Extent]) -> Result<(), i32> {
+        status(unsafe {
+            import_tex_sub_image_3d(
+                context, t.texture, t.target, t.level, t.x, t.y, t.z, t.width, t.height, t.depth, t.format,
+                t.type_, src.as_ptr() as u32, src.len() as u32,
+            )
+        })
+    }
+    fn depth_stencil_sub_image(&mut self, context: u32, r: &DepthStencilRegion, depth: &[f32], stencil: &[u8])
+        -> Result<(), i32> {
+        // One depth and one stencil index per texel.
+        if depth.len() != stencil.len() {
+            return Err(-(Errno::EINVAL as i32));
+        }
+        status(unsafe {
+            import_depth_stencil_sub_image(
+                context, r.texture, r.target, r.level, r.x, r.y, r.layer, r.width, r.height, depth.as_ptr() as u32,
+                stencil.as_ptr() as u32, depth.len() as u32,
+            )
+        })
+    }
+    fn tex_sub_image_3d_bytes(&mut self, context: u32, t: &TexSubImage, src: &[u8]) -> Result<(), i32> {
+        status(unsafe {
+            import_tex_sub_image_3d_bytes(
+                context, t.texture, t.target, t.level, t.x, t.y, t.z, t.width, t.height, t.depth, t.format,
+                t.type_, src.as_ptr() as u32, src.len() as u32,
+            )
+        })
+    }
+    fn tex_copy_sub_3d(&mut self, context: u32, t: &TexCopySub) -> Result<(), i32> {
+        status(unsafe {
+            import_tex_copy_sub_3d(
+                context, t.texture, t.target, t.level, t.xoffset, t.yoffset, t.zoffset, t.x, t.y, t.width,
+                t.height,
+            )
+        })
+    }
+    fn tex_sub_image_from_buffer(&mut self, context: u32, t: &TexSubImageFromBuffer) -> Result<(), i32> {
+        status(unsafe {
+            import_tex_sub_image_from_buffer(
+                context, t.texture, t.target, t.level, t.x, t.y, t.z, t.width, t.height, t.depth, t.format,
+                t.type_, t.buffer, t.offset, t.row_length, t.image_height, t.alignment,
+            )
+        })
+    }
+    fn tex_storage(&mut self, context: u32, t: &TexStorage) -> Result<(), i32> {
+        status(unsafe {
+            import_tex_storage(context, t.texture, t.target, t.levels, t.internalformat, t.width, t.height, t.depth)
+        })
+    }
     fn texture_param(&mut self, context: u32, texture: u32, pname: u32, value: u32) -> Result<(), i32> {
         status(unsafe { import_texture_param(context, texture, pname, value) })
+    }
+    fn texture_param_f(&mut self, context: u32, texture: u32, pname: u32, value: f32) -> Result<(), i32> {
+        status(unsafe { import_texture_param_f(context, texture, pname, value) })
     }
     fn generate_mipmap(&mut self, context: u32, texture: u32) -> Result<(), i32> {
         status(unsafe { import_generate_mipmap(context, texture) })
@@ -579,22 +870,37 @@ impl Backend for ImportBackend {
     }
     fn create_program(&mut self, context: u32, name: u32, p: &ProgramSource<'_>) -> Result<(), i32> {
         let mut names: Vec<[u32; 3]> = Vec::new();
-        names.try_reserve_exact(p.attributes.len() + p.uniforms.len()).map_err(|_| -(Errno::ENOMEM as i32))?;
+        let count = p.attributes.len() + p.uniforms.len() + p.varyings.len() + p.blocks.len();
+        names.try_reserve_exact(count).map_err(|_| -(Errno::ENOMEM as i32))?;
         for &(location, n) in p.attributes.iter().chain(p.uniforms) {
             names.push([location, n.as_ptr() as u32, n.len() as u32]);
         }
+        for (i, n) in p.varyings.iter().enumerate().chain(p.blocks.iter().enumerate()) {
+            names.push([i as u32, n.as_ptr() as u32, n.len() as u32]);
+        }
+        let (vertex, fragment) = (p.vertex.as_ptr() as u32, p.fragment.as_ptr() as u32);
+        let (vertex_count, fragment_count) = (p.vertex.len() as u32, p.fragment.len() as u32);
+        let (attributes, uniforms) = (p.attributes.len() as u32, p.uniforms.len() as u32);
+        let names_ptr = names.as_ptr() as u32;
         status(unsafe {
-            import_create_program(
-                context,
-                name,
-                p.vertex.as_ptr() as u32,
-                p.vertex.len() as u32,
-                p.fragment.as_ptr() as u32,
-                p.fragment.len() as u32,
-                names.as_ptr() as u32,
-                p.attributes.len() as u32,
-                p.uniforms.len() as u32,
-            )
+            if p.varyings.is_empty() && p.blocks.is_empty() {
+                import_create_program(context, name, vertex, vertex_count, fragment, fragment_count, names_ptr, attributes, uniforms)
+            } else {
+                import_create_program_es3(
+                    context,
+                    name,
+                    vertex,
+                    vertex_count,
+                    fragment,
+                    fragment_count,
+                    names_ptr,
+                    attributes,
+                    uniforms,
+                    p.varyings.len() as u32,
+                    p.mode,
+                    p.blocks.len() as u32,
+                )
+            }
         })
     }
     fn destroy_program(&mut self, context: u32, name: u32) {
@@ -608,6 +914,34 @@ impl Backend for ImportBackend {
     }
     fn read_buffer(&mut self, context: u32, buffer: u32, twin: Twin, offset: u32, dst: ReadTarget) -> Result<(), i32> {
         status(unsafe { import_read_buffer(context, buffer, twin as u32, offset, dst.seqno, dst.buffer, dst.offset, dst.len) })
+    }
+    fn copy_buffer(
+        &mut self,
+        context: u32,
+        twin: Twin,
+        read: u32,
+        write: u32,
+        read_offset: u32,
+        write_offset: u32,
+        size: u32,
+    ) -> Result<(), i32> {
+        status(unsafe { import_copy_buffer(context, twin as u32, read, write, read_offset, write_offset, size) })
+    }
+    fn read_pixels_to_buffer(
+        &mut self,
+        context: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        type_: u32,
+        buffer: u32,
+        offset: u32,
+    ) -> Result<(), i32> {
+        status(unsafe { import_read_pixels_to_buffer(context, x, y, w, h, type_, buffer, offset) })
+    }
+    fn uniform_buffer(&mut self, context: u32, index: u32, buffer: u32, offset: u32, size: u32) -> Result<(), i32> {
+        status(unsafe { import_uniform_buffer(context, index, buffer, offset, size) })
     }
     fn attrib_pointer(&mut self, context: u32, p: &AttribPointer) -> Result<(), i32> {
         let normalized = u32::from(p.normalized);
@@ -628,11 +962,79 @@ impl Backend for ImportBackend {
     fn texture_bind(&mut self, context: u32, unit: u32, target: u32, texture: u32) {
         unsafe { import_texture_bind(context, unit, target, texture) }
     }
+    fn texture_bind_black(&mut self, context: u32, unit: u32, target: u32, kind: u32) {
+        unsafe { import_texture_bind_black(context, unit, target, kind) }
+    }
+    fn create_sampler(&mut self, context: u32, sampler: u32) -> Result<(), i32> {
+        status(unsafe { import_create_sampler(context, sampler) })
+    }
+    fn destroy_sampler(&mut self, context: u32, sampler: u32) {
+        unsafe { import_destroy_sampler(context, sampler) }
+    }
+    fn sampler_param(&mut self, context: u32, sampler: u32, pname: u32, value: u32) -> Result<(), i32> {
+        status(unsafe { import_sampler_param(context, sampler, pname, value) })
+    }
+    fn sampler_param_f(&mut self, context: u32, sampler: u32, pname: u32, value: f32) -> Result<(), i32> {
+        status(unsafe { import_sampler_param_f(context, sampler, pname, value) })
+    }
+    fn sampler_bind(&mut self, context: u32, unit: u32, sampler: u32) {
+        unsafe { import_sampler_bind(context, unit, sampler) }
+    }
     fn draw(&mut self, context: u32, mode: u32, first: u32, count: u32) -> Result<(), i32> {
         status(unsafe { import_draw(context, mode, first, count) })
     }
     fn draw_indexed(&mut self, context: u32, mode: u32, count: u32, type_: u32, buffer: u32, offset: u32) -> Result<(), i32> {
         status(unsafe { import_draw_indexed(context, mode, count, type_, buffer, offset) })
+    }
+    fn attrib_i_pointer(&mut self, context: u32, p: &AttribIPointer) -> Result<(), i32> {
+        status(unsafe { import_attrib_i_pointer(context, p.index, p.buffer, p.size, p.type_, p.stride, p.offset) })
+    }
+    fn attrib_current_i(&mut self, context: u32, index: u32, unsigned: bool, [x, y, z, w]: [u32; 4]) {
+        unsafe { import_attrib_current_i(context, index, u32::from(unsigned), x, y, z, w) }
+    }
+    fn attrib_divisor(&mut self, context: u32, index: u32, divisor: u32) {
+        unsafe { import_attrib_divisor(context, index, divisor) }
+    }
+    fn draw_instanced(&mut self, context: u32, mode: u32, first: u32, count: u32, instances: u32) -> Result<(), i32> {
+        status(unsafe { import_draw_instanced(context, mode, first, count, instances) })
+    }
+    fn feedback_range(&mut self, context: u32, index: u32, buffer: u32, offset: u32, size: u32) -> Result<(), i32> {
+        status(unsafe { import_feedback_range(context, index, buffer, offset, size) })
+    }
+    fn feedback_draw(&mut self, context: u32, mode: u32, first: u32, count: u32, instances: u32, discard: bool)
+        -> Result<(), i32> {
+        status(unsafe { import_feedback_draw(context, mode, first, count, instances, u32::from(discard)) })
+    }
+    fn attrib_detach(&mut self, context: u32, index: u32) {
+        unsafe { import_attrib_detach(context, index) }
+    }
+    fn query_begin(&mut self, context: u32, segment: u32, target: u32) -> Result<(), i32> {
+        status(unsafe { import_query_begin(context, segment, target) })
+    }
+    fn query_end(&mut self, context: u32, target: u32) {
+        unsafe { import_query_end(context, target) }
+    }
+    fn query_result(&mut self, context: u32, segment: u32) -> i32 {
+        unsafe { import_query_result(context, segment) }
+    }
+    fn query_delete(&mut self, context: u32, segment: u32) {
+        unsafe { import_query_delete(context, segment) }
+    }
+    fn post_readback(&mut self, context: u32, dst: ReadTarget, bytes: &[u8]) -> Result<(), i32> {
+        let (ptr, len) = (bytes.as_ptr() as u32, bytes.len() as u32);
+        status(unsafe { import_post_readback(context, dst.seqno, dst.buffer, dst.offset, ptr, len) })
+    }
+    fn draw_indexed_instanced(
+        &mut self,
+        context: u32,
+        mode: u32,
+        count: u32,
+        type_: u32,
+        buffer: u32,
+        offset: u32,
+        instances: u32,
+    ) -> Result<(), i32> {
+        status(unsafe { import_draw_indexed_instanced(context, mode, count, type_, buffer, offset, instances) })
     }
     fn create_renderbuffer(&mut self, context: u32, renderbuffer: u32) -> Result<(), i32> {
         status(unsafe { import_create_renderbuffer(context, renderbuffer) })
@@ -657,6 +1059,33 @@ impl Backend for ImportBackend {
     }
     fn bind_framebuffer(&mut self, context: u32, framebuffer: u32) {
         unsafe { import_bind_framebuffer(context, framebuffer) }
+    }
+    fn framebuffer_attach_layer(&mut self, context: u32, a: &FramebufferAttachLayer) -> Result<(), i32> {
+        status(unsafe { import_framebuffer_attach_layer(context, a.framebuffer, a.attachment, a.texture, a.level, a.layer) })
+    }
+    fn framebuffer_buffers(&mut self, context: u32, framebuffer: u32, draw: u32, read: u32) -> Result<(), i32> {
+        status(unsafe { import_framebuffer_buffers(context, framebuffer, draw, read) })
+    }
+    fn clear_buffer(&mut self, context: u32, c: &ClearBuffer) -> Result<(), i32> {
+        let [v0, v1, v2, v3] = c.value;
+        status(unsafe { import_clear_buffer(context, c.buffer, c.drawbuffer, c.kind, v0, v1, v2, v3, c.depth, c.stencil) })
+    }
+    fn blit_framebuffer(&mut self, context: u32, b: &BlitFramebuffer) -> Result<(), i32> {
+        let ([sx0, sy0, sx1, sy1], [dx0, dy0, dx1, dy1], r) = (b.src, b.dst, &b.resolve);
+        status(unsafe {
+            import_blit_framebuffer(context, b.read, b.draw, sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, b.mask, b.filter,
+                r.width, r.height, r.color, r.depth, r.stencil)
+        })
+    }
+    fn invalidate_framebuffer(&mut self, context: u32, i: &InvalidateFramebuffer) -> Result<(), i32> {
+        status(unsafe { import_invalidate_framebuffer(context, i.framebuffer, i.attachments, i.x, i.y, i.w, i.h) })
+    }
+    fn renderbuffer_storage_multisample(&mut self, context: u32, r: &RenderbufferStorageMultisample)
+        -> Result<(), i32> {
+        status(unsafe {
+            import_renderbuffer_storage_multisample(context, r.renderbuffer, r.samples, r.internalformat, r.width,
+                r.height)
+        })
     }
     fn is_lost(&self) -> bool {
         unsafe { import_is_lost() != 0 }
@@ -700,11 +1129,14 @@ impl Backend for ImportBackend {
         unsafe { import_bo_destroy(bo) }
     }
     fn surface_bo(&mut self, context: u32, surface: u32, anchor: u32, width: u32, height: u32, rgb_only: bool,
-        depth_bits: u8, stencil_bits: u8) -> Result<(), i32> {
+        depth_bits: u8, stencil_bits: u8, samples: u8) -> Result<(), i32> {
         status(unsafe {
             import_surface_bo(context, surface, anchor, width, height, u32::from(rgb_only), u32::from(depth_bits),
-                u32::from(stencil_bits))
+                u32::from(stencil_bits), u32::from(samples))
         })
+    }
+    fn surface_resolve(&mut self, context: u32, surface: u32) -> Result<(), i32> {
+        status(unsafe { import_surface_resolve(context, surface) })
     }
     fn surface_color(&mut self, context: u32, surface: u32, bo: Option<u32>) -> Result<(), i32> {
         // The import names a detach by SURFACE_COLOR_NONE, as the stream does.

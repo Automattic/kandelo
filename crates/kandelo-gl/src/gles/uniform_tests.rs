@@ -540,3 +540,219 @@ fn getn_uniform_bounds_buf_size() {
     }
     assert_eq!(getn_i(g, ivl, 7), (wrote::<i32>(&[]), GL_INVALID_OPERATION));
 }
+
+const VS_300: &str = "#version 300 es\nin vec4 pos;\nuniform uvec2 u;\nuniform uint us[2];\nuniform mat2x3 m;\n\
+                      uniform mat4x3 wide;\nuniform mat3 sq;\nuniform bool flag;\n\
+                      void main() { gl_Position = pos + vec4(vec2(u) + vec2(float(us[1])), 0.0, 0.0)\n\
+                      + vec4(m * vec2(1.0) + wide * vec4(1.0) + sq * vec3(float(flag)), 0.0); }\n";
+const FS_300: &str = "#version 300 es\nprecision mediump float;\nout vec4 color;\nvoid main() { color = vec4(1.0); }\n";
+
+/// A linked GLSL ES 3.00 program on an ES 3.0 context, in use.
+fn program_300(g: &mut Gl) -> GLuint {
+    let v = shader(g, GL_VERTEX_SHADER, VS_300);
+    let f = shader(g, GL_FRAGMENT_SHADER, FS_300);
+    let p = create_program(g);
+    attach_shader(g, p, v);
+    attach_shader(g, p, f);
+    link_program(g, p);
+    assert_eq!(get_program(g, p, GL_LINK_STATUS), Some(1), "{}", program_log(g, p));
+    use_program(g, p);
+    p
+}
+
+fn program_log(g: &mut Gl, p: GLuint) -> String {
+    let mut buf = [0u8; 4096];
+    let mut len = 0;
+    unsafe { get_program_info_log(g, p, buf.len() as GLsizei, &mut len, buf.as_mut_ptr().cast()) };
+    String::from_utf8_lossy(&buf[..len as usize]).into_owned()
+}
+
+fn uiv(g: &mut Gl, location: GLint, n: usize, values: &[u32]) {
+    unsafe { uniform_uiv(g, location, n, (values.len() / n) as GLsizei, values.as_ptr()) }
+}
+
+fn matrix_nm(g: &mut Gl, location: GLint, (columns, rows): (u32, u32), transpose: GLboolean, values: &[f32]) {
+    let count = (values.len() / (columns * rows) as usize) as GLsizei;
+    unsafe { uniform_matrix_nm_fv(g, location, columns, rows, count, transpose, values.as_ptr()) }
+}
+
+/// `glGetUniformuiv` into 16 slots prefilled with 7.
+fn get_u(g: &mut Gl, p: GLuint, location: GLint) -> Vec<u32> {
+    let mut out = [7u32; 16];
+    unsafe { get_uniform_uiv(g, p, location, out.as_mut_ptr()) };
+    out.to_vec()
+}
+
+#[test]
+fn es3_unsigned_and_non_square_uniforms() {
+    // ES 3.0 §2.12.6: the unsigned commands load uint uniforms and
+    // booleans, each matrix shape has its own command, and a transposed
+    // matrix's values come row by row; §6.1.12 converts on query.
+    let (mut g, _) = Gl::current_es3(4, 4);
+    let g = &mut g;
+    let p = program_300(g);
+    let (u, us1, m, wide, sq, flag) =
+        (loc(g, p, "u"), loc(g, p, "us[1]"), loc(g, p, "m"), loc(g, p, "wide"), loc(g, p, "sq"), loc(g, p, "flag"));
+
+    uniform_ui(g, u, 2, [7, u32::MAX, 0, 0]);
+    uiv(g, us1, 1, &[42]);
+    uniform_ui(g, flag, 1, [9, 0, 0, 0]);
+    assert_eq!(get_error(g), GL_NO_ERROR);
+    let mut want = [7u32; 16];
+    want[..2].copy_from_slice(&[7, u32::MAX]);
+    assert_eq!(get_u(g, p, u), want);
+    // An unsigned value past the largest int clamps to it in an int query.
+    assert_eq!(get_i(g, p, u)[..2], [7, i32::MAX]);
+    assert_eq!(get_f(g, p, u)[..2], [7.0, u32::MAX as f32]);
+    assert_eq!(get_u(g, p, us1)[0], 42);
+    assert_eq!(get_i(g, p, flag)[0], 1);
+
+    // mat2x3: two columns of three. Untransposed, the values are the
+    // columns; transposed, the rows.
+    let columns = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+    matrix_nm(g, m, (2, 3), GL_FALSE, &columns);
+    assert_eq!(get_f(g, p, m)[..6], columns);
+    matrix_nm(g, m, (2, 3), GL_TRUE, &[1.0, 4.0, 2.0, 5.0, 3.0, 6.0]);
+    assert_eq!(get_f(g, p, m)[..6], columns);
+    // A square matrix takes a transpose on an ES 3.0 context.
+    matrix(g, sq, 3, GL_TRUE, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]);
+    assert_eq!(get_f(g, p, sq)[..9], [1.0, 4.0, 7.0, 2.0, 5.0, 8.0, 3.0, 6.0, 9.0]);
+    // A negative or fractional float clamps and rounds in an unsigned query.
+    matrix_nm(g, m, (2, 3), GL_FALSE, &[-3.0, 2.5, 2.4, f32::NAN, 1e20, 0.0]);
+    assert_eq!(get_u(g, p, m)[..6], [0, 3, 2, 0, u32::MAX, 0]);
+    assert_eq!(get_error(g), GL_NO_ERROR);
+
+    // Another shape, another type, or a sampler-less int is refused, and
+    // nothing changes.
+    let wide_before = get_f(g, p, wide);
+    for refused in [
+        &mut |g: &mut Gl| matrix_nm(g, wide, (3, 4), GL_FALSE, &[0.0; 12]),
+        &mut |g: &mut Gl| matrix(g, wide, 4, GL_FALSE, &[0.0; 16]),
+        &mut |g: &mut Gl| uniform_i(g, u, 2, [1, 2, 0, 0]),
+        &mut |g: &mut Gl| uniform_f(g, u, 2, [1.0, 2.0, 0.0, 0.0]),
+        &mut |g: &mut Gl| uniform_ui(g, u, 1, [1, 0, 0, 0]),
+        &mut |g: &mut Gl| uiv(g, u, 2, &[1, 2, 3, 4]),
+    ] as [&mut dyn FnMut(&mut Gl); 6]
+    {
+        refused(g);
+        assert_eq!(get_error(g), GL_INVALID_OPERATION);
+    }
+    assert_eq!(get_f(g, p, wide), wide_before);
+    assert_eq!(get_u(g, p, u)[..2], [7, u32::MAX]);
+
+    // A draw uploads them with their stream types.
+    let name = exec_name(g);
+    let uploads = draw(g);
+    for (location, type_) in [(u, uni::UNSIGNED_INT_VEC2), (m, uni::FLOAT_MAT2x3), (sq, uni::FLOAT_MAT3)] {
+        assert!(
+            uploads.iter().any(|d| d.program == name && d.location == location as u32 && d.type_ == type_),
+            "no {type_:#x} upload at {location}: {uploads:?}"
+        );
+    }
+}
+
+#[test]
+fn es3_uniform_commands_on_an_es2_context() {
+    // ES 2.0 has neither the commands nor transposed matrices.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let g = &mut g;
+    let (p, _) = program(g);
+    use_program(g, p);
+    let mvp = loc(g, p, "mvp");
+    uniform_ui(g, mvp, 1, [1, 0, 0, 0]);
+    assert_eq!(get_error(g), GL_INVALID_OPERATION);
+    matrix_nm(g, mvp, (2, 3), GL_FALSE, &[0.0; 6]);
+    assert_eq!(get_error(g), GL_INVALID_OPERATION);
+    let mut out = [7u32; 16];
+    unsafe { get_uniform_uiv(g, p, mvp, out.as_mut_ptr()) };
+    assert_eq!((get_error(g), out[0]), (GL_INVALID_OPERATION, 7));
+    matrix(g, mvp, 4, GL_TRUE, &[0.0; 16]);
+    assert_eq!(get_error(g), GL_INVALID_VALUE);
+    assert_eq!(unsafe { get_frag_data_location(g, p, c"gl_FragColor".as_ptr()) }, -1);
+    assert_eq!(get_error(g), GL_INVALID_OPERATION);
+}
+
+#[test]
+fn frag_data_locations() {
+    // ES 3.0 §3.9.2.3: an active output's location; -1 for any other
+    // name; an error for a program that did not link.
+    let (mut g, _) = Gl::current_es3(4, 4);
+    let g = &mut g;
+    let p = program_300(g);
+    let at = |g: &mut Gl, p, name: &core::ffi::CStr| unsafe { get_frag_data_location(g, p, name.as_ptr()) };
+    assert_eq!(at(g, p, c"color"), 0);
+    assert_eq!(at(g, p, c"color[0]"), -1, "not an array");
+    assert_eq!(at(g, p, c"colour"), -1);
+    assert_eq!(unsafe { get_frag_data_location(g, p, core::ptr::null()) }, -1);
+    assert_eq!(get_error(g), GL_NO_ERROR);
+
+    let unlinked = create_program(g);
+    assert_eq!(at(g, unlinked, c"color"), -1);
+    assert_eq!(get_error(g), GL_INVALID_OPERATION);
+    assert_eq!(at(g, unlinked + 100, c"color"), -1);
+    assert_eq!(get_error(g), GL_INVALID_VALUE);
+}
+
+#[test]
+fn es3_sampler_uniforms() {
+    // ES 3.0.6 Table 2.10's sampler types link, glGetActiveUniform names
+    // them, and each takes a unit through glUniform1i{v} alone (§2.12.6).
+    const SAMPLERS: [(&str, &str, GLenum); 13] = [
+        ("sampler3D", "vec3(0.5)", uni::SAMPLER_3D),
+        ("sampler2DShadow", "vec3(0.5)", uni::SAMPLER_2D_SHADOW),
+        ("samplerCubeShadow", "vec4(0.5)", uni::SAMPLER_CUBE_SHADOW),
+        ("sampler2DArray", "vec3(0.5)", uni::SAMPLER_2D_ARRAY),
+        ("sampler2DArrayShadow", "vec4(0.5)", uni::SAMPLER_2D_ARRAY_SHADOW),
+        ("isampler2D", "vec2(0.5)", uni::INT_SAMPLER_2D),
+        ("isampler3D", "vec3(0.5)", uni::INT_SAMPLER_3D),
+        ("isamplerCube", "vec3(0.5)", uni::INT_SAMPLER_CUBE),
+        ("isampler2DArray", "vec3(0.5)", uni::INT_SAMPLER_2D_ARRAY),
+        ("usampler2D", "vec2(0.5)", uni::UNSIGNED_INT_SAMPLER_2D),
+        ("usampler3D", "vec3(0.5)", uni::UNSIGNED_INT_SAMPLER_3D),
+        ("usamplerCube", "vec3(0.5)", uni::UNSIGNED_INT_SAMPLER_CUBE),
+        ("usampler2DArray", "vec3(0.5)", uni::UNSIGNED_INT_SAMPLER_2D_ARRAY),
+    ];
+    let (mut g, _) = Gl::current_es3(4, 4);
+    let g = &mut g;
+    let mut fs = String::from("#version 300 es\nprecision mediump float;\nout vec4 color;\n");
+    for (i, (ty, _, _)) in SAMPLERS.iter().enumerate() {
+        fs += &std::format!("uniform lowp {ty} s{i};\n");
+    }
+    fs += "void main() { color = vec4(0.0)";
+    for (i, (_, coord, _)) in SAMPLERS.iter().enumerate() {
+        fs += &std::format!(" + vec4(texture(s{i}, {coord}))");
+    }
+    fs += "; }\n";
+    let v = shader(g, GL_VERTEX_SHADER, "#version 300 es\nin vec4 pos;\nvoid main() { gl_Position = pos; }\n");
+    let f = shader(g, GL_FRAGMENT_SHADER, &fs);
+    let p = create_program(g);
+    attach_shader(g, p, v);
+    attach_shader(g, p, f);
+    link_program(g, p);
+    assert_eq!(get_program(g, p, GL_LINK_STATUS), Some(1), "{}", program_log(g, p));
+    use_program(g, p);
+
+    let mut seen = Vec::new();
+    for index in 0..SAMPLERS.len() as GLuint {
+        let (mut name, mut len, mut size, mut ty) = ([0u8; 16], 0, 0, 0);
+        unsafe { get_active_uniform(g, p, index, 16, &mut len, &mut size, &mut ty, name.as_mut_ptr().cast()) };
+        seen.push((String::from_utf8_lossy(&name[..len as usize]).into_owned(), size, ty));
+    }
+    for (i, (_, _, ty)) in SAMPLERS.iter().enumerate() {
+        assert!(seen.contains(&(std::format!("s{i}"), 1, *ty)), "s{i} {ty:#x}: {seen:?}");
+        let l = loc(g, p, &std::format!("s{i}"));
+        uniform_i(g, l, 1, [i as GLint + 1, 0, 0, 0]);
+        iv(g, l, 1, &[i as GLint + 2]);
+        assert_eq!(get_error(g), GL_NO_ERROR);
+        assert_eq!(get_i(g, p, l)[0], i as GLint + 2);
+        // No other command loads a sampler, and a unit is below the
+        // combined unit count.
+        uniform_f(g, l, 1, [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(get_error(g), GL_INVALID_OPERATION);
+        uniform_ui(g, l, 1, [1, 0, 0, 0]);
+        assert_eq!(get_error(g), GL_INVALID_OPERATION);
+        uniform_i(g, l, 1, [-1, 0, 0, 0]);
+        assert_eq!(get_error(g), GL_INVALID_VALUE);
+        assert_eq!(get_i(g, p, l)[0], i as GLint + 2);
+    }
+}

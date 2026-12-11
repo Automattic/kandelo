@@ -1,0 +1,31 @@
+id = "WEBGL-SRGB-UNPACK-BUFFER-UNDECODED"
+kind = "bug"
+status = "confirmed"
+runtimes = ["chromium", "webkit"]
+summary = "An sRGB texture filled from a pixel unpack buffer samples without sRGB decoding"
+reports = "human-only"
+
+[[repro]]
+kind = "browser-page"
+entry = "repro.html"
+targets = ["chromium", "firefox", "webkit"]
+self_judging = true
+timeout_seconds = 120
+
+[[observed]]
+runtime = "chromium"
+version = "159.0.8154.6"
+os = "macos"
+reproduced = true
+date = 2026-12-09
+source = "suite"
+released = false
+
+[[observed]]
+runtime = "webkit"
+version = "27.2"
+os = "macos"
+reproduced = true
+date = 2026-12-09
+source = "suite"
+released = false

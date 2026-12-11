@@ -65,7 +65,7 @@
 //!                         consistent, `run` runs the self-judging reproductions, and
 //!                         `list` prints the weekly report.
 //!   test-failures         Import failures and anomalies from runner reports as JSON.
-//!   deqp-glsl-corpus      Stage dEQP's GLES 2 shader corpus (data/gles2/shaders/
+//!   deqp-glsl-corpus      Stage dEQP's GLES 2 and 3 shader corpora (data/gles{2,3}/shaders/
 //!                         *.test from the pinned graphics-cts source) into a
 //!                         directory for crates/kandelo-glsl/tests/deqp_corpus.rs.
 //!   khronos-headers       Check the SDK's Khronos GL/EGL headers against
