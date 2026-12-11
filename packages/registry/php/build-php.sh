@@ -218,6 +218,7 @@ cd "$SRC_DIR"
 echo "==> Patching PHP for Wasm..."
 # Zend must bound recursion before the engine call stack is exhausted.
 patch --batch --fuzz=0 -p1 < "$SCRIPT_DIR/patches/0001-bound-structural-comparison-on-wasm.patch"
+patch --batch --fuzz=0 -p1 < "$SCRIPT_DIR/patches/0002-init-accepted-socket-blocking-mode-on-wasm.patch"
 
 # The upstream no-phar test fixture is a self-extracting PHP stub embedded at
 # fixed byte offsets. It masks CRC values with the literal 0xffffffff; on
