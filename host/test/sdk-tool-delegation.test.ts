@@ -7,7 +7,8 @@
  * delegation and one without, and everything they produce must be the same
  * bytes: objects (with and without debug info), programs, archives, symbol
  * listings, dependency files, preprocessor output, diagnostics and exit
- * statuses. Programs built either way run in the guest. Then: a command that
+ * statuses. Programs built either way run in the guest. Delegated links
+ * reuse the glue an earlier link of the same service compiled. Then: a command that
  * names a file off the host-backed mounts runs in the guest; commands the
  * mapping cannot translate are refused and never reach a host path outside
  * the mounts; a native tool that tries to read past them anyway (a symbolic
@@ -232,6 +233,19 @@ function nativeProcesses(marker: string): string[] {
   throw new Error("no ps program to list native processes with");
 }
 
+/** The machine's delegation service, for what only it can show: its glue cache. */
+function delegationService(machine: Machine): Promise<SdkToolDelegationService> {
+  const service = (machine.host as unknown as { sdkToolDelegation?: Promise<SdkToolDelegationService> })
+    .sdkToolDelegation;
+  if (service === undefined) throw new Error("the machine has no SDK tool delegation service");
+  return service;
+}
+
+/** The published entries of a glue cache (crates/kandelo-cc/src/glue_cache.rs). */
+function glueCacheEntries(cache: string): string[] {
+  return readdirSync(cache).filter((name) => !name.startsWith("."));
+}
+
 async function eventually(check: () => boolean, ms = 10_000): Promise<boolean> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
@@ -301,6 +315,7 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
   it("builds the same bytes with and without delegation", async () => {
     const work = { off: join(scratch, "off"), on: join(scratch, "on") };
     const transcripts: Record<string, string> = {};
+    let glueCache = "";
     for (const side of ["off", "on"] as const) {
       writeSources(join(work[side], "c"));
       const machine = await boot(work[side], side === "on");
@@ -320,10 +335,20 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
         // Natively created files look to the guest as guest-created ones do.
         const modes = await machine.run("stat -c '%a %u %g %n' hello.o hello.wasm libsum.a dep.d", { cwd: "/work/c" });
         transcripts[`${side}-modes`] = modes.stdout;
+        if (side === "on") {
+          // The links shared the service's glue cache. Its entries: the C
+          // glue of links that compile a source, which the C++ link reuses
+          // too; the C glue of links of objects only, which declares the
+          // thread slot differently; and the C++ glue.
+          glueCache = (await delegationService(machine)).glueCache;
+          expect(glueCacheEntries(glueCache)).toHaveLength(3);
+        }
       } finally {
         await machine.host.destroy();
       }
     }
+    // The cache was the service's, and went with it.
+    expect(existsSync(glueCache)).toBe(false);
     expect(transcripts.on).toBe(transcripts.off);
     expect(transcripts.off).toMatch(/status 1: cc -c bad.c/);
     expect(transcripts.off).not.toMatch(/status 0: fsize/);
@@ -396,6 +421,33 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
       delegatedWork = join(scratch, "single");
       writeSources(join(delegatedWork, "c"));
       delegated = await boot(join(delegatedWork), true);
+    }, 600_000);
+
+    it("links with the glue an earlier link compiled, to the same bytes", async () => {
+      // The service makes its cache when it first delegates a run; empty
+      // it of what earlier tests' links left, so the first link compiles.
+      const cache = (await delegationService(delegated!)).glueCache;
+      if (existsSync(cache)) {
+        for (const entry of readdirSync(cache)) rmSync(join(cache, entry), { recursive: true, force: true });
+      }
+      decisions.length = 0;
+      const link = (output: string) => delegated!.run(`cc -O2 hello.c -o ${output}`, { cwd: "/work/c" });
+      const first = await link("uncached.wasm");
+      expect(first.exitCode, first.stderr).toBe(0);
+      const entries = glueCacheEntries(cache);
+      expect(entries).toHaveLength(1);
+      const second = await link("cached.wasm");
+      expect(second.exitCode, second.stderr).toBe(0);
+      expect(decisions.map((d) => d.delegated)).toEqual([true, true]);
+      expect(sha256(readFileSync(join(delegatedWork, "c/cached.wasm"))))
+        .toBe(sha256(readFileSync(join(delegatedWork, "c/uncached.wasm"))));
+      // The second link read its glue from the cache: with the entry's
+      // objects replaced, the same link fails.
+      const entry = join(cache, entries[0]!);
+      for (const object of readdirSync(entry)) writeFileSync(join(entry, object), "not an object\n");
+      const poisoned = await link("poisoned.wasm");
+      expect(poisoned.exitCode).not.toBe(0);
+      rmSync(entry, { recursive: true, force: true });
     }, 600_000);
 
     it("runs in the guest when a file is not on a host-backed mount", async () => {

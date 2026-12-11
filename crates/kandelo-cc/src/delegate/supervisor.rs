@@ -16,8 +16,9 @@
 //! ended. The tool is this program again, running as the SDK tool the guest
 //! asked for, with the translated arguments, the guest's umask and resource
 //! limits, and an environment built from scratch, inside a sandbox that
-//! lets it reach only the mounts, the SDK copy and the native toolchain
-//! (`sandbox`). A machine that cannot confine the tool delegates nothing.
+//! lets it reach only the mounts, the SDK copy, the service's private
+//! directories and the native toolchain (`sandbox`). A machine that cannot
+//! confine the tool delegates nothing.
 //!
 //! Signals go to the tool's own process group, as a terminal would send
 //! them; this process is outside it, so it always outlives the tool and
@@ -43,6 +44,12 @@ use std::sync::{Arc, Mutex};
 /// driver reads it, and the supervisor builds the tool's environment itself,
 /// so a guest cannot set it.
 pub const PREFIX_MAPS_ENV: &str = "KANDELO_CC_DELEGATED_PREFIX_MAPS";
+
+/// Environment variable through which the supervisor hands the tool the
+/// service's SDK glue cache (`crate::glue_cache`). Only the build machine's
+/// driver reads it, and the supervisor builds the tool's environment itself,
+/// so a guest cannot set it.
+pub const GLUE_CACHE_ENV: &str = "KANDELO_CC_DELEGATED_GLUE_CACHE";
 
 #[cfg(target_os = "macos")]
 type ModeT = u16;
@@ -147,6 +154,10 @@ struct Config {
     sysroot: Option<String>,
     glue: Option<String>,
     tmpdir: Option<String>,
+    /// The service's SDK glue cache: links it runs reuse the glue objects
+    /// an earlier one compiled. Like `tmpdir`, it is in the service's
+    /// private directory, which no guest path maps to.
+    glue_cache: Option<String>,
     /// Delegated programs: the driver name and the guest program it is.
     programs: Vec<(String, String)>,
     /// Why no run can be delegated, when the host could not prepare.
@@ -225,6 +236,7 @@ fn parse_config(bytes: &[u8]) -> Result<Config, String> {
             "sdk-sysroot" => config.sysroot = Some(value),
             "sdk-glue" => config.glue = Some(value),
             "tmpdir" => config.tmpdir = Some(value),
+            "glue-cache" => config.glue_cache = Some(value),
             "unavailable" => config.unavailable = Some(value),
             other => return Err(format!("unknown configuration field {other:?}")),
         }
@@ -361,12 +373,11 @@ fn apply_limits(command: &mut Command, request: &Request) {
     }
 }
 
-/// What the native tool may read and write: the mounts as the guest has
-/// them, the native copy of its SDK, clang's own headers, the private
-/// temporary directory, and this machine's toolchain (sandbox.rs). The
-/// compiler plugin is built here, outside the sandbox, which does not let
-/// the tool write the plugin cache; the tool is told where it is.
-fn sandbox_policy(config: &Config, map: &PathMap, program: &Path) -> Result<(Policy, Option<String>), String> {
+/// What the native tool may read and write of what the service gives it:
+/// the mounts as the guest has them, the native copy of its SDK, clang's own
+/// headers, the driver, and the service's private temporary directory and
+/// glue cache.
+fn service_policy(config: &Config, map: &PathMap, program: &Path) -> Policy {
     let mut policy = Policy::default();
     policy.allow_system();
     for root in map.roots() {
@@ -379,10 +390,19 @@ fn sandbox_policy(config: &Config, map: &PathMap, program: &Path) -> Result<(Pol
     for (host, _) in &config.translations {
         policy.allow_read(host);
     }
-    if let Some(tmp) = &config.tmpdir {
-        policy.allow_write(tmp);
+    for private in [&config.tmpdir, &config.glue_cache].into_iter().flatten() {
+        policy.allow_write(private);
     }
     policy.allow_read(&program.to_string_lossy());
+    policy
+}
+
+/// What the native tool may read and write: what the service gives it
+/// (`service_policy`) and this machine's toolchain (sandbox.rs). The
+/// compiler plugin is built here, outside the sandbox, which does not let
+/// the tool write the plugin cache; the tool is told where it is.
+fn sandbox_policy(config: &Config, map: &PathMap, program: &Path) -> Result<(Policy, Option<String>), String> {
+    let mut policy = service_policy(config, map, program);
     // The same discovery the tool makes: this process has the operator's
     // environment, as the tool does.
     let llvm_dir = crate::toolchain::find_llvm_dir()?;
@@ -426,6 +446,7 @@ fn tool_environment(config: &Config, request: &Request, plan: &Plan, map: &PathM
                 && !matches!(key.as_str(), "KANDELO_FICTIONS" | "SOURCE_DATE_EPOCH" | "TZ" | "LANG" | "TERM" | "TMPDIR" | "PWD" | "WASM_POSIX_INVOKED_AS")
                 && !key.starts_with("LC_")
                 && key != PREFIX_MAPS_ENV
+                && key != GLUE_CACHE_ENV
         })
         .cloned()
         .collect();
@@ -435,6 +456,12 @@ fn tool_environment(config: &Config, request: &Request, plan: &Plan, map: &PathM
     }
     if let Some(glue) = &config.glue {
         env.push(("WASM_POSIX_GLUE_DIR".into(), glue.clone()));
+    }
+    // Links reuse the glue objects an earlier link of this service compiled
+    // (glue_cache.rs), in place of the operator's own cache, which the
+    // sandbox does not let the tool reach.
+    if let Some(cache) = &config.glue_cache {
+        env.push((GLUE_CACHE_ENV.into(), cache.clone()));
     }
     // Temporary files: the guest's TMPDIR when the host can reach and write
     // it, otherwise the service's private directory, which `run` maps back
@@ -1148,6 +1175,92 @@ mod tests {
         // The relay stopped and closed its end: the tool's next write fails.
         assert_eq!(writer.write_all(b"two\n").unwrap_err().kind(), std::io::ErrorKind::BrokenPipe);
         drop(guest_read);
+    }
+
+    /// A service's directories: a mount, its private temporary directory
+    /// and its glue cache.
+    struct ServiceDirs(std::path::PathBuf);
+
+    impl ServiceDirs {
+        fn new(name: &str) -> ServiceDirs {
+            let dir = std::env::temp_dir().join(format!("kandelo-cc-supervisor-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            for sub in ["mount", "tmp", "glue-cache"] {
+                std::fs::create_dir_all(dir.join(sub)).unwrap();
+            }
+            std::fs::write(dir.join("mount/a.c"), "int a;\n").unwrap();
+            ServiceDirs(std::fs::canonicalize(&dir).unwrap())
+        }
+
+        fn path(&self, sub: &str) -> String {
+            self.0.join(sub).to_string_lossy().into_owned()
+        }
+
+        fn config(&self, operator_env: &[&str]) -> Config {
+            let mut fields = vec![
+                ("mount".to_string(), format!("rw /work {}", self.path("mount"))),
+                ("tmpdir".to_string(), self.path("tmp")),
+                ("glue-cache".to_string(), self.path("glue-cache")),
+            ];
+            fields.extend(operator_env.iter().map(|entry| ("tool-env".to_string(), entry.to_string())));
+            parse_config(&encode_fields(fields.iter().map(|(k, v)| (k.as_str(), v.as_str())))).unwrap()
+        }
+    }
+
+    impl Drop for ServiceDirs {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_tool_uses_the_services_glue_cache_and_only_the_service_names_it() {
+        let dirs = ServiceDirs::new("glue-cache-env");
+        let operator_cache = format!("{GLUE_CACHE_ENV}=/operator/cache");
+        let config = dirs.config(&["PATH=/usr/bin", &operator_cache, "XDG_CACHE_HOME=/operator/xdg"]);
+        let map = PathMap::new(config.roots.clone()).unwrap();
+        let request = Request {
+            name: "cc".into(),
+            cwd: "/work".into(),
+            env: fields(&[(GLUE_CACHE_ENV, "/work"), ("PATH", "/usr/bin")]),
+            ..Request::default()
+        };
+        let plan = Plan {
+            args: Vec::new(),
+            host_cwd: dirs.path("mount"),
+            reads_stdin: false,
+            stdout: StdoutMode::Raw,
+            rewrite_dependencies: Vec::new(),
+            rewrite_line_markers: Vec::new(),
+        };
+        let env = tool_environment(&config, &request, &plan, &map);
+        let caches: Vec<&str> =
+            env.iter().filter(|(key, _)| key == GLUE_CACHE_ENV).map(|(_, value)| value.as_str()).collect();
+        assert_eq!(caches, [dirs.path("glue-cache")]);
+
+        // Without a service cache the tool has none of its own to name.
+        let config = Config { glue_cache: None, ..dirs.config(&[&operator_cache]) };
+        let env = tool_environment(&config, &request, &plan, &map);
+        assert!(!env.iter().any(|(key, _)| key == GLUE_CACHE_ENV), "{env:?}");
+    }
+
+    #[test]
+    fn the_tool_may_write_the_services_glue_cache_but_the_guest_cannot_name_it() {
+        let dirs = ServiceDirs::new("glue-cache-policy");
+        let config = dirs.config(&[]);
+        let map = PathMap::new(config.roots.clone()).unwrap();
+        let policy = service_policy(&config, &map, Path::new("/bin/sh"));
+        for writable in ["mount", "tmp", "glue-cache"] {
+            assert!(policy.write.contains(&dirs.path(writable)), "{writable}: {policy:?}");
+        }
+        // Only a mount's guest paths reach the host, and the cache is in
+        // none: a guest command that names its host path is refused.
+        let args = |output: String| ["-c".to_string(), "a.c".into(), "-o".into(), output];
+        assert!(mapping::plan(Tool::Cc, &args("a.o".into()), "/work", &map).is_ok());
+        for output in [format!("{}/x.o", dirs.path("glue-cache")), "/work/../glue-cache/x.o".into()] {
+            let refusal = mapping::plan(Tool::Cc, &args(output.clone()), "/work", &map).err();
+            assert!(refusal.is_some(), "{output} was mapped");
+        }
     }
 
     #[test]
