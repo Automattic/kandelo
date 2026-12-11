@@ -8,7 +8,7 @@ use super::tests::{Gl, diags};
 use super::*;
 use crate::kgpu::{Call, FakeOp, KGPU_ACCESS_READ};
 use core::ffi::c_char;
-use kgpu_stream::{ProgramCreate, prog};
+use kgpu_stream::{ProgramCreate, prog, uni};
 use std::ffi::CString;
 use std::string::String;
 use std::vec::Vec;
@@ -94,7 +94,8 @@ fn program_create_sent_at_link() {
     let text = |b: &[u8]| String::from_utf8(b.to_vec()).unwrap();
     assert!(text(&uploaded[0]).starts_with("#version 300 es\n"));
     assert!(text(&uploaded[1]).starts_with("#version 300 es\n"));
-    let table = prog::Interface::parse(&uploaded[2], create.attributes, create.uniforms).unwrap();
+    let table = prog::Interface::parse(&uploaded[2], create.attributes, create.uniforms, 0, 0).unwrap();
+    assert_eq!((create.varyings, create.mode), (0, 0), "an ES 2.0 program captures nothing");
     let linked = with_context(&mut g, |c, _| kandelo_glsl::emit(c.gl.programs().program(p).unwrap().linked().unwrap())).unwrap();
     let pairs = |v: &[(u32, String)]| v.iter().map(|(l, n)| (*l, n.clone())).collect::<Vec<_>>();
     assert_eq!(table.attributes().map(|(l, n)| (l, n.to_string())).collect::<Vec<_>>(), pairs(&linked.attributes));
@@ -290,7 +291,17 @@ fn program_interfaces_are_bounded_per_stream() {
     with_context(&mut g, |c, dev| {
         for program in 1..=3 {
             let create = |[vertex, fragment, interface]: [u32; 3]| {
-                Command::ProgramCreate(ProgramCreate { program, vertex, fragment, interface, attributes: 0, uniforms: 0 })
+                Command::ProgramCreate(ProgramCreate {
+                    program,
+                    vertex,
+                    fragment,
+                    interface,
+                    attributes: 0,
+                    uniforms: 0,
+                    varyings: 0,
+                    mode: 0,
+                    blocks: 0,
+                })
             };
             c.push_program(dev, "glLinkProgram", create, [vec![b'v'], vec![b'f'], vec![0; table]]);
         }
@@ -350,4 +361,61 @@ fn a_relink_at_the_program_limit_reuses_its_own_name() {
     draw(&mut g);
     assert_eq!(sent_since(&mut g, from), [Command::ProgramUse { program: new }]);
     assert!(diags().is_empty());
+}
+
+#[test]
+fn es2_rendering_sends_the_same_stream_on_an_es3_context() {
+    // An ES 3.0 context runs every ES 2.0 call as an ES 2.0 context does:
+    // the executor receives the same records. The one difference is the
+    // texture swizzle, which only ES 3.0 has: there, a program making
+    // texture lookups also declares the fragment swizzle uniform, whose
+    // two elements the interface table names and each draw keeps current
+    // (the identity here), and its emitted text applies it.
+    const PLAIN: &str = "precision mediump float;\nuniform vec4 color;\nvoid main() { gl_FragColor = color; }\n";
+    let scene = |es3: bool, fs: &str| {
+        let (mut g, _) = if es3 { Gl::current_es3(4, 4) } else { Gl::current_pbuffer(4, 4) };
+        clear_color(&mut g, 0.25, 0.5, 0.75, 1.0);
+        clear(&mut g, GL_COLOR_BUFFER_BIT);
+        let (p, _) = program(&mut g, fs);
+        use_program(&mut g, p);
+        draw::draw_arrays(&mut g, 4 /* GL_TRIANGLES */, 0, 3);
+        let mut pixels = [0u8; 4 * 4 * 4];
+        unsafe { read_pixels(&mut g, 0, 0, 4, 4, GL_RGBA, GL_UNSIGNED_BYTE, pixels.as_mut_ptr().cast()) };
+        assert_eq!(get_error(&mut g), GL_NO_ERROR);
+        assert!(diags().is_empty());
+        // The buffer table's guest addresses are the test's own heap's.
+        let submits: Vec<(Vec<Command>, Vec<(u32, u32)>)> = g
+            .submits()
+            .into_iter()
+            .map(|(commands, buffers)| (commands, buffers.iter().map(|b| (b.len, b.access)).collect()))
+            .collect();
+        submits
+    };
+    let es2 = scene(false, PLAIN);
+    assert!(es2.iter().any(|(c, _)| c.iter().any(|c| matches!(c, Command::ProgramCreate(_)))));
+    assert_eq!(scene(true, PLAIN), es2);
+
+    let swizzle_location = prog::MAX_UNIFORM_LOCATIONS - 5;
+    let es2: Vec<Vec<Command>> = scene(false, FS).into_iter().map(|(c, _)| c).collect();
+    let mut swizzles = Vec::new();
+    let es3: Vec<Vec<Command>> = scene(true, FS)
+        .into_iter()
+        .map(|(commands, _)| {
+            commands
+                .into_iter()
+                .filter_map(|c| match c {
+                    Command::UniformData(u) if u.location == swizzle_location => {
+                        swizzles.push((u.count, u.type_, u.data));
+                        None
+                    }
+                    Command::ProgramCreate(p) => Some(Command::ProgramCreate(ProgramCreate { uniforms: p.uniforms - 2, ..p })),
+                    c => Some(c),
+                })
+                .collect()
+        })
+        .collect();
+    assert_eq!(es3, es2);
+    let mut identity = [0u32; uni::MAX_INLINE as usize];
+    identity[..8].copy_from_slice(&kandelo_glsl::pack_swizzles([kandelo_glsl::SWIZZLE_IDENTITY]));
+    assert_eq!(swizzles, [(2, uni::UNSIGNED_INT_VEC4, identity)]);
 }

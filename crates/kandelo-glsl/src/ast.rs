@@ -25,11 +25,11 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use crate::Stage;
+use crate::{Stage, Version};
 use crate::fold::Values;
 use crate::source::SourceLoc;
 use crate::symbol::{Symbol, Symbols};
-use crate::types::StructId;
+use crate::types::{Sampler, Scalar, StructId};
 
 /// A variable of the checked unit: an index into its variable table
 /// (`crate::check::Checked::variables`). The parser leaves
@@ -68,6 +68,8 @@ pub enum Target {
 #[derive(Clone, Debug)]
 pub struct TranslationUnit {
     pub stage: Stage,
+    /// The language version its `#version` line chose.
+    pub version: Version,
     pub decls: Vec<ExternalDeclaration>,
     /// The spellings the tree's [`Symbol`]s refer to.
     pub symbols: Symbols,
@@ -111,6 +113,38 @@ pub enum DeclarationKind {
         ty: TypeKind,
         ty_loc: SourceLoc,
     },
+    /// GLSL ES 3.00: `type_qualifier IDENTIFIER { members } [IDENTIFIER
+    /// [array]] ;`, an interface block (§4.3.7).
+    Block(Box<InterfaceBlock>),
+    /// GLSL ES 3.00: `type_qualifier ;`, which sets the default layout of
+    /// later blocks (`layout(std140) uniform;`, §4.3.8.3).
+    Default(Qualifier),
+}
+
+/// An interface block (GLSL ES 3.00 §4.3.7). ES 3.00 has uniform blocks
+/// only.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InterfaceBlock {
+    pub qualifier: Qualifier,
+    pub name: Name,
+    pub members: Vec<BlockMember>,
+    /// The instance name, and its array size if the block is an array.
+    pub instance: Option<Name>,
+    pub array_size: Option<ArraySize>,
+    /// The instance's variable, or [`VarId::NONE`] without an instance
+    /// name; set by the semantic phase.
+    pub var: VarId,
+}
+
+/// One member declaration of an interface block: its own layout
+/// qualifiers, a type and names.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlockMember {
+    /// The member's qualifier, if it has one: layout qualifiers and an
+    /// optional repeat of the block's storage qualifier.
+    pub qualifier: Option<Qualifier>,
+    pub ty: TypeSpecifier,
+    pub declarators: Vec<FieldDeclarator>,
 }
 
 /// `init_declarator_list`.
@@ -132,11 +166,20 @@ pub enum DeclarationHead {
     Invariant(SourceLoc),
 }
 
+/// `[ constant_expression ]`, or in GLSL ES 3.00 also `[ ]`, whose size
+/// an initializer or the constructed arguments give (§4.1.9).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ArraySize {
+    Sized(Box<Expr>),
+    /// The `[`.
+    Unsized(SourceLoc),
+}
+
 /// One `IDENTIFIER [ '[' constant_expression ']' ] [ = initializer ]`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Declarator {
     pub name: Name,
-    pub array_size: Option<Box<Expr>>,
+    pub array_size: Option<ArraySize>,
     pub initializer: Option<Box<Expr>>,
     /// The variable it declares; set by the semantic phase, [`VarId::NONE`]
     /// when the declaration was refused (or names an `invariant` target).
@@ -153,13 +196,38 @@ pub struct FullySpecifiedType {
     pub ty: TypeSpecifier,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// `type_qualifier`. GLSL ES 1.00 has a storage qualifier only; GLSL ES
+/// 3.00 adds layout, invariant, interpolation and centroid qualifiers,
+/// which come before the storage qualifier in that order (§4.7).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Qualifier {
-    pub kind: StorageQualifier,
+    /// `None` for a GLSL ES 3.00 block member qualified by layout
+    /// qualifiers only; a declaration always has one.
+    pub kind: Option<StorageQualifier>,
     pub loc: SourceLoc,
+    pub layout: Vec<LayoutId>,
+    /// GLSL ES 3.00's `invariant` (1.00 has
+    /// [`StorageQualifier::InvariantVarying`]).
+    pub invariant: bool,
+    pub interpolation: Option<Interpolation>,
+    pub centroid: bool,
 }
 
-/// `type_qualifier`.
+impl Qualifier {
+    /// A storage qualifier alone.
+    pub fn storage(kind: StorageQualifier, loc: SourceLoc) -> Qualifier {
+        Qualifier {
+            kind: Some(kind),
+            loc,
+            layout: Vec::new(),
+            invariant: false,
+            interpolation: None,
+            centroid: false,
+        }
+    }
+}
+
+/// The storage qualifiers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StorageQualifier {
     Const,
@@ -168,6 +236,25 @@ pub enum StorageQualifier {
     /// `invariant varying`.
     InvariantVarying,
     Uniform,
+    /// GLSL ES 3.00's `in`: a vertex input or fragment input.
+    In,
+    /// GLSL ES 3.00's `out`: a vertex output or fragment output.
+    Out,
+}
+
+/// GLSL ES 3.00's interpolation qualifiers (§4.3.9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Interpolation {
+    Smooth,
+    Flat,
+}
+
+/// One `layout_qualifier_id`: a name, and the integer constant after `=`
+/// if there is one (GLSL ES 3.00 §4.3.8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayoutId {
+    pub name: Name,
+    pub value: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -182,6 +269,8 @@ pub enum Precision {
 pub struct TypeSpecifier {
     pub precision: Option<Precision>,
     pub kind: TypeKind,
+    /// GLSL ES 3.00: the type is an array of `kind` (`float[3]`).
+    pub array_size: Option<ArraySize>,
     pub loc: SourceLoc,
 }
 
@@ -195,30 +284,23 @@ pub enum TypeKind {
     Named(Name),
 }
 
-/// The types a keyword names. The ones in `constructor_identifier` are
-/// also constructors.
+/// The types a keyword names. All but void and the samplers are also
+/// constructors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BasicType {
     Void,
-    Float,
-    Int,
-    Bool,
-    Vec2,
-    Vec3,
-    Vec4,
-    BVec2,
-    BVec3,
-    BVec4,
-    IVec2,
-    IVec3,
-    IVec4,
-    Mat2,
-    Mat3,
-    Mat4,
-    Sampler2D,
-    SamplerCube,
-    /// GL_OES_EGL_image_external.
-    SamplerExternalOes,
+    /// A scalar (one component) or a vector of 2, 3 or 4.
+    Vector(Scalar, u8),
+    /// Columns, then rows.
+    Matrix(u8, u8),
+    Sampler(Sampler),
+}
+
+impl BasicType {
+    pub const FLOAT: BasicType = BasicType::Vector(Scalar::Float, 1);
+    pub const INT: BasicType = BasicType::Vector(Scalar::Int, 1);
+    pub const VEC2: BasicType = BasicType::Vector(Scalar::Float, 2);
+    pub const VEC4: BasicType = BasicType::Vector(Scalar::Float, 4);
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -241,7 +323,7 @@ pub struct StructField {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FieldDeclarator {
     pub name: Name,
-    pub array_size: Option<Box<Expr>>,
+    pub array_size: Option<ArraySize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -266,7 +348,7 @@ pub struct Parameter {
     pub direction: Option<ParameterDirection>,
     pub ty: TypeSpecifier,
     pub name: Option<Name>,
-    pub array_size: Option<Box<Expr>>,
+    pub array_size: Option<ArraySize>,
     pub loc: SourceLoc,
     /// The parameter's variable in a function definition; set by the
     /// semantic phase, [`VarId::NONE`] in a prototype.
@@ -340,6 +422,17 @@ pub enum StmtKind {
     Break,
     Return(Option<Box<Expr>>),
     Discard,
+    /// GLSL ES 3.00: `switch ( expression ) { statements }` (§6.2). The
+    /// body is a scope whose statements include the labels.
+    Switch {
+        selector: Box<Expr>,
+        /// Boxed, so a statement stays as small as a compound one.
+        body: Box<Block>,
+    },
+    /// GLSL ES 3.00: `case constant_expression :`.
+    Case(Box<Expr>),
+    /// GLSL ES 3.00: `default :`.
+    Default,
 }
 
 /// One `if ( condition ) statement` of an [`StmtKind::If`].
@@ -387,6 +480,8 @@ pub enum ExprKind {
     /// suffix), at most 2^32 - 1. The semantic phase decides how a value
     /// above `i32::MAX` is read.
     IntConstant(u32),
+    /// GLSL ES 3.00: a literal with a `u` or `U` suffix.
+    UintConstant(u32),
     /// The literal rounded to the nearest `f32` (§4.1.4).
     FloatConstant(f32),
     BoolConstant(bool),
@@ -406,6 +501,9 @@ pub enum ExprKind {
     /// `expression , assignment_expression`, flattened: the operands of a
     /// sequence, at least two, evaluated left to right.
     Comma(Vec<Expr>),
+    /// GLSL ES 3.00: `postfix_expression . length ( )`, an array's size
+    /// (§5.9).
+    Length(Box<Expr>),
 }
 
 /// Whether a subscript's index is a constant expression (§5.10), as the
@@ -444,6 +542,9 @@ pub struct Link {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Call {
     pub callee: Callee,
+    /// GLSL ES 3.00: the callee is an array type's constructor
+    /// (`float[3](...)`, §5.4.4), of this size.
+    pub array_size: Option<ArraySize>,
     /// `f()` and `f(void)` both have none.
     pub args: Vec<Expr>,
     pub target: Target,
@@ -466,14 +567,17 @@ pub enum UnaryOp {
     PreDecrement,
     PostIncrement,
     PostDecrement,
+    /// GLSL ES 3.00's `~`.
+    BitNot,
 }
 
-/// The binary operators GLSL ES 1.00 defines; `%`, `&`, `|`, `^`, `<<`
-/// and `>>` are reserved, and the parser refuses them.
+/// The binary operators. GLSL ES 1.00 reserves `%`, `&`, `|`, `^`, `<<`
+/// and `>>`, and its parser refuses them; GLSL ES 3.00 defines them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BinaryOp {
     Multiply,
     Divide,
+    Modulo,
     Add,
     Subtract,
     Less,
@@ -485,10 +589,15 @@ pub enum BinaryOp {
     LogicalAnd,
     LogicalXor,
     LogicalOr,
+    ShiftLeft,
+    ShiftRight,
+    BitAnd,
+    BitXor,
+    BitOr,
 }
 
-/// The assignment operators; `%=`, `<<=`, `>>=`, `&=`, `^=` and `|=` are
-/// reserved, and the parser refuses them.
+/// The assignment operators. GLSL ES 1.00 reserves `%=`, `<<=`, `>>=`,
+/// `&=`, `^=` and `|=`; GLSL ES 3.00 defines them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AssignOp {
     Assign,
@@ -496,4 +605,10 @@ pub enum AssignOp {
     Divide,
     Add,
     Subtract,
+    Modulo,
+    ShiftLeft,
+    ShiftRight,
+    BitAnd,
+    BitXor,
+    BitOr,
 }

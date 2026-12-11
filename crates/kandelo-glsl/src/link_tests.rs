@@ -4,11 +4,11 @@ use alloc::vec::Vec;
 
 use super::*;
 use crate::reflect::gl;
-use crate::{Stage, compile};
+use crate::{Stage, Version, compile};
 
 #[track_caller]
 fn shader(stage: Stage, src: &str) -> CompiledShader {
-    let c = compile(stage, &[src]);
+    let c = compile(stage, Version::V100, &[src]);
     assert!(c.ok(), "expected {src:?} to compile:\n{}", c.log());
     c
 }
@@ -31,6 +31,7 @@ fn link_with(v: &str, f: &str, bindings: &[(&str, u32)]) -> LinkedProgram {
         vertex: &v,
         fragment: &f,
         attrib_bindings: &bindings,
+        feedback: Default::default(),
     })
 }
 
@@ -71,12 +72,13 @@ fn fails(v: &str, f: &str, fragment: &str) {
 fn shaders_must_compile_and_match_their_stages() {
     let v = shader(Stage::Vertex, &vs("", ""));
     let f = shader(Stage::Fragment, &fs("", ""));
-    let bad = compile(Stage::Fragment, &["void main() { x; }"]);
+    let bad = compile(Stage::Fragment, Version::V100, &["void main() { x; }"]);
     assert!(!bad.ok());
     let p = link(LinkInput {
         vertex: &v,
         fragment: &bad,
         attrib_bindings: &[],
+        feedback: Default::default(),
     });
     assert!(!p.ok());
     assert!(p.log().contains("did not compile"), "{}", p.log());
@@ -84,6 +86,7 @@ fn shaders_must_compile_and_match_their_stages() {
         vertex: &f,
         fragment: &v,
         attrib_bindings: &[],
+        feedback: Default::default(),
     });
     assert!(!p.ok());
     assert!(p.log().contains("not a vertex shader"), "{}", p.log());
@@ -92,6 +95,7 @@ fn shaders_must_compile_and_match_their_stages() {
             vertex: &v,
             fragment: &f,
             attrib_bindings: &[],
+            feedback: Default::default(),
         })
         .ok()
     );
@@ -744,4 +748,76 @@ fn structures_nested_beyond_webgl_limit_fail_to_link() {
         ),
         &fs("", ""),
     );
+}
+
+fn link_300(v: &str, f: &str) -> LinkedProgram {
+    let v = compile(Stage::Vertex, Version::V300, &[v]);
+    let f = compile(Stage::Fragment, Version::V300, &[f]);
+    assert!(v.ok() && f.ok(), "{}\n{}", v.log(), f.log());
+    let p = link(LinkInput {
+        vertex: &v,
+        fragment: &f,
+        attrib_bindings: &[],
+        feedback: Default::default(),
+    });
+    assert!(p.ok(), "{}", p.log());
+    p
+}
+
+#[test]
+fn fragment_outputs_and_their_locations() {
+    let v = "#version 300 es\nvoid main() { gl_Position = vec4(0.0); }\n";
+    let p = link_300(
+        v,
+        "#version 300 es\nprecision mediump float;\n\
+         layout(location = 1) out vec4 colors[2];\n\
+         layout(location = 0) out uvec4 id;\n\
+         layout(location = 3) out vec4 unused;\n\
+         void main() { colors[0] = vec4(0.0); colors[1] = vec4(1.0); id = uvec4(1u); }\n",
+    );
+    assert_eq!(
+        p.outputs,
+        [
+            FragOutput {
+                name: "colors".into(),
+                ty: gl::FLOAT_VEC4,
+                array: Some(2),
+                location: 1
+            },
+            FragOutput {
+                name: "id".into(),
+                ty: gl::UNSIGNED_INT_VEC4,
+                array: None,
+                location: 0
+            },
+        ]
+    );
+    for (name, location) in [
+        ("colors", 1),
+        ("colors[0]", 1),
+        ("colors[1]", 2),
+        ("colors[2]", -1),
+        ("colors[01]", -1),
+        ("colors[+1]", -1),
+        ("colors[]", -1),
+        ("id", 0),
+        ("id[0]", -1),
+        ("unused", -1),
+        ("gl_FragColor", -1),
+    ] {
+        assert_eq!(p.frag_data_location(name), location, "{name}");
+    }
+
+    // A lone output without a location is at location 0.
+    let p = link_300(
+        v,
+        "#version 300 es\nprecision mediump float;\nout vec4 color;\n\
+         void main() { color = vec4(1.0); }\n",
+    );
+    assert_eq!(p.frag_data_location("color"), 0);
+
+    // GLSL ES 1.00 programs have none.
+    let p = links(&vs("", ""), &fs("", "gl_FragColor = vec4(1.0);"));
+    assert!(p.outputs.is_empty());
+    assert_eq!(p.frag_data_location("gl_FragColor"), -1);
 }

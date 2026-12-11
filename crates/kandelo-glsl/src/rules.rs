@@ -19,11 +19,13 @@
 use alloc::format;
 use alloc::vec::Vec;
 
-use crate::Stage;
+use alloc::collections::BTreeSet;
+
 use crate::ast::*;
 use crate::check::Checker;
 use crate::scope::Entry;
 use crate::types::Type;
+use crate::{Stage, Version};
 
 impl Checker<'_> {
     // ---- Jumps (§6.1, §6.4) ---------------------------------------------
@@ -32,13 +34,15 @@ impl Checker<'_> {
     /// value was checked.
     pub(crate) fn jump(&mut self, s: &Stmt) {
         match &s.kind {
-            StmtKind::Break | StmtKind::Continue if self.loops == 0 => {
-                let what = if s.kind == StmtKind::Break {
-                    "break"
-                } else {
-                    "continue"
+            StmtKind::Continue if self.loops == 0 => {
+                self.error(s.loc, "'continue' can be used only in a loop (§6.4)");
+            }
+            StmtKind::Break if self.loops == 0 && self.switches == 0 => {
+                let message = match self.version {
+                    Version::V100 => "'break' can be used only in a loop (§6.4)",
+                    Version::V300 => "'break' can be used only in a loop or a switch (§6.4)",
                 };
-                self.error(s.loc, format!("'{what}' can be used only in a loop (§6.4)"));
+                self.error(s.loc, message);
             }
             StmtKind::Discard if self.stage == Stage::Vertex => {
                 self.error(
@@ -81,6 +85,91 @@ impl Checker<'_> {
             }
             _ => {}
         }
+    }
+
+    // ---- switch (GLSL ES 3.00 §6.2) ----------------------------------------
+
+    /// `switch (selector) { body }`: the selector is a scalar int or uint,
+    /// and the body a scope whose first statement is a label and whose
+    /// last is not. Each `case` label is a constant expression of the
+    /// selector's type, its value distinct from the others'; at most one
+    /// `default` label.
+    pub(crate) fn switch(&mut self, selector: &mut Expr, body: &mut Block) {
+        let ty = self.expr(selector);
+        let valid = ty == Type::INT || ty == Type::UINT;
+        if !ty.is_error() && !valid {
+            let message = format!(
+                "the expression of a switch must be a scalar int or uint, not {} (§6.2)",
+                self.type_name(ty)
+            );
+            self.error(selector.loc, message);
+        }
+        let is_label = |s: &Stmt| matches!(s.kind, StmtKind::Case(_) | StmtKind::Default);
+        match body.stmts.first() {
+            Some(first) if !is_label(first) => {
+                self.error(
+                    first.loc,
+                    "a switch body must begin with a case or default label (§6.2)",
+                );
+            }
+            _ => {}
+        }
+        if let Some(last) = body.stmts.last() {
+            if is_label(last) {
+                self.error(
+                    last.loc,
+                    "a case or default label must be followed by a statement (§6.2)",
+                );
+            }
+        }
+        self.scopes.push();
+        self.switches += 1;
+        let mut values = BTreeSet::new();
+        let mut default = false;
+        for s in &mut body.stmts {
+            if self.diags.full() {
+                break;
+            }
+            match &mut s.kind {
+                StmtKind::Case(value) => {
+                    let label = self.expr(value);
+                    if label.is_error() || ty.is_error() || !valid {
+                        continue;
+                    }
+                    if label != ty {
+                        let message = format!(
+                            "a case label of a switch on {} must be {} too, not {} (§6.2)",
+                            self.type_name(ty),
+                            self.type_name(ty),
+                            self.type_name(label)
+                        );
+                        self.error(value.loc, message);
+                        continue;
+                    }
+                    let Some(v) = self.constant(value).and_then(|v| v.first()?.as_integer()) else {
+                        self.error(
+                            value.loc,
+                            "a case label must be a constant expression (§6.2)",
+                        );
+                        continue;
+                    };
+                    if !values.insert(v) {
+                        self.error(
+                            value.loc,
+                            format!("case label {v} appears twice in one switch (§6.2)"),
+                        );
+                    }
+                }
+                StmtKind::Default => {
+                    if core::mem::replace(&mut default, true) {
+                        self.error(s.loc, "a switch can have only one default label (§6.2)");
+                    }
+                }
+                _ => self.statement(s),
+            }
+        }
+        self.switches -= 1;
+        self.scopes.pop();
     }
 
     // ---- Loop indices (§A.4) --------------------------------------------
@@ -190,6 +279,17 @@ impl Checker<'_> {
         if !base_ty.is_array() || !self.types.contains_sampler(base_ty.element()) {
             return;
         }
+        if self.version == Version::V300 {
+            // GLSL ES 3.00 §4.1.7: sampler arrays take only constant
+            // integral expressions.
+            let message = format!(
+                "a sampler array ({}) can be indexed only with a constant integral expression \
+                 (§4.1.7)",
+                self.type_name(base_ty)
+            );
+            self.error(index.loc, message);
+            return;
+        }
         let mut loops = Vec::new();
         if self.constant_index(index, &mut loops) {
             for l in loops {
@@ -211,9 +311,11 @@ impl Checker<'_> {
     /// positions of the loop indices it uses to `loops`.
     fn constant_index(&mut self, e: &Expr, loops: &mut Vec<usize>) -> bool {
         match &e.kind {
-            ExprKind::IntConstant(_) | ExprKind::FloatConstant(_) | ExprKind::BoolConstant(_) => {
-                true
-            }
+            ExprKind::IntConstant(_)
+            | ExprKind::UintConstant(_)
+            | ExprKind::FloatConstant(_)
+            | ExprKind::BoolConstant(_)
+            | ExprKind::Length(_) => true,
             ExprKind::Identifier(_, id) => {
                 if *id == VarId::NONE {
                     return false;
@@ -253,10 +355,7 @@ impl Checker<'_> {
             ExprKind::Call(call) => {
                 let pure = match call.target {
                     Target::Constructor => true,
-                    Target::Builtin(id) => !crate::builtins::BuiltinId(id)
-                        .template()
-                        .name
-                        .starts_with("texture"),
+                    Target::Builtin(id) => !crate::builtins::BuiltinId(id).template().is_texture(),
                     _ => false,
                 };
                 pure && call.args.iter().all(|a| self.constant_index(a, loops))

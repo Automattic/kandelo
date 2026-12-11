@@ -10,12 +10,12 @@ use core::fmt::Write;
 
 use super::Attributes;
 use super::names::LongNames;
-use crate::Stage;
 use crate::ast::*;
+use crate::{Stage, Version};
 use crate::check::Checked;
 use crate::fold::Value;
 use crate::scope::{Storage, Variable};
-use crate::types::{Base, Scalar, StructId, Type};
+use crate::types::{Base, Dim, StructId, Type};
 
 /// How the fragment shader's output is written.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -27,6 +27,10 @@ pub(super) enum FragOut {
     /// `gl_FragData` is the temporary `_gFragData`, copied to the output
     /// `_gFragOut` by the wrapper `main`.
     Data,
+    /// GLSL ES 3.00's own outputs: each is a plain variable, copied by
+    /// the wrapper `main` to `_gOut<location>`, the output declared at
+    /// its location.
+    Outputs,
 }
 
 /// A forwarder function: what WebGL 2 refuses as an operand of `,` or a
@@ -81,6 +85,37 @@ pub(super) struct Emitter<'a> {
     /// type or builds a value of it (`_gsgl_DepthRangeParameters`), so the
     /// header must define it.
     depth_struct: Cell<bool>,
+    /// Whether the stage applies texture swizzle (an OpenGL ES 3.0
+    /// context compiled it; see the module documentation of [`super`]).
+    pub(super) swizzle: bool,
+    /// The index of each sampler-holding uniform's first sampler element
+    /// ([`sampler_roots`]).
+    sampler_bases: BTreeMap<VarId, u64>,
+    /// The `_gSwz` overloads the text calls, by [`SWZ_TYPES`] bit.
+    pub(super) swizzles: u8,
+}
+
+/// The result types of the `_gSwz` overloads: what a lookup returns, the
+/// type its swizzle selects among, and the 0 and 1 of that type. A shadow
+/// lookup's float is `(r, 0, 0, 1)` swizzled, of which only the first
+/// component is returned (OpenGL ES 3.0.6 §3.9.2.1).
+pub(super) const SWZ_TYPES: [(&str, &str, &str, &str); 4] = [
+    ("vec4", "float", "0.0", "1.0"),
+    ("ivec4", "int", "0", "1"),
+    ("uvec4", "uint", "0u", "1u"),
+    ("float", "float", "0.0", "1.0"),
+];
+
+/// The uniforms of a stage whose types hold samplers and that the stage
+/// uses (and so declares), in declaration order: the stage's sampler
+/// elements are indexed through them in turn, each uniform's in its
+/// type's leaf order. The linker counts the same elements against the
+/// stage's texture image units, so there are at most 16.
+pub(super) fn sampler_roots(c: &Checked) -> impl Iterator<Item = (VarId, &Variable)> + '_ {
+    c.variables.iter().enumerate().filter_map(move |(i, v)| {
+        let root = v.global && !v.builtin && v.used && v.storage == Storage::Uniform && c.types.contains_sampler(v.ty);
+        root.then_some((VarId(i as u32), v))
+    })
 }
 
 /// `gl_DepthRangeParameters` (GLSL ES 1.00 §7.5) as the emitter defines
@@ -95,14 +130,28 @@ pub(crate) struct Nesting {
     pub(crate) loc: crate::source::SourceLoc,
 }
 
-/// Emits one shader, and reports its most deeply nested structure.
+/// The built-in outputs a program's transform feedback captures, which
+/// the vertex wrapper copies into hidden outputs before it changes them
+/// (`super::XFB_POSITION`, `super::XFB_POINT_SIZE`).
+#[derive(Clone, Copy, Default)]
+pub(super) struct Capture {
+    pub(super) position: bool,
+    pub(super) point_size: bool,
+}
+
+/// Emits one shader, and reports its most deeply nested structure and
+/// whether it declares its swizzle uniform. `context` is the newest
+/// version the context that compiled it accepts; `capture` applies to a
+/// vertex shader only.
 pub(super) fn emit(
     stage: Stage,
+    context: Version,
     unit: &TranslationUnit,
     c: &Checked,
     long: &LongNames,
     attributes: &Attributes,
-) -> (String, Option<Nesting>) {
+    capture: Capture,
+) -> (String, Option<Nesting>, bool) {
     let mut e = Emitter {
         stage,
         unit,
@@ -122,6 +171,9 @@ pub(super) fn emit(
         helper_text: String::new(),
         indent: 0,
         depth_struct: Cell::new(false),
+        swizzle: context == Version::V300,
+        sampler_bases: BTreeMap::new(),
+        swizzles: 0,
     };
     e.plan();
     let mut out = String::from("#version 300 es\n");
@@ -134,10 +186,13 @@ pub(super) fn emit(
         }
     }
     let color = match e.frag {
-        FragOut::None => None,
+        FragOut::None | FragOut::Outputs => None,
         FragOut::Color => Some("_gFragColor"),
         FragOut::Data => Some("_gFragData[0]"),
     };
+    if e.frag == FragOut::Outputs {
+        e.output_main(&mut out);
+    }
     if let Some(color) = color {
         // Ruling F12: the driver folds a constant source RGB factor WebGL
         // refuses into _gBlendSrc and blends with ONE (else it holds 1s).
@@ -158,7 +213,23 @@ pub(super) fn emit(
         // range ordered and _gDepth.w = -1. Negating clip z maps z_c/w_c
         // to window z (f - n)/2 * z + (n + f)/2 with GLES's n and f
         // (§2.12.1); clipping (§2.12) is symmetric in z.
-        let _ = write!(out, "void main() {{\n  _kmain();\n  gl_Position.z *= {}.w;\n", super::DEPTH_UNIFORM);
+        // Transform feedback captures what the shader wrote (OpenGL ES
+        // 3.0.6 §2.15.2), so a captured built-in is copied before the flips
+        // and the clamp below change it.
+        if capture.position {
+            let _ = write!(out, "out highp vec4 {};\n", super::XFB_POSITION);
+        }
+        if capture.point_size {
+            let _ = write!(out, "out highp float {};\n", super::XFB_POINT_SIZE);
+        }
+        out.push_str("void main() {\n  _kmain();\n");
+        if capture.position {
+            let _ = write!(out, "  {} = gl_Position;\n", super::XFB_POSITION);
+        }
+        if capture.point_size {
+            let _ = write!(out, "  {} = gl_PointSize;\n", super::XFB_POINT_SIZE);
+        }
+        let _ = write!(out, "  gl_Position.z *= {}.w;\n", super::DEPTH_UNIFORM);
         // Slice 5 ruling G9: a window surface is drawn y-flipped, as its
         // DRM buffer is stored top row first (`FLIP_UNIFORM`).
         let _ = write!(out, "  gl_Position.y *= {}.x;\n", super::FLIP_UNIFORM);
@@ -169,6 +240,10 @@ pub(super) fn emit(
             let _ = write!(out, "  gl_PointSize = clamp(gl_PointSize, {lo:?}, {hi:?});\n");
         }
         out.push_str("}\n");
+    }
+    if e.swizzles != 0 {
+        let text = e.swizzle_header();
+        out.insert_str(header_end, &text);
     }
     if e.depth_struct.get() {
         out.insert_str(
@@ -186,7 +261,7 @@ pub(super) fn emit(
             loc: def.loc,
         }
     });
-    (out, nesting)
+    (out, nesting, e.swizzles != 0)
 }
 
 /// The FNV-1a hash of `s`, 64 bits.
@@ -304,6 +379,12 @@ impl Emitter<'_> {
             self.struct_shared.push(shared);
         }
 
+        let mut next = 0u64;
+        for (id, v) in sampler_roots(self.c) {
+            self.sampler_bases.insert(id, next);
+            next = next.saturating_add(self.c.types.samplers(v.ty));
+        }
+
         // Functions main reaches (§6.1: the static call graph).
         let funcs = &self.c.functions;
         self.reachable = alloc::vec![false; funcs.len()];
@@ -356,7 +437,9 @@ impl Emitter<'_> {
             };
             let data = builtin("gl_FragData");
             let color = builtin("gl_FragColor");
-            self.frag = if data.is_some_and(|v| v.written) {
+            self.frag = if self.outputs().next().is_some() {
+                FragOut::Outputs
+            } else if data.is_some_and(|v| v.written) {
                 FragOut::Data
             } else if color.is_some_and(|v| v.used) {
                 FragOut::Color
@@ -412,13 +495,31 @@ impl Emitter<'_> {
                     .variables
                     .iter()
                     .any(|v| v.builtin && v.used && self.sym(v.name) == "gl_FragColor");
-                if self.frag != FragOut::None {
+                let blended = match self.frag {
+                    FragOut::None => false,
+                    FragOut::Outputs => self.outputs().any(|v| is_float(v.ty)),
+                    FragOut::Color | FragOut::Data => true,
+                };
+                if blended {
                     // The driver's blend uniform (ruling F12), read by the
-                    // wrapper main.
+                    // wrapper main for each float output.
                     let _ = writeln!(out, "uniform highp vec4 {};", super::BLEND_UNIFORM);
                 }
                 match self.frag {
                     FragOut::None => {}
+                    FragOut::Outputs => {
+                        // Each user output, at its location: a single
+                        // output without one takes location 0
+                        // (§4.3.8.2).
+                        let outputs: Vec<&Variable> = self.outputs().collect();
+                        for v in outputs {
+                            let at = v.location.unwrap_or(0);
+                            let mut decl = String::new();
+                            self.declaration(v.ty, v.precision, &format!("_gOut{at}"), &mut decl);
+                            let invariant = if v.invariant { "invariant " } else { "" };
+                            let _ = writeln!(out, "{invariant}layout(location={at}) out {decl};");
+                        }
+                    }
                     FragOut::Color => {
                         out.push_str("highp vec4 _gFragColor;\n");
                         out.push_str("layout(location=0) out highp vec4 _gFragOut;\n");
@@ -434,6 +535,61 @@ impl Emitter<'_> {
                 }
             }
         }
+    }
+
+    /// The fragment shader's own outputs (GLSL ES 3.00 `out`).
+    fn outputs(&self) -> impl Iterator<Item = &Variable> + '_ {
+        self.c
+            .variables
+            .iter()
+            .filter(|v| !v.builtin && v.storage == Storage::Output)
+    }
+
+    /// The wrapper `main` of a fragment shader with GLSL ES 3.00 outputs:
+    /// the user's `main`, then each output's value copied to the output
+    /// declared at its location. A float output is the color GL blends
+    /// into its own draw buffer, so it is clamped to [0, 1] where bit L of
+    /// `_gFlip.z` says draw buffer L is fixed-point (OpenGL ES 3.0.6
+    /// §4.1.7) and left alone for a floating-point one, then scaled by the
+    /// driver's blend factor, as `gl_FragColor` is; GL neither clamps nor
+    /// blends an integer one (§4.1.7, §4.1.8), which is copied unchanged.
+    /// The mask is a small integer held exactly in a float.
+    fn output_main(&self, out: &mut String) {
+        out.push_str("void main() {\n  _kmain();\n");
+        for v in self.outputs() {
+            let at = v.location.unwrap_or(0);
+            let mut name = String::new();
+            self.long.user(&mut name, self.sym(v.name));
+            let element = v.ty.element();
+            let float = is_float(element);
+            let swizzle = match element.base {
+                Base::Vector(_, 2) => ".xy",
+                Base::Vector(_, 3) => ".xyz",
+                Base::Vector(_, _) => "",
+                _ => ".x",
+            };
+            let indices: Vec<Option<u32>> = match v.ty.array {
+                Some(n) => (0..n).map(Some).collect(),
+                None => alloc::vec![None],
+            };
+            for i in indices {
+                let index = i.map(|i| format!("[{i}]")).unwrap_or_default();
+                if float {
+                    let value = format!("{name}{index}");
+                    let scale = (1u32 << (at + i.unwrap_or(0)).min(31)) as f32;
+                    let _ = writeln!(
+                        out,
+                        "  _gOut{at}{index} = (mod(floor({f}.z / {scale:?}), 2.0) != 0.0 ? clamp({value}, 0.0, 1.0) \
+                         : {value}) * {}{swizzle};",
+                        super::BLEND_UNIFORM,
+                        f = super::FLIP_UNIFORM,
+                    );
+                } else {
+                    let _ = writeln!(out, "  _gOut{at}{index} = {name}{index};");
+                }
+            }
+        }
+        out.push_str("}\n");
     }
 
     // ---- Names and types --------------------------------------------------
@@ -489,28 +645,15 @@ impl Emitter<'_> {
         match ty.base {
             Base::Void => out.push_str("void"),
             Base::Error => out.push_str("<error>"),
-            Base::Scalar(Scalar::Float) => out.push_str("float"),
-            Base::Scalar(Scalar::Int) => out.push_str("int"),
-            Base::Scalar(Scalar::Bool) => out.push_str("bool"),
-            Base::Vector(s, n) => {
-                let p = match s {
-                    Scalar::Float => "",
-                    Scalar::Int => "i",
-                    Scalar::Bool => "b",
-                };
-                let _ = write!(out, "{p}vec{n}");
-            }
-            Base::Matrix(n) => {
-                let _ = write!(out, "mat{n}");
-            }
-            Base::Sampler2D => out.push_str("sampler2D"),
-            Base::SamplerCube => out.push_str("samplerCube"),
             // WebGL 2 has no external textures: the driver makes every
             // external texture a 2D texture of one RGBA plane
             // (kandelo-gl `gles::texture::exec_target`), sampled as a
             // sampler2D, which is all GL_OES_EGL_image_external's
             // sampling of an RGB image is.
-            Base::SamplerExternal => out.push_str("sampler2D"),
+            Base::Sampler(s) if s.dim == Dim::External => out.push_str("sampler2D"),
+            Base::Scalar(_) | Base::Vector(..) | Base::Matrix(..) | Base::Sampler(_) => {
+                out.push_str(&ty.base.basic_name().expect("a basic type"));
+            }
             Base::Struct(id) => {
                 let name = &self.struct_names[id.0 as usize];
                 if name == DEPTH_STRUCT {
@@ -518,6 +661,15 @@ impl Emitter<'_> {
                 }
                 out.push_str(name);
             }
+        }
+    }
+
+    /// A type as a constructor or a GLSL ES 3.00 return type names it:
+    /// an array's size follows its element type (`float[3]`).
+    pub(super) fn array_type_name(&self, ty: Type, out: &mut String) {
+        self.type_name(ty, out);
+        if let Some(n) = ty.array {
+            let _ = write!(out, "[{n}]");
         }
     }
 
@@ -583,18 +735,29 @@ impl Emitter<'_> {
     // ---- Constants --------------------------------------------------------
 
     /// A folded value of type `ty` as GLSL ES 3.00 text: literals and
-    /// constructors, structures walked with an explicit stack.
+    /// constructors, structures and arrays walked with an explicit stack.
     pub(super) fn value(&self, ty: Type, values: &[Value], out: &mut String) {
+        /// An aggregate being written: a structure and its next field, or
+        /// an array's element type, its length and its next element.
+        enum Frame {
+            Struct(StructId, usize),
+            Array(Type, u32, u32),
+        }
         let mut it = values.iter().copied();
-        let mut stack: Vec<(StructId, usize)> = Vec::new();
+        let mut stack: Vec<Frame> = Vec::new();
         let mut next = Some(ty);
         loop {
             if let Some(t) = next.take() {
-                match t.base {
-                    Base::Struct(id) => {
+                match (t.base, t.array) {
+                    (_, Some(n)) => {
+                        self.array_type_name(t, out);
+                        out.push('(');
+                        stack.push(Frame::Array(t.element(), n, 0));
+                    }
+                    (Base::Struct(id), None) => {
                         out.push_str(&self.struct_names[id.0 as usize]);
                         out.push('(');
-                        stack.push((id, 0));
+                        stack.push(Frame::Struct(id, 0));
                     }
                     _ => {
                         let n = t.components().unwrap_or(1);
@@ -620,13 +783,31 @@ impl Emitter<'_> {
             let Some(top) = stack.last_mut() else {
                 break;
             };
-            let fields = &self.c.types.get_struct(top.0).fields;
-            if top.1 < fields.len() {
-                if top.1 > 0 {
+            let (first, more) = match top {
+                Frame::Struct(id, i) => {
+                    let fields = &self.c.types.get_struct(*id).fields;
+                    let more = *i < fields.len();
+                    if more {
+                        next = Some(fields[*i].ty);
+                    }
+                    (*i == 0, more)
+                }
+                Frame::Array(element, n, i) => {
+                    let more = *i < *n;
+                    if more {
+                        next = Some(*element);
+                    }
+                    (*i == 0, more)
+                }
+            };
+            if more {
+                if !first {
                     out.push_str(", ");
                 }
-                next = Some(fields[top.1].ty);
-                top.1 += 1;
+                match top {
+                    Frame::Struct(_, i) => *i += 1,
+                    Frame::Array(_, _, i) => *i += 1,
+                }
             } else {
                 out.push(')');
                 stack.pop();
@@ -708,7 +889,45 @@ impl Emitter<'_> {
                     }
                 }
             }
+            DeclarationKind::Block(b) => self.uniform_block(b, out),
+            // Every block is declared with its own layout.
+            DeclarationKind::Default(_) => {}
         }
+    }
+
+    /// An active uniform block, declared `std140` (see [`crate::layout`]),
+    /// each member with its matrix order.
+    fn uniform_block(&self, b: &InterfaceBlock, out: &mut String) {
+        let Some(index) = self.c.blocks.iter().position(|x| x.name == b.name.sym) else {
+            return;
+        };
+        if !self.c.block_active(index) {
+            return;
+        }
+        let block = &self.c.blocks[index];
+        out.push_str("layout(std140) uniform ");
+        self.long.user(out, self.sym(block.name));
+        out.push_str(" {\n");
+        for m in &block.members {
+            out.push_str(if m.row_major {
+                "  layout(row_major) "
+            } else {
+                "  "
+            });
+            let mut name = String::new();
+            self.field_name(m.name, &mut name);
+            self.declaration(m.ty, m.precision, &name, out);
+            out.push_str(";\n");
+        }
+        out.push('}');
+        if let Some(instance) = block.instance {
+            out.push(' ');
+            self.long.user(out, self.sym(instance));
+            if let Some(n) = block.array {
+                let _ = write!(out, "[{n}]");
+            }
+        }
+        out.push_str(";\n");
     }
 
     /// One global variable, in its own declaration.
@@ -737,18 +956,29 @@ impl Emitter<'_> {
                     }
                 }
             }
-            Storage::Varying => match self.stage {
-                Stage::Vertex if v.invariant => {
-                    let _ = writeln!(out, "invariant out {decl};");
+            Storage::Varying => {
+                // GLSL ES 3.00's qualifier order: invariance, then
+                // interpolation, then storage (§4.7).
+                let mut q = String::new();
+                if v.interpolation == Some(Interpolation::Flat) {
+                    q.push_str("flat ");
                 }
-                Stage::Vertex => {
-                    let _ = writeln!(out, "out {decl};");
+                if v.centroid {
+                    q.push_str("centroid ");
                 }
-                Stage::Fragment if v.used => {
-                    let _ = writeln!(out, "in {decl};");
+                match self.stage {
+                    Stage::Vertex if v.invariant => {
+                        let _ = writeln!(out, "invariant {q}out {decl};");
+                    }
+                    Stage::Vertex => {
+                        let _ = writeln!(out, "{q}out {decl};");
+                    }
+                    Stage::Fragment if v.used => {
+                        let _ = writeln!(out, "{q}in {decl};");
+                    }
+                    Stage::Fragment => {}
                 }
-                Stage::Fragment => {}
-            },
+            }
             Storage::Uniform => {
                 if v.used {
                     let _ = writeln!(out, "uniform {decl};");
@@ -786,7 +1016,7 @@ impl Emitter<'_> {
             out.push_str(precision_text(prec));
             out.push(' ');
         }
-        self.type_name(f.ret, out);
+        self.array_type_name(f.ret, out);
         let _ = write!(out, " {name}(");
         for (i, param) in f.params.iter().enumerate() {
             if i > 0 {
@@ -812,8 +1042,122 @@ impl Emitter<'_> {
             } else {
                 self.declaration(param.ty, param.precision, &pname, out);
             }
+            // The index of its first sampler element, which its lookups
+            // and calls index from (`sampler_index`).
+            if self.swizzle && self.c.types.contains_sampler(param.ty) {
+                out.push_str(", highp int");
+                if let Some(var) = p.params.get(i).map(|q| q.var).filter(|&v| v != VarId::NONE) {
+                    let _ = write!(out, " _gk{}", var.0);
+                }
+            }
         }
         out.push(')');
+    }
+
+    /// The swizzle uniform and the `_gSwz` overloads the text calls, for
+    /// the header. `_gSwzCode(k)` is the code of the sampler element of
+    /// index `k` (`super::pack_swizzles`); each `_gSwz(v, k)` selects
+    /// every component of its result from `v`'s four, 0 and 1. The code's
+    /// selectors are 0 to 5; the array has 8 entries so that any 3 bits
+    /// select one.
+    fn swizzle_header(&self) -> String {
+        let u = super::SWIZZLE_UNIFORMS[(self.stage == Stage::Fragment) as usize];
+        let n = super::SWIZZLE_VECTORS;
+        let mut t = String::new();
+        let _ = writeln!(t, "uniform highp uvec4 {u}[{n}];");
+        let _ = writeln!(
+            t,
+            "highp uint _gSwzCode(highp int k) {{\n  return {u}[k >> 3][(k >> 1) & 3] >> uint((k & 1) * 16);\n}}"
+        );
+        for (bit, (ret, scalar, zero, one)) in SWZ_TYPES.iter().enumerate() {
+            if self.swizzles & (1 << bit) == 0 {
+                continue;
+            }
+            let _ = write!(t, "highp {ret} _gSwz(highp {ret} v, highp int k) {{\n  highp uint c = _gSwzCode(k);\n");
+            if *ret == "float" {
+                let _ = write!(
+                    t,
+                    "  highp float e[8] = float[8](v, {zero}, {zero}, {one}, {zero}, {one}, {zero}, {zero});\n  \
+                     return e[c & 7u];\n}}\n"
+                );
+            } else {
+                let _ = write!(
+                    t,
+                    "  highp {scalar} e[8] = {scalar}[8](v.x, v.y, v.z, v.w, {zero}, {one}, {zero}, {zero});\n  \
+                     return {ret}(e[c & 7u], e[(c >> 3) & 7u], e[(c >> 6) & 7u], e[(c >> 9) & 7u]);\n}}\n"
+                );
+            }
+        }
+        t
+    }
+
+    /// The index expression of the sampler element `e` names (a sampler
+    /// argument of a lookup or a call): the first index of its root
+    /// uniform, or its root parameter's hidden index (`_gk<id>`), plus its
+    /// offset within the root. A dynamic index (a GLSL ES 1.00 loop index,
+    /// Appendix A §5) is clamped as the selection helpers resolve it, so
+    /// the code read is the element's that is sampled.
+    pub(super) fn sampler_index(&mut self, e: &Expr) -> String {
+        let mut chain = Vec::new();
+        let mut x = e;
+        let root = loop {
+            match &x.kind {
+                ExprKind::Index(base, ..) | ExprKind::Field(base, _) => {
+                    chain.push(x);
+                    x = base;
+                }
+                ExprKind::Identifier(_, id) => break *id,
+                _ => {
+                    debug_assert!(false, "a sampler expression that is no path");
+                    return String::from("0");
+                }
+            }
+        };
+        let mut constant = 0u64;
+        let mut terms: Vec<String> = Vec::new();
+        match self.sampler_bases.get(&root) {
+            Some(&base) => constant = base,
+            None => {
+                debug_assert!(
+                    root != VarId::NONE && !self.var(root).global,
+                    "a sampler rooted at neither a uniform nor a parameter"
+                );
+                terms.push(format!("_gk{}", root.0));
+            }
+        }
+        for x in chain.into_iter().rev() {
+            match &x.kind {
+                ExprKind::Index(base, index, kind) => {
+                    let ty = self.c.types.get(base.ty);
+                    let stride = self.c.types.samplers(ty.element());
+                    match kind {
+                        IndexKind::Constant(v) => {
+                            constant = constant.saturating_add((*v).max(0) as u64 * stride);
+                        }
+                        _ => {
+                            let n = ty.array.unwrap_or(1);
+                            let mut t = String::new();
+                            self.expr(index, &mut t);
+                            let mut term = format!("clamp({t}, 0, {})", n.saturating_sub(1));
+                            if stride != 1 {
+                                let _ = write!(term, " * {stride}");
+                            }
+                            terms.push(term);
+                        }
+                    }
+                }
+                ExprKind::Field(base, name) => {
+                    if let Base::Struct(id) = self.c.types.get(base.ty).base {
+                        constant = constant.saturating_add(self.c.types.sampler_offset(id, name.sym).unwrap_or(0));
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+        if constant != 0 || terms.is_empty() {
+            terms.push(format!("{constant}"));
+        }
+        terms.join(" + ")
     }
 
     fn function(&mut self, f: &FunctionDefinition, out: &mut String) {
@@ -879,7 +1223,9 @@ impl Emitter<'_> {
                 }
                 text.push(';');
             }
-            DeclarationKind::Prototype(_) => text.push(';'),
+            DeclarationKind::Prototype(_) | DeclarationKind::Block(_) | DeclarationKind::Default(_) => {
+                text.push(';')
+            }
             DeclarationKind::Variables(v) => {
                 let DeclarationHead::Type(t) = &v.head else {
                     text.push(';');
@@ -1069,6 +1415,24 @@ impl Emitter<'_> {
                 self.line(out);
                 out.push_str("discard;\n");
             }
+            StmtKind::Switch { selector, body } => {
+                let text = self.expr_text(selector);
+                self.flush_pre(out);
+                self.line(out);
+                let _ = write!(out, "switch ({text}) ");
+                self.block(body, out);
+                out.push('\n');
+            }
+            StmtKind::Case(value) => {
+                let text = self.expr_text(value);
+                self.flush_pre(out);
+                self.line(out);
+                let _ = writeln!(out, "case {text}:");
+            }
+            StmtKind::Default => {
+                self.line(out);
+                out.push_str("default:\n");
+            }
             StmtKind::Return(value) => {
                 let text = value.as_ref().map(|e| self.expr_text(e));
                 self.flush_pre(out);
@@ -1084,6 +1448,15 @@ impl Emitter<'_> {
     }
 }
 
+/// Whether a fragment output of type `ty` (or its elements) is a float
+/// color, which GL clamps and blends, rather than an integer one.
+fn is_float(ty: Type) -> bool {
+    matches!(
+        ty.base,
+        Base::Scalar(crate::types::Scalar::Float) | Base::Vector(crate::types::Scalar::Float, _)
+    )
+}
+
 /// One component as a GLSL ES 3.00 literal. Negative values are
 /// parenthesized; floats a decimal literal could not carry unchanged are
 /// `intBitsToFloat` of their bits ([`float_literal`]), which GLSL ES 3.00
@@ -1092,6 +1465,9 @@ pub(super) fn literal(v: Value, out: &mut String) {
     match v {
         Value::Bool(b) => out.push_str(if b { "true" } else { "false" }),
         Value::Int(i) => int_literal(i, out),
+        Value::Uint(u) => {
+            let _ = write!(out, "{u}u");
+        }
         Value::Float(f) => float_literal(f, out),
     }
 }

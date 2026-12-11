@@ -1,0 +1,22 @@
+id = "FIREFOX-SHORT-UBYTE-DRAW-RESTART"
+kind = "bug"
+status = "confirmed"
+runtimes = ["firefox"]
+summary = "An UNSIGNED_BYTE draw too short for one primitive stops later draws restarting at 0xFF"
+reports = "human-only"
+
+[[repro]]
+kind = "browser-page"
+entry = "repro.html"
+targets = ["firefox", "chromium", "webkit"]
+self_judging = true
+timeout_seconds = 60
+
+[[observed]]
+runtime = "firefox"
+version = "159.0"
+os = "macos"
+reproduced = true
+date = 2026-12-08
+source = "suite"
+released = false

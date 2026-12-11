@@ -8,7 +8,7 @@ use crate::log::{Diagnostics, Severity};
 
 fn run(stage: Stage, sources: &[&str]) -> (Option<Preprocessed>, Diagnostics) {
     let mut diags = Diagnostics::new();
-    let tokens = preprocess(stage, sources, &mut diags);
+    let tokens = preprocess(stage, Version::V100, sources, &mut diags);
     assert_eq!(
         tokens.is_none(),
         diags.has_errors(),
@@ -194,11 +194,13 @@ fn reserved_macro_names_fail() {
         "#undef __LINE__\n",
         "#undef __FILE__\n",
         "#undef __VERSION__\n",
-        "#define defined 1\n",
-        "#undef defined\n",
     ] {
         fails(bad);
     }
+    // `defined` is not reserved; outside #if it is an ordinary macro,
+    // inside one the operator still wins.
+    assert_eq!(ok("#define defined 1\ndefined"), "1");
+    assert_eq!(ok("#define defined 0\n#if defined defined\nx\n#endif"), "x");
     // `__` names are reserved for future predefined macros (§3.4), which
     // dEQP's basic.identifier_with_double_underscore requires to compile:
     // defining one warns.
@@ -730,7 +732,7 @@ fn token_storage_is_bounded() {
 fn expansion_budget_saturates() {
     let mut diags = Diagnostics::new();
     let sources = [""];
-    let mut pp = Preprocessor::new(&sources, &mut diags);
+    let mut pp = Preprocessor::new(&sources, Version::V100, &mut diags);
     let loc = SourceLoc::default();
     assert!(pp.count_expanded(5, loc));
     assert!(!pp.count_expanded(usize::MAX, loc));
@@ -772,4 +774,116 @@ fn many_parameters_are_linear() {
     let out = ok(&src);
     assert_eq!(out.split(' ').count(), n);
     assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
+
+/// Preprocesses for an OpenGL ES 3.0 context, which accepts
+/// `#version 300 es`; returns the tokens' spellings and the version, or
+/// the log.
+fn run_300(sources: &[&str]) -> Result<(String, Version), String> {
+    let mut diags = Diagnostics::new();
+    match preprocess(Stage::Fragment, Version::V300, sources, &mut diags) {
+        Some(pp) => Ok((spell(&pp), pp.version)),
+        None => Err(diags.log()),
+    }
+}
+
+#[test]
+fn version_300_es_needs_a_3_0_context_and_es() {
+    assert_eq!(
+        run_300(&["#version 300 es\n__VERSION__"]),
+        Ok(("300".into(), Version::V300))
+    );
+    assert_eq!(
+        run_300(&["/* a */\n#version 300 es\nx"]),
+        Ok(("x".into(), Version::V300))
+    );
+    // No #version, or #version 100, is GLSL ES 1.00 in a 3.0 context too.
+    assert_eq!(run_300(&["__VERSION__"]), Ok(("100".into(), Version::V100)));
+    assert_eq!(
+        run_300(&["#version 100\n__VERSION__"]),
+        Ok(("100".into(), Version::V100))
+    );
+    let log = fails("#version 300 es\n");
+    assert!(log.contains("need an OpenGL ES 3.0 context"), "{log}");
+    for (bad, message) in [
+        ("#version 300\n", "#version 300 requires 'es'"),
+        ("#version 300 foo\n", "#version 300 requires 'es'"),
+        (
+            "#version 300 es foo\n",
+            "unexpected 'foo' after #version 300 es",
+        ),
+        (
+            "#version 300 es.0\n",
+            "unexpected '.0' after #version 300 es",
+        ),
+        (
+            "#version 299 es\n",
+            "GLSL ES version 299 is not supported (only 100 and 300 es)",
+        ),
+        ("#version 100 es\n", "unexpected 'es' after #version 100"),
+        (
+            "x\n#version 300 es\n",
+            "#version must come before anything else",
+        ),
+    ] {
+        let log = run_300(&[bad]).expect_err(bad);
+        assert!(log.contains(message), "{bad:?}: {log}");
+    }
+}
+
+#[test]
+fn line_continuation_only_in_300() {
+    // 3.00: a backslash before a new-line joins the lines, in a directive,
+    // a comment or a token; the lines still count.
+    assert_eq!(
+        run_300(&["#version 300 es\n#define A(X) \\\n (X)\nA(1) __LINE__"]).map(|r| r.0),
+        Ok("( 1 ) 4".into())
+    );
+    assert_eq!(
+        run_300(&["#version 300 es\na // comment \\\nb\nc"]).map(|r| r.0),
+        Ok("a c".into())
+    );
+    assert_eq!(
+        run_300(&["#version 300 es\nfo\\\no\r\nfo\\\r\no"]).map(|r| r.0),
+        Ok("foo foo".into())
+    );
+    assert_eq!(
+        run_300(&["#version 300 es\n#def\\\nine B 2\nB"]).map(|r| r.0),
+        Ok("2".into())
+    );
+    // A backslash elsewhere stays outside the character set, harmless in
+    // a macro that is never expanded.
+    assert_eq!(
+        run_300(&["#version 300 es\n#define A a \\ b\nx"]).map(|r| r.0),
+        Ok("x".into())
+    );
+    assert!(run_300(&["#version 300 es\na \\ b"]).is_err());
+    // 1.00 has no continuation.
+    assert!(fails("#define A(X) \\\n (X)\nA(1)").contains("'\\'"));
+    // An error after a continuation names the physical line.
+    let log = run_300(&["#version 300 es\nx \\\n\n#error here"]).unwrap_err();
+    assert!(log.starts_with("ERROR: 0:4: "), "{log}");
+}
+
+#[test]
+fn glsl_es_100_extensions_are_absent_in_300() {
+    // Derivatives are core in 3.00 and external images have a 3.00
+    // extension of their own, which is not exposed: neither name is a
+    // macro, and requiring one fails.
+    assert_eq!(
+        run_300(&["#version 300 es\nGL_OES_standard_derivatives GL_OES_EGL_image_external"])
+            .map(|r| r.0),
+        Ok("GL_OES_standard_derivatives GL_OES_EGL_image_external".into())
+    );
+    for ext in [STANDARD_DERIVATIVES, EGL_IMAGE_EXTERNAL] {
+        let log =
+            run_300(&[&format!("#version 300 es\n#extension {ext} : require\n")]).unwrap_err();
+        assert!(log.contains("is not supported"), "{log}");
+    }
+    // In a 1.00 shader of a 3.0 context they are still supported.
+    assert_eq!(
+        run_300(&["#extension GL_OES_standard_derivatives : require\nGL_OES_standard_derivatives"])
+            .map(|r| r.0),
+        Ok("1".into())
+    );
 }

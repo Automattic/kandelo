@@ -1,5 +1,9 @@
-//! The staged dEQP GLES 2 shader corpus, shared by the corpus test and
-//! the glslang oracle. See `tests/deqp_corpus.rs` for how it is staged.
+//! The staged dEQP GLES 2 and GLES 3 shader corpora, shared by the corpus
+//! test and the glslang oracles. See `tests/deqp_corpus.rs` for how they
+//! are staged.
+
+// Each test binary that includes this module uses a part of it.
+#![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
 
@@ -91,13 +95,43 @@ pub fn corpus_dir() -> PathBuf {
     dir
 }
 
-/// The staged corpus at the pinned revision.
-pub const CORPUS_FILES: usize = 19;
-pub const CORPUS_CASES: usize = 2793;
+/// One of the two corpora.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Corpus {
+    Gles2,
+    Gles3,
+}
 
-/// Every `.test` file of the staged corpus, by stem, with its cases.
+impl Corpus {
+    /// The directory under the staged corpus, as in the archive.
+    pub fn dir_name(self) -> &'static str {
+        match self {
+            Corpus::Gles2 => "gles2",
+            Corpus::Gles3 => "gles3",
+        }
+    }
+
+    /// The `.test` files and cases (after `both` splitting) the corpus
+    /// holds at the pinned revision.
+    pub fn size(self) -> (usize, usize) {
+        match self {
+            Corpus::Gles2 => (19, 2793),
+            Corpus::Gles3 => (23, GLES3_CASES),
+        }
+    }
+}
+
+const GLES3_CASES: usize = 5596;
+
+/// Every `.test` file of the staged GLES 2 corpus, by stem, with its
+/// cases.
 pub fn corpus() -> Vec<(String, Vec<Case>)> {
-    let dir = corpus_dir();
+    corpus_of(Corpus::Gles2)
+}
+
+/// Every `.test` file of one staged corpus, by stem, with its cases.
+pub fn corpus_of(which: Corpus) -> Vec<(String, Vec<Case>)> {
+    let dir = corpus_dir().join(which.dir_name());
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
         .map(|e| e.unwrap().path())

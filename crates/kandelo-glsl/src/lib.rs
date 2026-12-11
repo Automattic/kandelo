@@ -43,6 +43,8 @@ pub mod check;
 pub mod emit;
 mod expr;
 pub mod fold;
+mod fold_builtin;
+pub mod layout;
 pub mod lex;
 pub mod link;
 pub mod log;
@@ -53,11 +55,18 @@ pub mod reflect;
 mod rules;
 pub mod scope;
 pub mod source;
+pub mod storage;
 pub mod symbol;
 pub mod types;
 
-pub use emit::{BLEND_UNIFORM, DEPTH_UNIFORM, Emitted, FLIP_UNIFORM, POINT_SIZE_RANGE, emit};
-pub use link::{LinkInput, LinkedProgram, LinkedVarying, SpecialUses, link};
+pub use emit::{
+    BLEND_UNIFORM, DEPTH_UNIFORM, Emitted, FLIP_UNIFORM, POINT_SIZE_RANGE, SWIZZLE_IDENTITY,
+    SWIZZLE_UNIFORMS, SWIZZLE_VECTORS, emit, pack_swizzles, swizzle_code,
+};
+pub use link::{
+    Feedback, FeedbackVarying, FragOutput, LinkInput, LinkedProgram, LinkedVarying, SpecialUses,
+    link,
+};
 pub use log::{Diagnostic, Diagnostics, Severity};
 pub use parse::{MAX_NESTING, parse};
 pub use pp::token::{Punct, Token, TokenKind};
@@ -65,9 +74,28 @@ pub use pp::{
     ExtensionBehavior, ExtensionDirective, MAX_CONDITIONAL_NESTING, MAX_EXPANDED_TOKENS,
     MAX_MACRO_EXPANSION_DEPTH, Pragma, PragmaKind, Preprocessed, preprocess,
 };
-pub use reflect::{ActiveAttrib, ActiveUniform, AttribAlias};
+pub use reflect::{ActiveAttrib, ActiveBlock, ActiveUniform, AttribAlias, BlockPlace};
 pub use source::SourceLoc;
 pub use symbol::{Symbol, Symbols};
+
+/// A GLSL ES language version (`#version`, §3.4). A shader without a
+/// `#version` line is GLSL ES 1.00; `#version 300 es` makes it 3.00, which
+/// only an OpenGL ES 3.0 context compiles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Version {
+    V100,
+    V300,
+}
+
+impl Version {
+    /// `__VERSION__`.
+    pub fn number(self) -> u32 {
+        match self {
+            Version::V100 => 100,
+            Version::V300 => 300,
+        }
+    }
+}
 
 /// The shader stage a compilation unit belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,8 +139,9 @@ pub struct ShaderCheck {
 
 /// Runs the per-shader phases (preprocess, parse, semantic) over one
 /// shader's source strings, stopping at the first that reports an error.
-pub fn check_shader(stage: Stage, sources: &[&str]) -> ShaderCheck {
-    let c = compile(stage, sources);
+/// `max` is the newest version the context accepts, as for [`compile`].
+pub fn check_shader(stage: Stage, max: Version, sources: &[&str]) -> ShaderCheck {
+    let c = compile(stage, max, sources);
     ShaderCheck {
         failed: c.failed,
         diagnostics: c.diagnostics,
@@ -124,6 +153,14 @@ pub fn check_shader(stage: Stage, sources: &[&str]) -> ShaderCheck {
 #[derive(Debug)]
 pub struct CompiledShader {
     pub stage: Stage,
+    /// The language version of its `#version` line (1.00 when the
+    /// shader did not get that far).
+    pub version: Version,
+    /// The newest version the compiling context accepts ([`compile`]'s
+    /// `max`): [`Version::V300`] for an OpenGL ES 3.0 context, whose
+    /// textures have a swizzle the emitter applies (`emit`), whatever
+    /// the shader's own version.
+    pub context: Version,
     /// The phase that reported an error, if any did.
     pub failed: Option<Phase>,
     pub diagnostics: Diagnostics,
@@ -134,18 +171,31 @@ pub struct CompiledShader {
 }
 
 /// Compiles one shader's source strings: preprocess, parse and check.
-pub fn compile(stage: Stage, sources: &[&str]) -> CompiledShader {
+/// `max` is the newest language version the caller's context accepts:
+/// [`Version::V100`] for an OpenGL ES 2.0 context, [`Version::V300`] for
+/// 3.0. A shader of a newer version fails to compile.
+pub fn compile(stage: Stage, max: Version, sources: &[&str]) -> CompiledShader {
     let mut diagnostics = Diagnostics::new();
     let mut unit = None;
     let mut checked = None;
-    let failed = match preprocess(stage, sources, &mut diagnostics) {
+    let mut version = Version::V100;
+    let failed = match preprocess(stage, max, sources, &mut diagnostics) {
         None => Some(Phase::Preprocess),
         Some(pp) => match {
+            version = pp.version;
             // GL_OES_EGL_image_external's keyword exists where the shader
             // enables it.
             let external =
-                pp::extension_behavior(&pp.extensions, &pp.symbols, pp::EGL_IMAGE_EXTERNAL) != ExtensionBehavior::Disable;
-            parse::parse_with(stage, pp.tokens, pp.symbols, external, &mut diagnostics)
+                pp::extension_behavior(&pp.extensions, &pp.symbols, pp::EGL_IMAGE_EXTERNAL)
+                    != ExtensionBehavior::Disable;
+            parse::parse_with(
+                stage,
+                pp.version,
+                pp.tokens,
+                pp.symbols,
+                external,
+                &mut diagnostics,
+            )
         } {
             None => Some(Phase::Parse),
             Some(mut tu) => {
@@ -162,6 +212,8 @@ pub fn compile(stage: Stage, sources: &[&str]) -> CompiledShader {
     };
     CompiledShader {
         stage,
+        version,
+        context: max,
         failed,
         diagnostics,
         unit,

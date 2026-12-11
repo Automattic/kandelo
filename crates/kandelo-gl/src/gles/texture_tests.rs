@@ -5,7 +5,7 @@
 use super::tests::{Gl, diags, ints};
 use super::*;
 use crate::kgpu::{Call, FakeOp, KGPU_ACCESS_READ};
-use kgpu_stream::{TextureCopy, TextureImage, TextureSubImage, tex};
+use kgpu_stream::{TexImage, TexSubImage, TextureCopy, TextureImage, TextureSubImage, tex};
 use std::vec::Vec;
 
 const NULL: *const u8 = core::ptr::null();
@@ -154,8 +154,8 @@ fn tex_image_errors_per_3_7() {
     assert_eq!(error(&mut g), GL_INVALID_FRAMEBUFFER_OPERATION);
     state(&mut g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, 0)).unwrap();
 
-    // §3.7.3: no compressed formats, so every compressed call names an
-    // unsupported internal format.
+    // §3.7.3: an ES 2.0 context offers no compressed formats, so every
+    // compressed call names an unsupported internal format.
     unsafe {
         compressed_tex_image_2d(&mut g, GL_TEXTURE_2D, 0, 0, 0, 0, 0, 0, NULL);
         assert_eq!(error(&mut g), GL_INVALID_ENUM);
@@ -1051,5 +1051,278 @@ fn unpack_ranges_past_the_address_space_are_invalid_value() {
     with_context(&mut g, |c, _| {
         assert_eq!(c.gl.bound_texture(GL_TEXTURE_2D).level(0, 0).map(|l| (l.width, l.height)), Some((2, 2)));
     });
+    assert!(diags().is_empty());
+}
+
+#[test]
+fn es3_texture_enums_abort_instead_of_answering_an_es2_error() {
+    // Each would answer an error ES 3.0 does not raise; an ES 3.0 context
+    // says the value is not implemented instead, and an ES 2.0 one keeps
+    // its error. (ES 3.0's texture targets and parameters are modeled:
+    // es3_texture_tests.)
+    use super::es3;
+    use std::sync::Mutex;
+    // A compressed format is no copy's internal format that the model
+    // decides yet (copies into sized formats are: sized_copy_tests).
+    let etc2 = es3::GL_COMPRESSED_RGB8_ETC2;
+    let copy = |g: &mut &Mutex<Gl>| copy_tex_image_2d(g, GL_TEXTURE_2D, 0, etc2, 0, 0, 1, 1, 0);
+    let calls: [(&str, GLenum, &dyn Fn(&mut &Mutex<Gl>)); 1] = [("glCopyTexImage2D", etc2, &copy)];
+    for (name, value, call) in calls {
+        let (g, _) = Gl::current_es3(4, 4);
+        let shared = Mutex::new(g);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(&mut &shared)));
+        assert!(r.is_err(), "{name} answered");
+        assert_eq!(diags(), [std::format!("kandelo-gl: OpenGL ES 3.0 enum {value:#06x} not implemented\n")], "{name}");
+        let (g, _) = Gl::current_pbuffer(4, 4);
+        let shared = Mutex::new(g);
+        call(&mut &shared);
+        let mut g = shared.into_inner().unwrap();
+        assert_eq!(get_error(&mut g), GL_INVALID_VALUE, "{name} on ES 2.0");
+        assert!(diags().is_empty());
+    }
+}
+
+/// The texture records of `commands`, without the buffer entries the
+/// staging arena chose.
+fn texture_records(commands: &[Command]) -> Vec<Command> {
+    commands
+        .iter()
+        .filter_map(|c| match *c {
+            Command::TextureImage(t) => Some(Command::TextureImage(TextureImage { buffer_offset: 0, ..t })),
+            Command::TextureSubImage(t) => Some(Command::TextureSubImage(TextureSubImage { buffer_offset: 0, ..t })),
+            Command::TexImage(t) => Some(Command::TexImage(TexImage { buffer_offset: 0, ..t })),
+            Command::TexSubImage(t) => Some(Command::TexSubImage(TexSubImage { buffer_offset: 0, ..t })),
+            Command::TextureCreate { .. } => Some(c.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn es3_unsized_images_encode_as_es2_does() {
+    // An OpenGL ES 3.0 context keeps GLES 2.0's records for every unsized
+    // image (ES 3.0.6 Table 3.3 and the extensions' pairs), byte for byte.
+    let run = |mut g: Gl| {
+        flush(&mut g);
+        let from = g.dev.log().len();
+        let reads = g.dev.reads().len();
+        let name = gen_one(&mut g);
+        bind(&mut g, GL_TEXTURE_2D, name);
+        let px = [9u8; 16];
+        image(&mut g, GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.as_ptr());
+        sub(&mut g, GL_TEXTURE_2D, 0, 1, 1, 1, 1, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, px.as_ptr());
+        image(&mut g, GL_TEXTURE_2D, 1, GL_LUMINANCE, 1, 1, 0, GL_LUMINANCE, GL_UNSIGNED_BYTE, NULL);
+        image(&mut g, GL_TEXTURE_2D, 0, GL_RGB, 1, 1, 0, GL_RGB, GL_HALF_FLOAT_OES, px.as_ptr());
+        image(&mut g, GL_TEXTURE_2D, 0, GL_BGRA8_EXT, 1, 1, 0, GL_BGRA_EXT, GL_UNSIGNED_BYTE, px.as_ptr());
+        assert_eq!(error(&mut g), GL_NO_ERROR);
+        flush(&mut g);
+        (commands_since(&g, from), g.dev.reads()[reads..].to_vec())
+    };
+    let es2 = run(Gl::current_pbuffer(4, 4).0);
+    let es3 = run(Gl::current_es3(4, 4).0);
+    assert_eq!(es2.0.iter().filter(|c| matches!(c, Command::TextureImage(_))).count(), 4);
+    assert_eq!(es3, es2);
+    assert!(diags().is_empty());
+}
+
+#[test]
+fn es3_sized_images_reach_the_executor_as_named() {
+    // Each of ES 3.0.6 Table 3.2's rows is a TexImage of the call's own
+    // internal format, format and type, its pixels in tight rows; a
+    // sub-image of the same pair is a TexSubImage.
+    let (mut g, _) = Gl::current_es3(4, 4);
+    state(&mut g, |s| s.pixel_store(GL_UNPACK_ALIGNMENT, 1)).unwrap();
+    let name = gen_one(&mut g);
+    bind(&mut g, GL_TEXTURE_CUBE_MAP, name);
+    let face = GL_TEXTURE_CUBE_MAP_NEGATIVE_Y;
+    for (i, &(internalformat, format, type_, bpp)) in tex::SIZED_PAIRS.iter().enumerate() {
+        let bpp = bpp as usize;
+        let px: Vec<u8> = (0..2 * 2 * bpp).map(|b| (i * 7 + b) as u8).collect();
+        // FLOAT_32_UNSIGNED_INT_24_8_REV texels for a face wait until
+        // every face of its cube map is alike (`depth_stencil_upload_tests`),
+        // which the one face here never is, so it gets none.
+        let data = tex::webgl_takes_data(type_);
+        let from = g.dev.log().len();
+        let reads = g.dev.reads().len();
+        image(&mut g, face, 0, internalformat, 2, 2, 0, format, type_, if data { px.as_ptr() } else { NULL });
+        if data {
+            sub(&mut g, face, 0, 1, 0, 1, 2, format, type_, px.as_ptr());
+        }
+        assert_eq!(error(&mut g), GL_NO_ERROR, "{internalformat:#x} {format:#x} {type_:#x}");
+        flush(&mut g);
+        let level = state(&mut g, |s| s.bound_texture(GL_TEXTURE_CUBE_MAP).level(3, 0)).unwrap().unwrap();
+        assert_eq!(level.sized().map(|s| s.internalformat), Some(internalformat));
+        let buffer = if data { 0 } else { tex::NO_BUFFER };
+        let mut want = Vec::new();
+        if i == 0 {
+            want.push(Command::TextureCreate { texture: 1, target: tex::TEXTURE_CUBE_MAP });
+        }
+        want.push(Command::TexImage(TexImage {
+            texture: 1, target: face, level: 0, internalformat, width: 2, height: 2, depth: 1, format, type_, buffer,
+            buffer_offset: 0,
+        }));
+        if data {
+            want.push(Command::TexSubImage(TexSubImage {
+                texture: 1, target: face, level: 0, x: 1, y: 0, z: 0, width: 1, height: 2, depth: 1, format, type_,
+                buffer: 0, buffer_offset: 0,
+            }));
+        }
+        assert_eq!(texture_records(&commands_since(&g, from)), want, "{internalformat:#x} {format:#x} {type_:#x}");
+        // The sub-image reads the client's first two rows of one pixel.
+        let sent: Vec<Vec<u8>> = if data { vec![px.clone(), px[..2 * bpp].to_vec()] } else { Vec::new() };
+        assert_eq!(g.dev.reads()[reads..], sent, "{internalformat:#x} {format:#x} {type_:#x}");
+    }
+    assert!(diags().is_empty());
+}
+
+#[test]
+fn es3_image_errors_follow_tables_3_2_to_3_5() {
+    let (mut g, _) = Gl::current_es3(4, 4);
+    let ub = GL_UNSIGNED_BYTE;
+    let cases: &[(&str, GLenum, GLenum, GLenum, i32, i32, GLenum)] = &[
+        ("a format no table names", tex::RGBA8, 0, ub, 1, 0, GL_INVALID_ENUM),
+        ("a type no table names", tex::RGBA8, GL_RGBA, 0, 1, 0, GL_INVALID_ENUM),
+        ("an internal format no table names", 0, GL_RGBA, ub, 1, 0, GL_INVALID_VALUE),
+        ("a sized format's wrong type", tex::RGBA8, GL_RGBA, GL_FLOAT, 1, 0, GL_INVALID_OPERATION),
+        ("a sized format's wrong format", tex::RGBA8, GL_RGB, ub, 1, 0, GL_INVALID_OPERATION),
+        ("an integer format of normalized data", tex::RGBA8UI, GL_RGBA, ub, 1, 0, GL_INVALID_OPERATION),
+        ("an unsized format of an ES 3.0 type", GL_RGBA, GL_RGBA, GL_FLOAT, 1, 0, GL_INVALID_OPERATION),
+        ("an unsized format of an ES 3.0 format", GL_RGBA, tex::RGBA_INTEGER, ub, 1, 0, GL_INVALID_OPERATION),
+        ("a border", tex::RGBA8, GL_RGBA, ub, 1, 1, GL_INVALID_VALUE),
+        ("a negative size", tex::RGBA8, GL_RGBA, ub, -1, 0, GL_INVALID_VALUE),
+    ];
+    // The surface's own records go first.
+    flush(&mut g);
+    for &(what, internalformat, format, type_, width, border, want) in cases {
+        let (calls, reads) = (g.dev.calls(), g.dev.reads().len());
+        image(&mut g, GL_TEXTURE_2D, 0, internalformat, width, 1, border, format, type_, NULL);
+        assert_eq!(error(&mut g), want, "{what}");
+        flush(&mut g);
+        assert_eq!((g.dev.calls(), g.dev.reads().len()), (calls, reads), "{what}: nothing sent");
+    }
+    // A cube face is square.
+    image(&mut g, GL_TEXTURE_CUBE_MAP_POSITIVE_X, 0, tex::RGBA8, 2, 1, 0, GL_RGBA, ub, NULL);
+    assert_eq!(error(&mut g), GL_INVALID_VALUE);
+    // A sub-image takes its image's rows only (ES 3.0.6 §3.8.5).
+    let px = [0u8; 64];
+    image(&mut g, GL_TEXTURE_2D, 0, tex::RGBA8, 2, 2, 0, GL_RGBA, ub, NULL);
+    for (format, type_) in [(GL_RGBA, GL_FLOAT), (GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4), (GL_RGB, ub)] {
+        sub(&mut g, GL_TEXTURE_2D, 0, 0, 0, 1, 1, format, type_, px.as_ptr());
+        assert_eq!(error(&mut g), GL_INVALID_OPERATION, "{format:#x} {type_:#x} into RGBA8");
+    }
+    sub(&mut g, GL_TEXTURE_2D, 0, 1, 1, 2, 1, GL_RGBA, ub, px.as_ptr());
+    assert_eq!(error(&mut g), GL_INVALID_VALUE, "past the image");
+    image(&mut g, GL_TEXTURE_2D, 0, tex::RGBA4, 2, 2, 0, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, NULL);
+    sub(&mut g, GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, ub, px.as_ptr());
+    assert_eq!(error(&mut g), GL_NO_ERROR, "RGBA4 takes bytes");
+    image(&mut g, GL_TEXTURE_2D, 0, GL_RGBA, 2, 2, 0, GL_RGBA, ub, NULL);
+    for (format, type_) in [(GL_RGBA, GL_FLOAT), (tex::RGBA_INTEGER, ub)] {
+        sub(&mut g, GL_TEXTURE_2D, 0, 0, 0, 1, 1, format, type_, px.as_ptr());
+        assert_eq!(error(&mut g), GL_INVALID_OPERATION, "{format:#x} {type_:#x} into an unsized image");
+    }
+    // A GLES 2.0 context names none of ES 3.0's formats and types.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    image(&mut g, GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, tex::RGBA_INTEGER, ub, NULL);
+    assert_eq!(error(&mut g), GL_INVALID_ENUM);
+    image(&mut g, GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, tex::HALF_FLOAT, NULL);
+    assert_eq!(error(&mut g), GL_INVALID_ENUM);
+    rgba(&mut g, GL_TEXTURE_2D, 0, 1, 1);
+    sub(&mut g, GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, tex::UNSIGNED_INT, px.as_ptr());
+    assert_eq!(error(&mut g), GL_INVALID_ENUM);
+    assert!(diags().is_empty());
+}
+
+#[test]
+fn es3_sized_images_sample_and_attach_by_their_format() {
+    let (mut g, _) = Gl::current_es3(4, 4);
+    let name = gen_one(&mut g);
+    bind(&mut g, GL_TEXTURE_2D, name);
+    let complete = |g: &mut Gl| state(g, |s| s.bound_texture(GL_TEXTURE_2D).sampling_complete()).unwrap();
+    // ES 3.0.6 §3.8.13: a format Table 3.13 does not call filterable
+    // samples only with NEAREST filters.
+    image(&mut g, GL_TEXTURE_2D, 0, tex::R32F, 2, 2, 0, tex::RED, GL_FLOAT, NULL);
+    tex_parameter_i(&mut g, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST as GLint);
+    assert!(!complete(&mut g), "LINEAR magnification");
+    tex_parameter_i(&mut g, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST as GLint);
+    assert!(complete(&mut g));
+    image(&mut g, GL_TEXTURE_2D, 0, tex::RGBA8UI, 2, 2, 0, tex::RGBA_INTEGER, GL_UNSIGNED_BYTE, NULL);
+    tex_parameter_i(&mut g, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR as GLint);
+    assert!(!complete(&mut g), "an integer image does not filter");
+    // Levels match by effective internal format: unsized RGBA bytes are
+    // RGBA8 (Table 3.12), RGBA4 is not.
+    tex_parameter_i(&mut g, GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR as GLint);
+    tex_parameter_i(&mut g, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR as GLint);
+    image(&mut g, GL_TEXTURE_2D, 0, tex::RGBA8, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    image(&mut g, GL_TEXTURE_2D, 1, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    assert!(complete(&mut g));
+    image(&mut g, GL_TEXTURE_2D, 1, tex::RGBA4, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    assert!(!complete(&mut g));
+    // A sized image WebGL 2 stores as a GLES 2.0 pair attaches as that
+    // pair; R32F is color-renderable by GL_EXT_color_buffer_float; one
+    // renderable nowhere is incomplete, RGB16F among them in an ES 3.0
+    // context, which does not list GL_EXT_color_buffer_half_float.
+    let mut fbo = 0;
+    unsafe { gen_framebuffers(&mut g, 1, &mut fbo) };
+    state(&mut g, |s| s.bind_framebuffer(GL_FRAMEBUFFER, fbo)).unwrap();
+    let cases = [
+        (tex::RGBA4, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, GL_FRAMEBUFFER_COMPLETE),
+        (tex::RGB16F, GL_RGB, tex::HALF_FLOAT, GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT),
+        (tex::R32F, tex::RED, GL_FLOAT, GL_FRAMEBUFFER_COMPLETE),
+        (tex::RGB9_E5, GL_RGB, GL_FLOAT, GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT),
+    ];
+    for (internalformat, format, type_, status) in cases {
+        let color = gen_one(&mut g);
+        bind(&mut g, GL_TEXTURE_2D, color);
+        image(&mut g, GL_TEXTURE_2D, 0, internalformat, 4, 4, 0, format, type_, NULL);
+        framebuffer_texture_2d(&mut g, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, color, 0);
+        assert_eq!(check_framebuffer_status(&mut g, GL_FRAMEBUFFER), status, "{internalformat:#x}");
+    }
+    framebuffer_texture_2d(&mut g, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+    // ES 3.0.6 §3.8.11: mipmaps of a sized base need a color-renderable,
+    // filterable format (R16F, RG16F and RGBA16F by
+    // GL_EXT_color_buffer_float; RGB16F is not color-renderable).
+    for (internalformat, format, type_, want) in [
+        (tex::RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, GL_NO_ERROR),
+        (tex::RGBA16F, GL_RGBA, tex::HALF_FLOAT, GL_NO_ERROR),
+        (tex::RGB16F, GL_RGB, tex::HALF_FLOAT, GL_INVALID_OPERATION),
+        (tex::R32F, tex::RED, GL_FLOAT, GL_INVALID_OPERATION),
+        (tex::RGBA8UI, tex::RGBA_INTEGER, GL_UNSIGNED_BYTE, GL_INVALID_OPERATION),
+        (tex::RGBA8_SNORM, GL_RGBA, tex::BYTE, GL_INVALID_OPERATION),
+    ] {
+        let t = gen_one(&mut g);
+        bind(&mut g, GL_TEXTURE_2D, t);
+        image(&mut g, GL_TEXTURE_2D, 0, internalformat, 4, 4, 0, format, type_, NULL);
+        generate_mipmap_target(&mut g, GL_TEXTURE_2D);
+        assert_eq!(error(&mut g), want, "{internalformat:#x}");
+    }
+    assert_eq!(error(&mut g), GL_NO_ERROR);
+    assert!(diags().is_empty());
+}
+
+#[test]
+fn es3_texels_for_a_differing_cube_face_are_kept_not_refused() {
+    // ES 3.0 lets a face of a cube map whose faces differ take
+    // FLOAT_32_UNSIGNED_INT_24_8_REV texels, which the executor can draw
+    // only into an attachable face: the driver keeps them until the faces
+    // are alike (`depth_stencil_upload_tests`), and the call succeeds.
+    let px = [0u8; 64];
+    let f32_248 = tex::FLOAT_32_UNSIGNED_INT_24_8_REV;
+    let ds = tex::DEPTH_STENCIL;
+    let px_face = GL_TEXTURE_CUBE_MAP_POSITIVE_X;
+    let (mut g, _) = Gl::current_es3(4, 4);
+    // One face before its siblings exist.
+    let t = gen_one(&mut g);
+    bind(&mut g, GL_TEXTURE_CUBE_MAP, t);
+    image(&mut g, px_face, 0, tex::DEPTH32F_STENCIL8, 2, 2, 0, ds, f32_248, px.as_ptr());
+    assert_eq!(error(&mut g), GL_NO_ERROR);
+    // A sub-image while one face has another size.
+    let t = gen_one(&mut g);
+    bind(&mut g, GL_TEXTURE_CUBE_MAP, t);
+    for i in 0..6 {
+        let size = if i == 3 { 1 } else { 2 };
+        image(&mut g, px_face + i, 0, tex::DEPTH32F_STENCIL8, size, size, 0, ds, f32_248, NULL);
+    }
+    sub(&mut g, px_face, 0, 0, 0, 1, 1, ds, f32_248, px.as_ptr());
+    assert_eq!(error(&mut g), GL_NO_ERROR);
     assert!(diags().is_empty());
 }

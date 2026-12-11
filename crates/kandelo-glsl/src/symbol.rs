@@ -45,9 +45,8 @@ impl Symbol {
 
 /// The spelling of a new-line token (preprocessing only).
 pub(crate) const NEWLINE: Symbol = Symbol(Punct::COUNT as u32);
-/// The first keyword's symbol: keyword `k` of `crate::lex::KEYWORDS` is
-/// `KEYWORD_BASE + k`, and the reserved words of `crate::lex::RESERVED`
-/// follow them.
+/// The first keyword's symbol: word `k` of `crate::lex::WORDS` (a keyword
+/// or reserved word of either language version) is `KEYWORD_BASE + k`.
 pub(crate) const KEYWORD_BASE: u32 = Punct::COUNT as u32 + 1;
 
 /// The spellings of one compilation unit.
@@ -107,11 +106,7 @@ impl Symbols {
         }
         let s = symbols.intern("\n");
         assert_eq!(s, NEWLINE);
-        let words = crate::lex::KEYWORDS
-            .iter()
-            .map(|(k, _)| *k)
-            .chain(crate::lex::RESERVED.iter().copied());
-        for (i, word) in words.enumerate() {
+        for (i, (word, _, _)) in crate::lex::WORDS.iter().enumerate() {
             let s = symbols.intern(word);
             assert_eq!(s.0, KEYWORD_BASE + i as u32);
         }
@@ -244,7 +239,7 @@ mod tests {
         assert_eq!(&symbols[b], "beta");
         assert_eq!(
             symbols.lookup("float").map(|s| s.0),
-            Some(KEYWORD_BASE + 14)
+            Some(KEYWORD_BASE + 12)
         );
     }
 }

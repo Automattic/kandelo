@@ -58,6 +58,17 @@
 //!   whose active samplers of different types share a texture unit. A
 //!   sampler's unit is a uniform value of the program's executable, zero
 //!   after each link (§2.10.4), which `glUniform1i` sets (`uniform`).
+//! - **Transform feedback varyings** (OpenGL ES 3.0.6 §2.15.2) are
+//!   program state that `glTransformFeedbackVaryings` sets and the next
+//!   link reads: `kandelo-glsl` checks the names against the vertex
+//!   shader and records what the program captures, which the queries
+//!   answer (§6.1.12). A program that captures varyings, or declares
+//!   uniform blocks, is sent as `ProgramCreateEs3` (stream version 24),
+//!   its interface table naming the varyings and blocks as the emitted
+//!   shaders do, since WebGL 2 must learn the varyings before it links and
+//!   the executor binds each block to its own uniform buffer binding
+//!   point; one with neither is sent as before, so an ES 2.0 context,
+//!   which can have neither, sends nothing new.
 //!
 //! Kandelo choices where GLES is silent, as elsewhere in the driver: a
 //! NULL array the call would read or write, with a count or size that
@@ -79,7 +90,8 @@ use core::ffi::c_void;
 use super::state::ExecNames;
 use super::uniform::Uniforms;
 use crate::kgpu::Device;
-use kandelo_glsl::{CompiledShader, Diagnostics, LinkInput, LinkedProgram, SourceLoc, Stage};
+use kandelo_glsl::{CompiledShader, Diagnostics, Feedback, LinkInput, LinkedProgram, SourceLoc, Stage};
+use kgpu_stream::limits;
 use kgpu_stream::{ProgramCreate, prog};
 
 /// `GL_MAX_VERTEX_ATTRIBS`, as `glBindAttribLocation` checks it.
@@ -132,12 +144,18 @@ pub struct Program {
     shaders: Vec<GLuint>,
     /// `glBindAttribLocation`'s bindings for the next link.
     bindings: BTreeMap<String, u32>,
+    /// `glTransformFeedbackVaryings`' names and mode for the next link
+    /// (`GL_SEPARATE_ATTRIBS` when `feedback_separate`).
+    feedback: Vec<String>,
+    feedback_separate: bool,
     /// The last link, when it succeeded; `GL_LINK_STATUS` is whether there
     /// is one. Its uniform values are in `Objects::sent`.
     linked: Option<Arc<LinkedProgram>>,
     validated: bool,
     log: String,
     delete_pending: bool,
+    /// `GL_PROGRAM_BINARY_RETRIEVABLE_HINT` (OpenGL ES 3.0.6 §2.12.4).
+    retrievable: bool,
 }
 
 impl Program {
@@ -249,6 +267,41 @@ impl Objects {
         self.sent.get(&key(linked)).map(|s| &s.uniforms).ok_or(GL_INVALID_OPERATION)
     }
 
+    /// `program`'s last successful link and its uniform block bindings
+    /// (OpenGL ES 3.0.6 §2.12.6), or `None` without one.
+    pub(crate) fn program_blocks(&self, program: GLuint) -> Result<Option<(&LinkedProgram, &[GLuint])>, GLenum> {
+        let Some(linked) = self.program(program)?.linked.as_ref() else { return Ok(None) };
+        // Every successful link is sent (`Context::finish_link`).
+        let sent = self.sent.get(&key(linked)).ok_or(GL_INVALID_OPERATION)?;
+        Ok(Some((linked, &sent.blocks)))
+    }
+
+    /// `glUniformBlockBinding` (OpenGL ES 3.0.6 §2.12.6): block `index` of
+    /// `program`'s last successful link reads binding point `binding`,
+    /// from the next draw on. `GL_INVALID_VALUE` for an index that names no
+    /// active block (every index, without a successful link) or a binding
+    /// point past `GL_MAX_UNIFORM_BUFFER_BINDINGS`.
+    pub(crate) fn uniform_block_binding(
+        &mut self,
+        program: GLuint,
+        index: GLuint,
+        binding: GLuint,
+    ) -> Result<(), GLenum> {
+        let linked = self.program(program)?.linked.clone().ok_or(GL_INVALID_VALUE)?;
+        if index as usize >= linked.blocks.len() || binding >= limits::MAX_UNIFORM_BUFFER_BINDINGS as GLuint {
+            return Err(GL_INVALID_VALUE);
+        }
+        let sent = self.sent.get_mut(&key(&linked)).ok_or(GL_INVALID_OPERATION)?;
+        sent.blocks[index as usize] = binding;
+        Ok(())
+    }
+
+    /// The executable in use and its uniform block bindings, for a draw.
+    pub(crate) fn executable_blocks(&self) -> Option<(&LinkedProgram, &[GLuint])> {
+        let linked = self.executable.as_ref()?;
+        Some((linked, &self.sent.get(&key(linked))?.blocks))
+    }
+
     /// The executor names of the executables nothing uses any more
     /// (module docs), now forgotten here with their values; the caller
     /// destroys them.
@@ -272,6 +325,12 @@ impl Objects {
     /// The executable in use, if any.
     pub fn executable(&self) -> Option<&LinkedProgram> {
         self.executable.as_deref()
+    }
+
+    /// The executable in use, shared: a transform feedback session keeps
+    /// the one it began with (`feedback`).
+    pub(crate) fn executable_shared(&self) -> Option<&Arc<LinkedProgram>> {
+        self.executable.as_ref()
     }
 
     /// A name no object uses (§2.10.1): neither 0 nor one in use.
@@ -427,6 +486,41 @@ impl Objects {
         Ok(())
     }
 
+    /// `glTransformFeedbackVaryings` (OpenGL ES 3.0.6 §2.15.2): the
+    /// names and buffer mode the next link reads, checked as far as they
+    /// can be without the shaders.
+    pub fn transform_feedback_varyings(&mut self, program: GLuint, names: Vec<String>, mode: GLenum) -> Result<(), GLenum> {
+        self.program(program)?;
+        let separate = match mode {
+            es3::GL_INTERLEAVED_ATTRIBS => false,
+            es3::GL_SEPARATE_ATTRIBS => true,
+            _ => return Err(GL_INVALID_ENUM),
+        };
+        if separate && names.len() > limits::MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS as usize {
+            return Err(GL_INVALID_VALUE);
+        }
+        let p = self.program_mut(program)?;
+        p.feedback = names;
+        p.feedback_separate = separate;
+        Ok(())
+    }
+
+    /// `glProgramParameteri` (OpenGL ES 3.0.6 §2.12.4): the only parameter
+    /// is `GL_PROGRAM_BINARY_RETRIEVABLE_HINT`, `GL_TRUE` or `GL_FALSE`. It
+    /// is a hint that takes effect at the next link; it is kept and
+    /// reported, and changes nothing, since there are no binaries.
+    pub fn program_parameteri(&mut self, program: GLuint, pname: GLenum, value: GLint) -> Result<(), GLenum> {
+        self.program(program)?;
+        if pname != es3::GL_PROGRAM_BINARY_RETRIEVABLE_HINT {
+            return Err(GL_INVALID_ENUM);
+        }
+        if value != GLint::from(GL_FALSE) && value != GLint::from(GL_TRUE) {
+            return Err(GL_INVALID_VALUE);
+        }
+        self.program_mut(program)?.retrievable = value != 0;
+        Ok(())
+    }
+
     /// `glBindAttribLocation` (§2.10.4): applies at the next link.
     pub fn bind_attrib_location(&mut self, program: GLuint, index: GLuint, name: String) -> Result<(), GLenum> {
         self.program(program)?;
@@ -458,7 +552,7 @@ impl Objects {
         }
         let [Some(vertex), Some(fragment)] = stages else { return Ok(Err(diags.log())) };
         let bindings = p.bindings.iter().map(|(n, &i)| (n.clone(), i)).collect();
-        Ok(Ok(LinkJob { vertex, fragment, bindings }))
+        Ok(Ok(LinkJob { vertex, fragment, bindings, feedback: p.feedback.clone(), separate: p.feedback_separate }))
     }
 
     /// Stores a link's result (§2.10.3): the program's status, log and
@@ -496,21 +590,11 @@ impl Objects {
         self.program(name)?;
         let mut diags = Diagnostics::new();
         if let Ok(uniforms) = self.program_uniforms(name) {
-            // A unit used by samplers of two types (sampler2D, samplerCube
-            // and GL_OES_EGL_image_external's samplerExternalOES).
-            let mut units: BTreeMap<GLuint, [bool; 3]> = BTreeMap::new();
-            for (ty, unit) in uniforms.sampler_units() {
-                units.entry(unit).or_default()[super::uniform::sampler_slot(ty)] = true;
-            }
-            const NAMES: [&str; 3] = ["sampler2D", "samplerCube", "samplerExternalOES"];
-            for (unit, types) in &units {
-                let used: Vec<&str> = (0..3).filter(|&i| types[i]).map(|i| NAMES[i]).collect();
-                if used.len() > 1 {
-                    diags.error(
-                        SourceLoc::default(),
-                        alloc::format!("a {} and a {} both use texture unit {unit} (§2.10.5)", used[0], used[1]),
-                    );
-                }
+            // A unit used by samplers of two types.
+            if let Some((unit, a, b)) = super::uniform::sampler_conflict(uniforms.sampler_units()) {
+                let (a, b) = (super::uniform::sampler_name(a), super::uniform::sampler_name(b));
+                let message = alloc::format!("a {a} and a {b} both use texture unit {unit} (§2.10.5)");
+                diags.error(SourceLoc::default(), message);
             }
         } else {
             diags.error(SourceLoc::default(), "the program is not linked successfully (§2.10.5)");
@@ -534,8 +618,13 @@ impl Objects {
         })
     }
 
-    /// `glGetProgramiv` (§6.1.8).
-    pub fn program_parameter(&self, name: GLuint, pname: GLenum) -> Result<GLint, GLenum> {
+    /// `glGetProgramiv` (§6.1.8; OpenGL ES 3.0.6 §6.1.12 adds transform
+    /// feedback's and uniform blocks' names on an ES 3.0 context, `es3`).
+    /// Their answers are the last successful link's, as the captured
+    /// varyings and active blocks are an executable's: a program without
+    /// one captures nothing, in the initial mode `GL_INTERLEAVED_ATTRIBS`,
+    /// and has no blocks.
+    pub fn program_parameter(&self, name: GLuint, pname: GLenum, es3: bool) -> Result<GLint, GLenum> {
         let p = self.program(name)?;
         let longest = |names: &mut dyn Iterator<Item = &String>| names.map(|n| terminated_len(n.as_bytes())).max().unwrap_or(0);
         let count = |n: usize| n.min(GLint::MAX as usize) as GLint;
@@ -550,6 +639,21 @@ impl Objects {
             GL_ACTIVE_ATTRIBUTE_MAX_LENGTH => linked.map_or(0, |l| longest(&mut l.attributes.iter().map(|a| &a.name))),
             GL_ACTIVE_UNIFORMS => count(linked.map_or(0, |l| l.uniforms.len())),
             GL_ACTIVE_UNIFORM_MAX_LENGTH => linked.map_or(0, |l| longest(&mut l.uniforms.iter().map(|u| &u.name))),
+            es3::GL_TRANSFORM_FEEDBACK_BUFFER_MODE if es3 => match linked {
+                Some(l) if l.feedback_separate => es3::GL_SEPARATE_ATTRIBS as GLint,
+                _ => es3::GL_INTERLEAVED_ATTRIBS as GLint,
+            },
+            es3::GL_TRANSFORM_FEEDBACK_VARYINGS if es3 => count(linked.map_or(0, |l| l.feedback.len())),
+            es3::GL_ACTIVE_UNIFORM_BLOCKS if es3 => count(linked.map_or(0, |l| l.blocks.len())),
+            es3::GL_ACTIVE_UNIFORM_BLOCK_MAX_NAME_LENGTH if es3 => {
+                linked.map_or(0, |l| longest(&mut l.blocks.iter().map(|b| &b.name)))
+            }
+            es3::GL_TRANSFORM_FEEDBACK_VARYING_MAX_LENGTH if es3 => {
+                linked.map_or(0, |l| longest(&mut l.feedback.iter().map(|f| &f.name)))
+            }
+            es3::GL_PROGRAM_BINARY_RETRIEVABLE_HINT if es3 => GLint::from(p.retrievable),
+            // No binary formats, so no program has a binary.
+            es3::GL_PROGRAM_BINARY_LENGTH if es3 => 0,
             _ => return Err(GL_INVALID_ENUM),
         })
     }
@@ -562,6 +666,10 @@ struct Sent {
     /// Its executor name.
     name: u32,
     uniforms: Uniforms,
+    /// Each active uniform block's binding point, by block index
+    /// (`glUniformBlockBinding`, OpenGL ES 3.0.6 §2.12.6): executable state,
+    /// as uniform values are, zero after each link.
+    blocks: Vec<GLuint>,
 }
 
 /// An executable's key in `Objects::sent`: its address, which no other
@@ -575,6 +683,8 @@ struct LinkJob {
     vertex: Arc<CompiledShader>,
     fragment: Arc<CompiledShader>,
     bindings: Vec<(String, u32)>,
+    feedback: Vec<String>,
+    separate: bool,
 }
 
 fn stage_of(type_: GLenum) -> Option<Stage> {
@@ -603,15 +713,33 @@ fn stage_name(stage: Stage) -> &'static str {
 /// the like report it: 0 for an empty one. Every string here fits a
 /// `GLint` (`shader_source` and the info log caps see to it); the
 /// saturation is a backstop.
-fn terminated_len(bytes: &[u8]) -> GLint {
+pub(crate) fn terminated_len(bytes: &[u8]) -> GLint {
     if bytes.is_empty() { 0 } else { bytes.len().saturating_add(1).min(GLint::MAX as usize) as GLint }
 }
 
 /// Runs `f` on the calling thread's current context's objects and records
 /// the error it returns, if any; `None` without a context or after an
 /// error.
-fn objects<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Objects) -> Result<R, GLenum>) -> Option<R> {
+pub(crate) fn objects<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Objects) -> Result<R, GLenum>) -> Option<R> {
     with_context(g, |c, _| f(c.gl.programs()).map_err(|e| c.gl.set_error(e)).ok()).flatten()
+}
+
+/// `objects` for a call only an ES 3.0 context has: `GL_INVALID_OPERATION`
+/// on an ES 2.0 context.
+pub(crate) fn es3_objects<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Objects) -> Result<R, GLenum>) -> Option<R> {
+    let es3 = with_context(g, |c, _| super::require_es3(c));
+    if es3 != Some(true) {
+        return None;
+    }
+    objects(g, f)
+}
+
+/// The newest GLSL ES version a context of `api` compiles.
+fn glsl_version(api: super::state::Api) -> kandelo_glsl::Version {
+    match api {
+        super::state::Api::Es2 => kandelo_glsl::Version::V100,
+        super::state::Api::Es3 => kandelo_glsl::Version::V300,
+    }
 }
 
 /// A GL boolean.
@@ -627,7 +755,7 @@ fn boolean(b: bool) -> GLboolean {
 ///
 /// # Safety
 /// `out` is writable for `buf_size` bytes; `length` is NULL or writable.
-unsafe fn write_string(text: &[u8], buf_size: GLsizei, length: *mut GLsizei, out: *mut GLchar) {
+pub(crate) unsafe fn write_string(text: &[u8], buf_size: GLsizei, length: *mut GLsizei, out: *mut GLchar) {
     let n = if buf_size > 0 { text.len().min(buf_size as usize - 1) } else { 0 };
     if buf_size > 0 {
         // SAFETY: n + 1 <= buf_size bytes of the caller's buffer.
@@ -644,7 +772,7 @@ unsafe fn write_string(text: &[u8], buf_size: GLsizei, length: *mut GLsizei, out
 
 /// The checks every string query makes before it writes (§6.1.8 and the
 /// Kandelo NULL choice).
-fn check_buffer(buf_size: GLsizei, out: *mut GLchar) -> Result<(), GLenum> {
+pub(crate) fn check_buffer(buf_size: GLsizei, out: *mut GLchar) -> Result<(), GLenum> {
     if buf_size < 0 || (buf_size > 0 && out.is_null()) { Err(GL_INVALID_VALUE) } else { Ok(()) }
 }
 
@@ -652,7 +780,7 @@ fn check_buffer(buf_size: GLsizei, out: *mut GLchar) -> Result<(), GLenum> {
 ///
 /// # Safety
 /// `name` is NULL or a NUL-terminated string.
-unsafe fn c_name<'a>(name: *const GLchar) -> Option<&'a [u8]> {
+pub(crate) unsafe fn c_name<'a>(name: *const GLchar) -> Option<&'a [u8]> {
     // SAFETY: as the contract says.
     (!name.is_null()).then(|| unsafe { core::ffi::CStr::from_ptr(name) }.to_bytes())
 }
@@ -727,20 +855,30 @@ pub unsafe fn shader_source(
 /// `glCompileShader` (§2.10.1): compiles the source outside the driver
 /// lock, then stores the status, log and code. A failed compile loses the
 /// earlier one.
+///
+/// The current context's API decides the newest GLSL ES version the
+/// compiler accepts: `#version 300 es` compiles only in an OpenGL ES 3.0
+/// context.
 pub fn compile_shader(g: &mut impl Gpu, shader: GLuint) {
-    let Some((stage, source)) = objects(g, |o| {
-        let s = o.shader(shader)?;
-        Ok((s.stage, s.source.clone()))
-    }) else {
+    let Some((stage, source, max)) = with_context(g, |c, _| {
+        let max = glsl_version(c.gl.api());
+        c.gl
+            .programs()
+            .shader(shader)
+            .map(|s| (s.stage, s.source.clone(), max))
+            .map_err(|e| c.gl.set_error(e))
+            .ok()
+    })
+    .flatten() else {
         return;
     };
     let compiled = match &source {
         Some(source) => {
             let strings = source.strings();
             let refs: Vec<&str> = strings.iter().map(|s| &**s).collect();
-            kandelo_glsl::compile(stage, &refs)
+            kandelo_glsl::compile(stage, max, &refs)
         }
-        None => kandelo_glsl::compile(stage, &[]),
+        None => kandelo_glsl::compile(stage, max, &[]),
     };
     objects(g, |o| {
         let s = o.shader_mut(shader)?;
@@ -789,11 +927,15 @@ pub unsafe fn get_shader_source(g: &mut impl Gpu, shader: GLuint, buf_size: GLsi
 /// `glGetShaderPrecisionFormat` (§6.1.8): the range and precision of each
 /// format, the same in both stages, or `None` after `GL_INVALID_ENUM`.
 ///
-/// The answers are the GLSL ES 3.00 minimums (§4.5.1 there), which every
-/// WebGL 2 engine provides because WebGL 2 implements GLSL ES 3.00, and
-/// which exceed GLSL ES 1.00's (§4.5.2): slice 4b's shaders run as GLSL ES
-/// 3.00 with their precision qualifiers kept. The model answers without
-/// asking the device what the engine actually uses, which may be more.
+/// Shaders run as GLSL ES 3.00 with their precision qualifiers kept, so
+/// each answer must be one every WebGL 2 engine meets. The floats and
+/// high ints are the GLSL ES 3.00 minimums (§4.5.1 there), which exceed
+/// GLSL ES 1.00's (§4.5.2). Low ints are the 16 bits of the smallest
+/// engine (Chromium reports 15/14 for low and medium ints, Firefox
+/// 24/24, WebKit 31/30; macOS, 2026-12), not the 9-bit minimum: a
+/// program sizes its integer arithmetic by the answer, and dEQP's
+/// references for 9-bit integers lose more than its tolerance to float
+/// rounding. The answers do not come from the device, which may use more.
 /// High precision is available in the fragment stage (`GL_FRAGMENT_PRECISION_HIGH`).
 pub fn shader_precision_format(g: &mut impl Gpu, shadertype: GLenum, precisiontype: GLenum) -> Option<([GLint; 2], GLint)> {
     objects(g, |_| {
@@ -805,8 +947,8 @@ pub fn shader_precision_format(g: &mut impl Gpu, shadertype: GLenum, precisionty
             GL_MEDIUM_FLOAT => ([14, 14], 10),
             // IEEE single precision (§6.1.8's example).
             GL_HIGH_FLOAT => ([127, 127], 23),
-            // [-2^8, 2^8 - 1], [-2^15, 2^15 - 1], [-2^31, 2^31 - 1].
-            GL_LOW_INT => ([8, 7], 0),
+            // [-2^15, 2^15 - 1] for low and medium, [-2^31, 2^31 - 1].
+            GL_LOW_INT => ([15, 14], 0),
             GL_MEDIUM_INT => ([15, 14], 0),
             GL_HIGH_INT => ([31, 30], 0),
             _ => return Err(GL_INVALID_ENUM),
@@ -831,6 +973,28 @@ pub fn shader_binary(
     _length: GLsizei,
 ) {
     objects(g, |_| Err::<(), _>(GL_INVALID_ENUM));
+}
+
+/// `glGetProgramBinary` (OpenGL ES 3.0.6 §2.12.4): there are no program
+/// binary formats (`GL_NUM_PROGRAM_BINARY_FORMATS` is 0), as WebGL 2 has
+/// no program binaries, so no program has a binary to return: after the
+/// program name's own errors, `GL_INVALID_OPERATION`, which §2.12.4 also
+/// gives a program not linked and a buffer smaller than the binary.
+/// Nothing is written, so the pointers need not be valid.
+pub fn get_program_binary(g: &mut impl Gpu, program: GLuint) {
+    es3_objects(g, |o| o.program(program).and(Err::<(), _>(GL_INVALID_OPERATION)));
+}
+
+/// `glProgramBinary` (OpenGL ES 3.0.6 §2.12.4): no format is one the
+/// implementation recognizes (`get_program_binary`), so after the program
+/// name's own errors it is `GL_INVALID_ENUM`. Nothing is read.
+pub fn program_binary(g: &mut impl Gpu, program: GLuint) {
+    es3_objects(g, |o| o.program(program).and(Err::<(), _>(GL_INVALID_ENUM)));
+}
+
+/// `glProgramParameteri` (`Objects::program_parameteri`).
+pub fn program_parameteri(g: &mut impl Gpu, program: GLuint, pname: GLenum, value: GLint) {
+    es3_objects(g, |o| o.program_parameteri(program, pname, value));
 }
 
 /// `glCreateProgram` (§2.10.3).
@@ -889,9 +1053,16 @@ pub unsafe fn get_attached_shaders(g: &mut impl Gpu, program: GLuint, max_count:
 /// the result and, for a successful link, sends its executable (module
 /// docs).
 pub fn link_program(g: &mut impl Gpu, program: GLuint) {
+    // A program a transform feedback session uses, paused or not, bound
+    // or not, keeps its executable (ES 3.0.6 §2.15.2).
+    if with_context(g, |c, _| c.gl.feedback().uses_program(program)) == Some(true) {
+        state(g, |s| s.set_error(GL_INVALID_OPERATION));
+        return;
+    }
     let Some(job) = objects(g, |o| o.link_job(program)) else { return };
     let result = job.map(|job| {
-        kandelo_glsl::link(LinkInput { vertex: &job.vertex, fragment: &job.fragment, attrib_bindings: &job.bindings })
+        let feedback = Feedback { varyings: &job.feedback, separate: job.separate };
+        kandelo_glsl::link(LinkInput { vertex: &job.vertex, fragment: &job.fragment, attrib_bindings: &job.bindings, feedback })
     });
     with_context(g, |c, dev| {
         if c.gl.programs().program(program).is_err() {
@@ -901,12 +1072,16 @@ pub fn link_program(g: &mut impl Gpu, program: GLuint) {
     });
 }
 
-/// What a successful link sends: the three staging copies, and the
-/// interface table's pair counts.
+/// What a successful link sends: the three staging copies, the interface
+/// table's pair counts, its captured varyings' count and buffer mode (0
+/// and 0 for none), and its uniform blocks' count.
 struct StagedProgram {
     copies: [Vec<u8>; 3],
     attributes: u32,
     uniforms: u32,
+    varyings: u32,
+    mode: u32,
+    blocks: u32,
     /// The executable's uniform values, zero (§2.10.4).
     values: Uniforms,
 }
@@ -940,15 +1115,26 @@ impl Context {
         // The executable a relink replaced, or a failed relink lost.
         self.release_programs(dev, CALL);
         let (Some(linked), Some(staged)) = (linked, staged) else { return };
-        let StagedProgram { copies, attributes, uniforms, values } = staged;
+        let StagedProgram { copies, attributes, uniforms, varyings, mode, blocks, values } = staged;
         let o = self.gl.programs();
         let name = o.exec_programs.take();
-        o.sent.insert(key(&linked), Sent { linked, name, uniforms: values });
+        let bindings = alloc::vec![0; linked.blocks.len()];
+        o.sent.insert(key(&linked), Sent { linked, name, uniforms: values, blocks: bindings });
         let queued_at = self.cmds.submissions();
         let o = self.gl.programs();
         o.last_sent = Some((program, name, queued_at));
         let create = |[vertex, fragment, interface]: [u32; 3]| {
-            Command::ProgramCreate(ProgramCreate { program: name, vertex, fragment, interface, attributes, uniforms })
+            Command::ProgramCreate(ProgramCreate {
+                program: name,
+                vertex,
+                fragment,
+                interface,
+                attributes,
+                uniforms,
+                varyings,
+                mode,
+                blocks,
+            })
         };
         self.push_program(dev, CALL, create, copies);
     }
@@ -974,7 +1160,7 @@ impl Context {
         let (mut long, mut high) = (0, 0);
         for (location, path) in &emitted.uniforms {
             match u32::try_from(*location) {
-                Ok(l) if l >= uniform::FLIP_LOCATION => high += 1,
+                Ok(l) if l >= uniform::DRIVER_LOCATIONS => high += 1,
                 Ok(_) if path.len() > prog::MAX_NAME => long += 1,
                 Ok(l) => uniforms.push((l, path, 0)),
                 Err(_) => high += 1,
@@ -1003,7 +1189,22 @@ impl Context {
         // declares no blend uniform; WebGL then finds it inactive, and the
         // backend ignores its uploads.
         // The flip uniform (slice 5 ruling G9), which every emitted vertex
-        // shader reads, before both.
+        // shader reads, before both. Before it, each stage's swizzle
+        // uniform where the stage declares one (a program an OpenGL ES 3.0
+        // context compiled that makes texture lookups), one entry per
+        // `uvec4` element.
+        let swizzle_names: Vec<(u32, String)> = (0..2)
+            .filter(|&stage| !emitted.swizzle[stage].is_empty())
+            .flat_map(|stage| {
+                (0..uniform::SWIZZLE_ELEMENTS).map(move |e| {
+                    let name = alloc::format!("{}[{e}]", kandelo_glsl::SWIZZLE_UNIFORMS[stage]);
+                    (uniform::SWIZZLE_LOCATIONS[stage] + e, name)
+                })
+            })
+            .collect();
+        for (location, name) in &swizzle_names {
+            uniforms.push((*location, name, kgpu_stream::uni::UNSIGNED_INT_VEC4));
+        }
         uniforms.push((uniform::FLIP_LOCATION, kandelo_glsl::FLIP_UNIFORM, GL_FLOAT_VEC4));
         uniforms.push((uniform::BLEND_LOCATION, kandelo_glsl::BLEND_UNIFORM, GL_FLOAT_VEC4));
         uniforms.push((uniform::DEPTH_LOCATION, kandelo_glsl::DEPTH_UNIFORM, GL_FLOAT_VEC4));
@@ -1017,16 +1218,31 @@ impl Context {
         if high > 0 {
             crate::diag(format_args!(
                 "glLinkProgram: GL program {program}: {high} uniform location(s) are at or past {}, where \
-                 kgpu's {} locations per program end with the driver's own: {} for its flip uniform, {} for \
-                 its blend uniform and {} for its depth uniform; setting them has no effect (a kgpu boundary)",
-                uniform::FLIP_LOCATION,
+                 kgpu's {} locations per program end with the driver's own: from {} for its swizzle uniforms, \
+                 {} for its flip uniform, {} for its blend uniform and {} for its depth uniform; setting them \
+                 has no effect (a kgpu boundary)",
+                uniform::DRIVER_LOCATIONS,
                 prog::MAX_UNIFORM_LOCATIONS,
+                uniform::DRIVER_LOCATIONS,
                 uniform::FLIP_LOCATION,
                 uniform::BLEND_LOCATION,
                 uniform::DEPTH_LOCATION
             ));
         }
-        let Some(len) = prog::interface_len(&attributes, &uniforms).filter(|&n| n <= prog::MAX_INTERFACE_BYTES) else {
+        // The names the emitted vertex shader gives the captured varyings,
+        // which the linker found (at most 64, each a GLSL name or element).
+        let varyings: Vec<&str> = emitted.feedback.iter().map(String::as_str).collect();
+        let mode = match (varyings.is_empty(), linked.feedback_separate) {
+            (true, _) => 0,
+            (false, false) => prog::INTERLEAVED_ATTRIBS,
+            (false, true) => prog::SEPARATE_ATTRIBS,
+        };
+        // The emitted name of each active uniform block, by block index
+        // (at most MAX_COMBINED_UNIFORM_BLOCKS, which the linker checks):
+        // the executor binds block i to uniform buffer binding point i.
+        let blocks: Vec<&str> = emitted.blocks.iter().map(|(_, name)| name.as_str()).collect();
+        let interface = prog::interface_len(&attributes, &uniforms, &varyings, &blocks);
+        let Some(len) = interface.filter(|&n| n <= prog::MAX_INTERFACE_BYTES) else {
             let log = alloc::format!("the program's interface takes more than kgpu's {} bytes", prog::MAX_INTERFACE_BYTES);
             return Err((GL_NO_ERROR, log));
         };
@@ -1047,11 +1263,14 @@ impl Context {
                 Some(out)
             })
             .map_err(oom)?;
-        prog::write_interface(&mut interface, &attributes, &uniforms);
+        prog::write_interface(&mut interface, &attributes, &uniforms, &varyings, &blocks);
         Ok(StagedProgram {
             copies: [vertex, fragment, interface],
             attributes: attributes.len() as u32,
             uniforms: uniforms.len() as u32,
+            varyings: varyings.len() as u32,
+            mode,
+            blocks: blocks.len() as u32,
             values,
         })
     }
@@ -1091,15 +1310,110 @@ pub fn validate_program(g: &mut impl Gpu, program: GLuint) {
 /// (`Context::sync_program`); the executable it stops using, if nothing
 /// else uses it, is destroyed now.
 pub fn use_program(g: &mut impl Gpu, program: GLuint) {
-    with_context(g, |c, dev| match c.gl.programs().use_program(program) {
-        Ok(()) => c.release_programs(dev, "glUseProgram"),
-        Err(error) => c.gl.set_error(error),
+    with_context(g, |c, dev| {
+        // ES 3.0.6 §2.15.2: not while transform feedback captures.
+        if c.gl.feedback().capturing().is_some() {
+            return c.gl.set_error(GL_INVALID_OPERATION);
+        }
+        match c.gl.programs().use_program(program) {
+            Ok(()) => c.release_programs(dev, "glUseProgram"),
+            Err(error) => c.gl.set_error(error),
+        }
     });
 }
 
 /// `glGetProgramiv` (§6.1.8), or `None` after recording the error.
 pub fn get_program(g: &mut impl Gpu, program: GLuint, pname: GLenum) -> Option<GLint> {
-    objects(g, |o| o.program_parameter(program, pname))
+    with_context(g, |c, _| {
+        let es3 = c.gl.api() == super::state::Api::Es3;
+        // A pname the model does not answer is GL_INVALID_ENUM in ES 2.0,
+        // and in ES 3.0 the abort for one of ES 3.0's (program binaries'
+        // and the like), never an ES 2.0 error it would not raise.
+        match c.gl.programs().program_parameter(program, pname, es3) {
+            Ok(v) => Some(v),
+            Err(GL_INVALID_ENUM) => {
+                c.gl.unknown_enum(pname);
+                None
+            }
+            Err(e) => {
+                c.gl.set_error(e);
+                None
+            }
+        }
+    })
+    .flatten()
+}
+
+/// `glTransformFeedbackVaryings` (OpenGL ES 3.0.6 §2.15.2): the names and
+/// buffer mode the program's next link captures. `GL_INVALID_OPERATION`
+/// on an ES 2.0 context; a NULL array with a positive count, or a NULL
+/// name, is `GL_INVALID_VALUE` (the Kandelo NULL choice).
+///
+/// # Safety
+/// `varyings` is NULL or readable for `count` pointers, each NULL or a
+/// NUL-terminated string.
+pub unsafe fn transform_feedback_varyings(
+    g: &mut impl Gpu,
+    program: GLuint,
+    count: GLsizei,
+    varyings: *const *const GLchar,
+    buffer_mode: GLenum,
+) {
+    with_context(g, |c, _| {
+        if !super::require_es3(c) {
+            return;
+        }
+        let result = (|| {
+            let o = c.gl.programs();
+            o.program(program)?;
+            if count < 0 {
+                return Err(GL_INVALID_VALUE);
+            }
+            if !matches!(buffer_mode, es3::GL_INTERLEAVED_ATTRIBS | es3::GL_SEPARATE_ATTRIBS) {
+                return Err(GL_INVALID_ENUM);
+            }
+            if count > 0 && varyings.is_null() {
+                return Err(GL_INVALID_VALUE);
+            }
+            let mut names: Vec<String> = Vec::new();
+            names.try_reserve_exact(count as usize).map_err(|_| GL_OUT_OF_MEMORY)?;
+            for i in 0..count as usize {
+                // SAFETY: the caller's array holds `count` pointers, each a
+                // string or NULL.
+                let name = unsafe { c_name(varyings.add(i).read_unaligned()) }.ok_or(GL_INVALID_VALUE)?;
+                names.push(String::from_utf8_lossy(name).into_owned());
+            }
+            o.transform_feedback_varyings(program, names, buffer_mode)
+        })();
+        if let Err(e) = result {
+            c.gl.set_error(e);
+        }
+    });
+}
+
+/// `glGetTransformFeedbackVarying` (OpenGL ES 3.0.6 §2.15.2): entry
+/// `index` of the varyings the program's last successful link captures,
+/// written as `glGetActiveAttrib` writes an attribute's; an index past
+/// them (every index, without a successful link) is `GL_INVALID_VALUE`.
+/// `GL_INVALID_OPERATION` on an ES 2.0 context.
+///
+/// # Safety
+/// As `get_active_attrib`'s.
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn get_transform_feedback_varying(
+    g: &mut impl Gpu,
+    program: GLuint,
+    index: GLuint,
+    buf_size: GLsizei,
+    length: *mut GLsizei,
+    size: *mut GLsizei,
+    type_: *mut GLenum,
+    name: *mut GLchar,
+) {
+    let es3 = with_context(g, |c, _| super::require_es3(c));
+    if es3 == Some(true) {
+        unsafe { get_active(g, Active::Feedback, program, index, buf_size, length, size, type_, name) }
+    }
 }
 
 /// `glGetProgramInfoLog` (§6.1.8): the last link's or validation's log.
@@ -1131,15 +1445,25 @@ pub unsafe fn bind_attrib_location(g: &mut impl Gpu, program: GLuint, index: GLu
     });
 }
 
-/// `glGetActiveAttrib` and `glGetActiveUniform` (§2.10.4): entry `index`
-/// of the program's last successful link.
+/// The list a `get_active` call reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Active {
+    Attributes,
+    Uniforms,
+    /// The varyings captured in transform feedback.
+    Feedback,
+}
+
+/// `glGetActiveAttrib`, `glGetActiveUniform` (§2.10.4) and
+/// `glGetTransformFeedbackVarying`: entry `index` of the program's last
+/// successful link.
 ///
 /// # Safety
 /// As `get_active_attrib`'s.
 #[allow(clippy::too_many_arguments)]
 unsafe fn get_active(
     g: &mut impl Gpu,
-    uniforms: bool,
+    list: Active,
     program: GLuint,
     index: GLuint,
     buf_size: GLsizei,
@@ -1150,12 +1474,10 @@ unsafe fn get_active(
 ) {
     objects(g, |o| {
         let linked = o.program(program)?.linked();
-        let entry = linked.and_then(|l| {
-            if uniforms {
-                l.uniforms.get(index as usize).map(|u| (u.name.as_str(), u.size, u.ty))
-            } else {
-                l.attributes.get(index as usize).map(|a| (a.name.as_str(), a.size, a.ty))
-            }
+        let entry = linked.and_then(|l| match list {
+            Active::Uniforms => l.uniforms.get(index as usize).map(|u| (u.name.as_str(), u.size, u.ty)),
+            Active::Attributes => l.attributes.get(index as usize).map(|a| (a.name.as_str(), a.size, a.ty)),
+            Active::Feedback => l.feedback.get(index as usize).map(|f| (f.name.as_str(), f.size, f.ty)),
         });
         let (text, n, ty) = entry.ok_or(GL_INVALID_VALUE)?;
         check_buffer(buf_size, name)?;
@@ -1189,7 +1511,7 @@ pub unsafe fn get_active_attrib(
     type_: *mut GLenum,
     name: *mut GLchar,
 ) {
-    unsafe { get_active(g, false, program, index, buf_size, length, size, type_, name) }
+    unsafe { get_active(g, Active::Attributes, program, index, buf_size, length, size, type_, name) }
 }
 
 /// `glGetActiveUniform` (§2.10.4). Built-in uniform state
@@ -1209,7 +1531,7 @@ pub unsafe fn get_active_uniform(
     type_: *mut GLenum,
     name: *mut GLchar,
 ) {
-    unsafe { get_active(g, true, program, index, buf_size, length, size, type_, name) }
+    unsafe { get_active(g, Active::Uniforms, program, index, buf_size, length, size, type_, name) }
 }
 
 /// `glGetAttribLocation` and `glGetUniformLocation` (§2.10.4): -1 for a
@@ -1225,6 +1547,33 @@ unsafe fn location(g: &mut impl Gpu, program: GLuint, name: *const GLchar, unifo
         let linked = o.program(program)?.linked().ok_or(GL_INVALID_OPERATION)?;
         let Some(name) = name.and_then(|n| core::str::from_utf8(n).ok()) else { return Ok(-1) };
         Ok(if uniform { linked.uniform_location(name) } else { linked.attrib_location(name) })
+    })
+    .unwrap_or(-1)
+}
+
+/// `glGetFragDataLocation` (OpenGL ES 3.0.6 §3.9.2.3): the location of
+/// an active fragment output, or -1 for any other name, NULL included;
+/// `GL_INVALID_OPERATION` on an ES 2.0 context, which has no user
+/// outputs, and for a program whose last link did not succeed.
+///
+/// # Safety
+/// `name` is NULL or a NUL-terminated string.
+pub unsafe fn get_frag_data_location(g: &mut impl Gpu, program: GLuint, name: *const GLchar) -> GLint {
+    // SAFETY: as the contract says.
+    let name = unsafe { c_name(name) };
+    with_context(g, |c, _| {
+        if !super::require_es3(c) {
+            return -1;
+        }
+        let location = (|| {
+            let linked = c.gl.programs().program(program)?.linked().ok_or(GL_INVALID_OPERATION)?;
+            let Some(name) = name.and_then(|n| core::str::from_utf8(n).ok()) else { return Ok(-1) };
+            Ok(linked.frag_data_location(name))
+        })();
+        location.unwrap_or_else(|e| {
+            c.gl.set_error(e);
+            -1
+        })
     })
     .unwrap_or(-1)
 }

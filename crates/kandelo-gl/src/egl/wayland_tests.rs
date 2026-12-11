@@ -98,7 +98,9 @@ impl L {
             .log()
             .iter()
             .filter_map(|c| match c {
-                Call::Submit { commands, buffers, .. } if !commands.is_empty() => Some((commands.clone(), buffers.clone())),
+                Call::Submit { commands, buffers, .. } if !crate::kgpu::is_probe(commands) => {
+                    Some((commands.clone(), buffers.clone()))
+                }
                 _ => None,
             })
             .collect()
@@ -190,15 +192,22 @@ fn wayland_configs_offer_windows_only_without_alpha() {
     let want = [EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_ALPHA_SIZE, 8, EGL_NONE];
     assert_eq!(l.drv.choose_config(dpy, &want, None, Some(&mut n)), T);
     assert_eq!(n, 0);
-    let mut out = [0usize; 8];
+    let mut out = [0usize; 16];
     let want = [EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE];
     assert_eq!(l.drv.choose_config(dpy, &want, Some(&mut out), Some(&mut n)), T);
-    assert_eq!(n, 3);
-    for &config in &out[..3] {
-        let (mut alpha, mut visual) = (-1, -1);
-        assert_eq!(l.drv.get_config_attrib(dpy, config, EGL_ALPHA_SIZE, Some(&mut alpha)), T);
-        assert_eq!(l.drv.get_config_attrib(dpy, config, EGL_NATIVE_VISUAL_ID, Some(&mut visual)), T);
-        assert_eq!((alpha, visual), (0, config::DRM_FORMAT_XBGR8888));
+    // The three window configs, then their multisampled twins, IDs 7-9.
+    assert_eq!(n, 6);
+    assert_eq!(&out[..6], [4, 5, 6, 7, 8, 9].map(window::wayland_config));
+    for (i, &config) in out[..6].iter().enumerate() {
+        let attr = |l: &mut L, a: EGLint| {
+            let mut v = -1;
+            assert_eq!(l.drv.get_config_attrib(dpy, config, a, Some(&mut v)), T);
+            v
+        };
+        assert_eq!((attr(&mut l, EGL_ALPHA_SIZE), attr(&mut l, EGL_NATIVE_VISUAL_ID)), (0, config::DRM_FORMAT_XBGR8888));
+        // The twins have 4 samples and make windows only.
+        let (samples, surface_type) = if i < 3 { (0, EGL_WINDOW_BIT | EGL_PBUFFER_BIT) } else { (4, EGL_WINDOW_BIT) };
+        assert_eq!((attr(&mut l, EGL_SAMPLES), attr(&mut l, EGL_SURFACE_TYPE)), (samples, surface_type));
     }
     // The alpha configs still make pbuffers.
     let want = [EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_ALPHA_SIZE, 8, EGL_NONE];
@@ -245,7 +254,7 @@ fn swap_order_frame_wait_submit_frame_request_finish() {
     let log = &l.dev.log()[mark..];
     let at = |f: &dyn Fn(&Call) -> bool| log.iter().position(|c| f(c)).unwrap();
     let wait = at(&|c| matches!(c, Call::WlFrameWait { callback: 1, locked: false }));
-    let submit = at(&|c| matches!(c, Call::Submit { commands, .. } if !commands.is_empty()));
+    let submit = at(&|c| matches!(c, Call::Submit { commands, .. } if !crate::kgpu::is_probe(commands)));
     let request = at(&|c| matches!(c, Call::WlFrameRequest { callback: 2 }));
     let finish = at(&|c| matches!(c, Call::WlFinish { present: true, .. }));
     assert!(wait < submit && submit < request && request < finish, "{log:?}");
@@ -691,4 +700,25 @@ fn client_next_frame_does_not_list_its_committed_front() {
     let (_, client) = l.submits().pop().unwrap();
     assert!(client.contains(&bo(FD, 22, KGPU_ACCESS_WRITE)));
     assert!(!client.iter().any(|b| b.handle == 21), "the committed front is not listed: {client:?}");
+}
+
+#[test]
+fn multisampled_window_resolves_before_the_present() {
+    // A twin's window registers its samples, and the swap resolves them
+    // into the front it commits, before the detach.
+    let mut l = L::new();
+    let dpy = l.display();
+    let config = window::wayland_config(9);
+    let c = l.drv.create_context(&mut l.dev, dpy, config, NO_HANDLE, &ES2);
+    assert_ne!(c, NO_HANDLE);
+    let s = l.drv.create_window_surface(&mut l.dev, dpy, config, WL_WINDOW, &[]);
+    assert_ne!(s, NO_HANDLE, "error {:#x}", thread::get_error());
+    assert_eq!(gles::call(&mut l, |d, dev| d.make_current(dev, dpy, s, s, c)), T);
+    let n = l.drv.surface(s).unwrap().name();
+    gles::clear(&mut l, GL_COLOR_BUFFER_BIT);
+    assert_eq!(l.swap(dpy, s), T);
+    let (commands, _) = l.submits().pop().unwrap();
+    assert!(commands.iter().any(|c| matches!(c, Command::SurfaceBo { samples: 4, depth_bits: 24, stencil_bits: 8, .. })));
+    let resolve = commands.iter().position(|c| *c == Command::SurfaceResolve { surface: n }).unwrap();
+    assert_eq!(commands[resolve + 1], Command::SurfaceColor { surface: n, buffer: SURFACE_COLOR_NONE });
 }

@@ -26,7 +26,6 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::Stage;
 use crate::ast::*;
 use crate::fold::{MAX_CONSTANT_COMPONENTS, Value, Values};
 use crate::log::{Diagnostics, Quoted};
@@ -38,8 +37,10 @@ use crate::scope::{
     BUILTIN_SCOPE, Entry, Function, GLOBAL_SCOPE, Param, Scopes, Storage, Variable,
 };
 use crate::source::SourceLoc;
+use crate::storage::{BlockLayout, UniformBlock};
 use crate::symbol::{Symbol, Symbols};
-use crate::types::{Base, Field, PrecisionClass, StructDef, Type, TypeTable};
+use crate::types::{Base, Field, PrecisionClass, Sampler, StructDef, Type, TypeTable};
+use crate::{Stage, Version};
 
 /// The implementation limits the built-in constants report (§7.4). They
 /// equal the values `kandelo-gl` reports through `glGetIntegerv` (plan,
@@ -66,6 +67,44 @@ pub const MAX_TEXTURE_IMAGE_UNITS: i32 = 16;
 pub const MAX_FRAGMENT_UNIFORM_VECTORS: i32 = 222;
 pub const MAX_DRAW_BUFFERS: i32 = 1;
 
+/// GLSL ES 3.00's built-in constants (GLSL ES 3.00.6 §7.3) where they
+/// differ from 1.00's: an OpenGL ES 3.0 context reports exactly ES 3.0's
+/// minimums (ES 3.0.6 Table 6.32, 6.33), which WebGL 2 guarantees too.
+/// The uniform vectors are ES 3.0's minimums themselves: the renderer
+/// must offer the driver's reserved vectors beyond them, and each stage's
+/// swizzle uniform (`emit::SWIZZLE_UNIFORMS`), which only shaders an ES
+/// 3.0 context compiles declare.
+pub const MAX_VERTEX_UNIFORM_VECTORS_300: i32 = 256;
+pub const MAX_FRAGMENT_UNIFORM_VECTORS_300: i32 = 224;
+pub const MAX_VERTEX_OUTPUT_VECTORS: i32 = 16;
+pub const MAX_FRAGMENT_INPUT_VECTORS: i32 = 15;
+pub const MAX_DRAW_BUFFERS_300: i32 = 4;
+pub const MAX_VERTEX_UNIFORM_BLOCKS: i32 = 12;
+pub const MAX_FRAGMENT_UNIFORM_BLOCKS: i32 = 12;
+pub const MAX_COMBINED_UNIFORM_BLOCKS: i32 = 24;
+/// In bytes.
+pub const MAX_UNIFORM_BLOCK_SIZE: i32 = 16384;
+pub const MIN_PROGRAM_TEXEL_OFFSET: i32 = -8;
+pub const MAX_PROGRAM_TEXEL_OFFSET: i32 = 7;
+/// `GL_MAX_TEXTURE_LOD_BIAS` (OpenGL ES 3.0.6 Table 6.30): the smallest
+/// limit the WebGL 2 engines report (2026-12: 15 on Chromium and WebKit
+/// on macOS, 16 on Firefox, 14 on WebKit in the iOS Simulator), above ES
+/// 3.0's minimum of 2. ES 3.0 clamps a lookup's bias to it (§3.8.10), and
+/// a renderer's own limit may be larger, so the emitter clamps each bias
+/// argument to it (`emit`) and the reported value is the bias that
+/// applies; a smaller limit would clamp sooner, so the executor requires
+/// this one of the renderer (`kgpu_stream::limits::MAX_TEXTURE_LOD_BIAS`,
+/// which a kandelo-gl test ties to this value). Programs rely on more
+/// than the minimum: dEQP's mipmap cases bias by 4.
+pub const MAX_TEXTURE_LOD_BIAS: f32 = 14.0;
+/// Transform feedback's limits (OpenGL ES 3.0.6 Table 6.36), which the
+/// linker checks a program's captured varyings against: ES 3.0's minimums,
+/// which an OpenGL ES 3.0 context reports and WebGL 2 guarantees too. They
+/// equal `kgpu_stream::limits`' (a kandelo-gl test ties them).
+pub const MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS: i32 = 64;
+pub const MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS: i32 = 4;
+pub const MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS: i32 = 4;
+
 /// The checked IR of one shader, beside its typed tree.
 #[derive(Clone, Debug)]
 pub struct Checked {
@@ -80,6 +119,24 @@ pub struct Checked {
     /// The built-in function overloads the unit calls
     /// ([`crate::builtins::BUILTINS`] indices).
     pub builtins_used: BTreeSet<u32>,
+    /// GLSL ES 3.00's uniform blocks, in declaration order.
+    pub blocks: Vec<UniformBlock>,
+    /// The language version the unit's `#version` line chose.
+    pub version: Version,
+}
+
+impl Checked {
+    /// Whether uniform block `index` is active (OpenGL ES 3.0.6 §2.12.6):
+    /// a `shared` or `std140` block always is, even when no member is
+    /// used, since its layout is fixed whatever the shader reads; a
+    /// `packed` one only when the shader uses a member.
+    pub fn block_active(&self, index: usize) -> bool {
+        self.blocks[index].packing != crate::storage::Packing::Packed
+            || self
+                .variables
+                .iter()
+                .any(|x| x.used && x.block == Some(index as u32))
+    }
 }
 
 /// The loop index of a `for` loop of the form Appendix A §4 describes,
@@ -104,6 +161,7 @@ enum Special {
 
 pub(crate) struct Checker<'a> {
     pub(crate) stage: Stage,
+    pub(crate) version: Version,
     pub(crate) symbols: &'a mut Symbols,
     pub(crate) diags: &'a mut Diagnostics,
     pub(crate) types: TypeTable,
@@ -132,6 +190,18 @@ pub(crate) struct Checker<'a> {
     /// `GL_OES_standard_derivatives` is enabled (plan ruling F4):
     /// `Some(true)` when its behavior is `warn`, so each use warns.
     pub(crate) derivatives: Option<bool>,
+    /// The `switch` statements enclosing the statement being checked.
+    pub(crate) switches: u32,
+    /// GLSL ES 3.00: the uniform blocks so far.
+    pub(crate) blocks: Vec<UniformBlock>,
+    /// GLSL ES 3.00: the block layout `layout(...) uniform;` set last.
+    pub(crate) block_default: BlockLayout,
+    /// GLSL ES 3.00: the locations fragment outputs take.
+    pub(crate) output_locations: BTreeSet<u32>,
+    /// GLSL ES 3.00: the fragment outputs declared without a location.
+    unlocated_outputs: Vec<Name>,
+    /// GLSL ES 3.00: every fragment output declared.
+    outputs: u32,
 }
 
 /// Checks `unit`, whose preprocessing gave `pragmas` and the extension
@@ -145,6 +215,7 @@ pub fn check(
     let errors = diags.error_count();
     let TranslationUnit {
         stage,
+        version,
         decls,
         symbols,
     } = unit;
@@ -156,6 +227,7 @@ pub fn check(
     };
     let mut c = Checker {
         stage: *stage,
+        version: *version,
         symbols,
         diags,
         types: TypeTable::new(),
@@ -173,6 +245,12 @@ pub fn check(
         specials: Vec::new(),
         main,
         derivatives,
+        switches: 0,
+        blocks: Vec::new(),
+        block_default: BlockLayout::default(),
+        output_locations: BTreeSet::new(),
+        unlocated_outputs: Vec::new(),
+        outputs: 0,
     };
     c.declare_builtins();
     let mut end = SourceLoc::default();
@@ -202,6 +280,8 @@ pub fn check(
         functions: c.funcs,
         invariant_all,
         builtins_used: c.builtins_used,
+        blocks: c.blocks,
+        version: c.version,
     })
 }
 
@@ -256,12 +336,20 @@ impl Checker<'_> {
         } else {
             self.scopes.set_builtin_precision(P::Int, Medium);
         }
-        self.scopes.set_builtin_precision(P::Sampler2D, Low);
-        self.scopes.set_builtin_precision(P::SamplerCube, Low);
+        self.scopes
+            .set_builtin_precision(P::Sampler(Sampler::S2D), Low);
+        self.scopes
+            .set_builtin_precision(P::Sampler(Sampler::CUBE), Low);
+        if self.version == Version::V300 {
+            self.declare_builtins_300();
+            self.declare_depth_range();
+            return;
+        }
         // GL_OES_EGL_image_external's changes to §4.5.3.
-        self.scopes.set_builtin_precision(P::SamplerExternal, Low);
+        self.scopes
+            .set_builtin_precision(P::Sampler(Sampler::EXTERNAL), Low);
 
-        let vec4 = Type::basic(BasicType::Vec4);
+        let vec4 = Type::basic(BasicType::VEC4);
         // §7.1, §7.2.
         let specials: &[(&str, Type, Option<Precision>, bool, Special)] = match self.stage {
             Stage::Vertex => &[
@@ -296,7 +384,7 @@ impl Checker<'_> {
                 ),
                 (
                     "gl_PointCoord",
-                    Type::basic(BasicType::Vec2),
+                    Type::basic(BasicType::VEC2),
                     Some(Medium),
                     true,
                     Special::Input,
@@ -327,9 +415,88 @@ impl Checker<'_> {
             let id = self.builtin_var(name, Type::INT, Some(Medium), Storage::Const, true);
             self.vars[id.0 as usize].value = Some(Values::from([Value::Int(value)]));
         }
-        // §7.5: the depth range uniform and its structure, highp in both
-        // stages (this implementation supports highp fragment precision,
-        // §4.5.4).
+        self.declare_depth_range();
+    }
+
+    /// GLSL ES 3.00's built-in variables (§7.1, §7.2) and constants
+    /// (§7.3). The default precisions are 1.00's (§4.5.3).
+    fn declare_builtins_300(&mut self) {
+        use Precision::*;
+        let vec4 = Type::basic(BasicType::VEC4);
+        let specials: &[(&str, Type, Option<Precision>, bool, Special)] = match self.stage {
+            Stage::Vertex => &[
+                ("gl_VertexID", Type::INT, Some(High), true, Special::Input),
+                ("gl_InstanceID", Type::INT, Some(High), true, Special::Input),
+                ("gl_Position", vec4, Some(High), false, Special::Output),
+                (
+                    "gl_PointSize",
+                    Type::FLOAT,
+                    Some(High),
+                    false,
+                    Special::Output,
+                ),
+            ],
+            Stage::Fragment => &[
+                ("gl_FragCoord", vec4, Some(Medium), true, Special::Input),
+                (
+                    "gl_FrontFacing",
+                    Type::BOOL,
+                    None,
+                    true,
+                    Special::FrontFacing,
+                ),
+                (
+                    "gl_FragDepth",
+                    Type::FLOAT,
+                    Some(High),
+                    false,
+                    Special::Output,
+                ),
+                (
+                    "gl_PointCoord",
+                    Type::basic(BasicType::VEC2),
+                    Some(Medium),
+                    true,
+                    Special::Input,
+                ),
+            ],
+        };
+        for (name, ty, p, ro, kind) in specials {
+            let id = self.builtin_var(name, *ty, *p, Storage::Special, *ro);
+            self.specials.push((id, *kind));
+        }
+        for (name, value) in [
+            ("gl_MaxVertexAttribs", MAX_VERTEX_ATTRIBS),
+            ("gl_MaxVertexUniformVectors", MAX_VERTEX_UNIFORM_VECTORS_300),
+            ("gl_MaxVertexOutputVectors", MAX_VERTEX_OUTPUT_VECTORS),
+            ("gl_MaxFragmentInputVectors", MAX_FRAGMENT_INPUT_VECTORS),
+            (
+                "gl_MaxVertexTextureImageUnits",
+                MAX_VERTEX_TEXTURE_IMAGE_UNITS,
+            ),
+            (
+                "gl_MaxCombinedTextureImageUnits",
+                MAX_COMBINED_TEXTURE_IMAGE_UNITS,
+            ),
+            ("gl_MaxTextureImageUnits", MAX_TEXTURE_IMAGE_UNITS),
+            (
+                "gl_MaxFragmentUniformVectors",
+                MAX_FRAGMENT_UNIFORM_VECTORS_300,
+            ),
+            ("gl_MaxDrawBuffers", MAX_DRAW_BUFFERS_300),
+            ("gl_MinProgramTexelOffset", MIN_PROGRAM_TEXEL_OFFSET),
+            ("gl_MaxProgramTexelOffset", MAX_PROGRAM_TEXEL_OFFSET),
+        ] {
+            let id = self.builtin_var(name, Type::INT, Some(Medium), Storage::Const, true);
+            self.vars[id.0 as usize].value = Some(Values::from([Value::Int(value)]));
+        }
+    }
+
+    /// §7.5 (3.00 §7.4): the depth range uniform and its structure, highp
+    /// in both stages (this implementation supports highp fragment
+    /// precision, §4.5.4).
+    fn declare_depth_range(&mut self) {
+        use Precision::*;
         let fields = ["near", "far", "diff"]
             .iter()
             .map(|n| Field {
@@ -361,13 +528,18 @@ impl Checker<'_> {
 
     /// The type a specifier names. `context` names where a structure
     /// definition would be, when one is not allowed there.
-    fn specified_type(&mut self, spec: &mut TypeSpecifier, context: Option<&str>) -> Type {
+    pub(crate) fn specified_type(
+        &mut self,
+        spec: &mut TypeSpecifier,
+        context: Option<&str>,
+    ) -> Type {
         let loc = spec.loc;
         match &mut spec.kind {
             TypeKind::Basic(b) => Type::basic(*b),
             TypeKind::Named(name) => match self.scopes.lookup(name.sym) {
                 Some((Entry::Struct(id), _)) => Type::of(Base::Struct(id)),
                 Some(_) => {
+                    // A block name names no type (§4.3.7).
                     let message = format!("{} is not a type", self.quote(name.sym));
                     self.error(name.loc, message);
                     Type::ERROR
@@ -396,14 +568,15 @@ impl Checker<'_> {
         let mut names = BTreeSet::new();
         for field in &mut s.fields {
             let ty = self.specified_type(&mut field.ty, Some("another structure"));
+            let spec_array = self.spec_array(&mut field.ty);
             if ty.base == Base::Void {
                 self.error(field.ty.loc, "a structure field cannot be void");
             }
             let precision = self.precision_of(ty, field.ty.precision, field.ty.loc);
             for d in &mut field.declarators {
-                let ty = match &mut d.array_size {
-                    Some(size) => ty.array_of(self.array_size(size)),
-                    None => ty,
+                let Some(ty) = self.with_arrays(ty, spec_array, d.array_size.as_mut(), d.name.loc)
+                else {
+                    continue;
                 };
                 if !names.insert(d.name.sym) {
                     let message = format!(
@@ -443,6 +616,7 @@ impl Checker<'_> {
                     Entry::Variable(_) => "a variable",
                     Entry::Struct(_) => "a structure",
                     Entry::Functions => "a function",
+                    Entry::Block(_) => "a uniform block",
                 };
                 let message = format!(
                     "redefinition of {}: it is already {what} in this scope (§4.2.7)",
@@ -483,13 +657,75 @@ impl Checker<'_> {
         }
         match self.scopes.default_precision(class) {
             Some(p) => Some(p),
-            None => {
+            None if class == PrecisionClass::Float => {
                 self.error(
                     loc,
                     "no precision specified, and the fragment language has no default float \
                      precision (§4.5.3)",
                 );
                 None
+            }
+            None => {
+                let message = format!(
+                    "no precision specified for {}, and it has no default precision (§4.5.3)",
+                    self.type_name(ty.element())
+                );
+                self.error(loc, message);
+                None
+            }
+        }
+    }
+
+    /// GLSL ES 3.00: the array size a type specifier gives (`float[2]`),
+    /// `Some(None)` for `[]`, whose size an initializer gives.
+    pub(crate) fn spec_array(&mut self, spec: &mut TypeSpecifier) -> Option<Option<u32>> {
+        match &mut spec.array_size {
+            None => None,
+            Some(ArraySize::Sized(e)) => Some(Some(self.array_size(e))),
+            Some(ArraySize::Unsized(_)) => Some(None),
+        }
+    }
+
+    /// `base` made an array by its type specifier's size (`spec`) or a
+    /// declarator's, which must not both be given (GLSL ES 3.00 has no
+    /// arrays of arrays, §4.1.9) and must be sized. `None` after an error.
+    pub(crate) fn with_arrays(
+        &mut self,
+        base: Type,
+        spec: Option<Option<u32>>,
+        declarator: Option<&mut ArraySize>,
+        loc: SourceLoc,
+    ) -> Option<Type> {
+        let size = match (spec, declarator) {
+            (Some(_), Some(_)) => {
+                self.error(loc, "an array of arrays is not allowed (§4.1.9)");
+                return None;
+            }
+            (Some(Some(n)), None) => n,
+            (Some(None), None) => {
+                self.error(
+                    loc,
+                    "an array declared without a size needs an initializer (§4.1.9)",
+                );
+                return None;
+            }
+            (None, Some(size)) => self.sized_array(size),
+            (None, None) => return Some(base),
+        };
+        Some(base.array_of(size))
+    }
+
+    /// An array size that must be given: `[ ]` is an error.
+    pub(crate) fn sized_array(&mut self, size: &mut ArraySize) -> u32 {
+        match size {
+            ArraySize::Sized(e) => self.array_size(e),
+            ArraySize::Unsized(loc) => {
+                let loc = *loc;
+                self.error(
+                    loc,
+                    "an array declared without a size needs an initializer (§4.1.9)",
+                );
+                1
             }
         }
     }
@@ -501,7 +737,8 @@ impl Checker<'_> {
         if ty.is_error() {
             return 1;
         }
-        if ty != Type::INT {
+        let integral = ty == Type::INT || (self.version == Version::V300 && ty == Type::UINT);
+        if !integral {
             let message = format!(
                 "an array size must be an integral constant expression, not {} (§4.1.9)",
                 self.type_name(ty)
@@ -510,7 +747,12 @@ impl Checker<'_> {
             return 1;
         }
         match self.constant(e).as_deref() {
-            Some([Value::Int(n)]) if *n > 0 => *n as u32,
+            Some([v])
+                if v.as_integer()
+                    .is_some_and(|n| n > 0 && n <= i64::from(i32::MAX)) =>
+            {
+                v.as_integer().unwrap() as u32
+            }
             Some(_) => {
                 self.error(e.loc, "an array size must be greater than zero (§4.1.9)");
                 1
@@ -537,15 +779,18 @@ impl Checker<'_> {
                 ty_loc,
             } => {
                 let class = match ty {
-                    TypeKind::Basic(BasicType::Float) => Some(PrecisionClass::Float),
-                    TypeKind::Basic(BasicType::Int) => Some(PrecisionClass::Int),
-                    TypeKind::Basic(BasicType::Sampler2D) => Some(PrecisionClass::Sampler2D),
-                    TypeKind::Basic(BasicType::SamplerCube) => Some(PrecisionClass::SamplerCube),
-                    TypeKind::Basic(BasicType::SamplerExternalOes) => Some(PrecisionClass::SamplerExternal),
+                    TypeKind::Basic(BasicType::FLOAT) => Some(PrecisionClass::Float),
+                    TypeKind::Basic(BasicType::INT) => Some(PrecisionClass::Int),
+                    TypeKind::Basic(BasicType::Sampler(s)) => Some(PrecisionClass::Sampler(*s)),
                     _ => None,
                 };
                 match class {
                     Some(class) => self.scopes.set_default_precision(class, *precision),
+                    None if self.version == Version::V300 => self.error(
+                        *ty_loc,
+                        "a default precision statement takes float, int or a sampler type \
+                         (§4.5.3)",
+                    ),
                     None => self.error(
                         *ty_loc,
                         "a default precision statement takes float, int, sampler2D, samplerCube \
@@ -573,6 +818,11 @@ impl Checker<'_> {
                     self.variables(t, &mut v.declarators, global, loc)
                 }
             },
+            DeclarationKind::Block(b) => {
+                let loc = d.loc;
+                self.interface_block(b, global, loc);
+            }
+            DeclarationKind::Default(q) => self.default_layout(q, global),
         }
     }
 
@@ -606,13 +856,24 @@ impl Checker<'_> {
                     );
                     continue;
                 }
+                Some(Special::Input) if self.version == Version::V300 => false,
                 Some(_) => true,
-                None => v.storage == Storage::Varying,
+                None => match self.version {
+                    Version::V100 => v.storage == Storage::Varying,
+                    // §4.6.1: outputs only.
+                    Version::V300 => {
+                        (v.storage == Storage::Varying && self.stage == Stage::Vertex)
+                            || v.storage == Storage::Output
+                    }
+                },
             };
             if !allowed {
+                let can = match self.version {
+                    Version::V100 => "only varyings and built-in special variables can",
+                    Version::V300 => "only outputs can",
+                };
                 let message = format!(
-                    "{} cannot be declared invariant: only varyings and built-in special \
-                     variables can (§4.6.1)",
+                    "{} cannot be declared invariant: {can} (§4.6.1)",
                     self.quote(name.sym)
                 );
                 self.error(name.loc, message);
@@ -638,19 +899,25 @@ impl Checker<'_> {
         global: bool,
         loc: SourceLoc,
     ) {
+        if self.version == Version::V300 {
+            self.variables_300(t, declarators, global);
+            return;
+        }
         let errors = self.diags.error_count();
         let base_ty = self.specified_type(&mut t.ty, None);
-        let qualifier = t.qualifier.map(|q| (q.kind, q.loc));
+        let qualifier = t.qualifier.as_ref().map(|q| (q.kind, q.loc));
         let storage = match qualifier.map(|q| q.0) {
             None => Storage::Temporary,
-            Some(StorageQualifier::Const) => Storage::Const,
-            Some(StorageQualifier::Attribute) => Storage::Attribute,
-            Some(StorageQualifier::Varying | StorageQualifier::InvariantVarying) => {
+            Some(Some(StorageQualifier::Const)) => Storage::Const,
+            Some(Some(StorageQualifier::Attribute)) => Storage::Attribute,
+            Some(Some(StorageQualifier::Varying | StorageQualifier::InvariantVarying)) => {
                 Storage::Varying
             }
-            Some(StorageQualifier::Uniform) => Storage::Uniform,
+            Some(Some(StorageQualifier::Uniform)) => Storage::Uniform,
+            // GLSL ES 1.00 has no `in` and `out` qualifiers.
+            Some(None | Some(StorageQualifier::In | StorageQualifier::Out)) => unreachable!(),
         };
-        let invariant = qualifier.is_some_and(|q| q.0 == StorageQualifier::InvariantVarying);
+        let invariant = qualifier.is_some_and(|q| q.0 == Some(StorageQualifier::InvariantVarying));
         let qloc = qualifier.map_or(loc, |q| q.1);
 
         // Qualifiers by scope and stage (§4.3).
@@ -692,7 +959,7 @@ impl Checker<'_> {
         for d in declarators.iter_mut() {
             let ty = match &mut d.array_size {
                 Some(size) => {
-                    let n = self.array_size(size);
+                    let n = self.sized_array(size);
                     ty.array_of(n)
                 }
                 None => ty,
@@ -728,7 +995,7 @@ impl Checker<'_> {
                         self.error(init.loc, format!("{message} (§4.3)"));
                         continue;
                     }
-                    folded = self.initializer(ty, init, storage, global);
+                    folded = self.initializer(ty, true, init, storage, global).1;
                     if storage == Storage::Const {
                         value = folded.clone();
                     }
@@ -762,6 +1029,143 @@ impl Checker<'_> {
         }
     }
 
+    /// A GLSL ES 3.00 `fully_specified_type declarator, ... ;`.
+    fn variables_300(
+        &mut self,
+        t: &mut FullySpecifiedType,
+        declarators: &mut [Declarator],
+        global: bool,
+    ) {
+        let errors = self.diags.error_count();
+        let base_ty = self.specified_type(&mut t.ty, None);
+        let spec_array = self.spec_array(&mut t.ty);
+        let Some(q) = self.qualifiers_300(t.qualifier.as_ref(), global) else {
+            return;
+        };
+        if declarators.is_empty() {
+            // `struct S { ... };` or `float;`: a type, no variable. An
+            // array type without a size has nothing to take one from.
+            if spec_array == Some(None) {
+                self.error(
+                    t.ty.loc,
+                    "an array declared without a size needs a name and an initializer (§4.1.9)",
+                );
+            }
+            return;
+        }
+        if base_ty.base == Base::Void {
+            self.error(t.ty.loc, "a variable cannot be void");
+            return;
+        }
+        let precision = self.precision_of(base_ty, t.ty.precision, t.ty.loc);
+        if self.diags.error_count() != errors {
+            return;
+        }
+        for d in declarators.iter_mut() {
+            let errors = self.diags.error_count();
+            let no_size = matches!(spec_array, Some(None))
+                || matches!(d.array_size, Some(ArraySize::Unsized(_)));
+            let mut ty = if no_size {
+                if spec_array.is_some() && d.array_size.is_some() {
+                    self.error(d.name.loc, "an array of arrays is not allowed (§4.1.9)");
+                    continue;
+                }
+                base_ty
+            } else {
+                match self.with_arrays(base_ty, spec_array, d.array_size.as_mut(), d.name.loc) {
+                    Some(ty) => ty,
+                    None => continue,
+                }
+            };
+            let mut value = None;
+            let mut folded = None;
+            match &mut d.initializer {
+                Some(init) => {
+                    if !matches!(q.storage, Storage::Temporary | Storage::Const) {
+                        self.error(
+                            init.loc,
+                            "only const and unqualified variables can have an initializer (§4.3)",
+                        );
+                        continue;
+                    }
+                    let (init_ty, v) = self.initializer(ty, !no_size, init, q.storage, global);
+                    if init_ty.is_error() {
+                        continue;
+                    }
+                    ty = init_ty;
+                    folded = v;
+                    if q.storage == Storage::Const {
+                        value = folded.clone();
+                    }
+                }
+                None if no_size => {
+                    self.error(
+                        d.name.loc,
+                        "an array declared without a size needs an initializer (§4.1.9)",
+                    );
+                    continue;
+                }
+                None if q.storage == Storage::Const => {
+                    let message = format!(
+                        "const variable {} must be initialized (§4.3.2)",
+                        self.quote(d.name.sym)
+                    );
+                    self.error(d.name.loc, message);
+                    continue;
+                }
+                None => {}
+            }
+            if let Some(message) = self.storage_type_error_300(&q, ty) {
+                self.error(t.ty.loc, message);
+                continue;
+            }
+            if q.storage == Storage::Output {
+                self.outputs += 1;
+                match q.location {
+                    Some(_) => self.fragment_output_location(d.name, ty, q.location),
+                    None => self.unlocated_outputs.push(d.name),
+                }
+            }
+            if self.diags.error_count() != errors {
+                continue;
+            }
+            let mut v = Variable::new(d.name.sym, ty, q.storage, d.name.loc);
+            v.precision = precision;
+            v.global = global;
+            v.invariant = q.invariant;
+            v.interpolation = q.interpolation;
+            v.centroid = q.centroid;
+            v.location = q.location;
+            v.value = value;
+            v.read_only = match q.storage {
+                Storage::Const | Storage::Attribute | Storage::Uniform => true,
+                Storage::Varying => self.stage == Stage::Fragment,
+                _ => false,
+            };
+            let id = VarId(self.vars.len() as u32);
+            if self.declare_name(d.name, Entry::Variable(id)) {
+                self.vars.push(v);
+                d.var = id;
+                d.value = folded;
+            }
+        }
+    }
+
+    /// GLSL ES 3.00 §4.3.8.2: with more than one fragment output, each
+    /// needs a location; one alone takes location 0.
+    fn fragment_output_rule(&mut self) {
+        if self.outputs > 1 {
+            for name in core::mem::take(&mut self.unlocated_outputs) {
+                let message = format!(
+                    "fragment output {} needs a layout(location = n): a shader with more than \
+                     one output must give every output a location (§4.3.8.2)",
+                    self.quote(name.sym)
+                );
+                self.error(name.loc, message);
+            }
+        }
+    }
+
     /// Why a variable of `storage` cannot have type `ty`, if it cannot.
     fn storage_type_error(&self, storage: Storage, ty: Type) -> Option<String> {
         if ty.base == Base::Void {
@@ -771,7 +1175,7 @@ impl Checker<'_> {
             ty.base,
             Base::Scalar(crate::types::Scalar::Float)
                 | Base::Vector(crate::types::Scalar::Float, _)
-                | Base::Matrix(_)
+                | Base::Matrix(..)
         );
         let name = self.type_name(ty);
         match storage {
@@ -792,21 +1196,26 @@ impl Checker<'_> {
         }
     }
 
-    /// Checks a variable's initializer against its type. Returns the
-    /// constant value of a const or global variable's initializer, which
-    /// must be a constant expression.
+    /// Checks a variable's initializer against its type; an array declared
+    /// without a size (`sized` false) takes the initializer's. Returns the
+    /// variable's type and the constant value of a const or global
+    /// variable's initializer, which must be a constant expression.
     fn initializer(
         &mut self,
-        ty: Type,
+        mut ty: Type,
+        sized: bool,
         init: &mut Expr,
         storage: Storage,
         global: bool,
-    ) -> Option<Values> {
+    ) -> (Type, Option<Values>) {
         let init_ty = self.expr(init);
         if init_ty.is_error() || ty.is_error() {
-            return None;
+            return (Type::ERROR, None);
         }
-        if init_ty != ty {
+        if !sized && init_ty.is_array() && init_ty.element() == ty.element() {
+            ty = init_ty;
+        }
+        if init_ty != ty || !sized && !ty.is_array() {
             let message = format!(
                 "cannot initialize a variable of type {} with a value of type {} (no implicit \
                  conversions, §5.8)",
@@ -814,7 +1223,7 @@ impl Checker<'_> {
                 self.type_name(init_ty)
             );
             self.error(init.loc, message);
-            return None;
+            return (Type::ERROR, None);
         }
         if storage == Storage::Const || global {
             let components = self.types.components(ty);
@@ -825,7 +1234,7 @@ impl Checker<'_> {
                     self.type_name(ty)
                 );
                 self.error(init.loc, message);
-                return None;
+                return (ty, None);
             }
             let value = self.constant(init);
             if value.is_none() {
@@ -836,9 +1245,9 @@ impl Checker<'_> {
                 };
                 self.error(init.loc, message);
             }
-            return value;
+            return (ty, value);
         }
-        None
+        (ty, None)
     }
 
     // ---- Functions ------------------------------------------------------
@@ -848,14 +1257,21 @@ impl Checker<'_> {
     fn function_prototype(&mut self, p: &mut FunctionPrototype, defining: bool) -> Option<u32> {
         let errors = self.diags.error_count();
         // The return type (§6.1, §6.1.1).
-        if let Some(q) = p.return_type.qualifier {
+        if let Some(q) = &p.return_type.qualifier {
+            let q = q.loc;
             self.error(
-                q.loc,
+                q,
                 "a function's return type can take only a precision qualifier (§6.1.1)",
             );
         }
         let ret = self.specified_type(&mut p.return_type.ty, Some("a function's return type"));
-        if self.types.contains_array(ret) {
+        let ret_array = self.spec_array(&mut p.return_type.ty);
+        let ret_loc = p.return_type.ty.loc;
+        let ret = self
+            .with_arrays(ret, ret_array, None, ret_loc)
+            .unwrap_or(Type::ERROR);
+        // GLSL ES 3.00 returns arrays (§6.1); 1.00 does not.
+        if self.version == Version::V100 && self.types.contains_array(ret) {
             self.error(
                 p.return_type.ty.loc,
                 "a function cannot return an array or a structure containing one (§6.1)",
@@ -950,7 +1366,13 @@ impl Checker<'_> {
         } else {
             None
         };
-        let repeated = if defining { f.defined } else { f.prototyped };
+        // GLSL ES 1.00 (§4.2.7) allows one prototype per function; 3.00
+        // (§6.1) lets a function be declared any number of times.
+        let repeated = if defining {
+            f.defined
+        } else {
+            f.prototyped && self.version == Version::V100
+        };
         if let Some(what) = mismatch {
             let message = format!(
                 "{} is declared again with different {what} (§6.1)",
@@ -986,15 +1408,16 @@ impl Checker<'_> {
     /// One parameter declaration (§6.1, §6.1.1).
     fn parameter(&mut self, p: &mut Parameter) -> Option<Param> {
         let errors = self.diags.error_count();
-        let is_const = match p.qualifier {
+        let is_const = match &p.qualifier {
             None => false,
             Some(Qualifier {
-                kind: StorageQualifier::Const,
+                kind: Some(StorageQualifier::Const),
                 ..
             }) => true,
             Some(q) => {
+                let loc = q.loc;
                 self.error(
-                    q.loc,
+                    loc,
                     "a function parameter can take only the const storage qualifier (§4.3)",
                 );
                 false
@@ -1004,14 +1427,14 @@ impl Checker<'_> {
         if is_const && direction != ParameterDirection::In {
             self.error(p.loc, "a const parameter cannot be out or inout (§6.1.1)");
         }
-        let mut ty = self.specified_type(&mut p.ty, Some("a parameter declaration"));
+        let ty = self.specified_type(&mut p.ty, Some("a parameter declaration"));
         if ty.base == Base::Void {
             self.error(p.ty.loc, "a parameter cannot be void (§6.1)");
         }
-        if let Some(size) = &mut p.array_size {
-            let n = self.array_size(size);
-            ty = ty.array_of(n);
-        }
+        let spec_array = self.spec_array(&mut p.ty);
+        let ty = self
+            .with_arrays(ty, spec_array, p.array_size.as_mut(), p.loc)
+            .unwrap_or(Type::ERROR);
         if direction != ParameterDirection::In && self.types.contains_sampler(ty) {
             self.error(
                 p.loc,
@@ -1156,7 +1579,12 @@ impl Checker<'_> {
                 if let Some(e) = step {
                     self.expr(e);
                 }
-                let index = self.loop_index(init, condition.as_deref(), step.as_deref());
+                // GLSL ES 3.00 indexes sampler arrays only with constant
+                // expressions, so loop indices matter only in 1.00.
+                let index = match self.version {
+                    Version::V100 => self.loop_index(init, condition.as_deref(), step.as_deref()),
+                    Version::V300 => None,
+                };
                 if let Some(var) = index {
                     self.loop_indices.push(LoopIndex {
                         var,
@@ -1174,6 +1602,14 @@ impl Checker<'_> {
             }
             StmtKind::Continue | StmtKind::Break | StmtKind::Discard => {
                 self.jump(s);
+            }
+            StmtKind::Switch { selector, body } => self.switch(selector, body),
+            StmtKind::Case(_) | StmtKind::Default => {
+                self.error(
+                    s.loc,
+                    "a case or default label can appear only directly in a switch statement \
+                     (§6.2)",
+                );
             }
             StmtKind::Return(value) => {
                 if let Some(e) = value {
@@ -1280,6 +1716,9 @@ impl Checker<'_> {
             .is_some_and(|fs| fs.values().any(|&i| self.funcs[i as usize].defined));
         if !main_defined && !self.diags.full() {
             self.error(end, "the shader does not define 'void main()' (§6.1)");
+        }
+        if self.version == Version::V300 {
+            self.fragment_output_rule();
         }
         self.finish_rules();
     }

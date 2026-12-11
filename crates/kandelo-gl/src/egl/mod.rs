@@ -211,6 +211,11 @@ egl_tokens! {
     EGL_CONTEXT_MAJOR_VERSION = 0x3098;
     EGL_CONTEXT_MINOR_VERSION = 0x30FB;
     EGL_CONTEXT_OPENGL_PROFILE_MASK = 0x30FD;
+    // EGL_KHR_create_context's flag word and its bits.
+    EGL_CONTEXT_FLAGS_KHR = 0x30FC;
+    EGL_CONTEXT_OPENGL_DEBUG_BIT_KHR = 0x1;
+    EGL_CONTEXT_OPENGL_FORWARD_COMPATIBLE_BIT_KHR = 0x2;
+    EGL_CONTEXT_OPENGL_ROBUST_ACCESS_BIT_KHR = 0x4;
     EGL_CONTEXT_OPENGL_DEBUG = 0x31B0;
     EGL_CONTEXT_OPENGL_FORWARD_COMPATIBLE = 0x31B1;
     EGL_CONTEXT_OPENGL_ROBUST_ACCESS = 0x31B2;
@@ -321,6 +326,10 @@ pub struct Driver {
     /// `eglInitialize` succeeded on the surfaceless display and no
     /// `eglTerminate` followed.
     initialized: bool,
+    /// The renderer meets OpenGL ES 3.0's limits, as the last display
+    /// probe found (`display::probe`): only then do configs offer ES 3.0
+    /// and `eglCreateContext` make one.
+    pub(crate) es3: bool,
     /// The GBM and Wayland displays (`GBM_DISPLAY_BASE + index`).
     pub(crate) native_displays: Vec<NativeDisplay>,
     /// Tags the per-thread current-context records that belong to this
@@ -386,6 +395,7 @@ impl Driver {
     pub const fn new() -> Self {
         Self {
             initialized: false,
+            es3: false,
             native_displays: Vec::new(),
             epoch: 0,
             next_context: 1,
@@ -550,6 +560,12 @@ impl Driver {
     }
 
     /// The config table display `dpy` serves.
+    /// The client APIs a context can be made for (`EGL_RENDERABLE_TYPE`
+    /// bits): OpenGL ES 3.0 only on a renderer that meets its limits.
+    pub(crate) fn apis(&self) -> EGLint {
+        if self.es3 { EGL_OPENGL_ES2_BIT | EGL_OPENGL_ES3_BIT } else { EGL_OPENGL_ES2_BIT }
+    }
+
     pub(crate) fn platform(&self, dpy: usize) -> config::Platform {
         match self.native_display(dpy).map(|d| d.kind) {
             Some(NativeKind::Wayland) => config::Platform::Wayland,

@@ -23,8 +23,8 @@ use super::listing::{Listing, READ, WRITE};
 use kandelo_gpu_executor::Executor;
 use kandelo_gpu_executor::backend::RecordingBackend;
 use kgpu_stream::{
-    Command, Encoder, FramebufferAttach, ImageCreate, ImageDesc, TextureCopySub, TextureImage, TextureSubImage,
-    CLEAR_COLOR_BIT, fb, img, tex,
+    BlitFramebuffer, CLEAR_COLOR_BIT, ClearBuffer, Command, Encoder, FramebufferAttach, FramebufferAttachLayer, ImageCreate, ImageDesc,
+    InvalidateFramebuffer, RenderbufferStorageMultisample, TextureCopySub, TextureImage, TextureSubImage, fb, img, tex,
 };
 use std::vec;
 use std::vec::Vec;
@@ -157,10 +157,18 @@ fn gl_image() -> Vec<Step> {
     ]
 }
 
+/// A capture of one triangle into the first 48 bytes of `buffer`, by the
+/// setup's program, which captures one vec4.
+fn capture(buffer: u32, discard: bool) -> kgpu_stream::FeedbackDraw {
+    let mut ranges = [kgpu_stream::FeedbackRange::default(); kgpu_stream::draw::FEEDBACK_POINTS];
+    ranges[0] = kgpu_stream::FeedbackRange { buffer, offset: 0, size: 48 };
+    kgpu_stream::FeedbackDraw { mode: 4, first: 0, count: 3, instances: 1, discard, ranges }
+}
+
 /// The sequences, each covering the BO rule of every command it holds.
 fn sequences() -> Vec<(&'static str, Vec<Step>)> {
     let window = vec![
-        own(Command::SurfaceBo { surface: WINDOW, anchor: OWN, depth_bits: 0, stencil_bits: 0 }, ANCHOR),
+        own(Command::SurfaceBo { surface: WINDOW, anchor: OWN, depth_bits: 0, stencil_bits: 0, samples: 0 }, ANCHOR),
         own(Command::SurfaceColor { surface: WINDOW, buffer: OWN }, COLOR),
         plain(Command::SurfaceBind { surface: WINDOW }),
         plain(Command::Viewport { x: 0, y: 0, w: 4, h: 4 }),
@@ -181,6 +189,27 @@ fn sequences() -> Vec<(&'static str, Vec<Step>)> {
         plain(Command::TextureParam { texture: T, pname: tex::TEXTURE_MIN_FILTER, value: tex::NEAREST }),
         plain(Command::TextureBind { unit: 3, target: tex::TEXTURE_2D, texture: T }),
         plain(sub_image(T)),
+        plain(Command::Draw { mode: 4, first: 0, count: 3 }),
+        // A capture is a draw too; the buffers it writes are never a BO's.
+        plain(Command::BufferCreate { buffer: 9 }),
+        plain(Command::BufferData {
+            buffer: 9,
+            size: 64,
+            usage: kgpu_stream::buf::STATIC_DRAW,
+            src: kgpu_stream::buf::NO_SOURCE,
+            target: kgpu_stream::buf::ARRAY_BUFFER,
+            src_offset: 0,
+        }),
+        plain(Command::FeedbackDraw(capture(9, false))),
+        plain(Command::FeedbackDraw(capture(9, true))),
+        // A black texture of another kind on the unit samples no BO.
+        plain(Command::TextureBindBlack {
+            unit: 3,
+            target: tex::TEXTURE_2D,
+            kind: kgpu_stream::uni::SampleKind::Int as u32,
+        }),
+        plain(Command::Draw { mode: 4, first: 0, count: 3 }),
+        plain(Command::TextureBind { unit: 3, target: tex::TEXTURE_2D, texture: T }),
         plain(Command::Draw { mode: 4, first: 0, count: 3 }),
         plain(Command::Clear { mask: CLEAR_COLOR_BIT }),
         plain(Command::TextureDestroy { texture: T }),
@@ -238,8 +267,127 @@ fn sequences() -> Vec<(&'static str, Vec<Step>)> {
         plain(Command::Clear { mask: CLEAR_COLOR_BIT }),
         plain(attach(fb::RENDERBUFFER, R)),
     ]);
+    // OpenGL ES 3.0's further color points: a bind, a clear or a read
+    // holds every one, and so do the draw and read buffers' record and a
+    // layer attach.
+    let at = |point: usize, renderbuffer| {
+        Command::FramebufferAttach(FramebufferAttach {
+            framebuffer: F,
+            attachment: fb::ATTACHMENTS[point],
+            kind: fb::RENDERBUFFER,
+            name: renderbuffer,
+            target: fb::RENDERBUFFER,
+            level: 0,
+        })
+    };
+    let clear_one = ClearBuffer {
+        buffer: fb::CLEAR_COLOR,
+        drawbuffer: 1,
+        kind: fb::CLEAR_FLOAT,
+        value: [0; 4],
+        depth: 0.0,
+        stencil: 0,
+    };
+    let detach_layer =
+        FramebufferAttachLayer { framebuffer: F, attachment: fb::ATTACHMENTS[0], texture: 0, level: 0, layer: 0 };
+    let colors = vec![
+        plain(Command::RenderbufferCreate { renderbuffer: R }),
+        own(Command::RenderbufferFromBo { renderbuffer: R, buffer: OWN }, BO_A),
+        plain(Command::RenderbufferCreate { renderbuffer: R + 1 }),
+        own(Command::RenderbufferFromBo { renderbuffer: R + 1, buffer: OWN }, BO_B),
+        plain(Command::FramebufferCreate { framebuffer: F }),
+        plain(at(0, R)),
+        plain(at(fb::color_point(2), R + 1)),
+        plain(Command::FramebufferBind { framebuffer: F }),
+        plain(Command::Viewport { x: 0, y: 0, w: 4, h: 4 }),
+        plain(Command::FramebufferBuffers { framebuffer: F, draw: 0b101, read: fb::COLOR_ATTACHMENT0 + 2 }),
+        plain(Command::ClearBuffer(clear_one)),
+        plain(Command::ReadPixels { x: 0, y: 0, w: 2, h: 2, type_: 0x1401, buffer: MEMORY }),
+        plain(Command::FramebufferAttachLayer(detach_layer)),
+        plain(Command::Clear { mask: CLEAR_COLOR_BIT }),
+    ];
+    // A blit and an invalidation name their framebuffers, 0 being the
+    // bound window, whichever framebuffer is bound.
+    let blit = |read, draw| {
+        Command::BlitFramebuffer(BlitFramebuffer {
+            read,
+            draw,
+            src: [0, 0, 2, 2],
+            dst: [2, 2, 4, 4],
+            mask: CLEAR_COLOR_BIT,
+            filter: tex::NEAREST,
+            resolve: Default::default(),
+        })
+    };
+    let invalidate = |framebuffer| {
+        Command::InvalidateFramebuffer(InvalidateFramebuffer { framebuffer, attachments: 1, x: 0, y: 0, w: 4, h: 4 })
+    };
+    let blits = vec![
+        own(Command::SurfaceBo { surface: WINDOW, anchor: OWN, depth_bits: 0, stencil_bits: 0, samples: 0 }, ANCHOR),
+        own(Command::SurfaceColor { surface: WINDOW, buffer: OWN }, COLOR),
+        plain(Command::SurfaceBind { surface: WINDOW }),
+        plain(Command::TextureCreate { texture: T, target: tex::TEXTURE_2D }),
+        own(Command::TextureFromBo { texture: T, buffer: OWN }, BO_A),
+        plain(Command::FramebufferCreate { framebuffer: F }),
+        plain(attach(fb::TEXTURE, T)),
+        plain(blit(F, 0)),
+        plain(blit(0, F)),
+        plain(blit(F, F)),
+        plain(invalidate(0)),
+        plain(invalidate(F)),
+        plain(Command::RenderbufferCreate { renderbuffer: R }),
+        own(Command::RenderbufferFromBo { renderbuffer: R, buffer: OWN }, BO_B),
+        plain(attach(fb::RENDERBUFFER, R)),
+        plain(blit(F, 0)),
+        plain(Command::RenderbufferStorageMultisample(RenderbufferStorageMultisample {
+            renderbuffer: R,
+            samples: 4,
+            internalformat: GL_RGBA4,
+            width: 4,
+            height: 4,
+        })),
+        plain(blit(F, 0)),
+        plain(invalidate(F)),
+    ];
+    // A uniform block's buffer is a kgpu buffer, never a BO: its binding
+    // lists nothing, and the draw it serves lists the sampled sibling only.
+    let uniform_buffers = vec![
+        plain(Command::BufferCreate { buffer: 9 }),
+        plain(Command::BufferData {
+            buffer: 9,
+            size: 512,
+            usage: kgpu_stream::buf::STATIC_DRAW,
+            src: kgpu_stream::buf::NO_SOURCE,
+            target: kgpu_stream::buf::ARRAY_BUFFER,
+            src_offset: 0,
+        }),
+        plain(Command::UniformBufferBind { index: 0, buffer: 9, offset: 0, size: 16 }),
+        plain(Command::Draw { mode: 4, first: 0, count: 3 }),
+        plain(Command::TextureCreate { texture: T, target: tex::TEXTURE_2D }),
+        own(Command::TextureFromBo { texture: T, buffer: OWN }, BO_A),
+        plain(Command::TextureBind { unit: 3, target: tex::TEXTURE_2D, texture: T }),
+        plain(Command::UniformBufferBind { index: 23, buffer: 9, offset: 256, size: 256 }),
+        plain(Command::Draw { mode: 4, first: 0, count: 3 }),
+    ];
+    // A multisampled window's resolve writes its color BO, before a read
+    // and before the detach a swap ends with.
+    let multisampled = vec![
+        own(Command::SurfaceBo { surface: WINDOW, anchor: OWN, depth_bits: 24, stencil_bits: 8, samples: 4 }, ANCHOR),
+        own(Command::SurfaceColor { surface: WINDOW, buffer: OWN }, COLOR),
+        plain(Command::SurfaceBind { surface: WINDOW }),
+        plain(Command::Viewport { x: 0, y: 0, w: 4, h: 4 }),
+        plain(Command::Clear { mask: CLEAR_COLOR_BIT }),
+        plain(Command::SurfaceResolve { surface: WINDOW }),
+        plain(Command::ReadPixels { x: 0, y: 0, w: 2, h: 2, type_: 0x1401, buffer: MEMORY }),
+        plain(Command::SurfaceResolve { surface: WINDOW }),
+        plain(Command::SurfaceColor { surface: WINDOW, buffer: kgpu_stream::SURFACE_COLOR_NONE }),
+    ];
     vec![
         ("window", window),
+        ("multisampled window", multisampled),
+        ("uniform buffers", uniform_buffers),
+        ("blits and invalidations", blits),
+        ("color attachments 1 to 3", colors),
         ("sampled sibling", sampled),
         ("framebuffer siblings", framebuffer),
         ("texture made a GL image sibling", texture_image),
@@ -320,18 +468,29 @@ pub(super) fn executor() -> Executor<RecordingBackend> {
     // A program in use and a bound plain surface, so draws and clears
     // have what the executor needs beyond the BO rules (the plain surface
     // has no BO, so neither side lists one for it).
-    let len = kgpu_stream::prog::interface_len(&[(0, "_kpos")], &[]).unwrap();
+    // It captures `_kv`, so a capture may draw with it as well.
+    let len = kgpu_stream::prog::interface_len(&[(0, "_kpos")], &[], &["_kv"], &[]).unwrap();
     let guest = &mut exec.backend_mut().guest;
     guest.resize(0x400 + len, 0);
     guest[0x100..0x108].copy_from_slice(b"vertex!!");
     guest[0x200..0x206].copy_from_slice(b"frag!!");
-    kgpu_stream::prog::write_interface(&mut guest[0x400..0x400 + len], &[(0, "_kpos")], &[]);
+    kgpu_stream::prog::write_interface(&mut guest[0x400..0x400 + len], &[(0, "_kpos")], &[], &["_kv"], &[]);
     let mut bytes = vec![0u8; 4096];
     let mut e = Encoder::new(&mut bytes, CONTEXT);
     for command in [
         Command::SurfaceCreate { surface: PLAIN, width: 4, height: 4, depth_bits: 0, stencil_bits: 0, format: kgpu_stream::SURFACE_RGBA8 },
         Command::SurfaceBind { surface: PLAIN },
-        Command::ProgramCreate(kgpu_stream::ProgramCreate { program: 1, vertex: 0, fragment: 1, interface: 2, attributes: 1, uniforms: 0 }),
+        Command::ProgramCreate(kgpu_stream::ProgramCreate {
+            program: 1,
+            vertex: 0,
+            fragment: 1,
+            interface: 2,
+            attributes: 1,
+            uniforms: 0,
+            varyings: 1,
+            mode: kgpu_stream::prog::INTERLEAVED_ATTRIBS,
+            blocks: 0,
+        }),
         Command::ProgramUse { program: 1 },
     ] {
         e.command(&command).unwrap();

@@ -4,8 +4,10 @@
 //! counting; a comment spanning lines does not end a directive, which is
 //! C++ behavior and what dEQP's `predefined_macros.line_2` and
 //! `comments.multiline_comment_define` expect. Every other new-line is a
-//! [`TokenKind::Newline`] token, which ends a directive. There is no line
-//! continuation (§3.1): `\` is an ordinary character outside the set.
+//! [`TokenKind::Newline`] token, which ends a directive. GLSL ES 1.00 has
+//! no line continuation (§3.1): `\` is an ordinary character outside the
+//! set. GLSL ES 3.00's continuations never reach this lexer: the reader
+//! removes them (`crate::source`).
 
 use alloc::string::String;
 

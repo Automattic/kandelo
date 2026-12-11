@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::ast::Precision;
-use crate::types::{Base, Scalar, Type};
+use crate::types::{Base, Dim, Scalar, Type};
 
 /// The GL type enums `glGetActiveAttrib` and `glGetActiveUniform` report.
 pub mod gl {
@@ -27,29 +27,104 @@ pub mod gl {
     pub const FLOAT_MAT3: u32 = 0x8B5B;
     pub const FLOAT_MAT4: u32 = 0x8B5C;
     pub const SAMPLER_2D: u32 = 0x8B5E;
+    pub const SAMPLER_3D: u32 = 0x8B5F;
     pub const SAMPLER_CUBE: u32 = 0x8B60;
+    pub const SAMPLER_2D_SHADOW: u32 = 0x8B62;
+    pub const FLOAT_MAT2X3: u32 = 0x8B65;
+    pub const FLOAT_MAT2X4: u32 = 0x8B66;
+    pub const FLOAT_MAT3X2: u32 = 0x8B67;
+    pub const FLOAT_MAT3X4: u32 = 0x8B68;
+    pub const FLOAT_MAT4X2: u32 = 0x8B69;
+    pub const FLOAT_MAT4X3: u32 = 0x8B6A;
+    pub const SAMPLER_2D_ARRAY: u32 = 0x8DC1;
+    pub const SAMPLER_2D_ARRAY_SHADOW: u32 = 0x8DC4;
+    pub const SAMPLER_CUBE_SHADOW: u32 = 0x8DC5;
+    pub const UNSIGNED_INT_VEC2: u32 = 0x8DC6;
+    pub const UNSIGNED_INT_VEC3: u32 = 0x8DC7;
+    pub const UNSIGNED_INT_VEC4: u32 = 0x8DC8;
+    pub const INT_SAMPLER_2D: u32 = 0x8DCA;
+    pub const INT_SAMPLER_3D: u32 = 0x8DCB;
+    pub const INT_SAMPLER_CUBE: u32 = 0x8DCC;
+    pub const INT_SAMPLER_2D_ARRAY: u32 = 0x8DCF;
+    pub const UNSIGNED_INT_SAMPLER_2D: u32 = 0x8DD2;
+    pub const UNSIGNED_INT_SAMPLER_3D: u32 = 0x8DD3;
+    pub const UNSIGNED_INT_SAMPLER_CUBE: u32 = 0x8DD4;
+    pub const UNSIGNED_INT_SAMPLER_2D_ARRAY: u32 = 0x8DD7;
+    pub const UNSIGNED_INT: u32 = 0x1405;
     /// GL_OES_EGL_image_external.
     pub const SAMPLER_EXTERNAL_OES: u32 = 0x8D66;
+}
+
+/// Whether a GL type enum names a sampler type.
+pub fn is_sampler(ty: u32) -> bool {
+    matches!(
+        ty,
+        gl::SAMPLER_2D
+            | gl::SAMPLER_3D
+            | gl::SAMPLER_CUBE
+            | gl::SAMPLER_2D_SHADOW
+            | gl::SAMPLER_2D_ARRAY
+            | gl::SAMPLER_2D_ARRAY_SHADOW
+            | gl::SAMPLER_CUBE_SHADOW
+            | gl::INT_SAMPLER_2D
+            | gl::INT_SAMPLER_3D
+            | gl::INT_SAMPLER_CUBE
+            | gl::INT_SAMPLER_2D_ARRAY
+            | gl::UNSIGNED_INT_SAMPLER_2D
+            | gl::UNSIGNED_INT_SAMPLER_3D
+            | gl::UNSIGNED_INT_SAMPLER_CUBE
+            | gl::UNSIGNED_INT_SAMPLER_2D_ARRAY
+            | gl::SAMPLER_EXTERNAL_OES
+    )
 }
 
 /// The GL enum of a basic type (an array's element type); 0 for a
 /// structure, void or the error type.
 pub fn gl_type(ty: Type) -> u32 {
+    use Dim::*;
     match ty.base {
         Base::Scalar(Scalar::Float) => gl::FLOAT,
         Base::Scalar(Scalar::Int) => gl::INT,
+        Base::Scalar(Scalar::Uint) => gl::UNSIGNED_INT,
         Base::Scalar(Scalar::Bool) => gl::BOOL,
         Base::Vector(Scalar::Float, n) => gl::FLOAT_VEC2 + u32::from(n) - 2,
         Base::Vector(Scalar::Int, n) => gl::INT_VEC2 + u32::from(n) - 2,
+        Base::Vector(Scalar::Uint, n) => gl::UNSIGNED_INT_VEC2 + u32::from(n) - 2,
         Base::Vector(Scalar::Bool, n) => gl::BOOL_VEC2 + u32::from(n) - 2,
-        Base::Matrix(n) => gl::FLOAT_MAT2 + u32::from(n) - 2,
-        Base::Sampler2D => gl::SAMPLER_2D,
-        Base::SamplerCube => gl::SAMPLER_CUBE,
-        Base::SamplerExternal => gl::SAMPLER_EXTERNAL_OES,
+        Base::Matrix(c, r) => match (c, r) {
+            (2, 2) => gl::FLOAT_MAT2,
+            (3, 3) => gl::FLOAT_MAT3,
+            (4, 4) => gl::FLOAT_MAT4,
+            (2, 3) => gl::FLOAT_MAT2X3,
+            (2, 4) => gl::FLOAT_MAT2X4,
+            (3, 2) => gl::FLOAT_MAT3X2,
+            (3, 4) => gl::FLOAT_MAT3X4,
+            (4, 2) => gl::FLOAT_MAT4X2,
+            (4, 3) => gl::FLOAT_MAT4X3,
+            _ => 0,
+        },
+        Base::Sampler(s) => match (s.scalar, s.dim, s.shadow) {
+            (Scalar::Float, D2, false) => gl::SAMPLER_2D,
+            (Scalar::Float, D3, false) => gl::SAMPLER_3D,
+            (Scalar::Float, Cube, false) => gl::SAMPLER_CUBE,
+            (Scalar::Float, D2Array, false) => gl::SAMPLER_2D_ARRAY,
+            (Scalar::Float, External, _) => gl::SAMPLER_EXTERNAL_OES,
+            (Scalar::Float, D2, true) => gl::SAMPLER_2D_SHADOW,
+            (Scalar::Float, Cube, true) => gl::SAMPLER_CUBE_SHADOW,
+            (Scalar::Float, D2Array, true) => gl::SAMPLER_2D_ARRAY_SHADOW,
+            (Scalar::Int, D2, _) => gl::INT_SAMPLER_2D,
+            (Scalar::Int, D3, _) => gl::INT_SAMPLER_3D,
+            (Scalar::Int, Cube, _) => gl::INT_SAMPLER_CUBE,
+            (Scalar::Int, D2Array, _) => gl::INT_SAMPLER_2D_ARRAY,
+            (Scalar::Uint, D2, _) => gl::UNSIGNED_INT_SAMPLER_2D,
+            (Scalar::Uint, D3, _) => gl::UNSIGNED_INT_SAMPLER_3D,
+            (Scalar::Uint, Cube, _) => gl::UNSIGNED_INT_SAMPLER_CUBE,
+            (Scalar::Uint, D2Array, _) => gl::UNSIGNED_INT_SAMPLER_2D_ARRAY,
+            _ => 0,
+        },
         Base::Struct(_) | Base::Void | Base::Error => 0,
     }
 }
-
 /// An active attribute (`glGetActiveAttrib`, `glGetAttribLocation`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActiveAttrib {
@@ -81,6 +156,42 @@ pub struct ActiveUniform {
     pub precision: Option<Precision>,
     /// `name` ends in `[0]` because the leaf is an array.
     pub is_array: bool,
+    /// For a uniform block member, where it is in its block's buffer;
+    /// `None` for a uniform of the default block.
+    pub block: Option<BlockPlace>,
+}
+
+/// Where a uniform block member's values are in the buffer its block reads
+/// (OpenGL ES 3.0.6 §2.12.6, "Standard Uniform Block Layout"), in bytes, as
+/// `glGetActiveUniformsiv` reports them (§6.1.12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockPlace {
+    /// The active block's index; a member of a block array names the
+    /// block of element 0, as every element has the same members.
+    pub block: u32,
+    pub offset: u32,
+    /// 0 for a member that is not an array.
+    pub array_stride: u32,
+    /// 0 for a member that is not a matrix.
+    pub matrix_stride: u32,
+    /// A matrix stored by rows; false for any other type.
+    pub row_major: bool,
+}
+
+/// An active uniform block (OpenGL ES 3.0.6 §2.12.6), as
+/// `glGetActiveUniformBlockiv` and `glGetActiveUniformBlockName` report it.
+/// Each element of a block array is a block of its own, `B[i]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveBlock {
+    pub name: String,
+    /// `GL_UNIFORM_BLOCK_DATA_SIZE`: the bytes its `std140` layout takes,
+    /// which the buffer range a draw reads it from must hold.
+    pub data_size: u32,
+    /// The indices of its members among the active uniforms, in order.
+    pub uniforms: Vec<u32>,
+    /// The vertex and the fragment shader each find it active.
+    pub vertex: bool,
+    pub fragment: bool,
 }
 
 /// Name lookup for the active uniforms (§2.10.4).

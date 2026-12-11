@@ -28,7 +28,7 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use kandelo_glsl::{Stage, compile};
+use kandelo_glsl::{Stage, Version, compile};
 
 /// glslang's configuration: its defaults, with these replaced.
 const OVERRIDES: &[(&str, i64)] = &[
@@ -205,7 +205,7 @@ fn glslang_agrees_on_compile_status() {
             corpus.len(),
             corpus.iter().map(|(_, cases)| cases.len()).sum::<usize>()
         ),
-        (staged_corpus::CORPUS_FILES, staged_corpus::CORPUS_CASES),
+        staged_corpus::Corpus::Gles2.size(),
         "the staged corpus is not the pinned one. Restage: {}",
         staged_corpus::stage_command()
     );
@@ -232,7 +232,7 @@ fn glslang_agrees_on_compile_status() {
     let mut seen = BTreeSet::new();
     let mut summary = String::new();
     for (shader, glslang_ok) in shaders.iter().zip(theirs) {
-        let ours = compile(shader.stage, &[shader.source.as_str()]);
+        let ours = compile(shader.stage, Version::V100, &[shader.source.as_str()]);
         if ours.ok() == glslang_ok {
             agree += 1;
             continue;

@@ -503,7 +503,7 @@ impl Device for KgpuDevice {
 }
 
 #[cfg(any(test, feature = "fake"))]
-pub use fake::{Call, FakeDevice, FakeGbmSurface, FakeOp, FakeWlWindow};
+pub use fake::{Call, FakeDevice, FakeGbmSurface, FakeOp, FakeWlWindow, is_probe};
 #[cfg(test)]
 pub use fake::DRIVER_LOCK_HELD;
 
@@ -533,6 +533,12 @@ mod fake {
         FenceExport,
         FdWait,
         FdDup,
+    }
+
+    /// Whether a submission's commands are eglInitialize's device probe's
+    /// (`egl::display::probe`), which tests of later work leave out.
+    pub fn is_probe(commands: &[Command]) -> bool {
+        matches!(commands, [] | [Command::RequireEs3Limits])
     }
 
     /// One recorded kgpu trip. A submit is recorded decoded, so tests
@@ -694,6 +700,9 @@ mod fake {
         /// `BufferRead` results to write when their submission retires:
         /// (context, seqno, address, bytes).
         pending_writes: Vec<(u32, u64, usize, Vec<u8>)>,
+        /// What each `QueryEnd` with a destination writes when its
+        /// submission retires: 1 for a query some sample passed, 0 else.
+        pub query_result: u32,
         /// What `status` answers for each context, (errno, reset); a
         /// context not listed is live: (0, KGPU_RESET_NONE).
         statuses: alloc::collections::BTreeMap<u32, (i32, u32)>,
@@ -891,6 +900,12 @@ mod fake {
 
         pub fn log(&self) -> &[Call] {
             &self.log
+        }
+
+        /// Executor buffer `buffer`'s store as the submitted streams leave
+        /// it, in whichever context holds it.
+        pub fn exec_store(&self, buffer: u32) -> Option<&[u8]> {
+            self.stores.iter().find(|((_, b), _)| *b == buffer).map(|(_, s)| &s[..])
         }
 
         /// Panics if the driver changed a stream the GPU has not read yet.
@@ -1409,11 +1424,61 @@ mod fake {
                     Command::BufferDestroy { buffer } => {
                         self.stores.remove(&(context, buffer));
                     }
+                    Command::BufferCopy { read, write, read_offset, write_offset, size } => {
+                        let source = &self.stores[&(context, read)];
+                        let bytes = source[read_offset as usize..][..size as usize].to_vec();
+                        let store = self.stores.get_mut(&(context, write)).expect("a store the driver specified");
+                        store[write_offset as usize..][..size as usize].copy_from_slice(&bytes);
+                    }
+                    // The read's pixels, as `fill_reads` makes them, in row
+                    // order: RGBA8 bytes, or their values over 255 as floats.
+                    Command::ReadPixelsToBuffer(r) => {
+                        let Some(rgba) = self.read_fill else { continue };
+                        let float = r.type_ == kgpu_stream::tex::FLOAT;
+                        let unit = if float { 16 } else { 4 };
+                        let store = self.stores.get_mut(&(context, r.buffer)).expect("a store the driver specified");
+                        for j in 0..r.h as usize {
+                            let row = if r.flip { r.h as usize - 1 - j } else { j };
+                            let at = r.offset as usize + row * r.stride as usize;
+                            for i in 0..r.w as usize {
+                                let mut px = rgba;
+                                if self.read_ramp {
+                                    px[0] = (j * r.w as usize + i) as u8;
+                                }
+                                if let Some(pattern) = self.read_pattern {
+                                    px = pattern(j * r.w as usize + i);
+                                }
+                                let dst = &mut store[at + i * unit..][..unit];
+                                if float {
+                                    for (d, v) in dst.chunks_exact_mut(4).zip(px) {
+                                        d.copy_from_slice(&(f32::from(v) / 255.0).to_le_bytes());
+                                    }
+                                } else {
+                                    dst.copy_from_slice(&px);
+                                }
+                            }
+                        }
+                    }
+                    // A capture writes its ranges, each point's bytes 0xA0
+                    // plus the point's index, so a test sees which landed.
+                    Command::FeedbackDraw(f) => {
+                        for (i, r) in f.ranges[..f.points()].iter().enumerate() {
+                            let store =
+                                self.stores.get_mut(&(context, r.buffer)).expect("a store the driver specified");
+                            store[r.offset as usize..][..r.size as usize].fill(0xA0 + i as u8);
+                        }
+                    }
                     Command::BufferRead { buffer, offset, size, dst } => {
                         let store = self.stores.get(&(context, buffer)).map_or(&[][..], |s| &s[..]);
                         let bytes = store[offset as usize..(offset + size) as usize].to_vec();
                         let addr = buffers[dst as usize].addr as usize;
                         self.pending_writes.push((context, self.next_seqno, addr, bytes));
+                    }
+                    Command::QueryEnd { dst, .. } if dst != kgpu_stream::query::NO_RESULT => {
+                        let b = buffers[dst as usize];
+                        assert!(b.len >= kgpu_stream::query::RESULT_BYTES, "a query result entry too small");
+                        let bytes = self.query_result.to_le_bytes().to_vec();
+                        self.pending_writes.push((context, self.next_seqno, b.addr as usize, bytes));
                     }
                     _ => {}
                 }
@@ -1426,6 +1491,7 @@ mod fake {
     fn read_sources(c: &Command) -> Vec<(u32, u32, Option<u32>)> {
         use kgpu_stream::{buf, tex, uni};
         let tight = |w, h, f, t| tex::tight_bytes(w, h, f, t).map(|n| n as u32);
+        let es3_tight = |w, h, d, f, t| tex::es3_tight_bytes(w, h, d, f, t).map(|n| n as u32);
         match *c {
             Command::BufferData { src, size, src_offset, .. } if src != buf::NO_SOURCE => vec![(src, src_offset, Some(size))],
             Command::BufferSubData { src, size, src_offset, .. } => vec![(src, src_offset, Some(size))],
@@ -1433,6 +1499,12 @@ mod fake {
                 vec![(t.buffer, t.buffer_offset, tight(t.width, t.height, t.format, t.type_))]
             }
             Command::TextureSubImage(t) => vec![(t.buffer, t.buffer_offset, tight(t.width, t.height, t.format, t.type_))],
+            Command::TexImage(t) if t.buffer != tex::NO_BUFFER => {
+                vec![(t.buffer, t.buffer_offset, es3_tight(t.width, t.height, t.depth, t.format, t.type_))]
+            }
+            Command::TexSubImage(t) => {
+                vec![(t.buffer, t.buffer_offset, es3_tight(t.width, t.height, t.depth, t.format, t.type_))]
+            }
             Command::UniformData(u) if u.src != uni::INLINE => {
                 vec![(u.src, u.src_offset, uni::values(u.type_, u.count).map(|n| 4 * n))]
             }

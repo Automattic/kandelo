@@ -7,6 +7,12 @@
 //! line number is one more than the new-lines processed so far in the
 //! current string. `#line` shifts both numberings (§3.4); the reader keeps
 //! the offsets it sets.
+//!
+//! GLSL ES 3.00 adds line continuation (3.00.6 §3.1): a `\` immediately
+//! followed by a new-line is removed with the new-line before anything
+//! else reads the text, so a continued line joins comments, directives
+//! and tokens alike. The lines still count, so diagnostics name the
+//! physical line.
 
 /// A position as diagnostics and the predefined macros report it: the
 /// source-string number and the line within that string, both after any
@@ -33,6 +39,13 @@ pub(crate) struct SourceReader<'a> {
     /// `#line L S` sets this so the current string is numbered `S`, and the
     /// strings after it `S + 1`, `S + 2`, ... (§3.4).
     string_offset: i64,
+    /// `\` + new-line is removed (GLSL ES 3.00).
+    continuation: bool,
+}
+
+/// Whether `c` starts a new-line.
+fn is_newline(c: char) -> bool {
+    c == '\n' || c == '\r'
 }
 
 impl<'a> SourceReader<'a> {
@@ -44,6 +57,7 @@ impl<'a> SourceReader<'a> {
             physical_line: 1,
             line_offset: 0,
             string_offset: 0,
+            continuation: false,
         };
         reader.skip_exhausted_strings();
         reader
@@ -65,24 +79,60 @@ impl<'a> SourceReader<'a> {
         }
     }
 
+    /// Removes line continuations from now on: the rest of a GLSL ES 3.00
+    /// unit, after its `#version` line.
+    pub(crate) fn enable_line_continuation(&mut self) {
+        self.continuation = true;
+        self.skip_continuations();
+    }
+
+    /// The characters from the next one on, across strings, without
+    /// removing continuations.
+    fn raw_chars(&self) -> impl Iterator<Item = char> + '_ {
+        let first = self.sources.get(self.index).map_or("", |s| &s[self.offset..]);
+        first
+            .chars()
+            .chain(self.sources.iter().skip(self.index + 1).flat_map(|s| s.chars()))
+    }
+
     /// The character `ahead` characters past the next one, possibly in a
     /// later string.
     pub(crate) fn peek_at(&self, ahead: usize) -> Option<char> {
-        let mut index = self.index;
-        let mut offset = self.offset;
+        let mut chars = self.raw_chars().peekable();
         let mut remaining = ahead;
-        while index < self.sources.len() {
-            let mut chars = self.sources[index][offset..].chars();
-            for c in chars.by_ref() {
-                if remaining == 0 {
-                    return Some(c);
+        while let Some(c) = chars.next() {
+            if self.continuation && c == '\\' && chars.peek().copied().is_some_and(is_newline) {
+                // Drop the new-line, both characters of a CR LF or LF CR
+                // pair included.
+                let nl = chars.next().unwrap_or('\n');
+                if chars.peek().is_some_and(|&d| is_newline(d) && d != nl) {
+                    chars.next();
                 }
-                remaining -= 1;
+                continue;
             }
-            index += 1;
-            offset = 0;
+            if remaining == 0 {
+                return Some(c);
+            }
+            remaining -= 1;
         }
         None
+    }
+
+    /// The character `ahead` past the next one, continuations kept.
+    fn peek_raw_at(&self, ahead: usize) -> Option<char> {
+        self.raw_chars().nth(ahead)
+    }
+
+    /// Moves past continuations at the current position.
+    fn skip_continuations(&mut self) {
+        while self.continuation
+            && self.peek_raw_at(0) == Some('\\')
+            && self.peek_raw_at(1).is_some_and(is_newline)
+        {
+            self.offset += 1;
+            self.skip_exhausted_strings();
+            self.bump_newline();
+        }
     }
 
     pub(crate) fn peek(&self) -> Option<char> {
@@ -103,10 +153,11 @@ impl<'a> SourceReader<'a> {
             .chars()
             .next()?;
         self.offset += c.len_utf8();
-        if c == '\n' || c == '\r' {
+        if is_newline(c) {
             self.physical_line += 1;
         }
         self.skip_exhausted_strings();
+        self.skip_continuations();
         Some(c)
     }
 
@@ -114,7 +165,7 @@ impl<'a> SourceReader<'a> {
     /// which count as one line termination (§3.1).
     pub(crate) fn bump_newline(&mut self) {
         let pair = matches!(
-            (self.peek(), self.peek_at(1)),
+            (self.peek_raw_at(0), self.peek_raw_at(1)),
             (Some('\r'), Some('\n')) | (Some('\n'), Some('\r'))
         ) && self.next_two_in_one_string();
         if pair {
