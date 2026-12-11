@@ -30,7 +30,9 @@ CRT_READERS = {
     "tools/xtask/src/package_imports.rs",  # Reads the startup object's imports.
 }
 
-EXCLUDED = ("sdk/", "crates/kandelo-cc/", ".cargo/", "docs/")
+# Release notes may document SDK options. Exclude both the prose inputs
+# and the published copies, as with the rest of the documentation.
+EXCLUDED = ("sdk/", "crates/kandelo-cc/", ".cargo/", "docs/", "changelog.d/", "changelog/updates/")
 COMMENT = re.compile(r"^\s*(?:#|//|/\*|\*\s|<!--|;)")
 FLAGS = re.compile(
     r"--(?:allow-undefined|table-base|global-base|export-table|growable-table)(?![\w-])"
@@ -44,7 +46,7 @@ def check(root: Path) -> bool:
     tracked = subprocess.check_output(["git", "ls-files", "-z", "--deduplicate"], cwd=root)
     ok = True
     for path in map(os.fsdecode, tracked.split(b"\0")):
-        if not path or path.startswith(EXCLUDED):
+        if not path or path == "CHANGELOG.md" or path.startswith(EXCLUDED):
             continue
         file = root / path
         if file.is_symlink() or not file.is_file():
