@@ -13724,6 +13724,14 @@ fn check_unix_datagram_target(target: &crate::socket::SocketInfo, sender_id: u64
     Ok(())
 }
 
+fn unix_datagram_passcred(socket: &crate::socket::SocketInfo) -> bool {
+    use crate::socket::{SocketDomain, SocketType};
+    use wasm_posix_shared::socket::{SOL_SOCKET, SO_PASSCRED};
+
+    socket.domain == SocketDomain::Unix && socket.sock_type == SocketType::Dgram
+        && socket.get_option(SOL_SOCKET, SO_PASSCRED).unwrap_or(0) != 0
+}
+
 fn send_unix_datagram(
     proc: &Process,
     src_sock_idx: usize,
@@ -13733,12 +13741,12 @@ fn send_unix_datagram(
 ) -> Result<usize, Errno> {
     use crate::socket::Datagram;
 
-    let (sender_id, sender_name) = {
+    let (sender_id, sender_name, sender_passcred) = {
         let sender = proc.sockets.get(src_sock_idx).ok_or(Errno::EBADF)?;
         if sender.shut_wr {
             return Err(Errno::EPIPE);
         }
-        (sender.endpoint_id, sender.bind_path.clone())
+        (sender.endpoint_id, sender.bind_path.clone(), unix_datagram_passcred(&sender))
     };
     let endpoint = crate::socket::unix_endpoint(destination_id).ok_or(Errno::ECONNREFUSED)?;
     let mut target = endpoint.borrow_mut();
@@ -13746,6 +13754,14 @@ fn send_unix_datagram(
     if target.shut_rd {
         return Err(Errno::EPIPE);
     }
+    // Linux captures real credentials when either side requests them when the
+    // message is queued. Enabling receive credentials later cannot recover
+    // credentials the message did not carry.
+    let [src_pid, src_uid, src_gid] = if sender_passcred || unix_datagram_passcred(&target) {
+        [proc.pid, proc.real_uid(), proc.real_gid()]
+    } else {
+        [0, 65_534, 65_534]
+    };
     unix_queue_datagram(&mut target, || {
         // A full reliable queue must refuse the send before copying payload
         // bytes or transferring any of the caller's descriptor references.
@@ -13759,9 +13775,9 @@ fn send_unix_datagram(
             src_endpoint_id: sender_id,
             src_unix_name: sender_name,
             ipv6_tclass: 0,
-            src_pid: proc.pid,
-            src_uid: proc.real_uid(),
-            src_gid: proc.real_gid(),
+            src_pid,
+            src_uid,
+            src_gid,
             ancillary_fds,
         })
     })?;
@@ -16307,6 +16323,7 @@ pub struct MessageReceive {
     pub addr_len: usize,
     pub output_flags: u32,
     pub ancillary_fds: AncillaryFds,
+    pub credentials: Option<[u32; 3]>,
 }
 
 /// Receive one atomic datagram, optionally transferring its control message.
@@ -16348,6 +16365,7 @@ fn recv_datagram_message(
             addr_len: 0,
             output_flags: 0,
             ancillary_fds: crate::pipe::AncillaryFds::new(),
+            credentials: None,
         });
     }
 
@@ -16369,7 +16387,8 @@ fn recv_datagram_message(
     let was_full = sock.dgram_queue.len() >= UDP_DATAGRAM_QUEUE_LIMIT;
     let domain = sock.domain;
 
-    let (full_len, addr_len, ancillary_fds) = if peek {
+    let passcred = receive_ancillary && unix_datagram_passcred(&sock);
+    let (full_len, addr_len, ancillary_fds, credentials) = if peek {
         let datagram = &sock.dgram_queue[datagram_idx];
         // Clone ownership first so allocation/retain failure cannot leave
         // caller-visible data in the scratch result of a failed peek.
@@ -16384,6 +16403,7 @@ fn recv_datagram_message(
             datagram.data.len(),
             write_datagram_address(addr_buf, domain, datagram),
             ancillary_fds,
+            passcred.then_some([datagram.src_pid, datagram.src_uid, datagram.src_gid]),
         )
     } else {
         let mut datagram = sock.dgram_queue.remove(datagram_idx);
@@ -16398,6 +16418,7 @@ fn recv_datagram_message(
             datagram.data.len(),
             write_datagram_address(addr_buf, domain, &datagram),
             ancillary_fds,
+            passcred.then_some([datagram.src_pid, datagram.src_uid, datagram.src_gid]),
         )
     };
     if !peek && was_full && domain == SocketDomain::Unix {
@@ -16417,6 +16438,7 @@ fn recv_datagram_message(
         addr_len,
         output_flags,
         ancillary_fds,
+        credentials,
     })
 }
 
@@ -22546,29 +22568,41 @@ pub(crate) fn recvmsg_socket_index(proc: &Process, fd: i32) -> Result<usize, Err
     Ok(socket)
 }
 
+#[derive(Default)]
+pub(crate) struct RecvmsgOutputShape {
+    pub name_len: usize,
+    pub rights: usize,
+    pub credentials: bool,
+}
+
 /// Bounded potential output from the exact queued carrier. No payload copy,
 /// descriptor retain, socket read or queue mutation occurs here. Syscall entry
 /// remains synchronous through preflight and the consuming receive.
-pub(crate) fn recvmsg_output_shape(proc: &Process, fd: i32, capacity: usize, flags: u32) -> Result<(usize, usize), Errno> {
+pub(crate) fn recvmsg_output_shape(
+    proc: &Process, fd: i32, capacity: usize, flags: u32,
+) -> Result<RecvmsgOutputShape, Errno> {
     use crate::socket::{SocketDomain, SocketType};
+
     let socket = proc.sockets.get(recvmsg_socket_index(proc, fd)?).ok_or(Errno::EBADF)?;
-    if socket.shut_rd { return Ok((0, 0)); }
-    if socket.sock_type == SocketType::Dgram {
-        let message = socket.dgram_queue.iter().find(|d| dgram_matches_connected_peer(&socket, d));
-        let Some(message) = message else { return Ok((0, 0)); };
-        let address = write_datagram_address(&mut [], socket.domain, message);
-        return Ok((message.ancillary_fds.len(), address));
+    let mut shape = RecvmsgOutputShape::default();
+    if socket.shut_rd {
+        return Ok(shape);
     }
-    if socket.domain == SocketDomain::Unix && flags & wasm_posix_shared::socket::MSG_OOB == 0 {
+    if socket.sock_type == SocketType::Dgram {
+        if let Some(message) = socket.dgram_queue.iter().find(|d| dgram_matches_connected_peer(&socket, d)) {
+            shape.name_len = write_datagram_address(&mut [], socket.domain, message);
+            shape.rights = message.ancillary_fds.len();
+            shape.credentials = unix_datagram_passcred(&socket);
+        }
+    } else if socket.domain == SocketDomain::Unix && flags & wasm_posix_shared::socket::MSG_OOB == 0 {
         if let Some(index) = socket.recv_buf_idx {
             let pipe = unsafe { crate::pipe::global_pipe_table().get(index) }.ok_or(Errno::EBADF)?;
-            return Ok((pipe.ancillary_count_within(capacity), 0));
+            shape.rights = pipe.ancillary_count_within(capacity);
         }
     }
-    Ok((0, 0))
+    Ok(shape)
 }
 
-/// Receive one stream segment or datagram together with its descriptor batch.
 pub fn sys_recvmsg(
     proc: &mut Process,
     host: &mut dyn HostIO,
@@ -22610,6 +22644,7 @@ pub fn sys_recvmsg(
             addr_len: 0,
             output_flags: reflected_flags,
             ancillary_fds: crate::pipe::AncillaryFds::new(),
+            credentials: None,
         });
     }
     if state != SocketState::Connected {
@@ -22621,6 +22656,7 @@ pub fn sys_recvmsg(
             addr_len: 0,
             output_flags: reflected_flags,
             ancillary_fds: crate::pipe::AncillaryFds::new(),
+            credentials: None,
         });
     }
 
@@ -22648,6 +22684,7 @@ pub fn sys_recvmsg(
                 addr_len: 0,
                 output_flags: reflected_flags,
                 ancillary_fds: received.ancillary_fds.unwrap_or_default(),
+                credentials: None,
             });
         }
         if !pipe.is_write_end_open() {
@@ -22656,6 +22693,7 @@ pub fn sys_recvmsg(
                 addr_len: 0,
                 output_flags: reflected_flags,
                 ancillary_fds: crate::pipe::AncillaryFds::new(),
+                credentials: None,
             });
         }
         return Err(Errno::EAGAIN);

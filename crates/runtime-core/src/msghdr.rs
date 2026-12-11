@@ -222,7 +222,8 @@ pub fn read_msghdr(
 /// Counts come from the exact kernel queue, not caller-chosen physical bounds.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_receive_outputs(host: &mut dyn HostIO, pid: i32, addr: u64,
-    width: u8, header: &NativeMsghdr, entries: &[NativeIovec], rights: usize, name_len: usize) -> Result<(), Errno> {
+    width: u8, header: &NativeMsghdr, entries: &[NativeIovec],
+    shape: &crate::syscalls::RecvmsgOutputShape) -> Result<(), Errno> {
     let layout = msghdr_layout(width)?;
     let mut check = |address: u64, len: usize| {
         if len != 0 && host.proc_validate_range(pid, address, len, wasm_posix_shared::ProcessMemoryAccess::Write) < 0 {
@@ -235,14 +236,23 @@ pub(crate) fn prepare_receive_outputs(host: &mut dyn HostIO, pid: i32, addr: u64
     }
     if header.name_addr != 0 {
         check(addr.checked_add(layout.name_len as u64).ok_or(Errno::EFAULT)?, 4)?;
-        check(header.name_addr, name_len.min(header.name_len as usize))?;
+        check(header.name_addr, shape.name_len.min(header.name_len as usize))?;
     }
     if header.control_addr != 0 {
-        let count = rights.min(control_fd_capacity(width, header.control_len)?);
-        if count != 0 {
+        let credential_len = if shape.credentials {
+            credential_control_span(width, header.control_len)?
+        } else {
+            0
+        };
+        let remaining = header.control_len - credential_len;
+        let count = shape.rights.min(control_fd_capacity(width, remaining)?);
+        let rights_len = if count != 0 {
             let bytes = count.checked_mul(SCM_RIGHTS_FD_BYTES).ok_or(Errno::EOVERFLOW)?;
-            check(header.control_addr, control_space(width, bytes)?.min(header.control_len as usize))?;
-        }
+            control_space(width, bytes)?.min(remaining as usize)
+        } else {
+            0
+        };
+        check(header.control_addr, credential_len as usize + rights_len)?;
     }
     Ok(())
 }
@@ -498,6 +508,45 @@ pub fn control_fd_capacity(pointer_width: u8, control_len: u32) -> Result<usize,
     Ok((control_len - layout.data) / SCM_RIGHTS_FD_BYTES)
 }
 
+const SCM_CREDENTIAL_BYTES: usize = 3 * core::mem::size_of::<u32>();
+
+/// Even a partial credentials record needs room for its complete header.
+fn credential_control_span(pointer_width: u8, capacity: u32) -> Result<u32, Errno> {
+    let header_len = cmsg_layout(pointer_width)?.data;
+    if (capacity as usize) < header_len {
+        return Ok(0);
+    }
+    Ok(capacity.min(control_space(pointer_width, SCM_CREDENTIAL_BYTES)? as u32))
+}
+
+/// Serialize kernel-supplied credentials before any SCM_RIGHTS record.
+pub(crate) fn write_scm_credentials(
+    host: &mut dyn HostIO,
+    pid: i32,
+    addr: u64,
+    capacity: u32,
+    pointer_width: u8,
+    credentials: [u32; 3],
+) -> Result<(u32, bool), Errno> {
+    let layout = cmsg_layout(pointer_width)?;
+    let record_len = layout.data + SCM_CREDENTIAL_BYTES;
+    let published = if addr == 0 { 0 } else { credential_control_span(pointer_width, capacity)? };
+    let truncated = (published as usize) < record_len;
+    if published != 0 {
+        const MAX_SPACE: usize = process_layout::cmsghdr::WASM64_SIZE as usize + SCM_CREDENTIAL_BYTES + 4;
+        let mut bytes = [0; MAX_SPACE];
+        let reported_len = record_len.min(published as usize);
+        guest_ptr::write_native_long(&mut bytes, layout.len, pointer_width, reported_len as i64)?;
+        guest_ptr::write_u32_field(&mut bytes, layout.level, SOL_SOCKET)?;
+        guest_ptr::write_u32_field(&mut bytes, layout.cmsg_type, wasm_posix_shared::socket::SCM_CREDENTIALS)?;
+        for (field, value) in bytes[layout.data..record_len].chunks_exact_mut(4).zip(credentials) {
+            field.copy_from_slice(&value.to_le_bytes());
+        }
+        guest_ptr::write_guest_bytes(host, pid, addr, &bytes[..published as usize])?;
+    }
+    Ok((published, truncated))
+}
+
 /// Serialize one `SCM_RIGHTS` record into the caller's control buffer.
 ///
 /// Returns the `msg_controllen` the caller should observe: the record's
@@ -640,6 +689,92 @@ mod tests {
             .unwrap();
         }
         guest.poke(addr, &table);
+    }
+
+    #[test]
+    fn unix_datagram_recvmsg_carries_credentials_before_rights() {
+        use crate::{guest_recvmsg::GuestRecvmsg, lock::AdvisoryLockManager, process::Process, syscalls};
+        use wasm_posix_shared::socket::{AF_UNIX, MSG_CTRUNC, SCM_CREDENTIALS, SO_PASSCRED, SOCK_DGRAM};
+
+        for width in [4, 8] {
+            let mut proc = Process::new(81_168);
+            proc.pointer_width = width;
+            let tid = proc.pid;
+            let mut host = GuestMemoryHost::new(BASE, 4096);
+            let mut locks = AdvisoryLockManager::new();
+            let (sender, receiver) = syscalls::sys_socketpair(
+                &mut proc, &mut host, AF_UNIX, SOCK_DGRAM, 0,
+            ).unwrap();
+            let control = BASE + 512;
+            let credential_space = control_space(width, SCM_CREDENTIAL_BYTES).unwrap();
+            let rights_space = control_space(width, SCM_RIGHTS_FD_BYTES).unwrap();
+            let mut header = NativeMsghdr {
+                name_addr: 0, name_len: 0, iov_addr: 0, iov_count: 0,
+                control_addr: control, control_len: (credential_space + rights_space) as u32, flags: 0,
+            };
+
+            syscalls::sys_sendmsg(&mut proc, &mut host, sender, b"", 0, None, vec![]).unwrap();
+            syscalls::sys_setsockopt(&mut proc, receiver, SOL_SOCKET, SO_PASSCRED, 1).unwrap();
+            write_msghdr(&mut host, BASE, width, header);
+            let received = GuestRecvmsg::receive(&mut proc, &mut host, &mut locks, tid, receiver, BASE, 0).unwrap();
+            assert_eq!(received.publish(&mut proc, &mut host, &mut locks), Ok(0));
+            let output = read_msghdr(&mut host, tid as i32, BASE, width).unwrap();
+            let records = read_control(&mut host, tid as i32, control, output.control_len, width).unwrap();
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].cmsg_type, SCM_CREDENTIALS);
+            assert_eq!(&records[0].data[..], &[0u32, 65_534, 65_534].map(u32::to_le_bytes).concat());
+
+            let original = syscalls::sys_memfd_create(&mut proc, b"credentials-and-rights", 0).unwrap();
+            let rights = syscalls::snapshot_scm_rights_fd(&proc, original).unwrap();
+            proc.setresgid(5_001, 5_002, 0).unwrap();
+            proc.setresuid(4_001, 4_002, 0).unwrap();
+            syscalls::sys_sendmsg(&mut proc, &mut host, sender, b"", 0, None, vec![rights]).unwrap();
+            proc.setresuid(0, 0, 0).unwrap();
+            proc.setresgid(0, 0, 0).unwrap();
+            write_msghdr(&mut host, BASE, width, header);
+
+            // Reject a fault in the second record before dequeuing the datagram
+            // or installing any of its descriptors.
+            let fault = control + credential_space as u64;
+            host.write_fault = Some(fault..fault + 1);
+            let before = host.memory.clone();
+            assert_eq!(
+                GuestRecvmsg::receive(&mut proc, &mut host, &mut locks, tid, receiver, BASE, 0).err(),
+                Some(Errno::EFAULT),
+            );
+            assert_eq!(host.memory, before);
+            host.write_fault = None;
+
+            let received = GuestRecvmsg::receive(&mut proc, &mut host, &mut locks, tid, receiver, BASE, 0).unwrap();
+            assert_eq!(received.publish(&mut proc, &mut host, &mut locks), Ok(0));
+            let output = read_msghdr(&mut host, tid as i32, BASE, width).unwrap();
+            assert_eq!(output.control_len, header.control_len);
+            assert_eq!(output.flags, 0);
+            let records = read_control(&mut host, tid as i32, control, output.control_len, width).unwrap();
+            assert_eq!(records.iter().map(|r| r.cmsg_type).collect::<alloc::vec::Vec<_>>(), [SCM_CREDENTIALS, SCM_RIGHTS]);
+            assert_eq!(&records[0].data[..], &[tid, 4_001, 5_001].map(u32::to_le_bytes).concat());
+            let transferred = i32::from_le_bytes(records[1].data[..].try_into().unwrap());
+
+            let rights = syscalls::snapshot_scm_rights_fd(&proc, original).unwrap();
+            syscalls::sys_sendmsg(&mut proc, &mut host, sender, b"", 0, None, vec![rights]).unwrap();
+            header.control_len = (cmsg_layout(width).unwrap().data + 4) as u32;
+            write_msghdr(&mut host, BASE, width, header);
+            let count = proc.fd_table.iter().count();
+            let received = GuestRecvmsg::receive(&mut proc, &mut host, &mut locks, tid, receiver, BASE, 0).unwrap();
+            assert_eq!(received.publish(&mut proc, &mut host, &mut locks), Ok(0));
+            let output = read_msghdr(&mut host, tid as i32, BASE, width).unwrap();
+            assert_eq!(output.control_len, header.control_len);
+            assert_eq!(output.flags, MSG_CTRUNC);
+            let records = read_control(&mut host, tid as i32, control, output.control_len, width).unwrap();
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].cmsg_type, SCM_CREDENTIALS);
+            assert_eq!(&records[0].data[..], &tid.to_le_bytes());
+            assert_eq!(proc.fd_table.iter().count(), count);
+
+            for fd in [sender, receiver, original, transferred] {
+                syscalls::sys_close_with_locks(&mut proc, &mut locks, &mut host, fd).unwrap();
+            }
+        }
     }
 
     #[test]
