@@ -9444,7 +9444,8 @@ materialization = "lazy"
     /// but not the module would stay cached across a fix to the module's Rust
     /// -- and the cache is shared across worktrees. The crates and recipe come
     /// from [`CORESIDENT_SIDE_MODULES`], the same closure the module's own
-    /// build key uses, never a second list here.
+    /// build key uses, never a second list here. A package may cover that
+    /// closure with fewer `cargo:` inputs than the module names.
     #[test]
     fn coresident_packages_whose_build_loads_a_side_module_declare_its_closure() {
         const LOADERS: &[(&str, &str)] = &[(
@@ -9452,6 +9453,10 @@ materialization = "lazy"
             "crates/kandelo-image-module/build-wasm.sh",
         )];
         let repo = crate::repo_root();
+        let closure = |name: &str| {
+            crate::cargo_closure::cargo_closure_paths(&repo, name)
+                .unwrap_or_else(|e| panic!("`{name}` closure: {e}"))
+        };
         let mut failures = Vec::new();
         for (loader, script) in LOADERS {
             let module = CORESIDENT_SIDE_MODULES
@@ -9479,19 +9484,34 @@ materialization = "lazy"
                 if !build.inputs.iter().any(|input| input == loader) {
                     continue;
                 }
-                let mut want: Vec<String> = module
-                    .closure_crates
-                    .iter()
-                    .map(|name| format!("{}{name}", crate::cargo_closure::CARGO_INPUT_PREFIX))
-                    .collect();
-                want.push(module.script.to_string());
-                for input in want {
-                    if !build.inputs.contains(&input) {
-                        failures.push(format!(
-                            "{}: declares {loader}, which loads {artifact}, but not {input:?}",
-                            dir.display()
-                        ));
+                // Compare closures, not labels: `cargo:<crate>` expands to the
+                // crate's whole workspace closure, so one declared crate can
+                // cover several the module names.
+                let mut declared = BTreeSet::new();
+                for input in &build.inputs {
+                    if let Some(name) =
+                        input.strip_prefix(crate::cargo_closure::CARGO_INPUT_PREFIX)
+                    {
+                        declared.extend(closure(name));
                     }
+                }
+                for name in module.closure_crates {
+                    for path in closure(name) {
+                        if !declared.contains(&path) {
+                            failures.push(format!(
+                                "{}: declares {loader}, which loads {artifact}, but no \
+                                 cargo input covers {path} from the `{name}` closure",
+                                dir.display()
+                            ));
+                        }
+                    }
+                }
+                if !build.inputs.iter().any(|input| input == module.script) {
+                    failures.push(format!(
+                        "{}: declares {loader}, which loads {artifact}, but not {:?}",
+                        dir.display(),
+                        module.script
+                    ));
                 }
             }
         }

@@ -35186,32 +35186,10 @@ libs = ["lib/libF3b.a"]
         // `cargo:<crate>` expansion) is anchored at the process-wide
         // `repo_root()`, not at the manifest's own directory, so the repo
         // root override is installed to point at the temp copy for the
-        // duration of both computations.
-        let src = crate::repo_root();
-        let tmp = tempdir("kernel-cargo-config");
-        // Copy inputs, not unrelated mutable build products. In particular,
-        // private musl scratch trees may disappear during SDK publication.
-        let mut inputs = BTreeSet::new();
-        for input in GLOBAL_PACKAGE_TOOLCHAIN_INPUTS {
-            match input.strip_prefix(crate::cargo_closure::CARGO_INPUT_PREFIX) {
-                Some(name) => inputs.extend(crate::cargo_closure::cargo_closure_paths(&src, name).unwrap()),
-                None => { inputs.insert(input.to_string()); }
-            }
-        }
-        inputs.extend(crate::cargo_closure::cargo_closure_paths(&src, "kandelo").unwrap());
-        inputs.extend(fork_instrument_tool_input_paths(&src).unwrap());
-        inputs.extend(["Cargo.toml", "Cargo.lock", "crates", "tools/xtask", "packages/registry/kernel"]
-            .into_iter().map(str::to_string));
-        for relative in inputs {
-            let source = src.join(&relative);
-            let destination = tmp.join(&relative);
-            if source.is_dir() {
-                copy_dir_recursive(&source, &destination).expect("copy declared input directory");
-            } else {
-                fs::create_dir_all(destination.parent().unwrap()).unwrap();
-                fs::copy(source, destination).expect("copy declared input file");
-            }
-        }
+        // duration of both computations. Copy the whole checkout: the
+        // closure walk runs `cargo metadata`, which needs every workspace
+        // member, not a hand-kept subset of them.
+        let tmp = checkout_copy_for_key_measurement("kernel-cargo-config");
         let _repo_root = crate::install_repo_root_override(tmp.clone()).unwrap();
 
         let reg = Registry {
@@ -35245,6 +35223,8 @@ libs = ["lib/libF3b.a"]
             before, after,
             ".cargo/config.toml must be a kernel cache input"
         );
+        drop(_repo_root);
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     /// A copy of this checkout's files for cache-key measurements that edit
