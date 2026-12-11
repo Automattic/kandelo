@@ -5552,7 +5552,7 @@ mod tests {
             let parent = table.get_mut(parent_pid).unwrap();
             let mut renamed_socket =
                 SocketInfo::new(SocketDomain::Unix, SocketType::Dgram, 0);
-            renamed_socket.bind_path = Some(crate::IoBuffer::copy_from(OLD_NAME).unwrap());
+            renamed_socket.set_unix_bind_path(crate::IoBuffer::copy_from(OLD_NAME).unwrap()).unwrap();
             renamed_socket.state = SocketState::Bound;
             let renamed_index = parent.sockets.alloc(renamed_socket);
             let renamed_ofd = parent.ofd_table.create(
@@ -5579,7 +5579,7 @@ mod tests {
 
             let mut reused_socket =
                 SocketInfo::new(SocketDomain::Unix, SocketType::Dgram, 0);
-            reused_socket.bind_path = Some(crate::IoBuffer::copy_from(OLD_NAME).unwrap());
+            reused_socket.set_unix_bind_path(crate::IoBuffer::copy_from(OLD_NAME).unwrap()).unwrap();
             reused_socket.state = SocketState::Bound;
             let reused_index = parent.sockets.alloc(reused_socket);
             let reused_ofd = parent.ofd_table.create(
@@ -5678,8 +5678,8 @@ mod tests {
             0,
         ));
         assert_eq!(socket_index, 0);
-        child.sockets.get_mut(socket_index).unwrap().bind_path =
-            Some(crate::IoBuffer::copy_from(ABSTRACT_PATH).unwrap());
+        child.sockets.get(socket_index).unwrap()
+            .set_unix_bind_path(crate::IoBuffer::copy_from(ABSTRACT_PATH).unwrap()).unwrap();
         child.ofd_table.create(
             FileType::Regular,
             O_RDONLY,

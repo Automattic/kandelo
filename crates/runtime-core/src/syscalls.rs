@@ -12854,6 +12854,44 @@ fn write_sockaddr_in6(buf: &mut [u8], addr: [u8; 16], port: u16) -> usize {
     28
 }
 
+fn write_sockaddr_un(buf: &mut [u8], path: Option<&[u8]>) -> usize {
+    use wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_PATH_OFFSET_BYTES;
+    use wasm_posix_shared::socket::AF_UNIX;
+
+    write_sockaddr_family_prefix(buf, AF_UNIX as u16);
+    let offset = SOCKADDR_UNIX_PATH_OFFSET_BYTES as usize;
+    let Some(path) = path else { return offset };
+    // Pathname addresses include one terminator. For abstract addresses all
+    // bytes after the family, including any NULs, belong to the name.
+    let terminated = path.first() != Some(&0);
+    let copied = buf.len().saturating_sub(offset).min(path.len());
+    if copied != 0 {
+        buf[offset..offset + copied].copy_from_slice(&path[..copied]);
+    }
+    if terminated && buf.len() > offset + copied {
+        buf[offset + copied] = 0;
+    }
+    offset + path.len() + usize::from(terminated)
+}
+
+fn write_datagram_address(
+    buf: &mut [u8],
+    domain: crate::socket::SocketDomain,
+    datagram: &crate::socket::Datagram,
+) -> usize {
+    use crate::socket::SocketDomain;
+
+    match domain {
+        SocketDomain::Inet => write_sockaddr_in(buf, datagram.src_addr, datagram.src_port),
+        SocketDomain::Inet6 => write_sockaddr_in6(buf, datagram.src_addr6, datagram.src_port),
+        SocketDomain::Unix => match datagram.src_unix_name.as_ref().and_then(|name| name.get()) {
+            Some(path) => write_sockaddr_un(buf, Some(path)),
+            None => 0,
+        },
+        SocketDomain::Netlink => 0,
+    }
+}
+
 fn write_sockaddr_family_prefix(buf: &mut [u8], family: u16) {
     let family_bytes = family.to_le_bytes();
     let copied = buf.len().min(family_bytes.len());
@@ -13601,6 +13639,7 @@ fn udp_send_datagram(
                     dst_addr6: [0; 16],
                     src_port,
                     src_endpoint_id: 0,
+                    src_unix_name: None,
                     ipv6_tclass: 0,
                     src_pid,
                     src_uid,
@@ -13648,6 +13687,7 @@ fn udp_send_datagram(
                 dst_addr6: [0; 16],
                 src_port,
                 src_endpoint_id: 0,
+                src_unix_name: None,
                 ipv6_tclass: 0,
                 src_pid,
                 src_uid,
@@ -13693,12 +13733,12 @@ fn send_unix_datagram(
 ) -> Result<usize, Errno> {
     use crate::socket::Datagram;
 
-    let sender_id = {
+    let (sender_id, sender_name) = {
         let sender = proc.sockets.get(src_sock_idx).ok_or(Errno::EBADF)?;
         if sender.shut_wr {
             return Err(Errno::EPIPE);
         }
-        sender.endpoint_id
+        (sender.endpoint_id, sender.bind_path.clone())
     };
     let endpoint = crate::socket::unix_endpoint(destination_id).ok_or(Errno::ECONNREFUSED)?;
     let mut target = endpoint.borrow_mut();
@@ -13717,6 +13757,7 @@ fn send_unix_datagram(
             dst_addr6: [0; 16],
             src_port: 0,
             src_endpoint_id: sender_id,
+            src_unix_name: sender_name,
             ipv6_tclass: 0,
             src_pid: proc.pid,
             src_uid: proc.real_uid(),
@@ -13938,6 +13979,7 @@ fn udp6_send_datagram(
                 dst_addr6: dst_addr,
                 src_port,
                 src_endpoint_id: 0,
+                src_unix_name: None,
                 ipv6_tclass: 0,
                 src_pid,
                 src_uid,
@@ -14006,6 +14048,7 @@ pub fn inject_udp_datagram_into(
                 dst_addr6: [0; 16],
                 src_port,
                 src_endpoint_id: 0,
+                src_unix_name: None,
                 ipv6_tclass: 0,
                 src_pid: 0,
                 src_uid: 0,
@@ -14170,6 +14213,7 @@ pub fn deliver_cross_process_loopback_udp(
             dst_addr6: [0; 16],
             src_port: route.src_port,
             src_endpoint_id: 0,
+            src_unix_name: None,
             ipv6_tclass: 0,
             src_pid: route.sender_pid,
             src_uid: route.sender_uid,
@@ -14254,35 +14298,7 @@ pub fn sys_getsockname(proc: &Process, fd: i32, buf: &mut [u8]) -> Result<usize,
             Ok(write_sockaddr_in(buf, address, sock.bind_port))
         }
         SocketDomain::Inet6 => Ok(write_sockaddr_in6(buf, sock.bind_addr6, sock.bind_port)),
-        SocketDomain::Unix => {
-            use wasm_posix_shared::socket::AF_UNIX;
-
-            let path_offset =
-                wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_PATH_OFFSET_BYTES as usize;
-            if let Some(ref path) = sock.bind_path {
-                // sockaddr_un: family(2) + path. Filesystem paths are
-                // null-terminated; Linux abstract namespace paths start with
-                // NUL and use the addrlen as their length (no terminator).
-                let abstract_unix = path.first().copied() == Some(0);
-                let total_len = path_offset + path.len() + if abstract_unix { 0 } else { 1 };
-                let n = buf.len().min(total_len);
-                write_sockaddr_family_prefix(&mut buf[..n], AF_UNIX as u16);
-                let path_copy = n.saturating_sub(path_offset).min(path.len());
-                if path_copy > 0 {
-                    buf[path_offset..path_offset + path_copy]
-                        .copy_from_slice(&path[..path_copy]);
-                }
-                // Null terminate filesystem paths if room.
-                if !abstract_unix && n > path_offset + path_copy {
-                    buf[path_offset + path_copy] = 0;
-                }
-                Ok(total_len)
-            } else {
-                // Unbound AF_UNIX socket — return just the family
-                write_sockaddr_family_prefix(buf, AF_UNIX as u16);
-                Ok(path_offset)
-            }
-        }
+        SocketDomain::Unix => Ok(write_sockaddr_un(buf, sock.unix_bind_path())),
         SocketDomain::Netlink => Ok(crate::netlink::write_sockaddr(
             buf,
             sock.netlink_port,
@@ -15460,7 +15476,7 @@ pub fn sys_bind(
             // WHY: the registry owns the canonical lookup key. The socket
             // retains the bounded historical name so getsockname() cannot
             // expand a short relative bind into an unbounded canonical path.
-            sock.bind_path = Some(original);
+            sock.set_unix_bind_path(original).expect("new Unix bind must have an empty name");
             sock.state = SocketState::Bound;
             Ok(())
         }
@@ -15653,7 +15669,7 @@ pub fn sys_accept(proc: &mut Process, _host: &mut dyn HostIO, fd: i32) -> Result
                 sock.domain,
                 sock.bind_addr,
                 sock.bind_addr6,
-                sock.bind_path.as_deref().map(crate::IoBuffer::copy_from).transpose()?,
+                sock.unix_bind_path().map(crate::IoBuffer::copy_from).transpose()?,
                 sock.bind_port,
             )
         };
@@ -15683,7 +15699,11 @@ pub fn sys_accept(proc: &mut Process, _host: &mut dyn HostIO, fd: i32) -> Result
                     ipv4_mapped_addr6(pending.peer_addr)
                 };
             }
-            SocketDomain::Unix => accepted.bind_path = bind_path,
+            SocketDomain::Unix => {
+                if let Some(path) = bind_path {
+                    accepted.set_unix_bind_path(path).expect("new Unix socket has an empty name");
+                }
+            }
             SocketDomain::Netlink => unreachable!("netlink accept refused before consuming a connection"),
         }
         accepted.peer_port = pending.peer_port;
@@ -16349,7 +16369,7 @@ fn recv_datagram_message(
     let was_full = sock.dgram_queue.len() >= UDP_DATAGRAM_QUEUE_LIMIT;
     let domain = sock.domain;
 
-    let (full_len, src_addr, src_addr6, src_port, ancillary_fds) = if peek {
+    let (full_len, addr_len, ancillary_fds) = if peek {
         let datagram = &sock.dgram_queue[datagram_idx];
         // Clone ownership first so allocation/retain failure cannot leave
         // caller-visible data in the scratch result of a failed peek.
@@ -16362,9 +16382,7 @@ fn recv_datagram_message(
         buf[..copy_len].copy_from_slice(&datagram.data[..copy_len]);
         (
             datagram.data.len(),
-            datagram.src_addr,
-            datagram.src_addr6,
-            datagram.src_port,
+            write_datagram_address(addr_buf, domain, datagram),
             ancillary_fds,
         )
     } else {
@@ -16378,9 +16396,7 @@ fn recv_datagram_message(
         };
         (
             datagram.data.len(),
-            datagram.src_addr,
-            datagram.src_addr6,
-            datagram.src_port,
+            write_datagram_address(addr_buf, domain, &datagram),
             ancillary_fds,
         )
     };
@@ -16395,21 +16411,6 @@ fn recv_datagram_message(
         copy_len
     };
     let output_flags = if full_len > buf.len() { MSG_TRUNC } else { 0 };
-
-    // Report the complete address length independently of the caller's
-    // destination capacity. Each writer copies only the available prefix.
-    let addr_len = match domain {
-        SocketDomain::Inet => write_sockaddr_in(addr_buf, src_addr, src_port),
-        SocketDomain::Inet6 => write_sockaddr_in6(addr_buf, src_addr6, src_port),
-        SocketDomain::Unix => {
-            write_sockaddr_family_prefix(
-                addr_buf,
-                wasm_posix_shared::socket::AF_UNIX as u16,
-            );
-            wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_PATH_OFFSET_BYTES as usize
-        }
-        SocketDomain::Netlink => crate::netlink::write_sockaddr(addr_buf, 0, 0),
-    };
 
     Ok(MessageReceive {
         return_len,
@@ -22555,12 +22556,7 @@ pub(crate) fn recvmsg_output_shape(proc: &Process, fd: i32, capacity: usize, fla
     if socket.sock_type == SocketType::Dgram {
         let message = socket.dgram_queue.iter().find(|d| dgram_matches_connected_peer(&socket, d));
         let Some(message) = message else { return Ok((0, 0)); };
-        let address = match socket.domain {
-            SocketDomain::Inet => write_sockaddr_in(&mut [], message.src_addr, message.src_port),
-            SocketDomain::Inet6 => write_sockaddr_in6(&mut [], message.src_addr6, message.src_port),
-            SocketDomain::Unix => wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_PATH_OFFSET_BYTES as usize,
-            SocketDomain::Netlink => 0,
-        };
+        let address = write_datagram_address(&mut [], socket.domain, message);
         return Ok((message.ancillary_fds.len(), address));
     }
     if socket.domain == SocketDomain::Unix && flags & wasm_posix_shared::socket::MSG_OOB == 0 {
@@ -37029,7 +37025,7 @@ pub(crate) mod tests {
         let sock_idx = (-(ofd.host_handle + 1)) as usize;
         let sock = proc.sockets.get(sock_idx).unwrap();
         assert_eq!(sock.state, crate::socket::SocketState::Bound);
-        assert!(sock.bind_path.is_some());
+        assert!(sock.unix_bind_path().is_some());
 
         // Clean up
         unsafe { crate::unix_socket::global_unix_socket_registry() }.unregister(&resolved);
@@ -37447,6 +37443,7 @@ pub(crate) mod tests {
             dst_addr6: loopback,
             src_port: 7000,
             src_endpoint_id: 0,
+            src_unix_name: None,
             ipv6_tclass: 0,
             src_pid: 0,
             src_uid: 0,
@@ -37476,6 +37473,7 @@ pub(crate) mod tests {
                 dst_addr6: loopback,
                 src_port: 7000,
                 src_endpoint_id: 0,
+                src_unix_name: None,
                 ipv6_tclass: 0,
                 src_pid: 0,
                 src_uid: 0,
@@ -37520,6 +37518,7 @@ pub(crate) mod tests {
                     dst_addr6: [0; 16],
                     src_port: 0,
                     src_endpoint_id,
+                    src_unix_name: None,
                     ipv6_tclass: 0,
                     src_pid,
                     src_uid: 0,
@@ -46914,7 +46913,9 @@ impl HostIO for NetMock {
         )
         .unwrap();
         assert_eq!(received, 13);
-        assert_eq!(from_len, 2);
+        let expected = test_unix_addr(send_path);
+        assert_eq!(from_len, expected.len());
+        assert_eq!(&from, &expected[..from.len()]);
         assert_eq!(&buf, b"reli");
 
         for fd in [send_fd, recv_fd] {
@@ -46930,18 +46931,13 @@ impl HostIO for NetMock {
         let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
         let mut proc = Process::new(9066);
         let mut host = MockHostIO::new();
-        use wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_PATH_OFFSET_BYTES;
-        use wasm_posix_shared::socket::AF_UNIX;
-
         let recv_path = b"/tmp/udg-address-prefix-recv.sock";
         let send_path = b"/tmp/udg-address-prefix-send.sock";
         let (recv_fd, recv_addr) = bind_test_unix_dgram(&mut proc, &mut host, recv_path);
-        let (send_fd, _) = bind_test_unix_dgram(&mut proc, &mut host, send_path);
+        let (send_fd, expected) = bind_test_unix_dgram(&mut proc, &mut host, send_path);
         sys_connect(&mut proc, &mut host, send_fd, &recv_addr).unwrap();
 
-        let expected = (AF_UNIX as u16).to_le_bytes();
-        let full_len = SOCKADDR_UNIX_PATH_OFFSET_BYTES as usize;
-        assert_eq!(full_len, expected.len());
+        let full_len = expected.len();
         for recvmsg in [false, true] {
             for capacity in 0..=full_len {
                 sys_send(&mut proc, &mut host, send_fd, b"x", 0).unwrap();
@@ -46984,6 +46980,46 @@ impl HostIO for NetMock {
         for path in [send_path.as_slice(), recv_path.as_slice()] {
             sys_unlink(&mut proc, &mut host, path).unwrap();
         }
+    }
+
+    #[test]
+    fn unix_datagram_sender_name_follows_bind_and_survives_close() {
+        use wasm_posix_shared::socket::{AF_UNIX, MSG_PEEK, SOCK_DGRAM};
+
+        let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
+        let mut proc = Process::new(9050);
+        let mut host = MockHostIO::new();
+        let receiver = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_DGRAM, 0).unwrap();
+        let sender = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_DGRAM, 0).unwrap();
+        let destination = test_unix_addr(b"\0kandelo-datagram-destination");
+        let source = test_unix_addr(b"\0kandelo-datagram\0sender");
+        sys_bind(&mut proc, &mut host, receiver, &destination).unwrap();
+        sys_sendto(&mut proc, &mut host, sender, b"ping", 0, &destination).unwrap();
+
+        let mut payload = [0; 4];
+        let mut address = [0xa5; 110];
+        assert_eq!(
+            sys_recvfrom(&mut proc, &mut host, receiver, &mut payload, MSG_PEEK, &mut address),
+            Ok((4, 0)),
+        );
+        assert_eq!(address, [0xa5; 110]);
+        sys_bind(&mut proc, &mut host, sender, &source).unwrap();
+
+        let peek = sys_recvmsg(&mut proc, &mut host, receiver, &mut payload, MSG_PEEK, &mut address).unwrap();
+        assert_eq!((peek.return_len, peek.addr_len), (4, source.len()));
+        assert_eq!(&address[..source.len()], source.as_slice());
+        sys_sendto(&mut proc, &mut host, receiver, b"pong", 0, &address[..peek.addr_len]).unwrap();
+        assert_eq!(sys_recv(&mut proc, &mut host, sender, &mut payload, 0), Ok(4));
+        assert_eq!(&payload, b"pong");
+        sys_close(&mut proc, &mut host, sender).unwrap();
+
+        assert_eq!(
+            sys_recvfrom(&mut proc, &mut host, receiver, &mut payload, 0, &mut address),
+            Ok((4, source.len())),
+        );
+        assert_eq!(&payload, b"ping");
+        assert_eq!(&address[..source.len()], source.as_slice());
+        sys_close(&mut proc, &mut host, receiver).unwrap();
     }
 
     #[test]
@@ -48423,7 +48459,7 @@ impl HostIO for NetMock {
         fn packet(bytes: &[u8]) -> Result<Datagram, Errno> {
             Ok(Datagram { data: crate::IoBuffer::copy_from(bytes)?,
                 src_addr: [0; 4], src_addr6: [0; 16], dst_addr: [0; 4], dst_addr6: [0; 16],
-                src_port: 0, src_endpoint_id: 0, ipv6_tclass: 0,
+                src_port: 0, src_endpoint_id: 0, src_unix_name: None, ipv6_tclass: 0,
                 src_pid: 0, src_uid: 0, src_gid: 0,
                 ancillary_fds: AncillaryFds::new() })
         }

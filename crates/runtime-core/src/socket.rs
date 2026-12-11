@@ -2,7 +2,8 @@ extern crate alloc;
 
 #[cfg(test)]
 use alloc::vec::Vec;
-use core::cell::{Cell, Ref, RefCell, RefMut, UnsafeCell};
+use core::cell::{Cell, OnceCell, Ref, RefCell, RefMut, UnsafeCell};
+use crate::io_owner::IoRc;
 use wasm_posix_shared::Errno;
 
 // ── host_net_handle cross-process refcount ───────────────────────────────
@@ -152,7 +153,9 @@ pub enum SocketState {
     Closed,
 }
 
-/// A received UDP datagram.
+pub(crate) type UnixSocketName = IoRc<OnceCell<crate::IoBuffer<u8>>>;
+
+/// A received datagram.
 pub struct Datagram {
     pub data: crate::IoBuffer<u8>,
     pub src_addr: [u8; 4],
@@ -165,6 +168,9 @@ pub struct Datagram {
     /// the same `(pid, slot)`. Zero for AF_INET/AF_INET6 and netlink, which
     /// identify their senders by address.
     pub src_endpoint_id: u64,
+    /// The sender's name outlives its endpoint while a datagram is queued.
+    /// The empty cell also lets a later bind name a not-yet-received packet.
+    pub(crate) src_unix_name: Option<UnixSocketName>,
     /// IPv6 traffic class associated with this datagram.
     pub ipv6_tclass: u32,
     /// Sender credentials captured when the datagram was queued. AF_UNIX
@@ -897,7 +903,7 @@ pub struct SocketInfo {
     /// WHY: the UnixSocketRegistry owns the canonical namespace key. Keeping
     /// that potentially much longer resolved path here would let getsockname()
     /// report more bytes than the concrete sockaddr supplied by the caller.
-    pub bind_path: Option<crate::IoBuffer<u8>>,
+    pub(crate) bind_path: Option<UnixSocketName>,
     /// Errno cached from a failed host-delegated connect; read and cleared
     /// by SO_ERROR (Linux semantics). 0 means no error.
     pub connect_error: u32,
@@ -943,7 +949,9 @@ impl SocketInfo {
             global_pipes: true,
             recv_timeout_us: 0,
             send_timeout_us: 0,
-            bind_path: None,
+            bind_path: (domain == SocketDomain::Unix)
+                .then(|| IoRc::try_new(OnceCell::new()))
+                .transpose()?,
             connect_error: 0,
         })
     }
@@ -969,6 +977,14 @@ impl SocketInfo {
         self.options.try_reserve(1)?;
         self.options.push((level, optname, value));
         Ok(())
+    }
+
+    pub(crate) fn unix_bind_path(&self) -> Option<&[u8]> {
+        self.bind_path.as_ref()?.get().map(|path| &path[..])
+    }
+
+    pub(crate) fn set_unix_bind_path(&self, path: crate::IoBuffer<u8>) -> Result<(), Errno> {
+        self.bind_path.as_ref().ok_or(Errno::EINVAL)?.set(path).map_err(|_| Errno::EINVAL)
     }
 
     /// The exact peer endpoint of this AF_UNIX datagram socket, if connected.
@@ -1040,7 +1056,10 @@ impl SocketInfo {
             global_pipes: self.global_pipes,
             recv_timeout_us: self.recv_timeout_us,
             send_timeout_us: self.send_timeout_us,
-            bind_path: self.bind_path.as_deref().map(crate::IoBuffer::copy_from).transpose()?,
+            bind_path: self.bind_path.as_ref().map(|name| {
+                let path = name.get().map(|path| crate::IoBuffer::copy_from(path)).transpose()?;
+                IoRc::try_new(path.map_or_else(OnceCell::new, OnceCell::from))
+            }).transpose()?,
             connect_error: 0, // don't inherit a cached host-delegated failure
         })
     }
@@ -1142,7 +1161,7 @@ impl SocketEndpoint {
         Ok(Self(crate::io_owner::IoRc::try_new(SocketEndpointState {
             unix_registration: UnixRegistration {
                 endpoint_id: Cell::new(None),
-                named: Cell::new(info.bind_path.is_some()),
+                named: Cell::new(info.unix_bind_path().is_some()),
             },
             info: RefCell::new(info),
             rights_graph: Cell::new(RightsGraphNode::default()),
@@ -1871,8 +1890,8 @@ mod tests {
 
     #[test]
     fn socket_clone_admits_nested_metadata_and_rolls_back_on_refusal() {
-        let mut socket = SocketInfo::new(SocketDomain::Inet, SocketType::Dgram, 17);
-        socket.bind_path = Some(crate::IoBuffer::copy_from(b"socket-name").unwrap());
+        let mut socket = SocketInfo::new(SocketDomain::Unix, SocketType::Dgram, 0);
+        socket.set_unix_bind_path(crate::IoBuffer::copy_from(b"socket-name").unwrap()).unwrap();
         socket.bind_device = Some(crate::IoBuffer::copy_from(b"lo").unwrap());
         socket.set_option(1, 2, 3).unwrap();
         socket.ipv4_multicast_memberships.try_reserve(1).unwrap();
@@ -1898,7 +1917,7 @@ mod tests {
             assert!(matches!(SocketInfo::try_new(SocketDomain::Inet, SocketType::Stream, 0), Err(Errno::ENOMEM)));
         }
         let socket = table.get(index).unwrap();
-        assert_eq!(socket.bind_path.as_deref(), Some(b"socket-name".as_slice()));
+        assert_eq!(socket.unix_bind_path(), Some(b"socket-name".as_slice()));
         assert_eq!(socket.ipv4_multicast_memberships[0].blocked_sources, [[127, 0, 0, 2]]);
         drop(socket);
         let next = PreparedSocketEndpoint::new(SocketInfo::new(SocketDomain::Unix, SocketType::Dgram, 0)).unwrap();
