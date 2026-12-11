@@ -1,0 +1,4 @@
+**Programs can set `SO_LINGER` on kernel-backed TCP sockets.** With linger
+enabled, a zero timeout resets the connection on final close. A positive
+timeout closes it normally because completed writes are already queued at the
+peer. TCP routes delegated to the host return `EOPNOTSUPP` for enabled linger.

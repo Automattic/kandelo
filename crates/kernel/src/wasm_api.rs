@@ -17570,6 +17570,11 @@ pub extern "C" fn kernel_inject_connection(
     if sock.state != SocketState::Listening {
         return -(Errno::EINVAL as i32);
     }
+    // The injected transport does not yet carry the listener's linger
+    // contract through final close. Leave its accept queue untouched.
+    if sock.linger_onoff != 0 {
+        return -(Errno::EOPNOTSUPP as i32);
+    }
     let shared_idx = match sock.shared_backlog_idx {
         Some(i) => i,
         // Should always be set for AF_INET/AF_INET6 listeners (sys_listen allocates

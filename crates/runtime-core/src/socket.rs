@@ -841,6 +841,9 @@ pub struct SocketInfo {
     pub shut_wr: bool,
     /// Host-side network handle for AF_INET sockets (assigned on connect).
     pub host_net_handle: Option<i32>,
+    /// Stable identity of a host-injected TCP connection. The guest can shut
+    /// down both pipes before it releases the accepted socket.
+    pub(crate) host_connection_id: u32,
     /// Stored socket options as (level, optname, value) tuples.
     pub options: crate::IoBuffer<(u32, u32, u32)>,
     /// SO_LINGER state. This is a structured option (`struct linger`), so it
@@ -935,6 +938,7 @@ impl SocketInfo {
             shut_rd: false,
             shut_wr: false,
             host_net_handle: None,
+            host_connection_id: 0,
             options: crate::IoBuffer::new(),
             linger_onoff: 0,
             linger_seconds: 0,
@@ -987,6 +991,10 @@ impl SocketInfo {
         } else {
             None
         }
+    }
+
+    pub(crate) fn is_tcp(&self) -> bool {
+        self.sock_type == SocketType::Stream && matches!(self.domain, SocketDomain::Inet | SocketDomain::Inet6)
     }
 
     #[cfg(test)]
@@ -1066,6 +1074,7 @@ impl SocketInfo {
             shut_rd: self.shut_rd,
             shut_wr: self.shut_wr,
             host_net_handle: self.host_net_handle,
+            host_connection_id: self.host_connection_id,
             options: crate::IoBuffer::copy_from(&self.options)?,
             linger_onoff: self.linger_onoff,
             linger_seconds: self.linger_seconds,
@@ -1227,6 +1236,12 @@ impl SocketEndpoint {
         }
         if socket.global_pipes {
             let pipes = unsafe { crate::pipe::global_pipe_table() };
+            let tcp = socket.is_tcp();
+            let abortive = tcp && socket.linger_onoff != 0 && socket.linger_seconds == 0
+                && match (socket.send_buf_idx, socket.recv_buf_idx) {
+                    (Some(send), Some(recv)) => pipes.abort_local_tcp(send, recv),
+                    _ => false,
+                };
             if let Some(index) = socket.send_buf_idx {
                 if let Some(pipe) = pipes.get_mut(index) {
                     pipe.close_write_end();
@@ -1235,9 +1250,7 @@ impl SocketEndpoint {
             }
             if let Some(index) = socket.recv_buf_idx {
                 if let Some(pipe) = pipes.get_mut(index) {
-                    if matches!(socket.domain, SocketDomain::Inet | SocketDomain::Inet6)
-                        && socket.sock_type == SocketType::Stream
-                    {
+                    if tcp && !abortive && !socket.shut_rd {
                         pipe.close_read_end_orderly();
                     } else {
                         pipe.close_read_end();
@@ -1779,6 +1792,12 @@ impl SharedBacklogTable {
         false
     }
 
+    pub(crate) fn has_host_connections(&self, idx: usize) -> bool {
+        self.entries.get(idx).is_some_and(|entry| {
+            entry.in_use && entry.queue.iter().any(|pending| pending.host_connection_id != 0)
+        })
+    }
+
     /// Returns the number of pending connections, or 0 if the slot is invalid.
     pub fn len(&self, idx: usize) -> usize {
         self.entries
@@ -1862,8 +1881,8 @@ mod tests {
         let accepted = backlogs.pop(backlog).unwrap();
         pipes.reset_tcp_connection(recv, send, token).unwrap();
         assert!(!backlogs.cancel_injected_connection(&mut pipes, recv, send, token));
-        assert_eq!(pipes.get(recv).unwrap().stream_error(), Some(Errno::ECONNRESET));
-        assert_eq!(pipes.get(send).unwrap().stream_error(), Some(Errno::ECONNRESET));
+        assert!(pipes.get(recv).unwrap().stream_was_reset());
+        assert!(pipes.get(send).unwrap().stream_was_reset());
         close_injected_host_ends(&mut pipes, recv, send);
         assert_eq!(pipes.count_active(), 2);
         assert!(pipes.get(accepted.recv_pipe_idx).unwrap().has_readers());
@@ -1893,7 +1912,7 @@ mod tests {
         assert_eq!(pipes.reset_tcp_connection(recv, send, old_token), Err(Errno::ENOTCONN));
         assert!(!backlogs.cancel_injected_connection(&mut pipes, recv, send, old_token));
         assert_eq!(backlogs.len(backlog), 1);
-        assert_eq!(pipes.get(new_recv).unwrap().stream_error(), None);
+        assert!(!pipes.get(new_recv).unwrap().stream_was_reset());
         assert!(backlogs.cancel_injected_connection(&mut pipes, new_recv, new_send, new_token));
         close_injected_host_ends(&mut pipes, new_recv, new_send);
     }
@@ -1913,7 +1932,7 @@ mod tests {
         assert_eq!(backlogs.len(backlog), 0);
         assert!(pipes.get(replacement).unwrap().has_readers());
         assert!(pipes.get(replacement).unwrap().is_write_end_open());
-        assert_eq!(pipes.get(replacement).unwrap().stream_error(), None);
+        assert!(!pipes.get(replacement).unwrap().stream_was_reset());
         let mut bytes = [0; 4];
         assert_eq!(pipes.get_mut(replacement).unwrap().read(&mut bytes), 4);
         assert_eq!(&bytes, b"safe");
