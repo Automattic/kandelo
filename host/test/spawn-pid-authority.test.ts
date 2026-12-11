@@ -22,6 +22,7 @@ import {
   CH_STATUS,
   CH_SYSCALL,
   ABI_VERSION,
+  ERRNO,
   HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS,
   HOST_INTERCEPTED_SYSCALLS,
   PROCESS_STATE_EXITED,
@@ -442,6 +443,7 @@ describe("kernel task-ID authority", () => {
       callbacks: { onFork, onChildLaunchRolledBack: rolledBack },
       kernelExports: {
         kernel_fork_process: vi.fn(() => { childPresent = true; return childPid; }),
+        kernel_fork_launch_errno: vi.fn(() => ERRNO.ENOMEM),
         kernel_get_process_state: (pid: number) => pid === parentPid
           ? parentExited ? PROCESS_STATE_EXITED : PROCESS_STATE_RUNNING
           : childPresent ? PROCESS_STATE_RUNNING : -3,
@@ -476,7 +478,7 @@ describe("kernel task-ID authority", () => {
       if (retireParent) expect(harness.completeChannel).not.toHaveBeenCalled();
       else expect(harness.completeChannel).toHaveBeenCalledWith(
         harness.channel, HOST_INTERCEPTED_SYSCALLS.SYS_FORK,
-        [0, 0, 0, 0, 0, 0], undefined, -1, 12,
+        [0, 0, 0, 0, 0, 0], undefined, -1, ERRNO.ENOMEM,
       );
     } finally {
       diagnostic.mockRestore();

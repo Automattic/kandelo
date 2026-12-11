@@ -1,10 +1,19 @@
-import type { Plugin, PreviewServer, ViteDevServer } from "vite";
-
 export const crossOriginIsolationHeaders = {
   "Cross-Origin-Opener-Policy": "same-origin",
   "Cross-Origin-Embedder-Policy": "require-corp",
   "Cross-Origin-Resource-Policy": "same-origin",
 };
+
+// The app and benchmarks resolve Vite separately and share this middleware contract.
+interface LocalWorkerServer {
+  middlewares: {
+    use(handler: (
+      request: { headers: Record<string, string | string[] | undefined> },
+      response: unknown,
+      next: () => void,
+    ) => void): unknown;
+  };
+}
 
 /**
  * Serve a full response for worker scripts in the local dev and preview servers.
@@ -13,11 +22,9 @@ export const crossOriginIsolationHeaders = {
  * script with the isolation headers and preserves caching for other resources.
  * The deployed service worker applies the isolation headers to cached assets.
  */
-export function forceFreshDevWorkerResponses(): Plugin {
-  function attachMiddleware(
-    middlewares: ViteDevServer["middlewares"] | PreviewServer["middlewares"],
-  ): void {
-    middlewares.use((req, _res, next) => {
+export function forceFreshDevWorkerResponses() {
+  function attachMiddleware(server: LocalWorkerServer): void {
+    server.middlewares.use((req, _res, next) => {
       if (req.headers["sec-fetch-dest"] === "worker") {
         delete req.headers["if-none-match"];
         delete req.headers["if-modified-since"];
@@ -28,11 +35,7 @@ export function forceFreshDevWorkerResponses(): Plugin {
 
   return {
     name: "force-fresh-dev-worker-responses",
-    configureServer(server) {
-      attachMiddleware(server.middlewares);
-    },
-    configurePreviewServer(server) {
-      attachMiddleware(server.middlewares);
-    },
+    configureServer: attachMiddleware,
+    configurePreviewServer: attachMiddleware,
   };
 }

@@ -42,6 +42,7 @@ import {
   CH_RETURN,
   CH_STATUS,
   CH_SYSCALL,
+  ERRNO,
   HOST_INTERCEPTED_SYSCALLS,
   PROCESS_MEMORY_PAGES_PER_THREAD_SLOT,
   PROCESS_MEMORY_THREAD_SLOT_CHANNEL_PRIMARY_PAGE,
@@ -864,11 +865,13 @@ describe("CentralizedKernelWorker Process Management", () => {
     const channelOffset = WASM_PAGE_SIZE;
     publishMainForkContinuation(memory, channelOffset);
     const removeProcess = vi.fn(() => 0);
+    const launchErrno = vi.fn(() => ERRNO.ENOMEM);
     const onFork = vi.fn(() => Promise.reject(new Error("launch failed")));
     const harness = createGatedLifecycleHarness({
       callbacks: { onFork },
       kernelExports: {
         kernel_fork_process: vi.fn(() => 100),
+        kernel_fork_launch_errno: launchErrno,
         kernel_remove_process: removeProcess,
       },
     });
@@ -886,9 +889,10 @@ describe("CentralizedKernelWorker Process Management", () => {
 
       expect(onFork).toHaveBeenCalledOnce();
       expect(removeProcess).toHaveBeenCalledWith(100);
+      expect(launchErrno).toHaveBeenCalledExactlyOnceWith(0, 0);
       expect(readMailboxResult(memory, channelOffset)).toEqual({
         value: -1,
-        errno: 12,
+        errno: ERRNO.ENOMEM,
       });
       expect(error).toHaveBeenCalledWith(
         "[kernel-worker] fork worker launch failed: Error: launch failed",
@@ -908,6 +912,7 @@ describe("CentralizedKernelWorker Process Management", () => {
     const channelOffset = WASM_PAGE_SIZE;
     publishMainForkContinuation(memory, channelOffset);
     const removeProcess = vi.fn(() => 0);
+    const launchErrno = vi.fn(() => ERRNO.EAGAIN);
     const admissionError = new ProcessMemoryRetirementBacklogError(
       "retired process-memory debt is saturated",
       4 * WASM_PAGE_SIZE,
@@ -921,6 +926,7 @@ describe("CentralizedKernelWorker Process Management", () => {
       callbacks: { onFork },
       kernelExports: {
         kernel_fork_process: vi.fn(() => 100),
+        kernel_fork_launch_errno: launchErrno,
         kernel_remove_process: removeProcess,
       },
     });
@@ -938,9 +944,10 @@ describe("CentralizedKernelWorker Process Management", () => {
 
       expect(onFork).toHaveBeenCalledOnce();
       expect(removeProcess).toHaveBeenCalledWith(100);
+      expect(launchErrno).toHaveBeenCalledExactlyOnceWith(1, 0);
       expect(readMailboxResult(memory, channelOffset)).toEqual({
         value: -1,
-        errno: 11,
+        errno: ERRNO.EAGAIN,
       });
     } finally {
       error.mockRestore();
