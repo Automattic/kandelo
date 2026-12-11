@@ -156,6 +156,9 @@ pub(super) fn rmdir(comps: &[&[u8]]) -> Result<(), Errno> {
         if let Some(inode) = state.get_mut(target) {
             inode.nlink = 0;
         }
+        if allocated.is_none() {
+            state.stamp_namespace_timestamps(&[(parent, NamespaceTimestamp::Modified)]);
+        }
         state.maybe_free(target);
         state.persistent_allocated_blocks = allocated.as_ref().map(|committed| committed.allocated);
         Ok(())
@@ -194,6 +197,12 @@ pub(super) fn unlink(comps: &[&[u8]]) -> Result<(), Errno> {
         else if let Some(InodeKind::Dir(entries)) = state.get_mut(parent).map(|i| &mut i.kind) { entries.remove(last); }
         if let Some(inode) = state.get_mut(target) {
             inode.nlink = inode.nlink.saturating_sub(1);
+        }
+        if allocated.is_none() {
+            state.stamp_namespace_timestamps(&[
+                (parent, NamespaceTimestamp::Modified),
+                (target, NamespaceTimestamp::Changed),
+            ]);
         }
         state.maybe_free(target);
         state.persistent_allocated_blocks = allocated.as_ref().map(|committed| committed.allocated);
@@ -322,6 +331,9 @@ pub(super) fn rename(old_comps: &[&[u8]], new_comps: &[&[u8]]) -> Result<Option<
                     inode.nlink.saturating_sub(1)
                 };
             }
+            if allocated.is_none() {
+                state.stamp_namespace_timestamps(&[(existing, NamespaceTimestamp::Changed)]);
+            }
             state.maybe_free(existing);
         }
 
@@ -338,6 +350,13 @@ pub(super) fn rename(old_comps: &[&[u8]], new_comps: &[&[u8]]) -> Result<Option<
         state.recompute_dir_nlink(old_parent);
         if new_parent != old_parent {
             state.recompute_dir_nlink(new_parent);
+        }
+        if allocated.is_none() {
+            state.stamp_namespace_timestamps(&[
+                (old_parent, NamespaceTimestamp::Modified),
+                (new_parent, NamespaceTimestamp::Modified),
+                (old_target, NamespaceTimestamp::Changed),
+            ]);
         }
         state.persistent_allocated_blocks = allocated.as_ref().map(|committed| committed.allocated);
         Ok(Some(ino))
@@ -409,9 +428,12 @@ pub(super) fn link(old_comps: &[&[u8]], new_comps: &[&[u8]]) -> Result<(), Errno
         }
         if let Some(inode) = state.get_mut(old_idx) {
             inode.nlink += 1;
-            if !persistent {
-                inode.touch_changed();
-            }
+        }
+        if !persistent {
+            state.stamp_namespace_timestamps(&[
+                (new_parent, NamespaceTimestamp::Modified),
+                (old_idx, NamespaceTimestamp::Changed),
+            ]);
         }
         state.persistent_allocated_blocks = allocated.as_ref().map(|committed| committed.allocated);
         Ok(())
