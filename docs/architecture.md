@@ -7665,6 +7665,13 @@ large enough that Chromium 153 lost its WebGL context.
   streams were copied out of guest memory when issued, and the read's own
   bytes have arrived), and every other consumer of GPU results is ordered
   on the one renderer context. An early `Retired` shows only in timing.
+- **Query results come first.** A batch holding an occlusion query's
+  result (below) is fenced even if it ends in a read, and once its fence
+  has signaled the poll asks WebGL 2 for each segment's answer, from the
+  next task on. It writes each result as a readback, posted before the
+  batch's `Retired`, so the completion's `aux` counts it and a guest
+  that waits for the seqno reads it. Until every segment has answered, the
+  batch and every later one wait.
 - **Faults and destroys.** A context that faults loses its unanswered
   retirements: its `ContextLost` covers them. A destroyed context keeps
   them, since the kernel unpins its work only on them. A fence the
@@ -7861,6 +7868,26 @@ way. Firefox 155, Chromium 153 and WebKit 26.6 expose it on WebGL 2 on
 the project's macOS test machines; no iOS or Android browser has been
 checked (Known gaps).
 
+OpenGL ES 3.0 contexts report ES 3.0's own minimums, 256 vertex and 224
+fragment uniform vectors, which GLSL ES 3.00 programs may assume. With the
+driver's two uniforms per stage and each stage's two-vector swizzle
+uniform, which only ES 3.0 shaders declare, the renderer must offer 260
+and 228 (`kgpu_stream::REQUIRED_LIMITS_ES3`), which WebGL 2 alone does not
+promise. A context asks for them with a `RequireEs3Limits` record (stream
+version 24): a renderer below them loses that context with `ENOTSUP`, says
+which limit once, and keeps serving every other context. The same
+requirement covers the other fixed ES 3.0 values the driver reports: ES
+3.0's transform feedback limits, 24 uniform buffer bindings, 12 vertex
+and 12 fragment uniform blocks, 24 combined, of up to 16,384 bytes, 4 draw
+buffers and 4 color attachments (WebGL 2's own minimums), the combined
+uniform components ES 3.0.6 Table 6.32 derives from them (50,176 vertex
+and 50,048 fragment, which the renderer must exceed by the driver's own
+vectors, as above), and a uniform buffer offset alignment of 256, the
+largest ES 3.0 allows, which a renderer's smaller power of two divides.
+For the uniform vectors, Chromium 159, Firefox 159 and WebKit 27.2 each
+report 1024 of both on the project's macOS test machine. Only `eglInitialize`'s probe sends the record (EGL,
+below).
+
 **Half floats (stream version 21, Rust GPU slice 6).** The driver
 advertises `GL_OES_texture_half_float`, `GL_OES_texture_half_float_linear`
 and `GL_EXT_color_buffer_half_float`; modeset's fluid simulation needs
@@ -7937,6 +7964,207 @@ shell's `texture_keep` takes the internal format (interface 13). A kept
 red, red-green or half-float level is copied with one blit; luminance and
 alpha bytes still go through a draw. dma-buf images keep their four
 32-bit formats. A `GL_RGB16F_EXT` renderbuffer is refused (Known gaps).
+
+**OpenGL ES 3.0 streams (stream version 24).** The executor accepts
+stream versions 23 and 24 (`KGPU_STREAM_MIN_VERSION` to
+`KGPU_STREAM_VERSION`): a GL program links the driver statically, so a
+program linked before version 24 keeps writing version 23 streams and
+keeps running. A version never changes the encoding of a record an
+earlier accepted version defined; it only adds records, and each record
+names the version that added it (`Op::since`), so a newer record in an
+older stream is malformed (`EPROTO`). Version 24 adds `RequireEs3Limits`
+(above) and OpenGL ES 3.0's uniform types to program interface tables:
+`uint`, `uvec2`-`uvec4` and the six non-square matrices, uploaded with
+WebGL 2's `uniform{1-4}uiv` and `uniformMatrix{NxM}fv`. A version 23
+table that names one is refused (`EINVAL`). It also adds ES 3.0's six
+read and copy buffer usages, which only hint, and two buffer records.
+`BufferCopy` (op 60) is `copyBufferSubData` between two buffers.
+WebGL 2 fixes a buffer's type at its first bind and refuses copies
+between an element buffer and any other (WebGL 2.0 §5.1), so the copy
+runs once for each twin the destination has, from the source's twin of
+the same type (made from its other twin first if needed).
+`ReadPixelsToBuffer` (op 61) reads the read pair, RGBA bytes or, from
+a floating-point buffer, RGBA floats, into an executor buffer at a byte
+offset and row stride, with the rows optionally reversed for a window
+surface. WebGL 2 reads into a `PIXEL_PACK_BUFFER`, which takes only an
+other-data buffer, so the read goes into the other twin and an element
+twin, if any, is seeded again from it. Each is refused (`EINVAL`) for a
+region outside its stores, overlapping ranges of one buffer, or a pack
+offset or stride that is not a whole number of the type's units.
+`TexImage` (op 70) and `TexSubImage` (op 71) carry an OpenGL ES 3.0
+image as the call named it: a texture, target, level, internal format,
+three sizes or an offset and sizes, format and type, and tight rows of
+pixels in a READ buffer entry, or `NO_BUFFER` for none. The executor
+checks each against ES 3.0.6 Tables 3.2 and 3.3 (`tex::SIZED_PAIRS`) and
+lowers it to WebGL 2's `texImage2D` and `texSubImage2D`, or for a 3D
+or 2D array target `texImage3D` and `texSubImage3D`, with the same enums
+and the typed-array view the type needs. WebGL 2 takes
+`FLOAT_32_UNSIGNED_INT_24_8_REV` only without data (WebGL 2.0's
+differences from OpenGL ES 3.0), so a record with texels of that type
+into a `DEPTH32F_STENCIL8` image is drawn instead
+(`gpu-executor/src/depth_stencil.rs`): the executor specifies the image
+empty, reads the texels from the buffer table 256 KiB at a time, splits
+each into its float depth, clamped to [0, 1] as ES 3.0.6 §3.8.3 clamps a
+depth texture's components, and the low byte of its second word, the
+stencil index (Table 3.5), and the backend
+(`Backend::depth_stencil_sub_image`) uploads the two planes as R32F and
+R8UI scratch textures, attaches the image (its 2D image, cube face or
+array layer) as the depth and stencil of a framebuffer of its own, with
+the texture's base and maximum levels set to the image's level for the
+draw, and draws over the region's viewport and scissor box: once to
+write each depth (`gl_FragDepth`, depth test `ALWAYS`), then, after a
+clear of the region's stencil to 0, once per stencil bit with that bit's
+writemask, discarding the fragments whose bit is clear. The draw unbinds
+everything it bound and leaves the fixed-function state for the next
+draw or clear to apply again. A 3D target never takes the type.
+`TexCopySub` (op
+73) copies the bound color buffer into one layer of a 3D or 2D array
+image (`copyTexSubImage3D`, or through memory when the rows flip or the
+pairs convert, as `TextureCopySub` does). A `TextureCopy` may name a
+sized color format, and a `TextureCopySub` or `TexCopySub` one
+`tex::ES3_COPY_PAIRS` pair on both sides, for a copy into a sized image
+whose component sizes the driver has matched (ES 3.0.6 §3.8.5): one
+platform copy, never flipped (only `R8`, `RG8`, `RGB8` and `RGBA8`
+copies from a window surface flip). `TexSubImageFromBuffer` (op
+74) replaces a region of any image from a buffer object's store: the
+executor binds that buffer's twin as WebGL 2's pixel unpack buffer, sets
+the unpack row length, image height and alignment the record carries,
+and uploads from the record's offset, so the texels never leave the
+GPU. The driver sends none for an sRGB image: it copies those texels
+from its own copy of the store and uploads them as from client memory,
+since Chromium and WebKit leave an sRGB image undecoded when WebGL reads
+the store in place
+([`WEBGL-SRGB-UNPACK-BUFFER-UNDECODED`](../tests/runtime-workarounds/WEBGL-SRGB-UNPACK-BUFFER-UNDECODED/entry.md)).
+Nor does it send one of `FLOAT_32_UNSIGNED_INT_24_8_REV`, which WebGL 2
+never reads from a buffer: those texels come from the driver's copy too,
+as client memory, and the executor draws them.
+`TexStorage` (op 75) gives a texture every level of one sized
+format at once; the executor makes WebGL 2's own immutable storage of it
+(`texStorage2D`, `texStorage3D`), so WebGL refuses a later
+specification, checks each sub-image against the storage's format,
+clamps the base and maximum levels to the storage's levels, and takes
+the depth, stencil and integer formats with no pixel pair to name. The
+executor does not track immutability itself: a record WebGL refuses
+faults the context. Version 24 also lets `TextureCreate` name the 3D and
+2D array targets, and `TextureParam` set `TEXTURE_WRAP_R`,
+`TEXTURE_BASE_LEVEL`, `TEXTURE_MAX_LEVEL`, `TEXTURE_MIN_LOD`,
+`TEXTURE_MAX_LOD` (the float's bits, set with `texParameterf`),
+`TEXTURE_COMPARE_MODE` and `TEXTURE_COMPARE_FUNC`. A sibling's sampler
+object takes each but the base and maximum level, which WebGL 2
+samplers do not have. The executor keeps the 3D and array textures in
+its table like 2D ones, but only a 2D texture can be an EGLImage
+sibling, so the texture units track 2D bindings alone. An ES 2.0
+context never sends these records: its images keep `TextureImage` and
+`TextureSubImage`.
+
+Version 24 also carries ES 3.0's sampler objects (ES 3.0.6 §3.8.2).
+`SamplerCreate` (op 76) and `SamplerDestroy` (op 77) make and free an
+executor sampler, at most `tex::MAX_SAMPLERS` (4096) live per context;
+`SamplerParam` (op 78) sets one of the parameters `tex::sampler_param`
+names (each `TextureParam` parameter but the base and maximum level,
+which WebGL 2 samplers lack), a level of detail as its float's bits; and
+`SamplerBind` (op 79) says which executor sampler a unit samples with
+from the next draw, 0 for the unit's texture's own parameters. The
+driver decides each unit's sampler at the draw and sends `SamplerBind`
+when it changes; destroying a sampler unbinds it from the executor's
+units. The backend binds the unit's guest sampler, else the sibling
+sampler that holds an EGLImage sibling's own parameters, else none, so
+every unit is bound at every draw and another context's sampler never
+stays on one.
+
+Version 24 also carries uniform blocks (ES 3.0.6 §2.12.6). A program
+whose emitted shaders declare blocks is sent as `ProgramCreateEs3` (op
+58), whose interface table names each block, each element of a block
+array as `B[i]`, after any captured varyings, at most `prog::MAX_BLOCKS`
+(24). After linking, the WebGL 2 backend finds block i by name
+(`getUniformBlockIndex`) and binds it to WebGL's uniform buffer binding
+point i (`uniformBlockBinding`); a block WebGL does not find active
+faults the context (`EPROTO`), as any refusal of a program the driver
+linked does. The guest's own block bindings (`glUniformBlockBinding`)
+stay in the driver: before each draw record it sends `UniformBufferBind
+{index, buffer, offset, size}` (op 86) for every block of the executable
+in use, naming the buffer range at that block's GL binding point, so a
+new binding needs no record and holds from the next draw. The executor
+refuses a point past 23, an offset that is not a multiple of 256 and an
+empty range (`EINVAL`), a buffer it does not hold (`ENOENT`), and a range
+past the buffer's store (`EINVAL`). It binds the buffer's other-data twin
+(seeded from an element twin first if needed) with `bindBufferRange`,
+and unbinds every point it bound after the next draw record and at the
+end of the stream. A uniform buffer is bound only for the draw that
+reads it, never left beside a later transform feedback binding of the
+same buffer, which WebGL 2 refuses.
+
+Version 24 also carries occlusion queries (ES 3.0.6 §2.14, §4.1.6):
+`QueryBegin {target}` (op 92) and `QueryEnd {target, dst}` (op 93), for
+`GL_ANY_SAMPLES_PASSED` or `GL_ANY_SAMPLES_PASSED_CONSERVATIVE`. The
+executor refuses another target, a begin of a target already active in
+the context, an end of one that is not, and a `dst` that is neither
+`query::NO_RESULT` nor a WRITE entry of at least 4 bytes (`EINVAL`),
+before anything runs. It writes the result, 1 if any sample passed and
+else 0, as a little-endian word at the start of `dst`. Every kgpu context
+shares one WebGL context, which has one active query per target, and the
+executor draws for itself too (keeping a surface's contents, splitting
+depth and stencil texels), so one WebGL query cannot span a guest's begin
+and end. The query is segmented instead: the context's first draw after
+the begin begins a WebGL query (a segment), which stays active only
+across draws and the state, uniform, buffer, binding and attribute
+records that draw nothing of the executor's own. Any other record,
+another context's work, the end of the run and the end record end it,
+and the next draw begins another. A query with no segment had no draw,
+so no sample passed; otherwise its result is the OR of its segments'.
+The result is written at the poll (Retirement, above). A query active
+across batches folds its answered segments into itself at each poll, so
+segments stay few. A fault or destroy of the context ends its segments
+and deletes them, with its results not yet written. The executor keeps
+no ended query: a `QueryEnd` that names `query::NO_RESULT` (the driver
+deleted the active query) deletes its segments at once.
+
+Version 24 also carries ES 3.0's framebuffer attachments (ES 3.0.6
+§4.4). `FramebufferAttach` names color attachments 1 to 3 as well as
+GLES 2.0's three points (`fb::ATTACHMENTS`) and any level of a 2D or
+cube texture. `FramebufferAttachLayer` (op 80) attaches one layer of a
+3D or 2D array texture's level (`framebufferTextureLayer`), or with
+texture 0 detaches the point. `FramebufferBuffers` (op 81) sets a
+framebuffer object's draw buffers and read buffer (`drawBuffers`,
+`readBuffer`); the draw buffers are a mask, since §4.2.1 lets draw
+buffer i select only color attachment i. `ClearBuffer` (op 82) clears
+one buffer of the bound target, a color draw buffer with float, int or
+unsigned values or the depth and stencil buffers
+(`clearBuffer{fv,iv,uiv,fi}`), under the clear state `Clear` uses.
+`ReadPixels` and `ReadPixelsToBuffer` also read signed and unsigned
+ints and `UNSIGNED_INT_2_10_10_10_REV` (`fb::read_pixel_bytes`). The
+executor keeps one bound target, so the driver binds the draw
+framebuffer before a draw or clear and the read framebuffer before a
+read or copy. A framebuffer object's draw and read buffers are sent
+only once they differ from WebGL's initial ones, so a GLES 2.0 stream
+never carries `FramebufferBuffers`.
+
+Version 24 carries ES 3.0's blits, invalidation and multisampled
+storage too (ES 3.0.6 §4.3.3, §4.5, §4.4.2.1). `BlitFramebuffer` (op
+83) and `InvalidateFramebuffer` (op 84) name their framebuffers
+themselves, 0 being the bound surface, so they leave the one bound
+target as it was. A blit carries both rectangles in storage
+coordinates, its mask and `NEAREST` or `LINEAR` (`LINEAR` for color
+only); the backend binds the two framebuffers, applies the scissor the
+last `SetState` sent and calls `blitFramebuffer`. An invalidation names
+the points it invalidates, the surface's color, depth and stencil or
+`fb::ATTACHMENTS`' bits, and a rectangle (`invalidateSubFramebuffer`).
+`RenderbufferStorageMultisample` (op 85) stores 1 to
+`limits::MAX_SAMPLES` (4) samples of a format that is not integer. The
+driver decides every error and completeness rule; the executor checks
+only that the names are live and the records valid. For BO accounting
+a blit reads every color BO of its read framebuffer and writes every
+one of its draw framebuffer, and an invalidation writes its
+framebuffer's. `SurfaceBoMultisample` (op 94) is `SurfaceBo` with a
+sample count (1 to `limits::MAX_SAMPLES`) in byte 10: the window's
+color, depth and stencil are multisampled device storage keyed by
+(anchor, bits, count), which every draw, clear, blit from and
+invalidation of the bound window reaches, while its frame BO is what a
+resolve writes. `SurfaceResolve` (op 95) resolves the whole window into
+its frame BO, which it lists as a write, and is `EINVAL` for a
+single-sampled window or one with no frame attached. The executor
+counts the storage against the device budget as one plane of depth and
+stencil and one of color, each times the sample count.
 
 **wlroots' extensions (Rust GPU slice 7 Task 1, ruling J3).** wlroots'
 GLES2 renderer refuses to start without `EGL_EXT_platform_base`,
@@ -8352,8 +8580,9 @@ into and samples.
   attaching, sampling (any unit's 2D texture at a draw) or setting the
   parameters of a sibling, and uploading or copying into one (WRITE).
   Binding a BO-backed target (a window, or a framebuffer object with a
-  sibling at its color point) and attaching into a framebuffer object
-  need WRITE for its color BO and count as writes of the run, which zero
+  sibling at any of its color points), attaching into a framebuffer
+  object and setting its draw and read buffers need WRITE for its color
+  BOs and count as writes of the run, which zero
   on fault clears (Task 7 review I3): GL renders into that BO until
   another bind succeeds, so after a refused later bind the BO is the real
   target whatever the model says.
@@ -8387,9 +8616,10 @@ into and samples.
   can take the window and swap that frame.
 - **EGL on GBM (Task 9, rulings G9, G11, G12).** `eglGetPlatformDisplay`
   with `EGL_PLATFORM_GBM_KHR`, or `eglGetDisplay`, gives one EGL display
-  per live `gbm_device`, each with its own initialized state and six
+  per live `gbm_device`, each with its own initialized state and twelve
   configs (IDs 1-3 ARGB8888, 4-6 XRGB8888 with alpha 0; windows and
-  pbuffers, without `EGL_SWAP_BEHAVIOR_PRESERVED_BIT`). The driver
+  pbuffers, without `EGL_SWAP_BEHAVIOR_PRESERVED_BIT`; 7-12 their
+  multisampled twins, which make windows only). The driver
   reaches libgbm through its private window hooks (`gbm_window.h`),
   declared `extern_weak`, so a program that links no libgbm links
   unchanged and the GBM platform answers `EGL_BAD_PARAMETER`. A window
@@ -8399,8 +8629,9 @@ into and samples.
   (`SurfaceColor`); with no free slot those commands are skipped and the
   swap is `EGL_BAD_ALLOC`. The driver renders straight into the frame,
   y-flipped. `eglSwapBuffers` waits, without the driver lock, for the
-  swap two before it, detaches the frame, submits, and hands the frame
-  over (`_wpk_gbm_window_finish`); nothing is copied, and the swap
+  swap two before it, resolves a multisampled window's samples into the
+  frame (`SurfaceResolve`), detaches the frame, submits, and hands the
+  frame over (`_wpk_gbm_window_finish`); nothing is copied, and the swap
   behavior is `EGL_BUFFER_DESTROYED`. Frames are listed through the
   display's alias of the device's DRM file
   (`_wpk_gbm_device_acquire_fd`). Surfaces whose flags would give a CPU
@@ -8417,10 +8648,12 @@ into and samples.
 - **EGL on Wayland (Task 10, rulings G9, G11, G12).**
   `eglGetPlatformDisplay` with `EGL_PLATFORM_WAYLAND_KHR`, or
   `eglGetDisplay`, gives one EGL display per live `wl_display`
-  (`_wpk_wl_display_metadata`), with six configs of its own: since
+  (`_wpk_wl_display_metadata`), with nine configs of its own: since
   libwayland-egl's frames are XBGR8888, IDs 1-3 (alpha 8) make pbuffers
   only, and only the alpha-less 4-6 make windows, with `XBGR8888` as
-  their native visual (Task 10 review M1). The hooks of `wayland-native.h` and the client calls the
+  their native visual (Task 10 review M1); 7-9 are 4-6's multisampled
+  twins, which make windows only, and a swap resolves them into the
+  frame before it detaches it. The hooks of `wayland-native.h` and the client calls the
   frame callbacks need are `extern_weak`, so a program that links no
   libwayland links unchanged. A window surface takes a `wl_egl_window`;
   `_wpk_wlegl_acquire`'s idle back is its anchor, and the metadata frame
@@ -8488,7 +8721,9 @@ into and samples.
   BO past what is left gets no storage (Task 7 review M5). A texture sibling samples
   the BO's texture through a sampler object of its own, which holds that
   texture's parameters, so two contexts' siblings of one BO keep their own
-  filters; `releaseBindings` unbinds samplers too. A renderbuffer sibling
+  filters; a guest sampler object bound on the sibling's unit replaces
+  that sampler at the draw (the driver decides which, through
+  `SamplerBind`); `releaseBindings` unbinds samplers too. A renderbuffer sibling
   attaches the BO's texture with `framebufferTexture2D`.
 - **EGLImages in kandelo-gl.** `EGL_KHR_image_base`,
   `EGL_EXT_image_dma_buf_import(_modifiers)` and `GL_OES_EGL_image` are
@@ -8522,7 +8757,10 @@ into and samples.
   scissor box go at `H - (y + h)`; the front face is inverted, which keeps
   culling and `gl_FrontFacing` as GL defines them; polygon offset is
   unchanged; and `glReadPixels` reads at storage y, staged, reversing the
-  rows. Framebuffer objects, pbuffers and siblings are never flipped
+  rows. Reads, copies and a blit's source flip by the read framebuffer,
+  and draws, clears and a blit's destination by the draw framebuffer, so
+  a read of the window while an object is drawn to is flipped, and the
+  window's frame is reserved for either use. Framebuffer objects, pbuffers and siblings are never flipped
   (Open decision 8): a sibling samples storage row 0 at t = 0, as a
   dma-buf texture does on Linux, which keeps render-to-texture and
   sampling an identity (ES 2.0.25 §4.4.3). EGL window surfaces arrive with
@@ -8934,9 +9172,18 @@ worker crash during `eglInitialize`'s device probe.
 Rust crate (core and alloc) built as one wasm32 static library that
 defines both the EGL and the GLES2 entry points with the Khronos
 signatures. `crates/kandelo-gl/build-archive.sh` builds it with LTO, and
-`scripts/build-musl.sh` installs it in the SDK sysroot as `libEGL.a` and
-`libGLESv2.a` (the Rust GPU switch, ruling F16), so `-lEGL`, `-lGLESv2`, `egl.pc` and
-`glesv2.pc` name it. The library allocates with the program's musl `malloc`, and
+`scripts/build-gl-driver.sh` installs it in the SDK sysroot as `libEGL.a`
+and `libGLESv2.a` whenever `scripts/build-musl.sh` provisions a sysroot,
+so `-lEGL`, `-lGLESv2`, `egl.pc` and `glesv2.pc` name it. The driver is a
+separately stamped sysroot layer: a driver edit rebuilds that layer, not
+libc, and re-keys only the packages that declare the driver's inputs
+(see the SDK guide, "Sysroot platform libraries"). The Khronos headers it implements (`GLES2/`, `GLES3/`,
+`EGL/` and `KHR/` under `libc/musl-overlay/include`) are derived from pinned
+Khronos registry revisions recorded, with each file's hash and licence, in
+`khronos-sources.json` there: copied, generated from `egl.xml` by the
+registry's own generator, or, for `eglplatform.h`, patched to give wasm
+pointer-typed native handles. `cargo xtask khronos-headers verify-upstream`
+derives them again. The library allocates with the program's musl `malloc`, and
 a panic writes `kandelo-gl: panic: <message>` and calls `abort()`. Its only
 host import is `kandelo.kgpu.v2.__kandelo_kgpu_v2` (since slice 5 Task 4;
 `host/test/kgpu-gl-link.test.ts` checks the linked program's imports).
@@ -9009,8 +9256,13 @@ both `eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,
 EGL_DEFAULT_DISPLAY, NULL)` and `eglGetDisplay(EGL_DEFAULT_DISPLAY)` return
 it. One GBM display per live `gbm_device` and one Wayland display per live
 `wl_display` (slice 5 Tasks 9 and 10; see EGL on GBM and EGL on Wayland
-above). Each display's `eglInitialize` probes the device: it creates one kgpu context, waits for an empty
-submission on it, and destroys it. `-ENODEV` (no renderer) and
+above). Each display's `eglInitialize` probes the device: it creates one kgpu context, waits for a
+submission on it that asks for OpenGL ES 3.0's limits (`RequireEs3Limits`), and destroys it. If the
+renderer refuses that context, a second probe that does not ask learns
+whether it serves ES 2.0: if so the display initializes with one
+diagnostic (`kandelo-gl: eglInitialize: the renderer is below OpenGL ES
+3.0's limits, so it offers OpenGL ES 2.0 only`), no config reports
+`EGL_OPENGL_ES3_BIT`, and an ES 3.0 context is `EGL_BAD_MATCH`. `-ENODEV` (no renderer) and
 `-EOPNOTSUPP` (outside a memory group) from the create leave the display
 uninitialized with `EGL_NOT_INITIALIZED` and no diagnostic. A failed wait
 leaves it uninitialized with one diagnostic: the executor refuses every
@@ -9027,18 +9279,32 @@ by both forms of the platform entry points: the core
 `eglCreatePlatformPixmapSurfaceEXT`, which take `EGLint` attributes
 (slice 7 Task 1; wlroots requires them). Neither pixmap form makes a
 surface: no platform has native pixmaps. The display extensions
-(`egl/display.rs`) are surfaceless and no-config contexts, create-context
+(`egl/display.rs`) are `EGL_KHR_create_context` (its flag word takes
+the debug and robust-access bits for an OpenGL ES context; clients such
+as dEQP check the string before asking for any ES 3.x context, even on
+EGL 1.5), surfaceless and no-config contexts, create-context
 robustness, the three sync extensions (`EGL_KHR_fence_sync`,
 `EGL_KHR_wait_sync`, `EGL_ANDROID_native_fence_sync`), `EGL_KHR_image_base`,
 dma-buf import with modifiers, and the three GL-object image extensions.
-Every config has the ES2 renderable type and conformance, in three depth
+Every config has the ES2 and ES3 renderable types (ES2 alone where the
+renderer is below ES 3.0's limits) and ES2 conformance, in three depth
 and stencil pairs, 0/0, 24/0 and 24/8, and a surface's executor storage
 has its config's depth and stencil buffers. The surfaceless display has
-three, IDs 1-3, RGBA8 with pbuffer surfaces only. A GBM display has six:
+three, IDs 1-3, RGBA8 with pbuffer surfaces only. A GBM display has twelve:
 IDs 1-3 ARGB8888 and 4-6 XRGB8888 (alpha 0), each making windows and
-pbuffers. A Wayland display has six too, but only the alpha-less 4-6
-make windows (XBGR8888); 1-3 make pbuffers only. Only the surfaceless
-configs have `EGL_SWAP_BEHAVIOR_PRESERVED_BIT` (ruling G11).
+pbuffers, and 7-12 their multisampled twins. A Wayland display has nine,
+but only the alpha-less 4-6 make windows (XBGR8888); 1-3 make pbuffers
+only, and 7-9 are 4-6's multisampled twins. A twin has
+`EGL_SAMPLE_BUFFERS` 1 and `EGL_SAMPLES` 4 and makes windows only, since
+a pbuffer's executor storage has no samples. Only the surfaceless
+configs have `EGL_SWAP_BEHAVIOR_PRESERVED_BIT`. The twins
+follow the single-sampled configs, so every existing ID stays, and
+§3.4.1.2's sort puts each after its own single-sampled config, sample
+buffers and samples being its last keys. The sort ranks the requested
+color sizes and the buffer size first, though, so when alpha is not
+requested an XRGB8888 twin sorts before the ARGB8888 single-sampled
+configs; a program that must not get samples asks for
+`EGL_SAMPLE_BUFFERS` 0.
 `eglChooseConfig` applies the EGL 1.5 Table 3.4 defaults, which are a
 window surface and an ES 1 renderable, so on the surfaceless display a
 program must ask for `EGL_SURFACE_TYPE, EGL_PBUFFER_BIT` and
@@ -9046,7 +9312,10 @@ program must ask for `EGL_SURFACE_TYPE, EGL_PBUFFER_BIT` and
 0x0, which is valid and is backed by 1x1 executor storage, and a size over
 4096 is `EGL_BAD_ALLOC` unless `EGL_LARGEST_PBUFFER` clamps it. A pbuffer's
 executor surface is created in the kgpu context it is first made current
-with. Contexts are ES 2.0. The error, the bound API and the current context
+with. Contexts are OpenGL ES 2.0, or 3.0 by `EGL_CONTEXT_CLIENT_VERSION` 3
+or `EGL_CONTEXT_MAJOR_VERSION` 3 with minor 0, with a config or with
+`EGL_NO_CONFIG_KHR`; ES 1, ES 3.1 and later are `EGL_BAD_MATCH` (EGL 1.5
+§3.7.1.1). The error, the bound API and the current context
 are per thread (§3.12). Destroying a current context or surface, or
 terminating the display, defers deletion until it is no longer current
 (§3.7.3, §3.2). `eglSwapBuffers` on a pbuffer submits the queued commands
@@ -9069,6 +9338,484 @@ swap behavior where the config allows it: the surfaceless configs have
 `EGL_SWAP_BEHAVIOR_PRESERVED_BIT`, since a pbuffer swap changes nothing,
 and the GBM and Wayland configs lack it (ruling G11). The configs lack the box-resolve bit, so
 `EGL_MULTISAMPLE_RESOLVE_BOX` is `EGL_BAD_MATCH` (§3.5.6).
+
+**OpenGL ES 3.0.** An ES 3.0 context reports `OpenGL ES 3.0
+kandelo-gl` and `OpenGL ES GLSL ES 3.00`, `GL_MAJOR_VERSION` 3 and
+`GL_MINOR_VERSION` 0, and its extensions one by one through
+`glGetStringi`. Every `gl3.h` function is defined, so a program that links
+all of ES 3.0 links. Its shaders compile as GLSL ES 3.00 or 1.00, while an
+ES 2.0 context compiles only 1.00 and refuses `#version 300 es` with an
+info log. Implemented so far beyond ES 2.0: the unsigned and non-square
+matrix uniform commands (`glUniform{1-4}ui[v]`,
+`glUniformMatrix{2x3,3x2,2x4,4x2,3x4,4x3}fv`, `glGetUniformuiv`, with
+transposed matrices, which ES 2.0 refuses), `glGetFragDataLocation`, and
+these queries. Buffers (ES 3.0.6 §2.10, `gles/buffer.rs`) take the six
+general binding points and the read and copy usages, and
+`glCopyBufferSubData` copies on the GPU. Mapping
+(`glMapBufferRange` and its flush, unmap and query calls) has its
+section's full error rules. WebGL 2 cannot map, so the view is memory
+in the driver's heap: it is filled from the driver's copy or a read of
+the store, unless the access makes the old bytes unreachable, and
+written back as `glBufferSubData` uploads at each explicit flush or at
+unmap. Each call that would use a mapped store, draws included, is
+`GL_INVALID_OPERATION`. With a pixel pack buffer bound, `glReadPixels`
+of the read pair runs on the GPU without a wait; any other pair, or rows
+that `GL_PACK_ROW_LENGTH` makes overlap, is read, packed by the driver
+and uploaded, a row at a time in order where rows are not contiguous. A texture upload with a pixel unpack
+buffer bound reads its texels from the store at the offset `pixels`
+names (ES 3.0.6 §3.7.1), as one `TexSubImageFromBuffer`, after §6.1.15's
+checks: a mapped store, an offset that is not a whole number of the
+type's elements, or a read past the store is `GL_INVALID_OPERATION`. The
+driver cannot convert texels it never sees, so such an upload whose
+format or type differs from the image's stored pair stops the program
+(the BGRA and `OES` half-float extension pairs, or another type than
+the image's). `glTexImage2D` takes the 54
+sized internal formats of ES 3.0.6 Table 3.2 for 2D and cube images,
+with the table's format and type pairs, Table 3.4's types and Table
+3.5's formats (`GL_INVALID_OPERATION` for a combination neither Table
+3.2 nor 3.3 lists, among them every unsized depth, depth-stencil or
+integer internal format), and `glTexSubImage2D` takes any of its image's rows.
+The model keeps each image's internal format: completeness compares
+effective internal formats (§3.8.13, Table 3.12, so an unsized RGBA
+byte level matches an RGBA8 one), an image Table 3.13 does not call
+filterable samples only with `GL_NEAREST` filters, and
+`glGenerateMipmap` needs a color-renderable, filterable base. A sized
+image WebGL 2 stores as a GLES 2.0 pair (RGBA8, RGB8, RGBA4, RGB5_A1,
+RGB565, R8, RG8 and the 16-bit float ones) reads, copies from and
+makes EGLImages as that pair. These stop the program with
+`kandelo-gl: <call>: <case> not implemented`: a copy from an `RGB10_A2`
+color buffer into an unsized image, which ES 3.0.6 §3.8.5 makes an
+image of other component sizes (`RGB5_A1` for `RGBA`, `RGB8` for
+`RGB`) that the executor's copy steps cannot convert to; and a sized
+image without a pair in an EGLImage's source texture. Pixel data of
+`GL_FLOAT_32_UNSIGNED_INT_24_8_REV` for a face of a mutable cube map
+whose six faces at that level are not yet alike in size and format is
+held by the driver: the executor draws those texels into the image, and
+WebGL 2 attaches a face only of a cube complete texture (ES 3.0.6
+§4.4.4.1). The face is specified without data, and the driver keeps
+each such write (its region and its texels in tight rows, copied from
+client memory or the pixel unpack buffer at the call) in the texture's
+model. Until the faces are alike no face of the level is observable:
+the cube map samples as incomplete and no face of it can be attached.
+The `glTexImage2D` call that makes them alike sends its own image, then
+the held writes as `TexSubImage` records in call order, which is exact
+whatever the faces held before. Re-specifying a face drops the writes
+held for it, `glTexStorage2D` and `glGenerateMipmap` drop those of the
+images they replace, and deleting the texture drops them all. The state dEQP-GLES3 resets before every
+case is modeled with ES 3.0.6's errors and queries (`gles/es3_state.rs`):
+the indexed uniform and transform feedback buffer bindings
+(`glBindBufferBase`, `glBindBufferRange`, `glGetIntegeri_v`,
+`glGetInteger64i_v`), each framebuffer's draw and read buffers
+(`glDrawBuffers`, `glReadBuffer`), `GL_RASTERIZER_DISCARD`, the pack and
+image pixel store parameters. With `GL_RASTERIZER_DISCARD` on, a draw that transform feedback
+does not capture has no effect and is not sent, and `glClear` is
+ignored, as §3.1 says. A read from a read buffer that selects no image is
+`GL_INVALID_OPERATION`. A draw with a program that reads uniform blocks
+reads each from the range bound at its binding point: a whole store for
+`glBindBufferBase`, and for `glBindBufferRange` the range, cut short at
+the end of the store. A draw with a mapped buffer at any of those points
+is `GL_INVALID_OPERATION` (§2.10.3). If any block's range holds less than
+its `GL_UNIFORM_BLOCK_DATA_SIZE`, or no buffer is bound at its point,
+ES 3.0.6 §2.12.6.5 leaves the draw's results undefined and WebGL 2
+refuses it, so the driver skips the draw with no GL error and says so
+once per context, as for arrays that fall short. `glReadPixels` places
+its rows by the pack parameters (§4.3.2) in client memory and in a pack
+buffer.
+
+Transform feedback follows ES 3.0.6 §2.15 (`gles/feedback.rs`). Objects
+are made by `glGenTransformFeedbacks` and exist from their first bind;
+each owns its indexed `GL_TRANSFORM_FEEDBACK_BUFFER` bindings, while the
+generic binding is the context's. A deleted buffer an unbound object
+still holds lives on, as one a vertex array object holds does. The
+driver models each session and decides every error: the begin mode
+(`GL_POINTS`, `GL_LINES`, `GL_TRIANGLES`), a program that captures
+nothing or a binding point it writes that holds no buffer; while a
+session captures, binding another object, `glUseProgram`, indexed
+draws and draws in another mode; while it is active, paused or not,
+rebinding its points, deleting it and relinking its program. The
+vertices each draw writes follow from its mode, count and instances,
+so a draw that would write past a binding's range or its buffer is
+`GL_INVALID_OPERATION`, and the session counts the primitives it
+writes. The executor keeps no capture state: each capturing draw is one
+`FeedbackDraw` record that binds its ranges, starting where the
+session's writes reached, draws with WebGL 2's capture on (and
+`RASTERIZER_DISCARD` while it is on) and unbinds them, so pause, resume
+and end encode nothing. Captured buffers drop their driver copies, so
+maps, copies and CPU-read draws read them back, as after `glReadPixels`
+into a pack buffer. The vertex wrapper flips `gl_Position` and clamps
+`gl_PointSize`, so a program that captures either captures a hidden
+copy made before those changes (`_gXfbPosition`, `_gXfbPointSize`).
+WebGL 2 refuses a capture into a buffer bound at any other point: a
+vertex array the draw does not read is pointed at no buffer for the
+capture (`AttribDetach`), and the cases ES 3.0 leaves undefined are
+skipped with one diagnostic per context: a draw whose program reads a
+buffer it captures into, through a vertex array or a uniform block, and
+a draw by another program than the session began with. The executor
+releases a draw's uniform buffer points after a capturing draw as after
+any other. One buffer at two binding points
+a draw writes stops the program (Known gaps).
+
+Query objects follow ES 3.0.6 §2.14 and §6.1.7 (`gles/query.rs`). They
+are per context; `glGenQueries` reserves names and a name's object
+exists from its first `glBeginQuery`, which fixes its target, so
+`glIsQuery` is false until then. The driver decides every error: an
+unknown target; a begin while a query of the target is active (the two
+occlusion targets count as one, as §2.14 says), of name 0, of a name
+`glGenQueries` never returned or that was deleted, of an active query,
+or of a query of another target; an end with no query of the target
+active; and a result asked of a name with no object or of an active
+query. `GL_CURRENT_QUERY` names the query begun for exactly that target.
+`GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN` is counted by the driver,
+not the GPU: ES 3.0 has no geometry shaders and refuses a capturing draw
+that would overflow its ranges, so every primitive a capturing draw
+emits is written, and the active query counts them as the draw is
+encoded, across sessions and transform feedback objects. Its result is
+available at the end. An occlusion query sends `QueryBegin` and, at its
+end, `QueryEnd` naming a word in the driver's heap that the executor
+writes before the submission retires; the command buffer holds the word
+with the submission, so it stays valid after the query is deleted or
+the context destroyed. `GL_QUERY_RESULT` submits the end if it is still
+queued and waits for its submission; `GL_QUERY_RESULT_AVAILABLE` submits
+it too, so the query completes in finite time (§2.14), and polls the
+submission with a zero timeout. Deleting an active occlusion query ends
+it with no result. On a lost context `GL_QUERY_RESULT_AVAILABLE` answers
+`GL_TRUE`, so a polling program ends (`GL_KHR_robustness`), and
+`GL_QUERY_RESULT` writes nothing.
+
+Copies into sized images in an ES 3.0 context follow ES 3.0.6 §3.8.5
+(`gles/texture.rs`): `glCopyTexImage2D` with a sized internal format,
+and `glCopyTexSubImage2D` and `glCopyTexSubImage3D` into an image of one
+(checked as `glCopyTexImage2D` checks its argument). Table 3.16 lets a
+copy drop components but not add them, and gives no depth or
+depth-stencil image; `RGB9_E5` is refused outright. The color buffer
+must hold the class the format needs (Table 3.15): fixed point, signed
+integers, unsigned integers, or floating point by
+`GL_EXT_color_buffer_float`, which gives a floating-point buffer an
+effective internal format. A signed normalized format is refused, since
+no color buffer holds that class (none is color-renderable, Table 3.13)
+and WebGL 2 refuses the copy. The buffer's encoding must match the
+format's (sRGB into sRGB, linear into linear; for unsized formats too,
+none of which is sRGB), and each component the format has must be
+exactly the size of the buffer's effective internal format (a sized
+image's own format, an unsized texture's Table 3.12 format, or RGBA8
+for the default framebuffer). WebGL 2 applies the same rules and refuses
+a breach, which would fault the context, so every error is decided in
+the driver. A valid copy is one WebGL 2 copy: `TextureCopy` names the
+sized format (from a window surface, whose rows the copy reverses, only
+`R8`, `RG8`, `RGB8` and `RGBA8` match its sizes, and the executor
+specifies those as unsigned bytes before its flipped sub-copy), and a
+sub-copy names a GLES 2.0 pair of the same sizes where one exists, else
+the class's Table 3.15 pair on both sides (`tex::ES3_COPY_PAIRS`:
+`RGBA`/`UNSIGNED_INT_2_10_10_10_REV`, `RGBA_INTEGER`/`INT`,
+`RGBA_INTEGER`/`UNSIGNED_INT`, `RGBA`/`FLOAT`), which the executor
+copies in one call and never flips. A copy into the image or layer the
+read buffer is would read itself: `glCopyTexImage2D` re-specifies the
+image of its sized format without contents, and the sub-copies leave it.
+
+Framebuffer objects in an ES 3.0 context follow ES 3.0.6 §4.4
+(`gles/framebuffer.rs`, `gles/state.rs`). `GL_DRAW_FRAMEBUFFER` and
+`GL_READ_FRAMEBUFFER` bind apart, and `GL_FRAMEBUFFER` binds both;
+draws and clears go to the draw framebuffer, and `glReadPixels`,
+`glCopyTexImage2D` and the `glCopyTexSubImage*` calls read the read
+framebuffer's read buffer. Each object has `GL_COLOR_ATTACHMENT0` to
+`_3`, depth and stencil points; `GL_DEPTH_STENCIL_ATTACHMENT` attaches
+one image at both. `glFramebufferTexture2D` takes any level the target
+has, and `glFramebufferTextureLayer` a layer of a 3D or 2D array level,
+with dEQP's error order (target, attachment, texture, then layer
+against `GL_MAX_3D_TEXTURE_SIZE` or `GL_MAX_ARRAY_TEXTURE_LAYERS`). The
+color-renderable formats are Table 3.13's (the normalized, sRGB,
+`RGB10_A2` and integer ones), and with `GL_EXT_color_buffer_float` the
+16-bit and 32-bit float ones and `R11F_G11F_B10F`; the depth and
+depth-stencil formats attach at their points, as textures and as
+renderbuffers. Completeness follows §4.4.4: `GL_FRAMEBUFFER_UNSUPPORTED`
+for depth and stencil from different images, which §4.4.4.2 allows,
+and for attachments of different sizes (Known gaps).
+`glGetFramebufferAttachmentParameteriv` answers §6.1.13: the default
+framebuffer's `GL_BACK`, `GL_DEPTH` and `GL_STENCIL`
+(`GL_FRAMEBUFFER_DEFAULT`, which has no object name:
+`GL_INVALID_ENUM`), each image's component type, its eight sizes and
+color encoding, and its level and layer;
+`GL_DEPTH_STENCIL_ATTACHMENT` with different images at the two points
+is `GL_INVALID_OPERATION`. The read pairs follow §4.3.2: RGBA bytes
+from a fixed-point buffer, RGBA floats from a floating-point one,
+`RGBA_INTEGER` ints or unsigned ints from an integer one, plus each
+buffer's own pair (`RGB10_A2`'s `UNSIGNED_INT_2_10_10_10_REV`), which
+`GL_IMPLEMENTATION_COLOR_READ_FORMAT` and `_TYPE` answer for the read
+buffer. A draw writes each fragment output to the draw buffer at its
+location; a GLSL ES 1.00 shader's `gl_FragColor` or `gl_FragData[0]`
+goes to draw buffer 0. The fragment wrapper clamps each float output to
+[0, 1] only for a fixed-point buffer (§4.1.7): for GLSL ES 3.00 outputs
+the draw-target uniform's `.z` holds the mask of draw buffers that clamp
+(`kandelo_glsl::FLIP_UNIFORM`), so programs need no further uniform
+vector. Integer outputs are copied unchanged, neither clamped nor
+folded. `glClear` with an integer draw buffer clears every other drawn
+color buffer alone (`ClearBuffer`), since §4.2.3 leaves the integer
+ones undefined and WebGL 2 refuses the clear; `glClearBuffer*` check
+their buffer before the draw buffer, as dEQP orders them, clamp a depth
+value to [0, 1] and clear under the scissor, the masks and
+`GL_RASTERIZER_DISCARD`. The default framebuffer's `GL_NONE` draw buffer
+writes no color: the driver masks every color channel. Where ES 3.0
+leaves a result undefined and WebGL 2 refuses the call, the driver skips
+it with no GL error and writes one diagnostic per context: an output of
+another kind (float, int, unsigned) than its draw buffer, a
+`glClearBuffer*` value of another kind than its buffer, and blending
+into a 32-bit float buffer, which needs `GL_EXT_float_blend`. A texture
+level sampled while any draw buffer's image is that level is a feedback
+loop, so the draw is skipped; sampling other levels of the texture is
+not. `GL_EXT_color_buffer_float` is in an ES 3.0 context's extension
+string and `glGetStringi` list, never an ES 2.0 one's: the extension is
+written against ES 3.0's sized float formats, and the executor already
+requires WebGL 2's `EXT_color_buffer_float`. An ES 3.0 context lists no
+`GL_EXT_color_buffer_half_float`: in ES 3.0 that extension makes
+`GL_RGB16F` color-renderable, which WebGL 2 cannot render to, so an
+ES 3.0 context refuses an `RGB16F` renderbuffer (`GL_INVALID_ENUM`) and
+an `RGB16F` texture is `GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT`, as Table
+3.13 leaves it; `EXT_color_buffer_float` covers the other half-float
+formats. A renderbuffer given no storage has a size of zero and no
+format bits (Table 6.15's initial values), so an attachment of one
+answers 0 for each size and is attachment incomplete. An ES 2.0 context keeps
+GLES 2.0's framebuffer rules, its three points and its streams.
+
+Blits, invalidation and multisampled renderbuffers follow ES 3.0.6
+§4.3.3, §4.5 and §4.4.2.1 (`gles/mod.rs`, `gles/framebuffer.rs`).
+`glRenderbufferStorageMultisample` takes 1 to `GL_MAX_SAMPLES` samples
+(4 on every renderer: the count every WebGL 2 engine stores) of a
+non-integer renderable format and always stores 4, which
+`GL_RENDERBUFFER_SAMPLES` reports; §4.4.2.1 allows storing more than
+asked. 0 samples is `glRenderbufferStorage`. More than 4, or any of an
+integer format, is `GL_INVALID_OPERATION`, after the target and format
+(`GL_INVALID_ENUM`) and sizes (`GL_INVALID_VALUE`), as dEQP orders
+them. `glGetInternalformativ` answers for `GL_RENDERBUFFER` only: one
+sample count, 4, for every format multisampled storage takes, none for
+integer ones, at most `bufSize` values. Attachments of different sample
+counts are `GL_FRAMEBUFFER_INCOMPLETE_MULTISAMPLE`; `GL_SAMPLES` and
+`GL_SAMPLE_BUFFERS` are the draw framebuffer's, and the default
+framebuffer's are its config's (4 and 1 for a multisampled window
+config, 0 and 0 otherwise). Reads and copies from a multisampled
+framebuffer object are `GL_INVALID_OPERATION` (§4.3.2, §3.8.5), and so
+an EGLImage of a multisampled renderbuffer is `EGL_BAD_PARAMETER`
+(`EGL_KHR_gl_renderbuffer_image`). The errors name objects only: from
+a multisampled window, reads and copies take the resolved color (EGL
+1.5 §3.4, ES 3.0.6 §4.3.2), so the driver sends `SurfaceResolve` before
+each, and the backend reads that frame, since WebGL 2 never reads
+multisampled storage. A copy of the window takes RGB8 as its color
+format when the config has no alpha. `glBlitFramebuffer` checks the mask,
+the filter, `LINEAR` with depth or stencil, completeness, then each
+buffer present on both sides: fixed or float color only with fixed or
+float, signed and unsigned integers each only with themselves, no
+`LINEAR` from integers, depth and stencil of one format; then no
+multisampled draw framebuffer, and from a multisampled read framebuffer
+only identical formats and rectangles. A buffer missing on either side
+is ignored, and a blit left with none sends nothing. It sends one
+`BlitFramebuffer` with the scissor's `SetState`. A window is stored top
+row first, so a resolve from a multisampled object onto the window has
+rectangles that are identical in GL coordinates but mirrored in storage,
+which WebGL 2 refuses for a multisampled read. WebGL 2 also refuses a
+blit whose read and draw buffers are one image (one object's level and
+layer, or EGLImage siblings of one storage), which ES 3.0 defines with
+the rectangles apart and leaves undefined where they overlap. Either
+blit's record carries a `BlitResolve`: the read buffer's, depth and
+stencil renderbuffer formats the mask names (a texture image's sized
+format or its pair's), and a size: for a resolve, the part of the object
+at or below the source rectangle's far corner; within one image, the
+whole read framebuffer, so a `LINEAR` blit samples beyond its
+rectangle's edges what it would have read directly. The backend copies
+that part of the read framebuffer, from its origin, into single-sampled
+renderbuffers of those formats without the scissor, blits that copy
+onto the destination rectangle under the scissor, and deletes the
+renderbuffers. Within one image the blit thus reads the image as it was
+before it, overlapping or not. A multisampled window as the read
+framebuffer is a multisampled read too: its blits carry a
+`BlitResolve` naming its color (RGB8 or RGBA8, its config's), depth
+and stencil (`DEPTH24_STENCIL8` or `DEPTH_COMPONENT24`) formats, so a
+blit from it resolves its samples onto the destination, mirrored or
+not. A blit into it is `GL_INVALID_OPERATION`, as into any
+multisampled draw framebuffer. Draws, clears, masks, the depth and
+stencil tests and invalidation reach its samples, as they would an
+object's. `glInvalidateFramebuffer` and
+`glInvalidateSubFramebuffer` take `GL_COLOR`, `GL_DEPTH` and
+`GL_STENCIL` for the default framebuffer and the attachment points for
+an object (`GL_COLOR_ATTACHMENTm` past `GL_MAX_COLOR_ATTACHMENTS` is
+`GL_INVALID_OPERATION`, a name past Table 4.3's `GL_INVALID_ENUM`), and
+send the invalidation of a complete framebuffer to the executor as the
+hint it is. The texture objects' part of that reset is modeled too
+(`gles/texture.rs`): every ES 3.0 texture parameter of ES 3.0.6 Table 3.16
+(the four swizzles, `GL_TEXTURE_MIN_LOD` and `_MAX_LOD`, `_BASE_LEVEL` and
+`_MAX_LEVEL`, `_COMPARE_MODE` and `_COMPARE_FUNC`, `_WRAP_R`) is state of
+each texture object with §3.8.7's value checks and Table 6.10's initial
+values, and `glGetTexParameter*` answers them and
+`GL_TEXTURE_IMMUTABLE_FORMAT` and `_LEVELS`. Every parameter but the
+swizzle reaches the executor's texture as it changes. WebGL 2 has no
+swizzle, so the emitted shaders apply it (ES 3.0.6 §3.9.2.1): in a
+shader an ES 3.0 context compiled, of either language version, every
+texture lookup but `textureSize` is wrapped in `_gSwz(lookup, k)`, which
+builds each result component from the selected one of the lookup's four,
+0 or 1 (an integer 1 for an integer sampler). A shadow lookup's result
+`r` is expanded to `(r, 0, 0, 1)`, swizzled, and its first component
+returned, as §3.9.2.1 says. `k` is the stage's index of the sampler
+element read: a stage's sampler uniforms number their elements in
+declaration order and each one's in its type's leaf order, so a function
+parameter holding samplers takes one hidden index argument, of its first
+element, and a GLSL ES 1.00 loop index selects its element's code
+clamped as the selection helpers select the element. Each stage that
+makes lookups declares its own `uniform highp uvec4 _gSwizzleV[2]` or
+`_gSwizzleF[2]` (`kandelo_glsl::SWIZZLE_UNIFORMS`): sixteen 12-bit codes,
+one per sampler element the stage may use. The driver keeps it current
+at each draw from the texture each element's unit gives it
+(`State::swizzle_words`): the texture object's own swizzle, an EGLImage
+sibling's included, and the identity for a texture the sampler finds
+incomplete, whose (0, 0, 0, 1) is returned unswizzled. It uploads one
+only when it changes, and its interface table names the two elements
+below the flip uniform. An ES 2.0 context has no swizzle, and its
+programs are emitted and drawn as before; the wrapper's cost in an ES
+3.0 context, a few integer operations per lookup and two uniform vectors
+per stage, is the same for the identity swizzle. Sampling an external
+texture through a sampler object stops the program
+(`State::unmodeled_sampling`). Completeness (§3.8.13), the black an
+incomplete texture samples, and the kind of texel a sampler reads all
+come from the levels level_base through q of §3.8.10.4, q being at most
+level_max, and `glGenerateMipmap` derives levels level_base + 1 through
+q from level_base. A depth texture with `GL_COMPARE_REF_TO_TEXTURE`
+reads as comparisons through a shadow sampler, drawn with its function;
+through any other sampler it is a texture of another kind, whose draw is
+skipped. `glTexStorage2D` and `glTexStorage3D` (§3.8.4) take only sized
+formats, at most the levels the largest size halves through, and no
+depth or stencil format for a 3D texture; after them the texture is
+immutable, `glTexImage*` and `glCopyTexImage2D` of it are
+`GL_INVALID_OPERATION`, and its base and maximum levels are clamped to
+its levels. A `GL_BGRA8_EXT` storage stops the program. An ES 3.0
+context offers the ten ETC2 and EAC formats of Table 3.19 (§3.8.6),
+which it must, and which `GL_COMPRESSED_TEXTURE_FORMATS` lists. WebGL 2
+has them only through `WEBGL_compressed_texture_etc`, which not every
+browser exposes, so the driver decodes the blocks itself (ES 3.0.6 Annex
+C, `gles/etc.rs`) on every host, the same way everywhere, and the
+executor holds each image in a decoded format: RGB8 or SRGB8, RGBA8 or
+SRGB8_ALPHA8 for the punchthrough and EAC alpha formats, and R16F or
+RG16F for the 11-bit EAC formats. A half float keeps every 11-bit value
+within 2^-12 of its normalized value, and in order, while an 8-bit
+normalized format would lose three bits. The model keeps the compressed
+format, which the errors and queries use; the stream and the executor
+see only the decoded one. `glCompressedTexImage2D` and
+`glCompressedTexImage3D` (a 2D array; a 3D texture is
+`GL_INVALID_OPERATION`) specify an image, `glCompressedTexSubImage*`
+fill whole blocks of one of the same format, and `glTexStorage*` takes
+the formats as sized ones, storing the decoded format. The blocks come
+from client memory or the bound pixel unpack buffer; for the buffer the
+driver decodes its own copy of the store, reading the store back first
+when it holds none. A decode larger than 4 MiB goes in slabs, as large
+3D uploads do. A compressed image takes no `glTexSubImage*` or
+`glCopyTexSubImage*` and makes no mipmaps (`GL_INVALID_OPERATION`), is
+no color attachment (`GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT`), and a
+texture holding one makes no EGLImage (`EGL_BAD_MATCH`). An EGLImage's
+source and siblings share one WebGL texture object, whose base and
+maximum level would be every holder's, and a sibling samples through a
+sampler object, which has neither: a base or
+maximum level of a source or sibling stops the program, a texture with
+one makes no image (`EGL_BAD_MATCH`), an immutable texture becomes no
+sibling (`GL_INVALID_OPERATION`), and a GL-object image's sibling, whose
+sampler holds its maximum level of detail at 0, stops the program when
+it is given a level of detail range. Sampler objects (§3.8.2,
+`gles/sampler.rs`) are modeled whole: `glGenSamplers` makes each object
+at once, so `glIsSampler` is true of a name it returned; each holds
+Table 6.10's sampler state (filters, the three wraps, the level of
+detail range, the compare mode and function) with §3.8.7's value
+checks; `glBindSampler` of a name that is no sampler is
+`GL_INVALID_OPERATION` and a unit past
+`GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS` `GL_INVALID_VALUE`;
+`glSamplerParameter*` and `glGetSamplerParameter*` check the name
+before the parameter, and a swizzle, base or maximum level or other
+texture-only parameter is `GL_INVALID_ENUM`; deleting a bound sampler
+unbinds it from every unit; and `GL_SAMPLER_BINDING` answers the active
+unit's. A unit with a sampler bound samples with the sampler's state
+instead of its texture's own, for completeness, the black an incomplete
+texture samples and the kind of texel it returns as well as for
+filtering. An executor sampler is made when a unit is first bound to the
+sampler, so a bind that would pass the executor's table is
+`GL_OUT_OF_MEMORY`. A sampler bound on an EGLImage sibling's unit
+replaces the sibling's own sampler: since a sibling has level 0 alone
+and a source or sibling cannot have a level range, the sampler's level
+of detail range reaches no other level of the shared texture, so this is
+modeled exactly. Sampling an external texture through a sampler object
+stops the program, since `GL_OES_EGL_image_external` says nothing of
+what a sampler object's state does to one. Sampler names are the
+context's own, since share contexts are refused. The 3D and
+2D array targets (§3.8.3 to §3.8.5) bind, query (`GL_TEXTURE_BINDING_3D`,
+`_2D_ARRAY`) and delete as 2D textures do. `glTexImage3D`,
+`glTexSubImage3D` and `glCopyTexSubImage3D` check their sections'
+errors against ES 3.0's minimum `GL_MAX_3D_TEXTURE_SIZE` and
+`GL_MAX_ARRAY_TEXTURE_LAYERS` (256 each, which WebGL 2 promises too; a
+3D image of a depth or depth-stencil format is `GL_INVALID_OPERATION`).
+Client pixels are read under `GL_UNPACK_IMAGE_HEIGHT` and
+`GL_UNPACK_SKIP_IMAGES` as well as the 2D unpack parameters and sent as
+tight images. An upload larger than 4 MiB goes as several sub-image
+records of whole images, or of rows when one image is larger, each
+flushed before the next is staged: a 256x256x256 RGBA8 volume is 64 MiB,
+and staging it whole would hold that much driver memory on top of the
+16 MiB backlog the submission throttle allows, so the slabs keep the
+peak near that backlog. `glGenerateMipmap` halves a 3D texture's depth
+with its width and height and keeps a 2D array's layer count, and §3.8.13
+completeness follows the same rule. Programs sample them through
+`sampler3D`, `sampler2DArray` and their integer and shadow kinds, and an
+incomplete one samples black. `glCompressedTexImage3D` and
+`glCompressedTexSubImage3D` take the ETC2 and EAC formats into 2D arrays
+only, as described above. A 3D or array texture is never an EGLImage
+source: `EGL_KHR_gl_texture_3D_image` is not offered, so
+`EGL_GL_TEXTURE_3D_KHR` and a 3D or array texture named as
+`EGL_GL_TEXTURE_2D` are `EGL_BAD_PARAMETER`. Sync objects (§5.2,
+`gles/sync.rs`) are kgpu points, as EGL fence syncs are: `glFenceSync`
+flushes the context and records the submission's sequence number (the
+last one if nothing was queued; a context that never submitted, or a
+lost one, has nothing to wait for, so its fence starts signaled).
+`glClientWaitSync` polls with a zero timeout under the lock, which tells
+`GL_ALREADY_SIGNALED` from a later `GL_CONDITION_SATISFIED`, then waits
+for the rest of its timeout with the lock released; a zero timeout never
+blocks, not even on the submission throttle a
+`GL_SYNC_FLUSH_COMMANDS_BIT` flush may arm. `glGetSynciv(GL_SYNC_STATUS)`
+polls the same way, and a sync seen signaled, or whose submission a
+`glFinish` or another wait retired, answers from the model. `glWaitSync`
+only validates: the sync is a point of the caller's own context, whose
+later commands follow it, and every kgpu context feeds the one device
+FIFO. So `GL_MAX_SERVER_WAIT_TIMEOUT` is 0, the specification's
+minimum: ES 3.0's `glWaitSync` accepts only `GL_TIMEOUT_IGNORED`, and
+the server never waits. A wait that finds the context lost signals the
+sync. On a lost context, `glGetSynciv(GL_SYNC_STATUS)` writes
+`GL_SIGNALED` and `glClientWaitSync` returns `GL_ALREADY_SIGNALED`
+beside `GL_CONTEXT_LOST_KHR`, the completion `GL_KHR_robustness` asks of
+calls a polling program could loop on. A context's syncs are its own
+(share contexts are refused), and their handles come from the counter of
+EGL syncs and EGLImages, so a `GLsync` names no EGL object and is never
+reused. There are no program binary formats, as WebGL 2 has no program
+binaries: `GL_NUM_PROGRAM_BINARY_FORMATS` is 0, every program's
+`GL_PROGRAM_BINARY_LENGTH` is 0, `glGetProgramBinary` is
+`GL_INVALID_OPERATION` and `glProgramBinary` `GL_INVALID_ENUM` after the
+program name's own errors, and `glProgramParameteri` keeps
+`GL_PROGRAM_BINARY_RETRIEVABLE_HINT` for its query.
+`GL_MAX_TEXTURE_LOD_BIAS` is 14.0, the smallest limit the WebGL 2
+engines report (15 on Chromium and WebKit on macOS, 16 on Firefox, 14
+on WebKit in the iOS Simulator): a renderer's own limit may be larger,
+so the emitter clamps every lookup's bias argument to [-14, 14], as
+§3.8.10 clamps it to the reported limit, and a renderer below it serves
+OpenGL ES 2.0 only (`REQUIRED_LIMITS_ES3`). Each ES 3.0
+command on an ES 2.0 context is `GL_INVALID_OPERATION`. Every function
+of `gl3.h` is implemented; the stub table (`gles/stubs.rs`) is empty,
+and a query of an ES 3.0 token the model does not answer stops the
+program with `kandelo-gl: OpenGL ES 3.0 enum 0x.... not implemented`
+rather than pretending to work. dEQP-GLES3's conformance groups have
+run on all three engines
+([kgpu conformance](graphics/kgpu-conformance.md)).
+
+No config claims conformance for either API: `EGL_CONFORMANT` is 0.
+That bit says contexts pass the API's required conformance tests (EGL
+1.5 §3.4), and on every engine both dEQP suites have cases that WebGL 2
+refuses or computes differently, such as seamless cube map filtering
+for ES 2.0 and framebuffers of different-sized attachments for ES 3.0.
+Those are boundaries of WebGL 2, not missing work, so the claim cannot
+become true on this backend. `EGL_RENDERABLE_TYPE` says which contexts
+a config makes, and programs choose configs by it. `EGL_CONFIG_CAVEAT`
+stays `EGL_NONE`: EGL 1.3 made its non-conformant value obsolete in
+favour of `EGL_CONFORMANT`, and the configs are not slow. Setting it
+would make SDL, which asks for caveat-free configs first, fall back and
+report a slow config at every start.
 
 **GLES2.** Every function in `gl2.h` is defined, so a program that links
 all of GLES 2.0, such as dEQP, links. Each context models the whole GLES
@@ -9123,9 +9870,10 @@ re-specifies the image without contents and `glCopyTexSubImage2D` leaves
 it. `glCopyTexSubImage2D` clips its rectangle to the color buffer: texels
 whose source lies outside are undefined (§4.3.1) and are left as they
 were, which WebGL 2's copy does and every step the executor takes for a
-copy between component sizes does too. There are no compressed formats, so both
-compressed calls are `GL_INVALID_ENUM`. `glGenerateMipmap` is
-`GL_INVALID_OPERATION` for a cube map that is not cube complete, and for a
+copy between component sizes does too. An ES 2.0 context offers no
+compressed formats, so both compressed calls are `GL_INVALID_ENUM`.
+`glGenerateMipmap` is `GL_INVALID_OPERATION` for a cube map that is not
+cube complete, and for a
 level 0 that is missing, empty or not a power of two in both dimensions;
 it gives levels 1 to q level 0's format and type. Deleting a texture
 unbinds it from every unit that has it bound. Completeness (§3.7.10) and
@@ -9371,7 +10119,8 @@ over the range, the target, the viewport, the clear-time `SetState`, one
 `DrawState` holding every draw-time field when any differs from what the
 executor holds (blend, depth and stencil tests, culling, polygon offset,
 sample coverage, the line width clamped to the aliased range, the depth
-range), a `TextureBind` per sampled unit that differs, and `Draw` or
+range), a `SamplerBind` and a `TextureBind` per sampled unit that
+differs, and `Draw` or
 `DrawIndexed {mode, count, type, buffer, offset}`. Client staging covers
 vertices `[0, last]` at their own numbers, since WebGL 2 has no base
 vertex. Client indices, and buffer indices at an offset that is not a
@@ -9418,7 +10167,7 @@ through its record of what GL holds. A refusal is a guest driver defect,
 reported at the run's check (`EPROTO`) with the run's diagnostic line.
 
 Shaders and programs (`gles/program.rs`, slice 4a) are decided by the
-driver's own GLSL ES 1.00 front end, `crates/kandelo-glsl`: it gives
+driver's own GLSL ES front end, `crates/kandelo-glsl`: it gives
 each compile and link its status, info log and reflection, and every
 shader and program query answers from that model with no kgpu call.
 Shaders and programs share
@@ -9439,9 +10188,13 @@ once detached from the last program or no longer in use. Validation
 (§2.10.5) fails an unlinked program and one whose active samplers of
 different types share a texture unit; every sampler's unit is 0 after a
 link until `glUniform1i` sets it. `glGetShaderPrecisionFormat`
-answers the GLSL ES 3.00 minimums, which every WebGL 2 engine provides:
-highp float 127/127/23, mediump 14/14/10, lowp 1/1/8, and ints 31/30,
-15/14 and 8/7, in both stages. There are no shader binary formats, so
+answers values every WebGL 2 engine provides, in both stages: the GLSL
+ES 3.00 minimums for floats (highp 127/127/23, mediump 14/14/10, lowp
+1/1/8) and highp ints (31/30), and 15/14 for mediump and lowp ints. The
+lowp ints are the smallest engine's, not the 8/7 minimum (Chromium
+reports 15/14, Firefox 24/24, WebKit 31/30 on macOS; iOS not yet
+measured): dEQP's references for 9-bit integers lose more than its
+tolerance to float rounding. There are no shader binary formats, so
 `glShaderBinary` is always `GL_INVALID_ENUM`.
 
 The executor holds one program per executable (slice 4b, stream version
@@ -9635,6 +10388,48 @@ compile status only, not link status or reflection.
 `tests/memory_bound.rs` measures the peak heap of `check_shader` on
 hostile 1 MiB sources and macro bombs, and bounds their time.
 
+**GLSL ES 3.00 sources.** On an OpenGL ES 3.0 context the front end also
+takes `#version 300 es` shaders (`Version::V300` is the newest a context
+compiles; an ES 2.0 context's is `V100`), following GLSL ES 3.00.6: the
+unsigned and non-square matrix types, `in` and `out` with locations and
+`flat`, `smooth` and `centroid`, uniform blocks with std140 offsets and
+strides, `switch`, array constructors and `.length()`, the 3.00 built-in
+variables, constants (ES 3.0's minimums: 256 vertex and 224 fragment
+uniform vectors, 16 output and 15 input vectors, 4 draw buffers) and
+functions, and the 3.00 link rules. The API reports the same limits in
+components (ES 3.0.6 Table 6.32): `GL_MAX_VERTEX_OUTPUT_COMPONENTS` 64,
+and `GL_MAX_FRAGMENT_INPUT_COMPONENTS` and `GL_MAX_VARYING_COMPONENTS`
+60; `GL_MAX_VERTEX_UNIFORM_COMPONENTS` 1024 and
+`GL_MAX_FRAGMENT_UNIFORM_COMPONENTS` 896; and texel offsets from
+`GL_MIN_PROGRAM_TEXEL_OFFSET` -8 to `GL_MAX_PROGRAM_TEXEL_OFFSET` 7. Both stages must have the same
+version. A linked 3.00 program lists its active fragment outputs with
+their locations (`glGetFragDataLocation`; a lone output without a
+location is at 0). The emitter writes each uniform block as a std140
+block (`row_major` members kept), and each fragment output as `_gOut<L>`
+at its location, written by the emitted `main`; a float output is
+clamped and blended like `gl_FragColor`, an integer one copied. A
+shared or std140 block is active even unused (OpenGL ES 3.0.6 §2.12.6),
+a packed one only when used. `tests/deqp_corpus.rs` also runs dEQP's
+`data/gles3/shaders/*.test` with `V300`, and every expected status
+agrees, with each expected failure attributed to its phase in
+`tests/deqp-allowlist-gles3/`. `tests/emit_oracle.rs` emits all 3,461
+GLES3 programs the corpus expects to build, plus targeted ones for
+blocks, outputs, interpolation qualifiers and constant arrays, under the
+same glslang checks as the GLES2 corpus. A linked program reflects its
+blocks (`LinkedProgram::blocks`, `gles/uniform_block.rs`): each element
+of a block array is a block `B[i]` of its own, a block's data size is
+its std140 size rounded up to 16 bytes, which is no less than any WebGL 2
+engine needs, and its members join the active uniforms after the default
+block's with no location, named `B.m` for a block with an instance name
+and `m` for one without, as dEQP names them. `glGetUniformIndices`,
+`glGetActiveUniformsiv`, `glGetUniformBlockIndex`,
+`glGetActiveUniformBlockiv` and `glGetActiveUniformBlockName` answer from
+it, with ES 3.0.6 §6.1.12's -1 for a default-block uniform's block
+index, offset and strides; each block's binding is 0 after a successful
+link until `glUniformBlockBinding` sets it, and reaches the next draw.
+The API reports the linker's own block limits: 12 vertex and 12 fragment
+blocks, 24 combined, of up to 16,384 bytes.
+
 **The GLSL ES 3.00 emitter** (slice 4b, `crates/kandelo-glsl/src/emit/`,
 whose module documentation lists each rewrite and its reason). A
 successful link emits both shaders from the checked IR as GLSL ES 3.00
@@ -9698,8 +10493,8 @@ E5): the file is 3.9% over it, and its code and data are within it
 Only the state a clear obeys is encoded, as one `SetState` before a clear
 that follows a change; the scissor box is sent only while the scissor test
 is on. Draw-time state is encoded at each draw (`DrawState`, below).
-Since slice 4b every `gl2.h` function is implemented, so the stub table
-(`gles/stubs.rs`) is empty; the path stays for any later entry point.
+Every `gl2.h` and `gl3.h` function is implemented, so the stub table
+(`gles/stubs.rs`) is empty; it stays for functions a later header adds.
 Calling a function the model does not implement with a current
 context writes `kandelo-gl: <function> not implemented` and calls
 `abort()` once the driver lock is released (`gles/stubs.rs`). With no
@@ -9910,9 +10705,12 @@ The results per family and engine, and what each crash is, are in
   are supported for floating-point formats, superseding
   `OES_texture_half_float` issue 3. The executor's copy steps (one
   WebGL 2 copy, a blit, or rows through executor memory) are fixed
-  point, so a copy from a floating-point color buffer or into a
-  half-float image is `GL_INVALID_OPERATION`, and the executor refuses a
-  `TextureCopySub` naming half floats before running. WebGL 2's
+  point, so a copy from a floating-point color buffer into an unsized
+  image, or into an unsized half-float image, is `GL_INVALID_OPERATION`,
+  and the executor refuses a `TextureCopySub` naming half floats before
+  running. (In an ES 3.0 context a floating-point buffer copies into a
+  sized floating-point image of its component sizes as one WebGL 2
+  copy.) WebGL 2's
   `copyTexSubImage2D` on RGBA16F and `blitFramebuffer` between fixed and
   floating point (ES 3.0.6 §4.3.3 refuses only integer to non-integer)
   are the route to closing it.
@@ -9935,6 +10733,96 @@ The results per family and engine, and what each crash is, are in
   `ONE_MINUS_CONSTANT_ALPHA`) outside [0, 1] blends as if clamped. Only
   the source factor the F12 fold carries in `_gBlendSrc` keeps its value.
   This is a WebGL 2 boundary.
+- **Converting texture uploads from a pixel unpack buffer.** An upload
+  from a buffer bound to `GL_PIXEL_UNPACK_BUFFER` runs on the GPU, where
+  the driver cannot convert its texels. One whose format or type differs
+  from the image's stored pair (the BGRA and `OES` half-float extension
+  pairs, or another type than the image's) stops the program with
+  `kandelo-gl: ... not implemented`. A conversion pass on the GPU would
+  close this gap.
+- **Integer textures sample only through integer samplers.** An ES 3.0
+  context can specify integer images (`GL_RGBA8UI` and the rest of Table
+  3.2's integer formats), but ES 3.0.6 §3.8.13 leaves a float sampler of
+  one undefined, and WebGL 2 makes that draw an error, which faults the
+  context. The draw rules that refuse the mismatch in the driver are not
+  modeled yet; this is a gap.
+- **Transform feedback into one buffer at two binding points.** ES 3.0
+  allows separate-mode ranges of one buffer that do not overlap; WebGL 2
+  refuses a buffer bound at two capture points. A draw that would write
+  through such bindings stops the program with `kandelo-gl: ... not
+  implemented`. Capturing into scratch buffers and copying the results
+  would close the gap.
+- **Transform feedback does not capture arrays.** ES 3.0 leaves the
+  capture of an array output, or of one of its elements, undefined, and
+  WebGL 2 refuses both at link (Firefox captures whole arrays but not
+  elements). The linker fails the link with an info-log message naming
+  the varying, so `glGetTransformFeedbackVarying` always reports a size
+  of 1, rather than letting the backend's refusal fault the context.
+  dEQP-GLES3 reports those cases as not supported. This is a WebGL 2
+  boundary.
+- **Transform feedback's hidden outputs.** A program that captures
+  `gl_Position` or `gl_PointSize` writes a hidden vertex output for each,
+  which the reported varying limits do not count. A program that uses
+  every output vector WebGL 2 offers and captures one of them can fail
+  WebGL 2's link, which faults the context with `EPROTO`.
+- **Sync objects are not shared.** ES 3.0 shares sync objects across a
+  share group, but EGL share contexts are refused (`EGL_BAD_MATCH`), so
+  a `GLsync` names a sync object only in the context that made it; any
+  other context answers `GL_INVALID_VALUE`. Share groups would close
+  the gap.
+- **ES 3.0 framebuffer attachments of different sizes.** ES 3.0.6
+  §4.4.4.2 makes a framebuffer with attachments of different sizes
+  complete, rendering to their intersection, but WebGL 2 refuses it. The
+  driver answers `GL_FRAMEBUFFER_UNSUPPORTED`, which §4.4.4.2 allows for
+  any combination, so draws into it are
+  `GL_INVALID_FRAMEBUFFER_OPERATION`. This is a WebGL 2 boundary; dEQP's
+  `fbo.completeness.size.distinct` case fails on it. An ES 2.0 context
+  keeps `GL_FRAMEBUFFER_INCOMPLETE_DIMENSIONS`.
+- **One multisample count.** Every multisampled renderbuffer stores 4
+  samples and `GL_MAX_SAMPLES` is 4, the count WebGL 2 engines store
+  for every renderable format. A renderer whose own maximum for a
+  format is below 4 (some cap 32-bit float formats lower) refuses the
+  storage, and the executor faults the context with `EPROTO`. The
+  executor does not yet read the renderer's per-format counts
+  (`getInternalformatParameter`), so this is a gap.
+- **Multisampled windows only.** A multisampled config makes windows
+  alone: pbuffers have no multisample storage. A multisampled window's
+  executor storage is four samples each of color and of depth and
+  stencil beside its frames, all counted against the executor's 256 MiB
+  of device memory. A 4096x4096 window's color samples alone are that
+  much, so making one current faults its context with `ENOMEM` where a
+  single-sampled window of that size fits; at 2048x2048 the samples of
+  color, depth and stencil take 128 MiB. A window's samples are resolved
+  whole at each swap, read and copy, whatever was drawn.
+- **ES 3.0 draws WebGL 2 refuses.** An output of another kind than its
+  draw buffer, a `glClearBuffer*` value of another kind than its buffer,
+  and blending into a 32-bit float buffer leave results undefined in ES
+  3.0 (§3.9.2.3, §4.2.3; `GL_EXT_float_blend` is not offered) and are
+  errors in WebGL 2, which fault the context. The driver skips each with
+  one diagnostic per context. A constant blend factor the F12 fold
+  carries, with a blend color outside [0, 1] and both fixed-point and
+  floating-point draw buffers, would need a different factor per draw
+  buffer: that draw stops the program with `kandelo-gl: ... not
+  implemented`. A copy (`glCopyTex*`) from a float buffer into an
+  unsized image is `GL_INVALID_OPERATION` (the half-float gap above);
+  from an `RGB10_A2` buffer into an unsized image it stops the program,
+  since §3.8.5 gives the image other component sizes than the buffer's.
+- **ES 3.0 texture parameters and 3D and array textures.** WebGL 2
+  samplers have no base or maximum level, and an EGLImage's holders share
+  one texture object, so in an ES 3.0 context a base or maximum level of
+  an image's source or sibling, and a level of detail range of a
+  GL-object image's sibling, stop the program with `kandelo-gl: ... not
+  implemented`, as does sampling an external texture through a sampler
+  object. (WebGL 2 has no texture swizzle either; the emitted shaders
+  apply it.) `glTexStorage*` of `GL_BGRA8_EXT` stops the program, as
+  does a compressed image specified for another face or level of an
+  EGLImage's source texture. An
+  unsized 3D or array image of an `OES` half-float pair stops the
+  program too, since WebGL 2's `texImage3D` takes only Table 3.2's and
+  Table 3.3's pairs. A BGRA image (the row
+  `GL_EXT_texture_format_BGRA8888` adds to Table 3.2) is RGBA in the
+  executor, its pixels swapped as the driver stages them, so an upload
+  of one from a pixel unpack buffer stops the program.
 - **Seamless cube filtering.** WebGL 2 always filters cube maps across
   face edges (ES 3.0.6 §3.8.9.1) and cannot turn that off; GLES 2.0
   filters each face alone (§3.7.7). `LINEAR` cube sampling near a face
@@ -9961,8 +10849,8 @@ The results per family and engine, and what each crash is, are in
   any other fail to compile. The strict invariance and uniform-precision link rules (rulings
   E10 and E11) may refuse programs that permissive native drivers accept
   with a warning; whether that matters for programs beyond the shipped
-  ones is unknown. `glGetShaderPrecisionFormat` answers the guaranteed minimums,
-  not what the engine provides. The worst-case compiles' linear-memory
+  ones is unknown. `glGetShaderPrecisionFormat` answers values every engine
+  meets, not what the engine in use provides. The worst-case compiles' linear-memory
   stack was measured on Node only; the engines' own call stacks in browser
   workers were not.
 - **Bounds not yet tightened.** Context ids are never reused, so 2^32
@@ -10369,9 +11257,10 @@ A program built against the old libraries fails cleanly, and the line names
 the fix: relink against the SDK.
 
 The user-space libraries are sysroot libraries, not kernel build outputs:
-`scripts/build-musl.sh` installs the headers, installs the Rust driver as
-`libEGL.a` and `libGLESv2.a` (wasm32 only), and, through
-`scripts/build-dri-stubs.sh`, resolves the `libdrm` package into
+`scripts/build-musl.sh` installs the headers and, through
+`scripts/build-gl-driver.sh`, the Rust driver as `libEGL.a` and
+`libGLESv2.a` (wasm32 only); through `scripts/build-dri-stubs.sh` it
+resolves the `libdrm` package into
 `sysroot/lib/libdrm.a` and builds `libgbm.a` from `libc/glue/`, plus
 matching pkg-config files. `libdrm` is upstream 2.4.120, KMS subset only —
 the kernel implements enough of the `DRM_IOCTL_MODE_*` surface for
