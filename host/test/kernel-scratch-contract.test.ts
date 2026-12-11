@@ -731,6 +731,12 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     'host/src/kernel-worker.ts::CentralizedKernelWorker.#initExchange::kernel-export-direct-use::configureActivation(this.#exchangeActivation === "on-demand" ? 1 : 0)',
   ),
+  // kernel_settle_wakeup_events is ()->i32: it settles parked waits and returns
+  // the count of queued wake records within the existing kernel entry. It
+  // accepts no pointer and borrows no kernel memory.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#drainAndProcessWakeupEventsWithinKernelEntry::kernel-export-direct-use::settleFn()",
+  ),
   // The coalesced PTY notification consumes a boolean within the existing
   // kernel entry; it accepts no pointer and borrows no kernel memory.
   reviewedScalarKernelExportCall(
