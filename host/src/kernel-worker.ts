@@ -10,7 +10,7 @@ import { DeferredWorkerHandle } from "./deferred-worker-handle";
 import type { ThreadAllocation } from './thread-allocator';
 import { retryKernelEntryResult } from './kernel-entry-retry';
 import { GroupProcessAddressSpace, ProcessAddressFault, type NativeI32Observation } from "./process-address-space";
-import { captureProcessRead, processDataView, readProcessBytes, writeProcessBytes,
+import { captureProcessRead, processDataView, prepareProcessWrite, readProcessBytes, writeProcessBytes,
   fillProcessBytes, checkProcessWriteRange, processMemoryByteLength, prepareProcessNativeObservationI32, type CapturedProcessRead,
   type ProcessMemorySource } from "./process-memory-views";
 import {
@@ -23,7 +23,7 @@ import type { WasmIndirectCallTrap } from "./trap-signals";
 import { validateMemoryGroupUsage, type MemoryGroupUsage } from './memory-group-usage';
 import { GroupMemoryTransport, GroupMemoryStorageRefusal, type GroupImageLayout, type GroupReplicaLaunch,
   type PreparedGroupReplica, type GroupOperationEffect, type GroupExecControlEffect, type GroupCompletionEffect } from "./group-memory-transport";
-import { MEMORY_GROUP_MAXIMUM_PAGES, MEMORY_GROUP_SECTION } from "./generated/program-extensions";
+import { MEMORY_GROUP_HOST_ACCESS_NO_MEMORY, MEMORY_GROUP_HOST_ACCESS_PROTECTION, MEMORY_GROUP_MAXIMUM_PAGES, MEMORY_GROUP_SECTION } from "./generated/program-extensions";
 import { mergeChangedByteRuns } from "./shared-byte-runs";
 import { hostFilePositionToSafeNumber } from "./file-offset";
 import { assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES } from "./vfs/vfs";
@@ -8624,7 +8624,8 @@ export class CentralizedKernelWorker {
     error: unknown,
     entry?: KernelWorkerEntryContext,
   ): void {
-    const errno = error instanceof KernelScratchError ? error.errno : EFAULT;
+    const errno = error instanceof KernelScratchError ? error.errno
+      : error instanceof ProcessAddressFault && error.reason === 'nomem' ? ERRNO.ENOMEM : EFAULT;
     this.completeChannelRawAndRelisten(channel, -1, errno, entry);
   }
 
@@ -8824,6 +8825,7 @@ export class CentralizedKernelWorker {
         if (result !== 0) return undefined;
         this.#memoryGroupStores.set(group, new GroupMemoryTransport(group, {
           memory: resource => getWasmPosixKernelRuntimeAccess(this.#kernel).groupMemory(resource),
+          breakCopyOnWrite: (pid, address) => this.#breakGroupedCopyOnWrite(undefined, pid, address),
           settleNative: (receipt, token) => {
             if (this.#kernelFatalError !== null) return; // retain Rust charges under fatal containment
             this.#runOrDeferKernelEntry('settle exact grouped native observation', next => {
@@ -16083,6 +16085,53 @@ export class CentralizedKernelWorker {
     if (deferred) channel.handling = true;
   }
 
+  /** Run host writes into grouped process memory with a copy-on-write break
+   * bound to `entry`'s scoped kernel instance. Only grouped images can hold
+   * a copy-on-write page, so callers test for one first and write an
+   * ordinary process's memory directly, as before copy-on-write existed. */
+  #withCopyOnWriteEntry<T>(entry: KernelWorkerEntryContext | undefined, pid: number,
+    source: GroupProcessAddressSpace, operation: () => T): T {
+    return source.withCopyOnWriteBreak(address => this.#breakGroupedCopyOnWrite(entry, pid, address), operation);
+  }
+
+  /** `writeProcessBytes`, breaking copy-on-write first in a grouped image. */
+  #writeProcessBytes(entry: KernelWorkerEntryContext | undefined, pid: number,
+    source: ProcessMemorySource, address: number, bytes: Uint8Array): void {
+    if (source instanceof GroupProcessAddressSpace) {
+      this.#withCopyOnWriteEntry(entry, pid, source, () => source.writeBytes(address, bytes));
+    } else {
+      writeProcessBytes(source, address, bytes);
+    }
+  }
+
+  /** Store one little-endian 32-bit value, breaking copy-on-write first in
+   * a grouped image. */
+  #writeProcessInt32(entry: KernelWorkerEntryContext | undefined, pid: number,
+    source: ProcessMemorySource, address: number, value: number): void {
+    if (source instanceof GroupProcessAddressSpace) {
+      this.#withCopyOnWriteEntry(entry, pid, source, () => processDataView(source, address, 4).setInt32(0, value, true));
+    } else {
+      processDataView(source, address, 4).setInt32(0, value, true);
+    }
+  }
+
+  /** Transport only: Rust decides whether and how the page breaks. Without
+   * an entry the ordinary gated instance is used; the gate refuses it loudly
+   * inside a kernel export or a void ingress. */
+  #breakGroupedCopyOnWrite(entry: KernelWorkerEntryContext | undefined, pid: number, address: number): number {
+    const instance = this.#kernelInstanceIfAvailableForEntry(entry);
+    const breakPage = instance?.exports.kernel_memory_group_break_cow as
+      ((pid: number, address: number) => bigint) | undefined;
+    // A kernel without the export cannot break: the write faults as before.
+    if (typeof breakPage !== 'function') return MEMORY_GROUP_HOST_ACCESS_PROTECTION;
+    const result = breakPage(pid, address >>> 0);
+    if (typeof result !== 'bigint' || result > 0xffffffffn) throw new Error('Invalid kernel copy-on-write result');
+    if (result >= 0n) return Number(result);
+    if (result === -BigInt(ERRNO.ENOMEM)) return MEMORY_GROUP_HOST_ACCESS_NO_MEMORY;
+    if (result === -BigInt(ERRNO.EFAULT) || result === -BigInt(ERRNO.ESRCH)) return MEMORY_GROUP_HOST_ACCESS_PROTECTION;
+    throw new Error(`Kernel refused copy-on-write break: errno ${-result}`);
+  }
+
   #kernelInstanceForEntry(
     entry?: KernelWorkerEntryContext,
   ): WebAssembly.Instance {
@@ -19086,8 +19135,24 @@ export class CentralizedKernelWorker {
     for (const write of prepared.outputWrites) {
       checkProcessWriteRange(channel.source, write.ptr, write.bytes.byteLength);
     }
-    for (const write of prepared.outputWrites) {
-      writeProcessBytes(channel.source, write.ptr, write.bytes);
+    const source = channel.source;
+    if (source instanceof GroupProcessAddressSpace) {
+      this.#withCopyOnWriteEntry(entry, channel.pid, source, () => {
+        // Break every output's copy-on-write pages before the first write, so
+        // a refused break (no free frame) leaves no partial completion behind.
+        // The kernel Worker's breaks are synchronous kernel calls on this
+        // thread, so no fork can alias a page again between the two passes.
+        for (const write of prepared.outputWrites) {
+          prepareProcessWrite(source, write.ptr, write.bytes.byteLength);
+        }
+        for (const write of prepared.outputWrites) {
+          writeProcessBytes(source, write.ptr, write.bytes);
+        }
+      });
+    } else {
+      for (const write of prepared.outputWrites) {
+        writeProcessBytes(source, write.ptr, write.bytes);
+      }
     }
     prepared.outputWrites = [];
     // The completion's effects on process memory are final here: its output
@@ -23318,9 +23383,9 @@ export class CentralizedKernelWorker {
         null,
         entry,
       );
-      if (attempt.read) writeProcessBytes(channel.source, readPtr, attempt.read);
-      if (attempt.write) writeProcessBytes(channel.source, writePtr, attempt.write);
-      if (attempt.except) writeProcessBytes(channel.source, exceptPtr, attempt.except);
+      if (attempt.read) this.#writeProcessBytes(entry, channel.pid, channel.source, readPtr, attempt.read);
+      if (attempt.write) this.#writeProcessBytes(entry, channel.pid, channel.source, writePtr, attempt.write);
+      if (attempt.except) this.#writeProcessBytes(entry, channel.pid, channel.source, exceptPtr, attempt.except);
     } catch (error) {
       this.#rethrowKernelEntryFatal(error);
       if (
@@ -23482,9 +23547,9 @@ export class CentralizedKernelWorker {
         snapshot.maskBytes,
         entry,
       );
-      if (attempt.read) writeProcessBytes(channel.source, readPtr, attempt.read);
-      if (attempt.write) writeProcessBytes(channel.source, writePtr, attempt.write);
-      if (attempt.except) writeProcessBytes(channel.source, exceptPtr, attempt.except);
+      if (attempt.read) this.#writeProcessBytes(entry, channel.pid, channel.source, readPtr, attempt.read);
+      if (attempt.write) this.#writeProcessBytes(entry, channel.pid, channel.source, writePtr, attempt.write);
+      if (attempt.except) this.#writeProcessBytes(entry, channel.pid, channel.source, exceptPtr, attempt.except);
     } catch (error) {
       this.#rethrowKernelEntryFatal(error);
       if (!this.#cancelHostOwnedKernelWait(channel, SYS_PSELECT6, entry)) {
@@ -25328,7 +25393,7 @@ export class CentralizedKernelWorker {
       return;
     }
     if (pidOutPtr !== 0) {
-      processDataView(channel.source, pidOutPtr, 4).setInt32(0, childPid, true);
+      this.#writeProcessInt32(entry, channel.pid, channel.source, pidOutPtr, childPid);
     }
     // Publish the spawn result before a waiter can consume the newly visible
     // status. Both writes occur within this serialized kernel entry.
@@ -26587,7 +26652,7 @@ export class CentralizedKernelWorker {
       // write only after Rust has committed the exact TID. Preflight above
       // guarantees this cannot strand ThreadInfo with a host RangeError.
       if ((flags & CLONE_PARENT_SETTID) !== 0) {
-        processDataView(channel.source, ptidPtr, 4).setInt32(0, tid, true);
+        this.#writeProcessInt32(entry, channel.pid, channel.source, ptidPtr, tid);
         cloneState.parentTidWritten = true;
       }
 
@@ -28206,7 +28271,11 @@ export class CentralizedKernelWorker {
         // doesn't touch.
       }
       if (zeroStart < zeroEnd) {
-        fillProcessBytes(source, zeroStart, zeroEnd - zeroStart, 0);
+        if (source instanceof GroupProcessAddressSpace) {
+          this.#withCopyOnWriteEntry(entry, pid, source, () => source.fillBytes(zeroStart, zeroEnd - zeroStart, 0));
+        } else {
+          fillProcessBytes(source, zeroStart, zeroEnd - zeroStart, 0);
+        }
       }
     }
 
@@ -28238,7 +28307,7 @@ export class CentralizedKernelWorker {
         alignWasmPageLength(origArgs[2]),
       );
       if (copyLen > 0 && movedPrefix) {
-        writeProcessBytes(source, newAddr, movedPrefix);
+        this.#writeProcessBytes(entry, pid, source, newAddr, movedPrefix);
       } else if (copyLen > 0) {
         const buf = processMemory.buffer;
         const totalBytes = buf.byteLength;
@@ -30819,7 +30888,7 @@ export class CentralizedKernelWorker {
 
       // The lease ended with owned bytes; the destination is a guest
       // virtual address even when this image shares physical storage.
-      writeProcessBytes(channel.source, mmapAddr + written, attempt.bytes);
+      this.#writeProcessBytes(entry, channel.pid, channel.source, mmapAddr + written, attempt.bytes);
 
       written += bytesRead;
       fileOffset += bytesRead;

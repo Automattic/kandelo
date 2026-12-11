@@ -1663,6 +1663,72 @@ unsafe fn get_process_peers_and_locks() -> (
     (guard, proc, peers, locks)
 }
 
+/// [`get_process_and_advisory_locks`] plus a copy-out capability over the
+/// memory groups, split from the same table borrow, for a frame that copies
+/// results out to the caller. Its `host` breaks copy-on-write before each
+/// copy-out (see `runtime_core::copy_out`).
+///
+/// SAFETY: Must only be called from kernel export functions.
+unsafe fn get_process_locks_and_copy_out() -> (
+    GklGuard,
+    &'static mut Process,
+    &'static mut crate::lock::AdvisoryLockManager,
+    crate::copy_out::CopyOut<'static>,
+) {
+    let guard = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    match table.current_process_locks_and_copy_out() {
+        Some((process, locks, copy_out)) => (guard, process, locks, copy_out),
+        // A defined trap, as in `get_process_and_advisory_locks`.
+        None => panic!("no current process in table"),
+    }
+}
+
+/// [`get_process_tid_and_advisory_locks`] plus a copy-out capability; see
+/// [`get_process_locks_and_copy_out`].
+#[inline]
+unsafe fn get_process_tid_locks_and_copy_out() -> (
+    GklGuard,
+    u32,
+    &'static mut Process,
+    &'static mut crate::lock::AdvisoryLockManager,
+    crate::copy_out::CopyOut<'static>,
+) {
+    let guard = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let tid = table.current_tid();
+    match table.current_process_locks_and_copy_out() {
+        Some((process, locks, copy_out)) => (guard, tid, process, locks, copy_out),
+        // A defined trap, as in `get_process_and_advisory_locks`.
+        None => panic!("no current process in table"),
+    }
+}
+
+/// [`get_process_peers_and_locks`] plus a copy-out capability; see
+/// [`get_process_locks_and_copy_out`].
+unsafe fn get_process_peers_locks_and_copy_out() -> (
+    GklGuard,
+    &'static mut Process,
+    alloc::vec::Vec<&'static mut Process>,
+    &'static mut crate::lock::AdvisoryLockManager,
+    crate::copy_out::CopyOut<'static>,
+) {
+    let guard = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let (proc, peers, locks, copy_out) = table
+        .current_process_peers_locks_and_copy_out()
+        .expect("no current process");
+    (guard, proc, peers, locks, copy_out)
+}
+
+/// Copy results out to `pid` from a frame that holds no process borrow,
+/// through a host that breaks copy-on-write first (see
+/// `runtime_core::copy_out`). The caller holds the kernel lock.
+fn with_copy_out<R>(pid: u32, copy: impl FnOnce(&mut dyn HostIO) -> R) -> R {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table.with_copy_out(&mut WasmHostIO, pid, copy)
+}
+
 /// Get the current TID and its disjoint process/lock references from one
 /// process-table borrow.
 ///
@@ -4511,7 +4577,8 @@ pub extern "C" fn kernel_memory_group_storage_fork(parent_ptr: *const u8, parent
         let child = ReceiptRecord::decode(unsafe { core::slice::from_raw_parts(child_ptr, RECEIPT_BYTES) })?;
         let _gkl = GklGuard::acquire();
         let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-        let descriptor = table.memory_groups().prepare_storage_fork(parent, child, epoch, &mut WasmHostIO)?;
+        let channels = table.group_fork_channels(parent)?;
+        let descriptor = table.memory_groups().prepare_storage_fork(parent, child, epoch, &channels, &mut WasmHostIO)?;
         runtime_core::memory_group::StorageReply { descriptor: Some(descriptor), value: 0, wait: None }
             .encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, REPLY_BYTES) })?;
         Ok(REPLY_BYTES as i32)
@@ -4747,6 +4814,23 @@ pub extern "C" fn kernel_memory_group_storage_snapshot(group: u32, out_ptr: *mut
     groups.resolve_group(group).and_then(|group| groups.storage_snapshot(group, &mut WasmHostIO,
         unsafe { core::slice::from_raw_parts_mut(out_ptr, SNAPSHOT_BYTES) }))
         .map(|()| SNAPSHOT_BYTES as i32).unwrap_or_else(|error| -(error as i32))
+}
+
+/// The kernel Worker's copy-on-write break for a host write it makes between
+/// kernel entries into grouped process `pid`. Returns the physical address
+/// for virtual `address`, or a negative errno: `ENOMEM` (no free frame),
+/// `EFAULT` (no readable page there, or a staged mapping owns the table, as
+/// a copy-out racing a mapping change has always answered), `ESRCH`.
+/// Like the kernel's own stores, it takes no pause gate.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_break_cow(pid: u32, address: u32) -> i64 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    match table.break_process_copy_on_write_page(&mut WasmHostIO, pid, address) {
+        Ok(physical) => i64::from(physical),
+        Err(Errno::EAGAIN) => -(Errno::EFAULT as i64),
+        Err(error) => -(error as i64),
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -6534,18 +6618,19 @@ fn guest_io_result(result: Result<syscalls::GuestIoOutcome, Errno>, tid: u32,
 }
 
 fn channel_guest_io(syscall: u32, args: &[i64; 6]) -> ChannelDispatchOutcome {
-    let (_gkl, tid, proc, locks) = unsafe { get_process_tid_and_advisory_locks() };
+    let (_gkl, tid, proc, locks, mut copy_out) = unsafe { get_process_tid_locks_and_copy_out() };
     let random = syscall == wasm_posix_shared::abi::extended_syscalls::SYS_GETRANDOM;
     // Normalize C unsigned values to the caller's width, independently of the
     // kernel's address model. Cross-memory imports prove the actual range.
     let unsigned = |value: i64| if proc.pointer_width == 4 { value as u32 as u64 } else { value as u64 };
     let address = unsigned(args[if random { 0 } else { 1 }]);
     let length = unsigned(args[if random { 1 } else { 2 }]);
-    let mut host = WasmHostIO;
-    let result = syscalls::sys_guest_io(proc, &mut host, locks, tid,
+    let mut wasm = WasmHostIO;
+    let mut host = copy_out.host(&mut wasm, proc);
+    let result = syscalls::sys_guest_io(proc, &mut *host, locks, tid,
         syscall, args[0] as i32, address, length, args[3]);
-    syscalls::drain_deferred_scm_rights_releases(locks, &mut host);
-    let _ = deliver_pending_signals_for_tid_with_locks(proc, locks, &mut host, tid);
+    syscalls::drain_deferred_scm_rights_releases(locks, &mut *host);
+    let _ = deliver_pending_signals_for_tid_with_locks(proc, locks, &mut *host, tid);
     guest_io_result(result, tid, syscall, args[0] as i32)
 }
 
@@ -8055,18 +8140,19 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
                 // failed copy-back loses it. `max_output_mtype` above is what
                 // prevents that for the one case a wasm32 caller could hit:
                 // an `mtype` that will not fit its `long` is refused BEFORE
-                // the receive consumes anything. What remains here is a plain
-                // unreadable-buffer EFAULT, which Linux reports the same way.
+                // the receive consumes anything. What remains here is an
+                // unreadable-buffer EFAULT, which Linux reports the same way,
+                // or ENOMEM when a grouped copy-on-write break finds no free
+                // frame (see runtime_core::copy_out).
                 Ok(result) => {
-                    let mut host = WasmHostIO;
-                    match crate::ipc_wire::write_sysv_msgbuf_to_guest(
-                        &mut host,
+                    match with_copy_out(pid, |host| crate::ipc_wire::write_sysv_msgbuf_to_guest(
+                        host,
                         pid as i32,
                         msgp,
                         result.mtype,
                         &result.data,
                         pointer_width,
-                    ) {
+                    )) {
                         Ok(()) => result.data.len() as i32,
                         Err(error) => -(error as i32),
                     }
@@ -8207,13 +8293,13 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
             match ipc.msgctl(a1, cmd, pid, uid, gid) {
                 Ok(Some(info)) => {
                     let pointer_width = caller_pointer_width!();
-                    match crate::ipc_wire::write_msqid_ds_to_guest(
-                        &mut host,
+                    match with_copy_out(pid, |host| crate::ipc_wire::write_msqid_ds_to_guest(
+                        host,
                         pid as i32,
                         buf_addr,
                         &info,
                         pointer_width,
-                    ) {
+                    )) {
                         Ok(()) => 0,
                         Err(error) => -(error as i32),
                     }
@@ -8316,24 +8402,24 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
                     Ok(crate::ipc::SemCtlResult::Value(v)) => v,
                     Ok(crate::ipc::SemCtlResult::Stat(info)) => {
                         let pointer_width = caller_pointer_width!();
-                        match crate::ipc_wire::write_semid_ds_to_guest(
-                            &mut host,
+                        match with_copy_out(pid, |host| crate::ipc_wire::write_semid_ds_to_guest(
+                            host,
                             pid as i32,
                             arg_addr,
                             &info,
                             pointer_width,
-                        ) {
+                        )) {
                             Ok(()) => 0,
                             Err(error) => -(error as i32),
                         }
                     }
                     Ok(crate::ipc::SemCtlResult::All(vals)) => {
-                        match crate::ipc_wire::write_sem_values_to_guest(
-                            &mut host,
+                        match with_copy_out(pid, |host| crate::ipc_wire::write_sem_values_to_guest(
+                            host,
                             pid as i32,
                             arg_addr,
                             &vals,
-                        ) {
+                        )) {
                             Ok(()) => 0,
                             Err(error) => -(error as i32),
                         }
@@ -8394,13 +8480,13 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
             match ipc.shmctl(a1, cmd, pid, uid, gid) {
                 Ok(Some(info)) => {
                     let pointer_width = caller_pointer_width!();
-                    match crate::ipc_wire::write_shmid_ds_to_guest(
-                        &mut host,
+                    match with_copy_out(pid, |host| crate::ipc_wire::write_shmid_ds_to_guest(
+                        host,
                         pid as i32,
                         buf_addr,
                         &info,
                         pointer_width,
-                    ) {
+                    )) {
                         Ok(()) => 0,
                         Err(error) => -(error as i32),
                     }
@@ -9265,13 +9351,10 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
                         // `mq_receive` has already proved the message fits the
                         // caller's capacity, and that capacity is at least
                         // `mq_msgsize` — POSIX requires EMSGSIZE otherwise.
-                        let mut host = WasmHostIO;
-                        if let Err(error) = crate::guest_ptr::write_guest_bytes(
-                            &mut host,
-                            pid as i32,
-                            guest_address!(1),
-                            &result.data,
-                        ) {
+                        let address = guest_address!(1);
+                        if let Err(error) = with_copy_out(pid, |host| {
+                            crate::guest_ptr::write_guest_bytes(host, pid as i32, address, &result.data)
+                        }) {
                             return -(error as i32);
                         }
                     }
@@ -10308,6 +10391,13 @@ pub extern "C" fn kernel_shared_mapping_sysv_track(
     if size == 0 || seg_id < 0 {
         return -(Errno::EINVAL as i32);
     }
+    // A grouped image never attaches SysV memory (kernel_ipc_shmat_for_process
+    // refuses it). Refuse its mirror too: the mapping table's process
+    // copy-outs then only ever reach ordinary linear memories, which fork
+    // never aliases copy-on-write.
+    if let Err(error) = unsafe { &*PROCESS_TABLE.0.get() }.validate_legacy_mapping_backend(pid) {
+        return -(error as i32);
+    }
     let table = unsafe { crate::memory::global_shared_mapping_table() };
     if table.sysv_mapping(pid, addr as u64).is_some() {
         return -(Errno::EEXIST as i32);
@@ -10902,11 +10992,13 @@ pub extern "C" fn kernel_entropy_read_step(pid: u32, tid: u32, token: i64, inter
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     if let Err(error) = table.bind_current_tid(pid, tid) { return -(error as i32); }
     let result: Result<i32, Errno> = (|| {
-        let (proc, locks) = table.current_process_and_advisory_locks().ok_or(Errno::ESRCH)?;
+        let (proc, locks, mut copy_out) = table.current_process_locks_and_copy_out().ok_or(Errno::ESRCH)?;
+        let mut wasm = WasmHostIO;
+        let mut host = copy_out.host(&mut wasm, proc);
         let mut batch = proc.entropy_reads.take(tid, token)?;
-        let result = batch.step(proc, &mut WasmHostIO, interrupted != 0);
+        let result = batch.step(proc, &mut *host, interrupted != 0);
         if result == crate::entropy_read::ENTROPY_READ_PENDING { proc.entropy_reads.put_back(batch); }
-        let _ = deliver_pending_signals_for_tid_with_locks(proc, locks, &mut WasmHostIO, tid);
+        let _ = deliver_pending_signals_for_tid_with_locks(proc, locks, &mut *host, tid);
         Ok(result)
     })();
     table.clear_current_tid_binding();
@@ -11150,18 +11242,19 @@ pub fn kernel_epoll_ctl(epfd: i32, op: i32, fd: i32, event_ptr: *const u8) -> i3
 fn channel_epoll_pwait(
     fd: i32, events: u64, capacity: i32, timeout_ms: i32, mask: u64, mask_size: u64,
 ) -> i32 {
-    let (_gkl, proc, mut peers, locks) = unsafe { get_process_peers_and_locks() };
+    let (_gkl, proc, mut peers, locks, mut copy_out) = unsafe { get_process_peers_locks_and_copy_out() };
     let task = channel_guest_task(proc);
-    let mut host = WasmHostIO;
+    let mut wasm = WasmHostIO;
+    let mut host = copy_out.host(&mut wasm, proc);
     let outcome = (|| {
         let bits = u32::from(task.pointer_width) * 8;
         let events = channel_scalar::process_size_for_pointer_bits(events, bits).ok_or(Errno::EFAULT)?;
         let mask = channel_scalar::process_size_for_pointer_bits(mask, bits).ok_or(Errno::EFAULT)?;
-        crate::wait_epoll::Request::start(proc, &mut peers, &mut host, task,
+        crate::wait_epoll::Request::start(proc, &mut peers, &mut *host, task,
             fd, events, capacity, timeout_ms, mask, mask_size)
     })();
     let result = report_park(outcome);
-    deliver_pending_signals_with_locks(proc, locks, &mut host);
+    deliver_pending_signals_with_locks(proc, locks, &mut *host);
     result
 }
 
@@ -12514,13 +12607,14 @@ pub fn kernel_utimensat(
 
 /// Memory advice hint. No-op, returns 0.
 pub fn kernel_madvise(addr: usize, len: usize, advice: u32) -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let mut host = WasmHostIO;
-    let result = match syscalls::sys_madvise(proc, &mut host, addr, len, advice) {
+    let (_gkl, proc, advisory_locks, mut copy_out) = unsafe { get_process_locks_and_copy_out() };
+    let mut wasm = WasmHostIO;
+    let mut host = copy_out.host(&mut wasm, proc);
+    let result = match syscalls::sys_madvise(proc, &mut *host, addr, len, advice) {
         Ok(()) => 0,
         Err(e) => -(e as i32),
     };
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
+    deliver_pending_signals_with_locks(proc, advisory_locks, &mut *host);
     result
 }
 
@@ -13029,8 +13123,9 @@ pub fn kernel_recvmsg(
     pointer_width: u32,
     retry_token: i64,
 ) -> i32 {
-    let (_gkl, tid, proc, advisory_locks) = unsafe { get_process_tid_and_advisory_locks() };
-    let mut host = WasmHostIO;
+    let (_gkl, tid, proc, advisory_locks, mut copy_out) = unsafe { get_process_tid_locks_and_copy_out() };
+    let mut wasm = WasmHostIO;
+    let mut host = copy_out.host(&mut wasm, proc);
     let operation = crate::blocked_retry::BlockingRetryOperation::Recvmsg;
     let owns_active = match proc
         .blocked_retries
@@ -13038,7 +13133,7 @@ pub fn kernel_recvmsg(
     {
         Ok(owns_active) => owns_active,
         Err(error) => {
-            deliver_pending_signals_for_known_tid(proc, advisory_locks, &mut host, tid);
+            deliver_pending_signals_for_known_tid(proc, advisory_locks, &mut *host, tid);
             return -(error as i32);
         }
     };
@@ -13048,7 +13143,7 @@ pub fn kernel_recvmsg(
             if owns_active {
                 proc.blocked_retries.clear_active();
             }
-            deliver_pending_signals_for_known_tid(proc, advisory_locks, &mut host, tid);
+            deliver_pending_signals_for_known_tid(proc, advisory_locks, &mut *host, tid);
             return -(error as i32);
         }
     };
@@ -13056,20 +13151,20 @@ pub fn kernel_recvmsg(
     macro_rules! bail {
         ($error:expr) => {{
             finish_direct_blocking_retry_dispatch(proc, owns_active, owns_dispatch);
-            deliver_pending_signals_for_known_tid(proc, advisory_locks, &mut host, tid);
+            deliver_pending_signals_for_known_tid(proc, advisory_locks, &mut *host, tid);
             return -($error as i32);
         }};
     }
     if pointer_width != u32::from(proc.pointer_width) { bail!(Errno::EINVAL); }
-    let received = runtime_core::guest_recvmsg::GuestRecvmsg::receive(proc, &mut host,
+    let received = runtime_core::guest_recvmsg::GuestRecvmsg::receive(proc, &mut *host,
         advisory_locks, tid, fd, msg_addr as u64, flags);
     finish_direct_blocking_retry_dispatch(proc, owns_active, owns_dispatch);
-    let result = match received.and_then(|received| received.publish(proc, &mut host, advisory_locks)) {
+    let result = match received.and_then(|received| received.publish(proc, &mut *host, advisory_locks)) {
         Ok(length) => length as i32,
         Err(error) => -(error as i32),
     };
-    syscalls::drain_deferred_scm_rights_releases(advisory_locks, &mut host);
-    deliver_pending_signals_for_known_tid(proc, advisory_locks, &mut host, tid);
+    syscalls::drain_deferred_scm_rights_releases(advisory_locks, &mut *host);
+    deliver_pending_signals_for_known_tid(proc, advisory_locks, &mut *host, tid);
     result
 }
 
@@ -15229,14 +15324,15 @@ fn channel_vector_io(
     pointer_width: u32,
     kind: syscalls::VectorIoKind,
 ) -> ChannelDispatchOutcome {
-    let (_gkl, tid, proc, advisory_locks) = unsafe { get_process_tid_and_advisory_locks() };
-    let mut host = WasmHostIO;
+    let (_gkl, tid, proc, advisory_locks, mut copy_out) = unsafe { get_process_tid_locks_and_copy_out() };
+    let mut wasm = WasmHostIO;
+    let mut host = copy_out.host(&mut wasm, proc);
 
     let result = match caller_pointer_width_byte(pointer_width) {
         Err(error) => Err(error),
         Ok(width) => syscalls::sys_vector_io(
             proc,
-            &mut host,
+            &mut *host,
             advisory_locks,
             tid,
             syscall_nr,
@@ -15248,8 +15344,8 @@ fn channel_vector_io(
         ),
     };
 
-    syscalls::drain_deferred_scm_rights_releases(advisory_locks, &mut host);
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
+    syscalls::drain_deferred_scm_rights_releases(advisory_locks, &mut *host);
+    deliver_pending_signals_with_locks(proc, advisory_locks, &mut *host);
     guest_io_result(result, tid, syscall_nr, fd)
 }
 
@@ -16717,11 +16813,13 @@ fn channel_futex(uaddr: u64, op: u32, val: u32, timeout: u64, uaddr2: u64, val3:
 }
 
 fn channel_psync(args: &[i64; 6]) -> i32 {
-    let (_gkl, proc, _locks) = unsafe { get_process_and_advisory_locks() };
+    let (_gkl, proc, _locks, mut copy_out) = unsafe { get_process_locks_and_copy_out() };
     if !proc.psync_admitted {
         return -(Errno::ENOSYS as i32);
     }
     let task = channel_guest_task(proc);
+    let mut wasm = WasmHostIO;
+    let mut host = copy_out.host(&mut wasm, proc);
     let outcome = (|| {
         let request = runtime_core::psync::Request {
             opcode: args[0] as u32,
@@ -16732,7 +16830,7 @@ fn channel_psync(args: &[i64; 6]) -> i32 {
             deadline: checked_channel_pointer_bits(args[4], u32::from(task.pointer_width) * 8)?,
         };
         if args[5] != 0 { return Err(Errno::EINVAL); }
-        runtime_core::psync::request(proc, &mut WasmHostIO, task, request)
+        runtime_core::psync::request(proc, &mut *host, task, request)
     })();
     report_park(outcome)
 }
@@ -17069,7 +17167,8 @@ fn channel_wait_child(wait: Result<crate::wait_child::ChildWait, Errno>) -> i32 
             return Ok(syscalls::ParkOutcome::Done(value));
         }
         if wait.nohang {
-            return wait.report_nothing(&mut host, task).map(syscalls::ParkOutcome::Done);
+            return with_copy_out(task.pid, |host| wait.report_nothing(host, task))
+                .map(syscalls::ParkOutcome::Done);
         }
         let generation = crate::wait_park::with(|parks| {
             parks.park(
@@ -17104,7 +17203,10 @@ fn decide_child_wait(
     let Some((child, event)) = selected else {
         return Ok(None);
     };
-    let value = wait.report(host, task, child, &event);
+    let value = {
+        let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+        table.with_copy_out(host, task.pid, |host| wait.report(host, task, child, &event))
+    };
     if wait.reaps(&event) {
         let reaped = reap_process_and_cleanup(child);
         if reaped < 0 {
@@ -17189,9 +17291,10 @@ fn settle_child_waits() {
 /// now; otherwise the caller parks until [`settle_signal_waits`] takes one,
 /// a caught signal outside the set interrupts it, or the timeout passes.
 fn channel_sigtimedwait(set: u64, info: u64, timeout: u64) -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
+    let (_gkl, proc, advisory_locks, mut copy_out) = unsafe { get_process_locks_and_copy_out() };
     let task = channel_guest_task(proc);
-    let mut host = WasmHostIO;
+    let mut wasm = WasmHostIO;
+    let mut host = copy_out.host(&mut wasm, proc);
     let outcome = (|| -> Result<syscalls::ParkOutcome, Errno> {
         let mut raw = [0u8; 8];
         if set == 0 || host.proc_read_bytes(task.pid as i32, set, &mut raw) < 0 {
@@ -17200,22 +17303,22 @@ fn channel_sigtimedwait(set: u64, info: u64, timeout: u64) -> i32 {
         let timeout_ns = if timeout == 0 {
             None
         } else {
-            Some(syscalls::read_guest_timespec_ns(&mut host, task, timeout)?)
+            Some(syscalls::read_guest_timespec_ns(&mut *host, task, timeout)?)
         };
         let wait = crate::wait_signal::SigWait {
             mask: u64::from_le_bytes(raw),
             info,
             timeout_ns: timeout_ns.map(|ns| ns as u64),
         };
-        wait.probe(&mut host, task)?;
+        wait.probe(&mut *host, task)?;
         if let Some(taken) = crate::wait_signal::take_signal_for(proc, task.tid, wait.mask) {
-            return wait.report(&mut host, task, &taken).map(syscalls::ParkOutcome::Done);
+            return wait.report(&mut *host, task, &taken).map(syscalls::ParkOutcome::Done);
         }
         if timeout_ns == Some(0) {
             return Err(Errno::EAGAIN);
         }
         let deadline = match timeout_ns {
-            Some(ns) => Some(crate::wait_park::now_ns(&mut host)?.saturating_add(ns)),
+            Some(ns) => Some(crate::wait_park::now_ns(&mut *host)?.saturating_add(ns)),
             None => None,
         };
         let generation = crate::wait_park::with(|parks| {
@@ -17231,7 +17334,7 @@ fn channel_sigtimedwait(set: u64, info: u64, timeout: u64) -> i32 {
         Ok(syscalls::ParkOutcome::Parked(generation))
     })();
     let result = report_park(outcome);
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
+    deliver_pending_signals_with_locks(proc, advisory_locks, &mut *host);
     result
 }
 
@@ -17241,9 +17344,10 @@ fn channel_sigtimedwait(set: u64, info: u64, timeout: u64) -> i32 {
 /// it whenever advisory-lock state changes (`settle_retry_waits`).
 fn channel_fcntl_lock(fd: i32, cmd: u32, flock_addr: u64) -> i32 {
     const FLOCK_BYTES: usize = core::mem::size_of::<wasm_posix_shared::WasmFlock>();
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
+    let (_gkl, proc, advisory_locks, mut copy_out) = unsafe { get_process_locks_and_copy_out() };
     let task = channel_guest_task(proc);
-    let mut host = WasmHostIO;
+    let mut wasm = WasmHostIO;
+    let mut host = copy_out.host(&mut wasm, proc);
     let outcome = (|| -> Result<syscalls::ParkOutcome, Errno> {
         let mut raw = [0u8; FLOCK_BYTES];
         if flock_addr == 0 || host.proc_read_bytes(task.pid as i32, flock_addr, &mut raw) < 0 {
@@ -17252,19 +17356,20 @@ fn channel_fcntl_lock(fd: i32, cmd: u32, flock_addr: u64) -> i32 {
         // SAFETY: WasmFlock is repr(C), plain integers, exactly FLOCK_BYTES.
         let mut flock: wasm_posix_shared::WasmFlock =
             unsafe { core::ptr::read_unaligned(raw.as_ptr().cast()) };
-        match syscalls::sys_fcntl_lock(proc, advisory_locks, fd, cmd, &mut flock, &mut host) {
+        match syscalls::sys_fcntl_lock(proc, advisory_locks, fd, cmd, &mut flock, &mut *host) {
             Ok(()) => {
                 // F_GETLK reports through the same struct; set-locks never
                 // change it, so writing it back is harmless and uniform.
                 let out: [u8; FLOCK_BYTES] = unsafe { core::mem::transmute(flock) };
-                if host.proc_write_bytes(task.pid as i32, flock_addr, &out) < 0 {
-                    return Err(Errno::EFAULT);
+                let written = host.proc_write_bytes(task.pid as i32, flock_addr, &out);
+                if written < 0 {
+                    return Err(crate::copy_out::copy_out_error(written));
                 }
                 Ok(syscalls::ParkOutcome::Done(0))
             }
             Err(Errno::EAGAIN) if crate::wait_retry::fcntl_lock_blocks(cmd) => {
                 let token = syscalls::ensure_blocking_retry_ofd_binding(
-                    proc, advisory_locks, &mut host, task.tid, 10, fd, None,
+                    proc, advisory_locks, &mut *host, task.tid, 10, fd, None,
                 )?;
                 park_retry_pinned(
                     proc,
@@ -17277,7 +17382,7 @@ fn channel_fcntl_lock(fd: i32, cmd: u32, flock_addr: u64) -> i32 {
         }
     })();
     let result = report_park(outcome);
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
+    deliver_pending_signals_with_locks(proc, advisory_locks, &mut *host);
     result
 }
 
@@ -17623,12 +17728,13 @@ fn settle_retry_waits_once() -> bool {
     for (id, pid, tid, op) in waiters {
         let outcome = {
             let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-            let Some((proc, locks)) = table.process_and_advisory_locks(pid) else { continue };
+            let Some((proc, locks, mut copy_out)) = table.process_locks_and_copy_out(pid) else { continue };
             if !proc.is_live_explicit_tid(tid) {
                 continue;
             }
-            let outcome = op.attempt(proc, locks, &mut host, tid);
-            syscalls::finish_scm_rights_cleanup(locks, &mut host);
+            let mut host = copy_out.host(&mut host, proc);
+            let outcome = op.attempt(proc, locks, &mut *host, tid);
+            syscalls::finish_scm_rights_cleanup(locks, &mut *host);
             outcome
         };
         let value = match outcome {
@@ -17654,7 +17760,6 @@ fn settle_signal_waits() {
     if waiters.is_empty() {
         return;
     }
-    let mut host = WasmHostIO;
     for (id, pid, tid, wait) in waiters {
         let (taken, pointer_width) = {
             let table = unsafe { &mut *PROCESS_TABLE.0.get() };
@@ -17666,8 +17771,7 @@ fn settle_signal_waits() {
         };
         let Some(taken) = taken else { continue };
         let task = syscalls::GuestTask { pid, tid, pointer_width };
-        let value = wait
-            .report(&mut host, task, &taken)
+        let value = with_copy_out(pid, |host| wait.report(host, task, &taken))
             .unwrap_or_else(|error| -(error as i32));
         crate::wait_park::with(|p| p.finish_signal_waiter(id, pid, tid, value));
     }
@@ -18807,15 +18911,16 @@ fn settle_wakeup_sources() {
 /// Recheck retained epoll descriptions before expiring guest deadlines.
 fn settle_epoll_waits(now: i64) {
     let waiters = crate::wait_park::with(|parks| parks.take_epoll_waiters(now));
-    let mut host = WasmHostIO;
+    let mut wasm = WasmHostIO;
     for (id, pid, tid, request) in waiters {
         let table = unsafe { &mut *PROCESS_TABLE.0.get() };
         if table.bind_current_tid(pid, tid).is_err() {
             continue;
         }
-        let result = match table.current_process_peers_and_locks() {
-            Some((proc, mut peers, _)) if proc.state != crate::process::ProcessState::Stopped => {
-                request.retry(proc, &mut peers, &mut host, tid)
+        let result = match table.current_process_peers_locks_and_copy_out() {
+            Some((proc, mut peers, _, mut copy_out)) if proc.state != crate::process::ProcessState::Stopped => {
+                let mut host = copy_out.host(&mut wasm, proc);
+                request.retry(proc, &mut peers, &mut *host, tid)
             }
             _ => Err(Errno::EAGAIN),
         };
@@ -18908,7 +19013,10 @@ pub extern "C" fn kernel_drain_wait_completions(
         // An interrupted sleep's `rem` is stored now, before the host can
         // publish the result the guest will read it beside.
         parks.drain(out, max_records, now, &mut |pid, addr, bytes| {
-            WasmHostIO.proc_write_bytes(pid as i32, addr, bytes) == 0
+            // Break copy-on-write in the kernel first; the host may not
+            // re-enter it. The shared table borrow above is no longer used.
+            let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+            table.write_process_bytes(&mut WasmHostIO, pid, addr, bytes).is_ok()
         }) as i32
     });
     // Every decision above, the sweep's EINTRs included, is unpublished

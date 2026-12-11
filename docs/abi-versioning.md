@@ -16,6 +16,46 @@ this, the project maintains:
 without bumping `ABI_VERSION`.** The check is structural, not a
 convention — CI enforces it.
 
+## Host adapter 54: kernel-broken grouped copy-on-write
+
+Host-adapter 54 adds kernel-host extension request 607,
+`MEMORY_GROUP_BREAK_COW_V1`, for the grouped SDK interface
+`kandelo.memory-group-cow.v1`. Its exact function
+`__kandelo_memory_group_break_cow_v1(i32) -> i32` takes a virtual address in
+the caller's own image. Grouped fork leaves untouched private pages shared,
+marked by page-table bit 2. Before a store, an atomic read-modify-write, an
+atomic wait or a notify on such a page, the translated program calls this
+import. The kernel gives the page a frame only this image names and returns
+the physical address. When it refuses, the result is -1 with `ENOMEM` (no free
+frame) or `EFAULT` (the page lost its read rights) in the channel errno, and
+the program traps. Nothing changes on refusal. Plain and atomic loads never
+call it. Like a growth request, a break completes inside dispatch, so the
+fused `captureDispatch` and `captureExecute` commands stop at `captured` for
+it and return the caller's token to the host first.
+
+The normal translator adds this import and `kernelCopyOnWrite: 1` metadata.
+Existing grouped artifacts have neither, so they cannot break an alias:
+admission refuses them, and they must be rebuilt through the normal SDK.
+Rebuild the kernel and host together.
+
+Host code that writes, waits or notifies through a grouped address space
+breaks the same way. The host's access helper, compiled from
+`crates/shared/src/group_access.rs`, is now `kandelo.host-memory.v3`
+(version 3). It imports `break_copy_on_write(address) -> i64` from its host
+and exports `private`, which breaks every copy-on-write page of a range
+before the write is translated. It adds rights bit `PRIVATE` (4) for wait
+and notify, and result code `NO_MEMORY` (-6). A process Worker serves each
+break as request 607 on its own idle channel. The kernel Worker calls the new
+optional kernel export `kernel_memory_group_break_cow(pid, address) -> i64`
+for writes it makes between kernel entries: the physical address, or
+`-ENOMEM`, `-EFAULT` or `-ESRCH`. Copy-outs the kernel makes itself, inside
+an entry, break in Rust as each page is written
+(`runtime_core::copy_out::CopyOutHost`). Kernel-side breaks take no pause
+gate. A copy-out refused for lack of a frame fails with `ENOMEM`. Program
+ABI 56, its digest, the base syscall table and the supported-program
+baseline are unchanged. See
+[copy-on-write fork](shared-memory-groups.md#copy-on-write-fork).
+
 ## Task CPU time
 
 Host-adapter 53 adds the kernel import `host_task_cpu_time(pid, tid,

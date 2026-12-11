@@ -23,6 +23,8 @@ import {
   MEMORY_GROUP_GROWTH_IMPORT,
   FORK_TABLES_FUNCTIONS,
   FORK_TABLES_MODULE,
+  MEMORY_GROUP_COW_MODULE,
+  MEMORY_GROUP_COW_IMPORT,
 } from "./generated/program-extensions";
 
 interface Import { readonly module: string; readonly name: string; readonly kind: string }
@@ -50,8 +52,13 @@ const FORK_TABLES_SIGNATURES: ReadonlyMap<string, (typeof FORK_TABLES_FUNCTIONS)
 const ABI56_FORK_TABLE_IMPORTS: ReadonlySet<string> = new Set([
   "__wpk_fork_resume_table", "__wpk_fork_resume_peek", "__wpk_fork_ref_gc_transit",
 ]);
+/** The grouped SDK's kernel requests: one `(i32) -> i32` function per module. */
+const GROUPED_KERNEL_IMPORTS: ReadonlyMap<string, string> = new Map([
+  [MEMORY_GROUP_GROWTH_MODULE, MEMORY_GROUP_GROWTH_IMPORT],
+  [MEMORY_GROUP_COW_MODULE, MEMORY_GROUP_COW_IMPORT],
+]);
 const EXTENSION_IMPORT_NAMES: ReadonlySet<string> = new Set([
-  ...EXTENSION_IMPORTS.values(), MEMORY_GROUP_GROWTH_IMPORT, ...FORK_TABLES_SIGNATURES.keys(),
+  ...EXTENSION_IMPORTS.values(), ...GROUPED_KERNEL_IMPORTS.values(), ...FORK_TABLES_SIGNATURES.keys(),
 ]);
 const implemented = new Set<string>([...EXTENSION_IMPORTS.keys(), FORK_TABLES_MODULE]);
 
@@ -77,7 +84,7 @@ function matchesForkTablesSignature(
 
 /** Artifact policy for the explicitly selected shared-memory backend. */
 export const GROUPED_WORKER_EXTENSIONS: ReadonlySet<string> = new Set([
-  ...implemented, MEMORY_GROUP_MODULE, MEMORY_GROUP_GROWTH_MODULE,
+  ...implemented, MEMORY_GROUP_MODULE, ...GROUPED_KERNEL_IMPORTS.keys(),
 ]);
 
 /** Whether an import names an extension function, from any module. */
@@ -131,13 +138,14 @@ export function describeProgramExtensionFailures(
       }
       continue;
     }
-    if (entry.module === MEMORY_GROUP_GROWTH_MODULE && supported.has(MEMORY_GROUP_GROWTH_MODULE)) {
+    const kernelImport = GROUPED_KERNEL_IMPORTS.get(entry.module);
+    if (kernelImport !== undefined && supported.has(entry.module)) {
       const matches = functions.filter(candidate => candidate.module === entry.module && candidate.name === entry.name);
-      if (entry.name !== MEMORY_GROUP_GROWTH_IMPORT || entry.kind !== 'function'
+      if (entry.name !== kernelImport || entry.kind !== 'function'
           || memoryPointerWidths.length !== 1 || memoryPointerWidths[0] !== 4 || matches.length !== 1
           || matches.some(({ signature }) => signature.params.length !== 1 || signature.params[0] !== 0x7f
             || signature.results.length !== 1 || signature.results[0] !== 0x7f)) {
-        failures.push(`incompatible grouped growth import ${entry.module}.${entry.name}`);
+        failures.push(`incompatible grouped kernel import ${entry.module}.${entry.name}`);
       }
       continue;
     }

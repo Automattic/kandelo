@@ -71,6 +71,22 @@ native or graphics lookup. Kernel process-byte imports, extent validation,
 syscall planning and completion use that source. The native snapshot comparator
 remains on its direct path; grouped comparisons request an owned read.
 
+A grouped fork leaves untouched private pages shared and marked
+copy-on-write. Every writer breaks such a page through the kernel before it
+stores. Host writes, atomic stores, read-modify-writes and notifies through a
+grouped source call the Rust access helper's `private` first, which breaks
+each copy-on-write page of the range and translates it again; reads and
+preflight checks never break. A process Worker sends request 607 on its own
+idle channel. The kernel Worker calls the `kernel_memory_group_break_cow`
+export through the scoped instance of the entry that makes the write. Rust
+copy-outs inside a kernel entry break at write time through
+`runtime_core::copy_out::CopyOutHost`. A grouped source offers no engine
+observation by virtual address: the kernel Worker arms observations only on
+physical words Rust selected. See
+[copy-on-write fork](shared-memory-groups.md#copy-on-write-fork) for custody,
+failure, the pages fork still copies, the syscall-channel invariant and known
+boundaries.
+
 Kernel image access outlives any one execution replica. Native channel listeners
 pin the exact physical word they armed until the engine promise settles, even
 after source revocation or a page-table change. Notification alone proves no
@@ -1773,7 +1789,9 @@ ordinary fork child runs. An ordinary fork child that immediately calls
 `exec()` therefore pays for both the discarded fork copy and the replacement
 program memory. Kandelo's
 non-forking `posix_spawn()` path avoids that copy when the caller can describe
-the requested child entirely with spawn actions and attributes.
+the requested child entirely with spawn actions and attributes. A fork inside an
+opt-in memory group shares untouched private pages copy-on-write instead; see
+[copy-on-write fork](shared-memory-groups.md#copy-on-write-fork).
 
 The copy has two modes, selected with the `forkCopy` option of
 `NodeKernelHost` and `BrowserKernel` and passed to the kernel worker's

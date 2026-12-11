@@ -1,8 +1,8 @@
 //! Physical storage belongs to the same ProcessTable owner as admission.
 
 use super::{
-    physical::HostMemory, storage::Storage, GroupAdmission, ImageLayout, MemoryGroupId,
-    MemoryGroups, Phase, ReplicaDescriptor,
+    physical::HostMemory, storage::Storage, GroupAdmission, ImageKey, ImageLayout,
+    MemoryGroupId, MemoryGroups, Phase, ReplicaDescriptor,
 };
 use crate::{process::HostIO, IoBox};
 use wasm_posix_shared::Errno;
@@ -228,6 +228,92 @@ impl MemoryGroups {
             .ok_or(Errno::ENOENT)
     }
 
+    /// One of the image's own admissions for `pid` at `exec_generation`,
+    /// preferring its main task. `None` when the pid has no grouped image.
+    /// An image outlives its tasks, so a pid with no image entry has no task
+    /// and the task scan is skipped.
+    fn kernel_image_owner(&mut self, pid: u32, exec_generation: u64,
+    ) -> Result<Option<(&mut Storage, GroupAdmission)>, Errno> {
+        if !self.images.contains_key(&ImageKey { pid, generation: exec_generation }) {
+            return Ok(None);
+        }
+        let mut found = None;
+        for (_, task) in self.tasks.iter() {
+            let execution = task.receipt.execution;
+            if execution.pid == pid && execution.exec_generation == exec_generation {
+                found = Some(task.receipt);
+                if execution.tid == pid {
+                    break;
+                }
+            }
+        }
+        let Some(receipt) = found else { return Ok(None) };
+        self.storage_owner(receipt.record()).map(Some)
+    }
+
+    /// Whether a kernel copy-out to `pid`'s image at `exec_generation` can
+    /// meet a copy-on-write page, answered as
+    /// [`Self::break_copy_on_write_range`] answers its first two checks.
+    /// False for a pid with no grouped image, and for an image whose healthy
+    /// group has no frame in copy-on-write custody. A kernel frame asks this
+    /// once: while the frame holds `&mut MemoryGroups` nothing else can add
+    /// an image or alias a frame, and its own breaks only release shares.
+    pub(crate) fn kernel_copy_out_may_break(&self, pid: u32, exec_generation: u64) -> bool {
+        self.images
+            .get(&ImageKey { pid, generation: exec_generation })
+            .is_some_and(|image| !self.storage(image.group).is_ok_and(Storage::copy_outs_need_no_break))
+    }
+
+    /// Break copy-on-write over a range the kernel is about to copy into
+    /// the image of `pid`. A pid with no grouped image needs nothing, and
+    /// neither does an image whose group has no frame in copy-on-write
+    /// custody; both answer before scanning the group's tasks.
+    pub(crate) fn break_copy_on_write_range(&mut self, pid: u32, exec_generation: u64,
+        address: u64, length: u64, host: &mut dyn HostIO,
+    ) -> Result<(), Errno> {
+        let Some(image) = self.images.get(&ImageKey { pid, generation: exec_generation }) else {
+            return Ok(());
+        };
+        if self.storage(image.group).is_ok_and(Storage::copy_outs_need_no_break) {
+            return Ok(());
+        }
+        let Some((store, admission)) = self.kernel_image_owner(pid, exec_generation)? else {
+            return Ok(());
+        };
+        let resource = store.resource();
+        store.break_copy_on_write_range(&mut HostMemory { resource, host }, admission, address, length)
+    }
+
+    /// Break copy-on-write over a range a kernel entry is about to copy out
+    /// to `pid`, answering as a copy-out does. A task that no longer
+    /// resolves leaves the write to fault. A sibling thread's unpublished
+    /// mapping does not stop the break: it rewrites that mapping's snapshot
+    /// with the table. Only a held root lock answers `EAGAIN`, and only the
+    /// kernel takes it, within one synchronous call or, for a mapping being
+    /// published, between publication and finish inside one kernel entry.
+    /// No copy-out runs there today; a copy-out has no retry, so one would
+    /// fail with `EFAULT`. A refused break answers `ENOMEM`, and corrupt
+    /// custody `EIO`.
+    pub(crate) fn break_kernel_copy_out(&mut self, pid: u32, exec_generation: u64,
+        address: u64, length: u64, host: &mut dyn HostIO,
+    ) -> Result<(), Errno> {
+        match self.break_copy_on_write_range(pid, exec_generation, address, length, host) {
+            Ok(()) | Err(Errno::ESRCH) => Ok(()),
+            Err(Errno::EAGAIN) => Err(Errno::EFAULT),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The kernel Worker's break for one page it is about to write between
+    /// kernel entries. Returns the physical address for `address`.
+    pub(crate) fn break_copy_on_write_page(&mut self, pid: u32, exec_generation: u64,
+        address: u32, host: &mut dyn HostIO,
+    ) -> Result<u32, Errno> {
+        let (store, admission) = self.kernel_image_owner(pid, exec_generation)?.ok_or(Errno::ESRCH)?;
+        let resource = store.resource();
+        store.break_copy_on_write(&mut HostMemory { resource, host }, admission, address)
+    }
+
     pub(crate) fn storage_owner(
         &mut self,
         record: wasm_posix_shared::memory_group::ReceiptRecord,
@@ -280,17 +366,20 @@ impl MemoryGroups {
         store.initialize_thread_control(&mut HostMemory { resource: store.resource(), host }, root, address, length)
     }
 
+    /// `channels` pairs every live parent task with its completion channel.
     pub fn prepare_storage_fork(&mut self,
         parent: wasm_posix_shared::memory_group::ReceiptRecord,
         child: wasm_posix_shared::memory_group::ReceiptRecord,
-        epoch: u32, host: &mut dyn HostIO,
+        epoch: u32,
+        channels: &[(wasm_posix_shared::memory_group::ReceiptRecord, u32)],
+        host: &mut dyn HostIO,
     ) -> Result<ReplicaDescriptor, Errno> {
         if parent.group != child.group { return Err(Errno::EACCES); }
         let child = self.resolve_receipt(child)?;
         if self.task(child)?.phase != Phase::Prepared { return Err(Errno::EBUSY); }
         let store = self.storage_mut(child.group)?;
         let parent = store.resolve(parent)?;
-        store.prepare_private_fork(&mut HostMemory { resource: store.resource(), host }, parent, epoch, child)?;
+        store.prepare_private_fork(&mut HostMemory { resource: store.resource(), host }, parent, epoch, child, channels)?;
         store.descriptor(child)
     }
 
@@ -409,7 +498,7 @@ impl MemoryGroups {
     > {
         let (store, admission) = self.storage_owner(record)?;
         let resource = store.resource();
-        store.device_translate_and_pin(&HostMemory { resource, host }, admission, ranges, admit)
+        store.device_translate_and_pin(&mut HostMemory { resource, host }, admission, ranges, admit)
     }
 
     /// Read request metadata from the caller's memory into kernel memory.

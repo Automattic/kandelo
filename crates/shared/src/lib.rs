@@ -116,6 +116,13 @@ pub mod extension_requests {
     /// digest of the bytes it admitted.
     pub const GROUPED_SIDE_MODULE_V1: u32 = 606;
 
+    /// Grouped SDK copy-on-write break, handled by the actual completion
+    /// owner like `MEMORY_GROUP_GROW_V1`. One virtual address in the caller's
+    /// own image; the kernel gives that page a frame only this image names.
+    /// The Wasm result is the physical address, or -1 with `ENOMEM` (no frame)
+    /// or `EFAULT` (no read rights) in the errno word.
+    pub const MEMORY_GROUP_BREAK_COW_V1: u32 = 607;
+
     /// Size of the kernel message ring, and so the largest count a klog
     /// request can return. The ring lives in `runtime_core::kmsg`; the bound is
     /// here because the host's copy-back check needs it: the size actions
@@ -2538,7 +2545,9 @@ pub mod abi {
     /// 52: select dispatch while capturing a fresh grouped syscall request and return an executed scalar result.
     /// 53: the host reports each live task's estimated CPU time
     ///     (`host_task_cpu_time`).
-    pub const HOST_ADAPTER_VERSION: u32 = 53;
+    /// 54: break grouped copy-on-write pages through extension request
+    ///     `MEMORY_GROUP_BREAK_COW_V1` (607).
+    pub const HOST_ADAPTER_VERSION: u32 = 54;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -2755,6 +2764,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_kgpu_watchdog"),
         HostAdapterKernelExport::required("kernel_kms_report_display"),
         HostAdapterKernelExport::required("kernel_mark_process_signaled"),
+        HostAdapterKernelExport::optional("kernel_memory_group_break_cow"),
         HostAdapterKernelExport::optional("kernel_memory_group_capabilities"),
         HostAdapterKernelExport::optional("kernel_memory_group_configure"),
         HostAdapterKernelExport::optional("kernel_memory_group_create"),

@@ -1,12 +1,14 @@
 import * as G from './generated/program-extensions';
-import { memoryGroupAccess, publishMemoryGroupNotification } from './memory-group-notification';
+import { memoryGroupAccess, publishMemoryGroupNotification, type MemoryGroupCopyOnWriteBreak } from './memory-group-notification';
 import { fillMemoryBytes } from './memory-fill';
 
 const PAGE = G.MEMORY_GROUP_PAGE_BYTES;
-const READ = 1, WRITE = 2;
+// PRIVATE: the access needs a frame only this image names (wait, notify);
+// write rights imply it. Rust breaks copy-on-write pages for both.
+const READ = 1, WRITE = 2, PRIVATE = G.MEMORY_GROUP_HOST_ACCESS_PRIVATE;
 
 export class ProcessAddressFault extends RangeError {
-  readonly reason: 'bounds' | 'protection' | 'retired' | 'metadata';
+  readonly reason: 'bounds' | 'protection' | 'retired' | 'metadata' | 'nomem';
   constructor(reason: ProcessAddressFault['reason']) {
     super(`Process address-space ${reason}`);
     this.reason = reason;
@@ -166,6 +168,9 @@ export interface GroupAddressSpaceBinding {
   /** The kernel-realm owner validates exact image generation and live custody. */
   readonly assertLive: () => void;
   /** Only the kernel image owner may retain engine observers past revocation. */
+  /** The kernel's copy-on-write break for this image, under its own
+   * admission. Without it a write to a copy-on-write page faults. */
+  readonly breakCopyOnWrite?: MemoryGroupCopyOnWriteBreak;
 }
 
 /** A virtual root, distinct from the physical Memory shared with other images.
@@ -176,6 +181,8 @@ export class GroupProcessAddressSpace implements ProcessAddressSpace {
   readonly kind = 'grouped' as const;
   readonly identity: object = Object.freeze({});
   private binding: GroupAddressSpaceBinding | undefined;
+  private breaker: MemoryGroupCopyOnWriteBreak | undefined;
+  private breaking = false;
   constructor(binding: GroupAddressSpaceBinding) {
     const buffer = binding.memory.buffer as ArrayBufferLike;
     if (!(buffer instanceof SharedArrayBuffer)
@@ -187,8 +194,31 @@ export class GroupProcessAddressSpace implements ProcessAddressSpace {
       throw new ProcessAddressFault('metadata');
     }
     this.binding = { ...binding };
+    this.breaker = binding.breakCopyOnWrite;
     this.current();
   }
+  /** A process Worker learns its channel only when it binds its imports. It
+   * supplies that transport once; the kernel Worker supplies it at birth. */
+  bindCopyOnWriteBreak(breaker: MemoryGroupCopyOnWriteBreak): void {
+    if (this.breaker) throw new ProcessAddressFault('metadata');
+    this.breaker = breaker;
+  }
+  /** Use `breaker` for the writes `operation` makes, then restore the bound
+   * transport. The kernel Worker binds the entry that makes the write. */
+  withCopyOnWriteBreak<T>(breaker: MemoryGroupCopyOnWriteBreak, operation: () => T): T {
+    const outer = this.breaker;
+    this.breaker = breaker;
+    try { return operation(); } finally { if (this.binding) this.breaker = outer; }
+  }
+  private readonly breakPage: MemoryGroupCopyOnWriteBreak = address => {
+    // Without a transport this source has no break authority: the write
+    // faults as it did before copy-on-write. A break that reaches another
+    // break (its own channel write) would mean fork aliased a channel page.
+    if (!this.breaker) return G.MEMORY_GROUP_HOST_ACCESS_PROTECTION;
+    if (this.breaking) return G.MEMORY_GROUP_HOST_ACCESS_METADATA;
+    this.breaking = true;
+    try { return this.breaker(address); } finally { this.breaking = false; }
+  };
   private current(): { binding: GroupAddressSpaceBinding; pages: number } {
     const binding = this.binding;
     if (!binding) throw new ProcessAddressFault('retired');
@@ -199,7 +229,7 @@ export class GroupProcessAddressSpace implements ProcessAddressSpace {
   }
   get byteLength(): number { return this.current().pages * PAGE; }
   /** This drops actual platform references, without granting reuse. */
-  detachHostAccess(): void { this.binding = undefined; }
+  detachHostAccess(): void { this.binding = undefined; this.breaker = undefined; }
   private checkedBounds(address: number, length: number): GroupAddressSpaceBinding {
     const { binding, pages } = this.current();
     range(address, length, pages * PAGE);
@@ -208,6 +238,7 @@ export class GroupProcessAddressSpace implements ProcessAddressSpace {
   private accessFault(result: number): never {
     if (result === G.MEMORY_GROUP_HOST_ACCESS_BOUNDS) throw new ProcessAddressFault('bounds');
     if (result === G.MEMORY_GROUP_HOST_ACCESS_PROTECTION) throw new ProcessAddressFault('protection');
+    if (result === G.MEMORY_GROUP_HOST_ACCESS_NO_MEMORY) throw new ProcessAddressFault('nomem');
     throw new ProcessAddressFault('metadata');
   }
   checkAccessRange(address: number, length: number, access: 'read' | 'write'): void {
@@ -221,6 +252,13 @@ export class GroupProcessAddressSpace implements ProcessAddressSpace {
     // Collect every authorized span before the caller touches the backing.
     const binding = this.checkedBounds(address, length);
     const native = memoryGroupAccess(binding.memory);
+    if (rights & (WRITE | PRIVATE)) {
+      // Rust breaks every copy-on-write page first. No wait separates this
+      // from the spans below, so no fork can alias a page again meanwhile.
+      const result = native.private(binding.root, binding.maximumPages, BigInt(address), BigInt(length), rights, this.breakPage);
+      if (result !== 0) this.accessFault(result);
+      this.current();
+    }
     const spans: Span[] = [];
     let at = address, remaining = length;
     while (remaining) {
@@ -250,6 +288,14 @@ export class GroupProcessAddressSpace implements ProcessAddressSpace {
    */
   checkWritableRange(address: number, length: number): void {
     this.checkAccessRange(address, length, 'write');
+  }
+  /** Break every copy-on-write page of a range the caller is about to
+   * write, and write nothing. A caller with several outputs breaks them all
+   * first, so a refused break leaves no earlier output in place. The caller
+   * must not wait between this and its writes: a fork meanwhile could alias
+   * a page again, and the write would then break it itself. */
+  breakForWrite(address: number, length: number): void {
+    this.plan(address, length, WRITE);
   }
   writeBytes(address: number, source: Uint8Array): void {
     const { binding, spans } = this.plan(address, source.byteLength, WRITE);
@@ -287,13 +333,16 @@ export class GroupProcessAddressSpace implements ProcessAddressSpace {
   atomicStoreU64(address: number, value: bigint): bigint { return Atomics.store(this.atomicU64(address, WRITE), 0, value); }
   notifyI32(address: number, count: number): number {
     checkNotifyCount(count);
-    const { binding, physical } = this.atomicWord(address, READ);
+    // Notify wakes waiters on this image's own frame, so it breaks first.
+    const { binding, physical } = this.atomicWord(address, READ | PRIVATE);
     return publishMemoryGroupNotification(binding.memory, physical, count, () => {});
   }
   /** Internal Worker IPC request wake. This word is observed natively by
    * the kernel; the caller has not entered its guest completion wait yet. */
   notifyKernelObserverI32(address: number, count: number): number {
     checkNotifyCount(count);
+    // No break: the kernel observes this channel word's physical frame, and
+    // fork copies every channel page instead of aliasing it.
     return Atomics.notify(this.atomicWord(address, READ).word, 0, count);
   }
   publishBytes(address: number, source: Uint8Array, signalAddress: number, signalValue: number, count: number): number {

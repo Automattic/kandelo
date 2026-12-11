@@ -1,9 +1,12 @@
 //! Per-process resident pages, counted from the published page table.
 //!
 //! A resident page is a well-formed in-extent PTE whose frame is still in this
-//! image's private payload or an attached shared object. Aliases count once
-//! per virtual page. Charged frames with no PTE, control pages, and the
-//! group's pool high-water mark are not part of the address space.
+//! image's private payload or an attached shared object, or a marked PTE whose
+//! frame is in copy-on-write custody. Aliases count once per virtual page. A
+//! frame fork aliased counts fully in every image that names it, as Linux RSS
+//! counts a shared anonymous page in each process that maps it. Charged frames
+//! with no PTE, control pages, and the group's pool high-water mark are not
+//! part of the address space.
 
 use super::super::physical::{visit_nonzero, PagePool, PhysicalMemory};
 use super::super::ImageKey;
@@ -81,12 +84,20 @@ impl Storage {
             if physical >= physical_pages {
                 physical_pages = memory.current_pages()?;
             }
-            if entry & 0xfffc != 0
+            // Custody is exclusive: a marked entry's frame is in no payload
+            // or object, and an unmarked entry's frame is in one of them.
+            let held = if entry & super::COPY_ON_WRITE != 0 {
+                custody.get(physical as usize) == Some(&false)
+                    && self.cow_shares[physical as usize] != 0
+            } else {
+                custody.get(physical as usize) == Some(&true)
+            };
+            if entry & 0xfff8 != 0
                 || physical == 0
                 || physical >= physical_pages
                 || physical >= self.maximum_pages
                 || index >= extent
-                || custody.get(physical as usize).copied() != Some(true)
+                || !held
             {
                 return Err(Errno::EIO);
             }
@@ -260,7 +271,7 @@ mod tests {
         let thread_replica = storage.descriptor(thread).unwrap().replica;
         memory.atomic_store(thread_replica + layout::REPLICA_ACK, epoch).unwrap();
         let child = groups.prepare_image(parent.group(), 102, 1).unwrap();
-        storage.prepare_private_fork(&mut memory, parent, epoch, child).unwrap();
+        storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16), (thread.record(), 16)]).unwrap();
         storage.resume_image(&mut memory, parent, epoch).unwrap();
         assert_eq!(pages(&storage, &memory, 102, 1), before);
         assert_eq!(storage.grow_private(&mut memory, parent, 1), Ok(2));
@@ -308,11 +319,34 @@ mod tests {
         memory.atomic_store(root + 4, 32).unwrap();
         let pte = root + layout::ROOT_HEADER_BYTES;
         let entry = memory.atomic_load(pte).unwrap();
-        memory.atomic_store(pte, entry | 4).unwrap();
+        memory.atomic_store(pte, entry | 8).unwrap();
         assert_eq!(storage.resident_address_bytes(&memory, 100, 1), Err(Errno::EIO));
         memory.atomic_store(pte, 30 * PAGE | 3).unwrap();
         assert_eq!(storage.resident_address_bytes(&memory, 100, 1), Err(Errno::EIO));
         memory.atomic_store(pte, entry).unwrap();
         assert_eq!(pages(&storage, &memory, 100, 1).resident_pages, 2);
+    }
+
+    #[test]
+    fn a_copy_on_write_frame_is_resident_in_every_image_that_names_it() {
+        use super::super::lifecycle_tests::fork_published;
+        let (mut groups, mut storage, mut memory, parent) = running();
+        assert_eq!(storage.grow_private(&mut memory, parent, 2), Ok(2));
+        let before = pages(&storage, &memory, 100, 1);
+        assert_eq!(before, AddressSpacePages { virtual_pages: 4, resident_pages: 4 });
+        let child = fork_published(&mut groups, &mut storage, &mut memory, parent, 101);
+        // Like Linux RSS, a shared frame counts fully in each image.
+        assert_eq!(pages(&storage, &memory, 100, 1), before);
+        assert_eq!(pages(&storage, &memory, 101, 1), before);
+        storage.write_execution_word(&mut memory, child, 2 * PAGE, 1).unwrap();
+        assert_eq!(pages(&storage, &memory, 100, 1), before);
+        assert_eq!(pages(&storage, &memory, 101, 1), before);
+        // A marked entry naming a frame outside custody is not a number.
+        let root = storage.descriptor(parent).unwrap().root;
+        let slot = root + layout::ROOT_HEADER_BYTES;
+        let own = memory.atomic_load(slot).unwrap();
+        memory.atomic_store(slot, own | COPY_ON_WRITE).unwrap();
+        assert_eq!(storage.resident_address_bytes(&memory, 100, 1), Err(Errno::EIO));
+        memory.atomic_store(slot, own).unwrap();
     }
 }

@@ -262,6 +262,7 @@ fn inline_single_page_path_keeps_every_helper_check() {
         (func(export "store64")(param i32 i64) local.get 0 local.get 1 i64.store)
         (func(export "atomicLoad32")(param i32)(result i32) local.get 0 i32.atomic.load)
         (func(export "atomicAdd32")(param i32 i32)(result i32) local.get 0 local.get 1 i32.atomic.rmw.add)
+        (func(export "notify32")(param i32)(result i32) local.get 0 i32.const 0 memory.atomic.notify)
     "#,
     );
     let (bytes, _) = translate(&source, &helper, &digest()).unwrap();
@@ -285,7 +286,7 @@ fn inline_single_page_path_keeps_every_helper_check() {
     );
     let result: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(result["passed"], true);
-    assert_eq!(result["checks"].as_array().unwrap().len(), 31);
+    assert_eq!(result["checks"].as_array().unwrap().len(), 39);
 }
 #[test]
 fn bounded_copy_matches_snapshot_oracle_for_all_small_alias_mappings() {
@@ -613,6 +614,21 @@ fn helper_contract_and_fork_custom_sections_remain_exact() {
     assert_eq!(report["threadAttach"], 2);
     assert_eq!(report["cooperativeStop"], 3);
     assert_eq!(report["executionBarrier"], 1);
+    assert_eq!(report["kernelGrowth"], 1);
+    assert_eq!(report["kernelCopyOnWrite"], 1);
+    // Every grouped artifact asks the kernel to break copy-on-write through
+    // exactly one (i32) -> i32 import, whether or not its source stores.
+    use wasm_posix_program_abi::program_extensions::memory_group_cow_v1 as cow;
+    let facts = wasm_artifact::read_artifact_facts(&bytes).unwrap();
+    let imports: Vec<_> = facts
+        .function_import_entries
+        .iter()
+        .filter(|entry| entry.module == cow::MODULE)
+        .collect();
+    assert_eq!(imports.len(), 1);
+    assert_eq!(imports[0].name, cow::IMPORT);
+    assert_eq!(imports[0].params.iter().map(|value| value.code).collect::<Vec<_>>(), [0x7f]);
+    assert_eq!(imports[0].results.iter().map(|value| value.code).collect::<Vec<_>>(), [0x7f]);
     let bad = wat::parse_str("(module(import \"env\" \"memory\"(memory 2 32 shared)))").unwrap();
     assert!(translate(&source, &bad, &digest()).is_err());
 }

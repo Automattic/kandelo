@@ -42,7 +42,9 @@ impl Storage {
     /// Translate `len` bytes at guest `addr` into backing extents, merging
     /// physically adjacent frames. Each PTE is read once with the same rights
     /// checks as `execution_word_address`; the caller pins the result before
-    /// any mapping change can be published, so the extents stay exact.
+    /// any mapping change can be published, so the extents stay exact. A
+    /// read may name a frame `fork()` left shared copy-on-write; a write may
+    /// not, and `device_translate_and_pin` breaks every such page first.
     pub(in crate::memory_group) fn device_extents(
         &self,
         memory: &impl PhysicalMemory,
@@ -78,7 +80,8 @@ impl Storage {
             let span = u64::from(PAGE - within).min(end - cursor) as u32;
             let pte = memory.atomic_load(table + layout::ROOT_HEADER_BYTES + page * 4)?;
             let frame = pte >> 16;
-            if pte & 0xfffc != 0
+            if pte & 0xfff8 != 0
+                || (write && pte & COPY_ON_WRITE != 0)
                 || pte & rights != rights
                 || frame == 0
                 || frame >= current
@@ -164,12 +167,18 @@ impl Storage {
     /// has no room to queue, so a refusal never strands a pin.
     pub(in crate::memory_group) fn device_translate_and_pin(
         &mut self,
-        memory: &impl PhysicalMemory,
+        memory: &mut impl PhysicalMemory,
         admission: GroupAdmission,
         ranges: &[DeviceRange],
         admit: impl FnOnce(&[Vec<DeviceExtent>]) -> Result<(), Errno>,
     ) -> Result<(Vec<Vec<DeviceExtent>>, DevicePinId), Errno> {
         let image = self.owned(admission)?.image;
+        // The device keeps its frames until it retires the work, so every
+        // page it will touch, read or written, gets a frame only this image
+        // names before translation. A break changes no byte the guest sees.
+        for range in ranges {
+            self.break_copy_on_write_for_device(memory, admission, range.addr, range.len)?;
+        }
         let mut translated = Vec::new();
         translated.try_reserve(ranges.len()).map_err(|_| Errno::ENOMEM)?;
         let mut total = 0usize;

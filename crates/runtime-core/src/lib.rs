@@ -91,6 +91,7 @@ pub mod positioned_storage;
 pub mod persistent_overlay_index;
 pub mod path;
 pub mod complete_copy;
+pub mod copy_out;
 pub mod pipe;
 pub mod process;
 pub mod process_snapshot_wire;

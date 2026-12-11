@@ -76,12 +76,14 @@ binding. [Grouped transfer measurements](measurements/2026-11-26-grouped-transfe
 
 Image-mutating mappings, fork and pthread-control reservations enter a kernel-owned operation queue. Rust issues exact task-bound tokens and permits only the earliest live operation on an image to begin its pause. Cancelling an operation from the middle cannot let its successor bypass an earlier operation. Outstanding operations prevent image reclamation; an owning task's scratch cannot retire while its operation remains live. Host promises wake continuations, which must recheck Rust readiness before proceeding.
 
-Rust combines adjacent frames when clearing a pool selection. Fork copies a
-run only when both the parent and child physical pages are consecutive.
-Private aliases refer to the same child copy, and shared mappings still
-refer to the original shared frames. Root launch, exec and fork use the
-same bounded writes for an unpublished page table and publish its extent
-after the table is complete.
+Rust combines adjacent frames when clearing a pool selection. Fork shares
+untouched private frames between parent and child, and copies only the
+observed pages listed under [copy-on-write fork](#copy-on-write-fork). It
+copies a run only when both the parent and child physical pages are
+consecutive. Private aliases of one frame name the same child copy or the
+same shared frame, and shared mappings still refer to the original shared
+frames. Root launch, exec and fork use the same bounded writes for an
+unpublished page table and publish its extent after the table is complete.
 
 Root preparation, mapping, fork, exec replacement and pthread preparation use kernel-owned continuations. Rust computes grouped layouts from the SDK artifact and retains exact admissions through allocator contention and cancellation. Normal executable commits retain the parsed layout metadata; direct byte-supplied roots read their attached executable once before admission. The host receives copied layouts and transport descriptors.
 
@@ -159,14 +161,18 @@ The normal SDK currently emits the required memory namespace
 `kandelo.memory-group.v3`, custom section `kandelo.memory-group`, and executable
 metadata `version: 3`, `layout: 3`. Its additional metadata requires
 `threadAttach: 2`, `cooperativeStop: 3`, `executionBarrier: 1` and
-`orderedWaitQueue: 2` and `kernelGrowth: 1`. The required function namespace
-`kandelo.memory-group-growth.v1` exports
+`orderedWaitQueue: 2`, `kernelGrowth: 1` and `kernelCopyOnWrite: 1`. The
+required function namespace `kandelo.memory-group-growth.v1` exports
 `__kandelo_memory_group_grow_v1(i32) -> i32`: an unsigned page delta returns
-the old virtual page count or -1 on allocation refusal. A grouped artifact
-without this exact import is rejected. These identities come from
-`crates/program-abi/src/program_extensions.rs` and the normal SDK translator;
-readers must validate them, rather than infer compatibility from a report title.
-Program ABI 56, host adapter 40, kernel group protocol 1 and mapping-description
+the old virtual page count or -1 on allocation refusal. The required namespace
+`kandelo.memory-group-cow.v1` exports
+`__kandelo_memory_group_break_cow_v1(i32) -> i32`: a virtual address on a
+copy-on-write page returns the physical address of a private frame or -1 on
+refusal. A grouped artifact without either exact import is rejected. These
+identities come from `crates/program-abi/src/program_extensions.rs` and the
+normal SDK translator; readers must validate them, rather than infer
+compatibility from a report title.
+Program ABI 56, host adapter 54, kernel group protocol 1 and mapping-description
 protocol 6 are separately versioned contracts.
 
 The historical research candidate was called **format4**. That label is not the
@@ -221,9 +227,12 @@ separate compatibility decision that requires explicit implementation and tests;
 the desktop preview does not promise it implicitly.
 
 Fork within a group preserves virtual pointer values. Private pages become
-independent child state; shared mappings keep their backing identity and live
-visibility. Each task has a 64-byte control record and its own translation
-scratch and initialization state. Threads share their process's virtual root.
+independent child state: parent and child share each untouched private frame
+copy-on-write, and each side gets its own frame at its first store (see
+[copy-on-write fork](#copy-on-write-fork)). Shared mappings keep their backing
+identity and live visibility. Each task has a 64-byte control record and its
+own translation scratch and initialization state. Threads share their
+process's virtual root.
 The v3 SDK layout calls these task control records `REPLICA_*`; the name refers
 to an execution instance, not a copy of shared memory. For example,
 `REPLICA_GROUP` is the group-ID field at byte offset 40 in that control record.
@@ -253,6 +262,239 @@ publication rules. Missing pages below a logical high-water mark still need
 mapping and initialization. Reused payload, scratch and control storage must
 not expose a predecessor's bytes. Sustained growth and release must not consume
 physical capacity monotonically when the released pages are reusable.
+
+## Copy-on-write fork
+
+A grouped fork shares the parent's untouched private memory with the child
+instead of copying it. Fork used to copy every private frame of the paused
+parent into new child frames. A forking server whose workers touch little
+of their private memory, such as a grouped `php-fpm` master, paid for that
+whole copy on every fork. Now a page is copied only when one side first
+stores to it. The saving and the cost of each break are not yet measured.
+
+Only fork creates this sharing. `vfork` borrows the parent's memory until
+exec and stays outside the grouped preview. Ordinary fork outside a group
+still copies the parent's whole memory (see [fork](architecture.md#fork)).
+`MAP_PRIVATE` file mappings are filled into the caller's own frames at
+`mmap` time. Shared mappings stay shared. `experimentalMemoryGroup` stays
+opt-in.
+
+### Page-table entries and custody
+
+A page-table entry is `frame << 16 | flags`. Bits 0 and 1 are the read and
+write rights. Bit 2 (`0x4`) marks a copy-on-write frame. Bits 3 to 15 stay
+reserved, and every validator rejects them. Reads translate through the
+frame bits alone, so a copy-on-write page reads in place. `mprotect` changes
+bits 0 and 1 and keeps bit 2.
+
+At fork, each shared private frame leaves the parent's payload and enters
+kernel custody. `cow_shares` in the Rust storage owner, indexed by physical
+page, counts the images whose table names the frame with bit 2. An image
+counts once, however many of its virtual pages alias the frame. Zero means
+the frame is not copy-on-write. Custody owns the frame, not any one image,
+so the parent can write first or exit first without stranding the child's
+bytes or freeing the frame twice. Custody is exclusive: a frame is either in
+one image's payload with no marked entry, or in custody with every entry
+that names it marked. Fork and the break report anything else as corruption
+(`EIO`). Forking a page that is already copy-on-write adds one share.
+The owner also counts the frames in custody. While that count is zero, no
+entry in the group carries bit 2, so no copy-out into the group can meet a
+copy-on-write page.
+
+Only a process whose image can hold a copy-on-write page pays for breaking
+one. The kernel decides once per syscall frame, with one lookup, whether the
+frame's process has a grouped image whose group has frames in custody. If
+not, which is always the case for an ordinary process and for a grouped one
+that has not forked or whose children have released their shares, the frame
+copies out through its own host exactly as it did before copy-on-write
+existed. The answer cannot go stale inside the frame: the frame holds the
+memory groups mutably for as long as it copies out, so no fork can alias a
+frame meanwhile, and its own breaks only release shares. The kernel Worker
+likewise writes an ordinary process's memory directly and installs a break
+callback only for a grouped image.
+
+### Breaking an alias
+
+A store, a read-modify-write, an atomic wait or a notify on a page with
+bit 2 first breaks the alias. A wait breaks whatever the page's rights, so
+a waiter sleeps on the frame its own image will write. Loads never break.
+Under the image's root growth lock, the kernel:
+
+- with other sharers, charges a new frame from the pool fork uses, copies
+  the page into it and decrements the count;
+- as the sole sharer, takes the frame from custody in place, without
+  allocating, and sets the count to zero.
+
+Either way it rewrites every entry of the writer's table that names the
+frame. Each entry keeps its own rights and loses bit 2, so aliases inside
+one process never diverge. The copy, or the taken frame, joins the writer's
+payload. The kernel never rewrites another running image's table: the last
+remaining sharer keeps bit 2 and takes the frame on its own next store.
+
+A sibling thread's mapping change (`mmap`, `munmap`, `mprotect`, `mremap`
+or `brk`) can stay staged across kernel entries while its image is paused,
+for example while a file mapping is populated. A kernel copy-out to
+another thread of that image, blocked in a syscall, may then need a break.
+The break proceeds. The staged change keeps a snapshot of the table and
+its planned table; the break rewrites the entries that name the broken
+frame in both, as it rewrites the table, and the change no longer drops
+that frame's share when it finishes. Publication still matches the table,
+and cancel or rollback keeps the break. Once a change is published it
+holds the root lock until it finishes or rolls back within its own kernel
+entry.
+
+A refused break changes no entry and no count, and returns any frame it
+charged, so neither image sees a byte change. `ENOMEM` means no frame is
+free. `EAGAIN` means the root lock is held: another kernel change to the
+table is in progress, such as a mapping being published. `EFAULT` means
+the page is unmapped or `PROT_NONE`. A write-only page breaks like any
+other: the kernel copies its bytes whatever the guest's rights. Only an
+entry that cannot be put back after a failed table store poisons the
+storage owner. Corrupt custody (`EIO`) contains the breaking image, as
+private growth does, and a kernel copy-out that meets it fails with `EIO`.
+
+### Dropping shares
+
+Each image that stops naming a copy-on-write frame drops its one share. A
+count that reaches zero returns the frame to the pool.
+
+- Exit and exec replacement retire the image. Retirement drops its shares
+  in the same pool transaction that returns its own pages, so a busy pool
+  changes nothing.
+- `munmap`, `MAP_FIXED` replacement, a shrinking `mremap` and a lowered
+  break drop shares when the mapping finishes. A frame whose count reaches
+  zero goes back through the normal reclamation of removed pages.
+- Cancelling an unpublished fork child drops its shares. When this fork
+  first aliased a frame and only the still-paused parent shares it, the
+  parent gets the frame back exactly as before the fork.
+
+`mprotect` and a moving `mremap` still name the frame, so they drop nothing.
+Releasing a pthread slot leaves the slot mapped for reuse and drops nothing.
+Containment removes no entry: an exposed contained image drops its shares
+when it retires, and an unexposed one keeps every charge, as before.
+`VmRSS` counts a copy-on-write page in each image that names it (see
+[per-process resident bytes](#per-process-resident-bytes)).
+
+### Pages fork still copies
+
+Some private pages are watched through their physical address. If fork
+shared one, a later break would move one side to a new frame and leave the
+watcher on the old one. Fork therefore copies these pages into the child,
+and the parent keeps its frame without bit 2:
+
+- every parent task's completion channel, including the forking task's
+  channel, which becomes the child's mailbox;
+- the forking task's fork-save page, directly below its channel: the
+  child's process Worker reads the fork continuation anchor there and resets
+  its copied dynamic-loader lock words before it has a break transport;
+- every page holding a native wait pin;
+- every page holding a guest wait-queue node.
+
+So completion delivery, child mailbox setup and pinned waits never meet a
+copy-on-write page, and the completion path never allocates. Those paths
+still refuse such a page with `EFAULT`. A fork that is not given every
+parent task's channel fails with `EINVAL` before it allocates. A new
+pthread's slot pages are broken before the kernel initializes them.
+
+A shared-object frame (anonymous `MAP_SHARED`, memfd, tmpfs objects and
+graphics buffers) never gains bit 2 and never enters custody. Fork keeps its
+single identity, and a write stays visible to every image that maps it.
+Bit 2 on a shared-object frame is corruption (`EIO`).
+
+### Who breaks
+
+Every writer into grouped memory breaks first:
+
+- Translated guest code calls the
+  [`kandelo.memory-group-cow.v1` import](program-extensions.md#shared-memory-execution-private-growth-and-copy-on-write).
+  The kernel serves it as request 607 on the task's own channel. A paused
+  image retries; a refusal traps.
+- Host code in a process Worker, such as the loader and fork replay, breaks
+  through the host access helper's `private` (`kandelo.host-memory.v3`),
+  which sends request 607 on that Worker's own channel.
+- The kernel Worker, writing between kernel entries, calls the
+  `kernel_memory_group_break_cow(pid, address)` export. A completion with
+  several outputs breaks them all before it writes the first, so a refused
+  break leaves no partial completion.
+- A Rust copy-out inside a kernel entry cannot re-enter the kernel. The
+  kernel frame that borrows the target process splits the `ProcessTable` to
+  also borrow its memory groups, and, when the image can hold a
+  copy-on-write page, wraps its host in
+  `runtime_core::copy_out::CopyOutHost`. Its `proc_write_bytes` breaks each
+  page as it is written. So only bytes actually written are broken,
+  including outputs found through pointers inside a request, such as iovecs
+  and DRM arrays. Wait status, `epoll_wait`, `getrandom`,
+  `read`/`readv`/`recvmsg`, System V IPC, `mq_receive`, `F_GETLK`,
+  `MADV_DONTNEED`, DRM and `SIOCGIFCONF` ioctls and futex condition
+  sequences all copy out this way.
+
+Kernel-side breaks take no pause gate. A parent break while the parent is
+paused for fork keeps the counts consistent; a cancelled child then frees
+its share instead of restoring the parent. If a kernel copy-out reaches an
+unbroken alias, the kernel Worker reports a `copy-on-write` host diagnostic
+and the syscall fails with `EFAULT`.
+
+### Syscall channel invariant
+
+Request 607 travels on the caller's own syscall channel. A store that needs
+a break may therefore happen only while that channel carries nothing. Any
+runtime's syscall glue must keep three windows before it can run grouped:
+
+1. Before the `CH_PENDING` store, while it writes the request header and
+   arguments, it stores only channel words, which fork never shares. A break
+   here would overwrite the header.
+2. From the `CH_PENDING` store through the `CH_IDLE` reset, it stores
+   nothing except that reset. The kernel owns the channel, so a break would
+   need a busy channel. The process Worker refuses it, and the process
+   fails.
+3. After the `CH_IDLE` reset, while it copies out data words and reads the
+   signal record, a break may send request 607. That request carries flags
+   0, the kernel marks it `REQUEST_FLAG_DEFER_SIGNAL_DELIVERY`, and its
+   publication writes neither the signal record nor `CH_DATA`. The prior
+   completion survives.
+
+libc's `__do_syscall_impl` keeps all three. Its
+[JavaScriptCore safepoint workaround](../tests/runtime-workarounds/JSC-BLOCKED-WAIT-GC-STARVATION/entry.md)
+keeps the host's answer in a local during the wait and stores the shared
+bound only after the reset. `host/test/channel-syscall-pending-window.test.ts`
+checks windows 1 and 2 in the glue the SDK links, for wasm32 and wasm64:
+window 1 from the first request header store, and that the deferred bound
+store still follows the reset. The Go
+runtime port does not keep window 2 yet: its wait loop stores
+`kandeloHeapSafepointBound` while a request is pending. Go programs are not
+built as grouped alternatives today and must fix this first.
+
+### Known boundaries
+
+- **Out of memory after input is consumed.** A kernel copy-out breaks at
+  write time. A refused break (`ENOMEM`) therefore arrives after the syscall
+  has consumed its input: pipe bytes, `epoll_wait` events, a child's wait
+  event or a System V message. This happens only when the group's frame
+  pool is exhausted. A bad output pointer already loses input the same way,
+  with `EFAULT`.
+- **Stale translation after a break.** The break parks no sibling thread.
+  A sibling of the breaking image may have translated an address through
+  the old, marked entry just before the rewrite. It then uses that
+  translation for the whole access it made it for, however long: a load
+  reads one value, but a contiguous bulk copy (`vm_copy`, behind `memcpy`
+  and `memmove`) translates its source span once and copies every byte of
+  it from there, so a whole bulk copy is one access. Meanwhile the other
+  sharer may take the old frame in place and write to it, or the frame may
+  be freed and reused by another image, and the sibling's access reads
+  those bytes. Only reads are affected: a store, wait or notify never
+  translates through a marked entry, so no write can land in another
+  image's frame. Only images with several threads are affected. Mapping
+  changes and growth avoid this with pause epochs; the break does not yet.
+  The known follow-up is to quiesce the breaking image's threads through an
+  epoch before a frame is taken in place or reused. It is not resolved.
+- **Old grouped artifacts.** An artifact without `kernelCopyOnWrite: 1` and
+  the break import cannot break an alias. Admission refuses it, and it must
+  be rebuilt through the normal SDK. There is no eager-copy fallback.
+
+Host adapter 54 adds request 607, the `kernel_memory_group_break_cow`
+export and host-memory v3 (see
+[ABI versioning](abi-versioning.md#kernel-broken-grouped-copy-on-write)).
+Program ABI 56 is unchanged.
 
 ## Ordinary shell image integration
 
@@ -699,16 +941,19 @@ update costs a whole frame (see the record).
 address space. Grouped memory is the only backend with that measurement.
 `VmSize` is the published linear extent in KiB, including holes left inside
 that extent. `VmRSS` is the number of well-formed page-table entries below
-the extent whose frame is still in the image's private payload or an attached
-shared object, also in KiB. Kandelo pages are 65536 bytes, so both values are
-multiples of 64. The same snapshot supplies both lines. Re-open the file for
+the extent whose frame is still in the image's private payload, in
+copy-on-write custody or in an attached shared object, also in KiB. Kandelo
+pages are 65536 bytes, so both values are multiples of 64. The same snapshot
+supplies both lines. Re-open the file for
 a newer snapshot; procfs still freezes content at open.
 
 Each virtual page counts, including two aliases of one frame. Threads of one
 process share that process total, including a thread stack while that mapping
-exists. A private fork has its own table: private
-pages are copied and count in both address spaces, and a later private
-allocation in one does not move the other. An exec generation counts only its
+exists. A private fork has its own table. A page
+fork copied, or a copy-on-write page both tables still name, counts in both
+address spaces, as Linux counts a shared page in each process that maps it.
+Fork leaves the parent's total unchanged, and a later private allocation in
+one does not move the other. An exec generation counts only its
 own table. `PROT_NONE` still names a frame, so it stays resident. Discarding
 advice, including `MADV_DONTNEED`, does not remove the entry. Unmap removes
 the entry but does not shrink the extent and does not forget a frame that the

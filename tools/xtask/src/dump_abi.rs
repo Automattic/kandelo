@@ -4053,6 +4053,8 @@ fixedSize: {}, maxCallerSize: {} }},\n",
     out.push_str(&format!("export const EXTENSION_REQUEST_GROUPED_SIDE_MODULE_V1 = {} as const;\n\n",
         shared::extension_requests::GROUPED_SIDE_MODULE_V1));
     out.push_str(&render_ts_kgpu());
+    out.push_str(&format!("export const EXTENSION_REQUEST_MEMORY_GROUP_BREAK_COW_V1 = {} as const;\n\n",
+        shared::extension_requests::MEMORY_GROUP_BREAK_COW_V1));
     out.push_str(&format!("export const EXTENSION_REQUEST_PSYNC_V1 = {} as const;\n\n",
         shared::extension_requests::PSYNC_V1));
     out.push_str(&format!("export const EXTENSION_REQUEST_STACK_FAULT_V1 = {} as const;\n\n",
@@ -7515,6 +7517,7 @@ fn extension_requests() -> Value {
     );
     requests.insert("MEMORY_GROUP_GROW_V1".into(), json!(shared::extension_requests::MEMORY_GROUP_GROW_V1));
     requests.insert("GROUPED_SIDE_MODULE_V1".into(), json!(shared::extension_requests::GROUPED_SIDE_MODULE_V1));
+    requests.insert("MEMORY_GROUP_BREAK_COW_V1".into(), json!(shared::extension_requests::MEMORY_GROUP_BREAK_COW_V1));
     requests.insert("PSYNC_V1".into(), json!(shared::extension_requests::PSYNC_V1));
     requests.insert("STACK_FAULT_V1".into(), json!(shared::extension_requests::STACK_FAULT_V1));
     requests.insert(
@@ -7644,7 +7647,7 @@ fn memory_group_contract() -> Value {
             "effects": shared::group_completion::EFFECTS.iter().copied().collect::<BTreeMap<_,_>>(),
             "flags": { "relisten":shared::group_completion::flags::RELISTEN,"terminal":shared::group_completion::flags::TERMINAL,"automatic":shared::group_completion::flags::AUTOMATIC,"invalid":shared::group_completion::flags::INVALID,"executed":shared::group_completion::flags::EXECUTED },
         },
-        "access": { "module": shared::group_access::MODULE, "version": shared::group_access::VERSION, "bounds": shared::group_access::BOUNDS, "protection": shared::group_access::PROTECTION, "metadata": shared::group_access::METADATA, "busy": shared::group_access::BUSY, "publicationFailed": shared::group_access::PUBLICATION_FAILED },
+        "access": { "module": shared::group_access::MODULE, "version": shared::group_access::VERSION, "bounds": shared::group_access::BOUNDS, "protection": shared::group_access::PROTECTION, "metadata": shared::group_access::METADATA, "busy": shared::group_access::BUSY, "publicationFailed": shared::group_access::PUBLICATION_FAILED, "noMemory": shared::group_access::NO_MEMORY, "private": shared::group_access::PRIVATE },
         "retirement_control": {
             "worker_messages": shared::retirement_control::WORKER_MESSAGES.iter().copied().collect::<BTreeMap<_, _>>(),
             "commands": { "beginImage": shared::retirement_control::command::BEGIN_IMAGE, "beginThread": shared::retirement_control::command::BEGIN_THREAD, "poll": shared::retirement_control::command::POLL, "platformDetached": shared::retirement_control::command::PLATFORM_DETACHED, "ack": shared::retirement_control::command::ACK, "noteWorkerAbsence": shared::retirement_control::command::NOTE_WORKER_ABSENCE, "prepareDeactivation": shared::retirement_control::command::PREPARE_DEACTIVATION, "beginStop": shared::retirement_control::command::BEGIN_STOP, "workersStopped": shared::retirement_control::command::WORKERS_STOPPED, "pollStop": shared::retirement_control::command::POLL_STOP, "ackStop": shared::retirement_control::command::ACK_STOP, "bindReferences": shared::retirement_control::command::BIND_REFERENCES, "beginReferences": shared::retirement_control::command::BEGIN_REFERENCES, "referencesDetached": shared::retirement_control::command::REFERENCES_DETACHED, "workerFence": shared::retirement_control::command::WORKER_FENCE, "nativeJoin": shared::retirement_control::command::NATIVE_JOIN, "sealedAbsence": shared::retirement_control::command::SEALED_ABSENCE, "workerContained": shared::retirement_control::command::WORKER_CONTAINED },

@@ -14,6 +14,9 @@ pub(super) struct Mapping {
     before: IoBuffer<u32>,
     after: IoBuffer<u32>,
     allocated: IoBuffer<u32>,
+    /// Each copy-on-write frame `before` names and `after` does not, once.
+    /// Finishing the change drops this image's share in each.
+    dropped: IoBuffer<u32>,
     published: bool,
     holds_root_lock: bool,
     object: Option<super::shared::ObjectHold>,
@@ -22,13 +25,54 @@ const FRESH: u32 = 0xffff0000;
 
 impl Mapping {
     pub(super) fn staging_bytes(&self) -> usize {
-        (self.before.len() + self.after.len() + self.allocated.len()) * 4
+        (self.before.len() + self.after.len() + self.allocated.len() + self.dropped.len()) * 4
     }
 
     /// True only while this kernel entry has published the root lock and has
     /// not yet released it. A staged description does not freeze the table.
     pub(super) fn publication_locked(&self) -> bool {
         self.holds_root_lock
+    }
+
+    pub(super) fn published(&self) -> bool {
+        self.published
+    }
+
+    /// Payload entries finishing may still add: its new frames, and one per
+    /// dropped share that reaches zero.
+    pub(super) fn payload_reservation(&self) -> usize {
+        self.allocated.len() + self.dropped.len()
+    }
+
+    /// Before a copy-on-write break rewrites this image's table under an
+    /// unpublished mapping: the table still matches `before`, so the entries
+    /// the break found naming `frame` must be exactly the snapshot's, and
+    /// every planned entry naming it must be marked. Anything else is
+    /// corruption.
+    pub(super) fn check_copy_on_write_break(&self, frame: u32, slots: &[(u32, u32)]) -> Result<(), Errno> {
+        let named = self.before.iter().filter(|entry| **entry >> 16 == frame).count();
+        if named != slots.len()
+            || slots.iter().any(|(at, entry)| self.before.get(*at as usize) != Some(entry))
+            || self.after.iter().any(|entry| *entry >> 16 == frame && *entry & COPY_ON_WRITE == 0)
+        {
+            return Err(Errno::EIO);
+        }
+        Ok(())
+    }
+
+    /// A copy-on-write break moved this image from `frame` to `target`.
+    /// Rewrite the snapshot and the plan the same way the break rewrote the
+    /// table, each entry keeping its own rights, so publication still
+    /// matches the table and keeps the break, and cancel or rollback leaves
+    /// it in place. The break already dropped this image's share of
+    /// `frame`, so finishing must not drop it again.
+    pub(super) fn copy_on_write_broken(&mut self, frame: u32, target: u32) {
+        for entry in self.before.iter_mut().chain(self.after.iter_mut()) {
+            if *entry >> 16 == frame {
+                *entry = target * PAGE | *entry & 3;
+            }
+        }
+        self.dropped.retain(|dropped| *dropped != frame);
     }
 }
 
@@ -143,6 +187,7 @@ impl Storage {
             before: IoBuffer::try_filled(maximum as usize, 0)?,
             after: IoBuffer::try_filled(maximum as usize, 0)?,
             allocated: IoBuffer::new(),
+            dropped: IoBuffer::new(),
             published: false,
             holds_root_lock: false,
             object: None,
@@ -166,7 +211,7 @@ impl Storage {
                 if entry == 0 {
                     continue;
                 }
-                if entry & 0xfffc != 0
+                if entry & 0xfff8 != 0
                     || entry >> 16 == 0
                     || at >= mapping.old_extent as usize
                     || entry >> 16 >= physical_pages
@@ -199,10 +244,44 @@ impl Storage {
                     custody[object.pages.page(at)? as usize] = true;
                 }
             }
-            if mapping.before.iter().any(|entry| *entry >> 16 != 0 && !custody[(*entry >> 16) as usize]) {
+            // A marked entry names a frame in copy-on-write custody, which no
+            // image's payload or shared object holds; every other entry
+            // names a frame this image holds.
+            let held = |entry: u32| {
+                let frame = (entry >> 16) as usize;
+                if entry & COPY_ON_WRITE != 0 {
+                    !custody[frame] && self.cow_shares[frame] != 0
+                } else {
+                    custody[frame]
+                }
+            };
+            if mapping.before.iter().any(|entry| *entry >> 16 != 0 && !held(*entry)) {
                 return Err(Errno::EIO);
             }
-            self.images.get_mut(&key).unwrap().payload.try_reserve_exact(fresh)?;
+            // An unmap, a fixed replacement, a shrinking remap or a lowered
+            // break can stop naming a copy-on-write frame. A move or a
+            // protection change still names it, with the bit.
+            let mut named = IoBuffer::try_filled(self.maximum_pages as usize, false)?;
+            for entry in mapping.after.iter().copied() {
+                if entry & COPY_ON_WRITE != 0 {
+                    named[(entry >> 16) as usize] = true;
+                }
+            }
+            let Mapping { before, dropped, .. } = &mut *mapping;
+            for entry in before.iter().copied() {
+                let frame = entry >> 16;
+                if entry & COPY_ON_WRITE != 0 && !named[frame as usize] {
+                    named[frame as usize] = true;
+                    dropped.try_push(frame)?;
+                }
+            }
+            // A dropped share whose count reaches zero becomes a removed
+            // private frame of this image, for reclaim to return.
+            self.images
+                .get_mut(&key)
+                .unwrap()
+                .payload
+                .try_reserve_exact(fresh + mapping.dropped.len())?;
             Ok(())
         })();
         memory.atomic_store(root + layout::ROOT_GROW_LOCK, 0)?;
@@ -406,12 +485,35 @@ impl Storage {
             return Err(Errno::ESRCH);
         }
         let root = image.allocation.ok_or(Errno::EIO)?.controls.address();
+        // Only this image drops its own share, so every count it is about to
+        // drop is still at least one. A zero count is corruption, refused
+        // before the change commits a frame, an object or a count.
+        let corrupt = pending.dropped.iter().any(|frame| self.cow_shares[*frame as usize] == 0);
         memory.atomic_store(root + layout::ROOT_GROW_LOCK, 0)?;
         memory.atomic_notify(root + layout::ROOT_GROW_LOCK, 1)?;
+        if corrupt {
+            self.poisoned = true;
+            image.mapping.as_mut().unwrap().holds_root_lock = false;
+            return Err(Errno::EIO);
+        }
         let pending = image.mapping.take().unwrap();
         image.payload.extend_from_slice(&pending.allocated);
         if let Some(hold) = pending.object {
             self.objects.get_mut(&hold.id).unwrap().committed = true;
+        }
+        // The published table no longer names these frames, so this image
+        // leaves their custody. Other sharers keep their marked entries; the
+        // last one takes the frame on its own next write. A frame this image
+        // was the last sharer of joins its removed pages: reclaim returns it
+        // to the pool once no native or queued wait observes it, as it does
+        // any other unmapped private frame.
+        let image = self.images.get_mut(&key).unwrap();
+        for frame in pending.dropped.iter().copied() {
+            let sharers = self.cow_shares[frame as usize] - 1;
+            self.cow_shares.set(frame as usize, sharers);
+            if sharers == 0 {
+                image.payload.push(frame);
+            }
         }
         Ok(())
     }
@@ -571,7 +673,7 @@ impl Mapping {
                     if self.before[at] >> 16 == 0 {
                         return Err(Errno::EIO);
                     }
-                    self.after[at] = self.before[at] & 0xffff0000 | (prot & 3);
+                    self.after[at] = self.before[at] & (0xffff0000 | COPY_ON_WRITE) | (prot & 3);
                 }
             }
             Effect::Remap {
@@ -1294,6 +1396,35 @@ mod tests {
         );
     }
     #[test]
+    fn protection_change_preserves_the_copy_on_write_bit() {
+        let (_groups, mut storage, mut memory, admission) = running();
+        let root = storage.descriptor(admission).unwrap().root;
+        let slot = root + layout::ROOT_HEADER_BYTES + 4;
+        let original = pte(&memory, root, 1);
+        memory.atomic_store(slot, original | COPY_ON_WRITE).unwrap();
+        // A marked frame is in custody, not the image's payload: this image
+        // is its sole remaining sharer.
+        let frame = original >> 16;
+        let key = storage.owned(admission).unwrap().image;
+        storage.images.get_mut(&key).unwrap().payload.retain(|page| *page != frame);
+        storage.cow_shares.set(frame as usize, 1);
+        let epoch = pause(&mut storage, &mut memory, admission);
+        for (id, prot) in [(21, 1), (22, 3)] {
+            let change = description(
+                admission,
+                id,
+                Effect::Protect { addr: PAGE as usize, len: PAGE as usize, prot },
+            );
+            storage.stage_mapping(&mut memory, admission, epoch, change, None).unwrap();
+            storage.publish_mapping(&mut memory, admission, id).unwrap();
+            storage.finish_mapping(&mut memory, admission, id).unwrap();
+            let entry = pte(&memory, root, 1);
+            assert_eq!(entry & COPY_ON_WRITE, COPY_ON_WRITE);
+            assert_eq!(entry & 3, prot);
+            assert_eq!(entry & 0xffff0000, original & 0xffff0000);
+        }
+    }
+    #[test]
     fn protection_and_remap_preserve_physical_identity_and_private_contents() {
         let (_groups, mut storage, mut memory, admission) = running();
         let root = storage.descriptor(admission).unwrap().root;
@@ -1339,5 +1470,346 @@ mod tests {
             .read((pte(&memory, root, 4) >> 16) * PAGE, &mut bytes)
             .unwrap();
         assert_eq!(&bytes, b"same");
+    }
+
+    /// A parent with private pages 2-3 forked once: both images name pages
+    /// 2-3 copy-on-write with a count of two.
+    fn forked() -> (crate::memory_group::MemoryGroups, Storage, Memory, GroupAdmission, GroupAdmission) {
+        use super::super::lifecycle_tests::fork_published;
+        let (mut groups, mut storage, mut memory, parent) = running();
+        assert_eq!(storage.grow_private(&mut memory, parent, 2), Ok(2));
+        storage.write_execution_word(&mut memory, parent, 2 * PAGE, 0x0bad_f00d).unwrap();
+        let child = fork_published(&mut groups, &mut storage, &mut memory, parent, 101);
+        (groups, storage, memory, parent, child)
+    }
+
+    #[test]
+    fn munmap_drops_a_share() {
+        use super::super::lifecycle_tests::{allocated, change_mapping, entry};
+        let (_groups, mut storage, mut memory, parent, child) = forked();
+        let frame = entry(&storage, &memory, child, 2) >> 16;
+        let before = allocated(&mut storage, &mut memory);
+        change_mapping(&mut storage, &mut memory, child, 1, Effect::Unmap {
+            addr: 2 * PAGE as usize,
+            len: PAGE as usize,
+        });
+        assert_eq!(entry(&storage, &memory, child, 2), 0);
+        assert_eq!(storage.cow_shares[frame as usize], 1);
+        // Another image still names the frame: the child gains no payload
+        // entry for it, and reclaim returns nothing.
+        let key = storage.owned(child).unwrap().image;
+        assert!(!storage.images.get(&key).unwrap().payload.contains(&frame));
+        assert_eq!(storage.reclaim_removed_pages(&mut memory, child).unwrap().released_pages, 0);
+        assert_eq!(allocated(&mut storage, &mut memory), before);
+        // The parent keeps its bit and takes the frame on its next write.
+        assert_eq!(entry(&storage, &memory, parent, 2), frame * PAGE | 3 | COPY_ON_WRITE);
+        storage.write_execution_word(&mut memory, parent, 2 * PAGE, 7).unwrap();
+        assert_eq!(allocated(&mut storage, &mut memory), before);
+        assert_eq!(entry(&storage, &memory, parent, 2), frame * PAGE | 3);
+        assert_eq!(storage.cow_shares[frame as usize], 0);
+        assert_eq!(storage.execution_word(&memory, parent, 2 * PAGE), Ok(7));
+    }
+
+    #[test]
+    fn an_unmap_that_does_not_commit_keeps_its_share() {
+        let (_groups, mut storage, mut memory, parent, child) = forked();
+        let held = [
+            super::super::lifecycle_tests::custody(&storage, &memory, parent),
+            super::super::lifecycle_tests::custody(&storage, &memory, child),
+        ];
+        let unmap = |token| description(child, token, Effect::Unmap {
+            addr: 2 * PAGE as usize,
+            len: 2 * PAGE as usize,
+        });
+        let epoch = pause(&mut storage, &mut memory, child);
+        // Cancelled before publication.
+        storage.stage_mapping(&mut memory, child, epoch, unmap(1), None).unwrap();
+        storage.cancel_mapping(&mut memory, child, 1).unwrap();
+        // Published, then rolled back when the logical commit fails.
+        storage.stage_mapping(&mut memory, child, epoch, unmap(2), None).unwrap();
+        storage.publish_mapping(&mut memory, child, 2).unwrap();
+        storage.rollback_mapping(&mut memory, child, 2).unwrap();
+        storage.cancel_mapping(&mut memory, child, 2).unwrap();
+        storage.resume_image(&mut memory, child, epoch).unwrap();
+        assert_eq!(
+            [
+                super::super::lifecycle_tests::custody(&storage, &memory, parent),
+                super::super::lifecycle_tests::custody(&storage, &memory, child),
+            ],
+            held
+        );
+    }
+
+    #[test]
+    fn the_last_sharer_to_unmap_returns_the_frame_through_reclaim() {
+        use super::super::lifecycle_tests::{allocated, change_mapping, entry};
+        let (_groups, mut storage, mut memory, parent, child) = forked();
+        let frame = entry(&storage, &memory, child, 3) >> 16;
+        let unmap = Effect::Unmap { addr: 3 * PAGE as usize, len: PAGE as usize };
+        let before = allocated(&mut storage, &mut memory);
+        change_mapping(&mut storage, &mut memory, parent, 1, unmap);
+        assert_eq!(storage.cow_shares[frame as usize], 1);
+        change_mapping(&mut storage, &mut memory, child, 2, unmap);
+        assert_eq!(storage.cow_shares[frame as usize], 0);
+        // The last sharer holds the unnamed frame as a removed private page
+        // until reclaim can return it.
+        let key = storage.owned(child).unwrap().image;
+        assert!(storage.images.get(&key).unwrap().payload.contains(&frame));
+        assert_eq!(allocated(&mut storage, &mut memory), before);
+        assert_eq!(storage.reclaim_removed_pages(&mut memory, child).unwrap().released_pages, 1);
+        assert_eq!(allocated(&mut storage, &mut memory), before - 1);
+        assert!(!storage.images.get(&key).unwrap().payload.contains(&frame));
+    }
+
+    #[test]
+    fn map_fixed_over_a_copy_on_write_page_drops_a_share() {
+        use super::super::lifecycle_tests::{allocated, change_mapping, entry};
+        let (_groups, mut storage, mut memory, parent, child) = forked();
+        let frame = entry(&storage, &memory, child, 2) >> 16;
+        let before = allocated(&mut storage, &mut memory);
+        change_mapping(&mut storage, &mut memory, child, 1, Effect::Map {
+            addr: 2 * PAGE as usize,
+            len: PAGE as usize,
+            prot: 3,
+            flags: wasm_posix_shared::mmap::MAP_PRIVATE
+                | wasm_posix_shared::mmap::MAP_ANONYMOUS
+                | wasm_posix_shared::mmap::MAP_FIXED,
+        });
+        let fresh = entry(&storage, &memory, child, 2);
+        assert_ne!(fresh >> 16, frame);
+        assert_eq!(fresh & 0xffff, 3);
+        assert_eq!(storage.cow_shares[frame as usize], 1);
+        assert_eq!(allocated(&mut storage, &mut memory), before + 1);
+        assert_eq!(entry(&storage, &memory, parent, 2), frame * PAGE | 3 | COPY_ON_WRITE);
+        assert_eq!(storage.execution_word(&memory, parent, 2 * PAGE), Ok(0x0bad_f00d));
+    }
+
+    #[test]
+    fn mremap_keeps_a_moved_share_and_drops_a_truncated_one() {
+        use super::super::lifecycle_tests::{change_mapping, entry};
+        let (_groups, mut storage, mut memory, _parent, child) = forked();
+        let [two, three] = [2, 3].map(|page| entry(&storage, &memory, child, page) >> 16);
+        // Move both pages to 8-9: the frames are still named, with the bit.
+        change_mapping(&mut storage, &mut memory, child, 1, Effect::Remap {
+            old_addr: 2 * PAGE as usize,
+            old_len: 2 * PAGE as usize,
+            new_addr: 8 * PAGE as usize,
+            new_len: 2 * PAGE as usize,
+            prot: 3,
+        });
+        assert_eq!(entry(&storage, &memory, child, 8), two * PAGE | 3 | COPY_ON_WRITE);
+        assert_eq!(entry(&storage, &memory, child, 9), three * PAGE | 3 | COPY_ON_WRITE);
+        assert_eq!([storage.cow_shares[two as usize], storage.cow_shares[three as usize]], [2, 2]);
+        // Shrink in place to one page: the second frame is no longer named.
+        change_mapping(&mut storage, &mut memory, child, 2, Effect::Remap {
+            old_addr: 8 * PAGE as usize,
+            old_len: 2 * PAGE as usize,
+            new_addr: 8 * PAGE as usize,
+            new_len: PAGE as usize,
+            prot: 3,
+        });
+        assert_eq!(entry(&storage, &memory, child, 9), 0);
+        assert_eq!([storage.cow_shares[two as usize], storage.cow_shares[three as usize]], [2, 1]);
+    }
+
+    #[test]
+    fn a_corrupt_dropped_share_fails_finish_before_any_commit() {
+        use super::super::lifecycle_tests::entry;
+        let (_groups, mut storage, mut memory, _parent, child) = forked();
+        let root = storage.descriptor(child).unwrap().root;
+        let frame = entry(&storage, &memory, child, 2) >> 16;
+        let epoch = pause(&mut storage, &mut memory, child);
+        let replace = description(child, 1, Effect::Map {
+            addr: 2 * PAGE as usize,
+            len: PAGE as usize,
+            prot: 3,
+            flags: wasm_posix_shared::mmap::MAP_PRIVATE
+                | wasm_posix_shared::mmap::MAP_ANONYMOUS
+                | wasm_posix_shared::mmap::MAP_FIXED,
+        });
+        storage.stage_mapping(&mut memory, child, epoch, replace, None).unwrap();
+        storage.publish_mapping(&mut memory, child, 1).unwrap();
+        let fresh = entry(&storage, &memory, child, 2) >> 16;
+        let key = storage.owned(child).unwrap().image;
+        // Only this image drops its own share, so a zero count here is
+        // corruption, found before the change commits anything.
+        storage.cow_shares.set(frame as usize, 0);
+        assert_eq!(storage.finish_mapping(&mut memory, child, 1), Err(Errno::EIO));
+        assert!(storage.poisoned);
+        let image = storage.images.get(&key).unwrap();
+        assert!(image.mapping.as_ref().is_some_and(|pending| !pending.holds_root_lock));
+        assert!(!image.payload.contains(&fresh));
+        assert_eq!(memory.atomic_load(root + layout::ROOT_GROW_LOCK), Ok(0));
+    }
+
+    /// `forked()`, with `effect` staged (not yet published) in the child's
+    /// image, as a sibling thread's mapping change leaves it between kernel
+    /// entries. Returns the pause epoch.
+    fn staged_in_child(storage: &mut Storage, memory: &mut Memory, child: GroupAdmission, effect: Effect)
+        -> u32
+    {
+        let epoch = pause(storage, memory, child);
+        storage.stage_mapping(memory, child, epoch, description(child, 1, effect), None).unwrap();
+        epoch
+    }
+
+    const FIXED_PRIVATE: u32 = wasm_posix_shared::mmap::MAP_PRIVATE
+        | wasm_posix_shared::mmap::MAP_ANONYMOUS
+        | wasm_posix_shared::mmap::MAP_FIXED;
+
+    #[test]
+    fn a_copy_out_breaks_a_page_a_staged_mapping_leaves_alone() {
+        use super::super::lifecycle_tests::{custody, entry};
+        let (_groups, mut storage, mut memory, parent, child) = forked();
+        let frame = entry(&storage, &memory, child, 2) >> 16;
+        let epoch = staged_in_child(&mut storage, &mut memory, child,
+            Effect::Map { addr: 6 * PAGE as usize, len: PAGE as usize, prot: 3, flags: FIXED_PRIVATE });
+        storage.break_copy_on_write_range(&mut memory, child, u64::from(2 * PAGE), 4).unwrap();
+        let broken = entry(&storage, &memory, child, 2);
+        assert_ne!(broken >> 16, frame);
+        assert_eq!(broken & (COPY_ON_WRITE | 3), 3);
+        assert_eq!(storage.cow_shares[frame as usize], 1);
+        // Publication still matches the table, and keeps the break.
+        storage.publish_mapping(&mut memory, child, 1).unwrap();
+        storage.finish_mapping(&mut memory, child, 1).unwrap();
+        assert_eq!(entry(&storage, &memory, child, 2), broken);
+        assert_ne!(entry(&storage, &memory, child, 6), 0);
+        assert_eq!(storage.cow_shares[frame as usize], 1);
+        storage.resume_image(&mut memory, child, epoch).unwrap();
+        custody(&storage, &memory, child);
+        for admission in [parent, child] {
+            assert_eq!(storage.execution_word(&memory, admission, 2 * PAGE), Ok(0x0bad_f00d));
+        }
+        assert_eq!(entry(&storage, &memory, parent, 2), frame * PAGE | 3 | COPY_ON_WRITE);
+    }
+
+    #[test]
+    fn a_break_under_a_staged_mapping_survives_cancel_and_rollback() {
+        use super::super::lifecycle_tests::{allocated, custody, entry};
+        let map = Effect::Map { addr: 6 * PAGE as usize, len: PAGE as usize, prot: 3, flags: FIXED_PRIVATE };
+        // Cancelled before publication.
+        let (_groups, mut storage, mut memory, _parent, child) = forked();
+        let before = allocated(&mut storage, &mut memory);
+        let epoch = staged_in_child(&mut storage, &mut memory, child, map);
+        storage.break_copy_on_write_range(&mut memory, child, u64::from(2 * PAGE), 4).unwrap();
+        let broken = entry(&storage, &memory, child, 2);
+        storage.cancel_mapping(&mut memory, child, 1).unwrap();
+        assert_eq!(entry(&storage, &memory, child, 2), broken);
+        assert_eq!(allocated(&mut storage, &mut memory), before + 1);
+        storage.resume_image(&mut memory, child, epoch).unwrap();
+        custody(&storage, &memory, child);
+        // Published, then rolled back when the logical commit fails.
+        let (_groups, mut storage, mut memory, _parent, child) = forked();
+        let epoch = staged_in_child(&mut storage, &mut memory, child, map);
+        storage.break_copy_on_write_range(&mut memory, child, u64::from(2 * PAGE), 4).unwrap();
+        let broken = entry(&storage, &memory, child, 2);
+        storage.publish_mapping(&mut memory, child, 1).unwrap();
+        // A published mapping holds the root lock until it finishes or rolls
+        // back in the same kernel entry; a break meanwhile retries.
+        assert_eq!(
+            storage.break_copy_on_write_range(&mut memory, child, u64::from(3 * PAGE), 4),
+            Err(Errno::EAGAIN)
+        );
+        storage.rollback_mapping(&mut memory, child, 1).unwrap();
+        assert_eq!(entry(&storage, &memory, child, 2), broken);
+        assert_eq!(entry(&storage, &memory, child, 6), 0);
+        storage.cancel_mapping(&mut memory, child, 1).unwrap();
+        storage.resume_image(&mut memory, child, epoch).unwrap();
+        custody(&storage, &memory, child);
+    }
+
+    #[test]
+    fn a_copy_out_breaks_a_page_a_staged_mapping_unmaps_or_protects() {
+        use super::super::lifecycle_tests::{allocated, custody, entry};
+        // Unmapped: the break already dropped the child's share, so finishing
+        // drops nothing more, and the new frame is a removed private page.
+        let (_groups, mut storage, mut memory, parent, child) = forked();
+        let frame = entry(&storage, &memory, child, 2) >> 16;
+        let before = allocated(&mut storage, &mut memory);
+        let epoch = staged_in_child(&mut storage, &mut memory, child,
+            Effect::Unmap { addr: 2 * PAGE as usize, len: PAGE as usize });
+        storage.break_copy_on_write_range(&mut memory, child, u64::from(2 * PAGE), 4).unwrap();
+        let broken = entry(&storage, &memory, child, 2) >> 16;
+        assert_eq!(storage.cow_shares[frame as usize], 1);
+        storage.publish_mapping(&mut memory, child, 1).unwrap();
+        storage.finish_mapping(&mut memory, child, 1).unwrap();
+        storage.resume_image(&mut memory, child, epoch).unwrap();
+        assert_eq!(entry(&storage, &memory, child, 2), 0);
+        assert_eq!(storage.cow_shares[frame as usize], 1);
+        assert_eq!(entry(&storage, &memory, parent, 2), frame * PAGE | 3 | COPY_ON_WRITE);
+        let key = storage.owned(child).unwrap().image;
+        assert!(storage.images.get(&key).unwrap().payload.contains(&broken));
+        assert_eq!(storage.reclaim_removed_pages(&mut memory, child).unwrap().released_pages, 1);
+        assert_eq!(allocated(&mut storage, &mut memory), before);
+        custody(&storage, &memory, child);
+        // Protected: the staged entry takes the new frame with its new rights.
+        let (_groups, mut storage, mut memory, _parent, child) = forked();
+        let epoch = staged_in_child(&mut storage, &mut memory, child,
+            Effect::Protect { addr: 2 * PAGE as usize, len: PAGE as usize, prot: 1 });
+        storage.break_copy_on_write_range(&mut memory, child, u64::from(2 * PAGE), 4).unwrap();
+        let broken = entry(&storage, &memory, child, 2) >> 16;
+        storage.publish_mapping(&mut memory, child, 1).unwrap();
+        storage.finish_mapping(&mut memory, child, 1).unwrap();
+        storage.resume_image(&mut memory, child, epoch).unwrap();
+        assert_eq!(entry(&storage, &memory, child, 2), broken * PAGE | 1);
+        custody(&storage, &memory, child);
+    }
+
+    #[test]
+    fn a_copy_out_breaks_a_page_a_staged_remap_moves() {
+        use super::super::lifecycle_tests::{custody, entry};
+        // The sole sharer takes the frame in place; the moved entry follows.
+        let (_groups, mut storage, mut memory, parent, child) = forked();
+        let frame = entry(&storage, &memory, child, 2) >> 16;
+        super::super::lifecycle_tests::change_mapping(&mut storage, &mut memory, parent, 9,
+            Effect::Unmap { addr: 2 * PAGE as usize, len: PAGE as usize });
+        assert_eq!(storage.cow_shares[frame as usize], 1);
+        let epoch = staged_in_child(&mut storage, &mut memory, child, Effect::Remap {
+            old_addr: 2 * PAGE as usize,
+            old_len: PAGE as usize,
+            new_addr: 8 * PAGE as usize,
+            new_len: PAGE as usize,
+            prot: 3,
+        });
+        storage.break_copy_on_write_range(&mut memory, child, u64::from(2 * PAGE), 4).unwrap();
+        assert_eq!(entry(&storage, &memory, child, 2), frame * PAGE | 3);
+        assert_eq!(storage.cow_shares[frame as usize], 0);
+        storage.publish_mapping(&mut memory, child, 1).unwrap();
+        storage.finish_mapping(&mut memory, child, 1).unwrap();
+        storage.resume_image(&mut memory, child, epoch).unwrap();
+        assert_eq!(entry(&storage, &memory, child, 2), 0);
+        assert_eq!(entry(&storage, &memory, child, 8), frame * PAGE | 3);
+        assert_eq!(storage.execution_word(&memory, child, 8 * PAGE), Ok(0x0bad_f00d));
+        custody(&storage, &memory, child);
+    }
+
+    #[test]
+    fn staging_accepts_a_custody_frame_only_through_a_marked_entry() {
+        let (_groups, mut storage, mut memory, _parent, child) = forked();
+        let root = storage.descriptor(child).unwrap().root;
+        let slot = root + layout::ROOT_HEADER_BYTES + 2 * 4;
+        let marked = pte(&memory, root, 2);
+        let protect = |token| description(child, token, Effect::Protect {
+            addr: 4 * PAGE as usize,
+            len: PAGE as usize,
+            prot: 1,
+        });
+        let epoch = pause(&mut storage, &mut memory, child);
+        // An unmarked entry naming a frame in custody mints ownership.
+        memory.atomic_store(root, 5).unwrap();
+        memory.atomic_store(root + layout::ROOT_HEADER_BYTES + 4 * 4, marked).unwrap();
+        memory.atomic_store(slot, marked & !COPY_ON_WRITE).unwrap();
+        assert_eq!(storage.stage_mapping(&mut memory, child, epoch, protect(1), None), Err(Errno::EIO));
+        // So does a marked entry naming the image's own private frame.
+        memory.atomic_store(slot, marked).unwrap();
+        let own = pte(&memory, root, 0);
+        memory.atomic_store(root + layout::ROOT_HEADER_BYTES, own | COPY_ON_WRITE).unwrap();
+        assert_eq!(storage.stage_mapping(&mut memory, child, epoch, protect(2), None), Err(Errno::EIO));
+        memory.atomic_store(root + layout::ROOT_HEADER_BYTES, own).unwrap();
+        storage.stage_mapping(&mut memory, child, epoch, protect(3), None).unwrap();
+        storage.publish_mapping(&mut memory, child, 3).unwrap();
+        storage.finish_mapping(&mut memory, child, 3).unwrap();
+        assert_eq!(pte(&memory, root, 4), marked & !2);
+        storage.resume_image(&mut memory, child, epoch).unwrap();
     }
 }

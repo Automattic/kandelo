@@ -41,6 +41,7 @@ export class GroupedWorkerRuntime {
   private wait: GroupedWorkerWait32 | undefined;
   private bound = false;
   private validatedModule: WebAssembly.Module | undefined;
+  private breakChannel: number | undefined;
 
   constructor(envelope: unknown, expected: GroupReplicaMemoryExpectation,
     private preparedProgram?: { bytes: ArrayBuffer; module: WebAssembly.Module }) {
@@ -108,7 +109,8 @@ export class GroupedWorkerRuntime {
     if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)
         || metadata.version !== G.MEMORY_GROUP_VERSION || metadata.layout !== G.MEMORY_GROUP_LAYOUT
         || metadata.threadAttach !== 2 || metadata.cooperativeStop !== 3 || metadata.executionBarrier !== 1
-        || metadata.orderedWaitQueue !== 2 || metadata.kernelGrowth !== G.MEMORY_GROUP_GROWTH_VERSION || metadata.accessProfile !== 'outlined'
+        || metadata.orderedWaitQueue !== 2 || metadata.kernelGrowth !== G.MEMORY_GROUP_GROWTH_VERSION
+        || metadata.kernelCopyOnWrite !== G.MEMORY_GROUP_COW_VERSION || metadata.accessProfile !== 'outlined'
         || !Number.isSafeInteger(metadata.initialPages) || (metadata.initialPages as number) < 0
         || (metadata.initialPages as number) > this.source.byteLength / G.MEMORY_GROUP_PAGE_BYTES
         || !Number.isSafeInteger(metadata.maximumPages) || (metadata.maximumPages as number) > 65536
@@ -124,6 +126,12 @@ export class GroupedWorkerRuntime {
     if (growth.length !== 1 || growth[0]!.name !== G.MEMORY_GROUP_GROWTH_IMPORT || growth[0]!.kind !== 'function') {
       return fail('Grouped program must request kernel-owned private growth');
     }
+    // An artifact translated before copy-on-write fork would store into a
+    // frame another process still reads. It is rebuilt, never run.
+    const cow = wasmModuleImports(module).filter(entry => entry.module === G.MEMORY_GROUP_COW_MODULE);
+    if (cow.length !== 1 || cow[0]!.name !== G.MEMORY_GROUP_COW_IMPORT || cow[0]!.kind !== 'function') {
+      return fail('Grouped program must request kernel-owned copy-on-write breaks');
+    }
     assertDeferredGroupedStart(programBytes);
     this.validatedModule = module;
   }
@@ -134,12 +142,24 @@ export class GroupedWorkerRuntime {
   ): WebAssembly.Imports {
     if (!this.validatedModule) return fail('Grouped imports require validated program metadata');
     const channel = new WorkerChannelIPC(this.source, channelOffset, this.wait32);
+    // Host code in this Worker (loader, syscall shims) writes guest memory
+    // through this source; its breaks use this task's own channel.
+    if (this.breakChannel === undefined) {
+      this.source.bindCopyOnWriteBreak(address => channel.breakCopyOnWriteForHost(address));
+      this.breakChannel = channelOffset;
+    } else if (this.breakChannel !== channelOffset) {
+      return fail('Grouped Worker imports name another task channel');
+    }
     // Guard the SDK request too: a stop while blocked must escape guest
     // handlers before any source continuation can touch the old address space.
     const growPrivate = (delta: number) => channel.growPrivate(delta);
+    const breakCopyOnWrite = (address: number) => channel.breakCopyOnWrite(address);
     const guarded = this.guard.wrap({ ...imports,
       [G.MEMORY_GROUP_GROWTH_MODULE]: {
         [G.MEMORY_GROUP_GROWTH_IMPORT]: failures?.wrap(growPrivate) ?? growPrivate,
+      },
+      [G.MEMORY_GROUP_COW_MODULE]: {
+        [G.MEMORY_GROUP_COW_IMPORT]: failures?.wrap(breakCopyOnWrite) ?? breakCopyOnWrite,
       },
     }, failures?.trap);
     if (guarded.env) delete (guarded.env as Record<string, unknown>).memory;
