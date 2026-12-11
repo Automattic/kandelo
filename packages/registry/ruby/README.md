@@ -3,6 +3,17 @@
 CRuby built for Kandelo through the SDK (`build-ruby.sh`), with its standard
 library and gems in the `ruby-runtime` archive.
 
+## Version
+
+The package uses the Ruby version upstream Homebrew uses for its portable
+Ruby (`Library/Homebrew/vendor/portable-ruby-version` in Homebrew/brew), so
+Homebrew in a Kandelo guest runs on the Ruby it expects. That Ruby's
+default Bundler is the one Homebrew's `Gemfile.lock` records. With an older
+Ruby, `brew install-bundler-gems` makes Bundler install the locked version
+and restart itself, and the restarted Bundler fails with "Could not locate
+Gemfile": the restart uses the environment from before Homebrew set
+`BUNDLE_GEMFILE`. Ruby 4.0.5 on Linux fails the same way.
+
 ## Builtin instruction sequences
 
 CRuby compiles parts of its core written in Ruby (`kernel.rb`, `array.rb`,
