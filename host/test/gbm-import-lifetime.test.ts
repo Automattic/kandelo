@@ -6,7 +6,7 @@ it("validates GBM reimport retains shared GEM handles through the normal SDK", a
   const fixture = compileSdkFixture(new URL("./fixtures/gbm-import-lifetime.c", import.meta.url), ["-lgbm", "-ldrm"]);
   try {
     const result = await runCentralizedProgram({
-      programPath: fixture.programPath, useDefaultRootfs: false, timeout: 10_000,
+      programPath: fixture.programPath, useDefaultRootfs: false, grouped: true, timeout: 10_000,
     });
     expect(result.exitCode, `${result.stdout}\n${result.stderr}`).toBe(0);
     expect(result.stdout.trim()).toBe("OK GBM reimport retains shared GEM handles");
