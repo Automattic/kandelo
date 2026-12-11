@@ -12,6 +12,7 @@ const fixturePatches = [
   "0001-main-mysqldump-separate-output-streams.patch",
   "0002-main-mysql-upgrade-compare-bootstrap-accounts.patch",
   "0003-main-stat-tables-check-bootstrap-estimate.patch",
+  "0004-main-log-slow-check-bootstrap-accounts.patch",
 ].map(name => fileURLToPath(new URL("./patches/" + name, import.meta.url)));
 
 function prepareMariaDbStockSources(scratch: string) {

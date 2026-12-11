@@ -1,0 +1,43 @@
+# @suggest-upstream
+# Purpose: keep the multiline-schema slow-log regression independent of the
+# hostname-specific set of bootstrap accounts.
+# Reason: MariaDB creates an additional root account when the system hostname
+# differs from localhost.
+# Justification: compare the live privilege count before and after changing the
+# schema. The upstream slow-query-log assertion still checks the logged schema.
+# Exit: remove when the pinned upstream fixture covers both bootstrap shapes.
+--- a/main/log_slow.test
++++ b/main/log_slow.test
+@@ -195,6 +195,7 @@
+ --echo #
+ --echo # MDEV-34539 Invalid "use" and "Schema" in slow query log file with multi-line schema
+ --echo #
++let $account_rows= `select count(*) from mysql.global_priv where length(priv)>2`;
+ set global log_output='file';
+ set @@log_slow_filter= 'not_using_index';
+ set slow_query_log=1;
+@@ -205,7 +206,11 @@
+ b`;
+ --disable_ps_protocol
+ --disable_view_protocol
+-select count(*) from mysql.global_priv where length(priv)>2;
++let $multiline_account_rows= `select count(*) from mysql.global_priv where length(priv)>2`;
++if ($multiline_account_rows != $account_rows)
++{
++  --die Changing the default schema changed the visible bootstrap account count
++}
+ --enable_view_protocol
+ --enable_ps_protocol
+ drop database `a
+--- a/main/log_slow.result
++++ b/main/log_slow.result
+@@ -193,9 +193,6 @@
+ b`;
+ use `a
+ b`;
+-select count(*) from mysql.global_priv where length(priv)>2;
+-count(*)
+-5
+ drop database `a
+ b`;
+ use test;
