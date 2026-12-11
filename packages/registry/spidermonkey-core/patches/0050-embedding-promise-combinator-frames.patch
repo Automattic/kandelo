@@ -1,0 +1,422 @@
+# Record indexed native Promise combinator frames in opted-in async stacks.
+# The existing await walker omits resolver forwarding and cannot follow a real
+# combinator beside its debugger-only dependency. The actual engine reaction
+# supplies the aggregate and element index that the Node embedding needs.
+# Keep ambiguous branches and expired handlers out of captured ancestry, do
+# not invoke JavaScript, and keep the persistent frame metadata free of Promise
+# references. Verify the original Node timeout snapshot and CallSite controls.
+# Drop this patch when the engine exports equivalent async causality metadata.
+--- a/js/public/SavedFrameAPI.h
++++ b/js/public/SavedFrameAPI.h
+@@ -53,6 +53,19 @@
+ enum class SavedFrameResult { Ok, AccessDenied };
+
+ enum class SavedFrameSelfHosted { Include, Exclude };
++
++enum class SavedPromiseCombinatorKind : uint8_t { None, All, AllSettled, Any };
++
++struct SavedPromiseCombinator {
++  SavedPromiseCombinatorKind kind = SavedPromiseCombinatorKind::None;
++  uint32_t index = 0;
++};
++
++// Get the indexed combinator entry in an opt-in async stack capture.
++extern JS_PUBLIC_API SavedFrameResult GetSavedFramePromiseCombinator(
++    JSContext* cx, JSPrincipals* principals, Handle<JSObject*> savedFrame,
++    SavedPromiseCombinator* combinator,
++    SavedFrameSelfHosted selfHosted = SavedFrameSelfHosted::Include);
+
+ /**
+  * Given a SavedFrame JSObject, get its source property. Defaults to the empty
+--- a/js/src/builtin/Promise.cpp
++++ b/js/src/builtin/Promise.cpp
+@@ -8758,8 +8758,37 @@
+   MOZ_CRASH("Somehow we lost the execution global");
+ }
+
+-bool js::GetAwaitingGenerators(JSContext* cx, HandleObject job, uint32_t limit,
+-                               MutableHandleObjectVector generators) {
++void js::AwaitingStackFrame::trace(JSTracer* trc) {
++  TraceRoot(trc, &owner, "AwaitingStackFrame::owner");
++}
++
++// A debugger-only dependency does not represent another JavaScript consumer.
++// Two real reactions remain ambiguous, even when they point to one aggregate.
++static PromiseReactionRecord* UniqueAwaitingReaction(JSObject* object,
++                                                     bool ignoreDebugger) {
++  if (!object) return nullptr;
++  if (object->is<PromiseReactionRecord>()) {
++    auto& reaction = object->as<PromiseReactionRecord>();
++    return ignoreDebugger && reaction.isDebuggerDummy() ? nullptr : &reaction;
++  }
++  if (!ignoreDebugger || !object->is<ArrayObject>()) return nullptr;
++  auto& list = object->as<ArrayObject>();
++  PromiseReactionRecord* unique = nullptr;
++  for (uint32_t i = 0; i < list.getDenseInitializedLength(); ++i) {
++    const Value& value = list.getDenseElement(i);
++    if (!value.isObject() || !value.toObject().is<PromiseReactionRecord>()) {
++      return nullptr;
++    }
++    auto& reaction = value.toObject().as<PromiseReactionRecord>();
++    if (reaction.isDebuggerDummy()) continue;
++    if (unique) return nullptr;
++    unique = &reaction;
++  }
++  return unique;
++}
++
++bool js::GetAwaitingStackFrames(JSContext* cx, HandleObject job, uint32_t limit,
++                               MutableHandle<AwaitingStackFrames> frames) {
+   auto visible = [cx](JSObject* obj) -> JSObject* {
+     if (!obj) return nullptr;
+     obj = CheckedUnwrapDynamic(obj, cx);
+@@ -8776,6 +8805,14 @@
+     Rooted<AsyncGeneratorObject*> gen(cx, &generator->as<AsyncGeneratorObject>());
+     return gen->isQueueEmpty() ? nullptr : AsyncGeneratorObject::peekRequest(gen)->promise();
+   };
++  auto nativeHandler = [&visible](Value value) -> JSFunction* {
++    JSObject* object = value.isObject() ? visible(&value.toObject()) : nullptr;
++    if (!object || !object->is<JSFunction>()) return nullptr;
++    auto& function = object->as<JSFunction>();
++    return function.maybeNative() ? &function : nullptr;
++  };
++  using Kind = JS::SavedPromiseCombinatorKind;
++  const bool indexedFrames = cx->embedderIndexedPromiseFrames;
+
+   RootedObject current(cx, visible(job));
+   if (!current) return true;
+@@ -8792,29 +8829,82 @@
+
+   Rooted<GCHashSet<HeapPtr<JSObject*>, StableCellHasher<HeapPtr<JSObject*>>,
+                    SystemAllocPolicy>> visited(cx);
+-  while (generators.length() < limit && (current = visible(current))) {
++  while (frames.length() < limit && (current = visible(current))) {
+     if (!current->is<PromiseObject>()) break;
+     auto& promise = current->as<PromiseObject>();
+     if (promise.state() != JS::PromiseState::Pending || !promise.reactions().isObject()) break;
+     if (visited.has(current)) break;
+     if (!visited.put(current)) { ReportOutOfMemory(cx); return false; }
+
+-    RootedObject next(cx, visible(&promise.reactions().toObject()));
+-    // Multiple reactions are stored as an array. There is no unique caller.
+-    if (!next || !next->is<PromiseReactionRecord>()) break;
+-    auto& reaction = next->as<PromiseReactionRecord>();
++    Rooted<PromiseReactionRecord*> reaction(
++        cx, UniqueAwaitingReaction(visible(&promise.reactions().toObject()),
++                                   indexedFrames));
++    if (!reaction) break;
+     Rooted<AbstractGeneratorObject*> generator(cx);
+-    if (reaction.isAsyncFunction()) generator = reaction.asyncFunctionGenerator();
+-    else if (reaction.isAsyncGenerator()) generator = reaction.asyncGenerator();
++    if (reaction->isAsyncFunction()) generator = reaction->asyncFunctionGenerator();
++    else if (reaction->isAsyncGenerator()) generator = reaction->asyncGenerator();
+     if (generator) {
+       if (!visible(generator) || !generator->isSuspended()) break;
+-      if (!generators.append(generator)) return false;
++      if (!frames.append(AwaitingStackFrame{generator, {}})) {
++        ReportOutOfMemory(cx);
++        return false;
++      }
+       current = generatorPromise(generator);
+-    } else if (reaction.isDefaultResolvingHandler()) {
+-      current = reaction.defaultResolvingPromise();
+-    } else {
+-      current = reaction.promise();
+-    }
++      continue;
++    }
++    if (reaction->isDefaultResolvingHandler()) {
++      current = reaction->defaultResolvingPromise();
++      continue;
++    }
++    if (!indexedFrames) {
++      current = reaction->promise();
++      continue;
++    }
++    JSFunction* fulfill = nativeHandler(
++        reaction->targetStateHandler(JS::PromiseState::Fulfilled));
++    JSFunction* reject = nativeHandler(
++        reaction->targetStateHandler(JS::PromiseState::Rejected));
++    Kind kind = Kind::None;
++    JSFunction* element = fulfill;
++    if (fulfill && fulfill->maybeNative() == PromiseAllResolveElementFunction) {
++      kind = Kind::All;
++    } else if (fulfill && fulfill->maybeNative() ==
++                             PromiseAllSettledElementFunction<
++                                 PromiseAllSettledElementFunctionKind::Resolve>) {
++      kind = Kind::AllSettled;
++    } else if (reject && reject->maybeNative() == PromiseAnyRejectElementFunction) {
++      kind = Kind::Any;
++      element = reject;
++    }
++    if (kind != Kind::None) {
++      const Value& data =
++          element->getExtendedSlot(PromiseCombinatorElementFunctionSlot_Data);
++      const Value& index = element->getExtendedSlot(
++          PromiseCombinatorElementFunctionSlot_ElementIndexOrResolveFunc);
++      // A called element has dropped its aggregate owner.
++      if (!data.isObject() || !data.toObject().is<PromiseCombinatorDataHolder>() ||
++          !index.isInt32() || index.toInt32() < 0) {
++        break;
++      }
++      const uint32_t elementIndex = uint32_t(index.toInt32());
++      current = visible(data.toObject().as<PromiseCombinatorDataHolder>().promiseObj());
++      if (!current || !current->is<PromiseObject>()) break;
++      if (!frames.append(AwaitingStackFrame{
++              current, {kind, elementIndex}})) {
++        ReportOutOfMemory(cx);
++        return false;
++      }
++      continue;
++    }
++    if (fulfill && fulfill->maybeNative() == ResolvePromiseFunction) {
++      const Value& owner = fulfill->getExtendedSlot(ResolveFunctionSlot_Promise);
++      current = owner.isObject() ? visible(&owner.toObject()) : nullptr;
++      if (!current || !current->is<PromiseObject>() ||
++          GetResolveFunctionFromPromise(&current->as<PromiseObject>()) != fulfill ||
++          !reject || GetRejectFunctionFromResolve(fulfill) != reject) break;
++      continue;
++    }
++    current = reaction->promise();
+   }
+   return true;
+ }
+--- a/js/src/builtin/Promise.h
++++ b/js/src/builtin/Promise.h
+@@ -7,7 +7,9 @@
+
+ #include "jstypes.h"  // JS_PUBLIC_API
+
++#include "js/GCVector.h"
+ #include "js/RootingAPI.h"  // JS::{,Mutable}Handle
++#include "js/SavedFrameAPI.h"
+ #include "js/TypeDecls.h"   // JS::HandleObjectVector
+
+ struct JS_PUBLIC_API JSContext;
+@@ -20,10 +22,20 @@
+
+ namespace js {
+
+-// Collect suspended callers from the unique pending reactions of a running
+-// promise job. No JavaScript getters or promise callbacks are invoked.
+-[[nodiscard]] bool GetAwaitingGenerators(JSContext* cx, JS::HandleObject job,
+-                                         uint32_t limit, JS::MutableHandleObjectVector generators);
++struct AwaitingStackFrame {
++  // A suspended generator or the aggregate that owns the indexed reaction.
++  JSObject* owner;
++  JS::SavedPromiseCombinator combinator;
++  void trace(JSTracer* trc);
++};
++
++using AwaitingStackFrames = JS::GCVector<AwaitingStackFrame, 0, SystemAllocPolicy>;
++
++// Walk unique pending reactions without executing JavaScript. Aggregate
++// owners are rooted only until the caller has copied their frame metadata.
++[[nodiscard]] bool GetAwaitingStackFrames(
++    JSContext* cx, JS::HandleObject job, uint32_t limit,
++    JS::MutableHandle<AwaitingStackFrames> frames);
+
+ class AsyncFunctionGeneratorObject;
+ class AsyncGeneratorObject;
+--- a/js/src/vm/SavedFrame.h
++++ b/js/src/vm/SavedFrame.h
+@@ -64,8 +64,11 @@
+   }
+   // Capture compiler provenance while the script is live. Reconstructed frames
+   // without this metadata remain explicitly Unknown.
+-  enum class KandeloSourceKind : uint32_t { Unknown, Script, Eval, Function, Wasm };
++  enum class KandeloSourceKind : uint32_t {
++    Unknown, Script, Eval, Function, Wasm, PromiseAll, PromiseAllSettled, PromiseAny
++  };
+   KandeloSourceKind getKandeloSourceKind();
++  uint32_t getPromiseElementIndex();
+   NativeFrameMetadata* getNativeFrameMetadata();
+   // Line number (1-origin).
+   uint32_t getLine();
+@@ -165,6 +168,7 @@
+     JSSLOT_ASYNCCAUSE,
+     JSSLOT_PARENT,
+     JSSLOT_PRINCIPALS,
++    JSSLOT_PROMISE_ELEMENT_INDEX,
+
+     // The total number of reserved slots in the SavedFrame class.
+     JSSLOT_COUNT
+--- a/js/src/vm/SavedStacks.cpp
++++ b/js/src/vm/SavedStacks.cpp
+@@ -213,6 +213,7 @@
+       : source(savedFrame.getSource()),
+         sourceId(savedFrame.getSourceId()),
+         sourceKind(savedFrame.getKandeloSourceKind()),
++        promiseElementIndex(savedFrame.getPromiseElementIndex()),
+         nativeMetadata(savedFrame.getNativeFrameMetadata()),
+         line(savedFrame.getLine()),
+         column(savedFrame.getColumn()),
+@@ -230,6 +231,7 @@
+   JSAtom* source;
+   uint32_t sourceId;
+   KandeloSourceKind sourceKind;
++  uint32_t promiseElementIndex = 0;
+   RefPtr<NativeFrameMetadata> nativeMetadata;
+   Value receiver = UndefinedValue();
+   JSObject* callee = nullptr;
+@@ -277,6 +279,7 @@
+   JSAtom* source() { return value().source; }
+   uint32_t sourceId() { return value().sourceId; }
+   SavedFrame::KandeloSourceKind sourceKind() { return value().sourceKind; }
++  uint32_t promiseElementIndex() { return value().promiseElementIndex; }
+   NativeFrameMetadata* nativeMetadata() { return value().nativeMetadata; }
+   uint32_t line() { return value().line; }
+   JS::TaggedColumnNumberOneOrigin column() { return value().column; }
+@@ -302,6 +305,9 @@
+     value().constructing = constructing;
+   }
+   void setParent(SavedFrame* parent) { value().parent = parent; }
++  void setPromiseElementIndex(uint32_t index) {
++    value().promiseElementIndex = index;
++  }
+
+   void setAsyncCause(Handle<JSAtom*> asyncCause) {
+     value().asyncCause = asyncCause;
+@@ -342,7 +348,8 @@
+   // interest.  If that assumption changes, we'll just need to start with 0
+   // and add another overload of AddToHash with more arguments.
+   return AddToHash(lookup.sourceId, uint32_t(lookup.sourceKind),
+-                   lookup.line, lookup.column.rawValue(), lookup.source,
++                   lookup.promiseElementIndex, lookup.line,
++                   lookup.column.rawValue(), lookup.source,
+                    lookup.functionDisplayName, lookup.asyncCause,
+                    lookup.mutedErrors, parentHash,
+                    JSPrincipalsPtrHasher::hash(lookup.principals));
+@@ -354,7 +361,8 @@
+
+   // Distinct compilations and provenance must retain their actual identity.
+   if (existing->getSourceId() != lookup.sourceId ||
+-      existing->getKandeloSourceKind() != lookup.sourceKind) {
++      existing->getKandeloSourceKind() != lookup.sourceKind ||
++      existing->getPromiseElementIndex() != lookup.promiseElementIndex) {
+     return false;
+   }
+
+@@ -486,6 +494,11 @@
+                              : KandeloSourceKind(value.toPrivateUint32());
+ }
+
++uint32_t SavedFrame::getPromiseElementIndex() {
++  const Value& index = getReservedSlot(JSSLOT_PROMISE_ELEMENT_INDEX);
++  return index.isUndefined() ? 0 : index.toPrivateUint32();
++}
++
+ NativeFrameMetadata* SavedFrame::getNativeFrameMetadata() {
+   auto value = getReservedSlot(JSSLOT_NATIVE_FRAME_METADATA);
+   return value.isUndefined() ? nullptr
+@@ -624,6 +637,10 @@
+   initSource(lookup.source());
+   initSourceId(lookup.sourceId());
+   initKandeloSourceKind(lookup.sourceKind());
++  if (lookup.promiseElementIndex()) {
++    initReservedSlot(JSSLOT_PROMISE_ELEMENT_INDEX,
++                     PrivateUint32Value(lookup.promiseElementIndex()));
++  }
+   initNativeFrameMetadata(lookup.nativeMetadata());
+   initLine(lookup.line());
+   initColumn(lookup.column());
+@@ -870,6 +887,36 @@
+     return SavedFrameResult::AccessDenied;
+   }
+   *sourceIdp = frame->getSourceId();
++  return SavedFrameResult::Ok;
++}
++
++JS_PUBLIC_API SavedFrameResult GetSavedFramePromiseCombinator(
++    JSContext* cx, JSPrincipals* principals, HandleObject savedFrame,
++    SavedPromiseCombinator* combinator, SavedFrameSelfHosted selfHosted) {
++  js::AssertHeapIsIdle();
++  CHECK_THREAD(cx);
++  MOZ_RELEASE_ASSERT(cx->realm());
++  *combinator = {};
++
++  bool skippedAsync;
++  Rooted<js::SavedFrame*> frame(cx, UnwrapSavedFrame(cx, principals, savedFrame,
++                                                     selfHosted, skippedAsync));
++  if (!frame) return SavedFrameResult::AccessDenied;
++  using SourceKind = js::SavedFrame::KandeloSourceKind;
++  switch (frame->getKandeloSourceKind()) {
++    case SourceKind::PromiseAll:
++      combinator->kind = SavedPromiseCombinatorKind::All;
++      break;
++    case SourceKind::PromiseAllSettled:
++      combinator->kind = SavedPromiseCombinatorKind::AllSettled;
++      break;
++    case SourceKind::PromiseAny:
++      combinator->kind = SavedPromiseCombinatorKind::Any;
++      break;
++    default:
++      return SavedFrameResult::Ok;
++  }
++  combinator->index = frame->getPromiseElementIndex();
+   return SavedFrameResult::Ok;
+ }
+
+@@ -1853,17 +1900,46 @@
+   if (seenStartAt && captureAwaiters && cx->activeErrorStackJob &&
+       (iter.done() || reachedAwaitBoundary) && stackChain.length() < visibleLimit) {
+     RootedObject job(cx, cx->activeErrorStackJob.ref()->get());
+-    RootedObjectVector generators(cx);
++    Rooted<AwaitingStackFrames> awaiters(cx);
+     const uint32_t remaining = visibleLimit - uint32_t(stackChain.length());
+-    if (job && !GetAwaitingGenerators(cx, job, remaining, &generators)) {
++    if (job && !GetAwaitingStackFrames(cx, job, remaining, &awaiters)) {
+       return false;
+     }
+-    if (!generators.empty()) {
++    if (!awaiters.empty()) {
+       causeAtom = Atomize(cx, "await", 5);
+       if (!causeAtom) return false;
+     }
+-    for (size_t i = 0; i < generators.length(); ++i) {
+-      Rooted<AbstractGeneratorObject*> gen(cx, &generators[i]->as<AbstractGeneratorObject>());
++    for (size_t i = 0; i < awaiters.length(); ++i) {
++      using Kind = JS::SavedPromiseCombinatorKind;
++      using SourceKind = SavedFrame::KandeloSourceKind;
++      const auto combinator = awaiters[i].get().combinator;
++      if (combinator.kind != Kind::None) {
++        SourceKind sourceKind;
++        switch (combinator.kind) {
++          case Kind::All:
++            sourceKind = SourceKind::PromiseAll;
++            break;
++          case Kind::AllSettled:
++            sourceKind = SourceKind::PromiseAllSettled;
++            break;
++          case Kind::Any:
++            sourceKind = SourceKind::PromiseAny;
++            break;
++          case Kind::None:
++            MOZ_CRASH("Expected an indexed Promise combinator");
++        }
++        JSPrincipals* principals = awaiters[i].get().owner->nonCCWRealm()->principals();
++        if (!stackChain.emplaceBack(
++                cx->runtime()->emptyString, 0, 0,
++                JS::TaggedColumnNumberOneOrigin(), nullptr, causeAtom, nullptr,
++                principals, false, Nothing(), nullptr, nullptr, sourceKind)) {
++          return false;
++        }
++        stackChain[stackChain.length() - 1].setPromiseElementIndex(combinator.index);
++        continue;
++      }
++      Rooted<AbstractGeneratorObject*> gen(
++          cx, &awaiters[i].get().owner->as<AbstractGeneratorObject>());
+       RootedFunction callee(cx, &gen->callee());
+       RootedScript script(cx, callee->nonLazyScript());
+       // An await/yield records the byte just after its suspension instruction.
+--- a/js/src/vm/JSContext.h
++++ b/js/src/vm/JSContext.h
+@@ -1081,6 +1081,8 @@
+   // An embedding may expose its executing promise job during error capture.
+   // The dispatcher's stack owns and traces the root, including nested drains.
+   js::ContextData<JS::RootedObject*> activeErrorStackJob{nullptr};
++  // Include indexed Promise combinators only for embeddings that opt in.
++  js::ContextData<bool> embedderIndexedPromiseFrames{this, false};
+   js::ContextData<JS::JobQueue*> jobQueue;
+
+   // If the embedding has called js::UseInternalJobQueues, this is the owning

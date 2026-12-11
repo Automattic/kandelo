@@ -4805,6 +4805,12 @@ the evidence, the standalone reproductions and the removal criteria are in
 the registry entry
 [`JSC-TERMINATE-ATOMICS-WAIT-LEAK`](../tests/runtime-workarounds/JSC-TERMINATE-ATOMICS-WAIT-LEAK/entry.md).
 
+The browser host also retains a historical Node relaunch delay for process
+Workers with unproven retirement. An exact terminal acknowledgment releases
+the delay for that generation. See the
+[suspected Chromium teardown issue](../tests/runtime-workarounds/CHROMIUM-NODE-WORKER-SETTLE/entry.md).
+
+
 Audio and framebuffer presentation use independent bounded shared buffers.
 A view into kernel or guest memory retains the full address space, even when
 only a tiny ring or pixel window is visible. Persistent page and worklet realms

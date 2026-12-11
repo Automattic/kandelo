@@ -45,7 +45,9 @@ void TraceNativeAllocation(JSTracer* tracer,NativeAllocation& record){
   // native mutation, weak death and destruction remain on the owner thread.
   if(!record.published||(record.phase!=AllocationPhase::Constructing&&record.phase!=AllocationPhase::Live))return;
   JS::TraceEdge(tracer,&record.wrapper,"Node native wrapper association");
-  cppgc::Visitor visitor(tracer);record.trace(record.storage,&visitor);
+  const RootTraceContext context{tracer};
+  cppgc::Visitor visitor(context);
+  record.trace(record.storage, &visitor);
 }
 void TraceNativeConstructionRoots(JSTracer* tracer,void* raw){
   auto& heap=*static_cast<NativeCppHeap*>(raw);
@@ -106,11 +108,11 @@ bool CppHeap::AttachToIsolate(Isolate* isolate){
 CppHeap* Isolate::GetCppHeap(){
   auto state=owner.lock();CHECK(state);state->AssertForeground();return state->cppHeap;
 }
-void CppHeap::UpdateWeakEdges(JSTracer* tracer){
+void CppHeap::UpdateWeakEdges(const RootTraceContext& context){
   auto& heap=*data_;heap.AssertForeground();
   for(auto& record:heap.records){
     if(!record->published||!record->wrapper)continue;
-    JS_UpdateWeakPointerAfterGC(tracer,&record->wrapper);
+    JS_UpdateWeakPointerAfterGC(context.tracer, &record->wrapper);
     // Clear weak native access in this same weak phase, before any mutator
     // yield. C++ destruction waits for a heap-idle native safe point.
     if(!record->wrapper)RetireNativeAllocation(*record);
@@ -249,10 +251,10 @@ TracedRootOwner NewTracedRoot(Isolate* isolate,Local<Context> context,std::share
   CHECK(!context.IsEmpty()&&context->isolate==isolate);
   return NewTracedRoot(isolate,context.As<Data>(),std::move(record));
 }
-void TraceTracedRoot(JSTracer* tracer,const TracedRoot& input){
+void TraceTracedRoot(const RootTraceContext& context,const TracedRoot& input){
   // This hook runs without an ordinary Frame/Realm/Environment. Only barriered
   // edges are visited; no Local, getter, JS allocation or permanent root.
-  JS::TraceEdge(tracer,&const_cast<TracedRoot&>(input).value,"Node native traced reference");
+  JS::TraceEdge(context.tracer, &const_cast<TracedRoot&>(input).value, "Node native traced reference");
 }
 Local<Data> ReadTracedRoot(Isolate* isolate,const TracedRoot& root){
   auto record=TracedAllocation(root);CHECK(record->heap->isolate==isolate&&root.factory);

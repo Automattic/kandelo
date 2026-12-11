@@ -28,6 +28,7 @@ dependency_only = [
   "wordpress-sqlite-integration-source",
 ]
 registry_non_roots = [
+  { name = "toywasm-core", reason = "portable interpreter validation library; resolve explicitly until an installed package consumes it" },
   { name = "node-native-lifetime-tests", reason = "unshipped native Node lifetime qualification fixture; resolved explicitly by diagnostic runs" },
   { name = "flang", reason = "optional in-guest Fortran compiler; resolve explicitly instead of blocking the standard shell and automatic builds" },
   { name = "flang-browser-bundle", reason = "lazy ZIP of the optional Fortran compiler; resolve explicitly instead of blocking the standard shell and automatic builds" },
@@ -45,6 +46,30 @@ class = "platform"
 
 [[packages]]
 name = "node-libffi"
+class = "platform"
+
+[[packages]]
+name = "node-openssl"
+class = "platform"
+
+[[packages]]
+name = "node-icu"
+class = "platform"
+
+[[packages]]
+name = "node-cares"
+class = "platform"
+
+[[packages]]
+name = "node-brotli"
+class = "platform"
+
+[[packages]]
+name = "node-nghttp2"
+class = "platform"
+
+[[packages]]
+name = "node-simdjson"
 class = "platform"
 
 [[packages]]

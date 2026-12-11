@@ -10,6 +10,7 @@ remain unfinished. See [current scope](README.md#current-scope).
 | Package | Responsibility |
 | --- | --- |
 | `node-core-source` | Pinned upstream Node archive; no checked-in source tree or generated inventory. |
+| `node-openssl`, `node-icu`, `node-cares`, `node-brotli`, `node-nghttp2`, `node-simdjson` | Node's bundled libraries, built by Node's own GYP targets with the build-system patches named in `node-provider-build.sh`, so they stay cached across engine and bridge changes. Their builds fail if Node's bundled version changes. |
 | `spidermonkey-core` | Pinned Mozilla archive, complete `base-patches/` then `patches/`, static engine and matching headers. |
 | `spidermonkey-node/bridge` | Internal source preparation, V8-shaped interfaces over real SpiderMonkey values, roots and callbacks, and complete native source adaptations. This is part of the Node recipe. |
 | `spidermonkey-node` | Original Node configure/GYP, full registration lists, Environment, startup, loaders and native policy. Builds the internal bridge once, then default and experimental executables as two outputs of this recipe. |

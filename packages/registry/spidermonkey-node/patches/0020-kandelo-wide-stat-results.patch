@@ -1,0 +1,307 @@
+diff --git a/src/node_file-inl.h b/src/node_file-inl.h
+index 803446b..a39e483 100644
+--- a/src/node_file-inl.h
++++ b/src/node_file-inl.h
+@@ -95,7 +95,7 @@ FSReqCallback::FSReqCallback(BindingData* binding_data,
+
+ template <typename NativeT, typename V8T>
+ void FillStatsArray(AliasedBufferBase<NativeT, V8T>* fields,
+-                    const uv_stat_t* s,
++                    const FSStat* s,
+                     const size_t offset) {
+ #define SET_FIELD_WITH_STAT(stat_offset, stat)                                 \
+   fields->SetValue(offset + static_cast<size_t>(FsStatsOffset::stat_offset),   \
+@@ -140,7 +140,7 @@ void FillStatsArray(AliasedBufferBase<NativeT, V8T>* fields,
+
+ v8::Local<v8::Value> FillGlobalStatsArray(BindingData* binding_data,
+                                           const bool use_bigint,
+-                                          const uv_stat_t* s,
++                                          const FSStat* s,
+                                           const bool second) {
+   const ptrdiff_t offset =
+       second ? static_cast<ptrdiff_t>(FsStatsOffset::kFsStatsFieldsNumber) : 0;
+@@ -257,7 +257,7 @@ void FSReqPromise<AliasedBufferT>::Resolve(v8::Local<v8::Value> value) {
+ }
+
+ template <typename AliasedBufferT>
+-void FSReqPromise<AliasedBufferT>::ResolveStat(const uv_stat_t* stat) {
++void FSReqPromise<AliasedBufferT>::ResolveStat(const FSStat* stat) {
+   if (!stats_field_array_.has_value()) {
+     stats_field_array_.emplace(
+         env()->isolate(),
+diff --git a/src/node_file.cc b/src/node_file.cc
+index 0bc7511..14a99f0 100644
+--- a/src/node_file.cc
++++ b/src/node_file.cc
+@@ -738,7 +738,7 @@ void FSReqCallback::Reject(Local<Value> reject) {
+   MakeCallback(env()->oncomplete_string(), 1, &reject);
+ }
+
+-void FSReqCallback::ResolveStat(const uv_stat_t* stat) {
++void FSReqCallback::ResolveStat(const FSStat* stat) {
+   Resolve(FillGlobalStatsArray(binding_data(), use_bigint(), stat));
+ }
+
+@@ -830,13 +830,21 @@ void AfterNoArgs(uv_fs_t* req) {
+   if (after.Proceed()) req_wrap->Resolve(Undefined(req_wrap->env()->isolate()));
+ }
+
++static const FSStat* GetStatResult(const uv_fs_t* req) {
++#if defined(UV_PLATFORM_KANDELO)
++  return static_cast<const FSStat*>(req->ptr);
++#else
++  return &req->statbuf;
++#endif
++}
++
+ void AfterStat(uv_fs_t* req) {
+   FSReqBase* req_wrap = FSReqBase::from_req(req);
+   FSReqAfterScope after(req_wrap, req);
+   FS_ASYNC_TRACE_END1(
+       req->fs_type, req_wrap, "result", static_cast<int>(req->result))
+   if (after.Proceed()) {
+-    req_wrap->ResolveStat(&req->statbuf);
++    req_wrap->ResolveStat(GetStatResult(req));
+   }
+ }
+
+@@ -852,7 +860,7 @@ void AfterStatNoThrowIfNoEntry(uv_fs_t* req) {
+   }
+
+   if (after.Proceed()) {
+-    req_wrap->ResolveStat(&req->statbuf);
++    req_wrap->ResolveStat(GetStatResult(req));
+   }
+ }
+
+@@ -1144,6 +1152,16 @@ constexpr bool is_uv_error_except_no_entry_dir(int result) {
+   return result < 0 && !(result == UV_ENOENT || result == UV_ENOTDIR);
+ }
+
++#if defined(UV_PLATFORM_KANDELO)
++static constexpr auto StatResult = uv_kandelo_fs_stat64;
++static constexpr auto LStatResult = uv_kandelo_fs_lstat64;
++static constexpr auto FStatResult = uv_kandelo_fs_fstat64;
++#else
++static constexpr auto StatResult = uv_fs_stat;
++static constexpr auto LStatResult = uv_fs_lstat;
++static constexpr auto FStatResult = uv_fs_fstat;
++#endif
++
+ static void Stat(const FunctionCallbackInfo<Value>& args) {
+   Realm* realm = Realm::GetCurrent(args);
+   BindingData* binding_data = realm->GetBindingData<BindingData>();
+@@ -1176,7 +1194,7 @@ static void Stat(const FunctionCallbackInfo<Value>& args) {
+                 "stat",
+                 UTF8,
+                 AfterStatNoThrowIfNoEntry,
+-                uv_fs_stat,
++                StatResult,
+                 *path);
+     } else {
+       AsyncCall(env,
+@@ -1185,7 +1203,7 @@ static void Stat(const FunctionCallbackInfo<Value>& args) {
+                 "stat",
+                 UTF8,
+                 AfterStat,
+-                uv_fs_stat,
++                StatResult,
+                 *path);
+     }
+   } else {  // stat(path, use_bigint, undefined, do_not_throw_if_no_entry)
+@@ -1199,10 +1217,10 @@ static void Stat(const FunctionCallbackInfo<Value>& args) {
+       result = SyncCallAndThrowIf(is_uv_error_except_no_entry_dir,
+                                   env,
+                                   &req_wrap_sync,
+-                                  uv_fs_stat,
++                                  StatResult,
+                                   *path);
+     } else {
+-      result = SyncCallAndThrowOnError(env, &req_wrap_sync, uv_fs_stat, *path);
++      result = SyncCallAndThrowOnError(env, &req_wrap_sync, StatResult, *path);
+     }
+     FS_SYNC_TRACE_END(stat);
+     if (is_uv_error(result)) {
+@@ -1211,7 +1229,7 @@ static void Stat(const FunctionCallbackInfo<Value>& args) {
+     Local<Value> arr = FillGlobalStatsArray(
+         binding_data,
+         use_bigint,
+-        static_cast<const uv_stat_t*>(req_wrap_sync.req.ptr));
++        static_cast<const FSStat*>(req_wrap_sync.req.ptr));
+     args.GetReturnValue().Set(arr);
+   }
+ }
+@@ -1240,7 +1258,7 @@ static void LStat(const FunctionCallbackInfo<Value>& args) {
+               "lstat",
+               UTF8,
+               AfterStat,
+-              uv_fs_lstat,
++              LStatResult,
+               *path);
+   } else {  // lstat(path, use_bigint, undefined, throw_if_no_entry)
+     bool do_not_throw_if_no_entry = args[3]->IsFalse();
+@@ -1249,9 +1267,9 @@ static void LStat(const FunctionCallbackInfo<Value>& args) {
+     int result;
+     if (do_not_throw_if_no_entry) {
+       result = SyncCallAndThrowIf(
+-          is_uv_error_except_no_entry, env, &req_wrap_sync, uv_fs_lstat, *path);
++          is_uv_error_except_no_entry, env, &req_wrap_sync, LStatResult, *path);
+     } else {
+-      result = SyncCallAndThrowOnError(env, &req_wrap_sync, uv_fs_lstat, *path);
++      result = SyncCallAndThrowOnError(env, &req_wrap_sync, LStatResult, *path);
+     }
+     FS_SYNC_TRACE_END(lstat);
+     if (is_uv_error(result)) {
+@@ -1261,7 +1279,7 @@ static void LStat(const FunctionCallbackInfo<Value>& args) {
+     Local<Value> arr = FillGlobalStatsArray(
+         binding_data,
+         use_bigint,
+-        static_cast<const uv_stat_t*>(req_wrap_sync.req.ptr));
++        static_cast<const FSStat*>(req_wrap_sync.req.ptr));
+     args.GetReturnValue().Set(arr);
+   }
+ }
+@@ -1285,7 +1303,7 @@ static void FStat(const FunctionCallbackInfo<Value>& args) {
+     CHECK_NOT_NULL(req_wrap_async);
+     FS_ASYNC_TRACE_BEGIN0(UV_FS_FSTAT, req_wrap_async)
+     AsyncCall(
+-        env, req_wrap_async, args, "fstat", UTF8, AfterStat, uv_fs_fstat, fd);
++        env, req_wrap_async, args, "fstat", UTF8, AfterStat, FStatResult, fd);
+   } else {  // fstat(fd, use_bigint, undefined, do_not_throw_error)
+     bool do_not_throw_error = args[2]->IsTrue();
+     const auto should_throw = [do_not_throw_error](int result) {
+@@ -1294,7 +1312,7 @@ static void FStat(const FunctionCallbackInfo<Value>& args) {
+     FSReqWrapSync req_wrap_sync("fstat");
+     FS_SYNC_TRACE_BEGIN(fstat);
+     int err =
+-        SyncCallAndThrowIf(should_throw, env, &req_wrap_sync, uv_fs_fstat, fd);
++        SyncCallAndThrowIf(should_throw, env, &req_wrap_sync, FStatResult, fd);
+     FS_SYNC_TRACE_END(fstat);
+     if (is_uv_error(err)) {
+       return;
+@@ -1303,7 +1321,7 @@ static void FStat(const FunctionCallbackInfo<Value>& args) {
+     Local<Value> arr = FillGlobalStatsArray(
+         binding_data,
+         use_bigint,
+-        static_cast<const uv_stat_t*>(req_wrap_sync.req.ptr));
++        static_cast<const FSStat*>(req_wrap_sync.req.ptr));
+     args.GetReturnValue().Set(arr);
+   }
+ }
+diff --git a/src/node_file.h b/src/node_file.h
+index 1e88f79..646697b 100644
+--- a/src/node_file.h
++++ b/src/node_file.h
+@@ -14,6 +14,12 @@ namespace fs {
+
+ class FileHandleReadWrap;
+
++#if defined(UV_PLATFORM_KANDELO)
++using FSStat = uv_kandelo_stat64_t;
++#else
++using FSStat = uv_stat_t;
++#endif
++
+ enum class FsStatsOffset {
+   kDev = 0,
+   kMode,
+@@ -156,7 +162,7 @@ class FSReqBase : public ReqWrap<uv_fs_t> {
+
+   virtual void Reject(v8::Local<v8::Value> reject) = 0;
+   virtual void Resolve(v8::Local<v8::Value> value) = 0;
+-  virtual void ResolveStat(const uv_stat_t* stat) = 0;
++  virtual void ResolveStat(const FSStat* stat) = 0;
+   virtual void ResolveStatFs(const uv_statfs_t* stat) = 0;
+   virtual void SetReturnValue(
+       const v8::FunctionCallbackInfo<v8::Value>& args) = 0;
+@@ -213,7 +219,7 @@ class FSReqCallback final : public FSReqBase {
+
+   void Reject(v8::Local<v8::Value> reject) override;
+   void Resolve(v8::Local<v8::Value> value) override;
+-  void ResolveStat(const uv_stat_t* stat) override;
++  void ResolveStat(const FSStat* stat) override;
+   void ResolveStatFs(const uv_statfs_t* stat) override;
+   void SetReturnValue(const v8::FunctionCallbackInfo<v8::Value>& args) override;
+
+@@ -226,12 +232,12 @@ class FSReqCallback final : public FSReqBase {
+
+ template <typename NativeT, typename V8T>
+ void FillStatsArray(AliasedBufferBase<NativeT, V8T>* fields,
+-                    const uv_stat_t* s,
++                    const FSStat* s,
+                     const size_t offset = 0);
+
+ inline v8::Local<v8::Value> FillGlobalStatsArray(BindingData* binding_data,
+                                                  const bool use_bigint,
+-                                                 const uv_stat_t* s,
++                                                 const FSStat* s,
+                                                  const bool second = false);
+
+ template <typename NativeT, typename V8T>
+@@ -250,7 +256,7 @@ class FSReqPromise final : public FSReqBase {
+
+   inline void Reject(v8::Local<v8::Value> reject) override;
+   inline void Resolve(v8::Local<v8::Value> value) override;
+-  inline void ResolveStat(const uv_stat_t* stat) override;
++  inline void ResolveStat(const FSStat* stat) override;
+   inline void ResolveStatFs(const uv_statfs_t* stat) override;
+   inline void SetReturnValue(
+       const v8::FunctionCallbackInfo<v8::Value>& args) override;
+diff --git a/src/node_stat_watcher.cc b/src/node_stat_watcher.cc
+index dc93804..6c81a87 100644
+--- a/src/node_stat_watcher.cc
++++ b/src/node_stat_watcher.cc
+@@ -79,8 +79,8 @@ StatWatcher::StatWatcher(fs::BindingData* binding_data,
+
+ void StatWatcher::Callback(uv_fs_poll_t* handle,
+                            int status,
+-                           const uv_stat_t* prev,
+-                           const uv_stat_t* curr) {
++                           const fs::FSStat* prev,
++                           const fs::FSStat* curr) {
+   StatWatcher* wrap = ContainerOf(&StatWatcher::watcher_, handle);
+   Environment* env = wrap->env();
+   HandleScope handle_scope(env->isolate());
+@@ -122,7 +122,12 @@ void StatWatcher::Start(const FunctionCallbackInfo<Value>& args) {
+
+   // Note that uv_fs_poll_start does not return ENOENT, we are handling
+   // mostly memory errors here.
++#if defined(UV_PLATFORM_KANDELO)
++  const int err =
++      uv_kandelo_fs_poll_start64(&wrap->watcher_, Callback, *path, interval);
++#else
+   const int err = uv_fs_poll_start(&wrap->watcher_, Callback, *path, interval);
++#endif
+   if (err != 0) {
+     args.GetReturnValue().Set(err);
+   }
+diff --git a/src/node_stat_watcher.h b/src/node_stat_watcher.h
+index b4341cd..c026b96 100644
+--- a/src/node_stat_watcher.h
++++ b/src/node_stat_watcher.h
+@@ -26,13 +26,11 @@
+
+ #include "node.h"
+ #include "handle_wrap.h"
++#include "node_file.h"
+ #include "uv.h"
+ #include "v8.h"
+
+ namespace node {
+-namespace fs {
+-class BindingData;
+-}
+
+ class Environment;
+ class ExternalReferenceRegistry;
+@@ -58,8 +56,8 @@ class StatWatcher : public HandleWrap {
+  private:
+   static void Callback(uv_fs_poll_t* handle,
+                        int status,
+-                       const uv_stat_t* prev,
+-                       const uv_stat_t* curr);
++                       const fs::FSStat* prev,
++                       const fs::FSStat* curr);
+
+   uv_fs_poll_t watcher_;
+   const bool use_bigint_;

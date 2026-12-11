@@ -1,5 +1,12 @@
 # libuv loop backend
 
+Revision 13 adds opt-in 64-bit filesystem timestamps through
+`uv_kandelo_fs_stat64`, `uv_kandelo_fs_lstat64`, `uv_kandelo_fs_fstat64`,
+and `uv_kandelo_fs_poll_start64`. The original stat and polling APIs keep
+their layouts and symbols. The new stat requests return `uv_kandelo_stat64_t`
+through `uv_fs_get_ptr`. Release the result with `uv_fs_req_cleanup`.
+Polling callbacks can read the wide results for the duration of the callback.
+
 Revision 10 teaches `uv_resident_set_memory` to read the calling process's
 `/proc/self/status` `VmRSS` line and return that count in bytes. Ordinary Wasm
 has no page table of guest frames. The kernel writes `VmRSS: 0 kB` for a live
@@ -90,6 +97,8 @@ return `UV_EINVAL` for a null output pointer. Mapped ranges and file-cache pages
 do not provide CPU time or residency measurements.
 See the [libuv memory contract](https://github.com/libuv/libuv/blob/v1.52.1/docs/src/misc.rst)
 and the startup batch's source/runtime evidence distinction.
+
+Kandelo uses libuv’s POSIX timestamp conversions for path, symlink and open-descriptor updates. Path operations call `utimensat`; the symlink form passes `AT_SYMLINK_NOFOLLOW`. Descriptor operations use `futimens`. The separate `libuv-fs-timestamps` guest control checks fractional timestamps, dates beyond 2038, and the identity of renamed and unlinked open files on rootfs and tmpfs.
 
 This is an initial event-loop backend, not complete libuv support. OS-specific
 physical-memory/resource/CPU/network-interface reporting remains incomplete.

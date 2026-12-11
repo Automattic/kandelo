@@ -1,0 +1,7 @@
+# Unified diff context lines keep the upstream text exactly, including a
+# blank context line's leading space, so these patch series opt out of
+# whitespace checks. Kept here rather than beside the patches because a file
+# in a package directory changes that package's cache key.
+packages/registry/spidermonkey-core/patches/*.patch -whitespace
+packages/registry/spidermonkey-node/patches/*.patch -whitespace
+packages/registry/node-icu/patches/*.patch -whitespace
