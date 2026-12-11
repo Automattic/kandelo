@@ -14,7 +14,7 @@ const fixturePatches = [
   "0003-main-stat-tables-check-bootstrap-estimate.patch",
 ].map(name => fileURLToPath(new URL("./patches/" + name, import.meta.url)));
 
-export function prepareMariaDbStockSources(scratch: string) {
+function prepareMariaDbStockSources(scratch: string) {
   const source = ensureSourceExtract("mariadb", repoRoot);
   const fixtures = join(scratch, "mysql-test");
   stageMariaDbStockSources(join(source, "mysql-test"), fixtures);
@@ -27,7 +27,7 @@ export function prepareMariaDbStockSources(scratch: string) {
   return { fixtures, charsets: join(source, "sql/share/charsets") };
 }
 
-export function prepareMariaDbStockBrowserImage(imagePath: string, scratch: string): string {
+export function prepareMariaDbStockImage(imagePath: string, scratch: string): string {
   const { fixtures, charsets } = prepareMariaDbStockSources(scratch);
   const builder = process.env.WASM_POSIX_XTASK_BIN;
   const host = builder ? "" : /^host: (.+)$/m.exec(execFileSync("rustc", ["-vV"], { encoding: "utf8" }))?.[1];
