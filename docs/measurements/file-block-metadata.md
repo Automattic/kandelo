@@ -176,11 +176,21 @@ The Erlang ring suite is disabled in the benchmark runner.
 Firefox 159 ran gawk, the Nginx/PHP-FPM cache probe, and the MariaDB
 compressed-table probe successfully. Firefox and Playwright WebKit 27.2
 returned the same block metadata across all five stat calls on both guest
-architectures. WebKit also ran gawk successfully. Its combined wasm32 and
-wasm64 stat run failed to initialize the worker for the wasm64 sample. The
-wasm64 probe passed by itself on develop and the candidate.
+architectures. WebKit also ran gawk successfully. The original combined wasm32
+and wasm64 stat run failed to initialize the worker for the wasm64 sample,
+which passed by itself on develop and the candidate. With the corrected
+preview policy, both architectures passed in two successive rounds on one
+WebKit page.
 
-On WebKit, both app probes stopped at Bash's `fork: Out of memory` before
-starting the service. The same probes hit that failure on develop. These
-correctness checks add coverage for Firefox and WebKit. The paired timing
-results above still cover Node and Chromium.
+On WebKit, the first app probes stopped at Bash's `fork: Out of memory`
+before starting either service, on both revisions. Browser diagnostics
+showed worker script requests blocked by cross-origin embedder policy. In
+a control run, Vite returned `304` responses without the isolation headers
+for revalidated worker scripts, and WebKit reproduced the launch failure.
+The benchmark preview now shares the app server's isolation policy and sends
+a full response for worker requests. Both app probes passed on Node,
+Chromium, Firefox, and WebKit with the same guest memory settings. A child worker
+startup error before fork replay now rolls back the launch with `EAGAIN`.
+
+The Firefox and WebKit runs checked correctness. The paired timing results
+above still cover Node and Chromium.

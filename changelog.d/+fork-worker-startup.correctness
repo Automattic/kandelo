@@ -1,0 +1,1 @@
+`fork()` reports `EAGAIN` when a child worker emits an error before replay. Browser program benchmarks share Kandelo's app serving policy for module workers, so WebKit can launch forked children from the local preview.

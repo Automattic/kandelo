@@ -37,6 +37,15 @@ use crate::signal::{PerThreadSignalState, RtSigEntry, SignalAction, SignalHandle
 use crate::socket::SocketTable;
 use crate::terminal::{NCCS, TerminalState, WinSize};
 
+/// Classify a host launch failure after the ordinary fork child is rolled back.
+pub const fn launch_errno(resource_busy: bool, worker_startup_failed: bool) -> Errno {
+    if resource_busy || worker_startup_failed {
+        Errno::EAGAIN
+    } else {
+        Errno::ENOMEM
+    }
+}
+
 const FORK_MAGIC: u32 = 0x464F524B; // "FORK"
 #[cfg(test)]
 const EXEC_MAGIC: u32 = 0x45584543; // "EXEC"

@@ -16,6 +16,15 @@ this, the project maintains:
 without bumping `ABI_VERSION`.** The check is structural, not a
 convention — CI enforces it.
 
+## Fork worker launch failures
+
+Host adapter 55 adds `kernel_fork_launch_errno(resource_busy,
+worker_startup_failed) -> i32`. After rolling back an ordinary fork launch,
+the host reports whether a resource was temporarily busy and whether the
+child Worker emitted a startup error. Rust returns the guest errno for the
+parent. Rebuild the host and kernel together. Existing guest binaries use
+the same fork interface and keep program ABI 56.
+
 ## File block metadata
 
 Host adapter 54 extends the kernel-host stat record from 96 to 112 bytes.

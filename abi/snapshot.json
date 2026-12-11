@@ -2543,7 +2543,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 54,
+      "required_host_adapter_version": 55,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2722,6 +2722,7 @@
       "kernel_exec_target_read",
       "kernel_exec_target_size",
       "kernel_fork_process",
+      "kernel_fork_launch_errno",
       "kernel_get_cwd",
       "kernel_get_dirfd_path",
       "kernel_get_fd_path",
@@ -2805,7 +2806,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 54,
+    "version": 55,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4422,6 +4423,11 @@
     {
       "kind": "func",
       "name": "kernel_find_listener_fd_by_accept_wake",
+      "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_launch_errno",
       "signature": "(i32,i32) -> (i32)"
     },
     {

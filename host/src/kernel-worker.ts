@@ -306,6 +306,7 @@ import {
 } from "./process-memory";
 import { VforkAddressSpaceBusyError } from "./vfork-lifetime";
 import { readForkContinuationAnchor } from "./fork-continuation";
+import { ForkReplayWorkerStartupError } from "./fork-replay-gate";
 import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE } from "./worker-protocol";
 import {
   PCM_CONTROL,
@@ -24737,8 +24738,11 @@ export class CentralizedKernelWorker {
       });
     }
     if (!this.#isCurrentForkImageWithinKernelEntry(channel, state, entry)) return;
-    const errno = cause instanceof ProcessMemoryRetirementBacklogError
-      || cause instanceof VforkAddressSpaceBusyError ? 11 : 12;
+    const launchErrno = entry.instance.exports.kernel_fork_launch_errno as
+      (resourceBusy: number, workerStartupFailed: number) => number;
+    const resourceBusy = cause instanceof ProcessMemoryRetirementBacklogError
+      || cause instanceof VforkAddressSpaceBusyError;
+    const errno = launchErrno(Number(resourceBusy), Number(cause instanceof ForkReplayWorkerStartupError));
     this.#completeForkWithinKernelEntry(channel, state.origArgs, -1, errno, entry);
   }
 

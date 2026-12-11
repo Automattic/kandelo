@@ -2543,7 +2543,8 @@ pub mod abi {
     /// 53: the host reports each live task's estimated CPU time
     ///     (`host_task_cpu_time`).
     /// 54: host stat and inspection records carry preferred I/O size and allocated blocks.
-    pub const HOST_ADAPTER_VERSION: u32 = 54;
+    /// 55: Rust classifies ordinary fork launch failures reported by the host.
+    pub const HOST_ADAPTER_VERSION: u32 = 55;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -2704,6 +2705,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_exec_target_read"),
         HostAdapterKernelExport::required("kernel_exec_target_size"),
         HostAdapterKernelExport::required("kernel_fork_process"),
+        HostAdapterKernelExport::required("kernel_fork_launch_errno"),
         HostAdapterKernelExport::required("kernel_get_cwd"),
         HostAdapterKernelExport::required("kernel_get_dirfd_path"),
         HostAdapterKernelExport::required("kernel_get_fd_path"),

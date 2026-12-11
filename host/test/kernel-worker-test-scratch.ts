@@ -1,4 +1,4 @@
-import { CH_TOTAL_SIZE } from "../src/generated/abi";
+import { CH_TOTAL_SIZE, ERRNO } from "../src/generated/abi";
 import {
   createKernelEntryGatedInstance,
   KernelEntryGate,
@@ -95,6 +95,8 @@ export function installKernelWorkerTestScratch(
       () => ({
         kernel_take_process_timer_cleanup: defaultTimerCleanup,
         kernel_get_process_exec_generation: defaultExecGeneration,
+        kernel_fork_launch_errno: (busy: number, startup: number) =>
+          busy || startup ? ERRNO.EAGAIN : ERRNO.ENOMEM,
         ...options.kernelExports,
       }),
       () => pointerWidth === 8 ? BigInt(pointer) : pointer,

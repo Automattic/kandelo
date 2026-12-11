@@ -4006,6 +4006,13 @@ pub extern "C" fn kernel_fork_process(parent_pid: u32, caller_tid: u32, mode: u3
     }
 }
 
+/// Return the positive guest errno for two host observations about a failed
+/// ordinary fork launch. The host calls this after releasing the child.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_launch_errno(resource_busy: u32, worker_startup_failed: u32) -> i32 {
+    runtime_core::fork::launch_errno(resource_busy != 0, worker_startup_failed != 0) as i32
+}
+
 /// Handle SYS_SPAWN for `caller_tid` in `parent_pid`: read the target path
 /// and request blob from the caller's memory, refuse a target a launch could
 /// not run before anything changes (`exec_target::probe_spawn_target`), then

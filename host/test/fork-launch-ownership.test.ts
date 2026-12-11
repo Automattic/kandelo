@@ -11,13 +11,14 @@ const implementationPath = implementationRoot
 const {createCentralizedKernelWorkerTestDouble} = await import(implementationPath) as typeof import("../src/kernel-worker");
 import { WASM_PAGE_SIZE } from "../src/constants";
 import { writeForkContinuationAnchor } from "../src/fork-continuation";
+import { ForkReplayWorkerStartupError } from "../src/fork-replay-gate";
 import { FORK_SAVE_BUFFER_SIZE } from "../src/process-memory";
 import { ProcessMemoryCreatorGate } from "../src/process-memory-creator-gate";
 import { EXIT_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
 import { emptyProcessTimerCleanup, installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
 import {
   CHANNEL_STATUS_COMPLETE, CHANNEL_STATUS_PENDING, CH_ARGS, CH_ARG_SIZE,
-  CH_STATUS, CH_SYSCALL, CH_RETURN, CH_ERRNO, CH_SIG_SIGNUM, CH_SIG_SI_CODE, HOST_INTERCEPTED_SYSCALLS, WPK_FORK_LINKED_FRAME_POINTER_WIDTHS,
+  CH_STATUS, CH_SYSCALL, CH_RETURN, CH_ERRNO, CH_SIG_SIGNUM, CH_SIG_SI_CODE, ERRNO, HOST_INTERCEPTED_SYSCALLS, WPK_FORK_LINKED_FRAME_POINTER_WIDTHS,
 } from "../src/generated/abi";
 
 const PARENT = 77;
@@ -172,6 +173,22 @@ describe("fork allocation ownership across asynchronous admission", () => {
       } finally {error.mockRestore();}
     });
   }
+
+  it.each(widths)("%s rolls back a child with a Worker startup error and returns EAGAIN", async (_name, width) => {
+    const reason = new ForkReplayWorkerStartupError("Worker error before replay readiness");
+    const h = makeHarness(() => Promise.reject(reason), width);
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      h.dispatch();
+      await removed(h);
+      expect(h.removed).toHaveBeenCalledExactlyOnceWith(CHILD);
+      expect(h.generations.has(CHILD)).toBe(false);
+      expect(h.completion()).toEqual({ status: CHANNEL_STATUS_COMPLETE, result: -1, errno: ERRNO.EAGAIN });
+      expect(error).toHaveBeenCalledWith(expect.stringContaining(reason.message));
+    } finally {
+      error.mockRestore();
+    }
+  });
 
   it.each(widths)("%s cleans up after the original request already completed", async (_name, width) => {
     const launch = Promise.withResolvers<number[]>();

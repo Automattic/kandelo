@@ -164,6 +164,10 @@ function signatures(
       parameters: [i32, i32, i32],
       result: i32,
     },
+    kernel_fork_launch_errno: {
+      parameters: [i32, i32],
+      result: i32,
+    },
     kernel_ftruncate: {
       parameters: [i32, i64],
       result: i32,
