@@ -2366,6 +2366,17 @@ describe("kernel scratch static contract", () => {
     )).toEqual([{ name: "pid", type: "u32" }]);
   });
 
+  it("keeps the reviewed wake settlement scalar-only", () => {
+    expect(kernelExportSignatureFromSnapshot(
+      abiSnapshotSource,
+      "kernel_settle_wakeup_events",
+    )).toBe("() -> (i32)");
+    expect(rustKernelExportParameters(
+      kernelWasmApiSource,
+      "kernel_settle_wakeup_events",
+    )).toEqual([]);
+  });
+
   it("rejects a same-Wasm-signature pointer-pair reorder", () => {
     const original =
       'pub extern "C" fn kernel_send(fd: i32, buf_ptr: *const u8, ' +
