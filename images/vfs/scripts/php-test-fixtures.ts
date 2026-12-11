@@ -140,6 +140,18 @@ export function preparePhpTestFixtures(
     if (updated !== source) writeFileSync(inodeLinksFixture, updated, "utf8");
   }
 
+  // Native mounts can report high-bit inodes as signed PHP integers. Keep
+  // the access checks and match either sign for the five allowed lookups.
+  const basedirInodeFixture = join(sourceRoot, "tests/security/open_basedir_fileinode.phpt");
+  if (existsSync(basedirInodeFixture)) {
+    const source = readFileSync(basedirInodeFixture, "utf8");
+    const updated = source.replace(
+      /(?:^int\(%d\)\r?\n){5}(?=\*\*\* Finished testing open_basedir configuration \[fileinode\] \*\*\*$)/m,
+      (inodes) => inodes.replaceAll("%d", "%i"),
+    );
+    if (updated !== source) writeFileSync(basedirInodeFixture, updated, "utf8");
+  }
+
   // Socket options can be tested with the bundled HTTP server on localhost.
   const tcpNodelayFixture = join(sourceRoot, "ext/standard/tests/streams/stream_context_tcp_nodelay_fopen.phpt");
   if (existsSync(tcpNodelayFixture)) {

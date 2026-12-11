@@ -12,6 +12,36 @@ import { describe, expect, it } from "vitest";
 import { preparePhpTestFixtures } from "../../images/vfs/scripts/php-test-fixtures";
 
 describe("preparePhpTestFixtures", () => {
+  it("allows signed inodes for permitted lookups while keeping open_basedir denials", () => {
+    const root = mkdtempSync(join(tmpdir(), "kandelo-php-fixtures-basedir-test-"));
+    try {
+      const sourceRoot = join(root, "source");
+      const fixtureDir = join(sourceRoot, "tests/security");
+      const path = join(fixtureDir, "open_basedir_fileinode.phpt");
+      mkdirSync(fixtureDir, { recursive: true });
+      const prefix = [
+        "--FILE--",
+        '<?php require_once "open_basedir.inc"; test_open_basedir("fileinode"); ?>',
+        "--EXPECTF--",
+        "Warning: fileinode(): open_basedir restriction in effect in %s on line %d",
+        "bool(false)",
+        "",
+      ].join("\n");
+      const footer = "*** Finished testing open_basedir configuration [fileinode] ***\n";
+      writeFileSync(path, prefix + "int(%d)\n".repeat(5) + footer, "utf8");
+
+      const fixtureRoot = join(root, "missing-fixtures");
+      preparePhpTestFixtures(sourceRoot, fixtureRoot);
+      const expected = prefix + "int(%i)\n".repeat(5) + footer;
+      expect(readFileSync(path, "utf8")).toBe(expected);
+
+      preparePhpTestFixtures(sourceRoot, fixtureRoot);
+      expect(readFileSync(path, "utf8")).toBe(expected);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("patches and re-signs the wasm32 no-phar fixture exactly once", () => {
     const root = mkdtempSync(join(tmpdir(), "kandelo-php-fixtures-phar-test-"));
     try {
