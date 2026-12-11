@@ -1,0 +1,1 @@
+**Signal handlers on an alternate stack can print.** `SIGSTKSZ`, the size POSIX tells programs to use for a `sigaltstack` stack, is now 16 KiB on Kandelo instead of 8 KiB. A single `printf` needs about 8.4 KiB of stack on WebAssembly, so a handler that printed from an 8 KiB alternate stack crashed with `SIGSEGV`. Programs pick up the new size when they are rebuilt.

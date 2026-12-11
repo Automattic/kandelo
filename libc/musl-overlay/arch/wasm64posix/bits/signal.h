@@ -3,7 +3,11 @@
 
 #if defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
 #define MINSIGSTKSZ 2048
-#define SIGSTKSZ 8192
+/* WHY 16384, as on aarch64 Linux: musl's vfprintf inlines its float
+ * formatter, whose binary128 digit buffer makes every printf call take
+ * about 8.4 KiB of the shadow stack, so a handler that prints from an
+ * 8 KiB alternate stack overflows it and the stack guard raises SIGSEGV. */
+#define SIGSTKSZ 16384
 #endif
 
 /* Wasm has no hardware registers, so mcontext_t is a minimal placeholder.
