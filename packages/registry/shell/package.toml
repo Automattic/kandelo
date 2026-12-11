@@ -35,6 +35,7 @@ depends_on = [
   "zip@3.0",
   "unzip@6.0",
   "lhasa@0.4.0",
+  "which@2.21",
   "tyrquake@0.71.0",
   "lsof@0.1.0",
   "nano@8.0",

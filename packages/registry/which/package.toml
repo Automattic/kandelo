@@ -1,0 +1,25 @@
+kind = "program"
+name = "which"
+version = "2.21"
+# GNU which: prints the full path of the commands the shell would run. The CI
+# base image needs it as Ubuntu has it: Homebrew/actions' setup-homebrew finds
+# brew with `which brew`, and installs Homebrew elsewhere when that fails.
+kernel_abi = 56
+depends_on = []
+
+[source]
+url = "https://ftpmirror.gnu.org/which/which-2.21.tar.gz"
+sha256 = "f4a245b94124b377d8b49646bf421f9155d36aa7614b6ebf83705d3ffc76eaad"
+provider = "archive"
+
+[license]
+spdx = "GPL-3.0-or-later"
+url = "https://git.savannah.gnu.org/cgit/which.git/tree/COPYING"
+
+[build]
+script_path = "packages/registry/which/build-which.sh"
+
+[[outputs]]
+name = "which"
+wasm = "which.wasm"
+fork_instrumentation = "disabled"
