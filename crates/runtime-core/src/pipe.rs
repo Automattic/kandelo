@@ -807,13 +807,19 @@ impl PipeBuffer {
     pub(crate) fn stream_was_reset(&self) -> bool {
         self.stream_reset
     }
-    pub(crate) fn send_urgent(&mut self, byte: u8) -> Result<(), Errno> {
+    pub(crate) fn send_urgent(&mut self, prefix: &[u8], byte: u8) -> Result<usize, Errno> {
         if !self.has_readers() || !self.is_read_end_open() {
             return Err(Errno::EPIPE);
         }
+        // Only the last byte is urgent. A short write accepts the regular
+        // prefix it could queue, so the sender can retry the remaining bytes.
+        let written = self.try_write(prefix)?;
+        if written != prefix.len() {
+            return if written == 0 { Err(Errno::EAGAIN) } else { Ok(written) };
+        }
         self.urgent_byte = Some(byte);
         crate::wakeup::push_urgent(self.pipe_idx);
-        Ok(())
+        Ok(written + 1)
     }
 
     pub(crate) fn has_urgent(&self) -> bool {
@@ -3017,6 +3023,23 @@ mod tests {
 
         pipe.close_read_end();
         assert!(!pipe.is_read_end_open());
+    }
+
+    #[test]
+    fn urgent_stream_write_reports_partial_prefix_and_keeps_urgent_byte_pending() {
+        let mut pipe = PipeBuffer::new(3);
+        let mut bytes = [0; 3];
+
+        assert_eq!(pipe.send_urgent(b"head", b'!'), Ok(3));
+        assert_eq!(pipe.receive_urgent(false), None);
+        assert_eq!(pipe.send_urgent(b"d", b'!'), Err(Errno::EAGAIN));
+        assert_eq!(pipe.read(&mut bytes), 3);
+        assert_eq!(&bytes, b"hea");
+
+        assert_eq!(pipe.send_urgent(b"d", b'!'), Ok(2));
+        assert_eq!(pipe.read(&mut bytes[..1]), 1);
+        assert_eq!(bytes[0], b'd');
+        assert_eq!(pipe.receive_urgent(false), Some(b'!'));
     }
 
     #[test]

@@ -14465,9 +14465,7 @@ pub fn sys_shutdown(
         let is_unix_dgram = sock.domain == SocketDomain::Unix && sock.sock_type == SocketType::Dgram;
         let shut_read = matches!(how, SHUT_RD | SHUT_RDWR) && !sock.shut_rd;
         let shut_write = matches!(how, SHUT_WR | SHUT_RDWR) && !sock.shut_wr;
-        let retain_pipes = sock.is_tcp()
-            && sock.host_net_handle.is_none()
-            && sock.host_connection_id == 0;
+        let retain_pipes = sock.is_tcp() && !sock.has_host_tcp_endpoint();
         if is_unix_dgram && shut_read {
             // A read-shut datagram socket returns EOF without inspecting its
             // queue. Release queued payloads and SCM_RIGHTS backing now.
@@ -14708,7 +14706,12 @@ pub fn sys_send(
     }
 
     if flags & MSG_OOB != 0 {
-        let byte = *buf.last().ok_or(Errno::EINVAL)?;
+        // The host byte stream has no urgent-data channel. Reject the flag
+        // before touching a bridge pipe or signaling a write failure.
+        if sock.has_host_tcp_endpoint() {
+            return Err(Errno::EOPNOTSUPP);
+        }
+        let (&byte, prefix) = buf.split_last().ok_or(Errno::EINVAL)?;
         let send_idx = sock.send_buf_idx;
         if send_idx
             .and_then(|idx| unsafe { crate::pipe::global_pipe_table().get(idx) })
@@ -14722,11 +14725,11 @@ pub fn sys_send(
         let result = send_idx
             .and_then(|idx| unsafe { crate::pipe::global_pipe_table().get_mut(idx) })
             .ok_or(Errno::EPIPE)
-            .and_then(|pipe| pipe.send_urgent(byte));
+            .and_then(|pipe| pipe.send_urgent(prefix, byte));
         if result == Err(Errno::EPIPE) && flags & MSG_NOSIGNAL == 0 {
             proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
         }
-        return result.map(|()| buf.len());
+        return result;
     }
 
     match sock.domain {
@@ -14814,6 +14817,9 @@ pub fn sys_recv(
     }
 
     if flags & MSG_OOB != 0 {
+        if sock.has_host_tcp_endpoint() {
+            return Err(Errno::EOPNOTSUPP);
+        }
         let byte = sock.recv_buf_idx
             .and_then(|idx| unsafe { crate::pipe::global_pipe_table().get_mut(idx) })
             .and_then(|pipe| pipe.receive_urgent(flags & MSG_PEEK != 0))
@@ -15124,7 +15130,7 @@ pub fn sys_setsockopt_linger(
         // transports need a close operation that can abort or drain their
         // own queued bytes before enabled linger can be applied to them.
         if sock.is_tcp()
-            && (sock.host_net_handle.is_some() || sock.host_connection_id != 0
+            && (sock.has_host_tcp_endpoint()
                 || sock.shared_backlog_idx.is_some_and(|idx| unsafe {
                     crate::socket::shared_listener_backlog_table().has_host_connections(idx)
                 }))
@@ -39391,6 +39397,124 @@ pub(crate) mod tests {
         let mut iobuf = [0u8; 4];
         sys_ioctl(&mut proc, &mut host, fd1, 0x8905, &mut iobuf).unwrap();
         assert_eq!(i32::from_le_bytes(iobuf), 0);
+    }
+
+    #[test]
+    fn tcp_msg_oob_delivers_the_regular_prefix_and_one_urgent_byte() {
+        use wasm_posix_shared::socket::*;
+
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let listener = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        let addr = [2, 0, 0x46, 0xa1, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+        sys_bind(&mut proc, &mut host, listener, &addr).unwrap();
+        sys_listen(&mut proc, &mut host, listener, 4).unwrap();
+        let client = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        sys_connect(&mut proc, &mut host, client, &addr).unwrap();
+        let server = sys_accept(&mut proc, &mut host, listener).unwrap();
+
+        assert_eq!(sys_send(&mut proc, &mut host, client, b"head!", MSG_OOB), Ok(5));
+        let mut regular = [0; 4];
+        assert_eq!(sys_recv(&mut proc, &mut host, server, &mut regular, 0), Ok(4));
+        assert_eq!(&regular, b"head");
+        let mut urgent = [0; 1];
+        assert_eq!(sys_recv(&mut proc, &mut host, server, &mut urgent, MSG_OOB), Ok(1));
+        assert_eq!(urgent, [b'!']);
+
+        for fd in [server, client, listener] {
+            sys_close(&mut proc, &mut host, fd).unwrap();
+        }
+    }
+
+    #[test]
+    fn host_delegated_tcp_rejects_msg_oob_on_an_open_stream() {
+        use wasm_posix_shared::signal::SIGPIPE;
+        use wasm_posix_shared::socket::*;
+
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        host.net_connect_result = Ok(());
+        host.net_connect_status_result = Ok(());
+        host.net_send_result = Ok(1);
+        let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        let mut addr = [0; 16];
+        write_sockaddr_in(&mut addr, [192, 0, 2, 1], 80);
+        sys_connect(&mut proc, &mut host, fd, &addr).unwrap();
+
+        assert_eq!(
+            sys_send(&mut proc, &mut host, fd, b"!", MSG_OOB),
+            Err(Errno::EOPNOTSUPP),
+        );
+        assert!(!proc.signals.is_pending(SIGPIPE));
+        host.net_receive_byte = Some(b'B');
+        let mut received = [0];
+        assert_eq!(
+            sys_recv(&mut proc, &mut host, fd, &mut received, MSG_OOB),
+            Err(Errno::EOPNOTSUPP),
+        );
+        assert_eq!(sys_send(&mut proc, &mut host, fd, b"A", 0), Ok(1));
+        assert_eq!(sys_recv(&mut proc, &mut host, fd, &mut received, 0), Ok(1));
+        assert_eq!(received, [b'B']);
+        sys_close(&mut proc, &mut host, fd).unwrap();
+    }
+
+    #[test]
+    fn host_injected_tcp_msg_oob_keeps_bridge_queues_unchanged() {
+        use crate::socket::{PendingConnection, shared_listener_backlog_table};
+        use wasm_posix_shared::signal::SIGPIPE;
+        use wasm_posix_shared::socket::*;
+
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let listener = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        let mut address = [0; 16];
+        write_sockaddr_in(&mut address, [127, 0, 0, 1], 18441);
+        sys_bind(&mut proc, &mut host, listener, &address).unwrap();
+        sys_listen(&mut proc, &mut host, listener, 4).unwrap();
+        let ofd = proc.ofd_table.get(proc.fd_table.get(listener).unwrap().ofd_ref.0).unwrap();
+        let socket_index = (-(ofd.host_handle + 1)) as usize;
+        let backlog = proc.sockets.get(socket_index).unwrap().shared_backlog_idx.unwrap();
+
+        let pipes = unsafe { crate::pipe::global_pipe_table() };
+        let (recv, send) = pipes.alloc_tcp_pair(32).unwrap();
+        let token = pipes.get(recv).unwrap().tcp_connection_id();
+        pipes.get_mut(recv).unwrap().try_write(b"A").unwrap();
+        let backlogs = unsafe { shared_listener_backlog_table() };
+        backlogs.prepare_push(backlog).unwrap();
+        assert!(backlogs.publish_prepared(backlog, PendingConnection {
+            local_addr: [127, 0, 0, 1],
+            peer_addr: [192, 0, 2, 1],
+            peer_addr6: [0; 16],
+            peer_is_ipv6: false,
+            peer_port: 25001,
+            peer_cred: None,
+            recv_pipe_idx: recv,
+            send_pipe_idx: send,
+            host_connection_id: token,
+        }));
+        let accepted = sys_accept(&mut proc, &mut host, listener).unwrap();
+
+        assert_eq!(
+            sys_send(&mut proc, &mut host, accepted, b"head!", MSG_OOB),
+            Err(Errno::EOPNOTSUPP),
+        );
+        assert!(!proc.signals.is_pending(SIGPIPE));
+        let mut received = [0];
+        assert_eq!(
+            sys_recv(&mut proc, &mut host, accepted, &mut received, MSG_OOB),
+            Err(Errno::EOPNOTSUPP),
+        );
+        let pipes = unsafe { crate::pipe::global_pipe_table() };
+        assert_eq!(pipes.get(send).unwrap().available(), 0);
+        assert!(!pipes.get(send).unwrap().has_urgent());
+        assert_eq!(sys_recv(&mut proc, &mut host, accepted, &mut received, 0), Ok(1));
+        assert_eq!(received, [b'A']);
+        assert_eq!(sys_send(&mut proc, &mut host, accepted, b"B", 0), Ok(1));
+        let pipes = unsafe { crate::pipe::global_pipe_table() };
+        assert_eq!(pipes.get(send).unwrap().available(), 1);
+
+        sys_close(&mut proc, &mut host, accepted).unwrap();
+        sys_close(&mut proc, &mut host, listener).unwrap();
     }
 
     #[test]
