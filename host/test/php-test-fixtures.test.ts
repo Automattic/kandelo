@@ -123,6 +123,68 @@ describe("preparePhpTestFixtures", () => {
     }
   });
 
+  it("compares the unsigned inode text without narrowing it to a PHP integer", () => {
+    const root = mkdtempSync(join(tmpdir(), "kandelo-php-fixtures-inode-test-"));
+    try {
+      const sourceRoot = join(root, "source");
+      const fixtureDir = join(sourceRoot, "ext/spl/tests");
+      const fixture = join(fixtureDir, "SplFileInfo_getInode_basic.phpt");
+      const expected = "\n--EXPECT--\nbool(true)\n";
+      mkdirSync(fixtureDir, { recursive: true });
+      writeFileSync(
+        fixture,
+        "--FILE--\nvar_dump($fileInfo->getInode() == (int) $result);" + expected,
+      );
+
+      preparePhpTestFixtures(sourceRoot, root);
+      const updated = readFileSync(fixture, "utf8");
+      expect(updated).toContain(String.raw`preg_match('/^\s*([0-9]+)\s/', $result ?? '', $inode)`);
+      expect(updated).toContain("sprintf('%u', $fileInfo->getInode()) === $inode[1]");
+      expect(updated.endsWith(expected)).toBe(true);
+
+      preparePhpTestFixtures(sourceRoot, root);
+      expect(readFileSync(fixture, "utf8")).toBe(updated);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("checks that both PHP links report the target inode", () => {
+    const root = mkdtempSync(join(tmpdir(), "kandelo-php-fixtures-inode-links-test-"));
+    try {
+      const sourceRoot = join(root, "source");
+      const fixtureDir = join(sourceRoot, "ext/standard/tests/file");
+      const fixture = join(fixtureDir, "fileinode_variation1.phpt");
+      mkdirSync(fixtureDir, { recursive: true });
+      writeFileSync(fixture, [
+        "--FILE--",
+        'fclose( fopen($file_path."/fileinode_variation1.tmp", "w") );',
+        'var_dump( fileinode($file_path."/fileinode_variation1_symlink.tmp") ); //expected true',
+        'var_dump( fileinode($file_path."/fileinode_variation1_link.tmp") );  // expected: true',
+        "--EXPECTF--",
+        "*** Testing fileinode() with links ***",
+        "int(%d)",
+        "int(%d)",
+        "",
+      ].join("\n"));
+
+      preparePhpTestFixtures(sourceRoot, root);
+      const updated = readFileSync(fixture, "utf8");
+      expect(updated).toContain("$targetInode = fileinode($target);");
+      for (const link of ["symlink", "link"]) {
+        expect(updated).toContain(
+          `var_dump(is_int($targetInode) && fileinode($file_path."/fileinode_variation1_${link}.tmp") === $targetInode);`,
+        );
+      }
+      expect(updated).toContain("--EXPECT--\n*** Testing fileinode() with links ***\nbool(true)\nbool(true)\n");
+
+      preparePhpTestFixtures(sourceRoot, root);
+      expect(readFileSync(fixture, "utf8")).toBe(updated);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("declares the PostgreSQL driver required for PDO transaction constants", () => {
     const root = mkdtempSync(join(tmpdir(), "kandelo-php-fixtures-pdo-pgsql-test-"));
     try {

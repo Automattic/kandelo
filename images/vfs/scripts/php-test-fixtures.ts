@@ -106,6 +106,40 @@ export function preparePhpTestFixtures(
     if (updated !== source) writeFileSync(affinityFixture, updated, "utf8");
   }
 
+  // ls prints the inode as unsigned. PHP's signed wasm32 integer can
+  // represent the same inode with its high bit set.
+  const inodeFixture = join(sourceRoot, "ext/spl/tests/SplFileInfo_getInode_basic.phpt");
+  if (existsSync(inodeFixture)) {
+    const source = readFileSync(inodeFixture, "utf8");
+    const updated = source.replace(
+      "var_dump($fileInfo->getInode() == (int) $result);",
+      String.raw`var_dump(preg_match('/^\s*([0-9]+)\s/', $result ?? '', $inode) === 1`
+        + "\n    && sprintf('%u', $fileInfo->getInode()) === $inode[1]);",
+    );
+    if (updated !== source) writeFileSync(inodeFixture, updated, "utf8");
+  }
+
+  // Compare the links with their target inode even when PHP exposes a
+  // high-bit wasm32 inode as a negative integer.
+  const inodeLinksFixture = join(sourceRoot, "ext/standard/tests/file/fileinode_variation1.phpt");
+  if (existsSync(inodeLinksFixture)) {
+    const source = readFileSync(inodeLinksFixture, "utf8");
+    const updated = source
+      .replace(
+        'fclose( fopen($file_path."/fileinode_variation1.tmp", "w") );',
+        '$target = $file_path."/fileinode_variation1.tmp";\nfclose(fopen($target, "w"));\n$targetInode = fileinode($target);',
+      )
+      .replace(
+        /var_dump\( fileinode\(\$file_path\."(\/fileinode_variation1_(?:symlink|link)\.tmp)"\) \);[^\n]*/g,
+        'var_dump(is_int($targetInode) && fileinode($file_path."$1") === $targetInode);',
+      )
+      .replace(
+        "--EXPECTF--\n*** Testing fileinode() with links ***\nint(%d)\nint(%d)",
+        "--EXPECT--\n*** Testing fileinode() with links ***\nbool(true)\nbool(true)",
+      );
+    if (updated !== source) writeFileSync(inodeLinksFixture, updated, "utf8");
+  }
+
   // PostgreSQL supplies the PDO::PGSQL_TRANSACTION_* constants. Declare
   // the driver so the full PHPT inventory can check whether it is available.
   const pdoPgsqlFixture = join(sourceRoot, "ext/pdo_pgsql/tests/transations_deprecations.phpt");
