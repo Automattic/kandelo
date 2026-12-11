@@ -7,8 +7,10 @@ description = "Inserts a shadow-stack lower-and-upper bound check before each __
 publish = false
 
 [dependencies]
+gimli = { version = "0.32.3", default-features = false, features = ["read", "std"] }
 wasmparser = "0.247"
 wasm-encoder = { version = "0.247", features = ["wasmparser"] }
 
 [dev-dependencies]
+wasmprinter = "0.247"
 wat = "1"

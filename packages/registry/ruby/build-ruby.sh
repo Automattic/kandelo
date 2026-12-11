@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Ruby 4.0.5 for wasm32-posix-kernel.
+# Build Ruby (the version in package.toml) for wasm32-posix-kernel.
 #
 # Two-phase build:
 #   1. Host-native miniruby (generates C source files during cross-compilation)
@@ -799,8 +799,7 @@ fi
 # ---------------------------------------------------------------------------
 # sqlite3 gem as a built-in static extension — the first native gem on Kandelo.
 #
-# Ruby here is built --with-static-linked-ext (no runtime .so loading), so a
-# native gem must be linked into ruby.wasm at build time. We compile the SQLite
+# SQLite remains available before any runtime gem installation. We compile the SQLite
 # amalgamation (same distribution the `sqlite` package uses) together with the
 # sqlite3 gem's C extension into one static archive and add it to the static-ext
 # link, so guest code can `require "sqlite3"`. No gem source patches are needed
@@ -862,7 +861,11 @@ STATIC_EXTOBJS="ext/extinit.o ext/continuation/continuation.a ext/date/date_core
 STATIC_ENCOBJS="enc/encinit.o enc/libenc.a enc/libtrans.a"
 STATIC_EXTLIBS="-lyaml -lz -lssl -lcrypto"
 STATIC_LINK_PATHS="-L. -L$SYSROOT/lib -L$ZLIB_PREFIX/lib -L$OPENSSL_PREFIX/lib -L$KANDELO_CONTINUATION_DIR/lib"
-FINAL_RUBY_LDFLAGS="$STATIC_LINK_PATHS"
+# WHY: CRuby's POSIX loader binds extension imports to this executable's
+# Ruby API. The existing archive and builtins remain statically linked.
+# Keep memcmp available to extensions even when Ruby's own calls to it
+# are inlined and the final link would omit it from the static libc archive.
+FINAL_RUBY_LDFLAGS="$STATIC_LINK_PATHS -rdynamic -ldl -Wl,-u,memcmp,--export=memcmp"
 
 echo "==> Relinking Ruby with static extensions and encodings..."
 make -f exts.mk \
@@ -907,7 +910,7 @@ echo "==> Applying wasm-local-root-spill to ruby.wasm..."
 "$ROOT_SPILL" --profile ruby "$BIN_DIR/ruby.wasm" -o "$BIN_DIR/ruby.wasm.roots"
 mv "$BIN_DIR/ruby.wasm.roots" "$BIN_DIR/ruby.wasm"
 echo "==> Applying wasm-fork-instrument to ruby.wasm..."
-"$FORK_INSTRUMENT" "$BIN_DIR/ruby.wasm" -o "$BIN_DIR/ruby.wasm.instr"
+"$FORK_INSTRUMENT" --side-modules=assume-all-entries-fork-returning "$BIN_DIR/ruby.wasm" -o "$BIN_DIR/ruby.wasm.instr"
 mv "$BIN_DIR/ruby.wasm.instr" "$BIN_DIR/ruby.wasm"
 
 # Install stdlib and default RubyGems/Bundler files under the selected guest
@@ -956,6 +959,11 @@ canonicalize_rbconfig_paths() {
 }
 RUBY_ARCH_DIR="$RUBY_LIB_DIR/$RUBY_ARCH"
 canonicalize_rbconfig_paths "$RUBY_ARCH_DIR/rbconfig.rb"
+"$HOST_RUBY" "$SCRIPT_DIR/install-rbconfig.rb" "$RUBY_ARCH_DIR/rbconfig.rb"
+
+grep -q '^#define HAVE_DLOPEN 1$' ".ext/include/$RUBY_ARCH/ruby/config.h"
+test -n "$(find "$RUBY_INSTALL_ROOT/include" -name ruby.h -print -quit)"
+test -n "$(find "$RUBY_INSTALL_ROOT/include" -path '*/ruby/config.h' -print -quit)"
 
 for installed in "$RUBY_ARCH_DIR/rbconfig.rb" "$RUBY_LIB_DIR/rubygems.rb" \
     "$RUBY_INSTALL_ROOT/bin/gem" "$RUBY_INSTALL_ROOT/bin/bundle" "$RUBY_INSTALL_ROOT/bin/irb"; do
@@ -975,6 +983,7 @@ mkdir -p "$RUNTIME_STAGE/usr/lib"
 # still retain the selected guest prefix.
 cp -R "$RUBY_INSTALL_ROOT/lib/ruby" "$RUNTIME_STAGE/usr/lib/ruby"
 cp -R "$RUBY_INSTALL_ROOT/bin" "$RUNTIME_STAGE/usr/bin"
+cp -R "$RUBY_INSTALL_ROOT/include" "$RUNTIME_STAGE/usr/include"
 # Produce a byte-reproducible archive: plain `zip -r` embeds each member's
 # wall-clock mtime, so two builds minutes apart differ even with identical
 # contents. The shared helper normalizes mtimes, entry order, and modes.

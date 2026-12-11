@@ -519,11 +519,13 @@ host/test/rust-backtrace.test.ts	prepared-product
 host/test/rust-c-interop.test.ts	prepared-product
 host/test/rust-compatibility-in-guest.test.ts	prepared-product
 host/test/rust-coverage-in-guest.test.ts	prepared-product
+host/test/rust-crate-ports-in-guest.test.ts	prepared-product
 host/test/rust-debugger.test.ts	prepared-product
 host/test/rust-devtools-in-guest.test.ts	prepared-product
 host/test/rust-first-host-boundary.test.ts	source-only
 host/test/rust-man-pages.test.ts	prepared-product
 host/test/rust-native-dependencies-in-guest.test.ts	prepared-product
+host/test/rust-sdk-crates.test.ts	prepared-product
 host/test/rust-sdk-upgrade.test.ts	prepared-product
 host/test/rust-std-spawn.test.ts	prepared-product
 host/test/rust-std.test.ts	prepared-product

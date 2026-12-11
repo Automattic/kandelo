@@ -21,8 +21,8 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use walrus::{
-    ExportItem, FunctionId, FunctionKind, GlobalId, LocalFunction, LocalId, MemoryId, Module,
-    TagId, ValType,
+    ExportItem, FunctionId, FunctionKind, GlobalId, ImportKind, LocalFunction, LocalId, MemoryId,
+    Module, TagId, ValType,
     ir::{
         AtomicWidth, BinaryOp, Binop, Block, Br, BrTable, Call, CallIndirect, Const, GlobalGet,
         GlobalSet, IfElse, Instr, InstrLocId, InstrSeqId, InstrSeqType, LegacyCatch, LoadKind,
@@ -84,7 +84,8 @@ pub fn spill(input: &[u8], opts: &Options) -> Result<Vec<u8>> {
 
     let mut module =
         Module::from_buffer(input).context("failed to parse input wasm module for root spill")?;
-    let stack_pointer = find_stack_pointer(&module)?;
+    let dylink = module.customs.remove_raw("dylink.0");
+    let stack_pointer = find_stack_pointer(&mut module, dylink.is_some())?;
     let memory = find_wasm32_memory(&module)?;
 
     let targets: Vec<FunctionId> = module
@@ -101,7 +102,21 @@ pub fn spill(input: &[u8], opts: &Options) -> Result<Vec<u8>> {
             .with_context(|| format!("spilling {}", function_name(&module, func_id)))?;
     }
 
-    Ok(module.emit_wasm())
+    let wasm = module.emit_wasm();
+    if let Some(dylink) = dylink {
+        // The loader requires dylink.0 first, while Walrus emits raw custom
+        // sections after the standard sections.
+        let mut leading = wasm_encoder::Module::new();
+        leading.section(&wasm_encoder::CustomSection {
+            name: dylink.name.into(),
+            data: dylink.data.into(),
+        });
+        let mut output = leading.finish();
+        output.extend_from_slice(&wasm[8..]);
+        Ok(output)
+    } else {
+        Ok(wasm)
+    }
 }
 
 fn spill_function(
@@ -1199,19 +1214,35 @@ fn emit_store_local(
     push(out, store_i32(memory, offset), loc());
 }
 
-fn find_stack_pointer(module: &Module) -> Result<GlobalId> {
+fn find_stack_pointer(module: &mut Module, side_module: bool) -> Result<GlobalId> {
+    let imported = module.imports.iter().find_map(|import| match import.kind {
+        ImportKind::Global(id) if import.module == "env" && import.name == "__stack_pointer" => {
+            Some(id)
+        }
+        _ => None,
+    });
     let from_export = module.exports.iter().find_map(|export| match export.item {
         ExportItem::Global(id) if export.name == "__stack_pointer" => Some(id),
         _ => None,
     });
-    let id = from_export.or_else(|| {
+    let id = imported.or(from_export).or_else(|| {
         module
             .globals
             .iter()
             .find(|global| global.name.as_deref() == Some("__stack_pointer"))
             .map(|global| global.id())
     });
-    let id = id.context("mutable i32 `__stack_pointer` global not found")?;
+    let id = match id {
+        Some(id) => id,
+        // A PIC module can have call-bearing functions without allocating any
+        // shadow stack until this pass adds a frame. Use the host's stack.
+        None if side_module => {
+            module
+                .add_import_global("env", "__stack_pointer", ValType::I32, true, false)
+                .0
+        }
+        None => bail!("mutable i32 `__stack_pointer` global not found"),
+    };
     let global = module.globals.get(id);
     ensure!(
         global.ty == ValType::I32 && global.mutable,
