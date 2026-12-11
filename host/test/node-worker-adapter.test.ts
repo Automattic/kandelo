@@ -2,6 +2,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   rmSync,
   writeFileSync,
@@ -143,6 +144,49 @@ describe("NodeWorkerAdapter", () => {
       writeFileSync(entryPath, "export const edited = true;\n");
       expect(resolve()).toBeNull();
     } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("shares one bundle directory among adapters for the same source", () => {
+    const root = mkdtempSync(join(tmpdir(), "kandelo-worker-share-test-"));
+    const sourceDir = join(root, "source");
+    const entryPath = join(sourceDir, "worker-entry.ts");
+    mkdirSync(sourceDir);
+    writeFileSync(entryPath, "export const version = 1;\n");
+
+    const previousTmpdir = process.env.TMPDIR;
+    process.env.TMPDIR = root;
+    try {
+      const resolve = () => (
+        new NodeWorkerAdapter(pathToFileURL(entryPath)) as unknown as {
+          resolveBundledSourceEntry: () => URL | null;
+        }
+      ).resolveBundledSourceEntry();
+      const first = resolve();
+      expect(first).not.toBeNull();
+      expect(resolve()?.href).toBe(first!.href);
+      expect(readFileSync(fileURLToPath(first!), "utf8")).toContain("version = 1");
+      expect(readdirSync(root).filter(name => name.startsWith("kandelo-worker-entry-"))).toHaveLength(1);
+      expect(readdirSync(dirname(fileURLToPath(first!)))).toEqual(["worker-entry.mjs"]);
+
+      // A file someone else left at the predictable path is replaced, not run.
+      writeFileSync(fileURLToPath(first!), "throw new Error('planted');\n");
+      expect(resolve()?.href).toBe(first!.href);
+      expect(readFileSync(fileURLToPath(first!), "utf8")).toContain("version = 1");
+
+      // Changed source gets its own bundle; the earlier one stays usable.
+      writeFileSync(entryPath, "export const version = 2;\n");
+      const second = resolve();
+      expect(second?.href).not.toBe(first!.href);
+      expect(readFileSync(fileURLToPath(second!), "utf8")).toContain("version = 2");
+      expect(existsSync(fileURLToPath(first!))).toBe(true);
+    } finally {
+      if (previousTmpdir === undefined) {
+        delete process.env.TMPDIR;
+      } else {
+        process.env.TMPDIR = previousTmpdir;
+      }
       rmSync(root, { recursive: true, force: true });
     }
   });
