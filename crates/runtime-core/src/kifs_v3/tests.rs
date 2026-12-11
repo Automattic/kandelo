@@ -8,6 +8,7 @@ struct Storage {
     live: Vec<u8>,
     durable: Vec<u8>,
     read_bytes: usize,
+    reads: usize,
     writes: usize,
     bytes_written: usize,
     flushes: usize,
@@ -42,6 +43,7 @@ impl PositionedStorage for Storage {
                 .ok_or(Errno::EIO)?,
         );
         self.read_bytes += output.len();
+        self.reads += 1;
         if let Some(index) = self.corrupt_at_read.and_then(|position| position.checked_sub(offset)) {
             if let Some(byte) = output.get_mut(index) {
                 *byte ^= 1;
@@ -129,6 +131,51 @@ fn compaction_refuses_a_damaged_target_and_an_uncertain_source() {
     volume.storage.flushes_before_failure = Some(1);
     assert_eq!(volume.transaction(|tx| tx.put_block(1, 1, &contents)), Err(Errno::ENOSPC));
     assert!(matches!(volume.compact_into(Storage::default()), Err(Errno::ENOSPC)));
+}
+
+#[test]
+fn checkpoint_scans_coalesce_payload_reads_and_still_validate_data() {
+    const COUNT: usize = BLOCK_BATCH * 4;
+    let mut builder = KifsVolumeBuilder::new(Storage::default(), 256, ID).unwrap();
+    for block in 0..COUNT {
+        builder.push_block(2, block as u64, &[block as u8; BLOCK_BYTES]).unwrap();
+    }
+    let mut source = builder.finish(3).unwrap();
+    source.storage.reads = 0;
+    let mut checkpoint = source.compact_into(Storage::default()).unwrap();
+    assert!(source.storage.reads < COUNT / 2, "{} copy reads", source.storage.reads);
+    assert!(checkpoint.storage.reads < COUNT / 2, "{} verification reads", checkpoint.storage.reads);
+
+    // Reading a later payload from the window still checks that block's
+    // own checksum before accepting it into the target generation.
+    let bad_block = STORAGE_START as usize + BLOCK_BYTES + 17;
+    source.storage.corrupt_at_read = Some(bad_block);
+    assert!(matches!(source.compact_into(Storage::default()), Err(Errno::EIO)));
+    checkpoint.storage.corrupt_at_read = Some(bad_block);
+    assert_eq!(checkpoint.verify(), Err(Errno::EIO));
+}
+
+#[test]
+fn checkpoint_batch_falls_back_to_one_block() {
+    let block = [42; BLOCK_BYTES];
+    let mut storage = Storage::default();
+    storage.write_all_at(STORAGE_START, &block).unwrap();
+    let location = PageRef {
+        number: 0,
+        digest: checksum::digest(&block),
+    };
+    let allowance = crate::io_buffer::IO_MEMORY.usage().0;
+    let _limit = crate::io_buffer::test_budget(allowance + 2 * BLOCK_BYTES);
+    let mut batch = CheckpointReadBatch::new().unwrap();
+    assert_eq!(batch.bytes.len(), BLOCK_BYTES);
+    batch.append(location);
+    assert!(!batch.can_append(location));
+    batch.drain(&mut storage, None, |slot, payload| {
+        assert_eq!(slot, 0);
+        assert_eq!(*payload, block);
+        Ok(())
+    }).unwrap();
+    assert_eq!(storage.reads, 1);
 }
 
 #[test]

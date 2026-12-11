@@ -447,8 +447,9 @@ impl<S: PositionedStorage> KifsVolume<S> {
             metadata_bytes: 0,
         };
         let mut last: Option<EncodedKey> = None;
-        let mut data = IoBuffer::try_filled(BLOCK_BYTES, 0)?;
-        self.scan()?.visit(
+        let mut scan = self.scan()?;
+        let mut payload_reads = CheckpointReadBatch::new()?;
+        scan.visit(
             root.root,
             root.level,
             None,
@@ -465,7 +466,11 @@ impl<S: PositionedStorage> KifsVolume<S> {
                     Key::Inode(inode) if inode >= root.next_inode => return Err(Errno::EIO),
                     Key::Block { .. } => {
                         let location = PageRef::decode(value, leaf)?;
-                        read_block_at(storage, None, None, location, leaf, journal_tail_start, &mut data)?;
+                        check_block_extent(location, leaf)?;
+                        if !payload_reads.can_append(location) {
+                            payload_reads.drain(storage, journal_tail_start, |_, _| Ok(()))?;
+                        }
+                        payload_reads.append(location);
                         found.data_blocks += 1;
                     }
                     _ => {}
@@ -475,6 +480,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
                 Ok(true)
             },
         )?;
+        payload_reads.drain(scan.storage, journal_tail_start, |_, _| Ok(()))?;
         if found != root.usage {
             return Err(Errno::EIO);
         }
@@ -521,50 +527,75 @@ impl<S: PositionedStorage> KifsVolume<S> {
         }
         let mut data = IoBuffer::try_filled(BLOCK_BYTES, 0)?;
         let data: &mut [u8; BLOCK_BYTES] = (&mut *data).try_into().unwrap();
-        self.scan()?.visit(
+        let mut scan = self.scan()?;
+        let mut payload_reads = CheckpointReadBatch::new()?;
+        let mut batch_start = None;
+        let mut emit_batch = |storage: &mut S,
+                              reads: &mut CheckpointReadBatch,
+                              first: Option<(u64, u64)>,
+                              builder: &mut KifsVolumeBuilder<T>,
+                              finish_ranges: bool| -> Result<(), Errno> {
+            if let Some((inode, first_block)) = first {
+                reads.drain(storage, journal_tail_start, |slot, payload| {
+                    let block = first_block + slot as u64;
+                    // Insert buffered allocations in tree order without
+                    // growing the predecessor's in-memory tail.
+                    while let Some(range) = ranges.next_if(|range| range.location() < (inode, block)) {
+                        range.checkpoint_new(builder, data)?;
+                    }
+                    if let Some(range) = ranges.next_if(|range| range.location() == (inode, block)) {
+                        range.overlay_existing(payload)?;
+                    }
+                    if let Some(buffer) = buffered {
+                        buffer.overlay_block(inode, block, payload);
+                    }
+                    builder.push_block(inode, block, payload)
+                })?;
+            }
+            if finish_ranges {
+                for range in ranges.by_ref() {
+                    range.checkpoint_new(builder, data)?;
+                }
+            }
+            Ok(())
+        };
+        scan.visit(
             root.root,
             root.level,
             None,
             Bounds::ALL,
             &mut |storage, leaf, key, value| {
-                match decode_key(key)? {
-                    Key::Block { inode, block } => {
-                        // 2026-11-30: Insert reserved blocks in tree order
-                        // without materializing them in the bounded live tail.
-                        while let Some(range) = ranges.next_if(|entry| entry.location() < (inode, block)) {
-                            range.checkpoint_new(&mut builder, data)?;
-                        }
-                        let location = PageRef::decode(value, leaf)?;
-                        read_block_at(storage, None, None, location, leaf, journal_tail_start, data)?;
-                        if let Some(range) = ranges.next_if(|entry| entry.location() == (inode, block)) {
-                            range.overlay_existing(data)?;
-                        }
-                        if let Some(buffer) = buffered {
-                            buffer.overlay_block(inode, block, data);
-                        }
-                        builder.push_block(inode, block, data)?;
+                let key = decode_key(key)?;
+                if let Key::Block { inode, block } = key {
+                    let location = PageRef::decode(value, leaf)?;
+                    check_block_extent(location, leaf)?;
+                    let follows = batch_start.is_none_or(|(owner, first): (u64, u64)| {
+                        owner == inode && first.checked_add(payload_reads.len as u64) == Some(block)
+                    });
+                    if !follows || !payload_reads.can_append(location) {
+                        emit_batch(storage, &mut payload_reads, batch_start.take(), &mut builder, false)?;
                     }
-                    key @ Key::Inode(inode) => {
-                        if let Some(record) = buffered.and_then(|buffer| buffer.inode(inode)) {
-                            builder.push_metadata(key, &record.encode()?)?;
-                        } else {
-                            builder.push_metadata(key, value)?;
-                        }
-                    }
-                    key @ Key::Dirent { .. } => builder.push_metadata(key, value)?,
-                    key => {
-                        for range in ranges.by_ref() {
-                            range.checkpoint_new(&mut builder, data)?;
-                        }
-                        builder.push_metadata(key, value)?;
+                    batch_start.get_or_insert((inode, block));
+                    payload_reads.append(location);
+                    return Ok(true);
+                }
+
+                // Metadata and reserved extents are emitted in key order
+                // relative to every block in the run already collected.
+                let finish_ranges = !matches!(key, Key::Inode(_) | Key::Dirent { .. });
+                emit_batch(storage, &mut payload_reads, batch_start.take(), &mut builder, finish_ranges)?;
+                if let Key::Inode(inode) = key {
+                    if let Some(record) = buffered.and_then(|buffer| buffer.inode(inode)) {
+                        builder.push_metadata(key, &record.encode()?)?;
+                        return Ok(true);
                     }
                 }
+                builder.push_metadata(key, value)?;
                 Ok(true)
             },
         )?;
-        for range in ranges {
-            range.checkpoint_new(&mut builder, data)?;
-        }
+        emit_batch(scan.storage, &mut payload_reads, batch_start, &mut builder, true)?;
+        drop(payload_reads);
         if builder.usage != expected_usage {
             return Err(Errno::EIO);
         }
@@ -721,6 +752,73 @@ fn record_bytes(key: &[u8], value_length: usize) -> u64 {
     (key.len() + value_length + 6) as u64
 }
 
+/// Coalesce only adjacent, referenced payloads during a checkpoint scan.
+/// Each reference is checked against its containing leaf before admission.
+struct CheckpointReadBatch {
+    bytes: IoBuffer<u8>,
+    locations: [Option<PageRef>; BLOCK_BATCH],
+    len: usize,
+}
+
+impl CheckpointReadBatch {
+    fn new() -> Result<Self, Errno> {
+        let bytes = match IoBuffer::try_filled(BLOCK_BYTES * BLOCK_BATCH, 0) {
+            Err(Errno::ENOMEM) => IoBuffer::try_filled(BLOCK_BYTES, 0)?,
+            result => result?,
+        };
+        Ok(Self {
+            bytes,
+            locations: [None; BLOCK_BATCH],
+            len: 0,
+        })
+    }
+
+    fn can_append(&self, location: PageRef) -> bool {
+        self.len < self.bytes.len() / BLOCK_BYTES
+            && (self.len == 0 || self.locations[self.len - 1].is_some_and(|previous| {
+                previous.number.checked_add(BLOCK_UNITS) == Some(location.number)
+            }))
+    }
+
+    fn append(&mut self, location: PageRef) {
+        debug_assert!(self.can_append(location));
+        self.locations[self.len] = Some(location);
+        self.len += 1;
+    }
+
+    fn drain(
+        &mut self,
+        storage: &mut impl PositionedStorage,
+        journal_tail_start: Option<u64>,
+        mut emit: impl FnMut(usize, &mut [u8; BLOCK_BYTES]) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        if self.len == 0 {
+            return Ok(());
+        }
+        let bytes = &mut self.bytes[..self.len * BLOCK_BYTES];
+        let first = self.locations[0].expect("nonempty checkpoint batch").number;
+        storage.read_exact_at(offset(first)?, bytes)?;
+        for (slot, payload) in bytes.chunks_exact_mut(BLOCK_BYTES).enumerate() {
+            let location = self.locations[slot].expect("admitted checkpoint block");
+            verify_block_payload(location, journal_tail_start, payload)?;
+            emit(slot, payload.try_into().unwrap())?;
+        }
+        self.len = 0;
+        Ok(())
+    }
+}
+
+fn check_block_extent(location: PageRef, end: u64) -> Result<(), Errno> {
+    if location
+        .number
+        .checked_add(BLOCK_UNITS)
+        .is_none_or(|end_of_block| end_of_block > end)
+    {
+        return Err(Errno::EIO);
+    }
+    Ok(())
+}
+
 fn read_block_at(
     storage: &mut impl PositionedStorage,
     appends: Option<&AppendWindow>,
@@ -730,19 +828,21 @@ fn read_block_at(
     journal_tail_start: Option<u64>,
     output: &mut [u8],
 ) -> Result<(), Errno> {
-    if location
-        .number
-        .checked_add(BLOCK_UNITS)
-        .is_none_or(|end_of_block| end_of_block > end)
-    {
-        return Err(Errno::EIO);
-    }
+    check_block_extent(location, end)?;
     if recent.is_some_and(|block| block.copy(location, output)) {
         return Ok(());
     }
     if !appends.is_some_and(|window| window.read(location.number, output)) {
         storage.read_exact_at(offset(location.number)?, output)?;
     }
+    verify_block_payload(location, journal_tail_start, output)
+}
+
+fn verify_block_payload(
+    location: PageRef,
+    journal_tail_start: Option<u64>,
+    output: &[u8],
+) -> Result<(), Errno> {
     let digest = if journal_tail_start.is_some_and(|start| location.number >= start) {
         LIVE_BLOCK_DIGEST
     } else {

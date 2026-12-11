@@ -1,0 +1,1 @@
+Extracting the 89 MiB World Builder archive into a saved Firefox computer completed in 150 seconds. The previous kernel reached the 180-second test deadline. KIFS reads adjacent file blocks together during checkpoints and still verifies every block.
