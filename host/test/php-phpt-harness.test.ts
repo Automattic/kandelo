@@ -650,6 +650,29 @@ $cmd = [
     expect(result.status).toBe("fail");
   });
 
+  it.each([20_000, 120_000])("uses the configured %ims timeout for each PHPT section", async (timeoutMs) => {
+    const runner = new ScriptedRunner({
+      skipif: runResult(),
+      file: runResult({ stdout: "ok" }),
+      clean: runResult(),
+    });
+    const runScript = vi.spyOn(runner, "runScript");
+
+    const result = await runPhpt(
+      phpt({ SKIPIF: "<?php ?>", CLEAN: "<?php ?>" }),
+      runner,
+      new Set(),
+      timeoutMs,
+    );
+
+    expect(result.status).toBe("pass");
+    expect(runScript.mock.calls.map(([opts]) => [opts.kind, opts.timeoutMs])).toEqual([
+      ["skipif", timeoutMs],
+      ["file", timeoutMs],
+      ["clean", timeoutMs],
+    ]);
+  });
+
   it("borks output from CLEAN when the test otherwise passes", async () => {
     const runner = new ScriptedRunner({
       file: runResult({ stdout: "ok" }),
