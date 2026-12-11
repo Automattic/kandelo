@@ -285,11 +285,11 @@ A sentence or two per section can be enough. Add headings for details that
 readers need to find quickly. Before posting, read the description on its
 own and check that it explains what the change means for the people affected.
 
-Use absolute GitHub URLs for repository files in PR descriptions. For a file
-introduced by the PR, use its link in **Files changed** so readers can find it
-before and after a squash merge. For a permalink to the merged file, use the
-squash commit once it exists. Check the destination from the PR description
-before handing it back for review.
+Use absolute GitHub URLs for repository files in PR descriptions. Pin each
+link to a commit already in the history of `develop` or `main`, and verify
+that the file and any section anchor exist at that commit. If the relevant
+content exists only in the PR, summarize it in the description and give the
+file path as plain text. A squash commit is eligible once it lands.
 
 For example, a PR that declares missing image build inputs could read as
 follows.
