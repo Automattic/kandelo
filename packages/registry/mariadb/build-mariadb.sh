@@ -412,7 +412,8 @@ cd "$CROSS_BUILD_DIR"
 # MariaDB's linked checks. Set it for those checks and for my_config.h too.
 # Disable DTrace so CMake does not select the build machine's dtrace.
 SOURCE_PREFIX_MAP="-ffile-prefix-map=$BUILD_STATE_ROOT=/usr/src/kandelo-build/mariadb"
-cmake "$SRC_DIR" \
+CROSS_CONFIGURE_LOG="$CROSS_BUILD_DIR/configure.log"
+if cmake "$SRC_DIR" \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE" \
     -DCMAKE_INSTALL_PREFIX=/usr \
@@ -485,7 +486,13 @@ cmake "$SRC_DIR" \
     -DPLUGIN_PARTITION=STATIC \
     \
     -DHAVE_LLVM_LIBCPP=OFF \
-    2>&1 | tail -40
+    >"$CROSS_CONFIGURE_LOG" 2>&1; then
+    tail -40 "$CROSS_CONFIGURE_LOG"
+else
+    status=$?
+    cat "$CROSS_CONFIGURE_LOG" >&2
+    exit "$status"
+fi
 
 echo "==> CMake configuration complete. Starting build..."
 
