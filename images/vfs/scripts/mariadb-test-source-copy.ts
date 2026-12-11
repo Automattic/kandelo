@@ -115,6 +115,44 @@ function adjustDumpNoBinlogFixture(source: Uint8Array): Uint8Array {
   return new TextEncoder().encode(text.replace(merged, () => streams));
 }
 
+function adjustMysqlClientFixture(source: Uint8Array): Uint8Array {
+  const commands = [
+    ['--exec $MYSQL test 2>&1 < "./main/mysql_delimiter.sql"',
+      '--exec $MYSQL test < "./main/mysql_delimiter.sql"'],
+    ...[
+      String.raw`select 1; \! echo foo; select 0`,
+      String.raw`select 2; \T echo foo; select 0`,
+      String.raw`select 3; \. echo.foo; select 0`,
+    ].map(sql => {
+      const command = `--exec $MYSQL --sandbox -Ne "${sql}"`;
+      return [`${command} 2>&1`, command];
+    }),
+  ];
+  const stdout = "$MYSQLTEST_VARDIR/mysql-client.stdout";
+  const stderr = "$MYSQLTEST_VARDIR/mysql-client.stderr";
+  // Keep the expected bytes of both streams and the preceding --error
+  // assertion. Musl and glibc can flush a merged stdout/stderr pipe in
+  // different orders.
+  let text = Buffer.from(source).toString("latin1");
+  for (const [merged, command] of commands) {
+    const line = `${merged}\n`;
+    const offset = text.indexOf(line);
+    if (offset === -1 || offset !== text.lastIndexOf(line)) {
+      throw new Error("MariaDB mysql no longer has an expected client command");
+    }
+    const streams = [
+      `${command} > "${stdout}" 2> "${stderr}"`,
+      `--cat_file ${stderr}`,
+      `--cat_file ${stdout}`,
+      `--remove_file ${stderr}`,
+      `--remove_file ${stdout}`,
+      "",
+    ].join("\n");
+    text = text.replace(line, () => streams);
+  }
+  return Buffer.from(text, "latin1");
+}
+
 export function useDeterministicMariaDbDumpDnsFixture(source: Uint8Array): Uint8Array {
   // The upstream fixture contains legacy bytes. Latin-1 keeps each byte
   // distinct while the ASCII host and expected diagnostic are rewritten.
@@ -137,6 +175,7 @@ export function useDeterministicMariaDbDumpDnsFixture(source: Uint8Array): Uint8
 function readPortableMainTestSource(path: string): Uint8Array {
   const source = requireRegularTestSource(path);
   const name = basename(path);
+  if (name === "mysql.test") return adjustMysqlClientFixture(source);
   if (name === "mysqldump-no-binlog.test") return adjustDumpNoBinlogFixture(source);
   if (name === "mysqldump.test") return useDeterministicMariaDbDumpDnsFixture(source);
   const plan = hostnameDependentExplainPlans.find(({ test }) => name === `${test}.test`);
@@ -179,7 +218,7 @@ export function stageMariaDbStockSources(mysqlTestDir: string, destination: stri
   });
   // MTR supplies its own service lifecycle, capabilities, and server options.
   // Overlay only the portable assertions that are shared with the image runner.
-  for (const name of ["mysqldump-no-binlog", ...hostnameDependentExplainPlans.map(({ test }) => test)]) {
+  for (const name of ["mysql", "mysqldump-no-binlog", ...hostnameDependentExplainPlans.map(({ test }) => test)]) {
     const test = join("main", `${name}.test`);
     const result = join("main", `${name}.result`);
     writeFileSync(join(destination, test), readPortableMainTestSource(join(mysqlTestDir, test)));

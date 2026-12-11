@@ -22,4 +22,5 @@ commit      = "UNPUBLISHED"
 # Revision 17 also aligns the InnoDB deadlock wait callback signature.
 # Revision 18 enables TLS in the guest server and connector.
 # Revision 19 enables the generic epoll-based thread pool.
-revision    = 19
+# Revision 20 keeps closed client stdout out of the database connection.
+revision    = 20

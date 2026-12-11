@@ -236,6 +236,42 @@ describe("MariaDB test source closure", () => {
     });
   });
 
+  it("compares both client streams and leaves the exit assertions intact", () => {
+    withMariaDbSource((root, stage) => {
+      const delimiter = '--exec $MYSQL test < "./main/mysql_delimiter.sql"';
+      const sandbox = [
+        String.raw`select 1; \! echo foo; select 0`,
+        String.raw`select 2; \T echo foo; select 0`,
+        String.raw`select 3; \. echo.foo; select 0`,
+      ].map(query => `--exec $MYSQL --sandbox -Ne "${query}"`);
+      const source = [
+        '--exec $MYSQL test 2>&1 < "./main/mysql_delimiter.sql"',
+        ...sandbox.flatMap(command => ["--error 1", `${command} 2>&1`]),
+        "SELECT 4;",
+        "",
+      ].join("\n");
+      const fixture = join(root, "main/mysql.test");
+      writeFileSync(fixture, source);
+
+      stageMariaDbTestSources(root, stage, { includeAll: true, curatedTests: [] });
+      const prefix = "$MYSQLTEST_VARDIR/mysql-client";
+      const capture = [
+        `> "${prefix}.stdout" 2> "${prefix}.stderr"`,
+        `--cat_file ${prefix}.stderr`,
+        `--cat_file ${prefix}.stdout`,
+        `--remove_file ${prefix}.stderr`,
+        `--remove_file ${prefix}.stdout`,
+      ].join("\n");
+      expect(readFileSync(join(stage, "main/mysql.test"), "utf8")).toBe([
+        `${delimiter} ${capture}`,
+        ...sandbox.flatMap(command => ["--error 1", `${command} ${capture}`]),
+        "SELECT 4;",
+        "",
+      ].join("\n"));
+      expect(readFileSync(fixture, "utf8")).toBe(source);
+    });
+  });
+
   it("rejects a missing declared curated test", () => {
     withMariaDbSource((root, stage) => {
       unlinkSync(join(root, "main", "selected.test"));
