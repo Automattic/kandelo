@@ -1952,7 +1952,7 @@ async function runPhptAttempt(
         // CLEAN runs with the same pre-test INI baseline as SKIPIF upstream.
         argv: preTestArgv,
         env: envForSection(test, "clean", envWithExtraArgs),
-        timeoutMs: Math.min(timeoutMs, 30_000),
+        timeoutMs,
       });
       const cleanOutput = normalizeOutput(
         clean.output ?? `${clean.stdout}${clean.stderr}`,
