@@ -322,6 +322,19 @@ impl Inode {
             InodeKind::Special(type_bits) => type_bits,
         };
         let size = self.apparent_size();
+        use crate::file_metadata::{REGULAR_IO_SIZE, STREAM_IO_SIZE, filesystem_blocks, memory_blocks};
+        let blocks = match &self.kind {
+            InodeKind::Regular(data) => memory_blocks(data.len() as u64),
+            InodeKind::BaseRegular { source: BaseSource::Image, .. }
+            | InodeKind::PersistentRegular => filesystem_blocks(
+                self.allocated_blocks,
+                crate::kandelo_image_fs::BLOCK_SIZE as u64,
+            ),
+            InodeKind::BaseRegular { source: BaseSource::Host, .. }
+            | InodeKind::LazyMember { .. } => wasm_posix_shared::STAT_BLOCKS_UNKNOWN,
+            // Directory and link contents live in namespace metadata.
+            InodeKind::Dir(_) | InodeKind::Symlink(_) | InodeKind::Special(_) => 0,
+        };
         WasmStat {
             st_dev: ROOTFS_DEV,
             st_ino: self.ino,
@@ -340,6 +353,8 @@ impl Inode {
             // Image and tmpfs special nodes record only their type bits,
             // not a device number, so there is none to report.
             st_rdev: 0,
+            st_blksize: if type_bits == S_IFREG { REGULAR_IO_SIZE } else { STREAM_IO_SIZE },
+            st_blocks: blocks,
         }
     }
 
@@ -14572,10 +14587,17 @@ mod tests {
         for (path, created) in [(b"/created-orphan".as_slice(), true), (b"/big.txt".as_slice(), false)] {
             let baseline = statfs(b"/").unwrap();
             let handle = open(path, O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
+            let before_blocks = fstat(handle).unwrap().st_blocks;
             assert_eq!(write(handle, 9 * 1024 * 1024 * 1024 + 7, b"X", &mut source), Ok(1));
             let named = statfs(b"/").unwrap();
             assert!(named.f_bfree < baseline.f_bfree);
+            let metadata = fstat(handle).unwrap();
+            // The 9 GiB write allocates one block and three levels of indirection.
+            let expected = if created { 0 } else { before_blocks };
+            assert_eq!(metadata.st_blocks, expected + 4 * (4096 / 512));
+            assert_eq!(lstat(path).unwrap().st_blocks, metadata.st_blocks);
             unlink(path).unwrap();
+            assert_eq!(fstat(handle).unwrap().st_blocks, metadata.st_blocks);
             let unlinked = statfs(b"/").unwrap();
             assert_eq!((unlinked.f_bfree, unlinked.f_ffree), (named.f_bfree, named.f_ffree));
             pin_mapping(handle).unwrap();
@@ -16945,10 +16967,18 @@ mod tests {
         assert_eq!(filesystem.allocated_file_blocks(inode), Ok(blocks.to_vec()));
         enable_resizable_persistence(Box::new(storage), digest, &mut source).unwrap();
         let handle = open(b"/base-sparse", O_RDWR, 0, 0, 0).unwrap();
+        let sectors_per_block = 4096 / 512;
+        // Three data blocks, a double-indirect root and two double-indirect leaves.
+        assert_eq!(fstat(handle).unwrap().st_blocks, 6 * sectors_per_block);
         let offset = 20 * 4096 + 3;
         assert_eq!(write(handle, offset, b"X", &mut source), Ok(1));
+        // One additional data block and its single-indirect pointer block.
+        assert_eq!(lstat(b"/base-sparse").unwrap().st_blocks, 8 * sectors_per_block);
         truncate_handle(handle, 256 * 1024 * 1024, &mut source).unwrap();
+        // Shrinking discards both high data blocks and all double-indirect metadata.
+        assert_eq!(fstat(handle).unwrap().st_blocks, 3 * sectors_per_block);
         truncate_handle(handle, size as i64, &mut source).unwrap();
+        assert_eq!(fstat(handle).unwrap().st_blocks, 3 * sectors_per_block);
         assert_eq!(write(handle, (size - 1) as i64, b"Z", &mut source), Ok(1));
         sync_persistence().unwrap();
         release_handle(handle);
@@ -16959,7 +16989,9 @@ mod tests {
         let mut snapshot_source = image_host(&exported);
         load_image(exported.len() as u64, &mut snapshot_source).unwrap();
         let handle = open(b"/base-sparse", O_RDONLY, 0, 0, 0).unwrap();
-        assert_eq!(fstat(handle).unwrap().st_size, size);
+        let stat = fstat(handle).unwrap();
+        assert_eq!(stat.st_size, size);
+        assert_eq!(stat.st_blocks, 6 * sectors_per_block);
         for (position, expected) in [
             (0, b'A'),
             (offset as i64, b'X'),

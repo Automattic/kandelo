@@ -362,6 +362,8 @@ pub fn stat(node: &SysfsNode) -> WasmStat {
         st_ctime_nsec: 0,
         _pad: 0,
         st_rdev: 0,
+        st_blksize: crate::file_metadata::STREAM_IO_SIZE,
+        st_blocks: 0,
     }
 }
 

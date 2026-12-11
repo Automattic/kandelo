@@ -12,11 +12,12 @@ export const capacityProgram = process.env.KANDELO_KIFS_BENCH_GUEST === undefine
   ? resolve(import.meta.dirname, "../../../local-binaries/test-fixtures/wasm32/kifs-capacity.wasm")
   : resolve(process.env.KANDELO_KIFS_BENCH_GUEST);
 export const kifsGuestPath = "/usr/libexec/kandelo/kifs-v3-guest";
+export const kifsGuestProgram = resolve(import.meta.dirname,
+  "../../../local-binaries/test-fixtures/wasm32/kifs-v3-guest.wasm");
 export const kifsGuestSuccess = "KIFS v3 guest read passed";
 const fixtureName = "guest.kifs";
 
 export function buildKifsGuestFixture(directory: string) {
-  const programPath = resolve(import.meta.dirname, "../../../local-binaries/test-fixtures/wasm32/kifs-v3-guest.wasm");
   const moduleBytes = Uint8Array.from(readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm")));
   const filesystem = KandeloImageFs.createPositioned(moduleBytes);
   const identity = Buffer.alloc(32, 0x63);
@@ -40,7 +41,7 @@ export function buildKifsGuestFixture(directory: string) {
     filesystem.registerLazyArchive({ url: zip.url, entries: parseZipCentralDirectory(archive), mountPrefix: "/opt/deferred",
       integrity: { sha256: zip.sha256, bytes: zip.size } });
     filesystem.ensureDirRecursive(kifsGuestPath);
-    filesystem.writeFile(kifsGuestPath, readFileSync(programPath), 0o755);
+    filesystem.writeFile(kifsGuestPath, readFileSync(kifsGuestProgram), 0o755);
     filesystem.stageKifsV3To(target, 256, identity);
   } finally {
     filesystem.reset();

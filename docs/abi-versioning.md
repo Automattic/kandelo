@@ -16,6 +16,28 @@ this, the project maintains:
 without bumping `ABI_VERSION`.** The check is structural, not a
 convention — CI enforces it.
 
+## Fork worker launch failures
+
+Host adapter 55 adds `kernel_fork_launch_errno(resource_busy,
+worker_startup_failed) -> i32`. After rolling back an ordinary fork launch,
+the host reports whether a resource was temporarily busy and whether the
+child Worker emitted a startup error. Rust returns the guest errno for the
+parent. Rebuild the host and kernel together. Existing guest binaries use
+the same fork interface and keep program ABI 56.
+
+## File block metadata
+
+Host adapter 54 extends the kernel-host stat record from 96 to 112 bytes.
+It carries the preferred I/O size at byte 96 and the allocated-block count at
+byte 104. The host import and inspection paths use the versioned
+`wasm_stat_wire` snapshot layout. The existing `marshalled_structs.WasmStat`
+entry records the historical prefix that ABI 56 already binds.
+Rebuild the host and kernel together.
+
+The guest's existing 112-byte stat layout and 256-byte statx layout retain
+their sizes, offsets, and units. Already-linked libc reads the same fields,
+so program ABI 56 and its digest stay unchanged.
+
 ## Task CPU time
 
 Host-adapter 53 adds the kernel import `host_task_cpu_time(pid, tid,

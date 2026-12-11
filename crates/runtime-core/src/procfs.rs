@@ -828,6 +828,8 @@ pub fn procfs_stat(entry: &ProcfsEntry, content_size: u64, follow_symlinks: bool
             st_ctime_nsec: 0,
             _pad: 0,
             st_rdev: 0,
+            st_blksize: crate::file_metadata::STREAM_IO_SIZE,
+            st_blocks: 0,
         };
     }
 
@@ -849,6 +851,8 @@ pub fn procfs_stat(entry: &ProcfsEntry, content_size: u64, follow_symlinks: bool
             st_ctime_nsec: 0,
             _pad: 0,
             st_rdev: 0,
+            st_blksize: crate::file_metadata::STREAM_IO_SIZE,
+            st_blocks: 0,
         };
     }
 
@@ -870,6 +874,8 @@ pub fn procfs_stat(entry: &ProcfsEntry, content_size: u64, follow_symlinks: bool
         st_ctime_nsec: 0,
         _pad: 0,
         st_rdev: 0,
+        st_blksize: crate::file_metadata::STREAM_IO_SIZE,
+        st_blocks: 0,
     }
 }
 
