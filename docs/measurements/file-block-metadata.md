@@ -170,3 +170,17 @@ were not compared on either host. The app probes used the frozen guest
 images after the canonical browser gallery build pulled in a Rust toolchain
 rebuild.
 The Erlang ring suite is disabled in the benchmark runner.
+
+### Firefox and WebKit correctness checks
+
+Firefox 159 ran gawk, the Nginx/PHP-FPM cache probe, and the MariaDB
+compressed-table probe successfully. Firefox and Playwright WebKit 27.2
+returned the same block metadata across all five stat calls on both guest
+architectures. WebKit also ran gawk successfully. Its combined wasm32 and
+wasm64 stat run failed to initialize the worker for the wasm64 sample. The
+wasm64 probe passed by itself on develop and the candidate.
+
+On WebKit, both app probes stopped at Bash's `fork: Out of memory` before
+starting the service. The same probes hit that failure on develop. These
+correctness checks add coverage for Firefox and WebKit. The paired timing
+results above still cover Node and Chromium.
