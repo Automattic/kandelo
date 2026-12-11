@@ -2545,7 +2545,7 @@ pub mod abi {
     ///     (`host_task_cpu_time`).
     /// 54: host stat and inspection records carry preferred I/O size and allocated blocks.
     /// 55: Rust classifies ordinary fork launch failures reported by the host.
-    pub const HOST_ADAPTER_VERSION: u32 = 55;
+    pub const HOST_ADAPTER_VERSION: u32 = 56;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -2806,6 +2806,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_publish_spawn_child"),
         HostAdapterKernelExport::required("kernel_reap_exited_child"),
         HostAdapterKernelExport::required("kernel_remove_process"),
+        HostAdapterKernelExport::required("kernel_report_tcp_peer_reset"),
         HostAdapterKernelExport::optional("kernel_reserve_host_region"),
         HostAdapterKernelExport::optional("kernel_reserve_host_region_at"),
         HostAdapterKernelExport::required("kernel_reset_tcp_connection"),
@@ -3878,7 +3879,7 @@ pub mod abi {
             let mut prev = None;
             for item in items {
                 if let Some(prev) = prev {
-                    assert!(prev < *item, "items must be sorted and unique");
+                    assert!(prev < *item, "expected {prev:?} before {item:?} in the sorted, unique list");
                 }
                 prev = Some(*item);
             }

@@ -17668,6 +17668,28 @@ pub extern "C" fn kernel_reset_tcp_connection(recv: u32, send: u32, token: u32) 
     result
 }
 
+/// Report a transport-observed reset without canceling an established
+/// connection in the accept queue. The bridge can continue writing bytes
+/// already delivered to it until it reports that its receive side is drained.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_report_tcp_peer_reset(
+    recv: u32,
+    send: u32,
+    token: u32,
+    receive_drained: u32,
+) -> i32 {
+    let receive_drained = match receive_drained {
+        0 => false,
+        1 => true,
+        _ => return -(Errno::EINVAL as i32),
+    };
+    let pipes = unsafe { crate::pipe::global_pipe_table() };
+    match pipes.report_tcp_peer_reset(recv as usize, send as usize, token, receive_drained) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
+}
+
 /// Inject a UDP datagram into the kernel's AF_INET SOCK_DGRAM receive path.
 ///
 /// The host virtual-network backend calls this after routing a datagram to a

@@ -5414,10 +5414,10 @@ pub fn sys_read(
                             if n > 0 {
                                 return Ok(n);
                             }
-                            if let Some(error) = pipe.take_stream_error() {
-                                return Err(error);
-                            }
                             if pipe.read_end_has_eof() {
+                                if let Some(error) = pipe.take_stream_error() {
+                                    return Err(error);
+                                }
                                 return Ok(0);
                             }
                             return Err(Errno::EAGAIN);
@@ -17109,7 +17109,7 @@ fn poll_check_depth(
                             if pollfd.events & POLLIN != 0 && (pipe.available() > 0 || pipe.read_end_has_eof()) {
                                 revents |= POLLIN;
                             }
-                            if pipe.stream_was_reset() {
+                            if pipe.stream_was_reset() && pipe.read_end_has_eof() {
                                 revents |= POLLHUP | (pollfd.events & POLLRDHUP);
                             } else if !pipe.is_write_end_open() {
                                 revents |= pollfd.events & POLLRDHUP;
