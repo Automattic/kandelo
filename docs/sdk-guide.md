@@ -1952,6 +1952,38 @@ on, it took 42 minutes with `/usr/local` in the image, where 325 of 367
 compiler runs stayed in the guest, and 11 minutes with `/usr/local` seeded
 from the image, where 7 did (`--version` and similar).
 
+### Building in /tmp
+
+The kernel serves `/tmp` from its own tmpfs, which the host cannot see, so
+a build in `/tmp` (Homebrew builds in `HOMEBREW_TEMP`, which is `/tmp`)
+stays in the guest. Mount a host directory at exactly `/tmp` and the
+kernel gives `/tmp` to it instead:
+
+```ts
+extraMounts: [
+  { mountPoint: "/tmp", hostPath: "/tmp", uid: 1000, gid: 1000, exclusiveNativeWriters: true },
+],
+```
+
+Only `/tmp` can be replaced this way. `/run` and `/dev/shm` hold state
+the kernel owns, and a host directory mounted beneath any of them stays
+hidden by the tmpfs. On a host-backed `/tmp`, as on every host-backed
+mount, permission checks, the sticky bit, `O_EXCL`, FIFOs and AF_UNIX
+sockets behave as on the tmpfs, because the kernel implements them over
+any filesystem. These differ:
+
+- Entries are presented as owned by the mount's `uid` and `gid`, with the
+  native permission bits, including the `/tmp` directory itself; a guest
+  `chown` or `chmod` lasts until the machine stops.
+- A FIFO or socket is a kernel object with an empty regular file at its
+  name on the host. A native program cannot open it, and after the machine
+  stops the file stays behind as a regular file.
+- Files are on the host's disk, not in the kernel's memory, so a large
+  build no longer competes with everything else the machine holds.
+  Every file operation goes to the host.
+- What the guest leaves in `/tmp` stays in the host directory after the
+  machine stops.
+
 ### What the guest sees
 
 The guest process keeps its pid and its parent waits for it as usual. It

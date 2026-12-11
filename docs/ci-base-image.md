@@ -69,16 +69,18 @@ exits with the program's status. A program killed by a signal the shim
 relayed kills the shim with the same signal.
 
 The guest sees these native paths at the same path when they exist:
-`/__w`, `/__e` (read-only), `/__t`, `/github` and `/usr/local`.
+`/__w`, `/__e` (read-only), `/__t`, `/github`, `/tmp` and `/usr/local`.
+The container's `/tmp` takes the place of the kernel's tmpfs there (see
+"Building in /tmp" in the [SDK guide](sdk-guide.md#building-in-tmp)).
 Everything else in the guest root is the guest image, held in memory, and
-is lost when the daemon stops. That includes `/tmp` and `/run`, which the
-kernel's own tmpfs serves in every Kandelo machine.
+is lost when the daemon stops. That includes `/run`, which the kernel's
+own tmpfs serves in every Kandelo machine.
 
 `cc`, `clang` and the other SDK driver programs are delegated to the
 native `kandelo-cc` when every path they use is on a shared path, as they
-are under `/__w` and `/usr/local`. Elsewhere, such as in `/tmp`, they run
-in the guest, which is much slower. The daemon's log records each
-decision.
+are under `/__w`, `/tmp` and `/usr/local`, where Homebrew builds and
+installs. Elsewhere, such as in `/home/maker`, they run in the guest,
+which is much slower. The daemon's log records each decision.
 
 ## Use it in a Dockerfile
 
@@ -87,7 +89,8 @@ these rules:
 
 - Each shell-form `RUN` starts `/bin/sh`, a shim, so it runs in the guest
   as uid 1000 and boots a daemon for that step (a few seconds). Only
-  `/usr/local` reaches the next layer. Install into `/usr/local`.
+  `/usr/local` and `/tmp` reach the next layer. Install into
+  `/usr/local`, and remove what a step leaves in `/tmp`.
 - Do not set `USER`. The native user must stay root: the runner's `docker
   exec` runs as the image's user, and the shim and daemon need
   `/run/kandelo` and the runner's mounts. The guest user is 1000 anyway.
@@ -131,9 +134,9 @@ images/ci-base/runner-replay-test.sh [--homebrew]
 replays what the runner does with a job container: `docker create
 --entrypoint tail` with the runner's mounts and its real Node 24
 externals, the OS check, step scripts run with `docker exec -i ... bash
--e`, `cc` delegated in `/usr/local` and under `/__w` and run in the guest
-in `/tmp`, the runner's Node run natively, and `tar` of a `/usr/local`
-path. `--homebrew` then installs Homebrew into `/usr/local`
+-e`, `cc` delegated in `/usr/local`, in `/tmp` and under `/__w` and run
+in the guest in `/home/maker`, the runner's Node run natively, and `tar`
+of a `/usr/local` path. `--homebrew` then installs Homebrew into `/usr/local`
 as `install.sh` does. The shim's tests (`cargo test -p
 kandelo-guest-shim`) and the daemon's (`host/test/guest-exec-daemon.test.ts`)
 cover the protocol against fakes.

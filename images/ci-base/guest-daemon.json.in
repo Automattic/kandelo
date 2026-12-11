@@ -13,6 +13,7 @@
     { "path": "/__e", "readonly": true },
     { "path": "/__t", "exclusiveNativeWriters": true },
     { "path": "/github", "exclusiveNativeWriters": true },
+    { "path": "/tmp", "exclusiveNativeWriters": true },
     { "path": "/usr/local", "seedFromImage": true, "exclusiveNativeWriters": true }
   ],
   "sdkToolDelegation": {

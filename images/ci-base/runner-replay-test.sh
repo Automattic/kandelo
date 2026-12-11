@@ -217,9 +217,9 @@ expect "a step dies of the signal its shim got" "ready 129" \
   "$(signal_step SIGHUP loop.sh)"
 
 # The SDK's compiler, delegated to the native kandelo-cc when every path
-# is one the native side shares: /usr/local, the container's own
-# directory, and /__w, the runner's bind mount. The guest's /tmp is its
-# own, so a compile there stays in the guest.
+# is one the native side shares: /usr/local and /tmp, the container's own
+# directories, and /__w, the runner's bind mount. The guest's /home/maker
+# is its own, so a compile there stays in the guest.
 cat > "$work/repo/repo/hello.c" <<'EOF'
 #include <stdio.h>
 int main(void) { puts("hello from cc"); return 0; }
@@ -242,8 +242,17 @@ delegated_ms=$(( $(now_ms) - start ))
 expect "that compile was delegated to the native SDK" 1 \
   "$(decisions ' delegated [0-9]+ cc .* ended \{"status":0\}')"
 start="$(now_ms)"
-expect "cc builds and runs a program in the guest's /tmp" "hello from cc" \
-  "$(step cc.sh /tmp/cc-step)"
+expect "cc builds and runs a program in /tmp, where Homebrew builds" \
+  "hello from cc" "$(step cc.sh /tmp/cc-step)"
+tmp_cc_ms=$(( $(now_ms) - start ))
+expect "that compile was delegated too" 2 \
+  "$(decisions ' delegated [0-9]+ cc .* ended \{"status":0\}')"
+expect "the guest's /tmp is the container's" "0061736d" \
+  "$(docker exec "$name" /__e/node24/bin/node -e \
+      'console.log(require("fs").readFileSync("/tmp/cc-step/hello").subarray(0, 4).toString("hex"))')"
+start="$(now_ms)"
+expect "cc builds and runs a program in the guest's /home/maker" "hello from cc" \
+  "$(step cc.sh /home/maker/cc-step)"
 guest_cc_ms=$(( $(now_ms) - start ))
 expect "that compile ran in the guest" 1 "$(decisions ' in guest [0-9]+ cc: ')"
 
@@ -257,7 +266,7 @@ else
   expect "cc builds and runs a program under /__w" "hello from cc 0" "$out $status"
   expect "the program is WebAssembly" "0061736d" \
     "$(head -c 4 "$work/repo/repo/build/hello" | od -An -tx1 | tr -d ' \n')"
-  expect "that compile was delegated too" 2 \
+  expect "that compile was delegated too" 3 \
     "$(decisions ' delegated [0-9]+ cc .* ended \{"status":0\}')"
 fi
 
@@ -280,7 +289,7 @@ expect "docker cp reads /usr/local natively" "local/bin/" \
 
 echo "first exec (daemon boot): ${boot_ms} ms"
 echo "per exec: guest true ${guest_ms} ms, native tail ${native_ms} ms"
-echo "cc step: ${delegated_ms} ms delegated, ${guest_cc_ms} ms in the guest"
+echo "cc step: ${delegated_ms} ms delegated in /usr/local, ${tmp_cc_ms} ms in /tmp, ${guest_cc_ms} ms in the guest"
 echo "image: $(docker image ls --format '{{.Size}}' "$image") unpacked, $(docker image inspect --format '{{.Size}}' "$image" | awk '{printf "%.0f MB", $1 / 1e6}') compressed"
 
 if [ "$homebrew" = 1 ]; then

@@ -123,7 +123,9 @@ export function validateGuestBuildRequest(request: GuestBuildRequest): GuestBuil
     requireNormalizedGuestPath("input guestPath", input.guestPath);
     requireAbsolute("input hostPath", input.hostPath);
     // A mount under a tmpfs prefix would be shadowed by the kernel's tmpfs:
-    // the guest would see an empty directory instead of the input.
+    // the guest would see an empty directory instead of the input. One at
+    // exactly /tmp would instead replace the machine's /tmp with a
+    // read-only input.
     // Kandelo build images link /var/run -> /run and /var/lock -> /run/lock.
     // Foreign mounts are registered by canonical prefix, so a mount through
     // either alias would be unreachable after guest symlink resolution too.

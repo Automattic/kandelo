@@ -95,6 +95,9 @@ struct ScratchMount {
     /// Default limit on regular-file content bytes; `None` is unlimited
     /// beyond kernel memory.
     byte_limit: Option<u64>,
+    /// Whether a host-backed mount at exactly this mount point replaces this
+    /// one (see [`replaced_by_host`]).
+    host_may_replace: bool,
 }
 
 /// A node a mount comes up with: a directory or a device-like file whose
@@ -115,12 +118,17 @@ const NO_LAYOUT: &[LayoutNode] = &[];
 /// Mirror of the `scratch` entries in `host/src/vfs/default-mounts.ts`, plus
 /// the kernel-owned exchange mount, which has no host counterpart.
 const SCRATCH_MOUNTS: &[ScratchMount] = &[
-    ScratchMount { prefix: b"/tmp", mode: 0o1777, uid: 0, gid: 0, st_dev: TMPFS_DEV_BASE, magic: TMPFS_MAGIC, fs_type: "tmpfs", layout: NO_LAYOUT, byte_limit: None },
+    // A host may serve /tmp from its own directory instead, so that tools run
+    // natively on the host see the same files (SDK tool delegation requires
+    // the build directory to be on a host-backed mount). /tmp has no layout
+    // and nothing mounted beneath it, so the host filesystem can stand in for
+    // it whole; the other scratch mounts carry kernel-owned state.
+    ScratchMount { prefix: b"/tmp", mode: 0o1777, uid: 0, gid: 0, st_dev: TMPFS_DEV_BASE, magic: TMPFS_MAGIC, fs_type: "tmpfs", layout: NO_LAYOUT, byte_limit: None, host_may_replace: true },
     // /var/log and /var/tmp belong to the persistent root filesystem. /run
     // starts with directory metadata supplied by the image, never its files.
     // The rootfs journal also bounds /var/log, so a machine cannot be filled
     // by its own logs; see `rootfs::VAR_LOG_BYTE_LIMIT`.
-    ScratchMount { prefix: b"/run", mode: 0o755, uid: 0, gid: 0, st_dev: TMPFS_DEV_BASE + 3, magic: TMPFS_MAGIC, fs_type: "tmpfs", layout: RUN_LAYOUT, byte_limit: None },
+    ScratchMount { prefix: b"/run", mode: 0o755, uid: 0, gid: 0, st_dev: TMPFS_DEV_BASE + 3, magic: TMPFS_MAGIC, fs_type: "tmpfs", layout: RUN_LAYOUT, byte_limit: None, host_may_replace: false },
     // POSIX shared memory. Sticky and world-writable like `/tmp`, and served
     // here for the same reason: the kernel owns `/` and every other scratch
     // prefix, so `/dev/shm` is tmpfs like the rest. `MAP_SHARED` mappings of
@@ -128,7 +136,7 @@ const SCRATCH_MOUNTS: &[ScratchMount] = &[
     // coherent by the kernel's shared-mapping table
     // (`memory::SharedMappingTable`), which pins the inode (`pin_mapping`) and
     // watches its content generation (`content_generation`).
-    ScratchMount { prefix: b"/dev/shm", mode: 0o1777, uid: 0, gid: 0, st_dev: TMPFS_DEV_BASE + 4, magic: TMPFS_MAGIC, fs_type: "tmpfs", layout: NO_LAYOUT, byte_limit: None },
+    ScratchMount { prefix: b"/dev/shm", mode: 0o1777, uid: 0, gid: 0, st_dev: TMPFS_DEV_BASE + 4, magic: TMPFS_MAGIC, fs_type: "tmpfs", layout: NO_LAYOUT, byte_limit: None, host_may_replace: false },
     // Kandelo exchange (`crate::exchange`): files moving into and out of the
     // machine. Kernel-owned; the host mounts nothing here.
     ScratchMount {
@@ -141,12 +149,32 @@ const SCRATCH_MOUNTS: &[ScratchMount] = &[
         fs_type: "kandelo-exchange",
         layout: EXCHANGE_LAYOUT,
         byte_limit: Some(crate::exchange::DEFAULT_BYTE_LIMIT),
+        host_may_replace: false,
     },
 ];
 
-/// Mount descriptions for procfs, derived from the routing registry.
+/// Mount descriptions for procfs, derived from the routing registry. A scratch
+/// mount the host replaced is not mounted.
 pub(crate) fn mounts() -> impl Iterator<Item = (&'static [u8], u64, &'static str)> {
-    SCRATCH_MOUNTS.iter().map(|mount| (mount.prefix, mount.st_dev, mount.fs_type))
+    mounts_with(crate::rootfs::is_foreign_mount_point)
+}
+
+fn mounts_with(
+    is_foreign_mount_point: impl Fn(&[u8]) -> bool,
+) -> impl Iterator<Item = (&'static [u8], u64, &'static str)> {
+    SCRATCH_MOUNTS
+        .iter()
+        .filter(move |mount| !replaced_by_host(mount, &is_foreign_mount_point))
+        .map(|mount| (mount.prefix, mount.st_dev, mount.fs_type))
+}
+
+/// Whether the host mounted its own filesystem at exactly this scratch mount's
+/// mount point (an `extraMounts` entry), and this mount allows that.
+/// The host mount then serves the whole prefix, as a filesystem mounted over
+/// `/tmp` does on Linux. A host mount elsewhere under a scratch prefix, or at
+/// a scratch mount that does not allow it, stays hidden beneath the tmpfs.
+fn replaced_by_host(mount: &ScratchMount, is_foreign_mount_point: impl Fn(&[u8]) -> bool) -> bool {
+    mount.host_may_replace && is_foreign_mount_point(mount.prefix)
 }
 
 // Protected boot-lifetime state for the OS's connected-name publisher. Use the
@@ -785,10 +813,16 @@ pub fn owns_path(path: &[u8]) -> bool {
 }
 
 /// Whether the in-kernel tmpfs currently claims authority over a path: tmpfs is
-/// enabled AND the path is within a scratch mount. The syscall dispatch gates
-/// every path-op interception on this.
+/// enabled AND the path is within a scratch mount the host has not replaced
+/// (see [`replaced_by_host`]). The syscall dispatch gates every path-op
+/// interception on this.
 pub fn claims_path(path: &[u8]) -> bool {
-    is_enabled() && owns_path(path)
+    is_enabled() && claims_path_with(path, crate::rootfs::is_foreign_mount_point)
+}
+
+fn claims_path_with(path: &[u8], is_foreign_mount_point: impl Fn(&[u8]) -> bool) -> bool {
+    match_mount(path)
+        .is_some_and(|(index, _)| !replaced_by_host(&SCRATCH_MOUNTS[index], is_foreign_mount_point))
 }
 
 /// Whether a host handle names an open tmpfs regular file.
@@ -2814,6 +2848,30 @@ mod tests {
         assert!(!owns_path(b"/var/tmp"));
         assert!(!owns_path(b"/var/run"));
         assert!(!owns_path(b"/var")); // /var itself is not a scratch mount
+    }
+
+    #[test]
+    fn a_host_mount_at_tmp_replaces_the_tmpfs_there_and_nowhere_else() {
+        let none = |_: &[u8]| false;
+        assert!(claims_path_with(b"/tmp/build/a.o", none));
+        assert!(mounts_with(none).any(|(path, _, _)| path == b"/tmp"));
+
+        // The host mounted its own directory at every scratch mount point.
+        let all = |path: &[u8]| SCRATCH_MOUNTS.iter().any(|mount| mount.prefix == path);
+        assert!(!claims_path_with(b"/tmp", all));
+        assert!(!claims_path_with(b"/tmp/build/a.o", all));
+        assert!(!mounts_with(all).any(|(path, _, _)| path == b"/tmp"));
+        // The others carry kernel-owned state and stay the kernel's.
+        for path in [&b"/run/kandelo/hosts-connected"[..], b"/dev/shm/sem.x", b"/run/kandelo/exchange/inbox"] {
+            assert!(claims_path_with(path, all), "{}", core::str::from_utf8(path).unwrap());
+        }
+        assert_eq!(mounts_with(all).count(), SCRATCH_MOUNTS.len() - 1);
+
+        // A host mount beneath /tmp, or one whose name merely starts with
+        // /tmp, does not take /tmp.
+        let nested = |path: &[u8]| path == b"/tmp/data" || path == b"/tmpdata";
+        assert!(claims_path_with(b"/tmp/data/x", nested));
+        assert!(claims_path_with(b"/tmp/x", nested));
     }
 
     #[test]

@@ -131,7 +131,9 @@ replace a placement review or prove that every installed application treats
 products; no kernel ABI change or migration of saved user images is implied.
 
 The default mounts keep `/var/log` and `/var/tmp` on the root image and its
-persistent overlay. `/tmp` and `/run` are scratch filesystems. At boot the
+persistent overlay. `/tmp` and `/run` are scratch filesystems; a host may
+serve `/tmp` from a filesystem it mounts there instead (see "Building in /tmp" in the
+[SDK guide](sdk-guide.md#building-in-tmp)). At boot the
 kernel copies the image's directory layout and uid/gid/mode beneath `/run`
 into its fresh scratch filesystem; files, sockets and symlinks are omitted.
 This preserves user and service runtime directories without restoring stale
@@ -144,7 +146,8 @@ the [worker publication contract](architecture.md).
 Guest-build input mounts must use canonical paths outside scratch filesystems.
 The build runner rejects `/tmp`, `/run`, and the standard `/var/run` and
 `/var/lock` aliases, including their descendants, because guest path resolution
-would hide those host-backed inputs beneath scratch storage. This validation
+would hide those host-backed inputs beneath scratch storage, or, for an input
+at exactly `/tmp`, give the machine a read-only `/tmp`. This validation
 does not resolve arbitrary symlinks in custom images.
 
 SDK-prepared shared-memory implementations live in `/usr/libexec/kandelo/memory-group/<source-sha256>/program.wasm`. Producers declare these through normal package output settings; images install their lazy archives without a guest catalog. Ordinary command paths retain their original executable identities; explicitly opted-in execution binds a compatible implementation through retained descriptors.
