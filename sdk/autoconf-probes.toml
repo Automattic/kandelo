@@ -81,6 +81,10 @@ name = "patch"
 args = ["--disable-nls"]
 
 [[package]]
+name = "php"
+args = ["--disable-all", "--disable-rpath", "--disable-cgi", "--disable-phpdbg", "--enable-cli", "--enable-fpm", "--enable-ftp", "--without-valgrind", "--without-pcre-jit", "--disable-fiber-asm", "--disable-zend-signals"]
+
+[[package]]
 name = "sed"
 args = ["--disable-nls"]
 
