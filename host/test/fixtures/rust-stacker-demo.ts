@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -15,6 +15,12 @@ export interface RustStackerDemo {
   /** The project's Cargo.lock before and after the build. */
   readonly lockBefore: string;
   readonly lockAfter: string;
+  /** What wasm32posix-cargo printed on stderr while building. */
+  readonly buildLog: string;
+  /** The build's record of the ports it used. */
+  readonly record: string;
+  /** Runs wasm32posix-cargo with these arguments in the project. */
+  cargo(args: string[]): { stdout: string; stderr: string };
   cleanup(): void;
 }
 
@@ -30,16 +36,26 @@ export function buildRustStackerDemo(): RustStackerDemo {
   try {
     const lock = join(PROJECT, "Cargo.lock");
     const lockBefore = readFileSync(lock, "utf8");
-    execFileSync("bash", [join(REPO_ROOT, "sdk/bin/wasm32posix-cargo"), "build", "--release", "--locked"], {
-      cwd: PROJECT,
-      env: { ...process.env, CARGO_TARGET_DIR: buildRoot },
-      stdio: "pipe",
-      maxBuffer: 64 * 1024 * 1024,
-    });
+    const cargo = (args: string[]) => {
+      const run = spawnSync("bash", [join(REPO_ROOT, "sdk/bin/wasm32posix-cargo"), ...args], {
+        cwd: PROJECT,
+        env: { ...process.env, CARGO_TARGET_DIR: buildRoot },
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      if (run.status !== 0) {
+        throw new Error(`wasm32posix-cargo ${args.join(" ")} exited ${run.status}\n${run.stderr}`);
+      }
+      return { stdout: run.stdout, stderr: run.stderr };
+    };
+    const build = cargo(["build", "--release", "--locked"]);
     return {
       program: join(buildRoot, TARGET, "release", "kandelo-stacker-demo.wasm"),
       lockBefore,
       lockAfter: readFileSync(lock, "utf8"),
+      buildLog: build.stderr,
+      record: readFileSync(join(buildRoot, "kandelo-sdk-crates", "ports.txt"), "utf8"),
+      cargo,
       cleanup,
     };
   } catch (error) {

@@ -207,6 +207,7 @@ export interface InitMessage {
     hostPath: string;
     readonly?: boolean;
     exclusiveNativeWriters?: boolean;
+    nativePermissions?: boolean;
     uid?: number;
     gid?: number;
   }>;

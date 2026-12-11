@@ -164,6 +164,8 @@ mod tests {
             st_uid: 0, st_gid: 0, st_size: 0, st_atime_sec: 0,
             st_atime_nsec: 0, st_mtime_sec: 0, st_mtime_nsec: 0,
             st_ctime_sec: 0, st_ctime_nsec: 0, _pad: 0, st_rdev: 0,
+            st_blksize: 0,
+            st_blocks: 0,
         }
     }
     #[test]

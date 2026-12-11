@@ -21,7 +21,8 @@
       "record_completion_wire",
       "select_bitmap_channel",
       "wait_completion_wire",
-      "wakeup_event_wire"
+      "wakeup_event_wire",
+      "wasm_stat_wire"
     ],
     "program": [
       "channel_buffers",
@@ -2553,7 +2554,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 54,
+      "required_host_adapter_version": 56,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2722,6 +2723,7 @@
       "kernel_exec_target_prepare",
       "kernel_exec_target_read",
       "kernel_exec_target_size",
+      "kernel_fork_launch_errno",
       "kernel_fork_process",
       "kernel_get_cwd",
       "kernel_get_dirfd_path",
@@ -2806,7 +2808,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 54,
+    "version": 56,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4428,6 +4430,11 @@
     {
       "kind": "func",
       "name": "kernel_find_listener_fd_by_accept_wake",
+      "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_launch_errno",
       "signature": "(i32,i32) -> (i32)"
     },
     {
@@ -14977,5 +14984,97 @@
         "name": "waitComplete"
       }
     ]
+  },
+  "wasm_stat_wire": {
+    "fields": [
+      {
+        "name": "st_dev",
+        "offset": 0,
+        "span": 8
+      },
+      {
+        "name": "st_ino",
+        "offset": 8,
+        "span": 8
+      },
+      {
+        "name": "st_mode",
+        "offset": 16,
+        "span": 4
+      },
+      {
+        "name": "st_nlink",
+        "offset": 20,
+        "span": 4
+      },
+      {
+        "name": "st_uid",
+        "offset": 24,
+        "span": 4
+      },
+      {
+        "name": "st_gid",
+        "offset": 28,
+        "span": 4
+      },
+      {
+        "name": "st_size",
+        "offset": 32,
+        "span": 8
+      },
+      {
+        "name": "st_atime_sec",
+        "offset": 40,
+        "span": 8
+      },
+      {
+        "name": "st_atime_nsec",
+        "offset": 48,
+        "span": 8
+      },
+      {
+        "name": "st_mtime_sec",
+        "offset": 56,
+        "span": 8
+      },
+      {
+        "name": "st_mtime_nsec",
+        "offset": 64,
+        "span": 8
+      },
+      {
+        "name": "st_ctime_sec",
+        "offset": 72,
+        "span": 8
+      },
+      {
+        "name": "st_ctime_nsec",
+        "offset": 80,
+        "span": 4
+      },
+      {
+        "name": "_pad",
+        "offset": 84,
+        "span": 4
+      },
+      {
+        "name": "st_rdev",
+        "offset": 88,
+        "span": 8
+      },
+      {
+        "name": "st_blksize",
+        "offset": 96,
+        "span": 8
+      },
+      {
+        "name": "st_blocks",
+        "offset": 104,
+        "span": 8
+      }
+    ],
+    "size": 112,
+    "unknown_blksize": 4294967295,
+    "unknown_blocks": "18446744073709551615"
   }
 }

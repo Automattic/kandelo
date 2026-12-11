@@ -14,7 +14,7 @@ Since Rust GPU slice 6 Task 6 (ruling H8) the runner takes the package's
 own grouped outputs: the guest image holds each ordinary executable at
 `/bin` and its `shared_memory_from` output where the shell composer
 installs one, and the runner launches the ordinary path into a memory
-group that has the GPU, on a kgpu display machine (until host adapter 54
+group that has the GPU, on a kgpu display machine (until host adapter 56
 with `executionBackend: "memory-group"`, since then with a `memoryGroup`
 launch attribute). A launch
 whose process is not a group participant fails the run. Both suites run

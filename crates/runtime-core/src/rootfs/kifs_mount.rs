@@ -790,6 +790,7 @@ impl PersistentInodeMetadata {
 }
 
 pub(super) fn stat(inode: u64, record: InodeRecord) -> WasmStat {
+    use crate::file_metadata::{REGULAR_IO_SIZE, STREAM_IO_SIZE, filesystem_blocks};
     WasmStat {
         st_dev: ROOTFS_DEV,
         st_ino: inode,
@@ -806,6 +807,9 @@ pub(super) fn stat(inode: u64, record: InodeRecord) -> WasmStat {
         st_ctime_nsec: record.changed.nanoseconds,
         st_rdev: record.device,
         _pad: 0,
+        st_blksize: if record.mode & S_IFMT == S_IFREG { REGULAR_IO_SIZE } else { STREAM_IO_SIZE },
+        // The v3 index pages are shared and charged to the volume.
+        st_blocks: filesystem_blocks(record.data_blocks, crate::kifs_v3::BLOCK_BYTES as u64),
     }
 }
 

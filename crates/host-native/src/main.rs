@@ -307,6 +307,13 @@ fn link_kernel(
             0
         },
     )?;
+    // The single-process runner has no per-task CPU sampler. Report this
+    // through the import so process exit can finish its accounting.
+    linker.func_wrap(
+        "env",
+        "host_task_cpu_time",
+        |_pid: u32, _tid: u32, _user: u32, _system: u32| -> i32 { -(Errno::ENOSYS as i32) },
+    )?;
     linker.func_wrap(
         "env",
         "host_proc_validate_range",

@@ -971,6 +971,7 @@ async function buildVirtualPlatformIO(
     hostPath: string;
     readonly?: boolean;
     exclusiveNativeWriters?: boolean;
+    nativePermissions?: boolean;
     uid?: number;
     gid?: number;
   }>,
@@ -1000,6 +1001,7 @@ async function buildVirtualPlatformIO(
     mountPoint: m.mountPoint,
     backend: new HostFileSystem(m.hostPath, m.mountPoint, {
       exclusiveNativeWriters: m.exclusiveNativeWriters,
+      nativePermissions: m.nativePermissions,
       uid: m.uid,
       gid: m.gid,
     }),

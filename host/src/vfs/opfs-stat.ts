@@ -45,7 +45,10 @@ export function writeOpfsStatResult(
   numeric[7] = stat.ctimeMs;
 }
 
-/** Deserialize the exact OPFS stat identity and numeric metadata. */
+/**
+ * Deserialize OPFS metadata. OPFS provides file length. The Rust KIFS
+ * filesystem accounts for its own allocated blocks above this transport.
+ */
 export function readOpfsStatResult(
   buffer: SharedArrayBuffer,
   offset: number,

@@ -59,6 +59,10 @@ export interface StatResult {
   uid: number;
   gid: number;
   size: number;
+  rdev?: number | bigint;
+  blksize?: number;
+  /** Exact allocation in 512-byte units. Absent when the backend cannot observe it. */
+  blocks?: number | bigint;
   atimeMs: number;
   mtimeMs: number;
   ctimeMs: number;

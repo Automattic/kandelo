@@ -1,9 +1,10 @@
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { closeSync, copyFileSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { expect, it } from "vitest";
+import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { NodeKernelHost } from "../src/node-kernel-host";
-import { buildKifsGuestFixture, capacityProgram, kifsGuestPath, kifsGuestSuccess } from "./fixtures/kifs-v3-guest";
+import { buildKifsGuestFixture, capacityProgram, kifsGuestPath, kifsGuestProgram, kifsGuestSuccess } from "./fixtures/kifs-v3-guest";
 
 import { compareSavedShell, requireSavedShellSpeedTarget, savedShellComputer, type ShellBootPhase } from "./fixtures/kifs-saved-shell-workload";
 import { readSavedShellPrograms, savedLibraryKifsFormat, shellMeasurementFormat, shellWatchComparison,
@@ -94,6 +95,46 @@ it("preserves guest file and directory identities across namespace changes and r
     rmSync(directory, { recursive: true, force: true });
   }
 }, 120_000);
+
+it("reports the native allocation of a far-offset write on a Node directory mount", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "kandelo-host-blocks-"));
+  try {
+    const { kernel } = readSavedShellPrograms(capacityProgram);
+    const nativePath = join(directory, "sparse");
+    const fd = openSync(nativePath, "wx");
+    try {
+      writeSync(fd, new Uint8Array([9]), 0, 1, 1024 * 1024);
+    } finally {
+      closeSync(fd);
+    }
+    const native = statSync(nativePath, { bigint: true });
+    const image = KandeloImageFs.create();
+    let rootfsImage: Uint8Array;
+    try {
+      image.ensureDirRecursive(kifsGuestPath);
+      image.writeFile(kifsGuestPath, readFileSync(kifsGuestProgram), 0o755);
+      rootfsImage = await image.saveImage();
+    } finally {
+      image.reset();
+    }
+    const host = new NodeKernelHost({
+      rootfsImage,
+      extraMounts: [{ mountPoint: "/foreign", hostPath: directory }],
+    });
+    try {
+      await host.init(Uint8Array.from(kernel).buffer);
+      const { exit } = await host.spawnFromVfs(kifsGuestPath, [
+        kifsGuestPath, "native-blocks", "/foreign/sparse",
+        String(native.blksize), String(native.blocks),
+      ], { uid: 0, gid: 0 });
+      expect(await exit).toBe(0);
+    } finally {
+      await host.destroy();
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}, 30_000);
 
 const count = shellWorkloadCount();
 it.skipIf(count === undefined)("creates small files on a 1 GiB staged package shell and reopens it", async () => {

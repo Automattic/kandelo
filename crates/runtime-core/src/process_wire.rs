@@ -716,17 +716,21 @@ pub fn write_siginfo(
 pub fn write_statx(bytes: &mut [u8], stat: &WasmStat) -> Result<(), Errno> {
     require_len_mut(bytes, 256)?;
     bytes.fill(0);
-    write_u32(bytes, 0, 0x07ff)?; // STATX_BASIC_STATS
-    write_u32(bytes, 4, 4096)?;
+    const BASIC_STATS: u32 = 0x07ff;
+    const BLOCKS: u32 = 0x0400;
+    let blocks_known = stat.st_blocks != wasm_posix_shared::STAT_BLOCKS_UNKNOWN;
+    let mask = if blocks_known { BASIC_STATS } else { BASIC_STATS & !BLOCKS };
+    write_u32(bytes, 0, mask)?;
+    write_u32(bytes, 4, stat.st_blksize)?;
     write_u32(bytes, 16, stat.st_nlink)?;
     write_u32(bytes, 20, stat.st_uid)?;
     write_u32(bytes, 24, stat.st_gid)?;
     bytes[28..30].copy_from_slice(&(stat.st_mode as u16).to_le_bytes());
     write_u64(bytes, 32, stat.st_ino)?;
     write_u64(bytes, 40, stat.st_size)?;
-    // Preserve the existing logical-length estimate; allocated block reporting
-    // remains the separate gap documented in docs/posix-status.md (#928).
-    write_u64(bytes, 48, stat.st_size.div_ceil(512))?;
+    if blocks_known {
+        write_u64(bytes, 48, stat.st_blocks)?;
+    }
     write_u64(bytes, 64, stat.st_atime_sec as u64)?;
     write_u32(bytes, 72, stat.st_atime_nsec)?;
     write_u64(bytes, 96, stat.st_ctime_sec as u64)?;
@@ -742,11 +746,7 @@ pub fn write_statx(bytes: &mut [u8], stat: &WasmStat) -> Result<(), Errno> {
 }
 
 /// Serialize the complete guest-native stat record.
-///
-/// WHY: [`WasmStat`] is the kernel/host canonical metadata record and stops at
-/// `st_ctime_nsec`. A stat syscall instead returns musl's larger native
-/// `struct kstat`; copying only the canonical prefix would publish reused
-/// kernel-scratch bytes as rdev/block metadata.
+
 pub fn write_stat(bytes: &mut [u8], stat: &WasmStat) -> Result<(), Errno> {
     require_len_mut(bytes, process_layout::stat::SIZE as usize)?;
     bytes.fill(0);
@@ -764,7 +764,12 @@ pub fn write_stat(bytes: &mut [u8], stat: &WasmStat) -> Result<(), Errno> {
     write_u32(bytes, MTIME_NSEC_OFFSET as usize, stat.st_mtime_nsec)?;
     write_u64(bytes, CTIME_SEC_OFFSET as usize, stat.st_ctime_sec)?;
     write_u32(bytes, CTIME_NSEC_OFFSET as usize, stat.st_ctime_nsec)?;
-    write_u64(bytes, RDEV_OFFSET as usize, stat.st_rdev)
+    write_u64(bytes, RDEV_OFFSET as usize, stat.st_rdev)?;
+    write_u32(bytes, BLKSIZE_OFFSET as usize, stat.st_blksize)?;
+    if stat.st_blocks != wasm_posix_shared::STAT_BLOCKS_UNKNOWN {
+        write_u64(bytes, BLOCKS_OFFSET as usize, stat.st_blocks)?;
+    }
+    Ok(())
 }
 
 pub fn read_sched_param(bytes: &[u8]) -> Result<NativeSchedParam, Errno> {
@@ -1319,6 +1324,8 @@ mod tests {
             st_ctime_nsec: 0x4142_4344,
             _pad: 0,
             st_rdev: 0x5152_5354_5556_5758,
+            st_blksize: 16384,
+            st_blocks: 16,
         }
     }
 
@@ -1375,17 +1382,39 @@ mod tests {
             read_u64(bytes, process_layout::stat::RDEV_OFFSET as usize).unwrap(),
             stat.st_rdev
         );
-        assert!(
-            bytes[process_layout::stat::BLKSIZE_OFFSET as usize..]
-                .iter()
-                .all(|byte| *byte == 0),
-            "unsupported blksize/blocks and their padding must be initialized"
-        );
+        use process_layout::stat::{BLKSIZE_OFFSET, BLOCKS_OFFSET};
+        assert_eq!(read_u32(bytes, BLKSIZE_OFFSET as usize).unwrap(), stat.st_blksize);
+        assert_eq!(read_u64(bytes, BLOCKS_OFFSET as usize).unwrap(), stat.st_blocks);
+        assert_eq!(&bytes[BLKSIZE_OFFSET as usize + 4..BLOCKS_OFFSET as usize], &[0; 4]);
 
         let mut short = alloc::vec![0; size - 1];
         assert_eq!(write_stat(&mut short, &stat), Err(Errno::EINVAL));
         let mut long = alloc::vec![0; size + 1];
         assert_eq!(write_stat(&mut long, &stat), Err(Errno::EINVAL));
+    }
+
+    #[test]
+    fn stat_and_statx_share_block_metadata_and_statx_flags_unknown_allocation() {
+        for blocks in [0, 16, wasm_posix_shared::STAT_BLOCKS_UNKNOWN] {
+            let stat = WasmStat { st_blocks: blocks, ..sample_stat() };
+            let mut native = [0x5a; process_layout::stat::SIZE as usize];
+            let mut extended = [0x5a; 256];
+            write_stat(&mut native, &stat).unwrap();
+            write_statx(&mut extended, &stat).unwrap();
+            let known = blocks != wasm_posix_shared::STAT_BLOCKS_UNKNOWN;
+            assert_eq!(read_u32(&extended, 0).unwrap() & 0x0400 != 0, known);
+            assert_eq!(read_u32(&extended, 4).unwrap(), stat.st_blksize);
+            assert_eq!(
+                read_u32(&native, process_layout::stat::BLKSIZE_OFFSET as usize).unwrap(),
+                stat.st_blksize
+            );
+            let expected = if known { blocks } else { 0 };
+            assert_eq!(read_u64(&extended, 48).unwrap(), expected);
+            assert_eq!(
+                read_u64(&native, process_layout::stat::BLOCKS_OFFSET as usize).unwrap(),
+                expected
+            );
+        }
     }
 
     #[test]

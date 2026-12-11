@@ -14,7 +14,7 @@ export function registerShellRustSdkManifest(
   includes: (dependency: string) => boolean = () => true,
 ): void {
   const schema: { required: string[]; optional: string[] } = JSON.parse(readFileSync(
-    new URL("../../../sdk/guest-rust/src/sdk-components.json", import.meta.url), "utf8",
+    new URL("../../../crates/kandelo-rustc/src/sdk-components.json", import.meta.url), "utf8",
   ));
   const allowed = new Set([...schema.required, ...schema.optional]);
   const components = new Map<string, string>();

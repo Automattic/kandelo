@@ -4,6 +4,7 @@ import {
   commitForkReplayGate,
   createForkReplayGate,
   ForkReplayGateCoordinator,
+  ForkReplayWorkerStartupError,
   observeForkReplayWorker,
   retireForkReplayWorker,
   waitForForkReplayRetirement,
@@ -160,6 +161,7 @@ describe("fork replay Worker lifecycle observer", () => {
       fire: (worker: ReturnType<typeof observed>["worker"]) =>
         worker.simulateError(new Error("worker crashed")),
       diagnostic: /worker crashed/,
+      startupFailure: true,
     },
     {
       label: "Worker exit event",
@@ -167,11 +169,14 @@ describe("fork replay Worker lifecycle observer", () => {
         worker.simulateExit(9),
       diagnostic: /code=9/,
     },
-  ])("cancels on $label before readiness", async ({ fire, diagnostic }) => {
+  ])("cancels on $label before readiness", async ({ fire, diagnostic, startupFailure }) => {
     const { coordinator, worker } = observed();
     const waiting = coordinator.waitUntilReady();
     fire(worker);
     await expect(waiting).rejects.toThrow(diagnostic);
+    if (startupFailure) {
+      await expect(waiting).rejects.toBeInstanceOf(ForkReplayWorkerStartupError);
+    }
     expect(coordinator.currentPhase).toBe("cancelled");
     expect(Atomics.load(new Int32Array(coordinator.gate), 0)).toBe(-1);
   });

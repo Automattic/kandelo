@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).with_name("rust-sdk-manifest.py")
-SCHEMA = SCRIPT.resolve().parents[3] / "sdk/guest-rust/src/sdk-components.json"
+SCHEMA = SCRIPT.resolve().parents[3] / "crates/kandelo-rustc/src/sdk-components.json"
 REQUIRED = json.loads(SCHEMA.read_text())["required"]
 
 

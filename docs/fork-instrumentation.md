@@ -360,16 +360,16 @@ It is deliberately a generous sanity check: the estimate reserves the full
 frame-slot allowance at every active control level, even for a function that
 only writes one slot. Normal memory savings come from retaining one function
 and its active control states, then discarding them. Explicit smaller budgets
-remain available to library callers and resource-failure tests. Deep structured
-control uses temporary native stack segments through `stacker` on the same
-analysis thread. Segments are acquired only when needed and released on return;
-they do not retain module instruction IR or alter the guest stack. In the
-in-guest build `stacker` cannot read the thread's stack limit, so every
-outermost walk starts on a fresh segment, and nested walks switch again only
-when that segment runs low. The SDK's `psm` port publishes each segment as the
-thread's shadow-stack window, as the
-[SDK guide](sdk-guide.md#why-an-8-mib-main-thread-stack) requires. A 2,000-level
-fixture runs with precise frame tracking on a 256 KiB calling thread stack.
+remain available to library callers and resource-failure tests. The sink
+evaluator walks deep structured control with an explicit stack of suspended
+regions and instruction runs, not by recursion, so its call depth does not grow
+with nesting. LLVM nests thousands of switch labels in ordinary functions, and
+inside Kandelo the engine's own call stack cannot grow with the linear-memory
+stack: a recursive walk exhausted WebKit's while preparing an ordinary Rust
+test binary (see
+[engine call-stack exhaustion](future-improvements.md#engine-call-stack-exhaustion-is-still-uncatchable)).
+A 2,000-level fixture runs with precise frame tracking on a 256 KiB calling
+thread stack.
 Work includes state copies and fixed-point revisits; its default is a generous
 runaway-analysis check. Aggregate passes allow sixteen trillion units, leaving
 room for nested specialization while a caller's allowance is reserved. Both

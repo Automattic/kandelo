@@ -16,7 +16,7 @@ this, the project maintains:
 without bumping `ABI_VERSION`.** The check is structural, not a
 convention — CI enforces it.
 
-## Host adapter 54: kernel-owned memory groups
+## Host adapter 56: kernel-owned memory groups
 
 The kernel creates memory groups and decides which one a launch runs in
 ([reference](shared-memory-groups.md#creating-joining-and-ending-groups)).
@@ -66,6 +66,28 @@ changed. Rebuild the kernel and host together.
 The kernel manifest requires an exact adapter version, so an old host and a
 new kernel refuse each other at boot instead of running with one side's
 assumptions.
+
+## Fork worker launch failures
+
+Host adapter 55 adds `kernel_fork_launch_errno(resource_busy,
+worker_startup_failed) -> i32`. After rolling back an ordinary fork launch,
+the host reports whether a resource was temporarily busy and whether the
+child Worker emitted a startup error. Rust returns the guest errno for the
+parent. Rebuild the host and kernel together. Existing guest binaries use
+the same fork interface and keep program ABI 56.
+
+## File block metadata
+
+Host adapter 54 extends the kernel-host stat record from 96 to 112 bytes.
+It carries the preferred I/O size at byte 96 and the allocated-block count at
+byte 104. The host import and inspection paths use the versioned
+`wasm_stat_wire` snapshot layout. The existing `marshalled_structs.WasmStat`
+entry records the historical prefix that ABI 56 already binds.
+Rebuild the host and kernel together.
+
+The guest's existing 112-byte stat layout and 256-byte statx layout retain
+their sizes, offsets, and units. Already-linked libc reads the same fields,
+so program ABI 56 and its digest stay unchanged.
 
 ## Task CPU time
 
@@ -369,7 +391,7 @@ leave the program baseline unchanged.
 
 ## Descriptor-backed SDK group variants
 
-(Host adapter 54 replaced this export with
+(Host adapter 56 replaced this export with
 `kernel_launch_exec_target_bind_image(pid, target, image)`, which takes the
 group from the kernel's own launch decision. The binding rules below are
 unchanged.)
@@ -378,7 +400,7 @@ Host-adapter 26 adds optional `kernel_group_exec_target_bind_image(pid, target, 
 
 ## Optional initial grouped path validation
 
-(Removed by host adapter 54: the kernel now decides the group of an initial
+(Removed by host adapter 56: the kernel now decides the group of an initial
 launch itself. This section records the capability as it was.)
 
 `kernel_initial_group_exec_target_admit(pid, target, expectedAbi, out, capacity,

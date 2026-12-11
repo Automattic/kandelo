@@ -90,6 +90,8 @@ impl HostIO for MutableHost {
             st_ctime_sec: 0,
             st_ctime_nsec: 0,
             st_rdev: 0,
+            st_blksize: 0,
+            st_blocks: 0,
             _pad: 0,
         })
     }

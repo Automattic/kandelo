@@ -5,7 +5,13 @@ import { describe, expect, it } from "vitest";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { createRustCargoImage, resolveRustCargoArtifacts } from "./fixtures/rust-cargo";
 import { rustCompilerEnv } from "./fixtures/rust-compiler";
-import { exerciseRustCratePorts, RUST_CRATE_PORT_FIXTURE_FILES } from "./fixtures/rust-crate-ports";
+import {
+  exerciseRustCratePorts,
+  RUST_CRATE_PORT_FIXTURE_FILES,
+  RUST_CRATE_PORT_NOTICES,
+  RUST_CRATE_PORT_RECORD,
+  RUST_CRATE_PORT_TREE,
+} from "./fixtures/rust-crate-ports";
 import { rustSourceFixtureFiles } from "./fixtures/rust-native-dependency-source";
 
 // The browser twin is apps/browser-demos/test/rust-crate-ports-in-guest.spec.ts.
@@ -29,8 +35,11 @@ describe.skipIf(!available)("Rust crate ports inside Kandelo", () => {
     });
     try {
       await host.init(Uint8Array.from(kernel!).buffer);
-      const { result } = await exerciseRustCratePorts(host, rustCompilerEnv);
+      const { result, record, tree } = await exerciseRustCratePorts(host, rustCompilerEnv);
       expect(result.stdout).toContain("psm stack switches kept 10 marks");
+      for (const notice of RUST_CRATE_PORT_NOTICES) expect(result.stderr).toContain(notice);
+      for (const row of RUST_CRATE_PORT_RECORD) expect(record).toContain(row);
+      for (const shown of RUST_CRATE_PORT_TREE) expect(tree.stdout).toContain(shown);
     } finally {
       await host.destroy();
       rmSync(work, { recursive: true, force: true });

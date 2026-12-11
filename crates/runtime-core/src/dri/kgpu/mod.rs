@@ -2580,7 +2580,7 @@ fn with_retired<R>(f: impl FnOnce(&mut Vec<u32>) -> R) -> R {
 mod tests {
     use super::*;
     use crate::memory_group::physical::{HostMemory, PhysicalMemory};
-    use crate::memory_group::{ImageLayout, MemoryGroupId, MemoryGroupLimits};
+    use crate::memory_group::{ImageLayout, MemoryGroupId};
     use crate::wait_park::Completion as Decision;
     use alloc::vec;
     use wasm_posix_shared::kgpu::{

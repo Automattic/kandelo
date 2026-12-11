@@ -93,6 +93,9 @@ const processRetirements = new WeakMap<Error, {
   completion: Promise<void>;
 }>();
 
+/** A Worker transport failed before the child could complete fork replay. */
+export class ForkReplayWorkerStartupError extends Error {}
+
 /** Called by the exact process-exit owner after publishing its teardown.
  * A Worker exit event alone cannot authorize abandoning a fork transaction. */
 export function retireForkReplayWorker(worker: WorkerHandle, completion: Promise<void>): boolean {
@@ -249,9 +252,10 @@ export function observeForkReplayWorker(
   };
 
   const onError = (error: Error): void => {
-    protocolFailure(
-      `Worker error before replay readiness: ${error.message || String(error)}`,
-    );
+    coordinator.cancel(new ForkReplayWorkerStartupError(
+      `${coordinator.context}: Worker error before replay readiness: ${error.message || String(error)}`,
+      { cause: error },
+    ));
   };
   const onExit = (code: number): void => {
     protocolFailure(`Worker exited before replay readiness (code=${code})`);

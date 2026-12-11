@@ -1,0 +1,22 @@
+[package]
+name = "kandelo-rustc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The Kandelo SDK's Rust entry points (rustc, cargo, rustdoc, clippy-driver), shared by the build machine and Kandelo itself"
+publish = false
+
+[dependencies]
+libc = "0.2"
+serde_json = "=1.0.149"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+wasm-artifact = { path = "../wasm-artifact" }
+
+[build-dependencies]
+serde_json = "=1.0.149"
+sha2 = "0.10"
+wasm-posix-program-abi = { path = "../program-abi" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("kandelo"))'] }

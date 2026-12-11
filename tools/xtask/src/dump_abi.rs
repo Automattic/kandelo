@@ -3788,6 +3788,17 @@ fn render_ts_module() -> String {
         "export const STRUCT_SIZE_WASM_STAT = {} as const;\n",
         size_of::<shared::WasmStat>()
     ));
+    for (name, offset) in [
+        ("RDEV", offset_of!(shared::WasmStat, st_rdev)),
+        ("BLKSIZE", offset_of!(shared::WasmStat, st_blksize)),
+        ("BLOCKS", offset_of!(shared::WasmStat, st_blocks)),
+    ] {
+        out.push_str(&format!("export const WASM_STAT_{name}_OFFSET = {offset} as const;\n"));
+    }
+    out.push_str(&format!(
+        "export const WASM_STAT_BLKSIZE_UNKNOWN = {} as const;\nexport const WASM_STAT_BLOCKS_UNKNOWN = {}n;\n",
+        shared::STAT_BLKSIZE_UNKNOWN, shared::STAT_BLOCKS_UNKNOWN,
+    ));
     out.push_str(&format!(
         "export const STRUCT_SIZE_WASM_DIRENT = {} as const;\n",
         size_of::<shared::WasmDirent>()
@@ -4928,6 +4939,10 @@ fn declared_snapshot_sections() -> Sections {
     s.add(Program, "channel_scalar_contract", channel_scalar_contract());
 
     s.add(Program, "marshalled_structs", marshalled_structs());
+    let mut stat_wire = wasm_stat_layout(true);
+    stat_wire["unknown_blksize"] = json!(shared::STAT_BLKSIZE_UNKNOWN);
+    stat_wire["unknown_blocks"] = json!(shared::STAT_BLOCKS_UNKNOWN.to_string());
+    s.add(KernelHost, "wasm_stat_wire", stat_wire);
     s.add(Program, "clipboard_device_abi", clipboard_device_abi());
     s.add(Program, "oss_source_abi", oss_source_abi());
     // The shared PCM ring between the kernel and the host's audio output.
@@ -6847,6 +6862,28 @@ fn channel_signal_area() -> Value {
     Value::Object(m.into_iter().collect())
 }
 
+fn wasm_stat_layout(full: bool) -> Value {
+    use shared::WasmStat;
+    macro_rules! fields {
+        ($($field:ident),+ $(,)?) => {
+            [$((stringify!($field), offset_of!(WasmStat, $field))),+]
+        };
+    }
+
+    let mut fields = fields![
+        st_dev, st_ino, st_mode, st_nlink, st_uid, st_gid, st_size,
+        st_atime_sec, st_atime_nsec, st_mtime_sec, st_mtime_nsec,
+        st_ctime_sec, st_ctime_nsec, _pad, st_rdev,
+    ].to_vec();
+    let size = if full {
+        fields.extend(fields![st_blksize, st_blocks]);
+        size_of::<WasmStat>()
+    } else {
+        offset_of!(WasmStat, st_rdev) + size_of::<u64>()
+    };
+    build_struct_layout(size, fields)
+}
+
 fn marshalled_structs() -> Value {
     use shared::dri::{
         WpkDrmBindForeignTexture, WpkDrmExportImage, WpkDrmImportImage, WpkDrmEventVblank, WpkDrmGemClose, WpkDrmGetCap,
@@ -6862,7 +6899,7 @@ fn marshalled_structs() -> Value {
     use shared::pcm::PcmSharedControl;
     use shared::{
         WasmDirent,
-        WasmEpollEvent, WasmFlock, WasmPollFd, WasmRusageWire, WasmStat, WasmStatfs,
+        WasmEpollEvent, WasmFlock, WasmPollFd, WasmRusageWire, WasmStatfs,
         WasmSysvMessageHeader, WasmTimespec,
     };
 
@@ -6928,26 +6965,10 @@ fn marshalled_structs() -> Value {
             ],
         ),
     );
-    structs.insert(
-        "WasmStat".into(),
-        struct_layout!(WasmStat {
-            st_dev,
-            st_ino,
-            st_mode,
-            st_nlink,
-            st_uid,
-            st_gid,
-            st_size,
-            st_atime_sec,
-            st_atime_nsec,
-            st_mtime_sec,
-            st_mtime_nsec,
-            st_ctime_sec,
-            st_ctime_nsec,
-            _pad,
-            st_rdev,
-        }),
-    );
+    // ABI 56 digested the old kernel-host prefix as a program struct.
+    // Keep deriving those original fields from their real offsets. The
+    // complete kernel-host record evolves separately under host_adapter.
+    structs.insert("WasmStat".into(), wasm_stat_layout(false));
     structs.insert(
         "WasmDirent".into(),
         struct_layout!(WasmDirent {

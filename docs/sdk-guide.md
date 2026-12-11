@@ -791,7 +791,7 @@ check into programs that cannot fork. Fork-capable programs, and programs
 linked with raw clang against the Kandelo libc, get it when they are prepared
 (`scripts/run-wasm-fork-instrument.sh`). An assignment that already has the
 check keeps it, so a program that passes through both steps, such as every
-Rust binary `wasm32posix-cargo` builds, has one check per assignment.
+Rust binary the SDK's rustc links, has one check per assignment.
 Preparation also instruments some programs the link step guarded: one that
 maps side modules (rustc and the clang tools do) and a side module itself.
 It removes their checks before instrumenting, because its optimizer would
@@ -1957,6 +1957,19 @@ files its command names as outputs, and only while the guest process that
 ran it waits for it, as a guest tool would write them. The promise holds as
 long as no guest process appends to a file a delegated tool is writing at
 the same time, which a guest tool writing that file would make a race too.
+
+A guest's `chmod`, and the mode of each file it creates, normally stay in
+the kernel's memory: the native files stay owner-only and their modes never
+change. `nativePermissions` also writes the guest's permission bits to the
+native files, for a directory that outlives the kernel, such as the [CI
+base image](ci-base-image.md)'s `/usr/local`, which becomes the next image
+layer. Only the read, write and execute bits pass: the guest still sees
+the mount's `uid` and `gid` as every file's owner, the native owner keeps
+read and write access (and search on directories), and set-id and sticky
+bits stay guest-only. Leave it off for a directory that is yours, such as
+a checkout: with it, guest code can make a file it writes there executable
+on the host (a Git hook, a script on your `PATH`), or make your existing
+files readable or writable by other users.
 
 The [guest build runner](package-management.md#building-inside-kandelo)
 turns it on with `kandelo_guest_build --delegate-sdk-tools`, which builds

@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { NodeKernelHost } from "../host/src/node-kernel-host";
+import { crossOriginIsolationHeaders, forceFreshDevWorkerResponses } from "../apps/browser-demos/vite/worker-isolation";
 import { tryResolveBinary } from "../host/src/binary-resolver";
 import { ensureDirRecursive, hasVfsErrorCode } from "../host/src/vfs/image-helpers";
 import { ERRNO } from "../host/src/generated/abi";
@@ -84,10 +85,9 @@ async function runBrowser(out: string, run: ProgramRun, browserRuntime: BrowserR
     linkSync(join(out, `image-${index}.kandelo-disk`), join(site, `image-${index}.kandelo-disk`));
   }
   const server = await preview({
-    configFile: false, root, build: { outDir: site }, preview: {
-      host: "127.0.0.1", port: 0,
-      headers: { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" },
-    },
+    configFile: false, root, build: { outDir: site },
+    plugins: [forceFreshDevWorkerResponses()],
+    preview: { host: "127.0.0.1", port: 0, headers: crossOriginIsolationHeaders },
   });
   try {
     const address = server.httpServer.address();
@@ -102,7 +102,9 @@ async function runBrowser(out: string, run: ProgramRun, browserRuntime: BrowserR
       KANDELO_PROGRAM_PERF_RESULTS: join(out, "playwright"),
     } }).catch(error => {
       writeFileSync(join(out, "playwright.log"), `${error.stdout ?? ""}\n${error.stderr ?? ""}`);
-      throw new Error(`Browser workload failed. See ${join(out, "playwright.log")}`);
+      const diagnostics = join(out, "browser-diagnostics.log");
+      const detail = existsSync(diagnostics) ? ` and ${diagnostics}` : "";
+      throw new Error(`Browser workload failed. See ${join(out, "playwright.log")}${detail}`);
     });
     writeFileSync(join(out, "playwright.log"), stdout + stderr);
   } finally {

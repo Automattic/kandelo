@@ -52,6 +52,11 @@ import {
   STRUCT_SIZE_WASM_DIRENT,
   STRUCT_SIZE_WASM_POLL_FD,
   STRUCT_SIZE_WASM_STAT,
+  WASM_STAT_RDEV_OFFSET,
+  WASM_STAT_BLKSIZE_OFFSET,
+  WASM_STAT_BLOCKS_OFFSET,
+  WASM_STAT_BLKSIZE_UNKNOWN,
+  WASM_STAT_BLOCKS_UNKNOWN,
   STRUCT_SIZE_WASM_STATFS,
   STATFS_FLAGS,
   WASM_DIRENT_INO_OFFSET,
@@ -3539,23 +3544,6 @@ export class WasmPosixKernel {
    *
    * Writes a WasmStat structure into Wasm memory at stat_ptr.
    *
-   * WasmStat layout (repr(C), 88 bytes total):
-   *   0:  st_dev        u64
-   *   8:  st_ino        u64
-   *   16: st_mode       u32
-   *   20: st_nlink      u32
-   *   24: st_uid        u32
-   *   28: st_gid        u32
-   *   32: st_size       u64
-   *   40: st_atime_sec  u64
-   *   48: st_atime_nsec u32
-   *   52: (pad)         u32
-   *   56: st_mtime_sec  u64
-   *   64: st_mtime_nsec u32
-   *   68: (pad)         u32
-   *   72: st_ctime_sec  u64
-   *   80: st_ctime_nsec u32
-   *   84: _pad          u32
    */
   #hostFstat(
     handle: bigint,
@@ -3619,7 +3607,10 @@ export class WasmPosixKernel {
     const ctimeNsec = Math.floor((stat.ctimeMs % 1000) * 1_000_000);
     dataViewSetBigUint64(dv, 72, BigInt(ctimeSec), true);
     dataViewSetUint32(dv, 80, ctimeNsec, true);
-    // _pad at offset 84 already zeroed
+    dataViewSetBigUint64(dv, WASM_STAT_RDEV_OFFSET, exactU64(stat.rdev ?? 0n, "st_rdev"), true);
+    dataViewSetUint32(dv, WASM_STAT_BLKSIZE_OFFSET, stat.blksize ?? WASM_STAT_BLKSIZE_UNKNOWN, true);
+    dataViewSetBigUint64(dv, WASM_STAT_BLOCKS_OFFSET,
+      exactU64(stat.blocks ?? WASM_STAT_BLOCKS_UNKNOWN, "st_blocks"), true);
     this.#writeKernelBytes(destination, bytes);
   }
 

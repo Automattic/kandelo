@@ -5,10 +5,10 @@ revision = 8
 inputs = [
   "images/vfs/scripts/extract-deterministic-zip.py",
   "images/vfs/scripts/rust-sdk-manifest.py",
-  "sdk/guest-rust/src/sdk-components.json",
+  "crates/kandelo-rustc/src/sdk-components.json",
   "packages/registry/kandelo-rust-sdk/build.sh",
   "images/vfs/scripts/create-deterministic-zip.sh",
-  "sdk/guest-rust/licenses",
+  "crates/kandelo-rustc/licenses",
   "scripts/package-build-roots.sh",
   "scripts/install-local-binary.sh",
 ]

@@ -12,6 +12,14 @@ test.use({ browserName: run.browserRuntime });
 
 test("measure the portable guest command", async ({ page, browser }) => {
   test.setTimeout(60_000 + 3 * run.workload.timeoutMs * run.rounds * run.variants.length);
+  page.on("console", message => {
+    if (message.type() === "warning" || message.type() === "error") {
+      appendFileSync(join(out, "browser-diagnostics.log"), `${message.type()}: ${message.text()}\n`);
+    }
+  });
+  page.on("pageerror", error => {
+    appendFileSync(join(out, "browser-diagnostics.log"), `${error.stack ?? error.message}\n`);
+  });
   await page.goto("/");
   expect(await page.evaluate(() => crossOriginIsolated)).toBe(true);
   await page.evaluate(count => window.prepareProgramBenchmark(count), run.variants.length);

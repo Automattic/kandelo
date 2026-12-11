@@ -138,6 +138,8 @@ pub fn match_devfs_stat(path: &[u8], uid: u32, gid: u32) -> Option<WasmStat> {
             st_ctime_nsec: 0,
             _pad: 0,
             st_rdev: 0,
+            st_blksize: crate::file_metadata::STREAM_IO_SIZE,
+            st_blocks: 0,
         });
     }
     if bindable_socket_exists(path) {
@@ -162,6 +164,8 @@ pub fn match_devfs_stat(path: &[u8], uid: u32, gid: u32) -> Option<WasmStat> {
             st_ctime_nsec: 0,
             _pad: 0,
             st_rdev: 0,
+            st_blksize: crate::file_metadata::STREAM_IO_SIZE,
+            st_blocks: 0,
         });
     }
     None
@@ -188,6 +192,8 @@ pub fn devfs_symlink_stat(path: &[u8], target_len: usize, uid: u32, gid: u32) ->
         st_ctime_nsec: 0,
         _pad: 0,
         st_rdev: 0,
+        st_blksize: crate::file_metadata::STREAM_IO_SIZE,
+        st_blocks: 0,
     }
 }
 

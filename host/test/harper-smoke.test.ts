@@ -7,6 +7,7 @@ import { resolveBinary } from "../src/binary-resolver";
 import { ABI_VERSION } from "../src/generated/abi";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { ensureDirRecursive } from "../src/vfs/image-helpers";
+import { resolveImageOwnedLazyAsset } from "../src/vfs/vfs-asset-group-reference";
 import type { LazyDownloadEvent } from "../src/vfs/lazy-download-event";
 import { exerciseHarperLsp, HarperLspProbe } from "./support/harper-lsp-probe";
 
@@ -22,16 +23,18 @@ describe("Harper package on Kandelo", () => {
     fs.writeFile("/home/maker/second.md", new TextEncoder().encode("This is a test.\n"));
     fs.writeFile("/home/maker/code.c", new TextEncoder().encode("// This is an test.\nint main(void) { return 0; }\n"));
     const spec = SHELL_LAZY_ARCHIVE_SPECS.find(spec => spec.id === "harper")!;
-    const url = "https://kandelo.invalid/harper.zip";
-    const archive = registerDeclaredShellLazyArchive(fs, { ...spec, archiveUrl: url },
-      resolverPath => resolveBinary(resolverPath));
+    // The image keeps the shell's own address for the archive; the host maps
+    // it under a directory whose bytes this test supplies.
+    const lazyDirectory = "https://kandelo.invalid/";
+    const url = resolveImageOwnedLazyAsset(lazyDirectory, spec.archiveUrl)!;
+    const archive = registerDeclaredShellLazyArchive(fs, spec, resolverPath => resolveBinary(resolverPath));
     const assets = [{ url, bytes: archive.bytes, size: archive.bytes.length,
       sha256: createHash("sha256").update(archive.bytes).digest("hex") }];
     let stdout = "";
     let stderr = "";
     let peer: HarperLspProbe | undefined;
     const host = new NodeKernelHost({
-      rootfsImage: await fs.saveImage(), rootfsLazyAssets: assets,
+      rootfsImage: await fs.saveImage(), rootfsLazyAssetDirectory: lazyDirectory, rootfsLazyAssets: assets,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); peer?.accept(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });

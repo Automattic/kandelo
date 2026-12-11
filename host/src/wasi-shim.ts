@@ -34,7 +34,6 @@ import {
   PROCESS_IOVEC_WASM32_LEN_OFFSET,
   PROCESS_IOVEC_WASM32_SIZE,
   SEEK_WHENCE,
-  STRUCT_SIZE_WASM_STAT,
   STRUCT_SIZE_WASM_POLL_FD,
   WASM_POLL_FD_EVENTS_OFFSET,
   WASM_POLL_FD_FD_OFFSET,
@@ -142,9 +141,6 @@ const S_IFIFO = FILE_MODES.S_IFIFO;
 const S_IFLNK = FILE_MODES.S_IFLNK;
 const S_IFSOCK = FILE_MODES.S_IFSOCK;
 const S_IFMT = FILE_MODES.S_IFMT;
-
-// Stat struct size written by kernel
-const WASM_STAT_SIZE = STRUCT_SIZE_WASM_STAT;
 
 // --- WASI errno values ---
 const WASI_ESUCCESS = 0;
@@ -600,7 +596,7 @@ export class WasiShim {
   }
 
   /**
-   * Read the kernel's WasmStat (88 bytes) from a data area offset and
+   * Read the guest stat record from a data area offset and
    * write WASI filestat (64 bytes) to the module's memory.
    */
   private translateStat(statDataOffset: number, filestatPtr: number): void {

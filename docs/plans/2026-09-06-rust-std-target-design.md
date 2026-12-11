@@ -185,7 +185,7 @@ Grounded in the current Kandelo capability matrix.
 
 | std area | Backend | Boundary / note |
 |---|---|---|
-| `fs`, `io`, stdio | musl `open/read/write/stat/getdents64` | Works. `st_rdev/blksize/blocks` read 0 (kernel #928) — cosmetic. |
+| `fs`, `io`, stdio | musl `open/read/write/stat/getdents64` | Works. Stat includes device and [block metadata](../architecture.md#file-block-metadata). |
 | `env`, `args` | crt1 argv/envp + `getenv` | Verify `__environ` global is populated for `std::env::vars`. |
 | `time` | `clock_gettime` REALTIME/MONOTONIC, `nanosleep` | CPU-time clocks report monotonic, not real CPU. `nanosleep` needs a blockable worker (browser main thread cannot `Atomics.wait`). |
 | `rand` / HashMap seed | `getrandom` (Full) | Works out of the box. |

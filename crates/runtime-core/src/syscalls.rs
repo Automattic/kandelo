@@ -355,6 +355,8 @@ fn synthetic_file_stat(path: &[u8], uid: u32, gid: u32) -> Result<Option<WasmSta
         st_ctime_nsec: 0,
         _pad: 0,
         st_rdev: 0,
+        st_blksize: crate::file_metadata::STREAM_IO_SIZE,
+        st_blocks: 0,
     }))
 }
 
@@ -1886,6 +1888,8 @@ fn virtual_device_stat(dev: VirtualDevice, uid: u32, gid: u32) -> WasmStat {
         st_ctime_nsec: 0,
         _pad: 0,
         st_rdev: dev.rdev(),
+        st_blksize: crate::file_metadata::STREAM_IO_SIZE,
+        st_blocks: 0,
     }
 }
 
@@ -2041,6 +2045,8 @@ fn dev_fd_path_stat(proc: &Process) -> WasmStat {
         st_ctime_nsec: 0,
         _pad: 0,
         st_rdev: 0,
+        st_blksize: crate::file_metadata::STREAM_IO_SIZE,
+        st_blocks: 0,
     }
 }
 
@@ -7805,6 +7811,8 @@ pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -
             st_ctime_nsec: 0,
             _pad: 0,
             st_rdev: 0,
+            st_blksize: crate::file_metadata::STREAM_IO_SIZE,
+            st_blocks: 0,
         })
     } else if ofd.file_type == FileType::PcmPlayback {
         // `/dev/dsp` is represented by an OFD-owned PCM stream instead of the
@@ -7854,6 +7862,8 @@ pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -
                 st_ctime_nsec: 0,
                 _pad: 0,
                 st_rdev: 0,
+                st_blksize: crate::file_metadata::STREAM_IO_SIZE,
+                st_blocks: 0,
             });
         }
         if let Some(st_ino) = sync_object {
@@ -7873,6 +7883,8 @@ pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -
                 st_ctime_nsec: 0,
                 _pad: 0,
                 st_rdev: 0,
+                st_blksize: crate::file_metadata::STREAM_IO_SIZE,
+                st_blocks: 0,
             });
         }
         // A PRIME fd is a dma-buf: Linux backs it with an anonymous inode,
@@ -7896,6 +7908,8 @@ pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -
                 st_ctime_nsec: 0,
                 _pad: 0,
                 st_rdev: 0,
+                st_blksize: crate::file_metadata::STREAM_IO_SIZE,
+                st_blocks: 0,
             });
         }
         // Standard streams (0=stdin, 1=stdout, 2=stderr) — handle in-kernel
@@ -7917,6 +7931,8 @@ pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -
                 st_ctime_nsec: 0,
                 _pad: 0,
                 st_rdev: 0,
+                st_blksize: crate::file_metadata::STREAM_IO_SIZE,
+                st_blocks: 0,
             });
         }
         // Other char devices — delegate to host. VFS is the source of truth
@@ -7953,6 +7969,8 @@ pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -
             st_ctime_nsec: 0,
             _pad: 0,
             st_rdev: 0,
+            st_blksize: crate::file_metadata::REGULAR_IO_SIZE,
+            st_blocks: crate::file_metadata::memory_blocks(size),
         })
     } else if ofd.file_type == FileType::Regular && crate::executable_backing::is_executable_handle(ofd.host_handle) {
         crate::executable_backing::stat(ofd.host_handle, host)
@@ -8025,6 +8043,8 @@ pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -
                 st_ctime_nsec: 0,
                 _pad: 0,
                 st_rdev: 0,
+                st_blksize: crate::file_metadata::STREAM_IO_SIZE,
+                st_blocks: 0,
             }),
         )
     } else {
@@ -8571,6 +8591,8 @@ fn pty_pair_stat(pty_idx: usize) -> Option<WasmStat> {
         st_ctime_nsec: 0,
         _pad: 0,
         st_rdev: 0,
+        st_blksize: crate::file_metadata::STREAM_IO_SIZE,
+        st_blocks: 0,
     })
 }
 
@@ -8591,6 +8613,8 @@ fn pty_alias_stat(ino: u64) -> WasmStat {
         st_ctime_nsec: 0,
         _pad: 0,
         st_rdev: 0,
+        st_blksize: crate::file_metadata::STREAM_IO_SIZE,
+        st_blocks: 0,
     }
 }
 
@@ -24691,6 +24715,8 @@ pub(crate) mod tests {
             st_ctime_nsec: 0,
             _pad: 0,
             st_rdev: 0,
+            st_blksize: 0,
+            st_blocks: 0,
         }
     }
 
@@ -25278,6 +25304,8 @@ pub(crate) mod tests {
                 st_ctime_nsec: 0,
                 _pad: 0,
                 st_rdev: 0,
+                st_blksize: 0,
+                st_blocks: 0,
             })
         }
         fn host_lstat(&mut self, path: &[u8]) -> Result<WasmStat, Errno> {
@@ -25311,6 +25339,8 @@ pub(crate) mod tests {
                 st_ctime_nsec: 0,
                 _pad: 0,
                 st_rdev: 0,
+                st_blksize: 0,
+                st_blocks: 0,
             })
         }
         fn host_statfs(&mut self, path: &[u8]) -> Result<WasmStatfs, Errno> {
@@ -25708,6 +25738,8 @@ pub(crate) mod tests {
                 st_ctime_nsec: 0,
                 _pad: 0,
                 st_rdev: 0,
+                st_blksize: 0,
+                st_blocks: 0,
             })
         }
 
@@ -26718,6 +26750,8 @@ pub(crate) mod tests {
             st_ctime_nsec: 0,
             _pad: 0,
             st_rdev: 0,
+            st_blksize: 0,
+            st_blocks: 0,
         };
         assert!(has_access(&proc, &file, R_OK | W_OK));
 
@@ -29697,6 +29731,8 @@ pub(crate) mod tests {
             st_ctime_nsec: 0,
             _pad: 0,
             st_rdev: 0,
+            st_blksize: 0,
+            st_blocks: 0,
         };
 
         assert_eq!(
@@ -43357,6 +43393,8 @@ pub(crate) mod tests {
                 st_ctime_nsec: 0,
                 _pad: 0,
                 st_rdev: 0,
+                st_blksize: 0,
+                st_blocks: 0,
             })
         }
         fn host_lstat(&mut self, path: &[u8]) -> Result<WasmStat, Errno> {
@@ -43382,6 +43420,8 @@ pub(crate) mod tests {
                 st_ctime_nsec: 0,
                 _pad: 0,
                 st_rdev: 0,
+                st_blksize: 0,
+                st_blocks: 0,
             })
         }
         fn host_mkdir(&mut self, path: &[u8], _mode: u32) -> Result<(), Errno> {
@@ -43490,6 +43530,8 @@ impl HostIO for TrackingHostIO {
                 st_ctime_nsec: 0,
                 _pad: 0,
                 st_rdev: 0,
+                st_blksize: 0,
+                st_blocks: 0,
             })
         }
         fn host_readdir(
@@ -50925,6 +50967,8 @@ impl HostIO for NetMock {
                     st_ctime_nsec: 0,
                     _pad: 0,
                     st_rdev: 0,
+                    st_blksize: 0,
+                    st_blocks: 0,
                 })
             }
             fn host_mkdir(&mut self, _p: &[u8], _m: u32) -> Result<(), Errno> {
@@ -51129,6 +51173,8 @@ impl HostIO for SymlinkMock {
                     st_ctime_nsec: 0,
                     _pad: 0,
                     st_rdev: 0,
+                    st_blksize: 0,
+                    st_blocks: 0,
                 })
             }
             fn host_mkdir(&mut self, _p: &[u8], _m: u32) -> Result<(), Errno> {
@@ -51334,6 +51380,8 @@ impl HostIO for LoopMock {
                     st_ctime_nsec: 0,
                     _pad: 0,
                     st_rdev: 0,
+                    st_blksize: 0,
+                    st_blocks: 0,
                 })
             }
             fn host_mkdir(&mut self, _p: &[u8], _m: u32) -> Result<(), Errno> {
