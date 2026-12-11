@@ -696,6 +696,10 @@ function signatures(
       parameters: [i32, i32, i32],
       result: i32,
     },
+    kernel_report_tcp_peer_reset: {
+      parameters: [i32, i32, i32, i32],
+      result: i32,
+    },
     kernel_pick_tcp_listener_target: {
       parameters: [i32, i32, pointer, i32],
       result: i32,

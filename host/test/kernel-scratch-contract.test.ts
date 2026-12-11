@@ -749,7 +749,11 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#dequeueSignalForDelivery::kernel-export-direct-use::hasWork(channel.pid, tid)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.handleIncomingVirtualTcpConnection::kernel-export-direct-use::( this.#kernelInstanceForEntry(entry).exports.kernel_tcp_connection_id as ( recv: number, send: number, ) => number )(recvPipeIdx, recvPipeIdx + 1)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#tcpConnectionIdWithinKernelEntry::kernel-export-direct-use::identify(recvPipeIdx, recvPipeIdx + 1)",
+  ),
+  // The routed peer reset reports only owned pipe IDs, a token and a drain flag.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#reportTcpPeerResetWithinKernelEntry::kernel-export-direct-use::report(recvPipeIdx, recvPipeIdx + 1, connectionId, Number(drained))",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#startIncomingVirtualTcpConnectionPump.pumpHostPhase::kernel-export-direct-use::reset(recvPipeIdx, sendPipeIdx, connectionId)",

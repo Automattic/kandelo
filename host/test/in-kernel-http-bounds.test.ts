@@ -1,3 +1,5 @@
+import { EventEmitter } from "node:events";
+import type { Socket } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
 import { createKernelEntryGatedInstance, isKernelExportFailure, KernelEntryGate } from "../src/kernel-entry-gate";
@@ -31,6 +33,7 @@ function httpPumpHarness() {
   const closeRead = vi.fn((_pid: number, _pipeIndex: number) => 0);
   const closeWrite = vi.fn((_pid: number, _pipeIndex: number) => 0);
   const reset = vi.fn((_recv: number, _send: number, _token: number) => 0);
+  const reportReset = vi.fn((_recv: number, _send: number, _token: number, _drained: number) => 0);
   const exports = {
     kernel_pick_tcp_listener_target: (_port: number, _exclude: number, pointer: number) => {
       const view = new DataView(memory.buffer);
@@ -41,6 +44,7 @@ function httpPumpHarness() {
     kernel_inject_connection: () => operations.inject(),
     kernel_tcp_connection_id: (recv: number, send: number) => operations.identify(recv, send),
     kernel_reset_tcp_connection: reset,
+    kernel_report_tcp_peer_reset: reportReset,
     kernel_pipe_write: (_pid: number, _pipe: number, pointer: number, length: number) => operations.write(new Uint8Array(memory.buffer, pointer, length)),
     kernel_pipe_read: (_pid: number, _pipe: number, pointer: number, capacity: number) => {
       const bytes = operations.read(_pipe);
@@ -50,6 +54,8 @@ function httpPumpHarness() {
       return bytes.length;
     },
     kernel_pipe_is_write_open: (_pid: number, pipeIndex: number) => Number(operations.writeOpen(pipeIndex)),
+    kernel_pipe_is_read_open: () => 1,
+    kernel_pipe_has_readers: () => 1,
     kernel_pipe_close_read: closeRead,
     kernel_pipe_close_write: closeWrite,
   };
@@ -59,8 +65,97 @@ function httpPumpHarness() {
   const scratch = allocateKernelScratchRegion(memory, instance.exports.kernel_alloc_scratch as (capacity: number) => number, 65536, 4, "HTTP pump test scratch", instance);
   worker.testAuthority.initializeKernelForTest({ instance, gate, mainScratch: scratch, tcpScratch: scratch });
   worker.testAuthority.configureScratchBoundaryHooksForTest({ scheduleWakeBlockedRetries: readable });
-  return { worker, operations, readable, closeRead, closeWrite, reset, gate };
+  return { worker, operations, readable, closeRead, closeWrite, reset, reportReset, gate };
 }
+
+describe("incoming TCP duplex pump", () => {
+  it("reports a send reset immediately and drains delivered bytes through receive backpressure", async () => {
+    vi.useFakeTimers();
+    const { worker, operations, reset, reportReset, closeRead, closeWrite } = httpPumpHarness();
+    const resetError = Object.assign(new Error("connection reset"), { errno: 104 });
+    const unavailable = Object.assign(new Error("temporarily unavailable"), { errno: 11 });
+    const peer = {
+      send: vi.fn(() => { throw resetError; }),
+      recv: vi.fn<() => Uint8Array>()
+        .mockImplementationOnce(() => { throw unavailable; })
+        .mockReturnValueOnce(Uint8Array.of(1, 2, 3))
+        .mockImplementation(() => { throw resetError; }),
+      shutdown: vi.fn(),
+      close: vi.fn(),
+      abort: vi.fn(),
+    };
+    let outbound: Uint8Array | null = Uint8Array.of(4);
+    const delivered: number[] = [];
+    let capacity = 0;
+    operations.read = () => {
+      const bytes = outbound;
+      outbound = null;
+      return bytes;
+    };
+    operations.write = bytes => {
+      const length = Math.min(bytes.length, capacity);
+      delivered.push(...bytes.subarray(0, length));
+      return length;
+    };
+
+    const address = { addr: Uint8Array.of(10, 0, 0, 1), port: 8080 };
+    expect(worker["handleIncomingVirtualTcpConnection"](1, 3, peer, address, address)).toBe(0);
+    await vi.advanceTimersByTimeAsync(3);
+    expect(peer.send).toHaveBeenCalledExactlyOnceWith(Uint8Array.of(4), 0);
+    expect(reportReset.mock.calls).toEqual([[10, 11, 1, 0]]);
+    expect(delivered).toEqual([]);
+    expect(closeRead).not.toHaveBeenCalled();
+    expect(closeWrite).not.toHaveBeenCalled();
+
+    capacity = 2;
+    await vi.runAllTimersAsync();
+    expect(delivered).toEqual([1, 2, 3]);
+    expect(reportReset.mock.calls).toEqual([[10, 11, 1, 0], [10, 11, 1, 1]]);
+    expect(closeRead).toHaveBeenCalledExactlyOnceWith(0, 11);
+    expect(closeWrite).toHaveBeenCalledExactlyOnceWith(0, 10);
+    expect(peer.close).toHaveBeenCalledOnce();
+    expect(peer.abort).not.toHaveBeenCalled();
+    expect(reset).not.toHaveBeenCalled();
+  });
+
+  it("drains delivered Node socket bytes after an ECONNRESET event", async () => {
+    vi.useFakeTimers();
+    const { worker, operations, reportReset, closeRead, closeWrite } = httpPumpHarness();
+    const socket = Object.assign(new EventEmitter(), {
+      remoteAddress: "127.0.0.1",
+      remotePort: 36000,
+      destroyed: false,
+      write: vi.fn(),
+      destroy() { this.destroyed = true; },
+    });
+    let capacity = 0;
+    const delivered: number[] = [];
+    operations.write = bytes => {
+      const length = Math.min(bytes.length, capacity);
+      delivered.push(...bytes.subarray(0, length));
+      return length;
+    };
+    const connections = new Set<Socket>();
+    worker["handleIncomingTcpConnection"](8080, socket as unknown as Socket, connections);
+    socket.emit("data", Buffer.from([5, 6, 7]));
+    socket.emit("error", Object.assign(new Error("connection reset"), { code: "ECONNRESET" }));
+
+    await vi.advanceTimersByTimeAsync(3);
+    expect(reportReset.mock.calls).toEqual([[10, 11, 1, 0]]);
+    expect(delivered).toEqual([]);
+    expect(closeRead).not.toHaveBeenCalled();
+    expect(closeWrite).not.toHaveBeenCalled();
+
+    capacity = 2;
+    await vi.runAllTimersAsync();
+    expect(delivered).toEqual([5, 6, 7]);
+    expect(reportReset.mock.calls).toEqual([[10, 11, 1, 0], [10, 11, 1, 1]]);
+    expect(closeRead).toHaveBeenCalledExactlyOnceWith(0, 11);
+    expect(closeWrite).toHaveBeenCalledExactlyOnceWith(0, 10);
+    expect(connections.size).toBe(0);
+    expect(socket.write).not.toHaveBeenCalled();
+  });
+});
 
 describe("in-kernel HTTP duplex pump", () => {
   it("defers timeout retirement while the native gate is occupied and settles only after close", async () => {

@@ -2543,7 +2543,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 55,
+      "required_host_adapter_version": 56,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2783,6 +2783,7 @@
       "kernel_publish_spawn_child",
       "kernel_reap_exited_child",
       "kernel_remove_process",
+      "kernel_report_tcp_peer_reset",
       "kernel_reset_tcp_connection",
       "kernel_resolve_data",
       "kernel_resolve_end",
@@ -2809,7 +2810,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 55,
+    "version": 56,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5222,6 +5223,11 @@
       "kind": "func",
       "name": "kernel_report_host_mapping_writeback_error",
       "signature": "(i32,i64,i64,i64,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_report_tcp_peer_reset",
+      "signature": "(i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",

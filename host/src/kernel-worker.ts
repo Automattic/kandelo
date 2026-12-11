@@ -471,6 +471,8 @@ const E2BIG = 7;
 const ESRCH = 3;
 const ECHILD = 10;
 const EAGAIN = 11;
+const EPIPE = 32;
+const ECONNRESET = 104;
 const EACCES = 13;
 const EBADF = 9;
 const EBUSY = 16;
@@ -34252,10 +34254,12 @@ export class CentralizedKernelWorker {
           });
           return;
         }
+        const connectionId = this.#tcpConnectionIdWithinKernelEntry(recvPipeIdx, entry);
         entry.deferProtocolEffect(() => {
           this.#startNodeTcpConnectionPump(
             target.pid,
             recvPipeIdx,
+            connectionId,
             clientSocket,
             connections,
           );
@@ -34345,9 +34349,31 @@ export class CentralizedKernelWorker {
     return result === 1;
   }
 
+  #tcpConnectionIdWithinKernelEntry(recvPipeIdx: number, entry: KernelWorkerEntryContext): number {
+    const identify = this.#kernelInstanceForEntry(entry).exports.kernel_tcp_connection_id as (recv: number, send: number) => number;
+    const connectionId = identify(recvPipeIdx, recvPipeIdx + 1);
+    if (!connectionId) throw new Error("TCP injection did not mint its backing identity");
+    return connectionId;
+  }
+
+  #reportTcpPeerResetWithinKernelEntry(
+    recvPipeIdx: number,
+    connectionId: number,
+    drained: boolean,
+    entry: KernelWorkerEntryContext,
+  ): void {
+    const report = this.#kernelInstanceForEntry(entry).exports.kernel_report_tcp_peer_reset as (
+      recv: number, send: number, token: number, receiveDrained: number,
+    ) => number;
+    if (report(recvPipeIdx, recvPipeIdx + 1, connectionId, Number(drained)) !== 0) {
+      throw new Error("TCP bridge lost its owned socket backing during peer reset");
+    }
+  }
+
   #startNodeTcpConnectionPump(
     pid: number,
     recvPipeIdx: number,
+    connectionId: number,
     clientSocket: import("net").Socket,
     connections: Set<import("net").Socket>,
   ): void {
@@ -34359,6 +34385,8 @@ export class CentralizedKernelWorker {
     let recvPipeWriteClosed = false;
     let sendPipeReadClosed = false;
     let abortRequested = false;
+    let peerReset = false;
+    let resetReported = false;
     let cleaned = false;
     let scheduled: ReturnType<typeof setImmediate> | null = null;
 
@@ -34417,8 +34445,7 @@ export class CentralizedKernelWorker {
             inboundQueue.length = 0;
           }
           if (
-            (clientEnded && inboundQueue.length === 0)
-            || abortRequested
+            !peerReset && ((clientEnded && inboundQueue.length === 0) || abortRequested)
           ) {
             if (!recvPipeWriteClosed) {
               this.#closeTcpPipeWriteWithinKernelEntry(recvPipeIdx, entry);
@@ -34427,7 +34454,7 @@ export class CentralizedKernelWorker {
             }
           }
 
-          if (!abortRequested && !sendPipeReadClosed) {
+          if (!abortRequested && !peerReset && !sendPipeReadClosed) {
             for (;;) {
               const bytes = this.readPipeChunk(0, sendPipeIdx, entry);
               if (!bytes) break;
@@ -34445,15 +34472,23 @@ export class CentralizedKernelWorker {
           const hasReaders =
             !recvPipeWriteClosed
             && this.#tcpPipeHasReadersWithinKernelEntry(recvPipeIdx, entry);
+          const resetDrained = peerReset && inboundQueue.length === 0;
+          const shouldReportReset = peerReset && (!resetReported || resetDrained);
+          if (shouldReportReset) {
+            this.#reportTcpPeerResetWithinKernelEntry(recvPipeIdx, connectionId, resetDrained, entry);
+            resetReported = true;
+          }
           const shouldEndGuestWrite =
-            !writeOpen
+            !peerReset
+            && !writeOpen
             && outbound.length === 0
             && !guestWriteEnded;
-          const shouldCleanup =
+          const shouldCleanup = peerReset ? resetDrained : (
             abortRequested
             || (!writeOpen && !hasReaders)
             || (guestWriteEnded && clientEnded && inboundQueue.length === 0)
-            || (clientClosed && inboundQueue.length === 0);
+            || (clientClosed && inboundQueue.length === 0)
+          );
           if (shouldCleanup) {
             if (!recvPipeWriteClosed) {
               this.#closeTcpPipeWriteWithinKernelEntry(recvPipeIdx, entry);
@@ -34468,10 +34503,10 @@ export class CentralizedKernelWorker {
           }
 
           entry.deferProtocolEffect(() => {
-            if (wroteAny || closedRecvPipeWrite) {
+            if (wroteAny || closedRecvPipeWrite || shouldReportReset) {
               this.notifyPipeReadable(recvPipeIdx);
             }
-            if (outbound.length > 0 || closedSendPipeRead) {
+            if (outbound.length > 0 || closedSendPipeRead || shouldReportReset) {
               this.notifyPipeWritable(sendPipeIdx);
             }
             for (const bytes of outbound) {
@@ -34502,9 +34537,10 @@ export class CentralizedKernelWorker {
       clientEnded = true;
       schedulePump();
     });
-    clientSocket.on("error", () => {
+    clientSocket.on("error", (error: NodeJS.ErrnoException) => {
       clientEnded = true;
-      abortRequested = true;
+      peerReset = error.code === "ECONNRESET";
+      abortRequested = !peerReset;
       clientSocket.destroy();
       schedulePump();
     });
@@ -34597,13 +34633,7 @@ export class CentralizedKernelWorker {
           result = -recvPipeIdx;
           return;
         }
-        const connectionId = (
-          this.#kernelInstanceForEntry(entry).exports.kernel_tcp_connection_id as (
-            recv: number,
-            send: number,
-          ) => number
-        )(recvPipeIdx, recvPipeIdx + 1);
-        if (!connectionId) throw new Error("TCP injection did not mint its backing identity");
+        const connectionId = this.#tcpConnectionIdWithinKernelEntry(recvPipeIdx, entry);
         result = 0;
         entry.deferProtocolEffect(() => {
           this.wakeTargetPollNow(pid);
@@ -34660,6 +34690,8 @@ export class CentralizedKernelWorker {
     const sendPipeIdx = recvPipeIdx + 1;
     let cleaned = false;
     let abortRequested = false;
+    let peerReset = false;
+    let resetReported = false;
     let peerSendClosed = false;
     let peerReceiveEnded = false;
     let guestReadShutdown = false;
@@ -34686,7 +34718,7 @@ export class CentralizedKernelWorker {
 
       // Peer methods are arbitrary host code. Flush/receive only while no
       // kernel entry is live and retain exact copied suffixes across retries.
-      if (pendingOutbound && !abortRequested) {
+      if (pendingOutbound && !abortRequested && !peerReset) {
         try {
           const sent = peer.send(pendingOutbound, 0);
           if (
@@ -34707,8 +34739,17 @@ export class CentralizedKernelWorker {
           }
         } catch (error) {
           const errno = (error as { errno?: unknown })?.errno;
-          if (errno === 32) { peerSendClosed = true; pendingOutbound = null; }
-          else if (errno !== EAGAIN) abortRequested = true;
+          if (errno === ECONNRESET) {
+            // The send queue can fail while the peer still owns bytes that
+            // arrived before the reset. Stop sending and keep pulling them.
+            peerReset = true;
+            pendingOutbound = null;
+          } else if (errno === EPIPE) {
+            peerSendClosed = true;
+            pendingOutbound = null;
+          } else if (errno !== EAGAIN) {
+            abortRequested = true;
+          }
         }
       }
 
@@ -34732,7 +34773,13 @@ export class CentralizedKernelWorker {
           }
         } catch (error) {
           const errno = (error as { errno?: unknown })?.errno;
-          if (errno !== EAGAIN) abortRequested = true;
+          if (errno === ECONNRESET) {
+            peerReset = true;
+            peerReceiveEnded = true;
+            pendingOutbound = null;
+          } else if (errno !== EAGAIN) {
+            abortRequested = true;
+          }
         }
       }
 
@@ -34768,7 +34815,7 @@ export class CentralizedKernelWorker {
                 guestReadShutdown = true;
                 shutdownPeerRead = true;
               }
-              if (recvPipeWriteOpen) {
+              if (recvPipeWriteOpen && !peerReset) {
                 this.#closeTcpPipeWriteWithinKernelEntry(
                   recvPipeIdx,
                   entry,
@@ -34794,7 +34841,8 @@ export class CentralizedKernelWorker {
             }
 
             if (
-              peerReceiveEnded
+              !peerReset
+              && peerReceiveEnded
               && pendingInbound === null
               && recvPipeWriteOpen
             ) {
@@ -34807,7 +34855,7 @@ export class CentralizedKernelWorker {
               notifyReadable = true;
             }
 
-            if (pendingOutbound === null && sendPipeReadOpen) {
+            if (!peerReset && pendingOutbound === null && sendPipeReadOpen) {
               pendingOutbound = this.readPipeChunk(
                 0,
                 sendPipeIdx,
@@ -34824,7 +34872,8 @@ export class CentralizedKernelWorker {
                 )
               : false;
             if (
-              !writeOpen
+              !peerReset
+              && !writeOpen
               && pendingOutbound === null
               && !guestWriteShutdown
             ) {
@@ -34832,20 +34881,26 @@ export class CentralizedKernelWorker {
               madeProgress = true;
               shutdownPeerWrite = true;
             }
-            closePeer =
+            closePeer = !peerReset && (
               (!writeOpen && !hasReaders && pendingOutbound === null)
-              || (
-                guestWriteShutdown
-                && !recvPipeWriteOpen
-                && pendingOutbound === null
-              );
+              || (guestWriteShutdown && !recvPipeWriteOpen && pendingOutbound === null)
+            );
           }
 
           if (abortRequested) {
             const reset = this.#kernelInstanceForEntry(entry).exports.kernel_reset_tcp_connection as (recv: number, send: number, token: number) => number;
             if (reset(recvPipeIdx, sendPipeIdx, connectionId) !== 0) throw new Error("TCP bridge lost its owned socket backing during reset");
           }
-          if (abortRequested || closePeer) {
+          const resetDrained = peerReset && (
+            guestReadShutdown || (peerReceiveEnded && pendingInbound === null)
+          );
+          if (!abortRequested && peerReset && (!resetReported || resetDrained)) {
+            this.#reportTcpPeerResetWithinKernelEntry(recvPipeIdx, connectionId, resetDrained, entry);
+            resetReported = true;
+            notifyReadable = true;
+            notifyWritable = true;
+          }
+          if (abortRequested || closePeer || resetDrained) {
             if (recvPipeWriteOpen) {
               this.#closeTcpPipeWriteWithinKernelEntry(
                 recvPipeIdx,
@@ -34881,7 +34936,7 @@ export class CentralizedKernelWorker {
                 peer.abort();
               } else if (cleaned) {
                 peer.close();
-              } else {
+              } else if (!peerReset) {
                 if (shutdownPeerRead) peer.shutdown(0);
                 if (shutdownPeerWrite) peer.shutdown(1);
               }

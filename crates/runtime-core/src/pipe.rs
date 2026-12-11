@@ -772,23 +772,17 @@ impl PipeBuffer {
     /// Record a TCP reset without relinquishing either owner's pipe reference.
     /// Keep bytes already delivered to the surviving socket. Its receive
     /// pipe also owns the pending error consumed by reads, writes or SO_ERROR.
-    fn reset_tcp(&mut self, receive: bool, error: Option<Errno>) {
-        if self.stream_reset {
+    fn reset_tcp(&mut self, receive: bool, error: Option<Errno>, drained: bool) {
+        if self.stream_reset && (!drained || self.writes_finished) {
             return;
         }
-        use wasm_posix_shared::poll::{POLLERR, POLLHUP};
-        let events = (POLLHUP | if error.is_some() { POLLERR } else { 0 }) as u32;
-        crate::epoll::notify(
-            crate::epoll::Source::Pipe(self.pipe_idx, crate::wakeup::WAKE_READABLE),
-            events,
-        );
-        crate::epoll::notify(
-            crate::epoll::Source::Pipe(self.pipe_idx, crate::wakeup::WAKE_WRITABLE),
-            events,
-        );
-        self.stream_reset = true;
-        self.pending_stream_error = error.map_or(0, |error| error as u32);
-        self.writes_finished = true;
+        if !self.stream_reset {
+            self.stream_reset = true;
+            self.pending_stream_error = error.map_or(0, |error| error as u32);
+        }
+        // A bridge can still be copying already delivered bytes into the
+        // receive pipe. Only its final report makes an empty read terminal.
+        self.writes_finished |= drained;
         if !receive {
             self.socket_read_shutdown = true;
             self.urgent_byte = None;
@@ -796,8 +790,16 @@ impl PipeBuffer {
             self.tail = 0;
             self.len = 0;
         }
-        crate::wakeup::push(self.pipe_idx, crate::wakeup::WAKE_READABLE);
-        crate::wakeup::push(self.pipe_idx, crate::wakeup::WAKE_WRITABLE);
+
+        use wasm_posix_shared::poll::{POLLERR, POLLHUP};
+        let mut events = if drained { POLLHUP } else { 0 };
+        if self.pending_stream_error != 0 {
+            events |= POLLERR;
+        }
+        for direction in [crate::wakeup::WAKE_READABLE, crate::wakeup::WAKE_WRITABLE] {
+            crate::epoll::notify(crate::epoll::Source::Pipe(self.pipe_idx, direction), events as u32);
+            crate::wakeup::push(self.pipe_idx, direction);
+        }
     }
     pub fn tcp_connection_id(&self) -> u32 {
         self.tcp_connection_id
@@ -1891,6 +1893,16 @@ impl PipeTable {
         send: usize,
         token: u32,
     ) -> Result<(), Errno> {
+        self.report_tcp_peer_reset(recv, send, token, true)
+    }
+
+    pub fn report_tcp_peer_reset(
+        &mut self,
+        recv: usize,
+        send: usize,
+        token: u32,
+        receive_drained: bool,
+    ) -> Result<(), Errno> {
         if recv.checked_add(1) != Some(send) || token == 0 {
             return Err(Errno::EINVAL);
         }
@@ -1898,7 +1910,11 @@ impl PipeTable {
         for (index, receive) in [(recv, true), (send, false)] {
             if let Some(pipe) = self.get_mut(index) {
                 if pipe.tcp_connection_id == token {
-                    pipe.reset_tcp(receive, receive.then_some(Errno::ECONNRESET));
+                    pipe.reset_tcp(
+                        receive,
+                        receive.then_some(Errno::ECONNRESET),
+                        !receive || receive_drained,
+                    );
                     found = true;
                 }
             }
@@ -1926,10 +1942,10 @@ impl PipeTable {
         };
         self.get_mut(outgoing)
             .expect("closing socket still owns its writer")
-            .reset_tcp(true, error);
+            .reset_tcp(true, error, true);
         self.get_mut(incoming)
             .expect("closing socket still owns its reader")
-            .reset_tcp(false, None);
+            .reset_tcp(false, None, true);
         true
     }
 
@@ -2445,6 +2461,31 @@ mod tests {
             assert_eq!(peer_send.available(), 0);
             assert_eq!(peer_send.pending_stream_error(), None);
         }
+    }
+
+    #[test]
+    fn peer_reset_closes_send_while_the_bridge_delivers_buffered_receive_bytes() {
+        let mut table = PipeTable::new();
+        let (recv, send) = table.alloc_tcp_pair(8).unwrap();
+        let token = table.get(recv).unwrap().tcp_connection_id();
+        table.get_mut(send).unwrap().write(b"lost");
+
+        table.report_tcp_peer_reset(recv, send, token, false).unwrap();
+        assert!(table.get(send).unwrap().stream_was_reset());
+        assert_eq!(table.get(send).unwrap().available(), 0);
+        let incoming = table.get_mut(recv).unwrap();
+        assert_eq!(incoming.take_stream_error(), Some(Errno::ECONNRESET));
+        assert!(!incoming.read_end_has_eof());
+        assert_eq!(incoming.write(b"ready"), 5);
+
+        table.report_tcp_peer_reset(recv, send, token, true).unwrap();
+        let incoming = table.get_mut(recv).unwrap();
+        assert!(incoming.read_end_has_eof());
+        assert_eq!(incoming.pending_stream_error(), None);
+        let mut bytes = [0; 5];
+        assert_eq!(incoming.read(&mut bytes), 5);
+        assert_eq!(&bytes, b"ready");
+        assert_eq!(incoming.read(&mut bytes), 0);
     }
 
     #[test]

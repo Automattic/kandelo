@@ -1,0 +1,2 @@
+**Programs can read TCP data already delivered before a peer reset.** Reads
+drain the received bytes before reporting the reset.
