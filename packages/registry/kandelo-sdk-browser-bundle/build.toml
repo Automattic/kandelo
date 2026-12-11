@@ -19,6 +19,12 @@ inputs = [
   "sdk/config.site",
   "libc/glue",
   "libc/musl-overlay",
+  # The GL driver the SDK sysroot ships as libEGL.a and libGLESv2.a
+  # (scripts/build-gl-driver.sh), which is not a global toolchain input.
+  "cargo:kandelo-gl",
+  "crates/kandelo-gl/build-archive.sh",
+  "sdk/rust/wasm32-unknown-kandelo.json",
+  "scripts/build-gl-driver.sh",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"

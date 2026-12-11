@@ -44,8 +44,8 @@ pub(crate) fn cargo_metadata_output(repo_root: &Path) -> Result<Arc<Output>, Str
     // The workspace graph does not depend on the compiler, but cargo runs
     // `rustc -vV` through any ambient wrapper to answer it. A cache key's
     // inputs must not depend on, or fail because of, the caller's compiler
-    // substitution (the SDK driver's and GL driver's closures are global
-    // package inputs, so every key reads this graph).
+    // substitution (the SDK driver's closure is a global package input, so
+    // every key reads this graph).
     let mut command = Command::new("cargo");
     for name in [
         "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER",
@@ -121,11 +121,19 @@ fn workspace_graph(repo_root: &Path) -> Result<Arc<WorkspaceGraph>, String> {
             .get("manifest_path")
             .and_then(|v| v.as_str())
             .unwrap_or_default();
+        // Dev-dependencies build only the crate's own tests, never the
+        // artifact a cache key or freshness stamp describes. Following them
+        // made an edit to a test-only crate (the GPU executor that the GL
+        // driver's tests check against, or the fork instrumenter that the
+        // SDK driver's tests run) re-key every package built with the
+        // crate. A crate listed under both kinds appears once per kind and
+        // stays in the closure through its normal or build entry.
         let deps = pkg
             .get("dependencies")
             .and_then(|v| v.as_array())
             .map(|arr| {
                 arr.iter()
+                    .filter(|d| d.get("kind").and_then(|v| v.as_str()) != Some("dev"))
                     .filter_map(|d| d.get("name").and_then(|v| v.as_str()))
                     .map(str::to_string)
                     .collect::<Vec<_>>()
@@ -382,6 +390,22 @@ mod tests {
         sorted.sort();
         sorted.dedup();
         assert_eq!(paths, sorted, "must be sorted and deduped");
+    }
+
+    /// A crate's tests are not its artifact: the GL driver's tests use the GPU
+    /// executor and the SDK driver's tests use the fork instrumenter, and
+    /// neither is linked into what those crates build. Each closure keeps
+    /// its normal dependencies.
+    #[test]
+    fn closures_follow_normal_dependencies_but_not_dev_dependencies() {
+        let repo = crate::repo_root();
+        let gl = cargo_closure_paths(&repo, "kandelo-gl").expect("kandelo-gl closure");
+        assert!(gl.iter().any(|p| p == "crates/kandelo-glsl"), "{gl:?}");
+        assert!(gl.iter().any(|p| p == "crates/kgpu-stream"), "{gl:?}");
+        assert!(!gl.iter().any(|p| p == "crates/gpu-executor"), "{gl:?}");
+        let cc = cargo_closure_paths(&repo, "kandelo-cc").expect("kandelo-cc closure");
+        assert!(cc.iter().any(|p| p == "crates/stack-check"), "{cc:?}");
+        assert!(!cc.iter().any(|p| p == "crates/fork-instrument"), "{cc:?}");
     }
 
     #[test]

@@ -1055,27 +1055,6 @@ faults. The fix is in libc, so it relinks every package and belongs with
 a world rebuild. Found by the grouped exit-threads probe; joinable
 threads, which that test and gtk3 use, are fine.
 
-### Key the GL libraries only for packages that link them
-
-The core sysroot's freshness hash includes the `kandelo-gl` crate
-closure, because the sysroot ships the driver as `libEGL.a` and
-`libGLESv2.a`. Every package keys on the sysroot, so a driver edit
-re-keys every package in the world, though only the GL programs link
-the driver. Slice 6's separate `kandelo-gl` package re-keyed only its
-nine dependents. Give the GL archives their own input that only
-packages linking `-lEGL`/`-lGLESv2` declare, and keep it out of the
-libc key. Like the next item, it changes keys once and belongs in a
-world rebuild.
-
-### Keep dev-dependencies out of cargo closure keys
-
-`cargo:<crate>` build inputs follow `[dev-dependencies]`, so
-`cargo:kandelo-gl` reaches `crates/gpu-executor` and `cargo:kandelo-cc`
-reaches `crates/fork-instrument`. An edit to either re-keys every SDK
-package although no package links them. Excluding dev-dependencies in
-`tools/xtask/src/cargo_closure.rs` changes every `cargo:` key once, so it
-belongs in a world rebuild.
-
 ### Run the wlcompositor smokes grouped
 
 Twenty-one `wlcompositor`-family Node smokes and `kandelo-wayland.spec.ts`
@@ -1112,7 +1091,7 @@ WebGL 2 is close to ES 3.0, so most executor operations map directly; the
 driver work is ES 3.0 state, GLSL ES 3.00 input in the front end, and
 where WebGL 2 falls short: `glMapBufferRange` (a guest-side shadow with
 write-back), ETC2/EAC texture formats (CPU decode where the browser lacks
-them), texture swizzle state (shader variants), primitive restart that cannot
+them), texture swizzle state (applied by the emitted shaders), primitive restart that cannot
 be disabled, and sync timeouts that must be polled. EGL needs ES3 configs and
 contexts, and dEQP-GLES3 must be packaged and inventoried. A full design and
 work breakdown is in the 2026-11-01 expansion plan (units G0-G13 and GC).
@@ -1593,23 +1572,23 @@ out of the build machine's shared sysroot. Paths in musl's output receipt
 (`.kandelo-musl.outputs.json`, written by `scripts/musl-output-state.mjs`)
 are checked against their recorded digests after copying, but the receipt
 covers only five `lib/` files plus `include/`. The rest of musl's `lib/`
-output is listed by hand in `MUSL_LIBRARY_FILES`, and the graphics stubs in
+output is listed by hand in `MUSL_LIBRARY_FILES`, and the graphics libraries in
 `GRAPHICS_FILES` and `GRAPHICS_TREES`. Those files are checked only for
 existence: a stale archive is copied as it is, and a file that a build
 script starts installing is left out until someone edits the lists.
 
 Extend the musl receipt to every file `scripts/build-musl.sh` installs
-under `lib/`, then drop `MUSL_LIBRARY_FILES`. For the DRI stubs, add an
-output receipt, or check the input-hash stamp that
-`scripts/build-dri-stubs.sh` already writes (`.kandelo-dri-stubs.input-hash`).
-The GL driver's archives are already in the musl receipt.
+under `lib/`, then drop `MUSL_LIBRARY_FILES`. For the DRI libraries and
+the GL driver, add output receipts, or check the input-hash stamps that
+`scripts/build-dri-stubs.sh` and `scripts/build-gl-driver.sh` already
+write (`.kandelo-dri-stubs.input-hash`, `.kandelo-gl.input-hash`).
 `scripts/musl-output-state.mjs` is a global package build input
 (`GLOBAL_PACKAGE_TOOLCHAIN_INPUTS` in `tools/xtask/src/build_deps.rs`), so
 changing it re-keys every package.
 
 **Files:** `images/vfs/scripts/stage-sdk-sysroot.sh`,
 `scripts/musl-output-state.mjs`, `scripts/build-musl.sh`,
-`scripts/build-dri-stubs.sh`
+`scripts/build-dri-stubs.sh`, `scripts/build-gl-driver.sh`
 
 ### Reject symlinked parent directories when staging the SDK sysroot
 
