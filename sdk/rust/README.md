@@ -47,6 +47,13 @@ The wrapper assembles the private sysroot (including the prebuilt
 wrapper and the musl-time64 env var, and fork-instruments any output
 that uses fork (e.g. a `std::process` command that needs `pre_exec`). The manual flow below is what it automates.
 
+The wrapper also builds a project's registry `libc` and `psm` as the SDK's
+Kandelo ports, without changing its `Cargo.toml` or `Cargo.lock` (see
+[SDK-owned crate ports](#sdk-owned-crate-ports)). It points the `cc`
+crate's C, C++ and archiver tools for the Kandelo target at the SDK's
+drivers (`CC_`, `CXX_`, `AR_` and `CXXSTDLIB_wasm32_unknown_kandelo_std`)
+unless the caller sets one for that target.
+
 ## Building a full-`std` program (bin crate)
 
 `std` programs use a normal `fn main` and are linked directly by the SDK
@@ -209,10 +216,38 @@ Kandelo a stack switch must move the thread's shadow-stack window with
 Upstream `psm` moves only the pointer, so the first switch raises `SIGSEGV`.
 `stacker` cannot read the stack limit on Kandelo, so every `maybe_grow`
 switches on its outermost call. Registry packages through this helper get the port.
-`wasm32posix-cargo` and the in-guest `cargo` resolve crates from the
-registry without these patches, so a project they build that grows its
-stack through `stacker` still fails this way. librsvg's own environment
-script does not apply them either; its lockfile does not select `psm`.
+librsvg's own environment script does not apply them; its lockfile does not
+select `psm`.
+
+`libc` is ported the same way, from `sdk/rust/libc-upstream` and
+`sdk/rust/libc-kandelo.patch`: upstream `libc` has no Kandelo module, so a
+registry `libc` fails to build. The patch header explains the port and its
+exit condition, upstream recognition of a Kandelo tier-3 target.
+
+User projects get both ports from `wasm32posix-cargo` and the in-guest
+`cargo` (`sdk/guest-rust/src/sdk_crates.rs`). For `build`, `run`, `check`,
+`test`, `bench`, `doc`, `rustc`, `rustdoc` and `clippy`, they:
+
+1. resolve the project with `cargo metadata`, which updates or checks its
+   `Cargo.lock` as the build would, honoring `--locked`, `--frozen` and
+   `--offline`;
+2. for each crates.io `libc` 0.2 or `psm` in the graph for the build
+   target, select the port: the SDK's `libc`, or a copy of the locked
+   `psm` source with its port applied, under
+   `<target-dir>/kandelo-sdk-crates/`;
+3. copy `Cargo.lock` there, move its `libc` to the port's version and its
+   `psm` to the patched copy, and build with `resolver.lockfile-path`
+   pointing at that copy.
+
+The project's `Cargo.toml` and `Cargo.lock` never change, and plain
+`cargo` outside the SDK builds the upstream crates. A project that patches
+`libc` or `psm` itself, or takes them from Git or a path, keeps its own.
+Two cases fail with an explanation: a locked `psm` version without a port
+here, and dependencies that require a newer `libc` than the port. Set
+`KANDELO_RUST_SDK_CRATES=0` to build with the registry crates instead;
+registry `libc` then fails to build. The guest has no `patch` program, so
+its `cargo` applies the ports with a strict built-in applier. The SDK
+installs the guest's ports under `/usr/share/kandelo/rust-sdk/crates/`.
 
 The helper keeps patched path dependencies below the staged application's
 workspace root and the libc fork inside the private Rust sysroot. It excludes

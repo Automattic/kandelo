@@ -2113,6 +2113,13 @@ The flag fails if the input has no usable DWARF; `--keep-names` separately
 retains function names. `--debug-map-if-present` uses available line
 information but accepts absent or empty line tables; present malformed or
 oversized metadata still fails. Rust compiler entry points use this mode.
+Preparation inserts the shadow-stack check
+([sdk-guide.md](sdk-guide.md#why-an-8-mib-main-thread-stack)) after the
+map is built and moves the map with the code it inserts, so a check carries
+the location of the `__stack_pointer` assignment it guards. A module that
+will be instrumented first loses any checks the SDK link step inserted
+(`stack_check::unguard`), before pre-optimization and instrumentation; that
+removal keeps DWARF code offsets.
 Compile the linked input with debug information:
 
 ```sh

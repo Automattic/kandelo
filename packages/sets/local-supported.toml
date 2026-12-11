@@ -1438,6 +1438,10 @@ reason = "experimental guest Rust SDK bundle"
 name = "rust-native-fixtures"
 reason = "optional guest Rust native-dependency acceptance inputs"
 
+[[exclusions]]
+name = "rust-crate-port-fixtures"
+reason = "optional guest Rust crate-port acceptance inputs"
+
 # Shared fonts, keymaps and Sway configuration without the retired compositors.
 [[packages]]
 name = "desktop-data"

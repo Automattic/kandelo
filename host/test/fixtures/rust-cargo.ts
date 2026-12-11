@@ -18,7 +18,7 @@ export function resolveRustCargoArtifacts(): Array<string | null> {
   return tryResolveBinaries(["kernel.wasm", sdk]);
 }
 
-export async function createRustCargoImage(bundle: Uint8Array, extraFiles: Record<string, string> = {}) {
+export async function createRustCargoImage(bundle: Uint8Array, extraFiles: Record<string, string | Uint8Array> = {}) {
   const fs = KandeloImageFs.create();
   fs.setImageCapacity(6 * 1024 ** 3);
   const directories = new Set<string>();
@@ -34,7 +34,7 @@ export async function createRustCargoImage(bundle: Uint8Array, extraFiles: Recor
   for (const [path, source] of Object.entries({ ...cargoProjectFiles, ...extraFiles })) {
     const destination = `/home/maker/project/${path}`;
     mkdir(dirname(destination));
-    fs.writeFile(destination, new TextEncoder().encode(source), 0o644);
+    fs.writeFile(destination, typeof source === "string" ? new TextEncoder().encode(source) : source, 0o644);
     fs.chown(destination, 1000, 1000);
   }
   for (const [path, bytes] of Object.entries(cargoProjectBinaryFiles)) {

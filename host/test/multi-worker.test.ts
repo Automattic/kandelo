@@ -19,6 +19,7 @@ import {
 } from "../src/kernel-worker";
 import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
 import { resolveBinary } from "../src/binary-resolver";
+import { WAIT_ASYNC_DELIVERY_BOUND_MS } from "../src/wait-async-delivery-bound";
 import { NodePlatformIO } from "../src/platform/node";
 import {
   computeProcessMemoryLayout,
@@ -2152,6 +2153,65 @@ describe("CentralizedKernelWorker Process Management", () => {
 
     for (const pid of pids) {
       expect(kw.getProcessMemory(pid)).toBeUndefined();
+    }
+  });
+
+  it("bounds waitAsync delivery on WebKit while a process is registered", async () => {
+    // WebKit can strand a settled Atomics.waitAsync in an idle worker; the
+    // kernel Worker's channel listeners depend on that delivery. See
+    // tests/runtime-workarounds/WEBKIT-WORKER-WAITASYNC-LOST-WAKE.
+    const boundTimers = (spy: { mock: { calls: unknown[][]; results: { value: unknown }[] } }) =>
+      spy.mock.calls.flatMap((call, index) =>
+        call[1] === WAIT_ASYNC_DELIVERY_BOUND_MS ? [spy.mock.results[index]!.value] : []);
+    vi.stubGlobal("navigator", {
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+        + "(KHTML, like Gecko) Version/27.0.1 Safari/605.1.15",
+    });
+    const set = vi.spyOn(globalThis, "setInterval");
+    const clear = vi.spyOn(globalThis, "clearInterval");
+    try {
+      const kw = new CentralizedKernelWorker(
+        { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
+        new NodePlatformIO(),
+      );
+      await kw.init(loadKernelWasm());
+      expect(boundTimers(set)).toHaveLength(0);
+
+      const first = createAndRegisterProcess(kw, createProcessMemory());
+      const second = createAndRegisterProcess(kw, createProcessMemory());
+      const timers = boundTimers(set);
+      expect(timers).toHaveLength(1);
+
+      kw.unregisterProcess(first);
+      expect(clear).not.toHaveBeenCalledWith(timers[0]);
+      kw.unregisterProcess(second);
+      expect(clear).toHaveBeenCalledWith(timers[0]);
+
+      // A later process needs the bound again.
+      const third = createAndRegisterProcess(kw, createProcessMemory());
+      expect(boundTimers(set)).toHaveLength(2);
+      kw.unregisterProcess(third);
+      expect(clear).toHaveBeenCalledWith(boundTimers(set)[1]);
+    } finally {
+      set.mockRestore();
+      clear.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("adds no delivery timer on an engine without the WebKit defect", async () => {
+    const set = vi.spyOn(globalThis, "setInterval");
+    try {
+      const kw = new CentralizedKernelWorker(
+        { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
+        new NodePlatformIO(),
+      );
+      await kw.init(loadKernelWasm());
+      const pid = createAndRegisterProcess(kw, createProcessMemory());
+      expect(set.mock.calls.filter(call => call[1] === WAIT_ASYNC_DELIVERY_BOUND_MS)).toHaveLength(0);
+      kw.unregisterProcess(pid);
+    } finally {
+      set.mockRestore();
     }
   });
 

@@ -89,11 +89,31 @@ pub(super) fn run(
             .context("validating output before atomic publication")?;
     }
     // Body-only: libc already defined the guard symbols. Adding an import
-    // here would shift the indices fork instrumentation just recorded.
-    match stack_check::guard_stack_pointer(artifact.bytes(), false) {
+    // here would shift the indices fork instrumentation just recorded. An
+    // SDK link already guarded a program that cannot fork; the pass keeps
+    // those checks and leaves such a module unchanged.
+    match stack_check::guard(artifact.bytes(), false) {
         Ok(Some(guarded)) => {
+            if guarded.removed_dwarf_lines {
+                eprintln!(
+                    "wasm-fork-instrument: removed DWARF: the shadow-stack check could not keep \
+                     its code offsets (an optimizer compacted the code)"
+                );
+            }
+            // The checks move every later instruction; the map must move too.
+            if let Some(map) = &source_map {
+                let limits = fork_instrument::debug_info::Limits::default();
+                source_map = Some(
+                    fork_instrument::debug_info::SourceMap::read(map.bytes(), limits)?
+                        .translate(
+                            |offset| guarded.offsets.translate(offset),
+                            limits.section_bytes as u64,
+                        )
+                        .context("moving the source map with the shadow-stack guard")?,
+                );
+            }
             artifact = MappedArtifact::snapshot(
-                std::io::Cursor::new(guarded),
+                std::io::Cursor::new(guarded.module),
                 settings.output_bytes,
             )
             .context("capturing shadow-stack guard output")?;

@@ -12,6 +12,9 @@ mod sdk_identity;
 #[cfg(any(target_os = "kandelo", test))]
 mod sdk_cargo;
 
+#[cfg(any(target_os = "kandelo", test))]
+mod sdk_crates;
+
 pub fn tool_main(tool: &str, args: &[String]) -> Result<i32> {
     match tool {
         "cargo" => cargo_main(args),

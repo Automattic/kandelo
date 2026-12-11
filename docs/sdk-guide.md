@@ -786,6 +786,27 @@ program's dynamic symbol index, which leaves `__kandelo_` names out. The engine'
 own call stack is a separate limit: running it out is an uncatchable host
 trap, not this `SIGSEGV`.
 
+The SDK link step (`crates/stack-check`, called from `kandelo-cc`) inserts the
+check into programs that cannot fork. Fork-capable programs, and programs
+linked with raw clang against the Kandelo libc, get it when they are prepared
+(`scripts/run-wasm-fork-instrument.sh`). An assignment that already has the
+check keeps it, so a program that passes through both steps, such as every
+Rust binary `wasm32posix-cargo` builds, has one check per assignment.
+Preparation also instruments some programs the link step guarded: one that
+maps side modules (rustc and the clang tools do) and a side module itself.
+It removes their checks before instrumenting, because its optimizer would
+rewrite them past recognition, and inserts them once afterwards. A
+program that keeps DWARF (`-g` without a post-link optimizer) gets the check
+as a call of one appended checker function, written in the same bytes as the
+assignment it replaces, so its DWARF still points at the right instructions.
+Otherwise the check is inline, which avoids the call. Preparation moves its
+embedded source map (`--debug-map`) with the inserted code. If a program's
+DWARF line tables map code but the call cannot fit, because an optimizer
+compacted the code after linking, the check is inserted inline and the DWARF
+is removed with a warning. clang's own post-link `wasm-opt` runs without
+`-g` and already leaves DWARF with no code addresses, so `-g -O2` loses no
+line information here.
+
 Code that runs on a stack it allocated itself must move the window with the
 pointer. Before it assigns `__stack_pointer` into the new stack, it sets
 `__stack_limit` to that stack's lowest address and `__stack_base` to its top.
@@ -797,9 +818,10 @@ Overflowing the new stack then raises `SIGSEGV` like any other. libc's
 dispatcher ([fork-instrumentation.md](fork-instrumentation.md)) follow the
 same order. Upstream Rust
 `psm`, which `stacker` uses to grow the stack, does not. The SDK carries a
-Kandelo port of each `psm` version a registry package locks, in
-`sdk/rust/crate-patches/`, and the shared Rust package helper applies it to
-every package (see [`sdk/rust/README.md`](../sdk/rust/README.md#sdk-owned-crate-ports)).
+Kandelo port of `psm` 0.1.21, 0.1.26 and 0.1.32 in `sdk/rust/crate-patches/`.
+Package builds, `wasm32posix-cargo` and the in-guest `cargo` apply it to
+every project that locks one of those versions (see
+[`sdk/rust/README.md`](../sdk/rust/README.md#sdk-owned-crate-ports)).
 `ucontext` stays unsupported.
 
 POSIX does **not** mandate a default stack size — it is implementation-defined,
@@ -1514,14 +1536,23 @@ LLVM's BSD-specific filesystem locality probe. It uses normal libc++
 `std::random_device` backed by `/dev/urandom` and normal LLVM file output;
 it does not replace entropy with fixed seeds or patch out mmap writeback.
 
-The base C/C++ SDK archive does not include the fork instrumenter. A
-program that calls `fork` must be prepared before execution (see
+In Kandelo, `cc -shared` applies fork instrumentation so the module can
+load in fork-capable programs. The driver also prepares executables that
+use the process loader. Rebuild older, uninstrumented plugin hosts to load
+newly prepared plugins. When an extension must keep references visible to a
+conservative GC, add `-fkandelo-conservative-roots` to its wasm32 shared link.
+This spills live 32-bit locals and operand-stack values before fork
+instrumentation. Use the same option for C++ links where the runtime needs
+these roots.
+
+The base C/C++ SDK archive does not include the standalone fork instrumenter.
+An executable that calls `fork` and does not map plugins still needs explicit
+preparation before execution (see
 [Fork instrumentation](#fork-instrumentation-wasm-fork-instrument)). The
 `wasm-fork-instrument` package now builds for Kandelo. The experimental
 [Rust SDK](rust-target.md#cargo-inside-kandelo) bundles it with Cargo and
 the compiler entry point, which prepares Rust executable outputs before
-Cargo runs build scripts or programs. C/C++ links retain their normal
-explicit preparation step.
+Cargo runs build scripts or programs.
 
 The experimental wasm32 Fortran toolchain is built by the optional `flang`
 package, and `flang-browser-bundle` stages its output as `flang.zip`. That
@@ -1899,6 +1930,58 @@ delegation, when any of these is true:
 
 Otherwise the native driver runs the tool with every guest path replaced by
 its host path, and the guest process becomes its proxy.
+
+### Compiling against files in the image
+
+A build that compiles against software installed in the guest's own disk
+names paths there: `-I/usr/local/include`, `-L/usr/local/lib`, or
+Homebrew's `/usr/local/Cellar/<formula>/<version>/include`. Those paths are
+not on a host-backed mount, so every such run stays in the guest. Serve the
+tree from the host instead, with `seedFromImage`:
+
+```ts
+extraMounts: [
+  { mountPoint: "/usr/local", hostPath: prefix, uid: 1000, gid: 1000, seedFromImage: true },
+  { mountPoint: "/build", hostPath: workspace, uid: 1000, gid: 1000 },
+],
+```
+
+When `hostPath` does not exist, `init()` first boots the same image with
+no mounts, copies its `/usr/local` into a new directory beside `hostPath`
+and renames that directory into place. An existing `hostPath` is mounted
+as it is, so the guest's changes to the tree stay in the host directory
+from one boot to the next, and the image keeps its own copy unchanged.
+
+A host-backed mount presents every existing entry as owned by its `uid`
+and `gid`, with the native permission bits. The copy keeps only what the
+mount can present again, and `init()` fails, creating nothing, rather than
+change what the guest sees:
+
+- Every entry must be owned by the mount's `uid` and `gid`. A tree one
+  user installed, such as a Homebrew prefix, qualifies. The whole disk
+  does not: its system files belong to root and other users, and some
+  programs are set-user-ID.
+- Set-user-ID and set-group-ID bits, devices, FIFOs and sockets are
+  refused.
+- Names that differ only in case need a case-sensitive host directory.
+  The ncurses terminfo database has such names (`2621A` and `2621a`), and
+  the default macOS volume is not case-sensitive;
+  `hdiutil create -fs "Case-sensitive APFS" -type SPARSE -size 40g tree`
+  makes a volume that is.
+- It cannot be combined with a persistent image: the copy is read by a
+  second machine, which cannot share the first one's storage.
+
+Some things differ from the image: hard links become separate files,
+modification times are the time of the copy, a guest `chmod` or `chown`
+lasts until the machine stops, as on every host-backed mount, and an image
+the machine saves does not include the tree.
+
+Measured on a busy Apple Silicon Mac (December 2026), `brew test ncurses`
+compiles and links the ncurses example programs against the installed
+formula. With the build directory on a host-backed mount and delegation
+on, it took 42 minutes with `/usr/local` in the image, where 325 of 367
+compiler runs stayed in the guest, and 11 minutes with `/usr/local` seeded
+from the image, where 7 did (`--version` and similar).
 
 ### What the guest sees
 

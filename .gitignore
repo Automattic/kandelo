@@ -186,6 +186,8 @@ programs/sdl2/third_party/inconsolata_ttf.h
 # Rust guest fixture build outputs (wasm is already ignored globally).
 programs/rust/*/target/
 programs/rust/*/Cargo.lock
+# Locks registry libc newer than the SDK port; see its Cargo.toml.
+!programs/rust/stacker-demo/Cargo.lock
 programs/rust/*/*/Cargo.lock
 
 # The SDK's compiler plugin, built on first use (crates/kandelo-cc/src/plugin.rs).

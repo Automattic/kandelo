@@ -1,0 +1,1 @@
+**Every syscall in an ordinary program does a little less host work.** After each syscall the host used to set up a kernel call to look for a signal to deliver, even though almost none have one. The kernel now answers that with a cheap check first. Trivial syscalls took about 3–5% less time in Chromium, Firefox and Node.

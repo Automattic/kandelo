@@ -974,6 +974,8 @@ dependencies = [
  "sha2",
  "stack-check",
  "wasm-artifact",
+ "wasm-local-root-spill",
+ "wasm-posix-program-abi",
  "wat",
 ]
 
@@ -1019,6 +1021,13 @@ dependencies = [
  "dlmalloc",
  "kgpu-stream",
  "wasm-posix-shared",
+]
+
+[[package]]
+name = "kandelo-guest-shim"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
@@ -1611,8 +1620,10 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 name = "stack-check"
 version = "0.1.0"
 dependencies = [
+ "gimli 0.32.3",
  "wasm-encoder 0.247.0",
  "wasmparser 0.247.0",
+ "wasmprinter 0.247.0",
  "wat",
 ]
 
@@ -1981,6 +1992,7 @@ dependencies = [
  "anyhow",
  "clap",
  "walrus",
+ "wasm-encoder 0.247.0",
  "wasmparser 0.247.0",
  "wasmprinter 0.247.0",
  "wat",

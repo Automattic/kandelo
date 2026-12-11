@@ -4,9 +4,9 @@
 # mounts at /usr/. The ruby package itself is untouched.
 kind = "program"
 name = "ruby-browser-bundle"
-version = "4.0.5"
+version = "4.0.10"
 kernel_abi = 15
-depends_on = ["ruby@4.0.5"]
+depends_on = ["ruby@4.0.10"]
 
 [source]
 url = "https://github.com/brandonpayton/kandelo"

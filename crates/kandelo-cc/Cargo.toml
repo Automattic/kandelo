@@ -29,6 +29,12 @@ sha2 = "0.10"
 stack-check = { path = "../stack-check" }
 wasm-artifact = { path = "../wasm-artifact" }
 
+wasm-local-root-spill = { path = "../wasm-local-root-spill" }
+
+[target.'cfg(target_os = "kandelo")'.dependencies]
+fork-instrument = { path = "../fork-instrument" }
+wasm-posix-program-abi = { path = "../program-abi" }
+
 [dev-dependencies]
 # The fork instrumenter is the reader of the code-hash section this driver
 # writes; the tests check the instrumenter accepts it.
