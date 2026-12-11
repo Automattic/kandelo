@@ -941,7 +941,7 @@ and `tls`/`https` keep-alive items listed there are now resolved.)
 - `pthread_create` — works via clone(). Basic pthreads tested (mutex, join). Normal thread return, `pthread_exit`, and cancellation cleanup are per-thread; uncaught fatal Wasm traps in a pthread worker are process-fatal and visible to parent `waitpid()` as signal termination. Deferred cancellation works; asynchronous cancellation does not — see the Wasm-inherent gaps below.
 
 **File descriptors:**
-- `close_range()` — this Linux extension is not exposed by Kandelo's target libc/syscall surface (`sdk/config.site` reports it unavailable). It is implementable as future Rust-kernel work rather than a Wasm-inherent limitation. Lock-aware cleanup already covers `close`, dup replacement, close-on-exec, and process teardown; there is no hidden host-side bulk-close path.
+- `close_range()` — this Linux extension is not exposed by Kandelo's target libc/syscall surface, so configure's link check finds it unavailable. It is implementable as future Rust-kernel work rather than a Wasm-inherent limitation. Lock-aware cleanup already covers `close`, dup replacement, close-on-exec, and process teardown; there is no hidden host-side bulk-close path.
 
 **Hard / Architectural:**
 - Immediate cross-process MAP_SHARED visibility and process-shared futexes (would require one addressable shared backing or an equivalent wake protocol across process workers)

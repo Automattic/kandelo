@@ -1147,9 +1147,9 @@ sources. The `wasm64` spellings work the same way for `wasm64posix-cc`.
 
 The wrapper also loads `sdk/config.site`. That file is authoritative for
 shared target facts that cross-compilation cannot discover reliably, including
-functions present in the Kandelo musl sysroot and extension functions that are
-absent from it. Add reusable sysroot availability facts to `config.site`
-instead of duplicating them across packages. An explicitly exported
+functions present in the Kandelo musl sysroot. It says a header or function is
+absent only when Kandelo refuses it (below). Add reusable sysroot availability
+facts to `config.site` instead of duplicating them across packages. An explicitly exported
 `CONFIG_SITE` overrides the SDK default.
 
 The developer SDK image installs the same file at
@@ -1169,6 +1169,19 @@ or the user's environment stay out: `ac_cv_path_*`, `ac_cv_prog_*`,
 `ac_cv_lib_*`, `ac_cv_search_*`, declarations that feature macros select, and
 compiler identity. A library's presence (`ac_cv_lib_crypto_*`) is a fact about
 one build, and a recipe that needs it sets it itself.
+
+A header or function answer of "no" is allowed only for what Kandelo
+explicitly refuses or cannot provide at all, and each is listed under
+`refused` in `sdk/autoconf-probes.toml` with its reason: `process_vm_readv`
+links but the kernel returns ENOSYS, Wasm cannot enforce the page protection
+`mprotect` exists for or switch stacks for `getcontext` and `setcontext`, and
+the sysroot leaves out the STREAMS headers (below). Any other absence is left
+to configure. Its
+link or header check is cheap in a cross build, and it finds what a package's
+dependencies supply, which a preset "no" hides: `termcap.h` and `tgetent` come
+from ncurses for bash, `zlib.h` from zlib. Inside Kandelo each such check
+starts a guest process, so a package that asks for many absent functions
+configures more slowly there; that cost does not justify a wrong answer.
 
 Run-test answers are measured, not written by hand. A run-test compiles a
 small program and runs it to learn how the target behaves, which a cross build
@@ -1202,6 +1215,15 @@ checks and are not recorded as facts. Facts that `config.site` does not answer
 by hand go into the generated block after the run-test answers; a hand-written
 fact is compared with what the runs measured instead.
 
+The generated block records a digest of what it was measured on: the package
+toolchain inputs (SDK, libc, build environment; `config.site` itself aside),
+the kernel's Cargo closure, the Node host and the probe harness. A measured
+"no" (`gl_cv_func_getcwd_succeeds_beyond_4k=no`) is true of that Kandelo and
+may stop being true when the kernel or libc improves, so
+`scripts/autoconf-probes.sh check-sdk` fails once the digest no longer
+matches, until the block is measured again. The canonical rootfs the probes
+run in is not part of the digest.
+
 Run `scripts/autoconf-probes.sh check` after changing the kernel, libc or SDK.
 It measures again (both targets, two hours or more, so run it under
 `scripts/agent-job`) and fails when the block no longer matches, or when a
@@ -1209,7 +1231,9 @@ hand-written answer disagrees with what Kandelo measures: either a regression,
 or a fix whose new answer should be reviewed and committed with
 `scripts/autoconf-probes.sh update`. `scripts/autoconf-probes.sh check-sdk`
 checks every header and function answer in the file, generated or hand-written,
-against the bare SDK in a few minutes; it needs only the SDK and both sysroots.
+against the bare SDK in a few minutes, rejects a "no" not listed under
+`refused`, and compares the block's measured inputs with the current ones; it
+needs only the SDK and both sysroots.
 A hand-written answer that deliberately differs is listed under `hand_answer`
 in `sdk/autoconf-probes.toml` with its reason (`sigsetjmp` is a macro, so it
 never links by that name; `process_vm_readv` links but the kernel returns

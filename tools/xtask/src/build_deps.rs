@@ -7674,7 +7674,7 @@ struct BuildInputDigest {
     digest: [u8; 32],
 }
 
-const GLOBAL_PACKAGE_TOOLCHAIN_INPUTS: &[&str] = &[
+pub(crate) const GLOBAL_PACKAGE_TOOLCHAIN_INPUTS: &[&str] = &[
     "flake.nix",
     "flake.lock",
     "rust-toolchain.toml",
@@ -8183,6 +8183,16 @@ fn sorted_string_array(value: &serde_json::Value, field: &str) -> Result<Vec<Str
         .collect::<Result<Vec<_>, _>>()?;
     out.sort();
     Ok(out)
+}
+
+/// Content digests of repository inputs, labelled as package cache keys label
+/// them: a `cargo:<crate>` entry expands to the crate's Cargo closure.
+/// `xtask autoconf-probes` records what its measurements ran on this way.
+pub(crate) fn repo_input_digests(root: &Path, inputs: &[&str]) -> Result<Vec<(String, [u8; 32])>, String> {
+    Ok(global_package_build_input_digests_for(root, inputs)?
+        .into_iter()
+        .map(|input| (input.label, input.digest))
+        .collect())
 }
 
 fn global_package_build_input_digests_for(

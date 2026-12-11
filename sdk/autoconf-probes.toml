@@ -165,3 +165,33 @@ reason = "musl's <setjmp.h> defines sigsetjmp as a macro over the SDK's setjmp s
 [[hand_answer]]
 name = "ac_cv_func_process_vm_readv"
 reason = "It links, but the kernel returns ENOSYS (docs/posix-status.md). An availability answer must agree with the kernel; \"no\" keeps packages on their fallback."
+
+# Hand-written header and function answers of "no" in sdk/config.site. Each
+# is something Kandelo explicitly refuses (the kernel or libc says no) or
+# cannot provide at all; no other header or function answer may be "no"
+# (`check-sdk`). Any other absence is left to configure, which checks it live
+# and finds what a package's dependencies supply.
+
+[[refused]]
+name = "ac_cv_func_mprotect"
+reason = "Wasm cannot enforce page protection, so libc.a defines no public mprotect (docs/posix-status.md). The opt-in -lkandelo-mprotect accepts only requests that keep memory accessible; \"no\" keeps a package that links it from enabling guard pages, write barriers or W^X schemes."
+
+[[refused]]
+name = "ac_cv_func_process_vm_readv"
+reason = "It links, but the kernel returns ENOSYS (docs/posix-status.md), so the live link check would wrongly report it available."
+
+[[refused]]
+name = "ac_cv_func_getcontext"
+reason = "The ucontext functions are unsupported and not planned (docs/posix-status.md). Wasm gives a program no access to its own call stack, so a library that supplied getcontext could not make it work."
+
+[[refused]]
+name = "ac_cv_func_setcontext"
+reason = "The ucontext functions are unsupported and not planned (docs/posix-status.md). Wasm gives a program no access to its own call stack, so a library that supplied setcontext could not make it work."
+
+[[refused]]
+name = "ac_cv_header_stropts_h"
+reason = "The sysroot leaves out musl's STREAMS headers on purpose: Kandelo does not implement System V STREAMS, which POSIX.1-2024 removed, and code that finds the header assumes STREAMS work (docs/sdk-guide.md, \"No STREAMS headers\")."
+
+[[refused]]
+name = "ac_cv_header_sys_stropts_h"
+reason = "The sysroot leaves out musl's STREAMS headers on purpose: Kandelo does not implement System V STREAMS, which POSIX.1-2024 removed, and code that finds the header assumes STREAMS work (docs/sdk-guide.md, \"No STREAMS headers\")."

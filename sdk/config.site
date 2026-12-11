@@ -13,9 +13,13 @@
 #   - Header presence: what the compiler finds in the SDK's include path.
 #   - Function availability: what links against musl libc and the SDK's
 #     support libraries (`AC_CHECK_FUNC`'s test), NOT whether the kernel
-#     implements it completely. A function that links but only fails with
-#     ENOSYS is answered "no" (see process_vm_readv below and
-#     docs/sdk-guide.md).
+#     implements it completely.
+#   - Absence ("no") only for what Kandelo explicitly refuses or cannot
+#     provide at all: a function that links but the kernel answers with
+#     ENOSYS, one Wasm cannot support, a header the sysroot leaves out on
+#     purpose. Any other absence is configure's to find, because a package's
+#     dependencies can supply what the bare SDK lacks;
+#     sdk/autoconf-probes.toml lists each refusal under `refused`.
 #   - Type sizes and alignments.
 #   - Run-test results, measured on Kandelo (the generated block below).
 # What does not: answers that depend on the package, its build directory,
@@ -24,7 +28,9 @@
 # declarations selected by feature macros, and compiler identity checks.
 #
 # `scripts/autoconf-probes.sh check-sdk` checks every header and function
-# answer against the bare SDK; `scripts/autoconf-probes.sh check` also
+# answer against the bare SDK, that each "no" among them is a listed
+# refusal, and that the measured block holds for the current kernel, libc,
+# SDK and host; `scripts/autoconf-probes.sh check` also
 # re-measures the generated block and checks hand-written answers against
 # live configure runs on Kandelo. sdk/autoconf-probes.toml lists the
 # hand-written answers that deliberately differ. See docs/sdk-guide.md.
@@ -40,7 +46,10 @@
 # BEGIN xtask autoconf-probes (generated; do not edit by hand)
 # Answers to configure run-tests, measured by running each test program on
 # Kandelo with `scripts/autoconf-probes.sh update` (sdk/autoconf-probes.toml).
-# Run `scripts/autoconf-probes.sh check` after a kernel or libc change.
+# Every answer here, each "no" included, holds for the kernel, libc, SDK,
+# host and probe harness with this digest; `scripts/autoconf-probes.sh
+# check-sdk` fails once they change, until the block is measured again.
+# Measured on inputs sha256: 72fae27581348a80884c29335862f99c16bc47e9a62a7e09bda2dc543519912c
 if [ "${WASM_POSIX_TARGET_ARCH:-wasm32}" = "wasm64" ]; then
     ac_cv_func_calloc_0_nonnull=${ac_cv_func_calloc_0_nonnull=yes}
     gl_cv_func_calloc_0_nonnull=${gl_cv_func_calloc_0_nonnull=yes}
@@ -984,98 +993,20 @@ ac_cv_have_decl_strerror_r=${ac_cv_have_decl_strerror_r=yes}
 # closedir does NOT return void (POSIX says int)
 ac_cv_func_closedir_void=${ac_cv_func_closedir_void=no}
 
-# ─── Functions: NOT present in musl libc ──────────────────────────────────────
-# None links with the SDK alone (`scripts/autoconf-probes.sh check-sdk`).
+# ─── Functions Kandelo refuses ─────────────────────────────────────────────────
+# The only "no" answers for functions. Each is listed under `refused` in
+# sdk/autoconf-probes.toml with its reason; `check-sdk` rejects any other.
+# Functions musl and the SDK simply lack are left to configure's link check,
+# which also finds them when a package's dependencies supply them.
 
-# BSD/macOS-specific (never in musl)
-ac_cv_func_arc4random=${ac_cv_func_arc4random=no}
-ac_cv_func_cap_rights_limit=${ac_cv_func_cap_rights_limit=no}
-ac_cv_func_chflags=${ac_cv_func_chflags=no}
-ac_cv_func_copyfile=${ac_cv_func_copyfile=no}
-ac_cv_func_fclonefileat=${ac_cv_func_fclonefileat=no}
-ac_cv_func_fcopyfile=${ac_cv_func_fcopyfile=no}
-ac_cv_func_fgetattrlist=${ac_cv_func_fgetattrlist=no}
-ac_cv_func_fmtcheck=${ac_cv_func_fmtcheck=no}
-ac_cv_func_getattrlist=${ac_cv_func_getattrlist=no}
-ac_cv_func_getprogname=${ac_cv_func_getprogname=no}
-ac_cv_func_lchflags=${ac_cv_func_lchflags=no}
-ac_cv_func_localtime_rz=${ac_cv_func_localtime_rz=no}
-ac_cv_func_mach_absolute_time=${ac_cv_func_mach_absolute_time=no}
-ac_cv_func_microuptime=${ac_cv_func_microuptime=no}
-ac_cv_func_nanouptime=${ac_cv_func_nanouptime=no}
-ac_cv_func_strcasecoll=${ac_cv_func_strcasecoll=no}
-ac_cv_func_strftime_z=${ac_cv_func_strftime_z=no}
-ac_cv_func_stricoll=${ac_cv_func_stricoll=no}
-ac_cv_func_tzalloc=${ac_cv_func_tzalloc=no}
-
-# glibc-specific extensions not in musl
-ac_cv_func___argz_count=${ac_cv_func___argz_count=no}
-ac_cv_func___argz_next=${ac_cv_func___argz_next=no}
-ac_cv_func___argz_stringify=${ac_cv_func___argz_stringify=no}
-ac_cv_func_argz_count=${ac_cv_func_argz_count=no}
-ac_cv_func_argz_next=${ac_cv_func_argz_next=no}
-ac_cv_func_argz_stringify=${ac_cv_func_argz_stringify=no}
-ac_cv_func_canonicalize_file_name=${ac_cv_func_canonicalize_file_name=no}
-ac_cv_func_error=${ac_cv_func_error=no}
-ac_cv_func_error_at_line=${ac_cv_func_error_at_line=no}
-ac_cv_func_feenableexcept=${ac_cv_func_feenableexcept=no}
-ac_cv_func_group_member=${ac_cv_func_group_member=no}
-ac_cv_func_malloc_trim=${ac_cv_func_malloc_trim=no}
-ac_cv_func_mallopt=${ac_cv_func_mallopt=no}
-ac_cv_func_obstack_printf=${ac_cv_func_obstack_printf=no}
-ac_cv_func_rawmemchr=${ac_cv_func_rawmemchr=no}
-ac_cv_func_wmempcpy=${ac_cv_func_wmempcpy=no}
-ac_cv_func_memset_explicit=${ac_cv_func_memset_explicit=no}
-ac_cv_func_explicit_memset=${ac_cv_func_explicit_memset=no}
-ac_cv_func_memset_s=${ac_cv_func_memset_s=no}
-
-# Functions truly absent from musl on wasm32
-ac_cv_func___setostype=${ac_cv_func___setostype=no}
-ac_cv_func__doprnt=${ac_cv_func__doprnt=no}
-ac_cv_func_GetSystemTimeAsFileTime=${ac_cv_func_GetSystemTimeAsFileTime=no}
-ac_cv_func_close_range=${ac_cv_func_close_range=no}
-ac_cv_func_closefrom=${ac_cv_func_closefrom=no}
-ac_cv_func_closesocket=${ac_cv_func_closesocket=no}
-ac_cv_func_directio=${ac_cv_func_directio=no}
-ac_cv_func_fdwalk=${ac_cv_func_fdwalk=no}
-ac_cv_func_getcontext=${ac_cv_func_getcontext=no}
-ac_cv_func_getattrat=${ac_cv_func_getattrat=no}
-ac_cv_func_getexecname=${ac_cv_func_getexecname=no}
-ac_cv_func_getgrent_nomembers=${ac_cv_func_getgrent_nomembers=no}
-ac_cv_func_getgrgid_nomembers=${ac_cv_func_getgrgid_nomembers=no}
-ac_cv_func_getgrnam_nomembers=${ac_cv_func_getgrnam_nomembers=no}
-ac_cv_func_getpass_r=${ac_cv_func_getpass_r=no}
-ac_cv_func_getwd=${ac_cv_func_getwd=no}
-ac_cv_func_glob64=${ac_cv_func_glob64=no}
-ac_cv_func_kqueue=${ac_cv_func_kqueue=no}
-ac_cv_func_kevent=${ac_cv_func_kevent=no}
-ac_cv_func_lutimens=${ac_cv_func_lutimens=no}
-ac_cv_func_mbscasecmp=${ac_cv_func_mbscasecmp=no}
-ac_cv_func_mbschr=${ac_cv_func_mbschr=no}
-ac_cv_func_mbscmp=${ac_cv_func_mbscmp=no}
-ac_cv_func_mbslen=${ac_cv_func_mbslen=no}
-ac_cv_func_mquery=${ac_cv_func_mquery=no}
-ac_cv_func_open64=${ac_cv_func_open64=no}
-ac_cv_func_plock=${ac_cv_func_plock=no}
 # process_vm_readv() links, but the kernel returns ENOSYS (docs/posix-status.md).
 ac_cv_func_process_vm_readv=${ac_cv_func_process_vm_readv=no}
-ac_cv_func_pstat_getdynamic=${ac_cv_func_pstat_getdynamic=no}
-ac_cv_func_pstat_getprocvm=${ac_cv_func_pstat_getprocvm=no}
-ac_cv_func_pstat_getstatic=${ac_cv_func_pstat_getstatic=no}
-ac_cv_func_pthread_cond_timedwait_relative_np=${ac_cv_func_pthread_cond_timedwait_relative_np=no}
-ac_cv_func_pthread_init=${ac_cv_func_pthread_init=no}
-ac_cv_func_renameat2=${ac_cv_func_renameat2=no}
-ac_cv_func_rtpspawn=${ac_cv_func_rtpspawn=no}
-ac_cv_func_setdtablesize=${ac_cv_func_setdtablesize=no}
+
+# The ucontext stack-switching functions are unsupported and not planned
+# (docs/posix-status.md): Wasm gives a program no access to its own call
+# stack, so no library can supply them either.
+ac_cv_func_getcontext=${ac_cv_func_getcontext=no}
 ac_cv_func_setcontext=${ac_cv_func_setcontext=no}
-ac_cv_func_setproctitle=${ac_cv_func_setproctitle=no}
-ac_cv_func_sigsetmask=${ac_cv_func_sigsetmask=no}
-ac_cv_func_stat64=${ac_cv_func_stat64=no}
-ac_cv_func_utimens=${ac_cv_func_utimens=no}
-ac_cv_func_vasnprintf=${ac_cv_func_vasnprintf=no}
-ac_cv_func_RAND_egd=${ac_cv_func_RAND_egd=no}
-ac_cv_func__set_invalid_parameter_handler=${ac_cv_func__set_invalid_parameter_handler=no}
-ac_cv_func_posix_spawn_file_actions_addclosefrom_np=${ac_cv_func_posix_spawn_file_actions_addclosefrom_np=no}
 
 # Wasm cannot enforce page protection, so libc.a defines no public mprotect
 # (docs/posix-status.md). A package that only makes memory accessible links
@@ -1107,8 +1038,10 @@ ac_cv_func_setxattr=${ac_cv_func_setxattr=yes}
 # other musl systems.
 
 # ─── Headers ───────────────────────────────────────────────────────────────────
-# Each is in the SDK's include path, or absent from it below
-# (`scripts/autoconf-probes.sh check-sdk`).
+# Each is in the SDK's include path (`scripts/autoconf-probes.sh check-sdk`).
+# Headers the SDK lacks are left to configure, which also finds them when a
+# package's dependencies supply them, except the ones Kandelo refuses at the
+# end of this section.
 
 ac_cv_header_arpa_inet_h=${ac_cv_header_arpa_inet_h=yes}
 ac_cv_header_dlfcn_h=${ac_cv_header_dlfcn_h=yes}
@@ -1146,29 +1079,13 @@ ac_cv_header_sys_xattr_h=${ac_cv_header_sys_xattr_h=yes}
 ac_cv_header_syslog_h=${ac_cv_header_syslog_h=yes}
 ac_cv_header_utmp_h=${ac_cv_header_utmp_h=yes}
 
-# Headers NOT present
-ac_cv_header_copyfile_h=${ac_cv_header_copyfile_h=no}
-ac_cv_header_CoreFoundation_CoreFoundation_h=${ac_cv_header_CoreFoundation_CoreFoundation_h=no}
-ac_cv_header_error_h=${ac_cv_header_error_h=no}
-ac_cv_header_libkern_OSAtomic_h=${ac_cv_header_libkern_OSAtomic_h=no}
-ac_cv_header_linux_can_h=${ac_cv_header_linux_can_h=no}
-ac_cv_header_linux_can_bcm_h=${ac_cv_header_linux_can_bcm_h=no}
-ac_cv_header_linux_can_j1939_h=${ac_cv_header_linux_can_j1939_h=no}
-ac_cv_header_linux_can_raw_h=${ac_cv_header_linux_can_raw_h=no}
-ac_cv_header_linux_memfd_h=${ac_cv_header_linux_memfd_h=no}
-ac_cv_header_linux_random_h=${ac_cv_header_linux_random_h=no}
-ac_cv_header_linux_tipc_h=${ac_cv_header_linux_tipc_h=no}
-ac_cv_header_linux_vm_sockets_h=${ac_cv_header_linux_vm_sockets_h=no}
-ac_cv_header_net_errno_h=${ac_cv_header_net_errno_h=no}
-ac_cv_header_netinet_sctp_h=${ac_cv_header_netinet_sctp_h=no}
+# Headers Kandelo refuses (`refused` in sdk/autoconf-probes.toml). The
+# sysroot leaves out musl's STREAMS headers because Kandelo does not
+# implement System V STREAMS, which POSIX.1-2024 removed (docs/sdk-guide.md,
+# "No STREAMS headers").
 ac_cv_header_stropts_h=${ac_cv_header_stropts_h=no}
-ac_cv_header_sys_attr_h=${ac_cv_header_sys_attr_h=no}
-ac_cv_header_sys_capsicum_h=${ac_cv_header_sys_capsicum_h=no}
-ac_cv_header_sys_event_h=${ac_cv_header_sys_event_h=no}
-ac_cv_header_sys_filio_h=${ac_cv_header_sys_filio_h=no}
-ac_cv_header_sys_modem_h=${ac_cv_header_sys_modem_h=no}
 ac_cv_header_sys_stropts_h=${ac_cv_header_sys_stropts_h=no}
-ac_cv_header_sys_sysctl_h=${ac_cv_header_sys_sysctl_h=no}
+
 
 # ─── Declarations ──────────────────────────────────────────────────────────────
 
@@ -1191,7 +1108,6 @@ gl_cv_func_mbrtowc_sanitycheck=${gl_cv_func_mbrtowc_sanitycheck=yes}
 gl_cv_func_mbrtowc_regular_locale_utf8=${gl_cv_func_mbrtowc_regular_locale_utf8=yes}
 gl_cv_func_mbrtoc32_regular_locale_utf8=${gl_cv_func_mbrtoc32_regular_locale_utf8=yes}
 gl_cv_func_mbrtoc32_retval=${gl_cv_func_mbrtoc32_retval=yes}
-gl_cv_func_mbrtoc32_C_locale_utf8=${gl_cv_func_mbrtoc32_C_locale_utf8=no}
 gl_cv_C_locale_sans_EILSEQ=${gl_cv_C_locale_sans_EILSEQ=yes}
 gl_cv_func_open_directory_works=${gl_cv_func_open_directory_works=yes}
 gl_cv_func_printf_enomem=${gl_cv_func_printf_enomem=yes}
@@ -1200,7 +1116,6 @@ gl_cv_func_stat_dir_slash=${gl_cv_func_stat_dir_slash=yes}
 gl_cv_func_strcasecmp_works=${gl_cv_func_strcasecmp_works=yes}
 gl_cv_func_strnlen_working=${gl_cv_func_strnlen_working=yes}
 gl_cv_func_working_timegm=${gl_cv_func_working_timegm=yes}
-gl_cv_have_proc_self_fd=${gl_cv_have_proc_self_fd=no}
 gl_cv_struct_dirent_d_type=${gl_cv_struct_dirent_d_type=yes}
 
 # tar/coreutils-specific gnulib
