@@ -119,6 +119,8 @@ fi
 # Autoconf's unprototyped AC_CHECK_LIB calls can produce temporarily
 # signature-mismatched Wasm that Binaryen rightly rejects. Keep configure
 # probes unoptimized; the actual archive is compiled at -O2 below.
+WASM_POSIX_SDK_CONFIG_SITE="$REPO_ROOT/sdk/config.site" \
+CONFIG_SITE="$SCRIPT_DIR/config.site-wasm32-posix" \
 PKG_CONFIG_PATH="$DEP_PKG_CONFIG_PATH" wasm32posix-configure \
     --disable-shared --enable-static \
     --without-python --without-readline \
