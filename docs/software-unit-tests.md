@@ -979,11 +979,25 @@ its curated suite through the normal package build:
 The Node runner composes a full test image from the same package artifacts
 for `--all` and uses a private guest for its database. Set `MARIADB_TEST_IMAGE`
 to reuse a previously built test image.
+To run the full main suite with upstream server startup options, test
+combinations, and restart supervision, use the Node stock runner. It stages
+the pinned fixtures and provisions a private guest disk with at least 1 GiB of
+capacity for logs and temporary tables.
+
+```bash
+scripts/run-mariadb-tests.sh --stock
+scripts/run-mariadb-tests.sh --stock main.date_formats main.default_storage_engine
+```
+
 Both runners use the storage-engine, statistics, and stored-function defaults
-from the pinned upstream mysql-test-run configuration. The test image installs
-the matching package's generated error-message catalogs under
-`/usr/share/mariadb` so locale-specific tests use the upstream messages. The bootstrap uses the
-pinned suite's test-database grants and time zone data.
+from the pinned upstream mysql-test-run configuration. The packaged
+`have_stat_tables.inc` applies its companion upstream option to the current
+server and connection. The shared reset restores the configured default before
+the next case. The packaged debug fixture checks the same server capability as
+stock mysql-test-run so release builds skip debug-only cases. The test image
+installs the matching package's error-message catalogs under
+`/usr/share/mariadb` so locale-specific tests use the upstream messages. The
+bootstrap uses the pinned suite's test-database grants and time zone data.
 The image also installs the pinned main suite's cross-suite includes at
 their upstream paths and resolves `$MYSQL_TEST_DIR/t` to the staged tests.
 SQL file loading is confined to the test vardir, which contains a copy of

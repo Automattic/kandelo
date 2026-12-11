@@ -30,7 +30,6 @@ HARNESS="$REPO_ROOT/packages/registry/mariadb/test/run-tests.ts"
 
 EXPECTED_FAIL=(
     # innodb — tests that require the upstream InnoDB or server configuration
-    cte_recursive
     derived_split_innodb
     func_group_innodb
     group_by_innodb
@@ -43,7 +42,7 @@ EXPECTED_FAIL=(
     join_cache
     long_unique_innodb
 
-    # debug — requires debug build
+    # debug — compatibility with older images that lack the fixture-side guard
     alter_table_debug
     alter_table_upgrade_myisam_debug
     analyze_debug
@@ -64,7 +63,6 @@ EXPECTED_FAIL=(
     # grants — requires the upstream runner’s test grants
     bug58669
     connect
-    create_drop_role
     derived
     enforce_storage_engine
     grant2
@@ -204,6 +202,7 @@ is_expected_fail() {
 REPORT_MODE=false
 LIST_MODE=false
 ALL_MODE=false
+STOCK_MODE=false
 TEST_ARGS=()
 
 while [ $# -gt 0 ]; do
@@ -211,11 +210,13 @@ while [ $# -gt 0 ]; do
         --report) REPORT_MODE=true; shift ;;
         --list)   LIST_MODE=true; shift ;;
         --all)    ALL_MODE=true; shift ;;
+        --stock)  STOCK_MODE=true; shift ;;
         --help|-h)
             echo "Usage: $0 [OPTIONS] [test1 test2 ...]"
             echo ""
             echo "Options:"
-            echo "  --all       Run the full upstream selection"
+            echo "  --all       Run all cases in the direct mysqltest image"
+            echo "  --stock     Run upstream mysql-test-run.pl with its own server supervision"
             echo "  --list      List tests in the upstream selection or the selected image"
             echo "  --report    Run tests and write markdown report"
             echo "  --help      Show this help"
@@ -223,7 +224,7 @@ while [ $# -gt 0 ]; do
             echo "Without --all or test names, runs the curated selection."
             echo ""
             echo "Environment:"
-            echo "  TEST_TIMEOUT        Per-test timeout in ms (default: 300000)"
+            echo "  TEST_TIMEOUT        Direct per-test timeout in ms (default: 300000)"
             echo "  MARIADB_TEST_IMAGE  Use an existing MariaDB test image"
             echo "  SKIP_RESULT         Set to 0 to compare upstream .result files"
             exit 0
@@ -232,6 +233,11 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+if $STOCK_MODE && { $REPORT_MODE || $LIST_MODE; }; then
+    echo "Use --report or --list with the direct runner." >&2
+    exit 2
+fi
+
 cd "$REPO_ROOT"
 export SKIP_RESULT="${SKIP_RESULT:-1}"
 scratch="$(mktemp -d "${KANDELO_AGENT_SCRATCH_DIR:-${TMPDIR:-/tmp}}/mariadb-node.XXXXXX")"
@@ -239,7 +245,7 @@ trap 'rm -rf -- "$scratch"' EXIT
 
 if [ -z "${MARIADB_TEST_IMAGE:-}" ]; then
     full_image="$ALL_MODE"
-    if $LIST_MODE; then
+    if $LIST_MODE || $STOCK_MODE; then
         full_image=true
     elif [ "${#TEST_ARGS[@]}" -gt 0 ] && ! $full_image; then
         curated_tests="$(node --import tsx --input-type=module -e '
@@ -260,6 +266,10 @@ if [ -z "${MARIADB_TEST_IMAGE:-}" ]; then
 fi
 
 node_options=(--experimental-wasm-exnref --expose-gc --max-old-space-size=16384 --import tsx/esm)
+if $STOCK_MODE; then
+    node "${node_options[@]}" packages/registry/mariadb/test/run-stock-mtr.ts "$scratch" "${TEST_ARGS[@]+${TEST_ARGS[@]}}"
+    exit
+fi
 if $LIST_MODE; then
     node "${node_options[@]}" "$HARNESS" --list
     exit

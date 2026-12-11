@@ -1,6 +1,8 @@
 import { readProductManifest } from "./product-manifest";
 import {
+  constants,
   copyFileSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -8,7 +10,7 @@ import {
   readdirSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { ensureSourceExtract } from "./source-extract-helper";
 
@@ -50,6 +52,119 @@ function adjustLegacyInnoDbFixture(source: Uint8Array): Uint8Array {
     "flush tables t1;",
   ].join("\n");
   return new TextEncoder().encode(text.replace(expected, () => assertion));
+}
+
+const hostnameDependentExplainPlans = [
+  {
+    test: "explain_non_select",
+    query: "EXPLAIN UPDATE v1, mysql.user SET v1.a = v1.a + 1;",
+    tables: ["t1", "global_priv"],
+  },
+  {
+    test: "selectivity_no_engine",
+    query: "EXPLAIN\nSELECT * FROM t1 AS a NATURAL JOIN t1 AS b;",
+    tables: ["a", "b"],
+  },
+] as const;
+
+function adjustHostnameDependentExplainFixture(
+  source: Uint8Array,
+  plan: (typeof hostnameDependentExplainPlans)[number],
+): Uint8Array {
+  const text = new TextDecoder().decode(source);
+  const query = `${plan.query}\n`;
+  const offset = text.indexOf(query);
+  if (offset === -1 || offset !== text.lastIndexOf(query)) {
+    throw new Error(`MariaDB ${plan.test} no longer has the expected EXPLAIN`);
+  }
+  const portableQuery = [
+    "# Bootstrap accounts vary with the server hostname. Check the plan shape",
+    "# and statement lifecycle independently of the estimated row counts.",
+    "--replace_column 9 #",
+    query,
+  ].join("\n");
+  return new TextEncoder().encode(text.replace(query, () => portableQuery));
+}
+
+function adjustDumpNoBinlogFixture(source: Uint8Array): Uint8Array {
+  const text = new TextDecoder().decode(source);
+  const command = "--exec $MYSQL_DUMP --compact --master-data=2 test";
+  const dumpPosition = "--replace_regex /MASTER_LOG_POS=[0-9]+/XX/";
+  const executableName = "--replace_result mariadb-dump.exe mariadb-dump";
+  const expectedExit = "--error 2";
+  const merged = [dumpPosition, executableName, expectedExit, `${command} 2>&1`, ""].join("\n");
+  const offset = text.indexOf(merged);
+  if (offset === -1 || offset !== text.lastIndexOf(merged)) {
+    throw new Error("MariaDB mysqldump-no-binlog no longer has the expected dump command");
+  }
+
+  const stdout = "$MYSQLTEST_VARDIR/mysqldump-no-binlog.stdout";
+  const stderr = "$MYSQLTEST_VARDIR/mysqldump-no-binlog.stderr";
+  const streams = [
+    "# Compare diagnostics and dump output in a fixed order across libc implementations.",
+    expectedExit,
+    `${command} > "${stdout}" 2> "${stderr}"`,
+    executableName,
+    `--cat_file ${stderr}`,
+    dumpPosition,
+    `--cat_file ${stdout}`,
+    `--remove_file ${stderr}`,
+    `--remove_file ${stdout}`,
+    "",
+  ].join("\n");
+  return new TextEncoder().encode(text.replace(merged, () => streams));
+}
+
+function readPortableMainTestSource(path: string): Uint8Array {
+  const source = requireRegularTestSource(path);
+  const name = basename(path);
+  if (name === "mysqldump-no-binlog.test") return adjustDumpNoBinlogFixture(source);
+  const plan = hostnameDependentExplainPlans.find(({ test }) => name === `${test}.test`);
+  return plan ? adjustHostnameDependentExplainFixture(source, plan) : source;
+}
+
+export function readMariaDbTestResult(path: string): Uint8Array {
+  const source = readFileSync(path);
+  const plan = hostnameDependentExplainPlans.find(({ test }) => basename(path) === `${test}.result`);
+  if (!plan) return source;
+
+  const text = source.toString("utf8");
+  const query = `${plan.query}\n`;
+  const offset = text.indexOf(query);
+  if (offset === -1 || offset !== text.lastIndexOf(query)) {
+    throw new Error(`MariaDB ${plan.test} no longer has the expected EXPLAIN result`);
+  }
+  const start = offset + query.length;
+  const lines = text.slice(start).split("\n");
+  if (lines[0]?.split("\t")[8] !== "rows") {
+    throw new Error(`MariaDB ${plan.test} has an unexpected EXPLAIN result header`);
+  }
+  for (const [index, table] of plan.tables.entries()) {
+    const row = index + 1;
+    const columns = lines[row]?.split("\t");
+    if (!columns || columns.length !== 10 || columns[2] !== table || !/^(?:\d+|#)$/.test(columns[8])) {
+      throw new Error(`MariaDB ${plan.test} has an unexpected plan row for ${table}`);
+    }
+    columns[8] = "#";
+    lines[row] = columns.join("\t");
+  }
+  return Buffer.from(text.slice(0, start) + lines.join("\n"));
+}
+
+export function stageMariaDbStockSources(mysqlTestDir: string, destination: string): void {
+  cpSync(mysqlTestDir, destination, {
+    recursive: true,
+    verbatimSymlinks: true,
+    mode: constants.COPYFILE_FICLONE,
+  });
+  // MTR supplies its own service lifecycle, capabilities, and server options.
+  // Overlay only the portable assertions that are shared with the image runner.
+  for (const name of ["mysqldump-no-binlog", ...hostnameDependentExplainPlans.map(({ test }) => test)]) {
+    const test = join("main", `${name}.test`);
+    const result = join("main", `${name}.result`);
+    writeFileSync(join(destination, test), readPortableMainTestSource(join(mysqlTestDir, test)));
+    writeFileSync(join(destination, result), readMariaDbTestResult(join(mysqlTestDir, result)));
+  }
 }
 
 const fixtureMounts = [
@@ -100,6 +215,47 @@ function copyFixtureTree(source: string, destination: string): number {
   return files;
 }
 
+function appendMysqlTestInclude(path: string, commands: readonly string[]): void {
+  const source = readFileSync(path, "utf8");
+  const separator = source.endsWith("\n") ? "" : "\n";
+  writeFileSync(path, source + separator + commands.join("\n") + "\n");
+}
+
+function stageStatTableSettings(mysqlTestDir: string, destination: string): void {
+  const includeSource = join(mysqlTestDir, "include");
+  const includeDestination = join(destination, "include");
+  const options = readFileSync(join(includeSource, "have_stat_tables.opt"), "utf8").trim();
+  const testMode = /^--use-stat-tables=(['"]?)([a-z_]+)\1$/i.exec(options)?.[2];
+  if (!testMode) {
+    throw new Error("MariaDB have_stat_tables.opt needs a single use-stat-tables option");
+  }
+  const serverConfig = readFileSync(join(includeSource, "default_mysqld.cnf"), "utf8");
+  const defaultModes = [...serverConfig.matchAll(/^[ \t]*use_stat_tables[ \t]*=[ \t]*([a-z_]+)[ \t]*\r?$/gim)];
+  if (defaultModes.length !== 1) {
+    throw new Error("MariaDB default_mysqld.cnf needs a single use_stat_tables setting");
+  }
+
+  // MTR applies an include's companion .opt before launching the server.
+  // The image runners reuse a server, so set the dynamic option on both the
+  // server and current mysqltest connection after the upstream capability check.
+  const include = join(includeDestination, "have_stat_tables.inc");
+  const testSettings = [
+    "--let $kandelo_stat_tables_query_log = $ENABLED_QUERY_LOG",
+    "--disable_query_log",
+    `SET GLOBAL use_stat_tables = '${testMode}';`,
+    `SET SESSION use_stat_tables = '${testMode}';`,
+    "if ($kandelo_stat_tables_query_log)",
+    "{",
+    "  --enable_query_log",
+    "}",
+  ];
+  appendMysqlTestInclude(include, testSettings);
+  writeFileSync(
+    join(includeDestination, "kandelo-reset-stat-tables.inc"),
+    `SET GLOBAL use_stat_tables = '${defaultModes[0][1]}';\n`,
+  );
+}
+
 /**
  * Stage the declared MariaDB test closure without best-effort omissions.
  *
@@ -129,11 +285,9 @@ export function stageMariaDbTestSources(
   const stagedTests = join(destination, testSource);
   mkdirSync(stagedTests, { recursive: true });
   for (const fileName of [...testFiles, ...siblingFixtures]) {
-    const source = requireRegularTestSource(join(mainDir, fileName));
-    writeFileSync(
-      join(stagedTests, fileName),
-      fileName === "bad_frm_crash_5029.test" ? adjustLegacyInnoDbFixture(source) : source,
-    );
+    let source = readPortableMainTestSource(join(mainDir, fileName));
+    if (fileName === "bad_frm_crash_5029.test") source = adjustLegacyInnoDbFixture(source);
+    writeFileSync(join(stagedTests, fileName), source);
   }
 
   for (const mount of fixtureMounts) {
@@ -147,6 +301,15 @@ export function stageMariaDbTestSources(
       throw new Error(`Required MariaDB test fixture tree is empty: ${source}`);
     }
   }
+  stageStatTableSettings(mysqlTestDir, destination);
+  // Stock MTR recognizes have_debug.inc in suite.pm before running the case.
+  // A direct mysqltest invocation needs the same guard inside the fixture.
+  appendMysqlTestInclude(join(destination, "include", "have_debug.inc"), [
+    "if (`SELECT COUNT(*) = 0 FROM information_schema.GLOBAL_VARIABLES WHERE VARIABLE_NAME = 'DEBUG_DBUG'`)",
+    "{",
+    "  --skip Requires debug build",
+    "}",
+  ]);
   return testFiles.length;
 }
 
