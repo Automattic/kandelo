@@ -5410,20 +5410,21 @@ pub fn sys_read(
                             let pipe =
                                 unsafe { crate::pipe::global_pipe_table().get_mut(recv_buf_idx) }
                                     .ok_or(Errno::EBADF)?;
-                            if let Some(error) = pipe.stream_error() { return Err(error); }
                             let n = pipe.read(buf);
                             if n > 0 {
                                 return Ok(n);
                             }
-                            if !pipe.is_write_end_open() {
+                            if let Some(error) = pipe.take_stream_error() {
+                                return Err(error);
+                            }
+                            if pipe.read_end_has_eof() {
                                 return Ok(0);
                             }
                             return Err(Errno::EAGAIN);
                         }
                     }
                     // External path: delegate to host
-                    let net_handle = sock.host_net_handle.ok_or(Errno::ENOTCONN)?;
-                    host.host_net_recv(net_handle, buf.len() as u32, 0, buf)
+                    receive_host_stream(&sock, host, buf, 0)
                 }
                 SocketDomain::Unix => {
                     let recv_buf_idx = sock.recv_buf_idx.ok_or(Errno::ENOTCONN)?;
@@ -5997,7 +5998,15 @@ pub fn sys_write(
                             let pipe =
                                 unsafe { crate::pipe::global_pipe_table().get_mut(send_buf_idx) }
                                     .ok_or(Errno::EBADF)?;
-                            if let Some(error) = pipe.stream_error() { return Err(error); }
+                            if pipe.stream_error().is_some() {
+                                // End the send-pipe borrow before taking the
+                                // one pending error on the receive pipe.
+                                if let Some(error) = take_socket_stream_error(&sock) {
+                                    return Err(error);
+                                }
+                                proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
+                                return Err(Errno::EPIPE);
+                            }
                             if !pipe.is_read_end_open() {
                                 proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
                                 return Err(Errno::EPIPE);
@@ -6014,8 +6023,7 @@ pub fn sys_write(
                     // only reports the errno, so mirror the POSIX side effect
                     // in the kernel just like the in-kernel pipe-backed TCP
                     // path above.
-                    let net_handle = sock.host_net_handle.ok_or(Errno::ENOTCONN)?;
-                    match host.host_net_send(net_handle, buf, 0) {
+                    match send_host_stream(&sock, host, buf, 0) {
                         Err(Errno::EPIPE) => {
                             proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
                             Err(Errno::EPIPE)
@@ -14328,6 +14336,24 @@ pub fn sys_getsockname(proc: &Process, fd: i32, buf: &mut [u8]) -> Result<usize,
 /// For AF_UNIX socketpairs, returns AF_UNIX family.
 /// For AF_INET/AF_INET6 sockets, returns the corresponding family.
 pub fn sys_getpeername(proc: &Process, fd: i32, buf: &mut [u8]) -> Result<usize, Errno> {
+    getpeername(proc, None, fd, buf)
+}
+
+pub fn sys_getpeername_with_host(
+    proc: &Process,
+    host: &mut dyn HostIO,
+    fd: i32,
+    buf: &mut [u8],
+) -> Result<usize, Errno> {
+    getpeername(proc, Some(host), fd, buf)
+}
+
+fn getpeername(
+    proc: &Process,
+    host: Option<&mut dyn HostIO>,
+    fd: i32,
+    buf: &mut [u8],
+) -> Result<usize, Errno> {
     use crate::socket::{SocketDomain, SocketState};
 
     let entry = proc.fd_table.get(fd)?;
@@ -14340,7 +14366,15 @@ pub fn sys_getpeername(proc: &Process, fd: i32, buf: &mut [u8]) -> Result<usize,
     // Must be connected
     match sock.domain {
         SocketDomain::Inet | SocketDomain::Inet6 => {
-            if sock.state != SocketState::Connected {
+            if let Some(host) = host {
+                refresh_host_tcp_reset(&sock, host);
+            }
+            if sock.state != SocketState::Connected
+                || sock.host_tcp_was_reset()
+                || sock.recv_buf_idx
+                    .and_then(|idx| unsafe { crate::pipe::global_pipe_table().get(idx) })
+                    .is_some_and(|pipe| pipe.stream_error().is_some())
+            {
                 return Err(Errno::ENOTCONN);
             }
         }
@@ -14513,6 +14547,96 @@ fn socket_write_shutdown(sock: &crate::socket::SocketInfo) -> bool {
             .is_some_and(|p| p.write_shutdown())
 }
 
+fn take_socket_stream_error(sock: &crate::socket::SocketInfo) -> Option<Errno> {
+    let index = sock.recv_buf_idx?;
+    unsafe { crate::pipe::global_pipe_table() }.get_mut(index)?.take_stream_error()
+}
+
+fn host_stream_revents(
+    sock: &mut crate::socket::SocketInfo,
+    readiness: Result<u32, Errno>,
+    events: i16,
+) -> i16 {
+    use wasm_posix_shared::net_readiness as facts;
+
+    let (host_facts, reported_error) = match readiness {
+        Ok(word) => (word, crate::net_readiness::reported_errno(word)),
+        Err(error) => (facts::ERROR, Some(error as u32)),
+    };
+    if reported_error == Some(Errno::ECONNRESET as u32) {
+        sock.observe_host_tcp_reset();
+    }
+    if sock.host_tcp_was_reset() {
+        let mut terminal = host_facts & facts::RECV_READY;
+        terminal |= facts::RECV_EOF | facts::SEND_CLOSED | facts::HANGUP;
+        if sock.host_tcp_reset_pending() {
+            terminal |= facts::ERROR;
+        }
+        return crate::net_readiness::stream_revents(terminal, events);
+    }
+    if let Some(error) = reported_error {
+        sock.connect_error = error;
+    }
+    crate::net_readiness::stream_revents(host_facts, events)
+}
+
+fn refresh_host_tcp_reset(sock: &crate::socket::SocketInfo, host: &mut dyn HostIO) {
+    if sock.state != crate::socket::SocketState::Connected || sock.host_tcp_was_reset() {
+        return;
+    }
+    if let Some(handle) = sock.host_net_handle {
+        match host.host_net_readiness(handle) {
+            Ok(facts) if crate::net_readiness::reported_errno(facts) == Some(Errno::ECONNRESET as u32) => {
+                sock.observe_host_tcp_reset();
+            }
+            Err(Errno::ECONNRESET) => sock.observe_host_tcp_reset(),
+            _ => {}
+        }
+    }
+}
+
+fn receive_host_stream(
+    sock: &crate::socket::SocketInfo,
+    host: &mut dyn HostIO,
+    buf: &mut [u8],
+    flags: u32,
+) -> Result<usize, Errno> {
+    let handle = sock.host_net_handle.ok_or(Errno::ENOTCONN)?;
+    // Read the actual receive queue, even if readiness reported a reset.
+    let result = host.host_net_recv(handle, buf.len() as u32, flags, buf);
+    if result == Err(Errno::ECONNRESET) && sock.state == crate::socket::SocketState::Connected {
+        sock.observe_host_tcp_reset();
+    }
+    if sock.host_tcp_was_reset() {
+        match result {
+            Ok(0) if !buf.is_empty() => return sock.take_host_tcp_reset().map_or(Ok(0), Err),
+            Err(Errno::ECONNRESET | Errno::ENOTCONN | Errno::EAGAIN) => {
+                return sock.take_host_tcp_reset().map_or(Ok(0), Err);
+            }
+            _ => {}
+        }
+    }
+    result
+}
+
+fn send_host_stream(
+    sock: &crate::socket::SocketInfo,
+    host: &mut dyn HostIO,
+    buf: &[u8],
+    flags: u32,
+) -> Result<usize, Errno> {
+    let handle = sock.host_net_handle.ok_or(Errno::ENOTCONN)?;
+    if sock.host_tcp_was_reset() {
+        return Err(sock.take_host_tcp_reset().unwrap_or(Errno::EPIPE));
+    }
+    let result = host.host_net_send(handle, buf, flags);
+    if result == Err(Errno::ECONNRESET) && sock.state == crate::socket::SocketState::Connected {
+        sock.observe_host_tcp_reset();
+        sock.take_host_tcp_reset();
+    }
+    result
+}
+
 /// Send data on a connected socket.
 ///
 /// For AF_INET/AF_INET6 sockets, delegates to the host via `host_net_send`.
@@ -14582,6 +14706,14 @@ pub fn sys_send(
     if flags & MSG_OOB != 0 {
         let byte = *buf.last().ok_or(Errno::EINVAL)?;
         let send_idx = sock.send_buf_idx;
+        if send_idx
+            .and_then(|idx| unsafe { crate::pipe::global_pipe_table().get(idx) })
+            .is_some_and(|pipe| pipe.stream_error().is_some())
+        {
+            if let Some(error) = take_socket_stream_error(&sock) {
+                return Err(error);
+            }
+        }
         drop(sock);
         let result = send_idx
             .and_then(|idx| unsafe { crate::pipe::global_pipe_table().get_mut(idx) })
@@ -14608,8 +14740,7 @@ pub fn sys_send(
                 }
                 return result;
             }
-            let net_handle = sock.host_net_handle.ok_or(Errno::ENOTCONN)?;
-            match host.host_net_send(net_handle, buf, flags) {
+            match send_host_stream(&sock, host, buf, flags) {
                 Err(Errno::EPIPE) => {
                     if flags & MSG_NOSIGNAL == 0 {
                         proc.signals.raise(wasm_posix_shared::signal::SIGPIPE);
@@ -14692,8 +14823,7 @@ pub fn sys_recv(
     match sock.domain {
         SocketDomain::Inet | SocketDomain::Inet6 if sock.recv_buf_idx.is_none() => {
             // Host-delegated network path (external connections)
-            let net_handle = sock.host_net_handle.ok_or(Errno::ENOTCONN)?;
-            host.host_net_recv(net_handle, buf.len() as u32, flags, buf)
+            receive_host_stream(&sock, host, buf, flags)
         }
         _ => {
             // Pipe-backed recv path (AF_UNIX and loopback INET)
@@ -14705,11 +14835,10 @@ pub fn sys_recv(
             loop {
                 let pipe = unsafe { crate::pipe::global_pipe_table().get_mut(recv_buf_idx) }
                     .ok_or(Errno::EBADF)?;
-                if let Some(error) = pipe.stream_error() { return Err(error); }
                 if waitall {
                     let remaining = buf.len().saturating_sub(total);
                     if pipe.available() < remaining
-                        && pipe.is_write_end_open()
+                        && !pipe.read_end_has_eof()
                         && !pipe.ancillary_barrier_within(remaining)
                     {
                         return Err(Errno::EAGAIN);
@@ -14720,7 +14849,12 @@ pub fn sys_recv(
                 if total >= buf.len() || read.hit_ancillary_barrier || (total > 0 && !waitall) {
                     return Ok(total);
                 }
-                if !pipe.is_write_end_open() {
+                if pipe.read_end_has_eof() {
+                    if total == 0 {
+                        if let Some(error) = pipe.take_stream_error() {
+                            return Err(error);
+                        }
+                    }
                     return Ok(total); // peer closed — return what we have
                 }
                 return Err(Errno::EAGAIN);
@@ -14731,6 +14865,26 @@ pub fn sys_recv(
 
 /// Get socket option value.
 pub fn sys_getsockopt(proc: &mut Process, fd: i32, level: u32, optname: u32) -> Result<u32, Errno> {
+    getsockopt(proc, None, fd, level, optname)
+}
+
+pub fn sys_getsockopt_with_host(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    fd: i32,
+    level: u32,
+    optname: u32,
+) -> Result<u32, Errno> {
+    getsockopt(proc, Some(host), fd, level, optname)
+}
+
+fn getsockopt(
+    proc: &mut Process,
+    host: Option<&mut dyn HostIO>,
+    fd: i32,
+    level: u32,
+    optname: u32,
+) -> Result<u32, Errno> {
     use crate::socket::{SocketDomain, SocketState, SocketType};
     use wasm_posix_shared::socket::*;
 
@@ -14758,16 +14912,18 @@ pub fn sys_getsockopt(proc: &mut Process, fd: i32, level: u32, optname: u32) -> 
             }),
             // Linux semantics: return cached errno and clear it.
             SO_ERROR => {
+                if let Some(host) = host {
+                    refresh_host_tcp_reset(&sock, host);
+                }
+                if sock.host_tcp_was_reset() {
+                    return Ok(sock.take_host_tcp_reset().map_or(0, |error| error as u32));
+                }
                 drop(sock);
                 let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
-                let mut stream_error = 0;
-                for index in [sock.recv_buf_idx, sock.send_buf_idx].into_iter().flatten() {
-                    if let Some(pipe) = unsafe { crate::pipe::global_pipe_table().get_mut(index) } {
-                        stream_error = stream_error.max(pipe.take_stream_error());
-                    }
-                }
                 let err = core::mem::take(&mut sock.connect_error);
-                Ok(if err != 0 { err } else { stream_error })
+                Ok(if err != 0 { err } else {
+                    take_socket_stream_error(&sock).map_or(0, |error| error as u32)
+                })
             }
             SO_ACCEPTCONN => Ok(if sock.state == SocketState::Listening {
                 1
@@ -16932,11 +17088,13 @@ fn poll_check_depth(
                     if let Some(recv_idx) = sock.recv_buf_idx {
                         let pipe_ref = unsafe { crate::pipe::global_pipe_table().get(recv_idx) };
                         if let Some(pipe) = pipe_ref {
-                            if pipe.stream_error().is_some() { revents |= POLLERR; }
-                            if pollfd.events & POLLIN != 0 && (pipe.available() > 0 || !pipe.is_write_end_open()) {
+                            if pipe.pending_stream_error().is_some() { revents |= POLLERR; }
+                            if pollfd.events & POLLIN != 0 && (pipe.available() > 0 || pipe.read_end_has_eof()) {
                                 revents |= POLLIN;
                             }
-                            if !pipe.is_write_end_open() {
+                            if pipe.stream_error().is_some() {
+                                revents |= POLLHUP | (pollfd.events & POLLRDHUP);
+                            } else if !pipe.is_write_end_open() {
                                 revents |= pollfd.events & POLLRDHUP;
                                 if socket_write_shutdown(&sock)
                                     || sock.domain == crate::socket::SocketDomain::Unix
@@ -16956,7 +17114,6 @@ fn poll_check_depth(
                     if let Some(send_idx) = sock.send_buf_idx {
                         let pipe_ref = unsafe { crate::pipe::global_pipe_table().get(send_idx) };
                         if let Some(pipe) = pipe_ref {
-                            if pipe.stream_error().is_some() { revents |= POLLERR; }
                             if pollfd.events & POLLOUT != 0 && pipe.stream_error().is_none() && pipe.is_read_end_open() && pipe.free_space() > 0 {
                                 revents |= POLLOUT;
                             }
@@ -16985,29 +17142,9 @@ fn poll_check_depth(
                         drop(sock);
                         match state {
                             SocketState::Connected => {
-                                match host.host_net_readiness(net_handle) {
-                                    Ok(host_facts) => {
-                                        // A sticky asynchronous error reaches
-                                        // SO_ERROR as the errno the engine
-                                        // observed, not one invented for it.
-                                        if let Some(errno) =
-                                            crate::net_readiness::reported_errno(host_facts)
-                                        {
-                                            if let Some(mut s) = proc.sockets.get_mut(sock_idx) {
-                                                s.connect_error = errno;
-                                            }
-                                        }
-                                        revents |= crate::net_readiness::stream_revents(
-                                            host_facts,
-                                            pollfd.events,
-                                        );
-                                    }
-                                    Err(e) => {
-                                        if let Some(mut s) = proc.sockets.get_mut(sock_idx) {
-                                            s.connect_error = e as u32;
-                                        }
-                                        revents |= POLLERR;
-                                    }
+                                if let Some(mut socket) = proc.sockets.get_mut(sock_idx) {
+                                    let readiness = host.host_net_readiness(net_handle);
+                                    revents |= host_stream_revents(&mut socket, readiness, pollfd.events);
                                 }
                             }
                             SocketState::Connecting => {
@@ -17017,28 +17154,12 @@ fn poll_check_depth(
                                             s.state = SocketState::Connected;
                                                 if let Ok((addr,port)) = host.host_net_local_endpoint(net_handle) {s.bind_addr=addr;s.bind_port=port;}
                                         }
-                                        match host.host_net_readiness(net_handle) {
-                                            Ok(host_facts) => {
-                                                if let Some(errno) =
-                                                    crate::net_readiness::reported_errno(host_facts)
-                                                {
-                                                    if let Some(mut s) = proc.sockets.get_mut(sock_idx)
-                                                    {
-                                                        s.connect_error = errno;
-                                                    }
-                                                }
-                                                revents |= crate::net_readiness::stream_revents(
-                                                    host_facts,
-                                                    pollfd.events,
-                                                );
+                                        if let Some(mut socket) = proc.sockets.get_mut(sock_idx) {
+                                            let readiness = host.host_net_readiness(net_handle);
+                                            if readiness.is_err_and(|error| error != Errno::ECONNRESET) {
+                                                socket.state = SocketState::Closed;
                                             }
-                                            Err(e) => {
-                                                if let Some(mut s) = proc.sockets.get_mut(sock_idx) {
-                                                    s.state = SocketState::Closed;
-                                                    s.connect_error = e as u32;
-                                                }
-                                                revents |= POLLERR;
-                                            }
+                                            revents |= host_stream_revents(&mut socket, readiness, pollfd.events);
                                         }
                                     }
                                     Err(Errno::EAGAIN) => {}
@@ -24474,6 +24595,9 @@ pub(crate) mod tests {
         net_shutdown_calls: Vec<(i32,u32)>,
         net_shutdown_result: Result<(),Errno>,
         net_send_result: Result<usize, Errno>,
+        net_receive_byte: Option<u8>,
+        net_receive_error: Errno,
+        net_readiness: u32,
         net_connect_calls: Vec<(i32, Vec<u8>, u16)>,
         udp_source_result: Result<[u8; 4], Errno>,
         net_listen_calls: Vec<(i32, u16, [u8; 4])>,
@@ -24611,6 +24735,9 @@ pub(crate) mod tests {
                 net_shutdown_calls: Vec::new(),
                 net_shutdown_result: Ok(()),
                 net_send_result: Err(Errno::ENOTCONN),
+                net_receive_byte: None,
+                net_receive_error: Errno::ENOTCONN,
+                net_readiness: wasm_posix_shared::net_readiness::UNOBSERVABLE,
                 net_connect_calls: Vec::new(),
                 udp_source_result: Err(Errno::ENETUNREACH),
                 net_listen_calls: Vec::new(),
@@ -25373,10 +25500,20 @@ pub(crate) mod tests {
             &mut self,
             _handle: i32,
             _len: u32,
-            _flags: u32,
-            _buf: &mut [u8],
+            flags: u32,
+            buf: &mut [u8],
         ) -> Result<usize, Errno> {
-            Err(Errno::ENOTCONN)
+            let byte = self.net_receive_byte.ok_or(self.net_receive_error)?;
+            let Some(first) = buf.first_mut() else { return Ok(0); };
+            *first = byte;
+            if flags & wasm_posix_shared::socket::MSG_PEEK == 0 {
+                self.net_receive_byte = None;
+            }
+            Ok(1)
+        }
+        fn host_net_readiness(&mut self, _handle: i32) -> Result<u32, Errno> {
+            use wasm_posix_shared::net_readiness::RECV_READY;
+            Ok(self.net_readiness | if self.net_receive_byte.is_some() { RECV_READY } else { 0 })
         }
         fn host_net_shutdown(&mut self, handle: i32, how: u32) -> Result<(), Errno> {
             self.net_shutdown_calls.push((handle, how));
@@ -36409,53 +36546,85 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn accepted_tcp_reset_is_observable_after_dup_and_clears_only_so_error() {
+    fn tcp_reset_keeps_delivered_data_and_exposes_one_error_per_socket() {
+        use crate::socket::{PendingConnection, shared_listener_backlog_table};
+        use wasm_posix_shared::poll::{POLLERR, POLLRDHUP};
         use wasm_posix_shared::socket::*;
+
+        #[derive(PartialEq)]
+        enum ErrorObserver { Receive, Send, SocketOption }
+
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let listener = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
         let addr = [2, 0, 0x46, 0xa5, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
         sys_bind(&mut proc, &mut host, listener, &addr).unwrap();
         sys_listen(&mut proc, &mut host, listener, 4).unwrap();
-        let client = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
-        sys_connect(&mut proc, &mut host, client, &addr).unwrap();
-        let accepted = sys_accept(&mut proc, &mut host, listener).unwrap();
-        let alias = sys_dup(&mut proc, accepted).unwrap();
-        let ofd = proc
-            .ofd_table
-            .get(proc.fd_table.get(accepted).unwrap().ofd_ref.0)
-            .unwrap();
-        let sock = proc.sockets.get((-(ofd.host_handle + 1)) as usize).unwrap();
-        let indexes = [sock.recv_buf_idx.unwrap(), sock.send_buf_idx.unwrap()];
-        drop(sock);
-        sys_send(&mut proc, &mut host, client, b"discard", 0).unwrap();
-        for index in indexes {
-            unsafe { crate::pipe::global_pipe_table().get_mut(index).unwrap() }
-                .reset_stream(Errno::ECONNRESET);
+        let ofd = proc.ofd_table.get(proc.fd_table.get(listener).unwrap().ofd_ref.0).unwrap();
+        let backlog = proc.sockets.get((-(ofd.host_handle + 1)) as usize).unwrap()
+            .shared_backlog_idx.unwrap();
+
+        for observer in [ErrorObserver::Receive, ErrorObserver::Send, ErrorObserver::SocketOption] {
+            let backlogs = unsafe { shared_listener_backlog_table() };
+            let pipes = unsafe { crate::pipe::global_pipe_table() };
+            let (recv, send) = pipes.alloc_tcp_pair(32).unwrap();
+            let token = pipes.get(recv).unwrap().tcp_connection_id();
+            pipes.get_mut(recv).unwrap().try_write(b"delivered").unwrap();
+            pipes.get_mut(send).unwrap().try_write(b"untransmitted").unwrap();
+            backlogs.prepare_push(backlog).unwrap();
+            assert!(backlogs.publish_prepared(backlog, PendingConnection {
+                local_addr: [127, 0, 0, 1], peer_addr: [127, 0, 0, 1], peer_addr6: [0; 16],
+                peer_is_ipv6: false, peer_port: 12000, peer_cred: None,
+                recv_pipe_idx: recv, send_pipe_idx: send, host_connection_id: token,
+            }));
+            let already_accepted = (observer == ErrorObserver::Receive)
+                .then(|| sys_accept(&mut proc, &mut host, listener).unwrap());
+            let pipes = unsafe { crate::pipe::global_pipe_table() };
+            pipes.reset_tcp_connection(recv, send, token).unwrap();
+            assert_eq!(pipes.get(send).unwrap().available(), 0);
+            let accepted = already_accepted.unwrap_or_else(|| sys_accept(&mut proc, &mut host, listener).unwrap());
+            let alias = sys_dup(&mut proc, accepted).unwrap();
+            assert_eq!(sys_getpeername(&proc, alias, &mut [0; 16]), Err(Errno::ENOTCONN));
+            let mut poll = [WasmPollFd { fd: alias, events: POLLIN | POLLOUT | POLLRDHUP, revents: 0 }];
+            assert_eq!(sys_poll(&mut proc, &mut host, &mut poll, 0), Ok(1));
+            let disconnected = POLLIN | POLLRDHUP | POLLHUP;
+            assert_eq!(poll[0].revents, disconnected | POLLERR);
+
+            match observer {
+                ErrorObserver::Send => assert_eq!(
+                    sys_send(&mut proc, &mut host, alias, b"reply", MSG_NOSIGNAL),
+                    Err(Errno::ECONNRESET),
+                ),
+                ErrorObserver::SocketOption => assert_eq!(
+                    sys_getsockopt(&mut proc, alias, SOL_SOCKET, SO_ERROR),
+                    Ok(Errno::ECONNRESET as u32),
+                ),
+                ErrorObserver::Receive => {}
+            }
+            let mut bytes = [0; 16];
+            assert_eq!(sys_recv(&mut proc, &mut host, alias, &mut bytes, MSG_PEEK), Ok(9));
+            assert_eq!(&bytes[..9], b"delivered");
+            assert_eq!(sys_recv(&mut proc, &mut host, accepted, &mut bytes, 0x100), Ok(9));
+            assert_eq!(&bytes[..9], b"delivered");
+            if observer == ErrorObserver::Receive {
+                assert_eq!(sys_read(&mut proc, &mut host, alias, &mut bytes), Err(Errno::ECONNRESET));
+            }
+            let pipes = unsafe { crate::pipe::global_pipe_table() };
+            pipes.reset_tcp_connection(recv, send, token).unwrap();
+            pipes.get_mut(recv).unwrap().close_write_end();
+            pipes.get_mut(send).unwrap().close_read_end();
+            assert_eq!(sys_getsockopt(&mut proc, accepted, SOL_SOCKET, SO_ERROR), Ok(0));
+            assert_eq!(sys_read(&mut proc, &mut host, accepted, &mut bytes), Ok(0));
+            assert_eq!(sys_send(&mut proc, &mut host, accepted, b"reply", MSG_NOSIGNAL), Err(Errno::EPIPE));
+            assert_eq!(sys_poll(&mut proc, &mut host, &mut poll, 0), Ok(1));
+            assert_eq!(poll[0].revents, disconnected);
+            sys_close(&mut proc, &mut host, alias).unwrap();
+            sys_close(&mut proc, &mut host, accepted).unwrap();
+            let pipes = unsafe { crate::pipe::global_pipe_table() };
+            assert!(pipes.get(recv).is_none());
+            assert!(pipes.get(send).is_none());
         }
-        assert_eq!(
-            sys_recv(&mut proc, &mut host, alias, &mut [0; 16], 0),
-            Err(Errno::ECONNRESET)
-        );
-        assert_eq!(
-            sys_write(&mut proc, &mut host, accepted, b"reply"),
-            Err(Errno::ECONNRESET)
-        );
-        assert_eq!(
-            sys_getsockopt(&mut proc, alias, SOL_SOCKET, SO_ERROR),
-            Ok(104)
-        );
-        assert_eq!(
-            sys_getsockopt(&mut proc, accepted, SOL_SOCKET, SO_ERROR),
-            Ok(0)
-        );
-        assert_eq!(
-            sys_read(&mut proc, &mut host, accepted, &mut [0; 16]),
-            Err(Errno::ECONNRESET)
-        );
-        for fd in [alias, accepted, client, listener] {
-            sys_close(&mut proc, &mut host, fd).unwrap();
-        }
+        sys_close(&mut proc, &mut host, listener).unwrap();
     }
 
     #[test]
@@ -37303,6 +37472,76 @@ pub(crate) mod tests {
             0
         );
         assert_eq!(host.net_connect_calls.len(), 1);
+    }
+
+    #[test]
+    fn delegated_tcp_reset_is_consumed_once_across_io_and_socket_options() {
+        use wasm_posix_shared::net_readiness as facts;
+        use wasm_posix_shared::poll::{POLLERR, POLLHUP, POLLIN, POLLOUT, POLLRDHUP};
+        use wasm_posix_shared::socket::*;
+        use wasm_posix_shared::WasmPollFd;
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Observer { Receive, Send, Write, SocketOption }
+
+        for observer in [Observer::Receive, Observer::Send, Observer::Write, Observer::SocketOption] {
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            host.net_connect_result = Ok(());
+            host.net_connect_status_result = Ok(());
+            let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+            let address = [2, 0, 0, 80, 203, 0, 113, 6, 0, 0, 0, 0, 0, 0, 0, 0];
+            sys_connect(&mut proc, &mut host, fd, &address).unwrap();
+            let alias = sys_dup(&mut proc, fd).unwrap();
+
+            host.net_receive_byte = Some(b'a');
+            host.net_receive_error = Errno::ECONNRESET;
+            host.net_send_result = Err(Errno::ECONNRESET);
+            host.net_readiness = facts::ERROR | facts::HANGUP | facts::RECV_EOF | facts::SEND_CLOSED
+                | ((Errno::ECONNRESET as u32) << facts::ERRNO_SHIFT);
+            let mut buffer = [0; 16];
+            let mut pollfd = WasmPollFd {
+                fd: alias,
+                events: POLLIN | POLLOUT | POLLRDHUP,
+                revents: 0,
+            };
+            let disconnected = POLLIN | POLLRDHUP | POLLHUP;
+            match observer {
+                Observer::Receive => {
+                    assert_eq!(sys_poll(&mut proc, &mut host, core::slice::from_mut(&mut pollfd), 0), Ok(1));
+                    assert_eq!(pollfd.revents, disconnected | POLLERR);
+                }
+                Observer::Send => {
+                    assert_eq!(sys_send(&mut proc, &mut host, alias, b"x", MSG_NOSIGNAL), Err(Errno::ECONNRESET));
+                }
+                Observer::Write => {
+                    assert_eq!(sys_write(&mut proc, &mut host, alias, b"x"), Err(Errno::ECONNRESET));
+                }
+                Observer::SocketOption => {
+                    assert_eq!(sys_getsockopt_with_host(&mut proc, &mut host, alias, SOL_SOCKET, SO_ERROR), Ok(Errno::ECONNRESET as u32));
+                }
+            }
+            assert_eq!(sys_getpeername_with_host(&proc, &mut host, fd, &mut buffer), Err(Errno::ENOTCONN));
+            assert_eq!(sys_recv(&mut proc, &mut host, alias, &mut buffer, MSG_PEEK), Ok(1));
+            assert_eq!(sys_read(&mut proc, &mut host, fd, &mut buffer), Ok(1));
+            assert_eq!(buffer[0], b'a');
+            if observer == Observer::Receive {
+                assert_eq!(sys_recv(&mut proc, &mut host, alias, &mut buffer, 0), Err(Errno::ECONNRESET));
+            }
+
+            for _ in 0..2 {
+                assert_eq!(sys_poll(&mut proc, &mut host, core::slice::from_mut(&mut pollfd), 0), Ok(1));
+                assert_eq!(pollfd.revents, disconnected);
+                assert_eq!(sys_getsockopt_with_host(&mut proc, &mut host, fd, SOL_SOCKET, SO_ERROR), Ok(0));
+                assert_eq!(sys_read(&mut proc, &mut host, alias, &mut buffer), Ok(0));
+            }
+            assert_eq!(sys_send(&mut proc, &mut host, alias, b"x", MSG_NOSIGNAL), Err(Errno::EPIPE));
+            assert!(!proc.signals.is_pending(wasm_posix_shared::signal::SIGPIPE));
+            assert_eq!(sys_write(&mut proc, &mut host, fd, b"x"), Err(Errno::EPIPE));
+            assert!(proc.signals.is_pending(wasm_posix_shared::signal::SIGPIPE));
+            sys_close(&mut proc, &mut host, alias).unwrap();
+            sys_close(&mut proc, &mut host, fd).unwrap();
+        }
     }
 
     #[test]

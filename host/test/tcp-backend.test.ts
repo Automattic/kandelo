@@ -191,7 +191,7 @@ describe("TcpNetworkBackend", () => {
     acceptedSocket.destroy();
   });
 
-  it("reports a real reset without fabricating a successful write", async () => {
+  it("reports a real reset after delivering bytes already read by Node", async () => {
     let acceptedSocket!: net.Socket;
     let resolveAccepted!: () => void;
     const accepted = new Promise<void>((resolve) => { resolveAccepted = resolve; });
@@ -210,6 +210,8 @@ describe("TcpNetworkBackend", () => {
     backend.connect(9, LOOPBACK, (server.address() as net.AddressInfo).port);
     await waitForConnected(backend, 9);
     await accepted;
+    acceptedSocket.write("delivered");
+    await waitForReadable(backend, 9);
     acceptedSocket.resetAndDestroy();
 
     const deadline = Date.now() + 2_000;
@@ -222,6 +224,9 @@ describe("TcpNetworkBackend", () => {
     // so SO_ERROR reports ECONNRESET because the socket was reset — not
     // because a transport layer picked ECONNRESET as its generic failure.
     expect(backend.readiness(9) >>> NET_READINESS.ERRNO_SHIFT).toBe(104);
+    expect(backend.readiness(9) & NET_READINESS.RECV_READY).toBe(NET_READINESS.RECV_READY);
+    expect(new TextDecoder().decode(backend.recv(9, 16, 0))).toBe("delivered");
+    expect(() => backend.recv(9, 16, 0)).toThrowError(expect.objectContaining({ errno: 104 }));
 
     expect(() => backend.send(9, new TextEncoder().encode("after-reset"), 0))
       .toThrowError(/ECONNRESET/);

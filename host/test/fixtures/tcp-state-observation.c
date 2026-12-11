@@ -27,7 +27,23 @@ int main(int argc,char **argv) {
   struct sockaddr_in actual; socklen_t actual_size=sizeof actual;check(getsockname(peer,(void*)&actual,&actual_size)==0&&actual.sin_addr.s_addr==inet_addr("10.89.0.1")&&ntohs(actual.sin_port)==PORT,"accepted local endpoint");
   char ip[INET_ADDRSTRLEN];check(inet_ntop(AF_INET,&remote.sin_addr,ip,sizeof ip)!=NULL,"remote");check(!strcmp(ip,"10.89.0.2"),"peer address");printf("accepted %s:%u\n",ip,ntohs(remote.sin_port));fflush(stdout);
   if(!strcmp(argv[1],"reset-server")) {
-   unsigned char byte; errno=0;check(recv(peer,&byte,1,0)==-1&&errno==ECONNRESET,"accepted reset");
+   unsigned char byte;
+   check(recv(peer, &byte, 1, MSG_PEEK) == 1 && byte == 'k', "peek delivered byte");
+   puts("reset payload delivered");
+   fflush(stdout);
+   struct pollfd disconnected = { .fd = peer };
+   check(poll(&disconnected, 1, 10000) == 1 &&
+         (disconnected.revents & (POLLERR | POLLHUP)) == (POLLERR | POLLHUP), "reset poll");
+   check(recv(peer, &byte, 1, 0) == 1 && byte == 'k', "preserve delivered byte");
+   errno = 0;
+   check(recv(peer, &byte, 1, 0) == -1 && errno == ECONNRESET, "accepted reset");
+   int pending_error = -1;
+   socklen_t error_size = sizeof pending_error;
+   check(getsockopt(peer, SOL_SOCKET, SO_ERROR, &pending_error, &error_size) == 0 &&
+         pending_error == 0, "reset consumed by recv");
+   check(recv(peer, &byte, 1, 0) == 0, "EOF after reset");
+   errno = 0;
+   check(getpeername(peer, (void *)&remote, &size) == -1 && errno == ENOTCONN, "reset peer name");
    printf("accepted guest observes ECONNRESET\n");close(peer);close(fd);return 0;
   }
   unsigned char bytes[4096];size_t total=0;
@@ -54,5 +70,11 @@ int main(int argc,char **argv) {
   int blocking=socket(AF_INET,SOCK_STREAM,0);check(blocking>=0,"socket");errno=0;check(connect(blocking,(void*)&dst,sizeof dst)==-1&&errno==ECONNREFUSED,"blocking refused connect");close(blocking);
   puts("refused remote connect reports ECONNREFUSED");return 0;
  }
- check(!strcmp(argv[1],"reset-client"),"mode");check(connect(fd,(void*)&dst,sizeof dst)==0,"reset connect");puts("reset client connected");fflush(stdout);for(;;)pause();
+ check(!strcmp(argv[1],"reset-client"),"mode");
+ check(connect(fd,(void*)&dst,sizeof dst)==0,"reset connect");
+ const unsigned char byte = 'k';
+ send_all(fd, &byte, 1);
+ puts("reset client connected");
+ fflush(stdout);
+ for (;;) pause();
 }
