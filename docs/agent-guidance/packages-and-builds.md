@@ -453,3 +453,20 @@ Keep three rules:
 - A partial image is evidence for its named packages on the base image only.
   It is never cached, published or a substitute for building the canonical
   products before a PR.
+
+## Homebrew and published packages live in kandelo-dev
+
+Everything Homebrew- and packaging-related that is published outside this
+repository lives in the `kandelo-dev` GitHub organization, not in
+`Automattic`: the `kandelo-dev/brew` fork, the `kandelo-dev/homebrew-core`
+tap, its bottles in GitHub Packages, and container images such as the CI
+image (`docs/plans/2026-12-10-kandelo-ci-container-design.md`). The work is
+experimental, and its packages and images should not fill the Automattic
+organization. The code that builds an image may live here; the image is
+published to `ghcr.io/kandelo-dev/...`.
+
+Do not create repositories, packages or images for this work in
+`Automattic`. If Kandelo's Homebrew support works well, other people are
+expected to publish their own taps and packages from their own
+organizations, as `kandelo-dev` does. This decision can be revisited; until
+then, ask before publishing anywhere else.
