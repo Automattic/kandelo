@@ -827,7 +827,7 @@ fn decode_record(bytes: &[u8]) -> Option<(Mutation<'_>, &[u8])> {
     let len = read_u32(&header[4..]) as usize;
     let (value, rest) = bytes[RECORD_HEADER..].split_at_checked(len)?;
     let time = Timestamp {
-        seconds: read_u64(&header[8..]),
+        seconds: i64::from_le_bytes(header[8..16].try_into().unwrap()),
         nanoseconds: read_u32(&header[16..]),
     };
     let mutation = match header[0] {

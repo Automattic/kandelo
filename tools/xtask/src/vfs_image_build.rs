@@ -678,7 +678,7 @@ fn build(
     timestamp: u64,
     metadata: &[u8],
 ) -> Result<Vec<u8>, String> {
-    rootfs::set_now(KANDELO_REFERENCE_EPOCH_SECONDS, 0);
+    rootfs::set_now(KANDELO_REFERENCE_EPOCH_SECONDS as i64, 0);
     rootfs::reset();
     let result = build_tree(entries, source_tree, repo, capacity, timestamp, metadata);
     rootfs::reset();

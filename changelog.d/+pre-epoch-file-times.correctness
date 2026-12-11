@@ -1,0 +1,1 @@
+Kandelo preserves file timestamps before 1970 when setting times, reading metadata, and saving filesystem images.

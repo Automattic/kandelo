@@ -3583,21 +3583,15 @@ export class WasmPosixKernel {
     dataViewSetUint32(dv, 28, stat.gid, true);
     dataViewSetBigUint64(dv, 32, BigInt(stat.size), true);
 
-    // Convert millisecond timestamps to seconds + nanoseconds.
-    const atimeSec = Math.floor(stat.atimeMs / 1000);
-    const atimeNsec = Math.floor((stat.atimeMs % 1000) * 1_000_000);
-    dataViewSetBigUint64(dv, 40, BigInt(atimeSec), true);
-    dataViewSetUint32(dv, 48, atimeNsec, true);
-
-    const mtimeSec = Math.floor(stat.mtimeMs / 1000);
-    const mtimeNsec = Math.floor((stat.mtimeMs % 1000) * 1_000_000);
-    dataViewSetBigUint64(dv, 56, BigInt(mtimeSec), true);
-    dataViewSetUint32(dv, 64, mtimeNsec, true);
-
-    const ctimeSec = Math.floor(stat.ctimeMs / 1000);
-    const ctimeNsec = Math.floor((stat.ctimeMs % 1000) * 1_000_000);
-    dataViewSetBigUint64(dv, 72, BigInt(ctimeSec), true);
-    dataViewSetUint32(dv, 80, ctimeNsec, true);
+    const writeTimestamp = (offset: number, milliseconds: number) => {
+      const seconds = Math.floor(milliseconds / 1000);
+      const nanoseconds = Math.floor((milliseconds - seconds * 1000) * 1_000_000);
+      dataViewSetBigInt64(dv, offset, BigInt(seconds), true);
+      dataViewSetUint32(dv, offset + 8, nanoseconds, true);
+    };
+    writeTimestamp(40, stat.atimeMs);
+    writeTimestamp(56, stat.mtimeMs);
+    writeTimestamp(72, stat.ctimeMs);
     dataViewSetBigUint64(dv, WASM_STAT_RDEV_OFFSET, exactU64(stat.rdev ?? 0n, "st_rdev"), true);
     dataViewSetUint32(dv, WASM_STAT_BLKSIZE_OFFSET, stat.blksize ?? WASM_STAT_BLKSIZE_UNKNOWN, true);
     dataViewSetBigUint64(dv, WASM_STAT_BLOCKS_OFFSET,

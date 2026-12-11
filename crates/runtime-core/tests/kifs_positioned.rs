@@ -225,7 +225,7 @@ fn ordered_automatic_publications_recover_across_two_groups() {
         assert_eq!(write(offset, &[group as u8; 31]), Ok(31));
         rootfs::rename(names[group - 1], names[group]).unwrap();
         for i in 0..62 {
-            rootfs::set_now(300 + group as u64, i);
+            rootfs::set_now(300 + group as i64, i);
             assert_eq!(write(16, &[i as u8]), Ok(1));
         }
     }

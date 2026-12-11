@@ -466,7 +466,7 @@ unsafe fn slice<'a>(ptr: usize, len: usize) -> &'a [u8] {
 /// A caller that wants a different time says so at export
 /// (`sm_set_image_options`' normalized timestamp), which overrides this.
 fn use_reference_clock() {
-    rootfs::set_now(wasm_posix_shared::KANDELO_REFERENCE_EPOCH_SECONDS, 0);
+    rootfs::set_now(wasm_posix_shared::KANDELO_REFERENCE_EPOCH_SECONDS as i64, 0);
 }
 
 /// Discard the whole tree so the next image starts clean.
@@ -1641,9 +1641,9 @@ mod tests {
         assert_eq!(rc, 0);
 
         let live = rootfs::lstat(b"/var/index.php").expect("staged file exists");
-        assert_eq!(live.st_mtime_sec, KANDELO_REFERENCE_EPOCH_SECONDS);
-        assert_eq!(live.st_ctime_sec, KANDELO_REFERENCE_EPOCH_SECONDS);
-        assert_eq!(live.st_atime_sec, KANDELO_REFERENCE_EPOCH_SECONDS);
+        assert_eq!(live.st_mtime_sec, KANDELO_REFERENCE_EPOCH_SECONDS as i64);
+        assert_eq!(live.st_ctime_sec, KANDELO_REFERENCE_EPOCH_SECONDS as i64);
+        assert_eq!(live.st_atime_sec, KANDELO_REFERENCE_EPOCH_SECONDS as i64);
 
         let image = drain_export();
         let body = runtime_core::kandelo_image_fs::unwrap_vfsi(&image).expect("a real container");
@@ -1652,7 +1652,7 @@ mod tests {
             let st = fs.stat_ino(fs.resolve(path, false).expect("path survives")).expect("stat");
             assert_eq!(
                 st.mtime_ms,
-                KANDELO_REFERENCE_EPOCH_MILLIS,
+                KANDELO_REFERENCE_EPOCH_MILLIS as i64,
                 "{} must carry the reference instant, not 0",
                 core::str::from_utf8(path).unwrap(),
             );
@@ -3097,7 +3097,7 @@ mod tests {
         let stat = fs.stat_ino(node).expect("stat");
         assert_eq!(
             (stat.mtime_ms, stat.ctime_ms, stat.atime_ms),
-            (FIXED as u64, FIXED as u64, FIXED as u64),
+            (FIXED, FIXED, FIXED),
         );
 
         // And the negative half: NOT asking leaves the file's own times, so
@@ -3113,7 +3113,7 @@ mod tests {
         let node = fs.resolve(b"/opt/f", true).expect("/opt/f");
         assert_ne!(
             fs.stat_ino(node).expect("stat").mtime_ms,
-            FIXED as u64,
+            FIXED,
             "an un-normalised export does not carry the request that was cleared",
         );
     }

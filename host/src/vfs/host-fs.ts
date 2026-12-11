@@ -40,8 +40,6 @@ import {
 import { ST_NOSUID, type FileSystemBackend, type DirEntry } from "./types";
 import { DEFAULT_STATFS_BLOCK_SIZE, DEFAULT_STATFS_NAMELEN } from "../statfs";
 
-const UTIME_NOW = 0x3fffffff;
-const UTIME_OMIT = 0x3ffffffe;
 const MAX_SIGNED_I64 = (1n << 63n) - 1n;
 const intrinsicBigInt = BigInt;
 const intrinsicNumber = Number;
@@ -795,32 +793,8 @@ export class HostFileSystem implements FileSystemBackend {
     mtimeNsec: number,
     noFollow = false,
   ): void {
-    const nativePath = this.safePath(path, !noFollow);
-    if (atimeNsec === UTIME_OMIT && mtimeNsec === UTIME_OMIT) return;
-
-    const statPath = noFollow ? fs.lstatSync : fs.statSync;
-    const stat = statPath(nativePath, { bigint: true });
-    const current = this.metadata.toStatResult(stat);
-    const nowMs = Date.now();
-    const atimeMs =
-      atimeNsec === UTIME_OMIT
-        ? current.atimeMs
-        : atimeNsec === UTIME_NOW
-          ? nowMs
-          : atimeSec * 1000 + Math.floor(atimeNsec / 1_000_000);
-    const mtimeMs =
-      mtimeNsec === UTIME_OMIT
-        ? current.mtimeMs
-        : mtimeNsec === UTIME_NOW
-          ? nowMs
-          : mtimeSec * 1000 + Math.floor(mtimeNsec / 1_000_000);
-    const setTimes = noFollow ? fs.lutimesSync : fs.utimesSync;
-    setTimes(nativePath, atimeMs / 1000, mtimeMs / 1000);
-    this.metadata.utimens(
-      stat,
-      atimeMs,
-      mtimeMs,
-      statPath(nativePath, { bigint: true }),
+    this.metadata.utimensat(
+      this.safePath(path, !noFollow), atimeSec, atimeNsec, mtimeSec, mtimeNsec, noFollow,
     );
   }
 

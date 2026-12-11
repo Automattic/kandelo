@@ -22,7 +22,7 @@ pub(super) const INODE_BYTES: usize = 96;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Timestamp {
-    pub seconds: u64,
+    pub seconds: i64,
     pub nanoseconds: u32,
 }
 
@@ -106,7 +106,7 @@ impl InodeRecord {
         let word = |at| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
         let wide = |at| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
         let time = |at| Timestamp {
-            seconds: wide(at),
+            seconds: i64::from_le_bytes(bytes[at..at + 8].try_into().unwrap()),
             nanoseconds: word(at + 8),
         };
         let inode = Self {

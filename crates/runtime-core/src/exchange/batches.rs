@@ -63,7 +63,7 @@ pub struct StagedEntry {
     pub origin_url: Option<Vec<u8>>,
     pub original_name: Option<Vec<u8>>,
     pub index: Option<u32>,
-    pub mtime: (u64, u32),
+    pub mtime: (i64, u32),
 }
 
 /// How a batch left the inbox.

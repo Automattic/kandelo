@@ -1831,8 +1831,9 @@ mod channel_abi_tests {
 
 /// Canonical file metadata and the kernel-host stat record.
 ///
-/// Guest encoders write the fixed program ABI explicitly. The layout through
-/// `st_rdev` also anchors the stat prefix recorded in the frozen ABI 56 digest.
+/// Timestamp seconds are signed Unix times, with a nonnegative nanosecond
+/// fraction. Guest encoders write the fixed program ABI explicitly. The
+/// layout through `st_rdev` anchors the stat prefix in the frozen ABI 56 digest.
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct WasmStat {
@@ -1843,11 +1844,11 @@ pub struct WasmStat {
     pub st_uid: u32,
     pub st_gid: u32,
     pub st_size: u64,
-    pub st_atime_sec: u64,
+    pub st_atime_sec: i64,
     pub st_atime_nsec: u32,
-    pub st_mtime_sec: u64,
+    pub st_mtime_sec: i64,
     pub st_mtime_nsec: u32,
-    pub st_ctime_sec: u64,
+    pub st_ctime_sec: i64,
     pub st_ctime_nsec: u32,
     pub _pad: u32,
     /// Linux-encoded device ID for a special file, or zero.
