@@ -941,6 +941,18 @@ fn run_compiler_passthrough_capturing_stderr(
     Ok(run_passthrough_capturing_stderr(compiler, &args))
 }
 
+/// The object `clang -c` writes in its working directory for `source`.
+fn glue_object_name(source: &str) -> String {
+    let name = basename(source);
+    match name
+        .strip_suffix(".cpp")
+        .or_else(|| name.strip_suffix(".c"))
+    {
+        Some(stem) => format!("{stem}.o"),
+        None => name.to_string(),
+    }
+}
+
 /// Compile the link-time glue for an executable link into a temporary
 /// directory. Returns the objects (in link order) and the directory holding
 /// them, or `None` when this invocation is not an executable link.
@@ -983,16 +995,41 @@ pub fn compile_executable_glue(
     // One compiler process per glue language: `-c` with several inputs
     // writes <basename>.o files into the working directory. The C glue must
     // not get the C++ exception flags, so C++ glue has its own process.
-    let mut compiles = vec![build_glue_compile_args(
-        &c_sources,
-        toolchain,
-        arch,
-        define.as_deref(),
+    let mut compiles = vec![(
+        build_glue_compile_args(&c_sources, toolchain, arch, define.as_deref()),
+        c_sources,
     )];
     if !cxx_sources.is_empty() {
-        compiles.push(build_cxx_glue_compile_args(&cxx_sources, toolchain, arch));
+        compiles.push((
+            build_cxx_glue_compile_args(&cxx_sources, toolchain, arch),
+            cxx_sources,
+        ));
     }
-    for args in compiles.iter().filter(|_| !dry_run) {
+    // Most links compile the same glue with the same command, so reuse
+    // the objects an earlier link compiled (see glue_cache). A dry run
+    // compiles nothing, so it neither reads nor fills the cache.
+    let cache = if dry_run {
+        None
+    } else {
+        crate::glue_cache::GlueCache::from_environment()
+    };
+    let identity = cache.as_ref().and_then(|_| sdk_identity(toolchain).ok());
+    let plugin_library = match &toolchain.calltypes_plugin {
+        Some(crate::flags::CallTypesPlugin::Library(path)) => Some(path.as_str()),
+        _ => None,
+    };
+    for (args, sources) in compiles.iter().filter(|_| !dry_run) {
+        let objects: Vec<String> = sources
+            .iter()
+            .map(|source| glue_object_name(source))
+            .collect();
+        let key = identity.as_ref().and_then(|identity| {
+            crate::glue_cache::compile_key(identity, &toolchain.cc, plugin_library, args)
+        });
+        let entry = cache.as_ref().zip(key.as_ref());
+        if entry.is_some_and(|(cache, key)| cache.restore(key, &objects, dir.path())) {
+            continue;
+        }
         // The glue is the SDK's code, compiled with the SDK's flags: a
         // caller's CCC_OVERRIDE_OPTIONS edits the caller's own clang jobs,
         // not this one. (It could also move this compile's working
@@ -1010,19 +1047,12 @@ pub fn compile_executable_glue(
                 result.stderr.trim()
             ));
         }
+        if let Some((cache, key)) = entry {
+            cache.store(key, &objects, dir.path());
+        }
     }
     let dir_text = dir.path().to_string_lossy().into_owned();
-    let object = |source: &String| {
-        let name = basename(source);
-        let object = match name
-            .strip_suffix(".cpp")
-            .or_else(|| name.strip_suffix(".c"))
-        {
-            Some(stem) => format!("{stem}.o"),
-            None => name.to_string(),
-        };
-        node_path::join(&[&dir_text, &object])
-    };
+    let object = |source: &String| node_path::join(&[&dir_text, &glue_object_name(source)]);
     let mut objects = Glue {
         leading: sources.leading.iter().map(object).collect(),
         loader: sources.loader.iter().map(object).collect(),
@@ -1701,14 +1731,24 @@ mod compiler_response_tests {
 
 /// Identify the SDK used by an external compiler that caches linked outputs.
 fn print_sdk_identity(toolchain: &Toolchain) -> Result<i32> {
-    use sha2::{Digest, Sha256};
-
     let sysroot = std::fs::canonicalize(&toolchain.sysroot)
         .map_err(|error| format!("cannot resolve sysroot {}: {error}", toolchain.sysroot))?;
     let sysroot = sysroot
         .to_str()
         .filter(|path| !path.contains(['\n', '\r']))
         .ok_or("SDK identity requires a UTF-8 sysroot path without line breaks")?;
+    println!(
+        "{sysroot}\n{}",
+        crate::glue_cache::hex(&sdk_identity(toolchain)?)
+    );
+    Ok(0)
+}
+
+/// A digest of the SDK files whose change changes what a link produces: the
+/// ABI contract, the LLVM location, the startup object, libc, the host import
+/// allowance, the glue sources and headers, and this driver.
+pub fn sdk_identity(toolchain: &Toolchain) -> Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
 
     let mut hash = Sha256::new();
     hash.update(read_abi_contract_digest(&toolchain.glue_dir)?);
@@ -1747,6 +1787,5 @@ fn print_sdk_identity(toolchain: &Toolchain) -> Result<i32> {
             .map_err(|error| format!("cannot read SDK input {}: {error}", path.display()))?;
         hash.update(Sha256::digest(bytes));
     }
-    println!("{sysroot}\n{:x}", hash.finalize());
-    Ok(0)
+    Ok(hash.finalize().into())
 }

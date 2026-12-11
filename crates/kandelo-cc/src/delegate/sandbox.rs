@@ -12,8 +12,8 @@
 //!   clang's own headers, the native toolchain, and the system libraries a
 //!   native program needs to start;
 //! - writing only the writable mounts and the service's private temporary
-//!   directory (and `/dev/null`, and `/dev/tty`: the terminal the
-//!   supervisor gives the tool, never the operator's);
+//!   directory and SDK glue cache (and `/dev/null`, and `/dev/tty`: the
+//!   terminal the supervisor gives the tool, never the operator's);
 //! - looking up any path's metadata, which the operating systems do not
 //!   confine separately from reading a directory. A guest can learn that a
 //!   host path exists, and its size and times, but not what it holds.
