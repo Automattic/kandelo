@@ -1,16 +1,22 @@
 script_path = "packages/registry/graphics-cts/build-graphics-cts.sh"
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "UNPUBLISHED"
-revision = 7
-# The driver is the SDK sysroot's libEGL.a and libGLESv2.a (Rust GPU
-# slice 8, ruling F16), so a driver edit re-keys this package through the
-# sysroot inputs. The shared import check is this recipe's own input, and
-# it reads the program-extension registry.
+revision = 8
+# The shared import check is this recipe's own input, and it reads the
+# program-extension registry.
 inputs = [
   "packages/registry/graphics-cts",
   "scripts/package-build-roots.sh",
   "scripts/check-kgpu-gl-imports.py",
   "abi/program-extensions.json",
   "sdk/cmake",
+  # The GL driver, the SDK sysroot's libEGL.a and libGLESv2.a
+  # (scripts/build-gl-driver.sh). It is not a global toolchain input:
+  # this package links it, so it declares it.
+  "cargo:kandelo-gl",
+  "crates/kandelo-gl/build-archive.sh",
+  "sdk/rust/wasm32-unknown-kandelo.json",
+  "scripts/build-gl-driver.sh",
+  "scripts/write-graphics-pkgconfig.sh",
 ]
 publication_state = "pending"

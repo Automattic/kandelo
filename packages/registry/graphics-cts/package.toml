@@ -29,6 +29,10 @@ wasm = "deqp-egl.wasm"
 name = "deqp-gles2"
 wasm = "deqp-gles2.wasm"
 
+[[outputs]]
+name = "deqp-gles3"
+wasm = "deqp-gles3.wasm"
+
 # The memory-group programs the kgpu conformance runner launches (Rust
 # GPU slice 6, ruling H8): the resolver derives each from its ordinary
 # output with the SDK translator, and the runner installs it where the
@@ -45,6 +49,12 @@ fork_instrumentation = "disabled"
 name = "deqp-gles2-shared"
 wasm = "deqp-gles2-shared.zip"
 shared_memory_from = "deqp-gles2"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "deqp-gles3-shared"
+wasm = "deqp-gles3-shared.zip"
+shared_memory_from = "deqp-gles3"
 fork_instrumentation = "disabled"
 
 [[outputs]]

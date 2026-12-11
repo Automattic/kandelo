@@ -10,17 +10,25 @@ import { sharedMemoryProgramPath } from "../../host/src/shared-memory-program";
 import { extractZipEntry, parseZipCentralDirectory } from "../../host/src/vfs/zip";
 import { ensureDirRecursive, writeVfsBinary } from "../../host/src/vfs/image-helpers";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { CTS_DATA, CTS_SUITES } from "./cts-plan.mjs";
+import { CTS_DATA, CTS_DATA_ROOTS, CTS_SUITES } from "./cts-plan.mjs";
+
+/** A dEQP suite the runner can launch. */
+export type CtsSuite = "gles2" | "gles3" | "egl";
 
 export const CTS_CASELIST_PATH = "/tmp/caselist.txt";
+/** Where `--deqp-runmode=txt-caselist` writes the case list it reports
+ * (upstream's default name, `${packageName}-cases.txt`, under /tmp). */
+export function ctsCaselistExportPath(suite: CtsSuite): string {
+  return `/tmp/${CTS_SUITES[suite].root}-cases.txt`;
+}
 export const CTS_QPA_PATH = "/tmp/result.qpa";
 /** A chunk's QPA is read whole; larger logs are an infrastructure failure. */
 export const CTS_QPA_MAX_BYTES = 64 * 1024 * 1024;
 
-/** How dEQP-GLES2 renders (Rust GPU slice 6 Open
- * decision 4): hidden GBM windows by default, or with
- * `KANDELO_CTS_KGPU_SURFACE=pbuffer` the slice 5 pbuffers, for comparison
- * runs. dEQP-EGL chooses its own surfaces per case. */
+/** How dEQP-GLES2 and dEQP-GLES3 render: hidden GBM windows by default,
+ * as a windowed program does, or with `KANDELO_CTS_KGPU_SURFACE=pbuffer`
+ * surfaceless pbuffers, for comparison runs. dEQP-EGL chooses its own
+ * surfaces per case. */
 export type CtsKgpuSurface = "window" | "pbuffer";
 
 export function ctsKgpuSurface(env: Record<string, string | undefined> = process.env): CtsKgpuSurface {
@@ -52,7 +60,7 @@ export function assertCtsGroupParticipant(
 }
 
 export type CtsGuest = {
-  suite: "gles2" | "egl";
+  suite: CtsSuite;
   image: Uint8Array;
   kernel: Uint8Array;
   /** The kgpu GPU worker's executor. */
@@ -75,21 +83,41 @@ const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("he
  * (packages/registry/graphics-cts/src/tcuKandeloSurfacelessPlatform.cpp).
  * The case list is one path per line, which dEQP accepts for
  * --deqp-caselist-file. */
-export function ctsArguments(suite: "gles2" | "egl", surface: CtsKgpuSurface = ctsKgpuSurface()): string[] {
-  const common = [`--deqp-caselist-file=${CTS_CASELIST_PATH}`, "--deqp-archive-dir=/cts",
-    `--deqp-log-filename=${CTS_QPA_PATH}`];
+export function ctsArguments(suite: CtsSuite, surface: CtsKgpuSurface = ctsKgpuSurface()): string[] {
+  return ctsLaunchArguments(suite, surface, [`--deqp-caselist-file=${CTS_CASELIST_PATH}`, "--deqp-archive-dir=/cts",
+    `--deqp-log-filename=${CTS_QPA_PATH}`]);
+}
+
+/** Upstream arguments that make the executable write the cases it
+ * registers to `ctsCaselistExportPath(suite)` instead of running them.
+ * Package init still creates the suite's render context, so the surface
+ * arguments are the ones a run uses: a context the platform cannot create
+ * makes upstream skip the package and write an empty list, which the
+ * inventory step refuses. */
+export function ctsCaselistArguments(suite: CtsSuite, surface: CtsKgpuSurface = ctsKgpuSurface(),
+    subtree?: string): string[] {
+  // A subtree lists only the groups under it; upstream initializes no
+  // group outside the filter.
+  const filter = subtree ? [`--deqp-case=${CTS_SUITES[suite].root}.${subtree}*`] : [];
+  return ctsLaunchArguments(suite, surface, ["--deqp-runmode=txt-caselist", "--deqp-archive-dir=/cts",
+    `--deqp-log-filename=${CTS_QPA_PATH}`, "--deqp-caselist-export-file=/tmp/${packageName}-cases.${typeExtension}",
+    ...filter]);
+}
+
+function ctsLaunchArguments(suite: CtsSuite, surface: CtsKgpuSurface, common: string[]): string[] {
+  const argv0 = CTS_SUITES[suite].guestPath.slice(CTS_SUITES[suite].guestPath.lastIndexOf("/") + 1);
   // graphics-cts's GBM display and window factories
   // (tcuKandeloSurfacelessPlatform.cpp), which the runner backs with a kgpu
   // display machine, as every machine is. A gbm_surface is never on a
   // screen, so the windows are hidden.
   const gbm = ["--deqp-egl-display-type=gbm", "--deqp-egl-window-type=gbm", "--deqp-visibility=hidden"];
-  if (suite === "egl") return ["deqp-egl", ...common, ...gbm];
+  if (suite === "egl") return [argv0, ...common, ...gbm];
   if (surface === "pbuffer") {
     // The slice 5 arguments: the platform's default, surfaceless display,
     // which has pbuffers only, so every render context is a 512x512
     // pbuffer (upstream's offscreen default) of the driver's RGBA8888,
     // depth 24, stencil 8 config.
-    return ["deqp-gles2", ...common, "--deqp-surface-type=pbuffer", "--deqp-gl-config-name=rgba8888d24s8ms0"];
+    return [argv0, ...common, "--deqp-surface-type=pbuffer", "--deqp-gl-config-name=rgba8888d24s8ms0"];
   }
   // Hidden GBM windows (slice 6 Open decision 4), so every rendering
   // case draws into the default framebuffer of a window, which the driver
@@ -98,7 +126,7 @@ export function ctsArguments(suite: "gles2" | "egl", surface: CtsKgpuSurface = c
   // native visual DRM_FORMAT_ARGB8888). The size is the slice 5 pbuffers',
   // so a difference from that record comes from the surface, not from a
   // smaller render target (the platform's default window is 256x256).
-  return ["deqp-gles2", ...common, ...gbm, "--deqp-surface-type=window", "--deqp-gl-config-name=rgba8888d24s8ms0",
+  return [argv0, ...common, ...gbm, "--deqp-surface-type=window", "--deqp-gl-config-name=rgba8888d24s8ms0",
     "--deqp-surface-width=512", "--deqp-surface-height=512"];
 }
 
@@ -116,7 +144,7 @@ function groupedOutput(archive: Uint8Array): Uint8Array {
   return extractZipEntry(archive, entries[0]!);
 }
 
-export async function buildCtsGuest(suite: "gles2" | "egl"): Promise<CtsGuest> {
+export async function buildCtsGuest(suite: CtsSuite): Promise<CtsGuest> {
   const spec = CTS_SUITES[suite];
   const program = readFileSync(resolveBinary(spec.program));
   const kernel = readFileSync(resolveBinary("kernel.wasm"));
@@ -138,9 +166,11 @@ export async function buildCtsGuest(suite: "gles2" | "egl"): Promise<CtsGuest> {
   writeVfsBinary(image, variant, grouped, 0o755);
   const artifacts: Record<string, string> = { program: sha(program), kernel: sha(kernel),
     groupedProgram: sha(grouped), groupedArchive: sha(archive), gpuExecutor: sha(gpuExecutor) };
-  if (suite === "gles2") {
-    // The data archive is rooted at gles2/; dEQP reads it through the normal
-    // VFS under --deqp-archive-dir.
+  if (spec.dataRoot) {
+    // The data archive holds each GLES module's tree under its own root
+    // (gles2/, gles3/); dEQP reads its suite's through the normal VFS under
+    // --deqp-archive-dir. Only that tree is installed, so the image holds
+    // what the suite reads.
     const data = readFileSync(resolveBinary(CTS_DATA));
     artifacts.data = sha(data);
     const entries = parseZipCentralDirectory(data);
@@ -150,11 +180,12 @@ export async function buildCtsGuest(suite: "gles2" | "egl"): Promise<CtsGuest> {
     const names = new Set<string>();
     for (const entry of entries) {
       const parts = entry.fileName.split("/");
-      if (parts[0] !== "gles2" || parts.some(part => part === ".." || part === ".")
+      if (!CTS_DATA_ROOTS.includes(parts[0]!) || parts.some(part => part === ".." || part === ".")
           || entry.fileName.includes("\\") || entry.isSymlink || names.has(entry.fileName)) {
         throw new Error(`Invalid CTS data archive member: ${entry.fileName}`);
       }
       names.add(entry.fileName);
+      if (parts[0] !== spec.dataRoot) continue;
       const path = `/cts/${entry.fileName}`;
       if (entry.isDirectory) ensureDirRecursive(image, path);
       else {
