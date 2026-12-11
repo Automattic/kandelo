@@ -236,6 +236,30 @@ socket_close($listener);
     if (updated !== source) writeFileSync(pdoMysqlConnectFixture, updated, "utf8");
   }
 
+  // The WSDL cache regression needs two imports of the XML namespace.
+  // Resolve both to PHP's bundled schema so parsing can run offline.
+  const soapDir = join(sourceRoot, "ext/soap/tests/bugs");
+  const soapImports = ["bug76348.wsdl", "bug76348.xsd"].map((name) => join(soapDir, name));
+  const bundledXmlSchema = join(soapDir, "xml2.xsd");
+  if (existsSync(bundledXmlSchema) && soapImports.every((path) => existsSync(path))) {
+    const localSchema = 'schemaLocation="xml2.xsd"';
+    const resolved = soapImports.map((path) => {
+      const before = readFileSync(path, "utf8");
+      const after = before.replaceAll('schemaLocation="http://www.w3.org/2009/01/xml.xsd"', localSchema);
+      if (after !== before) writeFileSync(path, after, "utf8");
+      return after.includes(localSchema);
+    });
+    const soapCase = join(soapDir, "bug76348.phpt");
+    if (resolved.every(Boolean) && existsSync(soapCase)) {
+      const before = readFileSync(soapCase, "utf8");
+      const after = before.replace(
+        /^--SKIPIF--\r?\n<\?php\r?\nif \(getenv\("SKIP_ONLINE_TESTS"\)\) die\("skip online test"\);\r?\n\?>\r?\n(?=--FILE--)/m,
+        "",
+      );
+      if (after !== before) writeFileSync(soapCase, after, "utf8");
+    }
+  }
+
   // These child interpreters start with -n to compare separate file caches.
   // Enable OPcache explicitly because the Kandelo package makes it opt-in.
   const opcacheEnvironmentFixture = join(sourceRoot, "ext/opcache/tests/gh17733.phpt");

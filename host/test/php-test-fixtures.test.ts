@@ -51,6 +51,36 @@ describe("preparePhpTestFixtures", () => {
     }
   });
 
+  it("keeps both WSDL cache imports available offline", () => {
+    const root = mkdtempSync(join(tmpdir(), "kandelo-php-fixtures-soap-test-"));
+    try {
+      const sourceRoot = join(root, "source");
+      const soapDir = join(sourceRoot, "ext/soap/tests/bugs");
+      const run = join(soapDir, "bug76348.phpt");
+      const documents = ["bug76348.wsdl", "bug76348.xsd"].map((name) => join(soapDir, name));
+      const remote = '<import namespace="http://www.w3.org/XML/1998/namespace" schemaLocation="http://www.w3.org/2009/01/xml.xsd"/>';
+      const body = "--FILE--\n<?php new SoapClient('bug76348.wsdl'); ?>\n--EXPECT--\n";
+      const skip = '--SKIPIF--\n<?php\nif (getenv("SKIP_ONLINE_TESTS")) die("skip online test");\n?>\n';
+      mkdirSync(soapDir, { recursive: true });
+      for (const doc of documents) writeFileSync(doc, remote);
+      writeFileSync(run, skip + body);
+      preparePhpTestFixtures(sourceRoot, root);
+      expect(readFileSync(run, "utf8")).toBe(skip + body);
+
+      writeFileSync(join(soapDir, "xml2.xsd"), "<schema/>");
+      for (let runCount = 0; runCount < 2; runCount++) {
+        preparePhpTestFixtures(sourceRoot, root);
+        for (const doc of documents) {
+          expect(readFileSync(doc, "utf8")).toBe(remote.replace("http://www.w3.org/2009/01/xml.xsd", "xml2.xsd"));
+        }
+        expect(readFileSync(run, "utf8")).toBe(body);
+        expect(readFileSync(join(soapDir, "xml2.xsd"), "utf8")).toBe("<schema/>");
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("uses an available cURL protocol without changing the FILE restriction assertion", () => {
     const root = mkdtempSync(join(tmpdir(), "kandelo-php-fixtures-curl-test-"));
     try {
