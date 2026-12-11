@@ -9,9 +9,9 @@
  *   npx tsx scripts/browser-mariadb-test-runner.ts --json
  */
 import { chromium, type Browser, type Page, type BrowserContext } from "playwright";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 
 import { resolveBinary } from "../host/src/binary-resolver";
 import { MARIADB_TEST_IMAGE_URL } from "../packages/registry/mariadb/test/environment";
@@ -37,6 +37,19 @@ interface TestResult {
   error?: string;
   stderr?: string;
   resetFailed?: true;
+}
+
+function ensureVfsProductCatalog(): void {
+  const source = resolve(REPO_ROOT, "images/vfs/products");
+  const catalog = resolve(source, "generated/catalog.json");
+  if (existsSync(catalog)) return;
+
+  const args = ["vfs", "products", "generate", "--source", source, "--out", catalog];
+  // xtask uses its compile-time repository root for manifest validation.
+  const options = { cwd: REPO_ROOT, stdio: "inherit" } as const;
+  const host = /^host: (.+)$/m.exec(execFileSync("rustc", ["-vV"], { encoding: "utf8" }))?.[1];
+  if (!host) throw new Error("rustc did not report its host target");
+  execFileSync("cargo", ["run", "--locked", "--quiet", "-p", "xtask", "--target", host, "--", ...args], options);
 }
 
 let viteAlive = false;
@@ -197,7 +210,7 @@ async function main() {
   let context: BrowserContext | null = null;
 
   try {
-    // Start Vite
+    ensureVfsProductCatalog();
     viteProc = await startViteServer();
     if (!jsonOutput) {
       console.error("Vite server ready.");
