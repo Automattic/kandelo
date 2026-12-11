@@ -1,0 +1,110 @@
+# @suggest-upstream
+# Purpose: verify the upgrade preserves the bootstrap accounts and roles, and
+# that it adds the specific role under test.
+# Reason: MariaDB creates a separate root account for a distinct host name.
+# The expected five accounts become four when the hostname is localhost.
+# Justification: compare account identities in both directions and verify the
+# role flag instead of using a host-dependent count.
+# Exit: remove when the pinned upstream case verifies the actual bootstrap rows.
+--- a/main/mysql_upgrade.test
++++ b/main/mysql_upgrade.test
+@@ -226,6 +226,13 @@
+ --echo #
+ --echo #
+ 
++# Bootstrap adds a root account for the machine hostname when it is distinct
++# from the local accounts. Compare the original account identities and roles.
++--disable_query_log
++CREATE TEMPORARY TABLE upgrade_role_accounts AS
++  SELECT Host, User, is_role FROM mysql.user;
++--enable_query_log
++
+ --exec $MYSQL_DUMP --result-file $MYSQLTEST_VARDIR/tmp/user.sql mysql user
+ DROP VIEW mysql.user;
+ 
+@@ -246,9 +253,20 @@
+ FLUSH PRIVILEGES;
+ 
+ SET ROLE `aRole`;
+-SELECT `User`, `is_role` FROM `mysql`.`user`;
++SELECT User, is_role FROM mysql.user WHERE Host='' AND User='aRole';
++SELECT COUNT(*) AS missing_or_changed_accounts
++  FROM upgrade_role_accounts expected LEFT JOIN mysql.user actual
++    ON actual.Host=expected.Host AND actual.User=expected.User AND actual.is_role=expected.is_role
++  WHERE actual.User IS NULL;
++SELECT COUNT(*) AS unexpected_accounts
++  FROM mysql.user actual LEFT JOIN upgrade_role_accounts expected
++    ON actual.Host=expected.Host AND actual.User=expected.User AND actual.is_role=expected.is_role
++  WHERE expected.User IS NULL AND NOT (actual.Host='' AND actual.User='aRole');
+ 
+ DROP ROLE aRole;
++--disable_query_log
++DROP TEMPORARY TABLE upgrade_role_accounts;
++--enable_query_log
+ 
+ --echo #
+ --echo # MDEV-24122 Fix previously MySQL-5.7 data directories that upgraded prior to MDEV-23201
+@@ -443,7 +461,13 @@
+ --echo # mysql_upgrade --force --silent 2>&1
+ --exec $MYSQL_UPGRADE --force --silent 2>&1
+ --remove_file $MYSQLD_DATADIR/mysql_upgrade_info
+-select count(*) from mysql.global_priv;
++SELECT
++  (SELECT COUNT(*) FROM mysql.global_priv_bak expected
++    LEFT JOIN mysql.global_priv actual USING (Host, User)
++    WHERE actual.User IS NULL) AS missing_accounts,
++  (SELECT COUNT(*) FROM mysql.global_priv actual
++    LEFT JOIN mysql.global_priv_bak expected USING (Host, User)
++    WHERE expected.User IS NULL) AS unexpected_accounts;
+ drop table mysql.global_priv;
+ rename table mysql.global_priv_bak to mysql.global_priv;
+ 
+--- a/main/mysql_upgrade.result
++++ b/main/mysql_upgrade.result
+@@ -685,14 +685,21 @@
+ SET ROLE `aRole`;
+ FLUSH PRIVILEGES;
+ SET ROLE `aRole`;
+-SELECT `User`, `is_role` FROM `mysql`.`user`;
++SELECT User, is_role FROM mysql.user WHERE Host='' AND User='aRole';
+ User	is_role
+-mariadb.sys	N
+-root	N
+-root	N
+-root	N
+-root	N
+ aRole	Y
++SELECT COUNT(*) AS missing_or_changed_accounts
++FROM upgrade_role_accounts expected LEFT JOIN mysql.user actual
++ON actual.Host=expected.Host AND actual.User=expected.User AND actual.is_role=expected.is_role
++WHERE actual.User IS NULL;
++missing_or_changed_accounts
++0
++SELECT COUNT(*) AS unexpected_accounts
++FROM mysql.user actual LEFT JOIN upgrade_role_accounts expected
++ON actual.Host=expected.Host AND actual.User=expected.User AND actual.is_role=expected.is_role
++WHERE expected.User IS NULL AND NOT (actual.Host='' AND actual.User='aRole');
++unexpected_accounts
++0
+ DROP ROLE aRole;
+ #
+ # MDEV-24122 Fix previously MySQL-5.7 data directories that upgraded prior to MDEV-23201
+@@ -929,9 +936,15 @@
+ drop view mysql.user_bak;
+ alter table mysql.user change authentication_string auth_string text collate utf8_bin not null;
+ # mysql_upgrade --force --silent 2>&1
+-select count(*) from mysql.global_priv;
+-count(*)
+-5
++SELECT
++(SELECT COUNT(*) FROM mysql.global_priv_bak expected
++LEFT JOIN mysql.global_priv actual USING (Host, User)
++WHERE actual.User IS NULL) AS missing_accounts,
++(SELECT COUNT(*) FROM mysql.global_priv actual
++LEFT JOIN mysql.global_priv_bak expected USING (Host, User)
++WHERE expected.User IS NULL) AS unexpected_accounts;
++missing_accounts	unexpected_accounts
++0	0
+ drop table mysql.global_priv;
+ rename table mysql.global_priv_bak to mysql.global_priv;
+ #

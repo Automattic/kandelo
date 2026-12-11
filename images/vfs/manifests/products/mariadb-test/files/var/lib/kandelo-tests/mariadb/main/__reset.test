@@ -1,3 +1,5 @@
+--source include/kandelo-reset-stat-tables.inc
+
 # A case may create its own schemas and stop before its cleanup runs.
 # Preserve the server's system schemas and the harness routines in mtr.
 delimiter |;

@@ -11,7 +11,10 @@ import { hostMountSpecFromProductMounts, type VfsMountIntentV1 } from "../../../
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import catalog from "../../../../images/vfs/products/generated/catalog.json";
 import { MARIADB_GID, MARIADB_UID } from "../../../../images/vfs/scripts/mariadb-image-helpers";
-import { curatedMariaDbTestNames } from "../../../../images/vfs/scripts/mariadb-test-source-copy";
+import {
+  curatedMariaDbTestNames,
+  readMariaDbTestResult,
+} from "../../../../images/vfs/scripts/mariadb-test-source-copy";
 import { ensureSourceExtract } from "../../../../images/vfs/scripts/source-extract-helper";
 
 import { MARIADB_TEST_ROOT as testRoot, MARIADB_TEST_SOCKET, mariaDbTestEnvironment } from "./environment";
@@ -82,7 +85,7 @@ async function runGuest(
     ];
     const guestResult = `/tmp/${test}.result`;
     if (resultFiles && resultPath) {
-      await host.writeFileToVfs(guestResult, readFileSync(resultPath), resultFiles.record ? 0o666 : 0o644);
+      await host.writeFileToVfs(guestResult, readMariaDbTestResult(resultPath), resultFiles.record ? 0o666 : 0o644);
       argv.push(`--result-file=${guestResult}`);
       if (resultFiles.record) argv.push("--record");
     }

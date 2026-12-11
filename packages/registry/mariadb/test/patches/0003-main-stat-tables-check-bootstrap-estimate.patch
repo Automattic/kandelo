@@ -1,0 +1,53 @@
+# @suggest-upstream
+# Purpose: verify the optimizer's account-table estimate in the shared
+# statistics case with either storage engine. Compare the rest of the plan
+# against the two upstream results.
+# Reason: MariaDB bootstraps an extra root account when the machine hostname
+# differs from localhost, so the expected estimate of five can instead be four.
+# Justification: assert the estimate equals the actual bootstrap count. The
+# optimizer plan and remaining results still undergo stock comparison.
+# Exit: remove when the pinned upstream suite derives the account count.
+--- a/main/stat_tables.test
++++ b/main/stat_tables.test
+@@ -374,6 +374,15 @@
+ set @save_optimizer_use_condition_selectivity=@@optimizer_use_condition_selectivity;
+ set @@optimizer_use_condition_selectivity=4;
+ set @@use_stat_tables= PREFERABLY;
++# The installed hostname determines the number of bootstrap accounts.
++# Keep checking the estimate and compare the plan independently of that count.
++let $account_rows= `SELECT COUNT(*) FROM mysql.global_priv`;
++let $estimated_rows= query_get_value(EXPLAIN SELECT * FROM INFORMATION_SCHEMA.PROFILING CROSS JOIN mysql.user, rows, 2);
++if ($estimated_rows != $account_rows)
++{
++  --die The optimizer's global_priv estimate must match the bootstrap account count
++}
++--replace_column 9 #
+ explain
+ SELECT * FROM INFORMATION_SCHEMA.PROFILING, mysql.user;
+ set @@optimizer_use_condition_selectivity=@save_optimizer_use_condition_selectivity;
+--- a/main/stat_tables.result
++++ b/main/stat_tables.result
+@@ -591,8 +591,8 @@
+ explain
+ SELECT * FROM INFORMATION_SCHEMA.PROFILING, mysql.user;
+ id	select_type	table	type	possible_keys	key	key_len	ref	rows	Extra
+-1	SIMPLE	PROFILING	ALL	NULL	NULL	NULL	NULL	NULL	
+-1	SIMPLE	global_priv	ALL	NULL	NULL	NULL	NULL	5	Using join buffer (flat, BNL join)
++1	SIMPLE	PROFILING	ALL	NULL	NULL	NULL	NULL	#	
++1	SIMPLE	global_priv	ALL	NULL	NULL	NULL	NULL	#	Using join buffer (flat, BNL join)
+ set @@optimizer_use_condition_selectivity=@save_optimizer_use_condition_selectivity;
+ set use_stat_tables=@save_use_stat_tables;
+ #
+--- a/main/stat_tables_innodb.result
++++ b/main/stat_tables_innodb.result
+@@ -623,8 +623,8 @@
+ explain
+ SELECT * FROM INFORMATION_SCHEMA.PROFILING, mysql.user;
+ id	select_type	table	type	possible_keys	key	key_len	ref	rows	Extra
+-1	SIMPLE	PROFILING	ALL	NULL	NULL	NULL	NULL	NULL	
+-1	SIMPLE	global_priv	ALL	NULL	NULL	NULL	NULL	5	Using join buffer (flat, BNL join)
++1	SIMPLE	PROFILING	ALL	NULL	NULL	NULL	NULL	#	
++1	SIMPLE	global_priv	ALL	NULL	NULL	NULL	NULL	#	Using join buffer (flat, BNL join)
+ set @@optimizer_use_condition_selectivity=@save_optimizer_use_condition_selectivity;
+ set use_stat_tables=@save_use_stat_tables;
+ #
