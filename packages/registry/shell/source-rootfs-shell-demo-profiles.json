@@ -539,6 +539,38 @@
         }
       ]
     },
+    "raylib": {
+      "requires": ["raylib"],
+      "identity": {
+        "title": "raylib examples",
+        "summary": "raylib 6.2 examples drawn with OpenGL ES 3.0: 3D cameras, glTF models, a skybox, GPU skinning, lighting, fog and shadow maps with 4x multisampling, instancing and vertex displacement. Choose an example with the arrow keys or the mouse and press Enter; Esc returns to the list.",
+        "accent": "#e62937",
+        "glyph": "R",
+        "packages": [
+          "raylib@6.2"
+        ]
+      },
+      "runtime": {
+        "features": [
+          "kms",
+          "evdev-input"
+        ],
+        "executionBackend": "memory-group"
+      },
+      "init": {
+        "shellCommand": "/usr/bin/raylib-gallery"
+      },
+      "presentation": {
+        "bootPrimary": "syslog",
+        "runningPrimary": [
+          "kms",
+          "terminal",
+          "syslog"
+        ],
+        "terminalAccess": "drawer",
+        "internalsAccess": "drawer"
+      }
+    },
     "ffmpeg-video": {
       "requires": ["ffmpeg"],
       "identity": {
