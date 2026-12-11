@@ -997,6 +997,11 @@ impl SocketInfo {
         self.sock_type == SocketType::Stream && matches!(self.domain, SocketDomain::Inet | SocketDomain::Inet6)
     }
 
+    /// Directly delegated or accepted through a host data stream.
+    pub(crate) fn has_host_tcp_endpoint(&self) -> bool {
+        self.host_net_handle.is_some() || self.host_connection_id != 0
+    }
+
     #[cfg(test)]
     pub fn new(domain: SocketDomain, sock_type: SocketType, protocol: u32) -> Self {
         Self::try_new(domain, sock_type, protocol).unwrap()
