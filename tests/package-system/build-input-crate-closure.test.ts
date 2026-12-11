@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
@@ -30,17 +30,18 @@ describe("package build input crate closure", () => {
         "utf8",
       );
       const declaredInputs = parseBuildInputs(buildToml);
-      const declaredCrateDirs = new Set(
+      const declaredCrateInputs = new Set(
         declaredInputs
           .filter((input) => input === "crates" || input.startsWith("crates/"))
           .map((input) => resolve(repoRoot, input)),
       );
 
-      // Seed the closure from every crate directly declared in inputs.
+      // A directory or its Cargo manifest identifies a crate built by
+      // the recipe. Input snippets used by documentation are not crates.
       const closure = new Set<string>();
-      const queue = [...declaredCrateDirs].filter(
-        (dir) => dir !== cratesRoot && existsSync(join(dir, "Cargo.toml")),
-      );
+      const queue = [...declaredCrateInputs]
+        .map((input) => basename(input) === "Cargo.toml" ? dirname(input) : input)
+        .filter((dir) => dir !== cratesRoot && existsSync(join(dir, "Cargo.toml")));
       while (queue.length > 0) {
         const crateDir = queue.pop()!;
         if (closure.has(crateDir)) continue;
@@ -50,10 +51,10 @@ describe("package build input crate closure", () => {
         }
       }
 
-      // Every crate in the closure must be covered by a declared input —
-      // either its own `crates/<name>` entry or the whole `crates` directory.
+      // Check that the inputs name each dependency's whole crate or its
+      // manifest and build sources.
       const missing = [...closure]
-        .filter((crateDir) => !isCovered(crateDir, declaredCrateDirs))
+        .filter((crateDir) => !isCovered(crateDir, declaredCrateInputs))
         .map((crateDir) => relative(repoRoot, crateDir))
         .sort();
 
@@ -112,13 +113,14 @@ function cratePathDependencies(crateDir: string): string[] {
   return deps;
 }
 
-function isCovered(crateDir: string, declaredCrateDirs: Set<string>): boolean {
-  if (declaredCrateDirs.has(crateDir)) return true;
-  if (declaredCrateDirs.has(cratesRoot)) return true;
-  for (const declared of declaredCrateDirs) {
-    if (declared !== crateDir && isWithin(declared, crateDir)) return true;
+function isCovered(crateDir: string, inputs: Set<string>): boolean {
+  for (const input of inputs) {
+    if (isWithin(input, crateDir)) return true;
   }
-  return false;
+  const buildScript = join(crateDir, "build.rs");
+  return inputs.has(join(crateDir, "Cargo.toml"))
+    && inputs.has(join(crateDir, "src"))
+    && (!existsSync(buildScript) || inputs.has(buildScript));
 }
 
 function isWithin(parent: string, child: string): boolean {

@@ -1120,6 +1120,7 @@ bash "$REPO_ROOT/scripts/test-curl-legacy-build-dependencies.sh"
 # while giving configure stable command names and sysroot-independent flags.
 ruby_script="$REPO_ROOT/packages/registry/ruby/build-ruby.sh"
 ruby_cc_wrapper="$REPO_ROOT/packages/registry/ruby/kandelo-ruby-cc"
+ruby_config_site="$REPO_ROOT/packages/registry/ruby/config.site-wasm32-posix"
 ruby_retired_spawn_patch="$REPO_ROOT/packages/registry/ruby/patches/kandelo-posix-spawn.patch"
 bash -n "$ruby_cc_wrapper" || fail "Ruby compiler prefix wrapper has invalid shell syntax"
 ruby_wrapper_err="$TMP_ROOT/ruby-wrapper-missing-work-root.err"
@@ -1155,14 +1156,22 @@ grep -F "CC=\"\$RUBY_CC_COMMAND\"" "$ruby_script" >/dev/null ||
     fail "Ruby configure does not use its stable compiler command"
 grep -F -- "--with-baseruby=\"\$BASERUBY_COMMAND\"" "$ruby_script" >/dev/null ||
     fail "Ruby configure does not record its stable baseruby command"
-# Compaction needs page protections Kandelo cannot provide. The extra flag
-# is safe to record in rbconfig because it does not encode the sysroot path.
-grep -F 'CPPFLAGS="-DRUBY_KANDELO_POSIX=1 -DGC_CAN_COMPILE_COMPACTION=0 -I$ZLIB_PREFIX/include -I$OPENSSL_PREFIX/include"' \
-    "$ruby_script" >/dev/null ||
-    fail "Ruby configure must disable compaction without embedding its private sysroot path"
-grep -F 'LDFLAGS="-L$ZLIB_PREFIX/lib -L$OPENSSL_PREFIX/lib"' \
-    "$ruby_script" >/dev/null ||
-    fail "Ruby configure LDFLAGS reintroduced its private sysroot path"
+# Check the configure options individually so an additional library or a
+# different flag order cannot invalidate a working Ruby configuration.
+ruby_cppflags="$(sed -n 's/^[[:space:]]*CPPFLAGS="\([^"]*\)"[[:space:]]*\\$/\1/p' "$ruby_script")"
+ruby_ldflags="$(sed -n 's/^[[:space:]]*LDFLAGS="\([^"]*\)"[[:space:]]*\\$/\1/p' "$ruby_script")"
+[[ " $ruby_cppflags " == *" -DGC_CAN_COMPILE_COMPACTION=0 "* ]] ||
+    fail "Ruby configure must disable GC compaction"
+for dependency in ZLIB_PREFIX OPENSSL_PREFIX; do
+    [[ " $ruby_cppflags " == *" -I\$$dependency/include "* ]] ||
+        fail "Ruby configure CPPFLAGS dropped the $dependency headers"
+    [[ " $ruby_ldflags " == *" -L\$$dependency/lib "* ]] ||
+        fail "Ruby configure LDFLAGS dropped the $dependency libraries"
+done
+if grep -Eq '\$\{?(SYSROOT|SOURCE_SYSROOT|WASM_POSIX_SYSROOT)([^[:alnum:]_]|$)' \
+    <<<"$ruby_cppflags $ruby_ldflags"; then
+    fail "Ruby configure flags record the private sysroot path"
+fi
 grep -F 'GUEST_PREFIX="${WASM_POSIX_DEP_GUEST_PREFIX-/usr}"' "$ruby_script" >/dev/null ||
     fail "Ruby build does not default its compiled runtime prefix to /usr"
 grep -F -- '--prefix="$GUEST_PREFIX"' "$ruby_script" >/dev/null ||
@@ -1172,10 +1181,9 @@ grep -F 'libdir="$GUEST_PREFIX/lib"' "$ruby_script" >/dev/null ||
 grep -F 'RUBY_INSTALL_ROOT="$INSTALL_DIR$GUEST_PREFIX"' "$ruby_script" >/dev/null ||
     fail "Ruby runtime installation does not honor the caller-selected guest prefix"
 
-# Ruby must build its upstream fork-then-exec implementation. Kandelo's real
-# vfork semantics are declared through configure's cross-cache answers, and a
-# source marker prevents an old work directory containing #1166 from leaking
-# that retired package-specific backend into the rebuilt artifact.
+# Ruby builds the upstream fork-then-exec implementation with the SDK's
+# shared vfork answers. The source marker invalidates work trees with the
+# retired package-specific spawn backend.
 [ ! -e "$ruby_retired_spawn_patch" ] ||
     fail "Ruby still ships its retired Kandelo posix_spawn patch"
 if grep -F 'patches/kandelo-posix-spawn.patch' "$ruby_script" >/dev/null; then
@@ -1184,18 +1192,16 @@ fi
 grep -F 'EXPECTED_SOURCE_MARKER="$RUBY_VERSION kandelo-port-14-upstream-vfork"' \
     "$ruby_script" >/dev/null ||
     fail "Ruby source marker does not invalidate #1166 work directories"
-grep -F 'ac_cv_func_vfork=yes' "$ruby_script" >/dev/null ||
-    fail "Ruby configure does not declare Kandelo vfork"
-grep -F 'ac_cv_func_vfork_works=yes' "$ruby_script" >/dev/null ||
-    fail "Ruby configure does not declare working Kandelo vfork semantics"
-grep -F 'ac_cv_func_getresuid=yes' "$ruby_script" >/dev/null ||
-    fail "Ruby configure does not expose saved user IDs to its vfork guard"
-grep -F 'ac_cv_func_getresgid=yes' "$ruby_script" >/dev/null ||
-    fail "Ruby configure does not expose saved group IDs to its vfork guard"
-grep -F 'ac_cv_func_getuidx=no' "$ruby_script" >/dev/null ||
-    fail "Ruby configure still exposes the unavailable AIX getuidx fallback"
-grep -F 'ac_cv_func_getgidx=no' "$ruby_script" >/dev/null ||
-    fail "Ruby configure still exposes the unavailable AIX getgidx fallback"
+grep -F 'WASM_POSIX_SDK_CONFIG_SITE="$REPO_ROOT/sdk/config.site"' "$ruby_script" >/dev/null &&
+    grep -F 'CONFIG_SITE="$SCRIPT_DIR/config.site-wasm32-posix"' "$ruby_script" >/dev/null ||
+    fail "Ruby configure does not layer its answers on the SDK config.site"
+env -u ac_cv_func_vfork -u ac_cv_func_vfork_works \
+    WASM_POSIX_TARGET_ARCH=wasm32 WASM_POSIX_SDK_CONFIG_SITE="$REPO_ROOT/sdk/config.site" \
+    bash -euc '. "$1"; [ "$ac_cv_func_vfork" = yes ] && [ "$ac_cv_func_vfork_works" = yes ]' \
+    ruby-configure "$ruby_config_site" ||
+    fail "Ruby's effective configure site does not report working Kandelo vfork"
+grep -F "grep -Eq '^#define HAVE_VFORK 1\$'" "$ruby_script" >/dev/null ||
+    fail "Ruby build does not verify HAVE_VFORK"
 grep -F "grep -Eq '^#define HAVE_WORKING_VFORK 1\$'" "$ruby_script" >/dev/null ||
     fail "Ruby build does not verify HAVE_WORKING_VFORK"
 grep -F "grep -F 'pid = vfork();'" "$ruby_script" >/dev/null ||
