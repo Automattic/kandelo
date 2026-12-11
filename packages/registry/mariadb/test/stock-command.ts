@@ -1,0 +1,25 @@
+export const MARIADB_STOCK_SUITE = "/usr/share/mysql-test";
+export const MARIADB_STOCK_VARDIR = "/tmp/mtr-guest";
+
+export function mariaDbStockCommand(names: readonly string[]) {
+  for (const name of names) {
+    if (!/^(?:main\.)?[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(name)) {
+      throw new Error("Invalid main-suite MariaDB case name: " + name);
+    }
+  }
+
+  return {
+    executable: "/usr/bin/perl",
+    argv: [
+      "perl", MARIADB_STOCK_SUITE + "/mysql-test-run.pl", "--parallel=1", "--suite=main",
+      "--vardir=" + MARIADB_STOCK_VARDIR, "--client-bindir=/usr/bin",
+      "--mysqld=--lc-messages-dir=/usr/share/mariadb", "--force", "--max-test-fail=0", ...names,
+    ],
+    options: {
+      cwd: MARIADB_STOCK_SUITE,
+      uid: 1000,
+      gid: 1000,
+      env: ["PATH=/usr/bin:/bin:/usr/sbin", "HOME=/tmp", "TMPDIR=/tmp", "MTR_BINDIR=/usr"],
+    },
+  };
+}

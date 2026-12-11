@@ -146,20 +146,38 @@ async function runMysqlTestCommand(
 async function init() {
   statusEl.textContent = "Loading resources...";
 
+  const fetchKernel = async () => {
+    const response = await fetch(kernelWasmUrl, { cache: "no-store", credentials: "omit" });
+    if (!response.ok) throw new Error(`kernel fetch failed: ${response.status}`);
+    return response.arrayBuffer();
+  };
+  const fetchImage = async () => {
+    const url = await mariadbTestVfsUrl();
+    const response = await fetch(url);
+    if (!response.ok) {
+      throw new Error(`Failed to load VFS image from ${url} (${response.status}). Run: ./run.sh build mariadb-test`);
+    }
+    return response;
+  };
+
+  const parameters = new URLSearchParams(location.search);
+  if (parameters.has("prepared-image") && parameters.has("stock")) {
+    const { runMariadbStock } = await import("./stock");
+    window.__runMariadbStock = async names => {
+      statusEl.textContent = "Running stock MariaDB suite";
+      const [kernelBytes, response] = await Promise.all([fetchKernel(), fetchImage()]);
+      const code = await runMariadbStock(kernelBytes, response, names);
+      statusEl.textContent = `Stock MariaDB suite exited with code ${code}`;
+      return code;
+    };
+    window.__mariadbTestReady = true;
+    statusEl.textContent = "Ready for stock MariaDB test commands";
+    return;
+  }
+
   const [kernelBytes, vfsImageBuf] = await Promise.all([
-    fetch(kernelWasmUrl, { cache: "no-store", credentials: "omit" }).then((r) => {
-      if (!r.ok) throw new Error(`kernel fetch failed: ${r.status}`);
-      return r.arrayBuffer();
-    }),
-    mariadbTestVfsUrl().then((url) => fetch(url).then((r) => {
-      if (!r.ok) {
-        throw new Error(
-          `Failed to load VFS image from ${url} (${r.status}). ` +
-          `Run: bash packages/registry/mariadb-test/build-mariadb-test.sh`,
-        );
-      }
-      return r.arrayBuffer();
-    })),
+    fetchKernel(),
+    fetchImage().then(response => response.arrayBuffer()),
   ]);
 
   const vfsImage = new Uint8Array(vfsImageBuf);

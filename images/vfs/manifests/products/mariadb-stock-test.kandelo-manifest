@@ -1,0 +1,3 @@
+# The upstream runner reads this private fixture copy. Its writable vardir is /tmp/mtr-guest.
+/usr/share/mysql-test d 0755 artifact=mtr tree_modes=preserve tree_symlinks=preserve package=mariadb
+/usr/share/mariadb/charsets d 0755 artifact=mtr-charsets tree_modes=preserve package=mariadb

@@ -15,6 +15,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 
 import { resolveBinary } from "../host/src/binary-resolver";
 import { MARIADB_TEST_IMAGE_URL } from "../packages/registry/mariadb/test/environment";
+import { mariaDbStockCommand } from "../packages/registry/mariadb/test/stock-command";
 import { ViteStartupOutput } from "./vite-startup-output";
 
 const REPO_ROOT = resolve(new URL(".", import.meta.url).pathname, "..");
@@ -95,12 +96,12 @@ async function startViteServer(): Promise<ChildProcess> {
   });
 }
 
-async function waitForMariadbReady(page: Page, timeout = BOOT_TIMEOUT): Promise<void> {
-  await page.goto(`${VITE_ORIGIN}/pages/mariadb-test/?prepared-image`);
+async function waitForMariadbReady(page: Page, stock = false): Promise<void> {
+  await page.goto(`${VITE_ORIGIN}/pages/mariadb-test/?prepared-image${stock ? "&stock" : ""}`);
   await page.waitForFunction(
     () => (window as any).__mariadbTestReady === true,
     {},
-    { timeout },
+    { timeout: BOOT_TIMEOUT },
   );
 }
 
@@ -149,11 +150,15 @@ async function main() {
   const args = process.argv.slice(2);
   let testTimeout = DEFAULT_TIMEOUT;
   let jsonOutput = false;
-  const testNames: string[] = [];
+  const stockMode = args[0] === "--stock";
+  if (stockMode && !args[1]) throw new Error("The stock runner requires a private scratch directory");
+  const stockScratch = stockMode ? resolve(args[1]) : undefined;
+  const testNames = stockMode ? args.slice(2) : [];
+  if (stockMode) mariaDbStockCommand(testNames);
 
   let batchSize = 0; // 0 = no batching
 
-  for (let i = 0; i < args.length; i++) {
+  for (let i = 0; !stockMode && i < args.length; i++) {
     if (args[i] === "--timeout" && args[i + 1]) {
       testTimeout = parseInt(args[i + 1], 10);
       i++;
@@ -167,19 +172,29 @@ async function main() {
     }
   }
 
-  if (testNames.length === 0) {
+  if (!stockScratch && testNames.length === 0) {
     console.error("Usage: npx tsx scripts/browser-mariadb-test-runner.ts [--json] [--timeout <ms>] test1 test2 ...");
     process.exit(1);
   }
 
-  if (!jsonOutput) {
+  if (!jsonOutput && !stockScratch) {
     console.error(`Running ${testNames.length} MariaDB test(s) in browser...`);
   }
 
-  const image = readFileSync(process.env.MARIADB_TEST_IMAGE
+  const imagePath = resolve(process.env.MARIADB_TEST_IMAGE
     || resolveBinary("programs/wasm32/mariadb-test.kandelo-disk"));
+  let stockImage: string | undefined;
+  if (stockScratch) {
+    const { prepareMariaDbStockBrowserImage } = await import("../packages/registry/mariadb/test/stock-inputs");
+    stockImage = prepareMariaDbStockBrowserImage(imagePath, stockScratch);
+  }
+
+  const imageResponse = stockImage === undefined
+    ? { body: readFileSync(imagePath) }
+    : { path: stockImage };
   let viteProc: ChildProcess | null = null;
   let browser: Browser | null = null;
+  let context: BrowserContext | null = null;
 
   try {
     // Start Vite
@@ -188,15 +203,18 @@ async function main() {
       console.error("Vite server ready.");
     }
 
-    // Launch browser
-    browser = await chromium.launch({
-      args: ["--enable-features=SharedArrayBuffer"],
-    });
+    const launch = { args: ["--enable-features=SharedArrayBuffer"] };
+    if (stockScratch) {
+      context = await chromium.launchPersistentContext(resolve(stockScratch, "chromium"), launch);
+    } else {
+      browser = await chromium.launch(launch);
+      context = await browser.newContext();
+    }
 
-    const context = await browser.newContext();
-    // Bind the image selected for this run and reuse its bytes across resets.
+    // Binding the prepared disk on the test origin gives the page the same
+    // image across resets and keeps the stock image outside Vite's public tree.
     await context.route(VITE_ORIGIN + MARIADB_TEST_IMAGE_URL, route =>
-      route.fulfill({ body: image, contentType: "application/octet-stream" }),
+      route.fulfill({ ...imageResponse, contentType: "application/octet-stream" }),
     );
     const page = await context.newPage();
 
@@ -206,6 +224,18 @@ async function main() {
         console.error(`[browser] ${msg.text()}`);
       }
     });
+
+    if (stockScratch) {
+      await page.exposeFunction("__mariadbStockLog", (stream: "stdout" | "stderr", message: string) => {
+        process[stream].write(message);
+      });
+      await waitForMariadbReady(page, true);
+      process.exitCode = await page.evaluate(
+        names => window.__runMariadbStock(names),
+        testNames,
+      );
+      return;
+    }
 
     // Navigate and wait for MariaDB to boot
     if (!jsonOutput) {
@@ -317,13 +347,17 @@ async function main() {
       console.error(`TOTAL:   ${results.length}`);
     }
   } finally {
-    if (browser) await browser.close();
-    if (viteProc) {
-      viteProc.kill();
-      await new Promise<void>((r) => {
-        viteProc!.on("exit", () => r());
-        setTimeout(r, 2000);
-      });
+    try {
+      if (browser) await browser.close();
+      else if (context) await context.close();
+    } finally {
+      if (viteProc) {
+        viteProc.kill();
+        await new Promise<void>((r) => {
+          viteProc!.on("exit", () => r());
+          setTimeout(r, 2000);
+        });
+      }
     }
   }
 }

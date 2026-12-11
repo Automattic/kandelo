@@ -690,9 +690,8 @@ Official SQLite suite inventory after the `getdents64` fix:
   Earlier stopped official `full` runs had already reported 586267, 836413,
   and 839152 cases before completion, so the official path is the path that
   reaches the hundreds-of-thousands case count.
-- `scripts/run-software-unit-tests.sh` now runs SQLite through the official
-  testrunner by default. Set `SQLITE_OFFICIAL_PERMUTATION=all` to run the
-  wider permutation set.
+- `scripts/run-sqlite-project-unit-tests.sh --host both --permutation all`
+  runs the wider official permutation set on both hosts.
 
 The earlier 1394/1393 `full` explain counts were wrong. The VFS image
 contained the missing files, but the kernel consumed a host directory entry
@@ -819,24 +818,11 @@ the exact SQLite case count after the fact.
 
 ## Entry Points
 
-```bash
-# Default pragmatic suite set on both hosts. SpiderMonkey here is the smoke
-# suite because official browser-host SpiderMonkey is not wired yet.
-scripts/run-software-unit-tests.sh
-
-# Run one host.
-scripts/run-software-unit-tests.sh --host node
-scripts/run-software-unit-tests.sh --host browser
-
-# Run selected suites. `mysql` is accepted as an alias for MariaDB.
-scripts/run-software-unit-tests.sh --host browser sqlite php nodejs
-scripts/run-software-unit-tests.sh --host node mariadb spidermonkey-official
-```
-
 | Suite | Node.js host | Browser host |
 |-------|--------------|--------------|
-| MariaDB / mysql-test | `scripts/run-mariadb-tests.sh --all` | `scripts/run-browser-mariadb-tests.sh --all` |
-| SQLite direct Tcl scripts | `scripts/run-sqlite-upstream-tests.sh --all` | `scripts/run-browser-sqlite-upstream-tests.sh --all` |
+| MariaDB direct mysqltest | `scripts/run-mariadb-tests.sh --all` | `scripts/run-browser-mariadb-tests.sh --all` |
+| MariaDB stock main suite | `scripts/run-mariadb-tests.sh --stock` | `scripts/run-browser-mariadb-tests.sh --stock` |
+| SQLite direct Tcl scripts | `scripts/run-sqlite-upstream-tests.sh --all` | Use the official testrunner below. |
 | SQLite official testrunner | `scripts/run-sqlite-official-tests.sh --host node --permutation full` | `scripts/run-sqlite-official-tests.sh --host browser --permutation full` |
 | PHP PHPT runtime tests | `scripts/run-php-upstream-tests.sh --host node --all` | `scripts/run-php-upstream-tests.sh --host browser --all` |
 
@@ -976,17 +962,21 @@ its curated suite through the normal package build:
 ./run.sh build mariadb-test
 ```
 
-The Node runner composes a full test image from the same package artifacts
-for `--all` and uses a private guest for its database. Set `MARIADB_TEST_IMAGE`
-to reuse a previously built test image.
+Both direct runners compose a full test image from the same package
+artifacts for `--all`. Each run uses a private guest for its database. Set
+`MARIADB_TEST_IMAGE` to reuse a previously built test image.
 To run the full main suite with upstream server startup options, test
-combinations, and restart supervision, use the Node stock runner. It stages
-the pinned fixtures and provisions a private guest disk with at least 1 GiB of
-capacity for logs and temporary tables.
+combinations, and restart supervision, use `--stock` on either host. Both
+commands use the same pinned fixtures and upstream supervisor. Chromium prepares
+a private file-backed test volume for the fixtures, server data, logs, and
+temporary tables. The direct Node and browser runners skip cases when they
+invoke the upstream server-control fixtures.
 
 ```bash
 scripts/run-mariadb-tests.sh --stock
 scripts/run-mariadb-tests.sh --stock main.date_formats main.default_storage_engine
+scripts/run-browser-mariadb-tests.sh --stock
+scripts/run-browser-mariadb-tests.sh --stock main.date_formats main.default_storage_engine
 ```
 
 Both runners use the storage-engine, statistics, and stored-function defaults
