@@ -173,6 +173,36 @@ describe("PHP PHPT verdict semantics", () => {
     expect(result.detail).toContain("Termsig=11");
   });
 
+  it.each([
+    ["EXPECTREGEX", "(?s)begin.*end"],
+    ["EXPECTF", "%r(?s)begin.*end%r"],
+  ])("honors a leading PCRE dotAll option in %s", (kind, pattern) => {
+    const test = phpt({ [kind]: pattern });
+    delete test.sections.EXPECT;
+
+    expect(compareExpectation(test, "begin\nend").ok).toBe(true);
+    expect(compareExpectation(test, "unexpected begin\nend").ok).toBe(false);
+  });
+
+  it("reports an invalid expectation without dropping CLEAN or honoring XFAIL", async () => {
+    const runner = new ScriptedRunner({
+      file: runResult({ stdout: "ok" }),
+      clean: runResult(),
+    });
+    const test = phpt({
+      EXPECTREGEX: "(",
+      XFAIL: "known guest failure",
+      CLEAN: "<?php ?>",
+    });
+    delete test.sections.EXPECT;
+
+    const result = await runPhpt(test, runner, new Set(), 1000);
+
+    expect(result.status).toBe("bork");
+    expect(result.detail).toContain("cannot compile EXPECTREGEX pattern");
+    expect(runner.calls).toEqual(["file", "clean"]);
+  });
+
   it("normalizes CRLF without erasing standalone carriage returns", () => {
     expect(compareExpectation(phpt({}), "ok\r\n").ok).toBe(true);
     expect(compareExpectation(phpt({ EXPECT: "left\rright" }), "left\nright").ok)
