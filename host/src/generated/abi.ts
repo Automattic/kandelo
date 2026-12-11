@@ -1023,6 +1023,8 @@ export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
   "kernel_rootfs_supports_stat_lease",
   "kernel_set_max_addr",
   "kernel_set_mmap_base",
+  "kernel_settle_wakeup_events",
+  "kernel_signal_dequeue_has_work",
   "kernel_wait_park_followup",
 ] as const;
 
