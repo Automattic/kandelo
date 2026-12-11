@@ -1,0 +1,24 @@
+# @suggest-upstream
+# Purpose: register Linux socket facilities only when ext/sockets can use their declarations.
+# Reason: libc can define Linux socket numbers without supplying Linux UAPI headers.
+# Justification: keep registration and implementation under the same feature guards.
+# Exit: remove when PHP uses the same header guards for these facilities.
+--- a/ext/sockets/sockets.c
++++ b/ext/sockets/sockets.c
+@@ -63,12 +63,13 @@
+ #  include <linux/filter.h>
+ # else
+ #  undef SO_BPF_EXTENSIONS
++#  undef SO_ATTACH_REUSEPORT_CBPF
+ # endif
+-# if defined(HAVE_LINUX_IF_PACKET_H)
++# if defined(HAVE_LINUX_IF_PACKET_H) && defined(HAVE_LINUX_IF_ETHER_H)
+ #  include <linux/if_packet.h>
+-# endif
+-# if defined(HAVE_LINUX_IF_ETHER_H)
+ #  include <linux/if_ether.h>
++# else
++#  undef AF_PACKET
+ # endif
+ # if defined(HAVE_LINUX_UDP_H)
+ #  include <linux/udp.h>
