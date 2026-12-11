@@ -8939,6 +8939,7 @@ pub fn sys_rmdir(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Resu
     }
     if crate::rootfs::claims_path(resolved) {
         check_resolved_rootfs_delete(proc, host, &resolution)?;
+        tmpfs_stamp_now(host)?;
         return crate::rootfs::rmdir(resolved);
     }
     ensure_host_mutable_namespace_path(resolved)?;
@@ -9093,6 +9094,7 @@ fn unlink_fifo_marker(host: &mut dyn HostIO, resolved: &[u8]) -> Option<Result<(
             crate::exchange::policy::check_remove(resolved)?;
             tmpfs_unlink(resolved)?;
         } else if crate::rootfs::claims_path(resolved) {
+            crate::rootfs::set_now(ctime_sec, ctime_nsec);
             crate::rootfs::unlink(resolved)?;
         } else {
             unlink_host_entry(host, resolved)?;
@@ -9168,6 +9170,13 @@ fn rename_with_fifo_registration(
     Ok(())
 }
 
+fn rename_rootfs_entry(host: &mut dyn HostIO, old: &[u8], new: &[u8]) -> Result<(), Errno> {
+    rename_with_fifo_registration(host, old, new, |host| {
+        tmpfs_stamp_now(host)?;
+        crate::rootfs::rename(old, new)
+    })
+}
+
 /// Rename canonical absolute paths in the kernel-owned namespace for a trusted
 /// host maintenance operation. No guest process identity is borrowed here.
 /// Keep named pipes, Unix sockets and exchange publication on their existing
@@ -9204,9 +9213,7 @@ pub fn rename_kernel_file(
         });
     }
     if crate::rootfs::claims_path(oldpath) && crate::rootfs::claims_path(newpath) {
-        return rename_with_fifo_registration(host, oldpath, newpath, |_| {
-            crate::rootfs::rename(oldpath, newpath)
-        });
+        return rename_rootfs_entry(host, oldpath, newpath);
     }
     Err(Errno::EXDEV)
 }
@@ -9230,6 +9237,18 @@ fn link_with_fifo_registration(
     link()?;
     publish_fifo_hardlink(prepared);
     Ok(())
+}
+
+fn unlink_rootfs_entry(host: &mut dyn HostIO, resolved: &[u8]) -> Result<(), Errno> {
+    if let Some(result) = unlink_fifo_marker(host, resolved) {
+        return result;
+    }
+    tmpfs_stamp_now(host)?;
+    let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
+    if registry.unregister(resolved) {
+        crate::wakeup::push_datagram_writable();
+    }
+    crate::rootfs::unlink(resolved)
 }
 
 pub fn sys_unlink(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
@@ -9256,14 +9275,7 @@ pub fn sys_unlink(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Res
     // drop those before removing the tree entry.
     if crate::rootfs::claims_path(resolved) {
         check_resolved_rootfs_delete(proc, host, &resolution)?;
-        if let Some(result) = unlink_fifo_marker(host, resolved) {
-            return result;
-        }
-        let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-        if registry.unregister(resolved) {
-            crate::wakeup::push_datagram_writable();
-        }
-        return crate::rootfs::unlink(resolved);
+        return unlink_rootfs_entry(host, resolved);
     }
     if let Some(result) = unlink_devfs_socket_name(proc, resolved) {
         return result;
@@ -9341,7 +9353,7 @@ pub fn sys_rename(
             return Err(Errno::EXDEV);
         }
         check_may_rename(proc, host, &old, &new)?;
-        rename_with_fifo_registration(host, &old, &new, |_| crate::rootfs::rename(&old, &new))?;
+        rename_rootfs_entry(host, &old, &new)?;
         return Ok(());
     }
     ensure_host_mutable_namespace_path(&old)?;
@@ -17519,6 +17531,7 @@ pub fn sys_unlinkat(
         }
         if crate::rootfs::claims_path(resolved) {
             check_resolved_rootfs_delete(proc, host, &resolution)?;
+            tmpfs_stamp_now(host)?;
             return crate::rootfs::rmdir(resolved);
         }
         ensure_host_mutable_namespace_path(resolved)?;
@@ -17544,14 +17557,7 @@ pub fn sys_unlinkat(
     }
     if crate::rootfs::claims_path(resolved) {
         check_resolved_rootfs_delete(proc, host, &resolution)?;
-        if let Some(result) = unlink_fifo_marker(host, resolved) {
-            return result;
-        }
-        let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-        if registry.unregister(resolved) {
-            crate::wakeup::push_datagram_writable();
-        }
-        return crate::rootfs::unlink(resolved);
+        return unlink_rootfs_entry(host, resolved);
     }
 
     if let Some(result) = unlink_devfs_socket_name(proc, resolved) {
@@ -17676,7 +17682,7 @@ pub fn sys_renameat(
             return Err(Errno::EXDEV);
         }
         check_may_rename(proc, host, &old_resolved, &new_resolved)?;
-        rename_with_fifo_registration(host, &old_resolved, &new_resolved, |_| crate::rootfs::rename(&old_resolved, &new_resolved))?;
+        rename_rootfs_entry(host, &old_resolved, &new_resolved)?;
         return Ok(());
     }
     ensure_host_mutable_namespace_path(&old_resolved)?;

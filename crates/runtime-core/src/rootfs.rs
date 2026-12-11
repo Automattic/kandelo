@@ -685,12 +685,28 @@ impl RootfsState {
         result
     }
 
+    fn stamp_namespace_timestamps(&mut self, timestamps: &[(u32, NamespaceTimestamp)]) {
+        let (sec, nsec) = now();
+        for &(index, stamp) in timestamps {
+            if let Some(inode) = self.get_mut(index) {
+                if matches!(stamp, NamespaceTimestamp::Modified) {
+                    inode.mtime_sec = sec;
+                    inode.mtime_nsec = nsec;
+                }
+                inode.ctime_sec = sec;
+                inode.ctime_nsec = nsec;
+            }
+        }
+    }
+
     fn link_unpublished_inode(&mut self, parent: u32, name: &[u8], child: u32) -> Result<(), Errno> {
         let result = match self.get_mut(parent).map(|inode| &mut inode.kind) {
             Some(InodeKind::Dir(entries)) => entries.try_insert(name, child).map(|_| ()),
             _ => Err(Errno::ENOTDIR),
         };
-        if result.is_err() {
+        if result.is_ok() {
+            self.stamp_namespace_timestamps(&[(parent, NamespaceTimestamp::Modified)]);
+        } else {
             self.inodes[child as usize] = None;
             self.free_inodes.push(child);
             self.persistent_allocated_blocks = None;
@@ -12120,6 +12136,48 @@ mod tests {
         assert_eq!(lstat(b"/usr/lib").unwrap_err(), Errno::ENOENT);
         assert_eq!(rmdir(b"/usr/bin").unwrap_err(), Errno::ENOTEMPTY);
         assert_eq!(rmdir(b"/").unwrap_err(), Errno::EBUSY);
+    }
+
+    #[test]
+    fn transient_rootfs_stamps_namespace_mutations() {
+        let _guard = TestGuard::acquire();
+        build_sample_tree();
+        let times = |path: &[u8]| {
+            let stat = lstat(path).unwrap();
+            (stat.st_mtime_sec, stat.st_mtime_nsec, stat.st_ctime_sec, stat.st_ctime_nsec)
+        };
+
+        set_now(2_000, 1);
+        mkdir(b"/usr/lib", 0o755, 0, 0).unwrap();
+        assert_eq!(times(b"/usr"), (2_000, 1, 2_000, 1));
+        set_now(2_001, 2);
+        assert_eq!(mkdir(b"/usr/lib", 0o755, 0, 0), Err(Errno::EEXIST));
+        assert_eq!(times(b"/usr"), (2_000, 1, 2_000, 1));
+
+        let handle = open(b"/usr/lib/file", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
+        release_handle(handle);
+        assert_eq!(times(b"/usr/lib"), (2_001, 2, 2_001, 2));
+
+        set_now(2_002, 3);
+        link(b"/usr/lib/file", b"/usr/alias").unwrap();
+        assert_eq!(times(b"/usr"), (2_002, 3, 2_002, 3));
+        assert_eq!(times(b"/usr/lib/file"), (2_001, 2, 2_002, 3));
+
+        set_now(2_003, 4);
+        rename(b"/usr/alias", b"/usr/lib/moved").unwrap();
+        assert_eq!(times(b"/usr"), (2_003, 4, 2_003, 4));
+        assert_eq!(times(b"/usr/lib"), (2_003, 4, 2_003, 4));
+        assert_eq!(times(b"/usr/lib/file"), (2_001, 2, 2_003, 4));
+
+        set_now(2_004, 5);
+        unlink(b"/usr/lib/moved").unwrap();
+        assert_eq!(times(b"/usr/lib"), (2_004, 5, 2_004, 5));
+        assert_eq!(times(b"/usr/lib/file"), (2_001, 2, 2_004, 5));
+        unlink(b"/usr/lib/file").unwrap();
+
+        set_now(2_005, 6);
+        rmdir(b"/usr/lib").unwrap();
+        assert_eq!(times(b"/usr"), (2_005, 6, 2_005, 6));
     }
 
     #[test]
