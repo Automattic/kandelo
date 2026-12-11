@@ -4,7 +4,9 @@ import {
   mkdtempSync,
   writeFileSync,
   readFileSync,
+  renameSync,
   rmSync,
+  symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -592,6 +594,51 @@ describe("HostFileSystem path traversal", () => {
       mkdirSync(join(root, "subdir"));
       const hfs = new HostFileSystem(root);
       expect(() => hfs.stat("/subdir/../../etc/passwd")).toThrow("EACCES");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("walks again when a directory it walked is replaced by a symlink", () => {
+    const base = mkdtempSync(join(tmpdir(), "kandelo-host-fs-traversal-"));
+    try {
+      const root = join(base, "root");
+      mkdirSync(join(root, "a/b"), { recursive: true });
+      writeFileSync(join(root, "a/b/file"), "inside");
+      mkdirSync(join(base, "outside/b"), { recursive: true });
+      writeFileSync(join(base, "outside/b/file"), "outside");
+      mkdirSync(join(root, "elsewhere/b"), { recursive: true });
+      writeFileSync(join(root, "elsewhere/b/file"), "elsewhere, longer");
+      const hfs = new HostFileSystem(root, "/mnt");
+      expect(hfs.stat("/a/b/file").size).toBe(6);
+
+      // Another writer swaps the walked directory for a symlink out of the
+      // mount, then for one that stays inside it.
+      renameSync(join(root, "a"), join(root, "a-old"));
+      symlinkSync(join(base, "outside"), join(root, "a"));
+      expect(() => hfs.stat("/a/b/file")).toThrow("EACCES");
+      rmSync(join(root, "a"));
+      symlinkSync("elsewhere", join(root, "a"));
+      expect(hfs.stat("/a/b/file").size).toBe(17);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("forgets walked directories when the guest moves or removes one", () => {
+    const root = mkdtempSync(join(tmpdir(), "kandelo-host-fs-traversal-"));
+    try {
+      mkdirSync(join(root, "a/b"), { recursive: true });
+      writeFileSync(join(root, "a/b/file"), "first");
+      const hfs = new HostFileSystem(root);
+      expect(hfs.stat("/a/b/file").size).toBe(5);
+      hfs.rename("/a", "/moved");
+      expect(() => hfs.stat("/a/b/file")).toThrow("ENOENT");
+      hfs.symlink("moved", "/a");
+      expect(hfs.stat("/a/b/file").size).toBe(5);
+      hfs.unlink("/a");
+      hfs.mkdir("/a", 0o755);
+      expect(() => hfs.stat("/a/b/file")).toThrow("ENOENT");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
