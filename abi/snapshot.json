@@ -5640,6 +5640,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_settle_wakeup_events",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_setuid",
       "signature": "(i32) -> (i32)"
     },

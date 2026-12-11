@@ -18732,14 +18732,33 @@ pub extern "C" fn kernel_pcm_clock_update(frames: u32) -> u32 {
 /// since the last settle, the parked set is swept, and if any parked task's
 /// result has been decided a `TYPE_WAIT_COMPLETE` event tells the host to
 /// collect it with [`kernel_drain_wait_completions`]. With no park and no
-/// signal this costs two field reads, which is why the host can keep calling
-/// this once per syscall and no second export sits on the hot path.
+/// signal this costs two field reads. After each syscall the host first calls
+/// [`kernel_settle_wakeup_events`], which settles without leasing scratch, and
+/// drains only when that reports queued records.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_drain_wakeup_events(
     out_ptr: *mut u8,
     out_len: u32,
     max_events: u32,
 ) -> u32 {
+    settle_wakeup_sources();
+    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
+    crate::wakeup::drain(out, max_events)
+}
+
+/// Settle every parked wait, exactly as a drain would, and report how many
+/// wake records are queued without draining them. The host calls this after
+/// each syscall and leases scratch for `kernel_drain_wakeup_events` only when
+/// the count is nonzero.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_settle_wakeup_events() -> u32 {
+    settle_wakeup_sources();
+    crate::wakeup::pending()
+}
+
+/// Re-decide parked waits and queue the records their outcomes produce.
+/// Each step is a flag read when nothing changed since the last pass.
+fn settle_wakeup_sources() {
     settle_child_waits();
     settle_signal_waits();
     release_orphaned_ofd_locks();
@@ -18753,8 +18772,6 @@ pub extern "C" fn kernel_drain_wakeup_events(
     if settle_parks() {
         crate::wakeup::push(0, wasm_posix_shared::wakeup_event_wire::TYPE_WAIT_COMPLETE);
     }
-    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
-    crate::wakeup::drain(out, max_events)
 }
 
 /// Recheck retained epoll descriptions before expiring guest deadlines.

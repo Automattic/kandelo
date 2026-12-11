@@ -138,6 +138,7 @@ wasm_require_exports "$OUT" \
     kernel_set_current_tid \
     kernel_set_cwd \
     kernel_set_main_channel_addr \
+    kernel_settle_wakeup_events \
     kernel_spawn_exec_commit \
     kernel_spawn_exec_target_prepare \
     kernel_spawn_exec_target_prepare_handle \
