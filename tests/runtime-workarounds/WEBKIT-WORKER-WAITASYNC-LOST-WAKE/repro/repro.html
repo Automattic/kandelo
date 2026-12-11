@@ -1,0 +1,209 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A notified Atomics.waitAsync is not delivered to an idle worker until an unrelated event wakes it</title>
+<pre id="out"></pre>
+<script>
+// Standalone reproduction; nothing here comes from Kandelo. Serve this
+// directory cross-origin isolated:
+//   Cross-Origin-Opener-Policy: same-origin
+//   Cross-Origin-Embedder-Policy: require-corp
+// and open repro.html. The verdict is written to window.__reproVerdict and
+// printed on the page.
+//
+// Two dedicated workers share one Int32 status word (0 idle, 1 request,
+// 2 reply) and exchange requests as fast as they can:
+//
+//   server  event-loop driven. It waits for a request with an unbounded
+//           Atomics.waitAsync on the status word, answers it (store 2,
+//           notify), takes one MessageChannel task turn, and waits again.
+//           Between requests it is idle in its event loop: it has no timer
+//           and receives no message.
+//   client  a blocking loop. It stores 1, calls Atomics.notify, and waits
+//           for the reply with Atomics.wait in 100 ms slices.
+//
+// Question: after the client's Atomics.notify reports that it woke the
+// server's waitAsync waiter (return value 1), does the server's promise
+// settle? An engine must run the promise reaction as a task of the server
+// worker. The defect: the reaction does not run. The server stays asleep in
+// its event loop for as long as nothing else wakes it, and the request is
+// answered only after the page posts the server an unrelated message.
+//
+// The loss needs the notify to arrive while the server is on its way back
+// into its event loop, which free-running workers rarely hit. So the server
+// publishes a counter right after each waitAsync is pending, and the client
+// spins (it does not block) until it sees that counter change, then delays
+// by a number of loop iterations that changes with every request (?sweep
+// and ?step) before it notifies. Each request therefore tries a different
+// point of the server's return to its event loop. With ?sweep=0 the client
+// does not align itself and the defect needs much longer to show.
+//
+// ?keepalive=N gives the server a repeating N ms timer that does nothing.
+// That is the workaround: it does not prevent the loss, it bounds it, so the
+// slowest request takes about N ms and the page reports not-reproduced
+// together with that maximum.
+//
+// Sanity check: the same stall detector first runs against a server that
+// was told not to listen. That stall must be reported with a notify count
+// of 0 (nobody was waiting), and must end when the page tells the server to
+// listen. If it does not, the page's signals are meaningless here and the
+// verdict is inconclusive.
+const params = new URLSearchParams(location.search);
+const BUDGET_MS = Number(params.get('budget') ?? '60000');   // main phase length
+const STALL_MS = Number(params.get('stall') ?? '2000');      // a request pending this long is a stall
+const SWEEP = Number(params.get('sweep') ?? '4000');         // client delay range after the server arms, in loop iterations
+const STEP = Number(params.get('step') ?? '7');              // delay increment per request
+const KEEPALIVE_MS = Number(params.get('keepalive') ?? '0'); // >0: give the server a repeating no-op timer
+const RESUME_MS = 1500;                                      // after the unrelated message, the reply must arrive this soon
+const out = document.getElementById('out');
+const log = (line) => { out.textContent += line + '\n'; };
+
+function serverMain() {
+  let status, handled = 0, pending = false, armedAt = 0;
+  const queue = [];
+  const channel = new MessageChannel();
+  channel.port1.onmessage = () => { queue.shift()(); };
+  const turn = (task) => { queue.push(task); channel.port2.postMessage(null); };
+  function listen(inTask) {
+    const current = Atomics.load(status, 0);
+    if (current === 1) { if (inTask) handle(); else turn(handle); return; }
+    const wait = Atomics.waitAsync(status, 0, current);
+    if (!wait.async) { turn(() => listen(true)); return; }
+    pending = true; armedAt = performance.now();
+    wait.value.then(() => { pending = false; listen(false); });
+    // Tell the client the waiter is armed; this task now returns to the
+    // event loop.
+    Atomics.store(status, 1, Atomics.load(status, 1) + 1);
+  }
+  function handle() {
+    handled++;
+    Atomics.store(status, 0, 2);
+    Atomics.notify(status, 0, 1);
+    turn(() => listen(true));
+  }
+  onmessage = ({ data }) => {
+    if (data.type === 'start') {
+      status = new Int32Array(data.buffer);
+      if (data.keepalive > 0) setInterval(() => {}, data.keepalive);
+      if (data.listen) listen(false);
+      postMessage({ type: 'ready' });
+    } else if (data.type === 'poke') {
+      // An unrelated message. Report what this worker saw before it arrived.
+      postMessage({ type: 'poke-ack', pending, msSinceArmed: performance.now() - armedAt, handled,
+        status: Atomics.load(status, 0) });
+      if (data.listen) listen(false);
+    }
+  };
+}
+
+function clientMain() {
+  onmessage = ({ data }) => {
+    const status = new Int32Array(data.buffer);
+    const { rounds, stallMs, budgetMs } = data;
+    const start = performance.now();
+    let completed = 0, maxMs = 0;
+    let armedSeen = Atomics.load(status, 1);
+    while (completed < rounds) {
+      if (data.sweep > 0 && completed > 0) {
+        // Spin until the server has armed its next waitAsync, then delay by
+        // a swept number of iterations so the notify below lands at a
+        // different point of the server's return to its event loop.
+        let spins = 0;
+        while (Atomics.load(status, 1) === armedSeen && spins < 50000000) spins++;
+        armedSeen = Atomics.load(status, 1);
+        for (let i = (completed * data.step) % data.sweep; i > 0; i--) Atomics.load(status, 2);
+      }
+      const sentAt = performance.now();
+      Atomics.store(status, 0, 1);
+      const woken = Atomics.notify(status, 0, 1);
+      let waitedMs = 0, stalledAt = 0;
+      while (Atomics.load(status, 0) === 1) {
+        if (Atomics.wait(status, 0, 1, 100) !== 'timed-out') continue;
+        waitedMs += 100;
+        if (!stalledAt && waitedMs >= stallMs) {
+          stalledAt = performance.now();
+          postMessage({ type: 'stall', completed, woken, waitedMs });
+        }
+        if (stalledAt && performance.now() - stalledAt > 15000) { postMessage({ type: 'dead', completed }); return; }
+      }
+      if (stalledAt) postMessage({ type: 'resumed', completed, msAfterStallReport: performance.now() - stalledAt });
+      else maxMs = Math.max(maxMs, performance.now() - sentAt);
+      Atomics.store(status, 0, 0);
+      completed++;
+      if (stalledAt) break;
+      if ((completed & 1023) === 0 && performance.now() - start > budgetMs) break;
+    }
+    postMessage({ type: 'done', completed, maxMs, elapsedMs: performance.now() - start });
+  };
+}
+
+const url = (main) => URL.createObjectURL(new Blob([`(${main})();`], { type: 'text/javascript' }));
+const serverUrl = url(serverMain), clientUrl = url(clientMain);
+
+// Runs one server/client pair until a stall has resolved or the budget ends.
+function phase({ listen, rounds, budgetMs, keepalive }) {
+  return new Promise((resolve) => {
+    const buffer = new SharedArrayBuffer(16);
+    const server = new Worker(serverUrl), client = new Worker(clientUrl);
+    const record = { stall: null, ack: null, resumed: null, done: null, dead: false, pokedAt: 0 };
+    const finish = () => { server.terminate(); client.terminate(); resolve(record); };
+    server.onmessage = ({ data }) => {
+      if (data.type === 'ready') {
+        client.postMessage({ buffer, rounds, stallMs: STALL_MS, budgetMs, sweep: SWEEP, step: STEP });
+      } else if (data.type === 'poke-ack') {
+        record.ack = data;
+      }
+    };
+    client.onmessage = ({ data }) => {
+      if (data.type === 'stall') {
+        record.stall = data; record.pokedAt = performance.now();
+        // The unrelated message. In the sanity phase it also starts listening.
+        server.postMessage({ type: 'poke', listen: !listen });
+      } else if (data.type === 'resumed') {
+        record.resumed = data; record.resumedAfterPokeMs = performance.now() - record.pokedAt;
+      } else if (data.type === 'dead') { record.dead = true; finish(); }
+      else if (data.type === 'done') { record.done = data; finish(); }
+    };
+    server.onerror = client.onerror = (event) => { record.error = event.message; finish(); };
+    server.postMessage({ type: 'start', buffer, keepalive, listen });
+  });
+}
+
+(async () => {
+  if (typeof SharedArrayBuffer === 'undefined' || typeof Atomics.waitAsync !== 'function') {
+    window.__reproVerdict = { verdict: 'inconclusive',
+      details: 'needs cross-origin isolation (SharedArrayBuffer) and Atomics.waitAsync' };
+    log(JSON.stringify(window.__reproVerdict)); return;
+  }
+  log(`userAgent: ${navigator.userAgent}`);
+  // Sanity: a server that does not listen must produce a stall with notify
+  // count 0, ended by the message that makes it listen.
+  const sanity = await phase({ listen: false, rounds: 1, budgetMs: 30000, keepalive: 0 });
+  log(`sanity: ${JSON.stringify(sanity)}`);
+  if (!sanity.stall || sanity.stall.woken !== 0 || !sanity.resumed || sanity.dead
+      || sanity.resumedAfterPokeMs > RESUME_MS) {
+    window.__reproVerdict = { verdict: 'inconclusive', details: `sanity check failed: ${JSON.stringify(sanity)}` };
+    log(JSON.stringify(window.__reproVerdict)); return;
+  }
+  const main = await phase({ listen: true, rounds: Infinity, budgetMs: BUDGET_MS, keepalive: KEEPALIVE_MS });
+  log(`main: ${JSON.stringify(main)}`);
+  let verdict, details;
+  if (!main.stall && main.done && !main.error) {
+    verdict = 'not-reproduced';
+    details = `${main.done.completed} requests in ${Math.round(main.done.elapsedMs)} ms, none pending for `
+      + `${STALL_MS} ms; slowest request ${main.done.maxMs.toFixed(1)} ms`;
+  } else if (main.stall && main.stall.woken === 1 && main.ack && main.resumed && !main.dead
+      && main.resumedAfterPokeMs <= RESUME_MS) {
+    verdict = 'reproduced';
+    details = `after ${main.stall.completed} requests, a request stayed unanswered for ${main.stall.waitedMs} ms `
+      + `although Atomics.notify returned 1 for the server's waitAsync waiter; the server was idle `
+      + `(promise still pending when the unrelated message arrived: ${main.ack.pending}, `
+      + `armed ${Math.round(main.ack.msSinceArmed)} ms earlier) and answered `
+      + `${Math.round(main.resumedAfterPokeMs)} ms after that message`;
+  } else {
+    verdict = 'inconclusive';
+    details = `unexpected stall shape: ${JSON.stringify(main)}`;
+  }
+  window.__reproVerdict = { verdict, details };
+  log(JSON.stringify(window.__reproVerdict));
+})();
+</script>

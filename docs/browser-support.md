@@ -4948,6 +4948,39 @@ workaround's allocation. Remove the workaround when JavaScriptCore releases
 heap access while a thread is blocked in a synchronous atomic wait, or stops
 handing a collection to such a thread.
 
+### WebKit Atomics.waitAsync delivery to an idle worker
+
+This is a confirmed WebKit defect with a tagged workaround in the host
+runtime, recorded in the runtime workaround registry as
+[`WEBKIT-WORKER-WAITASYNC-LOST-WAKE`](../tests/runtime-workarounds/WEBKIT-WORKER-WAITASYNC-LOST-WAKE/entry.md)
+(evidence, standalone reproduction, draft report). A dedicated worker that
+waits with `Atomics.waitAsync` can miss a wake that another thread sends
+just as the worker returns to its event loop. `Atomics.notify` reports that
+it woke the waiter, but the worker's promise settles only when an unrelated
+timer or message next runs in that worker. Chromium and Firefox do not show
+it. Native Safari has not been tested; the reproduction ran on Playwright's
+WebKit 27.2.
+
+The kernel Worker waits for every guest request this way, and a guest
+blocks until the kernel answers, so the lost wake was a syscall that hung
+until something else happened in the kernel Worker. With no other activity
+it never returned. The syscall round-trip benchmark, a loop of `getpid` and
+`pread` with nothing else running, hung in 8 of 32 WebKit runs.
+
+**Workaround.** On WebKit browsers the kernel Worker keeps a repeating
+10 ms timer with an empty callback while any process is registered
+(`host/src/wait-async-delivery-bound.ts`). Each time it fires, the Worker's
+event loop takes a turn and delivers a stranded wake. The loss still
+happens, roughly once in a million syscalls in that benchmark, and then
+costs up to about 10 ms instead of an unbounded wait. An idle kernel Worker
+wakes 100 times a second for it, which measured 0.37% of one core on an
+Apple M3 Max. With the timer the benchmark completed 36 of 36 runs, with no
+measurable change in syscall latency. Other engines get no timer.
+
+The OPFS proxy worker (`host/src/vfs/opfs-worker.ts`) waits for its
+requests the same way and has no such bound. Whether it meets the defect
+has not been tested.
+
 ### WebKit page-process crash while creating TextDecoders
 
 This is a suspected WebKit problem with a tagged mitigation in the host
