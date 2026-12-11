@@ -769,9 +769,10 @@ impl PipeBuffer {
     pub fn read_error(&self) -> Option<Errno> {
         Errno::from_u32(self.read_error)
     }
-    /// Reset stream data without releasing endpoint references. Ordinary pipes
-    /// never set this state; the host invokes it for an actual socket reset.
-    pub fn reset_stream(&mut self, error: Errno) {
+    /// Record a TCP reset without relinquishing either owner's pipe reference.
+    /// The receive queue already belongs to the peer. Only the send queue
+    /// holds untransmitted bytes, and the receive pipe owns the pending error.
+    fn reset_tcp(&mut self, receive: bool) {
         if self.stream_error != 0 {
             return;
         }
@@ -783,14 +784,16 @@ impl PipeBuffer {
             crate::epoll::Source::Pipe(self.pipe_idx, crate::wakeup::WAKE_WRITABLE),
             0x18,
         );
-        self.stream_error = error as u32;
-        self.stream_error_pending = true;
-        self.urgent_byte = None;
-        self.head = 0;
-        self.tail = 0;
-        self.len = 0;
-        self.release_unix_stream_buffer();
-        self.ancillary_fds.clear();
+        self.stream_error = Errno::ECONNRESET as u32;
+        self.stream_error_pending = receive;
+        self.writes_finished = true;
+        if !receive {
+            self.socket_read_shutdown = true;
+            self.urgent_byte = None;
+            self.head = 0;
+            self.tail = 0;
+            self.len = 0;
+        }
         crate::wakeup::push(self.pipe_idx, crate::wakeup::WAKE_READABLE);
         crate::wakeup::push(self.pipe_idx, crate::wakeup::WAKE_WRITABLE);
     }
@@ -821,12 +824,12 @@ impl PipeBuffer {
         }
     }
 
-    pub fn take_stream_error(&mut self) -> u32 {
-        let error = if self.stream_error_pending {
-            self.stream_error
-        } else {
-            0
-        };
+    pub(crate) fn pending_stream_error(&self) -> Option<Errno> {
+        self.stream_error().filter(|_| self.stream_error_pending)
+    }
+
+    pub(crate) fn take_stream_error(&mut self) -> Option<Errno> {
+        let error = self.pending_stream_error();
         self.stream_error_pending = false;
         error
     }
@@ -1892,10 +1895,10 @@ impl PipeTable {
             return Err(Errno::EINVAL);
         }
         let mut found = false;
-        for index in [recv, send] {
+        for (index, receive) in [(recv, true), (send, false)] {
             if let Some(pipe) = self.get_mut(index) {
                 if pipe.tcp_connection_id == token {
-                    pipe.reset_stream(Errno::ECONNRESET);
+                    pipe.reset_tcp(receive);
                     found = true;
                 }
             }

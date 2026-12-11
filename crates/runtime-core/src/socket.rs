@@ -907,6 +907,15 @@ pub struct SocketInfo {
     /// Errno cached from a failed host-delegated connect; read and cleared
     /// by SO_ERROR (Linux semantics). 0 means no error.
     pub connect_error: u32,
+    /// Host facts can keep reporting a reset after the guest has read its
+    /// error. The shared endpoint records that consumption once.
+    host_tcp_reset: Cell<Option<HostTcpReset>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HostTcpReset {
+    Pending,
+    Consumed,
 }
 
 impl SocketInfo {
@@ -953,7 +962,31 @@ impl SocketInfo {
                 .then(|| IoRc::try_new(OnceCell::new()))
                 .transpose()?,
             connect_error: 0,
+            host_tcp_reset: Cell::new(None),
         })
+    }
+
+    pub(crate) fn observe_host_tcp_reset(&self) {
+        if self.host_tcp_reset.get().is_none() {
+            self.host_tcp_reset.set(Some(HostTcpReset::Pending));
+        }
+    }
+
+    pub(crate) fn host_tcp_was_reset(&self) -> bool {
+        self.host_tcp_reset.get().is_some()
+    }
+
+    pub(crate) fn host_tcp_reset_pending(&self) -> bool {
+        self.host_tcp_reset.get() == Some(HostTcpReset::Pending)
+    }
+
+    pub(crate) fn take_host_tcp_reset(&self) -> Option<Errno> {
+        if self.host_tcp_reset_pending() {
+            self.host_tcp_reset.set(Some(HostTcpReset::Consumed));
+            Some(Errno::ECONNRESET)
+        } else {
+            None
+        }
     }
 
     #[cfg(test)]
@@ -1061,6 +1094,7 @@ impl SocketInfo {
                 IoRc::try_new(path.map_or_else(OnceCell::new, OnceCell::from))
             }).transpose()?,
             connect_error: 0, // don't inherit a cached host-delegated failure
+            host_tcp_reset: Cell::new(self.host_tcp_reset.get()),
         })
     }
 }

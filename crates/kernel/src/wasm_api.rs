@@ -14144,7 +14144,8 @@ pub extern "C" fn kernel_getsockopt(
         return result;
     }
 
-    let result = match syscalls::sys_getsockopt(proc, fd, level, optname) {
+    let mut host = WasmHostIO;
+    let result = match syscalls::sys_getsockopt_with_host(proc, &mut host, fd, level, optname) {
         Ok(val) => match write_getsockopt_bytes(
             optval_ptr,
             optval_capacity,
@@ -14157,7 +14158,6 @@ pub extern "C" fn kernel_getsockopt(
         },
         Err(e) => -(e as i32),
     };
-    let mut host = WasmHostIO;
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     result
 }
@@ -16274,17 +16274,18 @@ pub fn kernel_getpeername(fd: i32, buf_ptr: *mut u8, addrlen_ptr: *mut u32) -> i
     } else {
         0
     };
+    let mut host = WasmHostIO;
     let result = if addrlen == 0 {
         // WHY: callers may use a zero-capacity address buffer. Do not pass its
         // semantically unused pointer to Rust's non-null raw-slice API.
-        syscalls::sys_getpeername(proc, fd, &mut [])
+        syscalls::sys_getpeername_with_host(proc, &mut host, fd, &mut [])
     } else if buf_ptr.is_null() {
         Err(Errno::EFAULT)
     } else {
         // SAFETY: the host staged exactly addrlen output bytes in
         // capacity-checked kernel scratch.
         let buf = unsafe { core::slice::from_raw_parts_mut(buf_ptr, addrlen as usize) };
-        syscalls::sys_getpeername(proc, fd, buf)
+        syscalls::sys_getpeername_with_host(proc, &mut host, fd, buf)
     };
     let result = match result {
         Ok(n) => {
@@ -16297,7 +16298,6 @@ pub fn kernel_getpeername(fd: i32, buf_ptr: *mut u8, addrlen_ptr: *mut u32) -> i
         }
         Err(e) => -(e as i32),
     };
-    let mut host = WasmHostIO;
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     result
 }

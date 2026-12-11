@@ -102,11 +102,6 @@ class VirtualTcpPeer implements TcpConnectionPeer {
   }
 
   recv(maxLen: number, flags: number): Uint8Array {
-    if (this.reset) {
-      const err = new Error("ECONNRESET") as Error & { errno?: number };
-      err.errno = ECONNRESET;
-      throw err;
-    }
     if (this.recvBuf.length > 0) {
       const len = Math.min(maxLen, this.recvBuf.length);
       const out = this.recvBuf.slice(0, len);
@@ -114,6 +109,11 @@ class VirtualTcpPeer implements TcpConnectionPeer {
         this.recvBuf = this.recvBuf.slice(len);
       }
       return out;
+    }
+    if (this.reset) {
+      const err = new Error("ECONNRESET") as Error & { errno?: number };
+      err.errno = ECONNRESET;
+      throw err;
     }
     if (!this.peer || this.peer.writeClosed) {
       return new Uint8Array(0);
@@ -134,7 +134,8 @@ class VirtualTcpPeer implements TcpConnectionPeer {
         | (ECONNRESET << NET_READINESS.ERRNO_SHIFT)
         | NET_READINESS.RECV_EOF
         | NET_READINESS.SEND_CLOSED
-        | NET_READINESS.HANGUP;
+        | NET_READINESS.HANGUP
+        | (this.recvBuf.length ? NET_READINESS.RECV_READY : 0);
     }
 
     let facts = 0;
@@ -194,7 +195,6 @@ class VirtualTcpPeer implements TcpConnectionPeer {
     notifyReadiness(this);
     if (this.peer) notifyReadiness(this.peer);
     this.reset = true;
-    this.recvBuf = new Uint8Array(0);
   }
 
   private releaseFromOwner(): void {

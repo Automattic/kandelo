@@ -99,14 +99,35 @@ describe('bounded remote TCP', () => {
     for(let i=0;i<20;i++) { expect(client.send(new Uint8Array(16384),0)).toBe(16384); p.drain(); }
     expect(p.b.streamCount).toBe(1); client.close(); p.drain(); expect(p.a.streamCount).toBe(0); expect(p.b.streamCount).toBe(0);
   });
-  it('abort resets both directions and discards queued bytes', () => {
-    const p=pair(); const {client,server}=p.connect(); client.send(new Uint8Array([1]),0); p.drain(); server.abort(); p.drain();
-    errno(() => client.recv(1,0),104); errno(() => client.send(new Uint8Array([2]),0),104); expect(client.readiness() & NET_READINESS.ERROR).toBe(NET_READINESS.ERROR); expect(p.a.streamCount).toBe(0);
+  it('aborts both directions and preserves data the surviving peer received', () => {
+    const p = pair();
+    const { client, server } = p.connect();
+    client.send(new Uint8Array([1]), 0);
+    server.send(new Uint8Array([2, 3]), 0);
+    p.drain();
+    server.abort();
+    p.drain();
+
+    errno(() => server.recv(1, 0), 104);
+    const readableError = NET_READINESS.RECV_READY | NET_READINESS.ERROR;
+    expect(client.readiness() & readableError).toBe(readableError);
+    expect(client.recv(1, 2)).toEqual(new Uint8Array([2]));
+    expect(client.recv(2, 0)).toEqual(new Uint8Array([2, 3]));
+    expect(p.frames).toHaveLength(0);
+    errno(() => client.recv(1, 0), 104);
+    errno(() => client.send(new Uint8Array([4]), 0), 104);
+    expect(p.a.streamCount).toBe(0);
   });
   it('disconnect preserves clean FIN and queued bytes, but resets a live stream', () => {
     const p=pair(); const {client,server}=p.connect(); server.send(new Uint8Array([5]),0); server.close(); p.drain(); p.a.disconnect(ip(2));
     expect(client.recv(1,0)).toEqual(new Uint8Array([5])); expect(client.recv(1,0)).toHaveLength(0); errno(() => client.send(new Uint8Array([4]),0),32);
-    const q=pair(); const active=q.connect(); q.a.disconnect(ip(2)); errno(() => active.client.recv(1,0),104);
+    const q = pair();
+    const active = q.connect();
+    active.server.send(new Uint8Array([6]), 0);
+    q.drain();
+    q.a.disconnect(ip(2));
+    expect(active.client.recv(1, 0)).toEqual(new Uint8Array([6]));
+    errno(() => active.client.recv(1, 0), 104);
   });
   it('resets a half-closed stream when its worker disappears before orderly close', () => {
     const p=pair(); const {client,server}=p.connect(); server.shutdown(1); p.drain();

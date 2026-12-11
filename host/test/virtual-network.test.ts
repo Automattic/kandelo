@@ -117,7 +117,8 @@ describe("LocalVirtualNetwork", () => {
     const client = net.attachMachine({ id: "client", address: [10, 88, 0, 3] });
 
     expect(server.listenTcp!("srv:1", new Uint8Array([10, 88, 0, 2]), 8080, {
-      accept() {
+      accept(peer) {
+        peer.send(new Uint8Array([1, 2]), 0);
         return 0;
       },
     })).toBe(0);
@@ -139,6 +140,9 @@ describe("LocalVirtualNetwork", () => {
     expect(facts & NET_READINESS.RECV_EOF).toBe(NET_READINESS.RECV_EOF);
     expect(facts & NET_READINESS.HANGUP).toBe(NET_READINESS.HANGUP);
     expect(facts & NET_READINESS.SEND_READY).toBe(0);
+    expect(facts & NET_READINESS.RECV_READY).toBe(NET_READINESS.RECV_READY);
+    expect(client.recv(7, 1, MSG_PEEK)).toEqual(new Uint8Array([1]));
+    expect(client.recv(7, 2, 0)).toEqual(new Uint8Array([1, 2]));
     try {
       client.recv(7, 16, 0);
       throw new Error("recv after detached peer unexpectedly succeeded");

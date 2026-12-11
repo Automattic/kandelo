@@ -47,7 +47,7 @@ describe('ordinary guest TCP through dedicated Node kernel workers',()=>{
    await vi.waitFor(async()=>expect((await p.client.remoteNetworkSnapshot()).tcpListeners.some(l=>l.port===18087)).toBe(true));
    const client=p.client.spawn(fixture(),['tcp-state-observation','reset-client']); void client.catch(()=>{});
    await vi.waitFor(()=>expect(p.output.client).toContain('reset client connected'));
-   await vi.waitFor(()=>expect(p.output.server).toContain('accepted 10.89.0.2:'));
+   await vi.waitFor(()=>expect(p.output.server).toContain('reset payload delivered'));
    // A graceful destroy() first tears down the guest processes, so the kernel
    // closes their sockets and the peer correctly reads an orderly EOF, as on
    // Linux when a process exits. A vanished peer is a different event: end
