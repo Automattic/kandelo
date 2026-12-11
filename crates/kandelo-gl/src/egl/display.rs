@@ -256,9 +256,9 @@ impl Driver {
 /// its renderer accepts contexts.
 fn probe(dev: &mut impl Device) -> Result<()> {
     // One diagnostic for each refusal, naming the boundary (Rust GPU slice
-    // 6, ruling H2): a program linked to this driver draws only as a
-    // memory-group member on a machine with a renderer, and anywhere else
-    // its eglInitialize fails rather than falling back.
+    // 6, ruling H2): a program linked to this driver draws only as a member
+    // of the memory group that has the GPU, on a machine with a renderer,
+    // and anywhere else its eglInitialize fails rather than falling back.
     let context = dev.context_create().map_err(|errno| {
         match -errno {
             // The line also says how to start the program grouped: on a
@@ -266,11 +266,13 @@ fn probe(dev: &mut impl Device) -> Result<()> {
             // meets this (maintainer ruling 2026-12-02), and the dock or a
             // `--display=kms` terminal request is the way in. The kernel
             // checks group membership before the renderer, so on a display
-            // machine this, not ENODEV, is what an ordinary process sees.
+            // machine this, not ENODEV, is what an ordinary process sees,
+            // and what a member of a group without the GPU sees.
             EOPNOTSUPP => crate::diag(format_args!(
-                "eglInitialize: the GPU serves only memory-group programs, and this process is not one ({}); \
-                 on a kgpu display computer, start it from the dock or with \
-                 `kandelo-page-terminal --display=kms COMMAND`",
+                "eglInitialize: the GPU serves only programs in the memory group that has it, and this process is not in that group ({}); \
+                 on a kgpu display computer, start it from the dock, with \
+                 `kandelo-page-terminal --display=kms COMMAND`, or with \
+                 `kandelo-memgroup` in that group",
                 crate::Errno(errno)
             )),
             ENODEV => crate::diag(format_args!(

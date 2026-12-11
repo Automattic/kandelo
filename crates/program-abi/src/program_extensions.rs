@@ -132,6 +132,42 @@ pub mod kgpu_v2 {
     ];
 }
 
+/// Kernel-owned memory groups: create one, open one, select one for the
+/// caller's next exec, inspect one, stop one.
+///
+/// WHY an extension: memory groups are a Kandelo addition to POSIX, and the
+/// base program surface is frozen. Only a program that manages groups (the
+/// `kandelo-memgroup` utility, or a launcher of its own) imports this, so it
+/// is refused on a host that cannot serve it instead of failing at first
+/// use, and every other program keeps its base identity.
+///
+/// The ops and their records are in `wasm_posix_shared::memgroup`, from
+/// which `<kandelo/memgroup.h>` is generated.
+pub mod memgroup_v1 {
+    pub const MODULE: &str = "kandelo.memgroup.v1";
+    pub const IMPORT: &str = "__kandelo_memgroup_v1";
+    /// (arg: pointer, size: i32, op: i32) -> i32. `size` must equal the op's
+    /// record size. A non-negative return is the op's result (a descriptor
+    /// for `CREATE` and `OPEN`, zero otherwise); an error is a negative
+    /// errno and does not set the caller's `errno`. Each error's meaning is
+    /// in `docs/program-extensions.md`.
+    pub const ERRORS: &[(&str, i32)] = &[
+        ("PERMISSION_DENIED", -1),
+        ("NOT_FOUND", -2),
+        ("NO_PROCESS", -3),
+        ("BAD_DESCRIPTOR", -9),
+        ("TRY_AGAIN", -11),
+        ("NO_MEMORY", -12),
+        ("ACCESS_DENIED", -13),
+        ("INVALID_ADDRESS", -14),
+        ("BUSY", -16),
+        ("EXISTS", -17),
+        ("INVALID_ARGUMENT", -22),
+        ("TOO_MANY_FILES", -24),
+        ("NOT_SUPPORTED", -95),
+    ];
+}
+
 /// Host-owned loader entry points accepted for previously linked ABI-56
 /// artifacts. New SDK links use the process-owned loader.
 pub const ABI56_LOADER_IMPORTS: &[&str] = &[
@@ -498,6 +534,7 @@ pub const EXTENSIONS: &[(&str, &str)] = &[
     (stat_cache_v1::MODULE, stat_cache_v1::IMPORT),
     (psync_v1::MODULE, psync_v1::IMPORT),
     (stack_fault_v1::MODULE, stack_fault_v1::IMPORT),
+    (memgroup_v1::MODULE, memgroup_v1::IMPORT),
 ];
 
 /// The function import a known extension module supplies.

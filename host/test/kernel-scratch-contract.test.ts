@@ -613,24 +613,9 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "Host49 kernel_background_step takes no arguments and runs one bounded step of Rust-owned background work, returning i32 flags. No pointer or scratch authority crosses the call.",
   },
   {
-    key: 'host/src/kernel-worker.ts::CentralizedKernelWorker.createMemoryGroupBacking::kernel-export-direct-use::create(group, initialPages)',
-    disposition: 'kernel-control', count: 1,
-    why: 'Host27 constructs the one physical resource for an already admitted group. Rust validates initial extent against its budget, retains the backing lease and owns rollback; the host receives only status and stages no kernel pointers.',
-  },
-  {
-    key: 'host/src/kernel-worker.ts::CentralizedKernelWorker.removeEmptyMemoryGroup::kernel-export-direct-use::drop(group)',
-    disposition: 'kernel-control', count: 1,
-    why: 'Host27 requests removal by a Rust-issued group identity. Rust requires no images, replicas, objects or native pins before dropping its foreign resource and backing lease. The result is a scalar status, never a page list or retirement proof supplied by JS.',
-  },
-  {
-    key: 'host/src/group-memory-transport.ts::GroupMemoryTransport.sweepFileObjects::kernel-export-direct-use::sweep(this.group)',
-    disposition: 'kernel-control', count: 1,
-    why: 'This scalar group identity requests collection of Rust-owned objects. Rust derives last VMA/inode/BO holds and rechecks SDK/native pins under its allocator fence. No host logical-object lookup or page selection is involved.',
-  },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#prepareMemoryGroupProgram::kernel-export-direct-use::(bind as CallableFunction)(ownerPid, target, image, group)",
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#prepareMemoryGroupProgram::kernel-export-direct-use::(bind as CallableFunction)(ownerPid, target, image)",
     disposition: "kernel-control", count: 1,
-    why: "Host26 kernel_group_exec_target_bind_image takes four i32 control identities: owner PID, retained source target, retained implementation target and configured group. Rust validates the same live owner, source digest and implementation admission before binding descriptors. No kernel pointer, byte range or scratch reservation crosses this exact synchronous lexical kernel entry; the return is an i32 status.",
+    why: "kernel_launch_exec_target_bind_image takes three i32 control identities: owner PID, retained source target and retained implementation target. Rust reads the group from its own launch decision for that owner, and validates the same live owner, source digest and implementation admission before binding descriptors. No kernel pointer, byte range or scratch reservation crosses this exact synchronous lexical kernel entry; the return is an i32 status.",
   },
 
 
@@ -1078,21 +1063,37 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#readGroupMemoryBreak::kernel-export-direct-use::getBreak(pid, tid)",
   ),
-
+  // The machine budget: an i64 byte total, a group count and platform flag
+  // bits. Rust validates them and returns a status.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.configureMemoryGroups::kernel-export-direct-use::configure(maximumPages, maximumGroups)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.configureMemoryGroupMachine::kernel-export-direct-use::(configure as CallableFunction)(BigInt(totalBytes), maximumGroups, platformFlags)",
+  ),
+  // Rust's launch decisions for a scalar PID and retained target: the group
+  // a launch runs in, or none. The host borrows nothing and decides nothing.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.memoryGroupLaunchTarget::kernel-export-direct-use::(read as CallableFunction)(pid)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.createMemoryGroup::kernel-export-direct-use::create(maximumPages, maximumProcesses, maximumTasks)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.execTargetBackend::kernel-export-direct-use::(decide as CallableFunction)(ownerPid, target)",
+  ),
+  // Enumeration of Rust's ledger by scalar group id.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.listMemoryGroups::kernel-export-direct-use::(next as CallableFunction)(after)",
+  ),
+  // Rust creates a group's backing, issues its resource and says whether the
+  // GPU serves the group, each from a scalar group id. The host constructs
+  // the Memory Rust asks for through `host_group_memory_create`.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.ensureMemoryGroupBacking::kernel-export-direct-use::(ensure as CallableFunction)(group)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#adoptMemoryGroupStore::kernel-export-direct-use::(read as CallableFunction)(group)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#adoptMemoryGroupStore::kernel-export-direct-use::(servesGpu as CallableFunction)(group)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.prepareMemoryGroupProcess::kernel-export-direct-use::prepare(group, pid, Number(generation & 0xffffffffn), Number(generation >> 32n))",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.removeEmptyMemoryGroup::kernel-export-direct-use::remove(group)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.sealMemoryGroup::kernel-export-direct-use::seal(group)",
   ),
   // Rust selects/signals the next member from a scalar group identity and
   // returns a PID or status. The host borrows no memory and only transports
@@ -2246,9 +2247,9 @@ const auditAllowances: AuditAllowance[] = [
     why: "The raw sink runs only after lossless pointer conversion, explicit Rust-lent capacity/current-memory proof, and an intrinsic producer-length check; it publishes once synchronously.",
   },
   {
-    key: "host/src/kernel.ts::WasmPosixKernel.constructor::kernel-memory-escape::intrinsicApply( intrinsicWeakMapSet, wasmPosixKernelRuntimeAccess, [ this, { gate: this.#kernelEntryGate, instance: () => this.#instance, memory: () => this.#memory, groupMemory: (resource: bigint) => this.#groupMemoryResources.memory(resource), soleGroupMemory: () => this.#groupMemoryResources.sole(), }, ], )",
+    key: "host/src/kernel.ts::WasmPosixKernel.constructor::kernel-memory-escape::intrinsicApply( intrinsicWeakMapSet, wasmPosixKernelRuntimeAccess, [ this, { gate: this.#kernelEntryGate, instance: () => this.#instance, memory: () => this.#memory, groupMemory: (resource: bigint) => this.#groupMemoryResources.memory(resource), onGroupMemoryDropped: (listener: (resource: bigint) => void) => { this.#groupMemoryDropped = listener; }, }, ], )",
     disposition: "kernel-control",
-    why: "The package-private WeakMap grants only the dedicated worker access to this wrapper's exact gate, gated instance, and memory, plus group backings (never kernel memory) for the worker's own device adapters; none is exported from the public package surface.",
+    why: "The package-private WeakMap grants only the dedicated worker access to this wrapper's exact gate, gated instance, and memory, plus group backings by the resource Rust issued (never kernel memory) for the worker's own device adapters, and a listener that hears which resource Rust dropped; none is exported from the public package surface.",
   },
   {
     key: "host/src/kernel.ts::WasmPosixKernel.constructor::kernel-memory-return::() => this.#memory",

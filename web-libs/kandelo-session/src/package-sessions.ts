@@ -1,6 +1,7 @@
 import type { ActivityCategory } from "./demo-config";
 import { validateDependencies, validateOfferedDependencies, resolveDependencies, type SessionDependency, type OfferedDependency } from "./session-dependencies";
 import { validLevel, levelArguments, type LevelFormat } from "./game-levels";
+import { shellSingleQuote } from "./machine-display";
 /** Package-owned session procedures. URL offers carry values, never commands. */
 export const PACKAGE_SESSIONS_DIR = "/usr/share/kandelo/sessions";
 export const PACKAGE_SESSION_CLIENTS_DIR = "/usr/share/kandelo/session-clients";
@@ -25,7 +26,8 @@ export interface SessionWebLaunch {
   path: string;
 }
 export interface SessionProgramLaunch {
-  executionBackend?: "ordinary" | "memory-group";
+  /** Start the program in the machine's memory group. */
+  memoryGroup?: boolean;
   executable: string;
   args: SessionArgument[];
   cwd: string;
@@ -174,8 +176,8 @@ function launch(value: unknown, available: Map<string, SessionField>, dependenci
     path(command.path);
     return;
   }
-  keys(command, ["executable", "args", "cwd", "requires", "surface", "display", "displayScale", "executionBackend"]);
-  if (command.executionBackend !== undefined && command.executionBackend !== "ordinary" && command.executionBackend !== "memory-group") fail("invalid execution backend");
+  keys(command, ["executable", "args", "cwd", "requires", "surface", "display", "displayScale", "memoryGroup"]);
+  if (command.memoryGroup !== undefined && typeof command.memoryGroup !== "boolean") fail("invalid memory group flag");
   if (command.displayScale !== undefined && (command.display !== "kms" || typeof command.displayScale !== "number" || !Number.isFinite(command.displayScale) || command.displayScale < 0.5 || command.displayScale > 4)) fail("invalid display scale");
   if (command.surface !== "terminal" && command.surface !== "display") fail("invalid launch surface");
   if (command.display !== undefined && (command.surface !== "display" || !["framebuffer", "kms"].includes(command.display as string))) fail("invalid display requirement");
@@ -322,8 +324,7 @@ export function sessionCommand(
   });
   // This is a shell boundary, not a template evaluator: every value remains
   // one literal argument, including quotes, dollar signs and substitutions.
-  const quote = (arg: string) => `'${arg.replaceAll("'", "'\\''")}'`;
-  return `cd ${quote(command.cwd)} && ${[command.executable, ...args].map(quote).join(" ")}`;
+  return `cd ${shellSingleQuote(command.cwd)} && ${[command.executable, ...args].map(shellSingleQuote).join(" ")}`;
 }
 export function validateSessionLevels(fields: SessionField[], values: SessionValues, dependencies: OfferedDependency[]): void {
   for (const field of fields) if (field.type === "level") {

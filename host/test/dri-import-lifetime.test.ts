@@ -1,13 +1,14 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { NodeKernelHost } from "../src/node-kernel-host";
-import { groupedFixture, KGPU_DISPLAY_GROUP_PAGES } from "./centralized-test-helper";
+import { groupedFixture } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
+import { DISPLAY_GROUP, TEST_MEMORY_GROUPS } from "./support/memory-group";
 
 // Every machine is a kgpu display machine, and there a dumb buffer belongs
 // to a memory-group process (`refuse_ordinary_dumb`). Each case runs its
 // fixture grouped, as a KMS launch is.
-const displayMachine = { experimentalMemoryGroup: { maximumPages: KGPU_DISPLAY_GROUP_PAGES } };
+const displayMachine = { memoryGroups: TEST_MEMORY_GROUPS };
 const grouped = (path: string) => Uint8Array.from(groupedFixture(new Uint8Array(readFileSync(path)))).buffer;
 
 let fixture: ReturnType<typeof compileSdkFixture>;
@@ -63,7 +64,7 @@ it.each(["unmapped-owner", "mapped-owner", "terminate-owner", "trap-owner"])(
       await host.init();
       const exit = host.spawn(grouped(fixture.programPath),
         ["kms-import-lifetime", mode], {
-          uid: 1000, gid: 1000, executionBackend: "memory-group",
+          uid: 1000, gid: 1000, memoryGroup: DISPLAY_GROUP,
           onStarted: pid => { rootPid = pid; },
         });
       if (mode === "terminate-owner") {
@@ -103,7 +104,7 @@ it.each(["namespace", "prime"])("preserves the guest DRM file contract (%s)", as
     await host.init();
     const code = await host.spawn(grouped(gemFixture.programPath),
       ["dri-gem-namespace", mode], {
-        uid: 1000, gid: 1000, executionBackend: "memory-group",
+        uid: 1000, gid: 1000, memoryGroup: DISPLAY_GROUP,
         ownedJob: { id: "gem-namespace", timeoutMs: 15_000 },
       });
     let output = await ownedOutput(host, "gem-namespace");
@@ -146,7 +147,7 @@ it.each(["master", "cursor"])("retains the inherited KMS file after opener Worke
     await host.init();
     const openerExit = await host.spawn(grouped(inheritedFixture.programPath),
       ["dri-kms-inheritance", mode], {
-        uid: 1000, gid: 1000, executionBackend: "memory-group",
+        uid: 1000, gid: 1000, memoryGroup: DISPLAY_GROUP,
         ownedJob: { id: "kms-inherited-file", timeoutMs: 15_000 },
         onStarted: pid => { openerPid = pid; },
       });

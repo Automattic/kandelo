@@ -62,7 +62,7 @@ describe("runtime block", () => {
   it("accepts a well-formed runtime block", () => {
     expect(() => validateKandeloDemoConfig(withProfile({
       runtime: {
-        executionBackend: "memory-group",
+        memoryGroup: { name: "display", memory: "512M", gpu: true },
         features: ["kms", "evdev-input"],
         requests: { memoryPages: 4096, maxWorkers: 12 },
       },
@@ -94,7 +94,7 @@ describe("runtime block", () => {
   it("retired_runtime_features_are_refused", () => {
     for (const name of ["kgpu-display", "kms-gl-scanout"]) {
       const refusal = () => validateKandeloDemoConfig(withProfile({
-        runtime: { executionBackend: "memory-group", features: ["kms", name] },
+        runtime: { memoryGroup: { name: "display", memory: "512M", gpu: true }, features: ["kms", name] },
       }));
       expect(refusal).toThrow(RETIRED_RUNTIME_FEATURE(name));
       expect(refusal).toThrow(/profiles\.m\.runtime\.features\[1\]: runtime feature/);
@@ -103,30 +103,72 @@ describe("runtime block", () => {
       "runtime feature `kms-gl-scanout` was retired by the Rust GPU switch; KMS displays always present through kgpu");
   });
 
-  // Every KMS program links the kgpu driver, which serves only memory-group
-  // processes, so a `kms` profile must ask the embedder for a group.
-  it("requires the memory-group backend for kms", () => {
-    for (const executionBackend of [undefined, "ordinary"]) {
+  // Every KMS program links the kgpu driver, which serves only members of
+  // the memory group the GPU serves, so a `kms` profile must declare one.
+  it("requires a memory group the GPU serves for kms", () => {
+    for (const memoryGroup of [undefined, { name: "display", memory: "512M" }, { name: "display", memory: "512M", gpu: false }]) {
       expect(() => validateKandeloDemoConfig(withProfile({
-        runtime: { ...(executionBackend === undefined ? {} : { executionBackend }), features: ["kms"] },
-      }))).toThrow(/"kms" requires executionBackend "memory-group"/);
+        runtime: { ...(memoryGroup === undefined ? {} : { memoryGroup }), features: ["kms"] },
+      }))).toThrow(/profiles\.m\.runtime\.features: "kms" requires profiles\.m\.runtime\.memoryGroup with "gpu": true/);
     }
     expect(() => validateKandeloDemoConfig(withProfile({
-      runtime: { executionBackend: "memory-group", features: ["kms", "evdev-input"] },
+      runtime: { memoryGroup: { name: "display", memory: "512M", gpu: true }, features: ["kms", "evdev-input"] },
     }))).not.toThrow();
     expect(() => validateKandeloDemoConfig(withProfile({
       runtime: { features: ["framebuffer"] },
     }))).not.toThrow();
   });
 
+  // The kernel's group-name rule and the size grammar of `kandelo-memgroup
+  // --memory`: a profile that breaks either is refused when the image is
+  // read, not when its first grouped program starts.
+  describe("memoryGroup", () => {
+    const group = (memoryGroup: unknown) => () => validateKandeloDemoConfig(withProfile({ runtime: { memoryGroup } }));
+
+    it("accepts a group without the kms feature, with or without the GPU", () => {
+      expect(group({ name: "build", memory: "64M" })).not.toThrow();
+      expect(group({ name: "build-2.x_y", memory: "131072", gpu: false })).not.toThrow();
+      expect(group({ name: "a".repeat(31), memory: "4G", gpu: true })).not.toThrow();
+      expect(resolveDemoRuntime(withProfile({ runtime: { memoryGroup: { name: "build", memory: "128K" } } }), "m"))
+        .toEqual({ features: [], requests: {}, memoryGroup: { name: "build", memory: "128K" } });
+    });
+
+    it("rejects a name the kernel would refuse", () => {
+      for (const name of ["", "a".repeat(32), "12", ".hidden", "-flag", "a b", "a/b", 7, undefined]) {
+        expect(group({ name, memory: "64M" }), String(name)).toThrow(/profiles\.m\.runtime\.memoryGroup\.name must be 1 to 31 of/);
+      }
+    });
+
+    it("rejects a size the utility would refuse", () => {
+      for (const memory of ["", "0", "0M", "064M", "M", "1.5G", "-1", "12T", "1 M", "64m", "64MiB", 512, undefined]) {
+        expect(group({ name: "display", memory }), String(memory)).toThrow(/profiles\.m\.runtime\.memoryGroup\.memory must be a size such as 512M/);
+      }
+    });
+
+    it("rejects a gpu flag that is not a boolean, unknown keys and a group that is not an object", () => {
+      expect(group({ name: "display", memory: "64M", gpu: "yes" })).toThrow(/memoryGroup\.gpu must be a boolean/);
+      expect(group({ name: "display", memory: "64M", processes: 8, mode: "700" }))
+        .toThrow(/profiles\.m\.runtime\.memoryGroup must declare only name, memory and gpu, but declares: mode, processes/);
+      for (const value of ["display", true, null, []]) expect(group(value)).toThrow(/memoryGroup must be an object/);
+    });
+
+    // The option this replaces is refused by name, with its replacement.
+    it("rejects a leftover executionBackend and names the replacement", () => {
+      for (const executionBackend of ["memory-group", "ordinary"]) {
+        expect(() => validateKandeloDemoConfig(withProfile({ runtime: { executionBackend, features: [] } })))
+          .toThrow(/profiles\.m\.runtime\.executionBackend is no longer supported; declare the machine's memory group as profiles\.m\.runtime\.memoryGroup/);
+      }
+    });
+  });
+
   // The paste gesture rides on the DOM input source; without one the image
   // would claim a clipboard the host never wires up.
   it("rejects clipboard without evdev-input", () => {
     expect(() => validateKandeloDemoConfig(withProfile({
-      runtime: { executionBackend: "memory-group", features: ["kms", "clipboard"] },
+      runtime: { memoryGroup: { name: "display", memory: "512M", gpu: true }, features: ["kms", "clipboard"] },
     }))).toThrow(/"clipboard" requires "evdev-input"/);
     expect(() => validateKandeloDemoConfig(withProfile({
-      runtime: { executionBackend: "memory-group", features: ["kms", "evdev-input", "clipboard"] },
+      runtime: { memoryGroup: { name: "display", memory: "512M", gpu: true }, features: ["kms", "evdev-input", "clipboard"] },
     }))).not.toThrow();
   });
 
@@ -489,7 +531,7 @@ describe("resolvers", () => {
     version: 1,
     profiles: {
       bare: {},
-      full: { runtime: { executionBackend: "memory-group", features: ["kms"] }, init: { target: "nginx" } },
+      full: { runtime: { memoryGroup: { name: "display", memory: "512M", gpu: true }, features: ["kms"] }, init: { target: "nginx" } },
     },
   } as unknown as KandeloDemoConfig;
 
@@ -498,7 +540,7 @@ describe("resolvers", () => {
   // one profile's block can never answer for another's.
   it("reads runtime from the selected profile only", () => {
     expect(resolveDemoRuntime(config, "full")).toEqual({
-      executionBackend: "memory-group",
+      memoryGroup: { name: "display", memory: "512M", gpu: true },
       features: ["kms"],
       requests: {},
     });

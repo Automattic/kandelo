@@ -865,8 +865,10 @@ executor boots computers without a GPU: the device goes down at the first
 kick, KMS flips still complete on the kernel worker's timer vblanks, GL
 answers `ENODEV`, and an image profile with `kms` fails at boot with
 "this computer needs the kgpu GPU executor, which this deployment does not
-serve". A deployment that enables no memory group refuses a `kms` profile
-the same way, because the driver serves only memory-group programs.
+serve". The driver serves only programs in the memory group that has the
+GPU, which a `kms` profile's display programs create or join when they
+start. A machine's memory-group budget has a default, so no deployment
+setting enables it.
 
 Engines: the relay, the presenter's formats and pacing were measured on
 Firefox 155, WebKit 26.6 and Chromium 153 in Playwright. EGL
@@ -2195,9 +2197,10 @@ labelled with the title, the command typed at its prompt, and for
 `--display` the display owner stopped and the display shown. `--display`
 alone means the framebuffer. `--display=kms` is for a program that draws
 on the KMS display through the kgpu driver: on a kgpu display machine
-the terminal starts in the machine's memory group, as the driver
-requires (a framebuffer request stays ordinary there), and a computer
-without a KMS display refuses it. The command
+the command is written to the terminal's shell through
+`kandelo-memgroup`, so it runs in the machine's memory group, as the
+driver requires (a framebuffer request stays ordinary there), and a
+computer without a KMS display refuses it. The command
 runs as that terminal's login user, the same account a guest publisher
 already is, so a request grants nothing a program in the machine could not
 do itself.
@@ -3592,9 +3595,9 @@ declare these blocks.
   it rides on the DOM input source, so the parser rejects it
   without `evdev-input`. `kms` asks for the KMS display, which every
   machine's GPU worker draws; its programs link the kgpu driver, which
-  serves only memory-group programs, so `kms` requires
-  `executionBackend: "memory-group"`, and the app boots it only when the
-  deployment serves the GPU executor and enables a memory group
+  serves only programs in the memory group that has the GPU, so `kms`
+  requires a `runtime.memoryGroup` with `gpu: true`, and the app boots it
+  only when the deployment serves the GPU executor
   (docs/architecture.md, "The presenter and the display sink"). The two
   display features the Rust GPU switch retired (`kgpu-display` and the
   earlier GL scanout feature) are refused by name: the error says the
@@ -5266,19 +5269,20 @@ package: translations (the interface is English), regular-expression search,
 international domain names, XBEL bookmark import/export, and brotli or zstd
 content decoding. `elinks -version` lists what is compiled in.
 
-### SDL rendering needs the kgpu GPU, which serves only memory-group programs
+### SDL rendering needs the kgpu GPU, which serves only the group that has it
 
 SDL2 on Kandelo presents video through its KMSDRM backend with the OpenGL ES 2
 renderer. The SDL2 playground, LÖVE and `ffplay` link the Rust driver
 through the SDK's `-lEGL -lGLESv2` (Rust GPU slices 6 and 7), whose GPU
-serves only memory-group programs: the browser computers start them
-grouped, and a Node host needs a WebGL 2 factory (`kgpuWebGL2Factory`).
-Anywhere else, an ordinary process included,
+serves only programs in the memory group that has it: the browser
+computers start them in that group, and a Node host needs a WebGL 2
+factory (`kgpuWebGL2Factory`). Anywhere else, an ordinary process and a
+member of another group included,
 `eglInitialize` fails with the driver's one-line diagnostic
-(`kandelo-gl: eglInitialize: the GPU serves only memory-group programs ...
+(`kandelo-gl: eglInitialize: the GPU serves only programs in the memory group that has it ...
 (EOPNOTSUPP)`). SDL2's KMSDRM backend implements no window framebuffer, so
 SDL's software renderer cannot present there either. A program that creates
-an SDL renderer therefore shows video only when it runs grouped. Elsewhere
+an SDL renderer therefore shows video only when it runs in that group. Elsewhere
 `ffplay` also reports `Failed to create window: ...` and exits as upstream
 does (status 0). LÖVE reports the SDL window failure and exits with status
 1 before executing the game's `main.lua`.

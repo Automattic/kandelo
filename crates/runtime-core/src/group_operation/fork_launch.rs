@@ -531,6 +531,7 @@ mod tests {
             .memory_groups()
             .create_storage(group, 1, &mut host)
             .unwrap();
+        table.join_memory_group_for_test(group, process.pid);
         let parent = table
             .prepare_process_memory_group(group, process.pid)
             .unwrap();

@@ -7,7 +7,7 @@ import { retryKernelEntryResult as retry } from '../../src/kernel-entry-retry';
 import type { WorkerAdapter } from '../../src/worker-adapter';
 import type { PlatformIO } from '../../src/types';
 import { ERRNO } from '../../src/generated/abi';
-import { KernelReentrantEntryError } from '../../src/kernel-entry-gate';
+import { fixtureMemoryGroup } from '../support/fixture-memory-group';
 export async function execute(options: {
     kernelBytes: ArrayBuffer;
     imageBytes: Uint8Array;
@@ -37,17 +37,6 @@ export async function execute(options: {
     // Production KernelWorker methods are sealed. A fixture-only bound facade
     // injects setup refusal without replacing any real method or kernel authority.
     const facade = new Proxy(kernel, { get(target, key) {
-            if (key === 'configureMemoryGroups' && options.stage === 'destroy-during-group-creation')
-                return (...args: Parameters<CentralizedKernelWorker['configureMemoryGroups']>) => {
-                    if (!injected++) {
-                        // Refusal is before entry. Destroy then owns the same
-                        // pending native request while its retry creates/seals
-                        // the actual kernel group; no Worker was admitted.
-                        queueMicrotask(() => { destruction = session.destroy(); void destruction.catch(() => {}); });
-                        throw new KernelReentrantEntryError('fixture pending group configuration');
-                    }
-                    return target.configureMemoryGroups(...args);
-                };
             if (key === 'runMemoryGroupRootLaunch')
                 return (handle: Parameters<CentralizedKernelWorker['runMemoryGroupRootLaunch']>[0], platform: Parameters<CentralizedKernelWorker['runMemoryGroupRootLaunch']>[1]) =>
                     target.runMemoryGroupRootLaunch(handle, { ...platform,
@@ -93,16 +82,12 @@ export async function execute(options: {
             const value = Reflect.get(target, key, target);
             return typeof value === 'function' ? value.bind(target) : value;
         } });
-    session = new GroupedSessionRuntime(facade, adapter, { maximumPages: 2048, maximumProcesses: 8, maximumTasks: 16 }, options.joins, (pid, code) => { if (pid === rootPid)
+    session = new GroupedSessionRuntime(facade, adapter, options.joins, (pid, code) => { if (pid === rootPid)
         exitResolve?.(code); }, (_pid, error) => diagnostics.push(error.message));
-    const group = await session.initialPathGroup();
-    if (options.stage === 'destroy-during-group-creation') {
-        await destruction;
-        const result = { stage: options.stage, constructionAttempts, injected, diagnostics, fatal, stderr, stdout,
-            kernel: await retry(() => kernel.inspectMemoryGroup(group)) };
-        kernel.stopPolling();
-        return result;
-    }
+    // The kernel creates the group before the session runtime is involved,
+    // so no stage injects into its creation.
+    const { group, join } = await fixtureMemoryGroup(kernel,
+        { name: 'root-launch', memoryBytes: 2048 * 65536, maximumProcesses: 8, maximumTasks: 16 });
     const backing = async () => {
         for (;;) {
             const usage = await retry(() => kernel.inspectMemoryGroupUsage(group));
@@ -116,13 +101,14 @@ export async function execute(options: {
         rootPid = pid;
         await retry(() => kernel.installHostStdinPipe(pid));
         kernel.setStdinData(pid, new Uint8Array());
+        await join(pid);
         const result = await kernel.launchInitialPath(pid, '/bin/fork-grouped', ['fork', 'grouped'], [], async (request) => ({ onCommitFailure: () => { }, startAfterCommit: async () => {
                 const secureExec = kernel.takeCommittedExecSecureExec(pid);
                 if (['stopped-destroy', 'stopped-constructor'].includes(options.stage))
                     await retry(() => kernel.signalProcess(pid, 19));
-                await session.launch(pid, request.targetBytes, request.targetModule, request.argv, request.envp, 2048, 8, secureExec, true);
+                await session.launch(pid, request.memoryGroup!, request.targetBytes, request.targetModule, request.argv, request.envp, 2048, 8, secureExec, true);
                 return 0;
-            } }), group);
+            } }));
         if (result !== 0)
             throw Error('path commit ' + result);
         return pid;

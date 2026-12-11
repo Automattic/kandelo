@@ -11,19 +11,10 @@ import { prepareGroupedExecWorker } from './grouped-exec-launch';
 import { launchGroupedForkWorker } from './grouped-fork-launch';
 import { launchGroupedThreadWorker } from './grouped-thread-launch';
 import { retryKernelEntryResult as retry } from './kernel-entry-retry';
-import type { MemoryGroupUsage } from './memory-group-usage';
+import { memoryGroupUsageInBytes, type MemoryGroupUsage } from './memory-group-usage';
 import type { CentralizedWorkerInitMessage, WorkerToHostMessage } from './worker-protocol';
 import { observeWasmIndirectCallTrap } from './trap-signals';
 
-/** Explicit embedder-only opt-in. Compatible artifacts select the backend;
- * ordinary artifacts retain their ordinary path. Membership remains in Rust. */
-export interface TrustedMemoryGroupOptions {
-  maximumPages: number;
-  /** Optional embedder admission quota; omitted means the protocol's u32 ceiling. */
-  maximumProcesses?: number;
-  /** Includes pthreads and pending/retiring executions, not just processes. */
-  maximumTasks?: number;
-}
 interface Process {
   owner: GroupedWorkerObjects;
   bytes: ArrayBuffer;
@@ -36,6 +27,16 @@ type ForkRequest = Parameters<NonNullable<CentralizedKernelCallbacks['onGroupedF
 type CloneRequest = Parameters<NonNullable<CentralizedKernelCallbacks['onGroupedClone']>>[0];
 type ExecRequest = Parameters<NonNullable<CentralizedKernelCallbacks['onGroupedExec']>>[0];
 
+/** The kernel refused a launch into a memory group. `errno` is the kernel's
+ * own answer: quota (`EAGAIN`), budget or constructor (`ENOMEM`), a sealed
+ * group (`EBUSY`), or a group the image was not committed for (`EPERM`). */
+export class GroupedLaunchRefusal extends Error {
+  constructor(operation: string, readonly errno: number) {
+    super(`${operation}: errno ${errno}`);
+    this.name = 'GroupedLaunchRefusal';
+  }
+}
+
 /** Lives solely in the disposable kernel Worker. Never publishes a Memory or
  * view to its embedding page. Existing grouped helpers own exact execution,
  * reference and native-wait retirement; this owner connects ordinary launch. */
@@ -45,44 +46,36 @@ export class GroupedSessionRuntime {
   private readonly exitPublications = new Set<Promise<void>>();
   private readonly externrefs = new ForkExternrefProcessOwner();
   private readonly imports = new ForkHostImportOwnerRuntime(this.externrefs);
-  private group?: Promise<number>;
-  private backing?: Promise<number>;
   private closed = false;
   private closing = false;
   private shutdown?: Promise<void>;
   private readonly launches = new Set<Promise<void>>();
-  private readonly options: Required<Pick<TrustedMemoryGroupOptions, 'maximumPages' | 'maximumProcesses' | 'maximumTasks'>>;
+  /** The kernel creates groups, sizes them and decides who is a member. This
+   * owner holds no group of its own: every launch names the group the kernel
+   * decided, and this adapter builds the Memory and Workers for it. */
   constructor(private readonly kernel: CentralizedKernelWorker, private readonly adapter: WorkerAdapter,
-    options: TrustedMemoryGroupOptions, private readonly joins: boolean,
+    private readonly joins: boolean,
     private readonly onExit: (pid: number, status: number, generation: number) => void,
-    private readonly report: (pid: number, error: Error) => void,
-    private readonly initialBackingPages = 1) {
-    // WHY: a shared backing budget is the resource authority. A small default
-    // count would refuse otherwise affordable desktops. Keep explicit quotas
-    // for embedders/tests without preallocating any task or Worker capacity.
-    const maximumTasks = options.maximumTasks ?? 0xffff_ffff;
-    const maximumProcesses = options.maximumProcesses ?? maximumTasks;
-    this.options = { maximumPages: options.maximumPages, maximumProcesses, maximumTasks };
-    if (![options.maximumPages, maximumProcesses, maximumTasks].every(value => Number.isSafeInteger(value) && value > 0 && value <= 0xffff_ffff)
-        || maximumTasks < maximumProcesses
-        || options.maximumPages < 2 || options.maximumPages > G.MEMORY_GROUP_MAXIMUM_PAGES
-        || !Number.isSafeInteger(initialBackingPages) || initialBackingPages < 1
-        || initialBackingPages > options.maximumPages) throw Error('Invalid trusted memory-group budgets');
-  }
+    private readonly report: (pid: number, error: Error) => void) {}
 
   accepts(module: WebAssembly.Module): boolean {
     return WebAssembly.Module.customSections(module, G.MEMORY_GROUP_SECTION).length > 0;
   }
-  async usage(): Promise<MemoryGroupUsage | null> {
-    // Do not turn a read into admission or a shared-memory reservation.
-    if (!this.group) return null;
-    const group = await this.group;
-    return retry(() => {
-      const result = this.kernel.inspectMemoryGroupUsage(group);
+  /** One copied record per live group, in the kernel's id order, with its
+   * sizes in bytes. A read creates nothing: it is never admission or a
+   * shared-memory reservation. */
+  async usage(): Promise<MemoryGroupUsage[]> {
+    const groups = await retry(() => this.kernel.listMemoryGroups());
+    const usage: MemoryGroupUsage[] = [];
+    for (const group of groups) {
+      const result = await retry(() => this.kernel.inspectMemoryGroupUsage(group));
       if (result === -ERRNO.EAGAIN) throw Error('inspect memory-group usage: allocator busy (EAGAIN); retry later');
+      // A group can end between the listing and its inspection.
+      if (result === -ERRNO.ENOENT) continue;
       if (typeof result === 'number') throw Error(`inspect memory-group usage: errno ${-result}`);
-      return result;
-    });
+      usage.push(memoryGroupUsageInBytes(result));
+    }
+    return usage;
   }
   has(pid: number): boolean { return this.processes.has(pid); }
   private current(process: Process): boolean { return this.processes.get(process.owner.pid) === process && !process.replacing && !process.retiring; }
@@ -90,29 +83,11 @@ export class GroupedSessionRuntime {
     if (value < 0) throw Error(`${operation}: errno ${-value}`);
     return value;
   }
-  private ensureGroup(): Promise<number> {
-    return this.group ??= retry(() => {
-      // An already requested group may finish after closing; shutdown owns
-      // this same Promise and seals its actual kernel identity before draining.
-      this.number(this.kernel.configureMemoryGroups(this.options.maximumPages, 1), 'configure memory group');
-      const id = this.number(this.kernel.createMemoryGroup(this.options.maximumPages,
-        this.options.maximumProcesses, this.options.maximumTasks), 'create memory group');
-      return id;
-    });
-  }
-  private ensureBacking(): Promise<number> {
-    // Ordinary paths may validate under an opted-in host. They must not spend
-    // a shared Memory reservation until a compatible program actually launches.
-    return this.backing ??= this.ensureGroup().then(group => retry(() => {
-      this.number(this.kernel.createMemoryGroupBacking(group, this.initialBackingPages), 'create memory group backing');
-      return group;
-    }));
-  }
-  /** Validation may precede initial exec's generation change. It reserves no
-   * task/image: launch admits the resulting generation before any Worker. */
-  async initialPathGroup(): Promise<number> {
-    if (this.closing || this.closed) throw Error('Grouped session is closed');
-    return this.ensureGroup();
+  /** The kernel constructs a group's backing at its first launch, never
+   * before: creating a group spends no shared Memory reservation. */
+  private async ensureBacking(group: number): Promise<void> {
+    const status = await retry(() => this.kernel.ensureMemoryGroupBacking(group));
+    if (status < 0) throw new GroupedLaunchRefusal('memory-group backing', -status);
   }
   private fault(process: Process, error: Error, trap = observeWasmIndirectCallTrap(error)): void {
     if (!this.current(process)) return;
@@ -142,17 +117,28 @@ export class GroupedSessionRuntime {
     return completion;
   }
 
-  launch(pid: number, bytes: ArrayBuffer, module: WebAssembly.Module, argv: string[], env: string[],
-    maximumPages: number, defaultThreadSlots: number, secureExec: boolean, committedExecutable = false): Promise<void> {
-    const pending = this.launchRoot(pid, bytes, module, argv, env, maximumPages, defaultThreadSlots, secureExec, committedExecutable);
+  /** Start `pid` as a root of `group`, the group the kernel decided its
+   * image runs in. The kernel admits only that group.
+   *
+   * `replacesExecImage` is set when `pid` is a running ordinary process whose
+   * exec committed into the group: its ordinary image has retired, its host
+   * registration is the empty one exec leaves behind, and its process state
+   * (descriptors, signals, credentials) is kept. */
+  launch(pid: number, group: number, bytes: ArrayBuffer, module: WebAssembly.Module, argv: string[], env: string[],
+    maximumPages: number, defaultThreadSlots: number, secureExec: boolean, committedExecutable = false,
+    replacesExecImage = false): Promise<void> {
+    const pending = this.launchRoot(pid, group, bytes, module, argv, env, maximumPages, defaultThreadSlots, secureExec,
+      committedExecutable, replacesExecImage);
     this.launches.add(pending);
     void pending.then(() => this.launches.delete(pending), () => this.launches.delete(pending));
     return pending;
   }
 
-  private async launchRoot(pid: number, bytes: ArrayBuffer, module: WebAssembly.Module, argv: string[], env: string[],
-    maximumPages: number, defaultThreadSlots: number, secureExec: boolean, committedExecutable: boolean): Promise<void> {
-    if (this.closed || this.closing || this.processes.has(pid) || !this.accepts(module)) throw Error('Invalid grouped root launch');
+  private async launchRoot(pid: number, group: number, bytes: ArrayBuffer, module: WebAssembly.Module, argv: string[], env: string[],
+    maximumPages: number, defaultThreadSlots: number, secureExec: boolean, committedExecutable: boolean,
+    replacesExecImage: boolean): Promise<void> {
+    if (this.closed || this.closing || this.processes.has(pid) || !this.accepts(module)
+        || (replacesExecImage && !committedExecutable)) throw Error('Invalid grouped root launch');
     this.number(this.kernel.validateExecMetadata(argv, env, 4), 'grouped launch metadata');
     // Keep ordinary refusals before publication. Path/spawn commit already
     // owns the retained executable and its credentials.
@@ -160,9 +146,9 @@ export class GroupedSessionRuntime {
       this.number(await retry(() => this.kernel.attachProgram(pid, { bytes: new Uint8Array(bytes), name: argv[0] || 'program' })), 'attach grouped executable');
     }
     if (this.closing || this.closed) throw Error('Grouped root admission closed');
-    const group = await this.ensureBacking();
+    await this.ensureBacking(group);
     const prepared = await this.kernel.prepareMemoryGroupRoot(group, pid, maximumPages, defaultThreadSlots);
-    if (typeof prepared === 'number') throw Error(`Grouped root preparation: errno ${-prepared}`);
+    if (typeof prepared === 'number') throw new GroupedLaunchRefusal('grouped root preparation', -prepared);
     const { receipt, handle, layout } = prepared;
     const generation = this.externrefs.startGeneration(pid);
     let launch!: GroupReplicaLaunch;
@@ -189,7 +175,8 @@ export class GroupedSessionRuntime {
       publishTransport: result => { launch = result; },
       bindWorker,
       registerProcess: () => this.kernel.registerMemoryGroupProcess(handle, [layout.channelOffset], {
-        ...layout, ptrWidth: 4, argv, env, directProgramModule: committedExecutable ? undefined : module }),
+        ...layout, ptrWidth: 4, argv, env, directProgramModule: committedExecutable ? undefined : module,
+        ...(replacesExecImage ? { preserveProcessState: true } : {}) }),
       connectImports: () => {
         const endpoint = this.imports.createWorker({ pid, generationId: generation.id,
           authorizeSender: () => { if (!this.current(process)) throw Error('Stale grouped root sender'); },
@@ -301,6 +288,29 @@ export class GroupedSessionRuntime {
       onExit: (code, owner) => { const current = this.processes.get(owner.pid); if (code && current?.owner === owner) this.fault(current, Error(`Grouped exec Worker exit ${code}`)); },
     }));
   }
+  /**
+   * A member's exec committed to a program with no grouped build: the
+   * kernel made the new image ordinary, and this session's image for `pid`
+   * is superseded. Mark it on the commit stack so nothing treats it as the
+   * current image. `retire` releases it once its Workers are stopped and the
+   * ordinary image is registered; `restore` gives it back to the ordinary
+   * exit path if the process dies before that.
+   */
+  supersede(pid: number): { readonly retire: () => Promise<void>; readonly restore: () => void } | undefined {
+    const previous = this.processes.get(pid);
+    if (!previous || this.closed || previous.replacing || previous.retiring) return undefined;
+    previous.replacing = true;
+    return {
+      retire: async () => {
+        const members = [...this.threads.values()].filter(thread => thread.pid === pid);
+        const retired = await retry(() => this.kernel.retireMemoryGroupImage(previous.owner.handle));
+        if (retired !== 0) throw Error(`Superseded grouped image retirement pid=${pid}: errno ${-retired}`);
+        for (const thread of members) this.threads.delete(thread.tid);
+        if (this.processes.get(pid) === previous) this.processes.delete(pid);
+      },
+      restore: () => { previous.replacing = false; },
+    };
+  }
   exit(pid: number, status: number): boolean {
     const process = this.processes.get(pid);
     if (!process) return false;
@@ -321,10 +331,12 @@ export class GroupedSessionRuntime {
   requestShutdown(): Promise<void> {
     this.closing = true;
     return this.shutdown ??= (async () => {
-      const group = this.group;
-      if (group) {
-        const id = await group;
-        this.number(await retry(() => this.kernel.stopMemoryGroup(id)), 'stop memory group');
+      // The kernel lists every group it owns; each is sealed and its members
+      // signalled by the kernel's own selection.
+      for (const id of await retry(() => this.kernel.listMemoryGroups())) {
+        const status = await retry(() => this.kernel.stopMemoryGroup(id));
+        // A group that ended since the listing has nothing left to stop.
+        if (status !== -ERRNO.ENOENT) this.number(status, 'stop memory group');
       }
     })();
   }

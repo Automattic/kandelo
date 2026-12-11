@@ -105,7 +105,6 @@ describe("wlterm — libkwl terminal renders shell output and routes typed input
       const err = { value: "" };
       const host = new NodeKernelHost({
         rootfsImage: await wltermRootfs(compositor, letter),
-        experimentalMemoryGroup: SESSION_MEMORY_GROUP,
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
       });
@@ -123,7 +122,7 @@ describe("wlterm — libkwl terminal renders shell output and routes typed input
           "/usr/bin/wlterm", "--watch", "READY", "--watch", `GOT[${letter}]`,
           "/bin/bash", "/usr/bin/session"] : ["sway"];
         const { exit: compositorExit } = await host.spawnFromVfs(`/usr/bin/${compositor}`, args,
-          { env, executionBackend: "memory-group" });
+          { env, memoryGroup: SESSION_MEMORY_GROUP });
 
         // The window mapped and committed its first frame.
         await waitFor(out, "WLTERM_READY", 20_000, dump);
@@ -182,7 +181,6 @@ describe("wlterm — libkwl terminal renders shell output and routes typed input
       const err = { value: "" };
       const host = new NodeKernelHost({
         rootfsImage: await wltermRootfs(),
-        experimentalMemoryGroup: SESSION_MEMORY_GROUP,
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
       });
@@ -199,7 +197,7 @@ describe("wlterm — libkwl terminal renders shell output and routes typed input
         const { exit: cageExit } = await host.spawnFromVfs(
           "/usr/bin/cage",
           ["cage", "--", "/usr/bin/wlterm", "/bin/bash", "-c", `kill -${SIGKILL} $$`],
-          { env: [...WLROOTS_ENV, "PATH=/usr/bin:/bin", "HOME=/root", "TERM=vt100"], executionBackend: "memory-group" },
+          { env: [...WLROOTS_ENV, "PATH=/usr/bin:/bin", "HOME=/root", "TERM=vt100"], memoryGroup: SESSION_MEMORY_GROUP },
         );
 
         await waitFor(out, "WLTERM_READY", 20_000, dump);

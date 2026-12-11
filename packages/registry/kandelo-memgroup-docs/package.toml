@@ -1,0 +1,26 @@
+kind = "program"
+name = "kandelo-memgroup-docs"
+version = "0.1.0"
+kernel_abi = 56
+depends_on = ["kandelo-memgroup@0.1.0", "bash@5.2.37", "coreutils@9.6", "kernel@0.1.0", "rootfs@0.1.0"]
+
+# The manual page for kandelo-memgroup, which starts a program in a memory
+# group. The page comes from --help and --version inside Kandelo. Kandelo
+# writes this command, so the source is the in-repository sentinel, as for
+# coreutils-docs.
+[source]
+url = "https://github.com/Automattic/kandelo"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+provider = "repository"
+
+[license]
+spdx = "GPL-2.0-or-later"
+url = "https://github.com/Automattic/kandelo/blob/main/COPYING"
+
+[build]
+script_path = "packages/registry/kandelo-memgroup-docs/build-kandelo-memgroup-docs.sh"
+
+[[outputs]]
+name = "kandelo-memgroup-docs"
+wasm = "kandelo-memgroup-docs.zip"
+fork_instrumentation = "disabled"

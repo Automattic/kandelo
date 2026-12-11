@@ -7,6 +7,8 @@ import type { VfsImageFilesystem } from "../src/vfs/vfs-image-filesystem";
 import { extractZipEntry, parseZipCentralDirectory } from "../src/vfs/zip";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { groupedFixture } from "./centralized-test-helper";
+import { DISPLAY_GROUP } from "./support/memory-group";
+import type { MemoryGroupLaunch } from "../src/memory-group-launch";
 
 type Compositor = "cage" | "sway" | "labwc";
 
@@ -72,13 +74,14 @@ export function sessionRootfs(
   return fs.saveImage();
 }
 
-/** The memory group a grouped session's host enables (as kgpu-desktop's). */
-export const SESSION_MEMORY_GROUP = { maximumPages: 16384 };
+/** The display group a session's roots start in: the first creates it and
+ *  the others join it, as launches through `kandelo-memgroup` do. */
+export const SESSION_MEMORY_GROUP: MemoryGroupLaunch = DISPLAY_GROUP;
 
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 /** `ordinary` at `path`, and its grouped image where exec and
- *  `spawnFromVfs(..., { executionBackend: "memory-group" })` find it.
+ *  `spawnFromVfs(..., { memoryGroup: SESSION_MEMORY_GROUP })` find it.
  *
  *  WHY grouped: every machine is a kgpu display machine, which gives dumb
  *  buffers only to memory-group processes (`refuse_ordinary_dumb`). The
@@ -94,7 +97,7 @@ export function groupedProgram(path: string, ordinary: Uint8Array, grouped = gro
 
 /** The compositor at /usr/bin/<compositor>, grouped from its package's
  *  `-shared.zip` output. Launch it with `spawnFromVfs` and
- *  `executionBackend: "memory-group"`. */
+ *  `memoryGroup: SESSION_MEMORY_GROUP`. */
 export function compositorFiles(compositor: "cage" | "sway"): SessionFile[] {
   return packageProgram(`/usr/bin/${compositor}`, `programs/${compositor}/${compositor}`);
 }

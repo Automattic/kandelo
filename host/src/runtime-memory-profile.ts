@@ -78,6 +78,18 @@ export interface RuntimeMemoryProfile {
    * Sizing the pool to the host is what keeps that from happening.
    */
   readonly preforkServiceProcesses: number;
+  /**
+   * Bytes all of a machine's memory groups together may reserve.
+   *
+   * The kernel creates groups and charges each one's whole budget against
+   * this total when the group is created. A group's backing is one shared
+   * memory whose declared maximum is the group's budget; it is constructed
+   * at the group's first launch. JavaScriptCore commits that maximum at
+   * construction, so on WebKit this is real reservation once groups run.
+   */
+  readonly memoryGroupTotalBytes: number;
+  /** Most memory groups a machine may have at once. */
+  readonly memoryGroupMaximumGroups: number;
 }
 
 export function selectKernelMaxPages(requested: number | undefined, ceiling = DEFAULT_KERNEL_MAX_PAGES): number {
@@ -131,6 +143,10 @@ export const DESKTOP_MEMORY_PROFILE: RuntimeMemoryProfile = {
   processMaxPages: DEFAULT_MAX_PAGES,
   kernelMaxPages: DEFAULT_KERNEL_MAX_PAGES,
   preforkServiceProcesses: 6,
+  // Starting values, not measurements. One desktop group of 512 MiB (the
+  // budget the app passed by hand before the kernel owned groups) fits twice.
+  memoryGroupTotalBytes: 1024 * 1024 * 1024,
+  memoryGroupMaximumGroups: 8,
 };
 
 /**
@@ -157,6 +173,13 @@ export const CONSTRAINED_MEMORY_PROFILE: RuntimeMemoryProfile = {
   // while forking the sixth and exits, and dinit follows it down), while four
   // serve normally. Five was not tested; four keeps a margin.
   preforkServiceProcesses: 4,
+  // Starting values, not measurements: room for the one 512 MiB desktop
+  // group the app passed by hand before the kernel owned groups, so a
+  // desktop that started under this profile still does, in at most two
+  // groups. WebKit commits a group's whole budget at its first launch, so
+  // this is charged against the same small pool.
+  memoryGroupTotalBytes: 512 * 1024 * 1024,
+  memoryGroupMaximumGroups: 2,
 };
 
 export const RUNTIME_MEMORY_PROFILES: readonly RuntimeMemoryProfile[] = [
@@ -171,11 +194,14 @@ export function runtimeMemoryProfileById(
 }
 
 /** Total address space one machine declares under `profile`, in bytes,
- * with `gpuWorkers` (0 or 1) kgpu GPU workers running. */
+ * with `gpuWorkers` (0 or 1) kgpu GPU workers running and `memoryGroupBytes`
+ * of memory-group budget in groups that have launched a program. The
+ * machine's ceiling for that last term is `profile.memoryGroupTotalBytes`. */
 export function declaredMachineReservationBytes(
   profile: RuntimeMemoryProfile,
   liveProcesses: number,
   gpuWorkers = 0,
+  memoryGroupBytes = 0,
 ): number {
   if (!Number.isSafeInteger(liveProcesses) || liveProcesses < 0) {
     throw new Error(`invalid live process count: ${liveProcesses}`);
@@ -183,10 +209,15 @@ export function declaredMachineReservationBytes(
   if (gpuWorkers !== 0 && gpuWorkers !== 1) {
     throw new Error(`invalid GPU worker count: ${gpuWorkers}`);
   }
+  if (!Number.isSafeInteger(memoryGroupBytes) || memoryGroupBytes < 0
+      || memoryGroupBytes > profile.memoryGroupTotalBytes) {
+    throw new Error(`invalid memory-group reservation: ${memoryGroupBytes}`);
+  }
   return (
     profile.kernelMaxPages * WASM_PAGE_SIZE +
     liveProcesses * profile.processMaxPages * WASM_PAGE_SIZE +
-    gpuWorkers * GPU_EXECUTOR_RESERVATION_BYTES
+    gpuWorkers * GPU_EXECUTOR_RESERVATION_BYTES +
+    memoryGroupBytes
   );
 }
 

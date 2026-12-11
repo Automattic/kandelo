@@ -1276,6 +1276,7 @@ fn grouped_cpu_setup() -> (crate::process_table::ProcessTable, u32, u32, i32, u3
     let pid = table.create_process().unwrap();
     table.get_mut(pid).unwrap().memory.install_group_linear_layout(InitialLayout { initial_pages: 4, maximum_pages: 64,
         brk_base: 3 * 65536, mmap_base: 4 * 65536, brk_limit: 64 * 65536, control_start: 0, control_end: 3 * 65536 }).unwrap();
+    table.join_memory_group_for_test(group, pid);
     let admission = table.prepare_process_memory_group(group, pid).unwrap();
     table.memory_groups().start(admission).unwrap();
     let mut host = MockHostIO::new();

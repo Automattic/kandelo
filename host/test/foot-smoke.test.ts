@@ -86,7 +86,6 @@ describe("foot — upstream terminal on cage + the ported font stack", () => {
           },
           { path: "/etc/fonts/fonts.conf", bytes: new TextEncoder().encode(FONTS_CONF), mode: 0o644 },
         ]),
-        experimentalMemoryGroup: SESSION_MEMORY_GROUP,
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
       });
@@ -106,7 +105,7 @@ describe("foot — upstream terminal on cage + the ported font stack", () => {
         const { exit: cageExit } = await host.spawnFromVfs(
           "/usr/bin/cage",
           ["cage", "--", "/usr/bin/foot", "--term=vt100", "--override=main.workers=0", "dash"],
-          { env: [...WLROOTS_ENV, "PATH=/usr/bin:/bin", "HOME=/root"], executionBackend: "memory-group" },
+          { env: [...WLROOTS_ENV, "PATH=/usr/bin:/bin", "HOME=/root"], memoryGroup: SESSION_MEMORY_GROUP },
         );
 
         // Keys reach foot only once cage has mapped its toplevel and

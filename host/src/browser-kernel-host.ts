@@ -3,8 +3,8 @@ import type { LinuxOptions } from "./linux/engine";
 import { browserLinuxEngine } from "./linux/browser-engine";
 import { startLinuxWorkerService } from "./linux/worker-service";
 import linuxWorkerUrl from "./linux/browser-worker.ts?worker&url";
-import { validateMemoryGroupUsage, type MemoryGroupUsage } from './memory-group-usage';
-import type { TrustedMemoryGroupOptions } from './grouped-session-runtime';
+import { validateMemoryGroupUsageList, type MemoryGroupUsage } from './memory-group-usage';
+import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from './memory-group-launch';
 import { deliverProcessGenerationEvent, type ProcessGenerationEvent } from "./process-generation-observation";
 export type { ProcessGenerationEvent } from "./process-generation-observation";
 import { ExchangeController, exchangeByteLimit } from "./exchange-controller";
@@ -117,8 +117,14 @@ const defaultPcmWorkletUrl = new URL(
 );
 
 export interface BrowserKernelOptions {
-  /** Experimental opt-in for compatible trusted memory-group artifacts only. */
-  experimentalMemoryGroup?: TrustedMemoryGroupOptions;
+  /**
+   * The machine's memory-group budget: how many bytes all groups together
+   * may reserve, and how many groups may exist. The kernel creates groups,
+   * sizes them and decides who is a member; the embedder only provisions
+   * this total, the way a virtual machine is given its RAM size. Defaults
+   * to the selected memory profile's budget.
+   */
+  memoryGroups?: MemoryGroupMachineOptions;
   /**
    * Where the deployment serves `kandelo_gpu_executor32.wasm`, the kgpu GPU
    * worker's executor. Without it the machine has no renderer and kgpu
@@ -950,7 +956,10 @@ export class BrowserKernel {
           requireExistingRootfsPersistence: opts.requireExistingRootfsPersistence,
           workerEntryUrl,
           config: {
-            experimentalMemoryGroup: this.options.experimentalMemoryGroup === undefined ? undefined : { ...this.options.experimentalMemoryGroup },
+            memoryGroups: {
+              totalBytes: this.options.memoryGroups?.totalBytes ?? this.memoryProfile.memoryGroupTotalBytes,
+              maximumGroups: this.options.memoryGroups?.maximumGroups ?? this.memoryProfile.memoryGroupMaximumGroups,
+            },
             gpuExecutorUrl: this.options.gpuExecutorUrl,
             ...(this.options.gpuTestHooks === undefined ? {} : { gpuTestHooks: { ...this.options.gpuTestHooks } }),
             ...(this.options.displayPort === undefined ? {} : { displayPort: this.options.displayPort }),
@@ -1086,7 +1095,8 @@ export class BrowserKernel {
     programBytes: ArrayBuffer,
     argv: string[],
     options?: {
-      executionBackend?: "ordinary" | "memory-group";
+      /** Start this root in a memory group; see `MemoryGroupLaunch`. */
+      memoryGroup?: MemoryGroupLaunch;
       env?: string[];
       cwd?: string;
       stdin?: Uint8Array;
@@ -1109,7 +1119,7 @@ export class BrowserKernel {
 
     const pid = await this.request(requestId, {
       type: "spawn",
-      executionBackend: options?.executionBackend,
+      ...(options?.memoryGroup === undefined ? {} : { memoryGroup: options.memoryGroup }),
       requestId,
       programBytes: bytesToSend,
       argv,
@@ -1152,7 +1162,8 @@ export class BrowserKernel {
     programPath: string,
     argv: string[],
     options?: {
-      executionBackend?: "ordinary" | "memory-group";
+      /** Start this root in a memory group; see `MemoryGroupLaunch`. */
+      memoryGroup?: MemoryGroupLaunch;
       ownedJob?: { id: string; timeoutMs: number };
       env?: string[];
       cwd?: string;
@@ -1169,7 +1180,7 @@ export class BrowserKernel {
     const pid = await this.request(requestId, {
       type: "spawn",
       ownedJob: options?.ownedJob,
-      executionBackend: options?.executionBackend,
+      ...(options?.memoryGroup === undefined ? {} : { memoryGroup: options.memoryGroup }),
       requestId,
       programPath,
       argv,
@@ -1245,9 +1256,11 @@ export class BrowserKernel {
    * group. Null means no group has been created; this never reserves memory.
    * Physical extent is capacity, not resident memory or per-process usage.
    * Rejects with EAGAIN if the guest allocator is busy; callers may retry. */
-  async getMemoryGroupUsage(): Promise<MemoryGroupUsage | null> {
+  /** One copied record per live memory group, in the kernel's id order, or
+   * an empty list. A read creates nothing. */
+  async getMemoryGroupUsage(): Promise<readonly MemoryGroupUsage[]> {
     const requestId = this.nextRequestId++;
-    return validateMemoryGroupUsage(await this.request(requestId, {
+    return validateMemoryGroupUsageList(await this.request(requestId, {
       type: "get_memory_group_usage", requestId,
     }));
   }

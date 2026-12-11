@@ -906,8 +906,8 @@ deleted the bridge. The items below are what the switch left open.
 
 **The problem.** Every GL program on a machine can read and write the
 memory of every other GL program there, and of the compositor, the
-terminals and whatever they start. kgpu serves only memory-group
-programs, a machine has one memory group, and its members share one
+terminals and whatever they start. kgpu serves only the members of the one
+memory group created with the GPU attribute, and they share one
 physical `WebAssembly.Memory`. Translation enforces program semantics; it
 is not a security boundary
 ([shared memory groups](shared-memory-groups.md#purpose-and-trust),
@@ -1008,13 +1008,17 @@ loses its registration, and fix the owning layer.
 
 ### Start GL programs from an ordinary terminal
 
-A GL program typed in an ordinary terminal fails `eglInitialize` with the
-driver's one `EOPNOTSUPP` line, because the driver serves only
-memory-group processes and exec does not admit a program into a group.
-The old GL stack ran such programs on ordinary machines, so this is a
-loss users can see (maintainer decision M3). Let exec of a program that
-has a grouped output join the machine's memory group, decided in
-`runtime-core`, with Node and browser tests.
+A GL program typed by its name in an ordinary terminal fails
+`eglInitialize` with the driver's one `EOPNOTSUPP` line, because the
+driver serves only processes in the memory group that has the GPU and a
+plain exec stays outside every group. The old GL stack ran such programs
+on ordinary machines, so this is a loss users can see (maintainer
+decision M3). A user can start one with `kandelo-memgroup`: `-n display
+-- PROGRAM` joins the display group while it lives, and `--name display
+--create --memory 512M --gpu -- PROGRAM` creates it when it does not.
+What remains is starting it with no prefix: a decision in `runtime-core`
+that an exec of a program built for the GPU asks for the machine's GPU
+group, with Node and browser tests.
 
 ### Revive labwc
 
@@ -1083,8 +1087,8 @@ are skipped: their compositor and clients make dumb buffers, which a
 display machine gives only to memory-group processes, and `wayland-demo`
 has no grouped output. Add grouped outputs to `wayland-demo` and the
 `scripts/build-programs.sh` fixtures they run, then convert the smokes to
-grouped launches as the Cage and Sway smokes were (`groupedProgram`,
-`executionBackend: "memory-group"`). mako, Waybar, Quickshell, qtgallery
+grouped launches as the Cage and Sway smokes were (`groupedProgram`, and a
+`memoryGroup` launch attribute naming the display group). mako, Waybar, Quickshell, qtgallery
 and kclipd need the same.
 
 ### Reduce per-Worker memory

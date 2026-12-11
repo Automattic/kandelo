@@ -1200,12 +1200,21 @@ fn exec_image_length(handle: i64, source: &WasmStat) -> Result<u64, Errno> {
     else { Ok(source.st_size) }
 }
 
+/// The credentials the committed image runs with.
+///
+/// `grouped` is whether the image is a grouped build, which commits only
+/// into a memory group. Set-user-ID and set-group-ID bits are ignored for
+/// it: every member of the group can read and write the image's memory, so
+/// credentials gained there would be shared with the members, not held by
+/// the program. Linux ignores the bits for the same reason when a process
+/// is traced, and on a `nosuid` mount.
 fn proposed_credentials(
     proc: &Process,
     target: &PreparedExecTarget,
+    grouped: bool,
 ) -> Result<crate::credentials::Credentials, Errno> {
     let mut candidate = proc.credentials().clone();
-    if !target.is_script()? {
+    if !grouped && !target.is_script()? {
         let proposal = crate::syscalls::propose_set_id_transition(target.stat(), target.statfs());
         if let Some(uid) = proposal.effective_uid {
             candidate.euid = uid;
@@ -1231,7 +1240,6 @@ fn finish_commit(
         .checked_add(1)
         .ok_or(Errno::EOVERFLOW)?;
     revalidate(proc, host, &target)?;
-    let credentials = proposed_credentials(proc, &target)?;
     // Read the data model of the image that is about to replace this address
     // space, BEFORE the point of no return below, so a target whose bytes are
     // unreadable or drifted fails the exec outright instead of committing an
@@ -1239,6 +1247,7 @@ fn finish_commit(
     let image = target.observed_bytes()?;
     let image_pointer_width = wasm_artifact::detect_pointer_width(image);
     let grouped_artifact = crate::group_layout::Artifact::read(image).ok();
+    let credentials = proposed_credentials(proc, &target, grouped_artifact.is_some())?;
     // The outgoing image still needs its own held-mutex list during teardown.
     // Reserve a fresh head before committing so ENOMEM leaves that image live.
     let psync_head = wasm_artifact::program_extensions::declares_psync(image)

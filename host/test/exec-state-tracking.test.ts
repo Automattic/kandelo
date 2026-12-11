@@ -2586,6 +2586,13 @@ function createWorker(overrides: Record<string, unknown>): any {
       exports[name] = vi.fn(() => 0);
     }
   }
+  // The kernel's launch decisions: no memory group, the ordinary backend.
+  if (!Object.prototype.hasOwnProperty.call(suppliedExports, "kernel_memory_group_launch_target")) {
+    exports.kernel_memory_group_launch_target = vi.fn(() => 0n);
+  }
+  if (!Object.prototype.hasOwnProperty.call(suppliedExports, "kernel_exec_target_backend")) {
+    exports.kernel_exec_target_backend = vi.fn(() => 0);
+  }
 
   const kernelMemory = overrides.kernelMemory instanceof WebAssembly.Memory
     ? overrides.kernelMemory

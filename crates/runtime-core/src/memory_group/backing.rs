@@ -62,6 +62,19 @@ impl MemoryGroups {
         Ok(())
     }
 
+    /// Granules of the budget currently allocated, or zero before the
+    /// group's backing exists.
+    pub fn storage_allocated_pages(&mut self, group: MemoryGroupId, host: &mut dyn HostIO) -> Result<u32, Errno> {
+        self.snapshot(group)?;
+        let Ok(store) = self.storage_mut(group) else { return Ok(0) };
+        let snapshot = store.snapshot(&mut HostMemory { resource: store.resource(), host })?;
+        let index = wasm_posix_shared::group_storage::SNAPSHOT_FIELDS
+            .iter()
+            .position(|name| *name == "allocatedPages")
+            .expect("storage snapshot reports allocated pages");
+        Ok(snapshot[index])
+    }
+
     pub fn sweep_storage_objects(&mut self, group: MemoryGroupId, host: &mut dyn HostIO) -> Result<u32, Errno> {
         let store = self.storage_mut(group)?;
         store.sweep_objects(&mut HostMemory { resource: store.resource(), host })
@@ -208,6 +221,16 @@ impl MemoryGroups {
                 host,
             })?;
         Ok(lease.serial)
+    }
+
+    /// Whether `group` has its backing yet.
+    pub fn has_storage(&self, group: MemoryGroupId) -> bool {
+        self.groups.get(&group.0).is_some_and(|group| group.storage.is_some())
+    }
+
+    /// The resource the kernel issued for `group`'s backing.
+    pub fn storage_resource(&self, group: MemoryGroupId) -> Result<u64, Errno> {
+        Ok(self.storage(group)?.resource())
     }
 
     pub(crate) fn storage(&self, group: MemoryGroupId) -> Result<&Storage, Errno> {

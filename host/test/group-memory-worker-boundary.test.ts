@@ -13,6 +13,7 @@ import { retryKernelEntryResult } from '../src/kernel-entry-retry';
 import { DeferredWorkerHandle } from '../src/deferred-worker-handle';
 import { MockWorkerHandle } from '../src/worker-adapter';
 import { GroupMemoryStorageRefusal, GroupMemoryTransport } from '../src/group-memory-transport';
+import { fixtureMemoryGroup } from './support/fixture-memory-group';
 
 // The actual Rust kernel owns allocation and lifecycle here. The test-only
 // bridge installs its exact gate/scratch on the host worker; no fake owner or
@@ -28,10 +29,12 @@ async function harness() {
   const worker = createCentralizedKernelWorkerTestDouble({ config, io });
   worker.testAuthority.replaceKernelForScratchBoundaryTest(kernel);
   worker.testAuthority.initializeKernelForTest({ instance, gate: access.gate, mainScratch: scratch });
-  expect(worker.configureMemoryGroups(32, 1)).toBe(0);
-  const group = worker.createMemoryGroup(32, 8, 16); expect(group).toBeGreaterThan(0);
-  expect(worker.createMemoryGroupBacking(group)).toBe(0);
+  // The kernel creates the group, and the process joins it before its image.
+  const { group, join } = await fixtureMemoryGroup(worker,
+    { name: 'boundary', memoryBytes: 32 * 65536, maximumProcesses: 8, maximumTasks: 16 });
+  expect(worker.ensureMemoryGroupBacking(group)).toBe(0);
   const pid = worker.createProcess(CAPTURED_STDIO);
+  await join(pid);
   const receipt = worker.prepareMemoryGroupProcess(group, pid);
   if (typeof receipt === 'number') throw Error(`Admission refused: ${receipt}`);
   const handle = worker.prepareMemoryGroupImage(receipt, { initialVirtualPages: 4, maximumVirtualPages: 16, scratchBytes: 65536 });

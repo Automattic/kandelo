@@ -64,7 +64,6 @@ test('egl_image_shares_a_kgpu_bo_between_processes', async ({ page }, info) => {
         // is presented yet (slice 5 Task 8b), so the sink end stays idle.
         const display = new MessageChannel();
         const host = new BrowserKernel({
-            experimentalMemoryGroup: { maximumPages: 512 },
             gpuExecutorUrl: `/@fs${out}/kandelo_gpu_executor32.wasm`,
             displayPort: display.port1,
             onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
@@ -74,7 +73,7 @@ test('egl_image_shares_a_kgpu_bo_between_processes', async ({ page }, info) => {
         try {
             await host.initFromOwnedImage({ kernelWasm: kernel, vfsImage: image });
             const child = await host.spawnFromVfs('/bin/kgpu-egl-image', ['/bin/kgpu-egl-image'],
-                { executionBackend: 'memory-group', stdin: new Uint8Array() });
+                { memoryGroup: { create: { name: 'display', memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true }, stdin: new Uint8Array() });
             const code = await child.exit;
             return { code, stdout, stderr, diagnostics };
         } finally {

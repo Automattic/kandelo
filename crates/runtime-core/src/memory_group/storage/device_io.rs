@@ -220,6 +220,7 @@ impl Storage {
     /// already released (or never issued) has nothing left to release.
     pub(in crate::memory_group) fn device_unpin(&mut self, pin: DevicePinId) {
         self.device_pins.remove(&pin.0);
+        crate::memory_group::note_storage_released();
     }
 
     /// Distinct frames held by any device pin.

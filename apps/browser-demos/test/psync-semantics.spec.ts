@@ -20,15 +20,15 @@ test.afterAll(() => {
   if (directory) rmSync(directory, { recursive: true, force: true });
 });
 
-for (const executionBackend of ["ordinary", "memory-group"] as const) {
-  test(`process-shared synchronization in the ${executionBackend} backend`, async ({ page, browserName }, info) => {
-    const grouped = executionBackend === "memory-group";
+for (const backend of ["ordinary", "memory-group"] as const) {
+  test(`process-shared synchronization in the ${backend} backend`, async ({ page, browserName }, info) => {
+    const grouped = backend === "memory-group";
     test.skip(grouped && browserName === "webkit", "Grouped WebKit is experimental and outside this test matrix");
     test.setTimeout(300_000);
     const pageErrors: string[] = [];
     page.on("pageerror", error => pageErrors.push(error.message));
     await page.goto(`/@fs${directory}/index.html`);
-    const result = await page.evaluate(async ({ repository, directory, executionBackend, program, undeclared, rejected }) => {
+    const result = await page.evaluate(async ({ repository, directory, backend, program, undeclared, rejected }) => {
       const { BrowserKernel } = await import(`/@fs${repository}/host/src/browser-kernel-host.ts`);
       const { describeWasmArtifactPolicyFailures } = await import(`/@fs${repository}/host/src/constants.ts`);
       const [kernelWasm, vfsImage] = await Promise.all(["kernel.wasm", "rootfs.vfs"].map(async asset => {
@@ -36,15 +36,12 @@ for (const executionBackend of ["ordinary", "memory-group"] as const) {
         if (!response.ok) throw Error(`Could not load ${asset}: ${response.status}`);
         return response.arrayBuffer();
       }));
-      const grouped = executionBackend === "memory-group";
+      const grouped = backend === "memory-group";
       let stdout = "", stderr = "";
       const diagnostics: unknown[] = [];
       const decoder = new TextDecoder();
       const host = new BrowserKernel({
         maxMemoryPages: 1024, kernelMaxPages: 1024,
-        ...(grouped ? {
-          experimentalMemoryGroup: { maximumPages: 2048, maximumProcesses: 8, maximumTasks: 16 },
-        } : {}),
         onStdout: (bytes: Uint8Array) => { stdout += decoder.decode(bytes); },
         onStderr: (bytes: Uint8Array) => { stderr += decoder.decode(bytes); },
         onHostDiagnostic: (event: unknown) => diagnostics.push(event),
@@ -66,14 +63,20 @@ for (const executionBackend of ["ordinary", "memory-group"] as const) {
         }
         const probe = await host.spawnFromVfs(undeclared, [undeclared]);
         const undeclaredExit = await probe.exit;
-        const guest = await host.spawnFromVfs(program, [program], {
-          executionBackend,
-        });
+        const guest = await host.spawnFromVfs(program, [program], grouped ? {
+          memoryGroup: { create: { memoryBytes: 2048 * 65536, maximumProcesses: 8, maximumTasks: 16 } },
+        } : {});
         const exitCode = await guest.exit;
-        const group = grouped ? await host.getMemoryGroupUsage() : null;
-        return { exitCode, undeclaredExit, stdout, stderr, diagnostics, group };
+        // The group ends with its last member; its retirement follows the
+        // exit, so wait for the machine to list no group.
+        let groups = await host.getMemoryGroupUsage();
+        for (const deadline = Date.now() + 10_000; groups.length > 0 && Date.now() < deadline;) {
+          await new Promise(resolve => setTimeout(resolve, 20));
+          groups = await host.getMemoryGroupUsage();
+        }
+        return { exitCode, undeclaredExit, stdout, stderr, diagnostics, groups: groups.length };
       } finally { await host.destroy(); }
-    }, { repository, directory, executionBackend, program: PSYNC_GUEST_PATH, undeclared: PSYNC_UNDECLARED_PATH, rejected: PSYNC_REJECTED });
+    }, { repository, directory, backend, program: PSYNC_GUEST_PATH, undeclared: PSYNC_UNDECLARED_PATH, rejected: PSYNC_REJECTED });
 
     writeFileSync(info.outputPath("result.json"), JSON.stringify(result, null, 2) + "\n");
     expect(result.undeclaredExit).toBe(0);
@@ -82,6 +85,6 @@ for (const executionBackend of ["ordinary", "memory-group"] as const) {
     expect(result.stderr).toBe("");
     expect(result.diagnostics).toEqual([]);
     expect(pageErrors).toEqual([]);
-    if (grouped) expect(result.group?.admission.tasks).toBe(0);
+    expect(result.groups).toBe(0);
   });
 }

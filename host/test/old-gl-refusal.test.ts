@@ -18,6 +18,7 @@ import { ensureDirRecursive } from "../../images/vfs/scripts/vfs-image-helpers";
 import { resolveBinary } from "../src/binary-resolver";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { sharedMemoryProgramPath } from "../src/shared-memory-program";
+import { DISPLAY_GROUP, TEST_MEMORY_GROUPS } from "./support/memory-group";
 
 const repository = fileURLToPath(new URL("../../", import.meta.url));
 const FROZEN = fileURLToPath(new URL("./fixtures/frozen/old-stack-gl-context.wasm", import.meta.url));
@@ -65,21 +66,22 @@ describe("old-stack GL after the Rust GPU switch", () => {
       rootfsImage: await refusalImage(ordinary),
       maxPages: 2048,
       kernelMaxPages: 1024,
-      experimentalMemoryGroup: { maximumPages: 2048, maximumProcesses: 8, maximumTasks: 16 },
+      memoryGroups: TEST_MEMORY_GROUPS,
       onStdout: append(stdout),
       onStderr: append(stderr),
     });
     try {
       await host.init();
       const pids: number[] = [];
-      for (const executionBackend of ["ordinary", "memory-group"] as const) {
+      for (const backend of ["ordinary", "memory-group"] as const) {
         const started = Date.now();
-        const run = await host.spawnFromVfs(PROGRAM, [PROGRAM], { executionBackend });
+        const run = await host.spawnFromVfs(PROGRAM, [PROGRAM],
+          backend === "memory-group" ? { memoryGroup: DISPLAY_GROUP } : {});
         const status = await run.exit;
-        expect(Date.now() - started, executionBackend).toBeLessThan(30_000);
+        expect(Date.now() - started, backend).toBeLessThan(30_000);
         // libEGL reports the refused GLIO_INIT and eglInitialize fails: the
         // program's own failure exit, not a signal or a hang.
-        expect(status, `${executionBackend}: ${stderr.get(run.pid)}`).toBe(1);
+        expect(status, `${backend}: ${stderr.get(run.pid)}`).toBe(1);
         expect(stderr.get(run.pid)).toContain("GLIO_INIT(op_version=18) failed: errno=19");
         expect(stdout.get(run.pid) ?? "").toBe("");
         pids.push(run.pid);

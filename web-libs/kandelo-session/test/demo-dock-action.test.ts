@@ -101,9 +101,9 @@ describe("image-owned dock actions", () => {
 });
 
 describe("runDemoDockAction", () => {
-  // These actions draw on the framebuffer (the default), so no
-  // terminal-backend check applies (the KMS path is in
-  // machine-display.test.ts).
+  // These actions draw on the framebuffer (the default), so each restart is
+  // an ordinary command at the terminal's shell (the KMS path, which runs
+  // it in the machine's memory group, is in machine-display.test.ts).
   const BASE_HOST = {};
   it("does not interrupt TTY1 for an activity without its own stop handler", async () => {
     const interruptShellForeground = vi.fn(async () => {});
@@ -126,6 +126,7 @@ describe("runDemoDockAction", () => {
     const host = { ...BASE_HOST, dispatchShellCommand } as unknown as KernelHost;
     await runDemoDockAction(host, ACTION, { terminalPath: "/dev/pts/3", stop: async () => {} });
     expect(dispatchShellCommand).toHaveBeenCalledWith(ACTION.restart, expect.objectContaining({ path: "/dev/pts/3" }));
+    expect(dispatchShellCommand).toHaveBeenCalledWith(ACTION.restart, expect.not.objectContaining({ memoryGroup: expect.anything() }));
   });
   it("interrupts the foreground program before dispatching the restart", async () => {
     const calls: string[] = [];

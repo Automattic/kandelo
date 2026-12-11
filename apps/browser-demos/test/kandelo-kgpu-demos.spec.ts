@@ -76,14 +76,17 @@ function coloredPixels(pixels: number[]): number {
   return count;
 }
 
-/** The memory group's admission counters from Internals' Config tab. */
+/** The display group's admission counters from Internals' Config tab. The
+ * rows are `kandelo.memory_group.<id>.<section>.<counter>`, one block per
+ * live group; this machine has the one. */
 async function groupProcesses(page: Page): Promise<number> {
   await setInternalsOpen(page, true);
   await page.getByRole("tab", { name: "Procs", exact: true }).click();
   await page.getByRole("tab", { name: "Config", exact: true }).click();
   const read = () => page.locator(".ktable tbody tr").evaluateAll(rows => Object.fromEntries(rows.flatMap(row => {
     const cells = row.querySelectorAll("td"), name = cells[0]?.textContent ?? "";
-    return cells.length === 2 && name.startsWith("kandelo.memory_group.") ? [[name.slice(21), cells[1]!.textContent ?? ""]] : [];
+    return cells.length === 2 && name.startsWith("kandelo.memory_group.")
+      ? [[name.slice(21).replace(/^\d+\./, ""), cells[1]!.textContent ?? ""]] : [];
   })));
   let processes = 0;
   await expect.poll(async () => (processes = Number((await read())["admission.processes"] ?? 0)), { timeout: 30_000 })
@@ -256,8 +259,8 @@ for (const profile of ["modeset", "sdl2", "freeciv", "scummvm"]) {
 
 // Slice 6 review I2: a framebuffer Activity on a display machine. fbdoom
 // draws on /dev/fb0 with no GL and has no grouped output, so the display
-// machine starts it ordinary (`launchBackendOnMachine` groups only KMS
-// launches); grouped, its exec failed with ENOEXEC.
+// machine starts it ordinary (`launchesInMemoryGroup` groups only KMS
+// launches); asked to start in a group, it would be refused.
 test("a framebuffer Activity runs on a kgpu display machine", async ({ page }) => {
   test.setTimeout(600_000);
   const pageErrors: string[] = [];
@@ -311,14 +314,14 @@ test("the shell after the Freeciv client quits is ordinary", async ({ page }) =>
   await expect(display).toHaveAttribute("data-kms-owner-pid", "0");
   await expect.poll(() => page.locator(".kshell-host:visible .xterm-rows").first().textContent(), { timeout: 60_000 })
     .toMatch(/maker@[^:\s]+:[^\r\n]*\$\s*$/);
-  // findutils has no grouped output: in a grouped terminal its exec failed
-  // with ENOEXEC (Task 9).
+  // findutils has no grouped output. Every terminal is ordinary, so it
+  // runs here as it does on any machine.
   const listing = await runTerminalCommand(page, "find /usr/share -maxdepth 1 > /tmp/share-list && wc -l < /tmp/share-list");
   expect(Number(listing.output.trim().split(/\s+/).pop())).toBeGreaterThan(1);
   const client = await runTerminalCommand(page,
     "status=0; freeciv 2>&1 || status=$?; printf 'freeciv exit %s\\n' \"$status\"", /freeciv exit \d+/);
-  expect(client.output).toContain("kandelo-gl: eglInitialize: the GPU serves only memory-group programs, and this process is not one (EOPNOTSUPP); "
-    + "on a kgpu display computer, start it from the dock or with `kandelo-page-terminal --display=kms COMMAND`");
+  expect(client.output).toContain("kandelo-gl: eglInitialize: the GPU serves only programs in the memory group that has it, and this process is not in that group (EOPNOTSUPP); "
+    + "on a kgpu display computer, start it from the dock, with `kandelo-page-terminal --display=kms COMMAND`, or with `kandelo-memgroup` in that group");
   // The terminal's rows join without newlines, so count the prefix.
   expect(client.output.split("kandelo-gl: ")).toHaveLength(2);
   await expect(display).toHaveAttribute("data-kms-owner-pid", "0");

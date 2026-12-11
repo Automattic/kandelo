@@ -310,52 +310,80 @@ function makeVfs(
 // ── LiveKernelHost ─────────────────────────────────────────────────────
 
 describe("LiveKernelHost: optional memory-group inspection", () => {
+  const MiB = 1024 * 1024;
   const snapshot = () => validateMemoryGroupUsage({
-    admission: { group: 7, maximumPages: 8192, maximumProcesses: 100, maximumTasks: 200,
+    admission: { group: 7, maximumBytes: 512 * MiB, maximumProcesses: 100, maximumTasks: 200,
       processes: 4, tasks: 5, quarantinedTasks: 1, backings: 1, images: 4, accepting: true },
     backing: { group: 7, images: 3, replicas: 8, exposedReplicas: 2, quarantinedReplicas: 1,
-      allocatedPages: 96, pendingWaitDrains: 1, nativeObservers: 2, mappingStagingBytes: 1024,
-      retainedMappingReferences: 6, sharedObjects: 1, sharedPages: 4, sharedImageReferences: 5,
-      maximumPages: 8192, highWaterPages: 120, physicalExtentPages: 128,
+      allocatedBytes: 6 * MiB, pendingWaitDrains: 1, nativeObservers: 2, mappingStagingBytes: 1024,
+      retainedMappingReferences: 6, sharedObjects: 1, sharedBytes: 262144, sharedImageReferences: 5,
+      maximumBytes: 512 * MiB, highWaterBytes: 7 * MiB, physicalExtentBytes: 8 * MiB,
       pausedImages: 1, unacknowledgedReplicas: 1, waitQueueLock: 0, waitQueueNodes: 2,
-      pendingCompletions: 1, devicePinnedFrames: 0 },
+      pendingCompletions: 1, devicePinnedBytes: 0 },
   })!;
 
   it("reads unique group counters only on request and leaves SDK snapshots unchanged", async () => {
     const usage = snapshot();
-    const inspect = vi.fn().mockResolvedValue(usage);
+    const inspect = vi.fn().mockResolvedValue([usage]);
     const host = new LiveKernelHost();
     host.attachKernel({ getMemoryGroupUsage: inspect });
     expect(inspect).not.toHaveBeenCalled();
     const values = Object.fromEntries((await host.getKernelState()).map(row => [row.k, row.v]));
     expect(values).toMatchObject({
-      "kandelo.memory_group.pageBytes": "65536",
-      "kandelo.memory_group.admission.group": "7",
-      "kandelo.memory_group.admission.accepting": "true",
-      "kandelo.memory_group.backing.allocatedPages": "96",
-      "kandelo.memory_group.backing.sharedPages": "4",
-      "kandelo.memory_group.backing.sharedImageReferences": "5",
-      "kandelo.memory_group.backing.physicalExtentPages": "128",
-      "kandelo.memory_group.backing.mappingStagingBytes": "1024",
+      "kandelo.memory_group.count": "1",
+      "kandelo.memory_group.7.admission.group": "7",
+      "kandelo.memory_group.7.admission.accepting": "true",
+      "kandelo.memory_group.7.admission.maximumBytes": String(512 * MiB),
+      "kandelo.memory_group.7.backing.allocatedBytes": String(6 * MiB),
+      "kandelo.memory_group.7.backing.sharedBytes": "262144",
+      "kandelo.memory_group.7.backing.sharedImageReferences": "5",
+      "kandelo.memory_group.7.backing.physicalExtentBytes": String(8 * MiB),
+      "kandelo.memory_group.7.backing.mappingStagingBytes": "1024",
     });
     expect(inspect).toHaveBeenCalledTimes(1);
-    values["kandelo.memory_group.backing.sharedPages"] = "999";
-    expect(usage.backing?.sharedPages).toBe(4);
-    inspect.mockResolvedValueOnce({ ...usage, backing: null });
+    values["kandelo.memory_group.7.backing.sharedBytes"] = "999";
+    expect(usage.backing?.sharedBytes).toBe(262144);
+    inspect.mockResolvedValueOnce([{ ...usage, backing: null }]);
     const fresh = await host.getKernelState();
-    expect(fresh).toContainEqual({ k: "kandelo.memory_group.backing", v: "unallocated" });
-    expect(fresh.some(row => row.k === "kandelo.memory_group.backing.sharedPages")).toBe(false);
+    expect(fresh).toContainEqual({ k: "kandelo.memory_group.7.backing", v: "unallocated" });
+    expect(fresh.some(row => row.k === "kandelo.memory_group.7.backing.sharedBytes")).toBe(false);
+    // Every size is in bytes: no row states a page count or a page size.
+    expect(fresh.filter(row => /page/i.test(row.k))).toEqual([]);
   });
 
-  it("adds no group rows when the attached host has no opted-in group", async () => {
+  // Each live group keeps its own counters under its kernel id: none are
+  // merged, summed, or dropped in favour of the first.
+  it("lists every live group's counters under its own id", async () => {
+    const first = snapshot();
+    const second = validateMemoryGroupUsage({
+      admission: { ...first.admission, group: 9, maximumBytes: 64 * MiB, processes: 2, tasks: 2, quarantinedTasks: 0 },
+      backing: null,
+    })!;
     const host = new LiveKernelHost();
-    host.attachKernel({ getMemoryGroupUsage: async () => null });
+    host.attachKernel({ getMemoryGroupUsage: async () => [first, second] });
+    const rows = await host.getKernelState();
+    const values = Object.fromEntries(rows.map(row => [row.k, row.v]));
+    expect(values).toMatchObject({
+      "kandelo.memory_group.count": "2",
+      "kandelo.memory_group.7.admission.processes": "4",
+      "kandelo.memory_group.7.admission.maximumBytes": String(512 * MiB),
+      "kandelo.memory_group.7.backing.allocatedBytes": String(6 * MiB),
+      "kandelo.memory_group.9.admission.processes": "2",
+      "kandelo.memory_group.9.admission.maximumBytes": String(64 * MiB),
+      "kandelo.memory_group.9.backing": "unallocated",
+    });
+    expect(new Set(rows.map(row => row.k)).size).toBe(rows.length);
+  });
+
+  it("adds no group rows when the attached machine has no live group", async () => {
+    const host = new LiveKernelHost();
+    host.attachKernel({ getMemoryGroupUsage: async () => [] });
     expect((await host.getKernelState()).some(row => row.k.startsWith("kandelo.memory_group"))).toBe(false);
   });
 
   it("surfaces a busy allocator instead of reusing a preceding snapshot", async () => {
     const error = new Error("Memory-group inspection refused: EAGAIN");
-    const inspect = vi.fn().mockResolvedValueOnce(snapshot()).mockRejectedValueOnce(error);
+    const inspect = vi.fn().mockResolvedValueOnce([snapshot()]).mockRejectedValueOnce(error);
     const host = new LiveKernelHost();
     host.attachKernel({ getMemoryGroupUsage: inspect });
     await host.getKernelState();
@@ -363,7 +391,7 @@ describe("LiveKernelHost: optional memory-group inspection", () => {
   });
 
   it("rejects an old machine's late counters after kernel replacement", async () => {
-    let finish!: (value: ReturnType<typeof snapshot>) => void;
+    let finish!: (value: ReturnType<typeof snapshot>[]) => void;
     let start!: () => void;
     const started = new Promise<void>(resolve => { start = resolve; });
     const host = new LiveKernelHost();
@@ -374,7 +402,7 @@ describe("LiveKernelHost: optional memory-group inspection", () => {
     const pending = host.getKernelState();
     await started;
     host.attachKernel({});
-    finish(snapshot());
+    finish([snapshot()]);
     await expect(pending).rejects.toThrow("Kernel changed during state inspection");
   });
 });
@@ -1920,7 +1948,6 @@ const LOGIN_SESSION_POLICY = {
 } satisfies TerminalSessionPolicy;
 
 type TerminalSpawn = {
-  executionBackend?: "ordinary" | "memory-group";
   pid: number;
   programPath: string;
   argv: string[];
@@ -1954,7 +1981,6 @@ function terminalSessionHarness(
       const pid = nextPid++;
       spawns.push({
         pid,
-        executionBackend: options?.executionBackend,
         programPath,
         argv: argv.slice(),
         uid: options?.uid,
@@ -1994,7 +2020,7 @@ function terminalSessionHarness(
       cmdline: "login",
     }))),
   };
-  const host = new LiveKernelHost({ kernel, status: "running" });
+  const host = new LiveKernelHost({ kernel, status: "running", memoryGroup: { name: "display", memory: "512M", gpu: true } });
   host.setTerminalSessionPolicy(policy);
 
   return {
@@ -2032,17 +2058,32 @@ describe("LiveKernelHost: supervised terminal sessions", () => {
     vi.useRealTimers();
   });
 
-  it("selects grouped execution only for an explicit fresh terminal and keeps it across restart", async () => {
+  // Every terminal's login starts as the policy gives it, at first and after
+  // it exits. A grouped launch is a line at the terminal's shell, so the
+  // user the login became runs the memory-group utility.
+  it("starts every terminal's login as itself and runs a grouped launch as a command at its shell", async () => {
     vi.useFakeTimers();
     const harness = terminalSessionHarness();
     await harness.host.attachPty("/dev/pts/0");
-    await harness.host.attachPty("/dev/pts/1", undefined, undefined, { executionBackend: "memory-group" });
-    expect(harness.spawns.map(s => s.executionBackend)).toEqual([undefined, "memory-group"]);
-    await expect(harness.host.attachPty("/dev/pts/0", undefined, undefined, { executionBackend: "memory-group" })).rejects.toThrow("cannot change");
+    await harness.host.attachPty("/dev/pts/1");
+    expect(harness.spawns.map(s => [s.programPath, s.argv, s.uid])).toEqual([
+      ["/bin/login", LOGIN_SESSION_POLICY.initial.argv, 0],
+      ["/bin/login", LOGIN_SESSION_POLICY.initial.argv, 0],
+    ]);
+    harness.output(2, "maker@localhost:~$ ");
+    await harness.host.dispatchShellCommand("/usr/bin/modeset", { path: "/dev/pts/1", memoryGroup: true });
+    const writes = vi.mocked(harness.kernel.ptyWrite).mock.calls.map(([pid, bytes]) => [pid, new TextDecoder().decode(bytes)]);
+    expect(writes).toEqual([
+      [2, "kandelo-memgroup --name display --create --memory 512M --gpu -- /bin/sh -c '/usr/bin/modeset'\n"],
+    ]);
+    expect(harness.spawns).toHaveLength(2);
     harness.exit(2);
     await settleTerminalSessionWork();
     await vi.advanceTimersByTimeAsync(300);
-    expect(harness.spawns[2].executionBackend).toBe("memory-group");
+    expect(harness.spawns[2]).toMatchObject({
+      programPath: "/bin/login",
+      argv: LOGIN_SESSION_POLICY.afterExit.argv,
+    });
     harness.host.detachKernel();
   });
 

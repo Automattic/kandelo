@@ -64,45 +64,54 @@ test('copies live group accounting and unique shared storage through the public 
             .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
         let stdout = '', stderr = ''; const diagnostics: unknown[] = [];
         const host = new BrowserKernel({ maxMemoryPages: 2048, kernelMaxPages: 1024,
-            experimentalMemoryGroup: { maximumPages: 2048, maximumProcesses: 4, maximumTasks: 8 },
             onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
             onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event) });
         try {
             await host.initFromOwnedImage({ kernelWasm: kernel, vfsImage: image });
             const initial = await host.getMemoryGroupUsage();
-            const child = await host.spawnFromVfs('/bin/inspection-grouped', ['inspection']);
+            const child = await host.spawnFromVfs('/bin/inspection-grouped', ['inspection'],
+                { memoryGroup: { create: { memoryBytes: 2048 * 65536, maximumProcesses: 4, maximumTasks: 8 } } });
             const deadline = performance.now() + 30000;
             while (!stdout.includes('inspection-ready')) {
                 if (performance.now() >= deadline) throw Error('Inspection fixture readiness: ' + stderr);
                 await new Promise(resolve => setTimeout(resolve, 10));
             }
-            const live = await host.getMemoryGroupUsage();
+            const groups = await host.getMemoryGroupUsage();
+            const live = groups[0];
             const liveSnapshot = JSON.parse(JSON.stringify(live));
-            const reread = await host.getMemoryGroupUsage();
-            const frozen = Object.isFrozen(live) && Object.isFrozen(live!.admission) && Object.isFrozen(live!.backing);
+            const reread = (await host.getMemoryGroupUsage())[0];
+            const frozen = groups.length === 1 && Object.isFrozen(groups) && Object.isFrozen(live)
+                && Object.isFrozen(live!.admission) && Object.isFrozen(live!.backing);
             host.appendStdinData(child.pid, new TextEncoder().encode('x'));
             const code = await child.exit;
-            const retired = await host.getMemoryGroupUsage();
+            // The group ends with its last member. Its retirement follows
+            // the exit, so wait for the machine to list no group.
+            let retired = await host.getMemoryGroupUsage();
+            for (const until = performance.now() + 10000; retired.length > 0 && performance.now() < until;) {
+                await new Promise(resolve => setTimeout(resolve, 20));
+                retired = await host.getMemoryGroupUsage();
+            }
             const rootRecord = await host.readFileFromVfs(`/proc/${child.pid}/stat`);
             return { initial, live, liveSnapshot, reread, frozen, code, retired, rootRecord, stdout, stderr, diagnostics };
         } finally { await host.destroy(); }
     }, { root, out });
     writeFileSync(info.outputPath('result.json'), JSON.stringify({ engine: info.project.name, inputs, result, pageErrors }, null, 2) + '\n');
-    expect(result.initial).toBeNull();
-    expect(result.live?.admission).toMatchObject({ maximumPages: 2048, maximumProcesses: 4, maximumTasks: 8,
+    expect(result.initial).toEqual([]);
+    expect(result.live?.admission).toMatchObject({ maximumBytes: 2048 * 65536, maximumProcesses: 4, maximumTasks: 8,
         processes: 1, tasks: 1, images: 1, quarantinedTasks: 0 });
-    expect(result.live?.backing).toMatchObject({ images: 1, replicas: 1, sharedObjects: 1, sharedPages: 2, sharedImageReferences: 1 });
+    expect(result.live?.backing).toMatchObject({ images: 1, replicas: 1, sharedObjects: 1, sharedBytes: 2 * 65536, sharedImageReferences: 1 });
     // Each read is a new point-in-time snapshot: the blocked read can acquire a
     // pending completion between replies. Earlier copied state must stay intact,
     // while both snapshots describe the same live group and shared storage.
     expect(result.live).toEqual(result.liveSnapshot);
     expect(result.reread?.admission).toEqual(result.live?.admission);
-    expect(result.reread?.backing).toMatchObject({ images: 1, replicas: 1, sharedObjects: 1, sharedPages: 2, sharedImageReferences: 1 });
+    expect(result.reread?.backing).toMatchObject({ images: 1, replicas: 1, sharedObjects: 1, sharedBytes: 2 * 65536, sharedImageReferences: 1 });
     expect(result.frozen).toBe(true);
     expect(result.code).toBe(0);
-    expect(result.retired?.admission).toMatchObject({ group: result.live!.admission.group, processes: 0, tasks: 0, images: 0 });
-    expect(result.retired?.backing).toMatchObject({ allocatedPages: 1, images: 0, replicas: 0, sharedObjects: 0, sharedPages: 0, nativeObservers: 0 });
+    // Every image, replica and shared object retired: the kernel dropped the
+    // backing and returned the group's reservation.
+    expect(result.retired).toEqual([]);
     expect(result.rootRecord).toBeNull();
     expect(result.stdout).toContain('grouped-sdk-inspection PASS');
     expect(result.stderr).toBe('');
@@ -127,8 +136,6 @@ test('admits live process and pthread cohorts without default count quotas', asy
         // a stalled guest or change the allocator/notification state.
         (globalThis as typeof globalThis & { __kandeloAdmissionProgress?: unknown }).__kandeloAdmissionProgress = progress;
         const host = new BrowserKernel({ maxMemoryPages: 2048, kernelMaxPages: 1024,
-            // Match the normal preview: the held child cohort exceeds 128 MiB.
-            experimentalMemoryGroup: { maximumPages: 8192 },
             onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); progress.stdout = stdout.slice(-8192); },
             onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); progress.stderr = stderr.slice(-4096); },
             onHostDiagnostic: (event: unknown) => { diagnostics.push(event); progress.diagnostics = diagnostics.slice(-32); } });
@@ -145,7 +152,10 @@ test('admits live process and pthread cohorts without default count quotas', asy
                 progress.arm = arm; progress.phase = 'spawning';
                 const start = stdout.length;
                 const path = `/bin/admission-${arm}`;
-                const child = await host.spawnFromVfs(path, [path], { stdin: new Uint8Array() });
+                // The held child cohort exceeds 128 MiB: 512 MiB, as a
+                // desktop's group has.
+                const child = await host.spawnFromVfs(path, [path], { stdin: new Uint8Array(),
+                    ...(arm === 'grouped' ? { memoryGroup: { create: { memoryBytes: 8192 * 65536 } } } : {}) });
                 progress.pid = child.pid; progress.phase = 'awaiting exit';
                 const timer = trace ? setTimeout(() => {
                     // Diagnostic-only, one snapshot after a prolonged arm.
@@ -195,7 +205,6 @@ for (const enabled of [false, true])
             const exits: unknown[] = [];
             const rejected: unknown[] = [];
             const host = new BrowserKernel({ maxWorkers: 16, maxMemoryPages: 2048, kernelMaxPages: 1024,
-                experimentalMemoryGroup: enabled ? { maximumPages: 2048, maximumProcesses: 8, maximumTasks: 16 } : undefined,
                 onStdout: (b: Uint8Array) => stdout += new TextDecoder().decode(b),
                 onStderr: (b: Uint8Array) => stderr += new TextDecoder().decode(b),
                 onHostDiagnostic: (e: unknown) => diagnostics.push(e) });
@@ -220,16 +229,17 @@ for (const enabled of [false, true])
                             if (!enabled && arm === 'grouped') {
                                 try {
                                     await host.spawnFromVfs(path, args, { stdin: new Uint8Array() });
-                                    throw Error('grouped binary ran without opt-in');
+                                    throw Error('grouped binary ran outside a memory group');
                                 }
                                 catch (e) {
                                     if (!String(e).includes('errno 8'))
                                         throw e;
-                                    rejected.push({ kind: 'opt-in', name, round });
+                                    rejected.push({ kind: 'no-group', name, round });
                                 }
                                 continue;
                             }
-                            const child = await host.spawnFromVfs(path, args, { stdin: new Uint8Array(), env: ['PATH=/bin'] });
+                            const child = await host.spawnFromVfs(path, args, { stdin: new Uint8Array(), env: ['PATH=/bin'],
+                                ...(arm === 'grouped' ? { memoryGroup: { create: { memoryBytes: 2048 * 65536, maximumProcesses: 8, maximumTasks: 16 } } } : {}) });
                             const code = await child.exit;
                             if (code !== 0)
                                 throw Error(JSON.stringify({ path, code, stdout, stderr, diagnostics }));
@@ -267,7 +277,6 @@ test('rolls back initial grouped allocation refusals and preserves ordinary exec
         const diagnostics: unknown[] = [];
         let refused = 0;
         const host = new BrowserKernel({ maxWorkers: 16, maxMemoryPages: 2048, kernelMaxPages: 1024,
-            experimentalMemoryGroup: { maximumPages: 2, maximumProcesses: 1, maximumTasks: 1 },
             onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
             onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event) });
@@ -278,10 +287,13 @@ test('rolls back initial grouped allocation refusals and preserves ordinary exec
             await host.initFromOwnedImage({ kernelWasm: kernel, vfsImage: image });
             for (let attempt = 0; attempt < 16; attempt++) {
                 try {
-                    await host.spawnFromVfs('/bin/fork-grouped', ['grouped', 'grouped'], { stdin: new Uint8Array() });
+                    // A group too small for the image: its creation succeeds
+                    // and the image's allocation is refused.
+                    await host.spawnFromVfs('/bin/fork-grouped', ['grouped', 'grouped'], { stdin: new Uint8Array(),
+                        memoryGroup: { create: { memoryBytes: 2 * 65536, maximumProcesses: 1, maximumTasks: 1 } } });
                     throw Error('grouped image unexpectedly fit');
                 } catch (error) {
-                    if (!String(error).includes('Grouped root preparation: errno 12')) throw error;
+                    if (!String(error).includes('grouped root preparation: errno 12')) throw error;
                     refused++;
                 }
                 const live = (await host.enumProcs()).filter((process: { pid: number }) => process.pid !== 1);
@@ -311,7 +323,6 @@ test('runs public browser DRM fork and direct-alias controls through normal VFS 
         const {BrowserKernel} = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
         let stdout = '', stderr = ''; const diagnostics: unknown[] = [], rows: any[] = [];
         const host = new BrowserKernel({maxWorkers: 16, maxMemoryPages: 2048, kernelMaxPages: 1024,
-            experimentalMemoryGroup: {maximumPages: 2048, maximumProcesses: 8, maximumTasks: 16},
             onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
             onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event)});
@@ -322,11 +333,16 @@ test('runs public browser DRM fork and direct-alias controls through normal VFS 
             await host.initFromOwnedImage({kernelWasm: kernel, vfsImage: image});
             for (const probe of ['dri-mapping-fork', 'dri-direct']) for (const arm of ['ordinary', 'grouped']) {
                 const path = `/bin/${probe}-${arm}`, beforeOut = stdout.length, beforeErr = stderr.length;
-                const child = await host.spawnFromVfs(path, [path], {stdin: new Uint8Array(), env: ['PATH=/bin']});
+                // A dumb buffer belongs to a member of the group the GPU serves.
+                const child = await host.spawnFromVfs(path, [path], {stdin: new Uint8Array(), env: ['PATH=/bin'],
+                    ...(arm === 'grouped' ? {memoryGroup: {create: {memoryBytes: 2048 * 65536, maximumProcesses: 8, maximumTasks: 16, gpu: true}}} : {})});
                 const code = await child.exit;
                 const row = {probe, arm, code, stdout: stdout.slice(beforeOut), stderr: stderr.slice(beforeErr)};
                 rows.push(row);
-                const expected = probe === 'dri-direct' && arm === 'ordinary' ? 23 : 0;
+                // Every browser machine is a kgpu display machine, where an
+                // ordinary process gets no dumb buffer: both probes stop at
+                // MODE_CREATE_DUMB with EOPNOTSUPP, as on Node.
+                const expected = arm === 'ordinary' ? 1 : 0;
                 if (code !== expected) throw Error(JSON.stringify({rows, diagnostics}));
                 if (arm === 'grouped' && await host.readFileFromVfs(`/proc/${child.pid}/stat`) !== null)
                     throw Error('Grouped DRM root retained after exit');
@@ -336,13 +352,18 @@ test('runs public browser DRM fork and direct-alias controls through normal VFS 
     }, {root, out});
     writeFileSync(info.outputPath('result.json'), JSON.stringify({engine: info.project.name, inputs, result, pageErrors}, null, 2) + '\n');
     expect(result.rows.map(row => [row.probe, row.arm, row.code])).toEqual([
-        ['dri-mapping-fork', 'ordinary', 0], ['dri-mapping-fork', 'grouped', 0],
-        ['dri-direct', 'ordinary', 23], ['dri-direct', 'grouped', 0],
+        ['dri-mapping-fork', 'ordinary', 1], ['dri-mapping-fork', 'grouped', 0],
+        ['dri-direct', 'ordinary', 1], ['dri-direct', 'grouped', 0],
     ]);
     for (const row of result.rows) {
-        expect(row.stderr).toBe(row.code === 23 ? 'DIRECT-ALIAS-UNAVAILABLE\n' : '');
+        if (row.arm === 'ordinary') {
+            // The probe's own report of the refused MODE_CREATE_DUMB.
+            expect(row.stderr, JSON.stringify(row)).toMatch(/^line \d+: .* errno=95\n$/);
+            continue;
+        }
+        expect(row.stderr, JSON.stringify(row)).toBe('');
         if (row.probe === 'dri-mapping-fork') expect(row.stdout).toContain('OK fixed PRIME replacement preserves alias storage across fork');
-        else if (row.arm === 'grouped') expect(row.stdout).toContain('grouped-sdk-dri-direct PASS');
+        else expect(row.stdout).toContain('grouped-sdk-dri-direct PASS');
     }
     expect(result.diagnostics).toEqual([]);
     expect(pageErrors).toEqual([]);

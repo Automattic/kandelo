@@ -29,7 +29,7 @@ export async function bootWaylandDesktop(
     profiles: {
       wayland: {
         identity: { title: "Wayland desktop", summary: "Wayland compositor and three clients", accent: "#3a7d7b", glyph: "W" },
-        runtime: { features: ["kms", "evdev-input"], executionBackend: "memory-group" },
+        runtime: { features: ["kms", "evdev-input"], memoryGroup: { name: "display", memory: "512M", gpu: true } },
         display: { minWidth: 1920, minHeight: 1080 },
         init: { shellCommand: "/usr/bin/wldesktop" },
         presentation: {

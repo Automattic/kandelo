@@ -122,7 +122,6 @@ host/test/exec-memory-refusal.test.ts	prepared-product
 host/test/exec-retirement-marker.test.ts	source-only
 host/test/exec-state-tracking.test.ts	prepared-product
 host/test/exec.test.ts	prepared-product
-host/test/execution-backend.test.ts	source-only
 host/test/extended-shell-image.test.ts	prepared-product
 host/test/fchmodat-gnulib-probe.test.ts	prepared-product
 host/test/fetch-backend.test.ts	source-only
@@ -345,6 +344,10 @@ host/test/man-shell-lazy-archive.test.ts	prepared-product
 host/test/mariadb-image-helpers.test.ts	prepared-product
 host/test/mariadb-test-source-copy.test.ts	prepared-product
 host/test/masked-wait-wake.test.ts	prepared-product
+host/test/memgroup-control.test.ts	prepared-product
+host/test/memgroup-exec.test.ts	prepared-product
+host/test/memgroup-launch.test.ts	prepared-product
+host/test/memgroup-utility.test.ts	prepared-product
 host/test/memory-fill.test.ts	prepared-product
 host/test/memory-group-admission.test.ts	source-only
 host/test/memory-group-import-guard.test.ts	source-only

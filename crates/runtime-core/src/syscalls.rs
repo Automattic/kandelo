@@ -1335,7 +1335,7 @@ pub(crate) fn handle_dri_ioctl_target(
             // A kgpu display machine scans out only memory-group storage, so
             // an ordinary process's dumb buffer would show black: refused
             // here, where its owner is known (`dri::kgpu::refuse_ordinary_dumb`).
-            if crate::dri::kgpu::display_attached() && proc.memory.group_virtual_extent().is_none() {
+            if crate::dri::kgpu::display_attached() && !crate::memgroup::process_may_use_gpu(proc) {
                 return Err(crate::dri::kgpu::refuse_ordinary_dumb(host, pid as u32));
             }
             // The bo's storage is a memory-group object its first grouped
@@ -1822,7 +1822,9 @@ pub fn collect_dri_release_effects(
             release_bo(&mut effects, p.bo_id);
         }
         // Dropping the sidecar drops this description's object reference.
-        crate::ofd::DriOfdState::SyncFile(_) | crate::ofd::DriOfdState::Syncobj(_) => {}
+        crate::ofd::DriOfdState::SyncFile(_)
+        | crate::ofd::DriOfdState::Syncobj(_)
+        | crate::ofd::DriOfdState::MemGroup(_) => {}
         crate::ofd::DriOfdState::RenderNode(dri) => {
             if let Some(gem) = dri.gem.into_last() {
                 for (_, bo_id) in gem.handles.into_pairs() {
@@ -3970,7 +3972,8 @@ pub fn validate_scm_rights_transfer_metadata(
         .ok_or(Errno::EOPNOTSUPP),
         FileType::CharDevice
             if host_handle == crate::ofd::SYNC_FILE_FD_HOST_HANDLE
-                || host_handle == crate::ofd::SYNCOBJ_FD_HOST_HANDLE =>
+                || host_handle == crate::ofd::SYNCOBJ_FD_HOST_HANDLE
+                || host_handle == crate::ofd::MEMGROUP_FD_HOST_HANDLE =>
         {
             // The sidecar carries the shared kernel object itself; presence
             // is enforced by validate_scm_rights_in_flight_fd.
@@ -4115,7 +4118,8 @@ pub fn validate_scm_rights_in_flight_fd(
     let sync_sentinel = (entry.file_type == FileType::CharDevice)
         .then_some(entry.host_handle)
         .filter(|&h| h == crate::ofd::SYNC_FILE_FD_HOST_HANDLE
-            || h == crate::ofd::SYNCOBJ_FD_HOST_HANDLE);
+            || h == crate::ofd::SYNCOBJ_FD_HOST_HANDLE
+            || h == crate::ofd::MEMGROUP_FD_HOST_HANDLE);
     if sync_sentinel != entry.sync_state.as_ref().and_then(crate::ofd::DriOfdState::sentinel) {
         return Err(Errno::EOPNOTSUPP);
     }
@@ -7840,6 +7844,28 @@ pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -
             Some(crate::ofd::DriOfdState::Syncobj(obj)) => Some(0x534F_4200_0000 + obj.id()),
             _ => None,
         };
+        // A memory-group descriptor reports its group's owner and mode.
+        if let Some(crate::ofd::DriOfdState::MemGroup(descriptor)) = ofd.dri_state.as_deref() {
+            return Ok(WasmStat {
+                st_dev: 0,
+                st_ino: 0x4D47_5200_0000 + u64::from(descriptor.raw_group()), // "MGR" + group id
+                st_mode: descriptor.mode(),
+                st_nlink: 1,
+                st_uid: descriptor.uid(),
+                st_gid: descriptor.gid(),
+                st_size: 0,
+                st_atime_sec: 0,
+                st_atime_nsec: 0,
+                st_mtime_sec: 0,
+                st_mtime_nsec: 0,
+                st_ctime_sec: 0,
+                st_ctime_nsec: 0,
+                _pad: 0,
+                st_rdev: 0,
+                st_blksize: crate::file_metadata::STREAM_IO_SIZE,
+                st_blocks: 0,
+            });
+        }
         if let Some(st_ino) = sync_object {
             return Ok(WasmStat {
                 st_dev: 0,
@@ -18742,6 +18768,7 @@ pub(crate) fn sys_ioctl_local(
             }
             // drm_syncobj_file_fops has no ioctl.
             Some(crate::ofd::DriOfdState::Syncobj(_)) => return Err(Errno::ENOTTY),
+            Some(crate::ofd::DriOfdState::MemGroup(_)) => return Err(Errno::ENOTTY),
             Some(crate::ofd::DriOfdState::PrimeBo(prime))
                 if request == wasm_posix_shared::dri_sync::DMA_BUF_IOCTL_EXPORT_SYNC_FILE
                     || request == wasm_posix_shared::dri_sync::DMA_BUF_IOCTL_IMPORT_SYNC_FILE =>
@@ -65080,8 +65107,9 @@ impl HostIO for RelSymlinkMock {
 
         fn dumb_refusals_logged(pid: u32) -> usize {
             let needle = alloc::format!(
-                "kandelo: a dumb buffer on a kgpu display machine needs a memory-group process (pid {pid}); \
-                 start the program from the dock or with `kandelo-page-terminal --display=kms COMMAND`");
+                "kandelo: a dumb buffer on a kgpu display machine needs a process in the GPU's memory group (pid {pid}); \
+                 start the program from the dock, with `kandelo-page-terminal --display=kms COMMAND`, \
+                 or with `kandelo-memgroup` in the group that has the GPU");
             let needle = needle.as_bytes();
             crate::kmsg::with_ring(|ring| (ring.oldest_seq()..ring.head_seq())
                 .filter(|&seq| ring.read_at(seq).is_ok_and(|r| r.text.windows(needle.len()).any(|w| w == needle)))

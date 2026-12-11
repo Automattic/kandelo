@@ -18,6 +18,7 @@ members = [
     "crates/shared-memory-instrument",
     "crates/stack-check",
     "crates/kandelo-cc",
+    "crates/kandelo-memgroup",
     "crates/kandelo-guest-shim",
     "crates/kandelo-rustc",
     "crates/wasm-local-root-spill",

@@ -502,6 +502,7 @@ impl Storage {
         }
         self.pool()?.release_checked(memory, &pages, |_| Ok(true))?;
         self.replicas.remove(&admission.record().serial);
+        crate::memory_group::note_storage_released();
         if root {
             for id in self.images.get(&key).unwrap().objects.keys() {
                 self.objects
@@ -511,6 +512,7 @@ impl Storage {
                     .remove(&key);
             }
             self.images.remove(&key);
+            crate::memory_group::note_storage_released();
         } else {
             self.images
                 .get_mut(&key)

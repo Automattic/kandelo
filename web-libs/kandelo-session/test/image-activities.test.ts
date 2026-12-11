@@ -4,7 +4,7 @@ import { validateKandeloDemoConfig, type KandeloDemoConfig } from "../src/demo-c
 
 const config: KandeloDemoConfig = { version: 1, profiles: {
   shell: { identity: { title: "Shell", summary: "Workspace", accent: "#123456", glyph: "sh" } },
-  graphics: { identity: { title: "Graphics", summary: "Application", accent: "#123456", glyph: "G" }, init: { shellCommand: "/usr/bin/demo --normal" }, runtime: { executionBackend: "memory-group", features: ["kms", "evdev-input"] } },
+  graphics: { identity: { title: "Graphics", summary: "Application", accent: "#123456", glyph: "G" }, init: { shellCommand: "/usr/bin/demo --normal" }, runtime: { memoryGroup: { name: "display", memory: "512M", gpu: true }, features: ["kms", "evdev-input"] } },
   framebuffer: { init: { shellCommand: "/usr/bin/framebuffer" }, runtime: { features: ["framebuffer"] } },
   service: { init: { target: "web" }, web: { requiredPorts: [8080], probeHttp: true } },
   init: { init: { program: "/usr/bin/server", args: [], uid: 0, gid: 0 } },
@@ -69,9 +69,14 @@ describe("activity presentation metadata", () => {
 
 it('keeps memory-group selection explicit per image activity', () => {
   const candidate = structuredClone(config);
-  candidate.profiles!.graphics.runtime!.executionBackend = 'memory-group';
-  expect(imageActivity(candidate, 'graphics', 'shell').launch).toMatchObject({ executionBackend: 'memory-group' });
-  expect(imageActivity(candidate, 'shell', 'shell').launch).not.toHaveProperty('executionBackend');
-  candidate.profiles!.graphics.runtime!.executionBackend = 'unknown' as any;
-  expect(() => validateKandeloDemoConfig(candidate)).toThrow('executionBackend');
+  candidate.profiles!.graphics.runtime!.memoryGroup = { name: 'display', memory: '512M', gpu: true };
+  expect(imageActivity(candidate, 'graphics', 'shell').launch).toMatchObject({ memoryGroup: true });
+  expect(imageActivity(candidate, 'shell', 'shell').launch).not.toHaveProperty('memoryGroup');
+  // A terminal Activity whose profile declares a group starts in it.
+  candidate.profiles!.shell.runtime = { memoryGroup: { name: 'build', memory: '64M' } };
+  expect(imageActivity(candidate, 'shell', 'shell').launch).toMatchObject({ surface: 'terminal', memoryGroup: true });
+  candidate.profiles!.graphics.runtime!.memoryGroup = 'unknown' as any;
+  expect(() => validateKandeloDemoConfig(candidate)).toThrow('memoryGroup must be an object');
+  (candidate.profiles!.graphics.runtime as any) = { executionBackend: 'memory-group', features: [] };
+  expect(() => validateKandeloDemoConfig(candidate)).toThrow('executionBackend is no longer supported');
 });

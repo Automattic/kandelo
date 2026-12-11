@@ -12,6 +12,7 @@ import { FixedTreeBackend } from './support/fixed-tree-backend';
 import { MEMORY_GROUP_CONTROL, MEMORY_GROUP_REPLICA_REQUEST, MEMORY_GROUP_REPLICA_ACK, MEMORY_GROUP_ROOT_HEADER_BYTES, MEMORY_GROUP_WAIT_HEADER } from '../src/generated/program-extensions';
 import { CH_STATUS, CH_SYSCALL, CH_REQUEST_FLAGS, CH_RETURN, CHANNEL_STATUS_PENDING, CHANNEL_STATUS_COMPLETE } from '../src/generated/abi';
 import { GroupMemoryTransport, GroupMemoryStorageRefusal, type GroupCompletionRequest } from '../src/group-memory-transport';
+import { encodeMemoryGroupCreate } from '../src/memory-group-launch';
 
 it('uses the real Rust kernel for storage preparation, exposure and exact pinned retirement', async () => {
   const io = new VirtualPlatformIO([{ mountPoint: '/', backend: new FixedTreeBackend({ '/': { mode: 0o040755, ino: 1 } }) }], new NodeTimeProvider());
@@ -51,10 +52,28 @@ it('uses the real Rust kernel for storage preparation, exposure and exact pinned
     }));
   }
   try {
-    expect(scalar('kernel_memory_group_configure', 32, 1)).toBe(0);
-    const group = scalar('kernel_memory_group_create', 32, 8, 16); expect(group).toBeGreaterThan(0);
-    expect(scalar('kernel_memory_group_storage_create', group, 1)).toBe(0);
+    // The kernel creates each group for the process that asks, as it does
+    // for a root the host launches, and ends it by its own lifetime rule.
+    // One group fills this machine, so the second can exist only once the
+    // first has ended and returned its reservation.
+    const record = encodeMemoryGroupCreate({ memoryBytes: 32 * 65536, maximumProcesses: 8, maximumTasks: 16 })!;
+    const createGroup = (creator: number) => enter(scope => scratch.withLease(lease => {
+      lease.copyFrom(record);
+      return lease.invokeKernelExportScoped(scope, 'kernel_memory_group_launch_create',
+        [creator, lease.exportPointer(0, record.length), record.length]);
+    }));
+    /** Run the kernel's deferred work, the lifetime pass among it, and list the groups left. */
+    const liveGroups = () => {
+      scalar('kernel_background_step');
+      const groups: number[] = [];
+      for (let next = scalar('kernel_memory_group_next', 0); next !== 0; next = scalar('kernel_memory_group_next', next)) groups.push(next);
+      return groups;
+    };
+    expect(scalar('kernel_memory_group_configure_machine', BigInt(32 * 65536), 1, 0)).toBe(0);
     const pid = scalar('kernel_create_process'); expect(pid).toBeGreaterThan(1);
+    const group = createGroup(pid); expect(group).toBeGreaterThan(0);
+    expect(scalar('kernel_memory_group_storage_ensure', group)).toBe(1);
+    expect(scalar('kernel_memory_group_storage_ensure', group)).toBe(0);
     expect(scalar('kernel_memory_group_prepare_process', group, pid, 0, 0)).toBe(0);
     const receipt = enter(scope => scratch.withLease(lease => {
       expect(lease.invokeKernelExportScoped(scope, 'kernel_memory_group_task_receipt', [pid, pid, lease.exportPointer(0, P.receipt_bytes), P.receipt_bytes])).toBe(P.receipt_bytes);
@@ -89,7 +108,9 @@ it('uses the real Rust kernel for storage preparation, exposure and exact pinned
     const memory = access.groupMemory(resource);
     expect(Atomics.load(new Uint32Array(memory.buffer), root / 4)).toBe(3);
     expect(view.getUint32(f.maximumPhysicalPages, true)).toBe(32);
-    expect(scalar('kernel_memory_group_storage_drop', group)).toBe(-ERRNO.EBUSY);
+    // A group with a member is not ended, and its backing stays.
+    expect(liveGroups()).toEqual([group]);
+    expect(access.groupMemory(resource)).toBe(memory);
     const lock = new Int32Array(memory.buffer, MEMORY_GROUP_CONTROL, 1);
     expect(Atomics.compareExchange(lock, 0, 0, 1)).toBe(0);
     try {
@@ -426,18 +447,18 @@ it('uses the real Rust kernel for storage preparation, exposure and exact pinned
     expect(() => completion(cp.commands.detach)).toThrow(GroupMemoryStorageRefusal);
     expect(retire(commands.ack).status).toBe(P.driver.reply_bytes);
     expect(retire(commands.ack).status).toBe(-ERRNO.ESRCH);
-    expect(scalar('kernel_memory_group_storage_drop', group)).toBe(0);
+    // Its only member's image retired, so the kernel ended the group: the
+    // backing is dropped and the reservation returned.
+    expect(liveGroups()).toEqual([]);
     expect(() => access.groupMemory(resource)).toThrow();
-    expect(scalar('kernel_memory_group_seal', group)).toBe(0);
-    expect(scalar('kernel_memory_group_remove', group)).toBe(0);
     expect(scalar('kernel_remove_process', pid)).toBe(0);
 
     // A stop continuation owns its exit event independently of the native
     // process. A real parent may reap before the host can publish onExit.
-    const nextGroup = scalar('kernel_memory_group_create', 32, 8, 16);
-    expect(nextGroup).toBeGreaterThan(group);
-    expect(scalar('kernel_memory_group_storage_create', nextGroup, 1)).toBe(0);
     const nextPid = scalar('kernel_create_process');
+    const nextGroup = createGroup(nextPid);
+    expect(nextGroup).toBeGreaterThan(group);
+    expect(scalar('kernel_memory_group_storage_ensure', nextGroup)).toBe(1);
     expect(scalar('kernel_memory_group_prepare_process', nextGroup, nextPid, 0, 0)).toBe(0);
     const nextReceipt = enter(scope => scratch.withLease(lease => {
       expect(lease.invokeKernelExportScoped(scope, 'kernel_memory_group_task_receipt',
@@ -476,8 +497,6 @@ it('uses the real Rust kernel for storage preparation, exposure and exact pinned
     expect(retire(commands.beginImage, nextReceipt).effect).toBe(P.retirement_control.detach_platform);
     expect(retire(commands.platformDetached, nextReceipt).effect).toBe(P.driver.effects.complete);
     expect(retire(commands.ack, nextReceipt).status).toBe(P.driver.reply_bytes);
-    expect(scalar('kernel_memory_group_storage_drop', nextGroup)).toBe(0);
-    expect(scalar('kernel_memory_group_seal', nextGroup)).toBe(0);
-    expect(scalar('kernel_memory_group_remove', nextGroup)).toBe(0);
+    expect(liveGroups()).toEqual([]);
   } finally { scratch.revoke(); }
 }, 30_000);

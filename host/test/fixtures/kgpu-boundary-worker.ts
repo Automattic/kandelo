@@ -8,6 +8,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
 import { CentralizedKernelWorker, CAPTURED_STDIO } from '../../src/kernel-worker';
 import { GroupedSessionRuntime } from '../../src/grouped-session-runtime';
+import { fixtureMemoryGroup } from '../support/fixture-memory-group';
 import { retryKernelEntryResult as retry } from '../../src/kernel-entry-retry';
 import { NodePlatformIO } from '../../src/platform/node';
 import { configureRootfsOverlayFromImage } from '../../src/process-lifecycle';
@@ -66,10 +67,12 @@ async function execute() {
   await kernel.init(Uint8Array.from(readFileSync(workerData.kernel)).buffer);
   finishRootfs();
   kernel.setOutputCallbacks({ onStdout: b => stdout += new TextDecoder().decode(b), onStderr: b => stderr += new TextDecoder().decode(b) });
-  session = new GroupedSessionRuntime(kernel, new NodeWorkerAdapter(), { maximumPages: 2048, maximumProcesses: 8, maximumTasks: 16 }, true,
+  session = new GroupedSessionRuntime(kernel, new NodeWorkerAdapter(), true,
     (_pid, code) => exitResolve(code), (_pid, error) => diagnostics.push(error.message));
   note('group');
-  const group = await session.initialPathGroup();
+  // The group the GPU serves.
+  const { group, join } = await fixtureMemoryGroup(kernel,
+    { name: 'display', memoryBytes: 2048 * 65536, maximumProcesses: 8, maximumTasks: 16, gpu: true });
   // R3: without a renderer, context creation is ENODEV.
   await retry(() => kernel.setKgpuRenderer(true));
 
@@ -95,12 +98,13 @@ async function execute() {
   note('launch');
   const pid = await retry(() => kernel.createProcess(CAPTURED_STDIO));
   await retry(() => kernel.installHostStdinPipe(pid));
+  await join(pid);
   const launched = await kernel.launchInitialPath(pid, '/bin/kgpu-boundary', ['kgpu-boundary', String(workerData.fill)], [],
     async request => ({ onCommitFailure: () => {}, startAfterCommit: async () => {
-      await session.launch(pid, request.targetBytes, request.targetModule, request.argv, request.envp, 2048, 8,
+      await session.launch(pid, request.memoryGroup!, request.targetBytes, request.targetModule, request.argv, request.envp, 2048, 8,
         kernel.takeCommittedExecSecureExec(pid), true);
       return 0;
-    } }), group);
+    } }));
   if (launched !== 0) throw Error('path commit ' + launched);
 
   // 1. Create, submit and wait: one kick, then both records in order, then

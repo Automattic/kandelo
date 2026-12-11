@@ -166,7 +166,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_exchange_stream_start",
   "kernel_exec_target_admit",
   "kernel_exec_target_content_identity",
-  "kernel_initial_group_exec_target_admit",
   "kernel_exec_target_prepare",
   "kernel_exec_target_read",
   "kernel_get_cwd",
@@ -216,6 +215,8 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_pick_tcp_listener_target",
   "kernel_poll",
   "kernel_process_attach_exe_handle",
+  "kernel_memory_group_launch_create",
+  "kernel_memory_group_launch_join",
   "kernel_process_attach_exe_path",
   "kernel_process_metadata_read",
   "kernel_process_metadata_stage",
@@ -415,6 +416,8 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_get_process_exec_generation":
     case "kernel_getrusage":
     case "kernel_pipe2":
+    case "kernel_memory_group_launch_create":
+    case "kernel_memory_group_launch_join":
     case "kernel_process_attach_exe_path":
     case "kernel_pty_master_read":
     case "kernel_pty_master_write":
@@ -446,7 +449,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_exec_target_prepare":
     case "kernel_spawn_exec_target_prepare_handle":
     case "kernel_exec_target_admit":
-    case "kernel_initial_group_exec_target_admit":
     case "kernel_process_metadata_read":
     case "kernel_setsockopt":
     case "kernel_socketpair":
@@ -539,7 +541,6 @@ function isKernelScratchExportName(
     case "kernel_exchange_stream_read":
     case "kernel_exchange_stream_start":
     case "kernel_exec_target_admit":
-    case "kernel_initial_group_exec_target_admit":
     case "kernel_exec_target_prepare":
     case "kernel_exec_target_read":
     case "kernel_exec_target_content_identity":
@@ -567,6 +568,8 @@ function isKernelScratchExportName(
     case "kernel_pick_tcp_listener_target":
     case "kernel_poll":
     case "kernel_process_attach_exe_handle":
+    case "kernel_memory_group_launch_create":
+    case "kernel_memory_group_launch_join":
     case "kernel_process_attach_exe_path":
     case "kernel_process_metadata_read":
     case "kernel_process_metadata_stage":

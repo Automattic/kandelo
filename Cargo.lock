@@ -1033,6 +1033,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kandelo-memgroup"
+version = "0.1.0"
+dependencies = [
+ "wasm-posix-shared",
+]
+
+[[package]]
 name = "kandelo-program-policy"
 version = "0.1.0"
 dependencies = [

@@ -361,11 +361,15 @@ pub const PRIME_FD_HOST_HANDLE: i64 = -195;
 pub const SYNC_FILE_FD_HOST_HANDLE: i64 = -196;
 /// `host_handle` sentinel for DRM syncobj fds (`DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD`).
 pub const SYNCOBJ_FD_HOST_HANDLE: i64 = -197;
+/// `host_handle` sentinel for memory-group descriptors (see `crate::memgroup`).
+pub const MEMGROUP_FD_HOST_HANDLE: i64 = -198;
 const _: () = assert!(
     SYNC_FILE_FD_HOST_HANDLE > -crate::procfs::PROCFS_BUF_BASE
         && SYNCOBJ_FD_HOST_HANDLE > -crate::procfs::PROCFS_BUF_BASE
         && SYNC_FILE_FD_HOST_HANDLE < crate::sysfs::SYSFS_DIR_HANDLE
         && SYNCOBJ_FD_HOST_HANDLE < SYNC_FILE_FD_HOST_HANDLE
+        && MEMGROUP_FD_HOST_HANDLE < SYNCOBJ_FD_HOST_HANDLE
+        && MEMGROUP_FD_HOST_HANDLE > -crate::procfs::PROCFS_BUF_BASE
         && SYNC_FILE_FD_HOST_HANDLE < PRIME_FD_HOST_HANDLE
 );
 const _: () = assert!(
@@ -632,6 +636,12 @@ pub enum DriOfdState {
     SyncFile(crate::dri::sync_file::SyncFile),
     /// A DRM syncobj fd (`SYNCOBJ_FD_HOST_HANDLE`).
     Syncobj(crate::dri::syncobj::Syncobj),
+    /// A memory-group descriptor (`MEMGROUP_FD_HOST_HANDLE`). Not a DRI
+    /// object: it rides this sidecar because it is the same kind of thing as
+    /// the two above, a reference-counted kernel object behind an anonymous
+    /// descriptor, and every path that carries one (dup, fork, spawn,
+    /// `SCM_RIGHTS`, close) already handles that kind here.
+    MemGroup(crate::memgroup::Descriptor),
 }
 
 impl DriOfdState {
@@ -642,15 +652,16 @@ impl DriOfdState {
             DriOfdState::PrimeBo(_) => Some(PRIME_FD_HOST_HANDLE),
             DriOfdState::SyncFile(_) => Some(SYNC_FILE_FD_HOST_HANDLE),
             DriOfdState::Syncobj(_) => Some(SYNCOBJ_FD_HOST_HANDLE),
+            DriOfdState::MemGroup(_) => Some(MEMGROUP_FD_HOST_HANDLE),
             DriOfdState::RenderNode(_) | DriOfdState::Card { .. } => None,
         }
     }
 
-    /// Whether this is a `sync_file` or syncobj fd sidecar. Both are
-    /// reference-counted kernel objects: cloning the sidecar shares the
-    /// object, so dup/fork/spawn/SCM_RIGHTS need no explicit accounting.
+    /// Whether this is a `sync_file`, syncobj or memory-group fd sidecar.
+    /// All are reference-counted kernel objects: cloning the sidecar shares
+    /// the object, so dup/fork/spawn/SCM_RIGHTS need no explicit accounting.
     pub fn is_sync_object(&self) -> bool {
-        matches!(self, DriOfdState::SyncFile(_) | DriOfdState::Syncobj(_))
+        matches!(self, DriOfdState::SyncFile(_) | DriOfdState::Syncobj(_) | DriOfdState::MemGroup(_))
     }
 }
 
@@ -668,7 +679,8 @@ impl DriTransferSnapshot {
         let (dri, kms) = match state {
             DriOfdState::RenderNode(dri) => (dri, None),
             DriOfdState::Card { dri, kms } => (dri, Some(Rc::downgrade(&kms.0))),
-            DriOfdState::PrimeBo(_) | DriOfdState::SyncFile(_) | DriOfdState::Syncobj(_) => {
+            DriOfdState::PrimeBo(_) | DriOfdState::SyncFile(_) | DriOfdState::Syncobj(_)
+            | DriOfdState::MemGroup(_) => {
                 return None;
             }
         };
@@ -699,6 +711,7 @@ impl DriOfdState {
             Self::Card { dri, kms } => Self::Card { dri: dri.clone(), kms: kms.clone() },
             Self::SyncFile(file) => Self::SyncFile(file.clone()),
             Self::Syncobj(object) => Self::Syncobj(object.clone()),
+            Self::MemGroup(descriptor) => Self::MemGroup(descriptor.clone()),
         })
     }
 }
@@ -1211,14 +1224,16 @@ impl OpenFileDesc {
     pub fn dri(&self) -> Option<&DriFdState> {
         match self.dri_state.as_deref()? {
             DriOfdState::RenderNode(d) | DriOfdState::Card { dri: d, .. } => Some(d),
-            DriOfdState::PrimeBo(_) | DriOfdState::SyncFile(_) | DriOfdState::Syncobj(_) => None,
+            DriOfdState::PrimeBo(_) | DriOfdState::SyncFile(_) | DriOfdState::Syncobj(_)
+            | DriOfdState::MemGroup(_) => None,
         }
     }
 
     pub fn dri_mut(&mut self) -> Option<&mut DriFdState> {
         match self.dri_state.as_deref_mut()? {
             DriOfdState::RenderNode(d) | DriOfdState::Card { dri: d, .. } => Some(d),
-            DriOfdState::PrimeBo(_) | DriOfdState::SyncFile(_) | DriOfdState::Syncobj(_) => None,
+            DriOfdState::PrimeBo(_) | DriOfdState::SyncFile(_) | DriOfdState::Syncobj(_)
+            | DriOfdState::MemGroup(_) => None,
         }
     }
 

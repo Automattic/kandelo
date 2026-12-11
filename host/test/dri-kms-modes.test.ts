@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { NodeKernelHost } from "../src/node-kernel-host";
-import { groupedFixture, KGPU_DISPLAY_GROUP_PAGES, runCentralizedProgram } from "./centralized-test-helper";
+import { groupedFixture, runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
+import { DISPLAY_GROUP, TEST_MEMORY_GROUPS } from "./support/memory-group";
 
 describe("KMS display owner notifications through Node's stats handle", () => {
   let fixture: ReturnType<typeof compileSdkFixture>;
@@ -67,7 +68,7 @@ it("preserves explicit producer bounds across host display setup and guest modes
   // The fixture allocates a dumb buffer, which on a kgpu display machine
   // belongs to a memory-group process: it runs grouped.
   const host = new NodeKernelHost({
-    experimentalMemoryGroup: { maximumPages: KGPU_DISPLAY_GROUP_PAGES },
+    memoryGroups: TEST_MEMORY_GROUPS,
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
   });
@@ -77,7 +78,7 @@ it("preserves explicit producer bounds across host display setup and guest modes
     host.kmsSetDisplaySize(1, 960, 540);
     const exitCode = await host.spawn(
       Uint8Array.from(groupedFixture(new Uint8Array(readFileSync(programPath)))).buffer,
-      ["kms-modes", "1023", "511"], { uid: 1000, gid: 1000, executionBackend: "memory-group" },
+      ["kms-modes", "1023", "511"], { uid: 1000, gid: 1000, memoryGroup: DISPLAY_GROUP },
     );
     expect(exitCode, stderr + stdout).toBe(0);
     expect(stdout).toContain("cached absolute range survives two modesets: ok");

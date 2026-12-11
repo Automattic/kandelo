@@ -344,9 +344,11 @@ for (const host of ["node", "browser"] as const) {
   it(`${host} all real admissions and retirement funnels use the shared observer`, () => {
     const source = readFileSync(new URL(`../src/${host}-kernel-worker-entry.ts`, import.meta.url), "utf8");
     // One normal registration operation stays inside the authenticating wrapper;
-    // all five root/vfork/fork/exec/posix_spawn ProcessInfo registrations use it.
+    // all root/vfork/fork/exec/posix_spawn ProcessInfo registrations use it,
+    // as does the exec that takes a memory-group member back to an ordinary
+    // image.
     expect(source.match(/processes\.set\(/g)).toHaveLength(1);
-    expect(source.match(/registerObservedProcess\(/g)).toHaveLength(6);
+    expect(source.match(/registerObservedProcess\(/g)).toHaveLength(7);
     expect(source).toContain("externrefProcessOwner.generationId(info.externrefGeneration)");
     expect(source).toContain("(generation, result) => generationObservations.retired(generation, result)");
     expect(source).toContain("generationObservations.exited(info, exitStatus)");
@@ -363,7 +365,9 @@ for (const host of ["node", "browser"] as const) {
       ts.forEachChild(node, visit);
     };
     visit(ast);
-    expect(commits).toBe(8);
+    // Eight, and the one in the exec that takes a memory-group member back
+    // to an ordinary image, when that image's launch fails after commit.
+    expect(commits).toBe(9);
   });
 }
 

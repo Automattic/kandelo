@@ -810,7 +810,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 55 as const;
+export const HOST_ADAPTER_VERSION = 56 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 export const PROCESS_MEMORY_ACCESS_READ = 1 as const;
 export const PROCESS_MEMORY_ACCESS_WRITE = 2 as const;
@@ -962,7 +962,6 @@ export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
   "kernel_exec_target_content_identity",
   "kernel_group_completion",
   "kernel_group_exec_control",
-  "kernel_group_exec_target_bind_image",
   "kernel_group_memory_break",
   "kernel_group_memory_change_prepare",
   "kernel_group_memory_change_validate",
@@ -980,25 +979,17 @@ export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
   "kernel_group_retirement_control",
   "kernel_group_root_control",
   "kernel_handle_channel_record_complete",
-  "kernel_initial_group_exec_target_admit",
   "kernel_memory_group_capabilities",
-  "kernel_memory_group_configure",
-  "kernel_memory_group_create",
   "kernel_memory_group_prepare_process",
   "kernel_memory_group_protocol_version",
-  "kernel_memory_group_remove",
   "kernel_memory_group_retire_image",
-  "kernel_memory_group_seal",
   "kernel_memory_group_snapshot",
   "kernel_memory_group_stop_next",
   "kernel_memory_group_storage_action",
-  "kernel_memory_group_storage_create",
-  "kernel_memory_group_storage_drop",
   "kernel_memory_group_storage_fork",
   "kernel_memory_group_storage_mapping",
   "kernel_memory_group_storage_prepare",
   "kernel_memory_group_storage_snapshot",
-  "kernel_memory_group_storage_sweep",
   "kernel_memory_group_task_action",
   "kernel_memory_group_task_receipt",
   "kernel_owned_mapping_finish",
@@ -2433,6 +2424,42 @@ export const KGPU_RECORD_FIELDS = {
   completion: { kind: 0, context: 4, seqno: 8, status: 16, aux: 20, timeUs: 24 },
 } as const;
 
+/* Kernel request serving the kandelo.memgroup.v1 program extension
+* (kernel-host surface; see shared::extension_requests). */
+export const EXTENSION_REQUEST_MEMGROUP_V1 = 607 as const;
+
+/* The record size each memgroup.v1 op requires
+* (shared::memgroup::op_arg_size). The import answers -22 for any
+* other op or size before issuing the request, which bounds what the
+* host stages; the kernel re-checks. */
+export const MEMGROUP_OP_ARG_SIZES: Readonly<Record<number, number>> = Object.freeze({
+  1: 64,
+  2: 48,
+  3: 8,
+  4: 96,
+  5: 8,
+});
+
+/* shared::memgroup::MemgroupCreate, staged by a host that relays a
+* root launch's group request. Offsets in bytes. */
+export const MEMGROUP_CREATE_BYTES = 64 as const;
+export const MEMGROUP_CREATE_FIELDS = Object.freeze({
+  memoryBytes: 0,
+  maximumProcesses: 8,
+  maximumTasks: 12,
+  flags: 16,
+  mode: 20,
+  fdFlags: 24,
+  options: 28,
+  name: 32,
+});
+export const MEMGROUP_NAME_MAX = 31 as const;
+export const MEMGROUP_GPU = 1 as const;
+export const MEMGROUP_JOIN_EXISTING = 1 as const;
+/* runtime_core::memory_group::PLATFORM_PROVISION_AT_CONSTRUCTION: the
+* engine commits a backing's declared maximum when it is constructed. */
+export const MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION = 1 as const;
+
 export const EXTENSION_REQUEST_PSYNC_V1 = 602 as const;
 
 export const EXTENSION_REQUEST_STACK_FAULT_V1 = 603 as const;
@@ -2952,5 +2979,8 @@ export const SYSCALL_ARGS: Record<number, SyscallArgDesc[]> = {
   606: [
     { argIndex: 1, direction: "in", size: { type: "fixed", size: 32 }, required: true },
     { argIndex: 2, direction: "out", size: { type: "fixed", size: 32 }, required: true },
+  ],
+  607: [
+    { argIndex: 0, direction: "inout", size: { type: "arg", argIndex: 1 }, required: true },
   ],
 };

@@ -52,7 +52,7 @@ test("grouped GBM guest retains rendered fronts across swaps and retirement", as
       // executor; the sink end of the display stays idle.
       const display = new MessageChannel();
       const kernel = new BrowserKernel({ kernelOwnedFs: true,
-        experimentalMemoryGroup: { maximumPages: 512 }, gpuExecutorUrl: "/__gbm_executor.wasm", displayPort: display.port1,
+        gpuExecutorUrl: "/__gbm_executor.wasm", displayPort: display.port1,
         onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
         onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
         onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
@@ -63,7 +63,7 @@ test("grouped GBM guest retains rendered fronts across swaps and retirement", as
         vfsImage: new Uint8Array(await (await fetch("/__gbm_image")).arrayBuffer()),
       });
       const child = await kernel.spawnFromVfs("/bin/probe", ["probe"],
-        { uid: 1000, gid: 1000, executionBackend: "memory-group" });
+        { uid: 1000, gid: 1000, memoryGroup: { create: { name: "display", memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true } });
       const status = await child.exit;
       await kernel.terminateProcess(child.pid, 0);
       return { ...state, status };

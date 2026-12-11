@@ -1,0 +1,29 @@
+[package]
+name = "kandelo-memgroup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Create a Kandelo memory group or join one, and start a program in it"
+publish = false
+
+# One program, two builds: a Kandelo program (wasm32-unknown-kandelo-std) that
+# talks to the kernel through kandelo.memgroup.v1, and a native build that
+# exists so the argument parsing and messages have ordinary unit tests. The
+# native build cannot reach a kernel and says so.
+[[bin]]
+name = "kandelo-memgroup"
+path = "src/main.rs"
+
+[lib]
+name = "kandelo_memgroup"
+path = "src/lib.rs"
+
+# The Kandelo target (sdk/rust/wasm32-unknown-kandelo-std.json) is a custom
+# target, so rustc does not know its os name.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("kandelo"))'] }
+
+[dependencies]
+# The op records and constants, from their single definition (the C header
+# <kandelo/memgroup.h> is generated from the same).
+wasm-posix-shared = { path = "../shared" }

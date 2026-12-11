@@ -13,8 +13,10 @@ which the switch deleted. The records below use the current package name.
 Since Rust GPU slice 6 Task 6 (ruling H8) the runner takes the package's
 own grouped outputs: the guest image holds each ordinary executable at
 `/bin` and its `shared_memory_from` output where the shell composer
-installs one, and the runner launches the ordinary path with
-`executionBackend: "memory-group"` on a kgpu display machine. A launch
+installs one, and the runner launches the ordinary path into a memory
+group that has the GPU, on a kgpu display machine (until host adapter 56
+with `executionBackend: "memory-group"`, since then with a `memoryGroup`
+launch attribute). A launch
 whose process is not a group participant fails the run. Both suites run
 on the GBM display of that machine: EGL since slice 5 Task 11, GLES2 in
 hidden GBM windows since slice 6 (before, on the surfaceless/pbuffer
@@ -193,7 +195,8 @@ NotSupported before Task 4 listed `GL_EXT_texture_rg`. Every one of the
 1,609 cases otherwise has its Task 6 status. Evidence:
 `.context/s6t8/ff-egl-main` (`summary.json`, `cases.tsv`).
 
-A mutant run with the runner's `executionBackend` removed
+A mutant run with the runner's grouped launch option (then
+`executionBackend`) removed
 (`functional.query_context` on Firefox) failed both chunks with
 `CtsInfrastructureError: kgpu CTS: the launched dEQP process is not a
 memory-group participant` and counted their 65 cases Missing, so the

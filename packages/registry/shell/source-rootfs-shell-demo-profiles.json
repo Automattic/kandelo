@@ -55,7 +55,11 @@
           "kms",
           "evdev-input"
         ],
-        "executionBackend": "memory-group"
+        "memoryGroup": {
+          "name": "display",
+          "memory": "512M",
+          "gpu": true
+        }
       },
       "init": {
         "shellCommand": "/usr/bin/freeciv-play"
@@ -214,7 +218,11 @@
         "features": [
           "kms"
         ],
-        "executionBackend": "memory-group"
+        "memoryGroup": {
+          "name": "display",
+          "memory": "512M",
+          "gpu": true
+        }
       },
       "init": {
         "shellCommand": "/usr/bin/ffplay -autoexit -f lavfi 'testsrc=duration=60:size=320x240:rate=10[out0];sine=duration=60[out1]'"
@@ -247,7 +255,11 @@
         "features": [
           "kms"
         ],
-        "executionBackend": "memory-group"
+        "memoryGroup": {
+          "name": "display",
+          "memory": "512M",
+          "gpu": true
+        }
       },
       "init": {
         "shellCommand": "/usr/bin/modeset"
@@ -280,7 +292,11 @@
           "kms",
           "evdev-input"
         ],
-        "executionBackend": "memory-group"
+        "memoryGroup": {
+          "name": "display",
+          "memory": "512M",
+          "gpu": true
+        }
       },
       "init": {
         "shellCommand": "/usr/bin/scummvm"
@@ -484,7 +500,11 @@
           "kms",
           "evdev-input"
         ],
-        "executionBackend": "memory-group"
+        "memoryGroup": {
+          "name": "display",
+          "memory": "512M",
+          "gpu": true
+        }
       },
       "init": {
         "shellCommand": "/usr/bin/love /usr/share/love/examples/pong"
@@ -556,7 +576,11 @@
         "features": [
           "kms"
         ],
-        "executionBackend": "memory-group"
+        "memoryGroup": {
+          "name": "display",
+          "memory": "512M",
+          "gpu": true
+        }
       },
       "init": {
         "shellCommand": "/usr/bin/ffplay -loop 0 /usr/share/big-buck-bunny.mp4"
@@ -610,7 +634,11 @@
           "kms",
           "evdev-input"
         ],
-        "executionBackend": "memory-group"
+        "memoryGroup": {
+          "name": "display",
+          "memory": "512M",
+          "gpu": true
+        }
       },
       "init": {
         "shellCommand": "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/cage -- /usr/bin/foot --config=/usr/share/kandelo/sway/foot.ini"
@@ -657,7 +685,11 @@
           "kms",
           "evdev-input"
         ],
-        "executionBackend": "memory-group"
+        "memoryGroup": {
+          "name": "display",
+          "memory": "512M",
+          "gpu": true
+        }
       },
       "init": {
         "shellCommand": "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp XDG_CONFIG_HOME=/usr/share/kandelo FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/sway -c /usr/share/kandelo/sway/config"
@@ -705,7 +737,11 @@
           "kms",
           "evdev-input"
         ],
-        "executionBackend": "memory-group"
+        "memoryGroup": {
+          "name": "display",
+          "memory": "512M",
+          "gpu": true
+        }
       },
       "init": {
         "shellCommand": "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp XDG_CONFIG_HOME=/usr/share/kandelo FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/sway -c /etc/xdg/sfwbar/sway.config"

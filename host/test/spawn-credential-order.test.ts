@@ -538,6 +538,9 @@ function preparedSpawnExports(options: {
       return 1;
     }),
     kernel_publish_spawn_child: vi.fn(() => -1),
+    // The kernel's launch decisions: no memory group, the ordinary backend.
+    kernel_memory_group_launch_target: vi.fn(() => 0n),
+    kernel_exec_target_backend: vi.fn(() => 0),
     kernel_spawn_exec_commit: options.commitTarget,
     kernel_get_cwd: vi.fn((_pid: number, destination: number, capacity: number) => {
       if (capacity < cwd.byteLength) return -34;

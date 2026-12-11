@@ -10,11 +10,10 @@
  * test fails only when its own evidence cannot be written.
  *
  * Each chunk (Rust GPU slice 6 ruling H8) boots a kgpu display machine
- * (`displayPort`, as kgpu-egl-gbm.spec.ts boots) with a trusted memory group and the GPU worker's executor, so dEQP's GBM
+ * (`displayPort`, as kgpu-egl-gbm.spec.ts boots) with the GPU worker's executor, so dEQP's GBM
  * windows are kgpu BOs; the page attaches the display sink to a canvas,
  * which shows nothing unless a case scans a buffer out. It launches the
- * ordinary executable's path with executionBackend "memory-group", as the
- * app launches any grouped program: the kernel runs the package's grouped
+ * ordinary executable's path into a memory group that has the GPU: the kernel runs the package's grouped
  * output that the guest image holds for it (tests/graphics/cts-guest.ts).
  * A launched process that is not a group participant is an
  * infrastructure error: its chunk is Missing and this test fails.
@@ -99,7 +98,7 @@ for (const chunk of plan.chunks) {
         const channel = new MessageChannel();
         scope.__ctsSuiteDisplay = { detach: attachKgpuDisplaySink(canvas, channel.port2), channel };
         const kernel = new BrowserKernel({ kernelOwnedFs: true, maxWorkers: 4, onStdout: append, onStderr: append,
-          experimentalMemoryGroup: { maximumPages: groupPages }, gpuExecutorUrl: executorUrl, displayPort: channel.port1,
+          gpuExecutorUrl: executorUrl, displayPort: channel.port1,
           onHostDiagnostic: (diagnostic: { source?: string; message?: string }) => {
             if (state.diagnostics.length < 64) state.diagnostics.push(diagnostic);
           } });
@@ -108,12 +107,12 @@ for (const chunk of plan.chunks) {
           vfsImage: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()) });
         await kernel.writeFileToVfs(caselistPath, new Uint8Array(caselist), 0o644);
         const child = await kernel.spawnFromVfs(path, args, { env: [], uid: 1000, gid: 1000,
-          executionBackend: "memory-group" });
+          memoryGroup: { create: { memoryBytes: groupPages * 65536, gpu: true } } });
         child.exit.then((code: number) => { state.exit = code; }, (error: unknown) => { state.error = String(error); });
         // The group's admission right after the launch, while dEQP starts:
         // copied scalars only (review focus 5).
-        const usage = await kernel.getMemoryGroupUsage();
-        return { usage: usage && { admission: { processes: usage.admission.processes } } };
+        const [usage] = await kernel.getMemoryGroupUsage();
+        return { usage: usage ? { admission: { processes: usage.admission.processes } } : null };
       }, { moduleUrl, progressUrl, deadlines, kernelUrl, imageUrl, path: guest.guestPath, args,
         caselist: [...ctsCaselist(cases)], caselistPath: CTS_CASELIST_PATH,
         executorUrl, groupPages: CTS_KGPU_GROUP_PAGES, sinkUrl }),

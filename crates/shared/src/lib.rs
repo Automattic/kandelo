@@ -10,6 +10,7 @@ pub mod host_abi;
 pub mod host_raw_syscalls;
 pub mod ioctl_contract;
 pub mod memory_group;
+pub mod memgroup;
 pub mod group_storage;
 pub mod group_operation;
 pub mod group_completion;
@@ -115,6 +116,12 @@ pub mod extension_requests {
     /// library's translation at its trusted content address and answers the
     /// digest of the bytes it admitted.
     pub const GROUPED_SIDE_MODULE_V1: u32 = 606;
+
+    /// `kandelo.memgroup.v1`: create, open, select for exec, inspect and
+    /// stop a kernel-owned memory group (`crate::memgroup`). One InOut
+    /// record staged by the kernel; the op number is the request's third
+    /// argument.
+    pub const MEMGROUP_V1: u32 = 607;
 
     /// Size of the kernel message ring, and so the largest count a klog
     /// request can return. The ring lives in `runtime_core::kmsg`; the bound is
@@ -2544,7 +2551,29 @@ pub mod abi {
     ///     (`host_task_cpu_time`).
     /// 54: host stat and inspection records carry preferred I/O size and allocated blocks.
     /// 55: Rust classifies ordinary fork launch failures reported by the host.
-    pub const HOST_ADAPTER_VERSION: u32 = 55;
+    /// 56: the kernel owns memory groups. Extension request 607
+    ///     (`kandelo.memgroup.v1`) and its descriptor let a guest create,
+    ///     open, select, inspect and stop a group. The host provisions one
+    ///     machine budget in bytes with its platform facts
+    ///     (`kernel_memory_group_configure_machine`) and no longer chooses a
+    ///     launch's group: it asks `kernel_memory_group_launch_target` and
+    ///     `kernel_exec_target_backend`, binds a grouped build with
+    ///     `kernel_launch_exec_target_bind_image`, and has the kernel create
+    ///     a backing with `kernel_memory_group_storage_ensure`
+    ///     (`kernel_memory_group_storage_resource` names it). A root the
+    ///     host launches gets its group through
+    ///     `kernel_memory_group_launch_create` and
+    ///     `kernel_memory_group_launch_join`, and `kernel_memory_group_next`
+    ///     enumerates the ledger. The GPU device serves the one group
+    ///     created with the GPU attribute: `kernel_memory_group_serves_gpu`
+    ///     names it, and `kernel_kgpu_reset` answers -3 when no group has
+    ///     the GPU, so the host runs no GPU worker until one does. The
+    ///     host-selected `kernel_initial_group_exec_target_admit` and
+    ///     `kernel_group_exec_target_bind_image` are gone, and so are the
+    ///     exports with which a host made and ended a group itself:
+    ///     `kernel_memory_group_configure`, `_create`, `_seal`, `_remove`,
+    ///     `_storage_create`, `_storage_drop` and `_storage_sweep`.
+    pub const HOST_ADAPTER_VERSION: u32 = 56;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -2717,7 +2746,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_get_socket_timeout_ms"),
         HostAdapterKernelExport::optional("kernel_group_completion"),
         HostAdapterKernelExport::optional("kernel_group_exec_control"),
-        HostAdapterKernelExport::optional("kernel_group_exec_target_bind_image"),
         HostAdapterKernelExport::optional("kernel_group_memory_break"),
         HostAdapterKernelExport::optional("kernel_group_memory_change_prepare"),
         HostAdapterKernelExport::optional("kernel_group_memory_change_validate"),
@@ -2742,7 +2770,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_len"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_ptr"),
         HostAdapterKernelExport::required("kernel_initial_exec_commit"),
-        HostAdapterKernelExport::optional("kernel_initial_group_exec_target_admit"),
         HostAdapterKernelExport::required("kernel_install_host_stdin_pipe"),
         HostAdapterKernelExport::required("kernel_ipc_shm_lookup_mapping_for_task"),
         HostAdapterKernelExport::required("kernel_ipc_shm_record_mapping_for_process"),
@@ -2763,23 +2790,16 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_kms_report_display"),
         HostAdapterKernelExport::required("kernel_mark_process_signaled"),
         HostAdapterKernelExport::optional("kernel_memory_group_capabilities"),
-        HostAdapterKernelExport::optional("kernel_memory_group_configure"),
-        HostAdapterKernelExport::optional("kernel_memory_group_create"),
         HostAdapterKernelExport::optional("kernel_memory_group_prepare_process"),
         HostAdapterKernelExport::optional("kernel_memory_group_protocol_version"),
-        HostAdapterKernelExport::optional("kernel_memory_group_remove"),
         HostAdapterKernelExport::optional("kernel_memory_group_retire_image"),
-        HostAdapterKernelExport::optional("kernel_memory_group_seal"),
         HostAdapterKernelExport::optional("kernel_memory_group_snapshot"),
         HostAdapterKernelExport::optional("kernel_memory_group_stop_next"),
         HostAdapterKernelExport::optional("kernel_memory_group_storage_action"),
-        HostAdapterKernelExport::optional("kernel_memory_group_storage_create"),
-        HostAdapterKernelExport::optional("kernel_memory_group_storage_drop"),
         HostAdapterKernelExport::optional("kernel_memory_group_storage_fork"),
         HostAdapterKernelExport::optional("kernel_memory_group_storage_mapping"),
         HostAdapterKernelExport::optional("kernel_memory_group_storage_prepare"),
         HostAdapterKernelExport::optional("kernel_memory_group_storage_snapshot"),
-        HostAdapterKernelExport::optional("kernel_memory_group_storage_sweep"),
         HostAdapterKernelExport::optional("kernel_memory_group_task_action"),
         HostAdapterKernelExport::optional("kernel_memory_group_task_receipt"),
         HostAdapterKernelExport::optional("kernel_owned_mapping_finish"),

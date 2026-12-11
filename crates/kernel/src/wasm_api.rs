@@ -1921,6 +1921,10 @@ pub extern "C" fn kernel_resolve_end(request: u32, status: i32) -> i32 {
 /// task queue, yielding between them, while 1 is set.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_background_step() -> i32 {
+    // A memory group's last member retires through host-called exports, with
+    // no syscall after it, so the lifetime pass asks for this step itself
+    // (`wake_for_memory_group_settle`).
+    settle_memory_groups();
     crate::resolved::step(&mut ImportResolutionPorts)
 }
 
@@ -4438,24 +4442,6 @@ pub extern "C" fn kernel_group_memory_change_validate(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_storage_create(group: u32, initial_pages: u32) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let groups = table.memory_groups();
-    groups.resolve_group(group).and_then(|group| groups.create_storage(group, initial_pages, &mut WasmHostIO))
-        .map(|_| 0).unwrap_or_else(|error| -(error as i32))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_storage_drop(group: u32) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let groups = table.memory_groups();
-    groups.resolve_group(group).and_then(|group| groups.drop_storage(group, &mut WasmHostIO))
-        .map(|()| 0).unwrap_or_else(|error| -(error as i32))
-}
-
-#[unsafe(no_mangle)]
 pub extern "C" fn kernel_memory_group_storage_prepare(receipt_ptr: *const u8, receipt_len: u32,
     initial: u32, maximum: u32, scratch: u32, out_ptr: *mut u8, capacity: u32,
 ) -> i32 {
@@ -4759,51 +4745,192 @@ pub extern "C" fn kernel_memory_group_storage_snapshot(group: u32, out_ptr: *mut
         .map(|()| SNAPSHOT_BYTES as i32).unwrap_or_else(|error| -(error as i32))
 }
 
+/// Configure the machine's memory-group budget once, in bytes, with the
+/// adapter's platform facts (`memory_group::PLATFORM_*`). The embedder
+/// provisions this total the way a virtual machine is given its RAM size;
+/// every group the kernel creates is charged against it.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_storage_sweep(group: u32) -> i32 {
+pub extern "C" fn kernel_memory_group_configure_machine(
+    total_bytes: u64,
+    maximum_groups: u32,
+    platform_flags: u32,
+) -> i32 {
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let groups = table.memory_groups();
-    groups.resolve_group(group).and_then(|group| groups.sweep_storage_objects(group, &mut WasmHostIO))
-        .map(|_| 0).unwrap_or_else(|error| -(error as i32))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_configure(maximum_pages: u32, maximum_groups: u32) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    runtime_core::memory_group::set_settle_waker(wake_for_memory_group_settle);
     table
         .memory_groups()
-        .configure(maximum_pages, maximum_groups)
+        .configure_machine(total_bytes, maximum_groups, platform_flags)
         .map(|()| 0)
         .unwrap_or_else(|e| -(e as i32))
 }
 
+/// Where the next image of `pid` belongs: 0 for no group, otherwise the
+/// group's id in the low 32 bits, with bit 32 set when the process asked for
+/// it (its exec memory group) and clear when it only inherits it. A negated
+/// errno on failure. The host uses this to know whether a grouped build is
+/// worth looking for; the decision itself is `kernel_exec_target_backend`'s.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_create(pages: u32, processes: u32, tasks: u32) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    table
-        .memory_groups()
-        .create(runtime_core::memory_group::MemoryGroupLimits {
-            maximum_pages: pages,
-            maximum_processes: processes,
-            maximum_tasks: tasks,
-        })
-        .map(|id| id.as_raw() as i32)
-        .unwrap_or_else(|e| -(e as i32))
+pub extern "C" fn kernel_memory_group_launch_target(pid: u32) -> i64 {
+    use runtime_core::memgroup::LaunchTarget;
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    match table.launch_memory_group(pid) {
+        Ok(LaunchTarget::None) => 0,
+        Ok(LaunchTarget::Inherited(group)) => i64::from(group.as_raw()),
+        Ok(LaunchTarget::Requested(group)) => i64::from(group.as_raw()) | (1 << 32),
+        Err(error) => -(error as i64),
+    }
 }
 
+/// Which backend the retained target `token` of `owner_pid` runs on: 0 for
+/// ordinary, a group id for that group, or a negated errno (`ENOEXEC` when
+/// the process asked for a group and the target has no grouped build,
+/// `EBUSY` for a sealed group, `EAGAIN` for a full one). The commit decides
+/// again, so a host cannot commit a backend the kernel did not choose.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_seal(group: u32) -> i32 {
+pub extern "C" fn kernel_exec_target_backend(owner_pid: u32, token: u32) -> i32 {
+    use runtime_core::memgroup::Backend;
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    match table.exec_target_backend(owner_pid, token) {
+        Ok(Backend::Ordinary) => 0,
+        Ok(Backend::Grouped(group)) => group.as_raw() as i32,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// Bind the SDK-prepared grouped build `image` to the retained target, for
+/// the group the launch decision names. The host supplies no group.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_launch_exec_target_bind_image(owner_pid: u32, target: u32, image: u32) -> i32 {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let mut host = WasmHostIO;
+    match table.bind_launch_memory_group_image(&mut host, owner_pid, target, image) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// Make sure `group` has its backing. The kernel chooses how much to
+/// provision at construction; the host only constructs the memory through
+/// `host_group_memory_create`. Returns 1 when the backing was created now, 0
+/// when it already existed, or a negated errno.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_storage_ensure(group: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let groups = table.memory_groups();
+    let id = match groups.resolve_group(group) {
+        Ok(id) => id,
+        Err(error) => return -(error as i32),
+    };
+    if groups.has_storage(id) {
+        return 0;
+    }
+    if let Err(error) = groups
+        .initial_backing_pages(id)
+        .and_then(|initial| groups.create_storage(id, initial, &mut WasmHostIO))
+    {
+        return -(error as i32);
+    }
+    // If this is the GPU's group, the device's restart begins now.
+    let now = crate::wait_park::now_ns(&mut WasmHostIO).ok().and_then(|ns| u64::try_from(ns).ok()).unwrap_or(0);
+    table.kgpu_follow_backing(now);
+    1
+}
+
+/// The resource the kernel issued for `group`'s backing, or a negated
+/// errno (`ENOENT` before the backing exists).
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_storage_resource(group: u32) -> i64 {
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let groups = table.memory_groups();
     groups
         .resolve_group(group)
-        .and_then(|id| groups.seal(id))
-        .map(|()| 0)
-        .unwrap_or_else(|e| -(e as i32))
+        .and_then(|id| groups.storage_resource(id))
+        .map(|resource| resource as i64)
+        .unwrap_or_else(|error| -(error as i64))
+}
+
+/// Whether the machine's GPU device serves `group`: 1, 0, or a negated
+/// errno. The host starts its GPU worker on that group's backing and on no
+/// other.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_serves_gpu(group: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let groups = table.memory_groups();
+    groups
+        .resolve_group(group)
+        .and_then(|id| groups.serves_gpu(id))
+        .map(i32::from)
+        .unwrap_or_else(|error| -(error as i32))
+}
+
+/// The next live group after `after` in id order, or 0 when there is none.
+/// Inspection and shutdown enumerate the ledger with this.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_next(after: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table.memory_groups().next_group(after).map_or(0, |group| group.as_raw() as i32)
+}
+
+/// Create a group for the root `pid` that the host is about to launch and
+/// make it that root's exec memory group. `record` is a
+/// `memgroup::MemgroupCreate`; its descriptor flags are ignored because no
+/// descriptor is made. The group belongs to the root's own credentials.
+/// Returns the group's id or a negated errno.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_launch_create(pid: u32, record_ptr: *const u8, record_len: u32) -> i32 {
+    use wasm_posix_shared::memgroup::MemgroupCreate;
+    if record_ptr.is_null() {
+        return -(Errno::EFAULT as i32);
+    }
+    if record_len as usize != core::mem::size_of::<MemgroupCreate>() {
+        return -(Errno::EINVAL as i32);
+    }
+    // SAFETY: the host staged exactly one record at `record_ptr`.
+    let request: MemgroupCreate = unsafe { core::ptr::read_unaligned(record_ptr.cast()) };
+    if request.options & !wasm_posix_shared::memgroup::MEMGROUP_CREATE_OPTIONS != 0 || request.fd_flags != 0 {
+        return -(Errno::EINVAL as i32);
+    }
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table
+        .launch_create_memory_group(&mut WasmHostIO, pid, runtime_core::memory_group::MemoryGroupAttributes {
+            memory_bytes: request.memory_bytes,
+            maximum_processes: request.maximum_processes,
+            maximum_tasks: request.maximum_tasks,
+            flags: request.flags,
+            mode: request.mode,
+            uid: 0,
+            gid: 0,
+            name: request.name,
+        }, request.options & wasm_posix_shared::memgroup::MEMGROUP_JOIN_EXISTING != 0)
+        .map(|group| group.as_raw() as i32)
+        .unwrap_or_else(|error| -(error as i32))
+}
+
+/// Make the live group called `name` the exec memory group of the root
+/// `pid` that the host is about to launch, if the root's credentials may
+/// join it. Returns the group's id or a negated errno.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_memory_group_launch_join(pid: u32, name_ptr: *const u8, name_len: u32) -> i32 {
+    if name_ptr.is_null() {
+        return -(Errno::EFAULT as i32);
+    }
+    if name_len as usize > wasm_posix_shared::memgroup::MEMGROUP_NAME_MAX {
+        return -(Errno::EINVAL as i32);
+    }
+    // SAFETY: the host staged `name_len` bytes at `name_ptr`.
+    let name = unsafe { core::slice::from_raw_parts(name_ptr, name_len as usize) };
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table
+        .launch_join_memory_group(pid, name)
+        .map(|group| group.as_raw() as i32)
+        .unwrap_or_else(|error| -(error as i32))
 }
 
 /// Stop one actual group member and return its native-notification identity.
@@ -4817,18 +4944,6 @@ pub extern "C" fn kernel_memory_group_stop_next(group: u32) -> i32 {
         .and_then(|id| table.stop_next_memory_group_member(id, &mut host))
         .map(|pid| pid.unwrap_or(0) as i32)
         .unwrap_or_else(|error| -(error as i32))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_remove(group: u32) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let groups = table.memory_groups();
-    groups
-        .resolve_group(group)
-        .and_then(|id| groups.remove_empty(id))
-        .map(|()| 0)
-        .unwrap_or_else(|e| -(e as i32))
 }
 
 #[unsafe(no_mangle)]
@@ -5888,21 +6003,6 @@ pub extern "C" fn kernel_exec_target_read(
     }
 }
 
-/// Select an SDK-prepared group image while keeping the ordinary executable's
-/// descriptor, credentials and generation as the authority. No page or task is
-/// admitted until the subsequent normal group launch/exec transaction.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_group_exec_target_bind_image(
-    owner_pid: u32, target: u32, image: u32, group: u32,
-) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let mut host = WasmHostIO;
-    match table.bind_memory_group_exec_image(&mut host, group, owner_pid, target, image) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
 /// Decide what the retained target is (`exec_target::admit`) and write the
 /// answer to `out`: `[kind: u8]`, then for a script (kind 1)
 /// `[has_arg: u8][interp_len: u32][arg_len: u32][interp][arg]`, or for a
@@ -5917,20 +6017,11 @@ pub extern "C" fn kernel_exec_target_admit(
     out_ptr: usize,
     out_len: usize,
 ) -> i32 {
-    exec_target_admission_output(owner_pid, token, expected_abi, out_ptr, out_len, None)
-}
-
-/// Optional host capability: inspect a fresh root's exact retained executable
-/// for an explicitly configured group, without reserving an execution image.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_initial_group_exec_target_admit(
-    owner_pid: u32, token: u32, expected_abi: u32, out_ptr: usize, out_len: usize, group: u32,
-) -> i32 {
-    exec_target_admission_output(owner_pid, token, expected_abi, out_ptr, out_len, Some(group))
+    exec_target_admission_output(owner_pid, token, expected_abi, out_ptr, out_len)
 }
 
 fn exec_target_admission_output(
-    owner_pid: u32, token: u32, expected_abi: u32, out_ptr: usize, out_len: usize, group: Option<u32>,
+    owner_pid: u32, token: u32, expected_abi: u32, out_ptr: usize, out_len: usize,
 ) -> i32 {
     if out_len == 0
         || out_len > i32::MAX as usize
@@ -5941,11 +6032,7 @@ fn exec_target_admission_output(
     }
     let out: &mut [u8] = unsafe { core::slice::from_raw_parts_mut(out_ptr as *mut u8, out_len) };
     let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let result = match group {
-        Some(group) => table.admit_initial_group_exec_target(group, owner_pid, token, expected_abi),
-        None => table.admit_exec_target(owner_pid, token, expected_abi),
-    };
-    let admission = match result {
+    let admission = match table.admit_exec_target(owner_pid, token, expected_abi) {
         Ok(admission) => admission,
         Err(error) => return -(error as i32),
     };
@@ -6017,10 +6104,7 @@ pub extern "C" fn kernel_exec_commit(pid: u32, caller_tid: u32, target: u32) -> 
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_initial_exec_commit(pid: u32, target: u32) -> i32 {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let Some((proc, locks)) = table.process_and_advisory_locks(pid) else {
-        return -(Errno::ESRCH as i32);
-    };
-    match crate::exec_target::commit_initial(proc, locks, &mut WasmHostIO, pid, target) {
+    match table.commit_initial_target(&mut WasmHostIO, pid, target) {
         Ok(()) => 0,
         Err(error) => -(error as i32),
     }
@@ -7470,6 +7554,13 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         // answers ENOSYS like any unassigned request.
         wasm_posix_shared::extension_requests::KGPU_V2 => {
             channel_kgpu(channel_mut_ptr!(0, u8), a2, a3)
+        }
+        // `kandelo.memgroup.v1` (`__kandelo_memgroup_v1(arg, size, op)`),
+        // issued by the process worker on the calling thread's own channel.
+        // The kernel stages `arg` through the request's InOut descriptor,
+        // sized by `size`; see `channel_memgroup`.
+        wasm_posix_shared::extension_requests::MEMGROUP_V1 => {
+            channel_memgroup(channel_mut_ptr!(0, u8), a2, a3)
         }
         // Grouped `dlopen`: admit the translated variant read from `fd`
         // (`runtime_core::side_module_variant`), issued by the process worker.
@@ -16883,6 +16974,54 @@ fn channel_kgpu(arg: *mut u8, size: i32, op: i32) -> i32 {
     result
 }
 
+/// One `kandelo.memgroup.v1` op from the calling process
+/// (`runtime_core::memgroup`).
+///
+/// `size` must equal the op's record size or the answer is `EINVAL`, checked
+/// here before the staged bytes are borrowed. No op parks.
+fn channel_memgroup(arg: *mut u8, size: i32, op: i32) -> i32 {
+    match (wasm_posix_shared::memgroup::op_arg_size(op), usize::try_from(size)) {
+        (Some(expected), Ok(size)) if expected == size => {}
+        _ => return -(Errno::EINVAL as i32),
+    }
+    let pid = {
+        let (_gkl, proc) = unsafe { get_process() };
+        proc.pid
+    };
+    // SAFETY: the descriptor validator proved `size` staged bytes at `arg`
+    // for this request, and nothing else borrows them during the call.
+    let arg = unsafe { slice::from_raw_parts_mut(arg, size as usize) };
+    let mut host = WasmHostIO;
+    let result = {
+        let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+        table.memgroup_request(&mut host, pid, op, arg)
+    };
+    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
+    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
+    result.unwrap_or_else(|error| -(error as i32))
+}
+
+/// Ask the host for a background step. Installed as the memory-group
+/// lifetime pass's waker (`memory_group::set_settle_waker`): the pass may
+/// drop a backing, so it runs in its own kernel entry after the call that
+/// asked for it has returned, never in the middle of a call whose host
+/// transport it would close.
+fn wake_for_memory_group_settle() {
+    unsafe { host_kernel_wake(1) };
+}
+
+/// Apply the memory-group lifetime rule once a holder or a member went away
+/// (`MemoryGroups::settle_lifetimes`). With nothing released since the last
+/// pass this is one flag read, so it can sit in the drain the host calls
+/// after every syscall.
+fn settle_memory_groups() {
+    if !runtime_core::memory_group::take_settle_request() {
+        return;
+    }
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    table.settle_memory_group_lifetimes(&mut WasmHostIO);
+}
+
 /// Re-decide parked kgpu waits whose sources fired (a retirement or a loss),
 /// and destroy the GPU contexts of retired images. A drained outbox wakes a
 /// refused submit through the host's broad blocking retry instead.
@@ -16984,12 +17123,16 @@ pub extern "C" fn kernel_kgpu_complete(in_ptr: *const u8, len: u32) -> i32 {
 /// the restart policy (ruling G6: at most `RESTART_LIMIT` resets per
 /// `RESTART_WINDOW_NS` of host monotonic time), and the host only obeys
 /// it. Without a monotonic clock the device stays down.
+///
+/// Returns -3 (`RESTART_AWAITS_BACKING`) when no memory group has the GPU:
+/// there is no backing for a worker to address, so the host starts none
+/// until the kernel creates the backing of a group with the GPU attribute.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_kgpu_reset() -> i32 {
     let now = crate::wait_park::now_ns(&mut WasmHostIO).ok().and_then(|ns| u64::try_from(ns).ok());
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let delay = table.kgpu_reset(now.unwrap_or(0));
-    if now.is_some() { delay } else { -1 }
+    if now.is_some() || delay == runtime_core::dri::kgpu::RESTART_AWAITS_BACKING { delay } else { -1 }
 }
 
 /// Whether the host has a renderer. Without one (`available == 0`, the
@@ -18804,6 +18947,7 @@ fn settle_wakeup_sources() {
     release_orphaned_ofd_locks();
     settle_retry_waits();
     settle_kgpu_waits();
+    settle_memory_groups();
     if crate::wait_park::with(|parks| parks.epoll_ready()) {
         if let Ok(now) = crate::wait_park::now_ns(&mut WasmHostIO) {
             settle_epoll_waits(now);
@@ -18891,6 +19035,7 @@ pub extern "C" fn kernel_drain_wait_completions(
     release_orphaned_ofd_locks();
     settle_retry_waits();
     settle_kgpu_waits();
+    settle_memory_groups();
     if let Some(now) = now {
         settle_epoll_waits(now);
         crate::wait_park::with(|parks| {

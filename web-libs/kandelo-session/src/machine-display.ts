@@ -1,34 +1,34 @@
 // The machine's KMS display in the session (the Rust GPU switch): every
 // machine is a kgpu display machine. Its KMS display is drawn by the GPU
 // worker's presenter and shown by a display sink, and its KMS and GL
-// programs link the kgpu driver, which serves only memory-group processes.
+// programs link the kgpu driver, which serves only the members of the
+// memory group the GPU serves.
 //
 // What lives here is embedder policy over image-declared requests, never
 // guest semantics: what the deployment must serve for a `kms` profile, the
-// display channel every kernel gets, and which launches run grouped. The
-// device's behavior (restarts, retirement, every GL answer) stays in Rust.
+// display channel every kernel gets, which launches start in the machine's
+// memory group, and the shell text that starts one there. The kernel owns
+// the group itself, and the device's behavior (restarts, retirement, every
+// GL answer) stays in Rust.
+//
+// Terminals are ordinary on every machine. A grouped launch is a command
+// the logged-in user's shell runs through `kandelo-memgroup`, so that user
+// creates the group, owns it, and can join it by name from any of their
+// terminals.
 
-import type { DemoRuntimeConfig } from "./demo-config";
+import { resolveDemoRuntime, type DemoMemoryGroupConfig, type DemoRuntimeConfig, type KandeloDemoConfig } from "./demo-config";
 import type { TerminalSessionPolicy } from "./kernel-host";
-
-export type ExecutionBackend = "ordinary" | "memory-group";
 
 /** H3: the boot fails with this when a `kms` profile runs on a deployment
  * that does not serve the executor. */
 export const KGPU_EXECUTOR_NOT_SERVED =
   "this computer needs the kgpu GPU executor, which this deployment does not serve";
-/** The same request when the embedder enables no memory group: the kgpu
- * driver only serves memory-group processes. */
-export const KGPU_MEMORY_GROUP_NOT_ENABLED =
-  "this computer needs a memory group for its kgpu programs, which this deployment does not enable";
 
 /** What the deployment gives a machine. */
 export interface MachineDeployment {
   /** Where the deployment serves `kandelo_gpu_executor32.wasm`, or
    * undefined when it does not serve it. Never from an image or a URL. */
   gpuExecutorUrl?: string;
-  /** Whether the embedder enables a memory group for this machine. */
-  memoryGroup: boolean;
 }
 
 /** The `BrowserKernel` options every machine's kernel gets. */
@@ -51,12 +51,14 @@ export interface MachineKernel<K> {
 /**
  * Construct the machine's kernel with its display channel.
  *
- * A `kms` profile's programs need the GPU executor and a memory group. A
- * request the deployment cannot grant fails here, before any kernel exists,
- * with a message that names what is missing: a kgpu program on a machine
- * that cannot serve it would otherwise fail later and piecemeal. Any other
+ * A `kms` profile's programs need the GPU executor. On a deployment that
+ * does not serve it the boot fails here, before any kernel exists, with a
+ * message that names what is missing: a kgpu program on a machine that
+ * cannot serve it would otherwise fail later and piecemeal. Any other
  * profile boots on any deployment; without the executor its machine has no
- * GPU.
+ * GPU. The memory group those programs run in is not the deployment's to
+ * grant: the profile declares it and the kernel creates it within the
+ * machine's budget when the first grouped program starts.
  */
 export function constructMachineKernel<K>(
   runtime: Pick<DemoRuntimeConfig, "features">,
@@ -66,10 +68,7 @@ export function constructMachineKernel<K>(
   const executor = deployment.gpuExecutorUrl === undefined || deployment.gpuExecutorUrl === ""
     ? undefined
     : deployment.gpuExecutorUrl;
-  if (runtime.features.includes("kms")) {
-    if (executor === undefined) throw new Error(KGPU_EXECUTOR_NOT_SERVED);
-    if (!deployment.memoryGroup) throw new Error(KGPU_MEMORY_GROUP_NOT_ENABLED);
-  }
+  if (runtime.features.includes("kms") && executor === undefined) throw new Error(KGPU_EXECUTOR_NOT_SERVED);
   // port1 goes to the kernel (BrowserKernel transfers it to the kernel
   // worker, whose KgpuHost relays frames on it); port2 stays here for the
   // display sink on the main thread. Only ImageBitmaps and acknowledgements
@@ -86,56 +85,130 @@ export function constructMachineKernel<K>(
 }
 
 /**
- * The backend a launch runs with (H6).
+ * Whether a launch starts in the machine's memory group (H6).
  *
- * Every KMS launch is grouped: the programs that draw on the KMS display
- * link the kgpu driver, which serves only memory-group processes, and a
- * dumb buffer belongs to a memory-group process. A framebuffer (`/dev/fb0`)
+ * Every KMS launch does: the programs that draw on the KMS display link the
+ * kgpu driver, which serves only members of the group the GPU serves, and a
+ * dumb buffer belongs to a member of that group. A framebuffer (`/dev/fb0`)
  * launch uses no GL, so it keeps what it asked for: the programs that draw
  * there (fbdoom, DOSBox, the retro emulators, FFmpeg's fbdev output) have no
- * grouped output, and a grouped exec of them fails with ENOEXEC.
+ * build for memory groups, and starting one in a group fails with ENOEXEC.
  */
-export function launchBackend(
-  launch: { surface?: string; display?: string; executionBackend?: ExecutionBackend },
-): ExecutionBackend {
-  if (launch.surface === "display" && launch.display === "kms") return "memory-group";
-  return launch.executionBackend ?? "ordinary";
+export function launchesInMemoryGroup(
+  launch: { surface?: string; display?: string; memoryGroup?: boolean },
+): boolean {
+  if (launch.surface === "display" && launch.display === "kms") return true;
+  return launch.memoryGroup ?? false;
 }
 
 /**
- * Give the machine's terminals the backend its runtime asks for. Mutates
- * `policy`.
+ * The memory group a machine's grouped launches ask the kernel for.
  *
- * On a memory-group machine without the `kms` feature every terminal starts
- * grouped: the boot one, the one after it exits, and each new one.
- *
- * On a `kms` machine every terminal is ordinary, so every package works
- * there (Rust GPU slice 6, maintainer ruling 2026-12-02, revising H6, which
- * grouped them: a grouped terminal can exec only programs with a grouped
- * output, and most shell packages have none). The machine's command and its
- * dock actions start grouped in their own right instead
- * (`KernelHost.startMachineProgram`), and when one exits the terminal's
- * after-exit program is the same automatic login as a new terminal's, so the
- * user lands in an ordinary shell. A GL program typed there fails with the
- * driver's one diagnostic, which names the dock and `kandelo-page-terminal
- * --display=kms`; Activities and those requests get their own grouped
- * terminals (`launchBackend`).
+ * It is the one the machine's own profile declares. A machine whose profile
+ * declares none still runs the image's KMS Activities, package sessions and
+ * `--display=kms` terminal requests, since every computer is a kgpu display
+ * machine; those start in the group the image's other profiles declare,
+ * when they all declare the same one. An image whose profiles declare
+ * different groups, or none, gives such a machine no group, and a launch
+ * that asks for one is refused (`KernelHost.dispatchShellCommand`,
+ * `runShellCommand`, `startMachineProgram`).
  */
-export function applyMachineTerminalBackend(
-  policy: TerminalSessionPolicy,
-  runtime: Pick<DemoRuntimeConfig, "executionBackend" | "features">,
-  memoryGroup: boolean,
-): void {
-  if (runtime.executionBackend !== "memory-group") return;
-  if (!memoryGroup) throw new Error("This host does not allow the requested memory-group backend");
-  if (runtime.features.includes("kms")) {
-    policy.afterExit = {
-      ...policy.initial,
-      argv: policy.initial.argv.slice(),
-      ...(policy.initial.env ? { env: policy.initial.env.slice() } : {}),
-    };
-    return;
+export function machineMemoryGroup(
+  config: KandeloDemoConfig,
+  profileId: string,
+): DemoMemoryGroupConfig | undefined {
+  const own = resolveDemoRuntime(config, profileId).memoryGroup;
+  if (own !== undefined) return own;
+  const declared = new Map<string, DemoMemoryGroupConfig>();
+  for (const id of Object.keys(config.profiles ?? {})) {
+    const group = resolveDemoRuntime(config, id).memoryGroup;
+    if (group !== undefined) declared.set(JSON.stringify([group.name, group.memory, group.gpu === true]), group);
   }
-  policy.initial.executionBackend = "memory-group";
-  if (policy.afterExit) policy.afterExit.executionBackend = "memory-group";
+  return declared.size === 1 ? [...declared.values()][0] : undefined;
+}
+
+/** The guest utility that starts a program in a memory group. The image
+ * installs it here; a grouped launch names it as a user would, by its
+ * basename, and the shell finds it on `PATH`. */
+export const MEMORY_GROUP_UTILITY = "/usr/bin/kandelo-memgroup";
+
+/** The characters a shell word may hold with no quoting. */
+const SHELL_PLAIN_WORD = /^[A-Za-z0-9._-]+$/;
+
+/**
+ * The words that start a program in `group`, as shell text ending in `--`:
+ * `kandelo-memgroup --name display --create --memory 512M --gpu --`. The
+ * program and its arguments follow. `kandelo-memgroup` joins the live group
+ * `group.name`, or creates it with these attributes when it does not exist
+ * (one kernel decision), then execs the program in the same process, so the
+ * pid, the terminal, the job and the exit status are the program's own. The
+ * user whose shell runs these words creates the group and owns it.
+ *
+ * The shell finds the utility on its `PATH`, as it would for a user who
+ * types the same line.
+ *
+ * WHY no quoting: the name and the memory size come from a validated
+ * profile (`normalizeMemoryGroup`, demo-config.ts), whose alphabets
+ * (`A-Z a-z 0-9 . _ -`, and digits with one of K, M, G) hold nothing a
+ * shell reads specially. The assertion refuses a group that did not come
+ * through that validation, so nothing unquoted can become shell syntax.
+ */
+export function memoryGroupShellPrefix(group: DemoMemoryGroupConfig): string {
+  for (const [field, value] of [["name", group.name], ["memory", group.memory]] as const) {
+    if (!SHELL_PLAIN_WORD.test(value)) {
+      throw new Error(`A memory group's ${field} must be a plain word (A-Z a-z 0-9 . _ -), not '${value}'`);
+    }
+  }
+  const utility = MEMORY_GROUP_UTILITY.slice(MEMORY_GROUP_UTILITY.lastIndexOf("/") + 1);
+  return `${utility} --name ${group.name} --create --memory ${group.memory}${group.gpu ? " --gpu" : ""} --`;
+}
+
+/**
+ * `text` as one POSIX shell word: inside single quotes every character is
+ * literal, so only the single quote itself needs care. It ends the quoted
+ * run, is written escaped, and the run starts again (`'` becomes `'\''`).
+ */
+export function shellSingleQuote(text: string): string {
+  return `'${text.replaceAll("'", "'\\''")}'`;
+}
+
+/**
+ * The line that runs `command` (shell text: a pipeline, a list, anything a
+ * user could type) in `group`:
+ * `kandelo-memgroup ... -- /bin/sh -c '<command>'`. `/bin/sh` reads the
+ * command as the user's shell would have, so a compound command keeps its
+ * meaning, and every program it starts is a member of the group. The line
+ * is what the user sees in the terminal and finds in the shell's history,
+ * and typing it again does the same thing.
+ */
+export function memoryGroupShellCommand(group: DemoMemoryGroupConfig, command: string): string {
+  return `${memoryGroupShellPrefix(group)} /bin/sh -c ${shellSingleQuote(command)}`;
+}
+
+/**
+ * Make the terminal a machine's own command leaves behind an ordinary shell.
+ * Mutates `policy`.
+ *
+ * A `kms` machine's command is its terminal's program
+ * (`KernelHost.startMachineProgram`): the login shell execs it, so no shell
+ * waits behind it. When it exits, the terminal's after-exit program becomes
+ * the same automatic login as a new terminal's, and the user lands in a
+ * shell. On any other machine the command runs from the terminal's shell,
+ * which is still there when the command exits, so the policy is unchanged.
+ *
+ * Every terminal is ordinary on every machine, so every package works
+ * there. A GL program typed in one fails with the driver's one diagnostic,
+ * which names the dock and `kandelo-page-terminal --display=kms`, unless
+ * the user starts it through `kandelo-memgroup` themselves.
+ */
+export function applyMachineProgramAfterExit(
+  policy: TerminalSessionPolicy,
+  runtime: Pick<DemoRuntimeConfig, "memoryGroup" | "features">,
+): void {
+  if (runtime.memoryGroup === undefined || !runtime.features.includes("kms")) return;
+  policy.afterExit = {
+    ...policy.initial,
+    argv: policy.initial.argv.slice(),
+    ...(policy.initial.env ? { env: policy.initial.env.slice() } : {}),
+  };
 }

@@ -37,7 +37,6 @@ for (const probe of probes) {
       const host = new BrowserKernel({
         maxMemoryPages: 2048,
         kernelMaxPages: 1024,
-        experimentalMemoryGroup: { maximumPages: 2048 },
         onStdout: (bytes: Uint8Array) => { stdout += decoder.decode(bytes); },
         onStderr: (bytes: Uint8Array) => { stderr += decoder.decode(bytes); },
         onHostDiagnostic: (event: { message: string }) => diagnostics.push(event.message),
@@ -45,12 +44,12 @@ for (const probe of probes) {
       try {
         await host.initFromImage({ vfsImage: new Uint8Array(image) });
         const results = [];
-        for (const executionBackend of ["ordinary", "memory-group"] as const) {
+        for (const backend of ["ordinary", "memory-group"] as const) {
           stdout = "";
           stderr = "";
           diagnostics.length = 0;
           const { pid, exit } = await host.spawnFromVfs(path, [path, argument], {
-            executionBackend, pty,
+            ...(backend === "memory-group" ? { memoryGroup: { create: { memoryBytes: 2048 * 65536 } } } : {}), pty,
           });
           if (pty) {
             host.onPtyOutput(pid, (bytes: Uint8Array) => { stdout += decoder.decode(bytes); });
@@ -58,7 +57,7 @@ for (const probe of probes) {
           const status = await exit;
           if (pty) host.clearPtyOutput(pid);
           results.push({
-            executionBackend, status, stdout: stdout.replaceAll("\r\n", "\n"),
+            backend, status, stdout: stdout.replaceAll("\r\n", "\n"),
             stderr, diagnostics: [...diagnostics],
           });
         }
@@ -73,8 +72,8 @@ for (const probe of probes) {
       argument: probe.argument,
       pty: probe.pty,
     });
-    expect(results).toEqual(["ordinary", "memory-group"].map(executionBackend => ({
-      executionBackend, status: 0, stdout: probe.stdout, stderr: "", diagnostics: [],
+    expect(results).toEqual(["ordinary", "memory-group"].map(backend => ({
+      backend, status: 0, stdout: probe.stdout, stderr: "", diagnostics: [],
     })));
   });
 }

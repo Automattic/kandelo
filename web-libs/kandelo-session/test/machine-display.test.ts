@@ -1,6 +1,7 @@
 // Every machine is a kgpu display machine (the Rust GPU switch; slice 6
 // rulings H3-H6): what a `kms` profile needs of the deployment, the display
-// sink on the KMS pane's canvas, and which launches run grouped.
+// sink on the KMS pane's canvas, which launches start in the machine's
+// memory group, and the shell text that starts one there.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const sink = vi.hoisted(() => ({
@@ -21,12 +22,21 @@ import { imageActivity } from "../src/image-activities";
 import { runDemoDockAction } from "../src/demo-dock-action";
 import { parseTerminalRequest } from "../src/terminal-request";
 import {
-  applyMachineTerminalBackend,
+  applyMachineProgramAfterExit,
   constructMachineKernel,
   KGPU_EXECUTOR_NOT_SERVED,
-  KGPU_MEMORY_GROUP_NOT_ENABLED,
-  launchBackend,
+  launchesInMemoryGroup,
+  machineMemoryGroup,
+  MEMORY_GROUP_UTILITY,
+  memoryGroupShellCommand,
+  memoryGroupShellPrefix,
+  shellSingleQuote,
 } from "../src/machine-display";
+
+/** The memory group a display machine's profile declares. */
+const DISPLAY_GROUP = { name: "display", memory: "512M", gpu: true } as const;
+/** How a program starts in it: the words a shell runs before the program. */
+const IN_DISPLAY_GROUP = "kandelo-memgroup --name display --create --memory 512M --gpu --";
 
 afterEach(() => {
   sink.attach.mockReset();
@@ -44,6 +54,23 @@ describe("machine_program_exec_command", () => {
     expect(() => execShellCommand("A='x y' /usr/bin/sway")).toThrow("plain NAME=value");
     expect(() => execShellCommand("A=1")).toThrow();
   });
+
+  // In a memory group the shell execs the utility, which execs the program:
+  // the assignments stay in front of `exec`, and everything after the
+  // utility's `--` is the command as written.
+  it("execs the memory-group utility in front of a grouped command", () => {
+    expect(execShellCommand("/usr/bin/freeciv-play", DISPLAY_GROUP))
+      .toBe(`exec ${IN_DISPLAY_GROUP} /usr/bin/freeciv-play || exit $?`);
+    expect(execShellCommand("LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp /usr/bin/cage -- /usr/bin/foot", DISPLAY_GROUP))
+      .toBe(`LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp exec ${IN_DISPLAY_GROUP} /usr/bin/cage -- /usr/bin/foot || exit $?`);
+    expect(execShellCommand("  /usr/bin/make -j4  ", { name: "build", memory: "64M" }))
+      .toBe("exec kandelo-memgroup --name build --create --memory 64M -- /usr/bin/make -j4 || exit $?");
+    // The command's own rules do not change with a group.
+    expect(() => execShellCommand("A='x y' /usr/bin/sway", DISPLAY_GROUP)).toThrow("plain NAME=value");
+    expect(() => execShellCommand("A=1", DISPLAY_GROUP)).toThrow("plain NAME=value");
+    expect(() => execShellCommand("A=1 ", DISPLAY_GROUP)).toThrow("plain NAME=value");
+    expect(() => execShellCommand("", DISPLAY_GROUP)).toThrow("names no program");
+  });
 });
 
 describe("machine_kernel_construction", () => {
@@ -51,19 +78,24 @@ describe("machine_kernel_construction", () => {
 
   it("kms_profile_without_executor_is_refused", () => {
     const construct = vi.fn(() => ({}));
-    expect(() => constructMachineKernel(kms, { memoryGroup: true }, construct)).toThrow(KGPU_EXECUTOR_NOT_SERVED);
+    expect(() => constructMachineKernel(kms, {}, construct)).toThrow(KGPU_EXECUTOR_NOT_SERVED);
     expect(KGPU_EXECUTOR_NOT_SERVED).toBe("this computer needs the kgpu GPU executor, which this deployment does not serve");
     expect(construct).not.toHaveBeenCalled();
   });
-  it("fails a kms profile and constructs no kernel when no memory group is enabled", () => {
-    const construct = vi.fn(() => ({}));
-    expect(() => constructMachineKernel(kms, { gpuExecutorUrl: "/executor.wasm", memoryGroup: false }, construct))
-      .toThrow(KGPU_MEMORY_GROUP_NOT_ENABLED);
-    expect(construct).not.toHaveBeenCalled();
+  // The kernel owns memory groups within the machine's budget, so a kms
+  // profile asks the deployment for the executor alone. The group it needs
+  // is its own declaration (demo-config), and a launch into a group the
+  // machine does not have is refused when it starts (below).
+  it("constructs a kms profile's kernel on a deployment that serves the executor", () => {
+    const construct = vi.fn((_options: unknown) => ({}));
+    const machine = constructMachineKernel(kms, { gpuExecutorUrl: "/executor.wasm" }, construct);
+    expect(construct).toHaveBeenCalledTimes(1);
+    (construct.mock.calls[0]![0] as { displayPort: MessagePort }).displayPort.close();
+    machine.displayPort.close();
   });
   it("grants the deployment's executor and one end of a display channel", () => {
     const construct = vi.fn((_options: unknown) => ({ kernel: true }));
-    const machine = constructMachineKernel(kms, { gpuExecutorUrl: "/executor.wasm", memoryGroup: true }, construct);
+    const machine = constructMachineKernel(kms, { gpuExecutorUrl: "/executor.wasm" }, construct);
     const options = construct.mock.calls[0]![0] as { gpuExecutorUrl: string; displayPort: MessagePort };
     expect(options.gpuExecutorUrl).toBe("/executor.wasm");
     expect(options.displayPort).toBeInstanceOf(MessagePort);
@@ -72,26 +104,23 @@ describe("machine_kernel_construction", () => {
     options.displayPort.close();
     machine.displayPort.close();
   });
-  // A deployment without the executor, or without memory groups, still
-  // boots a shell computer: a display machine with no GPU worker, whose GL
-  // answers ENODEV.
+  // A deployment without the executor still boots a shell computer: a
+  // display machine with no GPU worker, whose GL answers ENODEV.
   it("machine_without_executor_boots_without_gpu", () => {
-    for (const memoryGroup of [false, true]) {
-      const construct = vi.fn((_options: unknown) => ({}));
-      const machine = constructMachineKernel({ features: [] }, { memoryGroup }, construct);
-      const options = construct.mock.calls[0]![0] as { gpuExecutorUrl?: string; displayPort: MessagePort };
-      expect(options).not.toHaveProperty("gpuExecutorUrl");
-      expect(options.displayPort).toBeInstanceOf(MessagePort);
-      expect(machine.displayPort).toBeInstanceOf(MessagePort);
-      options.displayPort.close();
-      machine.displayPort.close();
-    }
+    const construct = vi.fn((_options: unknown) => ({}));
+    const machine = constructMachineKernel({ features: [] }, {}, construct);
+    const options = construct.mock.calls[0]![0] as { gpuExecutorUrl?: string; displayPort: MessagePort };
+    expect(options).not.toHaveProperty("gpuExecutorUrl");
+    expect(options.displayPort).toBeInstanceOf(MessagePort);
+    expect(machine.displayPort).toBeInstanceOf(MessagePort);
+    options.displayPort.close();
+    machine.displayPort.close();
   });
   it("closes both ends when construction throws", () => {
     const close = vi.spyOn(MessagePort.prototype, "close");
     try {
       let port1: MessagePort | undefined;
-      expect(() => constructMachineKernel(kms, { gpuExecutorUrl: "/e.wasm", memoryGroup: true }, (options) => {
+      expect(() => constructMachineKernel(kms, { gpuExecutorUrl: "/e.wasm" }, (options) => {
         port1 = options.displayPort;
         throw new Error("constructor refused");
       })).toThrow("constructor refused");
@@ -506,22 +535,40 @@ describe("sink_attached_once_per_canvas", () => {
 describe("activities_have_no_machine_kind_refusal", () => {
   const config: KandeloDemoConfig = { version: 1, profiles: {
     shell: {},
-    fluid: { init: { shellCommand: "modeset" }, runtime: { executionBackend: "memory-group", features: ["kms"] } },
+    fluid: { init: { shellCommand: "modeset" }, runtime: { memoryGroup: { ...DISPLAY_GROUP }, features: ["kms"] } },
     doom: { init: { shellCommand: "fbdoom" }, runtime: { features: ["framebuffer"] } },
   } };
   validateKandeloDemoConfig(config);
 
   // Every computer is a kgpu display machine, so an Activity runs on any
-  // of them: its KMS launch grouped, its framebuffer launch ordinary.
+  // of them: its KMS launch in the memory group, its framebuffer launch
+  // ordinary.
   it("offers every Activity on every computer", () => {
     for (const boot of ["shell", "fluid", "doom"]) {
       const fluid = imageActivity(config, "fluid", boot);
       expect(fluid.unavailable).toBeUndefined();
-      expect(fluid.launch).toMatchObject({ surface: "display", display: "kms", executionBackend: "memory-group" });
+      expect(fluid.launch).toMatchObject({ surface: "display", display: "kms", memoryGroup: true });
       const doom = imageActivity(config, "doom", boot);
       expect(doom.unavailable).toBeUndefined();
-      expect(doom.launch).toMatchObject({ surface: "display", display: "framebuffer", executionBackend: "ordinary" });
+      expect(doom.launch).toMatchObject({ surface: "display", display: "framebuffer", memoryGroup: false });
     }
+  });
+
+  // The group those launches ask the kernel for: the machine's own
+  // declaration, or, on a machine that declares none, the one group the
+  // image's profiles agree on.
+  it("gives every computer of the image the group its profiles declare", () => {
+    for (const boot of ["shell", "fluid", "doom"]) expect(machineMemoryGroup(config, boot)).toEqual(DISPLAY_GROUP);
+    const own = { name: "build", memory: "64M" };
+    const two: KandeloDemoConfig = { version: 1, profiles: {
+      ...config.profiles, build: { runtime: { memoryGroup: own } },
+    } };
+    validateKandeloDemoConfig(two);
+    expect(machineMemoryGroup(two, "build")).toEqual(own);
+    expect(machineMemoryGroup(two, "fluid")).toEqual(DISPLAY_GROUP);
+    // Two different groups: a machine that declares neither has none.
+    expect(machineMemoryGroup(two, "shell")).toBeUndefined();
+    expect(machineMemoryGroup({ version: 1, profiles: { shell: {} } }, "shell")).toBeUndefined();
   });
 });
 
@@ -532,99 +579,245 @@ describe("display_launches_are_grouped", () => {
     shortRunThresholdMs: 1000, initialRestartDelayMs: 0, maximumRestartDelayMs: 0,
   });
 
-  // A fake kernel whose spawns record their options, for a LiveKernelHost
-  // attached as a display machine.
-  function displayMachineHost() {
+  // A fake kernel whose spawns record their arguments, for a LiveKernelHost
+  // attached as a display machine that declares `memoryGroup` (null: none).
+  function displayMachineHost(memoryGroup: { name: string; memory: string; gpu?: boolean } | null = DISPLAY_GROUP) {
     const host = new LiveKernelHost();
     const exits: Array<(code: number) => void> = [];
     const spawnFromVfs = vi.fn(async (..._args: unknown[]) => ({ pid: 40 + exits.length, exit: new Promise<number>((resolve) => { exits.push(resolve); }) }));
     const written: string[] = [];
     const decoder = new TextDecoder();
     const channel = new MessageChannel();
+    const emitters = new Map<number, (data: Uint8Array) => void>();
+    /** The shell of terminal process `pid` prints its prompt. */
+    const prompt = (pid: number) => emitters.get(pid)?.(new TextEncoder().encode("maker@localhost:~$ "));
+    // A terminated terminal process exits, as the kernel's would.
+    const terminateProcess = vi.fn(async (pid: number) => { exits[pid - 40]?.(143); });
     host.attachKernel({
       spawnFromVfs, ptyResize: () => {},
       // Each terminal process prints a shell prompt once it starts.
-      onPtyOutput: (_pid: number, emit: (data: Uint8Array) => void) => {
-        setTimeout(() => emit(new TextEncoder().encode("maker@localhost:~$ ")), 0);
+      onPtyOutput: (pid: number, emit: (data: Uint8Array) => void) => {
+        emitters.set(pid, emit);
+        setTimeout(() => prompt(pid), 0);
       },
       ptyWrite: (_pid: number, bytes: Uint8Array) => { written.push(decoder.decode(bytes)); },
       isAlive: async () => true,
-      // A terminated terminal process exits, as the kernel's would.
-      terminateProcess: async (pid: number) => { exits[pid - 40]?.(143); },
-    } as any, { displayPort: channel.port2 });
-    return { host, spawnFromVfs, exits, writes: () => written.join(""), close: () => { channel.port1.close(); host.detachKernel(); } };
+      terminateProcess,
+    } as any, { displayPort: channel.port2, ...(memoryGroup === null ? {} : { memoryGroup }) });
+    /** The program and arguments of the `index`th spawn. */
+    const started = (index: number) => spawnFromVfs.mock.calls[index]!.slice(0, 2);
+    return { host, spawnFromVfs, started, exits, prompt, terminateProcess, writes: () => written.join(""), close: () => { channel.port1.close(); host.detachKernel(); } };
   }
+  // Every terminal's program starts as the policy gives it: the kernel is
+  // asked for the shell itself, never for the memory-group utility.
+  const ORDINARY_SHELL = ["/bin/sh", ["sh", "-l"]];
 
-  // Maintainer ruling 2026-12-02 (revising H6): on a kgpu display machine
-  // every terminal is ordinary, including the one a user lands in after the
-  // machine's command exits, so packages with no grouped output (find, less,
-  // tar, ...) run there. The command itself starts grouped in its own right.
+  // Every terminal is an ordinary login on a kgpu display machine, including
+  // the one a user lands in after the machine's command exits, so packages
+  // with no grouped output (find, less, tar, ...) run there. The command
+  // itself runs in the group: the logged-in user's shell execs it through
+  // the utility, so that user creates the group and owns it.
   it("starts a desktop's command, which begins with its environment, grouped", async () => {
     // Slice 7 Task 3: Cage and Sway became display machines, whose command
     // the login shell execs; `exec A=1 prog` is "exec: A=1: not found".
     const policy = terminalPolicy();
-    applyMachineTerminalBackend(policy, { executionBackend: "memory-group", features: ["kms"] }, true);
-    const { host, writes, close } = displayMachineHost();
+    applyMachineProgramAfterExit(policy, { memoryGroup: DISPLAY_GROUP, features: ["kms"] });
+    const { host, started, writes, close } = displayMachineHost();
     host.setTerminalSessionPolicy(policy);
     await host.startMachineProgram("LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp /usr/bin/cage -- /usr/bin/foot",
-      { executionBackend: "memory-group" });
-    expect(writes()).toContain("LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp exec /usr/bin/cage -- /usr/bin/foot || exit $?\n");
+      { memoryGroup: true });
+    expect(started(0)).toEqual(ORDINARY_SHELL);
+    expect(writes()).toBe(`LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp exec ${IN_DISPLAY_GROUP} /usr/bin/cage -- /usr/bin/foot || exit $?\n`);
     close();
   });
 
   it("starts the machine's command grouped and lands in an ordinary shell after it", async () => {
     const policy = terminalPolicy();
-    applyMachineTerminalBackend(policy, { executionBackend: "memory-group", features: ["kms"] }, true);
-    expect(policy.initial.executionBackend).toBeUndefined();
+    applyMachineProgramAfterExit(policy, { memoryGroup: DISPLAY_GROUP, features: ["kms"] });
     expect(policy.afterExit).toEqual(policy.initial);
-    expect(() => applyMachineTerminalBackend(terminalPolicy(), { executionBackend: "memory-group", features: ["kms"] }, false))
-      .toThrow("does not allow the requested memory-group backend");
 
-    const { host, spawnFromVfs, exits, writes, close } = displayMachineHost();
+    const { host, spawnFromVfs, started, exits, writes, close } = displayMachineHost();
     host.setTerminalSessionPolicy(policy);
-    await host.startMachineProgram("/usr/bin/freeciv-play", { executionBackend: "memory-group" });
-    // The terminal's first process is the login shell, spawned grouped,
-    // which execs the command: no shell stays behind the program.
+    await host.startMachineProgram("/usr/bin/freeciv-play", { memoryGroup: true });
+    // The terminal's first process is the plain login shell. The line
+    // written to it execs the utility, which execs the command: no shell
+    // stays behind the program. Nothing about the group is passed to the
+    // kernel's spawn.
     expect(spawnFromVfs).toHaveBeenCalledTimes(1);
-    expect(spawnFromVfs.mock.calls[0]![2]).toMatchObject({ executionBackend: "memory-group" });
-    expect(writes()).toContain("exec /usr/bin/freeciv-play || exit $?\n");
-    expect(host.terminalExecutionBackend()).toBe("memory-group");
+    expect(started(0)).toEqual(ORDINARY_SHELL);
+    expect(spawnFromVfs.mock.calls[0]![2]).not.toHaveProperty("memoryGroup");
+    expect(writes()).toBe(`exec ${IN_DISPLAY_GROUP} /usr/bin/freeciv-play || exit $?\n`);
     // The program exits: the terminal's next process is an ordinary shell.
     exits[0]!(0);
     await vi.waitFor(() => expect(spawnFromVfs).toHaveBeenCalledTimes(2));
-    expect(spawnFromVfs.mock.calls[1]![0]).toBe("/bin/sh");
-    expect(spawnFromVfs.mock.calls[1]![2]).not.toMatchObject({ executionBackend: "memory-group" });
-    await vi.waitFor(() => expect(host.terminalExecutionBackend()).toBe("ordinary"));
+    expect(started(1)).toEqual(ORDINARY_SHELL);
     // A terminal the user opens is ordinary.
     (await host.attachPty("/dev/pts/1")).close();
-    expect(spawnFromVfs.mock.calls[2]![2]).not.toMatchObject({ executionBackend: "memory-group" });
-    // A dock restart replaces that ordinary shell with a grouped program,
-    // and the shell it replaced does not come back on its own.
-    await host.startMachineProgram("/usr/bin/scummvm-play mystery-house", { executionBackend: "memory-group" });
+    expect(started(2)).toEqual(ORDINARY_SHELL);
+    // A dock restart replaces that shell with a new login shell that execs
+    // the program in the memory group, and the shell it replaced does not
+    // come back on its own.
+    await host.startMachineProgram("/usr/bin/scummvm-play mystery-house", { memoryGroup: true });
     expect(spawnFromVfs).toHaveBeenCalledTimes(4);
-    expect(spawnFromVfs.mock.calls[3]![2]).toMatchObject({ executionBackend: "memory-group" });
-    expect(host.terminalExecutionBackend()).toBe("memory-group");
-    expect(writes()).toContain("exec /usr/bin/scummvm-play mystery-house || exit $?\n");
+    expect(started(3)).toEqual(ORDINARY_SHELL);
+    expect(writes()).toContain(`exec ${IN_DISPLAY_GROUP} /usr/bin/scummvm-play mystery-house || exit $?\n`);
     exits[1]!(143);
     await new Promise(resolve => setTimeout(resolve, 20));
     expect(spawnFromVfs).toHaveBeenCalledTimes(4);
     // With untilExit it resolves once the program has exited (the boot
     // log's "exited"), from the kernel's report alone (review I1).
     let exited = false;
-    const boot = host.startMachineProgram("/usr/bin/sdl2", { executionBackend: "memory-group", untilExit: true })
+    const boot = host.startMachineProgram("/usr/bin/sdl2", { memoryGroup: true, untilExit: true })
       .then(() => { exited = true; });
-    await vi.waitFor(() => expect(writes()).toContain("exec /usr/bin/sdl2 || exit $?\n"));
+    await vi.waitFor(() => expect(writes()).toContain(`exec ${IN_DISPLAY_GROUP} /usr/bin/sdl2 || exit $?\n`));
     await new Promise(resolve => setTimeout(resolve, 20));
     expect(exited).toBe(false);
     exits[4]!(0);
     await boot;
     await vi.waitFor(() => expect(spawnFromVfs).toHaveBeenCalledTimes(6));
-    expect(spawnFromVfs.mock.calls[5]![2]).not.toMatchObject({ executionBackend: "memory-group" });
-    // An Activity or a --display=kms request still asks for its own
-    // grouped terminal.
-    (await host.attachPty("/dev/pts/2", undefined, undefined, { executionBackend: "memory-group" })).close();
-    expect(spawnFromVfs.mock.calls[6]![2]).toMatchObject({ executionBackend: "memory-group" });
+    expect(started(5)).toEqual(ORDINARY_SHELL);
+    // An Activity or a --display=kms request gets its own terminal, an
+    // ordinary login like the rest, and its command is a grouped launch at
+    // that terminal's shell.
+    (await host.attachPty("/dev/pts/2")).close();
+    expect(started(6)).toEqual(ORDINARY_SHELL);
+    await host.dispatchShellCommand("/usr/bin/modeset --flip", { path: "/dev/pts/2", memoryGroup: true });
+    expect(spawnFromVfs).toHaveBeenCalledTimes(7);
+    expect(writes().endsWith(`${IN_DISPLAY_GROUP} /bin/sh -c '/usr/bin/modeset --flip'\n`)).toBe(true);
     close();
+  });
+
+  // The machine's terminal program can also start outside the group: the
+  // same exec line, without the utility.
+  it("starts the machine's command ordinary when it asks for no group", async () => {
+    const { host, started, writes, close } = displayMachineHost();
+    host.setTerminalSessionPolicy(terminalPolicy());
+    await host.startMachineProgram("A=1 /usr/bin/fbdoom -iwad doom1.wad", { memoryGroup: false });
+    expect(started(0)).toEqual(ORDINARY_SHELL);
+    expect(writes()).toBe("A=1 exec /usr/bin/fbdoom -iwad doom1.wad || exit $?\n");
+    close();
+  });
+
+  // A grouped command at a terminal's shell is the utility running
+  // `/bin/sh -c` on the command as one quoted word, so a compound command
+  // keeps its meaning and its own quotes survive. The line is what the
+  // user sees and can run again from the shell's history.
+  it("writes a dispatched grouped command through the utility, quoted as one word", async () => {
+    const { host, spawnFromVfs, started, writes, close } = displayMachineHost();
+    host.setTerminalSessionPolicy(terminalPolicy());
+    const command = "cd /srv && ./play --title 'It is here' | tee \"$HOME/log\"";
+    const phases: string[] = [];
+    await host.dispatchShellCommand(command, {
+      path: "/dev/pts/3", memoryGroup: true,
+      beforeWrite: () => { phases.push(writes() === "" ? "before" : "late"); },
+    });
+    expect(phases).toEqual(["before"]);
+    expect(spawnFromVfs).toHaveBeenCalledTimes(1);
+    expect(started(0)).toEqual(ORDINARY_SHELL);
+    expect(writes()).toBe(
+      `${IN_DISPLAY_GROUP} /bin/sh -c 'cd /srv && ./play --title '\\''It is here'\\'' | tee "$HOME/log"'\n`,
+    );
+    // Without the flag, and with it off, the command is written as given.
+    await host.dispatchShellCommand(command, { path: "/dev/pts/4" });
+    await host.dispatchShellCommand(command, { path: "/dev/pts/5", memoryGroup: false });
+    expect(writes().endsWith(`'\n${command}\n${command}\n`)).toBe(true);
+    close();
+  });
+
+  it("runs a grouped command to its next prompt", async () => {
+    const { host, started, prompt, writes, close } = displayMachineHost({ name: "build", memory: "64M" });
+    host.setTerminalSessionPolicy(terminalPolicy());
+    let finished = false;
+    const run = host.runShellCommand("make -j4 && echo 'done'", { memoryGroup: true }).then(() => { finished = true; });
+    const line = "kandelo-memgroup --name build --create --memory 64M -- /bin/sh -c 'make -j4 && echo '\\''done'\\'''\n";
+    await vi.waitFor(() => expect(writes()).toBe(line));
+    expect(started(0)).toEqual(ORDINARY_SHELL);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(finished).toBe(false);
+    prompt(40);
+    await run;
+    // An ordinary run writes the command as given.
+    const plain = host.runShellCommand("make clean");
+    await vi.waitFor(() => expect(writes()).toBe(`${line}make clean\n`));
+    prompt(40);
+    await plain;
+    close();
+  });
+
+  // The kernel creates a group only for a machine that declares one: a
+  // grouped launch on a machine without one is refused before anything is
+  // spawned, written or ended.
+  it("refuses a launch into a memory group the machine does not declare", async () => {
+    const { host, spawnFromVfs, terminateProcess, writes, close } = displayMachineHost(null);
+    host.setTerminalSessionPolicy(terminalPolicy());
+    await expect(host.dispatchShellCommand("/usr/bin/modeset --flip", { path: "/dev/pts/1", memoryGroup: true }))
+      .rejects.toThrow("This computer declares no memory group, so '/usr/bin/modeset --flip' cannot start in one");
+    await expect(host.runShellCommand("/usr/bin/modeset", { memoryGroup: true }))
+      .rejects.toThrow("This computer declares no memory group, so '/usr/bin/modeset' cannot start in one");
+    await expect(host.startMachineProgram("/usr/bin/modeset", { memoryGroup: true }))
+      .rejects.toThrow("This computer declares no memory group, so '/usr/bin/modeset' cannot start in one");
+    // Not even the terminal the launch named was started.
+    expect(spawnFromVfs).not.toHaveBeenCalled();
+    // Ordinary launches are unaffected, and a refused start ends nothing
+    // that runs on the machine's terminal.
+    (await host.attachPty()).close();
+    expect(spawnFromVfs).toHaveBeenCalledTimes(1);
+    await expect(host.startMachineProgram("/usr/bin/modeset", { memoryGroup: true }))
+      .rejects.toThrow("declares no memory group");
+    await expect(host.dispatchShellCommand("/usr/bin/modeset", { memoryGroup: true }))
+      .rejects.toThrow("declares no memory group");
+    expect(spawnFromVfs).toHaveBeenCalledTimes(1);
+    expect(terminateProcess).not.toHaveBeenCalled();
+    expect(writes()).toBe("");
+    await host.dispatchShellCommand("/usr/bin/modeset");
+    expect(writes()).toBe("/usr/bin/modeset\n");
+    close();
+  });
+
+  // A command `exec` cannot take is refused the same way: before the
+  // terminal's current program is ended for it.
+  it("refuses a machine command exec cannot take before ending the terminal's program", async () => {
+    const { host, spawnFromVfs, terminateProcess, writes, close } = displayMachineHost();
+    host.setTerminalSessionPolicy(terminalPolicy());
+    (await host.attachPty()).close();
+    for (const memoryGroup of [true, false]) {
+      await expect(host.startMachineProgram("A='x y' /usr/bin/sway", { memoryGroup })).rejects.toThrow("plain NAME=value");
+      await expect(host.startMachineProgram("  ", { memoryGroup })).rejects.toThrow("names no program");
+    }
+    expect(spawnFromVfs).toHaveBeenCalledTimes(1);
+    expect(terminateProcess).not.toHaveBeenCalled();
+    expect(writes()).toBe("");
+    close();
+  });
+
+  // A grouped launch asks nothing of how the kernel starts the terminal:
+  // the utility is a command at the shell. On a kernel that starts the
+  // terminal's shell from bytes, the shell starts that way and the launch is
+  // the same line.
+  it("runs a grouped launch at a shell the kernel started from bytes", async () => {
+    const host = new LiveKernelHost();
+    const written: string[] = [];
+    const decoder = new TextDecoder();
+    const bytes = new ArrayBuffer(8);
+    const spawn = vi.fn((_program: ArrayBuffer, _argv: string[], opts: { onStarted: (pid: number) => void }) => {
+      opts.onStarted(7);
+      return new Promise<number>(() => {});
+    });
+    host.attachKernel({
+      spawn, ptyResize: () => {},
+      onPtyOutput: (_pid: number, emit: (data: Uint8Array) => void) => {
+        setTimeout(() => emit(new TextEncoder().encode("# ")), 0);
+      },
+      ptyWrite: (_pid: number, data: Uint8Array) => { written.push(decoder.decode(data)); },
+      isAlive: async () => true,
+      terminateProcess: async () => {},
+    } as any, { memoryGroup: DISPLAY_GROUP });
+    host.setDefaultShell({ programPath: "/bin/sh", programBytes: bytes, argv: ["sh"] });
+    await host.dispatchShellCommand("/usr/bin/modeset", { memoryGroup: true });
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(spawn.mock.calls[0]!.slice(0, 2)).toEqual([bytes, ["sh"]]);
+    expect(written.join("")).toBe(`${IN_DISPLAY_GROUP} /bin/sh -c '/usr/bin/modeset'\n`);
+    host.detachKernel();
   });
 
   // Ruling C1 (slice 7): the program replaced the shell that would have
@@ -633,14 +826,14 @@ describe("display_launches_are_grouped", () => {
   // terminal process that ran the command, zero or not.
   it("resolves untilExit with the machine program's own exit status", async () => {
     const policy = terminalPolicy();
-    applyMachineTerminalBackend(policy, { executionBackend: "memory-group", features: ["kms"] }, true);
+    applyMachineProgramAfterExit(policy, { memoryGroup: DISPLAY_GROUP, features: ["kms"] });
     const { host, spawnFromVfs, exits, writes, close } = displayMachineHost();
     host.setTerminalSessionPolicy(policy);
     for (const [index, status] of [[0, 0], [2, 3], [4, 128 + 9]] as const) {
       const start = host.startMachineProgram("/usr/bin/cage -- /usr/bin/foot",
-        { executionBackend: "memory-group", untilExit: true });
+        { memoryGroup: true, untilExit: true });
       await vi.waitFor(() => expect(spawnFromVfs).toHaveBeenCalledTimes(index + 1));
-      await vi.waitFor(() => expect(writes().split("exec /usr/bin/cage -- /usr/bin/foot || exit $?\n").length - 1).toBe(index / 2 + 1));
+      await vi.waitFor(() => expect(writes().split(`exec ${IN_DISPLAY_GROUP} /usr/bin/cage -- /usr/bin/foot || exit $?\n`).length - 1).toBe(index / 2 + 1));
       // The next start ends the after-exit shell (143); that status belongs
       // to the shell and is never this start's.
       exits[index]!(status);
@@ -649,21 +842,21 @@ describe("display_launches_are_grouped", () => {
       await vi.waitFor(() => expect(spawnFromVfs).toHaveBeenCalledTimes(index + 2));
     }
     // Without untilExit nothing is waited for or reported.
-    await expect(host.startMachineProgram("/usr/bin/cage", { executionBackend: "memory-group" })).resolves.toBeUndefined();
+    await expect(host.startMachineProgram("/usr/bin/cage", { memoryGroup: true })).resolves.toBeUndefined();
     close();
   });
 
   // Slice 7 Task 3 review I1: an interactive bash does not exit when exec
   // fails; it prints the error and a new prompt. The command ends the
-  // shell with exec's status instead, and that status is the report.
+  // shell with exec's status instead, and that status is the report. Once
+  // the utility runs, a program it cannot find is its own exit 127.
   it("reports a failed exec's status, which ends the shell", async () => {
     const policy = terminalPolicy();
-    applyMachineTerminalBackend(policy, { executionBackend: "memory-group", features: ["kms"] }, true);
+    applyMachineProgramAfterExit(policy, { memoryGroup: DISPLAY_GROUP, features: ["kms"] });
     const { host, exits, writes, close } = displayMachineHost();
     host.setTerminalSessionPolicy(policy);
-    const start = host.startMachineProgram("A=1 /usr/bin/missing", { executionBackend: "memory-group", untilExit: true });
-    await vi.waitFor(() => expect(writes()).toContain("A=1 exec /usr/bin/missing || exit $?\n"));
-    // bash: "exec: /usr/bin/missing: not found", then `exit 127`.
+    const start = host.startMachineProgram("A=1 /usr/bin/missing", { memoryGroup: true, untilExit: true });
+    await vi.waitFor(() => expect(writes()).toContain(`A=1 exec ${IN_DISPLAY_GROUP} /usr/bin/missing || exit $?\n`));
     exits[0]!(127);
     await expect(start).resolves.toBe(127);
     close();
@@ -675,13 +868,13 @@ describe("display_launches_are_grouped", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       const policy = terminalPolicy();
-      applyMachineTerminalBackend(policy, { executionBackend: "memory-group", features: ["kms"] }, true);
+      applyMachineProgramAfterExit(policy, { memoryGroup: DISPLAY_GROUP, features: ["kms"] });
       const { host, exits, writes, close } = displayMachineHost();
       host.setTerminalSessionPolicy(policy);
       let settled: unknown = "pending";
-      const start = host.startMachineProgram("/usr/bin/sway", { executionBackend: "memory-group", untilExit: true });
+      const start = host.startMachineProgram("/usr/bin/sway", { memoryGroup: true, untilExit: true });
       void start.then(status => { settled = status; }, error => { settled = error; });
-      await vi.waitFor(() => expect(writes()).toContain("exec /usr/bin/sway"));
+      await vi.waitFor(() => expect(writes()).toContain(`exec ${IN_DISPLAY_GROUP} /usr/bin/sway`));
       await vi.advanceTimersByTimeAsync(301_000);
       expect(settled).toBe("pending");
       exits[0]!(0);
@@ -690,66 +883,108 @@ describe("display_launches_are_grouped", () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it("starts every terminal grouped on a memory-group machine without kms", async () => {
+  // A machine that declares a memory group without kms: its terminals are
+  // ordinary logins too, its policy is unchanged, and its own command runs
+  // in the group as a command at the terminal's shell.
+  it("keeps every terminal ordinary on a machine that declares a group without kms", async () => {
     const policy = terminalPolicy();
-    applyMachineTerminalBackend(policy, { executionBackend: "memory-group", features: [] }, true);
-    expect(policy.initial.executionBackend).toBe("memory-group");
-    expect(policy.afterExit?.executionBackend).toBe("memory-group");
-    // An ordinary machine changes nothing.
+    applyMachineProgramAfterExit(policy, { memoryGroup: DISPLAY_GROUP, features: [] });
+    expect(policy).toEqual(terminalPolicy());
+    // A machine that declares no group changes nothing.
     const ordinary = terminalPolicy();
-    applyMachineTerminalBackend(ordinary, { features: ["kms"] }, true);
+    applyMachineProgramAfterExit(ordinary, { features: ["kms"] });
     expect(ordinary).toEqual(terminalPolicy());
 
-    const { host, spawnFromVfs, close } = displayMachineHost();
+    const { host, spawnFromVfs, started, prompt, writes, close } = displayMachineHost();
     host.setTerminalSessionPolicy(policy);
     (await host.attachPty()).close();
     (await host.attachPty("/dev/pts/1")).close();
-    expect(spawnFromVfs.mock.calls[0]![2]).toMatchObject({ executionBackend: "memory-group" });
-    expect(spawnFromVfs.mock.calls[1]![2]).toMatchObject({ executionBackend: "memory-group" });
+    expect(started(0)).toEqual(ORDINARY_SHELL);
+    expect(started(1)).toEqual(ORDINARY_SHELL);
+    const command = host.runShellCommand("/usr/bin/build-all", { memoryGroup: true });
+    await vi.waitFor(() => expect(writes()).toBe(`${IN_DISPLAY_GROUP} /bin/sh -c '/usr/bin/build-all'\n`));
+    // The shell is still the terminal's process: nothing was respawned.
+    prompt(40);
+    await command;
+    expect(spawnFromVfs).toHaveBeenCalledTimes(2);
     close();
   });
 
-  it("starts a dock restart grouped on the machine's terminal, and refuses an ungrouped Activity terminal", async () => {
+  it("starts a KMS dock restart in the memory group on either kind of terminal", async () => {
     const action = { id: "play", label: "Play", restart: "/usr/bin/play" };
-    const dispatchShellCommand = vi.fn(async () => {});
+    const dispatchShellCommand = vi.fn(async (_command: string, opts?: { beforeWrite?: () => void | Promise<void> }) => { await opts?.beforeWrite?.(); });
     const interruptShellForeground = vi.fn(async () => {});
     const startMachineProgram = vi.fn(async (_command: string, opts: { beforeWrite?: () => void | Promise<void> }) => { await opts.beforeWrite?.(); });
-    const machine = (backend: "ordinary" | "memory-group" | null) => ({
-      terminalExecutionBackend: vi.fn(() => backend),
-      dispatchShellCommand, interruptShellForeground, startMachineProgram,
-    }) as unknown as KernelHost;
+    const machine = { dispatchShellCommand, interruptShellForeground, startMachineProgram } as unknown as KernelHost;
 
-    // The machine's own terminal: whatever its shell is, the restart starts
-    // grouped in its own right after the stop.
+    // The machine's own terminal: whatever its shell is, the restart is the
+    // terminal's program, started in the memory group after the stop.
     const phases: string[] = [];
     const stop = vi.fn(async () => {});
-    await runDemoDockAction(machine("ordinary"), action, { display: "kms", stop, onPhase: phase => { phases.push(phase); } });
+    await runDemoDockAction(machine, action, { display: "kms", stop, onPhase: phase => { phases.push(phase); } });
     expect(stop).toHaveBeenCalledTimes(1);
-    expect(startMachineProgram).toHaveBeenCalledWith("/usr/bin/play", expect.objectContaining({ executionBackend: "memory-group" }));
+    expect(startMachineProgram).toHaveBeenCalledWith("/usr/bin/play", expect.objectContaining({ memoryGroup: true }));
     expect(phases).toEqual(["stopping", "starting", "done"]);
     expect(dispatchShellCommand).not.toHaveBeenCalled();
     expect(interruptShellForeground).not.toHaveBeenCalled();
 
-    // An Activity's terminal was started grouped as a whole; one that is
-    // not is refused before anything stops.
-    await expect(runDemoDockAction(machine("ordinary"), action, { display: "kms", terminalPath: "/dev/pts/3", stop }))
-      .rejects.toThrow(/KMS display programs only in a memory group/);
-    await expect(runDemoDockAction(machine(null), action, { display: "kms", terminalPath: "/dev/pts/3", stop })).rejects.toThrow(/not running/);
-    expect(stop).toHaveBeenCalledTimes(1);
-    const grouped = machine("memory-group");
-    await runDemoDockAction(grouped, action, { display: "kms", terminalPath: "/dev/pts/3", stop });
-    expect(grouped.terminalExecutionBackend).toHaveBeenCalledWith("/dev/pts/3");
-    expect(dispatchShellCommand).toHaveBeenCalledWith("/usr/bin/play", expect.objectContaining({ path: "/dev/pts/3" }));
+    // An Activity's terminal is an ordinary login too: after the stop the
+    // restart is a grouped command at that terminal's shell.
+    phases.length = 0;
+    await runDemoDockAction(machine, action, { display: "kms", terminalPath: "/dev/pts/3", stop, onPhase: phase => { phases.push(phase); } });
+    expect(stop).toHaveBeenCalledTimes(2);
+    expect(dispatchShellCommand).toHaveBeenCalledTimes(1);
+    expect(dispatchShellCommand).toHaveBeenCalledWith("/usr/bin/play", expect.objectContaining({ path: "/dev/pts/3", memoryGroup: true }));
+    expect(phases).toEqual(["stopping", "starting", "done"]);
     expect(startMachineProgram).toHaveBeenCalledTimes(1);
+
+    // A framebuffer action is an ordinary command on either terminal.
+    await runDemoDockAction(machine, action, { display: "framebuffer", terminalPath: "/dev/pts/3", stop });
+    await runDemoDockAction(machine, action, { display: "framebuffer" });
+    expect(dispatchShellCommand).toHaveBeenCalledTimes(3);
+    for (const call of dispatchShellCommand.mock.calls.slice(1)) expect(call[1]).not.toHaveProperty("memoryGroup");
+    expect(interruptShellForeground).toHaveBeenCalledTimes(1);
+    expect(startMachineProgram).toHaveBeenCalledTimes(1);
+  });
+
+  // The same two restarts against a real host: what reaches each shell.
+  it("writes a KMS dock restart to the machine's terminal and to an Activity's", async () => {
+    const action = { id: "play", label: "Play", restart: "/usr/bin/scummvm-play 'Maniac Mansion'" };
+    const policy = terminalPolicy();
+    applyMachineProgramAfterExit(policy, { memoryGroup: DISPLAY_GROUP, features: ["kms"] });
+    const { host, spawnFromVfs, started, writes, close } = displayMachineHost();
+    host.setTerminalSessionPolicy(policy);
+    const stop = vi.fn(async () => {});
+    await runDemoDockAction(host, action, { display: "kms", stop });
+    expect(writes()).toBe(`exec ${IN_DISPLAY_GROUP} /usr/bin/scummvm-play 'Maniac Mansion' || exit $?\n`);
+    await runDemoDockAction(host, action, { display: "kms", terminalPath: "/dev/pts/3", stop });
+    expect(writes().endsWith(
+      `|| exit $?\n${IN_DISPLAY_GROUP} /bin/sh -c '/usr/bin/scummvm-play '\\''Maniac Mansion'\\'''\n`,
+    )).toBe(true);
+    expect(spawnFromVfs).toHaveBeenCalledTimes(2);
+    expect(started(0)).toEqual(ORDINARY_SHELL);
+    expect(started(1)).toEqual(ORDINARY_SHELL);
+    close();
+
+    // On a machine with no memory group both are refused, with nothing
+    // written to either terminal.
+    const none = displayMachineHost(null);
+    none.host.setTerminalSessionPolicy(terminalPolicy());
+    await expect(runDemoDockAction(none.host, action, { display: "kms", stop })).rejects.toThrow("declares no memory group");
+    await expect(runDemoDockAction(none.host, action, { display: "kms", terminalPath: "/dev/pts/3", stop }))
+      .rejects.toThrow("declares no memory group");
+    expect(none.spawnFromVfs).not.toHaveBeenCalled();
+    expect(none.writes()).toBe("");
+    none.close();
   });
 
   it("groups every KMS launch", () => {
     const procedure = { surface: "display" as const, display: "kms" as const };
-    expect(launchBackend(procedure)).toBe("memory-group");
-    expect(launchBackend({ ...procedure, executionBackend: "ordinary" })).toBe("memory-group");
+    expect(launchesInMemoryGroup(procedure)).toBe(true);
+    expect(launchesInMemoryGroup({ ...procedure, memoryGroup: false })).toBe(true);
     // A terminal launch keeps what it asked for.
-    expect(launchBackend({ surface: "terminal" })).toBe("ordinary");
-    expect(launchBackend({ surface: "terminal", executionBackend: "memory-group" })).toBe("memory-group");
+    expect(launchesInMemoryGroup({ surface: "terminal" })).toBe(false);
+    expect(launchesInMemoryGroup({ surface: "terminal", memoryGroup: true })).toBe(true);
   });
 
   // A SCUMM game dropped on any computer: game-import asks for a terminal
@@ -760,20 +995,76 @@ describe("display_launches_are_grouped", () => {
     const request = parseTerminalRequest(new TextEncoder().encode(JSON.stringify({
       version: 1, command: "/usr/bin/scummvm --config=/tmp/scummvm.ini monkey", title: "Imported games", display: "kms",
     })));
-    expect(launchBackend({ surface: "display", display: request.display })).toBe("memory-group");
+    expect(launchesInMemoryGroup({ surface: "display", display: request.display })).toBe(true);
   });
 
   // Review I2: fbdoom, DOSBox, the retro emulators and FFmpeg's fbdev
-  // output have no grouped output, so a grouped launch of them fails with
-  // ENOEXEC. They use no GL, so they run ordinary.
+  // output have no build for memory groups, so starting one in a group
+  // fails with ENOEXEC. They use no GL, so they run ordinary.
   it("keeps a framebuffer launch ordinary", () => {
     const request = parseTerminalRequest(new TextEncoder().encode(JSON.stringify({
       version: 1, command: "retro-play game.nes", title: "game.nes", display: "framebuffer",
     })));
     const procedure = { surface: "display" as const, display: request.display };
-    expect(launchBackend(procedure)).toBe("ordinary");
+    expect(launchesInMemoryGroup(procedure)).toBe(false);
     // A framebuffer launch that asks for a group keeps that.
-    expect(launchBackend({ ...procedure, executionBackend: "memory-group" })).toBe("memory-group");
+    expect(launchesInMemoryGroup({ ...procedure, memoryGroup: true })).toBe(true);
+  });
+});
+
+describe("memory_group_shell_text", () => {
+  it("names the utility and the group it joins or creates", () => {
+    expect(memoryGroupShellPrefix(DISPLAY_GROUP)).toBe("kandelo-memgroup --name display --create --memory 512M --gpu --");
+    expect(memoryGroupShellPrefix(DISPLAY_GROUP)).toBe(IN_DISPLAY_GROUP);
+    // The shell finds the utility by the name the image installs it under.
+    expect(MEMORY_GROUP_UTILITY).toBe("/usr/bin/kandelo-memgroup");
+    expect(memoryGroupShellPrefix(DISPLAY_GROUP).split(" ")[0]).toBe(MEMORY_GROUP_UTILITY.split("/").pop());
+  });
+
+  it("asks for the GPU only for a group that declares it", () => {
+    for (const group of [{ name: "build", memory: "64M" }, { name: "build", memory: "64M", gpu: false }]) {
+      expect(memoryGroupShellPrefix(group)).toBe("kandelo-memgroup --name build --create --memory 64M --");
+    }
+  });
+
+  // The group's words are written unquoted because a validated profile's
+  // alphabets hold nothing a shell reads specially. Every value the profile
+  // schema accepts is such a word, and anything else is refused, not quoted.
+  it("writes only plain words for the group, and refuses any other", () => {
+    for (const name of ["display", "a", "Build.2_x-y", "a".repeat(31), "9lives"]) {
+      for (const memory of ["1", "65536", "128K", "512M", "2G"]) {
+        expect(() => validateKandeloDemoConfig(withRuntime({ memoryGroup: { name, memory } }))).not.toThrow();
+        expect(memoryGroupShellPrefix({ name, memory })).toBe(`kandelo-memgroup --name ${name} --create --memory ${memory} --`);
+      }
+    }
+    for (const name of ["", "two words", "a;reboot", "$(id)", "a'b", "a\"b", "a\\b", "a`b`", "a\nb", "a|b", "a&b", "*", "~root", "a>b"]) {
+      expect(() => memoryGroupShellPrefix({ name, memory: "64M" }), JSON.stringify(name)).toThrow("memory group's name must be a plain word");
+    }
+    for (const memory of ["", "64 M", "64M;id", "$(id)", "'64M'"]) {
+      expect(() => memoryGroupShellPrefix({ name: "display", memory }), JSON.stringify(memory)).toThrow("memory group's memory must be a plain word");
+    }
+  });
+
+  it("quotes text as one POSIX shell word", () => {
+    expect(shellSingleQuote("")).toBe("''");
+    expect(shellSingleQuote("/usr/bin/play")).toBe("'/usr/bin/play'");
+    // Nothing but the single quote is special inside single quotes.
+    expect(shellSingleQuote("a b $HOME `id` \"x\" \\ ; | & * ~ \n !")).toBe("'a b $HOME `id` \"x\" \\ ; | & * ~ \n !'");
+    expect(shellSingleQuote("it's")).toBe("'it'\\''s'");
+    expect(shellSingleQuote("'")).toBe("''\\'''");
+    expect(shellSingleQuote("''")).toBe("''\\'''\\'''");
+  });
+
+  // The command is shell text, so it reaches `/bin/sh -c` as one word and
+  // the shell there reads it as the user's shell would have.
+  it("runs a command in the group through /bin/sh -c", () => {
+    expect(memoryGroupShellCommand(DISPLAY_GROUP, "/usr/bin/modeset"))
+      .toBe("kandelo-memgroup --name display --create --memory 512M --gpu -- /bin/sh -c '/usr/bin/modeset'");
+    expect(memoryGroupShellCommand({ name: "build", memory: "64M" }, "cd /src && make CFLAGS='-O2 -g' | tee log; echo \"$?\""))
+      .toBe("kandelo-memgroup --name build --create --memory 64M -- /bin/sh -c 'cd /src && make CFLAGS='\\''-O2 -g'\\'' | tee log; echo \"$?\"'");
+    // The command's own options are the command's: nothing after `--` is
+    // the utility's to parse.
+    expect(memoryGroupShellCommand(DISPLAY_GROUP, "--gpu -- x")).toBe(`${IN_DISPLAY_GROUP} /bin/sh -c '--gpu -- x'`);
   });
 });
 

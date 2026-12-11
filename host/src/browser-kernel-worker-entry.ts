@@ -1,7 +1,7 @@
 import { verifyStagedRootfsImageAsync, type StagedRootfsImageStorage, type StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
 import { ConnectedNamesFile } from "./networking/connected-names-file";
-import { assertInitialExecutionBackend } from './execution-backend';
-import { MEMORY_GROUP_SECTION as INITIAL_GROUP_SECTION } from './generated/program-extensions';
+import { byteLaunchMemoryGroup, relayMemoryGroupLaunch, type MemoryGroupRootKernel } from './memory-group-root-launch';
+import { MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION } from './generated/abi';
 import { GroupedSessionRuntime } from './grouped-session-runtime';
 import { ProcessGenerationObservations } from "./process-generation-observation";
 import type { ProcessGenerationLeaseDisposition } from "./process-generation-detach";
@@ -204,6 +204,13 @@ const O_WRONLY_CREAT_TRUNC =
   OPEN_FLAGS.O_WRONLY | OPEN_FLAGS.O_CREAT | OPEN_FLAGS.O_TRUNC;
 // State
 let kernelWorker: CentralizedKernelWorker;
+/** The three kernel calls a root's memory-group launch needs, and no more
+ * of the kernel worker than that. */
+const memoryGroupRootKernel: MemoryGroupRootKernel = {
+  launchCreateMemoryGroup: (pid, attributes, joinExisting) => kernelWorker.launchCreateMemoryGroup(pid, attributes, joinExisting),
+  launchJoinMemoryGroup: (pid, name) => kernelWorker.launchJoinMemoryGroup(pid, name),
+  memoryGroupLaunchTarget: pid => kernelWorker.memoryGroupLaunchTarget(pid),
+};
 let groupedSession: GroupedSessionRuntime | undefined;
 let persistentOverlay: PersistentOverlayStorage | null = null;
 let persistentOverlayIndex: PersistentOverlayStorage | null = null;
@@ -1108,7 +1115,14 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
           const { pid } = request;
           const execGeneration = processes.get(pid);
           const previousWorker = execGeneration?.worker;
-          const result = await (groupedSession?.has(pid) ? groupedSession.exec(request) : handleExec(request));
+          // The kernel decided the new image's backend. A member's exec
+          // stays in its group when the program has a grouped build and
+          // leaves it otherwise; an ordinary process execs ordinary or,
+          // when the kernel names a group, execs into it.
+          const result = await (groupedSession?.has(pid)
+            ? (request.memoryGroup !== undefined ? groupedSession.exec(request) : handleLeaveExec(request))
+            : request.memoryGroup !== undefined ? handleJoinExec(request)
+            : handleExec(request));
           if (
             typeof result === "number"
             && result < 0
@@ -1340,16 +1354,27 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     kernelWorker.setExchangeByteLimit(msg.config.exchangeByteLimit);
   }
   await kernelWorker.init(msg.kernelWasmBytes, msg.experimentalResizablePersistenceName !== undefined);
-  // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
-  // Group participants retire independently while peers keep allocating. On
-  // JSC provision the admitted extent before any instance binds, so later
-  // allocation never grows shared storage during another VM's teardown.
-  // The ceiling stays unchanged; allocated payload pages remain budgeted.
-  groupedSession = msg.config.experimentalMemoryGroup === undefined ? undefined : new GroupedSessionRuntime(
-    kernelWorker, workerAdapter, msg.config.experimentalMemoryGroup, false,
-    (pid, status, generation) => { post({ type: 'exit', pid, status, generation }); ownedJobs.detached(pid); },
-    (pid, error) => post({ type: 'host_diagnostic', pid, source: 'grouped runtime', message: error.message }),
-    isJavaScriptCoreUserAgent(navigator.userAgent) ? msg.config.experimentalMemoryGroup.maximumPages : 1);
+  // The embedder provisions one machine budget; the kernel creates every
+  // group and charges it against that total.
+  if (msg.config.memoryGroups !== undefined) {
+    const { totalBytes, maximumGroups } = msg.config.memoryGroups;
+    // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
+    // Group participants retire independently while peers keep allocating.
+    // On JSC a backing's whole extent must exist before any instance binds,
+    // so later allocation never grows shared storage during another VM's
+    // teardown. This adapter reports that as a platform fact, and the
+    // kernel provisions each backing's extent when it constructs it. The
+    // ceiling stays unchanged; allocated payload pages remain budgeted.
+    const platformFlags = isJavaScriptCoreUserAgent(navigator.userAgent)
+      ? MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION : 0;
+    const configured = await retryKernelEntryResult(() =>
+      kernelWorker.configureMemoryGroupMachine(totalBytes, maximumGroups, platformFlags));
+    if (configured < 0) throw new Error(`Invalid memory-group machine budget: errno ${-configured}`);
+    groupedSession = new GroupedSessionRuntime(
+      kernelWorker, workerAdapter, false,
+      (pid, status, generation) => { post({ type: 'exit', pid, status, generation }); ownedJobs.detached(pid); },
+      (pid, error) => post({ type: 'host_diagnostic', pid, source: 'grouped runtime', message: error.message }));
+  }
   if (msg.experimentalResizablePersistenceName === undefined) finalizeRootfsTransport?.();
 
   // Install the TLS-MITM CA certificate so guest OpenSSL trusts it. This runs
@@ -1599,7 +1624,6 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
       }
       const module = await compileTopLevelProgram(msg.requestId, msg.programBytes);
       if (!module) return;
-      assertInitialExecutionBackend(msg.executionBackend, WebAssembly.Module.customSections(module, INITIAL_GROUP_SECTION).length > 0, groupedSession !== undefined);
       suppliedProgram = { bytes: msg.programBytes, module };
     }
 
@@ -1610,6 +1634,9 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
     if (msg.ownedJob) ownedJobs.create(msg.ownedJob.id, pid, msg.ownedJob.timeoutMs);
     await retryKernelEntryResult(() => kernelWorker.setCredentials(pid, { uid: msg.uid, gid: msg.gid }));
     if (msg.cwd) await retryKernelEntryResult(() => kernelWorker.setCwd(pid, msg.cwd!));
+    // A root has no guest parent to ask for its group, so the host relays
+    // the request with the root's own credentials. The kernel decides.
+    await relayMemoryGroupLaunch(memoryGroupRootKernel, pid, msg.memoryGroup, groupedSession !== undefined);
     const launchEnv = withBrowserMitmCaEnv(msg.env ?? defaultEnv);
 
     const startProgram = async (
@@ -1617,10 +1644,11 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
       programModule: WebAssembly.Module,
       argv: string[],
       committedSecureExec?: boolean,
+      memoryGroup?: number,
     ): Promise<number> => {
       const path = msg.programPath ?? msg.argv[0];
       const pages = msg.maxPages ?? maxPages;
-      if (groupedSession?.accepts(programModule)) {
+      if (memoryGroup !== undefined && groupedSession) {
         const secureExec = committedSecureExec ?? await retryKernelEntryResult(() => kernelWorker.processSecureExec(pid));
         if (msg.pty) {
           ptyByPid.set(pid, await prepareProcessPty(kernelWorker, pid, msg, post));
@@ -1628,7 +1656,7 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
           await retryKernelEntryResult(() => kernelWorker.installHostStdinPipe(pid));
           if (msg.stdin) kernelWorker.setStdinData(pid, msg.stdin instanceof Uint8Array ? msg.stdin : new Uint8Array(msg.stdin));
         }
-        await groupedSession.launch(pid, programBytes, programModule, argv, launchEnv, pages, defaultThreadSlots, secureExec, committedSecureExec !== undefined);
+        await groupedSession.launch(pid, memoryGroup, programBytes, programModule, argv, launchEnv, pages, defaultThreadSlots, secureExec, committedSecureExec !== undefined);
         respond(msg.requestId, pid); return 0;
       }
       const ptrWidth = detectPtrWidth(programBytes);
@@ -1765,11 +1793,15 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
       const result = await kernelWorker.launchInitialPath(pid, msg.programPath, msg.argv, launchEnv, async (request) => ({
         onCommitFailure: () => {},
         startAfterCommit: () => startProgram(request.targetBytes, request.targetModule, request.argv,
-          kernelWorker.takeCommittedExecSecureExec(pid)),
-      }), await groupedSession?.initialPathGroup(), msg.executionBackend);
+          kernelWorker.takeCommittedExecSecureExec(pid), request.memoryGroup),
+      }));
       if (result < 0) throw new PreparedExecTargetError("initial program commit failed", -result);
     } else {
-      await startProgram(suppliedProgram!.bytes, suppliedProgram!.module, msg.argv);
+      // Supplied bytes have no retained target for the kernel to judge. Its
+      // group still comes from the kernel, which admits no other.
+      const memoryGroup = await byteLaunchMemoryGroup(memoryGroupRootKernel, pid,
+        groupedSession?.accepts(suppliedProgram!.module) ?? false);
+      await startProgram(suppliedProgram!.bytes, suppliedProgram!.module, msg.argv, undefined, memoryGroup);
     }
   } catch (e) {
     createdForkHostImports?.close();
@@ -3317,6 +3349,403 @@ async function handleExec(
 }
 
 /**
+ * Exec an ordinary process into a memory group. Mirrors the Node entry's
+ * `handleJoinExec`: the outgoing ordinary image retires exactly as an
+ * ordinary exec retires it, and the committed image then starts as a root of
+ * the group the kernel decided, in the same process. A refusal before commit
+ * returns to the caller; a failure after it ends the process by signal.
+ */
+async function handleJoinExec(
+  request: PreparedExecLaunchRequest,
+): Promise<number | PreparedExecLaunchPlan> {
+  const {
+    pid,
+    targetBytes: bytes,
+    targetModule: programModule,
+    argv: launchArgv,
+    envp,
+    memoryGroup,
+  } = request;
+  const initiatingInfo = processes.get(pid);
+  const session = groupedSession;
+  if (!initiatingInfo || !session || memoryGroup === undefined) return -3; // ESRCH
+  // A vfork child borrows its parent's address space; the kernel admits none
+  // to a group. Refuse here too so no commit is attempted.
+  if (vforkLifetimes.isActiveBorrower(initiatingInfo)) return -95; // EOPNOTSUPP
+  const metadataResult = kernelWorker.validateExecMetadata(launchArgv, envp, initiatingInfo.ptrWidth);
+  if (metadataResult < 0) return metadataResult;
+
+  const isInitiatingExecGeneration = () =>
+    processes.get(pid) === initiatingInfo
+    && !kernelWorker.isExecHandoffActive(pid);
+  const executionState = await retryKernelEntryResultForGeneration(
+    isInitiatingExecGeneration,
+    () => kernelWorker.isProcessExecutionActive(pid),
+  );
+  if (executionState.status === "stale" || !executionState.value) return -3; // ESRCH
+  const addressSpaceState = await retryKernelEntryResultForGeneration(
+    isInitiatingExecGeneration,
+    () => kernelWorker.prepareAddressSpaceForExec(pid),
+  );
+  if (addressSpaceState.status === "stale") return -3; // ESRCH
+  if (addressSpaceState.value < 0) return addressSpaceState.value;
+
+  let launchPlanState: "ready" | "discarded" | "started" = "ready";
+  const onCommitFailure = (): void => {
+    if (launchPlanState === "ready") launchPlanState = "discarded";
+  };
+  const startAfterCommit = async (): Promise<number> => {
+    if (launchPlanState !== "ready") {
+      throw new Error(`Exec launch plan for pid ${pid} was already consumed`);
+    }
+    launchPlanState = "started";
+    let oldMemoryRetirementSafe = false;
+    let initiatingGenerationRetired = false;
+    const retireInitiatingGeneration = async (): Promise<void> => {
+      if (initiatingGenerationRetired) return;
+      initiatingGenerationRetired = true;
+      // The ordinary generation no longer owns this pid's execution. Remove
+      // it from the ordinary map before its Memory is released, so no later
+      // lookup treats the persistent pid as an ordinary image.
+      if (processes.get(pid) === initiatingInfo) {
+        processes.delete(pid);
+        kernelWorker.wasmModules.released(initiatingInfo.programModule);
+      }
+      threadModuleCache.delete(pid);
+      externrefProcessOwner.releaseGeneration(initiatingInfo.externrefGeneration);
+      await retireSupersededExecGeneration(
+        processGenerationDetaches, pid, initiatingInfo, oldMemoryRetirementSafe,
+      );
+    };
+    try {
+      vmInterruptTimers.clear(pid, initiatingInfo);
+      if (initiatingInfo.worker) {
+        intentionallyTerminated.add(initiatingInfo.worker as object);
+      }
+      for (const thread of threadWorkers.get(pid) ?? []) {
+        intentionallyTerminated.add(thread.worker as object);
+      }
+      // Commit wakes the old mailboxes while it already owns the kernel
+      // entry; consume the host-owned result before any Worker message runs.
+      const transition = kernelWorker.takeCommittedExecTransition(pid, initiatingInfo.memory);
+      const secureExec = transition.secureExec;
+      const mainRetirementStarted = transition.retiredChannelOffsets.has(initiatingInfo.channelOffset);
+      threadedProcessPids.delete(pid);
+      if (!kernelWorker.prepareProcessForExec(pid, initiatingInfo.memory)) {
+        throw new Error(`Exec pid ${pid} changed generation during commit`);
+      }
+      if (transition.addressSpaceResult < 0) {
+        throw new Error("failed to detach the discarded address space");
+      }
+      const [mainQuiescent, threadsQuiescent] = await Promise.all([
+        mainRetirementStarted || sealProcessWorkerAbsence(initiatingInfo)
+          ? waitForProcessWorkerRetirement(initiatingInfo, EXEC_WORKER_RETIREMENT_WAIT_MS, true)
+          : Promise.resolve(false),
+        terminateThreadWorkers(pid, true),
+      ]);
+      if (initiatingInfo.worker) {
+        forkHostImportsByWorker.get(initiatingInfo.worker as object)?.close();
+        await initiatingInfo.worker.terminate().catch(() => {});
+      }
+      if (mainQuiescent) {
+        await kernelWorker.settleRetiredChannelListeners(
+          pid,
+          initiatingInfo.memory,
+          initiatingInfo.channelOffset,
+        );
+      }
+      const mainFramebufferReleased = await releaseMainFramebufferGeneration(pid, initiatingInfo);
+      oldMemoryRetirementSafe =
+        mainQuiescent
+        && threadsQuiescent
+        && initiatingInfo.memoryRetirementSafe
+        && mainFramebufferReleased;
+      const handoffExitSignal = await retryKernelEntryResult(
+        () => kernelWorker.finalizeExecHandoffTermination(pid),
+      );
+      if (handoffExitSignal > 0) {
+        await awaitFinalizedProcessTeardown(
+          pid,
+          signalExitStatus(handoffExitSignal),
+          initiatingInfo.worker,
+          handoffExitSignal,
+          "signal",
+        );
+        return 0;
+      }
+
+      // The group admits this exact committed image, constructs its backing
+      // if this is its first launch, and starts the root Worker.
+      await session.launch(pid, memoryGroup, bytes, programModule, launchArgv, envp,
+        maxPages, defaultThreadSlots, secureExec, true, true);
+      kernelWorker.finishProcessExecHandoff(pid);
+      await retireInitiatingGeneration();
+      return 0;
+    } catch (err) {
+      // The commit point is behind us and the old image is not runnable. A
+      // kernel refusal here (the group filled or was sealed after the
+      // decision, or its backing could not be constructed) or a host failure
+      // ends the process by signal, as an ordinary exec's post-commit
+      // failure does.
+      if (initiatingInfo.worker) {
+        intentionallyTerminated.add(initiatingInfo.worker as object);
+      }
+      threadedProcessPids.delete(pid);
+      try {
+        kernelWorker.prepareProcessForExec(pid, initiatingInfo.memory);
+      } catch {
+        // Continue with best-effort process death below.
+      }
+      try { await retireInitiatingGeneration(); } catch { /* the death below still reports */ }
+      const message = err instanceof Error ? err.message : String(err);
+      try {
+        reportHostDiagnostic({
+          pid,
+          status: signalExitStatus(SIGSEGV),
+          source: "exec post-commit transition",
+          message: `[exec] post-commit transition into a memory group failed: ${message}`,
+        });
+      } catch {
+        // A closed host port must not prevent kernel-side reap.
+      }
+      try { kernelWorker.notifyHostProcessCrashed(pid, SIGSEGV); } catch { /* best-effort */ }
+      handleExit(pid, signalExitStatus(SIGSEGV), SIGSEGV);
+      return 0;
+    }
+  };
+  return { onCommitFailure, startAfterCommit };
+}
+
+/**
+ * A member's exec of a program that has no grouped build. Mirrors the Node
+ * entry's `handleLeaveExec`: before commit this only reserves the ordinary
+ * image's Memory; after commit the kernel stops the superseded grouped
+ * image's Workers, the ordinary image is registered and started in the same
+ * process, and the grouped image is retired from its group.
+ */
+async function handleLeaveExec(
+  request: PreparedExecLaunchRequest,
+): Promise<number | PreparedExecLaunchPlan> {
+  const {
+    pid,
+    targetBytes: bytes,
+    targetModule: programModule,
+    argv: launchArgv,
+    envp,
+    diagnosticPath,
+  } = request;
+  const session = groupedSession;
+  if (!session?.has(pid)) return -3; // ESRCH
+  const ptrWidth = detectPtrWidth(bytes);
+  const metadataResult = kernelWorker.validateExecMetadata(launchArgv, envp, 4);
+  if (metadataResult < 0) return metadataResult;
+  let fresh: Awaited<ReturnType<typeof createFreshProcessMemory>>;
+  try {
+    fresh = await createFreshProcessMemory(pid, bytes, ptrWidth, maxPages, {
+      operation: "exec",
+      path: diagnosticPath,
+      argv: launchArgv,
+    });
+  } catch (error) {
+    if (error instanceof ProcessMemoryRetirementBacklogError) return -11; // EAGAIN
+    if (error instanceof ProcessMemoryCapacityError) return -12; // ENOMEM
+    throw error;
+  }
+  const { memory, memoryLease, layout, threadAllocator } = fresh;
+  if (!session.has(pid)) {
+    memoryLease.release();
+    return -3; // ESRCH
+  }
+  let launchPlanState: "ready" | "discarded" | "started" = "ready";
+  const onCommitFailure = (): void => {
+    if (launchPlanState !== "ready") return;
+    launchPlanState = "discarded";
+    memoryLease.release();
+  };
+  const startAfterCommit = async (): Promise<number> => {
+    if (launchPlanState !== "ready") {
+      throw new Error(`Exec launch plan for pid ${pid} was already consumed`);
+    }
+    launchPlanState = "started";
+    const channelOffset = layout.channelOffset;
+    let superseded: ReturnType<GroupedSessionRuntime["supersede"]>;
+    let newWorker: DeferredWorkerHandle | undefined;
+    let registered = false;
+    let workerStartAttempted = false;
+    let generation: ProcessInfo | undefined;
+    let externrefGeneration: ForkExternrefGeneration | undefined;
+    let forkHostImports: ForkHostImportOwnerWorker | undefined;
+    try {
+      // On the commit stack: mark the grouped image superseded and consume
+      // the commit's transition before any old Worker message dispatches.
+      superseded = session.supersede(pid);
+      if (!superseded) throw new Error(`Exec pid ${pid} lost its grouped image during commit`);
+      const { secureExec } = await kernelWorker.supersedeMemoryGroupImageForExec(pid);
+      const handoffExitSignal = await retryKernelEntryResult(
+        () => kernelWorker.finalizeExecHandoffTermination(pid),
+      );
+      if (handoffExitSignal > 0) {
+        // A signal ended the process during the handoff. Its grouped image
+        // retires and its exit publishes through the grouped exit path.
+        memoryLease.release();
+        superseded.restore();
+        handleExit(pid, signalExitStatus(handoffExitSignal), handoffExitSignal);
+        return 0;
+      }
+
+      await retryKernelEntryResult(() =>
+        kernelWorker.registerProcess(pid, memory, [channelOffset], {
+          preserveProcessState: true,
+          ptrWidth,
+          metadataPtrWidth: 4,
+          brkBase: layout.brkBase,
+          mmapBase: layout.mmapBase,
+          maxAddr: layout.maxAddr,
+          argv: launchArgv,
+          env: envp,
+        }));
+      registered = true;
+
+      externrefGeneration = externrefProcessOwner.startGeneration(pid);
+      const processExternrefGeneration = externrefGeneration;
+      const processForkHostImports = forkHostImportOwnerRuntime.createWorker({
+        pid,
+        generationId: processExternrefGeneration.id,
+        authorizeSender: () => {
+          const current = processes.get(pid);
+          if (!newWorker || !current || current.worker !== newWorker
+              || current.externrefGeneration !== processExternrefGeneration) {
+            throw new Error(`stale fork host-import sender for exec pid=${pid}`);
+          }
+        },
+      });
+      forkHostImports = processForkHostImports;
+      const initData: CentralizedWorkerInitMessage = {
+        type: "centralized_init",
+        statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, memory, ptrWidth, programModule),
+        pid,
+        programBytes: bytes,
+        programTemplateId: kernelWorker.wasmModules.programTemplateId(bytes),
+        programModule,
+        memory,
+        channelOffset,
+        secureExec,
+        externrefGenerationId: processExternrefGeneration.id,
+        forkHostImports: processForkHostImports.init,
+        argv: launchArgv,
+        env: envp,
+        ptrWidth,
+        kernelAbiVersion: kernelWorker.getKernelAbiVersion(),
+        kernelAbiContractDigest: kernelWorker.getKernelAbiContractDigest() ?? undefined,
+      };
+      newWorker = new DeferredWorkerHandle(() => workerAdapter.createWorker(initData));
+      const worker = newWorker;
+      bindForkHostImports(worker, processForkHostImports);
+      threadModuleCache.delete(pid);
+      generation = {
+        generation: allocateProcessGeneration(),
+        memory,
+        memoryLease,
+        workerQuiescence: createWorkerQuiescence(),
+        execRetirement: createWorkerQuiescence(),
+        memoryRetirementSafe: true,
+        framebufferExposed: false,
+        programBytes: bytes,
+        programModule,
+        worker,
+        argv: launchArgv,
+        channelOffset,
+        ptrWidth,
+        secureExec,
+        layout,
+        threadAllocator,
+        externrefGeneration: processExternrefGeneration,
+      };
+      registerObservedProcess(pid, generation);
+
+      // The ordinary image owns the pid's host registration now, so the
+      // grouped image can leave its group without touching it.
+      await superseded.retire();
+
+      installProcessWorkerListeners(worker, pid);
+      const startDisposition = await retryKernelEntryResult(() =>
+        kernelWorker.startProcessWorkerWhenRunnable(
+          pid,
+          memory,
+          () => {
+            workerStartAttempted = true;
+            worker.start();
+          },
+          () => {
+            processForkHostImports.close();
+            void worker.terminate();
+          },
+        ),
+      );
+      if (startDisposition === "stale") {
+        throw new Error(`Exec pid ${pid} changed generation before Worker launch`);
+      }
+      if (startDisposition === "dead") {
+        processForkHostImports.close();
+        sealProcessWorkerAbsence(generation);
+        kernelWorker.finishProcessExecHandoff(pid);
+        const signal = await retryKernelEntryResult(
+          () => kernelWorker.finalizeExecHandoffTermination(pid),
+        );
+        await awaitFinalizedProcessTeardown(
+          pid,
+          signal > 0 ? signalExitStatus(signal) : 0,
+          worker,
+          signal > 0 ? signal : undefined,
+          signal > 0 ? "signal" : "exit",
+        );
+        return 0;
+      }
+      kernelWorker.finishProcessExecHandoff(pid);
+      return 0;
+    } catch (err) {
+      // The commit point is behind us and the grouped image is not runnable.
+      // End the process by signal and release what this transition owns.
+      if (generation) sealProcessWorkerAbsence(generation);
+      if (newWorker) await terminateTrackedWorker(newWorker);
+      forkHostImports?.close();
+      if (externrefGeneration) externrefProcessOwner.releaseGeneration(externrefGeneration);
+      if (!generation) {
+        const detachResult = await detachExactProcessGeneration({
+          pid,
+          generation: { memory, memoryLease },
+          operation: registered ? "deactivate" : "none",
+          retire: (commit) => {
+            if (workerStartAttempted) memoryLease.releaseAfterForcedTermination();
+            else memoryLease.release();
+            commit(workerStartAttempted ? "forced" : "quiescent");
+          },
+        });
+        if (detachResult.status !== "released") {
+          reportRetainedProcessGeneration(pid, "exec replacement rollback", detachResult, signalExitStatus(SIGSEGV));
+        }
+      }
+      if (session.has(pid)) superseded?.restore();
+      const message = err instanceof Error ? err.message : String(err);
+      try {
+        reportHostDiagnostic({
+          pid,
+          status: signalExitStatus(SIGSEGV),
+          source: "exec post-commit transition",
+          message: `[exec] post-commit transition out of a memory group failed: ${message}`,
+        });
+      } catch {
+        // A closed host port must not prevent kernel-side reap.
+      }
+      try { kernelWorker.notifyHostProcessCrashed(pid, SIGSEGV); } catch { /* best-effort */ }
+      handleExit(pid, signalExitStatus(SIGSEGV), SIGSEGV);
+      return 0;
+    }
+  };
+  return { onCommitFailure, startAfterCommit };
+}
+
+/**
  * Launch a worker for a SYS_SPAWN child whose program is derived from the
  * exact target already committed by the shared worker. Mirrors the Node
  * entry's `handlePosixSpawn`.
@@ -3337,8 +3766,9 @@ async function handlePosixSpawn(
   post({ type: "proc_event", kind: "spawn", pid: childPid, ppid: parentPid });
 
   const { programBytes, programModule, argv } = program;
-  if (groupedSession?.accepts(programModule)) {
-    await groupedSession.launch(childPid, programBytes, programModule, argv, envp, maxPages, defaultThreadSlots, secureExec, true);
+  // The kernel decided the child's backend at its commit.
+  if (program.memoryGroup !== undefined && groupedSession) {
+    await groupedSession.launch(childPid, program.memoryGroup, programBytes, programModule, argv, envp, maxPages, defaultThreadSlots, secureExec, true);
     return 0;
   }
   const ptrWidth = detectPtrWidth(programBytes);
@@ -5092,7 +5522,7 @@ sw.onmessage = (e: MessageEvent) => {
       break;
     }
     case "get_memory_group_usage": {
-      void (groupedSession?.usage() ?? Promise.resolve(null)).then(
+      void (groupedSession?.usage() ?? Promise.resolve([])).then(
         usage => respond(msg.requestId, usage),
         error => respondError(msg.requestId, formatError(error)),
       );

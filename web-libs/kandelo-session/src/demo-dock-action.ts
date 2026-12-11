@@ -21,8 +21,9 @@ export type DockActionPhase = "stopping" | "starting" | "done";
 export interface RunDemoDockActionOptions {
   terminalPath?: string;
   /** The display the action's program draws on, as its pane shows it.
-   * A KMS program runs in a memory group (`launchBackend`); a framebuffer
-   * one stays ordinary. Default: framebuffer. */
+   * A KMS program starts in the machine's memory group
+   * (`launchesInMemoryGroup`); a framebuffer one stays ordinary. Default:
+   * framebuffer. */
   display?: "kms" | "framebuffer";
   /**
    * Awaited before the next step, so a caller can attach to the terminal in
@@ -50,25 +51,17 @@ export async function runDemoDockAction(
   if (options.terminalPath !== undefined && options.terminalPath !== "/dev/pts/0" && !stop) {
     throw new Error("A non-primary activity terminal requires its own stop handler");
   }
-  // The KMS display serves GL and dumb buffers only to memory-group
-  // processes (Rust GPU slice 6 ruling H6). On the machine's own terminal
-  // the replacement starts grouped in its own right (`startMachineProgram`),
-  // so the shell a user lands in when it exits stays ordinary (maintainer
-  // ruling 2026-12-02). An Activity's terminal was started grouped as a
-  // whole; refuse before stopping anything if it is not, rather than
-  // replace a working program with one that cannot draw.
+  // The KMS display serves GL and dumb buffers only to members of the
+  // machine's memory group, so a KMS action's replacement starts there. On
+  // the machine's own terminal it is the terminal's program
+  // (`startMachineProgram`), and the shell a user lands in when it exits is
+  // an ordinary login shell. On an Activity's terminal it is a grouped
+  // command at that terminal's shell (`dispatchShellCommand`). Either way
+  // the terminal's user runs it through `kandelo-memgroup`, and so owns
+  // the group.
   const terminal = options.terminalPath ?? "/dev/pts/0";
   const kms = options.display === "kms";
   const machineTerminal = kms && terminal === "/dev/pts/0";
-  if (kms && !machineTerminal) {
-    const backend = host.terminalExecutionBackend(terminal);
-    if (backend !== "memory-group") {
-      throw new Error(
-        `This computer runs KMS display programs only in a memory group, `
-        + `and the terminal ${terminal} is ${backend === null ? "not running" : `${backend}, not grouped`}.`,
-      );
-    }
-  }
   await onPhase("stopping");
   if (stop) await stop();
   else if (!machineTerminal) await host.interruptShellForeground({ timeoutMs: stopTimeoutMs });
@@ -76,7 +69,7 @@ export async function runDemoDockAction(
     // Ends whatever still runs on the terminal (a program that ignored the
     // stop, or the shell left after it exited) and starts the replacement.
     await host.startMachineProgram(action.restart, {
-      executionBackend: "memory-group",
+      memoryGroup: true,
       beforeWrite: () => onPhase("starting"),
     });
   } else {
@@ -84,6 +77,7 @@ export async function runDemoDockAction(
     // foreground program: resolve on the PTY write, not on a later prompt.
     await host.dispatchShellCommand(action.restart, {
       ...(options.terminalPath === undefined ? {} : { path: options.terminalPath }),
+      ...(kms ? { memoryGroup: true } : {}),
       beforeWrite: () => onPhase("starting"),
     });
   }

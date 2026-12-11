@@ -59,17 +59,17 @@ const SOURCE_ROOTFS_DEMO_COMMANDS = {
   "cage": {
     executable: "/usr/bin/cage",
     command: "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/cage -- /usr/bin/foot --config=/usr/share/kandelo/sway/foot.ini",
-    executionBackend: "memory-group",
+    memoryGroup: true,
   },
   "sway": {
     executable: "/usr/bin/sway",
     command: "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp XDG_CONFIG_HOME=/usr/share/kandelo FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/sway -c /usr/share/kandelo/sway/config",
-    executionBackend: "memory-group",
+    memoryGroup: true,
   },
   "sway-sfwbar": {
     executable: "/usr/bin/sway",
     command: "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp XDG_CONFIG_HOME=/usr/share/kandelo FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/sway -c /etc/xdg/sfwbar/sway.config",
-    executionBackend: "memory-group",
+    memoryGroup: true,
   },
   "dos-games": {
     executable: "/usr/bin/dos-play",
@@ -80,7 +80,7 @@ const SOURCE_ROOTFS_DEMO_COMMANDS = {
   freeciv: {
     executable: "/usr/bin/freeciv-play",
     command: "/usr/bin/freeciv-play",
-    executionBackend: "memory-group",
+    memoryGroup: true,
   },
   love: {
     executable: "/usr/bin/love",
@@ -93,7 +93,7 @@ const SOURCE_ROOTFS_DEMO_COMMANDS = {
   modeset: {
     executable: "/usr/bin/modeset",
     command: "/usr/bin/modeset",
-    executionBackend: "memory-group",
+    memoryGroup: true,
   },
   quake: {
     executable: "/usr/bin/quake",
@@ -104,7 +104,7 @@ const SOURCE_ROOTFS_DEMO_COMMANDS = {
   scummvm: {
     executable: "/usr/bin/scummvm",
     command: "/usr/bin/scummvm",
-    executionBackend: "memory-group",
+    memoryGroup: true,
   },
   "ffmpeg-fbdev": {
     executable: "/usr/bin/ffmpeg",
@@ -165,8 +165,8 @@ export function composeSourceRootfsDemoConfig(
     );
   }
   for (const [id, expected] of Object.entries(SOURCE_ROOTFS_DEMO_COMMANDS)) {
-    if ("executionBackend" in expected && resolveDemoRuntime(overlay, id).executionBackend !== expected.executionBackend) {
-      throw new Error(`source-rootfs profile ${id} must request the memory-group backend`);
+    if ("memoryGroup" in expected && resolveDemoRuntime(overlay, id).memoryGroup === undefined) {
+      throw new Error(`source-rootfs profile ${id} must declare its memory group`);
     }
   }
   const composedProfiles = { ...baseProfiles };
@@ -212,9 +212,9 @@ export function composeSourceRootfsDemoConfig(
       throw new Error(`source-rootfs demo config has no ${id} profile, a KMS computer`);
     }
     const runtime = resolveDemoRuntime(composed, id);
-    if (!runtime.features.includes("kms") || runtime.executionBackend !== "memory-group") {
-      throw new Error(`source-rootfs profile ${id} must draw on the KMS display grouped `
-        + `(the kms feature and the memory-group backend)`);
+    if (!runtime.features.includes("kms") || !isDeepStrictEqual(runtime.memoryGroup, SOURCE_ROOTFS_DISPLAY_MEMORY_GROUP)) {
+      throw new Error(`source-rootfs profile ${id} must draw on the KMS display in the image's display group `
+        + `(the kms feature and memoryGroup ${JSON.stringify(SOURCE_ROOTFS_DISPLAY_MEMORY_GROUP)})`);
     }
   }
   const bytes = new TextEncoder().encode(
@@ -229,11 +229,20 @@ export function composeSourceRootfsDemoConfig(
 }
 
 /**
+ * The one memory group the shell image's KMS computers declare: the group
+ * the machine's GPU serves. Every KMS profile declares the same group, so a
+ * computer booted from any profile of the image starts its KMS Activities
+ * in it (`machineMemoryGroup`, machine-display.ts). 512M is the budget the
+ * image's desktops are sized for.
+ */
+export const SOURCE_ROOTFS_DISPLAY_MEMORY_GROUP = { name: "display", memory: "512M", gpu: true } as const;
+
+/**
  * The shell image's KMS computers (Rust GPU slice 6 rulings H3, H6; slice 7
- * J2 and J6): their programs link the kgpu driver, which serves only
- * memory-group processes, so composition refuses a profile here that does
- * not draw on the KMS display or does not launch grouped (Task 4 review
- * m6). Every computer is a kgpu display machine (the Rust GPU switch). sdl2's
+ * J2 and J6): their programs link the kgpu driver, which serves only the
+ * members of the memory group the GPU serves, so composition refuses a
+ * profile here that does not draw on the KMS display or does not declare
+ * the image's display group (Task 4 review m6). Every computer is a kgpu display machine (the Rust GPU switch). sdl2's
  * profile is in the package-owned base, the others in the image overlay;
  * both are checked.
  *
