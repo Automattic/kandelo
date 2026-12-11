@@ -1,0 +1,21 @@
+[package]
+name = "kandelo-guest-shim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Runs a Kandelo guest program in place of a native one, through the CI image's guest daemon"
+publish = false
+
+# The CI base image (images/ci-base/) installs this one binary at every guest
+# program path. It is built statically against musl there, so it runs before
+# any library path exists, and keeps its dependencies to libc.
+[[bin]]
+name = "kandelo-guest-shim"
+path = "src/main.rs"
+
+[lib]
+name = "kandelo_guest_shim"
+path = "src/lib.rs"
+
+[dependencies]
+libc = "0.2"

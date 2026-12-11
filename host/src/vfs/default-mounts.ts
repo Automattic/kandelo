@@ -20,7 +20,8 @@ import type { MountConfig } from "./types";
  * mount whose path is one of these is served entirely by the kernel, so the
  * host must not also materialise a backend for it (that would be a second
  * authority the kernel never consults). A scratch mount at any other path (e.g.
- * `/mnt/session`) stays host-backed.
+ * `/mnt/session`) stays host-backed. An `extraMounts` host directory at exactly
+ * `/tmp` is not a scratch mount: the kernel gives `/tmp` to it instead.
  */
 export const KERNEL_TMPFS_OWNED_PREFIXES: readonly string[] = [
   "/tmp",

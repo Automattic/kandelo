@@ -1,0 +1,36 @@
+id = "WEBKIT-WORKER-WAITASYNC-LOST-WAKE"
+kind = "bug"
+status = "confirmed"
+runtimes = ["webkit"]
+summary = "A dedicated worker that is returning to its event loop can miss the task that settles its Atomics.waitAsync promise, and stays asleep until an unrelated timer or message runs in it"
+reports = "human-only"
+
+# The page judges itself: a request must stay unanswered for 2 s although
+# Atomics.notify returned 1 for the server's waiter, and must be answered
+# right after the page posts the server an unrelated message. A sanity phase
+# first shows the stall detector firing with a notify count of 0. Chromium
+# and Firefox are controls, run by hand with the driver (see entry.md). Each
+# attempt that reproduces ends within about 15 s; one that does not runs its
+# 60 s budget.
+[[repro]]
+kind = "browser-page"
+entry = "repro.html"
+targets = ["webkit"]
+self_judging = true
+attempts = 2
+min_reproduced = 1
+timeout_seconds = 120
+
+# Playwright webkit-2388 (Playwright 1.65.2), repro.html through driver.mjs.
+[[observed]]
+runtime = "webkit"
+version = "27.2"
+os = "macos"
+reproduced = true
+date = 2026-12-09
+source = "suite"
+released = false
+
+[[sites_without_tags]]
+path = "docs/browser-support.md"
+note = "Prose: the known-limitation section for this defect, what the bounded delivery costs, and the link to this entry."

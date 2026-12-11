@@ -50,6 +50,8 @@ const intrinsicApply = Reflect.apply;
 const intrinsicWeakSetAdd = WeakSet.prototype.add;
 const intrinsicWeakSetHas = WeakSet.prototype.has;
 const exclusiveNativeWriterHostFileSystems = new WeakSet<object>();
+/** Directories one mount remembers having walked; reaching it starts afresh. */
+const WALKED_DIRECTORY_LIMIT = 4096;
 
 interface HostFileSystemOptions {
   uid?: number;
@@ -143,6 +145,13 @@ export class HostFileSystem implements FileSystemBackend {
   private dirHandles = new Map<number, fs.Dir>();
   private nextDirHandle = 1;
   private metadata: NativeMetadataOverlay;
+  /**
+   * Directories `safePath` has walked, by mount-relative path, with the
+   * identity each had. A path is recorded only when every component of it
+   * is a directory and none is `..` or a symlink, so the native directory is
+   * `rootPath` joined with that same path.
+   */
+  private readonly walkedDirectories = new Map<string, { dev: bigint; ino: bigint }>();
 
   constructor(
     rootPath: string,
@@ -181,10 +190,13 @@ export class HostFileSystem implements FileSystemBackend {
    * up as a directory first. Lexical normalization would incorrectly collapse
    * that to `existing/file`.
    *
-   * Resolved prefixes are deliberately not cached. A host-backed tree can be
-   * changed externally or through another mount of the same directory; using
-   * a stale prefix after a directory-to-symlink replacement would bypass the
-   * component checks below.
+   * A host-backed tree can be changed externally or through another mount
+   * of the same directory, so a prefix walked earlier is reused only after
+   * one lstat of it shows the directory it was: a directory-to-symlink
+   * replacement anywhere along it reaches a different file, or none, and the
+   * walk starts again from the root. Without the reuse, the kernel's walk
+   * of a guest path one component at a time would make every component
+   * repeat the walk of all the components before it.
    *
    * Native symlink targets are stored as guest strings. When following a
    * symlink whose target is absolute and still inside this mount, translate it
@@ -196,6 +208,13 @@ export class HostFileSystem implements FileSystemBackend {
     let current = this.rootPath;
     let pending = this.pathParts(relative);
     let symlinkDepth = 0;
+    // The mount-relative path of `current` while it is still one the walk
+    // may record: every component a directory, none `..` or a symlink.
+    let walked: string | null = this.reuseWalkedPrefix(pending);
+    if (walked !== null && walked !== "") {
+      current = nodePath.join(this.rootPath, walked);
+      pending = pending.slice(walked.split("/").length);
+    }
 
     while (pending.length > 0) {
       const part = pending.shift()!;
@@ -205,6 +224,7 @@ export class HostFileSystem implements FileSystemBackend {
           throw new Error("EACCES: path traversal blocked");
         }
         current = nodePath.dirname(current);
+        walked = null;
         continue;
       }
 
@@ -212,9 +232,9 @@ export class HostFileSystem implements FileSystemBackend {
       const isFinal = pending.length === 0;
       const shouldFollow = !isFinal || followFinal;
 
-      let lst: fs.Stats | null = null;
+      let lst: fs.BigIntStats | null = null;
       try {
-        lst = fs.lstatSync(candidate);
+        lst = fs.lstatSync(candidate, { bigint: true });
       } catch (err: any) {
         if (isFinal && err?.code === "ENOENT") {
           current = candidate;
@@ -237,6 +257,7 @@ export class HostFileSystem implements FileSystemBackend {
         } else {
           pending = [...this.pathParts(target), ...pending];
         }
+        walked = null;
         continue;
       }
 
@@ -244,11 +265,15 @@ export class HostFileSystem implements FileSystemBackend {
         throw new Error("ENOTDIR: not a directory");
       }
 
-      if (!isFinal) {
-        current = fs.realpathSync(candidate);
-        this.assertWithinRoot(current);
-      } else {
-        current = candidate;
+      // `current` stays canonical without asking realpath(3): it starts at
+      // the canonical root, `..` steps to its parent, and every component
+      // appended here was just seen not to be a symlink. realpath would
+      // re-examine each component of the whole host path for every
+      // component of the guest path.
+      current = candidate;
+      if (walked !== null && lst.isDirectory()) {
+        walked = walked === "" ? part : `${walked}/${part}`;
+        this.recordWalkedDirectory(walked, lst);
       }
     }
 
@@ -265,6 +290,35 @@ export class HostFileSystem implements FileSystemBackend {
     }
     this.assertWithinRoot(current);
     return current;
+  }
+
+  /**
+   * The longest walked prefix of `parts` that is still the directory it
+   * was, or `""` to walk from the root. A directory is not a symlink, so
+   * reusing a final component is the same whether the caller follows it.
+   */
+  private reuseWalkedPrefix(parts: readonly string[]): string {
+    for (let length = parts.length; length > 0; length--) {
+      const prefix = parts.slice(0, length);
+      if (prefix.includes("..")) continue;
+      const key = prefix.join("/");
+      const identity = this.walkedDirectories.get(key);
+      if (identity === undefined) continue;
+      let now: fs.BigIntStats | undefined;
+      try {
+        now = fs.lstatSync(nodePath.join(this.rootPath, key), { bigint: true, throwIfNoEntry: false });
+      } catch { /* treated as changed */ }
+      if (now !== undefined && now.isDirectory() && now.dev === identity.dev && now.ino === identity.ino) {
+        return key;
+      }
+      this.walkedDirectories.delete(key);
+    }
+    return "";
+  }
+
+  private recordWalkedDirectory(key: string, stat: fs.BigIntStats): void {
+    if (this.walkedDirectories.size >= WALKED_DIRECTORY_LIMIT) this.walkedDirectories.clear();
+    this.walkedDirectories.set(key, { dev: stat.dev, ino: stat.ino });
   }
 
   private normalizeGuestMountPoint(mountPoint: string): string {
@@ -290,14 +344,14 @@ export class HostFileSystem implements FileSystemBackend {
     return null;
   }
 
+  /**
+   * `safePath` builds every path from `rootPath` by normalizing joins, so a
+   * path inside the root is spelled with the root as its prefix.
+   */
   private assertWithinRoot(path: string): void {
-    const rel = nodePath.relative(this.rootPath, path);
-    if (rel === "") return;
-    if (
-      rel === ".." ||
-      rel.startsWith(`..${nodePath.sep}`) ||
-      nodePath.isAbsolute(rel)
-    ) {
+    if (path === this.rootPath) return;
+    const prefix = this.rootPath.endsWith(nodePath.sep) ? this.rootPath : this.rootPath + nodePath.sep;
+    if (!path.startsWith(prefix)) {
       throw new Error("EACCES: path traversal blocked");
     }
   }
@@ -622,6 +676,7 @@ export class HostFileSystem implements FileSystemBackend {
   rmdir(path: string): void {
     const nativePath = this.safePath(path, false);
     const stat = fs.lstatSync(nativePath, { bigint: true });
+    this.walkedDirectories.clear();
     fs.rmdirSync(nativePath);
     this.metadata.forget(stat);
   }
@@ -639,7 +694,9 @@ export class HostFileSystem implements FileSystemBackend {
     try {
       replaced = fs.lstatSync(nativeNewPath, { bigint: true });
     } catch {}
-    fs.renameSync(this.safePath(oldPath, false), nativeNewPath);
+    const nativeOldPath = this.safePath(oldPath, false);
+    this.walkedDirectories.clear();
+    fs.renameSync(nativeOldPath, nativeNewPath);
     if (replaced !== undefined && replaced.nlink <= 1n)
       this.metadata.forget(replaced);
   }

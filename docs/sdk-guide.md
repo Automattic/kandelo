@@ -786,6 +786,27 @@ program's dynamic symbol index, which leaves `__kandelo_` names out. The engine'
 own call stack is a separate limit: running it out is an uncatchable host
 trap, not this `SIGSEGV`.
 
+The SDK link step (`crates/stack-check`, called from `kandelo-cc`) inserts the
+check into programs that cannot fork. Fork-capable programs, and programs
+linked with raw clang against the Kandelo libc, get it when they are prepared
+(`scripts/run-wasm-fork-instrument.sh`). An assignment that already has the
+check keeps it, so a program that passes through both steps, such as every
+Rust binary `wasm32posix-cargo` builds, has one check per assignment.
+Preparation also instruments some programs the link step guarded: one that
+maps side modules (rustc and the clang tools do) and a side module itself.
+It removes their checks before instrumenting, because its optimizer would
+rewrite them past recognition, and inserts them once afterwards. A
+program that keeps DWARF (`-g` without a post-link optimizer) gets the check
+as a call of one appended checker function, written in the same bytes as the
+assignment it replaces, so its DWARF still points at the right instructions.
+Otherwise the check is inline, which avoids the call. Preparation moves its
+embedded source map (`--debug-map`) with the inserted code. If a program's
+DWARF line tables map code but the call cannot fit, because an optimizer
+compacted the code after linking, the check is inserted inline and the DWARF
+is removed with a warning. clang's own post-link `wasm-opt` runs without
+`-g` and already leaves DWARF with no code addresses, so `-g -O2` loses no
+line information here.
+
 Code that runs on a stack it allocated itself must move the window with the
 pointer. Before it assigns `__stack_pointer` into the new stack, it sets
 `__stack_limit` to that stack's lowest address and `__stack_base` to its top.
@@ -797,9 +818,10 @@ Overflowing the new stack then raises `SIGSEGV` like any other. libc's
 dispatcher ([fork-instrumentation.md](fork-instrumentation.md)) follow the
 same order. Upstream Rust
 `psm`, which `stacker` uses to grow the stack, does not. The SDK carries a
-Kandelo port of each `psm` version a registry package locks, in
-`sdk/rust/crate-patches/`, and the shared Rust package helper applies it to
-every package (see [`sdk/rust/README.md`](../sdk/rust/README.md#sdk-owned-crate-ports)).
+Kandelo port of `psm` 0.1.21, 0.1.26 and 0.1.32 in `sdk/rust/crate-patches/`.
+Package builds, `wasm32posix-cargo` and the in-guest `cargo` apply it to
+every project that locks one of those versions (see
+[`sdk/rust/README.md`](../sdk/rust/README.md#sdk-owned-crate-ports)).
 `ucontext` stays unsupported.
 
 POSIX does **not** mandate a default stack size — it is implementation-defined,
@@ -900,6 +922,20 @@ When linking an executable (not compile-only), the SDK adds:
   `operator new` aborts on failure, since there is no exception runtime to
   throw `std::bad_alloc`.
 - `sysroot/lib/libc.a` — musl libc
+
+A command that only prints its jobs (`-###`) compiles nothing: the SDK
+neither compiles this glue nor builds the compiler plugin. It still runs the
+`-###` traces that choose the link's SDK flags, so it prints the link a real
+run would make. The printed link names the glue objects in the link's own
+temporary directory, where a real link compiles them, as Clang's own `-###`
+names the temporary objects of its compile jobs. While Clang prints, that
+directory holds empty files in their place, because Clang checks that a
+link's inputs exist; it is removed afterwards. Printing a real link's paths,
+rather than the glue sources, keeps the output the command a link runs, which
+is what a tool that reads `-###` output expects. The compile jobs name the
+compiler plugin where a compile builds it. `--version`, `-v`, `-dumpversion`,
+`-dumpmachine` and the `-print-*` options, given no inputs, compile nothing
+either.
 
 The injected glue and startup objects precede user linker inputs, and the final
 musl archive follows them. The SDK preserves user source, object, archive, and
@@ -1114,6 +1150,24 @@ absent from it. Add reusable sysroot availability facts to `config.site`
 instead of duplicating them across packages. An explicitly exported
 `CONFIG_SITE` overrides the SDK default.
 
+The developer SDK image installs the same file at
+`/usr/lib/kandelo/wasm32posix/config.site`. A build inside Kandelo that points
+`CONFIG_SITE` there skips every check the file answers; configure otherwise
+starts a guest process for each check, and each compile or link check costs
+seconds. Inside Kandelo configure runs natively and `WASM_POSIX_TARGET_ARCH`
+is unset, which the file reads as wasm32, the arch of Kandelo's own compiler.
+Every answer must therefore hold for a native build as well as a cross build.
+
+An answer belongs in `config.site` only when it is a fact about Kandelo, the
+same for every package that asks: header presence (what the compiler finds),
+function availability (what links, `AC_CHECK_FUNC`'s test), type sizes and
+alignments, and measured run-test results. Answers that depend on the package,
+its build directory, its options, its own headers and libraries, compiler flags
+or the user's environment stay out: `ac_cv_path_*`, `ac_cv_prog_*`,
+`ac_cv_lib_*`, `ac_cv_search_*`, declarations that feature macros select, and
+compiler identity. A library's presence (`ac_cv_lib_crypto_*`) is a fact about
+one build, and a recipe that needs it sets it itself.
+
 Run-test answers are measured, not written by hand. A run-test compiles a
 small program and runs it to learn how the target behaves, which a cross build
 cannot do, so Autoconf and gnulib fall back to guesses tuned for Linux and
@@ -1128,21 +1182,44 @@ unprivileged user, a fresh directory in tmpfs), and writes the answers into the
 generated block of `config.site`. A measured variable may appear only in that
 block, and package recipes must not export their own value for it.
 
-Run `scripts/autoconf-probes.sh check` after changing the kernel, libc or
-SDK. It measures again (both targets, about two hours, so run it under
-`scripts/agent-job`) and fails when the block no longer matches: either a
-regression, or a fix whose new answer should be reviewed and committed with
-`scripts/autoconf-probes.sh update`. `scripts/autoconf-probes.sh measure
-PACKAGE` compares one package's answers with `config.site`. Add a package to
-the manifest when its configure script has run-tests the others lack. A
-manifest entry's `env` is configure's environment as the build script sets
-it; a value may name `${WASM_POSIX_DEP_<NAME>_DIR}` for a library in the
-package's `depends_on`, which the tool resolves per target as a build does.
-A package is measured only on targets every such library lists in its
-`arches` (nano needs ncurses, built for wasm32 only), and its answers apply
-only there. A
-measured "no" is still the truth: gnulib then uses its replacement, and the
-underlying gap belongs in [POSIX status](posix-status.md) or a fix.
+The same configure runs compute SDK facts: `ac_cv_header_*`, `ac_cv_func_*`
+link checks, `ac_cv_sizeof_*` and `ac_cv_alignof_*`. The tool drops every
+hand-written fact from the measurement's copy of `config.site`, so configure
+computes each one live. A header or function answer counts only when the bare
+SDK gives the same answer: the header is in the compiler's include path, or the
+function links with `AC_CHECK_FUNC`'s test program and no library but the
+SDK's. That excludes a "yes" that came from the package's own headers or
+libraries (ncurses' `-I../include`, nano's `-lncursesw`), and a variable
+excluded once is excluded for every package. A size every measuring package
+agrees on counts. Checks that reuse the prefixes for something else
+(`ac_cv_func_getpgrp_void`, `ac_cv_header_stat_broken`) are not link or header
+checks and are not recorded as facts. Facts that `config.site` does not answer
+by hand go into the generated block after the run-test answers; a hand-written
+fact is compared with what the runs measured instead.
+
+Run `scripts/autoconf-probes.sh check` after changing the kernel, libc or SDK.
+It measures again (both targets, two hours or more, so run it under
+`scripts/agent-job`) and fails when the block no longer matches, or when a
+hand-written answer disagrees with what Kandelo measures: either a regression,
+or a fix whose new answer should be reviewed and committed with
+`scripts/autoconf-probes.sh update`. `scripts/autoconf-probes.sh check-sdk`
+checks every header and function answer in the file, generated or hand-written,
+against the bare SDK in a few minutes; it needs only the SDK and both sysroots.
+A hand-written answer that deliberately differs is listed under `hand_answer`
+in `sdk/autoconf-probes.toml` with its reason (`sigsetjmp` is a macro, so it
+never links by that name; `process_vm_readv` links but the kernel returns
+ENOSYS). A variable whose answer depends on the package but whose name a shared
+answer would fill is listed under `package_dependent`.
+`scripts/autoconf-probes.sh measure PACKAGE` compares one package's answers
+with `config.site`. Add a package to the manifest when its configure script has
+run-tests or SDK checks the others lack. A manifest entry's `env` is
+configure's environment as the build script sets it; a value may name
+`${WASM_POSIX_DEP_<NAME>_DIR}` for a library in the package's `depends_on`,
+which the tool resolves per target as a build does. A package is measured only
+on targets every such library lists in its `arches` (nano needs ncurses, built
+for wasm32 only), and its answers apply only there. A measured "no" is still
+the truth: gnulib then uses its replacement, and the underlying gap belongs in
+[POSIX status](posix-status.md) or a fix.
 
 Two kinds of variable stay out of the block. One measured only on some targets
 (gnulib skips the `calloc (0, n)` test on wasm32 because it replaces `calloc`
@@ -1525,14 +1602,23 @@ LLVM's BSD-specific filesystem locality probe. It uses normal libc++
 `std::random_device` backed by `/dev/urandom` and normal LLVM file output;
 it does not replace entropy with fixed seeds or patch out mmap writeback.
 
-The base C/C++ SDK archive does not include the fork instrumenter. A
-program that calls `fork` must be prepared before execution (see
+In Kandelo, `cc -shared` applies fork instrumentation so the module can
+load in fork-capable programs. The driver also prepares executables that
+use the process loader. Rebuild older, uninstrumented plugin hosts to load
+newly prepared plugins. When an extension must keep references visible to a
+conservative GC, add `-fkandelo-conservative-roots` to its wasm32 shared link.
+This spills live 32-bit locals and operand-stack values before fork
+instrumentation. Use the same option for C++ links where the runtime needs
+these roots.
+
+The base C/C++ SDK archive does not include the standalone fork instrumenter.
+An executable that calls `fork` and does not map plugins still needs explicit
+preparation before execution (see
 [Fork instrumentation](#fork-instrumentation-wasm-fork-instrument)). The
 `wasm-fork-instrument` package now builds for Kandelo. The experimental
 [Rust SDK](rust-target.md#cargo-inside-kandelo) bundles it with Cargo and
 the compiler entry point, which prepares Rust executable outputs before
-Cargo runs build scripts or programs. C/C++ links retain their normal
-explicit preparation step.
+Cargo runs build scripts or programs.
 
 The experimental wasm32 Fortran toolchain is built by the optional `flang`
 package, and `flang-browser-bundle` stages its output as `flang.zip`. That
@@ -1912,6 +1998,90 @@ delegation, when any of these is true:
 
 Otherwise the native driver runs the tool with every guest path replaced by
 its host path, and the guest process becomes its proxy.
+
+### Compiling against files in the image
+
+A build that compiles against software installed in the guest's own disk
+names paths there: `-I/usr/local/include`, `-L/usr/local/lib`, or
+Homebrew's `/usr/local/Cellar/<formula>/<version>/include`. Those paths are
+not on a host-backed mount, so every such run stays in the guest. Serve the
+tree from the host instead, with `seedFromImage`:
+
+```ts
+extraMounts: [
+  { mountPoint: "/usr/local", hostPath: prefix, uid: 1000, gid: 1000, seedFromImage: true },
+  { mountPoint: "/build", hostPath: workspace, uid: 1000, gid: 1000 },
+],
+```
+
+When `hostPath` does not exist, `init()` first boots the same image with
+no mounts, copies its `/usr/local` into a new directory beside `hostPath`
+and renames that directory into place. An existing `hostPath` is mounted
+as it is, so the guest's changes to the tree stay in the host directory
+from one boot to the next, and the image keeps its own copy unchanged.
+
+A host-backed mount presents every existing entry as owned by its `uid`
+and `gid`, with the native permission bits. The copy keeps only what the
+mount can present again, and `init()` fails, creating nothing, rather than
+change what the guest sees:
+
+- Every entry must be owned by the mount's `uid` and `gid`. A tree one
+  user installed, such as a Homebrew prefix, qualifies. The whole disk
+  does not: its system files belong to root and other users, and some
+  programs are set-user-ID.
+- Set-user-ID and set-group-ID bits, devices, FIFOs and sockets are
+  refused.
+- Names that differ only in case need a case-sensitive host directory.
+  The ncurses terminfo database has such names (`2621A` and `2621a`), and
+  the default macOS volume is not case-sensitive;
+  `hdiutil create -fs "Case-sensitive APFS" -type SPARSE -size 40g tree`
+  makes a volume that is.
+- It cannot be combined with a persistent image: the copy is read by a
+  second machine, which cannot share the first one's storage.
+
+Some things differ from the image: hard links become separate files,
+modification times are the time of the copy, a guest `chmod` or `chown`
+lasts until the machine stops, as on every host-backed mount, and an image
+the machine saves does not include the tree.
+
+Measured on a busy Apple Silicon Mac (December 2026), `brew test ncurses`
+compiles and links the ncurses example programs against the installed
+formula. With the build directory on a host-backed mount and delegation
+on, it took 42 minutes with `/usr/local` in the image, where 325 of 367
+compiler runs stayed in the guest, and 11 minutes with `/usr/local` seeded
+from the image, where 7 did (`--version` and similar).
+
+### Building in /tmp
+
+The kernel serves `/tmp` from its own tmpfs, which the host cannot see, so
+a build in `/tmp` (Homebrew builds in `HOMEBREW_TEMP`, which is `/tmp`)
+stays in the guest. Mount a host directory at exactly `/tmp` and the
+kernel gives `/tmp` to it instead:
+
+```ts
+extraMounts: [
+  { mountPoint: "/tmp", hostPath: "/tmp", uid: 1000, gid: 1000, exclusiveNativeWriters: true },
+],
+```
+
+Only `/tmp` can be replaced this way. `/run` and `/dev/shm` hold state
+the kernel owns, and a host directory mounted beneath any of them stays
+hidden by the tmpfs. On a host-backed `/tmp`, as on every host-backed
+mount, permission checks, the sticky bit, `O_EXCL`, FIFOs and AF_UNIX
+sockets behave as on the tmpfs, because the kernel implements them over
+any filesystem. These differ:
+
+- Entries are presented as owned by the mount's `uid` and `gid`, with the
+  native permission bits, including the `/tmp` directory itself; a guest
+  `chown` or `chmod` lasts until the machine stops.
+- A FIFO or socket is a kernel object with an empty regular file at its
+  name on the host. A native program cannot open it, and after the machine
+  stops the file stays behind as a regular file.
+- Files are on the host's disk, not in the kernel's memory, so a large
+  build no longer competes with everything else the machine holds.
+  Every file operation goes to the host.
+- What the guest leaves in `/tmp` stays in the host directory after the
+  machine stops.
 
 ### What the guest sees
 

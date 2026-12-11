@@ -731,10 +731,22 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     'host/src/kernel-worker.ts::CentralizedKernelWorker.#initExchange::kernel-export-direct-use::configureActivation(this.#exchangeActivation === "on-demand" ? 1 : 0)',
   ),
+  // kernel_settle_wakeup_events is ()->i32: it settles parked waits and returns
+  // the count of queued wake records within the existing kernel entry. It
+  // accepts no pointer and borrows no kernel memory.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#drainAndProcessWakeupEventsWithinKernelEntry::kernel-export-direct-use::settleFn()",
+  ),
   // The coalesced PTY notification consumes a boolean within the existing
   // kernel entry; it accepts no pointer and borrows no kernel memory.
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#drainAndProcessWakeupEventsWithinKernelEntry::kernel-export-direct-use::takePtyReadiness?.()",
+  ),
+  // kernel_signal_dequeue_has_work is (i32,i32)->i32: a pid and tid in, a boolean
+  // out, within the existing kernel entry. It accepts no pointer and borrows no
+  // kernel memory; the dequeue it guards still goes through KernelScratchLease.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#dequeueSignalForDelivery::kernel-export-direct-use::hasWork(channel.pid, tid)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.handleIncomingVirtualTcpConnection::kernel-export-direct-use::( this.#kernelInstanceForEntry(entry).exports.kernel_tcp_connection_id as ( recv: number, send: number, ) => number )(recvPipeIdx, recvPipeIdx + 1)",
@@ -1762,6 +1774,12 @@ const auditAllowances: AuditAllowance[] = [
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "The fork transit provider has no imports or linear memory and owns only the process worker's temporary externref table.",
+  },
+  {
+    key: "host/src/memory-fill.ts::fillerFor::wasm-instance-authority::new WebAssembly.Instance(fill32Module, { m: { m: memory } })",
+    disposition: "non-kernel",
+    authorityOwner: "process-memory",
+    why: "This stateless helper imports one shared wasm32 process or group memory that its caller already holds and exports a single memory.fill function. Its module is a fixed byte array checked against its source text by memory-fill.test.ts: no start function, data, table, globals, growth or callbacks. The kernel's memory64 Memory cannot satisfy the wasm32 import, so linking fails and the caller keeps its typed-array fill. It creates no Memory and owns no lifecycle: the function is cached in a WeakMap keyed by the Memory, so it is released with that Memory. Callers do their own bounds checks first.",
   },
   {
     key: "host/src/group-memory-resources.ts::GroupMemoryResources.create::wasm-instance-authority::new WebAssembly.Instance(scanModule ??= new WebAssembly.Module(GROUP_MEMORY_SCAN_BYTES), { env: { memory } })",

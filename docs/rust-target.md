@@ -33,6 +33,39 @@ Verified on the kernel (see `programs/rust/*`):
 | networking | `std::net` TCP | loopback + Node external TCP |
 | processes | `std::process::Command` | fork+exec (see below) |
 
+## Registry crates that need Kandelo ports
+
+Upstream `libc` has no Kandelo module, and upstream `psm` (which `stacker`
+uses to grow the stack) does not move Kandelo's stack window. Crates.io
+copies of either fail: `libc` does not build, and `psm` raises `SIGSEGV` at
+its first stack switch. `wasm32posix-cargo` and the in-guest `cargo` build
+them as the SDK's Kandelo ports instead, from a private copy of the
+project's lockfile under the target directory. The project's `Cargo.toml`
+and `Cargo.lock` are unchanged.
+
+- `libc` builds as `libc` 0.2.185 with `sdk/rust/libc-kandelo.patch`,
+  whatever 0.2 version the project locks. A dependency that requires a
+  newer `libc` fails with an explanation.
+- `psm` 0.1.21, 0.1.26 and 0.1.32 have ports. Another locked version fails
+  and names the ported ones; select one with
+  `cargo update -p psm --precise <version>`.
+- The `cc` crate's C, C++ and archiver tools for the Kandelo target default
+  to the SDK's drivers, so build scripts that compile C or assembly (such as
+  `psm`'s) work without extra settings.
+
+`programs/rust/stacker-demo` grows its stack through `stacker` with a
+committed lockfile that selects registry `libc` 0.2.191. It runs on Node
+and in Chromium, Firefox and WebKit (`host/test/rust-sdk-crates.test.ts`,
+`apps/browser-demos/test/rust-sdk-crates.spec.ts`). `stacker` moves only
+the linear-memory stack: each level still nests WebAssembly calls on the
+engine's own stack, which is much smaller in a browser worker. With 512-byte
+frames, 10,000 levels exhausted Chromium's engine stack, and WebKit's ran
+out between 400 and 1,000 levels of the demo, both reporting `Maximum call
+stack size exceeded`. Node ran 100,000. See
+[Engine call-stack exhaustion](future-improvements.md#engine-call-stack-exhaustion-is-still-uncatchable). The mechanism and
+opt-out are in
+[`sdk/rust/README.md`](../sdk/rust/README.md#sdk-owned-crate-ports).
+
 ## Experimental compiler inside Kandelo
 
 The experimental `rustc` package builds the compiler itself for Kandelo,
@@ -309,8 +342,9 @@ installing rustdoc, rustfmt and Clippy does not provide that support.
 Node, Chromium, Firefox and WebKit acceptance run this same workload.
 The fixtures are `host/test/rust-compatibility-in-guest.test.ts` and
 `apps/browser-demos/test/rust-compatibility-in-guest.spec.ts`. This does not
-establish compatibility with arbitrary configure scripts, C++ exception unwinding across Rust, registry `libc`
-versions, or arbitrary native-build helper crates.
+establish compatibility with arbitrary configure scripts, C++ exception unwinding across Rust,
+or arbitrary native-build helper crates. Registry `libc` builds as the SDK's port (see
+[Registry crates that need Kandelo ports](#registry-crates-that-need-kandelo-ports)).
 
 Native linking currently warns about `UnwindRegistersSave.S.o` and
 `UnwindRegistersRestore.S.o` in the libc++ archives. These unused members
@@ -327,16 +361,21 @@ C/C++ archives, then executes a program calling both languages. Source
 preparation produces a verified ZIP; no build-machine executables enter
 the fixture.
 
-Node, Chromium and Firefox pass this configured case. The SDK exposes its
-public tools as `cc`, `c++` and `wasm32posix-*`; default `cc` discovery looks
-for `clang` on PATH and fails. Configure the real SDK drivers and its C++
-runtime explicitly:
+The SDK's `cargo` sets `CC_`, `CXX_`, `AR_` and
+`CXXSTDLIB_wasm32_unknown_kandelo_std` to its drivers (`wasm32posix-cc`,
+`wasm32posix-c++`, `wasm32posix-ar`) and its C++ runtime (`c++`) unless the
+caller sets that tool, so `cargo run --offline --locked -j1` needs no
+settings. Without them, `cc` would look for `clang` on PATH, which the SDK
+does not install under that name. Explicit settings still take precedence:
 
 ```sh
 export CC=wasm32posix-cc CXX=wasm32posix-c++ AR=wasm32posix-ar
 export CXXSTDLIB=c++
 cargo run --offline --locked -j1
 ```
+
+Node, Chromium and Firefox pass the explicitly configured case. Acceptance
+runs the default case first, then the configured one.
 
 WebKit currently fails earlier: guest rustc exhausts its native Wasm call
 stack compiling the `cc` crate and exits 139; Cargo returns 101. The browser
@@ -359,8 +398,21 @@ Set `KANDELO_GUEST_RUST_SDK_BUNDLE` to the first output root's
 root's `share/kandelo/rust-native-fixtures.zip`. With
 `KANDELO_REQUIRE_GUEST_CARGO=1`, the Node and browser
 `rust-native-dependencies-in-guest` acceptance files fail when either input
-is missing. The `cc` parallel feature, unmodified registry `libc` versions
-and arbitrary configure scripts remain unvalidated.
+is missing. The `cc` parallel feature and arbitrary configure scripts
+remain unvalidated.
+
+The optional `rust-crate-port-fixtures` package prepares the same kind of
+offline workspace for the SDK's crate ports: it locks registry `libc` 0.2.191
+and `psm` 0.1.21 and switches to heap stacks through `psm`. Set
+`KANDELO_GUEST_RUST_CRATE_PORT_FIXTURES` to its
+`share/kandelo/rust-crate-port-fixtures.zip` for the Node and browser
+`rust-crate-ports-in-guest` acceptance files. `psm` builds `cc` as a build
+dependency. In this acceptance guest rustc compiles `cc` on WebKit too, so
+all four hosts build and run the program; why the native-dependency
+fixture's WebKit run still stops in `cc` is not yet understood. The program recurses only
+160 levels, with 32 KiB frames: each level is also a call on the engine's
+own stack, and 4,096 levels of 512-byte debug frames exhausted it in
+Chromium and WebKit.
 
 ### Formatting, linting and documentation
 

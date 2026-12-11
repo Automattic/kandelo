@@ -59,6 +59,10 @@ interface HandleInfo {
  * `iterator` is the backend's own directory cursor, opened on first `readdir`.
  * A mount root is an anchor from boot and usually never iterated, so opening a
  * cursor for it eagerly would cost one per mount for nothing.
+ *
+ * Its filesystem metadata is likewise read on `fstatfs`, by path, as `fstat`
+ * reads its status: the kernel opens an anchor for every directory of every
+ * path it walks, and almost none is ever asked.
  */
 interface DirHandleInfo {
   backend: FileSystemBackend;
@@ -66,7 +70,6 @@ interface DirHandleInfo {
   /** Mount-relative canonical path of this directory. */
   path: string;
   nosuid: boolean;
-  statfs: StatfsResult;
   iterator: number | null;
 }
 
@@ -388,7 +391,7 @@ export class VirtualPlatformIO implements PlatformIO {
   fstatfs(handle: number): StatfsResult {
     const dir = this.dirHandles.get(handle);
     if (dir) {
-      return { ...dir.statfs };
+      return this.mountStatfs(dir.backend, dir.path, dir.nosuid);
     }
     const info = this.getFileHandle(handle);
     if (info.statfs === undefined) {
@@ -562,7 +565,6 @@ export class VirtualPlatformIO implements PlatformIO {
         backendId: m.backendId,
         path: "/",
         nosuid: m.nosuid,
-        statfs: this.mountStatfs(m.backend, "/", m.nosuid),
         iterator: null,
       });
       roots.push({ prefix: m.prefix, handle });
@@ -606,7 +608,6 @@ export class VirtualPlatformIO implements PlatformIO {
         backendId: dir.backendId,
         path,
         nosuid: dir.nosuid,
-        statfs: this.mountStatfs(dir.backend, path, dir.nosuid),
         iterator: null,
       });
       return globalHandle;

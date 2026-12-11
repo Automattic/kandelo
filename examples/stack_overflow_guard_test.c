@@ -6,6 +6,10 @@
  * The frame is large and volatile so the shadow stack, not the engine's
  * own call stack, is what runs out. A thread's default stack is smaller
  * than one frame, so its first call overflows.
+ *
+ * -DSTACK_GUARD_NO_FORK leaves out the cases that need fork(). Such a
+ * program cannot fork, so the SDK link step inserts its checks instead of
+ * preparation.
  */
 #include <pthread.h>
 #include <stdint.h>
@@ -71,6 +75,7 @@ static int arm(void)
 	return 0;
 }
 
+#ifndef STACK_GUARD_NO_FORK
 static void disarm(void)
 {
 	stack_t stack;
@@ -83,6 +88,7 @@ static void disarm(void)
 	stack.ss_flags = SS_DISABLE;
 	sigaltstack(&stack, 0);
 }
+#endif
 
 /* Returns 0 when siglongjmp lands here after SIGSEGV. */
 static int catch_overflow(void (*trigger)(void))
@@ -107,6 +113,7 @@ static void *catch_thread(void *arg)
 	return (void *)(intptr_t)catch_overflow(descend);
 }
 
+#ifndef STACK_GUARD_NO_FORK
 static void *die_thread(void *arg)
 {
 	(void)arg;
@@ -185,6 +192,7 @@ static int check_exit_status(void)
 		_exit(0x4b44530b);
 	return waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 11;
 }
+#endif
 
 #if __SIZEOF_POINTER__ == 8
 __asm__(".globaltype __stack_limit, i64\n");
@@ -231,6 +239,13 @@ int main(void)
 	}
 	printf("PASS stack overflow catch-thread\n");
 
+#ifdef STACK_GUARD_NO_FORK
+	if (catch_overflow(use_leaf_at_limit) != 0 || leaf_value != 0) {
+		fprintf(stderr, "FAIL leaf frame\n");
+		return 5;
+	}
+	printf("PASS leaf frame\n");
+#else
 	/* The catches above installed a handler. The child drops it. */
 	if (die_overflow() != 0) {
 		fprintf(stderr, "FAIL die\n");
@@ -256,5 +271,6 @@ int main(void)
 		return 7;
 	}
 	printf("PASS leaf frame, active alternate stack, and normal exit status\n");
+#endif
 	return 0;
 }

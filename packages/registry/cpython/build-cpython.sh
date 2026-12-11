@@ -216,6 +216,14 @@ PREFIX_MAPS="$PREFIX_MAPS -ffile-prefix-map=$REPO_ROOT=/usr/src/kandelo"
 PREFIX_MAPS="$PREFIX_MAPS -fdebug-prefix-map=$REPO_ROOT=/usr/src/kandelo"
 PREFIX_MAPS="$PREFIX_MAPS -fmacro-prefix-map=$REPO_ROOT=/usr/src/kandelo"
 
+# Upstream's WASI target also turns pymalloc off unless asked (configure.ac:
+# "default to yes except for wasm32-emscripten and wasm32-wasi"). Every
+# small object is then a libc allocation, and musl's mallocng maps and
+# unmaps its groups as they fill and empty; on Kandelo each of those is a
+# kernel round trip. Kandelo's libc has anonymous mmap, so pymalloc's
+# arenas (256 KiB on a 32-bit target, taken with mmap and returned with
+# munmap) work as they do on other POSIX targets. --with-pymalloc below
+# restores the default every non-WebAssembly target gets.
 echo "==> Configuring CPython for wasm32-posix..."
 mkdir -p "$CROSS_BUILD_DIR"
 if [ ! -f "$CROSS_BUILD_DIR/Makefile" ]; then
@@ -255,6 +263,7 @@ if [ ! -f "$CROSS_BUILD_DIR/Makefile" ]; then
             --disable-test-modules \
             --disable-shared \
             --without-mimalloc \
+            --with-pymalloc \
             --with-suffix=.wasm \
             --with-readline=readline \
             --prefix="$GUEST_PREFIX" \

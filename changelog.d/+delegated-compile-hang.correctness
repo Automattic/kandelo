@@ -1,0 +1,1 @@
+**Delegated compiles no longer hang now and then.** About one in a few hundred compiles that SDK tool delegation sent to the build machine waited forever, which stalled a build inside Kandelo until it was killed. The host now gives the native driver its settings in a file instead of a pipe that did not always close.

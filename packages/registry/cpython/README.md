@@ -57,6 +57,46 @@ choice:
 `SemLock` uses named POSIX semaphores and requires a host that supports
 `kandelo.psync.v1`. The multiprocessing coverage uses the fork start method.
 
+## Object allocator
+
+Upstream's configure turns pymalloc off by default on WASI and Emscripten.
+The recipe passes `--with-pymalloc`, so objects of 512 bytes or less come
+from CPython's own allocator, as on every other POSIX target. Larger
+requests still go to libc `malloc`. On this 32-bit target an arena is
+256 KiB of 4 KiB pools. `HAVE_MMAP` and `MAP_ANONYMOUS` are defined, so
+each arena is one anonymous `mmap` and is returned with `munmap` when its
+last pool empties. The arena lookup table adds 128 KiB of static data.
+`sys._debugmallocstats()` reports arenas and pools, and
+`PYTHONMALLOC=malloc` selects libc `malloc` for one run.
+
+Measured on 2026-12-09 against the same recipe without the flag (same
+kernel, same standard library), on Node 24, Chromium 159, Firefox 159 and
+WebKit 27.2. Two workloads: importing 77 standard-library modules without
+a bytecode cache, and a JSON, string and dict churn script.
+
+| | Imports | Churn |
+|---|---|---|
+| Process wall time, ordinary guests, four engines | 1% to 5% shorter | 5% to 10% shorter |
+| Mapped address space at exit | 16.4 MiB to 13.2 MiB | 21.1 MiB to 15.3 MiB |
+| Highest mapped address | 31.3 MiB to 28.3 MiB | 39.8 MiB to 32.4 MiB |
+| `mmap` calls | 3,330 to 4,102 | 1,241 to 984 |
+| `munmap` calls | 3,273 to 4,063 | 1,217 to 971 |
+
+The package ships no memory-group variant. One translated by hand for
+this measurement ran churn in 9% to 23% less time on Node and Chromium
+with pymalloc, and imports within 3% either way, which six rounds could
+not tell from no change. Firefox and WebKit were not measured in that mode.
+
+pymalloc does not remove the allocator's kernel traffic. Arenas account
+for 40 of the import run's `mmap` calls and 119 of the churn run's. The
+rest are libc `malloc` groups for requests above 512 bytes, which musl
+maps and unmaps as they fill and empty. Imports make more of those calls
+with pymalloc than without it. The extra ones are 128 KiB maps that are
+unmapped by the next system call. Without pymalloc, 46 one- and two-page
+libc groups were still mapped when the import process exited and could
+serve such requests; with it, 2 were. Reducing that traffic is libc work,
+not a CPython setting.
+
 ## Installed layout
 
 The runtime archive carries an empty `lib/python3.13/lib-dynload`, as

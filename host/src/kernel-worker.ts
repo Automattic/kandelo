@@ -173,6 +173,7 @@ import {
   type SendHttpRequestOptions,
 } from "./networking/in-kernel-http";
 import { HttpRequestAdmission } from "./networking/http-request-admission";
+import { WaitAsyncDeliveryBound } from "./wait-async-delivery-bound";
 import {
   ABI_KERNEL_EXPORT,
   ABI_SYSCALL_NAMES,
@@ -3197,6 +3198,18 @@ export class CentralizedKernelWorker {
   #rootfsChecksum: "crc32c" | undefined;
   #rootfsPersistentImageBinding: PersistentImageReadBinding | null = null;
   #rootfsWritebackTimer?: ReturnType<typeof setInterval>;
+  /**
+   * [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] Runs while a
+   * process is registered. Every channel listener is an unbounded
+   * `Atomics.waitAsync`, and WebKit can strand its result in an idle worker
+   * until an unrelated event runs there; this timer is that event.
+   */
+  readonly #waitAsyncDeliveryBound = new WaitAsyncDeliveryBound({
+    setInterval: (callback, delayMs) => this.#registerInterval(callback, delayMs),
+    clearInterval: (timer) => {
+      this.#cancelRegisteredInterval(timer as ReturnType<typeof setInterval>);
+    },
+  });
   #positionedRootfs: {
     storage: PersistentOverlayStorage;
     identity: readonly number[];
@@ -5383,6 +5396,9 @@ export class CentralizedKernelWorker {
     this.#kernelEntryGate.fail(error);
     this.#kernelFatalError = error;
     this.stopRootfsWriteback();
+    // [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] A failed
+    // instance dispatches nothing, so no listener needs bounded delivery.
+    this.#waitAsyncDeliveryBound.stop();
     this.#httpAdmission.close(error);
     for (const refuse of this.#httpRequests) refuse(error);
     this.#initialized = false;
@@ -10733,6 +10749,9 @@ export class CentralizedKernelWorker {
           if (this.usePolling) {
             this.startPolling();
           } else {
+            // [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] Bound
+            // delivery before the first listener below is armed.
+            this.#waitAsyncDeliveryBound.start();
             for (const channel of channels) {
               this.listenOnChannel(channel);
             }
@@ -11831,6 +11850,9 @@ export class CentralizedKernelWorker {
     if (this.usePolling && this.processes.size === 0) {
       this.stopPolling();
     }
+    // [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] No process
+    // means no channel listener is left to deliver to.
+    if (this.processes.size === 0) this.#waitAsyncDeliveryBound.stop();
 
     // Clean up PTY state
     const ptyIdx = this.ptyIndexByPid.get(pid);
@@ -12321,6 +12343,9 @@ export class CentralizedKernelWorker {
     this.activeChannels = this.activeChannels.filter((ch) => ch.pid !== pid);
     this.clearProcessThreadTransportState(pid);
     this.processes.delete(pid);
+    // [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] No process
+    // means no channel listener is left to deliver to.
+    if (this.processes.size === 0) this.#waitAsyncDeliveryBound.stop();
     this.execHandoffPids?.delete(pid);
     this.committedExecSecureExec.delete(pid);
     this.#releaseHostStdinForExitedProcess(pid, entry);
@@ -18693,7 +18718,8 @@ export class CentralizedKernelWorker {
       preparedSignals.delete(channel);
     }
 
-    const dequeueSignal = this.#kernelInstanceForEntry(entry).exports.kernel_dequeue_signal as
+    const exports = this.#kernelInstanceForEntry(entry).exports;
+    const dequeueSignal = exports.kernel_dequeue_signal as
       ((
         pid: number,
         tid: number,
@@ -18703,6 +18729,18 @@ export class CentralizedKernelWorker {
     if (!dequeueSignal) return 0;
 
     const tid = this.guestTidForChannel(channel);
+    // Almost every syscall completes with no signal waiting. Rust answers
+    // that from task state without a scratch buffer, so skip the lease and
+    // the dequeue entry when it says the dequeue would find nothing. It
+    // answers 1 for any case the dequeue reports as an error. The channel's
+    // signal slot is still cleared, exactly as after a dequeue that
+    // returned zero, so the guest can never act on a stale record.
+    const hasWork = exports.kernel_signal_dequeue_has_work as
+      ((pid: number, tid: number) => number) | undefined;
+    if (hasWork && hasWork(channel.pid, tid) === 0) {
+      fillProcessBytes(channel.source, channel.channelOffset + CH_SIG_BASE, CH_SIG_AREA_SIZE, 0);
+      return 0;
+    }
     // Copy the fixed signal record to host-owned bytes before releasing the
     // region. Completion can synchronously wake another channel and reuse it.
     let signalBytes: Uint8Array | undefined;
@@ -20743,10 +20781,16 @@ export class CentralizedKernelWorker {
         .kernel_exchange_take_pending as (() => number) | undefined;
       if (takePending?.() === 1) this.#drainExchangeNotificationsWithinKernelEntry(entry);
     }
-    const drainFn = this.#kernelInstanceForEntry(entry).exports.kernel_drain_wakeup_events as
+    const exports = this.#kernelInstanceForEntry(entry).exports;
+    const drainFn = exports.kernel_drain_wakeup_events as
       | ((outPtr: KernelPointer, outLen: number, maxEvents: number) => number)
       | undefined;
     if (!drainFn) return;
+    // Rust settles parked waits and reports whether any record is queued.
+    // Lease scratch for the drain only when it is, which is rare: most
+    // syscalls change no wait and queue nothing.
+    const settleFn = exports.kernel_settle_wakeup_events as (() => number) | undefined;
+    const queued = settleFn ? settleFn() : 1;
 
     const MAX_EVENTS = 256;
     const bufSize = MAX_EVENTS * WAKEUP_EVENT_RECORD_BYTES;
@@ -20755,7 +20799,7 @@ export class CentralizedKernelWorker {
     // processing can send SIGCHLD and complete a parent wait, both of which
     // reuse this scratch allocation.
     const events: OwnedKernelWakeEvent[] = [];
-    for (;;) {
+    for (; queued !== 0;) {
       const batch = this.#requireMainScratchRegion().withLease((lease) => {
         const count = this.#invokeEntryScratchExport(
           entry,

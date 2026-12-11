@@ -221,11 +221,13 @@ host/test/guest-binutils.test.ts	prepared-product
 host/test/guest-build-make.test.ts	prepared-product
 host/test/guest-build-run.test.ts	prepared-product
 host/test/guest-cmake.test.ts	prepared-product
+host/test/guest-exec-daemon.test.ts	source-only
 host/test/guest-meson.test.ts	prepared-product
 host/test/guest-plugins.test.ts	prepared-product
 host/test/guest-program-preparation.test.ts	prepared-product
 host/test/guest-sdk-equivalence.test.ts	prepared-product
 host/test/guest-spawn-overlay-program.test.ts	prepared-product
+host/test/guest-tree-projection.test.ts	source-only
 host/test/guest-yacc-lex.test.ts	prepared-product
 host/test/harper-smoke.test.ts	prepared-product
 host/test/heap-safepoint.test.ts	prepared-product
@@ -235,6 +237,7 @@ host/test/host-diagnostic-routing.test.ts	source-only
 host/test/host-directory-readdir-inode.test.ts	source-only
 host/test/host-env-imports.test.ts	source-only
 host/test/host-file-offset.test.ts	source-only
+host/test/host-mount-at-tmp.test.ts	prepared-product
 host/test/host-owned-process-reap.test.ts	prepared-product
 host/test/host-process-pointer-width.test.ts	source-only
 host/test/host-resolution-imports.test.ts	source-only
@@ -517,11 +520,13 @@ host/test/rust-backtrace.test.ts	prepared-product
 host/test/rust-c-interop.test.ts	prepared-product
 host/test/rust-compatibility-in-guest.test.ts	prepared-product
 host/test/rust-coverage-in-guest.test.ts	prepared-product
+host/test/rust-crate-ports-in-guest.test.ts	prepared-product
 host/test/rust-debugger.test.ts	prepared-product
 host/test/rust-devtools-in-guest.test.ts	prepared-product
 host/test/rust-first-host-boundary.test.ts	source-only
 host/test/rust-man-pages.test.ts	prepared-product
 host/test/rust-native-dependencies-in-guest.test.ts	prepared-product
+host/test/rust-sdk-crates.test.ts	prepared-product
 host/test/rust-sdk-upgrade.test.ts	prepared-product
 host/test/rust-std-spawn.test.ts	prepared-product
 host/test/rust-std.test.ts	prepared-product
@@ -538,6 +543,7 @@ host/test/sdl2-kmsdrm-smoke.test.ts	prepared-product
 host/test/sdl2.test.ts	prepared-product
 host/test/secure-exec-overlay.test.ts	prepared-product
 host/test/secure-exec.test.ts	prepared-product
+host/test/seed-mount-from-image.test.ts	prepared-product
 host/test/select-signal-guest.test.ts	prepared-product
 host/test/select-signal-outcome.test.ts	source-only
 host/test/sendmsg-iovec-gather.test.ts	prepared-product
@@ -633,6 +639,7 @@ host/test/virtual-network-e2e.test.ts	prepared-product
 host/test/virtual-network.test.ts	source-only
 host/test/vite-startup-output.test.ts	source-only
 host/test/vm-interrupt-timer.test.ts	source-only
+host/test/wait-async-delivery-bound.test.ts	source-only
 host/test/wait-lifecycle-guest.test.ts	prepared-product
 host/test/wasi-shim.test.ts	prepared-product
 host/test/wasm-binary-parse.test.ts	prepared-product

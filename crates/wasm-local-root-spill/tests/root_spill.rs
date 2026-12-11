@@ -369,3 +369,37 @@ fn restores_stack_pointer_before_uncaught_throw() {
 
     assert_eq!(count_stack_pointer_sets(&module, "main"), 2);
 }
+
+#[test]
+fn side_module_preserves_dylink_and_imports_the_process_stack() {
+    // WHY: LLVM omits the stack global from PIC modules whose original code
+    // fits in Wasm locals. A spill frame still has to be on the process stack.
+    let input = parse_wat(
+        r#"(module
+          (@custom "dylink.0" (before first) "\01\04\00\00\00\00")
+          (import "env" "memory" (memory 1))
+          (import "env" "allocate" (func $allocate))
+          (func (export "plugin") (param i32) (result i32)
+            call $allocate
+            local.get 0))"#,
+    );
+    let output = spill(&input, &Options::default()).unwrap();
+    validate(&output);
+    let wasmparser::Payload::CustomSection(dylink) = wasmparser::Parser::new(0)
+        .parse_all(&output)
+        .nth(1)
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("expected a leading dylink section");
+    };
+    assert_eq!(dylink.name(), "dylink.0");
+    assert_eq!(dylink.data(), [1, 4, 0, 0, 0, 0]);
+
+    let module = module(&output);
+    let import = module.imports.find("env", "__stack_pointer").unwrap();
+    assert!(matches!(
+        module.imports.get(import).kind,
+        walrus::ImportKind::Global(_)
+    ));
+}
