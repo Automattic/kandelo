@@ -115,7 +115,7 @@ depends_on = [
   "wasm-fork-instrument-docs@0.1.0",
   "rust-tools-docs@1.97.0-nightly-2026-04-27",
   "harper-docs@3.0.0",
-  "binaryen-docs@133",
+  "binaryen-docs@134",
   "swaybar-docs@1.12",
   "kandelo-cc-docs@0.1.0",
   "rust-coverage-tools-docs@22.1.2",

@@ -1,6 +1,6 @@
 id = "BINARYEN-133-CONSTRAINT-ANALYSIS"
 kind = "bug"
-status = "confirmed"
+status = "fixed-upstream"
 runtimes = ["wasm-opt"]
 summary = "Binaryen 133's constraint-analysis pass (run at -O3/-O4/-Os/-Oz) aborts with !constraints.provesEverything() on contradictory constraint sets, e.g. FFmpeg's ff_spatial_dwt built by LLVM 23"
 reports = "human-only"
@@ -18,6 +18,16 @@ version = "wasm-opt version 133"
 os = "macos"
 reproduced = true
 date = 2026-11-15
+source = "suite"
+released = true
+
+
+[[observed]]
+runtime = "wasm-opt"
+version = "wasm-opt version 134"
+os = "macos"
+reproduced = false
+date = 2026-12-10
 source = "suite"
 released = true
 

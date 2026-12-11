@@ -17,7 +17,7 @@ WORK="$KANDELO_PACKAGE_WORK_DIR"
 OWNER="${WASM_POSIX_DEP_BINARYEN_DIR:?binaryen dependency dir required}"
 # The resolver passes the package version; a direct run reads the manifest.
 VERSION="${WASM_POSIX_DEP_VERSION:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["version"])' "$HERE/package.toml")}"
-EPOCH="$(kandelo_man_pages_date_epoch "$(kandelo_man_pages_release_date "$VERSION" 133=2026-09-21)")"
+EPOCH="$(kandelo_man_pages_date_epoch "$(kandelo_man_pages_release_date "$VERSION" 134=2026-12-03)")"
 
 CAP="$WORK/help-capture"
 kandelo_man_pages_capture_native_program binaryen wasm-opt "$OWNER/wasm-opt.wasm" "$CAP"
