@@ -4,8 +4,8 @@
 # install redis-server.)
 #
 # The program has no upstream manual page, so this is the third tier of
-# docs/porting-guide.md "Shipping man pages": kandelo_man_pages_capture_help
-# runs it inside Kandelo for --help and --version, and help2man lays out
+# docs/porting-guide.md "Shipping man pages": the native build guest runs
+# it inside Kandelo for --help and --version, and help2man lays out
 # exactly what it printed. The page is dated with the release date of the
 # source the program is built from.
 set -euo pipefail
@@ -22,15 +22,9 @@ WORK="$KANDELO_PACKAGE_WORK_DIR"
 VERSION="${WASM_POSIX_DEP_VERSION:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["version"])' "$HERE/package.toml")}"
 DATE="$(kandelo_man_pages_release_date "$VERSION" 7.2.5=2024-05-19)"
 
-SPEC="$WORK/help-capture.json"
-cat > "$SPEC" <<EOF
-{
-  "files": [{"from": "${WASM_POSIX_DEP_REDIS_DIR:?}/redis-cli.wasm", "to": "/usr/bin/redis-cli"}],
-  "commands": [{"name": "redis-cli", "path": "/usr/bin/redis-cli"}]
-}
-EOF
 CAP="$WORK/help-capture"
-kandelo_man_pages_capture_help "$SPEC" "$CAP"
+kandelo_man_pages_capture_native_program redis redis-cli \
+    "${WASM_POSIX_DEP_REDIS_DIR:?}/redis-cli.wasm" "$CAP"
 
 PAGES="$WORK/pages"
 rm -rf "$PAGES"

@@ -1,0 +1,8 @@
+[[workloads]]
+name = "subshells"
+outputs = ["bash.wasm"]
+guest_paths = { "bash.wasm" = "/bin/bash" }
+argv = ["/bin/bash", "/fixtures/subshells.sh"]
+fixture_dir = "benchmarks/fixtures"
+expected_exit = 0
+expected_stdout_file = "benchmarks/subshells.expected"

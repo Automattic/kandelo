@@ -104,6 +104,64 @@ pub fn identity_key(handle: i64) -> Option<String> {
     is_kernel_mapping_handle(handle).then(|| alloc::format!("kernel:{handle}"))
 }
 
+pub(crate) fn inode_generation(handle: i64) -> Option<u64> {
+    match decode(handle).ok()? {
+        // Inode numbers in these namespaces are allocated monotonically.
+        Object::Rootfs(_) | Object::Tmpfs(_) => Some(0),
+        Object::MemFd(index) => with_memfds(|table| table.generation(index)),
+        Object::Executable(_) => None,
+    }
+}
+
+/// File types eligible for direct in-memory group storage. Persistent rootfs
+/// files retain their separate immutable-read lease policy.
+pub(crate) fn supports_group_storage(handle: i64) -> bool {
+    matches!(decode(handle), Ok(Object::Tmpfs(_) | Object::MemFd(_)))
+}
+
+pub(crate) fn prepare_group_storage(handle: i64, group: u32, id: u64, mapped_len: usize)
+    -> Result<crate::memory::GroupSharedMapping, Errno> {
+    match decode(handle)? {
+        Object::Tmpfs(handle) => crate::tmpfs::prepare_group_storage(handle, group, id, mapped_len),
+        Object::MemFd(index) => with_memfds(|table| {
+            let pins = table.mapping_pin_count(index).ok_or(Errno::EBADF)?;
+            table.get_mut(index).ok_or(Errno::EBADF)?.prepare_group_storage(group, id, mapped_len, pins)
+        }),
+        _ => Err(Errno::EOPNOTSUPP),
+    }
+}
+
+pub(crate) fn group_storage_committed(handle: i64) -> bool {
+    match decode(handle) {
+        Ok(Object::Tmpfs(handle)) => crate::tmpfs::group_storage_committed(handle),
+        Ok(Object::MemFd(index)) => with_memfds(|table| table.get(index).is_some_and(|backing| backing.group_storage_committed())),
+        _ => false,
+    }
+}
+
+pub fn group_storage_alive(group: u32, id: u64) -> bool {
+    crate::tmpfs::group_storage_alive(group, id)
+        || with_memfds(|table| table.iter_mut().any(|(_, backing)| backing.group_storage_alive(group, id)))
+}
+
+pub(crate) fn commit_group_storage(handle: i64, id: u64) -> Result<(), Errno> {
+    match decode(handle)? {
+        Object::Tmpfs(handle) => crate::tmpfs::commit_group_storage(handle, id),
+        Object::MemFd(index) => with_memfds(|table| table.get_mut(index).ok_or(Errno::EBADF)?.commit_group_storage(id)),
+        _ => Err(Errno::EOPNOTSUPP),
+    }
+}
+
+pub(crate) fn cancel_group_storage(handle: i64, id: u64) {
+    match decode(handle) {
+        Ok(Object::Tmpfs(handle)) => crate::tmpfs::cancel_group_storage(handle, id),
+        Ok(Object::MemFd(index)) => with_memfds(|table| {
+            if let Some(backing) = table.get_mut(index) { backing.cancel_group_storage(id); }
+        }),
+        _ => (),
+    }
+}
+
 /// Positional read.
 pub fn pread(
     handle: i64,
@@ -115,8 +173,8 @@ pub fn pread(
     match decode(handle)? {
         Object::Executable(handle) => crate::executable_backing::read(handle, offset, dst, host),
         Object::Rootfs(h) => crate::rootfs::read(h, offset, dst, |req, buf| match req {
-            crate::rootfs::ByteReq::Deferred { uri, offset } => {
-                host.fetch_deferred(&uri, buf, offset)
+            crate::rootfs::ByteReq::Deferred { uri, offset, size } => {
+                host.fetch_deferred(&uri, buf, offset, size)
             }
             crate::rootfs::ByteReq::DiscardDeferred { uri } => {
                 host.discard_deferred(&uri);
@@ -124,18 +182,10 @@ pub fn pread(
             }
             crate::rootfs::ByteReq::Image { offset } => host.image_read(buf, offset),
         }),
-        Object::Tmpfs(h) => crate::tmpfs::read(h, offset, dst, &mut |source, source_offset, bytes| {
-            host.exchange_source_read(source, source_offset, bytes)
-        }),
+        Object::Tmpfs(h) => crate::tmpfs::read_with_host(h, offset, dst, host),
         Object::MemFd(index) => with_memfds(|table| {
             let backing = table.get(index).ok_or(Errno::EBADF)?;
-            let start = usize::try_from(offset).map_err(|_| Errno::EOVERFLOW)?;
-            if start >= backing.data.len() {
-                return Ok(0);
-            }
-            let count = dst.len().min(backing.data.len() - start);
-            dst[..count].copy_from_slice(&backing.data[start..start + count]);
-            Ok(count)
+            backing.read_at(usize::try_from(offset).map_err(|_| Errno::EOVERFLOW)?, dst, host)
         }),
     }
 }
@@ -160,8 +210,8 @@ pub fn pwrite(handle: i64, offset: u64, src: &[u8], host: &mut dyn HostIO) -> Re
     match object {
         Object::Executable(_) => Err(Errno::EPERM),
         Object::Rootfs(h) => crate::rootfs::write(h, offset_i64, src, |req, buf| match req {
-            crate::rootfs::ByteReq::Deferred { uri, offset } => {
-                host.fetch_deferred(&uri, buf, offset)
+            crate::rootfs::ByteReq::Deferred { uri, offset, size } => {
+                host.fetch_deferred(&uri, buf, offset, size)
             }
             crate::rootfs::ByteReq::DiscardDeferred { uri } => {
                 host.discard_deferred(&uri);
@@ -193,7 +243,7 @@ pub fn size_and_mode(handle: i64) -> Result<(u64, u32), Errno> {
         Object::MemFd(index) => with_memfds(|table| {
             let backing = table.get(index).ok_or(Errno::EBADF)?;
             Ok((
-                backing.data.len() as u64,
+                backing.len() as u64,
                 wasm_posix_shared::mode::S_IFREG | 0o600,
             ))
         }),
@@ -227,7 +277,9 @@ pub fn unpin(handle: i64) {
         Ok(Object::Executable(_)) => panic!("paired executable mappings require an IO-aware unpin"),
         Ok(Object::Rootfs(h)) => crate::rootfs::unpin_mapping(h),
         Ok(Object::Tmpfs(h)) => crate::tmpfs::unpin_mapping(h),
-        Ok(Object::MemFd(index)) => with_memfds(|table| table.unpin(index)),
+        Ok(Object::MemFd(index)) => crate::descriptor_backing::release_memfd(
+            index, crate::descriptor_backing::SharedBackingTable::unpin,
+        ),
         Err(_) => false,
     };
     if !held {

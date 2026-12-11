@@ -244,6 +244,7 @@ describe("posix_spawn credential/action/target order", () => {
     exports.kernel_get_process_exit_signal = vi.fn((pid: number) =>
       pid === 100 ? 15 : -1
     );
+    exports.kernel_get_process_exit_published = vi.fn(() => 0);
     // The kernel announces the exit (SIGCHLD) itself; the host then routes
     // the pending signal to the parent's host-owned waits, which asks the
     // kernel for the target thread. The parent has none here.

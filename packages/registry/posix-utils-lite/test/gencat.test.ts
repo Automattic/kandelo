@@ -10,7 +10,7 @@ import { runCentralizedProgram } from "../../../../host/test/centralized-test-he
 async function compile(source: string, update?: string, stdin = false) {
   const image = KandeloImageFs.create();
   image.loadImage(
-    new Uint8Array(readFileSync(resolveBinary("rootfs.vfs.zst"))),
+    new Uint8Array(readFileSync(resolveBinary("rootfs.kandelo-disk"))),
   );
   // /tmp is a separate per-boot scratch mount; fixture inputs belong on the
   // image's root mount so that normal mount composition does not hide them.
@@ -24,7 +24,7 @@ async function compile(source: string, update?: string, stdin = false) {
     rootfsImage: await image.saveImage(),
     execPrograms: new Map([
       ["/usr/bin/gencat", resolveBinary("programs/posix-utils-lite/gencat.wasm")],
-      ["/usr/bin/cat", resolveBinary("programs/coreutils.wasm")],
+      ["/usr/bin/cat", resolveBinary("programs/coreutils/coreutils.wasm")],
     ]),
     argv: ["dash", "-c", stdin ? "gencat - < /gencat-fixtures/source" : update === undefined
       ? "gencat - /gencat-fixtures/source"

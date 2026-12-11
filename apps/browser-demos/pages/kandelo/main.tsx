@@ -12,6 +12,7 @@ import { KernelHostProvider } from "./kernel-host/react";
 import type { KernelHost } from "./kernel-host";
 import { COMPUTER_QUERY_PARAM, readKandeloBootQuery } from "./url-state";
 import { sessionInvitation } from "../../lib/network-session";
+import { recordPageLoad } from "./app/usage-events";
 import {
   BootDescriptorError,
   decodeBootDescriptor,
@@ -57,13 +58,12 @@ void (async () => {
     if (experimentalPersistenceName?.startsWith("computer-")) {
       throw new Error("The computer- namespace is reserved for Library computers. Use a ?computer= URL to reopen one; existing experimental storage is not imported or reset.");
     }
-    if (requestedPersistenceIntegrity !== null && requestedPersistenceIntegrity !== "crc32c" && requestedPersistenceIntegrity !== "sha256") {
-      throw new Error("experimental persistence checking must be crc32c or sha256");
+    if (requestedPersistenceIntegrity === "sha256") {
+      // The parameter chose SHA-256 page checks, an opt-in experiment that
+      // is retired. Persistent images always use CRC32C now; refuse rather
+      // than silently create a computer with different checking.
+      throw new Error("experimentalPersistenceIntegrity=sha256 is no longer supported; persistent images always use CRC32C checks");
     }
-    if (requestedPersistenceIntegrity !== null && experimentalPersistenceName === null) {
-      throw new Error("experimental persistence checking requires a computer name");
-    }
-    const experimentalPersistenceIntegrity = requestedPersistenceIntegrity ?? undefined;
     if (requestedPersistenceMode !== null &&
       requestedPersistenceMode !== "fixed" && requestedPersistenceMode !== "resizable") {
       throw new Error("experimental persistence mode must be fixed or resizable");
@@ -114,6 +114,15 @@ void (async () => {
     const legacyScriptIgnored =
       linkDescriptor !== null &&
       typeof (linkDescriptor as { script?: unknown }).script !== "undefined";
+    // Classify the address before the host rewrites it (a cold load becomes
+    // `?computer=`, and an invitation's query is removed).
+    recordPageLoad({
+      computer: qs.has(COMPUTER_QUERY_PARAM),
+      vfsImage: bootQuery.vfsImageUrl !== null,
+      descriptorLink: linkDescriptor !== null,
+      descriptorScript: !!linkDescriptor?.boot.inputs?.length || linkDescriptor?.boot.parameters?.runScript !== undefined,
+      invitation: invitation === null ? "none" : invitation.offer === undefined ? "network" : "activity",
+    });
 
     // WHY: the restored image owns its shell and optional runtime entries.
     // Keeping every demo on one assembler prevents a demo-specific overlay
@@ -130,7 +139,6 @@ void (async () => {
         legacyScriptIgnored,
         experimentalPersistenceName,
         experimentalPersistenceMode,
-        experimentalPersistenceIntegrity,
         deferActivityLaunch: activityInvitation !== undefined,
       }));
     mount(host, invitation);

@@ -1,0 +1,16 @@
+script_path = "packages/registry/linux-run/build-linux-run.sh"
+inputs = [
+  "packages/registry/linux-run/build-linux-run.sh",
+  "packages/registry/linux-run/linux-run.c",
+  "packages/registry/linux-run/linux-run-protocol.h",
+  "packages/registry/linux-run/linux-run-state.c",
+  "packages/registry/linux-run/linux-run-state.h",
+  "packages/registry/linux-run/linux-run-agent.c",
+  "packages/registry/linux-run/linux-run-agent.h",
+  "scripts/install-local-binary.sh",
+  "scripts/package-build-roots.sh",
+]
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1
+publication_state = "pending"

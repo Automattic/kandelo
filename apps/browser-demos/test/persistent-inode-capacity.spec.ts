@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test as baseTest } from "../playwright-test";
+import { buildProgramsFixture, requireBuiltFixtures } from "./support/program-fixtures";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { tryResolveBinary } from "../../../host/src/binary-resolver";
 import { startDeferredByteServer, type DeferredByteServer } from "../../../host/test/fixtures/deferred-byte-server";
@@ -10,13 +11,14 @@ import { startDeferredArchiveServer } from "../../../host/test/fixtures/deferred
 import { oversizedDeferredMetadataImage } from "../../../host/test/fixtures/oversized-metadata-image";
 import { wideDirectoryImage } from "../../../host/test/fixtures/wide-directory-image";
 import { hostTransportMetadataImage } from "../../../host/test/fixtures/host-transport-metadata-image";
+import { developmentInodeCapacityImage, developmentInodeCapacityScript } from "../../../host/test/fixtures/development-inode-capacity";
 import type { OpfsImageIntegrity } from "../../../host/src/vfs/image-integrity";
 
 const repoRoot = resolve(import.meta.dirname, "../../..");
 const kernelPath = tryResolveBinary("kernel.wasm");
-const bashPath = tryResolveBinary("programs/wasm32/bash.wasm");
-const coreutilsPath = tryResolveBinary("programs/wasm32/coreutils.wasm");
-const mappingPath = tryResolveBinary("test-fixtures/wasm32/persistence-overwrite.wasm");
+const bashPath = tryResolveBinary("programs/wasm32/bash/bash.wasm");
+const coreutilsPath = tryResolveBinary("programs/wasm32/coreutils/coreutils.wasm");
+const mappingPath = buildProgramsFixture("test-fixtures/wasm32/persistence-overwrite.wasm");
 const script = readFileSync(join(repoRoot, "host/test/fixtures/persistent-inode-capacity.sh"), "utf8");
 
 const test = baseTest.extend<{
@@ -60,6 +62,186 @@ const test = baseTest.extend<{
       rmSync(profile, { recursive: true, force: true });
     }
   },
+});
+
+test("OPFS keeps the source after a verified pre-activation cut and reclaims staging on retry", async ({ page, baseURL }) => {
+  test.setTimeout(120_000);
+  if (kernelPath === null || coreutilsPath === null) throw new Error("The built kernel and coreutils are required");
+  const filesystem = KandeloImageFs.create();
+  filesystem.mkdir("/bin", 0o755);
+  filesystem.writeFile("/bin/coreutils", readFileSync(coreutilsPath), 0o755);
+  const image = await filesystem.saveImage();
+  const kernelUrl = new URL("/preactivation-kernel.wasm", baseURL).href;
+  const imageUrl = new URL("/preactivation-base.vfs", baseURL).href;
+  const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
+  const leaseUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-persistence-journal-lease.ts"), baseURL).href;
+  await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(kernelPath) }));
+  await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
+  await page.goto(new URL("/trap-signal-test.html", baseURL).href);
+
+  const result = await page.evaluate(async ({ kernelUrl, imageUrl, moduleUrl, leaseUrl }) => {
+    const { BrowserKernel } = await import(moduleUrl);
+    const { browserPersistenceJournalLockName } = await import(leaseUrl);
+    const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
+    const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay", { create: true });
+    const name = `preactivation-${crypto.randomUUID()}`;
+    const base = await directory.getFileHandle(`${name}.base`, { create: true });
+    const writer = await base.createWritable();
+    await writer.write(await (await fetch(imageUrl)).arrayBuffer());
+    await writer.close();
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+
+    const boot = async (phase: "seed" | "recover" | "reopen") => {
+      let output = "";
+      const kernel = new BrowserKernel({ kernelOwnedFs: true,
+        onStdout: bytes => { output += decoder.decode(bytes); },
+        onStderr: bytes => { output += decoder.decode(bytes); },
+      });
+      const command = async (...argv: string[]) => {
+        output = "";
+        const { exit } = await kernel.spawnFromVfs("/bin/coreutils", argv, { uid: 0, gid: 0 });
+        const status = await exit;
+        if (status !== 0) throw new Error(`${argv[0]} returned ${status}: ${output}`);
+        return output.trim();
+      };
+      try {
+        await kernel.initFromOpfsImage({ kernelWasm, vfsImageFile: base, persistentComputerName: name,
+          experimentalResizablePersistenceName: name, requireExistingRootfsPersistence: phase !== "seed" });
+        if (phase === "seed") {
+          await kernel.writeFileToVfs("/state", encoder.encode("synced before staging"), 0o640);
+          await command("ln", "/state", "/alias");
+          await command("sync");
+        }
+        const identities = await command("stat", "-c", "%i %h %a %u %g", "/state", "/alias");
+        const state = decoder.decode(await kernel.readFileFromVfs("/state"));
+        const alias = decoder.decode(await kernel.readFileFromVfs("/alias"));
+        if (phase === "recover") {
+          await kernel.writeFileToVfs("/after-cut", encoder.encode("acknowledged on the source"));
+          await command("sync");
+        }
+        let afterCut: string | null = null;
+        if (phase === "reopen") {
+          afterCut = decoder.decode(await kernel.readFileFromVfs("/after-cut"));
+          await kernel.writeFileToVfs("/after-activation", encoder.encode("acknowledged on the target"));
+          await command("sync");
+        }
+        return { identities, state, alias, afterCut };
+      } finally {
+        await kernel.destroy();
+        const failure = kernel.getPersistenceShutdownFailure();
+        if (failure !== null) throw new Error(failure);
+      }
+    };
+
+    const compact = async (interrupt: boolean) => {
+      const worker = new Worker("/test/fixtures/opfs-preactivation-cut-worker.ts", { type: "module" });
+      try {
+        return await new Promise((resolve, reject) => {
+          worker.onmessage = ({ data }) => data.error === undefined ? resolve(data) : reject(new Error(data.error));
+          worker.onerror = event => reject(new Error(event.message));
+          worker.postMessage({ name, kernelWasm, base, interrupt });
+        });
+      } finally {
+        worker.terminate();
+        await navigator.locks.request(browserPersistenceJournalLockName(name), () => {});
+      }
+    };
+    const readGenerationFile = async (file: string) => (await directory.getFileHandle(`${name}.${file}`)).getFile();
+    const fingerprint = async (file: string) => Array.from(new Uint8Array(await crypto.subtle.digest(
+      "SHA-256", await (await readGenerationFile(file)).arrayBuffer(),
+    ))).join(",");
+    const stagedFiles = ["g0.journal", "g0.index", "g0.seal"];
+    const seeded = await boot("seed");
+    const cut = await compact(true);
+    const stagedSizes = await Promise.all(stagedFiles.map(async file => (await readGenerationFile(file)).size));
+    const staged = await Promise.all(stagedFiles.map(fingerprint));
+    const oldSourceSize = (await readGenerationFile("journal")).size;
+    const recovered = await boot("recover");
+    const nextSourceSize = (await readGenerationFile("journal")).size;
+    const afterFallback = await Promise.all(stagedFiles.map(fingerprint));
+    const retried = await compact(false);
+    const activatedSize = (await readGenerationFile("g0.journal")).size;
+    const reopened = await boot("reopen");
+    const finalSourceSize = (await readGenerationFile("journal")).size;
+    const finalTargetSize = (await readGenerationFile("g0.journal")).size;
+    return { seeded, cut, stagedSizes, staged, afterFallback, oldSourceSize, nextSourceSize, recovered, retried,
+      activatedSize, reopened, finalSourceSize, finalTargetSize };
+  }, { kernelUrl, imageUrl, moduleUrl, leaseUrl });
+
+  expect(result.cut).toEqual({ stage: "verified-before-activation", source: "legacy" });
+  expect(result.stagedSizes.every(size => size > 0)).toBe(true);
+  expect(result.seeded.identities).toMatch(/^(\d+) 2 640 0 0\n\1 2 640 0 0$/);
+  expect(result.seeded.state).toBe("synced before staging");
+  expect(result.seeded.alias).toBe(result.seeded.state);
+  expect(result.recovered).toEqual(result.seeded);
+  expect(result.nextSourceSize).toBeGreaterThan(result.oldSourceSize);
+  expect(result.afterFallback).toEqual(result.staged);
+  expect(result.retried).toEqual({ stage: "activated", source: "legacy", target: "g0",
+    reclaimed: ["g0.index", "g0.journal", "g0.seal"] });
+  expect(result.reopened).toEqual({ ...result.seeded, afterCut: "acknowledged on the source" });
+  expect(result.finalSourceSize).toBe(result.nextSourceSize);
+  expect(result.finalTargetSize).toBeGreaterThan(result.activatedSize);
+});
+
+test("OPFS creates and recovers more small files than the old shell headroom", async ({ page, baseURL }, testInfo) => {
+  test.setTimeout(180_000);
+  if (kernelPath === null || bashPath === null || coreutilsPath === null) {
+    throw new Error("The built kernel, Bash, and coreutils are required");
+  }
+  const image = await developmentInodeCapacityImage(readFileSync(bashPath), readFileSync(coreutilsPath));
+  const kernelUrl = new URL("/development-inodes-kernel.wasm", baseURL).href;
+  const imageUrl = new URL("/development-inodes.vfs", baseURL).href;
+  const moduleUrl = new URL("/@fs/" + join(repoRoot, "host/src/browser-kernel-host.ts"), baseURL).href;
+  await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(kernelPath) }));
+  await page.route(imageUrl, route => route.fulfill({ body: Buffer.from(image) }));
+  await page.goto(new URL("/trap-signal-test.html", baseURL).href);
+  const observations = await page.evaluate(async ({ kernelUrl, imageUrl, moduleUrl, script }) => {
+    const { BrowserKernel } = await import(moduleUrl);
+    const root = await navigator.storage.getDirectory();
+    const name = "development-inodes-" + crypto.randomUUID();
+    const base = await root.getFileHandle(name, { create: true });
+    const writer = await base.createWritable();
+    await writer.write(await (await fetch(imageUrl)).arrayBuffer());
+    await writer.close();
+    const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
+    const observations: { phase: string; code: number; output: string; bootPages: number; finalPages: number }[] = [];
+    for (const phase of ["create", "recover"]) {
+      let output = "";
+      const decoder = new TextDecoder();
+      const kernel = new BrowserKernel({
+        kernelOwnedFs: true,
+        kernelMaxPages: 2048,
+        onStdout: bytes => { output += decoder.decode(bytes); },
+        onStderr: bytes => { output += decoder.decode(bytes); },
+      });
+      try {
+        await kernel.initFromOpfsImage({
+          kernelWasm, vfsImageFile: base, persistentComputerName: name,
+          experimentalResizablePersistenceName: name, requireExistingRootfsPersistence: phase === "recover",
+        });
+        const bootPages = await kernel.getKernelMemoryPages();
+        const { exit } = await kernel.spawnFromVfs("/bin/bash", ["bash", "-c", script, "bash", phase], { uid: 0, gid: 0 });
+        observations.push({ phase, code: await exit, output, bootPages, finalPages: await kernel.getKernelMemoryPages() });
+      } finally {
+        await kernel.destroy();
+      }
+      const failure = kernel.getPersistenceShutdownFailure();
+      if (failure !== null) throw new Error(failure);
+    }
+    return observations;
+  }, { kernelUrl, imageUrl, moduleUrl, script: developmentInodeCapacityScript });
+  await testInfo.attach("development-inode-capacity", { body: JSON.stringify(observations), contentType: "application/json" });
+  const stats = observations.map(({ phase, code, output, bootPages, finalPages }) => {
+    expect(code, output).toBe(0);
+    expect(bootPages).toBeGreaterThan(0);
+    expect(finalPages).toBeLessThanOrEqual(1024);
+    const match = output.match(new RegExp(`INODE_WORKLOAD_OK ${phase} (.*)`));
+    expect(match, output).not.toBeNull();
+    return match![1];
+  });
+  expect(stats[1]).toBe(stats[0]);
+  console.info(`${testInfo.project.name} development inode workload (64 KiB kernel pages):`, JSON.stringify(observations));
 });
 
 for (const scenario of [
@@ -581,8 +763,9 @@ test("OPFS deferred reads survive healthy progress beyond thirty seconds", async
 });
 
 test("OPFS file-size and inode capacities survive unlink, strict reboot, and checkpoint", async ({ page, baseURL, deferredServer }) => {
-  test.skip(kernelPath === null || bashPath === null || coreutilsPath === null || mappingPath === null,
+  test.skip(kernelPath === null || bashPath === null || coreutilsPath === null,
     "ABI-matched kernel, Bash, and coreutils artifacts are required");
+  requireBuiltFixtures([mappingPath]);
   test.setTimeout(180_000);
   const filesystem = KandeloImageFs.create();
   filesystem.setImageCapacity(8 * 1024 * 1024);
@@ -594,7 +777,7 @@ test("OPFS file-size and inode capacities survive unlink, strict reboot, and che
   filesystem.mkdir("/bin", 0o755);
   filesystem.writeFile("/bin/bash", readFileSync(bashPath!), 0o755);
   filesystem.writeFile("/bin/coreutils", readFileSync(coreutilsPath!), 0o755);
-  filesystem.writeFile("/bin/persistence-overwrite", readFileSync(mappingPath!), 0o755);
+  filesystem.writeFile("/bin/persistence-overwrite", readFileSync(mappingPath), 0o755);
   for (const command of ["df", "tail", "rm", "rmdir", "sync", "mkdir", "ln", "mkfifo", "dd", "stat", "truncate"]) {
     filesystem.symlink("/bin/coreutils", "/bin/" + command);
   }
@@ -662,7 +845,6 @@ test("OPFS file-size and inode capacities survive unlink, strict reboot, and che
     contentType: "application/json",
   });
   expect(result.memory).toHaveLength(4);
-  expect(deferredServer.requests()).toBe(3);
   for (const entry of result.memory) {
     expect(entry.pages, entry.phase).toBeGreaterThan(0);
     expect(entry.pages, entry.phase).toBeLessThanOrEqual(1024);
@@ -672,6 +854,7 @@ test("OPFS file-size and inode capacities survive unlink, strict reboot, and che
     { phase: "recover", code: 0, output: expect.stringContaining("INODE_CAPACITY_RECOVERED") },
     { phase: "checkpoint", code: 0, output: expect.stringContaining("INODE_CAPACITY_CHECKPOINTED") },
   ]);
+  expect(deferredServer.requests()).toBe(3);
 });
 
 test("OPFS deferred byte storage reclaims terminated owners and preserves live stores", async ({ page, baseURL }) => {
@@ -750,36 +933,84 @@ test("OPFS deferred byte storage reclaims terminated owners and preserves live s
   expect(result).toEqual({ before: 2, after: 2, bytes: [7, 8, 9], remaining: 0, unrelated: "unrelated" });
 });
 
-test("OPFS deferred byte transport isolates deployment aliases", async ({ page, baseURL }) => {
+test("OPFS deferred resolution isolates deployment aliases", async ({ page, baseURL }) => {
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const modules = Object.fromEntries([
-    ["spool", "host/src/vfs/deferred-byte-spool.ts"],
     ["storage", "host/src/vfs/opfs-deferred-byte-storage.ts"],
+    ["budget", "host/src/vfs/storage-memory-budget.ts"],
     ["lifecycle", "host/src/process-lifecycle.ts"],
   ].map(([name, path]) => [name, new URL("/@fs/" + join(repoRoot, path!), baseURL).href]));
   const result = await page.evaluate(async modules => {
     const script = new Blob([`
       self.onmessage = async ({ data }) => {
-        let spool;
+        const stores = [];
         try {
-          const { DeferredByteSpool } = await import(data.spool);
           const { openOpfsDeferredByteStorage } = await import(data.storage);
+          const { StorageMemoryBudget } = await import(data.budget);
           const { configureRootfsOverlayFromImage } = await import(data.lifecycle);
-          spool = new DeferredByteSpool(await openOpfsDeferredByteStorage());
-          let provider;
+          // A kernel stand-in: resolved bytes go into the real OPFS store at
+          // per-resource offsets, as the kernel's resolver lays them out.
+          const store = await openOpfsDeferredByteStorage();
+          stores.push(store);
+          const writes = [];
+          const requests = new Map();
+          const resources = new Map();
+          let end = 0;
+          // Each call is a kernel entry on a later task, as on the Worker.
+          const entry = call => new Promise(resolve => setTimeout(() => resolve(call()), 0));
+          const kernel = {
+            resolveData: (request, bytes) => entry(() => {
+              const resource = requests.get(request);
+              writes.push([...bytes]);
+              store.writeAt(resource.offset + resource.length, bytes);
+              resource.length += bytes.byteLength;
+              return 0;
+            }),
+            resolveRestart: request => entry(() => { requests.get(request).length = 0; return 0; }),
+            resolveEnd: (request, status) => entry(() => {
+              const resource = requests.get(request);
+              resource.state = status === 0 ? "ready" : "failed";
+              resource.errno = status;
+              return 0;
+            }),
+          };
+          let resolution;
           let settled;
+          let next = 1;
+          const read = (uri, size, bytes) => {
+            let resource = resources.get(uri);
+            if (resource === undefined) {
+              resource = { offset: end, length: 0, state: "resolving" };
+              end += size;
+              const request = next++;
+              resources.set(uri, resource);
+              requests.set(request, resource);
+              resolution.resolve(request, uri, size, false);
+              return -11;
+            }
+            if (resource.state === "resolving") return -11;
+            if (resource.state === "failed") return resource.errno;
+            return store.readAt(resource.offset, bytes.subarray(0, resource.length));
+          };
           let calls = 0;
           const addresses = [];
           const native = {
-            configureRootfsOverlay(value, prefixes, nosuid, length, read, wait) {
-              provider = value;
-              settled = wait;
+            configureRootfsOverlay(value, valueStore, prefixes, nosuid, length, imageRead, transfersInFlight) {
+              resolution = value;
+              // This stand-in kernel makes bytes readable when a transfer
+              // ends, so a reader waits until none is in flight.
+              settled = async () => {
+                while (transfersInFlight()) await new Promise(resolve => setTimeout(resolve, 0));
+              };
             },
+            setRootfsExportLazyResolver() {},
             rootfsLazyResourceLimits: () => new Map([["first", 8], ["second", 8]]),
+            rootfsTransportMetadataBudget: () => new StorageMemoryBudget(),
+            rootfsResolutionKernel: () => kernel,
           };
           configureRootfsOverlayFromImage(native, {
             imageRead: () => 0, imageLength: 0, foreignPrefixes: [], nosuid: true,
-            deferredByteSpool: spool,
+            resolvedStore: store,
             lazyUrlMap: { first: "https://same.invalid/data", second: "https://same.invalid/data" },
             lazyFetcher: async address => {
               addresses.push(address);
@@ -789,17 +1020,17 @@ test("OPFS deferred byte transport isolates deployment aliases", async ({ page, 
           const reads = [];
           for (const uri of ["first", "second", "first"]) {
             const bytes = new Uint8Array(8);
-            let count = provider(uri, 0n, bytes);
+            let count = read(uri, 8, bytes);
             if (count === -11) {
               await settled();
-              count = provider(uri, 0n, bytes);
+              count = read(uri, 8, bytes);
             }
             reads.push({ count, bytes: [...bytes] });
           }
-          await spool.close();
+          for (const opened of stores) await opened.close();
           self.postMessage({ reads, addresses });
         } catch (error) {
-          await spool?.close().catch(() => {});
+          for (const opened of stores) await opened.close().catch(() => {});
           self.postMessage({ error: String(error) });
         }
       };
@@ -823,46 +1054,95 @@ test("OPFS deferred byte transport isolates deployment aliases", async ({ page, 
   });
 });
 
-test("OPFS deferred transport deadlines release stalled work without late writes", async ({ page, baseURL }) => {
+test("OPFS deferred resolution deadlines release stalled work without late writes", async ({ page, baseURL }) => {
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const modules = Object.fromEntries([
-    ["spool", "host/src/vfs/deferred-byte-spool.ts"],
     ["storage", "host/src/vfs/opfs-deferred-byte-storage.ts"],
     ["wiring", "host/src/vfs/rootfs-lazy-archives.ts"],
+    ["transfer", "host/src/vfs/lazy-fetch-bytes.ts"],
   ].map(([name, path]) => [name, new URL("/@fs/" + join(repoRoot, path!), baseURL).href]));
   const result = await page.evaluate(async modules => {
     const script = new Blob([`
       self.onmessage = async ({ data }) => {
-        let spool;
+        const stores = [];
         try {
-          const { DeferredByteSpool } = await import(data.spool);
           const { openOpfsDeferredByteStorage } = await import(data.storage);
-          const { buildRootfsLazyWiring } = await import(data.wiring);
-          const storage = await openOpfsDeferredByteStorage();
+          const { buildRootfsResolution } = await import(data.wiring);
+          const { streamLazyResourceBytes } = await import(data.transfer);
+          // A kernel stand-in: resolved bytes go into the real OPFS store at
+          // per-resource offsets, as the kernel's resolver lays them out.
+          const store = await openOpfsDeferredByteStorage();
+          stores.push(store);
           const writes = [];
-          spool = new DeferredByteSpool({
-            ...storage,
-            writeAt(offset, bytes) { writes.push([...bytes]); return storage.writeAt(offset, bytes); },
-          }, 1000);
+          const requests = new Map();
+          const resources = new Map();
+          let end = 0;
+          // Each call is a kernel entry on a later task, as on the Worker.
+          const entry = call => new Promise(resolve => setTimeout(() => resolve(call()), 0));
+          const kernel = {
+            resolveData: (request, bytes) => entry(() => {
+              const resource = requests.get(request);
+              writes.push([...bytes]);
+              store.writeAt(resource.offset + resource.length, bytes);
+              resource.length += bytes.byteLength;
+              return 0;
+            }),
+            resolveRestart: request => entry(() => { requests.get(request).length = 0; return 0; }),
+            resolveEnd: (request, status) => entry(() => {
+              const resource = requests.get(request);
+              resource.state = status === 0 ? "ready" : "failed";
+              resource.errno = status;
+              return 0;
+            }),
+          };
+          let resolution;
+          let settled;
+          let next = 1;
+          const read = (uri, size, bytes) => {
+            let resource = resources.get(uri);
+            if (resource === undefined) {
+              resource = { offset: end, length: 0, state: "resolving" };
+              end += size;
+              const request = next++;
+              resources.set(uri, resource);
+              requests.set(request, resource);
+              resolution.resolve(request, uri, size, false);
+              return -11;
+            }
+            if (resource.state === "resolving") return -11;
+            if (resource.state === "failed") return resource.errno;
+            return store.readAt(resource.offset, bytes.subarray(0, resource.length));
+          };
           let finish;
-          const wiring = buildRootfsLazyWiring(uri => spool.fetch(async () => {
-            if (uri === "headers") return new Promise(resolve => { finish = resolve; });
-            if (uri === "body") return new Response(new ReadableStream({ cancel: () => new Promise(() => {}) }));
-            return new Response(new Uint8Array(8).fill(uri === "first" ? 7 : 9));
-          }, uri, 8));
+          let started;
+          const active = new Promise(resolve => { started = resolve; });
+          const signals = new Map();
+          const built = buildRootfsResolution((uri, size, reload, sink, progress, signal) => {
+            signals.set(uri, signal);
+            return streamLazyResourceBytes(async () => {
+              if (uri === "headers") return new Promise(resolve => { finish = resolve; });
+              if (uri === "body") return new Response(new ReadableStream({ cancel: () => new Promise(() => {}) }));
+              if (uri === "shutdown") { started(); return new Promise(() => {}); }
+              return new Response(new Uint8Array(8).fill(uri === "first" ? 7 : 9));
+            }, uri, size, sink, progress, { signal, idleTimeoutMs: 1000 });
+          }, () => kernel);
+          resolution = built.resolution;
+          // This stand-in kernel makes bytes readable when a transfer ends,
+          // so a reader waits a task at a time while one is in flight.
+          settled = () => built.inFlight() ? new Promise(resolve => setTimeout(resolve, 0)) : null;
           const drain = async () => {
             for (;;) {
-              const pending = wiring.whenFetchSettles();
+              const pending = settled();
               if (pending === null) return;
               await pending;
             }
           };
           const target = new Uint8Array(8);
-          wiring.deferredProvider("headers", 0n, target);
-          wiring.deferredProvider("first", 0n, target);
+          read("headers", 8, target);
+          read("first", 8, target);
           await drain();
-          const headers = wiring.deferredProvider("headers", 0n, target);
-          const first = wiring.deferredProvider("first", 0n, target);
+          const headers = read("headers", 8, target);
+          const first = read("first", 8, target);
           const firstBytes = [...target];
           let discarded;
           const late = new Promise(resolve => { discarded = resolve; });
@@ -871,23 +1151,20 @@ test("OPFS deferred transport deadlines release stalled work without late writes
             cancel() { discarded(); },
           })));
           await late;
-          wiring.deferredProvider("body", 0n, target);
-          wiring.deferredProvider("second", 0n, target);
+          read("body", 8, target);
+          read("second", 8, target);
           await drain();
-          const body = wiring.deferredProvider("body", 0n, target);
-          const second = wiring.deferredProvider("second", 0n, target);
+          const body = read("body", 8, target);
+          const second = read("second", 8, target);
           const secondBytes = [...target];
-          let started;
-          const active = new Promise(resolve => { started = resolve; });
-          const shutdown = spool.fetch(async () => { started(); return new Promise(() => {}); }, "shutdown", 1);
-          const queued = spool.fetch(async () => new Response(new Uint8Array([1])), "queued", 1);
-          const closing = Promise.allSettled([shutdown, queued]);
+          read("shutdown", 1, target);
           await active;
-          await spool.close();
-          const closed = (await closing).map(result => result.status);
+          built.dispose();
+          const closed = signals.get("shutdown").aborted;
+          for (const opened of stores) await opened.close();
           self.postMessage({ headers, first, firstBytes, body, second, secondBytes, writes, closed });
         } catch (error) {
-          await spool?.close().catch(() => {});
+          for (const opened of stores) await opened.close().catch(() => {});
           self.postMessage({ error: String(error) });
         }
       };
@@ -909,6 +1186,6 @@ test("OPFS deferred transport deadlines release stalled work without late writes
     headers: -110, first: 8, firstBytes: new Array(8).fill(7),
     body: -110, second: 8, secondBytes: new Array(8).fill(9),
     writes: [new Array(8).fill(7), new Array(8).fill(9)],
-    closed: ["rejected", "rejected"],
+    closed: true,
   });
 });

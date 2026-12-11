@@ -1,9 +1,9 @@
 import { test, expect } from "vitest";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { unzipSync } from "fflate";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
+import { extractZipEntry, parseZipCentralDirectory } from "../src/vfs/zip";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
 
 test("LÖVE headless audio API uses the paced Node device", async () => {
@@ -19,14 +19,12 @@ test("LÖVE headless audio API uses the paced Node device", async () => {
     // Stage only the packaged fixture and its WAV/Vorbis inputs. This is the
     // same Lua consumer used in browsers, not a replacement audio backend.
     const inputs = /^share\/love\/examples\/(audio-check\/[^/]+|sounds\/score\.wav|bytepath\/resources\/sounds\/keystroke_1\.ogg)$/;
-    const archive = unzipSync(
-      readFileSync(resolveBinary("programs/love/share/love-examples.zip")),
-      { filter: file => inputs.test(file.name) },
-    );
-    for (const [name, bytes] of Object.entries(archive)) {
-      const path = join(root, name);
+    const archive = readFileSync(resolveBinary("programs/love/share/love-examples.zip"));
+    for (const entry of parseZipCentralDirectory(archive)) {
+      if (!inputs.test(entry.fileName)) continue;
+      const path = join(root, entry.fileName);
       mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, bytes);
+      writeFileSync(path, extractZipEntry(archive, entry));
     }
     await host.init();
     const bytes = readFileSync(resolveBinary("programs/love/love.wasm"));
@@ -64,10 +62,13 @@ test("LÖVE reports an unavailable graphics context without trapping", async () 
       ["love", root],
     );
     expect(code, stderr).toBe(1);
-    // Renderer admission fails at EGL initialization before LÖVE can create
-    // a window. Keep the exact host boundary and the consumer failure visible.
-    expect(stderr).toContain("eglInitialize: no GLES renderer is available on this host");
-    expect(stderr).toContain("love: SDL2 EGL window failed: Can't load EGL/GL library on window creation.");
+    // LÖVE links kandelo-gl (slice 7 Task 7), whose GPU serves only
+    // memory-group programs (ruling H2): this ordinary launch fails at EGL
+    // initialization before LÖVE can create a window. The driver names the
+    // boundary once, and the consumer's failure stays visible.
+    expect(stderr).toContain("kandelo-gl: eglInitialize: the GPU serves only memory-group programs");
+    expect(stderr.match(/^kandelo-gl: /gm)).toHaveLength(1);
+    expect(stderr).toContain("love: SDL2 EGL window failed:");
     expect(stderr).not.toContain("main must not run");
     expect(diagnostics).toEqual([]);
   } finally {

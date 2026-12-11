@@ -1,5 +1,10 @@
 import { describeProgramExtensionFailures, isProgramExtensionImportName } from "./program-extensions";
-import { RESERVED_MODULE_PREFIX } from "./generated/program-extensions";
+import {
+  FORK_TABLES_MODULE,
+  FORK_TABLES_RESUME_PEEK,
+  FORK_TABLES_RESUME_TABLE_EXPORT,
+  RESERVED_MODULE_PREFIX,
+} from "./generated/program-extensions";
 import {
   ABI_VERSION,
   PROCESS_MEMORY_DEFAULT_MAX_PAGES,
@@ -1978,10 +1983,36 @@ function validateForkStaticRootCatalog(
   return failures;
 }
 
+/**
+ * A module importing the `kandelo.fork-tables.v1` resume peek dispatches
+ * through its own exported table, which the host grows and fills. Without it
+ * the first replay would trap; refuse the artifact before it runs instead.
+ */
+function describeForkTablesExportFailures(facts: WasmForkArtifactFacts): string[] {
+  if (!facts.functionImports.has(`${FORK_TABLES_MODULE}.${FORK_TABLES_RESUME_PEEK}`)) {
+    return [];
+  }
+  const indices = facts.tableExports.get(FORK_TABLES_RESUME_TABLE_EXPORT) ?? [];
+  const table = indices.length === 1 ? facts.tables[indices[0]!] : undefined;
+  if (
+    facts.exports.get(FORK_TABLES_RESUME_TABLE_EXPORT)?.length !== 1
+    || table === undefined
+    || table.elementType !== 0x70
+    || table.table64
+    || table.maximum !== null
+  ) {
+    return [
+      `${FORK_TABLES_MODULE}.${FORK_TABLES_RESUME_PEEK} requires one exported ` +
+        `32-bit funcref table ${FORK_TABLES_RESUME_TABLE_EXPORT} without a maximum`,
+    ];
+  }
+  return [];
+}
+
 function describeForkArtifactContractFailures(
   facts: WasmForkArtifactFacts,
 ): string[] {
-  const failures: string[] = [];
+  const failures: string[] = describeForkTablesExportFailures(facts);
   if (facts.nativeStartCount !== 0) {
     // WHY: staged dlopen may instantiate this module while a loader import is
     // active. The transform must defer the source start function to the
@@ -2509,7 +2540,10 @@ export function wasmHasCompleteForkInstrumentation(programBytes: ArrayBuffer): b
 }
 
 export function wasmIsRelocatableObject(programBytes: ArrayBuffer): boolean {
-  const customSections = readWasmCustomSectionNames(programBytes);
+  return hasRelocatableObjectSections(readWasmCustomSectionNames(programBytes));
+}
+
+function hasRelocatableObjectSections(customSections: readonly string[]): boolean {
   return customSections.includes("linking") ||
     customSections.some((name) => name.startsWith("reloc."));
 }
@@ -2520,20 +2554,39 @@ export function wasmIsRelocatableObject(programBytes: ArrayBuffer): boolean {
  */
 let abiContractMissingWarned = false;
 
+interface WasmArtifactPolicyOptions {
+  expectedAbi?: number | null;
+  expectedAbiContractDigest?: Uint8Array | null;
+  requiredExports?: readonly string[];
+  forbiddenExports?: readonly string[];
+  requireForkInstrumentation?: boolean;
+  forbidForkInstrumentation?: boolean;
+  /** Only the admitted group Worker path supplies this set. Ordinary
+   * launch keeps rejecting every unsupported required namespace. */
+  supportedProgramExtensions?: ReadonlySet<string>;
+}
+
 export function describeWasmArtifactPolicyFailures(
   programBytes: ArrayBuffer,
-  options: {
-    expectedAbi?: number | null;
-    expectedAbiContractDigest?: Uint8Array | null;
-    requiredExports?: readonly string[];
-    forbiddenExports?: readonly string[];
-    requireForkInstrumentation?: boolean;
-    forbidForkInstrumentation?: boolean;
-  } = {},
+  options?: WasmArtifactPolicyOptions,
 ): string[] {
+  return inspectWasmArtifactPolicy(programBytes, options).failures;
+}
+
+/** Return facts from the policy check so the Worker can use them for the
+ * same bytes it inspected during admission. */
+export function inspectWasmArtifactPolicy(
+  programBytes: ArrayBuffer,
+  options: WasmArtifactPolicyOptions = {},
+): {
+  failures: string[];
+  functionImports?: readonly WasmFunctionImportType[];
+  abiMarkerMissing: boolean;
+} {
   const failures: string[] = [];
   let declaredAbi: number | null = null;
-  if (wasmContainsLegacyAsyncify(programBytes)) {
+  const exportNames = readWasmExportNames(programBytes);
+  if (exportNames.some((name) => name.startsWith("asyncify_"))) {
     failures.push("contains asyncify_");
   }
 
@@ -2573,7 +2626,7 @@ export function describeWasmArtifactPolicyFailures(
     }
   }
 
-  const exports = new Set(readWasmExportNames(programBytes));
+  const exports = new Set(exportNames);
   if (options.requiredExports) {
     const missing = options.requiredExports.filter((name) => !exports.has(name));
     if (missing.length > 0) {
@@ -2588,13 +2641,15 @@ export function describeWasmArtifactPolicyFailures(
   }
 
   const presentWpkExports = WPK_FORK_EXPORTS.filter((name) => exports.has(name));
-  const importNames = readWasmImportNames(programBytes);
+  const imports = readWasmImportDescriptors(programBytes);
+  const importNames = imports.map(({ module, name }) => `${module}.${name}`);
+  let forkFacts: WasmForkArtifactFacts | undefined;
   if (importNames.some(name => name.startsWith(RESERVED_MODULE_PREFIX) || isProgramExtensionImportName(name.slice(name.lastIndexOf(".") + 1)))) {
     try {
-      const facts = readWasmForkArtifactFacts(programBytes);
+      forkFacts = readWasmForkArtifactFacts(programBytes);
       failures.push(...describeProgramExtensionFailures(
-        readWasmImportDescriptors(programBytes), facts.functionImportEntries,
-        facts.memoryPointerWidths,
+        imports, forkFacts.functionImportEntries, forkFacts.memoryPointerWidths,
+        options.supportedProgramExtensions,
       ));
     } catch (error) {
       failures.push(`cannot validate required program extensions: ${error instanceof Error ? error.message : String(error)}`);
@@ -2635,12 +2690,8 @@ export function describeWasmArtifactPolicyFailures(
     importedGlobalsDescriptorCount > 0 || importedTablesDescriptorCount > 0 ||
     unwindTransportCount > 0 ||
     hasUnwindTagImport;
-  if (
-    options.expectedAbi !== undefined &&
-    options.expectedAbi !== null &&
-    hasForkArtifactSurface &&
-    declaredAbi === null
-  ) {
+  const abiMarkerMissing = options.expectedAbi != null && declaredAbi === null;
+  if (hasForkArtifactSurface && abiMarkerMissing) {
     // WHY: the safety bit names an ABI-epoch contract. Without the program's
     // ABI marker, copied capability metadata could make an ABI 42 transform
     // look safe to an ABI 43 host.
@@ -2658,15 +2709,16 @@ export function describeWasmArtifactPolicyFailures(
   }
 
   const requireForkInstrumentation =
-    options.requireForkInstrumentation ?? !wasmIsRelocatableObject(programBytes);
+    options.requireForkInstrumentation ?? !hasRelocatableObjectSections(customSections);
   if (
     requireForkInstrumentation &&
     (hasForkArtifactSurface || importNames.includes("kernel.kernel_fork"))
   ) {
     const failureCount = failures.length;
     try {
+      forkFacts ??= readWasmForkArtifactFacts(programBytes);
       failures.push(
-        ...describeForkArtifactContractFailures(readWasmForkArtifactFacts(programBytes)),
+        ...describeForkArtifactContractFailures(forkFacts),
       );
     } catch (error) {
       failures.push(
@@ -2684,7 +2736,7 @@ export function describeWasmArtifactPolicyFailures(
     }
   }
 
-  return failures;
+  return { failures, functionImports: forkFacts?.functionImportEntries, abiMarkerMissing };
 }
 
 /**

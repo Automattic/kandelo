@@ -1,5 +1,9 @@
 # GLSL ES100 function-body scope
 
+**Retired by the Rust GPU switch.** The workaround's code was deleted with
+the old GL stack (Rust GPU slice 8). The record below is kept as history;
+its paths name files that no longer exist.
+
 ## Defect
 
 The native ES100 compiler rejects a local variable with a parameter's name

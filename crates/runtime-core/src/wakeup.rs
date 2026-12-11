@@ -192,6 +192,7 @@ pub fn push_timer_expired() {
 /// existing coalesced broad-readiness record: the host need not mirror or
 /// enumerate registrations to arrange a retry. This does not notify epoll again.
 pub fn push_epoll_ready() {
+    crate::wait_park::with(|parks| parks.note_epoll_ready());
     append_coalesced(wakeup_event_wire::IDX_FENCE_READY, WAKE_READABLE);
 }
 
@@ -201,6 +202,11 @@ pub fn push_epoll_ready() {
 /// syscall that changed the counter, so that syscall's own completion drains
 /// it.
 pub fn push_eventfd_changed() {
+    push_device_readable();
+}
+
+/// A kernel device with no pipe token can now satisfy a parked read or poll.
+pub fn push_device_readable() {
     append_coalesced(wakeup_event_wire::IDX_FENCE_READY, WAKE_READABLE);
 }
 
@@ -254,9 +260,13 @@ pub fn push_timer_deadline_changed() {
     append_coalesced(0, wakeup_event_wire::TYPE_WAIT_COMPLETE);
 }
 
-/// The host has GL-fence work to collect (`kernel_dri_fence_host_requests`).
-pub fn push_fence_host_work() {
-    append_coalesced(wakeup_event_wire::IDX_FENCE_HOST_WORK, WAKE_READABLE);
+/// A GPU device drained records from its outbox, or lost a context: a
+/// `kandelo.kgpu.v2` request the host is retrying after `EAGAIN` (no room)
+/// may now succeed or fail for good. It has no pipe token, so it travels as
+/// the same untargeted record as [`push_fence_ready`] and hosts apply their
+/// broad retry; the retried request re-executes from scratch in the kernel.
+pub fn push_kgpu_outbox_changed() {
+    append_coalesced(wakeup_event_wire::IDX_FENCE_READY, WAKE_READABLE);
 }
 
 /// Append one record unless an identical one is already queued. Safe from
@@ -291,6 +301,17 @@ pub fn push_advisory_lock() {
     push(0, WAKE_ADVISORY_LOCK);
     // Kernel-parked lock requests re-execute on the next settle.
     crate::wait_park::note_advisory_lock_changed();
+}
+
+/// Number of queued wake records, without draining them.
+pub fn pending() -> u32 {
+    #[cfg(test)]
+    {
+        return TEST_WAKEUP_EVENTS.with(|events| events.borrow().len() as u32);
+    }
+
+    #[cfg(not(test))]
+    return unsafe { &*WAKEUP_BUFFER.events.get() }.len() as u32;
 }
 
 /// Drain all pending wakeup events, writing them to the output buffer.

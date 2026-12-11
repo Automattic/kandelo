@@ -33,10 +33,10 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
-import { WLROOTS_ENV, compositorBytes, requireSession, sessionRootfs } from "./wlroots-session";
+import { SESSION_MEMORY_GROUP, WLROOTS_ENV, compositorFiles, groupedProgram, packageProgram, requireSession, sessionRootfs } from "./wlroots-session";
 
 const wltermBin = resolveBinary("programs/wayland-demo/wlterm.wasm");
-const shellBin = resolveBinary("programs/bash.wasm");
+const shellBin = resolveBinary("programs/bash/bash.wasm");
 requireSession("cage");
 requireSession("sway");
 const dashBin = resolveBinary("programs/dash.wasm");
@@ -60,11 +60,15 @@ const KEY_LEFTSHIFT = 42;
 const SIGKILL = 9;
 
 function wltermRootfs(compositor: "cage" | "sway" = "cage", letter = "a"): Promise<Uint8Array> {
+  // The compositor and everything it execs run grouped: a kgpu display
+  // machine gives dumb buffers only to memory-group processes, and a
+  // grouped process execs grouped images.
   return sessionRootfs(compositor, [
-    { path: "/usr/bin/wlterm", bytes: new Uint8Array(readFileSync(wltermBin!)), mode: 0o755 },
-    { path: "/bin/bash", bytes: new Uint8Array(readFileSync(shellBin!)), mode: 0o755 },
-    { path: "/bin/sh", bytes: new Uint8Array(readFileSync(dashBin)), mode: 0o755 },
-    { path: "/usr/bin/swaymsg", bytes: new Uint8Array(readFileSync(swaymsgBin)), mode: 0o755 },
+    ...compositorFiles(compositor),
+    ...groupedProgram("/usr/bin/wlterm", new Uint8Array(readFileSync(wltermBin!))),
+    ...packageProgram("/bin/bash", "programs/bash/bash"),
+    ...groupedProgram("/bin/sh", new Uint8Array(readFileSync(dashBin))),
+    ...packageProgram("/usr/bin/swaymsg", "programs/sway/swaymsg"),
     { path: "/usr/share/fonts/Inconsolata-Regular.ttf", bytes: new Uint8Array(
       readFileSync(new URL("../../third_party/Inconsolata-Regular.ttf", import.meta.url))), mode: 0o644 },
     { path: "/etc/fonts/fonts.conf", bytes: new TextEncoder().encode(
@@ -101,6 +105,7 @@ describe("wlterm — libkwl terminal renders shell output and routes typed input
       const err = { value: "" };
       const host = new NodeKernelHost({
         rootfsImage: await wltermRootfs(compositor, letter),
+        experimentalMemoryGroup: SESSION_MEMORY_GROUP,
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
       });
@@ -117,7 +122,8 @@ describe("wlterm — libkwl terminal renders shell output and routes typed input
         const args = compositor === "cage" ? ["cage", "--",
           "/usr/bin/wlterm", "--watch", "READY", "--watch", `GOT[${letter}]`,
           "/bin/bash", "/usr/bin/session"] : ["sway"];
-        const compositorExit = host.spawn(compositorBytes(compositor), args, { env });
+        const { exit: compositorExit } = await host.spawnFromVfs(`/usr/bin/${compositor}`, args,
+          { env, executionBackend: "memory-group" });
 
         // The window mapped and committed its first frame.
         await waitFor(out, "WLTERM_READY", 20_000, dump);
@@ -176,6 +182,7 @@ describe("wlterm — libkwl terminal renders shell output and routes typed input
       const err = { value: "" };
       const host = new NodeKernelHost({
         rootfsImage: await wltermRootfs(),
+        experimentalMemoryGroup: SESSION_MEMORY_GROUP,
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
       });
@@ -189,10 +196,10 @@ describe("wlterm — libkwl terminal renders shell output and routes typed input
 
         // WEXITSTATUS is undefined for a signal death, so the status must not
         // reach the grid as a code=.
-        const cageExit = host.spawn(
-          compositorBytes("cage"),
+        const { exit: cageExit } = await host.spawnFromVfs(
+          "/usr/bin/cage",
           ["cage", "--", "/usr/bin/wlterm", "/bin/bash", "-c", `kill -${SIGKILL} $$`],
-          { env: [...WLROOTS_ENV, "PATH=/usr/bin:/bin", "HOME=/root", "TERM=vt100"] },
+          { env: [...WLROOTS_ENV, "PATH=/usr/bin:/bin", "HOME=/root", "TERM=vt100"], executionBackend: "memory-group" },
         );
 
         await waitFor(out, "WLTERM_READY", 20_000, dump);

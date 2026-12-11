@@ -1,0 +1,3 @@
+**Create and edit images in PHP with GD.** Load the opt-in `gd.so` extension
+to call functions such as `imagecreatetruecolor()` and to read and write PNG
+and JPEG images. WebP, AVIF and FreeType are not enabled.

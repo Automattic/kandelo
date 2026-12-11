@@ -22,10 +22,9 @@ wasm32posix-configure [--enable-static] [other flags]
 make
 ```
 
-Executable links allow unresolved symbols only from the generated host
-import list (`-Wl,--allow-undefined-file=...`). Since ABI 46, ordinary
-Autoconf link probes reject missing functions; they no longer succeed for
-every symbol. Shared-library side modules still allow unresolved symbols
+The SDK permits unresolved executable symbols only from its generated list
+of base host imports and versioned extensions. Ordinary Autoconf link probes
+reject missing functions. Shared-library side modules still allow unresolved symbols
 because the dynamic loader resolves them against the main program.
 See [SDK Guide](sdk-guide.md) for the linking contract.
 
@@ -58,9 +57,19 @@ compile/link diagnostic before adding a cache override. Check
 libraries explicitly in `LIBS` rather than forcing library searches to
 report success.
 
-**CMake projects** (MariaDB, PCRE2):
+**CMake projects** (MariaDB and its PCRE2 build):
+
+Source `sdk/activate.sh` and use `sdk/cmake/kandelo-toolchain.cmake` for wasm32
+or `sdk/cmake/kandelo-wasm64-toolchain.cmake` for wasm64. Both set the system
+name to `Kandelo`, select Unix behavior, link executable probes through the
+SDK, and produce executables with the `.wasm` suffix. The SDK is the sole owner of the
+executable link contract used by recipes.
+
 ```bash
-cmake -B build -DCMAKE_TOOLCHAIN_FILE=wasm32-posix-toolchain.cmake [flags]
+KANDELO_REPO=/path/to/kandelo
+source "$KANDELO_REPO/sdk/activate.sh"
+export WASM_POSIX_SYSROOT="$KANDELO_REPO/sysroot"
+cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$KANDELO_REPO/sdk/cmake/kandelo-toolchain.cmake"
 cmake --build build
 ```
 
@@ -156,22 +165,15 @@ consumer then rejects the package it just found — reported as
 but not accepted". A test project written in `LANGUAGES NONE` has no pointer
 width and will not reproduce it; set `CMAKE_SIZEOF_VOID_P` to 4 so it does.
 
-**OS detection in headers**: `CMAKE_SYSTEM_NAME=Linux` settles the build
-system only. Source that branches on preprocessor macros still sees a
-toolchain defining `__unix__` and `__wasm32__` but not `__linux__`, which the
-SDK withholds on purpose — Kandelo has no Linux kernel (`sdk/config.site`).
-A port whose headers demand a known OS needs `-D__linux__=1` in its own recipe,
-as `basu`, `erlang`, `spidermonkey` and `qtbase` do. Expect the consequence:
-the source then takes Linux paths, and each one must be backed. Qt needed its
-futex path disabled and an empty `<linux/fs.h>` supplied from the package's own
-include directory.
+**OS detection in headers**. The SDK identifies the OS as Kandelo in CMake
+and defines `__unix__` and the Wasm architecture macro for the compiler.
+Use upstream's POSIX paths and select extensions with feature-test macros.
+For example, MariaDB requests `_GNU_SOURCE` so musl exposes declarations for
+the GNU functions its linked probes find.
 
-Every consumer of that library needs the same defines. They are not recorded in
-the archive: a program including `<QGuiApplication>` without `-D__linux__=1`
-stops at the same `qsystemdetection.h` error the recipe hit, and one without
-`-DQT_LINUXBASE` compiles against headers that disagree with the archives about
-the futex. Carry the recipe's target defines into the consumer's compile line —
-see `packages/registry/qtbase/test/build-gui-smoke.sh`.
+Older ports such as Qt rely on scoped compatibility defines. Those defines
+must also be present when compiling consumers of their headers. See
+`packages/registry/qtbase/test/build-gui-smoke.sh` for the existing Qt contract.
 
 **Baked install prefixes**: A library that records its configure-time
 `CMAKE_INSTALL_PREFIX` writes the resolver's staging directory — whose name
@@ -190,6 +192,11 @@ port. Direct users include `<sys/soundcard.h>`, open `/dev/dsp` with
 `O_WRONLY`, negotiate an advertised format/rate/channel count, and use
 blocking `write()` or `poll(POLLOUT)` plus nonblocking writes. See the exact
 [ioctl matrix](posix-status.md#oss-playback-compatibility).
+Every `open()` is its own stream, as with FreeBSD's virtual channels: other
+programs may play at the same time, and each stream keeps its own format,
+buffer, delay and drain. The kernel mixes them at full scale; there is no
+per-stream volume ioctl yet. Up to 16 streams may be open at once; past that `open()` fails with
+`EBUSY`, which SDL's enumeration treats as a busy device.
 Writes are a continuous byte stream, so an application may split a PCM frame
 across calls. `SNDCTL_DSP_SYNC` and final close pad a terminal partial frame
 with format silence and wait for it to reach the audio clock.
@@ -205,16 +212,16 @@ cargo xtask build-deps resolve sdl3
 For an external SDL2 build, retain the equivalent of:
 
 ```bash
-./configure --host=wasm32-unknown-none \
+wasm32posix-configure \
   --enable-static --disable-shared \
   --enable-audio --enable-oss \
   --disable-alsa --disable-pulseaudio --disable-pipewire \
   --disable-jack --disable-sndio
 ```
 
-SDL2 2.32.x does not classify `wasm32-unknown-none` as a Unix target upstream,
-so the Kandelo package carries a minimal platform-classification patch to its
-generated configure logic. It does not change `src/audio/dsp/`.
+SDL2 2.32.x needs the Kandelo package's platform-classification patch to
+recognize `wasm32-unknown-kandelo` as a Unix target. Refresh its bundled GNU
+config scripts as described in the [SDK guide](sdk-guide.md#autoconf-projects).
 
 For SDL3, configure a truthful Kandelo CMake toolchain and retain:
 
@@ -252,6 +259,22 @@ The host audio integration suite also builds SDL_mixer 2.8.2's upstream
 44.1 kHz signed-16 stereo and 22.05 kHz unsigned-8 mono WAVs byte-for-byte at
 the paced Node sink, including negotiated fragment geometry, the SDL2 OSS
 ioctl sequence, complete drain, and zero discarded data.
+
+### GL programs
+
+The SDK sysroot's `libEGL.a` and `libGLESv2.a` are the Rust driver
+(`crates/kandelo-gl`; see the SDK guide, "Sysroot platform libraries"). A
+GL package links `-lEGL -lGLESv2` (or `pkg-config egl glesv2`) like any
+other library and needs no dependency for the driver: a driver edit
+re-keys every SDK package through the sysroot inputs. Run
+`scripts/check-kgpu-gl-imports.py` on each linked GL program, and declare
+the check and `abi/program-extensions.json` (which it reads) as build
+inputs, so a change to either re-keys the package. EGL and GLES are
+wasm32 only.
+
+A GL program runs in its machine's memory group, so it shares memory with
+every other program there, and they must trust one another
+([kgpu security model](architecture.md#security-model)).
 
 ### Step 3: Test it
 
@@ -346,10 +369,8 @@ script is a page list on top of `scripts/install-package-man-pages.sh`
   the docs recipe checks that the program recipe still passes them
   (`foot-docs`, `dbus-docs`, `ncurses-docs`).
 
-Ship a page only for a command the image installs: `aliases` in
-`images/rootfs/PACKAGES.toml` and `vfsPath`/`symlinks` in
-`SHELL_LAZY_BINARY_SPECS` are the authorities. A page for a command that
-is not there promises behavior the platform lacks. Name pages explicitly
+Ship pages for commands declared in `images/rootfs/packages.kandelo-manifest`
+or the relevant section of the shell manifest. Name pages explicitly
 rather than globbing, because tarballs carry translations, changelogs that
 end in `.1`, and pages for tools that are not built. A file listing does
 not identify installable troff source: `less` keeps it in `less.nro` and
@@ -368,7 +389,7 @@ keeps programs as lazy files the capture cannot fetch, so a script's
 interpreter is named too (`composer-docs` names bash for its `#!/bin/sh`
 launcher). `redis-docs` is a typical example. `lsof-docs` is a special
 case: lsof is Kandelo's own implementation, and its page is written for
-it.
+it. `proc-docs` is the same kind of page, for the kernel's `/proc` files.
 
 Kandelo's own commands get their pages the same way, from `--help` that
 Kandelo writes for them. Each answers `--help` on standard output with a
@@ -395,15 +416,12 @@ reference time; `fbdoom-docs` is a typical example.
   `install_local_binary`. Honor the normal resolver work/output roots,
   verified-source, dependency and build-input contracts. Do not copy the
   reference packages' old ABI values or source metadata.
-- For the shell, add the docs package to `packages/registry/shell/package.toml`
-  `depends_on` and `source-rootfs-shell-dependencies.json` with role
-  `lazy-archive`. Add a `SHELL_LAZY_ARCHIVE_SPECS` entry in
-  `images/vfs/scripts/shell-lazy-archives.ts` whose `dependency` names the
-  docs package, whose `resolverPath` identifies its declared ZIP, whose
-  `mountPrefix` is `/usr/`, and whose `requiredMember` names a shipped page.
-  This records the lazy references during image composition; no browser
-  registration is needed. An existing runtime bundle may carry the pages
-  instead if it already owns those paths; avoid registering them twice.
+- For the shell, lock the docs dependency in
+  `packages/registry/shell/package.toml` and declare its ZIP in
+  `images/vfs/manifests/shell/shell.kandelo-manifest`. Use `lazy-archive` with
+  `package=` set to the producer, `base=/usr`, and `required=` naming a
+  shipped page. An existing runtime bundle may carry the pages when it owns
+  those paths.
   Then add the docs package to `man-index`'s `depends_on` (see "The man-page
   index" below).
 - Select the docs package explicitly when testing a partial image; selecting
@@ -456,7 +474,16 @@ Any time a ported program needs more than a handful of runtime files that togeth
 
 ### How it works
 
-At image-build time, `KandeloImageFs.registerLazyArchive({ url, entries, mountPrefix })` (`images/vfs/lib/kandelo-image-fs.ts`) validates every member path of a zip's central directory, then creates deferred inodes for each file under `mountPrefix` and records the archive URL in the image. At runtime the kernel owns those inodes: on first read of any member it asks the host for the archive through `host_fetch_deferred`, keeps the archive and the members it extracts in kernel memory, and serves later reads from there. `stat` alone never downloads content. The fetch happens once per booted machine; nothing is evicted while the machine runs, which is why large archives count against the kernel's memory budget (see `docs/agent-guidance/host-runtime.md`).
+At image-build time, `KandeloImageFs.registerLazyArchive({ url, entries, mountPrefix })` (`images/vfs/lib/kandelo-image-fs.ts`) validates every member path of a ZIP's central directory, creates deferred inodes under `mountPrefix`, and records the archive URL. On first read of a member the kernel fetches the archive and decodes the requested member. A persistent rootfs can read the compressed object through bounded positioned reads. `stat` alone never downloads content.
+
+The package ZIPs use Zstandard (ZIP method 93) for regular files. Directory
+records and symlink targets are stored. `registerLazyZstdFile` serves one
+guest file from a standalone `.zst` asset containing one Zstandard frame.
+It declares the decoded file size and mode and verifies the compressed bytes
+with the same SHA-256 check as the ZIPs. Keep the frame's decoder window at or
+below 8 MiB. The Node interpreter uses `spidermonkey-node.wasm.zst`. Its native
+helpers are in `node-native.zip`, and the npm and npx launchers and modules
+are in `npm.zip`. Both launchers use `/usr/bin/node`.
 
 The URL a shell archive records is its package-mirror path in the
 `kandelo-lazy:` grammar, such as `kandelo-lazy:programs/wasm32/vim.zip`,
@@ -488,7 +515,11 @@ Bundle builders must create the archive through
 `images/vfs/scripts/create-deterministic-zip.sh`. The helper gives independent
 package and image builds the same byte identity by sorting entry paths,
 normalizing distribution modes and ZIP-compatible timestamps, and stripping
-host-specific extra fields. Both the bundle wrapper and every helper that
+host-specific extra fields. Use `python3.14 images/vfs/scripts/extract-deterministic-zip.py`
+when a build recipe needs to unpack a package ZIP with Unix modes and symlinks.
+The Kandelo dev shell provides Python 3.14 with method 93 support. The guest
+`unzip` command also reads method 93, including the downloadable Rust SDK. Both the
+bundle wrapper and every helper that
 determines its bytes belong in the bundle package's `build.toml` `inputs`.
 
 Programs whose runtime files are small enough to version in-tree (NetHack's `nhdat` after DLB packing, for instance) can skip step 2 and have the zip script pull directly from the build's `out/` directory.
@@ -1103,14 +1134,12 @@ mkdir -p "$BUILD_DIR"
 ### 4. Verify locally
 
 Try the package in a machine first, without building the whole shell.
-Once the package is in the canonical shell's contract (its role in
-`packages/registry/shell/source-rootfs-shell-dependencies.json`, the same
-`name@version` in `packages/registry/shell/package.toml`, and its entry in
-`SHELL_LAZY_BINARY_SPECS` or `SHELL_LAZY_ARCHIVE_SPECS`), compose a partial
-shell carrying the rootfs base and only your package:
+Once the canonical shell declares its owned files and locks the dependency
+in `packages/registry/shell/package.toml`, compose a partial shell carrying
+the rootfs base and your selected package.
 
 ```bash
-./run.sh partial shell myprog             # local-binaries/partial/shell-partial.vfs.zst
+./run.sh partial shell myprog             # local-binaries/partial/shell-partial.kandelo-disk
 ./run.sh partial shell myprog --with-tests
 ./run.sh browser --partial                # boot it as its own gallery machine
 ```
@@ -1120,6 +1149,14 @@ pays for the rootfs closure and your package, not for the whole shell. See
 [Partial images](package-management.md#partial-images) for what the image
 contains and what it does not prove. Build the canonical products once,
 before the PR (step 5).
+
+A large bundle most visitors never use, such as a compiler, can stay out of
+the standard shell as an
+[optional shell package](package-management.md#optional-shell-packages)
+instead. List it in `packages/registry/shell/optional-packages.json`; a
+partial shell then takes it by name, and a full build takes it with
+`./run.sh local-build --with-package <name>`. Validate it both ways, on
+Node and in the browser.
 
 The package's own outputs can also be checked directly:
 
@@ -1162,7 +1199,7 @@ executable example:
 ```toml
 # images/vfs/products/browser-ruby-todo.toml
 id = "browser-ruby-todo"
-output = "ruby-todo-vfs.vfs.zst"
+output = "ruby-todo-vfs.kandelo-disk"
 ```
 
 ```toml
@@ -1171,7 +1208,7 @@ name = "ruby-todo-vfs"
 
 [[outputs]]
 name = "ruby-todo-vfs"
-wasm = "ruby-todo-vfs.vfs.zst"
+wasm = "ruby-todo-vfs.kandelo-disk"
 fork_instrumentation = "disabled"
 ```
 
@@ -1220,6 +1257,12 @@ Locally, iterate against a partial image (step 4), then run
 `./run.sh browser` (or `./run.sh local-build`) once to build the package
 through the local SourceOnly graph and its dependent canonical VFS
 products, and verify the result there before opening the PR.
+
+Include reader-facing news for a new port or a meaningful capability change.
+Explain what people can now do inside Kandelo, where the port is available,
+and how to try it; link to usage and validation evidence. Nominate significant
+new workflows for automatic highlighting using the optional fragment front
+matter. See [changelog writing and highlight guidance](changelog.md#write-about-what-people-can-do).
 
 ### 6. Register in `run.sh` (optional)
 
@@ -1301,7 +1344,7 @@ All build scripts are in `packages/registry/`. They serve as reference implement
 | libxkbregistry | `packages/registry/libxkbregistry/build-libxkbregistry.sh` | meson bypass | The `rxkb_*` half of libxkbcommon 1.7.0 (one TU against libxml2), split into its own package so adding it does not re-key libxkbcommon and cascade a rebuild through gtk3 and every compositor consumer. Waybar's `hyprland/language` module links it |
 | fmt / spdlog / jsoncpp | `packages/registry/{fmt,spdlog,jsoncpp}/build-*.sh` | cmake | Waybar's C++ base: fmt 11.2.0, spdlog 1.15.3 (`SPDLOG_FMT_EXTERNAL`), jsoncpp 1.9.6. No toolchain file — each passes `-DCMAKE_SYSTEM_NAME=Linux`, the `wasm32posix-{cc,c++}` wrappers, `-fwasm-exceptions` (now also the SDK's default for C++), and `CMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY` so cmake's compiler probe never links an executable. fmt carries one patch: `format.h` calls `malloc`/`free` without including `<cstdlib>`, which glibc provides transitively and libc++-on-musl does not |
 | waybar | `packages/registry/waybar/build-waybar.sh` | meson bypass | 0.14.0, the O2 gate's bar: core + the dependency-free compositor module families (hyprland, sway, river, dwl, niri, wayfire, wlr-taskbar) + `simpleclock`. The `is_linux` modules (battery, cpu, memory, systemd units) stay out — their headers are guarded on `__linux__`, which wasm32-unknown-unknown does not define, and nothing here serves `/proc`, `/sys` or logind. `src/glib-static-init.c` forces glib's initializer ahead of gobject's with a priority-101 constructor: upstream relies on shared-library load order for that, which a static link does not have |
-| FFmpeg | `packages/registry/ffmpeg/build-ffmpeg.sh` | custom configure | n9.0, unpatched: `--arch=wasm --target-os=none` (upstream knows wasm and its simd128 extension; `--target-os=none` makes configure probe everything instead of assuming the build machine's OS). Never `--disable-asm`, which also turns off simd128. `--disable-autodetect` keeps the dependency set equal to `depends_on`, and then needs `--enable-pthreads`, since threads are autodetected. The configure arguments compiled into the binaries name dependency prefixes symbolically (`ffmpeg_normalize_configuration`), so the build is the same on every machine. ffplay draws through SDL2's GLES2 renderer, so it needs GL: browser only |
+| FFmpeg | `packages/registry/ffmpeg/build-ffmpeg.sh` | custom configure | n9.0, unpatched: `--arch=wasm --target-os=none` (upstream knows wasm and its simd128 extension; `--target-os=none` makes configure probe everything instead of assuming the build machine's OS). Never `--disable-asm`, which also turns off simd128. `--disable-autodetect` keeps the dependency set equal to `depends_on`, and then needs `--enable-pthreads`, since threads are autodetected. The configure arguments compiled into the binaries name dependency prefixes symbolically (`ffmpeg_normalize_configuration`), so the build is the same on every machine. ffplay draws through SDL2's GLES2 renderer on `kandelo-gl`, so it needs a kgpu display machine (the ffplay and FFmpeg video computers); on any other machine `eglInitialize` fails with one `kandelo-gl:` diagnostic |
 
 ## Callback signatures across GLib and GTK dispatch
 

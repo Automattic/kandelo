@@ -424,7 +424,7 @@ function matchesProductSpecifier(specifier, entry) {
 export function isVfsSpecifier(specifier) {
   const clean = specifier.replace(/[?#].*$/, "");
   return clean === rootfsAlias ||
-    /(?:^|\/)[^/]*\.vfs(?:\.zst)?(?:-[A-Za-z0-9_-]+)?(?:\.zst)?$/.test(clean);
+    /(?:^|\/)[^/]*\.(?:kandelo-disk|vfs(?:\.zst)?(?:-[A-Za-z0-9_-]+)?(?:\.zst)?)$/.test(clean);
 }
 
 function checkRootfsAliasProjection(selected, sources) {
@@ -488,12 +488,18 @@ function checkBrowserDependencies({ runPath, catalog, selected }) {
   for (const productId of catalog.productIds) {
     const product = catalog.productById(productId);
     const packageNames = productPackageNames(product);
+    // The bootstrap CLI selects the wasm64 variant of a package with a
+    // trailing 64. Only the image's output stem can identify this target.
+    const [imagePackage] = product.output.split(".", 1);
+    const imageTarget = product.architecture === "wasm64" ? `${imagePackage}64` : imagePackage;
+    const bootstrapImage = new RegExp(`^[\\t ]*bootstrap_target[\\t ]+${escapeRegExp(imageTarget)}(?=\\s|$)`, "m");
     let matches = [...targetFunctions].filter(([target, functionName]) => {
       if (productId === "platform-rootfs" && target === "rootfs") return true;
       const body = functionBodies.get(functionName) ?? "";
       if (new RegExp(`\\bbootstrap_target[ \\t]+${escapeRegExp(productId)}(?=\\s|$)`, "m").test(body)) {
         return true;
       }
+      if (bootstrapImage.test(body)) return true;
       if (product.builder !== undefined && body.includes(product.builder)) return true;
       return packageNames.some((pkg) => {
         const pattern = escapeRegExp(pkg);
@@ -649,10 +655,10 @@ function checkPagesGallery({ catalog, galleryPath, pagesProducts, rosterPath }) 
   }
 }
 
-/** `nginx-vfs.vfs.zst` → `nginx`, `shell.vfs.zst` → `shell`, `rootfs.vfs` →
+/** `nginx-vfs.kandelo-disk` → `nginx`, `shell.kandelo-disk` → `shell`, `rootfs.vfs` →
  *  `rootfs`. The gallery scoping names the image, not the artifact file. */
 function vfsImageNameForOutput(output) {
-  return output.replace(/(?:-vfs)?\.vfs(?:\.zst)?$/u, "");
+  return output.replace(/(?:-vfs)?\.(?:kandelo-disk|vfs(?:\.zst)?)$/u, "");
 }
 
 function readGalleryRoster(rosterPath) {

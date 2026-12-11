@@ -1,5 +1,9 @@
 # Firefox ES100 structure-type hiding
 
+**Retired by the Rust GPU switch.** The workaround's code was deleted with
+the old GL stack (Rust GPU slice 8). The record below is kept as history;
+its paths name files that no longer exist.
+
 ## Defect
 
 The ES100 frontend in Playwright Firefox155.0 on macOS rejects a local
@@ -39,6 +43,8 @@ in both stages on Firefox155.0. Chromium153.0.8010.12 and WebKit26.6 accepted
 the original source. Every positive and negative control retained its expected
 result on all three engines. These are development builds; released browsers,
 Linux and Windows have not been checked.
+
+On 2026-12-04 the suite repro no longer reproduced on Playwright 1.65.2's Firefox 159.0 (build `firefox-1572`), macOS, in two runs. That is a development build, so the entry is only possibly retirable; a released Firefox must also stop reproducing before the status changes.
 
 ## Why this is not a Kandelo defect
 

@@ -1,58 +1,38 @@
 /**
- * The host's whole remaining byte job for the kernel-owned `/`: serve the
- * resources the `/` image does NOT carry.
+ * The host's remaining job for the kernel-owned `/`: resolve the resources
+ * the `/` image does NOT carry into bytes.
  *
  * The kernel owns the `/` tree and reads an image-backed file's content out of
- * the image itself, through its own KIFS reader. What is left over is one
- * shape — fetch from a host transport, serve positioned bytes, report `EAGAIN`
- * while the fetch is in flight — behind one import,
- * `host_fetch_deferred(uri, offset, dest)`.
+ * the image itself. A deferred file or lazy archive is named by the URI its
+ * image recorded; the kernel asks the host to resolve that reference
+ * (`host_resolve_resource`), and the host does so by whatever means it has —
+ * its fetcher may go through a CORS proxy, a closed asset store, a local file
+ * or a deployment's hashed paths. How to resolve an address is the host's
+ * business; WHICH address, and everything about the bytes once they exist —
+ * where they are kept, whether they match the image, when they are readable —
+ * is the kernel's (`runtime-core::resolved`).
  *
  * # One address, no kinds
  *
  * There used to be two kinds of deferred resource here, a URL-backed lazy file
- * addressed by its INODE and a lazy archive addressed by its image-assigned
- * ARCHIVE ID, and this module's real content was the two tables that turned
- * those numbers back into URLs. Those tables were a second author for where a
- * file's bytes live, with the image as the first: the image said a file was
- * deferred, and the host said where it actually came from. Nothing made the two
- * agree, and when they disagreed the kernel fetched bytes the image never
- * described — or, for an SDEF image, found an EMPTY table and fetched nothing
- * at all.
- *
- * A URI is a complete address, so the tables have no identity left to hold. The
- * kernel reads the address the image recorded and hands it over; this module
- * fetches it. A base file's blob and a lazy archive's raw bytes stop being
- * different requests, and the `kind` discriminator that distinguished them has
- * nothing left to discriminate.
- *
- * # What the host still decides, which is less than it looks
- *
- * How to fetch an address is the host's business — its fetcher may go through
- * a CORS proxy, a closed asset store, or a deployment's hashed paths. WHICH
- * address to fetch is not, and for a while a table here held both: alternate
- * URLs for an address, and a declared length to judge a mirror's answer by.
- *
- * An image records one URI per resource. Native metadata supplies transfer
- * bounds so the fetcher can stop oversized responses before retaining them.
- * Rust verifies content length and digest when materializing; its rejection
- * notification discards only that completed transport entry. A later explicit
- * read may fetch again. The host supplies no second filesystem or digest policy.
+ * addressed by its inode and a lazy archive addressed by an image-assigned
+ * archive id, and tables that turned those numbers back into URLs: a second
+ * author for where a file's bytes live, with the image as the first. A URI is
+ * a complete address, so the host holds no identity of its own: the kernel
+ * hands over the address the image recorded and this module resolves it.
  */
 
 import type { LazyDownloadEvent } from "./lazy-download-event";
 import type { DeferredByteProgress } from "./lazy-fetch-bytes";
 import { StorageMemoryBudget, StorageMetadataMap } from "./storage-memory-budget";
-import type { DeferredByteSource } from "./deferred-byte-spool";
+import { MAX_RESOLVED_STORE_IO_BYTES } from "./resolved-store";
 
-const EAGAIN = -11;
 const EIO = -5;
-const ENOENT = -2;
-const ENOSYS = -38;
 
 const deferredSignals = new WeakMap<Promise<void>, DeferredFetchSignal>();
 
-class DeferredFetchSignal {
+/** A one-shot settlement that bounded waiters can wait on. */
+export class DeferredFetchSignal {
   readonly promise: Promise<void>;
   private readonly waiters: StorageMetadataMap<number, () => void>;
   private resolve!: () => void;
@@ -157,182 +137,165 @@ function report(
 }
 
 /**
- * Build the `host_fetch_deferred` provider: fetch a URI, cache it, serve
- * positioned bytes of it.
- *
- * # A DUMB PIPE, and the table that used to sit in front of it
- *
- * This took a list of archives and built transport POLICY from it — which
- * alternate URLs may stand in for an address, and what length a mirror's
- * answer had to have to be believed. **Both halves had no producer left.** A
- * module-written image records ONE uri per archive, so there are no alternates
- * to list; and the length check was a weaker duplicate of the digest the
- * kernel verifies on materialization, which is the check that actually decides
- * whether the bytes are the right ones.
- *
- * So the pipe is what the name says: the kernel names an address, this fetches
- * it, caches it, and serves positioned bytes. It holds no opinion about which
- * resource an address names, because an address IS the identity — that is the
- * point of the kernel relaying the image's URI, and a table in front of the
- * pipe would be a place for a second opinion to live.
- *
- * `fetcher` is the exact transport already wired for lazy assets (closed-asset
- * fetcher, CORS-proxy fetcher, etc.); this module never invents its own. A
- * deployment that serves an image's addresses from another location maps
- * them before this pipe, where the kernel worker's address resolution
- * (`resolveImageOwnedLazyAsset` under the lazy-asset directory) already does
- * it.
- *
- * A fetch in flight is `EAGAIN` — the same answer the kernel's own byte source
- * gives, and the guest retry loop is already built for it. The fetcher applies bounded retries for transient transport failures.
- * Once those attempts are exhausted, this pipe retains `EIO`; retrying a
- * failed guest read never starts an unbounded new fetch.
+ * The kernel calls a resolution feeds (`kernel_resolve_*`). Each is one
+ * kernel entry, run on a later task of the kernel Worker and in order with
+ * the kernel's other ingress; each settles with 0 or a negated errno.
  */
-export function buildRootfsLazyWiring(
-  fetcher: (url: string, onProgress?: DeferredByteProgress) => Promise<Uint8Array | DeferredByteSource>,
+export interface ResolutionKernel {
+  /** The next resolved bytes, at most {@link MAX_RESOLVED_STORE_IO_BYTES}. */
+  resolveData(request: number, bytes: Uint8Array): Promise<number>;
+  /** The resolution restarts from its first byte. */
+  resolveRestart(request: number): Promise<number>;
+  /** The resolution ended (0, or a negated errno). */
+  resolveEnd(request: number, status: number): Promise<number>;
+}
+
+/** Deliver a resolution's bytes: `reset` restarts it, `write` appends. */
+export interface ResolutionSink {
+  reset(): Promise<void>;
+  write(bytes: Uint8Array): Promise<void>;
+}
+
+/**
+ * Resolve `uri` (at most `size` bytes) into `sink`, by whatever means the host
+ * has. `reload` bypasses caches: the kernel refused an earlier result. Resolves
+ * with the delivered length, or rejects with the transport failure.
+ */
+export type ResolveBytes = (
+  uri: string,
+  size: number,
+  reload: boolean,
+  sink: ResolutionSink,
+  onProgress: DeferredByteProgress,
+  signal: AbortSignal,
+) => Promise<number>;
+
+/** What the kernel's `host_resolve_*` imports reach. */
+export interface RootfsResolution {
+  /** Start resolving; 0, or a negated errno when it cannot start. */
+  resolve(request: number, uri: string, size: number, reload: boolean): number;
+  cancel(request: number): void;
+  /** The kernel refused resolved bytes of `uri`: report it to the operator. */
+  rejected(uri: string): void;
+}
+
+class ResolutionFailure extends Error {
+  constructor(readonly errno: number) { super(`kernel refused resolved bytes: errno ${-errno}`); }
+}
+
+/**
+ * The host half of deferred-resource resolution: moving bytes, nothing else.
+ *
+ * The kernel names a resource and asks for it (`host_resolve_resource`); this
+ * resolves it through `resolveBytes`, hands every byte to the kernel as it
+ * arrives, and reports how the transfer ended. Everything after that is the
+ * kernel's (`runtime-core::resolved`): it stores the bytes, checks them in its
+ * own background steps, and decides when they become readable. Checking is
+ * not this module's business at all; the kernel Worker runs those steps when
+ * the kernel asks (`host_kernel_wake`).
+ *
+ * Handing bytes over is bounded per task: each piece of at most
+ * {@link MAX_RESOLVED_STORE_IO_BYTES} is its own kernel entry on its own task,
+ * so a resource that arrives as one giant chunk is still copied in small
+ * pieces with other work between them.
+ * Progress belongs to the transfer, so reporting it stays here.
+ */
+export function buildRootfsResolution(
+  resolveBytes: ResolveBytes,
+  kernel: () => ResolutionKernel,
   onProgress?: DeferredProgress,
-  metadataBudget = new StorageMemoryBudget(),
 ): {
-  deferredProvider: (
-    uri: string,
-    offset: bigint,
-    dest: Uint8Array,
-  ) => number;
-  /**
-   * A promise that settles the next time a fetch in flight settles, or `null`
-   * when none is in flight. See {@link DeferredFetchSettled}.
-   */
-  whenFetchSettles: DeferredFetchSettled;
-  discardDeferred: (uri: string) => void;
+  resolution: RootfsResolution;
+  /** Whether any transfer is in flight. */
+  inFlight: () => boolean;
   dispose: () => void;
 } {
-  type Slot =
-    | { state: "pending" }
-    | { state: "ready"; bytes: Uint8Array | DeferredByteSource }
-    | { state: "failed"; errno: number };
-  const slots = new StorageMetadataMap<string, Slot>(metadataBudget);
-  // One promise per fetch in flight, removed once its slot has left
-  // `pending`. Each resolves only after the slot is updated, so a reader that
-  // awaited it and retries sees the new state rather than EAGAIN again.
-  let inFlight: StorageMetadataMap<string, Promise<void>>;
-  try { inFlight = new StorageMetadataMap(metadataBudget); }
-  catch (error) { slots.dispose(); throw error; }
+  const transfers = new Map<number, AbortController>();
   let disposed = false;
-  let settlement: DeferredFetchSignal | null = null;
-  const whenFetchSettles: DeferredFetchSettled = () => {
-    if (inFlight.size === 0) return null;
-    settlement ??= new DeferredFetchSignal(metadataBudget);
-    return settlement.promise;
-  };
+  const end = (request: number, status: number, when: string): Promise<void> =>
+    kernel().resolveEnd(request, status).then(() => undefined, (error: unknown) => {
+      console.error(`Deferred resolution could not be ended ${when}`, error);
+    });
 
-  const deferredProvider = (
-    uri: string,
-    offset: bigint,
-    dest: Uint8Array,
-  ): number => {
-    // An empty address is the kernel telling us the image declared none. There
-    // is no table to guess from, and guessing would make the host a second
-    // author of where bytes live, so it is a refusal rather than a lookup.
-    if (disposed || uri === "") return EIO;
-
-    const slot = slots.get(uri);
-    if (slot === undefined) {
-      let complete!: () => void;
-      const pending = new Promise<void>(resolve => { complete = resolve; });
-      try {
-        slots.set(uri, { state: "pending" });
-        inFlight.set(uri, pending);
-      } catch (error) {
-        slots.delete(uri);
-        return deferredErrno(error);
-      }
-      const base = {
-        id: uri,
-        // ONE KIND, because the pipe cannot tell and will not guess. What
-        // reaches this function is an address and nothing else:
-        // `host_fetch_deferred(uri, offset, dest)` carries no kind, and the
-        // kernel that knows does not send one.
-        //
-        // The field stays because `LazyDownloadEvent` is a shared protocol the
-        // session library (`web-libs/kandelo-session`) consumes; whether it
-        // should carry a kind at all is an open question for that library.
-        // Its one consumer, `lazyDownloadAssetLabel`, already ends at the URL
-        // for both values, because the host has no path to offer either.
-        kind: "file" as const,
-        url: uri,
-      };
-      report(onProgress, { ...base, status: "started", loadedBytes: 0 });
-      const settled = fetchDeferred(uri, fetcher, (loadedBytes, totalBytes) => {
-        if (disposed) return;
-        report(onProgress, { ...base, status: "progress", loadedBytes, totalBytes });
-      }).then((bytes) => {
-        if (disposed) return;
-        if (bytes === undefined) {
-          slots.set(uri, { state: "failed", errno: EIO });
-          report(onProgress, {
-            ...base,
-            status: "error",
-            loadedBytes: 0,
-            error: `fetching ${uri} did not return usable bytes`,
-          });
-          return;
+  const resolve = (request: number, uri: string, size: number, reload: boolean): number => {
+    if (disposed) return EIO;
+    if (uri === "" || !Number.isSafeInteger(size) || size < 0 || transfers.has(request)) return EIO;
+    const controller = new AbortController();
+    const { signal } = controller;
+    transfers.set(request, controller);
+    const base = { id: uri, kind: "file" as const, url: uri };
+    report(onProgress, { ...base, status: "started", loadedBytes: 0 });
+    let delivered = false;
+    const sink: ResolutionSink = {
+      // A retry restarts the kernel's count; before any bytes there is none.
+      reset: async () => {
+        if (!delivered) return;
+        const result = await kernel().resolveRestart(request);
+        if (result < 0) throw new ResolutionFailure(result);
+        delivered = false;
+      },
+      write: async (bytes) => {
+        for (let at = 0; at < bytes.byteLength; at += MAX_RESOLVED_STORE_IO_BYTES) {
+          if (signal.aborted) throw signal.reason;
+          delivered = true;
+          const result = await kernel().resolveData(request, bytes.subarray(at, at + MAX_RESOLVED_STORE_IO_BYTES));
+          if (result < 0) throw new ResolutionFailure(result);
         }
-        slots.set(uri, { state: "ready", bytes });
-        report(onProgress, {
-          ...base,
-          status: "complete",
-          loadedBytes: bytes instanceof Uint8Array ? bytes.byteLength : bytes.length,
-        });
-      }, (reason: unknown) => {
-        if (disposed) return;
-        slots.set(uri, { state: "failed", errno: deferredErrno(reason) });
-        // Keep the real transport/decoder cause alongside its precise errno.
-        const detail = reason instanceof Error ? reason.message : String(reason);
-        report(onProgress, { ...base, status: "error", loadedBytes: 0,
-          error: `fetching ${uri} failed: ${detail}` });
-      }).finally(() => {
-        inFlight.delete(uri);
-        if (disposed && inFlight.size === 0) inFlight.dispose();
-        const signal = settlement;
-        settlement = null;
-        signal?.complete();
-        complete();
-      });
-      void settled.catch(error => console.error("Deferred transport completion failed", error));
-      return EAGAIN;
-    }
-    if (slot.state === "pending") return EAGAIN;
-    if (slot.state === "failed") return slot.errno;
-
-    const at = Number(offset);
-    if (!Number.isSafeInteger(at) || at < 0) return EIO;
-    if (!(slot.bytes instanceof Uint8Array)) {
-      try { return slot.bytes.readAt(at, dest); } catch (error) { return deferredErrno(error); }
-    }
-    if (at >= slot.bytes.byteLength) return 0; // end of resource
-    const n = Math.min(dest.byteLength, slot.bytes.byteLength - at);
-    dest.set(slot.bytes.subarray(at, at + n));
-    return n;
+      },
+    };
+    const progress: DeferredByteProgress = (loadedBytes, totalBytes) => {
+      if (!signal.aborted) report(onProgress, { ...base, status: "progress", loadedBytes, totalBytes });
+    };
+    // WHY: a transfer stays in flight until the kernel has taken its outcome.
+    // A reader that gets EAGAIN in between then waits for the kernel's
+    // settlement instead of a fixed timer (`DeferredFetchSettled`).
+    const finish = async (status: number | null): Promise<void> => {
+      if (status !== null) await end(request, status, "after its transfer");
+      if (transfers.get(request) === controller) transfers.delete(request);
+    };
+    void resolveBytes(uri, size, reload, sink, progress, signal).then(async (length) => {
+      if (signal.aborted) return;
+      await finish(0);
+      report(onProgress, { ...base, status: "complete", loadedBytes: length });
+    }, async (reason: unknown) => {
+      if (signal.aborted) return;
+      // The kernel already failed a resolution it refused itself.
+      await finish(reason instanceof ResolutionFailure ? null : deferredErrno(reason));
+      const detail = reason instanceof Error ? reason.message : String(reason);
+      report(onProgress, { ...base, status: "error", loadedBytes: 0, error: `fetching ${uri} failed: ${detail}` });
+    }).catch((error: unknown) => {
+      console.error("Deferred resolution completion failed", error);
+    });
+    return 0;
   };
-
-  const discardDeferred = (uri: string): void => {
-    // Only native validation can reject a completed transfer. Pending and
-    // terminal transport failures retain their original bounded policy.
-    const slot = slots.get(uri);
-    if (!disposed && slot?.state === "ready") {
-      slots.delete(uri);
-      report(onProgress, { id: uri, kind: "file", url: uri, status: "error",
-        loadedBytes: slot.bytes instanceof Uint8Array ? slot.bytes.byteLength : slot.bytes.length,
-        error: "Native VFS rejected the transfer: size or SHA-256 mismatch" });
-    }
+  const cancel = (request: number): void => {
+    const controller = transfers.get(request);
+    transfers.delete(request);
+    controller?.abort(new Error("The kernel no longer needs this resource"));
+  };
+  const rejected = (uri: string): void => {
+    // WHY: libraries may recover from EIO with missing fonts or data. Native
+    // integrity rejection must be visible to the operator, not a successful
+    // download followed by silent degradation.
+    report(onProgress, { id: uri, kind: "file", url: uri, status: "error", loadedBytes: 0,
+      error: "Native VFS rejected the transfer: size or SHA-256 mismatch" });
   };
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
-    slots.dispose();
-    if (inFlight.size === 0) inFlight.dispose();
+    const open = [...transfers];
+    transfers.clear();
+    for (const [request, controller] of open) {
+      controller.abort(new Error("Deferred transport is closing"));
+      // WHY: an aborted transfer reports nothing itself, and the kernel would
+      // keep answering EAGAIN for it. A reader waiting on it, such as an exec
+      // admitted before shutdown, would then hold the machine's graceful
+      // teardown until its own backstop expired. Ending it here gives that
+      // reader its terminal error, as any other failed transfer does.
+      void end(request, EIO, "at close");
+    }
   };
-  return { deferredProvider, whenFetchSettles, discardDeferred, dispose };
+  return { resolution: { resolve, cancel, rejected }, inFlight: () => transfers.size > 0, dispose };
 }
 
 /**
@@ -375,23 +338,4 @@ export async function waitForDeferredFetch(
   } finally {
     clearTimeout(timer);
   }
-}
-
-/**
- * Fetch the address, preserving transport failure for errno and diagnostics.
- *
- * ONE ADDRESS, NO ALTERNATES. This walked a transport list and compared each
- * answer's length against a declared size, trying the next on a mismatch.
- * Neither half has a producer: an image records one uri per archive, and the
- * bytes are checked against the image's DIGEST by the kernel when it
- * materializes them — which is a real check, where a length is only a hint
- * that happens to be cheap.
- */
-async function fetchDeferred(
-  uri: string,
-  fetcher: (url: string, onProgress?: DeferredByteProgress) => Promise<Uint8Array | DeferredByteSource>,
-  onProgress: DeferredByteProgress,
-): Promise<Uint8Array | DeferredByteSource | undefined> {
-  // Preserve the actual rejection for the provider's diagnostic.
-  return fetcher(uri, onProgress);
 }

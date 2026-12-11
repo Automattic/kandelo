@@ -67,6 +67,56 @@ allocations are reported separately. The default guard is 16 GiB and the
 per-process deadline is 30 minutes. These subsystem measurements do not measure
 package build time or Node/browser application performance.
 
+## Program workloads
+
+Use `xtask perf-program` for a local Wasm executable or a named package
+workload. Use a fixture image with the workload's dependencies and guest
+inputs embedded. The runner stages each executable at its guest path and
+starts each sample with fresh guest state. Image staging and machine boot
+are outside the timer. Run inside `scripts/dev-shell.sh bash`.
+
+```bash
+host_target="$(rustc -vV | awk '/^host:/ {print $2}')"
+cargo run -q -p xtask --target "$host_target" -- perf-program \
+  --image ./test-rootfs.kandelo-disk --program ./build/tool.wasm \
+  --guest-path /usr/bin/tool --variant candidate=./build/tool-next.wasm \
+  --rounds 12 -- /usr/bin/tool /fixtures/input.dat
+```
+
+The runner defaults to the Node host. Use `--host browser` for the browser
+host and `--browser-runtime chromium|firefox|webkit` to select its runtime
+(default Chromium). The kernel comes from the binary resolver and the
+image writer comes from `local-binaries/kandelo_image_module32.wasm`.
+Use `--kernel` and `--image-writer` to select exact fixture artifacts.
+
+A package can declare workloads in `benchmarks.toml` beside its recipe.
+Specify the affected outputs, their guest paths, the guest argv and the
+expected result. An optional `fixture_dir` is installed at `/fixtures`.
+The declaration is portable across hosts and browser runtimes.
+See [the Bash workload](../packages/registry/bash/benchmarks.toml).
+
+```bash
+cargo run -q -p xtask --target "$host_target" -- perf-program \
+  --package bash --output bash.wasm --workload subshells \
+  --image ./test-rootfs.kandelo-disk --program ./bash.wasm
+```
+
+`xtask audit-fork-optimization` runs matching package workloads
+against its baseline and candidates after measuring their binaries.
+Use `KANDELO_PERF_IMAGE`, `KANDELO_PERF_KERNEL` and
+`KANDELO_PERF_IMAGE_WRITER` to select exact fixtures. Set
+`KANDELO_PERF_HOST` and `KANDELO_PERF_BROWSER_RUNTIME` to select the
+environment, and `KANDELO_PERF_ROUNDS` to set the round count. The audit
+reports missing fixture artifacts as skips. Guest correctness failures on
+the selected host or runtime fail the workload.
+
+The runner prints a fresh gitignored `.scratch/perf/` directory by
+default. Use `--out-dir` to choose a new directory. The fork audit uses
+`perf/` beneath its output directory. Each workload records artifact
+hashes, environment, median time and per-round samples with guest output.
+The runner interleaves variants across rounds and treats timing as
+measurement evidence. A sample with a wrong result fails the run.
+
 ## Syscall Profiler
 
 The host runtime includes a built-in syscall profiler that measures every syscall handled by the kernel worker. It is zero-cost when disabled — no data structures are allocated and no timing code runs.
@@ -169,18 +219,17 @@ Some suites require additional binaries:
 | `mariadb-aria`, `mariadb-innodb` | wasm32 MariaDB programs; MariaDB VFS image for browser |
 | `mariadb-aria-64`, `mariadb-innodb-64` | wasm64 MariaDB programs; wasm64 MariaDB VFS image for browser |
 
-The standalone MariaDB benchmark images are not selected by ordinary browser
-product setup. Prepare both architectures through the package resolver:
+Prepare the browser application images through the local build graph. The
+MariaDB images are test fixtures. Build both architectures so the browser
+runner can resolve and verify them alongside WordPress:
 
 ```bash
-scripts/dev-shell.sh bash -c '
-  target="$(rustc -vV | sed -n "s/^host: //p")"
-  for arch in wasm32 wasm64; do
-    cargo run -q -p xtask --target "$target" -- build-deps resolve \
-      mariadb-vfs --arch "$arch" --binaries-dir "$PWD/binaries" || exit
-  done
-'
+./run.sh build wp-vfs mariadb-vfs mariadb64-vfs
 ```
+
+These targets publish the images through the same SourceOnly projection. For
+Node-only runs, `./run.sh build php mariadb mariadb64` supplies the executables
+for the WordPress and database suites.
 
 Browser benchmark extraction completes positive short reads in at most
 64 KiB windows and fails on premature EOF or invalid progress. The returned
@@ -225,8 +274,8 @@ excludes runtime-owned `wp-content/database` state and `wp-content/debug.log`.
 Resolver-selected paths are retained alongside the logical artifact names;
 browser VFS evidence reflects the public asset that the benchmark page selects
 first. Kernel fingerprints use the same policy-aware binary resolver as each
-host. Node rootfs evidence records which of the runtime's `rootfs.vfs.zst` then
-`programs/rootfs.vfs.zst` fallback requests won, and is required for the
+host. Node rootfs evidence records which of the runtime's `rootfs.kandelo-disk` then
+`programs/rootfs.kandelo-disk` fallback requests won, and is required for the
 `syscall-io` and established `process-lifecycle` suites that boot that default
 image. The Node `spawn-scratch` suite supplies both of its executables and
 explicitly uses an empty VFS, so it neither resolves nor records a rootfs.
@@ -518,26 +567,9 @@ environment (for example, both under `scripts/dev-shell.sh`, which sets its own
 
 ### Building All Suite Prerequisites
 
-To run the complete benchmark suite, build all prerequisites in order:
-
-```bash
-# 1. SDK toolchain (required by all application suites)
-scripts/dev-shell.sh bash -lc 'cd sdk && npm link'
-
-# 2. Base benchmark programs (syscall-io, process-lifecycle, spawn-scratch)
-scripts/dev-shell.sh bash scripts/build-programs.sh
-
-# 3. Erlang/OTP
-scripts/dev-shell.sh bash packages/registry/erlang/build-erlang.sh
-
-# 4. PHP + WordPress (PHP build includes SQLite, zlib, OpenSSL, libxml2)
-scripts/dev-shell.sh bash packages/registry/php/build-php.sh
-# Download WordPress into packages/registry/wordpress/wordpress/
-
-# 5. MariaDB
-scripts/dev-shell.sh bash packages/registry/mariadb/build-mariadb.sh          # wasm32
-scripts/dev-shell.sh bash packages/registry/mariadb/build-mariadb.sh --wasm64 # wasm64 (optional)
-```
+Follow the [prerequisites](#prerequisites) in each comparison checkout. For
+both hosts, prepare the unpacked WordPress tree for Node and the verified
+application images for the browser.
 
 ### Running the Complete Suite for Performance Work
 

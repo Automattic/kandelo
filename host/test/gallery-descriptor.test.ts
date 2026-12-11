@@ -74,7 +74,7 @@ describe("gallery descriptor profiles", () => {
     const base = descriptorFixture();
     const item = {
       ...galleryFixture("custom", ["bash", "-l", "-i"]),
-      vfsImageUrl: "https://cdn.example.test/custom.vfs.zst",
+      vfsImageUrl: "https://cdn.example.test/custom.kandelo-disk",
     };
 
     const descriptor = descriptorFromGalleryItem(item, base);

@@ -1,0 +1,5 @@
+**Run PHP 8.5.13.** The PHP package and its documentation now build from the
+PHP 8.5.13 release. A script that puts an attribute on a constant, such as
+`#[Deprecated] const X = 4;`, keeps the attribute when PHP loads the script
+from the OPcache file cache. With PHP 8.5.12, a later process lost the
+attribute or stopped.

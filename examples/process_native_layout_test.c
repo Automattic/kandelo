@@ -586,25 +586,20 @@ static int test_statfs_layout(void)
 	return 0;
 }
 
-static int test_sysinfo_layout(void)
+static int test_sysinfo_does_not_write_unsupported_result(void)
 {
 	struct sysinfo info;
-	size_t index;
 
 	memset(&info, 0xa5, sizeof(info));
-	if (sysinfo(&info) < 0) {
-		perror("sysinfo");
+	errno = 0;
+	if (sysinfo(&info) != -1 || errno != ENOSYS) {
+		fprintf(stderr, "sysinfo did not report unsupported accounting\n");
 		return 1;
 	}
-	if (info.uptime != 1 || info.totalram != 512UL * 1024 * 1024 ||
-	    info.freeram != 256UL * 1024 * 1024 || info.procs != 1 ||
-	    info.mem_unit != 1) {
-		fprintf(stderr, "sysinfo native output has invalid fields\n");
-		return 1;
-	}
-	for (index = 0; index < sizeof(info.__reserved); index++) {
-		if (info.__reserved[index] != 0) {
-			fprintf(stderr, "sysinfo reserved bytes were not zeroed\n");
+	const unsigned char *bytes = (const unsigned char *)&info;
+	for (size_t index = 0; index < sizeof(info); index++) {
+		if (bytes[index] != 0xa5) {
+			fprintf(stderr, "sysinfo wrote to the result on failure\n");
 			return 1;
 		}
 	}
@@ -621,7 +616,7 @@ int main(void)
 	    test_mqueue_layouts() ||
 	    test_mqueue_sigval_layout() ||
 	    test_statfs_layout() ||
-	    test_sysinfo_layout())
+	    test_sysinfo_does_not_write_unsupported_result())
 		return 1;
 
 	puts("PROCESS NATIVE LAYOUTS PASSED");

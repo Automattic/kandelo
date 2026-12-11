@@ -3,6 +3,7 @@ export const guestCompilerCases = [
   {
     name: "int-main",
     compiler: "cc",
+    alias: "clang",
     extension: "c",
     args: "",
     exitCode: 0,
@@ -66,11 +67,20 @@ int main(void) {
   {
     name: "cpp-main",
     compiler: "c++",
+    alias: "clang++",
     extension: "cpp",
     args: "",
     exitCode: 0,
     output: "guest C++ main OK:42",
-    source: '#include <cstdio>\nint main() { std::printf("guest C++ main OK:%d\\n", 42); return 0; }\n',
+    // Allocation exercises the SDK's default C++ runtime linkage.
+    source: `#include <cstdio>
+int main() {
+  int *answer = new int(42);
+  std::printf("guest C++ main OK:%d\\n", *answer);
+  delete answer;
+  return 0;
+}
+`,
   },
   {
     name: "cpp-entropy",
@@ -97,7 +107,11 @@ int main() {
   },
 ] as const;
 
-export function guestCompileCommand(sample: typeof guestCompilerCases[number]): string {
+export function guestCompileCommand(
+  sample: typeof guestCompilerCases[number],
+  compiler: "cc" | "c++" | "clang" | "clang++" = sample.compiler,
+  output: string = sample.name,
+): string {
   const library = 'librarySource' in sample
     ? "cat > /tmp/compiler-answer.c <<'KANDELO_LIBRARY'\n" + sample.librarySource +
       "KANDELO_LIBRARY\n" +
@@ -109,6 +123,6 @@ export function guestCompileCommand(sample: typeof guestCompilerCases[number]): 
     : "";
   return library + `cat > /tmp/${sample.name}.${sample.extension} <<'KANDELO_SOURCE'\n` +
     sample.source + "KANDELO_SOURCE\n" +
-    `${sample.compiler} /tmp/${sample.name}.${sample.extension} -o /tmp/${sample.name}` +
+    `${compiler} /tmp/${sample.name}.${sample.extension} -o /tmp/${output}` +
     ('librarySource' in sample ? " /tmp/libcompiler-answer.a" : "");
 }

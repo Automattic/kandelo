@@ -1,0 +1,1 @@
+**Find files on host directory mounts faster.** A guest `stat` of a file seven directories down an `extraMounts` directory took about 14 ms and now takes about 2 ms, measured on a busy Apple Silicon Mac. Each lookup re-checked every directory of the host path, and read filesystem statistics again, for every directory of the guest path.

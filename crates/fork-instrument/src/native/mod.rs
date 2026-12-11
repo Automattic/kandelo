@@ -12,9 +12,10 @@ mod analysis;
 mod instrument;
 mod metadata;
 pub(crate) mod reports;
-pub use analysis::analyze;
+pub use analysis::{analyze, participates};
 pub use instrument::{
-    Artifact, Limits, instrument, instrument_with_debug, instrument_with_optional_debug, validate,
+    Artifact, Limits, instrument, instrument_side_module_with_storage, instrument_with_debug,
+    instrument_with_optional_debug, validate,
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -43,6 +44,9 @@ pub struct Analysis<'a> {
     pub reaching: ReachingPlan,
     pub boundaries: BTreeSet<u32>,
     pub decision: Decision,
+    /// The SDK continuation provider of a pre-lowered module, instrumented
+    /// together with the fork closure.
+    pub combined: Option<crate::streaming::combined::CombinedSource>,
 }
 
 impl<'a> Analysis<'a> {
@@ -60,6 +64,7 @@ impl<'a> Analysis<'a> {
                 shared_codecs: true,
                 boundaries: self.boundaries,
                 side_module: self.decision.side_module,
+                combined: self.combined,
                 ..Default::default()
             },
             limits,

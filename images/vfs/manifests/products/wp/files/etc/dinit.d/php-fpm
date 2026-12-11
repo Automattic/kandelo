@@ -1,0 +1,8 @@
+type = process
+command = /usr/sbin/php-fpm -y /etc/php-fpm.conf -c /etc/php.ini --nodaemonize
+env-file = /etc/dinit.d/env
+depends-on = wp-config-init
+depends-on = smtp-capture
+depends-on = wordpress-secrets
+restart = false
+logfile = /var/log/php-fpm.log

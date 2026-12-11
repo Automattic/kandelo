@@ -45,7 +45,14 @@ wasm32posix-cargo build --release                # just build
 The wrapper assembles the private sysroot (including the prebuilt
 `std`) on first use, selects the target by name, sets the `RUSTC`
 wrapper and the musl-time64 env var, and fork-instruments any output
-that uses fork (e.g. `std::process`). The manual flow below is what it automates.
+that uses fork (e.g. a `std::process` command that needs `pre_exec`). The manual flow below is what it automates.
+
+The wrapper also builds a project's registry `libc` and `psm` as the SDK's
+Kandelo ports, without changing its `Cargo.toml` or `Cargo.lock` (see
+[SDK-owned crate ports](#sdk-owned-crate-ports)). It points the `cc`
+crate's C, C++ and archiver tools for the Kandelo target at the SDK's
+drivers (`CC_`, `CXX_`, `AR_` and `CXXSTDLIB_wasm32_unknown_kandelo_std`)
+unless the caller sets one for that target.
 
 ## Building a full-`std` program (bin crate)
 
@@ -83,6 +90,30 @@ all work. See `programs/rust/std-hello/`.
 
 ## Porting Rust dependencies
 
+### Optional unwinding profile for native guest libraries
+
+The default target remains `panic = "abort"`. A private sysroot build may set
+`CARGO_PROFILE_RELEASE_PANIC=unwind`; the sysroot builder fingerprints that choice,
+selects the matching original Rust panic runtime, and records the strategy in its
+private target specification. Use a separate `KANDELO_RUST_DIR` for that profile.
+The abort test harness keeps its existing subprocess isolation; the unwinding
+profile uses the normal Rust test harness.
+
+Kandelo selects Rust's original Wasm unwinder instead of an external Unix
+`libunwind`. The unwinding profile also needs the explicit exception-handling
+target feature and modern Wasm EH lowering. PIC flags must apply to std and its
+consumer alike and remain part of their build identity. A linked library must
+expose its intended C ABI and retain its real C-runtime imports in the executable;
+the SDK honors `--no-export-dynamic` and keeps the real `fork` service for `-ldl`
+programs so normal instrumentation can provide the loader's activation owner.
+This does not relax side-module admission or select a broader fork profile.
+
+A standalone shared-library diagnostic has caught an intentional Rust panic,
+run its stack destructor, unloaded and exited on Node, Chromium, Firefox and
+WebKit separately. The ordinary Rust std suite also passes with abort-on-panic.
+These checks do not qualify arbitrary Rust libraries, worker TLS retirement,
+fork replicas, allocation failures or a JavaScript consumer's error mapping.
+
 Compiling `std` does not make every crate recognize a new operating system.
 Separate target-selection failures from missing runtime behavior before
 changing a dependency. The full target reports `target_os = "kandelo"`,
@@ -98,6 +129,19 @@ even though Kandelo implements descriptor duplication. Non-Kandelo wasm32
 targets retain that fallback. The patch participates in the sysroot input
 digest and package cache identity. `std-boundaries` exercises descriptor
 lifetimes, shared offsets and positioned I/O through the ordinary SDK.
+
+`std::process::Command` starts children with Kandelo's `posix_spawn`, which
+creates them without fork. Upstream std only does that on a fixed list of
+targets; the patch adds Kandelo. A command that sets `PATH` for a bare program
+name is resolved against the child's `PATH`, as `execvp` would after fork.
+Commands that `posix_spawn` cannot express (`pre_exec`, `uid`, `gid`, `groups`,
+`chroot`) still fork, so a program that uses `std::process` still imports
+`kernel_fork` and is fork-instrumented. Building std and the program with
+`--cfg kandelo_spawn_only` removes that fallback: those commands then fail
+with `ErrorKind::Unsupported`, and the program needs no fork instrumentation.
+The `rustc` package builds the compilers that way. `programs/rust/spawn-demo`
+checks both builds on Node (`host/test/rust-std-spawn.test.ts`) and in
+browsers (`apps/browser-demos/test/rust-std-spawn.spec.ts`).
 
 ### Diagnose the first failing crate
 
@@ -155,6 +199,56 @@ the upstream portability issue and retain the crate's runtime contract.
 Carry narrow changes suitable for upstream review; do not replace an event
 backend merely to avoid implementing an API Kandelo already exposes.
 
+#### SDK-owned crate ports
+
+Some crates need the same Kandelo port in every package that locks them.
+Those patches live in `sdk/rust/crate-patches/<crate>-<exact-version>.patch`,
+with the same headers as package patches. The helper applies each one
+whose version the package's `Cargo.lock` selects, together with the
+package's own patches. Once the SDK ports a crate at one version, a lockfile
+that selects another version of it fails the build until that version is
+ported too. A package must not carry its own copy of an SDK-owned patch.
+
+`psm` is ported this way. It switches `stacker`'s stack segments, and on
+Kandelo a stack switch must move the thread's shadow-stack window with
+`__stack_pointer` (see the
+[SDK guide](../../docs/sdk-guide.md#why-an-8-mib-main-thread-stack)).
+Upstream `psm` moves only the pointer, so the first switch raises `SIGSEGV`.
+`stacker` cannot read the stack limit on Kandelo, so every `maybe_grow`
+switches on its outermost call. Registry packages through this helper get the port.
+librsvg's own environment script does not apply them; its lockfile does not
+select `psm`.
+
+`libc` is ported the same way, from `sdk/rust/libc-upstream` and
+`sdk/rust/libc-kandelo.patch`: upstream `libc` has no Kandelo module, so a
+registry `libc` fails to build. The patch header explains the port and its
+exit condition, upstream recognition of a Kandelo tier-3 target.
+
+User projects get both ports from `wasm32posix-cargo` and the in-guest
+`cargo` (`sdk/guest-rust/src/sdk_crates.rs`). For `build`, `run`, `check`,
+`test`, `bench`, `doc`, `rustc`, `rustdoc` and `clippy`, they:
+
+1. resolve the project with `cargo metadata`, which updates or checks its
+   `Cargo.lock` as the build would, honoring `--locked`, `--frozen` and
+   `--offline`;
+2. for each crates.io `libc` 0.2 or `psm` in the graph for the build
+   target, select the port: the SDK's `libc`, or a copy of the locked
+   `psm` source with its port applied, under
+   `<target-dir>/kandelo-sdk-crates/`;
+3. copy `Cargo.lock` there, move its `libc` to the port's version and its
+   `psm` to the patched copy, and build with `resolver.lockfile-path`
+   pointing at that copy.
+
+The project's `Cargo.toml` and `Cargo.lock` never change, and plain
+`cargo` outside the SDK builds the upstream crates. A project that patches
+`libc` or `psm` itself, or takes them from Git or a path, keeps its own.
+Two cases fail with an explanation: a locked `psm` version without a port
+here, and dependencies that require a newer `libc` than the port. Set
+`KANDELO_RUST_SDK_CRATES=0` to build with the registry crates instead;
+registry `libc` then fails to build. The guest has no `patch` program, so
+its `cargo` applies the ports with a strict built-in applier. The SDK
+installs the guest's ports under `/usr/share/kandelo/rust-sdk/crates/`.
+
 The helper keeps patched path dependencies below the staged application's
 workspace root and the libc fork inside the private Rust sysroot. It excludes
 the `.kandelo-rust`, `.kandelo-patched-crates`, and `.kandelo-vendor` directory
@@ -196,3 +290,22 @@ Exercise delayed work too. Rust's timed parking uses absolute
 `FUTEX_WAIT_BITSET` deadlines, while musl commonly uses relative `FUTEX_WAIT`
 timeouts. A working mutex or first message does not prove either timed
 parking or subsequent timer-driven file chunks work.
+
+### Linking Rust static libraries with an embedded Rust runtime
+
+The Kandelo std port marks Rust's existing Wasm `rust_eh_personality` abort
+helper as a weak fallback. This permits a guest executable to link a Kandelo
+Rust static library alongside an embedded engine built with Rust's standard
+Wasm target, without two strong definitions of that same compiler helper.
+The original helper body remains unchanged. Rust's actual Wasm exception
+handling uses `__gxx_wasm_personality_v0`, which this change does not alter.
+Panic strategy, allocation, syscall and exception behavior remain governed by
+the selected original runtimes; this is not a general license to combine
+incompatible Rust ABIs.
+
+The Node-port cleanup keeps that annotation provisionally. A single shared
+Rust standard-library/panic owner has not been established for the engine's
+standard Wasm target and the Kandelo adapter target. Link success does not
+qualify that combination. Retiring the annotation requires a concrete shared
+SDK runtime design, exact panic/exception/allocator ownership and qualification;
+changing the target/sysroot or panic ABI requires separate review.

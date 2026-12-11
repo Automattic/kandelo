@@ -1,3 +1,5 @@
+import type { MouseInputPacket } from "./input/input-source.js";
+import type { TrustedMemoryGroupOptions } from './grouped-session-runtime';
 import type { ProcessGenerationEventMessage } from "./kernel-protocol-shared";
 import type {
   ExchangeNotificationsMessage,
@@ -17,13 +19,16 @@ export type {
   SignalProcessMessage,
   GetForkCountRequestMessage,
   GetKernelMemoryPagesRequestMessage,
+  GetMemoryGroupUsageRequestMessage,
   GetStorageMetadataMemoryUsageRequestMessage,
   GetWasmModuleCacheStatsRequestMessage,
+  RestartGpuRequestMessage,
+  GetGpuStatusRequestMessage,
+  GpuDeviceStateMessage,
   EnumProcsRequestMessage,
   ReadProcMapsRequestMessage,
   SetSyscallTraceMessage,
   DrainSyscallTraceMessage,
-  KmsAttachCanvasMessage,
   KmsAttachStatsMessage,
   InitErrorMessage,
   KernelFatalMessage,
@@ -57,18 +62,22 @@ export type {
   RemoteNetworkHostMessage,
   RemoteNetworkJoinMessage,
   RemoteNetworkLeaveMessage,
+  HostTcpServiceAddMessage,
 } from "./kernel-protocol-shared";
 import type {
   SignalProcessMessage,
   GetForkCountRequestMessage,
   GetKernelMemoryPagesRequestMessage,
+  GetMemoryGroupUsageRequestMessage,
   GetStorageMetadataMemoryUsageRequestMessage,
   GetWasmModuleCacheStatsRequestMessage,
+  RestartGpuRequestMessage,
+  GetGpuStatusRequestMessage,
+  GpuDeviceStateMessage,
   EnumProcsRequestMessage,
   ReadProcMapsRequestMessage,
   SetSyscallTraceMessage,
   DrainSyscallTraceMessage,
-  KmsAttachCanvasMessage,
   KmsAttachStatsMessage,
   InitErrorMessage,
   KernelFatalMessage,
@@ -102,6 +111,7 @@ import type {
   RemoteNetworkHostMessage,
   RemoteNetworkJoinMessage,
   RemoteNetworkLeaveMessage,
+  HostTcpServiceAddMessage,
 } from "./kernel-protocol-shared";
 
 /**
@@ -172,7 +182,7 @@ export interface InitMessage {
   kernelWasmBytes: ArrayBuffer;
   /**
    * Decoded VFS image bytes (a `KandeloImageFs.saveImage()` result, or a
-   * zstd-decoded `.vfs.zst`). The kernel worker hands them to the kernel,
+   * zstd-decoded `.kandelo-disk`). The kernel worker hands them to the kernel,
    * which parses the image and owns `/`; an imported image's seal is checked
    * by the verified image-mount resolver first. No VFS buffer is shared with
    * the main thread. Demos that need `/etc/{passwd,group,hosts,services}` bake
@@ -183,8 +193,11 @@ export interface InitMessage {
   opfsImage?: OpfsFileReference;
   opfsImageIntegrity?: OpfsImageIntegrity;
   rootfsPersistentImageBinding?: import("./vfs/image-integrity").PersistentImageReadBinding;
+  experimentalKifsV3Identity?: string;
   experimentalFixedPersistenceName?: string;
   experimentalResizablePersistenceName?: string;
+  kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   /** Exact image/scratch mount contract. Absent preserves the host default. */
   rootfsMountSpec?: MountSpec[];
@@ -218,6 +231,16 @@ export interface InitMessage {
   workerEntryUrl: string;
   bridgePort?: MessagePort;
   config: {
+    experimentalMemoryGroup?: TrustedMemoryGroupOptions;
+    /** Where the deployment serves `kandelo_gpu_executor32.wasm`, the kgpu
+     * GPU worker's executor. Absent, the machine has no renderer and kgpu
+     * context creation answers ENODEV. */
+    gpuExecutorUrl?: string;
+    /** Specs only: `BrowserKernelOptions.gpuTestHooks`. */
+    gpuTestHooks?: { loseContextAfter?: number; everyWorker?: boolean; capture?: string };
+    /** `BrowserKernelOptions.displayPort` (transferred), if any: where the
+     * presenter's frames go (Task 8b). */
+    displayPort?: MessagePort;
     maxWorkers: number;
     maxMemoryPages: number;
     /** Ceiling for the kernel's own wasm address space, in 64 KiB pages. */
@@ -244,8 +267,6 @@ export interface InitMessage {
     /** Forwarded to KernelConfig.syscallLogPtrWidth — only log for processes
      *  of the given pointer width. */
     syscallLogPtrWidth?: 4 | 8;
-    /** Forwarded to KernelConfig.glAudit (test-only). */
-    glAudit?: "record" | "fatal";
     /** Forwarded to TlsNetworkBackendOptions.dnsAliases. */
     dnsAliases?: Record<string, string>;
     /** Routes guest HTTP(S) and external lazy VFS downloads through a browser
@@ -263,6 +284,8 @@ export interface OwnedJobMessage {
 }
 
 export interface SpawnMessage {
+  /** Explicit SDK variant selection; descendants inherit kernel group membership. */
+  executionBackend?: "ordinary" | "memory-group";
   ownedJob?: { id: string; timeoutMs: number };
   type: "spawn";
   requestId: number;
@@ -325,24 +348,10 @@ export interface IsStdinConsumedMessage {
   pid: number;
 }
 
-export interface RegisterPtyOutputMessage {
-  type: "register_pty_output";
-  pid: number;
-}
-
-/**
- * Main-thread → kernel-worker mouse injection. The main thread captures
- * canvas mouse events and forwards them here; the worker calls
- * `CentralizedKernelWorker.injectMouseEvent` which appends a 3-byte PS/2
- * frame to the kernel queue and wakes any blocked reader of
- * `/dev/input/mice`.
- */
-export interface MouseInjectMessage {
-  type: "mouse_inject";
-  dx: number;
-  dy: number;
-  buttons: number;
-}
+/** Single packet or ordered motion packets for `/dev/input/mice`. */
+export type MouseInjectMessage = { type: "mouse_inject" } & (
+  MouseInputPacket | { packets: readonly MouseInputPacket[] }
+);
 
 /**
  * Main-thread → kernel-worker evdev injection. The main thread's
@@ -422,6 +431,11 @@ export interface KmsSetDisplaySizeMessage {
   /** The display's physical size in millimetres, when the embedder knows
    *  it; the kernel reports it on the DRM connector (mm_width/mm_height). */
   physicalMm?: { width: number; height: number };
+  /** Present when the size is a reference grid rather than device pixels
+   *  (`CentralizedKernelWorker.setKmsDisplaySize`). */
+  grid?: { maximum?: { width: number; height: number } };
+  /** Answered with the kernel's `KmsDisplayReportResult` (or undefined). */
+  requestId: number;
 }
 
 /**
@@ -452,6 +466,7 @@ export interface ExportRootfsImageToFileMessage {
   requestId: number;
   file: OpfsFileReference;
   reportProgress?: boolean;
+  portable?: true;
 }
 
 export interface RootfsImageExportProgressMessage {
@@ -469,6 +484,7 @@ export type MainToKernelMessage =
   | RemoteNetworkHostMessage
   | RemoteNetworkJoinMessage
   | RemoteNetworkLeaveMessage
+  | HostTcpServiceAddMessage
   | OwnedJobMessage
   | SpawnMessage
   | TerminateProcessMessage
@@ -498,11 +514,13 @@ export type MainToKernelMessage =
   | SignalProcessMessage
   | PickListenerTargetMessage
   | DestroyMessage
-  | RegisterPtyOutputMessage
   | GetForkCountRequestMessage
   | GetKernelMemoryPagesRequestMessage
+  | GetMemoryGroupUsageRequestMessage
   | GetStorageMetadataMemoryUsageRequestMessage
   | GetWasmModuleCacheStatsRequestMessage
+  | RestartGpuRequestMessage
+  | GetGpuStatusRequestMessage
   | MouseInjectMessage
   | InputEventInjectMessage
   | InputEventBatchInjectMessage
@@ -516,7 +534,6 @@ export type MainToKernelMessage =
   | DrainSyscallTraceMessage
   | WatchVfsChangesMessage
   | HttpRequestMessage
-  | KmsAttachCanvasMessage
   | KmsAttachStatsMessage
   | FbReleaseGenerationAckMessage
   | KmsSetDisplaySizeMessage;
@@ -525,6 +542,8 @@ export type MainToKernelMessage =
 
 export interface ReadyMessage {
   type: "ready";
+  rootfsFormatVersion?: number;
+  rootfsJournalEnabled?: boolean;
   /** Forward directly to the AudioWorklet; never decode kernel memory here. */
   pcmPort?: MessagePort;
 }
@@ -657,6 +676,7 @@ export type KernelToMainMessage =
   | StdoutMessage
   | StderrMessage
   | HostDiagnosticMessage
+  | GpuDeviceStateMessage
   | PtyOutputMessage
   | ListenTcpMessage
   | FbBindMessage

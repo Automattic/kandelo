@@ -10,13 +10,14 @@ triple=wasm32-unknown-kandelo-std
 source "$root/sdk/activate.sh"
 mkdir -p "$src/crates"
 cp -R "$root/crates/fork-instrument" "$src/crates/fork-instrument"
+cp -R "$root/crates/stack-check" "$src/crates/stack-check"
 cp -R "$root/crates/program-abi" "$src/crates/program-abi"
 cp -R "$root/crates/wasm-artifact" "$src/crates/wasm-artifact"
 cp "$root/Cargo.lock" "$src/Cargo.lock"
 awk '/^\[dev-dependencies\]/ { skip = 1; next } /^\[/ { skip = 0 } !skip' \
   "$root/crates/fork-instrument/Cargo.toml" > "$src/crates/fork-instrument/Cargo.toml"
 {
-  printf '[workspace]\nresolver = "2"\nexclude = [".kandelo-rust", ".kandelo-patched-crates", ".kandelo-vendor"]\nmembers = ["crates/fork-instrument", "crates/program-abi", "crates/wasm-artifact"]\n\n'
+  printf '[workspace]\nresolver = "2"\nexclude = [".kandelo-rust", ".kandelo-patched-crates", ".kandelo-vendor"]\nmembers = ["crates/fork-instrument", "crates/stack-check", "crates/program-abi", "crates/wasm-artifact"]\n\n'
   sed -n '/^\[workspace.package\]/,/^$/p' "$root/Cargo.toml"
   sed -n '/^\[profile.release\]/,/^$/p' "$root/Cargo.toml"
 } > "$src/Cargo.toml"

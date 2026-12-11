@@ -26,28 +26,28 @@ import type {
 import type { Plugin } from "vite";
 
 describe("normal binary mirror URL globs", () => {
-  const specifier = "../../local-binaries/programs/wasm32/lamp.vfs.zst";
+  const specifier = "../../local-binaries/programs/wasm32/lamp.kandelo-disk";
   const code = `export const images = import.meta.glob(${JSON.stringify(specifier)}, `
     + '{ query: "?url", import: "default" });';
 
   it("asks the binary authority even when the authored mirror is absent", () => {
     const requests: string[] = [];
     const rewritten = rewriteBinaryMirrorUrlGlobs(code, "/app/loader.ts", {
-      resolveMirrorImport: () => "programs/wasm32/lamp.vfs.zst",
+      resolveMirrorImport: () => "programs/wasm32/lamp.kandelo-disk",
       resolveModule: (relPath) => {
         requests.push(relPath);
         return `@binaries/${relPath}?url`;
       },
     });
-    expect(requests).toEqual(["programs/wasm32/lamp.vfs.zst"]);
+    expect(requests).toEqual(["programs/wasm32/lamp.kandelo-disk"]);
     expect(rewritten).toContain(JSON.stringify(specifier));
-    expect(rewritten).toContain('import("@binaries/programs/wasm32/lamp.vfs.zst?url")');
+    expect(rewritten).toContain('import("@binaries/programs/wasm32/lamp.kandelo-disk?url")');
     expect(rewritten).not.toContain("import.meta.glob");
   });
 
   it("distinguishes an absent asset from a rejected provenance check", () => {
     const options = {
-      resolveMirrorImport: () => "programs/wasm32/lamp.vfs.zst",
+      resolveMirrorImport: () => "programs/wasm32/lamp.kandelo-disk",
       resolveModule: () => null,
     };
     expect(rewriteBinaryMirrorUrlGlobs(code, "/app/loader.ts", options))
@@ -61,12 +61,12 @@ describe("normal binary mirror URL globs", () => {
 
   it("defers development import analysis until the optional loader is called", () => {
     const rewritten = rewriteBinaryMirrorUrlGlobs(code, "/app/loader.ts", {
-      resolveMirrorImport: () => "programs/wasm32/lamp.vfs.zst",
+      resolveMirrorImport: () => "programs/wasm32/lamp.kandelo-disk",
       resolveModule: (relPath) => `/@id/@binaries/${relPath}?url`,
       deferDevImportAnalysis: true,
     });
     expect(rewritten).toContain(
-      '((id)=>import(/* @vite-ignore */ id))("/@id/@binaries/programs/wasm32/lamp.vfs.zst?url")',
+      '((id)=>import(/* @vite-ignore */ id))("/@id/@binaries/programs/wasm32/lamp.kandelo-disk?url")',
     );
   });
 });
@@ -143,6 +143,36 @@ describe("SourceOnly Vite asset snapshots", () => {
     assets.dispose();
   });
 
+  // F6: when the session reports a new authority (a rebuild replaced the
+  // projection), the store captures the new generation instead of serving
+  // the old one for the server's lifetime.
+  it("captures a new generation after the session's authority changes", () => {
+    const relPath = "programs/wasm32/demo/demo.wasm";
+    let generation = "one";
+    let available = snapshot(relPath, "demo generation one");
+    const calls: string[][] = [];
+    const session: SourceOnlyBinarySnapshotSession = {
+      snapshots(paths) {
+        calls.push([...paths]);
+        return paths.map((path) => path === relPath ? available : null);
+      },
+      authority: () => generation,
+    };
+    const assets = createSourceOnlyViteAssets(session, [relPath]);
+    const id = assets.resolve(relPath);
+    expect(emittedBytes(assets.plugin(), id).toString("utf8")).toBe("demo generation one");
+    // Same authority: the pinned bytes stand.
+    assets.resolve(relPath);
+    expect(calls).toHaveLength(1);
+
+    generation = "two";
+    available = snapshot(relPath, "demo generation two, rebuilt");
+    expect(assets.resolve(relPath)).toBe(id);
+    expect(calls).toHaveLength(2);
+    expect(emittedBytes(assets.plugin(), id).toString("utf8")).toBe("demo generation two, rebuilt");
+    assets.dispose();
+  });
+
   it("rejects a provider that exceeds the total retained-byte cap", () => {
     const bytes = Buffer.from("nine-byte");
     const session: SourceOnlyBinarySnapshotSession = {
@@ -168,7 +198,7 @@ describe("SourceOnly Vite asset snapshots", () => {
   it("rewrites an exact mirror glob when only SourceOnly owns the artifact", () => {
     const relPath = "programs/wasm32/optional/demo.wasm";
     const specifier = "../../../../local-binaries/programs/wasm32/optional/demo.wasm";
-    const poisonedFallback = "../../public/poison.vfs.zst";
+    const poisonedFallback = "../../public/poison.kandelo-disk";
     const session: SourceOnlyBinarySnapshotSession = {
       snapshots(paths) {
         return paths.map((path) =>
@@ -236,7 +266,7 @@ describe("SourceOnly Vite asset snapshots", () => {
         "ambient.zip",
         "ambient.wasm",
         "ambient.vfs",
-        "ambient.vfs.zst",
+        "ambient.kandelo-disk",
         "ambient.sql",
         "ambient.data.json",
         "extensionless-output",
@@ -252,7 +282,7 @@ describe("SourceOnly Vite asset snapshots", () => {
         "ambient.zip",
         "ambient.wasm",
         "ambient.vfs",
-        "ambient.vfs.zst",
+        "ambient.kandelo-disk",
         "ambient.sql",
         "ambient.data.json",
         "extensionless-output",

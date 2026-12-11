@@ -1,6 +1,7 @@
 import { SessionHttpClient } from "./session-http";
 import type { HttpRequest, HttpResponse, SendHttpRequestOptions } from "./in-kernel-http";
 import type {
+  GuestTcpPeer,
   NetworkAddress,
   NetworkIO,
   TcpListenTarget,
@@ -8,12 +9,22 @@ import type {
   UdpReceiveTarget,
 } from "../types";
 import { NET_READINESS } from "../generated/abi";
+import type { HostTcpServiceAddMessage } from "../kernel-protocol-shared";
 import { RemoteVirtualNetwork, type RemoteSegmentSnapshot } from "./remote-segment";
 import { isIpv4Multicast } from "./virtual-network";
-import { RemoteSegmentPortTransport, type RemoteSegmentInit, type RemoteSegmentPeer } from "./remote-segment-port";
+import { RemoteSegmentPortTransport, type RemoteSegmentInit, type RemoteSegmentPeer, type SegmentPort } from "./remote-segment-port";
+import {
+  HostTcpServiceLink,
+  isReservedHostTcpServiceAddress,
+  parseHostTcpServiceAddress,
+  validHostTcpServicePort,
+} from "./host-tcp-service";
 
 const ENOENT = 2;
+const EACCES = 13;
+const EINVAL = 22;
 const EOPNOTSUPP = 95;
+const EADDRINUSE = 98;
 const EADDRNOTAVAIL = 99;
 const ENETUNREACH = 101;
 const ECONNRESET = 104;
@@ -52,9 +63,8 @@ interface RecordedTcpListener { addr: Uint8Array; port: number; target: TcpListe
  * segment — a program listening on `0.0.0.0` before the session started
  * hears the session once it joins, as it would on Linux.
  *
- * Without a segment it behaves exactly as the backend it wraps, and with no
- * backend exactly as an absent network does in `kernel.ts`, so installing it
- * changes nothing until a session starts.
+ * Host services and their reserved address apply for the life of the machine.
+ * Other traffic goes to the attached segment or the fallback backend.
  */
 export class SessionNetwork implements NetworkIO {
   private segment?: RemoteVirtualNetwork;
@@ -63,8 +73,89 @@ export class SessionNetwork implements NetworkIO {
   private readonly segmentHandles = new Set<number>();
   /** Connections whose session ended under them: they report a reset. */
   private readonly resetHandles = new Set<number>();
+  private readonly nameListeners = new Set<() => void>();
+  private stopFallbackNames?: () => void;
+  private stopSegmentNames?: () => void;
+  /** Host TCP services (host-tcp-service.ts), by registration id. */
+  private readonly services = new Map<number, HostTcpServiceLink>();
+  /** Guest connections to a host service, and the service they belong to. */
+  private readonly serviceHandles = new Map<number, HostTcpServiceLink>();
+  private nextServiceId = 1;
 
   constructor(private readonly fallback?: NetworkIO) {}
+
+  /**
+   * Answer guest connects to `address`:`port` with the embedder's service
+   * on `servicePort`. Services take precedence over the session and the
+   * fallback backend, as a more specific route would. The session subnet
+   * stays the session's. The service ends when either side closes its port.
+   */
+  addHostTcpService(address: Uint8Array, port: number, servicePort: SegmentPort): number {
+    const refuse = (errno: number, why: string): never => { throw Object.assign(new Error(why), { errno }); };
+    if (!validHostTcpServicePort(port)) refuse(EINVAL, `invalid host TCP service port: ${port}`);
+    if (RemoteVirtualNetwork.routes(address)) refuse(EADDRNOTAVAIL, "the network session's subnet cannot carry a host TCP service");
+    for (const service of this.services.values()) {
+      if (service.matches(address, port)) refuse(EADDRINUSE, `a host TCP service already answers ${address.join(".")}:${port}`);
+    }
+    const id = this.nextServiceId++;
+    const link = new HostTcpServiceLink(id, address.slice(), port, servicePort);
+    this.services.set(id, link);
+    link.onClosed(() => this.services.delete(id));
+    return id;
+  }
+
+  /** Close every host service (the machine is going away). */
+  disposeHostTcpServices(): void {
+    for (const link of [...this.services.values()]) link.dispose();
+    this.services.clear();
+  }
+
+  private serviceFor(addr: Uint8Array, port: number): HostTcpServiceLink | undefined {
+    for (const service of this.services.values()) if (service.matches(addr, port)) return service;
+    return undefined;
+  }
+
+  /** A service connection, or ECONNRESET once its service closed under it. */
+  private serviceConnection(handle: number) {
+    const link = this.serviceHandles.get(handle)!;
+    if (!link.has(handle)) fail(ECONNRESET);
+    return link.connection(handle);
+  }
+
+  connectedComputerNames(): { canonicalName: string; hostname: string; address: Uint8Array }[] {
+    const names = new Map<string, { canonicalName: string; hostname: string; address: Uint8Array }>();
+    for (const backend of [this.fallback, this.segment]) {
+      for (const entry of backend?.connectedComputerNames?.() ?? []) {
+        names.set(entry.hostname, { ...entry, address: entry.address.slice() });
+      }
+    }
+    return [...names.values()];
+  }
+
+  onConnectedComputerNamesChanged(listener: () => void): () => void {
+    if (this.nameListeners.size === 0) {
+      this.stopFallbackNames = this.fallback?.onConnectedComputerNamesChanged?.(this.notifyNamesChanged);
+      this.stopSegmentNames = this.segment?.onConnectedComputerNamesChanged(this.notifyNamesChanged);
+    }
+    this.nameListeners.add(listener);
+    return () => {
+      this.nameListeners.delete(listener);
+      if (this.nameListeners.size === 0) {
+        this.stopFallbackNames?.(); this.stopFallbackNames = undefined;
+        this.stopSegmentNames?.(); this.stopSegmentNames = undefined;
+      }
+    };
+  }
+
+  private readonly notifyNamesChanged = (): void => {
+    for (const listener of [...this.nameListeners]) listener();
+  };
+
+  disposeNameSubscriptions(): void {
+    this.stopFallbackNames?.(); this.stopFallbackNames = undefined;
+    this.stopSegmentNames?.(); this.stopSegmentNames = undefined;
+    this.nameListeners.clear();
+  }
 
   get attached(): RemoteVirtualNetwork | undefined { return this.segment; }
 
@@ -81,6 +172,9 @@ export class SessionNetwork implements NetworkIO {
   attach(segment: RemoteVirtualNetwork): void {
     if (this.segment) throw new Error("this machine is already in a network session");
     this.segment = segment;
+    if (this.nameListeners.size) {
+      this.stopSegmentNames = segment.onConnectedComputerNamesChanged(this.notifyNamesChanged);
+    }
     for (const [id, binding] of this.udp) {
       if (binding.inSegment) continue;
       const result = segment.bindUdp(id, binding.addr, binding.port, binding.target);
@@ -91,6 +185,7 @@ export class SessionNetwork implements NetworkIO {
       const result = segment.listenTcp(id, listener.addr, listener.port, listener.target);
       if (result !== 0) console.warn(`[session network] TCP ${listener.port} could not join the session: errno ${result}`);
     }
+    this.notifyNamesChanged();
   }
 
   /**
@@ -101,12 +196,14 @@ export class SessionNetwork implements NetworkIO {
   detach(): void {
     const segment = this.segment;
     if (!segment) return;
+    this.stopSegmentNames?.(); this.stopSegmentNames = undefined;
     this.segment = undefined;
     for (const handle of this.segmentHandles) this.resetHandles.add(handle);
     this.segmentHandles.clear();
     for (const [id, binding] of [...this.udp]) if (binding.inSegment) this.udp.delete(id);
     for (const [id, listener] of [...this.tcp]) if (listener.inSegment) this.tcp.delete(id);
     segment.close();
+    this.notifyNamesChanged();
   }
 
   private routesToSegment(addr: Uint8Array): boolean {
@@ -120,8 +217,18 @@ export class SessionNetwork implements NetworkIO {
     return this.fallback?.udpSourceAddress?.(destination) ?? ENETUNREACH;
   }
 
-  connect(handle: number, addr: Uint8Array, port: number, source?: NetworkAddress): void {
+  connect(handle: number, addr: Uint8Array, port: number, source?: NetworkAddress, peer?: GuestTcpPeer): void {
     this.resetHandles.delete(handle);
+    const service = this.serviceFor(addr, port);
+    if (service) {
+      if (peer === undefined) return fail(EACCES);
+      service.connect(handle, addr, port, peer, source);
+      this.serviceHandles.set(handle, service);
+      return;
+    }
+    // Without a service, the browser would accept the connect in its fetch
+    // backend and Node would try to dial the reserved address on the host.
+    if (isReservedHostTcpServiceAddress(addr)) fail(ECONNREFUSED);
     if (this.routesToSegment(addr)) {
       this.segmentHandles.add(handle);
       this.segment!.connect(handle, addr, port, source);
@@ -133,12 +240,16 @@ export class SessionNetwork implements NetworkIO {
 
   connectStatus(handle: number): number {
     if (this.resetHandles.has(handle)) return ECONNRESET;
+    if (this.serviceHandles.has(handle)) {
+      return this.serviceHandles.get(handle)!.has(handle) ? this.serviceConnection(handle).status : ECONNRESET;
+    }
     if (this.segmentHandles.has(handle)) return this.segment!.connectStatus(handle);
     return this.fallback?.connectStatus(handle) ?? ENOTCONN;
   }
 
   send(handle: number, data: Uint8Array, flags: number): number {
     if (this.resetHandles.has(handle)) fail(ECONNRESET);
+    if (this.serviceHandles.has(handle)) return this.serviceConnection(handle).send(data, flags);
     if (this.segmentHandles.has(handle)) return this.segment!.send(handle, data, flags);
     if (!this.fallback) fail(ENOTCONN);
     return this.fallback!.send(handle, data, flags);
@@ -146,6 +257,7 @@ export class SessionNetwork implements NetworkIO {
 
   recv(handle: number, maxLen: number, flags: number): Uint8Array {
     if (this.resetHandles.has(handle)) fail(ECONNRESET);
+    if (this.serviceHandles.has(handle)) return this.serviceConnection(handle).recv(maxLen, flags);
     if (this.segmentHandles.has(handle)) return this.segment!.recv(handle, maxLen, flags);
     if (!this.fallback) fail(ENOTCONN);
     return this.fallback!.recv(handle, maxLen, flags);
@@ -153,21 +265,30 @@ export class SessionNetwork implements NetworkIO {
 
   readinessGeneration(handle: number, direction: number): bigint {
     if (this.resetHandles.has(handle)) return 0x7fffffffffffffffn;
+    if (this.serviceHandles.has(handle)) {
+      if (!this.serviceHandles.get(handle)!.has(handle)) return 0x7fffffffffffffffn;
+      return this.serviceConnection(handle).readinessGeneration?.(direction) ?? -1n;
+    }
     if (this.segmentHandles.has(handle)) return this.segment?.readinessGeneration(handle, direction) ?? -1n;
     return this.fallback?.readinessGeneration?.(handle, direction) ?? -1n;
   }
 
   readiness(handle: number): number {
-    if (this.resetHandles.has(handle)) {
+    if (this.resetHandles.has(handle) || (this.serviceHandles.has(handle) && !this.serviceHandles.get(handle)!.has(handle))) {
       return NET_READINESS.ERROR | (ECONNRESET << NET_READINESS.ERRNO_SHIFT)
         | NET_READINESS.RECV_EOF | NET_READINESS.SEND_CLOSED | NET_READINESS.HANGUP;
     }
+    if (this.serviceHandles.has(handle)) return this.serviceConnection(handle).readiness?.() ?? NET_READINESS.UNOBSERVABLE;
     if (this.segmentHandles.has(handle)) return this.segment!.readiness(handle);
     if (!this.fallback) fail(ENOTCONN);
     return this.fallback!.readiness?.(handle) ?? NET_READINESS.UNOBSERVABLE;
   }
 
   localEndpoint(handle: number): NetworkAddress {
+    if (this.serviceHandles.has(handle)) {
+      const local = this.serviceConnection(handle).local;
+      return { addr: local.addr.slice(), port: local.port };
+    }
     if (this.segmentHandles.has(handle)) return this.segment!.localEndpoint(handle);
     if (this.resetHandles.has(handle) || !this.fallback?.localEndpoint) fail(EOPNOTSUPP);
     return this.fallback!.localEndpoint!(handle);
@@ -175,6 +296,7 @@ export class SessionNetwork implements NetworkIO {
 
   shutdown(handle: number, how: number): void {
     if (this.resetHandles.has(handle)) fail(ECONNRESET);
+    if (this.serviceHandles.has(handle)) { this.serviceConnection(handle).shutdown(how); return; }
     if (this.segmentHandles.has(handle)) { this.segment!.shutdown(handle, how); return; }
     if (!this.fallback?.shutdown) fail(EOPNOTSUPP);
     this.fallback!.shutdown!(handle, how);
@@ -182,6 +304,8 @@ export class SessionNetwork implements NetworkIO {
 
   close(handle: number): void {
     if (this.resetHandles.delete(handle)) return;
+    const service = this.serviceHandles.get(handle);
+    if (service) { this.serviceHandles.delete(handle); service.close(handle); return; }
     if (this.segmentHandles.delete(handle)) { this.segment?.close(handle); return; }
     this.fallback?.close(handle);
   }
@@ -395,8 +519,27 @@ export class RemoteSegmentRuntime {
     return { ...base, state: this.state, lastDisconnect: this.lastDisconnect };
   }
 
+  /**
+   * Route guest connects to `address`:`port` to the embedder's service on
+   * `servicePort` (host-tcp-service.ts). Resolves with the service's id.
+   */
+  addHostTcpService(address: unknown, port: unknown, servicePort: SegmentPort): number {
+    try {
+      if (!Array.isArray(address)) fail(EINVAL);
+      const parsed = parseHostTcpServiceAddress(address as number[]);
+      if (!validHostTcpServicePort(port)) fail(EINVAL);
+      return this.requireSession().addHostTcpService(parsed, port as number, servicePort);
+    } catch (error) {
+      servicePort.close();
+      throw error;
+    }
+  }
+
   /** Destroy: leave any session and forget the installed network. */
-  close(): void { this.leave(); this.session = undefined; this.lastDisconnect = null; }
+  close(): void {
+    this.leave(); this.session?.disposeHostTcpServices(); this.session?.disposeNameSubscriptions();
+    this.session = undefined; this.lastDisconnect = null;
+  }
 }
 
 /** Main-thread requests the runtime answers. Shared by both worker protocols. */
@@ -405,11 +548,12 @@ export type RemoteNetworkMessage =
   | { type: "remote_network_snapshot"; requestId: number }
   | { type: "remote_network_host"; requestId: number }
   | { type: "remote_network_join"; requestId: number; peer: RemoteSegmentPeer }
-  | { type: "remote_network_leave"; requestId: number };
+  | { type: "remote_network_leave"; requestId: number }
+  | HostTcpServiceAddMessage;
 
 const REMOTE_NETWORK_MESSAGES = new Set([
   "remote_network_attach", "remote_network_snapshot", "remote_network_host",
-  "remote_network_join", "remote_network_leave",
+  "remote_network_join", "remote_network_leave", "host_tcp_service_add",
 ]);
 
 /**
@@ -422,11 +566,17 @@ export function handleRemoteNetworkMessage(
   ready: boolean,
   respond: (requestId: number, result: unknown) => void,
   respondError: (requestId: number, error: string) => void,
+  namesPublished?: () => Promise<void>,
 ): message is RemoteNetworkMessage {
   if (!REMOTE_NETWORK_MESSAGES.has(message.type)) return false;
   const request = message as RemoteNetworkMessage;
   const reject = (error: unknown) => respondError(request.requestId, error instanceof Error ? error.message : String(error));
-  const transferredPort = "peer" in request ? request.peer.port : undefined;
+  const respondPublished = (result: unknown): void => {
+    if (namesPublished === undefined) { respond(request.requestId, result); return; }
+    void Promise.resolve().then(namesPublished).then(() => respond(request.requestId, result), reject);
+  };
+  const transferredPort = "peer" in request ? request.peer.port
+    : "servicePort" in request ? request.servicePort : undefined;
   if (!ready) {
     transferredPort?.close();
     reject(new Error("the kernel is not initialized"));
@@ -434,12 +584,15 @@ export function handleRemoteNetworkMessage(
   }
   try {
     switch (request.type) {
-      case "remote_network_attach": respond(request.requestId, runtime.attachPeer(request.peer)); break;
-      case "remote_network_snapshot": respond(request.requestId, runtime.snapshot()); break;
-      case "remote_network_host": respond(request.requestId, runtime.host()); break;
-      case "remote_network_leave": runtime.leave(); respond(request.requestId, null); break;
+      case "remote_network_attach": respondPublished(runtime.attachPeer(request.peer)); break;
+      case "remote_network_snapshot": respondPublished(runtime.snapshot()); break;
+      case "remote_network_host": respondPublished(runtime.host()); break;
+      case "remote_network_leave": runtime.leave(); respondPublished(null); break;
+      case "host_tcp_service_add":
+        respond(request.requestId, runtime.addHostTcpService(request.address, request.port, request.servicePort));
+        break;
       case "remote_network_join":
-        void runtime.join(request.peer).then((address) => respond(request.requestId, address), reject);
+        void runtime.join(request.peer).then(respondPublished, reject);
         break;
     }
   } catch (error) { reject(error); }

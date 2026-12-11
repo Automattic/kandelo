@@ -1,0 +1,63 @@
+# @section php
+copy /etc/nginx/php.conf image=nginx-php-vfs src=/etc/nginx/nginx.conf type=f package=nginx-php-vfs
+/etc/dinit.d/web-php f 0644 artifact=web-php package=web-stack-vfs
+
+# @section static
+copy /srv/www/static image=nginx-vfs src=/srv/www/html type=d package=nginx-vfs
+/etc/nginx/static.conf f 0644 artifact=static-config package=web-stack-vfs
+
+# @section static-service
+/etc/dinit.d/web-static f 0644 artifact=web-static package=web-stack-vfs
+
+# @section python
+copy /usr/bin/python3 image=nginx-python-vfs src=/usr/bin/python3 type=f package=nginx-python-vfs
+copy /usr/lib/python3.13 image=nginx-python-vfs src=/usr/lib/python3.13 type=d package=nginx-python-vfs
+copy /usr/share/licenses/cpython image=nginx-python-vfs src=/usr/share/licenses/cpython type=d package=nginx-python-vfs
+copy /srv/www/notes image=nginx-python-vfs src=/srv/www/notes type=d package=nginx-python-vfs
+copy /var/lib/notes image=nginx-python-vfs src=/var/lib/notes type=d package=nginx-python-vfs
+copy /etc/dinit.d/notes-app image=nginx-python-vfs src=/etc/dinit.d/notes-app type=f package=nginx-python-vfs
+copy /etc/dinit.d/env-python image=nginx-python-vfs src=/etc/dinit.d/env-python type=f package=nginx-python-vfs
+copy /etc/nginx/python.conf image=nginx-python-vfs src=/etc/nginx/nginx.conf type=f package=nginx-python-vfs
+/etc/dinit.d/web-python f 0644 artifact=web-python package=web-stack-vfs
+replace-archive kandelo-lazy:programs/wasm32/python-browser-bundle/python.zip package=nginx-python-vfs
+
+# @section ruby
+copy /usr image=ruby-todo-vfs src=/usr type=d package=ruby-todo-vfs
+copy /var/lib/todo image=ruby-todo-vfs src=/var/lib/todo type=d package=ruby-todo-vfs
+replace-archive kandelo-lazy:programs/wasm32/ruby.zip package=ruby-todo-vfs
+
+# @section ruby-service
+/etc/dinit.d/web-ruby f 0644 artifact=web-ruby package=web-stack-vfs
+/var/lib/todo d 0755 1000 1000
+
+# @section redis
+copy /srv/www/redis-board image=redis-vfs src=/srv/www/redis-board type=d package=redis-vfs
+copy /usr/lib/php/phar.so image=redis-vfs src=/usr/lib/php/phar.so type=f package=redis-vfs
+copy /usr/share/licenses/phpcacheadmin image=redis-vfs src=/usr/share/licenses/phpcacheadmin type=d package=redis-vfs
+copy /usr/sbin/redis-server image=redis-vfs src=/usr/sbin/redis-server type=f package=redis-vfs
+copy /usr/bin/redis-cli image=redis-vfs src=/usr/bin/redis-cli type=f package=redis-vfs replaces=/usr/bin/redis-cli
+/etc/dinit.d/redis f 0644 artifact=redis-service package=web-stack-vfs
+/etc/dinit.d/web-redis f 0644 artifact=web-redis package=web-stack-vfs
+
+# @section redis-data
+/var/lib/redis d 0755
+
+# @section obsolete
+remove /etc/dinit.d/nginx package=web-stack-vfs
+remove /usr/share/kandelo/sessions/nginx-php-vfs.json package=web-stack-vfs
+
+# @section sessions
+/usr/share/kandelo/sessions d 0755
+/usr/share/kandelo/sessions/web-stack-vfs.json f 0644 src=packages/registry/web-stack-vfs/sessions.json package=web-stack-vfs
+
+# @include service-activities.kandelo-manifest#layout
+
+# @include service-activities.kandelo-manifest#control
+
+# @include service-activities.kandelo-manifest#syslog
+
+# @include service-activities.kandelo-manifest#scripts
+
+# @section demo
+/etc/kandelo d 0755
+/etc/kandelo/demo.json f 0644 replaces=/etc/kandelo/demo.json src=packages/registry/web-stack-vfs/demo.json

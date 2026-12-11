@@ -1,0 +1,31 @@
+id = "CHROMIUM-OPFS-NO-SPACE-BYTE-COUNT"
+kind = "bug"
+status = "confirmed"
+runtimes = ["chromium"]
+summary = "A quota-refused OPFS sync-handle write can return Chromium's unsigned no-space error as a byte count"
+reports = "human-only"
+
+[[repro]]
+kind = "browser-page"
+entry = "repro.html"
+targets = ["chromium"]
+self_judging = true
+origin_quota_bytes = 32768
+
+[[observed]]
+runtime = "chromium"
+version = "153.0.8010.12"
+os = "macos"
+reproduced = true
+date = 2026-11-27
+source = "manual"
+released = false
+
+[[observed]]
+runtime = "chromium"
+version = "159.0.8154.6"
+os = "macos"
+reproduced = false
+date = 2026-12-04
+source = "suite"
+released = false

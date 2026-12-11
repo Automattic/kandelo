@@ -19,6 +19,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { zstdCompressSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { zipSync } from "fflate";
 import {
@@ -147,9 +148,12 @@ function archiveFor(
   files: Record<string, Uint8Array> = {},
 ): Uint8Array {
   return zipSync({
-    [spec.requiredMember]: new TextEncoder().encode(
-      `${spec.id} executable`,
-    ),
+    ...Object.fromEntries((spec.manifest?.requiredMembers ?? [spec.requiredMember])
+      .map(member => [member, new TextEncoder().encode(`${spec.id} executable`)])),
+    ...Object.fromEntries((spec.manifest?.replaces ?? [])
+      .map(path => path.slice(spec.mountPrefix.length))
+      .filter(member => !spec.manifest?.requiredMembers?.includes(member))
+      .map(member => [member, new Uint8Array([0])])),
     [`share/${spec.id}/runtime.dat`]: new TextEncoder().encode(
       `${spec.id} runtime`,
     ),
@@ -387,7 +391,7 @@ describe("declared shell lazy-archive inputs", () => {
       createHash("sha256").update(second).digest("hex"),
     );
     expect(createHash("sha256").update(first).digest("hex")).toBe(
-      "67b198037eb2b47e6d5acadbdfc94f25ec83c469c5374d719342392b08ef0bd0",
+      "5b94aa7d7aef366028c141712384895fa57cd4263320d42c68a63c3d71b246f9",
     );
     expect(Array.from(first)).toEqual(Array.from(second));
 
@@ -441,7 +445,9 @@ describe("declared shell lazy-archive inputs", () => {
     const dictionary = entries.find(
       (entry) => entry.fileName === "share/runtime/dictionary.txt",
     );
-    expect(dictionary?.compressionMethod).toBe(8);
+    expect(vi?.compressionMethod).toBe(0);
+    expect(vimEntry?.compressionMethod).toBe(93);
+    expect(dictionary?.compressionMethod).toBe(93);
     expect(extractZipEntry(first, dictionary!).byteLength).toBe(
       "deterministic payload\n".length * 512,
     );
@@ -571,7 +577,9 @@ describe("declared shell lazy-archive inputs", () => {
   it.each([...SHELL_LAZY_ARCHIVE_SPECS, ...SHELL_LAZY_DATA_ARCHIVE_SPECS])(
     "indexes and hashes the exact resolved $id bundle bytes once",
     (spec) => {
-      const expected = archiveFor(spec);
+      const standalone = spec.resolverPath.endsWith(".zst");
+      const executable = new TextEncoder().encode(`${spec.id} executable`);
+      const expected = standalone ? zstdCompressSync(executable) : archiveFor(spec);
       const path = writeArchive(basename(spec.resolverPath), expected);
       const calls: Array<[string, string]> = [];
       const resolve = (resolverPath: string, dependency: string): string => {
@@ -588,18 +596,22 @@ describe("declared shell lazy-archive inputs", () => {
         compressedBytes: expected.byteLength,
         sha256: createHash("sha256").update(expected).digest("hex"),
       });
-      expect(archive.entries.map((entry) => entry.fileName)).toContain(
-        spec.requiredMember,
-      );
+      if (standalone) {
+        expect(archive.zstdFileSize).toBe(executable.byteLength);
+        expect(archive.entries).toEqual([]);
+        expect(fs.lazyEntries().archives.map(({ uri }) => uri)).toEqual([spec.archiveUrl]);
+        expect(fs.stat(`${spec.mountPrefix}${spec.requiredMember}`).mode & 0o777).toBe(0o755);
+      } else {
+        expect(archive.entries.map((entry) => entry.fileName)).toContain(spec.requiredMember);
+        expect(recordedArchives(fs)).toEqual([
+          { url: spec.archiveUrl, mountPrefix: spec.mountPrefix === "/"
+            ? "/" : spec.mountPrefix.replace(/\/$/, "") },
+        ]);
+      }
       expect(archive.symlinkTargets).toEqual(new Map());
       expect(
         fs.stat(`${spec.mountPrefix}${spec.requiredMember}`).size,
       ).toBe(`${spec.id} executable`.length);
-      // Archive descriptors normalize trailing slashes, except for the root.
-      expect(recordedArchives(fs)).toEqual([
-        { url: spec.archiveUrl, mountPrefix: spec.mountPrefix === "/"
-          ? "/" : spec.mountPrefix.replace(/\/$/, "") },
-      ]);
     },
   );
 
@@ -755,7 +767,7 @@ describe("declared shell lazy-archive inputs", () => {
     expect(vimBundleBuildToml).toContain(
       '"images/vfs/scripts/create-deterministic-zip.sh"',
     );
-    expect(vimBundleBuildToml).toMatch(/^revision\s*=\s*4$/m);
+    expect(vimBundleBuildToml).toMatch(/^revision\s*=\s*5$/m);
     expect(nethackBundleBuildToml).toContain(
       '"packages/registry/nethack-browser-bundle/build-nethack-browser-bundle.sh"',
     );
@@ -765,7 +777,7 @@ describe("declared shell lazy-archive inputs", () => {
     expect(nethackBundleBuildToml).toContain(
       '"images/vfs/scripts/create-deterministic-zip.sh"',
     );
-    expect(nethackBundleBuildToml).toMatch(/^revision\s*=\s*5$/m);
+    expect(nethackBundleBuildToml).toMatch(/^revision\s*=\s*6$/m);
     expect(vimZipBuildScript).toContain(
       'bash "$SCRIPT_DIR/create-deterministic-zip.sh" "$STAGING" "$OUTPUT_FILE"',
     );

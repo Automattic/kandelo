@@ -5,7 +5,7 @@ kernel_abi = 56
 depends_on = []
 
 # GNU Libtool: libtoolize, its m4 macros and ltmain.sh, and a libtool script
-# configured for Kandelo (wasm32-unknown-linux-musl, the SDK's compilers), as
+# configured for Kandelo (wasm32-unknown-kandelo, the SDK's compilers), as
 # a ZIP mounted at /usr. libltdl is not installed. The ZIP holds shell
 # scripts that run the guest's /bin/sh, sed and grep.
 # The recipe's m4/libtool.m4 patch makes make regenerate aclocal.m4,

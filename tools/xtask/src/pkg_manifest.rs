@@ -121,6 +121,79 @@ impl ForkInstrumentationPolicy {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum ForkPreOptimize {
+    #[default]
+    #[serde(rename = "none")]
+    None,
+    O2,
+    Oz,
+}
+
+impl ForkPreOptimize {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::O2 => "O2",
+            Self::Oz => "Oz",
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum ForkPostOptimize {
+    #[default]
+    Os,
+    O2,
+    Oz,
+}
+
+impl ForkPostOptimize {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Os => "Os",
+            Self::O2 => "O2",
+            Self::Oz => "Oz",
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForkOptimization {
+    pub pre: Option<ForkPreOptimize>,
+    pub post: Option<ForkPostOptimize>,
+    pub require_facts: Option<bool>,
+}
+
+impl ForkOptimization {
+    fn with_default(self, default: Self) -> Self {
+        Self {
+            pre: self.pre.or(default.pre),
+            post: self.post.or(default.post),
+            require_facts: self.require_facts.or(default.require_facts),
+        }
+    }
+
+    pub fn pre(self) -> ForkPreOptimize {
+        self.pre.unwrap_or_default()
+    }
+
+    pub fn post(self) -> ForkPostOptimize {
+        self.post.unwrap_or_default()
+    }
+
+    pub fn requires_facts(self) -> bool {
+        self.require_facts.unwrap_or_default()
+    }
+
+    pub fn is_default(self) -> bool {
+        self.pre() == ForkPreOptimize::None
+            && self.post() == ForkPostOptimize::Os
+            && !self.requires_facts()
+    }
+}
+
 /// One entry in a `kind = "program"` manifest's `[[outputs]]` array.
 ///
 /// Each program declares one or more wasm artifacts. `name` is the
@@ -134,7 +207,28 @@ pub struct ProgramOutput {
     #[serde(default)]
     pub fork_instrumentation: ForkInstrumentationPolicy,
     #[serde(default)]
+    pub fork_optimization: ForkOptimization,
+    #[serde(default)]
     pub original_wasm: Option<String>,
+    /// Derive this ZIP output from another ordinary executable output using
+    /// the SDK shared-memory transform. The source output stays unchanged.
+    #[serde(default)]
+    pub shared_memory_from: Option<String>,
+    /// Set only on the outputs the manifest loader derives: the grouped
+    /// variant of this `[[runtime_files]]` side module (an artifact path).
+    /// See `DepsManifest::shared_memory_side_modules`.
+    #[serde(skip)]
+    pub shared_memory_side_module_from: Option<String>,
+}
+
+/// `[shared_memory]`: a package's explicit opt-out from grouped variants of
+/// its side modules. The only accepted form is `side_module_variants =
+/// false` with a non-empty `reason`, because deriving them is the default.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSharedMemory {
+    side_module_variants: bool,
+    reason: String,
 }
 
 /// A non-Wasm file that a program package needs at runtime.
@@ -154,6 +248,51 @@ pub struct RuntimeFile {
 
 fn default_runtime_file_mode() -> u32 {
     0o644
+}
+
+/// One `[[side_modules]]` entry of a library: a side module of its
+/// `[outputs].libs` that an image installs, at `guest_path`, for programs
+/// that load it at run time.
+///
+/// A Wasm side module carries no soname, so the library says which name
+/// a program's `dlopen` asks for (`/usr/lib/libudev.so.1`). An image
+/// installs it, with its grouped variant at its content address, when a
+/// package that a program in the image is built from lists the library in
+/// `runtime_libraries` (docs/package-management.md, "Run-time side
+/// modules").
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SideModuleInstall {
+    pub artifact: String,
+    pub guest_path: String,
+}
+
+/// One `[[fictions]]` entry: a declared fiction this program's links select.
+///
+/// A fiction is behaviour Kandelo cannot provide truthfully and reports as
+/// provided anyway (`sdk/fictions/<name>.toml` defines each). The truthful
+/// behaviour is the default; a declaration opts this package's executable
+/// links into the named fiction with `config`, and must say why (`reason`)
+/// in terms a reviewer can check against the fiction's allowed and
+/// forbidden intents. See docs/package-management.md ("Declared fictions").
+///
+/// ```toml
+/// [[fictions]]
+/// name = "mprotect"
+/// reason = "cont.c makes each fiber stack's lowest page a PROT_NONE guard"
+/// config = { prot_none = "accept-unenforced", prot_none_max = 65536 }
+/// ```
+///
+/// The registry check (name, keys, value types) needs the repository and
+/// runs where the build does (`build_deps::fiction_selection`); this parser
+/// checks the shape.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FictionDeclaration {
+    pub name: String,
+    pub reason: String,
+    #[serde(default)]
+    pub config: BTreeMap<String, toml::Value>,
 }
 
 /// One entry in a manifest's `[[host_tools]]` array. Inline
@@ -400,6 +539,10 @@ pub struct DepsManifest {
     /// (probe runner) and `cmd_check` (host-tool consistency lint).
     pub host_tools: Vec<HostTool>,
 
+    /// Declared fictions (`[[fictions]]`), program manifests only. Empty
+    /// when none are declared, which is the truthful default.
+    pub fictions: Vec<FictionDeclaration>,
+
     /// Target arches this manifest opts into. Read from the optional
     /// top-level `arches = ["wasm32", "wasm64"]` TOML field. Defaults
     /// to `["wasm32"]` when absent — wasm32 is the canonical target;
@@ -420,6 +563,53 @@ pub struct DepsManifest {
     /// behavior). `dead_code` allow until the floor is enforced.
     #[allow(dead_code)]
     pub kernel_abi: Option<u32>,
+
+    /// Side modules (`.so` artifacts) whose memory-group variants this
+    /// package derives (`shared_memory_side_modules.rs`): a library's
+    /// `[outputs].libs`, and the `[[runtime_files]]` of a program that has a
+    /// grouped output (`shared_memory_from`). Empty when `[shared_memory]`
+    /// opts out. A program's variants are also listed in `program_outputs`,
+    /// as derived ZIP outputs; a library's are derived declared outputs at
+    /// `library_side_module_variant_path`.
+    pub shared_memory_side_modules: Vec<String>,
+
+    /// The `[shared_memory]` opt-out's reason, when the package opts out of
+    /// side-module variants. Kept so `build-deps show` and the registry
+    /// review test can surface it: an opt-out is a recorded boundary, not a
+    /// silent default.
+    pub shared_memory_opt_out_reason: Option<String>,
+
+    /// Libraries whose side modules the programs built from this package
+    /// load at run time (`runtime_libraries = ["libudev-zero@1.0.5"]`). Each
+    /// is also a `depends_on` entry. An image installs the listed library's
+    /// `[[side_modules]]` when this package is in the dependency closure of
+    /// the image (`runtime_side_modules.rs`).
+    pub runtime_libraries: Vec<DepRef>,
+
+    /// `[[side_modules]]` of a library: where an image installs each side
+    /// module. Empty for programs and sources.
+    pub side_modules: Vec<SideModuleInstall>,
+}
+
+/// The declared output path of a library side module's grouped variant:
+/// `lib/libfoo.so` -> `lib/libfoo-shared.wasm`, beside the library. It is a
+/// fixed path the manifest derives, so the resolver validates, receipts and
+/// caches it like any declared output; a consumer that installs the library
+/// installs this file at `/usr/libexec/kandelo/memory-group/<sha256 of the
+/// library>/program.wasm`.
+pub fn library_side_module_variant_path(artifact: &str) -> String {
+    let stem = artifact.strip_suffix(".so").unwrap_or(artifact);
+    format!("{stem}-shared.wasm")
+}
+
+/// The declared output listing what a program must export to load a library
+/// side module (`[[side_modules]]`): `lib/libfoo.so` ->
+/// `lib/libfoo-imports.txt`, one symbol per line, derived from the built
+/// module (side_module_imports.rs). Consumers link with
+/// `-Wl,-u,<symbol> -Wl,--export=<symbol>` for each.
+pub fn side_module_imports_path(artifact: &str) -> String {
+    let stem = artifact.strip_suffix(".so").unwrap_or(artifact);
+    format!("{stem}-imports.txt")
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1304,6 +1494,8 @@ impl std::fmt::Display for DepRef {
 #[serde(deny_unknown_fields)]
 struct Raw {
     kind: ManifestKind,
+    #[serde(default)]
+    fork_optimization: ForkOptimization,
     name: String,
     version: String,
     /// Legacy publish-time counter. Required on `validate_archived`
@@ -1334,6 +1526,8 @@ struct Raw {
     runtime_files: Vec<RuntimeFile>,
     #[serde(default)]
     host_tools: Vec<RawHostTool>,
+    #[serde(default)]
+    fictions: Vec<FictionDeclaration>,
     /// Optional `arches = ["wasm32", "wasm64"]`. Empty/absent =
     /// `["wasm32"]` (the default — see DepsManifest::target_arches).
     #[serde(default)]
@@ -1343,6 +1537,12 @@ struct Raw {
     /// ABI-floor check. Absent = no declared floor.
     #[serde(default)]
     kernel_abi: Option<u32>,
+    #[serde(default)]
+    shared_memory: Option<RawSharedMemory>,
+    #[serde(default)]
+    runtime_libraries: Vec<String>,
+    #[serde(default)]
+    side_modules: Vec<SideModuleInstall>,
 }
 
 /// Default `outputs` value when the key is absent: an empty table.
@@ -1380,7 +1580,61 @@ impl DepsManifest {
     /// Executable outputs and non-Wasm runtime files are one package identity:
     /// consumers must never mix either class across builds.
     pub fn program_closure_member_count(&self) -> usize {
-        self.program_outputs.len() + self.runtime_files.len()
+        self.program_outputs.len() + self.mirror_runtime_files().len()
+    }
+
+    /// Whether the program mirror (`programs/<arch>/`) carries this
+    /// package's files: every program, and a library that declares
+    /// `[[side_modules]]`.
+    ///
+    /// WHY a library: an image installs its side modules as lazy files
+    /// (`kandelo-lazy:programs/...`), like programs, so their bytes must be
+    /// served from the same mirror a deployment stages lazy bodies from.
+    pub fn projects_to_program_mirror(&self) -> bool {
+        match self.kind {
+            ManifestKind::Program => true,
+            ManifestKind::Library => !self.side_modules.is_empty(),
+            ManifestKind::Source => false,
+        }
+    }
+
+    /// The non-output files the program mirror projects for this package:
+    /// a program's `[[runtime_files]]`; for a library, each
+    /// `[[side_modules]]` module and its grouped variant
+    /// (`library_side_module_variant_path`), mode 0755.
+    ///
+    /// Both of a library's members carry the side module's installed name
+    /// as their guest path: the module is installed there, and its variant
+    /// at that module's content address
+    /// (`/usr/libexec/kandelo/memory-group/<sha256>/program.wasm`), which
+    /// only the built bytes determine. Derived here rather than written into
+    /// `runtime_files` so the library's cache key, which covers
+    /// `[[side_modules]]` already, does not change.
+    pub fn mirror_runtime_files(&self) -> std::borrow::Cow<'_, [RuntimeFile]> {
+        if self.kind != ManifestKind::Library {
+            return std::borrow::Cow::Borrowed(&self.runtime_files);
+        }
+        std::borrow::Cow::Owned(
+            self.side_modules
+                .iter()
+                .flat_map(|side_module| {
+                    [side_module.artifact.clone(), library_side_module_variant_path(&side_module.artifact)]
+                        .into_iter()
+                        .map(|artifact| RuntimeFile {
+                            artifact,
+                            guest_path: side_module.guest_path.clone(),
+                            mode: 0o755,
+                        })
+                })
+                .collect(),
+        )
+    }
+
+    /// Whether `mirror_runtime_files` are side modules: a library's are its
+    /// `[[side_modules]]` modules and their grouped variants; a program's
+    /// are its declared `[[runtime_files]]`, which may be anything.
+    pub fn mirror_runtime_files_are_side_modules(&self) -> bool {
+        self.kind == ManifestKind::Library
     }
 
     /// Whether the resolver mirror must be owned by one package directory.
@@ -1448,7 +1702,7 @@ impl DepsManifest {
     ///   * ≥2 total members: `<program.name>/<output.name><ext>`
     ///
     /// `<ext>` is everything from the first `.` onward in `out.wasm`'s
-    /// basename, so `.vfs.zst`, `.tar.gz`, etc. round-trip intact.
+    /// basename, so `.kandelo-disk`, `.tar.gz`, etc. round-trip intact.
     pub fn output_dest_rel_for(&self, out: &ProgramOutput) -> PathBuf {
         program_output_dest_rel(&self.name, self.program_closure_member_count(), out)
     }
@@ -1632,6 +1886,9 @@ impl DepsManifest {
     }
 
     fn validate_common(raw: Raw, dir: PathBuf) -> Result<Self, String> {
+        if raw.kind != ManifestKind::Program && raw.fork_optimization != ForkOptimization::default() {
+            return Err("fork_optimization is supported only for program packages".into());
+        }
         if raw.name.is_empty() {
             return Err("name must not be empty".into());
         }
@@ -1742,6 +1999,27 @@ impl DepsManifest {
             }
         }
 
+        // `runtime_libraries`: each is a dependency too, so the resolver
+        // builds it before this package and it is in every consumer's
+        // closure. That it is a library declaring `[[side_modules]]` is
+        // checked where the registry is at hand (runtime_side_modules.rs).
+        let runtime_libraries: Vec<DepRef> = raw
+            .runtime_libraries
+            .iter()
+            .map(|s| DepRef::parse(s))
+            .collect::<Result<Vec<_>, _>>()?;
+        for (index, library) in runtime_libraries.iter().enumerate() {
+            if !depends_on.iter().any(|dependency| dependency.name == library.name && dependency.version == library.version) {
+                return Err(format!(
+                    "runtime_libraries[{index}] {}@{} is not also in depends_on",
+                    library.name, library.version
+                ));
+            }
+            if runtime_libraries[..index].iter().any(|earlier| earlier.name == library.name) {
+                return Err(format!("runtime_libraries lists {} twice", library.name));
+            }
+        }
+
         // `[[host_tools]]` validation — runs on every manifest kind.
         // Constraint syntax validation lands in C.8; here we only
         // check that strings are non-empty, that probe.args (when
@@ -1817,6 +2095,51 @@ impl DepsManifest {
                 probe,
                 install_hints,
             });
+        }
+
+        let fictions = raw.fictions;
+        if !matches!(raw.kind, ManifestKind::Program) && !fictions.is_empty() {
+            return Err("[[fictions]] is allowed only for kind = \"program\": \
+                 a fiction applies to executable links, so the program that \
+                 links the code declares it"
+                .into());
+        }
+        let mut fiction_names = BTreeSet::new();
+        for (idx, fiction) in fictions.iter().enumerate() {
+            validate_single_path_component(&fiction.name, &format!("[[fictions]][{idx}].name"))?;
+            if !fiction_names.insert(fiction.name.as_str()) {
+                return Err(format!("[[fictions]] declares {:?} twice", fiction.name));
+            }
+            if fiction.reason.trim().is_empty() {
+                return Err(format!(
+                    "[[fictions]][{idx}] ({}) needs a reason: what the program uses the fiction for",
+                    fiction.name
+                ));
+            }
+            if fiction.config.is_empty() {
+                return Err(format!(
+                    "[[fictions]][{idx}] ({}) has no config; the fiction's defaults are the \
+                     truthful behaviour, which needs no declaration",
+                    fiction.name
+                ));
+            }
+            for (key, value) in &fiction.config {
+                let plain = key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+                let scalar = match value {
+                    toml::Value::String(text) => text
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
+                    toml::Value::Integer(n) => *n >= 0,
+                    _ => false,
+                };
+                if key.is_empty() || !plain || !scalar {
+                    return Err(format!(
+                        "[[fictions]][{idx}] ({}) config {key:?}: keys are lowercase words and \
+                         values are lowercase words or non-negative integers",
+                        fiction.name
+                    ));
+                }
+            }
         }
 
         let runtime_files = raw.runtime_files;
@@ -1915,7 +2238,7 @@ impl DepsManifest {
                             .into(),
                     );
                 }
-                let program_outputs: Vec<ProgramOutput> = raw
+                let mut program_outputs: Vec<ProgramOutput> = raw
                     .outputs
                     .try_into()
                     .map_err(|e| format!("parse [[outputs]] array: {e}"))?;
@@ -1924,12 +2247,26 @@ impl DepsManifest {
                         "kind = \"program\" must declare at least one [[outputs]] entry".into(),
                     );
                 }
-                for (idx, out) in program_outputs.iter().enumerate() {
+                for (idx, out) in program_outputs.iter_mut().enumerate() {
                     validate_single_path_component(&out.name, &format!("[[outputs]][{idx}].name"))?;
                     if out.wasm.is_empty() {
                         return Err(format!("[[outputs]][{idx}].wasm must not be empty"));
                     }
                     validate_output_path(&out.wasm, &format!("[[outputs]][{idx}].wasm"))?;
+                    let can_instrument = out.fork_instrumentation == ForkInstrumentationPolicy::Auto
+                        && out.wasm.ends_with(".wasm");
+                    if can_instrument {
+                        out.fork_optimization = out.fork_optimization.with_default(raw.fork_optimization);
+                    }
+                    let optimization = out.fork_optimization;
+                    if !optimization.is_default()
+                        && (!can_instrument || raw.arches.iter().any(|arch| *arch != TargetArch::Wasm32))
+                    {
+                        return Err(format!("fork_optimization for {:?} requires an auto-instrumented wasm32 output", out.wasm));
+                    }
+                    if optimization.pre() != ForkPreOptimize::None && optimization.requires_facts() {
+                        return Err(format!("fork_optimization for {:?} cannot require facts after pre-optimization", out.wasm));
+                    }
                     if let Some(original) = &out.original_wasm {
                         validate_output_path(original, &format!("[[outputs]][{idx}].original_wasm"))?;
                     }
@@ -1959,7 +2296,135 @@ impl DepsManifest {
             }
         };
 
+        // `[[side_modules]]`: a library's installed name for a side module
+        // of its own `[outputs].libs`.
+        let side_modules = raw.side_modules;
+        if !matches!(raw.kind, ManifestKind::Library) && !side_modules.is_empty() {
+            return Err("[[side_modules]] is allowed only for kind = \"library\"".into());
+        }
+        for (index, side_module) in side_modules.iter().enumerate() {
+            if !side_module.artifact.ends_with(".so") || !outputs.libs.contains(&side_module.artifact) {
+                return Err(format!(
+                    "[[side_modules]][{index}].artifact {:?} must be a .so listed in [outputs].libs",
+                    side_module.artifact
+                ));
+            }
+            validate_runtime_guest_path(&side_module.guest_path, &format!("[[side_modules]][{index}].guest_path"))?;
+            // The symbols a program must export to load it, derived from the
+            // built module by the recipe and checked against it by the
+            // resolver (side_module_imports.rs).
+            let imports = side_module_imports_path(&side_module.artifact);
+            if !outputs.files.contains(&imports) {
+                return Err(format!(
+                    "[[side_modules]][{index}]: [outputs].files must list {imports:?}, the symbols a program \
+                     must export to load {:?} (write it with `cargo xtask side-module-imports`)",
+                    side_module.artifact
+                ));
+            }
+            for earlier in &side_modules[..index] {
+                if earlier.artifact == side_module.artifact || file_paths_conflict(&earlier.guest_path, &side_module.guest_path) {
+                    return Err(format!(
+                        "[[side_modules]][{index}] repeats or conflicts with an earlier entry ({:?} at {:?})",
+                        side_module.artifact, side_module.guest_path
+                    ));
+                }
+            }
+        }
+
+        // Grouped variants of side modules (shared_memory_side_modules.rs).
+        // A memory-group process loads only a side module whose translated
+        // variant is installed at its content address, so a package derives
+        // one for every side module a grouped process may load: each `.so`
+        // of a library, and each `.so` runtime file of a program that has a
+        // grouped output. A program's are declared here as derived outputs,
+        // so the resolver receipts, mirrors and validates them like any
+        // other output; a library's live beside its libraries at their
+        // content address. `[shared_memory] side_module_variants = false`
+        // opts out, with a reason.
+        let mut program_outputs = program_outputs;
+        let shared_memory_opt_out_reason = match &raw.shared_memory {
+            None => None,
+            Some(policy) if !policy.side_module_variants && !policy.reason.trim().is_empty() => {
+                Some(policy.reason.trim().to_string())
+            }
+            Some(_) => {
+                return Err("[shared_memory] accepts only side_module_variants = false with a non-empty reason".into())
+            }
+        };
+        let opted_out = shared_memory_opt_out_reason.is_some();
+        if opted_out && !side_modules.is_empty() {
+            // An image installs a side module for ordinary and grouped
+            // processes alike, so it needs the grouped variant.
+            return Err("[[side_modules]] needs grouped side-module variants; remove the [shared_memory] opt-out".into());
+        }
+        let shared_memory_side_modules: Vec<String> = if opted_out {
+            Vec::new()
+        } else {
+            match raw.kind {
+                ManifestKind::Library => outputs.libs.iter().filter(|lib| lib.ends_with(".so")).cloned().collect(),
+                ManifestKind::Program if program_outputs.iter().any(|output| output.shared_memory_from.is_some()) => {
+                    runtime_files.iter().map(|file| &file.artifact).filter(|artifact| artifact.ends_with(".so")).cloned().collect()
+                }
+                _ => Vec::new(),
+            }
+        };
+        if !shared_memory_side_modules.is_empty() {
+            if raw.build.toolchain != PackageToolchain::Sdk {
+                return Err("grouped side-module variants require the SDK toolchain; opt out with [shared_memory]".into());
+            }
+            if raw.arches.iter().any(|arch| *arch != TargetArch::Wasm32) {
+                return Err("grouped side-module variants support only wasm32; opt out with [shared_memory]".into());
+            }
+        }
+        if matches!(raw.kind, ManifestKind::Library) {
+            for artifact in &shared_memory_side_modules {
+                let variant = library_side_module_variant_path(artifact);
+                let declared = outputs.libs.iter().chain(&outputs.headers).chain(&outputs.pkgconfig).chain(&outputs.files);
+                if declared.clone().any(|path| *path == variant || variant.starts_with(&format!("{}/", path.trim_end_matches('/')))) {
+                    return Err(format!("the grouped variant of side module {artifact:?} ({variant}) collides with a declared output"));
+                }
+            }
+        }
         if matches!(raw.kind, ManifestKind::Program) {
+            for artifact in &shared_memory_side_modules {
+                let stem = artifact.strip_suffix(".so").unwrap();
+                let name = format!("{}-shared", Path::new(stem).file_name().unwrap().to_string_lossy());
+                let wasm = format!("{stem}-shared.zip");
+                if program_outputs.iter().any(|output| output.name == name || output.wasm == wasm) {
+                    return Err(format!("the grouped variant of side module {artifact:?} ({name}, {wasm}) collides with a declared output"));
+                }
+                program_outputs.push(ProgramOutput {
+                    name,
+                    wasm,
+                    fork_instrumentation: ForkInstrumentationPolicy::Disabled,
+                    fork_optimization: ForkOptimization::default(),
+                    original_wasm: None,
+                    shared_memory_from: None,
+                    shared_memory_side_module_from: Some(artifact.clone()),
+                });
+            }
+        }
+
+        if matches!(raw.kind, ManifestKind::Program) {
+            for output in &program_outputs {
+                if let Some(source_name) = &output.shared_memory_from {
+                    let source = program_outputs.iter().find(|candidate| candidate.name == *source_name)
+                        .ok_or_else(|| format!("shared_memory_from {source_name:?} names no output"))?;
+                    if source.name == output.name || source.shared_memory_from.is_some()
+                        || !source.wasm.ends_with(".wasm") || !output.wasm.ends_with(".zip")
+                        || output.fork_instrumentation != ForkInstrumentationPolicy::Disabled
+                        || output.original_wasm.is_some()
+                    {
+                        return Err("shared_memory_from requires an ordinary Wasm source and a ZIP output with fork_instrumentation = disabled".into());
+                    }
+                    if raw.build.toolchain != PackageToolchain::Sdk {
+                        return Err("shared_memory_from requires the SDK toolchain".into());
+                    }
+                    if raw.arches.iter().any(|arch| *arch != TargetArch::Wasm32) {
+                        return Err("shared_memory_from supports only wasm32 outputs".into());
+                    }
+                }
+            }
             let mut original_artifacts = Vec::<&str>::new();
             for output in &program_outputs {
                 if let Some(original) = &output.original_wasm {
@@ -2057,9 +2522,14 @@ impl DepsManifest {
             program_outputs,
             runtime_files,
             host_tools,
+            fictions,
             target_arches,
             dir,
             kernel_abi: raw.kernel_abi,
+            shared_memory_side_modules,
+            shared_memory_opt_out_reason,
+            runtime_libraries,
+            side_modules,
         })
     }
 
@@ -3460,6 +3930,199 @@ probe = { args = ["--version"], version_regex = "(unclosed" }
     // output-path`) can land freshly-built artifacts at the same
     // relative path the resolver writes its symlinks to.
 
+    #[test]
+    fn grouped_programs_derive_their_side_module_variants() {
+        let grouped = r#"
+[[outputs]]
+name = "engine"
+wasm = "engine.wasm"
+
+[[outputs]]
+name = "engine-shared"
+wasm = "engine-shared.zip"
+shared_memory_from = "engine"
+fork_instrumentation = "disabled"
+
+[[runtime_files]]
+artifact = "lib/engine/libsky.so"
+guest_path = "/usr/lib/engine/libsky.so"
+
+[[runtime_files]]
+artifact = "share/engine/fonts.dat"
+guest_path = "/usr/share/engine/fonts.dat"
+"#;
+        let manifest = program_manifest("engine", grouped);
+        assert_eq!(manifest.shared_memory_side_modules, ["lib/engine/libsky.so"]);
+        let derived = manifest.program_outputs.last().unwrap();
+        assert_eq!(derived.name, "libsky-shared");
+        assert_eq!(derived.wasm, "lib/engine/libsky-shared.zip");
+        assert_eq!(derived.shared_memory_side_module_from.as_deref(), Some("lib/engine/libsky.so"));
+        assert_eq!(derived.fork_instrumentation, ForkInstrumentationPolicy::Disabled);
+        // A program with no grouped output runs its side modules ordinary
+        // only, so it derives none.
+        let ordinary = grouped.replace("shared_memory_from = \"engine\"\n", "");
+        let ordinary = ordinary.replace("engine-shared.zip", "engine-data.zip");
+        let manifest = program_manifest("engine", &ordinary);
+        assert!(manifest.shared_memory_side_modules.is_empty());
+        assert!(manifest.program_outputs.iter().all(|output| output.shared_memory_side_module_from.is_none()));
+        // An explicit opt-out needs a reason.
+        let opted_out = format!("{grouped}\n[shared_memory]\nside_module_variants = false\nreason = \"loaded only ordinary\"\n");
+        assert!(program_manifest("engine", &opted_out).shared_memory_side_modules.is_empty());
+        for bad in [
+            "[shared_memory]\nside_module_variants = false\nreason = \" \"\n",
+            "[shared_memory]\nside_module_variants = true\nreason = \"why\"\n",
+            "[shared_memory]\nside_module_variants = false\n",
+        ] {
+            assert!(try_program_manifest("engine", &format!("{grouped}\n{bad}")).is_err(), "{bad}");
+        }
+        // A derived name or path never shadows a declared output.
+        let clash = format!("{grouped}\n[[outputs]]\nname = \"libsky-shared\"\nwasm = \"other.wasm\"\n");
+        assert!(try_program_manifest("engine", &clash).unwrap_err().contains("collides with a declared output"));
+    }
+
+    #[test]
+    fn libraries_derive_variants_of_their_side_modules() {
+        let text = r#"
+kind = "library"
+name = "plugin"
+version = "1.0"
+depends_on = []
+
+[source]
+url = "https://example.test/plugin-1.0.tar.gz"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[license]
+spdx = "TestLicense"
+
+[outputs]
+libs = ["lib/libplugin.so", "lib/libplugin.a"]
+"#;
+        let manifest = DepsManifest::parse(text, PathBuf::from("/x")).unwrap();
+        assert_eq!(manifest.shared_memory_side_modules, ["lib/libplugin.so"]);
+        assert!(manifest.program_outputs.is_empty());
+        assert_eq!(library_side_module_variant_path("lib/libplugin.so"), "lib/libplugin-shared.wasm");
+        assert_eq!(manifest.shared_memory_opt_out_reason, None);
+        // A derived variant never shadows a declared output, a file or a
+        // directory of headers.
+        for clash in [
+            "libs = [\"lib/libplugin.so\", \"lib/libplugin-shared.wasm\"]",
+            "libs = [\"lib/libplugin.so\"]\nheaders = [\"lib\"]",
+        ] {
+            let text = text.replace("libs = [\"lib/libplugin.so\", \"lib/libplugin.a\"]", clash);
+            assert!(DepsManifest::parse(&text, PathBuf::from("/x")).unwrap_err().contains("collides with a declared output"), "{clash}");
+        }
+        // The opt-out's reason is kept for review.
+        let opted_out = format!("{text}\n[shared_memory]\nside_module_variants = false\nreason = \" loaded only by ordinary programs \"\n");
+        let manifest = DepsManifest::parse(&opted_out, PathBuf::from("/x")).unwrap();
+        assert!(manifest.shared_memory_side_modules.is_empty());
+        assert_eq!(manifest.shared_memory_opt_out_reason.as_deref(), Some("loaded only by ordinary programs"));
+    }
+
+    #[test]
+    fn libraries_name_their_installed_side_modules() {
+        let text = r#"
+kind = "library"
+name = "libudev-zero"
+version = "1.0.5"
+depends_on = []
+
+[source]
+url = "https://example.test/libudev-zero-1.0.5.tar.gz"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[license]
+spdx = "ISC"
+
+[outputs]
+libs = ["lib/libudev.a", "lib/libudev.so"]
+files = ["lib/libudev-imports.txt"]
+
+[[side_modules]]
+artifact = "lib/libudev.so"
+guest_path = "/usr/lib/libudev.so.1"
+"#;
+        let manifest = DepsManifest::parse(text, PathBuf::from("/x")).unwrap();
+        assert_eq!(side_module_imports_path("lib/libudev.so"), "lib/libudev-imports.txt");
+        // A side module a program loads by name ships the list of what the
+        // program must export for it.
+        let unlisted = text.replace("files = [\"lib/libudev-imports.txt\"]\n", "");
+        assert!(DepsManifest::parse(&unlisted, PathBuf::from("/x")).unwrap_err().contains("must list \"lib/libudev-imports.txt\""));
+        assert_eq!(manifest.side_modules, [SideModuleInstall {
+            artifact: "lib/libudev.so".into(), guest_path: "/usr/lib/libudev.so.1".into() }]);
+        for (bad, expected) in [
+            ("artifact = \"lib/libudev.so\"", "artifact = \"lib/libudev.a\""),
+            ("artifact = \"lib/libudev.so\"", "artifact = \"lib/other.so\""),
+            ("guest_path = \"/usr/lib/libudev.so.1\"", "guest_path = \"usr/lib/libudev.so.1\""),
+        ] {
+            let text = text.replace(bad, expected);
+            assert!(DepsManifest::parse(&text, PathBuf::from("/x")).is_err(), "{expected}");
+        }
+        let twice = format!("{text}\n[[side_modules]]\nartifact = \"lib/libudev.so\"\nguest_path = \"/usr/lib/libudev.so.0\"\n");
+        assert!(DepsManifest::parse(&twice, PathBuf::from("/x")).unwrap_err().contains("repeats or conflicts"));
+        let opted_out = format!("{text}\n[shared_memory]\nside_module_variants = false\nreason = \"ordinary only\"\n");
+        assert!(DepsManifest::parse(&opted_out, PathBuf::from("/x")).unwrap_err().contains("needs grouped side-module variants"));
+    }
+
+    #[test]
+    fn runtime_libraries_are_dependencies_too() {
+        let text = r#"
+kind = "library"
+name = "sdl2"
+version = "2.32.10"
+depends_on = ["libudev-zero@1.0.5"]
+runtime_libraries = ["libudev-zero@1.0.5"]
+
+[source]
+url = "https://example.test/sdl2.tar.gz"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[license]
+spdx = "Zlib"
+
+[outputs]
+libs = ["lib/libSDL2.a"]
+"#;
+        let manifest = DepsManifest::parse(text, PathBuf::from("/x")).unwrap();
+        assert_eq!(manifest.runtime_libraries.iter().map(|d| format!("{}@{}", d.name, d.version)).collect::<Vec<_>>(),
+            ["libudev-zero@1.0.5"]);
+        let missing = text.replace("depends_on = [\"libudev-zero@1.0.5\"]", "depends_on = []");
+        assert!(DepsManifest::parse(&missing, PathBuf::from("/x")).unwrap_err().contains("not also in depends_on"));
+        let other_version = text.replace("runtime_libraries = [\"libudev-zero@1.0.5\"]", "runtime_libraries = [\"libudev-zero@1.0.4\"]");
+        assert!(DepsManifest::parse(&other_version, PathBuf::from("/x")).is_err());
+        let side = text.replace("[outputs]", "[[side_modules]]\nartifact = \"lib/libSDL2.so\"\nguest_path = \"/usr/lib/libSDL2.so\"\n\n[outputs]");
+        assert!(DepsManifest::parse(&side, PathBuf::from("/x")).is_err());
+    }
+
+    /// Every `[shared_memory]` opt-out in the registry is recorded for
+    /// review: its package README states the manifest's reason, so an
+    /// opt-out cannot quietly stand in for a translator defect.
+    #[test]
+    fn registry_side_module_opt_outs_are_explained_in_their_readmes() {
+        let registry = crate::repo_root().join("packages/registry");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(&registry).unwrap() {
+            let dir = entry.unwrap().path();
+            let Ok(text) = std::fs::read_to_string(dir.join("package.toml")) else {
+                continue;
+            };
+            let manifest = DepsManifest::parse(&text, dir.clone())
+                .unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
+            checked += 1;
+            let Some(reason) = &manifest.shared_memory_opt_out_reason else {
+                continue;
+            };
+            let readme = std::fs::read_to_string(dir.join("README.md")).unwrap_or_default();
+            let normalized = readme.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(
+                normalized.contains(&reason.split_whitespace().collect::<Vec<_>>().join(" ")),
+                "{}: README.md must state the [shared_memory] opt-out reason {reason:?}",
+                dir.display()
+            );
+        }
+        assert!(checked > 100, "walked only {checked} registry manifests");
+    }
+
     fn program_manifest(name: &str, outputs_section: &str) -> DepsManifest {
         try_program_manifest(name, outputs_section).unwrap()
     }
@@ -3483,6 +4146,109 @@ spdx = "TestLicense"
 "#
         );
         DepsManifest::parse(&text, PathBuf::from("/x"))
+    }
+
+    const FICTION_OUTPUTS: &str = "[[outputs]]\nname = \"app\"\nwasm = \"app.wasm\"\n";
+
+    #[test]
+    fn parses_a_declared_fiction() {
+        let manifest = program_manifest(
+            "app",
+            &format!(
+                "{FICTION_OUTPUTS}\n[[fictions]]\nname = \"mprotect\"\n\
+                 reason = \"fiber stack guard pages\"\n\
+                 config = {{ prot_none = \"accept-unenforced\", prot_none_max = 65536 }}\n"
+            ),
+        );
+        assert_eq!(manifest.fictions.len(), 1);
+        let fiction = &manifest.fictions[0];
+        assert_eq!(fiction.name, "mprotect");
+        assert_eq!(fiction.reason, "fiber stack guard pages");
+        assert_eq!(fiction.config["prot_none"].as_str(), Some("accept-unenforced"));
+        assert_eq!(fiction.config["prot_none_max"].as_integer(), Some(65536));
+        assert!(program_manifest("app", FICTION_OUTPUTS).fictions.is_empty());
+    }
+
+    #[test]
+    fn refuses_malformed_fiction_declarations() {
+        let declare = |body: &str| {
+            try_program_manifest("app", &format!("{FICTION_OUTPUTS}\n{body}")).unwrap_err()
+        };
+        let config = "config = { prot_none = \"accept-unenforced\" }";
+        assert!(declare(&format!("[[fictions]]\nname = \"mprotect\"\nreason = \" \"\n{config}\n"))
+            .contains("needs a reason"));
+        assert!(declare("[[fictions]]\nname = \"mprotect\"\nreason = \"r\"\n").contains("no config"));
+        assert!(declare(&format!(
+            "[[fictions]]\nname = \"mprotect\"\nreason = \"r\"\n{config}\n\
+             [[fictions]]\nname = \"mprotect\"\nreason = \"r\"\n{config}\n"
+        ))
+        .contains("twice"));
+        assert!(declare("[[fictions]]\nname = \"mprotect\"\nreason = \"r\"\nconfig = { prot_none_max = -1 }\n")
+            .contains("non-negative"));
+        assert!(declare("[[fictions]]\nname = \"../x\"\nreason = \"r\"\nconfig = { a = \"b\" }\n")
+            .contains("name"));
+        assert!(declare(&format!("[[fictions]]\nname = \"mprotect\"\nreason = \"r\"\nwhy = 1\n{config}\n"))
+            .contains("unknown field"));
+    }
+
+    #[test]
+    fn fictions_belong_to_program_manifests() {
+        let text = format!(
+            "{EXAMPLE}\n[[fictions]]\nname = \"mprotect\"\nreason = \"r\"\n\
+             config = {{ prot_none = \"accept-unenforced\" }}\n"
+        );
+        let error = DepsManifest::parse(&text, PathBuf::from("/x")).unwrap_err();
+        assert!(error.contains("only for kind = \"program\""), "{error}");
+    }
+
+    #[test]
+    fn shared_memory_outputs_are_declared_by_their_producer() {
+        let output = r#"[[outputs]]
+name = "probe"
+wasm = "probe.wasm"
+
+[[outputs]]
+name = "probe-shared"
+wasm = "probe-shared.zip"
+shared_memory_from = "probe"
+fork_instrumentation = "disabled"
+"#;
+        let manifest = program_manifest("probe", output);
+        assert_eq!(manifest.program_outputs[1].shared_memory_from.as_deref(), Some("probe"));
+        assert_eq!(manifest.output_dest_rel("probe.wasm").unwrap(), PathBuf::from("probe/probe.wasm"));
+        for changed in [
+            output.replace(r#"shared_memory_from = "probe""#, r#"shared_memory_from = "missing""#),
+            output.replace(r#"shared_memory_from = "probe""#, r#"shared_memory_from = "probe-shared""#),
+            output.replace("probe-shared.zip", "probe-shared.wasm"),
+            output.replace(r#"fork_instrumentation = "disabled""#, r#"fork_instrumentation = "auto""#),
+            output.replace("wasm = \"probe.wasm\"", "wasm = \"probe.zip\""),
+        ] {
+            assert!(try_program_manifest("probe", &changed).is_err(), "{changed}");
+        }
+        assert!(try_program_manifest("probe", &format!(r#"{output}
+[[outputs]]
+name = "chained"
+wasm = "chained.zip"
+shared_memory_from = "probe-shared"
+fork_instrumentation = "disabled"
+"#)).is_err());
+        let unsupported = format!(r#"kind = "program"
+name = "probe"
+version = "1.0"
+arches = ["wasm64"]
+depends_on = []
+[source]
+url = "https://example.test/probe.tar.gz"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+[license]
+spdx = "MIT"
+{output}"#);
+        assert!(DepsManifest::parse(&unsupported, PathBuf::from("/x")).is_err());
+        let ordinary = program_manifest("probe", r#"[[outputs]]
+name = "probe"
+wasm = "probe.wasm"
+"#);
+        assert!(ordinary.program_outputs[0].shared_memory_from.is_none());
     }
 
     #[test]

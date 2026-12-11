@@ -17,8 +17,13 @@ for change in "$HERE"/patches/*.patch; do
     patch -d "$SRC" -p1 < "$change"
 done
 export WASM_POSIX_DEP_WORK_DIR="$WORK"
-export WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot \
-    freeciv "${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}" libcxx)"
+# The private sysroot is this build's own copy of the SDK sysroot with
+# libcxx overlaid. Its libEGL.a and libGLESv2.a are the Rust GL driver
+# (crates/kandelo-gl; Rust GPU slice 8, ruling F16), so every GL and EGL
+# symbol can only come from it. The seed is this checkout's sysroot, never
+# an inherited WASM_POSIX_SYSROOT, which the cache key does not cover.
+WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot freeciv "$REPO_ROOT/sysroot" libcxx)"
+export WASM_POSIX_SYSROOT
 export PKG_CONFIG_PATH="${WASM_POSIX_DEP_PKG_CONFIG_PATH:?missing dependency closure}"
 
 # Meson requires a build-machine tolua during cross builds. Compile upstream's
@@ -78,9 +83,17 @@ export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 # Keep symbolic stack traces for diagnosing client/server failures. The normal
 # installer validates the already-instrumented artifacts before publishing.
+# The client reaches the GPU only through the Rust driver; the server
+# draws nothing and has no GPU import at all (scripts/check-kgpu-gl-imports.py,
+# ruling H1).
 for program in freeciv-sdl2 freeciv-server; do
     "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" \
         "$WORK/build/$program" --keep-names -o "$WORK/$program.wasm"
+    if [ "$program" = freeciv-server ]; then
+        python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" --no-gpu "$WORK/$program.wasm"
+    else
+        python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" "$WORK/$program.wasm"
+    fi
     install_local_binary freeciv "$WORK/$program.wasm" "$program.wasm"
 done
 # Runtime data is independently declared and bundled lazily by the consumer.

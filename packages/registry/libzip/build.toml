@@ -1,5 +1,6 @@
 script_path = "packages/registry/libzip/build-libzip.sh"
 inputs = [
+  "sdk/cmake/Platform/Kandelo.cmake",
   "packages/registry/libzip/build-libzip.sh",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"

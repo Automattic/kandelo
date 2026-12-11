@@ -31,7 +31,7 @@ from the `python-browser-bundle` archive on the Node host:
 | `mmap` | Maps a file, writes through the mapping and reads the file back; an anonymous `MAP_SHARED` page written by a forked child |
 | `resource` | `RLIMIT_NOFILE` defaults, lowering it and hitting `EMFILE`, a soft limit above the hard one refused, a finite `RLIMIT_AS`, `getrusage` |
 | `syslog` | `openlog`/`syslog` reach a datagram socket bound at `/dev/log` with the right priority, tag and pid |
-| `_multiprocessing` | `multiprocessing` with the fork start method: three `Process` children answering over `Pipe`s |
+| `_multiprocessing` | `multiprocessing` with the fork start method: three children synchronize with Lock and Semaphore, exchange results through Queue, and run tasks in a three-worker Pool |
 | `_posixshmem` | `multiprocessing.shared_memory`: a block under `/dev/shm` written by the parent, read and rewritten by a forked child, then unlinked |
 | `_curses`, `_curses_panel` | `curses.wrapper` on a 24x80 PTY with `TERM=xterm-256color`: draws text and a panel and leaves the alternate screen |
 
@@ -44,21 +44,6 @@ database in the image.
 Limits that remain, each a platform boundary rather than a package
 choice:
 
-- **Process-shared semaphores.** `multiprocessing.Lock`, `Semaphore`,
-  `Event`, `Queue`, `Pool` and the rest of `multiprocessing.synchronize`
-  raise CPython's `ImportError` ("This platform lacks a functioning
-  sem_open implementation"). `sem_open()` works, but Kandelo has no
-  process-shared futexes: a wait or wake reaches only the calling process,
-  and a store in a shared mapping reaches a peer only at a syscall
-  boundary (`docs/posix-status.md`, "No immediate cross-process
-  shared-memory or futex semantics"). Measured with SemLock built in, a
-  child's `release()` did not wake the parent's `acquire()` (a 10-second
-  timed acquire returned `False`; an untimed one blocked until `SIGALRM`),
-  and three children sharing a `Lock` were still blocked after 60 seconds.
-  `config.site-wasm32-posix` therefore answers CPython's
-  `ac_cv_posix_semaphores_enabled` probe `no`, CPython's own mode for
-  this: `_multiprocessing` is built without `SemLock`. Change that answer
-  when the kernel implements process-shared futexes.
 - **Shared-memory coherence.** `mmap` `MAP_SHARED` mappings and
   `shared_memory` blocks converge between processes at syscall
   boundaries, not on each store (the same `docs/posix-status.md` entry).
@@ -66,8 +51,51 @@ choice:
   `MADV_DONTNEED` zero-fills private anonymous pages, and advice Kandelo
   cannot carry out raises `OSError` (`docs/posix-status.md`,
   `posix_madvise()` / `madvise()`). `resize()` uses `mremap()`.
-- **`resource.getrusage()`** returns zeros: Wasm hosts expose no process
-  accounting (`docs/posix-status.md`, `getrusage()`).
+- **`resource.getrusage()`** raises `OSError(ENOSYS)` until Kandelo provides
+  process accounting (`docs/posix-status.md`, `getrusage()`).
+
+`SemLock` uses named POSIX semaphores and requires a host that supports
+`kandelo.psync.v1`. The multiprocessing coverage uses the fork start method.
+
+## Object allocator
+
+Upstream's configure turns pymalloc off by default on WASI and Emscripten.
+The recipe passes `--with-pymalloc`, so objects of 512 bytes or less come
+from CPython's own allocator, as on every other POSIX target. Larger
+requests still go to libc `malloc`. On this 32-bit target an arena is
+256 KiB of 4 KiB pools. `HAVE_MMAP` and `MAP_ANONYMOUS` are defined, so
+each arena is one anonymous `mmap` and is returned with `munmap` when its
+last pool empties. The arena lookup table adds 128 KiB of static data.
+`sys._debugmallocstats()` reports arenas and pools, and
+`PYTHONMALLOC=malloc` selects libc `malloc` for one run.
+
+Measured on 2026-12-09 against the same recipe without the flag (same
+kernel, same standard library), on Node 24, Chromium 159, Firefox 159 and
+WebKit 27.2. Two workloads: importing 77 standard-library modules without
+a bytecode cache, and a JSON, string and dict churn script.
+
+| | Imports | Churn |
+|---|---|---|
+| Process wall time, ordinary guests, four engines | 1% to 5% shorter | 5% to 10% shorter |
+| Mapped address space at exit | 16.4 MiB to 13.2 MiB | 21.1 MiB to 15.3 MiB |
+| Highest mapped address | 31.3 MiB to 28.3 MiB | 39.8 MiB to 32.4 MiB |
+| `mmap` calls | 3,330 to 4,102 | 1,241 to 984 |
+| `munmap` calls | 3,273 to 4,063 | 1,217 to 971 |
+
+The package ships no memory-group variant. One translated by hand for
+this measurement ran churn in 9% to 23% less time on Node and Chromium
+with pymalloc, and imports within 3% either way, which six rounds could
+not tell from no change. Firefox and WebKit were not measured in that mode.
+
+pymalloc does not remove the allocator's kernel traffic. Arenas account
+for 40 of the import run's `mmap` calls and 119 of the churn run's. The
+rest are libc `malloc` groups for requests above 512 bytes, which musl
+maps and unmaps as they fill and empty. Imports make more of those calls
+with pymalloc than without it. The extra ones are 128 KiB maps that are
+unmapped by the next system call. Without pymalloc, 46 one- and two-page
+libc groups were still mapped when the import process exited and could
+serve such requests; with it, 2 were. Reducing that traffic is libc work,
+not a CPython setting.
 
 ## Installed layout
 

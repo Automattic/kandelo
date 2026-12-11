@@ -1,0 +1,10 @@
+script_path = "packages/registry/zig-browser-bundle/build-zig-browser-bundle.sh"
+inputs = [
+  "packages/registry/zig-browser-bundle/build-zig-browser-bundle.sh",
+  "images/vfs/scripts/create-deterministic-zip.sh",
+  "scripts/install-local-binary.sh",
+  "scripts/wasm-artifact-guards.sh",
+]
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1

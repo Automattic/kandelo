@@ -1,6 +1,12 @@
 import { createServer } from "node:http";
 import { pipeline } from "node:stream/promises";
 
+const fixtureResponseHeaders = new Set([
+  "access-control-allow-headers", "access-control-allow-methods", "access-control-allow-origin",
+  "cache-control", "connection", "content-encoding", "content-length", "cross-origin-resource-policy",
+  "keep-alive", "set-cookie", "te", "trailer", "transfer-encoding", "upgrade",
+]);
+
 // DOM and Node declare different BYOB overloads on ReadableStream. Bridge
 // their shared chunk protocol instead of casting the entire stream: pipeline
 // still pulls incrementally, and early termination cancels the exact reader.
@@ -67,11 +73,15 @@ export async function startPersistentImageSource(
     pending.add(controller);
     response.once("close", () => controller.abort());
     try {
+      const upstreamHeaders = new Headers(headers);
+      // Vite uses Accept to distinguish a stylesheet link from a CSS module import.
+      if (request.headers.accept !== undefined) upstreamHeaders.set("Accept", request.headers.accept);
       const result = await fetch(upstream, {
-        method: request.method, headers, redirect: "error", signal: controller.signal,
+        method: request.method, headers: upstreamHeaders, redirect: "error", signal: controller.signal,
       });
-      const contentType = result.headers.get("Content-Type");
-      if (contentType !== null) response.setHeader("Content-Type", contentType);
+      result.headers.forEach((value, name) => {
+        if (!fixtureResponseHeaders.has(name)) response.setHeader(name, value);
+      });
       const encoding = result.headers.get("Content-Encoding");
       const length = result.headers.get("Content-Length");
       if (length !== null && (encoding === null || encoding === "identity")) response.setHeader("Content-Length", length);

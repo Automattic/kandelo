@@ -1,0 +1,16 @@
+# Ruby-specific configure cache layered on Kandelo's shared SDK truth.
+#
+# Function/header/type availability belongs to sdk/config.site. This file owns
+# only Ruby run-tests that a cross build cannot run. The build script supplies
+# WASM_POSIX_SDK_CONFIG_SITE explicitly so the build cannot inherit an ambient
+# host CONFIG_SITE.
+
+: "${WASM_POSIX_SDK_CONFIG_SITE:?WASM_POSIX_SDK_CONFIG_SITE must name sdk/config.site}"
+# shellcheck source=/dev/null
+. "$WASM_POSIX_SDK_CONFIG_SITE"
+
+# gmtime(3) handles negative time_t (musl, 64-bit time_t).
+rb_cv_negative_time_t=${rb_cv_negative_time_t=yes}
+# The Wasm linear-memory stack grows down.
+rb_cv_stack_grow_dir_wasm32=${rb_cv_stack_grow_dir_wasm32=-1}
+rb_cv_stack_grow_direction=${rb_cv_stack_grow_direction=-1}

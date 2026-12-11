@@ -26,7 +26,7 @@ pub(super) fn allocate(body: &mut Body<'_>, plan: &NativeGcPlan) -> Result<()> {
     body.load(StorageType::Val(ValType::I32), 0)?;
     body.emit([
         Instruction::RefI31,
-        Instruction::TableSet(body.codec.host.transit),
+        Instruction::Call(body.codec.host.transit_set),
     ])?;
     body.release()?;
     body.emit([Instruction::Return, Instruction::End])?;
@@ -47,7 +47,7 @@ pub(super) fn allocate(body: &mut Body<'_>, plan: &NativeGcPlan) -> Result<()> {
             NativeGcKind::Struct => allocate_struct(body, layout)?,
             NativeGcKind::Array => arrays::allocate(body, layout)?,
         }
-        body.emit([Instruction::TableSet(body.codec.host.transit)])?;
+        body.emit([Instruction::Call(body.codec.host.transit_set)])?;
         if layout.requires_provenance {
             body.replay_provenance(layout)?;
         }

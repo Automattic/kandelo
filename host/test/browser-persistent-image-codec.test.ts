@@ -96,7 +96,7 @@ describe("persistent image codec worker ownership", () => {
   it("copies a fixed input span when the yielded backing grows after validation", async () => {
     const view = growAfterLengthRead(65536, 2 * 1024 * 1024);
     const observed = vi.fn();
-    const pending = writePersistentImageFile(file, moduleBytes, 65536, "crc32c", [view], { onMemoryUsage: observed });
+    const pending = writePersistentImageFile(file, moduleBytes, 65536, [view], { onMemoryUsage: observed });
     await vi.waitFor(() => expect(workers).toHaveLength(1));
     const worker = workers[0];
     worker.sent.length = 0;
@@ -109,7 +109,7 @@ describe("persistent image codec worker ownership", () => {
     worker.reply({ type: "input-needed" });
     expect(await end).toEqual({ type: "input", bytes: null });
     worker.reply({ type: "done", closed: true, memoryUsage: { wasmPages: 19, inputWindowPeak: 65536 }, result: {
-      payloadLength: 65536, physicalLength: 65536 + 4224, identitySha256: "ab".repeat(32), integrityPolicy: "crc32c",
+      payloadLength: 65536, physicalLength: 65536 + 4224, identitySha256: "ab".repeat(32),
     } });
     await pending;
     expect(observed).toHaveBeenCalledWith(expect.objectContaining({ callerInputBackingPeak: 65536 }));
@@ -140,7 +140,7 @@ describe("persistent image codec worker ownership", () => {
     await expect(runPersistentImageControl(module, 20, new Uint8Array(64)))
       .rejects.toMatchObject({ code: "ENOMEM", errno: 12 });
     await expect(inspectPersistentImageFile({ getFile } as unknown as FileSystemFileHandle,
-      module, 8192, "ab".repeat(32), "crc32c")).rejects.toMatchObject({ code: "ENOMEM", errno: 12 });
+      module, 8192, "ab".repeat(32))).rejects.toMatchObject({ code: "ENOMEM", errno: 12 });
     expect(workers).toHaveLength(0);
     expect(getFile).not.toHaveBeenCalled();
   });
@@ -155,7 +155,7 @@ describe("persistent image codec worker ownership", () => {
       return { done: false as const, value: original };
     } }) };
     const observed = vi.fn();
-    const pending = writePersistentImageFile(file, moduleBytes, 128 * 1024, "crc32c", chunks, { onMemoryUsage: observed });
+    const pending = writePersistentImageFile(file, moduleBytes, 128 * 1024, chunks, { onMemoryUsage: observed });
     await vi.waitFor(() => expect(workers).toHaveLength(1));
     const worker = workers[0];
     worker.sent.length = 0;
@@ -175,7 +175,7 @@ describe("persistent image codec worker ownership", () => {
     worker.reply({ type: "input-needed" });
     expect(await end).toEqual({ type: "input", bytes: null });
     worker.reply({ type: "done", closed: true, memoryUsage: { wasmPages: 19, inputWindowPeak: 65536 }, result: {
-      payloadLength: 128 * 1024, physicalLength: 128 * 1024 + 4224, identitySha256: "ab".repeat(32), integrityPolicy: "crc32c",
+      payloadLength: 128 * 1024, physicalLength: 128 * 1024 + 4224, identitySha256: "ab".repeat(32),
     } });
     await pending;
     expect(observed).toHaveBeenCalledWith(expect.objectContaining({ callerInputChunkPeak: 128 * 1024, callerInputBackingPeak: 128 * 1024 }));
@@ -186,7 +186,7 @@ describe("persistent image codec worker ownership", () => {
       expect(workers[0].terminate).toHaveBeenCalledOnce();
       expect(usage).toEqual({ wasmPages: 19, inputWindowPeak: 65536, callerInputChunkPeak: bytes.length, callerInputBackingPeak: bytes.length });
     });
-    const pending = writePersistentImageFile(file, moduleBytes, bytes.length, "crc32c", [bytes], { onMemoryUsage: observed });
+    const pending = writePersistentImageFile(file, moduleBytes, bytes.length, [bytes], { onMemoryUsage: observed });
     await vi.waitFor(() => expect(workers).toHaveLength(1));
     const worker = workers[0];
     expect(worker.sent[0]).toMatchObject({ observeMemory: true });
@@ -202,7 +202,7 @@ describe("persistent image codec worker ownership", () => {
     worker.reply({ type: "input-needed" });
     expect(await end).toEqual({ type: "input", bytes: null });
     worker.reply({ type: "done", closed: true, memoryUsage: { wasmPages: 19, inputWindowPeak: 65536 }, result: {
-      payloadLength: bytes.length, physicalLength: bytes.length + 4224, identitySha256: "ab".repeat(32), integrityPolicy: "crc32c",
+      payloadLength: bytes.length, physicalLength: bytes.length + 4224, identitySha256: "ab".repeat(32),
     } });
     await pending;
     expect(observed).toHaveBeenCalledOnce();
@@ -256,7 +256,7 @@ describe("persistent image codec worker ownership", () => {
   });
   it("copies cached module bytes and bounds input transfers while awaiting physical close acknowledgement", async () => {
     const bytes = new Uint8Array(65536).fill(19);
-    const pending = writePersistentImageFile(file, moduleBytes, bytes.length, "sha256", [bytes]);
+    const pending = writePersistentImageFile(file, moduleBytes, bytes.length, [bytes]);
     await vi.waitFor(() => expect(workers).toHaveLength(1));
     const worker = workers[0];
     const job = worker.sent[0];
@@ -275,7 +275,7 @@ describe("persistent image codec worker ownership", () => {
     expect(await end).toEqual({ type: "input", bytes: null });
     expect(worker.terminate).not.toHaveBeenCalled();
     worker.reply({ type: "done", closed: true, result: {
-      payloadLength: bytes.length, physicalLength: bytes.length + 4224, identitySha256: "ab".repeat(32), integrityPolicy: "sha256",
+      payloadLength: bytes.length, physicalLength: bytes.length + 4224, identitySha256: "ab".repeat(32),
     } });
     await expect(pending).resolves.toMatchObject({ payloadLength: bytes.length });
     expect(worker.terminate).toHaveBeenCalledOnce();
@@ -291,7 +291,7 @@ describe("persistent image codec worker ownership", () => {
       next: () => { announce(); return new Promise(() => {}); },
       return: async () => { returned++; return { done: true, value: undefined }; },
     }) };
-    const pending = writePersistentImageFile(file, moduleBytes, 31, "crc32c", input, { signal: controller.signal });
+    const pending = writePersistentImageFile(file, moduleBytes, 31, input, { signal: controller.signal });
     await vi.waitFor(() => expect(workers).toHaveLength(1));
     const worker = workers[0];
     worker.reply({ type: "input-needed" });
@@ -309,7 +309,7 @@ describe("persistent image codec worker ownership", () => {
     const controller = new AbortController();
     let release!: () => void;
     const blocked = new Promise<void>(resolve => { release = resolve; });
-    const pending = writePersistentImageFile(file, moduleBytes, 31, "sha256", [new Uint8Array(31)], {
+    const pending = writePersistentImageFile(file, moduleBytes, 31, [new Uint8Array(31)], {
       signal: controller.signal, onProgress: () => blocked,
     });
     await vi.waitFor(() => expect(workers).toHaveLength(1));
@@ -327,7 +327,7 @@ describe("persistent image codec worker ownership", () => {
   it("never turns a cleanup timeout into proof that the target is safe to remove", async () => {
     vi.useFakeTimers();
     const controller = new AbortController();
-    const pending = writePersistentImageFile(file, moduleBytes, 31, "crc32c", [], { signal: controller.signal });
+    const pending = writePersistentImageFile(file, moduleBytes, 31, [], { signal: controller.signal });
     const failure = expect(pending).rejects.toBeInstanceOf(UnprovenImageCodecCleanupError);
     await vi.waitFor(() => expect(workers).toHaveLength(1));
     controller.abort();
@@ -343,7 +343,7 @@ describe("persistent image codec worker ownership", () => {
       next: () => { announce(); return new Promise(() => {}); },
       return: () => { throw new Error("source close failed"); },
     }) };
-    const pending = writePersistentImageFile(file, moduleBytes, 31, "sha256", input);
+    const pending = writePersistentImageFile(file, moduleBytes, 31, input);
     await vi.waitFor(() => expect(workers).toHaveLength(1));
     const worker = workers[0];
     worker.reply({ type: "input-needed" });
@@ -355,7 +355,7 @@ describe("persistent image codec worker ownership", () => {
   it("rejects an aborted request before creating a worker", async () => {
     const controller = new AbortController();
     controller.abort();
-    await expect(writePersistentImageFile(file, moduleBytes, 31, "sha256", [], { signal: controller.signal }))
+    await expect(writePersistentImageFile(file, moduleBytes, 31, [], { signal: controller.signal }))
       .rejects.toMatchObject({ name: "AbortError" });
     expect(workers).toHaveLength(0);
   });
@@ -363,7 +363,7 @@ describe("persistent image codec worker ownership", () => {
   it("rejects supersession before dispatch without waiting for a nonexistent handle close", async () => {
     let checks = 0;
     const failure = new Error("superseded before dispatch");
-    await expect(writePersistentImageFile(file, moduleBytes, 31, "crc32c", [], {
+    await expect(writePersistentImageFile(file, moduleBytes, 31, [], {
       assertCurrent: () => { if (++checks === 2) throw failure; },
     })).rejects.toBe(failure);
     expect(workers[0].sent).toEqual([]);
@@ -373,7 +373,7 @@ describe("persistent image codec worker ownership", () => {
   it("probes at most one ordinary page without opening a second OPFS storage handle", async () => {
     const slice = vi.fn(() => new Blob([new Uint8Array(4096)]));
     const source = { getFile: async () => ({ size: 32 * 1024 ** 3, slice }) } as unknown as FileSystemFileHandle;
-    const pending = inspectPersistentImageFile(source, moduleBytes, 32 * 1024 ** 3, "ab".repeat(32), "sha256");
+    const pending = inspectPersistentImageFile(source, moduleBytes, 32 * 1024 ** 3, "ab".repeat(32));
     await vi.waitFor(() => expect(workers).toHaveLength(1));
     const worker = workers[0];
     expect(slice).toHaveBeenCalledWith(0, 4096);

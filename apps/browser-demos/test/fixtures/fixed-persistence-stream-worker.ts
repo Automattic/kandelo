@@ -1,18 +1,17 @@
 import { saveFixedPersistenceImageStream } from "../../pages/kandelo/kernel-host/fixed-persistence-image";
 import { OpfsImageReader } from "../../../../host/src/vfs/opfs-image-reader";
-import type { PersistentImageIntegrityPolicy } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { inspectPersistentImageFile } from "../../pages/kandelo/kernel-host/persistent-image-codec";
 import { loadPositionedImageWriterModuleBytes } from "../../lib/kernel-owned-boot";
 
 self.onmessage = (event: MessageEvent<
   | { name: string; identity: string; journalName?: string }
-  | { file: FileSystemFileHandle; length: number; imageIdentitySha256: string; integrityPolicy: PersistentImageIntegrityPolicy }
+  | { file: FileSystemFileHandle; length: number; imageIdentitySha256: string }
 >) => {
   void (async () => {
     try {
       if ("file" in event.data) {
         const geometry = await inspectPersistentImageFile(event.data.file, await loadPositionedImageWriterModuleBytes(),
-          event.data.length, event.data.imageIdentitySha256, event.data.integrityPolicy);
+          event.data.length, event.data.imageIdentitySha256);
         const reader = await OpfsImageReader.open(event.data.file, undefined, undefined, true);
         try {
           const first = new Uint8Array(3);
@@ -29,7 +28,7 @@ self.onmessage = (event: MessageEvent<
       const saved = await saveFixedPersistenceImageStream(
         event.data.name,
         event.data.identity,
-        { chunks: [first, Uint8Array.of(1, 2, 3)], payloadLength: first.length + 3, integrityPolicy: "crc32c" },
+        { chunks: [first, Uint8Array.of(1, 2, 3)], payloadLength: first.length + 3 },
         undefined,
         {
           imageConfig: { version: 1, defaultProfile: "probe", profiles: { probe: {} } },

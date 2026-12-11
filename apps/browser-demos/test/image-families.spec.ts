@@ -8,6 +8,8 @@ import { clickDockTool } from "./support/dock";
 import { currentComputerMetadata } from "./support/computer-library";
 import { runTerminalCommand } from "./support/terminal-command";
 
+const supervisorPid = `ps -A | awk '$2 == "/sbin/dinit" && $3 == "--container" && $4 == "-p" && $5 == "/run/kandelo-services/dinitctl" && $1 ~ /^[0-9]+$/ { print $1; count++ } END { if (count != 1) exit 1 }'`;
+
 async function terminal(page: Page) {
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
   await page.getByRole("tab", { name: "TTY1", exact: true }).click();
@@ -35,7 +37,7 @@ test("Web Stack changes all five service activities live and retains startup pre
   const originalKernels = kernels.length;
   await terminal(page);
   await runTerminalCommand(page, "kandelo-service list | tee /tmp/service-list; grep -E 'web-php +running +enabled' /tmp/service-list && printf 'SERVICE_LIST_READY\\n'", "SERVICE_LIST_READY");
-  await runTerminalCommand(page, "printf 'retained\\n' >/home/projects/family-note; ps -A | grep '[d]init' | awk '{print $1}' >/tmp/service-supervisor-pid; sync; printf 'FAMILY_NOTE_READY\\n'", "FAMILY_NOTE_READY");
+  await runTerminalCommand(page, `printf 'retained\\n' >/home/projects/family-note; ${supervisorPid} >/tmp/service-supervisor-pid && sync && printf 'FAMILY_NOTE_READY\\n'`, "FAMILY_NOTE_READY");
   const panel = page.getByRole("region", { name: "Installed activities" });
   for (const [id, content] of [["nginx", /Hello from nginx/], ["nginx-python", /Notes/i], ["ruby-todo", /Todo/i], ["redis", /What should we do next/], ["nginx-php", /Kandelo SQLite demo/i]] as const) {
     await page.getByRole("button", { name: "Activities", exact: true }).click();
@@ -48,7 +50,7 @@ test("Web Stack changes all five service activities live and retains startup pre
     expect(await currentComputerMetadata(page)).toMatchObject(computer);
   }
   await terminal(page);
-  await runTerminalCommand(page, "ps -A | grep '[d]init' | awk '{print $1}' >/tmp/supervisor-after; cmp /tmp/service-supervisor-pid /tmp/supervisor-after && test \"$(cat /home/projects/family-note)\" = retained && /usr/bin/kandelo-service enable web-python && printf 'FAMILY_STARTUP_SAVED\\n'", "FAMILY_STARTUP_SAVED");
+  await runTerminalCommand(page, `${supervisorPid} >/tmp/supervisor-after && cmp /tmp/service-supervisor-pid /tmp/supervisor-after && test \"$(cat /home/projects/family-note)\" = retained && /usr/bin/kandelo-service enable web-python && printf 'FAMILY_STARTUP_SAVED\\n'`, "FAMILY_STARTUP_SAVED");
   await runTerminalCommand(page, "kandelo-service list >/tmp/service-list; grep -E 'web-php +running +disabled' /tmp/service-list && grep -E 'web-python +stopped +enabled' /tmp/service-list && printf 'SERVICE_LIST_PREFERENCES_READY\\n'", "SERVICE_LIST_PREFERENCES_READY");
   const kernelsBeforeReload = kernels.length;
   await page.evaluate(() => { window.setTimeout(() => window.location.reload(), 0); });
@@ -81,7 +83,7 @@ test("Web Stack changes all five service activities live and retains startup pre
   await reopened.screenshot({ path: resolve(import.meta.dirname, `../../../.scratch/image-families-library-${testInfo.project.name}.png`) });
 });
 
-test("Web and Graphics switch independently without reloading the website or restarting its computer", async ({ page }, testInfo) => {
+test("Web stays live while a kgpu-only KMS program fails truthfully in its terminal", async ({ page }, testInfo) => {
   test.setTimeout(360000);
   const kernels: string[] = [];
   const errors: string[] = [];
@@ -98,15 +100,21 @@ test("Web and Graphics switch independently without reloading the website or res
   const iframe = await frame.elementHandle();
   await frame.evaluate((element: HTMLIFrameElement) => { element.contentDocument!.documentElement.dataset.viewRetention = "retained-web-preview"; });
   await terminal(page);
-  await runTerminalCommand(page, "ps -A | grep '[d]init' | awk '{print $1}' >/tmp/display-supervisor-pid; printf 'VIEW_TEST_READY\\n'", "VIEW_TEST_READY");
-  await page.locator(".kshell-host:visible .xterm-helper-textarea").focus();
-  await page.keyboard.insertText("/usr/bin/modeset");
-  await page.keyboard.press("Enter");
-  const graphics = page.locator(".kmodeset-surface");
-  await expect(graphics).toBeVisible({ timeout: 120000 });
-  await expect(graphics).toHaveAttribute("data-kms-owner-pid", /^[1-9]\d*$/);
-  const owner = await graphics.getAttribute("data-kms-owner-pid");
-  const canvas = await page.locator(".kmodeset-canvas").elementHandle();
+  await runTerminalCommand(page, `${supervisorPid} >/tmp/display-supervisor-pid && printf 'VIEW_TEST_READY\\n'`, "VIEW_TEST_READY");
+  // Since Rust GPU slice 6, /usr/bin/modeset links the kgpu driver
+  // (kandelo-gl) with no old-stack variant (ruling H2). This computer is no
+  // kgpu display machine and its terminal is ordinary, so the program
+  // finds no GPU: eglInitialize fails with the driver's one diagnostic and
+  // the program exits, with no frame. The website and the computer are
+  // untouched, and the Graphics view stays unavailable.
+  const modeset = await runTerminalCommand(page,
+    "status=0; /usr/bin/modeset 2>&1 || status=$?; printf 'modeset exit %s\\n' \"$status\"", /modeset exit \d+/);
+  expect(modeset.output).toContain("kandelo-gl: eglInitialize: the GPU serves only memory-group programs, and this process is not one (EOPNOTSUPP); "
+    + "on a kgpu display computer, start it from the dock or with `kandelo-page-terminal --display=kms COMMAND`");
+  // The terminal's rows join without newlines, so count the prefix.
+  expect(modeset.output.split("kandelo-gl: ")).toHaveLength(2);
+  expect(Number(/modeset exit (\d+)/.exec(modeset.output)![1])).not.toBe(0);
+  await expect(page.getByRole("button", { name: "Graphics", exact: true })).toBeDisabled();
   for (let cycle = 0; cycle < 3; cycle++) {
     await page.getByRole("button", { name: "Web", exact: true }).click();
     await expectPreview(page, /Hello from nginx/, 30000);
@@ -115,25 +123,20 @@ test("Web and Graphics switch independently without reloading the website or res
     expect(await frame.evaluate((element, originalFrame) => element === originalFrame, iframe)).toBe(true);
     expect(await frame.evaluate((element: HTMLIFrameElement) => element.contentDocument!.documentElement.dataset.viewRetention)).toBe("retained-web-preview");
     await page.getByRole("button", { name: "Terminal", exact: true }).click();
-    await page.getByRole("button", { name: "Graphics", exact: true }).click();
-    await expect(graphics).toBeVisible();
-    await expect(graphics).toHaveAttribute("data-kms-owner-pid", owner!);
-    await expect(page.getByRole("button", { name: "Graphics", exact: true })).toHaveAttribute("aria-current", "true");
-    await expect(page.getByRole("textbox", { name: "Preview URL path" })).not.toBeVisible();
-    expect(await page.locator(".kmodeset-canvas").evaluate((element, originalCanvas) => element === originalCanvas, canvas)).toBe(true);
+    await expect(page.getByRole("button", { name: "Graphics", exact: true })).toBeDisabled();
   }
   await page.screenshot({ path: resolve(import.meta.dirname, `../../../.scratch/separate-views-${testInfo.project.name}.png`) });
   await terminal(page);
   await page.getByRole("button", { name: "New terminal", exact: true }).click();
   await expect(page.locator(".kshell-host:visible .xterm-rows").first()).toContainText(/maker@[^:\s]+:[^\r\n]*\$ ?/, { timeout: 120000 });
-  await runTerminalCommand(page, "ps -A | grep '[d]init' | awk '{print $1}' >/tmp/display-supervisor-after; cmp /tmp/display-supervisor-pid /tmp/display-supervisor-after && kandelo-service list | grep -E 'web-static +running +enabled' && printf 'VIEW_SERVICES_RETAINED\\n'", "VIEW_SERVICES_RETAINED");
+  await runTerminalCommand(page, `${supervisorPid} >/tmp/display-supervisor-after && cmp /tmp/display-supervisor-pid /tmp/display-supervisor-after && kandelo-service list | grep -E 'web-static +running +enabled' && printf 'VIEW_SERVICES_RETAINED\\n'`, "VIEW_SERVICES_RETAINED");
   expect(kernels).toHaveLength(originalKernelCount);
   expect(await currentComputerMetadata(page)).toMatchObject(original);
   expect(errors).toEqual([]);
 });
 
 for (const backend of ["sqlite", "mariadb"] as const) {
-  test(`WordPress family boots ${backend} and switches two independent sites without duplicating core files`, async ({ page }) => {
+  test(`WordPress family boots ${backend} and switches two independent sites without duplicating core files`, async ({ page, browserName }) => {
     test.setTimeout(900000);
     page.setDefaultTimeout(30000);
     await page.goto(await machineUrl(page, `wordpress-${backend}`));
@@ -142,6 +145,10 @@ for (const backend of ["sqlite", "mariadb"] as const) {
     const other = backend === "sqlite" ? "mariadb" : "sqlite";
     const frame = page.frameLocator("iframe.kweb-frame");
     const prefix = await machineAppPrefix(page, backend === "sqlite" ? "WordPress SQLite" : "WordPress MariaDB");
+    // Initiate navigation from the service-worker-controlled preview in WebKit.
+    const navigate = (path: string) => gotoInPreview(
+      frame, prefix, path, browserName === "webkit" ? { initiator: "document" } : undefined,
+    );
     const posts = new Map<string, { title: string; id: number; media: string }>();
     const switchSite = async (site: string) => {
       await clickDockTool(page, "Services");
@@ -161,7 +168,7 @@ for (const backend of ["sqlite", "mariadb"] as const) {
     for (const site of [backend, other]) {
       await switchSite(site);
       await loginToWordPress(frame, prefix);
-      await gotoInPreview(frame, prefix, "wp-admin/post-new.php");
+      await navigate("wp-admin/post-new.php");
       const title = `${site} private post ${Date.now()}`;
       const id = await publishWordPressPost(frame, title);
       const nonce = await frame.locator("body").evaluate(() => {
@@ -190,7 +197,7 @@ for (const backend of ["sqlite", "mariadb"] as const) {
     for (const site of [backend, other, backend]) {
       await switchSite(site);
       const post = posts.get(site)!;
-      await gotoInPreview(frame, prefix, `?p=${post.id}`);
+      await navigate(`?p=${post.id}`);
       await expect(frame.locator("body")).toContainText(post.title, { timeout: 120000 });
       await expect(frame.locator("body")).not.toContainText(posts.get(site === "sqlite" ? "mariadb" : "sqlite")!.title);
       const mediaStatus = await page.evaluate(async url => (await fetch(url, { credentials: "same-origin" })).status, post.media);
@@ -201,10 +208,13 @@ for (const backend of ["sqlite", "mariadb"] as const) {
     await page.reload({ waitUntil: "domcontentloaded" });
     await expectPreview(page, new RegExp(posts.get(backend)!.title), 240000);
     await switchSite(other);
-    await gotoInPreview(frame, prefix, `?p=${posts.get(other)!.id}`);
+    await navigate(`?p=${posts.get(other)!.id}`);
     await expect(frame.locator("body")).toContainText(posts.get(other)!.title, { timeout: 120000 });
     expect(await page.evaluate(async url => (await fetch(url, { credentials: "same-origin" })).status, posts.get(other)!.media)).toBe(200);
     await terminal(page);
+    const terminalRows = page.locator(".kshell-host:visible .xterm-rows").first();
+    await expect.poll(() => terminalRows.innerText(), { timeout: 60_000 })
+      .toMatch(/maker@[^:\s]+:[^\r\n]*\$\s*$/);
     await runTerminalCommand(page, "test ! -d /var/lib/wordpress-sites/sqlite/wp-admin && test ! -d /var/lib/wordpress-sites/mariadb/wp-admin && printf 'WORDPRESS_CORE_SHARED\\n'", "WORDPRESS_CORE_SHARED");
   });
 }

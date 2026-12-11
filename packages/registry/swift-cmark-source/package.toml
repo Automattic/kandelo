@@ -1,0 +1,16 @@
+kind = "source"
+name = "swift-cmark-source"
+version = "6.4.2"
+# Swift's fork of cmark-gfm at its swift-6.4.2-RELEASE tag: the Markdown
+# parser the Swift compiler uses for documentation comments. Built for the
+# build machine and for the guest by the swift package. The project
+# publishes no source archive, so the pin is the tag archive.
+
+[source]
+provider = "archive"
+url = "https://github.com/swiftlang/swift-cmark/archive/refs/tags/swift-6.4.2-RELEASE.tar.gz"
+sha256 = "e9fb077781f4511103d5e404b7760ee07b688dc95e32f52616883c10ae3e669a"
+
+[license]
+spdx = "BSD-2-Clause"
+url = "https://github.com/swiftlang/swift-cmark/blob/swift-6.4.2-RELEASE/COPYING"

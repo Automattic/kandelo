@@ -32,7 +32,7 @@ async function imageWithSources(sources: Array<{ url: string; size: number }>) {
 }
 
 describe("isolated runner rootfs transport", () => {
-  it.each(["crc32c", "sha256"] as const)("builds a %s checked conformance base with the real Rust writer", async policy => {
+  it("builds a checked conformance base with the real Rust writer", async () => {
     const directory = mkdtempSync(join(tmpdir(), "kandelo-runner-checked-image-"));
     directories.push(directory);
     const fixture = join(directory, "fixture");
@@ -41,7 +41,7 @@ describe("isolated runner rootfs transport", () => {
     const modulePath = new URL("../../local-binaries/kandelo_image_module_positioned32.wasm", import.meta.url);
     vi.mocked(tryResolveBinaries).mockReturnValue([fileURLToPath(modulePath)]);
     const base = await imageWithSources([]);
-    const saved = await prepareCheckedPersistentRunExampleRootfs(base, fixture, join(directory, "base.img"), policy);
+    const saved = await prepareCheckedPersistentRunExampleRootfs(base, fixture, join(directory, "base.img"));
     const reader = NodeImageReader.open(saved.rootfsImageFile, undefined, true);
     const filesystem = KandeloImageFs.createFromPositionedImage(new Uint8Array(readFileSync(modulePath)), reader.length,
       (offset, destination) => reader.readAt(offset, destination), saved.rootfsPersistentImageBinding);
@@ -50,7 +50,7 @@ describe("isolated runner rootfs transport", () => {
       expect(saved.rootfsPersistentImageBinding.dataCachePages).toBe(2);
       expect(saved.rootfsPersistentImageBinding.indexCachePages).toBe(2);
       const logicalLength = KandeloImageFs.inspectPersistentImage(new Uint8Array(readFileSync(modulePath)), reader.length,
-        (offset, destination) => reader.readAt(offset, destination), saved.rootfsPersistentImageBinding.identitySha256, policy);
+        (offset, destination) => reader.readAt(offset, destination), saved.rootfsPersistentImageBinding.identitySha256);
       expect(logicalLength).toBeLessThan(reader.length);
     } finally { filesystem.reset(); reader.close(); }
   });
@@ -72,13 +72,13 @@ describe("isolated runner rootfs transport", () => {
 
   it("reads transport hints without constructing shared memory", async () => {
     const image = await imageWithSources([
-      { url: "binaries/programs/wasm32/bash.wasm", size: 4 },
+      { url: "binaries/programs/wasm32/bash/bash.wasm", size: 4 },
     ]);
     vi.stubGlobal("SharedArrayBuffer", class {
       constructor() { throw new Error("main-thread VFS allocation"); }
     });
     expect(KandeloImageFs.readImageLazyFileSources(image)).toEqual([
-      { url: "binaries/programs/wasm32/bash.wasm", size: 4 },
+      { url: "binaries/programs/wasm32/bash/bash.wasm", size: 4 },
     ]);
   });
 
@@ -95,14 +95,14 @@ describe("isolated runner rootfs transport", () => {
     const path = join(directory, "bash.wasm");
     writeFileSync(path, bytes);
     vi.mocked(tryResolveBinaries).mockReturnValue([path]);
-    const url = "binaries/programs/wasm32/bash.wasm";
+    const url = "binaries/programs/wasm32/bash/bash.wasm";
     const image = await imageWithSources([{ url, size: 4 }, { url, size: 4 }]);
     const supplied = compressed ? new Uint8Array(zstdCompressSync(image)) : image;
     const prepared = prepareRunExampleRootfs(supplied);
 
-    expect(tryResolveBinaries).toHaveBeenCalledWith(["programs/wasm32/bash.wasm"]);
+    expect(tryResolveBinaries).toHaveBeenCalledWith(["programs/wasm32/bash/bash.wasm"]);
     expect(prepared.rootfsLazyAssets).toEqual([{
-      url: "https://kandelo-runner.invalid/binaries/programs/wasm32/bash.wasm",
+      url: "https://kandelo-runner.invalid/binaries/programs/wasm32/bash/bash.wasm",
       size: 4,
       sha256: createHash("sha256").update(bytes).digest("hex"),
       bytes,
@@ -117,7 +117,7 @@ describe("isolated runner rootfs transport", () => {
   it("fails before boot when the local package artifact is absent", async () => {
     vi.mocked(tryResolveBinaries).mockReturnValue([null]);
     const image = await imageWithSources([
-      { url: "binaries/programs/wasm32/bash.wasm", size: 4 },
+      { url: "binaries/programs/wasm32/bash/bash.wasm", size: 4 },
     ]);
     expect(() => prepareRunExampleRootfs(image)).toThrow(/lazy artifact is missing/);
   });
@@ -129,7 +129,7 @@ describe("isolated runner rootfs transport", () => {
     writeFileSync(path, new Uint8Array([0, 97, 115, 109]));
     vi.mocked(tryResolveBinaries).mockReturnValue([path]);
     const image = await imageWithSources([
-      { url: "binaries/programs/wasm32/bash.wasm", size: 5 },
+      { url: "binaries/programs/wasm32/bash/bash.wasm", size: 5 },
     ]);
     expect(() => prepareRunExampleRootfs(image)).toThrow(/artifact size mismatch/);
   });
@@ -145,7 +145,7 @@ describe("isolated runner rootfs transport", () => {
   });
 
   it("rejects conflicting declarations for one transport", async () => {
-    const url = "binaries/programs/wasm32/bash.wasm";
+    const url = "binaries/programs/wasm32/bash/bash.wasm";
     const image = await imageWithSources([{ url, size: 4 }, { url, size: 5 }]);
     expect(() => prepareRunExampleRootfs(image)).toThrow(/conflicting sizes/);
     expect(tryResolveBinaries).not.toHaveBeenCalled();
@@ -153,7 +153,7 @@ describe("isolated runner rootfs transport", () => {
 
   it("rejects an oversized closure before retaining artifact bytes", async () => {
     const image = await imageWithSources([
-      { url: "binaries/programs/wasm32/bash.wasm", size: 512 * 1024 * 1024 + 1 },
+      { url: "binaries/programs/wasm32/bash/bash.wasm", size: 512 * 1024 * 1024 + 1 },
     ]);
     expect(() => prepareRunExampleRootfs(image)).toThrow(/transport budget/);
     expect(tryResolveBinaries).not.toHaveBeenCalled();

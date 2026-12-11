@@ -18,6 +18,7 @@
 import { BrowserKernel } from "@host/browser-kernel-host";
 import kernelWasmUrl from "@kernel-wasm?url";
 import productCatalog from "../../../../images/vfs/products/generated/catalog.json";
+import { MARIADB_GID, MARIADB_UID } from "../../lib/init/mariadb-image-layout";
 import {
   hostMountSpecFromProductMounts,
   type VfsMountIntentV1,
@@ -36,11 +37,11 @@ const MARIADB_MOUNTS = hostMountSpecFromProductMounts(
 );
 
 const MARIADB_TEST_VFS_IMPORTERS = {
-  ...import.meta.glob("../../../../local-binaries/programs/wasm32/mariadb-test.vfs.zst", {
+  ...import.meta.glob("../../../../local-binaries/programs/wasm32/mariadb-test.kandelo-disk", {
     query: "?url",
     import: "default",
   }),
-  ...import.meta.glob("../../../../binaries/programs/wasm32/mariadb-test.vfs.zst", {
+  ...import.meta.glob("../../../../binaries/programs/wasm32/mariadb-test.kandelo-disk", {
     query: "?url",
     import: "default",
   }),
@@ -51,7 +52,7 @@ async function normalMariadbTestVfsUrl(): Promise<string> {
     return importer();
   }
   throw new Error(
-    "mariadb-test.vfs.zst is not built. Run: bash images/vfs/scripts/build-mariadb-test-vfs-image.sh",
+    "mariadb-test.kandelo-disk is not built. Run: bash images/vfs/scripts/build-mariadb-test-vfs-image.sh",
   );
 }
 
@@ -59,6 +60,7 @@ interface TestResult {
   exitCode: number;
   durationMs: number;
   stderr: string;
+  resetFailed?: true;
 }
 
 declare global {
@@ -118,6 +120,9 @@ async function runMysqlTestCommand(
       kernel.spawnFromVfs("/usr/bin/mysqltest", argv, {
         env,
         cwd: "/var/lib/kandelo-tests/mariadb",
+        // The upstream client copies table files that the server later opens.
+        uid: MARIADB_UID,
+        gid: MARIADB_GID,
       }).then(({ exit }) => exit),
       new Promise<number>((_, reject) =>
         setTimeout(() => reject(new Error("TIMEOUT")), timeoutMs),
@@ -230,7 +235,7 @@ async function init() {
   window.__runMariadbTest = async (testName: string, timeoutMs = 60000): Promise<TestResult> => {
     const resetResult = await runMysqlTestCommand("__reset", "/var/lib/kandelo-tests/mariadb/main/__reset.test", 15000);
     if (resetResult.exitCode !== 0) {
-      throw new Error(`MariaDB reset failed: ${resetResult.stderr}`);
+      return { ...resetResult, resetFailed: true };
     }
     const testFile = `/var/lib/kandelo-tests/mariadb/main/${testName}.test`;
     return runMysqlTestCommand(testName, testFile, timeoutMs);

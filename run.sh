@@ -6,10 +6,13 @@
 #   ./run.sh build [target...]    Build specific targets (or all)
 #   ./run.sh rebuild [target...]  Force-rebuild (clean + build)
 #   ./run.sh clean [target...]    Remove build artifacts
-#   ./run.sh local-build [--all] [--json]
+#   ./run.sh local-build [--all] [--json] [--with-package NAME]... [--with-package-group GROUP]...
 #                                 Build what the VFS products and browser app
-#                                 demand (--all: every supported package)
-#   ./run.sh local-build --plan [--all] [--json]
+#                                 demand (--all: every supported package);
+#                                 --with-package/--with-package-group add
+#                                 optional packages to the shell (see
+#                                 packages/registry/shell/optional-packages.json)
+#   ./run.sh local-build --plan [--all] [--json] [--with-package NAME]... [--with-package-group GROUP]...
 #                                 Preview it: cache hits, nodes to build, and
 #                                 an estimated duration
 #   ./run.sh partial <image> [pkg...] [--with-tests]
@@ -19,10 +22,13 @@
 #   ./run.sh cache-gc [args]      Garbage-collect the shared SourceOnly build
 #                                 cache (dry run unless --apply)
 #   ./run.sh run <example> [args] Run a Node.js example
-#   ./run.sh prepare-browser      Build local SourceOnly browser assets
+#   ./run.sh prepare-browser [--with-package NAME]... [--with-package-group GROUP]...
+#                                 Build local SourceOnly browser assets
 #   ./run.sh build-browser [--base /p/] [--out DIR] [--cors-proxy URL] [--signalling-url URL]
+#                          [--usage-stats-url URL] [--with-package NAME]... [--with-package-group GROUP]...
 #                                 Build the deployable static browser app
-#   ./run.sh browser [args]       Start the Vite browser dev server
+#   ./run.sh browser [--with-package NAME]... [--with-package-group GROUP]... [args]
+#                                 Start the Vite browser dev server
 #   ./run.sh browser --partial    ...serving only what is built, starting from
 #                                 the partial image (no full local-build)
 #   ./run.sh list                 Show available targets and examples
@@ -212,17 +218,17 @@ has_resolvable() {
 KERNEL_REQUIRED_EXPORTS=(
     __abi_version
     kernel_alloc_scratch
+    kernel_background_step
     kernel_blocking_retry_release
     kernel_blocking_retry_token
     kernel_commit_process_exit
     kernel_create_process
     kernel_create_process_with_stdio
     kernel_dequeue_signal
+    kernel_device_pinned_frames
     kernel_drain_wait_completions
     kernel_entropy_read_cancel
     kernel_entropy_read_step
-    kernel_epoll_wait_finish
-    kernel_epoll_wait_token
     kernel_exchange_activate
     kernel_exchange_add_entry
     kernel_exchange_agent_failed
@@ -255,6 +261,7 @@ KERNEL_REQUIRED_EXPORTS=(
     kernel_get_fd_path
     kernel_get_parent_pid
     kernel_get_process_exec_generation
+    kernel_get_process_exit_published
     kernel_get_process_exit_signal
     kernel_get_process_state
     kernel_get_socket_timeout_ms
@@ -276,8 +283,12 @@ KERNEL_REQUIRED_EXPORTS=(
     kernel_ipc_shmdt_for_process
     kernel_ipc_shmdt_for_task
     kernel_is_fd_nonblock
-    kernel_kms_cursor_configure
-    kernel_kms_cursor_read
+    kernel_kgpu_complete
+    kernel_kgpu_drain
+    kernel_kgpu_reset
+    kernel_kgpu_set_display
+    kernel_kgpu_set_renderer
+    kernel_kgpu_watchdog
     kernel_mark_process_signaled
     kernel_pcm_claim_transport
     kernel_pcm_clock_update
@@ -301,10 +312,15 @@ KERNEL_REQUIRED_EXPORTS=(
     kernel_reap_exited_child
     kernel_remove_process
     kernel_reset_tcp_connection
+    kernel_resolve_data
+    kernel_resolve_end
+    kernel_resolve_restart
     kernel_rootfs_take_compaction_request
     kernel_set_current_tid
     kernel_set_cwd
     kernel_set_main_channel_addr
+    kernel_settle_wakeup_events
+    kernel_signal_dequeue_has_work
     kernel_spawn_exec_commit
     kernel_spawn_exec_target_prepare
     kernel_spawn_exec_target_prepare_handle
@@ -466,6 +482,9 @@ has_programs() {
     has_resolvable programs/fbtest.wasm &&
     [ -f "$REPO_ROOT/examples/pthread_channel_reuse_test.wasm" ] &&
     [ -f "$REPO_ROOT/examples/wait_lifecycle_test.wasm" ] &&
+    [ -f "$REPO_ROOT/local-binaries/test-fixtures/wasm32/kms-cursor.wasm" ] &&
+    [ -f "$REPO_ROOT/local-binaries/test-fixtures/wasm32/host-tcp-service-client.wasm" ] &&
+    [ -f "$REPO_ROOT/local-binaries/test-fixtures/wasm32/fork-memory-clone.wasm" ] &&
     has_browser_memory64_example_fixtures &&
     [ -f "$REPO_ROOT/benchmarks/wasm/pipe-throughput.wasm" ] &&
     [ -f "$REPO_ROOT/benchmarks/wasm/file-throughput.wasm" ] &&
@@ -484,10 +503,8 @@ has_php()           { pkg_has_output php php.wasm || [ -f "$REPO_ROOT/packages/r
 has_php_fpm()       { pkg_has_output php php-fpm.wasm || [ -f "$REPO_ROOT/packages/registry/php/php-src/sapi/fpm/php-fpm" ]; }
 has_mariadb()       { pkg_has_output mariadb mariadbd.wasm || [ -f "$REPO_ROOT/packages/registry/mariadb/mariadb-install/bin/mariadbd.wasm" ]; }
 has_mariadb64()     { pkg_has_output mariadb mariadbd.wasm wasm64 || [ -f "$REPO_ROOT/packages/registry/mariadb/mariadb-install-64/bin/mariadbd.wasm" ]; }
-has_mariadb_vfs()   { pkg_has_output mariadb-vfs mariadb-vfs.vfs.zst; }
-has_mariadb64_vfs() { pkg_has_output mariadb-vfs mariadb-vfs.vfs.zst wasm64; }
 has_wordpress()     { [ -f "$REPO_ROOT/packages/registry/wordpress/wordpress/wp-settings.php" ]; }
-has_wp_vfs()        { pkg_has_output wordpress wordpress.vfs.zst; }
+has_wp_vfs()        { pkg_has_output wordpress wordpress.kandelo-disk; }
 has_dash()          { pkg_has_output dash dash.wasm || [ -f "$REPO_ROOT/packages/registry/dash/bin/dash.wasm" ]; }
 has_bash()          { pkg_has_output bash bash.wasm || [ -f "$REPO_ROOT/packages/registry/bash/bin/bash.wasm" ]; }
 has_coreutils()     { pkg_has_output coreutils coreutils.wasm || [ -f "$REPO_ROOT/packages/registry/coreutils/bin/coreutils.wasm" ]; }
@@ -497,17 +514,17 @@ has_redis()         { pkg_has_output redis redis-server.wasm || [ -f "$REPO_ROOT
 has_dinit()         { pkg_has_output dinit dinit.wasm || [ -f "$REPO_ROOT/packages/registry/dinit/bin/dinit.wasm" ]; }
 has_msmtpd()        { pkg_has_output msmtpd msmtpd.wasm || [ -f "$REPO_ROOT/packages/registry/msmtpd/bin/msmtpd.wasm" ]; }
 has_cpython()       { pkg_has_output cpython python.wasm || [ -f "$REPO_ROOT/packages/registry/cpython/bin/python.wasm" ]; }
-has_python_vfs()    { pkg_has_output python-vfs python-vfs.vfs.zst || [ -f "$REPO_ROOT/apps/browser-demos/public/python.vfs.zst" ]; }
-has_perl_vfs()      { pkg_has_output perl-vfs perl-vfs.vfs.zst || [ -f "$REPO_ROOT/apps/browser-demos/public/perl.vfs.zst" ]; }
+has_python_vfs()    { pkg_has_output python-vfs python-vfs.kandelo-disk || [ -f "$REPO_ROOT/apps/browser-demos/public/python.kandelo-disk" ]; }
+has_perl_vfs()      { pkg_has_output perl-vfs perl-vfs.kandelo-disk || [ -f "$REPO_ROOT/apps/browser-demos/public/perl.kandelo-disk" ]; }
 has_shell_vfs()     {
-    pkg_has_output shell shell.vfs.zst
+    pkg_has_output shell shell.kandelo-disk
 }
 has_node()          { pkg_has_output node node.wasm; }
 has_spidermonkey_node() { pkg_has_output spidermonkey-node node.wasm || [ -f "$REPO_ROOT/packages/registry/spidermonkey-node/bin/node.wasm" ]; }
 has_erlang()        { pkg_has_output erlang erlang.wasm || [ -f "$REPO_ROOT/packages/registry/erlang/bin/beam.wasm" ]; }
-has_erlang_vfs()    { pkg_has_output erlang-vfs erlang-vfs.vfs.zst || [ -f "$REPO_ROOT/apps/browser-demos/public/erlang.vfs.zst" ]; }
-has_lamp_vfs()      { pkg_has_output lamp lamp.vfs.zst; }
-has_mariadb_test_vfs() { pkg_has_output mariadb-test mariadb-test.vfs.zst; }
+has_erlang_vfs()    { pkg_has_output erlang-vfs erlang-vfs.kandelo-disk || [ -f "$REPO_ROOT/apps/browser-demos/public/erlang.kandelo-disk" ]; }
+has_lamp_vfs()      { pkg_has_output lamp lamp.kandelo-disk; }
+has_mariadb_test_vfs() { pkg_has_output mariadb-test mariadb-test.kandelo-disk; }
 has_bc()            { pkg_has_output bc bc.wasm || [ -f "$REPO_ROOT/packages/registry/bc/bin/bc.wasm" ]; }
 has_file()          { pkg_has_output file file.wasm || [ -f "$REPO_ROOT/packages/registry/file/bin/file.wasm" ]; }
 has_less()          { pkg_has_output less less.wasm || [ -f "$REPO_ROOT/packages/registry/less/bin/less.wasm" ]; }
@@ -539,11 +556,11 @@ has_texlive_vfs()   { pkg_has_output texlive texlive-bundle.json || [ -f "$REPO_
 
 # Non-package targets — these live outside the package system; their
 # layout is hand-rolled and doesn't go through `output-path`.
-has_nginx_vfs()     { has_resolvable programs/nginx-vfs.vfs.zst; }
-has_redis_vfs()     { has_resolvable programs/redis-vfs.vfs.zst; }
-has_nginx_php_vfs() { has_resolvable programs/nginx-php-vfs.vfs.zst; }
-has_web_stack_vfs() { has_resolvable programs/web-stack-vfs.vfs.zst; }
-has_wordpress_family_vfs() { has_resolvable programs/wordpress-family-vfs.vfs.zst; }
+has_nginx_vfs()     { has_resolvable programs/nginx-vfs.kandelo-disk; }
+has_redis_vfs()     { has_resolvable programs/redis-vfs.kandelo-disk; }
+has_nginx_php_vfs() { has_resolvable programs/nginx-php-vfs.kandelo-disk; }
+has_web_stack_vfs() { has_resolvable programs/web-stack-vfs.kandelo-disk; }
+has_wordpress_family_vfs() { has_resolvable programs/wordpress-family-vfs.kandelo-disk; }
 has_ncurses()       { pkg_has_output ncurses clear.wasm && pkg_has_output ncurses tic.wasm && pkg_has_output ncurses tput.wasm; }
 has_zlib()          { [ -f "$REPO_ROOT/sysroot/lib/libz.a" ]; }
 has_openssl()       { [ -f "$REPO_ROOT/sysroot/lib/libssl.a" ] && [ -f "$REPO_ROOT/sysroot/lib/libcrypto.a" ]; }
@@ -716,46 +733,11 @@ build_mariadb64() {
 }
 
 build_mariadb_vfs() {
-    # NOT folded: "mariadb-vfs" is an `[[exclusions]]` entry in
-    # packages/sets/local-supported.toml ("dormant browser product") — a
-    # pre-existing product decision predating this stage, not an engine
-    # limitation (its build script and
-    # images/vfs/products/browser-mariadb-wasm32.toml manifest already exist
-    # and validate fine; see
-    # run_sh_build_vfs_targets_are_folded_or_documented_bash_boundaries in
-    # tools/xtask/src/local_build.rs). Reactivating it is out of scope here.
-    if has_mariadb_vfs; then
-        info "MariaDB VFS image (wasm32)"
-        return
-    fi
-    build_mariadb
-    # bash is /bin/sh in the image; dash ships at its own name.
-    build_bash
-    build_dash
-    step "Building MariaDB VFS image (wasm32)"
-    # Delegate to the package-system wrapper so install_local_binary
-    # populates local-binaries/programs/wasm32/mariadb-vfs.vfs.zst (the
-    # path the @binaries/ Vite alias resolves against).
-    WASM_POSIX_DEP_TARGET_ARCH=wasm32 \
-        bash "$REPO_ROOT/packages/registry/mariadb-vfs/build-mariadb-vfs.sh"
-    info "MariaDB VFS image (wasm32) built"
+    bootstrap_target mariadb-vfs
 }
 
 build_mariadb64_vfs() {
-    # NOT folded: same "mariadb-vfs" exclusion as build_mariadb_vfs above
-    # (this is its wasm64 arch variant of the same excluded package).
-    if has_mariadb64_vfs; then
-        info "MariaDB VFS image (wasm64)"
-        return
-    fi
-    build_mariadb64
-    # bash is /bin/sh in the image; dash ships at its own name.
-    build_bash
-    build_dash
-    step "Building MariaDB VFS image (wasm64)"
-    WASM_POSIX_DEP_TARGET_ARCH=wasm64 \
-        bash "$REPO_ROOT/packages/registry/mariadb-vfs/build-mariadb-vfs.sh"
-    info "MariaDB VFS image (wasm64) built"
+    bootstrap_target mariadb-vfs64
 }
 
 build_mariadb_test_vfs() {
@@ -920,7 +902,7 @@ build_node() {
     fi
     if [ ! -f "$node_wasm" ]; then
         build_spidermonkey_node
-        node_wasm="$("$REPO_ROOT/scripts/resolve-binary.sh" programs/spidermonkey-node.wasm 2>/dev/null || true)"
+        node_wasm="$("$REPO_ROOT/scripts/resolve-binary.sh" programs/spidermonkey-node/spidermonkey-node.wasm 2>/dev/null || true)"
     fi
     if [ -f "$node_wasm" ]; then
         step "Installing existing node.wasm into local-binaries"
@@ -1112,7 +1094,7 @@ validate_source_rootfs_shell_pages_mode() {
         "$REPO_ROOT/local-binaries" \
         "$REPO_ROOT/binaries" \
         "$REPO_ROOT/local-libs" \
-        "$REPO_ROOT/apps/browser-demos/public/shell.vfs.zst"
+        "$REPO_ROOT/apps/browser-demos/public/shell.kandelo-disk"
     do
         if [ -e "$path" ] || [ -L "$path" ]; then
             err "--source-rootfs-shell requires an unmaterialized Pages workspace: $path"
@@ -1287,7 +1269,7 @@ stage_source_rootfs_shell_vfs() {
 
 activate_source_rootfs_shell_resolver_override() {
     local resolved
-    resolved="$("$REPO_ROOT/scripts/resolve-binary.sh" programs/shell.vfs.zst)" || {
+    resolved="$("$REPO_ROOT/scripts/resolve-binary.sh" programs/shell.kandelo-disk)" || {
         err "Could not pin the installed canonical shell generation"
         return 1
     }
@@ -1308,12 +1290,12 @@ activate_source_rootfs_shell_resolver_override() {
     local override_target
     override_target="$(dirname "$resolved")"
     local output_rel
-    output_rel="$(pkg_output_rel shell shell.vfs.zst wasm32)" || return 1
+    output_rel="$(pkg_output_rel shell shell.kandelo-disk wasm32)" || return 1
     local fetched_mirror="$REPO_ROOT/binaries/programs/wasm32/$output_rel"
     # WHY: the resolver canonicalizes a local-libs scalar target before it
     # creates the fetched-tier mirror. Cleanup must bind the resulting
     # immutable generation path, not the lexical override path.
-    local transient_fetched_target="$override_target/shell.vfs.zst"
+    local transient_fetched_target="$override_target/shell.kandelo-disk"
     if [ -e "$override_path" ] || [ -L "$override_path" ]; then
         err "Source-rootfs mode cannot replace an existing local-libs/shell/build override"
         return 1
@@ -1342,7 +1324,7 @@ install_source_rootfs_shell_vfs() {
     xtask="$(pkg_xtask_bin)" || return 1
     local work_suffix="${SOURCE_ROOTFS_SHELL_WORK_ROOT##*.}"
     local install_session="source-rootfs-shell-${WASM_POSIX_SOURCE_ROOTFS_SHELL_COMMIT:0:12}-${work_suffix}-${BASHPID:-$$}"
-    local browser_copy="$REPO_ROOT/apps/browser-demos/public/shell.vfs.zst"
+    local browser_copy="$REPO_ROOT/apps/browser-demos/public/shell.kandelo-disk"
 
     # WHY: browser imports intentionally keep the public canonical shell path.
     # Publish only the already-inspected bridge bytes through the package
@@ -1351,7 +1333,7 @@ install_source_rootfs_shell_vfs() {
     WASM_POSIX_LOCAL_INSTALL_SESSION="$install_session" \
         "$xtask" build-deps --arch wasm32 \
             --binaries-dir "$REPO_ROOT/local-binaries" \
-            install-local-artifact shell shell.vfs.zst
+            install-local-artifact shell shell.kandelo-disk
     activate_source_rootfs_shell_resolver_override
     if [ -e "$browser_copy" ] || [ -L "$browser_copy" ]; then
         err "Refusing to replace the public source-rootfs shell path"
@@ -1359,7 +1341,7 @@ install_source_rootfs_shell_vfs() {
     fi
     local public_dir
     public_dir="$(dirname "$browser_copy")"
-    SOURCE_ROOTFS_SHELL_PUBLIC_TEMP="$public_dir/.shell.vfs.zst.source-rootfs-${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}.${BASHPID:-$$}"
+    SOURCE_ROOTFS_SHELL_PUBLIC_TEMP="$public_dir/.shell.kandelo-disk.source-rootfs-${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}.${BASHPID:-$$}"
     if [ -e "$SOURCE_ROOTFS_SHELL_PUBLIC_TEMP" ] ||
         [ -L "$SOURCE_ROOTFS_SHELL_PUBLIC_TEMP" ]; then
         err "Source-rootfs public temporary path already exists"
@@ -1370,7 +1352,7 @@ install_source_rootfs_shell_vfs() {
         return 1
     }
     # WHY: Vite's resolver import emits a hashed module asset, while the sealed
-    # Pages product deliberately boots `/shell.vfs.zst`. Verify the complete
+    # Pages product deliberately boots `/shell.kandelo-disk`. Verify the complete
     # temporary copy, then publish it with one same-directory atomic rename.
     cp -- "$SOURCE_ROOTFS_SHELL_CANDIDATE" "$SOURCE_ROOTFS_SHELL_PUBLIC_TEMP"
     if [ ! -f "$SOURCE_ROOTFS_SHELL_PUBLIC_TEMP" ] ||
@@ -1415,7 +1397,7 @@ verify_source_rootfs_shell_vfs() {
         return 1
     }
     local resolved
-    resolved="$("$REPO_ROOT/scripts/resolve-binary.sh" programs/shell.vfs.zst)" || {
+    resolved="$("$REPO_ROOT/scripts/resolve-binary.sh" programs/shell.kandelo-disk)" || {
         err "The installed source-rootfs shell is not resolvable at the canonical browser path"
         return 1
     }
@@ -1424,7 +1406,7 @@ verify_source_rootfs_shell_vfs() {
         err "The canonical browser shell path no longer contains the verified source-rootfs bytes"
         return 1
     fi
-    local browser_copy="$REPO_ROOT/apps/browser-demos/public/shell.vfs.zst"
+    local browser_copy="$REPO_ROOT/apps/browser-demos/public/shell.kandelo-disk"
     if [ ! -f "$browser_copy" ] || [ -L "$browser_copy" ] ||
         ! cmp "$SOURCE_ROOTFS_SHELL_CANDIDATE" "$browser_copy"; then
         err "The stable public shell path no longer contains the verified source-rootfs bytes"
@@ -2011,7 +1993,7 @@ build_target() {
 # sysroot/sysroot64 are NOT listed: they're toolchain prerequisites for source
 # builds, and any `build_X` whose prebuilt is missing calls `need_sysroot`
 # lazily.
-BROWSER_DEPS=(kernel rootfs programs dash bash coreutils grep sed bc file less m4 make tar curl-cli wget gzip bzip2 xz zstd zip unzip nano lsof vim vim-zip nethack nethack-zip fbdoom git dinit msmtpd nginx nginx-vfs php php-fpm nginx-php-vfs nginx-python-vfs mariadb mariadb-vfs mariadb-test mariadb64 mariadb64-vfs shell-vfs spidermonkey-node node wp-vfs lamp-vfs ruby-todo-vfs redis-vfs web-stack-vfs wordpress-family-vfs dbus foot)
+BROWSER_DEPS=(kernel rootfs programs dash bash coreutils grep sed bc file less m4 make tar curl-cli wget gzip bzip2 xz zstd zip unzip nano lsof vim vim-zip nethack nethack-zip fbdoom git dinit msmtpd nginx nginx-vfs php php-fpm nginx-php-vfs nginx-python-vfs mariadb mariadb-vfs mariadb-test mariadb64 mariadb64-vfs shell-vfs spidermonkey-node node wp-vfs lamp-vfs ruby-todo-vfs redis-vfs web-stack-vfs wordpress-family-vfs foot)
 
 build_browser() {
     for t in "${BROWSER_DEPS[@]}"; do
@@ -2096,7 +2078,7 @@ build_all() {
 # actually consults, and only `xtask clean` knows how to invalidate it — and,
 # via `clean_removal_set`, which *other* packages/products also embed this
 # one and must be invalidated too (replacing the old hand-kept "also
-# invalidated shell.vfs.zst" warnings).
+# invalidated shell.kandelo-disk" warnings).
 xtask_clean_target() {
     local name="$1"
     local xtask
@@ -2133,8 +2115,8 @@ clean_target() {
             rm -rf "$REPO_ROOT/host/dist"
             warn "Cleaned host" ;;
         rootfs)
-            rm -f "$REPO_ROOT/host/wasm/rootfs.vfs.zst"
-            warn "Cleaned rootfs.vfs.zst" ;;
+            rm -f "$REPO_ROOT/host/wasm/rootfs.kandelo-disk"
+            warn "Cleaned rootfs.kandelo-disk" ;;
         programs)
             rm -f "$REPO_ROOT/host/wasm/fork-exec.wasm"
             rm -f "$REPO_ROOT/host/wasm/"*.wasm 2>/dev/null || true
@@ -2198,12 +2180,14 @@ clean_target() {
                    "$REPO_ROOT/packages/registry/mariadb/mariadb-glue-objs-64"
             warn "Cleaned MariaDB" ;;
         mariadb-vfs)
-            rm -f "$REPO_ROOT/apps/browser-demos/public/mariadb.vfs.zst" \
-                  "$REPO_ROOT/local-binaries/programs/wasm32/mariadb-vfs.vfs.zst"
+            xtask_clean_target mariadb-vfs
+            rm -f "$REPO_ROOT/apps/browser-demos/public/mariadb.kandelo-disk" \
+                  "$REPO_ROOT/local-binaries/programs/wasm32/mariadb-vfs.kandelo-disk"
             warn "Cleaned MariaDB VFS image (wasm32)" ;;
         mariadb64-vfs)
-            rm -f "$REPO_ROOT/apps/browser-demos/public/mariadb-64.vfs.zst" \
-                  "$REPO_ROOT/local-binaries/programs/wasm64/mariadb-vfs.vfs.zst"
+            xtask_clean_target mariadb-vfs64
+            rm -f "$REPO_ROOT/apps/browser-demos/public/mariadb-64.kandelo-disk" \
+                  "$REPO_ROOT/local-binaries/programs/wasm64/mariadb-vfs.kandelo-disk"
             warn "Cleaned MariaDB VFS image (wasm64)" ;;
         redis)
             xtask_clean_target redis
@@ -2230,17 +2214,17 @@ clean_target() {
                    "$REPO_ROOT/packages/registry/cpython/bin"
             warn "Cleaned CPython" ;;
         python-vfs)
-            rm -f "$REPO_ROOT/apps/browser-demos/public/python.vfs.zst"
+            rm -f "$REPO_ROOT/apps/browser-demos/public/python.kandelo-disk"
             warn "Cleaned Python VFS image" ;;
         perl-vfs)
-            rm -f "$REPO_ROOT/apps/browser-demos/public/perl.vfs.zst"
+            rm -f "$REPO_ROOT/apps/browser-demos/public/perl.kandelo-disk"
             warn "Cleaned Perl VFS image" ;;
         shell-vfs)
             # "shell-vfs" maps to the browser-main-shell product the same way
             # `build_shell_vfs` maps it to `bootstrap_target browser-main-shell`.
             xtask_clean_target browser-main-shell
-            rm -f "$REPO_ROOT/apps/browser-demos/public/shell.vfs.zst"
-            pkg_remove_local_output shell shell.vfs.zst wasm32
+            rm -f "$REPO_ROOT/apps/browser-demos/public/shell.kandelo-disk"
+            pkg_remove_local_output shell shell.kandelo-disk wasm32
             warn "Cleaned Shell VFS image" ;;
         node)
             xtask_clean_target node
@@ -2250,7 +2234,7 @@ clean_target() {
         spidermonkey-node)
             xtask_clean_target spidermonkey-node
             rm -rf "$REPO_ROOT/packages/registry/spidermonkey-node/bin" \
-                   "$REPO_ROOT/local-binaries/programs/wasm32/spidermonkey-node.wasm"
+                   "$REPO_ROOT/local-binaries/programs/wasm32/spidermonkey-node/spidermonkey-node.wasm"
             warn "Cleaned spidermonkey-node" ;;
         wordpress)
             xtask_clean_target wordpress
@@ -2262,33 +2246,33 @@ clean_target() {
             # "wordpress"), the same way `build_wp_vfs` maps it to
             # `bootstrap_target browser-wordpress`.
             xtask_clean_target browser-wordpress
-            rm -f "$REPO_ROOT/apps/browser-demos/public/wordpress.vfs.zst" \
-                  "$REPO_ROOT/local-binaries/programs/wasm32/wordpress.vfs.zst"
+            rm -f "$REPO_ROOT/apps/browser-demos/public/wordpress.kandelo-disk" \
+                  "$REPO_ROOT/local-binaries/programs/wasm32/wordpress.kandelo-disk"
             warn "Cleaned WP VFS image" ;;
         lamp-vfs)
             # "lamp-vfs" maps to the browser-lamp product, the same way
             # `build_lamp_vfs` maps it to `bootstrap_target browser-lamp`.
             xtask_clean_target browser-lamp
-            rm -f "$REPO_ROOT/apps/browser-demos/public/lamp.vfs.zst" \
-                  "$REPO_ROOT/local-binaries/programs/wasm32/lamp.vfs.zst"
+            rm -f "$REPO_ROOT/apps/browser-demos/public/lamp.kandelo-disk" \
+                  "$REPO_ROOT/local-binaries/programs/wasm32/lamp.kandelo-disk"
             warn "Cleaned LAMP VFS image" ;;
         nginx-vfs)
             xtask_clean_target nginx-vfs
-            rm -f "$REPO_ROOT/apps/browser-demos/public/nginx-vfs.vfs.zst" \
-                  "$REPO_ROOT/local-binaries/programs/wasm32/nginx-vfs.vfs.zst"
+            rm -f "$REPO_ROOT/apps/browser-demos/public/nginx-vfs.kandelo-disk" \
+                  "$REPO_ROOT/local-binaries/programs/wasm32/nginx-vfs.kandelo-disk"
             warn "Cleaned nginx VFS image" ;;
         redis-vfs)
-            rm -f "$REPO_ROOT/apps/browser-demos/public/redis.vfs.zst" \
-                  "$REPO_ROOT/local-binaries/programs/wasm32/redis-vfs.vfs.zst"
+            rm -f "$REPO_ROOT/apps/browser-demos/public/redis.kandelo-disk" \
+                  "$REPO_ROOT/local-binaries/programs/wasm32/redis-vfs.kandelo-disk"
             warn "Cleaned Redis VFS image" ;;
         web-stack-vfs|wordpress-family-vfs)
             xtask_clean_target "$target"
-            pkg_remove_local_output "$target" "$target.vfs.zst" wasm32
+            pkg_remove_local_output "$target" "$target.kandelo-disk" wasm32
             warn "Cleaned $target image" ;;
         nginx-php-vfs)
             xtask_clean_target nginx-php-vfs
-            rm -f "$REPO_ROOT/apps/browser-demos/public/nginx-php-vfs.vfs.zst" \
-                  "$REPO_ROOT/local-binaries/programs/wasm32/nginx-php-vfs.vfs.zst"
+            rm -f "$REPO_ROOT/apps/browser-demos/public/nginx-php-vfs.kandelo-disk" \
+                  "$REPO_ROOT/local-binaries/programs/wasm32/nginx-php-vfs.kandelo-disk"
             warn "Cleaned nginx + PHP-FPM VFS image" ;;
         erlang)
             rm -rf "$REPO_ROOT/packages/registry/erlang/erlang-src" \
@@ -2296,7 +2280,7 @@ clean_target() {
                    "$REPO_ROOT/packages/registry/erlang/bin"
             warn "Cleaned Erlang" ;;
         erlang-vfs)
-            rm -f "$REPO_ROOT/apps/browser-demos/public/erlang.vfs.zst"
+            rm -f "$REPO_ROOT/apps/browser-demos/public/erlang.kandelo-disk"
             warn "Cleaned Erlang VFS image" ;;
         bc)
             xtask_clean_target bc
@@ -2377,7 +2361,7 @@ clean_target() {
             warn "Cleaned nano" ;;
         nethack)
             # The cascade to nethack-browser-bundle's nethack.zip and the
-            # shell product's shell.vfs.zst is derived from the dependency
+            # shell product's shell.kandelo-disk is derived from the dependency
             # graph and reported by `xtask clean` itself (nethack <-
             # nethack-browser-bundle <- shell <- browser-main-shell) — not a
             # hand-kept warning here.
@@ -2557,6 +2541,28 @@ cmd_cache_gc() {
     bash "$REPO_ROOT/scripts/dev-shell.sh" "$xtask" cache-gc "$@"
 }
 
+# `take_optional_package_flags ARGS...` moves `--with-package NAME` and
+# `--with-package-group GROUP` (also `--flag=value`) out of ARGS into
+# OPTIONAL_PACKAGE_ARGS, one `--flag value` pair each, and leaves the rest in
+# REMAINING_ARGS. Both flags repeat. xtask resolves and checks the names
+# against packages/registry/shell/optional-packages.json and refuses an
+# unknown one; see docs/package-management.md "Optional shell packages".
+take_optional_package_flags() {
+    OPTIONAL_PACKAGE_ARGS=()
+    REMAINING_ARGS=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --with-package|--with-package-group)
+                [ $# -ge 2 ] && [ -n "$2" ] || { err "$1 requires a value"; exit 2; }
+                OPTIONAL_PACKAGE_ARGS+=("$1" "$2"); shift 2 ;;
+            --with-package=*|--with-package-group=*)
+                [ -n "${1#*=}" ] || { err "${1%%=*} requires a value"; exit 2; }
+                OPTIONAL_PACKAGE_ARGS+=("${1%%=*}" "${1#*=}"); shift ;;
+            *) REMAINING_ARGS+=("$1"); shift ;;
+        esac
+    done
+}
+
 cmd_local_build() {
     # `--plan` previews this exact build without running it: which nodes are
     # cache hits, which will build, and an estimate from recorded timings.
@@ -2567,7 +2573,10 @@ cmd_local_build() {
     # xtask binary because the debug build `cargo run` produces takes 6-15 s
     # to plan, against about 1 s here; see docs/package-management.md.
     local selection=demanded bootstrap_selection=()
-    local arg plain_args=()
+    local arg plain_args=() optional_args=()
+    take_optional_package_flags "$@"
+    optional_args=(${OPTIONAL_PACKAGE_ARGS[@]+"${OPTIONAL_PACKAGE_ARGS[@]}"})
+    set -- ${REMAINING_ARGS[@]+"${REMAINING_ARGS[@]}"}
     for arg in "$@"; do
         if [ "$arg" = "--all" ]; then
             selection=all
@@ -2585,7 +2594,7 @@ cmd_local_build() {
             shift
         fi
         if [ $# -ne 0 ]; then
-            err "Usage: $0 local-build --plan [--all] [--json]"
+            err "Usage: $0 local-build --plan [--all] [--json] [--with-package NAME]... [--with-package-group GROUP]..."
             exit 2
         fi
         # One dev-shell entry for both the freshness build and the plan: the
@@ -2610,7 +2619,7 @@ cmd_local_build() {
             --set "$REPO_ROOT/packages/sets/local-supported.toml" --status \
             --source-cache-root "${KANDELO_SOURCE_CACHE_ROOT:-$HOME/.cache/kandelo/source-only}" \
             --output-root "$REPO_ROOT/local-binaries/source-only-v1" --product "$selection" --jobs 16 \
-            "${plan_json[@]+"${plan_json[@]}"}" >&2 || status=$?
+            "${plan_json[@]+"${plan_json[@]}"}" "${optional_args[@]+"${optional_args[@]}"}" >&2 || status=$?
         command cat -- "$plan_out"
         rm -f -- "$plan_out"
         return "$status"
@@ -2621,7 +2630,7 @@ cmd_local_build() {
         shift
     fi
     if [ $# -ne 0 ]; then
-        err "Usage: $0 local-build [--all] [--json]"
+        err "Usage: $0 local-build [--all] [--json] [--with-package NAME]... [--with-package-group GROUP]..."
         err "Use xtask local-build directly for custom product selections."
         exit 2
     fi
@@ -2650,7 +2659,8 @@ cmd_local_build() {
         bash -c 'helper="$1" result="$2"; shift 2; exec bash "$helper" "$@" >"$result"' \
         kandelo-local-build "$helper" "$result_file" \
         packages --jobs "${WASM_POSIX_LOCAL_BUILD_JOBS:-16}" \
-        ${bootstrap_selection[@]+"${bootstrap_selection[@]}"}
+        ${bootstrap_selection[@]+"${bootstrap_selection[@]}"} \
+        ${optional_args[@]+"${optional_args[@]}"}
     )
 
     local command_status
@@ -2822,6 +2832,11 @@ cmd_run() {
             exec npx tsx "$REPO_ROOT/packages/registry/lamp/demo/serve.ts" "$@"
             ;;
         shell)
+            if [ "${1:-}" = "--partial" ]; then
+                need_host
+                step "Starting the partial shell"
+                exec npx tsx "$REPO_ROOT/packages/registry/shell/demo/serve.ts" "$@"
+            fi
             build_programs
             build_dash
             build_coreutils
@@ -2850,7 +2865,15 @@ cmd_run() {
 }
 
 cmd_prepare_browser() {
-    cmd_local_build
+    # Optional shell packages (`--with-package`, `--with-package-group`) are
+    # the only arguments: they go to the local build, which composes the
+    # shell, and every image built on it, with them.
+    take_optional_package_flags "$@"
+    if [ ${#REMAINING_ARGS[@]} -ne 0 ]; then
+        err "Usage: $0 prepare-browser [--with-package NAME]... [--with-package-group GROUP]..."
+        exit 2
+    fi
+    cmd_local_build ${OPTIONAL_PACKAGE_ARGS[@]+"${OPTIONAL_PACKAGE_ARGS[@]}"}
     export WASM_POSIX_RESOLUTION_POLICY=source-only-v1
     export WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$REPO_ROOT/local-binaries/source-only-v1"
     # The authenticated group is a production-output contract. The Vite dev
@@ -2872,6 +2895,13 @@ cmd_build_browser() {
     local signalling_url="${VITE_KANDELO_SIGNALLING_URL-}"
     local cors_proxy_set="${VITE_CORS_PROXY_URL+1}"
     local signalling_url_set="${VITE_KANDELO_SIGNALLING_URL+1}"
+    # Anonymous usage counting is off unless a deployment names its collector.
+    # Only the explicit flag enables it; a caller's environment never does.
+    local usage_stats_url=""
+    local optional_args=()
+    take_optional_package_flags "$@"
+    optional_args=(${OPTIONAL_PACKAGE_ARGS[@]+"${OPTIONAL_PACKAGE_ARGS[@]}"})
+    set -- ${REMAINING_ARGS[@]+"${REMAINING_ARGS[@]}"}
     while [ $# -gt 0 ]; do
         case "$1" in
             --base) [ $# -ge 2 ] || { err "--base requires a value"; exit 2; }
@@ -2890,8 +2920,12 @@ cmd_build_browser() {
             --signalling-url=*) signalling_url="${1#--signalling-url=}"; shift
                                [ -n "$signalling_url" ] || { err "--signalling-url requires a URL"; exit 2; }
                                signalling_url_set=1 ;;
+            --usage-stats-url) [ $# -ge 2 ] && [ -n "$2" ] || { err "--usage-stats-url requires a URL"; exit 2; }
+                               usage_stats_url="$2"; shift 2 ;;
+            --usage-stats-url=*) usage_stats_url="${1#--usage-stats-url=}"; shift
+                                [ -n "$usage_stats_url" ] || { err "--usage-stats-url requires a URL"; exit 2; } ;;
             *)
-                err "Usage: $0 build-browser [--base /prefix/] [--out DIR] [--cors-proxy URL] [--signalling-url URL]"
+                err "Usage: $0 build-browser [--base /prefix/] [--out DIR] [--cors-proxy URL] [--signalling-url URL] [--usage-stats-url URL] [--with-package NAME]... [--with-package-group GROUP]..."
                 exit 2
                 ;;
         esac
@@ -2900,12 +2934,20 @@ cmd_build_browser() {
         /*/|/) ;;
         *) err "--base must be an absolute URL path that starts and ends with '/', got '$base'"; exit 2 ;;
     esac
+    # The collector accepts only same-origin posts, so the URL is a path.
+    case "$usage_stats_url" in
+        ""|/*|[A-Za-z0-9._-]*) ;;
+        *) err "--usage-stats-url must be a same-origin path, got '$usage_stats_url'"; exit 2 ;;
+    esac
+    case "$usage_stats_url" in
+        *://*|//*) err "--usage-stats-url must be a same-origin path, got '$usage_stats_url'"; exit 2 ;;
+    esac
     case "$out" in
         /*) ;;
         *) out="$PWD/$out" ;;
     esac
 
-    cmd_prepare_browser
+    cmd_prepare_browser ${optional_args[@]+"${optional_args[@]}"}
 
     # The private product map names local paths and must never be published,
     # so it and the group it authenticates live under local-binaries/, never
@@ -2920,6 +2962,14 @@ cmd_build_browser() {
     if [ -n "$signalling_url_set" ]; then
         deployment_env+=("VITE_KANDELO_SIGNALLING_URL=$signalling_url")
     fi
+    # Always pass the value, even empty, so a stray .env cannot enable it.
+    deployment_env+=("VITE_KANDELO_USAGE_STATS_URL=$usage_stats_url")
+    # Counters name the build they came from, so a regression can be dated.
+    local build_id=""
+    if [ -n "$usage_stats_url" ]; then
+        build_id="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || true)"
+    fi
+    deployment_env+=("VITE_KANDELO_BUILD_ID=$build_id")
     # dev-shell.sh does not forward arbitrary caller environment, so the
     # inner script takes the repo root, base, and output as arguments.
     bash "$REPO_ROOT/scripts/dev-shell.sh" "${deployment_env[@]}" bash -c '
@@ -2941,7 +2991,12 @@ cmd_build_browser() {
         # Copy after Vite empties the output so the default endpoint ships.
         mkdir -p "$3/signalling"
         cp apps/signalling/piplet.php "$3/signalling/piplet.php"
-    ' build-browser "$REPO_ROOT" "$base" "$out"
+        # The portable collector ships only with counting enabled. It embeds
+        # the same catalog the bundle validates against.
+        if [ -n "$4" ]; then
+            node apps/usage-stats/build.mjs "$3/usage-stats/collect.php"
+        fi
+    ' build-browser "$REPO_ROOT" "$base" "$out" "$usage_stats_url"
 
     # Fail loudly on an incomplete site rather than letting it be uploaded.
     local missing=0 required
@@ -2951,6 +3006,14 @@ cmd_build_browser() {
             missing=1
         fi
     done
+    if [ -n "$usage_stats_url" ] && [ ! -e "$out/usage-stats/collect.php" ]; then
+        err "build-browser: $out/usage-stats/collect.php is missing"
+        missing=1
+    fi
+    if [ -z "$usage_stats_url" ] && [ -e "$out/usage-stats" ]; then
+        err "build-browser: usage stats are off but $out/usage-stats exists"
+        missing=1
+    fi
     if [ -e "$out/pages-vfs-products.private.json" ]; then
         err "build-browser: the private product map leaked into $out"
         missing=1
@@ -2978,7 +3041,12 @@ cmd_browser() {
         unset KANDELO_PAGES_PRODUCT_MAP KANDELO_PAGES_VFS_ASSET_GROUP_DIR
         info "Serving this worktree's partial image (no full local-build)"
     else
-        cmd_prepare_browser
+        # Optional shell packages go to the build; everything else to Vite.
+        # Without them the build puts the standard shell back, so serving an
+        # extended shell means naming its packages here too.
+        take_optional_package_flags "$@"
+        set -- ${REMAINING_ARGS[@]+"${REMAINING_ARGS[@]}"}
+        cmd_prepare_browser ${OPTIONAL_PACKAGE_ARGS[@]+"${OPTIONAL_PACKAGE_ARGS[@]}"}
     fi
 
     # Install browser deps if needed (re-run if package.json is newer than node_modules)
@@ -3089,20 +3157,23 @@ cmd_test() {
                     failed=1
                 fi
                 ;;
-            browser)
+            browser|browser-all)
+                build_programs
                 step "Running browser E2E tests"
                 cd "$REPO_ROOT/apps/browser-demos"
                 [ -d node_modules ] || npm install
-                if ! npx playwright test --grep-invert "@slow"; then
+                local browser_args=()
+                if [ "$suite" = "browser" ]; then
+                    browser_args+=(--grep-invert "@slow")
+                fi
+                if ! npx playwright test "${browser_args[@]}"; then
                     failed=1
                 fi
-                cd "$REPO_ROOT"
-                ;;
-            browser-all)
-                step "Running ALL browser E2E tests (including @slow)"
-                cd "$REPO_ROOT/apps/browser-demos"
-                [ -d node_modules ] || npm install
-                if ! npx playwright test; then
+                step "Running offline program policy against the bundled worker"
+                local policy_wasm_build="$REPO_ROOT/crates/program-policy/build-wasm.sh"
+                if ! bash "$policy_wasm_build" --verify-fresh && ! bash "$policy_wasm_build"; then
+                    failed=1
+                elif ! npx playwright test --config playwright-program-policy.config.ts; then
                     failed=1
                 fi
                 cd "$REPO_ROOT"
@@ -3179,6 +3250,11 @@ cmd_list() {
     echo "  ./run.sh local-build --all          Build every supported package, test"
     echo "                                        fixtures included"
     echo "  ./run.sh local-build --json         Emit the canonical machine result"
+    echo "  ./run.sh local-build --with-package-group compilers-extra"
+    echo "                                      Add optional packages to the shell"
+    echo "                                        (--with-package NAME also; both"
+    echo "                                        repeat; prepare-browser, browser"
+    echo "                                        and build-browser take them too)"
     echo "  ./run.sh cache-gc                   Show what cache GC would remove (dry run)"
     echo "  ./run.sh cache-gc --apply           Remove unused SourceOnly cache entries"
     echo ""
@@ -3194,7 +3270,7 @@ cmd_list() {
     echo "  sysroot64   musl libc sysroot (wasm64)           $([ -f "$REPO_ROOT/sysroot64/lib/libc.a" ] && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  sdk         SDK cross-compilation tools           $(command -v wasm32posix-cc &>/dev/null && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  host        TypeScript host (tsup)                $([ -d "$REPO_ROOT/host/dist" ] && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
-    echo "  rootfs      Canonical host rootfs.vfs.zst         $([ -f "$REPO_ROOT/host/wasm/rootfs.vfs.zst" ] && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
+    echo "  rootfs      Canonical host rootfs.kandelo-disk         $([ -f "$REPO_ROOT/host/wasm/rootfs.kandelo-disk" ] && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  programs    Simple C programs (sh, cat, ls, ...)  $(has_programs && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  dash        dash 0.5.12 shell                      $(has_dash && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
     echo "  bash        bash 5.2 shell                         $(has_bash && echo "${GREEN}✓${RESET}" || echo "${YELLOW}○${RESET}")"
@@ -3275,7 +3351,7 @@ cmd_list() {
     echo "${BOLD}Browser:${RESET}"
     echo "  ./run.sh prepare-browser             Build local SourceOnly browser assets"
     echo "  ./run.sh browser                     Build locally and start the Vite dev server"
-    echo "  ./run.sh build-browser [--base /p/] [--out DIR] [--cors-proxy URL] [--signalling-url URL]"
+    echo "  ./run.sh build-browser [--base /p/] [--out DIR] [--cors-proxy URL] [--signalling-url URL] [--usage-stats-url URL] [--with-package NAME]... [--with-package-group GROUP]..."
     echo "                                       Build the deployable app (default: / into apps/browser-demos/dist)"
     echo ""
     echo "${BOLD}Test suites:${RESET}"
@@ -3305,7 +3381,7 @@ case "${1:-list}" in
     cache-gc) cmd_cache_gc "${@:2}" ;;
     setup)    cmd_setup "${@:2}" ;;
     partial)  cmd_partial "${@:2}" ;;
-    prepare-browser) cmd_prepare_browser ;;
+    prepare-browser) cmd_prepare_browser "${@:2}" ;;
     build-browser) cmd_build_browser "${@:2}" ;;
     run)      cmd_run "${@:2}" ;;
     browser)  cmd_browser "${@:2}" ;;

@@ -60,8 +60,8 @@ export CPPFLAGS="-I$NCURSES_PREFIX/include"
 export LDFLAGS_NCURSES="-L$NCURSES_PREFIX/lib"
 
 # --- Stage verified bash source ---
-expected_source_marker="$(printf '%s\n%s\n%s' \
-    "$BASH_VERSION_PKG" "$SOURCE_URL" "$SOURCE_SHA256")"
+expected_source_marker="$(printf '%s\n%s\n%s\n%s' \
+    "$BASH_VERSION_PKG" "$SOURCE_URL" "$SOURCE_SHA256" "$(shasum -a 256 < "$REPO_ROOT/sdk/src/refresh-gnu-config.py")")"
 if [ -d "$SRC_DIR" ] && \
    [ "$(cat "$SOURCE_MARKER" 2>/dev/null || true)" != "$expected_source_marker" ]; then
     rm -rf "$SRC_DIR" "$BIN_DIR"
@@ -83,32 +83,30 @@ if [ ! -f Makefile ]; then
     # Only override bash-specific cache here.
 
     # Bash-specific cache — configure probes these with runtime tests we can't execute
-    export bash_cv_dup2_broken=no
-    export bash_cv_pgrp_pipe=no
-    export bash_cv_sys_siglist=no
-    export bash_cv_under_sys_siglist=no
-    export bash_cv_getenv_redef=yes
-    export bash_cv_printf_a_format=yes
     export bash_cv_mail_dir=/var/mail
-    export bash_cv_func_sigsetjmp=present
-    export bash_cv_func_strcoll_broken=no
-    export bash_cv_must_reinstall_sighandlers=no
     export bash_cv_job_control_missing=present
-    export bash_cv_sys_named_pipes=present
-    export bash_cv_unusable_rtsigs=no
     export bash_cv_type_rlimit=quad_t
-    export bash_cv_wcontinued_broken=no
     export bash_cv_fpurge_missing=yes
-    export bash_cv_fnmatch_equiv_fallback=yes
     export bash_cv_sys_errlist=yes
     export bash_cv_func_strcasestr=yes
-    export bash_cv_getcwd_malloc=yes
     export bash_cv_mkfifo_supported=yes
     export bash_cv_termcap_lib=libtinfo
     export bash_cv_struct_timespec_in_time_h=yes
     export bash_cv_struct_stat_st_atim_tv_nsec=yes
     export bash_cv_dev_fd=absent
     export bash_cv_dev_stdin=absent
+
+    # No loadable builtins. dlopen works on Kandelo, and configure would
+    # find it in libc, but `enable -f` is rarely used and Kandelo ships no
+    # loadable builtins. With them, bash links the dynamic loader, its fork
+    # instrumentation takes the dynamic-linking role, and it links with
+    # -rdynamic (see LOCAL_LDFLAGS below), which pushed bash past the
+    # shell's eager boot budget. Without HAVE_DLOPEN/HAVE_DLSYM, `enable -f`
+    # reports "dynamic loading not available".
+    export ac_cv_lib_dl_dlopen=no
+    export ac_cv_func_dlopen=no
+    export ac_cv_func_dlclose=no
+    export ac_cv_func_dlsym=no
 
     # Functions bash probes for that musl provides but the SDK config.site doesn't cover
     export ac_cv_func_getwd=no
@@ -396,7 +394,12 @@ echo "==> Building bash..."
 # vs the top-level link) that produces exit 2 under -jN with no visible
 # error. Serial builds fine; ~3 min on an 8-core. Stay with -j1 unless
 # bash's own Makefile gets fixed upstream.
-make -j1 2>&1 | tail -30
+# LOCAL_LDFLAGS is configure's per-host link flag: -rdynamic on *-linux*
+# hosts, so loadable builtins can call bash's own functions. Bash is built
+# without loadable builtins (see the dlopen cache variables above), so it
+# exports nothing to modules; -rdynamic would export every bash function
+# (3,700 exports, 220 KB more after fork instrumentation).
+make -j1 LOCAL_LDFLAGS= 2>&1 | tail -30
 
 BASH_BIN="$SRC_DIR/bash"
 if [ ! -f "$BASH_BIN" ]; then

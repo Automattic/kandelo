@@ -89,11 +89,415 @@ pub mod klog_v1 {
     ];
 }
 
+/// GPU contexts, command-stream submission, fence waits, context status and
+/// fence export (Rust GPU slice 5, ruling G7).
+///
+/// WHY an extension: the base program surface is frozen, and a new GPU
+/// interface must not change the digest every supported program carries.
+/// Only a program that links the GL driver (the SDK's libEGL and
+/// libGLESv2) imports this, so it is refused on a host that cannot serve it
+/// instead of failing at first use.
+///
+/// Its first version, `kandelo.kgpu.v1` (`__kandelo_kgpu_v1`, extension
+/// request 604), was retired by the Rust GPU switch and is no longer an
+/// extension: a program importing it is refused at admission like any
+/// unknown version, and request 604 is never reused. v2 is frozen when the
+/// Rust GPU branch merges: a later change is a v3, never a new meaning
+/// under this name.
+pub mod kgpu_v2 {
+    pub const MODULE: &str = "kandelo.kgpu.v2";
+    pub const IMPORT: &str = "__kandelo_kgpu_v2";
+    /// (arg: pointer, size: i32, op: i32) -> i32. `size` must equal the op's
+    /// struct size. A non-negative return is the op's result; an error is a
+    /// negative errno and does not set the caller's `errno`. Each error's
+    /// meaning for the driver is in `docs/program-extensions.md`.
+    pub const ERRORS: &[(&str, i32)] = &[
+        ("PERMISSION_DENIED", -1),
+        ("NOT_FOUND", -2),
+        ("INTERRUPTED", -4),
+        ("IO_ERROR", -5),
+        ("ARGUMENT_LIST_TOO_LONG", -7),
+        ("BAD_DESCRIPTOR", -9),
+        ("TRY_AGAIN", -11),
+        ("NO_MEMORY", -12),
+        ("ACCESS_DENIED", -13),
+        ("INVALID_ADDRESS", -14),
+        ("NO_DEVICE", -19),
+        ("INVALID_ARGUMENT", -22),
+        ("TOO_MANY_FILES", -24),
+        ("NO_SPACE", -28),
+        ("TIMED_OUT", -62),
+        ("OVERFLOW", -75),
+        ("NOT_SUPPORTED", -95),
+    ];
+}
+
+/// Host-owned loader entry points accepted for previously linked ABI-56
+/// artifacts. New SDK links use the process-owned loader.
+pub const ABI56_LOADER_IMPORTS: &[&str] = &[
+    "__wasm_dlclose",
+    "__wasm_dlerror",
+    "__wasm_dlopen",
+    "__wasm_dlopen_commit",
+    "__wasm_dlopen_main",
+    "__wasm_dlopen_next",
+    "__wasm_dlopen_prepare",
+    "__wasm_dlsym",
+];
+
+/// Worker-local mapping transport. No POSIX scopes or handles
+/// are part of the transport. The packet fields are fixed-width offsets.
+pub mod loader_v1 {
+    pub const MODULE: &str = "kandelo.loader.v1";
+    pub const IMPORT: &str = "__kandelo_map_module_v1";
+    pub const INSPECT: u32 = 1;
+    pub const MAP: u32 = 2;
+    pub const ADVANCE: u32 = 3;
+    pub const RETIRE: u32 = 4;
+    /// `[buffer, capacity, 0, 0]`: copy the reason the host refused this
+    /// Worker's last MAP or ADVANCE into `buffer` (NUL-terminated,
+    /// truncated to `capacity`) and clear it. Returns the copied length,
+    /// or zero when no refusal is pending. Additive within ABI 56: libc
+    /// keeps its generic message when an older host answers -EINVAL.
+    pub const REASON: u32 = 5;
+    /// `[module, 0, 0, 0]`: write the calling thread's thread-local block
+    /// base for the mapped module into field 1 and return zero, or
+    /// -ENOENT when this thread has no block for it. dlsym of a
+    /// thread-local symbol adds the symbol's offset to it. Additive
+    /// within ABI 56.
+    pub const TLS_BASE: u32 = 6;
+    pub const MAX_IMPORTS: u32 = 8192;
+    pub const BIND_DIRECT: u32 = 1;
+    pub const BIND_FUNCTION_POINTER: u32 = 2;
+    pub const BIND_DATA: u32 = 3;
+    pub const BIND_WEAK: u32 = 0x80;
+    /// `env` functions of a side module that its activation supplies
+    /// rather than the program: fork instrumentation's `fork` entry and
+    /// its runtime (`ACTIVATION_FUNCTION_PREFIX`).
+    pub const ACTIVATION_FUNCTIONS: &[&str] = &["fork"];
+    pub const ACTIVATION_FUNCTION_PREFIX: &str = "__wpk_fork_";
+    /// `GOT.mem` addresses the loader supplies itself: a module's own DSO
+    /// handle (C++ `__cxa_atexit` registrations name it), which is the
+    /// module's memory base, never a program symbol.
+    pub const LOADER_DATA: &[&str] = &["__dso_handle"];
+    /// `env` imports the loader takes from the program's own exports, not
+    /// through a binding row: the SDK's shadow-stack guard
+    /// (crates/stack-check), which adds them to every side module that
+    /// adjusts its shadow stack. Every SDK executable exports them
+    /// (kandelo-cc's link flags), and each thread's own instance supplies
+    /// its own stack window. WHY not binding rows: the program's dynamic
+    /// symbol index (sdk/lld patch) leaves `__kandelo_` names out as
+    /// private platform hooks and lists no globals, so a row for
+    /// `__kandelo_stack_overflow` never resolved and every guarded side
+    /// module failed to load ("unresolved side module binding").
+    pub const PROGRAM_EXPORTS: &[&str] =
+        &["__kandelo_stack_overflow", "__stack_base", "__stack_check_suspend", "__stack_limit"];
+
+    /// How the loader binds a side module's import from the program that
+    /// maps it: the binding row INSPECT answers, or `None` when the
+    /// loader, the activation or the engine supplies it (memory, table,
+    /// `__memory_base`, ...) or the loader takes it from the program's
+    /// exports (`PROGRAM_EXPORTS`). The one definition of which imports a
+    /// program must provide: the host's INSPECT reads the same constants
+    /// (generated into `host/src/generated/program-extensions.ts`), and
+    /// the build's export check (`xtask side-module-imports`) calls this.
+    pub fn program_binding(module: &str, name: &str, function: bool, global: bool) -> Option<u32> {
+        match module {
+            "env" if function
+                && !ACTIVATION_FUNCTIONS.contains(&name)
+                && !name.starts_with(ACTIVATION_FUNCTION_PREFIX)
+                && !PROGRAM_EXPORTS.contains(&name) => Some(BIND_DIRECT),
+            "GOT.func" if global => Some(BIND_FUNCTION_POINTER),
+            "GOT.mem" if global && !LOADER_DATA.contains(&name) => Some(BIND_DATA),
+            _ => None,
+        }
+    }
+    pub const WIRE: &[(&str, u32)] = &[
+        ("INSPECT", INSPECT),
+        ("MAP", MAP),
+        ("ADVANCE", ADVANCE),
+        ("RETIRE", RETIRE),
+        ("REASON", REASON),
+        ("TLS_BASE", TLS_BASE),
+        ("MAX_IMPORTS", MAX_IMPORTS),
+        ("BIND_DIRECT", BIND_DIRECT),
+        ("BIND_FUNCTION_POINTER", BIND_FUNCTION_POINTER),
+        ("BIND_DATA", BIND_DATA),
+        ("BIND_WEAK", BIND_WEAK),
+    ];
+}
+
+/// Try a cached result for an ordinary memory32 stat-family request.
+///
+/// `(path: pointer, output: i32, request: i32) -> i32`. The low bits of
+/// request encode the base syscall number, and the remaining bits encode
+/// fstatat flags. Only AT_FDCWD can use this interface. One means the
+/// existing guest stat record was written, zero means take the ordinary
+/// syscall path and the output is untouched.
+pub mod stat_cache_v1 {
+    pub const MODULE: &str = "kandelo.stat-cache.v1";
+    pub const IMPORT: &str = "__kandelo_stat_cache_v1";
+    pub const SYSCALL_BITS: u32 = 8;
+    pub const SYSCALL_MASK: u32 = (1 << SYSCALL_BITS) - 1;
+    pub const FLAGS_MAX: u32 = u32::MAX >> SYSCALL_BITS;
+    pub const WIRE: &[(&str, u32)] = &[
+        ("SYSCALL_BITS", SYSCALL_BITS),
+        ("SYSCALL_MASK", SYSCALL_MASK),
+        ("FLAGS_MAX", FLAGS_MAX),
+    ];
+}
+
+/// Negotiates ordinary channel requests for process-shared POSIX objects.
+pub mod psync_v1 {
+    pub const MODULE: &str = "kandelo.psync.v1";
+    pub const IMPORT: &str = "__kandelo_psync_v1";
+    pub const MAGIC: u32 = u32::from_le_bytes(*b"KSYN");
+    pub const VERSION: u32 = 1;
+    pub const PACKET_BYTES: u32 = 12;
+    pub const MAGIC_OFFSET: u32 = 0;
+    pub const VERSION_OFFSET: u32 = 4;
+    pub const REQUEST_OFFSET: u32 = 8;
+    pub const WIRE: &[(&str, u32)] = &[
+        ("MAGIC", MAGIC),
+        ("VERSION", VERSION),
+        ("PACKET_BYTES", PACKET_BYTES),
+        ("MAGIC_OFFSET", MAGIC_OFFSET),
+        ("VERSION_OFFSET", VERSION_OFFSET),
+        ("REQUEST_OFFSET", REQUEST_OFFSET),
+    ];
+    pub const ERRORS: &[(&str, i32)] = &[
+        ("INVALID_ARGUMENT", -22),
+        ("INVALID_ADDRESS", -14),
+        ("BUFFER_TOO_SMALL", -105),
+    ];
+    pub const SEM_INIT: u32 = 1;
+    pub const SEM_DESTROY: u32 = 2;
+    pub const SEM_WAIT: u32 = 3;
+    pub const SEM_TRYWAIT: u32 = 4;
+    pub const SEM_TIMEDWAIT: u32 = 5;
+    pub const SEM_POST: u32 = 6;
+    pub const SEM_GETVALUE: u32 = 7;
+    pub const MUTEX_INIT: u32 = 0x10;
+    pub const MUTEX_DESTROY: u32 = 0x11;
+    pub const MUTEX_LOCK: u32 = 0x12;
+    pub const MUTEX_TRYLOCK: u32 = 0x13;
+    pub const MUTEX_UNLOCK: u32 = 0x14;
+    pub const MUTEX_CONSISTENT: u32 = 0x15;
+    pub const COND_INIT: u32 = 0x20;
+    pub const COND_DESTROY: u32 = 0x21;
+    pub const COND_WAIT: u32 = 0x22;
+    pub const COND_SIGNAL: u32 = 0x23;
+    pub const COND_BROADCAST: u32 = 0x24;
+    pub const COND_SEQUENCE: u32 = 0x25;
+    pub const COND_WAIT_PRIVATE: u32 = 0x26;
+    pub const RWLOCK_INIT: u32 = 0x30;
+    pub const RWLOCK_DESTROY: u32 = 0x31;
+    pub const RWLOCK_RDLOCK: u32 = 0x32;
+    pub const RWLOCK_TRYRDLOCK: u32 = 0x33;
+    pub const RWLOCK_WRLOCK: u32 = 0x34;
+    pub const RWLOCK_TRYWRLOCK: u32 = 0x35;
+    pub const RWLOCK_UNLOCK: u32 = 0x36;
+    pub const BARRIER_INIT: u32 = 0x40;
+    pub const BARRIER_DESTROY: u32 = 0x41;
+    pub const BARRIER_WAIT: u32 = 0x42;
+    pub const SPIN_INIT: u32 = 0x50;
+    pub const SPIN_DESTROY: u32 = 0x51;
+    pub const SPIN_LOCK: u32 = 0x52;
+    pub const SPIN_TRYLOCK: u32 = 0x53;
+    pub const SPIN_UNLOCK: u32 = 0x54;
+    pub const MUTEX_TYPE_NORMAL: u32 = 0;
+    pub const MUTEX_TYPE_RECURSIVE: u32 = 1;
+    pub const MUTEX_TYPE_ERRORCHECK: u32 = 2;
+    pub const MUTEX_ATTR_ROBUST: u32 = 4;
+    pub const COND_WAIT_BYTES: u32 = 24;
+    pub const COND_WAIT_MUTEX_OFFSET: u32 = 0;
+    pub const COND_WAIT_MUTEX_ATTR_OFFSET: u32 = 8;
+    pub const COND_WAIT_DEADLINE_OFFSET: u32 = 16;
+    pub const COND_SEQUENCE_BYTES: u32 = 8;
+    pub const COND_WAIT_PRIVATE_BYTES: u32 = 16;
+    pub const COND_WAIT_PRIVATE_SEQUENCE_OFFSET: u32 = 0;
+    pub const COND_WAIT_PRIVATE_DEADLINE_OFFSET: u32 = 8;
+    pub const BARRIER_SERIAL: u32 = 1;
+    pub const ERRNO_EOWNERDEAD: u32 = 130;
+    pub const ERRNO_ENOTRECOVERABLE: u32 = 131;
+    pub const COND_USE_ATTRIBUTE_CLOCK: u32 = u32::MAX;
+    pub const PTHREAD_FIELDS: &[(&str, u32)] = &[
+        ("MUTEX_TYPE_NORMAL", MUTEX_TYPE_NORMAL),
+        ("MUTEX_TYPE_RECURSIVE", MUTEX_TYPE_RECURSIVE),
+        ("MUTEX_TYPE_ERRORCHECK", MUTEX_TYPE_ERRORCHECK),
+        ("MUTEX_ATTR_ROBUST", MUTEX_ATTR_ROBUST),
+        ("COND_WAIT_BYTES", COND_WAIT_BYTES),
+        ("COND_WAIT_MUTEX_OFFSET", COND_WAIT_MUTEX_OFFSET),
+        ("COND_WAIT_MUTEX_ATTR_OFFSET", COND_WAIT_MUTEX_ATTR_OFFSET),
+        ("COND_WAIT_DEADLINE_OFFSET", COND_WAIT_DEADLINE_OFFSET),
+        ("COND_SEQUENCE_BYTES", COND_SEQUENCE_BYTES),
+        ("COND_WAIT_PRIVATE_BYTES", COND_WAIT_PRIVATE_BYTES),
+        ("COND_WAIT_PRIVATE_SEQUENCE_OFFSET", COND_WAIT_PRIVATE_SEQUENCE_OFFSET),
+        ("COND_WAIT_PRIVATE_DEADLINE_OFFSET", COND_WAIT_PRIVATE_DEADLINE_OFFSET),
+        ("BARRIER_SERIAL", BARRIER_SERIAL),
+        ("ERRNO_EOWNERDEAD", ERRNO_EOWNERDEAD),
+        ("ERRNO_ENOTRECOVERABLE", ERRNO_ENOTRECOVERABLE),
+        ("COND_USE_ATTRIBUTE_CLOCK", COND_USE_ATTRIBUTE_CLOCK),
+    ];
+    pub const OPERATIONS: &[(&str, u32)] = &[
+        ("SEM_INIT", SEM_INIT),
+        ("SEM_DESTROY", SEM_DESTROY),
+        ("SEM_WAIT", SEM_WAIT),
+        ("SEM_TRYWAIT", SEM_TRYWAIT),
+        ("SEM_TIMEDWAIT", SEM_TIMEDWAIT),
+        ("SEM_POST", SEM_POST),
+        ("SEM_GETVALUE", SEM_GETVALUE),
+        ("MUTEX_INIT", MUTEX_INIT),
+        ("MUTEX_DESTROY", MUTEX_DESTROY),
+        ("MUTEX_LOCK", MUTEX_LOCK),
+        ("MUTEX_TRYLOCK", MUTEX_TRYLOCK),
+        ("MUTEX_UNLOCK", MUTEX_UNLOCK),
+        ("MUTEX_CONSISTENT", MUTEX_CONSISTENT),
+        ("COND_INIT", COND_INIT),
+        ("COND_DESTROY", COND_DESTROY),
+        ("COND_WAIT", COND_WAIT),
+        ("COND_SIGNAL", COND_SIGNAL),
+        ("COND_BROADCAST", COND_BROADCAST),
+        ("COND_SEQUENCE", COND_SEQUENCE),
+        ("COND_WAIT_PRIVATE", COND_WAIT_PRIVATE),
+        ("RWLOCK_INIT", RWLOCK_INIT),
+        ("RWLOCK_DESTROY", RWLOCK_DESTROY),
+        ("RWLOCK_RDLOCK", RWLOCK_RDLOCK),
+        ("RWLOCK_TRYRDLOCK", RWLOCK_TRYRDLOCK),
+        ("RWLOCK_WRLOCK", RWLOCK_WRLOCK),
+        ("RWLOCK_TRYWRLOCK", RWLOCK_TRYWRLOCK),
+        ("RWLOCK_UNLOCK", RWLOCK_UNLOCK),
+        ("BARRIER_INIT", BARRIER_INIT),
+        ("BARRIER_DESTROY", BARRIER_DESTROY),
+        ("BARRIER_WAIT", BARRIER_WAIT),
+        ("SPIN_INIT", SPIN_INIT),
+        ("SPIN_DESTROY", SPIN_DESTROY),
+        ("SPIN_LOCK", SPIN_LOCK),
+        ("SPIN_TRYLOCK", SPIN_TRYLOCK),
+        ("SPIN_UNLOCK", SPIN_UNLOCK),
+    ];
+    pub const SEMAPHORE_REQUEST_ARGS: &[&str] = &[
+        "opcode:u32", "object:pointer", "initial_value:u32", "clock_id:i32",
+        "absolute_deadline:timespec_pointer", "reserved:zero",
+    ];
+    pub const PTHREAD_REQUEST_ARGS: &[&str] = &[
+        "opcode:u32", "object:pointer", "attributes:u32", "clock_id:u32",
+        "payload:pointer", "reserved:zero",
+    ];
+    pub const PTHREAD_OPERATION_ERRORS: &[(&str, &[&str])] = &[
+        ("MUTEX_INIT", &["EBUSY"]),
+        ("MUTEX_DESTROY", &["EBUSY"]),
+        ("MUTEX_LOCK", &["EDEADLK", "EAGAIN", "ETIMEDOUT", "EOWNERDEAD", "ENOTRECOVERABLE"]),
+        ("MUTEX_TRYLOCK", &["EBUSY", "EAGAIN", "EOWNERDEAD", "ENOTRECOVERABLE"]),
+        ("MUTEX_UNLOCK", &["EPERM"]),
+        ("MUTEX_CONSISTENT", &["EPERM"]),
+        ("COND_INIT", &["EBUSY"]),
+        ("COND_DESTROY", &["EBUSY"]),
+        ("COND_WAIT", &["EPERM", "ETIMEDOUT", "EOWNERDEAD", "ENOTRECOVERABLE"]),
+        ("COND_SIGNAL", &[]),
+        ("COND_BROADCAST", &[]),
+        ("COND_SEQUENCE", &[]),
+        ("COND_WAIT_PRIVATE", &["EINTR", "ETIMEDOUT"]),
+        ("RWLOCK_INIT", &["EBUSY"]),
+        ("RWLOCK_DESTROY", &["EBUSY"]),
+        ("RWLOCK_RDLOCK", &["EAGAIN", "ETIMEDOUT"]),
+        ("RWLOCK_TRYRDLOCK", &["EBUSY", "EAGAIN"]),
+        ("RWLOCK_WRLOCK", &["ETIMEDOUT"]),
+        ("RWLOCK_TRYWRLOCK", &["EBUSY"]),
+        ("RWLOCK_UNLOCK", &["EPERM"]),
+        ("BARRIER_INIT", &["EBUSY"]),
+        ("BARRIER_DESTROY", &["EBUSY"]),
+        ("BARRIER_WAIT", &[]),
+        ("SPIN_INIT", &["EBUSY"]),
+        ("SPIN_DESTROY", &["EBUSY"]),
+        ("SPIN_LOCK", &[]),
+        ("SPIN_TRYLOCK", &["EBUSY"]),
+        ("SPIN_UNLOCK", &["EPERM"]),
+    ];
+    /// Request errors are negative values from the base ABI errno table.
+    pub const REQUEST_COMMON_ERRORS: &[&str] = &["EINVAL", "EFAULT", "ENOMEM", "ENOSYS"];
+    pub const SEMAPHORE_OPERATION_ERRORS: &[(&str, &[&str])] = &[
+        ("SEM_INIT", &["EBUSY"]),
+        ("SEM_DESTROY", &["EBUSY"]),
+        ("SEM_WAIT", &["EINTR"]),
+        ("SEM_TRYWAIT", &["EAGAIN"]),
+        ("SEM_TIMEDWAIT", &["EINTR", "ETIMEDOUT"]),
+        ("SEM_POST", &["EOVERFLOW"]),
+        ("SEM_GETVALUE", &[]),
+    ];
+}
+
+/// The grouped SDK delegates private frame allocation to the actual kernel.
+/// This required namespace is independent of both the base ABI and the physical
+/// memory layout namespace; no ordinary executable requests it.
+pub mod memory_group_growth_v1 {
+    pub const MODULE: &str = "kandelo.memory-group-growth.v1";
+    pub const IMPORT: &str = "__kandelo_memory_group_grow_v1";
+    pub const VERSION: u32 = 1;
+}
+
+/// Report a synchronous fault without requiring space on the faulting stack.
+pub mod stack_fault_v1 {
+    pub const MODULE: &str = "kandelo.stack-fault.v1";
+    pub const IMPORT: &str = "__kandelo_stack_fault_v1";
+}
+
+/// Fork-continuation tables owned without table imports.
+///
+/// WHY: an imported table takes the lowest table indices, which moves the
+/// program's own function table from index 0. Some engines compile
+/// `call_indirect` through a nonzero table much more slowly (Chromium's
+/// baseline tier), so every C function-pointer call paid for the two
+/// ABI-56 fork tables, `env.__wpk_fork_resume_table` and
+/// `env.__wpk_fork_ref_gc_transit`. A module importing this interface
+/// defines and exports its own resume table instead, and reaches the
+/// host-owned Wasm-GC transit slots through function imports, which do not
+/// shift table indices. Programs built before it keep the `env` tables.
+pub mod fork_tables_v1 {
+    pub const MODULE: &str = "kandelo.fork-tables.v1";
+    /// `(type_diagnostic: i32) -> i32`. The process-wide resume slot of the
+    /// next replay frame, or 0 when none is selected. The slot indexes the
+    /// caller's own exported [`RESUME_TABLE_EXPORT`], which the host keeps
+    /// identical to every other activation's resume table.
+    pub const RESUME_PEEK: &str = "__kandelo_fork_resume_peek_v1";
+    /// `(slot: i32) -> anyref`. Read one transaction-local Wasm-GC transit slot.
+    pub const GC_TRANSIT_GET: &str = "__kandelo_fork_gc_transit_get_v1";
+    /// `(slot: i32, value: anyref) -> ()`. Write one transit slot.
+    pub const GC_TRANSIT_SET: &str = "__kandelo_fork_gc_transit_set_v1";
+    /// A module importing [`RESUME_PEEK`] exports a nullable funcref table
+    /// with 32-bit indices and no maximum under this name. The host grows it
+    /// and fills its slots before the module can fork or replay.
+    pub const RESUME_TABLE_EXPORT: &str = "__kandelo_fork_resume_table_v1";
+
+    /// The value types of each function, in the binary shorthand encoding:
+    /// i32 `0x7f`, nullable `anyref` `0x6e`.
+    pub const I32: u8 = 0x7f;
+    pub const ANYREF: u8 = 0x6e;
+    pub const FUNCTIONS: &[(&str, &[u8], &[u8])] = &[
+        (RESUME_PEEK, &[I32], &[I32]),
+        (GC_TRANSIT_GET, &[I32], &[ANYREF]),
+        (GC_TRANSIT_SET, &[I32, ANYREF], &[]),
+    ];
+
+    /// The declared signature of one function of this interface.
+    pub fn function(name: &str) -> Option<(&'static [u8], &'static [u8])> {
+        FUNCTIONS
+            .iter()
+            .find(|(candidate, _, _)| *candidate == name)
+            .map(|(_, params, results)| (*params, *results))
+    }
+}
+
 /// Every implemented extension, by module and its single function import.
 /// Each has the signature `(pointer, i32, i32) -> i32`.
 pub const EXTENSIONS: &[(&str, &str)] = &[
     (stack_v1::MODULE, stack_v1::IMPORT),
     (klog_v1::MODULE, klog_v1::IMPORT),
+    (kgpu_v2::MODULE, kgpu_v2::IMPORT),
+    (loader_v1::MODULE, loader_v1::IMPORT),
+    (stat_cache_v1::MODULE, stat_cache_v1::IMPORT),
+    (psync_v1::MODULE, psync_v1::IMPORT),
+    (stack_fault_v1::MODULE, stack_fault_v1::IMPORT),
 ];
 
 /// The function import a known extension module supplies.
@@ -106,5 +510,28 @@ pub fn extension_import(module: &str) -> Option<&'static str> {
 
 /// Whether a name is one of the extension functions, imported from any module.
 pub fn is_extension_import_name(name: &str) -> bool {
-    EXTENSIONS.iter().any(|(_, import)| *import == name)
+    name == memory_group_growth_v1::IMPORT
+        || fork_tables_v1::function(name).is_some()
+        || EXTENSIONS.iter().any(|(_, import)| *import == name)
+}
+
+/// Independently versioned trusted-group memory layout. Not a base env import.
+/// Ordinary hosts reject this required memory namespace until their explicit
+/// grouped backend is available. The kernel owns the shared allocation bitmap.
+#[path = "memory_group_layout.rs"]
+pub mod memory_group_v3;
+
+#[cfg(test)]
+mod memory_group_layout_tests {
+    use super::memory_group_v3 as g;
+    #[test]
+    fn physical_pool_metadata_cannot_overlap_wait_nodes_or_root_controls() {
+        let ranges=[(g::CONTROL,g::CONTROL+16),(g::WAIT_HEADER,g::WAIT_HEADER+24),
+            (g::BITMAP,g::BITMAP+g::BITMAP_BYTES),(g::WAIT_NODES,g::PAGE_BYTES)];
+        for pair in ranges.windows(2) {assert!(pair[0].1<=pair[1].0);}
+        assert_eq!(g::MAXIMUM_PAGES,g::BITMAP_BYTES*8);
+        assert!(g::ROOT_GROW_LOCK+4<=g::ROOT_RUN);
+        assert!(g::ROOT_RUN+4<=g::ROOT_HEADER_BYTES);
+        assert!((g::MAXIMUM_PAGES as u64)*(g::PAGE_BYTES as u64)<=u32::MAX as u64+1);
+    }
 }

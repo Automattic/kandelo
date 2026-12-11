@@ -1,9 +1,10 @@
 id = "FIREFOX-ESSL100-STRUCT-HIDING"
 kind = "bug"
-status = "confirmed"
+status = "retired"
 runtimes = ["firefox"]
 summary = "ESSL100 local variables cannot hide a structure type with a nonconstant constructor"
 reports = "human-only"
+retired_reason = "code removed by the Rust GPU switch: its only sites were in the old WebGL bridge (host/src/webgl), the kernel worker's presenters or the C GLES stub, which the switch deleted"
 
 [[repro]]
 kind = "browser-page"
@@ -18,5 +19,14 @@ version = "155.0"
 os = "macos"
 reproduced = true
 date = 2026-11-05
+source = "suite"
+released = false
+
+[[observed]]
+runtime = "firefox"
+version = "159.0"
+os = "macos"
+reproduced = false
+date = 2026-12-04
 source = "suite"
 released = false

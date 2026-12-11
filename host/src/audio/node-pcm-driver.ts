@@ -184,9 +184,27 @@ export class NodePcmDriver implements PcmOutputDriver {
         (producer > consumer ? producer - consumer : 0n) /
           BigInt(config.frameBytes),
       );
-      const candidateFrames = Math.min(requestedFrames, queuedFrames);
-      const candidateBytes =
-        this.options.onConsume && candidateFrames > 0
+      if (!isPcmGenerationCurrent(words, config.generation)) {
+        this.lastNow = now;
+        this.frameRemainder = 0;
+        this.schedule(0);
+        return;
+      }
+      let consumedFrames: number;
+      try {
+        // The kernel's mixer may supply frames during this update (as a sound
+        // card interrupt would), so read what it consumed afterwards. It does
+        // not mix again within the update, so those ring bytes are intact.
+        consumedFrames = Math.max(
+          0,
+          Math.min(requestedFrames, this.options.clockUpdate(requestedFrames)),
+        );
+      } catch {
+        this.fail(true);
+        return;
+      }
+      const consumedBytes =
+        this.options.onConsume && consumedFrames > 0
           ? readRingBytes(
               pcmDataBytes(transport).subarray(
                 0,
@@ -196,29 +214,13 @@ export class NodePcmDriver implements PcmOutputDriver {
                 ),
               ),
               consumer,
-              candidateFrames * config.frameBytes,
+              consumedFrames * config.frameBytes,
             )
           : new Uint8Array(0);
-      if (!isPcmGenerationCurrent(words, config.generation)) {
-        this.lastNow = now;
-        this.frameRemainder = 0;
-        this.schedule(0);
-        return;
-      }
-      let consumedFrames: number;
-      try {
-        consumedFrames = Math.max(
-          0,
-          Math.min(candidateFrames, this.options.clockUpdate(requestedFrames)),
-        );
-      } catch {
-        this.fail(true);
-        return;
-      }
       const completedDrain =
         config.state === PcmStreamState.Draining &&
         consumedFrames > 0 &&
-        consumedFrames === queuedFrames;
+        consumedFrames >= queuedFrames;
       if (
         !isPcmGenerationCurrent(words, config.generation) &&
         !completedDrain
@@ -231,10 +233,7 @@ export class NodePcmDriver implements PcmOutputDriver {
       if (consumedFrames > 0 && this.options.onConsume) {
         try {
           this.options.onConsume({
-            bytes: candidateBytes.subarray(
-              0,
-              consumedFrames * config.frameBytes,
-            ),
+            bytes: consumedBytes,
             frames: consumedFrames,
             requestedFrames,
             config,

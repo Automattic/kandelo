@@ -610,6 +610,15 @@ grep -F "must not overlap" "$err" >/dev/null ||
 source_root="$TMP_ROOT/source"
 mkdir -p "$source_root/subdir"
 printf 'caller-verified source\n' >"$source_root/subdir/payload.txt"
+cat >"$source_root/subdir/config.sub" <<'GNU_CONFIG'
+#!/bin/sh
+# Copyright Free Software Foundation, Inc.
+case "$1" in
+    --time-stamp) echo 2024-01-01 ;;
+    *) exit 1 ;;
+esac
+GNU_CONFIG
+chmod +x "$source_root/subdir/config.sub"
 chmod -R a-w "$source_root"
 source_before="$(tree_digest "$source_root")"
 
@@ -623,6 +632,12 @@ kandelo_package_stage_verified_source fixture "$verified_dest" "$source_root" \
     "https://invalid.example/verified-dir-must-win.tar.gz" "not-a-hash" "$work_root"
 cmp -s "$source_root/subdir/payload.txt" "$verified_dest/subdir/payload.txt" ||
     fail "verified source directory was not copied exactly"
+for arch in wasm32 wasm64; do
+    [ "$("$verified_dest/subdir/config.sub" "$arch-kandelo")" = "$arch-unknown-kandelo" ] ||
+        fail "staged GNU config.sub did not recognize $arch Kandelo"
+done
+[ "$("$verified_dest/subdir/config.sub" --time-stamp)" = 2024-01-01 ] ||
+    fail "staged GNU config.sub lost its upstream options"
 [ "$(tree_digest "$source_root")" = "$source_before" ] ||
     fail "caller-verified source tree was mutated"
 
@@ -1139,10 +1154,12 @@ grep -F "CC=\"\$RUBY_CC_COMMAND\"" "$ruby_script" >/dev/null ||
     fail "Ruby configure does not use its stable compiler command"
 grep -F -- "--with-baseruby=\"\$BASERUBY_COMMAND\"" "$ruby_script" >/dev/null ||
     fail "Ruby configure does not record its stable baseruby command"
-grep -F "CPPFLAGS=\"-DRUBY_KANDELO_POSIX=1 -I\$ZLIB_PREFIX/include\"" \
+# Compaction needs page protections Kandelo cannot provide. The extra flag
+# is safe to record in rbconfig because it does not encode the sysroot path.
+grep -F 'CPPFLAGS="-DRUBY_KANDELO_POSIX=1 -DGC_CAN_COMPILE_COMPACTION=0 -I$ZLIB_PREFIX/include -I$OPENSSL_PREFIX/include"' \
     "$ruby_script" >/dev/null ||
-    fail "Ruby configure CPPFLAGS reintroduced its private sysroot path"
-grep -F "LDFLAGS=\"-L\$ZLIB_PREFIX/lib\"" \
+    fail "Ruby configure must disable compaction without embedding its private sysroot path"
+grep -F 'LDFLAGS="-L$ZLIB_PREFIX/lib -L$OPENSSL_PREFIX/lib"' \
     "$ruby_script" >/dev/null ||
     fail "Ruby configure LDFLAGS reintroduced its private sysroot path"
 grep -F 'GUEST_PREFIX="${WASM_POSIX_DEP_GUEST_PREFIX-/usr}"' "$ruby_script" >/dev/null ||

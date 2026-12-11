@@ -1,3 +1,4 @@
+import { writeVfsBinary } from "../../../host/src/vfs/image-helpers";
 import { describe, it, expect } from "vitest";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -192,7 +193,7 @@ describe("mkrootfs build — happy paths", () => {
       for (const output of [first, second]) {
         const result = run(
           "build",
-          join(fixture, "MANIFEST"),
+          join(fixture, "image.kandelo-manifest"),
           join(fixture, "rootfs"),
           "-o", output,
           "--repo-root", fixture,
@@ -213,7 +214,7 @@ describe("mkrootfs build — happy paths", () => {
       const result = runWithSourceDateEpoch(
         "946684800",
         "build",
-        join(fixture, "MANIFEST"),
+        join(fixture, "image.kandelo-manifest"),
         join(fixture, "rootfs"),
         "-o", out,
         "--repo-root", fixture,
@@ -234,7 +235,7 @@ describe("mkrootfs build — happy paths", () => {
       expect(runWithSourceDateEpoch(
         "946684800",
         "build",
-        join(fixture, "MANIFEST"),
+        join(fixture, "image.kandelo-manifest"),
         join(fixture, "rootfs"),
         "-o", sameEpoch,
         "--repo-root", fixture,
@@ -242,7 +243,7 @@ describe("mkrootfs build — happy paths", () => {
       expect(runWithSourceDateEpoch(
         "1700000000",
         "build",
-        join(fixture, "MANIFEST"),
+        join(fixture, "image.kandelo-manifest"),
         join(fixture, "rootfs"),
         "-o", otherEpoch,
         "--repo-root", fixture,
@@ -255,28 +256,27 @@ describe("mkrootfs build — happy paths", () => {
     }
   });
 
-  it("compresses the artifact when -o names a .vfs.zst output", () => {
-    // WHY: `.vfs.zst` is how every other VFS product declares a compressed
-    // artifact, and the canonical rootfs ships through this CLI. Publishing it
-    // raw made it the one product downloaded uncompressed — 16 MiB on the wire
-    // for ~1.3 MiB of content.
+  it("builds and edits compressed disks while honoring legacy .vfs.zst output names", () => {
     const fixture = join(here, "fixtures", "basic");
     const tmp = mkdtempSync(join(tmpdir(), "mkrootfs-cli-zst-"));
-    const plain = join(tmp, "rootfs.vfs");
-    const compressed = join(tmp, "rootfs.vfs.zst");
+    const plain = join(tmp, "raw.kandelo-disk");
+    const compressed = join(tmp, "rootfs.kandelo-disk");
+    const legacy = join(tmp, "rootfs.vfs.zst");
     try {
-      for (const out of [plain, compressed]) {
+      for (const out of [plain, compressed, legacy]) {
         const r = run(
           "build",
-          join(fixture, "MANIFEST"),
+          join(fixture, "image.kandelo-manifest"),
           join(fixture, "rootfs"),
           "-o", out,
           "--repo-root", fixture,
+          ...(out === compressed ? ["--compress"] : []),
         );
         expect(r.status, r.stderr).toBe(0);
       }
 
       const compressedBytes = new Uint8Array(readFileSync(compressed));
+      expect(readFileSync(legacy)).toEqual(readFileSync(compressed));
       // zstd frame magic, little-endian on the wire.
       expect(Array.from(compressedBytes.subarray(0, 4))).toEqual([
         0x28, 0xb5, 0x2f, 0xfd,
@@ -290,19 +290,24 @@ describe("mkrootfs build — happy paths", () => {
       for (const path of ["/", "/etc", "/etc/passwd", "/usr/bin/sh"]) {
         expect(() => fromZst.lstat(path), path).not.toThrow();
       }
+      const edit = run("add", compressed, "/opt", "--dir");
+      expect(edit.status, edit.stderr).toBe(0);
+      const edited = readFileSync(compressed);
+      expect(edited.subarray(0, 4)).toEqual(Buffer.from(compressedBytes.subarray(0, 4)));
+      expect(readBack(edited).lstat("/opt")).toBeDefined();
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
 
-  it("builds an image from MANIFEST + sourceTree and writes it to -o", () => {
+  it("builds an image from manifest + sourceTree and writes it to -o", () => {
     const fixture = join(here, "fixtures", "basic");
     const tmp = mkdtempSync(join(tmpdir(), "mkrootfs-cli-build-"));
     const out = join(tmp, "rootfs.vfs");
     try {
       const r = run(
         "build",
-        join(fixture, "MANIFEST"),
+        join(fixture, "image.kandelo-manifest"),
         join(fixture, "rootfs"),
         "-o", out,
         "--repo-root", fixture,
@@ -347,13 +352,13 @@ describe("mkrootfs build — happy paths", () => {
         }),
       );
       writeFileSync(
-        join(tmp, "MANIFEST"),
+        join(tmp, "image.kandelo-manifest"),
         "archive url=pkg.zip base=/opt/kandelo/pkg fmode=0644 fmode_policy=preserve-executable uid=1000 gid=1000\n",
       );
 
       const build = run(
         "build",
-        join(tmp, "MANIFEST"),
+        join(tmp, "image.kandelo-manifest"),
         tmp,
         "-o", image,
         "--repo-root", tmp,
@@ -420,7 +425,7 @@ describe("mkrootfs build — happy paths", () => {
     try {
       const r = run(
         "build",
-        join(fixture, "MANIFEST"),
+        join(fixture, "image.kandelo-manifest"),
         join(fixture, "rootfs"),
         "--output", out,
         `--repo-root=${fixture}`,
@@ -432,7 +437,7 @@ describe("mkrootfs build — happy paths", () => {
     }
   });
 
-  it("accepts repeated --manifest-fragment entries after the main MANIFEST", () => {
+  it("accepts repeated --manifest-fragment entries after the main manifest", () => {
     const tmp = mkdtempSync(join(tmpdir(), "mkrootfs-cli-build-"));
     const sourceTree = join(tmp, "rootfs");
     const out = join(tmp, "image.vfs");
@@ -440,7 +445,7 @@ describe("mkrootfs build — happy paths", () => {
       mkdirSync(join(sourceTree, "etc"), { recursive: true });
       writeFileSync(join(sourceTree, "etc", "passwd"), "root:x:0:0:root:/root:/bin/sh\n");
       writeFileSync(
-        join(tmp, "MANIFEST"),
+        join(tmp, "image.kandelo-manifest"),
         [
           "/etc d 0755 0 0",
           "/etc/passwd f 0644 0 0",
@@ -452,14 +457,14 @@ describe("mkrootfs build — happy paths", () => {
       writeFileSync(join(tmp, "env-bin"), "#!/bin/sh\n");
       writeFileSync(join(tmp, "printf-bin"), "#!/bin/sh\n");
       writeFileSync(
-        join(tmp, "coreutils.MANIFEST"),
+        join(tmp, "coreutils.kandelo-manifest"),
         [
           "/usr/bin/env f 0755 0 0 src=env-bin",
           "",
         ].join("\n"),
       );
       writeFileSync(
-        join(tmp, "more-utils.MANIFEST"),
+        join(tmp, "more-utils.kandelo-manifest"),
         [
           "/usr/bin/printf f 0755 0 0 src=printf-bin",
           "",
@@ -468,12 +473,12 @@ describe("mkrootfs build — happy paths", () => {
 
       const r = run(
         "build",
-        join(tmp, "MANIFEST"),
+        join(tmp, "image.kandelo-manifest"),
         sourceTree,
         "-o", out,
         "--repo-root", tmp,
-        "--manifest-fragment", join(tmp, "coreutils.MANIFEST"),
-        `--manifest-fragment=${join(tmp, "more-utils.MANIFEST")}`,
+        "--manifest-fragment", join(tmp, "coreutils.kandelo-manifest"),
+        `--manifest-fragment=${join(tmp, "more-utils.kandelo-manifest")}`,
       );
       expect(r.status).toBe(0);
 
@@ -501,7 +506,7 @@ describe("mkrootfs build — happy paths", () => {
     try {
       const r = run(
         "build",
-        join(fixture, "MANIFEST"),
+        join(fixture, "image.kandelo-manifest"),
         join(fixture, "rootfs"),
         "-o", out,
         "--repo-root", fixture,
@@ -522,7 +527,7 @@ describe("mkrootfs build — happy paths", () => {
     try {
       const r = run(
         "build",
-        join(fixture, "MANIFEST"),
+        join(fixture, "image.kandelo-manifest"),
         join(fixture, "rootfs"),
         "-o", out,
         "--repo-root", fixture,
@@ -532,13 +537,9 @@ describe("mkrootfs build — happy paths", () => {
       expect(r.status).toBe(0);
 
       const mfs = readBack(new Uint8Array(readFileSync(out)));
-      const fd = mfs.open("/large.bin", 0x0001 | 0x0040 | 0x0200, 0o644);
-      try {
-        const data = new Uint8Array(5 * 1024 * 1024);
-        expect(mfs.write(fd, data, null, data.length)).toBe(data.length);
-      } finally {
-        mfs.close(fd);
-      }
+      const data = new Uint8Array(5 * 1024 * 1024);
+      writeVfsBinary(mfs, "/large.bin", data, 0o644);
+      expect(mfs.stat("/large.bin").size).toBe(data.length);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -551,7 +552,7 @@ describe("mkrootfs build — happy paths", () => {
     try {
       const r = run(
         "build",
-        join(fixture, "MANIFEST"),
+        join(fixture, "image.kandelo-manifest"),
         join(fixture, "rootfs"),
         "-o", out,
         "--repo-root", fixture,
@@ -571,7 +572,7 @@ describe("mkrootfs build — happy paths", () => {
     try {
       const r = run(
         "build",
-        join(fixture, "MANIFEST"),
+        join(fixture, "image.kandelo-manifest"),
         join(fixture, "rootfs"),
         "-o", out,
         "--repo-root", fixture,
@@ -591,7 +592,7 @@ describe("mkrootfs build — happy paths", () => {
     try {
       const r = run(
         "build",
-        join(fixture, "MANIFEST"),
+        join(fixture, "image.kandelo-manifest"),
         join(fixture, "rootfs"),
         "-o", out,
         "--repo-root", fixture,
@@ -623,7 +624,7 @@ describe("mkrootfs build — happy paths", () => {
     try {
       const r = run(
         "build",
-        join(fixture, "MANIFEST"),
+        join(fixture, "image.kandelo-manifest"),
         join(fixture, "rootfs"),
         "-o", out,
         "--repo-root", fixture,
@@ -643,7 +644,7 @@ describe("mkrootfs build — happy paths", () => {
 
       const missingAbi = run(
         "build",
-        join(fixture, "MANIFEST"),
+        join(fixture, "image.kandelo-manifest"),
         join(fixture, "rootfs"),
         "-o", join(tmp, "missing-abi.vfs"),
         "--repo-root", fixture,
@@ -665,7 +666,7 @@ describe("mkrootfs build — happy paths", () => {
       const r = run("build", "--help");
       expect(r.status).toBe(0);
       expect(r.stdout).toContain("build");
-      expect(r.stdout).toContain("MANIFEST");
+      expect(r.stdout).toContain("<manifest>");
       expect(existsSync(out)).toBe(false);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
@@ -679,12 +680,12 @@ describe("mkrootfs build — error handling", () => {
     const output = join(tmp, "rootfs.vfs");
     try {
       writeFileSync(
-        join(tmp, "MANIFEST"),
+        join(tmp, "image.kandelo-manifest"),
         "archive url=missing.zip fmode_policy=inherit-all\n",
       );
       const result = run(
         "build",
-        join(tmp, "MANIFEST"),
+        join(tmp, "image.kandelo-manifest"),
         tmp,
         "-o", output,
         "--repo-root", tmp,
@@ -692,7 +693,7 @@ describe("mkrootfs build — error handling", () => {
 
       expect(result.status).toBe(1);
       expect(result.stderr).toContain(
-        'invalid fmode_policy "inherit-all" (expected fixed or preserve-executable)',
+        'invalid fmode_policy "inherit-all"',
       );
       expect(result.stderr).not.toContain("archive not found");
       expect(existsSync(output)).toBe(false);
@@ -708,7 +709,7 @@ describe("mkrootfs build — error handling", () => {
       const result = runWithSourceDateEpoch(
         "1.5",
         "build",
-        join(fixture, "MANIFEST"),
+        join(fixture, "image.kandelo-manifest"),
         join(fixture, "rootfs"),
         "-o", join(tmp, "rootfs.vfs"),
         "--repo-root", fixture,
@@ -726,7 +727,7 @@ describe("mkrootfs build — error handling", () => {
     const fixture = join(here, "fixtures", "basic");
     const r = run(
       "build",
-      join(fixture, "MANIFEST"),
+      join(fixture, "image.kandelo-manifest"),
       join(fixture, "rootfs"),
     );
     expect(r.status).not.toBe(0);
@@ -737,7 +738,7 @@ describe("mkrootfs build — error handling", () => {
     const fixture = join(here, "fixtures", "basic");
     const tmp = mkdtempSync(join(tmpdir(), "mkrootfs-cli-build-"));
     try {
-      const r = run("build", join(fixture, "MANIFEST"), "-o", join(tmp, "x.vfs"));
+      const r = run("build", join(fixture, "image.kandelo-manifest"), "-o", join(tmp, "x.vfs"));
       expect(r.status).not.toBe(0);
       expect(r.stderr).toMatch(/usage|positional/i);
     } finally {
@@ -751,7 +752,7 @@ describe("mkrootfs build — error handling", () => {
     try {
       const r = run(
         "build",
-        join(fixture, "MANIFEST"),
+        join(fixture, "image.kandelo-manifest"),
         join(fixture, "rootfs"),
         "-o", join(tmp, "x.vfs"),
         "--bogus",
@@ -769,7 +770,7 @@ describe("mkrootfs build — error handling", () => {
     try {
       const r = run(
         "build",
-        join(fixture, "MANIFEST"),
+        join(fixture, "image.kandelo-manifest"),
         join(fixture, "rootfs"),
         "-o", join(tmp, "x.vfs"),
         "--manifest-fragment",
@@ -787,7 +788,7 @@ describe("mkrootfs build — error handling", () => {
     try {
       const r = run(
         "build",
-        join(fixture, "MANIFEST"),
+        join(fixture, "image.kandelo-manifest"),
         join(fixture, "rootfs"),
         "-o", join(tmp, "x.vfs"),
         "--sab-size=0",
@@ -799,20 +800,20 @@ describe("mkrootfs build — error handling", () => {
     }
   });
 
-  it("reports duplicate paths across MANIFEST and manifest fragments", () => {
+  it("reports duplicate paths across manifest and manifest fragments", () => {
     const tmp = mkdtempSync(join(tmpdir(), "mkrootfs-cli-build-"));
     const sourceTree = join(tmp, "rootfs");
     try {
       mkdirSync(join(sourceTree, "etc"), { recursive: true });
-      writeFileSync(join(tmp, "MANIFEST"), "/etc d 0755 0 0\n");
-      writeFileSync(join(tmp, "fragment.MANIFEST"), "/etc d 0755 0 0\n");
+      writeFileSync(join(tmp, "image.kandelo-manifest"), "/etc d 0755 0 0\n");
+      writeFileSync(join(tmp, "fragment.kandelo-manifest"), "/etc d 0755 0 0\n");
 
       const r = run(
         "build",
-        join(tmp, "MANIFEST"),
+        join(tmp, "image.kandelo-manifest"),
         sourceTree,
         "-o", join(tmp, "image.vfs"),
-        "--manifest-fragment", join(tmp, "fragment.MANIFEST"),
+        "--manifest-fragment", join(tmp, "fragment.kandelo-manifest"),
       );
       expect(r.status).toBe(1);
       expect(r.stderr).toContain("duplicate manifest path");
@@ -829,7 +830,7 @@ describe("mkrootfs build — error handling", () => {
     try {
       const r = run(
         "build",
-        join(fixture, "MANIFEST"),
+        join(fixture, "image.kandelo-manifest"),
         join(fixture, "rootfs"),
         "-o", join(tmp, "x.vfs"),
         "--kernel-abi", "abc",
@@ -841,14 +842,14 @@ describe("mkrootfs build — error handling", () => {
     }
   });
 
-  it("reports a clean error (no stack trace) when MANIFEST is missing", () => {
+  it("reports a clean error (no stack trace) when manifest is missing", () => {
     const fixture = join(here, "fixtures", "basic");
     const tmp = mkdtempSync(join(tmpdir(), "mkrootfs-cli-build-"));
     const out = join(tmp, "image.vfs");
     try {
       const r = run(
         "build",
-        join(tmp, "does-not-exist.MANIFEST"),
+        join(tmp, "does-not-exist.kandelo-manifest"),
         join(fixture, "rootfs"),
         "-o", out,
         "--repo-root", fixture,
@@ -870,7 +871,7 @@ describe("mkrootfs build — error handling", () => {
     try {
       const r = run(
         "build",
-        join(fixture, "MANIFEST"),
+        join(fixture, "image.kandelo-manifest"),
         join(fixture, "rootfs"),
         "-o", out,
         "--repo-root", fixture,
@@ -891,7 +892,7 @@ function buildBasicImage(): { tmp: string; image: string } {
   const image = join(tmp, "rootfs.vfs");
   const r = run(
     "build",
-    join(fixture, "MANIFEST"),
+    join(fixture, "image.kandelo-manifest"),
     join(fixture, "rootfs"),
     "-o", image,
     "--repo-root", fixture,
@@ -1050,7 +1051,7 @@ describe("mkrootfs inspect — happy paths", () => {
     try {
       const build = run(
         "build",
-        join(fixture, "MANIFEST"),
+        join(fixture, "image.kandelo-manifest"),
         join(fixture, "rootfs"),
         "-o", image,
         "--repo-root", fixture,
@@ -1089,7 +1090,7 @@ describe("mkrootfs inspect — happy paths", () => {
     try {
       const build = run(
         "build",
-        join(fixture, "MANIFEST"),
+        join(fixture, "image.kandelo-manifest"),
         join(fixture, "rootfs"),
         "-o", image,
         "--repo-root", fixture,
@@ -1125,7 +1126,7 @@ describe("mkrootfs inspect — happy paths", () => {
     try {
       const build = run(
         "build",
-        join(fixture, "MANIFEST"),
+        join(fixture, "image.kandelo-manifest"),
         join(fixture, "rootfs"),
         "-o", image,
         "--repo-root", fixture,
@@ -1317,7 +1318,7 @@ describe("mkrootfs extract — happy paths", () => {
       const outDir = join(tmp, "extracted");
       const r = run("extract", image, outDir, "--manifest");
       expect(r.status).toBe(0);
-      const manifestPath = join(outDir, "MANIFEST");
+      const manifestPath = join(outDir, "image.kandelo-manifest");
       expect(existsSync(manifestPath)).toBe(true);
 
       const text = readFileSync(manifestPath, "utf8");
@@ -1389,6 +1390,24 @@ describe("mkrootfs extract — happy paths", () => {
 });
 
 describe("mkrootfs extract — error handling", () => {
+  it("refuses to replace an image file with the manifest sidecar", () => {
+    const { tmp, image } = buildBasicImage();
+    try {
+      const src = join(tmp, "guest-manifest");
+      const outDir = join(tmp, "out");
+      writeFileSync(src, "guest data\n");
+      expect(run("add", image, "/image.kandelo-manifest", "--file", src).status).toBe(0);
+      const result = run("extract", image, outDir, "--manifest");
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("image already contains /image.kandelo-manifest");
+      expect(existsSync(outDir)).toBe(false);
+      expect(run("extract", image, outDir).status).toBe(0);
+      expect(readFileSync(join(outDir, "image.kandelo-manifest"), "utf8")).toBe("guest data\n");
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it("exits 1 with a clean error when the image file does not exist", () => {
     const tmp = mkdtempSync(join(tmpdir(), "mkrootfs-cli-extract-"));
     try {

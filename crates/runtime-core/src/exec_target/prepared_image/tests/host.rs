@@ -147,7 +147,7 @@ impl HostIO for MutableHost {
     fn host_getrandom(&mut self, _bytes: &mut [u8]) -> Result<usize, Errno> {
         panic!("random")
     }
-    fn host_net_connect(&mut self, _handle: i32, _address: &[u8], _port: u16) -> Result<(), Errno> {
+    fn host_net_connect(&mut self, _handle: i32, _address: &[u8], _port: u16, _: crate::socket::PeerCred) -> Result<(), Errno> {
         panic!("connect")
     }
     fn host_net_connect_status(&mut self, _handle: i32) -> Result<(), Errno> {
@@ -261,6 +261,32 @@ fn trusted_host_program_requires_complete_unchanged_observation_before_commit() 
         assert_eq!(proc.exec_generation, 0);
         assert!(proc.exe.is_none());
     }
+}
+
+#[test]
+fn memory_group_binding_rejects_changed_image_bytes_with_unchanged_metadata() {
+    let mut host = private_program_host();
+    host.image = append_section(&group_variant_for(&host.source), b"binding-test", b"before");
+    let mut proc = Process::new(100);
+    let mut locks = AdvisoryLockManager::new();
+    let mut retain = |handle, path| {
+        let ofd = proc.ofd_table.create(FileType::Regular, O_RDONLY, handle, path);
+        let fd = proc.fd_table.alloc(OpenFileDescRef(ofd), 0).unwrap();
+        let token = prepare_fd(&mut proc, &mut locks, &mut host, fd);
+        observe(&mut proc, &mut host, token);
+        token
+    };
+    let target = retain(SOURCE, b"/source".to_vec());
+    let image = retain(IMAGE, b"/image".to_vec());
+    *host.image.last_mut().unwrap() = b'X';
+
+    assert_eq!(
+        bind_memory_group_image(&mut proc, &mut locks, &mut host, 100, target, image),
+        Err(Errno::ETXTBSY),
+    );
+    let ordinary = proc.prepared_exec_targets.get(target).unwrap();
+    assert_eq!(ordinary.observed_bytes().unwrap(), host.source);
+    sys_exit_with_locks(&mut proc, &mut locks, &mut host, 0);
 }
 
 #[test]

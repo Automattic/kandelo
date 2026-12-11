@@ -61,6 +61,7 @@ fi
 if [ ! -f "$SRC_DIR/configure" ]; then
     echo "==> Generating configure with autoreconf..."
     (cd "$SRC_DIR" && mkdir -p m4 && autoreconf --install)
+    kandelo_package_refresh_gnu_config "$SRC_DIR"
 fi
 
 # Fresh build dir each run — autoconf bakes --prefix into Makefiles.
@@ -94,7 +95,7 @@ echo "==> Configuring libepoxy for wasm32..."
     CFLAGS="-O2" \
     PKG_CONFIG_PATH="$PC_DIR" \
     "$SRC_DIR/configure" \
-        --host=wasm32-unknown-none \
+        --host="$(wasm32posix-configure --print-host)" \
         --prefix="$INSTALL_DIR" \
         --enable-static \
         --disable-shared \

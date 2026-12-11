@@ -457,7 +457,7 @@ disable = {
     'HAVE_POSIX2TIME', 'HAVE_TIME2POSIX', 'HAVE_PPOLL',
     # Misc not available
     'HAVE_ELF_H', 'HAVE_LIBUTIL', 'HAVE_VSYSLOG',
-    'HAVE_SYS_STROPTS_H', 'HAVE_MALLOPT',
+    'HAVE_MALLOPT',
     # Struct members that don't exist
     'HAVE_STRUCT_IFREQ_IFR_HWADDR', 'HAVE_STRUCT_IFREQ_IFR_IFINDEX',
     'HAVE_STRUCT_IFREQ_IFR_MAP',

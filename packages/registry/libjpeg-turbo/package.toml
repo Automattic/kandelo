@@ -1,0 +1,35 @@
+# Per-library manifest consumed by `cargo xtask build-deps`.
+# Schema: see docs/package-management.md.
+
+kind = "library"
+
+name = "libjpeg-turbo"
+version = "3.2.1"
+kernel_abi = 56
+depends_on = []
+# PHP's GD extension is the only consumer and is wasm32-only. Do not advertise
+# wasm64 until a consumer and this recipe are both validated for it.
+arches = ["wasm32"]
+
+[source]
+url = "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.1/libjpeg-turbo-3.2.1.tar.gz"
+sha256 = "c27ad72a68da151177929aa969ae773a2da5ac2af9ce946079314fdac8cece7f"
+provider = "archive"
+
+[license]
+spdx = "IJG AND BSD-3-Clause"
+url = "https://github.com/libjpeg-turbo/libjpeg-turbo/blob/3.2.1/LICENSE.md"
+
+[build]
+script_path = "packages/registry/libjpeg-turbo/build-libjpeg-turbo.sh"
+
+[[host_tools]]
+name = "cmake"
+version_constraint = ">=3.20"
+probe = { args = ["--version"], version_regex = "cmake version (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[outputs]
+libs = ["lib/libjpeg.a"]
+headers = ["include/jpeglib.h", "include/jconfig.h", "include/jmorecfg.h", "include/jerror.h"]
+pkgconfig = ["lib/pkgconfig/libjpeg.pc"]

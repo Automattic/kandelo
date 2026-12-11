@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+backend=${1:-}
+case "$backend" in sqlite|mariadb) ;; *) echo 'Unknown WordPress database backend' >&2; exit 2 ;; esac
+if [ -f /etc/kandelo/wordpress-backend ]; then
+  echo 'This computer uses the single-site layout; it cannot switch database backends without an explicit migration.' >&2
+  exit 1
+fi
+[ -d "/var/lib/wordpress-sites/$backend/wp-content" ]
+[ -f "/etc/nginx/wordpress-$backend.conf" ]

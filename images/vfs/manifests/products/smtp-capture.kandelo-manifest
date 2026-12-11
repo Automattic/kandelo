@@ -1,0 +1,7 @@
+# @section files
+/usr/bin d 0755
+/var/mail/smtp-capture d 0755
+/var/mail/smtp-capture/tmp d 0755
+/var/mail/smtp-capture/new d 0755
+/usr/bin/start-msmtpd f 0755 src=images/vfs/manifests/products/smtp-capture/files/usr/bin/start-msmtpd
+/usr/bin/smtp-capture f 0755 src=images/vfs/manifests/products/smtp-capture/files/usr/bin/smtp-capture

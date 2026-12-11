@@ -1,5 +1,9 @@
 # FIREFOX-OFFSCREEN-CONTEXT-REACQUISITION
 
+**Retired by the Rust GPU switch.** The workaround's code was deleted with
+the old GL stack (Rust GPU slice 8). The record below is kept as history;
+its paths name files that no longer exist.
+
 Status: confirmed on installed Firefox 159.0, macOS, headless with an
 isolated profile. Not filed upstream.
 
@@ -48,6 +52,8 @@ The suite observation for Firefox 155 records the driver's control
 baseline, not a released fix for Firefox 159. Sender collection was not
 established on Firefox and is not claimed as the cause. Application
 validation receipts should be retained alongside subsequent observations.
+
+On 2026-12-04 the suite repro reproduced on Playwright 1.65.2's Firefox 159.0 (build `firefox-1572`), macOS, in two runs, although the Firefox 155 record says it did not.
 
 ## Why this is not a Kandelo defect
 

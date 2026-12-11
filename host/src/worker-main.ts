@@ -1,3 +1,5 @@
+import { ProcessImportFailures } from "./process-import-failure";
+import { GROUPED_WORKER_EXTENSIONS } from './program-extensions';
 /**
  * Kernel worker entry points.
  *
@@ -21,13 +23,19 @@ import {
   createCppExceptionTag,
   createLongjmpTag,
   DynamicLinker,
-  FORK_CAP_DYLINK_MAIN,
-  forkInstrumentRoleAvailable,
+  getTableEntry,
+  tableLength,
+  type GroupedSideModuleBinding,
+  dylinkActivationOwnerRole,
+  dylinkRefusesMapping,
+  parseDylinkSection,
   readForkInstrumentCapabilityClaim,
   requireCppExceptionTag,
   requireLongjmpTag,
+  SIDE_STACK_GUARD_IMPORTS,
   type DylinkForkActivationOwner,
   type DylinkForkState,
+  type GuestLocalFunctionBinding,
   type LoadedSharedLibrary,
 } from "./dylink";
 import {
@@ -36,7 +44,8 @@ import {
   type DylinkForkArchiveSnapshot,
 } from "./dylink-fork-archive";
 import {
-  describeWasmArtifactPolicyFailures,
+  inspectWasmArtifactPolicy,
+  detectPtrWidth,
   extractAbiVersion,
   readWasmFunctionArity,
   readWasmImportDescriptors,
@@ -59,8 +68,15 @@ import {
   CH_STATUS,
   CH_SYSCALL,
   CH_TOTAL_SIZE,
+  EXTENSION_REQUEST_KGPU_V2,
+  EXTENSION_REQUEST_GROUPED_SIDE_MODULE_V1,
+  ERRNO,
   EXTENSION_REQUEST_KLOG_V1,
+  EXTENSION_REQUEST_PSYNC_V1,
+  EXTENSION_REQUEST_STACK_FAULT_V1,
   HOST_INTERCEPTED_SYSCALLS,
+  OPEN_FLAGS,
+  KGPU2_OP_ARG_SIZES,
   POSIX_ARG_MAX_BYTES,
   PROCESS_FORK_MODE_FORK,
   PROCESS_FORK_MODE_VFORK,
@@ -77,6 +93,14 @@ import {
   WPK_FORK_BOUNDARIES_SECTION,
   WPK_FORK_RESUME_SINK_EXPORT,
   type ProcessForkMode,
+  PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM32,
+  PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM64,
+  PROCESS_MEMORY_DLOPEN_HEAD_OFFSET_WASM32,
+  PROCESS_MEMORY_DLOPEN_HEAD_OFFSET_WASM64,
+  PROCESS_MEMORY_DLOPEN_LOCK_OFFSET_WASM32,
+  PROCESS_MEMORY_DLOPEN_LOCK_OFFSET_WASM64,
+  PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM32,
+  PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM64,
 } from "./generated/abi";
 import { assertDeclaredEnvImports } from "./env-imports";
 import {
@@ -117,6 +141,7 @@ import {
   buildForkExceptionImports,
   ForkExceptionBroker,
   forkExceptionProviderFromInstance,
+  isForkExceptionReraiseImport,
   readForkExceptionCodecDescriptor,
   type ForkExceptionReferenceReplayImports,
   type ForkExceptionProvider,
@@ -145,14 +170,58 @@ import { ForkHostImportWorkerRuntime } from "./fork-host-import-runtime";
 import { trapProcessWorker } from "./fork-worker-import-exceptions";
 import { createHeapSafepointImport } from "./heap-safepoint";
 import { createStackCaptureImport } from "./wasm-stack-capture";
+import { makeStatLeaseImport, type StatLeaseBinding } from "./stat-lease";
 import {
+  KGPU2_IMPORT,
+  KGPU2_INVALID_ARGUMENT,
+  KGPU2_MODULE,
   KLOG_IMPORT,
   KLOG_INVALID_ARGUMENT,
   KLOG_MODULE,
+  LOADER_ACTIVATION_FUNCTION_PREFIX,
+  LOADER_ACTIVATION_FUNCTIONS,
+  LOADER_ADVANCE,
+  LOADER_BIND_DATA,
+  LOADER_DATA,
+  LOADER_PROGRAM_EXPORTS,
+  LOADER_BIND_DIRECT,
+  LOADER_BIND_FUNCTION_POINTER,
+  LOADER_BIND_WEAK,
+  LOADER_IMPORT,
+  LOADER_INSPECT,
+  LOADER_MAP,
+  LOADER_MAX_IMPORTS,
+  LOADER_RETIRE,
+  LOADER_MODULE,
+  LOADER_REASON,
+  LOADER_TLS_BASE,
+  PSYNC_BUFFER_TOO_SMALL,
+  PSYNC_IMPORT,
+  PSYNC_INVALID_ADDRESS,
+  PSYNC_INVALID_ARGUMENT,
+  PSYNC_MAGIC,
+  PSYNC_MAGIC_OFFSET,
+  PSYNC_MODULE,
+  PSYNC_PACKET_BYTES,
+  PSYNC_REQUEST_OFFSET,
+  PSYNC_VERSION,
+  PSYNC_VERSION_OFFSET,
+  STACK_FAULT_IMPORT,
+  STACK_FAULT_MODULE,
   STACK_IMPORT,
   STACK_MODULE,
+  STAT_CACHE_IMPORT,
+  STAT_CACHE_MODULE,
+  FORK_TABLES_GC_TRANSIT_GET,
+  FORK_TABLES_GC_TRANSIT_SET,
+  FORK_TABLES_MODULE,
 } from "./generated/program-extensions";
-import { waitForChannelCompletion } from "./channel-completion-wait";
+import { GroupedWorkerRuntime, assertDeferredGroupedStart } from "./grouped-worker-runtime";
+import { sharedMemoryProgramPath } from "./shared-memory-program";
+import { WorkerChannelIPC, type GroupedWorkerWait32 } from "./worker-channel-ipc";
+import { ProcessAtomicI32, ProcessAtomicU64 } from "./process-atomic-word";
+import { processDataView, processMemoryByteLength, readProcessBytes, writeProcessBytes, checkProcessWriteRange,
+  type ProcessMemorySource, type ProcessDataView } from "./process-memory-views";
 import {
   ForkImportedGlobalCapture,
   ForkImportedGlobalPlanner,
@@ -170,6 +239,7 @@ import {
 // native channel-syscall binaries (mariadbd, dinit, dash, coreutils,
 // everything compiled by wasm32-posix) never trigger.
 import { isWasiModule, wasiModuleDefinesMemory } from "./wasi-detect";
+import { observeWasmIndirectCallTrap } from "./trap-signals";
 import { synchronizeReceivedSharedWasmMemory } from "./shared-wasm-memory-growth";
 import { noteProcessMemoryInstance } from "./wasm-instance-retention";
 import {
@@ -204,25 +274,48 @@ export function isWasmUnreachableTrap(error: unknown): boolean {
 
 function isExecRetirementTrap(
   error: unknown,
-  memory: WebAssembly.Memory,
+  memory: ProcessMemorySource,
   channelOffset: number,
 ): boolean {
   return error instanceof WebAssembly.RuntimeError
-    && isExecRetirementMarker(new DataView(memory.buffer), channelOffset);
+    && isExecRetirementMarker(processDataView(memory), channelOffset);
+}
+
+function processImportFailures(
+  memory: ProcessMemorySource,
+  channelOffset: number,
+  grouped: GroupedWorkerRuntime | undefined,
+  didExit: () => boolean,
+): ProcessImportFailures {
+  const stopped = (): boolean => grouped?.stopRequested === true;
+  return new ProcessImportFailures((error) => {
+    if (stopped()) return true;
+    try {
+      return (didExit() && isWasmUnreachableTrap(error))
+        || isExecRetirementTrap(error, memory, channelOffset)
+        || isExitedWorkerRetirement(memory, channelOffset);
+    } catch (readError) {
+      // The group stop can land after the check above. The marker read then
+      // unwinds instead of reading the stopped address space, and the stop
+      // itself is the retirement.
+      if (stopped()) return true;
+      throw readError;
+    }
+  });
 }
 
 function isExitedWorkerRetirement(
-  memory: WebAssembly.Memory,
+  memory: ProcessMemorySource,
   channelOffset: number,
 ): boolean {
-  const view = new DataView(memory.buffer);
+  const view = processDataView(memory);
   return view.getUint32(channelOffset + CH_SIG_SIGNUM, true) === SIGKILL
     && view.getUint32(channelOffset + CH_SIG_SI_CODE, true) === EXIT_RETIRE_SIGNAL_CODE;
 }
 
 /** @internal Exported so the teardown decision is tested without a live channel. */
 export function isProcessTeardownInterrupt(
-  view: DataView,
+  view: ProcessDataView,
   channelOffset: number,
   errno: number,
 ): boolean {
@@ -231,17 +324,17 @@ export function isProcessTeardownInterrupt(
 }
 
 function clearWorkerRetirementMarker(
-  memory: WebAssembly.Memory,
+  memory: ProcessMemorySource,
   channelOffset: number,
 ): void {
-  const view = new DataView(memory.buffer);
+  const view = processDataView(memory);
   view.setUint32(channelOffset + CH_SIG_SIGNUM, 0, true);
   view.setUint32(channelOffset + CH_SIG_SI_CODE, 0, true);
 }
 
 /** @internal Exported so ABI-generated retirement-marker decoding is tested. */
 export function isExecRetirementMarker(
-  view: DataView,
+  view: ProcessDataView,
   channelOffset: number,
 ): boolean {
   return view.getUint32(channelOffset + CH_SIG_SIGNUM, true) === SIGKILL
@@ -250,7 +343,7 @@ export function isExecRetirementMarker(
 }
 
 function markDeferredSignalDelivery(
-  view: DataView,
+  view: ProcessDataView,
   channelOffset: number,
 ): void {
   view.setUint32(
@@ -261,20 +354,22 @@ function markDeferredSignalDelivery(
 }
 
 function clearDeferredSignalDelivery(
-  view: DataView,
+  view: ProcessDataView,
   channelOffset: number,
 ): void {
   view.setUint32(channelOffset + CH_REQUEST_FLAGS, 0, true);
 }
 
 function continuationMmap(
-  memory: WebAssembly.Memory,
+  memory: ProcessMemorySource,
   channelOffset: number,
   size: number,
   label: string,
+  groupedWait32?: GroupedWorkerWait32,
 ): number {
+  const channel = new WorkerChannelIPC(memory, channelOffset, groupedWait32);
   const base = channelOffset;
-  let view = new DataView(memory.buffer);
+  let view = channel.view();
   view.setInt32(base + CH_SYSCALL, SYS_MMAP_NR, true);
   view.setBigInt64(base + CH_ARGS + 0 * CH_ARG_SIZE, 0n, true);
   view.setBigInt64(base + CH_ARGS + 1 * CH_ARG_SIZE, BigInt(size), true);
@@ -291,17 +386,13 @@ function continuationMmap(
   view.setBigInt64(base + CH_ARGS + 4 * CH_ARG_SIZE, -1n, true);
   view.setBigInt64(base + CH_ARGS + 5 * CH_ARG_SIZE, 0n, true);
   markDeferredSignalDelivery(view, base);
-  let i32 = new Int32Array(memory.buffer);
-  Atomics.store(i32, (base + CH_STATUS) / 4, CHANNEL_STATUS_PENDING);
-  Atomics.notify(i32, (base + CH_STATUS) / 4, 1);
-  waitForChannelCompletion(i32, (base + CH_STATUS) / 4);
+  channel.publishAndWait();
 
-  view = new DataView(memory.buffer);
-  i32 = new Int32Array(memory.buffer);
+  view = channel.view();
   const result = Number(view.getBigInt64(base + CH_RETURN, true));
   const err = view.getUint32(base + CH_ERRNO, true);
   clearDeferredSignalDelivery(view, base);
-  Atomics.store(i32, (base + CH_STATUS) / 4, CHANNEL_STATUS_IDLE);
+  channel.resetStatus();
   if (err || result < 0) {
     const errno = err || -result;
     throw new ContinuationAllocationError(
@@ -314,14 +405,16 @@ function continuationMmap(
 }
 
 function continuationMunmap(
-  memory: WebAssembly.Memory,
+  memory: ProcessMemorySource,
   channelOffset: number,
   addr: number,
   size: number,
   label: string,
+  groupedWait32?: GroupedWorkerWait32,
 ): void {
+  const channel = new WorkerChannelIPC(memory, channelOffset, groupedWait32);
   const base = channelOffset;
-  const view = new DataView(memory.buffer);
+  const view = channel.view();
   view.setInt32(base + CH_SYSCALL, ABI_SYSCALLS.Munmap, true);
   view.setBigInt64(base + CH_ARGS + 0 * CH_ARG_SIZE, BigInt(addr), true);
   view.setBigInt64(base + CH_ARGS + 1 * CH_ARG_SIZE, BigInt(size), true);
@@ -329,16 +422,12 @@ function continuationMunmap(
     view.setBigInt64(base + CH_ARGS + i * CH_ARG_SIZE, 0n, true);
   }
   markDeferredSignalDelivery(view, base);
-  const i32 = new Int32Array(memory.buffer);
-  Atomics.store(i32, (base + CH_STATUS) / 4, CHANNEL_STATUS_PENDING);
-  Atomics.notify(i32, (base + CH_STATUS) / 4, 1);
-  waitForChannelCompletion(i32, (base + CH_STATUS) / 4);
-  const resultView = new DataView(memory.buffer);
-  const resultI32 = new Int32Array(memory.buffer);
+  channel.publishAndWait();
+  const resultView = channel.view();
   const result = Number(resultView.getBigInt64(base + CH_RETURN, true));
   const err = resultView.getUint32(base + CH_ERRNO, true);
   clearDeferredSignalDelivery(resultView, base);
-  Atomics.store(resultI32, (base + CH_STATUS) / 4, CHANNEL_STATUS_IDLE);
+  channel.resetStatus();
   // Teardown interrupts every channel, including this host-side call. The
   // address space dies with the process, and the queued SIGKILL stays in place
   // for the guest's post-syscall exit.
@@ -442,14 +531,16 @@ function encodeStartupMetadata(
 }
 
 function buildKernelImports(
-  memory: WebAssembly.Memory,
+  memory: ProcessMemorySource,
   channelOffset: number,
   ptrWidth: 4 | 8,
   argv: string[] | undefined,
   envVars: string[] | undefined,
   secureExec: boolean,
   onKernelExit?: (status: number) => void,
+  groupedWait32?: GroupedWorkerWait32,
 ): KernelImports {
+  const channel = new WorkerChannelIPC(memory, channelOffset, groupedWait32);
   const metadata = encodeStartupMetadata(argv ?? [], envVars ?? [], ptrWidth);
   // The legacy clone payload remains a fixed wasm32 pair in CH_DATA.
   const n = (value: number | bigint): number =>
@@ -488,12 +579,11 @@ function buildKernelImports(
         ptrWidth,
         label,
       );
+      // Own the launch snapshot; grouped writes preflight every mapped page.
+      writeProcessBytes(memory, range.offset, encoded);
     } catch {
       return -STARTUP_EFAULT;
     }
-    // The encoded source is an immutable launch snapshot, and this direct
-    // import has no await or callback between the range proof and full copy.
-    new Uint8Array(memory.buffer, range.offset, range.length).set(encoded);
     return encoded.byteLength;
   };
 
@@ -538,7 +628,7 @@ function buildKernelImports(
 
     // Exit dispatches through channel (SYS_EXIT)
     kernel_exit: (status: number): void => {
-      const view = new DataView(memory.buffer);
+      const view = processDataView(memory);
       const base = channelOffset;
       if (isExecRetirementMarker(view, base) || isExitedWorkerRetirement(memory, base)) {
         // Rust already committed exec or exit. Unwind without another
@@ -553,12 +643,10 @@ function buildKernelImports(
       // Exit is a fresh raw request, never that prior opaque record or
       // cancellation point; inheriting those flags can reject the exit.
       view.setUint32(base + CH_REQUEST_FLAGS, 0, true);
-      const i32 = new Int32Array(memory.buffer);
-      Atomics.store(i32, (base + CH_STATUS) / 4, CHANNEL_STATUS_PENDING);
-      Atomics.notify(i32, (base + CH_STATUS) / 4, 1);
+
       // Wait until the reusable kernel transaction returns and the host has
       // committed the exit before terminating this disposable process Worker.
-      waitForChannelCompletion(i32, (base + CH_STATUS) / 4);
+      channel.publishAndWait();
       onKernelExit?.(status);
       // Execute unreachable inside Wasm: a RuntimeError thrown by JavaScript
       // is catchable by guest noexcept handlers, which can issue writev on
@@ -580,7 +668,7 @@ function buildKernelImports(
       ctidPtr: number | bigint,
     ): number => {
       const SYS_CLONE_NR = ABI_SYSCALLS.Clone;
-      const view = new DataView(memory.buffer);
+      const view = processDataView(memory);
       const base = channelOffset;
       view.setInt32(base + CH_SYSCALL, SYS_CLONE_NR, true);
       view.setBigInt64(base + CH_ARGS + 0 * CH_ARG_SIZE, BigInt(flags), true);
@@ -598,15 +686,13 @@ function buildKernelImports(
       view.setUint32(base + CH_DATA + 4, n(arg), true);
 
       markDeferredSignalDelivery(view, base);
-      const i32 = new Int32Array(memory.buffer);
-      Atomics.store(i32, (base + CH_STATUS) / 4, CHANNEL_STATUS_PENDING);
-      Atomics.notify(i32, (base + CH_STATUS) / 4, 1);
-      waitForChannelCompletion(i32, (base + CH_STATUS) / 4);
+
+      channel.publishAndWait();
 
       const result = Number(view.getBigInt64(base + CH_RETURN, true));
       const err = view.getUint32(base + CH_ERRNO, true);
       clearDeferredSignalDelivery(view, base);
-      Atomics.store(i32, (base + CH_STATUS) / 4, CHANNEL_STATUS_IDLE);
+      channel.resetStatus();
 
       if (err) return -err;
       return result;
@@ -616,7 +702,7 @@ function buildKernelImports(
     kernel_fork: (rawMode: number): number => {
       const mode = processForkMode(rawMode);
       if (mode === null) return -STARTUP_EINVAL;
-      const view = new DataView(memory.buffer);
+      const view = processDataView(memory);
       const base = channelOffset;
       view.setInt32(
         base + CH_SYSCALL,
@@ -627,15 +713,13 @@ function buildKernelImports(
         view.setBigInt64(base + CH_ARGS + i * CH_ARG_SIZE, 0n, true);
 
       markDeferredSignalDelivery(view, base);
-      const i32 = new Int32Array(memory.buffer);
-      Atomics.store(i32, (base + CH_STATUS) / 4, CHANNEL_STATUS_PENDING);
-      Atomics.notify(i32, (base + CH_STATUS) / 4, 1);
-      waitForChannelCompletion(i32, (base + CH_STATUS) / 4);
+
+      channel.publishAndWait();
 
       const result = Number(view.getBigInt64(base + CH_RETURN, true));
       const err = view.getUint32(base + CH_ERRNO, true);
       clearDeferredSignalDelivery(view, base);
-      Atomics.store(i32, (base + CH_STATUS) / 4, CHANNEL_STATUS_IDLE);
+      channel.resetStatus();
 
       if (err) return -err;
       return result;
@@ -645,12 +729,13 @@ function buildKernelImports(
 
 /** @internal Exported for focused startup import contract tests. */
 export function buildKernelImportsForTest(
-  memory: WebAssembly.Memory,
+  memory: ProcessMemorySource,
   channelOffset: number,
   ptrWidth: 4 | 8,
   argv: string[] = [],
   env: string[] = [],
   secureExec: boolean = false,
+  groupedWait32?: GroupedWorkerWait32,
 ): Record<string, WebAssembly.ExportValue> {
   return buildKernelImports(
     memory,
@@ -659,7 +744,18 @@ export function buildKernelImportsForTest(
     argv,
     env,
     secureExec,
+    undefined,
+    groupedWait32,
   );
+}
+
+interface DlopenReplayOptions {
+  readonly memoryOwnership?: "copied" | "borrowed";
+  /** The copied child continues the surviving Worker's staged calls. */
+  readonly resumeLoaderTransactions?: boolean;
+  /** `"fresh"` gives this Worker's thread its own TLS block per
+   *  side module (see `DylinkReplayOptions.threadLocalStorage`). */
+  readonly threadLocalStorage?: "inherit" | "fresh";
 }
 
 export interface DlopenSupport {
@@ -670,8 +766,14 @@ export interface DlopenSupport {
   /** Recreate the parent's live module and handle state from linear memory. */
   replayDlopens: (
     validatedState?: DylinkForkState,
-    options?: { readonly memoryOwnership?: "copied" | "borrowed" },
+    options?: DlopenReplayOptions,
   ) => void;
+  /** Unmap this Worker's own side-module TLS blocks before its thread
+   *  exits, through its still-open channel. Answers the failures. */
+  releaseThreadLocalStorage: () => unknown[];
+  /** In a fork child, after the arena restore: track the forking thread's
+   *  own side-module TLS blocks (`DynamicLinker.adoptForkingThreadTls`). */
+  adoptForkingThreadTls: () => void;
   /** Clear a fork parent's copied archive lock in ordinary child memory. */
   resetForkChildLock: () => void;
   readonly archive: DylinkForkArchive;
@@ -699,7 +801,9 @@ export interface DlopenSupport {
 }
 
 interface ProcessDylinkActivationOwnerOptions {
-  readonly memory: WebAssembly.Memory;
+  readonly importFailures: ProcessImportFailures;
+  readonly memory: ProcessMemorySource;
+  readonly groupedWait32?: GroupedWorkerWait32;
   readonly ptrWidth: 4 | 8;
   readonly channelOffset: number;
   readonly forkUnwindTag: WebAssembly.Tag | undefined;
@@ -723,12 +827,8 @@ interface ProcessDylinkActivationOwnerOptions {
     typedReferenceProvider: ForkGcCodecProvider,
   ) => void;
   readonly isForkChild: boolean;
-  /**
-   * A pthread owns a separate instance graph but adopts the process archive's
-   * stable activation coordinates. Unlike a fork child it captures live state
-   * and therefore uses the parent imported-state owner and bootstrap path.
-   */
-  readonly isPthreadReplica?: boolean;
+  /** See `DylinkForkActivationOwner.processForks`. */
+  readonly processForks: boolean;
   readonly invokeProcessFork: () => number;
   readonly label: string;
 }
@@ -782,8 +882,13 @@ function createProcessDylinkActivationOwner(
   };
 
   return {
+    processForks: options.processForks,
+    programExtensionImports: options.coordinator.forkTablesImports(),
     prepare(request) {
-      if (options.isForkChild && request.replayActivationId === undefined) {
+      const replaying = request.replayActivationId !== undefined;
+      const childPlanner = options.isForkChild ? options.importedStatePlanner?.() ?? null : null;
+      const restoreSnapshot = childPlanner !== null;
+      if (restoreSnapshot && !replaying) {
         throw new Error(
           `${request.name}: fresh-child replay is missing its activation id`,
         );
@@ -797,17 +902,14 @@ function createProcessDylinkActivationOwner(
           `${request.name}: a parent load supplied a replay activation id`,
         );
       }
-      // WHY: any live process Worker may reconcile an activation published by
-      // a peer or originate dlopen while holding the process archive writer.
-      // Its writer-acquire hook first adopts every published activation, so
-      // the same monotonic allocator safely claims the next process-wide ID.
-      const activationId = claimActivationId(request.replayActivationId);
+      // A peer may miss loads that already retired. New guest-owned mappings
+      // carry their process-unique ID even when this Worker's archive was empty.
+      const activationId = claimActivationId(request.replayActivationId ?? request.guestActivationId);
       let prepared = false;
       let registered = false;
       let released = false;
       let exceptionProvider: ForkExceptionProvider | null = null;
       let importedStatePreparation: PreparedForkParentActivation | null = null;
-      let childImportedStatePlanner: ForkImportedGlobalPlanner | null = null;
       let importedStateRegistered = false;
       let importsWrapped = false;
       const continuation = new LinkedForkContinuation(
@@ -819,6 +921,7 @@ function createProcessDylinkActivationOwner(
             options.channelOffset,
             size,
             `${options.label}: ${request.name} continuation`,
+            options.groupedWait32,
           ),
         (addr, size) =>
           continuationMunmap(
@@ -827,6 +930,7 @@ function createProcessDylinkActivationOwner(
             addr,
             size,
             `${options.label}: ${request.name} continuation`,
+            options.groupedWait32,
           ),
         `${options.label}: ${request.name}`,
       );
@@ -863,30 +967,33 @@ function createProcessDylinkActivationOwner(
           options.forkUnwindTag,
           `${request.name}: fork activation`,
         ) as unknown as WebAssembly.ImportValue,
-        ...options.coordinator.continuationImports(activationId, (errno) =>
-          options.coordinator.beginCaptureAbort(errno),
-        ),
-        ...buildForkActivationStateImports(
-          activationId,
-          options.registry,
-          options.referenceReplay,
-          options.tableReplication,
-        ),
-        ...buildForkExceptionImports({
-          activationId,
-          ptrWidth: options.ptrWidth,
-          registry: options.registry,
-          broker: options.exceptionBroker,
-          provider: () => {
-            if (!exceptionProvider) {
-              throw new Error(
-                `${request.name}: exception codec called before activation registration`,
-              );
-            }
-            return exceptionProvider;
-          },
-          referenceReplay: options.referenceReplay,
-        }),
+        ...options.importFailures.wrapModule({
+          ...options.coordinator.continuationImports(activationId, (errno) =>
+            options.coordinator.beginCaptureAbort(errno),
+          ),
+          ...buildForkActivationStateImports(
+            activationId,
+            options.registry,
+            options.referenceReplay,
+            options.tableReplication,
+          ),
+          ...buildForkExceptionImports({
+            activationId,
+            ptrWidth: options.ptrWidth,
+            registry: options.registry,
+            broker: options.exceptionBroker,
+            provider: () => {
+              if (!exceptionProvider) {
+                throw new Error(
+                  `${request.name}: exception codec called before activation registration`,
+                );
+              }
+              return exceptionProvider;
+            },
+            referenceReplay: options.referenceReplay,
+            onFailure: options.importFailures.trap,
+          }),
+        }, isForkExceptionReraiseImport),
       };
 
       return {
@@ -894,16 +1001,16 @@ function createProcessDylinkActivationOwner(
         env,
         // Only a fork child has a capture-time snapshot. Every other Worker
         // shares the live process and rebuilds GOT cells deterministically.
-        replayImportState: options.isForkChild ? "saved" : "resolved",
+        replayImportState: restoreSnapshot ? "saved" : "resolved",
         savedMutableGlobalImport(moduleName, importName) {
-          if (!options.isForkChild) return undefined;
-          if (!childImportedStatePlanner) {
+          if (!childPlanner) return undefined;
+          if (!importsWrapped) {
             throw new Error(
               `${request.name}: activation ${activationId} requested saved `
               + "import state before wrapping its final imports",
             );
           }
-          return childImportedStatePlanner.savedMutableGlobalImport(
+          return childPlanner.savedMutableGlobalImport(
             activationId,
             moduleName,
             importName,
@@ -916,16 +1023,9 @@ function createProcessDylinkActivationOwner(
             );
           }
           importsWrapped = true;
-          childImportedStatePlanner = options.importedStatePlanner?.() ?? null;
-          if (options.isForkChild && !childImportedStatePlanner) {
-            throw new Error(
-              `${request.name}: child activation ${activationId} has no ` +
-                "pre-instantiation imported-state plan",
-            );
-          }
           let resolvedImports = imports;
-          if (childImportedStatePlanner) {
-            resolvedImports = childImportedStatePlanner.importsForActivation(
+          if (childPlanner) {
+            resolvedImports = childPlanner.importsForActivation(
               activationId,
               imports as unknown as ForkWasmImports,
             ) as unknown as WebAssembly.Imports;
@@ -959,14 +1059,10 @@ function createProcessDylinkActivationOwner(
             importedStatePreparation.complete(instance);
             importedStateRegistered = true;
           }
-          if (options.isForkChild && !childImportedStatePlanner) {
-            throw new Error(
-              `${request.name}: child activation ${activationId} did not wrap its final imports`,
-            );
-          }
           exceptionProvider = forkExceptionProviderFromInstance(
             activationId,
             instance,
+            options.importFailures.trap,
           );
           const typedReferenceProvider = forkGcCodecProviderFromInstance(
             activationId,
@@ -987,13 +1083,15 @@ function createProcessDylinkActivationOwner(
           );
           registered = true;
           prepared = false;
-          childImportedStatePlanner?.registerInstance(activationId, instance);
-          options.registerChildReferenceActivation?.(
-            activationId,
-            request.module,
-            registration,
-            typedReferenceProvider,
-          );
+          if (childPlanner) {
+            childPlanner.registerInstance(activationId, instance);
+            options.registerChildReferenceActivation?.(
+              activationId,
+              request.module,
+              registration,
+              typedReferenceProvider,
+            );
+          }
           options.importedStateCapture?.bindTableDirtyTrackers(
             new Map(
               options.registry
@@ -1004,21 +1102,19 @@ function createProcessDylinkActivationOwner(
                 ]),
             ),
           );
-          if (
-            options.isPthreadReplica &&
-            request.replayActivationId !== undefined
-          ) {
+          if (replaying && !restoreSnapshot) {
             const threadBootstrap =
               instance.exports[WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP];
             if (typeof threadBootstrap !== "function") {
               throw new Error(
-                `${request.name}: pthread replica is missing its table bootstrap`,
+                `${request.name}: worker replica is missing its table bootstrap`,
               );
             }
             // WHY: this Worker needs fresh instance-local element functions,
             // but process linear memory and constructors are already live.
-            // The thread helper initializes only tables and drops data
-            // segments; the parent bootstrap would re-run side effects.
+            // The thread helper initializes tables and proven instance-local
+            // PIC address globals and drops active data segments. Shared
+            // memory and original-start effects remain process-owned.
             threadBootstrap();
           }
         },
@@ -1065,7 +1161,6 @@ function createProcessDylinkActivationOwner(
             prepared = false;
             exceptionProvider = null;
             importedStatePreparation = null;
-            childImportedStatePlanner = null;
             importedStateRegistered = false;
             importsWrapped = false;
           }
@@ -1105,7 +1200,7 @@ function checkedWasmByteLength(
 }
 
 function checkedWasmMemoryRange(
-  memory: WebAssembly.Memory,
+  memory: ProcessMemorySource,
   pointer: WasmGuestPointer,
   lengthValue: number | bigint,
   ptrWidth: 4 | 8,
@@ -1113,7 +1208,7 @@ function checkedWasmMemoryRange(
 ): { offset: number; length: number } {
   const offset = checkedWasmGuestPointerOffset(pointer, ptrWidth, context);
   const length = checkedWasmByteLength(lengthValue, context);
-  const memoryLength = memory.buffer.byteLength;
+  const memoryLength = processMemoryByteLength(memory);
   if (offset > memoryLength || length > memoryLength - offset) {
     throw new RangeError(
       `${context}: memory range [${offset}, ${offset + length}) exceeds ${memoryLength} bytes`,
@@ -1137,8 +1232,20 @@ function checkedWasmMemoryRange(
  * thread's buffer but still inherits the one process-wide dlopen archive.
  */
 /** @internal Exported so the pointer-width host import contract can be tested directly. */
+function installedGroupedSideModule(
+  grouped: GroupedWorkerRuntime | undefined,
+): GroupedSideModuleBinding | undefined {
+  if (!grouped) return undefined;
+  return {
+    memory: grouped.memory,
+    root: grouped.descriptor.root,
+    scratch: grouped.descriptor.scratch,
+    replica: grouped.descriptor.replica,
+  };
+}
+
 export function buildDlopenImports(
-  memory: WebAssembly.Memory,
+  memory: ProcessMemorySource,
   channelOffset: number,
   archiveControlAddr: number,
   getTable: () => WebAssembly.Table | undefined,
@@ -1160,6 +1267,12 @@ export function buildDlopenImports(
   memoryOwnership: "copied" | "borrowed" = "copied",
   forkSideModuleContract?: ForkSideModuleContract,
   stackProgramBytes?: ArrayBuffer | (() => ArrayBuffer),
+  statLeaseBinding?: StatLeaseBinding,
+  groupedWait32?: GroupedWorkerWait32,
+  groupedSideModule?: GroupedSideModuleBinding,
+  importFailures?: ProcessImportFailures,
+  /** `dylinkRefusesMapping` for the main program: refuse every mapping. */
+  refusesMapping = false,
 ): DlopenSupport {
   if (
     !Number.isInteger(workerIdentity) ||
@@ -1186,8 +1299,66 @@ export function buildDlopenImports(
     ]);
     return errno !== 0 ? -errno : result;
   };
-  const extensionImports: WebAssembly.Imports = {
+  // `kandelo.kgpu.v2`: the kernel owns the GPU device, so the import is
+  // request 605 on this worker's own channel, staged by the kernel through
+  // the request's InOut descriptor like klog's buffer. The size check here
+  // is not a policy decision (the kernel re-checks every op): it bounds what
+  // the host stages for an arg-sized descriptor to the op's struct (R11).
+  // The kernel decides which EAGAIN is final (a KGPU_SUBMIT_NONBLOCK
+  // submit); any other is re-executed by the host's retry after a drain.
+  const kgpu2Import = (arg: number | bigint, size: number, op: number): number => {
+    if (!Object.hasOwn(KGPU2_OP_ARG_SIZES, op) || KGPU2_OP_ARG_SIZES[op] !== size) {
+      return KGPU2_INVALID_ARGUMENT;
+    }
+    const { result, errno } = invokeChannelSyscall(EXTENSION_REQUEST_KGPU_V2, [
+      arg,
+      size,
+      op,
+    ]);
+    return errno !== 0 ? -errno : result;
+  };
+  const psyncImport = (info: number | bigint, capacity: number, flags: number): number => {
+    if (flags !== 0) return PSYNC_INVALID_ARGUMENT;
+    if ((capacity >>> 0) < PSYNC_PACKET_BYTES) return PSYNC_BUFFER_TOO_SMALL;
+    if (info === 0 || info === 0n) return PSYNC_INVALID_ADDRESS;
+    try {
+      const range = checkedWasmMemoryRange(memory, info, PSYNC_PACKET_BYTES, ptrWidth, PSYNC_IMPORT);
+      const packet = new Uint8Array(PSYNC_PACKET_BYTES);
+      const wire = new DataView(packet.buffer);
+      wire.setUint32(PSYNC_MAGIC_OFFSET, PSYNC_MAGIC, true);
+      wire.setUint32(PSYNC_VERSION_OFFSET, PSYNC_VERSION, true);
+      wire.setUint32(PSYNC_REQUEST_OFFSET, EXTENSION_REQUEST_PSYNC_V1, true);
+      writeProcessBytes(memory, range.offset, packet);
+      return PSYNC_PACKET_BYTES;
+    } catch {
+      return PSYNC_INVALID_ADDRESS;
+    }
+  };
+  const extensionModules: Record<string, Record<string, WebAssembly.ImportValue>> = {
+    // `kandelo.fork-tables.v1`, served by the Worker's fork coordinator.
+    // Without a coordinator the namespace is absent and a module requiring
+    // it is refused as unsupported.
+    ...forkActivationOwner?.programExtensionImports,
+    [LOADER_MODULE]: { [LOADER_IMPORT]: mapGuestModule },
     [KLOG_MODULE]: { [KLOG_IMPORT]: klogImport },
+    [KGPU2_MODULE]: { [KGPU2_IMPORT]: kgpu2Import },
+    [STAT_CACHE_MODULE]: {
+      // Grouped address spaces use their normal syscall path for stat.
+      [STAT_CACHE_IMPORT]: memory instanceof WebAssembly.Memory
+        ? makeStatLeaseImport(memory, ptrWidth, statLeaseBinding)
+        : () => 0,
+    },
+    [PSYNC_MODULE]: { [PSYNC_IMPORT]: psyncImport },
+    [STACK_FAULT_MODULE]: {
+      [STACK_FAULT_IMPORT]: (address: number | bigint, mayCatch: number, reserved: number) => {
+        // This caller has a stackless signal trampoline ready to consume the
+        // completion record immediately. Other host imports defer delivery.
+        const { errno } = invokeChannelSyscall(EXTENSION_REQUEST_STACK_FAULT_V1, [
+          BigInt.asUintN(ptrWidth * 8, BigInt(address)), mayCatch, reserved,
+        ], false);
+        return -errno;
+      },
+    },
     ...(stackProgramBytes === undefined ? {} : {
       [STACK_MODULE]: {
         [STACK_IMPORT]: createStackCaptureImport(memory, ptrWidth, stackProgramBytes,
@@ -1195,6 +1366,19 @@ export function buildDlopenImports(
       },
     }),
   };
+  // WHY: the fork-tables GC transit accessors are the transit provider's own
+  // Wasm functions and run no host code. A JavaScript wrapper would move every
+  // GC reference across the embedding boundary, which their table form never
+  // did, so they stay direct.
+  const directForkTablesImport = (name: string): boolean =>
+    name === FORK_TABLES_GC_TRANSIT_GET || name === FORK_TABLES_GC_TRANSIT_SET;
+  const extensionImports: WebAssembly.Imports = importFailures
+    ? Object.fromEntries(Object.entries(extensionModules).map(([name, imports]) =>
+        [name, name === FORK_TABLES_MODULE
+          ? importFailures.wrapModule(imports, directForkTablesImport)
+          : importFailures.wrapModule(imports)]))
+    : extensionModules;
+  const channel = new WorkerChannelIPC(memory, channelOffset, groupedWait32);
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
   const n = (v: number | bigint): number =>
@@ -1219,69 +1403,39 @@ export function buildDlopenImports(
   const ownerOffset =
     ptrWidth === 8 ? DLOPEN_OWNER_OFFSET_WASM64 : DLOPEN_OWNER_OFFSET_WASM32;
   const headSlot = archiveControlAddr - headOffset;
-  const archiveLock = new Int32Array(
-    memory.buffer,
-    archiveControlAddr - lockOffset,
-    1,
-  );
-  const loaderOwner = new Int32Array(
-    memory.buffer,
-    archiveControlAddr - ownerOffset,
-    1,
-  );
+  const archiveLock = new ProcessAtomicI32(memory, archiveControlAddr - lockOffset, groupedWait32);
+  const loaderOwner = new ProcessAtomicI32(memory, archiveControlAddr - ownerOffset, groupedWait32);
   const generationSlot = archiveControlAddr - generationOffset;
+  const generationWord = new ProcessAtomicU64(memory, generationSlot);
+  const headWord = ptrWidth === 8
+    ? new ProcessAtomicU64(memory, headSlot)
+    : new ProcessAtomicI32(memory, headSlot, groupedWait32);
   const readGenerationFence = (): number => {
-    const value =
-      typeof SharedArrayBuffer !== "undefined" &&
-      memory.buffer instanceof SharedArrayBuffer
-        ? Atomics.load(new BigUint64Array(memory.buffer, generationSlot, 1), 0)
-        : new DataView(memory.buffer).getBigUint64(generationSlot, true);
+    const value = generationWord.load();
     if (value > BigInt(Number.MAX_SAFE_INTEGER)) {
-      throw new RangeError(
-        "dlopen process generation exceeds exact host integers",
-      );
+      throw new RangeError("dlopen process generation exceeds exact host integers");
     }
     return Number(value);
   };
   const writeGenerationFence = (generation: number): void => {
     requireOwnedMemory("publish a dynamic-loader generation");
     if (!Number.isSafeInteger(generation) || generation <= 0) {
-      throw new RangeError(
-        `invalid dlopen process generation ${String(generation)}`,
-      );
+      throw new RangeError(`invalid dlopen process generation ${String(generation)}`);
     }
-    if (
-      typeof SharedArrayBuffer !== "undefined" &&
-      memory.buffer instanceof SharedArrayBuffer
-    ) {
-      Atomics.store(
-        new BigUint64Array(memory.buffer, generationSlot, 1),
-        0,
-        BigInt(generation),
-      );
-    } else {
-      new DataView(memory.buffer).setBigUint64(
-        generationSlot,
-        BigInt(generation),
-        true,
-      );
-    }
+    generationWord.store(BigInt(generation));
   };
-  const readArchiveHead = (): number =>
-    ptrWidth === 8
-      ? Number(Atomics.load(new BigUint64Array(memory.buffer, headSlot, 1), 0))
-      : Atomics.load(new Uint32Array(memory.buffer, headSlot, 1), 0);
+  const readArchiveHead = (): number => {
+    const value = headWord.load();
+    if (typeof value === "number") return value >>> 0;
+    if (value > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new RangeError("dlopen archive head exceeds exact host integers");
+    }
+    return Number(value);
+  };
   const writeArchiveHead = (value: number): void => {
     requireOwnedMemory("replace the dynamic-loader archive");
-    if (ptrWidth === 8) {
-      Atomics.store(
-        new BigUint64Array(memory.buffer, headSlot, 1),
-        0,
-        BigInt(value),
-      );
-    } else {
-      Atomics.store(new Uint32Array(memory.buffer, headSlot, 1), 0, value);
-    }
+    if (headWord instanceof ProcessAtomicU64) headWord.store(BigInt(value));
+    else headWord.store(value);
   };
   const linkerAllocations = new Map<
     number,
@@ -1310,16 +1464,13 @@ export function buildDlopenImports(
     }
   };
   const foreignLoaderOwner = (): number => {
-    const owner = Atomics.load(loaderOwner, 0);
+    const owner = loaderOwner.load();
     return owner !== DLOPEN_OWNER_IDLE && owner !== workerIdentity
       ? owner
       : DLOPEN_OWNER_IDLE;
   };
   const releaseRawWriterLock = (): void => {
-    const owner = Atomics.compareExchange(
-      archiveLock,
-      0,
-      DLOPEN_LOCK_WRITER,
+    const owner = archiveLock.compareExchange(DLOPEN_LOCK_WRITER,
       DLOPEN_LOCK_IDLE,
     );
     if (owner !== DLOPEN_LOCK_WRITER) {
@@ -1327,16 +1478,13 @@ export function buildDlopenImports(
         `dlopen process lock lost writer ownership (state=${owner})`,
       );
     }
-    Atomics.notify(archiveLock, 0);
+    archiveLock.notify();
   };
   const claimLoaderOwnership = (): void => {
     if (mainDlopenDepth <= 0) {
       throw new Error("dynamic-loader ownership requires the archive writer");
     }
-    const owner = Atomics.compareExchange(
-      loaderOwner,
-      0,
-      DLOPEN_OWNER_IDLE,
+    const owner = loaderOwner.compareExchange(DLOPEN_OWNER_IDLE,
       workerIdentity,
     );
     if (owner !== DLOPEN_OWNER_IDLE && owner !== workerIdentity) {
@@ -1345,16 +1493,13 @@ export function buildDlopenImports(
   };
   const releaseLoaderOwnershipIfIdle = (): void => {
     if (ownedDlopenTransactions.size !== 0) return;
-    const owner = Atomics.compareExchange(
-      loaderOwner,
-      0,
-      workerIdentity,
+    const owner = loaderOwner.compareExchange(workerIdentity,
       DLOPEN_OWNER_IDLE,
     );
     if (owner !== workerIdentity && owner !== DLOPEN_OWNER_IDLE) {
       throw new Error(`dynamic-loader ownership changed to Worker ${owner}`);
     }
-    Atomics.notify(loaderOwner, 0);
+    loaderOwner.notify();
   };
   const acquireMainDlopenLock = (): boolean => {
     // POSIX loader serialization is blocking. Imports run in process Workers,
@@ -1394,23 +1539,20 @@ export function buildDlopenImports(
     for (;;) {
       const transactionOwner = foreignLoaderOwner();
       if (transactionOwner !== DLOPEN_OWNER_IDLE) {
-        Atomics.wait(loaderOwner, 0, transactionOwner);
+        loaderOwner.wait(transactionOwner);
         continue;
       }
-      const owner = Atomics.compareExchange(
-        archiveLock,
-        0,
-        DLOPEN_LOCK_IDLE,
+      const owner = archiveLock.compareExchange(DLOPEN_LOCK_IDLE,
         DLOPEN_LOCK_WRITER,
       );
       if (owner === DLOPEN_LOCK_IDLE) {
         const racedTransactionOwner = foreignLoaderOwner();
         if (racedTransactionOwner === DLOPEN_OWNER_IDLE) break;
         releaseRawWriterLock();
-        Atomics.wait(loaderOwner, 0, racedTransactionOwner);
+        loaderOwner.wait(racedTransactionOwner);
         continue;
       }
-      Atomics.wait(archiveLock, 0, owner);
+      archiveLock.wait(owner);
     }
     finishFreshWriterAcquisition();
   };
@@ -1427,18 +1569,18 @@ export function buildDlopenImports(
         // POSIX fork preserves only its calling thread. Waiting here prevents
         // a child from inheriting another thread's half-executed constructor,
         // whose Wasm continuation cannot exist in the child.
-        Atomics.wait(loaderOwner, 0, transactionOwner);
+        loaderOwner.wait(transactionOwner);
         continue;
       }
-      const owner = Atomics.load(archiveLock, 0);
+      const owner = archiveLock.load();
       if (owner < 0) {
-        Atomics.wait(archiveLock, 0, owner);
+        archiveLock.wait(owner);
         continue;
       }
       if (owner >= DLOPEN_LOCK_MAX_READERS) {
         throw new RangeError("dlopen process archive reader count exhausted");
       }
-      if (Atomics.compareExchange(archiveLock, 0, owner, owner + 1) !== owner) {
+      if (archiveLock.compareExchange(owner, owner + 1) !== owner) {
         continue;
       }
       mainArchiveReaderDepth++;
@@ -1452,17 +1594,17 @@ export function buildDlopenImports(
       );
     }
     for (;;) {
-      const owner = Atomics.load(archiveLock, 0);
+      const owner = archiveLock.load();
       if (owner <= DLOPEN_LOCK_IDLE) {
         throw new Error(
           `dlopen process archive reader lost ownership (state=${owner})`,
         );
       }
-      if (Atomics.compareExchange(archiveLock, 0, owner, owner - 1) !== owner) {
+      if (archiveLock.compareExchange(owner, owner - 1) !== owner) {
         continue;
       }
       mainArchiveReaderDepth--;
-      if (owner === 1) Atomics.notify(archiveLock, 0);
+      if (owner === 1) archiveLock.notify();
       return;
     }
   };
@@ -1489,8 +1631,9 @@ export function buildDlopenImports(
   const invokeChannelSyscall = (
     syscall: number,
     args: readonly (number | bigint)[],
+    deferSignals = true,
   ): { result: number; errno: number } => {
-    const view = new DataView(memory.buffer);
+    const view = processDataView(memory);
     const base = channelOffset;
     view.setInt32(base + CH_SYSCALL, syscall, true);
     for (let i = 0; i < 6; i++) {
@@ -1500,15 +1643,13 @@ export function buildDlopenImports(
         true,
       );
     }
-    markDeferredSignalDelivery(view, base);
-    const i32 = new Int32Array(memory.buffer);
-    Atomics.store(i32, (base + CH_STATUS) / 4, CHANNEL_STATUS_PENDING);
-    Atomics.notify(i32, (base + CH_STATUS) / 4, 1);
-    waitForChannelCompletion(i32, (base + CH_STATUS) / 4);
+    if (deferSignals) markDeferredSignalDelivery(view, base);
+    else clearDeferredSignalDelivery(view, base);
+    channel.publishAndWait();
     const result = Number(view.getBigInt64(base + CH_RETURN, true));
     const errno = view.getUint32(base + CH_ERRNO, true);
     clearDeferredSignalDelivery(view, base);
-    Atomics.store(i32, (base + CH_STATUS) / 4, CHANNEL_STATUS_IDLE);
+    channel.resetStatus();
     return { result, errno };
   };
 
@@ -1517,7 +1658,7 @@ export function buildDlopenImports(
   const allocateMemory = (size: number, align: number): number => {
     requireOwnedMemory("allocate dynamic-loader memory");
     const requested = size + Math.max(align, 1) - 1;
-    const view = new DataView(memory.buffer);
+    const view = processDataView(memory);
     const base = channelOffset;
     view.setInt32(base + CH_SYSCALL, SYS_MMAP_NR, true);
     view.setBigInt64(base + CH_ARGS + 0 * CH_ARG_SIZE, 0n, true);
@@ -1536,15 +1677,12 @@ export function buildDlopenImports(
     view.setBigInt64(base + CH_ARGS + 5 * CH_ARG_SIZE, 0n, true);
 
     markDeferredSignalDelivery(view, base);
-    const i32 = new Int32Array(memory.buffer);
-    Atomics.store(i32, (base + CH_STATUS) / 4, CHANNEL_STATUS_PENDING);
-    Atomics.notify(i32, (base + CH_STATUS) / 4, 1);
-    waitForChannelCompletion(i32, (base + CH_STATUS) / 4);
+    channel.publishAndWait();
 
     const result = Number(view.getBigInt64(base + CH_RETURN, true));
     const err = view.getUint32(base + CH_ERRNO, true);
     clearDeferredSignalDelivery(view, base);
-    Atomics.store(i32, (base + CH_STATUS) / 4, CHANNEL_STATUS_IDLE);
+    channel.resetStatus();
 
     if (err || result < 0) {
       throw new Error(
@@ -1575,11 +1713,11 @@ export function buildDlopenImports(
       rawAddr <= 0 ||
       !Number.isSafeInteger(length) ||
       length <= 0 ||
-      rawAddr > memory.buffer.byteLength - length
+      rawAddr > processMemoryByteLength(memory) - length
     ) {
       throw new Error("dlopen archive release names an invalid copied mapping");
     }
-    const view = new DataView(memory.buffer);
+    const view = processDataView(memory);
     const base = channelOffset;
     view.setInt32(base + CH_SYSCALL, ABI_SYSCALLS.Munmap, true);
     view.setBigInt64(base + CH_ARGS + 0 * CH_ARG_SIZE, BigInt(rawAddr), true);
@@ -1589,15 +1727,12 @@ export function buildDlopenImports(
     }
 
     markDeferredSignalDelivery(view, base);
-    const i32 = new Int32Array(memory.buffer);
-    Atomics.store(i32, (base + CH_STATUS) / 4, CHANNEL_STATUS_PENDING);
-    Atomics.notify(i32, (base + CH_STATUS) / 4, 1);
-    waitForChannelCompletion(i32, (base + CH_STATUS) / 4);
+    channel.publishAndWait();
 
     const result = Number(view.getBigInt64(base + CH_RETURN, true));
     const err = view.getUint32(base + CH_ERRNO, true);
     clearDeferredSignalDelivery(view, base);
-    Atomics.store(i32, (base + CH_STATUS) / 4, CHANNEL_STATUS_IDLE);
+    channel.resetStatus();
     if (err || result < 0) {
       throw new Error(`dlopen rollback: munmap failed errno=${err || -result}`);
     }
@@ -1656,7 +1791,7 @@ export function buildDlopenImports(
       allocation.address + allocation.size >
         allocation.mappingAddress + allocation.mappingSize ||
       allocation.mappingAddress >
-        memory.buffer.byteLength - allocation.mappingSize
+        processMemoryByteLength(memory) - allocation.mappingSize
     ) {
       throw new RangeError("dlopen replay: invalid copied mmap ownership");
     }
@@ -1687,7 +1822,14 @@ export function buildDlopenImports(
     linkerAllocations.delete(allocation.address);
   };
 
-  const readDependencyFile = (path: string): Uint8Array | null => {
+  /** Read a dependency file through the guest's own syscalls. `open`
+   *  overrides the open flags; `beforeClose` runs on the descriptor after
+   *  the last read, before it is closed (a failure there fails the read). */
+  const readDependencyFile = (
+    path: string,
+    maxBytes = 64 * 1024 * 1024,
+    open?: { flags: number; beforeClose: (fd: number) => void },
+  ): Uint8Array | null => {
     if (path.includes("\0")) {
       throw new Error("dlopen dependency path contains NUL");
     }
@@ -1696,11 +1838,11 @@ export function buildDlopenImports(
     let openResult: { result: number; errno: number } | undefined;
     let pathFailure: unknown;
     try {
-      new Uint8Array(memory.buffer, pathAddr, pathBytes.length).set(pathBytes);
+      writeProcessBytes(memory, pathAddr, pathBytes);
       openResult = invokeChannelSyscall(ABI_SYSCALLS.Openat, [
         -100,
         pathAddr,
-        0,
+        open?.flags ?? 0,
         0,
       ]);
     } catch (error) {
@@ -1735,7 +1877,6 @@ export function buildDlopenImports(
 
     const fd = openResult.result;
     const chunkSize = 64 * 1024;
-    const maxBytes = 64 * 1024 * 1024;
     let chunkAddr: number | undefined;
     const chunks: Uint8Array[] = [];
     let total = 0;
@@ -1767,9 +1908,10 @@ export function buildDlopenImports(
           );
         }
         chunks.push(
-          new Uint8Array(new Uint8Array(memory.buffer, chunkAddr, read.result)),
+          readProcessBytes(memory, chunkAddr, read.result),
         );
       }
+      open?.beforeClose(fd);
     } catch (error) {
       failure = error;
     } finally {
@@ -1840,6 +1982,280 @@ export function buildDlopenImports(
     return null;
   };
 
+  const guestAddress = (address: number): WasmGuestPointer =>
+    ptrWidth === 4 ? address : BigInt(address);
+  const guestRange = (address: number, length: number, name: string) =>
+    checkedWasmMemoryRange(memory, guestAddress(address), length, ptrWidth, name);
+  const readGuestWord = (view: ProcessDataView, index: number): number => {
+    const offset = index * ptrWidth;
+    const value = ptrWidth === 4 ? view.getUint32(offset, true) : view.getBigUint64(offset, true);
+    return checkedWasmGuestPointerOffset(value, ptrWidth, "guest mapping word");
+  };
+  const writeGuestWord = (view: ProcessDataView, index: number, value: number): void => {
+    const offset = index * ptrWidth;
+    if (ptrWidth === 4) view.setUint32(offset, value, true);
+    else view.setBigUint64(offset, BigInt(value), true);
+  };
+  const readGuestExportName = (address: number, name: string): string => {
+    const limit = Math.min(address + 4096, processMemoryByteLength(memory));
+    let offset = address;
+    while (offset < limit) {
+      // A grouped address space can have unmapped pages after the string.
+      const end = memory instanceof WebAssembly.Memory
+        ? limit
+        : Math.min(limit, (Math.floor(offset / 65536) + 1) * 65536);
+      const bytes = readProcessBytes(memory, offset, end - offset);
+      const nul = bytes.indexOf(0);
+      if (nul >= 0) {
+        const length = offset - address + nul;
+        if (!length) break;
+        return decoder.decode(offset === address
+          ? bytes.subarray(0, nul)
+          : readProcessBytes(memory, address, length));
+      }
+      offset = end;
+    }
+    throw new Error(`guest mapping import ${name} has no provider export name`);
+  };
+  // The archive identity includes a guest generation. A later load may
+  // reuse the address without matching a pthread's old engine instance.
+  const guestMappingPrefix = `\0${LOADER_MODULE}/`;
+  const guestGenerationOffset = 2 * ptrWidth + 8;
+  const guestRecordSize = guestGenerationOffset + 4;
+  const guestPathOffset = guestRecordSize + 4;
+  const guestMappingName = (address: number): string => {
+    const range = guestRange(address, guestRecordSize, "guest mapping record");
+    const generation = processDataView(memory, range.offset, range.length)
+      .getUint32(guestGenerationOffset, true);
+    if (!range.offset || !generation) throw new Error("invalid guest mapping identity");
+    return `${guestMappingPrefix}${range.offset}/${generation}`;
+  };
+  const guestRecord = (name: string): ProcessDataView | undefined => {
+    if (!name.startsWith(guestMappingPrefix)) return undefined;
+    const address = Number(name.slice(guestMappingPrefix.length).split("/")[0]);
+    if (guestMappingName(address) !== name) throw new Error("invalid guest mapping key");
+    return processDataView(memory, address, guestRecordSize);
+  };
+  // The imports a side module takes from its program: the loader binding
+  // rule `loader_v1::program_binding` (crates/program-abi), whose name
+  // lists are generated here. The build's export check calls the same rule,
+  // so a program that passes it binds every row this answers.
+  const guestBindingImports = (imports: readonly WebAssembly.ModuleImportDescriptor[]) => {
+    const bindings: { name: string; kind: number }[] = [];
+    for (const { module, name, kind } of imports) {
+      if (module === "env" && kind === "function" &&
+          !(LOADER_ACTIVATION_FUNCTIONS as readonly string[]).includes(name) &&
+          !name.startsWith(LOADER_ACTIVATION_FUNCTION_PREFIX) &&
+          !(LOADER_PROGRAM_EXPORTS as readonly string[]).includes(name)) {
+        bindings.push({ name, kind: LOADER_BIND_DIRECT });
+      } else if (module === "GOT.func" && kind === "global") {
+        bindings.push({ name, kind: LOADER_BIND_FUNCTION_POINTER });
+      } else if (module === "GOT.mem" && kind === "global" &&
+                 !(LOADER_DATA as readonly string[]).includes(name)) {
+        bindings.push({ name, kind: LOADER_BIND_DATA });
+      }
+    }
+    return bindings;
+  };
+  const guestModulePath = (moduleName: string): string | undefined => {
+    if (!guestRecord(moduleName)) return undefined;
+    const address = Number(moduleName.slice(guestMappingPrefix.length).split("/")[0]);
+    const field = guestRange(address, guestPathOffset + ptrWidth, "guest mapping path descriptor");
+    const view = processDataView(memory, field.offset, field.length);
+    const path = readGuestWord(view, guestPathOffset / ptrWidth);
+    const length = view.getUint32(guestRecordSize, true);
+    if (!path || !length || length >= 4096) throw new Error("invalid guest mapping path");
+    const range = guestRange(path, length + 1, "guest mapping path");
+    const bytes = readProcessBytes(memory, range.offset, range.length);
+    if (bytes.indexOf(0) !== length) throw new Error("invalid guest mapping path");
+    return decoder.decode(bytes.subarray(0, length));
+  };
+  // The reason the linker refused this Worker's last MAP or ADVANCE, kept
+  // for the guest's REASON request (libc's dlerror). A message names a
+  // guest mapping by its internal key; the guest reads the module's path.
+  let guestRefusal: string | undefined;
+  const recordGuestRefusal = (message: string | null | undefined): void => {
+    if (!message) return;
+    guestRefusal = message.replace(/\0kandelo\.loader\.v1\/\d+\/\d+/g, (key) => {
+      try { return guestModulePath(key) ?? key; } catch { return key; }
+    });
+  };
+  let inspected: { source: number; bytes: Uint8Array; module: WebAssembly.Module } | undefined;
+  let preparedGuestModule: { name: string; module: WebAssembly.Module } | undefined;
+
+  function mapGuestModule(packetPtr: WasmGuestPointer, packetLength: number, action: number): number {
+    // libc's dlopen() reports this code as a threaded program that needs
+    // table barriers (libc/glue/dlopen.c).
+    if (refusesMapping) return -ERRNO.EOPNOTSUPP;
+    if (!acquireMainDlopenLock()) return -22;
+    let transaction = 0;
+    try {
+      requireOwnedMemory("map a guest module");
+      const packet = checkedWasmMemoryRange(
+        memory, packetPtr, packetLength, ptrWidth, "guest module request",
+      );
+      if (packet.length !== 4 * ptrWidth) return -22;
+      const request = processDataView(memory, packet.offset, packet.length);
+      const readField = (index: number): number => readGuestWord(request, index);
+      if (action === LOADER_INSPECT) {
+        inspected = undefined;
+        if (readField(1) > 64 * 1024 * 1024) return -22;
+        const source = guestRange(readField(0), readField(1), "guest module bytes");
+        const output = guestRange(readField(2), readField(3), "guest module metadata");
+        const bytes = readProcessBytes(memory, source.offset, source.length);
+        const metadata = parseDylinkSection(bytes);
+        // A module that exports thread-local symbols loads: the host gives
+        // each thread its own block (DynamicLinker's per-thread TLS), so its
+        // own thread_local accesses are per thread. dlsym of such a symbol
+        // answers the calling thread's object through TLS_BASE (the guest
+        // index reports kind 3 and libc adds the symbol's offset to this
+        // thread's block). Only two uses stay refused: a GOT.mem import of
+        // a thread-local symbol (libc's bind_imports: a data binding has no
+        // per-thread base), and dlsym of the executable's own thread-local
+        // symbols. WHY not refused here: this check never fired until the
+        // dylink export-info TLS flag was read correctly (0x100, not 0x01),
+        // and refusing would reject every C++ module with an exported
+        // thread_local that loaded before.
+        if (!metadata || metadata.neededDynlibs.length > LOADER_MAX_IMPORTS) return -22;
+        if (detectPtrWidth(bytes.buffer) !== ptrWidth) return -ERRNO.ENOEXEC;
+        const compiled = new WebAssembly.Module(bytes);
+        const [symtab, duplicate] = WebAssembly.Module.customSections(compiled, "kandelo.dynsym.v1");
+        if (!symtab) return -ERRNO.ENOEXEC;
+        if (duplicate) return -ERRNO.EINVAL;
+        // Decode the same ordered descriptors used during attachment, even
+        // on engines that cannot reflect all supported Wasm reference types.
+        const imports = readWasmImportDescriptors(bytes.buffer);
+        const rows = guestBindingImports(imports).map(({ name, kind }) => ({
+          name: encoder.encode(name),
+          kind: metadata.weakImports.has(name) ? kind | LOADER_BIND_WEAK : kind,
+        }));
+        if (rows.length > LOADER_MAX_IMPORTS) return -22;
+        const dependencies = metadata.neededDynlibs.map(name => encoder.encode(name));
+        const size = 12 + rows.reduce((size, { name }) => size + 8 + name.length + 1, 0)
+          + dependencies.reduce((size, name) => size + 4 + name.length + 1, 0) + symtab.byteLength;
+        if (size > output.length) return -105;
+        const dest = new Uint8Array(size);
+        const view = new DataView(dest.buffer, dest.byteOffset, dest.byteLength);
+        view.setUint32(0, rows.length, true);
+        view.setUint32(4, symtab.byteLength, true);
+        view.setUint32(8, dependencies.length, true);
+        let offset = 12;
+        const writeName = (name: Uint8Array): void => {
+          view.setUint32(offset, name.length + 1, true);
+          dest.set(name, offset + 4);
+          offset += 4 + name.length + 1;
+          dest[offset - 1] = 0;
+        };
+        for (const dependency of dependencies) writeName(dependency);
+        for (const { name, kind } of rows) {
+          view.setUint32(offset, kind, true);
+          offset += 4;
+          writeName(name);
+        }
+        dest.set(new Uint8Array(symtab), offset);
+        writeProcessBytes(memory, output.offset, dest);
+        inspected = { source: source.offset, bytes, module: compiled };
+        return size;
+      }
+      if (action === LOADER_REASON) {
+        const output = guestRange(readField(0), readField(1), "guest loader reason");
+        const reason = guestRefusal;
+        guestRefusal = undefined;
+        if (!reason || !output.length) return 0;
+        const text = encoder.encode(reason);
+        // Truncate at a UTF-8 boundary, leaving room for the NUL.
+        let length = Math.min(text.length, output.length - 1);
+        while (length > 0 && length < text.length && (text[length]! & 0xc0) === 0x80) length--;
+        const bytes = new Uint8Array(length + 1);
+        bytes.set(text.subarray(0, length));
+        writeProcessBytes(memory, output.offset, bytes);
+        return length;
+      }
+      const linker = getLinker();
+      if (action === LOADER_TLS_BASE) {
+        // POSIX dlsym of a thread-local object names the calling thread's
+        // instance: this Worker's own instance of the module holds the
+        // thread's block base in its mutable __tls_base (the block the
+        // linker gave this thread, or the forking thread's in a fork child).
+        const library = loadedLibraries.get(guestMappingName(readField(0)));
+        const tlsBase = library?.instance.exports.__tls_base;
+        if (!library || library.loadState === "initializing" || !(tlsBase instanceof WebAssembly.Global))
+          return -ERRNO.ENOENT;
+        const base = Number(tlsBase.value);
+        if (!base) return -ERRNO.ENOENT;
+        writeGuestWord(request, 1, base);
+        return 0;
+      }
+      if (action === LOADER_RETIRE) {
+        const retired = linker.retireGuestMapping(guestMappingName(readField(0)));
+        if (retired) notifyCommit(forkArchive.sync(linker.forkState()));
+        return retired ? 0 : -22;
+      }
+      if (action === LOADER_MAP) {
+        const name = guestMappingName(readField(2));
+        if (preparedGuestModule || loadedLibraries.has(name) ||
+            readField(1) > 64 * 1024 * 1024) return -22;
+        const source = guestRange(readField(0), readField(1), "guest module bytes");
+        const prepared = inspected;
+        inspected = undefined;
+        const reuse = prepared?.source === source.offset && prepared.bytes.length === source.length;
+        // A dependency's INSPECT replaces the one-entry cache. The caller
+        // retains the original bytes through MAP, including across a fork.
+        const bytes = reuse ? prepared.bytes :
+          readProcessBytes(memory, source.offset, source.length);
+        linker.guestTableHighWater(readField(3));
+        claimLoaderOwnership();
+        guestRefusal = undefined;
+        transaction = linker.beginDlopenSync(name, bytes, false);
+        if (transaction <= 0) {
+          recordGuestRefusal(linker.dlerror());
+          releaseLoaderOwnershipIfIdle();
+          return -22;
+        }
+        // Grouped mappings instantiate the translated artifact selected by
+        // the installed path and the digest of these ordinary bytes.
+        if (reuse && memory instanceof WebAssembly.Memory)
+          preparedGuestModule = { name, module: prepared.module };
+        ownedDlopenTransactions.add(transaction);
+        return transaction;
+      }
+      if (action !== LOADER_ADVANCE) return -22;
+      transaction = readField(0);
+      if (!ownedDlopenTransactions.has(transaction)) return -22;
+      const entry = linker.nextDlopenInitialization(transaction);
+      const result = processDataView(memory, packet.offset, packet.length);
+      writeGuestWord(result, 3, linker.guestTableHighWater());
+      if (entry > 0) {
+        notifyCommit(forkArchive.sync(linker.forkState()));
+        return entry;
+      }
+      const mapped = entry === 0 ? linker.finishGuestMapping(transaction) : undefined;
+      if (!mapped) {
+        preparedGuestModule = undefined;
+        linker.abortDlopenTransaction(transaction);
+        recordGuestRefusal(linker.dlerror());
+      }
+      ownedDlopenTransactions.delete(transaction);
+      releaseLoaderOwnershipIfIdle();
+      notifyCommit(forkArchive.sync(linker.forkState()));
+      if (!mapped) return -22;
+      writeGuestWord(result, 1, mapped.tableBase);
+      writeGuestWord(result, 2, mapped.memoryBase);
+      return 0;
+    } catch (error) {
+      if (transaction && ownedDlopenTransactions.delete(transaction)) {
+        preparedGuestModule = undefined;
+        getLinker().abortDlopenTransaction(transaction, error);
+        recordGuestRefusal(getLinker().dlerror());
+        releaseLoaderOwnershipIfIdle();
+        notifyCommit(forkArchive.sync(getLinker().forkState()));
+      }
+      return -22;
+    } finally {
+      releaseMainDlopenLock();
+    }
+  }
+
   const getLinker = (): DynamicLinker => {
     if (linker) return linker;
     const table = getTable();
@@ -1862,6 +2278,7 @@ export function buildDlopenImports(
       "__c_longjmp",
       "__cpp_exception",
       FORK_UNWIND_TAG_IMPORT_NAME,
+      ...SIDE_STACK_GUARD_IMPORTS,
     ]);
     const globalSymbols = new Map<string, Function | WebAssembly.Global>();
     const globalSymbolOwners = new Map<string, string | undefined>();
@@ -1896,6 +2313,7 @@ export function buildDlopenImports(
       memory,
       table,
       stackPointer: sp,
+      stackGuardExports: inst?.exports,
       allocateMemory,
       deallocateMemory,
       describeMemoryAllocation,
@@ -1905,7 +2323,97 @@ export function buildDlopenImports(
       globalSymbolOwners,
       got: new Map(),
       loadedLibraries,
+      takeGuestCompiledModule: (moduleName) => {
+        if (preparedGuestModule?.name !== moduleName) return undefined;
+        const compiled = preparedGuestModule.module;
+        preparedGuestModule = undefined;
+        return compiled;
+      },
+      guestModuleGeneration: (moduleName) => guestRecord(moduleName)?.getUint32(guestGenerationOffset, true),
+      guestModulePath,
+      guestModuleDependencies: (moduleName, expectedCount) => {
+        const record = guestRecord(moduleName);
+        if (!record) return undefined;
+        const count = record.getUint32(2 * ptrWidth + 4, true);
+        if (count !== expectedCount || count > LOADER_MAX_IMPORTS)
+          throw new Error("guest mapping dependency count differs from dylink metadata");
+        const range = guestRange(readGuestWord(record, 1), count * ptrWidth, "guest dependency vector");
+        const vector = processDataView(memory, range.offset, range.length);
+        return Array.from({ length: count }, (_, i) => {
+          const name = guestMappingName(readGuestWord(vector, i));
+          if (!loadedLibraries.has(name))
+            throw new Error("guest mapping requires an existing dependency");
+          return name;
+        });
+      },
+      guestModuleBindings: (moduleName, imports, replaying, weakImports) => {
+        const record = guestRecord(moduleName);
+        if (!record) return undefined;
+        const names = guestBindingImports(imports);
+        if (names.length > LOADER_MAX_IMPORTS || names.length !== record.getUint32(2 * ptrWidth, true))
+          throw new Error("guest mapping import count differs from its binding vector");
+        const range = guestRange(readGuestWord(record, 0), names.length * 3 * ptrWidth, "guest binding vector");
+        const view = processDataView(memory, range.offset, range.length);
+        const functions = new Map<string, Function>();
+        const localFunctions = new Map<string, GuestLocalFunctionBinding>();
+        const globals = new Map<string, { address: number; relative: boolean }>();
+        const providers = new Set<string>();
+        names.forEach(({ name, kind }, index) => {
+          const address = readGuestWord(view, index * 3);
+          const provider = readGuestWord(view, index * 3 + 2);
+          const providerName = provider ? guestMappingName(provider) : undefined;
+          const relative = providerName === moduleName;
+          let exports = inst?.exports;
+          if (providerName && !relative) {
+            const library = loadedLibraries.get(providerName);
+            if (!library) throw new Error(`guest mapping import ${name} has no mapped provider`);
+            providers.add(providerName);
+            exports = library.instance.exports;
+          }
+          if (kind !== LOADER_BIND_DIRECT) {
+            const key = `${kind === LOADER_BIND_DATA ? "mem" : "func"}:${name}`;
+            const prior = globals.get(key);
+            if (prior && (prior.address !== address || prior.relative !== relative))
+              throw new Error(`guest mapping import ${name} has inconsistent GOT values`);
+            globals.set(key, { address, relative });
+            return;
+          }
+          const nameAddress = readGuestWord(view, index * 3 + 1);
+          if (!address && !nameAddress && !provider && weakImports.has(name)) {
+            functions.set(name, () => {
+              const error = new WebAssembly.RuntimeError(`unresolved weak side import ${name}`);
+              if (importFailures) return importFailures.trap(error);
+              throw error;
+            });
+            return;
+          }
+          const memoryLength = processMemoryByteLength(memory);
+          if ((!relative && !address) || !nameAddress || nameAddress >= memoryLength)
+            throw new Error(`guest mapping import ${name} has an invalid binding`);
+          const exportName = readGuestExportName(nameAddress, name);
+          if (relative) {
+            const prior = localFunctions.get(name);
+            if (functions.has(name) || (prior &&
+                (prior.address !== address || prior.exportName !== exportName)))
+              throw new Error(`guest mapping import ${name} has inconsistent bindings`);
+            localFunctions.set(name, { address, exportName });
+            return;
+          }
+          const target = exports?.[exportName];
+          // Fork reconstructs dependencies first and applies the table overlay
+          // later. Use the already-attached provider's fresh engine reference.
+          if (typeof target !== "function" || (!replaying &&
+              (address >= tableLength(table) || getTableEntry(table, address) !== target)))
+            throw new Error(`guest mapping import ${name} has no callable provider`);
+          const prior = functions.get(name);
+          if (localFunctions.has(name) || (prior && prior !== target))
+            throw new Error(`guest mapping import ${name} has inconsistent bindings`);
+          functions.set(name, target);
+        });
+        return { functions, localFunctions, globals, providers };
+      },
       programExtensionImports: extensionImports,
+      onImportFailure: importFailures?.trap,
       withModuleInstantiation: <T>(operation: () => T): T => {
         instantiatingModules++;
         try { return operation(); } finally { instantiatingModules--; }
@@ -1926,6 +2434,59 @@ export function buildDlopenImports(
         ? (imported, implementation) =>
             hostImportRuntime.routeFunction(imported, implementation)
         : undefined,
+      groupedSideModule: groupedSideModule && {
+        memory: groupedSideModule.memory,
+        root: groupedSideModule.root,
+        scratch: groupedSideModule.scratch,
+        replica: groupedSideModule.replica,
+        growPrivate: (delta: number) => channel.growPrivate(delta),
+        resolveVariant: groupedSideModule.resolveVariant ?? ((libraryName, ordinary) => {
+          const source = computeForkModuleTemplateIdSync(ordinary);
+          const digest = Array.from(source, (byte) => byte.toString(16).padStart(2, "0")).join("");
+          const path = sharedMemoryProgramPath(digest);
+          // The boundary comes first and the library last: libc's dlerror
+          // buffer holds 256 bytes, so a long path loses only its tail.
+          const refuse = (reason: string): Error => new Error(
+            `grouped dlopen needs a translated variant (wasm32posix-shared-memory --side-module) `
+            + `at memory-group/${digest.slice(0, 12)}…: ${reason}: ${libraryName}`,
+          );
+          let admitted: Uint8Array | undefined;
+          let bytes: Uint8Array | null;
+          try {
+            // The kernel decides whether the file read is this library's
+            // variant (runtime_core::side_module_variant); this worker only
+            // reads it and checks it instantiates the bytes admitted.
+            bytes = readDependencyFile(path, 64 * 1024 * 1024, {
+              flags: OPEN_FLAGS.O_RDONLY | OPEN_FLAGS.O_NOFOLLOW | OPEN_FLAGS.O_CLOEXEC,
+              beforeClose: (fd) => {
+                const buffer = allocateMemory(64, 1);
+                try {
+                  writeProcessBytes(memory, buffer, source);
+                  const { result, errno } = invokeChannelSyscall(
+                    EXTENSION_REQUEST_GROUPED_SIDE_MODULE_V1, [fd, buffer, buffer + 32]);
+                  const code = errno || (result < 0 ? -result : 0);
+                  if (code !== 0) throw refuse(`refused (errno ${code})`);
+                  admitted = readProcessBytes(memory, buffer + 32, 32);
+                } finally {
+                  deallocateMemory(buffer, 64);
+                }
+              },
+            });
+          } catch (error) {
+            if (error instanceof Error && error.message.startsWith("grouped dlopen")) throw error;
+            // Keep the reason short: the path is already named by its address.
+            const message = error instanceof Error ? error.message : String(error);
+            const errno = /errno=(\d+)/.exec(message)?.[1];
+            throw refuse(errno === undefined ? message : `unreadable (errno ${errno})`);
+          }
+          if (!bytes) throw refuse("none installed");
+          const read = computeForkModuleTemplateIdSync(bytes);
+          if (!admitted || read.some((byte, index) => byte !== admitted![index])) {
+            throw refuse("changed while it was read");
+          }
+          return bytes;
+        }),
+      },
     });
     return linker;
   };
@@ -1953,7 +2514,7 @@ export function buildDlopenImports(
 
   const replayDlopens = (
     validatedState?: DylinkForkState,
-    options: { readonly memoryOwnership?: "copied" | "borrowed" } = {},
+    options: DlopenReplayOptions = {},
   ): void => {
     const state = validatedState ?? readForkState();
     if (
@@ -1969,6 +2530,16 @@ export function buildDlopenImports(
     try {
       lk.reconcileForkModules(state, options);
       lk.reconcileForkHandleState(state);
+      if (options.resumeLoaderTransactions && state.transactions?.length) {
+        if (loaderOwner.load() !== workerIdentity) {
+          throw new Error("fork child cannot resume dynamic-loader transactions without their lease");
+        }
+        // Resume the whole stack so closing a nested transaction keeps the
+        // lease for its suspended outer initializer.
+        for (const { token } of state.transactions) {
+          ownedDlopenTransactions.add(token);
+        }
+      }
     } catch (error) {
       abortLinkerOperation();
       throw error;
@@ -1979,17 +2550,21 @@ export function buildDlopenImports(
     }
   };
 
+  const releaseThreadLocalStorage = (): unknown[] =>
+    linker === null ? [] : linker.releaseThreadLocalStorage();
+  const adoptForkingThreadTls = (): void => linker?.adoptForkingThreadTls();
+
   const resetForkChildLock = (): void => {
     requireOwnedMemory("reset the parent's dynamic-loader lock");
-    Atomics.store(archiveLock, 0, 0);
-    Atomics.notify(archiveLock, 0);
-    const copiedOwner = Atomics.load(loaderOwner, 0);
+    archiveLock.store(0);
+    archiveLock.notify();
+    const copiedOwner = loaderOwner.load();
     if (copiedOwner !== DLOPEN_OWNER_IDLE) {
       // The loader continuation belongs to the one thread that survived fork.
       // Rebind its copied process lease to the child's new Worker coordinate.
-      Atomics.store(loaderOwner, 0, workerIdentity);
+      loaderOwner.store(workerIdentity);
     }
-    Atomics.notify(loaderOwner, 0);
+    loaderOwner.notify();
   };
 
   const readDlopenRequest = (
@@ -2012,16 +2587,8 @@ export function buildDlopenImports(
       ptrWidth,
       "__wasm_dlopen_prepare name",
     );
-    const bytes = new Uint8Array(
-      memory.buffer,
-      bytesRange.offset,
-      bytesRange.length,
-    );
-    const nameBytes = new Uint8Array(
-      memory.buffer,
-      nameRange.offset,
-      nameRange.length,
-    );
+    const bytes = readProcessBytes(memory, bytesRange.offset, bytesRange.length);
+    const nameBytes = readProcessBytes(memory, nameRange.offset, nameRange.length);
     // [RUNTIME-WORKAROUND: CHROMIUM-TEXTDECODER-REJECTS-SHARED-VIEWS] Suspected engine defect; the copy below is the workaround.
     // The copy also guards against memory grow/detach, so it stays even if the engine is fixed.
     // WHY: compilation may grow/detach memory, and Firefox/Chrome reject
@@ -2099,7 +2666,7 @@ export function buildDlopenImports(
         const linker = getLinker();
         if (
           !ownedDlopenTransactions.has(transaction) &&
-          Atomics.load(loaderOwner, 0) === workerIdentity &&
+          loaderOwner.load() === workerIdentity &&
           linker.hasPendingDlopen(transaction)
         ) {
           // A fresh fork child reconstructed this token from the copied
@@ -2127,8 +2694,9 @@ export function buildDlopenImports(
           ptrWidth,
           "__wasm_dlopen_next handle",
         );
+        checkProcessWriteRange(memory, handleRange.offset, handleRange.length);
         const { entry, handle } = linker.advanceDlopenSync(transaction);
-        new DataView(memory.buffer).setInt32(handleRange.offset, handle, true);
+        processDataView(memory).setInt32(handleRange.offset, handle, true);
         if (entry > 0) {
           // Publish the exact provisional activation/stage before libc can
           // enter it. A fork from that table call can therefore reconstruct
@@ -2220,11 +2788,7 @@ export function buildDlopenImports(
           return getLinker().dlopenMain();
         }
 
-        const bytes = new Uint8Array(
-          memory.buffer,
-          bytesRange.offset,
-          bytesRange.length,
-        );
+        const bytes = readProcessBytes(memory, bytesRange.offset, bytesRange.length);
         // Copy bytes since memory.buffer may detach during Wasm instantiation
         const bytesCopy = new Uint8Array(bytes);
         // [RUNTIME-WORKAROUND: CHROMIUM-TEXTDECODER-REJECTS-SHARED-VIEWS] Suspected engine defect; the copy below is the workaround.
@@ -2232,11 +2796,7 @@ export function buildDlopenImports(
         // in Firefox (and recent Chrome), so copy the name bytes through
         // a non-shared Uint8Array before decoding. Same shape as
         // bytesCopy above.
-        const nameBytesView = new Uint8Array(
-          memory.buffer,
-          nameRange.offset,
-          nameRange.length,
-        );
+        const nameBytesView = readProcessBytes(memory, nameRange.offset, nameRange.length);
         const nameBytesCopy = new Uint8Array(nameBytesView);
         const name = decoder.decode(nameBytesCopy);
         const lk = getLinker();
@@ -2278,11 +2838,7 @@ export function buildDlopenImports(
           ptrWidth,
           "__wasm_dlsym name",
         );
-        const nameBytesView = new Uint8Array(
-          memory.buffer,
-          nameRange.offset,
-          nameRange.length,
-        );
+        const nameBytesView = readProcessBytes(memory, nameRange.offset, nameRange.length);
         const nameBytesCopy = new Uint8Array(nameBytesView);
         const name = decoder.decode(nameBytesCopy);
         const result = getLinker().dlsym(handle, name);
@@ -2332,9 +2888,7 @@ export function buildDlopenImports(
         ptrWidth,
         "__wasm_dlerror buffer",
       );
-      new Uint8Array(memory.buffer, range.offset, range.length).set(
-        encoded.subarray(0, range.length),
-      );
+      writeProcessBytes(memory, range.offset, encoded.subarray(0, range.length));
       return range.length;
     },
   };
@@ -2357,6 +2911,8 @@ export function buildDlopenImports(
     extensionImports,
     readForkState,
     replayDlopens,
+    releaseThreadLocalStorage,
+    adoptForkingThreadTls,
     resetForkChildLock,
     archive: forkArchive,
     acquireArchiveWriter,
@@ -2412,6 +2968,7 @@ export function assertSupportedKernelFunctionImports(
  * Build the exact import object for a channel-mode Wasm module.
  */
 function buildImportObject(
+  importFailures: ProcessImportFailures,
   module: WebAssembly.Module,
   memory: WebAssembly.Memory,
   kernelImports: Record<string, WebAssembly.ExportValue>,
@@ -2592,9 +3149,12 @@ function buildImportObject(
     };
   }
 
-  const importObject: WebAssembly.Imports = { ...programExtensionImports, env: envImports };
+  const importObject: WebAssembly.Imports = {
+    ...programExtensionImports,
+    env: importFailures.wrapModule(envImports, isForkExceptionReraiseImport),
+  };
   if (Object.keys(kernelImports).length > 0) {
-    importObject.kernel = kernelImports;
+    importObject.kernel = importFailures.wrapModule(kernelImports);
   }
   return importObject;
 }
@@ -2625,12 +3185,12 @@ const FORK_BUF_SIZE = FORK_SAVE_BUFFER_SIZE;
  * when the save fit within the buffer.
  */
 export function forkSaveBufferOverrun(
-  memory: WebAssembly.Memory,
+  memory: ProcessMemorySource,
   forkBufAddr: number,
   ptrWidth: 4 | 8,
   forkBufSize: number,
 ): number {
-  const view = new DataView(memory.buffer);
+  const view = processDataView(memory);
   const currentPos =
     ptrWidth === 8
       ? Number(view.getBigUint64(forkBufAddr, true))
@@ -2639,12 +3199,16 @@ export function forkSaveBufferOverrun(
   return currentPos > bufferEnd ? currentPos - bufferEnd : 0;
 }
 
-// Host-private control slots below the process main channel's fork buffer.
+// Control slots below the process main channel's fork buffer, which this
+// loader owns (crates/shared process_memory::DLOPEN_*_OFFSET_*, generated).
 // Fork's memcpy carries the parent's dlopen archive into the child intact;
 // the child walks it to replay each module before wpk_fork rewind. These are
-// intentionally not relative to a pthread's rewind buffer.
-const DLOPEN_HEAD_OFFSET_WASM32 = 12;
-const DLOPEN_HEAD_OFFSET_WASM64 = 24;
+// intentionally not relative to a pthread's rewind buffer: a grouped child
+// forked from a pthread runs on that thread's channel, and the kernel copies
+// the process's words to it before launch
+// (Storage::adopt_fork_loader_control in runtime-core).
+const DLOPEN_HEAD_OFFSET_WASM32 = PROCESS_MEMORY_DLOPEN_HEAD_OFFSET_WASM32;
+const DLOPEN_HEAD_OFFSET_WASM64 = PROCESS_MEMORY_DLOPEN_HEAD_OFFSET_WASM64;
 // Atomic host-private reader/writer arbitration between process-main dlopen
 // and pthread fork. A negative value is the exclusive main-worker dlopen
 // writer; a positive value counts concurrent pthread forks from their
@@ -2652,19 +3216,19 @@ const DLOPEN_HEAD_OFFSET_WASM64 = 24;
 // This preserves Kandelo's existing concurrent-pthread-fork behavior while
 // preventing a new archive entry from racing any fork snapshot. A fork child
 // clears its copied value before replay because its memory is independent.
-const DLOPEN_LOCK_OFFSET_WASM32 = 20;
-const DLOPEN_LOCK_OFFSET_WASM64 = 40;
+const DLOPEN_LOCK_OFFSET_WASM32 = PROCESS_MEMORY_DLOPEN_LOCK_OFFSET_WASM32;
+const DLOPEN_LOCK_OFFSET_WASM64 = PROCESS_MEMORY_DLOPEN_LOCK_OFFSET_WASM64;
 // Positive identity of the Worker whose ordinary Wasm stack owns every live
 // staged loader transaction. Unlike the short archive writer, this lease spans
 // guest bootstrap/relocation/constructor calls. Same-owner fork is legal;
 // another pthread must wait because its child cannot inherit the owner's stack.
-const DLOPEN_OWNER_OFFSET_WASM32 = 24;
-const DLOPEN_OWNER_OFFSET_WASM64 = 36;
+const DLOPEN_OWNER_OFFSET_WASM32 = PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM32;
+const DLOPEN_OWNER_OFFSET_WASM64 = PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM64;
 // One fixed, naturally aligned u64 fence lets instrumented Wasm detect a
 // newer process table snapshot without crossing into JavaScript on the steady
 // state path. The archive header remains the authoritative validated value.
-const DLOPEN_GENERATION_OFFSET_WASM32 = 32;
-const DLOPEN_GENERATION_OFFSET_WASM64 = 48;
+const DLOPEN_GENERATION_OFFSET_WASM32 = PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM32;
+const DLOPEN_GENERATION_OFFSET_WASM64 = PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM64;
 const DLOPEN_MAX_CONTROL_OFFSET = Math.max(
   DLOPEN_HEAD_OFFSET_WASM32,
   DLOPEN_HEAD_OFFSET_WASM64,
@@ -2979,57 +3543,16 @@ function hasCompleteForkInstrumentation(
   return complete;
 }
 
-/**
- * Verify that a user program was built against an ABI compatible with the
- * running kernel.
- *
- * Three outcomes:
- *   - Program exports `__abi_version` matching the kernel: silent pass.
- *   - Program exports `__abi_version` with a different value: hard error.
- *     A known mismatch is always worse than silent misbehavior — we would
- *     rather refuse to run.
- *   - Program doesn't export `__abi_version` at all: warn and continue.
- *     This is for rolling out the marker: legacy binaries built before
- *     channel_syscall.c gained the export don't have it. Once all
- *     published binaries carry the marker, this path can be flipped to
- *     a hard error — see docs/abi-versioning.md.
- *
- * Reads the marker directly from the Wasm bytes instead of calling the
- * `__abi_version` export. LLVM/lld may wrap exported functions with
- * `__wasm_call_ctors`; invoking the export here would run C++ constructors
- * before `_start`, which breaks runtimes such as SpiderMonkey.
- */
-function verifyProgramAbi(
-  programBytes: ArrayBuffer,
-  expected: number | undefined,
-  pid: number,
-): void {
-  if (expected === undefined) {
-    // Older host driver didn't populate the field — skip silently.
-    // Will be removed once all callers are updated.
-    return;
-  }
-  const actual = extractAbiVersion(programBytes);
-  if (actual === null) {
-    if (!abiMissingWarned) {
-      abiMissingWarned = true;
-      console.warn(
-        `[worker] pid=${pid}: user program lacks __abi_version export — ` +
-          "legacy binary predates ABI marker rollout. Rebuild against the " +
-          "current glue (channel_syscall.c) to pick up the check. " +
-          "See docs/abi-versioning.md.",
-      );
-    }
-    return;
-  }
-  if (actual !== expected) {
-    throw new Error(
-      `pid=${pid}: ABI version mismatch — kernel advertises ${expected}, ` +
-        `user program built against ${actual}. Rebuild the program against the ` +
-        "current kernel, or roll back the kernel to the matching version. " +
-        "See docs/abi-versioning.md.",
-    );
-  }
+/** Report a legacy marker omission after the inspected artifact instantiated. */
+function warnMissingProgramAbiMarker(pid: number, abiMarkerMissing: boolean): void {
+  if (!abiMarkerMissing || abiMissingWarned) return;
+  abiMissingWarned = true;
+  console.warn(
+    `[worker] pid=${pid}: user program lacks __abi_version export — ` +
+      "legacy binary predates ABI marker rollout. Rebuild against the " +
+      "current glue (channel_syscall.c) to pick up the check. " +
+      "See docs/abi-versioning.md.",
+  );
 }
 
 /** Warn once per worker process, not once per program load. */
@@ -3041,11 +3564,17 @@ let abiMissingWarned = false;
 export async function centralizedWorkerMain(
   port: MessagePort,
   initData: CentralizedWorkerInitMessage,
+  grouped?: GroupedWorkerRuntime,
 ): Promise<void> {
   let processHostImportRuntime: ForkHostImportWorkerRuntime | null = null;
   let kernelExitStatus: number | null = null;
+  const importFailures = processImportFailures(
+    grouped?.source ?? initData.memory, initData.channelOffset, grouped,
+    () => kernelExitStatus !== null,
+  );
   try {
-    const { memory, programBytes, channelOffset, pid } = initData;
+    const { memory: physicalMemory, programBytes, channelOffset, pid } = initData;
+    const memory = grouped?.source ?? physicalMemory;
     // WHY: the kernel keeps its own copy of the program bytes, and a running
     // process never reads them again. Detaching frees them at once: an idle
     // process worker waits in Atomics.wait and rarely collects garbage.
@@ -3057,25 +3586,29 @@ export async function centralizedWorkerMain(
       if (!retainProgramBytes) programBytes.transfer(0);
     };
     const ptrWidth = initData.ptrWidth ?? 4;
-    const artifactFailures = describeWasmArtifactPolicyFailures(programBytes, {
+    const artifactPolicy = inspectWasmArtifactPolicy(programBytes, {
       expectedAbi: initData.kernelAbiVersion,
       expectedAbiContractDigest: initData.kernelAbiContractDigest,
+      supportedProgramExtensions: grouped ? GROUPED_WORKER_EXTENSIONS : undefined,
     });
-    if (artifactFailures.length > 0) {
+    if (artifactPolicy.failures.length > 0) {
       throw new Error(
         `pid=${pid}: refusing unsafe program artifact before execution: ` +
-          artifactFailures.join("; "),
+          artifactPolicy.failures.join("; "),
       );
     }
-    // Use pre-compiled module if provided (avoids recompilation in workers)
-    const module = initData.programModule
-      ? initData.programModule
-      : await WebAssembly.compile(programBytes);
+    const prepared = grouped ? grouped.takePreparedProgram(programBytes) : initData.programModule;
+    const module = prepared ?? await WebAssembly.compile(programBytes);
+    // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
+    // cannot reflect a fork artifact's imports; answer from its bytes.
     registerWasmModuleReflection(module, programBytes);
     retainProgramBytes = wasmModuleImports(module)
       .some((entry) => entry.module === STACK_MODULE);
+    grouped?.validate(module, programBytes, pid, pid);
+    if (grouped && ptrWidth !== 4) throw new Error("Grouped execution requires memory32");
     // --- WASI module detection and handling ---
     if (isWasiModule(module)) {
+      if (grouped) throw new Error("Grouped WASI execution is unsupported");
       if (wasiModuleDefinesMemory(module)) {
         throw new Error(
           "WASI module defines its own memory. Only modules that import memory " +
@@ -3089,12 +3622,26 @@ export async function centralizedWorkerMain(
       const { WasiShim, WasiExit } = await import("./wasi-shim");
 
       const wasiShim = new WasiShim(
-        memory,
+        physicalMemory,
         channelOffset,
         initData.argv || [],
         initData.env || [],
       );
-      const wasiImports = wasiShim.getImports();
+      const wasiImports = importFailures.wrapModule(
+        wasiShim.getImports(),
+        (name) => name === "proc_exit",
+      );
+      // Only proc_exit can raise WasiExit. Failures preparing its syscall
+      // still belong to the adapter.
+      const procExit = wasiImports.proc_exit;
+      wasiImports.proc_exit = (code: number) => {
+        try {
+          procExit(code);
+        } catch (error) {
+          if (error instanceof WasiExit) throw error;
+          return importFailures.trap(error);
+        }
+      };
 
       // Build import object: provide wasi_snapshot_preview1 namespace + env.memory
       const importObject: WebAssembly.Imports = {
@@ -3102,7 +3649,7 @@ export async function centralizedWorkerMain(
           string,
           WebAssembly.ExportValue
         >,
-        env: { memory },
+        env: { memory: physicalMemory },
       };
 
       // Stub any additional env imports the module needs
@@ -3113,9 +3660,9 @@ export async function centralizedWorkerMain(
             (importObject.env as Record<string, unknown>)[imp.name] =
               imp.kind === "function"
                 ? (..._args: unknown[]) => {
-                    throw new Error(
+                    return importFailures.trap(new Error(
                       `Unimplemented WASI env import: ${imp.name}`,
-                    );
+                    ));
                   }
                 : undefined;
           }
@@ -3166,15 +3713,17 @@ export async function centralizedWorkerMain(
       (status) => {
         kernelExitStatus = status;
       },
+      grouped?.wait32,
     );
 
     // Check if the module has complete wpk_fork_* instrumentation exports,
     // and reject stale legacy fork artifacts before they can run.
     const hasForkInstrumentation = hasCompleteForkInstrumentation(module, pid);
     const forkCapabilityClaim = readForkInstrumentCapabilityClaim(module);
-    const hasDylinkForkRole = forkInstrumentRoleAvailable(
+    const dylinkOwnerRole = dylinkActivationOwnerRole(
+      module,
       forkCapabilityClaim,
-      FORK_CAP_DYLINK_MAIN,
+      hasForkInstrumentation,
     );
     // Fork state — captured by kernel_fork closure
     let forkResult = 0;
@@ -3191,6 +3740,9 @@ export async function centralizedWorkerMain(
       ? (initData.forkMemoryOwnership ?? "copied")
       : "copied";
     const borrowedForkChild = forkMemoryOwnership === "borrowed";
+    if (grouped && (borrowedForkChild || forkMode === PROCESS_FORK_MODE_VFORK)) {
+      throw new Error("Grouped vfork replay is unsupported");
+    }
     if (borrowedForkChild && forkMode !== PROCESS_FORK_MODE_VFORK) {
       throw new Error(`pid=${pid}: only a vfork child may borrow process memory`);
     }
@@ -3229,7 +3781,7 @@ export async function centralizedWorkerMain(
       : channelOffset - FORK_BUF_SIZE;
     const borrowedWorkspace = borrowedForkChild
       ? new BorrowedVforkWorkspace(
-          memory,
+          physicalMemory,
           ptrWidth,
           {
             prefixAddress: requiredBorrowedNumber(
@@ -3269,13 +3821,14 @@ export async function centralizedWorkerMain(
             `does not match linked frames ${linkedFrameFormat.ptrWidth}`,
         );
       }
-      const mainTemplateId = await computeForkModuleTemplateId(programBytes);
+      const mainTemplateId = initData.programTemplateId
+        ?? await computeForkModuleTemplateId(programBytes);
       const forkContinuation = new LinkedForkContinuation(
         memory,
         linkedFrameFormat,
-        (size) => continuationMmap(memory, channelOffset, size, `pid=${pid}`),
+        (size) => continuationMmap(memory, channelOffset, size, `pid=${pid}`, grouped?.wait32),
         (addr, size) =>
-          continuationMunmap(memory, channelOffset, addr, size, `pid=${pid}`),
+          continuationMunmap(memory, channelOffset, addr, size, `pid=${pid}`, grouped?.wait32),
         `pid=${pid}`,
       );
       let processInstance: WebAssembly.Instance | null = null;
@@ -3296,6 +3849,7 @@ export async function centralizedWorkerMain(
               channelOffset,
               size,
               `pid=${pid}: module state`,
+              grouped?.wait32,
             );
             if (borrowedForkChild) borrowedOwnArenaMappings.add(address);
             return address;
@@ -3314,6 +3868,7 @@ export async function centralizedWorkerMain(
               addr,
               size,
               `pid=${pid}: module state`,
+              grouped?.wait32,
             );
           },
           `pid=${pid}`,
@@ -3342,6 +3897,7 @@ export async function centralizedWorkerMain(
             wake,
           } satisfies WorkerToHostMessage);
         },
+        { onMailboxFailure: importFailures.trap },
       );
       const externrefRecipes = new ForkExternrefTokenRecipeProvider(
         externrefTokens,
@@ -3366,6 +3922,7 @@ export async function centralizedWorkerMain(
               channelOffset,
               size,
               `pid=${pid}: reference scratch`,
+              grouped?.wait32,
             ),
         (addr, size) => {
           if (borrowedWorkspace?.ownsScratch(addr)) {
@@ -3378,6 +3935,7 @@ export async function centralizedWorkerMain(
             addr,
             size,
             `pid=${pid}: reference scratch`,
+            grouped?.wait32,
           );
         },
       );
@@ -3391,6 +3949,7 @@ export async function centralizedWorkerMain(
       let decodedChildReferences: DecodedSegmentedForkReferenceTransaction | null =
         null;
       let childDylinkState: DylinkForkState | null = null;
+      let childDylinkReplayed = false;
       const referenceReplay = (): ProcessReferenceReplayImports =>
         earlyChildReferences ?? activationRegistry.currentReferences();
       const processContinuation = new ForkProcessContinuationCoordinator(
@@ -3500,7 +4059,7 @@ export async function centralizedWorkerMain(
 
       const readProcessLaunchRoot = (): number => {
         if (borrowedForkChild) return forkBufAddr;
-        const view = new DataView(memory.buffer);
+        const view = processDataView(memory);
         return ptrWidth === 8
           ? Number(view.getBigUint64(dlopenArchiveControlAddr, true))
           : view.getUint32(dlopenArchiveControlAddr, true);
@@ -3642,6 +4201,7 @@ export async function centralizedWorkerMain(
           channelOffset,
           forkMode,
           borrowedReplay,
+          grouped?.wait32,
         );
         forkResult = childPid;
         if (childPid < 0) {
@@ -3670,7 +4230,7 @@ export async function centralizedWorkerMain(
           }
           if (initData.isForkChild) {
             const gate = initData.forkReplayGate;
-            if (!gate) {
+            if (!grouped && !gate) {
               throw new Error(
                 `pid=${pid}: fork child is missing its replay commit gate`,
               );
@@ -3682,7 +4242,8 @@ export async function centralizedWorkerMain(
               type: "fork_replay_ready",
               pid,
             } satisfies WorkerToHostMessage);
-            waitForForkReplayCommit(gate, `pid=${pid}`);
+            if (grouped) grouped.waitForForkReplay();
+            else waitForForkReplayCommit(gate!, `pid=${pid}`);
           }
           return forkResult;
         }
@@ -3740,13 +4301,16 @@ export async function centralizedWorkerMain(
         return 0; // ignored during unwind
       };
 
-      const dylinkForkActivationOwner = hasDylinkForkRole
+      const dylinkForkActivationOwner = dylinkOwnerRole
         ? createProcessDylinkActivationOwner({
+            processForks: dylinkOwnerRole === "forking",
             memory,
+            groupedWait32: grouped?.wait32,
             ptrWidth,
             channelOffset,
             forkUnwindTag: processForkUnwindTag,
             coordinator: processContinuation,
+            importFailures,
             registry: activationRegistry,
             exceptionBroker,
             importedStateCapture,
@@ -3762,9 +4326,9 @@ export async function centralizedWorkerMain(
             invokeProcessFork: () => {
               const fork = processInstance?.exports.fork;
               if (typeof fork !== "function") {
-                throw new Error(
+                return importFailures.trap(new Error(
                   `pid=${pid}: dylink fork role is missing the main libc fork export`,
-                );
+                ));
               }
               return Number((fork as () => number)());
             },
@@ -3788,7 +4352,7 @@ export async function centralizedWorkerMain(
         processLongjmpTag,
         processCppExceptionTag,
         dylinkForkActivationOwner,
-        hasDylinkForkRole
+        dylinkOwnerRole
           ? undefined
           : `pid=${pid}: main artifact lacks the dylink fork role capability`,
         processForkUnwindTag,
@@ -3800,6 +4364,10 @@ export async function centralizedWorkerMain(
         forkMemoryOwnership,
         readForkSideModuleContract(module),
         programBytes,
+        initData.statLeaseBinding,
+        grouped?.wait32,
+        installedGroupedSideModule(grouped),
+        importFailures,
       );
       processDlopenSupport = dlopenSupport;
       processTableReplication = createProcessTableReplicationOwner({
@@ -3808,8 +4376,13 @@ export async function centralizedWorkerMain(
         dlopen: dlopenSupport,
         newArena: newModuleStateArena,
         materializeModules: (snapshot) => {
+          // A module another thread loaded gets this thread's own TLS block.
+          // A fork child's inherited modules come first, through the
+          // explicit replay below, with the copied blocks.
           dlopenSupport.replayDlopens(snapshot, {
             memoryOwnership: forkMemoryOwnership,
+            threadLocalStorage:
+              initData.isForkChild && !childDylinkReplayed ? "inherit" : "fresh",
           });
         },
         // The inherited fork arena restores a child process's complete
@@ -3851,6 +4424,8 @@ export async function centralizedWorkerMain(
           const activationModule = new WebAssembly.Module(
             library.moduleBytes as unknown as BufferSource,
           );
+          // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES]
+          // JavaScriptCore cannot reflect a module with an anyref table.
           registerWasmModuleReflection(
             activationModule,
             library.moduleBytes,
@@ -3886,6 +4461,7 @@ export async function centralizedWorkerMain(
                 channelOffset,
                 size,
                 `pid=${pid}: early reference scratch`,
+                grouped?.wait32,
               ),
           deallocateScratch: (addr, size) => {
             if (borrowedWorkspace) {
@@ -3898,6 +4474,7 @@ export async function centralizedWorkerMain(
               addr,
               size,
               `pid=${pid}: early reference scratch`,
+              grouped?.wait32,
             );
           },
           label: `pid=${pid}: early child references`,
@@ -3952,6 +4529,7 @@ export async function centralizedWorkerMain(
           ptrWidth,
           registry: activationRegistry,
           broker: exceptionBroker,
+          onFailure: importFailures.trap,
           provider: () => {
             if (!mainExceptionProvider) {
               throw new Error(
@@ -3964,8 +4542,9 @@ export async function centralizedWorkerMain(
         }),
       };
       const importObject = buildImportObject(
+        importFailures,
         module,
-        memory,
+        physicalMemory,
         kernelImports,
         channelOffset,
         dlopenSupport.imports,
@@ -3983,18 +4562,23 @@ export async function centralizedWorkerMain(
           } satisfies WorkerToHostMessage);
         },
         forkEnvImports,
-        dlopenSupport.extensionImports,
+        {
+          ...dlopenSupport.extensionImports,
+          ...processContinuation.forkTablesImports(),
+        },
       );
       const routedImportObject = processHostImportRuntime.routeImportObject(
         programBytes,
         importObject,
+        artifactPolicy.functionImports,
       );
+      const guardedMainImports = grouped ? grouped.imports(routedImportObject, channelOffset, importFailures) : routedImportObject;
       const reconstructedMainImports = importedStatePlanner
         ? importedStatePlanner.importsForActivation(
             0,
-            routedImportObject as unknown as ForkWasmImports,
+            guardedMainImports as unknown as ForkWasmImports,
           )
-        : routedImportObject;
+        : guardedMainImports;
       // WHY: reconstruction supplies copied identities; capture wraps that
       // resolved view so this child can safely become the parent of another
       // fresh instance without retaining the previous fork arena.
@@ -4026,8 +4610,9 @@ export async function centralizedWorkerMain(
         throw error;
       }
       processInstance = instance;
+      grouped?.bind(instance, initData.isForkChild ? 0 : 1);
       mainImportedStatePreparation?.complete(instance);
-      mainExceptionProvider = forkExceptionProviderFromInstance(0, instance);
+      mainExceptionProvider = forkExceptionProviderFromInstance(0, instance, importFailures.trap);
       const mainTypedReferenceProvider = forkGcCodecProviderFromInstance(
         0,
         module,
@@ -4077,7 +4662,7 @@ export async function centralizedWorkerMain(
           throw error;
         }
       }
-      verifyProgramAbi(programBytes, initData.kernelAbiVersion, pid);
+      warnMissingProgramAbiMarker(pid, artifactPolicy.abiMarkerMissing);
 
       if (!initData.isForkChild) {
         setupChannelBase(
@@ -4098,7 +4683,10 @@ export async function centralizedWorkerMain(
           }
           dlopenSupport.replayDlopens(childDylinkState, {
             memoryOwnership: forkMemoryOwnership,
+            threadLocalStorage: "inherit",
+            resumeLoaderTransactions: !borrowedForkChild,
           });
+          childDylinkReplayed = true;
           // Ordinary children reconcile a copied archive under their private
           // lock. Borrowed children already replayed the validated snapshot;
           // taking either archive lock would mutate the suspended parent.
@@ -4155,6 +4743,10 @@ export async function centralizedWorkerMain(
         importedStatePlanner.clear();
         importedStatePlanner = null;
         forkResult = 0;
+        // The arena restored each instance's __tls_base as the forking
+        // thread had it; a vfork child borrows the parent's blocks and
+        // owns none.
+        if (!borrowedForkChild) dlopenSupport.adoptForkingThreadTls();
 
         // Child attach restores __tls_base/__stack_pointer for every
         // activation before any continuation frame can execute.
@@ -4356,10 +4948,16 @@ export async function centralizedWorkerMain(
         undefined,
         readForkSideModuleContract(module),
         programBytes,
+        initData.statLeaseBinding,
+        grouped?.wait32,
+        installedGroupedSideModule(grouped),
+        importFailures,
+        dylinkRefusesMapping(module, false),
       );
       const importObject = buildImportObject(
+        importFailures,
         module,
-        memory,
+        physicalMemory,
         kernelImports,
         channelOffset,
         dlopenSupport.imports,
@@ -4379,9 +4977,10 @@ export async function centralizedWorkerMain(
         undefined,
         dlopenSupport.extensionImports,
       );
-      const instance = await WebAssembly.instantiate(module, importObject);
+      const instance = await WebAssembly.instantiate(module, grouped ? grouped.imports(importObject, channelOffset, importFailures) : importObject);
       processInstance = instance;
-      verifyProgramAbi(programBytes, initData.kernelAbiVersion, pid);
+      grouped?.bind(instance, initData.isForkChild ? 0 : 1);
+      warnMissingProgramAbiMarker(pid, artifactPolicy.abiMarkerMissing);
 
       setupChannelBase(
         instance,
@@ -4403,7 +5002,7 @@ export async function centralizedWorkerMain(
           exitCode = kernelExitStatus;
         }
       } catch (e) {
-        if (isWasmUnreachableTrap(e)) {
+        if (!importFailures.diagnostic && isWasmUnreachableTrap(e)) {
           if (kernelExitStatus !== null) {
             exitCode = kernelExitStatus;
           } else {
@@ -4425,51 +5024,65 @@ export async function centralizedWorkerMain(
       } satisfies WorkerToHostMessage);
     }
   } catch (err) {
-    processHostImportRuntime?.clear();
-    if (isExitedWorkerRetirement(initData.memory, initData.channelOffset)) {
-      // A deferred-signal JS import may throw EINTR before re-entering Wasm.
-      // Rust has already recorded exit: publish only the wrapper's fence.
-      clearWorkerRetirementMarker(initData.memory, initData.channelOffset);
-      return;
-    }
-    if (isExecRetirementTrap(err, initData.memory, initData.channelOffset)) {
-      clearWorkerRetirementMarker(initData.memory, initData.channelOffset);
+    try {
+      processHostImportRuntime?.clear();
+      const failure = importFailures.diagnostic;
+      if (failure) {
+        err = failure.error;
+      } else {
+        if (grouped?.stopRequested) return;
+        if (isExitedWorkerRetirement(grouped?.source ?? initData.memory, initData.channelOffset)) {
+          // A deferred-signal JS import may throw EINTR before re-entering Wasm.
+          // Rust has already recorded exit: publish only the wrapper's fence.
+          clearWorkerRetirementMarker(grouped?.source ?? initData.memory, initData.channelOffset);
+          return;
+        }
+        if (isExecRetirementTrap(err, grouped?.source ?? initData.memory, initData.channelOffset)) {
+          clearWorkerRetirementMarker(grouped?.source ?? initData.memory, initData.channelOffset);
+          port.postMessage({
+            type: "exec_retired",
+            pid: initData.pid,
+          } satisfies WorkerToHostMessage);
+          return;
+        }
+        if (kernelExitStatus !== null && isWasmUnreachableTrap(err)) {
+          // Rust already committed exit. Guest cleanup can no longer use its
+          // channel; the disposable realm releases its remaining local state.
+          port.postMessage({
+            type: "exit",
+            pid: initData.pid,
+            status: kernelExitStatus,
+          } satisfies WorkerToHostMessage);
+          return;
+        }
+      }
+      let errMsg: string;
+      if (err instanceof Error) {
+        errMsg = `${err.message}\n${err.stack}`;
+      } else if (
+        (WebAssembly as any).Exception &&
+        err instanceof (WebAssembly as any).Exception
+      ) {
+        // WebAssembly.Exception isn't an Error subclass in V8, so String(err)
+        // produces the useless "[object WebAssembly.Exception]". Surface
+        // anything we can read off it for build-time debugging.
+        const wex = err as { message?: string; stack?: string };
+        errMsg = `WebAssembly.Exception: ${wex.message ?? "<no message>"}\n${wex.stack ?? "<no stack>"}`;
+      } else {
+        errMsg = String(err);
+      }
       port.postMessage({
-        type: "exec_retired",
+        type: "error",
         pid: initData.pid,
+        message: `Kernel worker failed: ${errMsg}`,
+        importFailureTrap: failure ? "unreachable" : undefined,
+        wasmIndirectCallTrap: failure ? undefined : observeWasmIndirectCallTrap(err),
       } satisfies WorkerToHostMessage);
-      return;
+    } catch (retirementError) {
+      // A sibling may request stop between the first RUN check and a marker
+      // read. Revoked grouped storage cannot be read for ordinary markers.
+      if (!grouped?.stopRequested) throw retirementError;
     }
-    if (kernelExitStatus !== null && isWasmUnreachableTrap(err)) {
-      // Rust already committed exit. Guest cleanup can no longer use its
-      // channel; the disposable realm releases its remaining local state.
-      port.postMessage({
-        type: "exit",
-        pid: initData.pid,
-        status: kernelExitStatus,
-      } satisfies WorkerToHostMessage);
-      return;
-    }
-    let errMsg: string;
-    if (err instanceof Error) {
-      errMsg = `${err.message}\n${err.stack}`;
-    } else if (
-      (WebAssembly as any).Exception &&
-      err instanceof (WebAssembly as any).Exception
-    ) {
-      // WebAssembly.Exception isn't an Error subclass in V8, so String(err)
-      // produces the useless "[object WebAssembly.Exception]". Surface
-      // anything we can read off it for build-time debugging.
-      const wex = err as { message?: string; stack?: string };
-      errMsg = `WebAssembly.Exception: ${wex.message ?? "<no message>"}\n${wex.stack ?? "<no stack>"}`;
-    } else {
-      errMsg = String(err);
-    }
-    port.postMessage({
-      type: "error",
-      pid: initData.pid,
-      message: `Kernel worker failed: ${errMsg}`,
-    } satisfies WorkerToHostMessage);
   }
 }
 
@@ -4694,7 +5307,7 @@ function detectChannelBaseTlsOffset(programBytes: ArrayBuffer): number {
 function setupChannelBase(
   instance: WebAssembly.Instance,
   module: WebAssembly.Module,
-  memory: WebAssembly.Memory,
+  memory: ProcessMemorySource,
   channelOffset: number,
   programBytes?: ArrayBuffer,
   ptrWidth: 4 | 8 = 4,
@@ -4715,7 +5328,7 @@ function setupChannelBase(
 
   // Legacy TLS-based approach: write channelOffset into the TLS slot.
   const tlsBase = instance.exports.__tls_base as WebAssembly.Global | undefined;
-  const view = new DataView(memory.buffer);
+  const view = processDataView(memory);
   const tlsAddr = tlsBase ? Number(tlsBase.value) : 0;
 
   if (tlsAddr > 0) {
@@ -4774,12 +5387,14 @@ function readForkBoundaries(module: WebAssembly.Module, pid: number): Map<number
 }
 
 function sendForkSyscall(
-  memory: WebAssembly.Memory,
+  memory: ProcessMemorySource,
   channelOffset: number,
   mode: ProcessForkMode,
   borrowedReplay?: ForkBorrowedReplayWorkspaceRequirements,
+  groupedWait32?: GroupedWorkerWait32,
 ): number {
-  const view = new DataView(memory.buffer);
+  const channel = new WorkerChannelIPC(memory, channelOffset, groupedWait32);
+  const view = channel.view();
   view.setInt32(
     channelOffset + CH_SYSCALL,
     processForkSyscall(mode),
@@ -4805,18 +5420,31 @@ function sendForkSyscall(
   }
 
   markDeferredSignalDelivery(view, channelOffset);
-  const i32 = new Int32Array(memory.buffer);
-  Atomics.store(i32, (channelOffset + CH_STATUS) / 4, CHANNEL_STATUS_PENDING);
-  Atomics.notify(i32, (channelOffset + CH_STATUS) / 4, 1);
-  waitForChannelCompletion(i32, (channelOffset + CH_STATUS) / 4);
+  channel.publishAndWait();
 
   const result = Number(view.getBigInt64(channelOffset + CH_RETURN, true));
   const err = view.getUint32(channelOffset + CH_ERRNO, true);
   clearDeferredSignalDelivery(view, channelOffset);
-  Atomics.store(i32, (channelOffset + CH_STATUS) / 4, CHANNEL_STATUS_IDLE);
+  channel.resetStatus();
 
   if (err) return -err;
   return result;
+}
+
+/** Complete the normal-return pthread exit handshake. The kernel owns the
+ * completed channel afterward: no status reset or other post-exit store.
+ */
+function sendThreadExit(
+  memory: ProcessMemorySource,
+  channelOffset: number,
+  status: number,
+  groupedWait32?: GroupedWorkerWait32,
+): void {
+  const channel = new WorkerChannelIPC(memory, channelOffset, groupedWait32);
+  const view = channel.view();
+  view.setInt32(channelOffset + CH_SYSCALL, ABI_SYSCALLS.Exit, true);
+  view.setBigInt64(channelOffset + CH_ARGS, BigInt(status), true);
+  channel.publishAndWait();
 }
 
 /**
@@ -5279,9 +5907,10 @@ function buildThreadEntryArgs(
 export async function centralizedThreadWorkerMain(
   port: MessagePort,
   initData: CentralizedThreadInitMessage,
+  grouped?: GroupedWorkerRuntime,
 ): Promise<void> {
   const {
-    memory,
+    memory: physicalMemory,
     processChannelOffset,
     channelOffset,
     pid,
@@ -5292,12 +5921,13 @@ export async function centralizedThreadWorkerMain(
     tlsPtr,
     ctidPtr,
   } = initData;
+  const memory = grouped?.source ?? physicalMemory;
   const { offset: tlsOffset, byteLength: tlsByteLength } = initData.tls;
   const ptrWidth = initData.ptrWidth ?? 4;
 
   // WHY: synchronize the received memory before this isolate binds any view
   // or Wasm instance to a possibly stale fixed-length view of its backing.
-  synchronizeReceivedSharedWasmMemory(memory, ptrWidth);
+  synchronizeReceivedSharedWasmMemory(physicalMemory, ptrWidth);
 
   let threadInstance: WebAssembly.Instance | undefined;
   let threadProcessContinuation: ForkProcessContinuationCoordinator | null =
@@ -5305,10 +5935,32 @@ export async function centralizedThreadWorkerMain(
   let threadTableReplication: ProcessTableReplicationOwner | null = null;
   let threadHostImportRuntime: ForkHostImportWorkerRuntime | null = null;
   let threadExternrefTokens: ForkExternrefTokenCache | null = null;
-  let processDlopenLock: Int32Array | undefined;
-  let processDlopenOwner: Int32Array | undefined;
+  let processDlopenLock: ProcessAtomicI32 | undefined;
+  let processDlopenOwner: ProcessAtomicI32 | undefined;
   let pthreadForkLockHeld = false;
   let kernelThreadExitStatus: number | null = null;
+  // The thread's loader, once it exists: its side-module TLS blocks are
+  // unmapped through this thread's channel before the thread exits.
+  // Maintainer-approved host-runtime exception (docs/agent-guidance/
+  // host-runtime.md): block ownership lives here, not in the kernel, until
+  // the kernel can retire an exited task's mappings in a shared-memory
+  // group; then the kernel frees a thread's blocks on any exit and this
+  // bookkeeping goes.
+  let threadDlopenForExit: DlopenSupport | null = null;
+  const releaseThreadTls = (): void => {
+    if (
+      isExecRetirementMarker(processDataView(memory), channelOffset)
+      || isExitedWorkerRetirement(memory, channelOffset)
+    ) {
+      return; // The kernel already retired the channel; the space goes with it.
+    }
+    for (const failure of threadDlopenForExit?.releaseThreadLocalStorage() ?? []) {
+      console.warn(`pid=${pid} tid=${tid}: side-module TLS release failed: ${String(failure)}`);
+    }
+  };
+  const importFailures = processImportFailures(
+    memory, channelOffset, grouped, () => kernelThreadExitStatus !== null,
+  );
   const acquirePthreadForkLock = (): boolean => {
     if (!processDlopenLock || !processDlopenOwner) {
       throw new Error(
@@ -5319,18 +5971,18 @@ export async function centralizedThreadWorkerMain(
       throw new Error(`pid=${pid} tid=${tid}: pthread fork lock already held`);
     }
     for (;;) {
-      const transactionOwner = Atomics.load(processDlopenOwner, 0);
+      const transactionOwner = processDlopenOwner.load();
       if (transactionOwner !== DLOPEN_OWNER_IDLE && transactionOwner !== tid) {
-        Atomics.wait(processDlopenOwner, 0, transactionOwner);
+        processDlopenOwner.wait(transactionOwner);
         continue;
       }
-      const owner = Atomics.load(processDlopenLock, 0);
+      const owner = processDlopenLock.load();
       if (owner < DLOPEN_LOCK_IDLE) {
         // dlopen is finite and publishes the archive generation before
         // releasing this writer token. Waiting preserves ordinary pthread
         // fork/dlopen semantics instead of exposing a scheduler race as
         // ENOTSUP.
-        Atomics.wait(processDlopenLock, 0, owner);
+        processDlopenLock.wait(owner);
         continue;
       }
       if (owner >= DLOPEN_LOCK_MAX_READERS) {
@@ -5339,7 +5991,7 @@ export async function centralizedThreadWorkerMain(
         );
       }
       if (
-        Atomics.compareExchange(processDlopenLock, 0, owner, owner + 1) ===
+        processDlopenLock.compareExchange(owner, owner + 1) ===
         owner
       ) {
         pthreadForkLockHeld = true;
@@ -5350,7 +6002,7 @@ export async function centralizedThreadWorkerMain(
   const releasePthreadForkLock = (): void => {
     if (!pthreadForkLockHeld || !processDlopenLock) return;
     for (;;) {
-      const owner = Atomics.load(processDlopenLock, 0);
+      const owner = processDlopenLock.load();
       if (owner <= DLOPEN_LOCK_IDLE) {
         pthreadForkLockHeld = false;
         throw new Error(
@@ -5359,32 +6011,37 @@ export async function centralizedThreadWorkerMain(
         );
       }
       if (
-        Atomics.compareExchange(processDlopenLock, 0, owner, owner - 1) ===
+        processDlopenLock.compareExchange(owner, owner - 1) ===
         owner
       ) {
         pthreadForkLockHeld = false;
-        if (owner === 1) Atomics.notify(processDlopenLock, 0);
+        if (owner === 1) processDlopenLock.notify();
         return;
       }
     }
   };
 
   try {
+    if (grouped) assertDeferredGroupedStart(initData.programBytes);
     // Strip the start section AND neuter the constructor function body to prevent
     // constructors from re-running. Thread instances share memory with the main
     // thread; re-running constructors would clobber global state.
     let programBytes: ArrayBuffer | null = null;
-    if (!initData.programModule) {
+    if (grouped || !initData.programModule) {
       programBytes = patchWasmForThread(initData.programBytes);
     }
-    const module = initData.programModule
+    const module = !grouped && initData.programModule
       ? initData.programModule
       : new WebAssembly.Module(programBytes!);
+    // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
+    // cannot reflect a fork artifact's imports; answer from its bytes.
     registerWasmModuleReflection(
       module,
       programBytes ?? initData.programBytes,
     );
 
+    grouped?.validate(module, programBytes ?? initData.programBytes, pid, tid);
+    if (grouped && ptrWidth !== 4) throw new Error("Grouped threads require memory32");
     const hasForkInstrumentation = hasCompleteForkInstrumentation(module, pid);
     if (hasForkInstrumentation) {
       if (
@@ -5410,12 +6067,14 @@ export async function centralizedThreadWorkerMain(
             wake,
           } satisfies WorkerToHostMessage);
         },
+        { onMailboxFailure: importFailures.trap },
       );
     }
     const threadForkCapabilityClaim = readForkInstrumentCapabilityClaim(module);
-    const hasDylinkForkRole = forkInstrumentRoleAvailable(
+    const dylinkOwnerRole = dylinkActivationOwnerRole(
+      module,
       threadForkCapabilityClaim,
-      FORK_CAP_DYLINK_MAIN,
+      hasForkInstrumentation,
     );
     let forkBufAddr = 0;
     const forkAnchorAddr = channelOffset - FORK_BUF_SIZE;
@@ -5429,6 +6088,7 @@ export async function centralizedThreadWorkerMain(
               channelOffset,
               size,
               `pid=${pid} tid=${tid}`,
+              grouped?.wait32,
             ),
           (addr, size) =>
             continuationMunmap(
@@ -5437,12 +6097,13 @@ export async function centralizedThreadWorkerMain(
               addr,
               size,
               `pid=${pid} tid=${tid}`,
+              grouped?.wait32,
             ),
           `pid=${pid} tid=${tid}`,
         )
       : null;
     const threadTemplateId = hasForkInstrumentation
-      ? await computeForkModuleTemplateId(initData.programBytes)
+      ? initData.programTemplateId ?? await computeForkModuleTemplateId(initData.programBytes)
       : null;
     const newThreadModuleStateArena = (): ForkModuleStateArena =>
       new ForkModuleStateArena(
@@ -5454,6 +6115,7 @@ export async function centralizedThreadWorkerMain(
             channelOffset,
             size,
             `pid=${pid} tid=${tid}: module state`,
+            grouped?.wait32,
           ),
         (addr, size) =>
           continuationMunmap(
@@ -5462,6 +6124,7 @@ export async function centralizedThreadWorkerMain(
             addr,
             size,
             `pid=${pid} tid=${tid}: module state`,
+            grouped?.wait32,
           ),
         `pid=${pid} tid=${tid}`,
       );
@@ -5482,6 +6145,7 @@ export async function centralizedThreadWorkerMain(
               channelOffset,
               size,
               `pid=${pid} tid=${tid}: reference scratch`,
+              grouped?.wait32,
             ),
           (addr, size) =>
             continuationMunmap(
@@ -5490,6 +6154,7 @@ export async function centralizedThreadWorkerMain(
               addr,
               size,
               `pid=${pid} tid=${tid}: reference scratch`,
+              grouped?.wait32,
             ),
         )
       : null;
@@ -5531,7 +6196,7 @@ export async function centralizedThreadWorkerMain(
           forkBufAddr = address;
         },
         readProcessLaunchRoot: () => {
-          const view = new DataView(memory.buffer);
+          const view = processDataView(memory);
           return ptrWidth === 8
             ? Number(view.getBigUint64(forkAnchorAddr, true))
             : view.getUint32(forkAnchorAddr, true);
@@ -5553,29 +6218,21 @@ export async function centralizedThreadWorkerMain(
     if (
       !Number.isSafeInteger(processArchiveHeadAddr) ||
       processArchiveHeadAddr <= 0 ||
-      processArchiveHeadAddr + ptrWidth > memory.buffer.byteLength ||
+      processArchiveHeadAddr + ptrWidth > processMemoryByteLength(memory) ||
       !Number.isSafeInteger(processArchiveLockAddr) ||
       processArchiveLockAddr <= 0 ||
-      processArchiveLockAddr + 4 > memory.buffer.byteLength ||
+      processArchiveLockAddr + 4 > processMemoryByteLength(memory) ||
       !Number.isSafeInteger(processArchiveOwnerAddr) ||
       processArchiveOwnerAddr <= 0 ||
-      processArchiveOwnerAddr + 4 > memory.buffer.byteLength
+      processArchiveOwnerAddr + 4 > processMemoryByteLength(memory)
     ) {
       throw new Error(
         `pid=${pid} tid=${tid}: invalid process dlopen archive anchor ` +
           `${String(processArchiveHeadAddr)}`,
       );
     }
-    processDlopenLock = new Int32Array(
-      memory.buffer,
-      processArchiveLockAddr,
-      1,
-    );
-    processDlopenOwner = new Int32Array(
-      memory.buffer,
-      processArchiveOwnerAddr,
-      1,
-    );
+    processDlopenLock = new ProcessAtomicI32(memory, processArchiveLockAddr, grouped?.wait32);
+    processDlopenOwner = new ProcessAtomicI32(memory, processArchiveOwnerAddr, grouped?.wait32);
     const processArchiveControlAddr = processChannelOffset - FORK_BUF_SIZE;
     const processGenerationOffset =
       ptrWidth === 8
@@ -5620,6 +6277,7 @@ export async function centralizedThreadWorkerMain(
         channelOffset,
         forkMode,
         borrowedReplay,
+        grouped?.wait32,
       );
       forkResult = childPid;
       if (childPid < 0) {
@@ -5639,7 +6297,16 @@ export async function centralizedThreadWorkerMain(
       (status) => {
         kernelThreadExitStatus = status;
       },
+      grouped?.wait32,
     );
+    // pthread_exit leaves through kernel_exit, whose SYS_EXIT retires this
+    // thread's channel: unmap its side-module TLS blocks first. A normal
+    // return does the same before sendThreadExit below.
+    const threadKernelExit = kernelImports.kernel_exit;
+    kernelImports.kernel_exit = (status: number): void => {
+      releaseThreadTls();
+      return threadKernelExit(status);
+    };
     if (hasForkInstrumentation) {
       kernelImports.kernel_fork = (rawMode: number): number => {
         if (!threadInstance || !threadProcessContinuation) return -38; // ENOSYS
@@ -5731,29 +6398,31 @@ export async function centralizedThreadWorkerMain(
     const threadCppExceptionTag = createCppExceptionTag(ptrWidth);
     const threadForkUnwindTag = createForkUnwindTag();
     const replicaActivationOwner =
-      hasDylinkForkRole &&
+      dylinkOwnerRole &&
       threadProcessContinuation &&
       threadActivationRegistry &&
       threadExceptionBroker
         ? createProcessDylinkActivationOwner({
+            processForks: dylinkOwnerRole === "forking",
             memory,
+            groupedWait32: grouped?.wait32,
             ptrWidth,
             channelOffset,
             forkUnwindTag: threadForkUnwindTag,
             coordinator: threadProcessContinuation,
+            importFailures,
             registry: threadActivationRegistry,
             exceptionBroker: threadExceptionBroker,
             importedStateCapture: threadImportedStateCapture ?? undefined,
             tableReplication: threadTableReplicationImports,
             isForkChild: false,
-            isPthreadReplica: true,
             invokeProcessFork: () => {
               const fork = threadInstance?.exports.fork;
               if (typeof fork !== "function") {
-                throw new Error(
+                return importFailures.trap(new Error(
                   `pid=${pid} tid=${tid}: dylink fork role is missing ` +
                     "the main libc fork export",
-                );
+                ));
               }
               return Number((fork as () => number)());
             },
@@ -5775,7 +6444,7 @@ export async function centralizedThreadWorkerMain(
       threadLongjmpTag,
       threadCppExceptionTag,
       replicaActivationOwner,
-      hasDylinkForkRole
+      dylinkOwnerRole
         ? undefined
         : `pid=${pid} tid=${tid}: main artifact lacks the dylink fork role capability`,
       threadForkUnwindTag,
@@ -5787,7 +6456,13 @@ export async function centralizedThreadWorkerMain(
       undefined,
       readForkSideModuleContract(module),
       () => programBytes ?? patchWasmForThread(initData.programBytes),
+      undefined,
+      grouped?.wait32,
+      installedGroupedSideModule(grouped),
+      importFailures,
+      dylinkRefusesMapping(module, hasForkInstrumentation),
     );
+    threadDlopenForExit = threadDlopenSupport;
     if (threadActivationRegistry) {
       threadTableReplication = createProcessTableReplicationOwner({
         generationAddress: processGenerationAddress,
@@ -5795,7 +6470,8 @@ export async function centralizedThreadWorkerMain(
         dlopen: threadDlopenSupport,
         newArena: newThreadModuleStateArena,
         materializeModules: (snapshot) => {
-          threadDlopenSupport.replayDlopens(snapshot);
+          // Every module is another thread's to this one: its own TLS blocks.
+          threadDlopenSupport.replayDlopens(snapshot, { threadLocalStorage: "fresh" });
         },
         restoreSnapshots: true,
         label: `pid=${pid} tid=${tid}`,
@@ -5829,6 +6505,7 @@ export async function centralizedThreadWorkerMain(
               ptrWidth,
               registry: threadActivationRegistry,
               broker: threadExceptionBroker,
+              onFailure: importFailures.trap,
               provider: () => {
                 if (!threadExceptionProvider) {
                   throw new Error(
@@ -5841,8 +6518,9 @@ export async function centralizedThreadWorkerMain(
           }
         : undefined;
     const importObject = buildImportObject(
+      importFailures,
       module,
-      memory,
+      physicalMemory,
       kernelImports,
       channelOffset,
       threadDlopenSupport.imports,
@@ -5860,7 +6538,10 @@ export async function centralizedThreadWorkerMain(
         } satisfies WorkerToHostMessage);
       },
       threadForkEnvImports,
-      threadDlopenSupport.extensionImports,
+      {
+        ...threadDlopenSupport.extensionImports,
+        ...threadCoordinator?.forkTablesImports(),
+      },
     );
     const routedThreadImportObject = threadHostImportRuntime
       ? threadHostImportRuntime.routeImportObject(
@@ -5868,17 +6549,19 @@ export async function centralizedThreadWorkerMain(
           importObject,
         )
       : importObject;
+    const guardedThreadImports = grouped ? grouped.imports(routedThreadImportObject, channelOffset, importFailures) : routedThreadImportObject;
     const threadMainImportedState =
       threadImportedStateCapture?.prepareActivation(
         0,
         module,
-        routedThreadImportObject,
+        guardedThreadImports,
       );
     const threadInstanceImports = (threadMainImportedState?.imports ??
-      routedThreadImportObject) as WebAssembly.Imports;
+      guardedThreadImports) as WebAssembly.Imports;
     const instance = new WebAssembly.Instance(module, threadInstanceImports);
     noteProcessMemoryInstance(instance);
     threadInstance = instance;
+    grouped?.bind(instance, 2);
     threadMainImportedState?.complete(instance);
     if (
       hasForkInstrumentation &&
@@ -5893,7 +6576,7 @@ export async function centralizedThreadWorkerMain(
           `pid=${pid} tid=${tid}: fork module is missing thread bootstrap`,
         );
       }
-      threadExceptionProvider = forkExceptionProviderFromInstance(0, instance);
+      threadExceptionProvider = forkExceptionProviderFromInstance(0, instance, importFailures.trap);
       threadProcessContinuation.registerActivation(
         forkActivationRegistrationFromInstance({
           activationId: 0,
@@ -5950,7 +6633,7 @@ export async function centralizedThreadWorkerMain(
       const align = instance.exports.__tls_align;
       if (
         !Number.isSafeInteger(tlsOffset + tlsByteLength)
-        || tlsByteLength < 0 || tlsOffset + tlsByteLength > memory.buffer.byteLength
+        || tlsByteLength < 0 || tlsOffset + tlsByteLength > processMemoryByteLength(memory)
         || (size instanceof WebAssembly.Global && Number(size.value) > tlsByteLength)
         || (align instanceof WebAssembly.Global && tlsOffset % Number(align.value) !== 0)
       ) {
@@ -6022,6 +6705,10 @@ export async function centralizedThreadWorkerMain(
           "wpk_fork_resume_thread",
       );
     }
+    // WHY: clone success must not let the parent immediately exit while a
+    // published sibling is still asynchronously initializing its instance.
+    // This acknowledges TLS/table/channel setup, not terminal quiescence.
+    port.postMessage({ type: "thread_ready", pid, tid } satisfies WorkerToHostMessage);
     let result = 0;
     if (hasForkInstrumentation && threadProcessContinuation) {
       for (;;) {
@@ -6079,22 +6766,8 @@ export async function centralizedThreadWorkerMain(
     // parks this Worker forever; after slot reuse its stale atomic waiter can
     // steal the next pthread's first notify.
     if (kernelThreadExitStatus === null) {
-      const view = new DataView(memory.buffer);
-      const base = channelOffset;
-      view.setInt32(base + CH_SYSCALL, ABI_SYSCALLS.Exit, true);
-      view.setInt32(base + CH_ARGS, result ?? 0, true);
-      const i32 = new Int32Array(memory.buffer);
-      Atomics.store(i32, (base + CH_STATUS) / 4, CHANNEL_STATUS_PENDING);
-      Atomics.notify(i32, (base + CH_STATUS) / 4, 1);
-      // Wait for kernel to process the exit. The kernel completes the channel
-      // (CH_STATUS -> COMPLETE), which returns this Atomics.wait.
-      waitForChannelCompletion(i32, (base + CH_STATUS) / 4);
-      // Intentionally do NOT reset CH_STATUS back to IDLE here. A normal syscall
-      // resets to IDLE so the next syscall can set PENDING, but an exiting thread
-      // issues no further syscalls — the channel is torn down and the slot is
-      // re-zeroed when it is reclaimed for a future clone(). Writing here would be
-      // the thread's only post-exit touch of the channel, so omitting it removes
-      // any possibility of a late write landing on a reused slot's status word.
+      releaseThreadTls();
+      sendThreadExit(memory, channelOffset, result ?? 0, grouped?.wait32);
     }
 
     port.postMessage({
@@ -6103,49 +6776,67 @@ export async function centralizedThreadWorkerMain(
       tid,
     } satisfies WorkerToHostMessage);
   } catch (err) {
-    if (isExitedWorkerRetirement(memory, channelOffset)) {
-      clearWorkerRetirementMarker(memory, channelOffset);
-      return;
-    }
-    if (isExecRetirementTrap(err, memory, channelOffset)) {
-      clearWorkerRetirementMarker(memory, channelOffset);
-      port.postMessage({
-        type: "exec_retired",
-        pid,
-        tid,
-      } satisfies WorkerToHostMessage);
-      return;
-    }
-    if (kernelThreadExitStatus !== null && isWasmUnreachableTrap(err)) {
-      // The process can outlive this pthread. Release host-side replication
-      // locks, but do not run guest deallocators on its closed syscall channel.
+    const failure = importFailures.diagnostic;
+    try {
+      if (!failure) {
+        if (grouped?.stopRequested) {
+          threadExternrefTokens?.clear();
+          threadHostImportRuntime?.clear();
+          return;
+        }
+        if (isExitedWorkerRetirement(memory, channelOffset)) {
+          clearWorkerRetirementMarker(memory, channelOffset);
+          return;
+        }
+        if (isExecRetirementTrap(err, memory, channelOffset)) {
+          clearWorkerRetirementMarker(memory, channelOffset);
+          port.postMessage({
+            type: "exec_retired",
+            pid,
+            tid,
+          } satisfies WorkerToHostMessage);
+          return;
+        }
+        if (kernelThreadExitStatus !== null && isWasmUnreachableTrap(err)) {
+          // The process can outlive this pthread. Release host-side replication
+          // locks, but do not run guest deallocators on its closed syscall channel.
+          threadTableReplication?.abortActiveMutations();
+          releasePthreadForkLock();
+          threadExternrefTokens?.clear();
+          threadHostImportRuntime?.clear();
+          port.postMessage({
+            type: "thread_exit",
+            pid,
+            tid,
+          } satisfies WorkerToHostMessage);
+          return;
+        }
+      }
       threadTableReplication?.abortActiveMutations();
       releasePthreadForkLock();
+      try {
+        threadProcessContinuation?.clear();
+      } catch {
+        // Preserve the original worker failure after making transaction roots
+        // unreachable as far as the coordinator can.
+      }
       threadExternrefTokens?.clear();
       threadHostImportRuntime?.clear();
-      port.postMessage({
-        type: "thread_exit",
-        pid,
-        tid,
-      } satisfies WorkerToHostMessage);
-      return;
+    } catch (retirementError) {
+      if (!grouped?.stopRequested && !failure) throw retirementError;
+      threadExternrefTokens?.clear();
+      threadHostImportRuntime?.clear();
+      if (!failure) return;
     }
-    threadTableReplication?.abortActiveMutations();
-    releasePthreadForkLock();
-    try {
-      threadProcessContinuation?.clear();
-    } catch {
-      // Preserve the original worker failure after making transaction roots
-      // unreachable as far as the coordinator can.
-    }
-    threadExternrefTokens?.clear();
-    threadHostImportRuntime?.clear();
+    if (failure) err = failure.error;
     const message =
       err instanceof Error ? `${err.message}\n${err.stack ?? ""}` : String(err);
     port.postMessage({
       type: "error",
       pid,
       message: `Thread worker failed: ${message}`,
+      importFailureTrap: failure ? "unreachable" : undefined,
+      wasmIndirectCallTrap: failure ? undefined : observeWasmIndirectCallTrap(err),
     } satisfies WorkerToHostMessage);
   }
 }

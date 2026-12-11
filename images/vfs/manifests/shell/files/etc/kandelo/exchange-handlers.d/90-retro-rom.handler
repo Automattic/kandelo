@@ -1,0 +1,6 @@
+# A drop holding a NES, SNES, Mega Drive, Master System or Game Gear
+# ROM, whatever it is named: kept in ~/roms and played. Anything
+# else is saved to ~/Downloads, as the 99-save catch-all would.
+kind any
+max-bytes 16777216
+run /usr/libexec/kandelo/retro-load-rom

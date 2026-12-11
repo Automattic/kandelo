@@ -3,6 +3,7 @@
 //! DRM master. Moved out of `syscalls.rs`; the shared render-node ioctls
 //! (`handle_dri_ioctl`) and the open/close plumbing stay there.
 
+use wasm_posix_shared::ProcessMemoryAccess;
 use alloc::vec::Vec;
 
 use wasm_posix_shared::Errno;
@@ -52,8 +53,8 @@ pub(crate) fn probe_dri_properties(
     host: &mut dyn HostIO, pid: i32, count: usize, ids: u64, values: u64,
 ) -> Result<(), Errno> {
     if count != 0 {
-        probe_dri_process_pointer(host, pid, ids, count * 4)?;
-        probe_dri_process_pointer(host, pid, values, count * 8)?;
+        probe_dri_process_pointer(host, pid, ids, count * 4, ProcessMemoryAccess::Write)?;
+        probe_dri_process_pointer(host, pid, values, count * 8, ProcessMemoryAccess::Write)?;
     }
     Ok(())
 }
@@ -77,11 +78,12 @@ pub(crate) fn write_dri_properties(
     write_dri_u64s(host, pid, values_pointer, &values)
 }
 
-pub(crate) fn release_kms_fb(host: &mut dyn HostIO, pid: i32, fb_id: u32, bo_id: crate::dri::BoId) {
+/// Drop a removed framebuffer's BO reference. The host holds no record of
+/// a framebuffer, so this is the whole release.
+pub(crate) fn release_kms_fb(host: &mut dyn HostIO, pid: i32, bo_id: crate::dri::BoId) {
     if crate::dri::with_registry(|r| r.decref(bo_id)) == Some(0) {
         apply_dri_release_effect(pid, DriReleaseEffect::DestroyBo(bo_id), host);
     }
-    apply_dri_release_effect(pid, DriReleaseEffect::RemoveFramebuffer(fb_id), host);
 }
 
 /// Linux disables the CRTC that scans out a removed fb.
@@ -92,7 +94,7 @@ pub(crate) fn disable_crtc_scanning(fb_id: u32) {
 /// Check `commit` and, when it passes, apply it as a legacy update: it takes
 /// effect now and leaves no commit pending.
 fn legacy_commit(host: &mut dyn HostIO, pid: i32, mut commit: Commit) -> Result<(), Errno> {
-    commit.check(host, false)?;
+    commit.check(false)?;
     // A legacy update is a blocking commit: it waits for its planes'
     // implicit fences before taking effect, interruptibly (the host's retry
     // runs the call again).
@@ -280,7 +282,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             for &(pointer, capacity, ids) in &outputs {
                 let copied = ids.len().min(capacity as usize);
                 if copied != 0 {
-                    probe_dri_process_pointer(host, pid, pointer, copied * 4)?;
+                    probe_dri_process_pointer(host, pid, pointer, copied * 4, ProcessMemoryAccess::Write)?;
                 }
             }
             for &(pointer, capacity, ids) in &outputs {
@@ -361,11 +363,11 @@ pub(crate) fn handle_dri_card_ioctl_target(
                 return Err(Errno::ENOENT);
             }
             // Probing the connector refreshes its EDID, as fill_modes does.
-            kms::refresh_edid(host)?;
+            kms::refresh_edid()?;
             let props = kms::listed_properties(
                 kms::object_properties(kms::CONNECTOR_ID, DRM_MODE_OBJECT_CONNECTOR)?,
                 kms_state(proc, ofd_idx)?.atomic);
-            let modes = crate::dri::modes::connector_modes(host.kms_mode_info(1));
+            let modes = crate::dri::modes::connector_modes(kms::preferred_mode());
             let mode_count = modes.len() as u32;
             // Linux reports the available count on both calls, but copies
             // the list only if the caller supplied enough capacity. A resize
@@ -377,11 +379,12 @@ pub(crate) fn handle_dri_card_ioctl_target(
                         pid,
                         req.modes_ptr,
                         modes.len() * core::mem::size_of::<WpkDrmModeModeinfo>(),
+                        ProcessMemoryAccess::Write,
                     )
                 })
                 .transpose()?;
             let encoders_ptr = (req.count_encoders >= 1)
-                .then(|| probe_dri_process_pointer(host, pid, req.encoders_ptr, 4))
+                .then(|| probe_dri_process_pointer(host, pid, req.encoders_ptr, 4, ProcessMemoryAccess::Write))
                 .transpose()?;
             let property_count = props.len().min(req.count_props as usize);
             probe_dri_properties(host, pid, property_count, req.props_ptr, req.prop_values_ptr)?;
@@ -405,9 +408,9 @@ pub(crate) fn handle_dri_card_ioctl_target(
                     req.props_ptr, req.prop_values_ptr)?;
             }
             // The display's physical size is what a client derives its
-            // output scale (DPI) from; the host knows it, the kernel reports
-            // it here as a real connector does.
-            let (mm_width, mm_height) = host.kms_connector_mm(kms::CONNECTOR_ID);
+            // output scale (DPI) from; the host reports it with the display
+            // and the kernel reports it here as a real connector does.
+            let (mm_width, mm_height) = kms::connector_mm();
             let resp = WpkDrmModeGetConnector {
                 encoders_ptr: req.encoders_ptr,
                 modes_ptr: req.modes_ptr,
@@ -434,7 +437,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
         }
         DRM_IOCTL_MODE_ADDFB2 => {
             let mut req: WpkDrmModeFbCmd2 = read_dri_struct(buf)?;
-            req.fb_id = kms_add_framebuffer_target(proc, host, ofd_idx, &req,owned)?;
+            req.fb_id = kms_add_framebuffer_target(proc, ofd_idx, &req,owned)?;
             write_dri_struct(buf, req);
             Ok(())
         }
@@ -449,7 +452,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             kms::unregister_framebuffer(fb_id);
             apply_dri_release_effects(pid, cursor_effects, host);
             disable_crtc_scanning(fb_id);
-            release_kms_fb(host, pid, fb_id, fb.bo_id);
+            release_kms_fb(host, pid, fb.bo_id);
             Ok(())
         }
         DRM_IOCTL_MODE_CLOSEFB => {
@@ -464,12 +467,12 @@ pub(crate) fn handle_dri_card_ioctl_target(
             // A cursor retains its own immutable descriptor and BO hold;
             // CLOSEFB must leave an active cursor available to GETPLANE.
             if kms::crtc_fb() != fb_id {
-                release_kms_fb(host, pid, fb_id, fb.bo_id);
+                release_kms_fb(host, pid, fb.bo_id);
                 return Ok(());
             }
             let closed = kms::ClosedScanout { pid, fb_id, fb };
             if let Some(previous) = kms::replace_closed_scanout(Some(closed)) {
-                release_kms_fb(host, previous.pid, previous.fb_id, previous.fb.bo_id);
+                release_kms_fb(host, previous.pid, previous.fb.bo_id);
             }
             Ok(())
         }
@@ -535,7 +538,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
                 for binding in proof.bindings.iter_mut().flatten() {binding.offset=20;}
                 proof
             });
-            req.fb_id = kms_add_framebuffer_target(proc, host, ofd_idx, &fb2,converted.as_ref())?;
+            req.fb_id = kms_add_framebuffer_target(proc, ofd_idx, &fb2,converted.as_ref())?;
             write_dri_struct(buf, req);
             Ok(())
         }
@@ -601,7 +604,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
                         .get(&handle).ok_or(Errno::ENOENT)?;
                     if !crate::dri::with_registry(|r| r.get(bo_id).is_some_and(|bo|
                         bo.size >= u64::from(width) * u64::from(height) * 4
-                            && (bo.tier == crate::dri::BoTier::CpuShared
+                            && (!bo.tier.is_device_only()
                                 || (bo.bpp == 32 && bo.width == width && bo.height >= height))))
                     { return Err(Errno::EINVAL); }
                     Some(crate::ofd::KmsFb { bo_id, width, height,
@@ -655,12 +658,12 @@ pub(crate) fn handle_dri_card_ioctl_target(
                     req.fb_id
                 };
                 let fb = kms::framebuffer(fb_id).ok_or(Errno::ENOENT)?;
-                validate_kms_mode(host, &req.mode)?;
+                validate_kms_mode(&req.mode)?;
                 if !kms::PRIMARY_PLANE_FORMATS.contains(&fb.pixel_format) {
                     return Err(Errno::EINVAL);
                 }
-                // The panned viewport must lie inside the fb; the host then
-                // presents exactly that region (host_kms_set_fb).
+                // The panned viewport must lie inside the fb; the display
+                // then presents exactly that region.
                 check_crtc_viewport(&req.mode, req.x, req.y, &fb)?;
                 fb_found = Some(fb);
                 fb_id
@@ -674,7 +677,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             }
             if req.count_connectors > 0 {
                 let len = req.count_connectors as usize * 4;
-                let pointer = probe_dri_process_pointer(host, pid, req.set_connectors_ptr, len)?;
+                let pointer = probe_dri_process_pointer(host, pid, req.set_connectors_ptr, len, ProcessMemoryAccess::Read)?;
                 let mut ids = alloc::vec![0u8; len];
                 if host.proc_read_bytes(pid, pointer, &mut ids) < 0 {
                     return Err(Errno::EFAULT);
@@ -772,7 +775,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             commit.touch_plane(kms::PRIMARY_PLANE_ID);
             commit.primary.fb_id = req.fb_id;
             commit.primary.fb = Some(fb);
-            commit.check(host, wants_event)?;
+            commit.check(wants_event)?;
             // The previous flip's commit completes at the next vblank; until
             // then the CRTC is busy whichever file queued it.
             if commit.busy() {
@@ -839,7 +842,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
                 &[]
             };
             if !planes.is_empty() && req.count_planes as usize >= planes.len() {
-                let pointer = probe_dri_process_pointer(host, pid, req.plane_id_ptr, planes.len() * 4)?;
+                let pointer = probe_dri_process_pointer(host, pid, req.plane_id_ptr, planes.len() * 4, ProcessMemoryAccess::Write)?;
                 write_dri_u32s(host, pid, pointer, planes)?;
             }
             req.count_planes = planes.len() as u32;
@@ -855,7 +858,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
                 _ => return Err(Errno::ENOENT),
             };
             if req.count_format_types as usize >= formats.len() {
-                let pointer = probe_dri_process_pointer(host, pid, req.format_type_ptr, formats.len() * 4)?;
+                let pointer = probe_dri_process_pointer(host, pid, req.format_type_ptr, formats.len() * 4, ProcessMemoryAccess::Write)?;
                 write_dri_u32s(host, pid, pointer, formats)?;
             }
             req.crtc_id = if fb_id != 0 { kms::CRTC_ID } else { 0 };
@@ -874,7 +877,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             let props = kms::listed_properties(kms::object_properties(req.obj_id, req.obj_type)?,
                 kms_state(proc, ofd_idx)?.atomic);
             if req.obj_id == kms::CONNECTOR_ID {
-                kms::refresh_edid(host)?;
+                kms::refresh_edid()?;
             }
             if req.count_props > 0 && !props.is_empty() {
                 let ids = req.props_ptr;
@@ -895,10 +898,10 @@ pub(crate) fn handle_dri_card_ioctl_target(
                 _ => 0,
             };
             if copied != 0 {
-                probe_dri_process_pointer(host, pid, req.values_ptr, copied * 8)?;
+                probe_dri_process_pointer(host, pid, req.values_ptr, copied * 8, ProcessMemoryAccess::Write)?;
             }
             if enum_count != 0 {
-                probe_dri_process_pointer(host, pid, req.enum_blob_ptr, enum_count * 40)?;
+                probe_dri_process_pointer(host, pid, req.enum_blob_ptr, enum_count * 40, ProcessMemoryAccess::Write)?;
             }
             if copied > 0 {
                 let pointer = req.values_ptr;
@@ -934,7 +937,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             let mut req: WpkDrmModeGetBlob = read_dri_struct(buf)?;
             let data = kms::blob(req.blob_id).ok_or(Errno::ENOENT)?;
             if req.length as usize == data.len() && !data.is_empty() {
-                let pointer = probe_dri_process_pointer(host, pid, req.data, data.len())?;
+                let pointer = probe_dri_process_pointer(host, pid, req.data, data.len(), ProcessMemoryAccess::Write)?;
                 write_dri_bytes(host, pid, pointer, &data)?;
             }
             req.length = data.len() as u32;
@@ -953,7 +956,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             if length > kms::MAX_BLOB_BYTES {
                 return Err(Errno::ENOMEM);
             }
-            let pointer = probe_dri_process_pointer(host, pid, data_ptr, length)?;
+            let pointer = probe_dri_process_pointer(host, pid, data_ptr, length, ProcessMemoryAccess::Read)?;
             let mut data = alloc::vec![0u8; length];
             if host.proc_read_bytes(pid, pointer, &mut data) < 0 {
                 return Err(Errno::EFAULT);
@@ -1038,7 +1041,7 @@ pub(crate) fn handle_dri_card_ioctl_target(
             }
             if num_clips != 0 {
                 // struct drm_clip_rect is four u16s.
-                probe_dri_process_pointer(host, pid, clips, num_clips as usize * 8)?;
+                probe_dri_process_pointer(host, pid, clips, num_clips as usize * 8, ProcessMemoryAccess::Read)?;
             }
             Ok(())
         }
@@ -1141,22 +1144,13 @@ pub(crate) const KMS_MAX_FB_DIMENSION: u32 = 16384;
 ///
 /// Format modifiers keep Linux's unsupported-configuration errno (EINVAL):
 /// `DRM_CAP_ADDFB2_MODIFIERS` is 0, so `DRM_MODE_FB_MODIFIERS` is refused
-/// exactly as on a driver without modifier support. `offsets[0]` reaches
-/// the host scanout (`host_kms_addfb`), which reads the plane from it.
-pub(crate) fn kms_add_framebuffer(
-    proc: &mut Process,
-    host: &mut dyn HostIO,
-    ofd_idx: usize,
-    req: &wasm_posix_shared::dri::WpkDrmModeFbCmd2,
-) -> Result<u32, Errno> {
-    kms_add_framebuffer_target(proc,host,ofd_idx,req,None)
-}
+/// exactly as on a driver without modifier support. `offsets[0]` is where
+/// a CPU scanout reads the plane (the display record's `offset`).
 fn kms_add_framebuffer_target(
-    proc:&mut Process,host:&mut dyn HostIO,ofd_idx:usize,req:&wasm_posix_shared::dri::WpkDrmModeFbCmd2,
+    proc:&mut Process,ofd_idx:usize,req:&wasm_posix_shared::dri::WpkDrmModeFbCmd2,
     owned:Option<&crate::syscalls::OwnedDriOperands>,
 ) -> Result<u32, Errno> {
     use wasm_posix_shared::dri::*;
-    let pid = proc.pid as i32;
     if req.flags & !(DRM_MODE_FB_INTERLACED | DRM_MODE_FB_MODIFIERS) != 0
         || req.flags & DRM_MODE_FB_MODIFIERS != 0
         || !(1..=KMS_MAX_FB_DIMENSION).contains(&req.width)
@@ -1201,13 +1195,12 @@ fn kms_add_framebuffer_target(
     // inside the object.
     let min_size = u64::from(req.height - 1) * pitch + min_pitch + offset;
     // Reject before retaining backing or publishing an FB. A bad view must
-    // not reach a presenter as an internal GPU failure. A GPU-tier BO is a
-    // fixed native texture: its view must keep the allocation's row pitch
-    // and fit its extent.
-    // A GPU-tier BO is a native texture with no byte addressing, so its
-    // view starts at the texture origin.
+    // not reach a presenter as an internal GPU failure. A kgpu BO is fixed
+    // device storage: its view must keep the allocation's row pitch and fit
+    // its extent. It has no byte addressing, so its view starts at the
+    // storage's origin.
     if min_size > bo_size
-        || (tier == crate::dri::BoTier::GpuTexture
+        || (tier.is_device_only()
             && (offset != 0 || req.pitches[0] != bo_stride
                 || req.width > bo_width || req.height > bo_height))
     {
@@ -1234,16 +1227,9 @@ fn kms_add_framebuffer_target(
         id
     };
     crate::dri::with_registry(|r| r.incref(bo_id));
-    let rc = host.kms_addfb(pid, fb_id, bo_id, req.width, req.height, req.pixel_format,
-        req.pitches[0], req.offsets[0]);
-    if rc < 0 {
-        kms::unregister_framebuffer(fb_id);
-        if let Ok(kms) = kms_state_mut(proc, ofd_idx) {
-            kms.fbs.borrow_mut().remove(&fb_id);
-        }
-        let _ = crate::dri::with_registry(|r| r.decref(bo_id));
-        return Err(Errno::ENOMEM);
-    }
+    // The host is never told of a framebuffer: a kgpu display machine scans
+    // it out through display records naming its BO (Rust GPU slice 5 Task
+    // 8a), and the Rust GPU switch removed the host presenter.
     Ok(fb_id)
 }
 
@@ -1252,11 +1238,10 @@ fn kms_add_framebuffer_target(
 /// connector advertises, so any other timing is refused like a mode a
 /// driver cannot drive (EINVAL).
 pub(crate) fn validate_kms_mode(
-    host: &mut dyn HostIO,
     mode: &wasm_posix_shared::dri::WpkDrmModeModeinfo,
 ) -> Result<(), Errno> {
     atomic::umode_valid(mode)?;
-    atomic::connector_mode_valid(host, mode)
+    atomic::connector_mode_valid(mode)
 }
 
 /// `OBJ_SETPROPERTY` / `SETPROPERTY` on an atomic driver

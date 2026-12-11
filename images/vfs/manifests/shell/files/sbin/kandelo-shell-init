@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+if [ -x /usr/sbin/syslogd ] && [ ! -e /run/syslogd.pid ]; then
+  /usr/sbin/syslogd -s || echo 'kandelo: the system log daemon failed to start' >&2
+fi
+exec /bin/login -p -f maker

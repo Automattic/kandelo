@@ -10,6 +10,7 @@ import {
   followShellOutput,
   dockActionProgress,
   runDemoDockAction,
+  shellCommandEchoed,
   shellPromptReturned,
   type DockActionPhase,
 } from "../src/demo-dock-action";
@@ -100,9 +101,13 @@ describe("image-owned dock actions", () => {
 });
 
 describe("runDemoDockAction", () => {
+  // These actions draw on the framebuffer (the default), so no
+  // terminal-backend check applies (the KMS path is in
+  // machine-display.test.ts).
+  const BASE_HOST = {};
   it("does not interrupt TTY1 for an activity without its own stop handler", async () => {
     const interruptShellForeground = vi.fn(async () => {});
-    const host = { interruptShellForeground } as unknown as KernelHost;
+    const host = { ...BASE_HOST, interruptShellForeground } as unknown as KernelHost;
     await expect(runDemoDockAction(host, ACTION, { terminalPath: "/dev/pts/3" })).rejects.toThrow("requires its own stop handler");
     expect(interruptShellForeground).not.toHaveBeenCalled();
   });
@@ -110,7 +115,7 @@ describe("runDemoDockAction", () => {
   it("follows the selected activity's terminal instead of TTY1", async () => {
     const close = vi.fn();
     const attachPty = vi.fn(async () => ({ onData: () => () => {}, close }));
-    const host = { attachPty } as unknown as KernelHost;
+    const host = { ...BASE_HOST, attachPty } as unknown as KernelHost;
     const stop = await followShellOutput(host, () => {}, "/dev/pts/3");
     expect(attachPty).toHaveBeenCalledWith("/dev/pts/3");
     stop();
@@ -118,13 +123,13 @@ describe("runDemoDockAction", () => {
   });
   it("keeps a menu command in the activity's owned terminal", async () => {
     const dispatchShellCommand = vi.fn(async () => {});
-    const host = { dispatchShellCommand } as unknown as KernelHost;
+    const host = { ...BASE_HOST, dispatchShellCommand } as unknown as KernelHost;
     await runDemoDockAction(host, ACTION, { terminalPath: "/dev/pts/3", stop: async () => {} });
     expect(dispatchShellCommand).toHaveBeenCalledWith(ACTION.restart, expect.objectContaining({ path: "/dev/pts/3" }));
   });
   it("interrupts the foreground program before dispatching the restart", async () => {
     const calls: string[] = [];
-    const host = {
+    const host = { ...BASE_HOST,
       interruptShellForeground: vi.fn(async () => { calls.push("interrupt"); }),
       dispatchShellCommand: vi.fn(async (command: string, opts) => {
         await opts?.beforeWrite?.();
@@ -143,7 +148,7 @@ describe("runDemoDockAction", () => {
     // A raw-mode terminal program takes Ctrl+C as a key, so the display
     // pane ends its device owner itself.
     const calls: string[] = [];
-    const host = {
+    const host = { ...BASE_HOST,
       interruptShellForeground: vi.fn(async () => { calls.push("interrupt"); }),
       dispatchShellCommand: vi.fn(async (command: string, opts) => {
         await opts?.beforeWrite?.();
@@ -158,7 +163,7 @@ describe("runDemoDockAction", () => {
 
   it("does not dispatch when the foreground program never exits", async () => {
     const dispatchShellCommand = vi.fn(async () => {});
-    const host = {
+    const host = { ...BASE_HOST,
       interruptShellForeground: vi.fn(async () => {
         throw new Error("the foreground program did not exit");
       }),
@@ -171,7 +176,7 @@ describe("runDemoDockAction", () => {
 
   it("passes the stop timeout through to the interrupt", async () => {
     const interruptShellForeground = vi.fn(async () => {});
-    const host = {
+    const host = { ...BASE_HOST,
       interruptShellForeground,
       dispatchShellCommand: vi.fn(async () => {}),
     } as unknown as KernelHost;
@@ -227,6 +232,15 @@ describe("dock action progress", () => {
     expect(shellPromptReturned("kandelo$ ")).toBe(false);
     expect(shellPromptReturned("\x1b[?2004hkandelo$ ")).toBe(false);
     expect(shellPromptReturned("ndelo$ /usr/bin/play\r\nkandelo$ ")).toBe(true);
+  });
+
+  it("waits for the replacement command echo before trusting a new prompt", () => {
+    const command = "/usr/bin/scummvm-play mystery-house";
+    const delayedPrompt = "\r\n\x1b[?2004hmaker@localhost:~$ ";
+    expect(shellPromptReturned(delayedPrompt)).toBe(true);
+    expect(shellCommandEchoed(delayedPrompt, command)).toBe(false);
+    expect(shellCommandEchoed(delayedPrompt + command, command)).toBe(false);
+    expect(shellCommandEchoed(delayedPrompt + command + "\r\n", command)).toBe(true);
   });
 
   it("does not mistake curl's progress bar for a root prompt", () => {

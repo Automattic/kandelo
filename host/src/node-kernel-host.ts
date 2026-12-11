@@ -1,7 +1,20 @@
+import { startLinuxService, type LinuxService } from "./linux/broker";
+import type { LinuxOptions } from "./linux/engine";
+import { nodeLinuxEngine } from "./linux/node-engine";
+import { startLinuxWorkerService } from "./linux/worker-service";
+import { validateMemoryGroupUsage, type MemoryGroupUsage } from './memory-group-usage';
+import type { TrustedMemoryGroupOptions } from './grouped-session-runtime';
 import { deliverProcessGenerationEvent, type ProcessGenerationEvent } from "./process-generation-observation";
 export type { ProcessGenerationEvent } from "./process-generation-observation";
 import { DEFAULT_KERNEL_MAX_PAGES } from "./constants";
 import { ExchangeController, exchangeByteLimit } from "./exchange-controller";
+import {
+  HostTcpServiceEndpoint,
+  parseHostTcpServiceAddress,
+  validHostTcpServicePort,
+  type HostTcpConnection,
+  type HostTcpService,
+} from "./networking/host-tcp-service";
 import type { RemoteSegmentInit, RemoteSegmentPeer } from "./networking/remote-segment-port";
 import type { RemoteSessionSnapshot } from "./networking/remote-segment-runtime";
 import { assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES, vfsPathIsWithin } from "./vfs/vfs";
@@ -27,7 +40,9 @@ import type { OpfsImageIntegrity } from "./vfs/opfs-image-reader";
 import type { ImageBuildDeterminism } from "./types";
 import { snapshotPersistentImageReadBinding, type PersistentImageReadBinding } from "./vfs/image-integrity";
 import type { WasmModuleCacheStats } from "./wasm-module-cache";
-import { readFileSync } from "node:fs";
+import type { GpuDeviceState, KgpuHostStatus } from "./kgpu/kgpu-host";
+import type { KmsDisplayGrid, KmsDisplayReportResult } from "./kernel";
+import { existsSync, readFileSync } from "node:fs";
 import { join, dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { pathToFileURL } from "node:url";
@@ -67,6 +82,7 @@ import {
 } from "./constants";
 import type { MountSpec } from "./vfs/default-mounts";
 import type { VfsDirEntrySnapshot, VfsPathStat } from "./vfs/vfs";
+import { projectGuestTree } from "./vfs/guest-tree-projection";
 import { awaitGracefulKernelRealmDestroyOutcome, PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS } from "./kernel-realm-destroy";
 import { FILE_MODES } from "./generated/abi";
 import {
@@ -79,6 +95,11 @@ import type { InputEvent, InputSource } from "./input/input-source";
 import { batchBySynReport } from "./input/input-batch";
 import { selectKernelMaxPages, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
 import type { ForkAddressSpaceCopy } from "./process-memory";
+import {
+  SdkToolDelegationService,
+  validateSdkToolDelegationOptions,
+  type SdkToolDelegationOptions,
+} from "./sdk-tool-delegation";
 
 export type { HttpRequest, HttpResponse };
 
@@ -97,12 +118,31 @@ const DEFAULT_SSL_ENV = [
 ] as const;
 
 export interface NodeKernelHostOptions {
+  /** Experimental opt-in for compatible trusted memory-group artifacts only. */
+  experimentalMemoryGroup?: TrustedMemoryGroupOptions;
+  /**
+   * A module URL whose `createWebGL2Context()` returns `{ gl, canvas }`: the
+   * WebGL 2 renderer of the kgpu GPU worker. Node has no WebGL 2 of its own,
+   * so without one the machine has no renderer and kgpu context creation
+   * answers ENODEV.
+   */
+  kgpuWebGL2Factory?: string;
+  /**
+   * Every machine is a kgpu display machine (the Rust GPU switch): KMS
+   * presents through the GPU worker's presenter. This port, if given,
+   * receives the presenter's frames (Task 8b) for an
+   * `attachKgpuDisplaySink`; without it each frame is acknowledged as soon
+   * as it is drawn.
+   */
+  displayPort?: MessagePort;
   /** Worker-owned remote UDP segment; a joiner transfers its native peer port. */
   remoteNetwork?: RemoteSegmentInit;
   /** Opt-in fixed-size image-file overwrites journaled at this absolute path. */
   experimentalFixedPersistencePath?: string;
   /** Opt-in resizable image-file persistence at this absolute journal path. */
   experimentalResizablePersistencePath?: string;
+  kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   /** Maximum concurrent workers (default: 4) */
   maxWorkers?: number;
@@ -166,6 +206,11 @@ export interface NodeKernelHostOptions {
   onStderr?: (pid: number, data: Uint8Array) => void;
   /** Called for host-runtime diagnostics that are not guest stderr. */
   onHostDiagnostic?: (diagnostic: HostDiagnostic) => void;
+  /**
+   * The kgpu device's state after a reset (Rust GPU slice 6 ruling H9).
+   * Mirrors `BrowserKernelOptions.onGpuDeviceState`.
+   */
+  onGpuDeviceState?: (state: GpuDeviceState) => void;
   /** Called as lazy VFS files or trees are fetched on demand. */
   onLazyDownload?: (event: LazyDownloadEvent) => void;
   /** Called when a process writes PTY output */
@@ -181,8 +226,8 @@ export interface NodeKernelHostOptions {
   /**
    * Opt in to mount-based VFS for this kernel boot.
    *
-   *   - `"default"` — load `<repoRoot>/host/wasm/rootfs.vfs.zst`, falling back
-   *     to the resolver-managed `programs/rootfs.vfs.zst` artifact, and apply
+   *   - `"default"` — load `<repoRoot>/host/wasm/rootfs.kandelo-disk`, falling back
+   *     to the resolver-managed `programs/rootfs.kandelo-disk` artifact, and apply
    *     `DEFAULT_MOUNT_SPEC` via `resolveForNode`. The kernel parses the
    *     image and serves `/` and the scratch mounts (`/tmp` etc.) itself;
    *     the worker's `VirtualPlatformIO` holds only host-backed mounts
@@ -203,8 +248,20 @@ export interface NodeKernelHostOptions {
    * shared URL, or image file.
    */
   exchange?: { activation?: "on-demand" | "off" };
+  /** Enable the guest-local linux-run service. No Linux instance starts until use. */
+  linux?: boolean | LinuxOptions;
+  /**
+   * Run the listed guest SDK programs (compiler, linker, archiver, symbol
+   * lister) as the build machine's native SDK tool when every path they use
+   * is on a host-backed `extraMounts` entry. Off by default; Node only. A
+   * delegated tool acts with this process's permissions on those mounts.
+   * See docs/sdk-guide.md, "Running SDK tools natively".
+   */
+  sdkToolDelegation?: SdkToolDelegationOptions;
   /** Absolute path to a decoded, quiescent VFSI image read in bounded pages. */
   rootfsImageFile?: string;
+  /** Identity of an explicitly selected disposable KIFS v3 volume at rootfsImageFile. */
+  experimentalKifsV3Identity?: string;
   /** Optional chunk hashes from a verified staged image. */
   rootfsImageIntegrity?: OpfsImageIntegrity;
   rootfsPersistentImageBinding?: PersistentImageReadBinding;
@@ -241,6 +298,17 @@ export interface NodeKernelHostOptions {
     uid?: number;
     /** Virtual group for existing host-backed mount entries. Defaults to root. */
     gid?: number;
+    /**
+     * When `hostPath` does not exist, create it before boot from the image's
+     * directory at `mountPoint`, so the tree the image holds there is served
+     * from the host instead (for example, so SDK tool delegation reaches it).
+     * Every entry must be owned by `uid`/`gid`; set-ID bits, devices, FIFOs
+     * and sockets are refused. The parent of `hostPath` must exist, and
+     * must be case-sensitive if the tree has names that differ only in case.
+     * An existing `hostPath` is mounted as it is. See docs/sdk-guide.md,
+     * "Compiling against files in the image".
+     */
+    seedFromImage?: boolean;
   }>;
   /**
    * Seed an existing per-boot scratch mount from an absolute, quiescent host
@@ -255,6 +323,8 @@ export interface NodeKernelHostOptions {
 }
 
 export interface SpawnOptions {
+  /** Explicit SDK variant selection; descendants inherit kernel group membership. */
+  executionBackend?: "ordinary" | "memory-group";
   /** Own this process and its descendants as one cancellable command family. */
   ownedJob?: { id: string; timeoutMs: number };
   env?: string[];
@@ -292,6 +362,8 @@ export class NodeKernelHost {
   private shuttingDown = false;
   private persistenceShutdownFailure: string | null = null;
   private initialized = false;
+  private linuxService?: Promise<LinuxService>;
+  private sdkToolDelegation?: Promise<SdkToolDelegationService>;
   private pendingRequests = new Map<number, { resolve: (val: any) => void; reject: (err: Error) => void }>();
   private exitResolvers = new Map<number, {
     resolve: (status: number) => void;
@@ -336,6 +408,9 @@ export class NodeKernelHost {
     }
     if (this.options.rootfsImageFile !== undefined && this.options.rootfsImage !== undefined) {
       throw new Error("rootfs image cannot have both file and in-memory sources");
+    }
+    if (this.options.sdkToolDelegation !== undefined) {
+      validateSdkToolDelegationOptions(this.options.sdkToolDelegation);
     }
     if (this.options.rootfsImageFile !== undefined && !isAbsolute(this.options.rootfsImageFile)) {
       throw new Error("rootfs image file path must be absolute");
@@ -409,11 +484,13 @@ export class NodeKernelHost {
       throw new Error("sessionSeedTrees requires rootfsImage");
     }
 
+    await this.seedMountsFromImage(wasmBytes);
+
     if (this.processGenerationRealm === Number.MAX_SAFE_INTEGER) {
       throw new RangeError("process observation realm space exhausted");
     }
     const observationRealm = ++this.processGenerationRealm;
-    this.worker = spawnKernelWorkerThread();
+    this.worker = spawnHostWorkerThread();
     this.ownedJobLifetime = createOwnedJobLifetime();
     const jobLifetime = this.ownedJobLifetime;
     const worker = this.worker;
@@ -539,6 +616,9 @@ export class NodeKernelHost {
           remoteNetwork: this.options.remoteNetwork,
           kernelWasmBytes: wasmBytes,
           config: {
+            experimentalMemoryGroup: this.options.experimentalMemoryGroup === undefined ? undefined : { ...this.options.experimentalMemoryGroup },
+            kgpuWebGL2Factory: this.options.kgpuWebGL2Factory,
+            ...(this.options.displayPort === undefined ? {} : { displayPort: this.options.displayPort }),
             maxWorkers,
             maxPages,
             rootfsMetadataBytes: selectRootfsMetadataBytes(this.options.rootfsMetadataBytes, this.options.kernelMaxPages),
@@ -559,6 +639,7 @@ export class NodeKernelHost {
           },
           rootfsImage: rootfsImage ?? undefined,
           rootfsImageFile: this.options.rootfsImageFile,
+          experimentalKifsV3Identity: this.options.experimentalKifsV3Identity,
           rootfsImageIntegrity: this.options.rootfsImageIntegrity,
           rootfsPersistentImageBinding: persistentImageBinding,
           rootfsMountSpec: this.options.rootfsMountSpec === undefined
@@ -566,12 +647,14 @@ export class NodeKernelHost {
             : this.options.rootfsMountSpec.map((mount) => ({ ...mount })),
           experimentalFixedPersistencePath: this.options.experimentalFixedPersistencePath,
           experimentalResizablePersistencePath: this.options.experimentalResizablePersistencePath,
+          kifsUpgradeProfile: this.options.kifsUpgradeProfile,
+          journalEnabled: this.options.journalEnabled,
           requireExistingRootfsPersistence: this.options.requireExistingRootfsPersistence,
           rootfsLazyUrlBase: this.options.rootfsLazyUrlBase,
           rootfsLazyAssetDirectory: this.options.rootfsLazyAssetDirectory,
           rootfsLazyAssets,
           rootfsLazyAssetSources,
-          extraMounts: this.options.extraMounts,
+          extraMounts: this.options.extraMounts?.map(({ seedFromImage: _seed, ...mount }) => mount),
           sessionSeedTrees,
           enableTcpNetwork: this.options.enableTcpNetwork,
           offlineEgressLink: this.options.offlineEgressLink,
@@ -584,16 +667,47 @@ export class NodeKernelHost {
             (asset) => asset.bytes.buffer as ArrayBuffer,
           ),
         ];
+        if (this.options.displayPort !== undefined) {
+          transfer.push(this.options.displayPort as unknown as import("node:worker_threads").MessagePort);
+        }
         this.worker.postMessage(initMsg, transfer);
       });
+      this.initialized = true;
+      const linux = this.options.linux;
+      if (linux) {
+        const settings = linux === true ? {} : linux;
+        if (settings.engine) {
+          this.linuxService = startLinuxService(settings, nodeLinuxEngine,
+            (address, port, accept) => this.serveHostTcp(address, port, accept));
+        } else {
+          const worker = spawnHostWorkerThread("node-linux-worker-entry");
+          this.linuxService = startLinuxWorkerService({
+            initialize: (data, ports) => worker.postMessage(data, ports as unknown as Transferable[]),
+            onFailure: fail => {
+              worker.once("error", fail);
+              worker.once("exit", code => fail(new Error(`The Linux worker exited with status ${code}`)));
+            },
+            terminate: async () => { await worker.terminate(); },
+          }, settings, (address, port, socket) => this.registerHostTcpService(
+            address, port, socket,
+          ), this.options.offlineEgressLink ? undefined : {});
+        }
+        await this.linuxService;
+      }
+      const delegation = this.options.sdkToolDelegation;
+      if (delegation) {
+        this.sdkToolDelegation = SdkToolDelegationService.start(this, delegation, this.options.extraMounts ?? []);
+        await this.sdkToolDelegation;
+      }
     } catch (error) {
       // WHY: a worker that rejected initialization owns no usable kernel and
       // must not remain alive as a half-initialized hidden resource.
+      this.linuxService = undefined;
+      this.sdkToolDelegation = undefined;
       this.kernelWorkerExitExpected = true;
       await this.terminateWorker().catch(() => {});
       throw error;
     }
-    this.initialized = true;
   }
 
   /**
@@ -636,6 +750,7 @@ export class NodeKernelHost {
     const pid = await this.request(requestId, {
       type: "spawn",
       ownedJob: options?.ownedJob,
+      executionBackend: options?.executionBackend,
       requestId,
       ...program,
       // Avoid forwarding externally compiled WebAssembly.Module objects through
@@ -794,36 +909,23 @@ export class NodeKernelHost {
   }
 
   /**
-   * Hand an `OffscreenCanvas` to the kernel worker as the scanout
-   * target for KMS CRTC `crtcId`. Mirrors `BrowserKernel.kmsAttachCanvas`.
-   *
-   * Under Node, `OffscreenCanvas` is only available when the host wires
-   * a polyfill (none ships with kandelo). Without one, the worker's
-   * `attachKmsCanvas` is a no-op and only `kmsAttachStats` is useful.
-   */
-  kmsAttachCanvas(
-    crtcId: number,
-    canvas: OffscreenCanvas,
-    stats?: SharedArrayBuffer,
-    opts?: { mode?: "auto" | "2d" | "webgl2" | "webgl2-scanout"; cursorCanvas?: OffscreenCanvas },
-  ): void {
-    this.sendToWorker({ type: "kms_attach_canvas", crtcId, canvas, stats, opts });
-  }
-
-  /**
-   * Report the CRTC canvas's current display size in device pixels.
-   * Mirrors `BrowserKernel.kmsSetDisplaySize`. Feeds the virtual
-   * connector's PREFERRED mode (so mode-picking clients see it) and, when
-   * an OffscreenCanvas polyfill provides a real canvas, the
-   * `webgl2-scanout` presenter's drawing-buffer size.
+   * Report the display a CRTC is shown on. Mirrors
+   * `BrowserKernel.kmsSetDisplaySize`: the kernel derives the connector's
+   * PREFERRED mode (so mode-picking clients see it) and, when an
+   * OffscreenCanvas polyfill provides a real canvas, the `webgl2-scanout`
+   * presenter draws at the resolved display size.
    */
   kmsSetDisplaySize(
     crtcId: number,
     width: number,
     height: number,
     physicalMm?: { width: number; height: number },
-  ): void {
-    this.sendToWorker({ type: "kms_set_display_size", crtcId, width, height, physicalMm });
+    grid?: KmsDisplayGrid,
+  ): Promise<KmsDisplayReportResult | undefined> {
+    const requestId = this._nextRequestId++;
+    return this.request(requestId, {
+      type: "kms_set_display_size", crtcId, width, height, physicalMm, grid, requestId,
+    });
   }
 
   /**
@@ -969,6 +1071,17 @@ export class NodeKernelHost {
     return result;
   }
 
+  /** Read independent admission/backing counters for this machine's opted-in
+   * group. Null means no group has been created; this never reserves memory.
+   * Physical extent is capacity, not resident memory or per-process usage.
+   * Rejects with EAGAIN if the guest allocator is busy; callers may retry. */
+  async getMemoryGroupUsage(): Promise<MemoryGroupUsage | null> {
+    const requestId = this._nextRequestId++;
+    return validateMemoryGroupUsage(await this.request(requestId, {
+      type: "get_memory_group_usage", requestId,
+    }));
+  }
+
   async getStorageMetadataMemoryUsage(): Promise<StorageMemoryUsage> {
     const requestId = this._nextRequestId++;
     return validateStorageMemoryUsage(await this.request(requestId, {
@@ -987,6 +1100,29 @@ export class NodeKernelHost {
       type: "get_wasm_module_cache_stats",
       requestId,
     }) as WasmModuleCacheStats;
+  }
+
+  /**
+   * Start a new kgpu GPU worker after a device reset, and set the renderer
+   * again once it is ready. The kernel restarts the device by itself after
+   * a reset unless its restart limit (three resets in 60 s) was reached;
+   * this is the manual restart after that. Nothing without a renderer.
+   * Mirrors `BrowserKernel.restartGpu`.
+   */
+  async restartGpu(): Promise<void> {
+    const requestId = this._nextRequestId++;
+    await this.request(requestId, { type: "restart_gpu", requestId });
+  }
+
+  /**
+   * The kernel worker's kgpu GPU host counters: its state, how many GPU
+   * workers it started and how many device resets it made; `null` on a
+   * machine without one. Inspection only. Mirrors
+   * `BrowserKernel.getGpuStatus`.
+   */
+  async getGpuStatus(): Promise<KgpuHostStatus | null> {
+    const requestId = this._nextRequestId++;
+    return await this.request(requestId, { type: "get_gpu_status", requestId }) as KgpuHostStatus | null;
   }
 
   /**
@@ -1162,6 +1298,49 @@ export class NodeKernelHost {
     return result;
   }
 
+  /**
+   * Create each missing `seedFromImage` mount's host directory from the
+   * image, read through a machine of its own that boots the same image with
+   * no mounts and is gone before this machine starts.
+   */
+  private async seedMountsFromImage(kernelWasmBytes: ArrayBuffer): Promise<void> {
+    const missing = (this.options.extraMounts ?? []).filter(
+      (mount) => mount.seedFromImage === true && !existsSync(mount.hostPath),
+    );
+    if (missing.length === 0) return;
+    const options = this.options;
+    if (options.rootfsImage === undefined && options.rootfsImageFile === undefined) {
+      throw new Error("seedFromImage requires rootfsImage or rootfsImageFile");
+    }
+    if (options.rootfsPersistentImageBinding !== undefined
+      || options.experimentalFixedPersistencePath !== undefined
+      || options.experimentalResizablePersistencePath !== undefined) {
+      throw new Error("seedFromImage cannot read a persistent image: a second machine would share its storage");
+    }
+    const reader = new NodeKernelHost({
+      rootfsImage: options.rootfsImage,
+      rootfsImageFile: options.rootfsImageFile,
+      rootfsImageIntegrity: options.rootfsImageIntegrity,
+      rootfsMountSpec: options.rootfsMountSpec,
+      rootfsLazyUrlBase: options.rootfsLazyUrlBase,
+      rootfsLazyAssetDirectory: options.rootfsLazyAssetDirectory,
+      rootfsLazyAssets: options.rootfsLazyAssets,
+      rootfsLazyAssetSources: options.rootfsLazyAssetSources,
+      rootfsMetadataBytes: options.rootfsMetadataBytes,
+      maxVfsFileReadBytes: options.maxVfsFileReadBytes,
+      kernelMaxPages: options.kernelMaxPages,
+      exchange: { activation: "off" },
+    });
+    try {
+      await reader.init(kernelWasmBytes);
+      for (const mount of missing) {
+        await projectGuestTree(reader, mount.mountPoint, mount.hostPath, { uid: mount.uid ?? 0, gid: mount.gid ?? 0 });
+      }
+    } finally {
+      await reader.destroy();
+    }
+  }
+
   async readFileRangeFromVfs(path: string, offset: number, length: number): Promise<Uint8Array | null> {
     assertVfsFileRange(offset, length);
     if (!this.initialized) throw new Error("VFS read requires an initialized kernel");
@@ -1195,6 +1374,12 @@ export class NodeKernelHost {
       path,
     });
     return (result as VfsDirEntrySnapshot[] | null) ?? null;
+  }
+
+  /** Configured memory of active and starting Linux instances, in bytes. */
+  async getLinuxMemoryUsage(): Promise<{ instances: number; configuredBytes: number } | null> {
+    const service = await this.linuxService;
+    return service?.memoryUsage() ?? null;
   }
 
   /**
@@ -1340,6 +1525,15 @@ export class NodeKernelHost {
 
   /** Write a quiescent snapshot to a new staging path without buffering its bytes in JS. */
   async exportRootfsImageToFile(path: string): Promise<OpfsImageIntegrity> {
+    return this.#exportRootfsFile(path);
+  }
+
+  /** Save a portable VFS image of the live root filesystem to a new path. */
+  async exportBootableImage(path: string): Promise<OpfsImageIntegrity> {
+    return this.#exportRootfsFile(path, true);
+  }
+
+  async #exportRootfsFile(path: string, portable?: true): Promise<OpfsImageIntegrity> {
     if (!this.initialized) {
       throw new Error("rootfs export requires an initialized kernel");
     }
@@ -1348,6 +1542,7 @@ export class NodeKernelHost {
       type: "export_rootfs_image_to_file",
       requestId,
       path,
+      ...(portable ? { portable } : {}),
     });
     if (!isStagedRootfsImageIntegrity(result)) {
       throw new Error("kernel worker returned invalid rootfs image integrity");
@@ -1391,6 +1586,46 @@ export class NodeKernelHost {
     }
   }
 
+  /**
+   * Answer this machine's guest TCP connects to `address`:`port` in this
+   * thread, like QEMU's `guestfwd` (networking/host-tcp-service.ts). Each
+   * connection reaches `onConnection` as Web streams. Only this machine's
+   * guests can reach the service, never a network session's members.
+   */
+  async serveHostTcp(
+    address: string,
+    port: number,
+    onConnection: (connection: HostTcpConnection) => void,
+  ): Promise<HostTcpService> {
+    const addr = parseHostTcpServiceAddress(address);
+    if (!validHostTcpServicePort(port)) throw new Error(`invalid host TCP service port: ${port}`);
+    const { port1, port2 } = new MessageChannel();
+    const service = new HostTcpServiceEndpoint(addr, port, port1, onConnection);
+    try {
+      await this.registerHostTcpService(address, port, port2);
+    } catch (error) {
+      service.close();
+      throw error;
+    }
+    return service;
+  }
+
+  private async registerHostTcpService(
+    address: string, port: number, servicePort: MessagePort,
+  ): Promise<void> {
+    const addr = parseHostTcpServiceAddress(address);
+    if (!validHostTcpServicePort(port)) throw new Error(`invalid host TCP service port: ${port}`);
+    const requestId = this._nextRequestId++;
+    try {
+      await this.request(requestId, {
+        type: "host_tcp_service_add", requestId, address: Array.from(addr), port, servicePort,
+      }, [servicePort as unknown as import("node:worker_threads").MessagePort]);
+    } catch (error) {
+      this.pendingRequests.delete(requestId);
+      throw error;
+    }
+  }
+
   /** Leave the session. Its address disappears and its streams reset. */
   async leaveRemoteNetwork(): Promise<void> {
     const requestId = this._nextRequestId++;
@@ -1407,6 +1642,13 @@ export class NodeKernelHost {
     this.attachedInputSource = null;
     if (!this.workerStarted) return;
     this.shuttingDown = true;
+    await this.linuxService?.then((service) => service.close()).catch((error: unknown) => {
+      console.warn("Linux service shutdown failed", error);
+    });
+    this.linuxService = undefined;
+    // Native tools still running for guests end with the machine.
+    await this.sdkToolDelegation?.then((service) => service.close()).catch(() => {});
+    this.sdkToolDelegation = undefined;
     let gracefulDetachFailure: string | undefined;
     this.kernelWorkerExitExpected = true;
     if (this.initialized && this.kernelFatalError === null) {
@@ -1499,6 +1741,7 @@ export class NodeKernelHost {
   private failKernelHost(error: Error): void {
     if (this.kernelFatalError !== null) return;
     this.kernelFatalError = error;
+    void this.linuxService?.then((service) => service.close()).catch(() => {});
     for (const { reject } of this.pendingRequests.values()) reject(error);
     this.pendingRequests.clear();
     for (const { reject } of this.exitResolvers.values()) reject(error);
@@ -1598,6 +1841,13 @@ export class NodeKernelHost {
       case "stderr":
         this.options.onStderr?.(msg.pid, msg.data);
         break;
+      case "gpu_device_state":
+        try {
+          this.options.onGpuDeviceState?.({ ...msg.state });
+        } catch (callbackError) {
+          console.error("[NodeKernelHost] onGpuDeviceState callback failed:", callbackError);
+        }
+        break;
       case "host_diagnostic": {
         this.options.onHostDiagnostic?.({
           pid: msg.pid,
@@ -1689,7 +1939,7 @@ function resolveRootfsImage(
   override: "default" | ArrayBuffer | Uint8Array | undefined,
 ): ArrayBuffer | null {
   if (override === undefined) return null;
-  // Shipped images are zstd-compressed (`rootfs.vfs.zst`, `*.vfs.zst`), and
+  // Shipped images are zstd-compressed (`rootfs.kandelo-disk`, `*.kandelo-disk`), and
   // the kernel's image reader takes decoded bytes: zstd is a host-side
   // transport codec. Decode here, once, for every way a caller can hand an
   // image over, so no caller has to know which encoding it read.
@@ -1708,11 +1958,11 @@ function resolveRootfsImage(
 }
 
 export interface ResolvedRootfsArtifact {
-  resolverRequest: "rootfs.vfs.zst" | "programs/rootfs.vfs.zst";
+  resolverRequest: "rootfs.kandelo-disk" | "programs/rootfs.kandelo-disk";
   selectedPath: string;
 }
 
-export const ROOTFS_ARTIFACT_REQUESTS = ["programs/rootfs.vfs.zst", "rootfs.vfs.zst"] as const;
+export const ROOTFS_ARTIFACT_REQUESTS = ["programs/rootfs.kandelo-disk", "rootfs.kandelo-disk"] as const;
 
 export function resolveRootfsArtifact(
   resolver: (request: string) => string = resolveBinary,
@@ -1733,10 +1983,9 @@ export function resolveRootfsArtifact(
   );
 }
 
-/** Spawn a worker_thread running node-kernel-worker-entry.ts */
-function spawnKernelWorkerThread(): NodeThreadWorker {
-  const entryTs = join(MODULE_DIR, "node-kernel-worker-entry.ts");
-  const entryJs = join(MODULE_DIR, "node-kernel-worker-entry.js");
+function spawnHostWorkerThread(entry = "node-kernel-worker-entry"): NodeThreadWorker {
+  const entryTs = join(MODULE_DIR, entry + ".ts");
+  const entryJs = join(MODULE_DIR, entry + ".js");
   const distJs = entryTs.replace(/\/src\/([^/]+)\.ts$/, "/dist/$1.js");
 
   // Check for compiled .js version first (much faster startup)

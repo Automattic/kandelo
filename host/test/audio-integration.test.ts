@@ -25,6 +25,11 @@ import {
   runCentralizedProgram,
 } from "./centralized-test-helper";
 import { ensureSdlDspFixtures } from "./sdl-dsp-fixtures";
+import {
+  convertToDevice,
+  equalBytes,
+  type StreamFormat,
+} from "./pcm-device-oracle";
 
 const SNDCTL_DSP_SPEED = 0xc004_5002;
 const SNDCTL_DSP_SETFMT = 0xc004_5005;
@@ -65,7 +70,7 @@ async function runAudioProgram(
   let initialProducer = 0n;
   let initialConsumer = 0n;
   let initialDiscard = 0n;
-  const start = performance.now();
+  let startedAt: number | undefined;
   try {
     const result = await runCentralizedProgram({
       programPath: resolveBinary(relativePath),
@@ -73,6 +78,7 @@ async function runAudioProgram(
       env: ["SDL_AUDIODRIVER=dsp"],
       timeout: timeoutMs,
       io: new NodePlatformIO(),
+      onStarted: () => { startedAt = performance.now(); },
       onKernelReady: async (readyKernel) => {
         kernel = readyKernel;
         // This opt-in trace is scoped to the fixture process and is drained
@@ -91,7 +97,8 @@ async function runAudioProgram(
         await pcmDriver.prepare(transport);
       },
     });
-    const elapsedMs = performance.now() - start;
+    if (startedAt === undefined) throw new Error("Audio program did not start");
+    const elapsedMs = performance.now() - startedAt;
     const activeKernel = kernel as CentralizedKernelWorker | null;
     if (!activeKernel) throw new Error("PCM kernel hook did not run");
     const activeTransport = transport as PcmTransportDescriptor | null;
@@ -223,41 +230,47 @@ function deterministicWave(
   };
 }
 
+/**
+ * The device carries the kernel's 48 kHz stereo S16 conversion of the stream
+ * playwave wrote: SDL's whole silent periods, the exact WAV PCM, then whole
+ * silent periods. Find the period counts whose conversion reproduces the
+ * consumed device bytes exactly.
+ */
 function expectExactPlaywavePcm(
   consumed: Uint8Array,
   fixture: WaveFixture,
 ): void {
-  const start = consumed.findIndex((byte) => byte !== fixture.silenceByte);
+  const format: StreamFormat = fixture.bitsPerSample === 8 ? "u8" : "s16le";
+  const period = new Uint8Array(fixture.periodBytes).fill(fixture.silenceByte);
+  const matches: Array<[number, number]> = [];
+  for (let lead = 0; lead <= 8; lead++) {
+    for (let tail = 0; lead + tail <= 8; tail++) {
+      const stream = new Uint8Array(
+        (lead + tail) * fixture.periodBytes + fixture.pcm.byteLength,
+      );
+      for (let p = 0; p < lead; p++) stream.set(period, p * fixture.periodBytes);
+      stream.set(fixture.pcm, lead * fixture.periodBytes);
+      for (let p = 0; p < tail; p++) {
+        stream.set(
+          period,
+          lead * fixture.periodBytes + fixture.pcm.byteLength + p * fixture.periodBytes,
+        );
+      }
+      const expected = convertToDevice(
+        stream,
+        format,
+        fixture.sampleRate,
+        fixture.channels as 1 | 2,
+      );
+      if (equalBytes(expected, consumed)) matches.push([lead, tail]);
+    }
+  }
+  // SDL2 may prime its device or race one final callback while playwave
+  // polls Mix_Playing(); accept only whole silent periods around exact PCM.
   expect(
-    start,
-    "playwave never produced non-silent sample data",
-  ).toBeGreaterThanOrEqual(0);
-  expect(start % fixture.periodBytes).toBe(0);
-  expect(consumed.byteLength % fixture.periodBytes).toBe(0);
-  expect(
-    (consumed.byteLength - fixture.pcm.byteLength) % fixture.periodBytes,
-  ).toBe(0);
-  expect(start + fixture.pcm.byteLength).toBeLessThanOrEqual(
-    consumed.byteLength,
-  );
-
-  expect(consumed.slice(0, start)).toEqual(
-    new Uint8Array(start).fill(fixture.silenceByte),
-  );
-  expect(consumed.slice(start, start + fixture.pcm.byteLength)).toEqual(
-    fixture.pcm,
-  );
-  expect(consumed.slice(start + fixture.pcm.byteLength)).toEqual(
-    new Uint8Array(consumed.byteLength - start - fixture.pcm.byteLength).fill(
-      fixture.silenceByte,
-    ),
-  );
-
-  // SDL2 may prime its device or race one final callback while playwave polls
-  // Mix_Playing(). Bound that behavior while accepting only whole periods.
-  expect(consumed.byteLength - fixture.pcm.byteLength).toBeLessThanOrEqual(
-    fixture.periodBytes * 8,
-  );
+    matches.length,
+    `no whole-period framing of the WAV converts to the ${consumed.byteLength} consumed device bytes`,
+  ).toBeGreaterThan(0);
 }
 
 describe("audio integration", () => {
@@ -272,17 +285,18 @@ describe("audio integration", () => {
       "ready 44100 2",
       "wrote 256",
     ]);
-    expect(result.sampleRate).toBe(44_100);
+    // The device stream is 48 kHz stereo S16; the kernel converts the
+    // program's 44.1 kHz stream into it.
+    expect(result.sampleRate).toBe(48_000);
     expect(result.channels).toBe(2);
     expect(result.drainedAtExit).toBe(true);
     expect(result.cleanTail).toBe(true);
-    expect(result.consumed.byteLength).toBe(256);
-    expect(result.producerBytes).toBe(256);
-    expect(result.consumerBytes).toBe(256);
+    const written = new Uint8Array(256).map((_, i) => i & 0xff);
+    const expected = convertToDevice(written, "s16le", 44_100, 2);
+    expect(result.consumed).toEqual(expected);
+    expect(result.producerBytes).toBe(expected.byteLength);
+    expect(result.consumerBytes).toBe(expected.byteLength);
     expect(result.discardedBytes).toBe(0);
-    for (let i = 0; i < result.consumed.byteLength; i++) {
-      expect(result.consumed[i]).toBe(i & 0xff);
-    }
   }, 30_000);
 
   for (const fixture of [
@@ -354,53 +368,57 @@ describe("audio integration", () => {
         report.frames * (fixture.sdlMajor === 2 ? 1 : 4),
       );
       expect(result.producerBytes).toBeGreaterThan(0);
-      const startupSilenceBytes =
-        fixture.sdlMajor === 2 ? result.producerBytes - report.pcm_bytes : 0;
-      if (fixture.sdlMajor === 2) {
-        // SDL2 primes OSS playback with callback-sized silent periods before
-        // it starts delivering application callback data. The count depends
-        // on how many device periods elapse while its audio thread starts,
-        // but each period and every following pattern byte remain exact.
-        expect(report.period_frames).toBeGreaterThan(0);
-        expect(startupSilenceBytes).toBeGreaterThanOrEqual(
-          report.period_frames!,
-        );
-        expect(startupSilenceBytes % report.period_frames!).toBe(0);
-        expect(startupSilenceBytes).toBeLessThanOrEqual(
-          report.period_frames! * 4,
-        );
-        expect(result.producerBytes).toBe(
-          report.pcm_bytes + startupSilenceBytes,
-        );
-      } else {
-        // SDL3 may retain a callback-produced suffix in its AudioStream when
-        // it destroys the stream; every byte that reached /dev/dsp is still
-        // verified below and drained according to the transport cursors.
-        expect(result.producerBytes).toBeLessThanOrEqual(report.pcm_bytes);
-      }
       expect(result.consumerBytes).toBe(result.producerBytes);
       expect(result.discardedBytes).toBe(0);
       expect(result.consumed.byteLength).toBe(result.producerBytes);
-      const expectedPcm = new Uint8Array(result.consumed.byteLength);
-      for (let offset = 0; offset < result.consumed.byteLength; offset++) {
-        if (fixture.sdlMajor === 2) {
-          expectedPcm[offset] =
-            offset < startupSilenceBytes
-              ? 0x80
-              : 32 + ((offset - startupSilenceBytes) % 192);
-        } else {
-          const phase = Math.floor(offset / 4) % 200;
-          const sample = (phase - 100) * 240;
-          const right = -sample;
-          expectedPcm[offset] = [
-            sample & 0xff,
-            (sample >> 8) & 0xff,
-            right & 0xff,
-            (right >> 8) & 0xff,
-          ][offset % 4]!;
+      // The program's own byte stream, which the kernel converts to the
+      // 48 kHz stereo S16 device stream.
+      const programStream = (startupSilenceBytes: number, bytes: number) => {
+        const stream = new Uint8Array(bytes);
+        for (let offset = 0; offset < bytes; offset++) {
+          if (fixture.sdlMajor === 2) {
+            stream[offset] =
+              offset < startupSilenceBytes
+                ? 0x80
+                : 32 + ((offset - startupSilenceBytes) % 192);
+          } else {
+            const phase = Math.floor(offset / 4) % 200;
+            const sample = (phase - 100) * 240;
+            const right = -sample;
+            stream[offset] = [
+              sample & 0xff,
+              (sample >> 8) & 0xff,
+              right & 0xff,
+              (right >> 8) & 0xff,
+            ][offset % 4]!;
+          }
         }
+        return stream;
+      };
+      if (fixture.sdlMajor === 2) {
+        // SDL2 primes OSS playback with one to four callback-sized silent
+        // periods before application callback data. The count depends on how
+        // many device periods elapse while its audio thread starts, but each
+        // period and every following pattern byte remain exact.
+        expect(report.period_frames).toBeGreaterThan(0);
+        const framings = [1, 2, 3, 4].filter((periods) => {
+          const silence = periods * report.period_frames!;
+          const stream = programStream(silence, report.pcm_bytes + silence);
+          return equalBytes(
+            convertToDevice(stream, "u8", fixture.rate, 1),
+            result.consumed,
+          );
+        });
+        expect(framings, "SDL2 output is not silent periods + exact PCM").toHaveLength(1);
+      } else {
+        // SDL3 may retain a callback-produced suffix in its AudioStream when
+        // it destroys the stream; every byte that reached /dev/dsp is exact.
+        // Its 48 kHz stereo S16 stream passes through unconverted.
+        expect(result.producerBytes).toBeLessThanOrEqual(report.pcm_bytes);
+        expect(result.consumed).toEqual(
+          programStream(0, result.consumed.byteLength),
+        );
       }
-      expect(result.consumed).toEqual(expectedPcm);
       expect(result.drainedAtExit).toBe(true);
       expect(result.cleanTail).toBe(true);
       if (fixture.sdlMajor === 3) {
@@ -443,14 +461,11 @@ describe("audio integration", () => {
 
         expect(result.exitCode, result.stderr).toBe(0);
         expect(`${result.stdout}\n${result.stderr}`).toContain(playwave.opened);
-        expect(result.sampleRate).toBe(playwave.fixture.sampleRate);
-        expect(result.channels).toBe(playwave.fixture.channels);
-        expect(result.frameBytes).toBe(playwave.fixture.frameBytes);
-        expect(result.fragmentBytes).toBe(playwave.fixture.periodBytes);
-        expect(result.fragments).toBe(2);
-        expect(result.activeCapacityBytes).toBe(
-          playwave.fixture.periodBytes * 2,
-        );
+        // The transport carries the device stream; playwave's own geometry
+        // is per-stream state, observed through its SETFRAGMENT request.
+        expect(result.sampleRate).toBe(48_000);
+        expect(result.channels).toBe(2);
+        expect(result.frameBytes).toBe(4);
 
         // The sample itself must take approximately this much audio-clock
         // time; startup periods and process setup may make the total longer.
@@ -458,9 +473,6 @@ describe("audio integration", () => {
           playwave.fixture.durationMs * 0.75,
         );
         expect(result.elapsedMs).toBeLessThan(5000);
-        expect(result.producerBytes).toBeGreaterThanOrEqual(
-          playwave.fixture.pcm.byteLength,
-        );
         expect(result.consumerBytes).toBe(result.producerBytes);
         expect(result.consumed.byteLength).toBe(result.producerBytes);
         expect(result.discardedBytes).toBe(0);
@@ -483,15 +495,17 @@ describe("audio integration", () => {
   }
 
   it("paces SDL through the production dedicated Node kernel worker", async () => {
-    const start = performance.now();
+    let startedAt: number | undefined;
     const result = await runCentralizedProgram({
       programPath: resolveBinary("programs/sdl-dsp-test/sdl2-dsp-test.wasm"),
       argv: ["sdl2-dsp-test"],
       env: ["SDL_AUDIODRIVER=dsp"],
       timeout: 20_000,
       useDefaultRootfs: false,
+      onStarted: () => { startedAt = performance.now(); },
     });
-    const elapsedMs = performance.now() - start;
+    if (startedAt === undefined) throw new Error("Audio program did not start");
+    const elapsedMs = performance.now() - startedAt;
 
     expect(result.exitCode, result.stderr).toBe(0);
     expect(result.stdout).toContain('\"sdl_major\":2');

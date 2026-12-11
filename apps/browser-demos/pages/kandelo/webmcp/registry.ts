@@ -1,5 +1,6 @@
 import { ToolError, validate, type Schema } from "./contract";
 import type { ModelContext, ToolAnnotations } from "./model-context";
+import { recordWebMcpCall } from "../app/usage-events";
 
 // Reserved for the tools this app ships. A booted image arrives from a URL a
 // share link names, so an image-declared tool carrying this prefix would let
@@ -71,9 +72,13 @@ export function registerTool(
     execute: async (args, options) => {
       try {
         validate(args, tool.inputSchema);
-        return JSON.stringify({ ok: true, ...(await tool.execute(args, options?.signal)) });
+        const result = await tool.execute(args, options?.signal);
+        recordWebMcpCall(tool.name, BUILT_IN_PREFIX, "ok");
+        return JSON.stringify({ ok: true, ...result });
       } catch (error) {
-        return JSON.stringify({ ok: false, error: toolErrorOf(error) });
+        const failure = toolErrorOf(error);
+        recordWebMcpCall(tool.name, BUILT_IN_PREFIX, String(failure.code));
+        return JSON.stringify({ ok: false, error: failure });
       }
     },
   }, { signal });

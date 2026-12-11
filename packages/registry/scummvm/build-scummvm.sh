@@ -15,30 +15,38 @@
 #
 # Patches:
 #   0001-kandelo-host-triple.patch
-#       configure host case `wasm32posix` → _host_os=linux, so the
-#       generic POSIX/SDL backend builds instead of the Emscripten
-#       port that every `wasm32-*` triple selects.
+#       The Kandelo host selects the generic POSIX/SDL backend and
+#       dynamic plugin rules. Upstream's wasm32 case selects Emscripten.
 #   0002-kandelo-opengl-default-graphics-manager.patch
 #       -DKANDELO: the OpenGL graphics manager as default (SDL_Render
 #       is compiled out of Kandelo's SDL2, so SurfaceSDL cannot
 #       present). Timer and audio run on real SDL threads on this
 #       platform — no Emscripten-style polling patch.
+#   0003-kandelo-defer-video-until-backend-start.patch
+#       Initialize video only for interactive backend startup, so game
+#       detection can run while the graphics device belongs to another process.
 #
 # Honors the dep-resolver build-script contract; see
 # docs/package-management.md.
 
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 source "$REPO_ROOT/scripts/package-build-roots.sh"
-kandelo_package_load_source_metadata "$SCRIPT_DIR"
+RECIPE_DIR="$SCRIPT_DIR"
+
+# The engine's GL is the Rust driver: the SDK sysroot's libEGL.a and
+# libGLESv2.a are crates/kandelo-gl (Rust GPU slice 8, ruling F16), so
+# -lEGL -lGLESv2 reach only it.
+
+kandelo_package_load_source_metadata "$RECIPE_DIR"
 # shellcheck source=/dev/null
 # WHY: two resolves of this recipe can run at once in one checkout (two
 # test files missing the cache together). Each keeps its source and build
 # tree under its own resolver work root so neither deletes the other's.
 # A standalone run keeps them beside this script.
-kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
+kandelo_package_prepare_build_roots "$RECIPE_DIR" wasm32
 # Per-run scratch (tarball, install DESTDIR, sdl2-config shim): inside the
 # resolver work root when there is one, else a unique TMPDIR directory.
 if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ]; then
@@ -196,8 +204,9 @@ chmod +x "$SDL_SHIM_PREFIX/bin/sdl2-config"
 # game detection stays in the main program, so the launcher recognizes any
 # game without loading an engine. ScummVM's Linux plugin mode (patch 0001
 # maps the host there) links plugins with -shared and the program with
-# -export-dynamic, and adds -ldl so dlopen is Kandelo's real loader rather
-# than musl's stub. Three things differ on Kandelo:
+# -export-dynamic, and adds -ldl (which Kandelo accepts but does not need:
+# the SDK links its dlopen loader into any program that calls dlopen).
+# Three things differ on Kandelo:
 #
 # - UNCACHED_PLUGINS is ScummVM's own mode for ports that cannot afford to
 #   keep every engine loaded (Emscripten, Dingux): a launch opens only the
@@ -213,29 +222,32 @@ chmod +x "$SDL_SHIM_PREFIX/bin/sdl2-config"
 #   the first link and forced in with -u (see "Exporting plugin imports").
 SCUMMVM_ENGINES=scumm,scumm-7-8,sky,drascula,dreamweb,queen,got,griffon,lure,adl,parallaction,cge,cge2,sludge,wage
 
+PLUGIN_OPTIONS=(--enable-plugins --default-dynamic)
+PLUGIN_CXXFLAGS=-DUNCACHED_PLUGINS
+DATA_DIRECTORY=scummvm
+PROGRAM_OUTPUT=scummvm.wasm
 echo "==> Configuring ScummVM (engine plugins, GLES2, SDL2 backend)..."
 (
     cd "$SRC_DIR"
     CXX="$CXX" AR="$AR" RANLIB="$RANLIB" STRIP="$STRIP" \
-    CXXFLAGS="-O2 -DKANDELO -DUNCACHED_PLUGINS $REPRO_FLAGS" \
+    CXXFLAGS="-O2 -DKANDELO $PLUGIN_CXXFLAGS $REPRO_FLAGS" \
     LDFLAGS="-L$SDL2_PREFIX/lib -L$LIBDRM_PREFIX/lib -L$LIBWAYLAND_PREFIX/lib -L$LIBFFI_PREFIX/lib -L$LIBXKBCOMMON_PREFIX/lib -L$ZLIB_PREFIX/lib -L$LIBPNG_PREFIX/lib -L$FREETYPE_PREFIX/lib -L$LIBCXX_PREFIX/lib -L$SYSROOT/lib $SDL_DEP_LIBS" \
     MAD_CFLAGS="-I$LIBMAD_PREFIX/include" \
     MAD_LIBS="-L$LIBMAD_PREFIX/lib" \
     PKG_CONFIG_PATH= \
     PKG_CONFIG_LIBDIR="$FREETYPE_PREFIX/lib/pkgconfig:$LIBPNG_PREFIX/lib/pkgconfig:$ZLIB_PREFIX/lib/pkgconfig" \
     ./configure \
-        --host=wasm32posix \
+        --host="$(wasm32posix-configure --print-host)" \
         --backend=sdl \
         --with-sdl-prefix="$SDL_SHIM_PREFIX" \
         --disable-all-engines \
         --enable-engine="$SCUMMVM_ENGINES" \
-        --enable-plugins \
-        --default-dynamic \
+        "${PLUGIN_OPTIONS[@]}" \
         --opengl-mode=gles2 \
         --enable-release \
         --enable-verbose-build \
         --prefix=/usr \
-        --datadir=/usr/share/scummvm \
+        --datadir="/usr/share/$DATA_DIRECTORY" \
         --with-zlib-prefix="$ZLIB_PREFIX" \
         --with-png-prefix="$LIBPNG_PREFIX" \
         --disable-mt32emu \
@@ -264,8 +276,15 @@ scummvm_make() {
         "$@"
 }
 
+# SDL opens libudev.so.1 at run time, and a side module takes its libc
+# from the program that loads it, so the program exports every function
+# the resolver's list names (docs/package-management.md, "Run-time side
+# modules"). The sdl2-config shim above does not carry sdl2.pc's flags.
+RUNTIME_LIBRARY_EXPORTS="$(awk '{ printf "-Wl,-u,%s -Wl,--export=%s ", $0, $0 }' \
+    "${WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS:?resolver did not list what the sdl2 run-time libraries import}")"
+
 echo "==> Compiling ScummVM..."
-EXTRA_EXPORTS=
+EXTRA_EXPORTS="$RUNTIME_LIBRARY_EXPORTS"
 scummvm_make
 
 # Exporting plugin imports.
@@ -290,7 +309,7 @@ program_exports() {
 MISSING="$(comm -23 <(plugin_env_imports) <(program_exports))"
 if [ -n "$MISSING" ]; then
     echo "==> Exporting plugin imports the program does not define: $(echo $MISSING)"
-    EXTRA_EXPORTS="$(printf -- '-Wl,-u,%s ' $MISSING)"
+    EXTRA_EXPORTS="$RUNTIME_LIBRARY_EXPORTS$(printf -- '-Wl,-u,%s ' $MISSING)"
     rm -f "$SRC_DIR/scummvm"
     scummvm_make scummvm
     STILL_MISSING="$(comm -23 <(plugin_env_imports) <(program_exports))"
@@ -302,23 +321,36 @@ fi
 
 echo "==> Installing ScummVM data files..."
 scummvm_make install DESTDIR="$DEST_DIR"
-mkdir -p "$INSTALL_DIR/share/scummvm"
-# Only the [[runtime_files]] the manifest declares. `make install` also
-# produces translation, CJK-font, ImGui-font, Macintosh-font, shader, help
-# and achievement data (~103 MB) that the SCUMM launcher never reads.
+mkdir -p "$INSTALL_DIR/share/$DATA_DIRECTORY"
+# Only the [[runtime_files]] the manifest declares: the launcher's GUI data,
+# and the engine data files the packaged engines read at startup
+# (dists/engine-data): Dráscula, Lure, Queen, Sky and God of Thunder each
+# refuse to start without theirs ("Unable to locate the 'lure.dat' engine
+# data file"), and WAGE's Macintosh GUI reads macgui.dat and its fonts.
+# `make install` also produces translation, CJK-font, ImGui-font, shader,
+# help and achievement data, and other engines' data, that none of these
+# reads.
 for data_file in \
     scummremastered.zip \
     scummmodern.zip \
     scummclassic.zip \
     gui-icons.dat \
-    fonts.dat; do
-    cp "$DEST_DIR/usr/share/scummvm/$data_file" "$INSTALL_DIR/share/scummvm/$data_file"
+    fonts.dat \
+    drascula.dat \
+    lure.dat \
+    queen.tbl \
+    sky.cpt \
+    got.gfx \
+    got.aud \
+    macgui.dat \
+    classicmacfonts.dat; do
+    cp "$DEST_DIR/usr/share/$DATA_DIRECTORY/$data_file" "$INSTALL_DIR/share/$DATA_DIRECTORY/$data_file"
 done
 
 echo "==> Fork-instrumenting scummvm.wasm and its engine plugins..."
 "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" \
     "$SRC_DIR/scummvm" \
-    -o "$INSTALL_DIR/scummvm.wasm"
+    -o "$INSTALL_DIR/$PROGRAM_OUTPUT"
 mkdir -p "$INSTALL_DIR/lib/scummvm"
 for so in "$SRC_DIR"/plugins/*.so; do
     "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" \
@@ -326,8 +358,15 @@ for so in "$SRC_DIR"/plugins/*.so; do
         -o "$INSTALL_DIR/lib/scummvm/$(basename "$so")"
 done
 
-test -f "$INSTALL_DIR/scummvm.wasm"
-test -f "$INSTALL_DIR/share/scummvm/scummclassic.zip"
+test -f "$INSTALL_DIR/$PROGRAM_OUTPUT"
+test -f "$INSTALL_DIR/share/$DATA_DIRECTORY/scummclassic.zip"
+# The engine reaches the GPU only through the Rust driver: one
+# kandelo.kgpu.v2 import, no GL or EGL import, and no other module but
+# registered program extensions (ruling H1). A refusal fails the build, so
+# the resolver discards the staged output. Plugins import their GL calls,
+# like every other symbol, from this program's exports (the exact export
+# check above), so the program is the one module to check.
+python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" "$INSTALL_DIR/$PROGRAM_OUTPUT"
 for engine in scumm sky drascula dreamweb queen got griffon lure adl \
     parallaction cge cge2 sludge wage; do
     test -f "$INSTALL_DIR/lib/scummvm/lib$engine.so"

@@ -1,4 +1,10 @@
 import { expect, type Browser, type Page } from "../playwright-test";
+import { execFile } from "node:child_process";
+import { mkdir, readFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import { promisify } from "node:util";
+import { parsePackageSessions } from "../../../web-libs/kandelo-session/src/package-sessions";
+import { verifyDependency } from "../../../web-libs/kandelo-session/src/session-dependencies";
 import { test } from "./support/persistent-page";
 import { gotoMachine } from "./support/kandelo-machine";
 import { runTerminalCommand } from "./support/terminal-command";
@@ -149,9 +155,35 @@ test("a Doom host starts its waiting room's game before every player has joined"
   } finally { await other.context.close(); }
 });
 for (const source of ["shareware", "librequake", "openquartz"]) {
-  test(`Quake ${source} starts and joins from a bare-shell activity invitation`, async ({ browser, page, browserName }) => {
+  test(`Quake ${source} starts and joins from a bare-shell activity invitation`, async ({ browser, page, browserName }, testInfo) => {
     test.skip(browserName !== "chromium", "local WebRTC requires Chromium loopback candidates");
-    test.setTimeout(480_000);
+    test.setTimeout(source === "openquartz" ? 600_000 : 480_000);
+    if (source === "openquartz") {
+      const manifest = parsePackageSessions(await readFile(
+        new URL("../../../packages/registry/tyrquake/sessions.json", import.meta.url), "utf8",
+      ));
+      const artifact = manifest.dependencies?.flatMap(dep => dep.sources).find(entry => entry.id === source);
+      if (!artifact) throw new Error("TyrQuake does not declare the OpenQuartz release");
+      // A public mirror can take longer than the guest's preparation deadline.
+      // Fetch and verify its release before starting the browser flow.
+      const archive = testInfo.outputPath("openquartz.zip");
+      await mkdir(dirname(archive), { recursive: true });
+      await promisify(execFile)("curl", [
+        "--silent", "--show-error", "--fail", "--location", "--retry", "2", "--retry-all-errors",
+        "--retry-max-time", "300", "--max-time", "240", "--max-filesize", String(artifact.size),
+        "--output", archive, artifact.url,
+      ], { timeout: 330_000 });
+      const bytes = await readFile(archive);
+      await verifyDependency(bytes, artifact);
+      await page.context().route(
+        url => url.href === artifact.url || url.searchParams.get("url") === artifact.url,
+        route => route.fulfill({
+          body: bytes,
+          contentType: "application/zip",
+          headers: { "access-control-allow-origin": "*", "cross-origin-resource-policy": "cross-origin" },
+        }),
+      );
+    }
     const link = await offer(page, "tyrquake/game", async form => {
       await form.getByLabel("Quake game data", { exact: true }).selectOption(source);
     });
@@ -305,6 +337,7 @@ for (const pkg of ["python-browser-bundle", "php"]) {
     test.skip(browserName !== "chromium", "local WebRTC requires Chromium loopback candidates");
     test.setTimeout(360_000);
     await gotoMachine(page, "shell"); await running(page);
+    await expect.poll(() => terminal(page), { timeout: 120_000 }).toMatch(/maker@[^:\s]+:[^\r\n]*\$\s*$/);
     expect((await runTerminalCommand(page, "mkdir -p /tmp/activity-www && echo invitation-file > /tmp/activity-www/index.html")).exitCode).toBe(0);
     await page.getByRole("button", { name: "Network session: not connected", exact: true }).click();
     const form = page.getByRole("form", { name: "Host activity" });
@@ -319,7 +352,7 @@ for (const pkg of ["python-browser-bundle", "php"]) {
       await expect(other.page.frameLocator("iframe.kweb-frame").locator("body")).toContainText("invitation-file", { timeout: 120_000 });
       if (pkg === "python-browser-bundle") {
         // The same pane can switch between its own guest server and the peer.
-        await terminal(other.page);
+        await expect.poll(() => terminal(other.page), { timeout: 120_000 }).toMatch(/maker@[^:\s]+:[^\r\n]*\$\s*$/);
         const local = await runTerminalCommand(other.page, "mkdir -p /tmp/local-www && echo local-preview-file > /tmp/local-www/index.html");
         expect(local.exitCode).toBe(0);
         await other.page.getByRole("button", { name: "New terminal", exact: true }).click();

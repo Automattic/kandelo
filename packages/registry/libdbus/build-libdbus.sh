@@ -23,16 +23,14 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/package-build-roots.sh"
+kandelo_package_load_source_metadata "$SCRIPT_DIR"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 SRC_DIR="$WORK_DIR/libdbus-src"
 BUILD_DIR="$WORK_DIR/libdbus-build"
 INSTALL_DIR="${WASM_POSIX_DEP_OUT_DIR:-$WORK_DIR/libdbus-install}"
 
-DBUS_VERSION="${WASM_POSIX_DEP_VERSION:-1.14.10}"
-SOURCE_URL="${WASM_POSIX_DEP_SOURCE_URL:-https://dbus.freedesktop.org/releases/dbus/dbus-${DBUS_VERSION}.tar.xz}"
-SOURCE_SHA256="${WASM_POSIX_DEP_SOURCE_SHA256:-ba1f21d2bd9d339da2d4aa8780c09df32fea87998b73da24f49ab9df1e36a50f}"
-VERIFIED_SOURCE_DIR="${WASM_POSIX_DEP_SOURCE_DIR:-}"
+DBUS_VERSION="$WASM_POSIX_DEP_VERSION"
 
 EXPAT_PREFIX="${WASM_POSIX_DEP_EXPAT_DIR:?WASM_POSIX_DEP_EXPAT_DIR not set (must be invoked via cargo xtask build-deps resolve libdbus)}"
 
@@ -44,9 +42,7 @@ if ! command -v wasm32posix-cc &>/dev/null; then
 fi
 
 echo "==> Staging verified dbus $DBUS_VERSION source..."
-rm -rf "$SRC_DIR"
-kandelo_package_stage_verified_source libdbus "$SRC_DIR" \
-    "$VERIFIED_SOURCE_DIR" "$SOURCE_URL" "$SOURCE_SHA256" "$WORK_DIR"
+kandelo_package_stage_primary_source libdbus "$SRC_DIR" "$WORK_DIR"
 
 # Fresh build dir each run: autoconf bakes --prefix into the Makefiles.
 rm -rf "$BUILD_DIR"
@@ -68,7 +64,7 @@ echo "==> Configuring libdbus for wasm32 (expat at $EXPAT_PREFIX)..."
     ac_cv_func_getpeerucred=no \
     ac_cv_func__NSGetEnviron=no \
     "$SRC_DIR/configure" \
-        --host=wasm32-unknown-none \
+        --host="$(wasm32posix-configure --print-host)" \
         --prefix="$INSTALL_DIR" \
         --sysconfdir=/etc \
         --localstatedir=/var \

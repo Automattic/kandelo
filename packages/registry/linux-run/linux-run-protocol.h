@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#ifndef KANDELO_LINUX_RUN_PROTOCOL_H
+#define KANDELO_LINUX_RUN_PROTOCOL_H
+
+#define LR_VERSION 5
+#define LR_HEADER_BYTES 6
+#define LR_MAX_FRAME_BYTES 262144
+#define LR_MAX_FIELD_BYTES 65535
+#define LR_MAX_DATA_BYTES 16384
+#define LR_MAX_OPTIONS 1024
+
+#define LR_OPEN 1
+#define LR_DATA 2
+#define LR_RESIZE 3
+#define LR_SIGNAL 4
+#define LR_EOF 5
+#define LR_STATUS 6
+#define LR_LIST_DISTROS 7
+#define LR_SHUTDOWN 8
+#define LR_OPENED 9
+#define LR_STDERR 10
+#define LR_EXIT 11
+#define LR_ERROR 12
+#define LR_PROGRESS 13
+#define LR_QUIESCED 14
+#define LR_TTY_DATA 15
+#define LR_AGENT_STATUS 16
+#define LR_AGENT_REGISTER 17
+#define LR_AGENT_REQUEST 18
+#define LR_AGENT_REPLY 19
+
+#define LR_OPT_ARG 1
+#define LR_OPT_ENV 2
+#define LR_OPT_CWD 3
+#define LR_OPT_DISTRO 4
+#define LR_OPT_TERM 5
+#define LR_OPT_KANDELO_CWD 6
+#define LR_STDIO_CLOSED 0
+#define LR_STDIO_PIPE 1
+#define LR_STDIO_TERMINAL 2
+
+#endif

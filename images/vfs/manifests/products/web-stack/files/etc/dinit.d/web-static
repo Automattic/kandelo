@@ -1,0 +1,4 @@
+type = process
+command = /usr/sbin/nginx -c /etc/nginx/static.conf
+logfile = /var/log/nginx-static.log
+restart = false

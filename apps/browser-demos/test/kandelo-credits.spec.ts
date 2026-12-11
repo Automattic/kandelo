@@ -1,7 +1,8 @@
 // The dock's More menu opens the credits list, rendered from the same shared
 // data as the docs site's Credits page.
 
-import { expect, test } from "../playwright-test";
+import { expect } from "../playwright-test";
+import { test } from "./support/persistent-page";
 import { CREDITS, CREDITS_DEVELOPER } from "../../../web-libs/kandelo-session/src/credits";
 import { gotoApp } from "./support/kandelo-machine";
 
@@ -23,6 +24,9 @@ test("the More menu opens and closes the credits dialog", async ({ page }) => {
       await expect(link).toHaveAttribute("href", entry.url);
     }
   }
+  const notices = dialog.locator("section", { hasText: "Third-party license notices" });
+  await expect(notices.getByRole("link", { name: "libjpeg-turbo", exact: true })).toBeVisible();
+  await expect(notices.getByText("This software is based in part on the work of the Independent JPEG Group.", { exact: true })).toBeVisible();
 
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();

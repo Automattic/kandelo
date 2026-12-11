@@ -75,8 +75,15 @@ sdk/zig/build-guest-compiler.sh /path/to/zig-0.17.1 .scratch/guest-zig
 The output has `bin/zig` and `lib/zig`. Place the tree in the guest, for
 example under `/opt/zig`. The guest also needs the C/C++ SDK with
 `wasm32posix-cc --print-kandelo-sdk` support, `wasm32posix-ar`, and the guest
-`wasm-fork-instrument` on `PATH`. The compiler is currently built and
-installed separately from the Kandelo images.
+`wasm-fork-instrument` on `PATH`.
+
+The optional [`zig`](../../packages/registry/zig/README.md) package runs
+this script through the package resolver, and
+[`zig-browser-bundle`](../../packages/registry/zig-browser-bundle/README.md)
+stages its output. Its `zig.zip` is
+rooted for a lazy mount at `/usr`, giving `/usr/bin/zig` and `/usr/lib/zig`.
+No canonical Kandelo image includes it; a partial shell carries it as an
+[optional package](../../docs/package-management.md#partial-images).
 
 Zig emits LLVM bitcode in the guest and uses the SDK's Clang to lower it to
 relocatable Wasm objects. The SDK archives `compiler_rt` and performs the
@@ -120,7 +127,7 @@ cp /path/to/wasm-fork-instrument.wasm "$workspace/wasm-fork-instrument"
 chmod +x "$workspace/wasm-fork-instrument"
 npx tsx scripts/guest-build.ts \
   --kernel target/wasm32-unknown-unknown/release/kandelo_kernel.wasm \
-  --image /path/to/kandelo-build-image.vfs.zst \
+  --image /path/to/kandelo-build-image.kandelo-disk \
   --workspace "$workspace" --input "/opt/zig=$PWD/.scratch/guest-zig" \
   --env ZIG_GLOBAL_CACHE_DIR=/tmp/zig-cache --source-date-epoch 0 \
   --timeout-ms 900000 -- /bin/bash -ec \
@@ -136,14 +143,19 @@ The checked-in smoke suite runs both hosts from the same fixture image and
 checks that Zig reuses cached objects and archives until the SDK identity
 changes. Prepare it from a `kandelo-build-image` artifact in the dev shell.
 For an older build image, pass a current guest `kandelo-cc.wasm` as the
-optional fifth argument.
+optional fifth argument. To test the package output instead of an install
+tree, pass its `zig.zip` as the second argument and set
+`KANDELO_ZIG_GUEST_BUNDLE` to the same file. The image then mounts the
+archive lazily at `/usr/`, and each host serves it on first use. Keep the
+archive under the repository so the browser test's dev server can serve it.
+The test takes the kernel from the binary resolver (`kernel.wasm`).
 
 ```bash
 npx tsx sdk/zig/guest/prepare-smoke-image.ts \
-  /path/to/kandelo-build-image.vfs.zst .scratch/guest-zig \
-  /path/to/wasm-fork-instrument.wasm .scratch/guest-zig-smoke.vfs
-zstd -1 -f .scratch/guest-zig-smoke.vfs
-KANDELO_ZIG_GUEST_IMAGE="$PWD/.scratch/guest-zig-smoke.vfs.zst" \
+  /path/to/kandelo-build-image.kandelo-disk .scratch/guest-zig \
+  /path/to/wasm-fork-instrument.wasm .scratch/guest-zig-smoke-raw.kandelo-disk
+zstd -1 -f .scratch/guest-zig-smoke-raw.kandelo-disk -o .scratch/guest-zig-smoke.kandelo-disk
+KANDELO_ZIG_GUEST_IMAGE="$PWD/.scratch/guest-zig-smoke.kandelo-disk" \
   npx --prefix apps/browser-demos playwright test \
   -c sdk/zig/guest/playwright.config.ts --project=chromium
 ```

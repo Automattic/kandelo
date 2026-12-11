@@ -3,6 +3,7 @@ mod owned;
 pub(crate) use owned::*;
 extern crate alloc;
 
+use wasm_posix_shared::ProcessMemoryAccess;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use wasm_posix_shared::access::{R_OK, W_OK, X_OK};
@@ -146,6 +147,13 @@ pub(crate) fn require_io_fd(proc: &Process, fd: i32) -> Result<usize, Errno> {
     }
 }
 
+fn require_io_fd_access(proc: &Process, fd: i32, write: bool) -> Result<usize, Errno> {
+    let index = require_io_fd(proc, fd)?;
+    let mode = proc.ofd_table.get(index).ok_or(Errno::EBADF)?.status_flags() & O_ACCMODE;
+    if (write && mode == O_RDONLY) || (!write && mode == O_WRONLY) { return Err(Errno::EBADF); }
+    Ok(index)
+}
+
 /// Parse a byte slice as an ASCII unsigned integer.
 fn parse_ascii_usize(bytes: &[u8]) -> Option<usize> {
     if bytes.is_empty() {
@@ -188,6 +196,7 @@ pub enum VirtualDevice {
     /// program's bytes go to the host's stderr stream and nowhere else (see
     /// `crate::console_device`). host_handle -14.
     Console,
+    FsEvents, // /dev/kandelo/fs-events, per-open watcher
 }
 
 impl VirtualDevice {
@@ -207,6 +216,7 @@ impl VirtualDevice {
             VirtualDevice::Clipboard => -12,
             VirtualDevice::Kmsg => -13,
             VirtualDevice::Console => -14,
+            VirtualDevice::FsEvents => -15,
         }
     }
 
@@ -227,6 +237,7 @@ impl VirtualDevice {
             -12 => Some(VirtualDevice::Clipboard),
             -13 => Some(VirtualDevice::Kmsg),
             -14 => Some(VirtualDevice::Console),
+            -15 if cfg!(feature = "vfs-events") => Some(VirtualDevice::FsEvents),
             _ => None,
         }
     }
@@ -247,6 +258,7 @@ impl VirtualDevice {
             VirtualDevice::Clipboard => 12,
             VirtualDevice::Kmsg => 13,
             VirtualDevice::Console => 14,
+            VirtualDevice::FsEvents => 15,
         }
     }
 
@@ -296,11 +308,12 @@ fn match_virtual_device(path: &[u8]) -> Option<VirtualDevice> {
         b"/dev/input/event1" => Some(VirtualDevice::InputEvent { device: 1 }),
         b"/dev/kandelo/clipboard" => Some(VirtualDevice::Clipboard),
         b"/dev/kmsg" => Some(VirtualDevice::Kmsg),
+        b"/dev/kandelo/fs-events" if cfg!(feature = "vfs-events") => Some(VirtualDevice::FsEvents),
         _ => None,
     }
 }
 
-/// Return content for dynamic files that cannot be owned by rootfs.vfs.zst.
+/// Return content for dynamic files that cannot be owned by rootfs.kandelo-disk.
 ///
 /// Static `/etc` policy and data, including OpenSSL configuration and trust
 /// roots, belong to the mounted image. `/etc/mtab` is the exception because it
@@ -845,267 +858,6 @@ pub(crate) fn dri_state_mut(proc: &mut Process, ofd_idx: usize) -> Result<&mut c
         .ok_or(Errno::EBADF)
 }
 
-fn gl_session_id(proc: &Process, ofd_idx: usize) -> Result<u32, Errno> {
-    dri_state(proc, ofd_idx)?
-        .gl
-        .as_ref()
-        .map(|gl| gl.session_id)
-        .ok_or(Errno::EINVAL)
-}
-
-fn require_gl_current(proc: &Process, ofd_idx: usize) -> Result<(), Errno> {
-    require_gl_current_for_tid(proc, ofd_idx, current_tid_for_process(proc))
-}
-
-fn require_gl_current_for_tid(proc: &Process, ofd_idx: usize, tid: u32) -> Result<(), Errno> {
-    let gl = dri_state(proc, ofd_idx)?.gl.as_ref().ok_or(Errno::EINVAL)?;
-    if gl
-        .current
-        .is_some_and(|binding| binding.owner_tid == tid)
-    {
-        Ok(())
-    } else {
-        Err(Errno::EACCES)
-    }
-}
-
-/// A root may be closed/revoked while a current child retains its resources.
-/// Only creation and new bindings require live display authority; submit,
-/// query and release continue to use the child's current ownership.
-fn require_gl_display_live(proc: &Process, ofd_idx: usize) -> Result<(), Errno> {
-    use wasm_posix_shared::gl;
-    let object = dri_state(proc, ofd_idx)?.gl.as_ref().ok_or(Errno::EINVAL)?;
-    if !object.initialized || object.role != gl::SESSION_OBJECTS { return Err(Errno::EINVAL); }
-    let live = proc.ofd_table.iter().any(|(_, ofd)| ofd.dri().and_then(|dri| dri.gl.as_ref()).is_some_and(|root| {
-        root.owner_pid == proc.pid as i32 && root.initialized && root.role == gl::SESSION_DISPLAY
-            && root.display_id == object.display_id
-    }));
-    if live { Ok(()) } else { Err(Errno::EINVAL) }
-}
-
-fn release_gl_current_for_tid(
-    proc: &mut Process,
-    host: &mut dyn HostIO,
-    tid: u32,
-    except_session: Option<u32>,
-) {
-    let pid = proc.pid as i32;
-    // A still-live inherited description may be reachable only through the
-    // image's weak registry after its last local descriptor has closed.
-    for weak in &proc.gl_resource_owners {
-        let Some(shared) = weak.upgrade() else {
-            continue;
-        };
-        let (session, draw, read) = {
-            let mut resources = shared.borrow_mut();
-            let Some(owner) = resources.owner else {
-                continue;
-            };
-            if owner.pid != pid
-                || except_session == Some(owner.session_id)
-                || resources.current_tid != Some(tid)
-            {
-                continue;
-            }
-            resources.current_tid = None;
-            (
-                owner.session_id,
-                resources.draw_surface.take(),
-                resources.read_surface.take(),
-            )
-        };
-        let _ = host.gl_make_current(pid, 0, 0, 0, session);
-        apply_dri_release_effects(pid, collect_gl_surface_releases([draw, read]), host);
-    }
-    for (_, ofd) in proc.ofd_table.iter_mut() {
-        let Some(gl) = ofd.dri_mut().and_then(|dri| dri.gl.as_mut()) else {
-            continue;
-        };
-        if gl.owner_pid == pid
-            && except_session != Some(gl.session_id)
-            && gl.current.is_some_and(|binding| binding.owner_tid == tid)
-        {
-            gl.current = None;
-        }
-    }
-}
-
-fn find_gl_surface(
-    proc: &Process,
-    display_id: u32,
-    id: u32,
-) -> Result<crate::ofd::SharedGlSurface, Errno> {
-    let pid = proc.pid as i32;
-    for weak in &proc.gl_resource_owners {
-        let Some(shared) = weak.upgrade() else {
-            continue;
-        };
-        let resources = shared.borrow();
-        if !resources.owner.is_some_and(|owner| owner.pid == pid) {
-            continue;
-        }
-        let Some(surface) = resources.surface.as_ref() else {
-            continue;
-        };
-        let state = surface.borrow();
-        if state.id == id && state.pid == pid && state.display_id == display_id && state.owner_alive
-        {
-            return Ok(surface.clone());
-        }
-    }
-    Err(Errno::EINVAL)
-}
-
-fn gl_surface_is_current(proc: &Process, ids: [u32; 2], except_tid: Option<u32>) -> bool {
-    let pid = proc.pid as i32;
-    proc.gl_resource_owners.iter().any(|weak| {
-        let Some(shared) = weak.upgrade() else {
-            return false;
-        };
-        let resources = shared.borrow();
-        if !resources.owner.is_some_and(|owner| owner.pid == pid)
-            || resources.current_tid.is_none()
-            || resources.current_tid == except_tid
-        {
-            return false;
-        }
-        [&resources.draw_surface, &resources.read_surface]
-            .into_iter()
-            .flatten()
-            .any(|surface| ids.contains(&surface.borrow().id))
-    })
-}
-
-fn retain_gl_surface_bo(bo: u32) -> Result<(), Errno> {
-    crate::dri::with_registry(|registry| {
-        if registry.get(bo).is_none() {
-            return Err(Errno::ENOENT);
-        }
-        registry.incref(bo).ok_or(Errno::ENOMEM).map(|_| ())
-    })
-}
-
-fn collect_gl_bo_releases(ids: [Option<u32>; 2]) -> Vec<DriReleaseEffect> {
-    let mut effects = Vec::new();
-    for bo in ids.into_iter().flatten() {
-        if crate::dri::with_registry(|r| r.decref(bo)) == Some(0) {
-            effects.push(DriReleaseEffect::DestroyBo(bo));
-        }
-    }
-    effects
-}
-
-fn collect_gl_surface_releases(
-    surfaces: [Option<crate::ofd::SharedGlSurface>; 2],
-) -> Vec<DriReleaseEffect> {
-    let mut effects = Vec::new();
-    for shared in surfaces.into_iter().flatten() {
-        if let Some(surface) = shared.into_last() {
-            effects.extend(collect_gl_bo_releases([
-                surface.target_bo,
-                surface.pending_target_bo,
-            ]));
-        }
-    }
-    effects
-}
-
-fn collect_gl_resource_releases(mut resources: crate::ofd::GlResources) -> Vec<DriReleaseEffect> {
-    let mut effects = Vec::new();
-    if let Some(owner) = resources.owner.take() {
-        if owner.native_live && owner.role == wasm_posix_shared::gl::SESSION_OBJECTS {
-            effects.push(DriReleaseEffect::UnbindGl {
-                owner_pid: owner.pid,
-                session_id: owner.session_id,
-            });
-        }
-    }
-    if let Some(surface) = resources.surface.as_ref() {
-        surface.borrow_mut().owner_alive = false;
-    }
-    // Native unbind retires owner and selector references first. Only the
-    // last canonical surface reference may then destroy its BO backing.
-    effects.extend(collect_gl_surface_releases([
-        resources.surface.take(),
-        None,
-    ]));
-    effects.extend(collect_gl_surface_releases([
-        resources.draw_surface.take(),
-        resources.read_surface.take(),
-    ]));
-    effects.extend(collect_gl_bo_releases([
-        resources.pending_surface_bo.take(),
-        None,
-    ]));
-    effects
-}
-
-/// Owner image teardown revokes its renderer even when another process still
-/// holds an inherited descriptor. Foreign child teardown must leave it live.
-fn take_owned_gl_resources(
-    dri: &mut crate::ofd::DriFdState,
-    pid: i32,
-    clear_owner: bool,
-) -> crate::ofd::GlResources {
-    take_owned_shared_gl_resources(&dri.gl_resources, pid, clear_owner)
-}
-
-fn take_owned_shared_gl_resources(
-    shared: &crate::ofd::SharedGlResources,
-    pid: i32,
-    clear_owner: bool,
-) -> crate::ofd::GlResources {
-    let mut resources = shared.borrow_mut();
-    if !resources.owner.is_some_and(|owner| owner.pid == pid) {
-        return Default::default();
-    }
-    let owner = if clear_owner {
-        resources.owner.take()
-    } else {
-        let owner = resources.owner;
-        if let Some(stored) = resources.owner.as_mut() {
-            stored.native_live = false;
-            stored.cmdbuf_range = None;
-        }
-        owner
-    };
-    crate::ofd::GlResources {
-        owner,
-        surface: resources.surface.take(),
-        draw_surface: resources.draw_surface.take(),
-        read_surface: resources.read_surface.take(),
-        current_tid: resources.current_tid.take(),
-        pending_surface_bo: resources.pending_surface_bo.take(),
-    }
-}
-
-pub fn collect_owned_gl_image_release_effects(
-    pid: i32,
-    state: &mut crate::ofd::DriOfdState,
-) -> Vec<DriReleaseEffect> {
-    let dri = match state {
-        crate::ofd::DriOfdState::RenderNode(dri) | crate::ofd::DriOfdState::Card { dri, .. } => dri,
-        crate::ofd::DriOfdState::PrimeBo(_) | crate::ofd::DriOfdState::SyncFile(_)
-        | crate::ofd::DriOfdState::Syncobj(_) => return Vec::new(),
-    };
-    collect_gl_resource_releases(take_owned_gl_resources(dri, pid, true))
-}
-
-/// Revoke image-owned renderers before discarding guest memory, even when
-/// every local descriptor has closed and only a child retains the description.
-pub fn collect_process_gl_image_release_effects(proc: &mut Process) -> Vec<DriReleaseEffect> {
-    let pid = proc.pid as i32;
-    let mut effects = Vec::new();
-    for weak in core::mem::take(&mut proc.gl_resource_owners) {
-        if let Some(shared) = weak.upgrade() {
-            effects.extend(collect_gl_resource_releases(
-                take_owned_shared_gl_resources(&shared, pid, true),
-            ));
-        }
-    }
-    effects
-}
-
 fn ranges_overlap(a_addr: usize, a_len: usize, b_addr: usize, b_len: usize) -> bool {
     let a_end = a_addr.saturating_add(a_len);
     let b_end = b_addr.saturating_add(b_len);
@@ -1116,71 +868,10 @@ fn dri_fd_has_bo_handle(dri: &crate::ofd::DriFdState, bo_id: crate::dri::BoId) -
     dri.gem.borrow().handles.values().any(|&candidate| candidate == bo_id)
 }
 
-fn clear_dri_fd_cmdbuf_in_range(
-    dri: &mut crate::ofd::DriFdState,
-    owner_pid: i32,
-    addr: usize,
-    len: usize,
-) -> Option<u32> {
-    let gl = dri.gl.as_mut()?;
-    if gl.owner_pid != owner_pid {
-        return None;
-    }
-    let cmdbuf = gl.cmdbuf?;
-    if !ranges_overlap(addr, len, cmdbuf.addr, cmdbuf.len) {
-        return None;
-    }
-    gl.cmdbuf = None;
-    gl.context_id = None;
-    gl.surface_id = None;
-    gl.current = None;
-    Some(gl.session_id)
-}
-
-fn unbind_gl_cmdbufs_in_range(proc: &mut Process, host: &mut dyn HostIO, addr: usize, len: usize) {
-    let pid = proc.pid as i32;
-    for (_, ofd) in proc.ofd_table.iter_mut() {
-        let Some(dri) = ofd.dri_mut() else { continue };
-        if clear_dri_fd_cmdbuf_in_range(dri, pid, addr, len).is_some() {
-            let effects = collect_gl_resource_releases(take_owned_gl_resources(dri, pid, false));
-            apply_dri_release_effects(pid, effects, host);
-        }
-    }
-    // The owner may have closed every local fd while a child or an in-flight
-    // descriptor still holds the open description. Revoke that lease before
-    // any part of its old command memory is discarded or replaced.
-    for weak in &proc.gl_resource_owners {
-        let Some(shared) = weak.upgrade() else {
-            continue;
-        };
-        let overlaps = shared.borrow().owner.is_some_and(|owner| {
-            owner.pid == pid
-                && owner
-                    .cmdbuf_range
-                    .is_some_and(|(base, size)| ranges_overlap(base, size, addr, len))
-        });
-        if overlaps {
-            let effects =
-                collect_gl_resource_releases(take_owned_shared_gl_resources(&shared, pid, false));
-            apply_dri_release_effects(pid, effects, host);
-        }
-    }
-}
-
 fn release_process_dri_mappings(proc: &mut Process, host: &mut dyn HostIO) {
     let pid = proc.pid as i32;
     let effects = collect_dri_mapping_releases(core::mem::take(&mut proc.dri_bindings));
     apply_dri_release_effects(pid, effects, host);
-    let effects = collect_process_gl_image_release_effects(proc);
-    apply_dri_release_effects(pid, effects, host);
-    for (_, ofd) in proc.ofd_table.iter_mut() {
-        let Some(dri) = ofd.dri_mut() else { continue };
-        if dri.gl.as_ref().is_some_and(|gl| gl.owner_pid == pid) {
-            let effects = collect_gl_resource_releases(take_owned_gl_resources(dri, pid, true));
-            apply_dri_release_effects(pid, effects, host);
-            dri.gl = None;
-        }
-    }
 }
 
 /// Drop the `/dev/fb0` binding when munmap, exec, or exit discards its
@@ -1257,10 +948,19 @@ fn commit_exec_state_impl(
             return Err(Errno::ESRCH);
         }
     }
+    // CPU time survives exec, but the new image's threads are counted on new
+    // channels from zero, so keep what the old image's threads used.
+    crate::cpu_time::fold_all_threads(proc, host);
     // Sibling threads parked in the kernel belong to the old image. Exec keeps
     // the pid, so their parks must be dropped here, before any decision could
     // be published into the replacement image's channels.
     crate::wait_park::retire_process(proc.pid);
+    if proc.psync_admitted {
+        let now = crate::wait_park::now_ns(host).unwrap_or(i64::MIN);
+        crate::psync::retire_process(proc, now);
+        proc.psync_main_head = None;
+        proc.psync_admitted = false;
+    }
     // The old image owns every blocked request snapshot. Release its stable
     // kernel targets before closing CLOEXEC descriptors or discarding sibling
     // threads, so no retry can survive into the replacement program.
@@ -1294,13 +994,11 @@ fn commit_exec_state_impl(
     if let Some(locks)=locks.as_deref_mut() {drain_owned_resources(proc,locks,host);} else {
         drain_owned_resources(proc,&mut AdvisoryLockManager::new(),host);
     }
-    let cloexec_fds: Vec<i32> = proc
-        .fd_table
-        .iter()
-        .filter(|(_, entry)| entry.fd_flags & FD_CLOEXEC != 0)
-        .map(|(fd, _)| fd)
-        .collect();
-    for fd in cloexec_fds {
+    // Exec has crossed its prepare boundary. Consume descriptors without a
+    // new allocation that could fail after old-image state has been dropped.
+    let mut next_fd_slot = 0;
+    while let Some(fd) = proc.fd_table.next_close_on_exec(next_fd_slot) {
+        next_fd_slot = fd as usize + 1;
         let _ = match locks.as_deref_mut() {
             Some(locks) => sys_close_implicit_with_locks(proc, locks, host, fd),
             None => sys_close_implicit(proc, host, fd),
@@ -1339,10 +1037,8 @@ fn commit_exec_state_impl(
     proc.mask_waits.clear();
     proc.caught_handler_depth = 0;
     proc.returned_handler_depths.clear();
-    proc.alt_stack_sp = 0;
-    proc.alt_stack_flags = 2; // SS_DISABLE
-    proc.alt_stack_size = 0;
-    proc.alt_stack_depth = 0;
+    proc.main_thread_signals.alt_stack = Default::default();
+    proc.main_thread_signals.stack_fault = None;
     for timer_id in 0..proc.posix_timers.len() as u32 {
         proc.remove_posix_timer_notification(timer_id);
     }
@@ -1448,7 +1144,7 @@ fn handle_drm_version(host: &mut dyn HostIO, pid: i32, request: u32, buf: &mut [
         let pointer = read_word(buf, len_at + word);
         let len = (value.len() as u64).min(capacity) as usize;
         if len != 0 && pointer != 0 {
-            copies.push((probe_dri_process_pointer(host, pid, pointer, len)?, &value[..len]));
+            copies.push((probe_dri_process_pointer(host, pid, pointer, len, ProcessMemoryAccess::Write)?, &value[..len]));
         }
     }
     for (pointer, bytes) in copies {
@@ -1479,25 +1175,21 @@ fn handle_drm_version(host: &mut dyn HostIO, pid: i32, request: u32, buf: &mut [
 /// there is nothing left to narrow — but the ordering guarantee still has to
 /// come from somewhere, and only the host knows a process's real extent.
 ///
-/// So the pre-pass now probes each address with a `proc_read_bytes` of the
-/// exact length that will later be written. Reading is side-effect-free, and
-/// a range that is inside the process's memory now is still inside it when
-/// the writes begin a few instructions later: linear memory only ever grows,
-/// and the host dispatches this syscall synchronously without re-entering the
-/// kernel. A concurrent thread may change the *bytes* in between — that is
-/// inherent and documented on `HostIO::proc_write_bytes` — but it cannot
-/// shrink the range out from under the write.
+/// Each caller declares guest read or write authority. The pre-pass checks
+/// that authority without copying bytes or allocating a payload. Mapping
+/// changes are serialized by the kernel worker;
+/// actual writes still validate again, including after a renderer callback.
 pub(crate) fn probe_dri_process_pointer(
     host: &mut dyn HostIO,
     pid: i32,
     pointer: u64,
     len: usize,
+    access: ProcessMemoryAccess,
 ) -> Result<u64, Errno> {
     if len != 0 && pointer == 0 {
         return Err(Errno::EFAULT);
     }
-    let mut probe = crate::guest_ptr::zeroed_io_staging(len, len)?;
-    if host.proc_read_bytes(pid, pointer, &mut probe) < 0 {
+    if host.proc_validate_range(pid, pointer, len, access) < 0 {
         return Err(Errno::EFAULT);
     }
     Ok(pointer)
@@ -1512,417 +1204,6 @@ pub(crate) fn write_dri_bytes(host: &mut dyn HostIO, pid: i32, pointer: u64, byt
         return Err(Errno::EFAULT);
     }
     Ok(())
-}
-
-// Both legacy and compound operations use these exact validation/effect paths.
-fn submit_gl_prefix(proc: &mut Process, host: &mut dyn HostIO, ofd_idx: usize,
-    info: wasm_posix_shared::gl::GlSubmitInfo, session: u32, tid: u32) -> Result<(), Errno> {
-    let pid = proc.pid as i32;
-    let (offset, length);
-    {
-        let dri = dri_state_mut(proc, ofd_idx)?;
-        let gls = dri.gl.as_mut().ok_or(Errno::EINVAL)?;
-        let cmdbuf = gls.cmdbuf.as_mut().ok_or(Errno::EINVAL)?;
-        let end = (info.offset as usize)
-            .checked_add(info.length as usize)
-            .ok_or(Errno::EINVAL)?;
-        if end > cmdbuf.len {
-            return Err(Errno::EINVAL);
-        }
-        offset = info.offset as usize;
-        length = info.length as usize;
-    }
-    require_gl_current_for_tid(proc, ofd_idx, tid)?;
-    let submit_rc = host.gl_submit(pid, offset, length, session);
-    if submit_rc < 0 {
-        return Err(Errno::from_u32((-submit_rc) as u32).unwrap_or(Errno::EIO));
-    }
-    let dri = dri_state_mut(proc, ofd_idx)?;
-    let gls = dri.gl.as_mut().ok_or(Errno::EINVAL)?;
-    let cmdbuf = gls.cmdbuf.as_mut().ok_or(Errno::EINVAL)?;
-    cmdbuf.submit_seq = cmdbuf.submit_seq.wrapping_add(1);
-    Ok(())
-}
-
-fn validate_gl_query_owner(proc: &Process, ofd_idx: usize) -> Result<(), Errno> {
-    let pid = proc.pid as i32;
-    let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
-    if ofd.is_path_only() { return Err(Errno::EBADF); }
-    let dri = dri_state(proc, ofd_idx)?;
-    if dri.gl.as_ref().is_some_and(|state| state.owner_pid != pid)
-        || dri.gl_resources.borrow().owner.is_some_and(|owner| owner.pid != pid) {
-        return Err(Errno::EACCES);
-    }
-    Ok(())
-}
-
-/// Freeze the legacy target-width header before either immediate or private
-/// retained execution. The private caller remains disconnected from public
-/// parking; both public synchronous transports use the same captured request.
-fn capture_gl_query_request_target(
-    proc: &Process, host: &mut dyn HostIO, fd: i32, ofd_idx: usize, buf: &[u8], source:Option<crate::owned_resource::Target>,
-) -> Result<crate::gl_query_request::GlQueryRequest, Errno> {
-    use wasm_posix_shared::gl;
-    validate_gl_query_owner(proc, ofd_idx)?;
-    let info = match proc.pointer_width {
-        4 if buf.len() >= core::mem::size_of::<gl::GlQueryInfo>() => {
-            let narrow: gl::GlQueryInfo = unsafe {
-                core::ptr::read_unaligned(buf.as_ptr().cast())
-            };
-            gl::GlQueryInfo64 { op: narrow.op,
-                in_buf_ptr: u64::from(narrow.in_buf_ptr), in_buf_len: narrow.in_buf_len,
-                out_buf_ptr: u64::from(narrow.out_buf_ptr), out_buf_len: narrow.out_buf_len,
-                reserved: narrow.reserved, ..Default::default() }
-        }
-        8 if buf.len() >= core::mem::size_of::<gl::GlQueryInfo64>() => unsafe {
-            core::ptr::read_unaligned(buf.as_ptr().cast())
-        },
-        _ => return Err(Errno::EINVAL),
-    };
-    capture_gl_query_info_target(proc, host, fd, ofd_idx, info,
-        gl_session_id(proc, ofd_idx)?, current_tid_for_process(proc),source)
-}
-
-/// Compound callers pass the header, exact session and TID frozen before
-/// submission. Nested input is copied only after that prefix completes; output
-/// probing and immutable request allocation still precede all query effects.
-fn capture_gl_query_info_target(
-    proc: &Process, host: &mut dyn HostIO, fd: i32, ofd_idx: usize,
-    info: wasm_posix_shared::gl::GlQueryInfo64, session: u32, tid: u32,
-    source:Option<crate::owned_resource::Target>,
-) -> Result<crate::gl_query_request::GlQueryRequest, Errno> {
-    use wasm_posix_shared::gl;
-    let pid = proc.pid as i32;
-    validate_gl_query_owner(proc, ofd_idx)?;
-    if info.in_buf_len > gl::MAX_QUERY_IN_LEN
-        || info.out_buf_len > gl::MAX_QUERY_OUT_LEN
-        || info.reserved != 0
-    {
-        return Err(Errno::EINVAL);
-    }
-    {
-        let dri = dri_state(proc, ofd_idx)?;
-        let gls = dri.gl.as_ref().ok_or(Errno::EINVAL)?;
-        if !gls.initialized {
-            return Err(Errno::EINVAL);
-        }
-    }
-    let fence_query = matches!(info.op, gl::QOP_CREATE_FENCE | gl::QOP_FENCE_STATUS | gl::QOP_RELEASE_FENCE);
-    if fence_query {
-        if info.in_buf_len != 4 || info.out_buf_len != 16 { return Err(Errno::EINVAL); }
-        let dri = dri_state(proc, ofd_idx)?;
-        let state = dri.gl.as_ref().ok_or(Errno::EINVAL)?;
-        if state.role != gl::SESSION_OBJECTS || state.owner_pid != pid
-            || !dri.gl_resources.borrow().owner.is_some_and(|owner| {
-                owner.pid == pid && owner.session_id == state.session_id
-                    && owner.role == gl::SESSION_OBJECTS && owner.native_live
-                    && owner.cmdbuf_range.is_some()
-            })
-        {
-            return Err(Errno::EACCES);
-        }
-        // Creation needs current-thread and live-display authority.
-        // A retained waiter may poll/release its session's fences after
-        // the creator and display root retire; neither creates work.
-        if info.op == gl::QOP_CREATE_FENCE {
-            require_gl_display_live(proc, ofd_idx)?;
-            require_gl_current_for_tid(proc, ofd_idx, tid)?;
-        }
-    } else if info.op == gl::QOP_CONTEXT_RESET_SCOPE {
-        // WHY: failed MakeCurrent and shared-context creation can discover
-        // loss before this thread owns a current binding. This read-only
-        // receipt exposes only its own retained context's loss scope.
-        if info.in_buf_len != 0 || info.out_buf_len != 12 { return Err(Errno::EINVAL); }
-        let dri = dri_state(proc, ofd_idx)?;
-        let state = dri.gl.as_ref().ok_or(Errno::EINVAL)?;
-        if state.role != gl::SESSION_OBJECTS || state.context_id.is_none()
-            || !dri.gl_resources.borrow().owner.is_some_and(|owner| {
-                owner.pid == pid && owner.session_id == state.session_id
-                    && owner.native_live && owner.cmdbuf_range.is_some()
-            }) {
-            return Err(Errno::EACCES);
-        }
-    } else if info.op == gl::QOP_SURFACE_CAPABILITIES {
-        // Immutable limits do not expose context-local state and must
-        // be available to EGL configuration queries before MakeCurrent.
-        require_gl_display_live(proc, ofd_idx)?;
-        if dri_state(proc, ofd_idx)?
-            .gl_resources
-            .borrow()
-            .owner
-            .is_none_or(|owner| owner.cmdbuf_range.is_none())
-        {
-            return Err(Errno::EINVAL);
-        }
-        if info.in_buf_len != 0 || (info.out_buf_len != gl::SURFACE_CAPABILITIES_LEN
-            && info.out_buf_len != gl::SURFACE_CAPABILITIES_SAMPLES_LEN) {
-            return Err(Errno::EINVAL);
-        }
-    } else if info.op == gl::QOP_CREATE_SHADER_PROGRAM {
-        // A result-bearing creation cannot publish through a short/oversized
-        // destination, and only the thread's current context may create it.
-        if info.in_buf_len != 12 || info.out_buf_len != 12 { return Err(Errno::EINVAL); }
-        require_gl_current_for_tid(proc, ofd_idx, tid)?;
-    } else if info.op == gl::QOP_PROGRAM_MUTATION {
-        if !matches!(info.in_buf_len, 8 | 12) || info.out_buf_len != 12 {
-            return Err(Errno::EINVAL);
-        }
-        require_gl_current_for_tid(proc, ofd_idx, tid)?;
-    } else if info.op == gl::QOP_PROGRAM_CAPTURE {
-        if !matches!(info.in_buf_len, 8 | 12) || info.out_buf_len != 16 {
-            return Err(Errno::EINVAL);
-        }
-        require_gl_current_for_tid(proc, ofd_idx, tid)?;
-    } else if info.op == gl::QOP_ERROR_DRAIN_RECEIPT {
-        if info.in_buf_len!=4 || info.out_buf_len!=gl::error_drain_receipt::REPLY_BYTES {
-            return Err(Errno::EINVAL);
-        }
-        require_gl_current_for_tid(proc,ofd_idx,tid)?;
-    } else if info.op == gl::QOP_PROGRAM_JOURNAL || info.op == gl::QOP_PROGRAM_JOURNAL_BARRIER {
-        if !(4..=8204).contains(&info.in_buf_len) || info.in_buf_len % 4 != 0 || info.out_buf_len != 48 {
-            return Err(Errno::EINVAL);
-        }
-        if info.op == gl::QOP_PROGRAM_JOURNAL {
-            require_gl_current_for_tid(proc,ofd_idx,tid)?;
-        } else {
-            // EGL can retire an unbound context while another thread has
-            // committed shared logical intents. This capability publishes
-            // metadata only; current-thread authority still gates all native
-            // submissions and ordinary journal/capture operations.
-            let dri=dri_state(proc,ofd_idx)?;
-            let state=dri.gl.as_ref().ok_or(Errno::EINVAL)?;
-            if state.role!=gl::SESSION_OBJECTS || state.context_id.is_none() ||
-                !dri.gl_resources.borrow().owner.is_some_and(|owner|
-                    owner.pid==pid && owner.session_id==state.session_id &&
-                    owner.role==gl::SESSION_OBJECTS && owner.native_live && owner.cmdbuf_range.is_some()) {
-                return Err(Errno::EACCES);
-            }
-        }
-    } else if info.op == gl::QOP_SERVER_WAIT {
-        // in: [source session fd, fence token]; out: the 16-byte fence reply.
-        if info.in_buf_len != 8 || info.out_buf_len != 16 { return Err(Errno::EINVAL); }
-        require_gl_current_for_tid(proc, ofd_idx, tid)?;
-    } else {
-        require_gl_current_for_tid(proc, ofd_idx, tid)?;
-    }
-    // A query can consume errors or mutate renderer ownership. Prove
-    // the entire destination capacity before dispatch, even when a
-    // particular reply might contain no bytes. Zero-length buffers
-    // carry no pointer authority and must not inspect their address.
-    if info.out_buf_len != 0 {
-        probe_dri_process_pointer(
-            host, pid, u64::from(info.out_buf_ptr), info.out_buf_len as usize,
-        )?;
-    }
-    // Freeze nested process bytes before choosing immediate execution or
-    // retained receipt admission. Neither path may borrow the caller's header
-    // or nested input through a later host control.
-    let mut in_buf = alloc::vec::Vec::new();
-    in_buf.try_reserve_exact(info.in_buf_len as usize).map_err(|_| Errno::ENOMEM)?;
-    in_buf.resize(info.in_buf_len as usize, 0);
-    if info.in_buf_len > 0 {
-        if info.in_buf_ptr == 0 {
-            return Err(Errno::EFAULT);
-        }
-        let rc = host.proc_read_bytes(pid, u64::from(info.in_buf_ptr), &mut in_buf);
-        if rc < 0 {
-            return Err(Errno::EFAULT);
-        }
-    }
-    if fence_query && u32::from_le_bytes(in_buf[..4].try_into().unwrap()) == 0 {
-        return Err(Errno::EINVAL);
-    }
-    if info.op == gl::QOP_CREATE_SHADER_PROGRAM {
-        // Malformed wire fields are an ioctl error, not an API error or an
-        // indeterminate renderer failure. Shader enums remain host validation.
-        let kind = u32::from_le_bytes(in_buf[..4].try_into().unwrap());
-        let shader_type = u32::from_le_bytes(in_buf[4..8].try_into().unwrap());
-        if !matches!(kind, 4 | 5) || (kind == 5 && shader_type != 0) {
-            return Err(Errno::EINVAL);
-        }
-    }
-    if info.op == gl::QOP_PROGRAM_MUTATION {
-        let op = u16::try_from(u32::from_le_bytes(in_buf[..4].try_into().unwrap()))
-            .map_err(|_| Errno::EINVAL)?;
-        let length = match op {
-            gl::OP_ATTACH_SHADER | gl::OP_DETACH_SHADER => 12,
-            gl::OP_DELETE_SHADER | gl::OP_DELETE_PROGRAM |
-            gl::OP_LINK_PROGRAM | gl::OP_USE_PROGRAM => 8,
-            _ => return Err(Errno::EINVAL),
-        };
-        if in_buf.len() != length { return Err(Errno::EINVAL); }
-    }
-    if info.op == gl::QOP_PROGRAM_CAPTURE {
-        let action = u32::from_le_bytes(in_buf[..4].try_into().unwrap());
-        let valid = match action {
-            1 => in_buf.len() == 8,
-            2 => in_buf.len() == 12 && u32::from_le_bytes(in_buf[8..12].try_into().unwrap()) != 0,
-            3 => in_buf.len() == 8 && u32::from_le_bytes(in_buf[4..8].try_into().unwrap()) != 0,
-            _ => false,
-        };
-        if !valid { return Err(Errno::EINVAL); }
-    }
-    if matches!(info.op,gl::QOP_PROGRAM_JOURNAL | gl::QOP_PROGRAM_JOURNAL_BARRIER) &&
-        (!valid_program_journal_input(&in_buf) || info.op==gl::QOP_PROGRAM_JOURNAL_BARRIER &&
-            !matches!(u32::from_le_bytes(in_buf[..4].try_into().unwrap()),3|6|7)) {
-        return Err(Errno::EINVAL);
-    }
-    let mut kernel_reply = None;
-    if info.op == gl::QOP_SERVER_WAIT && u32::from_le_bytes(in_buf[4..8].try_into().unwrap()) == 0 {
-        // EGL_ANDROID_native_fence_sync import: [sync_file fd, 0]. The kernel
-        // owns the fence, so it decides the disposition: nothing pending
-        // needs no wait; exactly one pending host GL fence may be a native
-        // wait on the destination's context (the host decides, by the export
-        // id it retains); anything else -- several fences, or a software or
-        // KMS fence -- has no native command stream to wait in, so the caller
-        // observes the signal before its later commands (CLIENT_SIGNAL).
-        let source_fd = i32::from_le_bytes(in_buf[..4].try_into().unwrap());
-        let file = match source {Some(target)=>{
-            match proc.ofd_table.get(target.index).and_then(|ofd|ofd.dri_state.as_deref()) {
-                Some(crate::ofd::DriOfdState::SyncFile(file))=>Some(file.clone()),_=>None}
-            },None=>crate::dri::sync_file::from_fd(proc,source_fd)}.ok_or(Errno::EINVAL)?;
-        let mut leaves = alloc::vec::Vec::new();
-        file.fence().unwrap_into(&mut leaves);
-        leaves.retain(|leaf| !leaf.is_signaled());
-        let export = match leaves.as_slice() {
-            [only] => only.host_export_id(),
-            _ => None,
-        };
-        match export {
-            Some(export_id) => {
-                // Session 0 names a kernel-exported fence, never a session.
-                in_buf[..4].copy_from_slice(&0u32.to_le_bytes());
-                in_buf[4..8].copy_from_slice(&export_id.to_le_bytes());
-            }
-            None => {
-                let disposition = if leaves.is_empty() {
-                    gl::SERVER_WAIT_ORDERED
-                } else {
-                    for leaf in &leaves { leaf.enable_signaling(); }
-                    gl::SERVER_WAIT_CLIENT_SIGNAL
-                };
-                let mut reply = alloc::vec::Vec::new();
-                for word in [0u32, 0, disposition, gl::QUERY_REPLY_MAGIC] {
-                    reply.extend_from_slice(&word.to_le_bytes());
-                }
-                kernel_reply = Some(reply);
-            }
-        }
-    } else if info.op == gl::QOP_SERVER_WAIT {
-        // The guest names the fence's session by its own fd. The host must
-        // never interpret a guest fd number, so replace it with the session
-        // identity of an object session this process owns. The host completes
-        // the wait synchronously, so no reference outlives this request.
-        let source_fd = i32::from_le_bytes(in_buf[..4].try_into().unwrap());
-        let source_idx = match source {Some(target)=>target.index,
-            None=>proc.fd_table.get(source_fd).map_err(|_| Errno::EBADF)?.ofd_ref.0};
-        let source = dri_state(proc, source_idx)?;
-        let source_gl = source.gl.as_ref().ok_or(Errno::EACCES)?;
-        if source_gl.role != gl::SESSION_OBJECTS || source_gl.owner_pid != pid
-            || !source.gl_resources.borrow().owner.is_some_and(|owner| {
-                owner.pid == pid && owner.session_id == source_gl.session_id
-                    && owner.role == gl::SESSION_OBJECTS && owner.native_live
-                    && owner.cmdbuf_range.is_some()
-            })
-        {
-            return Err(Errno::EACCES);
-        }
-        in_buf[..4].copy_from_slice(&source_gl.session_id.to_le_bytes());
-    }
-    let state = dri_state(proc, ofd_idx)?.gl.as_ref().ok_or(Errno::EINVAL)?;
-    if state.session_id != session { return Err(Errno::EACCES); }
-    let owner = crate::gl_query_request::GlQueryOwner {
-        target: StableOfdTarget {original_fd:fd,ofd_idx,
-            ofd_id:proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?.ofd_id},
-        pid, exec_generation: proc.exec_generation,
-        tid, session_id: session,
-        display_id: state.display_id, context_id: state.context_id,
-        draw_surface_id: state.current.map(|current| current.draw_surface_id),
-        read_surface_id: state.current.map(|current| current.read_surface_id),
-        pointer_width: proc.pointer_width,
-    };
-    if let Some(reply) = kernel_reply {
-        return Ok(crate::gl_query_request::GlQueryRequest::answered(owner, info.op,
-            info.out_buf_ptr, reply));
-    }
-    let request = crate::gl_query_request::GlQueryRequest::new(owner,
-        info.op, in_buf, info.out_buf_ptr, info.out_buf_len as usize)?;
-    Ok(request)
-}
-
-/// `DRM_IOCTL_WPK_EXPORT_FENCE`: `eglDupNativeFenceFDANDROID` for a fence
-/// this object session created. The caller has the same authority the fence
-/// queries require. The fence's dma_fence context is its session (tokens are
-/// monotonic per session), so merging two of a session's fences keeps the
-/// later one, as merging two points of one GPU timeline does on Linux.
-fn export_gl_fence(proc: &mut Process, host: &mut dyn HostIO, _fd: i32, ofd_idx: usize,
-    buf: &mut [u8]) -> Result<(), Errno> {
-    use wasm_posix_shared::dri_sync::WpkDrmExportFence;
-    use wasm_posix_shared::gl;
-    let mut req: WpkDrmExportFence = crate::dri::ioctl_kms::read_dri_struct(buf)?;
-    if req.token == 0 || req.pad != 0
-        || req.flags & !wasm_posix_shared::flags::O_CLOEXEC != 0
-    {
-        return Err(Errno::EINVAL);
-    }
-    let pid = proc.pid as i32;
-    let session_id = {
-        let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
-        if ofd.is_path_only() { return Err(Errno::EBADF); }
-        let dri = dri_state(proc, ofd_idx)?;
-        let state = dri.gl.as_ref().ok_or(Errno::EACCES)?;
-        if state.role != gl::SESSION_OBJECTS || state.owner_pid != pid
-            || !dri.gl_resources.borrow().owner.is_some_and(|owner| {
-                owner.pid == pid && owner.session_id == state.session_id
-                    && owner.role == gl::SESSION_OBJECTS && owner.native_live
-                    && owner.cmdbuf_range.is_some()
-            })
-        {
-            return Err(Errno::EACCES);
-        }
-        state.session_id
-    };
-    let export_id = crate::dri::fence::allocate_export_id()?;
-    let mut input = [0u8; 8];
-    input[..4].copy_from_slice(&req.token.to_le_bytes());
-    input[4..].copy_from_slice(&export_id.to_le_bytes());
-    let mut reply = [0u8; 16];
-    let rc = host.gl_query(pid, gl::QOP_EXPORT_FENCE, &input, &mut reply, session_id);
-    if rc < 0 {
-        return Err(Errno::from_u32((-rc) as u32).unwrap_or(Errno::EIO));
-    }
-    let word = |i: usize| u32::from_le_bytes(reply[i * 4..i * 4 + 4].try_into().unwrap());
-    assert!(rc == 16 && word(1) == req.token && word(3) == gl::QUERY_REPLY_MAGIC
-        && word(0) <= 2 && word(2) <= gl::EXPORT_FENCE_RETAINED,
-        "host QOP_EXPORT_FENCE reply violates its contract");
-    if word(0) != 0 {
-        // No such fence on this session.
-        return Err(Errno::EINVAL);
-    }
-    let context = crate::dri::fence::GL_SESSION_CONTEXT_BASE | u64::from(session_id);
-    let timeline = crate::dri::fence::Timeline::Static("gles");
-    let fence = if word(2) == gl::EXPORT_FENCE_ORDERED {
-        // D-17: the shared native context executes in submission order, so
-        // every later consumer is already ordered behind this fence.
-        let now = crate::dri::sync_file::monotonic_now(host)?;
-        crate::dri::fence::Fence::signaled(context, u64::from(req.token), DRM_DRIVER_NAME_STR,
-            timeline, now)
-    } else {
-        crate::dri::fence::Fence::pending(context, u64::from(req.token), DRM_DRIVER_NAME_STR,
-            timeline, crate::dri::fence::Source::HostGl { export_id })
-    };
-    let cloexec = req.flags & wasm_posix_shared::flags::O_CLOEXEC != 0;
-    req.fd = crate::dri::sync_file::install_fd(proc, crate::dri::sync_file::SyncFile::new(fence),
-        cloexec)?;
-    crate::dri::ioctl_kms::write_dri_struct(buf, req);
-    Ok(())
-}
-
-fn query_gl_checked(proc: &mut Process, host: &mut dyn HostIO, fd: i32, ofd_idx: usize,
-    info: wasm_posix_shared::gl::GlQueryInfo64, session: u32, tid: u32, source:Option<crate::owned_resource::Target>) -> Result<(), Errno> {
-    let mut request = capture_gl_query_info_target(proc, host, fd, ofd_idx, info, session, tid,source)?;
-    request.execute_immediate(host)?;
-    request.publish_immediate(host)
 }
 
 /// `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` / `IMPORT_SYNC_FILE` on a PRIME fd:
@@ -1973,62 +1254,6 @@ fn dma_buf_poll_ready(bo_id: crate::dri::BoId) -> (bool, bool) {
     (readers_wait.is_empty(), writers_wait.is_empty())
 }
 
-/// GL entry points that can read or write buffer contents: command and
-/// query submission (draws sample and render, queries read back, CPU-tier
-/// mirrors upload and publish, EGLImage siblings copy), presentation, image
-/// import and export, and foreign-texture upload. Fence queries, server
-/// waits and surface limits touch no buffer.
-fn gl_entry_touches_buffers(request: u32, buf: &[u8]) -> bool {
-    use wasm_posix_shared::dri::*;
-    use wasm_posix_shared::gl;
-    match request {
-        gl::GLIO_SUBMIT | gl::GLIO_SUBMIT_QUERY | gl::GLIO_PRESENT
-        | DRM_IOCTL_WPK_BIND_FOREIGN_TEXTURE | DRM_IOCTL_WPK_IMPORT_IMAGE
-        | DRM_IOCTL_WPK_IMPORT_PLANAR_IMAGE | DRM_IOCTL_WPK_EXPORT_IMAGE => true,
-        // `op` is the first word of both pointer widths' layouts.
-        gl::GLIO_QUERY => buf.get(..4).is_some_and(|op| !matches!(
-            u32::from_le_bytes(op.try_into().unwrap()),
-            gl::QOP_CREATE_FENCE | gl::QOP_FENCE_STATUS | gl::QOP_RELEASE_FENCE
-                | gl::QOP_SERVER_WAIT | gl::QOP_EXPORT_FENCE | gl::QOP_SURFACE_CAPABILITIES
-                | gl::QOP_CONTEXT_RESET_SCOPE | gl::QOP_PROGRAM_JOURNAL | gl::QOP_PROGRAM_JOURNAL_BARRIER
-                | gl::QOP_ERROR_DRAIN_RECEIPT)),
-        _ => false,
-    }
-}
-
-/// Optional metadata transport. Counters are unsigned exact JS integers;
-/// publication rows are fully shaped before the host can commit any intent.
-fn valid_program_journal_input(input: &[u8]) -> bool {
-    if input.len()<4 || input.len()%4!=0 || input.len()>8204 {return false;}
-    let word=|at:usize|u32::from_le_bytes(input[at..at+4].try_into().unwrap());
-    let action=word(0);let n=input.len();
-    if action==6 {return n==4;}
-    if action==7 {return n==8 && word(4)!=0;}
-    if n<8 || word(4)==0 {return false;}
-    match action {
-        1=>n==12 && (1..=256).contains(&word(8)),
-        2=>n==12 && word(8)!=0,
-        4=>n==16 && word(8)!=0 && word(12)!=0,
-        5=>n==8,
-        8|9=>n==16,
-        10=>n==16 && word(8)!=0 && (1..=32).contains(&word(12)),
-        11=>n==24 && word(8)!=0 && word(12)<32 && word(16)!=0 && word(20)<16,
-        13=>n==32 && word(8)!=0 && word(12)<16 && word(16)!=0 && word(20)<=1 &&
-            (if word(24)==u32::MAX {word(28)==0}else{word(24)<16&&word(28)!=0}),
-        14=>n==12 && word(8)!=0,
-        12=>n==24 && word(8)!=0 && word(12)<16 && word(16)!=0 && word(20)!=0,
-        3=>{
-            if n<12 {return false;}
-            let count=word(8) as usize;
-            if count==0 || count>256 || n!=12+count*32 {return false;}
-            (12..n).step_by(32).all(|p|word(p)!=0 && word(p+4)<256 &&
-                word(p+12)<=0x1f_ffff && (word(p+8)!=0 || word(p+12)!=0) &&
-                word(p+20)<=0x1f_ffff && (word(p+16)!=0 || word(p+20)!=0))
-        }
-        _=>false,
-    }
-}
-
 /// Shared render-node ioctls: probe (VERSION / GET_CAP), the dumb-buffer
 /// quartet (CREATE / MAP / DESTROY / GEM_CLOSE), PRIME export/import, and
 /// GLES2 session ioctls. Unknown requests return `ENOSYS` so libdrm
@@ -2047,41 +1272,17 @@ pub(crate) fn handle_dri_ioctl(
 pub(crate) fn handle_dri_ioctl_target(
     proc: &mut Process,
     host: &mut dyn HostIO,
-    fd: i32,
+    _fd: i32,
     ofd_idx: usize,
     request: u32,
     buf: &mut [u8],
     owned: Option<&OwnedDriOperands>,
 ) -> Result<(), Errno> {
     use wasm_posix_shared::dri::*;
-    use wasm_posix_shared::gl;
     let pid = proc.pid as i32;
-    // GEM/PRIME descriptions can cross process boundaries; a renderer and
-    // its command memory belong to their creator's address-space generation.
-    if (gl::GLIO_INIT..=gl::GLIO_SUBMIT_QUERY).contains(&request)
-        || request == DRM_IOCTL_WPK_BIND_FOREIGN_TEXTURE
-        || request == DRM_IOCTL_WPK_IMPORT_IMAGE
-        || request == DRM_IOCTL_WPK_IMPORT_PLANAR_IMAGE
-        || request == DRM_IOCTL_WPK_EXPORT_IMAGE
-    {
-        let dri = dri_state(proc, ofd_idx)?;
-        if dri.gl.as_ref().is_some_and(|gl| gl.owner_pid != pid)
-            || dri.gl_resources.borrow().owner.is_some_and(|owner| owner.pid != pid)
-        {
-            return Err(Errno::EACCES);
-        }
-    }
-    if gl_entry_touches_buffers(request, buf) {
-        // Implicit sync: GL that can read or write buffer contents waits
-        // for the fences of the buffers the process names (implicit_sync.rs).
-        crate::dri::implicit_sync::gate(proc, current_tid_for_process(proc))?;
-    }
     if crate::dri::syncobj::is_syncobj_request(request) {
         let ns = dri_state(proc, ofd_idx)?.syncobjs.clone();
         return crate::dri::syncobj::ioctl(proc, host, &ns, request, buf);
-    }
-    if request == wasm_posix_shared::dri_sync::DRM_IOCTL_WPK_EXPORT_FENCE {
-        return export_gl_fence(proc, host, fd, ofd_idx, buf);
     }
     match request {
         DRM_IOCTL_VERSION | DRM_IOCTL_VERSION_WASM64 => handle_drm_version(host, pid, request, buf),
@@ -2129,23 +1330,19 @@ pub(crate) fn handle_dri_ioctl_target(
             {
                 return Err(Errno::EINVAL);
             }
-            // Allocate in registry first so we know the size/stride
-            // before asking the host.
+            // A kgpu display machine scans out only memory-group storage, so
+            // an ordinary process's dumb buffer would show black: refused
+            // here, where its owner is known (`dri::kgpu::refuse_ordinary_dumb`).
+            if crate::dri::kgpu::display_attached() && proc.memory.group_virtual_extent().is_none() {
+                return Err(crate::dri::kgpu::refuse_ordinary_dumb(host, pid as u32));
+            }
+            // The bo's storage is a memory-group object its first grouped
+            // mapping commits; the host holds nothing of it.
             let (next_handle, mut prepared_handle) = prepare_dri_handle(proc, ofd_idx)?;
             let (bo_id, size, stride) = crate::dri::with_registry(|r| {
                 r.try_alloc(req.width, req.height, req.bpp)
                     .map(|bo| (bo.id, bo.size, bo.stride))
             })?;
-            // Ask the host to back the bo with a SAB. Roll back the
-            // registry allocation on host failure so the BoId space
-            // doesn't leak.
-            let host_rc = host.gbm_bo_create(pid, bo_id, size, req.width, req.height, stride);
-            if host_rc < 0 {
-                crate::dri::with_registry(|r| {
-                    r.decref(bo_id);
-                });
-                return Err(Errno::ENOMEM);
-            }
             *prepared_handle.value_mut() = bo_id;
             let handle = publish_dri_handle(proc, ofd_idx, next_handle, prepared_handle);
             req.handle = handle;
@@ -2162,55 +1359,35 @@ pub(crate) fn handle_dri_ioctl_target(
             }
             let mut req: WpkDrmGpuBoCreate =
                 unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
-            // A GPU-tier bo is a host texture of the format's own storage
-            // (R8, RG8, RGB565, RGBA8, RGB10_A2 or RGBA16F), so its LINEAR-
-            // equivalent stride and size follow the format's bytes per
-            // pixel. A format no texture holds exactly has no GPU tier.
-            let cpp = wasm_posix_shared::dri::gpu_storage_format_cpp(req.format);
-            if req.width == 0 || req.height == 0 || cpp.is_none() {
-                return Err(Errno::EINVAL);
-            }
-            let (next_handle, mut prepared_handle) = prepare_dri_handle(proc, ofd_idx)?;
-            // Allocate in the registry first so the id/stride are known
-            // before asking the host to build the texture. Roll back on
-            // host failure.
-            let (bo_id, stride) = crate::dri::with_registry(|r| {
-                r.try_alloc_gpu(req.width, req.height, cpp.unwrap_or(4) * 8)
-                    .map(|bo| { bo.format = req.format; (bo.id, bo.stride) })
-            })
-            ?;
-            let host_rc =
-                host.gbm_gpu_bo_create(pid, bo_id, req.width, req.height, req.format, req.usage);
-            if host_rc < 0 {
-                crate::dri::with_registry(|r| {
-                    r.decref(bo_id);
-                });
-                // ENOSYS is how a host says it has no shared WebGL context to
-                // back a GPU buffer (`host_gbm_gpu_bo_create` in
-                // `host/src/kernel.ts`). Any other failure means a host that
-                // has the capability could not do this one allocation.
-                if host_rc == -(Errno::ENOSYS as i32) {
-                    crate::kmsg::klog(
-                        host,
-                        crate::kmsg::KlogSite::HostCapabilityUnavailable,
-                        format_args!(
-                            "host capability unavailable: WebGL (GPU buffer for process {pid} refused, host answered ENOSYS)"
-                        ),
-                    );
+            // On a kgpu display machine (Rust GPU slice 5 ruling G1) a GPU bo
+            // is a kgpu bo: executor device storage of one of four 32-bit
+            // formats (G9; any other is EINVAL, so libgbm fails a required
+            // GPU allocation as it does without a renderer). The kgpu
+            // device asks the executor for its storage at its next entry,
+            // which comes before any submission could name the bo.
+            if crate::dri::kgpu::display_attached() {
+                let (next_handle, mut prepared_handle) = prepare_dri_handle(proc, ofd_idx)?;
+                let (bo_id, stride) = crate::dri::with_registry(|r| {
+                    r.try_alloc_kgpu(req.width, req.height, req.format).map(|bo| (bo.id, bo.stride))
+                })?;
+                if let Err(error) = crate::dri::kgpu::note_bo_created(bo_id, req.width, req.height, req.format) {
+                    // The device never learned of it, so its release names
+                    // nothing there either.
+                    crate::dri::with_registry(|r| r.decref(bo_id));
+                    return Err(error);
                 }
-                return Err(Errno::ENOMEM);
+                *prepared_handle.value_mut() = bo_id;
+                let handle = publish_dri_handle(proc, ofd_idx, next_handle, prepared_handle);
+                req.format = handle;
+                req.usage = stride;
+                unsafe {
+                    core::ptr::write_unaligned(buf.as_mut_ptr() as *mut _, req);
+                }
+                return Ok(());
             }
-            *prepared_handle.value_mut() = bo_id;
-            let handle = publish_dri_handle(proc, ofd_idx, next_handle, prepared_handle);
-            // Write back over the same 16-byte buffer: width/height are
-            // echoed unchanged, `format`/`usage` slots become
-            // `handle`/`stride` outputs (see WpkDrmGpuBoCreate docs).
-            req.format = handle;
-            req.usage = stride;
-            unsafe {
-                core::ptr::write_unaligned(buf.as_mut_ptr() as *mut _, req);
-            }
-            Ok(())
+            // Off a kgpu display machine there is no GPU device to hold a
+            // GPU bo: the Rust GPU switch removed the host-texture tier.
+            Err(Errno::ENODEV)
         }
         DRM_IOCTL_MODE_MAP_DUMB => {
             if buf.len() < core::mem::size_of::<WpkDrmModeMapDumb>() {
@@ -2219,12 +1396,12 @@ pub(crate) fn handle_dri_ioctl_target(
             let mut req: WpkDrmModeMapDumb =
                 unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
             let bo_id=owned_dri_bo(proc,ofd_idx,req.handle,0,owned)?;
-            // GPU-tier bos have no CPU-side SAB, so they cannot be mapped.
+            // kgpu bos have no CPU-side SAB, so they cannot be mapped.
             // Reject here (matching a real driver's EINVAL on a
             // scanout/render-only bo) rather than handing back an offset
             // that the mmap path would then fail to decode.
             let is_gpu = crate::dri::with_registry(|r| {
-                r.get(bo_id).map(|b| b.tier == crate::dri::BoTier::GpuTexture)
+                r.get(bo_id).map(|b| b.tier.is_device_only())
             });
             if is_gpu == Some(true) {
                 return Err(Errno::EINVAL);
@@ -2339,783 +1516,19 @@ pub(crate) fn handle_dri_ioctl_target(
             if buf.len() < core::mem::size_of::<WpkDrmCheckBoFormat>() { return Err(Errno::EINVAL); }
             let req: WpkDrmCheckBoFormat = unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
             let bo_id=owned_dri_bo(proc,ofd_idx,req.handle,0,owned)?;
-            let compatible = crate::dri::with_registry(|r| r.get(bo_id).map(|bo|
-                bo.tier == crate::dri::bo::BoTier::CpuShared
-                    || gpu_storage_import_compatible(bo.format, req.format)))
+            // A kgpu bo's storage is RGBA8 or RGB8 (ruling G9): a claimed
+            // format must name the same one, so ARGB and ABGR are each
+            // other's views, and so are XRGB and XBGR.
+            use wasm_posix_shared::kgpu::kgpu_bo_rgb_only;
+            let compatible = crate::dri::with_registry(|r| r.get(bo_id).map(|bo| match bo.tier {
+                crate::dri::bo::BoTier::CpuShared => true,
+                crate::dri::bo::BoTier::Kgpu => kgpu_bo_rgb_only(req.format).is_some()
+                    && kgpu_bo_rgb_only(req.format) == kgpu_bo_rgb_only(bo.format),
+            }))
                 .ok_or(Errno::ENOENT)?;
             if compatible { Ok(()) } else { Err(Errno::EINVAL) }
         }
-        DRM_IOCTL_WPK_IMPORT_IMAGE => {
-            if buf.len() < core::mem::size_of::<WpkDrmImportImage>() { return Err(Errno::EINVAL); }
-            let mut req: WpkDrmImportImage = unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
-            // One plane of any single-plane format a mirror texture holds
-            // exactly (drm_format_info; host/src/webgl/cpu-image-codec.ts).
-            // The host uploads it with UNPACK_ALIGNMENT min(cpp, 4), so a
-            // plane and its rows start at that alignment; YUV formats are
-            // converted images (DRM_IOCTL_WPK_IMPORT_PLANAR_IMAGE).
-            let info = drm_format_info(req.format).filter(|info| !info.is_yuv).ok_or(Errno::EINVAL)?;
-            let align = info.cpp[0].min(4);
-            if req.width == 0 || req.height == 0 || req.source != 0 || req.offset % align != 0
-                || req.pitch % align != 0 || (req.pitch as u64) < info.row_bytes(req.width, 0) {
-                return Err(Errno::EINVAL);
-            }
-            let bo_id = {
-                let dri = dri_state(proc, ofd_idx)?;
-                let bo_id=owned_dri_bo(proc,ofd_idx,req.bo_handle,0,owned)?;
-                let gls = dri.gl.as_ref().ok_or(Errno::EINVAL)?;
-                if !gls.initialized || gls.context_id != Some(req.ctx_id) { return Err(Errno::EINVAL); }
-                bo_id
-            };
-            // A CPU-tier bo is bytes: any format may describe them (a
-            // dma-buf import reinterprets, as on Linux), and its allocation
-            // bpp plays no part; only the plane's last byte must lie inside
-            // the object.
-            let span = req.offset as u64 + (req.height as u64 - 1) * req.pitch as u64 + info.row_bytes(req.width, 0);
-            let valid = crate::dri::with_registry(|r| r.get(bo_id).map(|bo|
-                bo.tier == crate::dri::bo::BoTier::CpuShared && span <= bo.size).unwrap_or(false));
-            if !valid { return Err(Errno::EINVAL); }
-            require_gl_current(proc, ofd_idx)?;
-            let source = host.gl_import_image(pid, req.ctx_id, bo_id, req.width, req.height, req.format, req.pitch, req.offset);
-            if source <= 0 { return Err(Errno::EIO); }
-            req.source = source as u32;
-            unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut _, req); }
-            Ok(())
-        }
-        DRM_IOCTL_WPK_IMPORT_PLANAR_IMAGE => {
-            if buf.len() < core::mem::size_of::<WpkDrmImportPlanarImage>() { return Err(Errno::EINVAL); }
-            let mut req: WpkDrmImportPlanarImage = unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
-            // A YUV format (drm_format_info) with one handle, pitch and
-            // offset per plane; unused planes, the output and the reserved
-            // word are zero, and the hints name a defined conversion.
-            let info = drm_format_info(req.format).filter(|info| info.is_yuv).ok_or(Errno::EINVAL)?;
-            let planes = info.num_planes as usize;
-            if req.width == 0 || req.height == 0 || req.source != 0 || req.reserved != 0
-                || req.color_space > WPK_YUV_BT2020 || req.full_range > 1
-                || req.chroma_siting & !(WPK_CHROMA_SITING_H_HALF | WPK_CHROMA_SITING_V_HALF) != 0
-                || (planes..3).any(|p| req.bo_handles[p] != 0 || req.pitches[p] != 0 || req.offsets[p] != 0)
-            {
-                return Err(Errno::EINVAL);
-            }
-            let mut record = req;
-            {
-                let dri = dri_state(proc, ofd_idx)?;
-                for plane in 0..planes {
-                    record.bo_handles[plane]=owned_dri_bo(proc,ofd_idx,req.bo_handles[plane],16+plane as u32*4,owned)?;
-                }
-                let gls = dri.gl.as_ref().ok_or(Errno::EINVAL)?;
-                if !gls.initialized || gls.context_id != Some(req.ctx_id) { return Err(Errno::EINVAL); }
-            }
-            // Every plane holds its rows: a pitch of at least one row, and
-            // a CPU-tier plane's last row inside its object. A GPU-tier
-            // plane is a texture of the plane's own format (an NV12 luma
-            // plane R8, its chroma GR88; drm_format_info's plane formats),
-            // read from its origin and within its extent; storage of any
-            // other format is not that plane (as CHECK_BO_FORMAT decides).
-            for plane in 0..planes {
-                let row = info.row_bytes(req.width, plane);
-                let rows = u64::from(info.plane_height(req.height, plane));
-                let span = u64::from(req.offsets[plane]) + (rows - 1) * u64::from(req.pitches[plane]) + row;
-                let valid = u64::from(req.pitches[plane]) >= row && crate::dri::with_registry(|r|
-                    r.get(record.bo_handles[plane]).map(|bo| match bo.tier {
-                        crate::dri::bo::BoTier::CpuShared => span <= bo.size,
-                        crate::dri::bo::BoTier::GpuTexture => req.offsets[plane] == 0
-                            && gpu_storage_import_compatible(bo.format, info.plane_formats[plane])
-                            && info.plane_width(req.width, plane) <= bo.width
-                            && info.plane_height(req.height, plane) <= bo.height,
-                    }).unwrap_or(false));
-                if !valid { return Err(Errno::EINVAL); }
-            }
-            require_gl_current(proc, ofd_idx)?;
-            let bytes: [u8; core::mem::size_of::<WpkDrmImportPlanarImage>()] =
-                unsafe { core::mem::transmute(record) };
-            let source = host.gl_import_planar_image(pid, req.ctx_id, &bytes);
-            if source <= 0 { return Err(Errno::EIO); }
-            req.source = source as u32;
-            unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut _, req); }
-            Ok(())
-        }
-        DRM_IOCTL_WPK_EXPORT_IMAGE => {
-            if buf.len() < core::mem::size_of::<WpkDrmExportImage>() { return Err(Errno::EINVAL); }
-            let mut req: WpkDrmExportImage = unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
-            // GL_TEXTURE_2D, the six GL_TEXTURE_CUBE_MAP_* faces, or
-            // GL_RENDERBUFFER. Name zero is the default object, which can
-            // never be an EGLImage source.
-            let target_valid = req.target == 0x0de1 || (0x8515..=0x851a).contains(&req.target)
-                || req.target == 0x8d41;
-            if !target_valid || req.name == 0 || req.bo_handle != 0 || req.width != 0
-                || req.height != 0 || req.internal_format != 0 || req.source != 0
-                || req.revision != 0 || req.reserved != [0, 0] {
-                return Err(Errno::EINVAL);
-            }
-            let tid = current_tid_for_process(proc);
-            {
-                let gls = dri_state(proc, ofd_idx)?.gl.as_ref().ok_or(Errno::EINVAL)?;
-                if !gls.initialized || gls.context_id != Some(req.ctx_id) { return Err(Errno::EINVAL); }
-                // EGL lets the image's context be current on this thread or
-                // on none; another thread's current context is not ours to use.
-                if gls.current.is_some_and(|binding| binding.owner_tid != tid) { return Err(Errno::EACCES); }
-            }
-            require_gl_display_live(proc, ofd_idx)?;
-            // The host decides the extent from the object itself, so the bo
-            // is reserved first and sized after the host accepts it.
-            let (next_handle, mut prepared_handle) = prepare_dri_handle(proc, ofd_idx)?;
-            let bo_id = crate::dri::with_registry(|r| r.try_alloc_gpu(1, 1, 32).map(|bo| bo.id))?;
-            let retire = |host: &mut dyn HostIO| {
-                crate::dri::with_registry(|r| { r.decref(bo_id); });
-                apply_dri_release_effect(pid, DriReleaseEffect::DestroyBo(bo_id), host);
-            };
-            let mut attrs = [0u8; core::mem::size_of::<WpkDrmExportImage>()];
-            let length = attrs.len();
-            attrs.copy_from_slice(&buf[..length]);
-            let rc = host.gl_export_image(pid, req.ctx_id, bo_id, &mut attrs);
-            if rc < 0 {
-                retire(host);
-                let errno = Errno::from_u32((-rc) as u32).filter(|errno| matches!(errno,
-                    Errno::EINVAL | Errno::ENOENT | Errno::ERANGE | Errno::EBUSY
-                    | Errno::ENOMEM | Errno::EACCES | Errno::EIO));
-                return Err(errno.unwrap_or(Errno::EIO));
-            }
-            let reply: WpkDrmExportImage = unsafe { core::ptr::read_unaligned(attrs.as_ptr() as *const _) };
-            if reply.width == 0 || reply.height == 0 || reply.width > i32::MAX as u32
-                || reply.height > i32::MAX as u32 || reply.source == 0
-                || crate::dri::with_registry(|r| {
-                    let format = gl_image_fourcc(reply.internal_format);
-                    let cpp = wasm_posix_shared::dri::gpu_storage_format_cpp(format).unwrap_or(4);
-                    r.set_gpu_extent(bo_id, reply.width, reply.height, cpp * 8, format)
-                }).is_none() {
-                retire(host);
-                return Err(Errno::EIO);
-            }
-            *prepared_handle.value_mut() = bo_id;
-            let handle = publish_dri_handle(proc, ofd_idx, next_handle, prepared_handle);
-            req.bo_handle = handle;
-            req.width = reply.width;
-            req.height = reply.height;
-            req.internal_format = reply.internal_format;
-            req.source = reply.source;
-            req.revision = reply.revision;
-            unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut _, req); }
-            Ok(())
-        }
-        DRM_IOCTL_WPK_BIND_FOREIGN_TEXTURE => {
-            if buf.len() < core::mem::size_of::<WpkDrmBindForeignTexture>() {
-                return Err(Errno::EINVAL);
-            }
-            let mut req: WpkDrmBindForeignTexture =
-                unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
-            // Both the bo handle and the GL context must live on THIS fd:
-            // texture binds go to the caller's own GL session (libEGL's
-            // renderD128 fd), so the caller imports the producer's
-            // prime-fd here first (PRIME_FD_TO_HANDLE).
-            let bo_id;
-            {
-                let dri = dri_state(proc, ofd_idx)?;
-                bo_id=owned_dri_bo(proc,ofd_idx,req.bo_handle,0,owned)?;
-                let gls = dri.gl.as_ref().ok_or(Errno::EINVAL)?;
-                if !gls.initialized || gls.context_id != Some(req.ctx_id) {
-                    return Err(Errno::EINVAL);
-                }
-            }
-            // The host owns pixel storage and the texture table; it
-            // returns the stable guest-visible texture id. Negative =
-            // no GL backing (headless host) or upload failure — the
-            // caller degrades to its CPU path.
-            require_gl_current(proc, ofd_idx)?;
-            let tex = host.gl_bind_foreign_texture(pid, req.ctx_id, bo_id, req.gl_target);
-            if tex <= 0 {
-                return Err(Errno::EIO);
-            }
-            req.gl_texture_id = tex as u32;
-            unsafe {
-                core::ptr::write_unaligned(buf.as_mut_ptr() as *mut _, req);
-            }
-            Ok(())
-        }
-        // --- GLES2 session ioctls --------------------------------------
-        //
-        // libEGL / libGLESv2 drive these. The cmdbuf mmap lives in the
-        // sys_mmap renderD128 block when offset==0; everything below is
-        // pure state-machine + host bridge forwarding.
-        gl::GLIO_INIT => {
-            if buf.len() < core::mem::size_of::<gl::GlInitInfo>() {
-                return Err(Errno::EINVAL);
-            }
-            let mut info: gl::GlInitInfo =
-                unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
-            if info.op_version == 0 || info.op_version > gl::OP_VERSION {
-                return Err(Errno::ENOSYS);
-            }
-            if let Some(owner) = dri_state(proc, ofd_idx)?.gl_resources.borrow().owner {
-                return Err(if owner.pid == pid {
-                    Errno::EBUSY
-                } else {
-                    Errno::EACCES
-                });
-            }
-            if dri_state(proc, ofd_idx)?.gl.is_some() {
-                return Err(Errno::EBUSY);
-            }
-            let display_file_id = match info.role {
-                gl::SESSION_DISPLAY => {
-                    if info.display_fd < -1 || info.display_id != 0 {
-                        return Err(Errno::EINVAL);
-                    }
-                    let native_ofd = if let Some(source)=owned.and_then(|o|o.source) {source.index} else if info.display_fd == -1 {
-                        ofd_idx
-                    } else {
-                        let native = proc.fd_table.get(info.display_fd)?.ofd_ref.0;
-                        // Native display authority comes from a held DRM file,
-                        // independently of the render OFD owning this session.
-                        // Never infer its identity from the caller's PID.
-                        dri_state(proc, native)?;
-                        native
-                    };
-                    proc.ofd_table.get(native_ofd).ok_or(Errno::EBADF)?.ofd_id
-                }
-                gl::SESSION_OBJECTS => {
-                    let root_ofd = match owned.and_then(|o|o.source) {Some(source)=>source.index,
-                        None=>proc.fd_table.get(info.display_fd)?.ofd_ref.0};
-                    let root = dri_state(proc, root_ofd)?
-                        .gl
-                        .as_ref()
-                        .ok_or(Errno::EINVAL)?;
-                    if root.owner_pid != pid {
-                        return Err(Errno::EACCES);
-                    }
-                    if !root.initialized
-                        || root.role != gl::SESSION_DISPLAY
-                        || info.display_id == 0
-                        || root.display_id != info.display_id
-                    {
-                        return Err(Errno::EINVAL);
-                    }
-                    root.display_file_id.ok_or(Errno::EINVAL)?
-                }
-                _ => return Err(Errno::EINVAL),
-            };
-            let session_id = crate::ofd::allocate_gl_id()?;
-            if info.role == gl::SESSION_DISPLAY {
-                info.display_id = session_id;
-            }
-            dri_state_mut(proc, ofd_idx)?.gl = Some(crate::ofd::GlState {
-                session_id,
-                owner_pid: pid,
-                initialized: true,
-                role: info.role,
-                display_id: info.display_id,
-                display_file_id: Some(display_file_id),
-                ..Default::default()
-            });
-            dri_state_mut(proc, ofd_idx)?
-                .gl_resources
-                .borrow_mut()
-                .owner = Some(crate::ofd::GlResourceOwner {
-                native_live: true,
-                cmdbuf_range: None,
-                pid,
-                session_id,
-                role: info.role,
-            });
-            let weak = dri_state(proc, ofd_idx)?.gl_resources.downgrade();
-            proc.gl_resource_owners.retain(|entry| {
-                entry.upgrade().is_some_and(|shared| {
-                    shared.borrow().owner.is_some_and(|owner| owner.pid == pid)
-                })
-            });
-            if !proc
-                .gl_resource_owners
-                .iter()
-                .any(|entry| entry.ptr_eq(&weak))
-            {
-                proc.gl_resource_owners.push(weak);
-            }
-            unsafe {
-                core::ptr::write_unaligned(buf.as_mut_ptr() as *mut _, info);
-            }
-            Ok(())
-        }
-        gl::GLIO_TERMINATE => {
-            let dri = dri_state_mut(proc, ofd_idx)?;
-            if dri.gl.as_ref().is_some_and(|gl| gl.current.is_some()) {
-                return Err(Errno::EBUSY);
-            }
-            if dri.gl.is_none() {
-                return Err(Errno::EINVAL);
-            }
-            let effects = collect_gl_resource_releases(take_owned_gl_resources(dri, pid, true));
-            apply_dri_release_effects(pid, effects, host);
-            dri.gl = None;
-            Ok(())
-        }
-        gl::GLIO_CREATE_CONTEXT => {
-            require_gl_display_live(proc, ofd_idx)?;
-            if buf.len() < core::mem::size_of::<gl::GlContextAttrs>() {
-                return Err(Errno::EINVAL);
-            }
-            let attrs_bytes = &buf[..core::mem::size_of::<gl::GlContextAttrs>()];
-            let attrs: gl::GlContextAttrs =
-                unsafe { core::ptr::read_unaligned(attrs_bytes.as_ptr() as *const _) };
-            if (attrs.client_version != 2 && attrs.client_version != 3)
-                || attrs.context_id != 0
-                || attrs.flags & !gl::CONTEXT_FLAG_ROBUST_ACCESS != 0
-            {
-                return Err(Errno::EINVAL);
-            }
-            if attrs.share_context_id != 0 {
-                let display_id = dri_state(proc, ofd_idx)?
-                    .gl
-                    .as_ref()
-                    .ok_or(Errno::EINVAL)?
-                    .display_id;
-                let source_live = proc.ofd_table.iter().any(|(_, ofd)| {
-                    ofd.dri()
-                        .and_then(|dri| dri.gl.as_ref())
-                        .is_some_and(|source| {
-                            source.owner_pid == pid
-                                && source.initialized
-                                && source.role == gl::SESSION_OBJECTS
-                                && source.display_id == display_id
-                                && source.context_id == Some(attrs.share_context_id)
-                        })
-                });
-                if !source_live {
-                    return Err(Errno::EINVAL);
-                }
-            }
-            let (ctx_id, session_id);
-            {
-                let dri = dri_state_mut(proc, ofd_idx)?;
-                let gls = dri.gl.as_mut().ok_or(Errno::EINVAL)?;
-                if !gls.initialized {
-                    return Err(Errno::EINVAL);
-                }
-                if gls.context_id.is_some() {
-                    return Err(Errno::EBUSY);
-                }
-                ctx_id = crate::ofd::allocate_gl_id()?;
-                session_id = gls.session_id;
-            }
-            // Do not publish a context the host could not actually create.
-            // In particular, a renderer-less host must not turn GL calls
-            // into successful no-ops behind a live EGL context handle.
-            let rc = host.gl_create_context(pid, ctx_id, attrs_bytes, session_id);
-            if rc != 0 {
-                return Err(rc
-                    .checked_neg()
-                    .and_then(|n| Errno::from_u32(n as u32))
-                    .unwrap_or(Errno::EIO));
-            }
-            dri_state_mut(proc, ofd_idx)?
-                .gl
-                .as_mut()
-                .ok_or(Errno::EINVAL)?
-                .context_id = Some(ctx_id);
-            buf[12..16].copy_from_slice(&ctx_id.to_le_bytes());
-            Ok(())
-        }
-        gl::GLIO_DESTROY_CONTEXT => {
-            let ctx_id;
-            {
-                let dri = dri_state_mut(proc, ofd_idx)?;
-                let gls = dri.gl.as_mut().ok_or(Errno::EINVAL)?;
-                if gls.current.is_some() {
-                    return Err(Errno::EBUSY);
-                }
-                ctx_id = gls.context_id.ok_or(Errno::EINVAL)?;
-                gls.context_id = None;
-            }
-            host.gl_destroy_context(pid, ctx_id);
-            Ok(())
-        }
-        gl::GLIO_CREATE_SURFACE => {
-            require_gl_display_live(proc, ofd_idx)?;
-            let size = core::mem::size_of::<gl::GlSurfaceCreateInfo>();
-            if buf.len() < size {
-                return Err(Errno::EINVAL);
-            }
-            let mut info: gl::GlSurfaceCreateInfo =
-                unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
-            let attrs = info.attrs;
-            if info.surface_id != 0
-                || !gl::surface_config_valid(attrs.config_id)
-                || attrs.reserved[1..] != [0; 3]
-                || attrs.width > i32::MAX as u32
-                || attrs.height > i32::MAX as u32
-                || ![gl::WPK_SURFACE_DEFAULT, gl::WPK_SURFACE_PBUFFER].contains(&attrs.kind)
-                || (attrs.kind == gl::WPK_SURFACE_PBUFFER && attrs.reserved[0] != 0)
-            {
-                return Err(Errno::EINVAL);
-            }
-            let dri = dri_state(proc, ofd_idx)?;
-            let gls = dri.gl.as_ref().ok_or(Errno::EINVAL)?;
-            if !gls.initialized {
-                return Err(Errno::EINVAL);
-            }
-            if gls.surface_id.is_some() {
-                return Err(Errno::EBUSY);
-            }
-            let session_id = gls.session_id;
-            let display_id = gls.display_id;
-            let target = if attrs.reserved[0] == 0 {
-                None
-            } else {
-                Some(owned_dri_bo(proc,ofd_idx,attrs.reserved[0],16,owned)?)
-            };
-            let surface_id = crate::ofd::allocate_gl_id()?;
-            {
-                let mut resources = dri.gl_resources.borrow_mut();
-                if resources.surface.is_some() || resources.pending_surface_bo.is_some() {
-                    return Err(Errno::EBUSY);
-                }
-                if let Some(bo) = target {
-                    retain_gl_surface_bo(bo)?;
-                    resources.pending_surface_bo = Some(bo);
-                }
-            }
-            let mut native = buf[..size].to_vec();
-            native[16..20].copy_from_slice(&target.unwrap_or(0).to_le_bytes());
-            let mut rc = host.gl_create_surface(pid, surface_id, &mut native, session_id);
-            let width = u32::from_le_bytes(native[4..8].try_into().unwrap());
-            let height = u32::from_le_bytes(native[8..12].try_into().unwrap());
-            if rc == 0 && (width > i32::MAX as u32 || height > i32::MAX as u32) {
-                rc = -(Errno::EIO as i32);
-            }
-            if rc != 0 {
-                // Ordered candidate cleanup also covers a lost acknowledgement.
-                host.gl_destroy_surface(pid, surface_id, session_id);
-                let candidate = dri_state_mut(proc, ofd_idx)?
-                    .gl_resources
-                    .borrow_mut()
-                    .pending_surface_bo
-                    .take();
-                apply_dri_release_effects(pid, collect_gl_bo_releases([candidate, None]), host);
-                return Err(rc
-                    .checked_neg()
-                    .and_then(|n| Errno::from_u32(n as u32))
-                    .unwrap_or(Errno::EIO));
-            }
-            let dri = dri_state_mut(proc, ofd_idx)?;
-            {
-                let mut resources = dri.gl_resources.borrow_mut();
-                resources.surface = Some(crate::ofd::SharedGlSurface::new(crate::ofd::GlSurface {
-                    id: surface_id,
-                    pid,
-                    display_id,
-                    owner_alive: true,
-                    width,
-                    height,
-                    target_bo: resources.pending_surface_bo.take(),
-                    pending_target_bo: None,
-                }));
-            }
-            dri.gl.as_mut().ok_or(Errno::EINVAL)?.surface_id = Some(surface_id);
-            info.attrs.width = width;
-            info.attrs.height = height;
-            info.surface_id = surface_id;
-            unsafe {
-                core::ptr::write_unaligned(buf.as_mut_ptr() as *mut _, info);
-            }
-            Ok(())
-        }
-        gl::GLIO_UPDATE_SURFACE => {
-            let size = core::mem::size_of::<gl::GlSurfaceAttrs>();
-            if buf.len() < size {
-                return Err(Errno::EINVAL);
-            }
-            let attrs: gl::GlSurfaceAttrs =
-                unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
-            // Copy-only publication leaves the render back unchanged. The
-            // destination is resolved from this file's GEM namespace and held
-            // until the synchronous host receipt, even on rejected copies.
-            if attrs.reserved[1] != 0 {
-                if attrs.kind != gl::WPK_SURFACE_DEFAULT || attrs.config_id != gl::WPK_SURFACE_CONFIG_RGBA8_D24S8
-                    || attrs.reserved[0] != 0 {
-                    return Err(Errno::EINVAL);
-                }
-                let dri = dri_state(proc, ofd_idx)?;
-                let state = dri.gl.as_ref().ok_or(Errno::EINVAL)?;
-                let surface = state.surface_id.ok_or(Errno::EINVAL)?;
-                let session = state.session_id;
-                let record = dri.gl_resources.borrow().surface.clone().ok_or(Errno::EINVAL)?;
-                let source = record.borrow().target_bo.ok_or(Errno::EINVAL)?;
-                if record.borrow().pending_target_bo.is_some() { return Err(Errno::EBUSY); }
-                let target=owned_dri_bo(proc,ofd_idx,attrs.reserved[1],20,owned)?;
-                if source == target { return Err(Errno::EINVAL); }
-                let valid = crate::dri::with_registry(|r| {
-                    let source = r.get(source)?; let target = r.get(target)?;
-                    let format_valid = if attrs.reserved[2] == 0 {
-                        // Existing GPU-only copy requests have no linear view.
-                        attrs.reserved[3] == 0 && target.tier == crate::dri::BoTier::GpuTexture
-                    } else {
-                        [wasm_posix_shared::dri::DRM_FORMAT_ABGR8888,
-                            wasm_posix_shared::dri::DRM_FORMAT_ARGB8888].contains(&attrs.reserved[2])
-                            && attrs.reserved[3] == target.stride
-                    };
-                    Some(format_valid && source.tier == crate::dri::BoTier::GpuTexture
-                        && source.bpp == 32 && target.bpp == 32
-                        && (source.width, source.height, target.width, target.height)
-                            == (attrs.width, attrs.height, attrs.width, attrs.height))
-                }).ok_or(Errno::ENOENT)?;
-                if !valid || attrs.width == 0 || attrs.height == 0 {
-                    return Err(Errno::EINVAL);
-                }
-                let mut host_attrs = buf[..size].to_vec();
-                host_attrs[20..24].copy_from_slice(&target.to_le_bytes());
-                retain_gl_surface_bo(target)?;
-                let rc = host.gl_update_surface(pid,surface,&host_attrs,session);
-                apply_dri_release_effects(pid,collect_gl_bo_releases([Some(target),None]),host);
-                return if rc == 0 { Ok(()) } else {
-                    Err(rc.checked_neg().and_then(|value| Errno::from_u32(value as u32)).unwrap_or(Errno::EIO))
-                };
-            }
-            if attrs.kind != gl::WPK_SURFACE_DEFAULT
-                || attrs.config_id != gl::WPK_SURFACE_CONFIG_RGBA8_D24S8
-                || attrs.reserved[0] == 0
-                || attrs.reserved[1..] != [0; 3]
-            {
-                return Err(Errno::EINVAL);
-            }
-            let dri = dri_state(proc, ofd_idx)?;
-            let gls = dri.gl.as_ref().ok_or(Errno::EINVAL)?;
-            let surface = gls.surface_id.ok_or(Errno::EINVAL)?;
-            let target=owned_dri_bo(proc,ofd_idx,attrs.reserved[0],16,owned)?;
-            let session = gls.session_id;
-            let record = dri
-                .gl_resources
-                .borrow()
-                .surface
-                .clone()
-                .ok_or(Errno::EINVAL)?;
-            let mut host_attrs = buf[..size].to_vec();
-            host_attrs[16..20].copy_from_slice(&target.to_le_bytes());
-            let changed = {
-                let mut resources = record.borrow_mut();
-                if resources.pending_target_bo.is_some() {
-                    return Err(Errno::EBUSY);
-                }
-                if resources.target_bo == Some(target) {
-                    false
-                } else {
-                    retain_gl_surface_bo(target)?;
-                    resources.pending_target_bo = Some(target);
-                    true
-                }
-            };
-            let rc = host.gl_update_surface(pid, surface, &host_attrs, session);
-            let release = if changed {
-                let mut resources = record.borrow_mut();
-                let candidate = resources.pending_target_bo.take();
-                if rc == 0 {
-                    core::mem::replace(&mut resources.target_bo, candidate)
-                } else {
-                    candidate
-                }
-            } else {
-                None
-            };
-            if rc == 0 {
-                if let Some((width, height)) =
-                    crate::dri::with_registry(|r| r.get(target).map(|bo| (bo.width, bo.height)))
-                {
-                    let mut state = record.borrow_mut();
-                    state.width = width;
-                    state.height = height;
-                }
-            }
-            apply_dri_release_effects(pid, collect_gl_bo_releases([release, None]), host);
-            if rc != 0 {
-                return Err(rc
-                    .checked_neg()
-                    .and_then(|n| Errno::from_u32(n as u32))
-                    .unwrap_or(Errno::EIO));
-            }
-            Ok(())
-        }
-        gl::GLIO_DESTROY_SURFACE => {
-            let surface_id = dri_state(proc, ofd_idx)?
-                .gl
-                .as_ref()
-                .and_then(|gl| gl.surface_id)
-                .ok_or(Errno::EINVAL)?;
-            if gl_surface_is_current(proc, [surface_id, surface_id], None) {
-                return Err(Errno::EBUSY);
-            }
-            let session = gl_session_id(proc, ofd_idx)?;
-            host.gl_destroy_surface(pid, surface_id, session);
-            let dri = dri_state_mut(proc, ofd_idx)?;
-            dri.gl.as_mut().ok_or(Errno::EINVAL)?.surface_id = None;
-            let surface = dri.gl_resources.borrow_mut().surface.take();
-            if let Some(record) = surface.as_ref() {
-                record.borrow_mut().owner_alive = false;
-            }
-            apply_dri_release_effects(pid, collect_gl_surface_releases([surface, None]), host);
-            Ok(())
-        }
-        gl::GLIO_MAKE_CURRENT => {
-            if buf.len() < core::mem::size_of::<gl::GlMakeCurrent>() {
-                return Err(Errno::EINVAL);
-            }
-            let binding: gl::GlMakeCurrent =
-                unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
-            let tid = current_tid_for_process(proc);
-            if binding.context_id == 0 {
-                if binding.draw_surface_id != 0 || binding.read_surface_id != 0 {
-                    return Err(Errno::EINVAL);
-                }
-                release_gl_current_for_tid(proc, host, tid, None);
-                return Ok(());
-            }
-            require_gl_display_live(proc, ofd_idx)?;
-            let session_id;
-            let display_id;
-            {
-                let gls = dri_state(proc, ofd_idx)?.gl.as_ref().ok_or(Errno::EINVAL)?;
-                if gls.context_id != Some(binding.context_id) {
-                    return Err(Errno::EINVAL);
-                }
-                if (binding.draw_surface_id == 0) != (binding.read_surface_id == 0) {
-                    return Err(Errno::EINVAL);
-                }
-                if gls.current.is_some_and(|current| current.owner_tid != tid) {
-                    return Err(Errno::EACCES);
-                }
-                session_id = gls.session_id;
-                display_id = gls.display_id;
-            }
-            let (draw, read) = if binding.draw_surface_id == 0 {
-                (None, None)
-            } else {
-                let draw = find_gl_surface(proc, display_id, binding.draw_surface_id)?;
-                let read = find_gl_surface(proc, display_id, binding.read_surface_id)?;
-                if gl_surface_is_current(
-                    proc,
-                    [binding.draw_surface_id, binding.read_surface_id],
-                    Some(tid),
-                ) {
-                    return Err(Errno::EACCES);
-                }
-                (Some(draw), Some(read))
-            };
-            let rc = host.gl_make_current(
-                pid,
-                binding.context_id,
-                binding.draw_surface_id,
-                binding.read_surface_id,
-                session_id,
-            );
-            if rc != 0 {
-                return Err(rc
-                    .checked_neg()
-                    .and_then(|n| Errno::from_u32(n as u32))
-                    .unwrap_or(Errno::EIO));
-            }
-            // A rejected replacement leaves the old binding intact. Only an
-            // accepted bind may displace this task's current context elsewhere.
-            release_gl_current_for_tid(proc, host, tid, Some(session_id));
-            let dri = dri_state_mut(proc, ofd_idx)?;
-            dri.gl.as_mut().ok_or(Errno::EINVAL)?.current = Some(crate::ofd::GlCurrentState {
-                owner_tid: tid,
-                draw_surface_id: binding.draw_surface_id,
-                read_surface_id: binding.read_surface_id,
-            });
-            let previous = {
-                let mut resources = dri.gl_resources.borrow_mut();
-                resources.current_tid = Some(tid);
-                [
-                    core::mem::replace(&mut resources.draw_surface, draw),
-                    core::mem::replace(&mut resources.read_surface, read),
-                ]
-            };
-            apply_dri_release_effects(pid, collect_gl_surface_releases(previous), host);
-            Ok(())
-        }
-
-        gl::GLIO_SUBMIT => {
-            if buf.len() < core::mem::size_of::<gl::GlSubmitInfo>() { return Err(Errno::EINVAL); }
-            let info = unsafe { core::ptr::read_unaligned(buf.as_ptr().cast()) };
-            let session = gl_session_id(proc, ofd_idx)?;
-            submit_gl_prefix(proc, host, ofd_idx, info, session, current_tid_for_process(proc))
-        }
-        gl::GLIO_PRESENT => {
-            {
-                let dri = dri_state(proc, ofd_idx)?;
-                let gls = dri.gl.as_ref().ok_or(Errno::EINVAL)?;
-                if !gls.initialized {
-                    return Err(Errno::EINVAL);
-                }
-            }
-            let present_rc = host.gl_present(pid, gl_session_id(proc, ofd_idx)?);
-            if present_rc < 0 {
-                return Err(Errno::from_u32((-present_rc) as u32).unwrap_or(Errno::EIO));
-            }
-            Ok(())
-        }
-        gl::GLIO_QUERY => {
-            let mut request = capture_gl_query_request_target(proc, host, fd, ofd_idx, buf,owned.and_then(|o|o.source))?;
-            request.execute_immediate(host)?;
-            request.publish_immediate(host)
-        }
-        gl::GLIO_SUBMIT_QUERY => {
-            // Read the complete header once. No host call may reselect numeric
-            // fd/current ownership between phases; this borrowed Process/OFD,
-            // exact caller TID and session remain the authority throughout.
-            let (submit, query, input_result, result_offset) = match proc.pointer_width {
-                4 if buf.len() >= core::mem::size_of::<gl::GlSubmitQueryInfo>() => {
-                    let info: gl::GlSubmitQueryInfo = unsafe { core::ptr::read_unaligned(buf.as_ptr().cast()) };
-                    (info.submit, gl::GlQueryInfo64 { op: info.query.op,
-                        in_buf_ptr: u64::from(info.query.in_buf_ptr), in_buf_len: info.query.in_buf_len,
-                        out_buf_ptr: u64::from(info.query.out_buf_ptr), out_buf_len: info.query.out_buf_len,
-                        reserved: info.query.reserved, ..Default::default() }, info.result,
-                        core::mem::offset_of!(gl::GlSubmitQueryInfo,result))
-                }
-                8 if buf.len() >= core::mem::size_of::<gl::GlSubmitQueryInfo64>() => {
-                    let info: gl::GlSubmitQueryInfo64 = unsafe { core::ptr::read_unaligned(buf.as_ptr().cast()) };
-                    (info.submit, info.query, info.result, core::mem::offset_of!(gl::GlSubmitQueryInfo64,result))
-                }
-                _ => return Err(Errno::EINVAL),
-            };
-            if submit.length == 0 || input_result.completed_phase != 0 || input_result.submit_rc != 0
-                || input_result.query_rc != 0 || input_result.result_magic != 0 { return Err(Errno::EINVAL); }
-            let session = gl_session_id(proc, ofd_idx)?;
-            let tid = current_tid_for_process(proc);
-            let mut result = gl::GlSubmitQueryResult { completed_phase: gl::SUBMIT_QUERY_PHASE_SUBMIT,
-                result_magic: gl::SUBMIT_QUERY_REPLY_MAGIC, ..Default::default() };
-            match submit_gl_prefix(proc, host, ofd_idx, submit, session, tid) {
-                Err(error) => result.submit_rc = -(error as i32),
-                Ok(()) => {
-                    result.completed_phase = gl::SUBMIT_QUERY_PHASE_QUERY;
-                    // Query input is copied only now, after prefix publication.
-                    // Output probing still precedes all query effects.
-                    if let Err(error) = query_gl_checked(proc, host, fd, ofd_idx, query, session, tid,owned.and_then(|o|o.source)) {
-                        result.query_rc = -(error as i32);
-                    }
-                }
-            }
-            unsafe { core::ptr::write_unaligned(buf.as_mut_ptr().add(result_offset).cast(), result); }
-            // Phase failures travel through the ordinary successful InOut
-            // copyback. This outer success never accepts a GL mutation.
-            Ok(())
-        }
         _ => Err(Errno::ENOSYS),
-    }
-}
-
-/// The DRM format naming an exported GLES image's sized internal format,
-/// as libEGL's `gl_image_fourcc` (and Mesa's DRI image formats) name it; 0
-/// when no DRM format describes the image. The image's bo is described in
-/// that format's bytes per pixel, or as 32-bpp storage without a format.
-fn gl_image_fourcc(internal_format: u32) -> u32 {
-    use wasm_posix_shared::dri::*;
-    match internal_format {
-        0x8058 => DRM_FORMAT_ABGR8888,      // RGBA8
-        0x8051 => DRM_FORMAT_XBGR8888,      // RGB8
-        0x93a1 => DRM_FORMAT_ARGB8888,      // BGRA8_EXT
-        0x8d62 => DRM_FORMAT_RGB565,        // RGB565
-        0x8229 => DRM_FORMAT_R8,            // R8
-        0x822b => DRM_FORMAT_GR88,          // RG8
-        0x881a => DRM_FORMAT_ABGR16161616F, // RGBA16F
-        0x8059 => DRM_FORMAT_ABGR2101010,   // RGB10_A2
-        _ => 0,
     }
 }
 
@@ -3292,12 +1705,13 @@ pub fn dri_release_ofd_state(
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum DriReleaseEffect {
-    UnbindBo {bo_id: u32, addr: usize, len: usize},
+    /// A bo's last reference went. The host holds nothing of a bo (a dumb
+    /// bo's storage is its memory-group object, a kgpu bo's the
+    /// executor's, told through `kgpu::note_bo_released`), so applying it
+    /// reaches no host; removal effects still record it.
     DestroyBo(u32),
-    RemoveFramebuffer(u32),
     HideCursor { fb_id: u32 },
     DropMaster { file_id: u64, lease_id: u64 },
-    UnbindGl { owner_pid: i32, session_id: u32 },
 }
 
 /// Apply each effect in order. See [`apply_dri_release_effect`].
@@ -3327,21 +1741,18 @@ pub fn apply_dri_release_effects(pid: i32, effects: Vec<DriReleaseEffect>, host:
 /// panic here means a host answered outside the contract.
 pub fn apply_dri_release_effect(pid: i32, effect: DriReleaseEffect, host: &mut (impl HostIO + ?Sized)) {
     let status = match effect {
-        DriReleaseEffect::UnbindBo {bo_id, addr, len} => host.gbm_bo_unbind(pid, bo_id, addr, len),
-        DriReleaseEffect::DestroyBo(bo) => host.gbm_bo_destroy(pid, bo),
-        DriReleaseEffect::RemoveFramebuffer(fb) => host.kms_rmfb(pid, fb),
+        DriReleaseEffect::DestroyBo(_) => wasm_posix_shared::dri_cleanup_status::COMPLETE,
+        // Cleanup can be delivered after another image was installed: hide
+        // only a plane that is still disabled. Only a display machine has a
+        // cursor plane to present (`HostIO::kms_cursor_supported`).
         DriReleaseEffect::HideCursor { fb_id } => {
-            // Cleanup can be delivered after another image was installed.
-            // Hide only a plane that is still disabled. The cursor record is
-            // kernel-owned transport the host reads on its next frame, so
-            // there is no host outcome to wait for.
-            if fb_id != 0 && kms::cursor_plane().is_some_and(|state| state.fb_id == 0) {
-                host.kms_cursor(pid, kms::CRTC_ID, 1, 0, 0, 0, 0, 0, 0, 0, 0);
+            if crate::dri::kgpu::display_attached() && fb_id != 0
+                && kms::cursor_plane().is_some_and(|state| state.fb_id == 0) {
+                crate::dri::atomic::note_hidden_cursor();
             }
             wasm_posix_shared::dri_cleanup_status::COMPLETE
         }
         DriReleaseEffect::DropMaster { file_id, lease_id } => host.kms_drop_master(pid, file_id, lease_id),
-        DriReleaseEffect::UnbindGl { owner_pid, session_id } => host.gl_unbind(owner_pid, session_id),
     };
     if let Err(fault) = check_dri_cleanup_outcome(pid, &effect, status) {
         panic!("{fault}");
@@ -3360,17 +1771,10 @@ pub fn check_dri_cleanup_outcome(
         return Ok(());
     }
     let (owner, object) = match *effect {
-        DriReleaseEffect::UnbindBo { bo_id, addr, len } => {
-            (pid, alloc::format!("gbm_bo_unbind of BO {bo_id} (range {addr:#x}+{len:#x})"))
-        }
-        DriReleaseEffect::DestroyBo(bo) => (pid, alloc::format!("gbm_bo_destroy of BO {bo}")),
-        DriReleaseEffect::RemoveFramebuffer(fb) => (pid, alloc::format!("kms_rmfb of framebuffer {fb}")),
+        DriReleaseEffect::DestroyBo(bo) => (pid, alloc::format!("destroy of BO {bo}")),
         DriReleaseEffect::HideCursor { fb_id } => (pid, alloc::format!("kms_cursor hide of framebuffer {fb_id}")),
         DriReleaseEffect::DropMaster { file_id, lease_id } => {
             (pid, alloc::format!("kms_drop_master of master grant {lease_id} (file {file_id})"))
-        }
-        DriReleaseEffect::UnbindGl { owner_pid, session_id } => {
-            (owner_pid, alloc::format!("gl_unbind of GL session {session_id}"))
         }
     };
     Err(alloc::format!(
@@ -3380,11 +1784,9 @@ pub fn check_dri_cleanup_outcome(
 }
 
 /// Each live mapping owns one BO reference independently of descriptors.
-/// Flush/unbind host aliases before delivering any final destruction effect.
 pub fn collect_dri_mapping_releases(bindings: crate::IoBuffer<crate::process::DriBoBinding>) -> Vec<DriReleaseEffect> {
     let mut effects = Vec::new();
     for binding in bindings {
-        effects.push(DriReleaseEffect::UnbindBo {bo_id: binding.bo_id, addr: binding.addr, len: binding.len});
         if crate::dri::with_registry(|registry| registry.decref(binding.bo_id)) == Some(0) {
             effects.push(DriReleaseEffect::DestroyBo(binding.bo_id));
         }
@@ -3420,9 +1822,6 @@ pub fn collect_dri_release_effects(
         // Dropping the sidecar drops this description's object reference.
         crate::ofd::DriOfdState::SyncFile(_) | crate::ofd::DriOfdState::Syncobj(_) => {}
         crate::ofd::DriOfdState::RenderNode(dri) => {
-            if let Some(resources) = dri.gl_resources.into_last() {
-                effects.extend(collect_gl_resource_releases(resources));
-            }
             if let Some(gem) = dri.gem.into_last() {
                 for (_, bo_id) in gem.handles.into_pairs() {
                     release_bo(&mut effects, bo_id);
@@ -3451,11 +1850,7 @@ pub fn collect_dri_release_effects(
                     kms::unregister_framebuffer(fb_id);
                     disable_crtc_scanning(fb_id);
                     release_bo(&mut effects, fb.bo_id);
-                    effects.push(DriReleaseEffect::RemoveFramebuffer(fb_id));
                 }
-            }
-            if let Some(resources) = dri.gl_resources.into_last() {
-                effects.extend(collect_gl_resource_releases(resources));
             }
             if let Some(gem) = dri.gem.into_last() {
                 for (_, bo_id) in gem.handles.into_pairs() {
@@ -3622,6 +2017,9 @@ impl PathResolveOptions {
 struct ResolvedNamespacePath {
     path: Vec<u8>,
     stat: Option<WasmStat>,
+    // All canonical ancestors were searched in this same kernel entry.
+    // Magic links and parent traversal retain the canonical recheck.
+    searched_ancestors: bool,
 }
 
 fn dev_fd_path_stat(proc: &Process) -> WasmStat {
@@ -3670,9 +2068,34 @@ fn namespace_lstat_raw(
     host: &mut dyn HostIO,
     path: &[u8],
 ) -> Result<WasmStat, Errno> {
+    namespace_lstat_step(proc, host, path, None).map(|(stat, _)| stat)
+}
+
+/// Where a path walk stands in a filesystem that can look up one name in a
+/// directory it has reached. Valid only within the walk that produced it.
+#[derive(Clone, Copy, Debug)]
+enum NamespaceCursor {
+    Tmpfs(crate::tmpfs::TmpfsCursor),
+    Rootfs(crate::rootfs::RootfsCursor),
+}
+
+/// `namespace_lstat_raw` for a walk that visits a path's ancestors first.
+/// `parent` is the cursor the walk returned for `parent_path(path)`; with
+/// it, a tmpfs or rootfs path costs one directory lookup rather than a walk
+/// from the root, so a walk of d components costs O(d), not O(d^2). The
+/// backend that serves `path` is chosen exactly as without a cursor; a
+/// cursor from another backend or mount is ignored.
+fn namespace_lstat_step(
+    proc: &Process,
+    host: &mut dyn HostIO,
+    path: &[u8],
+    parent: Option<NamespaceCursor>,
+) -> Result<(WasmStat, Option<NamespaceCursor>), Errno> {
+    let name = path.rsplit(|&byte| byte == b'/').next().unwrap_or(b"");
+    let parent = parent.filter(|_| !matches!(name, b"" | b"." | b".."));
     if let Some(entry) = crate::procfs::match_procfs(path, proc.pid) {
         crate::procfs::validate_entry(proc, &entry)?;
-        return Ok(crate::procfs::procfs_stat(&entry, 0, false));
+        return Ok((crate::procfs::procfs_stat(&entry, 0, false), None));
     }
     // `/proc` is wholly kernel-owned. Unknown names must not fall through to
     // a rootfs backend where they could expose or mutate a hidden inode.
@@ -3681,7 +2104,7 @@ fn namespace_lstat_raw(
     }
     if crate::sysfs::is_namespace_path(path) {
         return crate::sysfs::lookup(path)
-            .map(|node| crate::sysfs::stat(&node))
+            .map(|node| (crate::sysfs::stat(&node), None))
             .ok_or(Errno::ENOENT);
     }
     // `/dev/shm` is a higher-priority writable host mount on both Node and
@@ -3689,7 +2112,7 @@ fn namespace_lstat_raw(
     // synthetic devfs directory fallback.
     if path == b"/dev/shm" {
         match fs_lstat(host, path) {
-            Ok(stat) if stat.st_mode & S_IFMT == S_IFDIR => return Ok(stat),
+            Ok(stat) if stat.st_mode & S_IFMT == S_IFDIR => return Ok((stat, None)),
             Ok(_) | Err(Errno::ENOENT) => {}
             Err(error) => return Err(error),
         }
@@ -3699,23 +2122,22 @@ fn namespace_lstat_raw(
         proc.effective_uid(),
         proc.effective_gid(),
     ) {
-        return Ok(st);
+        return Ok((st, None));
     }
     if let Some(dev) = match_virtual_device(path) {
-        return Ok(virtual_device_stat(
-            dev,
-            proc.effective_uid(),
-            proc.effective_gid(),
+        return Ok((
+            virtual_device_stat(dev, proc.effective_uid(), proc.effective_gid()),
+            None,
         ));
     }
     if let Some(st) = match_pty_stat(path) {
-        return Ok(st);
+        return Ok((st, None));
     }
     if match_dev_fd(path).is_some() {
-        return Ok(dev_fd_path_stat(proc));
+        return Ok((dev_fd_path_stat(proc), None));
     }
     if let Some(st) = synthetic_file_stat(path, proc.effective_uid(), proc.effective_gid())? {
-        return Ok(st);
+        return Ok((st, None));
     }
     // Like procfs, kernel devfs owns its namespace. `/dev/shm` is the one
     // explicit host-backed subtree; unknown names elsewhere must not reveal a
@@ -3724,19 +2146,29 @@ fn namespace_lstat_raw(
         return Err(Errno::ENOENT);
     }
     if let Some(st) = fifo_path_stat_raw(host, path, false)? {
-        return Ok(st);
+        return Ok((st, None));
     }
     // In-kernel tmpfs owns the scratch mounts (/tmp, /var/*, ...). Serve their
     // metadata from Rust; the host is never consulted for these paths.
     if crate::tmpfs::claims_path(path) {
-        return crate::tmpfs::lstat(path);
+        let parent = match parent {
+            Some(NamespaceCursor::Tmpfs(cursor)) => Some(cursor),
+            _ => None,
+        };
+        let (stat, cursor) = crate::tmpfs::lstat_from(path, parent)?;
+        return Ok((stat, Some(NamespaceCursor::Tmpfs(cursor))));
     }
     // The in-kernel rootfs overlay owns `/` (everything not tmpfs-owned) when
     // enabled; the host is never consulted for its metadata.
     if crate::rootfs::claims_path(path) {
-        return crate::rootfs::lstat(path);
+        let parent = match parent {
+            Some(NamespaceCursor::Rootfs(cursor)) => Some(cursor),
+            _ => None,
+        };
+        let (stat, cursor) = crate::rootfs::lstat_from(path, parent)?;
+        return Ok((stat, Some(NamespaceCursor::Rootfs(cursor))));
     }
-    fs_lstat(host, path)
+    fs_lstat(host, path).map(|stat| (stat, None))
 }
 
 fn namespace_readlink_raw(
@@ -3806,14 +2238,14 @@ fn pop_path_component(path: &mut Vec<u8>) {
     }
 }
 
-fn substituted_path_len(target: &[u8], pending: &VecDeque<Vec<u8>>) -> Option<usize> {
+fn substituted_path_len(target: &[u8], pending_lengths: impl Iterator<Item = usize>) -> Option<usize> {
     let mut len = target.len();
     let mut needs_separator = target.last() != Some(&b'/');
-    for component in pending {
+    for length in pending_lengths {
         if needs_separator {
             len = len.checked_add(1)?;
         }
-        len = len.checked_add(component.len())?;
+        len = len.checked_add(length)?;
         needs_separator = true;
     }
     Some(len)
@@ -3837,30 +2269,26 @@ fn resolve_namespace_path_from(
         return Err(Errno::ENAMETOOLONG);
     }
 
-    let absolute = crate::path::make_absolute(path, base);
-    if absolute.first() != Some(&b'/') {
+    let base = if path.first() == Some(&b'/') { b"" } else { base };
+    if !base.is_empty() && base.first() != Some(&b'/') {
         return Err(Errno::ENOENT);
     }
-
-    let mut require_directory = absolute.len() > 1 && absolute.last() == Some(&b'/');
-    let mut pending: VecDeque<Vec<u8>> = absolute
+    let mut input = base
         .split(|&byte| byte == b'/')
+        .chain(path.split(|&byte| byte == b'/'))
         .filter(|component| !component.is_empty())
-        .map(|component| component.to_vec())
-        .collect();
-    if pending
-        .iter()
-        .any(|component| component.len() > NAMESPACE_NAME_MAX)
-    {
-        return Err(Errno::ENAMETOOLONG);
+        .peekable();
+    let mut require_directory = path.len() > 1 && path.last() == Some(&b'/');
+    let mut last = None;
+    for component in input.clone() {
+        if component.len() > NAMESPACE_NAME_MAX {
+            return Err(Errno::ENAMETOOLONG);
+        }
+        last = Some(component);
     }
-    if pending.back().map(Vec::as_slice) == Some(b".")
-        || pending.back().map(Vec::as_slice) == Some(b"..")
-    {
-        require_directory = true;
-    }
+    require_directory |= matches!(last, Some(b"." | b".."));
 
-    let root_stat = namespace_lstat_raw(proc, host, b"/")?;
+    let (root_stat, root_cursor) = namespace_lstat_step(proc, host, b"/", None)?;
     if root_stat.st_mode & S_IFMT != S_IFDIR {
         return Err(Errno::ENOTDIR);
     }
@@ -3877,18 +2305,33 @@ fn resolve_namespace_path_from(
         X_OK,
     )?;
 
-    let mut resolved = alloc::vec![b'/'];
+    let mut resolved = Vec::with_capacity(base.len() + path.len() + 1);
+    resolved.push(b'/');
+    // Ordinary path components borrow their input. Only symlink expansions
+    // own components and are consumed before the remaining original input.
+    let mut expansion: VecDeque<Vec<u8>> = VecDeque::new();
     let mut final_stat = Some(root_stat);
     let mut symlink_count = 0u32;
+    let mut searched_ancestors = true;
+    // Where the walk stands in the filesystem serving `resolved`, so each
+    // component is one lookup in its parent (`namespace_lstat_step`).
+    let mut cursor = root_cursor;
 
-    while let Some(component) = pending.pop_front() {
+    loop {
+        let owned = expansion.pop_front();
+        let Some(component) = owned.as_deref().or_else(|| input.next()) else {
+            break;
+        };
+        let is_final = expansion.is_empty() && input.peek().is_none();
         if component == b"." {
             continue;
         }
         if component == b".." {
+            searched_ancestors = false;
             pop_path_component(&mut resolved);
-            let stat = namespace_lstat_raw(proc, host, &resolved)?;
-            if !pending.is_empty() {
+            let (stat, parent_cursor) = namespace_lstat_step(proc, host, &resolved, None)?;
+            cursor = parent_cursor;
+            if !is_final {
                 if stat.st_mode & S_IFMT != S_IFDIR {
                     return Err(Errno::ENOTDIR);
                 }
@@ -3904,18 +2347,21 @@ fn resolve_namespace_path_from(
             continue;
         }
 
-        let is_final = pending.is_empty();
-        let mut candidate = resolved.clone();
-        append_path_component(&mut candidate, &component);
-        let stat = match namespace_lstat_raw(proc, host, &candidate) {
-            Ok(stat) => stat,
+        let parent_len = resolved.len();
+        let parent_cursor = cursor;
+        append_path_component(&mut resolved, component);
+        let stat = match namespace_lstat_step(proc, host, &resolved, parent_cursor) {
+            Ok((stat, child_cursor)) => {
+                cursor = child_cursor;
+                stat
+            }
             Err(Errno::ENOENT) if is_final && options.allow_missing_final => {
                 let bindable_devfs_name = options.create_bindable_devfs_socket
-                    && crate::devfs::is_bindable_socket_path(&candidate);
-                if is_procfs_namespace_path(&candidate)
-                    || crate::sysfs::is_namespace_path(&candidate)
-                    || (is_devfs_namespace_path(&candidate)
-                        && !is_delegated_devfs_path(&candidate)
+                    && crate::devfs::is_bindable_socket_path(&resolved);
+                if is_procfs_namespace_path(&resolved)
+                    || crate::sysfs::is_namespace_path(&resolved)
+                    || (is_devfs_namespace_path(&resolved)
+                        && !is_delegated_devfs_path(&resolved)
                         && !bindable_devfs_name)
                 {
                     return Err(Errno::EROFS);
@@ -3924,8 +2370,9 @@ fn resolve_namespace_path_from(
                     return Err(Errno::ENOENT);
                 }
                 return Ok(ResolvedNamespacePath {
-                    path: candidate,
+                    path: resolved,
                     stat: None,
+                    searched_ancestors,
                 });
             }
             Err(error) => return Err(error),
@@ -3934,11 +2381,12 @@ fn resolve_namespace_path_from(
         let follow_symlink = stat.st_mode & S_IFMT == S_IFLNK
             && (!is_final || options.follow_final_symlink || require_directory);
         if follow_symlink {
+            searched_ancestors = false;
             symlink_count += 1;
             if symlink_count > 40 {
                 return Err(Errno::ELOOP);
             }
-            let procfs_entry = crate::procfs::match_procfs(&candidate, proc.pid);
+            let procfs_entry = crate::procfs::match_procfs(&resolved, proc.pid);
             // Kandelo currently models thread-self process files through the
             // process-level procfs entries rather than a separate
             // `/proc/<pid>/task/<tid>` tree. Resolve the link to that truthful
@@ -3949,7 +2397,9 @@ fn resolve_namespace_path_from(
                 Some(crate::procfs::ProcfsEntry::ThreadSelfLink)
             ) {
                 resolved = alloc::format!("/proc/{}", proc.pid).into_bytes();
-                final_stat = Some(namespace_lstat_raw(proc, host, &resolved)?);
+                let (stat, process_cursor) = namespace_lstat_step(proc, host, &resolved, None)?;
+                final_stat = Some(stat);
+                cursor = process_cursor;
                 continue;
             }
             // `/proc/<pid>/fd/N` is a Linux-style magic link whose OFD may not
@@ -3971,24 +2421,30 @@ fn resolve_namespace_path_from(
                 if !is_final || require_directory {
                     return Err(Errno::ENOTDIR);
                 }
-                resolved = candidate;
                 final_stat = Some(stat);
                 continue;
             }
-            let target = namespace_readlink_raw(proc, host, &candidate)?;
-            if substituted_path_len(&target, &pending).ok_or(Errno::ENAMETOOLONG)?
+            let target = namespace_readlink_raw(proc, host, &resolved)?;
+            let remainder = expansion
+                .iter()
+                .map(Vec::len)
+                .chain(input.clone().map(<[u8]>::len));
+            if substituted_path_len(&target, remainder).ok_or(Errno::ENAMETOOLONG)?
                 >= NAMESPACE_PATH_MAX
             {
                 return Err(Errno::ENAMETOOLONG);
             }
-            let had_remainder = !pending.is_empty();
-            if !had_remainder && target.len() > 1 && target.last() == Some(&b'/') {
+            if is_final && target.len() > 1 && target.last() == Some(&b'/') {
                 require_directory = true;
             }
             if target.first() == Some(&b'/') {
                 resolved.clear();
                 resolved.push(b'/');
                 final_stat = Some(root_stat);
+                cursor = root_cursor;
+            } else {
+                resolved.truncate(parent_len);
+                cursor = parent_cursor;
             }
             let target_components: Vec<Vec<u8>> = target
                 .split(|&byte| byte == b'/')
@@ -4002,7 +2458,7 @@ fn resolve_namespace_path_from(
                 return Err(Errno::ENAMETOOLONG);
             }
             for part in target_components.into_iter().rev() {
-                pending.push_front(part);
+                expansion.push_front(part);
             }
             continue;
         }
@@ -4019,7 +2475,6 @@ fn resolve_namespace_path_from(
                 X_OK,
             )?;
         }
-        resolved = candidate;
         final_stat = Some(stat);
     }
 
@@ -4033,6 +2488,7 @@ fn resolve_namespace_path_from(
     Ok(ResolvedNamespacePath {
         path: resolved,
         stat: Some(stat),
+        searched_ancestors,
     })
 }
 
@@ -4115,7 +2571,7 @@ pub fn inspect_namespace_read_file(
     check_access(proc, &stat, R_OK)?;
     let path = &resolved.path;
     if let Some(entry) = crate::procfs::match_procfs(path, proc.pid) {
-        let content = crate::procfs::generate_content(proc, &entry)?;
+        let content = crate::procfs::generate_content(proc, &entry, Some(host))?;
         if offset as u64 >= content.len() as u64 {
             return Ok(0);
         }
@@ -4129,8 +2585,8 @@ pub fn inspect_namespace_read_file(
     }
     if crate::rootfs::claims_path(path) {
         return crate::rootfs::read_file_at(path, offset, out, |request, buffer| match request {
-            crate::rootfs::ByteReq::Deferred { uri, offset } => {
-                host.fetch_deferred(&uri, buffer, offset)
+            crate::rootfs::ByteReq::Deferred { uri, offset, size } => {
+                host.fetch_deferred(&uri, buffer, offset, size)
             }
             crate::rootfs::ByteReq::DiscardDeferred { uri } => {
                 host.discard_deferred(&uri);
@@ -4385,16 +2841,26 @@ fn check_search_path(proc: &Process, host: &mut dyn HostIO, path: &[u8]) -> Resu
 }
 
 fn check_search_dir_chain(proc: &Process, host: &mut dyn HostIO, dir: &[u8]) -> Result<(), Errno> {
-    check_search_dir(proc, host, b"/")?;
+    let searchable = |st: &WasmStat| {
+        if st.st_mode & S_IFMT != S_IFDIR {
+            return Err(Errno::ENOTDIR);
+        }
+        check_access(proc, st, X_OK)
+    };
+    let (root, mut cursor) = namespace_lstat_step(proc, host, b"/", None)?;
+    searchable(&root)?;
     if dir == b"/" {
         return Ok(());
     }
 
+    // Each ancestor is one lookup in the one before it.
     let mut current = Vec::new();
     for component in dir.split(|&b| b == b'/').filter(|part| !part.is_empty()) {
         current.push(b'/');
         current.extend_from_slice(component);
-        check_search_dir(proc, host, &current)?;
+        let (st, next) = namespace_lstat_step(proc, host, &current, cursor)?;
+        searchable(&st)?;
+        cursor = next;
     }
     Ok(())
 }
@@ -4415,6 +2881,29 @@ fn check_parent_writable(proc: &Process, host: &mut dyn HostIO, path: &[u8]) -> 
 fn check_may_delete(proc: &Process, host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
     check_parent_writable(proc, host, path)?;
     check_sticky_child(proc, host, path)
+}
+
+/// Reuse the ancestry search from this same kernel entry for a rootfs removal.
+/// The parent still needs write permission and the sticky-directory owner check.
+fn check_resolved_rootfs_delete(
+    proc: &Process,
+    host: &mut dyn HostIO,
+    resolved: &ResolvedNamespacePath,
+) -> Result<(), Errno> {
+    if !resolved.searched_ancestors {
+        return check_may_delete(proc, host, &resolved.path);
+    }
+    let parent = parent_path(&resolved.path);
+    let parent_stat = namespace_lstat_raw(proc, host, &parent)?;
+    check_access(proc, &parent_stat, W_OK | X_OK)?;
+    let uid = proc.effective_uid();
+    if parent_stat.st_mode & S_ISVTX != 0 && uid != 0 {
+        let child_stat = resolved.stat.ok_or(Errno::ENOENT)?;
+        if uid != parent_stat.st_uid && uid != child_stat.st_uid {
+            return Err(Errno::EPERM);
+        }
+    }
+    Ok(())
 }
 
 /// The permission checks for `rename(old, new)`: remove the old name, create
@@ -4493,6 +2982,24 @@ fn check_open_permissions(
         }
         Err(Errno::ENOENT) => Ok(false),
         Err(e) => Err(e),
+    }
+}
+
+fn check_resolved_rootfs_open(
+    proc: &Process,
+    host: &mut dyn HostIO,
+    path: &[u8],
+    flags: u32,
+    searched_for_creation: bool,
+) -> Result<(), Errno> {
+    if searched_for_creation {
+        // The current resolution proved the name absent and searched every
+        // ancestor with the effective credentials used for this open.
+        let parent = parent_path(path);
+        let parent_stat = namespace_lstat_raw(proc, host, &parent)?;
+        check_access(proc, &parent_stat, W_OK | X_OK)
+    } else {
+        check_open_permissions(proc, host, path, flags).map(|_| ())
     }
 }
 
@@ -4874,6 +3381,28 @@ fn publish_virtual_device_fd(proc: &mut Process, host: &mut dyn HostIO, device: 
     Ok(fd)
 }
 
+fn bind_vfs_events(proc: &Process, device: &crate::ofd::OpenFileDesc, buf: &[u8]) -> Result<usize, Errno> {
+    let fd = i32::from_le_bytes(buf.try_into().map_err(|_| Errno::EINVAL)?);
+    let target = proc.ofd_table.get(resolve_io_ofd(proc, fd)?).ok_or(Errno::EBADF)?;
+    if target.status_flags() & O_PATH != 0 || target.status_flags() & O_ACCMODE == O_WRONLY {
+        return Err(Errno::EBADF);
+    }
+    let identity = target.file_id.ok_or(Errno::ENOTSUP)?;
+    let handle = target.host_handle;
+    let directory = if target.file_type == FileType::Directory && handle == crate::tmpfs::TMPFS_DIR_SENTINEL {
+        Some(crate::vfs_events::WatchedDirectory::Resident(crate::tmpfs::watch_directory(&target.path, identity)?))
+    } else if target.file_type == FileType::Directory
+        && (handle == crate::rootfs::ROOTFS_DIR_SENTINEL || crate::rootfs::is_rootfs_file_handle(handle)) {
+        Some(crate::rootfs::watch_directory(&target.path, handle, identity)?)
+    } else if target.file_type == FileType::Regular && (crate::tmpfs::is_tmpfs_file_handle(handle) || crate::rootfs::is_rootfs_file_handle(handle)) {
+        None
+    } else {
+        return Err(Errno::ENOTSUP);
+    };
+    crate::vfs_events::bind(device, identity, directory)?;
+    Ok(buf.len())
+}
+
 fn try_open_fifo(proc: &mut Process, host: &mut dyn HostIO, resolved: &[u8], oflags: u32, exclusive_create: bool) -> Result<Option<i32>, Errno> {
     let Some(pipe_idx) = unsafe { crate::fifo::global_fifo_table() }.lookup(resolved) else { return Ok(None); };
     if exclusive_create { return Err(Errno::EEXIST); }
@@ -4987,6 +3516,7 @@ pub fn sys_open(
             return Err(Errno::ELOOP);
         }
     }
+    let searched_for_missing_name = resolved_entry.searched_ancestors && resolved_entry.stat.is_none();
     let resolved = resolved_entry.path;
 
     // /dev/fd/N and /dev/stdin|stdout|stderr — dup an existing fd
@@ -5102,7 +3632,7 @@ pub fn sys_open(
 
     // Procfs (/proc/...) — in-kernel virtual filesystem
     if let Some(entry) = crate::procfs::match_procfs(&resolved, proc.pid) {
-        return crate::procfs::procfs_open(proc, &entry, resolved, oflags);
+        return crate::procfs::procfs_open(proc, &entry, resolved, oflags, Some(host));
     }
     if crate::sysfs::is_namespace_path(&resolved) {
         return crate::sysfs::open(proc, resolved, oflags);
@@ -5159,11 +3689,12 @@ pub fn sys_open(
     // reads or deferred fetches, via the read path). Permission checks are host-free
     // (fs_stat is rootfs-aware and rootfs owns every parent of a `/` path).
     if crate::rootfs::claims_path(&resolved) {
-        check_open_permissions(proc, host, &resolved, oflags)?;
+        let creating = oflags & O_CREAT != 0 && searched_for_missing_name;
+        check_resolved_rootfs_open(proc, host, &resolved, oflags, creating)?;
         if oflags & O_CREAT != 0 {
             tmpfs_stamp_now(host)?;
         }
-        if crate::rootfs::is_dir(&resolved) {
+        if !creating && crate::rootfs::is_dir(&resolved) {
             if oflags & O_ACCMODE != O_RDONLY {
                 return Err(Errno::EISDIR);
             }
@@ -5328,6 +3859,7 @@ fn tmpfs_stamp_now(host: &mut dyn HostIO) -> Result<(), Errno> {
 /// live store, so there is no host handle and no backing to refcount.
 fn open_scratch_tmpfs_dir(proc: &mut Process, resolved: Vec<u8>, oflags: u32) -> Result<i32, Errno> {
     proc.open_descriptor(FileType::Directory, oflags & !CREATION_FLAGS, &resolved, oflags_to_fd_flags(oflags), |_, description| {
+        if cfg!(feature = "vfs-events") { description.file_id = Some(crate::vfs_events::identity(crate::tmpfs::lstat(&resolved)?)); }
         description.dir_host_handle = crate::tmpfs::TMPFS_DIR_SENTINEL;
         Ok(crate::tmpfs::TMPFS_DIR_SENTINEL)
     })
@@ -5341,13 +3873,13 @@ fn open_rootfs(proc: &mut Process, resolved: Vec<u8>, oflags: u32, effective_mod
     open_kernel_file(proc, resolved, oflags, effective_mode, KernelExecFs::Rootfs)
 }
 
-/// Open a rootfs directory for iteration. Mirrors `open_scratch_tmpfs_dir`: a
-/// `FileType::Directory` OFD carrying the rootfs directory sentinel; getdents
-/// regenerates entries from the live store, so there is no host handle.
+/// Open the directory through the mounted filesystem. Backends can retain an
+/// inode pin for the shared directory cookie.
 fn open_rootfs_dir(proc: &mut Process, resolved: Vec<u8>, oflags: u32) -> Result<i32, Errno> {
     proc.open_descriptor(FileType::Directory, oflags & !CREATION_FLAGS, &resolved, oflags_to_fd_flags(oflags), |_, description| {
+        if cfg!(feature = "vfs-events") { description.file_id = Some(crate::vfs_events::identity(crate::rootfs::lstat(&resolved)?)); }
         description.dir_host_handle = crate::rootfs::ROOTFS_DIR_SENTINEL;
-        Ok(crate::rootfs::ROOTFS_DIR_SENTINEL)
+        crate::rootfs::open_directory_handle(&description.path)
     })
 }
 
@@ -5416,6 +3948,9 @@ pub fn validate_scm_rights_transfer_metadata(
             crate::descriptor_backing::is_live_managed_ofd(file_type, host_handle)
                 .then_some(())
                 .ok_or(Errno::EOPNOTSUPP)
+        }
+        FileType::Directory if crate::rootfs::is_rootfs_file_handle(host_handle) => {
+            crate::rootfs::owns_inode_description(host_handle, true).then_some(()).ok_or(Errno::EOPNOTSUPP)
         }
         FileType::Directory if host_handle < 0 => matches!(
             host_handle,
@@ -6068,19 +4603,26 @@ fn release_ofd_reference_with_preclosed(
                     if effects.final_ofd_reference { release_final_ofd_locks(locks.as_deref_mut(), ofd_id); }
                     else { crate::ofd::note_possibly_orphaned_ofd_locks(); }
                     effects.close_with(host)?;
-                } else if file_type == FileType::Regular
-                    && (crate::procfs::is_procfs_buf_handle(host_handle)
-                        || crate::descriptor_backing::is_synthetic_regular_handle(host_handle)
-                        || crate::tmpfs::is_tmpfs_file_handle(host_handle)
-                        || crate::rootfs::is_rootfs_file_handle(host_handle))
+                } else if matches!(file_type, FileType::Regular | FileType::Directory)
+                    && crate::rootfs::is_rootfs_file_handle(host_handle)
+                    || file_type == FileType::Regular
+                        && (crate::procfs::is_procfs_buf_handle(host_handle)
+                            || crate::descriptor_backing::is_synthetic_regular_handle(host_handle)
+                            || crate::tmpfs::is_tmpfs_file_handle(host_handle))
                 {
-                    if crate::descriptor_backing::release_for_ofd(file_type, host_handle) {
+                    let (last, result) = if crate::rootfs::is_rootfs_file_handle(host_handle) {
+                        crate::rootfs::release_handle_checked(host_handle)
+                    } else {
+                        (crate::descriptor_backing::release_for_ofd(file_type, host_handle), Ok(()))
+                    };
+                    if last {
                         release_final_ofd_locks(locks.as_deref_mut(), ofd_id);
                     } else {
                         // Another open of the same file keeps the backing
                         // alive, which says nothing about this description.
                         crate::ofd::note_possibly_orphaned_ofd_locks();
                     }
+                    result?;
                 } else if host_handle == crate::procfs::PROCFS_DIR_HANDLE
                     || host_handle == crate::devfs::DEVFS_DIR_HANDLE
                     || host_handle == crate::tmpfs::TMPFS_DIR_SENTINEL
@@ -6632,10 +5174,14 @@ pub fn cleanup_exiting_thread_with_state(
     let owner = ((proc.pid as u64) << 32) | tid as u64;
     cancel_fifo_open_for_owner(proc, owner);
     crate::wait_park::retire_task(proc.pid, tid);
+    if proc.psync_admitted {
+        let now = crate::wait_park::now_ns(host).unwrap_or(i64::MIN);
+        crate::psync::retire_thread(proc, tid, now);
+    }
     // Its process-shared condition and barrier waits end with it; mutexes it
     // holds stay held (PTHREAD_MUTEX_STALLED, crate::pshared).
     unsafe { crate::pshared::global_pshared_table() }.cleanup_task(tid);
-    release_gl_current_for_tid(proc, host, tid, None);
+    crate::cpu_time::fold_thread(proc, host, tid);
     let thread = proc.remove_thread(tid).ok_or(Errno::ESRCH)?;
     release_result?;
     Ok(thread)
@@ -7206,6 +5752,7 @@ pub fn sys_read(
                         // One record per read, at the cursor held in the OFD
                         // position. EAGAIN at the tail parks a blocking reader
                         // the same way.
+                        VirtualDevice::FsEvents => crate::vfs_events::read(ofd.ofd_id, buf)?,
                         VirtualDevice::Kmsg => crate::kmsg_device::read(ofd, buf)?,
                     };
                     return Ok(n);
@@ -7283,12 +5830,9 @@ pub fn sys_read(
                 return crate::descriptor_backing::with_memfds(|table| {
                     let backing = table.get_mut(memfd_idx).ok_or(Errno::EBADF)?;
                     let offset = usize::try_from(backing.offset).map_err(|_| Errno::EOVERFLOW)?;
-                    if offset >= backing.data.len() {
-                        return Ok(0);
-                    }
-                    let n = buf.len().min(backing.data.len() - offset);
+                    let n = buf.len().min(backing.len().saturating_sub(offset));
                     let new_offset = checked_offset_advance(backing.offset, n)?;
-                    buf[..n].copy_from_slice(&backing.data[offset..offset + n]);
+                    let n = backing.read_at(offset, &mut buf[..n], host)?;
                     backing.offset = new_offset;
                     Ok(n)
                 });
@@ -7330,9 +5874,7 @@ pub fn sys_read(
             if crate::tmpfs::is_tmpfs_file_handle(host_handle) {
                 let current_offset =
                     proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?.offset();
-                let n = crate::tmpfs::read(host_handle, current_offset, buf, &mut |source, source_offset, bytes| {
-                    host.exchange_source_read(source, source_offset, bytes)
-                })?;
+                let n = crate::tmpfs::read_with_host(host_handle, current_offset, buf, host)?;
                 let new_offset = checked_host_cursor_advance(current_offset, buf.len(), n)?;
                 proc.ofd_table
                     .get_mut(ofd_idx)
@@ -7348,7 +5890,7 @@ pub fn sys_read(
                 let current_offset =
                     proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?.offset();
                 let n = crate::rootfs::read(host_handle, current_offset, buf, |req, b| match req {
-                    crate::rootfs::ByteReq::Deferred { uri, offset } => host.fetch_deferred(&uri, b, offset),
+                    crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
                     crate::rootfs::ByteReq::DiscardDeferred { uri } => {
                         host.discard_deferred(&uri);
                         Ok(0)
@@ -7605,7 +6147,7 @@ pub fn sys_write(
                 let writable_len = write_plan.length;
                 checked_offset_advance(start, writable_len)?;
                 tmpfs_stamp_now(host)?;
-                let n = crate::tmpfs::write(host_handle, start, &buf[..writable_len])?;
+                let n = crate::tmpfs::write_with_host(host_handle, start, &buf[..writable_len], host)?;
                 let new_offset = checked_host_cursor_advance(start, writable_len, n)?;
                 proc.ofd_table
                     .get_mut(ofd_idx)
@@ -7631,7 +6173,7 @@ pub fn sys_write(
                 tmpfs_stamp_now(host)?;
                 let n =
                     crate::rootfs::write(host_handle, start, &buf[..writable_len], |req, b| match req {
-                        crate::rootfs::ByteReq::Deferred { uri, offset } => host.fetch_deferred(&uri, b, offset),
+                        crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
                         crate::rootfs::ByteReq::DiscardDeferred { uri } => {
                             host.discard_deferred(&uri);
                             Ok(0)
@@ -7643,6 +6185,9 @@ pub fn sys_write(
                     .get_mut(ofd_idx)
                     .ok_or(Errno::EBADF)?
                     .set_offset(new_offset);
+                if status_flags & O_DSYNC != 0 {
+                    crate::rootfs::sync_persistence()?;
+                }
                 return Ok(n);
             }
 
@@ -7712,6 +6257,7 @@ pub fn sys_write(
                         // could append could forge a kernel record. Refused
                         // rather than accepted and discarded.
                         VirtualDevice::Kmsg => Err(Errno::EACCES),
+                        VirtualDevice::FsEvents => bind_vfs_events(proc, ofd, buf),
                         // The program's own bytes, to the host and nowhere
                         // else. This arm is where console writes are kept
                         // out of the ring; the behavioural test
@@ -7756,13 +6302,15 @@ pub fn sys_write(
                 return crate::descriptor_backing::with_memfds(|table| {
                     let backing = table.get_mut(memfd_idx).ok_or(Errno::EBADF)?;
                     if writable_len == 0 { return Ok(0); }
-                    let offset = if status_flags & O_APPEND != 0 { backing.data.len() }
+                    let offset = if status_flags & O_APPEND != 0 { backing.len() }
                         else { usize::try_from(backing.offset).map_err(|_| Errno::EOVERFLOW)? };
                     let end = offset.checked_add(writable_len).ok_or(Errno::EFBIG)?;
                     let next_offset = i64::try_from(end).map_err(|_| Errno::EFBIG)?;
-                    backing.write_at(offset, &buf[..writable_len])?;
-                    backing.offset = next_offset;
-                    Ok(writable_len)
+                    let count = backing.write_at_with_host(offset, &buf[..writable_len], host)?;
+                    backing.offset = if count == writable_len { next_offset } else {
+                        i64::try_from(offset.checked_add(count).ok_or(Errno::EFBIG)?).map_err(|_| Errno::EFBIG)?
+                    };
+                    Ok(count)
                 });
             }
 
@@ -7899,9 +6447,14 @@ pub fn sys_lseek(
             || backing_handle == crate::devfs::DEVFS_DIR_HANDLE
             || backing_handle == crate::tmpfs::TMPFS_DIR_SENTINEL
             || backing_handle == crate::rootfs::ROOTFS_DIR_SENTINEL
+            || crate::rootfs::is_rootfs_file_handle(backing_handle)
             || backing_handle == crate::sysfs::SYSFS_DIR_HANDLE
         {
-            let sentinel = backing_handle;
+            let sentinel = if crate::rootfs::is_rootfs_file_handle(backing_handle) {
+                crate::rootfs::ROOTFS_DIR_SENTINEL
+            } else {
+                backing_handle
+            };
             let ofd = proc.ofd_table.get_mut(ofd_idx).ok_or(Errno::EBADF)?;
             ofd.dir_host_handle = sentinel;
             ofd.dir_synth_state = offset.min(2) as u8;
@@ -8006,6 +6559,7 @@ pub fn sys_lseek(
             // The file position is the kmsg cursor, so seeking is how a
             // program moves it. Only the oldest record, the post-clear
             // record and the tail are reachable.
+            if dev == VirtualDevice::FsEvents { return Err(Errno::ESPIPE); }
             if dev == VirtualDevice::Kmsg {
                 // SAFETY: the kernel services one syscall at a time.
                 let ring = unsafe { crate::kmsg::global_kmsg_ring() };
@@ -8073,7 +6627,7 @@ pub fn sys_lseek(
         let size = crate::descriptor_backing::with_memfds(|table| {
             table
                 .get(memfd_idx)
-                .map(|backing| backing.data.len() as i64)
+                .map(|backing| backing.len() as i64)
                 .ok_or(Errno::EBADF)
         })?;
         let current =
@@ -8239,15 +6793,13 @@ pub fn sys_pread(
 
     // In-kernel tmpfs: positioned read from Rust memory, no cursor change.
     if crate::tmpfs::is_tmpfs_file_handle(host_handle) {
-        return crate::tmpfs::read(host_handle, offset, buf, &mut |source, source_offset, bytes| {
-            host.exchange_source_read(source, source_offset, bytes)
-        });
+        return crate::tmpfs::read_with_host(host_handle, offset, buf, host);
     }
 
     // In-kernel rootfs overlay: positioned read; base-file bytes via the byte source.
     if crate::rootfs::is_rootfs_file_handle(host_handle) {
         return crate::rootfs::read(host_handle, offset, buf, |req, b| match req {
-            crate::rootfs::ByteReq::Deferred { uri, offset } => host.fetch_deferred(&uri, b, offset),
+            crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
             crate::rootfs::ByteReq::DiscardDeferred { uri } => {
                 host.discard_deferred(&uri);
                 Ok(0)
@@ -8276,12 +6828,7 @@ pub fn sys_pread(
         let start = usize::try_from(offset).map_err(|_| Errno::EOVERFLOW)?;
         return crate::descriptor_backing::with_memfds(|table| {
             let backing = table.get(memfd_idx).ok_or(Errno::EBADF)?;
-            if start >= backing.data.len() {
-                return Ok(0);
-            }
-            let n = buf.len().min(backing.data.len() - start);
-            buf[..n].copy_from_slice(&backing.data[start..start + n]);
-            Ok(n)
+            backing.read_at(start, buf, host)
         });
     }
 
@@ -8427,7 +6974,7 @@ fn write_operation_plan(
         crate::descriptor_backing::with_memfds(|table| {
             let backing = table.get(memfd_idx).ok_or(Errno::EBADF)?;
             if status_flags & O_APPEND != 0 {
-                u64::try_from(backing.data.len()).map_err(|_| Errno::EOVERFLOW)
+                u64::try_from(backing.len()).map_err(|_| Errno::EOVERFLOW)
             } else {
                 u64::try_from(backing.offset).map_err(|_| Errno::EINVAL)
             }
@@ -8546,8 +7093,15 @@ fn stage_transfer_input(
             let pipe = unsafe { crate::pipe::global_pipe_table().get_mut(pipe_idx) }
                 .ok_or(Errno::EBADF)?;
             let read = pipe.peek(buf);
-            if read == 0 && !pipe.read_end_has_eof() {
-                return Err(Errno::EAGAIN);
+            if read == 0 {
+                // As sys_read: a failed writer's truncated data is an error,
+                // never end-of-file.
+                if let Some(error) = pipe.read_error() {
+                    return Err(error);
+                }
+                if !pipe.read_end_has_eof() {
+                    return Err(Errno::EAGAIN);
+                }
             }
             Ok((read, StagedTransferInput::KernelPipe { pipe_idx }))
         }
@@ -8597,6 +7151,42 @@ fn commit_staged_transfer_input(
                 .ok_or(Errno::EIO)
         }
     }
+}
+
+/// Read the next chunk of a sendfile, copy_file_range or splice.
+///
+/// The output may accept fewer bytes than were read, and a transfer must leave
+/// the rest unread for the next call. So every input with a non-consuming read
+/// (a positioned read, a regular file or memfd cursor, a kernel pipe) is
+/// staged, and the caller commits only the bytes the output took. Other
+/// inputs (host-delegated pipes, sockets, devices) can only be read, which
+/// consumes them; an append output refuses them in `stage_transfer_input`.
+fn read_transfer_chunk(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    in_fd: i32,
+    offset: Option<i64>,
+    out_fd: i32,
+    output: &TransferOutput,
+    buf: &mut [u8],
+) -> Result<(usize, Option<StagedTransferInput>), Errno> {
+    let stage = offset.is_some() || matches!(output, TransferOutput::Append) || {
+        let in_idx = resolve_io_ofd(proc, in_fd)?;
+        let ofd = proc.ofd_table.get(in_idx).ok_or(Errno::EBADF)?;
+        // When input and output share one open file description, the write
+        // moves the cursor a staged read would commit, so read it instead.
+        in_idx != resolve_io_ofd(proc, out_fd)?
+            && match ofd.file_type {
+                FileType::Regular | FileType::MemFd => true,
+                FileType::Pipe => ofd.host_handle < 0,
+                _ => false,
+            }
+    };
+    if stage {
+        let (read, staged) = stage_transfer_input(proc, host, in_fd, offset, buf)?;
+        return Ok((read, Some(staged)));
+    }
+    Ok((sys_read(proc, host, in_fd, buf)?, None))
 }
 
 enum TransferOutput {
@@ -8685,7 +7275,8 @@ pub fn sys_pwrite(
     let ofd_idx = resolve_io_ofd(proc, fd)?;
     let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
 
-    let access_mode = ofd.status_flags() & O_ACCMODE;
+    let status_flags = ofd.status_flags();
+    let access_mode = status_flags & O_ACCMODE;
     if access_mode == O_RDONLY {
         return Err(Errno::EBADF);
     }
@@ -8723,28 +7314,32 @@ pub fn sys_pwrite(
         let start = usize::try_from(offset).map_err(|_| Errno::EOVERFLOW)?;
         return crate::descriptor_backing::with_memfds(|table| {
             let backing = table.get_mut(memfd_idx).ok_or(Errno::EBADF)?;
-            backing.write_at(start, &buf[..writable_len])
+            backing.write_at_with_host(start, &buf[..writable_len], host)
         });
     }
 
     // In-kernel tmpfs: positioned write into Rust memory, no cursor change.
     if crate::tmpfs::is_tmpfs_file_handle(host_handle) {
         tmpfs_stamp_now(host)?;
-        return crate::tmpfs::write(host_handle, offset, &buf[..writable_len]);
+        return crate::tmpfs::write_with_host(host_handle, offset, &buf[..writable_len], host);
     }
 
     // In-kernel rootfs overlay: positioned write; first write COWs the base file
     // (rootfs::write reads base bytes through the byte source for the copy).
     if crate::rootfs::is_rootfs_file_handle(host_handle) {
         tmpfs_stamp_now(host)?;
-        return crate::rootfs::write(host_handle, offset, &buf[..writable_len], |req, b| match req {
-            crate::rootfs::ByteReq::Deferred { uri, offset } => host.fetch_deferred(&uri, b, offset),
+        let written = crate::rootfs::write(host_handle, offset, &buf[..writable_len], |req, b| match req {
+            crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
             crate::rootfs::ByteReq::DiscardDeferred { uri } => {
                 host.discard_deferred(&uri);
                 Ok(0)
             }
             crate::rootfs::ByteReq::Image { offset } => host.image_read(b, offset),
-        });
+        })?;
+        if status_flags & O_DSYNC != 0 {
+            crate::rootfs::sync_persistence()?;
+        }
+        return Ok(written);
     }
 
     // WHY: the host owns the backing cursor. Only a true positioned call can
@@ -8790,42 +7385,18 @@ pub fn sys_sendfile(
             Err(_) if total > 0 => return Ok(total),
             Err(error) => return Err(error),
         };
-        let (n, staged) = if matches!(output, TransferOutput::Append) {
-            match stage_transfer_input(
-                proc,
-                host,
-                in_fd,
-                (offset >= 0).then_some(cur_offset),
-                &mut buf[..to_read],
-            ) {
-                Ok(result) => (result.0, Some(result.1)),
-                Err(e) => {
-                    if total > 0 {
-                        return Ok(total);
-                    }
-                    return Err(e);
-                }
-            }
-        } else if offset >= 0 {
-            match sys_pread(proc, host, in_fd, &mut buf[..to_read], cur_offset) {
-                Ok(n) => (n, None),
-                Err(e) => {
-                    if total > 0 {
-                        return Ok(total);
-                    }
-                    return Err(e);
-                }
-            }
-        } else {
-            match sys_read(proc, host, in_fd, &mut buf[..to_read]) {
-                Ok(n) => (n, None),
-                Err(e) => {
-                    if total > 0 {
-                        return Ok(total);
-                    }
-                    return Err(e);
-                }
-            }
+        let (n, staged) = match read_transfer_chunk(
+            proc,
+            host,
+            in_fd,
+            (offset >= 0).then_some(cur_offset),
+            out_fd,
+            &output,
+            &mut buf[..to_read],
+        ) {
+            Ok(result) => result,
+            Err(_) if total > 0 => return Ok(total),
+            Err(e) => return Err(e),
         };
 
         if n == 0 {
@@ -8892,42 +7463,18 @@ pub fn sys_copy_file_range(
             Err(_) if total > 0 => return Ok(total),
             Err(error) => return Err(error),
         };
-        let (n, staged) = if matches!(output, TransferOutput::Append) {
-            match stage_transfer_input(
-                proc,
-                host,
-                fd_in,
-                off_in.map(|_| cur_off_in),
-                &mut buf[..to_read],
-            ) {
-                Ok(result) => (result.0, Some(result.1)),
-                Err(e) => {
-                    if total > 0 {
-                        return Ok(total);
-                    }
-                    return Err(e);
-                }
-            }
-        } else if off_in.is_some() {
-            match sys_pread(proc, host, fd_in, &mut buf[..to_read], cur_off_in) {
-                Ok(n) => (n, None),
-                Err(e) => {
-                    if total > 0 {
-                        return Ok(total);
-                    }
-                    return Err(e);
-                }
-            }
-        } else {
-            match sys_read(proc, host, fd_in, &mut buf[..to_read]) {
-                Ok(n) => (n, None),
-                Err(e) => {
-                    if total > 0 {
-                        return Ok(total);
-                    }
-                    return Err(e);
-                }
-            }
+        let (n, staged) = match read_transfer_chunk(
+            proc,
+            host,
+            fd_in,
+            off_in.map(|_| cur_off_in),
+            fd_out,
+            &output,
+            &mut buf[..to_read],
+        ) {
+            Ok(result) => result,
+            Err(_) if total > 0 => return Ok(total),
+            Err(e) => return Err(e),
         };
         if n == 0 {
             break; // EOF
@@ -9204,7 +7751,7 @@ pub fn sys_fstat(proc: &Process, host: &mut dyn HostIO, fd: i32) -> Result<WasmS
     fstat_ofd(proc, host, ofd_idx)
 }
 
-fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -> Result<WasmStat, Errno> {
+pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -> Result<WasmStat, Errno> {
     let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
 
     if ofd.file_type == FileType::Pipe && ofd.host_handle < 0 {
@@ -9363,12 +7910,12 @@ fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -> Result<Wa
         let size = crate::descriptor_backing::with_memfds(|table| {
             table
                 .get(memfd_idx)
-                .map(|backing| backing.data.len() as u64)
+                .map(|backing| backing.len() as u64)
                 .ok_or(Errno::EBADF)
         })?;
         Ok(WasmStat {
             st_dev: 0,
-            st_ino: 0x4D454D00 + memfd_idx as u64, // "MEM\0" + index
+            st_ino: crate::descriptor_backing::memfd_inode(memfd_idx),
             st_mode: S_IFREG | 0o600,
             st_nlink: 1,
             st_uid: proc.effective_uid(),
@@ -9493,7 +8040,7 @@ pub(crate) fn process_exe_stat(
     }
     let exe = proc.exe.ok_or(Errno::ENOENT)?;
     let host_handle = proc.ofd_table.get(exe.0).ok_or(Errno::ENOENT)?.host_handle;
-    exe_backing_fstat(host, host_handle)
+    exe_backing_fstat(host, crate::executable_backing::visible_executable_handle(host_handle)?)
 }
 
 /// A NEW open file description of the executable the image runs
@@ -9519,6 +8066,12 @@ fn reopen_process_exe(
         let ofd = proc.ofd_table.get(exe.0).ok_or(Errno::ENOENT)?;
         (ofd.file_type, ofd.host_handle, ofd.path.clone(), ofd.file_id)
     };
+    let visible_handle = crate::executable_backing::visible_executable_handle(host_handle)?;
+    let file_id = if visible_handle != host_handle {
+        let stat = exe_backing_fstat(host, visible_handle)?;
+        Some(FileId::Host { dev: stat.st_dev, ino: stat.st_ino })
+    } else { file_id };
+    let host_handle = visible_handle;
     let stat = exe_backing_fstat(host, host_handle)?;
     let mut prepared = proc.ofd_table.prepare(file_type, status_flags, &path)?;
     prepared.value_mut().file_id = file_id;
@@ -9598,6 +8151,14 @@ pub fn sys_fcntl(proc: &mut Process, fd: i32, cmd: u32, arg: u32) -> Result<i32,
         F_DUPFD | F_DUPFD_CLOEXEC | F_DUPFD_CLOFORK => {
             let entry = proc.fd_table.get(fd)?;
             let ofd_ref = entry.ofd_ref;
+            // POSIX: EINVAL when the minimum is negative or not below
+            // {OPEN_MAX}, which for a process is its RLIMIT_NOFILE soft
+            // limit (sysconf(_SC_OPEN_MAX) reports the same value). EMFILE
+            // is only for "no free descriptor at or above a valid minimum".
+            let min_fd = arg as i32;
+            if min_fd < 0 || min_fd as usize >= proc.fd_table.max_fds() {
+                return Err(Errno::EINVAL);
+            }
 
             proc.ofd_table.inc_ref(ofd_ref.0);
 
@@ -10164,7 +8725,12 @@ fn procfs_entry_stat(
 }
 
 pub fn sys_stat(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Result<WasmStat, Errno> {
-    let resolved = resolve_namespace_path(proc, host, path, PathResolveOptions::FOLLOW)?.path;
+    let request = stat_result_cache::Request::new(proc, path, true);
+    if let Some(hit) = request.as_ref().and_then(stat_result_cache::Request::lookup) {
+        stat_lease::record(proc, path, wasm_posix_shared::Syscall::Stat as u32, 0, hit);
+        return Ok(hit);
+    }
+    let ResolvedNamespacePath { path: resolved, stat, searched_ancestors } = resolve_namespace_path(proc, host, path, PathResolveOptions::FOLLOW)?;
     if let Some(dev) = match_virtual_device(&resolved) {
         return Ok(virtual_device_stat(
             dev,
@@ -10204,6 +8770,15 @@ pub fn sys_stat(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Resul
     }
     // VFS is the source of truth for ownership: host_stat already returns the
     // file's real uid/gid, so just propagate.
+    // All virtual final-name handlers have run. The ordinary rootfs is
+    // owned by this kernel, so its record and checked ancestry are still live.
+    if searched_ancestors && crate::rootfs::claims_path(&resolved) {
+        let metadata = stat.ok_or(Errno::ENOENT)?;
+        if request.is_some_and(|request| request.remember(&resolved, metadata)) {
+            stat_lease::record(proc, path, wasm_posix_shared::Syscall::Stat as u32, 0, metadata);
+        }
+        return Ok(metadata);
+    }
     check_search_path(proc, host, &resolved)?;
     fs_stat(host, &resolved)
 }
@@ -10213,7 +8788,12 @@ pub fn sys_lstat(
     host: &mut dyn HostIO,
     path: &[u8],
 ) -> Result<WasmStat, Errno> {
-    let resolved = resolve_namespace_path(proc, host, path, PathResolveOptions::NOFOLLOW)?.path;
+    let request = stat_result_cache::Request::new(proc, path, false);
+    if let Some(hit) = request.as_ref().and_then(stat_result_cache::Request::lookup) {
+        stat_lease::record(proc, path, wasm_posix_shared::Syscall::Lstat as u32, 0, hit);
+        return Ok(hit);
+    }
+    let ResolvedNamespacePath { path: resolved, stat, searched_ancestors } = resolve_namespace_path(proc, host, path, PathResolveOptions::NOFOLLOW)?;
     if let Some(dev) = match_virtual_device(&resolved) {
         return Ok(virtual_device_stat(
             dev,
@@ -10253,6 +8833,15 @@ pub fn sys_lstat(
     }
     // VFS is the source of truth for ownership: host_lstat already returns the
     // link's real uid/gid, so just propagate.
+    // All virtual final-name handlers have run. The ordinary rootfs is
+    // owned by this kernel, so its record and checked ancestry are still live.
+    if searched_ancestors && crate::rootfs::claims_path(&resolved) {
+        let metadata = stat.ok_or(Errno::ENOENT)?;
+        if request.is_some_and(|request| request.remember(&resolved, metadata)) {
+            stat_lease::record(proc, path, wasm_posix_shared::Syscall::Lstat as u32, 0, metadata);
+        }
+        return Ok(metadata);
+    }
     check_search_path(proc, host, &resolved)?;
     fs_lstat(host, &resolved)
 }
@@ -10330,20 +8919,42 @@ fn tmpfs_rmdir(resolved: &[u8]) -> Result<(), Errno> {
     Ok(())
 }
 
+/// POSIX: `rmdir` fails when the path's final component (trailing slashes
+/// ignored) is dot or dot-dot. Dot is EINVAL. Dot-dot names the parent, which
+/// is not empty (it holds the directory the path came through), so it is
+/// ENOTEMPTY. The root is in use by the system: EBUSY. Path resolution
+/// normalizes these components away, so the raw path is checked once the rest
+/// has resolved; a missing prefix still reports its own error first.
+fn check_rmdir_final_component(path: &[u8]) -> Result<(), Errno> {
+    let end = path.iter().rposition(|&b| b != b'/').map_or(0, |i| i + 1);
+    let trimmed = &path[..end];
+    if trimmed.is_empty() {
+        return Err(Errno::EBUSY);
+    }
+    let last = trimmed.rsplit(|&b| b == b'/').next().unwrap_or(trimmed);
+    match last {
+        b"." => Err(Errno::EINVAL),
+        b".." => Err(Errno::ENOTEMPTY),
+        _ => Ok(()),
+    }
+}
+
 pub fn sys_rmdir(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
-    let resolved = resolve_namespace_path(proc, host, path, PathResolveOptions::NOFOLLOW)?.path;
-    if crate::tmpfs::claims_path(&resolved) {
-        check_may_delete(proc, host, &resolved)?;
-        return tmpfs_rmdir(&resolved);
+    let resolution = resolve_namespace_path(proc, host, path, PathResolveOptions::NOFOLLOW)?;
+    check_rmdir_final_component(path)?;
+    let resolved = resolution.path.as_slice();
+    if crate::tmpfs::claims_path(resolved) {
+        check_may_delete(proc, host, resolved)?;
+        return tmpfs_rmdir(resolved);
     }
-    if crate::rootfs::claims_path(&resolved) {
-        check_may_delete(proc, host, &resolved)?;
-        return crate::rootfs::rmdir(&resolved);
+    if crate::rootfs::claims_path(resolved) {
+        check_resolved_rootfs_delete(proc, host, &resolution)?;
+        return crate::rootfs::rmdir(resolved);
     }
-    ensure_host_mutable_namespace_path(&resolved)?;
-    check_parent_writable(proc, host, &resolved)?;
-    check_sticky_child(proc, host, &resolved)?;
-    crate::hostdir::rmdir(host, &resolved)
+    ensure_host_mutable_namespace_path(resolved)?;
+    check_parent_writable(proc, host, resolved)?;
+    check_sticky_child(proc, host, resolved)?;
+    crate::hostdir::rmdir(host, resolved)
 }
 
 /// Create a named FIFO (`mkfifo` / `mknod(S_IFIFO)`). A FIFO is a named kernel
@@ -10567,6 +9178,49 @@ fn rename_with_fifo_registration(
     Ok(())
 }
 
+/// Rename canonical absolute paths in the kernel-owned namespace for a trusted
+/// host maintenance operation. No guest process identity is borrowed here.
+/// Keep named pipes, Unix sockets and exchange publication on their existing
+/// commit paths, just as the guest rename entrypoints do.
+pub fn rename_kernel_file(
+    host: &mut dyn HostIO,
+    oldpath: &[u8],
+    newpath: &[u8],
+) -> Result<(), Errno> {
+    for path in [oldpath, newpath] {
+        if path.is_empty() {
+            return Err(Errno::ENOENT);
+        }
+        let noncanonical = path != b"/" && path[1..].split(|byte| *byte == b'/')
+            .any(|component| component.is_empty() || component == b"." || component == b"..");
+        if path[0] != b'/' || path.contains(&0) || noncanonical {
+            return Err(Errno::EINVAL);
+        }
+    }
+    let old_tmpfs = crate::tmpfs::claims_path(oldpath);
+    let new_tmpfs = crate::tmpfs::claims_path(newpath);
+    if old_tmpfs || new_tmpfs {
+        if old_tmpfs != new_tmpfs {
+            return Err(Errno::EXDEV);
+        }
+        if crate::exchange::policy::check_rename(oldpath, newpath)?
+            == crate::exchange::policy::Rename::Publish
+        {
+            tmpfs_stamp_now(host)?;
+            return crate::exchange::outputs::publish(oldpath, newpath, exchange_now_ms(host)?);
+        }
+        return rename_with_fifo_registration(host, oldpath, newpath, |_| {
+            crate::tmpfs::rename(oldpath, newpath)
+        });
+    }
+    if crate::rootfs::claims_path(oldpath) && crate::rootfs::claims_path(newpath) {
+        return rename_with_fifo_registration(host, oldpath, newpath, |_| {
+            crate::rootfs::rename(oldpath, newpath)
+        });
+    }
+    Err(Errno::EXDEV)
+}
+
 fn publish_fifo_hardlink(prepared: Option<crate::fifo::PreparedFifoName>) {
     if let Some(prepared) = prepared {
         let pipe_idx = prepared.pipe_index();
@@ -10589,44 +9243,45 @@ fn link_with_fifo_registration(
 }
 
 pub fn sys_unlink(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
-    let resolved = resolve_namespace_path(proc, host, path, PathResolveOptions::NOFOLLOW)?.path;
+    let resolution = resolve_namespace_path(proc, host, path, PathResolveOptions::NOFOLLOW)?;
+    let resolved = resolution.path.as_slice();
     // In-kernel tmpfs owns the scratch mounts. A tmpfs fifo lives in the
     // fifo/pipe table (not the tmpfs inode store), so drop it there first. A
     // bound AF_UNIX socket node also has a path-keyed registry entry; drop it
     // (waking any parked datagram senders) before removing the tmpfs node.
-    if crate::tmpfs::claims_path(&resolved) {
-        check_may_delete(proc, host, &resolved)?;
-        if let Some(result) = unlink_fifo_marker(host, &resolved) {
+    if crate::tmpfs::claims_path(resolved) {
+        check_may_delete(proc, host, resolved)?;
+        if let Some(result) = unlink_fifo_marker(host, resolved) {
             return result;
         }
-        crate::exchange::policy::check_remove(&resolved)?;
+        crate::exchange::policy::check_remove(resolved)?;
         let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-        if registry.unregister(&resolved) {
+        if registry.unregister(resolved) {
             crate::wakeup::push_datagram_writable();
         }
-        return tmpfs_unlink(&resolved);
+        return tmpfs_unlink(resolved);
     }
     // In-kernel rootfs overlay owns `/`: same fifo/socket handling as tmpfs — a
     // fifo lives in the fifo/pipe table, a bound AF_UNIX socket in the registry;
     // drop those before removing the tree entry.
-    if crate::rootfs::claims_path(&resolved) {
-        check_may_delete(proc, host, &resolved)?;
-        if let Some(result) = unlink_fifo_marker(host, &resolved) {
+    if crate::rootfs::claims_path(resolved) {
+        check_resolved_rootfs_delete(proc, host, &resolution)?;
+        if let Some(result) = unlink_fifo_marker(host, resolved) {
             return result;
         }
         let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-        if registry.unregister(&resolved) {
+        if registry.unregister(resolved) {
             crate::wakeup::push_datagram_writable();
         }
-        return crate::rootfs::unlink(&resolved);
+        return crate::rootfs::unlink(resolved);
     }
-    if let Some(result) = unlink_devfs_socket_name(proc, &resolved) {
+    if let Some(result) = unlink_devfs_socket_name(proc, resolved) {
         return result;
     }
-    ensure_host_mutable_namespace_path(&resolved)?;
-    check_parent_writable(proc, host, &resolved)?;
-    check_sticky_child(proc, host, &resolved)?;
-    if let Some(result) = unlink_fifo_marker(host, &resolved) {
+    ensure_host_mutable_namespace_path(resolved)?;
+    check_parent_writable(proc, host, resolved)?;
+    check_sticky_child(proc, host, resolved)?;
+    if let Some(result) = unlink_fifo_marker(host, resolved) {
         return result;
     }
     // AF_UNIX bind() creates a real host inode, so unlink must remove both the
@@ -10634,18 +9289,18 @@ pub fn sys_unlink(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Res
     // some hosts (test mocks) don't track the inode.
     {
         let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-        if registry.unregister(&resolved) {
+        if registry.unregister(resolved) {
             // A sendto(path) may be parked on a full AF_UNIX datagram queue.
             // Once the name is removed, retry it so it observes the now-stale
             // destination instead of sleeping until an unrelated timeout.
             crate::wakeup::push_datagram_writable();
-            match crate::hostdir::unlink(host, &resolved) {
+            match crate::hostdir::unlink(host, resolved) {
                 Ok(()) | Err(Errno::ENOENT) => return Ok(()),
                 Err(e) => return Err(e),
             }
         }
     }
-    unlink_host_entry(host, &resolved)
+    unlink_host_entry(host, resolved)
 }
 
 pub fn sys_rename(
@@ -11028,7 +9683,7 @@ pub fn sys_fchdir(proc: &mut Process, fd: i32) -> Result<(), Errno> {
     if ofd.file_type != FileType::Directory {
         return Err(Errno::ENOTDIR);
     }
-    proc.cwd = ofd.path.clone();
+    proc.cwd = directory_description_path(ofd)?;
     Ok(())
 }
 
@@ -11483,11 +10138,11 @@ pub fn sys_getdents64(
 
     // In-kernel rootfs overlay directories: same live-store generation.
     if dir_handle == crate::rootfs::ROOTFS_DIR_SENTINEL {
-        let entry_offset = proc
+        let ofd = proc
             .ofd_table
             .get(ofd_idx)
-            .ok_or(Errno::EBADF)?
-            .dir_entry_offset;
+            .ok_or(Errno::EBADF)?;
+        let entry_offset = ofd.dir_entry_offset;
         // The `/` image tree has no `/dev` or `/proc` — those are synthetic
         // kernel mounts. Inject them into the root listing exactly as the
         // host-served path does (ROOT_VIRTUAL_DIRENTS), so `ls /` matches.
@@ -11496,8 +10151,11 @@ pub fn sys_getdents64(
         } else {
             Vec::new()
         };
-        let (bytes, new_offset, exhausted) =
-            crate::rootfs::getdents64(&path, buf, entry_offset, &root_virtuals)?;
+        let (bytes, new_offset, exhausted) = if crate::rootfs::is_rootfs_file_handle(ofd.host_handle) {
+            crate::rootfs::getdents_for_handle(ofd.host_handle, buf, entry_offset, &root_virtuals)?
+        } else {
+            crate::rootfs::getdents64(&path, buf, entry_offset, &root_virtuals)?
+        };
         if let Some(ofd) = proc.ofd_table.get_mut(ofd_idx) {
             ofd.dir_entry_offset = new_offset;
             ofd.set_directory_offset(new_offset);
@@ -12235,6 +10893,14 @@ fn cleanup_process_for_exit(
 ) {
     assert!(!proc.prepared_exec_targets.has_retiring(),
         "uncertain executable close requires real host cleanup containment");
+    // The parent's wait reports the whole process's CPU time. Read the
+    // threads' counts before their channels go away.
+    crate::cpu_time::fold_all_threads(proc, host);
+    if proc.psync_admitted {
+        crate::wait_park::retire_process(proc.pid);
+        let now = crate::wait_park::now_ns(host).unwrap_or(i64::MIN);
+        crate::psync::retire_process(proc, now);
+    }
     proc.epoll_waits.clear();
     proc.entropy_reads.clear();
     // Prepared executable tokens are exact OFD leases owned by this image,
@@ -12342,7 +11008,7 @@ fn sys_exit_impl(
 /// Exit for a signal's terminating default action, publishing status after
 /// cleanup completes.
 pub fn sys_exit_by_signal(proc: &mut Process, host: &mut dyn HostIO, signum: u32) {
-    sys_exit_by_signal_impl(proc, None, host, signum);
+    sys_exit_by_signal_impl(proc, None, host, signum, None);
 }
 
 pub fn sys_exit_by_signal_with_locks(
@@ -12351,29 +11017,46 @@ pub fn sys_exit_by_signal_with_locks(
     host: &mut dyn HostIO,
     signum: u32,
 ) {
-    sys_exit_by_signal_impl(proc, Some(locks), host, signum);
+    sys_exit_by_signal_impl(proc, Some(locks), host, signum, None);
 }
 
-fn sys_exit_by_signal_impl(
+pub(crate) fn sys_exit_by_signal_impl(
     proc: &mut Process,
     locks: Option<&mut AdvisoryLockManager>,
     host: &mut dyn HostIO,
     signum: u32,
+    trap: Option<wasm_posix_shared::abi::WasmIndirectCallTrap>,
 ) {
     if matches!(proc.state, ProcessState::Exited | ProcessState::Limbo) {
         return;
     }
     cleanup_process_for_exit(proc, locks, host);
     if proc.record_signal_exit(signum) {
-        record_death_by_signal(proc.pid, signum, host);
+        record_death_by_signal(proc.pid, signum, host, trap);
     }
 }
 
 /// Write the kernel log's record of a process dying of a signal. Once per
 /// death, from the one place a signal death is recorded, so it costs nothing
 /// on the syscall path of a process that lives.
-fn record_death_by_signal(pid: u32, signum: u32, host: &mut dyn HostIO) {
+fn record_death_by_signal(
+    pid: u32,
+    signum: u32,
+    host: &mut dyn HostIO,
+    trap: Option<wasm_posix_shared::abi::WasmIndirectCallTrap>,
+) {
     use crate::kmsg::{klog, KlogSite};
+    use wasm_posix_shared::abi::WasmIndirectCallTrap;
+    if let Some(trap) = trap {
+        let cause = match trap {
+            WasmIndirectCallTrap::SignatureMismatch => "signature mismatch",
+            WasmIndirectCallTrap::NullOrSignatureMismatch => "null table entry or signature mismatch",
+        };
+        klog(host, KlogSite::WasmIndirectCallTrap, format_args!(
+            "process {pid} killed by signal {signum} (SIGILL): Wasm indirect call trap ({cause})"
+        ));
+        return;
+    }
     // The exit status keeps the low seven bits; name what the parent will see.
     let signum = signum & 0x7f;
     // SIGPIPE is how every `yes | head` ends. It is left out because of the
@@ -12403,15 +11086,40 @@ fn is_encoded_process_cpu_clock_id(clock_id: u32) -> bool {
     (clock_id as i32) < 0 && (clock_id & 7) == 2
 }
 
+/// musl/Linux encode a thread CPU clock as (-tid-1)*8 + 6
+/// (`pthread_getcpuclockid`), negative like the process encoding.
+fn is_encoded_thread_cpu_clock_id(clock_id: u32) -> bool {
+    (clock_id as i32) < 0 && (clock_id & 7) == 6
+}
+
+/// The CPU-time clock a clock ID names. An encoded ID of 0 names the caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CpuClock {
+    Process(u32),
+    Thread(u32),
+}
+
+pub fn cpu_clock(proc: &Process, tid: u32, clock_id: u32) -> Option<CpuClock> {
+    use wasm_posix_shared::clock::{CLOCK_PROCESS_CPUTIME_ID, CLOCK_THREAD_CPUTIME_ID};
+    let encoded = (!((clock_id as i32) >> 3)) as u32;
+    match clock_id {
+        CLOCK_PROCESS_CPUTIME_ID => Some(CpuClock::Process(proc.pid)),
+        CLOCK_THREAD_CPUTIME_ID => Some(CpuClock::Thread(tid)),
+        id if is_encoded_process_cpu_clock_id(id) => {
+            Some(CpuClock::Process(if encoded == 0 { proc.pid } else { encoded }))
+        }
+        id if is_encoded_thread_cpu_clock_id(id) => {
+            Some(CpuClock::Thread(if encoded == 0 { tid } else { encoded }))
+        }
+        _ => None,
+    }
+}
+
 fn host_clock_id(clock_id: u32) -> Result<u32, Errno> {
     use wasm_posix_shared::clock::*;
 
     match clock_id {
-        CLOCK_REALTIME
-        | CLOCK_MONOTONIC
-        | CLOCK_PROCESS_CPUTIME_ID
-        | CLOCK_THREAD_CPUTIME_ID
-        | CLOCK_BOOTTIME => Ok(clock_id),
+        CLOCK_REALTIME | CLOCK_MONOTONIC | CLOCK_BOOTTIME => Ok(clock_id),
         // Linux exposes coarse variants to libc consumers such as MariaDB.
         // Kandelo's hosts do not maintain separate coarse clock sources, so
         // preserve the clock domain while using the corresponding canonical
@@ -12419,25 +11127,44 @@ fn host_clock_id(clock_id: u32) -> Result<u32, Errno> {
         // first filesystem operation.
         CLOCK_REALTIME_COARSE => Ok(CLOCK_REALTIME),
         CLOCK_MONOTONIC_COARSE => Ok(CLOCK_MONOTONIC),
-        // clock_getcpuclockid() encodes a process clock as (-pid-1)*8 + 2.
-        // Kandelo does not yet account CPU time per process, so preserve the
-        // documented elapsed-time approximation without letting the host
-        // mistake an encoded ID for CLOCK_REALTIME.
-        id if is_encoded_process_cpu_clock_id(id) => Ok(CLOCK_PROCESS_CPUTIME_ID),
         _ => Err(Errno::EINVAL),
     }
 }
 
+/// clock_gettime. CPU-time clocks read `crate::cpu_time`'s accounting: the
+/// process's own, or one of its threads'. Another process's clock is looked
+/// up by the caller, which holds the process table ([`cpu_clock`]); here it
+/// is `EINVAL`, as is a thread outside this process (Linux's rule).
 pub fn sys_clock_gettime(
-    _proc: &Process,
+    proc: &Process,
     host: &mut dyn HostIO,
+    tid: u32,
     clock_id: u32,
 ) -> Result<WasmTimespec, Errno> {
+    if let Some(clock) = cpu_clock(proc, tid, clock_id) {
+        let time = match clock {
+            CpuClock::Process(pid) if pid == proc.pid => crate::cpu_time::process_cpu(proc, host)?,
+            CpuClock::Thread(thread) if thread == proc.pid || proc.get_thread(thread).is_some() => {
+                crate::cpu_time::thread_cpu(host, proc.pid, thread)?
+            }
+            _ => return Err(Errno::EINVAL),
+        };
+        return Ok(cpu_timespec(time));
+    }
     let (sec, nsec) = guest_clock_now(host, host_clock_id(clock_id)?)?;
     Ok(WasmTimespec {
         tv_sec: sec,
         tv_nsec: nsec,
     })
+}
+
+/// A CPU clock reading: the user and system time together.
+pub fn cpu_timespec(time: crate::cpu_time::CpuTime) -> WasmTimespec {
+    let ns = time.total_ns();
+    WasmTimespec {
+        tv_sec: (ns / 1_000_000_000) as i64,
+        tv_nsec: (ns % 1_000_000_000) as i64,
+    }
 }
 
 /// What the calling guest task reads from `host_clock_id`. An image-build
@@ -12462,7 +11189,7 @@ fn credit_image_build_sleep_ns(ns: i64) {
 }
 
 /// [`guest_clock_now`] in nanoseconds.
-fn guest_clock_ns(host: &mut dyn HostIO, clock_id: u32) -> Result<i64, Errno> {
+pub(crate) fn guest_clock_ns(host: &mut dyn HostIO, clock_id: u32) -> Result<i64, Errno> {
     let (sec, nsec) = guest_clock_now(host, clock_id)?;
     Ok(sec.saturating_mul(1_000_000_000).saturating_add(nsec))
 }
@@ -12482,8 +11209,9 @@ pub fn sys_clock_getres(_proc: &Process, clock_id: u32) -> Result<WasmTimespec, 
             tv_sec: 0,
             tv_nsec: 1_000_000,
         }), // 1ms
-        id if is_encoded_process_cpu_clock_id(id) => {
-            // Per-process CPU clock: clock_getcpuclockid encodes as (-pid-1)*8 + 2
+        id if is_encoded_process_cpu_clock_id(id) || is_encoded_thread_cpu_clock_id(id) => {
+            // clock_getcpuclockid encodes (-pid-1)*8 + 2, pthread_getcpuclockid
+            // (-tid-1)*8 + 6.
             Ok(WasmTimespec {
                 tv_sec: 0,
                 tv_nsec: 1_000_000,
@@ -12525,14 +11253,35 @@ fn check_utimens_permissions(
     Ok(true)
 }
 
+fn resolve_file_time(seconds: i64, nanos: i64, current: (u64, u32), now: (u64, u32)) -> Result<(u64, u32), Errno> {
+    match nanos {
+        UTIME_OMIT => Ok(current),
+        UTIME_NOW => Ok(now),
+        0..=999_999_999 => Ok((u64::try_from(seconds).map_err(|_| Errno::EINVAL)?, nanos as u32)),
+        _ => Err(Errno::EINVAL),
+    }
+}
+
 /// Set file timestamps. Delegates to host.
+/// `utimensat(dirfd, NULL, ...)` is the futimens form: it names `dirfd`
+/// itself. musl implements `futimens(fd, ...)` this way, so
+/// `futimens(AT_FDCWD, ...)` arrives as `(AT_FDCWD, NULL)`. POSIX gives
+/// futimens on a value that is not an open descriptor EBADF. An empty,
+/// non-NULL path is a different call, and POSIX makes it ENOENT.
+pub fn check_utimensat_null_path(dirfd: i32) -> Result<(), Errno> {
+    if dirfd == wasm_posix_shared::flags::AT_FDCWD {
+        return Err(Errno::EBADF);
+    }
+    Ok(())
+}
+
 pub fn sys_utimensat(
     proc: &mut Process,
     host: &mut dyn HostIO,
     dirfd: i32,
     path: &[u8],
     times: Option<&[WasmTimespec; 2]>,
-    _flags: u32,
+    flags: u32,
 ) -> Result<(), Errno> {
     // Default: set both to current time
     let (atime_sec, atime_nsec, mtime_sec, mtime_nsec) = if let Some(ts) = times {
@@ -12557,6 +11306,16 @@ pub fn sys_utimensat(
             }
             return Err(Errno::EPERM);
         }
+        if matches!(ofd.file_type, FileType::Regular | FileType::Directory) && crate::rootfs::is_rootfs_file_handle(ofd.host_handle) {
+            let st = crate::rootfs::fstat(ofd.host_handle)?;
+            if !check_utimens_permissions(proc, &st, times)? {
+                return Ok(());
+            }
+            let now = realtime_timestamp(host)?;
+            let accessed = resolve_file_time(atime_sec, atime_nsec, (st.st_atime_sec, st.st_atime_nsec), now)?;
+            let modified = resolve_file_time(mtime_sec, mtime_nsec, (st.st_mtime_sec, st.st_mtime_nsec), now)?;
+            return crate::rootfs::futimens(ofd.host_handle, accessed, modified, now);
+        }
         if let Some(pipe_idx) = named_fifo_pipe_idx(proc, dirfd)? {
             let st = sys_fstat(proc, host, dirfd)?;
             if !check_utimens_permissions(proc, &st, times)? {
@@ -12571,30 +11330,10 @@ pub fn sys_utimensat(
                     // A tmpfs/rootfs fifo's times live on its Special(S_IFIFO)
                     // inode, not a host marker; update the inode directly
                     // (host_utimensat would ENOENT on the absent host path).
-                    let (now_sec, now_nsec) = {
-                        let (s, n) = host
-                            .host_clock_gettime(wasm_posix_shared::clock::CLOCK_REALTIME)?;
-                        (
-                            u64::try_from(s).map_err(|_| Errno::EINVAL)?,
-                            u32::try_from(n).map_err(|_| Errno::EINVAL)?,
-                        )
-                    };
-                    let resolve = |req_sec: i64, req_nsec: i64, cur_sec: u64, cur_nsec: u32|
-                     -> Result<(u64, u32), Errno> {
-                        match req_nsec {
-                            UTIME_OMIT => Ok((cur_sec, cur_nsec)),
-                            UTIME_NOW => Ok((now_sec, now_nsec)),
-                            0..=999_999_999 => Ok((
-                                u64::try_from(req_sec).map_err(|_| Errno::EINVAL)?,
-                                req_nsec as u32,
-                            )),
-                            _ => Err(Errno::EINVAL),
-                        }
-                    };
-                    let (a_sec, a_nsec) =
-                        resolve(atime_sec, atime_nsec, st.st_atime_sec, st.st_atime_nsec)?;
-                    let (m_sec, m_nsec) =
-                        resolve(mtime_sec, mtime_nsec, st.st_mtime_sec, st.st_mtime_nsec)?;
+                    let now = realtime_timestamp(host)?;
+                    let (now_sec, now_nsec) = now;
+                    let (a_sec, a_nsec) = resolve_file_time(atime_sec, atime_nsec, (st.st_atime_sec, st.st_atime_nsec), now)?;
+                    let (m_sec, m_nsec) = resolve_file_time(mtime_sec, mtime_nsec, (st.st_mtime_sec, st.st_mtime_nsec), now)?;
                     if crate::rootfs::claims_path(&live_path) {
                         return crate::rootfs::utimensat(
                             &live_path, a_sec, a_nsec, m_sec, m_nsec, now_sec, now_nsec,
@@ -12673,45 +11412,27 @@ pub fn sys_utimensat(
         }
     }
 
+    let nofollow = flags & AT_SYMLINK_NOFOLLOW != 0;
     let resolved = if path.is_empty() && dirfd != wasm_posix_shared::flags::AT_FDCWD {
         let entry = proc.fd_table.get(dirfd)?;
         let ofd = proc.ofd_table.get(entry.ofd_ref.0).ok_or(Errno::EBADF)?;
         ofd.path.to_vec()
     } else {
-        resolve_at_path(proc, host, dirfd, path, PathResolveOptions::FOLLOW)?.path
+        let options = if nofollow { PathResolveOptions::NOFOLLOW } else { PathResolveOptions::FOLLOW };
+        resolve_at_path(proc, host, dirfd, path, options)?.path
     };
     ensure_host_mutable_namespace_path(&resolved)?;
 
     check_search_path(proc, host, &resolved)?;
-    let st = fs_stat(host, &resolved)?;
+    let st = if nofollow { fs_lstat(host, &resolved)? } else { fs_stat(host, &resolved)? };
     if !check_utimens_permissions(proc, &st, times)? {
         return Ok(());
     }
     if crate::tmpfs::claims_path(&resolved) || crate::rootfs::claims_path(&resolved) {
-        let (now_sec, now_nsec) = {
-            let (s, n) = host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_REALTIME)?;
-            (
-                u64::try_from(s).map_err(|_| Errno::EINVAL)?,
-                u32::try_from(n).map_err(|_| Errno::EINVAL)?,
-            )
-        };
-        let resolve = |req_sec: i64,
-                       req_nsec: i64,
-                       cur_sec: u64,
-                       cur_nsec: u32|
-         -> Result<(u64, u32), Errno> {
-            match req_nsec {
-                UTIME_OMIT => Ok((cur_sec, cur_nsec)),
-                UTIME_NOW => Ok((now_sec, now_nsec)),
-                0..=999_999_999 => Ok((
-                    u64::try_from(req_sec).map_err(|_| Errno::EINVAL)?,
-                    req_nsec as u32,
-                )),
-                _ => Err(Errno::EINVAL),
-            }
-        };
-        let (a_sec, a_nsec) = resolve(atime_sec, atime_nsec, st.st_atime_sec, st.st_atime_nsec)?;
-        let (m_sec, m_nsec) = resolve(mtime_sec, mtime_nsec, st.st_mtime_sec, st.st_mtime_nsec)?;
+        let now = realtime_timestamp(host)?;
+        let (now_sec, now_nsec) = now;
+        let (a_sec, a_nsec) = resolve_file_time(atime_sec, atime_nsec, (st.st_atime_sec, st.st_atime_nsec), now)?;
+        let (m_sec, m_nsec) = resolve_file_time(mtime_sec, mtime_nsec, (st.st_mtime_sec, st.st_mtime_nsec), now)?;
         if crate::rootfs::claims_path(&resolved) {
             return crate::rootfs::utimensat(
                 &resolved, a_sec, a_nsec, m_sec, m_nsec, now_sec, now_nsec,
@@ -12721,7 +11442,7 @@ pub fn sys_utimensat(
             &resolved, a_sec, a_nsec, m_sec, m_nsec, now_sec, now_nsec,
         );
     }
-    crate::hostdir::utimensat(host, &resolved, atime_sec, atime_nsec, mtime_sec, mtime_nsec, 0)
+    crate::hostdir::utimensat(host, &resolved, atime_sec, atime_nsec, mtime_sec, mtime_nsec, flags & AT_SYMLINK_NOFOLLOW)
 }
 
 /// `madvise()` advice values Kandelo's `<sys/mman.h>` defines: the five
@@ -12747,18 +11468,6 @@ fn range_has_device_mapping(proc: &Process, addr: usize, len: usize) -> bool {
         ranges_overlap(addr, len, binding.addr, binding.len)
     }) || proc.fb_binding.is_some_and(|binding| {
         ranges_overlap(addr, len, binding.addr, binding.len)
-    }) || proc.ofd_table.iter().any(|(_, ofd)| {
-        ofd.dri().and_then(|dri| dri.gl.as_ref()).is_some_and(|gl| {
-            gl.owner_pid == proc.pid as i32 && gl.cmdbuf.is_some_and(|binding| {
-                ranges_overlap(addr, len, binding.addr, binding.len)
-            })
-        })
-    }) || proc.gl_resource_owners.iter().any(|weak| {
-        weak.upgrade().is_some_and(|shared| shared.borrow().owner.is_some_and(|owner| {
-            owner.pid == proc.pid as i32 && owner.cmdbuf_range.is_some_and(|(base, len_)| {
-                ranges_overlap(addr, len, base, len_)
-            })
-        }))
     })
 }
 
@@ -12881,6 +11590,7 @@ pub fn sys_mremap(
     flags: u32,
     new_addr: usize,
 ) -> Result<usize, Errno> {
+    validate_ordinary_memory_mutation(proc)?;
     use wasm_posix_shared::mmap::{MAP_FAILED, MAP_FIXED, MAP_SHARED};
     if crate::owned_resource::has_pending_mapping(proc) {return Err(Errno::EBUSY);}
 
@@ -12915,6 +11625,14 @@ pub fn sys_mremap(
         }
     }
     let old_end = old_addr.checked_add(aligned_old).ok_or(Errno::EFAULT)?;
+    // A SysV mirror tracks backed bytes only. Growing it would leave part
+    // of the mapping outside the segment.
+    if aligned_new > aligned_old
+        && unsafe { crate::memory::global_shared_mapping_table() }
+            .sysv_overlaps(proc.pid, old_addr as u64, old_end as u64)
+    {
+        return Err(Errno::EOPNOTSUPP);
+    }
     let original = proc.memory.mappings().iter().find(|mapping| {
         mapping.addr <= old_addr && mapping.addr.checked_add(mapping.len).is_some_and(|end| old_end <= end)
     }).cloned().ok_or(Errno::EFAULT)?;
@@ -12971,14 +11689,18 @@ pub fn sys_mremap(
     //
     // A moved subrange can add the destination plus a source fragment.
     proc.memory.reserve_mapping_slots(2)?;
-    let file_offset = original
-        .file_offset
-        .saturating_add((old_addr - original.addr) as u64);
-    let moved = if fixed {
+    let (moved, sysv_edit) = if fixed {
         // Replace whatever was mapped at the destination, as MAP_FIXED does:
         // the same device retirement and kernel shared-mapping cleanup.
         let cleanup = unsafe { crate::memory::global_shared_mapping_table() }
             .stage_cleanup_mappings(proc.pid, new_addr as u64, aligned_new as u64)?;
+        let sysv_edit = unsafe { crate::memory::global_shared_mapping_table() }
+            .prepare_sysv_fixed_remap(
+                proc.pid,
+                old_addr as u64..old_end as u64,
+                new_addr as u64..(new_addr + aligned_new) as u64,
+                &mut SysvVmIo(host),
+            )?;
         let allocation = DeviceMapAllocation::prepare_reporting(
             proc, host, new_addr, aligned_new, original.prot, original.flags | MAP_FIXED,
         )?;
@@ -12987,9 +11709,9 @@ pub fn sys_mremap(
             return Err(error);
         }
         let moved = allocation.addr;
-        allocation.commit(proc, host, false);
+        allocation.commit(proc, host);
         unsafe { crate::memory::global_shared_mapping_table() }.publish_cleanup_preparation(cleanup);
-        moved
+        (moved, sysv_edit)
     } else {
         let moved = proc.memory.mmap_anonymous(
             0, aligned_new, original.prot, original.flags & !MAP_FIXED,
@@ -12998,12 +11720,18 @@ pub fn sys_mremap(
             return Err(Errno::ENOMEM);
         }
         proc.memory.munmap(old_addr, aligned_old)?;
-        moved
+        (moved, None)
     };
-    // A moved file mapping still maps the same object from the offset the old
-    // address mapped.
-    if let Some(file) = original.file {
-        proc.memory.set_mapping_file(moved, file_offset, file);
+    let delta = old_addr - original.addr;
+    proc.memory.preserve_remapped_backing(moved, original, delta);
+    commit_sysv_unmap(proc, sysv_edit);
+    if fixed && proc.shm_mapping_at(moved).is_none() {
+        let mappings = unsafe { crate::memory::global_shared_mapping_table() };
+        if mappings.rebase_moved_sysv_attachment(
+            proc.pid, old_addr as u64, (moved + aligned_new) as u64, moved as u64,
+        ) {
+            proc.rebase_shm_mapping(old_addr, moved);
+        }
     }
     Ok(moved)
 }
@@ -13132,15 +11860,26 @@ pub fn sys_mmap(
     fd: i32,
     offset: i64,
 ) -> Result<usize, Errno> {
-    let cleanup = if flags & wasm_posix_shared::mmap::MAP_FIXED != 0 && addr != 0 && len != 0 {
+    validate_ordinary_memory_mutation(proc)?;
+    let (cleanup, sysv_edit) = if flags & wasm_posix_shared::mmap::MAP_FIXED != 0 && addr != 0 && len != 0 {
         let aligned = len.checked_add(0xFFFF).ok_or(Errno::EINVAL)? & !0xFFFF;
-        Some(unsafe { crate::memory::global_shared_mapping_table() }.stage_cleanup_mappings(proc.pid, addr as u64, aligned as u64)?)
-    } else { None };
+        let table = unsafe { crate::memory::global_shared_mapping_table() };
+        let cleanup = table.stage_cleanup_mappings(proc.pid, addr as u64, aligned as u64)?;
+        let sysv_edit = if addr & 0xFFFF == 0 {
+            table.prepare_sysv_unmap(proc.pid, addr as u64, aligned as u64, &mut SysvVmIo(host))?
+        } else {
+            None
+        };
+        (Some(cleanup), sysv_edit)
+    } else {
+        (None, None)
+    };
     let result = sys_mmap_prepared(proc, host, addr, len, prot, flags, fd, offset);
     if result.is_ok() {
         if let Some(cleanup) = cleanup {
             unsafe { crate::memory::global_shared_mapping_table() }.publish_cleanup_preparation(cleanup);
         }
+        commit_sysv_unmap(proc, sysv_edit);
     }
     result
 }
@@ -13155,18 +11894,16 @@ fn sys_mmap_prepared(
     fd: i32,
     offset: i64,
 ) -> Result<usize, Errno> {
+    let file = if flags & MAP_ANONYMOUS == 0 {
+        let file = mapping_file_for_fd(proc, host, fd, flags & wasm_posix_shared::mmap::MAP_SHARED != 0)?;
+        Some(alloc::rc::Rc::try_new(file).map_err(|_| Errno::ENOMEM)?)
+    } else {
+        None
+    };
     let mapped = mmap_region(proc, host, addr, len, prot, flags, fd, offset)?;
-    if flags & MAP_ANONYMOUS == 0 {
-        // Record what the new mapping maps while the descriptor still names
-        // it; /proc/<pid>/maps reports it after the descriptor is closed.
-        if let Some(file) = mapping_file_for_fd(proc, host, fd) {
-            // The offset column is the one the caller passed, as Linux
-            // reports `vm_pgoff`: a file offset, or the fake offset
-            // DRM_IOCTL_MODE_MAP_DUMB handed out for a dumb buffer.
-            let file_offset = u64::try_from(offset).unwrap_or(0);
-            proc.memory
-                .set_mapping_file(mapped, file_offset, alloc::rc::Rc::new(file));
-        }
+    if let Some(file) = file {
+        let file_offset = u64::try_from(offset).unwrap_or(0);
+        proc.memory.set_mapping_file(mapped, file_offset, file);
     }
     Ok(mapped)
 }
@@ -13180,26 +11917,39 @@ fn mapping_file_for_fd(
     proc: &Process,
     host: &mut dyn HostIO,
     fd: i32,
-) -> Option<crate::memory::MappingFile> {
-    let index = proc.fd_table.get(fd).ok()?.ofd_ref.0;
-    mapping_file_for_ofd(proc, host, index)
-}
-
-fn mapping_file_for_ofd(proc:&Process,host:&mut dyn HostIO,index:usize)->Option<crate::memory::MappingFile> {
-    let ofd = proc.ofd_table.get(index)?;
-    let name = if ofd.file_type == FileType::MemFd {
-        let mut name = Vec::with_capacity(ofd.path.len() + 11);
+    shared: bool,
+) -> Result<crate::memory::MappingFile, Errno> {
+    let index = proc.fd_table.get(fd)?.ofd_ref.0;
+    let ofd = proc.ofd_table.get(index).ok_or(Errno::EBADF)?;
+    let mut name = Vec::new();
+    let extra = if ofd.file_type == FileType::MemFd { 11 } else { 0 };
+    name.try_reserve_exact(ofd.path.len().checked_add(extra).ok_or(Errno::ENOMEM)?)
+        .map_err(|_| Errno::ENOMEM)?;
+    if ofd.file_type == FileType::MemFd {
         name.push(b'/');
         name.extend_from_slice(&ofd.path);
         name.extend_from_slice(b" (deleted)");
-        name
     } else {
-        ofd.path.to_vec()
-    };
-    let (dev, ino) = fstat_ofd(proc, host, index)
+        name.extend_from_slice(&ofd.path);
+    }
+    let stat = fstat_ofd(proc, host, index).ok();
+    let (dev, ino) = stat.as_ref()
         .map(|st| (st.st_dev, st.st_ino))
         .unwrap_or((0, 0));
-    Some(crate::memory::MappingFile { dev, ino, name })
+    let psync_backing = if shared && stat.is_some_and(|st| st.st_mode & S_IFMT == S_IFREG) {
+        use crate::memory::PsyncFileBacking;
+        if let Some(handle) = crate::kernel_file_mapping::mapping_handle_for(ofd.file_type, ofd.host_handle) {
+            crate::kernel_file_mapping::inode_generation(handle)
+                .map(|generation| PsyncFileBacking::Kernel { generation })
+        } else if ofd.file_type == FileType::Regular && ofd.host_handle >= 0 {
+            Some(PsyncFileBacking::Host(crate::private_mapping::Source::retain_host_inode(ofd.host_handle)?))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    Ok(crate::memory::MappingFile { dev, ino, name, private_source: None, group_shared: None, psync_backing })
 }
 
 /// Reserve the address range for `sys_mmap` and bind any device to it.
@@ -13238,6 +11988,14 @@ fn mmap_region_for_ofd(
         let index = match owned_index {Some(index)=>index,None=>proc.fd_table.get(fd)?.ofd_ref.0};
         // /dev/fb0 and DRI use their ordinary mapping implementation below.
         let ofd = proc.ofd_table.get(index).ok_or(Errno::EBADF)?;
+        if flags & wasm_posix_shared::mmap::MAP_SHARED != 0
+            && (crate::kernel_file_mapping::mapping_handle_for(ofd.file_type, ofd.host_handle)
+                    .is_some_and(crate::kernel_file_mapping::group_storage_committed)
+                || crate::rootfs::has_group_read_lease(ofd.host_handle)) {
+            // Compatible grouped aliases use their exact staged owner above
+            // this legacy dispatcher. A mirrored mapping cannot join them.
+            return Err(Errno::EOPNOTSUPP);
+        }
         if ofd.is_path_only() {
             return Err(Errno::EBADF);
         }
@@ -13263,7 +12021,7 @@ fn mmap_region_for_ofd(
                 allocation.rollback(proc);
                 return Err(error);
             }
-            allocation.commit(proc, host, false);
+            allocation.commit(proc, host);
             proc.fb_binding = Some(crate::process::FbBinding {
                 addr: addr_out,
                 len,
@@ -13294,7 +12052,7 @@ fn mmap_region_for_ofd(
             let (bo_size, bo_tier) =
                 crate::dri::with_registry(|r| r.get(bo_id).map(|b| (b.size, b.tier)))
                     .ok_or(Errno::EINVAL)?;
-            if bo_tier == crate::dri::BoTier::GpuTexture {
+            if bo_tier.is_device_only() {
                 return Err(Errno::EINVAL);
             }
             // do_mmap: a writable shared mapping needs a writable file, so
@@ -13318,9 +12076,8 @@ fn mmap_region_for_ofd(
         // /dev/dri/{renderD128,card0}: the caller obtained `offset` from
         // `DRM_IOCTL_MODE_MAP_DUMB`, which encodes the target bo id as
         // `(bo_id as u64) << 12`. Decode, validate the bo is live and
-        // the requested `len` fits the bo's backing size, allocate
-        // wasm pages, then ask the host to point that region at the
-        // bo's SAB slice via `gbm_bo_bind`.
+        // the requested `len` fits the bo's backing size, then map the
+        // bo's memory-group object there (grouped processes only).
         if ofd.dri_state.is_some()
             && matches!(
                 ofd.dri_state.as_deref(),
@@ -13330,56 +12087,6 @@ fn mmap_region_for_ofd(
         {
             if offset < 0 {
                 return Err(Errno::EINVAL);
-            }
-            // Cmdbuf mmap: libEGL's eglInitialize does
-            // `mmap(NULL, CMDBUF_LEN, ..., MAP_SHARED, fd, 0)` after
-            // GLIO_INIT to acquire the encoder's write region. offset=0
-            // is the only valid GLIO indicator; bo mmaps go through
-            // MAP_DUMB which always encodes bo_id >= 1 into the offset.
-            let needs_cmdbuf = offset == 0
-                && ofd
-                    .dri()
-                    .and_then(|d| d.gl.as_ref())
-                    .map(|g| g.owner_pid == proc.pid as i32 && g.initialized && g.role == wasm_posix_shared::gl::SESSION_OBJECTS && g.cmdbuf.is_none())
-                    .unwrap_or(false);
-            if needs_cmdbuf {
-                let display_file_id = ofd.dri().and_then(|dri| dri.gl.as_ref())
-                    .and_then(|gl| gl.display_file_id).ok_or(Errno::EINVAL)?;
-                if len != wasm_posix_shared::gl::CMDBUF_LEN {
-                    return Err(Errno::EINVAL);
-                }
-                let ofd_idx = index;
-                let session_id = gl_session_id(proc, ofd_idx)?;
-                let allocation = DeviceMapAllocation::prepare_reporting(proc, host, addr, len, prot, flags)?;
-                let addr_out = allocation.addr;
-                allocation.commit(proc, host, false);
-                // Re-borrow the OFD mutably to record the binding. The
-                // earlier `ofd` borrow goes out of scope at the start
-                // of this block; entry remains valid.
-                {
-                    let ofd_mut = proc
-                        .ofd_table
-                        .get_mut(index)
-                        .ok_or(Errno::EBADF)?;
-                    if let Some(dri_mut) = ofd_mut.dri_mut() {
-                        if let Some(gls) = dri_mut.gl.as_mut() {
-                            gls.cmdbuf = Some(crate::ofd::CmdbufBinding {
-                                addr: addr_out,
-                                len,
-                                submit_seq: 0,
-                            });
-                        }
-                    }
-                }
-                let ofd_idx = index;
-                if let Some(owner) = dri_state_mut(proc, ofd_idx)?
-                    .gl_resources.borrow_mut().owner.as_mut()
-                {
-                    owner.native_live = true;
-                    owner.cmdbuf_range = Some((addr_out, len));
-                }
-                host.gl_bind(proc.pid as i32, addr_out, len, session_id, display_file_id.0);
-                return Ok(addr_out);
             }
             if (offset as u64) & 0xFFF != 0 {
                 return Err(Errno::EINVAL);
@@ -13392,10 +12099,10 @@ fn mmap_region_for_ofd(
             let (bo_size, bo_tier) =
                 crate::dri::with_registry(|r| r.get(bo_id).map(|b| (b.size, b.tier)))
                     .ok_or(Errno::EINVAL)?;
-            // GPU-tier bos have no CPU-side SAB. MAP_DUMB already refuses
+            // kgpu bos have no CPU-side SAB. MAP_DUMB already refuses
             // to hand out an offset for them, but guard the mmap path too
             // (a caller could forge the encoded offset directly).
-            if bo_tier == crate::dri::BoTier::GpuTexture {
+            if bo_tier.is_device_only() {
                 return Err(Errno::EINVAL);
             }
             let has_local_handle = ofd
@@ -13433,8 +12140,8 @@ fn mmap_region_for_ofd(
             && crate::rootfs::is_rootfs_file_handle(ofd.host_handle)
         {
             crate::rootfs::prefetch_range(ofd.host_handle, offset, len, |req, b| match req {
-                crate::rootfs::ByteReq::Deferred { uri, offset } => {
-                    host.fetch_deferred(&uri, b, offset)
+                crate::rootfs::ByteReq::Deferred { uri, offset, size } => {
+                    host.fetch_deferred(&uri, b, offset, size)
                 }
                 crate::rootfs::ByteReq::DiscardDeferred { uri } => {
                     host.discard_deferred(&uri);
@@ -13450,7 +12157,7 @@ fn mmap_region_for_ofd(
     // allocation and tracks MAP_SHARED regions for msync writeback.
     let allocation = DeviceMapAllocation::prepare_reporting(proc, host, addr, len, prot, flags)?;
     let result = allocation.addr;
-    allocation.commit(proc, host, false);
+    allocation.commit(proc, host);
     Ok(result)
 }
 
@@ -13494,20 +12201,12 @@ pub(crate) struct DeviceMapAllocation {
     len: usize,
     previous: Option<crate::IoBuffer<crate::memory::MappedRegion>>,
     retirement: Option<DeviceUnmapPlan>,
+    grouped: Option<crate::IoBox<Option<crate::memory::change::PreparedMemoryChange>>>,
 }
 
 impl DeviceMapAllocation {
-    fn prepare(
-        proc: &mut Process,
-        addr: usize,
-        len: usize,
-        prot: u32,
-        flags: u32,
-    ) -> Result<Self, Errno> {
-        Self::prepare_with_binding_slots(proc, addr, len, prot, flags, 0)
-    }
-
-    /// [`prepare`](Self::prepare) for `mmap` itself, which also writes the
+    /// [`prepare_with_binding_slots`](Self::prepare_with_binding_slots) for
+    /// `mmap` itself, which also writes the
     /// kernel log's record of a refusal for want of room. The guest sees only
     /// `ENOMEM`, so the log is the one place the reason survives.
     fn prepare_reporting(
@@ -13568,6 +12267,18 @@ impl DeviceMapAllocation {
             proc.dri_bindings.try_reserve(additional_bindings)?;
             (None, None)
         };
+        if proc.memory.group_virtual_extent().is_some() {
+            let mut storage = crate::IoBox::try_new(None)?;
+            // Command streams belong to this image. Their driver ownership
+            // does not make their bytes a cross-process shared object.
+            let plan = proc.memory.prepare_memory_change(crate::memory::change::MemoryChange::Map {
+                hint: addr, len, prot, flags: (flags & !wasm_posix_shared::mmap::MAP_SHARED)
+                    | wasm_posix_shared::mmap::MAP_PRIVATE | MAP_ANONYMOUS,
+            })?;
+            let crate::memory::change::MemoryChangeEffect::Map { addr: mapped, .. } = plan.effect() else { unreachable!() };
+            *storage = Some(plan);
+            return Ok(Ok(Self { addr: mapped, len, previous, retirement, grouped: Some(storage) }));
+        }
         let mapped = match proc.memory.try_mmap_anonymous(addr, len, prot, flags | MAP_ANONYMOUS) {
             Ok(mapped) => mapped,
             Err(refusal) => return Ok(Err(refusal)),
@@ -13577,11 +12288,14 @@ impl DeviceMapAllocation {
             len,
             previous,
             retirement,
+            grouped: None,
         }))
     }
 
     fn rollback(self, proc: &mut Process) {
-        if let Some(previous) = self.previous {
+        if let Some(mut storage) = self.grouped {
+            proc.memory.cancel_memory_change(storage.take().expect("grouped device plan")).expect("exact grouped device rollback");
+        } else if let Some(previous) = self.previous {
             proc.memory.restore_mapping_snapshot(previous);
         } else {
             proc.memory.munmap(self.addr, self.len).expect("admitted device-map rollback must retain metadata capacity");
@@ -13589,9 +12303,12 @@ impl DeviceMapAllocation {
         // Dropping retirement returns its provisional split references.
     }
 
-    fn commit(self, proc: &mut Process, host: &mut dyn HostIO, host_replaced_bindings: bool) {
+    fn commit(self, proc: &mut Process, host: &mut dyn HostIO) {
+        if let Some(mut storage) = self.grouped {
+            proc.memory.commit_memory_change(storage.take().expect("grouped device plan")).expect("validated grouped device publication");
+        }
         if let Some(retirement) = self.retirement {
-            retirement.commit_with_host(proc, host, host_replaced_bindings);
+            retirement.commit(proc, host);
         }
     }
 }
@@ -13607,7 +12324,7 @@ impl Drop for DriMappingHold {
 }
 
 fn mmap_dri_bo(proc:&mut Process,host:&mut dyn HostIO,addr:usize,len:usize,prot:u32,flags:u32,bo_id:crate::dri::BoId)->Result<usize,Errno> {
-    OwnedMappingPlan::bo(proc,addr,len,prot,flags,bo_id)?.commit(proc,host)
+    OwnedMappingPlan::bo(proc,host,addr,len,prot,flags,bo_id)?.commit(proc,host)
 }
 
 /// Reserve device-mapping retirement before the address allocator changes.
@@ -13621,14 +12338,14 @@ impl DeviceUnmapRanges {
         match self { Self::One(range) => range, Self::Exact(ranges) => ranges }
     }
 }
-struct DeviceUnmapPlan {
+pub(crate) struct DeviceUnmapPlan {
     ranges: DeviceUnmapRanges,
     fragments: crate::IoBuffer<crate::process::DriBoBinding>,
     split_holds: Vec<crate::dri::BoId>,
 }
 
 impl DeviceUnmapPlan {
-    fn prepare(proc: &Process, addr: usize, len: usize) -> Result<Self, Errno> {
+    pub(crate) fn prepare(proc: &Process, addr: usize, len: usize) -> Result<Self, Errno> {
         Self::prepare_with_binding_slots(proc, addr, len, 0)
     }
 
@@ -13719,23 +12436,13 @@ impl DeviceUnmapPlan {
         Ok(Self { ranges, fragments, split_holds })
     }
 
-    fn commit(self, proc: &mut Process, host: &mut dyn HostIO) {
-        self.commit_with_host(proc, host, false);
-    }
-
-    fn commit_with_host(
-        mut self,
-        proc: &mut Process,
-        host: &mut dyn HostIO,
-        host_replaced_bindings: bool,
-    ) {
+    pub(crate) fn commit(mut self, proc: &mut Process, host: &mut dyn HostIO) {
         for &(addr, end) in self.ranges.as_slice() {
             if proc.fb_binding.is_some_and(|binding| {
                 addr <= binding.addr && end >= binding.addr.saturating_add(binding.len)
             }) {
                 release_process_fb_binding(proc, host);
             }
-            unbind_gl_cmdbufs_in_range(proc, host, addr, end - addr);
         }
         let pid = proc.pid as i32;
         for binding in &proc.dri_bindings {
@@ -13745,11 +12452,6 @@ impl DeviceUnmapPlan {
                 let removed_end = end.min(binding.addr + binding.len);
                 if removed_start >= removed_end { continue; }
                 removed += removed_end - removed_start;
-                if !host_replaced_bindings {
-                    apply_dri_release_effect(pid, DriReleaseEffect::UnbindBo {
-                        bo_id: binding.bo_id, addr: removed_start, len: removed_end - removed_start,
-                    }, host);
-                }
             }
             if removed == binding.len {
                 if crate::dri::with_registry(|registry| registry.decref(binding.bo_id)) == Some(0) {
@@ -13783,6 +12485,7 @@ pub fn sys_munmap(
     addr: usize,
     len: usize,
 ) -> Result<(), Errno> {
+    validate_ordinary_memory_mutation(proc)?;
     if crate::owned_resource::has_pending_mapping(proc) {return Err(Errno::EBUSY);}
 
     if len == 0 {
@@ -13805,19 +12508,70 @@ pub fn sys_munmap(
     proc.memory.prepare_munmap(addr, aligned_len)?;
     let cleanup = unsafe { crate::memory::global_shared_mapping_table() }
         .stage_cleanup_mappings(proc.pid, addr as u64, aligned_len as u64)?;
+    let sysv_edit = unsafe { crate::memory::global_shared_mapping_table() }
+        .prepare_sysv_unmap(proc.pid, addr as u64, aligned_len as u64, &mut SysvVmIo(host))?;
     DeviceUnmapPlan::prepare(proc, addr, aligned_len)?.commit(proc, host);
 
     // Linux munmap succeeds (returns 0) even if no mappings overlap the range,
     // as long as the address is valid and page-aligned.
     proc.memory.munmap(addr, aligned_len)?;
     unsafe { crate::memory::global_shared_mapping_table() }.publish_cleanup_preparation(cleanup);
+    commit_sysv_unmap(proc, sysv_edit);
     Ok(())
+}
+
+/// Detach the remaining fragments of an exact SysV attachment.
+pub fn sys_shmdt(proc: &mut Process, host: &mut dyn HostIO, addr: usize) -> Result<(), Errno> {
+    let table = unsafe { crate::memory::global_shared_mapping_table() };
+    let edit = table.prepare_sysv_detach(proc.pid, addr as u64, &mut SysvVmIo(host))?;
+    proc.memory.unmap_sysv_fragments(&edit)?;
+    commit_sysv_unmap(proc, Some(edit));
+    Ok(())
+}
+
+fn commit_sysv_unmap(proc: &mut Process, edit: Option<crate::memory::SysvUnmap>) {
+    if let Some(edit) = edit {
+        let ipc = unsafe { crate::ipc::global_ipc_table() };
+        let mappings = unsafe { crate::memory::global_shared_mapping_table() };
+        mappings.commit_sysv_unmap(proc.pid, edit, |attachment, shmid| {
+            let record = proc.remove_shm_mapping(attachment as usize)
+                .expect("live SysV mirror has an attachment record");
+            assert_eq!(record.shmid, shmid);
+            ipc.shmdt(shmid, proc.pid).expect("live SysV attachment has a segment");
+        });
+    }
+}
+
+struct SysvVmIo<'a>(&'a mut dyn HostIO);
+
+impl crate::memory::SysvMappingIo for SysvVmIo<'_> {
+    fn read_sysv_process(&mut self, pid: u32, addr: u64, len: usize) -> Result<crate::IoBuffer<u8>, Errno> {
+        self.0.proc_read_bytes_owned(pid, addr, len)
+    }
+
+    fn write_sysv_process(&mut self, pid: u32, addr: u64, src: &[u8]) -> Result<(), Errno> {
+        if self.0.proc_write_bytes(pid as i32, addr, src) != 0 {
+            return Err(Errno::EIO);
+        }
+        Ok(())
+    }
+
+    fn read_sysv_segment(&mut self, seg_id: i32, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
+        unsafe { crate::ipc::global_ipc_table() }.read_mapping_bytes(seg_id, offset, dst)
+    }
+
+    fn write_sysv_segment(&mut self, seg_id: i32, offset: u64, src: &[u8]) -> Result<(), Errno> {
+        unsafe { crate::ipc::global_ipc_table() }.write_mapping_bytes(seg_id, offset, src)
+    }
 }
 
 /// brk -- set/get the program break.
 /// If addr is 0, returns the current break.
 /// Otherwise, sets the break to addr and returns the new break.
 pub fn sys_brk(proc: &mut Process, addr: usize) -> usize {
+    // brk reports the unchanged break when growth is refused. Grouped changes
+    // must enter the physical/PTE transaction owner, never this legacy path.
+    if validate_ordinary_memory_mutation(proc).is_err() { return proc.memory.get_brk(); }
     if crate::owned_resource::has_pending_mapping(proc) {return proc.memory.get_brk();}
     if addr == 0 {
         proc.memory.get_brk()
@@ -13837,6 +12591,7 @@ pub fn sys_brk(proc: &mut Process, addr: usize) -> usize {
 /// `mprotect()` in `docs/posix-status.md`). The host keeps its own effect of
 /// a write upgrade on a shared file mapping (writeback eligibility).
 pub fn sys_mprotect(proc: &Process, addr: usize, len: usize, prot: u32) -> Result<(), Errno> {
+    validate_ordinary_memory_mutation(proc)?;
     use wasm_posix_shared::mmap::{PROT_EXEC, PROT_READ, PROT_WRITE};
     if prot & !(PROT_READ | PROT_WRITE | PROT_EXEC) != 0 {
         return Err(Errno::EINVAL);
@@ -13852,6 +12607,13 @@ pub fn sys_mprotect(proc: &Process, addr: usize, len: usize, prot: u32) -> Resul
         return Err(Errno::ENOMEM);
     }
     Ok(())
+}
+
+/// Direct/synthetic channel dispatch cannot commit only the logical half of
+/// a grouped address-space change. Group drivers use staged MemoryManager
+/// plans and publish their physical/PTE effects before committing that plan.
+fn validate_ordinary_memory_mutation(proc: &Process) -> Result<(), Errno> {
+    if proc.memory.group_virtual_extent().is_some() { Err(Errno::EOPNOTSUPP) } else { Ok(()) }
 }
 
 pub fn listener_accept_wake_for_entry(
@@ -17694,9 +16456,14 @@ fn sys_connect_impl(
                 let net_handle = if let Some(handle) = sock.host_net_handle { handle } else { crate::socket::allocate_host_net_handle()? };
                 let was_connecting = sock.state == SocketState::Connecting;
                 if !was_connecting {
-                    if sock.bind_port != 0 || sock.bind_addr != [0;4] {
-                        host.host_net_connect_from(net_handle,&ip,port,sock.bind_addr,sock.bind_port)?;
-                    } else {host.host_net_connect(net_handle, &ip, port)?;}
+                    let peer = socket_peer_cred(proc);
+                    if sock.bind_port != 0 || sock.bind_addr != [0; 4] {
+                        host.host_net_connect_from(
+                            net_handle, &ip, port, sock.bind_addr, sock.bind_port, peer,
+                        )?;
+                    } else {
+                        host.host_net_connect(net_handle, &ip, port, peer)?;
+                    }
                     let sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
                     sock.state = SocketState::Connecting;
                     sock.host_net_handle = Some(net_handle);
@@ -18435,6 +17202,10 @@ fn poll_check_depth(
                         revents |= POLLOUT;
                     }
                 } else if ofd.file_type == FileType::CharDevice
+                    && VirtualDevice::from_host_handle(ofd.host_handle) == Some(VirtualDevice::FsEvents)
+                {
+                    if pollfd.events & POLLIN != 0 && crate::vfs_events::readable(ofd.ofd_id) { revents |= POLLIN; }
+                } else if ofd.file_type == FileType::CharDevice
                     && VirtualDevice::from_host_handle(ofd.host_handle) == Some(VirtualDevice::Kmsg)
                 {
                     // Readable while a record, or the news that the reader was
@@ -18876,9 +17647,24 @@ pub fn sys_gettimeofday(_proc: &mut Process, host: &mut dyn HostIO) -> Result<(i
     Ok((sec, usec))
 }
 
+fn directory_description_path(ofd: &crate::ofd::OpenFileDesc) -> Result<crate::ofd::OfdPath, Errno> {
+    if ofd.file_type == FileType::Directory && crate::rootfs::is_rootfs_file_handle(ofd.host_handle) {
+        return crate::rootfs::directory_handle_path(ofd.host_handle);
+    }
+    Ok(ofd.path.clone())
+}
+
 /// Resolve a path relative to a directory fd through the global namespace.
 /// Absolute paths ignore `dirfd`; relative paths use either cwd or the
 /// canonical path captured by the directory OFD.
+///
+/// POSIX makes an empty path ENOENT. When `dirfd` is also not a directory,
+/// both ENOENT and ENOTDIR describe the call and POSIX lets either be
+/// reported; the empty name is checked first, so the answer describes the
+/// path itself whatever `dirfd` is. Checking `dirfd` first had turned
+/// `readlinkat(fd of a regular file, "")` into ENOTDIR, which gnulib's
+/// `fchmodat` emulation took as a hard failure on every file. `AT_EMPTY_PATH`
+/// callers, which give an empty path a meaning, handle it before this.
 fn resolve_at_path(
     proc: &Process,
     host: &mut dyn HostIO,
@@ -18888,7 +17674,10 @@ fn resolve_at_path(
 ) -> Result<ResolvedNamespacePath, Errno> {
     use wasm_posix_shared::flags::AT_FDCWD;
 
-    if !path.is_empty() && path[0] == b'/' {
+    if path.is_empty() {
+        return Err(Errno::ENOENT);
+    }
+    if path[0] == b'/' {
         return resolve_namespace_path(proc, host, path, options);
     }
     if dirfd == AT_FDCWD {
@@ -18900,7 +17689,7 @@ fn resolve_at_path(
     if ofd.file_type != FileType::Directory {
         return Err(Errno::ENOTDIR);
     }
-    let base = ofd.path.clone();
+    let base = directory_description_path(ofd)?;
 
     resolve_namespace_path_from(proc, host, path, &base, options)
 }
@@ -18941,6 +17730,7 @@ pub fn sys_openat(
             return Err(Errno::ELOOP);
         }
     }
+    let searched_for_missing_name = resolved_entry.searched_ancestors && resolved_entry.stat.is_none();
     let resolved = resolved_entry.path;
 
     // /dev/fd/N and /dev/stdin|stdout|stderr — dup an existing fd
@@ -19054,7 +17844,7 @@ pub fn sys_openat(
 
     // Procfs (/proc/...) — in-kernel virtual filesystem
     if let Some(entry) = crate::procfs::match_procfs(&resolved, proc.pid) {
-        return crate::procfs::procfs_open(proc, &entry, resolved, oflags);
+        return crate::procfs::procfs_open(proc, &entry, resolved, oflags, Some(host));
     }
     if crate::sysfs::is_namespace_path(&resolved) {
         return crate::sysfs::open(proc, resolved, oflags);
@@ -19117,11 +17907,12 @@ pub fn sys_openat(
     // reads or deferred fetches, via the read path). Permission checks are host-free
     // (fs_stat is rootfs-aware and rootfs owns every parent of a `/` path).
     if crate::rootfs::claims_path(&resolved) {
-        check_open_permissions(proc, host, &resolved, oflags)?;
+        let creating = oflags & O_CREAT != 0 && searched_for_missing_name;
+        check_resolved_rootfs_open(proc, host, &resolved, oflags, creating)?;
         if oflags & O_CREAT != 0 {
             tmpfs_stamp_now(host)?;
         }
-        if crate::rootfs::is_dir(&resolved) {
+        if !creating && crate::rootfs::is_dir(&resolved) {
             if oflags & O_ACCMODE != O_RDONLY {
                 return Err(Errno::EISDIR);
             }
@@ -19167,7 +17958,12 @@ pub fn sys_fstatat(
     } else {
         PathResolveOptions::FOLLOW
     };
-    let resolved = resolve_at_path(proc, host, dirfd, path, options)?.path;
+    let request = if dirfd == AT_FDCWD || path.starts_with(b"/") { stat_result_cache::Request::new(proc, path, flags & AT_SYMLINK_NOFOLLOW == 0) } else { None };
+    if let Some(hit) = request.as_ref().and_then(stat_result_cache::Request::lookup) {
+        stat_lease::record(proc, path, wasm_posix_shared::Syscall::Fstatat as u32, flags, hit);
+        return Ok(hit);
+    }
+    let ResolvedNamespacePath { path: resolved, stat, searched_ancestors } = resolve_at_path(proc, host, dirfd, path, options)?;
     if let Some(dev) = match_virtual_device(&resolved) {
         return Ok(virtual_device_stat(
             dev,
@@ -19213,6 +18009,15 @@ pub fn sys_fstatat(
     }
     // VFS is the source of truth for ownership: host_stat / host_lstat
     // already return the real uid/gid, so just propagate.
+    // All virtual final-name handlers have run. The ordinary rootfs is
+    // owned by this kernel, so its record and checked ancestry are still live.
+    if searched_ancestors && crate::rootfs::claims_path(&resolved) {
+        let metadata = stat.ok_or(Errno::ENOENT)?;
+        if request.is_some_and(|request| request.remember(&resolved, metadata)) {
+            stat_lease::record(proc, path, wasm_posix_shared::Syscall::Fstatat as u32, flags, metadata);
+        }
+        return Ok(metadata);
+    }
     check_search_path(proc, host, &resolved)?;
     if flags & AT_SYMLINK_NOFOLLOW != 0 {
         fs_lstat(host, &resolved)
@@ -19233,7 +18038,8 @@ pub fn sys_unlinkat(
 ) -> Result<(), Errno> {
     use wasm_posix_shared::flags::AT_REMOVEDIR;
 
-    let resolved = resolve_at_path(proc, host, dirfd, path, PathResolveOptions::NOFOLLOW)?.path;
+    let resolution = resolve_at_path(proc, host, dirfd, path, PathResolveOptions::NOFOLLOW)?;
+    let resolved = resolution.path.as_slice();
 
     // `unlinkat` is `unlink` and `rmdir` under one name, differing only in how
     // the target is named, so each branch must reach exactly the filesystems
@@ -19242,69 +18048,70 @@ pub fn sys_unlinkat(
     // fallback but a lookup in a filesystem that does not contain the file.
     if flags & AT_REMOVEDIR != 0 {
         // Mirrors `sys_rmdir`.
-        if crate::tmpfs::claims_path(&resolved) {
-            check_may_delete(proc, host, &resolved)?;
-            return tmpfs_rmdir(&resolved);
+        check_rmdir_final_component(path)?;
+        if crate::tmpfs::claims_path(resolved) {
+            check_may_delete(proc, host, resolved)?;
+            return tmpfs_rmdir(resolved);
         }
-        if crate::rootfs::claims_path(&resolved) {
-            check_may_delete(proc, host, &resolved)?;
-            return crate::rootfs::rmdir(&resolved);
+        if crate::rootfs::claims_path(resolved) {
+            check_resolved_rootfs_delete(proc, host, &resolution)?;
+            return crate::rootfs::rmdir(resolved);
         }
-        ensure_host_mutable_namespace_path(&resolved)?;
-        check_parent_writable(proc, host, &resolved)?;
-        check_sticky_child(proc, host, &resolved)?;
-        return crate::hostdir::rmdir(host, &resolved);
+        ensure_host_mutable_namespace_path(resolved)?;
+        check_parent_writable(proc, host, resolved)?;
+        check_sticky_child(proc, host, resolved)?;
+        return crate::hostdir::rmdir(host, resolved);
     }
 
     // Mirrors `sys_unlink`: a fifo lives in the fifo/pipe table rather than the
     // owning filesystem's inode store, and a bound AF_UNIX socket node also has
     // a path-keyed registry entry, so both are dropped before the node is.
-    if crate::tmpfs::claims_path(&resolved) {
-        check_may_delete(proc, host, &resolved)?;
-        if let Some(result) = unlink_fifo_marker(host, &resolved) {
+    if crate::tmpfs::claims_path(resolved) {
+        check_may_delete(proc, host, resolved)?;
+        if let Some(result) = unlink_fifo_marker(host, resolved) {
             return result;
         }
-        crate::exchange::policy::check_remove(&resolved)?;
+        crate::exchange::policy::check_remove(resolved)?;
         let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-        if registry.unregister(&resolved) {
+        if registry.unregister(resolved) {
             crate::wakeup::push_datagram_writable();
         }
-        return tmpfs_unlink(&resolved);
+        return tmpfs_unlink(resolved);
     }
-    if crate::rootfs::claims_path(&resolved) {
-        check_may_delete(proc, host, &resolved)?;
-        if let Some(result) = unlink_fifo_marker(host, &resolved) {
+    if crate::rootfs::claims_path(resolved) {
+        check_resolved_rootfs_delete(proc, host, &resolution)?;
+        if let Some(result) = unlink_fifo_marker(host, resolved) {
             return result;
         }
         let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-        if registry.unregister(&resolved) {
+        if registry.unregister(resolved) {
             crate::wakeup::push_datagram_writable();
         }
-        return crate::rootfs::unlink(&resolved);
+        return crate::rootfs::unlink(resolved);
     }
 
-    if let Some(result) = unlink_devfs_socket_name(proc, &resolved) {
+    if let Some(result) = unlink_devfs_socket_name(proc, resolved) {
         return result;
     }
-    ensure_host_mutable_namespace_path(&resolved)?;
-    check_parent_writable(proc, host, &resolved)?;
-    check_sticky_child(proc, host, &resolved)?;
-    if let Some(result) = unlink_fifo_marker(host, &resolved) {
+    ensure_host_mutable_namespace_path(resolved)?;
+    check_parent_writable(proc, host, resolved)?;
+    check_sticky_child(proc, host, resolved)?;
+    if let Some(result) = unlink_fifo_marker(host, resolved) {
         return result;
     }
     // AF_UNIX bind() creates a host inode; remove both the registry
     // entry and the inode. (Same as sys_unlink.)
     {
         let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-        if registry.unregister(&resolved) {
+        if registry.unregister(resolved) {
             crate::wakeup::push_datagram_writable();
-            match crate::hostdir::unlink(host, &resolved) {
+            match crate::hostdir::unlink(host, resolved) {
                 Ok(()) | Err(Errno::ENOENT) => return Ok(()),
                 Err(e) => return Err(e),
             }
         }
     }
-    unlink_host_entry(host, &resolved)
+    unlink_host_entry(host, resolved)
 }
 
 /// mkdirat -- mkdir relative to directory fd.
@@ -19933,6 +18740,13 @@ pub(crate) fn sys_ioctl_local(
         let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
         if ofd.file_type == FileType::CharDevice {
             let dev = VirtualDevice::from_host_handle(ofd.host_handle);
+            // The old GL stack's requests are refused on either node,
+            // before any permission or argument check (`dri::old_gl`).
+            if matches!(dev, Some(VirtualDevice::DriRenderD128 | VirtualDevice::DriCard0))
+                && crate::dri::old_gl::is_old_gl_request(request)
+            {
+                return Err(crate::dri::old_gl::refuse_old_gl(host, proc.pid));
+            }
             if dev == Some(VirtualDevice::DriRenderD128) {
                 drm_ioctl_permit(proc, ofd_idx, request, true)?;
                 return handle_dri_ioctl(proc, host, fd, ofd_idx, request, buf);
@@ -20660,6 +19474,25 @@ pub fn sys_membarrier(cmd: i32, flags: i32) -> Result<i32, Errno> {
     }
 }
 
+/// Normalize the supported thread-style clone flags for both ordinary syscall
+/// dispatch and the retained grouped clone owner. Addresses are validated by
+/// the corresponding memory owner before allocation.
+pub(crate) fn thread_clone_settings(
+    flags: u32, tls_ptr: usize, ctid_ptr: usize,
+) -> Result<(usize, usize), Errno> {
+    const CLONE_VM: u32 = 0x00000100;
+    const CLONE_THREAD: u32 = 0x00010000;
+    const CLONE_SETTLS: u32 = 0x00080000;
+    const CLONE_CHILD_CLEARTID: u32 = 0x00200000;
+    if flags & CLONE_VM == 0 || flags & CLONE_THREAD == 0 {
+        return Err(Errno::ENOSYS);
+    }
+    Ok((
+        if flags & CLONE_SETTLS != 0 { tls_ptr } else { 0 },
+        if flags & CLONE_CHILD_CLEARTID != 0 { ctid_ptr } else { 0 },
+    ))
+}
+
 /// clone — spawn a new thread.
 ///
 /// Allocates a TID, stores thread state, and returns the TID. The host's
@@ -20674,40 +19507,20 @@ pub fn sys_clone(
     tls_ptr: usize,
     ctid_ptr: usize,
 ) -> Result<i32, Errno> {
-    const CLONE_VM: u32 = 0x00000100;
-    const CLONE_THREAD: u32 = 0x00010000;
-    const CLONE_PARENT_SETTID: u32 = 0x00100000;
-    #[allow(dead_code)]
-    const CLONE_CHILD_SETTID: u32 = 0x01000000;
-    const CLONE_CHILD_CLEARTID: u32 = 0x00200000;
-    const CLONE_SETTLS: u32 = 0x00080000;
-
-    // We only support thread-style clone (CLONE_VM | CLONE_THREAD)
-    if flags & CLONE_VM == 0 || flags & CLONE_THREAD == 0 {
-        return Err(Errno::ENOSYS);
-    }
-
-    let effective_tls = if flags & CLONE_SETTLS != 0 {
-        tls_ptr
-    } else {
-        0
-    };
-    let effective_ctid = if flags & CLONE_CHILD_CLEARTID != 0 {
-        ctid_ptr
-    } else {
-        0
-    };
+    let (effective_tls, effective_ctid) = thread_clone_settings(flags, tls_ptr, ctid_ptr)?;
     // POSIX: new threads inherit the creator's signal mask. The creator is
     // identified by current_tid because clone arrives through the caller's
     // channel mailbox but the kernel stores masks by TID.
     let caller_tid = table.current_tid();
     let pid = table.current_pid();
+    // Grouped creation is retained by its canonical operation before identity
+    // allocation. Direct/synthetic ordinary clone dispatch cannot bypass it.
+    if table.memory_group_task(pid, caller_tid)?.is_some() { return Err(Errno::EOPNOTSUPP); }
     if table.get(pid).is_some_and(|proc| proc.vfork_child) {
         return Err(Errno::EAGAIN);
     }
     let tid = table.create_thread(pid, caller_tid, stack_ptr, effective_tls, effective_ctid)?;
 
-    let _ = flags & CLONE_PARENT_SETTID;
     Ok(tid as i32)
 }
 
@@ -21304,7 +20117,7 @@ fn epoll_backing_readiness(
             Source::Backing(FileType::PcmPlayback, h) => {
                 crate::epoll::device_generation(
                     *source,
-                    crate::audio::readiness_generation(),
+                    crate::audio::readiness_generation(h),
                     EPOLLOUT | EPOLLWRNORM | EPOLLERR,
                 );
                 if crate::audio::has_fatal_error(h).unwrap_or(false) {
@@ -21532,7 +20345,7 @@ fn epoll_interest_readiness(
     if ofd.file_type == FileType::PcmPlayback {
         crate::epoll::device_generation(
             crate::epoll::Source::Backing(FileType::PcmPlayback, ofd.host_handle),
-            crate::audio::readiness_generation(),
+            crate::audio::readiness_generation(ofd.host_handle),
             EPOLLOUT | EPOLLWRNORM | EPOLLERR,
         );
     }
@@ -21783,7 +20596,7 @@ pub fn sys_epoll_pwait_with_peers(
             epoll_evaluate(proc, host, idx, maxevents as usize, true, false, 0, peers).and_then(|out| {
                 if !out.is_empty() || timeout_ms == 0 {
                     Ok((out.len() as i32, out))
-                } else if proc.deliverable_for(tid) != 0 {
+                } else if crate::wait_park::signal_targets_task(proc, tid) {
                     Err(Errno::EINTR)
                 } else {
                     Err(Errno::EAGAIN)
@@ -22193,33 +21006,135 @@ pub fn sys_umask(proc: &mut Process, mask: u32) -> u32 {
     old
 }
 
+/// Bytes in one `struct utsname` field, terminating NUL included.
+const UTSNAME_FIELD_LEN: usize = 65;
+
 /// uname — get system identification
+///
 /// Writes 5 null-terminated strings of 65 bytes each (325 bytes total):
-/// sysname, nodename, release, version, machine
-pub fn sys_uname(buf: &mut [u8]) -> Result<(), Errno> {
-    if buf.len() < 325 {
+/// sysname, nodename, release, version, machine, plus an empty domainname
+/// when the caller's buffer holds musl's 6-field (390-byte) layout.
+///
+/// WHY these values: each field reports a fact the kernel actually has, so
+/// portable software that branches on `uname` sees the real system rather
+/// than an imitation of Linux.
+/// - sysname is the operating system's name.
+/// - release identifies the interfaces this kernel serves, as
+///   `<program ABI>.<host adapter>-<extensions>` (see [`uname_release`]).
+///   Kandelo has no release numbering of its own; these three are what
+///   actually changes when the system a program runs on changes.
+/// - version names the program extensions the kernel serves (see
+///   [`uname_version`]), the way Linux's version field carries build traits.
+/// - machine is the calling process's architecture: one kernel serves both
+///   wasm32 and wasm64 images, so it comes from the process's pointer width.
+/// nodename stays "localhost" until sethostname is implemented.
+pub fn sys_uname(buf: &mut [u8], pointer_width: u8) -> Result<(), Errno> {
+    if buf.len() < 5 * UTSNAME_FIELD_LEN {
         return Err(Errno::EINVAL);
     }
     // Zero out buffer (up to 6 fields for _GNU_SOURCE domainname)
-    let fill_len = buf.len().min(390);
+    let fill_len = buf.len().min(6 * UTSNAME_FIELD_LEN);
     for b in buf[..fill_len].iter_mut() {
         *b = 0;
     }
+    let modules: Vec<&str> = wasm_posix_shared::program_extensions::EXTENSIONS
+        .iter()
+        .map(|(module, _)| *module)
+        .collect();
+    let release = uname_release(
+        wasm_posix_shared::ABI_VERSION,
+        wasm_posix_shared::abi::HOST_ADAPTER_VERSION,
+        uname_extension_digest(modules.iter().copied()),
+    );
+    let version = uname_version(&modules);
+    let machine: &[u8] = if pointer_width == 8 { b"wasm64" } else { b"wasm32" };
     let fields: [&[u8]; 6] = [
-        b"wasm-posix", // sysname
-        b"localhost",  // nodename
-        b"1.0.0",      // release
-        b"kandelo",    // version
-        b"wasm32",     // machine
-        b"",           // domainname (empty)
+        b"Kandelo",         // sysname
+        b"localhost",       // nodename
+        release.as_bytes(), // release
+        version.as_bytes(), // version
+        machine,            // machine
+        b"",                // domainname (empty)
     ];
-    let num_fields = if buf.len() >= 390 { 6 } else { 5 };
+    let num_fields = if buf.len() >= 6 * UTSNAME_FIELD_LEN { 6 } else { 5 };
     for (i, field) in fields[..num_fields].iter().enumerate() {
-        let offset = i * 65;
-        let len = field.len().min(64);
+        let offset = i * UTSNAME_FIELD_LEN;
+        let len = field.len().min(UTSNAME_FIELD_LEN - 1);
         buf[offset..offset + len].copy_from_slice(&field[..len]);
     }
     Ok(())
+}
+
+/// The `uname` release: `<program ABI>.<host adapter>-<extensions>`, e.g.
+/// `56.44-f0b16798`. The extension-set digest belongs here because the
+/// release is the field scripts compare, so it must change whenever the
+/// served extensions do. The leading `major.minor` stays numeric so scripts
+/// that split a release on dots keep working.
+fn uname_release(abi: u32, host_adapter: u32, extensions: u32) -> alloc::string::String {
+    alloc::format!("{abi}.{host_adapter}-{extensions:08x}")
+}
+
+/// The `uname` version: the extension-set digest, then the extensions by
+/// name, e.g. `f0b16798 klog.v1 loader.v1 psync.v1 stack.v1 stat-cache.v1`.
+///
+/// WHY both: each extension is identified by its versioned module name and
+/// there is no set-wide version. The names are what a person wants to read,
+/// but a 64-byte field holds only a handful of them, so the digest (see
+/// [`uname_extension_digest`]) always leads and identifies the whole set.
+/// Names follow in sorted order without the shared `kandelo.` prefix while
+/// they fit; when the next name would leave no room to say how many are
+/// missing, the list ends with `+N` for the N names left out. Names are never
+/// cut partway, so every name shown is a real module name.
+fn uname_version(modules: &[&str]) -> alloc::string::String {
+    let capacity = UTSNAME_FIELD_LEN - 1;
+    let prefix = wasm_posix_shared::program_extensions::RESERVED_MODULE_PREFIX;
+    let mut names: Vec<&str> = modules
+        .iter()
+        .map(|module| module.strip_prefix(prefix).unwrap_or(module))
+        .collect();
+    names.sort_unstable();
+    let mut version = alloc::format!(
+        "{:08x}",
+        uname_extension_digest(modules.iter().copied())
+    );
+    for (i, name) in names.iter().enumerate() {
+        let left_after = names.len() - i - 1;
+        // Room for " +<left_after>" in case the following name does not fit.
+        let reserve = if left_after == 0 {
+            0
+        } else {
+            2 + alloc::format!("{left_after}").len()
+        };
+        if version.len() + 1 + name.len() + reserve > capacity {
+            // The previous step reserved room for exactly this marker.
+            version.push_str(&alloc::format!(" +{}", names.len() - i));
+            break;
+        }
+        version.push(' ');
+        version.push_str(name);
+    }
+    version
+}
+
+/// Identifies the set of program extensions the kernel serves.
+///
+/// WHY a digest: each extension is versioned by its own module name
+/// (`kandelo.klog.v1`, ...) and there is no set-wide version, while the
+/// names together soon outgrow a 64-byte `uname` field. FNV-1a (32-bit)
+/// over the full module names, sorted and each followed by a newline, gives
+/// a fixed-width value that changes whenever an extension is added, removed
+/// or re-versioned, and that anyone can recompute from the list.
+fn uname_extension_digest<'a>(modules: impl Iterator<Item = &'a str>) -> u32 {
+    let mut modules: Vec<&str> = modules.collect();
+    modules.sort_unstable();
+    let mut hash: u32 = 0x811c_9dc5;
+    for module in modules {
+        for &byte in module.as_bytes().iter().chain(b"\n") {
+            hash ^= u32::from(byte);
+            hash = hash.wrapping_mul(0x0100_0193);
+        }
+    }
+    hash
 }
 
 /// sysconf — get configurable system variables
@@ -22561,7 +21476,7 @@ pub fn sys_ftruncate(
         }
         tmpfs_stamp_now(host)?;
         return crate::rootfs::truncate_handle(host_handle, length, |req, b| match req {
-            crate::rootfs::ByteReq::Deferred { uri, offset } => host.fetch_deferred(&uri, b, offset),
+            crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
             crate::rootfs::ByteReq::DiscardDeferred { uri } => {
                 host.discard_deferred(&uri);
                 Ok(0)
@@ -22574,7 +21489,7 @@ pub fn sys_ftruncate(
         let memfd_idx = (-(host_handle + 1)) as usize;
         crate::descriptor_backing::with_memfds(|table| {
             let backing = table.get(memfd_idx).ok_or(Errno::EBADF)?;
-            u64::try_from(backing.data.len()).map_err(|_| Errno::EOVERFLOW)
+            u64::try_from(backing.len()).map_err(|_| Errno::EOVERFLOW)
         })?
     } else {
         host.host_fstat(host_handle)?.st_size
@@ -22656,6 +21571,7 @@ pub fn sys_fsync(proc: &mut Process, host: &mut dyn HostIO, fd: i32) -> Result<(
                 return Ok(());
             }
             if crate::rootfs::is_rootfs_file_handle(ofd.host_handle)
+                || crate::rootfs::is_rootfs_dir_handle(ofd.host_handle)
                 || ofd.host_handle == crate::rootfs::ROOTFS_DIR_SENTINEL
             {
                 return crate::rootfs::sync_persistence();
@@ -22989,7 +21905,7 @@ pub fn sys_guest_io(proc: &mut Process, host: &mut dyn HostIO,
         n if n == Syscall::Pwrite as u32 => VectorIoKind::Pwrite { offset },
         _ => return Err(Errno::EINVAL),
     };
-    let index = require_io_fd(proc, fd)?;
+    let index = require_io_fd_access(proc, fd, kind.is_write())?;
     let operation = BlockingRetryOperation::from_syscall(syscall)?;
     let request = match take_active_vector_io(proc, tid, operation)? {
         Some(pending) => pending,
@@ -22999,7 +21915,7 @@ pub fn sys_guest_io(proc: &mut Process, host: &mut dyn HostIO,
                 return Err(Errno::EINVAL);
             }
             if length != 0 && (address == 0
-                || host.proc_validate_range(proc.pid as i32, address, length) < 0) {
+                || host.proc_validate_range(proc.pid as i32, address, length, if kind.is_write() { wasm_posix_shared::ProcessMemoryAccess::Read } else { wasm_posix_shared::ProcessMemoryAccess::Write }) < 0) {
                 return Err(Errno::EFAULT);
             }
             let mut entries = crate::IoBuffer::try_with_capacity(1)?;
@@ -23047,9 +21963,13 @@ pub fn sys_vector_io(
     pointer_width: u8,
     kind: VectorIoKind,
 ) -> Result<GuestIoOutcome, Errno> {
-    // Reject a descriptor that cannot carry I/O before reading caller memory,
-    // so a zero-length vector on a closed or path-only fd still fails.
-    let index = require_io_fd(proc, fd)?;
+    // Use the scalar positioned-I/O error order before reading caller
+    // memory: fd validity, offset, then access mode.
+    if matches!(kind, VectorIoKind::Pread { offset } | VectorIoKind::Pwrite { offset } if offset < 0) {
+        require_io_fd(proc, fd)?;
+        return Err(Errno::EINVAL);
+    }
+    let index = require_io_fd_access(proc, fd, kind.is_write())?;
     let entropy = kind == VectorIoKind::Read && crate::entropy_read::EntropyRead::is_device(proc, index)?;
     let operation = BlockingRetryOperation::from_syscall(syscall_nr)?;
     let pid = proc.pid as i32;
@@ -23088,6 +22008,14 @@ fn execute_vector_request(proc: &mut Process, host: &mut dyn HostIO,
         VectorIoKind::Write => sys_write(proc, host, fd, &request.outgoing),
         VectorIoKind::Pwrite { offset } => sys_pwrite(proc, host, fd, &request.outgoing, offset),
         VectorIoKind::Read | VectorIoKind::Pread { .. } => {
+            // Include frozen retries: current permissions may have changed
+            // while the exact OFD request was parked. Refuse before consuming
+            // a pipe/socket/event or advancing a file offset.
+            for entry in &*request.entries {
+                if entry.len != 0 && host.proc_validate_range(pid, entry.base, entry.len, wasm_posix_shared::ProcessMemoryAccess::Write) < 0 {
+                    return Err(Errno::EFAULT);
+                }
+            }
             match crate::guest_ptr::zeroed_io_staging(request.total, wasm_posix_shared::platform_limits::MAX_REPORTABLE_TRANSFER_BYTES) {
                 Err(error) => Err(error),
                 Ok(mut staging) => {
@@ -23640,24 +22568,32 @@ pub fn can_query_sched(sender_euid: u32, target_uid: u32, target_euid: u32) -> b
     sender_euid == 0 || sender_euid == target_uid || sender_euid == target_euid
 }
 
-/// getrusage -- get resource usage (simulated).
+/// getrusage -- report the CPU time `crate::cpu_time` accounts.
 ///
-/// Returns mostly zeroed rusage struct. Wasm runtimes don't expose
-/// CPU/memory usage metrics, so we can't track actual resource usage. The wire
-/// size is owned by `wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE`.
-pub fn sys_getrusage(_proc: &mut Process, who: i32, buf: &mut [u8]) -> Result<(), Errno> {
-    use wasm_posix_shared::rusage::{RUSAGE_CHILDREN, RUSAGE_SELF};
+/// `RUSAGE_SELF` is the process's live and gone threads, `RUSAGE_THREAD` the
+/// calling thread `tid`, and `RUSAGE_CHILDREN` the children it reaped with
+/// `wait`. Only the user and system times are maintained; every other field
+/// reads 0. A failed request leaves the output buffer unchanged.
+pub fn sys_getrusage(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    tid: u32,
+    who: i32,
+    buf: &mut [u8],
+) -> Result<(), Errno> {
+    use wasm_posix_shared::rusage::{RUSAGE_CHILDREN, RUSAGE_SELF, RUSAGE_THREAD};
     let wire_size = wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE as usize;
 
-    if who != RUSAGE_SELF && who != RUSAGE_CHILDREN {
-        return Err(Errno::EINVAL);
-    }
     if buf.len() < wire_size {
         return Err(Errno::EINVAL);
     }
-    // Zero the entire struct — all fields are 0
-    // In a more complete implementation, ru_utime could track elapsed time
-    buf[..wire_size].fill(0);
+    let time = match who {
+        RUSAGE_SELF => crate::cpu_time::process_cpu(proc, host)?,
+        RUSAGE_THREAD => crate::cpu_time::thread_cpu(host, proc.pid, tid)?,
+        RUSAGE_CHILDREN => proc.cpu.children,
+        _ => return Err(Errno::EINVAL),
+    };
+    buf[..wire_size].copy_from_slice(&crate::wait_child::rusage_bytes(&time.to_rusage()));
     Ok(())
 }
 
@@ -23966,8 +22902,9 @@ pub fn sys_getresgid(proc: &Process) -> (u32, u32, u32) {
 pub fn sys_getgroups(proc: &Process, size: u32) -> Result<&[u32], Errno> {
     // POSIX: EINVAL only when a nonzero size is smaller than the number of
     // groups. A larger buffer is always enough; NGROUPS_MAX bounds the count,
-    // not the caller's buffer.
-    if size != 0 && (size as usize) < proc.supplementary_groups().len() {
+    // not the caller's buffer. `gidsetsize` is an `int`, so a negative size
+    // (which arrives here as a large unsigned value) is smaller than any count.
+    if (size as i32) < 0 || (size != 0 && (size as usize) < proc.supplementary_groups().len()) {
         return Err(Errno::EINVAL);
     }
     Ok(proc.supplementary_groups())
@@ -24144,6 +23081,42 @@ pub fn sys_sendmsg(
     }
 }
 
+pub(crate) fn recvmsg_socket_index(proc: &Process, fd: i32) -> Result<usize, Errno> {
+    let index = require_io_fd(proc, fd)?;
+    let ofd = proc.ofd_table.get(index).ok_or(Errno::EBADF)?;
+    if ofd.file_type != FileType::Socket { return Err(Errno::ENOTSOCK); }
+    let socket = (-(ofd.host_handle + 1)) as usize;
+    proc.sockets.get(socket).ok_or(Errno::EBADF)?;
+    Ok(socket)
+}
+
+/// Bounded potential output from the exact queued carrier. No payload copy,
+/// descriptor retain, socket read or queue mutation occurs here. Syscall entry
+/// remains synchronous through preflight and the consuming receive.
+pub(crate) fn recvmsg_output_shape(proc: &Process, fd: i32, capacity: usize, flags: u32) -> Result<(usize, usize), Errno> {
+    use crate::socket::{SocketDomain, SocketType};
+    let socket = proc.sockets.get(recvmsg_socket_index(proc, fd)?).ok_or(Errno::EBADF)?;
+    if socket.shut_rd { return Ok((0, 0)); }
+    if socket.sock_type == SocketType::Dgram {
+        let message = socket.dgram_queue.iter().find(|d| dgram_matches_connected_peer(socket, proc.pid, d));
+        let Some(message) = message else { return Ok((0, 0)); };
+        let address = match socket.domain {
+            SocketDomain::Inet => write_sockaddr_in(&mut [], message.src_addr, message.src_port),
+            SocketDomain::Inet6 => write_sockaddr_in6(&mut [], message.src_addr6, message.src_port),
+            SocketDomain::Unix => wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_PATH_OFFSET_BYTES as usize,
+            SocketDomain::Netlink => 0,
+        };
+        return Ok((message.ancillary_fds.len(), address));
+    }
+    if socket.domain == SocketDomain::Unix && flags & wasm_posix_shared::socket::MSG_OOB == 0 {
+        if let Some(index) = socket.recv_buf_idx {
+            let pipe = unsafe { crate::pipe::global_pipe_table().get(index) }.ok_or(Errno::EBADF)?;
+            return Ok((pipe.ancillary_count_within(capacity), 0));
+        }
+    }
+    Ok((0, 0))
+}
+
 /// Receive one stream segment or datagram together with its descriptor batch.
 pub fn sys_recvmsg(
     proc: &mut Process,
@@ -24157,15 +23130,10 @@ pub fn sys_recvmsg(
     use wasm_posix_shared::socket::{MSG_CMSG_CLOEXEC, MSG_OOB, MSG_PEEK};
     const MSG_WAITALL: u32 = 0x100;
 
-    if is_netlink_socket(proc, fd) {
+    let sock_idx = recvmsg_socket_index(proc, fd)?;
+    if proc.sockets.get(sock_idx).is_some_and(|socket| socket.domain == SocketDomain::Netlink) {
         return Err(Errno::EAGAIN);
     }
-    let ofd_idx = resolve_io_ofd(proc, fd)?;
-    let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
-    if ofd.file_type != FileType::Socket {
-        return Err(Errno::ENOTSOCK);
-    }
-    let sock_idx = (-(ofd.host_handle + 1)) as usize;
     let (domain, socket_type, state, shut_rd, recv_buf_idx) = {
         let socket = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
         (
@@ -24260,22 +23228,13 @@ pub struct KernelSysinfo {
     pub mem_unit: u32,
 }
 
-/// sysinfo — return width-independent system information.
-pub fn sys_sysinfo() -> KernelSysinfo {
-    KernelSysinfo {
-        uptime: 1,
-        loads: [0; 3],
-        totalram: 512 * 1024 * 1024,
-        freeram: 256 * 1024 * 1024,
-        sharedram: 0,
-        bufferram: 0,
-        totalswap: 0,
-        freeswap: 0,
-        procs: 1,
-        totalhigh: 0,
-        freehigh: 0,
-        mem_unit: 1,
-    }
+/// sysinfo -- real system accounting is not implemented yet.
+///
+/// Returning constant RAM, load and process counts made every consumer believe
+/// a measurement succeeded. Fail at the shared OS owner instead of requiring
+/// per-library guards. No successful record is written on this path.
+pub fn sys_sysinfo() -> Result<KernelSysinfo, Errno> {
+    Err(Errno::ENOSYS)
 }
 
 /// memfd_create — create an anonymous file backed by in-memory storage.
@@ -24309,7 +23268,7 @@ pub fn sys_memfd_create(proc: &mut Process, name: &[u8], flags: u32) -> Result<i
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     mod epoll_semantics {
         include!("epoll_tests.rs");
     }
@@ -24542,6 +23501,155 @@ mod tests {
                 .iter()
                 .all(|path| !is_procfs_namespace_path(path) && !is_devfs_namespace_path(path))
         );
+    }
+
+    #[cfg(not(feature = "vfs-events"))]
+    #[test]
+    fn vfs_watch_device_absent_without_provider() {
+        assert!(match_virtual_device(b"/dev/kandelo/fs-events").is_none());
+        assert!(VirtualDevice::from_host_handle(-15).is_none());
+    }
+
+    #[cfg(feature = "vfs-events")]
+    #[test]
+    fn vfs_watch_rootfs_reports_overflow_and_preserves_target_identity() {
+        let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
+        crate::rootfs::reset();
+        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        sys_mkdir(&mut proc, &mut host, b"/original", 0o700).unwrap();
+        let dir = sys_open(&mut proc, &mut host, b"/original", O_RDONLY | O_DIRECTORY, 0).unwrap();
+        sys_rename(&mut proc, &mut host, b"/original", b"/moved").unwrap();
+        sys_mkdir(&mut proc, &mut host, b"/original", 0o700).unwrap();
+        let fd = sys_open(&mut proc, &mut host, b"/dev/kandelo/fs-events", O_RDWR | O_NONBLOCK, 0).unwrap();
+        let write_only = sys_open(&mut proc, &mut host, b"/original/other", O_CREAT | O_WRONLY, 0o600).unwrap();
+        assert_eq!(sys_write(&mut proc, &mut host, fd, &write_only.to_le_bytes()), Err(Errno::EBADF));
+        sys_write(&mut proc, &mut host, fd, &dir.to_le_bytes()).unwrap();
+        assert_eq!(sys_write(&mut proc, &mut host, fd, &dir.to_le_bytes()), Err(Errno::EBUSY));
+        sys_write(&mut proc, &mut host, write_only, b"ignored").unwrap();
+        let mut buf = [0u8; 256];
+        assert_eq!(sys_read(&mut proc, &mut host, fd, &mut buf), Err(Errno::EAGAIN));
+        for i in 0..64 {
+            sys_mkdir(&mut proc, &mut host, format!("/moved/child{i}").as_bytes(), 0o700).unwrap();
+        }
+        let mut polls = [WasmPollFd { fd, events: POLLIN, revents: 0 }];
+        assert_eq!(sys_poll(&mut proc, &mut host, &mut polls, 0), Ok(1));
+        assert_eq!(sys_read(&mut proc, &mut host, fd, &mut buf), Ok(1));
+        assert_eq!(buf[0], 3);
+        assert_eq!(sys_poll(&mut proc, &mut host, &mut polls, 0), Ok(0));
+        sys_mkdir(&mut proc, &mut host, b"/moved/visible", 0o700).unwrap();
+        let n = sys_read(&mut proc, &mut host, fd, &mut buf).unwrap();
+        assert_eq!(&buf[..n], b"\x01visible");
+        for fd in [fd, dir, write_only] { sys_close(&mut proc, &mut host, fd).unwrap(); }
+    }
+
+    #[cfg(feature = "vfs-events")]
+    #[test]
+    fn vfs_watch_tracks_actual_names_and_independent_open_descriptions() {
+        let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let dir = b"/tmp/watch-contract";
+        let path = b"/tmp/watch-contract/entry";
+        let renamed = b"/tmp/watch-contract/renamed";
+        let device = b"/dev/kandelo/fs-events";
+        sys_mkdir(&mut proc, &mut host, dir, 0o700).unwrap();
+        let directory = sys_open(&mut proc, &mut host, dir, O_RDONLY | O_DIRECTORY, 0).unwrap();
+        let first = sys_open(&mut proc, &mut host, device, O_RDWR | O_NONBLOCK, 0).unwrap();
+        let second = sys_open(&mut proc, &mut host, device, O_RDWR | O_NONBLOCK, 0).unwrap();
+        let alias = sys_dup(&mut proc, first).unwrap();
+        for fd in [first, second] {
+            assert_eq!(sys_write(&mut proc, &mut host, fd, &directory.to_le_bytes()), Ok(4));
+        }
+        sys_close(&mut proc, &mut host, first).unwrap();
+        let file = sys_open(&mut proc, &mut host, path, O_RDWR | O_CREAT, 0o600).unwrap();
+        sys_write(&mut proc, &mut host, file, b"content").unwrap();
+        sys_rename(&mut proc, &mut host, path, renamed).unwrap();
+        sys_write(&mut proc, &mut host, file, b"more").unwrap();
+        let mut buf = [0u8; 256];
+        for fd in [second, alias] {
+            assert_eq!(sys_read(&mut proc, &mut host, fd, &mut buf[..1]), Err(Errno::EINVAL));
+            for expected in [b"\x01entry".as_slice(), b"\x02entry", b"\x01entry", b"\x01renamed", b"\x02renamed"] {
+                let n = sys_read(&mut proc, &mut host, fd, &mut buf).unwrap();
+                assert_eq!(&buf[..n], expected);
+            }
+            assert_eq!(sys_read(&mut proc, &mut host, fd, &mut buf), Err(Errno::EAGAIN));
+            sys_close(&mut proc, &mut host, fd).unwrap();
+        }
+        sys_close(&mut proc, &mut host, file).unwrap();
+        sys_close(&mut proc, &mut host, directory).unwrap();
+        sys_unlink(&mut proc, &mut host, renamed).unwrap();
+        sys_rmdir(&mut proc, &mut host, dir).unwrap();
+    }
+
+    #[cfg(feature = "vfs-events")]
+    #[test]
+    fn vfs_watch_index_follows_hard_links_and_rename_replacements() {
+        let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
+        let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
+        crate::rootfs::reset();
+        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+
+        for prefix in ["", "/tmp"] {
+            let dir = format!("{prefix}/indexed-watch");
+            let child = |name| format!("{dir}/{name}");
+            let source = format!("{prefix}/index-write-source");
+            let replacement = format!("{prefix}/index-write-replacement");
+            sys_mkdir(&mut proc, &mut host, dir.as_bytes(), 0o700).unwrap();
+            let dir_fd = sys_open(&mut proc, &mut host, dir.as_bytes(), O_RDONLY | O_DIRECTORY, 0).unwrap();
+            let file = sys_open(&mut proc, &mut host, source.as_bytes(), O_CREAT | O_RDWR, 0o600).unwrap();
+            let replacement_fd = sys_open(&mut proc, &mut host, replacement.as_bytes(), O_CREAT | O_RDWR, 0o600).unwrap();
+            let overwritten_fd = sys_open(&mut proc, &mut host, child("replace").as_bytes(), O_CREAT | O_RDWR, 0o600).unwrap();
+            // Create in reverse order so the index proves it preserves name order.
+            for name in ["z", "a"] {
+                sys_link(&mut proc, &mut host, source.as_bytes(), child(name).as_bytes()).unwrap();
+            }
+            let mut open_watch = || {
+                let fd = sys_open(&mut proc, &mut host, b"/dev/kandelo/fs-events", O_RDWR | O_NONBLOCK, 0).unwrap();
+                assert_eq!(sys_write(&mut proc, &mut host, fd, &dir_fd.to_le_bytes()), Ok(4));
+                fd
+            };
+            let first = open_watch();
+            let second = open_watch();
+
+            fn expect_events(proc: &mut Process, host: &mut MockHostIO, fd: i32, expected: &[&[u8]]) {
+                let mut buffer = [0; 256];
+                for event in expected {
+                    let len = sys_read(proc, host, fd, &mut buffer).unwrap();
+                    assert_eq!(&buffer[..len], *event);
+                }
+                assert_eq!(sys_read(proc, host, fd, &mut buffer), Err(Errno::EAGAIN));
+            }
+
+            sys_write(&mut proc, &mut host, file, b"warm the directory index").unwrap();
+            for fd in [first, second] {
+                expect_events(&mut proc, &mut host, fd, &[b"\x02a", b"\x02z"]);
+            }
+            sys_close(&mut proc, &mut host, first).unwrap();
+            sys_unlink(&mut proc, &mut host, child("a").as_bytes()).unwrap();
+            sys_write(&mut proc, &mut host, file, b"one watched alias remains").unwrap();
+            sys_write(&mut proc, &mut host, overwritten_fd, b"before replacement").unwrap();
+            expect_events(&mut proc, &mut host, second, &[b"\x01a", b"\x02z", b"\x02replace"]);
+
+            sys_rename(&mut proc, &mut host, replacement.as_bytes(), child("replace").as_bytes()).unwrap();
+            sys_write(&mut proc, &mut host, overwritten_fd, b"unlinked inode").unwrap();
+            sys_write(&mut proc, &mut host, replacement_fd, b"replacement inode").unwrap();
+            expect_events(&mut proc, &mut host, second, &[b"\x01replace", b"\x02replace"]);
+
+            sys_unlink(&mut proc, &mut host, child("z").as_bytes()).unwrap();
+            sys_write(&mut proc, &mut host, file, b"no remaining watched aliases").unwrap();
+            expect_events(&mut proc, &mut host, second, &[b"\x01z"]);
+            for fd in [second, file, replacement_fd, overwritten_fd, dir_fd] {
+                sys_close(&mut proc, &mut host, fd).unwrap();
+            }
+            for path in [source, child("replace")] {
+                assert_eq!(sys_unlink(&mut proc, &mut host, path.as_bytes()), Ok(()), "cleanup {path}");
+            }
+            sys_rmdir(&mut proc, &mut host, dir.as_bytes()).unwrap();
+        }
     }
 
     #[test]
@@ -25780,7 +24888,7 @@ mod tests {
     }
 
     /// Mock host I/O for testing.
-    struct MockHostIO {
+    pub(crate) struct MockHostIO {
         /// Every directory this double was asked to open, in order.
         opendir_paths: Vec<Vec<u8>>,
         next_handle: i64,
@@ -25827,48 +24935,18 @@ mod tests {
         statfs_by_path: std::collections::HashMap<Vec<u8>, WasmStatfs>,
         handle_statfs: std::collections::HashMap<i64, WasmStatfs>,
         fsync_calls: Vec<i64>,
-        /// Recorded `(pid, bo_id, addr, len)` for every `gbm_bo_bind` call so
-        /// the DRI mmap path can be asserted against.
-        gbm_bo_bind_calls: Vec<(i32, u32, usize, usize)>,
-        /// Recorded `(pid, bo_id, addr, len)` for every `gbm_bo_unbind` call.
-        gbm_bo_unbind_calls: Vec<(i32, u32, usize, usize)>,
-        /// Recorded pid for every `gl_unbind` call.
-        gl_unbind_calls: Vec<i32>,
-        gl_unbind_sessions: Vec<u32>,
-        gl_submit_sessions: Vec<u32>,
-        gl_transport_events: Vec<&'static str>,
-        gl_submit_write: Option<(usize, Vec<u8>)>,
-        gl_query_sessions: Vec<u32>,
-        gl_query_inputs: Vec<(u32, Vec<u8>, usize)>,
-        gl_query_result: Option<i32>,
-        gl_query_revoke_output: bool,
-        gl_create_context_sessions: Vec<u32>,
-        gl_create_context_attrs: Vec<Vec<u8>>,
-        gl_bind_sessions: Vec<u32>,
         proc_write_calls: Vec<(i32, u64, Vec<u8>)>,
-        cursor_supported: bool,
-        cursor_calls: Vec<(u32, u32, u32, u32, i32, i32, i32, i32)>,
-        cursor_transport: crate::dri::cursor::CursorTransport,
-        cursor_records: Vec<[u32; 10]>,
+        pub(crate) cursor_supported: bool,
         /// Simulated guest linear memory for `proc_read_bytes` /
         /// `proc_write_bytes`. Without it every cross-memory call fails with
         /// the trait's `-ENOSYS` default, which would make a test that means
         /// to prove "this address is REJECTED" pass for the wrong reason.
-        proc_memory: Vec<u8>,
+        pub(crate) proc_memory: Vec<u8>,
+        proc_read_denied: Option<core::ops::Range<u64>>,
+        proc_write_denied: Option<core::ops::Range<u64>>,
         /// Real process-memory imports allow byte zero; null meaning belongs
         /// to each kernel operation rather than the memory bridge.
         proc_read_allows_address_zero: bool,
-        /// Override for `gbm_bo_bind`'s return value (0 = success, negative
-        /// = errno). Defaults to 0.
-        gbm_bo_bind_rc: i32,
-        /// Override for `gl_submit`'s return value (0 = success, negative
-        /// = errno). Defaults to 0.
-        gl_submit_rc: i32,
-        gl_create_context_rc: i32,
-        gl_make_current_rc: i32,
-        gl_update_surface_rc: i32,
-        gl_update_surface_calls: Vec<(u32, Vec<u8>, u32)>,
-        gl_make_current_calls: Vec<(u32, u32, u32, u32)>,
         net_connect_result: Result<(), Errno>,
         net_connect_status_result: Result<(), Errno>,
         net_shutdown_calls: Vec<(i32,u32)>,
@@ -25925,43 +25003,13 @@ mod tests {
         base_blobs: std::collections::HashMap<u64, Vec<u8>>,
         /// Recorded `(pid, crtc_id, fb_id)` for every `kms_set_fb` call so
         /// SETCRTC/PAGE_FLIP scanout latching can be asserted against.
-        kms_set_fb_calls: Vec<(i32, u32, u32)>,
-        kms_set_fb_viewports: Vec<[u32; 4]>,
-        kms_gamma_calls: Vec<(u32, Option<Vec<u16>>)>,
-        kms_addfb_offsets: Vec<(u32, u32)>,
-        /// Recorded `(pid, ctx_id, bo_id, gl_target)` for every
-        /// `gl_bind_foreign_texture` call.
-        gl_bind_foreign_texture_calls: Vec<(i32, u32, u32, u32)>,
-        gl_import_image_calls: Vec<(i32, u32, u32, [u32; 5])>,
-        gl_import_planar_image_calls: Vec<(i32, u32, wasm_posix_shared::dri::WpkDrmImportPlanarImage)>,
-        /// `gl_export_image` calls: pid, ctx, bo, (target, name, level).
-        gl_export_image_calls: Vec<(i32, u32, u32, [u32; 3])>,
-        /// Negative errno, or zero to report `gl_export_image_reply`.
-        gl_export_image_rc: i32,
-        /// width, height, internal format, source token, revision.
-        gl_export_image_reply: [u32; 5],
-        /// Return value for `gl_bind_foreign_texture` (> 0 = texture id,
-        /// <= 0 = failure → the ioctl surfaces EIO).
-        gl_bind_foreign_texture_rc: i32,
-        /// Recorded `(pid, bo_id, width, height, format, usage)` for every
-        /// `gbm_gpu_bo_create` call (WPK_CREATE_GPU_BO).
-        gbm_gpu_bo_create_calls: Vec<(i32, u32, u32, u32, u32, u32)>,
-        /// Return value for `gbm_gpu_bo_create` (>= 0 = success, negative =
-        /// errno → the ioctl surfaces ENOMEM). Defaults to 0.
-        gbm_gpu_bo_create_rc: i32,
-        /// Recorded `(pid, bo_id)` for every `gbm_bo_destroy` call.
-        gbm_bo_destroy_calls: Vec<(i32, u32)>,
-        gl_surface_release_events: Vec<(u8,u32)>,
-        /// Recorded `(pid, surface_id, attrs_bytes)` for every
-        /// `gl_create_surface` call — lets tests assert the kernel handed
-        /// the host a resolved target bo_id in `attrs.reserved[0]`.
-        gl_create_surface_calls: Vec<(i32, u32, Vec<u8>)>,
-        gl_create_surface_rc: i32,
-        gl_create_surface_dimensions: Option<(u32,u32)>,
         /// Status every DRI/GL cleanup import answers. Defaults to COMPLETE.
         dri_cleanup_status: i32,
         /// Order of DRI/GL cleanup import calls.
         dri_cleanup_calls: Vec<&'static str>,
+        /// `task_cpu_time` answers, (user, system) ns per (pid, tid). A task
+        /// not listed answers ESRCH, as a host with no channel for it does.
+        pub(crate) task_cpu: std::collections::HashMap<(u32, u32), (u64, u64)>,
     }
 
     impl MockHostIO {
@@ -25981,7 +25029,7 @@ mod tests {
             Some(offset)
         }
 
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             // A host with a filesystem publishes its directory anchors before
             // the kernel can reach it, exactly as a real host does at boot
             // through `kernel_rootfs_set_foreign_mount_roots`. This mock serves
@@ -26008,6 +25056,7 @@ mod tests {
                 clock_error: None,
                 clock_gettime_calls: 0,
                 monotonic_time: None,
+                task_cpu: std::collections::HashMap::new(),
                 file_owners: std::collections::HashMap::new(),
                 file_modes: std::collections::HashMap::new(),
                 file_times: std::collections::HashMap::new(),
@@ -26026,41 +25075,15 @@ mod tests {
                 statfs_by_path: std::collections::HashMap::new(),
                 handle_statfs: std::collections::HashMap::new(),
                 fsync_calls: Vec::new(),
-                gbm_bo_bind_calls: Vec::new(),
-                gbm_bo_unbind_calls: Vec::new(),
-                gl_unbind_calls: Vec::new(),
-                gl_unbind_sessions: Vec::new(),
-                gl_submit_sessions: Vec::new(),
-                gl_transport_events: Vec::new(),
-                gl_submit_write: None,
-                gl_query_sessions: Vec::new(),
-                gl_query_inputs: Vec::new(),
-                gl_query_result: None,
-                gl_query_revoke_output: false,
-                gl_create_context_sessions: Vec::new(),
-                gl_create_context_attrs: Vec::new(),
-                gl_bind_sessions: Vec::new(),
                 proc_write_calls: Vec::new(),
                 cursor_supported: false,
-                cursor_calls: Vec::new(),
-                cursor_transport: {
-                    let mut transport = crate::dri::cursor::CursorTransport::new();
-                    transport.configure(wasm_posix_shared::kms_cursor::PROTOCOL_VERSION);
-                    transport
-                },
-                cursor_records: Vec::new(),
                 // 64 KiB — one wasm page, enough for every address these
                 // tests use and small enough that a deliberately-high
                 // address is out of range.
                 proc_memory: alloc::vec![0u8; 65536],
+                proc_read_denied: None,
+                proc_write_denied: None,
                 proc_read_allows_address_zero: false,
-                gbm_bo_bind_rc: 0,
-                gl_submit_rc: 0,
-                gl_create_context_rc: 0,
-                gl_make_current_rc: 0,
-                gl_update_surface_rc: 0,
-                gl_update_surface_calls: Vec::new(),
-                gl_make_current_calls: Vec::new(),
                 net_connect_result: Err(Errno::ECONNREFUSED),
                 net_connect_status_result: Err(Errno::ECONNREFUSED),
                 net_shutdown_calls: Vec::new(),
@@ -26106,24 +25129,6 @@ mod tests {
                 pwrite_reported: None,
                 prepared_exec_bytes: None,
                 base_blobs: std::collections::HashMap::new(),
-                kms_set_fb_calls: Vec::new(),
-                kms_set_fb_viewports: Vec::new(),
-                kms_gamma_calls: Vec::new(),
-                kms_addfb_offsets: Vec::new(),
-                gl_bind_foreign_texture_calls: Vec::new(),
-                gl_import_image_calls: Vec::new(),
-                gl_import_planar_image_calls: Vec::new(),
-                gl_export_image_calls: Vec::new(),
-                gl_export_image_rc: 0,
-                gl_export_image_reply: [16, 8, 0x1908, 5, 3],
-                gl_bind_foreign_texture_rc: 7,
-                gbm_gpu_bo_create_calls: Vec::new(),
-                gbm_gpu_bo_create_rc: 0,
-                gbm_bo_destroy_calls: Vec::new(),
-                gl_surface_release_events: Vec::new(),
-                gl_create_surface_calls: Vec::new(),
-                gl_create_surface_rc: 0,
-                gl_create_surface_dimensions: None,
                 dri_cleanup_status: 0,
                 dri_cleanup_calls: Vec::new(),
             }
@@ -26505,11 +25510,9 @@ mod tests {
 
     impl HostIO for MockHostIO {
         fn kms_cursor_supported(&mut self) -> bool { self.cursor_supported }
-        fn kms_cursor(&mut self, _pid: i32, _crtc: u32, flags: u32, bo: u32,
-            width: u32, height: u32, x: i32, y: i32, hot_x: i32, hot_y: i32, fb_id: u32) {
-            self.cursor_calls.push((flags, bo, width, height, x, y, hot_x, hot_y));
-            self.cursor_transport.update(flags, bo, width, height, x, y, hot_x, hot_y, fb_id);
-            if let Some(record) = self.cursor_transport.take() { self.cursor_records.push(record); }
+
+        fn task_cpu_time(&mut self, pid: u32, tid: u32) -> Result<(u64, u64), Errno> {
+            self.task_cpu.get(&(pid, tid)).copied().ok_or(Errno::ESRCH)
         }
 
         fn host_udp_source_address(&mut self, _dst: &[u8; 4]) -> Result<[u8; 4], Errno> {
@@ -26683,7 +25686,7 @@ mod tests {
             })
         }
 
-        fn fetch_deferred(&mut self, uri: &[u8], buf: &mut [u8], offset: u64) -> Result<usize, Errno> {
+        fn fetch_deferred(&mut self, uri: &[u8], buf: &mut [u8], offset: u64, _size: u64) -> Result<usize, Errno> {
             // The fixtures key their blobs by id, so this host resolves the
             // address back to one — which is exactly the table the real host no
             // longer keeps, kept here because a TEST host is allowed to be a
@@ -26843,7 +25846,7 @@ mod tests {
             }
             Ok(buf.len())
         }
-        fn host_net_connect(&mut self, handle: i32, addr: &[u8], port: u16) -> Result<(), Errno> {
+        fn host_net_connect(&mut self, handle: i32, addr: &[u8], port: u16, _: crate::socket::PeerCred) -> Result<(), Errno> {
             self.net_connect_calls.push((handle, addr.to_vec(), port));
             self.net_connect_result
         }
@@ -26900,97 +25903,12 @@ mod tests {
         fn unbind_framebuffer(&mut self, _pid: i32) {}
         fn fb_write(&mut self, _pid: i32, _offset: usize, _bytes: &[u8]) {}
 
-        // DRI bo backing — the default impl returns ENOSYS; the mock
-        // succeeds so dumb-buffer ioctl tests can exercise the
-        // happy-path registry/handle bookkeeping without a real host.
-        fn gbm_bo_create(
-            &mut self,
-            _pid: i32,
-            _bo_id: u32,
-            _size: u64,
-            _width: u32,
-            _height: u32,
-            _stride: u32,
-        ) -> i32 {
-            0
-        }
-        fn gbm_gpu_bo_create(
-            &mut self,
-            pid: i32,
-            bo_id: u32,
-            width: u32,
-            height: u32,
-            format: u32,
-            usage: u32,
-        ) -> i32 {
-            self.gbm_gpu_bo_create_calls
-                .push((pid, bo_id, width, height, format, usage));
-            self.gbm_gpu_bo_create_rc
-        }
-        fn gbm_bo_destroy(&mut self, pid: i32, bo_id: u32) -> i32 {
-            self.gbm_bo_destroy_calls.push((pid, bo_id));
-            self.gl_surface_release_events.push((2,bo_id));
-            self.dri_cleanup_calls.push("destroy");
-            self.dri_cleanup_status
-        }
-        fn gbm_bo_bind(&mut self, pid: i32, bo_id: u32, addr: usize, len: usize, bo_offset: u64) -> i32 {
-            let _ = bo_offset;
-            self.gbm_bo_bind_calls.push((pid, bo_id, addr, len));
-            self.gbm_bo_bind_rc
-        }
-        fn gbm_bo_unbind(&mut self, pid: i32, bo_id: u32, addr: usize, len: usize) -> i32 {
-            self.gbm_bo_unbind_calls.push((pid, bo_id, addr, len));
-            self.dri_cleanup_calls.push("unbind");
-            self.dri_cleanup_status
-        }
-        fn kms_rmfb(&mut self, _pid: i32, _fb_id: u32) -> i32 {
-            self.dri_cleanup_calls.push("rmfb");
-            self.dri_cleanup_status
-        }
         fn kms_drop_master(&mut self, _pid: i32, _file_id: u64, _lease_id: u64) -> i32 {
             self.dri_cleanup_calls.push("drop_master");
             self.dri_cleanup_status
         }
-        fn gl_bind(&mut self, _pid: i32, _addr: usize, _len: usize, session_id: u32, _display_file_id: u64) {
-            self.gl_bind_sessions.push(session_id);
-        }
-        fn gl_unbind(&mut self, pid: i32, session_id: u32) -> i32 {
-            self.gl_unbind_calls.push(pid);
-            self.gl_unbind_sessions.push(session_id);
-            self.gl_surface_release_events.push((1,session_id));
-            self.dri_cleanup_calls.push("gl_unbind");
-            self.dri_cleanup_status
-        }
-        fn gl_submit(&mut self, _pid: i32, _offset: usize, _length: usize, session_id: u32) -> i32 {
-            self.gl_submit_sessions.push(session_id);
-            self.gl_transport_events.push("submit");
-            if let Some((offset, bytes)) = self.gl_submit_write.take() {
-                self.proc_memory[offset..offset+bytes.len()].copy_from_slice(&bytes);
-            }
-            self.gl_submit_rc
-        }
-        fn gl_query(&mut self, _pid: i32, op: u32, input: &[u8], out: &mut [u8], session_id: u32) -> i32 {
-            self.gl_query_sessions.push(session_id);
-            self.gl_transport_events.push("query");
-            self.gl_query_inputs.push((op, input.to_vec(), out.len()));
-            out.fill(0);
-            if self.gl_query_revoke_output { self.proc_memory.clear(); }
-            self.gl_query_result.unwrap_or(out.len() as i32)
-        }
-        fn gl_update_surface(&mut self, _pid: i32, surface: u32, attrs: &[u8], session: u32) -> i32 {
-            self.gl_update_surface_calls.push((surface, attrs.to_vec(), session));
-            self.gl_update_surface_rc
-        }
-        fn gl_make_current(&mut self, _pid: i32, ctx: u32, draw: u32, read: u32, session: u32) -> i32 {
-            self.gl_make_current_calls.push((ctx, draw, read, session));
-            if ctx == 0 { 0 } else { self.gl_make_current_rc }
-        }
-        fn gl_create_context(&mut self, _pid: i32, _ctx_id: u32, attrs: &[u8], session_id: u32) -> i32 {
-            self.gl_create_context_sessions.push(session_id);
-            self.gl_create_context_attrs.push(attrs.to_vec());
-            self.gl_create_context_rc
-        }
         fn proc_write_bytes(&mut self, pid: i32, ptr: u64, bytes: &[u8]) -> i32 {
+            if bytes.len() != 0 && self.proc_write_denied.as_ref().is_some_and(|r| ptr < r.end && r.start < ptr.saturating_add(bytes.len() as u64)) { return -(Errno::EFAULT as i32); }
             let Some(offset) = Self::proc_range(&self.proc_memory, ptr, bytes.len()) else {
                 return -(Errno::EFAULT as i32);
             };
@@ -26999,12 +25917,15 @@ mod tests {
             0
         }
 
-        fn proc_validate_range(&mut self, _pid: i32, ptr: u64, len: usize) -> i32 {
+        fn proc_validate_range(&mut self, _pid: i32, ptr: u64, len: usize, access: wasm_posix_shared::ProcessMemoryAccess) -> i32 {
+            let denied = match access { wasm_posix_shared::ProcessMemoryAccess::Read => &self.proc_read_denied, wasm_posix_shared::ProcessMemoryAccess::Write => &self.proc_write_denied };
+            if len != 0 && denied.as_ref().is_some_and(|r| ptr < r.end && r.start < ptr.saturating_add(len as u64)) { return -(Errno::EFAULT as i32); }
             if Self::proc_range(&self.proc_memory, ptr, len).is_some() { 0 }
             else { -(Errno::EFAULT as i32) }
         }
 
         fn proc_read_bytes(&mut self, _pid: i32, ptr: u64, dst: &mut [u8]) -> i32 {
+            if dst.len() != 0 && self.proc_read_denied.as_ref().is_some_and(|r| ptr < r.end && r.start < ptr.saturating_add(dst.len() as u64)) { return -(Errno::EFAULT as i32); }
             if ptr == 0 && self.proc_read_allows_address_zero {
                 let Some(source) = self.proc_memory.get(..dst.len()) else {
                     return -(Errno::EFAULT as i32);
@@ -27019,68 +25940,7 @@ mod tests {
             0
         }
 
-        fn kms_addfb(&mut self, _pid: i32, fb_id: u32, _bo_id: u32, _width: u32, _height: u32,
-            _pixel_format: u32, _pitch: u32, offset: u32) -> i32 {
-            self.kms_addfb_offsets.push((fb_id, offset));
-            0
-        }
 
-        fn kms_set_fb(&mut self, pid: i32, crtc_id: u32, fb_id: u32, viewport: [u32; 4]) {
-            self.kms_set_fb_calls.push((pid, crtc_id, fb_id));
-            self.kms_set_fb_viewports.push(viewport);
-        }
-        fn kms_set_gamma(&mut self, crtc_id: u32, lut: Option<&[u16]>) {
-            self.kms_gamma_calls.push((crtc_id, lut.map(<[u16]>::to_vec)));
-        }
-        fn gl_import_image(&mut self, pid: i32, ctx_id: u32, bo_id: u32,
-            width: u32, height: u32, format: u32, pitch: u32, offset: u32) -> i32 {
-            self.gl_import_image_calls.push((pid, ctx_id, bo_id, [width, height, format, pitch, offset]));
-            self.gl_bind_foreign_texture_rc
-        }
-        fn gl_import_planar_image(&mut self, pid: i32, ctx_id: u32, record: &[u8]) -> i32 {
-            assert_eq!(record.len(), core::mem::size_of::<wasm_posix_shared::dri::WpkDrmImportPlanarImage>());
-            let record = unsafe { core::ptr::read_unaligned(record.as_ptr() as *const _) };
-            self.gl_import_planar_image_calls.push((pid, ctx_id, record));
-            self.gl_bind_foreign_texture_rc
-        }
-        fn gl_export_image(&mut self, pid: i32, ctx_id: u32, bo_id: u32, attrs: &mut [u8]) -> i32 {
-            let word = |at: usize| u32::from_le_bytes(attrs[at..at + 4].try_into().unwrap());
-            self.gl_export_image_calls.push((pid, ctx_id, bo_id, [word(4), word(8), word(12)]));
-            if self.gl_export_image_rc != 0 {
-                return self.gl_export_image_rc;
-            }
-            for (index, value) in self.gl_export_image_reply.iter().enumerate() {
-                attrs[20 + index * 4..24 + index * 4].copy_from_slice(&value.to_le_bytes());
-            }
-            0
-        }
-
-        fn gl_bind_foreign_texture(
-            &mut self,
-            pid: i32,
-            ctx_id: u32,
-            bo_id: u32,
-            gl_target: u32,
-        ) -> i32 {
-            self.gl_bind_foreign_texture_calls
-                .push((pid, ctx_id, bo_id, gl_target));
-            self.gl_bind_foreign_texture_rc
-        }
-        fn gl_destroy_surface(&mut self, _pid: i32, surface: u32, _session: u32) {
-            self.gl_surface_release_events.push((3,surface));
-        }
-        fn gl_create_surface(&mut self, pid: i32, surface_id: u32, attrs: &mut [u8], _session_id: u32) -> i32 {
-            self.gl_create_surface_calls.push((pid, surface_id, attrs.to_vec()));
-            if self.gl_create_surface_rc == 0 {
-                for offset in [4,8] {
-                    if attrs[offset..offset+4] == [0;4] { attrs[offset..offset+4].copy_from_slice(&16u32.to_le_bytes()); }
-                }
-            }
-            if let Some((w,h)) = self.gl_create_surface_dimensions {
-                attrs[4..8].copy_from_slice(&w.to_le_bytes()); attrs[8..12].copy_from_slice(&h.to_le_bytes());
-            }
-            self.gl_create_surface_rc
-        }
     
         mock_hostio_at_over_paths!();
 }
@@ -27182,11 +26042,7 @@ mod tests {
 
         fn every_host_effect() -> Vec<DriReleaseEffect> {
             alloc::vec![
-                DriReleaseEffect::UnbindBo { bo_id: 3, addr: 0x20000, len: 0x10000 },
-                DriReleaseEffect::DestroyBo(3),
-                DriReleaseEffect::RemoveFramebuffer(9),
                 DriReleaseEffect::DropMaster { file_id: 4, lease_id: 12 },
-                DriReleaseEffect::UnbindGl { owner_pid: 8, session_id: 21 },
             ]
         }
 
@@ -27211,7 +26067,7 @@ mod tests {
             for effect in every_host_effect() {
                 apply_dri_release_effect(7, effect, &mut host);
             }
-            assert_eq!(host.dri_cleanup_calls, ["unbind", "destroy", "rmfb", "drop_master", "gl_unbind"]);
+            assert_eq!(host.dri_cleanup_calls, ["drop_master"]);
         }
 
         // The kernel has already retired the object and will reuse its
@@ -27221,15 +26077,10 @@ mod tests {
         #[test]
         fn every_unfinished_cleanup_stops_the_kernel_naming_operation_pid_object_and_status() {
             let expected = [
-                "gbm_bo_unbind of BO 3 (range 0x20000+0x10000) for pid 7",
-                "gbm_bo_destroy of BO 3 for pid 7",
-                "kms_rmfb of framebuffer 9 for pid 7",
                 "kms_drop_master of master grant 12 (file 4) for pid 7",
-                "gl_unbind of GL session 21 for pid 8",
             ];
-            // 1 was the retired "host retained" answer; -EIO a lost unbind
-            // writeback; -EBUSY a binding that could not detach; -ENOSYS a
-            // host without the capability; 2 an unknown answer.
+            // 1 was the retired "host retained" answer; -EIO, -EBUSY and
+            // -ENOSYS host failures; 2 an unknown answer.
             for status in [1, -(Errno::EIO as i32), -(Errno::EBUSY as i32), -(Errno::ENOSYS as i32), 2] {
                 for (effect, object) in every_host_effect().into_iter().zip(expected) {
                     let message = stop_message(effect, status)
@@ -27250,18 +26101,28 @@ mod tests {
         }
 
         #[test]
-        fn a_munmap_whose_host_unbind_lost_the_writeback_stops_the_kernel() {
-            // DeviceUnmapPlan delivers munmap's cleanup through the same
-            // checked path; it must not record the loss and return success.
-            let mut proc = Process::new(1);
-            proc.dri_bindings.try_push(crate::process::DriBoBinding { addr: 0x20000, len: 0x10000, bo_id: 3, bo_offset: 0 }).unwrap();
+        fn destroy_bo_has_no_host_outcome() {
+            // The host holds nothing of a bo: a dumb bo's storage is its
+            // memory-group object and a kgpu bo's the executor's.
             let mut host = MockHostIO::new();
             host.dri_cleanup_status = -(Errno::EIO as i32);
-            let outcome = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
-                DeviceUnmapPlan::prepare(&proc, 0x20000, 0x10000).unwrap().commit(&mut proc, &mut host);
-            }));
-            assert!(outcome.is_err(), "munmap recorded a lost writeback and continued");
-            assert_eq!(host.gbm_bo_unbind_calls, [(1, 3, 0x20000, 0x10000)]);
+            apply_dri_release_effect(7, DriReleaseEffect::DestroyBo(3), &mut host);
+            assert!(host.dri_cleanup_calls.is_empty());
+        }
+
+        #[test]
+        fn a_bo_munmap_drops_its_binding_without_the_host() {
+            let _guard = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            crate::dri::bo::reset_registry();
+            let bo = crate::dri::with_registry(|r| r.try_alloc(4, 4, 32).unwrap().id);
+            let mut proc = Process::new(1);
+            proc.dri_bindings.try_push(crate::process::DriBoBinding { addr: 0x20000, len: 0x10000, bo_id: bo, bo_offset: 0 }).unwrap();
+            let mut host = MockHostIO::new();
+            host.dri_cleanup_status = -(Errno::EIO as i32);
+            DeviceUnmapPlan::prepare(&proc, 0x20000, 0x10000).unwrap().commit(&mut proc, &mut host);
+            assert!(proc.dri_bindings.is_empty());
+            assert!(crate::dri::with_registry(|r| r.get(bo).is_none()), "the mapping held the last reference");
+            assert!(host.dri_cleanup_calls.is_empty());
         }
     }
 
@@ -27780,11 +26641,15 @@ mod tests {
             sys_getgroups(&proc, ordered.len() as u32 - 1),
             Err(Errno::EINVAL),
         );
-        // A buffer larger than NGROUPS_MAX is valid, as on Linux.
+        // A buffer larger than NGROUPS_MAX is valid: POSIX only rejects a
+        // nonzero size smaller than the number of groups.
         assert_eq!(
             sys_getgroups(&proc, crate::credentials::NGROUPS_MAX as u32 + 32),
             Ok(ordered.as_slice()),
         );
+        // A negative int size is smaller than any count, so POSIX makes it
+        // EINVAL (gnulib's getgroups probe passes -1).
+        assert_eq!(sys_getgroups(&proc, -1i32 as u32), Err(Errno::EINVAL));
 
         assert_eq!(proc.seteuid(1000), Ok(()));
         let before = proc.credentials().clone();
@@ -28498,6 +27363,76 @@ mod tests {
         // F_DUPFD with arg=10 should return fd >= 10.
         let new_fd = sys_fcntl(&mut proc, fd, F_DUPFD, 10).unwrap();
         assert!(new_fd >= 10);
+    }
+
+    #[test]
+    fn test_fcntl_dupfd_rejects_minimum_outside_descriptor_range() {
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let fd = sys_open(&mut proc, &mut host, b"/tmp/dupfd-range", O_RDWR, 0o644).unwrap();
+        let limit = proc.fd_table.max_fds() as u32;
+        for cmd in [F_DUPFD, F_DUPFD_CLOEXEC, F_DUPFD_CLOFORK] {
+            // A negative minimum arrives as a large unsigned argument.
+            assert_eq!(sys_fcntl(&mut proc, fd, cmd, -1i32 as u32), Err(Errno::EINVAL));
+            assert_eq!(sys_fcntl(&mut proc, fd, cmd, limit), Err(Errno::EINVAL));
+            assert_eq!(sys_fcntl(&mut proc, fd, cmd, i32::MAX as u32), Err(Errno::EINVAL));
+        }
+        // The highest valid minimum still succeeds, and a bad fd stays EBADF.
+        assert_eq!(sys_fcntl(&mut proc, fd, F_DUPFD, limit - 1), Ok(limit as i32 - 1));
+        assert_eq!(sys_fcntl(&mut proc, 9999, F_DUPFD, u32::MAX), Err(Errno::EBADF));
+    }
+
+    #[test]
+    fn test_rmdir_rejects_dot_dotdot_and_root_final_components() {
+        let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        sys_mkdir(&mut proc, &mut host, b"/tmp/rmdir-dot", 0o755).unwrap();
+        sys_mkdir(&mut proc, &mut host, b"/tmp/rmdir-dot/child", 0o755).unwrap();
+        for path in [&b"/tmp/rmdir-dot/."[..], b"/tmp/rmdir-dot/./", b"/tmp/rmdir-dot/child/.//"] {
+            assert_eq!(sys_rmdir(&mut proc, &mut host, path), Err(Errno::EINVAL));
+        }
+        assert_eq!(sys_rmdir(&mut proc, &mut host, b"/tmp/rmdir-dot/child/.."), Err(Errno::ENOTEMPTY));
+        assert_eq!(sys_rmdir(&mut proc, &mut host, b"/"), Err(Errno::EBUSY));
+        assert_eq!(
+            sys_unlinkat(&mut proc, &mut host, wasm_posix_shared::flags::AT_FDCWD, b"/tmp/rmdir-dot/./", wasm_posix_shared::flags::AT_REMOVEDIR),
+            Err(Errno::EINVAL)
+        );
+        // A missing prefix still reports the lookup failure first.
+        assert_eq!(sys_rmdir(&mut proc, &mut host, b"/tmp/rmdir-missing/."), Err(Errno::ENOENT));
+        // Nothing was removed, and a plain path still works.
+        assert!(sys_stat(&mut proc, &mut host, b"/tmp/rmdir-dot/child").is_ok());
+        assert_eq!(sys_rmdir(&mut proc, &mut host, b"/tmp/rmdir-dot/child/"), Ok(()));
+    }
+
+    #[test]
+    fn test_deep_relative_operations_cost_linear_lookups() {
+        // Each mkdir/chdir one level deeper resolves the cwd's path again.
+        // That walk, and the search check over its ancestors, must take one
+        // directory lookup per component: O(depth) per operation, not the
+        // O(depth^2) of walking every prefix from the mount root.
+        let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        sys_mkdir(&mut proc, &mut host, b"/tmp/deep-lookups", 0o755).unwrap();
+        sys_chdir(&mut proc, &mut host, b"/tmp/deep-lookups").unwrap();
+        let mut per_level = Vec::new();
+        for depth in 1..=200u64 {
+            let before = crate::tmpfs::WALK_LOOKUPS.with(|count| count.get());
+            sys_mkdir(&mut proc, &mut host, b"d", 0o755).unwrap();
+            sys_chdir(&mut proc, &mut host, b"d").unwrap();
+            let lookups = crate::tmpfs::WALK_LOOKUPS.with(|count| count.get()) - before;
+            if depth == 50 || depth == 200 {
+                per_level.push(lookups);
+            }
+        }
+        // Four times the depth should cost about four times the lookups;
+        // quadratic growth would cost sixteen.
+        assert!(per_level[1] <= per_level[0] * 5, "lookups per level: {per_level:?}");
+        let mut cwd = vec![0u8; 1024];
+        let len = sys_getcwd(&proc, &mut host, &mut cwd).unwrap();
+        let cwd = &cwd[..len];
+        assert!(cwd.strip_suffix(b"\0").unwrap_or(cwd).ends_with(b"/d/d"));
     }
 
     #[test]
@@ -31272,6 +30207,72 @@ mod tests {
     }
 
     #[test]
+    fn kernel_file_rename_replaces_namespace_without_replacing_open_readers() {
+        let _fifo = FIFO_REGISTRY_LOCK.lock().unwrap();
+        let _unix = UNIX_REGISTRY_LOCK.lock().unwrap();
+        let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
+        let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
+        crate::rootfs::reset();
+        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+        let mut proc = Process::new(81_880);
+        let mut host = MockHostIO::new();
+        for (staged, published) in [
+            (b"/rename-staged".as_slice(), b"/rename-published".as_slice()),
+            (b"/run/rename-staged".as_slice(), b"/run/rename-published".as_slice()),
+            (b"/run/kandelo/rename-staged".as_slice(), b"/run/kandelo/rename-published".as_slice()),
+        ] {
+            let fd = sys_open(&mut proc, &mut host, published, O_CREAT | O_WRONLY, 0o644).unwrap();
+            sys_write(&mut proc, &mut host, fd, b"old").unwrap();
+            sys_close(&mut proc, &mut host, fd).unwrap();
+            let old_reader = sys_open(&mut proc, &mut host, published, O_RDONLY, 0).unwrap();
+            let fd = sys_open(&mut proc, &mut host, staged, O_CREAT | O_WRONLY, 0o644).unwrap();
+            sys_write(&mut proc, &mut host, fd, b"new generation").unwrap();
+            sys_close(&mut proc, &mut host, fd).unwrap();
+
+            rename_kernel_file(&mut host, staged, published).unwrap();
+            assert_eq!(sys_open(&mut proc, &mut host, staged, O_RDONLY, 0), Err(Errno::ENOENT));
+            let new_reader = sys_open(&mut proc, &mut host, published, O_RDONLY, 0).unwrap();
+            let mut bytes = [0u8; 32];
+            let count = sys_read(&mut proc, &mut host, new_reader, &mut bytes).unwrap();
+            assert_eq!(&bytes[..count], b"new generation");
+            let count = sys_read(&mut proc, &mut host, old_reader, &mut bytes).unwrap();
+            assert_eq!(&bytes[..count], b"old");
+            sys_close(&mut proc, &mut host, old_reader).unwrap();
+            sys_close(&mut proc, &mut host, new_reader).unwrap();
+            if published.starts_with(b"/run/kandelo/") {
+                let directory = crate::tmpfs::lstat(b"/run/kandelo").unwrap();
+                assert_eq!((directory.st_mode & 0o7777, directory.st_uid, directory.st_gid), (0o755, 0, 0));
+                let mut reader = Process::new(81_881);
+                set_test_credentials(&mut reader, 1000, 1000, 1000, 1000, &[]);
+                let fd = sys_open(&mut reader, &mut host, published, O_RDONLY, 0).unwrap();
+                let count = sys_read(&mut reader, &mut host, fd, &mut bytes).unwrap();
+                assert_eq!(&bytes[..count], b"new generation");
+                sys_close(&mut reader, &mut host, fd).unwrap();
+                assert_eq!(sys_open(&mut reader, &mut host, published, O_WRONLY | O_TRUNC, 0), Err(Errno::EACCES));
+                assert_eq!(sys_unlink(&mut reader, &mut host, published), Err(Errno::EACCES));
+                assert_eq!(sys_open(&mut reader, &mut host, b"/run/kandelo/forbidden", O_CREAT | O_WRONLY, 0o644), Err(Errno::EACCES));
+            }
+            sys_unlink(&mut proc, &mut host, published).unwrap();
+        }
+        let fd = sys_open(&mut proc, &mut host, b"/rename-cross-source", O_CREAT | O_WRONLY, 0o644).unwrap();
+        sys_close(&mut proc, &mut host, fd).unwrap();
+        assert_eq!(rename_kernel_file(&mut host, b"/rename-cross-source", b"/run/rename-cross-target"), Err(Errno::EXDEV));
+        let fd = sys_open(&mut proc, &mut host, b"/rename-cross-source", O_RDONLY, 0).unwrap();
+        sys_close(&mut proc, &mut host, fd).unwrap();
+        sys_unlink(&mut proc, &mut host, b"/rename-cross-source").unwrap();
+    }
+
+    #[test]
+    fn kernel_file_rename_rejects_invalid_maintenance_paths() {
+        let mut host = MockHostIO::new();
+        for invalid in [b"relative".as_slice(), b"/run/../other".as_slice(), b"/run/a\0b".as_slice()] {
+            assert_eq!(rename_kernel_file(&mut host, invalid, b"/run/target"), Err(Errno::EINVAL));
+            assert_eq!(rename_kernel_file(&mut host, b"/run/source", invalid), Err(Errno::EINVAL));
+        }
+        assert_eq!(rename_kernel_file(&mut host, b"", b"/run/target"), Err(Errno::ENOENT));
+    }
+
+    #[test]
     fn test_access_delegates_to_host() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -33465,6 +32466,7 @@ mod tests {
             &crate::procfs::ProcfsEntry::Stat(PARENT),
             b"/proc/self/stat".to_vec(),
             0,
+            None,
         )
         .unwrap();
         let backing_idx = descriptor_backing_idx(table.get(PARENT).unwrap(), inherited_fd);
@@ -33526,6 +32528,7 @@ mod tests {
             &crate::procfs::ProcfsEntry::Stat(spawn_child),
             b"/proc/self/stat".to_vec(),
             0,
+            None,
         )
         .unwrap();
         assert_ne!(
@@ -33644,6 +32647,7 @@ mod tests {
             &crate::procfs::ProcfsEntry::Stat(PARENT),
             b"/proc/self/stat".to_vec(),
             O_CLOEXEC,
+            None,
         )
         .unwrap();
         let tracked = [
@@ -35944,6 +34948,7 @@ mod tests {
             &crate::procfs::ProcfsEntry::FdInfo(88, first),
             alloc::format!("/proc/88/fdinfo/{first}").into_bytes(),
             O_RDONLY,
+            None,
         )
         .unwrap();
         let second_info = crate::procfs::procfs_open(
@@ -35951,6 +34956,7 @@ mod tests {
             &crate::procfs::ProcfsEntry::FdInfo(88, second),
             alloc::format!("/proc/88/fdinfo/{second}").into_bytes(),
             O_RDONLY,
+            None,
         )
         .unwrap();
         let file_id = |proc: &Process, fd| {
@@ -36074,21 +35080,55 @@ mod tests {
     fn test_clock_gettime() {
         let proc = Process::new(1);
         let mut host = MockHostIO::new();
-        let ts = sys_clock_gettime(&proc, &mut host, 0).unwrap();
+        let ts = sys_clock_gettime(&proc, &mut host, 1, 0).unwrap();
         assert_eq!(ts.tv_sec, 1234567890);
         assert_eq!(ts.tv_nsec, 123456789);
     }
 
     #[test]
-    fn test_clock_gettime_supports_boottime_and_encoded_process_clock() {
+    fn test_clock_gettime_supports_boottime() {
         let proc = Process::new(1);
         let mut host = MockHostIO::new();
-
         assert!(
-            sys_clock_gettime(&proc, &mut host, wasm_posix_shared::clock::CLOCK_BOOTTIME,).is_ok()
+            sys_clock_gettime(&proc, &mut host, 1, wasm_posix_shared::clock::CLOCK_BOOTTIME).is_ok()
         );
-        // Linux's clock_getcpuclockid() encoding for PID 1.
-        assert!(sys_clock_gettime(&proc, &mut host, (-2_i32 * 8 + 2) as u32).is_ok());
+    }
+
+    fn timespec_ns(ts: WasmTimespec) -> i64 {
+        ts.tv_sec * 1_000_000_000 + ts.tv_nsec
+    }
+
+    #[test]
+    fn cpu_clocks_read_the_accounted_time() {
+        use wasm_posix_shared::clock::{CLOCK_PROCESS_CPUTIME_ID, CLOCK_THREAD_CPUTIME_ID};
+        let mut proc = Process::new(7);
+        proc.add_thread(crate::process::ThreadInfo::new(9, 0, 0, 0));
+        proc.cpu.gone = crate::cpu_time::CpuTime::new(1_000_000_000, 0);
+        let mut host = MockHostIO::new();
+        host.task_cpu.insert((7, 7), (2_000_000_000, 500));
+        host.task_cpu.insert((7, 9), (300, 4_000_000_000));
+        let process = 7_000_000_800;
+        assert_eq!(timespec_ns(sys_clock_gettime(&proc, &mut host, 9, CLOCK_PROCESS_CPUTIME_ID).unwrap()), process);
+        assert_eq!(timespec_ns(sys_clock_gettime(&proc, &mut host, 9, CLOCK_THREAD_CPUTIME_ID).unwrap()), 4_000_000_300);
+        // clock_getcpuclockid(7) and pthread_getcpuclockid(main thread).
+        let encoded_process = ((-7_i32 - 1) * 8 + 2) as u32;
+        let encoded_thread = ((-7_i32 - 1) * 8 + 6) as u32;
+        assert_eq!(timespec_ns(sys_clock_gettime(&proc, &mut host, 9, encoded_process).unwrap()), process);
+        assert_eq!(timespec_ns(sys_clock_gettime(&proc, &mut host, 9, encoded_thread).unwrap()), 2_000_000_500);
+        assert!(sys_clock_getres(&proc, encoded_thread).is_ok());
+    }
+
+    #[test]
+    fn cpu_clocks_name_only_this_processs_threads() {
+        let proc = Process::new(7);
+        let mut host = MockHostIO::new();
+        let other_thread = ((-8_i32 - 1) * 8 + 6) as u32;
+        assert!(matches!(sys_clock_gettime(&proc, &mut host, 7, other_thread), Err(Errno::EINVAL)));
+        assert_eq!(
+            cpu_clock(&proc, 7, ((-3_i32 - 1) * 8 + 2) as u32),
+            Some(CpuClock::Process(3)),
+            "another process's clock is the caller's to look up"
+        );
     }
 
     #[test]
@@ -36103,7 +35143,7 @@ mod tests {
         assert_eq!(host_clock_id(CLOCK_REALTIME_COARSE), Ok(CLOCK_REALTIME));
         assert_eq!(host_clock_id(CLOCK_MONOTONIC_COARSE), Ok(CLOCK_MONOTONIC),);
         for clock_id in [CLOCK_REALTIME_COARSE, CLOCK_MONOTONIC_COARSE] {
-            assert!(sys_clock_gettime(&proc, &mut host, clock_id).is_ok());
+            assert!(sys_clock_gettime(&proc, &mut host, 1, clock_id).is_ok());
             assert!(sys_clock_getres(&proc, clock_id).is_ok());
         }
     }
@@ -36113,7 +35153,7 @@ mod tests {
         let proc = Process::new(1);
         let mut host = MockHostIO::new();
         assert!(matches!(
-            sys_clock_gettime(&proc, &mut host, 0x7fff_ffff),
+            sys_clock_gettime(&proc, &mut host, 1, 0x7fff_ffff),
             Err(Errno::EINVAL),
         ));
     }
@@ -36126,7 +35166,7 @@ mod tests {
         // musl computes 10 for clock_getcpuclockid(-2). The kernel must return
         // EINVAL so musl can translate that API result to ESRCH.
         assert!(matches!(
-            sys_clock_gettime(&proc, &mut host, 10),
+            sys_clock_gettime(&proc, &mut host, 1, 10),
             Err(Errno::EINVAL),
         ));
         assert!(matches!(sys_clock_getres(&proc, 10), Err(Errno::EINVAL),));
@@ -36718,14 +35758,11 @@ mod tests {
             assert_eq!(proc.memory.mappings(), &[original]);
             assert_eq!(proc.dri_bindings.len(), 1);
             assert!(proc.fb_binding.is_some());
-            assert!(host.gbm_bo_unbind_calls.is_empty());
-            assert!(host.gl_unbind_calls.is_empty());
         }
         sys_munmap(&mut proc, &mut host, base + page, page).unwrap();
         assert_eq!(proc.memory.mappings().len(), 2);
         assert!(proc.dri_bindings.is_empty());
         assert!(proc.fb_binding.is_none());
-        assert_eq!(host.gbm_bo_unbind_calls, vec![(1, 7, base + page, page)]);
     }
 
     #[test]
@@ -40572,21 +39609,102 @@ mod tests {
     #[test]
     fn test_uname_returns_fields() {
         let mut buf = [0u8; 325];
-        let result = sys_uname(&mut buf);
+        let result = sys_uname(&mut buf, 4);
         assert!(result.is_ok());
-        // sysname at offset 0
-        assert_eq!(&buf[0..10], b"wasm-posix");
-        assert_eq!(buf[10], 0); // null terminated
-                                // nodename at offset 65
-        assert_eq!(&buf[65..74], b"localhost");
-        // machine at offset 260
-        assert_eq!(&buf[260..266], b"wasm32");
+        let field = |i: usize| {
+            let f = &buf[i * 65..(i + 1) * 65];
+            let end = f.iter().position(|&b| b == 0).expect("NUL-terminated");
+            core::str::from_utf8(&f[..end]).unwrap().to_owned()
+        };
+        let abi = wasm_posix_shared::ABI_VERSION;
+        let host = wasm_posix_shared::abi::HOST_ADAPTER_VERSION;
+        let modules: Vec<&str> = wasm_posix_shared::program_extensions::EXTENSIONS
+            .iter()
+            .map(|(m, _)| *m)
+            .collect();
+        assert_eq!(field(0), "Kandelo");
+        assert_eq!(field(1), "localhost");
+        let digest = uname_extension_digest(modules.iter().copied());
+        assert_eq!(field(2), alloc::format!("{abi}.{host}-{digest:08x}"));
+        assert_eq!(field(3), uname_version(&modules));
+        assert_eq!(field(4), "wasm32");
+        // The version leads with the digest and every name is a served module.
+        let mut words = field(3).split(' ').map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(words.remove(0), alloc::format!("{digest:08x}"));
+        for word in &words {
+            if !word.starts_with('+') {
+                assert!(modules.contains(&alloc::format!("kandelo.{word}").as_str()), "{word}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_uname_extension_digest_tracks_the_set_not_its_order() {
+        let base = ["kandelo.stack.v1", "kandelo.klog.v1"];
+        let digest = uname_extension_digest(base.iter().copied());
+        // FNV-1a 32 over "kandelo.klog.v1\nkandelo.stack.v1\n".
+        let mut expected: u32 = 0x811c_9dc5;
+        for &b in b"kandelo.klog.v1\nkandelo.stack.v1\n" {
+            expected = (expected ^ u32::from(b)).wrapping_mul(0x0100_0193);
+        }
+        assert_eq!(digest, expected);
+        assert_eq!(uname_extension_digest(base.iter().rev().copied()), digest);
+        assert_ne!(
+            uname_extension_digest(["kandelo.stack.v1", "kandelo.klog.v2"].into_iter()),
+            digest
+        );
+        assert_ne!(uname_extension_digest(["kandelo.stack.v1"].into_iter()), digest);
+        assert_eq!(uname_release(56, 44, 0xabc), "56.44-00000abc");
+    }
+
+    #[test]
+    fn test_uname_version_lists_sorted_names_after_the_digest() {
+        let modules = ["kandelo.stack.v1", "kandelo.klog.v1"];
+        let digest = uname_extension_digest(modules.iter().copied());
+        assert_eq!(
+            uname_version(&modules),
+            alloc::format!("{digest:08x} klog.v1 stack.v1")
+        );
+        assert_eq!(uname_version(&[]), alloc::format!("{:08x}", 0x811c_9dc5u32));
+    }
+
+    #[test]
+    fn test_uname_version_counts_the_names_that_do_not_fit() {
+        // 15-byte names: the digest plus three fit, with room for " +9".
+        let owned: Vec<alloc::string::String> = (0..12)
+            .map(|i| alloc::format!("kandelo.extension-{i:02}.v1"))
+            .collect();
+        let modules: Vec<&str> = owned.iter().map(|m| m.as_str()).collect();
+        let version = uname_version(&modules);
+        let digest = uname_extension_digest(modules.iter().copied());
+        assert_eq!(
+            version,
+            alloc::format!("{digest:08x} extension-00.v1 extension-01.v1 extension-02.v1 +9")
+        );
+        assert!(version.len() < 65);
+
+        // When the last name fits exactly, no marker is needed.
+        let exact = ["kandelo.0123456789012345678901234567890123456789012345678901234"];
+        assert_eq!(uname_version(&exact).len(), 64);
+        assert!(!uname_version(&exact).contains('+'));
+        // One byte more and the name gives way to the count.
+        let over = ["kandelo.01234567890123456789012345678901234567890123456789012345"];
+        assert!(uname_version(&over).ends_with(" +1"));
+    }
+
+    #[test]
+    fn test_uname_machine_follows_process_pointer_width() {
+        let mut buf = [0xffu8; 390];
+        sys_uname(&mut buf, 8).unwrap();
+        assert_eq!(&buf[260..267], b"wasm64\0");
+        // The 6-field layout gets an empty, NUL-filled domainname.
+        assert!(buf[325..390].iter().all(|&b| b == 0));
     }
 
     #[test]
     fn test_uname_buffer_too_small() {
         let mut buf = [0u8; 100];
-        let result = sys_uname(&mut buf);
+        let result = sys_uname(&mut buf, 4);
         assert_eq!(result, Err(Errno::EINVAL));
     }
 
@@ -41685,7 +40803,7 @@ mod tests {
                 &mut proc,
                 &mut host,
                 extended_syscalls::SYS_PREADV,
-                read_fd,
+                write_fd,
                 empty,
                 VectorIoKind::Pread { offset: -1 },
             ),
@@ -41696,7 +40814,7 @@ mod tests {
                 &mut proc,
                 &mut host,
                 extended_syscalls::SYS_PWRITEV,
-                write_fd,
+                read_fd,
                 empty,
                 VectorIoKind::Pwrite { offset: -1 },
             ),
@@ -42447,6 +41565,79 @@ mod tests {
         assert_eq!(host.pwrite_calls.last().unwrap().1, offset);
         assert_eq!(sys_lseek(&mut proc, &mut host, fd, 0, SEEK_CUR), Ok(0));
         for fd in [sender, receiver, fd] { sys_close_with_locks(&mut proc, &mut locks, &mut host, fd).unwrap(); }
+    }
+
+    #[test]
+    fn dri_output_preflight_uses_write_authority_without_payload_admission() {
+        let mut host = MockHostIO::new(); let address = IOV_BUFFERS_ADDR;
+        host.proc_read_denied = Some(address..address + 16);
+        let held = crate::io_buffer::IO_MEMORY.usage().0;
+        { let _limit = crate::io_buffer::test_budget(held);
+          assert_eq!(probe_dri_process_pointer(&mut host, 100, address, 16, ProcessMemoryAccess::Write), Ok(address)); }
+        assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, held);
+        host.proc_write_denied = Some(address + 15..address + 16);
+        assert_eq!(probe_dri_process_pointer(&mut host, 100, address, 16, ProcessMemoryAccess::Write), Err(Errno::EFAULT));
+    }
+
+    #[test]
+    fn guest_input_preflight_preserves_pipe_and_all_destinations() {
+        for width in [4, 8] { for vector in [false, true] { for hole in [false, true] {
+            let mut proc = Process::new(81_153); proc.pointer_width = width;
+            let tid = proc.pid; let mut host = MockHostIO::new(); let mut locks = AdvisoryLockManager::new();
+            let (reader, writer) = sys_pipe(&mut proc).unwrap();
+            assert_eq!(sys_write(&mut proc, &mut host, writer, b"data"), Ok(4));
+            let address = IOV_BUFFERS_ADDR;
+            let table = stage_guest_iovecs(&mut host, IOV_TABLE_ADDR, address, &[&[0xa5; 2], &[0xa5; 2]], width);
+            host.proc_write_denied = Some(address + 2..address + 4);
+            if hole { host.proc_read_denied = host.proc_write_denied.clone(); }
+            let result = if vector { sys_vector_io(&mut proc, &mut host, &mut locks, tid, Syscall::Readv as u32,
+                reader, table, 2, width, VectorIoKind::Read) }
+                else { sys_guest_io(&mut proc, &mut host, &mut locks, tid, Syscall::Read as u32, reader, address, 4, 0) };
+            assert_eq!(result, Err(Errno::EFAULT));
+            assert_eq!(&host.proc_memory[address as usize..address as usize + 4], &[0xa5; 4]);
+            let mut bytes = [0; 4];
+            assert_eq!(sys_read(&mut proc, &mut host, reader, &mut bytes), Ok(4));
+            assert_eq!(&bytes, b"data");
+            for fd in [reader, writer] { sys_close_with_locks(&mut proc, &mut locks, &mut host, fd).unwrap(); }
+        } } }
+    }
+
+    #[test]
+    fn guest_io_direction_preserves_readonly_sources_and_fd_errors() {
+        for width in [4, 8] {
+            let mut proc = Process::new(81_154); proc.pointer_width = width;
+            let tid = proc.pid; let mut host = MockHostIO::new(); let mut locks = AdvisoryLockManager::new();
+            let (reader, writer) = sys_pipe(&mut proc).unwrap();
+            let address = IOV_BUFFERS_ADDR;
+            let table = stage_guest_iovecs(&mut host, IOV_TABLE_ADDR, address, &[b"ok"], width);
+            host.proc_write_denied = Some(address..address + 2);
+            assert_eq!(sys_guest_io(&mut proc, &mut host, &mut locks, tid, Syscall::Write as u32, writer, address, 2, 0), Ok(GuestIoOutcome::Complete(2)));
+            assert_eq!(sys_vector_io(&mut proc, &mut host, &mut locks, tid, Syscall::Writev as u32, writer, table, 1, width, VectorIoKind::Write), Ok(GuestIoOutcome::Complete(2)));
+            for (nr, fd) in [(Syscall::Read, writer), (Syscall::Write, reader), (Syscall::Read, -1)] {
+                assert_eq!(sys_guest_io(&mut proc, &mut host, &mut locks, tid, nr as u32, fd, u64::MAX, 2, 0), Err(Errno::EBADF));
+            }
+            assert_eq!(sys_vector_io(&mut proc, &mut host, &mut locks, tid, Syscall::Readv as u32, writer, u64::MAX, 1, width, VectorIoKind::Read), Err(Errno::EBADF));
+            let mut bytes = [0; 4]; assert_eq!(sys_read(&mut proc, &mut host, reader, &mut bytes), Ok(4)); assert_eq!(&bytes, b"okok");
+            for fd in [reader, writer] { sys_close_with_locks(&mut proc, &mut locks, &mut host, fd).unwrap(); }
+        }
+    }
+
+    #[test]
+    fn guest_read_retry_checks_current_destination_before_consuming() {
+        let mut proc = Process::new(81_155); let tid = proc.pid; set_test_current_tid(tid);
+        let mut host = MockHostIO::new(); let mut locks = AdvisoryLockManager::new();
+        let (reader, writer) = sys_pipe(&mut proc).unwrap();
+        assert_eq!(sys_guest_io(&mut proc, &mut host, &mut locks, tid, Syscall::Read as u32, reader, IOV_BUFFERS_ADDR, 4, 0), Err(Errno::EAGAIN));
+        let token = proc.blocked_retries.token_for(tid, BlockingRetryOperation::Read).unwrap();
+        assert_eq!(sys_write(&mut proc, &mut host, writer, b"data"), Ok(4));
+        host.proc_write_denied = Some(IOV_BUFFERS_ADDR..IOV_BUFFERS_ADDR + 4);
+        proc.blocked_retries.activate(tid, token, BlockingRetryOperation::Read).unwrap();
+        assert_eq!(sys_guest_io(&mut proc, &mut host, &mut locks, tid, Syscall::Read as u32, reader, IOV_BUFFERS_ADDR, 4, 0), Err(Errno::EFAULT));
+        proc.blocked_retries.clear_active();
+        release_blocking_retry_binding(&mut proc, &mut locks, &mut host, tid, token).unwrap();
+        let mut bytes = [0; 4]; assert_eq!(sys_read(&mut proc, &mut host, reader, &mut bytes), Ok(4)); assert_eq!(&bytes, b"data");
+        for fd in [reader, writer] { sys_close_with_locks(&mut proc, &mut locks, &mut host, fd).unwrap(); }
+        set_test_current_tid(0);
     }
 
     #[test]
@@ -43408,6 +42599,30 @@ mod tests {
     }
 
     #[test]
+    fn test_at_calls_reject_empty_path_before_dirfd_type() {
+        // POSIX makes an empty path ENOENT. With a non-directory or closed
+        // dirfd, ENOTDIR or EBADF would also describe the call; Kandelo
+        // reports the empty name. gnulib's fchmodat emulation probes files
+        // with readlinkat(fd, "") and treated ENOTDIR as a failure.
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        host.set_file_with_owner(b"/tmp/file", 0, 0, 0o644, b"data");
+        let mut buf = [0u8; 64];
+        let file_fd = sys_open(&mut proc, &mut host, b"/tmp/file", O_RDONLY, 0).unwrap();
+        let path_fd = sys_open(&mut proc, &mut host, b"/tmp/file", O_PATH | O_NOFOLLOW, 0).unwrap();
+        let dir_fd = open_dir_fd(&mut proc, &mut host, b"/tmp");
+        for dirfd in [file_fd, path_fd, dir_fd, AT_FDCWD, 9999] {
+            assert_eq!(sys_fchmodat(&mut proc, &mut host, dirfd, b"", 0o600, 0), Err(Errno::ENOENT), "fchmodat dirfd={dirfd}");
+            assert_eq!(sys_faccessat(&mut proc, &mut host, dirfd, b"", 0, 0), Err(Errno::ENOENT), "faccessat dirfd={dirfd}");
+            assert!(matches!(sys_openat(&mut proc, &mut host, dirfd, b"", O_RDONLY, 0), Err(Errno::ENOENT)), "openat dirfd={dirfd}");
+            assert_eq!(sys_readlinkat(&mut proc, &mut host, dirfd, b"", &mut buf), Err(Errno::ENOENT), "readlinkat dirfd={dirfd}");
+        }
+        // A non-empty relative name still needs a directory dirfd.
+        assert_eq!(sys_fchmodat(&mut proc, &mut host, file_fd, b"name", 0o600, 0), Err(Errno::ENOTDIR));
+        assert_eq!(sys_readlinkat(&mut proc, &mut host, file_fd, b"name", &mut buf), Err(Errno::ENOTDIR));
+    }
+
+    #[test]
     fn test_readlinkat_real_dirfd_invalid() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -43683,41 +42898,115 @@ mod tests {
         assert!(!can_query_sched(99, 7, 7));
     }
 
-    // ---- Phase 12: getrusage ----
+    // ---- getrusage ----
 
-    #[test]
-    fn test_getrusage_self() {
-        let mut proc = Process::new(1);
-        let mut buf = [0xFFu8; wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE as usize];
-        let result = sys_getrusage(&mut proc, 0, &mut buf);
-        assert!(result.is_ok());
-        // All fields should be zeroed
-        assert!(buf.iter().all(|&b| b == 0));
+    fn rusage_slot(buf: &[u8], slot: usize) -> i64 {
+        i64::from_le_bytes(buf[slot * 8..slot * 8 + 8].try_into().unwrap())
+    }
+
+    /// (utime sec, utime usec, stime sec, stime usec) from a wire record.
+    fn rusage_times(buf: &[u8]) -> (i64, i64, i64, i64) {
+        (rusage_slot(buf, 0), rusage_slot(buf, 1), rusage_slot(buf, 2), rusage_slot(buf, 3))
     }
 
     #[test]
-    fn test_getrusage_children() {
+    fn getrusage_self_sums_live_and_gone_threads() {
+        use wasm_posix_shared::rusage::RUSAGE_SELF;
         let mut proc = Process::new(1);
+        proc.add_thread(crate::process::ThreadInfo::new(2, 0, 0, 0));
+        proc.cpu.gone = crate::cpu_time::CpuTime::new(1_000_000_000, 0);
+        let mut host = MockHostIO::new();
+        host.task_cpu.insert((1, 1), (1_500_000_000, 250_000_000));
+        host.task_cpu.insert((1, 2), (500_000_000, 0));
         let mut buf = [0xFFu8; wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE as usize];
-        let result = sys_getrusage(&mut proc, -1, &mut buf);
-        assert!(result.is_ok());
-        assert!(buf.iter().all(|&b| b == 0));
+        sys_getrusage(&mut proc, &mut host, 1, RUSAGE_SELF, &mut buf).unwrap();
+        assert_eq!(rusage_times(&buf), (3, 0, 0, 250_000));
+        assert!((4..18).all(|slot| rusage_slot(&buf, slot) == 0));
     }
 
     #[test]
-    fn test_getrusage_invalid_who() {
+    fn getrusage_thread_reports_only_the_caller() {
+        use wasm_posix_shared::rusage::RUSAGE_THREAD;
         let mut proc = Process::new(1);
+        proc.add_thread(crate::process::ThreadInfo::new(2, 0, 0, 0));
+        let mut host = MockHostIO::new();
+        host.task_cpu.insert((1, 1), (9_000_000_000, 0));
+        host.task_cpu.insert((1, 2), (500_000_000, 7_000));
         let mut buf = [0u8; wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE as usize];
-        let result = sys_getrusage(&mut proc, 5, &mut buf);
-        assert_eq!(result, Err(Errno::EINVAL));
+        sys_getrusage(&mut proc, &mut host, 2, RUSAGE_THREAD, &mut buf).unwrap();
+        assert_eq!(rusage_times(&buf), (0, 500_000, 0, 7));
     }
 
     #[test]
-    fn test_getrusage_buffer_too_small() {
+    fn getrusage_children_reports_reaped_children_only() {
+        use wasm_posix_shared::rusage::RUSAGE_CHILDREN;
         let mut proc = Process::new(1);
-        let mut buf = [0u8; 10];
-        let result = sys_getrusage(&mut proc, 0, &mut buf);
-        assert_eq!(result, Err(Errno::EINVAL));
+        proc.cpu.children = crate::cpu_time::CpuTime::new(2_000_001_000, 3_000);
+        let mut host = MockHostIO::new();
+        host.task_cpu.insert((1, 1), (9_000_000_000, 0));
+        let mut buf = [0u8; wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE as usize];
+        sys_getrusage(&mut proc, &mut host, 1, RUSAGE_CHILDREN, &mut buf).unwrap();
+        assert_eq!(rusage_times(&buf), (2, 1, 0, 3));
+    }
+
+    #[test]
+    fn getrusage_counts_a_thread_without_a_channel_as_idle() {
+        use wasm_posix_shared::rusage::RUSAGE_SELF;
+        let mut proc = Process::new(1);
+        proc.add_thread(crate::process::ThreadInfo::new(2, 0, 0, 0));
+        let mut host = MockHostIO::new();
+        host.task_cpu.insert((1, 1), (1_000, 0));
+        let mut buf = [0u8; wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE as usize];
+        sys_getrusage(&mut proc, &mut host, 1, RUSAGE_SELF, &mut buf).unwrap();
+        assert_eq!(rusage_times(&buf), (0, 1, 0, 0));
+    }
+
+    #[test]
+    fn getrusage_rejects_bad_requests_without_writing() {
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let mut buf = [0xFFu8; wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE as usize];
+        assert_eq!(sys_getrusage(&mut proc, &mut host, 1, 5, &mut buf), Err(Errno::EINVAL));
+        assert!(buf.iter().all(|&b| b == 0xFF));
+        let mut small = [0u8; 10];
+        assert_eq!(sys_getrusage(&mut proc, &mut host, 1, 0, &mut small), Err(Errno::EINVAL));
+    }
+
+    // ---- CPU time across thread exit, exec and fork ----
+
+    #[test]
+    fn an_exiting_thread_leaves_its_cpu_time_with_the_process() {
+        let mut proc = Process::new(1);
+        proc.add_thread(crate::process::ThreadInfo::new(2, 0, 0, 0));
+        let mut host = MockHostIO::new();
+        host.task_cpu.insert((1, 1), (1_000, 0));
+        host.task_cpu.insert((1, 2), (5_000_000, 7_000));
+        let mut locks = AdvisoryLockManager::new();
+        cleanup_exiting_thread_with_state(&mut proc, &mut locks, &mut host, 2).unwrap();
+        // The host forgets the gone thread's channel; its time stays counted.
+        host.task_cpu.remove(&(1, 2));
+        assert_eq!(proc.cpu.gone, crate::cpu_time::CpuTime::new(5_000_000, 7_000));
+        assert_eq!(
+            crate::cpu_time::process_cpu(&proc, &mut host).unwrap(),
+            crate::cpu_time::CpuTime::new(5_001_000, 7_000)
+        );
+    }
+
+    #[test]
+    fn exec_keeps_the_old_images_cpu_time() {
+        let mut proc = Process::new(1);
+        proc.add_thread(crate::process::ThreadInfo::new(2, 0, 0, 0));
+        let mut host = MockHostIO::new();
+        host.task_cpu.insert((1, 1), (3_000, 30));
+        host.task_cpu.insert((1, 2), (4_000, 40));
+        commit_exec_state(&mut proc, &mut host, 1).unwrap();
+        // The new image's main thread starts on a new channel from zero.
+        host.task_cpu.clear();
+        host.task_cpu.insert((1, 1), (100, 0));
+        assert_eq!(
+            crate::cpu_time::process_cpu(&proc, &mut host).unwrap(),
+            crate::cpu_time::CpuTime::new(7_100, 70)
+        );
     }
 
     // ---- realpath ----
@@ -44223,6 +43512,7 @@ impl HostIO for TrackingHostIO {
             _handle: i32,
             _addr: &[u8],
             _port: u16,
+            _: crate::socket::PeerCred,
         ) -> Result<(), Errno> {
             Err(Errno::ECONNREFUSED)
         }
@@ -45380,7 +44670,7 @@ impl HostIO for NetMock {
                 }
                 Ok(b.len())
             }
-            fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16) -> Result<(), Errno> {
+            fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16, _: crate::socket::PeerCred) -> Result<(), Errno> {
                 Ok(())
             }
             fn host_net_connect_status(&mut self, _h: i32) -> Result<(), Errno> {
@@ -50073,7 +49363,7 @@ impl HostIO for NetMock {
         // the dequeue (sigsuspend_saved_mask pattern), and the EAGAIN park
         // must keep the swapped mask so the host sees it deliverable.
         use wasm_posix_shared::signal::SIGCHLD;
-        let mut proc = Process::new(1);
+        let mut proc = Process::new(100);
         let mut host = MockHostIO::new();
 
         let (read_fd, _write_fd) = sys_pipe(&mut proc).unwrap();
@@ -50165,6 +49455,71 @@ impl HostIO for NetMock {
         assert_eq!(datas, vec![0x1111_2222, 0x3333_4444]);
         // No event may carry a zero/NULL data payload.
         assert!(events.iter().all(|e| e.1 != 0));
+    }
+
+    #[test]
+    fn epoll_copyout_delivers_one_shot_events_in_bounded_batches() {
+        use wasm_posix_shared::epoll::{EPOLLET, EPOLLIN, EPOLLONESHOT};
+
+        const COUNT: usize = 65;
+        const ADDRESS: usize = 16;
+        const STRIDE: usize = size_of::<wasm_posix_shared::WasmEpollEvent>();
+        const TAG: u64 = 0xfeed_abcd_0000_0000;
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        host.proc_memory = vec![0xaa; ADDRESS + COUNT * STRIDE];
+        let epfd = sys_epoll_create1(&mut proc, 0).unwrap();
+        for index in 0..COUNT {
+            let fd = sys_eventfd2(&mut proc, 1, 0).unwrap();
+            sys_epoll_ctl(
+                &mut proc,
+                epfd,
+                1,
+                fd,
+                EPOLLIN | EPOLLET | EPOLLONESHOT,
+                TAG + index as u64,
+            )
+            .unwrap();
+        }
+
+        let mut wait = |host: &mut MockHostIO, address: usize| {
+            crate::wait_epoll::Request::start(
+                &mut proc,
+                &mut [],
+                host,
+                GuestTask::wasm32(1, 1),
+                epfd,
+                address as u64,
+                COUNT as i32,
+                0,
+                0,
+                0,
+            )
+        };
+        assert!(matches!(wait(&mut host, ADDRESS + 1), Err(Errno::EFAULT)));
+        assert!(host.proc_write_calls.is_empty());
+        assert!(matches!(
+            wait(&mut host, ADDRESS),
+            Ok(ParkOutcome::Done(count)) if count == COUNT as i32
+        ));
+        let writes: Vec<_> = host
+            .proc_write_calls
+            .iter()
+            .map(|(_, address, bytes)| (*address, bytes.len()))
+            .collect();
+        assert_eq!(
+            writes,
+            [(ADDRESS as u64, 64 * STRIDE), ((ADDRESS + 64 * STRIDE) as u64, STRIDE)]
+        );
+        let mut data = Vec::new();
+        for record in host.proc_memory[ADDRESS..].chunks_exact(STRIDE) {
+            assert_eq!(u32::from_le_bytes(record[..4].try_into().unwrap()), EPOLLIN);
+            assert_eq!(record[4..8], [0; 4]);
+            data.push(u64::from_le_bytes(record[8..16].try_into().unwrap()));
+        }
+        data.sort_unstable();
+        assert_eq!(data, (TAG..TAG + COUNT as u64).collect::<Vec<_>>());
+        assert!(matches!(wait(&mut host, ADDRESS), Ok(ParkOutcome::Done(0))));
     }
 
     #[test]
@@ -51654,7 +51009,7 @@ impl HostIO for SymlinkMock {
                 }
                 Ok(b.len())
             }
-            fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16) -> Result<(), Errno> {
+            fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16, _: crate::socket::PeerCred) -> Result<(), Errno> {
                 Ok(())
             }
             fn host_net_connect_status(&mut self, _h: i32) -> Result<(), Errno> {
@@ -51860,7 +51215,7 @@ impl HostIO for LoopMock {
                 }
                 Ok(b.len())
             }
-            fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16) -> Result<(), Errno> {
+            fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16, _: crate::socket::PeerCred) -> Result<(), Errno> {
                 Ok(())
             }
             fn host_net_connect_status(&mut self, _h: i32) -> Result<(), Errno> {
@@ -52063,7 +51418,7 @@ impl HostIO for RelSymlinkMock {
                 }
                 Ok(b.len())
             }
-            fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16) -> Result<(), Errno> {
+            fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16, _: crate::socket::PeerCred) -> Result<(), Errno> {
                 Ok(())
             }
             fn host_net_connect_status(&mut self, _h: i32) -> Result<(), Errno> {
@@ -52212,13 +51567,7 @@ impl HostIO for RelSymlinkMock {
 
     #[test]
     fn test_sysinfo() {
-        let info = sys_sysinfo();
-        assert_eq!(info.uptime, 1);
-        assert_eq!(info.loads, [0; 3]);
-        assert_eq!(info.totalram, 512 * 1024 * 1024);
-        assert_eq!(info.freeram, 256 * 1024 * 1024);
-        assert_eq!(info.procs, 1);
-        assert_eq!(info.mem_unit, 1);
+        assert_eq!(sys_sysinfo(), Err(Errno::ENOSYS));
     }
 
     #[test]
@@ -52363,6 +51712,116 @@ impl HostIO for RelSymlinkMock {
         let n = sys_read(&mut proc, &mut host, dst, &mut buf).unwrap();
         assert_eq!(n, 5);
         assert_eq!(&buf[..5], b"hello");
+    }
+
+    /// Run sendfile, copy_file_range or splice with the input's own cursor.
+    fn cursor_transfer(
+        proc: &mut Process,
+        host: &mut MockHostIO,
+        operation: usize,
+        input: i32,
+        output: i32,
+        len: usize,
+    ) -> Result<usize, Errno> {
+        match operation {
+            0 => sys_sendfile(proc, host, output, input, -1, len),
+            1 => sys_copy_file_range(proc, host, input, None, output, None, len),
+            _ => sys_splice(proc, host, input, None, output, None, len, 0),
+        }
+    }
+
+    #[test]
+    fn transfer_to_full_pipe_leaves_refused_input_unread() {
+        use crate::pipe::PIPE_BUF;
+        let data: Vec<u8> = (0..2 * PIPE_BUF).map(|i| (i % 251) as u8).collect();
+        for operation in 0..3 {
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            let source = sys_memfd_create(&mut proc, b"transfer-source", 0).unwrap();
+            assert_eq!(sys_write(&mut proc, &mut host, source, &data), Ok(data.len()));
+            sys_lseek(&mut proc, &mut host, source, 0, SEEK_SET).unwrap();
+            let (reader, writer) = sys_pipe(&mut proc).unwrap();
+            // Room for the first chunk and 3 bytes: the pipe refuses the
+            // second chunk whole, as a write of PIPE_BUF bytes is atomic.
+            let filler = vec![0xEE; DEFAULT_PIPE_CAPACITY - PIPE_BUF - 3];
+            assert_eq!(sys_write(&mut proc, &mut host, writer, &filler), Ok(filler.len()));
+
+            assert_eq!(
+                cursor_transfer(&mut proc, &mut host, operation, source, writer, data.len()),
+                Ok(PIPE_BUF),
+            );
+            assert_eq!(sys_lseek(&mut proc, &mut host, source, 0, SEEK_CUR), Ok(PIPE_BUF as i64));
+            assert_eq!(
+                cursor_transfer(&mut proc, &mut host, operation, source, writer, data.len()),
+                Err(Errno::EAGAIN),
+            );
+            assert_eq!(sys_lseek(&mut proc, &mut host, source, 0, SEEK_CUR), Ok(PIPE_BUF as i64));
+
+            let mut drained = vec![0; DEFAULT_PIPE_CAPACITY];
+            let queued = filler.len() + PIPE_BUF;
+            assert_eq!(sys_read(&mut proc, &mut host, reader, &mut drained), Ok(queued));
+            assert_eq!(&drained[filler.len()..queued], &data[..PIPE_BUF]);
+            assert_eq!(
+                cursor_transfer(&mut proc, &mut host, operation, source, writer, data.len()),
+                Ok(PIPE_BUF),
+            );
+            assert_eq!(sys_read(&mut proc, &mut host, reader, &mut drained), Ok(PIPE_BUF));
+            assert_eq!(&drained[..PIPE_BUF], &data[PIPE_BUF..]);
+            for fd in [source, reader, writer] {
+                sys_close(&mut proc, &mut host, fd).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn pipe_to_full_pipe_transfer_keeps_refused_bytes_queued() {
+        for operation in 0..3 {
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            let (source_reader, source_writer) = sys_pipe(&mut proc).unwrap();
+            assert_eq!(sys_write(&mut proc, &mut host, source_writer, b"queued"), Ok(6));
+            let (reader, writer) = sys_pipe(&mut proc).unwrap();
+            let filler = vec![0xEE; DEFAULT_PIPE_CAPACITY - 3];
+            assert_eq!(sys_write(&mut proc, &mut host, writer, &filler), Ok(filler.len()));
+
+            assert_eq!(
+                cursor_transfer(&mut proc, &mut host, operation, source_reader, writer, 6),
+                Err(Errno::EAGAIN),
+            );
+            let mut drained = vec![0; DEFAULT_PIPE_CAPACITY];
+            assert_eq!(sys_read(&mut proc, &mut host, reader, &mut drained), Ok(filler.len()));
+            assert_eq!(
+                cursor_transfer(&mut proc, &mut host, operation, source_reader, writer, 6),
+                Ok(6),
+            );
+            assert_eq!(sys_read(&mut proc, &mut host, reader, &mut drained), Ok(6));
+            assert_eq!(&drained[..6], b"queued");
+            for fd in [source_reader, source_writer, reader, writer] {
+                sys_close(&mut proc, &mut host, fd).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn transfer_from_failed_pipe_reports_its_error_not_eof() {
+        for operation in 0..3 {
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            let (source_reader, source_writer) = sys_pipe(&mut proc).unwrap();
+            let source_ofd = resolve_io_ofd(&proc, source_reader).unwrap();
+            let pipe_idx = (-(proc.ofd_table.get(source_ofd).unwrap().host_handle + 1)) as usize;
+            unsafe { crate::pipe::global_pipe_table().get_mut(pipe_idx) }
+                .unwrap()
+                .fail_reads_after_buffered(Errno::EIO);
+            let output = sys_memfd_create(&mut proc, b"transfer-output", 0).unwrap();
+            assert_eq!(
+                cursor_transfer(&mut proc, &mut host, operation, source_reader, output, 6),
+                Err(Errno::EIO),
+            );
+            for fd in [source_reader, source_writer, output] {
+                sys_close(&mut proc, &mut host, fd).unwrap();
+            }
+        }
     }
 
     #[test]
@@ -52569,13 +52028,99 @@ impl HostIO for RelSymlinkMock {
     }
 
     #[test]
+    fn psync_anonymous_keys_follow_split_and_move_but_not_replacement() {
+        use wasm_posix_shared::mmap::*;
+
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let page = 0x10000;
+        let flags = MAP_SHARED | MAP_ANONYMOUS;
+        let prot = PROT_READ | PROT_WRITE;
+        let base = sys_mmap(&mut proc, &mut host, 0, 3 * page, prot, flags, -1, 0).unwrap();
+        let tail = base + 2 * page;
+        let key = proc.memory.psync_mapping_key(tail + 8);
+        assert!(matches!(key, crate::memory::PsyncKey::Anonymous { offset, .. } if offset == (2 * page + 8) as u64));
+        sys_munmap(&mut proc, &mut host, base + page, page).unwrap();
+        assert_eq!(proc.memory.psync_mapping_key(tail + 8), key);
+
+        let moved = sys_mremap(&mut proc, &mut host, tail, page, page, 3, base + 4 * page).unwrap();
+        assert_eq!(proc.memory.psync_mapping_key(moved + 8), key);
+        assert_ne!(proc.memory.psync_mapping_key(tail + 8), key);
+        sys_mmap(&mut proc, &mut host, moved, page, prot, flags | MAP_FIXED, -1, 0).unwrap();
+        assert_ne!(proc.memory.psync_mapping_key(moved + 8), key);
+    }
+
+    #[test]
+    fn psync_kernel_file_keys_follow_offsets_and_survive_descriptor_close() {
+        use wasm_posix_shared::mmap::*;
+
+        let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let fd = sys_open(&mut proc, &mut host, b"/tmp/psync-file-keys", O_CREAT | O_RDWR, 0o600).unwrap();
+        let page = 0x10000;
+        let prot = PROT_READ | PROT_WRITE;
+        let a = sys_mmap(&mut proc, &mut host, 0, 2 * page, prot, MAP_SHARED, fd, 0).unwrap();
+        let b = sys_mmap(&mut proc, &mut host, 0, page, prot, MAP_SHARED, fd, page as i64).unwrap();
+        sys_close(&mut proc, &mut host, fd).unwrap();
+        let key = proc.memory.psync_mapping_key(a + page + 8);
+        assert!(matches!(key, crate::memory::PsyncKey::File { offset, .. } if offset == (page + 8) as u64));
+        assert_eq!(proc.memory.psync_mapping_key(b + 8), key);
+        assert_ne!(proc.memory.psync_mapping_key(a + 8), key);
+    }
+
+    #[test]
+    fn psync_host_identity_hold_survives_close_and_unmap() {
+        use wasm_posix_shared::mmap::*;
+
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let fd = sys_open(&mut proc, &mut host, b"/psync-mounted-file", O_CREAT | O_RDWR, 0o600).unwrap();
+        let index = proc.fd_table.get(fd).unwrap().ofd_ref.0;
+        let handle = proc.ofd_table.get(index).unwrap().host_handle;
+        let page = 0x10000;
+        let addr = sys_mmap(&mut proc, &mut host, 0, page, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0).unwrap();
+        let file = proc.memory.mappings()[0].file.as_ref().unwrap();
+        let Some(crate::memory::PsyncFileBacking::Host(inode)) = &file.psync_backing else {
+            panic!("host mapping did not retain its native inode");
+        };
+        let inode = inode.clone();
+        assert!(matches!(proc.memory.psync_mapping_key(addr), crate::memory::PsyncKey::HostFile { .. }));
+
+        sys_close(&mut proc, &mut host, fd).unwrap();
+        assert!(!host.closed_handles.contains(&handle));
+        sys_munmap(&mut proc, &mut host, addr, page).unwrap();
+        crate::private_mapping::drain_releases(&mut host).unwrap();
+        assert!(!host.closed_handles.contains(&handle));
+        drop(inode);
+        crate::private_mapping::drain_releases(&mut host).unwrap();
+        assert_eq!(host.closed_handles.iter().filter(|&&closed| closed == handle).count(), 1);
+    }
+
+    #[test]
+    fn psync_exec_replaces_private_identity_and_discards_mappings() {
+        use wasm_posix_shared::mmap::*;
+
+        let mut proc = Process::new(1);
+        proc.psync_admitted = true;
+        let mut host = MockHostIO::new();
+        let shared = proc.memory.mmap_anonymous(0, 0x10000, PROT_READ, MAP_SHARED | MAP_ANONYMOUS);
+        let private = proc.memory.psync_mapping_key(0x20000);
+        let shared_key = proc.memory.psync_mapping_key(shared);
+        commit_exec_state(&mut proc, &mut host, 1).unwrap();
+        assert!(!proc.psync_admitted);
+        assert_ne!(proc.memory.psync_mapping_key(0x20000), private);
+        assert_ne!(proc.memory.psync_mapping_key(shared), shared_key);
+    }
+
+    #[test]
     fn test_mremap_does_not_grow_a_private_file_mapping() {
         use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ};
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let page = 0x10000;
         let addr = proc.memory.mmap_anonymous(0, 2 * page, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS);
-        let file = alloc::rc::Rc::new(crate::memory::MappingFile { dev: 1, ino: 2, name: b"/f".to_vec() });
+        let file = alloc::rc::Rc::new(crate::memory::MappingFile { dev: 1, ino: 2, name: b"/f".to_vec(), group_shared: None, private_source: None, psync_backing: None });
         assert!(proc.memory.set_mapping_file(addr, 0, file));
         assert_eq!(sys_mremap(&mut proc, &mut host, addr, 2 * page, 3 * page, 1, 0), Err(Errno::EFAULT));
         assert_eq!(proc.memory.mappings()[0].len, 2 * page);
@@ -52626,7 +52171,7 @@ impl HostIO for RelSymlinkMock {
         let shared = proc.memory.mmap_anonymous(3 * page, page, rw, MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED);
         let file = proc.memory.mmap_anonymous(4 * page, page, rw, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED);
         assert_eq!((private, shared, file), (page, 3 * page, 4 * page));
-        let name = alloc::rc::Rc::new(crate::memory::MappingFile { dev: 1, ino: 2, name: b"/f".to_vec() });
+        let name = alloc::rc::Rc::new(crate::memory::MappingFile { dev: 1, ino: 2, name: b"/f".to_vec(), group_shared: None, private_source: None, psync_backing: None });
         assert!(proc.memory.set_mapping_file(file, 0, name));
 
         // A private file mapping cannot be reread: refused, nothing changes.
@@ -54202,7 +53747,7 @@ impl HostIO for RelSymlinkMock {
     }
 
     #[test]
-    fn open_dsp_accepts_playback_modes_rejects_capture_and_is_exclusive() {
+    fn open_dsp_accepts_playback_modes_rejects_capture_and_gives_each_open_a_stream() {
         let _g = TEST_AUDIO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::audio::reset_for_test();
 
@@ -54218,24 +53763,16 @@ impl HostIO for RelSymlinkMock {
 
         let fd1 = sys_open(&mut proc1, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
 
-        // Exclusive per open description: while held, any second open — even a
-        // valid playback mode — is EBUSY (the access-mode check passes for
-        // O_RDWR, so exclusivity is what rejects it here).
-        assert_eq!(
-            sys_open(&mut proc2, &mut host, b"/dev/dsp", O_WRONLY, 0),
-            Err(Errno::EBUSY)
-        );
-        assert_eq!(
-            sys_open(&mut proc2, &mut host, b"/dev/dsp", O_RDWR, 0),
-            Err(Errno::EBUSY)
-        );
-
+        // Each open is its own virtual channel, so another program's open
+        // succeeds while the first is held. The standard OSS O_RDWR open
+        // (what pcaudiolib/espeak use) opens read-write but only writes PCM.
+        let fd2 = sys_open(&mut proc2, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
+        let fd3 = sys_open(&mut proc2, &mut host, b"/dev/dsp", O_RDWR, 0).unwrap();
+        assert_eq!(crate::audio::owned_streams_for_test(), 3);
         sys_close(&mut proc1, &mut host, fd1).unwrap();
-
-        // Once free, the standard OSS O_RDWR open (what pcaudiolib/espeak use)
-        // succeeds — it opens read-write but only writes PCM.
-        let fd2 = sys_open(&mut proc2, &mut host, b"/dev/dsp", O_RDWR, 0).unwrap();
         sys_close(&mut proc2, &mut host, fd2).unwrap();
+        sys_close(&mut proc2, &mut host, fd3).unwrap();
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
     }
 
     #[test]
@@ -54288,18 +53825,16 @@ impl HostIO for RelSymlinkMock {
 
         sys_close(table.get_mut(child).unwrap(), &mut host, fd).unwrap();
         let mut contender = Process::new(980_102);
-        assert_eq!(
-            sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0),
-            Err(Errno::EBUSY)
-        );
+        assert_eq!(crate::audio::owned_streams_for_test(), 1);
         sys_close(table.get_mut(parent).unwrap(), &mut host, fd).unwrap();
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
         let contender_fd =
             sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
         sys_close(&mut contender, &mut host, contender_fd).unwrap();
     }
 
     #[test]
-    fn duplicated_dsp_descriptor_keeps_one_ofd_and_exclusive_owner() {
+    fn duplicated_dsp_descriptor_keeps_one_ofd_and_one_stream() {
         let _g = TEST_AUDIO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::audio::reset_for_test();
         let mut owner = Process::new(1);
@@ -54309,11 +53844,10 @@ impl HostIO for RelSymlinkMock {
         let fd = sys_open(&mut owner, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
         let alias = sys_dup(&mut owner, fd).unwrap();
         sys_close(&mut owner, &mut host, fd).unwrap();
-        assert_eq!(
-            sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0),
-            Err(Errno::EBUSY)
-        );
+        assert_eq!(crate::audio::owned_streams_for_test(), 1);
         sys_close(&mut owner, &mut host, alias).unwrap();
+
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
 
         let contender_fd =
             sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
@@ -54334,11 +53868,10 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(sys_dup2(&mut owner, &mut host, replaced_fd, replaced_fd), Ok(replaced_fd));
 
         sys_close(&mut owner, &mut host, dsp_fd).unwrap();
-        assert_eq!(
-            sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0),
-            Err(Errno::EBUSY)
-        );
+        assert_eq!(crate::audio::owned_streams_for_test(), 1);
         sys_close(&mut owner, &mut host, replaced_fd).unwrap();
+
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
 
         let contender_fd =
             sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
@@ -54358,10 +53891,7 @@ impl HostIO for RelSymlinkMock {
         commit_exec_state(&mut owner, &mut host, pid).unwrap();
         assert!(owner.fd_table.get(fd).is_ok());
         assert_eq!(sys_write(&mut owner, &mut host, fd, &[1; 4]), Ok(4));
-        assert_eq!(
-            sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0),
-            Err(Errno::EBUSY)
-        );
+        assert_eq!(crate::audio::owned_streams_for_test(), 1);
 
         crate::audio::reset_stream(
             owner
@@ -54372,6 +53902,7 @@ impl HostIO for RelSymlinkMock {
         )
         .unwrap();
         sys_close(&mut owner, &mut host, fd).unwrap();
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
         let contender_fd =
             sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
         sys_close(&mut contender, &mut host, contender_fd).unwrap();
@@ -54398,10 +53929,7 @@ impl HostIO for RelSymlinkMock {
 
         sys_exit(table.get_mut(child).unwrap(), &mut host, 0);
         let mut contender = Process::new(980_202);
-        assert_eq!(
-            sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0),
-            Err(Errno::EBUSY)
-        );
+        assert_eq!(crate::audio::owned_streams_for_test(), 1);
         assert_eq!(
             sys_write(table.get_mut(parent).unwrap(), &mut host, fd, &[7; 4]),
             Ok(4)
@@ -54426,6 +53954,8 @@ impl HostIO for RelSymlinkMock {
         )
         .unwrap();
         sys_close(table.get_mut(parent).unwrap(), &mut host, fd).unwrap();
+
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
 
         let contender_fd =
             sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
@@ -54491,7 +54021,7 @@ impl HostIO for RelSymlinkMock {
     }
 
     #[test]
-    fn exec_cloexec_and_process_exit_leave_pcm_tail_to_the_audio_clock() {
+    fn exec_cloexec_and_process_exit_leave_pcm_tail_playing_without_holding_the_device() {
         let _g = TEST_AUDIO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut host = MockHostIO::new();
 
@@ -54510,14 +54040,14 @@ impl HostIO for RelSymlinkMock {
         commit_exec_state(&mut exec_owner, &mut host, exec_pid).unwrap();
         assert!(exec_owner.fd_table.get(exec_fd).is_err());
 
+        // The orphaned tail stays queued for the audio clock, but it is its
+        // own stream: another program can open the device immediately.
+        assert_eq!(crate::audio::pending_bytes(), 8);
         let mut contender = Process::new(11);
-        assert_eq!(
-            sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0),
-            Err(Errno::EBUSY)
-        );
-        assert_eq!(crate::audio::drain_into(&mut [0; 8]), 8);
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
         let reopened =
             sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
+        assert_eq!(crate::audio::drain_into(&mut [0; 8]), 8);
         sys_close(&mut contender, &mut host, reopened).unwrap();
 
         crate::audio::reset_for_test();
@@ -54528,18 +54058,8 @@ impl HostIO for RelSymlinkMock {
         sys_exit(&mut exit_owner, &mut host, 0);
         assert!(exit_owner.fd_table.get(exit_fd).is_err());
 
+        assert_eq!(crate::audio::pending_bytes(), 8);
         let mut exit_contender = Process::new(21);
-        assert_eq!(
-            sys_open(
-                &mut exit_contender,
-                &mut host,
-                b"/dev/dsp",
-                O_WRONLY,
-                0,
-            ),
-            Err(Errno::EBUSY)
-        );
-        assert_eq!(crate::audio::drain_into(&mut [0; 8]), 8);
         let reopened = sys_open(
             &mut exit_contender,
             &mut host,
@@ -54548,6 +54068,7 @@ impl HostIO for RelSymlinkMock {
             0,
         )
         .unwrap();
+        assert_eq!(crate::audio::drain_into(&mut [0; 8]), 8);
         sys_close(&mut exit_contender, &mut host, reopened).unwrap();
     }
 
@@ -54753,6 +54274,8 @@ impl HostIO for RelSymlinkMock {
         );
         assert_eq!(crate::audio::pending_bytes(), 0);
 
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
+
         let contender_fd =
             sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
         assert_eq!(
@@ -54791,6 +54314,7 @@ impl HostIO for RelSymlinkMock {
         );
 
         sys_close(&mut owner, &mut host, fd).unwrap();
+        assert_eq!(crate::audio::owned_streams_for_test(), 0);
         let contender_fd =
             sys_open(&mut contender, &mut host, b"/dev/dsp", O_WRONLY, 0).unwrap();
         sys_close(&mut contender, &mut host, contender_fd).unwrap();
@@ -55374,7 +54898,7 @@ impl HostIO for RelSymlinkMock {
         }
     }
 
-    fn kms_ioctl<T: Copy>(
+    pub(crate) fn kms_ioctl<T: Copy>(
         proc: &mut Process,
         host: &mut MockHostIO,
         fd: i32,
@@ -55387,7 +54911,7 @@ impl HostIO for RelSymlinkMock {
         Ok(unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const T) })
     }
 
-    fn kms_master_card0(proc: &mut Process, host: &mut MockHostIO) -> i32 {
+    pub(crate) fn kms_master_card0(proc: &mut Process, host: &mut MockHostIO) -> i32 {
         let fd = sys_open(proc, host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
         let mut buf = [0u8; 16];
         sys_ioctl(proc, host, fd, wasm_posix_shared::dri::DRM_IOCTL_SET_MASTER, &mut buf).unwrap();
@@ -55396,7 +54920,7 @@ impl HostIO for RelSymlinkMock {
 
     const KMS_TEST_CONNECTORS_PTR: u32 = 0x1000;
 
-    fn kms_modeset(host: &mut MockHostIO, fb_id: u32) -> wasm_posix_shared::dri::WpkDrmModeGetCrtc {
+    pub(crate) fn kms_modeset(host: &mut MockHostIO, fb_id: u32) -> wasm_posix_shared::dri::WpkDrmModeGetCrtc {
         use crate::dri::kms;
         use wasm_posix_shared::dri::*;
         let at = KMS_TEST_CONNECTORS_PTR as usize;
@@ -55414,7 +54938,7 @@ impl HostIO for RelSymlinkMock {
 
     /// The connector's 640x480 mode (the mock host reports no preferred
     /// mode, so it comes first).
-    fn kms_test_mode() -> wasm_posix_shared::dri::WpkDrmModeModeinfo {
+    pub(crate) fn kms_test_mode() -> wasm_posix_shared::dri::WpkDrmModeModeinfo {
         let mode = crate::dri::modes::connector_modes(Default::default())[0];
         assert_eq!((mode.hdisplay, mode.vdisplay), (640, 480));
         mode
@@ -55582,7 +55106,6 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETPLANE,
             WpkDrmModeSetPlane { plane_id: kms::CURSOR_PLANE_ID,
                 ..Default::default() }).map(|_| ()), Err(Errno::ENOENT));
-        assert!(host.cursor_calls.is_empty());
         sys_close(&mut proc, &mut host, fd).unwrap();
     }
 
@@ -55679,8 +55202,7 @@ impl HostIO for RelSymlinkMock {
             WpkDrmModeCursor { flags: DRM_MODE_CURSOR_MOVE, crtc_id: kms::CRTC_ID,
                 x: 10, y: -20, ..Default::default() }).unwrap();
         assert_eq!(kms_cursor_plane(&mut proc, &mut host, fd).fb_id, internal.fb_id);
-        assert_eq!(host.cursor_calls.last().unwrap().4, 10);
-        assert_eq!(host.cursor_calls.last().unwrap().5, -20);
+        assert_eq!(crate::dri::atomic::presented_cursor().1, (10, -20));
         sys_close(&mut proc, &mut host, fd).unwrap();
         // The internal legacy cursor fb belongs to the plane, not to the
         // closed file (Linux removes only the file's own fbs), so the
@@ -55689,68 +55211,6 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(kms::cursor_plane().unwrap().fb_id, internal.fb_id);
     }
 
-    #[test]
-    fn kms_rendered_gpu_cursor_survives_getfb_close_and_primary_flip() {
-        use crate::dri::kms;
-        use wasm_posix_shared::dri::*;
-        let _master = crate::dri::master::lock_for_test();
-        let _bo = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        kms::reset_for_test();
-        let mut proc = Process::new(1); let mut host = MockHostIO::new();
-        host.cursor_supported = true;
-        let fd = kms_master_card0(&mut proc, &mut host);
-        // The generic GBM modifier allocator used by a compositor's cursor
-        // swapchain allocates rendered GPU storage, without a CURSOR hint.
-        let created = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_CREATE_GPU_BO,
-            WpkDrmGpuBoCreate { width: 64, height: 64,
-                format: DRM_FORMAT_ARGB8888, usage: 5 }).unwrap();
-        let mut request = WpkDrmModeFbCmd2 { width: 64, height: 64,
-            pixel_format: DRM_FORMAT_ARGB8888, ..Default::default() };
-        request.handles[0] = created.format; request.pitches[0] = created.usage;
-        let fb = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_ADDFB2, request).unwrap();
-        let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        let bo = *dri_state(&proc, ofd).unwrap().gem.borrow().handles.get(&created.format).unwrap();
-        let acquired = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETFB,
-            WpkDrmModeFbCmd { fb_id: fb.fb_id, ..Default::default() }).unwrap();
-        let before = bo_refcount(bo);
-        assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CURSOR,
-            WpkDrmModeCursor { flags: DRM_MODE_CURSOR_BO, crtc_id: kms::CRTC_ID,
-                width: 63, height: acquired.height, handle: acquired.handle,
-                ..Default::default() }).map(|_| ()), Err(Errno::EINVAL));
-        assert_eq!(bo_refcount(bo), before);
-        kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CURSOR,
-            WpkDrmModeCursor { flags: DRM_MODE_CURSOR_BO, crtc_id: kms::CRTC_ID,
-                width: acquired.width, height: acquired.height,
-                handle: acquired.handle, ..Default::default() }).unwrap();
-        let plane = WpkDrmModeSetPlane { plane_id: kms::CURSOR_PLANE_ID,
-            crtc_id: kms::CRTC_ID, fb_id: fb.fb_id, crtc_w: 64, crtc_h: 64,
-            src_w: 64 << 16, src_h: 64 << 16, ..Default::default() };
-        // A source outside the fb: drm_atomic_plane_check's ENOSPC.
-        assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETPLANE,
-            WpkDrmModeSetPlane { src_x: 1, ..plane }).map(|_| ()), Err(Errno::ENOSPC));
-        assert_eq!(bo_refcount(bo), Some(4));
-        kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETPLANE, plane).unwrap();
-        for handle in [created.format, acquired.handle] {
-            kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_GEM_CLOSE,
-                WpkDrmGemClose { handle, pad: 0 }).unwrap();
-        }
-        assert_eq!(bo_refcount(bo), Some(2)); // framebuffer + cursor
-        kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CURSOR,
-            WpkDrmModeCursor { flags: DRM_MODE_CURSOR_MOVE, crtc_id: kms::CRTC_ID,
-                x: -2, y: 7, ..Default::default() }).unwrap();
-        // A primary flip on the enabled CRTC leaves the cursor plane alone.
-        let (shown, _) = kms_dumb_fb(&mut proc, &mut host, fd);
-        let (next, _) = kms_dumb_fb(&mut proc, &mut host, fd);
-        kms_scan_out(&mut proc, &mut host, fd, shown);
-        kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_PAGE_FLIP,
-            WpkDrmModeCrtcPageFlip { crtc_id: kms::CRTC_ID, fb_id: next,
-                flags: 1, ..Default::default() }).unwrap();
-        assert_eq!(kms::crtc_fb(), next);
-        assert_eq!(kms::cursor_plane().unwrap().fb.unwrap().bo_id, bo);
-        sys_close(&mut proc, &mut host, fd).unwrap();
-        assert_eq!(bo_refcount(bo), None);
-        kms::reset_for_test();
-    }
 
     #[test]
     fn kms_getfb_is_device_wide_but_mutations_remain_creator_owned() {
@@ -55838,10 +55298,10 @@ impl HostIO for RelSymlinkMock {
         let (padded, _, padded_bo) = kms_cursor_fb(&mut proc, &mut host, fd, 60, 63, 0);
         invalid.push((WpkDrmModeSetPlane { fb_id: padded, crtc_w: 60, crtc_h: 63,
             src_w: 60 << 16, src_h: 63 << 16, ..set }, Errno::EINVAL));
-        let effects = host.cursor_calls.len();
+        let presented = crate::dri::atomic::presented_cursor();
         for (request, errno) in invalid {
             assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETPLANE, request).map(|_| ()), Err(errno));
-            assert_eq!(host.cursor_calls.len(), effects);
+            assert_eq!(crate::dri::atomic::presented_cursor(), presented);
             assert_eq!(kms_cursor_plane(&mut proc, &mut host, fd).fb_id, valid);
             assert_eq!(bo_refcount(bo), Some(3));
             assert_eq!(bo_refcount(padded_bo), Some(2));
@@ -55871,22 +55331,16 @@ impl HostIO for RelSymlinkMock {
         for fb_id in [first, second] {
             kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETPLANE,
                 WpkDrmModeSetPlane { fb_id, ..set }).unwrap();
-            let record = host.cursor_records.last().unwrap();
-            assert_eq!(record[2], bo, "same actual backing BO");
-            assert_eq!(record[9], fb_id, "ordinary producer must preserve actual framebuffer identity");
+            let ((presented_fb, presented_bo, ..), _) = crate::dri::atomic::presented_cursor();
+            assert_eq!(presented_bo, bo, "same actual backing BO");
+            assert_eq!(presented_fb, fb_id, "ordinary producer must preserve actual framebuffer identity");
         }
         let deferred = collect_cursor_framebuffer_release(second).unwrap();
         assert!(deferred.iter().any(|effect| matches!(effect,
             DriReleaseEffect::HideCursor {fb_id} if *fb_id == second)));
-        // The ordinary callback already drained the image record. Collection
-        // clears authoritative Rust state before any deferred host effects;
-        // the normal serializer must still replace its cached old image.
-        let plane = kms::cursor_plane().unwrap();
-        let mut out = [0xa5; wasm_posix_shared::kms_cursor::RECORD_BYTES];
-        assert_eq!(host.cursor_transport.read_into(plane.fb_id, plane.x, plane.y, &mut out), Ok(40));
-        assert_eq!(u32::from_le_bytes(out[8..12].try_into().unwrap()), 0);
-        assert_eq!(u32::from_le_bytes(out[36..40].try_into().unwrap()), 0);
-        assert_eq!(host.cursor_transport.read_into(plane.fb_id, plane.x, plane.y, &mut out), Ok(0));
+        // Collection clears authoritative Rust state before any deferred
+        // host effects: the plane no longer presents the old image.
+        assert_eq!(crate::dri::atomic::presented_cursor().0, (0, 0, 0, 0, 0, 0));
         apply_dri_release_effects(proc.pid as i32, deferred, &mut host);
         sys_close(&mut proc, &mut host, fd).unwrap();
     }
@@ -55916,10 +55370,9 @@ impl HostIO for RelSymlinkMock {
             }
             kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETPLANE,
                 WpkDrmModeSetPlane { fb_id: second, ..set }).unwrap();
-            let calls = host.cursor_calls.len();
             apply_dri_release_effects(proc.pid as i32, deferred, &mut host);
-            assert_eq!(host.cursor_calls.len(), calls, "old cleanup must not hide the new actual image");
-            assert_eq!(kms_cursor_plane(&mut proc, &mut host, fd).fb_id, second);
+            assert_eq!(kms_cursor_plane(&mut proc, &mut host, fd).fb_id, second,
+                "old cleanup must not hide the new actual image");
             assert_eq!(bo_refcount(second_bo), Some(3));
         }
         sys_close(&mut proc, &mut host, fd).unwrap();
@@ -55955,6 +55408,8 @@ impl HostIO for RelSymlinkMock {
         let _master = crate::dri::master::lock_for_test();
         let _bo = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         for gpu in [false, true] {
+            // A GPU bo is a kgpu bo, which only a kgpu display machine has.
+            let _display = gpu.then(crate::dri::kgpu::DisplayGuard::on);
             let mut proc = Process::new(1);
             let mut host = MockHostIO::new();
             let fd = kms_master_card0(&mut proc, &mut host);
@@ -56373,7 +55828,7 @@ impl HostIO for RelSymlinkMock {
         let at = KMS_TEST_CONNECTORS_PTR as usize;
         host.proc_memory[at..at + 4].copy_from_slice(&(kms::CONNECTOR_ID + 1).to_le_bytes());
         assert_eq!(setcrtc(&mut proc, &mut host, valid), Err(Errno::ENOENT));
-        assert!(host.kms_set_fb_calls.is_empty());
+        assert_eq!(crate::dri::atomic::presented_primary().0, 0);
         kms::reset_for_test();
     }
 
@@ -56537,169 +55992,23 @@ impl HostIO for RelSymlinkMock {
         );
     }
 
-    #[test]
-    fn dri_ioctl_create_gpu_bo_returns_handle_stride_and_calls_host() {
-        use wasm_posix_shared::dri::*;
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
 
-        // width/height in; format/usage passed through to the host.
-        let req = WpkDrmGpuBoCreate {
-            width: 64,
-            height: 32,
-            format: 0x3432_5258, // DRM_FORMAT_XRGB8888
-            usage: 0x5,          // GBM_BO_USE_SCANOUT|RENDERING
-        };
-        let mut buf = [0u8; core::mem::size_of::<WpkDrmGpuBoCreate>()];
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmGpuBoCreate, req) };
-        sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_CREATE_GPU_BO, &mut buf).unwrap();
 
-        let out: WpkDrmGpuBoCreate =
-            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const WpkDrmGpuBoCreate) };
-        assert_eq!(out.width, 64, "width echoed unchanged");
-        assert_eq!(out.height, 32, "height echoed unchanged");
-        assert_eq!(out.format, 1, "format slot becomes the out handle");
-        assert_eq!(out.usage, 64 * 4, "usage slot becomes the out stride (bytes)");
 
-        // The host received one gpu-bo-create with the original
-        // format/usage and the registry's bo id.
-        assert_eq!(host.gbm_gpu_bo_create_calls.len(), 1);
-        let (cpid, _bo, cw, ch, cfmt, cusage) = host.gbm_gpu_bo_create_calls[0];
-        assert_eq!((cpid, cw, ch, cfmt, cusage), (1, 64, 32, 0x3432_5258, 0x5));
-    }
 
-    #[test]
-    fn dri_ioctl_create_gpu_bo_rejects_zero_dims() {
-        use wasm_posix_shared::dri::*;
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-
-        for (w, h) in [(0u32, 32u32), (64, 0)] {
-            let req = WpkDrmGpuBoCreate { width: w, height: h, format: DRM_FORMAT_XRGB8888, usage: 0 };
-            let mut buf = [0u8; core::mem::size_of::<WpkDrmGpuBoCreate>()];
-            unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmGpuBoCreate, req) };
-            assert_eq!(
-                sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_CREATE_GPU_BO, &mut buf)
-                    .unwrap_err(),
-                Errno::EINVAL
-            );
-        }
-        assert!(host.gbm_gpu_bo_create_calls.is_empty(), "no host call on reject");
-    }
-
-    #[test]
-    fn dri_ioctl_create_gpu_bo_strides_by_format_and_rejects_formats_without_storage() {
-        use wasm_posix_shared::dri::*;
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        // 5 pixels wide: rows round up to 4 bytes, as dumb buffers do.
-        for (format, stride) in [(DRM_FORMAT_R8, 8), (DRM_FORMAT_GR88, 12), (DRM_FORMAT_RGB565, 12),
-            (DRM_FORMAT_ABGR8888, 20), (DRM_FORMAT_XRGB2101010, 20), (DRM_FORMAT_ABGR16161616F, 40)] {
-            let req = WpkDrmGpuBoCreate { width: 5, height: 3, format, usage: 0x4 };
-            let mut buf = [0u8; core::mem::size_of::<WpkDrmGpuBoCreate>()];
-            unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmGpuBoCreate, req) };
-            sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_CREATE_GPU_BO, &mut buf).unwrap();
-            let out: WpkDrmGpuBoCreate =
-                unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const WpkDrmGpuBoCreate) };
-            assert_eq!(out.usage, stride, "stride of {format:#x}");
-            assert_eq!(host.gbm_gpu_bo_create_calls.last().unwrap().4, format);
-        }
-        let calls = host.gbm_gpu_bo_create_calls.len();
-        for format in [0, 0x3231564e /* NV12 */, 0x34324752 /* RGB888 */] {
-            let req = WpkDrmGpuBoCreate { width: 5, height: 3, format, usage: 0x4 };
-            let mut buf = [0u8; core::mem::size_of::<WpkDrmGpuBoCreate>()];
-            unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmGpuBoCreate, req) };
-            assert_eq!(sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_CREATE_GPU_BO, &mut buf)
-                .unwrap_err(), Errno::EINVAL, "{format:#x}");
-        }
-        assert_eq!(host.gbm_gpu_bo_create_calls.len(), calls, "no host call on reject");
-    }
-
-    #[test]
-    fn dri_ioctl_create_gpu_bo_rolls_back_on_host_failure() {
-        use wasm_posix_shared::dri::*;
-        let _g = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        host.gbm_gpu_bo_create_rc = -(Errno::ENOMEM as i32);
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-
-        let req = WpkDrmGpuBoCreate { width: 8, height: 8, format: DRM_FORMAT_XRGB8888, usage: 0 };
-        let mut buf = [0u8; core::mem::size_of::<WpkDrmGpuBoCreate>()];
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmGpuBoCreate, req) };
-        assert_eq!(
-            sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_CREATE_GPU_BO, &mut buf).unwrap_err(),
-            Errno::ENOMEM
-        );
-        // The registry allocation was rolled back — the bo id it would
-        // have used is now free, so the next alloc reclaims nothing stale
-        // (tombstone gap) but no live bo leaked.
-        assert!(
-            crate::dri::with_registry(|r| r.get(1).is_none()),
-            "failed gpu bo must be decref'd, not leaked"
-        );
-        // No per-fd handle was installed either.
-        let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        assert!(proc
-            .ofd_table
-            .get(ofd_idx)
-            .unwrap()
-            .dri()
-            .unwrap()
-            .gem.borrow().handles
-            .is_empty());
-    }
-
-    #[test]
-    fn dri_ioctl_check_bo_format_compares_a_gpu_bo_with_its_recorded_storage() {
-        use wasm_posix_shared::dri::*;
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let check = |proc: &mut Process, host: &mut MockHostIO, handle: u32, format: u32| {
-            let mut buf = [0u8; core::mem::size_of::<WpkDrmCheckBoFormat>()];
-            unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut _, WpkDrmCheckBoFormat { handle, format }); }
-            sys_ioctl(proc, host, fd, DRM_IOCTL_WPK_CHECK_BO_FORMAT, &mut buf)
-        };
-        let gpu = |proc: &mut Process, host: &mut MockHostIO, format: u32| {
-            let mut buf = [0u8; core::mem::size_of::<WpkDrmGpuBoCreate>()];
-            unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut _,
-                WpkDrmGpuBoCreate { width: 4, height: 4, format, usage: 0x4 }); }
-            sys_ioctl(proc, host, fd, DRM_IOCTL_WPK_CREATE_GPU_BO, &mut buf).unwrap();
-            u32::from_le_bytes(buf[8..12].try_into().unwrap())
-        };
-        // Same-size formats with different storage are not the same buffer.
-        let gr88 = gpu(&mut proc, &mut host, DRM_FORMAT_GR88);
-        assert_eq!(check(&mut proc, &mut host, gr88, DRM_FORMAT_GR88), Ok(()));
-        assert_eq!(check(&mut proc, &mut host, gr88, DRM_FORMAT_RGB565), Err(Errno::EINVAL));
-        let argb = gpu(&mut proc, &mut host, DRM_FORMAT_ARGB8888);
-        assert_eq!(check(&mut proc, &mut host, argb, DRM_FORMAT_ABGR8888), Ok(()));
-        assert_eq!(check(&mut proc, &mut host, argb, DRM_FORMAT_XRGB8888), Err(Errno::EINVAL));
-        assert_eq!(check(&mut proc, &mut host, argb, DRM_FORMAT_ABGR2101010), Err(Errno::EINVAL));
-        // A CPU-tier bo is bytes any format may describe.
-        let mut dumb = [0u8; core::mem::size_of::<WpkDrmModeCreateDumb>()];
-        unsafe { core::ptr::write_unaligned(dumb.as_mut_ptr() as *mut _,
-            WpkDrmModeCreateDumb { width: 4, height: 4, bpp: 32, ..Default::default() }); }
-        sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CREATE_DUMB, &mut dumb).unwrap();
-        let cpu: WpkDrmModeCreateDumb = unsafe { core::ptr::read_unaligned(dumb.as_ptr() as *const _) };
-        assert_eq!(check(&mut proc, &mut host, cpu.handle, DRM_FORMAT_RGB565), Ok(()));
-        assert_eq!(check(&mut proc, &mut host, 999, DRM_FORMAT_ABGR8888), Err(Errno::ENOENT));
-    }
 
     #[test]
     fn dri_ioctl_map_dumb_rejects_gpu_tier_bo() {
         use wasm_posix_shared::dri::*;
+        let _g = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::dri::bo::reset_registry();
+        // A GPU bo is a kgpu bo, which only a kgpu display machine has.
+        let _display = crate::dri::kgpu::DisplayGuard::on();
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
 
-        // Create a GPU-tier bo, grab its handle.
+        // Create a kgpu bo, grab its handle.
         let req = WpkDrmGpuBoCreate { width: 16, height: 16, format: DRM_FORMAT_XRGB8888, usage: 0 };
         let mut buf = [0u8; core::mem::size_of::<WpkDrmGpuBoCreate>()];
         unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmGpuBoCreate, req) };
@@ -56708,7 +56017,7 @@ impl HostIO for RelSymlinkMock {
             unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const WpkDrmGpuBoCreate) };
         let handle = created.format; // out handle lives in the format slot
 
-        // MAP_DUMB on a GPU-tier bo is rejected — it has no CPU SAB.
+        // MAP_DUMB on a kgpu bo is rejected — it has no CPU SAB.
         let map = WpkDrmModeMapDumb { handle, pad: 0, offset: 0 };
         let mut mbuf = [0u8; core::mem::size_of::<WpkDrmModeMapDumb>()];
         unsafe { core::ptr::write_unaligned(mbuf.as_mut_ptr() as *mut WpkDrmModeMapDumb, map) };
@@ -57291,7 +56600,6 @@ impl HostIO for RelSymlinkMock {
                 assert_eq!(installed.len(), 1);
                 let received = receiver.ofd_table.get(receiver.fd_table.get(installed[0]).unwrap().ofd_ref.0).unwrap();
                 assert_eq!(received.ofd_id, identity);
-                assert!(received.dri().unwrap().gl.is_none());
                 assert_eq!(received.dri().unwrap().gem.borrow().handles[&created.handle], bo_id);
                 drop(queued);
                 drain_deferred_scm_rights_releases(&mut AdvisoryLockManager::new(), &mut host);
@@ -57360,7 +56668,6 @@ impl HostIO for RelSymlinkMock {
         let state = receiver.ofd_table.get(receiver.fd_table.get(installed[0]).unwrap().ofd_ref.0).unwrap();
         assert_eq!(state.ofd_id, identity);
         assert!(state.kms().unwrap().universal_planes);
-        assert!(state.dri().unwrap().gl.is_none());
         sys_close(&mut receiver, &mut host, installed[0]).unwrap();
     }
 
@@ -57831,11 +57138,11 @@ impl HostIO for RelSymlinkMock {
             core::ptr::write_unaligned(flipbuf.as_mut_ptr() as *mut WpkDrmModeCrtcPageFlip, flip)
         };
         let baseline = crate::io_buffer::IO_MEMORY.usage().0;
-        let host_latches = host.kms_set_fb_calls.len();
+        let presented = crate::dri::atomic::presented_primary();
         for allowance in [0, 2 * core::mem::size_of::<crate::ofd::PendingFlip>()] {
             let _limit = crate::io_buffer::test_budget(baseline + allowance);
             assert_eq!(sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_PAGE_FLIP, &mut flipbuf), Err(Errno::ENOMEM));
-            assert_eq!(host.kms_set_fb_calls.len(), host_latches);
+            assert_eq!(crate::dri::atomic::presented_primary(), presented);
             assert_eq!(crate::dri::kms_commit_count(1), commits_before);
             let kms = proc.ofd_table.get(ofd_idx).unwrap().kms().unwrap();
             assert!(kms.pending_flips.is_empty());
@@ -57979,9 +57286,9 @@ impl HostIO for RelSymlinkMock {
         let mut crtcbuf = [0u8; core::mem::size_of::<WpkDrmModeGetCrtc>()];
         unsafe { core::ptr::write_unaligned(crtcbuf.as_mut_ptr() as *mut WpkDrmModeGetCrtc, crtc_req) };
         sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETCRTC, &mut crtcbuf).unwrap();
-        assert_eq!(host.kms_set_fb_calls, vec![(1, 1, fb_ids[0])]);
+        assert_eq!(crate::dri::atomic::presented_primary().0, fb_ids[0]);
 
-        // PAGE_FLIP to fb B must latch the host scanout to B immediately.
+        // PAGE_FLIP to fb B must latch the scanout to B immediately.
         let flip = WpkDrmModeCrtcPageFlip {
             crtc_id: 1,
             fb_id: fb_ids[1],
@@ -57992,10 +57299,7 @@ impl HostIO for RelSymlinkMock {
         let mut flipbuf = [0u8; core::mem::size_of::<WpkDrmModeCrtcPageFlip>()];
         unsafe { core::ptr::write_unaligned(flipbuf.as_mut_ptr() as *mut WpkDrmModeCrtcPageFlip, flip) };
         sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_PAGE_FLIP, &mut flipbuf).unwrap();
-        assert_eq!(
-            host.kms_set_fb_calls,
-            vec![(1, 1, fb_ids[0]), (1, 1, fb_ids[1])]
-        );
+        assert_eq!(crate::dri::atomic::presented_primary().0, fb_ids[1]);
 
         // A rejected flip (EBUSY while one is pending) must NOT latch.
         let flip_back = WpkDrmModeCrtcPageFlip {
@@ -58012,7 +57316,7 @@ impl HostIO for RelSymlinkMock {
             sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_PAGE_FLIP, &mut flipbuf).unwrap_err(),
             Errno::EBUSY
         );
-        assert_eq!(host.kms_set_fb_calls.len(), 2);
+        assert_eq!(crate::dri::atomic::presented_primary().0, fb_ids[1]);
     }
 
     #[test]
@@ -58500,7 +57804,7 @@ impl HostIO for RelSymlinkMock {
         kms::reset_for_test();
         let (mut proc, mut host, fd) = kms_scanning_fixture();
         let next = kms_fb(&mut proc, &mut host, fd, 640, 480, DRM_FORMAT_ARGB8888);
-        let latched = host.kms_set_fb_calls.len();
+        let presented = crate::dri::atomic::presented_primary();
         let plain = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
         assert_eq!(page_flip(&mut proc, &mut host, plain, next, 0x10), Err(Errno::EACCES),
             "DRM_MASTER is checked before the handler validates anything");
@@ -58515,7 +57819,7 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_PAGE_FLIP, WpkDrmModeCrtcPageFlip {
             crtc_id: kms::CRTC_ID + 1, fb_id: next, ..Default::default() }).map(|_| ()),
             Err(Errno::ENOENT));
-        assert_eq!(host.kms_set_fb_calls.len(), latched, "no rejected flip latched");
+        assert_eq!(crate::dri::atomic::presented_primary(), presented, "no rejected flip latched");
         assert!(!kms::flip_pending());
         kms::reset_for_test();
     }
@@ -58698,7 +58002,7 @@ impl HostIO for RelSymlinkMock {
         xrgb.pitches[0] = 256;
         xrgb.offsets[0] = u32::MAX - 256 * 63;
         assert_eq!(addfb(&mut proc, &mut host, xrgb), Err(Errno::ERANGE));
-        assert!(host.kms_addfb_offsets.is_empty());
+        assert!(kms_state(&proc, proc.fd_table.get(fd).unwrap().ofd_ref.0).unwrap().fbs.borrow().is_empty());
         sys_close(&mut proc, &mut host, fd).unwrap();
     }
 
@@ -58788,7 +58092,7 @@ impl HostIO for RelSymlinkMock {
         let mut offset = base;
         offset.offsets[0] = 4096;
         let fb = addfb(&mut proc, &mut host, offset).unwrap();
-        assert_eq!(*host.kms_addfb_offsets.last().unwrap(), (fb, 4096));
+        assert_eq!(kms::framebuffer(fb).unwrap().offset, 4096);
         let info = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETFB2,
             WpkDrmModeFbCmd2 { fb_id: fb, ..Default::default() }).unwrap();
         assert_eq!((info.offsets[0], info.flags), (4096, 0));
@@ -58854,7 +58158,7 @@ impl HostIO for RelSymlinkMock {
         ] {
             assert_eq!(setcrtc(&mut proc, &mut host, WpkDrmModeGetCrtc { mode, ..valid }), Err(Errno::ERANGE), "{name}");
         }
-        assert!(host.kms_set_fb_calls.is_empty());
+        assert_eq!(crate::dri::atomic::presented_primary().0, 0);
         // The connector's own mode (type/name/vrefresh are not timing).
         setcrtc(&mut proc, &mut host, WpkDrmModeGetCrtc {
             mode: WpkDrmModeModeinfo { mode_type: 0, vrefresh: 0, name: [0; 32], ..mode }, ..valid }).unwrap();
@@ -58887,14 +58191,14 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(kms::crtc_fb(), foreign);
         // fb -1 keeps the bound framebuffer.
         setcrtc(&mut proc, &mut host, WpkDrmModeGetCrtc { fb_id: u32::MAX, ..valid }).unwrap();
-        assert_eq!(*host.kms_set_fb_calls.last().unwrap(), (1, kms::CRTC_ID, foreign));
+        assert_eq!(crate::dri::atomic::presented_primary().0, foreign);
         // Offsets are signed 16-bit (ERANGE); one pixel past the fb is
         // ENOSPC. A 640x480 viewport panned to (160, 120) of an 800x600 fb
-        // is scanned out: the host receives exactly that region.
+        // is scanned out: the display presents exactly that region.
         assert_eq!(setcrtc(&mut proc, &mut host, WpkDrmModeGetCrtc { x: 0x1_0000, ..valid }), Err(Errno::ERANGE));
         assert_eq!(setcrtc(&mut proc, &mut host, WpkDrmModeGetCrtc { x: 161, ..valid }), Err(Errno::ENOSPC));
         setcrtc(&mut proc, &mut host, WpkDrmModeGetCrtc { x: 160, y: 120, ..valid }).unwrap();
-        assert_eq!(*host.kms_set_fb_viewports.last().unwrap(), [160, 120, 640, 480]);
+        assert_eq!(crate::dri::atomic::presented_primary().1, [160, 120, 640, 480]);
         let panned = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETCRTC,
             WpkDrmModeGetCrtc { crtc_id: kms::CRTC_ID, ..Default::default() }).unwrap();
         assert_eq!((panned.x, panned.y), (160, 120));
@@ -58904,10 +58208,10 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(page_flip(&mut proc, &mut host, fd, small_flip, 0), Err(Errno::ENOSPC));
         let big_flip = kms_fb(&mut proc, &mut host, fd, 800, 600, DRM_FORMAT_ARGB8888);
         page_flip(&mut proc, &mut host, fd, big_flip, 0).unwrap();
-        assert_eq!(*host.kms_set_fb_viewports.last().unwrap(), [160, 120, 640, 480]);
+        assert_eq!(crate::dri::atomic::presented_primary(), (big_flip, [160, 120, 640, 480]));
         kms_host_vblank(&mut proc, 0, 1);
         setcrtc(&mut proc, &mut host, valid).unwrap();
-        assert_eq!(*host.kms_set_fb_viewports.last().unwrap(), [0, 0, 640, 480]);
+        assert_eq!(crate::dri::atomic::presented_primary().1, [0, 0, 640, 480]);
         let small = kms_fb(&mut proc, &mut host, fd, 320, 240, DRM_FORMAT_ARGB8888);
         assert_eq!(setcrtc(&mut proc, &mut host, WpkDrmModeGetCrtc { fb_id: small, ..valid }), Err(Errno::ENOSPC));
         // A NULL connector array is EFAULT, not a read of guest address 0.
@@ -59142,6 +58446,23 @@ impl HostIO for RelSymlinkMock {
     }
 
     #[test]
+    fn kms_property_blob_accepts_readonly_guest_input() {
+        use crate::dri::kms;
+        use wasm_posix_shared::dri::*;
+        let _master = crate::dri::master::lock_for_test(); kms::reset_for_test();
+        let mut proc = Process::new(81_166); let mut host = MockHostIO::new();
+        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
+        host.proc_memory[0x2000..0x2006].copy_from_slice(b"source");
+        host.proc_write_denied = Some(0x2000..0x2006);
+        let created = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CREATEPROPBLOB, [0x2000u32, 0, 6, 0]);
+        assert!(created.is_ok(), "readonly blob input refused: {created:?}");
+        let blob = created.unwrap()[3];
+        kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETPROPBLOB, WpkDrmModeGetBlob { blob_id: blob, length: 6, data: 0x3000 }).unwrap();
+        assert_eq!(&host.proc_memory[0x3000..0x3006], b"source");
+        sys_close(&mut proc, &mut host, fd).unwrap(); kms::reset_for_test();
+    }
+
+    #[test]
     fn kms_property_blobs_are_file_owned_and_readable_device_wide() {
         use crate::dri::kms;
         use wasm_posix_shared::dri::*;
@@ -59185,7 +58506,7 @@ impl HostIO for RelSymlinkMock {
     }
 
     #[test]
-    fn dri_prime_export_checks_flags_and_maps_read_only_without_drm_rdwr() {
+    fn dri_prime_export_checks_flags_and_access_before_storage() {
         use wasm_posix_shared::dri::*;
         use wasm_posix_shared::flags::{O_ACCMODE, O_CLOEXEC, O_RDONLY, O_WRONLY};
         use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
@@ -59212,10 +58533,14 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(access(&proc, read_only), O_RDONLY);
         assert_eq!(sys_mmap(&mut proc, &mut host, 0, 1024, PROT_READ | PROT_WRITE, MAP_SHARED, read_only, 0),
             Err(Errno::EACCES));
-        sys_mmap(&mut proc, &mut host, 0, 1024, PROT_READ, MAP_SHARED, read_only, 0).unwrap();
+        // Access passes; then an ordinary process has no BO storage to map
+        // (`dri::kgpu::refuse_ordinary_dumb`).
+        assert_eq!(sys_mmap(&mut proc, &mut host, 0, 1024, PROT_READ, MAP_SHARED, read_only, 0),
+            Err(Errno::EOPNOTSUPP));
         let read_write = export(&mut proc, &mut host, O_CLOEXEC | O_RDWR).unwrap();
         assert_eq!(access(&proc, read_write), O_RDWR);
-        sys_mmap(&mut proc, &mut host, 0, 1024, PROT_READ | PROT_WRITE, MAP_SHARED, read_write, 0).unwrap();
+        assert_eq!(sys_mmap(&mut proc, &mut host, 0, 1024, PROT_READ | PROT_WRITE, MAP_SHARED, read_write, 0),
+            Err(Errno::EOPNOTSUPP));
     }
 
     #[test]
@@ -59255,7 +58580,7 @@ impl HostIO for RelSymlinkMock {
         // as the panning offset.
         setplane(&mut proc, &mut host, WpkDrmModeSetPlane { src_x: 160 << 16, src_y: 120 << 16, ..set }).unwrap();
         assert_eq!(kms::crtc_fb(), wide);
-        assert_eq!(*host.kms_set_fb_viewports.last().unwrap(), [160, 120, 640, 480]);
+        assert_eq!(crate::dri::atomic::presented_primary().1, [160, 120, 640, 480]);
         let plane = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_GETPLANE,
             WpkDrmModeGetPlane { plane_id: kms::PRIMARY_PLANE_ID, ..Default::default() }).unwrap();
         assert_eq!((plane.fb_id, plane.crtc_id), (wide, kms::CRTC_ID));
@@ -59299,29 +58624,28 @@ impl HostIO for RelSymlinkMock {
         sys_ioctl(&mut proc, &mut host, first, DRM_IOCTL_MODE_DESTROY_DUMB, &mut image.handle.to_le_bytes()).unwrap();
         let shown = kms_cursor_plane(&mut proc, &mut host, first).fb_id;
         assert_ne!(shown, 0);
-        let records = host.cursor_records.len();
+        let presented = crate::dri::atomic::presented_cursor();
 
         // DROP_MASTER does not touch plane state: nothing is hidden, and a
         // non-master still sees the cursor through GETPLANE.
         sys_ioctl(&mut proc, &mut host, first, DRM_IOCTL_DROP_MASTER, &mut []).unwrap();
-        assert_eq!(host.cursor_records.len(), records, "no hide record");
+        assert_eq!(crate::dri::atomic::presented_cursor(), presented, "nothing hidden");
         assert_eq!(kms_cursor_plane(&mut proc, &mut host, second).fb_id, shown);
         // The installing file closes: the plane keeps the BO alive.
         sys_close(&mut proc, &mut host, first).unwrap();
         assert_eq!(bo_refcount(bo), Some(1));
-        let mut out = [0u8; wasm_posix_shared::kms_cursor::RECORD_BYTES];
         let plane = kms::cursor_plane().unwrap();
         assert_eq!((plane.x, plane.y, plane.hot_x, plane.hot_y), (30, 40, 3, 5));
-        assert_eq!(host.cursor_transport.read_into(plane.fb_id, plane.x, plane.y, &mut out), Ok(0),
-            "the presented record is still the installed image");
+        assert_eq!(crate::dri::atomic::presented_cursor(), presented,
+            "the presented cursor is still the installed image");
 
         // The next master inherits the cursor: motion moves the same image.
         sys_ioctl(&mut proc, &mut host, second, DRM_IOCTL_SET_MASTER, &mut []).unwrap();
         assert_eq!(kms_cursor_plane(&mut proc, &mut host, second).fb_id, shown);
         kms_ioctl(&mut proc, &mut host, second, DRM_IOCTL_MODE_CURSOR,
             WpkDrmModeCursor { flags: DRM_MODE_CURSOR_MOVE, crtc_id: kms::CRTC_ID, x: 7, y: 9, ..Default::default() }).unwrap();
-        let record = host.cursor_records.last().unwrap();
-        assert_eq!((record[2], record[5], record[6], record[7], record[9]), (bo, 7, 9, 3, shown));
+        let ((fb, presented_bo, _, _, hot_x, _), (x, y)) = crate::dri::atomic::presented_cursor();
+        assert_eq!((presented_bo, x, y, hot_x, fb), (bo, 7, 9, 3, shown));
         // Until it changes the image: the inherited BO is then released.
         kms_ioctl(&mut proc, &mut host, second, DRM_IOCTL_MODE_CURSOR,
             WpkDrmModeCursor { flags: DRM_MODE_CURSOR_BO, crtc_id: kms::CRTC_ID, ..Default::default() }).unwrap();
@@ -59383,7 +58707,7 @@ impl HostIO for RelSymlinkMock {
             lut(kms::CRTC_ID, 256, [0x4000, 1 << 40, 0x4800])).map(|_| ()), Err(Errno::EFAULT));
         assert_eq!(kms_ioctl(&mut proc, &mut host, plain, DRM_IOCTL_MODE_SETGAMMA, lut(kms::CRTC_ID, 256, channels)).map(|_| ()), Err(Errno::EACCES));
         assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETGAMMA, lut(9, 256, channels)).map(|_| ()), Err(Errno::ENOENT));
-        assert!(host.kms_gamma_calls.is_empty(), "no failed SETGAMMA reaches the host");
+        assert_eq!(kms::effective_gamma_lut(), None, "no failed SETGAMMA takes effect");
 
         // kms_color legacy-gamma: entry 0 black, every other entry maxed.
         let write_ramp = |host: &mut MockHostIO, at: u64, ramp: &[u16]| {
@@ -59397,7 +58721,7 @@ impl HostIO for RelSymlinkMock {
         }
         kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETGAMMA, lut(kms::CRTC_ID, 256, channels)).unwrap();
         let expected: Vec<u16> = maxed.iter().chain(&maxed).chain(&maxed).copied().collect();
-        assert_eq!(host.kms_gamma_calls.last(), Some(&(kms::CRTC_ID, Some(expected.clone()))));
+        assert_eq!(kms::effective_gamma_lut(), Some(expected.clone()));
         for at in channels {
             write_ramp(&mut host, at, &[0x1234; 256]);
         }
@@ -59420,12 +58744,12 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_DESTROYPROPBLOB, legacy_blob).map(|_| ()), Err(Errno::EPERM));
 
         // Each channel is copied in turn: a fault on green leaves the new
-        // red stored and the LUT in use (and the host) untouched.
-        let calls = host.kms_gamma_calls.len();
+        // red stored and the LUT in use untouched.
+        let in_use = kms::effective_gamma_lut();
         write_ramp(&mut host, 0x4000, &identity);
         assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETGAMMA,
             lut(kms::CRTC_ID, 256, [0x4000, 0, 0x4800])).map(|_| ()), Err(Errno::EFAULT));
-        assert_eq!(host.kms_gamma_calls.len(), calls);
+        assert_eq!(kms::effective_gamma_lut(), in_use);
         assert_eq!(kms::object_property_value(kms::CRTC_ID, kms::PROP_GAMMA_LUT), u64::from(legacy_blob));
         kms_ioctl(&mut proc, &mut host, plain, DRM_IOCTL_MODE_GETGAMMA, lut(kms::CRTC_ID, 256, [0x5000, 0x5400, 0x5800])).unwrap();
         assert_eq!(read_ramp(&host, 0x5000), identity);
@@ -59454,11 +58778,11 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(set_lut(&mut proc, &mut host, fd, u64::from(short)), Err(Errno::EINVAL));
         assert_eq!(set_lut(&mut proc, &mut host, fd, 0xffff_fff0), Err(Errno::EINVAL));
         assert_eq!(set_lut(&mut proc, &mut host, fd, u64::from(kms::CRTC_ID)), Err(Errno::EINVAL));
-        assert_eq!(host.kms_gamma_calls.len(), calls);
+        assert_eq!(kms::effective_gamma_lut(), in_use);
         set_lut(&mut proc, &mut host, fd, u64::from(user_blob)).unwrap();
         let ramp: Vec<u16> = (0..n).map(|i| 0xffff - ((i as u16) << 8)).collect();
         let expected: Vec<u16> = ramp.iter().chain(&ramp).chain(&ramp).copied().collect();
-        assert_eq!(host.kms_gamma_calls.last(), Some(&(kms::CRTC_ID, Some(expected))));
+        assert_eq!(kms::effective_gamma_lut(), Some(expected));
         assert!(kms::blob(legacy_blob).is_none(), "the replaced kernel blob is released");
         // The CRTC holds the blob past its creator's destroy and close,
         // and the legacy ramp (gamma_store) is unchanged by the property.
@@ -59471,7 +58795,7 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(read_ramp(&host, channels[0]), identity);
         // 0 removes the LUT: colors pass through, and the orphaned blob goes.
         set_lut(&mut proc, &mut host, fd, 0).unwrap();
-        assert_eq!(host.kms_gamma_calls.last(), Some(&(kms::CRTC_ID, None)));
+        assert_eq!(kms::effective_gamma_lut(), None);
         assert!(kms::blob(user_blob).is_none());
         assert_eq!(kms::object_property_value(kms::CRTC_ID, kms::PROP_GAMMA_LUT), 0);
         sys_close(&mut proc, &mut host, fd).unwrap();
@@ -59679,337 +59003,6 @@ impl HostIO for RelSymlinkMock {
         (fd, mapped.offset, created.size as usize)
     }
 
-    #[test]
-    fn mmap_dri_storage_survives_final_descriptor_close_until_unmap() {
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let (fd, offset, size) = dri_alloc_dumb_for_mmap(&mut proc, &mut host, 64, 64);
-        let bo = (offset >> 12) as u32;
-        let address = sys_mmap(&mut proc, &mut host, 0, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, offset as i64).unwrap();
-        sys_close(&mut proc, &mut host, fd).unwrap();
-        assert!(crate::dri::with_registry(|r| r.get(bo).is_some()), "a live mapping owns backing storage after the final close");
-        assert!(host.gbm_bo_destroy_calls.is_empty());
-        sys_munmap(&mut proc, &mut host, address, size).unwrap();
-        assert!(crate::dri::with_registry(|r| r.get(bo).is_none()));
-        assert_eq!(host.gbm_bo_destroy_calls, [(1, bo)]);
-        assert_eq!(host.gbm_bo_unbind_calls, [(1, bo, address, size)]);
-    }
-
-    #[test]
-    fn partial_munmap_dri_retains_both_surviving_fragments_after_final_fd_close() {
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
-        let _g = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let page = 65536;
-        let (fd, offset, size) = dri_alloc_dumb_for_mmap(&mut proc, &mut host, 256, 192);
-        assert_eq!(size, 3 * page);
-        let address = sys_mmap(&mut proc, &mut host, 0, size, PROT_READ | PROT_WRITE,
-            MAP_SHARED, fd, offset as i64).unwrap();
-        let bo_id = proc.dri_bindings[0].bo_id;
-        sys_close(&mut proc, &mut host, fd).unwrap();
-        sys_munmap(&mut proc, &mut host, address + page, page).unwrap();
-        assert_eq!(proc.dri_bindings.len(), 2,
-            "unmapping the middle page must not revoke the surviving device mappings");
-        assert!(proc.dri_bindings.iter().any(|b| b.addr == address && b.len == page));
-        assert!(proc.dri_bindings.iter().any(|b| b.addr == address + 2 * page && b.len == page));
-        assert!(crate::dri::with_registry(|r| r.get(bo_id).is_some()));
-        sys_munmap(&mut proc, &mut host, address, page).unwrap();
-        assert!(crate::dri::with_registry(|r| r.get(bo_id).is_some()));
-        sys_munmap(&mut proc, &mut host, address + 2 * page, page).unwrap();
-        assert!(crate::dri::with_registry(|r| r.get(bo_id).is_none()));
-    }
-
-    #[test]
-    fn fixed_dri_mmap_retires_only_replaced_old_mapping_fragments() {
-        use wasm_posix_shared::mmap::{MAP_FIXED, MAP_SHARED, PROT_READ, PROT_WRITE};
-        let _g = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let page = 65536;
-        let (old_fd, old_offset, old_size) =
-            dri_alloc_dumb_for_mmap(&mut proc, &mut host, 256, 192);
-        let address = sys_mmap(
-            &mut proc,
-            &mut host,
-            0,
-            old_size,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            old_fd,
-            old_offset as i64,
-        )
-        .unwrap();
-        let old_bo = proc.dri_bindings[0].bo_id;
-        sys_close(&mut proc, &mut host, old_fd).unwrap();
-        let (new_fd, new_offset, new_size) = dri_alloc_dumb_for_mmap(&mut proc, &mut host, 256, 64);
-        assert_eq!(new_size, page);
-        assert_eq!(
-            sys_mmap(
-                &mut proc,
-                &mut host,
-                address + page,
-                new_size,
-                PROT_READ | PROT_WRITE,
-                MAP_SHARED | MAP_FIXED,
-                new_fd,
-                new_offset as i64
-            ),
-            Ok(address + page)
-        );
-        assert_eq!(proc.dri_bindings.len(), 3);
-        assert_eq!(
-            proc.dri_bindings
-                .iter()
-                .filter(|b| b.bo_id == old_bo)
-                .count(),
-            2
-        );
-        assert!(proc.dri_bindings.iter().any(|b| b.bo_id == old_bo
-            && b.addr == address + 2 * page
-            && b.bo_offset == (2 * page) as u64));
-        assert_eq!(
-            crate::dri::with_registry(|r| r.get(old_bo).unwrap().refcount),
-            2
-        );
-        sys_munmap(&mut proc, &mut host, address, page).unwrap();
-        sys_munmap(&mut proc, &mut host, address + 2 * page, page).unwrap();
-        assert!(
-            crate::dri::with_registry(|r| r.get(old_bo).is_none()),
-            "the old BO must die after its last real fragment, while the replacement stays live"
-        );
-        assert_eq!(host.gbm_bo_destroy_calls, [(1, old_bo)]);
-        sys_close(&mut proc, &mut host, new_fd).unwrap();
-        sys_munmap(&mut proc, &mut host, address + page, page).unwrap();
-        assert_eq!(host.gbm_bo_destroy_calls.len(), 2);
-    }
-
-    #[test]
-    fn fixed_command_mapping_keeps_its_new_owner_after_retiring_old_bo_bytes() {
-        use wasm_posix_shared::{
-            gl,
-            mmap::{MAP_FIXED, MAP_SHARED, PROT_READ, PROT_WRITE},
-        };
-        let _g = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let page = 65536;
-        let (old_fd, offset, size) = dri_alloc_dumb_for_mmap(&mut proc, &mut host, 256, 1088);
-        assert_eq!(size, gl::CMDBUF_LEN + page);
-        let address = sys_mmap(
-            &mut proc,
-            &mut host,
-            0,
-            size,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            old_fd,
-            offset as i64,
-        )
-        .unwrap();
-        sys_close(&mut proc, &mut host, old_fd).unwrap();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        glio_init_objects_test(&mut proc, &mut host, fd, gl::OP_VERSION).unwrap();
-        assert_eq!(
-            sys_mmap(
-                &mut proc,
-                &mut host,
-                address,
-                gl::CMDBUF_LEN,
-                PROT_READ | PROT_WRITE,
-                MAP_SHARED | MAP_FIXED,
-                fd,
-                0
-            ),
-            Ok(address)
-        );
-        assert_eq!(proc.dri_bindings.len(), 1);
-        assert_eq!(proc.dri_bindings[0].addr, address + gl::CMDBUF_LEN);
-        assert_eq!(proc.dri_bindings[0].bo_offset, gl::CMDBUF_LEN as u64);
-        let ofd = proc
-            .ofd_table
-            .get(proc.fd_table.get(fd).unwrap().ofd_ref.0)
-            .unwrap();
-        assert_eq!(
-            ofd.dri().unwrap().gl.as_ref().unwrap().cmdbuf.unwrap().addr,
-            address
-        );
-        assert!(
-            host.gl_unbind_calls.is_empty(),
-            "retirement must not revoke the newly installed command owner"
-        );
-        sys_exit(&mut proc, &mut host, 0);
-    }
-
-    #[test]
-    fn fixed_dri_mmap_rejection_restores_previous_allocator_and_device_state() {
-        use wasm_posix_shared::mmap::{MAP_FIXED, MAP_SHARED, PROT_READ, PROT_WRITE};
-        let _g = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let page = 65536;
-        let (old_fd, old_offset, old_size) =
-            dri_alloc_dumb_for_mmap(&mut proc, &mut host, 256, 192);
-        let address = sys_mmap(
-            &mut proc,
-            &mut host,
-            0,
-            old_size,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            old_fd,
-            old_offset as i64,
-        )
-        .unwrap();
-        let old_bo = proc.dri_bindings[0].bo_id;
-        sys_close(&mut proc, &mut host, old_fd).unwrap();
-        let previous: Vec<_> = proc
-            .memory
-            .mappings()
-            .iter()
-            .map(|m| (m.addr, m.len, m.prot, m.flags))
-            .collect();
-        let (new_fd, new_offset, new_size) = dri_alloc_dumb_for_mmap(&mut proc, &mut host, 256, 64);
-        host.gbm_bo_bind_rc = -(Errno::ENOMEM as i32);
-        assert_eq!(
-            sys_mmap(
-                &mut proc,
-                &mut host,
-                address + page,
-                new_size,
-                PROT_READ | PROT_WRITE,
-                MAP_SHARED | MAP_FIXED,
-                new_fd,
-                new_offset as i64
-            ),
-            Err(Errno::ENOMEM)
-        );
-        assert_eq!(
-            proc.memory
-                .mappings()
-                .iter()
-                .map(|m| (m.addr, m.len, m.prot, m.flags))
-                .collect::<Vec<_>>(),
-            previous
-        );
-        assert_eq!(proc.dri_bindings.len(), 1);
-        assert_eq!(proc.dri_bindings[0].len, old_size);
-        assert_eq!(
-            crate::dri::with_registry(|r| r.get(old_bo).unwrap().refcount),
-            1
-        );
-        assert!(host.gbm_bo_unbind_calls.is_empty());
-        assert!(host.gbm_bo_destroy_calls.is_empty());
-        sys_close(&mut proc, &mut host, new_fd).unwrap();
-        sys_munmap(&mut proc, &mut host, address, old_size).unwrap();
-    }
-
-    #[test]
-    fn mremap_dri_shrink_retires_tail_after_final_descriptor_close() {
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
-        let _g = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let page = 65536;
-        let (fd, offset, size) = dri_alloc_dumb_for_mmap(&mut proc, &mut host, 256, 192);
-        let address = sys_mmap(&mut proc, &mut host, 0, size, PROT_READ | PROT_WRITE,
-            MAP_SHARED, fd, offset as i64).unwrap();
-        let bo_id = proc.dri_bindings[0].bo_id;
-        sys_close(&mut proc, &mut host, fd).unwrap();
-        assert_eq!(sys_mremap(&mut proc, &mut host, address, size, page, 0, 0), Ok(address));
-        assert_eq!(proc.dri_bindings.len(), 1);
-        assert_eq!(proc.dri_bindings[0].len, page);
-        assert_eq!(proc.dri_bindings[0].bo_offset, 0);
-        assert_eq!(host.gbm_bo_unbind_calls, [(1, bo_id, address + page, 2 * page)]);
-        assert_eq!(crate::dri::with_registry(|r| r.get(bo_id).unwrap().refcount), 1);
-        sys_munmap(&mut proc, &mut host, address, page).unwrap();
-        assert!(crate::dri::with_registry(|r| r.get(bo_id).is_none()));
-        assert_eq!(host.gbm_bo_destroy_calls, [(1, bo_id)]);
-    }
-
-    #[test]
-    fn mremap_dri_growth_cannot_expand_or_move_a_fixed_size_device_mapping() {
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
-        let _g = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        for flags in [0, 1] {
-            let mut proc = Process::new(1);
-            let mut host = MockHostIO::new();
-            let page = 65536;
-            let (fd, offset, size) = dri_alloc_dumb_for_mmap(&mut proc, &mut host, 256, 192);
-            let address = sys_mmap(&mut proc, &mut host, 0, size, PROT_READ | PROT_WRITE,
-                MAP_SHARED, fd, offset as i64).unwrap();
-            let bo_id = proc.dri_bindings[0].bo_id;
-            sys_close(&mut proc, &mut host, fd).unwrap();
-            assert_eq!(sys_mremap(&mut proc, &mut host, address, size, size + page, flags, 0), Err(Errno::EFAULT));
-            assert_eq!(proc.dri_bindings[0].len, size);
-            assert_eq!(proc.memory.mappings().iter().find(|m| m.addr == address).unwrap().len, size);
-            assert_eq!(crate::dri::with_registry(|r| r.get(bo_id).unwrap().refcount), 1);
-            assert!(host.gbm_bo_unbind_calls.is_empty());
-            assert!(host.gbm_bo_destroy_calls.is_empty());
-            sys_munmap(&mut proc, &mut host, address, size).unwrap();
-        }
-    }
-
-    #[test]
-    fn fixed_anonymous_mmap_retires_only_the_replaced_dri_interval() {
-        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_FIXED, MAP_PRIVATE, MAP_SHARED, PROT_READ, PROT_WRITE};
-        let _g = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let page = 65536;
-        let (fd, offset, size) = dri_alloc_dumb_for_mmap(&mut proc, &mut host, 256, 192);
-        let address = sys_mmap(&mut proc, &mut host, 0, size, PROT_READ | PROT_WRITE,
-            MAP_SHARED, fd, offset as i64).unwrap();
-        let bo_id = proc.dri_bindings[0].bo_id;
-        sys_close(&mut proc, &mut host, fd).unwrap();
-        assert_eq!(sys_mmap(&mut proc, &mut host, address + page, page, PROT_READ | PROT_WRITE,
-            MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0), Ok(address + page));
-        assert_eq!(proc.dri_bindings.len(), 2);
-        assert_eq!(proc.dri_bindings[0].addr, address);
-        assert_eq!(proc.dri_bindings[0].len, page);
-        assert_eq!(proc.dri_bindings[1].addr, address + 2 * page);
-        assert_eq!(proc.dri_bindings[1].bo_offset, (2 * page) as u64);
-        assert_eq!(crate::dri::with_registry(|r| r.get(bo_id).unwrap().refcount), 2);
-        assert_eq!(host.gbm_bo_unbind_calls, [(1, bo_id, address + page, page)]);
-        assert!(host.gbm_bo_destroy_calls.is_empty());
-        sys_munmap(&mut proc, &mut host, address, 3 * page).unwrap();
-        assert!(crate::dri::with_registry(|r| r.get(bo_id).is_none()));
-    }
-
-    #[test]
-    fn fixed_anonymous_mmap_failure_preserves_dri_storage_and_bindings() {
-        use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_FIXED, MAP_PRIVATE, MAP_SHARED, PROT_READ, PROT_WRITE};
-        let _g = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let (fd, offset, size) = dri_alloc_dumb_for_mmap(&mut proc, &mut host, 256, 192);
-        let address = sys_mmap(&mut proc, &mut host, 0, size, PROT_READ | PROT_WRITE,
-            MAP_SHARED, fd, offset as i64).unwrap();
-        let bo_id = proc.dri_bindings[0].bo_id;
-        sys_close(&mut proc, &mut host, fd).unwrap();
-        assert_eq!(sys_mmap(&mut proc, &mut host, address + 65536, 0x40000000,
-            PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0), Err(Errno::ENOMEM));
-        // Force a rejected middle replacement after the split plan has
-        // acquired its extra BO hold; abort must return that hold too.
-        proc.memory.set_max_addr(address + 65536);
-        assert_eq!(sys_mmap(&mut proc, &mut host, address + 65536, 65536,
-            PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0), Err(Errno::ENOMEM));
-        assert_eq!(proc.dri_bindings.len(), 1);
-        assert_eq!(proc.dri_bindings[0].addr, address);
-        assert_eq!(proc.dri_bindings[0].len, size);
-        assert_eq!(crate::dri::with_registry(|r| r.get(bo_id).unwrap().refcount), 1);
-        assert!(host.gbm_bo_unbind_calls.is_empty());
-        assert!(host.gbm_bo_destroy_calls.is_empty());
-    }
 
     #[test]
     fn partial_munmap_dri_reference_overflow_leaves_mappings_unchanged() {
@@ -60031,180 +59024,9 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(proc.dri_bindings[0].addr, address);
         assert_eq!(proc.dri_bindings[0].len, 3 * page);
         assert_eq!(proc.dri_bindings[0].bo_offset, 0);
-        assert!(host.gbm_bo_unbind_calls.is_empty());
-        assert!(host.gbm_bo_destroy_calls.is_empty());
         crate::dri::with_registry(|registry| {
             assert_eq!(registry.get(bo_id).unwrap().refcount, u32::MAX);
         });
-    }
-
-    #[test]
-    fn mmap_dri_binds_bo_in_process_memory() {
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
-        let _g = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let (fd, offset, _size) = dri_alloc_dumb_for_mmap(&mut proc, &mut host, 64, 64);
-        // libgbm rounds the map length up to a wasm page; the kernel
-        // requires the caller to match that to avoid SAB/wasm geometry
-        // skew.
-        let aligned_len = (64usize * 64 * 4 + 0xFFFF) & !0xFFFF;
-
-        {
-            let before = proc.memory.mappings().len();
-            let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
-            assert_eq!(sys_mmap(&mut proc, &mut host, 0, aligned_len, PROT_READ | PROT_WRITE,
-                MAP_SHARED, fd, offset as i64), Err(Errno::ENOMEM));
-            assert_eq!(proc.memory.mappings().len(), before);
-            assert!(proc.dri_bindings.is_empty());
-            assert!(host.gbm_bo_bind_calls.is_empty());
-        }
-
-        let addr = sys_mmap(
-            &mut proc,
-            &mut host,
-            0,
-            aligned_len,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            fd,
-            offset as i64,
-        )
-        .unwrap();
-        assert_ne!(addr, 0);
-
-        // The host saw a single bind for our pid + the bo whose id we
-        // can recover from the encoded offset.
-        let bo_id = (offset >> 12) as u32;
-        assert_eq!(
-            host.gbm_bo_bind_calls,
-            vec![(proc.pid as i32, bo_id, addr, aligned_len)]
-        );
-
-        // Process tracks the binding so munmap can locate it later.
-        assert_eq!(proc.dri_bindings.len(), 1);
-        assert_eq!(proc.dri_bindings[0].addr, addr);
-        assert_eq!(proc.dri_bindings[0].len, aligned_len);
-        assert_eq!(proc.dri_bindings[0].bo_id, bo_id);
-        {
-            let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
-            sys_munmap(&mut proc, &mut host, addr, aligned_len).unwrap();
-            assert!(proc.dri_bindings.is_empty());
-            assert!(proc.memory.mappings().iter().all(|mapping| mapping.addr != addr));
-            assert_eq!(host.gbm_bo_unbind_calls, vec![(proc.pid as i32, bo_id, addr, aligned_len)]);
-        }
-        sys_close(&mut proc, &mut host, fd).unwrap();
-    }
-
-    #[test]
-    fn mmap_prime_fd_binds_its_bo_from_offset_zero() {
-        use wasm_posix_shared::dri::*;
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ};
-        let _g = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let (fd, offset, size) = dri_alloc_dumb_for_mmap(&mut proc, &mut host, 64, 64);
-        let bo_id = (offset >> 12) as u32;
-        let handle = *dri_state(&proc, proc.fd_table.get(fd).unwrap().ofd_ref.0)
-            .unwrap()
-            .gem.borrow().handles
-            .iter()
-            .find(|(_, id)| **id == bo_id)
-            .unwrap()
-            .0;
-        let exported = kms_ioctl(
-            &mut proc,
-            &mut host,
-            fd,
-            DRM_IOCTL_PRIME_HANDLE_TO_FD,
-            WpkDrmPrimeHandle { handle, flags: 0, fd: -1 },
-        )
-        .unwrap();
-
-        assert_eq!(
-            sys_mmap(&mut proc, &mut host, 0, size, PROT_READ, MAP_SHARED, exported.fd, 4096),
-            Err(Errno::EINVAL)
-        );
-        let past_aligned_size = ((size + 0xFFFF) & !0xFFFF) + 0x10000;
-        assert_eq!(
-            sys_mmap(&mut proc, &mut host, 0, past_aligned_size, PROT_READ, MAP_SHARED, exported.fd, 0),
-            Err(Errno::EINVAL)
-        );
-        let addr =
-            sys_mmap(&mut proc, &mut host, 0, size, PROT_READ, MAP_SHARED, exported.fd, 0).unwrap();
-        assert_eq!(host.gbm_bo_bind_calls, vec![(proc.pid as i32, bo_id, addr, size)]);
-        assert_eq!(proc.dri_bindings.last().map(|b| b.bo_id), Some(bo_id));
-    }
-
-    #[test]
-    fn mmap_prime_fd_preserves_full_host_range_for_padding_cleanup() {
-        use wasm_posix_shared::dri::*;
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ};
-        let _g = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let (fd, offset, size) = dri_alloc_dumb_for_mmap(&mut proc,&mut host,64,64);
-        let bo_id = (offset >> 12) as u32;
-        let handle = *dri_state(&proc,proc.fd_table.get(fd).unwrap().ofd_ref.0)
-            .unwrap().gem.borrow().handles.iter().find(|(_,id)| **id == bo_id).unwrap().0;
-        let exported = kms_ioctl(&mut proc,&mut host,fd,DRM_IOCTL_PRIME_HANDLE_TO_FD,
-            WpkDrmPrimeHandle {handle,flags:0,fd:-1}).unwrap();
-        let mapped_len = (size + 0xFFFF) & !0xFFFF;
-        assert!(mapped_len > size, "this case must actually include non-BO page padding");
-        let address = sys_mmap(&mut proc,&mut host,0,mapped_len,PROT_READ,MAP_SHARED,exported.fd,0).unwrap();
-        assert_eq!(host.gbm_bo_bind_calls,[(proc.pid as i32,bo_id,address,mapped_len)],
-            "host custody must cover the same range later carried by UnbindBo");
-        assert_eq!(proc.dri_bindings[0].len,mapped_len);
-        sys_munmap(&mut proc,&mut host,address,mapped_len).unwrap();
-        assert_eq!(host.gbm_bo_unbind_calls,[(proc.pid as i32,bo_id,address,mapped_len)]);
-        assert!(proc.dri_bindings.is_empty());
-        sys_close(&mut proc,&mut host,exported.fd).unwrap();
-        sys_close(&mut proc,&mut host,fd).unwrap();
-        assert_eq!(host.gbm_bo_destroy_calls,[(proc.pid as i32,bo_id)]);
-    }
-
-    #[test]
-    fn mmap_dri_prefix_replaces_only_its_interval_and_retains_the_bo() {
-        use wasm_posix_shared::mmap::{MAP_FIXED, MAP_SHARED, PROT_READ, PROT_WRITE};
-        let _g = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock().unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let (fd, offset, size) = dri_alloc_dumb_for_mmap(&mut proc, &mut host, 256, 192);
-        let page = 0x10000;
-        assert_eq!(size, 3 * page);
-        let prot = PROT_READ | PROT_WRITE;
-        let original = sys_mmap(&mut proc, &mut host, 0, size, prot, MAP_SHARED, fd, offset as i64).unwrap();
-        let replacement = original + page;
-        assert_eq!(sys_mmap(&mut proc, &mut host, replacement, page, prot,
-            MAP_SHARED | MAP_FIXED, fd, offset as i64), Ok(replacement));
-        let bo_id = proc.dri_bindings[0].bo_id;
-        let mut fragments: Vec<_> = proc.dri_bindings.iter()
-            .map(|binding| (binding.addr, binding.len, binding.bo_offset)).collect();
-        fragments.sort_unstable();
-        assert_eq!(fragments, [(original, page, 0), (replacement, page, 0),
-            (original + 2 * page, page, 2 * page as u64)]);
-        assert!(proc.dri_bindings.iter().all(|binding| binding.bo_id == bo_id));
-        // Each fragment owns storage independently of the numeric descriptor.
-        // Closing the file cannot destroy the BO before the last VMA retires.
-        sys_close(&mut proc, &mut host, fd).unwrap();
-        assert!(host.gbm_bo_destroy_calls.is_empty());
-        sys_munmap(&mut proc, &mut host, replacement, page).unwrap();
-        assert_eq!(proc.dri_bindings.len(), 2);
-        assert!(host.gbm_bo_destroy_calls.is_empty());
-        sys_munmap(&mut proc, &mut host, original, page).unwrap();
-        sys_munmap(&mut proc, &mut host, original + 2 * page, page).unwrap();
-        assert!(proc.dri_bindings.is_empty());
-        assert_eq!(host.gbm_bo_destroy_calls, [(proc.pid as i32, bo_id)]);
     }
 
     #[test]
@@ -60232,7 +59054,6 @@ impl HostIO for RelSymlinkMock {
         )
         .unwrap_err();
         assert_eq!(err, Errno::EINVAL);
-        assert!(host.gbm_bo_bind_calls.is_empty());
         assert!(proc.dri_bindings.is_empty());
     }
 
@@ -60261,7 +59082,6 @@ impl HostIO for RelSymlinkMock {
         )
         .unwrap_err();
         assert_eq!(err, Errno::EINVAL);
-        assert!(host.gbm_bo_bind_calls.is_empty());
         assert!(proc.dri_bindings.is_empty());
     }
 
@@ -60291,13 +59111,12 @@ impl HostIO for RelSymlinkMock {
         )
         .unwrap_err();
         assert_eq!(err, Errno::EACCES);
-        assert!(host.gbm_bo_bind_calls.is_empty());
         assert!(proc.dri_bindings.is_empty());
     }
 
     #[test]
     fn mmap_dri_rejects_gpu_tier_bo_offset() {
-        // A GPU-tier bo has no CPU-side SAB. MAP_DUMB already refuses to
+        // A kgpu bo has no CPU-side SAB. MAP_DUMB already refuses to
         // hand out an offset for it, but a caller could forge the encoded
         // offset (bo_id << 12) directly — the mmap path must still reject
         // it rather than bind a nonexistent SAB slice.
@@ -60307,6 +59126,8 @@ impl HostIO for RelSymlinkMock {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         crate::dri::bo::reset_registry();
+        // A GPU bo is a kgpu bo, which only a kgpu display machine has.
+        let _display = crate::dri::kgpu::DisplayGuard::on();
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -60330,4774 +59151,122 @@ impl HostIO for RelSymlinkMock {
         )
         .unwrap_err();
         assert_eq!(err, Errno::EINVAL);
-        assert!(host.gbm_bo_bind_calls.is_empty());
         assert!(proc.dri_bindings.is_empty());
     }
 
-    #[test]
-    fn mmap_dri_rolls_back_when_host_bind_fails() {
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
-        let _g = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        host.gbm_bo_bind_rc = -(Errno::ENOMEM as i32);
-        let (fd, offset, _size) = dri_alloc_dumb_for_mmap(&mut proc, &mut host, 64, 64);
-        let aligned_len = (64usize * 64 * 4 + 0xFFFF) & !0xFFFF;
-
-        let err = sys_mmap(
-            &mut proc,
-            &mut host,
-            0,
-            aligned_len,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            fd,
-            offset as i64,
-        )
-        .unwrap_err();
-        assert_eq!(err, Errno::ENOMEM);
-        // Bind attempt was made and observed.
-        assert_eq!(host.gbm_bo_bind_calls.len(), 1);
-        // Wasm pages were rolled back: no binding recorded, no live
-        // anonymous mapping in the address range we asked about.
-        assert!(proc.dri_bindings.is_empty());
-        // The host was NOT asked to unbind — the bind itself failed.
-        assert!(host.gbm_bo_unbind_calls.is_empty());
-    }
-
-    #[test]
-    fn munmap_dri_unbinds_host_and_clears_binding() {
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
-        let _g = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let (fd, offset, _size) = dri_alloc_dumb_for_mmap(&mut proc, &mut host, 64, 64);
-        let aligned_len = (64usize * 64 * 4 + 0xFFFF) & !0xFFFF;
-
-        let addr = sys_mmap(
-            &mut proc,
-            &mut host,
-            0,
-            aligned_len,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            fd,
-            offset as i64,
-        )
-        .unwrap();
-        let bo_id = (offset >> 12) as u32;
-        assert_eq!(proc.dri_bindings.len(), 1);
-
-        sys_munmap(&mut proc, &mut host, addr, aligned_len).unwrap();
-        assert!(proc.dri_bindings.is_empty());
-        assert_eq!(
-            host.gbm_bo_unbind_calls,
-            vec![(proc.pid as i32, bo_id, addr, aligned_len)]
-        );
-    }
-
-    #[test]
-    fn partial_munmap_dri_unbinds_only_removed_interval() {
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
-        let _g = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let (fd, offset, _size) = dri_alloc_dumb_for_mmap(&mut proc, &mut host, 256, 256);
-        let aligned_len = (256usize * 256 * 4 + 0xFFFF) & !0xFFFF;
-
-        let addr = sys_mmap(
-            &mut proc,
-            &mut host,
-            0,
-            aligned_len,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            fd,
-            offset as i64,
-        )
-        .unwrap();
-        let bo_id = (offset >> 12) as u32;
-
-        sys_munmap(&mut proc, &mut host, addr + 0x10000, 0x10000).unwrap();
-        assert_eq!(proc.dri_bindings.len(), 2);
-        assert_eq!(proc.dri_bindings[0].addr, addr);
-        assert_eq!(proc.dri_bindings[0].len, 0x10000);
-        assert_eq!(proc.dri_bindings[0].bo_offset, 0);
-        assert_eq!(proc.dri_bindings[1].addr, addr + 0x20000);
-        assert_eq!(proc.dri_bindings[1].len, 0x20000);
-        assert_eq!(proc.dri_bindings[1].bo_offset, 0x20000);
-        assert_eq!(
-            host.gbm_bo_unbind_calls,
-            vec![(proc.pid as i32, bo_id, addr + 0x10000, 0x10000)]
-        );
-    }
-
-    #[test]
-    fn munmap_dri_raw_len_unbinds_page_aligned_binding() {
-        // sys_mmap accepts either the raw bo size or the page-aligned size,
-        // and MemoryManager::munmap rounds len up to the page — so an
-        // unmap with the raw size must still cover (and host-unbind) a
-        // binding recorded with the aligned size, or the host would keep
-        // mirroring pages the allocator has already recycled.
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
-        let _g = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let (fd, offset, size) = dri_alloc_dumb_for_mmap(&mut proc, &mut host, 64, 64);
-        let aligned_len = (size as usize + 0xFFFF) & !0xFFFF;
-        assert_ne!(size as usize, aligned_len);
-
-        let addr = sys_mmap(
-            &mut proc,
-            &mut host,
-            0,
-            aligned_len,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            fd,
-            offset as i64,
-        )
-        .unwrap();
-        let bo_id = (offset >> 12) as u32;
-
-        sys_munmap(&mut proc, &mut host, addr, size as usize).unwrap();
-        assert!(proc.dri_bindings.is_empty());
-        assert_eq!(
-            host.gbm_bo_unbind_calls,
-            vec![(proc.pid as i32, bo_id, addr, aligned_len)]
-        );
-    }
-
-    #[test]
-    fn mmap_dri_works_for_card0_too() {
-        use wasm_posix_shared::dri::*;
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
-        let _g_master = crate::dri::master::lock_for_test();
-        let _g = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
-
-        // CREATE_DUMB on card0 — the Card variant carries a DriFdState too.
-        let create = WpkDrmModeCreateDumb {
-            width: 16,
-            height: 16,
-            bpp: 32,
-            ..Default::default()
-        };
-        let mut cbuf = [0u8; core::mem::size_of::<WpkDrmModeCreateDumb>()];
-        unsafe {
-            core::ptr::write_unaligned(cbuf.as_mut_ptr() as *mut WpkDrmModeCreateDumb, create)
-        };
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            fd,
-            DRM_IOCTL_MODE_CREATE_DUMB,
-            &mut cbuf,
-        )
-        .unwrap();
-        let created: WpkDrmModeCreateDumb =
-            unsafe { core::ptr::read_unaligned(cbuf.as_ptr() as *const WpkDrmModeCreateDumb) };
-
-        let map = WpkDrmModeMapDumb {
-            handle: created.handle,
-            pad: 0,
-            offset: 0,
-        };
-        let mut mbuf = [0u8; core::mem::size_of::<WpkDrmModeMapDumb>()];
-        unsafe { core::ptr::write_unaligned(mbuf.as_mut_ptr() as *mut WpkDrmModeMapDumb, map) };
-        sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_MAP_DUMB, &mut mbuf).unwrap();
-        let mapped: WpkDrmModeMapDumb =
-            unsafe { core::ptr::read_unaligned(mbuf.as_ptr() as *const WpkDrmModeMapDumb) };
-
-        let aligned_len = (16usize * 16 * 4 + 0xFFFF) & !0xFFFF;
-        let addr = sys_mmap(
-            &mut proc,
-            &mut host,
-            0,
-            aligned_len,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            fd,
-            mapped.offset as i64,
-        )
-        .unwrap();
-        assert_eq!(host.gbm_bo_bind_calls.len(), 1);
-        assert_eq!(proc.dri_bindings.len(), 1);
-        assert_eq!(proc.dri_bindings[0].addr, addr);
-    }
-
-    fn glio_init_bytes(info: wasm_posix_shared::gl::GlInitInfo) -> [u8; 16] {
-        let mut bytes = [0; 16];
-        unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, info); }
-        bytes
-    }
-    fn glio_display_test(proc: &mut Process, host: &mut MockHostIO, version: u32) -> Result<(i32,u32),Errno> {
-        use wasm_posix_shared::gl;
-        let fd = sys_open(proc,host,b"/dev/dri/renderD128",O_RDWR,0)?;
-        let mut bytes = glio_init_bytes(gl::GlInitInfo {op_version:version,role:gl::SESSION_DISPLAY,display_fd:-1,display_id:0});
-        if let Err(error) = sys_ioctl(proc,host,fd,gl::GLIO_INIT,&mut bytes) { sys_close(proc,host,fd).unwrap(); return Err(error); }
-        Ok((fd,u32::from_le_bytes(bytes[12..16].try_into().unwrap())))
-    }
-    fn glio_init_objects_test(proc: &mut Process, host: &mut MockHostIO, fd: i32, version: u32) -> Result<(),Errno> {
-        use wasm_posix_shared::gl;
-        let (root,id) = glio_display_test(proc,host,version)?;
-        let mut bytes = glio_init_bytes(gl::GlInitInfo {op_version:version,role:gl::SESSION_OBJECTS,display_fd:root,display_id:id});
-        let result = sys_ioctl(proc,host,fd,gl::GLIO_INIT,&mut bytes);
-        if result.is_err() { sys_close(proc,host,root).unwrap(); }
-        result
-    }
-
-    fn glio_map_test(proc: &mut Process, host: &mut MockHostIO, fd: i32) {
-        use wasm_posix_shared::mmap::{PROT_READ,PROT_WRITE,MAP_SHARED};
-        sys_mmap(proc,host,0,wasm_posix_shared::gl::CMDBUF_LEN,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0).unwrap();
-    }
-
-    #[test]
-    fn glio_display_roles_validate_generation_and_owner_without_publishing_failed_joins() {
-        use wasm_posix_shared::gl;
-        let mut proc = Process::new(1); let mut host = MockHostIO::new();
-        let (root,id) = glio_display_test(&mut proc,&mut host,gl::OP_VERSION).unwrap();
-        let child = sys_open(&mut proc,&mut host,b"/dev/dri/renderD128",O_RDWR,0).unwrap();
-        for (role, display_fd, display_id, error) in [
-            (0,root,id,Errno::EINVAL), (gl::SESSION_OBJECTS,-1,id,Errno::EBADF),
-            (gl::SESSION_OBJECTS,root,id+1000,Errno::EINVAL),
-            (gl::SESSION_DISPLAY,-2,0,Errno::EINVAL),
-        ] {
-            let mut bytes = glio_init_bytes(gl::GlInitInfo {op_version:gl::OP_VERSION,role,display_fd,display_id}); let before = bytes;
-            assert_eq!(sys_ioctl(&mut proc,&mut host,child,gl::GLIO_INIT,&mut bytes),Err(error)); assert_eq!(bytes,before);
-            assert!(dri_state(&proc,proc.fd_table.get(child).unwrap().ofd_ref.0).unwrap().gl.is_none());
-        }
-        let root_ofd = proc.fd_table.get(root).unwrap().ofd_ref.0;
-        dri_state_mut(&mut proc,root_ofd).unwrap().gl.as_mut().unwrap().owner_pid = 7;
-        let mut bytes = glio_init_bytes(gl::GlInitInfo {op_version:gl::OP_VERSION,role:gl::SESSION_OBJECTS,display_fd:root,display_id:id});
-        assert_eq!(sys_ioctl(&mut proc,&mut host,child,gl::GLIO_INIT,&mut bytes),Err(Errno::EACCES));
-        assert!(host.gl_bind_sessions.is_empty()); assert!(host.gl_create_context_sessions.is_empty());
-    }
-
-    #[test]
-    fn glio_native_display_roots_preserve_exact_file_identity_across_aliases_and_fd_reuse() {
-        use wasm_posix_shared::gl;
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let native = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let alias = sys_dup(&mut proc, native).unwrap();
-        let independent = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let identity = |proc: &Process, fd| {
-            proc.ofd_table.get(proc.fd_table.get(fd).unwrap().ofd_ref.0).unwrap().ofd_id
-        };
-        let original_id = identity(&proc, native);
-        let independent_id = identity(&proc, independent);
-        assert_ne!(original_id, independent_id);
-        let mut roots = alloc::vec::Vec::new();
-        for (display_fd, expected) in [(native, original_id), (alias, original_id), (independent, independent_id)] {
-            let root = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-            let mut info = glio_init_bytes(gl::GlInitInfo {
-                op_version: gl::OP_VERSION, role: gl::SESSION_DISPLAY, display_fd, display_id: 0,
-            });
-            sys_ioctl(&mut proc, &mut host, root, gl::GLIO_INIT, &mut info).unwrap();
-            let generation = u32::from_le_bytes(info[12..16].try_into().unwrap());
-            let object = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-            let mut join = glio_init_bytes(gl::GlInitInfo {
-                op_version: gl::OP_VERSION, role: gl::SESSION_OBJECTS,
-                display_fd: root, display_id: generation,
-            });
-            sys_ioctl(&mut proc, &mut host, object, gl::GLIO_INIT, &mut join).unwrap();
-            for fd in [root, object] {
-                let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-                assert_eq!(dri_state(&proc, ofd).unwrap().gl.as_ref().unwrap().display_file_id, Some(expected));
-                assert_ne!(identity(&proc, fd), expected);
-            }
-            roots.push((root, object, expected));
-        }
-        sys_close(&mut proc, &mut host, native).unwrap();
-        sys_close(&mut proc, &mut host, alias).unwrap();
-        let reused = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        assert_eq!(reused, native);
-        assert_ne!(identity(&proc, reused), original_id);
-        for (root, object, expected) in roots {
-            let ofd = proc.fd_table.get(root).unwrap().ofd_ref.0;
-            assert_eq!(dri_state(&proc, ofd).unwrap().gl.as_ref().unwrap().display_file_id, Some(expected));
-            sys_close(&mut proc, &mut host, object).unwrap();
-            sys_close(&mut proc, &mut host, root).unwrap();
-        }
-        sys_close(&mut proc, &mut host, reused).unwrap();
-        sys_close(&mut proc, &mut host, independent).unwrap();
-    }
-
-    #[test]
-    fn glio_native_display_rejects_invalid_files_before_publishing_a_session() {
-        use wasm_posix_shared::gl;
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let null = sys_open(&mut proc, &mut host, b"/dev/null", O_RDWR, 0).unwrap();
-        for (display_fd, display_id, error) in [(-2, 0, Errno::EINVAL), (999, 0, Errno::EBADF),
-            (null, 0, Errno::EBADF), (fd, 1, Errno::EINVAL)] {
-            let mut info = glio_init_bytes(gl::GlInitInfo {
-                op_version: gl::OP_VERSION, role: gl::SESSION_DISPLAY, display_fd, display_id,
-            });
-            let input = info;
-            assert_eq!(sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_INIT, &mut info), Err(error));
-            assert_eq!(info, input);
-            let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-            assert!(dri_state(&proc, ofd).unwrap().gl.is_none());
-        }
-        assert!(host.gl_bind_sessions.is_empty());
-        sys_close(&mut proc, &mut host, null).unwrap();
-        sys_close(&mut proc, &mut host, fd).unwrap();
-    }
-
-    #[test]
-    fn glio_op_table_growth_preserves_legacy_sessions_and_rejects_future_tables() {
-        use wasm_posix_shared::gl;
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        for version in [1, 5, 6, 7, gl::OP_VERSION] {
-            let (root, generation) = glio_display_test(&mut proc, &mut host, version).unwrap();
-            let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-            let mut info = glio_init_bytes(gl::GlInitInfo {
-                op_version: version,
-                role: gl::SESSION_OBJECTS,
-                display_fd: root,
-                display_id: generation,
-            });
-            sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_INIT, &mut info).unwrap();
-            let mut context = [0u8; 16];
-            context[..4].copy_from_slice(&2u32.to_le_bytes());
-            sys_ioctl(
-                &mut proc,
-                &mut host,
-                fd,
-                gl::GLIO_CREATE_CONTEXT,
-                &mut context,
-            )
-            .unwrap();
-            assert_ne!(&context[12..16], &[0; 4]);
-            sys_close(&mut proc, &mut host, fd).unwrap();
-            sys_close(&mut proc, &mut host, root).unwrap();
-        }
-        assert_eq!(
-            glio_display_test(&mut proc, &mut host, 0),
-            Err(Errno::ENOSYS)
-        );
-        assert_eq!(
-            glio_display_test(&mut proc, &mut host, gl::OP_VERSION + 1),
-            Err(Errno::ENOSYS)
-        );
-    }
-
-    #[test]
-    fn glio_display_root_cannot_map_or_create_renderer_objects() {
-        use wasm_posix_shared::gl;
-        use wasm_posix_shared::mmap::{PROT_READ,PROT_WRITE,MAP_SHARED};
-        let mut proc = Process::new(1); let mut host = MockHostIO::new();
-        let (root,_) = glio_display_test(&mut proc,&mut host,gl::OP_VERSION).unwrap();
-        assert_eq!(sys_mmap(&mut proc,&mut host,0,gl::CMDBUF_LEN,PROT_READ|PROT_WRITE,MAP_SHARED,root,0),Err(Errno::EINVAL));
-        assert_eq!(sys_ioctl(&mut proc,&mut host,root,gl::GLIO_CREATE_CONTEXT,&mut [0;16]),Err(Errno::EINVAL));
-        assert_eq!(sys_ioctl(&mut proc,&mut host,root,gl::GLIO_CREATE_SURFACE,&mut [0;32]),Err(Errno::EINVAL));
-        sys_close(&mut proc,&mut host,root).unwrap();
-        assert!(host.gl_bind_sessions.is_empty()); assert!(host.gl_unbind_sessions.is_empty());
-    }
-
-    #[test]
-    fn glio_revoked_generation_preserves_current_resources_but_rejects_new_bindings_and_objects() {
-        use wasm_posix_shared::gl;
-        let mut proc = Process::new(1); let mut host = MockHostIO::new();
-        let (root,id) = glio_display_test(&mut proc,&mut host,gl::OP_VERSION).unwrap();
-        let mut children = [0;2];
-        for fd in &mut children {
-            *fd = sys_open(&mut proc,&mut host,b"/dev/dri/renderD128",O_RDWR,0).unwrap();
-            let mut bytes = glio_init_bytes(gl::GlInitInfo {op_version:gl::OP_VERSION,role:gl::SESSION_OBJECTS,display_fd:root,display_id:id});
-            sys_ioctl(&mut proc,&mut host,*fd,gl::GLIO_INIT,&mut bytes).unwrap();
-        }
-        glio_map_test(&mut proc,&mut host,children[0]);
-        let ctx = glio_test_bind(&mut proc,&mut host,children[0]);
-        sys_ioctl(&mut proc,&mut host,root,gl::GLIO_TERMINATE,&mut []).unwrap();
-        assert!(host.gl_unbind_sessions.is_empty());
-        assert_eq!(sys_ioctl(&mut proc,&mut host,children[1],gl::GLIO_CREATE_CONTEXT,&mut [0;16]),Err(Errno::EINVAL));
-        assert_eq!(sys_ioctl(&mut proc,&mut host,children[1],gl::GLIO_CREATE_SURFACE,&mut [0;32]),Err(Errno::EINVAL));
-        let mut bind = [0;12]; bind[..4].copy_from_slice(&ctx.to_le_bytes());
-        assert_eq!(sys_ioctl(&mut proc,&mut host,children[0],gl::GLIO_MAKE_CURRENT,&mut bind),Err(Errno::EINVAL));
-        let mut submit = [0;8]; submit[4..8].copy_from_slice(&8u32.to_le_bytes());
-        sys_ioctl(&mut proc,&mut host,children[0],gl::GLIO_SUBMIT,&mut submit).unwrap();
-        let mut query = [0;24]; query[..4].copy_from_slice(&gl::QOP_FINISH.to_le_bytes());
-        sys_ioctl(&mut proc,&mut host,children[0],gl::GLIO_QUERY,&mut query).unwrap();
-        assert_eq!(host.gl_query_sessions,host.gl_submit_sessions);
-        sys_ioctl(&mut proc,&mut host,children[0],gl::GLIO_MAKE_CURRENT,&mut [0;12]).unwrap();
-        sys_ioctl(&mut proc,&mut host,children[0],gl::GLIO_DESTROY_CONTEXT,&mut []).unwrap();
-        sys_close(&mut proc,&mut host,root).unwrap();
-        let (reused,new_id) = glio_display_test(&mut proc,&mut host,gl::OP_VERSION).unwrap();
-        assert_eq!(reused,root); assert_ne!(id,new_id);
-        let fresh = sys_open(&mut proc,&mut host,b"/dev/dri/renderD128",O_RDWR,0).unwrap();
-        let mut stale = glio_init_bytes(gl::GlInitInfo {op_version:gl::OP_VERSION,role:gl::SESSION_OBJECTS,display_fd:reused,display_id:id});
-        assert_eq!(sys_ioctl(&mut proc,&mut host,fresh,gl::GLIO_INIT,&mut stale),Err(Errno::EINVAL));
-        assert_eq!(sys_ioctl(&mut proc,&mut host,children[1],gl::GLIO_CREATE_CONTEXT,&mut [0;16]),Err(Errno::EINVAL));
-        let mut valid = glio_init_bytes(gl::GlInitInfo {op_version:gl::OP_VERSION,role:gl::SESSION_OBJECTS,display_fd:reused,display_id:new_id});
-        sys_ioctl(&mut proc,&mut host,fresh,gl::GLIO_INIT,&mut valid).unwrap();
-        glio_map_test(&mut proc,&mut host,fresh);
-        assert_ne!(glio_test_bind(&mut proc,&mut host,fresh),ctx);
-    }
-
-    #[test]
-    fn glio_display_authority_follows_the_open_description_until_last_duplicate_closes() {
-        use wasm_posix_shared::gl;
-        let mut proc = Process::new(1); let mut host = MockHostIO::new();
-        let (root,id) = glio_display_test(&mut proc,&mut host,gl::OP_VERSION).unwrap();
-        let duplicate = sys_dup(&mut proc,root).unwrap(); sys_close(&mut proc,&mut host,root).unwrap();
-        let child = sys_open(&mut proc,&mut host,b"/dev/dri/renderD128",O_RDWR,0).unwrap();
-        assert_eq!(child,root);
-        let mut bytes = glio_init_bytes(gl::GlInitInfo {op_version:gl::OP_VERSION,role:gl::SESSION_OBJECTS,display_fd:duplicate,display_id:id});
-        sys_ioctl(&mut proc,&mut host,child,gl::GLIO_INIT,&mut bytes).unwrap();
-        glio_map_test(&mut proc,&mut host,child);
-        glio_test_bind(&mut proc,&mut host,child);
-        sys_close(&mut proc,&mut host,duplicate).unwrap(); assert!(host.gl_unbind_sessions.is_empty());
-        let mut submit = [0;8]; submit[4..8].copy_from_slice(&8u32.to_le_bytes());
-        sys_ioctl(&mut proc,&mut host,child,gl::GLIO_SUBMIT,&mut submit).unwrap();
-        sys_ioctl(&mut proc,&mut host,child,gl::GLIO_MAKE_CURRENT,&mut [0;12]).unwrap();
-        sys_close(&mut proc,&mut host,child).unwrap(); assert_eq!(host.gl_unbind_sessions.len(),1);
-    }
-
-    #[test]
-    fn glio_init_rejects_version_skew() {
-        use wasm_posix_shared::gl;
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        // A bumped op-table version from a user binary built against a
-        // newer kernel must be caught at first contact, not later as a
-        // silent decode error.
-        for bad_version in [0u32, gl::OP_VERSION + 1] {
-            let buf = bad_version.to_le_bytes();
-            let err = glio_init_objects_test(&mut proc, &mut host, fd, u32::from_le_bytes(buf[..4].try_into().unwrap())).unwrap_err();
-            assert_eq!(err, Errno::ENOSYS);
-            let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-            assert!(
-                proc.ofd_table
-                    .get(ofd_idx)
-                    .unwrap()
-                    .dri()
-                    .unwrap()
-                    .gl
-                    .is_none()
-            );
-        }
-    }
-
-    #[test]
-    fn glio_init_accepts_earlier_compatible_operation_tables() {
-        use wasm_posix_shared::gl;
-        assert!(gl::OP_VERSION > 1);
-        for version in 1..gl::OP_VERSION {
-            let mut proc = Process::new(1);
-            let mut host = MockHostIO::new();
-            let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-            let buf = version.to_le_bytes();
-            glio_init_objects_test(&mut proc, &mut host, fd, u32::from_le_bytes(buf[..4].try_into().unwrap())).unwrap();
-            let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-            assert!(
-                proc.ofd_table
-                    .get(ofd_idx)
-                    .unwrap()
-                    .dri()
-                    .unwrap()
-                    .gl
-                    .as_ref()
-                    .unwrap()
-                    .initialized
-            );
-        }
-    }
-
-    #[test]
-    fn glio_init_accepts_matching_version_and_marks_initialized() {
-        use wasm_posix_shared::gl;
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let ver = gl::OP_VERSION;
-        let mut buf = [0u8; 4];
-        buf.copy_from_slice(&ver.to_le_bytes());
-        glio_init_objects_test(&mut proc, &mut host, fd, u32::from_le_bytes(buf[..4].try_into().unwrap())).unwrap();
-        let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        let gls = proc
-            .ofd_table
-            .get(ofd_idx)
-            .unwrap()
-            .dri()
-            .unwrap()
-            .gl
-            .as_ref()
-            .expect("GlState installed");
-        assert!(gls.initialized);
-        assert!(gls.cmdbuf.is_none());
-        assert!(gls.context_id.is_none());
-        // Second GLIO_INIT on the same fd must be rejected with EBUSY.
-        assert_eq!(
-            glio_init_objects_test(&mut proc, &mut host, fd, u32::from_le_bytes(buf[..4].try_into().unwrap())).unwrap_err(),
-            Errno::EBUSY,
-        );
-    }
-
-    fn glio_test_bind(proc: &mut Process, host: &mut MockHostIO, fd: i32) -> u32 {
-        use wasm_posix_shared::gl;
-        let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        let context = dri_state(proc, ofd)
-            .unwrap()
-            .gl
-            .as_ref()
-            .unwrap()
-            .context_id;
-        let context = context.unwrap_or_else(|| {
-            let mut attrs = [0u8; 16];
-            attrs[..4].copy_from_slice(&2u32.to_le_bytes());
-            sys_ioctl(proc, host, fd, gl::GLIO_CREATE_CONTEXT, &mut attrs).unwrap();
-            u32::from_le_bytes(attrs[12..16].try_into().unwrap())
-        });
-        let mut binding = [0u8; 12];
-        binding[..4].copy_from_slice(&context.to_le_bytes());
-        sys_ioctl(proc, host, fd, gl::GLIO_MAKE_CURRENT, &mut binding).unwrap();
-        context
-    }
-
-    #[test]
-    fn glio_rejected_thread_switch_preserves_prior_current_context() {
-        use wasm_posix_shared::gl;
-        let mut proc = Process::new(1);
-        proc.add_thread(crate::process::ThreadInfo::new(2, 0, 0, 0));
-        proc.blocked_retries.bind_task(1);
-        let mut host = MockHostIO::new();
-        let mut fds = Vec::new();
-        let mut contexts = Vec::new();
-        let mut ofds = Vec::new();
-        for _ in 0..2 {
-            let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-            glio_init_objects_test(&mut proc, &mut host, fd, gl::OP_VERSION)
-            .unwrap();
-            contexts.push(glio_test_bind(&mut proc, &mut host, fd));
-            ofds.push(proc.fd_table.get(fd).unwrap().ofd_ref.0);
-            fds.push(fd);
-        }
-        glio_test_bind(&mut proc, &mut host, fds[0]);
-        let state = |proc: &Process, index: usize| {
-            dri_state(proc, ofds[index])
-                .unwrap()
-                .gl
-                .as_ref()
-                .unwrap()
-                .current
-        };
-        let mut replacement = [0u8; 12];
-        replacement[..4].copy_from_slice(&contexts[1].to_le_bytes());
-        for (rc, error) in [
-            (-(Errno::ENOMEM as i32), Errno::ENOMEM),
-            (1, Errno::EIO),
-            (i32::MIN, Errno::EIO),
-        ] {
-            host.gl_make_current_rc = rc;
-            assert_eq!(
-                sys_ioctl(
-                    &mut proc,
-                    &mut host,
-                    fds[1],
-                    gl::GLIO_MAKE_CURRENT,
-                    &mut replacement
-                ),
-                Err(error)
-            );
-            assert_eq!(state(&proc, 0).unwrap().owner_tid, 1);
-            assert!(state(&proc, 1).is_none());
-        }
-        host.gl_make_current_rc = 0;
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            fds[1],
-            gl::GLIO_MAKE_CURRENT,
-            &mut replacement,
-        )
-        .unwrap();
-        assert!(state(&proc, 0).is_none());
-        assert_eq!(state(&proc, 1).unwrap().owner_tid, 1);
-        proc.blocked_retries.bind_task(2);
-        glio_test_bind(&mut proc, &mut host, fds[0]);
-        assert_eq!(
-            sys_ioctl(
-                &mut proc,
-                &mut host,
-                fds[1],
-                gl::GLIO_MAKE_CURRENT,
-                &mut replacement
-            ),
-            Err(Errno::EACCES)
-        );
-        assert_eq!(state(&proc, 0).unwrap().owner_tid, 2);
-        proc.blocked_retries.bind_task(1);
-        // Releasing through a different fd only releases this caller's
-        // context; it must leave the other thread's current context intact.
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            fds[0],
-            gl::GLIO_MAKE_CURRENT,
-            &mut [0u8; 12],
-        )
-        .unwrap();
-        assert_eq!(state(&proc, 0).unwrap().owner_tid, 2);
-        assert!(state(&proc, 1).is_none());
-    }
-
-    #[test]
-    fn glio_surface_update_preserves_current_and_rejects_failed_replacement() {
-        use wasm_posix_shared::gl;
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut proc = Process::new(1);
-        proc.blocked_retries.bind_task(1);
-        let mut host = MockHostIO::new();
-        let (other, _, _) = dri_alloc_dumb_for_mmap(&mut proc, &mut host, 64, 32);
-        let (fd, offset, _) = dri_alloc_dumb_for_mmap(&mut proc, &mut host, 64, 32);
-        glio_init_objects_test(&mut proc, &mut host, fd, gl::OP_VERSION)
-        .unwrap();
-        let context = glio_test_bind(&mut proc, &mut host, fd);
-        let mut surface = [0u8; 36];
-        surface[..4].copy_from_slice(&gl::WPK_SURFACE_DEFAULT.to_le_bytes());
-        surface[12..16].copy_from_slice(&1u32.to_le_bytes());
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            fd,
-            gl::GLIO_CREATE_SURFACE,
-            &mut surface,
-        )
-        .unwrap();
-        let mut binding = [0u8; 12];
-        for (word, value) in binding.chunks_exact_mut(4).zip([context, surface_id_for_test(&proc, fd), surface_id_for_test(&proc, fd)]) {
-            word.copy_from_slice(&value.to_le_bytes());
-        }
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            fd,
-            gl::GLIO_MAKE_CURRENT,
-            &mut binding,
-        )
-        .unwrap();
-        surface[16..20].copy_from_slice(&1u32.to_le_bytes()); // local handle; global BO differs
-        let original = surface;
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            fd,
-            gl::GLIO_UPDATE_SURFACE,
-            &mut surface,
-        )
-        .unwrap();
-        assert_eq!(surface, original);
-        let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        let gls = dri_state(&proc, ofd).unwrap().gl.as_ref().unwrap();
-        assert_eq!(gls.current.unwrap().draw_surface_id, gls.surface_id.unwrap());
-        assert_eq!(host.gl_update_surface_calls[0].0, gls.surface_id.unwrap());
-        assert_eq!(host.gl_update_surface_calls[0].2, gls.session_id);
-        assert_eq!(
-            u32::from_le_bytes(
-                host.gl_update_surface_calls[0].1[16..20]
-                    .try_into()
-                    .unwrap()
-            ),
-            (offset >> 12) as u32
-        );
-        host.gl_update_surface_rc = -(Errno::ENOMEM as i32);
-        assert_eq!(
-            sys_ioctl(
-                &mut proc,
-                &mut host,
-                fd,
-                gl::GLIO_UPDATE_SURFACE,
-                &mut surface
-            ),
-            Err(Errno::ENOMEM)
-        );
-        assert_eq!(surface, original);
-        assert_eq!(
-            dri_state(&proc, ofd)
-                .unwrap()
-                .gl
-                .as_ref()
-                .unwrap()
-                .current
-                .unwrap()
-                .owner_tid,
-            1
-        );
-        sys_close(&mut proc, &mut host, fd).unwrap();
-        sys_close(&mut proc, &mut host, other).unwrap();
-    }
-
-    #[test]
-    fn glio_surface_destroy_preserves_a_surfaceless_current_context() {
-        use wasm_posix_shared::gl;
-        let mut proc = Process::new(1);
-        proc.blocked_retries.bind_task(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        glio_init_objects_test(&mut proc, &mut host, fd, gl::OP_VERSION)
-        .unwrap();
-        let context = glio_test_bind(&mut proc, &mut host, fd);
-        let mut surface = [0u8; 36]; // default window surface
-        surface[..4].copy_from_slice(&gl::WPK_SURFACE_DEFAULT.to_le_bytes());
-        surface[12..16].copy_from_slice(&1u32.to_le_bytes());
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            fd,
-            gl::GLIO_CREATE_SURFACE,
-            &mut surface,
-        )
-        .unwrap();
-        let mut binding = [0u8; 12];
-        for (word, value) in binding.chunks_exact_mut(4).zip([context, surface_id_for_test(&proc, fd), surface_id_for_test(&proc, fd)]) {
-            word.copy_from_slice(&value.to_le_bytes());
-        }
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            fd,
-            gl::GLIO_MAKE_CURRENT,
-            &mut binding,
-        )
-        .unwrap();
-        assert_eq!(
-            sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_DESTROY_CONTEXT, &mut []),
-            Err(Errno::EBUSY)
-        );
-        assert_eq!(
-            sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_DESTROY_SURFACE, &mut []),
-            Err(Errno::EBUSY)
-        );
-        glio_test_bind(&mut proc, &mut host, fd);
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_DESTROY_SURFACE, &mut []).unwrap();
-        let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        let current = dri_state(&proc, ofd)
-            .unwrap()
-            .gl
-            .as_ref()
-            .unwrap()
-            .current
-            .unwrap();
-        assert_eq!(
-            (
-                current.owner_tid,
-                current.draw_surface_id,
-                current.read_surface_id
-            ),
-            (1, 0, 0)
-        );
-    }
-
-    #[test]
-    fn glio_current_context_belongs_to_the_authoritative_caller() {
-        use wasm_posix_shared::gl;
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
-        let mut proc = Process::new(1);
-        proc.add_thread(crate::process::ThreadInfo::new(2, 0, 0, 0));
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        glio_init_objects_test(&mut proc, &mut host, fd, gl::OP_VERSION)
-        .unwrap();
-        sys_mmap(
-            &mut proc,
-            &mut host,
-            0,
-            gl::CMDBUF_LEN,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            fd,
-            0,
-        )
-        .unwrap();
-        let mut attrs = [0u8; 16];
-        attrs[..4].copy_from_slice(&2u32.to_le_bytes());
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            fd,
-            gl::GLIO_CREATE_CONTEXT,
-            &mut attrs,
-        )
-        .unwrap();
-        let mut binding = [0u8; 12];
-        binding[..4].copy_from_slice(&attrs[12..16]);
-        proc.blocked_retries.bind_task(1);
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            fd,
-            gl::GLIO_MAKE_CURRENT,
-            &mut binding,
-        )
-        .unwrap();
-        proc.blocked_retries.bind_task(2);
-        assert_eq!(
-            sys_ioctl(
-                &mut proc,
-                &mut host,
-                fd,
-                gl::GLIO_MAKE_CURRENT,
-                &mut binding
-            ),
-            Err(Errno::EACCES)
-        );
-        assert_eq!(
-            sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_SUBMIT, &mut [0u8; 8]),
-            Err(Errno::EACCES)
-        );
-        assert_eq!(
-            sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY, &mut [0u8; 24]),
-            Err(Errno::EACCES)
-        );
-        proc.blocked_retries.bind_task(1);
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_SUBMIT, &mut [0u8; 8]).unwrap();
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            fd,
-            gl::GLIO_MAKE_CURRENT,
-            &mut [0u8; 12],
-        )
-        .unwrap();
-        proc.blocked_retries.bind_task(2);
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            fd,
-            gl::GLIO_MAKE_CURRENT,
-            &mut binding,
-        )
-        .unwrap();
-        let mut locks = AdvisoryLockManager::new();
-        cleanup_exiting_thread_with_state(&mut proc, &mut locks, &mut host, 2).unwrap();
-        proc.blocked_retries.bind_task(1);
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            fd,
-            gl::GLIO_MAKE_CURRENT,
-            &mut binding,
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn glio_inherited_description_preserves_renderer_owner_during_cleanup() {
-        use wasm_posix_shared::gl;
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
-        let mut proc = Process::new(2);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        glio_init_objects_test(&mut proc, &mut host, fd, gl::OP_VERSION).unwrap();
-        let address = sys_mmap(&mut proc, &mut host, 0, gl::CMDBUF_LEN, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0).unwrap();
-        let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        // Model the same open-description state arriving from process 1.
-        // The mapping address is relative to that owner, not process 2.
-        let gls = dri_state_mut(&mut proc, ofd).unwrap().gl.as_mut().unwrap();
-        gls.owner_pid = 1;
-        let session_id = gls.session_id;
-        dri_state_mut(&mut proc,ofd).unwrap().gl_resources.borrow_mut().owner.as_mut().unwrap().pid = 1;
-        for (request, size) in [
-            (gl::GLIO_INIT, 16), (gl::GLIO_CREATE_CONTEXT, 16),
-            (gl::GLIO_SUBMIT, 8), (gl::GLIO_QUERY, 24), (gl::GLIO_TERMINATE, 0),
-        ] {
-            let mut bytes = alloc::vec![0x5a; size];
-            assert_eq!(sys_ioctl(&mut proc, &mut host, fd, request, &mut bytes), Err(Errno::EACCES));
-            assert!(bytes.iter().all(|byte| *byte == 0x5a));
-        }
-        unbind_gl_cmdbufs_in_range(&mut proc, &mut host, address, gl::CMDBUF_LEN);
-        release_process_dri_mappings(&mut proc, &mut host);
-        assert!(host.gl_unbind_sessions.is_empty());
-        assert!(dri_state(&proc, ofd).unwrap().gl.as_ref().unwrap().cmdbuf.is_some());
-        sys_close(&mut proc, &mut host, fd).unwrap();
-        assert_eq!(host.gl_unbind_calls, [1]);
-        assert_eq!(host.gl_unbind_sessions, [session_id]);
-    }
-
-    #[test]
-    fn glio_sessions_route_and_retire_by_open_description() {
-        use wasm_posix_shared::gl;
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let mut sessions = Vec::new();
-        let mut contexts = Vec::new();
-        let mut fds = Vec::new();
-        for _ in 0..2 {
-            let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-            glio_init_objects_test(&mut proc, &mut host, fd, gl::OP_VERSION).unwrap();
-            sys_mmap(&mut proc, &mut host, 0, gl::CMDBUF_LEN, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0).unwrap();
-            let mut attrs = [0u8; 16];
-            attrs[..4].copy_from_slice(&2u32.to_le_bytes());
-            sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_CREATE_CONTEXT, &mut attrs).unwrap();
-            let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-            let gls = dri_state(&proc, ofd).unwrap().gl.as_ref().unwrap();
-            sessions.push(gls.session_id);
-            contexts.push(u32::from_le_bytes(attrs[12..16].try_into().unwrap()));
-            assert_eq!(gls.context_id, contexts.last().copied());
-            assert_eq!(attrs[..12], [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-            fds.push(fd);
-        }
-        assert_ne!(sessions[0], sessions[1]);
-        assert!(sessions.iter().all(|id| *id != 0));
-        assert_ne!(contexts[0], contexts[1]);
-        assert!(contexts.iter().all(|id| *id != 0));
-        assert_eq!(host.gl_bind_sessions, sessions);
-        assert_eq!(host.gl_create_context_sessions, sessions);
-        for &fd in &fds {
-            glio_test_bind(&mut proc, &mut host, fd);
-            sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_SUBMIT, &mut [0u8; 8]).unwrap();
-        }
-        assert_eq!(host.gl_submit_sessions, sessions);
-        let duplicate = sys_dup(&mut proc, fds[0]).unwrap();
-        sys_close(&mut proc, &mut host, fds[0]).unwrap();
-        assert!(host.gl_unbind_sessions.is_empty());
-        sys_close(&mut proc, &mut host, duplicate).unwrap();
-        assert_eq!(host.gl_unbind_sessions, [sessions[0]]);
-        let other = proc.fd_table.get(fds[1]).unwrap().ofd_ref.0;
-        assert_eq!(dri_state(&proc, other).unwrap().gl.as_ref().unwrap().context_id, Some(contexts[1]));
-        sys_ioctl(&mut proc, &mut host, fds[1], gl::GLIO_SUBMIT, &mut [0u8; 8]).unwrap();
-        assert_eq!(host.gl_submit_sessions.last(), Some(&sessions[1]));
-        release_process_dri_mappings(&mut proc, &mut host);
-        assert_eq!(host.gl_unbind_sessions, sessions);
-    }
-
-    fn glio_share_join(proc: &mut Process, host: &mut MockHostIO, root: i32, generation: u32) -> i32 {
-        use wasm_posix_shared::gl;
-        let fd = sys_open(proc, host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let mut info = glio_init_bytes(gl::GlInitInfo {
-            op_version: gl::OP_VERSION,
-            role: gl::SESSION_OBJECTS,
-            display_fd: root,
-            display_id: generation,
-        });
-        sys_ioctl(proc, host, fd, gl::GLIO_INIT, &mut info).unwrap();
-        fd
-    }
-    fn glio_share_attrs(source: u32) -> [u8; 16] {
-        let mut attrs = [0; 16];
-        attrs[..4].copy_from_slice(&2u32.to_le_bytes());
-        attrs[4..8].copy_from_slice(&source.to_le_bytes());
-        attrs
-    }
-    #[test]
-    fn glio_shared_context_creation_validates_and_forwards_live_source_identity() {
-        use wasm_posix_shared::gl;
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let (root, generation) = glio_display_test(&mut proc, &mut host, gl::OP_VERSION).unwrap();
-        let source = glio_share_join(&mut proc, &mut host, root, generation);
-        let mut original = glio_share_attrs(0);
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            source,
-            gl::GLIO_CREATE_CONTEXT,
-            &mut original,
-        )
-        .unwrap();
-        let source_id = u32::from_le_bytes(original[12..16].try_into().unwrap());
-        glio_map_test(&mut proc, &mut host, source);
-        glio_test_bind(&mut proc, &mut host, source);
-        proc.add_thread(crate::process::ThreadInfo::new(2, 0, 0, 0));
-        proc.blocked_retries.bind_task(2);
-        let target = glio_share_join(&mut proc, &mut host, root, generation);
-        let mut joined = glio_share_attrs(source_id);
-        let unchanged = joined;
-        host.gl_create_context_rc = -(Errno::ENOMEM as i32);
-        assert_eq!(
-            sys_ioctl(
-                &mut proc,
-                &mut host,
-                target,
-                gl::GLIO_CREATE_CONTEXT,
-                &mut joined
-            ),
-            Err(Errno::ENOMEM)
-        );
-        assert_eq!(joined, unchanged);
-        let target_ofd = proc.fd_table.get(target).unwrap().ofd_ref.0;
-        assert!(
-            dri_state(&proc, target_ofd)
-                .unwrap()
-                .gl
-                .as_ref()
-                .unwrap()
-                .context_id
-                .is_none()
-        );
-        let source_ofd = proc.fd_table.get(source).unwrap().ofd_ref.0;
-        assert!(
-            dri_state(&proc, source_ofd)
-                .unwrap()
-                .gl
-                .as_ref()
-                .unwrap()
-                .current
-                .is_some()
-        );
-        host.gl_create_context_rc = 0;
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            target,
-            gl::GLIO_CREATE_CONTEXT,
-            &mut joined,
-        )
-        .unwrap();
-        let target_id = u32::from_le_bytes(joined[12..16].try_into().unwrap());
-        assert_ne!(target_id, source_id);
-        assert_ne!(target_id, 0);
-        assert_eq!(&joined[..12], &unchanged[..12]);
-        assert_eq!(
-            host.gl_create_context_attrs.last(),
-            Some(&unchanged.to_vec())
-        );
-        // Retiring the original source does not prevent joining a surviving peer.
-        proc.blocked_retries.bind_task(1);
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            source,
-            gl::GLIO_MAKE_CURRENT,
-            &mut [0; 12],
-        )
-        .unwrap();
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            source,
-            gl::GLIO_DESTROY_CONTEXT,
-            &mut [],
-        )
-        .unwrap();
-        let third = glio_share_join(&mut proc, &mut host, root, generation);
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            third,
-            gl::GLIO_CREATE_CONTEXT,
-            &mut glio_share_attrs(target_id),
-        )
-        .unwrap();
-    }
-    #[test]
-    fn glio_shared_context_creation_rejects_unknown_foreign_generation_and_dead_sources_before_host_entry()
-     {
-        use wasm_posix_shared::gl;
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let (root, generation) = glio_display_test(&mut proc, &mut host, gl::OP_VERSION).unwrap();
-        let source = glio_share_join(&mut proc, &mut host, root, generation);
-        let mut attrs = glio_share_attrs(0);
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            source,
-            gl::GLIO_CREATE_CONTEXT,
-            &mut attrs,
-        )
-        .unwrap();
-        let id = u32::from_le_bytes(attrs[12..16].try_into().unwrap());
-        let target = glio_share_join(&mut proc, &mut host, root, generation);
-        let (other_root, other_generation) =
-            glio_display_test(&mut proc, &mut host, gl::OP_VERSION).unwrap();
-        let other = glio_share_join(&mut proc, &mut host, other_root, other_generation);
-        let calls = host.gl_create_context_sessions.len();
-        for (fd, source_id) in [(target, u32::MAX), (other, id)] {
-            let mut request = glio_share_attrs(source_id);
-            let unchanged = request;
-            assert_eq!(
-                sys_ioctl(
-                    &mut proc,
-                    &mut host,
-                    fd,
-                    gl::GLIO_CREATE_CONTEXT,
-                    &mut request
-                ),
-                Err(Errno::EINVAL)
-            );
-            assert_eq!(request, unchanged);
-        }
-        let source_ofd = proc.fd_table.get(source).unwrap().ofd_ref.0;
-        dri_state_mut(&mut proc, source_ofd)
-            .unwrap()
-            .gl
-            .as_mut()
-            .unwrap()
-            .owner_pid = 2;
-        assert_eq!(
-            sys_ioctl(
-                &mut proc,
-                &mut host,
-                target,
-                gl::GLIO_CREATE_CONTEXT,
-                &mut glio_share_attrs(id)
-            ),
-            Err(Errno::EINVAL)
-        );
-        dri_state_mut(&mut proc, source_ofd)
-            .unwrap()
-            .gl
-            .as_mut()
-            .unwrap()
-            .owner_pid = 1;
-        // An unknown GlContextAttrs.flags bit (bit 0 is robust access).
-        let mut reserved = glio_share_attrs(id);
-        reserved[8] = 2;
-        assert_eq!(
-            sys_ioctl(
-                &mut proc,
-                &mut host,
-                target,
-                gl::GLIO_CREATE_CONTEXT,
-                &mut reserved
-            ),
-            Err(Errno::EINVAL)
-        );
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            source,
-            gl::GLIO_DESTROY_CONTEXT,
-            &mut [],
-        )
-        .unwrap();
-        assert_eq!(
-            sys_ioctl(
-                &mut proc,
-                &mut host,
-                target,
-                gl::GLIO_CREATE_CONTEXT,
-                &mut glio_share_attrs(id)
-            ),
-            Err(Errno::EINVAL)
-        );
-        sys_close(&mut proc, &mut host, source).unwrap();
-        assert_eq!(
-            sys_ioctl(
-                &mut proc,
-                &mut host,
-                target,
-                gl::GLIO_CREATE_CONTEXT,
-                &mut glio_share_attrs(id)
-            ),
-            Err(Errno::EINVAL)
-        );
-        sys_ioctl(&mut proc, &mut host, root, gl::GLIO_TERMINATE, &mut []).unwrap();
-        assert_eq!(
-            sys_ioctl(
-                &mut proc,
-                &mut host,
-                target,
-                gl::GLIO_CREATE_CONTEXT,
-                &mut glio_share_attrs(id)
-            ),
-            Err(Errno::EINVAL)
-        );
-        assert_eq!(host.gl_create_context_sessions.len(), calls);
-    }
-
-    #[test]
-    fn glio_create_context_preserves_backend_failure_and_allows_retry() {
-        use wasm_posix_shared::gl;
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let version = gl::OP_VERSION.to_le_bytes();
-        glio_init_objects_test(&mut proc, &mut host, fd, u32::from_le_bytes(version[..4].try_into().unwrap())).unwrap();
-        let mut attrs = [0u8; core::mem::size_of::<gl::GlContextAttrs>()];
-        attrs[..4].copy_from_slice(&2u32.to_le_bytes());
-        let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        for (rc, expected) in [
-            (-(Errno::ENOMEM as i32), Errno::ENOMEM),
-            (-(Errno::ENODEV as i32), Errno::ENODEV),
-            (1, Errno::EIO),
-            (i32::MIN, Errno::EIO),
-        ] {
-            host.gl_create_context_rc = rc;
-            assert_eq!(
-                sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_CREATE_CONTEXT, &mut attrs),
-                Err(expected),
-            );
-            let gls = dri_state(&proc, ofd_idx).unwrap().gl.as_ref().unwrap();
-            assert_eq!(gls.context_id, None);
-            assert!(gls.current.is_none());
-        }
-        host.gl_create_context_rc = 0;
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_CREATE_CONTEXT, &mut attrs).unwrap();
-        assert_eq!(
-            dri_state(&proc, ofd_idx)
-                .unwrap()
-                .gl
-                .as_ref()
-                .unwrap()
-                .context_id,
-            Some(u32::from_le_bytes(attrs[12..16].try_into().unwrap())),
-        );
-        assert_ne!(attrs[12..16], [0; 4]);
-    }
-
-    #[test]
-    fn glio_create_context_passes_robust_access_and_rejects_unknown_flags() {
-        use wasm_posix_shared::gl;
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        glio_init_objects_test(&mut proc, &mut host, fd, gl::OP_VERSION).unwrap();
-        let mut buf = [0u8; core::mem::size_of::<gl::GlContextAttrs>()];
-        for flags in [2u32, 0x8000_0000, gl::CONTEXT_FLAG_ROBUST_ACCESS | 4] {
-            let attrs = gl::GlContextAttrs { client_version: 2, share_context_id: 0, flags, context_id: 0 };
-            unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut gl::GlContextAttrs, attrs) };
-            assert_eq!(sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_CREATE_CONTEXT, &mut buf), Err(Errno::EINVAL));
-        }
-        assert!(host.gl_create_context_attrs.is_empty());
-        // EGL robust buffer access reaches the renderer with the request.
-        let attrs = gl::GlContextAttrs {
-            client_version: 2, share_context_id: 0, flags: gl::CONTEXT_FLAG_ROBUST_ACCESS, context_id: 0,
-        };
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut gl::GlContextAttrs, attrs) };
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_CREATE_CONTEXT, &mut buf).unwrap();
-        assert_eq!(host.gl_create_context_attrs.len(), 1);
-        assert_eq!(&host.gl_create_context_attrs[0][8..12], &gl::CONTEXT_FLAG_ROBUST_ACCESS.to_le_bytes());
-    }
-
-    #[test]
-    fn glio_create_context_assigns_id_and_rejects_double_create() {
-        use wasm_posix_shared::gl;
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let mut ver_buf = [0u8; 4];
-        ver_buf.copy_from_slice(&gl::OP_VERSION.to_le_bytes());
-        glio_init_objects_test(&mut proc, &mut host, fd, u32::from_le_bytes(ver_buf[..4].try_into().unwrap())).unwrap();
-
-        let attrs = gl::GlContextAttrs {
-            client_version: 2,
-            share_context_id: 0, flags: 0,
-            context_id: 0,
-        };
-        let mut buf = [0u8; core::mem::size_of::<gl::GlContextAttrs>()];
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut gl::GlContextAttrs, attrs) };
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_CREATE_CONTEXT, &mut buf).unwrap();
-
-        let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        let gls = proc
-            .ofd_table
-            .get(ofd_idx)
-            .unwrap()
-            .dri()
-            .unwrap()
-            .gl
-            .as_ref()
-            .unwrap();
-        let first_id = u32::from_le_bytes(buf[12..16].try_into().unwrap());
-        assert_ne!(first_id, 0);
-        assert_eq!(gls.context_id, Some(first_id));
-
-        // Second CREATE_CONTEXT on the same fd must fail until the
-        // first is destroyed.
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut gl::GlContextAttrs, attrs) };
-        assert_eq!(
-            sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_CREATE_CONTEXT, &mut buf).unwrap_err(),
-            Errno::EBUSY,
-        );
-
-        // After DESTROY_CONTEXT a fresh CREATE_CONTEXT succeeds.
-        let mut nullbuf = [0u8; 0];
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            fd,
-            gl::GLIO_DESTROY_CONTEXT,
-            &mut nullbuf,
-        )
-        .unwrap();
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut gl::GlContextAttrs, attrs) };
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_CREATE_CONTEXT, &mut buf).unwrap();
-        assert!(u32::from_le_bytes(buf[12..16].try_into().unwrap()) > first_id);
-    }
-
-    #[test]
-    fn drm_import_image_preserves_layout_identity_and_rejects_bad_records_before_writes() {
-        use wasm_posix_shared::dri::*;
-        use wasm_posix_shared::gl;
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let first = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let mut allocation = [0u8; core::mem::size_of::<WpkDrmModeCreateDumb>()];
-        for device in [first, fd] {
-            let request = WpkDrmModeCreateDumb {width: 64, height: 32, bpp: 32, ..Default::default()};
-            unsafe { core::ptr::write_unaligned(allocation.as_mut_ptr() as *mut _, request); }
-            sys_ioctl(&mut proc, &mut host, device, DRM_IOCTL_MODE_CREATE_DUMB, &mut allocation).unwrap();
-        }
-        let bo: WpkDrmModeCreateDumb = unsafe { core::ptr::read_unaligned(allocation.as_ptr() as *const _) };
-        glio_init_objects_test(&mut proc, &mut host, fd, gl::OP_VERSION).unwrap();
-        let attrs = gl::GlContextAttrs {client_version: 2, share_context_id: 0, flags: 0, context_id: 0};
-        let mut context = [0u8; core::mem::size_of::<gl::GlContextAttrs>()];
-        unsafe { core::ptr::write_unaligned(context.as_mut_ptr() as *mut _, attrs); }
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_CREATE_CONTEXT, &mut context).unwrap();
-        let ctx_id = u32::from_le_bytes(context[12..16].try_into().unwrap());
-        glio_test_bind(&mut proc, &mut host, fd);
-        let good = WpkDrmImportImage {bo_handle: bo.handle, ctx_id, width: 1, height: 2,
-            format: 0x34324241, pitch: 12, offset: 4, source: 0};
-        let mut bytes = [0u8; core::mem::size_of::<WpkDrmImportImage>()];
-        for bad in [
-            WpkDrmImportImage {width: 0, ..good}, WpkDrmImportImage {height: 0, ..good},
-            WpkDrmImportImage {format: 0, ..good}, WpkDrmImportImage {pitch: 3, ..good},
-            WpkDrmImportImage {offset: 1, ..good}, WpkDrmImportImage {offset: u32::MAX - 3, ..good},
-            WpkDrmImportImage {height: u32::MAX, ..good}, WpkDrmImportImage {source: 99, ..good},
-            WpkDrmImportImage {ctx_id: 0, ..good},
-        ] {
-            unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, bad); }
-            let original = bytes;
-            assert_eq!(sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_IMPORT_IMAGE, &mut bytes), Err(Errno::EINVAL));
-            assert_eq!(bytes, original);
-        }
-        assert!(host.gl_import_image_calls.is_empty());
-        for format in [0x34325241, 0x34325258, 0x34324241, 0x34324258] {
-            let request = WpkDrmImportImage {format, ..good};
-            unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, request); }
-            sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_IMPORT_IMAGE, &mut bytes).unwrap();
-            let out: WpkDrmImportImage = unsafe { core::ptr::read_unaligned(bytes.as_ptr() as *const _) };
-            assert_eq!(out.source, 7);
-            assert_eq!(host.gl_import_image_calls.last(), Some(&(1, ctx_id, 2, [1, 2, format, 12, 4])));
-        }
-        // Every format a mirror texture holds, aligned to its component
-        // size and bounded by its own bytes per pixel, whatever bpp the
-        // dumb object was created with (the bytes are reinterpreted).
-        for (format, offset, pitch) in [(DRM_FORMAT_R8, 1, 3), (DRM_FORMAT_GR88, 2, 6),
-            (DRM_FORMAT_RGB565, 2, 6), (DRM_FORMAT_ABGR2101010, 4, 12), (DRM_FORMAT_XRGB2101010, 4, 12),
-            (DRM_FORMAT_ABGR16161616F, 4, 12), (DRM_FORMAT_XBGR16161616F, 4, 8)] {
-            let request = WpkDrmImportImage {format, offset, pitch, ..good};
-            unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, request); }
-            sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_IMPORT_IMAGE, &mut bytes).unwrap();
-            assert_eq!(host.gl_import_image_calls.last(), Some(&(1, ctx_id, 2, [1, 2, format, pitch, offset])));
-            let cpp = gpu_storage_format_cpp(format).unwrap();
-            for bad in [WpkDrmImportImage {pitch: cpp - 1, ..request},
-                WpkDrmImportImage {offset: 64 * 32 * 4 - pitch - cpp + 1, ..request}] {
-                unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, bad); }
-                assert_eq!(sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_IMPORT_IMAGE, &mut bytes),
-                    Err(Errno::EINVAL), "{format:#x}");
-            }
-        }
-        for format in [0x3231564e /* NV12 */, 0x34324752 /* RGB888 */] {
-            let request = WpkDrmImportImage {format, ..good};
-            unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, request); }
-            assert_eq!(sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_IMPORT_IMAGE, &mut bytes), Err(Errno::EINVAL));
-        }
-        host.gl_bind_foreign_texture_rc = -(Errno::ENOMEM as i32);
-        unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, good); }
-        let original = bytes;
-        assert_eq!(sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_IMPORT_IMAGE, &mut bytes), Err(Errno::EIO));
-        assert_eq!(bytes, original);
-    }
-
-    #[test]
-    fn drm_import_image_takes_every_single_plane_rgb_format_at_its_own_size() {
-        use wasm_posix_shared::dri::*;
-        use wasm_posix_shared::gl;
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        // The allocator's bpp says nothing about how a dma-buf is read: an
-        // 8-bpp dumb buffer of 64 bytes carries any format that fits.
-        let mut allocation = [0u8; core::mem::size_of::<WpkDrmModeCreateDumb>()];
-        let request = WpkDrmModeCreateDumb {width: 16, height: 4, bpp: 8, ..Default::default()};
-        unsafe { core::ptr::write_unaligned(allocation.as_mut_ptr() as *mut _, request); }
-        sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CREATE_DUMB, &mut allocation).unwrap();
-        let bo: WpkDrmModeCreateDumb = unsafe { core::ptr::read_unaligned(allocation.as_ptr() as *const _) };
-        let bo_id = crate::dri::bo::next_id_for_test() - 1;
-        assert_eq!(bo.size, 64);
-        glio_init_objects_test(&mut proc, &mut host, fd, gl::OP_VERSION).unwrap();
-        let attrs = gl::GlContextAttrs {client_version: 2, share_context_id: 0, flags: 0, context_id: 0};
-        let mut context = [0u8; core::mem::size_of::<gl::GlContextAttrs>()];
-        unsafe { core::ptr::write_unaligned(context.as_mut_ptr() as *mut _, attrs); }
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_CREATE_CONTEXT, &mut context).unwrap();
-        let ctx_id = u32::from_le_bytes(context[12..16].try_into().unwrap());
-        glio_test_bind(&mut proc, &mut host, fd);
-        let mut bytes = [0u8; core::mem::size_of::<WpkDrmImportImage>()];
-        let mut import = |host: &mut MockHostIO, request: WpkDrmImportImage| {
-            unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, request); }
-            sys_ioctl(&mut proc, host, fd, DRM_IOCTL_WPK_IMPORT_IMAGE, &mut bytes)
-        };
-        let base = WpkDrmImportImage {bo_handle: bo.handle, ctx_id, width: 4, height: 2,
-            format: 0, pitch: 0, offset: 0, source: 0};
-        // Each format's rows are its own bytes per pixel wide; the last row
-        // may end exactly at the end of the object.
-        for (format, cpp) in [(DRM_FORMAT_R8, 1u32), (DRM_FORMAT_GR88, 2), (DRM_FORMAT_RGB565, 2),
-            (DRM_FORMAT_XRGB2101010, 4), (DRM_FORMAT_ABGR16161616F, 8)] {
-            let pitch = 4 * cpp;
-            let offset = 64 - pitch * 2;
-            import(&mut host, WpkDrmImportImage {format, pitch, offset, ..base}).unwrap();
-            assert_eq!(host.gl_import_image_calls.last(), Some(&(1, ctx_id, bo_id, [4, 2, format, pitch, offset])));
-            assert_eq!(import(&mut host, WpkDrmImportImage {format, pitch, offset: offset + 1, ..base}),
-                Err(Errno::EINVAL), "{format:#x} one byte past the object");
-            assert_eq!(import(&mut host, WpkDrmImportImage {format, pitch: pitch - 1, offset: 0, ..base}),
-                Err(Errno::EINVAL), "{format:#x} pitch below one row");
-        }
-        // An R8 plane needs no alignment; a 16-bit plane needs 2 bytes.
-        import(&mut host, WpkDrmImportImage {format: DRM_FORMAT_R8, pitch: 5, offset: 3, ..base}).unwrap();
-        assert_eq!(import(&mut host, WpkDrmImportImage {format: DRM_FORMAT_GR88, pitch: 10, offset: 3, ..base}),
-            Err(Errno::EINVAL));
-        // Multi-plane and packed YUV formats are not single-plane RGB images.
-        let calls = host.gl_import_image_calls.len();
-        for format in [DRM_FORMAT_NV12, DRM_FORMAT_YUYV, 0x34324752 /* RGB888 */] {
-            assert_eq!(import(&mut host, WpkDrmImportImage {format, pitch: 8, ..base}), Err(Errno::EINVAL));
-        }
-        assert_eq!(host.gl_import_image_calls.len(), calls);
-    }
-
-    #[test]
-    fn drm_import_planar_image_checks_every_plane_and_passes_bo_ids_to_the_host() {
-        use wasm_posix_shared::dri::*;
-        use wasm_posix_shared::gl;
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let dumb = |proc: &mut Process, host: &mut MockHostIO, width: u32, height: u32| {
-            let mut bytes = [0u8; core::mem::size_of::<WpkDrmModeCreateDumb>()];
-            let request = WpkDrmModeCreateDumb {width, height, bpp: 8, ..Default::default()};
-            unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, request); }
-            sys_ioctl(proc, host, fd, DRM_IOCTL_MODE_CREATE_DUMB, &mut bytes).unwrap();
-            let out: WpkDrmModeCreateDumb = unsafe { core::ptr::read_unaligned(bytes.as_ptr() as *const _) };
-            (out.handle, crate::dri::bo::next_id_for_test() - 1)
-        };
-        // 6x4 NV12: 8x4 luma rows, then 3 Cb,Cr pairs (8 bytes) x 2 rows.
-        let (frame, frame_bo) = dumb(&mut proc, &mut host, 8, 6);
-        let (chroma, chroma_bo) = dumb(&mut proc, &mut host, 8, 2);
-        glio_init_objects_test(&mut proc, &mut host, fd, gl::OP_VERSION).unwrap();
-        let attrs = gl::GlContextAttrs {client_version: 2, share_context_id: 0, flags: 0, context_id: 0};
-        let mut context = [0u8; core::mem::size_of::<gl::GlContextAttrs>()];
-        unsafe { core::ptr::write_unaligned(context.as_mut_ptr() as *mut _, attrs); }
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_CREATE_CONTEXT, &mut context).unwrap();
-        let ctx_id = u32::from_le_bytes(context[12..16].try_into().unwrap());
-        glio_test_bind(&mut proc, &mut host, fd);
-        let good = WpkDrmImportPlanarImage {ctx_id, width: 6, height: 4, format: DRM_FORMAT_NV12,
-            bo_handles: [frame, frame, 0], pitches: [8, 8, 0], offsets: [0, 32, 0],
-            color_space: WPK_YUV_BT709, full_range: 1, chroma_siting: WPK_CHROMA_SITING_V_HALF, ..Default::default()};
-        let import = |proc: &mut Process, host: &mut MockHostIO, request: WpkDrmImportPlanarImage| {
-            let mut bytes = [0u8; core::mem::size_of::<WpkDrmImportPlanarImage>()];
-            unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, request); }
-            let result = sys_ioctl(proc, host, fd, DRM_IOCTL_WPK_IMPORT_PLANAR_IMAGE, &mut bytes);
-            result.map(|()| unsafe { core::ptr::read_unaligned::<WpkDrmImportPlanarImage>(bytes.as_ptr() as *const _) })
-        };
-        let out = import(&mut proc, &mut host, good).unwrap();
-        assert_eq!(out.source, 7);
-        // The host receives the planes' bo ids, never handles of this file.
-        let (pid, ctx, record) = *host.gl_import_planar_image_calls.last().unwrap();
-        assert_eq!((pid, ctx), (1, ctx_id));
-        assert_eq!(record, WpkDrmImportPlanarImage {bo_handles: [frame_bo, frame_bo, 0], ..good});
-        // The chroma plane may live in its own object; its last row may end
-        // exactly at that object's end.
-        let split = WpkDrmImportPlanarImage {bo_handles: [frame, chroma, 0], offsets: [0, 0, 0], ..good};
-        import(&mut proc, &mut host, split).unwrap();
-        assert_eq!(host.gl_import_planar_image_calls.last().unwrap().2.bo_handles, [frame_bo, chroma_bo, 0]);
-        // Packed YUYV has one plane of whole pixel pairs; YUV420 three.
-        let yuyv = WpkDrmImportPlanarImage {format: DRM_FORMAT_YUYV, width: 3, height: 4,
-            bo_handles: [frame, 0, 0], pitches: [8, 0, 0], offsets: [0, 0, 0], ..good};
-        import(&mut proc, &mut host, yuyv).unwrap();
-        let yuv420 = WpkDrmImportPlanarImage {format: DRM_FORMAT_YUV420, bo_handles: [frame, frame, chroma],
-            pitches: [8, 4, 4], offsets: [0, 32, 0], ..good};
-        import(&mut proc, &mut host, yuv420).unwrap();
-        let calls = host.gl_import_planar_image_calls.len();
-        for (bad, errno) in [
-            (WpkDrmImportPlanarImage {format: DRM_FORMAT_R8, ..good}, Errno::EINVAL),
-            (WpkDrmImportPlanarImage {format: 0x34324752, ..good}, Errno::EINVAL),
-            (WpkDrmImportPlanarImage {width: 0, ..good}, Errno::EINVAL),
-            (WpkDrmImportPlanarImage {source: 1, ..good}, Errno::EINVAL),
-            (WpkDrmImportPlanarImage {reserved: 1, ..good}, Errno::EINVAL),
-            (WpkDrmImportPlanarImage {color_space: 3, ..good}, Errno::EINVAL),
-            (WpkDrmImportPlanarImage {full_range: 2, ..good}, Errno::EINVAL),
-            (WpkDrmImportPlanarImage {chroma_siting: 4, ..good}, Errno::EINVAL),
-            // A third plane NV12 does not have.
-            (WpkDrmImportPlanarImage {bo_handles: [frame, frame, frame], ..good}, Errno::EINVAL),
-            (WpkDrmImportPlanarImage {pitches: [8, 8, 8], ..good}, Errno::EINVAL),
-            // Rows shorter than the plane's samples, or past the object.
-            (WpkDrmImportPlanarImage {pitches: [5, 8, 0], ..good}, Errno::EINVAL),
-            (WpkDrmImportPlanarImage {pitches: [8, 5, 0], ..good}, Errno::EINVAL),
-            (WpkDrmImportPlanarImage {offsets: [0, 41, 0], ..good}, Errno::EINVAL),
-            (WpkDrmImportPlanarImage {bo_handles: [frame, chroma, 0], offsets: [0, 3, 0], ..good}, Errno::EINVAL),
-            (WpkDrmImportPlanarImage {width: 7, ..yuyv}, Errno::EINVAL),
-            // A handle this file does not hold.
-            (WpkDrmImportPlanarImage {bo_handles: [frame, 999, 0], ..good}, Errno::ENOENT),
-            (WpkDrmImportPlanarImage {ctx_id: 0, ..good}, Errno::EINVAL),
-        ] {
-            let mut bytes = [0u8; core::mem::size_of::<WpkDrmImportPlanarImage>()];
-            unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, bad); }
-            let original = bytes;
-            assert_eq!(sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_IMPORT_PLANAR_IMAGE, &mut bytes),
-                Err(errno), "{bad:?}");
-            assert_eq!(bytes, original);
-        }
-        assert_eq!(host.gl_import_planar_image_calls.len(), calls, "no host call on reject");
-        // GPU-tier planes are textures of the planes' own formats: an R8
-        // luma plane and a GR88 chroma plane, from their origins.
-        let gpu = |proc: &mut Process, host: &mut MockHostIO, width: u32, height: u32, format: u32| {
-            let mut bytes = [0u8; core::mem::size_of::<WpkDrmGpuBoCreate>()];
-            let request = WpkDrmGpuBoCreate {width, height, format, usage: 0x4};
-            unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, request); }
-            sys_ioctl(proc, host, fd, DRM_IOCTL_WPK_CREATE_GPU_BO, &mut bytes).unwrap();
-            let out: WpkDrmGpuBoCreate = unsafe { core::ptr::read_unaligned(bytes.as_ptr() as *const _) };
-            (out.format, out.usage)
-        };
-        let (luma, luma_stride) = gpu(&mut proc, &mut host, 6, 4, DRM_FORMAT_R8);
-        let (pairs, pairs_stride) = gpu(&mut proc, &mut host, 3, 2, DRM_FORMAT_GR88);
-        let (rgba, _) = gpu(&mut proc, &mut host, 6, 4, DRM_FORMAT_ABGR8888);
-        let textures = WpkDrmImportPlanarImage {bo_handles: [luma, pairs, 0],
-            pitches: [luma_stride, pairs_stride, 0], offsets: [0, 0, 0], ..good};
-        import(&mut proc, &mut host, textures).unwrap();
-        // A CPU luma plane with GPU chroma works too.
-        import(&mut proc, &mut host, WpkDrmImportPlanarImage {bo_handles: [frame, pairs, 0],
-            pitches: [8, pairs_stride, 0], offsets: [0, 0, 0], ..good}).unwrap();
-        let calls = host.gl_import_planar_image_calls.len();
-        for bad in [
-            // Storage of another format, swapped planes, an offset, a
-            // smaller texture, and planes no GPU buffer stores (P010).
-            WpkDrmImportPlanarImage {bo_handles: [rgba, pairs, 0], ..textures},
-            WpkDrmImportPlanarImage {bo_handles: [pairs, luma, 0], ..textures},
-            WpkDrmImportPlanarImage {offsets: [0, 2, 0], ..textures},
-            WpkDrmImportPlanarImage {width: 7, ..textures},
-            WpkDrmImportPlanarImage {format: DRM_FORMAT_P010, pitches: [luma_stride * 2, pairs_stride * 2, 0], ..textures},
-        ] {
-            assert_eq!(import(&mut proc, &mut host, bad), Err(Errno::EINVAL), "{bad:?}");
-        }
-        assert_eq!(host.gl_import_planar_image_calls.len(), calls);
-        // The host's failure is the renderer's: EIO, with nothing published.
-        host.gl_bind_foreign_texture_rc = -(Errno::ENOMEM as i32);
-        assert_eq!(import(&mut proc, &mut host, good), Err(Errno::EIO));
-    }
-
-    #[test]
-    fn drm_export_image_publishes_a_gpu_bo_for_a_live_gl_object() {
-        use wasm_posix_shared::dri::*;
-        use wasm_posix_shared::gl;
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        glio_init_objects_test(&mut proc, &mut host, fd, gl::OP_VERSION).unwrap();
-        let ctx_id = glio_test_bind(&mut proc, &mut host, fd);
-        let good = WpkDrmExportImage {ctx_id, target: 0x0de1, name: 9, level: 1, ..Default::default()};
-        let mut bytes = [0u8; core::mem::size_of::<WpkDrmExportImage>()];
-        assert_eq!(bytes.len(), 48);
-        // Malformed requests are rejected before the host or registry is used.
-        for bad in [
-            WpkDrmExportImage {name: 0, ..good}, WpkDrmExportImage {target: 0x8513, ..good},
-            WpkDrmExportImage {target: 0x0de0, ..good}, WpkDrmExportImage {ctx_id: ctx_id + 1, ..good},
-            WpkDrmExportImage {bo_handle: 1, ..good}, WpkDrmExportImage {revision: 1, ..good},
-            WpkDrmExportImage {reserved: [0, 1], ..good},
-        ] {
-            unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, bad); }
-            let original = bytes;
-            assert_eq!(sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_EXPORT_IMAGE, &mut bytes), Err(Errno::EINVAL));
-            assert_eq!(bytes, original);
-        }
-        assert!(host.gl_export_image_calls.is_empty());
-        // Host validation errors pass through; the provisional bo is retired.
-        for (rc, errno) in [(Errno::ERANGE, Errno::ERANGE), (Errno::EBUSY, Errno::EBUSY),
-            (Errno::ENOENT, Errno::ENOENT), (Errno::E2BIG, Errno::EIO)] {
-            host.gl_export_image_rc = -(rc as i32);
-            unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, good); }
-            assert_eq!(sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_EXPORT_IMAGE, &mut bytes), Err(errno));
-            let (_, _, bo_id, _) = *host.gl_export_image_calls.last().unwrap();
-            assert!(crate::dri::with_registry(|r| r.get(bo_id).is_none()));
-            assert_eq!(host.gbm_bo_destroy_calls.last(), Some(&(1, bo_id)));
-        }
-        host.gl_export_image_rc = 0;
-        for target in [0x0de1, 0x8515, 0x851a, 0x8d41] {
-            let request = WpkDrmExportImage {target, ..good};
-            unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, request); }
-            sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_EXPORT_IMAGE, &mut bytes).unwrap();
-            let out: WpkDrmExportImage = unsafe { core::ptr::read_unaligned(bytes.as_ptr() as *const _) };
-            let (pid, context, bo_id, selector) = *host.gl_export_image_calls.last().unwrap();
-            assert_eq!((pid, context, selector), (1, ctx_id, [target, 9, 1]));
-            assert_eq!((out.width, out.height, out.internal_format, out.source, out.revision), (16, 8, 0x1908, 5, 3));
-            assert_ne!(out.bo_handle, 0);
-            let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-            assert_eq!(dri_state(&proc, ofd).unwrap().gem.borrow().handles.get(&out.bo_handle), Some(&bo_id));
-            // The image is GPU storage with the object's real extent.
-            let bo = crate::dri::with_registry(|r| r.get(bo_id).cloned()).unwrap();
-            assert_eq!((bo.width, bo.height, bo.tier), (16, 8, crate::dri::BoTier::GpuTexture));
-        }
-        // The bo's LINEAR-equivalent layout follows the image's storage.
-        for (internal_format, stride) in [(0x8229u32, 16u32), (0x822b, 32), (0x8d62, 32),
-            (0x8058, 64), (0x8059, 64), (0x881a, 128)] {
-            host.gl_export_image_reply = [16, 8, internal_format, 5, 3];
-            unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, good); }
-            sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_EXPORT_IMAGE, &mut bytes).unwrap();
-            let (_, _, bo_id, _) = *host.gl_export_image_calls.last().unwrap();
-            let bo = crate::dri::with_registry(|r| r.get(bo_id).cloned()).unwrap();
-            assert_eq!((bo.stride, bo.size), (stride, u64::from(stride) * 8), "{internal_format:#x}");
-            assert_eq!(bo.format, gl_image_fourcc(internal_format));
-            assert_ne!(bo.format, 0);
-        }
-        // An implausible host extent is a renderer fault, not an image.
-        host.gl_export_image_reply = [0, 8, 0x1908, 5, 3];
-        unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, good); }
-        assert_eq!(sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_EXPORT_IMAGE, &mut bytes), Err(Errno::EIO));
-    }
-
-    #[test]
-    fn drm_bind_foreign_texture_uploads_and_writes_texture_id() {
-        use wasm_posix_shared::dri::*;
-        use wasm_posix_shared::gl;
-        let _g = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        // A first bo on a separate fd offsets the global bo ids from the
-        // per-fd handles, so the happy path below can tell whether the host
-        // was handed the resolved bo id or the raw handle.
-        let fd_a = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-
-        let dumb = WpkDrmModeCreateDumb {
-            width: 64,
-            height: 32,
-            bpp: 32,
-            ..Default::default()
-        };
-        let mut dbuf = [0u8; core::mem::size_of::<WpkDrmModeCreateDumb>()];
-        unsafe { core::ptr::write_unaligned(dbuf.as_mut_ptr() as *mut WpkDrmModeCreateDumb, dumb) };
-        sys_ioctl(&mut proc, &mut host, fd_a, DRM_IOCTL_MODE_CREATE_DUMB, &mut dbuf).unwrap();
-        unsafe { core::ptr::write_unaligned(dbuf.as_mut_ptr() as *mut WpkDrmModeCreateDumb, dumb) };
-        sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CREATE_DUMB, &mut dbuf).unwrap();
-        let dumb_out: WpkDrmModeCreateDumb =
-            unsafe { core::ptr::read_unaligned(dbuf.as_ptr() as *const _) };
-        assert_eq!(dumb_out.handle, 1);
-
-        let mut req = WpkDrmBindForeignTexture {
-            bo_handle: dumb_out.handle,
-            gl_target: 0x0DE1, // GL_TEXTURE_2D
-            ctx_id: 1,
-            gl_texture_id: 0,
-        };
-        let mut buf = [0u8; core::mem::size_of::<WpkDrmBindForeignTexture>()];
-
-        // Short buffer → EINVAL.
-        let mut short = [0u8; 8];
-        assert_eq!(
-            sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_BIND_FOREIGN_TEXTURE, &mut short)
-                .unwrap_err(),
-            Errno::EINVAL,
-        );
-
-        // No GL session on the fd yet → EINVAL.
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut _, req) };
-        assert_eq!(
-            sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_BIND_FOREIGN_TEXTURE, &mut buf)
-                .unwrap_err(),
-            Errno::EINVAL,
-        );
-
-        // Bring up the GL session + context on the same fd.
-        let mut ver_buf = [0u8; 4];
-        ver_buf.copy_from_slice(&gl::OP_VERSION.to_le_bytes());
-        glio_init_objects_test(&mut proc, &mut host, fd, u32::from_le_bytes(ver_buf[..4].try_into().unwrap())).unwrap();
-        let attrs = gl::GlContextAttrs { client_version: 3, share_context_id: 0, flags: 0, context_id: 0 };
-        let mut abuf = [0u8; core::mem::size_of::<gl::GlContextAttrs>()];
-        unsafe { core::ptr::write_unaligned(abuf.as_mut_ptr() as *mut gl::GlContextAttrs, attrs) };
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_CREATE_CONTEXT, &mut abuf).unwrap();
-        let context_id = u32::from_le_bytes(abuf[12..16].try_into().unwrap());
-        glio_test_bind(&mut proc, &mut host, fd);
-
-        // Unknown handle → ENOENT.
-        req.bo_handle = 999;
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut _, req) };
-        assert_eq!(
-            sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_BIND_FOREIGN_TEXTURE, &mut buf)
-                .unwrap_err(),
-            Errno::ENOENT,
-        );
-
-        // Wrong ctx_id → EINVAL.
-        req.bo_handle = dumb_out.handle;
-        req.ctx_id = 0;
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut _, req) };
-        assert_eq!(
-            sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_BIND_FOREIGN_TEXTURE, &mut buf)
-                .unwrap_err(),
-            Errno::EINVAL,
-        );
-
-        // Happy path: the host's texture id round-trips into the struct,
-        // and the host saw the resolved kernel-global bo id (2 — second
-        // bo in the reset registry), not this fd's local handle (1).
-        req.ctx_id = context_id;
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut _, req) };
-        sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_BIND_FOREIGN_TEXTURE, &mut buf).unwrap();
-        let out: WpkDrmBindForeignTexture =
-            unsafe { core::ptr::read_unaligned(buf.as_ptr() as *const _) };
-        assert_eq!(out.gl_texture_id, 7);
-        assert_eq!(
-            host.gl_bind_foreign_texture_calls[0],
-            (1, context_id, 2, 0x0DE1),
-        );
-
-        // Host failure (headless: no WebGL backing) → EIO.
-        host.gl_bind_foreign_texture_rc = -(Errno::ENOSYS as i32);
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut _, req) };
-        assert_eq!(
-            sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WPK_BIND_FOREIGN_TEXTURE, &mut buf)
-                .unwrap_err(),
-            Errno::EIO,
-        );
-    }
-
-    fn surface_id_for_test(proc: &Process, fd: i32) -> u32 {
-        let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        dri_state(proc, ofd).unwrap().gl.as_ref().unwrap().surface_id.unwrap()
-    }
-
-    fn glio_surface_bo_setup(proc: &mut Process, host: &mut MockHostIO, gpu: bool) -> (i32, u32) {
-        use wasm_posix_shared::{dri::*, gl};
-        let (fd, bo) = if gpu {
-            let fd = sys_open(proc, host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-            let mut bytes = [0u8; 16];
-            for (word, value) in bytes.chunks_exact_mut(4).zip([64u32, 32, 0x34325258, 5]) {
-                word.copy_from_slice(&value.to_le_bytes());
-            }
-            sys_ioctl(proc, host, fd, DRM_IOCTL_WPK_CREATE_GPU_BO, &mut bytes).unwrap();
-            let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-            (fd, *dri_state(proc, ofd).unwrap().gem.borrow().handles.get(&1).unwrap())
-        } else {
-            let (fd, offset, _) = dri_alloc_dumb_for_mmap(proc, host, 64, 32);
-            (fd, (offset >> 12) as u32)
-        };
-        glio_init_objects_test(proc, host, fd, gl::OP_VERSION).unwrap();
-        let mut bytes = [0u8; 36];
-        for (word, value) in
-            bytes
-                .chunks_exact_mut(4)
-                .zip([gl::WPK_SURFACE_DEFAULT, 64, 32, 1, 1, 0, 0, 0])
-        {
-            word.copy_from_slice(&value.to_le_bytes());
-        }
-        sys_ioctl(proc, host, fd, gl::GLIO_CREATE_SURFACE, &mut bytes).unwrap();
-        (fd, bo)
-    }
-    fn glio_surface_bo_close_handle(proc: &mut Process, host: &mut MockHostIO, fd: i32, handle: u32) {
-        let mut bytes = [0u8; 8];
-        bytes[..4].copy_from_slice(&handle.to_le_bytes());
-        sys_ioctl(
-            proc,
-            host,
-            fd,
-            wasm_posix_shared::dri::DRM_IOCTL_GEM_CLOSE,
-            &mut bytes,
-        )
-        .unwrap();
-    }
-    fn glio_surface_bo_count(bo: u32) -> Option<u32> {
-        crate::dri::with_registry(|r| r.get(bo).map(|b| b.refcount))
-    }
-
-    #[test]
-    fn glio_surface_bo_survives_handle_close_for_cpu_and_gpu_until_destroy() {
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        for gpu in [false, true] {
-            crate::dri::bo::reset_registry();
-            let mut proc = Process::new(1);
-            let mut host = MockHostIO::new();
-            let (fd, bo) = glio_surface_bo_setup(&mut proc, &mut host, gpu);
-            glio_surface_bo_close_handle(&mut proc, &mut host, fd, 1);
-            assert_eq!(glio_surface_bo_count(bo), Some(1));
-            assert!(host.gbm_bo_destroy_calls.is_empty());
-            sys_ioctl(
-                &mut proc,
-                &mut host,
-                fd,
-                wasm_posix_shared::gl::GLIO_DESTROY_SURFACE,
-                &mut [],
-            )
-            .unwrap();
-            assert_eq!(glio_surface_bo_count(bo), None);
-            assert_eq!(host.gbm_bo_destroy_calls, [(1, bo)]);
-            assert_eq!(host.gl_surface_release_events, [(3, host.gl_create_surface_calls[0].1), (2, bo)]);
-            sys_close(&mut proc, &mut host, fd).unwrap();
-            assert_eq!(host.gbm_bo_destroy_calls.len(), 1);
-        }
-    }
-
-    fn check_glio_surface_bo_teardown(mode: &str) {
-        use wasm_posix_shared::gl;
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let (fd, bo) = glio_surface_bo_setup(&mut proc, &mut host, true);
-        glio_map_test(&mut proc, &mut host, fd);
-        glio_surface_bo_close_handle(&mut proc, &mut host, fd, 1);
-        assert_eq!(glio_surface_bo_count(bo), Some(1));
-        assert!(host.gbm_bo_destroy_calls.is_empty());
-        match mode {
-            "terminate" => sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_TERMINATE, &mut []).unwrap(),
-            "unmap" => {
-                let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-                let address = dri_state(&proc, ofd)
-                    .unwrap()
-                    .gl
-                    .as_ref()
-                    .unwrap()
-                    .cmdbuf
-                    .unwrap()
-                    .addr;
-                sys_munmap(&mut proc, &mut host, address + 0x10000, 0x10000).unwrap();
-            }
-            "exec" => {
-                commit_exec_state(&mut proc, &mut host, 0).unwrap();
-            }
-            "exit" => sys_exit(&mut proc, &mut host, 0),
-            "close" => {
-                let alias = sys_dup(&mut proc, fd).unwrap();
-                sys_close(&mut proc, &mut host, fd).unwrap();
-                assert_eq!(glio_surface_bo_count(bo), Some(1));
-                assert!(host.gl_unbind_calls.is_empty());
-                sys_close(&mut proc, &mut host, alias).unwrap();
-            }
-            _ => unreachable!(),
-        }
-        assert_eq!(glio_surface_bo_count(bo), None);
-        assert_eq!(host.gbm_bo_destroy_calls, [(1, bo)]);
-        assert_eq!(host.gl_surface_release_events.len(), 2);
-        assert_eq!(host.gl_surface_release_events[0].0, 1);
-        assert_eq!(host.gl_surface_release_events[1], (2, bo));
-        if mode != "exit" && mode != "close" {
-            sys_close(&mut proc, &mut host, fd).unwrap();
-        }
-        assert_eq!(host.gbm_bo_destroy_calls.len(), 1);
-        assert_eq!(host.gl_surface_release_events.len(), 2);
-    }
-    #[test]
-    fn glio_surface_bo_terminate_releases_after_native_unbind() {
-        check_glio_surface_bo_teardown("terminate");
-    }
-    #[test]
-    fn glio_surface_bo_partial_unmap_releases_after_native_unbind() {
-        check_glio_surface_bo_teardown("unmap");
-    }
-    #[test]
-    fn glio_surface_bo_exec_releases_after_native_unbind() {
-        check_glio_surface_bo_teardown("exec");
-    }
-    #[test]
-    fn glio_surface_bo_exit_releases_after_native_unbind() {
-        check_glio_surface_bo_teardown("exit");
-    }
-    #[test]
-    fn glio_surface_bo_final_duplicate_close_releases_after_native_unbind() {
-        check_glio_surface_bo_teardown("close");
-    }
-
-    #[test]
-    fn glio_surface_bo_update_preserves_old_storage_on_failure_and_transfers_after_acceptance() {
-        use wasm_posix_shared::{dri::*, gl};
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let (fd, old) = glio_surface_bo_setup(&mut proc, &mut host, true);
-        let mut bytes = [0u8; 16];
-        for (word, value) in bytes.chunks_exact_mut(4).zip([64u32, 32, 0x34325258, 5]) {
-            word.copy_from_slice(&value.to_le_bytes());
-        }
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            fd,
-            DRM_IOCTL_WPK_CREATE_GPU_BO,
-            &mut bytes,
-        )
-        .unwrap();
-        let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        let next = *dri_state(&proc, ofd).unwrap().gem.borrow().handles.get(&2).unwrap();
-        let mut surface = [0u8; 32];
-        for (word, value) in
-            surface
-                .chunks_exact_mut(4)
-                .zip([gl::WPK_SURFACE_DEFAULT, 64, 32, 1, 1, 0, 0, 0])
-        {
-            word.copy_from_slice(&value.to_le_bytes());
-        }
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            fd,
-            gl::GLIO_UPDATE_SURFACE,
-            &mut surface,
-        )
-        .unwrap();
-        assert_eq!(glio_surface_bo_count(old), Some(2)); // Same target holds exactly one surface reference.
-        glio_surface_bo_close_handle(&mut proc, &mut host, fd, 1);
-        surface[16..20].copy_from_slice(&2u32.to_le_bytes());
-        let input = surface;
-        host.gl_update_surface_rc = -(Errno::ENOMEM as i32);
-        assert_eq!(
-            sys_ioctl(
-                &mut proc,
-                &mut host,
-                fd,
-                gl::GLIO_UPDATE_SURFACE,
-                &mut surface
-            ),
-            Err(Errno::ENOMEM)
-        );
-        assert_eq!(surface, input);
-        assert_eq!(glio_surface_bo_count(old), Some(1));
-        assert_eq!(glio_surface_bo_count(next), Some(1));
-        assert!(host.gbm_bo_destroy_calls.is_empty());
-        host.gl_update_surface_rc = 0;
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            fd,
-            gl::GLIO_UPDATE_SURFACE,
-            &mut surface,
-        )
-        .unwrap();
-        assert_eq!(glio_surface_bo_count(old), None);
-        assert_eq!(glio_surface_bo_count(next), Some(2));
-        assert_eq!(host.gbm_bo_destroy_calls, [(1, old)]);
-        glio_surface_bo_close_handle(&mut proc, &mut host, fd, 2);
-        assert_eq!(glio_surface_bo_count(next), Some(1));
-        sys_close(&mut proc, &mut host, fd).unwrap();
-        assert_eq!(host.gbm_bo_destroy_calls, [(1, old), (1, next)]);
-    }
-
-    #[test]
-    fn glio_surface_front_copy_keeps_render_back_and_releases_temporary_owners() {
-        use wasm_posix_shared::{dri::*,gl};
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut proc = Process::new(1); let mut host = MockHostIO::new();
-        let (fd,old) = glio_surface_bo_setup(&mut proc,&mut host,true);
-        let mut create = [0u8;16];
-        for (bytes,value) in create.chunks_exact_mut(4).zip([64u32,32,0x34325258,5]) {
-            bytes.copy_from_slice(&value.to_le_bytes());
-        }
-        sys_ioctl(&mut proc,&mut host,fd,DRM_IOCTL_WPK_CREATE_GPU_BO,&mut create).unwrap();
-        let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        let target = *dri_state(&proc,ofd).unwrap().gem.borrow().handles.get(&2).unwrap();
-        let mut attrs = [0u8;32];
-        for (bytes,value) in attrs.chunks_exact_mut(4).zip([1u32,64,32,1,0,2,0,0]) {
-            bytes.copy_from_slice(&value.to_le_bytes());
-        }
-        let record = dri_state(&proc,ofd).unwrap().gl_resources.borrow().surface.clone().unwrap();
-        for result in [-(Errno::ENOMEM as i32),0] {
-            host.gl_update_surface_rc = result;
-            let expected = if result == 0 { Ok(()) } else { Err(Errno::ENOMEM) };
-            assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_UPDATE_SURFACE,&mut attrs),expected);
-            assert_eq!(record.borrow().target_bo,Some(old));
-            assert_eq!(glio_surface_bo_count(old),Some(2));
-            assert_eq!(glio_surface_bo_count(target),Some(1));
-            let (_,copy,_) = host.gl_update_surface_calls.last().unwrap();
-            assert_eq!(u32::from_le_bytes(copy[16..20].try_into().unwrap()),0);
-            assert_eq!(u32::from_le_bytes(copy[20..24].try_into().unwrap()),target);
-        }
-        let calls = host.gl_update_surface_calls.len();
-        for (offset,value) in [(16,1u32),(20,1),(24,1),(28,1),(4,63)] {
-            let mut bad = attrs; bad[offset..offset+4].copy_from_slice(&value.to_le_bytes());
-            assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_UPDATE_SURFACE,&mut bad),Err(Errno::EINVAL));
-            assert_eq!(host.gl_update_surface_calls.len(),calls);
-            assert_eq!(glio_surface_bo_count(target),Some(1));
-        }
-        drop(record); // Inspection must not retain the surface through final close.
-        glio_surface_bo_close_handle(&mut proc,&mut host,fd,2);
-        glio_surface_bo_close_handle(&mut proc,&mut host,fd,1);
-        sys_close(&mut proc,&mut host,fd).unwrap();
-        assert_eq!(glio_surface_bo_count(old),None);
-        assert_eq!(glio_surface_bo_count(target),None);
-    }
-
-    #[test]
-    fn glio_surface_front_copy_validates_linear_format_pitch_and_allocation_width() {
-        use wasm_posix_shared::{dri::*, gl};
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut proc = Process::new(1); let mut host = MockHostIO::new();
-        let (fd, source) = glio_surface_bo_setup(&mut proc, &mut host, true);
-        let mut handles = Vec::new();
-        for bpp in [32u32, 16] {
-            let mut create = [0u8;32];
-            for (bytes, value) in create.chunks_exact_mut(4).zip([32u32,64,bpp,0]) {
-                bytes.copy_from_slice(&value.to_le_bytes());
-            }
-            // drm_mode_create_dumb admits any bpp; a 16-bit allocation is a
-            // real guest buffer whose rows are too narrow for a 32-bit copy.
-            sys_ioctl(&mut proc,&mut host,fd,DRM_IOCTL_MODE_CREATE_DUMB,&mut create).unwrap();
-            let handle = u32::from_le_bytes(create[16..20].try_into().unwrap());
-            let pitch = u32::from_le_bytes(create[20..24].try_into().unwrap());
-            let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-            let target = *dri_state(&proc,ofd).unwrap().gem.borrow().handles.get(&handle).unwrap();
-            handles.push(handle);
-            let mut attrs = [0u8;32];
-            for (bytes,value) in attrs.chunks_exact_mut(4)
-                .zip([1u32,64,32,1,0,handle,DRM_FORMAT_ABGR8888,pitch]) {
-                bytes.copy_from_slice(&value.to_le_bytes());
-            }
-            if bpp == 32 {
-                for format in [DRM_FORMAT_ABGR8888, DRM_FORMAT_ARGB8888] {
-                    attrs[24..28].copy_from_slice(&format.to_le_bytes());
-                    for rc in [-(Errno::ENOMEM as i32),0] {
-                        host.gl_update_surface_rc = rc;
-                        assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_UPDATE_SURFACE,&mut attrs),
-                            if rc == 0 { Ok(()) } else { Err(Errno::ENOMEM) });
-                        assert_eq!(glio_surface_bo_count(source),Some(2));
-                        assert_eq!(glio_surface_bo_count(target),Some(1));
-                    }
-                }
-                let calls = host.gl_update_surface_calls.len();
-                for (format, stride) in [(0,0),(DRM_FORMAT_XRGB8888,pitch),(DRM_FORMAT_ABGR8888,pitch+4)] {
-                    let mut bad = attrs;
-                    bad[24..28].copy_from_slice(&format.to_le_bytes());
-                    bad[28..32].copy_from_slice(&stride.to_le_bytes());
-                    assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_UPDATE_SURFACE,&mut bad),Err(Errno::EINVAL));
-                    assert_eq!(host.gl_update_surface_calls.len(),calls);
-                }
-            } else {
-                let calls = host.gl_update_surface_calls.len();
-                for format in [DRM_FORMAT_ABGR8888, DRM_FORMAT_ARGB8888] {
-                    attrs[24..28].copy_from_slice(&format.to_le_bytes());
-                    assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_UPDATE_SURFACE,&mut attrs),Err(Errno::EINVAL));
-                    assert_eq!(host.gl_update_surface_calls.len(),calls);
-                }
-            }
-        }
-        for handle in handles { glio_surface_bo_close_handle(&mut proc,&mut host,fd,handle); }
-        glio_surface_bo_close_handle(&mut proc,&mut host,fd,1);
-        sys_close(&mut proc,&mut host,fd).unwrap();
-        assert_eq!(glio_surface_bo_count(source),None);
-    }
-
-    #[test]
-    fn glio_surface_bo_fork_keeps_one_open_description_hold_until_final_child_close() {
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut table = crate::process_table::ProcessTable::new();
-        let mut host = MockHostIO::new();
-        let parent = table.create_process().unwrap();
-        let (fd, bo) = glio_surface_bo_setup(table.get_mut(parent).unwrap(), &mut host, true);
-        glio_surface_bo_close_handle(table.get_mut(parent).unwrap(), &mut host, fd, 1);
-        let child = table.fork_process_for_caller(parent, parent).unwrap();
-        assert_eq!(glio_surface_bo_count(bo), Some(1));
-        sys_close(table.get_mut(parent).unwrap(), &mut host, fd).unwrap();
-        assert_eq!(glio_surface_bo_count(bo), Some(1));
-        assert!(host.gl_unbind_calls.is_empty());
-        sys_close(table.get_mut(child).unwrap(), &mut host, fd).unwrap();
-        assert_eq!(glio_surface_bo_count(bo), None);
-        assert_eq!(host.gl_unbind_calls, [parent as i32]);
-        assert_eq!(host.gbm_bo_destroy_calls.len(), 1);
-    }
-
-    #[test]
-    fn glio_surface_bo_forced_removal_collects_one_final_hold_and_ordered_host_effects() {
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut table = crate::process_table::ProcessTable::new();
-        let mut host = MockHostIO::new();
-        let pid = table.create_process().unwrap();
-        let (fd, bo) = glio_surface_bo_setup(table.get_mut(pid).unwrap(), &mut host, true);
-        glio_surface_bo_close_handle(table.get_mut(pid).unwrap(), &mut host, fd, 1);
-        assert_eq!(glio_surface_bo_count(bo), Some(1));
-        let removed = table.remove_process(pid).unwrap();
-        assert_eq!(glio_surface_bo_count(bo), None);
-        assert_eq!(removed.dri_effects.len(), 2);
-        assert!(
-            matches!(removed.dri_effects[0],DriReleaseEffect::UnbindGl {owner_pid,..} if owner_pid == pid as i32)
-        );
-        assert_eq!(removed.dri_effects[1], DriReleaseEffect::DestroyBo(bo));
-        apply_dri_release_effects(pid as i32, removed.dri_effects, &mut host);
-        assert_eq!(host.gl_surface_release_events.len(), 2);
-        assert_eq!(host.gl_surface_release_events[0].0, 1);
-        assert_eq!(host.gl_surface_release_events[1], (2, bo));
-    }
-
-    #[test]
-    fn glio_surface_bo_busy_destroy_preserves_current_storage_until_release() {
-        use wasm_posix_shared::gl;
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let (fd, bo) = glio_surface_bo_setup(&mut proc, &mut host, true);
-        let context = glio_test_bind(&mut proc, &mut host, fd);
-        let mut binding = [0u8; 12];
-        for (word, value) in binding.chunks_exact_mut(4).zip([context, surface_id_for_test(&proc, fd), surface_id_for_test(&proc, fd)]) {
-            word.copy_from_slice(&value.to_le_bytes());
-        }
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            fd,
-            gl::GLIO_MAKE_CURRENT,
-            &mut binding,
-        )
-        .unwrap();
-        glio_surface_bo_close_handle(&mut proc, &mut host, fd, 1);
-        assert_eq!(
-            sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_DESTROY_SURFACE, &mut []),
-            Err(Errno::EBUSY)
-        );
-        assert_eq!(glio_surface_bo_count(bo), Some(1));
-        assert!(host.gl_surface_release_events.is_empty());
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            fd,
-            gl::GLIO_MAKE_CURRENT,
-            &mut [0; 12],
-        )
-        .unwrap();
-        assert_eq!(glio_surface_bo_count(bo), Some(1));
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_DESTROY_SURFACE, &mut []).unwrap();
-        assert_eq!(glio_surface_bo_count(bo), None);
-        sys_close(&mut proc, &mut host, fd).unwrap();
-    }
-
-    #[test]
-    fn glio_surface_bo_child_cleanup_and_foreign_init_preserve_parent_ownership() {
-        use wasm_posix_shared::gl;
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        for mode in [
-            "fork close",
-            "fork exec",
-            "fork remove",
-            "spawn cloexec",
-            "failed spawn",
-        ] {
-            crate::dri::bo::reset_registry();
-            let mut table = crate::process_table::ProcessTable::new();
-            let mut host = MockHostIO::new();
-            let parent = table.create_process().unwrap();
-            let (fd, bo) = glio_surface_bo_setup(table.get_mut(parent).unwrap(), &mut host, true);
-            glio_surface_bo_close_handle(table.get_mut(parent).unwrap(), &mut host, fd, 1);
-            if mode == "failed spawn" {
-                let error = table.spawn_child_for_caller(
-                    parent,
-                    parent,
-                    &[],
-                    &[],
-                    &[crate::spawn::FileAction::Dup2 { srcfd: 999, fd: 1 }],
-                    &crate::spawn::SpawnAttrs::empty(),
-                    &mut host,
-                );
-                assert_eq!(error, Err(Errno::EBADF));
-            } else {
-                let child = if mode == "spawn cloexec" {
-                    sys_fcntl(table.get_mut(parent).unwrap(), fd, F_SETFD, FD_CLOEXEC).unwrap();
-                    table
-                        .spawn_child_for_caller(
-                            parent,
-                            parent,
-                            &[],
-                            &[],
-                            &[],
-                            &crate::spawn::SpawnAttrs::empty(),
-                            &mut host,
-                        )
-                        .unwrap()
-                } else {
-                    table.fork_process_for_caller(parent, parent).unwrap()
-                };
-                let mut bytes = glio_init_bytes(gl::GlInitInfo {
-                    op_version: gl::OP_VERSION,
-                    role: gl::SESSION_DISPLAY,
-                    display_fd: -1,
-                    display_id: 0,
-                });
-                let input = bytes;
-                assert_eq!(
-                    sys_ioctl(
-                        table.get_mut(child).unwrap(),
-                        &mut host,
-                        fd,
-                        gl::GLIO_INIT,
-                        &mut bytes
-                    ),
-                    Err(Errno::EACCES)
-                );
-                assert_eq!(bytes, input);
-                match mode {
-                    "fork close" => sys_close(table.get_mut(child).unwrap(), &mut host, fd).unwrap(),
-                    "fork exec" | "spawn cloexec" => {
-                        commit_exec_state(table.get_mut(child).unwrap(), &mut host, 0).unwrap();
-                        if mode == "fork exec" {
-                            sys_close(table.get_mut(child).unwrap(), &mut host, fd).unwrap();
-                        } else {
-                            assert!(table.get(child).unwrap().fd_table.get(fd).is_err());
-                        }
-                    }
-                    "fork remove" => {
-                        let removed = table.remove_process(child).unwrap();
-                        apply_dri_release_effects(child as i32, removed.dri_effects, &mut host);
-                    }
-                    _ => unreachable!(),
-                }
-            }
-            assert_eq!(glio_surface_bo_count(bo), Some(1));
-            assert!(host.gl_unbind_calls.is_empty());
-            assert!(host.gbm_bo_destroy_calls.is_empty());
-            sys_close(table.get_mut(parent).unwrap(), &mut host, fd).unwrap();
-            assert_eq!(glio_surface_bo_count(bo), None);
-            assert_eq!(host.gl_unbind_calls, [parent as i32]);
-            assert_eq!(host.gbm_bo_destroy_calls.len(), 1);
-        }
-    }
-
-    #[test]
-    fn glio_surface_bo_owner_image_end_revokes_shared_resources_before_child_close() {
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        for (mode, close_parent) in ["exec", "exit", "forced"]
-            .into_iter()
-            .flat_map(|mode| [false, true].map(|closed| (mode, closed)))
-        {
-            crate::dri::bo::reset_registry();
-            let mut table = crate::process_table::ProcessTable::new();
-            let mut host = MockHostIO::new();
-            let parent = table.create_process().unwrap();
-            let (fd, bo) = glio_surface_bo_setup(table.get_mut(parent).unwrap(), &mut host, true);
-            glio_surface_bo_close_handle(table.get_mut(parent).unwrap(), &mut host, fd, 1);
-            let child = table.fork_process_for_caller(parent, parent).unwrap();
-            if close_parent {
-                sys_close(table.get_mut(parent).unwrap(), &mut host, fd).unwrap();
-            }
-            match mode {
-                "exec" => commit_exec_state(table.get_mut(parent).unwrap(), &mut host, 0).unwrap(),
-                "exit" => sys_exit(table.get_mut(parent).unwrap(), &mut host, 0),
-                "forced" => {
-                    let removed = table.remove_process(parent).unwrap();
-                    apply_dri_release_effects(parent as i32, removed.dri_effects, &mut host);
-                }
-                _ => unreachable!(),
-            }
-            assert_eq!(glio_surface_bo_count(bo), None);
-            assert_eq!(host.gl_unbind_calls, [parent as i32]);
-            assert_eq!(host.gbm_bo_destroy_calls.len(), 1);
-            sys_close(table.get_mut(child).unwrap(), &mut host, fd).unwrap();
-            assert_eq!(host.gl_unbind_calls, [parent as i32]);
-            assert_eq!(host.gbm_bo_destroy_calls.len(), 1);
-        }
-    }
-
-    #[test]
-    fn glio_surface_bo_owner_unmap_after_local_close_revokes_shared_renderer_once() {
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut table = crate::process_table::ProcessTable::new();
-        let mut host = MockHostIO::new();
-        let parent = table.create_process().unwrap();
-        let (fd, bo) = glio_surface_bo_setup(table.get_mut(parent).unwrap(), &mut host, true);
-        glio_map_test(table.get_mut(parent).unwrap(), &mut host, fd);
-        let proc = table.get(parent).unwrap();
-        let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        let address = dri_state(proc, ofd)
-            .unwrap()
-            .gl
-            .as_ref()
-            .unwrap()
-            .cmdbuf
-            .unwrap()
-            .addr;
-        glio_surface_bo_close_handle(table.get_mut(parent).unwrap(), &mut host, fd, 1);
-        let child = table.fork_process_for_caller(parent, parent).unwrap();
-        sys_close(table.get_mut(parent).unwrap(), &mut host, fd).unwrap();
-        assert_eq!(glio_surface_bo_count(bo), Some(1));
-        sys_munmap(
-            table.get_mut(parent).unwrap(),
-            &mut host,
-            address + 0x10000,
-            0x10000,
-        )
-        .unwrap();
-        assert_eq!(glio_surface_bo_count(bo), None);
-        assert_eq!(host.gl_unbind_calls, [parent as i32]);
-        assert_eq!(host.gl_surface_release_events.len(), 2);
-        assert_eq!(host.gl_surface_release_events[0].0, 1);
-        assert_eq!(host.gl_surface_release_events[1], (2, bo));
-        commit_exec_state(table.get_mut(parent).unwrap(), &mut host, 0).unwrap();
-        sys_close(table.get_mut(child).unwrap(), &mut host, fd).unwrap();
-        assert_eq!(host.gl_surface_release_events.len(), 2);
-    }
-
-    #[test]
-    fn glio_surface_bo_reference_overflow_leaves_surface_and_input_unpublished() {
-        use wasm_posix_shared::gl;
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        glio_init_objects_test(&mut proc, &mut host, fd, gl::OP_VERSION).unwrap();
-        let bo = crate::dri::with_registry(|r| {
-            let b = r.try_alloc(64, 32, 32).unwrap();
-            b.refcount = u32::MAX;
-            b.id
-        });
-        let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        dri_state_mut(&mut proc, ofd).unwrap().gem.borrow_mut().handles.insert(1, bo);
-        let mut bytes = [0u8; 36];
-        for (word, value) in
-            bytes
-                .chunks_exact_mut(4)
-                .zip([gl::WPK_SURFACE_DEFAULT, 64, 32, 1, 1, 0, 0, 0])
-        {
-            word.copy_from_slice(&value.to_le_bytes());
-        }
-        let input = bytes;
-        assert_eq!(
-            sys_ioctl(
-                &mut proc,
-                &mut host,
-                fd,
-                gl::GLIO_CREATE_SURFACE,
-                &mut bytes
-            ),
-            Err(Errno::ENOMEM)
-        );
-        assert_eq!(bytes, input);
-        assert!(host.gl_create_surface_calls.is_empty());
-        assert_eq!(
-            dri_state(&proc, ofd)
-                .unwrap()
-                .gl
-                .as_ref()
-                .unwrap()
-                .surface_id,
-            None
-        );
-        assert_eq!(glio_surface_bo_count(bo), Some(u32::MAX));
-    }
-
-    fn glio_cross_surface_setup(
-        proc: &mut Process,
-        host: &mut MockHostIO,
-    ) -> (i32, [i32; 2], i32, [u32; 2], [u32; 2], u32) {
-        use wasm_posix_shared::{dri::*, gl};
-        let root = sys_open(proc, host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let mut info = glio_init_bytes(gl::GlInitInfo {
-            op_version: gl::OP_VERSION,
-            role: gl::SESSION_DISPLAY,
-            display_fd: -1,
-            display_id: 0,
-        });
-        sys_ioctl(proc, host, root, gl::GLIO_INIT, &mut info).unwrap();
-        let generation = u32::from_le_bytes(info[12..16].try_into().unwrap());
-        let mut owners = [0; 2];
-        let mut surfaces = [0; 2];
-        let mut bos = [0; 2];
-        let mut context_fd = 0;
-        for i in 0..3 {
-            let fd = sys_open(proc, host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-            let mut info = glio_init_bytes(gl::GlInitInfo {
-                op_version: gl::OP_VERSION,
-                role: gl::SESSION_OBJECTS,
-                display_fd: root,
-                display_id: generation,
-            });
-            sys_ioctl(proc, host, fd, gl::GLIO_INIT, &mut info).unwrap();
-            if i == 2 {
-                context_fd = fd;
-                break;
-            }
-            owners[i] = fd;
-            glio_map_test(proc, host, fd);
-            let mut bo = [0u8; 16];
-            for (word, n) in bo.chunks_exact_mut(4).zip([64u32, 32, 0x34325258, 5]) {
-                word.copy_from_slice(&n.to_le_bytes());
-            }
-            sys_ioctl(proc, host, fd, DRM_IOCTL_WPK_CREATE_GPU_BO, &mut bo).unwrap();
-            let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-            bos[i] = *dri_state(proc, ofd).unwrap().gem.borrow().handles.get(&1).unwrap();
-            let mut attrs = [0u8; 36];
-            for (word, n) in attrs
-                .chunks_exact_mut(4)
-                .zip([1u32, 64, 32, 1, 1, 0, 0, 0, 0])
-            {
-                word.copy_from_slice(&n.to_le_bytes());
-            }
-            sys_ioctl(proc, host, fd, gl::GLIO_CREATE_SURFACE, &mut attrs).unwrap();
-            surfaces[i] = u32::from_le_bytes(attrs[32..36].try_into().unwrap());
-            glio_surface_bo_close_handle(proc, host, fd, 1);
-        }
-        glio_map_test(proc, host, context_fd);
-        let context = glio_test_bind(proc, host, context_fd);
-        (root, owners, context_fd, surfaces, bos, context)
-    }
-    fn glio_cross_bind(
-        proc: &mut Process,
-        host: &mut MockHostIO,
-        fd: i32,
-        ctx: u32,
-        draw: u32,
-        read: u32,
-    ) -> Result<(), Errno> {
-        let mut bytes = [0u8; 12];
-        for (word, n) in bytes.chunks_exact_mut(4).zip([ctx, draw, read]) {
-            word.copy_from_slice(&n.to_le_bytes());
-        }
-        sys_ioctl(
-            proc,
-            host,
-            fd,
-            wasm_posix_shared::gl::GLIO_MAKE_CURRENT,
-            &mut bytes,
-        )
-    }
-
-    #[test]
-    fn glio_cross_surface_draw_read_storage_survives_both_owner_closes() {
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let (_, owners, fd, surfaces, bos, ctx) = glio_cross_surface_setup(&mut proc, &mut host);
-        glio_cross_bind(&mut proc, &mut host, fd, ctx, surfaces[0], surfaces[1]).unwrap();
-        for i in 0..2 {
-            assert_eq!(glio_surface_bo_count(bos[i]), Some(1));
-            sys_close(&mut proc, &mut host, owners[i]).unwrap();
-            assert_eq!(glio_surface_bo_count(bos[i]), Some(1));
-        }
-        assert!(host.gbm_bo_destroy_calls.is_empty());
-        // Retired handles grant no new binding, but the existing current
-        // context still owns both targets until release.
-        assert_eq!(
-            glio_cross_bind(&mut proc, &mut host, fd, ctx, surfaces[0], surfaces[1]),
-            Err(Errno::EINVAL)
-        );
-        glio_cross_bind(&mut proc, &mut host, fd, 0, 0, 0).unwrap();
-        for bo in bos {
-            assert_eq!(glio_surface_bo_count(bo), None);
-        }
-        assert_eq!(host.gbm_bo_destroy_calls.len(), 2);
-        sys_close(&mut proc, &mut host, fd).unwrap();
-        assert_eq!(host.gbm_bo_destroy_calls.len(), 2);
-    }
-
-    #[test]
-    fn glio_cross_surface_failed_replacement_preserves_current_references() {
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let (_, owners, fd, surfaces, bos, ctx) = glio_cross_surface_setup(&mut proc, &mut host);
-        glio_cross_bind(&mut proc, &mut host, fd, ctx, surfaces[0], surfaces[0]).unwrap();
-        host.gl_make_current_rc = -(Errno::ENOMEM as i32);
-        assert_eq!(
-            glio_cross_bind(&mut proc, &mut host, fd, ctx, surfaces[1], surfaces[1]),
-            Err(Errno::ENOMEM)
-        );
-        let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        assert_eq!(
-            dri_state(&proc, ofd)
-                .unwrap()
-                .gl
-                .as_ref()
-                .unwrap()
-                .current
-                .unwrap()
-                .draw_surface_id,
-            surfaces[0]
-        );
-        sys_close(&mut proc, &mut host, owners[0]).unwrap();
-        sys_close(&mut proc, &mut host, owners[1]).unwrap();
-        assert_eq!(glio_surface_bo_count(bos[0]), Some(1));
-        assert_eq!(glio_surface_bo_count(bos[1]), None);
-        glio_cross_bind(&mut proc, &mut host, fd, 0, 0, 0).unwrap();
-        assert_eq!(glio_surface_bo_count(bos[0]), None);
-    }
-
-    #[test]
-    fn glio_cross_surface_foreign_generation_unknown_and_other_thread_rejected_before_backend() {
-        use wasm_posix_shared::gl;
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut proc = Process::new(1);
-        proc.blocked_retries.bind_task(1);
-        let mut host = MockHostIO::new();
-        let (root, owners, fd, surfaces, _, ctx) = glio_cross_surface_setup(&mut proc, &mut host);
-        glio_cross_bind(&mut proc, &mut host, fd, ctx, surfaces[0], surfaces[1]).unwrap();
-        let (foreign, _) = glio_surface_bo_setup(&mut proc, &mut host, true);
-        let foreign_id = surface_id_for_test(&proc, foreign);
-        let calls = host.gl_make_current_calls.len();
-        for (draw, read) in [
-            (foreign_id, surfaces[0]),
-            (surfaces[0], u32::MAX),
-            (0, surfaces[0]),
-        ] {
-            assert_eq!(
-                glio_cross_bind(&mut proc, &mut host, fd, ctx, draw, read),
-                Err(Errno::EINVAL)
-            );
-        }
-        assert_eq!(host.gl_make_current_calls.len(), calls);
-        assert_eq!(
-            sys_ioctl(
-                &mut proc,
-                &mut host,
-                owners[0],
-                gl::GLIO_DESTROY_SURFACE,
-                &mut []
-            ),
-            Err(Errno::EBUSY)
-        );
-        // Another context may not select either current surface on a
-        // different thread, even when its own context is otherwise idle.
-        let other_ctx = glio_test_bind(&mut proc, &mut host, owners[0]);
-        glio_cross_bind(&mut proc, &mut host, fd, ctx, surfaces[0], surfaces[1]).unwrap();
-        proc.blocked_retries.bind_task(2);
-        let calls = host.gl_make_current_calls.len();
-        assert_eq!(
-            glio_cross_bind(
-                &mut proc,
-                &mut host,
-                owners[0],
-                other_ctx,
-                surfaces[0],
-                surfaces[0]
-            ),
-            Err(Errno::EACCES)
-        );
-        assert_eq!(host.gl_make_current_calls.len(), calls);
-        proc.blocked_retries.bind_task(1);
-        sys_ioctl(&mut proc, &mut host, root, gl::GLIO_TERMINATE, &mut []).unwrap();
-        assert_eq!(
-            glio_cross_bind(&mut proc, &mut host, fd, ctx, surfaces[0], surfaces[1]),
-            Err(Errno::EINVAL)
-        );
-        glio_cross_bind(&mut proc, &mut host, fd, 0, 0, 0).unwrap();
-    }
-
-    fn glio_cross_new_context(proc: &mut Process, host: &mut MockHostIO, root: i32) -> (i32, u32) {
-        use wasm_posix_shared::gl;
-        let root_ofd = proc.fd_table.get(root).unwrap().ofd_ref.0;
-        let generation = dri_state(proc, root_ofd)
-            .unwrap()
-            .gl
-            .as_ref()
-            .unwrap()
-            .display_id;
-        let fd = sys_open(proc, host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let mut info = glio_init_bytes(gl::GlInitInfo {
-            op_version: gl::OP_VERSION,
-            role: gl::SESSION_OBJECTS,
-            display_fd: root,
-            display_id: generation,
-        });
-        sys_ioctl(proc, host, fd, gl::GLIO_INIT, &mut info).unwrap();
-        glio_map_test(proc, host, fd);
-        let mut attrs = [0u8; 16];
-        attrs[..4].copy_from_slice(&2u32.to_le_bytes());
-        sys_ioctl(proc, host, fd, gl::GLIO_CREATE_CONTEXT, &mut attrs).unwrap();
-        (fd, u32::from_le_bytes(attrs[12..16].try_into().unwrap()))
-    }
-
-    #[test]
-    fn glio_cross_surface_context_replacement_transfers_references_on_the_same_thread() {
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let (root, owners, fd, surfaces, bos, ctx) = glio_cross_surface_setup(&mut proc, &mut host);
-        let (next, next_ctx) = glio_cross_new_context(&mut proc, &mut host, root);
-        glio_cross_bind(&mut proc, &mut host, fd, ctx, surfaces[0], surfaces[1]).unwrap();
-        glio_cross_bind(
-            &mut proc,
-            &mut host,
-            next,
-            next_ctx,
-            surfaces[0],
-            surfaces[1],
-        )
-        .unwrap();
-        let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        assert!(
-            dri_state(&proc, ofd)
-                .unwrap()
-                .gl
-                .as_ref()
-                .unwrap()
-                .current
-                .is_none()
-        );
-        sys_close(&mut proc, &mut host, owners[0]).unwrap();
-        sys_close(&mut proc, &mut host, owners[1]).unwrap();
-        sys_close(&mut proc, &mut host, fd).unwrap();
-        for bo in bos {
-            assert_eq!(glio_surface_bo_count(bo), Some(1));
-        }
-        glio_cross_bind(&mut proc, &mut host, next, 0, 0, 0).unwrap();
-        for bo in bos {
-            assert_eq!(glio_surface_bo_count(bo), None);
-        }
-        assert_eq!(host.gbm_bo_destroy_calls.len(), 2);
-    }
-
-    #[test]
-    fn glio_cross_surface_closed_current_description_releases_on_owner_rebind_or_thread_cleanup() {
-        for release in [false, true] {
-            let _guard = crate::dri::bo::TEST_REGISTRY_LOCK
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            crate::dri::bo::reset_registry();
-            let mut table = crate::process_table::ProcessTable::new();
-            let mut host = MockHostIO::new();
-            let parent = table.create_process().unwrap();
-            let (root, owners, fd, surfaces, bos, ctx) =
-                glio_cross_surface_setup(table.get_mut(parent).unwrap(), &mut host);
-            glio_cross_bind(
-                table.get_mut(parent).unwrap(),
-                &mut host,
-                fd,
-                ctx,
-                surfaces[0],
-                surfaces[1],
-            )
-            .unwrap();
-            for owner in owners {
-                sys_close(table.get_mut(parent).unwrap(), &mut host, owner).unwrap();
-            }
-            let child = table.fork_process_for_caller(parent, parent).unwrap();
-            sys_close(table.get_mut(parent).unwrap(), &mut host, fd).unwrap();
-            for bo in bos {
-                assert_eq!(glio_surface_bo_count(bo), Some(1));
-            }
-            if release {
-                release_gl_current_for_tid(table.get_mut(parent).unwrap(), &mut host, parent, None);
-            } else {
-                let (next, next_ctx) =
-                    glio_cross_new_context(table.get_mut(parent).unwrap(), &mut host, root);
-                host.gl_make_current_rc = -(Errno::ENOMEM as i32);
-                assert_eq!(
-                    glio_cross_bind(
-                        table.get_mut(parent).unwrap(),
-                        &mut host,
-                        next,
-                        next_ctx,
-                        0,
-                        0
-                    ),
-                    Err(Errno::ENOMEM)
-                );
-                for bo in bos {
-                    assert_eq!(glio_surface_bo_count(bo), Some(1));
-                }
-                host.gl_make_current_rc = 0;
-                glio_cross_bind(
-                    table.get_mut(parent).unwrap(),
-                    &mut host,
-                    next,
-                    next_ctx,
-                    0,
-                    0,
-                )
-                .unwrap();
-            }
-            for bo in bos {
-                assert_eq!(glio_surface_bo_count(bo), None);
-            }
-            assert_eq!(host.gbm_bo_destroy_calls.len(), 2);
-            sys_close(table.get_mut(child).unwrap(), &mut host, fd).unwrap();
-            assert_eq!(host.gbm_bo_destroy_calls.len(), 2);
-        }
-    }
-
-    #[test]
-    fn glio_cross_surface_retarget_changes_one_canonical_backing_hold_for_all_selectors() {
-        use wasm_posix_shared::{dri::*, gl};
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let (_, owners, fd, surfaces, bos, ctx) = glio_cross_surface_setup(&mut proc, &mut host);
-        glio_cross_bind(&mut proc, &mut host, fd, ctx, surfaces[0], surfaces[0]).unwrap();
-        let mut bo = [0u8; 16];
-        for (word, n) in bo.chunks_exact_mut(4).zip([96u32, 48, 0x34325258, 5]) {
-            word.copy_from_slice(&n.to_le_bytes());
-        }
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            owners[0],
-            DRM_IOCTL_WPK_CREATE_GPU_BO,
-            &mut bo,
-        )
-        .unwrap();
-        let owner_ofd = proc.fd_table.get(owners[0]).unwrap().ofd_ref.0;
-        let next_bo = *dri_state(&proc, owner_ofd)
-            .unwrap()
-            .gem.borrow().handles
-            .get(&2)
-            .unwrap();
-        let mut attrs = [0u8; 32];
-        for (word, n) in attrs.chunks_exact_mut(4).zip([1u32, 0, 0, 1, 2, 0, 0, 0]) {
-            word.copy_from_slice(&n.to_le_bytes());
-        }
-        let original = attrs;
-        host.gl_update_surface_rc = -(Errno::ENOMEM as i32);
-        assert_eq!(
-            sys_ioctl(
-                &mut proc,
-                &mut host,
-                owners[0],
-                gl::GLIO_UPDATE_SURFACE,
-                &mut attrs
-            ),
-            Err(Errno::ENOMEM)
-        );
-        assert_eq!(attrs, original);
-        assert_eq!(glio_surface_bo_count(bos[0]), Some(1));
-        assert_eq!(glio_surface_bo_count(next_bo), Some(1));
-        host.gl_update_surface_rc = 0;
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            owners[0],
-            gl::GLIO_UPDATE_SURFACE,
-            &mut attrs,
-        )
-        .unwrap();
-        assert_eq!(attrs, original);
-        assert_eq!(glio_surface_bo_count(bos[0]), None);
-        assert_eq!(glio_surface_bo_count(next_bo), Some(2));
-        glio_surface_bo_close_handle(&mut proc, &mut host, owners[0], 2);
-        for owner in owners {
-            sys_close(&mut proc, &mut host, owner).unwrap();
-        }
-        assert_eq!(glio_surface_bo_count(next_bo), Some(1));
-        glio_cross_bind(&mut proc, &mut host, fd, 0, 0, 0).unwrap();
-        assert_eq!(glio_surface_bo_count(next_bo), None);
-        assert_eq!(host.gbm_bo_destroy_calls.len(), 3);
-    }
-
-    #[test]
-    fn glio_cross_surface_owner_termination_or_unmap_retains_storage_until_selector_teardown() {
-        use wasm_posix_shared::gl;
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        for owner_end in ["terminate", "unmap"] {
-            for selector_end in ["close", "unmap", "exec", "exit", "forced", "thread"] {
-                crate::dri::bo::reset_registry();
-                let mut table = crate::process_table::ProcessTable::new();
-                let mut host = MockHostIO::new();
-                let pid = table.create_process().unwrap();
-                let (_, owners, fd, surfaces, bos, ctx) =
-                    glio_cross_surface_setup(table.get_mut(pid).unwrap(), &mut host);
-                glio_cross_bind(
-                    table.get_mut(pid).unwrap(),
-                    &mut host,
-                    fd,
-                    ctx,
-                    surfaces[0],
-                    surfaces[1],
-                )
-                .unwrap();
-                for owner in owners {
-                    let proc = table.get_mut(pid).unwrap();
-                    if owner_end == "terminate" {
-                        sys_ioctl(proc, &mut host, owner, gl::GLIO_TERMINATE, &mut []).unwrap();
-                    } else {
-                        let ofd = proc.fd_table.get(owner).unwrap().ofd_ref.0;
-                        let address = dri_state(proc, ofd)
-                            .unwrap()
-                            .gl
-                            .as_ref()
-                            .unwrap()
-                            .cmdbuf
-                            .unwrap()
-                            .addr;
-                        sys_munmap(proc, &mut host, address + 0x10000, 0x10000).unwrap();
-                    }
-                }
-                for bo in bos {
-                    assert_eq!(
-                        glio_surface_bo_count(bo),
-                        Some(1),
-                        "{owner_end}/{selector_end}"
-                    );
-                }
-                assert!(host.gbm_bo_destroy_calls.is_empty());
-                match selector_end {
-                    "close" => sys_close(table.get_mut(pid).unwrap(), &mut host, fd).unwrap(),
-                    "unmap" => {
-                        let proc = table.get_mut(pid).unwrap();
-                        let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-                        let address = dri_state(proc, ofd)
-                            .unwrap()
-                            .gl
-                            .as_ref()
-                            .unwrap()
-                            .cmdbuf
-                            .unwrap()
-                            .addr;
-                        sys_munmap(proc, &mut host, address + 0x10000, 0x10000).unwrap();
-                    }
-                    "exec" => commit_exec_state(table.get_mut(pid).unwrap(), &mut host, 0).unwrap(),
-                    "exit" => sys_exit(table.get_mut(pid).unwrap(), &mut host, 0),
-                    "thread" => {
-                        release_gl_current_for_tid(table.get_mut(pid).unwrap(), &mut host, pid, None)
-                    }
-                    "forced" => {
-                        let removed = table.remove_process(pid).unwrap();
-                        apply_dri_release_effects(pid as i32, removed.dri_effects, &mut host);
-                    }
-                    _ => unreachable!(),
-                }
-                for bo in bos {
-                    assert_eq!(
-                        glio_surface_bo_count(bo),
-                        None,
-                        "{owner_end}/{selector_end}"
-                    );
-                }
-                assert_eq!(host.gbm_bo_destroy_calls.len(), 2);
-            }
-        }
-    }
-
-    #[test]
-    fn glio_cross_surface_process_isolation_and_inherited_descriptions_cannot_grant_parent_authority() {
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut table = crate::process_table::ProcessTable::new();
-        let mut host = MockHostIO::new();
-        let first = table.create_process().unwrap();
-        let second = table.create_process().unwrap();
-        let (_, _, fd_a, surfaces_a, bos_a, ctx_a) =
-            glio_cross_surface_setup(table.get_mut(first).unwrap(), &mut host);
-        let (_, _, fd_b, surfaces_b, bos_b, ctx_b) =
-            glio_cross_surface_setup(table.get_mut(second).unwrap(), &mut host);
-        let calls = host.gl_make_current_calls.len();
-        assert_eq!(
-            glio_cross_bind(
-                table.get_mut(first).unwrap(),
-                &mut host,
-                fd_a,
-                ctx_a,
-                surfaces_b[0],
-                surfaces_a[1]
-            ),
-            Err(Errno::EINVAL)
-        );
-        assert_eq!(
-            glio_cross_bind(
-                table.get_mut(second).unwrap(),
-                &mut host,
-                fd_b,
-                ctx_b,
-                surfaces_b[0],
-                surfaces_a[1]
-            ),
-            Err(Errno::EINVAL)
-        );
-        let child = table.fork_process_for_caller(first, first).unwrap();
-        assert_eq!(
-            glio_cross_bind(
-                table.get_mut(child).unwrap(),
-                &mut host,
-                fd_a,
-                ctx_a,
-                surfaces_a[0],
-                surfaces_a[1]
-            ),
-            Err(Errno::EACCES)
-        );
-        assert_eq!(host.gl_make_current_calls.len(), calls);
-        for pid in [first, child, second] {
-            let removed = table.remove_process(pid).unwrap();
-            apply_dri_release_effects(pid as i32, removed.dri_effects, &mut host);
-        }
-        for bo in bos_a.into_iter().chain(bos_b) {
-            assert_eq!(glio_surface_bo_count(bo), None);
-        }
-        assert_eq!(host.gbm_bo_destroy_calls.len(), 4);
-    }
-
-    #[test]
-    fn glio_surface_creation_ack_rejects_without_publishing_or_losing_backing() {
-        use wasm_posix_shared::gl;
-        let _guard = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let (fd, bo) = glio_surface_bo_setup(&mut proc, &mut host, true);
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_DESTROY_SURFACE, &mut []).unwrap();
-        let context = glio_test_bind(&mut proc, &mut host, fd);
-        let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        assert_eq!(glio_surface_bo_count(bo), Some(1));
-        for (rc, dimensions, expected) in [
-            (-(Errno::ENOMEM as i32), None, Errno::ENOMEM),
-            (-(Errno::ENODEV as i32), None, Errno::ENODEV),
-            (1, None, Errno::EIO),
-            (0, Some((u32::MAX, 1)), Errno::EIO),
-        ] {
-            let mut attrs = [0u8; 36];
-            for (word, value) in attrs
-                .chunks_exact_mut(4)
-                .zip([1u32, 0, 0, 1, 1, 0, 0, 0, 0])
-            {
-                word.copy_from_slice(&value.to_le_bytes());
-            }
-            let input = attrs;
-            host.gl_create_surface_rc = rc;
-            host.gl_create_surface_dimensions = dimensions;
-            assert_eq!(
-                sys_ioctl(
-                    &mut proc,
-                    &mut host,
-                    fd,
-                    gl::GLIO_CREATE_SURFACE,
-                    &mut attrs
-                ),
-                Err(expected)
-            );
-            assert_eq!(attrs, input);
-            assert_eq!(glio_surface_bo_count(bo), Some(1));
-            let dri = dri_state(&proc, ofd).unwrap();
-            assert!(dri.gl.as_ref().unwrap().surface_id.is_none());
-            assert_eq!(dri.gl.as_ref().unwrap().context_id, Some(context));
-            assert_eq!(dri.gl.as_ref().unwrap().current.unwrap().draw_surface_id, 0);
-            assert!(dri.gl_resources.borrow().surface.is_none());
-            assert!(dri.gl_resources.borrow().pending_surface_bo.is_none());
-        }
-        host.gl_create_surface_rc = 0;
-        host.gl_create_surface_dimensions = Some((48, 27));
-        let mut attrs = [0u8; 36];
-        for (word, value) in attrs
-            .chunks_exact_mut(4)
-            .zip([1u32, 0, 0, 1, 1, 0, 0, 0, 0])
-        {
-            word.copy_from_slice(&value.to_le_bytes());
-        }
-        sys_ioctl(
-            &mut proc,
-            &mut host,
-            fd,
-            gl::GLIO_CREATE_SURFACE,
-            &mut attrs,
-        )
-        .unwrap();
-        assert_eq!(u32::from_le_bytes(attrs[4..8].try_into().unwrap()), 48);
-        assert_eq!(u32::from_le_bytes(attrs[8..12].try_into().unwrap()), 27);
-        assert_eq!(u32::from_le_bytes(attrs[16..20].try_into().unwrap()), 1); // Caller handle stays local.
-        assert_eq!(
-            u32::from_le_bytes(attrs[32..36].try_into().unwrap()),
-            surface_id_for_test(&proc, fd)
-        );
-        assert_eq!(glio_surface_bo_count(bo), Some(2));
-        let reply = attrs;
-        let calls = host.gl_create_surface_calls.len();
-        assert_eq!(
-            sys_ioctl(
-                &mut proc,
-                &mut host,
-                fd,
-                gl::GLIO_CREATE_SURFACE,
-                &mut attrs
-            ),
-            Err(Errno::EINVAL)
-        );
-        assert_eq!(attrs, reply);
-        assert_eq!(host.gl_create_surface_calls.len(), calls);
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_DESTROY_SURFACE, &mut []).unwrap();
-        assert_eq!(glio_surface_bo_count(bo), Some(1));
-    }
-
-    #[test]
-    fn glio_surface_identities_are_fresh_across_sessions_and_recreation() {
-        use wasm_posix_shared::gl;
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let mut ids = alloc::collections::BTreeSet::new();
-        for _ in 0..2 {
-            let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-            glio_init_objects_test(&mut proc, &mut host, fd, gl::OP_VERSION).unwrap();
-            for _ in 0..2 {
-                let mut attrs = [0u8; 36];
-                attrs[..4].copy_from_slice(&gl::WPK_SURFACE_DEFAULT.to_le_bytes());
-                attrs[12..16].copy_from_slice(&1u32.to_le_bytes());
-                sys_ioctl(
-                    &mut proc,
-                    &mut host,
-                    fd,
-                    gl::GLIO_CREATE_SURFACE,
-                    &mut attrs,
-                )
-                .unwrap();
-                let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-                let id = dri_state(&proc, ofd)
-                    .unwrap()
-                    .gl
-                    .as_ref()
-                    .unwrap()
-                    .surface_id
-                    .unwrap();
-                assert_ne!(id, 0);
-                assert!(ids.insert(id), "surface identity was reused");
-                sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_DESTROY_SURFACE, &mut []).unwrap();
-            }
-        }
-    }
-
-    #[test]
-    fn glio_create_surface_translates_target_bo_handle() {
-        // GPU-tier producer targeting: GLIO_CREATE_SURFACE's reserved[0]
-        // carries the target bo HANDLE; the kernel must translate it to a
-        // global bo_id (which the host can resolve) before forwarding, and
-        // reject an unknown handle with ENOENT.
-        use wasm_posix_shared::dri::*;
-        use wasm_posix_shared::gl;
-        let _g = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        // Two fds so this fd's local handle (1) differs from the resolved
-        // global bo id (2), proving the kernel translated rather than
-        // forwarded the raw handle.
-        let fd_a = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-
-        let dumb = WpkDrmModeCreateDumb { width: 64, height: 32, bpp: 32, ..Default::default() };
-        let mut dbuf = [0u8; core::mem::size_of::<WpkDrmModeCreateDumb>()];
-        unsafe { core::ptr::write_unaligned(dbuf.as_mut_ptr() as *mut WpkDrmModeCreateDumb, dumb) };
-        sys_ioctl(&mut proc, &mut host, fd_a, DRM_IOCTL_MODE_CREATE_DUMB, &mut dbuf).unwrap();
-        unsafe { core::ptr::write_unaligned(dbuf.as_mut_ptr() as *mut WpkDrmModeCreateDumb, dumb) };
-        sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CREATE_DUMB, &mut dbuf).unwrap();
-        let dumb_out: WpkDrmModeCreateDumb =
-            unsafe { core::ptr::read_unaligned(dbuf.as_ptr() as *const _) };
-        assert_eq!(dumb_out.handle, 1); // this fd's local handle
-
-        // Bring up the GL session + context on `fd`.
-        let mut ver_buf = [0u8; 4];
-        ver_buf.copy_from_slice(&gl::OP_VERSION.to_le_bytes());
-        glio_init_objects_test(&mut proc, &mut host, fd, u32::from_le_bytes(ver_buf[..4].try_into().unwrap())).unwrap();
-        let cattrs = gl::GlContextAttrs { client_version: 3, share_context_id: 0, flags: 0, context_id: 0 };
-        let mut abuf = [0u8; core::mem::size_of::<gl::GlContextAttrs>()];
-        unsafe { core::ptr::write_unaligned(abuf.as_mut_ptr() as *mut gl::GlContextAttrs, cattrs) };
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_CREATE_CONTEXT, &mut abuf).unwrap();
-
-        let sz = core::mem::size_of::<gl::GlSurfaceCreateInfo>();
-        let mut sbuf = vec![0u8; sz];
-        let mut nullbuf = [0u8; 0];
-        let read_reserved0 =
-            |bytes: &[u8]| u32::from_le_bytes(bytes[16..20].try_into().unwrap());
-
-        // (1) No target (reserved[0]=0) → host sees 0 (ordinary surface).
-        let s0 = gl::GlSurfaceAttrs {
-            kind: gl::WPK_SURFACE_DEFAULT, width: 64, height: 32, config_id: 1, reserved: [0; 4],
-        };
-        unsafe { core::ptr::write_unaligned(sbuf.as_mut_ptr() as *mut gl::GlSurfaceAttrs, s0) };
-        sbuf[32..36].fill(0);
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_CREATE_SURFACE, &mut sbuf).unwrap();
-        assert_eq!(read_reserved0(&host.gl_create_surface_calls[0].2), 0);
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_DESTROY_SURFACE, &mut nullbuf).unwrap();
-
-        // (2) Target this fd's local handle 1 → host sees global bo_id 2.
-        let s1 = gl::GlSurfaceAttrs {
-            kind: gl::WPK_SURFACE_DEFAULT, width: 64, height: 32, config_id: 1, reserved: [1, 0, 0, 0],
-        };
-        unsafe { core::ptr::write_unaligned(sbuf.as_mut_ptr() as *mut gl::GlSurfaceAttrs, s1) };
-        sbuf[32..36].fill(0);
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_CREATE_SURFACE, &mut sbuf).unwrap();
-        assert_eq!(read_reserved0(&host.gl_create_surface_calls[1].2), 2);
-        assert_eq!(read_reserved0(&sbuf), 1); // Successful reply preserves the caller's handle.
-        assert_ne!(u32::from_le_bytes(sbuf[32..36].try_into().unwrap()),0);
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_DESTROY_SURFACE, &mut nullbuf).unwrap();
-
-        // (3) Unknown target handle → ENOENT, and the host is NOT called.
-        let s2 = gl::GlSurfaceAttrs {
-            kind: gl::WPK_SURFACE_DEFAULT, width: 64, height: 32, config_id: 1, reserved: [999, 0, 0, 0],
-        };
-        unsafe { core::ptr::write_unaligned(sbuf.as_mut_ptr() as *mut gl::GlSurfaceAttrs, s2) };
-        sbuf[32..36].fill(0);
-        assert_eq!(
-            sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_CREATE_SURFACE, &mut sbuf).unwrap_err(),
-            Errno::ENOENT,
-        );
-        assert_eq!(host.gl_create_surface_calls.len(), 2);
-    }
-
-    #[test]
-    fn glio_create_surface_accepts_multisampled_storage_configs() {
-        use wasm_posix_shared::gl;
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        glio_init_objects_test(&mut proc, &mut host, fd, gl::OP_VERSION).unwrap();
-        glio_map_test(&mut proc, &mut host, fd);
-        let sz = core::mem::size_of::<gl::GlSurfaceCreateInfo>();
-        let mut nullbuf = [0u8; 0];
-        let create = |config_id: u32, kind: u32, proc: &mut Process, host: &mut MockHostIO| {
-            let mut sbuf = vec![0u8; sz];
-            let attrs = gl::GlSurfaceAttrs { kind, width: 16, height: 8, config_id, reserved: [0; 4] };
-            unsafe { core::ptr::write_unaligned(sbuf.as_mut_ptr() as *mut gl::GlSurfaceAttrs, attrs) };
-            sys_ioctl(proc, host, fd, gl::GLIO_CREATE_SURFACE, &mut sbuf)
-        };
-        // Single-sampled storage and every multisampled count the config
-        // word can name reach the host, which validates renderer support.
-        let accepted = [
-            gl::WPK_SURFACE_CONFIG_RGBA8_D24S8,
-            gl::surface_config(2),
-            gl::surface_config(4),
-            gl::surface_config(gl::WPK_SURFACE_CONFIG_MAX_SAMPLES),
-        ];
-        for (index, config) in accepted.into_iter().enumerate() {
-            for kind in [gl::WPK_SURFACE_DEFAULT, gl::WPK_SURFACE_PBUFFER] {
-                create(config, kind, &mut proc, &mut host).unwrap();
-                let call = host.gl_create_surface_calls.last().unwrap();
-                assert_eq!(u32::from_le_bytes(call.2[12..16].try_into().unwrap()), config);
-                sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_DESTROY_SURFACE, &mut nullbuf).unwrap();
-            }
-            assert_eq!(host.gl_create_surface_calls.len(), 2 * (index + 1));
-        }
-        // One sample is not a multisample buffer; other format codes, counts
-        // above the field maximum and stray high bits are not storage configs.
-        for config in [0, 2, gl::surface_config(1), 1 | (32 << gl::WPK_SURFACE_CONFIG_SAMPLES_SHIFT),
-            gl::surface_config(4) | 0x1_0000, 0x8000_0001] {
-            assert_eq!(create(config, gl::WPK_SURFACE_DEFAULT, &mut proc, &mut host), Err(Errno::EINVAL));
-        }
-        assert_eq!(host.gl_create_surface_calls.len(), 2 * accepted.len());
-    }
-
-    #[test]
-    fn glio_submit_rejects_out_of_range_range() {
-        use wasm_posix_shared::gl;
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let mut ver_buf = [0u8; 4];
-        ver_buf.copy_from_slice(&gl::OP_VERSION.to_le_bytes());
-        glio_init_objects_test(&mut proc, &mut host, fd, u32::from_le_bytes(ver_buf[..4].try_into().unwrap())).unwrap();
-
-        // Map the cmdbuf at offset==0 so submit has a binding to
-        // validate against.
-        sys_mmap(
-            &mut proc,
-            &mut host,
-            0,
-            gl::CMDBUF_LEN,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            fd,
-            0,
-        )
-        .unwrap();
-        glio_test_bind(&mut proc, &mut host, fd);
-
-        // offset + length > CMDBUF_LEN must EINVAL.
-        let info = gl::GlSubmitInfo {
-            offset: (gl::CMDBUF_LEN - 4) as u32,
-            length: 16,
-        };
-        let mut buf = [0u8; core::mem::size_of::<gl::GlSubmitInfo>()];
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut gl::GlSubmitInfo, info) };
-        assert_eq!(
-            sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_SUBMIT, &mut buf).unwrap_err(),
-            Errno::EINVAL,
-        );
-
-        // A valid sub-range succeeds and bumps the submit counter.
-        let info_ok = gl::GlSubmitInfo {
-            offset: 0,
-            length: 64,
-        };
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut gl::GlSubmitInfo, info_ok) };
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_SUBMIT, &mut buf).unwrap();
-        let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        let gls = proc
-            .ofd_table
-            .get(ofd_idx)
-            .unwrap()
-            .dri()
-            .unwrap()
-            .gl
-            .as_ref()
-            .unwrap();
-        assert_eq!(gls.cmdbuf.unwrap().submit_seq, 1);
-    }
-
-    #[test]
-    fn glio_submit_returns_host_errno_without_bumping_sequence() {
-        use wasm_posix_shared::gl;
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
-
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let mut ver_buf = [0u8; 4];
-        ver_buf.copy_from_slice(&gl::OP_VERSION.to_le_bytes());
-        glio_init_objects_test(&mut proc, &mut host, fd, u32::from_le_bytes(ver_buf[..4].try_into().unwrap())).unwrap();
-        sys_mmap(
-            &mut proc,
-            &mut host,
-            0,
-            gl::CMDBUF_LEN,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            fd,
-            0,
-        )
-        .unwrap();
-
-        glio_test_bind(&mut proc, &mut host, fd);
-        host.gl_submit_rc = -(Errno::EINVAL as i32);
-        let info = gl::GlSubmitInfo {
-            offset: 0,
-            length: 64,
-        };
-        let mut buf = [0u8; core::mem::size_of::<gl::GlSubmitInfo>()];
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut gl::GlSubmitInfo, info) };
-        assert_eq!(
-            sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_SUBMIT, &mut buf).unwrap_err(),
-            Errno::EINVAL,
-        );
-
-        let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        let gls = proc
-            .ofd_table
-            .get(ofd_idx)
-            .unwrap()
-            .dri()
-            .unwrap()
-            .gl
-            .as_ref()
-            .unwrap();
-        assert_eq!(gls.cmdbuf.unwrap().submit_seq, 0);
-    }
-
-    #[test]
-    fn glio_cmdbuf_mmap_validates_length_and_records_binding() {
-        use wasm_posix_shared::gl;
-        use wasm_posix_shared::mmap::{MAP_FAILED, MAP_SHARED, PROT_READ, PROT_WRITE};
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let mut ver_buf = [0u8; 4];
-        ver_buf.copy_from_slice(&gl::OP_VERSION.to_le_bytes());
-        glio_init_objects_test(&mut proc, &mut host, fd, u32::from_le_bytes(ver_buf[..4].try_into().unwrap())).unwrap();
-
-        // Wrong length is rejected.
-        let err = sys_mmap(
-            &mut proc,
-            &mut host,
-            0,
-            4096,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            fd,
-            0,
-        )
-        .unwrap_err();
-        assert_eq!(err, Errno::EINVAL);
-
-        // Correct length succeeds and installs the CmdbufBinding.
-        let addr = sys_mmap(
-            &mut proc,
-            &mut host,
-            0,
-            gl::CMDBUF_LEN,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            fd,
-            0,
-        )
-        .unwrap();
-        assert_ne!(addr, MAP_FAILED);
-        let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        let gls = proc
-            .ofd_table
-            .get(ofd_idx)
-            .unwrap()
-            .dri()
-            .unwrap()
-            .gl
-            .as_ref()
-            .unwrap();
-        let cb = gls.cmdbuf.expect("cmdbuf binding recorded");
-        assert_eq!(cb.addr, addr);
-        assert_eq!(cb.len, gl::CMDBUF_LEN);
-        assert_eq!(cb.submit_seq, 0);
-
-        // A second mmap at offset 0 after the cmdbuf is bound falls
-        // through to the bo path and EINVALs (bo_id=0 doesn't exist).
-        let err2 = sys_mmap(
-            &mut proc,
-            &mut host,
-            0,
-            gl::CMDBUF_LEN,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            fd,
-            0,
-        )
-        .unwrap_err();
-        assert_eq!(err2, Errno::EINVAL);
-    }
-
-    #[test]
-    fn munmap_gl_cmdbuf_unbinds_host_and_clears_binding() {
-        use wasm_posix_shared::gl;
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
-
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let mut ver_buf = [0u8; 4];
-        ver_buf.copy_from_slice(&gl::OP_VERSION.to_le_bytes());
-        glio_init_objects_test(&mut proc, &mut host, fd, u32::from_le_bytes(ver_buf[..4].try_into().unwrap())).unwrap();
-        let addr = sys_mmap(
-            &mut proc,
-            &mut host,
-            0,
-            gl::CMDBUF_LEN,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            fd,
-            0,
-        )
-        .unwrap();
-
-        sys_munmap(&mut proc, &mut host, addr + 0x10000, 0x10000).unwrap();
-        let ofd_idx = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        let gls = proc
-            .ofd_table
-            .get(ofd_idx)
-            .unwrap()
-            .dri()
-            .unwrap()
-            .gl
-            .as_ref()
-            .unwrap();
-        assert!(gls.cmdbuf.is_none());
-        assert_eq!(host.gl_unbind_calls, vec![proc.pid as i32]);
-    }
-
-    #[test]
-    fn close_dri_fd_with_gl_state_unbinds_host() {
-        use wasm_posix_shared::gl;
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
-
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let mut ver_buf = [0u8; 4];
-        ver_buf.copy_from_slice(&gl::OP_VERSION.to_le_bytes());
-        glio_init_objects_test(&mut proc, &mut host, fd, u32::from_le_bytes(ver_buf[..4].try_into().unwrap())).unwrap();
-        sys_mmap(
-            &mut proc,
-            &mut host,
-            0,
-            gl::CMDBUF_LEN,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            fd,
-            0,
-        )
-        .unwrap();
-
-        sys_close(&mut proc, &mut host, fd).unwrap();
-        assert_eq!(host.gl_unbind_calls, vec![proc.pid as i32]);
-    }
-
-    #[test]
-    fn exec_commit_releases_dri_bo_and_gl_mappings() {
-        use wasm_posix_shared::gl;
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
-        let _g = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let (bo_fd, offset, _size) = dri_alloc_dumb_for_mmap(&mut proc, &mut host, 64, 64);
-        let bo_len = (64usize * 64 * 4 + 0xFFFF) & !0xFFFF;
-        let bo_addr = sys_mmap(
-            &mut proc,
-            &mut host,
-            0,
-            bo_len,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            bo_fd,
-            offset as i64,
-        )
-        .unwrap();
-
-        let gl_fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let mut ver_buf = [0u8; 4];
-        ver_buf.copy_from_slice(&gl::OP_VERSION.to_le_bytes());
-        glio_init_objects_test(&mut proc, &mut host, gl_fd, u32::from_le_bytes(ver_buf[..4].try_into().unwrap())).unwrap();
-        sys_mmap(
-            &mut proc,
-            &mut host,
-            0,
-            gl::CMDBUF_LEN,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            gl_fd,
-            0,
-        )
-        .unwrap();
-
-        commit_exec_state(&mut proc, &mut host, 0).unwrap();
-        let bo_id = (offset >> 12) as u32;
-        assert!(proc.dri_bindings.is_empty());
-        assert_eq!(
-            host.gbm_bo_unbind_calls,
-            vec![(proc.pid as i32, bo_id, bo_addr, bo_len)]
-        );
-        assert_eq!(host.gl_unbind_calls, vec![proc.pid as i32]);
-        let ofd_idx = proc.fd_table.get(gl_fd).unwrap().ofd_ref.0;
-        assert!(proc
-            .ofd_table
-            .get(ofd_idx)
-            .unwrap()
-            .dri()
-            .unwrap()
-            .gl
-            .is_none());
-    }
-
-    #[test]
-    fn exit_releases_dri_bo_and_gl_mappings_before_fd_cleanup() {
-        use wasm_posix_shared::gl;
-        use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
-        let _g = crate::dri::bo::TEST_REGISTRY_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        crate::dri::bo::reset_registry();
-
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let (bo_fd, offset, _size) = dri_alloc_dumb_for_mmap(&mut proc, &mut host, 64, 64);
-        let bo_len = (64usize * 64 * 4 + 0xFFFF) & !0xFFFF;
-        let bo_addr = sys_mmap(
-            &mut proc,
-            &mut host,
-            0,
-            bo_len,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            bo_fd,
-            offset as i64,
-        )
-        .unwrap();
-
-        let gl_fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let mut ver_buf = [0u8; 4];
-        ver_buf.copy_from_slice(&gl::OP_VERSION.to_le_bytes());
-        glio_init_objects_test(&mut proc, &mut host, gl_fd, u32::from_le_bytes(ver_buf[..4].try_into().unwrap())).unwrap();
-        sys_mmap(
-            &mut proc,
-            &mut host,
-            0,
-            gl::CMDBUF_LEN,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            gl_fd,
-            0,
-        )
-        .unwrap();
-
-        sys_exit(&mut proc, &mut host, 0);
-        let bo_id = (offset >> 12) as u32;
-        assert!(proc.dri_bindings.is_empty());
-        assert_eq!(
-            host.gbm_bo_unbind_calls,
-            vec![(proc.pid as i32, bo_id, bo_addr, bo_len)]
-        );
-        assert_eq!(host.gl_unbind_calls, vec![proc.pid as i32]);
-    }
-
-    #[test]
-    fn glio_reset_scope_before_current_requires_own_live_context() {
-        use wasm_posix_shared::gl;
-        for width in [4, 8] {
-            let mut proc = Process::new(1); proc.pointer_width = width;
-            let mut host = MockHostIO::new();
-            let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-            glio_init_objects_test(&mut proc, &mut host, fd, gl::OP_VERSION).unwrap();
-            glio_map_test(&mut proc, &mut host, fd);
-            let query = |op: u32, len: u32| -> Vec<u8> {
-                if width == 4 {
-                    let info = gl::GlQueryInfo { op, out_buf_ptr: 32, out_buf_len: len, ..Default::default() };
-                    unsafe { core::slice::from_raw_parts((&info as *const gl::GlQueryInfo).cast(), core::mem::size_of_val(&info)).to_vec() }
-                } else {
-                    let info = gl::GlQueryInfo64 { op, out_buf_ptr: 32, out_buf_len: len, ..Default::default() };
-                    unsafe { core::slice::from_raw_parts((&info as *const gl::GlQueryInfo64).cast(), core::mem::size_of_val(&info)).to_vec() }
-                }
-            };
-            assert_eq!(sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY,
-                &mut query(gl::QOP_CONTEXT_RESET_SCOPE, 12)), Err(Errno::EACCES));
-            let mut attrs = [0u8; 16]; attrs[..4].copy_from_slice(&2u32.to_le_bytes());
-            sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_CREATE_CONTEXT, &mut attrs).unwrap();
-            let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-            assert!(dri_state(&proc, ofd).unwrap().gl.as_ref().unwrap().current.is_none());
-            host.proc_memory.fill(0xa5);
-            sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY,
-                &mut query(gl::QOP_CONTEXT_RESET_SCOPE, 12)).unwrap();
-            assert_eq!(host.gl_query_inputs.len(), 1);
-            assert_eq!(host.gl_query_inputs[0], (gl::QOP_CONTEXT_RESET_SCOPE, vec![], 12));
-            assert_eq!(&host.proc_memory[32..44], &[0; 12]);
-            assert_eq!(host.proc_memory[31], 0xa5); assert_eq!(host.proc_memory[44], 0xa5);
-            assert_eq!(sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY,
-                &mut query(gl::QOP_GET_ERROR, 4)), Err(Errno::EACCES));
-            for len in [0, 8, 16] {
-                assert_eq!(sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY,
-                    &mut query(gl::QOP_CONTEXT_RESET_SCOPE, len)), Err(Errno::EINVAL));
-            }
-            dri_state_mut(&mut proc, ofd).unwrap().gl.as_mut().unwrap().owner_pid = 2;
-            assert_eq!(sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY,
-                &mut query(gl::QOP_CONTEXT_RESET_SCOPE, 12)), Err(Errno::EACCES));
-            dri_state_mut(&mut proc, ofd).unwrap().gl.as_mut().unwrap().owner_pid = 1;
-            sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_DESTROY_CONTEXT, &mut []).unwrap();
-            assert_eq!(sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY,
-                &mut query(gl::QOP_CONTEXT_RESET_SCOPE, 12)), Err(Errno::EACCES));
-            assert_eq!(host.gl_query_inputs.len(), 1);
-        }
-    }
-
-    #[test]
-    fn glio_surface_limits_before_current_do_not_grant_state_query_authority() {
-        use wasm_posix_shared::gl;
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        glio_init_objects_test(&mut proc, &mut host, fd, gl::OP_VERSION).unwrap();
-        glio_map_test(&mut proc, &mut host, fd);
-        let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        let session = gl_session_id(&proc, ofd).unwrap();
-        let mut info = gl::GlQueryInfo {
-            op: gl::QOP_SURFACE_CAPABILITIES,
-            out_buf_ptr: 32,
-            out_buf_len: 16,
-            ..Default::default()
-        };
-        let mut bytes = [0u8; core::mem::size_of::<gl::GlQueryInfo>()];
-        unsafe {
-            core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, info);
-        }
-        host.proc_memory.fill(0xa5);
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY, &mut bytes).unwrap();
-        assert_eq!(host.gl_query_sessions, vec![session]);
-        assert_eq!(&host.proc_memory[32..48], &[0; 16]);
-        assert!(host.proc_memory[..32]
-            .iter()
-            .chain(host.proc_memory[48..].iter())
-            .all(|value| *value == 0xa5));
-        let state = dri_state(&proc, ofd).unwrap().gl.as_ref().unwrap();
-        assert!(state.context_id.is_none() && state.current.is_none());
-        info.op = gl::QOP_GET_ERROR;
-        info.out_buf_len = 4;
-        unsafe {
-            core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, info);
-        }
-        assert_eq!(
-            sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY, &mut bytes),
-            Err(Errno::EACCES)
-        );
-        assert_eq!(host.gl_query_sessions, vec![session]);
-    }
-
-    #[test]
-    fn glio_surface_limits_accept_the_sample_count_reply() {
-        use wasm_posix_shared::gl;
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        glio_init_objects_test(&mut proc, &mut host, fd, gl::OP_VERSION).unwrap();
-        glio_map_test(&mut proc, &mut host, fd);
-        let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        let session = gl_session_id(&proc, ofd).unwrap();
-        // The extended reply appends the supported sample-count mask before
-        // the completion magic; the original 16-byte reply stays valid.
-        for len in [gl::SURFACE_CAPABILITIES_LEN, gl::SURFACE_CAPABILITIES_SAMPLES_LEN] {
-            let info = gl::GlQueryInfo {
-                op: gl::QOP_SURFACE_CAPABILITIES,
-                out_buf_ptr: 32,
-                out_buf_len: len,
-                ..Default::default()
-            };
-            let mut bytes = [0u8; core::mem::size_of::<gl::GlQueryInfo>()];
-            unsafe {
-                core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, info);
-            }
-            sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY, &mut bytes).unwrap();
-        }
-        assert_eq!(host.gl_query_sessions, vec![session, session]);
-    }
-
-    #[test]
-    fn glio_surface_limits_preflight_exact_shape_destination_and_live_root() {
-        use wasm_posix_shared::gl;
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let (root, id) = glio_display_test(&mut proc, &mut host, gl::OP_VERSION).unwrap();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let mut init = glio_init_bytes(gl::GlInitInfo {
-            op_version: gl::OP_VERSION,
-            role: gl::SESSION_OBJECTS,
-            display_fd: root,
-            display_id: id,
-        });
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_INIT, &mut init).unwrap();
-        let valid = gl::GlQueryInfo {
-            op: gl::QOP_SURFACE_CAPABILITIES,
-            out_buf_ptr: 32,
-            out_buf_len: 16,
-            ..Default::default()
-        };
-        let mut bytes = [0u8; core::mem::size_of::<gl::GlQueryInfo>()];
-        unsafe {
-            core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, valid);
-        }
-        assert_eq!(
-            sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY, &mut bytes),
-            Err(Errno::EINVAL)
-        );
-        glio_map_test(&mut proc, &mut host, fd);
-        host.proc_memory.fill(0xa5);
-        let before = host.proc_memory.clone();
-        for (info, error) in [
-            (
-                gl::GlQueryInfo {
-                    in_buf_len: 1,
-                    ..valid
-                },
-                Errno::EINVAL,
-            ),
-            (
-                gl::GlQueryInfo {
-                    out_buf_len: 12,
-                    ..valid
-                },
-                Errno::EINVAL,
-            ),
-            (
-                gl::GlQueryInfo {
-                    out_buf_len: 24,
-                    ..valid
-                },
-                Errno::EINVAL,
-            ),
-            (
-                gl::GlQueryInfo {
-                    out_buf_len: 19,
-                    ..valid
-                },
-                Errno::EINVAL,
-            ),
-            (
-                gl::GlQueryInfo {
-                    reserved: 1,
-                    ..valid
-                },
-                Errno::EINVAL,
-            ),
-            (
-                gl::GlQueryInfo {
-                    out_buf_ptr: 0,
-                    ..valid
-                },
-                Errno::EFAULT,
-            ),
-            (
-                gl::GlQueryInfo {
-                    out_buf_ptr: host.proc_memory.len() as u32 - 8,
-                    ..valid
-                },
-                Errno::EFAULT,
-            ),
-        ] {
-            unsafe {
-                core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, info);
-            }
-            assert_eq!(
-                sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY, &mut bytes),
-                Err(error)
-            );
-            assert!(host.gl_query_sessions.is_empty());
-            assert_eq!(host.proc_memory, before);
-        }
-        unsafe {
-            core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, valid);
-        }
-        assert_eq!(
-            sys_ioctl(&mut proc, &mut host, root, gl::GLIO_QUERY, &mut bytes),
-            Err(Errno::EINVAL)
-        );
-        sys_close(&mut proc, &mut host, root).unwrap();
-        assert_eq!(
-            sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY, &mut bytes),
-            Err(Errno::EINVAL)
-        );
-        assert!(host.gl_query_sessions.is_empty());
-        assert_eq!(host.proc_memory, before);
-    }
-
-    #[test]
-    fn glio_surface_limits_from_another_thread_preserve_current_ownership() {
-        use wasm_posix_shared::gl;
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        proc.add_thread(crate::process::ThreadInfo::new(2, 0, 0, 0));
-        proc.blocked_retries.bind_task(1);
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        glio_init_objects_test(&mut proc, &mut host, fd, gl::OP_VERSION).unwrap();
-        glio_map_test(&mut proc, &mut host, fd);
-        let context = glio_test_bind(&mut proc, &mut host, fd);
-        let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        proc.blocked_retries.bind_task(2);
-        let mut info = gl::GlQueryInfo {
-            op: gl::QOP_SURFACE_CAPABILITIES,
-            out_buf_ptr: 32,
-            out_buf_len: 16,
-            ..Default::default()
-        };
-        let mut bytes = [0u8; core::mem::size_of::<gl::GlQueryInfo>()];
-        unsafe {
-            core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, info);
-        }
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY, &mut bytes).unwrap();
-        let state = dri_state(&proc, ofd).unwrap().gl.as_ref().unwrap();
-        assert_eq!(state.context_id, Some(context));
-        assert_eq!(state.current.unwrap().owner_tid, 1);
-        info.op = gl::QOP_GET_ERROR;
-        info.out_buf_len = 4;
-        unsafe {
-            core::ptr::write_unaligned(bytes.as_mut_ptr() as *mut _, info);
-        }
-        assert_eq!(
-            sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY, &mut bytes),
-            Err(Errno::EACCES)
-        );
-        assert_eq!(host.gl_query_sessions.len(), 1);
-    }
-
-    fn glio_query_preflight_fixture() -> (Process, MockHostIO, i32) {
-        use wasm_posix_shared::gl;
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        glio_init_objects_test(&mut proc, &mut host, fd, gl::OP_VERSION).unwrap();
-        glio_map_test(&mut proc, &mut host, fd);
-        glio_test_bind(&mut proc, &mut host, fd);
-        host.proc_memory.fill(0xa5);
-        host.proc_write_calls.clear();
-        (proc, host, fd)
-    }
-
-    #[test]
-    fn glio_shader_program_creation_shape_and_current_authority() {
-        use wasm_posix_shared::gl;
-        for width in [4, 8] {
-            let (mut proc,mut host,fd)=glio_query_preflight_fixture();proc.pointer_width=width;
-            let input=[5u32,0,90].map(u32::to_le_bytes).concat();
-            host.proc_memory[32..44].copy_from_slice(&input);
-            let query=|input_len:u32,output_len:u32| -> Vec<u8> {
-                if width==4 {
-                    let info=gl::GlQueryInfo{op:gl::QOP_CREATE_SHADER_PROGRAM,in_buf_ptr:32,in_buf_len:input_len,out_buf_ptr:64,out_buf_len:output_len,..Default::default()};
-                    unsafe{core::slice::from_raw_parts((&info as *const gl::GlQueryInfo).cast(),core::mem::size_of_val(&info)).to_vec()}
-                } else {
-                    let info=gl::GlQueryInfo64{op:gl::QOP_CREATE_SHADER_PROGRAM,in_buf_ptr:32,in_buf_len:input_len,out_buf_ptr:64,out_buf_len:output_len,..Default::default()};
-                    unsafe{core::slice::from_raw_parts((&info as *const gl::GlQueryInfo64).cast(),core::mem::size_of_val(&info)).to_vec()}
-                }
-            };
-            for input_len in [0,4,8,16] {
-                assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(input_len,12)),Err(Errno::EINVAL));
-            }
-            for output_len in [0,4,8,16] {
-                assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(12,output_len)),Err(Errno::EINVAL));
-            }
-            for malformed in [[3u32,0,90],[5,1,90],[0,0,90]] {
-                host.proc_memory[32..44].copy_from_slice(&malformed.map(u32::to_le_bytes).concat());
-                host.proc_memory[64..76].fill(0xa5);
-                assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(12,12)),Err(Errno::EINVAL));
-                assert_eq!(&host.proc_memory[64..76], &[0xa5;12]);
-            }
-            host.proc_memory[32..44].copy_from_slice(&input);
-            assert!(host.gl_query_inputs.is_empty());
-            let ofd=proc.fd_table.get(fd).unwrap().ofd_ref.0;
-            let current=dri_state_mut(&mut proc,ofd).unwrap().gl.as_mut().unwrap().current.take().unwrap();
-            assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(12,12)),Err(Errno::EACCES));
-            dri_state_mut(&mut proc,ofd).unwrap().gl.as_mut().unwrap().current=Some(current);
-            dri_state_mut(&mut proc,ofd).unwrap().gl.as_mut().unwrap().current.as_mut().unwrap().owner_tid=2;
-            assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(12,12)),Err(Errno::EACCES));
-            dri_state_mut(&mut proc,ofd).unwrap().gl.as_mut().unwrap().current.as_mut().unwrap().owner_tid=1;
-            sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(12,12)).unwrap();
-            assert_eq!(host.gl_query_inputs,vec![(gl::QOP_CREATE_SHADER_PROGRAM,input,12)]);
-            dri_state_mut(&mut proc,ofd).unwrap().gl.as_mut().unwrap().owner_pid=2;
-            assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(12,12)),Err(Errno::EACCES));
-            assert_eq!(host.gl_query_inputs.len(),1);
-        }
-    }
-
-    #[test]
-    fn glio_shader_program_creation_keeps_ordinary_query_replay_dependencies() {
-        use wasm_posix_shared::gl;
-        assert!(gl_entry_touches_buffers(gl::GLIO_QUERY,&gl::QOP_CREATE_SHADER_PROGRAM.to_le_bytes()));
-        assert!(gl_entry_touches_buffers(gl::GLIO_SUBMIT_QUERY,&gl::QOP_CREATE_SHADER_PROGRAM.to_le_bytes()));
-    }
-
-    #[test]
-    fn glio_program_mutation_shape_current_authority_and_untouched_rejection() {
-        use wasm_posix_shared::gl;
-        for width in [4, 8] {
-            let (mut proc, mut host, fd) = glio_query_preflight_fixture();
-            proc.pointer_width = width;
-            let query = |input_len: u32, output_len: u32| -> Vec<u8> {
-                if width == 4 {
-                    let info = gl::GlQueryInfo {op: gl::QOP_PROGRAM_MUTATION,
-                        in_buf_ptr: 32, in_buf_len: input_len,
-                        out_buf_ptr: 64, out_buf_len: output_len, ..Default::default()};
-                    unsafe {core::slice::from_raw_parts((&info as *const gl::GlQueryInfo).cast(),
-                        core::mem::size_of_val(&info)).to_vec()}
-                } else {
-                    let info = gl::GlQueryInfo64 {op: gl::QOP_PROGRAM_MUTATION,
-                        in_buf_ptr: 32, in_buf_len: input_len,
-                        out_buf_ptr: 64, out_buf_len: output_len, ..Default::default()};
-                    unsafe {core::slice::from_raw_parts((&info as *const gl::GlQueryInfo64).cast(),
-                        core::mem::size_of_val(&info)).to_vec()}
-                }
-            };
-            for (op, length) in [(u32::from(gl::OP_CLEAR), 8),
-                (u32::from(gl::OP_USE_PROGRAM), 12), (u32::from(gl::OP_ATTACH_SHADER), 8),
-                (0x1_0000 + u32::from(gl::OP_USE_PROGRAM), 8)] {
-                host.proc_memory[32..36].copy_from_slice(&op.to_le_bytes());
-                assert_eq!(sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY,
-                    &mut query(length, 12)), Err(Errno::EINVAL));
-                assert_eq!(&host.proc_memory[64..76], &[0xa5; 12]);
-            }
-            host.proc_memory[32..36].copy_from_slice(&u32::from(gl::OP_USE_PROGRAM).to_le_bytes());
-            for length in [0, 4, 16] {
-                assert_eq!(sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY,
-                    &mut query(length, 12)), Err(Errno::EINVAL));
-            }
-            for length in [0, 4, 8, 16] {
-                assert_eq!(sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY,
-                    &mut query(8, length)), Err(Errno::EINVAL));
-            }
-            assert!(host.gl_query_inputs.is_empty());
-            assert!(host.proc_write_calls.is_empty());
-            let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-            let current = dri_state_mut(&mut proc, ofd).unwrap().gl.as_mut().unwrap().current.take().unwrap();
-            assert_eq!(sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY,
-                &mut query(8, 12)), Err(Errno::EACCES));
-            dri_state_mut(&mut proc, ofd).unwrap().gl.as_mut().unwrap().current = Some(current);
-            dri_state_mut(&mut proc, ofd).unwrap().gl.as_mut().unwrap().current.as_mut().unwrap().owner_tid = 2;
-            assert_eq!(sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY,
-                &mut query(8, 12)), Err(Errno::EACCES));
-            dri_state_mut(&mut proc, ofd).unwrap().gl.as_mut().unwrap().current.as_mut().unwrap().owner_tid = 1;
-            assert!(host.gl_query_inputs.is_empty());
-            for op in [gl::OP_DELETE_SHADER, gl::OP_DELETE_PROGRAM, gl::OP_LINK_PROGRAM,
-                gl::OP_USE_PROGRAM, gl::OP_ATTACH_SHADER, gl::OP_DETACH_SHADER] {
-                let input = [u32::from(op), 20, 10].map(u32::to_le_bytes).concat();
-                let length = if matches!(op, gl::OP_ATTACH_SHADER | gl::OP_DETACH_SHADER) {12} else {8};
-                host.proc_memory[32..32 + length].copy_from_slice(&input[..length]);
-                sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY, &mut query(length as u32, 12)).unwrap();
-                assert_eq!(host.gl_query_inputs.last(), Some(&(gl::QOP_PROGRAM_MUTATION, input[..length].to_vec(), 12)));
-            }
-            assert_eq!(host.gl_query_inputs.len(), 6);
-        }
-    }
-
-    #[test]
-    fn glio_program_mutation_keeps_ordinary_query_replay_dependencies() {
-        use wasm_posix_shared::gl;
-        assert!(gl_entry_touches_buffers(gl::GLIO_QUERY, &gl::QOP_PROGRAM_MUTATION.to_le_bytes()));
-        assert!(gl_entry_touches_buffers(gl::GLIO_SUBMIT_QUERY, &gl::QOP_PROGRAM_MUTATION.to_le_bytes()));
-    }
-
-    #[test]
-    fn glio_program_capture_shape_current_authority_and_untouched_rejection() {
-        use wasm_posix_shared::gl;
-        for width in [4, 8] {
-            let (mut proc, mut host, fd) = glio_query_preflight_fixture();
-            proc.pointer_width = width;
-            let query = |input_len: u32, output_len: u32| -> Vec<u8> {
-                if width == 4 {
-                    let info = gl::GlQueryInfo {op: gl::QOP_PROGRAM_CAPTURE,
-                        in_buf_ptr: 32, in_buf_len: input_len,
-                        out_buf_ptr: 64, out_buf_len: output_len, ..Default::default()};
-                    unsafe {core::slice::from_raw_parts((&info as *const gl::GlQueryInfo).cast(),
-                        core::mem::size_of_val(&info)).to_vec()}
-                } else {
-                    let info = gl::GlQueryInfo64 {op: gl::QOP_PROGRAM_CAPTURE,
-                        in_buf_ptr: 32, in_buf_len: input_len,
-                        out_buf_ptr: 64, out_buf_len: output_len, ..Default::default()};
-                    unsafe {core::slice::from_raw_parts((&info as *const gl::GlQueryInfo64).cast(),
-                        core::mem::size_of_val(&info)).to_vec()}
-                }
-            };
-            for words in [vec![0,20],vec![1,20,1],vec![2,20],vec![2,20,0],vec![3,0],vec![3,1,1]] {
-                let input = words.into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
-                host.proc_memory[32..32+input.len()].copy_from_slice(&input);
-                assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,
-                    &mut query(input.len() as u32,16)),Err(Errno::EINVAL));
-                assert_eq!(&host.proc_memory[64..80],&[0xa5;16]);
-            }
-            host.proc_memory[32..40].copy_from_slice(&[1u32,20].map(u32::to_le_bytes).concat());
-            for length in [0,4,16] {
-                assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,
-                    &mut query(length,16)),Err(Errno::EINVAL));
-            }
-            for length in [0,4,8,12,20] {
-                assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,
-                    &mut query(8,length)),Err(Errno::EINVAL));
-            }
-            assert!(host.gl_query_inputs.is_empty());assert!(host.proc_write_calls.is_empty());
-            let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-            let current = dri_state_mut(&mut proc,ofd).unwrap().gl.as_mut().unwrap().current.take().unwrap();
-            assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(8,16)),Err(Errno::EACCES));
-            dri_state_mut(&mut proc,ofd).unwrap().gl.as_mut().unwrap().current=Some(current);
-            dri_state_mut(&mut proc,ofd).unwrap().gl.as_mut().unwrap().current.as_mut().unwrap().owner_tid=2;
-            assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(8,16)),Err(Errno::EACCES));
-            dri_state_mut(&mut proc,ofd).unwrap().gl.as_mut().unwrap().current.as_mut().unwrap().owner_tid=1;
-            assert!(host.gl_query_inputs.is_empty());
-            for words in [vec![1u32,20],vec![2,20,1],vec![3,1]] {
-                let input = words.into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
-                host.proc_memory[32..32+input.len()].copy_from_slice(&input);
-                sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(input.len() as u32,16)).unwrap();
-                assert_eq!(host.gl_query_inputs.last(),Some(&(gl::QOP_PROGRAM_CAPTURE,input,16)));
-            }
-            assert_eq!(host.gl_query_inputs.len(),3);
-        }
-    }
-
-    #[test]
-    fn glio_program_capture_keeps_ordinary_query_replay_dependencies() {
-        use wasm_posix_shared::gl;
-        assert!(gl_entry_touches_buffers(gl::GLIO_QUERY,&gl::QOP_PROGRAM_CAPTURE.to_le_bytes()));
-        assert!(gl_entry_touches_buffers(gl::GLIO_SUBMIT_QUERY,&gl::QOP_PROGRAM_CAPTURE.to_le_bytes()));
-    }
-
-    #[test]
-    fn glio_error_receipt_recovery_requires_exact_shape_current_tid_and_owned_context() {
-        use wasm_posix_shared::gl;
-        assert!(!gl_entry_touches_buffers(gl::GLIO_QUERY,&gl::QOP_ERROR_DRAIN_RECEIPT.to_le_bytes()));
-        assert!(gl_entry_touches_buffers(gl::GLIO_SUBMIT_QUERY,&gl::QOP_ERROR_DRAIN_RECEIPT.to_le_bytes()));
-        for width in [4,8] {
-            let (mut proc,mut host,fd)=glio_query_preflight_fixture();proc.pointer_width=width;
-            host.proc_memory.resize(4096,0xa5);
-            let query=|input_len:u32,output_len:u32|->Vec<u8>{
-                if width==4 {
-                    let q=gl::GlQueryInfo{op:gl::QOP_ERROR_DRAIN_RECEIPT,in_buf_ptr:128,in_buf_len:input_len,
-                        out_buf_ptr:64,out_buf_len:output_len,..Default::default()};
-                    unsafe{core::slice::from_raw_parts((&q as *const gl::GlQueryInfo).cast(),core::mem::size_of_val(&q)).to_vec()}
-                }else{
-                    let q=gl::GlQueryInfo64{op:gl::QOP_ERROR_DRAIN_RECEIPT,in_buf_ptr:128,in_buf_len:input_len,
-                        out_buf_ptr:64,out_buf_len:output_len,..Default::default()};
-                    unsafe{core::slice::from_raw_parts((&q as *const gl::GlQueryInfo64).cast(),core::mem::size_of_val(&q)).to_vec()}
-                }
-            };
-            for len in [0,3,8,12] {assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(len,52)),Err(Errno::EINVAL));}
-            for len in [0,44,48,56] {assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(4,len)),Err(Errno::EINVAL));}
-            assert!(host.gl_query_inputs.is_empty());assert!(host.proc_write_calls.is_empty());
-            let ofd=proc.fd_table.get(fd).unwrap().ofd_ref.0;
-            dri_state_mut(&mut proc,ofd).unwrap().gl.as_mut().unwrap().current.as_mut().unwrap().owner_tid=2;
-            assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(4,52)),Err(Errno::EACCES));
-            dri_state_mut(&mut proc,ofd).unwrap().gl.as_mut().unwrap().current.as_mut().unwrap().owner_tid=1;
-            dri_state_mut(&mut proc,ofd).unwrap().gl.as_mut().unwrap().owner_pid=2;
-            assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(4,52)),Err(Errno::EACCES));
-            dri_state_mut(&mut proc,ofd).unwrap().gl.as_mut().unwrap().owner_pid=1;
-            assert!(host.gl_query_inputs.is_empty());
-            for transaction in [0u32,1,u32::MAX] {
-                host.proc_memory[128..132].copy_from_slice(&transaction.to_le_bytes());
-                sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(4,52)).unwrap();
-                assert_eq!(host.gl_query_inputs.last(),Some(&(gl::QOP_ERROR_DRAIN_RECEIPT,transaction.to_le_bytes().to_vec(),52)));
-            }
-        }
-    }
-
-    #[test]
-    fn glio_program_journal_shape_current_and_fork_authority() {
-        use wasm_posix_shared::gl;
-        for width in [4,8] {
-            let (mut proc,mut host,fd)=glio_query_preflight_fixture();proc.pointer_width=width;
-            host.proc_memory.resize(4096,0xa5);
-            let query=|input_len:u32,output_len:u32|->Vec<u8>{
-                if width==4 {
-                    let q=gl::GlQueryInfo{op:gl::QOP_PROGRAM_JOURNAL,in_buf_ptr:128,in_buf_len:input_len,
-                        out_buf_ptr:64,out_buf_len:output_len,..Default::default()};
-                    unsafe{core::slice::from_raw_parts((&q as *const gl::GlQueryInfo).cast(),core::mem::size_of_val(&q)).to_vec()}
-                }else{
-                    let q=gl::GlQueryInfo64{op:gl::QOP_PROGRAM_JOURNAL,in_buf_ptr:128,in_buf_len:input_len,
-                        out_buf_ptr:64,out_buf_len:output_len,..Default::default()};
-                    unsafe{core::slice::from_raw_parts((&q as *const gl::GlQueryInfo64).cast(),core::mem::size_of_val(&q)).to_vec()}
-                }
-            };
-            for words in [vec![0],vec![1,0,2],vec![1,1,0],vec![1,1,257],vec![2,1,0],
-                vec![3,1,0],vec![3,1,1],vec![4,1,0,1],vec![5,1,1],vec![6,1],vec![7,0],
-                vec![8,0,0,0],vec![8,1,0],vec![8,1,0,0,0],
-                vec![9,0,0,0],vec![9,1,0],vec![9,1,0,0,0],
-                vec![10,0,1,2],vec![10,1,0,2],vec![10,1,1,0],vec![10,1,1,33],vec![10,1,1],vec![10,1,1,2,0],
-                vec![11,0,1,0,1,0],vec![11,1,0,0,1,0],vec![11,1,1,32,1,0],vec![11,1,1,0,0,0],vec![11,1,1,0,1,16],vec![11,1,1,0,1],vec![11,1,1,0,1,0,0],
-                vec![13,0,1,0,1,0,u32::MAX,0],vec![13,1,0,0,1,0,u32::MAX,0],vec![13,1,1,16,1,0,u32::MAX,0],vec![13,1,1,0,0,0,u32::MAX,0],vec![13,1,1,0,1,2,u32::MAX,0],vec![13,1,1,0,1,0,u32::MAX,1],vec![13,1,1,0,1,0,16,1],vec![13,1,1,0,1,0,0,0],vec![13,1,1,0,1,0,u32::MAX],vec![13,1,1,0,1,0,u32::MAX,0,0],
-                vec![12,0,1,0,1,3],vec![12,1,0,0,1,3],vec![12,1,1,16,1,3],vec![12,1,1,0,0,3],vec![12,1,1,0,1,0],vec![12,1,1,0,1],vec![12,1,1,0,1,3,0],
-                vec![3,1,1,1,256,1,0,1,0,20,1],vec![3,1,1,1,0,1,0x20_0000,1,0,20,1]] {
-                let input=words.into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
-                host.proc_memory[128..128+input.len()].copy_from_slice(&input);
-                assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(input.len() as u32,48)),Err(Errno::EINVAL));
-                assert_eq!(&host.proc_memory[64..112],&[0xa5;48]);
-            }
-            host.proc_memory[128..132].copy_from_slice(&6u32.to_le_bytes());
-            for len in [0,3,6,8208] {assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(len,48)),Err(Errno::EINVAL));}
-            for len in [0,16,44,52] {assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(4,len)),Err(Errno::EINVAL));}
-            assert!(host.gl_query_inputs.is_empty());assert!(host.proc_write_calls.is_empty());
-            for action in [8u32,9,10,11,12,13,14] {
-                let words=if action==13 {vec![action,1,1,0,1,1,u32::MAX,0]}else if action==14 {vec![action,1,1]}else if action==12 {vec![action,1,1,0,1,3]}else if action==11 {vec![action,1,1,0,1,0]}else if action==10 {vec![action,1,1,2]}else{vec![action,1,0,0]};
-                for (i,word) in words.into_iter().enumerate() {
-                    host.proc_memory[128+i*4..132+i*4].copy_from_slice(&word.to_le_bytes());
-                }
-                let ofd=proc.fd_table.get(fd).unwrap().ofd_ref.0;
-                dri_state_mut(&mut proc,ofd).unwrap().gl.as_mut().unwrap().current.as_mut().unwrap().owner_tid=2;
-                assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(if action==13 {32}else if action==14 {12}else if action>=11 {24}else{16},48)),Err(Errno::EACCES));
-                dri_state_mut(&mut proc,ofd).unwrap().gl.as_mut().unwrap().current.as_mut().unwrap().owner_tid=1;
-                dri_state_mut(&mut proc,ofd).unwrap().gl.as_mut().unwrap().owner_pid=2;
-                assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(if action==13 {32}else if action==14 {12}else if action>=11 {24}else{16},48)),Err(Errno::EACCES));
-                dri_state_mut(&mut proc,ofd).unwrap().gl.as_mut().unwrap().owner_pid=1;
-                assert!(host.gl_query_inputs.is_empty());
-            }
-            for words in [vec![1u32,1,2],vec![2,2,1],vec![3,3,1,1,0,1,0,1,0,20,1],
-                vec![4,4,1,1],vec![5,5],vec![6],vec![7,1],vec![8,1,0,u32::MAX],vec![8,1,9,0],
-                vec![9,1,0,u32::MAX],vec![9,1,9,0],vec![10,6,1,1],vec![10,7,1,32],vec![11,8,1,0,1,0],vec![11,9,1,31,u32::MAX,15],vec![12,10,1,0,1,3],vec![12,11,1,15,u32::MAX,u32::MAX],vec![14,12,1],vec![13,13,1,0,1,0,u32::MAX,0],vec![13,14,1,15,u32::MAX,1,u32::MAX,0],vec![13,15,1,0,1,0,15,1]] {
-                let input=words.into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
-                host.proc_memory[128..128+input.len()].copy_from_slice(&input);
-                sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(input.len() as u32,48)).unwrap();
-                assert_eq!(host.gl_query_inputs.last(),Some(&(gl::QOP_PROGRAM_JOURNAL,input,48)));
-            }
-            assert_eq!(host.gl_query_inputs.len(),21);
-            // Even cold native allocation cannot precede complete output preflight.
-            for words in [vec![10u32,8,1,2],vec![11,9,1,0,1,0],vec![12,10,1,0,1,3],vec![14,11,1],vec![13,12,1,0,1,0,u32::MAX,0],vec![13,13,1,0,1,1,u32::MAX,0]] {
-                let input=words.into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
-                host.proc_memory[128..128+input.len()].copy_from_slice(&input);
-                let calls=host.gl_query_inputs.len();let mut broken=query(input.len() as u32,48);
-                if width==4 {broken[12..16].copy_from_slice(&4094u32.to_le_bytes());}
-                else {broken[24..32].copy_from_slice(&4094u64.to_le_bytes());}
-                assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut broken),Err(Errno::EFAULT));
-                assert_eq!(host.gl_query_inputs.len(),calls);
-            }
-
-        }
-    }
-
-    #[test]
-    fn glio_program_journal_metadata_has_no_buffer_dependency_but_selectors_do() {
-        use wasm_posix_shared::gl;
-        assert!(!gl_entry_touches_buffers(gl::GLIO_QUERY,&gl::QOP_PROGRAM_JOURNAL.to_le_bytes()));
-        assert!(gl_entry_touches_buffers(gl::GLIO_SUBMIT_QUERY,&gl::QOP_PROGRAM_JOURNAL.to_le_bytes()));
-        assert!(gl_entry_touches_buffers(gl::GLIO_SUBMIT,&[]));
-        assert!(!gl_entry_touches_buffers(gl::GLIO_QUERY,&gl::QOP_PROGRAM_JOURNAL_BARRIER.to_le_bytes()));
-        assert!(gl_entry_touches_buffers(gl::GLIO_SUBMIT_QUERY,&gl::QOP_PROGRAM_JOURNAL_BARRIER.to_le_bytes()));
-    }
-
-    #[test]
-    fn glio_program_journal_barrier_publishes_without_current_but_grants_no_execution() {
-        use wasm_posix_shared::gl;
-        for width in [4,8] {
-            let (mut proc,mut host,fd)=glio_query_preflight_fixture();proc.pointer_width=width;
-            host.proc_memory.resize(4096,0xa5);
-            let query=|op:u32,n:u32,cap:u32,out:u64|->Vec<u8>{
-                if width==4 {
-                    let q=gl::GlQueryInfo{op,in_buf_ptr:128,in_buf_len:n,out_buf_ptr:out as u32,out_buf_len:cap,..Default::default()};
-                    unsafe{core::slice::from_raw_parts((&q as *const gl::GlQueryInfo).cast(),core::mem::size_of_val(&q)).to_vec()}
-                }else{
-                    let q=gl::GlQueryInfo64{op,in_buf_ptr:128,in_buf_len:n,out_buf_ptr:out,out_buf_len:cap,..Default::default()};
-                    unsafe{core::slice::from_raw_parts((&q as *const gl::GlQueryInfo64).cast(),core::mem::size_of_val(&q)).to_vec()}
-                }
-            };
-            let ofd=proc.fd_table.get(fd).unwrap().ofd_ref.0;
-            let current=dri_state_mut(&mut proc,ofd).unwrap().gl.as_mut().unwrap().current.take().unwrap();
-            host.proc_memory[128..132].copy_from_slice(&6u32.to_le_bytes());
-            assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(gl::QOP_PROGRAM_JOURNAL,4,48,64)),Err(Errno::EACCES));
-            for words in [vec![6u32],vec![7,1],vec![3,1,1,1,0,1,0,1,0,20,1]] {
-                let input=words.into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
-                host.proc_memory[128..128+input.len()].copy_from_slice(&input);
-                sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(0x3c,input.len() as u32,48,64)).unwrap();
-                assert_eq!(host.gl_query_inputs.last(),Some(&(0x3c,input,48)));
-            }
-            assert_eq!(host.gl_query_inputs.len(),3);
-            host.proc_memory[128..132].copy_from_slice(&6u32.to_le_bytes());
-            assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(0x3c,4,48,4094)),Err(Errno::EFAULT));
-            // Another current TID still grants metadata only, never a prefix.
-            dri_state_mut(&mut proc,ofd).unwrap().gl.as_mut().unwrap().current=Some(current);
-            dri_state_mut(&mut proc,ofd).unwrap().gl.as_mut().unwrap().current.as_mut().unwrap().owner_tid=2;
-            sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(0x3c,4,48,64)).unwrap();
-            assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_SUBMIT,
-                &mut [0u8;core::mem::size_of::<gl::GlSubmitInfo>()]),Err(Errno::EACCES));
-            assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(gl::QOP_PROGRAM_JOURNAL,4,48,64)),Err(Errno::EACCES));
-            assert_eq!(host.gl_query_inputs.len(),4);
-        }
-    }
-
-    #[test]
-    fn glio_program_journal_barrier_requires_complete_shape_and_live_public_context() {
-        use wasm_posix_shared::gl;
-        let (mut proc,mut host,fd)=glio_query_preflight_fixture();host.proc_memory.resize(4096,0xa5);
-        let query=|n:u32,cap:u32|->Vec<u8>{
-            let q=gl::GlQueryInfo{op:0x3c,in_buf_ptr:128,in_buf_len:n,out_buf_ptr:64,out_buf_len:cap,..Default::default()};
-            unsafe{core::slice::from_raw_parts((&q as *const gl::GlQueryInfo).cast(),core::mem::size_of_val(&q)).to_vec()}
-        };
-        let ofd=proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        dri_state_mut(&mut proc,ofd).unwrap().gl.as_mut().unwrap().current=None;
-        for words in [vec![1u32,1,4],vec![2,1,1],vec![4,1,1,1],vec![5,1],vec![6,1],vec![7,0],vec![8,1,0,0],vec![9,1,0,0],vec![10,1,1,2],vec![11,1,1,0,1,0],vec![12,1,1,0,1,3],vec![13,1,1,0,1,0,u32::MAX,0],vec![13,1,1,0,1,1,u32::MAX,0],vec![14,1,1],vec![3,1,0],vec![3,1,1]] {
-            let input=words.into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
-            host.proc_memory[128..128+input.len()].copy_from_slice(&input);
-            assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(input.len() as u32,48)),Err(Errno::EINVAL));
-        }
-        host.proc_memory[128..132].copy_from_slice(&6u32.to_le_bytes());
-        for cap in [0,16,44,52] {assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(4,cap)),Err(Errno::EINVAL));}
-        for broken in 0..6 {
-            let dri=dri_state_mut(&mut proc,ofd).unwrap();
-            let saved_gl=dri.gl.as_ref().unwrap().clone();let saved_owner=dri.gl_resources.borrow().owner;
-            match broken {
-                0=>dri.gl.as_mut().unwrap().owner_pid=2,
-                1=>dri.gl.as_mut().unwrap().context_id=None,
-                2=>dri.gl.as_mut().unwrap().role=gl::SESSION_DISPLAY,
-                3=>dri.gl_resources.borrow_mut().owner.as_mut().unwrap().native_live=false,
-                4=>dri.gl_resources.borrow_mut().owner.as_mut().unwrap().pid=2,
-                _=>dri.gl_resources.borrow_mut().owner.as_mut().unwrap().cmdbuf_range=None,
-            }
-            assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut query(4,48)),Err(Errno::EACCES));
-            let dri=dri_state_mut(&mut proc,ofd).unwrap();dri.gl=Some(saved_gl);dri.gl_resources.borrow_mut().owner=saved_owner;
-        }
-        assert!(host.gl_query_inputs.is_empty());assert!(host.proc_write_calls.is_empty());
-        assert_eq!(&host.proc_memory[64..112],&[0xa5;48]);
-    }
-
-    fn glio_query_bytes(info: wasm_posix_shared::gl::GlQueryInfo)
-        -> [u8; core::mem::size_of::<wasm_posix_shared::gl::GlQueryInfo>()]
-    {
-        let mut bytes = [0u8; core::mem::size_of::<wasm_posix_shared::gl::GlQueryInfo>()];
-        unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr().cast(), info); }
-        bytes
-    }
-
-    // The literal request/layout also runs against the preceding implementation:
-    // genuine before controls must fail at dispatch, not at compilation.
-    fn compound_gl_bytes(query: wasm_posix_shared::gl::GlQueryInfo) -> [u8; 48] {
-        let mut bytes = [0u8; 48];
-        bytes[4..8].copy_from_slice(&8u32.to_le_bytes());
-        bytes[8..32].copy_from_slice(&glio_query_bytes(query));
-        bytes
-    }
-
-    #[test]
-    fn glio_compound_ordered_submit_then_query_one_protocol_result() {
-        use wasm_posix_shared::gl;
-        let (mut proc, mut host, fd) = glio_query_preflight_fixture();
-        host.gl_query_result = Some(12);
-        let mut bytes = compound_gl_bytes(gl::GlQueryInfo { op: gl::QOP_BIND_FRAMEBUFFER,
-            in_buf_ptr: 32, in_buf_len: 8, out_buf_ptr: 64, out_buf_len: 12,
-            ..Default::default() });
-        assert_eq!(sys_ioctl(&mut proc,&mut host,fd,0x4b,&mut bytes),Ok(()));
-        assert_eq!(host.gl_submit_sessions,host.gl_query_sessions);
-        assert_eq!(host.gl_submit_sessions.len(),1);
-        assert_eq!(u32::from_le_bytes(bytes[32..36].try_into().unwrap()),2);
-        assert_eq!(&bytes[36..44],&[0;8]);
-    }
-
-    #[test]
-    fn glio_compound_submit_failure_has_phase_reply_and_never_queries() {
-        use wasm_posix_shared::gl;
-        let (mut proc, mut host, fd) = glio_query_preflight_fixture();
-        host.gl_submit_rc = -(Errno::ENOMEM as i32);
-        let mut bytes = compound_gl_bytes(gl::GlQueryInfo { op: gl::QOP_BIND_FRAMEBUFFER,
-            in_buf_ptr: 32, in_buf_len: 8, out_buf_ptr: 64, out_buf_len: 12,
-            ..Default::default() });
-        let before=host.proc_memory.clone();
-        assert_eq!(sys_ioctl(&mut proc,&mut host,fd,0x4b,&mut bytes),Ok(()));
-        assert_eq!(host.gl_submit_sessions.len(),1);assert!(host.gl_query_sessions.is_empty());
-        assert_eq!(u32::from_le_bytes(bytes[32..36].try_into().unwrap()),1);
-        assert_eq!(i32::from_le_bytes(bytes[36..40].try_into().unwrap()),-(Errno::ENOMEM as i32));
-        assert_eq!(host.proc_memory,before);
-    }
-
-    #[test]
-    fn glio_compound_reads_query_input_only_after_prefix_and_same_session() {
-        use wasm_posix_shared::gl;
-        let (mut proc, mut host, fd) = glio_query_preflight_fixture();
-        host.gl_submit_write=Some((32,vec![1,2,3,4,5,6,7,8]));
-        let mut bytes=compound_gl_bytes(gl::GlQueryInfo { op:gl::QOP_BIND_FRAMEBUFFER,
-            in_buf_ptr:32,in_buf_len:8,out_buf_ptr:64,out_buf_len:12,..Default::default() });
-        sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_SUBMIT_QUERY,&mut bytes).unwrap();
-        assert_eq!(host.gl_transport_events,vec!["submit","query"]);
-        assert_eq!(host.gl_query_inputs[0].1,vec![1,2,3,4,5,6,7,8]);
-        assert_eq!(host.gl_submit_sessions,host.gl_query_sessions);
-        assert_eq!(u32::from_le_bytes(bytes[44..48].try_into().unwrap()),gl::SUBMIT_QUERY_REPLY_MAGIC);
-    }
-
-    #[test]
-    fn glio_compound_query_validation_and_host_failure_preserve_one_consumed_prefix() {
-        use wasm_posix_shared::gl;
-        for failure in 0..6 {
-            let (mut proc,mut host,fd)=glio_query_preflight_fixture();
-            let mut query=gl::GlQueryInfo { op:gl::QOP_BIND_FRAMEBUFFER,
-                in_buf_ptr:32,in_buf_len:8,out_buf_ptr:64,out_buf_len:12,..Default::default() };
-            let error=match failure {
-                0=>{query.reserved=1;Errno::EINVAL},
-                1=>{query.out_buf_ptr=host.proc_memory.len() as u32-4;Errno::EFAULT},
-                2=>{query.in_buf_ptr=host.proc_memory.len() as u32-4;Errno::EFAULT},
-                3=>{query.out_buf_len=gl::MAX_QUERY_OUT_LEN+1;Errno::EINVAL},
-                4=>{host.gl_query_result=Some(-12);Errno::EIO},
-                _=>{host.gl_query_result=Some(13);Errno::EIO},
-            };
-            let before=host.proc_memory.clone();let mut bytes=compound_gl_bytes(query);
-            sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_SUBMIT_QUERY,&mut bytes).unwrap();
-            assert_eq!(host.gl_submit_sessions.len(),1);
-            assert_eq!(host.gl_query_sessions.len(),if failure>=4 {1}else{0});
-            assert_eq!(u32::from_le_bytes(bytes[32..36].try_into().unwrap()),gl::SUBMIT_QUERY_PHASE_QUERY);
-            assert_eq!(i32::from_le_bytes(bytes[40..44].try_into().unwrap()),-(error as i32));
-            assert_eq!(host.proc_memory,before);
-            let ofd=proc.fd_table.get(fd).unwrap().ofd_ref.0;
-            assert_eq!(dri_state(&proc,ofd).unwrap().gl.as_ref().unwrap().cmdbuf.unwrap().submit_seq,1);
-        }
-    }
-
-    #[test]
-    fn glio_compound_prefix_range_and_exact_current_tid_refuse_without_query() {
-        use wasm_posix_shared::gl;
-        for wrong_tid in [false,true] {
-            let (mut proc,mut host,fd)=glio_query_preflight_fixture();
-            let mut bytes=compound_gl_bytes(gl::GlQueryInfo {op:gl::QOP_GET_ERROR,
-                out_buf_ptr:64,out_buf_len:4,..Default::default()});
-            let error=if wrong_tid {
-                proc.add_thread(crate::process::ThreadInfo::new(2,0,0,0));
-                proc.blocked_retries.bind_task(2);Errno::EACCES
-            } else {bytes[..4].copy_from_slice(&u32::MAX.to_le_bytes());Errno::EINVAL};
-            sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_SUBMIT_QUERY,&mut bytes).unwrap();
-            assert!(host.gl_submit_sessions.is_empty()&&host.gl_query_sessions.is_empty());
-            assert_eq!(u32::from_le_bytes(bytes[32..36].try_into().unwrap()),gl::SUBMIT_QUERY_PHASE_SUBMIT);
-            assert_eq!(i32::from_le_bytes(bytes[36..40].try_into().unwrap()),-(error as i32));
-        }
-    }
-
-    #[test]
-    fn glio_compound_rejects_short_empty_or_reused_header_before_effects() {
-        use wasm_posix_shared::gl;
-        for failure in 0..4 {
-            let (mut proc,mut host,fd)=glio_query_preflight_fixture();
-            let mut bytes=compound_gl_bytes(gl::GlQueryInfo::default());
-            let size=if failure==0 {47}else{48};
-            if failure==1 {bytes[4..8].fill(0);}
-            if failure==2 {bytes[32..36].copy_from_slice(&1u32.to_le_bytes());}
-            if failure==3 {bytes[44..48].copy_from_slice(&gl::SUBMIT_QUERY_REPLY_MAGIC.to_le_bytes());}
-            assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_SUBMIT_QUERY,&mut bytes[..size]),Err(Errno::EINVAL));
-            assert!(host.gl_transport_events.is_empty());
-        }
-    }
-
-    #[test]
-    fn glio_compound_wasm64_preserves_high_addresses_and_native_phase_offset() {
-        use wasm_posix_shared::gl;
-        for high in [0,1,2] {
-            let (mut proc,mut host,fd)=glio_query_preflight_fixture();proc.pointer_width=8;
-            let mut info=gl::GlSubmitQueryInfo64 {submit:gl::GlSubmitInfo {offset:0,length:8},
-                query:gl::GlQueryInfo64 {op:gl::QOP_BIND_FRAMEBUFFER,in_buf_ptr:32,in_buf_len:8,
-                    out_buf_ptr:64,out_buf_len:12,..Default::default()},..Default::default()};
-            if high==1 {info.query.in_buf_ptr=0x1_0000_0020;}
-            if high==2 {info.query.out_buf_ptr=0x1_0000_0040;}
-            let mut bytes=[0u8;64];unsafe {core::ptr::write_unaligned(bytes.as_mut_ptr().cast(),info);}
-            sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_SUBMIT_QUERY,&mut bytes).unwrap();
-            assert_eq!(host.gl_submit_sessions.len(),1);
-            assert_eq!(host.gl_query_sessions.len(),if high==0 {1}else{0});
-            assert_eq!(u32::from_le_bytes(bytes[48..52].try_into().unwrap()),gl::SUBMIT_QUERY_PHASE_QUERY);
-            assert_eq!(i32::from_le_bytes(bytes[56..60].try_into().unwrap()),if high==0 {0}else{-(Errno::EFAULT as i32)});
-            assert_eq!(u32::from_le_bytes(bytes[60..64].try_into().unwrap()),gl::SUBMIT_QUERY_REPLY_MAGIC);
-        }
-    }
-
-    #[test]
-    fn glio_compound_zero_query_spans_keep_no_pointer_authority() {
-        use wasm_posix_shared::gl;
-        let (mut proc,mut host,fd)=glio_query_preflight_fixture();
-        let mut bytes=compound_gl_bytes(gl::GlQueryInfo {op:gl::QOP_FINISH,
-            in_buf_ptr:u32::MAX,out_buf_ptr:u32::MAX,..Default::default()});
-        sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_SUBMIT_QUERY,&mut bytes).unwrap();
-        assert_eq!(host.gl_transport_events,vec!["submit","query"]);
-        assert!(host.proc_write_calls.is_empty());
-        assert_eq!(&bytes[36..44],&[0;8]);
-    }
-
-    #[test]
-    fn glio_query_wasm64_keeps_high_addresses_and_preflights_before_dispatch() {
-        use wasm_posix_shared::gl;
-        let (mut proc, mut host, fd) = glio_query_preflight_fixture();
-        proc.pointer_width = 8;
-        host.gl_query_result = Some(0);
-        let valid = gl::GlQueryInfo64 { op: gl::QOP_BIND_FRAMEBUFFER,
-            in_buf_ptr:32, in_buf_len:8, out_buf_ptr:64, out_buf_len:12,
-            ..Default::default() };
-        let bytes = |info: gl::GlQueryInfo64| {
-            let mut bytes = [0u8;40];
-            unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr().cast(),info); }
-            bytes
-        };
-        sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut bytes(valid)).unwrap();
-        assert_eq!(host.gl_query_sessions.len(),1);
-        host.gl_query_sessions.clear(); host.gl_query_inputs.clear();
-        let before = host.proc_memory.clone();
-        for info in [gl::GlQueryInfo64 { in_buf_ptr:0x1_0000_0020, ..valid },
-                     gl::GlQueryInfo64 { out_buf_ptr:0x1_0000_0040, ..valid }] {
-            assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut bytes(info)),Err(Errno::EFAULT));
-            assert!(host.gl_query_sessions.is_empty());
-            assert_eq!(host.proc_memory,before);
-        }
-        assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,
-            &mut bytes(gl::GlQueryInfo64 { reserved:1, ..valid })),Err(Errno::EINVAL));
-        assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,
-            &mut bytes(valid)[..39]),Err(Errno::EINVAL));
-        assert!(host.gl_query_sessions.is_empty());
-    }
-
-    #[test]
-    fn glio_query_preflight_destination_precedes_renderer_even_for_empty_reply() {
-        use wasm_posix_shared::gl;
-        let (mut proc, mut host, fd) = glio_query_preflight_fixture();
-        let valid = gl::GlQueryInfo { op: gl::QOP_BIND_FRAMEBUFFER,
-            in_buf_ptr: 32, in_buf_len: 8, out_buf_ptr: 64, out_buf_len: 12,
-            ..Default::default() };
-        // A real initialized/current session succeeds before testing bad
-        // destinations. Even a renderer returning no bytes may mutate state.
-        host.gl_query_result = Some(0);
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY, &mut glio_query_bytes(valid)).unwrap();
-        assert_eq!(host.gl_query_sessions.len(), 1);
-        host.gl_query_sessions.clear(); host.gl_query_inputs.clear();
-        let before = host.proc_memory.clone();
-        for pointer in [0, host.proc_memory.len() as u32 - 4, host.proc_memory.len() as u32, u32::MAX] {
-            let info = gl::GlQueryInfo { out_buf_ptr: pointer, ..valid };
-            assert_eq!(sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY,
-                &mut glio_query_bytes(info)), Err(Errno::EFAULT), "destination {pointer}");
-            assert!(host.gl_query_sessions.is_empty());
-            assert!(host.proc_write_calls.is_empty());
-            assert_eq!(host.proc_memory, before);
-        }
-    }
-
-    #[test]
-    fn glio_query_preflight_nonnull_destination_failure_never_dispatches() {
-        use wasm_posix_shared::gl;
-        let (mut proc, mut host, fd) = glio_query_preflight_fixture();
-        let before = host.proc_memory.clone();
-        let info = gl::GlQueryInfo { op: gl::QOP_BIND_FRAMEBUFFER,
-            in_buf_ptr: 32, in_buf_len: 8,
-            out_buf_ptr: host.proc_memory.len() as u32 - 4, out_buf_len: 12,
-            ..Default::default() };
-        assert_eq!(sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY,
-            &mut glio_query_bytes(info)), Err(Errno::EFAULT));
-        // Returning EFAULT after the callback has run is too late: that
-        // callback can already have changed or destroyed renderer objects.
-        assert!(host.gl_query_sessions.is_empty());
-        assert!(host.proc_write_calls.is_empty());
-        assert_eq!(host.proc_memory, before);
-    }
-
-    #[test]
-    fn glio_query_preflight_input_rejects_null_and_full_range_overflow() {
-        use wasm_posix_shared::gl;
-        let (mut proc, mut host, fd) = glio_query_preflight_fixture();
-        let before = host.proc_memory.clone();
-        for pointer in [0, host.proc_memory.len() as u32 - 4, u32::MAX] {
-            let info = gl::GlQueryInfo { op: gl::QOP_BIND_FRAMEBUFFER,
-                in_buf_ptr: pointer, in_buf_len: 8, out_buf_ptr: 64, out_buf_len: 12,
-                ..Default::default() };
-            assert_eq!(sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY,
-                &mut glio_query_bytes(info)), Err(Errno::EFAULT), "source {pointer}");
-            assert!(host.gl_query_sessions.is_empty());
-            assert!(host.proc_write_calls.is_empty());
-            assert_eq!(host.proc_memory, before);
-        }
-    }
-
-    #[test]
-    fn glio_query_preflight_null_input_is_rejected_when_host_maps_address_zero() {
-        use wasm_posix_shared::gl;
-        let (mut proc, mut host, fd) = glio_query_preflight_fixture();
-        host.proc_read_allows_address_zero = true;
-        let mut accessible = [0u8; 8];
-        assert_eq!(host.proc_read_bytes(proc.pid as i32, 0, &mut accessible), 0);
-        assert_eq!(accessible, [0xa5; 8]);
-        let before = host.proc_memory.clone();
-        let info = gl::GlQueryInfo { op: gl::QOP_BIND_FRAMEBUFFER,
-            in_buf_ptr: 0, in_buf_len: 8, out_buf_ptr: 64, out_buf_len: 12,
-            ..Default::default() };
-        assert_eq!(sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY,
-            &mut glio_query_bytes(info)), Err(Errno::EFAULT));
-        assert!(host.gl_query_sessions.is_empty());
-        assert!(host.proc_write_calls.is_empty());
-        assert_eq!(host.proc_memory, before);
-    }
-
-    #[test]
-    fn glio_query_preflight_reserved_bits_never_reach_renderer() {
-        use wasm_posix_shared::gl;
-        let (mut proc, mut host, fd) = glio_query_preflight_fixture();
-        let before = host.proc_memory.clone();
-        for reserved in [1, u32::MAX] {
-            let info = gl::GlQueryInfo { op: gl::QOP_FINISH, reserved, ..Default::default() };
-            assert_eq!(sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY,
-                &mut glio_query_bytes(info)), Err(Errno::EINVAL));
-            assert!(host.gl_query_sessions.is_empty());
-            assert!(host.proc_write_calls.is_empty());
-            assert_eq!(host.proc_memory, before);
-        }
-    }
-
-    fn reset_query_header(width: u8) -> Vec<u8> {
-        use wasm_posix_shared::gl;
-        let mut query = alloc::vec![0; if width == 4 { 24 } else { 40 }];
-        query[..4].copy_from_slice(&gl::QOP_GET_ERROR.to_le_bytes());
-        let pointer = if width == 4 { 12 } else { 24 };
-        query[pointer..pointer+width as usize].copy_from_slice(&64u64.to_le_bytes()[..width as usize]);
-        query[pointer+width as usize..pointer+width as usize+4].copy_from_slice(&4u32.to_le_bytes());
-        query
-    }
-
-    #[test]
-    fn glio_query_preserves_recognized_renderer_reset_without_output_or_retry() {
-        use wasm_posix_shared::gl;
-        for width in [4,8] {
-            let (mut proc,mut host,fd)=glio_query_preflight_fixture();proc.pointer_width=width;
-            host.proc_memory[64..68].fill(0xa5);host.gl_query_result=Some(-(Errno::ENODEV as i32));
-            assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut reset_query_header(width)),Err(Errno::ENODEV));
-            assert_eq!(&host.proc_memory[64..68],&[0xa5;4]);
-            assert!(host.proc_write_calls.is_empty());assert_eq!(host.gl_transport_events,vec!["query"]);
-        }
-    }
-
-    #[test]
-    fn glio_query_compound_preserves_recognized_renderer_reset_in_query_phase() {
-        use wasm_posix_shared::gl;
-        for width in [4,8] {
-            let (mut proc,mut host,fd)=glio_query_preflight_fixture();proc.pointer_width=width;
-            host.proc_memory[64..68].fill(0xa5);host.gl_query_result=Some(-(Errno::ENODEV as i32));
-            let query=reset_query_header(width);let offset=8+query.len();
-            let mut packet=alloc::vec![0;offset+16];packet[4..8].copy_from_slice(&4u32.to_le_bytes());
-            packet[8..offset].copy_from_slice(&query);
-            sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_SUBMIT_QUERY,&mut packet).unwrap();
-            let words:Vec<u32>=packet[offset..].chunks_exact(4).map(|b|u32::from_le_bytes(b.try_into().unwrap())).collect();
-            assert_eq!(words,vec![gl::SUBMIT_QUERY_PHASE_QUERY,0,(-(Errno::ENODEV as i32)) as u32,gl::SUBMIT_QUERY_REPLY_MAGIC]);
-            assert_eq!(&host.proc_memory[64..68],&[0xa5;4]);assert!(host.proc_write_calls.is_empty());
-            assert_eq!(host.gl_transport_events,vec!["submit","query"]);
-        }
-    }
-
-    #[test]
-    fn glio_query_preflight_rejects_oversized_and_failed_renderer_replies_without_copy() {
-        use wasm_posix_shared::gl;
-        let (mut proc, mut host, fd) = glio_query_preflight_fixture();
-        let before = host.proc_memory.clone();
-        for (capacity, result) in [(4, 5), (0, 1), (4, i32::MAX), (4, -5), (4, -11),
-            (4, i32::MIN + 1)] {
-            host.gl_query_result = Some(result);
-            let info = gl::GlQueryInfo { op: gl::QOP_GET_ERROR,
-                out_buf_ptr: 64, out_buf_len: capacity, ..Default::default() };
-            assert_eq!(sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY,
-                &mut glio_query_bytes(info)), Err(Errno::EIO));
-            assert!(host.proc_write_calls.is_empty());
-            assert_eq!(host.proc_memory, before);
-        }
-        assert_eq!(host.gl_query_sessions.len(), 6);
-    }
-
-    #[test]
-    fn glio_query_preflight_preserves_overlapping_input_and_short_reply_tail() {
-        use wasm_posix_shared::gl;
-        let (mut proc, mut host, fd) = glio_query_preflight_fixture();
-        host.proc_memory[32..40].copy_from_slice(&[1,2,3,4,5,6,7,8]);
-        let before = host.proc_memory.clone();
-        host.gl_query_result = Some(4);
-        let info = gl::GlQueryInfo { op: gl::QOP_GET_STRING, in_buf_ptr: 32,
-            in_buf_len: 8, out_buf_ptr: 32, out_buf_len: 12, ..Default::default() };
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY, &mut glio_query_bytes(info)).unwrap();
-        assert_eq!(host.gl_query_inputs, vec![(gl::QOP_GET_STRING, vec![1,2,3,4,5,6,7,8],12)]);
-        assert_eq!(&host.proc_memory[..32], &before[..32]);
-        assert_eq!(&host.proc_memory[32..36], &[0;4]);
-        assert_eq!(&host.proc_memory[36..], &before[36..]);
-        assert_eq!(host.proc_write_calls.len(), 1);
-    }
-
-    #[test]
-    fn glio_query_preflight_zero_lengths_ignore_pointer_values() {
-        use wasm_posix_shared::gl;
-        let (mut proc, mut host, fd) = glio_query_preflight_fixture();
-        let before = host.proc_memory.clone();
-        let info = gl::GlQueryInfo { op: gl::QOP_FINISH, in_buf_ptr: u32::MAX,
-            out_buf_ptr: u32::MAX, ..Default::default() };
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY, &mut glio_query_bytes(info)).unwrap();
-        assert_eq!(host.gl_query_inputs, vec![(gl::QOP_FINISH, vec![], 0)]);
-        assert_eq!(host.gl_query_sessions.len(), 1);
-        assert!(host.proc_write_calls.is_empty());
-        assert_eq!(host.proc_memory, before);
-    }
-
-    fn glio_fence_query_test(proc: &mut Process, host: &mut MockHostIO, fd: i32, op: u32) -> Result<(), Errno> {
-        use wasm_posix_shared::gl;
-        host.proc_memory[32..36].copy_from_slice(&7u32.to_le_bytes());
-        let info = gl::GlQueryInfo { op, in_buf_ptr: 32, in_buf_len: 4,
-            out_buf_ptr: 64, out_buf_len: 16, ..Default::default() };
-        sys_ioctl(proc, host, fd, gl::GLIO_QUERY, &mut glio_query_bytes(info))
-    }
-
-    fn glio_server_wait_test(proc: &mut Process, host: &mut MockHostIO, fd: i32, source_fd: i32, token: u32)
-        -> Result<(), Errno>
-    {
-        use wasm_posix_shared::gl;
-        host.proc_memory[32..36].copy_from_slice(&(source_fd as u32).to_le_bytes());
-        host.proc_memory[36..40].copy_from_slice(&token.to_le_bytes());
-        let info = gl::GlQueryInfo { op: gl::QOP_SERVER_WAIT, in_buf_ptr: 32, in_buf_len: 8,
-            out_buf_ptr: 64, out_buf_len: 16, ..Default::default() };
-        sys_ioctl(proc, host, fd, gl::GLIO_QUERY, &mut glio_query_bytes(info))
-    }
-
-    #[test]
-    fn every_buffer_reading_gl_entry_waits_for_implicit_fences() {
-        use wasm_posix_shared::dri::*;
-        // A planar YUV import reads every plane's bytes into the converted
-        // image, exactly as the single-plane import does, so it must wait for
-        // the planes' pending writers too.
-        for request in [DRM_IOCTL_WPK_IMPORT_IMAGE, DRM_IOCTL_WPK_IMPORT_PLANAR_IMAGE,
-            DRM_IOCTL_WPK_EXPORT_IMAGE, DRM_IOCTL_WPK_BIND_FOREIGN_TEXTURE]
-        {
-            assert!(gl_entry_touches_buffers(request, &[]), "request {request:#x}");
-        }
-    }
-
-    #[test]
-    fn glio_server_wait_names_the_source_session_never_the_guest_fd() {
-        use wasm_posix_shared::gl;
-        let (mut proc, mut host, fd) = glio_query_preflight_fixture();
-        let session = gl_session_id(&proc, proc.fd_table.get(fd).unwrap().ofd_ref.0).unwrap();
-        host.gl_query_inputs.clear();
-        glio_server_wait_test(&mut proc, &mut host, fd, fd, 9).unwrap();
-        let (op, input, out) = host.gl_query_inputs.last().unwrap().clone();
-        assert_eq!((op, out), (gl::QOP_SERVER_WAIT, 16));
-        assert_eq!(input[..4], session.to_le_bytes());
-        assert_eq!(input[4..8], 9u32.to_le_bytes());
-    }
-
-    #[test]
-    fn glio_server_wait_rejects_sources_that_are_not_owned_object_sessions() {
-        use wasm_posix_shared::gl;
-        let (mut proc, mut host, fd) = glio_query_preflight_fixture();
-        host.gl_query_inputs.clear();
-        // Not an open descriptor, a non-DRI descriptor, and a zero token.
-        assert_eq!(glio_server_wait_test(&mut proc, &mut host, fd, 999, 9), Err(Errno::EBADF));
-        let plain = sys_open(&mut proc, &mut host, b"/dev/null", O_RDWR, 0).unwrap();
-        assert_eq!(glio_server_wait_test(&mut proc, &mut host, fd, plain, 9), Err(Errno::EBADF));
-        assert_eq!(glio_server_wait_test(&mut proc, &mut host, fd, fd, 0), Err(Errno::EINVAL));
-        // A DRI file without an object session cannot name a fence.
-        let bare = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        assert_eq!(glio_server_wait_test(&mut proc, &mut host, fd, bare, 9), Err(Errno::EACCES));
-        assert!(host.gl_query_inputs.is_empty());
-        // The destination still needs a current context on this thread.
-        let mut release = [0u8; 12];
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_MAKE_CURRENT, &mut release).unwrap();
-        assert_eq!(glio_server_wait_test(&mut proc, &mut host, fd, fd, 9), Err(Errno::EACCES));
-        assert!(host.gl_query_inputs.is_empty());
-    }
-
-    #[test]
-    fn glio_fence_queries_poll_and_cancel_without_current_but_creation_still_needs_it() {
-        use wasm_posix_shared::gl;
-        let (mut proc, mut host, fd) = glio_query_preflight_fixture();
-        let mut release = [0u8; 12];
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_MAKE_CURRENT, &mut release).unwrap();
-        for op in [gl::QOP_FENCE_STATUS, gl::QOP_RELEASE_FENCE] {
-            glio_fence_query_test(&mut proc, &mut host, fd, op).unwrap();
-        }
-        assert_eq!(host.gl_query_sessions.len(), 2);
-        assert_eq!(glio_fence_query_test(&mut proc, &mut host, fd, gl::QOP_CREATE_FENCE), Err(Errno::EACCES));
-        assert_eq!(host.gl_query_sessions.len(), 2);
-    }
-
-    #[test]
-    fn glio_fence_queries_keep_retained_session_authority_after_creator_and_display_retire() {
-        use wasm_posix_shared::gl;
-        let (mut proc, mut host, fd) = glio_query_preflight_fixture();
-        let mut release = [0u8; 12];
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_MAKE_CURRENT, &mut release).unwrap();
-        sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_DESTROY_CONTEXT, &mut []).unwrap();
-        let root = proc.ofd_table.iter().find(|(_, ofd)| ofd.dri().and_then(|dri| dri.gl.as_ref())
-            .is_some_and(|state| state.role == gl::SESSION_DISPLAY)).map(|(idx,_)| idx).unwrap();
-        let root_fd = proc.fd_table.iter().find(|(_,desc)| desc.ofd_ref.0 == root).map(|(fd,_)| fd).unwrap();
-        sys_ioctl(&mut proc, &mut host, root_fd, gl::GLIO_TERMINATE, &mut []).unwrap();
-        glio_fence_query_test(&mut proc, &mut host, fd, gl::QOP_FENCE_STATUS).unwrap();
-        glio_fence_query_test(&mut proc, &mut host, fd, gl::QOP_RELEASE_FENCE).unwrap();
-        assert_eq!(host.gl_query_sessions.len(), 2);
-    }
-
-    #[test]
-    fn glio_fence_queries_validate_wire_shape_and_zero_token_before_renderer() {
-        use wasm_posix_shared::gl;
-        let (mut proc, mut host, fd) = glio_query_preflight_fixture();
-        host.proc_memory[32..36].copy_from_slice(&7u32.to_le_bytes());
-        for op in [gl::QOP_CREATE_FENCE, gl::QOP_FENCE_STATUS, gl::QOP_RELEASE_FENCE] {
-            for (input, output) in [(0,16),(8,16),(4,12),(4,20)] {
-                let info = gl::GlQueryInfo { op, in_buf_ptr: 32, in_buf_len: input,
-                    out_buf_ptr: 64, out_buf_len: output, ..Default::default() };
-                assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut glio_query_bytes(info)), Err(Errno::EINVAL));
-                assert!(host.gl_query_sessions.is_empty());
-            }
-            host.proc_memory[32..36].fill(0);
-            let info = gl::GlQueryInfo { op, in_buf_ptr: 32, in_buf_len: 4,
-                out_buf_ptr: 64, out_buf_len: 16, ..Default::default() };
-            assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut glio_query_bytes(info)), Err(Errno::EINVAL));
-            assert!(host.gl_query_sessions.is_empty());
-            host.proc_memory[32..36].copy_from_slice(&7u32.to_le_bytes());
-        }
-    }
-
-    #[test]
-    fn glio_fence_queries_never_authorize_roots_unmapped_or_foreign_resource_owners() {
-        use wasm_posix_shared::gl;
-        let (mut proc, mut host, fd) = glio_query_preflight_fixture();
-        glio_fence_query_test(&mut proc, &mut host, fd, gl::QOP_FENCE_STATUS).unwrap();
-        host.gl_query_sessions.clear();
-        let index = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-        let original = dri_state(&proc,index).unwrap().gl_resources.borrow().owner.unwrap();
-        for (role, pid, session, live, mapped) in [
-            (gl::SESSION_DISPLAY, original.pid, original.session_id, true, true),
-            (gl::SESSION_OBJECTS, original.pid + 1, original.session_id, true, true),
-            (gl::SESSION_OBJECTS, original.pid, original.session_id + 1, true, true),
-            (gl::SESSION_OBJECTS, original.pid, original.session_id, false, true),
-            (gl::SESSION_OBJECTS, original.pid, original.session_id, true, false),
-        ] {
-            {
-                let dri = dri_state_mut(&mut proc,index).unwrap();
-                let mut resources = dri.gl_resources.borrow_mut();
-                let owner = resources.owner.as_mut().unwrap();
-                owner.role = role; owner.pid = pid; owner.session_id = session;
-                owner.native_live = live; owner.cmdbuf_range = if mapped { original.cmdbuf_range } else { None };
-            }
-            assert_eq!(glio_fence_query_test(&mut proc,&mut host,fd,gl::QOP_FENCE_STATUS), Err(Errno::EACCES));
-            assert!(host.gl_query_sessions.is_empty());
-        }
-        dri_state_mut(&mut proc,index).unwrap().gl_resources.borrow_mut().owner = Some(original);
-        dri_state_mut(&mut proc,index).unwrap().gl.as_mut().unwrap().owner_pid += 1;
-        assert_eq!(glio_fence_query_test(&mut proc,&mut host,fd,gl::QOP_RELEASE_FENCE), Err(Errno::EACCES));
-        assert!(host.gl_query_sessions.is_empty());
-    }
-
-    #[test]
-    fn glio_fence_queries_widen_only_poll_release_to_other_live_threads() {
-        use wasm_posix_shared::gl;
-        let (mut proc, mut host, fd) = glio_query_preflight_fixture();
-        proc.add_thread(crate::process::ThreadInfo::new(2,0,0,0));
-        proc.blocked_retries.bind_task(2);
-        set_test_current_tid(2);
-        glio_fence_query_test(&mut proc,&mut host,fd,gl::QOP_FENCE_STATUS).unwrap();
-        glio_fence_query_test(&mut proc,&mut host,fd,gl::QOP_RELEASE_FENCE).unwrap();
-        assert_eq!(glio_fence_query_test(&mut proc,&mut host,fd,gl::QOP_CREATE_FENCE), Err(Errno::EACCES));
-        let info = gl::GlQueryInfo { op: gl::QOP_GET_ERROR, out_buf_ptr:64, out_buf_len:4, ..Default::default() };
-        assert_eq!(sys_ioctl(&mut proc,&mut host,fd,gl::GLIO_QUERY,&mut glio_query_bytes(info)), Err(Errno::EACCES));
-        assert_eq!(host.gl_query_sessions.len(),2);
-        set_test_current_tid(0);
-    }
-
-    #[test]
-    fn glio_query_rejects_unbounded_input_len() {
-        use wasm_posix_shared::gl;
-
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let mut ver_buf = [0u8; 4];
-        ver_buf.copy_from_slice(&gl::OP_VERSION.to_le_bytes());
-        glio_init_objects_test(&mut proc, &mut host, fd, u32::from_le_bytes(ver_buf[..4].try_into().unwrap())).unwrap();
-
-        let info = gl::GlQueryInfo {
-            op: gl::QOP_GET_STRING,
-            in_buf_len: gl::MAX_QUERY_IN_LEN + 1,
-            out_buf_len: 4,
-            ..Default::default()
-        };
-        let mut buf = [0u8; core::mem::size_of::<gl::GlQueryInfo>()];
-        unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut gl::GlQueryInfo, info) };
-        assert_eq!(
-            sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_QUERY, &mut buf).unwrap_err(),
-            Errno::EINVAL,
-        );
-    }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
     #[test]
     fn blocked_read_keeps_exact_ofd_across_close_and_fd_reuse() {
@@ -66121,6 +60290,45 @@ impl HostIO for RelSymlinkMock {
         )
         .unwrap();
         assert_eq!(proc.pointer_width, 4);
+    }
+
+    #[test]
+    fn exec_installs_psync_admission_only_after_preparing_the_new_head() {
+        let image = wat::parse_str(r#"(module
+            (import "kandelo.psync.v1" "__kandelo_psync_v1"
+                (func (param i32 i32 i32) (result i32)))
+            (memory 1))"#).unwrap();
+        let mut proc = Process::new(77);
+        let pid = proc.pid;
+        let mut locks = AdvisoryLockManager::new();
+        let mut host = MockHostIO::new();
+        host.freeze_exec_handles = true;
+        proc.admit_psync().unwrap();
+        let old_head = proc.psync_head(pid).unwrap().clone();
+
+        let target = prepare_and_observe(&mut proc, &mut locks, &mut host, b"/bin/psync", &image);
+        {
+            let _budget = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
+            assert_eq!(crate::exec_target::commit_process(
+                &mut proc, &mut locks, &mut host, pid, pid, target,
+            ), Err(Errno::ENOMEM));
+        }
+        assert_eq!(proc.exec_generation, 0);
+        assert!(proc.psync_admitted);
+        assert_eq!(proc.psync_head(pid), Some(&old_head));
+
+        let target = prepare_and_observe(&mut proc, &mut locks, &mut host, b"/bin/psync", &image);
+        crate::exec_target::commit_process(&mut proc, &mut locks, &mut host, pid, pid, target)
+            .unwrap();
+        assert_eq!(proc.exec_generation, 1);
+        assert!(proc.psync_admitted);
+        assert_ne!(proc.psync_head(pid).unwrap(), &old_head);
+
+        let target = prepare_and_observe(&mut proc, &mut locks, &mut host, b"/bin/plain", WASM32_IMAGE);
+        crate::exec_target::commit_process(&mut proc, &mut locks, &mut host, pid, pid, target)
+            .unwrap();
+        assert!(!proc.psync_admitted);
+        assert!(proc.psync_head(pid).is_none());
     }
 
     #[test]
@@ -68737,6 +62945,11 @@ impl HostIO for RelSymlinkMock {
         include!("dri/sync_tests.rs");
     }
 
+    // The old GL stack's requests after the Rust GPU switch.
+    mod old_gl_tests {
+        include!("dri/old_gl_tests.rs");
+    }
+
     mod exchange_devices {
         use super::*;
         use crate::exchange::device::tests::TestGuard as ExchangeGuard;
@@ -69677,41 +63890,6 @@ impl HostIO for RelSymlinkMock {
             sys_close(&mut first, &mut host, held).unwrap();
         }
 
-        #[test]
-        fn unavailable_host_capability_records_which_one() {
-            use wasm_posix_shared::dri::*;
-            let _registry = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            crate::dri::bo::reset_registry();
-            fresh_log();
-            let mut proc = Process::new(1);
-            let mut host = host_at(9);
-            let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-            let create = |proc: &mut Process, host: &mut MockHostIO| {
-                let req = WpkDrmGpuBoCreate { width: 8, height: 8, format: DRM_FORMAT_XRGB8888, usage: 0 };
-                let mut buf = [0u8; core::mem::size_of::<WpkDrmGpuBoCreate>()];
-                unsafe { core::ptr::write_unaligned(buf.as_mut_ptr() as *mut WpkDrmGpuBoCreate, req) };
-                sys_ioctl(proc, host, fd, DRM_IOCTL_WPK_CREATE_GPU_BO, &mut buf)
-            };
-
-            // The host answers ENOSYS when it has no WebGL context to back the
-            // buffer; that is the one capability this names.
-            host.gbm_gpu_bo_create_rc = -(Errno::ENOSYS as i32);
-            assert_eq!(create(&mut proc, &mut host), Err(Errno::ENOMEM));
-            assert_eq!(
-                log(),
-                [(
-                    LOG_WARNING,
-                    8_000_000_000,
-                    "host capability unavailable: WebGL (GPU buffer for process 1 refused, host answered ENOSYS)".into()
-                )]
-            );
-
-            // A host that has WebGL but could not allocate the texture lacks
-            // no capability, and the log does not say it does.
-            host.gbm_gpu_bo_create_rc = -(Errno::ENOMEM as i32);
-            assert_eq!(create(&mut proc, &mut host), Err(Errno::ENOMEM));
-            assert_eq!(log().len(), 1);
-        }
 
         #[test]
         fn memory_budget_refusal_records_the_refusal() {
@@ -70671,4 +64849,275 @@ impl HostIO for RelSymlinkMock {
             );
         }
     }
+
+    /// kgpu BOs (Rust GPU slice 5 ruling G9) at the DRM ioctls, and each
+    /// tier test that means "no CPU storage" (review I3).
+    mod kgpu_tiers {
+        use super::*;
+        use crate::dri::BoTier;
+        use crate::dri::kgpu::DisplayGuard;
+        use wasm_posix_shared::dri::*;
+
+        fn registry() -> std::sync::MutexGuard<'static, ()> {
+            let guard = crate::dri::bo::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            crate::dri::bo::reset_registry();
+            guard
+        }
+
+        /// `WPK_CREATE_GPU_BO`: (handle, stride, BoId).
+        fn gpu_bo(proc: &mut Process, host: &mut MockHostIO, fd: i32, width: u32, height: u32, format: u32)
+            -> Result<(u32, u32, crate::dri::BoId), Errno> {
+            let out = kms_ioctl(proc, host, fd, DRM_IOCTL_WPK_CREATE_GPU_BO,
+                WpkDrmGpuBoCreate { width, height, format, usage: 5 })?;
+            let ofd = proc.fd_table.get(fd).unwrap().ofd_ref.0;
+            let bo = *dri_state(proc, ofd).unwrap().gem.borrow().handles.get(&out.format).unwrap();
+            Ok((out.format, out.usage, bo))
+        }
+
+        fn tier(bo: crate::dri::BoId) -> Option<BoTier> {
+            crate::dri::with_registry(|r| r.get(bo).map(|b| b.tier))
+        }
+
+        #[test]
+        fn gpu_bo_on_display_machine_is_kgpu_tier() {
+            let _r = registry();
+            let _display = DisplayGuard::on();
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
+            let (_, stride, bo) = gpu_bo(&mut proc, &mut host, fd, 17, 3, DRM_FORMAT_XBGR8888).unwrap();
+            assert_eq!(tier(bo), Some(BoTier::Kgpu));
+            assert_eq!(stride, 17 * 4, "the LINEAR-equivalent stride");
+            assert_eq!(crate::dri::with_registry(|r| r.get(bo).map(|b| b.format)), Some(DRM_FORMAT_XBGR8888));
+            assert_eq!(crate::dri::kgpu::pending_bo_events(), alloc::vec![(bo, true)]);
+            // Its final release reaches the kgpu device, not the host.
+            sys_close(&mut proc, &mut host, fd).unwrap();
+            assert_eq!(crate::dri::kgpu::pending_bo_events(), alloc::vec![(bo, true), (bo, false)]);
+        }
+
+        #[test]
+        fn gpu_bo_off_display_machine_is_enodev() {
+            // Without a kgpu display there is no GPU device to hold a GPU
+            // BO, since the Rust GPU switch removed the host-texture tier.
+            let _r = registry();
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
+            let next = crate::dri::bo::next_id_for_test();
+            assert_eq!(gpu_bo(&mut proc, &mut host, fd, 8, 8, DRM_FORMAT_ARGB8888).map(|_| ()),
+                Err(Errno::ENODEV));
+            assert_eq!(crate::dri::bo::next_id_for_test(), next, "no BO was made");
+            assert!(crate::dri::kgpu::pending_bo_events().is_empty());
+        }
+
+        #[test]
+        fn unsupported_fourcc_is_einval() {
+            let _r = registry();
+            let _display = DisplayGuard::on();
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
+            // RGB565 has old-tier GPU storage, but no kgpu BO (G9).
+            for (w, h, format) in [(8, 8, DRM_FORMAT_RGB565), (8, 8, 0), (0, 8, DRM_FORMAT_ARGB8888),
+                (8, 0, DRM_FORMAT_ARGB8888)] {
+                assert_eq!(gpu_bo(&mut proc, &mut host, fd, w, h, format).map(|_| ()), Err(Errno::EINVAL), "{format:#x}");
+            }
+            for format in [DRM_FORMAT_ARGB8888, DRM_FORMAT_ABGR8888, DRM_FORMAT_XRGB8888, DRM_FORMAT_XBGR8888] {
+                gpu_bo(&mut proc, &mut host, fd, 2, 2, format).unwrap();
+            }
+            assert_eq!(crate::dri::kgpu::pending_bo_events().len(), 4, "a refusal notes nothing");
+        }
+
+        #[test]
+        fn kgpu_bo_reports_gpu_tier() {
+            // MAP_DUMB (syscalls.rs, the `is_gpu` test): no CPU storage.
+            let _r = registry();
+            let _display = DisplayGuard::on();
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
+            let (handle, _, _) = gpu_bo(&mut proc, &mut host, fd, 8, 8, DRM_FORMAT_ARGB8888).unwrap();
+            assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_MAP_DUMB,
+                WpkDrmModeMapDumb { handle, ..Default::default() }).map(|_| ()), Err(Errno::EINVAL));
+        }
+
+        #[test]
+        fn kgpu_bo_cpu_paths_refused() {
+            // Both CPU mmap paths: a PRIME fd at offset 0, and the DRM
+            // file's encoded offset forged without MAP_DUMB.
+            use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ};
+            let _r = registry();
+            let _display = DisplayGuard::on();
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
+            let (handle, _, bo) = gpu_bo(&mut proc, &mut host, fd, 8, 8, DRM_FORMAT_ARGB8888).unwrap();
+            let prime = kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_PRIME_HANDLE_TO_FD,
+                WpkDrmPrimeHandle { handle, flags: 0, fd: -1 }).unwrap().fd;
+            assert_eq!(sys_mmap(&mut proc, &mut host, 0, 0x10000, PROT_READ, MAP_SHARED, prime, 0),
+                Err(Errno::EINVAL));
+            assert_eq!(sys_mmap(&mut proc, &mut host, 0, 0x10000, PROT_READ, MAP_SHARED, fd, (u64::from(bo) << 12) as i64),
+                Err(Errno::EINVAL));
+        }
+
+        #[test]
+        fn addfb2_kgpu_bo_requires_zero_offset() {
+            // ADDFB2 (ioctl_kms.rs): a device-only BO has no byte
+            // addressing, so its view starts at the origin with its pitch.
+            use crate::dri::kms;
+            let _master = crate::dri::master::lock_for_test();
+            let _r = registry();
+            kms::reset_for_test();
+            let _display = DisplayGuard::on();
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            let fd = kms_master_card0(&mut proc, &mut host);
+            let (handle, stride, _) = gpu_bo(&mut proc, &mut host, fd, 64, 64, DRM_FORMAT_XRGB8888).unwrap();
+            let mut request = WpkDrmModeFbCmd2 { width: 32, height: 32, pixel_format: DRM_FORMAT_XRGB8888,
+                ..Default::default() };
+            request.handles[0] = handle;
+            request.pitches[0] = stride;
+            request.offsets[0] = 4;
+            assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_ADDFB2, request).map(|_| ()),
+                Err(Errno::EINVAL), "a CPU BO of this size would accept it");
+            request.offsets[0] = 0;
+            request.pitches[0] = stride + 4;
+            assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_ADDFB2, request).map(|_| ()),
+                Err(Errno::EINVAL));
+            request.pitches[0] = stride;
+            kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_ADDFB2, request).unwrap();
+        }
+
+        #[test]
+        fn kms_kgpu_bo_not_cpu_scanned() {
+            // The legacy cursor (ioctl_kms.rs): a device-only BO cannot be
+            // read as bytes, so it must be the cursor's exact width.
+            use crate::dri::kms;
+            let _master = crate::dri::master::lock_for_test();
+            let _r = registry();
+            kms::reset_for_test();
+            let _display = DisplayGuard::on();
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            host.cursor_supported = true;
+            let fd = kms_master_card0(&mut proc, &mut host);
+            let (handle, _, _) = gpu_bo(&mut proc, &mut host, fd, 64, 64, DRM_FORMAT_ARGB8888).unwrap();
+            assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CURSOR,
+                WpkDrmModeCursor { flags: DRM_MODE_CURSOR_BO, crtc_id: kms::CRTC_ID, width: 32, height: 32, handle,
+                    ..Default::default() }).map(|_| ()), Err(Errno::EINVAL), "a CPU BO this size would do");
+        }
+
+        #[test]
+        fn check_bo_format_applies_the_kgpu_storage_rule() {
+            let _r = registry();
+            let _display = DisplayGuard::on();
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
+            let (rgba, _, _) = gpu_bo(&mut proc, &mut host, fd, 4, 4, DRM_FORMAT_ARGB8888).unwrap();
+            let (rgb, _, _) = gpu_bo(&mut proc, &mut host, fd, 4, 4, DRM_FORMAT_XBGR8888).unwrap();
+            let check = |proc: &mut Process, host: &mut MockHostIO, handle: u32, format: u32| {
+                kms_ioctl(proc, host, fd, DRM_IOCTL_WPK_CHECK_BO_FORMAT,
+                    WpkDrmCheckBoFormat { handle, format, ..Default::default() }).map(|_| ())
+            };
+            for (handle, format, ok) in [
+                (rgba, DRM_FORMAT_ARGB8888, true), (rgba, DRM_FORMAT_ABGR8888, true),
+                (rgba, DRM_FORMAT_XRGB8888, false), (rgba, DRM_FORMAT_RGB565, false),
+                (rgb, DRM_FORMAT_XRGB8888, true), (rgb, DRM_FORMAT_XBGR8888, true),
+                (rgb, DRM_FORMAT_ARGB8888, false),
+            ] {
+                assert_eq!(check(&mut proc, &mut host, handle, format).is_ok(), ok, "{handle} {format:#x}");
+            }
+        }
+
+
+
+        fn dumb_refusals_logged(pid: u32) -> usize {
+            let needle = alloc::format!(
+                "kandelo: a dumb buffer on a kgpu display machine needs a memory-group process (pid {pid}); \
+                 start the program from the dock or with `kandelo-page-terminal --display=kms COMMAND`");
+            let needle = needle.as_bytes();
+            crate::kmsg::with_ring(|ring| (ring.oldest_seq()..ring.head_seq())
+                .filter(|&seq| ring.read_at(seq).is_ok_and(|r| r.text.windows(needle.len()).any(|w| w == needle)))
+                .count())
+        }
+
+        #[test]
+        fn ordinary_dumb_buffer_refused_on_display_machine() {
+            // Slice 7 Task 3, Gate 7 ruling: an ordinary process's dumb
+            // buffer has no memory-group storage, which is all the GPU
+            // worker scans out, so it would show black. CREATE_DUMB refuses
+            // it with EOPNOTSUPP and one diagnostic naming the launch path.
+            let _r = registry();
+            crate::kmsg::reset_test_ring();
+            let mut proc = Process::new(7);
+            let mut host = MockHostIO::new();
+            let fd = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
+            let _display = DisplayGuard::on();
+            let next = crate::dri::bo::next_id_for_test();
+            for _ in 0..2 {
+                assert_eq!(kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_CREATE_DUMB,
+                    WpkDrmModeCreateDumb { width: 64, height: 32, bpp: 32, ..Default::default() }).map(|_| ()),
+                    Err(Errno::EOPNOTSUPP));
+            }
+            assert_eq!(crate::dri::bo::next_id_for_test(), next, "no BO was made");
+            assert_eq!(dumb_refusals_logged(7), 1, "one diagnostic per process");
+        }
+
+        #[test]
+        fn ordinary_mapping_of_a_dumb_buffer_is_refused() {
+            // The same rule at mmap, display or not: an ordinary
+            // process has no BO storage, so a dumb buffer that reached it
+            // without its own refused CREATE_DUMB (here made with no display
+            // attached) cannot be mapped through the render node, the card
+            // node or a PRIME descriptor, and the host binds nothing.
+            use wasm_posix_shared::dri::{DRM_IOCTL_PRIME_HANDLE_TO_FD, WpkDrmPrimeHandle};
+            use wasm_posix_shared::mmap::{MAP_SHARED, PROT_READ, PROT_WRITE};
+            let _r = registry();
+            crate::kmsg::reset_test_ring();
+            let mut proc = Process::new(9);
+            let mut host = MockHostIO::new();
+            let (fd, offset, size) = dri_alloc_dumb_for_mmap(&mut proc, &mut host, 16, 16);
+            let card = sys_open(&mut proc, &mut host, b"/dev/dri/card0", O_RDWR, 0).unwrap();
+            let card_bo = kms_ioctl(&mut proc, &mut host, card, DRM_IOCTL_MODE_CREATE_DUMB,
+                WpkDrmModeCreateDumb { width: 16, height: 16, bpp: 32, ..Default::default() }).unwrap();
+            let card_offset = kms_ioctl(&mut proc, &mut host, card, DRM_IOCTL_MODE_MAP_DUMB,
+                WpkDrmModeMapDumb { handle: card_bo.handle, ..Default::default() }).unwrap().offset;
+            let prime = kms_ioctl(&mut proc, &mut host, card, DRM_IOCTL_PRIME_HANDLE_TO_FD,
+                WpkDrmPrimeHandle { handle: card_bo.handle, flags: O_RDWR, fd: -1 }).unwrap().fd;
+            let before = proc.memory.mappings().len();
+            for (fd, offset) in [(fd, offset), (card, card_offset), (prime, 0)] {
+                assert_eq!(sys_mmap(&mut proc, &mut host, 0, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, offset as i64),
+                    Err(Errno::EOPNOTSUPP));
+            }
+            assert!(proc.dri_bindings.is_empty());
+            assert_eq!(proc.memory.mappings().len(), before);
+            assert_eq!(dumb_refusals_logged(9), 1, "one diagnostic per process");
+        }
+    }
+}
+
+mod stat_result_cache;
+pub mod stat_lease;
+
+pub(crate) fn reset_stat_results() { stat_result_cache::reset(); }
+
+// The same routing sources as namespace_lstat_raw and the final stat
+// handlers. Check dynamic exact-name providers at every cache hit.
+fn ordinary_stat_result_path(path: &[u8]) -> bool {
+    if is_procfs_namespace_path(path) || is_devfs_namespace_path(path)
+        || crate::sysfs::is_namespace_path(path)
+        || !crate::rootfs::claims_path(path) || !crate::rootfs::claims_path(b"/")
+        || unsafe { crate::unix_socket::global_unix_socket_registry() }.contains(path)
+    {
+        return false;
+    }
+    let fifo = unsafe { crate::fifo::global_fifo_table() };
+    if fifo.lookup(b"/").is_some() { return false; }
+    path.iter().enumerate().skip(1).filter_map(|(index, byte)| (*byte == b'/').then_some(index))
+        .chain(core::iter::once(path.len()))
+        .all(|end| {
+            let prefix = &path[..end];
+            synthetic_file_object_id(prefix).is_none() && fifo.lookup(prefix).is_none()
+        })
 }

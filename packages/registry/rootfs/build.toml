@@ -2,20 +2,27 @@ script_path = "packages/registry/rootfs/build-rootfs-package.sh"
 inputs = [
   "images/vfs/scripts/filesystem-layout.ts",
   "scripts/check-image-layout.ts",
+  "web-libs/kandelo-session/src/demo-config.ts",
+  "web-libs/kandelo-session/src/demo-config-vfs.ts",
+  "web-libs/kandelo-session/src/package-sessions.ts",
+  "web-libs/kandelo-session/src/session-dependencies.ts",
+  "web-libs/kandelo-session/src/game-levels.ts",
 
   "packages/registry/rootfs/build-rootfs-package.sh",
   "scripts/build-rootfs.sh",
   "scripts/generate-rootfs-package-manifest.mjs",
   "images/vfs/scripts/program-originals.ts",
   "images/vfs/scripts/dependency-original-inputs.ts",
+  "images/vfs/scripts/read-build-inputs.ts",
   "host/src/binary-resolver.ts",
   "host/src/native-artifact-identity.ts",
   "host/src/constants.ts",
   "host/src/vfs/vfs-asset-group-reference.ts",
   "package.json",
   "package-lock.json",
-  "MANIFEST",
+  "rootfs.kandelo-manifest",
   "images/rootfs",
+  "cargo:xtask",
   "tools/mkrootfs/bin/mkrootfs.mjs",
   "tools/mkrootfs/package.json",
   "tools/mkrootfs/package-lock.json",
@@ -26,6 +33,12 @@ inputs = [
   "host/src/pathconf.ts",
   "host/src/statfs.ts",
   "host/src/types.ts",
+  "host/src/device-worker/ring.ts",
+  "host/src/kernel-entry-gate.ts",
+  "host/src/kernel-entry-retry.ts",
+  "host/src/kgpu/kgpu-host.ts",
+  "host/src/kgpu/protocol.ts",
+  "host/src/kgpu/records.ts",
   "host/src/vfs/deferred-tree-limits.ts",
   "host/src/vfs/tar.ts",
   "host/src/vfs/types.ts",
@@ -48,8 +61,9 @@ inputs = [
   "images/vfs/lib/positioned-image-targets.ts",
   "host/src/generated/program-extensions.ts",
   "host/src/program-extensions.ts",
+  "host/src/wasm-module-reflection.ts",
   "host/src/vfs/image-helpers.ts",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"
-revision    = 18
+revision    = 20

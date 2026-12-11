@@ -1,3 +1,10 @@
+import { isForkExceptionReraiseImport } from "./fork-exception-provider";
+import type { TrapImportFailure } from "./process-import-failure";
+import {
+  FORK_TABLES_GC_TRANSIT_GET,
+  FORK_TABLES_GC_TRANSIT_SET,
+  FORK_TABLES_MODULE,
+} from "./generated/program-extensions";
 import {
   readWasmFunctionImports,
   type WasmFunctionImportType,
@@ -29,6 +36,11 @@ export interface ForkOwnerImportWireRegistration {
   readonly module: string;
   readonly name: string;
   readonly descriptor: ForkExternrefImportDescriptor;
+}
+
+interface ForkHostImportWorkerOptions
+  extends ForkWorkerLocalImportExceptionNormalizerOptions {
+  readonly onMailboxFailure?: TrapImportFailure;
 }
 
 export interface ForkHostImportWorkerInit {
@@ -368,8 +380,7 @@ export class ForkHostImportWorkerRuntime {
     generationId: number,
     tokens: ForkExternrefTokenCache,
     notifyOwner: (wake: ForkExternrefImportWake) => void,
-    normalizerOptions:
-      ForkWorkerLocalImportExceptionNormalizerOptions = {},
+    private readonly options: ForkHostImportWorkerOptions = {},
   ) {
     const binding: ForkExternrefImportBinding = {
       pid,
@@ -385,7 +396,7 @@ export class ForkHostImportWorkerRuntime {
     this.localExceptions = new ForkWorkerLocalImportExceptionNormalizer(
       this.caller,
       tokens,
-      normalizerOptions,
+      options,
     );
     for (const raw of init.ownerImports) {
       validateImportName(raw.module, "fork owner import module");
@@ -427,7 +438,26 @@ export class ForkHostImportWorkerRuntime {
           + `not match artifact signature ${signatureText(imported.signature)}`,
         );
       }
-      return this.caller.bind(owner.descriptor);
+      return this.caller.bind(owner.descriptor, this.options.onMailboxFailure);
+    }
+    if (imported.module === "env" && isForkExceptionReraiseImport(imported.name)) {
+      // The broker handles lookup failures itself. Even a RuntimeError may
+      // be an intentionally replayed host value on these imports.
+      return localImplementation;
+    }
+    if (
+      imported.module === FORK_TABLES_MODULE
+      && (
+        imported.name === FORK_TABLES_GC_TRANSIT_GET
+        || imported.name === FORK_TABLES_GC_TRANSIT_SET
+      )
+    ) {
+      // WHY: these are the fixed transit provider's own Wasm functions, the
+      // `kandelo.fork-tables.v1` form of the ABI-56 imported transit table.
+      // A JavaScript wrapper would move every GC reference across the
+      // embedding boundary, which the table form never did. They run no host
+      // code, so there is no host exception to normalize.
+      return localImplementation;
     }
     if (signatureRequiresDirectWasmBoundary(imported.signature)) {
       // WHY: wrapping creates a JavaScript host function. The JS embedding
@@ -444,16 +474,17 @@ export class ForkHostImportWorkerRuntime {
   }
 
   /**
-   * Parse the artifact once and route all function imports in a conventional
-   * import object. Dynamic-linker Proxies can instead call routeFunction at
-   * their final property-resolution boundary.
+   * Route every function in a conventional import object. The main Worker
+   * can reuse imports decoded by its policy check of the same bytes.
+   * Dynamic-linker Proxies call routeFunction at property resolution.
    */
   routeImportObject(
     programBytes: ArrayBuffer,
     imports: WebAssembly.Imports,
+    functionImports = readWasmFunctionImports(programBytes),
   ): WebAssembly.Imports {
     const grouped = new Map<string, WasmFunctionImportType[]>();
-    for (const imported of readWasmFunctionImports(programBytes)) {
+    for (const imported of functionImports) {
       const key = importKey(imported.module, imported.name);
       const entries = grouped.get(key) ?? [];
       entries.push(imported);

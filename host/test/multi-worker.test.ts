@@ -19,6 +19,7 @@ import {
 } from "../src/kernel-worker";
 import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
 import { resolveBinary } from "../src/binary-resolver";
+import { WAIT_ASYNC_DELIVERY_BOUND_MS } from "../src/wait-async-delivery-bound";
 import { NodePlatformIO } from "../src/platform/node";
 import {
   computeProcessMemoryLayout,
@@ -982,7 +983,7 @@ describe("CentralizedKernelWorker Process Management", () => {
       );
 
       expect(removeProcess).toHaveBeenCalledWith(childPid);
-      expect(markProcessSignaled).toHaveBeenCalledWith(parentPid, 11);
+      expect(markProcessSignaled).toHaveBeenCalledWith(parentPid, 11, 0);
       expect(onExit).toHaveBeenCalledWith(parentPid, 139);
       // The dead process's Worker is woken with EINTR and a retirement marker
       // so it can unwind; see handleExitedProcessChannel.
@@ -1594,6 +1595,7 @@ describe("CentralizedKernelWorker Process Management", () => {
   it("does not lower compact process max_addr when adding dynamic pthread channels", async () => {
     const setMaxAddr = vi.fn(() => 0);
     const highThreadChannelOffset = 0x04000000 + 2 * WASM_PAGE_SIZE;
+    const tid = 322;
     let kw!: CentralizedKernelWorker;
     kw = createCentralizedKernelWorkerTestDouble({
       callbacks: {
@@ -1613,10 +1615,11 @@ describe("CentralizedKernelWorker Process Management", () => {
         kernelExports: {
           kernel_drain_wakeup_events: vi.fn(() => 0),
           kernel_get_process_exit_signal: vi.fn(() => -1),
-          kernel_get_process_state: vi.fn(() => 0),
+          kernel_get_process_state: vi.fn(() => PROCESS_STATE_RUNNING),
+          kernel_get_process_exec_generation: initialProcessExecGeneration(kernelMemory),
           kernel_handle_channel: vi.fn((offset: number) => {
             const kernelView = new DataView(kernelMemory.buffer, offset);
-            kernelView.setBigInt64(CH_RETURN, 7n, true);
+            kernelView.setBigInt64(CH_RETURN, BigInt(tid), true);
             kernelView.setUint32(CH_ERRNO, 0, true);
             return 0;
           }),
@@ -1645,7 +1648,7 @@ describe("CentralizedKernelWorker Process Management", () => {
       },
     );
     const memory = new WebAssembly.Memory({
-      initial: highThreadChannelOffset / WASM_PAGE_SIZE + 1,
+      initial: Math.ceil((highThreadChannelOffset + CH_TOTAL_SIZE) / WASM_PAGE_SIZE),
       maximum: DEFAULT_MAX_PAGES,
       shared: true,
     });
@@ -1661,10 +1664,11 @@ describe("CentralizedKernelWorker Process Management", () => {
       memory,
       mainChannelOffset,
       ABI_SYSCALLS.Clone,
-      [0, 0, 0, 0, 0, 0],
+      [0, 0x00800000, 0, 0x00900000, 0, 0],
     );
     await waitForMailboxCompletion(memory, mainChannelOffset);
 
+    expect(readMailboxResult(memory, mainChannelOffset)).toEqual({ value: tid, errno: 0 });
     expect(setMaxAddr).toHaveBeenCalledTimes(1);
     expect(setMaxAddr).toHaveBeenCalledWith(321, maxAddr);
   });
@@ -2149,6 +2153,65 @@ describe("CentralizedKernelWorker Process Management", () => {
 
     for (const pid of pids) {
       expect(kw.getProcessMemory(pid)).toBeUndefined();
+    }
+  });
+
+  it("bounds waitAsync delivery on WebKit while a process is registered", async () => {
+    // WebKit can strand a settled Atomics.waitAsync in an idle worker; the
+    // kernel Worker's channel listeners depend on that delivery. See
+    // tests/runtime-workarounds/WEBKIT-WORKER-WAITASYNC-LOST-WAKE.
+    const boundTimers = (spy: { mock: { calls: unknown[][]; results: { value: unknown }[] } }) =>
+      spy.mock.calls.flatMap((call, index) =>
+        call[1] === WAIT_ASYNC_DELIVERY_BOUND_MS ? [spy.mock.results[index]!.value] : []);
+    vi.stubGlobal("navigator", {
+      userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+        + "(KHTML, like Gecko) Version/27.0.1 Safari/605.1.15",
+    });
+    const set = vi.spyOn(globalThis, "setInterval");
+    const clear = vi.spyOn(globalThis, "clearInterval");
+    try {
+      const kw = new CentralizedKernelWorker(
+        { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
+        new NodePlatformIO(),
+      );
+      await kw.init(loadKernelWasm());
+      expect(boundTimers(set)).toHaveLength(0);
+
+      const first = createAndRegisterProcess(kw, createProcessMemory());
+      const second = createAndRegisterProcess(kw, createProcessMemory());
+      const timers = boundTimers(set);
+      expect(timers).toHaveLength(1);
+
+      kw.unregisterProcess(first);
+      expect(clear).not.toHaveBeenCalledWith(timers[0]);
+      kw.unregisterProcess(second);
+      expect(clear).toHaveBeenCalledWith(timers[0]);
+
+      // A later process needs the bound again.
+      const third = createAndRegisterProcess(kw, createProcessMemory());
+      expect(boundTimers(set)).toHaveLength(2);
+      kw.unregisterProcess(third);
+      expect(clear).toHaveBeenCalledWith(boundTimers(set)[1]);
+    } finally {
+      set.mockRestore();
+      clear.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("adds no delivery timer on an engine without the WebKit defect", async () => {
+    const set = vi.spyOn(globalThis, "setInterval");
+    try {
+      const kw = new CentralizedKernelWorker(
+        { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true },
+        new NodePlatformIO(),
+      );
+      await kw.init(loadKernelWasm());
+      const pid = createAndRegisterProcess(kw, createProcessMemory());
+      expect(set.mock.calls.filter(call => call[1] === WAIT_ASYNC_DELIVERY_BOUND_MS)).toHaveLength(0);
+      kw.unregisterProcess(pid);
+    } finally {
+      set.mockRestore();
     }
   });
 

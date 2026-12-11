@@ -1,4 +1,5 @@
-import { expect, test } from "../playwright-test";
+import { expect } from "../playwright-test";
+import { test } from "./support/persistent-page";
 import { gotoMachineOrSkip } from "./support/kandelo-machine";
 import { runTerminalCommand } from "./support/terminal-command";
 
@@ -6,7 +7,7 @@ test("the shell runs the Zig tree, loc and hexdump commands", async ({ page }) =
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1400, height: 900 });
   if (process.env.KANDELO_ZIGCLI_PARTIAL_IMAGE === "1") {
-    const image = encodeURIComponent("/@kandelo-partial/image.vfs.zst");
+    const image = encodeURIComponent("/@kandelo-partial/image.kandelo-disk");
     await page.goto(`/?vfs=${image}&profile=shell`);
   } else {
     await gotoMachineOrSkip(page, "shell");

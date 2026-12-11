@@ -105,7 +105,7 @@ changes made by an external host writer do not invalidate Kandelo's page cache.
 | `mprotect()` | Wasm linear memory has no page-level protection (returns success as no-op) |
 | `munmap()` SIGSEGV-on-deref | Wasm linear memory cannot revoke page access — see §6 |
 | FP exceptions / alternate rounding | Wasm FP is non-trapping IEEE 754 with fixed round-to-nearest mode |
-| `getrusage()` with real data | No CPU/memory tracking available in Wasm runtime |
+| Exact CPU time | No Wasm engine or browser reports a thread's CPU time; `getrusage()`, `times()` and the CPU clocks report the kernel's estimate (time between syscalls plus time in the kernel). Memory and I/O usage are not tracked |
 | Immediate cross-process `MAP_SHARED` + futex | Distinct process memories cannot directly address or wake on one another's bytes; Kandelo provides syscall-boundary data coherence instead |
 | Raw server sockets (browser) | Web sandbox prevents listening on ports |
 | Native thread creation | No wasm instruction starts a thread; guest `pthread_create` works, but only because the host spawns a worker per thread — see §1 |
@@ -116,7 +116,7 @@ changes made by an external host writer do not invalidate Kandelo's page cache.
 | Feature | Status |
 |---------|--------|
 | `fork()` | `wasm-fork-instrument` resumes supported main-thread, pthread, and direct main-to-one-side-module stacks; nested/opaque cross-side and pthread-inside-side-module paths remain unsupported |
-| `sigaltstack` | Shadow stack swap via inline asm (PR #174) |
+| `sigaltstack` | Shadow stack swap via inline asm (PR #174). Overflow of the linear-memory stack raises `SIGSEGV` before the bad pointer is stored; exhausting the engine's own call stack is still uncatchable |
 | `dlopen()` / `dlsym()` | Dynamic Wasm module linker (host/src/dylink.ts) |
 | `exec()` | In-place host-side replacement with CWD resolution and stable mapping writeback handles; remaining descriptor and signal-attribution gaps are tracked in [posix-status.md](posix-status.md) |
 | `mremap()` | Kernel range bookkeeping and in-memory move/grow/shrink are implemented; old bytes cannot be revoked after a move, for the same reason as `munmap()` |

@@ -25,6 +25,8 @@ when they are involved.
 When a concern arises, identify the concrete operation, resource,
 and boundary at issue. Continue independent, permitted work and
 report the specific remaining blocker.
+For a Codex cybersecurity warning during this work, see
+[task scope and false-positive reporting](docs/agent-guidance/codex-feedback.md).
 
 This file is the loaded guidance for agents working in this repository. Treat
 it as a contract router: it names the platform contracts that must be preserved
@@ -80,10 +82,31 @@ Demos are consumers of Kandelo, not alternate implementations of Kandelo. Demo
 code must not bypass, simulate, or paper over runtime, VFS, package, libc,
 syscall, kernel, or host defects.
 
+## Implementation Language Contract
+
+All code in this repository should be Rust unless there is a structural,
+maintainability, or contextual reason it must be written in another
+language. Typical reasons: the code belongs to an upstream project in its
+own language (musl, package sources and patches, LLVM plugins); it runs
+where only another language reaches (browser and Node.js host JavaScript,
+the D runtime); a test must use an interface the way its C or D consumers
+do; or it is a thin shell entry point that runs a Rust tool. Familiarity,
+speed of writing, or existing code in another language nearby are not
+reasons.
+
+This rule is deliberately strict, and that is the intent: choosing another
+language should start a conversation. Before writing new non-Rust code, or
+substantially extending existing non-Rust code, name the reason. If it is not
+one of the reasons above, confirm it with the maintainer first. State the
+reason in a `WHY` comment where the code lives and in the PR description.
+When a change substantially rewrites existing non-Rust code, raise whether
+to port it.
+
 ## Worktree Storage
 
-Keep retained notes, checkpoints, and attachments in `.context/`. Conductor
-preserves that directory when archiving a workspace. Put disposable bulk
+Keep retained notes, checkpoints, and attachments in `.context/`. A
+workspace manager may preserve that directory when archiving a workspace;
+otherwise copy what you need out of it first. Put disposable bulk
 data in gitignored `.scratch/`: temporary worktrees/checkouts, profiles,
 traces, source/build experiments, and logs. Use a unique directory per run;
 jobs provide `$KANDELO_AGENT_SCRATCH_DIR`. Playwright reports already live
@@ -91,20 +114,54 @@ outside `.context/` in `test-results/`. Copy any evidence needed after
 archival into retained storage before removing the workspace. See
 [`docs/repository-organization.md`](docs/repository-organization.md#worktree-local-storage)
 for storage ownership and cleanup.
+Run `python3 scripts/retained_context.py` before preparing a handoff or
+archiving. Treat size warnings as a prompt for ongoing cleanup, not a cap.
+Use `agent-job start --discard-on-success` only when the entire successful
+run's log and scratch can be discarded; the next start or `agent-job tidy`
+retires it after writers exit. Keep required evidence and source experiments
+unmarked until reviewed. Never truncate unique source or failure evidence.
+
+Retire a worktree when its work ends: its PR merges or closes, or the work
+is dropped. Each holds gigabytes of build output on a disk other agents
+share, and nothing removes it unless a workspace manager does. Do it when you
+learn of the merge, not when the disk fills, and confirm first. See
+[Retire a finished worktree](CONTRIBUTING.md#retire-a-finished-worktree).
+Before handing work back, list the worktrees you are keeping and why.
 
 ## Agent Work Loop
 
 For nontrivial work:
 
-1. Identify the contract touched.
+1. Start from the user's perspective or from the purpose Kandelo serves as
+   a platform. Identify what people are trying to accomplish or what the
+   platform needs to make possible, then identify the contract involved.
 2. Read the local implementation, the focused agent guide, and the relevant
    reference docs.
 3. Trace root causes through the normal platform path.
 4. Preserve Node.js/browser parity unless a documented platform boundary says
    otherwise.
-5. Update the authoritative docs for any changed behavior.
-6. Run validation that supports the exact claim you will make.
-7. Report what changed, what was run, and what was not run.
+5. Update the authoritative docs for any changed behavior, and fix every
+   comment and doc your change makes wrong in the same change. Rebuild
+   cost (cache keys, world rebuilds, ABI bumps) never justifies leaving
+   code or docs wrong or shaping a design around it. Make the correct
+   change and state the rebuild it triggers in the PR. Batch work to share
+   a rebuild only for optional improvements, and only when the maintainer
+   chooses to.
+6. Derive data from its authoritative inputs. Commit a derived copy only when
+   a concrete requirement cannot reasonably be met by deriving it at use time
+   or during the build. Document the requirement and the authoritative inputs.
+   For copies that track current inputs, generate them deterministically and
+   check for drift in normal validation. Verify deliberately frozen fixtures
+   against their pinned source or artifact.
+7. Review the implementation diff against the target branch. Reuse a
+   facility when its intended purpose and guarantees fit the behavior.
+   Treat incidental side effects and special cases outside that purpose
+   as signs of a poor fit. If no existing facility fits, implement the
+   behavior directly in the subsystem responsible for it. Remove
+   unnecessary state, helpers, or control paths while preserving
+   ownership and coverage of each distinct test scenario.
+8. Run validation that supports the exact claim you will make.
+9. Report what changed, what was run, and what was not run.
 
 For a reviewed patch integration, use the optional
 [`scripts/agent-integrate` workflow](docs/agent-integration.md) to validate
@@ -126,7 +183,7 @@ changes, package artifacts, or performance claims.
 | Validation and completion claims | `docs/agent-guidance/validation.md` | `docs/repository-organization.md` |
 | Debugging, POSIX, process, VFS, devices | `docs/agent-guidance/debugging-and-posix.md` | `docs/architecture.md`, `docs/posix-status.md` |
 | ABI versioning and snapshot policy | `docs/agent-guidance/abi.md` | `docs/abi-versioning.md`, `docs/fork-instrumentation.md` |
-| Host runtime and Node/browser parity | `docs/agent-guidance/host-runtime.md` | `docs/architecture.md`, `docs/browser-support.md` |
+| Rust-first kernel, host capabilities, and host parity | `docs/agent-guidance/host-runtime.md` | `docs/architecture.md`, `docs/browser-support.md` |
 | Package schema, builds, resolver, cache | `docs/agent-guidance/packages-and-builds.md` | `docs/package-management.md`, `docs/porting-guide.md`, `docs/sdk-guide.md` |
 | Browser demos, VFS images, sharing, users | `docs/agent-guidance/browser-and-user.md` | `docs/browser-support.md` |
 | Filesystem image hierarchy and installed guest paths | `docs/agent-guidance/images.md` | `docs/filesystem-layout.md` |
@@ -210,10 +267,20 @@ be rebuilt through the normal path; do not add implicit compatibility shims.
 ## Host Runtime Contract
 
 Read [host runtime guidance](docs/agent-guidance/host-runtime.md) before
-changing host runtime, worker protocols or adapters. Node.js and browser
-hosts are peers; shared runtime changes need both, unless a real platform
-boundary explains the difference. The kernel always runs in a dedicated
-worker. Never instantiate `CentralizedKernelWorker` on the main thread.
+changing kernel control flow, portable runtime policy, worker protocols or
+adapters. Implement guest semantics and portable control flow in Rust. Use
+`crates/runtime-core` for policy and state, `crates/kernel` for the Wasm
+boundary, and `crates/shared` for versioned wire contracts. Hosts manage engine
+resources, transport requests and results, and provide platform I/O. Rust
+decides what host events mean for a guest. Move an existing TypeScript policy
+decision into Rust before extending it. An exception requires maintainer
+approval and a documented removal condition.
+
+Node.js and browser hosts are peers. Shared runtime changes need both unless
+a documented platform boundary explains the difference. Keep the same kernel
+usable from non-JavaScript engines such as Wasmtime. On the JavaScript hosts,
+run the kernel in a dedicated worker. Never instantiate
+`CentralizedKernelWorker` on the main thread.
 
 Memory ceilings consume reservation budget on WebKit/JavaScriptCore at
 construction. Account for that cost before adding or raising one; budgets
@@ -245,6 +312,9 @@ Kandelo is not Linux. Never define `__linux__` in SDK flags, `config.site` or
 the sysroot. Prefer feature macros or cache variables for upstream probes;
 a per-package `-D__linux__` is a commented last resort requiring a maintainer
 conversation. Package patches must not hide ordinary Kandelo POSIX gaps.
+Every carried patch opens with a comment header giving its purpose, reason,
+justification and exit condition; see
+[patch documentation](docs/agent-guidance/packages-and-builds.md#patch-documentation).
 
 ## Browser And User Contract
 
@@ -292,6 +362,10 @@ direnv is only an interactive convenience.
 Build missing artifacts and continue: fresh worktrees inherit no sysroots,
 kernel, programs, package binaries or images. Missing producible artifacts
 are provisioning work; actual build failures are boundaries to report.
+Build only what the task uses: `./run.sh build <target>...` or
+`cargo xtask bootstrap <pkg>` for the kernel and the packages involved. `setup` and `local-build` build every package the products demand,
+so use them only for claims about those products; see
+[build only what the task needs](docs/agent-guidance/build-docs-and-prs.md#build-only-what-the-task-needs).
 `./run.sh setup` checks both musl cores for freshness. After libc edits, run
 `setup --all` to refresh linked packages and `scripts/build-programs.sh` for
 example/test fixtures; rebuilding libc alone leaves stale linked programs.
@@ -300,13 +374,15 @@ Pin every third-party `.github/` action to a full 40-character SHA with its
 version in a trailing comment. Same-repo `./.github/...` references are the
 only exception. Never restore mutable tag or branch refs.
 
-Use short `Area: Purpose` commit/PR titles. PR descriptions have `## Why`,
-`## What changed` and `## Validation`. What changed opens by saying how the
-Why is resolved: what is true now and how. State what ran and what did not.
-Keep prose plain and descriptions short. Do not hard-wrap PR prose; wrap commit
-bodies at 72 columns except tables, code, generated text and URLs. Preserve
-human contributor authorship when rewriting history and verify it before
-force-pushing. Never credit AI tools in commits or PR descriptions.
+Use short `Area: Purpose` commit and PR titles that name the outcome.
+Use `## Purpose`, `## Approach`, and `## Validation` in PR descriptions.
+Explain what is changing in Kandelo and why it matters to users or
+maintainers. State the outcome this PR delivers, how the patch achieves
+it, and what checks ran or were skipped.
+Keep prose plain and descriptions short. Do not hard-wrap PR prose. Wrap
+commit bodies at 72 columns except tables, code, generated text and URLs.
+Preserve human contributor authorship when rewriting history and verify it
+before force-pushing. Never credit AI tools in commits or PR descriptions.
 
 Update authoritative reference docs for changed behavior. Do not promise
 support without implementation and evidence, or duplicate long policies
@@ -326,7 +402,7 @@ layer whose platform behavior is wrong.
 | `crates/shared/` | Shared ABI constants, syscall/interface definitions, host/kernel contract types |
 | `crates/fork-instrument/` | Wasm fork continuation instrumentation |
 | `abi/` | Committed ABI snapshot and generated ABI evidence |
-| `host/src/` | TypeScript host runtime shared by Node.js and browser |
+| `host/src/` | Node.js and browser adapters for the Wasm engine, transport, and platform I/O |
 | `host/test/` | Host/kernel runtime behavior tests |
 | `web-libs/` | Browser-independent reusable UI/session contracts |
 | `apps/browser-demos/` | Browser app, demo pages, app-local presentation helpers |

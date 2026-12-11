@@ -10,9 +10,10 @@ import { SHELL_LAZY_ARCHIVE_SPECS } from "../../images/vfs/scripts/shell-lazy-ar
 // the program leaves the shipped manual describing a different release, and
 // nothing notices: the page still renders, it is just wrong.
 //
-// coreutils-docs and lsof-docs are excluded by construction: they carry no
-// upstream archive (their pages come from the running binary and from an
-// in-repository source), so they declare a repository source instead.
+// coreutils-docs, lsof-docs, and proc-docs are excluded by construction:
+// they carry no upstream archive (their pages come from the running binary
+// or from an in-repository source), so they declare a repository source
+// instead.
 
 const repoRoot = resolve(import.meta.dirname, "../..");
 const registry = join(repoRoot, "packages/registry");
@@ -29,12 +30,12 @@ function archiveIdentity(pkg: string): [string, string, string] | null {
   return fields.length === 3 ? (fields as [string, string, string]) : null;
 }
 
-// A docs package whose source rides in a package of another name. npm is
-// node-browser-bundle's [source]; that package's version is the bundle's
-// own, so only the source archive (URL and SHA-256) is compared, and the
-// docs package's version must be the one in that URL.
+// These docs are bundled within the pinned Node archive. Their package
+// versions need not equal the enclosing source version; npm's build also
+// validates its declared version against deps/npm/package.json.
 const SOURCE_OWNERS: Record<string, string> = {
-  "npm-docs": "node-browser-bundle",
+  "npm-docs": "node-core-source",
+  "node-docs": "node-core-source",
 };
 
 const upstreamDocsPackages = readdirSync(registry)
@@ -56,9 +57,9 @@ describe("upstream man-page packages", () => {
     (docs) => {
       const sourceOwner = SOURCE_OWNERS[docs];
       if (sourceOwner !== undefined) {
-        const [version, url, sha256] = archiveIdentity(docs) ?? [];
+        const [, url, sha256] = archiveIdentity(docs) ?? [];
         expect(archiveIdentity(sourceOwner)?.slice(1)).toEqual([url, sha256]);
-        expect(url).toContain(`-${version}.`);
+        expect(url).toContain(`/node-v${archiveIdentity(sourceOwner)?.[0]}.tar.gz`);
         return;
       }
       const owner = docs.slice(0, -"-docs".length);
@@ -80,8 +81,13 @@ describe("upstream man-page packages", () => {
     expect(indexed).toEqual(shellDocs);
   });
 
-  it.each(upstreamDocsPackages)("%s is a shell lazy archive", (docs) => {
+  const retiredDesktopDocs = new Set(["dbus-docs", "labwc-docs"]);
+  it.each(upstreamDocsPackages)("%s has the expected shell archive policy", (docs) => {
     const spec = SHELL_LAZY_ARCHIVE_SPECS.find((s) => s.id === docs);
+    if (retiredDesktopDocs.has(docs)) {
+      expect(spec).toBeUndefined();
+      return;
+    }
     expect(spec).toMatchObject({
       dependency: docs,
       resolverPath: `programs/wasm32/${docs}.zip`,

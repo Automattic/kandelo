@@ -72,11 +72,44 @@ struct Lock {
   ~Lock() { if (device) SDL_UnlockAudioDevice(device); }
 };
 
-Decoder openVorbis(const std::string &path) {
+// stb_vorbis reads a FILE a byte at a time and seeks it while it probes the
+// stream length. Through stdio's default buffer (musl's BUFSIZ, 1 KiB, which
+// every fseek discards) that was one read syscall per KiB and one per seek:
+// starting SNKRX issued 54,460 reads and 6,497 seeks. A static source is
+// decoded from the whole file read in one block. A streaming source keeps
+// stdio's default buffer: with a 64 KiB buffer, the seeks of a stream's first
+// refill each re-read 64 KiB, and BYTEPATH's first steady frames came 2.5 s
+// later (measured December 2026).
+
+[[noreturn]] void vorbisError(const std::string &path, int error) {
+  throw std::runtime_error("cannot decode Ogg Vorbis file: " + path +
+                           " (decoder error " + std::to_string(error) + ")");
+}
+
+std::vector<unsigned char> readWholeFile(const std::string &path) {
+  std::unique_ptr<FILE, int (*)(FILE *)> file(fopen(path.c_str(), "rb"), fclose);
+  if (!file || fseek(file.get(), 0, SEEK_END) != 0)
+    throw std::runtime_error("cannot open audio file: " + path);
+  long size = ftell(file.get());
+  if (size < 0 || size > long(std::numeric_limits<int>::max()) || fseek(file.get(), 0, SEEK_SET) != 0)
+    throw std::runtime_error("cannot size audio file: " + path);
+  std::vector<unsigned char> bytes(static_cast<size_t>(size));
+  if (!bytes.empty() && fread(bytes.data(), 1, bytes.size(), file.get()) != bytes.size())
+    throw std::runtime_error("cannot read audio file: " + path);
+  return bytes;
+}
+
+Decoder openVorbisMemory(const std::vector<unsigned char> &bytes, const std::string &path) {
+  int error = 0;
+  Decoder decoder(stb_vorbis_open_memory(bytes.data(), int(bytes.size()), &error, nullptr));
+  if (!decoder) vorbisError(path, error);
+  return decoder;
+}
+
+Decoder openVorbisStream(const std::string &path) {
   int error = 0;
   Decoder decoder(stb_vorbis_open_filename(path.c_str(), &error, nullptr));
-  if (!decoder) throw std::runtime_error("cannot decode Ogg Vorbis file: " + path +
-                                         " (decoder error " + std::to_string(error) + ")");
+  if (!decoder) vorbisError(path, error);
   return decoder;
 }
 
@@ -89,8 +122,15 @@ Voice loadSource(const std::string &path, bool streaming) {
   if (!file) throw std::runtime_error("cannot open audio file: " + path);
   size_t count = fread(magic, 1, sizeof(magic), file);
   fclose(file);
+  // The whole file of a static Ogg source; it must outlive the decoder.
+  std::vector<unsigned char> bytes;
   if (count == 4 && std::memcmp(magic, "OggS", 4) == 0) {
-    source->decoder = openVorbis(path);
+    if (streaming) {
+      source->decoder = openVorbisStream(path);
+    } else {
+      bytes = readWholeFile(path);
+      source->decoder = openVorbisMemory(bytes, path);
+    }
     auto info = stb_vorbis_get_info(source->decoder.get());
     source->rate = int(info.sample_rate);
     source->channels = info.channels;

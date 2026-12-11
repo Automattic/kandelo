@@ -3,6 +3,9 @@ import { setInternalsOpen } from "./support/dock";
 import { expect, type Page } from "../playwright-test";
 import { gotoMachineOrSkip } from "./support/kandelo-machine";
 import { typePhysicalText } from "./support/physical-typing";
+import { terminalHistoryMatching } from "./support/terminal-history";
+import { kmsDisplaySettled, kmsGeometry, modePixels } from "./support/kms-geometry";
+import { armReplayCapture, markReplayCapture, recordingReplays } from "./support/kgpu-replay-capture";
 
 async function openInternals(page: Page) {
   await setInternalsOpen(page, true);
@@ -22,6 +25,20 @@ async function terminalText(page: Page): Promise<string> {
 test("Kandelo sdl2 demo (editor left + shader right, ESC quits)", async ({ page }) => {
   test.setTimeout(240_000);
 
+  await page.addInitScript(() => {
+    const keyRecords: Array<[number, number]> = [];
+    Object.assign(globalThis, { __candidateSdlKeys: keyRecords });
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (message: any, ...rest: any[]) {
+      const inputs = message?.type === "input_event_batch_inject" ? message.records
+        : message?.type === "input_event_inject" ? [message] : [];
+      for (const input of inputs) {
+        if (input.device === 0 && input.ev_type === 1) keyRecords.push([input.code, input.value]);
+      }
+      return Reflect.apply(post, this, [message, ...rest]);
+    };
+  });
+  await armReplayCapture(page);
   await gotoMachineOrSkip(page, "sdl2");
 
   await openInternals(page);
@@ -40,15 +57,30 @@ test("Kandelo sdl2 demo (editor left + shader right, ESC quits)", async ({ page 
   const surface = page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-surface").first();
   const canvas = surface.locator(".kmodeset-canvas").first();
   await expect(canvas).toBeVisible({ timeout: 30_000 });
-  const presents = async () => Number(await surface.getAttribute("data-kms-present-count"));
+  const kmsState = () => page.locator(".kmodeset-surface").evaluateAll(elements => ({
+    owner: Number(elements[0]?.getAttribute("data-kms-owner-pid")),
+    presents: Number(elements[0]?.getAttribute("data-kms-present-count")),
+  }));
   let firstPresent: number | undefined;
+  let firstPresentAt = 0;
   await expect.poll(async () => {
-    const currentOwner = Number(await surface.getAttribute("data-kms-owner-pid"));
-    const count = await presents();
-    if (!(currentOwner > 0 && count > 0)) return false;
-    firstPresent ??= count;
+    const { owner, presents: count } = await kmsState();
+    if (!(owner > 0 && count > 0)) return false;
+    if (firstPresent === undefined) { firstPresent = count; firstPresentAt = Date.now(); }
     return count > firstPresent;
   }, { timeout: 90_000, message: "actual KMS owner and advancing presented frames" }).toBe(true);
+  if (recordingReplays) {
+    // The replay ends on the playground's steady layout: the boot splash
+    // (SPLASH_MS, 2.6 s of the program's own clock from its first frame,
+    // programs/sdl2/main.c) has faded and the editor shows its mode badge.
+    // With capture on, Firefox drew the splash's last frames 3.5 s after
+    // the first present (the first re-recording), so wait 8 s and then
+    // for another 60 presents.
+    await page.waitForTimeout(Math.max(0, firstPresentAt + 8_000 - Date.now()));
+    const settled = (await kmsState()).presents;
+    await expect.poll(async () => (await kmsState()).presents, { timeout: 60_000 }).toBeGreaterThan(settled + 60);
+    await markReplayCapture(page, "sdl2-default-shader");
+  }
 
   /* Wait for the app's FIRST presented frame before sampling anything.
    * "running /usr/bin/sdl2" only means the process launched: between that and
@@ -137,10 +169,25 @@ test("Kandelo sdl2 demo (editor left + shader right, ESC quits)", async ({ page 
 
   /* ESC exits through the ordinary keyboard source. */
   await canvas.focus();
+  const presentBeforeExit = (await kmsState()).presents;
   await page.keyboard.press("Escape");
 
-  await expect(page.getByRole("button", { name: "Terminal", exact: true }))
-    .toHaveAttribute("aria-current", "true", { timeout: 30_000 });
+  try {
+    await expect(page.getByRole("button", { name: "Terminal", exact: true }))
+      .toHaveAttribute("aria-current", "true", { timeout: 30_000 });
+  } catch (error) {
+    const state = await page.evaluate(() => ({
+      keys: (globalThis as any).__candidateSdlKeys,
+      focused: document.activeElement?.className,
+      audio: document.querySelector("[data-audio-state]")?.getAttribute("data-audio-state"),
+    }));
+    await page.getByRole("button", { name: "Terminal", exact: true }).click();
+    await test.info().attach("sdl2-exit", {
+      body: JSON.stringify({ ...state, ...await kmsState(), presentBeforeExit, terminal: await terminalText(page) }),
+      contentType: "application/json",
+    });
+    throw error;
+  }
   await expect(canvas).toBeHidden();
   await expect.poll(() => page.evaluate(() => document.activeElement?.classList.contains("xterm-helper-textarea")))
     .toBe(true);
@@ -161,6 +208,44 @@ test("Kandelo sdl2 demo (editor left + shader right, ESC quits)", async ({ page 
   await expect
     .poll(() => terminalText(page), { timeout: 30_000 })
     .toMatch(/sdl2: OK frames=\d+ elapsed=\d+ ms exit=esc/);
+});
+
+// The maintainer's own case (slice 7 round 8): a person types an SDL
+// program's command in the terminal of a kgpu display machine (not a Wayland
+// session), and its keys arrive. The playground's launcher sets no
+// SDL_EVDEV_DEVICES, so SDL finds the keyboard through libudev
+// (/usr/lib/libudev.so.1, a lazy file the page fetches on first read). The
+// shell the first Escape hands back is ordinary, so the program starts
+// grouped through a display terminal, as the Freeciv relaunch case does.
+test("an SDL program started from the terminal reads its keys through udev", async ({ page }) => {
+  test.setTimeout(240_000);
+  await gotoMachineOrSkip(page, "sdl2");
+  const display = page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-surface").first();
+  const canvas = display.locator(".kmodeset-canvas").first();
+  const presents = async () => Number(await display.getAttribute("data-kms-present-count"));
+  const terminalButton = page.getByLabel("Computer views").getByRole("button", { name: "Terminal", exact: true });
+  await expect(canvas).toBeVisible({ timeout: 90_000 });
+  await expect.poll(presents, { timeout: 90_000 }).toBeGreaterThan(0);
+  const firstOwner = await display.getAttribute("data-kms-owner-pid");
+  await canvas.focus();
+  await page.keyboard.press("Escape");
+  await expect(terminalButton).toHaveAttribute("aria-current", "true", { timeout: 30_000 });
+  const terminal = page.locator(".kshell-terminal-slot:not([hidden]) .xterm-rows");
+  await expect.poll(() => terminal.innerText(), { timeout: 30_000 }).toMatch(/maker@[^:\s]+:[^\r\n]*\$\s*$/);
+
+  await page.keyboard.insertText("kandelo-page-terminal --display=kms /usr/bin/sdl2");
+  await page.keyboard.press("Enter");
+  await expect(canvas).toBeVisible({ timeout: 60_000 });
+  await expect.poll(() => display.getAttribute("data-kms-owner-pid"), { timeout: 60_000 }).not.toBe(firstOwner);
+  const started = await presents();
+  await expect.poll(presents, { timeout: 60_000 }).toBeGreaterThan(started);
+  await canvas.focus();
+  await page.keyboard.press("Escape");
+  await expect(terminalButton).toHaveAttribute("aria-current", "true", { timeout: 30_000 });
+  await expect.poll(() => terminal.innerText(), { timeout: 30_000 }).toMatch(/maker@[^:\s]+:[^\r\n]*\$\s*$/);
+  await page.keyboard.insertText('printf "TERMINAL_SDL2_EXIT=%s\\n" "$?"');
+  await page.keyboard.press("Enter");
+  await expect.poll(() => terminal.innerText()).toMatch(/^TERMINAL_SDL2_EXIT=0$/m);
 });
 
 test("KMS primary scanout stays opaque between shader page flips and vblank", async ({ page }) => {
@@ -213,45 +298,269 @@ test("KMS primary scanout stays opaque between shader page flips and vblank", as
   await expect(canvas).toBeHidden({ timeout: 30_000 });
 });
 
-test("SDL's default cursor uses the shared KMS cursor plane", async ({ page, browserName }) => {
+test("SDL's default cursor follows the pointer on the kgpu display", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "cursor plane acceptance targets Chromium");
   test.setTimeout(180_000);
   await gotoMachineOrSkip(page, "sdl2");
   const canvas = page.locator(".kmodeset-canvas").first();
   await expect(canvas).toBeVisible({ timeout: 90_000 });
   await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 90_000 });
-  const worker = page.workers().find(worker => /browser-kernel-worker-entry/.test(worker.url()));
-  expect(worker).toBeTruthy();
-  await worker!.evaluate(() => {
-    const proto = OffscreenCanvasRenderingContext2D.prototype;
-    const put = proto.putImageData;
-    // Parameters<> selects only the final overload. Preserve both actual
-    // call shapes, including the three-argument cursor upload, unchanged.
-    proto.putImageData = function (...args:
-      [ImageData, number, number] | [ImageData, number, number, number, number, number, number]) {
-      const image = args[0];
-      if (image.width <= 64 && image.height <= 64) {
-        let opaque = 0;
-        for (let i = 3; i < image.data.length; i += 4) if (image.data[i]) opaque++;
-        (globalThis as any).__kmsCursorProbe = { x: args[1], y: args[2], opaque };
+  // Display-path facts (Rust GPU slice 6 ruling H4): the sdl2 computer is a
+  // kgpu display machine, so the GPU worker's presenter draws the frame
+  // (label kgpu, not webgl2-gl) and composites SDL's cursor plane into it.
+  // There is no kernel-worker cursor canvas to probe; the cursor is
+  // observed in the sink canvas's own pixels at the pointer.
+  const scanout = page.getByText(/\d+×\d+ · \d+ flips/);
+  await expect(scanout).toContainText(/kgpu/i);
+  await expect(page.locator(".kmodeset-cursor")).toHaveCount(0);
+  const box = (await canvas.boundingBox())!;
+  /** The sink's pixels in a `size` x `size` CSS-pixel square whose top
+   * left is a page point. */
+  const square = (x: number, y: number, size: number) => canvas.evaluate((element: HTMLCanvasElement, at: number[]) => {
+    const rect = element.getBoundingClientRect();
+    const sx = element.width / rect.width, sy = element.height / rect.height;
+    const n = at[2]!;
+    const context = new OffscreenCanvas(n, n).getContext("2d")!;
+    context.drawImage(element, (at[0]! - rect.left) * sx, (at[1]! - rect.top) * sy, n * sx, n * sy, 0, 0, n, n);
+    return Array.from(context.getImageData(0, 0, n, n).data);
+  }, [x, y, size]);
+  const differing = (a: number[], b: number[]) => {
+    let count = 0;
+    for (let i = 0; i < a.length; i += 4) {
+      if (Math.max(Math.abs(a[i]! - b[i]!), Math.abs(a[i + 1]! - b[i + 1]!), Math.abs(a[i + 2]! - b[i + 2]!)) > 24) count++;
+    }
+    return count;
+  };
+  // The pointer's round trip goes through the published geometry both
+  // ways: the pane maps the page point to a mode pixel (kmsPointerGeometry),
+  // SDL draws its cursor's hotspot there, and the presenter maps it back
+  // into the frame. So the arrow's tip lands within about a pixel of the
+  // pointer (Task 4 review m3): a 3 x 3 square on the pointer gains cursor
+  // pixels, while one just up and left of it, outside an arrow whose body
+  // runs down and right of its tip, does not. Both are read from one
+  // 32 x 32 square centered on the pointer, with and without the cursor.
+  // The playground's shader keeps changing the background meanwhile, so
+  // only changed pixels in the arrow's own colors count: SDL's default
+  // cursor is a black outline around a white body.
+  /** The square's pixels that changed into black or white, as [x, y] from
+   * its top left. */
+  const changes = (a: number[], b: number[]) => {
+    const out: [number, number][] = [];
+    for (let i = 0; i < a.length; i += 4) {
+      const [r, g, bl] = [b[i]!, b[i + 1]!, b[i + 2]!];
+      const arrow = (r < 32 && g < 32 && bl < 32) || (r > 224 && g > 224 && bl > 224);
+      if (arrow && Math.max(Math.abs(a[i]! - r), Math.abs(a[i + 1]! - g), Math.abs(a[i + 2]! - bl)) > 24) {
+        out.push([(i / 4) % 32, Math.floor(i / 4 / 32)]);
       }
-      return Reflect.apply(put, this, args);
+    }
+    return out;
+  };
+  for (const point of [{ x: 180, y: 90 }, { x: 320, y: 160 }]) {
+    const at = { x: box.x + point.x, y: box.y + point.y };
+    const around = () => square(at.x - 16, at.y - 16, 32);
+    // Away from the point, then onto it: the cursor's pixels arrive there.
+    // The baseline is read only once the cursor is seen at the away point,
+    // so it holds no cursor pixels (Task 5 review m8): the shader keeps
+    // the background changing, so a stability poll cannot say so, but the
+    // arrow's tip arriving there can, and the cursor is in one place.
+    const away = { x: at.x + 120, y: at.y + 120 };
+    const aroundAway = () => square(away.x - 16, away.y - 16, 32);
+    const awayBefore = await aroundAway();
+    await page.mouse.move(away.x, away.y);
+    await expect.poll(async () => changes(awayBefore, await aroundAway())
+      .some(([x, y]) => Math.abs(x - 16) <= 1 && Math.abs(y - 16) <= 1), { timeout: 30_000 }).toBe(true);
+    const without = await around();
+    await page.mouse.move(at.x, at.y);
+    let moved: [number, number][] = [];
+    await expect.poll(async () => (moved = changes(without, await around()))
+      .some(([x, y]) => Math.abs(x - 16) <= 1 && Math.abs(y - 16) <= 1), { timeout: 30_000 }).toBe(true);
+    // The tip is the arrow's top-left point: nothing up or left of it.
+    expect(moved.filter(([x, y]) => x < 15 || y < 15), JSON.stringify(moved)).toEqual([]);
+    expect(moved.length, JSON.stringify(moved)).toBeGreaterThan(20);
+  }
+  await page.screenshot({ path: test.info().outputPath("sdl-kgpu-cursor.png"), scale: "css", clip: box });
+});
+
+// Play-through (Rust GPU slice 7 Task 6): a person cycles the shipped
+// shader presets with the audio on. Each image preset is compiled by
+// kandelo-gl's GLSL front end and drawn; each sound preset is rendered by
+// the GPU into the PCM the machine plays through /dev/dsp. Ctrl+L loads
+// the next preset of the active mode (programs/sdl2/main.c preset_cycle)
+// and logs "sdl2: preset load=NAME" after its recompile line.
+test("shader presets switch while the playground's audio plays", async ({ page }) => {
+  test.setTimeout(420_000);
+  await page.addInitScript(() => {
+    const Original = globalThis.AudioWorkletNode;
+    globalThis.AudioWorkletNode = class extends Original {
+      constructor(context: BaseAudioContext, name: string, options?: AudioWorkletNodeOptions) {
+        super(context, name, options);
+        if (name === "kandelo-pcm-output") {
+          const analyser = context.createAnalyser();
+          analyser.fftSize = 2048;
+          this.connect(analyser);
+          const probe = { context, peak: 0 };
+          (globalThis as any).__sdl2Audio = probe;
+          const samples = new Float32Array(analyser.fftSize);
+          setInterval(() => {
+            analyser.getFloatTimeDomainData(samples);
+            for (const sample of samples) probe.peak = Math.max(probe.peak, Math.abs(sample));
+          }, 16);
+        }
+      }
     };
   });
+  await gotoMachineOrSkip(page, "sdl2");
+  const canvas = page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-canvas").first();
+  await expect(canvas).toBeVisible({ timeout: 90_000 });
+  await expect(page.getByText(/Waiting for PAGE_FLIP on CRTC/)).toBeHidden({ timeout: 90_000 });
+  const audio = () => page.evaluate(() => {
+    const probe = (globalThis as any).__sdl2Audio;
+    return { state: probe?.context.state, peak: probe?.peak ?? 0 };
+  });
+  const resetPeak = () => page.evaluate(() => { const probe = (globalThis as any).__sdl2Audio; if (probe) probe.peak = 0; });
+  // A trusted click in the editor activates the machine's real AudioContext.
   const box = (await canvas.boundingBox())!;
-  await expect.poll(() => page.getByText(/\d+×\d+ · \d+ flips/).innerText())
-    .toMatch(/webgl2-gl/i);
-  const status = await page.getByText(/\d+×\d+ · \d+ flips/).innerText();
-  const [, width, height] = status.match(/(\d+)×(\d+)/)!;
-  for (const point of [{ x: 180, y: 90 }, { x: 320, y: 160 }]) {
-    await page.mouse.move(box.x + point.x, box.y + point.y);
-    const expected = { x: point.x * Number(width) / box.width,
-      y: point.y * Number(height) / box.height };
-    await expect.poll(async () => {
-      const cursor = await worker!.evaluate(() => (globalThis as any).__kmsCursorProbe);
-      return cursor && Math.abs(cursor.x - expected.x) <= 1 && Math.abs(cursor.y - expected.y) <= 1;
-    }).toBe(true);
-    expect((await worker!.evaluate(() => (globalThis as any).__kmsCursorProbe)).opaque).toBeGreaterThan(20);
+  await page.mouse.click(box.x + box.width * 0.25, box.y + box.height * 0.5);
+  await expect.poll(async () => (await audio()).state, { timeout: 30_000 }).toBe("running");
+  await expect.poll(async () => (await audio()).peak, { timeout: 30_000 }).toBeGreaterThan(0.01);
+  // Each load is paced by the program's own log (6b-8 review I5): it prints
+  // "sdl2: preset load=NAME" after the recompile line. The log goes to the
+  // machine's terminal, which is hidden while the display runs, so the case
+  // opens the Terminal view, reads the terminal history (scrollback
+  // included) until the loads so far appear in order, and returns to the
+  // display. The program keeps running meanwhile.
+  const views = page.getByLabel("Computer views");
+  const terminalSlot = page.locator(".kshell-terminal-slot:not([hidden])").first();
+  const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const logged: string[] = [];
+  const awaitLog = async (lines: string[]) => {
+    logged.push(...lines);
+    const sequence = new RegExp(logged.map(escape).join("[\\s\\S]*"));
+    // The display holds the pointer (the activation click put it in the
+    // canvas), so a pointer click on the dock lands on the canvas; the view
+    // buttons are pressed through their click event instead.
+    await views.getByRole("button", { name: "Terminal", exact: true }).dispatchEvent("click");
+    await expect.poll(async () => sequence.test(await terminalHistoryMatching(terminalSlot, sequence)),
+      { timeout: 120_000 }).toBe(true);
+    await views.getByRole("button", { name: "Graphics", exact: true }).dispatchEvent("click");
+    await kmsDisplaySettled(page);
+    await canvas.focus();
+  };
+  // The shader is drawn in the mode's right half; the editor fills the left.
+  // Samples are taken inside the right half, away from the divider and the
+  // hint line, through the published geometry.
+  const { mode } = await kmsGeometry(page);
+  const half = Math.floor(mode.width / 2);
+  const region = { x: half + Math.round(half * 0.1), y: Math.round(mode.height * 0.1),
+    width: Math.round(half * 0.8), height: Math.round(mode.height * 0.8) };
+  const shaderPane = () => modePixels(page, canvas, region.x, region.y, region.width, region.height);
+  // Frames of one preset differ pixel for pixel (the shaders animate, and
+  // audio_bars follows the synth: a first run measured a per-pixel mean
+  // difference of 38 within audio_bars against 27 across the switch), but a
+  // preset keeps its palette. The distance is between colour histograms
+  // (3 bits per channel), from 0 (same colours) to 1 (disjoint).
+  const histogram = (pixels: number[]) => {
+    const bins = new Float64Array(512);
+    for (let i = 0; i < pixels.length; i += 4) {
+      bins[((pixels[i]! >> 5) << 6) | ((pixels[i + 1]! >> 5) << 3) | (pixels[i + 2]! >> 5)]! += 1;
+    }
+    const total = pixels.length / 4;
+    return Array.from(bins, count => count / total);
+  };
+  const mean = (set: number[][]) => set[0]!.map((_, bin) => set.reduce((sum, h) => sum + h[bin]!, 0) / set.length);
+  const distance = (x: number[], y: number[]) => x.reduce((sum, value, index) => sum + Math.abs(value - y[index]!), 0) / 2;
+  // Six frames 200 ms apart, as histograms. A preset's colours over 1.2 s
+  // are the mean of its six; its own baseline is the distance between the
+  // means of its odd and even frames (motion within the preset), and a
+  // switch's difference the distance between the two presets' means.
+  const frames = async () => {
+    const out: number[][] = [];
+    for (let i = 0; i < 6; i++) {
+      if (i) await page.waitForTimeout(200);
+      out.push(histogram(await shaderPane()));
+    }
+    return out;
+  };
+  const within = (set: number[][]) => distance(mean(set.filter((_, i) => i % 2 === 0)), mean(set.filter((_, i) => i % 2 === 1)));
+  const across = (a: number[][], b: number[][]) => distance(mean(a), mean(b));
+  // Perturbation (KANDELO_SDL2_PERTURB_SAME_PRESET=<index>, 1 or 2): that
+  // switch reloads the current preset through the chooser (Ctrl+Shift+L,
+  // Enter), which logs a load and recompiles but draws the same shader.
+  // The case must then fail at that switch. Index 2 reloads plasma, whose
+  // palette cycles (9c review M8): the case must not take the cycling for
+  // a switch.
+  // An empty variable is unset (a wrapper that forwards it unset must not
+  // select switch 0).
+  const samePresetIndex = Number(process.env.KANDELO_SDL2_PERTURB_SAME_PRESET || "-1");
+  await canvas.focus();
+  let previous = await frames();
+  let current = "";
+  const switches: { preset: string; baselines: number[]; drift: number; gapMs: number; difference: number }[] = [];
+  // The time from a key press to the new preset's first sampled frame. A
+  // preset that changes on its own (plasma cycles its palette) drifts over
+  // that time, so each switch is compared against the current preset's
+  // own drift over at least as long: two sets of its frames that far apart.
+  const gapMs = 4_000;
+  // The image presets, in name order after the startup preset.
+  const imageNames = ["audio_bars", "plasma", "tunnelwisp"];
+  for (const [index, name] of imageNames.entries()) {
+    const reload = index === samePresetIndex;
+    const before = previous;
+    await page.waitForTimeout(gapMs);
+    previous = await frames();
+    const drift = across(before, previous);
+    const pressed = Date.now();
+    if (reload) {
+      await page.keyboard.press("Control+Shift+KeyL");
+      await page.keyboard.press("Enter");
+    } else {
+      await page.keyboard.press("Control+KeyL");
+    }
+    const loaded = reload ? current : name;
+    await awaitLog(["sdl2: editor recompile (real_failure=0)", `sdl2: preset load=${loaded}.frag`]);
+    const gap = Date.now() - pressed;
+    const next = await frames();
+    const baselines = [within(previous), within(next)];
+    const difference = across(previous, next);
+    switches.push({ preset: loaded, baselines, drift, gapMs: gap, difference });
+    console.log(`sdl2 preset switch: ${JSON.stringify(switches.at(-1))}`);
+    // Plasma cycles its palette (a baseline of 0.31 measured), so the margin
+    // is added to the baseline rather than multiplying it; and the drift
+    // must have been measured over a gap at least as long as the switch's
+    // (both are measured between the centres of two 1.2 s sets).
+    expect(gap, `the switch took longer than its drift window: ${JSON.stringify(switches)}`).toBeLessThanOrEqual(gapMs);
+    expect(difference, JSON.stringify(switches)).toBeGreaterThan(Math.max(...baselines, drift) + 0.15);
+    previous = next;
+    current = loaded;
   }
-  await page.screenshot({ path: test.info().outputPath("sdl-shared-kms-cursor.png"), scale: "css", clip: box });
+  // F2 shows the sound program in the editor; each sound preset then
+  // renders its PCM on the GPU before the program logs it, which takes
+  // seconds.
+  await page.keyboard.press("F2");
+  await awaitLog(["sdl2: edit-mode=sound"]);
+  // preset_cycle steps from the current preset's index, which switching
+  // modes keeps (programs/sdl2/main.c), so after the third image preset the
+  // sound cycle starts at the fourth sound preset and wraps through all five.
+  const soundNames = ["sine", "tunnelwisp", "chord", "fm_bell", "noise_sweep"];
+  for (const name of soundNames) {
+    await page.keyboard.press("Control+KeyL");
+    await awaitLog(["sdl2: sound recompile via preset (real_failure=0)", `sdl2: preset load=${name}.frag`]);
+  }
+  // One audio check, not one per sound preset: the PCM never stops (a
+  // looping synth with no sound program, a looping preset after a load, and
+  // the last good program after a failed recompile; programs/sdl2/audio.c
+  // and main.c), so a peak cannot tell one preset's sound from another's.
+  // The terminal log is what shows each preset compiled.
+  await resetPeak();
+  await expect.poll(async () => (await audio()).peak, { timeout: 30_000 }).toBeGreaterThan(0.01);
+  await page.screenshot({ path: test.info().outputPath("sdl2-presets.png"), scale: "css" });
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "Terminal", exact: true }))
+    .toHaveAttribute("aria-current", "true", { timeout: 30_000 });
+  await expect.poll(() => terminalText(page), { timeout: 30_000 })
+    .toMatch(/sdl2: OK frames=\d+ elapsed=\d+ ms exit=esc/);
+  // The whole ordered log once more, after the program has quit.
+  const transcript = await terminalHistoryMatching(terminalSlot, /sdl2: SDL_Init OK/);
+  expect(transcript, transcript).toMatch(new RegExp(logged.map(escape).join("[\\s\\S]*")));
+  expect(transcript, transcript).not.toMatch(/real_failure=1/);
 });

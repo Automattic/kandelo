@@ -1,4 +1,5 @@
-import { expect, test, type BrowserContext, type Page } from "../playwright-test";
+import { expect, type BrowserContext, type Page } from "../playwright-test";
+import { test } from "./support/persistent-page";
 import { cp, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
@@ -145,184 +146,152 @@ test.describe.serial("real scoped production deployments", () => {
     await rm(fixtureRoot, { force: true, recursive: true });
   });
 
-  test("keeps real sibling shells, workers, VFS groups, and restart state isolated", async ({ browser, browserName }) => {
-    const context = await browser.newContext();
-    try {
-      const pageA = await context.newPage();
-      const pageB = await context.newPage();
-      await pageA.goto(`${server.origin}/a/`, { waitUntil: "domcontentloaded" });
-      await pageB.goto(`${server.origin}/candidate-b/`, { waitUntil: "domcontentloaded" });
-      await Promise.all([waitForShell(pageA), waitForShell(pageB)]);
+  test("keeps real sibling shells, workers, VFS groups, and restart state isolated", async ({ context, browserName }) => {
+    const pageA = await context.newPage();
+    const pageB = await context.newPage();
+    await pageA.goto(`${server.origin}/a/`, { waitUntil: "domcontentloaded" });
+    await pageB.goto(`${server.origin}/candidate-b/`, { waitUntil: "domcontentloaded" });
+    await Promise.all([waitForShell(pageA), waitForShell(pageB)]);
 
-      await seedUnrelatedCache(pageA);
-      await expect(scopes(pageA)).resolves.toEqual({
-        controller: `${server.origin}/a/service-worker.js`,
-        registration: `${server.origin}/a/`,
-        rootRegistration: null,
-      });
-      await expect(scopes(pageB)).resolves.toEqual({
+    await seedUnrelatedCache(pageA);
+    await expect(scopes(pageA)).resolves.toEqual({
+      controller: `${server.origin}/a/service-worker.js`,
+      registration: `${server.origin}/a/`,
+      rootRegistration: null,
+    });
+    await expect(scopes(pageB)).resolves.toEqual({
+      controller: `${server.origin}/candidate-b/service-worker.js`,
+      registration: `${server.origin}/candidate-b/`,
+      rootRegistration: null,
+    });
+
+    server.clearRequests(); await runVimVersion(pageA); assertOnlyGroupRequests(server, "/a/");
+    server.clearRequests(); await runVimVersion(pageB); assertOnlyGroupRequests(server, "/candidate-b/");
+    await expect(cacheNames(pageA)).resolves.toEqual(expect.arrayContaining([
+      CACHE_A, CACHE_B, lazyCacheA, lazyCacheB, "unrelated-site-cache",
+    ]));
+    expect(await cachePaths(pageA, lazyCacheA)).toEqual(expect.arrayContaining([expect.stringMatching(/^\/a\/vfs-groups\//)]));
+    expect(await cachePaths(pageA, lazyCacheA)).not.toEqual(expect.arrayContaining([expect.stringMatching(/^\/candidate-b\//)]));
+    expect(await cachePaths(pageB, lazyCacheB)).toEqual(expect.arrayContaining([expect.stringMatching(/^\/candidate-b\/vfs-groups\//)]));
+    expect(await cachePaths(pageB, lazyCacheB)).not.toEqual(expect.arrayContaining([expect.stringMatching(/^\/a\//)]));
+    const corrupted = await corruptCachedVimArchive(pageA);
+    expect(corrupted.original).toEqual(vimArchiveIdentity);
+    expect(corrupted.corrupt.bytes).toBe(vimArchiveIdentity.bytes);
+    expect(corrupted.corrupt.sha256).not.toBe(vimArchiveIdentity.sha256);
+    await pageA.reload({ waitUntil: "domcontentloaded" });
+    await waitForShell(pageA);
+    expect((await cachedVimEntry(pageA)).response.body).toEqual(corrupted.corrupt);
+    // Rust must reject the corrupt response before the guest can use it.
+    server.clearRequests();
+    const firstCorruptAttempt = await runCorruptVimProbe(pageA);
+    expect(firstCorruptAttempt).toMatchObject({ exitCode: 0 });
+    expect(firstCorruptAttempt.output).toContain(
+      "bash: line 1: /usr/bin/vim: I/O error",
+    );
+    expect(firstCorruptAttempt.output).toContain("VIM_CORRUPT_REJECTED");
+    expect(firstCorruptAttempt.output).not.toContain("VIM_CORRUPT_MATERIALIZED");
+
+    // Later reads can repair this scope's cache from the real static server.
+    await runVimVersion(pageA);
+    expect((await cachedVimEntry(pageA)).response.body).toEqual(vimArchiveIdentity);
+    expect(server.requests().some(request => request.pathname.endsWith("/vim.zip"))).toBe(true);
+    assertOnlyGroupRequests(server, "/a/");
+
+    const bridge = await installBridgeAuthority(pageB);
+    expect(bridge).toEqual({
+      type: "bridge-ready",
+      name: expect.stringMatching(/^[a-z]+-[a-z]+-[a-z]+$/),
+      appPrefix: `/candidate-b/computer/${bridge.name}/`,
+    });
+    const missingCache = "scoped-deployment-observation-must-not-create";
+    await expect(readCacheSnapshot(pageB, missingCache, false)).rejects.toThrow(
+      `cache ${missingCache} does not exist`,
+    );
+    expect(await cacheNames(pageB)).not.toContain(missingCache);
+    const candidateBeforeRestart = await durableSnapshot(pageB);
+    expect(candidateBeforeRestart).toMatchObject({
+      serviceWorker: {
         controller: `${server.origin}/candidate-b/service-worker.js`,
         registration: `${server.origin}/candidate-b/`,
-        rootRegistration: null,
-      });
-
-      server.clearRequests(); await runVimVersion(pageA); assertOnlyGroupRequests(server, "/a/");
-      server.clearRequests(); await runVimVersion(pageB); assertOnlyGroupRequests(server, "/candidate-b/");
-      await expect(cacheNames(pageA)).resolves.toEqual(expect.arrayContaining([
-        CACHE_A, CACHE_B, lazyCacheA, lazyCacheB, "unrelated-site-cache",
-      ]));
-      expect(await cachePaths(pageA, lazyCacheA)).toEqual(expect.arrayContaining([expect.stringMatching(/^\/a\/vfs-groups\//)]));
-      expect(await cachePaths(pageA, lazyCacheA)).not.toEqual(expect.arrayContaining([expect.stringMatching(/^\/candidate-b\//)]));
-      expect(await cachePaths(pageB, lazyCacheB)).toEqual(expect.arrayContaining([expect.stringMatching(/^\/candidate-b\/vfs-groups\//)]));
-      expect(await cachePaths(pageB, lazyCacheB)).not.toEqual(expect.arrayContaining([expect.stringMatching(/^\/a\//)]));
-      const corrupted = await corruptCachedVimArchive(pageA);
-      expect(corrupted.original).toEqual(vimArchiveIdentity);
-      expect(corrupted.corrupt.bytes).toBe(vimArchiveIdentity.bytes);
-      expect(corrupted.corrupt.sha256).not.toBe(vimArchiveIdentity.sha256);
-      await pageA.reload({ waitUntil: "domcontentloaded" });
-      await waitForShell(pageA);
-      const corruptCacheBefore = await cachedVimEntry(pageA);
-      // Rust reports integrity rejection through the guest's EIO path. The
-      // legacy TypeScript decoder's SHA console message is not that contract:
-      // assert both real executions fail and preserve the exact corrupt cache.
-      server.clearRequests();
-      const firstCorruptAttempt = await runCorruptVimProbe(pageA);
-      expect(firstCorruptAttempt).toMatchObject({ exitCode: 0 });
-      expect(firstCorruptAttempt.output).toContain(
-        "bash: line 1: /usr/bin/vim: I/O error",
-      );
-      expect(firstCorruptAttempt.output).toContain("VIM_CORRUPT_REJECTED");
-      expect(firstCorruptAttempt.output).not.toContain("VIM_CORRUPT_MATERIALIZED");
-      expect(await cachedVimEntry(pageA)).toEqual(corruptCacheBefore);
-
-      const secondCorruptAttempt = await runCorruptVimProbe(pageA);
-      expect(secondCorruptAttempt).toMatchObject({ exitCode: 0 });
-      expect(secondCorruptAttempt.output).toContain(
-        "bash: line 1: /usr/bin/vim: I/O error",
-      );
-      expect(secondCorruptAttempt.output).toContain("VIM_CORRUPT_REJECTED");
-      expect(secondCorruptAttempt.output).not.toContain("VIM_CORRUPT_MATERIALIZED");
-      expect(await cachedVimEntry(pageA)).toEqual(corruptCacheBefore);
-      expect(server.requests().filter((request) =>
-        request.pathname.endsWith("/vim.zip")
-      )).toEqual([]);
-
-      const bridge = await installBridgeAuthority(pageB);
-      expect(bridge).toEqual({
-        type: "bridge-ready",
-        name: expect.stringMatching(/^[a-z]+-[a-z]+-[a-z]+$/),
-        appPrefix: `/candidate-b/computer/${bridge.name}/`,
-      });
-      const missingCache = "scoped-deployment-observation-must-not-create";
-      await expect(readCacheSnapshot(pageB, missingCache, false)).rejects.toThrow(
-        `cache ${missingCache} does not exist`,
-      );
-      expect(await cacheNames(pageB)).not.toContain(missingCache);
-      const candidateBeforeRestart = await durableSnapshot(pageB);
-      expect(candidateBeforeRestart).toMatchObject({
-        serviceWorker: {
-          controller: `${server.origin}/candidate-b/service-worker.js`,
-          registration: `${server.origin}/candidate-b/`,
+      },
+      bridgeCache: { name: CACHE_B, entries: expect.any(Array) },
+      lazyCache: { name: lazyCacheB, entries: expect.any(Array) },
+      retrySessionKeys: expect.any(Array),
+      unrelatedCache: {
+        name: "unrelated-site-cache",
+        entries: expect.any(Array),
+      },
+    });
+    expect(candidateBeforeRestart.bridgeCache.entries).toHaveLength(1);
+    assertBridgeAuthority(candidateBeforeRestart.bridgeCache, server.origin, bridge);
+    expect(candidateBeforeRestart.lazyCache.entries.length).toBeGreaterThan(0);
+    expect(candidateBeforeRestart.lazyCache.entries.some((entry) =>
+      new URL(entry.request.url).pathname.endsWith("/vim.zip")
+    )).toBe(true);
+    expect(candidateBeforeRestart.lazyCache.entries.every((entry) =>
+      new URL(entry.request.url).pathname.startsWith("/candidate-b/vfs-groups/")
+    )).toBe(true);
+    expect(candidateBeforeRestart.retrySessionKeys.every((entry) =>
+      entry.key.startsWith(STORAGE_B_PREFIX)
+    )).toBe(true);
+    expect(candidateBeforeRestart.unrelatedCache.entries).toMatchObject([{
+      response: {
+        body: {
+          bytes: 4,
+          exactBytes: [115, 101, 101, 100],
         },
-        bridgeCache: { name: CACHE_B, entries: expect.any(Array) },
-        lazyCache: { name: lazyCacheB, entries: expect.any(Array) },
-        retrySessionKeys: expect.any(Array),
-        unrelatedCache: {
-          name: "unrelated-site-cache",
-          entries: expect.any(Array),
-        },
-      });
-      expect(candidateBeforeRestart.bridgeCache.entries).toHaveLength(1);
-      assertBridgeAuthority(candidateBeforeRestart.bridgeCache, server.origin, bridge);
-      expect(candidateBeforeRestart.lazyCache.entries.length).toBeGreaterThan(0);
-      expect(candidateBeforeRestart.lazyCache.entries.some((entry) =>
-        new URL(entry.request.url).pathname.endsWith("/vim.zip")
-      )).toBe(true);
-      expect(candidateBeforeRestart.lazyCache.entries.every((entry) =>
-        new URL(entry.request.url).pathname.startsWith("/candidate-b/vfs-groups/")
-      )).toBe(true);
-      expect(candidateBeforeRestart.retrySessionKeys.every((entry) =>
-        entry.key.startsWith(STORAGE_B_PREFIX)
-      )).toBe(true);
-      expect(candidateBeforeRestart.unrelatedCache.entries).toMatchObject([{
-        response: {
-          body: {
-            bytes: 4,
-            exactBytes: [115, 101, 101, 100],
-          },
-        },
-      }]);
-      if (browserName === "chromium") {
-        await stopWorker(context, pageA, `${server.origin}/a/service-worker.js`);
-      } else {
-        // Only Chromium exposes a hard-stop API. A real script update also
-        // replaces the worker realm without disrupting the sibling scope.
-        await replaceScopedWorker(pageA, "restart");
-      }
-      await pageA.reload({ waitUntil: "domcontentloaded" });
-      await waitForShell(pageA);
-      await runTerminalCommand(pageA, "printf restart-a-ok", "restart-a-ok");
-      await runTerminalCommand(pageB, "printf restart-b-ok", "restart-b-ok");
-      await expect(durableSnapshot(pageB)).resolves.toEqual(candidateBeforeRestart);
-
-      const candidateBeforeUpdate = await durableSnapshot(pageB);
-      await replaceScopedWorker(pageA, "update");
-      await pageA.reload({ waitUntil: "domcontentloaded" });
-      await waitForShell(pageA);
-      await runTerminalCommand(pageA, "printf update-a-ok", "update-a-ok");
-      await runTerminalCommand(pageB, "printf update-b-ok", "update-b-ok");
-      await expect(durableSnapshot(pageB)).resolves.toEqual(candidateBeforeUpdate);
-
-      await server.replaceRoot("a", join(fixtureRoot, "a-relocated"));
-      const relocated = await context.newPage();
-      await relocated.goto(`${server.origin}/a/`, { waitUntil: "domcontentloaded" });
-      await waitForShell(relocated);
-      server.clearRequests();
-      await runVimVersion(relocated);
-      expect(server.requests().filter((request) => request.pathname.includes("manifest.json") || request.pathname.includes("vim.zip")))
-        .toEqual(expect.arrayContaining([
-          expect.objectContaining({ pathname: expect.stringMatching(/^\/a\/nested\/release-2\//) }),
-        ]));
-    } finally {
-      await context.close();
+      },
+    }]);
+    if (browserName === "chromium") {
+      await stopWorker(context, pageA, `${server.origin}/a/service-worker.js`);
+    } else {
+      // Only Chromium exposes a hard-stop API. A real script update also
+      // replaces the worker realm without disrupting the sibling scope.
+      await replaceScopedWorker(pageA, "restart");
     }
+    await pageA.reload({ waitUntil: "domcontentloaded" });
+    await waitForShell(pageA);
+    await runTerminalCommand(pageA, "printf restart-a-ok", "restart-a-ok");
+    await runTerminalCommand(pageB, "printf restart-b-ok", "restart-b-ok");
+    await expect(durableSnapshot(pageB)).resolves.toEqual(candidateBeforeRestart);
+
+    const candidateBeforeUpdate = await durableSnapshot(pageB);
+    await replaceScopedWorker(pageA, "update");
+    await pageA.reload({ waitUntil: "domcontentloaded" });
+    await waitForShell(pageA);
+    await runTerminalCommand(pageA, "printf update-a-ok", "update-a-ok");
+    await runTerminalCommand(pageB, "printf update-b-ok", "update-b-ok");
+    await expect(durableSnapshot(pageB)).resolves.toEqual(candidateBeforeUpdate);
+
+    await server.replaceRoot("a", join(fixtureRoot, "a-relocated"));
+    const relocated = await context.newPage();
+    await relocated.goto(`${server.origin}/a/`, { waitUntil: "domcontentloaded" });
+    await waitForShell(relocated);
+    server.clearRequests();
+    await runVimVersion(relocated);
+    expect(server.requests().filter((request) => request.pathname.includes("manifest.json") || request.pathname.includes("vim.zip")))
+      .toEqual(expect.arrayContaining([
+        expect.objectContaining({ pathname: expect.stringMatching(/^\/a\/nested\/release-2\//) }),
+      ]));
   });
 
-  test("boots a Pages product from authenticated OPFS staging under experimental persistence", async ({ playwright, browserName }, testInfo) => {
+  test("boots a Pages product from authenticated OPFS staging under experimental persistence", async ({ context }) => {
     test.setTimeout(5 * 60_000);
-    const projectUse = testInfo.project.use as {
-      channel?: string;
-      launchOptions?: Record<string, unknown>;
-      proxy?: Record<string, unknown>;
-      extraHTTPHeaders?: Record<string, string>;
-    };
-    const userDataDir = await mkdtemp(join(tmpdir(), "kandelo-pages-persistence-"));
-    const context = await playwright[browserName].launchPersistentContext(userDataDir, {
-      channel: projectUse.channel,
-      proxy: projectUse.proxy as never,
-      extraHTTPHeaders: projectUse.extraHTTPHeaders,
-      ...(projectUse.launchOptions ?? {}),
+    await context.addInitScript(() => { window.confirm = () => true; });
+    const page = context.pages()[0] ?? await context.newPage();
+    const url = `${server.origin}/a/?experimentalPersistence=pages-${crypto.randomUUID()}`;
+    await page.goto(url, { waitUntil: "domcontentloaded" });
+    await waitForShell(page);
+    const first = await page.evaluate(async () => {
+      const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
+      const names: string[] = [];
+      for await (const name of directory.keys()) names.push(name);
+      return names;
     });
-    try {
-      await context.addInitScript(() => { window.confirm = () => true; });
-      const page = context.pages()[0] ?? await context.newPage();
-      const url = `${server.origin}/a/?experimentalPersistence=pages-${crypto.randomUUID()}`;
-      await page.goto(url, { waitUntil: "domcontentloaded" });
-      await waitForShell(page);
-      const first = await page.evaluate(async () => {
-        const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
-        const names: string[] = [];
-        for await (const name of directory.keys()) names.push(name);
-        return names;
-      });
-      expect(first).toContainEqual(expect.stringMatching(/\.base\.json$/));
-      expect(first.some((name) => name.startsWith("source-"))).toBe(false);
-      await page.reload({ waitUntil: "domcontentloaded" });
-      await waitForShell(page);
-    } finally {
-      await context.close();
-      await rm(userDataDir, { force: true, recursive: true });
-    }
+    expect(first).toContainEqual(expect.stringMatching(/\.base\.json$/));
+    expect(first.some((name) => name.startsWith("source-"))).toBe(false);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await waitForShell(page);
   });
 });
 

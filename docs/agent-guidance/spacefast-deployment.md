@@ -43,6 +43,11 @@ prepared bundle instead of rebuilding it unnecessarily. `--dry-run` prepares
 and runs the CLI's local publish checks. `--publish` prepares and updates the
 selected live Space. No flag installs tools, signs in or changes access.
 
+`--usage-stats` additionally enables anonymous usage counting through a
+`/usage-stats` JavaScript Function backed by the Space's database; it is
+off by default. Spacefast no longer runs PHP Functions, so new Spacefast
+endpoints must be JavaScript Functions. See [`apps/usage-stats`](../../apps/usage-stats/README.md).
+
 The script builds at `/` with `/cors-proxy?url=` and `/signalling`, packages
 only the generated static directory, and automatically approves the selected
 origin. Repeat `--allow-referer` for additional approved app origins. The
@@ -64,10 +69,13 @@ setup are separate operator decisions, not script fallbacks.
 
 ## Platform contracts
 
-Spacefast supplies `env.DB` and the native PHP database. Tables initialize
-on first use. The PHP session Function verifies platform identity and signs
-a quota credential; the worker checks it before fetching upstream. Publish
-the updated frontend, worker and PHP bridge together. Private Spaces require
+Spacefast supplies `env.DB`. Tables initialize on first use. Spacefast no
+longer runs PHP Functions, so every Spacefast endpoint is a JavaScript
+Function. The `/cors-proxy-session` Function signs a quota credential, keyed
+to the visitor's network when Spacefast supplies a trusted
+`cf-connecting-ip` and per browser otherwise; the worker checks the
+credential before fetching upstream. Publish the updated frontend, worker and
+session route together. Private Spaces require
 both clients to have access. Do not clear data, widen access or disable
 limiting to make a failed check appear successful.
 

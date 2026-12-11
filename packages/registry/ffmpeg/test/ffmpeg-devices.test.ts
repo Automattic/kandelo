@@ -1,22 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { ffmpegProgram, fixture, run } from "./ffmpeg-support";
 
-// ffplay video on the Node host (design §6.3): there is no GL there and
-// SDL2's KMSDRM backend has no window framebuffer, so no SDL renderer can
-// present. ffplay reports it and exits as upstream does, with status 0.
-// Documented in docs/browser-support.md ("SDL rendering needs GL").
-const NODE_FFPLAY_VIDEO_EXPECTATION = {
-  status: 0,
-  // SDL2 tries its Wayland video backend first; with no compositor on the
-  // Node host, libwayland-client reports the missing XDG_RUNTIME_DIR and SDL
-  // falls back to KMSDRM. EGL rejects that host before SDL creates a window.
-  // On quit SDL sets the CRTC back to the framebuffer it found there. None
-  // was scanning out, so that SETCRTC fails with ENOENT, as on Linux.
-  err: "error: XDG_RUNTIME_DIR is invalid or not set in the environment.\n" +
-    "eglInitialize: no GLES renderer is available on this host\n" +
-    "ERROR: Could not restore CRTC\n" +
-    "Failed to create window: Can't load EGL/GL library on window creation.",
-};
+// ffplay video run ordinary (not in a memory group) on the Node host: ffplay
+// links kandelo-gl, whose GPU serves only memory-group programs, so EGL
+// refuses before SDL creates a window. ffplay reports it and exits as
+// upstream does, with status 0. Documented in docs/browser-support.md ("SDL
+// rendering needs the kgpu GPU, which only a display machine provides").
+// SDL2 tries its Wayland video backend first; with no compositor on the
+// Node host, libwayland-client reports the missing XDG_RUNTIME_DIR and SDL
+// falls back to KMSDRM.
 
 const ffmpeg = ffmpegProgram("ffmpeg");
 const ffplay = ffmpegProgram("ffplay");
@@ -51,6 +43,11 @@ describe.skipIf(!ffmpeg || !ffplay)("ffmpeg devices and ffplay (Node host)", () 
   it("ffplay video on Node follows the documented boundary", async () => {
     const r = await run(ffplay!, ["ffplay", "-v", "error", "-autoexit", clip],
       { timeout: 60_000, env: ["SDL_AUDIODRIVER=dsp"] });
-    expect({ status: r.exitCode, err: r.stderr.trim() }).toEqual(NODE_FFPLAY_VIDEO_EXPECTATION);
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(r.stderr).toContain("error: XDG_RUNTIME_DIR is invalid or not set in the environment.\n");
+    expect(r.stderr).toContain("kandelo-gl: eglInitialize: the GPU serves only memory-group programs");
+    // One driver diagnostic, as love-audio.test.ts pins for LÖVE.
+    expect(r.stderr.match(/^kandelo-gl: /gm)).toHaveLength(1);
+    expect(r.stderr).toContain("Failed to create window: Can't load EGL/GL library on window creation.");
   }, 90_000);
 });

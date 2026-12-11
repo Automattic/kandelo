@@ -13,8 +13,9 @@
 # The SDK driver is the build machine's driver (crates/kandelo-cc) compiled
 # for Kandelo and wasm-opt is the Binaryen release the build machine uses, so
 # a program compiled inside Kandelo goes through the same compiler, linker and
-# post-link jobs it would on the build machine. The fork instrumenter is not
-# in the archive yet: it does not build for Kandelo (see docs/sdk-guide.md).
+# post-link jobs it would on the build machine. The guest driver prepares
+# plugins and their hosts at link time. The standalone fork tool has its
+# own package (see docs/sdk-guide.md).
 #
 # Usage:
 #   build-kandelo-sdk-zip.sh <clang-dir> <libcxx-dir> <kandelo-cc-dir> \
@@ -168,7 +169,7 @@ cp -RL "$LIBCXX_DIR/include/c++/v1" "$STAGING/lib/kandelo/wasm32posix/sysroot/in
 # --- lib/kandelo/wasm32posix/glue — the glue sources AND their headers. The SDK driver
 # compiles the glue into every executable it links (the same way it does on
 # the build machine), and channel_syscall.c #includes abi_constants.h (plus
-# gl_abi.h / syscall_imports.h), so the headers ship alongside the .c files.
+# syscall_imports.h), so the headers ship alongside the .c files.
 mkdir -p "$STAGING/lib/kandelo/wasm32posix/glue"
 cp -RL "$REPO_ROOT/libc/glue/." "$STAGING/lib/kandelo/wasm32posix/glue/"
 
@@ -181,7 +182,7 @@ chmod 755 "$STAGING/bin/kandelo-cc" "$STAGING/bin/wasm-opt"
 for tool in cc c++ ar ranlib nm strip configure pkg-config; do
     ln -s kandelo-cc "$STAGING/bin/wasm32posix-$tool"
 done
-for name in cc c89 c99 c++; do
+for name in cc c89 c99 c++ clang clang++; do
     ln -s kandelo-cc "$STAGING/bin/$name"
 done
 # ld is WebAssembly's linker, wasm-ld. Native configure scripts look for an

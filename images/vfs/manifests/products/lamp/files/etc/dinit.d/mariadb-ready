@@ -1,0 +1,5 @@
+type = scripted
+command = /bin/sh /usr/libexec/kandelo/mariadb-ready
+env-file = /etc/dinit.d/env
+depends-on = mariadb
+restart = false

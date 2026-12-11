@@ -27,14 +27,9 @@ INCLUDE_EXPECTED_FAIL=(
 
 BASIC_EXPECTED_FAIL=(
     "devctl/posix_devctl"                                 # device control (Sortix/2024, not in musl)
-    "pthread/pthread_attr_setinheritsched"                # priority scheduling not supported. Observed
-                                                          # 2026-09-30: the test HANGS (no output, killed at
-                                                          # XFAIL_TIMEOUT) instead of failing with an error;
-                                                          # unexplained, a candidate defect in pthread_create
-                                                          # with PTHREAD_EXPLICIT_SCHED
-    "pthread/pthread_getcpuclockid"                       # encoded per-thread CPU clocks are not yet
-                                                          # recognized by clock_gettime (EINVAL)
+    "pthread/pthread_setcanceltype"                       # Wasm cannot preempt a CPU-only guest thread
     "syslog/closelog" "syslog/syslog"                    # no /dev/log receiver; keep that boundary visible
+    "sys_mman/mprotect"                                  # Wasm cannot revoke write access to linear memory
     "unistd/fpathconf" "unistd/pathconf"                  # _PC_FILESIZEBITS is truthfully indeterminate until
                                                           # the selected VFS backend can prove a bit width
     "strings/ffsll"                                       # wasm32 test bug (long vs long long)
@@ -93,10 +88,10 @@ xfail_expected_reason() {
     case "$1" in
         include/devctl/*) echo "outcome:missing_header" ;;
         basic/devctl/posix_devctl) echo "build:wasm not found" ;;
-        basic/pthread/pthread_attr_setinheritsched) echo "timeout" ;;
-        basic/pthread/pthread_getcpuclockid) echo "output:clock_gettime self cpu clock: EINVAL" ;;
+        basic/pthread/pthread_setcanceltype) echo 'output:^CPU loop returned after asynchronous cancellation request$' ;;
         basic/syslog/closelog) echo "output:openlog: ENOENT" ;;
         basic/syslog/syslog) echo "output:syslog: EDESTADDRREQ" ;;
+        basic/sys_mman/mprotect) echo 'output:^mprotect: ENOTSUP$' ;;
         basic/unistd/fpathconf|basic/unistd/pathconf) echo "output:_PC_FILESIZEBITS" ;;
         basic/strings/ffsll) echo "output:ffsll\(.*\) gave" ;;
         udp/connect-wan-send-reconnect-loopback-send) echo "output:first send: EHOSTUNREACH" ;;
@@ -211,5 +206,13 @@ suite_capability_cflags() {
     case "$1" in
         udp) echo "-D__sortix__" ;;
         *)   echo "" ;;
+    esac
+}
+
+# Exercise the opt-in implementation so this test checks the reported
+# protection limit after a real call. The default SDK link policy is unchanged.
+sortix_runtime_link_flags() {
+    case "$1/$2" in
+        basic/sys_mman/mprotect) echo "-lkandelo-mprotect" ;;
     esac
 }

@@ -21,10 +21,12 @@ import { runCentralizedProgram } from "../../../../host/test/centralized-test-he
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const packageBuild = join(__dirname, "../bin/node.wasm");
 const nodeWasm =
-  tryResolveBinary("programs/spidermonkey-node.wasm") ??
+  tryResolveBinary("programs/spidermonkey-node/spidermonkey-node.wasm") ??
   (existsSync(packageBuild) ? packageBuild : null);
 const npmDist = join(__dirname, "../../../../packages/registry/npm/dist");
 const hasNpm = existsSync(join(npmDist, "lib/cli.js"));
+const nodeVersion = readFileSync(join(__dirname, "../../node-core-source/package.toml"), "utf8")
+  .match(/^version = "([^"]+)"/m)![1];
 
 const DEFAULT_TIMEOUT = process.env.CI ? 120_000 : 20_000;
 const DEFAULT_TEST_TIMEOUT = DEFAULT_TIMEOUT + 30_000;
@@ -342,7 +344,7 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     );
 
     expect(result.exitCode).toBe(0);
-    expect(result.stdout.trim()).toBe("hello wasm32 linux v22.0.0");
+    expect(result.stdout.trim()).toBe(`hello wasm32 kandelo v${nodeVersion}`);
   }, DEFAULT_TEST_TIMEOUT);
 
   it("prints the Node compatibility version", async () => {
@@ -353,7 +355,7 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     });
 
     expect(result.exitCode).toBe(0);
-    expect(result.stdout.trim()).toBe("v22.0.0");
+    expect(result.stdout.trim()).toBe(`v${nodeVersion}`);
   }, DEFAULT_TEST_TIMEOUT);
 
   it("carries the complete fork instrumentation required by package policy", () => {
@@ -397,7 +399,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
         "const emitter = new ReplayEmitter()",
         "emitter.emit('integrity', 'sha512-test')",
         "once(emitter, 'integrity').then(([value]) => console.log(value))",
-        "drainJobQueue()",
       ].join("\n"),
     );
 
@@ -413,7 +414,7 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
         "const fds = []",
         "let code = 'missing'",
         "try {",
-        "  for (let i = 0; i < 2048; i++) fds.push(fs.openSync('/tmp/emfile-target', 'r'))",
+        "  for (let i = 0; i < 8192; i++) fds.push(fs.openSync('/tmp/emfile-target', 'r'))",
         "} catch (err) {",
         "  code = err.code",
         "} finally {",
@@ -554,7 +555,7 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     }, NPM_INSTALL_TEST_TIMEOUT);
   });
 
-  it("supports fs sync and promise APIs through SpiderMonkey shell POSIX helpers", async () => {
+  it("supports Node fs sync and promise APIs", async () => {
     const result = await runNode(
       [
         "const fs = require('fs')",
@@ -575,7 +576,6 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
         "  fs.rmSync('/tmp/sm-node-test', { recursive: true, force: true })",
         "  console.log(fs.existsSync('/tmp/sm-node-test'))",
         "})",
-        "drainJobQueue()",
       ].join("\n"),
     );
 
@@ -835,23 +835,29 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     }
   }, DEFAULT_TEST_TIMEOUT);
 
-  it("runs SpiderMonkey shell workers from worker_threads with shared memory enabled by Node mode", async () => {
+  it("shares guest memory with a Node worker and waits for termination", async () => {
     const result = await runNode(
-      [
-        "const { Worker } = require('worker_threads')",
-        "const sab = new SharedArrayBuffer(8)",
-        "const view = new Int32Array(sab)",
-        "const worker = new Worker(\"const view = new Int32Array(workerData); Atomics.store(view, 0, 42); Atomics.store(view, 1, 1); Atomics.notify(view, 1);\", { eval: true, workerData: sab })",
-        "if (Atomics.load(view, 1) === 0) Atomics.wait(view, 1, 0, 10000)",
-        "if (Atomics.load(view, 1) !== 1) throw new Error('worker did not finish')",
-        "console.log(Atomics.load(view, 0))",
-        "worker.terminate()",
-        "console.log('after-terminate')",
-      ].join("\n"),
+      `
+        const { once } = require("node:events");
+        const { Worker } = require("node:worker_threads");
+        const shared = new SharedArrayBuffer(4);
+        const view = new Int32Array(shared);
+        const worker = new Worker(
+          'const { workerData, parentPort } = require("node:worker_threads"); ' +
+          'const view = new Int32Array(workerData); Atomics.store(view, 0, 42); parentPort.postMessage(Atomics.load(view, 0));',
+          { eval: true, workerData: shared }
+        );
+        (async () => {
+          const [value] = await once(worker, "message");
+          console.log(value, Atomics.load(view, 0));
+          await worker.terminate();
+          console.log("after-terminate");
+        })().catch(error => { console.error(error); process.exitCode = 1; });
+      `,
       LONG_TIMEOUT,
     );
 
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout.trim().split("\n")).toEqual(["42", "after-terminate"]);
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual(["42 42", "after-terminate"]);
   }, LONG_TEST_TIMEOUT);
 });

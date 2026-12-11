@@ -1,0 +1,1 @@
+Ruby is now installed by its own `make install`, so `gem`, `bundle`, `irb` and the other executables are the ones RubyGems generates. `bundle` honours `BUNDLER_VERSION`, and Ruby's default and bundled gems are installed with their specifications.

@@ -94,7 +94,19 @@ impl FrozenActivationSupport {
         output.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
         output.instruction(&Instruction::GlobalGet(runtime.buf_global));
         output.instruction(&Instruction::GlobalGet(runtime.buf_global));
-        output.instruction(&ptr_const(pointer_type, i64::from(self.frames_start)));
+        if let Some(combined) = runtime.combined {
+            output.instruction(&Instruction::GlobalGet(combined.kind_global));
+            output.instruction(&Instruction::If(BlockType::Result(pointer_type)));
+            output.instruction(&ptr_const(
+                pointer_type,
+                i64::from(combined.local_frames_start),
+            ));
+            output.instruction(&Instruction::Else);
+            output.instruction(&ptr_const(pointer_type, i64::from(self.frames_start)));
+            output.instruction(&Instruction::End);
+        } else {
+            output.instruction(&ptr_const(pointer_type, i64::from(self.frames_start)));
+        }
         output.instruction(&if pointer_type == ValType::I64 {
             Instruction::I64Add
         } else {
@@ -125,6 +137,24 @@ impl FrozenActivationSupport {
         let count = operation.params.len() + extra;
         let resume_slot_local = u32::try_from(count)?;
         let runtime = self.runtime;
+        if let (Some(combined), ActivationCallTarget::Direct(function)) =
+            (runtime.combined, operation.target)
+            && function == combined.enter
+        {
+            ensure!(
+                count == 4,
+                "combined enter transport has an unexpected signature"
+            );
+            let mut output = Function::new_with_locals_types([ValType::I32, ValType::EXNREF]);
+            crate::streaming::combined::emit_enter_transport(
+                &runtime,
+                helper_signature,
+                resume_signature,
+                resume_slot_local,
+                &mut output,
+            );
+            return Ok(output);
+        }
         let mut output = Function::new_with_locals_types([ValType::I32]);
         if let ActivationCallTarget::Indirect { table, .. } = operation.target {
             if let Some(&guard) = self.table_guards.get(&table) {
@@ -139,11 +169,12 @@ impl FrozenActivationSupport {
         output.instruction(&Instruction::Call(runtime.resume_peek));
         output.instruction(&Instruction::LocalTee(resume_slot_local));
         output.instruction(&Instruction::If(BlockType::Empty));
-        output.instruction(&Instruction::LocalGet(resume_slot_local));
-        output.instruction(&Instruction::CallIndirect {
-            type_index: resume_signature,
-            table_index: runtime.resume_table,
-        });
+        crate::streaming::combined::emit_resume_call(
+            &runtime,
+            resume_signature,
+            resume_slot_local,
+            &mut output,
+        );
         output.instruction(&Instruction::Return);
         output.instruction(&Instruction::End);
         output.instruction(&Instruction::End);

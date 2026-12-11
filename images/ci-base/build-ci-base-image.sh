@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+#
+# Build the Kandelo CI base image (images/ci-base/Dockerfile) and load it
+# into the local Docker daemon.
+#
+# Usage: images/ci-base/build-ci-base-image.sh [--platform P] [--tag T] [--guest DIR]
+#
+#   --platform  linux/amd64 (GitHub's runners) or linux/arm64; default: the
+#               Docker server's own
+#   --tag       default kandelo-ci-base:local
+#   --guest     a prepared guest directory to reuse; default: prepare one in
+#               local-binaries/ci-base/guest
+#
+# The guest is architecture-independent, so one prepared guest serves every
+# platform:
+#   1. Compose the guest image through the normal resolver: the shell with
+#      the developer SDK, git, curl, Ruby and what Homebrew needs to build
+#      formulae (`./run.sh partial shell ...`).
+#   2. Prepare it (prepare-guest-image.ts): every lazy file fetched into the
+#      image, Homebrew's /etc/homebrew/brew.env, /.dockerenv, /usr/local
+#      owned by the guest user, and the list of guest programs.
+#   3. `docker buildx build` from the repository root, with the prepared
+#      guest as the `guest` build context.
+#
+# WHY bash: a thin entry point that runs the repository's own tools and the
+# Docker CLI, which is a host tool the dev shell does not carry.
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$REPO_ROOT"
+
+# The guest's packages besides the shell's base (the rootfs closure: bash,
+# coreutils, grep, sed, gawk, findutils, diffutils, make, patch, file, ...).
+# Each is resolved into the image when it is built; none stays lazy.
+GUEST_PACKAGES=(
+  kandelo-sdk-browser-bundle clang wasm-fork-instrument  # the developer SDK
+  git curl ruby-browser-bundle perl-browser-bundle       # Homebrew itself
+  tar gzip bzip2 xz                                      # bottles and sources
+  autoconf autoconf-archive automake libtool gettext pkgconf texinfo  # formula builds
+)
+
+platform=""
+tag="kandelo-ci-base:local"
+guest=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --platform) platform="${2:?--platform needs a value}"; shift 2 ;;
+    --tag) tag="${2:?--tag needs a value}"; shift 2 ;;
+    --guest) guest="${2:?--guest needs a value}"; shift 2 ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    *) echo "build-ci-base-image: unknown argument $1" >&2; exit 2 ;;
+  esac
+done
+if [ -z "$platform" ]; then
+  platform="linux/$(docker version --format '{{.Server.Arch}}')"
+fi
+
+if [ -z "$guest" ]; then
+  guest="$REPO_ROOT/local-binaries/ci-base/guest"
+  bash run.sh partial shell "${GUEST_PACKAGES[@]}"
+  rm -rf "$guest"
+  bash scripts/dev-shell.sh npx tsx images/ci-base/prepare-guest-image.ts \
+    "$REPO_ROOT/local-binaries/partial/shell-partial.kandelo-disk" "$guest"
+fi
+for file in rootfs.kandelo-disk kernel.wasm guest-programs.txt; do
+  [ -s "$guest/$file" ] || { echo "build-ci-base-image: $guest/$file is missing" >&2; exit 1; }
+done
+
+docker buildx build \
+  --platform "$platform" \
+  --file images/ci-base/Dockerfile \
+  --build-context "guest=$guest" \
+  --tag "$tag" \
+  --load \
+  .
+echo "build-ci-base-image: built $tag for $platform"

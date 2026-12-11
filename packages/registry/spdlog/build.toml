@@ -6,6 +6,7 @@ revision    = 1
 # The fetched `spdlog-src/` tree is gitignored; the resolver hashes
 # these tracked inputs on a clean checkout.
 inputs = [
+  "sdk/cmake/Platform/Kandelo.cmake",
   "packages/registry/spdlog/build-spdlog.sh",
   "scripts/package-build-roots.sh",
 ]

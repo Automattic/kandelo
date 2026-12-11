@@ -8,6 +8,8 @@ use wasm_posix_shared::{Errno, WasmStat};
 mod source;
 pub(crate) use source::SourceBinding;
 pub(crate) use source::{source_generation, source_stat, source_statfs, verify_source};
+#[cfg(test)]
+pub(crate) use source::has_cached_digest;
 
 pub const EXECUTABLE_HANDLE_BASE: i64 = 8_000_000_000;
 const BAND_WIDTH: i64 = 1_000_000_000;
@@ -80,8 +82,8 @@ impl RawRegular {
                 bytes,
                 |request, output| match request {
                     crate::rootfs::ByteReq::Image { offset } => host.image_read(output, offset),
-                    crate::rootfs::ByteReq::Deferred { uri, offset } => {
-                        host.fetch_deferred(&uri, output, offset)
+                    crate::rootfs::ByteReq::Deferred { uri, offset, size } => {
+                        host.fetch_deferred(&uri, output, offset, size)
                     }
                     crate::rootfs::ByteReq::DiscardDeferred { uri } => {
                         host.discard_deferred(&uri);
@@ -286,6 +288,17 @@ fn constituents(handle: i64) -> Result<(RawRegular, RawRegular, u64), Errno> {
     })
 }
 
+/// The kernel content generation recorded for the pair's image, or `None`
+/// when the image lives on a host filesystem the kernel cannot track.
+pub(crate) fn image_generation(handle: i64) -> Result<Option<u64>, Errno> {
+    EXECUTABLES.with(|table| {
+        table
+            .get(index(handle)?)
+            .map(|value| value.image_identity.generation)
+            .ok_or(Errno::EBADF)
+    })
+}
+
 pub(crate) fn validate_image(handle: i64, host: &mut dyn HostIO) -> Result<(), Errno> {
     let (image, expected) = EXECUTABLES.with(|table| {
         table
@@ -309,6 +322,18 @@ pub fn stat(handle: i64, host: &mut dyn HostIO) -> Result<WasmStat, Errno> {
     stat.st_nlink = 0;
     stat.st_size = length;
     Ok(stat)
+}
+
+/// The public executable is the ordinary source for SDK group derivations.
+/// Execution and commit still retain the private implementation pair.
+pub(crate) fn visible_executable_handle(handle: i64) -> Result<i64, Errno> {
+    if !is_executable_handle(handle) { return Ok(handle); }
+    EXECUTABLES.with(|table| {
+        let pair = table.get(index(handle)?).ok_or(Errno::EBADF)?;
+        Ok(if pair.source_binding.is_some_and(|binding| binding.expose_source) {
+            pair.source.handle
+        } else { handle })
+    })
 }
 
 pub fn source_handle(handle: i64) -> Result<i64, Errno> {
@@ -360,8 +385,8 @@ pub fn prefetch(
             length,
             |request, output| match request {
                 crate::rootfs::ByteReq::Image { offset } => host.image_read(output, offset),
-                crate::rootfs::ByteReq::Deferred { uri, offset } => {
-                    host.fetch_deferred(&uri, output, offset)
+                crate::rootfs::ByteReq::Deferred { uri, offset, size } => {
+                    host.fetch_deferred(&uri, output, offset, size)
                 }
                 crate::rootfs::ByteReq::DiscardDeferred { uri } => {
                     host.discard_deferred(&uri);

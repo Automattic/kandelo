@@ -1,12 +1,12 @@
 // Record the core SDK outputs so copying an older archive over a stamped
 // sysroot cannot make stale installed bytes look current.
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 const [mode, sysroot] = process.argv.slice(2);
 const required = ['lib/libc.a', 'lib/crt1.o', 'lib/crti.o', 'lib/crtn.o',
-  'lib/libkandelo-ucontext-unsupported.a', 'include/stdio.h',
+  'lib/libkandelo-ucontext-unsupported.a', 'lib/libkandelo-mprotect.a', 'include/stdio.h',
   'include/bits/alltypes.h', 'include/bits/kandelo_thread_syscalls.h'];
 const digest = (relative) => {
   const path = join(sysroot, relative);
@@ -14,7 +14,12 @@ const digest = (relative) => {
   return createHash('sha256').update(readFileSync(path)).digest('hex');
 };
 if (mode === 'write') {
-  const paths = ['lib/libc.a', 'lib/crt1.o', 'lib/crti.o', 'lib/crtn.o', 'lib/libkandelo-ucontext-unsupported.a'];
+  const paths = ['lib/libc.a', 'lib/crt1.o', 'lib/crti.o', 'lib/crtn.o', 'lib/libkandelo-ucontext-unsupported.a', 'lib/libkandelo-mprotect.a'];
+  // The wasm32 core also carries the GL driver (build-musl.sh step 9b).
+  // Recording it here makes a removed or replaced archive fail the check.
+  for (const path of ['lib/libEGL.a', 'lib/libGLESv2.a', 'lib/pkgconfig/egl.pc', 'lib/pkgconfig/glesv2.pc']) {
+    if (existsSync(join(sysroot, path))) paths.push(path);
+  }
   function headers(relative) {
     for (const name of readdirSync(join(sysroot, relative)).sort()) {
       const child = `${relative}/${name}`;

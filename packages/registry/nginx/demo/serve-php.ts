@@ -26,8 +26,8 @@ async function main() {
   console.log("Booting nginx + PHP-FPM VFS with dinit...");
   const { host, exitPromise } = await bootDinitServiceVfs({
     image: {
-      relPath: "programs/nginx-php-vfs.vfs.zst",
-      publicFile: "nginx-php-vfs.vfs.zst",
+      relPath: "programs/nginx-php-vfs.kandelo-disk",
+      publicFile: "nginx-php-vfs.kandelo-disk",
       buildHint: "./run.sh build nginx-php-vfs",
     },
     target: "nginx",

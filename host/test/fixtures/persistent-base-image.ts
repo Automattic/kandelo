@@ -22,7 +22,7 @@ export function persistentColdPayloadRange(path: string, content: Uint8Array): {
   return { start: position + 65536, end: position + 3 * 65536 };
 }
 
-export async function persistentBaseFixture(directory: string, policy: "crc32c" | "sha256", contentBytes = 512 * 1024 + 17,
+export async function persistentBaseFixture(directory: string, contentBytes = 512 * 1024 + 17,
   bootstrapSource?: "resident" | "deferred", capacityBytes?: number): Promise<{
   path: string; binding: PersistentImageReadBinding; content: Uint8Array;
 }> {
@@ -47,12 +47,12 @@ export async function persistentBaseFixture(directory: string, policy: "crc32c" 
   const path = join(directory, "persistent.img");
   const target = OverlayStorageFile.open(new HostFileSystem(directory), "/persistent.img");
   let result;
-  try { result = await filesystem.exportPersistentImageTo(target, policy); }
+  try { result = await filesystem.exportPersistentImageTo(target); }
   finally { target.close(); filesystem.reset(); }
   return { path, binding: { identitySha256: result.identitySha256, dataCachePages: 1, indexCachePages: 1 }, content };
 }
 
-export async function persistentReplacementBaseFixture(directory: string, policy: "crc32c" | "sha256") {
+export async function persistentReplacementBaseFixture(directory: string) {
   const filesystem = KandeloImageFs.createPositioned(new Uint8Array(readFileSync(imageModule)));
   filesystem.setImageCapacity(512 * 1024 * 1024);
   const runtimeDirectories = ["/run", "/run/kandelo", "/run/kandelo/exchange"];
@@ -64,12 +64,12 @@ export async function persistentReplacementBaseFixture(directory: string, policy
   const path = join(directory, "persistent.img");
   const target = OverlayStorageFile.open(new HostFileSystem(directory), "/persistent.img");
   let result;
-  try { result = await filesystem.exportPersistentImageTo(target, policy); }
+  try { result = await filesystem.exportPersistentImageTo(target); }
   finally { target.close(); filesystem.reset(); }
   return { path, binding: { identitySha256: result.identitySha256, dataCachePages: 1, indexCachePages: 1 }, count };
 }
 
-export async function persistentNearlyFullBaseFixture(directory: string, policy: "crc32c" | "sha256") {
+export async function persistentNearlyFullBaseFixture(directory: string) {
   const filesystem = KandeloImageFs.createPositioned(new Uint8Array(readFileSync(imageModule)));
   filesystem.setImageCapacity(1024 * 1024);
   filesystem.writeFile("/full", new Uint8Array(), 0o600);
@@ -84,7 +84,7 @@ export async function persistentNearlyFullBaseFixture(directory: string, policy:
   const path = join(directory, "persistent.img");
   const target = OverlayStorageFile.open(new HostFileSystem(directory), "/persistent.img");
   let result;
-  try { result = await filesystem.exportPersistentImageTo(target, policy); }
+  try { result = await filesystem.exportPersistentImageTo(target); }
   finally { target.close(); filesystem.reset(); }
   return { path, binding: { identitySha256: result.identitySha256, dataCachePages: 1, indexCachePages: 1 }, fillLimit };
 }

@@ -25,8 +25,8 @@ async function main() {
   console.log("Booting Redis VFS with dinit...");
   const { host, exitPromise } = await bootDinitServiceVfs({
     image: {
-      relPath: "programs/redis-vfs.vfs.zst",
-      publicFile: "redis.vfs.zst",
+      relPath: "programs/redis-vfs.kandelo-disk",
+      publicFile: "redis.kandelo-disk",
       buildHint: "./run.sh build redis-vfs",
     },
     target: "redis",

@@ -31,17 +31,27 @@ test("memory-only boots do not claim an OPFS journal, checking policy or cache",
 
 test("unknown mounted properties stay absent instead of becoming defaults", () => {
   const labels = filesystemConfigRows({ storage: "opfs" }, null).map(row => row.label);
-  for (const label of ["Base generation", "Base file size", "Base checking", "Retention", "OPFS directory"]) assert(!labels.includes(label));
+  for (const label of ["Filesystem version", "Base generation", "Base file size", "Base checking", "Retention", "OPFS directory"]) assert(!labels.includes(label));
+});
+
+test("filesystem version reflects the mounted format", () => {
+  for (const version of [1, 2, 3]) {
+    const rows = new Map(filesystemConfigRows({ storage: "opfs", version, mode: "resizable", baseFile: "source" }, null)
+      .map(row => [row.label, row.value]));
+    assert.equal(rows.get("Filesystem version"), `KIFS v${version}`);
+    assert.equal(rows.has("Journal mode"), version !== 3);
+    assert.equal(rows.get(version === 3 ? "Source image file" : "Mounted base file"), "source");
+  }
 });
 
 test("mounted base details reflect supplied generation, size, checking policy and directory", () => {
   const rows = new Map(filesystemConfigRows({ storage: "opfs", baseGeneration: 7, baseBytes: 8192,
-    baseFile: "new-base", directory: "actual-directory", verification: "sha256", mode: "fixed" }, null)
+    baseFile: "new-base", directory: "actual-directory", verification: "crc32c", mode: "fixed" }, null)
     .map(row => [row.label, row.value]));
   assert.equal(rows.get("Base generation"), "7");
   assert.equal(rows.get("Base file size"), "8,192 bytes");
   assert.equal(rows.get("Mounted base file"), "new-base");
   assert.equal(rows.get("OPFS directory"), "actual-directory");
-  assert.match(rows.get("Base checking")!, /SHA-256/);
+  assert.equal(rows.get("Base checking"), "CRC32C accidental-corruption checks, on demand");
   assert.equal(rows.get("Journal mode"), "Fixed overwrite");
 });

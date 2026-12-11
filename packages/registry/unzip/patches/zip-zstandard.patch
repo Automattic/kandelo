@@ -1,0 +1,140 @@
+# Read ZIP method 93 with the existing libzstd decoder. Use Info-ZIP's member
+# input, output, CRC, and disk-error handling, and bound the frame window and
+# decoded size.
+#
+# The guest Rust SDK installer calls unzip on the SDK ZIP. Info-ZIP 6.0
+# skips method 93, so migrating the archive would otherwise break upgrades.
+# The archive codec belongs in the tool that extracts and tests the ZIP.
+# The unzip package regression exercises the method through the guest CLI.
+# Drop this patch when the packaged extractor supports method 93 upstream.
+--- a/extract.c
++++ b/extract.c
+@@ -37,2 +37,3 @@
+ #include "unzip.h"
++#include <zstd.h>
+ #ifdef WINDLL
+@@ -146,3 +147,3 @@
+      CmprImplode, CmprTokenize, CmprDeflate, CmprDeflat64, CmprDCLImplode,
+-     CmprBzip, CmprLZMA, CmprIBMTerse, CmprIBMLZ77, CmprWavPack, CmprPPMd
++     CmprBzip, CmprLZMA, CmprIBMTerse, CmprIBMLZ77, CmprWavPack, CmprPPMd, "Zstandard"
+    };
+@@ -151,3 +152,3 @@
+      IMPLODED, TOKENIZED, DEFLATED, ENHDEFLATED, DCLIMPLODED,
+-     BZIPPED, LZMAED, IBMTERSED, IBMLZ77ED, WAVPACKED, PPMDED
++     BZIPPED, LZMAED, IBMTERSED, IBMLZ77ED, WAVPACKED, PPMDED, ZSTANDARD
+    };
+@@ -932,3 +933,4 @@
+     /* usual file type:  don't need VMS to extract */
+-    } else if (G.crec.version_needed_to_extract[0] > UNZVERS_SUPPORT) {
++    } else if (G.crec.version_needed_to_extract[0] >
++               (G.crec.compression_method == ZSTANDARD ? 63 : UNZVERS_SUPPORT)) {
+         if (!((uO.tflag && uO.qflag) || (!uO.tflag && !QCOND2)))
+@@ -942,3 +944,3 @@
+
+-    if (UNKN_COMPR) {
++    if (G.crec.compression_method != ZSTANDARD && UNKN_COMPR) {
+         if (!((uO.tflag && uO.qflag) || (!uO.tflag && !QCOND2))) {
+@@ -1616,3 +1618,63 @@
+ /***************************************/
++
++/* Decode exactly one member, retaining Info-ZIP's input and CRC handling. */
++static int extract_zstandard(__G)
++    __GDEF
++{
++    ZSTD_DCtx *decoder = ZSTD_createDCtx();
++    zusz_t remaining = G.lrec.ucsize;
++    int error = PK_ERR;
++
++    if (decoder == NULL)
++        return PK_MEM3;
++    if (ZSTD_isError(ZSTD_DCtx_setParameter(decoder, ZSTD_d_windowLogMax, 23)))
++        goto done;
++
++    for (;;) {
++        ZSTD_inBuffer input;
++        ZSTD_outBuffer output;
++        size_t result;
++        int status;
++
++        if (G.incnt <= 0 && G.csize > 0) {
++            /* readbyte refills and bounds the member, including decryption. */
++            if (readbyte(__G) == EOF)
++                break;
++            --G.inptr;
++            ++G.incnt;
++        }
++
++        input.src = G.inptr;
++        input.size = G.incnt > 0 ? (size_t)G.incnt : 0;
++        input.pos = 0;
++        output.dst = slide;
++        output.size = WSIZE;
++        output.pos = 0;
++        result = ZSTD_decompressStream(decoder, &output, &input);
++        if (ZSTD_isError(result) || output.pos > remaining)
++            break;
++        G.inptr += input.pos;
++        G.incnt -= (int)input.pos;
++        remaining -= output.pos;
++        if (output.pos != 0) {
++            status = flush(__G__ slide, (ulg)output.pos, 0);
++            if (status != PK_COOL || G.disk_full) {
++                error = status;
++                break;
++            }
++        }
++        if (result == 0) {
++            if (remaining == 0 && G.csize == 0 && G.incnt == 0)
++                error = PK_COOL;
++            break;
++        }
++        if (input.pos == 0 && output.pos == 0)
++            break;
++    }
+
++done:
++    ZSTD_freeDCtx(decoder);
++    return error;
++}
++
+ static int extract_or_test_member(__G)    /* return PK-type error code */
+@@ -1841,2 +1903,12 @@
+
++        case ZSTANDARD:
++            if (!uO.tflag && QCOND2)
++                Info(slide, 0, ((char *)slide, LoadFarString(ExtractMsg),
++                  "zstd", FnFilter1(G.filename), "", uO.cflag? NEWLINE : ""));
++            error = extract_zstandard(__G);
++            if (error == PK_ERR)
++                Info(slide, 0x401, ((char *)slide,
++                  "  invalid Zstandard member: %s\n", FnFilter1(G.filename)));
++            break;
++
+         case DEFLATED:
+--- a/unzpriv.h
++++ b/unzpriv.h
+@@ -1706,3 +1706,4 @@
+ #define PPMDED           98
+-#define NUM_METHODS      17     /* number of known method IDs */
++#define ZSTANDARD        93
++#define NUM_METHODS      18     /* number of known method IDs */
+ /* don't forget to update list.c (list_files()), extract.c and zipinfo.c
+--- a/list.c
++++ b/list.c
+@@ -123,3 +123,3 @@
+          "Implode", "Token", "Defl:#", "Def64#", "ImplDCL", "BZip2",
+-         "LZMA", "Terse", "IBMLZ77", "WavPack", "PPMd", "Unk:###"};
++         "LZMA", "Terse", "IBMLZ77", "WavPack", "PPMd", "Zstd", "Unk:###"};
+
+--- a/zipinfo.c
++++ b/zipinfo.c
+@@ -1010,3 +1010,3 @@
+         MthdImplode, MthdToken, MthdDeflate, MthdDeflat64, MthdDCLImplode,
+-        MthdBZip2, MthdLZMA, MthdTerse, MthdLZ77, MthdWavPack, MthdPPMd
++        MthdBZip2, MthdLZMA, MthdTerse, MthdLZ77, MthdWavPack, MthdPPMd, "Zstandard"
+     };
+@@ -1898,3 +1898,3 @@
+         "def#", "d64#", "dcli", "bzp2", "lzma", "ters", "lz77", "wavp",
+-        "ppmd", "u###"
++        "ppmd", "zstd", "u###"
+     };

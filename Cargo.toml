@@ -3,15 +3,26 @@ resolver = "2"
 members = [
     "crates/shared",
     "crates/program-abi",
+    "crates/kgpu-stream",
+    "crates/kandelo-gl",
+    "crates/kandelo-glsl",
+    "crates/gpu-executor",
     "crates/runtime-core",
     "crates/overlay-prototype",
     "crates/kandelo-image-module",
     "crates/kernel",
+    "crates/host-native",
     "crates/fork-instrument",
+    "crates/fork-instrument-capi",
+    "crates/kandelo-ffi-adapter",
+    "crates/shared-memory-instrument",
+    "crates/stack-check",
     "crates/kandelo-cc",
+    "crates/kandelo-guest-shim",
     "crates/wasm-local-root-spill",
     "crates/wasm-artifact",
     "crates/program-policy",
+    "sdk/kandelo/continuation",
     "tools/xtask",
 ]
 
@@ -35,3 +46,13 @@ strip = true
 [profile.instrumenter]
 inherits = "release"
 opt-level = 3
+
+# The guest-local continuation provider (sdk/kandelo/continuation). One
+# codegen unit after LTO leaves one object, so every link symbol the
+# instrumenter looks for is in the member a program pulls in for
+# kandelo_continuation_create.
+[profile.continuation]
+inherits = "release"
+opt-level = 2
+codegen-units = 1
+panic = "abort"

@@ -1,0 +1,250 @@
+# wasm-ld for Kandelo's process-owned dynamic loading
+#
+# Purpose:
+# - Config.h, Driver.cpp, Options.td: add --kandelo-side-dynsym, which
+#   emits a module-relative dynamic symbol index for a shared object, and
+#   --kandelo-fork-for-plugins, which the SDK driver passes for an
+#   executable linked with -ldl, and its negation, which a build passes
+#   after it to declare that the program's plugins never fork.
+# - Driver.cpp: export a linked fork when the module mapper import is live,
+#   so side modules can bind the process fork entry.
+# - MarkLive.cpp: with --kandelo-fork-for-plugins and a live module mapper,
+#   keep fork live so the program can coordinate plugins that fork. A
+#   threaded program without -ldl no longer keeps fork: the instrumenter's
+#   table barriers reconcile its Workers' tables without it.
+# - SyntheticSections.cpp, Writer.cpp: give exported functions fixed table
+#   slots and write the dynamic symbol index libc reads in guest memory.
+#
+# Reason: Kandelo's dlopen runs in libc against a process-owned symbol
+# index (docs/architecture.md, dynamic loading). Upstream wasm-ld has no
+# index of table slots that a guest loader can read, and no way to keep the
+# fork entry only for programs that load plugins.
+#
+# Justification: these are linker outputs Kandelo's loader ABI consumes;
+# no build flag of upstream wasm-ld produces them. The loader tests in
+# host/test/process-dynsym.prototype.test.ts and the SDK plugin tests cover
+# them.
+#
+# Exit: none while Kandelo's loader reads this index; revisit if upstream
+# wasm-ld gains a dynamic symbol table for executables.
+--- a/lld/wasm/Config.h
++++ b/lld/wasm/Config.h
+@@ -62,0 +63,2 @@
++  bool kandeloSideDynsym;
++  bool kandeloForkForPlugins;
+--- a/lld/wasm/Driver.cpp
++++ b/lld/wasm/Driver.cpp
+@@ -540,0 +541,3 @@
++  ctx.arg.kandeloSideDynsym = args.hasArg(OPT_kandelo_side_dynsym);
++  ctx.arg.kandeloForkForPlugins = args.hasFlag(
++      OPT_kandelo_fork_for_plugins, OPT_no_kandelo_fork_for_plugins, false);
+@@ -594,0 +598,2 @@
++  if (ctx.arg.kandeloSideDynsym && !ctx.arg.shared)
++    error("--kandelo-side-dynsym requires --shared");
+@@ -1520,1 +1525,10 @@
+   markLive();
++
++  // Side modules can bind the process fork entry when the main program
++  // already links it. The mapping import alone does not make a program fork.
++  if (Symbol *map = symtab->find("__kandelo_map_module_v1");
++      map && map->isLive() && isa<UndefinedFunction>(map)) {
++    if (Symbol *fork = symtab->find("fork");
++        fork && fork->isLive() && isa<DefinedFunction>(fork))
++      fork->forceExport = true;
++  }
+--- a/lld/wasm/MarkLive.cpp
++++ b/lld/wasm/MarkLive.cpp
+@@ -26,0 +27 @@
++#include "lld/Common/ErrorHandler.h"
+@@ -143,0 +145,16 @@
++
++  // Explicit SDK -ldl requests fork support for plugins when named loading
++  // survives the final link. Threads alone do not: wasm-fork-instrument
++  // gives a program that can map modules table barriers that reconcile each
++  // pthread Worker's table, with or without fork.
++  Symbol *map = symtab->find("__kandelo_map_module_v1");
++  if (!ctx.arg.shared && ctx.arg.kandeloForkForPlugins && map &&
++      map->isLive() && isa<UndefinedFunction>(map)) {
++    auto *fork = dyn_cast_or_null<DefinedFunction>(symtab->find("fork"));
++    if (!fork) {
++      error("Kandelo plugin fork support requires the SDK fork entry");
++      return;
++    }
++    enqueue(fork);
++    mark();
++  }
+--- a/lld/wasm/Options.td
++++ b/lld/wasm/Options.td
+@@ -72,0 +73,6 @@
++def kandelo_side_dynsym: F<"kandelo-side-dynsym">,
++  HelpText<"Emit Kandelo's module-relative dynamic symbol index for a shared object">;
++defm kandelo_fork_for_plugins: B<"kandelo-fork-for-plugins",
++  "Retain fork support when the executable uses named module loading",
++  "Do not retain fork support for loaded modules (default)">;
++
+--- a/lld/wasm/SyntheticSections.cpp
++++ b/lld/wasm/SyntheticSections.cpp
+@@ -661,1 +661,8 @@
+-    writeUleb128(os, sym->getFunctionIndex(), "function index");
++    // Interposable definitions can have both an import index and a
++    // definition index. A canonical slot is the address of the definition.
++    // Relocations requiring preemption already read the resolved GOT entry.
++    uint32_t functionIndex = sym->getFunctionIndex();
++    if (ctx.arg.kandeloSideDynsym)
++      if (auto *definition = dyn_cast<DefinedFunction>(sym))
++        functionIndex = definition->getExportedFunctionIndex();
++    writeUleb128(os, functionIndex, "function index");
+
+--- a/lld/wasm/Writer.cpp
++++ b/lld/wasm/Writer.cpp
+@@ -28,0 +29 @@
++#include "llvm/Support/Endian.h"
+@@ -86,0 +88,2 @@
++  void reserveKandeloDynsym();
++  void writeKandeloDynsym();
+@@ -109,0 +113,10 @@
++  struct KandeloSymbol {
++    StringRef name;
++    Symbol *symbol;
++  };
++  std::vector<KandeloSymbol> kandeloSymbols;
++  std::vector<uint8_t> kandeloDynsym;
++  WasmSegment kandeloDynsymSegment{};
++  InputSegment *kandeloDynsymInput = nullptr;
++
++
+@@ -152,0 +166,4 @@
++      if (name == "kandelo.dynsym.v1" && ctx.arg.kandeloSideDynsym) {
++        error("input defines the reserved kandelo.dynsym.v1 section");
++        continue;
++      }
+@@ -573,0 +591,3 @@
++  if (ctx.arg.kandeloSideDynsym && kandeloDynsymInput)
++    addSection(make<CustomSection>("kandelo.dynsym.v1",
++                                   ArrayRef<InputChunk *>{kandeloDynsymInput}));
+@@ -1072,0 +1093,17 @@
++
++// The lookup object refers to the section start symbol. If GC removed that
++// reference, leave an ordinary link untouched.
++void Writer::reserveKandeloDynsym() {
++  Symbol *anchor = symtab->find("__start_kandelo_dynsym");
++  bool executable = anchor && anchor->isLive() && isa<UndefinedData>(anchor);
++  if (!executable && !ctx.arg.kandeloSideDynsym)
++    return;
++  if (executable && (ctx.arg.relocatable || ctx.isPic)) {
++    error("Kandelo executable dynamic symbol index requires a non-PIC executable");
++    return;
++  }
++  StringRef name = "kandelo_dynsym";
++  if (segmentMap.contains(name)) {
++    error("input defines the reserved kandelo_dynsym segment");
++    return;
++  }
+@@ -1073,0 +1111,96 @@
++  uint64_t byteSize = 16;
++  DefinedFunction *cMainWithArgs = nullptr;
++  bool hasMainName = false;
++  for (Symbol *sym : symtab->symbols()) {
++    if (!sym->isLive() || !sym->isExported() || !sym->getFile())
++      continue;
++    auto *function = dyn_cast<DefinedFunction>(sym);
++    if (!function && !isa<DefinedData>(sym))
++      continue;
++    if (function && function->isStub)
++      continue;
++    StringRef exportName = sym->getName();
++    if (function)
++      exportName = function->function->getExportName().value_or(exportName);
++    // A file-backed compiler runtime definition (for example Wasm SjLj)
++    // can be a normal side-module import. Keep host entry points and
++    // private platform hooks out of the guest namespace.
++    if (exportName == "_start" || exportName == "__wasm_thread_init" ||
++        exportName.starts_with("__wasm_posix_") ||
++        exportName.starts_with("__kandelo_") ||
++        exportName.starts_with("wpk_fork_") ||
++        exportName.starts_with("_wpk_fork_"))
++      continue;
++    kandeloSymbols.push_back({exportName, sym});
++    byteSize += 16 + exportName.size() + 1;
++    if (executable && exportName == "__main_argc_argv")
++      cMainWithArgs = function;
++    hasMainName |= exportName == "main";
++  }
++  // Clang uses the signature-qualified symbol for C main(argc, argv).
++  // Index the source name at the same slot when the entry was exported.
++  if (cMainWithArgs && !hasMainName) {
++    kandeloSymbols.push_back({"main", cMainWithArgs});
++    byteSize += 16 + sizeof("main");
++  }
++  if (byteSize > 64 * 1024 * 1024) {
++    error("Kandelo dynamic symbol index exceeds 64 MiB");
++    return;
++  }
++  llvm::sort(kandeloSymbols, [](const KandeloSymbol &a, const KandeloSymbol &b) {
++    return a.name < b.name;
++  });
++
++  kandeloDynsym.resize(byteSize);
++  kandeloDynsymSegment.Data.Name = name;
++  kandeloDynsymSegment.Data.Alignment = 3;
++  kandeloDynsymSegment.Data.Content = kandeloDynsym;
++  kandeloDynsymInput = make<InputSegment>(kandeloDynsymSegment, nullptr);
++  kandeloDynsymInput->live = true;
++  if (!ctx.arg.kandeloSideDynsym) {
++    OutputSegment *segment = createOutputSegment(name);
++    segmentMap[name] = segment;
++    segment->addInputSegment(kandeloDynsymInput);
++  }
++}
++
++void Writer::writeKandeloDynsym() {
++  if (kandeloDynsym.empty())
++    return;
++
++  // All existing address-taken functions have slots after relocation scanning.
++  // ElemSection adds slots for the remaining dynamic exports and deduplicates
++  // aliases of an already indexed InputFunction.
++  using namespace llvm::support::endian;
++  uint8_t *header = kandeloDynsym.data();
++  memcpy(header, "KDS1", 4);
++  write32le(header + 4, kandeloDynsym.size());
++  write32le(header + 8, kandeloSymbols.size());
++  size_t nameOffset = 16 + kandeloSymbols.size() * 16;
++  uint8_t *row = header + 16;
++  for (const KandeloSymbol &entry : kandeloSymbols) {
++    uint64_t value;
++    uint32_t kind;
++    if (auto *f = dyn_cast<DefinedFunction>(entry.symbol)) {
++      if (!ctx.sym.indirectFunctionTable)
++        ctx.sym.indirectFunctionTable =
++            symtab->resolveIndirectFunctionTable(/*required=*/true);
++      if (!ctx.sym.indirectFunctionTable)
++        return;
++      out.elemSec->addEntry(f);
++      value = f->getTableIndex();
++      kind = 1;
++    } else {
++      auto *d = cast<DefinedData>(entry.symbol);
++      value = d->getVA();
++      kind = d->isTLS() ? 3 : 2;
++    }
++    write32le(row, nameOffset);
++    write32le(row + 4, kind);
++    write64le(row + 8, value);
++    memcpy(header + nameOffset, entry.name.data(), entry.name.size());
++    nameOffset += entry.name.size() + 1;
++    row += 16;
++  }
++}
++
+@@ -1094,0 +1228,3 @@
++  if (!ctx.arg.kandeloSideDynsym)
++    reserveKandeloDynsym();
++
+@@ -1859,0 +1996,6 @@
++  // Relocation scanning exports definitions that back GOT imports. The
++  // side-module index must include them so the loader can use them as
++  // providers after searching the executable and global scope.
++  if (ctx.arg.kandeloSideDynsym)
++    reserveKandeloDynsym();
++  writeKandeloDynsym();

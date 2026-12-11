@@ -687,7 +687,7 @@ jobs:
     needs: [synthesize-merge, change-scope, gate]
     # The historical staging-shell artifact format is retired. Keep its
     # verifier dormant until a package-owned handoff replaces that format.
-    if: ${{ false }}
+    if: ${{ needs.gate.result == 'success' && false }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
@@ -807,13 +807,13 @@ jobs:
           set -euo pipefail
           source_root="$RUNNER_TEMP/staging-shell-source"
           if find "$source_root" -type l \
-              \( -name main-shell.vfs.zst -o \
+              \( -name main-shell.kandelo-disk -o \
                  -name main-shell-report.json \) | grep -q .; then
             echo "::error::staging shell artifact contains a symlinked input"
             exit 1
           fi
           mapfile -t images < <(
-            find "$source_root" -type f -name main-shell.vfs.zst -print
+            find "$source_root" -type f -name main-shell.kandelo-disk -print
           )
           mapfile -t reports < <(
             find "$source_root" -type f -name main-shell-report.json -print
@@ -827,7 +827,7 @@ jobs:
           jq -e \
             --arg repository "$GITHUB_REPOSITORY" '
               .schema == 1 and
-              .image == "main-shell.vfs.zst" and
+              .image == "main-shell.kandelo-disk" and
               .metadata.kandelo_repository == $repository and
               (.package_deferred_trees | type == "array" and length > 0) and
               (.bottle_mirror.assets | type == "array" and length > 0)
@@ -837,7 +837,7 @@ jobs:
             }
           handoff="$RUNNER_TEMP/trusted-staging-shell"
           mkdir "$handoff"
-          cp -p -- "$image" "$handoff/main-shell.vfs.zst"
+          cp -p -- "$image" "$handoff/main-shell.kandelo-disk"
           cp -p -- "$report" "$handoff/main-shell-report.json"
           image_sha="$(sha256sum "$image" | awk '{print $1}')"
           image_bytes="$(wc -c < "$image" | tr -d '[:space:]')"
@@ -1675,10 +1675,10 @@ jobs:
       - name: Test validation artifact lifecycle
         run: bash scripts/dev-shell.sh python3 evals/build-waiting/test_agent_job.py
 
-      - name: Check executables link only against the host-import allowance
+      - name: Check SDK ownership of executable link flags
         run: |
-          bash scripts/test-check-no-allow-undefined.sh
-          bash scripts/check-no-allow-undefined.sh
+          bash scripts/test-check-sdk-link-contract.sh
+          python3 scripts/check-sdk-link-contract.py
 
       - name: Test package publish flow
         if: env.PACKAGE_PUBLISH_FLOW_CHANGED == 'true'
@@ -2548,7 +2548,7 @@ jobs:
             bash scripts/dev-shell.sh bash \
               scripts/verify-ci-staging-shell-handoff.sh \
                 "$handoff/receipt.json" \
-                "$handoff/main-shell.vfs.zst" \
+                "$handoff/main-shell.kandelo-disk" \
                 "$handoff/main-shell-report.json" \
                 "$expected_base" \
                 "$expected_head" \
@@ -2556,7 +2556,7 @@ jobs:
                 "$STAGING_SHELL_RUN_ID"
             bash scripts/dev-shell.sh bash \
               scripts/install-local-shell-artifact.sh \
-                "$handoff/main-shell.vfs.zst" \
+                "$handoff/main-shell.kandelo-disk" \
                 "prepare-staging-shell-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
             use_staging_shell_handoff=true
             echo "USE_STAGING_SHELL_HANDOFF=true" >> "$GITHUB_ENV"
@@ -2564,21 +2564,19 @@ jobs:
           bash scripts/dev-shell.sh bash scripts/fetch-binaries.sh \
             --fetch-only \
             --expected-ledger "$EXPECTED"
-          state_receipt=""
           if jq -e 'any(.entries[]; .package == "shell")' \
               "$BLOCKED" >/dev/null; then
             if [ "$use_staging_shell_handoff" = true ]; then
               selected_shell="$(
-                bash scripts/resolve-binary.sh programs/shell.vfs.zst
+                bash scripts/resolve-binary.sh programs/shell.kandelo-disk
               )"
               SHELL_IMAGE="$(realpath "$selected_shell")"
-              state_receipt="$RUNNER_TEMP/trusted-staging-shell/receipt.json"
             else
               SHELL_IMAGE="-"
             fi
           else
             SHELL_IMAGE="$(
-              bash scripts/resolve-binary.sh programs/shell.vfs.zst \
+              bash scripts/resolve-binary.sh programs/shell.kandelo-disk \
                 2>/dev/null || true
             )"
             [ -n "$SHELL_IMAGE" ] || SHELL_IMAGE="-"
@@ -2605,7 +2603,7 @@ jobs:
               local-binaries/kernel.wasm
             bash scripts/build-programs.sh
             # Every built program imports from env only what the host
-            # provides (HOST_ENV_IMPORTS + the fork runtime's imports).
+            # provides (HOST_ENV_IMPORTS plus fork runtime imports).
             bash scripts/check-program-env-imports.sh
             bash scripts/build-rootfs.sh
           '

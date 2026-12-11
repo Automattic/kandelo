@@ -1,0 +1,8 @@
+# @section writable
+/var/lib/mysql d 0775 101 101 chmod=always
+/var/lib/mysql/mysql d 0775 101 101 chmod=always
+/var/tmp/mysql d 0775 101 101 chmod=always
+/var/lib/mysql/test d 0775 101 101 chmod=always
+/var/log/mysql d 0775 101 101 chmod=always
+/run/mysqld d 0775 101 101 chmod=always
+/tmp d 1777 chmod=always

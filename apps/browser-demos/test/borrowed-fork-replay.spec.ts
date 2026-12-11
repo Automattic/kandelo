@@ -243,6 +243,7 @@ test("separate browser Worker borrows ABI 43 replay without consuming its parent
         let parentInstance: WebAssembly.Instance;
         let parentForkResult = 0;
         parentInstance = new WebAssembly.Instance(module, {
+          ...parentRuntime.extensionImports,
           env: {
             memory,
             ...parentRuntime.envImports,
@@ -466,6 +467,7 @@ test("borrowed side-module reconstruction does not write parent memory", async (
         return {
           parentBefore,
           childValue: childResult.value,
+          parentTableLength: parentLoaderState.tableLength,
           childLoaderState: childResult.privateLoaderState,
           dataUnchanged,
           parentAfter: (parent.exports.get_counter as () => number)(),
@@ -490,10 +492,11 @@ test("borrowed side-module reconstruction does not write parent memory", async (
     expect(result, browserName).toEqual({
       parentBefore: 42,
       childValue: 42,
+      parentTableLength: expect.any(Number),
       childLoaderState: {
         stackPointer: 77_777,
-        tableLengthBeforeMutation: 3,
-        tableLengthAfterMutation: 4,
+        tableLengthBeforeMutation: result.parentTableLength,
+        tableLengthAfterMutation: result.parentTableLength + 1,
         hasGlobalSymbol: true,
         hasGotEntry: true,
         hasLoadedLibrary: true,
@@ -615,11 +618,15 @@ test("active side activation remains owned by the browser parent", async ({
           continuation: sideContinuation,
           invokeFork: processFork,
         });
+        // kandelo.fork-tables.v1 is served once per Worker coordinator.
+        const forkTables = runtime.coordinator.forkTablesImports();
         const mainInstance = new WebAssembly.Instance(mainModule, {
+          ...forkTables,
           env: { memory, ...mainEnv },
           kernel: { kernel_fork: processFork },
         });
         const sideInstance = new WebAssembly.Instance(sideModule, {
+          ...forkTables,
           env: { memory, ...sideEnv },
         });
         runtime.registerActivation(0, mainInstance, true);

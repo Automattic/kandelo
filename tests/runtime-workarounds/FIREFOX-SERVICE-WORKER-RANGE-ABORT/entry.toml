@@ -1,0 +1,28 @@
+id = "FIREFOX-SERVICE-WORKER-RANGE-ABORT"
+kind = "bug"
+status = "confirmed"
+runtimes = ["firefox"]
+summary = "Aborting a page range read leaves the original connection open after service-worker pass-through"
+reports = "human-only"
+
+[[repro]]
+kind = "browser-page"
+entry = "repro.html"
+targets = ["firefox"]
+self_judging = true
+attempts = 2
+min_reproduced = 2
+timeout_seconds = 32
+
+[[observed]]
+runtime = "firefox"
+version = "155.0"
+os = "macos"
+reproduced = true
+date = 2026-11-28
+source = "suite"
+released = false
+
+[[sites_without_tags]]
+path = "docs/browser-support.md"
+note = "Explains the observed service-worker cancellation limits and the range-stream workaround."

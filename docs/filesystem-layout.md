@@ -21,6 +21,9 @@ missing platform capabilities to claim full-system FHS conformance.
 | `/usr/lib/go` | Go installation root. `/usr/bin/go` links to its command so Go can discover the matching tools and source tree relative to its executable. |
 | `/usr/lib/kandelo/wasm32posix` | Guest SDK sysroot, glue and cross-compilation configuration |
 | `/usr/lib/kandelo/fortran` | Target-specific Flang runtime archive and intrinsic modules used by the guest Fortran compiler |
+| `/usr/lib/zig` | Standard library of the optional guest Zig compiler; `/usr/bin/zig` finds it relative to its executable |
+| `/usr/lib/swift`, `/usr/lib/swift_static`, `/usr/share/swift` | Modules, static runtime and target arguments of the optional guest Swift compiler (`/usr/bin/swift-frontend`) |
+| `/usr/include/d`, `/usr/lib/d` | Imports and runtime archives of the optional guest D compiler (`/usr/bin/ldc2`, `/usr/bin/dub`) |
 | `/usr/lib/rustlib` | Matching target specification, prebuilt standard library and profiler runtime for the guest Rust compiler |
 | `/usr/share/kandelo/rust-sdk` | The experimental Rust SDK's static build-component identity manifest |
 | `/usr/share` | Architecture-independent application data, manuals, terminfo, licenses and demo catalogs |
@@ -33,10 +36,18 @@ missing platform capabilities to claim full-system FHS conformance.
 | `/var/log` | Logs; MariaDB logs use `/var/log/mysql` |
 | `/var/cache` | Regenerable application caches |
 | `/run` | Boot-lifetime state, sockets and PID files; `/var/run` links here and `/var/lock` links to `/run/lock` |
+| `/run/kandelo/profile` | The demo profile this boot runs (its id and a newline), written by the browser session so guest programs can read their profile's metadata in `/etc/kandelo/demo.json`; file 0644, absent on the Node host |
+| `/run/kandelo/hosts-connected` | Generated live computer names and aliases; root-owned directory 0755 and file 0644, atomically replaced by the kernel-worker network owner |
 | `/tmp`, `/var/tmp` | Temporary files, with mode 1777; MariaDB's private temporary directory is `/var/tmp/mysql` |
 | `/home/maker`, `/root` | User and administrator homes |
 | `/dev`, `/proc` | Kernel-provided devices and process information; no fake on-disk substitutes |
 | `/media`, `/mnt`, `/opt`, `/srv` | Standard locations for removable media, temporary mounts, optional add-ons and service data |
+
+Rows for the optional guest compilers (Flang, Zig, Swift and D) describe
+paths only images built with them carry: each is a lazy archive mounted at
+`/usr`, added to a partial shell by name or to a full build with
+`--with-package` (see
+[Optional shell packages](package-management.md#optional-shell-packages)).
 
 ## Decisions and references
 
@@ -54,6 +65,12 @@ was built from a package. The coreutils multicall implementation lives at
 `chroot` is administrative and lives in `/usr/sbin`. Semantic aliases such
 as `awk`, `vi`, `gunzip`, `mysql` and `/bin/sh` remain; they are different
 command names, not duplicate installations of the same name.
+
+The Node runtime is installed once as `/usr/bin/spidermonkey-node`.
+`/usr/bin/node` is a relative symlink to `spidermonkey-node`, so standard Node
+shebangs and npm commands keep working while the executable names its engine.
+The interpreter downloads as `spidermonkey-node.wasm.zst`. Node’s native
+helpers and npm download separately.
 
 The installed `more`, `ed`, `tar`, `gzip`, `gunzip` and `zcat` commands use
 `/bin` as specified by FHS sections 3.4.2–3.4.3. Minimal images may omit
@@ -104,7 +121,7 @@ base-rootfs build also audits its artifact before stamping success. For a
 manual audit, run under the repository dev shell:
 
 ```sh
-node --import tsx scripts/check-image-layout.ts IMAGE.vfs.zst
+node --import tsx scripts/check-image-layout.ts IMAGE.kandelo-disk
 ```
 
 This checks duplicate command locations, shipped files under `/usr/local`
@@ -114,13 +131,167 @@ replace a placement review or prove that every installed application treats
 products; no kernel ABI change or migration of saved user images is implied.
 
 The default mounts keep `/var/log` and `/var/tmp` on the root image and its
-persistent overlay. `/tmp` and `/run` are scratch filesystems. At boot the
+persistent overlay. `/tmp` and `/run` are scratch filesystems; a host may
+serve `/tmp` from a filesystem it mounts there instead (see "Building in /tmp" in the
+[SDK guide](sdk-guide.md#building-in-tmp)). At boot the
 kernel copies the image's directory layout and uid/gid/mode beneath `/run`
 into its fresh scratch filesystem; files, sockets and symlinks are omitted.
 This preserves user and service runtime directories without restoring stale
 PID files. Image inspection and composition do not perform boot initialization.
+The native scratch layout also creates `/run/kandelo` for OS-managed runtime
+state, including image-less boots. Connected-computer names belong here because
+they expire with the network session and boot; administrator overrides remain
+in `/etc/hosts`. Publication alone does not configure libc lookup order; see
+the [worker publication contract](architecture.md).
 Guest-build input mounts must use canonical paths outside scratch filesystems.
 The build runner rejects `/tmp`, `/run`, and the standard `/var/run` and
 `/var/lock` aliases, including their descendants, because guest path resolution
-would hide those host-backed inputs beneath scratch storage. This validation
+would hide those host-backed inputs beneath scratch storage, or, for an input
+at exactly `/tmp`, give the machine a read-only `/tmp`. This validation
 does not resolve arbitrary symlinks in custom images.
+
+SDK-prepared shared-memory implementations live in `/usr/libexec/kandelo/memory-group/<source-sha256>/program.wasm`. Producers declare these through normal package output settings; images install their lazy archives without a guest catalog. Ordinary command paths retain their original executable identities; explicitly opted-in execution binds a compatible implementation through retained descriptors.
+
+A library side module that programs open by name at run time is installed in `/usr/lib` under the name the library declares in `[[side_modules]]`, which is its upstream soname (`/usr/lib/libudev.so.1`, which SDL opens), with its grouped variant at `/usr/libexec/kandelo/memory-group/<sha256 of the library>/program.wasm`; both are lazy files, fetched on first read. An image carries one when a package that its programs are built from lists the library in `runtime_libraries` (see "Run-time side modules" in [package management](package-management.md)). `dlopen` finds it there through the default library search path.
+
+## Image content manifests
+
+An image manifest is a whitespace-delimited file with one declaration per
+line. Kandelo's source image manifests use the `.kandelo-manifest` extension.
+Blank lines and comments beginning with `#` after whitespace are ignored.
+Guest paths are canonical absolute POSIX paths. The following lines declare
+a directory, a file, a symlink and two devices.
+
+```text
+/path d 0755 0 0
+/path f 0644 src=repo/path/to/file
+/path l 0777 target=/other/path
+/path c 0600 major=1 minor=3
+/path b 0600 major=8 minor=0
+```
+
+Modes are octal. Decimal UID and GID are optional and default to zero.
+A regular file without `src=` or `artifact=` comes from the source tree at
+its guest path. `src=` on a file names a repository-relative source.
+`artifact=` names a built output that the builder resolves using its
+`package=` owner. `artifact_src=` can specify a canonical path inside the
+producer's staged output when it differs from the artifact name. Product
+manifests can use `artifact=` on a directory to install a staged tree at that
+guest path. They validate expanded tree members against the fragment before
+writing them. For example, a recipe can bind `runtime` to a staged directory.
+
+```text
+/usr/share/tool d 0755 artifact=runtime artifact_src=share/tool package=tool
+```
+
+For Rust image builds, pass `--artifact runtime=/path/to/staged-runtime` to
+bind that name. The same binding can supply regular files from the tree with
+`artifact_src=`. Tree members default to 0755 for directories and 0644 for
+files. `tree_modes=preserve-executable` also gives executable files mode
+0755, and `tree_modes=preserve` keeps the staged permission bits. Set
+`tree_symlinks=preserve` to copy links or `tree_symlinks=dereference` to
+follow links inside the bound artifact. The default rejects symlinks.
+`tree_exclude=` takes a comma-separated list of paths relative to the staged
+tree and suffixes such as `*.o`. A path ending in `/` keeps the directory
+and excludes its contents. An exact path excludes that entry and its subtree.
+
+```text
+/usr/bin/tool f 0755 artifact=programs/wasm32/tool.wasm lazy_url=kandelo-lazy:programs/wasm32/tool.wasm package=tool
+/usr/bin/tool-alias l 0777 target=/usr/bin/tool package=tool
+archive url=programs/tool-data.zip base=/usr fmode=0644 dmode=0755 package=tool
+lazy-archive url=kandelo-lazy:programs/wasm32/tool.zip base=/usr required=bin/tool,share/tool/help.txt package=tool
+```
+
+`lazy_url=` records the address fetched at runtime. With `artifact=`, the
+builder calculates the size and SHA-256 from the artifact. Generated
+fragments may carry `lazy_size=` and `lazy_sha256=` in place of `artifact=`
+when the resolver has already calculated them. Keep aliases as ordinary
+symlink lines with the same package owner as the program.
+
+`archive` expands its ZIP at build time. It defaults to file mode 0644 and
+directory mode 0755. `fmode_policy=preserve-executable` adds the trusted Unix
+execute bits to `fmode=`, and `fmode_policy=preserve` keeps the ZIP's file
+mode. `lazy-archive` indexes the built ZIP and records its exact byte size
+and SHA-256 for verified first-use loading on Node.js and in the browser.
+ZIP modes are preserved by default for deferred archives. Use `fmode=`,
+`dmode=`, `uid=`, or `gid=` to override the defaults for newly installed
+members. Both forms accept `base=` as the mount prefix, which defaults to
+`/`. The comma-separated `required=` list is mandatory for a lazy archive.
+Each name must identify a regular member that the image can open lazily.
+`format=zstd` declares a standalone compressed file with one required member
+and a `.zst` address. The builder looks up a lazy archive by `src=` when
+specified, or by its address with the `kandelo-lazy:` prefix removed.
+
+The mkrootfs CLI accepts repeatable `--manifest-fragment` arguments in
+declaration order. It checks duplicate node paths and collisions across
+fragment boundaries, including conflicts with archive members and descendants
+of files or symlinks. An explicit file with `src=` may override an eager
+archive file, with an audit message. Shared directories can be supplied by
+several archives. For an overlay on an existing image, supported shell
+entries use `replaces=` to name inherited paths they supersede. Those paths
+must belong to the replacement entry. Use `replaces_archive=kandelo-lazy:<address>`
+on an eager archive to supersede matching entries from that deferred archive.
+The overlay must replace the whole inherited archive. `id=` gives an entry a stable name for
+builder lookups, and `package=` controls whether the same entry is installed
+in a partial shell. A node can also specify `requires=package-a,package-b`
+when it needs those packages as well as its owner.
+
+The native builder accepts `remove /path [package=<owner>]` in an overlay.
+It requires a resident file or symlink at that path in the base image. A
+removal declaration collides with other declarations of the same path.
+
+Use `copy /target image=<artifact> src=/source type=f package=<owner>`
+to copy a resident regular file from another disk, or `type=d` to copy
+a directory tree. Bind the exact component disk with `--artifact`. Copies
+keep the component's modes, ownership, and symlink targets. List any
+destination files the copy replaces using `replaces=`.
+Use `replace-archive kandelo-lazy:<address> [package=<owner>]` when
+resident nodes in a stage take the place of a deferred archive. The
+builder requires the overlay to replace every member of the named archive.
+
+Use `--product-overlay` to assemble and validate a product over a base
+disk while preserving the base's inode timestamps and any larger growth
+ceiling. With `--eager-overlay`, lazy artifact declarations install
+resident files, and lazy ZIP archives unpack into the disk. The eager
+overlay requires a fully resident base and validates the resulting image.
+
+With `materialize=in-place`, a file overlay makes an inherited standalone
+lazy file resident. Its `src=` or `artifact=` supplies the bytes. The native
+builder checks the inherited size, SHA-256, mode, and ownership. It writes
+through a symlink at the declared path and preserves the inode and its aliases.
+
+An overlay file with `archive_member=kandelo-lazy:...` sets the mode and
+ownership of an existing regular member from the named verified lazy archive.
+The bytes remain deferred. Declare the archive in an earlier stage or in the
+base. For overlay files and directories, `group=games` resolves the GID from
+the image's resident `/etc/group` in place of a numeric GID.
+
+Use `inherit=required` to require a regular file from the base image.
+`inherit=prefer` keeps a base file if present and installs the declared
+eager source if absent. `inherit=set:<name>` applies that rule to related
+files such as `dinit` and `dinitctl`. An incomplete set fails the build.
+Inherited files must be resident and must be executable when the declared
+mode has execute bits. `chmod=always` enforces a directory's declared mode
+even when the base already provides it.
+
+Each image groups its declarations in one manifest. Shared layers can have
+their own manifests. A builder can select an install stage with a
+`# @section name` heading. Entries in that section extend to the next
+section heading, an include, or the end of the file.
+Pass `path#*` with `--base` or `--standalone-product` to apply all stages
+in file order. A standalone product starts from an empty filesystem, so
+shared stages use their declared fallbacks. Between stages,
+`# @include shared.kandelo-manifest#section` inserts a named stage from a
+manifest in the same directory or below it. Included files and explicit stages
+participate in the same overlay collision checks.
+The native shell builder applies the shell's sections in file order. The
+early eager archive section installs terminfo before the program overlays.
+The later eager archive section installs desktop device data alongside the
+data overlays.
+
+The package-build image uses `images/vfs/manifests/build-image.kandelo-manifest`
+for its resident SDK, interpreters, and unpacking tools. Its includes reuse
+the shell's LLVM and developer-tool sections in order. The native builder
+with `--eager-overlay` expands their archives and installs their program
+files as resident entries so package builds can boot offline. This mode
+requires a base without deferred entries and inherits its growth floor.

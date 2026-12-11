@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Run one targeted check with its own tools.
+set -euo pipefail
+
+check="$1"
+shift
+case "$check" in
+    selector) python3 scripts/test-ci-pr-checks.py ;;
+    workflow)
+        # Use the locked nixpkgs tools without realizing the full SDK shell.
+        nix shell --inputs-from . nixpkgs#actionlint nixpkgs#shellcheck --command actionlint "$@"
+        ;;
+    scope) bash .github/actions/detect-change-scope/test-ci-scope-paths.sh ;;
+    changelog)
+        scripts/dev-shell.sh --shell changelog-render python3 -m unittest discover -s tests/changelog -v
+        ;;
+    docs)
+        npm ci --no-audit --no-fund
+        npm run docs:build
+        ;;
+    host)
+        npm ci --no-audit --no-fund
+        npm --prefix host ci --no-audit --no-fund
+        npm --prefix host run typecheck
+        ;;
+    test-classes)
+        # Listing files needs Vitest and its config's imports, but no built
+        # artifact: the check stops before any test or global setup runs.
+        npm ci --no-audit --no-fund
+        npm --prefix host ci --no-audit --no-fund
+        bash scripts/check-vitest-evidence-classes.sh
+        ;;
+    browser-unit)
+        npm ci --no-audit --no-fund
+        npm --prefix host ci --no-audit --no-fund
+        npm --prefix apps/browser-demos ci --no-audit --no-fund
+        (
+            cd apps/browser-demos
+            # The network worker test needs the compiled VFS image module.
+            git ls-files -z -- '*.test.ts' ':!pages/network/network-demo-worker.test.ts' |
+                xargs -0 node --import tsx/esm --test --
+        )
+        ;;
+    sdk)
+        npm --prefix sdk ci --no-audit --no-fund
+        (cd sdk && npm test -- test/config-site.test.ts)
+        ;;
+    proxy-unit)
+        npm ci --no-audit --no-fund
+        npm --prefix apps/spacefast-cors-proxy test
+        ;;
+    rust)
+        target="$(rustc -vV | awk '/^host: / { print $2 }')"
+        if [ "$#" -eq 0 ]; then
+            cargo check --locked --workspace --target "$target"
+        else
+            for crate in "$@"; do
+                case "$crate" in
+                    # These packages have artifact-dependent tests. Type-check
+                    # the selected package here and run its tests daily.
+                    kandelo|host-native|kandelo-program-policy|runtime-core|xtask)
+                        cargo check --locked --package "$crate" --target "$target" ;;
+                    *)
+                        cargo test --locked --package "$crate" --target "$target" --lib ;;
+                esac
+            done
+        fi
+        ;;
+    sdk-sandbox-linux|sdk-sandbox-macos)
+        # SDK tool delegation on each sandbox it uses (Landlock, sandbox-exec):
+        # the supervisor's unit tests, whose sandbox and terminal code differs
+        # by system, and delegated compiles with the real toolchain
+        # (crates/kandelo-cc/tests/delegate_sandbox.rs).
+        case "$check:$(uname -s)" in
+            sdk-sandbox-linux:Linux | sdk-sandbox-macos:Darwin) ;;
+            *) echo "ci-pr-check.sh: $check does not run on $(uname -s)" >&2; exit 1 ;;
+        esac
+        scripts/dev-shell.sh --shell sdk-sandbox bash -c '
+            set -euo pipefail
+            target="$(rustc -vV | awk "/^host: / { print \$2 }")"
+            cargo test --locked --package kandelo-cc --target "$target" --lib delegate::
+            cargo test --locked --package kandelo-cc --target "$target" --test delegate_sandbox'
+        ;;
+    package-inputs)
+        # The matcher parses build.toml during selection. Also parse package
+        # recipes here to catch TOML syntax errors before source builds.
+        python3 -c 'from pathlib import Path; import tomllib
+for path in sorted(Path("packages/registry").glob("*/package.toml")):
+    try:
+        tomllib.loads(path.read_text())
+    except ValueError as exc:
+        raise SystemExit(f"{path}: {exc}") from exc'
+        ;;
+    shell-syntax)
+        for path in "$@"; do bash -n "$path"; done
+        ;;
+    *) echo "Unknown PR check: $check" >&2; exit 2 ;;
+esac

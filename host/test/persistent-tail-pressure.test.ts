@@ -10,12 +10,12 @@ const artifacts = join(import.meta.dirname, "../../local-binaries/source-only-v1
 it("waits for compaction when uid 1000 copies three random files past the persistent tail bound", async () => {
   const directory = mkdtempSync(join(tmpdir(), "kandelo-tail-pressure-"));
   const output: string[] = [];
-  const coreutils = new Uint8Array(readFileSync(join(artifacts, "programs/wasm32/coreutils.wasm")));
+  const coreutils = new Uint8Array(readFileSync(join(artifacts, "programs/wasm32/coreutils/coreutils.wasm")));
   const options = {
-    rootfsImage: new Uint8Array(readFileSync(join(artifacts, "programs/wasm32/shell.vfs.zst"))),
+    rootfsImage: new Uint8Array(readFileSync(join(artifacts, "programs/wasm32/shell.kandelo-disk"))),
     rootfsLazyUrlBase: "https://kandelo.invalid/",
     rootfsLazyAssets: [{
-      url: "https://kandelo.invalid/binaries/programs/wasm32/coreutils.wasm",
+      url: "https://kandelo.invalid/binaries/programs/wasm32/coreutils/coreutils.wasm",
       sha256: createHash("sha256").update(coreutils).digest("hex"),
       size: coreutils.byteLength,
       bytes: coreutils,
@@ -71,5 +71,45 @@ it("waits for compaction when uid 1000 copies three random files past the persis
   } finally {
     if (closed) rmSync(directory, { recursive: true, force: true });
     else console.error(`Retained tail-pressure storage after unproven shutdown: ${directory}`);
+  }
+}, 180_000);
+
+// A host write (`write_vfs_file`, as an Activity installs its assets) waits
+// for compaction too, and resumes at the refused chunk: 70 MiB is past the
+// 63 MiB tail bound however empty the tail was, and is written in one
+// kernel entry, so the periodic compactor cannot run during it. Before
+// round 12b it failed with "rootfs write failed: ... (errno 11)".
+it("a host write past the persistent tail bound waits for compaction and keeps every byte", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "kandelo-tail-pressure-host-"));
+  const output: string[] = [];
+  const coreutils = new Uint8Array(readFileSync(join(artifacts, "programs/wasm32/coreutils/coreutils.wasm")));
+  const host = new NodeKernelHost({
+    rootfsImage: new Uint8Array(readFileSync(join(artifacts, "programs/wasm32/shell.kandelo-disk"))),
+    rootfsLazyUrlBase: "https://kandelo.invalid/",
+    rootfsLazyAssets: [{
+      url: "https://kandelo.invalid/binaries/programs/wasm32/coreutils/coreutils.wasm",
+      sha256: createHash("sha256").update(coreutils).digest("hex"),
+      size: coreutils.byteLength,
+      bytes: coreutils,
+    }],
+    experimentalResizablePersistencePath: join(directory, "journal"),
+    onStdout: (_pid: number, bytes: Uint8Array) => output.push(new TextDecoder().decode(bytes)),
+    onStderr: (_pid: number, bytes: Uint8Array) => output.push(new TextDecoder().decode(bytes)),
+  });
+  try {
+    await host.init(new Uint8Array(readFileSync(join(artifacts, "kernel.wasm"))).buffer);
+    const data = new Uint8Array(70 * 1024 * 1024);
+    for (let at = 0; at < data.byteLength; at += 65536) {
+      data.set(new Uint8Array(createHash("sha512").update(String(at)).digest()), at);
+    }
+    await host.writeFileToVfs("/tmp-host-write.bin", data);
+    const { exit } = await host.spawnFromVfs("/bin/bash", ["bash", "-ec",
+      "stat -c %s /tmp-host-write.bin; sha256sum /tmp-host-write.bin"], { env: ["PATH=/usr/bin:/bin"] });
+    expect(await exit, output.join("")).toBe(0);
+    expect(output.join("")).toContain(String(data.byteLength));
+    expect(output.join("")).toContain(createHash("sha256").update(data).digest("hex"));
+  } finally {
+    await host.destroy();
+    rmSync(directory, { recursive: true, force: true });
   }
 }, 180_000);

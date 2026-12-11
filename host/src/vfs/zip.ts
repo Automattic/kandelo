@@ -8,6 +8,7 @@
 
 import { Inflate, inflateSync } from "fflate";
 import { FILE_MODES } from "../generated/abi";
+import { decompressZipZstd } from "./vfs-image-transport";
 import {
   fetchByteRange,
   isStrongEntityTag,
@@ -30,6 +31,7 @@ const LOCAL_HEADER_FIXED_SIZE = 30;
 // Compression methods
 const COMPRESSION_STORE = 0;
 const COMPRESSION_DEFLATE = 8;
+const COMPRESSION_ZSTD = 93;
 
 // Unix creator OS code
 const CREATOR_UNIX = 3;
@@ -181,9 +183,12 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
 
 /**
  * Extract and decompress a single file from zip bytes given its central
- * directory entry. Supports store (method 0) and deflate (method 8).
+ * directory entry. Supports stored, Deflate, and Zstandard members.
  */
 export function extractZipEntry(data: Uint8Array, entry: ZipEntry): Uint8Array {
+  if (entry.compressionMethod === COMPRESSION_ZSTD) {
+    return extractZipEntryBounded(data, entry, entry.uncompressedSize);
+  }
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
 
   // Read local file header to get actual variable-length field sizes
@@ -245,6 +250,9 @@ export function extractZipEntryBounded(
       throw new Error(`Stored ZIP member ${entry.fileName} has an invalid size`);
     }
     return new Uint8Array(compressedData);
+  }
+  if (entry.compressionMethod === COMPRESSION_ZSTD) {
+    return decompressZipZstd(compressedData, expectedSize);
   }
   if (entry.compressionMethod !== COMPRESSION_DEFLATE) {
     throw new Error(`Unsupported compression method: ${entry.compressionMethod}`);

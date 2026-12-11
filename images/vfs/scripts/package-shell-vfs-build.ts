@@ -20,6 +20,7 @@ import {
   type SaveImageOptions,
 } from "./vfs-image-helpers";
 import {
+  SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES,
   SHELL_DERIVED_VFS_MIN_FREE_BYTES,
   SHELL_DERIVED_VFS_MIN_FREE_INODES,
   SHELL_DERIVED_VFS_PROFILE_MAX_BYTES,
@@ -29,16 +30,17 @@ import {
   MAX_EXPERIMENTAL_TERMINAL_SESSION_BYTES,
   parseExperimentalTerminalSession,
 } from "../../../web-libs/kandelo-session/src/experimental-terminal-session";
-import { PACKAGE_ROOTFS_SHELL_COMPOSITION } from "./source-rootfs-shell-overlay";
+export const PACKAGE_ROOTFS_SHELL_COMPOSITION = {
+  schema: 1,
+  kind: "package-rootfs-shell",
+} as const;
 
 const SHELL_DERIVED_CREATED_BY =
   "images/vfs/scripts/savePackageShellDerivedVfsImage";
 
 export function createShellDerivedImageFilesystem(): KandeloImageFs {
   const fs = KandeloImageFs.create();
-  // The inherited lazy catalogs and the web application files can push an
-  // export plan past the default 32 MiB. Allow 48 MiB for the build-time writer.
-  fs.setIoBudgetBytes(48 * 1024 * 1024);
+  fs.setIoBudgetBytes(SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES);
   return fs;
 }
 
@@ -118,7 +120,7 @@ export function resolvePolicyBoundVfsWasmArtifact(
 export async function loadShellBaseFileSystem(
   maxByteLength: number,
 ): Promise<KandeloImageFs> {
-  const shellImagePath = resolveVfsArtifact("programs/shell.vfs.zst", "shell");
+  const shellImagePath = resolveVfsArtifact("programs/shell.kandelo-disk", "shell");
   return loadShellBaseFileSystemFromImage(
     new Uint8Array(readFileSync(shellImagePath)),
     maxByteLength,
@@ -243,6 +245,18 @@ export function saveShellDerivedVfsImage(
   ) {
     throw new Error(`${outFile} inherits an invalid partial shell selection`);
   }
+  // Likewise an image built on a shell with optional packages added
+  // (`--with-package`) keeps that record, so it can never pass for one built
+  // on the standard shell.
+  const optionalPackages = inherited.optionalPackages;
+  if (
+    optionalPackages !== undefined &&
+    (typeof optionalPackages !== "object" || optionalPackages === null ||
+      (optionalPackages as { schema?: unknown }).schema !== 1 ||
+      !Array.isArray((optionalPackages as { packages?: unknown }).packages))
+  ) {
+    throw new Error(`${outFile} inherits an invalid optional shell package record`);
+  }
 
   return saveImage(fs, outFile, {
     ...saveOptions,
@@ -256,6 +270,7 @@ export function saveShellDerivedVfsImage(
       baseImage,
       shellComposition: PACKAGE_ROOTFS_SHELL_COMPOSITION,
       ...(partialSelection === undefined ? {} : { partialSelection }),
+      ...(optionalPackages === undefined ? {} : { optionalPackages }),
     },
     normalizeTimestampsMs,
     expectedMaxByteLength,

@@ -1,0 +1,27 @@
+kind = "program"
+name = "d-browser-bundle"
+version = "1.43.0"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = ["ldc@1.43.0"]
+
+[source]
+url = "https://github.com/Automattic/kandelo"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+provider = "repository"
+
+[license]
+spdx = "BSD-3-Clause AND BSL-1.0 AND Apache-2.0 WITH LLVM-exception AND MIT"
+url = "https://github.com/ldc-developers/ldc/blob/v1.43.0/LICENSE"
+
+[build]
+script_path = "packages/registry/d-browser-bundle/build-d-browser-bundle.sh"
+
+# The ldc package's compiler, DUB, imports, runtime archives, manual pages
+# and licenses, rooted for a lazy mount at /usr. The programs inside are
+# already fork-instrumented and ABI-stamped; the ZIP is data, not an
+# executable.
+[[outputs]]
+name = "d"
+wasm = "d.zip"
+fork_instrumentation = "disabled"

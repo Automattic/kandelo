@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Ruby 4.0.5 for wasm32-posix-kernel.
+# Build Ruby (the version in package.toml) for wasm32-posix-kernel.
 #
 # Two-phase build:
 #   1. Host-native miniruby (generates C source files during cross-compilation)
@@ -12,7 +12,7 @@ set -euo pipefail
 #
 # Prerequisites:
 #   - bash build.sh (kernel + sysroot)
-#   - zlib built (auto-triggered if missing)
+#   - zlib and OpenSSL built (resolved if missing)
 # The SDK toolchain is activated automatically via sdk/activate.sh below.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -101,7 +101,7 @@ if [ -x "$HOST_BUILD_DIR/miniruby" ]; then
     fi
 fi
 
-# --- Resolve zlib via the dep cache ---
+# --- Resolve target libraries via the dep cache ---
 # Env-var short-circuit lets an outer resolver run pass the prefix
 # through without re-invoking cargo.
 HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
@@ -120,6 +120,17 @@ if [ ! -f "$ZLIB_PREFIX/lib/libz.a" ]; then
     exit 1
 fi
 echo "==> zlib at $ZLIB_PREFIX"
+
+OPENSSL_PREFIX="${WASM_POSIX_DEP_OPENSSL_DIR:-}"
+if [ -z "$OPENSSL_PREFIX" ]; then
+    echo "==> Resolving OpenSSL via cargo xtask build-deps..."
+    OPENSSL_PREFIX="$(resolve_dep openssl)"
+fi
+if [ ! -f "$OPENSSL_PREFIX/lib/libssl.a" ] || [ ! -f "$OPENSSL_PREFIX/lib/libcrypto.a" ]; then
+    echo "ERROR: openssl resolve returned '$OPENSSL_PREFIX' without libssl.a and libcrypto.a" >&2
+    exit 1
+fi
+echo "==> OpenSSL at $OPENSSL_PREFIX"
 
 # Build libyaml from its declared source dependency (psych/YAML).
 LIBYAML_DIR="$WORK_DIR/libyaml-install"
@@ -249,6 +260,90 @@ done
 perl -0pi -e 's/^#if defined\(__wasm__\)$/#if defined(__wasm__) && !defined(RUBY_KANDELO_POSIX)/mg' "$SRC_DIR/gc.c"
 perl -0pi -e 's/^#elif defined\(__wasm__\)$/#elif defined(__wasm__) && !defined(RUBY_KANDELO_POSIX)/mg' "$SRC_DIR/gc.c"
 
+# With sigaltstack, Ruby's fatal-signal handlers (sigsegv, sigbus, sigill,
+# sigabrt) take (int, siginfo_t *, void *); its other handlers take (int).
+# Natively, ruby_signal() installs both kinds with SA_SIGINFO, since extra
+# arguments are harmless there. On wasm it installs both as one-argument
+# handlers. A Wasm indirect call checks the signature, so either way one kind
+# traps ("null function or function signature mismatch"). Kandelo delivers
+# SA_SIGINFO handlers, and a stack-overflow SIGSEGV on the sigaltstack, so give
+# each handler the form it was written for.
+if ! grep -q 'Kandelo installs each Ruby signal handler' "$SRC_DIR/signal.c"; then
+    echo "==> Patching signal.c: SA_SIGINFO only for three-argument handlers..."
+    python3 - "$SRC_DIR/signal.c" <<'PY'
+import sys
+
+path = sys.argv[1]
+content = open(path, "r", encoding="utf-8").read()
+
+decl_old = """
+#ifdef POSIX_SIGNAL
+static sighandler_t
+ruby_signal(int signum, sighandler_t handler)
+"""
+decl_new = """
+#if defined(USE_SIGALTSTACK) && defined(RUBY_KANDELO_POSIX)
+static int ruby_kandelo_sigaction_p(sighandler_t handler);
+#endif
+#ifdef POSIX_SIGNAL
+static sighandler_t
+ruby_signal(int signum, sighandler_t handler)
+"""
+install_old = """#else
+    sigact.sa_handler = handler;
+    sigact.sa_flags = 0;
+#endif
+"""
+install_new = """#elif defined(USE_SIGALTSTACK) && defined(RUBY_KANDELO_POSIX)
+    /* Kandelo installs each Ruby signal handler with the signature it has:
+     * a Wasm indirect call traps on a mismatch. */
+    if (ruby_kandelo_sigaction_p(handler)) {
+        sigact.sa_sigaction = (ruby_sigaction_t*)handler;
+        sigact.sa_flags = SA_SIGINFO;
+    }
+    else {
+        sigact.sa_handler = handler;
+        sigact.sa_flags = 0;
+    }
+#else
+    sigact.sa_handler = handler;
+    sigact.sa_flags = 0;
+#endif
+"""
+def_old = """    rb_bug_for_fatal_signal(default_sigill_handler, sig, SIGINFO_CTX, "Illegal instruction" MESSAGE_FAULT_ADDRESS);
+}
+#endif
+"""
+def_new = def_old + """
+#if defined(USE_SIGALTSTACK) && defined(RUBY_KANDELO_POSIX)
+static int
+ruby_kandelo_sigaction_p(sighandler_t handler)
+{
+#ifdef SIGBUS
+    if (handler == (sighandler_t)sigbus) return 1;
+#endif
+#ifdef SIGSEGV
+    if (handler == (sighandler_t)sigsegv) return 1;
+#endif
+#ifdef SIGABRT
+    if (handler == (sighandler_t)sigabrt) return 1;
+#endif
+#ifdef SIGILL
+    if (handler == (sighandler_t)sigill) return 1;
+#endif
+    return 0;
+}
+#endif
+"""
+
+for old, new in ((decl_old, decl_new), (install_old, install_new), (def_old, def_new)):
+    if content.count(old) != 1:
+        raise SystemExit("signal.c pattern not found exactly once:\n" + old)
+    content = content.replace(old, new, 1)
+open(path, "w", encoding="utf-8").write(content)
+PY
+fi
+
 if ! grep -q 'Kandelo initializes Ruby stack roots' "$SRC_DIR/thread_none.c"; then
     echo "==> Patching thread_none.c: Kandelo stack base without Ruby wasm runtime..."
     perl -0pi -e 's/\n#if defined\(RUBY_KANDELO_POSIX\)\nstatic volatile VALUE \*ruby_kandelo_stack_start;\n#endif\n/\n/g' "$SRC_DIR/thread_none.c"
@@ -259,126 +354,6 @@ fi
 if ! grep -q 'Kandelo initializes pthread Ruby stack roots' "$SRC_DIR/thread_pthread.c"; then
     echo "==> Patching thread_pthread.c: Kandelo stack base without nonportable pthread stack APIs..."
     perl -0pi -e 's/#else\n        rb_raise\(rb_eNotImpError, "ruby engine can initialize only in the main thread"\);\n#endif/#elif defined(RUBY_KANDELO_POSIX)\n        \/* Kandelo initializes pthread Ruby stack roots from the native thread frame. *\/\n        th->ec->machine.stack_start = (VALUE *)local_in_parent_frame;\n        th->ec->machine.stack_maxsize = 0;\n#else\n        rb_raise(rb_eNotImpError, "ruby engine can initialize only in the main thread");\n#endif/' "$SRC_DIR/thread_pthread.c"
-fi
-
-if ! grep -q 'Kandelo cross build has rb_reg_onig_match' "$SRC_DIR/ext/strscan/strscan.c"; then
-    echo "==> Patching strscan.c: avoid strict-prototype mkmf false negative..."
-    perl -0pi -e 's|/\* rb_reg_onig_match is available in Ruby 3\.3 and later\. \*/|/* rb_reg_onig_match is available in Ruby 3.3 and later. */\n#if defined(RUBY_KANDELO_POSIX) \&\& !defined(HAVE_RB_REG_ONIG_MATCH)\n/* Kandelo cross build has rb_reg_onig_match; mkmf probes it with a conflicting prototype. */\n# define HAVE_RB_REG_ONIG_MATCH 1\n#endif|' "$SRC_DIR/ext/strscan/strscan.c"
-fi
-
-if ! grep -q 'Kandelo cross build has json parser Ruby APIs' "$SRC_DIR/ext/json/parser/parser.c"; then
-    echo "==> Patching json/parser.c: avoid strict-prototype mkmf false negatives..."
-    perl -0pi -e 's|#include "\.\./json\.h"|#include "../json.h"\n#if defined(RUBY_KANDELO_POSIX)\n/* Kandelo cross build has json parser Ruby APIs; mkmf probes them with conflicting prototypes. */\n# if !defined(HAVE_RB_HASH_BULK_INSERT)\n#  define HAVE_RB_HASH_BULK_INSERT 1\n# endif\n# if !defined(HAVE_RB_STR_TO_INTERNED_STR)\n#  define HAVE_RB_STR_TO_INTERNED_STR 1\n# endif\n#endif\n/* Kandelo cross build has json parser Ruby APIs. */|' "$SRC_DIR/ext/json/parser/parser.c"
-fi
-
-if grep -q 'Kandelo wasm32-posix socket dependencies' "$SRC_DIR/ext/socket/extconf.rb" && grep -q 'HAVE_GETPEEREID' "$SRC_DIR/ext/socket/extconf.rb"; then
-    echo "==> Repairing socket extconf Kandelo branch: avoid unavailable getpeereid..."
-    perl -0pi -e 's/\n    -DHAVE_GETPEEREID=1//' "$SRC_DIR/ext/socket/extconf.rb"
-fi
-if ! grep -q 'Kandelo wasm32-posix socket dependencies' "$SRC_DIR/ext/socket/extconf.rb"; then
-    echo "==> Patching socket extconf: avoid link-based mkmf false negatives..."
-    SOCKET_EXTCONF_TMP="$(mktemp)"
-    awk '
-      BEGIN { inserted = 0 }
-      $0 == "require '\''mkmf'\''" && inserted == 0 {
-        print
-        print ""
-        print "if ENV[\"WASM_POSIX_CROSS_COMPILE\"] == \"1\""
-        print "  # Kandelo wasm32-posix socket dependencies are available in the sysroot,"
-        print "  # but link-based mkmf probes can fail on duplicate static libc glue."
-        print "  $INCFLAGS << \" -I$(topdir) -I$(top_srcdir)\""
-        print "  $defs.concat %w["
-        print "    -DHAVE_SYS_UIO_H=1"
-        print "    -DHAVE_NETINET_TCP_H=1"
-        print "    -DHAVE_NETINET_UDP_H=1"
-        print "    -DHAVE_ARPA_INET_H=1"
-        print "    -DHAVE_IFADDRS_H=1"
-        print "    -DHAVE_SYS_IOCTL_H=1"
-        print "    -DHAVE_NET_IF_H=1"
-        print "    -DHAVE_SYS_PARAM_H=1"
-        print "    -DHAVE_SYS_UN_H=1"
-        print "    -DHAVE_TYPE_SOCKLEN_T=1"
-        print "    -DHAVE_TYPE_STRUCT_SOCKADDR_UN=1"
-        print "    -DHAVE_TYPE_STRUCT_SOCKADDR_STORAGE=1"
-        print "    -DHAVE_TYPE_STRUCT_ADDRINFO=1"
-        print "    -DHAVE_TYPE_STRUCT_IN_PKTINFO=1"
-        print "    -DHAVE_STRUCT_IN_PKTINFO_IPI_SPEC_DST=1"
-        print "    -DHAVE_TYPE_STRUCT_IN6_PKTINFO=1"
-        print "    -DHAVE_TYPE_STRUCT_IP_MREQ=1"
-        print "    -DHAVE_TYPE_STRUCT_IP_MREQN=1"
-        print "    -DHAVE_TYPE_STRUCT_IPV6_MREQ=1"
-        print "    -DHAVE_TYPE_STRUCT_TCP_INFO=1"
-        print "    -DHAVE_SENDMSG=1"
-        print "    -DHAVE_RECVMSG=1"
-        print "    -DHAVE_FREEADDRINFO=1"
-        print "    -DHAVE_GAI_STRERROR=1"
-        print "    -DGAI_STRERROR_CONST=1"
-        print "    -DHAVE_ACCEPT4=1"
-        print "    -DHAVE_INET_NTOP=1"
-        print "    -DHAVE_INET_PTON=1"
-        print "    -DHAVE_GETSERVBYPORT=1"
-        print "    -DHAVE_GETIFADDRS=1"
-        print "    -DHAVE_IF_INDEXTONAME=1"
-        print "    -DHAVE_IF_NAMETOINDEX=1"
-        print "    -DHAVE_SOCKETPAIR=1"
-        print "    -DHAVE_GETHOSTNAME=1"
-        print "    -DHAVE_GETNAMEINFO=1"
-        print "    -DHAVE_GETADDRINFO=1"
-        print "    -DENABLE_IPV6=1"
-        print "    -DINET6=1"
-        print "    -DRSTRING_SOCKLEN=(socklen_t)RSTRING_LEN"
-        print "  ]"
-        print "  $objs = %w["
-        print "    init constants basicsocket socket ipsocket tcpsocket tcpserver sockssocket"
-        print "    udpsocket unixsocket unixserver option ancdata raddrinfo ifaddr"
-        print "  ].map { |obj| \"#{obj}.#{$OBJEXT}\" }"
-        print "  $distcleanfiles << \"constants.h\" << \"constdefs.*\""
-        print "  $VPATH << '\''$(topdir)'\'' << '\''$(top_srcdir)'\''"
-        print "  create_makefile(\"socket\")"
-        print "else"
-        inserted = 1
-        next
-      }
-      { print }
-      END {
-        if (inserted == 1) {
-          print ""
-          print "end"
-        }
-      }
-    ' "$SRC_DIR/ext/socket/extconf.rb" > "$SOCKET_EXTCONF_TMP"
-    mv "$SOCKET_EXTCONF_TMP" "$SRC_DIR/ext/socket/extconf.rb"
-fi
-if grep -q 'Kandelo wasm32-posix socket dependencies' "$SRC_DIR/ext/socket/extconf.rb" && ! grep -q 'HAVE_NETPACKET_PACKET_H' "$SRC_DIR/ext/socket/extconf.rb"; then
-    echo "==> Repairing socket extconf Kandelo branch: add packet socket headers..."
-    perl -0pi -e 's/(\n    -DHAVE_ARPA_INET_H=1\n)/$1    -DHAVE_NETPACKET_PACKET_H=1\n    -DHAVE_NET_ETHERNET_H=1\n/' "$SRC_DIR/ext/socket/extconf.rb"
-fi
-
-if ! grep -q 'Kandelo wasm32-posix uses Unix98 PTY APIs' "$SRC_DIR/ext/pty/extconf.rb"; then
-    echo "==> Patching pty extconf: force Unix98 PTY probes for Kandelo cross builds..."
-    perl -0pi -e 's|require '\''mkmf'\''|require '\''mkmf'\''\n\nif ENV["WASM_POSIX_CROSS_COMPILE"] == "1"\n  # Kandelo wasm32-posix uses Unix98 PTY APIs; mkmf cannot infer these\n  # reliably while cross-compiling and otherwise falls through to _getpty.\n  have_header("termios.h")\n  have_header("sys/ioctl.h")\n  \$defs << "-DHAVE_POSIX_OPENPT=1"\n  \$defs << "-DHAVE_PTSNAME_R=1"\n  \$defs << "-DHAVE_SETSID=1"\n  \$defs << "-DHAVE_UNISTD_H=1"\n  create_makefile("pty")\nelse|' "$SRC_DIR/ext/pty/extconf.rb"
-    printf '\nend\n' >> "$SRC_DIR/ext/pty/extconf.rb"
-elif grep -q '^[[:space:]]*<< "-DHAVE_POSIX_OPENPT=1"' "$SRC_DIR/ext/pty/extconf.rb"; then
-    echo "==> Repairing pty extconf Kandelo probe definitions..."
-    perl -0pi -e 's/^[[:space:]]*<< "-DHAVE_POSIX_OPENPT=1"/  \$defs << "-DHAVE_POSIX_OPENPT=1"/mg; s/^[[:space:]]*<< "-DHAVE_PTSNAME_R=1"/  \$defs << "-DHAVE_PTSNAME_R=1"/mg' "$SRC_DIR/ext/pty/extconf.rb"
-elif grep -q 'create_makefile("pty")' "$SRC_DIR/ext/pty/extconf.rb" && grep -q '^[[:space:]]*exit$' "$SRC_DIR/ext/pty/extconf.rb"; then
-    echo "==> Repairing pty extconf Kandelo branch: avoid SystemExit dummy makefile..."
-    perl -0pi -e 's/^\s*exit\nend\n\n\$INCFLAGS/else\n\n\$INCFLAGS/m' "$SRC_DIR/ext/pty/extconf.rb"
-    printf '\nend\n' >> "$SRC_DIR/ext/pty/extconf.rb"
-fi
-if grep -q 'Kandelo wasm32-posix uses Unix98 PTY APIs' "$SRC_DIR/ext/pty/extconf.rb" && ! grep -q 'HAVE_SETSID' "$SRC_DIR/ext/pty/extconf.rb"; then
-    echo "==> Repairing pty extconf Kandelo branch: add session/unistd definitions..."
-    perl -0pi -e 's/(\$defs << "-DHAVE_PTSNAME_R=1"\n)/$1  \$defs << "-DHAVE_SETSID=1"\n  \$defs << "-DHAVE_UNISTD_H=1"\n/' "$SRC_DIR/ext/pty/extconf.rb"
-fi
-if grep -q 'Kandelo wasm32-posix uses Unix98 PTY APIs' "$SRC_DIR/ext/pty/extconf.rb"; then
-    echo "==> Repairing pty extconf Kandelo branch: add Ruby internal include path..."
-    perl -0pi -e 's/(\$defs << "-DHAVE_UNISTD_H=1"\n)(?!  \$INCFLAGS << " -I\$\((?:topdir|top_srcdir)\))/$1  \$INCFLAGS << " -I\$(topdir) -I\$(top_srcdir)"\n/' "$SRC_DIR/ext/pty/extconf.rb"
-fi
-
-if ! grep -q 'Kandelo wasm32-posix has io/console dependencies' "$SRC_DIR/ext/io/console/extconf.rb"; then
-    echo "==> Patching io/console extconf: avoid link-based mkmf false negatives..."
-    perl -0pi -e 's|require '\''mkmf'\''|require '\''mkmf'\''\n\nif ENV["WASM_POSIX_CROSS_COMPILE"] == "1"\n  # Kandelo wasm32-posix has io/console dependencies in the sysroot and Ruby\n  # static core, but link-based mkmf probes can fail on duplicate libc glue.\n  have_header("termios.h")\n  have_header("sys/ioctl.h")\n  \$defs << "-DHAVE_RB_SYSERR_FAIL_STR=1"\n  \$defs << "-DHAVE_RB_INTERNED_STR_CSTR=1"\n  \$defs << "-DHAVE_RB_IO_PATH=1"\n  \$defs << "-DHAVE_RB_IO_DESCRIPTOR=1"\n  \$defs << "-DHAVE_RB_IO_GET_WRITE_IO=1"\n  \$defs << "-DHAVE_RB_IO_CLOSED_P=1"\n  \$defs << "-DHAVE_RB_IO_OPEN_DESCRIPTOR=1"\n  \$defs << "-DHAVE_RB_RACTOR_LOCAL_STORAGE_VALUE_NEWKEY=1"\n  \$defs << "-DHAVE_CFMAKERAW=1"\n  \$defs << "-DHAVE_TTYNAME_R=1"\n  create_makefile("io/console")\nelse|' "$SRC_DIR/ext/io/console/extconf.rb"
-    printf '\nend\n' >> "$SRC_DIR/ext/io/console/extconf.rb"
 fi
 
 for uri_common in \
@@ -396,14 +371,41 @@ for uri_common in \
     fi
 done
 
+# Ruby's fibers run on the SDK's guest-local continuation provider
+# (sdk/kandelo/continuation). Wasm cannot switch stacks, so a fiber is a
+# continuation: wasm-fork-instrument rewrites the functions that can be on a
+# fiber's stack when it suspends, so they unwind into guest memory and later
+# rewind. The provider is a Rust static library, built as LDC's is.
+KANDELO_CONTINUATION_DIR="$WORK_DIR/kandelo-continuation"
+rm -rf "$KANDELO_CONTINUATION_DIR"
+mkdir -p "$KANDELO_CONTINUATION_DIR/include" "$KANDELO_CONTINUATION_DIR/lib"
+cp "$REPO_ROOT/sdk/kandelo/continuation/continuation.h" \
+    "$KANDELO_CONTINUATION_DIR/include/kandelo-continuation.h"
+CARGO_TARGET_DIR="$KANDELO_CONTINUATION_DIR/target" \
+    bash "$REPO_ROOT/sdk/kandelo/continuation/build-archive.sh" \
+    --out "$KANDELO_CONTINUATION_DIR/lib/libkandelo-continuation.a"
+
 KANDELO_COROUTINE_DIR="$SRC_DIR/coroutine/kandelo"
 mkdir -p "$KANDELO_COROUTINE_DIR"
 cat > "$KANDELO_COROUTINE_DIR/Context.h" <<'COROEOF'
 #ifndef COROUTINE_KANDELO_CONTEXT_H
 #define COROUTINE_KANDELO_CONTEXT_H 1
 
+/*
+ Fibers on Kandelo's guest-local continuation provider.
+
+ A fiber is a continuation on its fiber-pool stack. A continuation suspends
+ only to the context that entered it, while Ruby transfers between any two
+ contexts, so each thread's main context runs its fibers: a fiber transfers
+ by recording its target and suspending, and the main context enters the
+ recorded fiber until one transfers back to it. Ruby's asyncify backend
+ (coroutine/asyncify) schedules fibers the same way.
+*/
+
 #include <errno.h>
 #include <stddef.h>
+#include <stdint.h>
+#include <kandelo-continuation.h>
 
 #define COROUTINE __attribute__((noreturn)) void
 #define COROUTINE_LIMITED_ADDRESS_SPACE
@@ -414,13 +416,23 @@ typedef COROUTINE(* coroutine_start)(struct coroutine_context *from, struct coro
 struct coroutine_context {
     coroutine_start start;
     void *argument;
+    struct coroutine_context *from;
+    // NULL for a thread's main context.
+    struct kandelo_continuation *continuation;
+    // The context a suspending fiber transfers to.
+    struct coroutine_context *next;
 };
+
+void coroutine_kandelo_entry(void *context);
 
 static inline void
 coroutine_initialize_main(struct coroutine_context *context)
 {
     context->start = NULL;
     context->argument = NULL;
+    context->from = NULL;
+    context->continuation = NULL;
+    context->next = NULL;
 }
 
 static inline void
@@ -430,26 +442,60 @@ coroutine_initialize(
     void *stack,
     size_t size
 ) {
-    (void)stack;
-    (void)size;
+    // The linear stack pointer must stay 16-byte aligned.
+    uintptr_t top = ((uintptr_t)stack + size) & ~(uintptr_t)0xF;
     context->start = start;
     context->argument = NULL;
+    context->from = NULL;
+    context->next = NULL;
+    // If this fails, the first transfer to the context reports ENOMEM.
+    context->continuation = kandelo_continuation_create(stack, (void *)top, coroutine_kandelo_entry, context);
 }
 
 static inline struct coroutine_context *
 coroutine_transfer(struct coroutine_context *current, struct coroutine_context *target)
 {
-    (void)current;
-    (void)target;
-    errno = ENOSYS;
-    return NULL;
+    struct coroutine_context *previous = target->from;
+    target->from = current;
+
+    if (current->continuation) {
+        current->next = target;
+        kandelo_continuation_suspend();
+    } else {
+        struct coroutine_context *next = target;
+        while (next != current) {
+            if (!next->continuation) {
+                errno = next->start ? ENOMEM : EINVAL;
+                target->from = previous;
+                return NULL;
+            }
+            next->next = NULL;
+            int status = kandelo_continuation_enter(next->continuation);
+            if (status != 1) {
+                // A fiber's start function never returns.
+                if (status == 0)
+                    errno = EINVAL;
+                target->from = previous;
+                return NULL;
+            }
+            next = next->next;
+        }
+    }
+
+    target->from = previous;
+    return target;
 }
 
 static inline void
 coroutine_destroy(struct coroutine_context *context)
 {
+    if (context->continuation)
+        kandelo_continuation_destroy(context->continuation);
+    context->continuation = NULL;
     context->start = NULL;
     context->argument = NULL;
+    context->from = NULL;
+    context->next = NULL;
 }
 
 #endif /* COROUTINE_KANDELO_CONTEXT_H */
@@ -459,6 +505,13 @@ cat > "$KANDELO_COROUTINE_DIR/Context.c" <<'COROEOF'
 #include "Context.h"
 
 int ruby_kandelo_coroutine_backend;
+
+void
+coroutine_kandelo_entry(void *argument)
+{
+    struct coroutine_context *context = argument;
+    context->start(context->from, context);
+}
 COROEOF
 
 if ! grep -q 'kandelo_require_libraries_state' "$SRC_DIR/ruby.c"; then
@@ -495,7 +548,12 @@ EOF
 }
 
 # ─── Phase 1: Build host-native Ruby ─────────────────────────────────
-if [ ! -x "$HOST_BUILD_DIR/miniruby" ]; then
+# The cross build runs the host miniruby as its BASERUBY. Ruby's installer
+# (tool/rbinstall.rb) also loads RubyGems to install default and bundled gems
+# and their executables, which needs a full Ruby with native extensions such as
+# monitor, so the host build is completed and installed too.
+HOST_RUBY="$HOST_BUILD_DIR/install/bin/ruby"
+if [ ! -x "$HOST_RUBY" ]; then
     echo "==> Building host Ruby (native build)..."
     mkdir -p "$HOST_BUILD_DIR"
     cd "$HOST_BUILD_DIR"
@@ -505,13 +563,15 @@ if [ ! -x "$HOST_BUILD_DIR/miniruby" ]; then
         --disable-install-rdoc \
         --disable-jit-support \
         --with-out-ext=openssl,fiddle,readline
-    make miniruby -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)"
+    make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)"
+    make install
     cd "$REPO_ROOT"
 fi
 
 HOST_MINIRUBY="$HOST_BUILD_DIR/miniruby"
 echo "==> Host miniruby: $HOST_MINIRUBY"
 "$HOST_MINIRUBY" -e 'puts "Ruby #{RUBY_VERSION} miniruby OK"'
+"$HOST_RUBY" -e 'require "monitor"; puts "Ruby #{RUBY_VERSION} host ruby OK"'
 
 # ─── Phase 2: Cross-compile Ruby for wasm32-posix ────────────────────
 echo "==> Cross-compiling Ruby for wasm32-posix..."
@@ -539,363 +599,6 @@ end
 RBCONFIG_EOF
 
 if [ ! -f Makefile ]; then
-    # Create config.site with cross-compilation overrides
-    CONFIG_SITE="$CROSS_BUILD_DIR/config.site-wasm32-posix"
-    cat > "$CONFIG_SITE" << 'SITE_EOF'
-# config.site for Ruby wasm32-posix-kernel cross compilation
-#
-# --allow-undefined means ALL link-based function detection passes.
-# We must explicitly disable everything we don't have.
-
-# ─── Type sizes (wasm32 ILP32) ──────────────────────────────────────
-ac_cv_sizeof_int=4
-ac_cv_sizeof_short=2
-ac_cv_sizeof_long=4
-ac_cv_sizeof_long_long=8
-ac_cv_sizeof_voidp=4
-ac_cv_sizeof___int64=0
-ac_cv_sizeof_off_t=8
-ac_cv_sizeof_size_t=4
-ac_cv_sizeof_time_t=8
-ac_cv_sizeof_clock_t=8
-ac_cv_sizeof_dev_t=8
-ac_cv_sizeof_ino_t=8
-ac_cv_sizeof_nlink_t=4
-ac_cv_sizeof_struct_stat_st_size=8
-ac_cv_sizeof_struct_stat_st_blocks=8
-ac_cv_sizeof_struct_stat_st_ino=8
-
-# ─── Endianness ─────────────────────────────────────────────────────
-ac_cv_c_bigendian=no
-
-# ─── Memory functions ───────────────────────────────────────────────
-ac_cv_func_malloc_0_nonnull=yes
-ac_cv_func_realloc_0_nonnull=yes
-
-# ─── Functions we have ──────────────────────────────────────────────
-ac_cv_func_fork=yes
-ac_cv_func_pipe2=yes
-ac_cv_func_dup=yes
-ac_cv_func_dup2=yes
-ac_cv_func_dup3=yes
-ac_cv_func_fcntl=yes
-ac_cv_func_ftruncate=yes
-ac_cv_func_truncate=yes
-ac_cv_func_lseek=yes
-ac_cv_func_select=yes
-ac_cv_func_select_large_fdset=no
-ac_cv_func_poll=yes
-ac_cv_func_getcwd=yes
-ac_cv_func_chdir=yes
-ac_cv_func_fchdir=yes
-ac_cv_func_mkdir=yes
-ac_cv_func_rmdir=yes
-ac_cv_func_unlink=yes
-ac_cv_func_rename=yes
-ac_cv_func_link=yes
-ac_cv_func_symlink=yes
-ac_cv_func_readlink=yes
-ac_cv_func_stat=yes
-ac_cv_func_fstat=yes
-ac_cv_func_lstat=yes
-ac_cv_func_access=yes
-ac_cv_func_umask=yes
-ac_cv_func_chmod=yes
-ac_cv_func_fchmod=yes
-ac_cv_func_kill=yes
-ac_cv_func_killpg=yes
-ac_cv_func_waitpid=yes
-ac_cv_func_nanosleep=yes
-ac_cv_func_clock_gettime=yes
-ac_cv_func_clock_getres=yes
-ac_cv_func_mmap=yes
-ac_cv_func_munmap=yes
-ac_cv_func_socket=yes
-ac_cv_func_socketpair=yes
-ac_cv_func_bind=yes
-ac_cv_func_listen=yes
-ac_cv_func_connect=yes
-ac_cv_func_accept=yes
-ac_cv_func_shutdown=yes
-ac_cv_func_getpeername=yes
-ac_cv_func_getsockname=yes
-ac_cv_func_getsockopt=yes
-ac_cv_func_setsockopt=yes
-ac_cv_func_getpid=yes
-ac_cv_func_getppid=yes
-ac_cv_func_getuid=yes
-ac_cv_func_geteuid=yes
-ac_cv_func_getgid=yes
-ac_cv_func_getegid=yes
-ac_cv_func_sigaction=yes
-ac_cv_func_sigprocmask=yes
-ac_cv_func_sigfillset=yes
-ac_cv_func_setpgid=yes
-ac_cv_func_getpgrp=yes
-ac_cv_func_getpgid=yes
-ac_cv_func_setsid=yes
-ac_cv_func_setitimer=yes
-ac_cv_func_getitimer=yes
-ac_cv_func_alarm=yes
-ac_cv_func_flock=yes
-ac_cv_func_mkfifo=yes
-ac_cv_func_openat=yes
-ac_cv_func_fstatat=yes
-ac_cv_func_utimensat=yes
-ac_cv_func_futimens=yes
-ac_cv_func_readlinkat=yes
-ac_cv_func_symlinkat=yes
-ac_cv_func_linkat=yes
-ac_cv_func_unlinkat=yes
-ac_cv_func_renameat=yes
-ac_cv_func_mkdirat=yes
-ac_cv_func_faccessat=yes
-ac_cv_func_fchmodat=yes
-ac_cv_func_gethostname=yes
-ac_cv_func_getaddrinfo=yes
-ac_cv_func_getnameinfo=yes
-ac_cv_func_inet_pton=yes
-ac_cv_func_inet_ntoa=yes
-ac_cv_func_inet_aton=yes
-ac_cv_func_execv=yes
-ac_cv_func_execve=yes
-ac_cv_func_preadv=yes
-ac_cv_func_pwritev=yes
-ac_cv_func_readv=yes
-ac_cv_func_writev=yes
-ac_cv_func_eventfd=yes
-ac_cv_func_pipe=yes
-ac_cv_func_sigpending=yes
-ac_cv_func_recvfrom=yes
-ac_cv_func_sendto=yes
-ac_cv_func_gethostbyname=yes
-ac_cv_func_usleep=yes
-ac_cv_func_sigwait=yes
-ac_cv_func_sigtimedwait=yes
-ac_cv_func_sigwaitinfo=yes
-
-# ─── Pthread and functions we DON'T have ────────────────────────────
-# Kandelo implements pthread_create via clone() and host thread workers.
-# Keep higher-level pthread feature probes conservative, but use Ruby's real
-# pthread backend instead of thread_none so Thread.new and Process.detach work.
-ac_cv_func_pthread_create=yes
-ac_cv_func_pthread_attr_setinheritsched=yes
-ac_cv_func_pthread_attr_init=yes
-ac_cv_func_pthread_condattr_setclock=no
-ac_cv_func_pthread_getcpuclockid=no
-ac_cv_func_pthread_setname_np=no
-ac_cv_func_pthread_set_name_np=no
-ac_cv_func_pthread_getattr_np=no
-ac_cv_func_pthread_attr_get_np=no
-ac_cv_func_pthread_attr_getstack=no
-ac_cv_func_pthread_get_stackaddr_np=no
-ac_cv_func_pthread_get_stacksize_np=no
-ac_cv_func_thr_stksegment=no
-ac_cv_func_pthread_stackseg_np=no
-ac_cv_func_pthread_getthrds_np=no
-ac_cv_func_sem_open=no
-ac_cv_func_sem_close=no
-ac_cv_func_sem_unlink=no
-ac_cv_func_sem_getvalue=no
-ac_cv_func_sem_init=no
-ac_cv_func_sem_destroy=no
-ac_cv_func_sem_wait=no
-ac_cv_func_sem_trywait=no
-ac_cv_func_sem_post=no
-ac_cv_func_posix_spawn=no
-ac_cv_func_posix_spawnp=no
-ac_cv_func_dlopen=no
-ac_cv_lib_dl_dlopen=no
-ac_cv_func_dladdr=no
-ac_cv_func_sigaltstack=no
-ac_cv_func_statvfs=no
-ac_cv_func_fstatvfs=no
-ac_cv_func_mknod=no
-ac_cv_func_mknodat=no
-ac_cv_func_shm_open=no
-ac_cv_func_shm_unlink=no
-ac_cv_func_getentropy=no
-ac_cv_func_getrandom=no
-ac_cv_func_mprotect=no
-ac_cv_func_memfd_create=no
-ac_cv_func_sendfile=no
-ac_cv_func_splice=no
-ac_cv_func_copy_file_range=no
-ac_cv_func_epoll_create=no
-ac_cv_func_epoll_create1=no
-ac_cv_func_timerfd_create=no
-ac_cv_func_inotify_init=no
-ac_cv_func_inotify_init1=no
-ac_cv_func_kqueue=no
-ac_cv_func_kevent=no
-ac_cv_func_sched_setaffinity=no
-ac_cv_func_sched_yield=no
-ac_cv_func_sched_get_priority_max=no
-ac_cv_func_setns=no
-ac_cv_func_unshare=no
-ac_cv_func_prlimit=no
-ac_cv_func_getrlimit=no
-ac_cv_func_setrlimit=no
-ac_cv_func_forkpty=no
-ac_cv_func_openpty=no
-ac_cv_func_grantpt=no
-ac_cv_func_ptsname=no
-ac_cv_func_ptsname_r=no
-ac_cv_func_posix_openpt=no
-ac_cv_func_unlockpt=no
-ac_cv_func_login_tty=no
-ac_cv_func_setproctitle=no
-ac_cv_func_prctl=no
-ac_cv_func_fopencookie=no
-ac_cv_func_close_range=no
-ac_cv_func_closefrom=no
-ac_cv_func_getxattr=no
-ac_cv_func_fgetxattr=no
-ac_cv_func_setxattr=no
-ac_cv_func_chown=no
-ac_cv_func_fchown=no
-ac_cv_func_fchownat=no
-ac_cv_func_lchown=no
-ac_cv_func_chroot=no
-ac_cv_func_setuid=no
-ac_cv_func_seteuid=no
-ac_cv_func_setreuid=no
-ac_cv_func_setresuid=no
-ac_cv_func_setgid=no
-ac_cv_func_setegid=no
-ac_cv_func_setregid=no
-ac_cv_func_setresgid=no
-ac_cv_func_initgroups=no
-ac_cv_func_setgroups=no
-ac_cv_func_getgroups=no
-ac_cv_func_getgrouplist=no
-ac_cv_func_getrusage=no
-ac_cv_func_confstr=no
-ac_cv_func_fdatasync=no
-ac_cv_func_futimes=no
-ac_cv_func_lutimes=no
-ac_cv_func_strlcpy=no
-ac_cv_func_strlcat=no
-ac_cv_func_strsignal=no
-# Kandelo provides real vfork semantics. These cross-compile cache answers let
-# AC_FUNC_FORK define both HAVE_VFORK and HAVE_WORKING_VFORK instead of
-# rewriting vfork to fork. Runtime tests cover the semantic claim.
-ac_cv_func_vfork=yes
-ac_cv_func_vfork_works=yes
-ac_cv_func_tcgetattr=no
-ac_cv_func_tcsetattr=no
-ac_cv_func_tcflush=no
-ac_cv_func_tcgetpgrp=no
-ac_cv_func_tcsetpgrp=no
-ac_cv_func_clock_settime=no
-ac_cv_func_clock_nanosleep=no
-ac_cv_func_getpriority=no
-ac_cv_func_setpriority=no
-ac_cv_func_nice=no
-ac_cv_func_getloadavg=no
-ac_cv_func_wait3=no
-ac_cv_func_wait4=no
-ac_cv_func_waitid=no
-ac_cv_func_system=no
-ac_cv_func_sync=no
-ac_cv_func_fdwalk=no
-ac_cv_func_chflags=no
-ac_cv_func_lchflags=no
-ac_cv_func_lockf=no
-ac_cv_func_ctermid=no
-ac_cv_func_fexecve=no
-ac_cv_func_sethostname=no
-ac_cv_func_if_nameindex=no
-ac_cv_func_mkfifoat=no
-ac_cv_func_siginterrupt=no
-# CRuby's upstream vfork privilege guard needs saved IDs. Kandelo libc exposes
-# the POSIX getres* interfaces; the AIX get*idx substitutes do not exist.
-ac_cv_func_getresgid=yes
-ac_cv_func_getresuid=yes
-ac_cv_func_getgidx=no
-ac_cv_func_getuidx=no
-ac_cv_func_getsid=no
-ac_cv_func_posix_fadvise=no
-ac_cv_func_posix_fallocate=no
-ac_cv_func_syslog=no
-ac_cv_func_openlog=no
-ac_cv_func_closelog=no
-ac_cv_func_getlogin=no
-ac_cv_func_getpwent=no
-ac_cv_func_getpwnam_r=no
-ac_cv_func_getpwuid=no
-ac_cv_func_getpwuid_r=no
-ac_cv_func_getgrent=no
-ac_cv_func_getgrgid=no
-ac_cv_func_getgrgid_r=no
-ac_cv_func_getgrnam_r=no
-ac_cv_func_getspent=no
-ac_cv_func_getspnam=no
-ac_cv_func_hstrerror=no
-ac_cv_func_gethostbyaddr=no
-ac_cv_func_gethostbyname_r=no
-ac_cv_func_getprotobyname=no
-ac_cv_func_getservbyname=no
-ac_cv_func_getservbyport=no
-ac_cv_func_daemon=no
-# ucontext functions — declared in header but not implemented in our musl
-ac_cv_func_getcontext=no
-ac_cv_func_setcontext=no
-ac_cv_func_makecontext=no
-ac_cv_func_swapcontext=no
-# glibc-specific
-ac_cv_func_malloc_trim=no
-# macOS/BSD-specific (don't leak from build host)
-ac_cv_func_getattrlist=no
-ac_cv_func_fgetattrlist=no
-ac_cv_header_sys_attr_h=no
-ac_cv_func___cospi=no
-ac_cv_func___sinpi=no
-ac_cv_func_fcopyfile=no
-ac_cv_header_copyfile_h=no
-ac_cv_func_setruid=no
-ac_cv_func_setrgid=no
-ac_cv_func_getpwnam=no
-ac_cv_func_getgrnam=no
-ac_cv_header_sys_prctl_h=no
-
-# ─── Headers we don't have ──────────────────────────────────────────
-ac_cv_header_sys_resource_h=no
-ac_cv_header_sys_epoll_h=no
-ac_cv_header_sys_timerfd_h=no
-ac_cv_header_sys_sendfile_h=no
-ac_cv_header_sys_random_h=no
-ac_cv_header_sys_statvfs_h=no
-ac_cv_header_spawn_h=no
-ac_cv_header_shadow_h=no
-ac_cv_header_utmp_h=no
-ac_cv_header_syslog_h=no
-ac_cv_header_pty_h=no
-ac_cv_header_sys_auxv_h=no
-ac_cv_header_sys_syscall_h=no
-ac_cv_header_libintl_h=no
-ac_cv_header_sys_xattr_h=no
-ac_cv_header_linux_random_h=no
-ac_cv_header_grp_h=no
-ac_cv_header_pwd_h=no
-
-# ─── Headers we have ────────────────────────────────────────────────
-ac_cv_header_sys_un_h=yes
-ac_cv_header_pthread_h=yes
-
-# ─── Cross-compilation run checks ──────────────────────────────────
-rb_cv_negative_time_t=yes
-rb_cv_stack_grow_dir_wasm32=-1
-rb_cv_stack_grow_direction=-1
-ac_cv_func_getpgrp_void=yes
-ac_cv_func_setpgrp_void=yes
-
-# ─── Compiler features (can't link-test in cross-compilation) ─────
-rb_cv_function_name_string=__func__
-SITE_EOF
-
-    echo "==> Created config.site: $CONFIG_SITE"
-
     # Configure as Kandelo's wasm32-posix host, not upstream WASI. Ruby's
     # wasi target wires in wasm/asyncify setjmp/fiber sources and a POSTLINK
     # asyncify transform; Kandelo uses libc's wasm SJLJ lowering, the
@@ -904,7 +607,31 @@ SITE_EOF
     # Kandelo wasm32-posix while compiling Psych::Visitors::ToRuby.
     # Ruby parser/compiler paths are stack-heavy, and local-root spilling
     # adds small linear-stack frames to preserve VALUE visibility for GC.
-    CONFIG_SITE="$CONFIG_SITE" \
+    #
+    # GC compaction is compiled out. Its read barrier makes moved heap pages
+    # PROT_NONE and relies on the fault to fix references; Kandelo has no page
+    # protection, so a "protected" page would be read silently and compaction
+    # would corrupt the heap. GC.compact raises NotImplementedError instead.
+    #
+    # Ruby's M:N thread scheduler is off (USE_MN_THREADS=0). thread_pthread.c
+    # turns it on whenever <sys/epoll.h> exists, and it runs Ruby threads as
+    # coroutines that move between native threads. Kandelo's coroutine backend
+    # (coroutine/kandelo above) cannot switch stacks, so a Ractor's thread
+    # trapped on a null function. Ruby disables M:N the same way for its
+    # pthread coroutine backend.
+    # This is also what keeps the declared mprotect fiction (package.toml) to
+    # fiber stack guards: heap pages and guard pages are both 64 KiB, so the
+    # fiction's length limit alone could not tell them apart.
+    # Ruby's socket extension cannot run its fd-passing test while cross
+    # compiling and asks for the answer. Kandelo matches Linux: Ruby's own
+    # RECVMSG_WITH_MSG_PEEK_ALLOCATE_FD_TEST (ext/socket/extconf.rb) exits 0
+    # inside Kandelo, so recvmsg() with MSG_PEEK allocates passed descriptors
+    # (--enable-close-fds-by-recvmsg-with-peek).
+    #
+    # Configure answers come from sdk/config.site, as for every SDK build.
+    # config.site-wasm32-posix layers Ruby's own run-test answers on top.
+    WASM_POSIX_SDK_CONFIG_SITE="$REPO_ROOT/sdk/config.site" \
+    CONFIG_SITE="$SCRIPT_DIR/config.site-wasm32-posix" \
     CC="$RUBY_CC_COMMAND" \
     LD=wasm32posix-cc \
     AR=wasm32posix-ar \
@@ -912,14 +639,15 @@ SITE_EOF
     NM=wasm32posix-nm \
     STRIP=wasm32posix-strip \
     PKG_CONFIG=wasm32posix-pkg-config \
-    PKG_CONFIG_PATH="$SYSROOT/lib/pkgconfig:$ZLIB_PREFIX/lib/pkgconfig" \
+    PKG_CONFIG_PATH="$SYSROOT/lib/pkgconfig:$ZLIB_PREFIX/lib/pkgconfig:$OPENSSL_PREFIX/lib/pkgconfig" \
     BASERUBY="$BASERUBY_COMMAND" \
     WASM_POSIX_CROSS_COMPILE=1 \
     CFLAGS="-O2" \
-    CPPFLAGS="-DRUBY_KANDELO_POSIX=1 -I$ZLIB_PREFIX/include" \
-    LDFLAGS="-L$ZLIB_PREFIX/lib" \
+    CPPFLAGS="-DRUBY_KANDELO_POSIX=1 -DGC_CAN_COMPILE_COMPACTION=0 -DUSE_MN_THREADS=0 -I$ZLIB_PREFIX/include -I$OPENSSL_PREFIX/include -I$KANDELO_CONTINUATION_DIR/include" \
+    LDFLAGS="-L$ZLIB_PREFIX/lib -L$OPENSSL_PREFIX/lib -L$KANDELO_CONTINUATION_DIR/lib" \
+    LIBS="-lkandelo-continuation" \
     "$SRC_DIR/configure" \
-        --host=wasm32-unknown-none \
+        --host="$(wasm32posix-configure --print-host)" \
         --build="$(uname -m)-apple-darwin" \
         --prefix="$GUEST_PREFIX" \
         --with-baseruby="$BASERUBY_COMMAND" \
@@ -934,12 +662,13 @@ SITE_EOF
         --disable-yjit \
         --disable-rjit \
         --without-gmp \
-        --without-openssl \
+        --with-openssl-dir="$OPENSSL_PREFIX" \
         --without-fiddle \
         --without-readline \
         --with-static-linked-ext \
-        --with-ext=stringio,zlib,monitor,psych,digest,digest/md5,digest/sha1,digest/sha2,json,json/parser,json/generator,strscan,date,etc,fcntl,io/console,io/wait,pty,socket,continuation,ripper \
-        --with-out-ext=openssl,fiddle,readline,syslog,nkf,bigdecimal \
+        --with-ext=stringio,zlib,monitor,psych,digest,digest/md5,digest/sha1,digest/sha2,json,json/parser,json/generator,strscan,date,etc,fcntl,io/console,io/nonblock,io/wait,openssl,pty,socket,continuation,ripper \
+        --with-out-ext=fiddle,readline,syslog,nkf,bigdecimal \
+        --enable-close-fds-by-recvmsg-with-peek \
         2>&1 | tail -50
 
     echo "==> Configure complete."
@@ -951,157 +680,34 @@ SITE_EOF
         perl -0pi -e 's/^POSTLINK\s*=.*$/POSTLINK = :/mg' Makefile
     fi
 
-    # Patch config.h: disable HAVE_* that slipped through link-based detection
-    echo "==> Patching config.h..."
-    # Find the generated config.h — location varies by host triple
-    CONFIG_H=""
-    for candidate in \
-        ".ext/include/wasm32-wasi/ruby/config.h" \
-        ".ext/include/wasm32-none/ruby/config.h" \
-        "config.h"; do
-        if [ -f "$candidate" ]; then
-            CONFIG_H="$candidate"
-            break
-        fi
-    done
-
-    if [ -z "$CONFIG_H" ]; then
-        echo "WARNING: config.h not found, skipping patch"
-    else
-        echo "==> Patching $CONFIG_H..."
-        python3 -c "
-import re
-
-with open('$CONFIG_H', 'r') as f:
-    content = f.read()
-
-# Add HAVE_PTHREAD_H — our sysroot provides pthread.h with full type
-# definitions. Ruby needs this for mutex/cond type definitions in
-# thread_native.h even without actual thread creation support.
-if 'HAVE_PTHREAD_H' not in content:
-    content += '\n/* Added by build-ruby.sh — wasm32-posix has pthread.h */\n'
-    content += '#define HAVE_PTHREAD_H 1\n'
-
-content = re.sub(
-    r'^#define STACK_GROW_DIRECTION\b.*$',
-    '#define STACK_GROW_DIRECTION -1',
-    content,
-    flags=re.MULTILINE,
-)
-
-# Force-disable functions/features not available in wasm32-posix
-disable = {
-    'HAVE_DLOPEN', 'HAVE_DYNAMIC_LOADING',
-    'HAVE_PTHREAD_CONDATTR_SETCLOCK', 'HAVE_PTHREAD_GETCPUCLOCKID',
-    'HAVE_PTHREAD_SETNAME_NP', 'HAVE_PTHREAD_SET_NAME_NP',
-    'HAVE_PTHREAD_GETATTR_NP',
-    'HAVE_PTHREAD_ATTR_GET_NP', 'HAVE_PTHREAD_ATTR_GETSTACK',
-    'HAVE_PTHREAD_GET_STACKADDR_NP', 'HAVE_PTHREAD_GET_STACKSIZE_NP',
-    'HAVE_THR_STKSEGMENT', 'HAVE_PTHREAD_STACKSEG_NP',
-    'HAVE_PTHREAD_GETTHRDS_NP', 'HAVE_PTHREAD_NP_H',
-    'HAVE_SEM_OPEN', 'HAVE_SEM_CLOSE', 'HAVE_SEM_UNLINK',
-    'HAVE_SEM_INIT', 'HAVE_SEM_DESTROY', 'HAVE_SEM_WAIT',
-    'HAVE_SEM_TRYWAIT', 'HAVE_SEM_POST', 'HAVE_SEM_GETVALUE',
-    'HAVE_FORKPTY', 'HAVE_OPENPTY', 'HAVE_LOGIN_TTY',
-    'HAVE_GRANTPT', 'HAVE_PTSNAME', 'HAVE_PTSNAME_R',
-    'HAVE_POSIX_OPENPT', 'HAVE_UNLOCKPT',
-    'HAVE_POSIX_SPAWN', 'HAVE_POSIX_SPAWNP',
-    'HAVE_SIGALTSTACK', 'HAVE_GETENTROPY', 'HAVE_GETRANDOM',
-    'HAVE_SHM_OPEN', 'HAVE_SHM_UNLINK',
-    'HAVE_MPROTECT', 'HAVE_MEMFD_CREATE',
-    'HAVE_SENDFILE', 'HAVE_SPLICE', 'HAVE_COPY_FILE_RANGE',
-    'HAVE_EPOLL_CREATE', 'HAVE_EPOLL_CREATE1',
-    'HAVE_TIMERFD_CREATE', 'HAVE_INOTIFY_INIT', 'HAVE_INOTIFY_INIT1',
-    'HAVE_KQUEUE', 'HAVE_KEVENT',
-    'HAVE_SCHED_SETAFFINITY', 'HAVE_SCHED_YIELD',
-    'HAVE_SETNS', 'HAVE_UNSHARE', 'HAVE_PRLIMIT',
-    'HAVE_GETRLIMIT', 'HAVE_SETRLIMIT',
-    'HAVE_GETRUSAGE', 'HAVE_CONFSTR', 'HAVE_FDATASYNC',
-    'HAVE_STRLCPY', 'HAVE_STRLCAT', 'HAVE_STRSIGNAL',
-    'HAVE_TCGETATTR', 'HAVE_TCSETATTR',
-    'HAVE_TCFLUSH', 'HAVE_TCGETPGRP', 'HAVE_TCSETPGRP',
-    'HAVE_CLOCK_SETTIME', 'HAVE_CLOCK_NANOSLEEP',
-    'HAVE_GETPRIORITY', 'HAVE_SETPRIORITY', 'HAVE_NICE',
-    'HAVE_WAIT3', 'HAVE_WAIT4', 'HAVE_WAITID',
-    'HAVE_SYSTEM', 'HAVE_SYNC', 'HAVE_LOCKF',
-    'HAVE_CHOWN', 'HAVE_FCHOWN', 'HAVE_FCHOWNAT', 'HAVE_LCHOWN',
-    'HAVE_CHROOT', 'HAVE_SETUID', 'HAVE_SETEUID',
-    'HAVE_SETREUID', 'HAVE_SETRESUID',
-    'HAVE_SETGID', 'HAVE_SETEGID', 'HAVE_SETREGID', 'HAVE_SETRESGID',
-    'HAVE_INITGROUPS', 'HAVE_SETGROUPS', 'HAVE_GETGROUPS',
-    'HAVE_SYSLOG', 'HAVE_DAEMON',
-    'HAVE_CLOSE_RANGE', 'HAVE_CLOSEFROM',
-    'HAVE_GETPWENT', 'HAVE_GETPWUID', 'HAVE_GETPWNAM_R', 'HAVE_GETPWUID_R',
-    'HAVE_GETGRENT', 'HAVE_GETGRGID', 'HAVE_GETGRGID_R', 'HAVE_GETGRNAM_R',
-    'HAVE_GRP_H', 'HAVE_PWD_H',
-    'HAVE_SYS_RESOURCE_H', 'HAVE_SYS_EPOLL_H', 'HAVE_SYS_TIMERFD_H',
-    'HAVE_SYS_SENDFILE_H', 'HAVE_SYS_RANDOM_H', 'HAVE_SYS_STATVFS_H',
-    'HAVE_SPAWN_H', 'HAVE_SHADOW_H', 'HAVE_UTMP_H', 'HAVE_SYSLOG_H',
-    'HAVE_PTY_H', 'HAVE_SYS_AUXV_H', 'HAVE_SYS_SYSCALL_H',
-    'HAVE_LIBINTL_H', 'HAVE_SYS_XATTR_H', 'HAVE_LINUX_RANDOM_H',
-    'HAVE_GETLOGIN',
-    'HAVE_PRCTL', 'HAVE_SETPROCTITLE',
-    'USE_ELF',
-    # ucontext — header exists but no implementation
-    'HAVE_GETCONTEXT', 'HAVE_SETCONTEXT', 'HAVE_MAKECONTEXT', 'HAVE_SWAPCONTEXT',
-    # glibc-specific
-    'HAVE_MALLOC_TRIM',
-    # macOS/BSD-specific (leaks through from build host detection)
-    'HAVE_GETATTRLIST', 'HAVE_FGETATTRLIST', 'HAVE_SYS_ATTR_H',
-    'HAVE___COSPI', 'HAVE___SINPI',
-    'HAVE_FCOPYFILE', 'HAVE_COPYFILE_H',
-    'HAVE_SETRUID', 'HAVE_SETRGID',
-    'HAVE_GETPWNAM', 'HAVE_GETGRNAM',
-    'HAVE_SYS_PRCTL_H',
-}
-
-disabled = 0
-for name in disable:
-    new_content = re.sub(
-        rf'^#define {name}\b.*$',
-        f'/* #undef {name} */',
-        content,
-        flags=re.MULTILINE,
-    )
-    if new_content != content:
-        disabled += 1
-        content = new_content
-
-content = re.sub(
-    r'^#define SET_CURRENT_THREAD_NAME\\(name\\)\\b.*$',
-    '/* #undef SET_CURRENT_THREAD_NAME */',
-    content,
-    flags=re.MULTILINE,
-)
-content = re.sub(
-    r'^#define SET_ANOTHER_THREAD_NAME\\(thid,name\\)\\b.*$',
-    '/* #undef SET_ANOTHER_THREAD_NAME */',
-    content,
-    flags=re.MULTILINE,
-)
-
-with open('$CONFIG_H', 'w') as f:
-    f.write(content)
-print(f'Disabled {disabled} HAVE_* defines in $CONFIG_H')
-"
-        grep -Eq '^#define HAVE_VFORK 1$' "$CONFIG_H" || {
-            echo "ERROR: Ruby configure did not retain HAVE_VFORK" >&2
-            exit 1
-        }
-        grep -Eq '^#define HAVE_WORKING_VFORK 1$' "$CONFIG_H" || {
-            echo "ERROR: Ruby configure did not select working vfork" >&2
-            exit 1
-        }
-    fi
+    RUBY_ARCH="$(sed -n 's/^arch = //p' Makefile)"
+    : "${RUBY_ARCH:?Ruby configure did not select an architecture}"
+    CONFIG_H=".ext/include/$RUBY_ARCH/ruby/config.h"
+    [ -f "$CONFIG_H" ] || { echo "ERROR: Ruby configure did not write $CONFIG_H" >&2; exit 1; }
+    grep -Eq '^#define HAVE_VFORK 1$' "$CONFIG_H" || {
+        echo "ERROR: Ruby configure did not retain HAVE_VFORK" >&2
+        exit 1
+    }
+    grep -Eq '^#define HAVE_WORKING_VFORK 1$' "$CONFIG_H" || {
+        echo "ERROR: Ruby configure did not select working vfork" >&2
+        exit 1
+    }
 fi
 
 reject_asyncify_coroutine
 
 if [ -f Makefile ]; then
-    echo "==> Patching Ruby static archive rule for generated extension initializers..."
+    grep -Eq '^CPPFLAGS = .*-DGC_CAN_COMPILE_COMPACTION=0' Makefile || {
+        echo "ERROR: Ruby's Makefile lost -DGC_CAN_COMPILE_COMPACTION=0; GC compaction" >&2
+        echo "       needs page protection Kandelo does not have (see package.toml)" >&2
+        exit 1
+    }
+    grep -Eq '^CPPFLAGS = .*-DUSE_MN_THREADS=0' Makefile || {
+        echo "ERROR: Ruby's Makefile lost -DUSE_MN_THREADS=0; M:N threads need" >&2
+        echo "       coroutine stack switching Kandelo's backend does not have" >&2
+        exit 1
+    }
     perl -0pi -e 's/^(CPPFLAGS = )(?!.*RUBY_KANDELO_POSIX)/$1-DRUBY_KANDELO_POSIX=1 /m' Makefile
-    perl -0pi -e 's/^\t\t\$\(Q\).*ARFLAGS.*LIBRUBY_A_OBJS.*$/\t\t\$(Q) \$(AR) \$(ARFLAGS) \$@ \$(LIBRUBY_A_OBJS)/m' Makefile
-    rm -f libruby-static.a
 fi
 
 # Pre-create .revision.time and revision.h to skip VCS revision detection
@@ -1136,6 +742,50 @@ export WASM_POSIX_CROSS_COMPILE=1
 RUBY_MAKE_ARGS=(
     -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)"
 )
+
+# ---------------------------------------------------------------------------
+# Builtin binary: precompiled instruction sequences for Ruby's builtin
+# features (kernel.rb, array.rb, ..., and gem_prelude.rb).
+#
+# A native build has its miniruby compile them into builtin_binary.rbbin,
+# which builtin.c embeds. configure turns this off when cross compiling
+# ("miniruby cannot run if cross compiling"), so ruby compiled them from
+# source at every startup and never ran gem_prelude: RubyGems did not load
+# unless a script asked for it (-rrubygems).
+#
+# Here miniruby can run: build the wasm32 miniruby and run the same
+# generator, with upstream's MINIRUBY flags, inside a Kandelo machine, so the
+# instruction sequences are the target's own. builtin_binary.rbbin's own make
+# rule (BUILTIN_BINARY=no) has no prerequisites, so make keeps this file, and
+# builtin.o, which depends on it, is compiled with it.
+# ---------------------------------------------------------------------------
+echo "==> Building wasm32 miniruby for the builtin binary..."
+make "${RUBY_MAKE_ARGS[@]}" miniruby
+# Ruby's conservative GC finds VALUEs only in linear memory; miniruby
+# allocates enough while compiling to collect, so spill its locals as ruby.wasm's are.
+# The kernel runs only fork-instrumented programs, so instrument it as well.
+"$REPO_ROOT/scripts/run-wasm-local-root-spill.sh" --profile ruby miniruby -o miniruby.roots
+"$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" miniruby.roots -o miniruby.instr
+
+BUILTIN_WS="$WORK_DIR/ruby-builtin-binary"
+rm -rf "$BUILTIN_WS"
+mkdir -p "$BUILTIN_WS"
+# The instrumenters write their output without the execute bit.
+install -m 0755 miniruby.instr "$BUILTIN_WS/miniruby"
+rm -f miniruby.roots miniruby.instr
+source "$REPO_ROOT/scripts/guest-build.sh"
+echo "==> Generating builtin_binary.rbbin with miniruby inside Kandelo..."
+kandelo_guest_build --workspace "$BUILTIN_WS" \
+    --input "/src=$SRC_DIR" \
+    -- /build/miniruby -I/src/lib -I/build \
+        /src/tool/generic_erb.rb -o /build/builtin_binary.rbbin \
+        /src/template/builtin_binary.rbbin.tmpl
+grep -q '^#define BUILTIN_BINARY_SIZE [1-9]' "$BUILTIN_WS/builtin_binary.rbbin" || {
+    echo "ERROR: miniruby did not generate the builtin binary" >&2
+    exit 1
+}
+cp "$BUILTIN_WS/builtin_binary.rbbin" builtin_binary.rbbin
+
 make "${RUBY_MAKE_ARGS[@]}" 2>&1 || {
     echo "ERROR: full Ruby build failed; refusing to publish miniruby as ruby.wasm." >&2
     exit 1
@@ -1149,8 +799,7 @@ fi
 # ---------------------------------------------------------------------------
 # sqlite3 gem as a built-in static extension — the first native gem on Kandelo.
 #
-# Ruby here is built --with-static-linked-ext (no runtime .so loading), so a
-# native gem must be linked into ruby.wasm at build time. We compile the SQLite
+# SQLite remains available before any runtime gem installation. We compile the SQLite
 # amalgamation (same distribution the `sqlite` package uses) together with the
 # sqlite3 gem's C extension into one static archive and add it to the static-ext
 # link, so guest code can `require "sqlite3"`. No gem source patches are needed
@@ -1182,7 +831,7 @@ SQLITE_CFG="-DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_DEFAULT_
 SQLITE_GEM_DEFS="-DHAVE_SQLITE3_H -DHAVE_RB_INTEGER_PACK -DHAVE_RB_PROC_ARITY \
 -DHAVE_RB_ENC_INTERNED_STR_CSTR -DHAVE_SQLITE3_INITIALIZE -DHAVE_SQLITE3_BACKUP_INIT \
 -DHAVE_SQLITE3_COLUMN_DATABASE_NAME -DHAVE_SQLITE3_OPEN_V2 -DHAVE_SQLITE3_PREPARE_V2"
-SQLITE_RUBY_INCS="-I$SRC_DIR/include -I.ext/include/wasm32-none -I$SQLITE_GEMEXT"
+SQLITE_RUBY_INCS="-I$SRC_DIR/include -I.ext/include/$RUBY_ARCH -I$SQLITE_GEMEXT"
 wasm32posix-cc -O2 $SQLITE_CFG -I"$SQLITE_WORK/amalg" \
     -c "$SQLITE_WORK/amalg/sqlite3.c" -o "$SQLITE_EXT_DIR/sqlite3_amalg.o"
 for c in aggregator backup database exception sqlite3 statement; do
@@ -1206,12 +855,17 @@ wasm32posix-ar rcs "$SQLITE_EXT_DIR/sqlite3.a" \
 wasm32posix-ranlib "$SQLITE_EXT_DIR/sqlite3.a"
 echo "==> sqlite3 ext archive ready"
 
-STATIC_EXTINITS="continuation date_core digest digest/md5 digest/sha1 digest/sha2 etc fcntl io/console io/wait json/ext/generator json/ext/parser monitor psych pty ripper socket stringio strscan zlib sqlite3/sqlite3_native"
-STATIC_EXTOBJS="ext/extinit.o ext/continuation/continuation.a ext/date/date_core.a ext/digest/digest.a ext/digest/md5/md5.a ext/digest/sha1/sha1.a ext/digest/sha2/sha2.a ext/etc/etc.a ext/fcntl/fcntl.a ext/io/console/console.a ext/io/wait/wait.a ext/json/generator/generator.a ext/json/parser/parser.a ext/monitor/monitor.a ext/psych/psych.a ext/pty/pty.a ext/ripper/ripper.a ext/socket/socket.a ext/stringio/stringio.a ext/strscan/strscan.a ext/zlib/zlib.a ext/sqlite3/sqlite3.a"
+# openssl/ssl.rb requires the native io/nonblock extension at load time.
+STATIC_EXTINITS="continuation date_core digest digest/md5 digest/sha1 digest/sha2 etc fcntl io/console io/nonblock io/wait json/ext/generator json/ext/parser monitor openssl psych pty ripper socket stringio strscan zlib sqlite3/sqlite3_native"
+STATIC_EXTOBJS="ext/extinit.o ext/continuation/continuation.a ext/date/date_core.a ext/digest/digest.a ext/digest/md5/md5.a ext/digest/sha1/sha1.a ext/digest/sha2/sha2.a ext/etc/etc.a ext/fcntl/fcntl.a ext/io/console/console.a ext/io/nonblock/nonblock.a ext/io/wait/wait.a ext/json/generator/generator.a ext/json/parser/parser.a ext/monitor/monitor.a ext/openssl/openssl.a ext/psych/psych.a ext/pty/pty.a ext/ripper/ripper.a ext/socket/socket.a ext/stringio/stringio.a ext/strscan/strscan.a ext/zlib/zlib.a ext/sqlite3/sqlite3.a"
 STATIC_ENCOBJS="enc/encinit.o enc/libenc.a enc/libtrans.a"
-STATIC_EXTLIBS="-lyaml -lz"
-STATIC_LINK_PATHS="-L. -L$SYSROOT/lib -L$ZLIB_PREFIX/lib"
-FINAL_RUBY_LDFLAGS="$STATIC_LINK_PATHS"
+STATIC_EXTLIBS="-lyaml -lz -lssl -lcrypto"
+STATIC_LINK_PATHS="-L. -L$SYSROOT/lib -L$ZLIB_PREFIX/lib -L$OPENSSL_PREFIX/lib -L$KANDELO_CONTINUATION_DIR/lib"
+# WHY: CRuby's POSIX loader binds extension imports to this executable's
+# Ruby API. The existing archive and builtins remain statically linked.
+# Keep memcmp available to extensions even when Ruby's own calls to it
+# are inlined and the final link would omit it from the static libc archive.
+FINAL_RUBY_LDFLAGS="$STATIC_LINK_PATHS -rdynamic -ldl -Wl,-u,memcmp,--export=memcmp"
 
 echo "==> Relinking Ruby with static extensions and encodings..."
 make -f exts.mk \
@@ -1219,7 +873,7 @@ make -f exts.mk \
     LIBRUBY_EXTS=./.libruby-with-ext.time \
     "EXTENCS=$STATIC_ENCOBJS" \
     "BASERUBY=$BASERUBY_COMMAND" \
-    "MINIRUBY=$BASERUBY_COMMAND -I. -rwasm32-none-fake" \
+    "MINIRUBY=$BASERUBY_COMMAND -I. -r$RUBY_ARCH-fake" \
     static
 
 # Regenerate extinit.c from the augmented EXTINITS so the built-in sqlite3 ext
@@ -1256,7 +910,7 @@ echo "==> Applying wasm-local-root-spill to ruby.wasm..."
 "$ROOT_SPILL" --profile ruby "$BIN_DIR/ruby.wasm" -o "$BIN_DIR/ruby.wasm.roots"
 mv "$BIN_DIR/ruby.wasm.roots" "$BIN_DIR/ruby.wasm"
 echo "==> Applying wasm-fork-instrument to ruby.wasm..."
-"$FORK_INSTRUMENT" "$BIN_DIR/ruby.wasm" -o "$BIN_DIR/ruby.wasm.instr"
+"$FORK_INSTRUMENT" --side-modules=assume-all-entries-fork-returning "$BIN_DIR/ruby.wasm" -o "$BIN_DIR/ruby.wasm.instr"
 mv "$BIN_DIR/ruby.wasm.instr" "$BIN_DIR/ruby.wasm"
 
 # Install stdlib and default RubyGems/Bundler files under the selected guest
@@ -1266,20 +920,21 @@ echo "==> Installing Ruby runtime..."
 mkdir -p "$INSTALL_DIR"
 RUBY_INSTALL_ROOT="$INSTALL_DIR$GUEST_PREFIX"
 RUBY_LIB_DIR="$RUBY_INSTALL_ROOT/lib/ruby/${RUBY_MAJOR_MINOR}.0"
-make install \
-    DESTDIR="$INSTALL_DIR" 2>/dev/null || {
-    echo "==> make install failed, copying lib manually..."
-    mkdir -p "$RUBY_LIB_DIR"
-    cp -r "$SRC_DIR/lib/"* "$RUBY_LIB_DIR/" 2>/dev/null || true
-}
-if [ -d "$CROSS_BUILD_DIR/.ext/common" ]; then
-    cp -R "$CROSS_BUILD_DIR/.ext/common"/. "$RUBY_LIB_DIR"/
-fi
-for ext_lib_dir in "$SRC_DIR/ext/monitor/lib" "$SRC_DIR/ext/socket/lib"; do
-    if [ -d "$ext_lib_dir" ]; then
-        cp -R "$ext_lib_dir"/. "$RUBY_LIB_DIR"/
-    fi
-done
+# Ruby's own installer places the stdlib, the default gems and their
+# specifications, the bundled gems, and RubyGems-generated executables (gem,
+# bundle, irb, ...), as it does natively. It runs the host Ruby: BASERUBY for
+# RubyGems, and MINIRUBY with the target's fake rbconfig so the installed
+# paths and executables are the wasm32 target's. `-o main` keeps make from
+# relinking ruby without the static extension and encoding objects linked
+# above. Bundled gems with C extensions are skipped, as their extensions are
+# not cross-built.
+make install -o main \
+    DESTDIR="$INSTALL_DIR" \
+    "BASERUBY=$HOST_RUBY" \
+    "MINIRUBY=$HOST_RUBY -I. -r$RUBY_ARCH-fake"
+# The installed interpreter is the unprocessed link output; the package ships
+# the root-spilled, fork-instrumented ruby.wasm instead.
+rm -f "$RUBY_INSTALL_ROOT/bin/ruby"
 # Install the sqlite3 gem's Ruby-side library (the C ext is linked in above).
 if [ -d "$SQLITE_WORK/gem/lib" ]; then
     echo "==> Installing sqlite3 gem Ruby library..."
@@ -1302,66 +957,21 @@ canonicalize_rbconfig_paths() {
         perl -pi -e "s{\Q$WASM_POSIX_SOURCE_ONLY_CACHE_ROOT\E}{/usr/src/kandelo-build-deps}g" "$f"
     fi
 }
-canonicalize_rbconfig_paths rbconfig.rb
+RUBY_ARCH_DIR="$RUBY_LIB_DIR/$RUBY_ARCH"
+canonicalize_rbconfig_paths "$RUBY_ARCH_DIR/rbconfig.rb"
+"$HOST_RUBY" "$SCRIPT_DIR/install-rbconfig.rb" "$RUBY_ARCH_DIR/rbconfig.rb"
 
-RUBY_ARCH_DIR="$RUBY_LIB_DIR/wasm32-none"
-mkdir -p "$RUBY_ARCH_DIR"
-cp rbconfig.rb "$RUBY_ARCH_DIR/rbconfig.rb"
-RUBY_ARCH_DIR="$RUBY_LIB_DIR/wasm32-unknown-none"
-mkdir -p "$RUBY_ARCH_DIR"
-cp rbconfig.rb "$RUBY_ARCH_DIR/rbconfig.rb"
+grep -q '^#define HAVE_DLOPEN 1$' ".ext/include/$RUBY_ARCH/ruby/config.h"
+test -n "$(find "$RUBY_INSTALL_ROOT/include" -name ruby.h -print -quit)"
+test -n "$(find "$RUBY_INSTALL_ROOT/include" -path '*/ruby/config.h' -print -quit)"
 
-if [ ! -d "$RUBY_LIB_DIR/rubygems" ]; then
-    echo "ERROR: Ruby runtime tree is missing rubygems at $RUBY_LIB_DIR/rubygems" >&2
-    exit 1
-fi
-mkdir -p "$RUBY_INSTALL_ROOT/bin"
-cat >"$RUBY_INSTALL_ROOT/bin/gem" <<'EOF'
-#!/usr/bin/env ruby
-require "rubygems/gem_runner"
-Gem::GemRunner.new.run(ARGV)
-EOF
-cat >"$RUBY_INSTALL_ROOT/bin/bundle" <<'EOF'
-#!/usr/bin/env ruby
-require "rubygems"
-require "bundler"
-require "bundler/friendly_errors"
-Bundler.with_friendly_errors do
-  require "bundler/cli"
-  Bundler::CLI.start(ARGV, debug: true)
-end
-EOF
-cat >"$RUBY_INSTALL_ROOT/bin/bundler" <<'EOF'
-#!/usr/bin/env ruby
-load File.expand_path("bundle", __dir__)
-EOF
-chmod 755 "$RUBY_INSTALL_ROOT/bin/gem" "$RUBY_INSTALL_ROOT/bin/bundle" "$RUBY_INSTALL_ROOT/bin/bundler"
-
-# irb + reline are bundled default gems. `make install` would place them, but
-# it fails on this cross target (it runs the wasm ruby) and the manual fallback
-# above only copies lib/, so irb was missing from the runtime entirely. Install
-# the extracted bundled-gem lib trees onto the default load path and add a
-# bin/irb stub so the irb REPL works. reline provides irb's line editing atop
-# the statically-linked io/console extension.
-for gem_lib in "$SRC_DIR"/.bundle/gems/irb-*/lib "$SRC_DIR"/.bundle/gems/reline-*/lib; do
-    [ -d "$gem_lib" ] && cp -R "$gem_lib"/. "$RUBY_LIB_DIR"/
+for installed in "$RUBY_ARCH_DIR/rbconfig.rb" "$RUBY_LIB_DIR/rubygems.rb" \
+    "$RUBY_INSTALL_ROOT/bin/gem" "$RUBY_INSTALL_ROOT/bin/bundle" "$RUBY_INSTALL_ROOT/bin/irb"; do
+    if [ ! -f "$installed" ]; then
+        echo "ERROR: Ruby's make install did not install $installed" >&2
+        exit 1
+    fi
 done
-if [ ! -f "$RUBY_LIB_DIR/irb.rb" ]; then
-    echo "ERROR: irb library not installed to $RUBY_LIB_DIR (bundled irb gem missing under $SRC_DIR/.bundle/gems)" >&2
-    exit 1
-fi
-# This Ruby does not auto-load RubyGems at startup (like bin/gem, scripts must
-# require it explicitly). irb's locale loader calls Gem.try_activate to find
-# localized message files, so without RubyGems it dies with "undefined method
-# 'try_activate' for module Gem" whenever LANG is set (as the shell demo sets
-# LANG=en_US.UTF-8). Require rubygems first so Gem is fully defined.
-cat >"$RUBY_INSTALL_ROOT/bin/irb" <<'EOF'
-#!/usr/bin/env ruby
-require "rubygems"
-require "irb"
-IRB.start(__FILE__)
-EOF
-chmod 755 "$RUBY_INSTALL_ROOT/bin/irb"
 
 rm -f "$RUNTIME_ZIP"
 RUNTIME_STAGE="$(mktemp -d)"
@@ -1373,6 +983,7 @@ mkdir -p "$RUNTIME_STAGE/usr/lib"
 # still retain the selected guest prefix.
 cp -R "$RUBY_INSTALL_ROOT/lib/ruby" "$RUNTIME_STAGE/usr/lib/ruby"
 cp -R "$RUBY_INSTALL_ROOT/bin" "$RUNTIME_STAGE/usr/bin"
+cp -R "$RUBY_INSTALL_ROOT/include" "$RUNTIME_STAGE/usr/include"
 # Produce a byte-reproducible archive: plain `zip -r` embeds each member's
 # wall-clock mtime, so two builds minutes apart differ even with identical
 # contents. The shared helper normalizes mtimes, entry order, and modes.

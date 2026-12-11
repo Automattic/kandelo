@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
-import { populateShellRuntimeLayout } from "../src/shell-runtime-layout";
+import { populateShellRuntimeLayout } from "../../images/vfs/scripts/shell-runtime-layout";
 import type { VfsImageFilesystem } from "../src/vfs/vfs-image-filesystem";
 
 function installedCommand(): { script: string; mode: number } {

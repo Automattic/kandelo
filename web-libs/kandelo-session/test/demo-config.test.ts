@@ -18,6 +18,7 @@ import {
   resolveDemoPresentation,
   resolveDemoExchange,
   resolveDemoRequires,
+  RETIRED_RUNTIME_FEATURE,
   type KandeloDemoConfig,
 } from "../src/demo-config";
 
@@ -61,6 +62,7 @@ describe("runtime block", () => {
   it("accepts a well-formed runtime block", () => {
     expect(() => validateKandeloDemoConfig(withProfile({
       runtime: {
+        executionBackend: "memory-group",
         features: ["kms", "evdev-input"],
         requests: { memoryPages: 4096, maxWorkers: 12 },
       },
@@ -87,14 +89,33 @@ describe("runtime block", () => {
     }))).toThrow(/must not contain duplicate features/);
   });
 
-  // The boot flow waits for the KMS pane's size on kms-gl-scanout; without
-  // "kms" no pane mounts, so an untrusted image could stall every boot.
-  it("rejects kms-gl-scanout without kms", () => {
+  // Ruling M9: an image that declares a feature the Rust GPU switch
+  // retired is refused by name, not ignored.
+  it("retired_runtime_features_are_refused", () => {
+    for (const name of ["kgpu-display", "kms-gl-scanout"]) {
+      const refusal = () => validateKandeloDemoConfig(withProfile({
+        runtime: { executionBackend: "memory-group", features: ["kms", name] },
+      }));
+      expect(refusal).toThrow(RETIRED_RUNTIME_FEATURE(name));
+      expect(refusal).toThrow(/profiles\.m\.runtime\.features\[1\]: runtime feature/);
+    }
+    expect(RETIRED_RUNTIME_FEATURE("kms-gl-scanout")).toBe(
+      "runtime feature `kms-gl-scanout` was retired by the Rust GPU switch; KMS displays always present through kgpu");
+  });
+
+  // Every KMS program links the kgpu driver, which serves only memory-group
+  // processes, so a `kms` profile must ask the embedder for a group.
+  it("requires the memory-group backend for kms", () => {
+    for (const executionBackend of [undefined, "ordinary"]) {
+      expect(() => validateKandeloDemoConfig(withProfile({
+        runtime: { ...(executionBackend === undefined ? {} : { executionBackend }), features: ["kms"] },
+      }))).toThrow(/"kms" requires executionBackend "memory-group"/);
+    }
     expect(() => validateKandeloDemoConfig(withProfile({
-      runtime: { features: ["kms-gl-scanout"] },
-    }))).toThrow(/"kms-gl-scanout" requires "kms"/);
+      runtime: { executionBackend: "memory-group", features: ["kms", "evdev-input"] },
+    }))).not.toThrow();
     expect(() => validateKandeloDemoConfig(withProfile({
-      runtime: { features: ["kms", "kms-gl-scanout"] },
+      runtime: { features: ["framebuffer"] },
     }))).not.toThrow();
   });
 
@@ -102,10 +123,10 @@ describe("runtime block", () => {
   // would claim a clipboard the host never wires up.
   it("rejects clipboard without evdev-input", () => {
     expect(() => validateKandeloDemoConfig(withProfile({
-      runtime: { features: ["kms", "clipboard"] },
+      runtime: { executionBackend: "memory-group", features: ["kms", "clipboard"] },
     }))).toThrow(/"clipboard" requires "evdev-input"/);
     expect(() => validateKandeloDemoConfig(withProfile({
-      runtime: { features: ["kms", "evdev-input", "clipboard"] },
+      runtime: { executionBackend: "memory-group", features: ["kms", "evdev-input", "clipboard"] },
     }))).not.toThrow();
   });
 
@@ -468,7 +489,7 @@ describe("resolvers", () => {
     version: 1,
     profiles: {
       bare: {},
-      full: { runtime: { features: ["kms"] }, init: { target: "nginx" } },
+      full: { runtime: { executionBackend: "memory-group", features: ["kms"] }, init: { target: "nginx" } },
     },
   } as unknown as KandeloDemoConfig;
 
@@ -477,6 +498,7 @@ describe("resolvers", () => {
   // one profile's block can never answer for another's.
   it("reads runtime from the selected profile only", () => {
     expect(resolveDemoRuntime(config, "full")).toEqual({
+      executionBackend: "memory-group",
       features: ["kms"],
       requests: {},
     });

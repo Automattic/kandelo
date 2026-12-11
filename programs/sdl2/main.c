@@ -499,9 +499,9 @@ static const char help_text[] =
     "\n"
     "sdl2 is a GLSL playground built on SDL2. It uses SDL's kmsdrm video\n"
     "driver, which draws through /dev/dri/card0, its dsp audio driver, and\n"
-    "keyboard and mouse input from /dev/input/event0 and /dev/input/event1;\n"
-    "it sets SDL_VIDEODRIVER, SDL_AUDIODRIVER and SDL_EVDEV_DEVICES to select\n"
-    "these. The display is split into a text editor on the left two thirds\n"
+    "keyboard and mouse input from the devices libudev lists under /dev/input;\n"
+    "it sets SDL_VIDEODRIVER and SDL_AUDIODRIVER to select the first two.\n"
+    "The display is split into a text editor on the left two thirds\n"
     "and the running image shader on the right.\n"
     "\n"
     "The image shader defines mainImage(out vec4, in vec2) and may use the\n"
@@ -555,14 +555,8 @@ int main(int argc, char **argv) {
 
     setenv("SDL_VIDEODRIVER", "kmsdrm", 1);
     setenv("SDL_AUDIODRIVER", "dsp", 1);
-    /* Without libudev, src/core/linux/SDL_evdev.c::SDL_EVDEV_Init
-     * leaves the device list empty (its no-udev branch is a literal
-     * `TODO: scan like a caveman`). SDL_EVDEV_DEVICES is the
-     * upstream-blessed escape hatch — class 2 = keyboard, class
-     * 1 = mouse — matching the kernel's two virtual input devices
-     * (host/test/input-evdev.test.ts). */
-    setenv("SDL_EVDEV_DEVICES",
-           "2:/dev/input/event0,1:/dev/input/event1", 1);
+    /* SDL's evdev input finds the kernel's keyboard and mouse through
+     * libudev (libudev.so.1, which SDL opens at run time). */
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS) < 0) {
         fprintf(stderr, "FAIL: SDL_Init: %s\n", SDL_GetError());
@@ -966,14 +960,40 @@ int main(int argc, char **argv) {
                 if (a < 0.0f) a = 0.0f;
                 renderer_fill_rect(editor_w, 0, render_w, gl_h,
                                    0.05f, 0.05f, 0.08f, a);
-                const char *hint = "F1 image | F2 sound | Ctrl+L presets | ESC quit";
                 int tx = editor_w + (render_w - (int) strlen(title) * adv) / 2;
-                int hx = editor_w + (render_w - (int) strlen(hint) * adv) / 2;
                 if (tx < editor_w) tx = editor_w;
-                if (hx < editor_w) hx = editor_w;
                 int cy = gl_h / 2;
                 renderer_draw_textz(tx, cy - lh, title, 0.93f, 0.93f, 0.78f);
-                renderer_draw_textz(hx, cy + 6, hint, 0.78f, 0.81f, 0.85f);
+                /* The key hints, wrapped to the pane: as many items per
+                 * line as fit inside a 10 px margin on each side, each
+                 * line centred. At 1280 px the pane is half the window
+                 * and the one-line hint ran off its right edge. */
+                static const char *const hints[] = {
+                    "F1 image", "F2 sound", "Ctrl+L presets", "ESC quit",
+                };
+                static const char sep[] = " | ";
+                const int nhints = (int) (sizeof hints / sizeof hints[0]);
+                int room = (render_w - 20) / adv;
+                int hy = cy + 6;
+                for (int first = 0; first < nhints; ) {
+                    char line[64];
+                    size_t len = strlen(hints[first]);
+                    memcpy(line, hints[first], len);
+                    int last = first + 1;
+                    while (last < nhints &&
+                           (int) (len + strlen(sep) + strlen(hints[last])) <= room) {
+                        memcpy(line + len, sep, strlen(sep));
+                        len += strlen(sep);
+                        memcpy(line + len, hints[last], strlen(hints[last]));
+                        len += strlen(hints[last]);
+                        last++;
+                    }
+                    int hx = editor_w + (render_w - (int) len * adv) / 2;
+                    if (hx < editor_w) hx = editor_w;
+                    renderer_draw_text(hx, hy, line, len, 0.78f, 0.81f, 0.85f);
+                    hy += lh;
+                    first = last;
+                }
             }
         }
 

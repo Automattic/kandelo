@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveBinary } from "../../../../host/src/binary-resolver";
 import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
-import { expandArchiveUnderUsr } from "../../../../images/vfs/scripts/build-kandelo-build-image";
+import { expandArchiveUnderUsr } from "../../../../host/test/fixtures/install-resident-zip";
 
 // CPython's POSIX modules on Kandelo, run from the python-browser-bundle
 // archive the shell mounts at /usr. Upstream's WASI configure target turns
@@ -14,8 +14,10 @@ import { expandArchiveUnderUsr } from "../../../../images/vfs/scripts/build-kand
 const PYTHON_ZIP = "programs/wasm32/python-browser-bundle/python.zip";
 
 async function pythonImage(): Promise<Uint8Array> {
+  const partial = process.env.KANDELO_CPYTHON_PARTIAL_ROOTFS;
+  if (partial) return new Uint8Array(readFileSync(partial));
   const fs = KandeloImageFs.create();
-  fs.loadImage(new Uint8Array(readFileSync(resolveBinary("programs/rootfs.vfs.zst"))));
+  fs.loadImage(new Uint8Array(readFileSync(resolveBinary("programs/rootfs.kandelo-disk"))));
   expandArchiveUnderUsr(fs, new Uint8Array(readFileSync(resolveBinary(PYTHON_ZIP))), "python archive");
   return fs.saveImage();
 }
@@ -134,8 +136,11 @@ try:
 except ValueError:
     pass
 assert resource.getrlimit(resource.RLIMIT_AS)[1] != resource.RLIM_INFINITY
-usage = resource.getrusage(resource.RUSAGE_SELF)
-assert usage.ru_maxrss >= 0
+try:
+    resource.getrusage(resource.RUSAGE_SELF)
+    raise AssertionError("getrusage reported usage without process accounting")
+except OSError as error:
+    assert error.errno == errno.ENOSYS, error
 assert resource.getpagesize() > 0
 print("resource-ok")
 `,
@@ -157,34 +162,54 @@ assert message.startswith(f"<{priority}>"), message
 assert f"pytest[{os.getpid()}]: hello from python" in message, message
 print("syslog-ok")
 `,
-  // Processes and pipes work with the fork start method. The SemLock-based
-  // primitives do not: Kandelo has no process-shared futexes, so the build
-  // leaves SemLock out and CPython refuses them at import (see
-  // config.site-wasm32-posix) instead of hanging or failing to exclude.
   multiprocessing: `
-import multiprocessing as mp, os, _multiprocessing
-def child(conn, value):
-    conn.send((os.getpid(), value * 10))
+import mmap, multiprocessing as mp, os, struct, time, _multiprocessing
+def child(conn, results, gate, lock, counter, value):
+    conn.send(os.getpid())
     conn.close()
+    assert gate.acquire(timeout=15)
+    with lock:
+        old, = struct.unpack_from("i", counter)
+        time.sleep(0.01)
+        struct.pack_into("i", counter, 0, old + 1)
+    results.put(value * 10)
+def pool_start(ready):
+    ready.put(os.getpid())
+def pool_work(value):
+    return value * 10
 ctx = mp.get_context("fork")
-results = []
+assert hasattr(_multiprocessing, "SemLock")
+gate = ctx.Semaphore(0)
+assert not gate.acquire(block=False)
+lock = ctx.Lock()
+counter = mmap.mmap(-1, mmap.PAGESIZE, flags=mmap.MAP_SHARED)
+results = ctx.Queue()
+workers = []
 for n in range(3):
     parent_end, child_end = ctx.Pipe()
-    worker = ctx.Process(target=child, args=(child_end, n))
+    worker = ctx.Process(target=child, args=(child_end, results, gate, lock, counter, n))
     worker.start()
     child_end.close()
+    workers.append((worker, parent_end))
+for worker, parent_end in workers:
     assert parent_end.poll(30)
-    pid, value = parent_end.recv()
+    assert parent_end.recv() == worker.pid
+    parent_end.close()
+    gate.release()
+assert sorted(results.get(timeout=30) for _ in workers) == [0, 10, 20]
+for worker, _ in workers:
     worker.join(30)
-    assert worker.exitcode == 0 and pid == worker.pid, (worker.exitcode, pid, worker.pid)
-    results.append(value)
-assert results == [0, 10, 20], results
-assert not hasattr(_multiprocessing, "SemLock")
-try:
-    ctx.Lock()
-    raise AssertionError("Lock() without process-shared semaphores")
-except ImportError as error:
-    assert "functioning sem_open" in str(error), error
+    assert worker.exitcode == 0, worker.exitcode
+assert struct.unpack_from("i", counter) == (3,)
+counter.close()
+results.close()
+results.join_thread()
+ready = ctx.Queue()
+with ctx.Pool(3, initializer=pool_start, initargs=(ready,)) as pool:
+    assert len({ready.get(timeout=30) for _ in range(3)}) == 3
+    assert pool.map_async(pool_work, range(6)).get(timeout=30) == [0, 10, 20, 30, 40, 50]
+ready.close()
+ready.join_thread()
 print("multiprocessing-ok")
 `,
   posixshmem: `

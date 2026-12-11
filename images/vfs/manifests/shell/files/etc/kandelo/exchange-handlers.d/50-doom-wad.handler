@@ -1,0 +1,5 @@
+# A WAD for DOOM: it restarts with it.
+match extension .wad
+kind file
+max-bytes 33554432
+run /usr/libexec/kandelo/doom-load-wad

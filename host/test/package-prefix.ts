@@ -11,7 +11,8 @@ function xtask(args: string[]): string {
   return execFileSync(
     "cargo",
     ["run", "-p", "xtask", "--target", hostTarget, "--quiet", "--", ...args],
-    { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    // A cold resolve's build log exceeds spawnSync's 1 MiB default buffer.
+    { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024 },
   ).trim();
 }
 

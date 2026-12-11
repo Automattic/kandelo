@@ -219,7 +219,7 @@ fn native_runtime_cleanup_and_codec_overrides_preserve_final_helpers() {
     .unwrap();
     assert_eq!(runtime.indices().codecs.anyref.encode, 31);
     assert_eq!(runtime.indices().codecs.anyref.decode, 32);
-    assert_eq!(runtime.imports_plan().len(), 17);
+    assert_eq!(runtime.imports_plan().len(), 16, "the resume table is defined, not imported");
     for helper in [1, 3, 5] {
         let body = runtime.emit_control(helper, 1024).unwrap();
         let raw = body.into_raw_body();
@@ -255,7 +255,7 @@ fn native_runtime_resolves_reserved_provider_ordinals_and_rejects_conflicts_or_o
     let base = runtime.imports_plan().helper_function_base();
     assert_eq!(runtime.indices().codecs.exnref.encode, base + 7);
     assert_eq!(runtime.indices().codecs.exnref.decode, base + 8);
-    assert_eq!(runtime.imports_plan().len(), 17, "no unused exnref imports");
+    assert_eq!(runtime.imports_plan().len(), 16, "no unused exnref imports");
     let body = runtime.emit_control(1, 1024).unwrap().into_raw_body();
     let body = wasmparser::FunctionBody::new(wasmparser::BinaryReader::new(&body, 0));
     assert!(

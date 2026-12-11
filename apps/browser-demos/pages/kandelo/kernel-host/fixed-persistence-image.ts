@@ -2,7 +2,6 @@ import type { ImageOwnedRuntimeLazyAssets } from "../../../lib/init/image-owned-
 import { browserPersistenceDirectory, browserJournalBelongsToComputer } from "../../../../../host/src/browser-computer-storage";
 import type { ComposeImageResult } from "./image-composer";
 import { snapshotPersistentImageReadBinding, type PersistentImageReadBinding } from "../../../../../host/src/vfs/image-integrity";
-import type { PersistentImageIntegrityPolicy } from "../../../../../images/vfs/lib/kandelo-image-fs";
 import { loadPositionedImageWriterModuleBytes } from "../../../lib/kernel-owned-boot";
 import { inspectPersistentImageFile, writePersistentImageFile, runPersistentImageControl, UnprovenImageCodecCleanupError } from "./persistent-image-codec";
 import { runWithPersistentImageProgress, type PersistentImageProgress } from "./persistent-image-progress";
@@ -10,7 +9,6 @@ import { ERRNO } from "../../../../../host/src/generated/abi";
 import { ImageManifestMemoryScope, imageJsonOperationMemory, MAX_IMAGE_MANIFEST_BYTES } from "../../../../../host/src/vfs/image-manifest-memory";
 import { StorageMemoryBudget, storageMetadataError } from "../../../../../host/src/vfs/storage-memory-budget";
 import { selectImageBinding, validateImageBindingState, UnprovenImageFreshnessError, type ImageBindingIdentity, type ImageBindingState, type ImageBindingPolicyCall } from "../../../../../host/src/vfs/image-binding-state";
-import { parseSealedGenerationSlot } from "../../../../../host/src/vfs/overlay-generation-seal";
 export { UnprovenImageFreshnessError } from "../../../../../host/src/vfs/image-binding-state";
 import { sha256 as incrementalSha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
@@ -54,13 +52,15 @@ async function readManifestText(file: FileSystemFileHandle, name: string): Promi
 type StoredComposition = Pick<
   ComposeImageResult,
   "imageConfig" | "profileId" | "terminalSession" | "requiredServices"
->;
+> & { lazyUrlBase?: string };
 
 interface ImageManifest {
   format: typeof FORMAT_V6;
   imageFormat: typeof IMAGE_FORMAT;
   payloadLength: number;
-  integrityPolicy: PersistentImageIntegrityPolicy;
+  // The stored manifest records how its base image's pages are checked.
+  // Only CRC32C remains; "sha256" names the retired opt-in policy.
+  integrityPolicy: "crc32c";
   identity: string;
   length: number;
   sha256?: string;
@@ -95,7 +95,6 @@ export interface FixedPersistenceImageHandle {
   length: number;
   generation: number;
   payloadLength: number;
-  integrityPolicy: PersistentImageIntegrityPolicy;
   persistentImageBinding: PersistentImageReadBinding;
   lazyAssets?: ImageOwnedRuntimeLazyAssets;
   composition: StoredComposition;
@@ -110,7 +109,6 @@ export interface FixedPersistenceImageHandle {
 export interface PersistentImageStream {
   chunks: Iterable<Uint8Array> | AsyncIterable<Uint8Array>;
   payloadLength: number;
-  integrityPolicy: PersistentImageIntegrityPolicy;
 }
 
 export function assertFixedPersistenceBootAllowed(
@@ -219,11 +217,15 @@ async function validateImageManifest(
   if (typeof manifest?.imageFormat === "string" && manifest.imageFormat !== IMAGE_FORMAT) {
     throw new UnsupportedPersistenceFormatError("Unsupported persistent checked-image format; refusing to select an older generation");
   }
+  if ((manifest as { integrityPolicy?: unknown } | null)?.integrityPolicy === "sha256") {
+    throw new UnsupportedPersistenceFormatError(
+      "This computer was saved with the retired SHA-256 base-image checking option and cannot be opened");
+  }
   if (
     manifest?.format !== FORMAT_V6 ||
     manifest.imageFormat !== IMAGE_FORMAT ||
     !Number.isSafeInteger(manifest.payloadLength) || manifest.payloadLength <= 0 || manifest.payloadLength >= manifest.length ||
-    (manifest.integrityPolicy !== "crc32c" && manifest.integrityPolicy !== "sha256") ||
+    manifest.integrityPolicy !== "crc32c" ||
     Object.hasOwn(manifest, "imageSha256") ||
     manifest.identity !== identity ||
     !Number.isSafeInteger(manifest.length) ||
@@ -448,7 +450,7 @@ async function selectSavedImage(
   let saved: SavedImage;
   try {
     saved = await openSavedImage(parent, name, metadata);
-    if (plan.repair) await verifySavedBinding(parent, saved);
+    if (plan.repair) await verifySavedBinding(saved);
   } catch (error) {
     if (!isImageMetadataDamage(error)) throw error;
     if (choice !== "target" || active.value?.state.phase !== "prepared" || active.value.source === null) {
@@ -457,7 +459,7 @@ async function selectSavedImage(
     choice = "source";
     metadata = active.value.source;
     saved = await openSavedImage(parent, name, metadata);
-    await verifySavedBinding(parent, saved);
+    await verifySavedBinding(saved);
   }
   return { saved, repair: plan.repair || choice === "source", choice };
 }
@@ -470,14 +472,15 @@ async function readSavedImage(
 }
 
 async function verifySavedBinding(
-  parent: FileSystemDirectoryHandle,
   saved: NonNullable<Awaited<ReturnType<typeof readSavedImageAt>>>,
+  requireJournal = saved.manifest.journalInitialized,
 ): Promise<string> {
   const { manifest, imageFile } = saved;
   let geometry: { payloadLength: number };
   try {
     geometry = await inspectPersistentImageFile(imageFile, await loadPositionedImageWriterModuleBytes(),
-      manifest.length, manifest.imageIdentitySha256!, manifest.integrityPolicy);
+      manifest.length, manifest.imageIdentitySha256!,
+      { journalName: requireJournal ? manifest.journalName : undefined });
   } catch (error) {
     const errno = (error as { errno?: number } | null)?.errno;
     if (errno === ERRNO.EIO || errno === ERRNO.EINVAL) {
@@ -488,9 +491,6 @@ async function verifySavedBinding(
   if (geometry.payloadLength !== manifest.payloadLength) {
     throw new Error("experimental persistence image geometry is damaged; refusing to boot");
   }
-  if (manifest.journalInitialized) {
-    await verifyJournalHeader(parent, manifest.journalName!, manifest.imageIdentitySha256!);
-  }
   return manifest.imageIdentitySha256!;
 }
 
@@ -500,7 +500,7 @@ function parseComposition(value: unknown, name: string): StoredComposition {
   }
   const record = value as Record<string, unknown>;
   if (
-    Object.keys(record).length !== 4 ||
+    Object.keys(record).length !== (Object.hasOwn(record, "lazyUrlBase") ? 5 : 4) ||
     typeof record.profileId !== "string" || record.profileId.length > 128 ||
     !Array.isArray(record.requiredServices) ||
     record.requiredServices.length > 64 ||
@@ -509,6 +509,13 @@ function parseComposition(value: unknown, name: string): StoredComposition {
     throw new Error("experimental persistence base image composition is invalid");
   }
   try {
+    const lazyUrlBase = record.lazyUrlBase;
+    if (Object.hasOwn(record, "lazyUrlBase")) {
+      if (typeof lazyUrlBase !== "string" || lazyUrlBase.length > 4096) throw new Error("invalid lazy URL base");
+      const url = new URL(lazyUrlBase);
+      if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password
+        || url.search || url.hash || !url.pathname.endsWith("/")) throw new Error("invalid lazy URL base");
+    }
     const imageConfig = parseKandeloDemoConfig(encodeManifestValue(name, record.imageConfig));
     if (imageConfig === null) throw new Error("invalid demo config");
     const terminalSession = parseExperimentalTerminalSession(encodeManifestValue(name, record.terminalSession));
@@ -517,6 +524,7 @@ function parseComposition(value: unknown, name: string): StoredComposition {
       profileId: record.profileId,
       terminalSession,
       requiredServices: record.requiredServices as string[],
+      ...(typeof lazyUrlBase === "string" ? { lazyUrlBase } : {}),
     };
   } catch (error) {
     if ((error as { code?: string } | null)?.code === "ENOMEM") throw error;
@@ -572,7 +580,7 @@ export async function loadFixedPersistenceImageHandle(
     const selected = await selectSavedImage(parent, name, identity);
     if (selected === null) return null;
     let handle: FixedPersistenceImageHandle | null;
-    try { handle = await imageHandleFromSaved(parent, name, selected.saved); }
+    try { handle = await imageHandleFromSaved(name, selected.saved); }
     catch (error) {
       if (!isImageMetadataDamage(error)) throw error;
       throw new UnprovenImageFreshnessError(undefined, { cause: error });
@@ -600,8 +608,8 @@ export async function loadPreviousFixedPersistenceImageHandle(
     const target = await openSavedImage(parent, name, active.target);
     if (!(await target.imageFile.isSameEntry(failed.file))) return null;
     const source = await openSavedImage(parent, name, active.source);
-    await verifySavedBinding(parent, source);
-    const handle = await imageHandleFromSaved(parent, name, source);
+    await verifySavedBinding(source);
+    const handle = await imageHandleFromSaved(name, source);
     if (handle !== null) handle.recovery = await recoverySelection(parent, name, source, "source");
     return handle;
   });
@@ -628,7 +636,7 @@ async function normalizeSavedManifest(
   identity: string,
   saved: SavedImage,
 ): Promise<ImageManifest> {
-  const handle = await imageHandleFromSaved(parent, name, saved);
+  const handle = await imageHandleFromSaved(name, saved);
   if (handle === null) throw new UnprovenImageFreshnessError("Persistent image has no verified boot metadata");
   return manifestForStagedImage(name, identity, handle, saved.manifest.journalInitialized === true);
 }
@@ -640,7 +648,7 @@ async function commitImageSelection(
   saved: SavedImage,
   assertCurrent?: () => void,
 ): Promise<void> {
-  await verifySavedBinding(parent, saved);
+  await verifySavedBinding(saved);
   const names = fileNames(name);
   const manifest = await normalizeSavedManifest(parent, name, identity, saved);
   const metadata = await validateImageManifest(name, identity, manifest);
@@ -704,14 +712,14 @@ export async function promoteFixedPersistenceRecovery(
   });
 }
 async function imageHandleFromSaved(
-  parent: FileSystemDirectoryHandle,
   name: string,
   saved: NonNullable<Awaited<ReturnType<typeof readSavedImageAt>>>,
+  requireJournal = saved.manifest.journalInitialized,
 ): Promise<FixedPersistenceImageHandle | null> {
   if (saved.composition === undefined || !saved.lazyAssetsRecorded) {
     throw new Error("experimental persistence base image lacks boot metadata; refusing to boot");
   }
-  const imageIdentitySha256 = await verifySavedBinding(parent, saved);
+  const imageIdentitySha256 = await verifySavedBinding(saved, requireJournal);
   return {
     file: saved.imageFile,
     imageFileName: saved.manifest.imageFileName,
@@ -721,7 +729,6 @@ async function imageHandleFromSaved(
     length: saved.manifest.length,
     generation: saved.manifest.generation ?? 0,
     payloadLength: saved.manifest.payloadLength,
-    integrityPolicy: saved.manifest.integrityPolicy,
     persistentImageBinding: snapshotPersistentImageReadBinding({ identitySha256: imageIdentitySha256, dataCachePages: 0, indexCachePages: 0 }),
     lazyAssets: saved.lazyAssets,
     composition: saved.composition,
@@ -749,8 +756,7 @@ export async function markFixedPersistenceJournalInitialized(
       if (selected!.repair) await commitImageSelection(parent, name, identity, saved);
       return;
     }
-    await verifyJournalHeader(parent, installed.journalName, saved.manifest.imageIdentitySha256!);
-    const handle = await imageHandleFromSaved(parent, name, saved);
+    const handle = await imageHandleFromSaved(name, saved, true);
     if (handle === null) throw new UnprovenImageFreshnessError();
     const manifest = await manifestForStagedImage(name, identity, handle, true);
     await writeManifest(parent, names.previousManifest, manifest);
@@ -765,30 +771,6 @@ export async function markFixedPersistenceJournalInitialized(
     }
   });
 }
-async function verifyJournalHeader(
-  parent: FileSystemDirectoryHandle,
-  journalName: string,
-  imageIdentitySha256: string,
-): Promise<void> {
-  const matches = async (fileName: string): Promise<boolean> => {
-    const file = await existingFile(parent, fileName);
-    const journal = file === null ? null : await file.getFile();
-    if (journal === null || journal.size < 72) return false;
-    const header = new Uint8Array(await journal.slice(0, 72).arrayBuffer());
-    return header.byteLength === 72 && new TextDecoder().decode(header.subarray(0, 4)) === "KOVL"
-      && new DataView(header.buffer).getUint32(4, true) === 1
-      && bytesToHex(header.subarray(8, 40)) === imageIdentitySha256
-      && await sha256(header.subarray(0, 40)) === bytesToHex(header.subarray(40, 72));
-  };
-  if (await matches(journalName + ".journal")) return;
-  const prefix = journalName + ".";
-  for await (const fileName of parent.keys()) {
-    if (!fileName.startsWith(prefix) || !fileName.endsWith(".journal")) continue;
-    const slot = fileName.slice(prefix.length, -".journal".length);
-    if (parseSealedGenerationSlot(slot) !== null && await matches(fileName)) return;
-  }
-  throw new Error("experimental persistence journal does not belong to this image or is not initialized");
-}
 async function writeFixedPersistenceImageStream(
   name: string,
   identity: string,
@@ -800,9 +782,8 @@ async function writeFixedPersistenceImageStream(
   journalName = name,
   signal?: AbortSignal,
 ): Promise<FixedPersistenceImageHandle> {
-  if (!source || !Number.isSafeInteger(source.payloadLength) || source.payloadLength <= 0
-    || (source.integrityPolicy !== "crc32c" && source.integrityPolicy !== "sha256")) {
-    throw new Error("experimental persistence image creation requires an explicit length and checking policy");
+  if (!source || !Number.isSafeInteger(source.payloadLength) || source.payloadLength <= 0) {
+    throw new Error("experimental persistence image creation requires an explicit length");
   }
   fileNames(name);
   if (!browserJournalBelongsToComputer(name, journalName)) {
@@ -838,7 +819,7 @@ async function writeFixedPersistenceImageStream(
     try {
       const moduleBytes = await loadPositionedImageWriterModuleBytes();
       const receipt = await runWithPersistentImageProgress(update => writePersistentImageFile(imageFile, moduleBytes,
-        source.payloadLength, source.integrityPolicy, source.chunks, {
+        source.payloadLength, source.chunks, {
           signal,
           assertCurrent,
           onProgress: update,
@@ -852,7 +833,6 @@ async function writeFixedPersistenceImageStream(
         imageIdentitySha256: receipt.identitySha256,
         length: receipt.physicalLength,
         payloadLength: receipt.payloadLength,
-        integrityPolicy: receipt.integrityPolicy,
         generation,
         persistentImageBinding: snapshotPersistentImageReadBinding({
           identitySha256: receipt.identitySha256, dataCachePages: 0, indexCachePages: 0,
@@ -913,7 +893,6 @@ async function manifestForStagedImage(
     !Number.isSafeInteger(staged.length) || staged.length <= 0 ||
     !Number.isSafeInteger(staged.generation) || staged.generation < 0 ||
     !Number.isSafeInteger(staged.payloadLength) || staged.payloadLength <= 0 || staged.payloadLength >= staged.length ||
-    (staged.integrityPolicy !== "crc32c" && staged.integrityPolicy !== "sha256") ||
     snapshotPersistentImageReadBinding(staged.persistentImageBinding).identitySha256 !== staged.imageIdentitySha256
   ) {
     throw new Error("experimental persistence staged image is invalid");
@@ -924,7 +903,7 @@ async function manifestForStagedImage(
     format: FORMAT_V6,
     imageFormat: IMAGE_FORMAT,
     payloadLength: staged.payloadLength,
-    integrityPolicy: staged.integrityPolicy,
+    integrityPolicy: "crc32c",
     identity,
     imageFileName,
     journalName: staged.journalName,

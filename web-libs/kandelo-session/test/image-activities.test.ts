@@ -4,7 +4,7 @@ import { validateKandeloDemoConfig, type KandeloDemoConfig } from "../src/demo-c
 
 const config: KandeloDemoConfig = { version: 1, profiles: {
   shell: { identity: { title: "Shell", summary: "Workspace", accent: "#123456", glyph: "sh" } },
-  graphics: { identity: { title: "Graphics", summary: "Application", accent: "#123456", glyph: "G" }, init: { shellCommand: "/usr/bin/demo --normal" }, runtime: { features: ["kms", "evdev-input"] } },
+  graphics: { identity: { title: "Graphics", summary: "Application", accent: "#123456", glyph: "G" }, init: { shellCommand: "/usr/bin/demo --normal" }, runtime: { executionBackend: "memory-group", features: ["kms", "evdev-input"] } },
   framebuffer: { init: { shellCommand: "/usr/bin/framebuffer" }, runtime: { features: ["framebuffer"] } },
   service: { init: { target: "web" }, web: { requiredPorts: [8080], probeHttp: true } },
   init: { init: { program: "/usr/bin/server", args: [], uid: 0, gid: 0 } },
@@ -65,4 +65,13 @@ describe("activity presentation metadata", () => {
   it.each([{ category: "unknown" }, { share: "../service" }, { visible: "false" }])("rejects invalid activity presentation metadata %j", activity => {
     expect(() => validateKandeloDemoConfig({ version: 1, profiles: { demo: { activity } } } as unknown as KandeloDemoConfig)).toThrow();
   });
+});
+
+it('keeps memory-group selection explicit per image activity', () => {
+  const candidate = structuredClone(config);
+  candidate.profiles!.graphics.runtime!.executionBackend = 'memory-group';
+  expect(imageActivity(candidate, 'graphics', 'shell').launch).toMatchObject({ executionBackend: 'memory-group' });
+  expect(imageActivity(candidate, 'shell', 'shell').launch).not.toHaveProperty('executionBackend');
+  candidate.profiles!.graphics.runtime!.executionBackend = 'unknown' as any;
+  expect(() => validateKandeloDemoConfig(candidate)).toThrow('executionBackend');
 });

@@ -28,6 +28,28 @@ describe('bounded remote TCP', () => {
     a.connect(2, endpoint(2,8080)); drain(); expect(a.connection(2).local.port).not.toBe(client.local.port);
     expect(client.local.addr).toEqual(ip(1)); expect(b.streamCount).toBe(2);
   });
+  it('keeps each opening transport attached while the link is backpressured', () => {
+    const { a, frames } = pair();
+    const sent: Array<{ marker: number; frame: RemoteTcpFrame }> = [];
+    let admitted = false;
+    const opening = (marker: number) => (frame: RemoteTcpFrame) => {
+      if (!admitted) return false;
+      sent.push({ marker, frame });
+      return true;
+    };
+
+    a.connect(1, endpoint(2, 8080), undefined, opening(1000));
+    a.connect(2, endpoint(2, 8080), undefined, opening(1234));
+    expect(sent).toEqual([]);
+    admitted = true;
+    a.writable();
+
+    expect(sent.map(({ marker, frame }) => [marker, frame.serial, frame.kind])).toEqual([
+      [1000, 1, TCP_FRAME.open],
+      [1234, 2, TCP_FRAME.open],
+    ]);
+    expect(frames).toEqual([]);
+  });
   it('returns listener refusal through connectStatus', () => {
     const {a,b,drain} = pair(); b.unlisten('listener'); a.connect(1,endpoint(2,8080)); drain(); expect(a.connection(1).status).toBe(111);
   });

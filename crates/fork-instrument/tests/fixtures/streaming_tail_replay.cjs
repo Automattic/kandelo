@@ -33,7 +33,7 @@ function createRun(mode) {
       assert(cursor.length);
       return pointer(cursor[0].address);
     },
-    __wpk_fork_resume_peek: () => cursor.length ? cursor[0].ordinal + 1 : 0,
+    __kandelo_fork_resume_peek_v1: () => cursor.length ? cursor[0].ordinal + 1 : 0,
   };
   const imports = {
     h: {
@@ -69,14 +69,11 @@ function createRun(mode) {
   }
   instance = new WebAssembly.Instance(wasmModule, imports);
   const exports = instance.exports;
-  for (const namespace of Object.values(imports)) {
-    for (const value of Object.values(namespace)) {
-      if (value instanceof WebAssembly.Table) {
-        value.set(1, exports.resume_child);
-        value.set(2, exports.resume_root);
-      }
-    }
-  }
+  const resumeTable = exports.__kandelo_fork_resume_table_v1;
+  assert(resumeTable instanceof WebAssembly.Table, 'the module exports its resume table');
+  resumeTable.grow(3 - resumeTable.length);
+  resumeTable.set(1, exports.resume_child);
+  resumeTable.set(2, exports.resume_root);
   return {
     exports, journal, trace, consumed, foreignError,
     rewind() {

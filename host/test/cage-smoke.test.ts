@@ -16,6 +16,9 @@
  *     client's wl_shm pool by mapping its PRIME fd;
  *   - cage forks and execs the client, and exits with its status.
  *
+ * cage and the client run grouped (memory-group): every machine is a kgpu
+ * display machine, which gives dumb buffers only to grouped processes.
+ *
  * The client (programs/wlcompositor/wlclient-test.c) proves the path from
  * its side: it gets a configure, a frame callback and a presentation
  * feedback after a real page flip, the compositor's keymap, and the key
@@ -25,7 +28,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
-import { WLROOTS_ENV, compositorBytes, requireSession, sessionRootfs } from "./wlroots-session";
+import { SESSION_MEMORY_GROUP, WLROOTS_ENV, compositorFiles, groupedProgram, requireSession, sessionRootfs } from "./wlroots-session";
 
 const clientBin = resolveBinary("programs/wlclient-test.wasm");
 requireSession("cage");
@@ -66,8 +69,10 @@ describe("cage — a wlroots kiosk compositor runs a client session", () => {
       const err = { value: "" };
       const host = new NodeKernelHost({
         rootfsImage: await sessionRootfs("cage", [
-          { path: CLIENT_PATH, bytes: new Uint8Array(readFileSync(clientBin!)), mode: 0o755 },
+          ...compositorFiles("cage"),
+          ...groupedProgram(CLIENT_PATH, new Uint8Array(readFileSync(clientBin!))),
         ]),
+        experimentalMemoryGroup: SESSION_MEMORY_GROUP,
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
       });
@@ -77,7 +82,8 @@ describe("cage — a wlroots kiosk compositor runs a client session", () => {
         await host.init();
         host.setInputCanvasDims(CANVAS_W, CANVAS_H);
 
-        const cageExit = host.spawn(compositorBytes("cage"), ["cage", "--", CLIENT_PATH], {
+        const { exit: cageExit } = await host.spawnFromVfs("/usr/bin/cage", ["cage", "--", CLIENT_PATH], {
+          executionBackend: "memory-group",
           env: [...WLROOTS_ENV, "PATH=/usr/bin"],
         });
 

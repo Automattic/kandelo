@@ -1,7 +1,6 @@
 //! Read-only ZIP archive reader. Ported from host/src/vfs/zip.ts.
 //! no_std + alloc. Parses ZIP central-directory metadata and extracts
-//! member bytes; DEFLATE members (method 8) are raw-inflated via
-//! `miniz_oxide`.
+//! member bytes in stored, Deflate, and Zstandard archives.
 
 use wasm_posix_shared::Errno;
 
@@ -24,9 +23,9 @@ const GPFLAG_DATA_DESCRIPTOR: u16 = 0x0008;
 /// Zip64 "look elsewhere" sentinel value for 32-bit size/offset fields.
 const ZIP64_SENTINEL: u32 = 0xFFFF_FFFF;
 
-/// Supported compression methods: stored (0) and deflate (8).
-const METHOD_STORE: u16 = 0;
-const METHOD_DEFLATE: u16 = 8;
+pub(crate) const METHOD_STORE: u16 = 0;
+pub(crate) const METHOD_DEFLATE: u16 = 8;
+pub(crate) const METHOD_ZSTD: u16 = 93;
 
 /// Local file header signature ("PK\x03\x04" LE).
 const LOCAL_FILE_HEADER_SIG: u32 = 0x0403_4b50;
@@ -123,7 +122,7 @@ pub fn read_central_directory(data: &[u8]) -> Result<alloc::vec::Vec<ZipEntry>, 
         if gpflag & GPFLAG_DATA_DESCRIPTOR != 0 {
             return Err(Errno::EINVAL);
         }
-        if method != METHOD_STORE && method != METHOD_DEFLATE {
+        if !matches!(method, METHOD_STORE | METHOD_DEFLATE | METHOD_ZSTD) {
             return Err(Errno::EINVAL);
         }
         if compressed_size == ZIP64_SENTINEL
@@ -220,38 +219,59 @@ fn member_data_range(data: &[u8], e: &ZipEntry) -> Result<(usize, usize), Errno>
 /// `host/src/vfs/zip.ts`. Method 0 (stored) copies the raw compressed range
 /// verbatim. Method 8 (deflate) raw-inflates via `miniz_oxide` and requires
 /// the decompressed length to match the declared `uncompressed_size`.
+///
+/// `ENOMEM` when the member does not fit in memory. WHY the output is
+/// reserved up front with a fallible reservation: a member can be tens of
+/// megabytes (a grouped program's SDK image), and in the kernel an
+/// infallible allocation that cannot be served panics, which traps the whole
+/// kernel instance. The declared size is the most this may produce, so one
+/// fallible reservation of it is the whole allocation.
 pub fn extract(data: &[u8], e: &ZipEntry) -> Result<alloc::vec::Vec<u8>, Errno> {
-    let (start, end) = member_data_range(data, e)?;
+    extract_with_offset(data, e).map(|(decoded, _)| decoded)
+}
 
-    match e.method {
+/// Decode a member and return the start of the validated compressed extent.
+pub(crate) fn extract_with_offset(data: &[u8], e: &ZipEntry) -> Result<(alloc::vec::Vec<u8>, usize), Errno> {
+    let (start, end) = member_data_range(data, e)?;
+    let expected = usize::try_from(e.uncompressed_size).map_err(|_| Errno::EIO)?;
+
+    let decoded = match e.method {
         METHOD_STORE => {
             if e.compressed_size != e.uncompressed_size {
                 return Err(Errno::EINVAL);
             }
-            Ok(data[start..end].to_vec())
+            let mut out = alloc::vec::Vec::new();
+            out.try_reserve_exact(expected).map_err(|_| Errno::ENOMEM)?;
+            out.extend_from_slice(&data[start..end]);
+            Ok(out)
         }
         METHOD_DEFLATE => {
-            let expected = usize::try_from(e.uncompressed_size).map_err(|_| Errno::EIO)?;
-            // ZIP method 8 is raw DEFLATE (no zlib/gzip wrapper).
-            // `decompress_to_vec_with_limit` calls the inflate core with
-            // flags = 0 (no `TINFL_FLAG_PARSE_ZLIB_HEADER`), i.e. it parses
-            // raw deflate, matching fflate's `inflateSync` used by
+            let mut out = alloc::vec::Vec::new();
+            out.try_reserve_exact(expected).map_err(|_| Errno::ENOMEM)?;
+            out.resize(expected, 0);
+            // ZIP method 8 is raw DEFLATE (no zlib/gzip wrapper), so
+            // `zlib_header` is false, matching fflate's `inflateSync` used by
             // `extractZipEntryBounded` (host/src/vfs/zip.ts:224-267). The
-            // `_zlib` variants would instead expect a zlib header and must
-            // not be used here. The `max_size` bound mirrors the bounded JS
-            // path's rejection of output beyond the declared size.
-            let out = miniz_oxide::inflate::decompress_to_vec_with_limit(
-                &data[start..end],
-                expected,
+            // output slice is exactly the declared size: a stream that would
+            // write more stops with `HasMoreOutput`, mirroring the bounded JS
+            // path's rejection of output beyond the declared size, and one
+            // that ends short is caught by the length check.
+            let written = miniz_oxide::inflate::decompress_slice_iter_to_slice(
+                &mut out,
+                core::iter::once(&data[start..end]),
+                false,
+                true,
             )
             .map_err(|_| Errno::EIO)?;
-            if out.len() != expected {
+            if written != expected {
                 return Err(Errno::EIO);
             }
             Ok(out)
         }
+        METHOD_ZSTD => crate::zstd::decompress(&data[start..end], e.uncompressed_size as usize),
         _ => Err(Errno::EINVAL),
-    }
+    }?;
+    Ok((decoded, start))
 }
 
 /// Mode bits shared with `host/src/generated/abi.ts` `FILE_MODES`.
@@ -562,16 +582,6 @@ mod tests {
         assert_eq!(read_central_directory(&corrupted), Err(Errno::EINVAL));
     }
 
-    // -- Real-archive integration -------------------------------------
-    //
-    // Cross-checks the reader against the real `man.zip` package archive
-    // (an Info-ZIP archive whose `bin/mandoc` is a multi-block DEFLATE member), when it is
-    // present in the local build-output tree. `std` is available here
-    // because this test module only ever compiles for the host test
-    // target, never for the `no_std` wasm32/wasm64 targets. Skips cleanly
-    // (rather than failing) when the archive hasn't been produced by a
-    // local package build.
-
     /// Count the blocks of a raw DEFLATE stream (RFC 1951) by walking it.
     ///
     /// Test-only, and deliberately independent of `miniz_oxide`: the point is
@@ -720,7 +730,7 @@ mod tests {
     }
 
     #[test]
-    fn deflate_block_count_walks_single_and_multi_block_streams() {
+    fn extract_decodes_a_multi_block_deflate_member() {
         // One fixed-Huffman block.
         let one = miniz_oxide::deflate::compress_to_vec(b"hello hello hello", 6);
         assert_eq!(deflate_block_count(&one), Some(1));
@@ -737,8 +747,21 @@ mod tests {
         let many = miniz_oxide::deflate::compress_to_vec(&big, 6);
         assert!(deflate_block_count(&many).unwrap() > 1);
         assert_eq!(deflate_block_count(&many[..many.len() / 2]), None);
+
+        let archive =
+            crate::zip_stream::fixtures::Archive::new(b"multi-block", big.len() as u32, Some(many));
+        let mut data = archive.prefix;
+        data.extend(archive.body.unwrap());
+        data.extend(archive.tail);
+        let entries = read_central_directory(&data).expect("fixture ZIP central directory");
+        assert_eq!(
+            extract(&data, find_entry(&entries, "multi-block")).unwrap(),
+            big,
+        );
     }
 
+    // Cross-check the canonical producer's Zstandard files and stored
+    // symlink in the locally built package.
     #[test]
     fn real_man_zip_cross_checks_members() {
         let path = "../../local-binaries/source-only-v1/programs/wasm32/man.zip";
@@ -752,6 +775,7 @@ mod tests {
             read_central_directory(&data).expect("man.zip central directory should parse");
 
         let man = find_entry(&entries, "bin/man");
+        assert_eq!(man.method, METHOD_STORE);
         let (path_out, node) = derive_entry(&data, man).expect("bin/man should classify");
         assert_eq!(path_out, b"bin/man".to_vec());
         match node {
@@ -760,50 +784,33 @@ mod tests {
         }
 
         let mandoc = find_entry(&entries, "bin/mandoc");
-        assert_eq!(mandoc.method, METHOD_DEFLATE, "bin/mandoc should be a deflate member");
+        assert_eq!(
+            mandoc.method, METHOD_ZSTD,
+            "bin/mandoc should be a Zstandard member",
+        );
         let (path_out, node) = derive_entry(&data, mandoc).expect("bin/mandoc should classify");
         assert_eq!(path_out, b"bin/mandoc".to_vec());
         match node {
-            // Check the inflated length against the archive's OWN recorded
-            // uncompressed size, not against a pasted constant. `mandoc` is a
-            // locally built artifact, so its exact byte count moves whenever
-            // the toolchain rebuilds it -- a constant here fails on a correct
-            // reader and says nothing about the reader at all. The central
-            // directory carries the truth this test is actually for.
-            ZipNode::Regular { bytes, .. } => {
-                assert_eq!(
-                    bytes.len(),
-                    mandoc.uncompressed_size as usize,
-                    "inflated length must match the central directory's uncompressed_size",
-                );
-                // Keep the property the test exists to exercise: a member
-                // whose stream spans multiple DEFLATE blocks. Counted from
-                // the stream itself, not inferred from a byte size: mandoc's
-                // size moves with every toolchain rebuild (it fell under the
-                // old 1 MiB proxy when main's build changes merged), while the
-                // block count is the thing the inflater must get right.
-                let (start, end) = member_data_range(&data, mandoc)
-                    .expect("bin/mandoc data range");
-                let blocks = deflate_block_count(&data[start..end])
-                    .expect("bin/mandoc should be a well-formed DEFLATE stream");
-                assert!(
-                    blocks > 1,
-                    "bin/mandoc's DEFLATE stream has {blocks} block(s); this test's purpose \
-                     is to exercise multi-block DEFLATE",
-                );
-            }
+            ZipNode::Regular { bytes, .. } => assert_eq!(
+                bytes.len(),
+                mandoc.uncompressed_size as usize,
+                "decoded length must match the central directory's uncompressed_size",
+            ),
             other => panic!("expected Regular for bin/mandoc, got {other:?}"),
         }
 
         let man_conf = find_entry(&entries, "etc/man.conf");
-        assert_eq!(man_conf.method, METHOD_STORE, "etc/man.conf should be a stored member");
+        assert_eq!(
+            man_conf.method, METHOD_ZSTD,
+            "etc/man.conf should be a Zstandard member",
+        );
         let (path_out, node) = derive_entry(&data, man_conf).expect("etc/man.conf should classify");
         assert_eq!(path_out, b"etc/man.conf".to_vec());
         match node {
             ZipNode::Regular { bytes, .. } => assert_eq!(
                 bytes.len(),
                 man_conf.uncompressed_size as usize,
-                "stored length must match the central directory's uncompressed_size",
+                "decoded length must match the central directory's uncompressed_size",
             ),
             other => panic!("expected Regular for etc/man.conf, got {other:?}"),
         }

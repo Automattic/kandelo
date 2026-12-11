@@ -32,7 +32,7 @@ export function retainPressureFixture(error: unknown): boolean {
   return error !== null && typeof error === "object" && (error as { retainTarget?: boolean }).retainTarget === true;
 }
 
-export async function checkedPressureImage(directory: string, policy: "crc32c" | "sha256") {
+export async function checkedPressureImage(directory: string) {
   const filesystem = KandeloImageFs.createPositioned(moduleBytes());
   let target: OverlayStorageFile | undefined;
   let primaryFailure: { error: unknown } | undefined;
@@ -54,14 +54,14 @@ export async function checkedPressureImage(directory: string, policy: "crc32c" |
         throw new Error("Pressure fixture construction returned a short write");
       }
     }
-    const result = await filesystem.exportPersistentImageTo(target, policy);
+    const result = await filesystem.exportPersistentImageTo(target);
     return { ...result, path: join(directory, "base.img"),
       binding: { identitySha256: result.identitySha256, dataCachePages: 2, indexCachePages: 2 } };
   } catch (error) { primaryFailure = { error }; throw error; }
   finally { closePressureFixture([() => filesystem.reset(), () => target?.close()], primaryFailure); }
 }
 
-export async function checkPressureSnapshot(directory: string, policy: "crc32c" | "sha256") {
+export async function checkPressureSnapshot(directory: string) {
   const backend = new HostFileSystem(directory);
   const source = OverlayStorageFile.open(backend, "/snapshot.vfs", false);
   let filesystem: KandeloImageFs | undefined;
@@ -73,7 +73,7 @@ export async function checkPressureSnapshot(directory: string, policy: "crc32c" 
       return destination.length;
     });
     target = OverlayStorageFile.open(backend, "/snapshot.img");
-    const result = await filesystem.exportPersistentImageTo(target, policy);
+    const result = await filesystem.exportPersistentImageTo(target);
     return { ...result, path: join(directory, "snapshot.img"),
       binding: { identitySha256: result.identitySha256, dataCachePages: 2, indexCachePages: 2 } };
   } catch (error) { primaryFailure = { error }; throw error; }

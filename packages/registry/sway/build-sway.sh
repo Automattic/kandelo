@@ -39,6 +39,13 @@ if ! command -v wasm32posix-cc &>/dev/null; then
     exit 1
 fi
 
+# The SDK sysroot's libEGL.a and libGLESv2.a are the Rust GL driver
+# (crates/kandelo-gl; Rust GPU slice 8, ruling F16), so the ordinary
+# -lEGL -lGLESv2 link reaches only it. The build links against this
+# checkout's sysroot, never an inherited WASM_POSIX_SYSROOT, which the
+# cache key does not cover.
+export WASM_POSIX_SYSROOT="$REPO_ROOT/sysroot"
+
 DEP_PKG_CONFIG_PATH="${WASM_POSIX_DEP_PKG_CONFIG_PATH:?WASM_POSIX_DEP_PKG_CONFIG_PATH not set (must be invoked via cargo xtask build-deps resolve sway)}"
 # wlroots' public headers include <wayland-protocols/*-enum.h>. The
 # data-only wayland-protocols.pc carries no Cflags (distros install under
@@ -125,6 +132,20 @@ source "$REPO_ROOT/scripts/install-local-binary.sh"
 for program in sway swaymsg swaybar swaynag; do
     cp "$BUILD_DIR/$program/$program" "$BUILD_DIR/$program.wasm"
     install_local_binary sway "$BUILD_DIR/$program.wasm" "$program.wasm"
+done
+# sway reaches the GPU only through the Rust driver: one kandelo.kgpu.v2
+# import, no GL or EGL import, and no other module but registered program
+# extensions (ruling H1). The check is positive: a sway relinked against
+# the old stack has no kgpu import and fails here, which a --no-gpu check
+# could not see (slice 7 Task 0 correction 4). swaymsg, swaybar and
+# swaynag draw no GL, so they must have no GPU import at all. A refusal
+# fails the build, so the resolver discards the staged output.
+# WHY after the install: install_local_binary fork-instruments each
+# program in place, so these are the artifacts the package publishes, as
+# cage checks its instrumented cage.wasm (slice 7 Task 2 review M5).
+python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" "$BUILD_DIR/sway.wasm"
+for program in swaymsg swaybar swaynag; do
+    python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" --no-gpu "$BUILD_DIR/$program.wasm"
 done
 # The artifact keeps an extension: the browser dev server (Vite) serves an
 # extensionless file as a JavaScript module, not as its bytes.

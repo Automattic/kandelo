@@ -13,6 +13,7 @@ inputs = [
   "scripts/wasm-artifact-guards.sh",
   "sdk/rust/wasm32-unknown-kandelo-std.json",
   "sdk/rust/libc-kandelo.patch",
+  "sdk/rust/crate-patches",
   "sdk/rust/libc-upstream",
   "sdk/rust/std-overlay",
   "sdk/rust/std-kandelo.patch",

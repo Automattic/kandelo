@@ -1,0 +1,1 @@
+**The in-guest C compiler downloads 38% less.** The SDK archive the shell fetches on first use of `cc` is 34.8 MB instead of 56.2 MB. clang is 49.4 MB instead of 109.7 MB and wasm-ld 23.6 MB instead of 51.9 MB, because they no longer carry code to resume after `fork`, which they never call. [SDK guide](https://github.com/Automattic/kandelo/blob/main/docs/sdk-guide.md).

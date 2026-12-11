@@ -3,7 +3,7 @@
  * kernel starts on demand), its rules, the catch-all `99-save` handler, and
  * kandelo-publish, from the kandelo-exchange package.
  *
- * The image holds the same exchange entries as the base rootfs (MANIFEST,
+ * The image holds the same exchange entries as the base rootfs (rootfs.kandelo-manifest,
  * images/rootfs/): the `exchange` group with maker in it, exchange.conf
  * naming maker, the rule directories, and the vendor `99-save` rule. Skips
  * if the package is not built.

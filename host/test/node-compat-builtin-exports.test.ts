@@ -34,9 +34,10 @@ const SURFACE = [
   'import{lookup as dnsplookup}from"dns/promises";',
   'import{join as pjoin}from"path/posix";',
   'import{Buffer as B}from"buffer";',
-  'let stubThrew=false;try{createCipheriv("aes-128-cbc",B.alloc(16),B.alloc(16));}catch(e){stubThrew=true;}',
+  'const cipher=createCipheriv("aes-128-cbc",B.alloc(16),B.alloc(16)).setAutoPadding(false);',
   'console.log("LINKED40");',
-  'console.log("SPOT",pjoin("a","b"),availableParallelism()>=1,stripVTControlCharacters("\\u001b[31mx\\u001b[0m"),timingSafeEqual(B.from("ab"),B.from("ab")),stubThrew);',
+  'console.log("SPOT",pjoin("a","b"),availableParallelism()>=1,stripVTControlCharacters("\\u001b[31mx\\u001b[0m"),timingSafeEqual(B.from("ab"),B.from("ab")));',
+  'console.log("AES", B.concat([cipher.update(B.alloc(16)),cipher.final()]).toString("hex"));',
 ].join("\n");
 const MAIN = '(async()=>{try{await import("/app/surface.mjs");}catch(e){console.log("LINKERR",(e&&e.message)||e);}})();';
 
@@ -53,7 +54,7 @@ function stage(): Uint8Array | Promise<Uint8Array> {
 }
 
 describe("node-compat builtin export completeness", () => {
-  const nodeWasm = tryResolveBinary("programs/spidermonkey-node.wasm");
+  const nodeWasm = tryResolveBinary("programs/spidermonkey-node/spidermonkey-node.wasm");
   it.runIf(nodeWasm != null && existsSync(nodeWasm!))(
     "the 40-export Claude link surface instantiates on spidermonkey-node",
     async () => {
@@ -68,7 +69,8 @@ describe("node-compat builtin export completeness", () => {
       // eslint-disable-next-line no-console
       console.log("OUT:", JSON.stringify(r.stdout.trim()), "ERR:", r.stderr.trim().split("\n").slice(-8).join(" | "));
       expect(r.stdout).toContain("LINKED40");
-      expect(r.stdout).toContain("SPOT a/b true x true true");
+      expect(r.stdout).toContain("SPOT a/b true x true");
+      expect(r.stdout).toContain("AES 66e94bd4ef8a2c3b884cfa59ca342b2e");
       expect(r.stdout).not.toContain("LINKERR");
     },
     90_000,

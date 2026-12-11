@@ -1,7 +1,7 @@
 # bun-run.js
 
 `bun-run.js` is the Kandelo bootstrap that runs a Bun-compiled standalone
-executable on `spidermonkey-node`. It shells out to `bun-extract --prepare
+executable on `spidermonkey-node`. It runs `bun-extract --prepare
 <binary> <cache-root>` to extract (or reuse a cached extraction of) the
 executable's embedded module graph, installs a thin `globalThis.Bun` shim and
 `globalThis.__breq` module-require helper that the extracted app expects at
@@ -11,3 +11,9 @@ the current process. It is invoked as `node /usr/lib/kandelo/bun-run.js
 <bun-executable> [app args...]` and exits non-zero with a `bun-run: ...`
 message on stderr if extraction fails, the input isn't a recognizable Bun
 executable, or the app's entry module fails to load — it never fails silently.
+
+The extractor's cache manifest records Bun's loader class for each embedded
+asset. The bootstrap registers Node module hooks for those paths, so the asset
+class determines the value even when its filename has a JavaScript extension.
+Text returns its UTF-8 contents, file returns the absolute cache path, and JSON
+returns its parsed value. Bun native addons report an unsupported addon error.

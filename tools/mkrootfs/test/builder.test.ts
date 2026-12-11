@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { zstdCompressSync } from "node:zlib";
 import { describe, it, expect, beforeAll, vi } from "vitest";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,7 +63,7 @@ async function buildArchiveImage(
   const tmp = mkdtempSync(join(tmpdir(), "mkrootfs-builder-archive-"));
   try {
     writeFileSync(join(tmp, "archive.zip"), zipSync(entries));
-    const manifest = join(tmp, "MANIFEST");
+    const manifest = join(tmp, "image.kandelo-manifest");
     writeFileSync(manifest, `archive url=archive.zip ${archiveFields}\n`);
     return await buildImage({
       sourceTree: tmp,
@@ -92,14 +94,14 @@ describe("image builder reproducibility", () => {
       now.mockReturnValue(1_700_000_000_000);
       const first = await buildImage({
         sourceTree: join(fixture, "rootfs"),
-        manifest: join(fixture, "MANIFEST"),
+        manifest: join(fixture, "image.kandelo-manifest"),
         repoRoot: fixture,
       });
 
       now.mockReturnValue(1_800_000_000_000);
       const second = await buildImage({
         sourceTree: join(fixture, "rootfs"),
-        manifest: join(fixture, "MANIFEST"),
+        manifest: join(fixture, "image.kandelo-manifest"),
         repoRoot: fixture,
       });
 
@@ -128,7 +130,7 @@ describe("image builder reproducibility", () => {
     const build = (sourceDateEpochSeconds: number) =>
       buildImage({
         sourceTree: join(fixture, "rootfs"),
-        manifest: join(fixture, "MANIFEST"),
+        manifest: join(fixture, "image.kandelo-manifest"),
         repoRoot: fixture,
         sourceDateEpochSeconds,
       });
@@ -148,7 +150,7 @@ describe("image builder reproducibility", () => {
       await expect(
         buildImage({
           sourceTree: join(fixture, "rootfs"),
-          manifest: join(fixture, "MANIFEST"),
+          manifest: join(fixture, "image.kandelo-manifest"),
           repoRoot: fixture,
           sourceDateEpochSeconds,
         }),
@@ -162,7 +164,7 @@ describe("image builder — pass 1: directories", () => {
     const fixture = join(fixtures, "basic");
     const image = await buildImage({
       sourceTree: join(fixture, "rootfs"),
-      manifest: join(fixture, "MANIFEST"),
+      manifest: join(fixture, "image.kandelo-manifest"),
       repoRoot: fixture,
     });
     const mfs = readBack(image);
@@ -183,14 +185,14 @@ describe("image builder — pass 1: directories", () => {
     expect(alice.gid).toBe(1000);
   });
 
-  it("orders parents before children regardless of MANIFEST line order", async () => {
-    // The basic MANIFEST lists / before /home before /home/alice — already
+  it("orders parents before children regardless of manifest line order", async () => {
+    // The basic manifest lists / before /home before /home/alice — already
     // good — but we lean on the depth-sort by relying on /home/alice
     // existing under a parent that is also in the manifest.
     const fixture = join(fixtures, "basic");
     const image = await buildImage({
       sourceTree: join(fixture, "rootfs"),
-      manifest: join(fixture, "MANIFEST"),
+      manifest: join(fixture, "image.kandelo-manifest"),
       repoRoot: fixture,
     });
     const mfs = readBack(image);
@@ -203,7 +205,7 @@ describe("image builder — pass 2: regular files", () => {
     const fixture = join(fixtures, "basic");
     const image = await buildImage({
       sourceTree: join(fixture, "rootfs"),
-      manifest: join(fixture, "MANIFEST"),
+      manifest: join(fixture, "image.kandelo-manifest"),
       repoRoot: fixture,
     });
     const mfs = readBack(image);
@@ -223,7 +225,7 @@ describe("image builder — pass 2: regular files", () => {
     const fixture = join(fixtures, "explicit-src");
     const image = await buildImage({
       sourceTree: join(fixture, "rootfs"),
-      manifest: join(fixture, "MANIFEST"),
+      manifest: join(fixture, "image.kandelo-manifest"),
       repoRoot: fixture,
     });
     const mfs = readBack(image);
@@ -236,7 +238,7 @@ describe("image builder — pass 2: regular files", () => {
   it("registers lazy file entries without embedding their content", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "mkrootfs-builder-lazy-"));
     try {
-      const manifest = join(tmp, "MANIFEST");
+      const manifest = join(tmp, "image.kandelo-manifest");
       writeFileSync(
         manifest,
         [
@@ -294,7 +296,7 @@ describe("image builder — pass 3: symlinks", () => {
     const fixture = join(fixtures, "basic");
     const image = await buildImage({
       sourceTree: join(fixture, "rootfs"),
-      manifest: join(fixture, "MANIFEST"),
+      manifest: join(fixture, "image.kandelo-manifest"),
       repoRoot: fixture,
     });
     const mfs = readBack(image);
@@ -330,7 +332,7 @@ describe("image builder — pass 4: archives", () => {
   it("extracts archive members under base= with per-archive fmode/dmode/owner", async () => {
     const image = await buildImage({
       sourceTree: join(fixture, "rootfs"),
-      manifest: join(fixture, "MANIFEST"),
+      manifest: join(fixture, "image.kandelo-manifest"),
       repoRoot: fixture,
     });
     const mfs = readBack(image);
@@ -408,16 +410,16 @@ describe("image builder — pass 4: archives", () => {
   it("creates parent dirs on demand using dmode", async () => {
     const image = await buildImage({
       sourceTree: join(fixture, "rootfs"),
-      manifest: join(fixture, "MANIFEST"),
+      manifest: join(fixture, "image.kandelo-manifest"),
       repoRoot: fixture,
     });
     const mfs = readBack(image);
 
-    // /usr/bin is NOT in the MANIFEST — the archive must create it.
+    // /usr/bin is NOT in the manifest — the archive must create it.
     const usrBin = mfs.stat("/usr/bin");
     expect(usrBin.mode & 0o777).toBe(0o755); // archive's dmode
 
-    // /usr/share IS in the MANIFEST (mode 0755) — pass 1 already created it.
+    // /usr/share IS in the manifest (mode 0755) — pass 1 already created it.
     // The archive must not clobber/recreate it.
     const usrShare = mfs.stat("/usr/share");
     expect(usrShare.mode & 0o777).toBe(0o755);
@@ -426,7 +428,7 @@ describe("image builder — pass 4: archives", () => {
   it("preserves Unix symlinks from archive metadata", async () => {
     const image = await buildImage({
       sourceTree: join(fixture, "rootfs"),
-      manifest: join(fixture, "MANIFEST"),
+      manifest: join(fixture, "image.kandelo-manifest"),
       repoRoot: fixture,
     });
     const mfs = readBack(image);
@@ -487,7 +489,7 @@ describe("image builder — validation", () => {
       await expect(
         buildImage({
           sourceTree: join(fixture, "rootfs"),
-          manifest: join(fixture, "MANIFEST"),
+          manifest: join(fixture, "image.kandelo-manifest"),
           repoRoot: fixture,
         }),
       ).rejects.toThrow(/line 3.*source file not found.*rootfs\/etc\/passwd/);
@@ -498,7 +500,7 @@ describe("image builder — validation", () => {
       await expect(
         buildImage({
           sourceTree: join(fixture, "rootfs"),
-          manifest: join(fixture, "MANIFEST"),
+          manifest: join(fixture, "image.kandelo-manifest"),
           repoRoot: fixture,
         }),
       ).rejects.toThrow(/line 3.*source file not found.*missing\/foo\.cfg/);
@@ -511,7 +513,7 @@ describe("image builder — validation", () => {
       await expect(
         buildImage({
           sourceTree: join(fixture, "rootfs"),
-          manifest: join(fixture, "MANIFEST"),
+          manifest: join(fixture, "image.kandelo-manifest"),
           repoRoot: fixture,
         }),
       ).rejects.toThrow(/duplicate.*\/etc\/passwd.*line 3.*line 4/);
@@ -533,7 +535,7 @@ describe("image builder — validation", () => {
       // either way, and the assertion could not fail.
       const create = vi.spyOn(KandeloImageFs, "create");
       try {
-        const manifest = join(tmp, "MANIFEST");
+        const manifest = join(tmp, "image.kandelo-manifest");
         writeFileSync(manifest, `${path} d 0755 0 0\n`);
 
         await expect(
@@ -549,7 +551,7 @@ describe("image builder — validation", () => {
     it("rejects a raw-path duplicate that aliases an earlier manifest path", async () => {
       const tmp = mkdtempSync(join(tmpdir(), "mkrootfs-builder-manifest-alias-"));
       try {
-        const manifest = join(tmp, "MANIFEST");
+        const manifest = join(tmp, "image.kandelo-manifest");
         writeFileSync(
           manifest,
           [
@@ -581,7 +583,7 @@ describe("image builder — validation", () => {
           join(tmp, "archive.zip"),
           zipSync({ "bin/tool": new TextEncoder().encode("archive\n") }),
         );
-        const manifest = join(tmp, "MANIFEST");
+        const manifest = join(tmp, "image.kandelo-manifest");
         writeFileSync(
           manifest,
           [
@@ -617,7 +619,7 @@ describe("image builder — validation", () => {
           join(tmp, "archive.zip"),
           zipSync({ "bin/tool": new TextEncoder().encode("overwritten\n") }),
         );
-        const manifest = join(tmp, "MANIFEST");
+        const manifest = join(tmp, "image.kandelo-manifest");
         writeFileSync(
           manifest,
           [
@@ -651,7 +653,7 @@ describe("image builder — validation", () => {
       await expect(
         buildImage({
           sourceTree: join(fixture, "rootfs"),
-          manifest: join(fixture, "MANIFEST"),
+          manifest: join(fixture, "image.kandelo-manifest"),
           repoRoot: fixture,
         }),
       ).rejects.toThrow(/line 3.*archive not found.*opt\/missing\.zip/);
@@ -717,7 +719,7 @@ describe("image builder — validation", () => {
             zipSync({ tool: new TextEncoder().encode("content\n") }),
           ),
         );
-        const manifest = join(tmp, "MANIFEST");
+        const manifest = join(tmp, "image.kandelo-manifest");
         writeFileSync(manifest, "archive url=archive.zip base=/usr\n");
 
         await expect(
@@ -791,7 +793,7 @@ describe("image builder — validation", () => {
       await expect(
         buildImage({
           sourceTree: join(fixture, "rootfs"),
-          manifest: join(fixture, "MANIFEST"),
+          manifest: join(fixture, "image.kandelo-manifest"),
           repoRoot: fixture,
         }),
       ).rejects.toThrow(
@@ -818,7 +820,7 @@ describe("image builder — validation", () => {
     it("explicit src= entry wins over archive-provided same path", async () => {
       const image = await buildImage({
         sourceTree: join(fixture, "rootfs"),
-        manifest: join(fixture, "MANIFEST"),
+        manifest: join(fixture, "image.kandelo-manifest"),
         repoRoot: fixture,
       });
       const mfs = readBack(image);
@@ -831,7 +833,7 @@ describe("image builder — validation", () => {
     it("non-overlapping archive entries still extract alongside the override", async () => {
       const image = await buildImage({
         sourceTree: join(fixture, "rootfs"),
-        manifest: join(fixture, "MANIFEST"),
+        manifest: join(fixture, "image.kandelo-manifest"),
         repoRoot: fixture,
       });
       const mfs = readBack(image);
@@ -842,7 +844,7 @@ describe("image builder — validation", () => {
       const warnings: string[] = [];
       await buildImage({
         sourceTree: join(fixture, "rootfs"),
-        manifest: join(fixture, "MANIFEST"),
+        manifest: join(fixture, "image.kandelo-manifest"),
         repoRoot: fixture,
         onWarn: (msg) => warnings.push(msg),
       });
@@ -869,7 +871,7 @@ describe("image builder — validation", () => {
       await expect(
         buildImage({
           sourceTree: join(fixture, "rootfs"),
-          manifest: join(fixture, "MANIFEST"),
+          manifest: join(fixture, "image.kandelo-manifest"),
           repoRoot: fixture,
         }),
       ).rejects.toThrow(
@@ -885,7 +887,7 @@ describe("image builder — validation", () => {
       const fixture = join(fixtures, "archive");
       const image = await buildImage({
         sourceTree: join(fixture, "rootfs"),
-        manifest: join(fixture, "MANIFEST"),
+        manifest: join(fixture, "image.kandelo-manifest"),
         repoRoot: fixture,
       });
       const mfs = readBack(image);
@@ -902,7 +904,7 @@ describe("image builder — round-trip", () => {
       const source = new Uint8Array(2 * 1024 * 1024);
       for (let i = 0; i < source.byteLength; i++) source[i] = i & 0xff;
       writeFileSync(join(tmp, "large.bin"), source);
-      const manifest = join(tmp, "MANIFEST");
+      const manifest = join(tmp, "image.kandelo-manifest");
       writeFileSync(
         manifest,
         "/ d 0755 0 0\n/large.bin f 0644 0 0 src=large.bin\n",
@@ -972,7 +974,7 @@ describe("image builder — round-trip", () => {
     // the call that sets it and every test stayed green.
     const tmp = mkdtempSync(join(tmpdir(), "mkrootfs-builder-capacity-"));
     try {
-      const manifest = join(tmp, "MANIFEST");
+      const manifest = join(tmp, "image.kandelo-manifest");
       writeFileSync(manifest, "/ d 0755 0 0\n/small.txt f 0644 0 0 src=small.txt\n");
       writeFileSync(join(tmp, "small.txt"), "hi");
       // Above the default 16 MiB `sabSize`, which is still the floor the
@@ -1001,7 +1003,7 @@ describe("image builder — round-trip", () => {
     try {
       const source = new Uint8Array(2 * 1024 * 1024);
       writeFileSync(join(tmp, "large.bin"), source);
-      const manifest = join(tmp, "MANIFEST");
+      const manifest = join(tmp, "image.kandelo-manifest");
       writeFileSync(
         manifest,
         "/ d 0755 0 0\n/large.bin f 0644 0 0 src=large.bin\n",
@@ -1041,7 +1043,7 @@ describe("image builder — round-trip", () => {
     const fixture = join(fixtures, "basic");
     const image = await buildImage({
       sourceTree: join(fixture, "rootfs"),
-      manifest: join(fixture, "MANIFEST"),
+      manifest: join(fixture, "image.kandelo-manifest"),
       repoRoot: fixture,
     });
     const mfs = readBack(image);
@@ -1060,7 +1062,7 @@ describe("image builder — round-trip", () => {
     const fixture = join(fixtures, "basic");
     const image = await buildImage({
       sourceTree: join(fixture, "rootfs"),
-      manifest: join(fixture, "MANIFEST"),
+      manifest: join(fixture, "image.kandelo-manifest"),
       repoRoot: fixture,
       metadata: {
         version: 1,
@@ -1084,5 +1086,76 @@ describe("image builder — round-trip", () => {
       kernelAbi: ABI_VERSION,
       createdBy: "builder.test",
     });
+  });
+});
+
+describe("lazy manifest fragments", () => {
+  async function buildWithFragment(fragment: string, base = "/usr d 0755\n") {
+    const dir = mkdtempSync(join(tmpdir(), "mkrootfs-lazy-fragment-"));
+    try {
+      const manifest = join(dir, "base.kandelo-manifest");
+      const extra = join(dir, "tools.kandelo-manifest");
+      writeFileSync(manifest, base);
+      writeFileSync(extra, fragment);
+      const zip = zipSync({ "bin/tool": zipUnixFile("tool", 0o755), "share/data": zipUnixFile("data", 0o644) });
+      writeFileSync(join(dir, "tool.zip"), zip);
+      writeFileSync(join(dir, "program.wasm"), "program");
+      writeFileSync(join(dir, "program.zst"), zstdCompressSync("program"));
+      const image = await buildImage({
+        manifest, manifestFragments: [extra], sourceTree: dir, repoRoot: dir,
+      });
+      return { fs: readBack(image), zip };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  const archive = "lazy-archive url=kandelo-lazy:tool.zip base=/usr required=bin/tool,share/data";
+
+  it("records integrity, mode, ownership and all required members", async () => {
+    const { fs, zip } = await buildWithFragment(archive + " fmode=0750 dmode=0751 uid=3 gid=4");
+    for (const path of ["/usr/bin/tool", "/usr/share/data"]) {
+      expect(fs.lstat(path)).toMatchObject({ deferred: true, mode: 0o100750, uid: 3, gid: 4 });
+    }
+    expect(fs.lstat("/usr/bin")).toMatchObject({ mode: 0o40751, uid: 3, gid: 4 });
+    expect(fs.lazyEntries().archives).toMatchObject([{
+      uri: "kandelo-lazy:tool.zip", bytes: zip.length, digest: new Uint8Array(createHash("sha256").update(zip).digest()),
+    }]);
+  });
+
+  it("materializes eager artifacts and hashes lazy artifacts from the same inputs", async () => {
+    const { fs } = await buildWithFragment(
+      "/usr/lazy f 0755 artifact=program.wasm lazy_url=kandelo-lazy:program.wasm\n" +
+      "/usr/eager f 0755 artifact=program.wasm\n/usr/alias l 0777 target=/usr/lazy",
+    );
+    expect(fs.lstat("/usr/lazy")).toMatchObject({ deferred: true, size: 7 });
+    expect(fs.readlink("/usr/alias")).toBe("/usr/lazy");
+    expect(readFromImage(fs, "/usr/eager")).toBe("program");
+  });
+
+  it("registers standalone compressed files as deferred members", async () => {
+    const { fs } = await buildWithFragment(
+      "lazy-archive url=kandelo-lazy:program.zst base=/usr required=program format=zstd",
+    );
+    expect(fs.lstat("/usr/program")).toMatchObject({ deferred: true, size: 7, mode: 0o100755 });
+  });
+
+  it("requires each promised regular member", async () => {
+    await expect(buildWithFragment(archive.replace("share/data", "missing")))
+      .rejects.toThrow(/exactly one regular member missing/);
+  });
+
+  it("rejects lazy archive collisions across fragments", async () => {
+    await expect(buildWithFragment(archive, "/usr d 0755\n/usr/bin/tool f 0755 src=program.wasm"))
+      .rejects.toThrow(/collision.*\/usr\/bin\/tool/);
+    await expect(buildWithFragment(archive, "archive url=tool.zip base=/usr"))
+      .rejects.toThrow(/archive collision/);
+    await expect(buildWithFragment(archive, "/usr/bin l 0777 target=/opt"))
+      .rejects.toThrow(/descends through manifest symlink/);
+  });
+
+  it("cites both fragments for duplicate node declarations", async () => {
+    await expect(buildWithFragment("/usr d 0755"))
+      .rejects.toThrow(/base\.kandelo-manifest line 1 and .*tools\.kandelo-manifest line 1/);
   });
 });

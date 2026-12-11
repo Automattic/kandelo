@@ -94,6 +94,10 @@ ICU_PREFIX="${WASM_POSIX_DEP_ICU_DIR:-}"
 [ -z "$ICU_PREFIX" ] && { echo "==> Resolving icu..."; ICU_PREFIX="$(resolve_dep icu)"; }
 LIBCXX_PREFIX="${WASM_POSIX_DEP_LIBCXX_DIR:-}"
 [ -z "$LIBCXX_PREFIX" ] && { echo "==> Resolving libcxx..."; LIBCXX_PREFIX="$(resolve_dep libcxx)"; }
+LIBPNG_PREFIX="${WASM_POSIX_DEP_LIBPNG_DIR:-}"
+[ -z "$LIBPNG_PREFIX" ] && { echo "==> Resolving libpng..."; LIBPNG_PREFIX="$(resolve_dep libpng)"; }
+LIBJPEG_PREFIX="${WASM_POSIX_DEP_LIBJPEG_TURBO_DIR:-}"
+[ -z "$LIBJPEG_PREFIX" ] && { echo "==> Resolving libjpeg-turbo..."; LIBJPEG_PREFIX="$(resolve_dep libjpeg-turbo)"; }
 [ -f "$ZLIB_PREFIX/lib/libz.a" ] || { echo "ERROR: zlib resolve missing libz.a"; exit 1; }
 [ -f "$SQLITE_PREFIX/lib/libsqlite3.a" ] || { echo "ERROR: sqlite resolve missing libsqlite3.a"; exit 1; }
 [ -f "$OPENSSL_PREFIX/lib/libssl.a" ] || { echo "ERROR: openssl resolve missing libssl.a"; exit 1; }
@@ -111,6 +115,8 @@ LIBCXX_PREFIX="${WASM_POSIX_DEP_LIBCXX_DIR:-}"
 [ -f "$LIBCXX_PREFIX/lib/libc++-pic.a" ] || { echo "ERROR: libcxx resolve missing libc++-pic.a"; exit 1; }
 [ -f "$LIBCXX_PREFIX/lib/libc++abi-pic.a" ] || { echo "ERROR: libcxx resolve missing libc++abi-pic.a"; exit 1; }
 [ -d "$LIBCXX_PREFIX/include/c++/v1" ] || { echo "ERROR: libcxx resolve missing include/c++/v1"; exit 1; }
+[ -f "$LIBPNG_PREFIX/lib/libpng16.a" ] || { echo "ERROR: libpng resolve missing libpng16.a"; exit 1; }
+[ -f "$LIBJPEG_PREFIX/lib/libjpeg.a" ] || { echo "ERROR: libjpeg-turbo resolve missing libjpeg.a"; exit 1; }
 echo "==> zlib at $ZLIB_PREFIX"
 echo "==> sqlite at $SQLITE_PREFIX"
 echo "==> openssl at $OPENSSL_PREFIX"
@@ -120,6 +126,8 @@ echo "==> libzip at $LIBZIP_PREFIX"
 echo "==> libcurl at $LIBCURL_PREFIX"
 echo "==> icu at $ICU_PREFIX"
 echo "==> libcxx at $LIBCXX_PREFIX"
+echo "==> libpng at $LIBPNG_PREFIX"
+echo "==> libjpeg-turbo at $LIBJPEG_PREFIX"
 
 SYSROOT="$(
     WASM_POSIX_DEP_WORK_DIR="$WORK_DIR" \
@@ -142,7 +150,7 @@ ln -sfn "$LIBCXX_PREFIX/include/c++/v1" "$SYSROOT/include/c++/v1"
 
 # Compose PKG_CONFIG_PATH for all deps so wasm32posix-configure's
 # pkg-config probes can find them in the cache instead of the sysroot.
-DEP_PKG_CONFIG_PATH="$ZLIB_PREFIX/lib/pkgconfig:$SQLITE_PREFIX/lib/pkgconfig:$OPENSSL_PREFIX/lib/pkgconfig:$LIBXML2_PREFIX/lib/pkgconfig:$LIBICONV_PREFIX/lib/pkgconfig:$LIBZIP_PREFIX/lib/pkgconfig:$LIBCURL_PREFIX/lib/pkgconfig:$ICU_PREFIX/lib/pkgconfig"
+DEP_PKG_CONFIG_PATH="$LIBPNG_PREFIX/lib/pkgconfig:$LIBJPEG_PREFIX/lib/pkgconfig:$ZLIB_PREFIX/lib/pkgconfig:$SQLITE_PREFIX/lib/pkgconfig:$OPENSSL_PREFIX/lib/pkgconfig:$LIBXML2_PREFIX/lib/pkgconfig:$LIBICONV_PREFIX/lib/pkgconfig:$LIBZIP_PREFIX/lib/pkgconfig:$LIBCURL_PREFIX/lib/pkgconfig:$ICU_PREFIX/lib/pkgconfig"
 
 # Compose -I and -L flags for defense-in-depth (autoconf raw probes).
 DEP_CPPFLAGS="-I$ZLIB_PREFIX/include -I$SQLITE_PREFIX/include -I$OPENSSL_PREFIX/include -I$LIBXML2_PREFIX/include -I$LIBICONV_PREFIX/include -I$LIBZIP_PREFIX/include -I$LIBCURL_PREFIX/include"
@@ -168,6 +176,10 @@ LIBZIP_CFLAGS_VALUE="-I$LIBZIP_PREFIX/include"
 LIBZIP_LIBS_VALUE="-L$LIBZIP_PREFIX/lib -lzip -L$ZLIB_PREFIX/lib -lz"
 CURL_CFLAGS_VALUE="-I$LIBCURL_PREFIX/include -DCURL_STATICLIB"
 CURL_LIBS_VALUE="-L$LIBCURL_PREFIX/lib -lcurl"
+PNG_CFLAGS_VALUE="-I$LIBPNG_PREFIX/include/libpng16"
+PNG_LIBS_VALUE="-L$LIBPNG_PREFIX/lib -lpng16 -L$ZLIB_PREFIX/lib -lz"
+JPEG_CFLAGS_VALUE="-I$LIBJPEG_PREFIX/include"
+JPEG_LIBS_VALUE="-L$LIBJPEG_PREFIX/lib -ljpeg"
 
 prefix_map_flags() {
     local producer_path="$1"
@@ -189,6 +201,8 @@ REPRODUCIBLE_PREFIX_MAPS+=" $(prefix_map_flags "$LIBZIP_PREFIX" /usr/src/kandelo
 REPRODUCIBLE_PREFIX_MAPS+=" $(prefix_map_flags "$LIBCURL_PREFIX" /usr/src/kandelo-deps/libcurl)"
 REPRODUCIBLE_PREFIX_MAPS+=" $(prefix_map_flags "$ICU_PREFIX" /usr/src/kandelo-deps/icu)"
 REPRODUCIBLE_PREFIX_MAPS+=" $(prefix_map_flags "$LIBCXX_PREFIX" /usr/src/kandelo-deps/libcxx)"
+REPRODUCIBLE_PREFIX_MAPS+=" $(prefix_map_flags "$LIBPNG_PREFIX" /usr/src/kandelo-deps/libpng)"
+REPRODUCIBLE_PREFIX_MAPS+=" $(prefix_map_flags "$LIBJPEG_PREFIX" /usr/src/kandelo-deps/libjpeg-turbo)"
 
 echo "==> Staging verified PHP $PHP_VERSION source..."
 kandelo_package_stage_verified_source php "$SRC_DIR" \
@@ -894,6 +908,10 @@ if [ -f Makefile ] && ! grep -q 'ext/zip' Makefile; then
     echo "==> Existing PHP Makefile lacks the zip shared-extension rules; reconfiguring..."
     rm -f Makefile config.cache
 fi
+if [ -f Makefile ] && ! grep -q 'ext/gd' Makefile; then
+    echo "==> Existing PHP Makefile lacks the gd shared-extension rules; reconfiguring..."
+    rm -f Makefile config.cache
+fi
 if [ -f Makefile ] && grep -q -- '-rpath' Makefile; then
     echo "==> Existing PHP Makefile contains ELF rpath flags unsupported by wasm-ld; reconfiguring..."
     rm -f Makefile config.cache
@@ -933,7 +951,7 @@ if [ ! -f Makefile ]; then
     # extensions can load through extension=... INI directives.
     #
     # -Wl,--export-all: exposes PHP's defined symbols to curl.so, phar.so,
-    # zip.so, zend_test.so, and intl.so. Each module resolves its imports
+    # zip.so, gd.so, zend_test.so, and intl.so. Each module resolves its imports
     # against the executable so libraries share one process-global state.
     #
     # -u<sym>: preserve the existing libc export closure that shared
@@ -949,6 +967,8 @@ if [ ! -f Makefile ]; then
     # cond/TLS that ICU's UMutex uses). They must resolve to php.wasm's own
     # musl so intl.so shares one libc state — one allocator, one pthread key
     # table; without -u they never enter php.wasm and intl.so fails to load.
+    # The last group forces the libc symbols that gd.so imports for bundled
+    # libgd, libpng, and libjpeg-turbo and that base PHP never references.
     #
     # No -z stack-size= override here: the SDK's own 8 MiB default main-
     # thread stack (see crates/kandelo-cc/src/flags.rs and docs/sdk-guide.md) is
@@ -991,8 +1011,15 @@ if [ ! -f Makefile ]; then
     # support ucontext and libc defines none of it, so PHP opts in to the
     # SDK's abort-on-call stand-ins: PHP code that never starts a Fiber runs
     # normally, and starting one aborts with a diagnostic naming ucontext.
+    #
+    # Zend's fiber stack allocator also makes a PROT_NONE guard page, so PHP
+    # calls mprotect() and links the SDK's opt-in. That mprotect() refuses
+    # the guard with ENOTSUP (Kandelo has no page protection), and
+    # Fiber::start() throws "Fiber stack protect failed" before it reaches
+    # ucontext. No mprotect fiction is declared: the exception is the truthful
+    # outcome for fibers that could not run anyway.
     PKG_CONFIG_PATH="$DEP_PKG_CONFIG_PATH" \
-    LIBS="-lkandelo-ucontext-unsupported" \
+    LIBS="-lkandelo-ucontext-unsupported -lkandelo-mprotect" \
     CPPFLAGS="$DEP_CPPFLAGS" \
     LDFLAGS="$DEP_LDFLAGS -ldl -Wl,--export-all \
 -u setgid -u setuid -u initgroups -u writev -u asctime \
@@ -1006,7 +1033,8 @@ if [ ! -f Makefile ]; then
 -u pthread_cond_broadcast -u pthread_cond_destroy -u pthread_cond_signal \
 -u pthread_cond_timedwait -u pthread_cond_wait -u pthread_detach \
 -u pthread_getspecific -u pthread_key_create -u pthread_self \
--u pthread_setspecific" \
+-u pthread_setspecific \
+-u atof -u frexp -u rewind -u tmpfile" \
     ZLIB_CFLAGS="$ZLIB_CFLAGS_VALUE" \
     ZLIB_LIBS="$ZLIB_LIBS_VALUE" \
     SQLITE_CFLAGS="$SQLITE_CFLAGS_VALUE" \
@@ -1027,6 +1055,10 @@ if [ ! -f Makefile ]; then
     ac_cv_lib_zip_zip_compression_method_supported=yes \
     CURL_CFLAGS="$CURL_CFLAGS_VALUE" \
     CURL_LIBS="$CURL_LIBS_VALUE" \
+    PNG_CFLAGS="$PNG_CFLAGS_VALUE" \
+    PNG_LIBS="$PNG_LIBS_VALUE" \
+    JPEG_CFLAGS="$JPEG_CFLAGS_VALUE" \
+    JPEG_LIBS="$JPEG_LIBS_VALUE" \
     PHP_UNAME="Kandelo wasm32-posix-kernel" \
     ac_cv_lib_iconv_libiconv=yes \
     ac_cv_lib_curl_curl_easy_perform=yes \
@@ -1082,6 +1114,8 @@ if [ ! -f Makefile ]; then
         --enable-xmlreader \
         --enable-xmlwriter \
         --with-zip=shared \
+        --enable-gd=shared \
+        --with-jpeg \
         --cache-file="$CONFIG_CACHE" \
         --prefix="$GUEST_PREFIX" \
         --sysconfdir=/etc \
@@ -1333,6 +1367,32 @@ wasm32posix-cc -shared -fPIC -o "$BIN_DIR/zip.so" \
     "$LIBZIP_PREFIX/lib/libzip.a"
 echo "==> zip.so: $(wc -c < "$BIN_DIR/zip.so") bytes"
 
+# Build ext/gd as a normal shared PHP extension from PHP's bundled libgd. The
+# PIC libpng and libjpeg-turbo archives are linked statically into the side
+# module; zlib and libc/PHP imports resolve from php.wasm.
+echo "==> Building gd.so (extension)..."
+GD_LO_TARGETS_RAW="$(make -s --no-print-directory -f Makefile -f - print-gd-objects <<'MAKE'
+.PHONY: print-gd-objects
+print-gd-objects:
+	@printf '%s\n' $(shared_objects_gd)
+MAKE
+)"
+mapfile -t GD_LO_TARGETS <<< "$GD_LO_TARGETS_RAW"
+if [ "${#GD_LO_TARGETS[@]}" -eq 0 ]; then
+    echo "ERROR: PHP Makefile did not declare shared_objects_gd" >&2
+    exit 1
+fi
+make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" \
+    EXTRA_CFLAGS="$EXTRA_INC_LIBXML" \
+    "${GD_LO_TARGETS[@]}"
+mapfile -t GD_OBJS < <(find ext/gd -path '*/.libs/*.o' | sort)
+[ "${#GD_OBJS[@]}" -gt 0 ] || { echo "ERROR: no ext/gd PIC objects found" >&2; exit 1; }
+wasm32posix-cc -shared -fPIC -o "$BIN_DIR/gd.so" \
+    "${GD_OBJS[@]}" \
+    "$LIBPNG_PREFIX/lib/libpng16.a" \
+    "$LIBJPEG_PREFIX/lib/libjpeg.a"
+echo "==> gd.so: $(wc -c < "$BIN_DIR/gd.so") bytes"
+
 # Build intl as a shared .so, using the shared-extension libtool workaround: make compiles
 # the PIC objects under ext/intl/**/.libs/ but the bundled libtool can't emit the
 # final .so on this target, so we link it with `wasm32posix-cc -shared`. intl
@@ -1428,7 +1488,7 @@ ls -la "$BIN_DIR/php.wasm" "$BIN_DIR/php-fpm.wasm"
 source "$REPO_ROOT/scripts/install-local-binary.sh"
 if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
     for artifact in php.wasm php-fpm.wasm curl.so phar.so \
-        zend_test.so zip.so intl.so; do
+        zend_test.so zip.so gd.so intl.so; do
         WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
         WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
             install_local_binary php "$BIN_DIR/$artifact" "$artifact"
@@ -1443,6 +1503,7 @@ else
     install_local_binary php "$BIN_DIR/phar.so"
     install_local_binary php "$BIN_DIR/zend_test.so"
     install_local_binary php "$BIN_DIR/zip.so"
+    install_local_binary php "$BIN_DIR/gd.so"
     install_local_binary php "$BIN_DIR/intl.so"
     install_local_runtime_file php "$BIN_DIR/icu.dat"
 fi

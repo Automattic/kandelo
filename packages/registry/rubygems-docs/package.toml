@@ -1,8 +1,8 @@
 kind = "program"
 name = "rubygems-docs"
-version = "4.0.5"
+version = "4.0.10"
 kernel_abi = 56
-depends_on = ["ruby-browser-bundle@4.0.5", "kernel@0.1.0", "rootfs@0.1.0"]
+depends_on = ["ruby-browser-bundle@4.0.10", "kernel@0.1.0", "rootfs@0.1.0"]
 
 # Manual page for gem, generated from what the program
 # prints for --help and --version while running inside Kandelo: the

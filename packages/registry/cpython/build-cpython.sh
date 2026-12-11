@@ -216,6 +216,14 @@ PREFIX_MAPS="$PREFIX_MAPS -ffile-prefix-map=$REPO_ROOT=/usr/src/kandelo"
 PREFIX_MAPS="$PREFIX_MAPS -fdebug-prefix-map=$REPO_ROOT=/usr/src/kandelo"
 PREFIX_MAPS="$PREFIX_MAPS -fmacro-prefix-map=$REPO_ROOT=/usr/src/kandelo"
 
+# Upstream's WASI target also turns pymalloc off unless asked (configure.ac:
+# "default to yes except for wasm32-emscripten and wasm32-wasi"). Every
+# small object is then a libc allocation, and musl's mallocng maps and
+# unmaps its groups as they fill and empty; on Kandelo each of those is a
+# kernel round trip. Kandelo's libc has anonymous mmap, so pymalloc's
+# arenas (256 KiB on a 32-bit target, taken with mmap and returned with
+# munmap) work as they do on other POSIX targets. --with-pymalloc below
+# restores the default every non-WebAssembly target gets.
 echo "==> Configuring CPython for wasm32-posix..."
 mkdir -p "$CROSS_BUILD_DIR"
 if [ ! -f "$CROSS_BUILD_DIR/Makefile" ]; then
@@ -255,6 +263,7 @@ if [ ! -f "$CROSS_BUILD_DIR/Makefile" ]; then
             --disable-test-modules \
             --disable-shared \
             --without-mimalloc \
+            --with-pymalloc \
             --with-suffix=.wasm \
             --with-readline=readline \
             --prefix="$GUEST_PREFIX" \
@@ -365,7 +374,7 @@ mkdir -p "$RUNTIME_STAGE/$DYNLOAD_DIR"
 
 RUNTIME_ZIP="$WORK_DIR/python-runtime.zip"
 rm -f "$RUNTIME_ZIP"
-"$HOST_PYTHON" - "$RUNTIME_STAGE" "$RUNTIME_ZIP" "$DYNLOAD_DIR" <<'PY'
+python3.14 - "$RUNTIME_STAGE" "$RUNTIME_ZIP" "$DYNLOAD_DIR" <<'PY'
 from pathlib import Path
 import stat
 import sys
@@ -375,7 +384,7 @@ root = Path(sys.argv[1])
 output = Path(sys.argv[2])
 dynload = sys.argv[3]
 timestamp = (2023, 11, 14, 22, 13, 20)
-with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_STORED, strict_timestamps=True) as archive:
+with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_ZSTANDARD, strict_timestamps=True) as archive:
     # A ZIP carries an empty directory only as an explicit entry.
     info = zipfile.ZipInfo(dynload + "/", date_time=timestamp)
     info.create_system = 3
@@ -387,7 +396,8 @@ with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_STORED, strict_timesta
         info = zipfile.ZipInfo(relative, date_time=timestamp)
         info.create_system = 3
         info.external_attr = (stat.S_IFREG | 0o644) << 16
-        info.compress_type = zipfile.ZIP_STORED
+        info.compress_type = zipfile.ZIP_ZSTANDARD
+        info.compress_level = 9
         archive.writestr(info, path.read_bytes())
 PY
 

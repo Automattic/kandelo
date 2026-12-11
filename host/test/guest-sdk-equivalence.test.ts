@@ -2,7 +2,10 @@
  * The SDK inside Kandelo builds what the build machine's SDK builds.
  *
  * Both SDKs run one driver (crates/kandelo-cc): natively on the build
- * machine, as a Kandelo program in kandelo-sdk.zip. The guest's clang has the
+ * machine, as a Kandelo program in kandelo-sdk.zip. That is what lets a Node
+ * host run a guest's compiler, archiver or symbol lister natively (SDK tool
+ * delegation, host/test/sdk-tool-delegation.test.ts): every tool it may
+ * delegate is compared here. The guest's clang has the
  * compiler-facts plugin compiled in, and the guest ships the build machine's
  * Binaryen release. So each command below must produce the same bytes in both
  * places: objects, archives, linked programs (with clang's post-link
@@ -17,9 +20,9 @@
  * both locations to the same stable paths (/usr/src/kandelo-sdk/...).
  *
  * Out of scope: -g builds. DWARF records the compiler's resource directory,
- * which is a different path on each side. Also out of scope: fork
- * instrumentation, because the SDK inside Kandelo has no fork instrumenter
- * yet (docs/sdk-guide.md).
+ * which is a different path on each side. Byte comparison stops before fork
+ * instrumentation. The test uses the host instrumenter if an execution check
+ * needs it, since the guest SDK does not ship one yet (docs/sdk-guide.md).
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -35,18 +38,25 @@ import {
 } from "../src/binary-resolver";
 import { ABI_CONTRACT_SECTION, readWasmCustomSectionPayload } from "../src/constants";
 import { NodeKernelHost } from "../src/node-kernel-host";
+import { resolveImageOwnedLazyAsset } from "../src/vfs/vfs-asset-group-reference";
 import { extractZipEntry, parseZipCentralDirectory } from "../src/vfs/zip";
+import { SHELL_LAZY_BINARY_SPECS, shellLazyPlaceholderUrl } from "../../images/vfs/lib/init/shell-program-manifests";
+import { SHELL_LAZY_ARCHIVE_SPECS } from "../../images/vfs/scripts/shell-lazy-archives";
+import { partialGuestCompilerShell } from "./fixtures/guest-compiler-shell";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const hostCc = join(repoRoot, "sdk/bin/wasm32posix-cc");
 const hostAr = join(repoRoot, "sdk/bin/wasm32posix-ar");
 
 const utilityNames = ["coreutils", "grep", "sed"];
+const utilitySpecs = utilityNames.map((name) =>
+  SHELL_LAZY_BINARY_SPECS.find((spec) => spec.id === name)!);
+const sdkSpec = SHELL_LAZY_ARCHIVE_SPECS.find((spec) => spec.id === "kandelo-sdk")!;
 const artifactNames = [
   "kernel.wasm",
-  "programs/wasm32/shell.vfs.zst",
-  "programs/wasm32/kandelo-sdk.zip",
-  ...utilityNames.map((name) => `programs/wasm32/${name}.wasm`),
+  "programs/wasm32/shell.kandelo-disk",
+  sdkSpec.resolverPath,
+  ...utilitySpecs.map((spec) => spec.resolverPath),
 ];
 const sourceOnly = process.env.WASM_POSIX_RESOLUTION_POLICY === "source-only-v1";
 const artifacts = sourceOnly
@@ -54,9 +64,10 @@ const artifacts = sourceOnly
     .map((snapshot) => snapshot?.bytes ?? null)
   : tryResolveBinaries(artifactNames).map((path) =>
       path === null ? null : new Uint8Array(readFileSync(path)));
+artifacts[1] ??= partialGuestCompilerShell(repoRoot);
 const available = artifacts.every((bytes) => bytes !== null);
 if (!available && (sourceOnly || process.env.KANDELO_REQUIRE_GUEST_COMPILER === "1")) {
-  throw new Error("Build the current kernel and browser-main-shell product before SDK equivalence");
+  throw new Error("Build the current kernel and browser-main-shell product before SDK equivalence (or a partial shell image with kandelo-sdk-browser-bundle)");
 }
 
 const sources: Record<string, string> = {
@@ -145,8 +156,10 @@ int main(void) {
 
 interface Step {
   /** Tool: an SDK tool name. */
-  tool: "cc" | "c++" | "ar";
+  tool: "cc" | "c++" | "ar" | "ranlib" | "nm";
   args: string[];
+  /** Write the tool's standard output to this file. */
+  stdout?: string;
 }
 
 interface Case {
@@ -155,7 +168,7 @@ interface Case {
   /** Files whose bytes must match. */
   outputs: string[];
   /** Run these programs inside Kandelo and expect this output. */
-  runs?: { program: string; stdout: string }[];
+  runs?: { program: string; stdout: string; forkInstrument?: boolean }[];
 }
 
 const cases: Case[] = [
@@ -172,10 +185,12 @@ const cases: Case[] = [
     name: "objects-and-archive",
     steps: [
       { tool: "cc", args: ["-O2", "-c", "util.c", "main.c"] },
-      { tool: "ar", args: ["rcs", "libutil3.a", "util.o"] },
+      { tool: "ar", args: ["rc", "libutil3.a", "util.o"] },
+      { tool: "ranlib", args: ["libutil3.a"] },
+      { tool: "nm", args: ["libutil3.a", "main.o"], stdout: "symbols.txt" },
       { tool: "cc", args: ["-O2", "main.o", "-L.", "-lutil3", "-o", "archive.wasm"] },
     ],
-    outputs: ["util.o", "main.o", "libutil3.a", "archive.wasm"],
+    outputs: ["util.o", "main.o", "libutil3.a", "symbols.txt", "archive.wasm"],
     runs: [{ program: "archive.wasm", stdout: "12\n" }],
   },
   { name: "response-file", steps: [{ tool: "cc", args: ["@link.rsp"] }], outputs: ["rsp.wasm"] },
@@ -219,6 +234,8 @@ const cases: Case[] = [
       {
         program: "self-dl.wasm",
         stdout: "/tmp/equivalence/self-path/self-dl.wasm\n/tmp/equivalence/self-path/self-dl.wasm\n",
+        // -ldl retains fork as the activation owner for linked side modules.
+        forkInstrument: true,
       },
     ],
   },
@@ -273,16 +290,14 @@ function extractSdkData(zip: Uint8Array, destination: string): void {
 }
 
 function hostStep(step: Step, cwd: string, env: NodeJS.ProcessEnv): void {
-  const program = step.tool === "cc"
-    ? hostCc
-    : step.tool === "c++"
-      ? join(repoRoot, "sdk/bin/wasm32posix-c++")
-      : hostAr;
-  execFileSync(program, step.args, { cwd, env, stdio: "pipe" });
+  const program = step.tool === "cc" ? hostCc : step.tool === "ar" ? hostAr : join(repoRoot, `sdk/bin/wasm32posix-${step.tool}`);
+  const stdout = execFileSync(program, step.args, { cwd, env, stdio: "pipe" });
+  if (step.stdout !== undefined) writeFileSync(join(cwd, step.stdout), stdout);
 }
 
 function guestCommand(step: Step): string {
-  return [`wasm32posix-${step.tool}`, ...step.args].map((word) => `'${word.replace(/'/g, "'\\''")}'`).join(" ");
+  const command = [`wasm32posix-${step.tool}`, ...step.args].map((word) => `'${word.replace(/'/g, "'\\''")}'`).join(" ");
+  return step.stdout === undefined ? command : `${command} > '${step.stdout}'`;
 }
 
 describe.skipIf(!available)("SDK equivalence: inside Kandelo and on the build machine", () => {
@@ -324,12 +339,12 @@ describe.skipIf(!available)("SDK equivalence: inside Kandelo and on the build ma
         rootfsLazyUrlBase: lazyBase,
         rootfsLazyAssetDirectory: lazyBase,
         rootfsLazyAssets: [{
-          url: `${lazyBase}assets/programs/wasm32/kandelo-sdk.zip`,
+          url: resolveImageOwnedLazyAsset(lazyBase, sdkSpec.archiveUrl)!,
           sha256: sha256(sdk!),
           size: sdk!.byteLength,
           bytes: sdk!,
         }, ...utilities.map((bytes, index) => ({
-          url: `${lazyBase}assets/programs/wasm32/${utilityNames[index]}.wasm`,
+          url: resolveImageOwnedLazyAsset(lazyBase, shellLazyPlaceholderUrl(utilitySpecs[index]!))!,
           sha256: sha256(bytes),
           size: bytes.byteLength,
           bytes,
@@ -355,7 +370,8 @@ describe.skipIf(!available)("SDK equivalence: inside Kandelo and on the build ma
         const mismatches: string[] = [];
         for (const sample of cases) {
           const dir = `/tmp/equivalence/${sample.name}`;
-          expect((await run(`mkdir -p ${dir}`)).exitCode).toBe(0);
+          const mkdir = await run(`mkdir -p ${dir}`);
+          expect(mkdir.exitCode, mkdir.stderr + mkdir.stdout).toBe(0);
           for (const [name, text] of Object.entries(sources)) {
             await host.writeFileToVfs(`${dir}/${name}`, new TextEncoder().encode(text));
           }
@@ -372,6 +388,19 @@ describe.skipIf(!available)("SDK equivalence: inside Kandelo and on the build ma
             if (failure) contractFailures.push(failure);
           }
           for (const expected of sample.runs ?? []) {
+            if (expected.forkInstrument) {
+              const guestPath = `${dir}/${expected.program}`;
+              const bytes = await host.readFileFromVfs(guestPath);
+              expect(bytes, guestPath).not.toBeNull();
+              const linked = join(work, "guest-linked.wasm");
+              const instrumented = join(work, "guest-instrumented.wasm");
+              writeFileSync(linked, bytes!);
+              execFileSync("bash", [
+                join(repoRoot, "scripts/run-wasm-fork-instrument.sh"),
+                linked, "-o", instrumented,
+              ], { stdio: "pipe" });
+              await host.writeFileToVfs(guestPath, readFileSync(instrumented), 0o755);
+            }
             const executed = await run(`cd ${dir} && ./${expected.program}`);
             expect(executed.exitCode, `${sample.name}: ${executed.stderr}`).toBe(0);
             expect(executed.stdout).toBe(expected.stdout);

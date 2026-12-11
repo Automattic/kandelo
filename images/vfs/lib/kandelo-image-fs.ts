@@ -50,7 +50,8 @@ export interface KandeloImageStat {
 }
 
 interface PersistentWriterExports {
-  sm_persistent_image_begin(target: number, lengthLo: number, lengthHi: number, policy: number): number;
+  sm_stage_kifs_v3(target: number, capacityBlocks: bigint, identity: number): bigint;
+  sm_persistent_image_begin(target: number, lengthLo: number, lengthHi: number): number;
   sm_persistent_image_push(pointer: number, length: number): number;
   sm_persistent_image_finish(): number;
   sm_persistent_image_check_step(): number;
@@ -59,12 +60,10 @@ interface PersistentWriterExports {
   sm_persistent_image_inspect(lengthLo: number, lengthHi: number, ...binding: number[]): bigint;
 }
 
-export type PersistentImageIntegrityPolicy = "crc32c" | "sha256";
 export interface PersistentImageWriteResult {
   readonly identitySha256: string;
   readonly payloadLength: number;
   readonly physicalLength: number;
-  readonly integrityPolicy: PersistentImageIntegrityPolicy;
 }
 export interface PersistentImageWriteOptions {
   readonly signal?: AbortSignal;
@@ -98,12 +97,14 @@ interface ModuleExports extends Partial<PersistentWriterExports> {
   sm_reset(rootMode: number, uid: number, gid: number): number;
   sm_image_metadata(out: number, outLen: number): number;
   sm_loaded_image_capacity(): bigint;
+  sm_set_export_inode_capacity(inodes: number): number;
   sm_mkdir(p: number, pl: number, mode: number, uid: number, gid: number): number;
   sm_mkdir_parents(p: number, pl: number, mode: number, uid: number, gid: number): number;
   sm_symlink(t: number, tl: number, l: number, ll: number, uid: number, gid: number): number;
   sm_chmod(p: number, pl: number, mode: number): number;
   sm_chown(p: number, pl: number, uid: number, gid: number, clearSetid: number): number;
   sm_unlink(p: number, pl: number): number;
+  sm_link(old: number, oldLen: number, path: number, pathLen: number): number;
   sm_write_file(p: number, pl: number, mode: number, c: number, cl: number): number;
   sm_write_file_chunk(p: number, pl: number, offset: bigint, mode: number, truncate: number, c: number, cl: number): number;
   sm_export_image_cancel(): void;
@@ -335,9 +336,8 @@ export class KandeloImageFs {
     physicalLength: number,
     readAt: (offset: number, destination: Uint8Array) => number,
     identitySha256: string,
-    policy: PersistentImageIntegrityPolicy,
   ): number {
-    return this.inspectPersistentImageState(moduleBytes, physicalLength, readAt, identitySha256, policy).payloadLength;
+    return this.inspectPersistentImageState(moduleBytes, physicalLength, readAt, identitySha256).payloadLength;
   }
 
   static inspectPersistentImageState(
@@ -345,22 +345,36 @@ export class KandeloImageFs {
     physicalLength: number,
     readAt: (offset: number, destination: Uint8Array) => number,
     identitySha256: string,
-    policy: PersistentImageIntegrityPolicy,
   ): { payloadLength: number; memoryPages: number } {
-    if (!Number.isSafeInteger(physicalLength) || physicalLength <= 0 || (policy !== "crc32c" && policy !== "sha256")) {
-      throw new Error("Persistent image length or integrity policy is invalid");
+    const { filesystem, payloadLength } = this.openPersistentImageInspector(moduleBytes, physicalLength, readAt, identitySha256);
+    return { payloadLength, memoryPages: filesystem.getMemoryPages() };
+  }
+
+  static openPersistentImageInspector(
+    moduleBytes: Uint8Array, physicalLength: number,
+    readAt: (offset: number, destination: Uint8Array) => number,
+    identitySha256: string,
+  ): { filesystem: KandeloImageFs; payloadLength: number } {
+    if (!Number.isSafeInteger(physicalLength) || physicalLength <= 0) {
+      throw new Error("Persistent image length is invalid");
     }
     const words = persistentImageIdentityWords(identitySha256);
     const filesystem = this.instantiatePositioned(moduleBytes, readAt);
     const inspect = filesystem.exports.sm_persistent_image_inspect;
     if (typeof inspect !== "function") throw new Error("Image module lacks its persistent header inspector; rebuild the positioned image module");
-    const length = inspect(physicalLength >>> 0, Math.floor(physicalLength / 0x1_0000_0000), ...words, policy === "crc32c" ? 1 : 2);
+    const length = inspect(physicalLength >>> 0, Math.floor(physicalLength / 0x1_0000_0000), ...words);
+    if (length === -BigInt(ERRNO.EOPNOTSUPP)) {
+      // The SHA-256 page-checking policy was an opt-in experiment and is
+      // retired; only CRC32C images can be opened.
+      throw new KandeloImageError(ERRNO.EOPNOTSUPP, "inspectPersistentImage",
+        "image uses the retired SHA-256 checking option");
+    }
     if (length < 0n) throw new KandeloImageError(Number(-length), "inspectPersistentImage", "");
     const payloadLength = Number(length);
     if (!Number.isSafeInteger(payloadLength) || payloadLength <= 0 || payloadLength >= physicalLength) {
       throw new KandeloImageError(ERRNO.EOVERFLOW, "inspectPersistentImage", "");
     }
-    return { payloadLength, memoryPages: filesystem.getMemoryPages() };
+    return { filesystem, payloadLength };
   }
 
   exportImageLength(): number {
@@ -603,6 +617,13 @@ export class KandeloImageFs {
     const g = gid < 0 ? 0xffff_ffff : gid;
     this.withPath(path, (p, pl) =>
       this.check(this.exports.sm_chown(p, pl, u, g, clearSetid ? 1 : 0), "chown", path));
+  }
+
+  /** Create an actual hard link; replacement builders must preserve aliases. */
+  link(oldPath: string, newPath: string): void {
+    if (typeof this.exports.sm_link !== "function") throw new Error("Image module lacks hard-link creation; rebuild it");
+    this.withPath(oldPath, (old, oldLen) => this.withPath(newPath, (path, pathLen) =>
+      this.check(this.exports.sm_link(old, oldLen, path, pathLen), "link", newPath)));
   }
 
   unlink(path: string): void {
@@ -958,8 +979,7 @@ export class KandeloImageFs {
    * Register a file fetched STANDALONE: no archive behind it, and `url` is the
    * whole of what says where its bytes are.
    *
-   * This positional form is what builder recipes call —
-   * `build-perl-vfs-image.ts` and `source-rootfs-shell-overlay.ts` both do.
+   * Builder recipes use this positional form for standalone lazy files.
    * The object form below
    * registers an ARCHIVE MEMBER, which is a different operation that wore this
    * same name until now.
@@ -1039,6 +1059,9 @@ export class KandeloImageFs {
     entries: ZipEntry[];
     mountPrefix: string;
     symlinkTargets?: Map<string, string>;
+    uid?: number;
+    gid?: number;
+    directoryMode?: number;
     integrity?: { sha256: string; bytes: number };
   }): number {
     this.refreshArchiveIds();
@@ -1070,7 +1093,7 @@ export class KandeloImageFs {
     // disagreed for any prefix ending in `/`. Every shell lazy-archive spec
     // uses `/usr/`.
     //
-    // Nothing reads it yet: `buildRootfsLazyWiring` keys its transport policy
+    // Nothing reads it yet: `buildRootfsResolution` keys its transport policy
     // by ADDRESS and never looks at a prefix. That is exactly why it is worth
     // fixing now -- an unread disagreement between two producers is the state
     // the errno signs were in until something read them.
@@ -1094,9 +1117,9 @@ export class KandeloImageFs {
     // then itself with its own mode.
     for (const { entry, vfsPath } of planned) {
       if (!entry.isDirectory) continue;
-      this.ensureDirRecursive(vfsPath);
+      this.ensureDirRecursive(vfsPath, args.directoryMode, args.uid, args.gid);
       try {
-        this.mkdir(vfsPath, entry.mode & 0o7777);
+        this.mkdirWithOwner(vfsPath, args.directoryMode ?? (entry.mode & 0o7777), args.uid ?? 0, args.gid ?? 0);
       } catch (error) {
         // An archive may name a directory its own members already implied.
         if ((error as { errno?: number }).errno !== ERRNO.EEXIST) throw error;
@@ -1105,13 +1128,13 @@ export class KandeloImageFs {
     for (const { entry, vfsPath, archivePath } of planned) {
       if (entry.isDirectory) continue;
       // The file's own path: its parents are exactly the directories it needs.
-      this.ensureDirRecursive(vfsPath);
+      this.ensureDirRecursive(vfsPath, args.directoryMode, args.uid, args.gid);
       if (entry.isSymlink) {
         const target = args.symlinkTargets?.get(entry.fileName);
         if (target === undefined) {
           throw new Error(`lazy archive symlink target missing: ${entry.fileName}`);
         }
-        this.symlink(target, vfsPath, 0, 0);
+        this.symlink(target, vfsPath, args.uid ?? 0, args.gid ?? 0);
         continue;
       }
       this.registerArchiveMember({
@@ -1120,6 +1143,8 @@ export class KandeloImageFs {
         sourcePath: archivePath,
         size: entry.uncompressedSize,
         mode: entry.mode & 0o7777,
+        uid: args.uid,
+        gid: args.gid,
         ino: this.nextStandaloneIno(),
         archiveBytes,
         archiveDescriptor: descriptor,
@@ -1127,6 +1152,40 @@ export class KandeloImageFs {
         archiveDigest,
       });
     }
+    return archiveId;
+  }
+
+  /** Register one compressed file using the same verified transport as an archive. */
+  registerLazyZstdFile(args: {
+    path: string;
+    url: string;
+    size: number;
+    mode: number;
+    uid?: number;
+    gid?: number;
+    directoryMode?: number;
+    integrity: { sha256: string; bytes: number };
+  }): number {
+    if (!args.url.endsWith(".zst")) {
+      throw new Error("A standalone Zstandard asset must have a .zst address");
+    }
+    const archiveDigest = sha256HexToBytes(args.integrity.sha256);
+    this.ensureDirRecursive(args.path, args.directoryMode, args.uid, args.gid);
+    this.refreshArchiveIds();
+    const archiveId = ++this.lastArchiveId;
+    this.registerArchiveMember({
+      path: args.path,
+      archiveId,
+      sourcePath: args.path.slice(1),
+      size: args.size,
+      mode: args.mode,
+      uid: args.uid,
+      gid: args.gid,
+      ino: this.nextStandaloneIno(),
+      archiveBytes: args.integrity.bytes,
+      archiveUri: args.url,
+      archiveDigest,
+    });
     return archiveId;
   }
 
@@ -1532,6 +1591,17 @@ export class KandeloImageFs {
     catch (error) { this.requestedCapacityBytes = previous; throw error; }
   }
 
+  /** Set the exported inode floor independently of the byte ceiling. */
+  setExportInodeCapacity(inodes: number): void {
+    if (!Number.isInteger(inodes) || inodes < 0 || inodes > 0xffff_ffff) {
+      throw new RangeError("Invalid exported inode capacity");
+    }
+    if (typeof this.exports.sm_set_export_inode_capacity !== "function") {
+      throw new Error("Kandelo image module lacks its inode capacity export; rebuild the image modules");
+    }
+    this.check(this.exports.sm_set_export_inode_capacity(inodes), "setExportInodeCapacity", "");
+  }
+
   private lastMetadata: unknown | null = null;
 
   private imageOptionsMetadata(): unknown | null {
@@ -1619,7 +1689,7 @@ export class KandeloImageFs {
    * at build time where the cost is a few milliseconds.
    */
   static readImageMetadata(image: Uint8Array): VfsImageMetadata | null {
-    // `loadImage` decompresses, so this reads a `.vfs.zst` too.
+    // `loadImage` decompresses, so this reads a `.kandelo-disk` too.
     const fs = KandeloImageFs.create();
     fs.loadImage(image);
     return fs.getImageMetadata();
@@ -1669,12 +1739,12 @@ export class KandeloImageFs {
     compressedOrPlain: Uint8Array,
     options: { maxDecompressedBytes?: number } = {},
   ): number {
-    // Shipped images are `.vfs.zst`. The module reads IMAGES, not archives, so
+    // Shipped images are `.kandelo-disk`. The module reads IMAGES, not archives, so
     // a compressed one reached it as `EINVAL` -- a truthful refusal of the
     // wrong question. Decompression is transport, and it happens here for the
     // same reason it happened inside the filesystem this bridge replaces:
     // callers should not have to know whether the bytes they were handed came
-    // from a `.vfs` or a `.vfs.zst`. The bound is the caller's, and the frame
+    // from a `.vfs` or a `.kandelo-disk`. The bound is the caller's, and the frame
     // walk that enforces it runs before a byte is decompressed.
     const image = maybeDecompressImage(
       compressedOrPlain,
@@ -1849,17 +1919,47 @@ export class KandeloImageFs {
     return this.exports as ModuleExports & PersistentWriterExports;
   }
 
+  /** Stage and verify a standalone KIFS v3 volume in an empty positioned target. */
+  stageKifsV3To(target: PositionedImageTarget, capacityBlocks: number, identity: Uint8Array): number {
+    if (this.persistentWriteActive || this.targets === undefined) {
+      throw new Error("KIFS v3 staging requires an idle positioned image module");
+    }
+    const stage = this.exports.sm_stage_kifs_v3;
+    if (typeof stage !== "function") throw new Error("Image module lacks its KIFS v3 writer");
+    if (!Number.isSafeInteger(capacityBlocks) || capacityBlocks < 2 || identity.length !== 32) {
+      throw new KandeloImageError(ERRNO.EINVAL, "stageKifsV3", "");
+    }
+    this.persistentWriteActive = true;
+    let token: number | undefined;
+    let pointer = 0;
+    try {
+      token = this.targets.attach(target);
+      pointer = this.exports.sm_alloc(identity.length);
+      if (pointer === 0) throw new KandeloImageError(ERRNO.ENOMEM, "stageKifsV3", "");
+      this.mem.set(identity, pointer);
+      const result = stage(token, BigInt(capacityBlocks), pointer);
+      if (result < 0n) throw new KandeloImageError(Number(-result), "stageKifsV3", "");
+      if (result > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw new KandeloImageError(ERRNO.EOVERFLOW, "stageKifsV3", "");
+      }
+      return Number(result);
+    } finally {
+      if (pointer !== 0) this.exports.sm_free(pointer, identity.length);
+      if (token !== undefined) this.targets.detach(token);
+      this.persistentWriteActive = false;
+    }
+  }
+
   async writePersistentImageTo(
     target: PositionedImageTarget,
     payloadLength: number,
-    policy: PersistentImageIntegrityPolicy,
     chunks: Iterable<Uint8Array> | AsyncIterable<Uint8Array>,
     options: PersistentImageWriteOptions = {},
   ): Promise<PersistentImageWriteResult> {
     if (this.persistentWriteActive) throw new Error("Persistent image writer is busy");
     if (this.targets === undefined) throw new Error("Persistent image writing requires the positioned image module");
-    if (!Number.isSafeInteger(payloadLength) || payloadLength <= 0 || (policy !== "crc32c" && policy !== "sha256")) {
-      throw new Error("Persistent image length or integrity policy is invalid");
+    if (!Number.isSafeInteger(payloadLength) || payloadLength <= 0) {
+      throw new Error("Persistent image length is invalid");
     }
     const writer = this.persistentWriterExports();
     this.persistentWriteActive = true;
@@ -1874,7 +1974,7 @@ export class KandeloImageFs {
       options.signal?.throwIfAborted();
       token = this.targets.attach(target);
       const begun = writer.sm_persistent_image_begin(token, payloadLength >>> 0,
-        Math.floor(payloadLength / 0x1_0000_0000), policy === "crc32c" ? 1 : 2);
+        Math.floor(payloadLength / 0x1_0000_0000));
       cancelRequired = begun !== -ERRNO.EBUSY;
       this.check(begun, "beginPersistentImage", "");
       pointer = this.exports.sm_alloc(65536);
@@ -1941,7 +2041,7 @@ export class KandeloImageFs {
         throw new KandeloImageError(ERRNO.EIO, "persistentImageGeometry", "");
       }
       options.signal?.throwIfAborted();
-      return Object.freeze({ identitySha256, payloadLength, physicalLength, integrityPolicy: policy });
+      return Object.freeze({ identitySha256, payloadLength, physicalLength });
     } catch (error) {
       primaryFailure = error;
       failed = true;
@@ -1974,7 +2074,6 @@ export class KandeloImageFs {
 
   async exportPersistentImageTo(
     target: PositionedImageTarget,
-    policy: PersistentImageIntegrityPolicy,
     options: PersistentImageWriteOptions = {},
   ): Promise<PersistentImageWriteResult> {
     if (this.persistentWriteActive) throw new Error("Persistent image writer is busy");
@@ -1984,7 +2083,7 @@ export class KandeloImageFs {
     try {
       const length = this.exports.sm_export_image_length();
       if (length < 0n) throw new KandeloImageError(Number(-length), "persistentExportLength", "");
-      return await this.writePersistentImageTo(target, Number(length), policy, this.ownedExportImageChunks(65536, owner), options);
+      return await this.writePersistentImageTo(target, Number(length), this.ownedExportImageChunks(65536, owner), options);
     } finally {
       if (this.exportOwner === owner) {
         this.exportOwner = null;

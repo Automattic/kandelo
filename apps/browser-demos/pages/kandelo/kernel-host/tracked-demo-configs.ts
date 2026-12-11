@@ -11,7 +11,7 @@ import wordpressFamilySource from "../../../../../packages/registry/wordpress-fa
 //    from nothing else. This aggregate feeds the gallery's title/summary/
 //    accent/glyph and nothing that decides what runs, so the two cannot
 //    disagree in a way that changes behavior.
-// 2. **A fresh worktree has zero `.vfs.zst` files.** Aggregating the tracked
+// 2. **A fresh worktree has zero `.kandelo-disk` files.** Aggregating the tracked
 //    SOURCES is what lets the gallery list a machine whose image has not
 //    been built yet (see gallery-roster.ts's availability model), instead of
 //    silently dropping the entry or throwing at boot time.

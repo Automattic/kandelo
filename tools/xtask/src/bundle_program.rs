@@ -119,7 +119,8 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             .map_err(|e| format!("create {}: {e}", tmp_path.display()))?;
         let mut writer = zip::ZipWriter::new(tmp_file);
         let options: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated)
+            .compression_method(zip::CompressionMethod::Zstd)
+            .compression_level(Some(9))
             .unix_permissions(0o644);
 
         // 1. The binary itself.

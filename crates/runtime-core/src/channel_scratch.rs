@@ -7,7 +7,7 @@ use core::mem::size_of;
 
 use wasm_posix_shared::abi::extended_syscalls;
 use wasm_posix_shared::host_abi::{
-    SyscallArgDesc, SyscallArgSize,
+    SyscallArgCopyOutLength, SyscallArgDesc, SyscallArgDirection, SyscallArgSize,
 };
 use wasm_posix_shared::{
     Errno, Syscall, WasmEpollEvent, WasmSysvMessageHeader, kernel_scratch_wire, prctl,
@@ -37,6 +37,10 @@ pub struct ChannelScratchRange {
 impl ChannelScratchRange {
     pub const fn start(self) -> usize {
         self.start
+    }
+
+    pub const fn len(self) -> usize {
+        self.length
     }
 }
 
@@ -156,6 +160,14 @@ impl ValidatedChannelScratchArgs {
         }
         Ok(self.ranges[index].map_or(0, ChannelScratchRange::start))
     }
+
+    /// The proven length of an argument's subrange: zero for a null one.
+    pub fn len(self, index: usize) -> Result<usize, Errno> {
+        if index >= self.ranges.len() || !self.described[index] {
+            return Err(Errno::EFAULT);
+        }
+        Ok(self.ranges[index].map_or(0, ChannelScratchRange::len))
+    }
 }
 
 fn checked_pointer(raw: i64) -> Result<usize, Errno> {
@@ -233,10 +245,27 @@ unsafe fn descriptor_size(
             arg_index,
             multiplier,
             add,
-        } => checked_size_scalar(args[arg_index as usize])?
-            .checked_mul(multiplier as usize)
-            .and_then(|length| length.checked_add(add as usize))
-            .ok_or(Errno::EINVAL),
+        } => {
+            let length = checked_size_scalar(args[arg_index as usize])?
+                .checked_mul(multiplier as usize)
+                .and_then(|length| length.checked_add(add as usize))
+                .ok_or(Errno::EINVAL)?;
+            Ok(match descriptor.copy_out_length {
+                // A result counted in entries (getgroups) never holds more
+                // than `max_value` of them, so the host lends no more than
+                // that, however large the caller's capacity. The count
+                // argument reaches the syscall unchanged so it can judge the
+                // count itself; the dispatch arm takes its capacity from the
+                // validated range (`ValidatedChannelScratchArgs::len`).
+                Some(SyscallArgCopyOutLength::ReturnValue {
+                    multiplier: entry_bytes,
+                    max_value,
+                }) if descriptor.direction == SyscallArgDirection::Out && multiplier > 1 => {
+                    length.min(max_value as usize * entry_bytes as usize)
+                }
+                _ => length,
+            })
+        }
         SyscallArgSize::Deref { arg_index } => {
             let pointer = checked_pointer(args[arg_index as usize])?;
             if pointer == 0 {
@@ -500,29 +529,6 @@ fn validate_special_layout(
                 size_of::<WasmEpollEvent>(),
                 region,
             )?;
-            Ok(validated)
-        }
-        extended_syscalls::SYS_EPOLL_PWAIT | extended_syscalls::SYS_EPOLL_WAIT => {
-            let count = checked_size_scalar(args[2])?;
-            let length = count
-                .checked_mul(size_of::<WasmEpollEvent>())
-                .ok_or(Errno::EINVAL)?;
-            let mut validated = ValidatedChannelScratchArgs::new();
-            checked_exact_range(&mut validated, args, 1, region.start, length, region)?;
-            if syscall_number == extended_syscalls::SYS_EPOLL_PWAIT {
-                let mask_pointer = align_up(
-                    region.start.checked_add(length).ok_or(Errno::EFAULT)?,
-                    SCRATCH_ALIGNMENT,
-                )?;
-                checked_nullable_exact_range(
-                    &mut validated,
-                    args,
-                    4,
-                    mask_pointer,
-                    kernel_scratch_wire::SIGNAL_MASK_BYTES as usize,
-                    region,
-                )?;
-            }
             Ok(validated)
         }
         _ => Ok(ValidatedChannelScratchArgs::new()),
@@ -1442,6 +1448,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn entry_counted_output_lends_at_most_its_result_bound() {
+        let descriptor = wasm_posix_shared::host_abi::SYSCALL_ARG_DESCRIPTORS
+            .iter()
+            .find(|entry| entry.syscall_number == Syscall::Getgroups as u32)
+            .unwrap()
+            .args[0];
+        let bound = platform_limits::NGROUPS_MAX * 4;
+        let buffer = vec![0u8; bound];
+        let region = ChannelScratchRegion::new(buffer.as_ptr() as usize, bound).unwrap();
+        let mut args = [0i64; 6];
+        args[1] = pointer_arg(buffer.as_ptr() as usize);
+        for (count, expected) in [
+            (1i64, 4usize),
+            (platform_limits::NGROUPS_MAX as i64, bound),
+            (1000, bound),
+            // wasm32 getgroups(-1, list): the int arrives as a size_t.
+            (0xffff_ffff, bound),
+        ] {
+            args[0] = count;
+            assert_eq!(
+                unsafe { descriptor_size(&descriptor, &args, region, 4) },
+                Ok(expected),
+                "count {count}",
+            );
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Task 4 (Phase 2 opaque transport): kernel-side record preparation.
     //
@@ -2178,9 +2212,8 @@ mod tests {
     // emits for one representative syscall per family and assert that
     // `prepare_channel_record` lays a scratch layout the UNCHANGED legacy
     // `validate_channel_scratch_arguments` / dispatch accept, including
-    // copy-back for value-result buffers. prctl, epoll_ctl,
-    // epoll_pwait/epoll_wait reuse the generic flat-span placement
-    // (single/ordered spans at the allocation base);
+    // copy-back for value-result buffers. prctl and epoll_ctl reuse generic
+    // flat-span placement (single spans at the allocation base);
     // select/pselect6 use the dedicated fixed-offset `prepare_select_record`.
     // -----------------------------------------------------------------------
 
@@ -2251,53 +2284,19 @@ mod tests {
     }
 
     #[test]
-    fn record_epoll_pwait_array_and_mask_match_legacy_validator() {
-        // epoll_pwait(epfd, events, maxevents=3, timeout, sigmask, sigsetsize=8).
-        let event = size_of::<WasmEpollEvent>();
-        let maxevents = 3usize;
-        let array_len = maxevents * event;
-        let mask_len = kernel_scratch_wire::SIGNAL_MASK_BYTES as usize;
-        let (start, prep, _data) = prep_record(
-            extended_syscalls::SYS_EPOLL_PWAIT,
-            [4, 0, maxevents as i64, 0, 0, mask_len as i64],
-            &[
-                RecSpan { kind: SPAN_KIND_OUT_PTR, arg_index: 1, payload: alloc::vec![0u8; array_len] },
-                RecSpan { kind: SPAN_KIND_IN_PTR, arg_index: 4, payload: alloc::vec![0u8; mask_len] },
-            ],
-        );
-        // Event array at the base; sigmask at align_up(base + array_len, 8),
-        // exactly where `validate_special_layout` recomputes it.
-        assert_eq!(prep.args[1] as usize, start);
-        let expected_mask = (start + array_len + 7) & !7usize;
-        assert_eq!(prep.args[4] as usize, expected_mask);
-        // Only the OUT event array copies back.
-        assert_eq!(prep.copy_back.len(), 1);
-        assert_eq!(prep.copy_back[0].scratch_src, start);
-        assert_eq!(prep.copy_back[0].len, array_len);
-        let region = ChannelScratchRegion::new(start, REC_CAP).unwrap();
-        let validated =
-            unsafe { validate_channel_scratch_arguments(prep.syscall_nr, &prep.args, region, 4) }
-                .expect("legacy validator accepts the reconstructed epoll_pwait layout");
-        assert_eq!(validated.pointer(1), Ok(start));
-        assert_eq!(validated.pointer(4), Ok(expected_mask));
-    }
-
-    #[test]
-    fn record_epoll_wait_array_only_matches_legacy_validator() {
-        let event = size_of::<WasmEpollEvent>();
-        let maxevents = 2usize;
-        let (start, prep, _data) = prep_record(
-            extended_syscalls::SYS_EPOLL_WAIT,
-            [4, 0, maxevents as i64, 0, 0, 0],
-            &[RecSpan { kind: SPAN_KIND_OUT_PTR, arg_index: 1, payload: alloc::vec![0u8; maxevents * event] }],
-        );
-        assert_eq!(prep.args[1] as usize, start);
-        assert_eq!(prep.copy_back.len(), 1);
-        let region = ChannelScratchRegion::new(start, REC_CAP).unwrap();
-        let validated =
-            unsafe { validate_channel_scratch_arguments(prep.syscall_nr, &prep.args, region, 4) }
-                .expect("legacy validator accepts the reconstructed epoll_wait layout");
-        assert_eq!(validated.pointer(1), Ok(start));
+    fn epoll_wait_addresses_are_not_kernel_scratch_spans() {
+        let data = alloc::vec![0u8; REC_CAP];
+        let region = ChannelScratchRegion::new(data.as_ptr() as usize, REC_CAP).unwrap();
+        let above_wasm32 = 0x1_0000_0100;
+        for (syscall, mask) in [
+            (extended_syscalls::SYS_EPOLL_PWAIT, above_wasm32 + 32),
+            (extended_syscalls::SYS_EPOLL_WAIT, 0),
+        ] {
+            let args = [4, above_wasm32, 1, 0, mask, 8];
+            let validated = unsafe { validate_channel_scratch_arguments(syscall, &args, region, 8) }
+                .expect("caller addresses never use kernel scratch");
+            assert_eq!(validated.pointer(1), Err(Errno::EFAULT));
+        }
     }
 
     #[test]

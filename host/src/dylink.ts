@@ -1,3 +1,4 @@
+import type { TrapImportFailure } from "./process-import-failure";
 /**
  * WebAssembly dynamic linking support — parses the dylink.0 custom section
  * and loads side modules into a running process's memory space.
@@ -6,6 +7,21 @@
  * https://github.com/WebAssembly/tool-conventions/blob/main/DynamicLinking.md
  */
 
+import { GroupProcessAddressSpace } from "./process-address-space";
+import {
+  fillProcessBytes,
+  processMemoryByteLength,
+  type ProcessMemorySource,
+} from "./process-memory-views";
+import {
+  FORK_TABLES_MODULE,
+  LOADER_PROGRAM_EXPORTS,
+  MEMORY_GROUP_GROWTH_IMPORT,
+  MEMORY_GROUP_GROWTH_MODULE,
+  MEMORY_GROUP_IMPORT,
+  MEMORY_GROUP_MODULE,
+  MEMORY_GROUP_SECTION,
+} from "./generated/program-extensions";
 import { describeProgramExtensionFailures } from "./program-extensions";
 import {
   checkSideModuleForkContract,
@@ -40,6 +56,142 @@ import {
 } from "./wasm-module-reflection";
 import { noteProcessMemoryInstance } from "./wasm-instance-retention";
 
+// The SDK's stack guard shares the executable's Wasm globals and trampoline,
+// just as a side module shares its stack pointer.
+export const SIDE_STACK_GUARD_IMPORTS: ReadonlySet<string> = new Set([
+  "__stack_limit",
+  "__stack_base",
+  "__stack_check_suspend",
+  "__kandelo_stack_overflow",
+]);
+
+const GROUPED_SECTION_NAME = new TextEncoder().encode(MEMORY_GROUP_SECTION);
+
+export interface GroupedSideModuleBinding {
+  readonly memory: WebAssembly.Memory;
+  readonly root: number;
+  readonly scratch: number;
+  readonly replica: number;
+  /** Production omits this and reads the installed content-addressed variant. */
+  readonly resolveVariant?: (name: string, ordinaryBytes: Uint8Array) => Uint8Array;
+}
+
+interface ResolvedGroupedSideModule extends GroupedSideModuleBinding {
+  readonly growPrivate: (delta: number) => number;
+  readonly resolveVariant: (name: string, ordinaryBytes: Uint8Array) => Uint8Array;
+}
+
+function moduleDeclaresGroupedMemory(bytes: Uint8Array): boolean {
+  if (
+    bytes.length < 8
+    || bytes[0] !== 0
+    || bytes[1] !== 0x61
+    || bytes[2] !== 0x73
+    || bytes[3] !== 0x6d
+  ) return false;
+  let offset = 8;
+  while (offset < bytes.length) {
+    const id = bytes[offset++]!;
+    let length = 0;
+    let shift = 0;
+    let byte = 0;
+    do {
+      if (offset >= bytes.length || shift > 28) return false;
+      byte = bytes[offset++]!;
+      length += (byte & 0x7f) * 2 ** shift;
+      shift += 7;
+    } while (byte & 0x80);
+    if (length > bytes.length - offset) return false;
+    const section = offset;
+    if (id === 0) {
+      let nameLength = 0;
+      shift = 0;
+      do {
+        if (offset >= section + length || shift > 28) return false;
+        byte = bytes[offset++]!;
+        nameLength += (byte & 0x7f) * 2 ** shift;
+        shift += 7;
+      } while (byte & 0x80);
+      if (
+        nameLength === GROUPED_SECTION_NAME.length
+        && offset + nameLength <= section + length
+        && GROUPED_SECTION_NAME.every((value, index) => bytes[offset + index] === value)
+      ) return true;
+    }
+    offset = section + length;
+  }
+  return false;
+}
+
+/** Variant bytes `resolveVariant` returned in this realm: the loader's own
+ *  later steps see them again and must pass them through. */
+const resolvedGroupedVariants = new WeakSet<Uint8Array>();
+
+function groupedSideModuleBytes(
+  name: string,
+  wasmBytes: Uint8Array,
+  options: LoadSharedLibraryOptions,
+  replay: boolean,
+): Uint8Array {
+  if (!(options.memory instanceof GroupProcessAddressSpace)) return wasmBytes;
+  const binding = requireGroupedSideModuleBinding(options, name);
+  if (resolvedGroupedVariants.has(wasmBytes)) return wasmBytes;
+  // The process-owned loader names a mapping by its guest record; the
+  // library's path is what an error should name.
+  const path = options.guestModulePath?.(name) ?? name;
+  // A memory-group process runs only translated code. The variant is the
+  // one the kernel admitted as the translation of the exact bytes dlopen
+  // read (resolveVariant; runtime_core::side_module_variant); a library
+  // without one fails here, before the loader allocates anything. Bytes
+  // that already declare grouped memory pass only when the loader replays
+  // the process's own archived libraries: a fork child, and a thread's
+  // Worker materializing the libraries another thread loaded. The archive
+  // is host-held state that holds the variant the kernel admitted at the
+  // original dlopen. A fresh dlopen of such bytes names no library the
+  // kernel could check them against.
+  if (moduleDeclaresGroupedMemory(wasmBytes)) {
+    if (replay) {
+      resolvedGroupedVariants.add(wasmBytes);
+      return wasmBytes;
+    }
+    throw new Error(
+      `grouped dlopen refuses a module that is already translated; dlopen the library: ${path}`,
+    );
+  }
+  const variant = binding.resolveVariant(path, wasmBytes);
+  if (!moduleDeclaresGroupedMemory(variant)) {
+    throw new Error(`${path}: grouped side module is missing its memory declaration`);
+  }
+  resolvedGroupedVariants.add(variant);
+  return variant;
+}
+
+function bindGroupedSideModule(
+  name: string,
+  instance: WebAssembly.Instance,
+  binding: ResolvedGroupedSideModule,
+  replay: boolean,
+): void {
+  const root = instance.exports.__vm_root;
+  const scratch = instance.exports.__vm_scratch;
+  const replica = instance.exports.__vm_replica;
+  const sideInit = instance.exports.__vm_side_initialize;
+  if (
+    !(root instanceof WebAssembly.Global) || typeof root.value !== "number"
+    || !(scratch instanceof WebAssembly.Global) || typeof scratch.value !== "number"
+    || !(replica instanceof WebAssembly.Global) || typeof replica.value !== "number"
+    || typeof sideInit !== "function"
+  ) {
+    throw new Error(`${name}: grouped side module is missing its replica binding`);
+  }
+  root.value = binding.root;
+  scratch.value = binding.scratch;
+  replica.value = binding.replica;
+  // Replay already holds the parent's initialized bytes. Calling the original
+  // start again would rewrite passive data and TLS over that snapshot.
+  if (!replay) (sideInit as () => void)();
+}
+
 // dylink.0 sub-section types
 const WASM_DYLINK_MEM_INFO = 1;
 const WASM_DYLINK_NEEDED = 2;
@@ -47,7 +199,12 @@ const WASM_DYLINK_EXPORT_INFO = 3;
 const WASM_DYLINK_IMPORT_INFO = 4;
 
 // Export/import flags
-const WASM_DYLINK_FLAG_TLS = 0x01;
+// The export-info flags are LLVM's symbol flags (BinaryFormat/Wasm.h):
+// WASM_SYMBOL_TLS is 0x100. 0x01 is WASM_SYMBOL_BINDING_WEAK, which this
+// constant used to name, so no TLS export was recognized and a dlsym of a
+// side module's thread-local object answered memoryBase + its TLS offset
+// (slice 7 round 5, found by the fork-child case).
+const WASM_DYLINK_FLAG_TLS = 0x100;
 const WASM_DYLINK_FLAG_WEAK = 0x02;
 
 export const SIDE_MODULE_FORK_EXPORTS = WPK_FORK_REQUIRED_EXPORTS.map(
@@ -118,6 +275,60 @@ export function forkInstrumentRoleAvailable(
 ): boolean {
   if (claim.present) return (claim.flags & roleFlag) !== 0;
   return abiVersion < FORK_CAPABILITIES_REQUIRED_ABI;
+}
+
+/**
+ * Which side-module activation owner a main program needs, if any.
+ *
+ * `forking`: the program has the dylink fork role, so a side module may
+ * fork. `non-forking`: the program is fork-instrumented but imports no fork
+ * entry. wasm-fork-instrument then emitted only its table barriers and
+ * module state (docs/fork-instrumentation.md, "Fork sinks and compiler
+ * facts"), for a program that can dlopen. It still owns activations, so
+ * fork-instrumented side modules can load; nothing in the process can
+ * fork, so their instrumentation stays inert and a side module that
+ * imports `env.fork` is refused.
+ *
+ * TypeScript policy exception (maintainer-approved, 2026-12-04): side-module
+ * fork admission is decided in this host-side loader. Moving this one rule
+ * to Rust needs a new kernel export while the rest of admission stays here.
+ * Remove this exception when side-module admission moves to Rust.
+ */
+export function dylinkActivationOwnerRole(
+  module: WebAssembly.Module,
+  claim: ForkInstrumentCapabilityClaim,
+  hasForkInstrumentation: boolean,
+): "forking" | "non-forking" | undefined {
+  if (forkInstrumentRoleAvailable(claim, FORK_CAP_DYLINK_MAIN)) return "forking";
+  if (!hasForkInstrumentation) return undefined;
+  const importsForkEntry = WebAssembly.Module.imports(module).some((imp) =>
+    imp.module === "kernel" && imp.name === "kernel_fork" && imp.kind === "function"
+  );
+  return importsForkEntry ? undefined : "non-forking";
+}
+
+/**
+ * Whether the hosts refuse every module mapping in this main program.
+ *
+ * Each pthread Worker has its own function table. In a program that can
+ * start threads, wasm-fork-instrument's table barriers bring a Worker's
+ * table up to date before it calls through a pointer into a module another
+ * thread mapped (docs/fork-instrumentation.md, "Fork sinks and compiler
+ * facts"). Without them that call reaches an empty slot, so the hosts refuse
+ * the mapping instead, with EOPNOTSUPP so that libc's dlerror() names the
+ * cause. A program that cannot start threads has one table.
+ *
+ * Covered by the TypeScript policy exception documented on
+ * `dylinkActivationOwnerRole`.
+ */
+export function dylinkRefusesMapping(
+  module: WebAssembly.Module,
+  hasForkInstrumentation: boolean,
+): boolean {
+  if (hasForkInstrumentation) return false;
+  return WebAssembly.Module.imports(module).some((imp) =>
+    imp.module === "kernel" && imp.name === "kernel_clone" && imp.kind === "function"
+  );
 }
 
 export interface DylinkMetadata {
@@ -481,7 +692,7 @@ function tableAddress(
   return wasmAddress(value, tableWidth, context);
 }
 
-function tableLength(table: WebAssembly.Table): number {
+export function tableLength(table: WebAssembly.Table): number {
   const rawLength = (table as unknown as AddressedTable).length;
   const tableWidth = typeof rawLength === "bigint" ? 8 : 4;
   requireWasmAddress(rawLength, tableWidth, "dynamic-linker table length");
@@ -497,7 +708,7 @@ function growTable(table: WebAssembly.Table, delta: number): void {
   addressed.grow(tableAddress(table, delta, "dynamic-linker table growth"));
 }
 
-function getTableEntry(
+export function getTableEntry(
   table: WebAssembly.Table,
   index: number,
 ): Function | null {
@@ -568,8 +779,18 @@ export interface LoadedSharedLibrary {
   }>[];
   /** Release the registered activation exactly once on final unload. */
   unregisterForkActivation?: () => void;
-  /** Thread-local-storage base captured from the parent instance. */
+  /** Thread-local-storage base captured from the parent instance: the
+   *  loading thread's block, which the archive records. */
   tlsBase?: number;
+  /**
+   * This Worker's own TLS block, when this instance did not load the module
+   * but materialized it for its thread (`threadLocalStorage: "fresh"`).
+   * POSIX and C++ give every thread its own instance of a thread-local
+   * object, whichever module defines it. The block is Worker-local: it is
+   * never archived, and this Worker unmaps it at dlclose and when its
+   * thread exits.
+   */
+  threadTls?: Readonly<{ base: number; size: number; copied?: boolean }>;
   /** Provisional objects are visible to nested loader transactions. */
   loadState?: "initializing" | "loaded";
   /** Whether this object contributes exports to the RTLD_DEFAULT scope. */
@@ -600,8 +821,10 @@ export interface DylinkForkActivationRequest {
   readonly name: string;
   readonly module: WebAssembly.Module;
   readonly moduleBytes: Uint8Array;
-  /** Exact archived coordinate in a fresh fork child; absent in the parent. */
+  /** Exact coordinate of a replica restored from the process archive. */
   readonly replayActivationId?: number;
+  /** Process-unique coordinate selected by the guest for a new mapping. */
+  readonly guestActivationId?: number;
 }
 
 /**
@@ -648,6 +871,17 @@ export interface PreparedDylinkForkActivation {
 }
 
 export interface DylinkForkActivationOwner {
+  /**
+   * False for a main program without the fork entry (see
+   * `dylinkActivationOwnerRole`): side modules may be fork-instrumented,
+   * but none may import `env.fork`.
+   */
+  readonly processForks: boolean;
+  /**
+   * Required program extensions the owner serves to every activation, such
+   * as `kandelo.fork-tables.v1`. Merged into the loader's extension imports.
+   */
+  readonly programExtensionImports?: WebAssembly.Imports;
   prepare(request: DylinkForkActivationRequest): PreparedDylinkForkActivation;
 }
 
@@ -765,6 +999,14 @@ export interface DylinkReplayOptions {
    *  this instance-local global and deliberately does not call
    *  `__wasm_init_tls`, which would reset those bytes to the initial image. */
   tlsBase?: number;
+  /**
+   * Whose TLS block the instance uses. `"inherit"` (the default): the
+   * archived `tlsBase`, for a fork child, whose copied memory holds the
+   * live bytes. `"fresh"`: a new block for this Worker's thread, allocated
+   * and initialized with `__wasm_init_tls`, for a pthread Worker or the
+   * process Worker materializing a module another thread loaded.
+   */
+  threadLocalStorage?: "inherit" | "fresh";
   /** Rebuild a generator stopped before this direct libc table call. */
   initializationStage?: DylinkInitializationStage;
   /** Exact RTLD visibility of the parent object. */
@@ -784,20 +1026,50 @@ export interface DylinkReplayOptions {
 
 export interface DylinkForkReconcileOptions {
   readonly memoryOwnership?: "copied" | "borrowed";
+  /** See `DylinkReplayOptions.threadLocalStorage`. */
+  readonly threadLocalStorage?: "inherit" | "fresh";
 }
 
 /**
  * Options for loading a shared library.
  */
+export interface GuestLocalFunctionBinding {
+  readonly exportName: string;
+  readonly address: number;
+}
+
+export interface GuestModuleBindings {
+  readonly functions: ReadonlyMap<string, Function>;
+  readonly localFunctions: ReadonlyMap<string, GuestLocalFunctionBinding>;
+  readonly globals: ReadonlyMap<string, { address: number; relative: boolean }>;
+  readonly providers: ReadonlySet<string>;
+}
+
 export interface LoadSharedLibraryOptions {
+  onImportFailure?: TrapImportFailure;
   programExtensionImports?: WebAssembly.Imports;
+  takeGuestCompiledModule?: (moduleName: string) => WebAssembly.Module | undefined;
+  guestModuleDependencies?: (moduleName: string, count: number) => string[] | undefined;
+  guestModulePath?: (moduleName: string) => string | undefined;
+  guestModuleGeneration?: (moduleName: string) => number | undefined;
+  guestModuleBindings?: (
+    moduleName: string,
+    imports: readonly WebAssembly.ModuleImportDescriptor[],
+    replaying: boolean,
+    weakImports: ReadonlySet<string>,
+  ) => GuestModuleBindings | undefined;
   withModuleInstantiation?: <T>(operation: () => T) => T;
-  /** The shared Wasm.Memory used by the process */
-  memory: WebAssembly.Memory;
+  /** Process storage for metadata and main-symbol operations. A grouped root
+   * loads a side module's translated variant through `groupedSideModule`. */
+  memory: ProcessMemorySource;
+  /** Parent replica binding for grouped side modules. */
+  groupedSideModule?: ResolvedGroupedSideModule;
   /** The process's indirect function table */
   table: WebAssembly.Table;
   /** Stack pointer global (shared across all modules) */
   stackPointer: WebAssembly.Global;
+  /** Executable exports that back the side module's stack guard. */
+  stackGuardExports?: WebAssembly.Exports;
   /** Current heap pointer — updated after allocation when no allocator is supplied */
   heapPointer?: { value: number };
   /** Allocate side-module linear-memory data in the process address space */
@@ -817,8 +1089,10 @@ export interface LoadSharedLibraryOptions {
   adoptMemoryAllocation?: (allocation: DylinkForkMemoryAllocation) => void;
   /** Drop Worker-local ownership after another pthread published the unload. */
   forgetMemoryAllocation?: (allocation: DylinkForkMemoryAllocation) => void;
-  /** Release a successful allocateMemory result when loading rolls back. */
-  deallocateMemory?: (addr: number, size: number) => void;
+  /** Release a successful allocateMemory result when loading rolls back.
+   *  `copied` names a mapping this Worker inherited through fork, which its
+   *  allocator did not record: `addr` and `size` are then the mapping's. */
+  deallocateMemory?: (addr: number, size: number, copied?: boolean) => void;
   /** Global symbol table: name → function or WebAssembly.Global */
   globalSymbols: Map<string, Function | WebAssembly.Global>;
   /** Defining side module for each global symbol; absent means the main image. */
@@ -1165,11 +1439,35 @@ export interface DylinkInitializationStep {
   readonly invoke: () => void;
 }
 
-/**
- * Core shared library loading logic — instantiates a pre-parsed Wasm
- * side module into the process address space. Used by both async and sync
- * entry points.
- */
+/** A grouped process loads side modules only through its replica binding,
+ * which the process Worker supplies. Without one nothing is allocated. */
+function requireGroupedSideModuleBinding(
+  options: LoadSharedLibraryOptions,
+  name: string,
+): ResolvedGroupedSideModule {
+  if (options.groupedSideModule === undefined) {
+    throw new Error(`${name}: this grouped loader has no side-module binding`);
+  }
+  return options.groupedSideModule;
+}
+
+/** Keep metadata/main-symbol operations available without handing a physical
+ * group backing to a side module that lacks the grouped binding. */
+function requireNativeDylinkMemory(options: LoadSharedLibraryOptions, name: string): ProcessMemorySource {
+  if (options.memory instanceof GroupProcessAddressSpace) requireGroupedSideModuleBinding(options, name);
+  return options.memory;
+}
+
+function forkActivationUnavailableMessage(
+  name: string,
+  options: LoadSharedLibraryOptions,
+): string {
+  return `${name}: fork activation cannot be coordinated: ` +
+    (options.forkActivationOwnerUnavailableReason
+      ?? "ABI 43 side modules require a process activation owner");
+}
+
+/** Core shared library instantiation, shared by async and sync entry points. */
 function* instantiateSharedLibrarySteps(
   name: string,
   wasmBytes: Uint8Array,
@@ -1184,19 +1482,25 @@ function* instantiateSharedLibrarySteps(
   LoadedSharedLibrary,
   DylinkForkLibraryState | undefined
 > {
+  wasmBytes = groupedSideModuleBytes(name, wasmBytes, options, replay !== undefined);
+  const memory = requireNativeDylinkMemory(options, name);
+  const groupedBinding = memory instanceof GroupProcessAddressSpace
+    ? options.groupedSideModule
+    : undefined;
   validateLongjmpConfiguration(options);
   const ptrWidth = options.ptrWidth ?? 4;
   const pointerGlobalType = ptrWidth === 8 ? "i64" : "i32";
   // Compile the exact archive bytes first. Besides producing clearer engine
   // diagnostics, this makes the narrow section parser below operate only on a
   // structurally valid module.
-  const sourceModule = new WebAssembly.Module(
-    wasmBytes as unknown as BufferSource,
-  );
+  const sourceModule = (replay ? undefined : options.takeGuestCompiledModule?.(name)) ??
+    new WebAssembly.Module(wasmBytes as unknown as BufferSource);
+  // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
+  // cannot reflect a module with an anyref table; answer from its bytes.
   registerWasmModuleReflection(sourceModule, wasmBytes);
   const borrowsMemory = replay?.memoryOwnership === "borrowed";
   if (borrowsMemory) {
-    if (!(options.memory.buffer instanceof SharedArrayBuffer)) {
+    if (!(memory instanceof GroupProcessAddressSpace) && !(memory.buffer instanceof SharedArrayBuffer)) {
       throw new Error(`${name}: borrowed replay requires Shared Memory`);
     }
     if (replay?.initializationStage !== undefined) {
@@ -1215,9 +1519,11 @@ function* instantiateSharedLibrarySteps(
       )
     : sourceModule;
   if (borrowedModuleBytes) {
+    // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] As above.
     registerWasmModuleReflection(module, borrowedModuleBytes);
   }
   const moduleImports = wasmModuleImports(module);
+  const guestBindings = options.guestModuleBindings?.(name, moduleImports, replay !== undefined, metadata.weakImports);
   checkSideModuleForkContract(
     name,
     moduleImports,
@@ -1237,9 +1543,27 @@ function* instantiateSharedLibrarySteps(
     ) as ArrayBuffer,
   );
   const functionImportsByName = new Map<string, WasmFunctionImportType[]>();
+  const supportedExtensions = new Set(Object.keys(options.programExtensionImports ?? {}));
+  // The translated library imports the caller's physical memory. Those modules
+  // are not process-extension host functions, so they are absent from
+  // programExtensionImports and would otherwise be refused as unknown.
+  if (groupedBinding) {
+    supportedExtensions.add(MEMORY_GROUP_MODULE);
+    supportedExtensions.add(MEMORY_GROUP_GROWTH_MODULE);
+  }
+  // The activation owner serves the fork-tables namespace. Without an owner
+  // the namespace is absent, so name the reason there is no owner instead of
+  // calling the fork-instrumented module's imports unsupported.
+  if (
+    !options.forkActivationOwner
+    && !supportedExtensions.has(FORK_TABLES_MODULE)
+    && moduleImports.some((entry) => entry.module === FORK_TABLES_MODULE)
+  ) {
+    throw new Error(forkActivationUnavailableMessage(name, options));
+  }
   const extensionFailures = describeProgramExtensionFailures(
     moduleImports, functionImports, [options.ptrWidth ?? 4],
-    new Set(Object.keys(options.programExtensionImports ?? {})),
+    supportedExtensions,
   );
   if (extensionFailures.length) throw new Error(`${name}: ${extensionFailures.join("; ")}`);
   for (const imported of functionImports) {
@@ -1319,7 +1643,13 @@ function* instantiateSharedLibrarySteps(
       `${name}: incomplete wasm-fork-instrument exports; missing ${missing.join(", ")}`,
     );
   }
-  if (options.forkActivationOwner && !hasCompleteForkInstrumentation) {
+  if (importsFork && options.forkActivationOwner?.processForks === false) {
+    throw new Error(
+      `${name}: this program cannot fork, so it cannot load a library that `
+        + "imports env.fork; link the program with -ldl to support such libraries",
+    );
+  }
+  if (options.forkActivationOwner?.processForks && !hasCompleteForkInstrumentation) {
     throw new Error(
       `${name}: fork-capable process requires complete ABI 43 side-boundary `
       + "instrumentation; rebuild the side module with wasm-fork-instrument",
@@ -1377,7 +1707,7 @@ function* instantiateSharedLibrarySteps(
     );
   }
   if (
-    options.forkActivationOwner
+    options.forkActivationOwner?.processForks
     && hasCompleteForkInstrumentation
     && !sideEntryAvailable
   ) {
@@ -1398,11 +1728,7 @@ function* instantiateSharedLibrarySteps(
   // Code that does call fork is instrumented and keeps them. Instrumentation
   // itself is proven by the exports checked above.
   if (hasCompleteForkInstrumentation && !options.forkActivationOwner) {
-    throw new Error(
-      `${name}: fork activation cannot be coordinated: ` +
-        (options.forkActivationOwnerUnavailableReason
-          ?? "ABI 43 side modules require a process activation owner"),
-    );
+    throw new Error(forkActivationUnavailableMessage(name, options));
   }
   if (
     hasCompleteForkInstrumentation
@@ -1441,7 +1767,7 @@ function* instantiateSharedLibrarySteps(
   const gotImports = new Map<string, "mem" | "func">();
   const localGot = new Map<string, WebAssembly.Global>();
   const providerDependencies = new Set(
-    replay?.providerDependencies ?? [],
+    replay?.providerDependencies ?? guestBindings?.providers ?? [],
   );
   const recordProvider = (owner: string | undefined): void => {
     if (owner !== undefined && owner !== name) {
@@ -1482,6 +1808,7 @@ function* instantiateSharedLibrarySteps(
         module,
         moduleBytes: wasmBytes,
         replayActivationId,
+        guestActivationId: replay ? undefined : options.guestModuleGeneration?.(name),
       });
       if (
         !preparedActivation
@@ -1555,7 +1882,7 @@ function* instantiateSharedLibrarySteps(
         for (const allocation of archivedAllocations) {
           if (
             allocation.mappingAddress
-              > options.memory.buffer.byteLength - allocation.mappingSize
+              > processMemoryByteLength(memory) - allocation.mappingSize
           ) {
             throw new RangeError(
               `${name}: archived process mapping escapes copied linear memory`,
@@ -1570,9 +1897,9 @@ function* instantiateSharedLibrarySteps(
       } else if (options.allocateMemory) {
         memoryBase = allocate(metadata.memorySize, memAlign);
         const end = memoryBase + metadata.memorySize;
-        if (end > options.memory.buffer.byteLength) {
+        if (end > processMemoryByteLength(memory)) {
           throw new Error(
-            `${name}: allocator returned 0x${memoryBase.toString(16)} but memory only covers 0x${options.memory.buffer.byteLength.toString(16)}`,
+            `${name}: allocator returned 0x${memoryBase.toString(16)} but memory only covers 0x${processMemoryByteLength(memory).toString(16)}`,
           );
         }
       } else {
@@ -1586,16 +1913,19 @@ function* instantiateSharedLibrarySteps(
         // non-POSIX embedders. Process workers pass allocateMemory so side-module
         // data is tracked by the guest allocator instead of a host-only pointer.
         const neededPages = Math.ceil(options.heapPointer.value / 65536);
-        const currentPages = options.memory.buffer.byteLength / 65536;
+        const currentPages = processMemoryByteLength(memory) / 65536;
         if (neededPages > currentPages) {
-          growMemory(options.memory, neededPages - currentPages, ptrWidth);
+          if (memory instanceof GroupProcessAddressSpace) {
+            throw new Error(`${name}: grouped side-module reservation exceeds the published virtual extent`);
+          }
+          growMemory(memory, neededPages - currentPages, ptrWidth);
         }
       }
 
       if (!replay) {
         // Skip zero-init in replay: child memory already holds parent's
         // post-startup data via fork memcpy.
-        new Uint8Array(options.memory.buffer, memoryBase, metadata.memorySize).fill(0);
+        fillProcessBytes(memory, memoryBase, metadata.memorySize, 0);
       }
     } else if ((replay?.allocations?.length ?? 0) !== 0) {
       throw new Error(`${name}: zero-memory side module owns archived mappings`);
@@ -1672,6 +2002,26 @@ function* instantiateSharedLibrarySteps(
       symName: string,
       kind: "mem" | "func",
     ): WebAssembly.Global => {
+      if (guestBindings) {
+        if (kind === "mem" && symName === "__dso_handle") {
+          // LLD's synthetic DSO identity is the start of the side image.
+          return new WebAssembly.Global({ value: pointerGlobalType, mutable: true },
+            wasmAddress(memoryBase, ptrWidth, `${name}: DSO identity`));
+        }
+        const key = `${kind}:${symName}`;
+        const binding = guestBindings.globals.get(key);
+        if (!binding)
+          throw new Error(`${name}: missing planned GOT.${kind} binding for ${symName}`);
+        const base = kind === "mem" ? memoryBase : tableBase;
+        const value = binding.relative ? base + binding.address : binding.address;
+        let cell = localGot.get(key);
+        if (!cell) {
+          cell = new WebAssembly.Global({ value: pointerGlobalType, mutable: true },
+            wasmAddress(value, ptrWidth, `${name}: GOT.${kind}.${symName}`));
+          localGot.set(key, cell);
+        }
+        return cell;
+      }
       const resolved = scopedSymbol(options, dependencyScope, symName);
       recordProvider(resolved?.owner);
       if (
@@ -1803,6 +2153,7 @@ function* instantiateSharedLibrarySteps(
           if (
             replay
             && preparedActivation
+            && preparedActivation.replayImportState !== "resolved"
             && entry.value !== resolvedFunctionAddress
           ) {
             throw new Error(
@@ -1816,6 +2167,27 @@ function* instantiateSharedLibrarySteps(
     };
 
     let instance: WebAssembly.Instance | null = null;
+    // An interposable definition may satisfy an import on its own instance.
+    // The engine requires a callable during instantiation, before exports
+    // exist. Bind a fresh closure on every replay for each validated
+    // guest-selected definition.
+    const selfFunction = (exportName: string) => (...args: unknown[]) => {
+      const fn = instance?.exports[exportName];
+      if (typeof fn !== "function") {
+        const error = new Error(`${name}: self import env.${exportName} is unavailable`);
+        if (options.onImportFailure) return options.onImportFailure(error);
+        throw error;
+      }
+      return fn(...args);
+    };
+    const guestLocalFunctions = new Map<string, Function>();
+    for (const [importName, binding] of guestBindings?.localFunctions ?? []) {
+      if (!definedFunctionExports.has(binding.exportName) ||
+          binding.address >= metadata.tableSize) {
+        throw new Error(`${name}: invalid local definition for env.${importName}`);
+      }
+      guestLocalFunctions.set(importName, selfFunction(binding.exportName));
+    }
     const routeFunctionImport = (
       moduleName: string,
       importName: string,
@@ -1840,7 +2212,9 @@ function* instantiateSharedLibrarySteps(
         get(_target, prop: string) {
           let value: WebAssembly.ImportValue | WebAssembly.Tag | undefined;
           switch (prop) {
-            case "memory": value = options.memory; break;
+            case "memory":
+              value = memory instanceof WebAssembly.Memory ? memory : undefined;
+              break;
             case "__indirect_function_table": value = options.table; break;
             case "__memory_base": value = memoryBaseGlobal; break;
             case "__table_base": value = tableBaseGlobal; break;
@@ -1866,7 +2240,12 @@ function* instantiateSharedLibrarySteps(
               }
               break;
             default:
-              if (
+              if (SIDE_STACK_GUARD_IMPORTS.has(prop)) {
+                const exported = options.stackGuardExports?.[prop];
+                if (typeof exported === "function" || exported instanceof WebAssembly.Global) {
+                  value = exported;
+                }
+              } else if (
                 preparedActivation
                 && Object.hasOwn(preparedActivation.env, prop)
               ) {
@@ -1879,6 +2258,15 @@ function* instantiateSharedLibrarySteps(
                 // ownership between the loader and coordinator. Missing
                 // activation imports fail before the side module executes.
                 value = undefined;
+              } else if ((LOADER_PROGRAM_EXPORTS as readonly string[]).includes(prop)) {
+                // loader_v1::PROGRAM_EXPORTS, the SDK's shadow-stack guard:
+                // always the program's own export from this thread's
+                // instance (its own stack window), never a binding row (the
+                // program's symbol index leaves `__kandelo_` names out) or
+                // another module's definition.
+                value = options.globalSymbols.get(prop);
+              } else if (guestBindings) {
+                value = guestBindings.functions.get(prop) ?? guestLocalFunctions.get(prop);
               } else {
                 const resolved = scopedSymbol(
                   options,
@@ -1889,13 +2277,7 @@ function* instantiateSharedLibrarySteps(
                   recordProvider(resolved.owner);
                   value = resolved.value;
                 } else if (selfFunctionImports.has(prop)) {
-                  value = (...args: unknown[]) => {
-                    const fn = instance?.exports[prop];
-                    if (typeof fn !== "function") {
-                      throw new Error(`${name}: self import env.${prop} is unavailable`);
-                    }
-                    return (fn as Function)(...args);
-                  };
+                  value = selfFunction(prop);
                 }
               }
           }
@@ -1905,6 +2287,9 @@ function* instantiateSharedLibrarySteps(
           if (["memory", "__indirect_function_table", "__memory_base",
                "__table_base", "__stack_pointer", "__c_longjmp",
                "__cpp_exception"].includes(prop)) return true;
+          if (SIDE_STACK_GUARD_IMPORTS.has(prop)) {
+            return Object.hasOwn(options.stackGuardExports ?? {}, prop);
+          }
           if (
             preparedActivation
             && Object.hasOwn(preparedActivation.env, prop)
@@ -1913,6 +2298,8 @@ function* instantiateSharedLibrarySteps(
             hasCompleteForkInstrumentation
             && (prop === "fork" || prop.startsWith("__wpk_fork_"))
           ) return false;
+          if ((LOADER_PROGRAM_EXPORTS as readonly string[]).includes(prop)) return options.globalSymbols.has(prop);
+          if (guestBindings) return guestBindings.functions.has(prop) || guestLocalFunctions.has(prop);
           return scopedSymbol(options, dependencyScope, prop) !== undefined
             || selfFunctionImports.has(prop);
         },
@@ -1933,6 +2320,13 @@ function* instantiateSharedLibrarySteps(
     // lazily resolves this exact proxy graph. Give the process owner one
     // synchronous wrapper boundary; eager enumeration would collapse duplicate
     // `(module, name)` declarations and capture the wrong provider.
+    if (groupedBinding) {
+      imports[MEMORY_GROUP_MODULE] = { [MEMORY_GROUP_IMPORT]: groupedBinding.memory };
+      imports[MEMORY_GROUP_GROWTH_MODULE] = {
+        [MEMORY_GROUP_GROWTH_IMPORT]: (delta: number) => groupedBinding.growPrivate(delta),
+      };
+    }
+
     const instanceImports = preparedActivation
       ? preparedActivation.wrapImports(imports)
       : imports;
@@ -1944,6 +2338,7 @@ function* instantiateSharedLibrarySteps(
     instance = options.withModuleInstantiation
       ? options.withModuleInstantiation(() => new WebAssembly.Instance(module, instanceImports))
       : new WebAssembly.Instance(module, instanceImports);
+    if (groupedBinding) bindGroupedSideModule(name, instance, groupedBinding, replay !== undefined);
     noteProcessMemoryInstance(instance);
     preparedActivation?.register(instance);
     const ownedModuleBytes = wasmBytes.slice();
@@ -2004,6 +2399,16 @@ function* instantiateSharedLibrarySteps(
       };
     }
 
+    // Fork instrumentation makes the element segment passive and bootstrap
+    // initializes it. Replay obtains its table entries from the fork overlay.
+    if (!replay) {
+      for (const [importName, { address, exportName }] of guestBindings?.localFunctions ?? []) {
+        if (getTableEntry(options.table, tableBase + address) !== instance.exports[exportName]) {
+          throw new Error(`${name}: wrong table slot for local definition of env.${importName}`);
+        }
+      }
+    }
+
     // A threaded wasm-ld side module initializes its mutable __tls_base from
     // __memory_base in the start function. Fork-child memory already carries
     // the parent's `__wasm_init_memory_flag == 2`, so the fresh child instance
@@ -2015,7 +2420,12 @@ function* instantiateSharedLibrarySteps(
     const tlsSize = tlsSizeExport instanceof WebAssembly.Global
       ? Number(tlsSizeExport.value)
       : 0;
+    // `tlsBase` is the loading thread's block, which the archive records;
+    // `liveTlsBase` is the block this instance uses, the same one unless the
+    // instance was materialized for another thread (`threadLocalStorage:
+    // "fresh"`).
     let tlsBase: number | undefined;
+    let liveTlsBase: number | undefined;
     if (metadata.tlsExports.size > 0 && !(tlsSizeExport instanceof WebAssembly.Global)) {
       throw new Error(`${name}: TLS exports require an exported __tls_size global`);
     }
@@ -2056,7 +2466,44 @@ function* instantiateSharedLibrarySteps(
       } catch {
         throw new Error(`${name}: exported __tls_base must be mutable for fork replay`);
       }
-      if (replay) {
+      if (replay?.threadLocalStorage === "fresh") {
+        // Slice 7 round 4: every pthread Worker's instance used to take the
+        // archived base, so all threads shared the loading thread's block.
+        // This thread gets its own, initialized from the module's .tdata
+        // image as a new thread's block is (wasm-ld's __wasm_init_tls). The
+        // kernel maps it (process mmap), so Rust owns the address space and
+        // its accounting; the host only writes the Worker-local global.
+        if (replay.memoryOwnership === "borrowed") {
+          throw new Error(`${name}: a borrowed replay cannot allocate thread-local storage`);
+        }
+        const initTls = instance.exports.__wasm_init_tls;
+        if (typeof initTls !== "function") {
+          throw new Error(
+            `${name}: TLS-bearing side modules must export __wasm_init_tls for per-thread storage`,
+          );
+        }
+        if (!options.allocateMemory) {
+          throw new Error(`${name}: no side-module memory allocator configured`);
+        }
+        const block = options.allocateMemory(tlsSize, tlsAlign);
+        provisionalLibrary.threadTls = { base: block, size: tlsSize };
+        (initTls as (base: number | bigint) => void)(
+          typeof initialRawTlsBase === "bigint" ? BigInt(block) : block,
+        );
+        liveTlsBase = Number(tlsBaseExport.value);
+        tlsBase = stateAfterBootstrap?.tlsBase ?? replay.tlsBase;
+        if (
+          liveTlsBase !== block
+          || block % tlsAlign !== 0
+          || !Number.isSafeInteger(block + tlsSize)
+          || block + tlsSize > processMemoryByteLength(memory)
+        ) {
+          throw new Error(
+            `${name}: per-thread TLS block 0x${block.toString(16)} (${tlsSize} bytes) ` +
+              `was not installed as its __tls_base`,
+          );
+        }
+      } else if (replay) {
         const replayTlsBase = stateAfterBootstrap?.tlsBase ?? replay.tlsBase;
         if (replayTlsBase !== undefined) {
           if (!Number.isSafeInteger(replayTlsBase) || replayTlsBase <= 0) {
@@ -2082,34 +2529,37 @@ function* instantiateSharedLibrarySteps(
           throw new Error(`${name}: exported __tls_base must be mutable for fork replay`);
         }
       }
-      tlsBase = Number(tlsBaseExport.value);
-      // Address zero is reserved as the archive's explicit "no TLS" sentinel.
-      // A real TLS allocation cannot live there: the process memory allocator
-      // always returns a positive address and the null page must stay invalid.
-      if (!Number.isSafeInteger(tlsBase) || tlsBase <= 0) {
-        throw new Error(`${name}: invalid side-module TLS base ${String(tlsBase)}`);
-      }
-      if (tlsBase % tlsAlign !== 0) {
-        throw new Error(
-          `${name}: side-module TLS base 0x${tlsBase.toString(16)} is not aligned to ${tlsAlign}`,
-        );
-      }
-      const tlsEnd = tlsBase + tlsSize;
-      const moduleMemoryEnd = memoryBase + metadata.memorySize;
-      if (
-        !Number.isSafeInteger(tlsEnd)
-        || tlsBase < memoryBase
-        || tlsEnd > moduleMemoryEnd
-      ) {
-        throw new Error(
-          `${name}: TLS range 0x${tlsBase.toString(16)}..0x${tlsEnd.toString(16)} ` +
-            `escapes module reservation 0x${memoryBase.toString(16)}..0x${moduleMemoryEnd.toString(16)}`,
-        );
-      }
-      if (tlsEnd > options.memory.buffer.byteLength) {
-        throw new Error(
-          `${name}: TLS range 0x${tlsBase.toString(16)}..0x${tlsEnd.toString(16)} exceeds memory`,
-        );
+      if (liveTlsBase === undefined) {
+        tlsBase = Number(tlsBaseExport.value);
+        liveTlsBase = tlsBase;
+        // Address zero is reserved as the archive's explicit "no TLS" sentinel.
+        // A real TLS allocation cannot live there: the process memory allocator
+        // always returns a positive address and the null page must stay invalid.
+        if (!Number.isSafeInteger(tlsBase) || tlsBase <= 0) {
+          throw new Error(`${name}: invalid side-module TLS base ${String(tlsBase)}`);
+        }
+        if (tlsBase % tlsAlign !== 0) {
+          throw new Error(
+            `${name}: side-module TLS base 0x${tlsBase.toString(16)} is not aligned to ${tlsAlign}`,
+          );
+        }
+        const tlsEnd = tlsBase + tlsSize;
+        const moduleMemoryEnd = memoryBase + metadata.memorySize;
+        if (
+          !Number.isSafeInteger(tlsEnd)
+          || tlsBase < memoryBase
+          || tlsEnd > moduleMemoryEnd
+        ) {
+          throw new Error(
+            `${name}: TLS range 0x${tlsBase.toString(16)}..0x${tlsEnd.toString(16)} ` +
+              `escapes module reservation 0x${memoryBase.toString(16)}..0x${moduleMemoryEnd.toString(16)}`,
+          );
+        }
+        if (tlsEnd > processMemoryByteLength(memory)) {
+          throw new Error(
+            `${name}: TLS range 0x${tlsBase.toString(16)}..0x${tlsEnd.toString(16)} exceeds memory`,
+          );
+        }
       }
     } else if (replay?.tlsBase !== undefined) {
       throw new Error(`${name}: fork replay supplied TLS state for a module without TLS`);
@@ -2129,8 +2579,9 @@ function* instantiateSharedLibrarySteps(
             continue;
           }
           const rawValue = exportValue.value;
+          // A thread-local export names this instance's thread's object.
           const relocationBase = metadata.tlsExports.has(exportName)
-            ? tlsBase
+            ? liveTlsBase
             : memoryBase;
           if (relocationBase === undefined) {
             throw new Error(`${name}: TLS export ${exportName} has no live TLS base`);
@@ -2162,6 +2613,7 @@ function* instantiateSharedLibrarySteps(
       if (
         replay
         && preparedActivation
+        && preparedActivation.replayImportState !== "resolved"
         && entry.value !== replayedIndex
       ) {
         throw new Error(
@@ -2173,7 +2625,9 @@ function* instantiateSharedLibrarySteps(
     };
 
     // Update GOT with this library's exports
-    for (const [exportName, exportValue] of Object.entries(relocatedExports)) {
+    // Guest-mapped modules already have canonical slots in their element
+    // segment. The guest index names those slots, and the host adds none.
+    for (const [exportName, exportValue] of guestBindings ? [] : Object.entries(relocatedExports)) {
       if (exportName.startsWith("__") || isForkRuntimeExport(exportName)) {
         // WHY: these are activation-control entry points, not ELF-visible
         // application symbols. Publishing them would put post-catalog
@@ -2189,7 +2643,12 @@ function* instantiateSharedLibrarySteps(
         const gotEntry = options.got.get(exportName);
         const replayEntry = localEntry
           ?? (globalVisibility && !alreadyDefined ? gotEntry : undefined);
-        if (replay && preparedActivation && replayEntry) {
+        if (
+          replay
+          && preparedActivation
+          && preparedActivation.replayImportState !== "resolved"
+          && replayEntry
+        ) {
           const savedIndex = requireWasmAddress(
             replayEntry.value as WasmAddress,
             ptrWidth,
@@ -2351,6 +2810,13 @@ function* instantiateSharedLibrarySteps(
     if (options.heapPointer && heapRollbackValue !== undefined) {
       options.heapPointer.value = heapRollbackValue;
     }
+    if (provisionalLibrary?.threadTls) {
+      // This Worker allocated the block itself, whatever the replay.
+      try {
+        options.deallocateMemory?.(provisionalLibrary.threadTls.base, provisionalLibrary.threadTls.size);
+      } catch { /* preserve cause */ }
+      provisionalLibrary.threadTls = undefined;
+    }
     for (const allocation of allocations.reverse()) {
       try {
         if (replay) {
@@ -2436,6 +2902,8 @@ export async function loadSharedLibrary(
   options: LoadSharedLibraryOptions,
   globalVisibility = true,
 ): Promise<LoadedSharedLibrary> {
+  wasmBytes = groupedSideModuleBytes(name, wasmBytes, options, false);
+  requireNativeDylinkMemory(options, name);
   validateLongjmpConfiguration(options);
   const existing = options.loadedLibraries.get(name);
   if (existing) {
@@ -2504,6 +2972,10 @@ function* loadSharedLibrarySyncSteps(
   LoadedSharedLibrary,
   DylinkForkLibraryState | undefined
 > {
+  wasmBytes = groupedSideModuleBytes(
+    name, wasmBytes, options, replay !== undefined || replayModules?.has(name) === true,
+  );
+  requireNativeDylinkMemory(options, name);
   validateLongjmpConfiguration(options);
   const existing = options.loadedLibraries.get(name);
   if (existing) {
@@ -2524,6 +2996,9 @@ function* loadSharedLibrarySyncSteps(
   if (!metadata) {
     throw new Error(`${name}: not a shared library (no dylink.0 section)`);
   }
+
+  const selected = options.guestModuleDependencies?.(name, metadata.neededDynlibs.length);
+  if (selected) metadata.neededDynlibs = selected;
 
   // Parent archive entries are emitted in dependency-first load order. A
   // child must replay each dependency with its own exact layout/activation
@@ -2864,6 +3339,8 @@ export class DynamicLinker {
         this.options.forgetMemoryAllocation?.(allocation);
       }
       lib.allocations = [];
+      // This Worker's own TLS block is no one else's to unmap.
+      this.releaseThreadTls(lib);
     }
     if (stale.length > 0) {
       this.rebuildRuntimeIndexes();
@@ -2885,6 +3362,7 @@ export class DynamicLinker {
           providerDependencies: archived.providerDependencies,
           allocations: archived.allocations,
           memoryOwnership,
+          threadLocalStorage: options.threadLocalStorage ?? "inherit",
         },
         archived.globalVisibility,
         false,
@@ -3332,6 +3810,80 @@ export class DynamicLinker {
     this.lastError = null;
   }
 
+  /** Unmap `lib`'s Worker-local TLS block, if it has one. */
+  private releaseThreadTls(lib: LoadedSharedLibrary): void {
+    const block = lib.threadTls;
+    if (!block) return;
+    lib.threadTls = undefined;
+    this.options.deallocateMemory?.(block.base, block.size, block.copied === true);
+  }
+
+  /**
+   * A fork child's instances replayed the archived TLS base (the loading
+   * thread's block), and the fork arena then restored each one's
+   * `__tls_base` as the forking thread had it. When the forking thread had
+   * its own block (`threadLocalStorage: "fresh"`), the child's only thread
+   * now uses that copied block: track it as this Worker's, so dlclose
+   * unmaps it, and relocate the module's thread-local exports to it, so a
+   * `dlsym` of a thread-local symbol names the forking thread's object
+   * (slice 7 round 5, C4). Run once, after the arena restore and before
+   * the child runs guest code.
+   */
+  adoptForkingThreadTls(): void {
+    for (const lib of this.options.loadedLibraries.values()) {
+      const archived = lib.tlsBase;
+      const tlsBaseExport = lib.instance.exports.__tls_base;
+      if (archived === undefined || lib.threadTls || !(tlsBaseExport instanceof WebAssembly.Global)) {
+        continue;
+      }
+      const live = Number(tlsBaseExport.value);
+      if (live === archived) continue;
+      const sizeExport = lib.instance.exports.__tls_size;
+      const alignExport = lib.instance.exports.__tls_align;
+      const tlsSize = sizeExport instanceof WebAssembly.Global ? Number(sizeExport.value) : 0;
+      const tlsAlign = alignExport instanceof WebAssembly.Global ? Number(alignExport.value) : 1;
+      if (
+        !Number.isSafeInteger(live) || live <= 0 || tlsSize <= 0
+        || live + tlsSize > processMemoryByteLength(this.options.memory)
+      ) {
+        throw new Error(`${lib.name}: fork child restored an invalid TLS base ${String(live)}`);
+      }
+      // The block is the mapping `allocateMemory(tlsSize, tlsAlign)` made on
+      // the forking thread: a fresh mmap is page aligned, so the aligned
+      // block starts the mapping, whose length was tlsSize + tlsAlign - 1.
+      lib.threadTls = { base: live, size: tlsSize + Math.max(tlsAlign, 1) - 1, copied: true };
+      for (const exportName of lib.metadata.tlsExports) {
+        const relocated = lib.exports[exportName];
+        if (!(relocated instanceof WebAssembly.Global)) continue;
+        const value = relocated.value as number | bigint;
+        lib.exports[exportName] = new WebAssembly.Global(
+          { value: typeof value === "bigint" ? "i64" : "i32", mutable: false },
+          typeof value === "bigint"
+            ? value - BigInt(archived) + BigInt(live)
+            : value - archived + live,
+        );
+      }
+    }
+  }
+
+  /**
+   * Unmap every Worker-local TLS block before this Worker's thread exits.
+   * The instances stay loaded (the Worker is retiring); a later call into
+   * one would read unmapped memory, so callers run this only on the way
+   * out of the thread. Answers the failures, which must not stop the exit.
+   */
+  releaseThreadLocalStorage(): unknown[] {
+    const failures: unknown[] = [];
+    for (const lib of this.options.loadedLibraries.values()) {
+      try {
+        this.releaseThreadTls(lib);
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    return failures;
+  }
+
   private requireForkLibraryIdentity(
     live: LoadedSharedLibrary,
     archived: DylinkForkLibraryState,
@@ -3576,6 +4128,47 @@ export class DynamicLinker {
 
   hasPendingDlopen(token: number): boolean {
     return this.pendingDlopens.has(token);
+  }
+
+  /** Complete a guest-selected mapping without creating a host dlopen handle. */
+  finishGuestMapping(token: number): LoadedSharedLibrary | undefined {
+    const transaction = this.pendingDlopens.get(token);
+    if (!transaction?.loaded || transaction.awaitingCompletion ||
+        !this.options.guestModuleBindings) {
+      return undefined;
+    }
+    this.pendingDlopens.delete(token);
+    return transaction.loaded;
+  }
+
+  /** A peer that missed earlier retirements still reserves the same slots. */
+  guestTableHighWater(floor = 0): number {
+    const table = this.options.table;
+    const length = tableLength(table);
+    if (floor > 0x7fff_ffff) throw new RangeError("guest module table floor exceeds the loader limit");
+    if (floor > length) growTable(table, floor - length);
+    return Math.max(length, floor);
+  }
+
+  /** Release only the module selected by the guest after finalization. */
+  retireGuestMapping(name: string): boolean {
+    const library = this.options.loadedLibraries.get(name);
+    if (!library || library.loadState !== "loaded" || this.libraryHandles.has(name))
+      return false;
+    for (const other of this.options.loadedLibraries.values()) {
+      if (other !== library && runtimeDependencyNames(other).has(name)) return false;
+    }
+    this.clearLibraryTableEntries(library);
+    this.options.loadedLibraries.delete(name);
+    library.unregisterForkActivation?.();
+    for (const allocation of [...(library.allocations ?? [])].reverse())
+      this.options.deallocateMemory?.(allocation.address, allocation.size);
+    library.allocations = [];
+    // This Worker's own TLS block for the module, as the handle-based
+    // dlclose releases it: the guest-owned loader retires through here.
+    this.releaseThreadTls(library);
+    this.rebuildDependencyBookkeeping();
+    return true;
   }
 
   /** Commit the fully initialized module closure and return its stable handle. */
@@ -3989,6 +4582,11 @@ export class DynamicLinker {
       }
     }
     lib.allocations = [];
+    try {
+      this.releaseThreadTls(lib);
+    } catch (error) {
+      releaseFailures.push(error);
+    }
     for (const dependency of runtimeDependencyNames(lib)) {
       const retains = this.dependencyRetainCounts.get(dependency)!;
       if (retains === 1) this.dependencyRetainCounts.delete(dependency);

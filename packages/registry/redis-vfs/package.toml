@@ -5,7 +5,7 @@ kernel_abi = 53
 depends_on = [
   "redis@7.2.5",
   "dinit@0.19.4",
-  "php@8.5.12",
+  "php@8.5.13",
   "phpcacheadmin-source@2.7.3",
 ]
 
@@ -26,6 +26,6 @@ script_path = "images/vfs/scripts/build-redis-vfs-image.sh"
 
 [[outputs]]
 name = "redis-vfs"
-wasm = "redis-vfs.vfs.zst"
+wasm = "redis-vfs.kandelo-disk"
 # This output is a VFS image, not a Wasm executable.
 fork_instrumentation = "disabled"

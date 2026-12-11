@@ -1,3 +1,5 @@
+import * as G from "../src/generated/program-extensions";
+import { GroupProcessAddressSpace, LinearProcessAddressSpace } from "../src/process-address-space";
 import { recordComparisonMemoryShape } from "../src/process-snapshot-comparator";
 import { describe, expect, it, vi } from "vitest";
 
@@ -12,10 +14,6 @@ import {
   createWasmPosixKernelTestHarness,
   WasmPosixKernel,
 } from "../src/kernel";
-import { QOP_GET_ERROR, QOP_FINISH, QOP_PROGRAM_JOURNAL_BARRIER, QOP_PROGRAM_JOURNAL, QOP_PROGRAM_CAPTURE } from "../src/webgl/ops";
-import {markRendererReset,rendererLost} from "../src/webgl/renderer-loss";
-import {NativeGlFault} from "../src/webgl/native-recovery";
-import {NativeContextReset} from "../src/webgl/native-batch";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 
 function hostileBytes(length: number, reportedLength = 1): Uint8Array {
@@ -1210,6 +1208,50 @@ describe("Rust-owned host import ranges", () => {
     expect(imports.env.host_getrandom(0, 1)).toBe(-14);
   });
 
+  function withEntropyProvider(provider: unknown, operation: () => void): void {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+    Object.defineProperty(globalThis, "crypto", { configurable: true, value: provider });
+    try { operation(); }
+    finally {
+      if (previous) Object.defineProperty(globalThis, "crypto", previous);
+      else Reflect.deleteProperty(globalThis, "crypto");
+    }
+  }
+
+  for (const width of [4, 8] as const) {
+    const pointer = width === 8 ? 4096n : 4096;
+    it.each([undefined, null, {}])(`refuses missing entropy without weak bytes (wasm${width})`, (provider) => {
+      const { kernel, memory } = kernelHarness({}, width);
+      const imports = kernel.testAuthority.buildImportObject(memory) as { env: Record<string, (...args: any[]) => any> };
+      const bytes = new Uint8Array(memory.buffer);
+      bytes.fill(0xa5, 4095, 4101);
+      const weakRandom = vi.spyOn(Math, "random").mockImplementation(() => { throw new Error("Weak entropy used"); });
+      try {
+        withEntropyProvider(provider, () => {
+          expect(imports.env.host_getrandom(pointer, 4)).toBe(-38);
+          expect(imports.env.host_getrandom(pointer, 0)).toBe(0);
+        });
+        expect(weakRandom).not.toHaveBeenCalled();
+        expect(Array.from(bytes.subarray(4095, 4101))).toEqual(Array(6).fill(0xa5));
+      } finally { weakRandom.mockRestore(); }
+    });
+
+    it(`preserves the destination when a provider mutates its private window then fails (wasm${width})`, () => {
+      const { kernel, memory } = kernelHarness({}, width);
+      const imports = kernel.testAuthority.buildImportObject(memory) as { env: Record<string, (...args: any[]) => any> };
+      const bytes = new Uint8Array(memory.buffer);
+      bytes.fill(0xa5, 4095, 4101);
+      const provider = {
+        getRandomValues(view: Uint8Array) {
+          view.fill(0x42);
+          throw Object.assign(new Error("Entropy source failed"), { errno: 5 });
+        },
+      };
+      withEntropyProvider(provider, () => expect(imports.env.host_getrandom(pointer, 4)).toBe(-5));
+      expect(Array.from(bytes.subarray(4095, 4101))).toEqual(Array(6).fill(0xa5));
+    });
+  }
+
   for (const pointerWidth of [4, 8] as const) {
     it(`bounds random backing allocations and returns a prefix (wasm${pointerWidth * 8})`, () => {
       const memory = new WebAssembly.Memory({ initial: 50, maximum: 50, shared: true });
@@ -1300,9 +1342,9 @@ describe("Rust-owned host import ranges", () => {
     const { kernel, memory } = kernelHarness({}, 4, {}, { getProcessMemory: () => processMemory });
     const imports = kernel.testAuthority.buildImportObject(memory) as { env: Record<string, (...args: any[]) => number> };
     new Uint8Array(processMemory.buffer).fill(0xa5);
-    expect(imports.env.host_proc_validate_range(7, 0n, 65536)).toBe(0);
+    expect(imports.env.host_proc_validate_range(7, 0n, 65536, 2)).toBe(0);
     for (const [address, length] of [[1n, 65536], [0xffffffffffffffffn, 1], [0n, 2147483647]] as const) {
-      expect(imports.env.host_proc_validate_range(7, address, length)).toBe(-14);
+      expect(imports.env.host_proc_validate_range(7, address, length, 2)).toBe(-14);
     }
     expect(new Uint8Array(processMemory.buffer)).toEqual(new Uint8Array(65536).fill(0xa5));
   });
@@ -1495,79 +1537,10 @@ describe("Rust-owned host import ranges", () => {
       imports.env.host_bind_framebuffer(7, invalid, 4096n, 1, 1, 4, 0)
     ).toThrow(/representable|safe/i);
     expect(kernel.framebuffers.get(7)).toBeUndefined();
-    expect(imports.env.host_gbm_bo_create(
-      7,
-      1,
-      invalid,
-      1,
-      1,
-      4,
-    )).toBe(-75);
-    expect(() => imports.env.host_gl_bind(7, invalid, 4096n))
-      .toThrow(/representable|safe/i);
-    expect(kernel.gl.get(7)).toBeUndefined();
-  });
-
-  it("reports a host BO allocation failure without publishing an entry", () => {
-    const { kernel, memory } = fullKernelHarness();
-    const create = vi.spyOn(kernel.bos, "create").mockImplementation(() => {
-      throw new RangeError("allocation failed");
-    });
-    const imports = kernel.testAuthority.buildImportObject(memory) as {
-      env: Record<string, (...args: any[]) => any>;
-    };
-
-    expect(imports.env.host_gbm_bo_create(7, 1, 4096n, 1, 1, 4))
-      .toBe(-12);
-    expect(create).toHaveBeenCalledTimes(1);
-    expect(kernel.bos.get(7, 1)).toBeUndefined();
-  });
-
-  it("preflights GL output before executing a query", () => {
-    const { kernel, memory } = fullKernelHarness();
-    kernel.gl.bind({ pid: 7, cmdbufAddr: 4096, cmdbufLen: 4096 });
-    const getError = vi.fn().mockReturnValue(0);
-    kernel.gl.get(7)!.errors.push(0x501);
-    kernel.gl.get(7)!.gl = new Proxy({ getError }, {
-      get(target, name) {
-        if (name === "getError") return target.getError;
-        if (name === "createVertexArray") return () => ({});
-        return () => {};
-      },
-    }) as unknown as WebGL2RenderingContext;
-    const imports = kernel.testAuthority.buildImportObject(memory) as {
-      env: Record<string, (...args: any[]) => any>;
-    };
-
-    expect(imports.env.host_gl_query(
-      7,
-      QOP_GET_ERROR,
-      0,
-      0,
-      memory.buffer.byteLength - 2,
-      4,
-    )).toBe(-14);
-    expect(getError).not.toHaveBeenCalled();
-
-    expect(imports.env.host_gl_query(
-      7,
-      QOP_GET_ERROR,
-      0,
-      0,
-      memory.buffer.byteLength - 4,
-      4,
-    )).toBe(4);
-    expect(getError).toHaveBeenCalledTimes(1);
-    expect(
-      new DataView(memory.buffer).getUint32(
-        memory.buffer.byteLength - 4,
-        true,
-      ),
-    ).toBe(0x501);
   });
 
   it.each([4, 8] as const)(
-    "writes the generated KMS mode size at the exact wasm%d memory boundary",
+    "writes a lent destination at the exact wasm%d memory boundary",
     (pointerWidth) => {
     const { kernel, memory } = fullKernelHarness({}, {}, pointerWidth);
     const imports = kernel.testAuthority.buildImportObject(memory) as {
@@ -1578,9 +1551,11 @@ describe("Rust-owned host import ranges", () => {
     const pointer = (value: number): number | bigint =>
       pointerWidth === 4 ? value : BigInt(value);
 
-    expect(() =>
-      imports.env.host_kms_mode_info(1, pointer(exactPointer))
-    ).not.toThrow();
+    // host_getrandom: a lent-destination import with no display or
+    // filesystem state (the KMS mode import it replaced moved into Rust).
+    expect(
+      imports.env.host_getrandom(pointer(exactPointer), STRUCT_SIZE_WPK_DRM_MODE_MODEINFO),
+    ).toBe(STRUCT_SIZE_WPK_DRM_MODE_MODEINFO);
     expect(
       new Uint8Array(
         memory.buffer,
@@ -1588,9 +1563,13 @@ describe("Rust-owned host import ranges", () => {
         STRUCT_SIZE_WPK_DRM_MODE_MODEINFO,
       ).some((byte) => byte !== 0),
     ).toBe(true);
-    expect(() =>
-      imports.env.host_kms_mode_info(1, pointer(exactPointer + 1))
-    ).toThrow(/outside|range/i);
+    let outside: unknown;
+    try {
+      outside = imports.env.host_getrandom(pointer(exactPointer + 1), STRUCT_SIZE_WPK_DRM_MODE_MODEINFO);
+    } catch (error) {
+      outside = error;
+    }
+    expect(outside instanceof Error ? /outside|range/i.test(outside.message) : (outside as number) < 0).toBe(true);
     },
   );
 
@@ -1607,9 +1586,9 @@ describe("Rust-owned host import ranges", () => {
     const signedImportPointer = unsignedPointer | 0;
 
     expect(signedImportPointer).toBeLessThan(0);
-    expect(() =>
-      imports.env.host_kms_mode_info(1, signedImportPointer)
-    ).not.toThrow();
+    expect(
+      imports.env.host_getrandom(signedImportPointer, STRUCT_SIZE_WPK_DRM_MODE_MODEINFO),
+    ).toBe(STRUCT_SIZE_WPK_DRM_MODE_MODEINFO);
     expect(
       new Uint8Array(
         highMemory.buffer,
@@ -1620,228 +1599,197 @@ describe("Rust-owned host import ranges", () => {
   });
 });
 
-it("GL queries select the caller's state even without a command submission", () => {
-  const { kernel, memory } = fullKernelHarness();
-  let clearColor = [0,0,0,0];
-  const gl = new Proxy({}, {
-    get(_target, key) {
-      if (key === "clearColor") return (...value: number[]) => { clearColor = value; };
-      if (key === "getParameter") return () => clearColor;
-      if (key === "getError") return () => 0;
-      if (key === "createVertexArray") return () => ({});
-      return () => {};
-    },
-  }) as WebGL2RenderingContext;
-  for (const [pid, value] of [[7,[0.125,0.25,0.375,1]], [8,[0.5,0.625,0.75,1]]] as const) {
-    kernel.gl.bind({ pid, cmdbufAddr: 4096, cmdbufLen: 4096 });
-    const binding = kernel.gl.get(pid)!;
-    binding.gl = gl;
-    binding.shadow.clearColor = [...value];
+describe("explicit grouped process byte imports", () => {
+  it.each([4, 8] as const)("keeps native copy, comparison and wait publication with an explicit source at width %i", width => {
+    const process = new WebAssembly.Memory({ initial: 2, maximum: 3, shared: true });
+    recordComparisonMemoryShape(process, 4, true, 3);
+    const legacy = vi.fn(() => { throw new Error("Legacy lookup must not run"); });
+    const changed = vi.fn();
+    const callbacks = {
+      getProcessMemory: legacy,
+      getProcessAddressSpace(pid: number) {
+        expect(this).toBe(callbacks);
+        return pid === 7 ? process : undefined;
+      },
+      onProcessMemoryChanged: changed,
+    };
+    const { kernel, memory } = kernelHarness({}, width, {}, callbacks);
+    const { env } = kernel.testAuthority.buildImportObject(memory) as { env: Record<string, (...args: any[]) => any> };
+    const ptr = (value: number) => width === 8 ? BigInt(value) : value;
+    new Uint8Array(memory.buffer, 4096, 4).set([11, 22, 33, 44]);
+    expect(env.host_proc_write_bytes(7, 65534n, ptr(4096), 4)).toBe(0);
+    expect([...new Uint8Array(process.buffer, 65534, 4)]).toEqual([11, 22, 33, 44]);
+    expect(env.host_proc_read_bytes(7, 65534n, ptr(8192), 4)).toBe(0);
+    expect([...new Uint8Array(memory.buffer, 8192, 4)]).toEqual([11, 22, 33, 44]);
+    // An explicit native source must still reach the fixed read-only Wasm
+    // comparator, rather than turn every comparison into an owned-read retry.
+    expect(env.host_proc_compare_bytes(7, 65534n, ptr(4096), 4)).toBe(0);
+    new Uint8Array(process.buffer)[65535] ^= 1;
+    expect(env.host_proc_compare_bytes(7, 65534n, ptr(4096), 4)).toBe(1);
+    expect(env.host_publish_wait_completion(7, 64n, -99n, 4)).toBe(0);
+    const result = new DataView(process.buffer);
+    expect(result.getBigInt64(64 + 56, true)).toBe(-99n);
+    expect(result.getUint32(64 + 64, true)).toBe(4);
+    expect(Atomics.load(new Int32Array(process.buffer), 64 / 4)).toBe(2);
+    expect(changed).toHaveBeenCalledTimes(2);
+    expect(env.host_publish_wait_completion(8, 64n, 1n, 0)).toBe(-3);
+    expect(env.host_proc_read_bytes(8, 0n, ptr(8192), 4)).toBe(-14);
+    expect(env.host_proc_write_bytes(8, 0n, ptr(4096), 4)).toBe(-14);
+    expect(env.host_proc_compare_bytes(8, 0n, ptr(4096), 4)).toBe(-14);
+    expect(env.host_proc_validate_range(7, 0n, 2 * 65536, 2)).toBe(0);
+    expect(env.host_proc_validate_range(8, 0n, 0, 2)).toBe(-14);
+    expect(legacy).not.toHaveBeenCalled();
+  });
+  it.each([false, true])("refuses absent or failed explicit custody without falling back (throw=%s)", throws => {
+    const decoy = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
+    new Uint8Array(decoy.buffer).fill(0xa5);
+    const legacy = vi.fn(() => decoy);
+    const { kernel, memory } = kernelHarness({}, 4, {}, {
+      getProcessMemory: legacy,
+      getProcessAddressSpace: () => { if (throws) throw new RangeError('retired'); return undefined; },
+    });
+    const { env } = kernel.testAuthority.buildImportObject(memory) as { env: Record<string, (...args: any[]) => any> };
+    for (const name of ['host_proc_write_bytes', 'host_proc_read_bytes', 'host_proc_compare_bytes']) {
+      expect(env[name](7, 0n, 4096, 4)).toBe(-14);
+    }
+    expect(env.host_proc_validate_range(7, 0n, 4, 2)).toBe(-14);
+    expect(legacy).not.toHaveBeenCalled();
+    expect([...new Uint8Array(decoy.buffer, 0, 4)]).toEqual([0xa5, 0xa5, 0xa5, 0xa5]);
+  });
+  function grouped(onHostFault?: (fault: Error) => void) {
+    const process = new WebAssembly.Memory({ initial: 8, maximum: 8, shared: true });
+    const words = new Uint32Array(process.buffer), root = 65536, pte = root / 4 + 16;
+    words[root / 4] = 2; words[pte] = 4 * 65536 | 3; words[pte + 1] = 6 * 65536 | 3;
+    const access = new GroupProcessAddressSpace({ memory: process, root, maximumPages: 16, assertLive: () => {} });
+    const { kernel, memory } = kernelHarness({}, 4, {}, { getProcessAddressSpace: () => access, onHostFault });
+    const imports = kernel.testAuthority.buildImportObject(memory) as { env: Record<string, (...args: any[]) => any> };
+    return { process, words, pte, access, kernelMemory: memory, env: imports.env };
   }
-  const imports = kernel.testAuthority.buildImportObject(memory) as {
-    env: Record<string, (...args: any[]) => any>;
-  };
-  const bytes = new DataView(memory.buffer);
-  bytes.setUint32(4096, 0x0c22, true); // GL_COLOR_CLEAR_VALUE
-  for (const pid of [7,8,7]) {
-    expect(imports.env.host_gl_query(pid, 4, 4096, 4, 8192, 16)).toBe(16);
-    expect([...new Float32Array(memory.buffer,8192,4)])
-      .toEqual(pid === 7 ? [0.125,0.25,0.375,1] : [0.5,0.625,0.75,1]);
-  }
-});
-
-it.each([4,8] as const)("completion queries preflight before native work at wasm%d widths", (width) => {
-  const {kernel,memory} = fullKernelHarness({}, {}, width);
-  const native = vi.fn();
-  kernel.gl.bind({pid:7,cmdbufAddr:4096,cmdbufLen:4096});
-  kernel.gl.get(7)!.gl = new Proxy({}, {get() { return native; }}) as WebGL2RenderingContext;
-  const imports = kernel.testAuthority.buildImportObject(memory) as {env:Record<string,(...args:any[])=>any>};
-  const ptr = (value:number) => width === 8 ? BigInt(value) : value;
-  const output = new Uint8Array(memory.buffer,8192,4); output.fill(0xa5);
-  expect(imports.env.host_gl_query(7,QOP_FINISH,ptr(4096),ptr(4),ptr(0),ptr(0))).toBe(-22);
-  expect(imports.env.host_gl_query(7,QOP_FINISH,ptr(0),ptr(0),ptr(8192),ptr(4))).toBe(-22);
-  expect([...output]).toEqual([0xa5,0xa5,0xa5,0xa5]);
-  expect(native).not.toHaveBeenCalled();
-});
-
-it.each([4,8] as const)("capture queries reserve custody only after the full wasm%d destination preflight",(width)=>{
-  const {kernel,memory}=fullKernelHarness({}, {}, width);
-  kernel.gl.bind({pid:7,sessionId:0,cmdbufAddr:4096,cmdbufLen:4096});
-  const b=kernel.gl.get(7,0)!,program={};b.contextId=21;b.programs.set(20,program);b.programShaders.set(20,new Set());
-  b.gl=new Proxy({getError:()=>0,isContextLost:()=>false,getParameter:()=>null,getProgramParameter:()=>true},
-    {get:(o,k)=>Reflect.get(o,k)??(()=>null)}) as unknown as WebGL2RenderingContext;
-  const retained=vi.spyOn(kernel.gl,"retainContextExecution");
-  const imports=kernel.testAuthority.buildImportObject(memory) as {env:Record<string,(...args:any[])=>any>};
-  const ptr=(n:number)=>width===8?BigInt(n):n;
-  new Uint32Array(memory.buffer,4096,2).set([1,20]);
-  expect(imports.env.host_gl_query(7,QOP_PROGRAM_CAPTURE,ptr(4096),ptr(8),ptr(memory.buffer.byteLength-2),ptr(16),0)).toBe(-14);
-  expect(retained).not.toHaveBeenCalled();expect(b.programQueryPins.size).toBe(0);
-  expect(imports.env.host_gl_query(7,QOP_PROGRAM_CAPTURE,ptr(4096),ptr(8),ptr(8192),ptr(16),0)).toBe(16);
-  expect([...new Uint32Array(memory.buffer,8192,4)]).toEqual([0,1,1,0x47514c33]);
-  expect(retained).toHaveBeenCalledTimes(1);expect(b.programQueryPins.get(program)).toBe(1);
-  new Uint32Array(memory.buffer,4096,2).set([3,1]);
-  expect(imports.env.host_gl_query(7,QOP_PROGRAM_CAPTURE,ptr(4096),ptr(8),ptr(8192),ptr(16),0)).toBe(16);
-  expect([...new Uint32Array(memory.buffer,8192,4)]).toEqual([0,1,0,0x47514c33]);
-  expect(retained).toHaveBeenCalledTimes(1);expect(b.programQueryPins.size).toBe(0);
-  kernel.gl.destroyContext(7,0);
-});
-
-it.each([4,8] as const)("capture reservation OOM remains ordinary and leaves the wasm%d context alive",(width)=>{
-  const {kernel,memory}=fullKernelHarness({}, {}, width);
-  kernel.gl.bind({pid:7,sessionId:0,cmdbufAddr:4096,cmdbufLen:4096});
-  const b=kernel.gl.get(7,0)!;b.contextId=21;b.programs.set(20,{});
-  b.gl=new Proxy({getError:()=>0,isContextLost:()=>false,getParameter:()=>null,getProgramParameter:()=>true},
-    {get:(o,k)=>Reflect.get(o,k)??(()=>null)}) as unknown as WebGL2RenderingContext;
-  vi.spyOn(kernel.gl,"retainContextExecution").mockReturnValue(null);
-  const imports=kernel.testAuthority.buildImportObject(memory) as {env:Record<string,(...args:any[])=>any>};
-  const ptr=(n:number)=>width===8?BigInt(n):n;
-  new Uint32Array(memory.buffer,4096,2).set([1,20]);
-  expect(imports.env.host_gl_query(7,QOP_PROGRAM_CAPTURE,ptr(4096),ptr(8),ptr(8192),ptr(16),0)).toBe(16);
-  expect([...new Uint32Array(memory.buffer,8192,4)]).toEqual([1,0,0,0x47514c33]);
-  expect(b.errors).toContain(0x505);expect(b.contextId).toBe(21);expect(b.currentProgram).toBeNull();
-  expect(b.programQueryPins.size).toBe(0);kernel.gl.destroyContext(7,0);
-});
-
-it.each([4,8] as const)("journal controls preflight before custody at wasm%d width and keep recovery native-free",(width)=>{
- const {kernel,memory}=fullKernelHarness({}, {}, width);
- kernel.gl.bind({pid:7,sessionId:0,cmdbufAddr:4096,cmdbufLen:4096});
- const b=kernel.gl.get(7,0)!;b.contextId=21;
- b.gl=new Proxy({getError:()=>0,isContextLost:()=>false,getParameter:()=>null},
-   {get:(o,k)=>Reflect.get(o,k)??(()=>null)}) as unknown as WebGL2RenderingContext;
- const retained=vi.spyOn(kernel.gl,"retainContextExecution");
- const imports=kernel.testAuthority.buildImportObject(memory) as {env:Record<string,(...args:any[])=>any>};
- const ptr=(n:number)=>width===8?BigInt(n):n;
- new Uint32Array(memory.buffer,4096,3).set([1,1,4]);
- expect(imports.env.host_gl_query(7,QOP_PROGRAM_JOURNAL,ptr(4096),ptr(12),ptr(memory.buffer.byteLength-2),ptr(48),0)).toBe(-14);
- expect(retained).not.toHaveBeenCalled();expect(b.programJournal).toBeUndefined();
- expect(imports.env.host_gl_query(7,QOP_PROGRAM_JOURNAL,ptr(4096),ptr(12),ptr(8192),ptr(48),0)).toBe(48);
- expect([...new Uint32Array(memory.buffer,8192,12)]).toEqual([0,1,1,1,4,0,0,0,0,0,0,0x47514c33]);
- expect(retained).toHaveBeenCalledTimes(1);
- const native=vi.spyOn(b.gl!,"getError").mockImplementation(()=>{throw new Error("read-only native drain");});
- const restore=vi.spyOn(kernel.gl.cpuImages,"prepare");
- new Uint32Array(memory.buffer,4096,1).set([6]);
- expect(imports.env.host_gl_query(7,QOP_PROGRAM_JOURNAL,ptr(4096),ptr(4),ptr(8192),ptr(48),0)).toBe(48);
- expect(retained).toHaveBeenCalledTimes(1);expect(native).not.toHaveBeenCalled();expect(restore).not.toHaveBeenCalled();
- expect(b.programJournalControl.receipt.buffer).not.toBe(memory.buffer);
- native.mockRestore();restore.mockRestore();kernel.gl.destroyContext(7,0);
-});
-
-it.each([4,8] as const)("journal metadata preserves partial uploads and older flags through the wasm%d import",width=>{
- const {kernel,memory}=fullKernelHarness({}, {}, width);
- kernel.gl.bind({pid:7,sessionId:0,cmdbufAddr:4096,cmdbufLen:4096});
- const b=kernel.gl.get(7,0)!;b.contextId=21;
- b.gl=new Proxy({getError:()=>0,isContextLost:()=>false,getParameter:()=>null},
-   {get:(o,k)=>Reflect.get(o,k)??(()=>null)}) as unknown as WebGL2RenderingContext;
- const imports=kernel.testAuthority.buildImportObject(memory) as {env:Record<string,(...args:any[])=>any>};
- const ptr=(n:number)=>width===8?BigInt(n):n;
- const upload={} as NonNullable<typeof b.uniformUpload>,compressed={} as NonNullable<typeof b.compressedUpload>;
- b.uniformUpload=upload;b.compressedUpload=compressed;b.errors=[0x500];
- const query=(words:number[],out=8192)=>{
-  new Uint32Array(memory.buffer,4096,words.length).set(words);
-  return imports.env.host_gl_query(7,QOP_PROGRAM_JOURNAL,ptr(4096),ptr(words.length*4),ptr(out),ptr(48),0);
- };
- expect(query([6])).toBe(48);
- expect(query([1,1,4],memory.buffer.byteLength-2)).toBe(-14);
- expect(b.uniformUpload).toBe(upload);expect(b.compressedUpload).toBe(compressed);expect(b.errors).toEqual([0x500]);
- expect(query([6,123])).toBe(-22);
- expect(b.uniformUpload).toBe(upload);expect(b.errors).toEqual([0x500]);
- const native=vi.spyOn(b.gl,"getError").mockImplementation(()=>{throw new Error("metadata read sampled native errors");});
- try{expect(query([6])).toBe(48);expect(query([7,123])).toBe(48);expect(native).not.toHaveBeenCalled();}
- finally{native.mockRestore();}
- expect(query([1,1,4])).toBe(48);
- expect(b.uniformUpload).toBe(upload);expect(b.compressedUpload).toBe(compressed);expect(b.errors).toEqual([0x500]);
- markRendererReset(b);
- const lostNative=vi.spyOn(b.gl,"getError").mockImplementation(()=>{throw new Error("reset recovery sampled native errors");});
- try{expect(query([6])).toBe(48);expect(query([7,1])).toBe(48);expect(lostNative).not.toHaveBeenCalled();}
- finally{lostNative.mockRestore();}
- expect(rendererLost(b)).toBe(true);expect(b.uniformUpload).toBe(upload);expect(b.compressedUpload).toBe(compressed);
- b.uniformUpload=null;b.compressedUpload=null;kernel.gl.destroyContext(7,0);
-});
-
-it.each([4,8] as const)("ordinary query destination preflight precedes upload interruption at wasm%d width",width=>{
- const {kernel,memory}=fullKernelHarness({}, {}, width);
- kernel.gl.bind({pid:7,sessionId:0,cmdbufAddr:4096,cmdbufLen:4096});
- const b=kernel.gl.get(7,0)!;b.contextId=21;
- const finish=vi.fn();
- b.gl=new Proxy({getError:()=>0,isContextLost:()=>false,getParameter:()=>null,finish},
-   {get:(o,k)=>Reflect.get(o,k)??(()=>null)}) as unknown as WebGL2RenderingContext;
- const imports=kernel.testAuthority.buildImportObject(memory) as {env:Record<string,(...args:any[])=>any>};
- const ptr=(n:number)=>width===8?BigInt(n):n,upload={} as NonNullable<typeof b.uniformUpload>;
- b.uniformUpload=upload;b.errors=[0x500];
- expect(imports.env.host_gl_query(7,QOP_GET_ERROR,ptr(0),ptr(0),ptr(memory.buffer.byteLength-2),ptr(4),0)).toBe(-14);
- expect(b.uniformUpload).toBe(upload);expect(b.errors).toEqual([0x500]);
- expect(imports.env.host_gl_query(7,QOP_FINISH,ptr(0),ptr(0),ptr(0),ptr(0),0)).toBe(-5);
- expect(b.uniformUpload).toBeNull();expect(b.errors).toEqual([0x500,0x502]);expect(finish).not.toHaveBeenCalled();
- kernel.gl.destroyContext(7,0);
-});
-
-it.each([4,8] as const)("lifecycle journal import confines metadata and preserves transfers at wasm%d width",width=>{
- const {kernel,memory}=fullKernelHarness({}, {}, width);
- kernel.gl.bind({pid:7,sessionId:0,cmdbufAddr:4096,cmdbufLen:4096});
- const b=kernel.gl.get(7,0)!;b.contextId=21;
- b.gl=new Proxy({getError:()=>0,isContextLost:()=>false,getParameter:()=>null},
-   {get:(o,k)=>Reflect.get(o,k)??(()=>null)}) as unknown as WebGL2RenderingContext;
- const imports=kernel.testAuthority.buildImportObject(memory) as {env:Record<string,(...args:any[])=>any>};
- const ptr=(n:number)=>width===8?BigInt(n):n;
- const query=(op:number,words:number[],out=8192)=>{
-  new Uint32Array(memory.buffer,4096,words.length).set(words);
-  return imports.env.host_gl_query(7,op,ptr(4096),ptr(words.length*4),ptr(out),ptr(48),0);
- };
- expect(query(QOP_PROGRAM_JOURNAL,[1,1,4])).toBe(48);
- const journal=b.programJournal!,execute=vi.spyOn(journal,"execute"),retain=vi.spyOn(kernel.gl,"retainContextExecution");
- const upload={} as NonNullable<typeof b.uniformUpload>;b.uniformUpload=upload;b.errors=[0x500];
- const native=vi.spyOn(b.gl,"getError").mockImplementation(()=>{throw new Error("lifecycle read native drain");});
- try {
-  expect(query(QOP_PROGRAM_JOURNAL_BARRIER,[6],memory.buffer.byteLength-2)).toBe(-14);
-  for(const words of [[1,2,4],[2,2,1],[4,2,1,1],[5,2]])expect(query(QOP_PROGRAM_JOURNAL_BARRIER,words)).toBe(-22);
-  expect(query(QOP_PROGRAM_JOURNAL_BARRIER,[6])).toBe(48);
-  expect(query(QOP_PROGRAM_JOURNAL_BARRIER,[7,journal.id])).toBe(48);expect(native).not.toHaveBeenCalled();
- }finally{native.mockRestore();}
- expect(query(QOP_PROGRAM_JOURNAL_BARRIER,[3,2,1,journal.id,0,1,0,1,0,0,0])).toBe(48);
- expect(execute).not.toHaveBeenCalled();expect(retain).not.toHaveBeenCalled();
- expect(b.uniformUpload).toBe(upload);expect(b.errors).toEqual([0x500]);
- markRendererReset(b);
- const lostNative=vi.spyOn(b.gl,"getError").mockImplementation(()=>{throw new Error("lifecycle recovery sampled lost renderer");});
- try {
-  expect(query(QOP_PROGRAM_JOURNAL_BARRIER,[6])).toBe(48);
-  expect(query(QOP_PROGRAM_JOURNAL_BARRIER,[7,journal.id])).toBe(48);
-  expect(query(QOP_PROGRAM_JOURNAL_BARRIER,[3,3,1,journal.id,1,2,0,2,0,0,0])).toBe(-19);
-  expect(b.programJournalControl.receipt[1]).toBe(2);expect(lostNative).not.toHaveBeenCalled();
- }finally{lostNative.mockRestore();}
- expect(rendererLost(b)).toBe(true);expect(b.uniformUpload).toBe(upload);
- b.uniformUpload=null;kernel.gl.destroyContext(7,0);
-});
-
-for(const kind of ["unexpected","reset"] as const)it.each([4,8] as const)(`journal ${kind} failure preserves the host fault policy at wasm%d width`,width=>{
- const onHostFault=vi.fn(),{kernel,memory}=fullKernelHarness({}, {onHostFault}, width);
- kernel.gl.bind({pid:7,sessionId:0,cmdbufAddr:4096,cmdbufLen:4096});
- const b=kernel.gl.get(7,0)!;b.contextId=21;
- b.gl=new Proxy({getError:()=>0,isContextLost:()=>false,getParameter:()=>null},
-  {get:(o,k)=>Reflect.get(o,k)??(()=>null)}) as unknown as WebGL2RenderingContext;
- const imports=kernel.testAuthority.buildImportObject(memory) as {env:Record<string,(...args:any[])=>any>};
- const ptr=(n:number)=>width===8?BigInt(n):n;
- const query=(words:number[])=>{
-  new Uint32Array(memory.buffer,4096,words.length).set(words);
-  return imports.env.host_gl_query(7,QOP_PROGRAM_JOURNAL,ptr(4096),ptr(words.length*4),ptr(8192),ptr(48),0);
- };
- expect(query([1,1,4])).toBe(48);
- const journal=b.programJournal!,original=journal.publish.bind(journal);
- const cause=kind==="reset"?new NativeContextReset("controlled import reset"):new Error("controlled import publication failure");
- const publish=vi.spyOn(journal,"publish").mockImplementation((...args)=>{
-  expect(original(...args)).toBe(true);
-  if(kind==="reset")markRendererReset(b);
-  throw cause;
- });
- new Uint8Array(memory.buffer,8192,48).fill(0xa5);
- try{
-  const mutation=()=>query([3,2,2,journal.id,0,1,0,1,0,0,0,journal.id,1,2,0,2,0,0,0]);
-  if(kind==="unexpected"){
-   let thrown:unknown;try{mutation();}catch(error){thrown=error;}
-   expect(thrown).toBeInstanceOf(NativeGlFault);expect(onHostFault).toHaveBeenCalledExactlyOnceWith(thrown);
-   expect((thrown as Error).cause).toBe(cause);
-  }else{expect(mutation()).toBe(-19);expect(onHostFault).not.toHaveBeenCalled();expect(rendererLost(b)).toBe(true);}
-  expect([...new Uint8Array(memory.buffer,8192,48)]).toEqual(new Array(48).fill(0xa5));
-  expect(b.programJournalControl.receipt.slice(0,3)).toEqual(new Uint32Array([2,2,3]));
-  expect(journal.publishedTicket).toBe(1);expect(publish).toHaveBeenCalledTimes(1);
- }finally{publish.mockRestore();kernel.gl.destroyContext(7,0);}
+  it("preserves direct completion for an explicit linear address-space adapter", () => {
+    const process=new WebAssembly.Memory({initial:2,maximum:2,shared:true});
+    const source=new LinearProcessAddressSpace(process);
+    const {kernel,memory}=kernelHarness({},4,{}, {getProcessAddressSpace:()=>source});
+    const {env}=kernel.testAuthority.buildImportObject(memory) as {env:Record<string,(...args:any[])=>any>};
+    expect(env.host_publish_wait_completion(7,64n,23n,0)).toBe(0);
+    const view=new DataView(process.buffer);
+    expect(view.getBigInt64(64+56,true)).toBe(23n);
+    expect(view.getUint32(64+64,true)).toBe(0);
+    expect(source.atomicLoadI32(64)).toBe(2);
+  });
+  it("refuses direct grouped publication with or without participant Q contention", () => {
+    const {access,env,process}=grouped();
+    const words=new Int32Array(process.buffer);
+    const channel=65536-60,q=G.MEMORY_GROUP_WAIT_HEADER / 4;
+    access.fillBytes(channel,128,0xa5);
+    const before=access.readBytes(channel,128);
+    const wait=vi.spyOn(Atomics,'wait').mockImplementation(()=>{throw Error('Direct kernel completion must not block on Q');});
+    Atomics.store(words,q,1);
+    try {
+      // The existing Rust caller treats a nonzero import return as NOT
+      // published and queues the result for the actual Rust completion owner.
+      const result=env.host_publish_wait_completion(7,BigInt(channel),23n,0);
+      expect(wait).not.toHaveBeenCalled();
+      expect(result).toBe(-3);
+      expect(access.readBytes(channel,128)).toEqual(before);
+      expect(Atomics.load(words,q)).toBe(1);
+      Atomics.store(words,q,0);
+      expect(env.host_publish_wait_completion(7,BigInt(channel),23n,0)).toBe(-3);
+      expect(access.readBytes(channel,128)).toEqual(before);
+    } finally {Atomics.store(words,q,0);Atomics.notify(words,q);wait.mockRestore();}
+  });
+  it("leaves scattered virtual channel pages untouched by the ordinary-only import", () => {
+    const { access, env } = grouped();
+    const channel = 65536 - 60;
+    access.fillBytes(channel, 68, 0xa5);
+    expect(env.host_publish_wait_completion(7, BigInt(channel), -23n, 4)).toBe(-3);
+    expect([...access.readBytes(channel, 68)]).toEqual(new Array(68).fill(0xa5));
+  });
+  it("validates the exact virtual extent without copying or using physical capacity", () => {
+    const { access, env } = grouped();
+    const read = vi.spyOn(access, "readBytes"), write = vi.spyOn(access, "writeBytes");
+    expect(env.host_proc_validate_range(7, 0n, 2 * 65536, 2)).toBe(0);
+    expect(env.host_proc_validate_range(7, 2n * 65536n, 0, 2)).toBe(0);
+    for (const [address, length] of [[2n * 65536n, 1], [0n, 8 * 65536],
+      [-1n, 0], [(1n << 32n), 1]] as const) {
+      expect(env.host_proc_validate_range(7, address, length, 2)).toBe(-14);
+    }
+    expect(read).not.toHaveBeenCalled(); expect(write).not.toHaveBeenCalled();
+    access.detachHostAccess();
+    expect(env.host_proc_validate_range(7, 0n, 0, 2)).toBe(-14);
+  });
+  it("preflights the requested access across every mapped page before an I/O effect", () => {
+    const { access, env, words, pte, process } = grouped();
+    const read = vi.spyOn(access, "readBytes"), write = vi.spyOn(access, "writeBytes");
+    new Uint8Array(process.buffer, 4 * 65536, 65536).fill(0xa5);
+    words[pte] = 4 * 65536 | 1; // readable source, unwritable destination
+    expect(env.host_proc_validate_range(7, 0n, 4, 1)).toBe(0);
+    expect(env.host_proc_validate_range(7, 0n, 4, 2)).toBe(-14);
+    words[pte] = 4 * 65536 | 2; // writable destination need not be readable
+    expect(env.host_proc_validate_range(7, 0n, 4, 2)).toBe(0);
+    expect(env.host_proc_validate_range(7, 0n, 4, 1)).toBe(-14);
+    words[pte] = 4 * 65536 | 3;
+    for (const denied of [0, 6 * 65536, 6 * 65536 | 1]) {
+      words[pte + 1] = denied;
+      expect(env.host_proc_validate_range(7, 65534n, 4, 2)).toBe(-14);
+    }
+    for (const invalid of [0, 3, -1, 8, undefined]) {
+      expect(env.host_proc_validate_range(7, 0n, 4, invalid)).toBe(-22);
+    }
+    expect(read).not.toHaveBeenCalled(); expect(write).not.toHaveBeenCalled();
+    expect(new Uint8Array(process.buffer, 4 * 65536, 4)).toEqual(new Uint8Array(4).fill(0xa5));
+  });
+  it("refuses completion before changing an inaccessible status or result", () => {
+    const { access, words, pte, env } = grouped();
+    const channel = 65536 - 4;
+    access.fillBytes(channel, 68, 0xa5);
+    words[pte] = 4 * 65536 | 1;
+    expect(env.host_publish_wait_completion(7, BigInt(channel), 1n, 0)).toBe(-3);
+    expect([...access.readBytes(channel, 68)]).toEqual(new Array(68).fill(0xa5));
+    words[pte] = 4 * 65536 | 3;
+    expect(env.host_publish_wait_completion(7, (1n << 32n) + BigInt(channel), 1n, 0)).toBe(-3);
+  });
+  it("refuses direct publication without interpreting a grouped wait queue", () => {
+    const onHostFault = vi.fn(), { access, words, env } = grouped(onHostFault);
+    const q = 4112 / 4, node = 8192;
+    words[q + 1] = node; words[q + 2] = node; words[q + 4] = 1;
+    words[node / 4] = 1; words[node / 4 + 1] = node;
+    expect(env.host_publish_wait_completion(7, 0n, 1n, 0)).toBe(-3);
+    expect(onHostFault).not.toHaveBeenCalled(); expect(access.atomicLoadI32(0)).toBe(0);
+    expect([words[q + 1], words[q + 2], words[q + 4], words[node / 4], words[node / 4 + 1]])
+      .toEqual([node, node, 1, 1, node]);
+  });
+  it("copies scattered virtual bytes through the authenticated kernel destination", () => {
+    const { access, kernelMemory, env } = grouped();
+    new Uint8Array(kernelMemory.buffer, 4096, 4).set([1, 2, 3, 4]);
+    expect(env.host_proc_write_bytes(7, 65534n, 4096, 4)).toBe(0);
+    expect([...access.readBytes(65534, 4)]).toEqual([1, 2, 3, 4]);
+    expect(env.host_proc_read_bytes(7, 65534n, 8192, 4)).toBe(0);
+    expect([...new Uint8Array(kernelMemory.buffer, 8192, 4)]).toEqual([1, 2, 3, 4]);
+  });
+  it("refuses a high guest address without aliasing its low32bits", () => {
+    const { access, kernelMemory, env } = grouped();
+    access.fillBytes(128, 4, 0xa5); new Uint8Array(kernelMemory.buffer, 8192, 4).fill(0x5a);
+    expect(env.host_proc_write_bytes(7, (1n << 32n) + 128n, 8192, 4)).toBe(-14);
+    expect(env.host_proc_read_bytes(7, (1n << 32n) + 128n, 8192, 4)).toBe(-14);
+    expect([...access.readBytes(128, 4)]).toEqual([0xa5, 0xa5, 0xa5, 0xa5]);
+    expect([...new Uint8Array(kernelMemory.buffer, 8192, 4)]).toEqual([0x5a, 0x5a, 0x5a, 0x5a]);
+  });
+  it("proves the Rust range before any process read and preflights writes", () => {
+    const { access, words, pte, kernelMemory, env } = grouped();
+    const read = vi.spyOn(access, "readBytes");
+    expect(env.host_proc_read_bytes(7, 0n, 0, 1)).toBe(-14); expect(read).not.toHaveBeenCalled();
+    access.fillBytes(65534, 4, 9); words[pte + 1] = 6 * 65536 | 1;
+    new Uint8Array(kernelMemory.buffer, 4096, 4).fill(1);
+    expect(env.host_proc_write_bytes(7, 65534n, 4096, 4)).toBe(-14);
+    expect([...access.readBytes(65534, 4)]).toEqual([9, 9, 9, 9]);
+  });
+  it("requests the owned snapshot path and refuses retired bindings", () => {
+    const { access, env } = grouped();
+    expect(env.host_proc_compare_bytes(7, 0n, 4096, 4)).toBe(2);
+    expect(env.host_proc_compare_bytes(7, 0n, 0, 4)).toBe(-14);
+    access.detachHostAccess();
+    expect(env.host_proc_compare_bytes(7, 0n, 4096, 4)).toBe(-14);
+    expect(env.host_proc_read_bytes(7, 0n, 4096, 4)).toBe(-14);
+    expect(env.host_proc_write_bytes(7, 0n, 4096, 4)).toBe(-14);
+  });
 });

@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+import runpy
+from pathlib import Path
+import unittest
+
+selector = runpy.run_path(str(Path(__file__).with_name("ci-pr-checks.py")))
+
+
+def checks(*paths):
+    matrix, _, unmatched = selector["select"](paths)
+    return {item["check"]: item["arguments"] for item in matrix}, unmatched
+
+
+class SelectionTests(unittest.TestCase):
+    def test_docs_do_not_select_runtime(self):
+        self.assertEqual(checks("docs/architecture.md"), ({}, []))
+        self.assertEqual(checks("docs-site/index.md"), ({"docs": []}, []))
+        self.assertEqual(checks("CHANGELOG.md"), ({"docs": []}, []))
+
+    def test_changed_crate_and_interface(self):
+        self.assertEqual(checks("crates/shared/src/lib.rs")[0], {
+            "package-inputs": [], "rust": ["wasm-posix-shared"],
+        })
+
+    def test_package_input_and_unknown_path(self):
+        selected, unmatched = checks("scripts/package-build-roots.sh", "unknown.txt")
+        self.assertEqual(selected, {"package-inputs": []})
+        self.assertEqual(unmatched, ["unknown.txt"])
+
+    def test_sdk_delegation_sandbox_runs_on_linux_and_macos(self):
+        sandbox = {"sdk-sandbox-linux": [], "sdk-sandbox-macos": []}
+        self.assertEqual(checks("crates/kandelo-cc/src/delegate/sandbox.rs")[0],
+                         {"package-inputs": [], "rust": ["kandelo-cc"], **sandbox})
+        self.assertEqual(checks("sdk/src/plugin/KandeloCallTypes.cpp"), ({"package-inputs": [], **sandbox}, []))
+        self.assertLessEqual(sandbox.items(), checks("flake.lock")[0].items())
+        # Other crates and workspace dependency changes do not select it.
+        self.assertNotIn("sdk-sandbox-macos", checks("crates/runtime-core/src/lib.rs")[0])
+        self.assertNotIn("sdk-sandbox-macos", checks("Cargo.lock")[0])
+        matrix, _, _ = selector["select"](["sdk/src/plugin/build.sh"])
+        runners = {item["check"]: item["runner"] for item in matrix}
+        self.assertEqual((runners["sdk-sandbox-linux"], runners["sdk-sandbox-macos"]),
+                         ("ubuntu-24.04", "macos-15"))
+
+    def test_sdk_check_only_uses_configure_inputs(self):
+        self.assertIn("sdk", checks("sdk/config.site")[0])
+        self.assertIn("sdk", checks("sdk/test/config-site.test.ts")[0])
+        self.assertNotIn("sdk", checks("sdk/test/integration.test.ts")[0])
+
+    def test_vitest_files_select_the_evidence_class_check(self):
+        # Adding, changing or deleting a test file, and editing the registry
+        # or the rules that decide what Vitest collects, all select it.
+        for path in ("host/test/new-thing.test.ts", "scripts/new-thing.test.mjs",
+                     "packages/registry/vim/test/vim.test.ts",
+                     "scripts/ci-vitest-evidence-classes.tsv", "host/vitest.config.ts"):
+            self.assertIn("test-classes", checks(path)[0], path)
+        self.assertNotIn("test-classes", checks("host/src/kernel-worker.ts")[0])
+        self.assertNotIn("test-classes", checks("host/test/fixtures/new-thing.c")[0])
+
+    def test_workflow_checks_itself(self):
+        path = ".github/workflows/targeted-pr-checks.yml"
+        matrix, matched_paths, unmatched = selector["select"]([path])
+        linux = "ubuntu-24.04"
+        self.assertEqual(matrix, [
+            {"check": "changelog", "name": "Verify changelog rendering and publication",
+             "runner": linux, "arguments": []},
+            {"check": "sdk-sandbox-linux", "name": "Test the SDK delegation sandbox on Linux",
+             "runner": linux, "arguments": []},
+            {"check": "sdk-sandbox-macos", "name": "Test the SDK delegation sandbox on macOS",
+             "runner": "macos-15", "arguments": []},
+            {"check": "selector", "name": "Test PR check selection", "runner": linux, "arguments": []},
+            {"check": "workflow", "name": "Lint GitHub Actions workflows", "runner": linux, "arguments": [path]},
+        ])
+        self.assertEqual(matched_paths, {
+            "changelog": [path], "sdk-sandbox-linux": [path], "sdk-sandbox-macos": [path],
+            "selector": [path], "workflow": [path],
+        })
+        self.assertEqual(unmatched, [])
+
+    def test_changelog_tools_are_selected_for_tooling_changes(self):
+        for path in (
+            "scripts/changelog",
+            "tests/changelog/test_changelog.py",
+            "flake.nix",
+            ".github/workflows/changelog-prepare.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertIn("changelog", checks(path)[0])
+        for path in ("changelog/updates/2026.12.04.md", "changelog.d/+example.features", "CHANGELOG.md"):
+            with self.subTest(path=path):
+                self.assertNotIn("changelog", checks(path)[0])
+
+    def test_selection_report_shows_matches_and_skips(self):
+        paths = [f"docs-site/page-{number}.md" for number in range(6)]
+        matrix, matched_paths, unmatched = selector["select"]([*paths, "unknown.txt"])
+        report = selector["selection_report"](matrix, matched_paths, unmatched)
+        self.assertIn("**Build the documentation site** · Matching changed paths (6)", report)
+        self.assertIn('"docs-site/page-0.md"', report)
+        self.assertIn("... and 1 more", report)
+        self.assertNotIn("docs-site/page-5.md", report)
+        self.assertIn("Skipped checks had no eligible changed paths\n\n", report)
+        self.assertIn("- Test SDK configure defaults", report)
+        self.assertIn('Changed paths without a targeted check (1)\n\n```text\n"unknown.txt"', report)
+
+
+if __name__ == "__main__":
+    unittest.main()

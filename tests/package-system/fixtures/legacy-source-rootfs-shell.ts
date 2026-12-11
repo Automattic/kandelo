@@ -1,0 +1,1239 @@
+// Legacy shell composition used to check native byte parity in the package tests.
+import type { ManifestNode } from "../../../tools/mkrootfs/src/manifest.ts";
+import { installManifestNodes } from "../../../images/vfs/scripts/install-manifest-nodes";
+import { readShellManifestFragment } from "../../../images/vfs/lib/init/shell-manifest-files";
+import { readShellResolverDependencies } from "../../../packages/registry/shell/source-rootfs-shell-dependency-contract.mjs";
+import { SHELL_EAGER_ARCHIVES } from "../../../images/vfs/lib/init/shell-archive-manifests";
+
+
+import { installSharedMemoryOutputs, sharedMemoryOutputsFromEnvironment, type SharedMemoryOutput } from '../../../images/vfs/scripts/shared-memory-outputs';
+import { installRuntimeSideModules, runtimeSideModulesFromEnvironment, type RuntimeSideModule } from '../../../images/vfs/scripts/runtime-side-modules';
+import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { ABI_VERSION, ERRNO } from "../../../host/src/generated/abi";
+import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
+import { extractZipEntry, parseZipCentralDirectory } from "../../../host/src/vfs/zip";
+import {
+  parseKandeloDemoConfig,
+  resolveDemoDockActions,
+  type DemoDockMenuEntryConfig,
+} from "../../../web-libs/kandelo-session/src/demo-config";
+import {
+  EXPERIMENTAL_TERMINAL_SESSION_PATH,
+  MAX_EXPERIMENTAL_TERMINAL_SESSION_BYTES,
+  parseExperimentalTerminalSession,
+  type ExperimentalTerminalProgram,
+  type ExperimentalTerminalSession,
+} from "../../../web-libs/kandelo-session/src/experimental-terminal-session";
+import { assertKandeloFilesystemLayout } from "../../../images/vfs/scripts/filesystem-layout";
+import {
+  ensureDirRecursive,
+  serializeImage,
+  sourceDateEpochMilliseconds,
+  writeVfsBinary,
+} from "../../../images/vfs/scripts/vfs-image-helpers";
+import { SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency, shellLazySpecDisplaces } from "../../../images/vfs/lib/init/shell-program-manifests";
+import {
+  NETHACK_PLAYGROUND,
+  SHELL_CA_BUNDLE,
+  SHELL_LAZY_ARCHIVE_SPECS,
+  SHELL_LAZY_DATA_ARCHIVE_SPECS,
+  registerDeclaredShellLazyArchive,
+  installEagerDataArchive,
+  type ShellLazyArchiveResolver,
+} from "../../../images/vfs/scripts/shell-lazy-archives";
+import { SHELL_OPTIONAL_LAZY_ARCHIVE_SPECS } from "../../../images/vfs/scripts/shell-optional-packages";
+import {
+  describeBudgetUse,
+  measureEagerContent,
+  readImageEagerBudget,
+  requireCompressedImageWithinBudget,
+  requireEagerContentWithinBudget,
+} from "../../../images/vfs/scripts/image-eager-budget";
+import { PACKAGE_ROOTFS_SHELL_COMPOSITION } from "../../../images/vfs/scripts/package-shell-vfs-build";
+import { populateSourceRootfsShellOverlay } from "./legacy-source-rootfs-shell-overlay";
+import type { ProgramOriginalResolver } from "../../../images/vfs/scripts/program-originals";
+import {
+  MAIN_SHELL_VFS_INODE_CAPACITY,
+  MAIN_SHELL_VFS_MIN_FREE_INODES,
+} from "../../../web-libs/kandelo-session/src/vfs-capacity";
+import {
+  CANONICAL_SHELL_SELECTION,
+  selectionIncludes,
+  type ShellSelection,
+} from "../../../images/vfs/scripts/shell-selection";
+import {
+  composeSourceRootfsDemoConfig,
+  decodeUtf8,
+  readRegularInput,
+  requireOwnedDemoCommands,
+  selectDemoConfig,
+} from "../../../images/vfs/scripts/shell-demo-contract";
+
+const REGULAR_FILE_MODE = 0o100000;
+const DIRECTORY_MODE = 0o040000;
+const SYMBOLIC_LINK_MODE = 0o120000;
+const FILE_TYPE_MASK = 0o170000;
+const EXECUTE_BITS = 0o111;
+
+export interface SourceRootfsShellInputs {
+  rootfsPath: string;
+  caBundlePath: string;
+  bashPath: string;
+  /** Caller-supplied artifact paths keyed by manifest id. */
+  archiveOverrides?: Readonly<Record<string, string>>;
+  demoConfigPath: string;
+  demoProfileOverlayPath?: string;
+  /** The checked-in eager-content budget (packages/registry/shell/eager-budget.json). */
+  eagerBudgetPath: string;
+  outFile: string;
+  resolveArtifact: ShellLazyArchiveResolver;
+  resolveOriginal?: ProgramOriginalResolver;
+  sharedMemoryOutputs?: readonly SharedMemoryOutput[];
+  /** Library side modules the image's programs load (runtime-side-modules.ts). */
+  runtimeSideModules?: readonly RuntimeSideModule[];
+  sourceDateEpoch?: string;
+  /**
+   * Which shell packages the image carries. Absent is the canonical shell
+   * (every package, every completeness check); a partial selection composes
+   * a development image from the base plus named packages
+   * (images/vfs/scripts/shell-selection.ts).
+   */
+  selection?: ShellSelection;
+}
+
+/** A path input the selection makes required, or a loud failure. */
+function requiredInput(path: string | undefined, label: string): string {
+  if (path === undefined) throw new Error(`source-rootfs shell requires ${label}`);
+  return path;
+}
+
+// Every image binds bash as /bin/sh (docs/package-management.md); check
+// the sh aliases, not only the bash names, so a regression cannot pass.
+const bashEntry = (() => {
+  const entry = readShellManifestFragment("eager-files").find(item => item.id === "bash");
+  if (entry?.kind !== "node" || !entry.artifact || !entry.materialize) {
+    throw new Error("the eager-files section of shell.kandelo-manifest must materialize the Bash artifact in place");
+  }
+  return entry;
+})();
+const REQUIRED_BASH_ALIASES = [bashEntry.path, "/bin/sh"] as const;
+
+/**
+ * The only Wasm programs this composer may write eagerly, together with every
+ * hard link to them (Bash is also /bin/sh). Bash is the account shell: login
+ * execs it on every boot, before any machine could benefit from deferring it.
+ * Every other program is a lazy file (SHELL_LAZY_BINARY_SPECS).
+ * WHY enforce it: each eager byte is downloaded by every visitor before the
+ * machine boots, and eager programs accumulate one convenient addition at a
+ * time — 2.4 MB of compressed image had grown to 4.1 MB this way. Adding to
+ * this set needs that boot-path argument, not convenience.
+ */
+const EAGER_SHELL_PROGRAMS: ReadonlySet<string> = new Set([bashEntry.path]);
+const WASM_MAGIC = [0x00, 0x61, 0x73, 0x6d] as const;
+export const SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCIES = [
+  ...readShellResolverDependencies().map(({ name }: { name: string }) => name),
+] as const;
+const SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCY_SET = new Set<string>(
+  SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCIES,
+);
+
+/**
+ * The freeware games the ScummVM machine can fetch: one tracked data file,
+ * repository-owned like the demo config and the SDL2 presets, read directly.
+ *
+ * The rights holders made these games freeware and the ScummVM project
+ * distributes them. No package carries one: `scummvm-play` downloads the
+ * archive from inside the machine the first time it is asked to, through
+ * the guest's ordinary HTTPS path (in a browser, the machine's CORS proxy,
+ * because downloads.scummvm.org grants no CORS). The file therefore lands in
+ * the image as the catalog that script reads, and the ScummVM profile's dock
+ * menu in /etc/kandelo/demo.json must list exactly its games
+ * (`requireScummvmFreewareMenu`), so a menu entry can never name a game the
+ * machine cannot fetch, nor a fetchable game go missing from the menu.
+ *
+ * A game the catalog knows but this build cannot run is `unavailable`, with
+ * the reason: the menu shows it disabled, so the gap stays visible.
+ */
+const SCUMMVM_FREEWARE_CATALOG_SOURCE = fileURLToPath(
+  new URL("../../../packages/registry/shell/scummvm-freeware-games.json", import.meta.url),
+);
+const SCUMMVM_PLAY_COMMAND = "/usr/bin/scummvm-play";
+/** The dock action whose menu lists the catalog. */
+const SCUMMVM_FREEWARE_MENU_ACTION = "freeware";
+
+export interface ScummvmFreewareGame {
+  id: string;
+  title: string;
+  /** The engine plugin the game loads (lib<engine>.so). */
+  engine: string;
+  url: string;
+  /** The digest ScummVM publishes beside the archive (<archive>.sha256). */
+  sha256: string;
+  /**
+   * The archive's size. scummvm-play reports progress against it: guest
+   * downloads reach the program as chunked responses, so curl itself never
+   * learns the total.
+   */
+  bytes: number;
+}
+
+export interface ScummvmFreewareCatalog {
+  games: ScummvmFreewareGame[];
+  unavailable: Array<{ id: string; title: string; reason: string }>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function loadScummvmFreewareCatalog(
+  path = SCUMMVM_FREEWARE_CATALOG_SOURCE,
+): ScummvmFreewareCatalog {
+  const value: unknown = JSON.parse(readFileSync(path, "utf8"));
+  const fail = (message: string): never => {
+    throw new Error(`ScummVM freeware catalog ${path}: ${message}`);
+  };
+  if (!isRecord(value) || value.version !== 1) fail("must be version 1");
+  const record = value as Record<string, unknown>;
+  if (!Array.isArray(record.games) || !Array.isArray(record.unavailable)) {
+    fail("must list games and unavailable");
+  }
+  const ids = new Set<string>();
+  const id = (entry: Record<string, unknown>): string => {
+    const value = entry.id;
+    // An id is a scummvm-play argument and a directory name.
+    if (typeof value !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)) {
+      fail(`invalid id ${JSON.stringify(value)}`);
+    }
+    if (ids.has(value as string)) fail(`duplicate id ${value}`);
+    ids.add(value as string);
+    return value as string;
+  };
+  // Titles become one TSV field and a status line.
+  const text = (value: unknown, field: string): string =>
+    typeof value === "string" && value.length > 0 && !/[\t\r\n]/.test(value)
+      ? value
+      : fail(`${field} must be one line of text`);
+  const games = (record.games as unknown[]).map((entry): ScummvmFreewareGame => {
+    if (!isRecord(entry)) fail("every game must be an object");
+    const game = entry as Record<string, unknown>;
+    const gameId = id(game);
+    // The builder names no URL itself (nothing it composes is fetched at
+    // build time), so the catalog's are checked by their parts.
+    const url = typeof game.url === "string" && URL.canParse(game.url)
+      ? new URL(game.url)
+      : null;
+    if (
+      url === null
+      || url.protocol !== "https:"
+      || url.hostname !== "downloads.scummvm.org"
+      || !url.pathname.startsWith("/frs/")
+    ) {
+      fail(`${gameId} must download over HTTPS from the ScummVM project's /frs/ archive`);
+    }
+    if (typeof game.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(game.sha256)) {
+      fail(`${gameId} needs a lowercase hex SHA-256`);
+    }
+    if (!Number.isSafeInteger(game.bytes) || (game.bytes as number) <= 0) {
+      fail(`${gameId} needs its archive size in bytes`);
+    }
+    return {
+      id: gameId,
+      title: text(game.title, `${gameId}.title`),
+      engine: text(game.engine, `${gameId}.engine`),
+      url: game.url as string,
+      sha256: game.sha256 as string,
+      bytes: game.bytes as number,
+    };
+  });
+  const unavailable = (record.unavailable as unknown[]).map((entry) => {
+    if (!isRecord(entry)) fail("every unavailable game must be an object");
+    const game = entry as Record<string, unknown>;
+    const gameId = id(game);
+    return {
+      id: gameId,
+      title: text(game.title, `${gameId}.title`),
+      reason: text(game.reason, `${gameId}.reason`),
+    };
+  });
+  return { games, unavailable };
+}
+
+/** "69 MB", or "59 KB" below a megabyte: the menu's and the script's size. */
+export function formatDownloadSize(bytes: number): string {
+  return bytes >= 1_000_000
+    ? `${Math.round(bytes / 1_000_000)} MB`
+    : `${Math.max(1, Math.round(bytes / 1_000))} KB`;
+}
+
+/** The dock menu entries the catalog requires, in catalog order. */
+export function scummvmFreewareMenuEntries(
+  catalog: ScummvmFreewareCatalog,
+): DemoDockMenuEntryConfig[] {
+  return [
+    ...catalog.games.map((game) => ({
+      id: game.id,
+      label: game.title,
+      detail: formatDownloadSize(game.bytes),
+      restart: `${SCUMMVM_PLAY_COMMAND} ${game.id}`,
+    })),
+    ...catalog.unavailable.map((game) => ({
+      id: game.id,
+      label: game.title,
+      unavailable: game.reason,
+    })),
+  ];
+}
+
+/** One game per line: id, bytes, size label, SHA-256, URL, title. */
+function scummvmPlayCatalogTsv(catalog: ScummvmFreewareCatalog): string {
+  return catalog.games
+    .map((game) => [
+      game.id,
+      String(game.bytes),
+      formatDownloadSize(game.bytes),
+      game.sha256,
+      game.url,
+      game.title,
+    ].join("\t") + "\n")
+    .join("");
+}
+
+/**
+ * The ScummVM profile's dock actions may run only catalog games, and its
+ * freeware menu must list the whole catalog, in order. The overlay JSON is
+ * tracked so the browser can read the menu without building the image; this
+ * keeps that copy and the catalog from drifting apart.
+ */
+function requireScummvmFreewareMenu(
+  demoBytes: Uint8Array,
+  catalog: ScummvmFreewareCatalog,
+): void {
+  const config = parseKandeloDemoConfig(decodeUtf8(demoBytes, "composed demo config"));
+  if (config === null) {
+    throw new Error("composed demo config has an unsupported version");
+  }
+  const actions = resolveDemoDockActions(config, "scummvm");
+  const gameIds = new Set(catalog.games.map((game) => game.id));
+  for (const action of actions) {
+    if (!("restart" in action)) continue;
+    const gameId = action.restart.startsWith(`${SCUMMVM_PLAY_COMMAND} `)
+      ? action.restart.slice(SCUMMVM_PLAY_COMMAND.length + 1)
+      : "";
+    if (!gameIds.has(gameId)) {
+      throw new Error(
+        `scummvm dock action ${action.id} must run ${SCUMMVM_PLAY_COMMAND} with a catalog game`,
+      );
+    }
+  }
+  const menu = actions.find((action) => action.id === SCUMMVM_FREEWARE_MENU_ACTION);
+  const expected = scummvmFreewareMenuEntries(catalog);
+  if (menu === undefined || !("menu" in menu) || !isDeepStrictEqual(menu.menu, expected)) {
+    throw new Error(
+      `scummvm dock action ${SCUMMVM_FREEWARE_MENU_ACTION} must list the freeware `
+        + "catalog (packages/registry/shell/scummvm-freeware-games.json); expected menu:\n"
+        + JSON.stringify(expected, null, 2),
+    );
+  }
+}
+
+function requireImageExecutable(
+  fs: KandeloImageFs,
+  config: ExperimentalTerminalProgram,
+): void {
+  const stat = (() => {
+    try {
+      return fs.stat(config.path);
+    } catch (error) {
+      throw new Error(
+        `configured terminal program does not exist in the image: ${config.path}`,
+        { cause: error },
+      );
+    }
+  })();
+  if ((stat.mode & FILE_TYPE_MASK) !== REGULAR_FILE_MODE) {
+    throw new Error(`configured terminal program is not a regular file: ${config.path}`);
+  }
+  if ((stat.mode & EXECUTE_BITS) === 0) {
+    throw new Error(`configured terminal program is not executable: ${config.path}`);
+  }
+}
+
+function readExperimentalTerminalSession(
+  fs: KandeloImageFs,
+): ExperimentalTerminalSession {
+  let stat;
+  try {
+    stat = fs.lstat(EXPERIMENTAL_TERMINAL_SESSION_PATH);
+  } catch (error) {
+    throw new Error(
+      `source rootfs is missing ${EXPERIMENTAL_TERMINAL_SESSION_PATH}`,
+      { cause: error },
+    );
+  }
+  if ((stat.mode & FILE_TYPE_MASK) !== REGULAR_FILE_MODE) {
+    throw new Error(`${EXPERIMENTAL_TERMINAL_SESSION_PATH} must be a regular file`);
+  }
+  if (stat.size > MAX_EXPERIMENTAL_TERMINAL_SESSION_BYTES) {
+    throw new Error(
+      `${EXPERIMENTAL_TERMINAL_SESSION_PATH} exceeds ` +
+        `${MAX_EXPERIMENTAL_TERMINAL_SESSION_BYTES} bytes`,
+    );
+  }
+  return parseExperimentalTerminalSession(
+    decodeUtf8(
+      readVfsBytes(fs, EXPERIMENTAL_TERMINAL_SESSION_PATH),
+      EXPERIMENTAL_TERMINAL_SESSION_PATH,
+    ),
+  );
+}
+
+interface LazyIdentity {
+  ino: number;
+}
+
+interface BashAliasContract {
+  path: string;
+  kind: "hardlink" | "symlink";
+  target?: string;
+}
+
+interface SourceBashIdentity {
+  identity: LazyIdentity;
+  hardlinkPaths: string[];
+  aliases: BashAliasContract[];
+}
+
+/**
+ * Identity is the inode NUMBER alone, where it used to be the inode number and
+ * a generation counter.
+ *
+ * The counter existed because inode numbers can be REUSED: delete a file and a
+ * later one may take its number, so two different files would compare equal.
+ * The module mints inode numbers from a counter that only rises and never
+ * hands one back, so within a build an inode number identifies one file for
+ * the whole life of the tree, and there is nothing for a generation to
+ * disambiguate.
+ *
+ * `bigint` because the module's inode numbers are 64-bit; comparing them
+ * loosely would defeat the point of comparing them at all.
+ */
+function sameLazyIdentity(
+  entry: { ino: number | bigint },
+  identity: LazyIdentity,
+): boolean {
+  return Number(entry.ino) === identity.ino;
+}
+
+type LazyRecords = {
+  files: ReturnType<KandeloImageFs["lazyEntries"]>["files"];
+  trees: ReturnType<KandeloImageFs["lazyEntries"]>["archives"];
+};
+
+function lazyRecords(
+  fs: KandeloImageFs,
+  omittedIdentities: readonly LazyIdentity[] = [],
+): LazyRecords {
+  const { files, archives } = fs.lazyEntries();
+  return {
+    files: files.filter(
+      (entry) =>
+        !omittedIdentities.some((identity) => sameLazyIdentity(entry, identity)),
+    ),
+    trees: archives,
+  };
+}
+
+/**
+ * The lazy state that must survive a SAVE.
+ *
+ * Inode numbers are deliberately dropped. The writer assigns them when it lays
+ * out the image, so a saved copy legitimately renumbers every file -- comparing
+ * them across a serialization asserts that the writer did NOT do its job.
+ *
+ * What is compared is what a save must not change: WHICH paths are deferred,
+ * how big each really is, which archive backs it, and the fetch description it
+ * carries. A lost file, a changed size, a re-pointed archive or a dropped
+ * description all still fail this.
+ */
+function serializedLazyState(
+  fs: KandeloImageFs,
+  omittedIdentities: readonly LazyIdentity[] = [],
+): string {
+  const { files, trees } = lazyRecords(fs, omittedIdentities);
+  const withoutIno = ({ ino: _ino, ...rest }: { ino: bigint }) => rest;
+  return stableJson({ files: files.map(withoutIno), trees });
+}
+
+/**
+ * Render a lazy record as text for comparison.
+ *
+ * `JSON.stringify` THROWS on a `bigint` and renders a `Uint8Array` as an object
+ * of indices, and a lazy record carries both: inode numbers are 64-bit and a
+ * fetch description is bytes. The descriptor is rendered as hex because it is
+ * OPAQUE -- decoding it to print something friendlier would make this
+ * comparison depend on a format the kernel promises not to read.
+ *
+ * It is ONE function because it was briefly two: `lazyState` got the replacer
+ * and `requirePreservedLazyState` kept a bare `JSON.stringify`, so the second
+ * threw "Do not know how to serialize a BigInt" in a product build that the
+ * test suites never reached. Two renderers of the same record could also drift
+ * into disagreeing about equality, which is worse than throwing.
+ */
+function stableJson(value: unknown): string {
+  return JSON.stringify(value, (_key, inner) =>
+    typeof inner === "bigint"
+      ? inner.toString()
+      : inner instanceof Uint8Array
+        ? Buffer.from(inner).toString("hex")
+        : inner,
+  );
+}
+
+/** The lazy identity at `path`, or null if `path` is not a lazy file. */
+function optionalLazyIdentity(
+  fs: KandeloImageFs,
+  path: string,
+): LazyIdentity | null {
+  if (!fs.isPathDeferred(path)) return null;
+  return { ino: Number(fs.lstat(path).ino) };
+}
+
+/**
+ * posix-utils-lite's raw `man` applet (cats the unformatted troff source) may
+ * already occupy /usr/bin/man on the imported rootfs. The mandoc lazy-archive
+ * (registered by populateSourceRootfsShellOverlay) mounts a formatting `man`
+ * front-end at the exact same path and is meant to win, superseding the
+ * applet's lazy identity there — an intentional identity change, exactly
+ * like Bash's lazy-to-eager materialization above. Verify the supersession
+ * actually happened rather than silently accepting either an unrelated
+ * change or no change at all.
+ */
+/**
+ * The base-image placeholders the overlay displaces (a lazy-binary spec's
+ * `displaces`), with their rootfs lazy identities. Only placeholders whose
+ * replacing package the shell includes are displaced; the rest must survive
+ * unchanged like any other rootfs file.
+ */
+function displacedPlaceholderIdentities(
+  fs: KandeloImageFs,
+  includes: (dependency: string) => boolean,
+): { path: string; identity: LazyIdentity }[] {
+  const displaced: { path: string; identity: LazyIdentity }[] = [];
+  for (const spec of SHELL_LAZY_BINARY_SPECS) {
+    if (!includes(shellLazySpecDependency(spec))) continue;
+    for (const path of shellLazySpecDisplaces(spec)) {
+      const identity = optionalLazyIdentity(fs, path);
+      if (identity !== null) displaced.push({ path, identity });
+    }
+  }
+  return displaced;
+}
+
+/**
+ * Each displaced placeholder's path must now name the replacing program (its
+ * lazy file or an alias of it), not the placeholder: the overlay removed the
+ * placeholder so the replacement could claim the path.
+ */
+function requirePlaceholdersSuperseded(
+  fs: KandeloImageFs,
+  displaced: readonly { path: string; identity: LazyIdentity }[],
+): void {
+  for (const { path, identity } of displaced) {
+    let stat;
+    try {
+      stat = fs.lstat(path);
+    } catch {
+      throw new Error(`${path} lost its posix-utils-lite placeholder but nothing replaced it`);
+    }
+    if (sameLazyIdentity(stat, identity)) {
+      throw new Error(`${path} still resolves to the posix-utils-lite placeholder`);
+    }
+  }
+}
+
+function requireManSupersededByMandoc(
+  fs: KandeloImageFs,
+  priorIdentity: LazyIdentity | null,
+): void {
+  if (priorIdentity === null) return;
+  const stat = fs.lstat("/usr/bin/man");
+  if ((stat.mode & FILE_TYPE_MASK) !== SYMBOLIC_LINK_MODE) {
+    throw new Error(
+      "/usr/bin/man must be superseded by the mandoc archive's symlink",
+    );
+  }
+  if (sameLazyIdentity(stat, priorIdentity)) {
+    throw new Error(
+      "/usr/bin/man still resolves to the posix-utils-lite applet",
+    );
+  }
+}
+
+function requireExpectedLazyState(
+  before: string,
+  fs: KandeloImageFs,
+  label: string,
+): void {
+  const after = serializedLazyState(fs);
+  if (after !== before) {
+    throw new Error(
+      `${label} changed rootfs lazy file or tree identities\n` +
+        `before=${before}\nafter=${after}`,
+    );
+  }
+}
+
+function requirePreservedLazyState(
+  expected: LazyRecords,
+  fs: KandeloImageFs,
+  label: string,
+): void {
+  const actual = lazyRecords(fs);
+  const actualFiles = new Set(actual.files.map(stableJson));
+  const actualTrees = new Set(actual.trees.map(stableJson));
+  for (const entry of expected.files) {
+    if (!actualFiles.has(stableJson(entry))) {
+      throw new Error(`${label} changed a rootfs lazy file identity`);
+    }
+  }
+  for (const entry of expected.trees) {
+    if (!actualTrees.has(stableJson(entry))) {
+      throw new Error(`${label} changed a rootfs lazy tree identity`);
+    }
+  }
+}
+
+/** Whether `path` names anything in the image, lazy or not. */
+function imagePathExists(fs: KandeloImageFs, path: string): boolean {
+  try {
+    fs.lstat(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function requireCompleteProductShellContract(
+  fs: KandeloImageFs,
+  selection: ShellSelection,
+): void {
+  // A partial shell is complete for its selection: every file a selected
+  // package owns must be present, exactly as in the canonical shell, and a
+  // file an unselected package owns must be absent, so the image never
+  // promises a program it does not carry.
+  for (const spec of SHELL_LAZY_BINARY_SPECS) {
+    if (!selectionIncludes(selection, shellLazySpecDependency(spec))) {
+      // A program that displaces a base placeholder at its own path (gettext's
+      // /usr/bin/gettext) leaves that placeholder in place when unselected.
+      if (
+        imagePathExists(fs, spec.vfsPath) &&
+        !shellLazySpecDisplaces(spec).includes(spec.vfsPath)
+      ) {
+        throw new Error(
+          `partial shell carries ${spec.vfsPath} from unselected ${shellLazySpecDependency(spec)}`,
+        );
+      }
+      continue;
+    }
+    if (!fs.isPathDeferred(spec.vfsPath)) {
+      throw new Error(
+        `source-rootfs shell omitted production lazy utility ${spec.vfsPath}`,
+      );
+    }
+  }
+  // Asked of the TREE rather than of a list of URLs. The contract being checked
+  // is that the shipped shell can actually run each of these -- which is that
+  // the member is present and still deferred, not that some table mentions a
+  // URL. A URL is the archive's transport and lives in the fetch description
+  // the kernel carries without reading; a rebuild that changed one would fail
+  // this check while shipping exactly the right contents.
+  for (const spec of [...SHELL_LAZY_ARCHIVE_SPECS, ...SHELL_OPTIONAL_LAZY_ARCHIVE_SPECS]) {
+    const member = `${spec.mountPrefix}${spec.requiredMember}`;
+    if (!selectionIncludes(selection, spec.dependency)) {
+      if (imagePathExists(fs, member)) {
+        throw new Error(`partial shell carries ${member} from unselected ${spec.dependency}`);
+      }
+      continue;
+    }
+    if (!fs.isPathDeferred(member)) {
+      throw new Error(
+        `source-rootfs shell omitted production lazy archive ${spec.archiveUrl}` +
+          ` (${member} is not a deferred member of it)`,
+      );
+    }
+  }
+  for (const path of ["/etc/gitconfig", "/etc/profile", "/home/projects"]) {
+    fs.stat(path);
+  }
+  const projects = fs.stat("/home/projects");
+  if (
+    projects.uid !== 1000 ||
+    projects.gid !== 1000 ||
+    (projects.mode & 0o777) !== 0o755
+  ) {
+    throw new Error("source-rootfs shell lost the persistent projects directory contract");
+  }
+  if (!selectionIncludes(selection, "nethack-browser-bundle")) return;
+  for (const path of [`${NETHACK_PLAYGROUND}/perm`, `${NETHACK_PLAYGROUND}/record`]) {
+    fs.stat(path);
+  }
+  // Group-owned state written only through the set-group-ID binary, so every
+  // user can save and none can edit another's game.
+  const nethack = fs.stat("/usr/bin/nethack");
+  const playground = fs.stat(NETHACK_PLAYGROUND);
+  const save = fs.stat(`${NETHACK_PLAYGROUND}/save`);
+  if (
+    nethack.uid !== 0 ||
+    (nethack.mode & 0o7777) !== 0o2755 ||
+    [playground, save].some((dir) =>
+      dir.uid !== 0 || dir.gid !== nethack.gid || (dir.mode & 0o7777) !== 0o2775
+    )
+  ) {
+    throw new Error("source-rootfs shell lost the NetHack playground contract");
+  }
+}
+
+function removeEagerShellCaBundle(fs: KandeloImageFs, zipBytes: Uint8Array): void {
+  const entries = parseZipCentralDirectory(zipBytes).filter(entry => !entry.isDirectory);
+  if (entries.length !== SHELL_CA_BUNDLE.guestPaths.length) {
+    throw new Error("CA archive must contain exactly the two trust-root files");
+  }
+  const stats = SHELL_CA_BUNDLE.guestPaths.map((path) => {
+    const entry = entries.find(entry => `/${entry.fileName}` === path);
+    const stat = fs.lstat(path);
+    if (!entry || entry.isSymlink ||
+        (stat.mode & FILE_TYPE_MASK) !== REGULAR_FILE_MODE ||
+        (stat.mode & 0o7777) !== 0o644 || stat.uid !== 0 || stat.gid !== 0 ||
+        stat.deferred || !Buffer.from(fs.readFile(path)).equals(extractZipEntry(zipBytes, entry))) {
+      throw new Error(`rootfs CA bundle does not match its declared artifact: ${path}`);
+    }
+    return stat;
+  });
+  if (stats[0].ino === stats[1].ino) {
+    throw new Error("rootfs CA paths must be independently replaceable files");
+  }
+  // WHY: the verified archive replaces these with two independent lazy files.
+  // Removing a copied eager file is required before registering its lazy entry.
+  for (const path of SHELL_CA_BUNDLE.guestPaths) fs.unlink(path);
+}
+
+function requireLazyShellData(fs: KandeloImageFs, selection: ShellSelection): void {
+  for (const path of SHELL_CA_BUNDLE.guestPaths) {
+    if (!fs.isPathDeferred(path)) {
+      throw new Error(`source-rootfs shell must defer CA data ${path}`);
+    }
+  }
+  for (const spec of SHELL_LAZY_DATA_ARCHIVE_SPECS) {
+    if (!selectionIncludes(selection, spec.dependency)) continue;
+    const path = `${spec.mountPrefix}${spec.requiredMember}`;
+    if (!fs.isPathDeferred(path)) {
+      throw new Error(`source-rootfs shell must defer optional data ${path}`);
+    }
+  }
+}
+
+function readVfsBytes(fs: KandeloImageFs, path: string): Uint8Array {
+  const size = fs.stat(path).size;
+  const bytes = new Uint8Array(size);
+  const fd = fs.open(path, 0, 0);
+  try {
+    let offset = 0;
+    while (offset < bytes.byteLength) {
+      const count = fs.read(
+        fd,
+        bytes.subarray(offset),
+        null,
+        bytes.byteLength - offset,
+      );
+      if (count <= 0) throw new Error(`short VFS read for ${path}`);
+      offset += count;
+    }
+  } finally {
+    fs.close(fd);
+  }
+  return bytes;
+}
+
+/**
+ * Paths of the regular files whose bytes are stored in the image and begin
+ * with the Wasm magic. Lazy files and lazy-archive trees are skipped without
+ * being read, so the walk never materializes deferred content.
+ */
+function eagerWasmPrograms(fs: KandeloImageFs): Set<string> {
+  const programs = new Set<string>();
+  const magic = new Uint8Array(WASM_MAGIC.length);
+  const walk = (dir: string): void => {
+    const handle = fs.opendir(dir);
+    try {
+      for (let entry = fs.readdir(handle); entry; entry = fs.readdir(handle)) {
+        if (entry.name === "." || entry.name === "..") continue;
+        const path = dir === "/" ? `/${entry.name}` : `${dir}/${entry.name}`;
+        if (fs.isPathDeferred(path)) continue;
+        const stat = fs.lstat(path);
+        const type = stat.mode & FILE_TYPE_MASK;
+        if (type === DIRECTORY_MODE) {
+          walk(path);
+          continue;
+        }
+        if (
+          type !== REGULAR_FILE_MODE ||
+          fs.getLazyEntry(path) !== null ||
+          stat.size < magic.byteLength
+        ) {
+          continue;
+        }
+        const fd = fs.open(path, 0, 0);
+        try {
+          if (fs.read(fd, magic, null, magic.byteLength) !== magic.byteLength) {
+            throw new Error(`short VFS read for ${path}`);
+          }
+        } finally {
+          fs.close(fd);
+        }
+        if (WASM_MAGIC.every((byte, index) => magic[index] === byte)) {
+          programs.add(path);
+        }
+      }
+    } finally {
+      fs.closedir(handle);
+    }
+  };
+  walk("/");
+  return programs;
+}
+
+function requireLazyShellPrograms(
+  sourcePrograms: ReadonlySet<string>,
+  fs: KandeloImageFs,
+): void {
+  const allowedInodes = new Set(
+    [...EAGER_SHELL_PROGRAMS].map((path) => fs.stat(path).ino),
+  );
+  const added = [...eagerWasmPrograms(fs)]
+    .filter(
+      (path) =>
+        !sourcePrograms.has(path) && !allowedInodes.has(fs.lstat(path).ino),
+    )
+    .sort();
+  if (added.length > 0) {
+    throw new Error(
+      "source-rootfs shell must add programs as lazy files " +
+        "(SHELL_LAZY_BINARY_SPECS), but wrote eager Wasm at: " +
+        added.join(", "),
+    );
+  }
+}
+
+function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
+  if (left.byteLength !== right.byteLength) return false;
+  return left.every((byte, index) => byte === right[index]);
+}
+
+function requireLazyBashIdentity(
+  fs: KandeloImageFs,
+): SourceBashIdentity {
+  const bashPath = REQUIRED_BASH_ALIASES[0];
+  if (!fs.stat(bashPath).deferred) {
+    throw new Error(`${bashPath} must be a lazy source-rootfs entry`);
+  }
+  const identity = { ino: Number(fs.stat(bashPath).ino) };
+  // The hardlinks are DERIVED from the tree rather than read from a list the
+  // filesystem kept beside it. A hardlink is one inode reachable by several
+  // paths, so the paths sharing this inode ARE the hardlinks -- and a list that
+  // could disagree with the tree is a list that eventually will.
+  const hardlinkPaths = fs
+    .lazyEntries()
+    .files.filter((entry) => Number(entry.ino) === identity.ino)
+    .map((entry) => entry.path)
+    .sort();
+  const aliases: BashAliasContract[] = [];
+  for (const alias of REQUIRED_BASH_ALIASES) {
+    const linkStat = fs.lstat(alias);
+    const stat = fs.stat(alias);
+    // Through `stat`, not `lstat`: an alias may be a symlink, and what must
+    // match is the file it RESOLVES to.
+    if (Number(stat.ino) !== identity.ino || !stat.deferred) {
+      throw new Error(
+        `${alias} must resolve to the complete lazy Bash identity`,
+      );
+    }
+    const fileType = linkStat.mode & FILE_TYPE_MASK;
+    if (fileType === REGULAR_FILE_MODE) {
+      if (!hardlinkPaths.includes(alias)) {
+        throw new Error(
+          `${alias} is absent from the lazy Bash hardlink ledger`,
+        );
+      }
+      aliases.push({ path: alias, kind: "hardlink" });
+    } else if (fileType === SYMBOLIC_LINK_MODE) {
+      aliases.push({
+        path: alias,
+        kind: "symlink",
+        target: fs.readlink(alias),
+      });
+    } else {
+      throw new Error(`${alias} is neither a Bash hardlink nor symlink alias`);
+    }
+  }
+  return { identity, hardlinkPaths, aliases };
+}
+
+function requireMaterializedBashIdentity(
+  fs: KandeloImageFs,
+  contract: SourceBashIdentity,
+  expectedBytes: Uint8Array,
+): void {
+  const canonicalPath = contract.hardlinkPaths[0];
+  if (canonicalPath === undefined) {
+    throw new Error("source Bash identity contains no canonical hardlink");
+  }
+  const canonical = fs.stat(canonicalPath);
+  for (const path of contract.hardlinkPaths) {
+    const stat = fs.stat(path);
+    if (
+      stat.ino !== canonical.ino ||
+      (stat.mode & FILE_TYPE_MASK) !== REGULAR_FILE_MODE ||
+      (stat.mode & EXECUTE_BITS) === 0
+    ) {
+      throw new Error(`${path} lost the materialized Bash hardlink identity`);
+    }
+    if (fs.isPathDeferred(path)) {
+      throw new Error(`${path} remained lazy after Bash materialization`);
+    }
+    if (!bytesEqual(readVfsBytes(fs, path), expectedBytes)) {
+      throw new Error(`${path} differs from the resolved Bash dependency`);
+    }
+  }
+  for (const alias of contract.aliases) {
+    const linkStat = fs.lstat(alias.path);
+    const expectedType =
+      alias.kind === "symlink" ? SYMBOLIC_LINK_MODE : REGULAR_FILE_MODE;
+    if ((linkStat.mode & FILE_TYPE_MASK) !== expectedType) {
+      throw new Error(`${alias.path} changed Bash alias type`);
+    }
+    if (alias.kind === "symlink" && fs.readlink(alias.path) !== alias.target) {
+      throw new Error(`${alias.path} changed Bash symlink target`);
+    }
+    const stat = fs.stat(alias.path);
+    if (Number(stat.ino) !== Number(canonical.ino) || stat.deferred) {
+      throw new Error(`${alias.path} does not resolve to materialized Bash`);
+    }
+    if (!bytesEqual(readVfsBytes(fs, alias.path), expectedBytes)) {
+      throw new Error(
+        `${alias.path} differs from the resolved Bash dependency`,
+      );
+    }
+  }
+}
+
+/**
+ * Compose and save one deterministic shell artifact.
+ *
+ * Every package byte comes from an explicit path supplied by the resolver.
+ * Repository-owned JSON and TypeScript are the only other inputs; there is no
+ * binary resolver, tap checkout, registry lookup, or network fallback here.
+ */
+export async function buildSourceRootfsShellImage(
+  inputs: SourceRootfsShellInputs,
+): Promise<Uint8Array> {
+  const rootfs = readRegularInput(inputs.rootfsPath, "rootfs dependency");
+  // READING THE METADATA LOADS THE IMAGE, and the loader refuses one that
+  // declares an ABI it does not speak. So a WRONG ABI arrives here as `EPROTO`
+  // rather than as a number this gate can compare, and the gate's own message
+  // — which names the requirement and is the reason a build's failure is
+  // actionable — would never be reached.
+  //
+  // The refusal is the loader's and stays the loader's; what this adds is the
+  // sentence a person building an image needs. A MISSING declaration still
+  // reaches the comparison below, because an image that declares no ABI makes
+  // no claim for the loader to refuse.
+  let sourceMetadata;
+  try {
+    sourceMetadata = KandeloImageFs.readImageMetadata(rootfs);
+  } catch (error) {
+    if ((error as { errno?: number } | null)?.errno === ERRNO.EPROTO) {
+      throw new Error(
+        `rootfs dependency must explicitly declare kernel ABI ${ABI_VERSION}; ` +
+          `it declares a different one and this reader cannot say which — ` +
+          `rebuild it`,
+      );
+    }
+    throw error;
+  }
+  if (sourceMetadata?.kernelAbi !== ABI_VERSION) {
+    throw new Error(
+      `rootfs dependency must explicitly declare kernel ABI ${ABI_VERSION}; ` +
+        `got ${String(sourceMetadata?.kernelAbi)}`,
+    );
+  }
+  const sourceCapacity = KandeloImageFs.readImageCapacity(rootfs);
+  // The load AUTHENTICATES. Verification runs inside the module's
+  // `sm_load_image`, so the source image gains its authority only after its
+  // activation cohorts checked out -- there is no window between importing and
+  // authenticating, and no second call to forget.
+  const selection = inputs.selection ?? CANONICAL_SHELL_SELECTION;
+  const includes = (pkg: string): boolean => selectionIncludes(selection, pkg);
+  const fs = KandeloImageFs.create();
+  fs.loadImage(rootfs);
+  const terminalSession = readExperimentalTerminalSession(fs);
+  // The rootfs owns its own eager programs (login); only what this composer
+  // adds is held to the lazy default.
+  const sourceEagerPrograms = eagerWasmPrograms(fs);
+  const composedDemo = composeSourceRootfsDemoConfig(inputs.demoConfigPath,
+    requiredInput(inputs.demoProfileOverlayPath, 'demo profile overlay'));
+  const demoSelection = selectDemoConfig(composedDemo, selection);
+  const demo = demoSelection.bytes;
+  const includedProfiles = new Set(demoSelection.included);
+  const scummvmCatalog = loadScummvmFreewareCatalog();
+  // Read first so a malformed budget fails before any composition work.
+  const eagerBudget = readImageEagerBudget(inputs.eagerBudgetPath);
+
+  // WHY: the terminal document is image-owned policy. Validate its programs
+  // against the unmodified source rootfs before overlays can accidentally make
+  // a missing executable appear present.
+  requireImageExecutable(fs, terminalSession.initial);
+  if (terminalSession.afterExit !== undefined) {
+    requireImageExecutable(fs, terminalSession.afterExit);
+  }
+  const sourceBash = requireLazyBashIdentity(fs);
+  // WHY: mandoc is expected to supersede posix-utils-lite's raw `man` applet
+  // at the same VFS path (see requireManSupersededByMandoc below). Capture
+  // its prior identity now, alongside Bash's, so the overlay's "nothing else
+  // changed" check does not flag this one intentional supersession.
+  // Without mandoc (a partial shell may leave it out) the applet stays, and
+  // the lazy-state check below must hold it to "unchanged" like any other.
+  const priorManIdentity = includes("mandoc-browser-bundle")
+    ? optionalLazyIdentity(fs, "/usr/bin/man")
+    : null;
+  // The same for the placeholders real programs displace (ar, nm, strip and
+  // strings, replaced by the LLVM binary tools).
+  const displacedPlaceholders = displacedPlaceholderIdentities(fs, includes);
+  const omittedLazyIdentities = [
+    sourceBash.identity,
+    ...(priorManIdentity ? [priorManIdentity] : []),
+    ...displacedPlaceholders.map(({ identity }) => identity),
+  ];
+  const unrelatedLazyBefore = lazyRecords(fs, omittedLazyIdentities);
+
+  const bash = readRegularInput(inputs.bashPath, "bash dependency");
+  const caBundle = readRegularInput(inputs.caBundlePath, "rootfs CA bundle dependency");
+  // WHY: Bash remains the ordinary account shell and is therefore eager after
+  // login. Opening its canonical alias follows a symlink when present,
+  // truncating the one lazy inode while preserving both its
+  // hard-link ledger and the rootfs's symlink topology.
+  writeVfsBinary(fs, bashEntry.path, bash, bashEntry.mode);
+  requireMaterializedBashIdentity(fs, sourceBash, bash);
+  requirePreservedLazyState(unrelatedLazyBefore, fs, "Bash materialization");
+
+  populateSourceRootfsShellOverlay(fs, inputs.resolveArtifact, {
+    existingProgramDependencies: SOURCE_ROOTFS_SHELL_EXTENDED_DEPENDENCY_SET,
+    resolveOriginal: inputs.resolveOriginal,
+    includesPackage: includes,
+  });
+  requirePreservedLazyState(
+    unrelatedLazyBefore,
+    fs,
+    "production shell overlay",
+  );
+  requireManSupersededByMandoc(fs, priorManIdentity);
+  requirePlaceholdersSuperseded(fs, displacedPlaceholders);
+  requireCompleteProductShellContract(fs, selection);
+
+  ensureDirRecursive(fs, "/usr/bin");
+  // WHY: CA, speech, cursor, keymap and desktop data need not be fetched to boot a shell.
+  // Register the exact package ZIPs at their compiled-in guest paths: normal
+  // open/read triggers a verified first-use fetch on both Node and browser.
+  removeEagerShellCaBundle(fs, caBundle);
+  const dataOverrides: Readonly<Record<string, string>> = { ...inputs.archiveOverrides, "ca-certificates": inputs.caBundlePath };
+  for (const spec of SHELL_LAZY_DATA_ARCHIVE_SPECS) {
+    if (!includes(spec.dependency)) continue;
+    registerDeclaredShellLazyArchive(fs, spec, (artifact, owner) =>
+      dataOverrides[spec.id] ?? inputs.resolveArtifact(artifact, owner));
+  }
+  // wlcompositor's statically linked libinput reads its device quirks from
+  // LIBINPUT_QUIRKS_DIR, compiled in as /usr/share/libinput.
+  for (const archive of SHELL_EAGER_ARCHIVES) {
+    if (archive.id === "terminfo" || !includes(archive.package)) continue;
+    const path = inputs.archiveOverrides?.[archive.id] ?? inputs.resolveArtifact(archive.url, archive.package);
+    installEagerDataArchive(fs, archive, path);
+  }
+  // The DOOM and Quake engines, their launch wrappers (/usr/bin/fbdoom,
+  // /usr/bin/doom-launch, /usr/bin/quake) and their exchange handlers are lazy
+  // files the fbdoom and tyrquake packages ship (SHELL_LAZY_BINARY_SPECS).
+  // The verified shareware archive is static data. The unprivileged wrapper
+  // extracts its playable data into /var/games/quake, never into /usr.
+  const gameData = readShellManifestFragment("game-data");
+  installManifestNodes(fs, gameData.filter(entry => entry.id === "quake"), includes);
+  // ScummVM's engine, plugins and data are lazy. Its launchers and freeware
+  // catalog are available before the engine is fetched.
+  if (includes("scummvm")) {
+    installManifestNodes(fs, readShellManifestFragment("scummvm-launchers"), includes);
+    installManifestNodes(fs, readShellManifestFragment("scummvm-data"), undefined, () =>
+      new TextEncoder().encode(scummvmPlayCatalogTsv(scummvmCatalog)));
+  }
+  installManifestNodes(fs, gameData.filter(entry => entry.id === "doom"), includes);
+  // The emulators, their starter ROMs, the retro-run launcher and the ROM
+  // exchange handler are lazy files the retro-emulators package ships; the
+  // game importer (game-play, game-import, game-import.py) is the
+  // game-import package's.
+  // The page publisher belongs to the base shell, while kandelo-terminal is
+  // SFWBar's native Foot launcher. Sharing a path overwrites that lazy file
+  // canonically and makes independent partial images claim an unselected app.
+  installManifestNodes(fs, readShellManifestFragment("page-terminal"));
+  // The image's Kandelo exchange handlers and their rules. The rules
+  // go in the image's rule directory, which the base rootfs declares
+  // (rootfs.kandelo-manifest) with the ownership kxchgd checks; creating it
+  // here would hide a base that lacks it. Rule files are root-owned and not
+  // group- or world-writable, as kxchgd requires.
+  const rulesDir = "/etc/kandelo/exchange-handlers.d";
+  let rulesStat;
+  try {
+    rulesStat = fs.stat(rulesDir);
+  } catch (error) {
+    throw new Error(`source rootfs is missing ${rulesDir} (rootfs.kandelo-manifest)`, { cause: error });
+  }
+  if ((rulesStat.mode & FILE_TYPE_MASK) !== DIRECTORY_MODE) {
+    throw new Error(`${rulesDir} must be a directory`);
+  }
+  // The man-page index lists every docs package's pages. An image missing
+  // one of them would offer apropos/whatis results that `man` cannot open,
+  // so the index goes only into images that carry all of them.
+  if (includes("man-index")) {
+    const missing = SHELL_LAZY_ARCHIVE_SPECS
+      .filter((spec) => spec.id.endsWith("-docs") && !includes(spec.dependency))
+      .map((spec) => spec.dependency);
+    if (missing.length > 0) {
+      throw new Error(
+        `man-index covers docs packages this image does not select (${missing.join(", ")}); ` +
+          "select every docs package or leave man-index out",
+      );
+    }
+  }
+  ensureDirRecursive(fs, "/usr/libexec/kandelo");
+  const exchangeRules = readShellManifestFragment("exchange-rules").filter((entry): entry is ManifestNode =>
+    entry.kind === "node" && entry.package !== undefined && includes(entry.package) &&
+    (entry.requires ?? []).every(includes));
+  for (const entry of exchangeRules) {
+    if (!entry.src) throw new Error(`Exchange rule is missing its source: ${entry.path}`);
+    const rule = readFileSync(fileURLToPath(new URL(`../../../${entry.src}`, import.meta.url)), "utf8");
+    const handler = /^run (\/[^\s]+)$/m.exec(rule)?.[1];
+    const name = basename(entry.path);
+    if (!handler) throw new Error(`Exchange rule ${name} needs an absolute handler path`);
+    let handlerStat;
+    try {
+      handlerStat = fs.stat(handler);
+    } catch (error) {
+      throw new Error(`exchange rule ${name} runs ${handler}, which no selected package installs`, { cause: error });
+    }
+    if ((handlerStat.mode & FILE_TYPE_MASK) !== REGULAR_FILE_MODE || (handlerStat.mode & EXECUTE_BITS) === 0) {
+      throw new Error(`exchange rule ${name} runs ${handler}, which is not an executable file`);
+    }
+  }
+  installManifestNodes(fs, exchangeRules);
+  // The Quake exchange handler writes pak0.pak directly into id1.
+  installManifestNodes(fs, readShellManifestFragment("game-state"), includes);
+  installManifestNodes(fs, readShellManifestFragment("sdl2-presets"), includes);
+  // WHY: the package shell must not promise optional programs it does not own.
+  // Bind its extra profiles to executable bytes so a metadata-only edit cannot
+  // advertise a demo that boots successfully but never launches its workload.
+  requireOwnedDemoCommands(fs, demo, includedProfiles);
+  if (includedProfiles.has("scummvm")) requireScummvmFreewareMenu(demo, scummvmCatalog);
+  ensureDirRecursive(fs, "/etc/kandelo");
+  installManifestNodes(fs, readShellManifestFragment("demo"), undefined, artifact => {
+    if (artifact !== "demo-config") throw new Error(`Unknown shell demo artifact ${artifact}`);
+    return demo;
+  });
+
+  // Library side modules that the image's programs dlopen by name (SDL's
+  // libudev.so.1), with their grouped variants, from the resolver handoff.
+  installRuntimeSideModules(fs, inputs.runtimeSideModules ?? runtimeSideModulesFromEnvironment(process.env));
+  // WHY: this composer serializes directly for its size gate; enforce the
+  // same layout contract as saveImage before publishing deferred archives.
+  assertKandeloFilesystemLayout(fs);
+  // Checked before saving so a rejected composition writes no output.
+  // Normal package outputs provide variants without a consumer-specific list.
+  installSharedMemoryOutputs(fs, inputs.sharedMemoryOutputs ?? sharedMemoryOutputsFromEnvironment(process.env));
+  requireLazyShellPrograms(sourceEagerPrograms, fs);
+  requireLazyShellData(fs, selection);
+  // WHY: every visitor downloads and decompresses the eager content before
+  // the first prompt, and nothing else notices when it grows (an eager
+  // xkeyboard-config tree once added 3.3 MB). Growth must be a reviewed
+  // change to the checked-in budget; see image-eager-budget.ts.
+  const eagerContent = measureEagerContent(fs);
+  requireEagerContentWithinBudget(eagerBudget, inputs.eagerBudgetPath, eagerContent);
+
+  // WHY: Bash is the one intentional eager identity. Every other source-rootfs
+  // first-use download must retain the same path, URL, size, and tree metadata.
+  const composedLazyState = serializedLazyState(fs);
+
+  // Serialized here rather than through saveImage so the compressed-size
+  // budget is checked before anything is written.
+  fs.setExportInodeCapacity(MAIN_SHELL_VFS_INODE_CAPACITY);
+  const serialized = await serializeImage(fs, inputs.outFile, {
+    expectedMaxByteLength: sourceCapacity.maxByteLength,
+    headroom: {
+      minimumFreeBytes: 0,
+      minimumFreeInodes: MAIN_SHELL_VFS_MIN_FREE_INODES,
+    },
+    metadata: {
+      ...sourceMetadata,
+      version: 1,
+      kernelAbi: ABI_VERSION,
+      createdBy: "build-source-rootfs-shell-image",
+      shellComposition: PACKAGE_ROOTFS_SHELL_COMPOSITION,
+      // Only a partial shell says so: canonical metadata stays unchanged.
+      ...(selection.kind === "partial"
+        ? {
+          partialSelection: {
+            schema: 1,
+            packages: [...selection.packages].sort(),
+          },
+        }
+        : {}),
+    },
+    normalizeTimestampsMs: sourceDateEpochMilliseconds(
+      inputs.sourceDateEpoch ?? process.env.SOURCE_DATE_EPOCH,
+    ),
+  });
+  const image = serialized.bytes;
+  requireCompressedImageWithinBudget(
+    eagerBudget,
+    inputs.eagerBudgetPath,
+    image.byteLength,
+    eagerContent,
+  );
+  console.log(describeBudgetUse(eagerBudget, eagerContent, image.byteLength));
+  mkdirSync(dirname(inputs.outFile), { recursive: true });
+  writeFileSync(inputs.outFile, image);
+  console.log(`Written to: ${inputs.outFile}`);
+
+  const outputMetadata = KandeloImageFs.readImageMetadata(image);
+  if (outputMetadata?.kernelAbi !== ABI_VERSION) {
+    throw new Error("composed shell lost its explicit kernel ABI");
+  }
+  if (
+    KandeloImageFs.readImageCapacity(image).maxByteLength !==
+    sourceCapacity.maxByteLength
+  ) {
+    throw new Error("composed shell changed the rootfs capacity contract");
+  }
+  // A separate import boundary on purpose: the post-save assertions check the
+  // bytes that were WRITTEN rather than inheriting trust from the tree that
+  // wrote them. Loading them back is what authenticates their seals.
+  const outputFs = KandeloImageFs.create();
+  outputFs.loadImage(image);
+  requireMaterializedBashIdentity(outputFs, sourceBash, bash);
+  requireExpectedLazyState(
+    composedLazyState,
+    outputFs,
+    "serialized source-rootfs shell",
+  );
+  requireCompleteProductShellContract(outputFs, selection);
+  requireLazyShellData(outputFs, selection);
+  readExperimentalTerminalSession(outputFs);
+  return image;
+}

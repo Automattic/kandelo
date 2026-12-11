@@ -5,11 +5,11 @@
 # tests. A Chromium runs inside each home; Playwright drives it over a pipe,
 # so the only network path between the homes is through both NATs.
 # The Playwright version must match apps/browser-demos/package.json.
-FROM mcr.microsoft.com/playwright:v1.63.0-noble
+FROM mcr.microsoft.com/playwright:v1.65.2-noble
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       iproute2 iptables coturn socat \
  && rm -rf /var/lib/apt/lists/*
-RUN npm install -g playwright@1.63.0
+RUN npm install -g playwright@1.65.2
 COPY lab.sh /lab/lab.sh
 ENTRYPOINT ["/lab/lab.sh"]

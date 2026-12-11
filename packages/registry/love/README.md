@@ -7,6 +7,12 @@ on both standalone KMSDRM and Wayland displays. Inside a Wayland session,
 SDL receives keyboard, text, pointer, wheel, focus and close events from the
 compositor, leaving physical input and DRM master to the desktop.
 SDL2 supplies the actual drawable size, including output scale, to LÖVE.
+GL and EGL come from the Rust driver, the SDK sysroot's `libEGL.a` and
+`libGLESv2.a` (`crates/kandelo-gl`); the build fails unless
+`love.wasm` reaches the GPU only through `kandelo.kgpu.v2`. The shell
+image runs the grouped output (`love-shared`) on a kgpu display machine.
+Outside a memory group the ordinary `love.wasm` has no GPU and says so at
+`eglInitialize`.
 Lua 5.2 is a separate registry library; FreeType and zlib use main's recipes.
 Audio uses SDL2's OSS driver on `/dev/dsp`, with a checksum-pinned stb_vorbis
 source dependency for Ogg decoding. No browser audio API is called by the game.
@@ -22,9 +28,10 @@ in the application launcher. The six entries use the same executable and
 lazy game archive. The runtime detects `WAYLAND_DISPLAY` or a compositor
 socket in `XDG_RUNTIME_DIR` (default `/tmp`); `SDL_VIDEODRIVER=wayland`
 explicitly requests this backend and initialization failures are reported.
-Outside a desktop session, SDL2 selects its KMSDRM backend. This build has
-no udev, so the launcher supplies SDL's supported `SDL_EVDEV_DEVICES` list for
-`/dev/input/event{0,1}`. LÖVE's upstream SDL mouse module is compiled unchanged;
+Outside a desktop session, SDL2 selects its KMSDRM backend. SDL finds the
+kernel's keyboard and pointer through udev (`libudev.so.1`, see the `sdl2`
+README); `love.wasm` exports the libc functions `libudev.so` imports.
+LÖVE's upstream SDL mouse module is compiled unchanged;
 SDL reads `EVIOCGABS` bounds and maps absolute device units to window pixels.
 The launcher no longer reads evdev coordinates or owns a separate KMS surface.
 Ctrl+W closes the focused game through Wayland's ordinary window-close event.
@@ -67,8 +74,12 @@ Pong, Snake, Breakout, and Asteroids have generated PCM effects for collisions,
 scores, pickups, shots, and explosions. Press **M** to mute these core games.
 The browser still requires a user gesture to enable its audio sink. Node uses
 Kandelo's existing paced headless sink, which does not output to Mac speakers.
-The physical OSS output is exclusive, so simultaneous audio clients can fail
-with a busy device; the backend reports device/decode failures as Lua errors.
+Each OSS `open()` is its own kernel-mixed stream, so LÖVE's audio plays
+alongside other programs' audio in the same computer, such as Freeciv's music
+or `ffplay`. The KMS console has one display owner, though: while Freeciv owns
+it, a second full-screen LÖVE game stops with
+`SDL2 video initialization failed: kmsdrm not available`. The backend reports
+device/decode failures as Lua errors.
 
 The wasm32 package and shell demo image have been rebuilt with this backend.
 Browser tests observe actual Web Audio samples from all six games. Older
@@ -123,6 +134,49 @@ at the GLES/WebGL compatibility boundary. It does not replace the games'
 rendering code or strip their visual effects.
 An upstream BYTEPATH intro defect is patched: delayed glitch callbacks ignore
 character arrays replaced by animated status text, avoiding an invalid index.
+SNKRX carries two more upstream-style patches that name no platform:
+`0003-bound-fixed-step-catch-up.patch` runs at most four fixed updates per
+drawn frame, so a machine that cannot keep up plays in slow motion instead of
+drawing almost nothing; `0004-stream-music.patch` loads the six music tracks
+as `stream` sources, decoded while they play, instead of decoding 1911 s of
+audio before the first frame. Each patch's header gives its measurements and
+exit condition.
+
+## Startup
+
+On a kgpu display machine LÖVE runs grouped (memory-group translated code).
+Measured in December 2026 (round 13c; Apple M-series, browsers under
+Playwright), from SNKRX's exec to its first present:
+
+| Phase | Chromium | Firefox | WebKit |
+|---|---:|---:|---:|
+| Dock click to `exec love` | 0.33-0.36 s | 0.55-0.60 s | 0.35 s (1.4 s replacing a running game) |
+| Exec to the process Worker (lazy reads, digest, variant, compile, Worker) | 0.3 s | 0.45 s | 0.33 s |
+| Worker to `love.run` (LÖVE init, `conf.lua`, 55 Lua modules in 0.12-0.29 s) | 0.4 s | 0.6 s | 0.5 s |
+| `love.run` to the first present: `newSource` | 18.6-18.7 s | 21.4-21.8 s | 17.9-18.1 s |
+| of which the six music tracks | 16.0-16.2 s | 18.0-18.3 s | 15.3-15.6 s |
+| Exec to first present, total | 19.6-19.8 s | 23.1-23.4 s | 19.0-19.3 s |
+
+The lazy files were already fetched by the machine's first LÖVE game (love.wasm
+9.7 MB, the 2.3 MB grouped archive inflating to 11.1 MB, the 112.6 MB game
+archive), each in under 0.25 s from the local server. BYTEPATH, the control,
+reaches its first present 1.5 s (Chromium), 2.3 s (Firefox) and 1.7 s (WebKit)
+after exec.
+
+Decoding is translated CPU work, but it also issued 54,460 reads of 1 KiB and
+6,497 seeks, one syscall each (about 37 µs per round trip in Chromium; 1.7 s of
+kernel handler time in Chromium and WebKit, 3.7 s in Firefox). The guest audio
+module opened Ogg files with `stb_vorbis_open_filename`, which reads a byte at
+a time through stdio; stdio's buffer is musl's 1 KiB `BUFSIZ`, and every `fseek`
+discards it. The module now decodes a static source from the whole file read in
+one block. Streaming sources keep stdio's default buffer, because a larger one
+made each of a stream's seeks re-read more of the file.
+
+After both SNKRX patches and the audio fix, exec to first present takes 3.1 s
+(Chromium), 3.9 s (Firefox) and 3.1 s (WebKit), and a dock click reaches steady
+frames in 3.6, 4.8 and 3.6 s. Of the gain, 16-18 s comes from the game's own
+patch (streaming music) and 0.6-1.4 s from this port's audio module. No
+platform layer changed this start in that round.
 
 ## Building
 

@@ -9,7 +9,7 @@ use kandelo_cc::driver::{
     linker_args_from_clang_trace, post_link_wasm_opt_job, run_compiler_driver,
     working_directory_from_clang_trace,
 };
-use kandelo_cc::flags::MAX_EXECUTABLE_MEMORY_SIZE;
+use kandelo_cc::flags::{MAX_EXECUTABLE_MEMORY_SIZE, MIN_FUNCTION_TABLE_BASE};
 use kandelo_cc::toolchain::Toolchain;
 
 const MIB: u64 = 1024 * 1024;
@@ -34,6 +34,7 @@ fn toolchain() -> Toolchain {
 fn executable_link(stack: u64) -> Option<LinkerPreparation> {
     Some(LinkerPreparation::ExecutableLink {
         main_thread_stack_size_bytes: stack,
+        function_table_base: MIN_FUNCTION_TABLE_BASE,
     })
 }
 
@@ -77,6 +78,21 @@ fn last_stack_size_flag(args: &[String]) -> Option<&str> {
 // buildClangArgs
 
 #[test]
+fn compiles_disable_the_red_zone_and_links_or_assembles_do_not() {
+    // The linear-memory stack check sees a frame only when the function moves
+    // __stack_pointer; clang's -mno-red-zone does nothing for wasm.
+    for compile in [&["-c", "foo.c", "-o", "foo.o"][..], &["foo.c", "-o", "foo"], &["-S", "foo.c"]] {
+        let args = build(compile);
+        assert!(joined_contains(&args, "-Xclang -disable-red-zone"), "{compile:?}: {args:?}");
+        assert!(!has(&args, "-mno-red-zone"), "{compile:?}");
+    }
+    // No compile job runs, so clang would warn that the flag went unused.
+    for other in [&["foo.o", "-o", "foo"][..], &["-c", "foo.s", "-o", "foo.o"], &["-E", "foo.c"]] {
+        assert!(!has(&build(other), "-disable-red-zone"), "{other:?}");
+    }
+}
+
+#[test]
 fn compile_only_adds_compile_flags_and_no_link_flags() {
     let args = build(&["-c", "foo.c", "-o", "foo.o"]);
     assert!(has(&args, "--target=wasm32-unknown-unknown"));
@@ -103,10 +119,143 @@ fn compile_and_link_adds_compile_and_link_flags_plus_glue() {
 }
 
 #[test]
-fn ldl_selects_the_functional_dynamic_loading_glue() {
+fn ldl_requests_fork_support_for_named_loading() {
     let args = build(&["foo.c", "-ldl", "-o", "foo.wasm"]);
     assert!(!has(&args, "-ldl"));
     assert!(has(&args, "/tmp/glue/dlopen.c"));
+    assert!(has(&args, "/tmp/glue/dynsym.c"));
+    assert!(has(&args, "-Wl,--kandelo-fork-for-plugins"));
+    assert!(!has(&args, "-Wl,--export=fork"));
+
+    let automatic = build(&["foo.c", "-o", "foo.wasm"]);
+    assert!(!has(&automatic, "-Wl,--kandelo-fork-for-plugins"));
+
+    let side = build(&["-shared", "plugin.c", "-ldl", "-o", "plugin.so"]);
+    assert!(!has(&side, "-Wl,--kandelo-fork-for-plugins"));
+
+    // wasm-ld takes the last of the pair, so a build's negation after the
+    // driver's request declares that the program's plugins never fork.
+    let declared = build(&["foo.c", "-ldl", "-Wl,--no-kandelo-fork-for-plugins", "-o", "foo.wasm"]);
+    let request = index_of(&declared, "-Wl,--kandelo-fork-for-plugins").unwrap();
+    let negation = index_of(&declared, "-Wl,--no-kandelo-fork-for-plugins").unwrap();
+    assert!(request < negation);
+}
+
+#[test]
+fn shared_library_can_limit_exports_to_its_explicit_abi() {
+    for controls in [
+        vec!["-Wl,--no-export-dynamic"],
+        vec!["-Wl,--no-export-dynamic,--gc-sections"],
+        vec!["-Xlinker", "--no-export-dynamic"],
+    ] {
+        let mut input = vec!["-shared", "libentry.a", "-Wl,--export=entry"];
+        input.extend(controls);
+        let args = build_clang_args(
+            &strings(&input), &toolchain(), WasmArch::Wasm32, Language::C, None, None,
+        ).unwrap();
+        assert!(has(&args, "-nostdlib"));
+        assert!(has(&args, "-Wl,--export=entry"));
+        assert!(has(&args, "-Wl,--kandelo-side-dynsym"));
+        assert!(!has(&args, "-Wl,--export-all"));
+        assert!(!joined_contains(&args, "crt1.o"));
+        assert!(!joined_contains(&args, "channel_syscall.c"));
+    }
+    let ordinary = build_clang_args(
+        &strings(&["-shared", "libentry.a"]), &toolchain(),
+        WasmArch::Wasm32, Language::C, None, None,
+    ).unwrap();
+    assert!(has(&ordinary, "-Wl,--export-all"));
+}
+
+#[test]
+fn every_executable_link_offers_the_dlopen_loader_as_a_lazy_member() {
+    // With or without -ldl, the loader is a lazy member after the caller's
+    // inputs and ahead of libc.a, so a program that calls dlopen gets it
+    // instead of musl's static stub and a program that never calls dlopen
+    // gets none of it.
+    for user_args in [
+        &["foo.c", "-ldl", "-o", "foo.wasm"][..],
+        &["foo.c", "-o", "foo.wasm"][..],
+    ] {
+        let args = build(user_args);
+        assert!(!has(&args, "-ldl"));
+        let loader = index_of(&args, "/tmp/glue/dlopen.c").unwrap();
+        assert_eq!(args[loader + 1], "-Wl,--end-lib");
+        let group = args[..loader]
+            .iter()
+            .rposition(|a| a == "-Wl,--start-lib")
+            .unwrap();
+        assert!(index_of(&args, "foo.c").unwrap() < group);
+        assert!(loader < index_of(&args, "/tmp/sysroot/lib/libc.a").unwrap());
+    }
+}
+
+#[test]
+fn the_dlopen_loader_precedes_a_libc_the_caller_names() {
+    // A caller's own libc (librsvg's pkg-config file adds -lc) would offer
+    // musl's stubs first, so the loader goes just before it, still after
+    // the inputs ahead of it.
+    for (user_args, libc) in [
+        (&["foo.c", "-lc", "bar.o", "-o", "foo.wasm"][..], "-lc"),
+        (&["foo.c", "-l", "c", "bar.o", "-o", "foo.wasm"][..], "-l"),
+        (
+            &["foo.c", "-l:libc.a", "bar.o", "-o", "foo.wasm"][..],
+            "-l:libc.a",
+        ),
+        (
+            &[
+                "foo.c",
+                "/tmp/sysroot/lib/libc.a",
+                "bar.o",
+                "-o",
+                "foo.wasm",
+            ][..],
+            "/tmp/sysroot/lib/libc.a",
+        ),
+    ] {
+        let args = build(user_args);
+        let loader = index_of(&args, "/tmp/glue/dlopen.c").unwrap();
+        assert_eq!(
+            args[loader - 2..=loader + 2],
+            strings(&[
+                "-Wl,--start-lib",
+                "/tmp/glue/dynsym.c",
+                "/tmp/glue/dlopen.c",
+                "-Wl,--end-lib",
+                libc
+            ])[..],
+            "{user_args:?}"
+        );
+        assert!(index_of(&args, "foo.c").unwrap() < loader, "{user_args:?}");
+        assert!(loader < index_of(&args, "bar.o").unwrap(), "{user_args:?}");
+        assert_eq!(args.iter().filter(|a| a.ends_with("dlopen.c")).count(), 1);
+    }
+}
+
+#[test]
+fn rdynamic_exports_the_executable_symbols() {
+    let args = build(&["foo.c", "-rdynamic", "-o", "foo.wasm"]);
+    assert!(!has(&args, "-rdynamic"));
+    assert!(has(&args, "-Wl,--export-dynamic"));
+}
+
+#[test]
+fn a_static_link_of_prebuilt_inputs_ignores_dynamic() {
+    // ncurses' configure wraps its libraries in `-static ... -dynamic`.
+    // Upstream clang accepts that pair in a link of prebuilt inputs and
+    // rejects it only in compile jobs; the SDK's glue must not add the error.
+    let args = build(&["main.o", "-static", "-lncursesw", "-dynamic", "-o", "tic"]);
+    assert!(has(&args, "-static"));
+    assert!(!has(&args, "-dynamic"));
+    let args = build(&["main.o", "-static", "-mdynamic-no-pic", "-o", "tic"]);
+    assert!(!has(&args, "-mdynamic-no-pic"));
+}
+
+#[test]
+fn a_static_compile_and_link_keeps_dynamic_for_clang_to_reject() {
+    // Upstream clang rejects the pair when the command compiles a source.
+    let args = build(&["main.c", "-static", "-dynamic", "-o", "main"]);
+    assert!(has(&args, "-dynamic"));
 }
 
 #[test]
@@ -208,7 +357,9 @@ fn preserves_user_linker_input_order_across_argument_categories() {
 fn links_precompiled_glue_objects_in_place_of_the_glue_sources() {
     let objects = Glue {
         leading: strings(&["/tmp/g/channel_syscall.o", "/tmp/g/compiler_rt.o"]),
+        loader: strings(&["/tmp/g/dlopen.o"]),
         fallback: strings(&["/tmp/g/cxxrt.o"]),
+        ..Glue::default()
     };
     let args = build_clang_args(
         &strings(&["main.o", "-o", "out.wasm"]),
@@ -225,29 +376,80 @@ fn links_precompiled_glue_objects_in_place_of_the_glue_sources() {
     assert!(first < index_of(&args, "/tmp/sysroot/lib/crt1.o").unwrap());
     let fallback = index_of(&args, "/tmp/g/cxxrt.o").unwrap();
     assert_eq!(
-        args[fallback - 1..=fallback + 1],
-        strings(&["-Wl,--start-lib", "/tmp/g/cxxrt.o", "-Wl,--end-lib"])[..]
+        args[fallback - 1..=fallback + 2],
+        strings(&[
+            "-Wl,--start-lib",
+            "/tmp/g/cxxrt.o",
+            "/tmp/g/dlopen.o",
+            "-Wl,--end-lib"
+        ])[..]
     );
     assert!(index_of(&args, "main.o").unwrap() < fallback);
     assert!(fallback < index_of(&args, "/tmp/sysroot/lib/libc.a").unwrap());
 }
 
 #[test]
+fn links_declared_fictions_lazily_ahead_of_the_callers_inputs() {
+    let objects = Glue {
+        leading: strings(&["/tmp/g/channel_syscall.o", "/tmp/g/compiler_rt.o"]),
+        fallback: strings(&["/tmp/g/cxxrt.o"]),
+        fictions: strings(&["/tmp/g/kandelo_fiction_mprotect.o"]),
+        fiction_libraries: strings(&["-lkandelo-mprotect"]),
+        ..Glue::default()
+    };
+    let args = build_clang_args(
+        &strings(&["main.o", "-lkandelo-mprotect", "-o", "out.wasm"]),
+        &toolchain(),
+        WasmArch::Wasm32,
+        Language::C,
+        executable_link(8 * MIB),
+        Some(&objects),
+    )
+    .unwrap();
+    let fiction = index_of(&args, "/tmp/g/kandelo_fiction_mprotect.o").unwrap();
+    assert_eq!(
+        args[fiction - 1..=fiction + 1],
+        strings(&["-Wl,--start-lib", "/tmp/g/kandelo_fiction_mprotect.o", "-Wl,--end-lib"])[..]
+    );
+    // Ahead of everything that could define mprotect, including a caller's
+    // own -lkandelo-mprotect, so its lazy definition is the one lld keeps.
+    assert!(fiction < index_of(&args, "/tmp/sysroot/lib/crt1.o").unwrap());
+    assert!(fiction < index_of(&args, "main.o").unwrap());
+    let caller_library = index_of(&args, "-lkandelo-mprotect").unwrap();
+    assert!(fiction < caller_library);
+    // The support library follows the caller's inputs.
+    let support = args.iter().rposition(|a| a == "-lkandelo-mprotect").unwrap();
+    assert!(support > caller_library);
+    assert!(support < index_of(&args, "/tmp/sysroot/lib/libc.a").unwrap());
+}
+
+#[test]
+fn consumes_the_fiction_flag_instead_of_forwarding_it() {
+    let parsed = kandelo_cc::flags::parse_args(&strings(&[
+        "--kandelo-fiction=mprotect:prot_none=accept-unenforced",
+        "--kandelo-fiction",
+        "mprotect:read_only=accept-unenforced",
+        "main.c",
+    ]))
+    .unwrap();
+    assert_eq!(
+        parsed.fictions,
+        strings(&["mprotect:prot_none=accept-unenforced", "mprotect:read_only=accept-unenforced"])
+    );
+    assert_eq!(parsed.forwarded_args, strings(&["main.c"]));
+}
+
+#[test]
 fn compiles_glue_as_optimized_c_regardless_of_the_link_command() {
     let toolchain = toolchain();
     assert_eq!(
-        glue_sources(&toolchain, false, false),
+        glue_sources(&toolchain, false),
         Glue {
             leading: strings(&["/tmp/glue/channel_syscall.c", "/tmp/glue/compiler_rt.c"]),
+            loader: strings(&["/tmp/glue/dynsym.c", "/tmp/glue/dlopen.c"]),
             fallback: strings(&["/tmp/glue/cxxrt.c"]),
+            ..Glue::default()
         }
-    );
-    assert_eq!(
-        glue_sources(&toolchain, true, false)
-            .leading
-            .last()
-            .map(String::as_str),
-        Some("/tmp/glue/dlopen.c")
     );
     let args = build_glue_compile_args(
         &strings(&[
@@ -262,6 +464,9 @@ fn compiles_glue_as_optimized_c_regardless_of_the_link_command() {
     assert!(has(&args, "-O2"));
     assert!(has(&args, "-DSLOTS=4"));
     assert!(has(&args, "--target=wasm32-unknown-unknown"));
+    // The glue stays hidden.
+    assert!(has(&args, "-fvisibility=hidden"));
+    assert!(!has(&args, "-fvisibility=default"));
     assert!(has(&args, "--sysroot=/tmp/sysroot"));
     let x = index_of(&args, "-x").unwrap();
     assert_eq!(args[x..x + 2], strings(&["-x", "c"])[..]);
@@ -284,11 +489,10 @@ fn compiles_glue_as_optimized_c_regardless_of_the_link_command() {
 fn links_with_the_cxx_runtime_get_the_cxx_entry_glue_last_among_the_leading_glue() {
     let toolchain = toolchain();
     assert_eq!(
-        glue_sources(&toolchain, true, true).leading,
+        glue_sources(&toolchain, true).leading,
         strings(&[
             "/tmp/glue/channel_syscall.c",
             "/tmp/glue/compiler_rt.c",
-            "/tmp/glue/dlopen.c",
             "/tmp/glue/cxxrt_entry.cpp",
         ])
     );
@@ -339,7 +543,10 @@ fn the_minimal_cxx_runtime_is_a_lazy_member_after_the_cxx_library() {
     let args = build_cxx(&["main.cpp", "-o", "app.wasm"]);
     let cxxrt = position(&args, "/tmp/glue/cxxrt.c");
     assert_eq!(args[cxxrt - 1], "-Wl,--start-lib");
-    assert_eq!(args[cxxrt + 1], "-Wl,--end-lib");
+    // The dlopen loader shares the lazy group.
+    assert_eq!(args[cxxrt + 1], "/tmp/glue/dynsym.c");
+    assert_eq!(args[cxxrt + 2], "/tmp/glue/dlopen.c");
+    assert_eq!(args[cxxrt + 3], "-Wl,--end-lib");
     assert!(position(&args, "-lc++abi") < cxxrt);
     assert!(cxxrt < position(&args, "/tmp/sysroot/lib/libc.a"));
 }
@@ -472,6 +679,13 @@ fn honors_an_authoritative_no_link_trace_for_direct_and_response_file_inputs() {
 #[test]
 fn normalizes_equivalent_configure_supplied_wasm_target_aliases() {
     let args = build(&["--target=wasm32-linux-musl", "-c", "foo.c"]);
+    let targets: Vec<&String> = args.iter().filter(|a| a.starts_with("--target=")).collect();
+    assert_eq!(targets, ["--target=wasm32-unknown-unknown"]);
+}
+
+#[test]
+fn normalizes_the_kandelo_target_to_the_sdk_target() {
+    let args = build(&["--target=wasm32-unknown-kandelo-musl", "-c", "foo.c"]);
     let targets: Vec<&String> = args.iter().filter(|a| a.starts_with("--target=")).collect();
     assert_eq!(targets, ["--target=wasm32-unknown-unknown"]);
 }

@@ -6,33 +6,14 @@ use wasm_posix_shared::Errno;
 pub const DATA_BYTES: usize = 64 * 1024;
 pub const INDEX_BYTES: usize = 4096;
 pub const HEADER_BYTES: usize = 128;
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u32)]
-pub enum IntegrityPolicy {
-    Crc32c = 1,
-    Sha256 = 2,
-}
-
-impl IntegrityPolicy {
-    fn digest_bytes(self) -> usize {
-        match self {
-            Self::Crc32c => 4,
-            Self::Sha256 => 32,
-        }
-    }
-
-    fn fanout(self) -> usize {
-        INDEX_BYTES / self.digest_bytes()
-    }
-
-    fn decode(value: u32) -> Result<Self, Errno> {
-        match value {
-            1 => Ok(Self::Crc32c),
-            2 => Ok(Self::Sha256),
-            _ => Err(Errno::EINVAL),
-        }
-    }
-}
+/// Data and index pages are checked with CRC32C, which the header records
+/// as integrity policy 1.
+const CRC32C_POLICY: u32 = 1;
+/// Policy 2 checked pages with SHA-256. It was an opt-in experiment, and
+/// images that use it are refused with `EOPNOTSUPP`.
+const RETIRED_SHA256_POLICY: u32 = 2;
+const DIGEST_BYTES: usize = 4;
+const FANOUT: usize = INDEX_BYTES / DIGEST_BYTES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CacheConfig {
@@ -94,7 +75,6 @@ struct Level {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Layout {
-    policy: IntegrityPolicy,
     payload_length: u64,
     physical_length: u64,
     levels: [Level; MAX_LEVELS],
@@ -102,7 +82,7 @@ pub struct Layout {
 }
 
 impl Layout {
-    pub fn new(payload_length: u64, policy: IntegrityPolicy) -> Result<Self, Errno> {
+    pub fn new(payload_length: u64) -> Result<Self, Errno> {
         if payload_length == 0 {
             return Err(Errno::EINVAL);
         }
@@ -120,7 +100,7 @@ impl Layout {
             if level_count == MAX_LEVELS {
                 return Err(Errno::EINVAL);
             }
-            let nodes = entries.div_ceil(policy.fanout() as u64);
+            let nodes = entries.div_ceil(FANOUT as u64);
             levels[level_count] = Level {
                 offset,
                 entries,
@@ -136,7 +116,6 @@ impl Layout {
             entries = nodes;
         }
         Ok(Self {
-            policy,
             payload_length,
             physical_length: offset,
             levels,
@@ -158,7 +137,7 @@ impl Layout {
             return Err(Errno::EIO);
         }
         Ok(
-            (geometry.entries - node * self.policy.fanout() as u64).min(self.policy.fanout() as u64)
+            (geometry.entries - node * FANOUT as u64).min(FANOUT as u64)
                 as usize,
         )
     }
@@ -186,13 +165,13 @@ impl Layout {
         header[12..16].copy_from_slice(&(HEADER_BYTES as u32).to_le_bytes());
         header[16..24].copy_from_slice(&self.payload_length.to_le_bytes());
         header[24..28].copy_from_slice(&(DATA_BYTES as u32).to_le_bytes());
-        header[28..32].copy_from_slice(&(self.policy.fanout() as u32).to_le_bytes());
+        header[28..32].copy_from_slice(&(FANOUT as u32).to_le_bytes());
         header[32..40].copy_from_slice(&(HEADER_BYTES as u64).to_le_bytes());
         header[40..48].copy_from_slice(&self.levels[0].offset.to_le_bytes());
         header[48..56]
             .copy_from_slice(&(self.physical_length - self.levels[0].offset).to_le_bytes());
         header[56..60].copy_from_slice(&(self.level_count as u32).to_le_bytes());
-        header[60..64].copy_from_slice(&(self.policy as u32).to_le_bytes());
+        header[60..64].copy_from_slice(&CRC32C_POLICY.to_le_bytes());
         header[64..96].copy_from_slice(&root);
         let mut hash = Sha256::new();
         hash.update(b"Kandelo image header v1\0");
@@ -209,14 +188,16 @@ impl Layout {
     ) -> Result<(Self, [u8; 32]), Errno> {
         let payload_length =
             u64::from_le_bytes(header[16..24].try_into().map_err(|_| Errno::EINVAL)?);
-        let policy = IntegrityPolicy::decode(u32::from_le_bytes(
-            header[60..64].try_into().map_err(|_| Errno::EINVAL)?,
-        ))?;
-        let layout = Self::new(payload_length, policy)?;
+        match u32::from_le_bytes(header[60..64].try_into().map_err(|_| Errno::EINVAL)?) {
+            CRC32C_POLICY => {}
+            RETIRED_SHA256_POLICY => return Err(Errno::EOPNOTSUPP),
+            _ => return Err(Errno::EINVAL),
+        }
+        let layout = Self::new(payload_length)?;
         if layout.physical_length != physical_length {
             return Err(Errno::EIO);
         }
-        if header[64 + policy.digest_bytes()..96]
+        if header[64 + DIGEST_BYTES..96]
             .iter()
             .any(|byte| *byte != 0)
         {
@@ -231,21 +212,21 @@ impl Layout {
     }
 }
 
-fn leaf_hasher(policy: IntegrityPolicy, length: usize) -> Checksum {
-    let mut hash = Checksum::new(policy);
+fn leaf_hasher(length: usize) -> Checksum {
+    let mut hash = Checksum::new();
     hash.update(b"Kandelo image data v1\0");
     hash.update((length as u32).to_le_bytes());
     hash
 }
 
-fn leaf_digest(policy: IntegrityPolicy, bytes: &[u8]) -> [u8; 32] {
-    let mut hash = leaf_hasher(policy, bytes.len());
+fn leaf_digest(bytes: &[u8]) -> [u8; 32] {
+    let mut hash = leaf_hasher(bytes.len());
     hash.update(bytes);
     hash.finalize().into()
 }
 
-fn zero_digest(policy: IntegrityPolicy, length: usize) -> [u8; 32] {
-    let mut hash = leaf_hasher(policy, length);
+fn zero_digest(length: usize) -> [u8; 32] {
+    let mut hash = leaf_hasher(length);
     let zeros = [0u8; 1024];
     let mut remaining = length;
     while remaining > 0 {
@@ -256,8 +237,8 @@ fn zero_digest(policy: IntegrityPolicy, length: usize) -> [u8; 32] {
     hash.finalize().into()
 }
 
-fn index_digest(policy: IntegrityPolicy, level: usize, entries: usize, bytes: &[u8]) -> [u8; 32] {
-    let mut hash = Checksum::new(policy);
+fn index_digest(level: usize, entries: usize, bytes: &[u8]) -> [u8; 32] {
+    let mut hash = Checksum::new();
     hash.update(b"Kandelo image index v1\0");
     hash.update((level as u32).to_le_bytes());
     hash.update((entries as u32).to_le_bytes());
@@ -309,8 +290,8 @@ pub struct ImageBuilder<Target: PositionedImageWriter> {
 }
 
 impl<Target: PositionedImageWriter> ImageBuilder<Target> {
-    pub fn begin(length: u64, policy: IntegrityPolicy, mut target: Target) -> Result<Self, Errno> {
-        let layout = Layout::new(length, policy)?;
+    pub fn begin(length: u64, mut target: Target) -> Result<Self, Errno> {
+        let layout = Layout::new(length)?;
         if target.get_size()? != 0 {
             return Err(Errno::EINVAL);
         }
@@ -349,7 +330,7 @@ impl<Target: PositionedImageWriter> ImageBuilder<Target> {
                     .block_length(self.position / DATA_BYTES as u64)?;
                 let count = (bytes.len() - consumed).min(length - self.leaf_filled);
                 self.leaf
-                    .get_or_insert_with(|| leaf_hasher(self.layout.policy, length))
+                    .get_or_insert_with(|| leaf_hasher(length))
                     .update(&bytes[consumed..consumed + count]);
                 self.position += count as u64;
                 self.leaf_filled += count;
@@ -381,9 +362,9 @@ impl<Target: PositionedImageWriter> ImageBuilder<Target> {
                     let digest = if block_length == DATA_BYTES {
                         *self
                             .full_zero
-                            .get_or_insert_with(|| zero_digest(self.layout.policy, DATA_BYTES))
+                            .get_or_insert_with(|| zero_digest(DATA_BYTES))
                     } else {
-                        zero_digest(self.layout.policy, block_length)
+                        zero_digest(block_length)
                     };
                     self.position += block_length as u64;
                     length -= block_length as u64;
@@ -395,7 +376,7 @@ impl<Target: PositionedImageWriter> ImageBuilder<Target> {
                         .min((block_length - self.leaf_filled) as u64)
                         as usize;
                     self.leaf
-                        .get_or_insert_with(|| leaf_hasher(self.layout.policy, block_length))
+                        .get_or_insert_with(|| leaf_hasher(block_length))
                         .update(&zeros[..count]);
                     self.position += count as u64;
                     self.leaf_filled += count;
@@ -416,14 +397,14 @@ impl<Target: PositionedImageWriter> ImageBuilder<Target> {
     }
 
     fn append_digest(&mut self, level: usize, digest: [u8; 32]) -> Result<(), Errno> {
-        if level >= self.layout.level_count || self.counts[level] >= self.layout.policy.fanout() {
+        if level >= self.layout.level_count || self.counts[level] >= FANOUT {
             return Err(Errno::EIO);
         }
-        let width = self.layout.policy.digest_bytes();
+        let width = DIGEST_BYTES;
         let start = level * INDEX_BYTES + self.counts[level] * width;
         self.pending[start..start + width].copy_from_slice(&digest[..width]);
         self.counts[level] += 1;
-        if self.counts[level] == self.layout.policy.fanout() {
+        if self.counts[level] == FANOUT {
             self.flush_level(level)?;
         }
         Ok(())
@@ -437,7 +418,7 @@ impl<Target: PositionedImageWriter> ImageBuilder<Target> {
         let offset = self.layout.node_offset(level, self.nodes[level])?;
         let page = &mut self.pending[level * INDEX_BYTES..(level + 1) * INDEX_BYTES];
         self.target.write_all_at(offset, page)?;
-        let digest = index_digest(self.layout.policy, level, entries, page);
+        let digest = index_digest(level, entries, page);
         page.fill(0);
         self.counts[level] = 0;
         self.nodes[level] += 1;
@@ -557,9 +538,9 @@ impl ReadCache {
             image.root
         } else {
             let parent =
-                self.ensure_index(image, level + 1, node / image.layout.policy.fanout() as u64)?;
-            let width = image.layout.policy.digest_bytes();
-            let start = (node % image.layout.policy.fanout() as u64) as usize * width;
+                self.ensure_index(image, level + 1, node / FANOUT as u64)?;
+            let width = DIGEST_BYTES;
+            let start = (node % FANOUT as u64) as usize * width;
             let mut digest = [0; 32];
             digest[..width].copy_from_slice(&self.index[parent].bytes[start..start + width]);
             if self.index.iter().all(|page| page.key.is_some()) {
@@ -574,10 +555,10 @@ impl ReadCache {
             &mut self.index[0].bytes,
         )?;
         let entries = image.layout.node_entries(level, node)?;
-        if self.index[0].bytes[entries * image.layout.policy.digest_bytes()..]
+        if self.index[0].bytes[entries * DIGEST_BYTES..]
             .iter()
             .any(|byte| *byte != 0)
-            || index_digest(image.layout.policy, level, entries, &self.index[0].bytes) != expected
+            || index_digest(level, entries, &self.index[0].bytes) != expected
         {
             return Err(Errno::EIO);
         }
@@ -595,8 +576,8 @@ impl ReadCache {
             self.data[position..].rotate_left(1);
             return Ok(self.data.len() - 1);
         }
-        let width = image.layout.policy.digest_bytes();
-        let fanout = image.layout.policy.fanout() as u64;
+        let width = DIGEST_BYTES;
+        let fanout = FANOUT as u64;
         let node = self.ensure_index(image, 0, block / fanout)?;
         let start = (block % fanout) as usize * width;
         let mut expected = [0; 32];
@@ -608,7 +589,7 @@ impl ReadCache {
         image
             .source
             .read_exact_at(offset, &mut self.data[0].bytes[..length])?;
-        if leaf_digest(image.layout.policy, &self.data[0].bytes[..length]) != expected {
+        if leaf_digest(&self.data[0].bytes[..length]) != expected {
             return Err(Errno::EIO);
         }
         self.data[0].key = Some(block);
@@ -655,9 +636,6 @@ impl<Source: BlockSource> VerifiedImage<Source> {
     }
     pub fn payload_length(&self) -> u64 {
         self.layout.payload_length
-    }
-    pub fn policy(&self) -> IntegrityPolicy {
-        self.layout.policy
     }
 
     pub fn discard_read_caches(&self) -> Result<usize, Errno> {

@@ -13,10 +13,10 @@
  *   KERNEL_UID=1000 KERNEL_GID=1000 npx tsx examples/run-example.ts hello
  */
 
-import { closeSync, existsSync, openSync, readFileSync } from "fs";
+import { closeSync, existsSync, openSync, readFileSync, writeFileSync } from "fs";
 import { resolve, dirname, isAbsolute } from "path";
-import { NodeKernelHost, resolveRootfsArtifact } from "../host/src/node-kernel-host";
-import { tryResolveBinaries } from "../host/src/binary-resolver";
+import { NodeKernelHost } from "../host/src/node-kernel-host";
+import { resolveBinary, tryResolveBinaries, withProgramIndexFreshness } from "../host/src/binary-resolver";
 import { writeAllSync } from "./run-example-output";
 import { assertPersistentFixtureUnchanged, inspectPersistentFixture } from "./run-example-persistence-verification";
 import {
@@ -24,7 +24,7 @@ import {
     type ResolvedBuiltinPrograms,
 } from "./run-example-builtins";
 import { isWithinRealDirectory } from "./run-example-paths";
-import { prepareCheckedPersistentRunExampleRootfs, prepareRunExampleRootfs } from "./run-example-rootfs";
+import { prepareCheckedPersistentRunExampleRootfs, prepareDefaultRunExampleRootfs } from "./run-example-rootfs";
 import {
     buildRunExampleGuestEnvironment,
     resolveRunExampleFilesystem,
@@ -75,10 +75,10 @@ function snapshotOptionalBinaryWithFallback(
 // These declarations describe optional program sources without probing package
 // state at module import time. resolveBuiltinPrograms() checks all package paths
 // together after CLI input is validated.
-const coreutilsWasm = optionalBinary("programs/coreutils.wasm");
+const coreutilsWasm = optionalBinary("programs/coreutils/coreutils.wasm");
 const dashWasm = optionalBinary("programs/dash.wasm");
-const grepWasm = optionalBinary("programs/grep.wasm");
-const sedWasm = optionalBinary("programs/sed.wasm");
+const grepWasm = optionalBinary("programs/grep/grep.wasm");
+const sedWasm = optionalBinary("programs/sed/sed.wasm");
 const gitWasm = optionalBinary("programs/git/git.wasm");
 const bcWasm = optionalBinary("programs/bc.wasm");
 const fileWasm = optionalBinary("programs/file/file.wasm");
@@ -86,18 +86,17 @@ const lessWasm = optionalBinary("programs/less.wasm");
 const m4Wasm = optionalBinary("programs/m4.wasm");
 const makeWasm = optionalBinary("programs/make.wasm");
 const tarWasm = optionalBinary("programs/tar.wasm");
-const curlWasm = optionalBinary("programs/curl.wasm");
+const curlWasm = optionalBinary("programs/curl/curl.wasm");
 const wgetWasm = optionalBinary("programs/wget.wasm");
 const gzipWasm = optionalBinary("programs/gzip.wasm");
 const bzip2Wasm = optionalBinary("programs/bzip2.wasm");
 const xzWasm = optionalBinary("programs/xz.wasm");
 const zstdWasm = optionalBinary("programs/zstd.wasm");
 const zipWasm = optionalBinary("programs/zip.wasm");
-const unzipWasm = optionalBinary("programs/unzip.wasm");
-const nodeWasm = optionalBinary(
-    "programs/node.wasm",
-    "programs/spidermonkey-node.wasm",
-);
+const unzipWasm = optionalBinary("programs/unzip/unzip.wasm");
+// The node package forwards the canonical SpiderMonkey runtime without a
+// second build; the installed named command is supplied by node-browser-bundle.
+const nodeWasm = optionalBinary("programs/node.wasm");
 const lsofWasm = resolve(repoRoot, "examples/lsof.wasm");
 const rubyWasm = optionalBinary("programs/ruby/ruby.wasm");
 const vimWasm = optionalBinary("programs/vim.zip");
@@ -441,24 +440,37 @@ async function main() {
     let host: NodeKernelHost | undefined;
     let status = 1;
     try {
-        const rootfs = runnerFilesystem.isolated
-            ? prepareRunExampleRootfs(new Uint8Array(
-                readFileSync(resolveRootfsArtifact().selectedPath),
-            ))
-            : undefined;
+        const setupErrorFile = process.env.KANDELO_RUNNER_SETUP_ERROR_FILE;
+        let rootfs: ReturnType<typeof prepareDefaultRunExampleRootfs> | undefined;
+        let kernelWasm: ArrayBuffer;
+        try {
+            // The rootfs, its lazy members, and the kernel belong to one
+            // validated program projection. Reuse that validation for setup.
+            ({ rootfs, kernelWasm } = withProgramIndexFreshness(() => ({
+                rootfs: runnerFilesystem.isolated ? prepareDefaultRunExampleRootfs() : undefined,
+                kernelWasm: loadBytes(resolveBinary("kernel.wasm")),
+            })));
+        } catch (error) {
+            // Only this host-side stage can write a setup result. Guest exit
+            // codes and diagnostics retain their ordinary test meanings.
+            if (setupErrorFile) {
+                writeFileSync(setupErrorFile, String(error) + "\n" +
+                    "Run ./run.sh setup --all and scripts/dev-shell.sh bash scripts/build-rootfs.sh.\n");
+            }
+            throw error;
+        }
         const persistentImage = runnerFilesystem.persistentFixtureRoot === undefined
             ? undefined
             : await prepareCheckedPersistentRunExampleRootfs(
                 rootfs!.rootfsImage,
                 runnerFilesystem.persistentFixtureRoot,
                 runnerFilesystem.experimentalResizablePersistencePath! + ".base",
-                runnerFilesystem.persistentImageIntegrityPolicy!,
             );
         host = new NodeKernelHost({
             maxWorkers: 4,
             // Exec authority stays in the image; local bytes only supply
             // its declared lazy transport.
-            ...(persistentImage ?? { rootfsImage: runnerFilesystem.rootfsImage }),
+            ...(persistentImage ?? { rootfsImage: rootfs?.rootfsImage ?? runnerFilesystem.rootfsImage }),
             experimentalResizablePersistencePath: runnerFilesystem.experimentalResizablePersistencePath,
             rootfsLazyUrlBase: persistentImage === undefined ? undefined : rootfs?.rootfsLazyUrlBase,
             rootfsLazyAssets: persistentImage === undefined ? undefined : rootfs?.rootfsLazyAssets,
@@ -473,7 +485,7 @@ async function main() {
             onStderr: (_pid, data) => writeGuestOutput(process.stderr, data),
         });
 
-        await host.init();
+        await host.init(kernelWasm);
 
         const processArgv = [
             runnerFilesystem.guestProgram ?? programPath,

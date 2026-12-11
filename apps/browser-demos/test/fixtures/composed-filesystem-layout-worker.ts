@@ -3,7 +3,7 @@
 import { composeKandeloImage } from "../../pages/kandelo/kernel-host/image-composer";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { assertKandeloFilesystemLayout } from "../../../../images/vfs/scripts/filesystem-layout";
-import { MARIADB_DATA_DIRS } from "../../../../images/vfs/scripts/mariadb-image-helpers";
+import { MARIADB_DATA_DIRS } from "../../lib/init/mariadb-image-layout";
 
 self.onmessage = async ({ data }: MessageEvent<{ imageUrl: string }>) => {
   try {

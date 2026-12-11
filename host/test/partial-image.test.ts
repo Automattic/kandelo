@@ -5,6 +5,7 @@ import { findRepoRoot, tryResolveBinary } from "../src/binary-resolver";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { normalizeImageOwnedLazyReference } from "../src/vfs/vfs-asset-group-reference";
+import { fortranSmokeProbe, zigSmokeProbe } from "./fixtures/optional-shell-compilers";
 import {
   KANDELO_DEMO_CONFIG_PATH,
   parseKandeloDemoConfig,
@@ -33,31 +34,18 @@ const manifest: PartialManifest | null = existsSync(manifestPath)
   ? JSON.parse(readFileSync(manifestPath, "utf8"))
   : null;
 
-function fortranSmokeProbe(): string {
-  const fixtures = join(repoRoot, "packages/registry/flang-browser-bundle/fixtures");
-  return [
-    "flang --version",
-    "cat > interop.c <<'KANDELO_C_SOURCE'",
-    readFileSync(join(fixtures, "interop.c"), "utf8").trimEnd(),
-    "KANDELO_C_SOURCE",
-    "cat > smoke.f90 <<'KANDELO_FORTRAN_SOURCE'",
-    readFileSync(join(fixtures, "smoke.f90"), "utf8").trimEnd(),
-    "KANDELO_FORTRAN_SOURCE",
-    "cc -c interop.c -o interop.o",
-    "flang smoke.f90 interop.o -o fortran-smoke",
-    "./fortran-smoke",
-  ].join("\n");
-}
-
 /** A program each package installs, to prove it runs from the image. */
 const PROBES: Record<string, string> = {
   tmux: "tmux -V",
+  "vim-browser-bundle": "vim --version | head -n 1",
+  "kandelo-sdk-browser-bundle": "cc --version",
   less: "less --version | head -n 1",
   fbdoom: "test -x /usr/bin/fbdoom && test -x /usr/bin/doom-launch && echo fbdoom-wrapper-ok",
   cargo: "cargo --version",
   rustc: "/usr/libexec/rustc --version",
   "kandelo-rustc": '. /etc/profile.d/rust.sh; test "$RUST_LIBC_UNSTABLE_MUSL_V1_2_3" = 1; rustc --print sysroot',
   "dosbox-pure": "dosbox-pure --info; dos-play --list",
+  php: "php -n -d extension=gd.so -r 'if (!extension_loaded(\"gd\")) exit(1); echo \"php-gd-ok\", PHP_EOL;'",
   // Reads the kernel's own message ring and writes to the system log. `-r`
   // keeps the <pri> prefix, which is the part only the kernel can supply: the
   // ring always holds the boot records written when / was loaded, so a
@@ -85,6 +73,10 @@ const PROBES: Record<string, string> = {
   // libraries".
   "python-browser-bundle": "for login in '' -l; do bash $login -c " +
     "\"python3 -c 'import sys; print(\\\"python-prefix\\\", sys.prefix, sys.exec_prefix)'\" 2>&1; done",
+  "ruby-browser-bundle": "ruby -ropenssl -e '" +
+    'abort "unexpected SHA-256" unless OpenSSL::Digest::SHA256.hexdigest("abc") == ' +
+    '"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"; ' +
+    "OpenSSL::SSL::SSLContext.new'",
   cmake: "cmake --version | head -n 1; ctest --version | head -n 1; cpack --version | head -n 1",
   "cmake-docs": "man -w cmake",
   zigcli: [
@@ -132,16 +124,31 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
   });
 
   it("boots Bash and runs the named packages' programs", async () => {
-    const probes = manifest!.packages.filter((name) => name in PROBES).map((name) => PROBES[name]!);
+    const probes = [
+      "grep -m 1 -- '^-----BEGIN CERTIFICATE-----$' /etc/ssl/certs/ca-certificates.crt",
+      ...manifest!.packages.filter((name) => name in PROBES).map((name) => PROBES[name]!),
+    ];
     if (manifest!.selection.includes("flang-browser-bundle")) {
-      probes.push(fortranSmokeProbe());
+      probes.push(fortranSmokeProbe(repoRoot));
     }
-    const script = ["set -eu", "echo partial-boot-ok", ...probes].join("\n");
+    if (manifest!.selection.includes("zig-browser-bundle")) {
+      probes.push(zigSmokeProbe(repoRoot));
+    }
+    const script = [
+      "set -eu",
+      'test "$OSTYPE" = kandelo',
+      'test "$MACHTYPE" = wasm32-unknown-kandelo',
+      "echo partial-boot-ok",
+      ...probes,
+    ].join("\n");
     let stdout = "";
     let stderr = "";
     const lazy: string[] = [];
     const host = new NodeKernelHost({
-      maxWorkers: 4,
+      // Test the explicit opt-in with its selected prepared image. Production
+      // hosts never infer this capability from image metadata.
+      maxWorkers: 8,
+      experimentalMemoryGroup: { maximumPages: 8192 },
       rootfsImage: imageBytes(),
       onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
       onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
@@ -151,9 +158,9 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
     });
     await host.init(arrayBuffer(new Uint8Array(readFileSync(kernelPath!))));
     try {
-      const fs = KandeloImageFs.create();
-      fs.loadImage(imageBytes());
       if (manifest!.selection.includes("flang-browser-bundle")) {
+        const fs = KandeloImageFs.create();
+        fs.loadImage(imageBytes());
         for (const path of [
           "/usr/bin/flang",
           "/usr/lib/kandelo/fortran/libflang_rt.runtime.a",
@@ -164,20 +171,50 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
         }
         expect(lazy.some((event) => event.includes("flang.zip"))).toBe(false);
       }
-      const bash = fs.readFile("/bin/bash");
-      const exitCode = await host.spawn(arrayBuffer(bash), ["bash", "-c", script], {
+      if (manifest!.selection.includes("zig-browser-bundle")) {
+        const fs = KandeloImageFs.create();
+        fs.loadImage(imageBytes());
+        for (const path of ["/usr/bin/zig", "/usr/lib/zig/std/std.zig", "/usr/share/licenses/zig/LICENSE"]) {
+          expect(fs.isPathDeferred(path), path).toBe(true);
+        }
+        expect(lazy.some((event) => event.includes("zig.zip"))).toBe(false);
+      }
+      const ordinary = await host.spawnFromVfs('/bin/bash', ['bash', '-c', script], {
         env: ["PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/home/maker", "TERM=xterm", "TMPDIR=/tmp"],
         cwd: "/home/maker",
         uid: 1000,
         gid: 1000,
         stdin: new Uint8Array(),
       });
-      expect(exitCode, `stdout=${stdout}\nstderr=${stderr}\nlazy=${lazy.join("\n")}`).toBe(0);
+      expect(await ordinary.exit, `stdout=${stdout}\nstderr=${stderr}\nlazy=${lazy.join("\n")}`).toBe(0);
       expect(stdout).toContain("partial-boot-ok");
+      expect(stdout).toContain("-----BEGIN CERTIFICATE-----");
+      expect(lazy.some(event => event.startsWith("complete ") && event.includes("ca-certificates.zip"))).toBe(true);
+      if (manifest!.packages.includes("vim-browser-bundle")) {
+        expect(stdout).toContain("VIM - Vi IMproved");
+        expect(lazy.some(event => event.startsWith("complete ") && event.includes("vim.zip"))).toBe(true);
+      }
+      if (manifest!.packages.includes("kandelo-sdk-browser-bundle")) {
+        expect(stdout).toMatch(/clang version/i);
+        expect(lazy.some(event => event.startsWith("complete ") && event.includes("kandelo-sdk.zip"))).toBe(true);
+      }
       if (manifest!.selection.includes("flang-browser-bundle")) {
         expect(stdout).toMatch(/^fortran-spike-ok 42$/m);
         expect(lazy.some((event) => event.includes("flang.zip"))).toBe(true);
       }
+      if (manifest!.selection.includes("zig-browser-bundle")) {
+        expect(stdout).toMatch(/^\/usr\/bin\/zig\n0\.17\.1\n(zig build inside Kandelo passed\n){2}/m);
+        expect(lazy.some((event) => event.startsWith("complete ") && event.includes("zig.zip"))).toBe(true);
+      }
+      // The base shell's compatible outputs come from their producer settings.
+      // This must work even when no compositor or desktop package was selected.
+      const grouped = await host.spawnFromVfs('/bin/bash', ['bash', '-c',
+        "printf 'generic-shared-path\\n' | grep shared | sed 's/generic-shared/producer-shared/'"], {
+        executionBackend: 'memory-group', stdin: new Uint8Array(), env: ['PATH=/bin:/usr/bin'],
+      });
+      expect(await grouped.exit, stderr).toBe(0);
+      expect(stdout).toContain('producer-shared-path');
+      expect((await host.getMemoryGroupUsage())?.admission.tasks).toBe(0);
       if (manifest!.packages.includes("tmux")) expect(stdout).toMatch(/tmux \d/);
       if (manifest!.packages.includes("less")) expect(stdout).toMatch(/less \d+/);
       if (manifest!.packages.includes("fbdoom")) expect(stdout).toContain("fbdoom-wrapper-ok");
@@ -232,10 +269,15 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
         expect(stdout).toContain("CPU: x86 interpreter");
         expect(stdout).toContain("keen1");
       }
+      if (manifest!.packages.includes("php")) {
+        expect(stdout).toContain("php-gd-ok");
+        expect(lazy.some((event) => event.startsWith("complete ") && event.endsWith("/php/gd.so"))).toBe(true);
+      }
     } finally {
       await host.destroy().catch(() => {});
     }
-  }, manifest?.selection.includes("flang-browser-bundle") ? 300_000 : 180_000);
+  }, manifest?.selection.includes("zig-browser-bundle") ? 900_000
+    : manifest?.selection.includes("flang-browser-bundle") ? 300_000 : 180_000);
 
   it("does not carry programs it was not asked for", () => {
     const fs = KandeloImageFs.create();
@@ -245,8 +287,13 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
     };
     if (!manifest!.selection.includes("ffmpeg")) expect(absent("/usr/bin/ffmpeg")).toBe(true);
     if (!manifest!.selection.includes("scummvm")) expect(absent("/usr/bin/scummvm")).toBe(true);
+    if (!manifest!.selection.includes("php")) expect(absent("/usr/lib/php/extensions/gd.so")).toBe(true);
     if (!manifest!.selection.includes("flang-browser-bundle")) {
       expect(absent("/usr/bin/flang")).toBe(true);
+    }
+    if (!manifest!.selection.includes("zig-browser-bundle")) {
+      expect(absent("/usr/bin/zig")).toBe(true);
+      expect(absent("/usr/lib/zig")).toBe(true);
     }
     if (!manifest!.selection.includes("node-browser-bundle")) {
       expect(absent("/etc/profile.d/node.sh")).toBe(true);

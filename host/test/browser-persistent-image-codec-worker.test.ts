@@ -61,11 +61,11 @@ describe("codec worker physical close proof", () => {
     const response = new Promise<ImageCodecResponse>(resolve => { respond = resolve; });
     const worker = { onmessage: null as ((event: MessageEvent<ImageCodecRequest>) => void) | null, postMessage: respond };
     vi.stubGlobal("self", worker);
-    write.mockResolvedValue({ payloadLength: 31, physicalLength: 4255, identitySha256: "ab".repeat(32), integrityPolicy: "crc32c" });
+    write.mockResolvedValue({ payloadLength: 31, physicalLength: 4255, identitySha256: "ab".repeat(32) });
     memory.mockImplementation(() => { throw Object.assign(new Error("memory refused"), { errno: 12 }); });
     await import("../../apps/browser-demos/pages/kandelo/kernel-host/persistent-image-codec-worker");
     worker.onmessage?.({ data: { type: "write", file, moduleBytes: new Uint8Array(), payloadLength: 31,
-      policy: "crc32c", observeMemory: true } } as MessageEvent<ImageCodecRequest>);
+      observeMemory: true } } as MessageEvent<ImageCodecRequest>);
     expect(await response).toMatchObject({ type: "error", closed: !closeRefused, errno: closeRefused ? 28 : 12 });
     expect(close).toHaveBeenCalledOnce();
   });
@@ -76,10 +76,10 @@ describe("codec worker physical close proof", () => {
     const response = new Promise<ImageCodecResponse>(resolve => { respond = resolve; });
     const worker = { onmessage: null as ((event: MessageEvent<ImageCodecRequest>) => void) | null, postMessage: respond };
     vi.stubGlobal("self", worker);
-    write.mockResolvedValue({ payloadLength: 31, physicalLength: 4255, identitySha256: "ab".repeat(32), integrityPolicy: "crc32c" });
+    write.mockResolvedValue({ payloadLength: 31, physicalLength: 4255, identitySha256: "ab".repeat(32) });
     await import("../../apps/browser-demos/pages/kandelo/kernel-host/persistent-image-codec-worker");
     worker.onmessage?.({ data: { type: "write", file, moduleBytes: new Uint8Array(), payloadLength: 31,
-      policy: "crc32c", observeMemory: true } } as MessageEvent<ImageCodecRequest>);
+      observeMemory: true } } as MessageEvent<ImageCodecRequest>);
     expect(await response).toMatchObject({ type: "done", closed: true, memoryUsage: { wasmPages: 19, inputWindowPeak: 0 } });
     expect(close).toHaveBeenCalledOnce();
   });
@@ -106,9 +106,9 @@ describe("codec worker physical close proof", () => {
     const response = new Promise<ImageCodecResponse>(resolve => { resolveResponse = resolve; });
     const worker = { onmessage: null as ((event: MessageEvent<ImageCodecRequest>) => void) | null, postMessage: resolveResponse };
     vi.stubGlobal("self", worker);
-    write.mockResolvedValue({ payloadLength: 31, physicalLength: 4255, identitySha256: "ab".repeat(32), integrityPolicy: "crc32c" });
+    write.mockResolvedValue({ payloadLength: 31, physicalLength: 4255, identitySha256: "ab".repeat(32) });
     await import("../../apps/browser-demos/pages/kandelo/kernel-host/persistent-image-codec-worker");
-    worker.onmessage?.({ data: { type: "write", file, moduleBytes: new Uint8Array(), payloadLength: 31, policy: "crc32c" } } as MessageEvent<ImageCodecRequest>);
+    worker.onmessage?.({ data: { type: "write", file, moduleBytes: new Uint8Array(), payloadLength: 31 } } as MessageEvent<ImageCodecRequest>);
     const reply = await response;
     expect(reply.type).toBe(scenario === "closed" ? "done" : "error");
     if (!("closed" in reply)) throw new Error("missing close acknowledgement");

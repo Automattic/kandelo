@@ -1,8 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { makeHostScratchTempRoot } from "../centralized-test-helper";
+import { stampFixtureAbiContract } from "./stamp-abi-contract";
+
+export { stampFixtureAbiContract };
 
 interface FixtureOptions {
   forkInstrument?: boolean;
@@ -11,15 +13,15 @@ interface FixtureOptions {
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
-/** Apply the same ABI digest as the normal package and fixture builders. */
-export function stampFixtureAbiContract(programPath: string): void {
-  const configured = process.env.WASM_POSIX_XTASK_BIN;
-  const target = configured ? undefined
-    : execFileSync("rustc", ["-vV"], { encoding: "utf8" }).match(/^host: (.+)$/m)![1];
-  execFileSync(configured ?? "cargo", [
-    ...(configured ? [] : ["run", "-p", "xtask", "--target", target!, "--quiet", "--"]),
-    "stamp-abi-contract", programPath,
-  ], { cwd: root, stdio: "pipe" });
+/** The same git-ignored scratch root as centralized-test-helper's
+ * makeHostScratchTempRoot. Kept here, not imported: Playwright specs load
+ * this module, and the helper's import graph reaches host/src/linux/engine,
+ * whose JSON import Playwright's loader refuses without an import attribute,
+ * so every spec importing this module failed to load ("No tests found"). */
+function makeFixtureScratch(): string {
+  const base = join(root, "target", "host-fs-test-scratch");
+  mkdirSync(base, { recursive: true });
+  return mkdtempSync(join(base, "sdk-fixture-"));
 }
 
 /** Build and stamp a test-owned guest using the current SDK and ABI contract. */
@@ -27,7 +29,7 @@ export function compileSdkFixture(
   source: URL, linkArgs: string[] = [],
   { forkInstrument = false, arch = "wasm32" }: FixtureOptions = {},
 ) {
-  const scratch = makeHostScratchTempRoot("sdk-fixture-");
+  const scratch = makeFixtureScratch();
   const cleanup = () => rmSync(scratch, { recursive: true, force: true });
   const programPath = join(scratch, "probe.wasm");
   try {

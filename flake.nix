@@ -16,6 +16,13 @@
     # nodejs/node#63323). Bump this input deliberately: flake.lock is a
     # package cache-key input, so every move rebuilds every package.
     nixpkgs-node.url = "github:NixOS/nixpkgs/nixos-26.05";
+    # Swift 6.4.2, only for the optional swift-browser-bundle package
+    # (packages.swift-bootstrap below). The toolchain pin above has Swift
+    # 6.4.0, and nothing in the default shell uses Swift. Locked to a
+    # revision whose Swift 6.4.2 is on cache.nixos.org for every system
+    # below; move it only with the Swift version the Kandelo patches in
+    # sdk/swift target.
+    nixpkgs-swift.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -23,7 +30,7 @@
     flake-utils.url = "github:numtide/flake-utils";
   };
 
-  outputs = { self, nixpkgs, nixpkgs-node, rust-overlay, flake-utils }:
+  outputs = { self, nixpkgs, nixpkgs-node, nixpkgs-swift, rust-overlay, flake-utils }:
     flake-utils.lib.eachSystem [
       "aarch64-darwin"
       "x86_64-linux"
@@ -35,11 +42,37 @@
           overlays = [ (import rust-overlay) ];
         };
         nodePkgs = import nixpkgs-node { inherit system; };
+        swiftPkgs = import nixpkgs-swift { inherit system; };
 
         rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
 
+        changelogTools = with pkgs; [ bash gitMinimal python3 ];
+        changelogRenderTools = changelogTools ++ (with pkgs; [
+          openssl pkg-config
+          # The changelog crates build native binaries. Only the workspace's
+          # Rust channel applies here, without its Wasm targets or components.
+          (rust-bin.fromRustupToolchain {
+            inherit ((builtins.fromTOML (builtins.readFile ./rust-toolchain.toml)).toolchain) channel;
+            profile = "minimal";
+          })
+        ]);
+        mkChangelogShell = mkShell: packages: mkShell {
+          inherit packages;
+          shellHook = ''
+            export KANDELO_DEV_SHELL_TOOL_PATH="${pkgs.lib.makeBinPath packages}"
+            export PATH="$KANDELO_DEV_SHELL_TOOL_PATH:$PATH"
+            export SSL_CERT_FILE="${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+          '';
+        };
+
         llvmPkg = pkgs.llvmPackages_23;
         llvmVersion = llvmPkg.llvm.version;
+        kandeloLld = llvmPkg.lld.overrideAttrs (old: {
+          # nixpkgs applies LLD's own patches from the lld/ subdirectory.
+          postPatch = (old.postPatch or "") + ''
+            patch -p2 < ${./sdk/lld/0001-kandelo-dynamic-symbol-index.patch}
+          '';
+        });
 
         # Combined tree so LLVM_PREFIX/bin contains clang + llvm-* + wasm-ld,
         # and LLVM_PREFIX/include/c++/v1 contains libc++ headers for generic
@@ -51,7 +84,7 @@
           paths = [
             llvmPkg.clang-unwrapped
             llvmPkg.llvm
-            llvmPkg.lld
+            kandeloLld
             llvmPkg.libcxx
             llvmPkg.libcxx.dev
           ];
@@ -215,6 +248,11 @@
             # qt_add_shaders(... OPTIMIZED), which Quickshell's widgets
             # module uses.
             pkgs.spirv-tools
+            # glslangValidator — the differential oracle for kandelo-glsl's
+            # GLSL ES 1.00 compile status (crates/kandelo-glsl/tests/
+            # glslang_oracle.rs, slice 4a plan decision E4). A test tool
+            # only; nothing links glslang.
+            pkgs.glslang
             # Qt 6 host tools — the code generators a Qt cross-build runs on
             # the build machine: moc, rcc, uic, qmltyperegistrar and
             # qmlcachegen. They emit plain C++ that consumers compile to
@@ -424,12 +462,94 @@
           "${pkgs.apple-sdk_26}";
       in {
         packages.zig = kandeloZig;
-        # LDC links LLVM's C++ API. Its LLVM 21 libraries and TableGen are
-        # optional inputs to the D compiler bootstrap, alongside the main SDK.
+        # LDC links LLVM's C++ API, and LDC 1.43 supports LLVM 18 through 22,
+        # not the SDK's LLVM 23. LLVM 22 is the version LDC's own release
+        # packages use. Its libraries and TableGen are optional inputs to the
+        # D compiler bootstrap, alongside the main SDK.
         packages.d-llvm = pkgs.symlinkJoin {
-          name = "kandelo-d-llvm-${pkgs.llvmPackages_21.llvm.version}";
-          paths = [ pkgs.llvmPackages_21.llvm pkgs.llvmPackages_21.llvm.dev ];
+          name = "kandelo-d-llvm-${pkgs.llvmPackages_22.llvm.version}";
+          paths = [ pkgs.llvmPackages_22.llvm pkgs.llvmPackages_22.llvm.dev ];
         };
+        # The Swift compiler that bootstraps the Kandelo-patched host Swift
+        # compiler in packages/registry/swift-browser-bundle. Swift's
+        # compiler is partly written in Swift, so building it needs an
+        # existing Swift compiler (Swift's HOSTTOOLS bootstrapping). It is a
+        # separate output, not a dev-shell package: its closure is several
+        # GiB and its bin/ carries its own clang. The recipe realizes it
+        # through the dev shell's KANDELO_NIX_BIN.
+        packages.swift-bootstrap = assert swiftPkgs.swift.version == "6.4.2";
+          swiftPkgs.swift;
+        # The native world of the Kandelo CI base image (images/ci-base/):
+        # the Node that runs the guest daemon, and the native SDK that SDK
+        # tool delegation runs, which must be the guest SDK's exact LLVM
+        # (llvmTree, with Kandelo's lld) and Binaryen. The image keeps this
+        # closure in /nix/store, outside every PATH directory. Linux only.
+        packages.ci-base-native = pkgs.symlinkJoin {
+          name = "kandelo-ci-base-native";
+          paths = [ nodePkgs.nodejs_24 llvmTree pkgs.binaryen ];
+        };
+        # Builds the image's own native programs: kandelo-cc and its
+        # compiler plugin against llvmTree, the guest shim as a static musl
+        # executable, and the host bundle with the same Node.
+        devShells.ci-base-build =
+          let
+            muslTarget = "${pkgs.stdenv.hostPlatform.parsed.cpu.name}-unknown-linux-musl";
+            packages = [
+              (rustToolchain.override { targets = [ muslTarget ]; })
+              llvmPkg.clang
+              nodePkgs.nodejs_24
+            ];
+          in
+          pkgs.mkShell {
+            inherit packages;
+            shellHook = ''
+              export KANDELO_DEV_SHELL_TOOL_PATH="${pkgs.lib.makeBinPath packages}"
+              export PATH="$KANDELO_DEV_SHELL_TOOL_PATH:$PATH"
+              export KANDELO_MUSL_TARGET=${muslTarget}
+              export LLVM_BIN=${llvmTree}/bin
+              # As in the default shell: the plugin is built against the
+              # LLVM/Clang that loads it.
+              export KANDELO_LLVM_DEV=${llvmPkg.llvm.dev}
+              export KANDELO_LLVM_LIB=${llvmPkg.llvm.lib}
+              export KANDELO_CLANG_DEV=${llvmPkg.clang-unwrapped.dev}
+              export KANDELO_CLANG_LIB=${llvmPkg.clang-unwrapped.lib}
+              export SSL_CERT_FILE="${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+            '';
+          };
+        devShells.changelog = mkChangelogShell pkgs.mkShellNoCC changelogTools;
+        devShells.changelog-render = mkChangelogShell pkgs.mkShell changelogRenderTools;
+        devShells.changelog-github = mkChangelogShell pkgs.mkShellNoCC (changelogTools ++ [ pkgs.gh ]);
+
+        # The targeted PR checks for SDK tool delegation's sandbox
+        # (scripts/ci-pr-check.sh sdk-sandbox-linux|sdk-sandbox-macos). They
+        # compile with the SDK driver and its KandeloCallTypes plugin under
+        # Landlock or sandbox-exec, so they need the default shell's Rust,
+        # host compiler and LLVM, and nothing else. The LLVM tree takes
+        # nixpkgs' lld in place of kandeloLld, which has no binary cache and
+        # would build from source on every run; these checks do not link.
+        devShells.sdk-sandbox =
+          let
+            packages = [ rustToolchain llvmPkg.clang ];
+            llvm = pkgs.symlinkJoin {
+              name = "llvm-${llvmVersion}-sdk-sandbox";
+              paths = [ llvmPkg.clang-unwrapped llvmPkg.llvm llvmPkg.lld ];
+            };
+          in
+          pkgs.mkShell {
+            inherit packages;
+            shellHook = ''
+              export KANDELO_DEV_SHELL_TOOL_PATH="${pkgs.lib.makeBinPath packages}"
+              export PATH="$KANDELO_DEV_SHELL_TOOL_PATH:$PATH"
+              export LLVM_BIN=${llvm}/bin
+              # As in the default shell: the plugin is built against the
+              # LLVM/Clang that loads it.
+              export KANDELO_LLVM_DEV=${llvmPkg.llvm.dev}
+              export KANDELO_LLVM_LIB=${llvmPkg.llvm.lib}
+              export KANDELO_CLANG_DEV=${llvmPkg.clang-unwrapped.dev}
+              export KANDELO_CLANG_LIB=${llvmPkg.clang-unwrapped.lib}
+            '';
+          };
+
         devShells.default = pkgs.mkShell {
           packages = devShellPackages;
 

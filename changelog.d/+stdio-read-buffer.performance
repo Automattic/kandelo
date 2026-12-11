@@ -1,0 +1,10 @@
+**Programs that read files through stdio run several times faster.** A
+program that reads a file a few bytes at a time with `getc`, `fgets` or
+`fread` used to make one system call per KiB, and each call is a round
+trip between workers. Read-only streams on regular files now use a buffer
+sized to the file, up to 63 KiB, and keep it when `fseek` lands inside
+it. Reading an 8 MiB file with `getc` takes about 60 ms instead of 300 ms
+in Chromium, and decoding Ogg audio with stb_vorbis takes less than half
+as long. Files of 1–2 KiB cost one extra system call each, and pipes,
+terminals and devices read as before.
+[How stdio buffers reads](https://github.com/Automattic/kandelo/blob/main/docs/sdk-guide.md#stdio-read-buffering).

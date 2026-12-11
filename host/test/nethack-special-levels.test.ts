@@ -1,10 +1,8 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { tryResolveBinary } from "../src/binary-resolver";
+import { tryResolveBinaries } from "../src/binary-resolver";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import type { ClosedLazyAsset } from "../src/vfs/closed-lazy-assets";
 
@@ -16,20 +14,17 @@ import type { ClosedLazyAsset } from "../src/vfs/closed-lazy-assets";
 // the package inside Kandelo writes them as the game reads them. This boots
 // the shell product, starts NetHack in wizard mode, and teleports to special
 // levels by name.
-const here = dirname(fileURLToPath(import.meta.url));
-const repoRoot = join(here, "../..");
-const kernelPath = tryResolveBinary("kernel.wasm");
-const programsDir = join(repoRoot, "local-binaries/source-only-v1/programs/wasm32");
-const shellImagePath = join(programsDir, "shell.vfs.zst");
 const LAZY_URL_BASE = "https://kandelo.invalid/";
-const ASSETS: ReadonlyArray<readonly [url: string, file: string]> = [
-  [`${LAZY_URL_BASE}assets/programs/wasm32/nethack.zip`, "nethack.zip"],
-  [`${LAZY_URL_BASE}assets/programs/wasm32/coreutils.wasm`, "coreutils.wasm"],
+const lazyAssetPaths = [
+  "programs/wasm32/nethack.zip",
+  "programs/wasm32/coreutils/coreutils.wasm",
 ];
-const available =
-  kernelPath !== null &&
-  existsSync(shellImagePath) &&
-  ASSETS.every(([, file]) => existsSync(join(programsDir, file)));
+const [kernelPath, shellImagePath, ...assetPaths] = tryResolveBinaries([
+  "kernel.wasm",
+  "programs/wasm32/shell.kandelo-disk",
+  ...lazyAssetPaths,
+]);
+const available = kernelPath !== null && shellImagePath !== null && assetPaths.every(path => path !== null);
 
 // Main-dungeon levels (level teleport by name stays within the current
 // dungeon). Read with 4-byte fields, the old 8-byte files sent the Oracle and
@@ -46,7 +41,7 @@ function arrayBuffer(bytes: Uint8Array): ArrayBuffer {
 }
 
 function closedAsset(url: string, file: string): ClosedLazyAsset {
-  const bytes = new Uint8Array(readFileSync(join(programsDir, file)));
+  const bytes = new Uint8Array(readFileSync(file));
   return {
     url,
     sha256: createHash("sha256").update(bytes).digest("hex"),
@@ -83,10 +78,11 @@ describe.skipIf(!available)("NetHack special levels (Node host, shell product)",
     let pty = "";
     let output = "";
     const host = new NodeKernelHost({
-      rootfsImage: new Uint8Array(readFileSync(shellImagePath)),
+      rootfsImage: new Uint8Array(readFileSync(shellImagePath!)),
       rootfsLazyUrlBase: LAZY_URL_BASE,
       rootfsLazyAssetDirectory: LAZY_URL_BASE,
-      rootfsLazyAssets: ASSETS.map(([url, file]) => closedAsset(url, file)),
+      rootfsLazyAssets: assetPaths.map((path, index) =>
+        closedAsset(`${LAZY_URL_BASE}assets/${lazyAssetPaths[index]}`, path!)),
       onStdout: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
       onPtyOutput: (_pid, bytes) => { pty += new TextDecoder().decode(bytes); },

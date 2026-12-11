@@ -103,7 +103,8 @@ export class MockWorkerAdapter implements WorkerAdapter {
 import { Worker, type WorkerOptions } from "node:worker_threads";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createRequire } from "node:module";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NODE_WORKER_INIT_BY_MESSAGE } from "./node-worker-initialization";
@@ -313,32 +314,74 @@ export class NodeWorkerAdapter implements WorkerAdapter {
       return null;
     }
 
-    let outdir: string | undefined;
     try {
       const require = createRequire(currentModuleUrl());
       const esbuild = require("esbuild") as {
-        buildSync: (options: Record<string, unknown>) => void;
+        buildSync: (options: Record<string, unknown>) => {
+          outputFiles?: { contents: Uint8Array }[];
+        };
       };
-      outdir = mkdtempSync(join(tmpdir(), "kandelo-worker-entry-"));
-      const outfile = join(outdir, "worker-entry.mjs");
-      esbuild.buildSync({
+      const result = esbuild.buildSync({
         entryPoints: [fileURLToPath(this.entryUrl)],
         bundle: true,
         platform: "node",
         format: "esm",
         target: "es2022",
-        outfile,
+        // Nothing is written here. The name only anchors the inline source
+        // map's relative paths, and it sits at the same depth under tmpdir()
+        // as the directory the bundle is installed in below.
+        outfile: join(tmpdir(), "kandelo-worker-entry", "worker-entry.mjs"),
+        write: false,
         sourcemap: "inline",
         logLevel: "silent",
       });
+      const contents = result.outputFiles?.[0]?.contents;
+      if (!contents) throw new Error("esbuild produced no worker entry");
+      // WHY a content-addressed path: every adapter (each kernel session,
+      // test host and tool run) bundles the same source. A fresh temporary
+      // directory per adapter was never removed, because a Worker may start
+      // from the file at any point in the adapter's life and terminated
+      // Worker threads skip exit handlers. Source checkouts collected
+      // hundreds of 4 MB copies. Identical bundles now share one directory,
+      // so a checkout leaves one copy per distinct source state, and nothing
+      // a running host may still start a Worker from is ever deleted.
+      const digest = createHash("sha256").update(contents).digest("hex").slice(0, 32);
+      const outdir = join(tmpdir(), `kandelo-worker-entry-${digest}`);
+      const outfile = join(outdir, "worker-entry.mjs");
+      // The path is predictable and the temporary directory may be shared
+      // with other users, so never run a file found there on trust: reuse
+      // it only when its bytes are exactly this bundle.
+      mkdirSync(outdir, { recursive: true, mode: 0o700 });
+      const owner = statSync(outdir);
+      if (typeof process.getuid === "function"
+          && (owner.uid !== process.getuid() || (owner.mode & 0o022) !== 0)) {
+        // Someone else owns or can write this directory and could swap the
+        // file after the check below. Use the tsx fallback instead.
+        throw new Error("worker entry bundle directory is not private");
+      }
+      let installed = false;
+      try {
+        installed = Buffer.from(contents).equals(readFileSync(outfile));
+      } catch {
+        // Missing or unreadable: install it below.
+      }
+      if (!installed) {
+        // Concurrent hosts may write the same bundle. Each writes its own
+        // file and renames it into place, so no Worker reads a partial file
+        // and every rename installs identical bytes.
+        const partial = join(outdir, `worker-entry.${process.pid}.${Date.now()}.tmp`);
+        try {
+          writeFileSync(partial, contents);
+          renameSync(partial, outfile);
+        } finally {
+          rmSync(partial, { force: true });
+        }
+      }
       this._bundledSourceEntry = pathToFileURL(outfile);
       return this._bundledSourceEntry;
     } catch {
-      // WHY: a failed source bundle intentionally falls back to tsx, but the
-      // abandoned output directory otherwise accumulates across host retries.
-      if (outdir !== undefined) {
-        rmSync(outdir, { recursive: true, force: true });
-      }
+      // A failed build writes nothing, so falling back to tsx leaves no
+      // abandoned output behind.
       this._bundledSourceEntry = false;
       return null;
     }

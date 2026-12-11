@@ -31,8 +31,8 @@ artifact_rows() {
             'host/wasm/kandelo-kernel.wasm' \
         'target/wasm32-unknown-unknown/release/kandelo_kernel.wasm' \
             'local-binaries/kernel.wasm' \
-        'target/exact-abi-source-test/rootfs.vfs.zst' \
-            'host/wasm/rootfs.vfs.zst'
+        'target/exact-abi-source-test/rootfs.kandelo-disk' \
+            'host/wasm/rootfs.kandelo-disk'
 }
 
 fail() {
@@ -108,7 +108,7 @@ assert_no_forbidden_source_artifacts() {
         "$source_root/host/wasm" \
         "$source_root/host/test/fixtures" \
         "$source_root/local-binaries" \
-        \( -name '*.vfs' -o -name '*.vfs.zst' \) -print 2>/dev/null |
+        \( -name '*.vfs' -o -name '*.vfs.zst' -o -name '*.kandelo-disk' \) -print 2>/dev/null |
         LC_ALL=C sort | head -1 || true)"
     [ -z "$found" ] || fail "product VFS is forbidden: ${found#"$source_root/"}"
 
@@ -192,7 +192,7 @@ prepare_source_test_rootfs() {
         ' -- "$output" "$packages_config" "$package_manifest"
     )
     validate_regular_artifact "$output" \
-        "target/exact-abi-source-test/rootfs.vfs.zst" >/dev/null
+        "target/exact-abi-source-test/rootfs.kandelo-disk" >/dev/null
 }
 
 write_inventory() {
@@ -254,19 +254,19 @@ pack_workspace() {
     EXACT_WORKSPACE_PRIVATE_ROOT="$private"
     stage="$private/workspace"
     mkdir -p "$stage"
-    local prepared_rootfs="$private/rootfs.vfs.zst"
+    local prepared_rootfs="$private/rootfs.kandelo-disk"
     prepare_source_test_rootfs \
         "$source_root" \
         "$prepared_rootfs" \
         "$private/rootfs-packages.toml" \
-        "$private/rootfs-packages.MANIFEST"
+        "$private/rootfs-packages.kandelo-manifest"
     [ "$(validate_source_checkout "$source_root")" = "$source_identity" ] ||
         fail "source identity changed while preparing the test rootfs"
     local -a destinations=()
     while IFS=$'\t' read -r source_path destination_path extra; do
         [ -n "$source_path" ] && [ -n "$destination_path" ] && [ -z "$extra" ] ||
             fail "internal artifact allowlist is invalid"
-        if [ "$source_path" = "target/exact-abi-source-test/rootfs.vfs.zst" ]; then
+        if [ "$source_path" = "target/exact-abi-source-test/rootfs.kandelo-disk" ]; then
             artifact_source="$prepared_rootfs"
         else
             validate_source_artifact_ancestors "$source_root" "$source_path"

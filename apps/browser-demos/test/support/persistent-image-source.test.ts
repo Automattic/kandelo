@@ -6,15 +6,17 @@ import { startPersistentImageSource } from "./persistent-image-source.ts";
 test("image source streams uncached bytes and rejects later image requests without blocking other assets", async () => {
   const bytes = Buffer.alloc(1024 * 1024, 37);
   const upstream = createServer((request, response) => {
-    if (request.url === "/assets/image.vfs.zst?version=1") {
+    if (request.url === "/assets/image.kandelo-disk?version=1") {
       response.writeHead(200, { "Content-Type": "application/octet-stream", "Content-Length": bytes.length });
       response.end(bytes);
+    } else if (request.url === "/styles.css" && request.headers.accept?.includes("text/css")) {
+      response.writeHead(200, { "Content-Type": "text/css" }).end("body { color: black; }");
     } else { response.writeHead(200).end("other asset"); }
   });
   await new Promise<void>(resolve => upstream.listen(0, "127.0.0.1", resolve));
   const address = upstream.address();
   assert(address !== null && typeof address !== "string");
-  const source = await startPersistentImageSource(`http://127.0.0.1:${address.port}/assets/image.vfs.zst?version=1`);
+  const source = await startPersistentImageSource(`http://127.0.0.1:${address.port}/assets/image.kandelo-disk?version=1`);
   try {
     const first = await fetch(source.url);
     assert.equal(first.status, 200);
@@ -35,6 +37,9 @@ test("image source streams uncached bytes and rejects later image requests witho
     assert.deepEqual(source.observations(), { imageRequests: 3, refusedImageRequests: 2 });
     const other = await fetch(new URL("/assets/program.wasm", source.url));
     assert.equal(await other.text(), "other asset");
+    const stylesheet = await fetch(new URL("/styles.css", source.url), { headers: { Accept: "text/css,*/*;q=0.1" } });
+    assert.equal(stylesheet.headers.get("Content-Type"), "text/css");
+    assert.equal(await stylesheet.text(), "body { color: black; }");
     assert.deepEqual(source.observations(), { imageRequests: 3, refusedImageRequests: 2 });
   } finally {
     await source.close();
@@ -47,7 +52,7 @@ test("independent image sources do not share their enable state", async () => {
   await new Promise<void>(resolve => upstream.listen(0, "127.0.0.1", resolve));
   const address = upstream.address();
   assert(address !== null && typeof address !== "string");
-  const original = `http://127.0.0.1:${address.port}/image.vfs.zst`;
+  const original = `http://127.0.0.1:${address.port}/image.kandelo-disk`;
   const first = await startPersistentImageSource(original);
   const second = await startPersistentImageSource(original);
   try {
@@ -80,7 +85,7 @@ test("closing an image source aborts its owned stream and is idempotent", { time
   await new Promise<void>(resolve => upstream.listen(0, "127.0.0.1", resolve));
   const address = upstream.address();
   assert(address !== null && typeof address !== "string");
-  const source = await startPersistentImageSource(`http://127.0.0.1:${address.port}/image.vfs.zst`);
+  const source = await startPersistentImageSource(`http://127.0.0.1:${address.port}/image.kandelo-disk`);
   try {
     const response = await fetch(source.url);
     const body = assert.rejects(response.arrayBuffer());

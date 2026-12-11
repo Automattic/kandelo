@@ -1,0 +1,66 @@
+name: Targeted PR checks
+
+on:
+  pull_request:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: targeted-pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  select:
+    name: Choose checks for changed files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      has_checks: ${{ steps.select.outputs.has_checks }}
+      matrix: ${{ steps.select.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: select
+        name: Check diff whitespace and choose checks
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/ci-pr-checks.py "$BASE_SHA" "$HEAD_SHA"
+
+  check:
+    needs: select
+    if: needs.select.outputs.has_checks == 'true'
+    name: ${{ matrix.name }}
+    # The selector names each check's runner: the SDK delegation sandbox is
+    # tested on macOS as well as Linux.
+    runs-on: ${{ matrix.runner }}
+    # The sandbox checks fetch LLVM and Rust through Nix on a cold runner.
+    timeout-minutes: ${{ startsWith(matrix.check, 'sdk-sandbox-') && 40 || 20 }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-nix
+        if: matrix.check == 'workflow' || matrix.check == 'changelog' || startsWith(matrix.check, 'sdk-sandbox-')
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: contains(fromJSON('["docs", "host", "browser-unit", "sdk", "proxy-unit", "test-classes"]'), matrix.check)
+        with:
+          node-version: "24"
+      - name: Run selected check
+        env:
+          CHECK: ${{ matrix.check }}
+          ARGUMENTS: ${{ toJSON(matrix.arguments) }}
+        run: |
+          jq --raw-output0 '.[]' <<<"$ARGUMENTS" > "$RUNNER_TEMP/pr-check-args"
+          # A read loop, not mapfile: macOS runners have Bash 3.2.
+          args=()
+          while IFS= read -r -d '' arg; do args+=("$arg"); done < "$RUNNER_TEMP/pr-check-args"
+          bash scripts/ci-pr-check.sh "$CHECK" ${args[@]+"${args[@]}"}

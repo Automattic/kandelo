@@ -78,6 +78,10 @@ done
 # flags. The plugin leaves the code unchanged.
 CALLTYPES_PLUGIN="$(bash "$REPO_ROOT/scripts/calltypes-plugin.sh" "$CC")"
 CALLTYPES_FLAGS="-Xclang -fsanitize=cfi-icall -Xclang -fsanitize-trap=cfi-icall -Xclang -flto-unit -Xclang -fwhole-program-vtables -Xclang -load -Xclang $CALLTYPES_PLUGIN -Xclang -add-plugin -Xclang kandelo-fncasts -fpass-plugin=$CALLTYPES_PLUGIN"
+# Clang's -mno-red-zone is x86-only. The cc1 flag gives each function the
+# noredzone attribute, so a wasm leaf moves __stack_pointer before writing
+# its frame and the SDK's linear-memory stack check sees that frame.
+RED_ZONE_FLAGS="-Xclang -disable-red-zone"
 
 source "$REPO_ROOT/scripts/musl-build-state.sh"
 INPUT_HASH="$(kandelo_musl_input_hash "$REPO_ROOT" "$ARCH" "$CC" "$CALLTYPES_PLUGIN")"
@@ -88,7 +92,6 @@ if [ "$ENSURE" = 1 ] && [ "${KANDELO_BOOTSTRAP_FORCE_REBUILD:-0}" != 1 ] && \
     echo "==> $ARCH musl sysroot is current ($INPUT_HASH)"
     if [ "$CORE_ONLY" = 0 ]; then
         bash "$REPO_ROOT/scripts/build-dri-stubs.sh" --arch "$ARCH"
-        bash "$REPO_ROOT/scripts/build-gles-stubs.sh" --arch "$ARCH"
     fi
     exit 0
 fi
@@ -187,6 +190,16 @@ if [ ! -f "${KANDELO_GENERATED_HEADERS[0]}" ]; then
     exit 1
 fi
 cp "${KANDELO_GENERATED_HEADERS[@]}" "$MUSL_DIR/include/bits/"
+
+# Kandelo has no System V STREAMS, so the sysroot does not ship musl's
+# <stropts.h>, <sys/stropts.h> or isastream(), the one function built from
+# them. POSIX.1-2024 removed STREAMS, and glibc dropped the header in 2.30.
+# Code that finds the header assumes STREAMS work: Ruby's pty extension
+# pushes the ptem and ldterm modules onto every new terminal when I_PUSH is
+# defined and the target is not Linux, and PTY.open fails. Without the
+# header, configure checks and #ifdefs take the path they take on glibc.
+rm -f "$MUSL_DIR/include/stropts.h" "$MUSL_DIR/include/sys/stropts.h" \
+    "$MUSL_DIR/src/legacy/isastream.c"
 
 # musl's src/internal/syscall.h uses syscall_arg_t for the public
 # varargs syscall() path and also hard-codes it into the non-varargs
@@ -340,6 +353,8 @@ weak _Noreturn void __kandelo_thrd_entry(int (*start)(void *), void *arg)
 \t__kandelo_run_thrd(start, arg);
 }
 
+extern void __kandelo_note_thread_stack(void);
+
 static int start(void *p)
 {""",
     ),
@@ -350,6 +365,14 @@ static int start(void *p)
     (
         "\t__pthread_exit((void *)(uintptr_t)start(args->start_arg));\n",
         "\t__kandelo_thrd_entry(start, args->start_arg);\n",
+    ),
+    (
+        "static int start(void *p)\n{\n\tstruct start_args *args = p;\n\tint state = args->control;",
+        "static int start(void *p)\n{\n\tstruct start_args *args = p;\n\t__kandelo_note_thread_stack();\n\tint state = args->control;",
+    ),
+    (
+        "static int start_c11(void *p)\n{\n\tstruct start_args *args = p;\n\tint (*start)(void*) = (int(*)(void*)) args->start_func;",
+        "static int start_c11(void *p)\n{\n\tstruct start_args *args = p;\n\t__kandelo_note_thread_stack();\n\tint (*start)(void*) = (int(*)(void*)) args->start_func;",
     ),
 ]
 for upstream, kandelo in replacements:
@@ -369,6 +392,11 @@ fi
 # 2. Write config.mak
 # ---------------------------------------------------------------
 echo "==> Writing config.mak..."
+# -fvisibility=default: musl's public interface has default visibility, as
+# on every Unix, and its internals are marked hidden in its own sources.
+# Clang's WebAssembly default is hidden, which kept a plugin host's
+# -rdynamic from exporting the libc functions its modules call. The static
+# library's code is the same either way.
 cat > "$MUSL_DIR/config.mak" << EOF
 ARCH = $ARCH
 srcdir = .
@@ -376,7 +404,7 @@ prefix = $SYSROOT
 CC = $CC --target=$TARGET
 AR = $AR
 RANLIB = $RANLIB
-CFLAGS = -O2 -matomics -mbulk-memory -mexception-handling -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false -fno-trapping-math $CALLTYPES_FLAGS
+CFLAGS = -O2 -matomics -mbulk-memory -mexception-handling -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false $RED_ZONE_FLAGS -fno-trapping-math -fvisibility=default $CALLTYPES_FLAGS
 CFLAGS_AUTO =
 LDFLAGS_AUTO =
 LIBCC =
@@ -435,7 +463,7 @@ make install
 # overlay was copied into "$MUSL_DIR" (the cwd) in step 1, and musl's own
 # make already compiles every other object by its relative path.
 echo "==> Building __main_void wrapper..."
-"$CC" --target=$TARGET -O2 $CALLTYPES_FLAGS -c \
+"$CC" --target=$TARGET -O2 $RED_ZONE_FLAGS $CALLTYPES_FLAGS -c \
     "src/env/__main_void.c" \
     -o "$SYSROOT/lib/__main_void.o"
 "$AR" rcs "$SYSROOT/lib/libc.a" "$SYSROOT/lib/__main_void.o"
@@ -443,7 +471,7 @@ echo "==> Building __main_void wrapper..."
 # The void main() adapter is a SEPARATE archive member so it is pulled only
 # when __main_void is undefined (a non-standard `void main()`), keeping its
 # void-typed `main` reference out of every int-main program's link.
-"$CC" --target=$TARGET -O2 -c \
+"$CC" --target=$TARGET -O2 $RED_ZONE_FLAGS -c \
     "$OVERLAY_DIR/src/env/__main_void_adapter.c" \
     -o "$SYSROOT/lib/__main_void_adapter.o"
 "$AR" rcs "$SYSROOT/lib/libc.a" "$SYSROOT/lib/__main_void_adapter.o"
@@ -452,7 +480,7 @@ echo "==> Building __main_void wrapper..."
 # 7. Build setjmp runtime (requires -fwasm-exceptions for __builtin_wasm_throw)
 # ---------------------------------------------------------------
 echo "==> Building setjmp runtime..."
-"$CC" --target=$TARGET -O2 $CALLTYPES_FLAGS \
+"$CC" --target=$TARGET -O2 $RED_ZONE_FLAGS $CALLTYPES_FLAGS \
     -fwasm-exceptions -matomics -mbulk-memory \
     -I"$SYSROOT/include" \
     -c "src/setjmp/$SETJMP_DIR/rt.c" \
@@ -463,7 +491,7 @@ echo "==> Building setjmp runtime..."
 # 8. Build sigsetjmp helpers and add to libc.a
 # ---------------------------------------------------------------
 echo "==> Building sigsetjmp helpers..."
-"$CC" --target=$TARGET -O2 $CALLTYPES_FLAGS \
+"$CC" --target=$TARGET -O2 $RED_ZONE_FLAGS $CALLTYPES_FLAGS \
     -matomics -mbulk-memory \
     -I"$SYSROOT/include" \
     -c "src/signal/$SIGSETJMP_DIR/sigsetjmp.c" \
@@ -478,7 +506,7 @@ echo "==> Building sigsetjmp helpers..."
 # always-compiled Fibers) opt in with -lkandelo-ucontext-unsupported; see
 # the source for why these abort instead of returning an error.
 echo "==> Building opt-in ucontext stand-ins..."
-"$CC" --target=$TARGET -O2 \
+"$CC" --target=$TARGET -O2 $RED_ZONE_FLAGS \
     -matomics -mbulk-memory \
     -I"$SYSROOT/include" \
     -c "$REPO_ROOT/libc/glue/ucontext_unsupported.c" \
@@ -486,6 +514,29 @@ echo "==> Building opt-in ucontext stand-ins..."
 rm -f "$SYSROOT/lib/libkandelo-ucontext-unsupported.a"
 "$AR" rcs "$SYSROOT/lib/libkandelo-ucontext-unsupported.a" "$SYSROOT/lib/ucontext_unsupported.o"
 rm -f "$SYSROOT/lib/ucontext_unsupported.o"
+
+# ---------------------------------------------------------------
+# 8b'. Build the opt-in mprotect (NOT part of libc.a)
+# ---------------------------------------------------------------
+# Wasm cannot enforce page protection, so libc.a defines no public mprotect
+# and a program that calls it fails to link. Software that only makes memory
+# accessible opts in with -lkandelo-mprotect, whose mprotect() refuses
+# requests that would remove access with ENOTSUP; see the source. Two
+# members: the policy-driven implementation, and the truthful mprotect()
+# over it. A link that declares the mprotect fiction gets a generated
+# mprotect() from the SDK driver instead of the second member.
+echo "==> Building opt-in mprotect..."
+for member in kandelo_mprotect_policy kandelo_mprotect; do
+    "$CC" --target=$TARGET -O2 $RED_ZONE_FLAGS \
+        -matomics -mbulk-memory \
+        -I"$SYSROOT/include" \
+        -c "$REPO_ROOT/libc/glue/$member.c" \
+        -o "$SYSROOT/lib/$member.o"
+done
+rm -f "$SYSROOT/lib/libkandelo-mprotect.a"
+"$AR" rcs "$SYSROOT/lib/libkandelo-mprotect.a" \
+    "$SYSROOT/lib/kandelo_mprotect_policy.o" "$SYSROOT/lib/kandelo_mprotect.o"
+rm -f "$SYSROOT/lib/kandelo_mprotect_policy.o" "$SYSROOT/lib/kandelo_mprotect.o"
 
 # ---------------------------------------------------------------
 # 8c. Private kernel-owned device runtime (pulled only when referenced)
@@ -498,7 +549,7 @@ echo "==> Building kernel-owned device resource runtime..."
 # path would give one shared cache key different bytes in different worktrees.
 mkdir -p src/kandelo
 cp "$REPO_ROOT/libc/glue/drm_owned.c" "$REPO_ROOT/libc/glue/drm_owned.h" src/kandelo/
-"$CC" --target=$TARGET -O2 $CALLTYPES_FLAGS \
+"$CC" --target=$TARGET -O2 $RED_ZONE_FLAGS $CALLTYPES_FLAGS \
     -matomics -mbulk-memory \
     -I"$SYSROOT/include" \
     -c "src/kandelo/drm_owned.c" \
@@ -511,6 +562,33 @@ rm -f "$SYSROOT/lib/drm_owned.o"
 # ---------------------------------------------------------------
 echo "==> Installing override headers..."
 bash "$REPO_ROOT/scripts/install-overlay-headers.sh" "$SYSROOT"
+
+# ---------------------------------------------------------------
+# 9b. The GL driver: libEGL.a and libGLESv2.a (wasm32 only)
+# ---------------------------------------------------------------
+# The SDK's EGL and OpenGL ES 2.0 libraries are the Rust driver
+# (crates/kandelo-gl), built once by its own recipe and installed under both
+# names, so a program's ordinary `-lEGL -lGLESv2` link (from egl.pc and
+# glesv2.pc) reaches it (Rust GPU slice 8, ruling F16). wasm-ld keeps the
+# first archive that names a symbol, so linking both names takes every
+# member from one copy. The archive is part of the core SDK: a fresh
+# worktree's sysroot links GL programs with no further step, and
+# musl-input-hash.mjs keys the sysroot on the driver's Cargo closure.
+#
+# --out remaps the checkout and target paths, so the bytes do not depend on
+# where the worktree is (the check below) and equal any other --out build.
+# The target directory persists across sysroot builds for incremental
+# rebuilds; it holds only Cargo's build products.
+#
+# wasm64 gets no GL archive: the driver is wasm32 only (slice 2 ruling S3),
+# so a wasm64 `-lEGL` fails to link (docs/architecture.md, Known gaps).
+if [ "$ARCH" = wasm32posix ]; then
+    echo "==> Building the GL driver (crates/kandelo-gl) into libEGL.a and libGLESv2.a..."
+    CARGO_TARGET_DIR="$REPO_ROOT/target/sysroot-kandelo-gl" \
+        bash "$REPO_ROOT/crates/kandelo-gl/build-archive.sh" --out "$SYSROOT/lib/libEGL.a"
+    cp "$SYSROOT/lib/libEGL.a" "$SYSROOT/lib/libGLESv2.a"
+    bash "$REPO_ROOT/scripts/write-graphics-pkgconfig.sh" gles "$SYSROOT/lib/pkgconfig"
+fi
 
 # A sysroot object that names this checkout makes every program linking it
 # depend on where the checkout lives (see step 6). Fail here rather than as
@@ -540,12 +618,11 @@ mv "$SYSROOT" "$FINAL_SYSROOT"
 SYSROOT="$FINAL_SYSROOT"
 
 # ---------------------------------------------------------------
-# 10. Build platform graphics/DRI stub libraries
+# 10. Build platform DRI stub libraries (libdrm, libgbm)
 # ---------------------------------------------------------------
 if [ "$CORE_ONLY" = 0 ]; then
     echo "==> Building platform graphics stubs..."
     bash "$REPO_ROOT/scripts/build-dri-stubs.sh" --arch "$ARCH"
-    bash "$REPO_ROOT/scripts/build-gles-stubs.sh" --arch "$ARCH"
 fi
 
 # ---------------------------------------------------------------

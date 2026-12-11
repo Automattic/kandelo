@@ -1,3 +1,5 @@
+export type { MemoryGroupUsage, MemoryGroupBackingUsage } from './memory-group-usage';
+export type { MemoryGroupSnapshot } from './memory-group-protocol';
 export { WasmPosixKernel } from "./kernel";
 export type { KernelCallbacks } from "./kernel";
 export { CentralizedKernelWorker } from "./kernel-worker";
@@ -87,6 +89,8 @@ export { WasiShim, WasiExit } from "./wasi-shim";
 export { isWasiModule, wasiModuleImportsMemory, wasiModuleDefinesMemory } from "./wasi-detect";
 export { NodeKernelHost } from "./node-kernel-host";
 export type { NodeKernelHostOptions, SpawnOptions } from "./node-kernel-host";
+export { SDK_DRIVER_PROGRAMS } from "./sdk-tool-delegation";
+export type { SdkToolDecision, SdkToolDelegationOptions } from "./sdk-tool-delegation";
 export type {
   ClipboardOfferFailure,
   ClipboardOfferResult,
@@ -99,3 +103,5 @@ export type {
 } from "./node-kernel-protocol";
 
 export type { ProcessGenerationEvent } from "./process-generation-observation";
+
+export type { LinuxOptions, LinuxDistro, LinuxEngine } from "./linux/engine";

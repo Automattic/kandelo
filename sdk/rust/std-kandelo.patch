@@ -1,3 +1,41 @@
+# Kandelo patch rationale (O39)
+#
+# Scope: only this PR's added weak-linkage personality hunk; other changes
+# in this existing SDK patch predate the Node port. Mixed Rust archives can
+# define the same abort personality symbol. Weakening it lets linking
+# proceed, but does not prove compatible panic/unwind behavior or resolve
+# runtime ownership. Review one supported Rust runtime/personality owner at
+# the SDK, not a Node-specific workaround. Keep provisionally; do not treat
+# link success as proof that the mixed-runtime design is correct.
+#
+# Judgment: Weak. Weak linkage permits linking but does not establish a
+# coherent owner or compatible Rust panic behavior.
+#
+#
+# Process spawning (std/src/sys/process/unix/unix.rs)
+#
+# Purpose: std launches Kandelo commands with posix_spawn instead of
+# fork+exec. Kandelo joins std's posix_spawn targets, links musl's
+# posix_spawn_file_actions_addchdir_np directly, and uses
+# POSIX_SPAWN_SETSID for `setsid`. A command that sets PATH for a bare
+# program name searches the child's PATH, as musl's execvp does after
+# fork. A program built with `--cfg kandelo_spawn_only` has no fork
+# fallback; a command that needs one (pre_exec, uid, gid, groups,
+# chroot) fails with `ErrorKind::Unsupported`.
+#
+# Reason: upstream std only uses posix_spawn on a fixed list of targets,
+# so every Command on Kandelo forked. Kandelo's fork instrumentation
+# keeps every caller of a fork call resumable, so rustc, rustdoc and
+# clippy-driver were instrumented in full (packages/registry/rustc).
+#
+# Justification: Kandelo's posix_spawn starts the child without fork and
+# returns ENOENT and other exec errors directly, which is std's
+# precondition for the posix_spawn path. host/test/rust-std-spawn.test.ts
+# covers the Command behaviour on Node and in browsers.
+#
+# Exit: drop the hunk when upstream std treats target_os = "kandelo" as a
+# posix_spawn target that searches the child's PATH.
+#
 --- a/std/src/os/fd/owned.rs
 +++ b/std/src/os/fd/owned.rs
 @@ -12,7 +12,7 @@
@@ -62,3 +100,197 @@
 +            // A Kandelo frame can own symbols even when its PC is unavailable.
 +            if frame.frame.ip().is_null() && !cfg!(target_os = "kandelo") {
                  continue;
+--- a/std/src/sys/personality/mod.rs
++++ b/std/src/sys/personality/mod.rs
+@@ -24,6 +24,7 @@
+         // personality function that is always used.  Hence this is just an
+         // aborting stub.
+         #[lang = "eh_personality"]
++        #[cfg_attr(target_os = "kandelo", linkage = "weak")]
+         fn rust_eh_personality() {
+             core::intrinsics::abort()
+         }
+--- a/std/src/sys/process/unix/unix.rs
++++ b/std/src/sys/process/unix/unix.rs
+@@ -47,6 +47,50 @@
+     _ => {}
+ }
+ 
++/// Kandelo: posix_spawnp searches the parent's PATH, so upstream std uses
++/// fork+execvp when a command sets PATH for a bare program name. Search the
++/// child's PATH here as musl's execvp does after fork. Kandelo's posix_spawn
++/// then starts the child without fork.
++#[cfg(target_os = "kandelo")]
++unsafe fn kandelo_spawn_in_child_path(
++    pid: *mut pid_t,
++    program: &crate::ffi::CStr,
++    child_path: Option<&[u8]>,
++    file_actions: *const libc::posix_spawn_file_actions_t,
++    attrs: *const libc::posix_spawnattr_t,
++    argv: *const *mut libc::c_char,
++    envp: *const *mut libc::c_char,
++) -> c_int {
++    let file = program.to_bytes();
++    if file.is_empty() {
++        return libc::ENOENT;
++    }
++    if file.len() > libc::NAME_MAX as usize {
++        return libc::ENAMETOOLONG;
++    }
++    // musl's execvp uses this search path when PATH is unset.
++    let path = child_path.unwrap_or(b"/usr/local/bin:/bin:/usr/bin");
++    let mut seen_eacces = false;
++    for dir in path.split(|&byte| byte == b':') {
++        if dir.len() + file.len() + 1 >= libc::PATH_MAX as usize {
++            continue;
++        }
++        let mut candidate = Vec::with_capacity(dir.len() + file.len() + 1);
++        candidate.extend_from_slice(dir);
++        if !dir.is_empty() {
++            candidate.push(b'/');
++        }
++        candidate.extend_from_slice(file);
++        let Ok(candidate) = crate::ffi::CString::new(candidate) else { continue };
++        match unsafe { libc::posix_spawn(pid, candidate.as_ptr(), file_actions, attrs, argv, envp) } {
++            libc::EACCES => seen_eacces = true,
++            libc::ENOENT | libc::ENOTDIR => {}
++            result => return result,
++        }
++    }
++    if seen_eacces { libc::EACCES } else { libc::ENOENT }
++}
++
+ ////////////////////////////////////////////////////////////////////////////////
+ // Command
+ ////////////////////////////////////////////////////////////////////////////////
+@@ -179,11 +223,27 @@
+     #[cfg(any(target_os = "tvos", target_os = "watchos"))]
+     unsafe fn do_fork(&mut self) -> Result<pid_t, io::Error> {
+         return Err(Self::ERR_APPLE_TV_WATCH_NO_FORK_EXEC);
++    }
++
++    // Kandelo: a program built with `--cfg kandelo_spawn_only` keeps no fork
++    // call. Kandelo's fork instrumentation would otherwise keep every caller
++    // of `Command::spawn` resumable. Its commands must fit posix_spawn.
++    #[cfg(all(target_os = "kandelo", kandelo_spawn_only))]
++    unsafe fn do_fork(&mut self) -> Result<pid_t, io::Error> {
++        Err(io::const_error!(
++            ErrorKind::Unsupported,
++            "this program is built without fork, and the command needs `fork`+`exec`",
++        ))
+     }
+ 
+     // Attempts to fork the process. If successful, returns Ok((0, -1))
+     // in the child, and Ok((child_pid, -1)) in the parent.
+-    #[cfg(not(any(target_os = "watchos", target_os = "tvos", target_os = "nto")))]
++    #[cfg(not(any(
++        target_os = "watchos",
++        target_os = "tvos",
++        target_os = "nto",
++        all(target_os = "kandelo", kandelo_spawn_only),
++    )))]
+     unsafe fn do_fork(&mut self) -> Result<pid_t, io::Error> {
+         cvt(libc::fork())
+     }
+@@ -426,6 +486,7 @@
+         target_os = "nto",
+         target_vendor = "apple",
+         target_os = "cygwin",
++        target_os = "kandelo",
+     )))]
+     fn posix_spawn(
+         &mut self,
+@@ -445,6 +506,7 @@
+         target_os = "nto",
+         target_vendor = "apple",
+         target_os = "cygwin",
++        target_os = "kandelo",
+     ))]
+     fn posix_spawn(
+         &mut self,
+@@ -459,7 +521,8 @@
+ 
+         if self.get_gid().is_some()
+             || self.get_uid().is_some()
+-            || (self.env_saw_path() && !self.program_is_path())
++            // Kandelo searches the child's PATH below, as execvp does after fork.
++            || (self.env_saw_path() && !self.program_is_path() && !cfg!(target_os = "kandelo"))
+             || !self.get_closures().is_empty()
+             || self.get_groups().is_some()
+             || self.get_chroot().is_some()
+@@ -596,7 +659,11 @@
+         /// Some platforms can set a new working directory for a spawned process in the
+         /// `posix_spawn` path. This function looks up the function pointer for adding
+         /// such an action to a `posix_spawn_file_actions_t` struct.
+-        #[cfg(not(any(all(target_os = "linux", target_env = "musl"), target_os = "cygwin")))]
++        #[cfg(not(any(
++            all(target_os = "linux", target_env = "musl"),
++            target_os = "cygwin",
++            target_os = "kandelo",
++        )))]
+         fn get_posix_spawn_addchdir() -> Option<PosixSpawnAddChdirFn> {
+             use crate::sys::weak::weak;
+ 
+@@ -632,7 +699,11 @@
+         /// of the symbol at compile time or know about it upfront.
+         ///
+         /// Cygwin doesn't support weak symbol, so just link it.
+-        #[cfg(any(all(target_os = "linux", target_env = "musl"), target_os = "cygwin"))]
++        #[cfg(any(
++            all(target_os = "linux", target_env = "musl"),
++            target_os = "cygwin",
++            target_os = "kandelo",
++        ))]
+         fn get_posix_spawn_addchdir() -> Option<PosixSpawnAddChdirFn> {
+             // Our minimum required musl supports this function, so we can just use it.
+             Some(libc::posix_spawn_file_actions_addchdir_np)
+@@ -748,7 +819,7 @@
+ 
+             if self.get_setsid() {
+                 cfg_select! {
+-                    all(target_os = "linux", target_env = "gnu") => {
++                    any(all(target_os = "linux", target_env = "gnu"), target_os = "kandelo") => {
+                         flags |= libc::POSIX_SPAWN_SETSID;
+                     }
+                     _ => {
+@@ -759,6 +830,11 @@
+ 
+             cvt_nz(libc::posix_spawnattr_setflags(attrs.0.as_mut_ptr(), flags as _))?;
+ 
++            #[cfg(target_os = "kandelo")]
++            let child_path = envp.and_then(|env| {
++                env.iter().find_map(|var| var.to_bytes().strip_prefix(b"PATH="))
++            });
++
+             // Make sure we synchronize access to the global `environ` resource
+             let _env_lock = sys::env::env_read_lock();
+             let envp = envp.map(|c| c.as_ptr()).unwrap_or_else(|| *sys::env::environ() as *const _);
+@@ -813,6 +889,28 @@
+             // Safety: -1 indicates we don't have a pidfd.
+             let mut p = Process::new(0, -1);
+ 
++            #[cfg(target_os = "kandelo")]
++            let spawn_res = if self.env_saw_path() && !self.program_is_path() {
++                kandelo_spawn_in_child_path(
++                    &mut p.pid,
++                    self.get_program_cstr(),
++                    child_path,
++                    file_actions.0.as_ptr(),
++                    attrs.0.as_ptr(),
++                    self.get_argv().as_ptr() as *const _,
++                    envp as *const _,
++                )
++            } else {
++                spawn_fn(
++                    &mut p.pid,
++                    self.get_program_cstr().as_ptr(),
++                    file_actions.0.as_ptr(),
++                    attrs.0.as_ptr(),
++                    self.get_argv().as_ptr() as *const _,
++                    envp as *const _,
++                )
++            };
++            #[cfg(not(target_os = "kandelo"))]
+             let spawn_res = spawn_fn(
+                 &mut p.pid,
+                 self.get_program_cstr().as_ptr(),

@@ -2,8 +2,9 @@ import { readFileSync } from "node:fs";
 import { basename, extname } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { DEV_TOOL_ARCHIVE_SPECS, DEV_TOOL_BINARY_SPECS } from "../../images/vfs/lib/init/dev-tools";
-import { shellLazySpecDependency } from "../../images/vfs/lib/init/shell-binaries";
+import { DEV_TOOL_ARCHIVE_SPECS } from "../../images/vfs/lib/init/shell-archive-manifests";
+import { DEV_TOOL_BINARY_SPECS } from "../../images/vfs/lib/init/shell-program-manifests";
+import { shellLazySpecDependency } from "../../images/vfs/lib/init/shell-program-manifests";
 
 function outputs(pkg: string): { name: string; wasm: string }[] {
   const text = readFileSync(new URL(`../../packages/registry/${pkg}/package.toml`, import.meta.url), "utf8");

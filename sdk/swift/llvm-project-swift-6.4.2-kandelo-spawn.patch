@@ -1,0 +1,148 @@
+LLVM's sys::ExecuteAndWait falls back to fork() and exec when it cannot
+use posix_spawn: for a child memory limit or a detached process. In the
+guest swift-frontend that fork is the compiler's only fork path, and it
+makes most of the compiler a fork-instrumentation activation.
+
+Kandelo's posix_spawn does not fork and can start a new session, so when
+CMake's system name is Kandelo, Program.cpp always spawns: a detached
+process gets POSIX_SPAWN_SETSID, and a memory limit, which spawn
+attributes cannot express, is an error. The fork fallback is compiled
+out. This is the change sdk/d/llvm-22.1.8-kandelo-spawn.patch makes for
+LDC's LLVM, moved to Swift's LLVM.
+
+Apply to Swift's llvm-project at swift-6.4.2-RELEASE, after
+llvm-project-swift-6.4.2-kandelo.patch.
+
+diff --git a/llvm/lib/Support/CMakeLists.txt b/llvm/lib/Support/CMakeLists.txt
+index 1b4c9e4..b1700bd 100644
+--- a/llvm/lib/Support/CMakeLists.txt
++++ b/llvm/lib/Support/CMakeLists.txt
+@@ -136,6 +136,12 @@ endif()
+ 
+ add_subdirectory(BLAKE3)
+ 
++# Kandelo LLVM tools launch processes through the platform's spawn API.
++if(CMAKE_SYSTEM_NAME STREQUAL "Kandelo")
++  set_source_files_properties(Program.cpp PROPERTIES
++    COMPILE_DEFINITIONS KANDELO_LLVM_USE_SPAWN)
++endif()
++
+ add_llvm_component_library(LLVMSupport
+   ABIBreak.cpp
+   AMDGPUMetadata.cpp
+diff --git a/llvm/lib/Support/Unix/Program.inc b/llvm/lib/Support/Unix/Program.inc
+index 4f17b22..c6699ee 100644
+--- a/llvm/lib/Support/Unix/Program.inc
++++ b/llvm/lib/Support/Unix/Program.inc
+@@ -88,6 +88,7 @@ ErrorOr<std::string> sys::findProgramByName(StringRef Name,
+   return errc::no_such_file_or_directory;
+ }
+ 
++#ifndef KANDELO_LLVM_USE_SPAWN
+ static bool RedirectIO(std::optional<StringRef> Path, int FD, std::string *ErrMsg) {
+   if (!Path) // Noop
+     return false;
+@@ -116,6 +117,8 @@ static bool RedirectIO(std::optional<StringRef> Path, int FD, std::string *ErrMs
+   return false;
+ }
+ 
++#endif
++
+ #ifdef HAVE_POSIX_SPAWN
+ static bool RedirectIO_PS(const std::string *Path, int FD, std::string *ErrMsg,
+                           posix_spawn_file_actions_t *FileActions) {
+@@ -137,6 +140,7 @@ static bool RedirectIO_PS(const std::string *Path, int FD, std::string *ErrMsg,
+ 
+ static void TimeOutHandler(int Sig) {}
+ 
++#ifndef KANDELO_LLVM_USE_SPAWN
+ static void SetMemoryLimits(unsigned size) {
+   struct rlimit r;
+   __typeof__(r.rlim_cur) limit = (__typeof__(r.rlim_cur))(size)*1048576;
+@@ -153,6 +157,8 @@ static void SetMemoryLimits(unsigned size) {
+ #endif
+ }
+ 
++#endif
++
+ static std::vector<const char *>
+ toNullTerminatedCStringArray(ArrayRef<StringRef> Strings, StringSaver &Saver) {
+   std::vector<const char *> Result;
+@@ -186,8 +192,19 @@ static bool Execute(ProcessInfo &PI, StringRef Program,
+   // If this OS has posix_spawn and there is no memory limit being implied, use
+   // posix_spawn.  It is more efficient than fork/exec.
+ #ifdef HAVE_POSIX_SPAWN
++#ifdef KANDELO_LLVM_USE_SPAWN
++  // Kandelo provides atomic spawn with optional session creation. Its
++  // spawn attributes cannot express LLVM's child-specific memory limit.
++  if (MemoryLimit != 0) {
++    if (ErrMsg)
++      *ErrMsg = "Child process memory limits are unavailable on Kandelo";
++    return false;
++  }
++  {
++#else
+   // Cannot use posix_spawn if you would like to detach the process
+   if (MemoryLimit == 0 && !DetachProcess) {
++#endif
+     posix_spawn_file_actions_t FileActionsStore;
+     posix_spawn_file_actions_t *FileActions = nullptr;
+ 
+@@ -233,6 +250,21 @@ static bool Execute(ProcessInfo &PI, StringRef Program,
+       Envp = const_cast<const char **>(*_NSGetEnviron());
+ #endif
+ 
++    const posix_spawnattr_t *SpawnAttrs = nullptr;
++#ifdef KANDELO_LLVM_USE_SPAWN
++    posix_spawnattr_t Attrs;
++    if (DetachProcess) {
++      posix_spawnattr_init(&Attrs);
++      int Err = posix_spawnattr_setflags(&Attrs, POSIX_SPAWN_SETSID);
++      if (Err) {
++        posix_spawnattr_destroy(&Attrs);
++        if (FileActions)
++          posix_spawn_file_actions_destroy(FileActions);
++        return !MakeErrMsg(ErrMsg, "Cannot set spawn session", Err);
++      }
++      SpawnAttrs = &Attrs;
++    }
++#endif
+     constexpr int maxRetries = 8;
+     int retries = 0;
+     pid_t PID;
+@@ -240,10 +272,14 @@ static bool Execute(ProcessInfo &PI, StringRef Program,
+     do {
+       PID = 0; // Make Valgrind happy.
+       Err = posix_spawn(&PID, Program.str().c_str(), FileActions,
+-                        /*attrp*/ nullptr, const_cast<char **>(Argv),
++                        SpawnAttrs, const_cast<char **>(Argv),
+                         const_cast<char **>(Envp));
+     } while (Err == EINTR && ++retries < maxRetries);
+ 
++#ifdef KANDELO_LLVM_USE_SPAWN
++    if (SpawnAttrs)
++      posix_spawnattr_destroy(&Attrs);
++#endif
+     if (FileActions)
+       posix_spawn_file_actions_destroy(FileActions);
+ 
+@@ -257,6 +293,11 @@ static bool Execute(ProcessInfo &PI, StringRef Program,
+   }
+ #endif // HAVE_POSIX_SPAWN
+ 
++#ifdef KANDELO_LLVM_USE_SPAWN
++#ifndef HAVE_POSIX_SPAWN
++#error "Kandelo LLVM tools require posix_spawn"
++#endif
++#else
+   // Create a child process.
+   int child = fork();
+   switch (child) {
+@@ -330,6 +371,7 @@ static bool Execute(ProcessInfo &PI, StringRef Program,
+   PI.Process = child;
+ 
+   return true;
++#endif
+ }
+ 
+ namespace llvm {

@@ -1,0 +1,1 @@
+Build tools inside Kandelo can find the C and C++ SDK compilers as `clang` and `clang++` on PATH.

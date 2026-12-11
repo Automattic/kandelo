@@ -24,6 +24,20 @@ for (const path of [
   'libc/musl/arch', 'libc/musl/crt', 'libc/musl-overlay', 'libc/glue',
   'scripts/calltypes-plugin.sh', 'crates/kandelo-cc/src/plugin.rs', 'sdk/src/plugin',
 ]) visit(path);
+// The wasm32 core installs the Rust GL driver as libEGL.a and libGLESv2.a
+// (build-musl.sh step 9b). Its key is the one crates/kandelo-gl/build-archive.sh
+// stamps for itself: xtask's closure digest over the driver's Cargo
+// dependency graph and that recipe, so no crate file is listed here.
+if (arch === 'wasm32posix') {
+  const env = { ...process.env };
+  for (const name of ['RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'CARGO_BUILD_RUSTFLAGS', 'CARGO_BUILD_TARGET',
+    'CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR', 'RUSTC', 'RUSTC_WRAPPER', 'RUSTC_WORKSPACE_WRAPPER']) delete env[name];
+  const host = /^host: (.+)$/m.exec(execFileSync('rustc', ['-vV'], { encoding: 'utf8', env }))[1];
+  add('kandelo-gl', execFileSync('cargo', ['run', '-q', '--locked', '-p', 'xtask', '--target', host, '--',
+    'workspace-closure-sha', '--crates', 'kandelo-gl', '--recipe', 'crates/kandelo-gl/build-archive.sh'],
+  { cwd: repo, env, stdio: ['ignore', 'pipe', 'inherit'] }));
+  for (const path of ['sdk/rust/wasm32-unknown-kandelo.json', 'scripts/write-graphics-pkgconfig.sh']) visit(path);
+}
 add('musl-revision', execFileSync('git', ['-C', join(repo, 'libc/musl'), 'rev-parse', 'HEAD']));
 add('arch', arch);
 add('compiler', realpathSync(compiler));

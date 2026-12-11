@@ -18,8 +18,5 @@ export {
   ensureDirRecursive,
 } from "./vfs-utils";
 
-// Shell binary metadata
-export { COREUTILS_NAMES } from "./shell-binaries";
-
 // Service worker bridge
 export { initServiceWorkerBridge } from "./service-worker-bridge";

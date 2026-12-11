@@ -1167,6 +1167,252 @@ __int128 __modti3(__int128 a, __int128 b) {
     return u128_to_bits(a < 0 ? u128_negate(r) : r);
 }
 
+/* IEEE 754 binary16 (_Float16, Swift's Float16):
+ *   bits [0..9]   = fraction (10 bits)
+ *   bits [10..14] = exponent (5 bits, bias 15)
+ *   bit  [15]     = sign
+ *
+ * LLVM's WebAssembly runtime calls pass a half as its 16 bits in an i32.
+ * Narrowing rounds to nearest, ties to even, once; NaNs keep their sign,
+ * quiet bit and leading payload bits. */
+
+/* Round a finite, nonzero magnitude sig * 2^(exp - 52), where sig has its
+ * leading one at bit 52, to binary16. */
+static uint16_t half_round(uint16_t sign, int exp, uint64_t sig) {
+    if (exp > 15)
+        return sign | 0x7c00;
+    int normal = exp >= -14;
+    int shift = normal ? 42 : 28 - exp;
+    if (shift >= 54)
+        return sign;
+    uint64_t m = sig >> shift;
+    uint64_t rem = sig & ((1ULL << shift) - 1);
+    uint64_t halfway = 1ULL << (shift - 1);
+    if (rem > halfway || (rem == halfway && (m & 1)))
+        m++;
+    /* A carry out of the fraction moves into the exponent, up to infinity. */
+    uint32_t bits = normal ? ((uint32_t)(exp + 14) << 10) + (uint32_t)m : (uint32_t)m;
+    return sign | (uint16_t)bits;
+}
+
+uint16_t __truncdfhf2(double a) {
+    f64_bits d;
+    d.f = a;
+    uint16_t sign = (uint16_t)((d.u >> 48) & 0x8000);
+    int exp = (int)((d.u >> 52) & 0x7ff);
+    uint64_t frac = d.u & 0xfffffffffffffULL;
+    if (exp == 0x7ff)
+        return sign | 0x7c00 | (frac ? (uint16_t)(0x200 | (frac >> 42)) : 0);
+    if (exp == 0)
+        return sign; /* zero, or a double subnormal far below binary16 */
+    return half_round(sign, exp - 1023, frac | (1ULL << 52));
+}
+
+uint16_t __truncsfhf2(float a) {
+    f32_bits f;
+    f.f = a;
+    uint16_t sign = (uint16_t)((f.u >> 16) & 0x8000);
+    int exp = (int)((f.u >> 23) & 0xff);
+    uint64_t frac = f.u & 0x7fffff;
+    if (exp == 0xff)
+        return sign | 0x7c00 | (frac ? (uint16_t)(0x200 | (frac >> 13)) : 0);
+    if (exp == 0)
+        return sign; /* zero, or a float subnormal far below binary16 */
+    return half_round(sign, exp - 127, (frac | 0x800000) << 29);
+}
+
+float __extendhfsf2(uint16_t a) {
+    uint32_t sign = (uint32_t)(a & 0x8000) << 16;
+    uint32_t exp = (a >> 10) & 0x1f;
+    uint32_t frac = a & 0x3ff;
+    f32_bits f;
+    if (exp == 0x1f) {
+        f.u = sign | 0x7f800000 | (frac << 13);
+    } else if (exp != 0) {
+        f.u = sign | ((exp + 112) << 23) | (frac << 13);
+    } else if (frac == 0) {
+        f.u = sign;
+    } else {
+        int shift = 0;
+        while (!(frac & 0x400)) {
+            frac <<= 1;
+            shift++;
+        }
+        f.u = sign | ((uint32_t)(113 - shift) << 23) | ((frac & 0x3ff) << 13);
+    }
+    return f.f;
+}
+
+/* Generic atomic library calls (the libatomic ABI). Clang calls these for
+ * an atomic object that no Wasm instruction updates atomically: one wider
+ * than 8 bytes, or not naturally aligned. A naturally aligned 1-, 2-, 4- or
+ * 8-byte object still uses Wasm atomics, so these calls stay coherent with
+ * inline atomic code on the same object. Any other object is guarded by a
+ * spinlock chosen by its address, as compiler-rt's atomic.c does. The locks
+ * live in the process's shared memory, so they order its threads. */
+#pragma redefine_extname kandelo_atomic_load __atomic_load
+#pragma redefine_extname kandelo_atomic_store __atomic_store
+#pragma redefine_extname kandelo_atomic_exchange __atomic_exchange
+#pragma redefine_extname kandelo_atomic_compare_exchange __atomic_compare_exchange
+
+#define KANDELO_ATOMIC_LOCK_COUNT 1024
+static int kandelo_atomic_locks[KANDELO_ATOMIC_LOCK_COUNT];
+
+static int *atomic_lock_for(const volatile void *ptr) {
+    uintptr_t hash = (uintptr_t)ptr >> 4;
+    hash ^= hash >> 10;
+    return &kandelo_atomic_locks[hash % KANDELO_ATOMIC_LOCK_COUNT];
+}
+
+static void atomic_lock(int *lock) {
+    while (__atomic_exchange_n(lock, 1, __ATOMIC_ACQUIRE))
+        while (__atomic_load_n(lock, __ATOMIC_RELAXED))
+            ;
+}
+
+static void atomic_unlock(int *lock) {
+    __atomic_store_n(lock, 0, __ATOMIC_RELEASE);
+}
+
+static int atomic_is_native(unsigned long size, const volatile void *ptr) {
+    return (size == 1 || size == 2 || size == 4 || size == 8) &&
+           ((uintptr_t)ptr & (size - 1)) == 0;
+}
+
+#define KANDELO_NATIVE_ATOMIC(size, op)                                         \
+    switch (size) {                                                             \
+    case 1: op(uint8_t); break;                                                 \
+    case 2: op(uint16_t); break;                                                \
+    case 4: op(uint32_t); break;                                                \
+    default: op(uint64_t); break;                                               \
+    }
+
+void kandelo_atomic_load(unsigned long size, void *src, void *dest, int model) {
+    (void)model;
+    if (atomic_is_native(size, src)) {
+#define LOAD(type) *(type *)dest = __atomic_load_n((type *)src, __ATOMIC_SEQ_CST)
+        KANDELO_NATIVE_ATOMIC(size, LOAD)
+#undef LOAD
+        return;
+    }
+    int *lock = atomic_lock_for(src);
+    atomic_lock(lock);
+    memcpy(dest, src, size);
+    atomic_unlock(lock);
+}
+
+void kandelo_atomic_store(unsigned long size, void *dest, void *src, int model) {
+    (void)model;
+    if (atomic_is_native(size, dest)) {
+#define STORE(type) __atomic_store_n((type *)dest, *(type *)src, __ATOMIC_SEQ_CST)
+        KANDELO_NATIVE_ATOMIC(size, STORE)
+#undef STORE
+        return;
+    }
+    int *lock = atomic_lock_for(dest);
+    atomic_lock(lock);
+    memcpy(dest, src, size);
+    atomic_unlock(lock);
+}
+
+void kandelo_atomic_exchange(unsigned long size, void *ptr, void *val, void *old,
+                             int model) {
+    (void)model;
+    if (atomic_is_native(size, ptr)) {
+#define EXCHANGE(type)                                                         \
+    *(type *)old = __atomic_exchange_n((type *)ptr, *(type *)val, __ATOMIC_SEQ_CST)
+        KANDELO_NATIVE_ATOMIC(size, EXCHANGE)
+#undef EXCHANGE
+        return;
+    }
+    int *lock = atomic_lock_for(ptr);
+    atomic_lock(lock);
+    memcpy(old, ptr, size);
+    memcpy(ptr, val, size);
+    atomic_unlock(lock);
+}
+
+int kandelo_atomic_compare_exchange(unsigned long size, void *ptr, void *expected,
+                                    void *desired, int success, int failure) {
+    (void)success;
+    (void)failure;
+    if (atomic_is_native(size, ptr)) {
+        int exchanged = 0;
+#define COMPARE_EXCHANGE(type)                                                 \
+    exchanged = __atomic_compare_exchange_n((type *)ptr, (type *)expected,      \
+                                            *(type *)desired, 0,                \
+                                            __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)
+        KANDELO_NATIVE_ATOMIC(size, COMPARE_EXCHANGE)
+#undef COMPARE_EXCHANGE
+        return exchanged;
+    }
+    int *lock = atomic_lock_for(ptr);
+    atomic_lock(lock);
+    int exchanged = memcmp(ptr, expected, size) == 0;
+    if (exchanged)
+        memcpy(ptr, desired, size);
+    else
+        memcpy(expected, ptr, size);
+    atomic_unlock(lock);
+    return exchanged;
+}
+
+/* Sized 16-byte calls, for naturally aligned 16-byte atomic objects. They
+ * share the generic calls' locks, so both forms agree on one object. */
+#pragma redefine_extname kandelo_atomic_load_16 __atomic_load_16
+#pragma redefine_extname kandelo_atomic_store_16 __atomic_store_16
+#pragma redefine_extname kandelo_atomic_exchange_16 __atomic_exchange_16
+#pragma redefine_extname kandelo_atomic_compare_exchange_16 __atomic_compare_exchange_16
+#pragma redefine_extname kandelo_atomic_fetch_add_16 __atomic_fetch_add_16
+#pragma redefine_extname kandelo_atomic_fetch_sub_16 __atomic_fetch_sub_16
+#pragma redefine_extname kandelo_atomic_fetch_and_16 __atomic_fetch_and_16
+#pragma redefine_extname kandelo_atomic_fetch_or_16 __atomic_fetch_or_16
+#pragma redefine_extname kandelo_atomic_fetch_xor_16 __atomic_fetch_xor_16
+#pragma redefine_extname kandelo_atomic_fetch_nand_16 __atomic_fetch_nand_16
+
+typedef unsigned __int128 atomic_u128;
+
+atomic_u128 kandelo_atomic_load_16(atomic_u128 *ptr, int model) {
+    atomic_u128 value;
+    kandelo_atomic_load(16, ptr, &value, model);
+    return value;
+}
+
+void kandelo_atomic_store_16(atomic_u128 *ptr, atomic_u128 value, int model) {
+    kandelo_atomic_store(16, ptr, &value, model);
+}
+
+atomic_u128 kandelo_atomic_exchange_16(atomic_u128 *ptr, atomic_u128 value, int model) {
+    atomic_u128 old;
+    kandelo_atomic_exchange(16, ptr, &value, &old, model);
+    return old;
+}
+
+int kandelo_atomic_compare_exchange_16(atomic_u128 *ptr, atomic_u128 *expected,
+                                       atomic_u128 desired, int success, int failure) {
+    return kandelo_atomic_compare_exchange(16, ptr, expected, &desired, success, failure);
+}
+
+#define KANDELO_ATOMIC_FETCH_16(name, expr)                                    \
+    atomic_u128 kandelo_atomic_fetch_##name##_16(atomic_u128 *ptr,             \
+                                                 atomic_u128 value, int model) \
+    {                                                                          \
+        (void)model;                                                           \
+        int *lock = atomic_lock_for(ptr);                                      \
+        atomic_lock(lock);                                                     \
+        atomic_u128 old = *ptr;                                                \
+        *ptr = (expr);                                                         \
+        atomic_unlock(lock);                                                   \
+        return old;                                                            \
+    }
+
+KANDELO_ATOMIC_FETCH_16(add, old + value)
+KANDELO_ATOMIC_FETCH_16(sub, old - value)
+KANDELO_ATOMIC_FETCH_16(and, old & value)
+KANDELO_ATOMIC_FETCH_16(or, old | value)
+KANDELO_ATOMIC_FETCH_16(xor, old ^ value)
+KANDELO_ATOMIC_FETCH_16(nand, ~(old & value))
+
 #ifdef __cplusplus
 }
 #endif

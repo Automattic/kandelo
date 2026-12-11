@@ -9,7 +9,7 @@ import { NodeKernelHost } from "../src/node-kernel-host";
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "../..");
 const sourceOnly = join(repoRoot, "local-binaries/source-only-v1");
-const shellImage = join(sourceOnly, "programs/wasm32/shell.vfs.zst");
+const shellImage = join(sourceOnly, "programs/wasm32/shell.kandelo-disk");
 const kernel = join(sourceOnly, "kernel.wasm");
 const available = [shellImage, kernel].every(existsSync);
 

@@ -1,0 +1,6 @@
+#!/bin/sh
+exec /usr/sbin/msmtpd \
+  --interface=127.0.0.1 \
+  --port=1025 \
+  --log=/var/log/msmtpd.log \
+  --command="/usr/bin/smtp-capture %F"

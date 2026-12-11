@@ -98,7 +98,7 @@ pub trait HostIO {
     ///
     /// Returns the number of bytes read (0 at EOF). Defaults to unsupported so
     /// mock hosts and hosts predating the overlay compile unchanged.
-    fn fetch_deferred(&mut self, _uri: &[u8], _buf: &mut [u8], _offset: u64) -> Result<usize, Errno> {
+    fn fetch_deferred(&mut self, _uri: &[u8], _buf: &mut [u8], _offset: u64, _size: u64) -> Result<usize, Errno> {
         Err(Errno::ENOSYS)
     }
     /// Forget a deferred resource rejected by the kernel's integrity checks.
@@ -110,6 +110,59 @@ pub trait HostIO {
     /// sources, so a read is an I/O error rather than empty bytes.
     fn exchange_source_read(&mut self, _source: u64, _offset: u64, _buf: &mut [u8]) -> Result<usize, Errno> {
         Err(Errno::EIO)
+    }
+    /// Foreign WebAssembly memory is a host resource, while its identity,
+    /// extent choices, mappings and lifetime are kernel decisions. These
+    /// primitives carry no guest addresses, object ids or allocation policy.
+    fn group_memory_create(&mut self, _resource: u64, _initial: u32, _maximum: u32) -> Result<(), Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+    fn group_memory_drop(&mut self, _resource: u64) -> Result<(), Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+    fn group_memory_pages(&self, _resource: u64) -> Result<u32, Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+    fn group_memory_grow(&mut self, _resource: u64, _additional: u32) -> Result<u32, Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+    fn group_memory_read(&self, _resource: u64, _address: u32, _output: &mut [u8]) -> Result<(), Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+    fn group_memory_write(&mut self, _resource: u64, _address: u32, _input: &[u8]) -> Result<(), Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+    fn group_memory_fill(&mut self, _resource: u64, _address: u32, _length: u32, _byte: u8) -> Result<(), Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+    fn group_memory_copy(&mut self, _resource: u64, _destination: u32, _source: u32, _length: u32) -> Result<(), Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+    fn group_memory_atomic_load(&self, _resource: u64, _address: u32) -> Result<u32, Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+    /// Read-only sparse scan. High 32 bits encode the one-based relative word
+    /// index, low 32 bits its nonzero value; zero means the range was all zero.
+    /// The scalar implementation is the portable reference for native hosts.
+    fn group_memory_next_nonzero(&self, resource: u64, address: u32, words: u32) -> Result<u64, Errno> {
+        if address < 65536 || address % 4 != 0 || words > 65536
+            || u64::from(address) + u64::from(words) * 4 > u64::from(self.group_memory_pages(resource)?) * 65536 {
+            return Err(Errno::EINVAL);
+        }
+        for index in 0..words {
+            let value = self.group_memory_atomic_load(resource, address + index * 4)?;
+            if value != 0 { return Ok((u64::from(index + 1) << 32) | u64::from(value)); }
+        }
+        Ok(0)
+    }
+    fn group_memory_atomic_store(&mut self, _resource: u64, _address: u32, _value: u32) -> Result<(), Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+    fn group_memory_atomic_compare_exchange(&mut self, _resource: u64, _address: u32, _expected: u32, _value: u32) -> Result<u32, Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
+    fn group_memory_atomic_notify(&mut self, _resource: u64, _address: u32, _count: u32) -> Result<u32, Errno> {
+        Err(Errno::EOPNOTSUPP)
     }
     /// Read up to `buf.len()` bytes at `offset` from the raw bytes of the VFS
     /// image this kernel booted from. This is the seam that lets the kernel
@@ -238,6 +291,15 @@ pub trait HostIO {
         name_buf: &mut [u8],
     ) -> Result<Option<(u64, u32, usize)>, Errno>;
     fn host_clock_gettime(&mut self, clock_id: u32) -> Result<(i64, i64), Errno>;
+    /// The live thread `tid` of process `pid`'s CPU time so far, as
+    /// (user, system) nanoseconds. The host measures it: user time runs from
+    /// a syscall's completion to the thread's next syscall, system time is
+    /// the time the kernel spends serving that thread's syscalls, and time
+    /// parked in a blocking syscall counts as neither. Defaults to
+    /// unsupported so mock hosts compile unchanged.
+    fn task_cpu_time(&mut self, _pid: u32, _tid: u32) -> Result<(u64, u64), Errno> {
+        Err(Errno::ENOSYS)
+    }
     fn host_ftruncate(&mut self, handle: i64, length: i64) -> Result<(), Errno>;
     fn host_fsync(&mut self, handle: i64) -> Result<(), Errno>;
     fn host_fchmod(&mut self, handle: i64, mode: u32) -> Result<(), Errno>;
@@ -275,7 +337,13 @@ pub trait HostIO {
     ) -> Result<(), Errno> {
         Err(Errno::ENOSYS)
     }
-    fn host_net_connect(&mut self, handle: i32, addr: &[u8], port: u16) -> Result<(), Errno>;
+    fn host_net_connect(
+        &mut self,
+        handle: i32,
+        addr: &[u8],
+        port: u16,
+        peer: crate::socket::PeerCred,
+    ) -> Result<(), Errno>;
     fn host_net_connect_from(
         &mut self,
         handle: i32,
@@ -283,11 +351,12 @@ pub trait HostIO {
         port: u16,
         source: [u8; 4],
         source_port: u16,
+        peer: crate::socket::PeerCred,
     ) -> Result<(), Errno> {
         if source != [0; 4] || source_port != 0 {
             return Err(Errno::EOPNOTSUPP);
         }
-        self.host_net_connect(handle, addr, port)
+        self.host_net_connect(handle, addr, port, peer)
     }
     /// Query the status of a host-delegated connect that was previously
     /// kicked off via `host_net_connect`. Returns `Ok(())` once the TCP
@@ -402,222 +471,6 @@ pub trait HostIO {
     /// copy into. Geometry/format come from a prior `bind_framebuffer`
     /// call with `addr=0, len=0` (the sentinel "write-based binding").
     fn fb_write(&mut self, pid: i32, offset: usize, bytes: &[u8]);
-    // --- DRI v2 buffer-sharing surface (renderD128 GBM) -----------------
-    //
-    // Default impls return `-ENOSYS as i32` / no-op so existing test
-    // mocks need no boilerplate. Concrete production hosts (Node +
-    // Browser) override these with their wasm-import bindings.
-
-    /// Allocate host-side SAB backing for a freshly-created bo. Called
-    /// once per `DRM_IOCTL_MODE_CREATE_DUMB`. Returns ≥ 0 on success,
-    /// negative errno on failure.
-    #[allow(unused_variables)]
-    fn gbm_bo_create(
-        &mut self,
-        pid: i32,
-        bo_id: u32,
-        size: u64,
-        width: u32,
-        height: u32,
-        stride: u32,
-    ) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    /// Allocate host-side `WebGLTexture` backing for a freshly-created
-    /// GPU-tier bo (`DRM_IOCTL_WPK_CREATE_GPU_BO`, PR10). Unlike
-    /// `gbm_bo_create`, there is no SAB: the bo lives as a texture (+FBO)
-    /// on the shared multiplexer context, sampled zero-copy by the
-    /// compositor and rendered into by its producer. `format` is a
-    /// `DRM_FORMAT_*` and `usage` a `GBM_BO_USE_*` bitmask, both passed
-    /// through from the guest. Returns ≥ 0 on success, negative errno on
-    /// failure (e.g. no WebGL backing on a headless host). Released via
-    /// `gbm_bo_destroy` when the refcount reaches zero — the same path as
-    /// CPU-tier bos.
-    #[allow(unused_variables)]
-    fn gbm_gpu_bo_create(
-        &mut self,
-        pid: i32,
-        bo_id: u32,
-        width: u32,
-        height: u32,
-        format: u32,
-        usage: u32,
-    ) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    /// Free host-side backing for a bo whose refcount has reached zero
-    /// (SAB for CPU-tier, `WebGLTexture`+FBO for GPU-tier). Idempotent:
-    /// an unknown `bo_id` has nothing left to free and is complete.
-    ///
-    /// Returns `shared::dri_cleanup_status::COMPLETE` once every host copy
-    /// and native view of the bo is gone. Anything else stops the kernel
-    /// (see `syscalls::apply_dri_release_effect`). The default answers
-    /// -ENOSYS because a host without `gbm_bo_create` never holds a bo, so
-    /// reaching it is itself a contract violation.
-    #[allow(unused_variables)]
-    fn gbm_bo_destroy(&mut self, pid: i32, bo_id: u32) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    /// Register a process mapping of `len` bytes starting at `bo_offset` in
-    /// canonical BO storage. The host primes it after reserving/growing the
-    /// process Memory, then synchronizes changed bytes at device/readiness
-    /// boundaries. Wasm memories do not directly alias the device backing.
-    /// Returns 0 on success, negative errno on failure.
-    #[allow(unused_variables)]
-    fn gbm_bo_bind(&mut self, pid: i32, bo_id: u32, addr: usize, len: usize, bo_offset: u64) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    /// Unbind a prior `gbm_bo_bind` — called from munmap /
-    /// process-exit before the wasm pages are returned to the
-    /// anonymous pool.
-    ///
-    /// The kernel has already unmapped the range, so the host must detach
-    /// the binding in this call: the address range is reused afterwards and
-    /// a live binding would copy unrelated bytes into the bo. Returns
-    /// `shared::dri_cleanup_status::COMPLETE` once the binding is detached
-    /// and its final writeback published. A host that cannot do both has
-    /// lost data or would corrupt the bo, so anything else stops the kernel.
-    #[allow(unused_variables)]
-    fn gbm_bo_unbind(&mut self, pid: i32, bo_id: u32, addr: usize, len: usize) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    /// Notify the host that process `pid` has mapped its GL cmdbuf at the
-    /// given offset within its wasm `Memory`. Length is always
-    /// `shared::gl::CMDBUF_LEN` in v1.
-    #[allow(unused_variables)]
-    fn gl_bind(&mut self, pid: i32, addr: usize, len: usize, session_id: u32, display_file_id: u64) {}
-
-    /// Notify the host that one session's command memory is gone (`munmap`,
-    /// process exit, or exec). Never retire another session of `pid`.
-    /// The process argument names the renderer's actual owner. Idempotent.
-    ///
-    /// Returns `shared::dri_cleanup_status::COMPLETE` once the session's
-    /// renderer state is released; anything else stops the kernel. A host
-    /// without GL never bound a session (`gl_bind` is a no-op by default),
-    /// so it has nothing to release.
-    #[allow(unused_variables)]
-    fn gl_unbind(&mut self, pid: i32, session_id: u32) -> i32 {
-        wasm_posix_shared::dri_cleanup_status::COMPLETE
-    }
-
-    /// Allocate a host-side WebGL context. `ctx_id` is a fresh kernel-issued
-    /// identity; `attrs` is a marshalled `shared::gl::GlContextAttrs`.
-    /// Return zero only after a live renderer accepts creation, or negative
-    /// errno. Failure must leave no published context or device ownership.
-    #[allow(unused_variables)]
-    fn gl_create_context(&mut self, pid: i32, ctx_id: u32, attrs: &[u8], session_id: u32) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    #[allow(unused_variables)]
-    fn gl_destroy_context(&mut self, pid: i32, ctx_id: u32) {}
-
-    /// Allocate a host-side surface (default canvas or pbuffer). `attrs`
-    /// is a marshalled `shared::gl::GlSurfaceCreateInfo`. Return zero only after
-    /// accepting the candidate, with actual dimensions in attrs. Failure
-    /// publishes no surface; the caller's previous state remains intact.
-    #[allow(unused_variables)]
-    fn gl_create_surface(&mut self, pid: i32, surface_id: u32, attrs: &mut [u8], session_id: u32) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    /// Atomically replace a window surface's GPU target while preserving
-    /// its identity and any current-context reference. Failure preserves it.
-    #[allow(unused_variables)]
-    fn gl_update_surface(&mut self, pid: i32, surface_id: u32, attrs: &[u8], session_id: u32) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    #[allow(unused_variables)]
-    fn gl_destroy_surface(&mut self, pid: i32, surface_id: u32, session_id: u32) {}
-
-    /// Acknowledge a drawable binding before the kernel publishes it. The
-    /// kernel owns thread authority. Zero surfaces bind surfaceless; ctx zero
-    /// releases cached metadata and must succeed without a renderer operation.
-    #[allow(unused_variables)]
-    fn gl_make_current(
-        &mut self, pid: i32, ctx_id: u32, draw_surface_id: u32,
-        read_surface_id: u32, session_id: u32,
-    ) -> i32 {
-        if ctx_id == 0 { 0 } else { -(Errno::ENOSYS as i32) }
-    }
-
-    /// Decode and dispatch one cmdbuf submit. `offset` / `length` are
-    /// within the bound cmdbuf region (validated by the kernel against
-    /// `shared::gl::CMDBUF_LEN`). Returns 0 on success, or a negative
-    /// errno when the host rejects the command stream or cannot dispatch it.
-    #[allow(unused_variables)]
-    fn gl_submit(&mut self, pid: i32, offset: usize, length: usize, session_id: u32) -> i32 {
-        0
-    }
-
-    /// Flush any pending GL work and signal "frame ready". Returns 0 on
-    /// success or negative errno when the host cannot present — a lost
-    /// WebGL context must fail `eglSwapBuffers` so a GPU compositor
-    /// degrades to its CPU path instead of presenting frozen pixels.
-    #[allow(unused_variables)]
-    fn gl_present(&mut self, pid: i32, session_id: u32) -> i32 {
-        0
-    }
-
-    /// Synchronous GL query (`glGetError`, `glReadPixels`, etc.).
-    /// Returns bytes written into `out`, or negative errno on failure.
-    #[allow(unused_variables)]
-    fn gl_query(&mut self, pid: i32, op: u32, input: &[u8], out: &mut [u8], session_id: u32) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    /// `DRM_IOCTL_WPK_BIND_FOREIGN_TEXTURE`: (re)upload a CPU-tier bo's
-    /// current pixels into a `WebGLTexture` in `pid`'s GL context and
-    /// return the guest-visible texture id (> 0), or negative errno.
-    /// Idempotent per (pid, bo): rebinding refreshes the pixels and
-    /// returns the same id. The texture's lifetime is tied to the bo —
-    /// `gbm_bo_destroy` drops it.
-    #[allow(unused_variables)]
-    fn gl_bind_foreign_texture(
-        &mut self,
-        pid: i32,
-        ctx_id: u32,
-        bo_id: u32,
-        gl_target: u32,
-    ) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    /// Import a CPU BO image view without copying guest memory into the host.
-    #[allow(unused_variables)]
-    fn gl_import_image(&mut self, pid: i32, ctx_id: u32, bo_id: u32,
-        width: u32, height: u32, format: u32, pitch: u32, offset: u32) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    /// `DRM_IOCTL_WPK_IMPORT_PLANAR_IMAGE`: register the YUV image `record`
-    /// (a `WpkDrmImportPlanarImage` whose `bo_handles` hold the planes' bo
-    /// ids) as an image source of `pid`'s context `ctx_id`, converted to
-    /// RGBA whenever the planes' bytes change. Returns the source token
-    /// (> 0) or a negative errno.
-    #[allow(unused_variables)]
-    fn gl_import_planar_image(&mut self, pid: i32, ctx_id: u32, record: &[u8]) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
-    /// `DRM_IOCTL_WPK_EXPORT_IMAGE`: make the selected GLES object's image
-    /// the storage of GPU-tier bo `bo_id`. `attrs` is the kernel's copy of
-    /// `WpkDrmExportImage`; the host writes `width`, `height`,
-    /// `internal_format`, `source` and `revision`. Returns zero or a negative
-    /// errno: ENOENT/EINVAL (no such object of that target), ERANGE (level
-    /// is not a valid mipmap level), EBUSY (already an EGLImage sibling),
-    /// ENOMEM, or EIO (renderer unavailable).
-    #[allow(unused_variables)]
-    fn gl_export_image(&mut self, pid: i32, ctx_id: u32, bo_id: u32, attrs: &mut [u8]) -> i32 {
-        -(Errno::ENOSYS as i32)
-    }
-
     #[allow(unused_variables)]
     fn kms_set_master(&mut self, pid: i32, file_id: u64, lease_id: u64) {}
 
@@ -682,82 +535,42 @@ pub trait HostIO {
         -(Errno::ENOSYS as i32)
     }
 
-    /// Nonallocating bounds check against the current dispatching process's
-    /// registered memory. Does not dereference or copy the requested range.
+    /// Snapshot the current process into an owned, fully initialized buffer.
+    fn proc_read_bytes_owned(&mut self, pid: u32, addr: u64, len: usize) -> Result<crate::IoBuffer<u8>, Errno> {
+        let mut bytes = crate::IoBuffer::try_filled(len, 0)?;
+        if self.proc_read_bytes(pid as i32, addr, &mut bytes) != 0 {
+            return Err(Errno::EIO);
+        }
+        Ok(bytes)
+    }
+
+    /// Check the current dispatching process's whole range for the requested
+    /// guest access without copying bytes or allocating payload storage. Does
+    /// not grant future access: transfers and resumed input must revalidate.
     #[allow(unused_variables)]
-    fn proc_validate_range(&mut self, pid: i32, addr: u64, len: usize) -> i32 {
+    fn proc_validate_range(&mut self, pid: i32, addr: u64, len: usize, access: wasm_posix_shared::ProcessMemoryAccess) -> i32 {
         -(Errno::ENOSYS as i32)
     }
 
-    #[allow(unused_variables)]
-    fn kms_mode_info(&mut self, connector_id: u32) -> wasm_posix_shared::dri::WpkDrmModeModeinfo {
-        wasm_posix_shared::dri::WpkDrmModeModeinfo::default()
-    }
+    /// The kgpu outbox went from empty to non-empty (`crate::dri::kgpu`).
+    ///
+    /// The kernel calls this synchronously, from inside the kernel entry
+    /// that queued the record, so the host must not re-enter the kernel
+    /// here: it schedules a later entry that calls `kernel_kgpu_drain` until
+    /// that returns 0. One kick covers every record queued until a drain
+    /// empties the outbox again, which is why the kernel does not repeat it.
+    ///
+    /// The default does nothing. A host without a GPU adapter never makes a
+    /// renderer available, so context creation fails with `ENODEV` and no
+    /// record is ever queued for it.
+    fn kgpu_kick(&self) {}
 
-    /// The connector's physical size in millimetres, `(width, height)`, as
-    /// `DRM_IOCTL_MODE_GETCONNECTOR` reports it. `(0, 0)` means unknown,
-    /// which is what a real connector reports when the panel gives no size
-    /// (and what a host with no display reports).
-    #[allow(unused_variables)]
-    fn kms_connector_mm(&mut self, connector_id: u32) -> (u32, u32) {
-        (0, 0)
-    }
-
-    #[allow(unused_variables)]
-    fn kms_addfb(
-        &mut self,
-        pid: i32,
-        fb_id: u32,
-        bo_id: u32,
-        width: u32,
-        height: u32,
-        pixel_format: u32,
-        pitch: u32,
-        offset: u32,
-    ) -> i32 {
-        0
-    }
-
-    /// Forget the host's framebuffer record for `fb_id`. Returns
-    /// `shared::dri_cleanup_status::COMPLETE`; anything else stops the
-    /// kernel. The default matches `kms_addfb`, which records nothing.
-    #[allow(unused_variables)]
-    fn kms_rmfb(&mut self, pid: i32, fb_id: u32) -> i32 {
-        wasm_posix_shared::dri_cleanup_status::COMPLETE
-    }
-
-    #[allow(unused_variables)]
-    /// Latch `fb_id` on `crtc_id` with the scanned viewport
-    /// `[x, y, width, height]` in framebuffer pixels (all 0 when disabling).
-    fn kms_set_fb(&mut self, pid: i32, crtc_id: u32, fb_id: u32, viewport: [u32; 4]) {}
-
-    #[allow(unused_variables)]
-    /// Set the LUT `crtc_id`'s output passes through: `kms::GAMMA_SIZE`
-    /// red entries, then green, then blue (16-bit, as `struct
-    /// drm_color_lut`), or `None` for none (colors unchanged). The host
-    /// applies it to everything the CRTC presents, cursor included.
-    fn kms_set_gamma(&mut self, crtc_id: u32, lut: Option<&[u16]>) {}
-
-    /// True only after the host has negotiated a cursor presentation transport.
+    /// Whether the CRTC has a cursor plane: true on a kgpu display machine,
+    /// whose presenter composes it from display records. The Rust GPU
+    /// switch removed the host cursor transport, so a machine without a
+    /// display has no cursor plane.
     fn kms_cursor_supported(&mut self) -> bool {
         false
-    }
-
-    #[allow(unused_variables)]
-    fn kms_cursor(
-        &mut self,
-        pid: i32,
-        crtc_id: u32,
-        flags: u32,
-        bo_id: u32,
-        width: u32,
-        height: u32,
-        x: i32,
-        y: i32,
-        hot_x: i32,
-        hot_y: i32,
-        fb_id: u32,
-    ) {
     }
 }
 
@@ -818,9 +631,8 @@ pub struct FbBinding {
 /// Per-process binding tracking the live mmap of a DRI buffer object.
 ///
 /// Recorded by `sys_mmap` on a `/dev/dri/{card0,renderD128}` fd whose
-/// `MODE_MAP_DUMB` offset decodes to `bo_id`. `sys_munmap` consults
-/// this list so it can call [`HostIO::gbm_bo_unbind`] before the wasm
-/// pages are returned to the anonymous pool.
+/// `MODE_MAP_DUMB` offset decodes to `bo_id`. Each binding owns one BO
+/// reference; `sys_munmap`, exec and exit consult this list to drop it.
 #[derive(Debug, Clone, Copy)]
 pub struct DriBoBinding {
     /// Start address in the process's wasm `Memory`.
@@ -881,9 +693,21 @@ impl Deref for ThreadIdentity {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GroupedThreadEntry {
+    pub function: u32,
+    pub argument: u32,
+    pub slot_start: u32,
+    pub slot_length: u32,
+}
+
 /// Mutable non-identity state for a retained thread.
 #[derive(Debug, Clone)]
 pub struct ThreadState {
+    /// The allocating caller and grouped replay recipe belong to this task.
+    pub(crate) creator_tid: u32,
+    pub(crate) grouped_entry: Option<GroupedThreadEntry>,
+    pub(crate) psync_head: Option<crate::psync::HeldHead>,
     pub ctid_ptr: usize, // CLONE_CHILD_CLEARTID address (futex wake on exit)
     pub stack_ptr: usize,
     pub tls_ptr: usize,
@@ -922,6 +746,9 @@ impl ThreadInfo {
             identity: ThreadIdentity {
                 tid,
                 state: ThreadState {
+                    creator_tid: 0,
+                    grouped_entry: None,
+                    psync_head: None,
                     ctid_ptr,
                     stack_ptr,
                     tls_ptr,
@@ -1207,10 +1034,17 @@ pub struct Process {
     /// it (`kernel_set_main_channel_addr`), at every registration of an
     /// address space, including the one after an exec.
     pub main_channel_addr: u64,
+    /// A forked pthread becomes a process leader but still replays its thread
+    /// entry on subsequent forks. Exec clears this old-image recipe.
+    pub(crate) grouped_main_entry: Option<GroupedThreadEntry>,
     /// Successful image replacements advance this generation exactly once.
     /// Prepared exec targets bind to its current value and cannot survive a
     /// competing commit for the same persistent PID.
     pub exec_generation: u64,
+    /// Admission of kandelo.psync.v1 for this exact executable image.
+    pub psync_admitted: bool,
+    pub(crate) psync_main_head: Option<crate::psync::HeldHead>,
+    pub(crate) grouped_artifact: Option<crate::group_layout::Artifact>,
     pub entropy_reads: crate::entropy_read::EntropyReadLedger,
     /// Kernel-owned exact executable-object leases awaiting commit/cancel.
     pub prepared_exec_targets: PreparedExecLedger,
@@ -1319,13 +1153,6 @@ pub struct Process {
     pub next_ephemeral_port: u16,
     /// POSIX timers (timer_create / timer_settime).
     pub posix_timers: crate::IoBuffer<Option<PosixTimerState>>,
-    /// Alternate signal stack (sigaltstack): ss_sp, ss_flags, ss_size.
-    pub alt_stack_sp: u64,
-    pub alt_stack_flags: u32,
-    pub alt_stack_size: u64,
-    /// Number of nested signal handlers running with SA_ONSTACK on alt stack.
-    /// When > 0, SS_ONSTACK is set in alt_stack_flags.
-    pub alt_stack_depth: u32,
     /// Pipe FD pairs inherited from parent, for replay during fork child
     /// re-execution. Each entry is (read_fd, write_fd). sys_pipe pops
     /// from this list to return the correct FDs when the child re-runs
@@ -1338,14 +1165,17 @@ pub struct Process {
     pub fb_binding: Option<FbBinding>,
     /// Active mmaps of DRI buffer objects. Each entry pairs a wasm
     /// memory region with the bo currently bound there so `sys_munmap`
-    /// can issue the matching [`HostIO::gbm_bo_unbind`].
+    /// can drop the mapping's BO reference.
     pub dri_bindings: crate::IoBuffer<DriBoBinding>,
     /// Driver-owned exact resources belong to this image, not inherited fd
     /// numbers. Exec/exit explicitly consume these real OFD/BO references.
     pub(crate) owned_resources: crate::owned_resource::State,
-    /// Renderer leases created by this image, including descriptions now held
-    /// only by another process. Weak references do not keep resources alive.
-    pub(crate) gl_resource_owners: Vec<crate::ofd::WeakGlResources>,
+    /// One kernel-owned grouped mapping preparation for this image. Its token
+    /// never authorizes a replacement image or another task's completion.
+    pub(crate) pending_group_memory_change: Option<crate::IoBox<Option<crate::group_memory_change::Pending>>>,
+    /// Future grouped exec image custody. Keep this outside the outgoing MM
+    /// so failed/committed exec cannot erase its exact rollback obligation.
+    pub(crate) pending_grouped_exec: Option<crate::IoBox<Option<crate::grouped_exec::Pending>>>,
     /// SysV shared-memory attachments keyed by the process virtual address
     /// returned from `shmat`.
     pub shm_mappings: crate::IoBuffer<ShmMapping>,
@@ -1354,6 +1184,9 @@ pub struct Process {
     /// Used as a regression guardrail by the spawn test suite to confirm
     /// non-forking spawn doesn't sneak through the fork path.
     pub fork_count: u64,
+    /// CPU time no live thread carries any more (`crate::cpu_time`). A new
+    /// process, including a fork child, starts at zero.
+    pub cpu: crate::cpu_time::ProcessCpu,
 }
 
 impl Deref for Process {
@@ -1679,7 +1512,11 @@ impl Process {
             secure_exec: false,
             pointer_width: 4,
             main_channel_addr: 0,
+            grouped_main_entry: None,
             exec_generation: 0,
+            psync_admitted: false,
+            psync_main_head: None,
+            grouped_artifact: None,
             entropy_reads: crate::entropy_read::EntropyReadLedger::default(),
             prepared_exec_targets: PreparedExecLedger::new(),
             exe: None,
@@ -1724,18 +1561,16 @@ impl Process {
             fork_fd_actions: crate::IoBuffer::new(),
             next_ephemeral_port: 49152,
             posix_timers: crate::IoBuffer::new(),
-            alt_stack_sp: 0,
-            alt_stack_flags: 2, // SS_DISABLE
-            alt_stack_size: 0,
-            alt_stack_depth: 0,
             fork_pipe_replay: crate::io_buffer::IoBuffer::new(),
             has_exec: false,
             fb_binding: None,
             dri_bindings: crate::IoBuffer::new(),
             owned_resources: crate::owned_resource::State::default(),
-            gl_resource_owners: Vec::new(),
+            pending_group_memory_change: None,
+            pending_grouped_exec: None,
             shm_mappings: crate::IoBuffer::new(),
             fork_count: 0,
+            cpu: crate::cpu_time::ProcessCpu::default(),
         }
     }
 
@@ -1864,13 +1699,21 @@ impl Process {
 
     fn set_wait_event(&mut self, event_mask: u32, wait_status: i32, si_code: i32, si_status: i32) {
         crate::wait_park::note_children_changed();
+        // An exit reports the process's own and reaped children's CPU time,
+        // all folded by exit cleanup (`crate::cpu_time`). A stop or continue
+        // report carries no resource usage.
+        let rusage = if event_mask == wasm_posix_shared::wait::EVENT_EXITED {
+            self.cpu.gone.saturating_add(self.cpu.children).to_rusage()
+        } else {
+            KernelRusage::default()
+        };
         self.wait_event = Some(ChildWaitEvent {
             event_mask,
             wait_status,
             si_code,
             si_status,
             child_uid: self.real_uid(),
-            rusage: KernelRusage::default(),
+            rusage,
         });
     }
 
@@ -1923,6 +1766,7 @@ impl Process {
         self.state = ProcessState::Exited;
         // The image is gone; no parked thread of it may ever be completed.
         crate::wait_park::retire_process(self.pid);
+        self.memory.retire_psync();
         self.exit_status = status;
         self.exit_signal = 0;
         self.set_wait_event(
@@ -1944,6 +1788,7 @@ impl Process {
         let signum = signum & 0x7f;
         self.state = ProcessState::Exited;
         crate::wait_park::retire_process(self.pid);
+        self.memory.retire_psync();
         self.exit_status = 0;
         self.exit_signal = signum;
         self.set_wait_event(
@@ -2049,14 +1894,16 @@ impl Process {
     }
 
     /// Consume a `ProcessTable`-allocated identity and attach its thread record.
-    pub fn add_allocated_thread(
+    pub(crate) fn add_allocated_thread(
         &mut self,
         task_id: crate::process_table::AllocatedTaskId,
         ctid_ptr: usize,
         stack_ptr: usize,
         tls_ptr: usize,
+        psync_head: Option<crate::psync::HeldHead>,
     ) -> &mut ThreadState {
-        let info = ThreadInfo::new_allocated(task_id, ctid_ptr, stack_ptr, tls_ptr);
+        let mut info = ThreadInfo::new_allocated(task_id, ctid_ptr, stack_ptr, tls_ptr);
+        info.state_mut().psync_head = psync_head;
         self.identity.threads.push(info);
         self.identity
             .threads
@@ -2157,6 +2004,48 @@ impl Process {
     /// Find a SysV shared-memory attachment by its process address.
     pub fn shm_mapping_at(&self, addr: usize) -> Option<ShmMapping> {
         self.shm_mappings.iter().copied().find(|m| m.addr == addr)
+    }
+
+    pub fn rebase_shm_mapping(&mut self, old: usize, new: usize) {
+        assert!(self.shm_mapping_at(new).is_none(), "remap target is still attached");
+        self.shm_mappings.iter_mut().find(|mapping| mapping.addr == old)
+            .expect("moved SysV mirror has an attachment record").addr = new;
+    }
+
+    /// Admit the image before any task can call a process-shared operation.
+    /// Held-list heads are available before a lock or handoff can acquire.
+    pub fn admit_psync(&mut self) -> Result<(), Errno> {
+        if self.psync_main_head.is_none() {
+            self.psync_main_head = Some(crate::psync::HeldHead::try_new()?);
+        }
+        self.psync_admitted = true;
+        Ok(())
+    }
+
+    pub(crate) fn psync_head(&self, tid: u32) -> Option<&crate::psync::HeldHead> {
+        if tid == self.pid {
+            self.psync_main_head.as_ref()
+        } else {
+            self.get_thread(tid)?.psync_head.as_ref()
+        }
+    }
+
+    pub(crate) fn psync_task_heads(&self) -> impl Iterator<Item = (u32, Option<&crate::psync::HeldHead>)> {
+        core::iter::once((self.pid, self.psync_main_head.as_ref()))
+            .chain(self.threads.iter().map(|thread| (thread.tid, thread.psync_head.as_ref())))
+    }
+
+    pub(crate) fn psync_key(
+        &self,
+        ipc: &crate::ipc::IpcTable,
+        mirrors: &crate::memory::SharedMappingTable,
+        address: usize,
+    ) -> Result<crate::memory::PsyncKey, Errno> {
+        if let Some((shmid, offset)) = mirrors.sysv_backing_at(self.pid, address as u64) {
+            let generation = ipc.shm_generation(shmid).ok_or(Errno::EINVAL)?;
+            return Ok(crate::memory::PsyncKey::Sysv { shmid, generation, offset });
+        }
+        Ok(self.memory.psync_mapping_key(address))
     }
 
     /// Remove and return a SysV shared-memory attachment by its process address.
@@ -2707,6 +2596,22 @@ impl Process {
         }
     }
 
+    pub fn thread_signals(&self, tid: u32) -> Option<&PerThreadSignalState> {
+        if self.is_main_thread(tid) {
+            Some(&self.main_thread_signals)
+        } else {
+            self.get_thread(tid).map(|thread| &thread.signals)
+        }
+    }
+
+    pub fn thread_signals_mut(&mut self, tid: u32) -> Option<&mut PerThreadSignalState> {
+        if self.is_main_thread(tid) {
+            Some(&mut self.main_thread_signals)
+        } else {
+            self.get_thread_mut(tid).map(|thread| &mut thread.signals)
+        }
+    }
+
     fn set_caught_handler_depth_for(&mut self, tid: u32, depth: u32) {
         if self.is_main_thread(tid) {
             self.caught_handler_depth = depth;
@@ -2818,6 +2723,9 @@ impl Process {
         if depth == 0 {
             return false;
         }
+        if let Some(state) = self.thread_signals_mut(tid) {
+            state.alt_stack.leave_handler(depth);
+        }
         self.set_caught_handler_depth_for(tid, depth - 1);
         if let Some(returned) = self.returned_handler_depths_for_mut(tid) {
             returned.push(depth);
@@ -2889,11 +2797,17 @@ impl Process {
     /// cancellation.  The delivery record therefore restores the current
     /// replacement mask after the handler, preserving one logical restarted
     /// wait without exposing the caller's pre-wait mask between attempts.
-    pub fn install_caught_handler_mask_for(
+    #[cfg(test)]
+    pub fn install_caught_handler_mask_for(&mut self, tid: u32, action_mask: u64, signum: u32) -> u64 {
+        self.install_handler_mask_with_defer(tid, action_mask, signum, true)
+    }
+
+    pub fn install_handler_mask_with_defer(
         &mut self,
         tid: u32,
         action_mask: u64,
         signum: u32,
+        defer: bool,
     ) -> u64 {
         use crate::signal::SignalMaskWaitState;
 
@@ -2923,7 +2837,7 @@ impl Process {
         }
         self.set_blocked_for(
             tid,
-            handler_base_mask | action_mask | crate::signal::sig_bit(signum),
+            handler_base_mask | action_mask | if defer { crate::signal::sig_bit(signum) } else { 0 },
         );
         restore_mask
     }
@@ -3040,10 +2954,6 @@ pub mod test_host {
 
     impl HostIO for NoopHost {
         // NoopHost holds no device state, so releasing one completes.
-        fn gbm_bo_destroy(&mut self, _pid: i32, _bo_id: u32) -> i32 { 0 }
-        fn gbm_bo_unbind(&mut self, _pid: i32, _bo_id: u32, _addr: usize, _len: usize) -> i32 { 0 }
-        fn gl_unbind(&mut self, _pid: i32, _session_id: u32) -> i32 { 0 }
-        fn kms_rmfb(&mut self, _pid: i32, _fb_id: u32) -> i32 { 0 }
         fn kms_drop_master(&mut self, _pid: i32, _file_id: u64, _lease_id: u64) -> i32 { 0 }
         fn host_close(&mut self, _h: i64) -> Result<(), Errno> {
             Ok(())
@@ -3100,7 +3010,7 @@ pub mod test_host {
             }
             Ok(b.len())
         }
-        fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16) -> Result<(), Errno> {
+        fn host_net_connect(&mut self, _h: i32, _a: &[u8], _p: u16, _: crate::socket::PeerCred) -> Result<(), Errno> {
             Ok(())
         }
         fn host_net_connect_status(&mut self, _h: i32) -> Result<(), Errno> {
@@ -3176,6 +3086,8 @@ pub mod test_host {
     pub struct GuestMemoryHost {
         pub base: u64,
         pub memory: alloc::vec::Vec<u8>,
+        pub write_denied: bool,
+        pub write_fault: Option<core::ops::Range<u64>>,
         pub entropy_calls: usize,
         pub entropy_failure_at: Option<usize>,
         pub entropy_max_window: usize,
@@ -3188,6 +3100,8 @@ pub mod test_host {
             Self {
                 base,
                 memory: alloc::vec![0u8; len],
+                write_denied: false,
+                write_fault: None,
                 entropy_calls: 0,
                 entropy_failure_at: None,
                 entropy_max_window: 0,
@@ -3220,8 +3134,8 @@ pub mod test_host {
     }
 
     impl HostIO for GuestMemoryHost {
-        fn proc_validate_range(&mut self, _pid: i32, addr: u64, len: usize) -> i32 {
-            if self.range(addr, len).is_some() { 0 } else { -(Errno::EFAULT as i32) }
+        fn proc_validate_range(&mut self, _pid: i32, addr: u64, len: usize, access: wasm_posix_shared::ProcessMemoryAccess) -> i32 {
+            if self.range(addr, len).is_some() && !(len != 0 && access == wasm_posix_shared::ProcessMemoryAccess::Write && (self.write_denied || self.write_fault.as_ref().is_some_and(|r| addr < r.end && r.start < addr.saturating_add(len as u64)))) { 0 } else { -(Errno::EFAULT as i32) }
         }
         fn proc_read_bytes(&mut self, _pid: i32, addr: u64, dst: &mut [u8]) -> i32 {
             match self.range(addr, dst.len()) {
@@ -3234,6 +3148,7 @@ pub mod test_host {
         }
 
         fn proc_write_bytes(&mut self, _pid: i32, addr: u64, src: &[u8]) -> i32 {
+            if !src.is_empty() && (self.write_denied || self.write_fault.as_ref().is_some_and(|r| addr < r.end && r.start < addr.saturating_add(src.len() as u64))) { return -(Errno::EFAULT as i32); }
             match self.range(addr, src.len()) {
                 Some(range) => {
                     self.memory[range].copy_from_slice(src);
@@ -3293,8 +3208,10 @@ pub mod test_host {
             b.fill(if self.entropy_fill_calls { self.entropy_calls as u8 } else { 0 });
             Ok(b.len())
         }
-        fn host_net_connect(&mut self, h: i32, a: &[u8], p: u16) -> Result<(), Errno> {
-            NoopHost.host_net_connect(h, a, p)
+        fn host_net_connect(
+            &mut self, h: i32, a: &[u8], p: u16, peer: crate::socket::PeerCred,
+        ) -> Result<(), Errno> {
+            NoopHost.host_net_connect(h, a, p, peer)
         }
         fn host_net_connect_status(&mut self, h: i32) -> Result<(), Errno> {
             NoopHost.host_net_connect_status(h)

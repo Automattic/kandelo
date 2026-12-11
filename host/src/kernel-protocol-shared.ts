@@ -21,7 +21,8 @@
  */
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
 import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
-import type { RemoteSegmentPeer } from "./networking/remote-segment-port";
+import type { GpuDeviceState } from "./kgpu/kgpu-host";
+import type { RemoteSegmentPeer, SegmentPort } from "./networking/remote-segment-port";
 
 export type { HttpRequest, HttpResponse };
 
@@ -50,6 +51,12 @@ export interface GetKernelMemoryPagesRequestMessage {
   requestId: number;
 }
 
+/** Read scalar group accounting without creating a group or exposing memory. */
+export interface GetMemoryGroupUsageRequestMessage {
+  type: "get_memory_group_usage";
+  requestId: number;
+}
+
 export interface GetStorageMetadataMemoryUsageRequestMessage {
   type: "get_storage_metadata_memory_usage";
   requestId: number;
@@ -58,6 +65,29 @@ export interface GetStorageMetadataMemoryUsageRequestMessage {
 /** Read the kernel worker's compiled-module cache counters. */
 export interface GetWasmModuleCacheStatsRequestMessage {
   type: "get_wasm_module_cache_stats";
+  requestId: number;
+}
+
+/** Start a new kgpu GPU worker after a device reset (`restartGpu`); the
+ * response comes once its renderer is set again. */
+export interface RestartGpuRequestMessage {
+  type: "restart_gpu";
+  requestId: number;
+}
+
+/** The kgpu device's state changed (Rust GPU slice 6 ruling H9): the
+ * kernel worker relays what `kernel_kgpu_reset` and the restart decided
+ * (`GpuDeviceState`) to the host's `onGpuDeviceState`. */
+export interface GpuDeviceStateMessage {
+  type: "gpu_device_state";
+  state: GpuDeviceState;
+}
+
+/** Read the kernel worker's kgpu GPU host counters (`getGpuStatus`): its
+ * state, workers started and device resets; `null` without a GPU host.
+ * Inspection only. */
+export interface GetGpuStatusRequestMessage {
+  type: "get_gpu_status";
   requestId: number;
 }
 
@@ -91,25 +121,8 @@ export interface DrainSyscallTraceMessage {
   requestId: number;
 }
 
-/** Register an `OffscreenCanvas` as the scanout target for a KMS CRTC.
- *  The kernel-worker's vblank pump blits the CRTC's bound framebuffer
- *  into this canvas at 60 Hz. The canvas MUST be transferred (the
- *  `transfer` array contains it) — the browser would otherwise refuse
- *  to hand off control. Optional `stats` SAB receives blit/page-flip
- *  telemetry. An optional transferred `opts.cursorCanvas` presents the
- *  virtual hardware cursor independently; omit it on headless hosts. */
-export interface KmsAttachCanvasMessage {
-  type: "kms_attach_canvas";
-  crtcId: number;
-  canvas: OffscreenCanvas;
-  stats?: SharedArrayBuffer;
-  opts?: { mode?: "auto" | "2d" | "webgl2" | "webgl2-scanout"; cursorCanvas?: OffscreenCanvas };
-}
-
-/** Register a stats SAB for a CRTC without binding a scanout canvas. The
- *  vblank pump still writes kernel-side `commit_count` / `last_frame_us`
- *  into slots 5/6. Used by GL-rendered demos that present via WebGL
- *  rather than the 2D blit path. */
+/** Register a stats SAB for a CRTC (`CentralizedKernelWorker.attachKmsStats`
+ *  gives the slot layout). */
 export interface KmsAttachStatsMessage {
   type: "kms_attach_stats";
   crtcId: number;
@@ -345,6 +358,16 @@ export interface RemoteNetworkJoinMessage {
 export interface RemoteNetworkLeaveMessage {
   type: "remote_network_leave";
   requestId: number;
+}
+
+/** Route guest TCP connects to `address`:`port` to an embedder service on
+ *  `servicePort` (networking/host-tcp-service.ts). Responds with its id. */
+export interface HostTcpServiceAddMessage {
+  type: "host_tcp_service_add";
+  requestId: number;
+  address: number[];
+  port: number;
+  servicePort: SegmentPort;
 }
 
 /** Copied lifecycle correlation; never carries process memory or authority. */

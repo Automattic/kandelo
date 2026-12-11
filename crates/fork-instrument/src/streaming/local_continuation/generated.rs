@@ -1,5 +1,6 @@
-//! Wasm operations that the SDK's C provider cannot express: EH delimiting,
-//! shadow stack switching, typed resume dispatch, and reference ownership.
+//! Wasm operations that the SDK's provider library cannot express in
+//! source: EH delimiting, shadow stack switching, typed resume dispatch,
+//! and reference ownership.
 
 use super::*;
 use std::borrow::Cow;
@@ -36,11 +37,31 @@ struct ReferenceTable {
     ty: RefType,
 }
 
+#[derive(Clone, Copy)]
+struct StackWindow {
+    limit: u32,
+    base: u32,
+}
+
+// Parameters of the SDK provider's `dispatch_v2`, then the shim's locals.
+const RECORD: u32 = 0;
+const BOTTOM: u32 = 1;
+const TOP: u32 = 2;
+const ENTRY: u32 = 3;
+const ARGUMENT: u32 = 4;
+const RESUME: u32 = 5;
+const PARENT_STACK: u32 = 6;
+const PARENT_LIMIT: u32 = 7;
+const PARENT_BASE: u32 = 8;
+
 pub(super) struct Generated {
     pub declarations: FrozenDeclarations,
     runtime: NativeRuntimeIndices,
     references: Vec<ReferenceTable>,
     stack_pointer: u32,
+    /// `__stack_limit` and `__stack_base`, when the program publishes a
+    /// shadow-stack window (every program linked by the SDK does).
+    window: Option<StackWindow>,
     function_table: u32,
     entry_type: u32,
     resume_type: u32,
@@ -69,6 +90,50 @@ impl Generated {
             "SDK local continuations require a wasm32 shadow stack"
         );
         let stack_pointer = saved[0].global;
+        let types = scan.types.as_ref();
+        let dispatch_type = types
+            .get(types.core_type_at_in_module(scan.functions[dispatch as usize].ty))
+            .context("dispatch_v2 type")?
+            .composite_type
+            .unwrap_func()
+            .clone();
+        ensure!(
+            dispatch_type.params() == [wasmparser::ValType::I32; 6]
+                && dispatch_type.results() == [wasmparser::ValType::I32],
+            "{PREFIX}dispatch_v2 must take (record, bottom, top, entry, argument, resume) and return i32"
+        );
+        // The stack check (`stack-check`) bounds every `__stack_pointer`
+        // assignment by the running thread's window, so the switch onto a
+        // continuation's stack must move the window with the pointer.
+        let window_global = |name: &str| -> Result<Option<u32>> {
+            let Some((_, _, index)) = scan
+                .exports
+                .iter()
+                .find(|(export, kind, _)| export == name && *kind == ExternalKind::Global)
+            else {
+                return Ok(None);
+            };
+            let ty = scan.types.as_ref().global_at(*index);
+            ensure!(
+                ty.mutable && ty.content_type == wasmparser::ValType::I32,
+                "{name} must be a mutable i32 global"
+            );
+            let mut imports = runtime.imports_plan().clone();
+            Ok(Some(
+                wasm_encoder::reencode::Reencode::global_index(&mut imports, *index)
+                    .map_err(|error| anyhow::anyhow!("{name}: {error:?}"))?,
+            ))
+        };
+        let window = match (
+            window_global("__stack_limit")?,
+            window_global("__stack_base")?,
+        ) {
+            (Some(limit), Some(base)) => Some(StackWindow { limit, base }),
+            (None, None) => None,
+            _ => anyhow::bail!(
+                "a program must export both __stack_limit and __stack_base or neither"
+            ),
+        };
         let function_table = scan
             .exports
             .iter()
@@ -126,6 +191,7 @@ impl Generated {
             runtime: runtime.indices(),
             references,
             stack_pointer,
+            window,
             function_table,
             entry_type,
             resume_type,
@@ -151,16 +217,48 @@ impl Generated {
         Ok(Some(body))
     }
 
+    /// The provider's `dispatch_v2(record, bottom, top, entry, argument,
+    /// resume)`: run `entry(argument)` on the stack `[bottom, top)`, or
+    /// replay `record` there, until it returns (0) or suspends (1).
+    ///
+    /// The window protocol (docs/sdk-guide.md) orders each switch: narrow
+    /// the window to the continuation's stack immediately before the first
+    /// assignment onto it, and on every exit restore the caller's window
+    /// before the caller's pointer.
     fn dispatch(&self) -> Function {
         use Instruction::*;
         let r = self.runtime;
-        let mut body = Function::new_with_locals_types([ValType::I32]);
-        let parent_stack = 5;
+        let mut body = Function::new_with_locals_types([ValType::I32; 3]);
+        let window = self.window;
         let mut emit = |op| {
             body.instruction(&op);
         };
         emit(GlobalGet(self.stack_pointer));
-        emit(LocalSet(parent_stack));
+        emit(LocalSet(PARENT_STACK));
+        if let Some(w) = window {
+            emit(GlobalGet(w.limit));
+            emit(LocalSet(PARENT_LIMIT));
+            emit(GlobalGet(w.base));
+            emit(LocalSet(PARENT_BASE));
+        }
+        let enter_window = |emit: &mut dyn FnMut(Instruction<'static>)| {
+            if let Some(w) = window {
+                emit(LocalGet(BOTTOM));
+                emit(GlobalSet(w.limit));
+                emit(LocalGet(TOP));
+                emit(GlobalSet(w.base));
+            }
+        };
+        let leave = |emit: &mut dyn FnMut(Instruction<'static>)| {
+            if let Some(w) = window {
+                emit(LocalGet(PARENT_LIMIT));
+                emit(GlobalSet(w.limit));
+                emit(LocalGet(PARENT_BASE));
+                emit(GlobalSet(w.base));
+            }
+            emit(LocalGet(PARENT_STACK));
+            emit(GlobalSet(self.stack_pointer));
+        };
         emit(Block(BlockType::Result(ValType::EXNREF)));
         emit(Block(BlockType::Empty));
         emit(TryTable(
@@ -173,9 +271,11 @@ impl Generated {
                 Handler::AllRef { label: 1 },
             ]),
         ));
-        emit(LocalGet(4));
+        emit(LocalGet(RESUME));
         emit(If(BlockType::Empty));
-        emit(LocalGet(0));
+        // rewind_begin restores the saved pointer, inside the window.
+        enter_window(&mut emit);
+        emit(LocalGet(RECORD));
         emit(Call(r.rewind_begin));
         emit(I32Const(0));
         emit(Call(r.resume_peek));
@@ -184,26 +284,25 @@ impl Generated {
             table_index: r.resume_table,
         });
         emit(Else);
-        emit(LocalGet(1));
+        enter_window(&mut emit);
+        emit(LocalGet(TOP));
         emit(GlobalSet(self.stack_pointer));
-        emit(LocalGet(3));
-        emit(LocalGet(2));
+        emit(LocalGet(ARGUMENT));
+        emit(LocalGet(ENTRY));
         emit(CallIndirect {
             type_index: self.entry_type,
             table_index: self.function_table,
         });
         emit(End);
         emit(End);
-        emit(LocalGet(parent_stack));
-        emit(GlobalSet(self.stack_pointer));
+        leave(&mut emit);
         emit(I32Const(0));
         emit(Call(self.dispatch_finish));
         emit(I32Const(0));
         emit(Return);
         emit(End);
         emit(Call(r.unwind_end));
-        emit(LocalGet(parent_stack));
-        emit(GlobalSet(self.stack_pointer));
+        leave(&mut emit);
         emit(I32Const(1));
         emit(Call(self.dispatch_finish));
         emit(I32Const(1));
@@ -211,8 +310,7 @@ impl Generated {
         emit(End);
         // An ordinary exception may escape the user's callback. Releasing
         // TLS ownership on the restored caller stack precedes rethrow.
-        emit(LocalGet(parent_stack));
-        emit(GlobalSet(self.stack_pointer));
+        leave(&mut emit);
         emit(I32Const(0));
         emit(Call(self.dispatch_finish));
         emit(ThrowRef);

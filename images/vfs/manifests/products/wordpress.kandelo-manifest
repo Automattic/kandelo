@@ -1,0 +1,67 @@
+# @section config
+/etc/nginx d 0755
+/srv/www/html d 0755
+/var/log/nginx d 0755
+/tmp/nginx_client_temp d 0755
+/tmp/nginx-wasm/logs d 0755
+/etc/nginx/nginx.conf f 0644 src=images/vfs/manifests/products/wp/files/etc/nginx/nginx.conf
+/etc/php-fpm.d d 0755
+/var/log d 0755
+/tmp/nginx_fastcgi_temp d 0755
+/etc/php-fpm.conf f 0644 src=images/vfs/manifests/products/wp/files/etc/php-fpm.conf
+/usr/lib/php/extensions d 0755
+/etc/php.ini f 0644 src=images/vfs/manifests/products/wp/files/etc/php.ini
+/etc/php-opcache-blacklist.txt f 0644 src=images/vfs/manifests/products/wp/files/etc/php-opcache-blacklist.txt
+/srv/www/fpm-router.php f 0644 src=images/vfs/manifests/products/wp/files/srv/www/fpm-router.php
+
+# @include smtp-capture.kandelo-manifest#files
+
+# @include wordpress-source.kandelo-manifest#first-boot
+
+# @section binaries
+/usr/sbin d 0755
+/usr/sbin/nginx f 0755 artifact=nginx package=nginx
+/usr/sbin/php-fpm f 0755 artifact=php-fpm package=php
+/usr/sbin/msmtpd f 0755 artifact=msmtpd package=msmtpd
+
+# @section app-config
+/srv/www/html d 0755
+/etc/wp-config-template.php f 0644 artifact=wp-template package=wordpress
+/etc/wp-config-init.sh f 0644 artifact=wp-init package=wordpress
+/srv/www/html/wp-config.php f 0644 artifact=wp-config package=wordpress
+/var/lib/wordpress/sqlite d 0775 65534 65534
+/srv/www/html/wp-content/mu-plugins d 0755
+/srv/www/html/wp-content/mu-plugins/wasm-optimizations.php f 0644 artifact=smtp-plugin package=wordpress
+/srv/www/html/wp-content/mu-plugins/kandelo-admin-email.php f 0644 artifact=admin-email-plugin package=wordpress
+
+# @include wordpress-source.kandelo-manifest#core
+
+# @include wordpress-source.kandelo-manifest#sqlite
+
+# @section drop-in
+/srv/www/html/wp-content/uploads d 0775 65534 65534
+/srv/www/html/wp-content/db.php f 0644 artifact=sqlite-source artifact_src=db.copy package=wordpress-sqlite-integration-source
+
+# @include dinit.kandelo-manifest#binaries
+# @include dinit.kandelo-manifest#accounts
+# @include dinit.kandelo-manifest#runtime
+
+# @section services
+/etc/dinit.d/boot f 0644 src=images/vfs/manifests/products/wp/files/etc/dinit.d/boot
+/etc/dinit.d/wp-config-init f 0644 src=images/vfs/manifests/products/wp/files/etc/dinit.d/wp-config-init
+/etc/dinit.d/smtp-capture f 0644 src=images/vfs/manifests/products/wp/files/etc/dinit.d/smtp-capture
+/etc/dinit.d/wordpress-secrets f 0644 src=images/vfs/manifests/products/wp/files/etc/dinit.d/wordpress-secrets
+/etc/dinit.d/php-fpm f 0644 src=images/vfs/manifests/products/wp/files/etc/dinit.d/php-fpm
+/etc/dinit.d/nginx f 0644 src=images/vfs/manifests/products/wp/files/etc/dinit.d/nginx
+
+# @section built-state
+/var/lib/wordpress/sqlite d 0775 65534 65534 artifact=sqlite-data tree_modes=preserve package=wordpress
+/var/cache/opcache d 0755 65534 65534 artifact=opcache tree_modes=preserve package=wordpress
+
+# @section demo
+/etc/kandelo d 0755
+/etc/kandelo/demo.json f 0644 replaces=/etc/kandelo/demo.json src=packages/registry/wordpress/wordpress-demo.json
+
+# @section sessions
+/usr/share/kandelo/sessions d 0755
+/usr/share/kandelo/sessions/wordpress.json f 0644 src=packages/registry/wordpress/sessions.json package=wordpress

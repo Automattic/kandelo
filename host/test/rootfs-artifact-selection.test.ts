@@ -3,24 +3,24 @@ import { BinaryNotFoundError } from "../src/binary-resolver";
 import { resolveRootfsArtifact, ROOTFS_ARTIFACT_REQUESTS } from "../src/node-kernel-host";
 
 test("default rootfs prefers the registry program over an older packaged alias", () => {
-  const resolver = vi.fn((request: string) => request === "programs/rootfs.vfs.zst" ? "/current/rootfs" : "/old/rootfs");
-  expect(resolveRootfsArtifact(resolver)).toEqual({ resolverRequest: "programs/rootfs.vfs.zst", selectedPath: "/current/rootfs" });
-  expect(resolver.mock.calls).toEqual([["programs/rootfs.vfs.zst"]]);
+  const resolver = vi.fn((request: string) => request === "programs/rootfs.kandelo-disk" ? "/current/rootfs" : "/old/rootfs");
+  expect(resolveRootfsArtifact(resolver)).toEqual({ resolverRequest: "programs/rootfs.kandelo-disk", selectedPath: "/current/rootfs" });
+  expect(resolver.mock.calls).toEqual([["programs/rootfs.kandelo-disk"]]);
 });
 
 test("standalone package alias remains available when the registry path is absent", () => {
   const resolver = vi.fn((request: string) => {
-    if (request === "programs/rootfs.vfs.zst") throw new BinaryNotFoundError("program rootfs is absent");
+    if (request === "programs/rootfs.kandelo-disk") throw new BinaryNotFoundError("program rootfs is absent");
     return "/installed/rootfs";
   });
-  expect(resolveRootfsArtifact(resolver)).toEqual({ resolverRequest: "rootfs.vfs.zst", selectedPath: "/installed/rootfs" });
+  expect(resolveRootfsArtifact(resolver)).toEqual({ resolverRequest: "rootfs.kandelo-disk", selectedPath: "/installed/rootfs" });
   expect(resolver.mock.calls.map(([request]) => request)).toEqual([...ROOTFS_ARTIFACT_REQUESTS]);
 });
 
 test("default rootfs preserves policy and I/O refusal without trying a stale alias", () => {
   for (const failure of [new Error("present artifact has invalid provenance"), Object.assign(new Error("read failed"), { code: "EIO" })]) {
     const resolver = vi.fn((request: string) => {
-      if (request === "programs/rootfs.vfs.zst") throw failure;
+      if (request === "programs/rootfs.kandelo-disk") throw failure;
       return "/old/rootfs";
     });
     expect(() => resolveRootfsArtifact(resolver)).toThrow(failure);

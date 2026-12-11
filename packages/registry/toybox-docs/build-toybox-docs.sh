@@ -4,8 +4,8 @@
 #
 # The third tier of docs/porting-guide.md "Shipping man pages": toybox
 # has no pages, only the help built into each applet, so
-# kandelo_man_pages_capture_help runs each applet inside Kandelo for
-# --help and help2man lays out what it printed.
+# the native build guest runs each applet inside Kandelo for --help and
+# help2man lays out what it printed.
 #
 # Toybox writes each option at column 0 with a tab before its
 # description, and help2man reads an option only from an indented line,
@@ -27,22 +27,10 @@ OWNER="${WASM_POSIX_DEP_TOYBOX_DIR:?toybox dependency dir required}"
 VERSION="${WASM_POSIX_DEP_VERSION:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["version"])' "$HERE/package.toml")}"
 EPOCH="$(kandelo_man_pages_date_epoch "$(kandelo_man_pages_release_date "$VERSION" 0.8.15=2026-10-03)")"
 
-SPEC="$WORK/help-capture.json"
-cat > "$SPEC" <<JSON
-{
-  "files": [
-    {"from": "$OWNER/dmesg.wasm", "to": "/usr/bin/dmesg"},
-    {"from": "$OWNER/logger.wasm", "to": "/usr/bin/logger"}
-  ],
-  "env": ["PATH=/usr/bin:/bin", "HOME=/tmp"],
-  "commands": [
-    {"name": "dmesg", "path": "/usr/bin/dmesg"},
-    {"name": "logger", "path": "/usr/bin/logger"}
-  ]
-}
-JSON
 CAP="$WORK/help-capture"
-kandelo_man_pages_capture_help "$SPEC" "$CAP"
+for name in dmesg logger; do
+    kandelo_man_pages_capture_native_program toybox "$name" "$OWNER/$name.wasm" "$CAP"
+done
 
 LAID_OUT="$WORK/help-laid-out"
 PAGES="$WORK/pages"

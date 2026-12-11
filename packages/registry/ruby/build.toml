@@ -1,6 +1,8 @@
 script_path = "packages/registry/ruby/build-ruby.sh"
 inputs = [
   "packages/registry/ruby/build-ruby.sh",
+  "packages/registry/ruby/install-rbconfig.rb",
+  "packages/registry/ruby/config.site-wasm32-posix",
   "images/vfs/scripts/create-deterministic-zip.sh",
   "packages/registry/ruby/kandelo-ruby-cc",
   "packages/registry/ruby/patches",
@@ -11,7 +13,18 @@ inputs = [
   "scripts/run-wasm-fork-instrument.sh",
   "scripts/wasm-artifact-guards.sh",
   "sdk/activate.sh",
+  # miniruby runs inside a Kandelo machine: the runner and the host runtime
+  # it boots are part of the output's identity (docs/package-management.md,
+  # "Building inside Kandelo").
+  "scripts/guest-build.sh",
+  "scripts/guest-build.ts",
+  "host/src",
+  "cargo:runtime-core",
+  # Ruby's fibers use the continuation provider, a Rust static library that
+  # its build-archive.sh builds for the Kandelo no_std target.
+  "cargo:kandelo-continuation",
+  "sdk/rust/wasm32-unknown-kandelo.json",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"
-revision    = 19
+revision    = 27

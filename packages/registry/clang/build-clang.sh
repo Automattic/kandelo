@@ -29,9 +29,11 @@ BUILD_DIR="$WORK_DIR/build-wasm32"
 
 if [ -n "${WASM_POSIX_DEP_WORK_DIR:-}" ] && [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
   export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
-  # LLVM links fork-using process support even when the guest wrapper uses
-  # integrated cc1 and launches the linker separately. Runtime admission
-  # requires the normal continuation contract for every fork import.
+  # patches/0005-kandelo-spawn.patch removes LLVM's fork fallback, and
+  # LINK_FLAGS below declares that the tools' plugins never fork, so no
+  # tool keeps a fork entry. Tools that can dlopen still get the table
+  # barriers their threads need. Keep `auto`: a tool that still imports a
+  # fork entry must carry the continuation contract.
   export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
 fi
 
@@ -75,6 +77,7 @@ echo "==> Applying LLVM portability and wasm-only driver patches..."
 for p in "$SCRIPT_DIR"/patches/*.patch; do
   patch -p1 -d "$LLVM_SRC_DIR" < "$p"
 done
+patch -p1 -d "$LLVM_SRC_DIR" < "$REPO_ROOT/sdk/lld/0001-kandelo-dynamic-symbol-index.patch"
 
 # --- The KandeloCallTypes compiler plugin, compiled into clang ---
 # Every compile through the SDK records compiler facts for fork
@@ -141,7 +144,20 @@ ENDIAN_EOF
 COMMON_FLAGS=("-ffile-prefix-map=$REPO_ROOT=/kandelo" "-ffile-prefix-map=$WORK_DIR=/kandelo-build/clang" -O1 -g0 -fno-exceptions -fno-rtti -isystem "$COMPAT_INC" -DCLANG_BUILD_STATIC -DLLVM_BUILD_STATIC)
 # Keep each large host wasm-ld link within the same resource bound as the
 # default serial build, even when compilation jobs are raised explicitly.
-LINK_FLAGS=(-Wl,--threads=1 "$LIBCXX_DIR/lib/libc++.a" "$LIBCXX_DIR/lib/libc++abi.a")
+# -lkandelo-mprotect: libc.a has no mprotect(). LLVMSupport's
+# Memory::allocateMappedMemory calls protectMappedMemory (mprotect) for
+# executable requests, and wasm-ld reaches it through FileOutputBuffer's
+# in-memory buffer, which asks only for read/write. The SDK's opt-in library
+# carries out read/write requests and refuses executable ones with ENOTSUP,
+# which LLVM reports as an error; none of these tools JIT. The archive member
+# is linked only into tools that call it.
+# --no-kandelo-fork-for-plugins: LLVM's CMake links every tool with -ldl,
+# which asks the SDK to keep fork for plugins that fork. No LLVM tool
+# loads such a plugin (plugin support is off below and the tools start
+# commands with posix_spawn), so declaring that leaves fork out and the
+# tools need no resumable functions (docs/sdk-guide.md, plugins and fork).
+LINK_FLAGS=(-Wl,--threads=1 "$LIBCXX_DIR/lib/libc++.a" "$LIBCXX_DIR/lib/libc++abi.a" -lkandelo-mprotect
+  -Wl,--no-kandelo-fork-for-plugins)
 # CMAKE_DISABLE_PRECOMPILE_HEADERS works around a KandeloCallTypes
 # limitation: LLVM 23 precompiles headers by default, and a unit that
 # reuses a PCH gets different AST-side compiler facts (docs/sdk-guide.md,

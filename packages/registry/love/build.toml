@@ -1,13 +1,18 @@
 script_path = "packages/registry/love/build-love.sh"
 inputs = [
+  "images/vfs/scripts/create-deterministic-zip.sh",
   "packages/registry/love/build-love.sh",
   "scripts/package-build-roots.sh",
   "packages/registry/love/src",
   "packages/registry/love/patches",
   "packages/registry/love/game-demos",
   "packages/registry/love/generate-demo-audio.py",
+  # The GL import check and the registry it reads (Rust GPU slice 7,
+  # ruling J6). The driver reaches the key through the SDK sysroot.
+  "scripts/check-kgpu-gl-imports.py",
+  "abi/program-extensions.json",
 ]
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "UNPUBLISHED"
-revision = 15
+revision = 20
 publication_state = "pending"

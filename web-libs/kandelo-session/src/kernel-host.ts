@@ -1,5 +1,8 @@
-import { connectorModeSize } from "../../../host/src/dri/kms-registry";
-import { absolutePointerValue, type InputEvent } from "../../../host/src/input/input-source.js";
+import type { GpuDeviceState } from "./gpu-device-state";
+import { absolutePointerValue, type InputEvent, type MouseInputPacket } from "../../../host/src/input/input-source.js";
+import type { KmsPointerGeometry } from "./kms-pointer";
+import { attachKgpuDisplaySink } from "../../../host/src/kgpu/display-sink";
+import type { ExecutionBackend } from "./machine-display";
 import type {
   DemoDockActionConfig,
   DemoGuideConfig,
@@ -9,8 +12,12 @@ import type { ClipboardPasteFailure } from "./clipboard-paste";
 import { ExchangeSession, type ExchangeLike } from "./exchange-session";
 import type { WebPreviewTarget } from "./web-preview-address";
 import { advanceLazyDownloadSummary } from "./lazy-download";
+import { KANDELO_DISK_EXTENSION } from "./disk-image-name";
 import type { RemoteSegmentPeer } from "../../../host/src/networking/remote-segment-port";
 import type { RemoteSessionSnapshot } from "../../../host/src/networking/remote-segment-runtime";
+import type { MemoryGroupUsage } from "../../../host/src/memory-group-usage";
+import type { OpfsImageIntegrity } from "../../../host/src/vfs/image-integrity";
+import type { StagedRootfsImageProgress } from "../../../host/src/vfs/staged-rootfs-image";
 
 // KernelHost — the contract between Kandelo session UI and the kernel/host runtime.
 //
@@ -164,7 +171,7 @@ export interface MachineProgress {
   unit: "processes" | "bytes";
   status: "loading" | "complete" | "error";
   error?: string;
-  operation?: "download" | "mount";
+  operation?: "download" | "import" | "mount";
   decompression?: ImageDecompressionProgress;
 }
 
@@ -254,7 +261,17 @@ export interface KernelOwnedJobScope {
 }
 
 export interface KernelLike {
+  exportBootableImage?(
+    file: FileSystemFileHandle,
+    onProgress?: (progress: StagedRootfsImageProgress) => void,
+  ): Promise<OpfsImageIntegrity>;
   getOwnedJobLifetime?(): { readonly closed: boolean };
+  /** Optional copied group counters; reading never creates a group or backing. */
+  getMemoryGroupUsage?(): Promise<MemoryGroupUsage | null>;
+  /** Start a new kgpu GPU worker after the kernel kept the device down
+   * (`BrowserKernel.restartGpu`, Rust GPU slice 6 ruling H9). */
+  restartGpu?(): Promise<void>;
+  getLinuxMemoryUsage?(): Promise<{ instances: number; configuredBytes: number } | null>;
   // WHY there is no synchronous VFS handle here: the kernel worker owns the
   // filesystem, and the main thread must never hold worker-shared memory —
   // on WebKit only Worker.terminate() reclaims it. Every read below is an
@@ -310,6 +327,7 @@ export interface KernelLike {
    * bit0=left, bit1=right, bit2=middle.
    */
   injectMouseEvent?(dx: number, dy: number, buttons: number): void;
+  injectMouseEventBatch?(packets: readonly MouseInputPacket[]): void;
   /**
    * Inject one evdev record into `/dev/input/event{0,1}`. `device` is
    * 0 for the keyboard, 1 for the pointer; the remaining fields mirror
@@ -329,28 +347,10 @@ export interface KernelLike {
    * only expose injectInputEvent retain the same per-record fallback. */
   injectInputEventBatch?(records: InputEvent[]): void;
   /**
-   * Hand an `OffscreenCanvas` to the kernel worker as the scanout
-   * target for KMS CRTC `crtcId`. Optional `stats` SAB receives
-   * blit + page-flip telemetry. `opts.mode` declares how the canvas
-   * is painted (see `CentralizedKernelWorker.attachKmsCanvas`):
-   * `"auto"` (default) defers context acquisition to whichever path
-   * arrives first; `"2d"` opts into the legacy CPU-blit pump;
-   * `"webgl2-scanout"` has the pump present the scanout through a
-   * WebGL2 texture (GPU swizzle + scaling); `"webgl2"` tells the pump
-   * the canvas is GL-owned so it stays hands-off and lets a
-   * libdrm/libgbm/EGL program (e.g. modeset.c) claim it.
-   */
-  kmsAttachCanvas?(
-    crtcId: number,
-    canvas: OffscreenCanvas,
-    stats?: SharedArrayBuffer,
-    opts?: { mode?: "auto" | "2d" | "webgl2" | "webgl2-scanout"; cursorCanvas?: OffscreenCanvas },
-  ): void;
-  /**
-   * Report the CRTC canvas's display size in device pixels. The
-   * `webgl2-scanout` presenter resizes its drawing buffer to match, so
-   * the scanout is GPU-scaled exactly once — at display resolution —
-   * instead of the page compositor rescaling an fb-sized bitmap.
+   * Report the CRTC canvas's display size in device pixels. The GPU
+   * worker's presenter draws at that size, so the scanout is GPU-scaled
+   * exactly once, at display resolution, instead of the page compositor
+   * rescaling an fb-sized bitmap.
    * `physicalMm` is the display's physical size, which the kernel reports
    * on the DRM connector so a compositor can derive its output scale.
    */
@@ -359,7 +359,8 @@ export interface KernelLike {
     width: number,
     height: number,
     physicalMm?: { width: number; height: number },
-  ): void;
+    grid?: { maximum?: { width: number; height: number } },
+  ): Promise<{ mode: { width: number; height: number }; display?: { width: number; height: number } } | undefined> | void;
   /**
    * Register a stats SAB for `crtcId` without binding a scanout
    * canvas. Used by WebGL-rendered demos that want page-flip
@@ -433,6 +434,7 @@ export interface KernelLike {
     programPath: string,
     argv: string[],
     options?: {
+      executionBackend?: "ordinary" | "memory-group";
       ownedJob?: { id: string; timeoutMs: number };
       env?: string[];
       cwd?: string;
@@ -623,6 +625,10 @@ export interface DmesgProgress {
   status: "loading" | "complete" | "error";
 }
 
+export interface PtyLaunchOptions {
+  executionBackend?: "ordinary" | "memory-group";
+}
+
 export interface PtySize {
   cols: number;
   rows: number;
@@ -643,6 +649,7 @@ export interface PtyHandle {
 }
 
 export interface TerminalProgram {
+  executionBackend?: "ordinary" | "memory-group";
   programPath: string;
   programBytes?: ArrayBuffer;
   argv: string[];
@@ -714,7 +721,6 @@ export type MachineAudioState =
   | "error";
 
 export interface KmsDisplayAttachOptions {
-  mode?: "auto" | "2d" | "webgl2" | "webgl2-scanout";
   /** Stable physical/layout viewport when the canvas is aspect-fitted to a
    * guest framebuffer. Kept on this host; never transported to a worker. */
   displayViewport?: HTMLElement;
@@ -734,10 +740,65 @@ export interface KmsDisplayAttachOptions {
  *   5: kernel-side PAGE_FLIP commit count
  *   6: kernel-side last frame µs (clock at PAGE_FLIP completion)
  *   7: renderer that owns the canvas (1 = 2d blit, 2 = webgl2 scanout,
- *      3 = a GL program claimed the canvas and paints it directly;
- *      0 = nothing painting)
+ *      3 = a GL program claimed the canvas and paints it directly,
+ *      4 = the kgpu GPU worker's presenter; 0 = nothing painting)
  *   8: current DRM master PID (0 = no display owner)
+ *   9: the CRTC is scanning out
+ *   10, 11: the scanout mode's width and height, when the frame is not
+ *      the mode (a kgpu display machine letterboxes it into a
+ *      display-sized frame); 0 otherwise
+ *   12-15: the rectangle of the frame the mode fills (x, y, w, h from
+ *      the top left), as Rust decided it (`kmsPointerGeometry`)
  */
+/** The longest a display report is held for a layout transition
+ *  (`reportKmsDisplayWhenLaidOut`). */
+export const KMS_REPORT_HOLD_MAX_MS = 1000;
+
+/** CSS properties whose transition moves or sizes other boxes. */
+const LAYOUT_TRANSITION = /^(all|width|height|(min|max)-(width|height)|inline-size|block-size|flex(-basis|-grow|-shrink)?|inset.*|top|right|bottom|left|(margin|padding)(-.*)?|(row-|column-)?gap|grid-template.*|border(-.*)?-width|font-size|zoom)$/;
+
+/** Whether `animation` runs on a box that can move or size `target`: the
+ *  target, one of its ancestors, or a box beside one of them in a shared
+ *  container (the sidebar's width transition re-sizes the pane beside it,
+ *  and the sidebar is no ancestor of the pane). A transition elsewhere in
+ *  the document (a dock section collapsing) cannot, and holds nothing
+ *  (9c review M5). The review's ruling named the pane and its ancestors;
+ *  boxes beside them are a deliberate, accepted deviation, because the
+ *  ancestors alone would miss the sidebar case the hold exists for. */
+function animationMovesTarget(animation: Animation, target: HTMLElement): boolean {
+  const element = (animation.effect as { target?: Element | null } | null)?.target;
+  if (!element) return false;
+  try {
+    const container = element.parentElement ?? element;
+    return container === (target as unknown as Element) || container.contains(target);
+  } catch {
+    return false;
+  }
+}
+
+/** The milliseconds until the last running layout transition that can
+ *  move `target` ends, or null when none runs (or the document cannot
+ *  say). */
+function layoutTransitionRemainingMs(doc: Document | undefined | null, target: HTMLElement): number | null {
+  let animations: Animation[];
+  try {
+    animations = doc?.getAnimations?.() ?? [];
+  } catch {
+    return null;
+  }
+  let remaining: number | null = null;
+  for (const animation of animations) {
+    const property = (animation as { transitionProperty?: unknown }).transitionProperty;
+    if (typeof property !== "string" || !LAYOUT_TRANSITION.test(property)) continue;
+    if (animation.playState !== "running" || !animationMovesTarget(animation, target)) continue;
+    const end = Number(animation.effect?.getComputedTiming().endTime ?? 0);
+    const current = Number(animation.currentTime ?? 0);
+    const left = Number.isFinite(end - current) ? Math.max(0, end - current) : 0;
+    remaining = Math.max(remaining ?? 0, left);
+  }
+  return remaining;
+}
+
 export interface KmsDisplayHandle {
   /** CRTC the canvas is bound to (matches what the wasm process passes
    *  to `drmModePageFlip(crtc_id, …)`). */
@@ -751,9 +812,11 @@ export interface KmsDisplayHandle {
    *  positive Y up). `buttons` uses PS/2 bits: bit0=left, bit1=right,
    *  bit2=middle. No-op when the wrapped kernel lacks mouse injection. */
   sendMouseEvent(dx: number, dy: number, buttons: number): void;
+  /** Send every legacy packet of one relative motion in the original order. */
+  sendMouseEventBatch?(packets: readonly MouseInputPacket[]): void;
   /** Inject an absolute-position pointer update into evdev
-   *  `/dev/input/event1`. `x`/`y` are framebuffer pixels (origin
-   *  top-left, matching the canvas drawing buffer); `buttons` uses the
+   *  `/dev/input/event1`. `x`/`y` are pixels of the scanout mode (origin
+   *  top-left; `kmsClientToModePixel` maps a page point to one); `buttons` uses the
    *  same bitmask as `sendMouseEvent` (bit0=left, bit1=right,
    *  bit2=middle). This is the path SDL2's KMSDRM/evdev backend reads —
    *  `sendMouseEvent` only feeds the PS/2 `/dev/input/mice` node, which
@@ -763,8 +826,35 @@ export interface KmsDisplayHandle {
    *  kernel lacks evdev injection or no scanout has been published yet.
    *  Positions are confined to the scanout's valid pixel indices. */
   sendPointerAbs(x: number, y: number, buttons: number): void;
+  /** The geometry a page point maps through to a mode pixel, or null
+   *  before the first frame: the shown frame's own (`onFrameShown`), so a
+   *  pointer lands where the user sees the mode, even while a resized
+   *  frame is still on its way. `sendPointerAbs` scales into the same
+   *  geometry's mode. */
+  pointerGeometry(): KmsPointerGeometry | null;
+  /** Call `listener` with the frame the canvas shows, in the task that
+   *  shows it, and whenever `settled` changes. Returns the unsubscribe. */
+  onFrameShown(listener: (shown: KmsShownFrame) => void): () => void;
   /** Detach the canvas. Subsequent vblank ticks no-op for this CRTC. */
   close(): void;
+}
+
+/**
+ * The frame a kgpu display's canvas shows (`KmsDisplayHandle.onFrameShown`).
+ *
+ * WHY: the stats slots carry the geometry of the frame the kernel worker
+ * last relayed, read by a pane on a timer, so a page that sampled them
+ * could pair one frame's geometry with another frame's pixels. This is the
+ * geometry of the frame on the canvas, from that frame's own message.
+ */
+export interface KmsShownFrame {
+  /** The shown frame, the mode and the rectangle of the frame it fills,
+   *  as the executor's presenter letterboxed that frame. */
+  geometry: KmsPointerGeometry;
+  /** The kernel has answered the pane's newest display report, and the
+   *  shown frame is the size it answered. False while a resize is on its
+   *  way to the screen. */
+  settled: boolean;
 }
 
 export type WebPreviewStatus =
@@ -894,6 +984,8 @@ export interface MountInfo {
 
 export interface FilesystemConfiguration {
   storage: "memory" | "opfs";
+  /** On-disk KIFS version reported by the mounted root. */
+  version?: number;
   computerId?: string;
   format?: string;
   directory?: string;
@@ -901,7 +993,7 @@ export interface FilesystemConfiguration {
   baseFile?: string;
   baseGeneration?: number;
   baseBytes?: number;
-  verification?: "crc32c" | "sha256";
+  verification?: "crc32c";
   journalNamespace?: string;
 }
 
@@ -962,7 +1054,7 @@ export interface GalleryItem {
   base: string;
   packages: string[];
   bootCommand: string[];
-  /** Direct .vfs or .vfs.zst image URL used for bootable deep links. */
+  /** Direct disk image URL used for bootable deep links. */
   vfsImageUrl?: string;
   /**
    * Resolve an optional local image URL only when the user launches this item.
@@ -984,6 +1076,13 @@ export interface GalleryQuery {
 }
 
 // ── The interface ──────────────────────────────────────────────────────────
+
+export interface BootableImageArtifact {
+  name: string;
+  file: File;
+  sha256: string;
+  release(): Promise<void>;
+}
 
 export interface KernelHost {
   /** Original reference image, independent of the current writable filesystem. */
@@ -1041,7 +1140,7 @@ export interface KernelHost {
    * descendant then belong to that family. A normal UI attach does not own
    * or cancel the terminal merely by opening/closing a rendering handle.
    */
-  attachPty(path?: string, opts?: PtySize, ownedJob?: { id: string; timeoutMs: number }): Promise<PtyHandle>;
+  attachPty(path?: string, opts?: PtySize, ownedJob?: { id: string; timeoutMs: number }, launch?: PtyLaunchOptions): Promise<PtyHandle>;
   /** Remove the logical PTY, including its process and pending restart. */
   removePty(path: string): void;
   /** Resolve after a command has been written, without waiting for a prompt. */
@@ -1052,6 +1151,33 @@ export interface KernelHost {
     beforeWrite?: () => void | Promise<void>;
   }): Promise<void>;
   runShellCommand(command: string): Promise<void>;
+  /**
+   * Run `command` as the program of the machine's own terminal
+   * (`/dev/pts/0`), started with `executionBackend` in its own right: the
+   * terminal's login shell is spawned with that backend and execs the
+   * command, so no shell stays behind it. When the program exits, the
+   * terminal session's after-exit program starts with its own backend. A
+   * process still running on the terminal (a program, or the shell left
+   * after one exited) is ended first. Resolves once the command is written.
+   * A kgpu display machine starts its command and its dock actions this way,
+   * grouped, so the shell a user lands in afterwards is ordinary (Rust GPU
+   * slice 6, maintainer ruling 2026-12-02). With `untilExit` it resolves
+   * once the command's program has exited and the after-exit program prints
+   * its prompt, as `runShellCommand` does, and resolves with the program's
+   * exit status: the status the kernel reported when that process exited
+   * (its exit code, or 128 + the signal number), the value `spawnFromVfs`'s
+   * `exit` carries. The program is the terminal's login shell process after
+   * `exec`, so its pid, and this status, are the program's own. A shell's
+   * `$?` cannot report it: the program replaced the shell that would have
+   * waited for it (Rust GPU slice 7, ruling C1). Without `untilExit` it
+   * resolves with `undefined`.
+   */
+  startMachineProgram(command: string, opts: {
+    executionBackend: "ordinary" | "memory-group";
+    /** Awaited after the shell is ready, immediately before writing. */
+    beforeWrite?: () => void | Promise<void>;
+    untilExit?: boolean;
+  }): Promise<number | undefined>;
   /**
    * Show `text` on the terminal attached at `path` without sending anything
    * to the guest: the bytes reach the terminal's output listeners and its
@@ -1092,6 +1218,7 @@ export interface KernelHost {
   readVfsFile(path: string, maxBytes?: number): Promise<Uint8Array | null>;
   readVfsDir(path: string): Promise<KernelVfsDirEntry[] | null>;
   captureVfsReader(): KernelVfsReader;
+  exportBootableImage(onProgress?: (progress: StagedRootfsImageProgress) => void): Promise<BootableImageArtifact>;
 
   // owned jobs
   /**
@@ -1164,18 +1291,6 @@ export interface KernelHost {
   // compatibility adapter.
   attachFramebuffer(canvas: HTMLCanvasElement): FramebufferHandle;
 
-  // KMS display — registers a canvas as the scanout target for a
-  // DRM CRTC. `opts.mode` (default "webgl2") selects how the canvas
-  // is painted: "webgl2" hands ownership to the libdrm/libgbm/EGL
-  // path (modeset.c etc.); "webgl2-scanout" has the vblank pump
-  // present the scanout BO through a WebGL2 texture (GPU swizzle +
-  // scaling — the path for CPU compositors like wlcompositor); "2d"
-  // keeps the legacy CPU-blit pump that copies the scanout BO into
-  // the canvas at 60 Hz; "auto" defers the choice to whichever path
-  // arrives first. Returns null when the wrapped kernel does not yet
-  // expose `kmsAttachCanvas` (older ABI, Node host without an
-  // OffscreenCanvas polyfill, etc.).
-  setKmsDisplayMode?(mode: "auto" | "2d" | "webgl2" | "webgl2-scanout" | null): void;
   /** Override the image's KMS bitmap scale for a launch; null restores it.
    * Applied on a fresh measured size report, before the client selects a mode. */
   setKmsDisplayScale?(scale: number | null): void;
@@ -1193,9 +1308,18 @@ export interface KernelHost {
     size?: { width: number; height: number },
   ): HTMLCanvasElement;
 
-  /** The virtual hardware cursor plane; mount over the scanout with the
-   * same fitted dimensions and pointer-events disabled. */
-  kmsCursorCanvas(crtcId?: number): HTMLCanvasElement;
+  /**
+   * Whether an attached kernel has a KMS display. Every machine is a kgpu
+   * display machine (the Rust GPU switch), whose GPU worker's presenter
+   * draws the display; false only while no such kernel is attached.
+   */
+  hasKmsDisplay(): boolean;
+  /**
+   * The execution backend the program now running on terminal `path` was
+   * started with, or null when no program runs there. A dock action checks
+   * it: on a kgpu display machine every display launch is grouped (H6).
+   */
+  terminalExecutionBackend(path?: string): ExecutionBackend | null;
 
   // web preview — service demos can expose an HTTP bridge endpoint.
   openWebPreview?(target: WebPreviewTarget): Promise<void>;
@@ -1218,6 +1342,17 @@ export interface KernelHost {
   subscribeDemoDockActions(cb: (state: DemoDockActionConfig[]) => void): () => void;
   /** Paste gestures that could not reach the guest (`clipboard` feature). */
   subscribeClipboardPasteFailures(cb: (failure: ClipboardPasteFailure) => void): () => void;
+  /**
+   * The kgpu device's state as the kernel last decided it (Rust GPU slice
+   * 6 ruling H9), or null when the attached kernel has not reset its
+   * device. The embedder reports it (`setGpuDeviceState`); a KMS pane shows
+   * it (`gpuDeviceNotice`).
+   */
+  getGpuDeviceState(): GpuDeviceState | null;
+  subscribeGpuDeviceState(cb: (state: GpuDeviceState | null) => void): () => void;
+  /** The embedder's restart of a device the kernel keeps down: the
+   * attached kernel's `restartGpu()`. Rejects with no kernel attached. */
+  restartGpu(): Promise<void>;
   /**
    * Kandelo exchange for the attached machine: its consumer state, offered
    * batches and the output tray. Follows the kernel: empty until one is
@@ -1251,6 +1386,7 @@ class ListenerSet<T> {
 }
 
 interface LivePtySession {
+  executionBackend?: "ordinary" | "memory-group";
   path: string;
   pid: number;
   logicalGeneration: number;
@@ -1267,6 +1403,8 @@ interface LivePtySession {
   rows: number;
   supervised: boolean;
   ownedJob?: { id: string; timeoutMs: number };
+  /** The backend the current program was started with. */
+  runningBackend?: "ordinary" | "memory-group";
 }
 
 function clampPendingRequestCount(count: number): number {
@@ -1396,6 +1534,7 @@ export interface LiveKernelHostOptions {
    * to bash; pages that ship dash or another shell should override.
    */
   shell?: {
+    executionBackend?: "ordinary" | "memory-group";
     programPath?: string;
     /**
      * Fallback bytes for kernels that cannot spawn programPath from their VFS.
@@ -1466,6 +1605,34 @@ const NOT_IMPLEMENTED = (m: string) =>
     `(see docs/plans/2026-05-14-kandelo-ui-followups.md).`
   );
 
+/**
+ * `command` (one line of shell) as the login shell's last command: the
+ * program replaces the shell (`exec`). A profile's command may begin with
+ * variable assignments (`LIBSEAT_BACKEND=noop ... /usr/bin/cage`); `exec`
+ * takes no assignment words after it (bash: "exec: LIBSEAT_BACKEND=noop:
+ * not found"), so they go before it, where the shell puts them in the
+ * program's environment (`A=1 exec prog`, as bash and dash do). Only plain
+ * `NAME=value` words are moved; one with quoting or expansion is refused
+ * rather than split wrongly (slice 7 Task 3: the desktops' commands, once
+ * they became kgpu display machines, which start their command this way).
+ *
+ * `|| exit $?` ends the shell when exec fails (slice 7 Task 3 review I1):
+ * an interactive bash prints the error and a new prompt instead of
+ * exiting, so the terminal process would live on, the kernel would report
+ * no exit, and the failure would show nowhere but the terminal. Exiting
+ * with exec's status (127 not found, 126 not executable) makes the
+ * kernel's report of that process the failure's report.
+ */
+export function execShellCommand(command: string): string {
+  const match = /^((?:[A-Za-z_][A-Za-z0-9_]*=[^\s'"\\$`]*\s+)*)(.*)$/s.exec(command.trim())!;
+  const [, assignments, rest] = match as unknown as [string, string, string];
+  if (rest === "") throw new Error("LiveKernelHost.startMachineProgram: the command names no program");
+  if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(rest)) {
+    throw new Error("LiveKernelHost.startMachineProgram: a leading assignment must be a plain NAME=value word");
+  }
+  return `${assignments}exec ${rest} || exit $?`;
+}
+
 export class LiveKernelHost implements KernelHost {
   referenceFiles?: ReferenceFiles;
   services?: import("./computer-services").ComputerServiceController;
@@ -1504,6 +1671,8 @@ export class LiveKernelHost implements KernelHost {
   private demoExchangeListeners = new ListenerSet<DemoExchangeConfig | null>();
   private demoDockActionListeners = new ListenerSet<DemoDockActionConfig[]>();
   private clipboardPasteFailureListeners = new ListenerSet<ClipboardPasteFailure>();
+  private gpuDeviceState: GpuDeviceState | null = null;
+  private gpuDeviceStateListeners = new ListenerSet<GpuDeviceState | null>();
   private audioStateListeners = new ListenerSet<MachineAudioState>();
   private audioActivityListeners = new ListenerSet<boolean>();
 
@@ -1555,12 +1724,17 @@ export class LiveKernelHost implements KernelHost {
    * drop naturally when the canvas itself is GC'd.
    */
   private kmsHandles = new WeakMap<HTMLCanvasElement, KmsDisplayHandle>();
+  /** The session's end of the machine's display channel
+   *  (`constructMachineKernel`), or null with no kernel attached. Scoped to
+   *  the kernel: replacing or detaching it closes the port. */
+  private displayPort: MessagePort | null = null;
+  /** The display sink attached per canvas on the current kgpu kernel, with
+   *  its detach. Once per canvas: a pane remount reuses the cached handle. */
+  private kgpuSinks = new Map<HTMLCanvasElement, () => void>();
   private kmsOwnerStats = new Map<number, Int32Array>();
   /** The one display canvas per CRTC for the current kernel
    *  (kmsDisplayCanvas). Scoped to the kernel: detachKernel clears it. */
   private kmsDisplayCanvases = new Map<number, HTMLCanvasElement>();
-  /** The matching virtual cursor plane, with the same kernel lifetime. */
-  private kmsCursorCanvases = new Map<number, HTMLCanvasElement>();
   /** The display-size ResizeObserver per attached canvas: disconnected when
    *  the pane closes its handle, reconnected when the cached handle is
    *  reused (StrictMode's mount → cleanup → mount). */
@@ -1571,26 +1745,31 @@ export class LiveKernelHost implements KernelHost {
   private kmsObservedCanvases = new Set<HTMLCanvasElement>();
   private kmsDisplayScale: number | null = null;
   /**
-   * Default paint mode for `attachKmsDisplay` when the caller passes no
-   * explicit `opts.mode`. The wayland boot flow sets `"webgl2-scanout"`
-   * so the kernel worker's vblank pump presents the scanout BO through a
-   * WebGL2 texture whenever the compositor is compositing CPU-side —
-   * at boot, and permanently if its GLES probe or a GL frame fails. In
-   * the browser the compositor's own GL context normally claims the
-   * canvas for GPU compositing as the steady state, standing the
-   * presenter down (`"2d"` is the legacy CPU blit).
-   */
-  private kmsDisplayModeDefault: "auto" | "2d" | "webgl2" | "webgl2-scanout" | null = "webgl2-scanout";
-  /**
-   * Last display size (device pixels) reported per CRTC by the
-   * attachKmsDisplay ResizeObserver, which also forwards it to the kernel
-   * (`kmsSetDisplaySize`), where `host_kms_mode_info` derives the
-   * connector's advertised mode from it. Boot flows await the first report
+   * Last display size per CRTC from the attachKmsDisplay ResizeObserver:
+   * device pixels for a native display, or for a reference grid the mode
+   * the kernel derived from it (`kmsSetDisplaySize`, answered by
+   * `kernel_kms_report_display`). Boot flows await the first report
    * with {@link whenKmsDisplaySized} before spawning a mode-picking client
    * (wlcompositor), so the mode it picks follows the pane. Scoped to the
    * current kernel: detachKernel clears it.
    */
   private kmsDisplaySizes = new Map<number, { width: number; height: number }>();
+  /** The newest display report per CRTC: a reference grid's mode arrives
+   *  from the kernel asynchronously, and an older answer must not replace
+   *  a newer report's. */
+  private kmsDisplayReportSequence = new Map<number, number>();
+  /** The newest display report the kernel has answered per CRTC, and
+   *  the frame size that answer gives presenters (`display`, else `mode`;
+   *  null when the kernel answered nothing). */
+  private kmsDisplayAnswers = new Map<number, { sequence: number; frame: { width: number; height: number } | null }>();
+  /** A display report held while a layout transition runs, per CRTC
+   *  (reportKmsDisplayWhenLaidOut). */
+  private kmsHeldReports = new Map<number, { report: () => void; since: number; release: () => void }>();
+  /** A kgpu display's shown frame and its `onFrameShown` listeners. */
+  private kmsShownFrames = new Map<number, {
+    geometry: KmsPointerGeometry | null;
+    listeners: Set<(shown: KmsShownFrame) => void>;
+  }>();
   /** Pending {@link whenKmsDisplaySized} calls per CRTC. */
   private kmsDisplaySizeWaiters = new Map<
     number,
@@ -1619,7 +1798,18 @@ export class LiveKernelHost implements KernelHost {
   // ── owner-facing wiring helpers ──────────────────────────────────────────
 
   /** Replace the wrapped KernelLike. Used after `boot` resolves. */
-  attachKernel(kernel: KernelLike): void {
+  attachKernel(kernel: KernelLike, opts: { displayPort?: MessagePort } = {}): void {
+    this.retireKgpuDisplay();
+    this.displayPort = opts.displayPort ?? null;
+    // Display handles and canvases belong to the kernel they were attached
+    // to, as on detachKernel. A cached handle would otherwise hand the new
+    // kernel's pane the old kernel's display: a retired sink on a closed
+    // port, or a canvas whose control the old kernel's worker took.
+    for (const canvas of this.kmsObservedCanvases) this.kmsResizeObservers.get(canvas)?.disconnect();
+    this.kmsObservedCanvases.clear();
+    this.kmsResizeTargets = new WeakMap();
+    this.kmsHandles = new WeakMap();
+    this.kmsDisplayCanvases.clear();
     this.referenceFiles = undefined;
     this.vfsReadGeneration++;
     this.services = undefined;
@@ -1641,6 +1831,7 @@ export class LiveKernelHost implements KernelHost {
     this.offAudioActivity = null;
     this.invalidatePtySessions(previousKernel);
     this.kernel = kernel;
+    this.setGpuDeviceState(null);
     this.exchange.attach(kernel.exchange);
     if (kernel.framebuffers) {
       this.offFramebufferAvailability = kernel.framebuffers.onChange(() => {
@@ -1674,6 +1865,7 @@ export class LiveKernelHost implements KernelHost {
     this.referenceFiles = undefined;
     this.vfsReadGeneration++;
     const detachedKernel = this.kernel;
+    this.retireKgpuDisplay();
     this.imageActivities = undefined;
     this.kmsOwnerStats.clear();
     this.webPreviewHandler?.dispose();
@@ -1690,6 +1882,7 @@ export class LiveKernelHost implements KernelHost {
     this.offAudioActivity = null;
     this.invalidatePtySessions(detachedKernel);
     this.kernel = undefined;
+    this.setGpuDeviceState(null);
     this.exchange.detach();
     this.audioStateListeners.emit("unavailable");
     this.audioActivityListeners.emit(false);
@@ -1703,11 +1896,12 @@ export class LiveKernelHost implements KernelHost {
     this.kmsResizeTargets = new WeakMap();
     this.kmsDisplayScale = null;
     this.kmsDisplaySizes.clear();
+    this.invalidateKmsDisplayReports();
+    for (const crtcId of [...this.kmsHeldReports.keys()]) this.releaseKmsHeldReport(crtcId);
     this.settleKmsDisplaySizeWaiters(undefined, undefined);
     // Each canvas's control was transferred to the detached kernel's worker;
     // the next kernel needs canvases of its own.
     this.kmsDisplayCanvases.clear();
-    this.kmsCursorCanvases.clear();
     this.refreshTerminalAvailability();
     this.refreshFramebufferAvailability();
     this.setSurfaceAvailability({ web: false, kms: false });
@@ -1855,6 +2049,76 @@ export class LiveKernelHost implements KernelHost {
   async runShellCommand(command: string): Promise<void> {
     const { completion } = await this.startShellCommand(command);
     await completion;
+  }
+
+  async startMachineProgram(command: string, opts: {
+    executionBackend: "ordinary" | "memory-group";
+    beforeWrite?: () => void | Promise<void>;
+    untilExit?: boolean;
+  }): Promise<number | undefined> {
+    const kernel = this.kernel;
+    const policy = this.terminalSessions;
+    if (!kernel) throw new Error("LiveKernelHost.startMachineProgram: no kernel attached");
+    if (!policy) throw new Error("LiveKernelHost.startMachineProgram: no terminal session policy");
+    if (/[\r\n]/.test(command)) throw new Error("LiveKernelHost.startMachineProgram: the command must be one line");
+    const sessionKey = "/dev/pts/0";
+    const prompt = shellPrompt(policy.initial);
+    let freshPrompt: Promise<void> = Promise.resolve();
+    let programExit: Promise<number> | undefined;
+    await this.withPtyAttachLock(sessionKey, async () => {
+      // Create the terminal without starting its login: the program below
+      // is its first.
+      let session = this.ptySessions.get(sessionKey);
+      if (!session) {
+        session = await this.ensurePtySession(sessionKey, kernel, undefined, undefined, undefined);
+        session.supervised = true;
+        session.restartDelayMs = policy.initialRestartDelayMs;
+      }
+      if (session.restartTimer !== null) {
+        clearTimeout(session.restartTimer);
+        session.restartTimer = null;
+      }
+      if (!session.closed && session.pid > 0) {
+        // WHY: the process this replaces must not start the after-exit
+        // program when it ends; a new process generation makes its exit and
+        // output stale.
+        const pid = session.pid;
+        session.processGeneration++;
+        this.shellPids.delete(pid);
+        session.pid = 0;
+        session.closed = true;
+        await kernel.terminateProcess(pid).catch(() => {});
+      }
+      session.autologinConsumed = true;
+      // WHY: the command must be written after the new shell's first prompt,
+      // or that prompt would read as the command having already exited
+      // (`untilExit`, a dock action's progress). The terminal's history
+      // still ends in the previous shell's prompt, so wait for a fresh one.
+      const target = session;
+      freshPrompt = new Promise<void>((resolve) => {
+        const decoder = new TextDecoder();
+        let buffer = "";
+        const timer = setTimeout(() => { off(); resolve(); }, 10_000);
+        const off = target.dataListeners.add((bytes) => {
+          buffer += decoder.decode(bytes, { stream: true });
+          if (ptyBufferEndsWithPrompt(buffer, prompt)) { clearTimeout(timer); off(); resolve(); }
+        });
+      });
+      programExit = (await this.startPtyProgram(sessionKey, session, kernel, policy.initial, undefined, opts.executionBackend)).exit;
+      return session;
+    });
+    await freshPrompt;
+    // The login shell runs the command with exec: the program replaces it.
+    const { completion } = await this.startShellCommand(execShellCommand(command), opts.beforeWrite);
+    // The prompt wait only orders later commands on this terminal (the
+    // after-exit shell's first prompt). It times out for a program that
+    // runs longer than its 300 s, and never resolves when a failed exec
+    // ends the shell, so the exit status must not wait on it (slice 7 Task
+    // 3 review I1): the status is the kernel's report of the terminal
+    // process that ran the command, and nothing else.
+    void completion.catch(() => {});
+    if (!opts.untilExit) return undefined;
+    return programExit!;
   }
 
   injectPtyOutput(path: string, text: string): boolean {
@@ -2079,15 +2343,37 @@ export class LiveKernelHost implements KernelHost {
   }
 
   /**
-   * KMS surface is treated as "available" once the wrapped kernel exposes
-   * `kmsAttachCanvas`. The kernel-side CRTC always advertises one CRTC, so
-   * there is no separate per-CRTC availability event; the Modeset pane
-   * surfaces "waiting for PAGE_FLIP" until a process binds DRM master.
+   * KMS surface is "available" once a kernel with a kgpu display is
+   * attached. The kernel-side CRTC always advertises one CRTC, so there is
+   * no separate per-CRTC availability event; the Modeset pane surfaces
+   * "waiting for PAGE_FLIP" until a process binds DRM master.
    */
   private refreshKmsAvailability(): void {
     this.setSurfaceAvailability({
-      kms: Boolean(this.kernel?.kmsAttachCanvas),
+      kms: this.hasKmsDisplay(),
     });
+  }
+
+  hasKmsDisplay(): boolean {
+    return this.kernel !== undefined && this.displayPort !== null;
+  }
+
+  /** Detach every display sink of the current kgpu kernel and close the
+   *  session's port, so the main thread holds nothing of a retired GPU
+   *  worker's display. The kernel worker's end closes with that worker. */
+  private retireKgpuDisplay(): void {
+    for (const detach of this.kgpuSinks.values()) detach();
+    this.kgpuSinks.clear();
+    this.kmsShownFrames.clear();
+    this.kmsDisplayAnswers.clear();
+    this.displayPort?.close();
+    this.displayPort = null;
+  }
+
+  terminalExecutionBackend(path: string = "/dev/pts/0"): ExecutionBackend | null {
+    const session = this.ptySessions.get(path || "/dev/pts/0");
+    if (!session || session.closed || session.pid <= 0) return null;
+    return session.runningBackend ?? null;
   }
 
   // ── KernelHost: status ───────────────────────────────────────────────────
@@ -2133,6 +2419,7 @@ export class LiveKernelHost implements KernelHost {
     this.setDemoGuide(null);
     this.setDemoExchange(null);
     this.setDemoDockActions([]);
+    this.retireKgpuDisplay();
     const kernel = this.kernel;
     this.invalidatePtySessions(kernel);
     this.kernel = undefined;
@@ -2184,6 +2471,7 @@ export class LiveKernelHost implements KernelHost {
     path: string = "/dev/pts/0",
     opts?: PtySize,
     ownedJob?: { id: string; timeoutMs: number },
+    launch?: PtyLaunchOptions,
   ): Promise<PtyHandle> {
     if (!this.kernel) {
       throw new Error(
@@ -2209,6 +2497,7 @@ export class LiveKernelHost implements KernelHost {
         this.terminalSessions,
         opts,
         ownedJob,
+        launch,
       ),
     );
 
@@ -2298,8 +2587,10 @@ export class LiveKernelHost implements KernelHost {
     policy: TerminalSessionPolicy | undefined,
     opts: PtySize | undefined,
     ownedJob?: { id: string; timeoutMs: number },
+    launch?: PtyLaunchOptions,
   ): Promise<LivePtySession> {
     let session = this.ptySessions.get(sessionKey);
+    if (session && launch?.executionBackend !== undefined && session.executionBackend !== launch.executionBackend) throw new Error("A live terminal cannot change execution backend");
     if (ownedJob && session) throw new Error("An owned terminal must use a fresh PTY path");
     if (session && !session.closed && !(await this.isPtySessionAlive(session.pid))) {
       if (session.supervised) {
@@ -2321,6 +2612,7 @@ export class LiveKernelHost implements KernelHost {
 
     if (!session) {
       session = {
+        executionBackend: launch?.executionBackend,
         path: sessionKey,
         pid: 0,
         logicalGeneration: 1,
@@ -2371,13 +2663,18 @@ export class LiveKernelHost implements KernelHost {
     kernel: KernelLike,
     program: NonNullable<LiveKernelHostOptions["shell"]>,
     ownedJob?: { id: string; timeoutMs: number },
-  ): Promise<void> {
+    /** This start's backend, over the program's own (startMachineProgram). */
+    backendOverride?: "ordinary" | "memory-group",
+  ): Promise<{ pid: number; exit: Promise<number> }> {
     const logicalGeneration = session.logicalGeneration;
     const processGeneration = ++session.processGeneration;
     let pid: number;
     let exitPromise: Promise<number>;
+    let runningBackend: "ordinary" | "memory-group" = "ordinary";
     if (program.programPath && kernel.spawnFromVfs) {
+      const executionBackend = session.executionBackend ?? backendOverride ?? program.executionBackend;
       const spawned = await kernel.spawnFromVfs(program.programPath, program.argv, {
+        executionBackend,
         pty: true,
         ...(ownedJob ? { ownedJob } : {}),
         env: program.env,
@@ -2389,8 +2686,9 @@ export class LiveKernelHost implements KernelHost {
       });
       pid = spawned.pid;
       exitPromise = spawned.exit;
+      runningBackend = executionBackend ?? "ordinary";
     } else {
-      if (ownedJob) throw new Error("Owned terminals require VFS process-family support");
+      if (ownedJob || session.executionBackend === "memory-group" || backendOverride === "memory-group" || program.executionBackend === "memory-group") throw new Error("Owned or grouped terminals require VFS process-family support");
       if (!program.programBytes) {
         throw new Error(
           "LiveKernelHost.attachPty: the configured terminal program is VFS-only, " +
@@ -2428,6 +2726,7 @@ export class LiveKernelHost implements KernelHost {
     }
 
     session.pid = pid;
+    session.runningBackend = runningBackend;
     session.closed = false;
     session.startedAt = nowMs();
     this.shellPids.set(pid, sessionKey);
@@ -2460,6 +2759,7 @@ export class LiveKernelHost implements KernelHost {
         error,
       ),
     );
+    return { pid, exit: exitPromise };
   }
 
   private handlePtyProcessExit(
@@ -2688,6 +2988,39 @@ export class LiveKernelHost implements KernelHost {
       throw new Error("LiveKernelHost.readVfsFile: the attached kernel has no VFS surface.");
     }
     return kernel.readFileFromVfs(path);
+  }
+
+  async exportBootableImage(onProgress?: (progress: StagedRootfsImageProgress) => void): Promise<BootableImageArtifact> {
+    const kernel = this.kernel;
+    if (this.getStatus() !== "running" || !kernel?.exportBootableImage) {
+      throw new Error("Bootable image export requires a running VFS computer");
+    }
+    const title = this.getBootDescriptor().title ?? "";
+    const stem = title.replace(/[^\p{L}\p{N}._-]+/gu, "-").slice(0, 100);
+    const name = `${stem || "kandelo"}${KANDELO_DISK_EXTENSION}`;
+    const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-image-exports", { create: true });
+    const stagingName = `${crypto.randomUUID()}.vfs`;
+    const release = () => directory.removeEntry(stagingName);
+    const assertCurrent = () => {
+      if (this.kernel !== kernel || this.getStatus() !== "running") {
+        throw new Error("The computer changed during image export");
+      }
+    };
+    try {
+      const handle = await directory.getFileHandle(stagingName, { create: true });
+      assertCurrent();
+      const { length, imageSha256 } = await kernel.exportBootableImage(handle, onProgress);
+      assertCurrent();
+      const file = await handle.getFile();
+      assertCurrent();
+      if (file.size !== length || imageSha256 === undefined) {
+        throw new Error("The staged image does not match the export result");
+      }
+      return { name, file, sha256: imageSha256, release };
+    } catch (error) {
+      await release().catch(() => {});
+      throw error;
+    }
   }
 
   async readVfsDir(path: string): Promise<KernelVfsDirEntry[] | null> {
@@ -2964,6 +3297,7 @@ export class LiveKernelHost implements KernelHost {
   }
 
   async getKernelState(): Promise<KernelStateKV[]> {
+    const kernel = this.kernel;
     // sysctl-style flat view, filled out as procfs paths become available.
     const probes: Array<[key: string, path: string]> = [
       ["kernel.hostname", "/proc/sys/kernel/hostname"],
@@ -2984,6 +3318,33 @@ export class LiveKernelHost implements KernelHost {
       }
     }
     out.push({ k: "kandelo.kernel", v: this._descriptor.runtime.kernel });
+    if (kernel?.getMemoryGroupUsage) {
+      // Inspect only the attached machine. A late reply from a replaced
+      // kernel must not label the new machine with the old group's counters.
+      const changed = () => new Error("Kernel changed during state inspection; refresh to read the current machine");
+      if (kernel !== this.kernel) throw changed();
+      const usage = await kernel.getMemoryGroupUsage();
+      if (kernel !== this.kernel) throw changed();
+      if (usage !== null) {
+        const prefix = "kandelo.memory_group";
+        out.push({ k: `${prefix}.pageBytes`, v: "65536" });
+        for (const section of ["admission", "backing"] as const) {
+          const counters = usage[section];
+          if (counters === null) out.push({ k: `${prefix}.${section}`, v: "unallocated" });
+          else for (const [key, value] of Object.entries(counters)) {
+            out.push({ k: `${prefix}.${section}.${key}`, v: String(value) });
+          }
+        }
+      }
+    }
+    if (kernel?.getLinuxMemoryUsage) {
+      const usage = await kernel.getLinuxMemoryUsage();
+      if (kernel !== this.kernel) throw new Error("Kernel changed during state inspection; refresh to read the current machine");
+      if (usage !== null) {
+        out.push({ k: "kandelo.linux.instances", v: String(usage.instances) });
+        out.push({ k: "kandelo.linux.configuredMemoryBytes", v: String(usage.configuredBytes) });
+      }
+    }
     return out;
   }
 
@@ -3274,12 +3635,6 @@ export class LiveKernelHost implements KernelHost {
 
   // ── KernelHost: KMS display ──────────────────────────────────────────────
 
-  /** See {@link kmsDisplayModeDefault}. Call before the display pane
-   *  mounts (attachKmsDisplay memoizes per canvas). */
-  setKmsDisplayMode(mode: "auto" | "2d" | "webgl2" | "webgl2-scanout" | null): void {
-    this.kmsDisplayModeDefault = mode;
-  }
-
   setKmsDisplayScale(scale: number | null): void {
     if (scale !== null && (!Number.isFinite(scale) || scale < 0.5 || scale > 4)) throw new Error("KMS display scale must be between 0.5 and 4");
     if (this.kmsDisplayScale === scale) return;
@@ -3287,10 +3642,128 @@ export class LiveKernelHost implements KernelHost {
     this.requestKmsDisplaySizeMeasurement();
   }
 
+  /** The frame a kgpu display shows and whether it is the one the newest
+   *  display report asked for, or null before its first frame. */
+  private kmsShownFrame(crtcId: number): KmsShownFrame | null {
+    const geometry = this.kmsShownFrames.get(crtcId)?.geometry;
+    if (!geometry) return null;
+    const answer = this.kmsDisplayAnswers.get(crtcId);
+    const newest = this.kmsDisplayReportSequence.get(crtcId) ?? 0;
+    // Answered means the newest report (or none was made); an answer with
+    // no size names no frame to wait for.
+    const answeredNewest = newest === 0 || answer?.sequence === newest;
+    const frame = answer?.sequence === newest ? answer.frame : null;
+    const settled = answeredNewest && !this.kmsHeldReports.has(crtcId) && (frame === null
+      || (geometry.frame.width === frame.width && geometry.frame.height === frame.height));
+    return { geometry: { frame: { ...geometry.frame }, mode: { ...geometry.mode }, viewport: { ...geometry.viewport } }, settled };
+  }
+
+  private notifyKmsFrameShown(crtcId: number): void {
+    const listeners = this.kmsShownFrames.get(crtcId)?.listeners;
+    if (!listeners?.size) return;
+    const shown = this.kmsShownFrame(crtcId);
+    if (!shown) return;
+    for (const listener of listeners) listener(shown);
+  }
+
+  /**
+   * Run `report` (a display report for `crtcId`) now, or, while a layout
+   * transition is running in `target`'s document, once it has ended.
+   *
+   * WHY: the dock's width follows a viewport change in a CSS transition
+   * (0.16-0.2 s), and each step re-sizes the pane: about six display
+   * modes per resize, each of which a compositor that follows the mode
+   * (Sway) would modeset to. A layout transition is a running
+   * `CSSTransition` of a property that moves or sizes boxes
+   * ({@link LAYOUT_TRANSITION}) on the pane, an ancestor of it, or a box
+   * beside one of them ({@link animationMovesTarget}). While one runs, each delivery replaces
+   * the held report; when the transitions end, the newest one is sent.
+   * The pane's final size usually arrives in a delivery after the
+   * transition has ended, which sends it at once and drops the held one,
+   * so the flush waits until that frame has laid out.
+   *
+   * Latency: with no layout transition running, a report goes out in the
+   * ResizeObserver delivery, as before. During one it follows the end of
+   * the transition by about one frame; a fallback timer flushes at the
+   * transitions' computed end, and no report is held longer than
+   * {@link KMS_REPORT_HOLD_MAX_MS} after the first held size, even if
+   * transitions keep restarting (a window being dragged).
+   */
+  private reportKmsDisplayWhenLaidOut(crtcId: number, target: HTMLElement, report: () => void): void {
+    const held = this.kmsHeldReports.get(crtcId);
+    const doc = (target as { ownerDocument?: Document | null }).ownerDocument ?? globalThis.document;
+    const remaining = layoutTransitionRemainingMs(doc, target);
+    const now = globalThis.performance?.now() ?? Date.now();
+    if (remaining === null || (held && now - held.since >= KMS_REPORT_HOLD_MAX_MS)) {
+      if (held) this.releaseKmsHeldReport(crtcId);
+      report();
+      return;
+    }
+    if (held) {
+      held.report = report;
+      return;
+    }
+    const view = doc?.defaultView ?? globalThis;
+    const nextFrame = (fn: () => void) => typeof view.requestAnimationFrame === "function"
+      ? view.requestAnimationFrame(() => setTimeout(fn, 0))
+      : setTimeout(fn, 16);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const flush = () => {
+      if (this.kmsHeldReports.get(crtcId) !== entry) return;
+      const left = layoutTransitionRemainingMs(doc, target);
+      const elapsed = (globalThis.performance?.now() ?? Date.now()) - entry.since;
+      if (left !== null && elapsed < KMS_REPORT_HOLD_MAX_MS) {
+        arm(left);
+        return;
+      }
+      const latest = entry.report;
+      this.releaseKmsHeldReport(crtcId);
+      latest();
+    };
+    const arm = (ms: number) => {
+      if (timer !== undefined) clearTimeout(timer);
+      const elapsed = (globalThis.performance?.now() ?? Date.now()) - entry.since;
+      timer = setTimeout(flush, Math.max(0, Math.min(ms + 20, KMS_REPORT_HOLD_MAX_MS - elapsed)));
+    };
+    const ended = () => nextFrame(flush);
+    doc?.addEventListener?.("transitionend", ended, true);
+    doc?.addEventListener?.("transitioncancel", ended, true);
+    const entry = {
+      report,
+      since: now,
+      release: () => {
+        if (timer !== undefined) clearTimeout(timer);
+        doc?.removeEventListener?.("transitionend", ended, true);
+        doc?.removeEventListener?.("transitioncancel", ended, true);
+      },
+    };
+    this.kmsHeldReports.set(crtcId, entry);
+    arm(remaining);
+    // The pane is changing size: its shown frame is no longer settled.
+    this.notifyKmsFrameShown(crtcId);
+  }
+
+  private releaseKmsHeldReport(crtcId: number): void {
+    this.kmsHeldReports.get(crtcId)?.release();
+    this.kmsHeldReports.delete(crtcId);
+  }
+
+  /** Make every display report in flight stale: its answer, when it
+   *  arrives, must not land as the current size (Review 9b M1). */
+  private invalidateKmsDisplayReports(): void {
+    for (const [crtcId, sequence] of this.kmsDisplayReportSequence) {
+      this.kmsDisplayReportSequence.set(crtcId, sequence + 1);
+    }
+  }
+
   private requestKmsDisplaySizeMeasurement(): void {
     // A preserved pane may already have a native-density size. Invalidate
-    // that report and request a fresh measurement before another client starts.
+    // that report, and any answer still in flight for it (an answer for
+    // the previous scale would otherwise settle the waiter a launch
+    // registers right after), and request a fresh measurement before
+    // another client starts.
     this.kmsDisplaySizes.clear();
+    this.invalidateKmsDisplayReports();
     for (const canvas of this.kmsObservedCanvases) {
       const observer = this.kmsResizeObservers.get(canvas)!;
       observer.disconnect();
@@ -3312,7 +3785,7 @@ export class LiveKernelHost implements KernelHost {
    * size to the current kernel (at once if it already has), or with
    * `undefined` after `timeoutMs` or when the kernel detaches first.
    *
-   * Only a `"webgl2-scanout"` pane reports a size. A boot flow awaits this
+   * Every KMS pane reports a size. A boot flow awaits this
    * before starting a client that picks a video mode, so the connector
    * already advertises the pane's aspect when the client asks. The bound
    * keeps a pane that never lays out (no display, a headless host) from
@@ -3387,28 +3860,30 @@ export class LiveKernelHost implements KernelHost {
     return canvas;
   }
 
-  /** The virtual hardware cursor plane; mount over the scanout with the
-   * same fitted dimensions and pointer-events disabled. */
-  kmsCursorCanvas(crtcId: number = KMS_PRIMARY_CRTC): HTMLCanvasElement {
-    let canvas = this.kmsCursorCanvases.get(crtcId);
-    if (!canvas) {
-      canvas = globalThis.document.createElement("canvas");
-      this.kmsCursorCanvases.set(crtcId, canvas);
-    }
-    return canvas;
-  }
-
   attachKmsDisplay(
     canvas: HTMLCanvasElement,
     crtcId: number = KMS_PRIMARY_CRTC,
     opts: KmsDisplayAttachOptions = {},
   ): KmsDisplayHandle | null {
-    if (!this.kernel?.kmsAttachCanvas) return null;
-    if (typeof canvas.transferControlToOffscreen !== "function") return null;
+    const kernel = this.kernel;
+    if (!this.hasKmsDisplay() || !kernel) return null;
+    // A kgpu display machine has one display: KgpuHost serves CRTC 1 only,
+    // and its one display port carries that CRTC's frames. A second sink on
+    // the same port would acknowledge every frame twice and show a bitmap
+    // another sink already took.
+    if (crtcId !== KMS_PRIMARY_CRTC) {
+      throw new Error(`a kgpu display machine has one display, on CRTC ${KMS_PRIMARY_CRTC}; CRTC ${crtcId} has none`);
+    }
+    // The pane's stats carry the DRM master and the pointer geometry. A
+    // kgpu pane without them would drop every pointer event and read as
+    // ownerless, so a kernel that cannot take them fails here.
+    if (typeof kernel.kmsAttachStats !== "function") {
+      throw new Error("this kernel cannot attach a kgpu display's stats (kmsAttachStats), so its pane would have no owner or pointer geometry");
+    }
     // A canvas can itself be an embedder's physical surface. An aspect-fitted
     // canvas instead needs an explicit containing viewport: guest backing or
     // fit changes must not mutate the connector mode it already selected.
-    const { displayViewport, ...rendererOptions } = opts;
+    const { displayViewport } = opts;
     const resizeTarget = displayViewport ?? canvas;
     // A remounted pane hits this method again on the same DOM canvas: React
     // 18 StrictMode double-invokes effects (mount → cleanup → mount), and a
@@ -3433,25 +3908,42 @@ export class LiveKernelHost implements KernelHost {
     const statsSab = new SharedArrayBuffer(64);
     const stats = new Int32Array(statsSab);
     this.kmsOwnerStats.set(crtcId, stats);
-    const mode = rendererOptions.mode ?? this.kmsDisplayModeDefault ?? "webgl2";
-    const offscreen = canvas.transferControlToOffscreen();
-    this.kernel.kmsAttachCanvas(crtcId, offscreen, statsSab, {
-      // DOM layout authority is not a transferable renderer option.
-      ...rendererOptions,
-      mode,
-      ...(globalThis.document ? {
-        cursorCanvas: this.kmsCursorCanvas(crtcId).transferControlToOffscreen(),
-      } : {}),
-    });
-    const kernel = this.kernel;
-    // The webgl2-scanout presenter renders at display resolution: track
-    // the physical/layout viewport's device-pixel size and forward it. The
-    // guest canvas may fit a different aspect and must not feed back into
-    // connector identity when its own backing dimensions change.
-    // `devicePixelContentBoxSize` gives exact device pixels where
-    // supported; fall back to CSS size × devicePixelRatio.
+    // A kgpu display machine (Rust GPU slice 6 ruling H4): the GPU
+    // worker's presenter draws each frame and KgpuHost relays it as an
+    // ImageBitmap on the display port. The sink shows it with a
+    // `bitmaprenderer` context on THIS canvas, so the canvas is never
+    // transferred and no kernel-worker presenter or cursor plane is
+    // involved (the executor composites the cursor). Only ImageBitmaps
+    // reach the main thread, never guest memory. The stats SAB is the
+    // pane's own: KgpuHost writes the presenter's slots (0-4, and 7 = 4,
+    // kgpu) and the kernel worker its own (5, 6, 8, 9) at each vblank.
+    if (!this.kgpuSinks.has(canvas)) {
+      this.kmsShownFrames.set(crtcId, { geometry: null, listeners: new Set() });
+      this.kgpuSinks.set(canvas, attachKgpuDisplaySink(canvas, this.displayPort!, {
+        onFrame: (frame) => {
+          if (!frame.shown) return;
+          const shown = this.kmsShownFrames.get(crtcId);
+          if (!shown) return;
+          const size = { width: frame.width, height: frame.height };
+          const [mw, mh] = frame.mode, [vx, vy, vw, vh] = frame.viewport;
+          // A frame with no mode (0 x 0) is its own mode, as in
+          // kmsPointerGeometry.
+          shown.geometry = mw > 0 && mh > 0 && vw > 0 && vh > 0
+            ? { frame: size, mode: { width: mw, height: mh }, viewport: { x: vx, y: vy, width: vw, height: vh } }
+            : { frame: size, mode: size, viewport: { x: 0, y: 0, ...size } };
+          this.notifyKmsFrameShown(crtcId);
+        },
+      }));
+    }
+    kernel.kmsAttachStats!(crtcId, statsSab);
+    // The GPU worker's presenter draws at display resolution (G2): track
+    // the physical/layout viewport's device-pixel size and forward it, and
+    // KgpuHost hands it to the worker. The guest canvas may fit a different
+    // aspect and must not feed back into connector identity when its own
+    // backing dimensions change. `devicePixelContentBoxSize` gives exact
+    // device pixels where supported; fall back to CSS size ×
+    // devicePixelRatio.
     if (
-      mode === "webgl2-scanout" &&
       kernel.kmsSetDisplaySize &&
       typeof ResizeObserver !== "undefined"
     ) {
@@ -3483,24 +3975,57 @@ export class LiveKernelHost implements KernelHost {
           : dp?.blockSize ?? entry.contentRect.height * (globalThis.devicePixelRatio || 1);
         // Hidden panes must not replace a live mode with the minimum.
         if (!(requestedWidth >= 1) || !(requestedHeight >= 1)) return;
-        // Use the connector's actual bounded grid for virtual physical size
-        // too, so rounding and minimum modes cannot introduce another DPI
-        // multiplier. Native output retains CSS-derived reference size.
+        // A bounded demo reports a reference grid and its image's maximum;
+        // the kernel derives the mode (runtime_core::dri::modes), and its
+        // physical size at the CSS reference density, so rounding and
+        // minimum modes cannot introduce another DPI multiplier. Native
+        // output reports device pixels and the CSS-derived physical size.
         // Image-owned resolution limits bound real BOs, rather than only
         // enlarging CSS while the guest continues rendering native pixels.
-        const reduction = maximum === undefined ? 1
-          : Math.min(1, maximum.width / requestedWidth, maximum.height / requestedHeight);
         const virtual = scale !== undefined || maximum !== undefined;
-        const { width, height } = virtual
-          ? connectorModeSize({ width: requestedWidth * reduction, height: requestedHeight * reduction })
-          : { width: requestedWidth, height: requestedHeight };
-        const physicalMm = {
-          width: ((virtual ? width : entry.contentRect.width) * 25.4) / 96,
-          height: ((virtual ? height : entry.contentRect.height) * 25.4) / 96,
+        // One report per settled pane size: during a layout transition
+        // (the dock animates its width on a viewport change, and each
+        // step re-sizes the pane) the sizes are held and the last one is
+        // reported when it ends (reportKmsDisplayWhenLaidOut).
+        const report = () => {
+          if (this.kernel !== kernel) return;
+          const sequence = (this.kmsDisplayReportSequence.get(crtcId) ?? 0) + 1;
+          this.kmsDisplayReportSequence.set(crtcId, sequence);
+          this.notifyKmsFrameShown(crtcId);
+          const answered = (result: { mode: { width: number; height: number }; display?: { width: number; height: number } } | undefined | void) => {
+            if (this.kernel !== kernel || this.kmsDisplayReportSequence.get(crtcId) !== sequence) return;
+            const frame = result ? result.display ?? result.mode : null;
+            this.kmsDisplayAnswers.set(crtcId, { sequence, frame: frame ? { width: frame.width, height: frame.height } : null });
+            this.notifyKmsFrameShown(crtcId);
+          };
+          const settle = (size: { width: number; height: number }) => {
+            // Only the newest report on the attached kernel may land.
+            if (this.kernel !== kernel || this.kmsDisplayReportSequence.get(crtcId) !== sequence) return;
+            this.kmsDisplaySizes.set(crtcId, size);
+            this.settleKmsDisplaySizeWaiters(crtcId, size);
+          };
+          if (virtual) {
+            const answer = kernel.kmsSetDisplaySize?.(crtcId, requestedWidth, requestedHeight, undefined,
+              maximum === undefined ? {} : { maximum: { ...maximum } });
+            void Promise.resolve(answer).then((result) => {
+              if (result?.mode) settle({ width: result.mode.width, height: result.mode.height });
+              answered(result);
+            }, (error: unknown) => {
+              console.warn(`kms: display report for crtc ${crtcId} failed: ${String(error)}`);
+            });
+          } else {
+            const physicalMm = {
+              width: (entry.contentRect.width * 25.4) / 96,
+              height: (entry.contentRect.height * 25.4) / 96,
+            };
+            const answer = kernel.kmsSetDisplaySize?.(crtcId, requestedWidth, requestedHeight, physicalMm);
+            void Promise.resolve(answer).then(answered, (error: unknown) => {
+              console.warn(`kms: display report for crtc ${crtcId} failed: ${String(error)}`);
+            });
+            settle({ width: requestedWidth, height: requestedHeight });
+          }
         };
-        this.kmsDisplaySizes.set(crtcId, { width, height });
-        kernel.kmsSetDisplaySize?.(crtcId, width, height, physicalMm);
-        this.settleKmsDisplaySizeWaiters(crtcId, { width, height });
+        this.reportKmsDisplayWhenLaidOut(crtcId, resizeTarget, report);
       });
       resizeObserver.observe(resizeTarget);
       this.kmsResizeObservers.set(canvas, resizeObserver);
@@ -3511,18 +4036,45 @@ export class LiveKernelHost implements KernelHost {
     const SYN_REPORT = 0x00, ABS_X = 0x00, ABS_Y = 0x01;
     const BTN_LEFT = 0x110, BTN_RIGHT = 0x111, BTN_MIDDLE = 0x112;
     let prevButtons = 0;
+    // Slice 7 round 4: pointers mapped through the stats slots, which the
+    // GPU worker writes when it relays a frame, a few ms before the sink
+    // shows it; during a resize a click was aimed through the next frame's
+    // geometry while the user saw the previous one.
+    const pointerGeometry = (): KmsPointerGeometry | null => {
+      const geometry = this.kmsShownFrames.get(crtcId)?.geometry;
+      return geometry
+        ? { frame: { ...geometry.frame }, mode: { ...geometry.mode }, viewport: { ...geometry.viewport } }
+        : null;
+    };
     const handle: KmsDisplayHandle = {
       crtcId,
       stats,
+      pointerGeometry,
+      onFrameShown: (listener: (shown: KmsShownFrame) => void) => {
+        const shown = this.kmsShownFrames.get(crtcId);
+        if (!shown) return () => {};
+        shown.listeners.add(listener);
+        const current = this.kmsShownFrame(crtcId);
+        if (current) listener(current);
+        return () => { shown.listeners.delete(listener); };
+      },
       sendMouseEvent: (dx, dy, buttons) => {
         kernel.injectMouseEvent?.(dx, dy, buttons);
+      },
+      sendMouseEventBatch: packets => {
+        if (kernel.injectMouseEventBatch) kernel.injectMouseEventBatch(packets);
+        else for (const { dx, dy, buttons } of packets) kernel.injectMouseEvent?.(dx, dy, buttons);
       },
       sendPointerAbs: (x, y, buttons) => {
         const inject = kernel.injectInputEvent;
         const injectBatch = kernel.injectInputEventBatch;
         if (!injectBatch && !inject) return;
-        const width = Atomics.load(stats, 2), height = Atomics.load(stats, 3);
-        if (width <= 0 || height <= 0 || !Number.isFinite(x) || !Number.isFinite(y)) return;
+        // The device range spans the mode, which on a kgpu display machine
+        // is not the display-sized frame (Rust's letterbox), and is the
+        // mode of the frame the caller mapped the point through.
+        const geometry = pointerGeometry();
+        if (!geometry || !Number.isFinite(x) || !Number.isFinite(y)) return;
+        const { width, height } = geometry.mode;
         // Layout can send pointerenter before the first scanout. Never
         // inject guessed coordinates: an out-of-window event makes SDL's
         // direct-display backend lose mouse focus and hide its cursor.
@@ -3638,6 +4190,26 @@ export class LiveKernelHost implements KernelHost {
     cb: (failure: ClipboardPasteFailure) => void,
   ): () => void {
     return this.clipboardPasteFailureListeners.add(cb);
+  }
+
+  getGpuDeviceState(): GpuDeviceState | null {
+    return this.gpuDeviceState === null ? null : { ...this.gpuDeviceState };
+  }
+
+  subscribeGpuDeviceState(cb: (state: GpuDeviceState | null) => void): () => void {
+    return this.gpuDeviceStateListeners.add(cb);
+  }
+
+  /** Owner wiring: the attached kernel's `onGpuDeviceState`. */
+  setGpuDeviceState(state: GpuDeviceState | null): void {
+    this.gpuDeviceState = state === null ? null : { ...state };
+    this.gpuDeviceStateListeners.emit(this.getGpuDeviceState());
+  }
+
+  async restartGpu(): Promise<void> {
+    const kernel = this.kernel;
+    if (!kernel?.restartGpu) throw new Error("no attached kernel can restart its GPU");
+    await kernel.restartGpu();
   }
 
   subscribeDemoGuide(cb: (state: DemoGuideConfig | null) => void): () => void {

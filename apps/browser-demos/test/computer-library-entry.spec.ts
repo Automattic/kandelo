@@ -38,7 +38,7 @@ test("bare entry defaults to temporary, reload preserves its disk, and keeping i
   page.on("request", request => {
     const url = new URL(request.url());
     // Vite answers `?import` with a JavaScript stub naming the asset, not its bytes.
-    if (/\.vfs(?:\.zst)?$/.test(url.pathname) && !url.searchParams.has("import")) images.push(request.url());
+    if (/\.(?:kandelo-disk|vfs(?:\.zst)?)$/.test(url.pathname) && !url.searchParams.has("import")) images.push(request.url());
   });
   const started = Date.now();
   await page.goto("/");
@@ -140,7 +140,7 @@ test("an unknown storage format fails before boot and never replaces the stored 
   page.on("request", request => {
     const url = new URL(request.url());
     // Vite answers `?import` with a JavaScript stub naming the asset, not its bytes.
-    if (/\.vfs(?:\.zst)?$/.test(url.pathname) && !url.searchParams.has("import")) images.push(request.url());
+    if (/\.(?:kandelo-disk|vfs(?:\.zst)?)$/.test(url.pathname) && !url.searchParams.has("import")) images.push(request.url());
   });
   await page.goto("/");
   await ready(page);

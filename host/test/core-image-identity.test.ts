@@ -8,7 +8,7 @@ for (const name of ["web-stack-vfs", "wordpress-family-vfs"]) {
     let transcript = "";
     let notify = () => {};
     const host = new NodeKernelHost({
-      rootfsImage: readFileSync(resolveBinary(`programs/wasm32/${name}.vfs.zst`)),
+      rootfsImage: readFileSync(resolveBinary(`programs/wasm32/${name}.kandelo-disk`)),
       onPtyOutput: (_pid, bytes) => { transcript += new TextDecoder().decode(bytes); notify(); },
     });
     const waitFor = (pattern: RegExp) => new Promise<void>((resolve, reject) => {

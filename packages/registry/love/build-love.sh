@@ -22,17 +22,36 @@ STB_SRC="$WORK/stb-src"
 GAME_DEMOS_SRC="$HERE/game-demos"
 
 source "$REPO_ROOT/sdk/activate.sh"
-SDK_SYSROOT="${WASM_POSIX_SYSROOT:-$REPO_ROOT/sysroot}"
 LIBCXX_PREFIX="${WASM_POSIX_DEP_LIBCXX_DIR:?resolve love through the package resolver}"
 LIBDRM_PREFIX="${WASM_POSIX_DEP_LIBDRM_DIR:?missing libdrm dependency}"
 LUA_PREFIX="${WASM_POSIX_DEP_LUA_DIR:?missing lua dependency}"
 FREETYPE_PREFIX="${WASM_POSIX_DEP_FREETYPE_DIR:?missing freetype dependency}"
 ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:?missing zlib dependency}"
 SDL2_PREFIX="${WASM_POSIX_DEP_SDL2_DIR:?missing sdl2 dependency}"
+# SDL opens libudev.so.1 at run time, and a side module takes its libc
+# from the program that loads it, so this program exports every function
+# the resolver's list names (docs/package-management.md, "Run-time side
+# modules"). It links SDL without sdl2.pc, which carries the same flags.
+# The list is checked here, in this shell: a failure inside the process
+# substitution below would not stop the build, and mapfile would succeed
+# with no flags.
+RUNTIME_LIBRARY_IMPORTS="${WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS:?resolver did not list what the sdl2 run-time libraries import}"
+if [ ! -r "$RUNTIME_LIBRARY_IMPORTS" ]; then
+    echo "cannot read the run-time library import list $RUNTIME_LIBRARY_IMPORTS" >&2
+    exit 1
+fi
+mapfile -t RUNTIME_EXPORT_FLAGS < <(awk '{ print "-Wl,-u," $0; print "-Wl,--export=" $0 }' \
+    "$RUNTIME_LIBRARY_IMPORTS")
 WAYLAND_PREFIX="${WASM_POSIX_DEP_LIBWAYLAND_DIR:?missing libwayland dependency}"
 XKB_PREFIX="${WASM_POSIX_DEP_LIBXKBCOMMON_DIR:?missing libxkbcommon dependency}"
 FFI_PREFIX="${WASM_POSIX_DEP_LIBFFI_DIR:?missing libffi dependency}"
-export WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot love "$SDK_SYSROOT" libcxx)"
+# The private sysroot is this build's own copy of the SDK sysroot with
+# libcxx overlaid. Its libEGL.a and libGLESv2.a are the Rust GL driver
+# (crates/kandelo-gl; Rust GPU slice 8, ruling F16), so every GL and EGL
+# symbol can only come from it. The seed is this checkout's sysroot, never
+# an inherited WASM_POSIX_SYSROOT, which the cache key does not cover.
+WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot love "$REPO_ROOT/sysroot" libcxx)"
+export WASM_POSIX_SYSROOT
 # Lua exposes os.execute, so let the normal installer detect/instrument
 # the linked fork-call closure instead of disabling it for these games.
 export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto
@@ -41,7 +60,6 @@ export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
 # The SDK owns target, exception, memory, syscall and ABI flags.
 CC=wasm32posix-cc
 CXX=wasm32posix-c++
-HOST_ZIP_BIN=zip
 COMMON_NATIVE_FLAGS=(-DLOVE_LINUX=1 -DLOVE_KANDELO=1 -DENABLE_OPT=0)
 CFLAGS_NATIVE=(
     "${COMMON_NATIVE_FLAGS[@]}"
@@ -102,20 +120,22 @@ done
 
 mkdir -p "$BUILD/obj"
 kandelo_package_stage_primary_source love "$SRC" "$WORK"
+# 2026-12-03: Apply patches relative to the unpacked source so Git does not
+# skip them when the resolver's checkout-local cache is under Kandelo's .git.
 for patch in "$HERE"/patches/*.patch; do
     echo "==> Applying $(basename "$patch")..."
-    (cd "$SRC" && git apply "$patch")
+    kandelo_package_git_apply_patch "$SRC" "$patch"
 done
 kandelo_package_stage_source_dependency bytepath-source "$BYTEPATH_SRC" "$WORK"
 for patch in "$HERE"/patches/bytepath/*.patch; do
     echo "==> Applying BYTEPATH $(basename "$patch")..."
-    (cd "$BYTEPATH_SRC" && git apply "$patch")
+    kandelo_package_git_apply_patch "$BYTEPATH_SRC" "$patch"
 done
 kandelo_package_stage_source_dependency stb-source "$STB_SRC" "$WORK"
 kandelo_package_stage_source_dependency snkrx-source "$SNKRX_SRC" "$WORK"
 for patch in "$HERE"/patches/snkrx/*.patch; do
     echo "==> Applying SNKRX $(basename "$patch")..."
-    (cd "$SNKRX_SRC" && git apply "$patch")
+    kandelo_package_git_apply_patch "$SNKRX_SRC" "$patch"
 done
 
 obj_for() {
@@ -326,6 +346,7 @@ echo "==> Linking love.wasm..."
     "$FREETYPE_PREFIX/lib/libfreetype.a" \
     "$ZLIB_PREFIX/lib/libz.a" \
     "$SDL2_PREFIX/lib/libSDL2.a" \
+    "${RUNTIME_EXPORT_FLAGS[@]}" \
     "$WAYLAND_PREFIX/lib/libwayland-client.a" \
     "$WAYLAND_PREFIX/lib/libwayland-cursor.a" \
     "$WAYLAND_PREFIX/lib/libwayland-egl.a" \
@@ -395,11 +416,14 @@ for game in pong snake breakout asteroids; do
 done
 
 # Deterministic archive metadata; no host-dependent permissions/timestamps.
-find "$ARCHIVE_ROOT" -type d -exec chmod 755 {} +
-find "$ARCHIVE_ROOT" -type f -exec chmod 644 {} +
-find "$ARCHIVE_ROOT" -exec touch -t 198001010000 {} +
-(cd "$ARCHIVE_ROOT" && find . -type f | LC_ALL=C sort | "$HOST_ZIP_BIN" -Xq "$BUILD/love-examples.zip" -@)
+bash "$REPO_ROOT/images/vfs/scripts/create-deterministic-zip.sh" \
+    "$ARCHIVE_ROOT" "$BUILD/love-examples.zip"
 
 source "$REPO_ROOT/scripts/install-local-binary.sh"
+# LÖVE reaches the GPU only through the Rust driver: one kandelo.kgpu.v2
+# import, no GL or EGL import, and no other module but registered program
+# extensions (ruling H1). The check is positive, so a relink to the old
+# stack fails here. A refusal fails the build.
+python3 "$REPO_ROOT/scripts/check-kgpu-gl-imports.py" "$BUILD/love.wasm"
 install_local_binary love "$BUILD/love.wasm" "love.wasm"
 install_local_runtime_file love "$BUILD/love-examples.zip" "share/love-examples.zip"

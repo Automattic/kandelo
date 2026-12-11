@@ -63,12 +63,15 @@ install_local_binary gobject-callback-tests "$WORK_DIR/gobject-class-handler-con
 "${ARCH}posix-cc" "${cc_flags[@]}" "$SCRIPT_DIR/child-watch-contract.c" \
     "${libs[@]}" -o "$WORK_DIR/gobject-child-watch-contract.wasm"
 install_local_binary gobject-callback-tests "$WORK_DIR/gobject-child-watch-contract.wasm" gobject-child-watch-contract.wasm
+# Use the pinned GObject Meson test flags so expected diagnostics keep their
+# original domain and assertions stay enabled.
+upstream_flags=('-DG_LOG_DOMAIN="GLib-GObject"' -UG_DISABLE_ASSERT)
 for name in type basic-signals signals closure defaultiface dynamictype accumulator object references signal-handler; do
     sources=("$TEST_DIR/$name.c")
     case "$name" in
         defaultiface|dynamictype) sources+=("$TEST_DIR/testmodule.c");;
         signals|accumulator) sources+=("$GEN_DIR/marshalers.c");;
     esac
-    "${ARCH}posix-cc" "${cc_flags[@]}" "${sources[@]}" "${libs[@]}" -o "$WORK_DIR/gobject-$name.wasm"
+    "${ARCH}posix-cc" "${cc_flags[@]}" "${upstream_flags[@]}" "${sources[@]}" "${libs[@]}" -o "$WORK_DIR/gobject-$name.wasm"
     install_local_binary gobject-callback-tests "$WORK_DIR/gobject-$name.wasm" "gobject-$name.wasm"
 done

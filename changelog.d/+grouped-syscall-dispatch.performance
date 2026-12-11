@@ -1,0 +1,4 @@
+**Grouped guest programs spend less time handing off syscalls.** The kernel
+captures and dispatches a fresh grouped request in one step. It also executes
+eligible `getpid` calls in that step. In paired microbenchmarks on Node and all
+three browser engines, one-byte grouped reads took 4–11% less time.

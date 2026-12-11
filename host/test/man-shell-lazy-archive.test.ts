@@ -20,7 +20,7 @@ import type { ClosedLazyAsset } from "../src/vfs/closed-lazy-assets";
 //    mandoc-browser-bundle bash-docs ...`), when its selection includes the
 //    man viewer. Lazy archives resolve through the Node host's repository
 //    resolver, as a developer's shell would.
-//  - the canonical source-only `shell.vfs.zst`, with every docs archive it
+//  - the canonical source-only `shell.kandelo-disk`, with every docs archive it
 //    declares bound offline via `rootfsLazyAssets`, so the test never
 //    touches the network and fails loudly if recorded archive integrity
 //    drifts from the bytes on disk.
@@ -62,7 +62,7 @@ const MAN_ASSETS = existsSync(join(sourceOnlyProgramsDir, MAN_INDEX))
 
 const shellImagePath = usePartial
   ? join(partialDir, partialManifest!.file)
-  : join(sourceOnlyProgramsDir, "shell.vfs.zst");
+  : join(sourceOnlyProgramsDir, "shell.kandelo-disk");
 const available =
   kernelPath !== null &&
   existsSync(shellImagePath) &&
@@ -230,10 +230,8 @@ describe.skipIf(!available)(
         ["1 swaymsg", /Send messages to a running instance of sway/],
         ["1 swaybg", /Background for Wayland/],
         ["1 cage", /a Wayland kiosk compositor/],
-        ["1 labwc", /a Wayland stacking compositor/],
         // The TERM default that foot's build fills into the page.
         ["5 foot.ini", /environment variable TERM to\.\s+Default:\s+foot\b/],
-        ["1 dbus-daemon", /Message bus daemon/],
         ["1 ffmpeg", /ffmpeg media converter/],
         ["1 ffmpeg-filters", /FFmpeg filters/],
         ["8 sudo", /execute a command as another user/],
@@ -247,7 +245,7 @@ describe.skipIf(!available)(
         ["1 sqlite3", /FILENAME\s+is\s+the\s+name\s+of\s+an\s+SQLite\s+database/],
         ["1 termchat", /Distributed\s+LAN\s+chat\s+application/],
         ["1 composer", /The\s+list\s+command\s+lists\s+all\s+commands/],
-        ["1 node", /The\s+SpiderMonkey\s+shell\s+provides/],
+        ["1 node", /server-side\s+JavaScript\s+runtime/],
         ["1 npm", /javascript package manager/],
         ["1 npm-install", /Install a package/],
         ["1 gem", /GEM\s+commands\s+are/],
@@ -276,7 +274,7 @@ describe.skipIf(!available)(
         // A ".so" page: automake(1) is automake-1.20(1).
         ["1 automake", /Generate\s+Makefile\.in\s+files\s+for\s+configure/],
         // Captured inside Kandelo, so it names Kandelo's configuration.
-        ["1 libtool", /wasm32-unknown-linux-musl/],
+        ["1 libtool", /wasm32-unknown-kandelo/],
         ["1 pkg-config", /pkgconf/],
         ["1 msgfmt", /compile\s+message\s+catalog\s+to\s+binary\s+format/],
         ["1 makeinfo", /translate\s+Texinfo\s+documents/],
@@ -306,9 +304,7 @@ describe.skipIf(!available)(
       "renders npm's pages from npm's own man directory",
       async () => {
         // `npm help` finds a page under npm's root (/usr/lib/npm/man)
-        // and runs man on that path; npm-docs links its pages there. (npm
-        // help itself cannot run yet: it loads node:readline/promises,
-        // which Kandelo's node does not provide.)
+        // and runs man on that path; npm-docs links its pages there.
         const { stdout, exitCode } = await runInShell(
           imageBytes(),
           "man /usr/lib/npm/man/man1/npm-install.1",

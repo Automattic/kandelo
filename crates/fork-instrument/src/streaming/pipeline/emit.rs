@@ -26,6 +26,21 @@ impl Reencode for Emitter<'_, '_> {
     remap!(memory_index, components.runtime);
     remap!(global_index, components.runtime);
     remap!(tag_index, components.runtime);
+    fn parse_export_section(
+        &mut self,
+        exports: &mut wasm_encoder::ExportSection,
+        section: wasmparser::ExportSectionReader<'_>,
+    ) -> Result<(), Error<Self::Error>> {
+        let combined = self.components.runtime.combined().is_some();
+        for export in section {
+            let export = export?;
+            // This pass consumes the provider's private link symbols.
+            if !(combined && export.name.starts_with(super::super::combined::PREFIX)) {
+                self.parse_export(exports, export)?;
+            }
+        }
+        Ok(())
+    }
 }
 impl FunctionTransform for Emitter<'_, '_> {
     fn place_function(&mut self, code_relative_body_start: u64) -> Result<()> {
@@ -50,6 +65,16 @@ impl FunctionTransform for Emitter<'_, '_> {
         Some(self.ir)
     }
     fn transform_ir(&mut self, source: &FunctionIr<'_>, limit: usize) -> Result<Function> {
+        if let Some(combined) = self.components.runtime.combined() {
+            // The provider's unwind and rewind placeholders become calls to
+            // the local controls.
+            let output = source.function;
+            if let Some((target, params)) = combined.alias(output) {
+                return Ok(super::super::combined::CombinedRuntime::emit_alias(
+                    target, params,
+                ));
+            }
+        }
         let components = &mut self.components;
         components.activations.emit_function(
             self.scan,
@@ -59,6 +84,7 @@ impl FunctionTransform for Emitter<'_, '_> {
                 plan: &components.gc_plan,
                 constructors: &components.constructors,
                 state: &components.state.rewrites,
+                guards: None,
                 debug: self.debug.as_mut(),
             },
             limit,
@@ -148,6 +174,8 @@ struct Sources<'a> {
     plan: &'a NativeGcPlan,
     constructors: &'a FrozenGcConstructors,
     state: &'a FrozenStateRewrites,
+    /// Set only for a body emitted without continuation code.
+    guards: Option<GuardPlan>,
     debug: Option<&'a mut crate::debug_info::Recorder>,
 }
 impl Reencode for Sources<'_> {
@@ -162,6 +190,9 @@ impl Reencode for Sources<'_> {
     remap!(element_index, runtime);
 }
 impl NativeSourceHooks for Sources<'_> {
+    fn begin_plain_function(&mut self, body: &FunctionIr<'_>) {
+        self.guards = Some(self.state.plan_guards(body));
+    }
     fn record_source_range(
         &mut self,
         source: &SourceInstruction<'_>,
@@ -187,9 +218,13 @@ impl NativeSourceHooks for Sources<'_> {
             Some(helper) => Instruction::Call(helper),
             None => instruction,
         };
-        let range = self
-            .state
-            .emit_source_range(source, instruction, output, limit)?;
+        let range = self.state.emit_planned_source_range(
+            source,
+            instruction,
+            output,
+            limit,
+            self.guards.as_ref(),
+        )?;
         self.record_source_range(source, range.start, range.end)
     }
 }

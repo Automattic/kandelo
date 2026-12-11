@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>nginx on kandelo</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 600px; margin: 2rem auto; padding: 0 1rem; }
+    h1 { color: #333; }
+    .info { background: #f0f0f0; padding: 1rem; border-radius: 4px; margin: 1rem 0; }
+  </style>
+</head>
+<body>
+  <h1>Hello from nginx on WebAssembly!</h1>
+  <div class="info">
+    <p>This page is served by <strong>nginx</strong> running inside a
+    POSIX kernel compiled to WebAssembly. The kernel was booted with
+    <code>/sbin/dinit</code> as the first user process, which read
+    <code>/etc/dinit.d/nginx</code> and brought the service up.</p>
+    <p>Request flow: browser fetch → service worker → main thread →
+    TCP connection injected into the kernel → nginx (Wasm) → response
+    flows back through the same pipe.</p>
+  </div>
+</body>
+</html>
