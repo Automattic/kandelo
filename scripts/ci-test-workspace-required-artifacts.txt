@@ -1,0 +1,16 @@
+local-binaries/kernel.wasm
+local-binaries/test-fixtures/wasm32/kms-cursor.wasm
+local-binaries/test-fixtures/wasm32/host-tcp-service-client.wasm
+local-binaries/test-fixtures/wasm32/fork-memory-clone.wasm
+host/wasm/rootfs.kandelo-disk
+examples/gencat.wasm
+examples/pthread_channel_reuse_test.wasm
+examples/wait_lifecycle_test.wasm
+examples/orphan_reparent_test.wasm
+benchmarks/wasm/pipe-throughput.wasm
+benchmarks/wasm/file-throughput.wasm
+benchmarks/wasm/syscall-latency.wasm
+benchmarks/wasm/fork-bench.wasm
+benchmarks/wasm/clone-bench.wasm
+benchmarks/wasm/spawn-bench.wasm
+benchmarks/wasm/hello.wasm
