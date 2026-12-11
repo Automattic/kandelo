@@ -164,6 +164,57 @@ export function preparePhpTestFixtures(
     if (updated !== source) writeFileSync(tcpNodelayFixture, updated, "utf8");
   }
 
+  // Exercise real TCP half-closes over loopback, including ENOTCONN on
+  // a brand-new socket. The original public HTTP endpoint did not provide
+  // a transport-independent way to test shutdown.
+  const shutdownFixture = join(sourceRoot, "ext/sockets/tests/socket_shutdown.phpt");
+  if (existsSync(shutdownFixture)) {
+    const source = readFileSync(shutdownFixture, "utf8");
+    const updated = source
+      .replace(
+        /--FILE--\n<\?php\n\$host = "yahoo\.com";[\s\S]*?(?=^--EXPECTF--$)/m,
+        `--FILE--
+<?php
+$listener = socket_create(AF_INET, SOCK_STREAM, SOL_TCP);
+socket_bind($listener, "127.0.0.1", 0);
+socket_listen($listener);
+socket_getsockname($listener, $host, $port);
+
+foreach ([SHUT_RD, SHUT_WR, SHUT_RDWR] as $how) {
+    $client = socket_create(AF_INET, SOCK_STREAM, SOL_TCP);
+    socket_connect($client, $host, $port);
+    $peer = socket_accept($listener);
+    var_dump(socket_shutdown($client, $how));
+    socket_close($client);
+    socket_close($peer);
+}
+
+$client = socket_create(AF_INET, SOCK_STREAM, SOL_TCP);
+var_dump(socket_shutdown($client, SHUT_RD));
+var_dump(socket_last_error($client) === SOCKET_ENOTCONN);
+socket_connect($client, $host, $port);
+$peer = socket_accept($listener);
+try {
+    socket_shutdown($client, -1);
+} catch (ValueError $error) {
+    echo $error->getMessage(), PHP_EOL;
+}
+socket_close($client);
+socket_close($peer);
+socket_close($listener);
+?>
+`,
+      );
+    if (updated !== source) {
+      writeFileSync(shutdownFixture, updated
+        .replace('if (getenv("SKIP_ONLINE_TESTS")) die("skip online test");\n\n', "")
+        .replace(
+          "bool(false)\n\nmust be one of SHUT_RD, SHUT_WR or SHUT_RDWR",
+          "bool(false)\nbool(true)\nsocket_shutdown(): Argument #2 ($mode) must be one of SHUT_RD, SHUT_WR or SHUT_RDWR",
+        ), "utf8");
+    }
+  }
+
   // PostgreSQL supplies the PDO::PGSQL_TRANSACTION_* constants. Declare
   // the driver so the full PHPT inventory can check whether it is available.
   const pdoPgsqlFixture = join(sourceRoot, "ext/pdo_pgsql/tests/transations_deprecations.phpt");

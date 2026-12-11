@@ -14343,6 +14343,7 @@ pub fn sys_shutdown(
     fd: i32,
     how: u32,
 ) -> Result<(), Errno> {
+    use crate::socket::{SocketDomain, SocketState, SocketType};
     use wasm_posix_shared::socket::*;
 
     if is_netlink_socket(proc, fd) {
@@ -14361,6 +14362,12 @@ pub fn sys_shutdown(
     }
     let host_shutdown = {
         let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
+        if sock.sock_type == SocketType::Stream
+            && matches!(sock.domain, SocketDomain::Inet | SocketDomain::Inet6)
+            && matches!(sock.state, SocketState::Unbound | SocketState::Bound)
+        {
+            return Err(Errno::ENOTCONN);
+        }
         let changes_read = matches!(how, SHUT_RD | SHUT_RDWR) && !sock.shut_rd;
         let changes_write = matches!(how, SHUT_WR | SHUT_RDWR) && !sock.shut_wr;
         sock.host_net_handle.filter(|_| changes_read || changes_write)
@@ -14376,8 +14383,7 @@ pub fn sys_shutdown(
     // refusal; only normal close uses TCP's orderly orphaned-receive state.
     let (send_idx, recv_idx, datagram_send_state_changed) = {
         let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
-        let is_unix_dgram = sock.domain == crate::socket::SocketDomain::Unix
-            && sock.sock_type == crate::socket::SocketType::Dgram;
+        let is_unix_dgram = sock.domain == SocketDomain::Unix && sock.sock_type == SocketType::Dgram;
         let was_shut_rd = sock.shut_rd;
         let was_shut_wr = sock.shut_wr;
         if is_unix_dgram && matches!(how, SHUT_RD | SHUT_RDWR) {
@@ -36256,6 +36262,35 @@ pub(crate) mod tests {
             sys_socketpair(&mut proc, &mut host, u32::MAX, SOCK_STREAM, 0),
             Err(Errno::EAFNOSUPPORT),
         );
+    }
+
+    #[test]
+    fn unconnected_inet_stream_shutdown_has_no_effect() {
+        use wasm_posix_shared::socket::*;
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let mut v4 = [0; 16];
+        write_sockaddr_in(&mut v4, [127, 0, 0, 1], 0);
+        let mut v6 = [0; 28];
+        let mut v6_loopback = [0; 16];
+        v6_loopback[15] = 1;
+        write_sockaddr_in6(&mut v6, v6_loopback, 0);
+        for (domain, bind_address) in [
+            (AF_INET, v4.as_slice()),
+            (AF_INET6, v6.as_slice()),
+        ] {
+            let fd = sys_socket(&mut proc, &mut host, domain, SOCK_STREAM, 0).unwrap();
+            assert_eq!(sys_shutdown(&mut proc, &mut host, fd, SHUT_RD), Err(Errno::ENOTCONN));
+            sys_bind(&mut proc, &mut host, fd, bind_address).unwrap();
+            assert_eq!(sys_shutdown(&mut proc, &mut host, fd, SHUT_RDWR), Err(Errno::ENOTCONN));
+            let entry = proc.fd_table.get(fd).unwrap();
+            let ofd = proc.ofd_table.get(entry.ofd_ref.0).unwrap();
+            let socket = proc.sockets.get((-(ofd.host_handle + 1)) as usize).unwrap();
+            assert!(!socket.shut_rd && !socket.shut_wr);
+            drop(socket);
+            sys_close(&mut proc, &mut host, fd).unwrap();
+        }
+        assert!(host.net_shutdown_calls.is_empty());
     }
 
     #[test]
