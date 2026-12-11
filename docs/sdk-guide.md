@@ -1958,6 +1958,19 @@ ran it waits for it, as a guest tool would write them. The promise holds as
 long as no guest process appends to a file a delegated tool is writing at
 the same time, which a guest tool writing that file would make a race too.
 
+A guest's `chmod`, and the mode of each file it creates, normally stay in
+the kernel's memory: the native files stay owner-only and their modes never
+change. `nativePermissions` also writes the guest's permission bits to the
+native files, for a directory that outlives the kernel, such as the [CI
+base image](ci-base-image.md)'s `/usr/local`, which becomes the next image
+layer. Only the read, write and execute bits pass: the guest still sees
+the mount's `uid` and `gid` as every file's owner, the native owner keeps
+read and write access (and search on directories), and set-id and sticky
+bits stay guest-only. Leave it off for a directory that is yours, such as
+a checkout: with it, guest code can make a file it writes there executable
+on the host (a Git hook, a script on your `PATH`), or make your existing
+files readable or writable by other users.
+
 The [guest build runner](package-management.md#building-inside-kandelo)
 turns it on with `kandelo_guest_build --delegate-sdk-tools`, which builds
 the checkout's native driver if needed, lists every SDK driver program, and
