@@ -232,11 +232,18 @@ export class HostFileSystem implements FileSystemBackend {
    * back to a mount-relative path before continuing. This preserves readlink(2)
    * output while allowing stat/open/chmod to follow absolute in-guest links.
    */
-  private safePath(relative: string, followFinal = true): string {
+  private safePath(relative: string, followFinal?: boolean): string;
+  private safePath(relative: string, followFinal: boolean, readStats: true): fs.BigIntStats;
+  private safePath(
+    relative: string,
+    followFinal = true,
+    readStats = false,
+  ): string | fs.BigIntStats {
     const hadTrailingSlash = relative.length > 1 && /\/+$/.test(relative);
     let current = this.rootPath;
     let pending = this.pathParts(relative);
     let symlinkDepth = 0;
+    let finalStat: fs.BigIntStats | undefined;
     // The mount-relative path of `current` while it is still one the walk
     // may record: every component a directory, none `..` or a symlink.
     let walked: string | null = this.reuseWalkedPrefix(pending);
@@ -265,7 +272,7 @@ export class HostFileSystem implements FileSystemBackend {
       try {
         lst = fs.lstatSync(candidate, { bigint: true });
       } catch (err: any) {
-        if (isFinal && err?.code === "ENOENT") {
+        if (!readStats && isFinal && err?.code === "ENOENT") {
           current = candidate;
           break;
         }
@@ -300,6 +307,7 @@ export class HostFileSystem implements FileSystemBackend {
       // re-examine each component of the whole host path for every
       // component of the guest path.
       current = candidate;
+      if (isFinal) finalStat = lst;
       if (walked !== null && lst.isDirectory()) {
         walked = walked === "" ? part : `${walked}/${part}`;
         this.recordWalkedDirectory(walked, lst);
@@ -318,7 +326,14 @@ export class HostFileSystem implements FileSystemBackend {
       current += nodePath.sep;
     }
     this.assertWithinRoot(current);
-    return current;
+    if (!readStats) return current;
+    // The last component was already inspected by this walk. Let the native
+    // call handle a trailing slash on a non-directory and paths ending in a
+    // walked prefix, dot, or parent component.
+    if (finalStat && (!hadTrailingSlash || finalStat.isDirectory())) return finalStat;
+    return followFinal
+      ? fs.statSync(current, { bigint: true })
+      : fs.lstatSync(current, { bigint: true });
   }
 
   /**
@@ -681,15 +696,11 @@ export class HostFileSystem implements FileSystemBackend {
   // ── Path-based operations ───────────────────────────────────
 
   stat(path: string): StatResult {
-    return this.toStatResult(
-      fs.statSync(this.safePath(path), { bigint: true }),
-    );
+    return this.toStatResult(this.safePath(path, true, true));
   }
 
   lstat(path: string): StatResult {
-    return this.toStatResult(
-      fs.lstatSync(this.safePath(path, false), { bigint: true }),
-    );
+    return this.toStatResult(this.safePath(path, false, true));
   }
 
   statfs(path: string): StatfsResult {

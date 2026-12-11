@@ -61,6 +61,21 @@ describe("HostFileSystem component-wise path resolution", () => {
     expect(existsSync(join(root, "target.txt"))).toBe(true);
   });
 
+  it("reports the walked file identity and respects final symlinks and trailing slashes", () => {
+    mkdirSync(join(root, "directory"));
+    writeFileSync(join(root, "directory", "file"), "data");
+    symlinkSync("directory/file", join(root, "file-link"));
+    symlinkSync("directory", join(root, "directory-link"));
+
+    const file = hostFs.stat("/directory/file");
+    expect(hostFs.stat("/file-link").ino).toBe(file.ino);
+    expect(hostFs.lstat("/file-link").ino).not.toBe(file.ino);
+    expect(hostFs.lstat("/directory-link/").ino).toBe(hostFs.stat("/directory").ino);
+    expect(hostFs.stat("/directory/.").ino).toBe(hostFs.stat("/directory").ino);
+    expect(() => hostFs.stat("/file-link/")).toThrow(/ENOTDIR/);
+    expect(() => hostFs.lstat("/missing")).toThrow(/ENOENT/);
+  });
+
   it("does not follow a final symlink for an exclusive create", () => {
     symlinkSync("created-through-link", join(root, "exclusive-link"));
 
