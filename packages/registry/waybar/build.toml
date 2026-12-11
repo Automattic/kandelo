@@ -10,4 +10,12 @@ inputs = [
   "scripts/run-wasm-fork-instrument.sh",
   "scripts/install-local-binary.sh",
   "scripts/wasm-artifact-guards.sh",
+  # The GL driver, the SDK sysroot's libEGL.a and libGLESv2.a
+  # (scripts/build-gl-driver.sh). It is not a global toolchain input:
+  # this package links it, so it declares it.
+  "cargo:kandelo-gl",
+  "crates/kandelo-gl/build-archive.sh",
+  "sdk/rust/wasm32-unknown-kandelo.json",
+  "scripts/build-gl-driver.sh",
+  "scripts/write-graphics-pkgconfig.sh",
 ]

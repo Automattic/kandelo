@@ -3,8 +3,8 @@ inputs = [
   "packages/registry/ffmpeg/build-ffmpeg.sh",
   "packages/registry/ffmpeg/configure-flags.sh",
   "packages/registry/ffmpeg/audit-configure.sh",
-  # The GL import check and the registry it reads (Rust GPU slice 7,
-  # ruling J6). The driver reaches the key through the SDK sysroot.
+  # The GL import check and the registry it reads. The GL driver reaches
+  # the key through sdl2, which declares its inputs.
   "scripts/check-kgpu-gl-imports.py",
   "abi/program-extensions.json",
 ]

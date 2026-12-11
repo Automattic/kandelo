@@ -995,13 +995,14 @@ from `posix_openpt`, and descriptors pass over Unix sockets with
 
 ### Sysroot platform libraries
 
-`scripts/build-musl.sh` also builds Kandelo's platform graphics libraries
-into the selected sysroot: `sysroot` for wasm32posix and `sysroot64` for
-wasm64posix. Pass `--arch wasm64posix` to select the latter; the default
-remains wasm32posix. Both widths provision libdrm through its normal
-architecture-specific package recipe. `--core-only` skips libdrm and
-libgbm when the resolver needs to check libc without recursively
-resolving libdrm. The paths below use the default sysroot:
+`scripts/build-musl.sh` also installs Kandelo's platform graphics
+libraries into the selected sysroot: `sysroot` for wasm32posix and
+`sysroot64` for wasm64posix. Pass `--arch wasm64posix` to select the
+latter; the default remains wasm32posix. Both widths provision libdrm
+through its normal architecture-specific package recipe. `--core-only`
+skips libdrm and libgbm when the resolver needs to check libc without
+recursively resolving libdrm; it still installs the GL driver. The paths
+below use the default sysroot:
 
 | Library | pkg-config name | Purpose |
 |---------|-----------------|---------|
@@ -1010,21 +1011,49 @@ resolving libdrm. The paths below use the default sysroot:
 | `sysroot/lib/libEGL.a` | `egl` | The Rust EGL 1.5 and OpenGL ES 2.0 driver (`crates/kandelo-gl`) |
 | `sysroot/lib/libGLESv2.a` | `glesv2` | The same archive as `libEGL.a` |
 
-The GL libraries are part of the core wasm32 sysroot, `--core-only` and
-`--ensure` included, so a fresh worktree's sysroot links GL programs with
-no further step (since the Rust GPU switch, ruling F16). `build-musl.sh` builds
-the driver once with `crates/kandelo-gl/build-archive.sh` and installs it
-under both names: a program's ordinary `-lEGL -lGLESv2` (from `egl.pc`
-and `glesv2.pc`) takes every member from one copy, because wasm-ld keeps
-the first archive that names a symbol. The core sysroot's freshness key
-(`scripts/musl-input-hash.mjs`) covers the driver's Cargo closure through
-`cargo xtask workspace-closure-sha --crates kandelo-gl --recipe
-crates/kandelo-gl/build-archive.sh`, and its output receipt records both
-archives and both `.pc` files. Package cache keys cover the same closure
-through the `cargo:kandelo-gl` global toolchain input
-(`tools/xtask/src/build_deps.rs`). The driver is wasm32 only: `sysroot64`
-has no GL archive, and a wasm64 `-lEGL` fails to link ("unable to find
-library -lEGL"). `scripts/test-sysroot-gl.sh` checks these properties.
+The GL libraries are installed with every wasm32 sysroot, `--core-only`
+and `--ensure` included, so a fresh worktree's sysroot links GL programs
+with no further step and a program needs no package dependency for them.
+`scripts/build-gl-driver.sh` builds the driver with
+`crates/kandelo-gl/build-archive.sh` and installs it under both names: a
+program's ordinary `-lEGL -lGLESv2` (from `egl.pc` and `glesv2.pc`) takes
+every member from one copy, because wasm-ld keeps the first archive that
+names a symbol.
+
+The driver is a sysroot layer of its own, not part of the musl core. Its
+freshness stamp, `sysroot/.kandelo-gl.input-hash`, covers the driver's
+Cargo closure through `cargo xtask workspace-closure-sha --crates
+kandelo-gl --recipe crates/kandelo-gl/build-archive.sh`, the installer,
+the target spec, the pkg-config writer and the Khronos headers the recipe
+checks the archive against. A driver edit therefore rebuilds only this
+layer, never libc, and the driver is not a global package toolchain input.
+A package that links the driver, or whose library adds `-lEGL -lGLESv2` to
+its consumers' links, declares the driver's inputs in its `build.toml`:
+
+```toml
+inputs = [
+  # ...
+  "cargo:kandelo-gl",
+  "crates/kandelo-gl/build-archive.sh",
+  "sdk/rust/wasm32-unknown-kandelo.json",
+  "scripts/build-gl-driver.sh",
+  "scripts/write-graphics-pkgconfig.sh",
+]
+```
+
+Package keys fold their dependencies' keys, so a consumer of `sdl2` or
+`wlroots`, which declare these inputs, is re-keyed through that dependency
+and need not repeat them. The packages that ship the sysroot,
+`kandelo-sdk` and `kandelo-sdk-browser-bundle`, declare them too. A driver
+edit re-keys these packages and their dependents and no others. The
+resolver refuses a program output that imports `kandelo.kgpu.v2`, the
+driver's one host import, unless its package or a package it depends on
+declares `cargo:kandelo-gl`: without the declaration a driver change would
+leave the program's cached build current with the old driver linked in.
+
+The driver is wasm32 only: `sysroot64` has no GL archive, and a wasm64
+`-lEGL` fails to link ("unable to find library -lEGL").
+`scripts/test-sysroot-gl.sh` checks these properties.
 
 The driver is the only GL in the SDK: the Rust GPU switch deleted the C
 `libEGL` and `libGLESv2` stubs. It serves only memory-group processes, so

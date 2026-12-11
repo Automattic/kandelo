@@ -7715,12 +7715,25 @@ pub(crate) const GLOBAL_PACKAGE_TOOLCHAIN_INPUTS: &[&str] = &[
     "cargo:kandelo-cc",
     "scripts/build-kandelo-cc.sh",
     "scripts/calltypes-plugin.sh",
-    // The sysroot's libEGL.a and libGLESv2.a are the Rust GL driver, built
-    // by build-musl.sh (step 9b) from its Cargo closure with its recipe and
-    // target spec, with egl.pc and glesv2.pc beside them (ruling F16).
+    // The sysroot's GL driver (libEGL.a, libGLESv2.a) is not here: only the
+    // packages that link it declare GL_DRIVER_BUILD_INPUTS, so a driver edit
+    // re-keys those packages and their dependents, not every SDK package.
+];
+
+/// The build inputs of the SDK sysroot's GL driver, `libEGL.a` and
+/// `libGLESv2.a` with `egl.pc` and `glesv2.pc`: the driver's Cargo closure,
+/// its recipe and target spec, and the script that installs it as a
+/// separately stamped sysroot layer. A package whose own link names
+/// `-lEGL`/`-lGLESv2`, or whose library injects them into its consumers'
+/// links, declares all of them in its `build.toml` inputs; a consumer
+/// inherits them through that dependency's key. The packages that ship the
+/// sysroot declare them too. `validate_gl_driver_declaration` refuses a
+/// program that links the driver without them.
+const GL_DRIVER_BUILD_INPUTS: &[&str] = &[
     "cargo:kandelo-gl",
     "crates/kandelo-gl/build-archive.sh",
     "sdk/rust/wasm32-unknown-kandelo.json",
+    "scripts/build-gl-driver.sh",
     "scripts/write-graphics-pkgconfig.sh",
 ];
 
@@ -16562,19 +16575,131 @@ fn wasm_artifact_policy_failures_with_extensions(
     failures
 }
 
+#[cfg(test)]
 fn validate_wasm_artifact_policy(
     path: &Path,
     fork_instrumentation: ForkInstrumentationPolicy,
     required_exports: &[&str],
 ) -> Result<(), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    wasm_artifact_policy_result(path, &bytes, fork_instrumentation, required_exports)
+}
+
+fn wasm_artifact_policy_result(
+    path: &Path,
+    bytes: &[u8],
+    fork_instrumentation: ForkInstrumentationPolicy,
+    required_exports: &[&str],
+) -> Result<(), String> {
     let failures =
-        wasm_artifact_policy_failures_for(&bytes, fork_instrumentation, required_exports);
+        wasm_artifact_policy_failures_for(bytes, fork_instrumentation, required_exports);
     if failures.is_empty() {
         Ok(())
     } else {
         Err(format!("{}: {}", path.display(), failures.join("; ")))
     }
+}
+
+/// Validate one declared program output, built or admitted from the cache:
+/// the wasm artifact policy, and the GL driver declaration its imports
+/// require. The file is read once for both.
+fn validate_program_output_wasm(
+    target: &DepsManifest,
+    out: &crate::pkg_manifest::ProgramOutput,
+    path: &Path,
+) -> Result<(), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    validate_gl_driver_declaration(target, path, &bytes)?;
+    wasm_artifact_policy_result(
+        path,
+        &bytes,
+        out.fork_instrumentation,
+        required_exports_for_program_output(target, out),
+    )
+}
+
+/// Whether a linked module imports the kgpu interface, which a program
+/// reaches only by linking the GL driver (the driver's one host import is
+/// `kandelo.kgpu.v2.__kandelo_kgpu_v2`). Anything that is not a module,
+/// such as a derived ZIP output, imports nothing. A module that does not
+/// parse answers false here; the artifact policy reports it.
+fn wasm_imports_gl_driver(bytes: &[u8]) -> bool {
+    use wasmparser::{Parser, Payload};
+    if !is_wasm_bytes(bytes) {
+        return false;
+    }
+    for payload in Parser::new(0).parse_all(bytes) {
+        match payload {
+            Ok(Payload::ImportSection(section)) => {
+                return section.into_imports().any(|import| {
+                    import.is_ok_and(|import| {
+                        import.module == wasm_posix_shared::program_extensions::kgpu_v2::MODULE
+                    })
+                });
+            }
+            // Only the type section and custom sections may precede the
+            // import section, so any other section means there is none.
+            Ok(Payload::Version { .. } | Payload::TypeSection(_) | Payload::CustomSection(_)) => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// A program that links the GL driver must have the driver's sources in its
+/// cache key. They are not global toolchain inputs, so the package, or a
+/// package it depends on, must declare them; otherwise a driver edit would
+/// leave the program's cached build, and its old driver, current.
+fn validate_gl_driver_declaration(
+    target: &DepsManifest,
+    wasm: &Path,
+    bytes: &[u8],
+) -> Result<(), String> {
+    if !wasm_imports_gl_driver(bytes) {
+        return Ok(());
+    }
+    // Dependencies are looked up the way the cache key looks them up; only
+    // a program that links the driver pays for the walk.
+    gl_driver_declaration_check(target, &Registry::from_env(&repo_root()), wasm)
+}
+
+fn gl_driver_declaration_check(
+    target: &DepsManifest,
+    registry: &Registry,
+    wasm: &Path,
+) -> Result<(), String> {
+    let closure = GL_DRIVER_BUILD_INPUTS[0];
+    let declares = |dir: &Path| -> Result<bool, String> {
+        if !dir.join("build.toml").is_file() {
+            return Ok(false);
+        }
+        Ok(BuildToml::load(dir)?.inputs.iter().any(|input| input.trim() == closure))
+    };
+    if declares(&target.dir)? {
+        return Ok(());
+    }
+    let mut seen = BTreeSet::from([target.name.clone()]);
+    let mut pending: Vec<String> = target.depends_on.iter().map(|dep| dep.name.clone()).collect();
+    while let Some(name) = pending.pop() {
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        let dependency = registry.load(&name)?;
+        if declares(&dependency.dir)? {
+            return Ok(());
+        }
+        pending.extend(dependency.depends_on.iter().map(|dep| dep.name.clone()));
+    }
+    Err(format!(
+        "{}: {} imports {} (it links the SDK sysroot's GL driver, libEGL.a and \
+         libGLESv2.a), but neither the package nor a package it depends on declares \
+         `{closure}` in build.toml inputs, so a driver change would not rebuild it. \
+         Add the GL driver inputs to its build.toml inputs: {}",
+        target.spec(),
+        wasm.display(),
+        wasm_posix_shared::program_extensions::kgpu_v2::MODULE,
+        GL_DRIVER_BUILD_INPUTS.join(", "),
+    ))
 }
 
 fn required_exports_for_program_output(
@@ -17663,11 +17788,7 @@ pub(crate) fn validate_cache_artifacts(target: &DepsManifest, dir: &Path) -> Res
                     "missing from cache entry",
                     true,
                 )?;
-                validate_wasm_artifact_policy(
-                    &path,
-                    out.fork_instrumentation,
-                    required_exports_for_program_output(target, out),
-                )?;
+                validate_program_output_wasm(target, out, &path)?;
                 shared_memory_outputs::validate(target, out, dir)?;
                 shared_memory_side_modules::validate(target, out, dir)?;
                 if let Some(original) = &out.original_wasm {
@@ -17810,11 +17931,7 @@ fn validate_outputs(target: &DepsManifest, out_dir: &Path) -> Result<(), String>
                     "not produced by build script",
                     true,
                 )?;
-                validate_wasm_artifact_policy(
-                    &p,
-                    out.fork_instrumentation,
-                    required_exports_for_program_output(target, out),
-                )?;
+                validate_program_output_wasm(target, out, &p)?;
                 shared_memory_outputs::validate(target, out, out_dir)?;
                 shared_memory_side_modules::validate(target, out, out_dir)?;
             }
@@ -35305,34 +35422,150 @@ libs = ["lib/libF3b.a"]
     }
 
     #[test]
-    fn sysroot_inputs_cover_kandelo_gl_closure() {
-        // Rust GPU slice 8, ruling F16: the SDK sysroot's libEGL.a and
-        // libGLESv2.a are the Rust driver (crates/kandelo-gl), so the
-        // driver's whole Cargo closure is a sysroot input. An edit to a
-        // crate the driver depends on (here the GLSL front end) moves the
-        // sysroot's input digest and re-keys every SDK package, whether or
-        // not it names -lEGL: a stale archive served from the cache would
-        // bring an old driver back. Measured on the global toolchain digest
-        // every SDK package key folds in (uncached: the resolver memoizes
-        // it per process, so a package key cannot move inside one test);
-        // nothing is built.
-        assert!(GLOBAL_PACKAGE_TOOLCHAIN_INPUTS.contains(&"cargo:kandelo-gl"));
-        let tmp = checkout_copy_for_key_measurement("s8-sysroot-gl-closure");
-        let _repo_root = crate::install_repo_root_override(tmp.clone()).unwrap();
-        // Uncached on purpose: global_package_toolchain_digests memoizes per root.
-        let sysroot_digest = |root: &Path| -> Vec<(String, [u8; 32])> {
-            global_package_build_input_digests_for(root, GLOBAL_PACKAGE_TOOLCHAIN_INPUTS).unwrap()
-                .into_iter().map(|d| (d.label, d.digest)).collect()
-        };
-        let mut digest = sysroot_digest(&tmp);
-        for path in ["crates/kandelo-glsl/src/lib.rs", "crates/kandelo-gl/build-archive.sh"] {
-            append_to(&tmp.join(path), "\n");
-            let digest_after = sysroot_digest(&tmp);
-            assert_ne!(digest, digest_after, "the sysroot's input digest did not move on {path}");
-            digest = digest_after;
+    fn gl_driver_edit_rekeys_only_packages_that_declare_it() {
+        // The SDK sysroot's libEGL.a and libGLESv2.a are the Rust driver
+        // (crates/kandelo-gl), installed as a separately stamped sysroot
+        // layer. Its Cargo closure is not a global toolchain input: sdl2,
+        // whose pkg-config injects -lEGL -lGLESv2 into its consumers' links,
+        // declares it, and ffmpeg inherits it through sdl2's key. zlib links
+        // no GL and keeps its key. Nothing is built.
+        for input in GL_DRIVER_BUILD_INPUTS {
+            assert!(!GLOBAL_PACKAGE_TOOLCHAIN_INPUTS.contains(input), "{input} is a global input");
         }
+        let tmp = checkout_copy_for_key_measurement("gl-driver-keying");
+        let _repo_root = crate::install_repo_root_override(tmp.clone()).unwrap();
+        let registry = Registry { roots: vec![tmp.join("packages/registry")] };
+        let key = |name: &str| {
+            compute_cache_key_sha_for_package(
+                &tmp.join("packages/registry").join(name),
+                &registry,
+                TargetArch::Wasm32,
+                wasm_posix_shared::ABI_VERSION,
+            )
+            .unwrap_or_else(|error| panic!("{name} key: {error}"))
+        };
+        // Uncached on purpose: global_package_toolchain_digests memoizes per
+        // root, so a package key alone could not show the global digest move.
+        let global = |root: &Path| global_package_build_input_digests_for(root, GLOBAL_PACKAGE_TOOLCHAIN_INPUTS)
+            .unwrap().into_iter().map(|d| (d.label, d.digest)).collect::<Vec<_>>();
+        let packages = ["zlib", "sdl2", "ffmpeg"];
+        let before: Vec<String> = packages.iter().map(|name| key(name)).collect();
+        let global_before = global(&tmp);
+        // A crate the driver depends on: the GLSL front end.
+        append_to(&tmp.join("crates/kandelo-glsl/src/lib.rs"), "\n");
+        let after: Vec<String> = packages.iter().map(|name| key(name)).collect();
+        assert_eq!(global_before, global(&tmp), "a driver edit moved the global toolchain digest");
+        assert_eq!(before[0], after[0], "a driver edit re-keyed zlib, which links no GL");
+        assert_ne!(before[1], after[1], "a driver edit left sdl2's key unchanged");
+        assert_ne!(before[2], after[2], "a driver edit left ffmpeg's key unchanged");
         drop(_repo_root);
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn registry_gl_driver_declarations_name_every_gl_input() {
+        // A package that declares the driver's closure declares the whole
+        // input set, so its key also moves on the recipe, the target spec
+        // and the installer.
+        let registry = repo_root().join("packages/registry");
+        let mut declarers = Vec::new();
+        for entry in fs::read_dir(&registry).unwrap() {
+            let dir = entry.unwrap().path();
+            if !dir.join("build.toml").is_file() {
+                continue;
+            }
+            let inputs = BuildToml::load(&dir).unwrap().inputs;
+            if !inputs.iter().any(|input| input == GL_DRIVER_BUILD_INPUTS[0]) {
+                continue;
+            }
+            for required in GL_DRIVER_BUILD_INPUTS {
+                assert!(
+                    inputs.iter().any(|input| input == required),
+                    "{} declares {} but not {required}",
+                    dir.display(),
+                    GL_DRIVER_BUILD_INPUTS[0],
+                );
+            }
+            declarers.push(dir.file_name().unwrap().to_string_lossy().into_owned());
+        }
+        for expected in ["sdl2", "wlroots", "kandelo-sdk", "kandelo-sdk-browser-bundle"] {
+            assert!(declarers.iter().any(|name| name == expected), "{expected} must declare the GL inputs");
+        }
+    }
+
+    /// A module importing `kandelo.kgpu.v2.__kandelo_kgpu_v2`, as every
+    /// program linking the GL driver does.
+    fn wasm_importing_kgpu_v2() -> Vec<u8> {
+        let mut bytes = b"\0asm\x01\0\0\0".to_vec();
+        bytes.extend(wasm_section(1, vec![0x01, 0x60, 0x03, 0x7f, 0x7f, 0x7f, 0x01, 0x7f]));
+        let mut imports = vec![0x01];
+        imports.extend(wasm_name(wasm_posix_shared::program_extensions::kgpu_v2::MODULE));
+        imports.extend(wasm_name("__kandelo_kgpu_v2"));
+        imports.push(0x00); // func import
+        imports.push(0x00); // type index
+        bytes.extend(wasm_section(2, imports));
+        bytes
+    }
+
+    fn write_gl_fixture_package(root: &Path, name: &str, kind: &str, depends_on: &[&str], inputs: &[&str]) {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let depends = depends_on.iter().map(|dep| format!("\"{dep}@1.0.0\"")).collect::<Vec<_>>().join(", ");
+        let outputs = if kind == "program" {
+            format!("[[outputs]]\nname = \"{name}\"\nwasm = \"{name}.wasm\"\n")
+        } else {
+            "[outputs]\nlibs = [\"lib/out.a\"]\n".to_string()
+        };
+        fs::write(dir.join("package.toml"), format!(
+            "kind = \"{kind}\"\nname = \"{name}\"\nversion = \"1.0.0\"\ndepends_on = [{depends}]\n\
+             [source]\nurl = \"https://example.test/{name}.tar.gz\"\nsha256 = \"{:0>64}\"\n\
+             [license]\nspdx = \"TestLicense\"\n{outputs}", "",
+        )).unwrap();
+        let inputs = inputs.iter().map(|input| format!("\"{input}\"")).collect::<Vec<_>>().join(", ");
+        fs::write(dir.join("build.toml"), format!(
+            "script_path = \"packages/registry/{name}/build.sh\"\ninputs = [{inputs}]\n\
+             repo_url = \"https://example.test/repo.git\"\ncommit = \"UNPUBLISHED\"\n",
+        )).unwrap();
+    }
+
+    #[test]
+    fn a_program_linking_the_gl_driver_must_declare_its_inputs() {
+        assert!(wasm_imports_gl_driver(&wasm_importing_kgpu_v2()));
+        assert!(!wasm_imports_gl_driver(&wasm_importing_kernel_fork(&[])));
+        assert!(!wasm_imports_gl_driver(b"PK\x03\x04 not a module"));
+
+        let root = tempdir("gl-driver-declaration");
+        write_gl_fixture_package(&root, "gl-library", "library", &[], GL_DRIVER_BUILD_INPUTS);
+        write_gl_fixture_package(&root, "between", "library", &["gl-library"], &[]);
+        write_gl_fixture_package(&root, "plain-library", "library", &[], &[]);
+        write_gl_fixture_package(&root, "undeclared", "program", &["plain-library"], &[]);
+        write_gl_fixture_package(&root, "declared", "program", &[], GL_DRIVER_BUILD_INPUTS);
+        write_gl_fixture_package(&root, "inherited", "program", &["plain-library", "between"], &[]);
+        write_gl_fixture_package(&root, "lone", "program", &[], &[]);
+        let registry = Registry { roots: vec![root.clone()] };
+        let wasm = Path::new("out/program.wasm");
+
+        let error = gl_driver_declaration_check(&registry.load("undeclared").unwrap(), &registry, wasm)
+            .unwrap_err();
+        assert!(error.contains("kandelo.kgpu.v2"), "{error}");
+        for input in GL_DRIVER_BUILD_INPUTS {
+            assert!(error.contains(input), "the error must name {input}: {error}");
+        }
+        gl_driver_declaration_check(&registry.load("declared").unwrap(), &registry, wasm).unwrap();
+        // Declared two dependency edges away.
+        gl_driver_declaration_check(&registry.load("inherited").unwrap(), &registry, wasm).unwrap();
+
+        // Built outputs and cache entries are both checked. (Without
+        // dependencies, so the walk needs no registry beyond the package.)
+        let out = root.join("lone-out");
+        fs::create_dir_all(&out).unwrap();
+        fs::write(out.join("lone.wasm"), wasm_importing_kgpu_v2()).unwrap();
+        let lone = registry.load("lone").unwrap();
+        let error = validate_outputs(&lone, &out).unwrap_err();
+        assert!(error.contains(GL_DRIVER_BUILD_INPUTS[0]), "{error}");
+        let error = validate_cache_artifacts(&lone, &out).unwrap_err();
+        assert!(error.contains(GL_DRIVER_BUILD_INPUTS[0]), "{error}");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -35357,7 +35590,7 @@ libs = ["lib/libF3b.a"]
         let stamp = |root: &Path| {
             crate::cargo_closure::side_module_build_key(root, &["kandelo-cc".to_string()], recipe).unwrap()
         };
-        // Uncached, as in sysroot_inputs_cover_kandelo_gl_closure.
+        // Uncached, as in gl_driver_edit_rekeys_only_packages_that_declare_it.
         let global = |root: &Path| global_package_build_input_digests_for(root, GLOBAL_PACKAGE_TOOLCHAIN_INPUTS).unwrap()
             .into_iter().map(|d| (d.label, d.digest)).collect::<Vec<_>>();
         let mut before = (stamp(&tmp), global(&tmp));

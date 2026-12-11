@@ -11,6 +11,7 @@
 /sysroot64/
 /sysroot.build-lock
 /sysroot64.build-lock
+/sysroot.gl-build-lock
 /.musl-build-*/
 /tools/bin/
 host/dist/

@@ -76,6 +76,7 @@ const SDK_FILES = [
 // staging, build-machine freshness stamps).
 const POLLUTION = [
   ".kandelo-dri-stubs.input-hash",
+  ".kandelo-gl.input-hash",
   ".kandelo-musl.input-hash",
   "include/ffi.h",
   "include/glib-2.0/glib.h",

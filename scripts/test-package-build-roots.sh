@@ -8,6 +8,7 @@ target-arch) ;; # helper-only contract; it reads no registry or sysroot state
 *)
     bash "$REPO_ROOT/scripts/test-package-source-metadata.sh"
     bash "$REPO_ROOT/scripts/test-musl-build-state.sh"
+    bash "$REPO_ROOT/scripts/test-build-gl-driver.sh"
     bash "$REPO_ROOT/scripts/test-package-import-audit-environment.sh"
     ;;
 esac
