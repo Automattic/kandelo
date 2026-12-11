@@ -6,6 +6,7 @@ inputs = [
   "packages/registry/php/patches/0001-bound-structural-comparison-on-wasm.patch",
   "packages/registry/php/patches/0002-init-accepted-socket-blocking-mode-on-wasm.patch",
   "packages/registry/php/patches/0003-preserve-signed-script-inodes.patch",
+  "packages/registry/php/patches/0004-match-linux-socket-features-to-required-headers.patch",
   "scripts/install-local-binary.sh",
   "scripts/package-build-roots.sh",
   "scripts/wasm-artifact-guards.sh",
@@ -24,5 +25,5 @@ commit      = "UNPUBLISHED"
 # move to PHP 8.5.13, whose file cache loads attributed constants on 32-bit
 # targets (22), then add the shared GD extension with PNG and JPEG support
 # (23), then retain the libc fnmatch export required by curl.so (24).
-revision = 29
+revision = 30
 publication_state = "pending"

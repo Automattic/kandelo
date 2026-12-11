@@ -220,6 +220,7 @@ echo "==> Patching PHP for Wasm..."
 patch --batch --fuzz=0 -p1 < "$SCRIPT_DIR/patches/0001-bound-structural-comparison-on-wasm.patch"
 patch --batch --fuzz=0 -p1 < "$SCRIPT_DIR/patches/0002-init-accepted-socket-blocking-mode-on-wasm.patch"
 patch --batch --fuzz=0 -p1 < "$SCRIPT_DIR/patches/0003-preserve-signed-script-inodes.patch"
+patch --batch --fuzz=0 -p1 < "$SCRIPT_DIR/patches/0004-match-linux-socket-features-to-required-headers.patch"
 
 # The upstream no-phar test fixture is a self-extracting PHP stub embedded at
 # fixed byte offsets. It masks CRC values with the literal 0xffffffff; on
@@ -848,49 +849,6 @@ new = old.replace("*linux*|*freebsd*", "*linux*|*freebsd*|wasm32*")
 if s.count(old) != 1:
     raise SystemExit("Zend timer configure patch: platform gate not found")
 p.write_text(s.replace(old, new + "# wasm-zend-max-execution-timers patch applied\n", 1))
-PY
-fi
-
-# PHP 8.5's packet-socket branches use sockaddr_ll whenever AF_PACKET is
-# defined, but only include Linux's UAPI header. Musl owns the same declaration
-# in <netpacket/packet.h>; include that available header without claiming Linux
-# target identity. Unsupported socket families still fail through socket().
-if ! grep -q "kandelo-sockets-netpacket" ext/sockets/sockets.c; then
-    python3 - <<'PY_PACKET'
-from pathlib import Path
-p = Path("ext/sockets/sockets.c")
-s = p.read_text()
-old = "#  include <linux/if_packet.h>\n# endif\n"
-new = """#  include <linux/if_packet.h>
-# elif defined(__has_include)
-#  if __has_include(<netpacket/packet.h>)
-#   include <netpacket/packet.h> /* kandelo-sockets-netpacket */
-#  endif
-# endif
-"""
-if s.count(old) != 1:
-    raise SystemExit("Sockets packet header patch: include anchor not found")
-p.write_text(s.replace(old, new, 1))
-PY_PACKET
-fi
-
-# ext/sockets gates its Linux classic-BPF socket option implementation only on
-# SO_ATTACH_REUSEPORT_CBPF. Kandelo's musl headers expose that socket option
-# number but do not provide <linux/filter.h>'s `struct sock_filter`/
-# `struct sock_fprog` definitions. Build the rest of the sockets extension and
-# omit only the BPF option arm when the platform lacks those Linux filter
-# declarations.
-if [ -f ext/sockets/sockets.c ] \
-   && ! grep -q "wasm-sockets-cbpf-guard patch applied" ext/sockets/sockets.c; then
-    python3 - <<'PY'
-from pathlib import Path
-p = Path("ext/sockets/sockets.c")
-s = p.read_text()
-s = s.replace(
-    "#ifdef SO_ATTACH_REUSEPORT_CBPF\n",
-    "#if defined(SO_ATTACH_REUSEPORT_CBPF) && defined(HAVE_LINUX_FILTER_H) /* wasm-sockets-cbpf-guard patch applied */\n",
-)
-p.write_text(s)
 PY
 fi
 
