@@ -226,6 +226,7 @@ host/test/guest-plugins.test.ts	prepared-product
 host/test/guest-program-preparation.test.ts	prepared-product
 host/test/guest-sdk-equivalence.test.ts	prepared-product
 host/test/guest-spawn-overlay-program.test.ts	prepared-product
+host/test/guest-tree-projection.test.ts	source-only
 host/test/guest-yacc-lex.test.ts	prepared-product
 host/test/harper-smoke.test.ts	prepared-product
 host/test/heap-safepoint.test.ts	prepared-product
@@ -540,6 +541,7 @@ host/test/sdl2-kmsdrm-smoke.test.ts	prepared-product
 host/test/sdl2.test.ts	prepared-product
 host/test/secure-exec-overlay.test.ts	prepared-product
 host/test/secure-exec.test.ts	prepared-product
+host/test/seed-mount-from-image.test.ts	prepared-product
 host/test/select-signal-guest.test.ts	prepared-product
 host/test/select-signal-outcome.test.ts	source-only
 host/test/sendmsg-iovec-gather.test.ts	prepared-product

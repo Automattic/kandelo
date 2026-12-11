@@ -1931,6 +1931,58 @@ delegation, when any of these is true:
 Otherwise the native driver runs the tool with every guest path replaced by
 its host path, and the guest process becomes its proxy.
 
+### Compiling against files in the image
+
+A build that compiles against software installed in the guest's own disk
+names paths there: `-I/usr/local/include`, `-L/usr/local/lib`, or
+Homebrew's `/usr/local/Cellar/<formula>/<version>/include`. Those paths are
+not on a host-backed mount, so every such run stays in the guest. Serve the
+tree from the host instead, with `seedFromImage`:
+
+```ts
+extraMounts: [
+  { mountPoint: "/usr/local", hostPath: prefix, uid: 1000, gid: 1000, seedFromImage: true },
+  { mountPoint: "/build", hostPath: workspace, uid: 1000, gid: 1000 },
+],
+```
+
+When `hostPath` does not exist, `init()` first boots the same image with
+no mounts, copies its `/usr/local` into a new directory beside `hostPath`
+and renames that directory into place. An existing `hostPath` is mounted
+as it is, so the guest's changes to the tree stay in the host directory
+from one boot to the next, and the image keeps its own copy unchanged.
+
+A host-backed mount presents every existing entry as owned by its `uid`
+and `gid`, with the native permission bits. The copy keeps only what the
+mount can present again, and `init()` fails, creating nothing, rather than
+change what the guest sees:
+
+- Every entry must be owned by the mount's `uid` and `gid`. A tree one
+  user installed, such as a Homebrew prefix, qualifies. The whole disk
+  does not: its system files belong to root and other users, and some
+  programs are set-user-ID.
+- Set-user-ID and set-group-ID bits, devices, FIFOs and sockets are
+  refused.
+- Names that differ only in case need a case-sensitive host directory.
+  The ncurses terminfo database has such names (`2621A` and `2621a`), and
+  the default macOS volume is not case-sensitive;
+  `hdiutil create -fs "Case-sensitive APFS" -type SPARSE -size 40g tree`
+  makes a volume that is.
+- It cannot be combined with a persistent image: the copy is read by a
+  second machine, which cannot share the first one's storage.
+
+Some things differ from the image: hard links become separate files,
+modification times are the time of the copy, a guest `chmod` or `chown`
+lasts until the machine stops, as on every host-backed mount, and an image
+the machine saves does not include the tree.
+
+Measured on a busy Apple Silicon Mac (December 2026), `brew test ncurses`
+compiles and links the ncurses example programs against the installed
+formula. With the build directory on a host-backed mount and delegation
+on, it took 42 minutes with `/usr/local` in the image, where 325 of 367
+compiler runs stayed in the guest, and 11 minutes with `/usr/local` seeded
+from the image, where 7 did (`--version` and similar).
+
 ### What the guest sees
 
 The guest process keeps its pid and its parent waits for it as usual. It
