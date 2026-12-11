@@ -1,0 +1,24 @@
+--- a/ext/standard/basic_functions.h
++++ b/ext/standard/basic_functions.h
+@@ -109,2 +109,3 @@
+-	zend_long unserialize_max_depth;
+-} php_basic_globals;
++	zend_long unserialize_max_depth;
++	bool page_inode_available;
++} php_basic_globals;
+--- a/ext/standard/basic_functions.c
++++ b/ext/standard/basic_functions.c
+@@ -406,1 +406,2 @@
+-	BG(page_inode) = -1;
++	BG(page_inode) = -1;
++	BG(page_inode_available) = false;
+--- a/ext/standard/pageinfo.c
++++ b/ext/standard/pageinfo.c
+@@ -61,1 +61,2 @@
+-			BG(page_inode) = pstat->st_ino;
++			BG(page_inode) = pstat->st_ino;
++			BG(page_inode_available) = true;
+@@ -139,1 +140,2 @@
+-	if (BG(page_inode) < 0) {
++	/* A valid st_ino can have its high bit set after conversion to zend_long. */
++	if (!BG(page_inode_available)) {
