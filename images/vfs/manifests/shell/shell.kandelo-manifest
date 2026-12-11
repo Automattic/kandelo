@@ -158,6 +158,30 @@ archive url=programs/ncurses/terminfo.zip base=/usr fmode_policy=preserve requir
 /usr/bin/hexdump f 0755 artifact=programs/zigcli/hexdump.wasm lazy_url=kandelo-lazy:programs/zigcli/hexdump.wasm package=zigcli id=hexdump
 /usr/bin/foot f 0755 artifact=programs/foot/foot.wasm lazy_url=kandelo-lazy:programs/foot/foot.wasm package=foot id=foot
 /usr/bin/love f 0755 artifact=programs/love/love.wasm lazy_url=kandelo-lazy:programs/love/love.wasm package=love id=love
+/usr/bin/raylib-gallery f 0755 artifact=programs/raylib/raylib-gallery.wasm lazy_url=kandelo-lazy:programs/raylib/raylib-gallery.wasm package=raylib id=raylib-gallery
+/usr/libexec/raylib/examples/core_2d_camera_platformer f 0755 artifact=programs/raylib/core_2d_camera_platformer.wasm lazy_url=kandelo-lazy:programs/raylib/core_2d_camera_platformer.wasm package=raylib id=raylib-core-2d-camera-platformer
+/usr/libexec/raylib/examples/core_3d_camera_first_person f 0755 artifact=programs/raylib/core_3d_camera_first_person.wasm lazy_url=kandelo-lazy:programs/raylib/core_3d_camera_first_person.wasm package=raylib id=raylib-core-3d-camera-first-person
+/usr/libexec/raylib/examples/core_3d_picking f 0755 artifact=programs/raylib/core_3d_picking.wasm lazy_url=kandelo-lazy:programs/raylib/core_3d_picking.wasm package=raylib id=raylib-core-3d-picking
+/usr/libexec/raylib/examples/shapes_basic_shapes f 0755 artifact=programs/raylib/shapes_basic_shapes.wasm lazy_url=kandelo-lazy:programs/raylib/shapes_basic_shapes.wasm package=raylib id=raylib-shapes-basic-shapes
+/usr/libexec/raylib/examples/shapes_bouncing_ball f 0755 artifact=programs/raylib/shapes_bouncing_ball.wasm lazy_url=kandelo-lazy:programs/raylib/shapes_bouncing_ball.wasm package=raylib id=raylib-shapes-bouncing-ball
+/usr/libexec/raylib/examples/shapes_logo_raylib_anim f 0755 artifact=programs/raylib/shapes_logo_raylib_anim.wasm lazy_url=kandelo-lazy:programs/raylib/shapes_logo_raylib_anim.wasm package=raylib id=raylib-shapes-logo-raylib-anim
+/usr/libexec/raylib/examples/textures_bunnymark f 0755 artifact=programs/raylib/textures_bunnymark.wasm lazy_url=kandelo-lazy:programs/raylib/textures_bunnymark.wasm package=raylib id=raylib-textures-bunnymark
+/usr/libexec/raylib/examples/textures_particles_blending f 0755 artifact=programs/raylib/textures_particles_blending.wasm lazy_url=kandelo-lazy:programs/raylib/textures_particles_blending.wasm package=raylib id=raylib-textures-particles-blending
+/usr/libexec/raylib/examples/text_rectangle_bounds f 0755 artifact=programs/raylib/text_rectangle_bounds.wasm lazy_url=kandelo-lazy:programs/raylib/text_rectangle_bounds.wasm package=raylib id=raylib-text-rectangle-bounds
+/usr/libexec/raylib/examples/models_animation_gpu_skinning f 0755 artifact=programs/raylib/models_animation_gpu_skinning.wasm lazy_url=kandelo-lazy:programs/raylib/models_animation_gpu_skinning.wasm package=raylib id=raylib-models-animation-gpu-skinning
+/usr/libexec/raylib/examples/models_first_person_maze f 0755 artifact=programs/raylib/models_first_person_maze.wasm lazy_url=kandelo-lazy:programs/raylib/models_first_person_maze.wasm package=raylib id=raylib-models-first-person-maze
+/usr/libexec/raylib/examples/models_heightmap_rendering f 0755 artifact=programs/raylib/models_heightmap_rendering.wasm lazy_url=kandelo-lazy:programs/raylib/models_heightmap_rendering.wasm package=raylib id=raylib-models-heightmap-rendering
+/usr/libexec/raylib/examples/models_loading f 0755 artifact=programs/raylib/models_loading.wasm lazy_url=kandelo-lazy:programs/raylib/models_loading.wasm package=raylib id=raylib-models-loading
+/usr/libexec/raylib/examples/models_loading_gltf f 0755 artifact=programs/raylib/models_loading_gltf.wasm lazy_url=kandelo-lazy:programs/raylib/models_loading_gltf.wasm package=raylib id=raylib-models-loading-gltf
+/usr/libexec/raylib/examples/models_mesh_generation f 0755 artifact=programs/raylib/models_mesh_generation.wasm lazy_url=kandelo-lazy:programs/raylib/models_mesh_generation.wasm package=raylib id=raylib-models-mesh-generation
+/usr/libexec/raylib/examples/models_skybox_rendering f 0755 artifact=programs/raylib/models_skybox_rendering.wasm lazy_url=kandelo-lazy:programs/raylib/models_skybox_rendering.wasm package=raylib id=raylib-models-skybox-rendering
+/usr/libexec/raylib/examples/models_waving_cubes f 0755 artifact=programs/raylib/models_waving_cubes.wasm lazy_url=kandelo-lazy:programs/raylib/models_waving_cubes.wasm package=raylib id=raylib-models-waving-cubes
+/usr/libexec/raylib/examples/shaders_basic_lighting f 0755 artifact=programs/raylib/shaders_basic_lighting.wasm lazy_url=kandelo-lazy:programs/raylib/shaders_basic_lighting.wasm package=raylib id=raylib-shaders-basic-lighting
+/usr/libexec/raylib/examples/shaders_fog_rendering f 0755 artifact=programs/raylib/shaders_fog_rendering.wasm lazy_url=kandelo-lazy:programs/raylib/shaders_fog_rendering.wasm package=raylib id=raylib-shaders-fog-rendering
+/usr/libexec/raylib/examples/shaders_mesh_instancing f 0755 artifact=programs/raylib/shaders_mesh_instancing.wasm lazy_url=kandelo-lazy:programs/raylib/shaders_mesh_instancing.wasm package=raylib id=raylib-shaders-mesh-instancing
+/usr/libexec/raylib/examples/shaders_rounded_rectangle f 0755 artifact=programs/raylib/shaders_rounded_rectangle.wasm lazy_url=kandelo-lazy:programs/raylib/shaders_rounded_rectangle.wasm package=raylib id=raylib-shaders-rounded-rectangle
+/usr/libexec/raylib/examples/shaders_shadowmap_rendering f 0755 artifact=programs/raylib/shaders_shadowmap_rendering.wasm lazy_url=kandelo-lazy:programs/raylib/shaders_shadowmap_rendering.wasm package=raylib id=raylib-shaders-shadowmap-rendering
+/usr/libexec/raylib/examples/shaders_vertex_displacement f 0755 artifact=programs/raylib/shaders_vertex_displacement.wasm lazy_url=kandelo-lazy:programs/raylib/shaders_vertex_displacement.wasm package=raylib id=raylib-shaders-vertex-displacement
 /usr/bin/cage f 0755 artifact=programs/cage/cage.wasm lazy_url=kandelo-lazy:programs/cage/cage.wasm package=cage id=cage
 /usr/bin/sway f 0755 artifact=programs/sway/sway.wasm lazy_url=kandelo-lazy:programs/sway/sway.wasm package=sway id=sway
 /usr/bin/swaybar f 0755 artifact=programs/sway/swaybar.wasm lazy_url=kandelo-lazy:programs/sway/swaybar.wasm package=sway id=swaybar
@@ -316,6 +340,7 @@ lazy-archive url=kandelo-lazy:programs/wasm32/harper.zip base=/usr required=bin/
 lazy-archive url=kandelo-lazy:programs/wasm32/composer.zip base=/usr required=bin/composer package=composer id=composer
 lazy-archive url=kandelo-lazy:programs/wasm32/freeciv-browser-bundle/freeciv.zip base=/usr required=bin/freeciv-play package=freeciv-browser-bundle id=freeciv
 lazy-archive url=kandelo-lazy:programs/love/share/love-examples.zip base=/usr required=share/love/examples/main.lua package=love id=love-examples
+lazy-archive url=kandelo-lazy:programs/raylib/share/raylib-examples.zip base=/usr required=share/raylib/LICENSE package=raylib id=raylib-examples
 lazy-archive url=kandelo-lazy:programs/wasm32/vim.zip base=/usr required=bin/vim package=vim-browser-bundle id=vim
 lazy-archive url=kandelo-lazy:programs/wasm32/nethack.zip base=/usr required=bin/nethack package=nethack-browser-bundle id=nethack
 lazy-archive url=kandelo-lazy:programs/wasm32/ruby.zip base=/usr required=bin/ruby package=ruby-browser-bundle id=ruby
