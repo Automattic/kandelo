@@ -36,6 +36,20 @@ snapshots remain available in Git history. Selected
 [SQLite full-run failure analyses](history/sqlite-full-run-failures.md)
 are retained with their historical scope and source records.
 
+## Nginx upstream tests
+
+Run `scripts/dev-shell.sh bash scripts/run-nginx-tests.sh` for the
+maintained smoke cases, or add `--all` to run the complete checkout in
+`/tmp/nginx-tests`. The runner needs the built Kandelo kernel, rootfs,
+and Nginx package. It resolves the guest Perl package and stages its
+standard library once for the run.
+
+Each upstream Perl test runs in a fresh guest. Its Nginx process and
+any TCP or UDP helpers share that guest's loopback network and can use
+guest-owned temporary files. The native `prove` process reads the
+guest's TAP and records the result. Set `TEST_NGINX_CATLOG=1` to include
+the guest error log in the diagnostics printed for failed cases.
+
 ## 2026-10-22 Libevent epoll integration
 
 Libevent 2.1.12 has a reusable library package and an unchanged upstream

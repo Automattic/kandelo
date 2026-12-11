@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the upstream nginx test suite against our wasm32 nginx.
+# Run the upstream nginx test suite with Perl and nginx in one Kandelo guest.
 #
 # Usage:
 #   scripts/run-nginx-tests.sh              # Run curated passing tests
@@ -15,11 +15,7 @@ TESTS_DIR="/tmp/nginx-tests"
 # Per-test timeout in seconds
 TIMEOUT=45
 
-# --- Curated list of tests that pass reliably (32 tests) ---
-# Verified via full triage of all 484 upstream tests.
-# 410 skip (missing modules: rewrite, gzip, SSL, stream, h2/h3, etc.)
-# 40 fail (proxy backends, timing-sensitive, etc.)
-# 2 timeout
+# --- Curated list of tests for the default run ---
 CURATED_TESTS="
   autoindex
   autoindex_format
@@ -30,6 +26,8 @@ CURATED_TESTS="
   http_expect_100_continue
   http_keepalive
   http_resolver_cleanup
+  http_resolver_cname
+  http_resolver_ipv4
   index
   limit_conn
   limit_conn_complex
@@ -55,54 +53,9 @@ CURATED_TESTS="
   worker_shutdown_timeout
 "
 
-# --- Expected failures (known issues) ---
-# Proxy tests: need upstream backend server process (not supported in wrapper)
-# Timing tests: limit_rate, limit_req rely on precise timing
-# Unix socket tests: require unix domain socket proxy
-# Other: auth_basic needs htpasswd, config_dump format mismatch, syslog needs udp listener
+# Keep these expectations in sync with verified stock TAP outcomes.
+# An expected failure that passes is reported as XPASS for review.
 EXPECTED_FAIL="
-  auth_basic
-  auth_delay
-  config_dump
-  fastcgi_body
-  geo_unix
-  ignore_invalid_headers
-  limit_rate
-  limit_req_delay
-  limit_req
-  not_modified_proxy
-  proxy_available
-  proxy_cache_chunked
-  proxy_cache_convert_head
-  proxy_cache_error
-  proxy_cache_lock_age
-  proxy_cache_lock_ssi
-  proxy_cache_lock
-  proxy_cache_max_range_offset
-  proxy_cache_min_free
-  proxy_cache_path
-  proxy_cache_range
-  proxy_cache_variables
-  proxy_chunked_extra
-  proxy_chunked
-  proxy_duplicate_headers
-  proxy_force_ranges
-  proxy_max_temp_file_size
-  proxy_noclose
-  proxy_pass_request
-  proxy_store
-  proxy_unix
-  proxy_upgrade
-  proxy_variables
-  proxy
-  range_charset
-  ssi_delayed
-  syslog
-  upstream_random
-  upstream
-  worker_shutdown_timeout_proxy_upgrade
-  http_keepalive_shutdown
-  http_resolver_cname
 "
 
 # --- Parse arguments ---
@@ -121,28 +74,52 @@ if [ ! -x "$NGINX_WRAPPER" ]; then
   echo "FAIL: nginx-wrapper.sh not found or not executable: $NGINX_WRAPPER"
   exit 1
 fi
-if ! "$REPO_ROOT/scripts/resolve-binary.sh" programs/nginx.wasm >/dev/null 2>&1; then
-  echo "FAIL: nginx.wasm not available. Run: bash packages/registry/nginx/build-nginx-local.sh"
-  exit 1
-fi
-if ! "$REPO_ROOT/scripts/resolve-binary.sh" kernel.wasm >/dev/null 2>&1; then
-  echo "FAIL: kernel wasm not available. Run: bash build.sh"
-  exit 1
-fi
 if [ ! -d "$TESTS_DIR" ]; then
   echo "Cloning nginx-tests..."
   git clone https://github.com/nginx/nginx-tests.git "$TESTS_DIR"
 fi
 
-# Ensure TEST_NGINX_BINARY is set
-export TEST_NGINX_BINARY="$NGINX_WRAPPER"
-
-# The guest owns /tmp. Keep upstream's native case directories beneath a
-# separate path that the wrapper can mount without replacing guest scratch.
 mkdir -p "$REPO_ROOT/.scratch"
 case_tmp="$(mktemp -d "$REPO_ROOT/.scratch/nginx-tests.XXXXXX")"
-export TMPDIR="$case_tmp" KANDELO_NGINX_TEST_CASES="$case_tmp"
-trap 'rmdir "$case_tmp" 2>/dev/null || true' EXIT
+cleanup() {
+  rm -rf -- "$case_tmp"
+}
+trap cleanup EXIT
+
+resolve_binary="$REPO_ROOT/scripts/resolve-binary.sh"
+export KANDELO_NGINX_TEST_SUITE="$TESTS_DIR"
+export KANDELO_NGINX_TEST_ASSETS="$case_tmp"
+KANDELO_NGINX_KERNEL=$("$resolve_binary" kernel.wasm)
+KANDELO_NGINX_ROOTFS=$("$resolve_binary" programs/rootfs.kandelo-disk)
+export KANDELO_NGINX_KERNEL KANDELO_NGINX_ROOTFS
+nginx="$("$resolve_binary" programs/nginx.wasm)"
+
+perl_dir=$(
+  cd "$REPO_ROOT"
+  if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
+    "$WASM_POSIX_XTASK_BIN" build-deps resolve perl
+  else
+    host_target=$(rustc -vV | awk '/^host:/ { print $2 }')
+    cargo run --locked --release --quiet -p xtask --target "$host_target" -- build-deps resolve perl
+  fi
+)
+mkdir -p "$case_tmp/bin" "$case_tmp/perl-runtime"
+install -m 755 "$nginx" "$case_tmp/bin/nginx"
+install -m 755 "$perl_dir/perl.wasm" "$case_tmp/bin/perl"
+python3.14 "$REPO_ROOT/images/vfs/scripts/extract-deterministic-zip.py" \
+    "$perl_dir/perl-runtime.zip" "$case_tmp/perl-runtime"
+
+# Prove that the launcher can boot the real guest before Test::Nginx uses
+# version output to decide which tests to skip.
+if ! nginx_version=$(timeout --kill-after=5s "$TIMEOUT" "$NGINX_WRAPPER" --guest-test --version 2>&1) ||
+    ! grep -q '^nginx version: nginx/' <<< "$nginx_version"; then
+  printf '%s\n' 'SETUP ERROR: the Nginx guest could not report its version' "$nginx_version" >&2
+  exit 1
+fi
+
+# prove consumes TAP on the host. The executable it invokes owns one guest
+# and passes through the upstream Perl test's TAP output and exit status.
+export PATH="$(dirname "$NGINX_WRAPPER"):$PATH"
 
 # --- Build test list ---
 TESTS=""
@@ -200,15 +177,17 @@ for test_name in $TESTS; do
   test_file="$TESTS_DIR/${test_name}.t"
 
   if [ ! -f "$test_file" ]; then
-    echo "SKIP  $test_name (file not found)"
-    SKIP=$((SKIP + 1))
-    SKIP_LIST="$SKIP_LIST $test_name"
+    echo "FAIL  $test_name (file not found)"
+    FAIL=$((FAIL + 1))
+    FAIL_LIST="$FAIL_LIST $test_name"
     continue
   fi
 
   # Run the test with timeout
   set +e
-  OUTPUT=$(cd "$TESTS_DIR" && timeout "$TIMEOUT" prove -v "$test_file" 2>&1)
+  # GNU timeout owns this case's process group, including its wrapper.
+  OUTPUT=$(cd "$TESTS_DIR" && timeout --kill-after=5s "$TIMEOUT" \
+    prove -v --exec 'nginx-wrapper.sh --guest-test' "$test_file" 2>&1)
   EXIT_CODE=$?
   set -e
 
@@ -227,10 +206,9 @@ for test_name in $TESTS; do
       echo "TIME  $test_name"
       TIMED_OUT=$((TIMED_OUT + 1))
       TIME_LIST="$TIME_LIST $test_name"
+      printf '%s\n' "$OUTPUT" >&2
     fi
-    # Kill any leftover wrapper processes for this test
-    pkill -f "nginx-wrapper.*nginx-test-" 2>/dev/null || true
-  elif echo "$OUTPUT" | grep -q "^All tests successful"; then
+  elif [ "$EXIT_CODE" -eq 0 ] && grep -q "^All tests successful" <<< "$OUTPUT"; then
     if [ "$IS_XFAIL" -eq 1 ]; then
       echo "XPASS $test_name (unexpected pass!)"
       XPASS=$((XPASS + 1))
@@ -240,26 +218,19 @@ for test_name in $TESTS; do
       PASS=$((PASS + 1))
       PASS_LIST="$PASS_LIST $test_name"
     fi
-  elif echo "$OUTPUT" | grep -q "skipped:"; then
+  elif [ "$EXIT_CODE" -eq 0 ] && grep -Eq '^[^[:space:]]+[[:space:]]+\.\.[[:space:]]+skipped:' <<< "$OUTPUT"; then
     # Test skipped itself (missing module/feature)
     echo "SKIP  $test_name"
     SKIP=$((SKIP + 1))
     SKIP_LIST="$SKIP_LIST $test_name"
-  elif echo "$OUTPUT" | grep -q "Bail out"; then
-    # Test bailed out (usually missing feature / skipped)
-    echo "SKIP  $test_name (bail out)"
-    SKIP=$((SKIP + 1))
-    SKIP_LIST="$SKIP_LIST $test_name"
+  elif [ "$IS_XFAIL" -eq 1 ] && ! grep -Eq '^(Bail out!|Bailout called[.])' <<< "$OUTPUT"; then
+    echo "XFAIL $test_name (expected)"
+    XFAIL=$((XFAIL + 1))
   else
-    if [ "$IS_XFAIL" -eq 1 ]; then
-      echo "XFAIL $test_name (expected)"
-      XFAIL=$((XFAIL + 1))
-    else
-      echo "FAIL  $test_name"
-      printf '%s\n' "$OUTPUT" >&2
-      FAIL=$((FAIL + 1))
-      FAIL_LIST="$FAIL_LIST $test_name"
-    fi
+    echo "FAIL  $test_name"
+    printf '%s\n' "$OUTPUT" >&2
+    FAIL=$((FAIL + 1))
+    FAIL_LIST="$FAIL_LIST $test_name"
   fi
 done
 
@@ -330,8 +301,8 @@ if [ "$REPORT" -eq 1 ]; then
   echo "Report written to: $REPORT_FILE"
 fi
 
-# Exit non-zero if there are unexpected failures
-if [ $FAIL -gt 0 ] || [ $XPASS -gt 0 ]; then
+# Treat an unexpected timeout as a failed suite.
+if [ "$FAIL" -gt 0 ] || [ "$XPASS" -gt 0 ] || [ "$TIMED_OUT" -gt 0 ]; then
   exit 1
 fi
 exit 0
