@@ -91,6 +91,101 @@ describe("preparePhpTestFixtures", () => {
     }
   });
 
+  it("uses available CPUs for affinity fixtures without changing their assertions", () => {
+    const root = mkdtempSync(join(tmpdir(), "kandelo-php-fixtures-affinity-test-"));
+    try {
+      const sourceRoot = join(root, "source");
+      const fixtureDir = join(sourceRoot, "ext/pcntl/tests");
+      const fixture = join(fixtureDir, "pcntl_cpuaffinity.phpt");
+      const expected = "--EXPECTF--\nbool(true)\narray(0) {\n}\n";
+      mkdirSync(fixtureDir, { recursive: true });
+      writeFileSync(fixture, [
+        "--FILE--",
+        "$mask = [0, 1];",
+        'var_dump(pcntl_setcpuaffinity(null, ["0", "1"]));',
+        "pcntl_setcpuaffinity(null, [1, array(1)]);",
+        "var_dump(array_diff($mask, pcntl_getcpuaffinity()));",
+        expected,
+      ].join("\n"));
+
+      preparePhpTestFixtures(sourceRoot, root);
+      const once = readFileSync(fixture, "utf8");
+      expect(once).toContain("array_slice(pcntl_getcpuaffinity(), 0, 2)");
+      expect(once).toContain('array_map("strval", $mask)');
+      expect(once).toContain("[$mask[0], array(1)]");
+      expect(once).toContain("array_diff($mask, pcntl_getcpuaffinity())");
+      expect(once.endsWith(expected)).toBe(true);
+
+      preparePhpTestFixtures(sourceRoot, root);
+      expect(readFileSync(fixture, "utf8")).toBe(once);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("declares the PostgreSQL driver required for PDO transaction constants", () => {
+    const root = mkdtempSync(join(tmpdir(), "kandelo-php-fixtures-pdo-pgsql-test-"));
+    try {
+      const sourceRoot = join(root, "source");
+      const fixtureDir = join(sourceRoot, "ext/pdo_pgsql/tests");
+      const fixture = join(fixtureDir, "transations_deprecations.phpt");
+      mkdirSync(fixtureDir, { recursive: true });
+      const testBody = [
+        "--SKIPIF--",
+        "<?php /* platform check */ ?>",
+        "--FILE--",
+        "<?php var_dump(PDO::PGSQL_TRANSACTION_IDLE); ?>",
+        "--EXPECTF--",
+        "Deprecated: Constant PDO::PGSQL_TRANSACTION_IDLE is deprecated since 8.5 in %s on line %d",
+        "int(0)",
+        "",
+      ].join("\n");
+      writeFileSync(fixture, "--EXTENSIONS--\npdo\n" + testBody);
+
+      preparePhpTestFixtures(sourceRoot, root);
+      const updated = readFileSync(fixture, "utf8");
+      expect(updated).toBe("--EXTENSIONS--\npdo\npdo_pgsql\n" + testBody);
+
+      preparePhpTestFixtures(sourceRoot, root);
+      expect(readFileSync(fixture, "utf8")).toBe(updated);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("enables OPcache in subprocesses that compare file-cache environments", () => {
+    const root = mkdtempSync(join(tmpdir(), "kandelo-php-fixtures-opcache-test-"));
+    try {
+      const sourceRoot = join(root, "source");
+      const fixtureDir = join(sourceRoot, "ext/opcache/tests");
+      const fixture = join(fixtureDir, "gh17733.phpt");
+      mkdirSync(fixtureDir, { recursive: true });
+      const childCommand = [
+        "    array_push($cmd,",
+        "        '-d', 'opcache.enable_cli=1',",
+        "        '-d', 'opcache.file_cache_only=1',",
+        "        '-d', 'disable_functions=' . $disable_functions,",
+        "        $script,",
+        "    );",
+      ].join("\n");
+      const expected = "\n--EXPECT--\nv1\nint(1)\nv1\nint(1)\n";
+      const source = "--FILE--\n" + childCommand + expected;
+      writeFileSync(fixture, source);
+
+      preparePhpTestFixtures(sourceRoot, root);
+      const updated = readFileSync(fixture, "utf8");
+      expect(updated).toBe(source.replace(
+        "    array_push($cmd,\n",
+        "    array_push($cmd,\n        '-d', 'opcache.enable=1',\n",
+      ));
+
+      preparePhpTestFixtures(sourceRoot, root);
+      expect(readFileSync(fixture, "utf8")).toBe(updated);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("applies non-OpenSSL maintenance once when SNI fixtures are absent", () => {
     const root = mkdtempSync(join(tmpdir(), "kandelo-php-fixtures-test-"));
     try {

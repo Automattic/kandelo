@@ -93,6 +93,43 @@ export function preparePhpTestFixtures(
     if (updated !== source) writeFileSync(curlProtocolFixture, updated, "latin1");
   }
 
+  // The affinity API reports the guest's available CPUs. Use valid IDs for
+  // the mask round trips and string conversion, and reach the type check even
+  // when the guest exposes only one CPU.
+  const affinityFixture = join(sourceRoot, "ext/pcntl/tests/pcntl_cpuaffinity.phpt");
+  if (existsSync(affinityFixture)) {
+    const source = readFileSync(affinityFixture, "utf8");
+    const updated = source
+      .replace('$mask = [0, 1];', '$mask = array_slice(pcntl_getcpuaffinity(), 0, 2);')
+      .replace('pcntl_setcpuaffinity(null, ["0", "1"])', 'pcntl_setcpuaffinity(null, array_map("strval", $mask))')
+      .replace('pcntl_setcpuaffinity(null, [1, array(1)])', 'pcntl_setcpuaffinity(null, [$mask[0], array(1)])');
+    if (updated !== source) writeFileSync(affinityFixture, updated, "utf8");
+  }
+
+  // PostgreSQL supplies the PDO::PGSQL_TRANSACTION_* constants. Declare
+  // the driver so the full PHPT inventory can check whether it is available.
+  const pdoPgsqlFixture = join(sourceRoot, "ext/pdo_pgsql/tests/transations_deprecations.phpt");
+  if (existsSync(pdoPgsqlFixture)) {
+    const source = readFileSync(pdoPgsqlFixture, "utf8");
+    const updated = source.replace(
+      /(^--EXTENSIONS--(\r?\n)pdo\2)(?=--SKIPIF--\r?$)/m,
+      "$1pdo_pgsql$2",
+    );
+    if (updated !== source) writeFileSync(pdoPgsqlFixture, updated, "utf8");
+  }
+
+  // These child interpreters start with -n to compare separate file caches.
+  // Enable OPcache explicitly because the Kandelo package makes it opt-in.
+  const opcacheEnvironmentFixture = join(sourceRoot, "ext/opcache/tests/gh17733.phpt");
+  if (existsSync(opcacheEnvironmentFixture)) {
+    const source = readFileSync(opcacheEnvironmentFixture, "utf8");
+    const updated = source.replace(
+      /(array_push\(\$cmd,(\r?\n))([ \t]+)'-d', 'opcache\.enable_cli=1',/,
+      "$1$3'-d', 'opcache.enable=1',$2$3'-d', 'opcache.enable_cli=1',",
+    );
+    if (updated !== source) writeFileSync(opcacheEnvironmentFixture, updated, "utf8");
+  }
+
   // PHP 8.3.15's FPM test fixtures need small harness-side maintenance under
   // Kandelo:
   // - ext/opcache/tests/preload_user_004.phpt calls FPM\Tester::getLogLines(),
