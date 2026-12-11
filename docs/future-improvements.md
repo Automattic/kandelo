@@ -1366,6 +1366,24 @@ Reported on 2026-10-30: the Syscalls tab of the Internals panel shows nothing on
 
 ## Package artifacts
 
+### Verify Kandelo bottles' build attestations
+
+**Revisit:** the [CI base image](ci-base-image.md) sets
+`HOMEBREW_NO_VERIFY_ATTESTATIONS=1` in the guest's `brew.env` as a
+temporary measure. `brew test-bot --only-formulae` sets
+`HOMEBREW_VERIFY_ATTESTATIONS` for homebrew/core (kandelo-dev/homebrew-core
+on Kandelo), and Homebrew then installs `gh` from homebrew/core and checks
+every bottle it pours against Homebrew's build attestations. Kandelo has
+no `gh` formula, and its bottles are not attested, so CI could not install
+any formula's dependencies. With the setting, CI pours bottles without
+checking where they came from.
+
+Remove the setting once Kandelo's bottles carry build-provenance
+attestations from kandelo-dev/homebrew-core's workflows, `gh` is available
+in the guest (a `gh` formula), and Homebrew accepts kandelo-dev's
+attestations for Kandelo's homebrew/core. The last is a change to the
+Homebrew fork and is discussed with the maintainer first.
+
 ### Restore external software gallery support
 
 The browser currently exposes only repository-defined gallery entries and
