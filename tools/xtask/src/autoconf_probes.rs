@@ -1,4 +1,4 @@
-//! `xtask autoconf-probes`: measure configure run-test results on Kandelo.
+//! `xtask autoconf-probes`: measure configure answers on Kandelo.
 //!
 //! An autoconf run-test compiles a small program and runs it to learn how the
 //! target behaves ("does fchmodat work on a non-symlink?"). A cross build
@@ -10,18 +10,30 @@
 //!
 //! This tool answers the run-tests by running them on Kandelo. For each
 //! package in `sdk/autoconf-probes.toml` it stages the verified source,
-//! removes every run-test answer from a copy of `sdk/config.site`, patches
-//! `configure` so each `./conftest` execution goes through
-//! `xtask autoconf-probes run-conftest`, and runs configure natively
+//! removes every run-test answer and every SDK fact (below) from a copy of
+//! `sdk/config.site`, patches `configure` so each `./conftest` execution goes
+//! through `xtask autoconf-probes run-conftest`, and runs configure natively
 //! (`--build` equal to `--host`). That client sends the program to
 //! `scripts/autoconf-probe-server.ts`, which runs it on a booted kernel with
 //! the canonical rootfs. The resulting `config.cache` holds measured values.
+//!
+//! The same configure runs also compute SDK facts live: header presence
+//! (`ac_cv_header_*`), function availability (`ac_cv_func_*`, "what links"),
+//! and type sizes and alignments (`ac_cv_sizeof_*`, `ac_cv_alignof_*`). A
+//! header or function answer counts only when the bare SDK gives the same
+//! answer (the header file is in the compiler's include path; the function
+//! links with no library but the SDK's), so an answer that came from the
+//! package's own headers, flags or libraries is left out. A fact one package
+//! measures differently from another is left out too.
 //!
 //! Run it through `scripts/autoconf-probes.sh`.
 //!
 //! * `measure PACKAGE...` prints measured values beside config.site's.
 //! * `update` rewrites the generated block in `sdk/config.site`.
-//! * `check` fails when the generated block differs from a fresh measurement.
+//! * `check` fails when the generated block differs from a fresh measurement
+//!   or a hand-written answer disagrees with Kandelo.
+//! * `check-sdk` checks every header and function answer in config.site
+//!   against the bare SDK, without running configure.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -43,16 +55,25 @@ struct ProbeManifest {
     /// Variables whose test differs between the gnulib versions in these
     /// packages, so no single answer is right for every package.
     #[serde(default)]
-    version_dependent: Vec<VersionDependent>,
+    version_dependent: Vec<ListedVariable>,
     /// Variables whose test passes or fails on timing (a background `sleep`
     /// racing the test), so a measurement under load can record a failure
     /// Kandelo does not have. The tool records none of them.
     #[serde(default)]
-    timing_dependent: Vec<VersionDependent>,
+    timing_dependent: Vec<ListedVariable>,
+    /// Variables whose answer depends on the package that asks (its options,
+    /// sources, flags or libraries) rather than on Kandelo, under a name a
+    /// shared answer would otherwise fill. The tool records none of them.
+    #[serde(default)]
+    package_dependent: Vec<ListedVariable>,
+    /// Hand-written config.site answers that deliberately differ from the
+    /// bare SDK's or a configure run's answer, each with the reason.
+    #[serde(default)]
+    hand_answer: Vec<ListedVariable>,
 }
 
 #[derive(Debug, Deserialize)]
-struct VersionDependent {
+struct ListedVariable {
     name: String,
     #[allow(dead_code)] // Read by people; required so every entry says why.
     reason: String,
@@ -99,17 +120,27 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     };
     match sub.as_str() {
         "run-conftest" => run_conftest(rest),
+        "check-sdk" => {
+            let opts = Options::parse(rest)?;
+            if !opts.packages.is_empty() {
+                return Err("check-sdk takes no packages".into());
+            }
+            check_sdk_answers(&load_manifest()?, &opts)
+        }
         "measure" | "update" | "check" => {
             let opts = Options::parse(rest)?;
             let manifest = load_manifest()?;
             let results = measure_all(&manifest, &opts, sub == "measure")?;
+            let site = fs::read_to_string(repo_root().join("sdk/config.site"))
+                .map_err(|e| format!("read sdk/config.site: {e}"))?;
+            let facts = FactEvidence::gather(&manifest, &results, &site, &opts)?;
             match sub.as_str() {
                 "measure" => {
-                    print_report(&results);
+                    print_report(&results, &facts);
                     Ok(())
                 }
-                "update" => update_config_site(&manifest, &results),
-                _ => check_config_site(&manifest, &results),
+                "update" => update_config_site(&manifest, &results, &facts),
+                _ => check_config_site(&manifest, &results, &facts),
             }
         }
         _ => Err(usage()),
@@ -119,6 +150,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
 fn usage() -> String {
     "usage: xtask autoconf-probes measure [--arch wasm32|wasm64]... [--work DIR] [PACKAGE...]\n\
      \x20      xtask autoconf-probes update|check [--arch ...]... [--work DIR]\n\
+     \x20      xtask autoconf-probes check-sdk [--arch ...]... [--work DIR]\n\
      \x20      xtask autoconf-probes run-conftest PROGRAM [ARGS...]   (used by configure)"
         .to_string()
 }
@@ -150,14 +182,18 @@ impl Options {
     }
 }
 
-/// One package's measured run-test values for one arch.
+/// One package's measured values for one arch.
 struct Measurement {
     package: String,
     arch: Arch,
+    /// Run-test answers.
     values: BTreeMap<String, String>,
     messages: BTreeMap<String, String>,
     /// Run-test variables configure still guessed while running natively.
     unmeasured: BTreeMap<String, String>,
+    /// SDK facts (see `fact_kind`) configure computed, before they are
+    /// checked against the bare SDK and the other packages.
+    facts: BTreeMap<String, String>,
 }
 
 fn load_manifest() -> Result<ProbeManifest, String> {
@@ -418,6 +454,16 @@ fn measure_package(
         fs::remove_dir_all(&dir).map_err(|e| format!("remove {}: {e}", dir.display()))?;
     }
     crate::source_extract::extract_verified_archive(&archive, &source_url, &dir)?;
+    // As a package build's source staging does: bundled config.sub copies
+    // that predate Kandelo reject the host name.
+    let status = Command::new("python3")
+        .arg(root.join("sdk/src/refresh-gnu-config.py"))
+        .arg(&dir)
+        .status()
+        .map_err(|e| format!("run refresh-gnu-config.py: {e}"))?;
+    if !status.success() {
+        return Err(format!("refresh-gnu-config.py {} failed ({status})", dir.display()));
+    }
 
     // A configure script may run others in subdirectories (libiconv's
     // libcharset, gettext's tools); every one needs its probes routed.
@@ -428,7 +474,7 @@ fn measure_package(
         let configure = fs::read(&configure_path).map_err(|e| format!("read {}: {e}", configure_path.display()))?;
         let configure = String::from_utf8_lossy(&configure).into_owned();
         run_vars.extend(run_test_variables(&configure));
-        fs::write(&configure_path, route_conftest_runs(&configure, &runner))
+        fs::write(&configure_path, hide_host_locales(&route_conftest_runs(&configure, &runner)))
             .map_err(|e| format!("write {}: {e}", configure_path.display()))?;
     }
 
@@ -437,10 +483,19 @@ fn measure_package(
     fs::write(&site_path, measurement_site(&site, &run_vars.keys().cloned().collect())?)
         .map_err(|e| format!("write {}: {e}", site_path.display()))?;
 
-    let triple = format!("{}-unknown-linux-musl", arch.name());
+    // `--build` equal to the wrapper's `--host` makes configure a native
+    // build: it runs its test programs (through the probe server) instead of
+    // guessing. Any other spelling, even one config.sub canonicalizes to the
+    // same system, makes Autoconf assume a cross build.
+    let configure = format!("{}posix-configure", arch.name());
+    let host = Command::new(&configure).arg("--print-host").output().map_err(|e| format!("run {configure}: {e}"))?;
+    if !host.status.success() {
+        return Err(format!("{configure} --print-host failed ({})", host.status));
+    }
+    let triple = String::from_utf8_lossy(&host.stdout).trim().to_owned();
     let log_path = dir.join(".autoconf-probes-configure.log");
     let log = fs::File::create(&log_path).map_err(|e| format!("create {}: {e}", log_path.display()))?;
-    let status = Command::new(format!("{}posix-configure", arch.name()))
+    let status = Command::new(&configure)
         .arg(format!("--build={triple}"))
         .arg("-C")
         .args(&package.args)
@@ -464,12 +519,17 @@ fn measure_package(
     let mut values = BTreeMap::new();
     let mut messages = BTreeMap::new();
     let mut unmeasured = BTreeMap::new();
+    let facts = cached
+        .iter()
+        .filter(|(var, value)| !run_vars.contains_key(*var) && fact_kind(var).is_some() && !is_guess(value))
+        .map(|(var, value)| (var.clone(), value.clone()))
+        .collect();
     for (var, message) in run_vars {
         if let Some(value) = cached.get(&var) {
             // Some macros still guess when run natively, for example when the
             // test needs a locale the image does not have. A guess is not a
             // measurement, so it stays out of the generated block.
-            if value.contains("guessing") || value.starts_with("assume") || value.contains("cross-compiling") {
+            if is_guess(value) {
                 unmeasured.insert(var, value.clone());
                 continue;
             }
@@ -477,7 +537,12 @@ fn measure_package(
             messages.insert(var, message);
         }
     }
-    Ok(Measurement { package: package.name.clone(), arch, values, messages, unmeasured })
+    Ok(Measurement { package: package.name.clone(), arch, values, messages, unmeasured, facts })
+}
+
+/// A value configure guessed instead of computing.
+fn is_guess(value: &str) -> bool {
+    value.contains("guessing") || value.starts_with("assume") || value.contains("cross-compiling") || value == "unknown"
 }
 
 /// Every generated configure script in a source tree (the top-level one
@@ -498,7 +563,10 @@ fn configure_scripts(dir: &Path) -> Result<Vec<PathBuf>, String> {
                 pending.push(path);
             } else if kind.is_file() && entry.file_name() == "configure" {
                 let head = fs::read(&path).map(|b| b.into_iter().take(4096).collect::<Vec<_>>()).unwrap_or_default();
-                if String::from_utf8_lossy(&head).contains("Generated by GNU Autoconf") {
+                // Thomas Dickey's Autoconf (ncurses and his other
+                // programs) prints "Generated by Autoconf 2.52.YYYYMMDD".
+                let head = String::from_utf8_lossy(&head);
+                if head.contains("Generated by GNU Autoconf") || head.contains("Generated by Autoconf") {
                     found.push(path);
                 }
             }
@@ -513,20 +581,33 @@ fn configure_scripts(dir: &Path) -> Result<Vec<PathBuf>, String> {
 
 /// Cache variables whose value comes from a run-test, with the "checking"
 /// message that introduces each. Generated configure scripts wrap every
-/// `AC_CACHE_CHECK` body in `if test ${VAR+y}`, and a run-test body calls
-/// `ac_fn_c_try_run`.
+/// `AC_CACHE_CHECK` body in `if test ${VAR+y}` (Autoconf 2.70 and later) or
+/// `if test "${VAR+set}" = set; then` (earlier releases and Thomas Dickey's
+/// Autoconf), and a run-test body calls `ac_fn_c_try_run` or, in Dickey's,
+/// runs `ac_try='"./conftest$ac_exeext"'`.
 fn run_test_variables(configure: &str) -> BTreeMap<String, String> {
     let lines: Vec<&str> = configure.lines().collect();
     let mut out = BTreeMap::new();
     for (index, line) in lines.iter().enumerate() {
-        if !(line.contains("ac_fn_c_try_run \"$LINENO\"") || line.contains("ac_fn_cxx_try_run \"$LINENO\"")) {
+        if !(line.contains("ac_fn_c_try_run \"$LINENO\"")
+            || line.contains("ac_fn_cxx_try_run \"$LINENO\"")
+            || line.contains("ac_try='\"./conftest$ac_exeext\"'"))
+        {
             continue;
         }
         for back in (index.saturating_sub(400)..=index).rev() {
             let candidate = lines[back].trim_start();
-            let Some(rest) = candidate.strip_prefix("if test ${") else { continue };
-            let Some(var) = rest.strip_suffix("+y}") else { continue };
-            if !var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            let var = if let Some(rest) = candidate.strip_prefix("if test ${") {
+                rest.strip_suffix("+y}")
+            } else if let Some(rest) = candidate.strip_prefix("if test \"${") {
+                rest.strip_suffix("+set}\" = set; then")
+            } else {
+                None
+            };
+            let Some(var) = var else { continue };
+            // A run-test outside AC_CACHE_CHECK has no cache variable; the
+            // nearest `+set` test above it is then an option (`enable_*`).
+            if !var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || !var.contains("_cv_") {
                 continue;
             }
             let message = (back.saturating_sub(3)..=back)
@@ -547,18 +628,30 @@ fn run_test_variables(configure: &str) -> BTreeMap<String, String> {
 
 /// Route every shell execution of `./conftest` through `runner`. Mentions in
 /// C source (`execl ("./conftest", ...)`, `fopen ("./conftest.data")`) and
-/// file operations (`rm -f ./conftest.sh`) keep their meaning.
+/// file operations (`rm -f ./conftest.sh`) keep their meaning. Dickey's
+/// Autoconf quotes the program (`ac_try='"./conftest$ac_exeext"'`); the
+/// runner goes before the quote.
 fn route_conftest_runs(configure: &str, runner: &str) -> String {
     let mut out = String::with_capacity(configure.len() + 4096);
     let bytes = configure.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
+        // Dickey's "whether the C compiler works" runs the default output
+        // (`ac_try='./$ac_file'`, usually a.out) rather than conftest.
+        if configure[i..].starts_with("./$ac_file'") && i > 0 && bytes[i - 1] == b'\'' {
+            out.push_str(runner);
+            out.push(' ');
+        }
         if configure[i..].starts_with("./conftest") {
             let before = if i == 0 { b'\n' } else { bytes[i - 1] };
             let rest = &configure[i + "./conftest".len()..];
             let suffixed = ["$ac_exeext", "$ac_cv_exeext", "$EXEEXT"].iter().any(|s| rest.starts_with(s));
             let bare = matches!(before, b' ' | b'(') && rest.starts_with([';', ' ']);
-            if suffixed || bare {
+            if suffixed && before == b'"' {
+                out.pop();
+                out.push_str(runner);
+                out.push_str(" \"");
+            } else if suffixed || bare {
                 out.push_str(runner);
                 out.push(' ');
             }
@@ -570,23 +663,58 @@ fn route_conftest_runs(configure: &str, runner: &str) -> String {
     out
 }
 
-/// The config.site a measurement runs with: no generated block (its answers
-/// are what is being measured) and no hand-written answer to a run-test.
-fn measurement_site(site: &str, run_vars: &BTreeSet<String>) -> Result<String, String> {
-    let (before, _, after) = split_config_site(site)?;
-    Ok(without_variables(&format!("{before}{after}"), run_vars))
+/// gnulib's "traditional japanese locale" check falls back to testing for
+/// `/usr/share/locale/ja_JP.eucJP/LC_CTYPE` when no EUC-JP locale works. The
+/// measurement runs configure on the build host, so that test sees the host's
+/// files: macOS ships the file, Kandelo does not. A found locale then runs
+/// gnulib's Japanese tests (iswdigit, iswxdigit, mbsrtowcs) in a locale
+/// Kandelo lacks and records failures a configure inside Kandelo never sees.
+/// Point the test at a path that exists on no system.
+fn hide_host_locales(configure: &str) -> String {
+    configure.replace("test -f /usr/share/locale/", "test -f /dev/null/usr/share/locale/")
 }
 
-/// config.site with every assignment to the given variables removed.
+/// The config.site a measurement runs with: no generated block (its answers
+/// are what is being measured), no hand-written answer to a run-test, and no
+/// hand-written SDK fact, so configure computes each one and `check` can
+/// compare it with the hand-written answer.
+fn measurement_site(site: &str, run_vars: &BTreeSet<String>) -> Result<String, String> {
+    let (before, _, after) = split_config_site(site)?;
+    let hand = format!("{before}{after}");
+    let mut dropped = run_vars.clone();
+    dropped.extend(assigned_names(&hand).into_iter().filter(|name| fact_kind(name).is_some()));
+    Ok(without_variables(&hand, &dropped))
+}
+
+/// The name a config.site line assigns, if it is an assignment.
+fn assigned_name(line: &str) -> Option<&str> {
+    let trimmed = line.trim_start();
+    let len = trimmed.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').count();
+    (len > 0 && trimmed[len..].starts_with('=')).then(|| &trimmed[..len])
+}
+
+/// Every variable config.site text assigns, in either arch branch.
+fn assigned_names(site: &str) -> BTreeSet<String> {
+    site.lines().filter_map(assigned_name).map(str::to_owned).collect()
+}
+
+/// config.site with every assignment to the given variables removed. A
+/// shell branch may not be empty, so one left without a command gets `:`.
 fn without_variables(site: &str, vars: &BTreeSet<String>) -> String {
-    site.lines()
-        .filter(|line| {
-            let trimmed = line.trim_start();
-            let name: String = trimmed.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-            !(trimmed[name.len()..].starts_with('=') && vars.contains(&name))
-        })
-        .map(|line| format!("{line}\n"))
-        .collect()
+    let kept: Vec<&str> = site.lines().filter(|line| !assigned_name(line).is_some_and(|n| vars.contains(n))).collect();
+    let mut out = String::new();
+    for (index, line) in kept.iter().enumerate() {
+        out.push_str(line);
+        out.push('\n');
+        let word = line.trim();
+        let opens = word.ends_with("; then") || word == "else";
+        let next = kept[index + 1..].iter().map(|l| l.trim()).find(|l| !l.is_empty() && !l.starts_with('#'));
+        if opens && next.is_some_and(|n| n == "fi" || n == "else" || n.starts_with("elif ")) {
+            let indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
+            out.push_str(&format!("{indent}    :\n"));
+        }
+    }
+    out
 }
 
 /// Parse `config.cache` lines of the forms `var=${var=value}` and `var=value`.
@@ -626,6 +754,379 @@ fn shell_quote(value: &str) -> String {
     }
 }
 
+// ── SDK facts: headers, functions, sizes ───────────────────────────────────
+
+/// The kinds of configure answer that describe the SDK itself, whatever
+/// package asks: which headers the compiler finds, which functions link
+/// (config.site's rule is "what links", not what works), and the size and
+/// alignment of types. Checks that depend on the package, its build
+/// directory, its flags or the user's environment (`ac_cv_path_*`,
+/// `ac_cv_prog_*`, `ac_cv_lib_*`, declarations that feature macros select,
+/// compiler options) are not facts and are never recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FactKind {
+    Header,
+    Function,
+    Size,
+}
+
+fn fact_kind(var: &str) -> Option<FactKind> {
+    if var.starts_with("ac_cv_header_") {
+        Some(FactKind::Header)
+    } else if var.starts_with("ac_cv_func_") {
+        Some(FactKind::Function)
+    } else if var.starts_with("ac_cv_sizeof_") || var.starts_with("ac_cv_alignof_") {
+        Some(FactKind::Size)
+    } else {
+        None
+    }
+}
+
+/// The function an `ac_cv_func_*` variable names when it records an
+/// `AC_CHECK_FUNC` link check. Autoconf and gnulib also use the prefix for
+/// behavior checks (`ac_cv_func_getpgrp_void`, `ac_cv_func_chown_works`,
+/// `ac_cv_func_strerror_r_char_p`), which a link cannot answer.
+fn linked_function(var: &str) -> Option<&str> {
+    let name = var.strip_prefix("ac_cv_func_")?;
+    const BEHAVIOR: [&str; 15] = [
+        "_works", "_void", "_char_p", "_nonnull", "_working", "_broken", "_reversed", "_mapped",
+        "_symlink", "_bug", "_args", "_null", "_rusage", "_gnu", "_posix",
+    ];
+    let behavior = name.starts_with("working_") || BEHAVIOR.iter().any(|suffix| name.ends_with(suffix));
+    let identifier = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    (identifier && !behavior).then_some(name)
+}
+
+/// The cache variable `AC_CHECK_HEADER` uses for a header path
+/// (`sys/stat.h` is `ac_cv_header_sys_stat_h`).
+fn header_variable(path: &str) -> String {
+    let mut var = String::from("ac_cv_header_");
+    var.extend(path.chars().map(|c| match c {
+        c if c.is_ascii_alphanumeric() => c,
+        '*' | '+' => 'p',
+        _ => '_',
+    }));
+    var
+}
+
+/// What the bare SDK answers for one arch: the headers in the compiler's
+/// include path and the functions a program links with no library but the
+/// SDK's.
+struct SdkView {
+    headers: BTreeSet<String>,
+    links: BTreeMap<String, bool>,
+}
+
+impl SdkView {
+    fn load(arch: Arch, work: &Path, functions: &BTreeSet<String>) -> Result<Self, String> {
+        let cc = format!("{}posix-cc", arch.name());
+        let output = Command::new(&cc)
+            .args(["-E", "-v", "-x", "c", "/dev/null", "-o", "/dev/null"])
+            .output()
+            .map_err(|e| format!("run {cc} (run inside scripts/dev-shell.sh): {e}"))?;
+        if !output.status.success() {
+            return Err(format!("{cc} -E -v failed ({})", output.status));
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let dirs: Vec<PathBuf> = stderr
+            .lines()
+            .skip_while(|l| !l.starts_with("#include <...> search starts here:"))
+            .skip(1)
+            .take_while(|l| !l.starts_with("End of search list."))
+            .map(|l| PathBuf::from(l.trim()))
+            .collect();
+        if dirs.is_empty() {
+            return Err(format!("{cc} -E -v listed no include directories"));
+        }
+        let mut headers = BTreeSet::new();
+        for dir in &dirs {
+            let mut pending = vec![dir.clone()];
+            while let Some(current) = pending.pop() {
+                for entry in fs::read_dir(&current).map_err(|e| format!("list {}: {e}", current.display()))? {
+                    let path = entry.map_err(|e| e.to_string())?.path();
+                    let meta = fs::metadata(&path).map_err(|e| format!("stat {}: {e}", path.display()))?;
+                    if meta.is_dir() {
+                        pending.push(path);
+                    } else if let Ok(relative) = path.strip_prefix(dir) {
+                        headers.insert(header_variable(&relative.to_string_lossy()));
+                    }
+                }
+            }
+        }
+        let dir = work.join(format!("sdk-links-{}", arch.name()));
+        fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+        let links = link_checks(&cc, &dir, functions)?;
+        Ok(SdkView { headers, links })
+    }
+
+    /// The bare SDK's answer to a header or function check, when the
+    /// variable is one and the value is a yes/no answer.
+    fn answer(&self, var: &str, value: &str) -> Option<&'static str> {
+        if value != "yes" && value != "no" {
+            return None;
+        }
+        let present = match fact_kind(var)? {
+            // AC_HEADER_STAT, AC_HEADER_TIME and AC_HEADER_STDC use the
+            // prefix for checks that name no header file.
+            FactKind::Header if !var.ends_with("_h") => return None,
+            FactKind::Header => self.headers.contains(var),
+            FactKind::Function => *self.links.get(linked_function(var)?)?,
+            FactKind::Size => return None,
+        };
+        Some(if present { "yes" } else { "no" })
+    }
+}
+
+/// Whether each function links on its own, with the program `AC_CHECK_FUNC`
+/// links (Autoconf's `AC_LANG_FUNC_LINK_TRY`).
+fn link_checks(cc: &str, dir: &Path, functions: &BTreeSet<String>) -> Result<BTreeMap<String, bool>, String> {
+    let queue = std::sync::Mutex::new(functions.iter().cloned().collect::<Vec<_>>());
+    let results = std::sync::Mutex::new(BTreeMap::new());
+    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
+    let errors: Vec<String> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| -> Result<(), String> {
+                    loop {
+                        let Some(name) = queue.lock().unwrap().pop() else { return Ok(()) };
+                        let source = dir.join(format!("{name}.c"));
+                        fs::write(
+                            &source,
+                            format!(
+                                "#define {name} innocuous_{name}\n#include <limits.h>\n#undef {name}\n\
+                                 char {name} (void);\n#if defined __stub_{name} || defined __stub___{name}\nchoke me\n#endif\n\
+                                 int main (void) {{ return {name} (); }}\n"
+                            ),
+                        )
+                        .map_err(|e| format!("write {}: {e}", source.display()))?;
+                        let output = dir.join(format!("{name}.wasm"));
+                        let status = Command::new(cc)
+                            .arg(&source)
+                            .arg("-o")
+                            .arg(&output)
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .status()
+                            .map_err(|e| format!("run {cc}: {e}"))?;
+                        let _ = fs::remove_file(&output);
+                        let _ = fs::remove_file(&source);
+                        results.lock().unwrap().insert(name, status.success());
+                    }
+                })
+            })
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().unwrap_or_else(|_| Err("link check panicked".into())).err()).collect()
+    });
+    if let Some(error) = errors.into_iter().next() {
+        return Err(error);
+    }
+    Ok(results.into_inner().unwrap())
+}
+
+/// The value each variable config.site text assigns when sourced for an
+/// arch, as configure would see it.
+fn evaluate_site(site: &str, arch: Arch, work: &Path) -> Result<BTreeMap<String, String>, String> {
+    let path = work.join(format!(".evaluate-config-site-{}.sh", arch.name()));
+    fs::write(&path, site).map_err(|e| format!("write {}: {e}", path.display()))?;
+    let script = r#"WASM_POSIX_TARGET_ARCH=$1; export WASM_POSIX_TARGET_ARCH
+site=$2; shift 2
+. "$site"
+for v do
+  eval "set_=\${$v+y} val_=\${$v-}"
+  if [ "$set_" = y ]; then printf '%s=%s\n' "$v" "$val_"; fi
+done"#;
+    let output = Command::new("sh")
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .arg("-c")
+        .arg(script)
+        .arg("sh")
+        .arg(arch.name())
+        .arg(&path)
+        .args(assigned_names(site))
+        .output()
+        .map_err(|e| format!("run sh: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("sourcing config.site failed: {}", String::from_utf8_lossy(&output.stderr)));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect())
+}
+
+/// SDK facts from the measured configure runs, checked against the bare SDK
+/// and across packages, and the hand-written answers they contradict.
+struct FactEvidence {
+    /// Facts every measuring package agrees on (and the bare SDK confirms,
+    /// for headers and functions), per arch.
+    values: BTreeMap<String, BTreeMap<Arch, String>>,
+    /// Facts left out, with the evidence that the answer depends on the
+    /// package that asks.
+    excluded: BTreeMap<String, String>,
+    /// Hand-written answers in config.site that disagree with Kandelo.
+    hand_errors: Vec<String>,
+    /// How many hand-written answers were compared, over all arches.
+    hand_checked: usize,
+}
+
+impl FactEvidence {
+    fn gather(manifest: &ProbeManifest, results: &[Measurement], site: &str, opts: &Options) -> Result<Self, String> {
+        let (before, _, after) = split_config_site(site)?;
+        let hand_site = format!("{before}{after}");
+        let mut per_arch = Vec::new();
+        for &arch in &opts.arches {
+            let hand = evaluate_site(&hand_site, arch, &opts.work)?;
+            let functions: BTreeSet<String> = results
+                .iter()
+                .filter(|m| m.arch == arch)
+                .flat_map(|m| m.facts.keys())
+                .chain(hand.keys())
+                .filter_map(|var| linked_function(var).map(str::to_owned))
+                .collect();
+            per_arch.push((arch, hand, SdkView::load(arch, &opts.work, &functions)?));
+        }
+        Ok(Self::assess(&package_dependent_names(manifest), &hand_answer_names(manifest), results, &per_arch))
+    }
+
+    /// Check each measured fact against the bare SDK and the other packages,
+    /// and each hand-written answer (`hand`, per arch) against both.
+    fn assess(
+        listed: &BTreeSet<String>,
+        deliberate: &BTreeSet<String>,
+        results: &[Measurement],
+        per_arch: &[(Arch, BTreeMap<String, String>, SdkView)],
+    ) -> Self {
+        let mut observed: BTreeMap<String, BTreeMap<Arch, Vec<(String, String)>>> = BTreeMap::new();
+        let mut excluded = BTreeMap::new();
+        let mut hand_errors = Vec::new();
+        let mut hand_checked = 0;
+        for (arch, _, sdk) in per_arch {
+            let arch = *arch;
+            for m in results.iter().filter(|m| m.arch == arch) {
+                for (var, value) in &m.facts {
+                    if listed.contains(var) {
+                        continue;
+                    }
+                    let kind = fact_kind(var).expect("facts are fact variables");
+                    match sdk.answer(var, value) {
+                        Some(bare) if bare != value => {
+                            excluded.entry(var.clone()).or_insert_with(|| {
+                                format!("{} ({}) measured {value:?} but the bare SDK answers {bare:?}", m.package, arch.name())
+                            });
+                        }
+                        None if kind != FactKind::Size => {
+                            excluded
+                                .entry(var.clone())
+                                .or_insert_with(|| format!("{value:?} is not an answer the bare SDK can check"));
+                        }
+                        _ => observed
+                            .entry(var.clone())
+                            .or_default()
+                            .entry(arch)
+                            .or_default()
+                            .push((m.package.clone(), value.clone())),
+                    }
+                }
+            }
+        }
+        for (arch, hand, sdk) in per_arch {
+            for (var, value) in hand {
+                if fact_kind(var).is_none() || deliberate.contains(var) {
+                    continue;
+                }
+                if listed.contains(var) {
+                    hand_errors.push(format!(
+                        "{var} ({}): config.site answers it, but sdk/autoconf-probes.toml lists it as package-dependent",
+                        arch.name()
+                    ));
+                    continue;
+                }
+                if let Some(bare) = sdk.answer(var, value) {
+                    hand_checked += 1;
+                    if bare != value {
+                        hand_errors.push(format!("{var} ({}): config.site says {value:?} but the bare SDK answers {bare:?}", arch.name()));
+                    }
+                } else if let Some(seen) = observed.get(var).and_then(|a| a.get(arch)) {
+                    hand_checked += 1;
+                    for (package, measured) in seen {
+                        if measured != value {
+                            hand_errors.push(format!("{var} ({}): config.site says {value:?} but {package} measured {measured:?}", arch.name()));
+                        }
+                    }
+                }
+            }
+        }
+        let mut values = BTreeMap::new();
+        for (var, per_arch) in observed {
+            if excluded.contains_key(&var) {
+                continue;
+            }
+            let mut agreed = BTreeMap::new();
+            for (arch, seen) in per_arch {
+                let (first_package, first) = &seen[0];
+                if let Some((package, other)) = seen.iter().find(|(_, v)| v != first) {
+                    excluded.insert(
+                        var.clone(),
+                        format!("{first_package} measured {first:?} but {package} measured {other:?} ({})", arch.name()),
+                    );
+                    break;
+                }
+                agreed.insert(arch, first.clone());
+            }
+            if !excluded.contains_key(&var) {
+                values.insert(var, agreed);
+            }
+        }
+        FactEvidence { values, excluded, hand_errors, hand_checked }
+    }
+
+    /// The facts the generated block records: those config.site does not
+    /// already answer by hand (a hand-written answer is checked instead).
+    fn generated(&self, site: &str) -> Result<BTreeMap<String, BTreeMap<Arch, String>>, String> {
+        let (before, _, after) = split_config_site(site)?;
+        let hand = assigned_names(&format!("{before}{after}"));
+        Ok(self.values.iter().filter(|(var, _)| !hand.contains(*var)).map(|(k, v)| (k.clone(), v.clone())).collect())
+    }
+}
+
+/// `check-sdk`: every header and function answer config.site gives, in the
+/// generated block and by hand, against the bare SDK. Needs only the SDK.
+fn check_sdk_answers(manifest: &ProbeManifest, opts: &Options) -> Result<(), String> {
+    let deliberate = hand_answer_names(manifest);
+    let site = fs::read_to_string(repo_root().join("sdk/config.site")).map_err(|e| format!("read sdk/config.site: {e}"))?;
+    fs::create_dir_all(&opts.work).map_err(|e| format!("create {}: {e}", opts.work.display()))?;
+    let mut errors = Vec::new();
+    let mut checked = 0;
+    for &arch in &opts.arches {
+        let values = evaluate_site(&site, arch, &opts.work)?;
+        let functions = values.keys().filter_map(|v| linked_function(v).map(str::to_owned)).collect();
+        let sdk = SdkView::load(arch, &opts.work, &functions)?;
+        for (var, value) in &values {
+            if deliberate.contains(var) {
+                continue;
+            }
+            if let Some(bare) = sdk.answer(var, value) {
+                checked += 1;
+                if bare != value {
+                    errors.push(format!("{var} ({}): config.site says {value:?} but the bare SDK answers {bare:?}", arch.name()));
+                }
+            }
+        }
+    }
+    if errors.is_empty() {
+        eprintln!(
+            "autoconf-probes: {checked} header and function answers in sdk/config.site match the SDK; {} deliberately differ (sdk/autoconf-probes.toml)",
+            deliberate.len()
+        );
+        Ok(())
+    } else {
+        Err(format!("sdk/config.site disagrees with the SDK:\n  {}", errors.join("\n  ")))
+    }
+}
+
 /// Measured values per variable and arch, agreed across packages.
 #[derive(Debug)]
 struct Merged {
@@ -655,6 +1156,7 @@ fn merged(
     results: &[Measurement],
     version_dependent: &BTreeSet<String>,
     timing_dependent: &BTreeSet<String>,
+    package_dependent: &BTreeSet<String>,
 ) -> Result<Merged, String> {
     let mut out: BTreeMap<String, BTreeMap<Arch, (String, String)>> = BTreeMap::new();
     let mut conflicts = BTreeSet::new();
@@ -663,7 +1165,7 @@ fn merged(
     for m in results {
         arches.insert(m.arch);
         for (var, value) in &m.values {
-            if timing_dependent.contains(var) {
+            if timing_dependent.contains(var) || package_dependent.contains(var) {
                 continue;
             }
             let slot = out.entry(var.clone()).or_default();
@@ -702,7 +1204,7 @@ fn merged(
     Ok(Merged { values, arches })
 }
 
-fn print_report(results: &[Measurement]) {
+fn print_report(results: &[Measurement], facts: &FactEvidence) {
     let site = fs::read_to_string(repo_root().join("sdk/config.site")).unwrap_or_default();
     let seeds = parse_config_cache(&site);
     for m in results {
@@ -716,10 +1218,49 @@ fn print_report(results: &[Measurement]) {
             println!("UNMEASURED\t{var}\t{value}");
         }
     }
+    println!("== SDK facts");
+    for (var, per_arch) in &facts.values {
+        let values: Vec<String> = per_arch.iter().map(|(a, v)| format!("{}={v}", a.name())).collect();
+        let seeded = seeds.get(var).map(String::as_str).unwrap_or("-");
+        println!("FACT\t{var}\tconfig.site={seeded}\t{}", values.join(" "));
+    }
+    for (var, why) in &facts.excluded {
+        println!("EXCLUDED\t{var}\t{why}");
+    }
+    for error in &facts.hand_errors {
+        println!("HAND-WRITTEN WRONG\t{error}");
+    }
+    println!("{} hand-written answers compared", facts.hand_checked);
 }
 
-/// The generated config.site block for these measurements.
-fn render_block(merged: &BTreeMap<String, BTreeMap<Arch, String>>) -> String {
+/// The generated config.site block: measured run-test answers, then SDK
+/// facts config.site does not answer by hand.
+fn render_block(run_tests: &BTreeMap<String, BTreeMap<Arch, String>>, facts: &BTreeMap<String, BTreeMap<Arch, String>>) -> String {
+    let mut block = String::new();
+    block.push_str(BLOCK_BEGIN);
+    block.push('\n');
+    block.push_str(
+        "# Answers to configure run-tests, measured by running each test program on\n\
+         # Kandelo with `scripts/autoconf-probes.sh update` (sdk/autoconf-probes.toml).\n\
+         # Run `scripts/autoconf-probes.sh check` after a kernel or libc change.\n",
+    );
+    block.push_str(&render_section(run_tests));
+    if !facts.is_empty() {
+        block.push_str(
+            "# SDK facts the same configure runs computed: headers the compiler finds,\n\
+             # functions that link, type sizes and alignments. Each header and function\n\
+             # answer matches the bare SDK, and every package measured the same value.\n",
+        );
+        block.push_str(&render_section(facts));
+    }
+    block.push_str(BLOCK_END);
+    block.push('\n');
+    block
+}
+
+/// Assignments for measured values, with values that differ by arch inside
+/// an arch conditional.
+fn render_section(merged: &BTreeMap<String, BTreeMap<Arch, String>>) -> String {
     let assign = |var: &str, value: &str| format!("{var}=${{{var}={}}}\n", shell_quote_value(value));
     let mut common = String::new();
     let mut only32 = String::new();
@@ -740,13 +1281,6 @@ fn render_block(merged: &BTreeMap<String, BTreeMap<Arch, String>>) -> String {
         }
     }
     let mut block = String::new();
-    block.push_str(BLOCK_BEGIN);
-    block.push('\n');
-    block.push_str(
-        "# Answers to configure run-tests, measured by running each test program on\n\
-         # Kandelo with `scripts/autoconf-probes.sh update` (sdk/autoconf-probes.toml).\n\
-         # Run `scripts/autoconf-probes.sh check` after a kernel or libc change.\n",
-    );
     // A shell branch may not be empty, so a target with no values of its
     // own gets no branch.
     let arch_test = |op: &str| format!("if [ \"${{WASM_POSIX_TARGET_ARCH:-wasm32}}\" {op} \"wasm64\" ]; then\n");
@@ -771,8 +1305,6 @@ fn render_block(merged: &BTreeMap<String, BTreeMap<Arch, String>>) -> String {
         }
     }
     block.push_str(&common);
-    block.push_str(BLOCK_END);
-    block.push('\n');
     block
 }
 
@@ -836,6 +1368,9 @@ fn check_no_recipe_overrides(vars: &BTreeSet<String>) -> Result<(), String> {
         scripts.sort();
         for script in scripts {
             let Ok(text) = fs::read_to_string(&script) else { continue };
+            if !loads_config_site(&text) {
+                continue;
+            }
             for (number, line) in text.lines().enumerate() {
                 let Some(trimmed) = line.trim_start().strip_prefix("export ") else { continue };
                 let trimmed = trimmed.trim_start();
@@ -857,6 +1392,22 @@ fn check_no_recipe_overrides(vars: &BTreeSet<String>) -> Result<(), String> {
     }
 }
 
+/// Whether a build script runs configure with config.site loaded: through
+/// the `{arch}posix-configure` wrapper (which sets CONFIG_SITE) or by naming
+/// CONFIG_SITE itself. Scripts that only ask the wrapper for `--print-host`
+/// and call configure directly never read config.site, so their exports
+/// override nothing.
+fn loads_config_site(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim_start();
+        if line.starts_with('#') {
+            return false;
+        }
+        line.contains("CONFIG_SITE")
+            || line.match_indices("posix-configure").any(|(at, _)| !line[at + "posix-configure".len()..].trim_start().starts_with("--print-host"))
+    })
+}
+
 fn version_dependent_names(manifest: &ProbeManifest) -> BTreeSet<String> {
     manifest.version_dependent.iter().map(|v| v.name.clone()).collect()
 }
@@ -865,36 +1416,70 @@ fn timing_dependent_names(manifest: &ProbeManifest) -> BTreeSet<String> {
     manifest.timing_dependent.iter().map(|v| v.name.clone()).collect()
 }
 
-fn update_config_site(manifest: &ProbeManifest, results: &[Measurement]) -> Result<(), String> {
+fn package_dependent_names(manifest: &ProbeManifest) -> BTreeSet<String> {
+    manifest.package_dependent.iter().map(|v| v.name.clone()).collect()
+}
+
+fn hand_answer_names(manifest: &ProbeManifest) -> BTreeSet<String> {
+    manifest.hand_answer.iter().map(|v| v.name.clone()).collect()
+}
+
+fn update_config_site(manifest: &ProbeManifest, results: &[Measurement], facts: &FactEvidence) -> Result<(), String> {
     let path = repo_root().join("sdk/config.site");
     let site = fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    let merged = merged(results, &version_dependent_names(manifest), &timing_dependent_names(manifest))?;
+    let merged = merged(results, &version_dependent_names(manifest), &timing_dependent_names(manifest), &package_dependent_names(manifest))?;
     let (before, _, after) = split_config_site(&site)?;
     let vars = merged.fully_measured();
     check_no_hand_seeds(&before, &after, &vars)?;
     check_no_recipe_overrides(&vars)?;
-    fs::write(&path, format!("{before}{}{after}", render_block(&merged.values)))
+    check_hand_written(facts)?;
+    let generated = facts.generated(&site)?;
+    fs::write(&path, format!("{before}{}{after}", render_block(&merged.values, &generated)))
         .map_err(|e| format!("write {}: {e}", path.display()))?;
-    eprintln!("autoconf-probes: wrote {} measured values to {}", merged.values.len(), path.display());
+    eprintln!(
+        "autoconf-probes: wrote {} measured run-test answers and {} SDK facts to {}; {} hand-written answers agree",
+        merged.values.len(),
+        generated.len(),
+        path.display(),
+        facts.hand_checked
+    );
     Ok(())
 }
 
-fn check_config_site(manifest: &ProbeManifest, results: &[Measurement]) -> Result<(), String> {
+/// Hand-written answers must agree with what Kandelo measures.
+fn check_hand_written(facts: &FactEvidence) -> Result<(), String> {
+    if facts.hand_errors.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "hand-written sdk/config.site answers disagree with Kandelo:\n  {}\nFix the answer or the behavior it describes.",
+        facts.hand_errors.join("\n  ")
+    ))
+}
+
+fn check_config_site(manifest: &ProbeManifest, results: &[Measurement], facts: &FactEvidence) -> Result<(), String> {
     let path = repo_root().join("sdk/config.site");
     let site = fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    let merged = merged(results, &version_dependent_names(manifest), &timing_dependent_names(manifest))?;
+    let merged = merged(results, &version_dependent_names(manifest), &timing_dependent_names(manifest), &package_dependent_names(manifest))?;
     let (before, block, after) = split_config_site(&site)?;
     let vars = merged.fully_measured();
     check_no_hand_seeds(&before, &after, &vars)?;
     check_no_recipe_overrides(&vars)?;
-    let expected = render_block(&merged.values);
+    check_hand_written(facts)?;
+    let generated = facts.generated(&site)?;
+    let expected = render_block(&merged.values, &generated);
     if expected == block {
-        eprintln!("autoconf-probes: sdk/config.site matches {} measured values", merged.values.len());
+        eprintln!(
+            "autoconf-probes: sdk/config.site matches {} measured run-test answers and {} SDK facts; {} hand-written answers agree",
+            merged.values.len(),
+            generated.len(),
+            facts.hand_checked
+        );
         return Ok(());
     }
     let old: BTreeSet<&str> = block.lines().collect();
     let new: BTreeSet<&str> = expected.lines().collect();
-    let mut report = String::from("sdk/config.site no longer matches Kandelo's measured run-test results:\n");
+    let mut report = String::from("sdk/config.site no longer matches what Kandelo measures:\n");
     for line in old.difference(&new) {
         report.push_str(&format!("  - {line}\n"));
     }
@@ -1122,7 +1707,7 @@ fi
         merged.insert("gl_cv_same".to_string(), BTreeMap::from([(Arch::Wasm32, "yes".to_string()), (Arch::Wasm64, "yes".to_string())]));
         merged.insert("gl_cv_size".to_string(), BTreeMap::from([(Arch::Wasm32, "4".to_string()), (Arch::Wasm64, "8".to_string())]));
         merged.insert("gl_cv_text".to_string(), BTreeMap::from([(Arch::Wasm32, "yes (0)".to_string()), (Arch::Wasm64, "yes (0)".to_string())]));
-        let block = render_block(&merged);
+        let block = render_block(&merged, &BTreeMap::new());
         assert!(block.contains("    gl_cv_size=${gl_cv_size=8}\nelse\n    gl_cv_size=${gl_cv_size=4}\nfi\n"));
         assert!(block.contains("gl_cv_same=${gl_cv_same=yes}\n"));
         assert!(block.contains("gl_cv_text=${gl_cv_text='yes (0)'}\n"));
@@ -1140,17 +1725,17 @@ fi
     #[test]
     fn rejects_disagreeing_packages() {
         let results = vec![
-            Measurement { package: "a".into(), arch: Arch::Wasm32, values: BTreeMap::from([("v".to_string(), "yes".to_string())]), messages: BTreeMap::new(), unmeasured: BTreeMap::new() },
-            Measurement { package: "b".into(), arch: Arch::Wasm32, values: BTreeMap::from([("v".to_string(), "no".to_string())]), messages: BTreeMap::new(), unmeasured: BTreeMap::new() },
+            Measurement { package: "a".into(), arch: Arch::Wasm32, values: BTreeMap::from([("v".to_string(), "yes".to_string())]), messages: BTreeMap::new(), unmeasured: BTreeMap::new(), facts: BTreeMap::new() },
+            Measurement { package: "b".into(), arch: Arch::Wasm32, values: BTreeMap::from([("v".to_string(), "no".to_string())]), messages: BTreeMap::new(), unmeasured: BTreeMap::new(), facts: BTreeMap::new() },
         ];
         let none = BTreeSet::new();
-        assert!(merged(&results, &none, &none).unwrap_err().contains("measured \"yes\" in a but \"no\" in b"));
+        assert!(merged(&results, &none, &none, &none).unwrap_err().contains("measured \"yes\" in a but \"no\" in b"));
         let listed: BTreeSet<String> = ["v".to_string()].into_iter().collect();
-        assert!(merged(&results, &listed, &none).unwrap().values.is_empty());
+        assert!(merged(&results, &listed, &none, &none).unwrap().values.is_empty());
         // A timing-dependent variable is never recorded, whatever it measured.
-        assert!(merged(&results, &none, &listed).unwrap().values.is_empty());
-        let agreeing = vec![Measurement { package: "a".into(), arch: Arch::Wasm32, values: BTreeMap::from([("v".to_string(), "yes".to_string())]), messages: BTreeMap::new(), unmeasured: BTreeMap::new() }];
-        assert!(merged(&agreeing, &listed, &none).unwrap_err().contains("remove it from sdk/autoconf-probes.toml"));
+        assert!(merged(&results, &none, &listed, &none).unwrap().values.is_empty());
+        let agreeing = vec![Measurement { package: "a".into(), arch: Arch::Wasm32, values: BTreeMap::from([("v".to_string(), "yes".to_string())]), messages: BTreeMap::new(), unmeasured: BTreeMap::new(), facts: BTreeMap::new() }];
+        assert!(merged(&agreeing, &listed, &none, &none).unwrap_err().contains("remove it from sdk/autoconf-probes.toml"));
     }
 
     #[test]
@@ -1159,13 +1744,13 @@ fi
             pairs.iter().map(|(a, v)| (*a, v.to_string())).collect()
         };
         let only64 = BTreeMap::from([("v".to_string(), per_arch(&[(Arch::Wasm64, "yes")]))]);
-        let block = render_block(&only64);
+        let block = render_block(&only64, &BTreeMap::new());
         assert!(block.contains("= \"wasm64\" ]; then\n    v=${v=yes}\nfi\n"), "{block}");
         assert!(!block.contains("else"));
         let only32 = BTreeMap::from([("v".to_string(), per_arch(&[(Arch::Wasm32, "no")]))]);
-        let block = render_block(&only32);
+        let block = render_block(&only32, &BTreeMap::new());
         assert!(block.contains("!= \"wasm64\" ]; then\n    v=${v=no}\nfi\n"), "{block}");
-        for block in [render_block(&only64), render_block(&only32)] {
+        for block in [render_block(&only64, &BTreeMap::new()), render_block(&only32, &BTreeMap::new())] {
             let status = Command::new("sh").arg("-n").arg("-c").arg(&block).status().unwrap();
             assert!(status.success(), "{block}");
         }
@@ -1174,10 +1759,169 @@ fi
     #[test]
     fn only_values_on_every_arch_count_as_fully_measured() {
         let results = vec![
-            Measurement { package: "a".into(), arch: Arch::Wasm32, values: BTreeMap::from([("both".to_string(), "yes".to_string())]), messages: BTreeMap::new(), unmeasured: BTreeMap::new() },
-            Measurement { package: "a".into(), arch: Arch::Wasm64, values: BTreeMap::from([("both".to_string(), "yes".to_string()), ("only64".to_string(), "yes".to_string())]), messages: BTreeMap::new(), unmeasured: BTreeMap::new() },
+            Measurement { package: "a".into(), arch: Arch::Wasm32, values: BTreeMap::from([("both".to_string(), "yes".to_string())]), messages: BTreeMap::new(), unmeasured: BTreeMap::new(), facts: BTreeMap::new() },
+            Measurement { package: "a".into(), arch: Arch::Wasm64, values: BTreeMap::from([("both".to_string(), "yes".to_string()), ("only64".to_string(), "yes".to_string())]), messages: BTreeMap::new(), unmeasured: BTreeMap::new(), facts: BTreeMap::new() },
         ];
-        let merged = merged(&results, &BTreeSet::new(), &BTreeSet::new()).unwrap();
+        let merged = merged(&results, &BTreeSet::new(), &BTreeSet::new(), &BTreeSet::new()).unwrap();
         assert_eq!(merged.fully_measured(), ["both".to_string()].into_iter().collect());
+    }
+
+    #[test]
+    fn finds_dickey_run_tests_and_routes_quoted_programs() {
+        let configure = r#"
+echo "$as_me:22347: checking if nanosleep really works" >&5
+echo $ECHO_N "checking if nanosleep really works... $ECHO_C" >&6
+if test "${cf_cv_func_nanosleep+set}" = set; then
+  echo $ECHO_N "(cached) $ECHO_C" >&6
+else
+if test "$cross_compiling" = yes; then
+  cf_cv_func_nanosleep=unknown
+else
+  (exit "$ac_status"); } && { ac_try='"./conftest$ac_exeext"'
+  cf_cv_func_nanosleep=yes
+fi
+if test "${enable_big_core+set}" = set; then
+  (exit "$ac_status"); } && { ac_try='"./conftest$ac_exeext"'
+fi
+"#;
+        let vars = run_test_variables(configure);
+        assert_eq!(vars.keys().collect::<Vec<_>>(), ["cf_cv_func_nanosleep"]);
+        assert_eq!(vars["cf_cv_func_nanosleep"], "if nanosleep really works");
+        let out = route_conftest_runs("{ ac_try='\"./conftest$ac_exeext\"'\nrm -f \"conftest$ac_exeext\"\n  if { ac_try='./$ac_file'\n", "RUN");
+        assert_eq!(out, "{ ac_try='RUN \"./conftest$ac_exeext\"'\nrm -f \"conftest$ac_exeext\"\n  if { ac_try='RUN ./$ac_file'\n");
+        assert!(is_guess("unknown"));
+    }
+
+    #[test]
+    fn recipe_override_check_skips_scripts_without_config_site() {
+        assert!(loads_config_site("wasm32posix-configure --prefix=/x\n"));
+        assert!(loads_config_site("CONFIG_SITE=/x ./configure\n"));
+        assert!(!loads_config_site("./configure --host=\"$(wasm32posix-configure --print-host)\"\n"));
+        assert!(!loads_config_site("# wasm32posix-configure sets CONFIG_SITE\n./configure\n"));
+    }
+
+    #[test]
+    fn hides_host_locale_files_from_configure() {
+        let out = hide_host_locales("if test -f /usr/share/locale/ja_JP.eucJP/LC_CTYPE; then\n");
+        assert_eq!(out, "if test -f /dev/null/usr/share/locale/ja_JP.eucJP/LC_CTYPE; then\n");
+    }
+
+    #[test]
+    fn classifies_sdk_facts() {
+        assert_eq!(fact_kind("ac_cv_header_sys_stat_h"), Some(FactKind::Header));
+        assert_eq!(fact_kind("ac_cv_func_strchrnul"), Some(FactKind::Function));
+        assert_eq!(fact_kind("ac_cv_sizeof_long"), Some(FactKind::Size));
+        assert_eq!(fact_kind("ac_cv_alignof_max_align_t"), Some(FactKind::Size));
+        for not_fact in ["ac_cv_prog_CC", "ac_cv_path_GREP", "ac_cv_lib_m_sqrt", "ac_cv_have_decl_strerror_r", "gl_cv_func_fchmodat_works"] {
+            assert_eq!(fact_kind(not_fact), None, "{not_fact}");
+        }
+        assert_eq!(linked_function("ac_cv_func_strchrnul"), Some("strchrnul"));
+        assert_eq!(linked_function("ac_cv_func___fpending"), Some("__fpending"));
+        for behavior in ["ac_cv_func_getpgrp_void", "ac_cv_func_chown_works", "ac_cv_func_strerror_r_char_p", "ac_cv_func_working_mktime", "ac_cv_func_malloc_0_nonnull"] {
+            assert_eq!(linked_function(behavior), None, "{behavior}");
+        }
+        assert_eq!(header_variable("sys/stat.h"), "ac_cv_header_sys_stat_h");
+        assert_eq!(header_variable("c++/v1/vector"), "ac_cv_header_cpp_v1_vector");
+        let sdk = SdkView {
+            headers: ["ac_cv_header_stdio_h".to_string()].into_iter().collect(),
+            links: BTreeMap::from([("strchrnul".to_string(), true), ("kqueue".to_string(), false)]),
+        };
+        assert_eq!(sdk.answer("ac_cv_header_stdio_h", "yes"), Some("yes"));
+        assert_eq!(sdk.answer("ac_cv_header_ncurses_h", "yes"), Some("no"));
+        assert_eq!(sdk.answer("ac_cv_func_kqueue", "no"), Some("no"));
+        assert_eq!(sdk.answer("ac_cv_func_strchrnul", "no"), Some("yes"));
+        assert_eq!(sdk.answer("ac_cv_sizeof_long", "4"), None);
+        assert_eq!(sdk.answer("ac_cv_header_time", "guessing yes"), None);
+        assert_eq!(sdk.answer("ac_cv_header_stat_broken", "no"), None);
+    }
+
+    #[test]
+    fn measurement_site_drops_facts_without_leaving_empty_branches() {
+        let site = format!(
+            "{BLOCK_BEGIN}\ngl_cv_a=${{gl_cv_a=yes}}\n{BLOCK_END}\n\
+             if [ \"${{WASM_POSIX_TARGET_ARCH:-wasm32}}\" = \"wasm64\" ]; then\n    ac_cv_sizeof_long=${{ac_cv_sizeof_long=8}}\nfi\n\
+             ac_cv_sizeof_long=${{ac_cv_sizeof_long=4}}\nac_cv_header_x_h=${{ac_cv_header_x_h=yes}}\ngl_cv_host_operating_system=${{gl_cv_host_operating_system=Kandelo}}\n"
+        );
+        let out = measurement_site(&site, &BTreeSet::new()).unwrap();
+        assert_eq!(
+            out,
+            "if [ \"${WASM_POSIX_TARGET_ARCH:-wasm32}\" = \"wasm64\" ]; then\n    :\nfi\ngl_cv_host_operating_system=${gl_cv_host_operating_system=Kandelo}\n"
+        );
+        let status = Command::new("sh").arg("-n").arg("-c").arg(&out).status().unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn evaluates_config_site_per_arch() {
+        let work = std::env::temp_dir().join(format!("autoconf-probes-eval-{}", std::process::id()));
+        fs::create_dir_all(&work).unwrap();
+        let site = "if [ \"${WASM_POSIX_TARGET_ARCH:-wasm32}\" = \"wasm64\" ]; then\n    ac_cv_sizeof_long=${ac_cv_sizeof_long=8}\nfi\n\
+                    ac_cv_sizeof_long=${ac_cv_sizeof_long=4}\ncurl_cv_x=${curl_cv_x=\"int,void *\"}\n";
+        let w32 = evaluate_site(site, Arch::Wasm32, &work).unwrap();
+        let w64 = evaluate_site(site, Arch::Wasm64, &work).unwrap();
+        fs::remove_dir_all(&work).unwrap();
+        assert_eq!(w32["ac_cv_sizeof_long"], "4");
+        assert_eq!(w64["ac_cv_sizeof_long"], "8");
+        assert_eq!(w32["curl_cv_x"], "int,void *");
+    }
+
+    #[test]
+    fn renders_facts_after_run_tests() {
+        let run = BTreeMap::from([("gl_cv_a".to_string(), BTreeMap::from([(Arch::Wasm32, "yes".to_string()), (Arch::Wasm64, "yes".to_string())]))]);
+        let facts = BTreeMap::from([
+            ("ac_cv_header_x_h".to_string(), BTreeMap::from([(Arch::Wasm32, "yes".to_string()), (Arch::Wasm64, "yes".to_string())])),
+            ("ac_cv_sizeof_y".to_string(), BTreeMap::from([(Arch::Wasm32, "4".to_string()), (Arch::Wasm64, "8".to_string())])),
+        ]);
+        let block = render_block(&run, &facts);
+        let run_at = block.find("gl_cv_a=").unwrap();
+        let fact_at = block.find("ac_cv_header_x_h=").unwrap();
+        assert!(run_at < fact_at, "{block}");
+        assert!(block.contains("    ac_cv_sizeof_y=${ac_cv_sizeof_y=8}\nelse\n    ac_cv_sizeof_y=${ac_cv_sizeof_y=4}\nfi\n"), "{block}");
+        let (_, found, _) = split_config_site(&format!("a=1\n{block}b=2\n")).unwrap();
+        assert_eq!(found, block);
+        let status = Command::new("sh").arg("-n").arg("-c").arg(&block).status().unwrap();
+        assert!(status.success());
+    }
+
+    #[test]
+    fn keeps_only_facts_the_sdk_and_every_package_agree_on() {
+        let fact = |package: &str, arch: Arch, facts: &[(&str, &str)]| Measurement {
+            package: package.into(),
+            arch,
+            values: BTreeMap::new(),
+            messages: BTreeMap::new(),
+            unmeasured: BTreeMap::new(),
+            facts: facts.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+        };
+        let results = vec![
+            fact("a", Arch::Wasm32, &[("ac_cv_header_stdio_h", "yes"), ("ac_cv_func_kqueue", "no"), ("ac_cv_sizeof_long", "4"), ("ac_cv_header_curses_h", "no"), ("ac_cv_sizeof_x", "4")]),
+            // b's own -I and -l made these "yes"; the bare SDK says no.
+            fact("b", Arch::Wasm32, &[("ac_cv_header_curses_h", "yes"), ("ac_cv_func_tgetent", "yes"), ("ac_cv_sizeof_x", "8"), ("ac_cv_func_getpgrp_void", "yes")]),
+            fact("a", Arch::Wasm64, &[("ac_cv_header_stdio_h", "yes"), ("ac_cv_sizeof_long", "8")]),
+        ];
+        let sdk = || SdkView {
+            headers: ["ac_cv_header_stdio_h".to_string()].into_iter().collect(),
+            links: BTreeMap::from([("kqueue".to_string(), false), ("tgetent".to_string(), false), ("strchrnul".to_string(), true)]),
+        };
+        let hand32 = BTreeMap::from([
+            ("ac_cv_func_strchrnul".to_string(), "no".to_string()),
+            ("ac_cv_sizeof_long".to_string(), "4".to_string()),
+            ("ac_cv_func_sigsetjmp".to_string(), "yes".to_string()),
+        ]);
+        let per_arch = vec![(Arch::Wasm32, hand32, sdk()), (Arch::Wasm64, BTreeMap::from([("ac_cv_sizeof_long".to_string(), "4".to_string())]), sdk())];
+        let deliberate: BTreeSet<String> = ["ac_cv_func_sigsetjmp".to_string()].into_iter().collect();
+        let evidence = FactEvidence::assess(&BTreeSet::new(), &deliberate, &results, &per_arch);
+        assert_eq!(evidence.values.keys().collect::<Vec<_>>(), ["ac_cv_func_kqueue", "ac_cv_header_stdio_h", "ac_cv_sizeof_long"]);
+        assert_eq!(evidence.values["ac_cv_sizeof_long"], BTreeMap::from([(Arch::Wasm32, "4".to_string()), (Arch::Wasm64, "8".to_string())]));
+        for var in ["ac_cv_header_curses_h", "ac_cv_func_tgetent", "ac_cv_sizeof_x", "ac_cv_func_getpgrp_void"] {
+            assert!(evidence.excluded.contains_key(var), "{var}");
+        }
+        assert_eq!(evidence.hand_errors.len(), 2, "{:?}", evidence.hand_errors);
+        assert!(evidence.hand_errors[0].contains("ac_cv_func_strchrnul (wasm32): config.site says \"no\" but the bare SDK answers \"yes\""));
+        assert!(evidence.hand_errors[1].contains("ac_cv_sizeof_long (wasm64): config.site says \"4\" but a measured \"8\""));
+        let listed: BTreeSet<String> = ["ac_cv_sizeof_long".to_string()].into_iter().collect();
+        let evidence = FactEvidence::assess(&listed, &deliberate, &results, &per_arch);
+        assert!(!evidence.values.contains_key("ac_cv_sizeof_long"));
+        assert!(evidence.hand_errors.iter().any(|e| e.contains("lists it as package-dependent")));
     }
 }

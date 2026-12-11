@@ -1125,6 +1125,24 @@ absent from it. Add reusable sysroot availability facts to `config.site`
 instead of duplicating them across packages. An explicitly exported
 `CONFIG_SITE` overrides the SDK default.
 
+The developer SDK image installs the same file at
+`/usr/lib/kandelo/wasm32posix/config.site`. A build inside Kandelo that points
+`CONFIG_SITE` there skips every check the file answers; configure otherwise
+starts a guest process for each check, and each compile or link check costs
+seconds. Inside Kandelo configure runs natively and `WASM_POSIX_TARGET_ARCH`
+is unset, which the file reads as wasm32, the arch of Kandelo's own compiler.
+Every answer must therefore hold for a native build as well as a cross build.
+
+An answer belongs in `config.site` only when it is a fact about Kandelo, the
+same for every package that asks: header presence (what the compiler finds),
+function availability (what links, `AC_CHECK_FUNC`'s test), type sizes and
+alignments, and measured run-test results. Answers that depend on the package,
+its build directory, its options, its own headers and libraries, compiler flags
+or the user's environment stay out: `ac_cv_path_*`, `ac_cv_prog_*`,
+`ac_cv_lib_*`, `ac_cv_search_*`, declarations that feature macros select, and
+compiler identity. A library's presence (`ac_cv_lib_crypto_*`) is a fact about
+one build, and a recipe that needs it sets it itself.
+
 Run-test answers are measured, not written by hand. A run-test compiles a
 small program and runs it to learn how the target behaves, which a cross build
 cannot do, so Autoconf and gnulib fall back to guesses tuned for Linux and
@@ -1139,21 +1157,44 @@ unprivileged user, a fresh directory in tmpfs), and writes the answers into the
 generated block of `config.site`. A measured variable may appear only in that
 block, and package recipes must not export their own value for it.
 
-Run `scripts/autoconf-probes.sh check` after changing the kernel, libc or
-SDK. It measures again (both targets, about two hours, so run it under
-`scripts/agent-job`) and fails when the block no longer matches: either a
-regression, or a fix whose new answer should be reviewed and committed with
-`scripts/autoconf-probes.sh update`. `scripts/autoconf-probes.sh measure
-PACKAGE` compares one package's answers with `config.site`. Add a package to
-the manifest when its configure script has run-tests the others lack. A
-manifest entry's `env` is configure's environment as the build script sets
-it; a value may name `${WASM_POSIX_DEP_<NAME>_DIR}` for a library in the
-package's `depends_on`, which the tool resolves per target as a build does.
-A package is measured only on targets every such library lists in its
-`arches` (nano needs ncurses, built for wasm32 only), and its answers apply
-only there. A
-measured "no" is still the truth: gnulib then uses its replacement, and the
-underlying gap belongs in [POSIX status](posix-status.md) or a fix.
+The same configure runs compute SDK facts: `ac_cv_header_*`, `ac_cv_func_*`
+link checks, `ac_cv_sizeof_*` and `ac_cv_alignof_*`. The tool drops every
+hand-written fact from the measurement's copy of `config.site`, so configure
+computes each one live. A header or function answer counts only when the bare
+SDK gives the same answer: the header is in the compiler's include path, or the
+function links with `AC_CHECK_FUNC`'s test program and no library but the
+SDK's. That excludes a "yes" that came from the package's own headers or
+libraries (ncurses' `-I../include`, nano's `-lncursesw`), and a variable
+excluded once is excluded for every package. A size every measuring package
+agrees on counts. Checks that reuse the prefixes for something else
+(`ac_cv_func_getpgrp_void`, `ac_cv_header_stat_broken`) are not link or header
+checks and are not recorded as facts. Facts that `config.site` does not answer
+by hand go into the generated block after the run-test answers; a hand-written
+fact is compared with what the runs measured instead.
+
+Run `scripts/autoconf-probes.sh check` after changing the kernel, libc or SDK.
+It measures again (both targets, two hours or more, so run it under
+`scripts/agent-job`) and fails when the block no longer matches, or when a
+hand-written answer disagrees with what Kandelo measures: either a regression,
+or a fix whose new answer should be reviewed and committed with
+`scripts/autoconf-probes.sh update`. `scripts/autoconf-probes.sh check-sdk`
+checks every header and function answer in the file, generated or hand-written,
+against the bare SDK in a few minutes; it needs only the SDK and both sysroots.
+A hand-written answer that deliberately differs is listed under `hand_answer`
+in `sdk/autoconf-probes.toml` with its reason (`sigsetjmp` is a macro, so it
+never links by that name; `process_vm_readv` links but the kernel returns
+ENOSYS). A variable whose answer depends on the package but whose name a shared
+answer would fill is listed under `package_dependent`.
+`scripts/autoconf-probes.sh measure PACKAGE` compares one package's answers
+with `config.site`. Add a package to the manifest when its configure script has
+run-tests or SDK checks the others lack. A manifest entry's `env` is
+configure's environment as the build script sets it; a value may name
+`${WASM_POSIX_DEP_<NAME>_DIR}` for a library in the package's `depends_on`,
+which the tool resolves per target as a build does. A package is measured only
+on targets every such library lists in its `arches` (nano needs ncurses, built
+for wasm32 only), and its answers apply only there. A measured "no" is still
+the truth: gnulib then uses its replacement, and the underlying gap belongs in
+[POSIX status](posix-status.md) or a fix.
 
 Two kinds of variable stay out of the block. One measured only on some targets
 (gnulib skips the `calloc (0, n)` test on wasm32 because it replaces `calloc`
