@@ -107,7 +107,10 @@ wasm_require_exports "$OUT" \
     kernel_kgpu_complete \
     kernel_kgpu_drain \
     kernel_kgpu_reset \
+    kernel_kgpu_set_display \
     kernel_kgpu_set_renderer \
+    kernel_kgpu_watchdog \
+    kernel_kms_report_display \
     kernel_mark_process_signaled \
     kernel_pcm_claim_transport \
     kernel_pcm_clock_update \
@@ -126,6 +129,7 @@ wasm_require_exports "$OUT" \
     kernel_process_metadata_read \
     kernel_process_metadata_stage \
     kernel_process_secure_exec \
+    kernel_psync_admit_image \
     kernel_publish_process_exit \
     kernel_publish_spawn_child \
     kernel_reap_exited_child \
@@ -138,8 +142,6 @@ wasm_require_exports "$OUT" \
     kernel_set_current_tid \
     kernel_set_cwd \
     kernel_set_main_channel_addr \
-    kernel_settle_wakeup_events \
-    kernel_signal_dequeue_has_work \
     kernel_spawn_exec_commit \
     kernel_spawn_exec_target_prepare \
     kernel_spawn_exec_target_prepare_handle \
