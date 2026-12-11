@@ -12681,15 +12681,13 @@ pub fn sys_socketpair(
     use crate::socket::{SocketDomain, SocketInfo, SocketState, SocketType};
     use wasm_posix_shared::socket::*;
 
-    if domain != AF_UNIX {
-        return Err(Errno::EAFNOSUPPORT);
-    }
-
     let base_type = sock_type & !(SOCK_NONBLOCK | SOCK_CLOEXEC);
-    let stype = match base_type {
-        SOCK_STREAM => SocketType::Stream,
-        SOCK_DGRAM => SocketType::Dgram,
-        _ => return Err(Errno::EPROTOTYPE),
+    let stype = match (domain, base_type) {
+        (AF_UNIX, SOCK_STREAM) => SocketType::Stream,
+        (AF_UNIX, SOCK_DGRAM) => SocketType::Dgram,
+        (AF_INET | AF_INET6, SOCK_STREAM | SOCK_DGRAM) => return Err(Errno::EOPNOTSUPP),
+        (AF_UNIX | AF_INET | AF_INET6, _) => return Err(Errno::ESOCKTNOSUPPORT),
+        _ => return Err(Errno::EAFNOSUPPORT),
     };
 
     let status_flags = O_RDWR | if sock_type & SOCK_NONBLOCK != 0 { O_NONBLOCK } else { 0 };
@@ -36240,12 +36238,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_socketpair_not_unix() {
+    fn socketpair_distinguishes_unsupported_type_operation_and_family() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         use wasm_posix_shared::socket::*;
-        let result = sys_socketpair(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0);
-        assert_eq!(result, Err(Errno::EAFNOSUPPORT));
+        for domain in [AF_INET, AF_INET6] {
+            assert_eq!(
+                sys_socketpair(&mut proc, &mut host, domain, SOCK_STREAM, 0),
+                Err(Errno::EOPNOTSUPP),
+            );
+            assert_eq!(
+                sys_socketpair(&mut proc, &mut host, domain, 0, 0),
+                Err(Errno::ESOCKTNOSUPPORT),
+            );
+        }
+        assert_eq!(
+            sys_socketpair(&mut proc, &mut host, u32::MAX, SOCK_STREAM, 0),
+            Err(Errno::EAFNOSUPPORT),
+        );
     }
 
     #[test]

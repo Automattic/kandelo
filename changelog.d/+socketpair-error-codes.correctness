@@ -1,0 +1,1 @@
+Socket pair creation now distinguishes unsupported socket types, families, and operations.
