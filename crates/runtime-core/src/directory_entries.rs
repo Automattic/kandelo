@@ -7,7 +7,10 @@ use core::iter::FusedIterator;
 use wasm_posix_shared::Errno;
 use crate::metadata_budget::{MetadataBudget, MetadataReservation, ROOTFS_METADATA};
 
-pub(crate) const DIRENT_MODEL_BYTES: usize = 768;
+// Each entry has one allocation in the name tree and one in the cookie
+// tree. Allow twice their target-layout size for backing and charge both
+// names separately at their vector capacities.
+pub(crate) const DIRENT_MODEL_BYTES: usize = 4 * core::mem::size_of::<DirectoryNode>();
 const ITERATOR_DEPTH: usize = usize::BITS as usize * 2;
 type Link = Option<Box<DirectoryNode>>;
 
@@ -19,8 +22,6 @@ struct DirectoryNode {
     right: Link,
     height: u8,
 }
-
-const _: () = assert!(core::mem::size_of::<DirectoryNode>() * 4 <= DIRENT_MODEL_BYTES);
 
 #[cfg(test)]
 static FAIL_NEXT_NODE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
