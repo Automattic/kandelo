@@ -1,5 +1,6 @@
 /**
- * Upstream dEQP case selection and chunking for the full GLES2/EGL runners.
+ * Upstream dEQP case selection and chunking for the full GLES2, GLES3 and
+ * EGL runners.
  *
  * The expected cases come from the recorded executable inventories of the
  * pinned upstream revision (docs/graphics/cts-coverage-v1.md, "Inventory
@@ -26,6 +27,18 @@ export const CTS_SUITES = Object.freeze({
     cases: 19825,
     sha256: "d39ae3e3c1ab3595f747edc071d227ae2797498d99fbf77a25576314a46f876a",
     defaultChunkSize: 100,
+    dataRoot: "gles2",
+  }),
+  gles3: Object.freeze({
+    root: "dEQP-GLES3",
+    program: "programs/wasm32/graphics-cts/deqp-gles3.wasm",
+    grouped: "programs/wasm32/graphics-cts/deqp-gles3-shared.zip",
+    guestPath: "/bin/deqp-gles3",
+    inventory: "cts-inventory/gles3-cases.txt.gz",
+    cases: 48336,
+    sha256: "11ffa20e3d9d1b6cbdc7538ac3faaefc19c850ad2e0374ea42c78b2c39abd248",
+    defaultChunkSize: 100,
+    dataRoot: "gles3",
   }),
   egl: Object.freeze({
     root: "dEQP-EGL",
@@ -36,16 +49,19 @@ export const CTS_SUITES = Object.freeze({
     cases: 4117,
     sha256: "6cfc775002e37be1670aaa6486434099eaea9ef9b3ea68140e807778f83d8fc8",
     defaultChunkSize: 50,
+    dataRoot: null,
   }),
 });
 
-/** The GLES2 data archive, rooted at gles2/ for --deqp-archive-dir. */
+/** The GLES data archive, each module's tree under its own root (gles2/,
+ * gles3/) for --deqp-archive-dir. */
 export const CTS_DATA = "programs/wasm32/graphics-cts/data.zip";
+export const CTS_DATA_ROOTS = Object.freeze(["gles2", "gles3"]);
 
 /** Hosts a run can use. The graphics-cts package links the Rust driver
  * (crates/kandelo-gl) through the SDK sysroot's libEGL and libGLESv2 and
- * runs on the GBM platform of a kgpu display machine (GLES2 in hidden GBM
- * windows since Rust GPU slice 6, EGL since slice 5 Task 11). Each
+ * runs on the GBM platform of a kgpu display machine (GLES2 and GLES3 in
+ * hidden GBM windows, EGL choosing its own surfaces). Each
  * ordinary executable has the package's grouped output (`grouped`, a
  * `shared_memory_from` ZIP holding `program.wasm`), which runs in a trusted
  * memory group with the kgpu GPU worker. Only a browser has a WebGL 2
@@ -70,7 +86,7 @@ const TOP_LEVEL = ["accuracy", "capability", "functional", "info", "performance"
 
 export function suiteSpec(suite) {
   const spec = CTS_SUITES[suite];
-  if (!spec) throw new Error(`Unknown CTS suite "${suite}" (expected gles2 or egl)`);
+  if (!spec) throw new Error(`Unknown CTS suite "${suite}" (expected ${Object.keys(CTS_SUITES).join(", ")})`);
   return spec;
 }
 
@@ -86,6 +102,26 @@ export function parseInventory(suite, text) {
   }
   if (!cases.every(path => path.startsWith(`${spec.root}.`))) throw new Error(`${suite} inventory has a foreign case`);
   return cases;
+}
+
+/** The inventory text for the case list an executable writes with
+ * `--deqp-runmode=txt-caselist`: its `TEST:` lines, in its order, one
+ * case per line. Group lines are dropped. An empty list is refused:
+ * upstream writes one when it cannot initialize the package (it cannot
+ * create the package's render context), so it is a failed enumeration,
+ * not a suite without cases. */
+export function inventoryFromCaselist(suite, text) {
+  const spec = suiteSpec(suite);
+  const cases = [];
+  for (const line of text.split("\n")) {
+    if (line.startsWith("TEST: ")) cases.push(line.slice("TEST: ".length));
+    else if (line !== "" && !line.startsWith("GROUP: ")) throw new Error(`${suite} case list has an unexpected line: ${line}`);
+  }
+  if (cases.length === 0) throw new Error(`${suite} case list has no cases; did the package fail to initialize?`);
+  if (new Set(cases).size !== cases.length) throw new Error(`${suite} case list repeats a case`);
+  if (!cases.every(path => path.startsWith(`${spec.root}.`))) throw new Error(`${suite} case list has a foreign case`);
+  const inventory = cases.join("\n") + "\n";
+  return { inventory, cases: cases.length, sha256: createHash("sha256").update(inventory).digest("hex") };
 }
 
 export function loadInventory(suite) {

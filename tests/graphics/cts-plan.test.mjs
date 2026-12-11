@@ -3,13 +3,13 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { GLES2_NEGATIVE_STATE_CASES } from "./cts-qpa.mjs";
 import { CTS_HOSTS, CTS_SUITES, buildPlan, checkHost, chunkCases, chunkFileName, families, familyOf, filterChunks,
-  loadInventory, parseInventory, selectCases } from "./cts-plan.mjs";
+  inventoryFromCaselist, loadInventory, parseInventory, selectCases } from "./cts-plan.mjs";
 
-const inventories = { gles2: loadInventory("gles2"), egl: loadInventory("egl") };
+const inventories = { gles2: loadInventory("gles2"), gles3: loadInventory("gles3"), egl: loadInventory("egl") };
 const coverage = readFileSync(new URL("../../docs/graphics/cts-coverage-v1.md", import.meta.url), "utf8");
 
 test("inventories match the pinned executable case lists", () => {
-  for (const suite of ["gles2", "egl"]) {
+  for (const suite of ["gles2", "gles3", "egl"]) {
     assert.equal(inventories[suite].length, CTS_SUITES[suite].cases);
     assert.equal(new Set(inventories[suite]).size, inventories[suite].length);
     assert.match(coverage, new RegExp(CTS_SUITES[suite].sha256));
@@ -28,10 +28,10 @@ test("families are exactly the coverage map's families and counts", () => {
   const documented = new Map([...coverage.matchAll(/^\| `(dEQP-[A-Z0-9]+\.[^`*]+?)(?:\.\*)?` \| ([\d,]+) \|/gm)]
     .map(match => [match[1], Number(match[2].replace(/,/g, ""))]));
   const derived = new Map();
-  for (const suite of ["gles2", "egl"]) {
+  for (const suite of ["gles2", "gles3", "egl"]) {
     for (const [family, cases] of families(inventories[suite])) derived.set(family, cases.length);
   }
-  assert.equal(derived.size, 92);
+  assert.equal(derived.size, 154);
   assert.deepEqual([...derived].sort(), [...documented].sort());
 });
 
@@ -81,7 +81,7 @@ test("exact-case selection rejects unknown leaves and partial names", () => {
 });
 
 test("chunks are bounded, family-pure, complete and stable", () => {
-  for (const suite of ["gles2", "egl"]) {
+  for (const suite of ["gles2", "gles3", "egl"]) {
     const plan = buildPlan({ suite, selector: "all", cases: inventories[suite] });
     const flat = plan.chunks.flatMap(chunk => chunk.cases);
     assert.deepEqual(flat, inventories[suite]);
@@ -115,7 +115,25 @@ test("the package's executables, grouped outputs and browser hosts", () => {
   // Each executable's grouped output (slice 6 ruling H8).
   assert.match(CTS_SUITES.egl.grouped, /graphics-cts\/deqp-egl-shared\.zip$/);
   assert.match(CTS_SUITES.gles2.grouped, /graphics-cts\/deqp-gles2-shared\.zip$/);
+  assert.match(CTS_SUITES.gles3.grouped, /graphics-cts\/deqp-gles3-shared\.zip$/);
+  assert.equal(buildPlan({ suite: "gles3", selector: "info", cases: inventories.gles3 }).caseCount, 6);
   for (const host of CTS_HOSTS) assert.equal(checkHost(host), host);
   assert.throws(() => checkHost("node"), /not node/);
   assert.throws(() => checkHost(undefined), /not undefined/);
+});
+
+test("a case list becomes an inventory of its TEST lines, in order", () => {
+  const list = "GROUP: dEQP-GLES3.info\nTEST: dEQP-GLES3.info.vendor\nTEST: dEQP-GLES3.info.renderer\n"
+    + "GROUP: dEQP-GLES3.functional\nGROUP: dEQP-GLES3.functional.prerequisite\n"
+    + "TEST: dEQP-GLES3.functional.prerequisite.state_reset\n";
+  const result = inventoryFromCaselist("gles3", list);
+  assert.equal(result.inventory,
+    "dEQP-GLES3.info.vendor\ndEQP-GLES3.info.renderer\ndEQP-GLES3.functional.prerequisite.state_reset\n");
+  assert.equal(result.cases, 3);
+  assert.match(result.sha256, /^[0-9a-f]{64}$/);
+  // The list upstream writes when the package cannot initialize.
+  assert.throws(() => inventoryFromCaselist("gles3", ""), /no cases/);
+  assert.throws(() => inventoryFromCaselist("gles3", "TEST: dEQP-GLES2.info.vendor\n"), /foreign case/);
+  assert.throws(() => inventoryFromCaselist("gles3", "TEST: dEQP-GLES3.a\nTEST: dEQP-GLES3.a\n"), /repeats/);
+  assert.throws(() => inventoryFromCaselist("gles3", "Writing test cases\n"), /unexpected line/);
 });
