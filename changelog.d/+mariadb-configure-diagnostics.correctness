@@ -1,0 +1,1 @@
+Failed MariaDB cross-configure runs now report the original CMake error, even when CMake prints a long configuration summary afterward.

@@ -424,6 +424,7 @@ mariadb_work="$mariadb_fixture/work"
 mariadb_out="$mariadb_fixture/out"
 mariadb_seed="$mariadb_fixture/sysroot"
 mariadb_libcxx="$mariadb_fixture/libcxx"
+mariadb_openssl="$mariadb_fixture/openssl"
 mariadb_pcre2="$mariadb_fixture/pcre2-source"
 mariadb_ncurses="$mariadb_fixture/ncurses-source"
 mariadb_fake_bin="$mariadb_fixture/fake-bin"
@@ -445,6 +446,8 @@ mkdir -p \
     "$mariadb_seed/include/c++/v1" \
     "$mariadb_libcxx/lib" \
     "$mariadb_libcxx/include/c++/v1" \
+    "$mariadb_openssl/lib" \
+    "$mariadb_openssl/include/openssl" \
     "$mariadb_pcre2/src" \
     "$mariadb_ncurses" \
     "$mariadb_fake_bin"
@@ -463,6 +466,9 @@ done
 printf 'seed atomic\n' >"$mariadb_seed/include/c++/v1/atomic"
 : >"$mariadb_libcxx/lib/libc++.a"
 : >"$mariadb_libcxx/lib/libc++abi.a"
+: >"$mariadb_openssl/include/openssl/ssl.h"
+: >"$mariadb_openssl/lib/libssl.a"
+: >"$mariadb_openssl/lib/libcrypto.a"
 printf 'private atomic\n' >"$mariadb_libcxx/include/c++/v1/atomic"
 printf 'cached-sysroot=%s\n' "$mariadb_seed" \
     >"$mariadb_work/cross-build/CMakeCache.txt"
@@ -504,6 +510,16 @@ if [ "$1" = "${EXPECTED_MARIADB_PCRE2_SOURCE:?}" ]; then
     exit 0
 fi
 [ -f "${OBSERVED_PCRE2_CONFIGURE:?}" ] || exit 72
+openssl="${WASM_POSIX_DEP_OPENSSL_DIR:?}"
+for flag in -DWITH_SSL=system -DCONC_WITH_SSL=OPENSSL \
+    "-DOPENSSL_ROOT_DIR=$openssl" "-DOPENSSL_INCLUDE_DIR=$openssl/include" \
+    "-DOPENSSL_SSL_LIBRARY=$openssl/lib/libssl.a" \
+    "-DOPENSSL_CRYPTO_LIBRARY=$openssl/lib/libcrypto.a"; do
+    if [[ " $* " != *" $flag "* ]]; then
+        echo "fixture: missing MariaDB target OpenSSL setting $flag" >&2
+        exit 72
+    fi
+done
 # A competing build can remove the shared headers before CMake reads them.
 # Trigger that mutation at the cross-configure boundary after sysroot staging.
 rm -rf -- "${EXPECTED_MARIADB_SEED:?}/include/c++/v1"
@@ -615,6 +631,7 @@ env \
     WASM_POSIX_DEP_OUT_DIR="$mariadb_out" \
     WASM_POSIX_DEP_SOURCE_DIR="$mariadb_source" \
     WASM_POSIX_DEP_LIBCXX_DIR="$mariadb_libcxx" \
+    WASM_POSIX_DEP_OPENSSL_DIR="$mariadb_openssl" \
     WASM_POSIX_DEP_K_70637265322D736F75726365_SRC_DIR="$mariadb_pcre2" \
     WASM_POSIX_DEP_K_6E6375727365732D736F75726365_SRC_DIR="$mariadb_ncurses" \
     WASM_POSIX_SYSROOT="$mariadb_seed" \
