@@ -90,7 +90,10 @@ these rules:
 - Each shell-form `RUN` starts `/bin/sh`, a shim, so it runs in the guest
   as uid 1000 and boots a daemon for that step (a few seconds). Only
   `/usr/local` and `/tmp` reach the next layer. Install into
-  `/usr/local`, and remove what a step leaves in `/tmp`.
+  `/usr/local`, and remove what a step leaves in `/tmp`. Files in
+  `/usr/local` keep the permissions the guest gave them; elsewhere a
+  guest `chmod` lasts only until the daemon exits, and the files it
+  created are owner-only in the next layer.
 - Do not set `USER`. The native user must stay root: the runner's `docker
   exec` runs as the image's user, and the shim and daemon need
   `/run/kandelo` and the runner's mounts. The guest user is 1000 anyway.

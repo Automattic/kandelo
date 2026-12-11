@@ -58,6 +58,12 @@ interface HostFileSystemOptions {
   gid?: number;
   /** The caller owns every native writer for this directory's lifetime. */
   exclusiveNativeWriters?: boolean;
+  /**
+   * Native files also keep the guest's permission bits, because the native
+   * directory outlives this mount: the CI image's /usr/local becomes the
+   * next image layer.
+   */
+  nativePermissions?: boolean;
 }
 
 function makeHostFsError(code: string, message: string): Error & { code: string } {
@@ -145,6 +151,7 @@ export class HostFileSystem implements FileSystemBackend {
   private dirHandles = new Map<number, fs.Dir>();
   private nextDirHandle = 1;
   private metadata: NativeMetadataOverlay;
+  private readonly nativePermissions: boolean;
   /**
    * Directories `safePath` has walked, by mount-relative path, with the
    * identity each had. A path is recorded only when every component of it
@@ -170,6 +177,30 @@ export class HostFileSystem implements FileSystemBackend {
     if (options.exclusiveNativeWriters === true) {
       intrinsicApply(intrinsicWeakSetAdd, exclusiveNativeWriterHostFileSystems, [this]);
     }
+    this.nativePermissions = options.nativePermissions === true;
+  }
+
+  /**
+   * Record a guest chmod, and with `nativePermissions` write it natively too.
+   *
+   * WHY: guest permission bits normally live only in the metadata overlay, so
+   * a host mount never changes native modes, and a file the guest creates is
+   * owner-only natively. When the native directory is what the guest leaves
+   * behind, that loses every mode the guest set once the kernel exits. The
+   * owner keeps read and write, and search on directories, so the host can
+   * still open what the guest made; set-id and sticky bits stay guest-only.
+   */
+  private chmodEntry(
+    s: fs.BigIntStats,
+    mode: number,
+    chmodNative: (nativeMode: number) => void,
+  ): void {
+    if (this.nativePermissions) {
+      const directory =
+        (Number(s.mode) & fs.constants.S_IFMT) === fs.constants.S_IFDIR;
+      chmodNative((mode & 0o777) | (directory ? 0o700 : 0o600));
+    }
+    this.metadata.chmod(s, mode);
   }
 
   /** Flush the host directory that stores persistence files on Linux or macOS. */
@@ -385,7 +416,11 @@ export class HostFileSystem implements FileSystemBackend {
     );
     try {
       if (created) {
-        this.metadata.chmod(fs.fstatSync(fd, { bigint: true }), mode);
+        this.chmodEntry(
+          fs.fstatSync(fd, { bigint: true }),
+          mode,
+          nativeMode => fs.fchmodSync(fd, nativeMode),
+        );
       }
       this.fdPositions.set(fd, 0);
       this.positionedWrites.register(fd, flags, nativePath);
@@ -634,7 +669,11 @@ export class HostFileSystem implements FileSystemBackend {
   }
 
   fchmod(handle: number, mode: number): void {
-    this.metadata.chmod(fs.fstatSync(handle, { bigint: true }), mode);
+    this.chmodEntry(
+      fs.fstatSync(handle, { bigint: true }),
+      mode,
+      nativeMode => fs.fchmodSync(handle, nativeMode),
+    );
   }
 
   fchown(handle: number, uid: number, gid: number): void {
@@ -670,7 +709,11 @@ export class HostFileSystem implements FileSystemBackend {
   mkdir(path: string, mode: number): void {
     const nativePath = this.safePath(path, false);
     fs.mkdirSync(nativePath, { mode });
-    this.metadata.chmod(fs.statSync(nativePath, { bigint: true }), mode);
+    this.chmodEntry(
+      fs.statSync(nativePath, { bigint: true }),
+      mode,
+      nativeMode => fs.chmodSync(nativePath, nativeMode),
+    );
   }
 
   rmdir(path: string): void {
@@ -720,9 +763,11 @@ export class HostFileSystem implements FileSystemBackend {
   }
 
   chmod(path: string, mode: number): void {
-    this.metadata.chmod(
-      fs.statSync(this.safePath(path), { bigint: true }),
+    const nativePath = this.safePath(path);
+    this.chmodEntry(
+      fs.statSync(nativePath, { bigint: true }),
       mode,
+      nativeMode => fs.chmodSync(nativePath, nativeMode),
     );
   }
 
