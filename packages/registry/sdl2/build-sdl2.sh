@@ -190,6 +190,15 @@ echo "==> Configuring SDL2 with the OSS, KMSDRM, Wayland and evdev backends..."
 # SDL_Vulkan_LoadLibrary that opens libvulkan through SDL_LoadObject, which
 # linked the dynamic loader into every SDL video program.
 # SDL_Vulkan_LoadLibrary now reports that Vulkan is not configured.
+#
+# --enable-joystick: programs ask SDL_Init for SDL_INIT_GAMECONTROLLER (or
+# SDL_INIT_JOYSTICK) as a matter of course, raylib among them, and SDL
+# fails the whole SDL_Init when the subsystem is compiled out ("SDL not
+# built with joystick support"). Kandelo has no joystick devices, so
+# configure selects SDL's dummy joystick driver (the joystick backends
+# are chosen per ARCH, and patch 0001's ARCH=kandelo has none) and the
+# virtual-joystick API: SDL_NumJoysticks reports the truth, zero. Haptic,
+# sensors and HIDAPI stay off: no device would serve them.
 (
     cd "$BUILD_DIR"
     LIBDRM_CFLAGS="-I$LIBDRM_PREFIX/include -I$LIBDRM_PREFIX/include/libdrm -I$LIBDRM_PREFIX/include/drm" \
@@ -233,7 +242,7 @@ echo "==> Configuring SDL2 with the OSS, KMSDRM, Wayland and evdev backends..."
         --enable-events \
         --enable-input-events \
         --enable-render \
-        --disable-joystick \
+        --enable-joystick \
         --disable-haptic \
         --disable-hidapi \
         --disable-sensor \
