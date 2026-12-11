@@ -1698,8 +1698,11 @@ export class KandeloImageFs {
   /** Read standalone transport sizes using the authoritative Rust loader.
    * Its Wasm memory is ordinary ArrayBuffer memory; this never allocates SABs.
    */
-  static readImageLazyFileSources(image: Uint8Array): Array<{ url: string; size: number }> {
-    const fs = KandeloImageFs.create();
+  static readImageLazyFileSources(
+    image: Uint8Array,
+    moduleBytes?: Uint8Array,
+  ): Array<{ url: string; size: number }> {
+    const fs = KandeloImageFs.create(moduleBytes);
     fs.loadImage(image);
     return fs.lazyEntries().files.filter((entry) => entry.archiveId === 0)
       .map((entry) => ({ url: entry.uri, size: entry.size }));

@@ -6,12 +6,12 @@ import { fileURLToPath } from "node:url";
 import { zstdCompressSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { tryResolveBinaries } from "../src/binary-resolver";
+import { resolveBinary, tryResolveBinaries } from "../src/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { prepareCheckedPersistentRunExampleRootfs, preparePersistentRunExampleRootfs, prepareRunExampleRootfs } from "../../examples/run-example-rootfs";
+import { prepareCheckedPersistentRunExampleRootfs, prepareDefaultRunExampleRootfs, preparePersistentRunExampleRootfs, prepareRunExampleRootfs } from "../../examples/run-example-rootfs";
 import { NodeImageReader } from "../src/vfs/node-image-reader";
 
-vi.mock("../src/binary-resolver", () => ({ tryResolveBinaries: vi.fn() }));
+vi.mock("../src/binary-resolver", () => ({ resolveBinary: vi.fn(), tryResolveBinaries: vi.fn() }));
 const directories: string[] = [];
 
 afterEach(() => {
@@ -86,6 +86,23 @@ describe("isolated runner rootfs transport", () => {
     const image = await imageWithSources([]);
     expect(prepareRunExampleRootfs(image).rootfsLazyAssets).toEqual([]);
     expect(tryResolveBinaries).not.toHaveBeenCalled();
+  });
+
+  it("resolves the image module with the default rootfs artifacts", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "kandelo-runner-resolved-image-"));
+    directories.push(directory);
+    const image = await imageWithSources([]);
+    const imagePath = join(directory, "rootfs.kandelo-disk");
+    writeFileSync(imagePath, image);
+    const modulePath = fileURLToPath(new URL("../../local-binaries/kandelo_image_module32.wasm", import.meta.url));
+    vi.mocked(resolveBinary).mockImplementation((request) => {
+      if (request === "programs/rootfs.kandelo-disk") return imagePath;
+      if (request === "kandelo_image_module32.wasm") return modulePath;
+      throw new Error(`Unexpected artifact request: ${request}`);
+    });
+
+    expect(prepareDefaultRunExampleRootfs().rootfsImage).toEqual(image);
+    expect(resolveBinary).toHaveBeenCalledWith("kandelo_image_module32.wasm");
   });
 
   it.each([false, true])("binds local bytes once per URL (compressed=%s)", async (compressed) => {
