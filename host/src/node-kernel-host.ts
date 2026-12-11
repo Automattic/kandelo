@@ -1188,17 +1188,19 @@ export class NodeKernelHost {
    * unsubscribe function. Mirrors `BrowserKernel.subscribeSyscalls`.
    */
   subscribeSyscalls(cb: (event: SyscallTraceEvent) => void): () => void {
+    if (this.kernelFatalError !== null) throw this.kernelFatalError;
+    if (!this.workerStarted || this.shuttingDown) {
+      throw new Error("kernel host is not accepting requests");
+    }
     this.syscallListeners.add(cb);
     if (this.syscallListeners.size === 1) {
       this.sendToWorker({ type: "set_syscall_trace", enabled: true });
       this.startSyscallPoll();
     }
     return () => {
-      this.syscallListeners.delete(cb);
-      if (this.syscallListeners.size === 0) {
-        this.sendToWorker({ type: "set_syscall_trace", enabled: false });
-        this.stopSyscallPoll();
-      }
+      if (!this.syscallListeners.delete(cb) || this.syscallListeners.size > 0) return;
+      this.stopSyscallPoll();
+      this.sendToWorker({ type: "set_syscall_trace", enabled: false });
     };
   }
 
@@ -1655,6 +1657,8 @@ export class NodeKernelHost {
   async destroy(): Promise<void> {
     this.attachedInputSource?.stop();
     this.attachedInputSource = null;
+    this.stopSyscallPoll();
+    this.syscallListeners.clear();
     if (!this.workerStarted) return;
     this.shuttingDown = true;
     await this.linuxService?.then((service) => service.close()).catch((error: unknown) => {
@@ -1756,6 +1760,8 @@ export class NodeKernelHost {
   private failKernelHost(error: Error): void {
     if (this.kernelFatalError !== null) return;
     this.kernelFatalError = error;
+    this.stopSyscallPoll();
+    this.syscallListeners.clear();
     void this.linuxService?.then((service) => service.close()).catch(() => {});
     for (const { reject } of this.pendingRequests.values()) reject(error);
     this.pendingRequests.clear();

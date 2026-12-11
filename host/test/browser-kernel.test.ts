@@ -1492,6 +1492,36 @@ describe("BrowserKernel", () => {
     expect(testable.pendingPtyOutputChunks).toBe(0);
   });
 
+  it("stops syscall trace polling when the browser kernel host is destroyed", async () => {
+    vi.useFakeTimers();
+    try {
+      const BrowserKernel = await loadBrowserKernel();
+      const kernel = new BrowserKernel({ kernelOwnedFs: true });
+      const testable = kernel as unknown as {
+        workerStarted: boolean;
+        initialized: boolean;
+        kernelWorkerHandle: MockWorker;
+        request(): Promise<{ gracefulDetachComplete: true }>;
+      };
+      const worker = new MockWorker("mock://kernel");
+      testable.workerStarted = true;
+      testable.initialized = true;
+      testable.kernelWorkerHandle = worker;
+      testable.request = vi.fn(async () => ({ gracefulDetachComplete: true }));
+      const unsubscribe = kernel.subscribeSyscalls(vi.fn());
+
+      expect(vi.getTimerCount()).toBe(1);
+      await kernel.destroy();
+      expect(vi.getTimerCount()).toBe(0);
+
+      const messageCount = worker.sent.length;
+      unsubscribe();
+      expect(worker.sent).toHaveLength(messageCount);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("allows worker cleanup to finish beyond the old two-second deadline", async () => {
     vi.useFakeTimers();
     try {
