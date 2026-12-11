@@ -308,12 +308,29 @@ Decided with the maintainer:
   `BUNDLE_GEMFILE` Homebrew set after loading it.
 
 - **Who publishes the base image.** `kandelo-dev/brew`'s
-  `kandelo-docker.yml` builds `ghcr.io/kandelo-dev/kandelo-ci-base:<revision>`
+  `kandelo-docker.yml` builds `ghcr.io/kandelo-dev/brew/kandelo-ci-base:<revision>`
   in a job before the `brew` image, once per pinned Automattic/kandelo
   revision. Automattic/kandelo is public, so the checkout needs no token,
   and the job pushes with the fork's own `GITHUB_TOKEN`. The tap is not
   used: its workflows are only the ones `brew tap-new` generates. Moving to
   a newer Kandelo is a commit to the fork that changes the pin.
+- **Where the guest is built.** Kandelo has no remote package cache, so a
+  CI build of the base image would build every guest package from source,
+  clang included, which takes longer than a 4-core GitHub runner's six
+  hours. The guest (the directory `build-ci-base-image.sh` prepares: root
+  filesystem, kernel and guest program list) is WebAssembly and the same
+  for every platform, so a maintainer builds it and uploads it as the
+  fork's prerelease `kandelo-ci-guest-<revision>`. The workflow downloads
+  it and builds only the native half, with `--guest`.
+- **Why the images are public.** GitHub Packages creates a package public,
+  linked to its repository, only when its name starts with the public
+  repository's name, the repository's own `GITHUB_TOKEN` first
+  pushes it, and it carries `org.opencontainers.image.source` naming the
+  repository. The base image is therefore `brew/kandelo-ci-base`, not
+  `kandelo-ci-base`, and the guest is a release asset rather than a package
+  pushed with a personal token: both of those were created private. The
+  same rule is why the fork keeps the `homebrew-` prefix in bottle package
+  names.
 - **`/tmp`.** A host mount at exactly `/tmp` replaces the kernel's tmpfs
   there, so the container's `/tmp` is the guest's and Homebrew's builds in
   `HOMEBREW_TEMP` are delegated (Automattic/kandelo#1977).
