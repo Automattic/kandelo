@@ -1187,12 +1187,15 @@ block, and package recipes must not export their own value for it.
 The same configure runs compute SDK facts: `ac_cv_header_*`, `ac_cv_func_*`
 link checks, `ac_cv_sizeof_*` and `ac_cv_alignof_*`. The tool drops every
 hand-written fact from the measurement's copy of `config.site`, so configure
-computes each one live. A header or function answer counts only when the bare
-SDK gives the same answer: the header is in the compiler's include path, or the
-function links with `AC_CHECK_FUNC`'s test program and no library but the
-SDK's. That excludes a "yes" that came from the package's own headers or
-libraries (ncurses' `-I../include`, nano's `-lncursesw`), and a variable
-excluded once is excluded for every package. A size every measuring package
+computes each one live. A header or function answer counts only when it is
+"yes" and the bare SDK gives the same answer: the header is in the compiler's
+include path, or the function links with `AC_CHECK_FUNC`'s test program and no
+library but the SDK's. That excludes a "yes" that came from the package's own
+headers or libraries (ncurses' `-I../include`, nano's `-lncursesw`). It also
+excludes every "no": a header or function the bare SDK lacks can come from the
+asking package's dependencies, as `termcap.h` and `tgetent` come from ncurses
+for bash, so a "no" describes one build, not Kandelo. A variable excluded once
+is excluded for every package. A size every measuring package
 agrees on counts. Checks that reuse the prefixes for something else
 (`ac_cv_func_getpgrp_void`, `ac_cv_header_stat_broken`) are not link or header
 checks and are not recorded as facts. Facts that `config.site` does not answer
