@@ -5575,6 +5575,36 @@ pub extern "C" fn kernel_dequeue_signal(
     }
 }
 
+/// Report whether [`kernel_dequeue_signal`] has anything to do for a task.
+///
+/// Returns 0 only when that call would return 0 and change nothing: the
+/// task is a live, ordinary (not memory-group) task with no stack fault and
+/// no deliverable signal. Returns 1 in every other case, including the ones
+/// where the dequeue reports an error, so the host still makes the full call
+/// and sees its answer. The host asks this after each syscall and leases
+/// scratch for the dequeue only on 1. Most syscalls find no signal, and the
+/// lease and scoped export call cost far more than the Rust check.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_signal_dequeue_has_work(pid: u32, tid: u32) -> u32 {
+    // The dequeue this stands in for is a guarded scope, and entering and
+    // leaving one applies queued process exits and drains private-mapping
+    // releases. Keep that boundary here so skipping the dequeue does not
+    // also delay that work to some later export.
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    if pid == crate::process_table::SYNTHETIC_INIT_PID
+        || !matches!(table.memory_group_task(pid, tid), Ok(None))
+    {
+        return 1;
+    }
+    match table.get(pid) {
+        Some(proc) if proc.is_live_explicit_tid(tid) => {
+            crate::signal::caught_signal_dequeue_has_work(proc, tid) as u32
+        }
+        _ => 1,
+    }
+}
+
 fn checked_exec_path<'a>(path_ptr: usize, path_len: usize) -> Result<&'a [u8], Errno> {
     if path_len > wasm_posix_shared::platform_limits::PATH_MAX_BYTES {
         return Err(Errno::ENAMETOOLONG);
