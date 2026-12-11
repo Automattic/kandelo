@@ -37,6 +37,7 @@ GUEST_PACKAGES=(
   git curl ruby-browser-bundle perl-browser-bundle       # Homebrew itself
   tar gzip bzip2 xz                                      # bottles and sources
   autoconf autoconf-archive automake libtool gettext pkgconf texinfo  # formula builds
+  which                                                  # setup-homebrew
 )
 
 platform=""
