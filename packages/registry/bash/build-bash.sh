@@ -51,8 +51,8 @@ if [ -z "$NCURSES_PREFIX" ]; then
     HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
     NCURSES_PREFIX="$(cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TARGET" --quiet -- build-deps resolve ncurses)"
 fi
-if [ ! -f "$NCURSES_PREFIX/lib/libtinfo.a" ]; then
-    echo "ERROR: ncurses resolve returned '$NCURSES_PREFIX' but libtinfo.a missing" >&2
+if [ ! -f "$NCURSES_PREFIX/lib/libtinfo.a" ] || [ ! -f "$NCURSES_PREFIX/include/termcap.h" ]; then
+    echo "ERROR: $WASM_POSIX_DEP_NCURSES_DIR at '$NCURSES_PREFIX' must provide libtinfo.a and termcap.h" >&2
     exit 1
 fi
 echo "==> ncurses at $NCURSES_PREFIX"
@@ -91,6 +91,9 @@ if [ ! -f Makefile ]; then
     export bash_cv_func_strcasestr=yes
     export bash_cv_mkfifo_supported=yes
     export bash_cv_termcap_lib=libtinfo
+    # The bare SDK sysroot has no termcap.h. This recipe supplies ncurses,
+    # whose header declares PC, BC and UP owned by libtinfo.
+    export ac_cv_header_termcap_h=yes
     export bash_cv_struct_timespec_in_time_h=yes
     export bash_cv_struct_stat_st_atim_tv_nsec=yes
     export bash_cv_dev_fd=absent

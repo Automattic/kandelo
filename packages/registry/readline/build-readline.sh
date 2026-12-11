@@ -36,8 +36,8 @@ if [ -z "$NCURSES_PREFIX" ]; then
     HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
     NCURSES_PREFIX="$(cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TARGET" --quiet -- build-deps resolve ncurses)"
 fi
-if [ ! -f "$NCURSES_PREFIX/lib/libtinfow.a" ]; then
-    echo "ERROR: ncurses resolve returned '$NCURSES_PREFIX' but libtinfow.a missing" >&2
+if [ ! -f "$NCURSES_PREFIX/lib/libtinfow.a" ] || [ ! -f "$NCURSES_PREFIX/include/termcap.h" ]; then
+    echo "ERROR: $WASM_POSIX_DEP_NCURSES_DIR at '$NCURSES_PREFIX' must provide libtinfow.a and termcap.h" >&2
     exit 1
 fi
 echo "==> ncurses at $NCURSES_PREFIX"
@@ -55,6 +55,9 @@ cd "$SRC_DIR"
 # the termcap backend without readline's runtime link-probe (which cannot run
 # under wasm); the termios/tty/signal probes are preset by sdk/config.site.
 export bash_cv_termcap_lib=libtinfow
+# The bare SDK sysroot has no termcap.h. This recipe supplies ncurses,
+# whose header declares PC, BC and UP owned by libtinfo.
+export ac_cv_header_termcap_h=yes
 export CPPFLAGS="-I$NCURSES_PREFIX/include"
 export LDFLAGS="-L$NCURSES_PREFIX/lib"
 
