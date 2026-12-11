@@ -23,5 +23,5 @@ commit      = "UNPUBLISHED"
 # move to PHP 8.5.13, whose file cache loads attributed constants on 32-bit
 # targets (22), then add the shared GD extension with PNG and JPEG support
 # (23), then retain the libc fnmatch export required by curl.so (24).
-revision = 26
+revision = 27
 publication_state = "pending"

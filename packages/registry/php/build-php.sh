@@ -173,7 +173,7 @@ LIBXML_LIBS_VALUE="-L$LIBXML2_PREFIX/lib -lxml2 -L$LIBICONV_PREFIX/lib -liconv -
 ICONV_CFLAGS_VALUE="-I$LIBICONV_PREFIX/include"
 ICONV_LIBS_VALUE="-L$LIBICONV_PREFIX/lib -liconv -lcharset"
 LIBZIP_CFLAGS_VALUE="-I$LIBZIP_PREFIX/include"
-LIBZIP_LIBS_VALUE="-L$LIBZIP_PREFIX/lib -lzip -L$ZLIB_PREFIX/lib -lz"
+LIBZIP_LIBS_VALUE="-L$LIBZIP_PREFIX/lib -lzip -L$ZLIB_PREFIX/lib -lz -L$OPENSSL_PREFIX/lib -lcrypto"
 CURL_CFLAGS_VALUE="-I$LIBCURL_PREFIX/include -DCURL_STATICLIB"
 CURL_LIBS_VALUE="-L$LIBCURL_PREFIX/lib -lcurl"
 PNG_CFLAGS_VALUE="-I$LIBPNG_PREFIX/include/libpng16"
@@ -1356,9 +1356,9 @@ wasm32posix-cc -shared -fPIC -o "$BIN_DIR/zend_test.so" \
 echo "==> zend_test.so: $(wc -c < "$BIN_DIR/zend_test.so") bytes"
 
 # Build ext/zip as a normal shared PHP extension. libzip is linked statically
-# into the side module; its zlib and libc/PHP imports resolve from php.wasm,
-# whose --export-all link is forced to retain the few libc functions used only
-# by libzip.
+# into the side module. Its OpenSSL, zlib, libc, and PHP imports resolve
+# from php.wasm so ZIP and the other extensions share one copy of each
+# library. The base link retains the libc functions used only by libzip.
 echo "==> Building zip.so (extension)..."
 make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" \
     EXTRA_CFLAGS="$EXTRA_INC_LIBXML -I$LIBZIP_PREFIX/include" \
