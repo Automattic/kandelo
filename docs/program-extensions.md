@@ -104,7 +104,9 @@ Module `kandelo.stack-fault.v1` supplies `__kandelo_stack_fault_v1`:
 ```
 
 libc's `__kandelo_stack_overflow` trampoline is the only caller. The SDK's
-link-time pass calls that trampoline when a new `__stack_pointer` would leave
+shadow-stack check (inserted at link time or during preparation; see
+[sdk-guide.md](sdk-guide.md#why-an-8-mib-main-thread-stack)) calls that
+trampoline when a new `__stack_pointer` would leave
 the thread's `[__stack_limit, __stack_base]` window, before the assignment
 commits. The trampoline has no shadow frame, so the call needs no stack.
 

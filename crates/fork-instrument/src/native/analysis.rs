@@ -7,6 +7,43 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 
+/// Whether [`analyze`] would instrument `input`, decided from its imports
+/// and `dylink.0` alone, before anything rewrites its code.
+pub fn participates(input: &[u8], entry_import: &str) -> Result<bool> {
+    if entry_import == "env.fork" {
+        return Ok(true);
+    }
+    let entry = entry_import.split_once('.');
+    for payload in wasmparser::Parser::new(0).parse_all(input) {
+        match payload.context("reading module imports")? {
+            wasmparser::Payload::CustomSection(section) if section.name() == "dylink.0" => {
+                return Ok(true);
+            }
+            wasmparser::Payload::ImportSection(reader) => {
+                for import in reader.into_imports() {
+                    let import = import.context("reading module imports")?;
+                    if !matches!(
+                        import.ty,
+                        wasmparser::TypeRef::Func(_) | wasmparser::TypeRef::FuncExact(_)
+                    ) {
+                        continue;
+                    }
+                    if entry == Some((import.module, import.name))
+                        || crate::call_graph::is_dynamic_linker_function_import(
+                            import.module,
+                            import.name,
+                        )
+                    {
+                        return Ok(true);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
 pub fn analyze<'a>(
     input: &'a [u8],
     options: &Options,

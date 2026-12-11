@@ -1,0 +1,1 @@
+Install Ruby gems with C extensions inside Kandelo using RubyGems and the guest C SDK. With make installed, `gem install prism -v 1.9.0` builds the parser extension from source.

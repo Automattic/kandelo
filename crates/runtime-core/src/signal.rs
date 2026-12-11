@@ -448,6 +448,17 @@ pub fn request_stack_fault(
     crate::syscalls::sys_exit_by_signal_with_locks(proc, locks, host, SIGSEGV);
 }
 
+/// Whether [`dequeue_caught_signal_for_task`] has anything to do for a live
+/// `tid`. When this is false, that call would return `Ok(None)` without
+/// changing any state: it has no stack fault to report and its loop finds
+/// no deliverable signal. Hosts ask this after every syscall so that they
+/// set up the dequeue, which needs a scratch buffer for its record, only in
+/// the rare case that a signal or fault is waiting.
+pub fn caught_signal_dequeue_has_work(proc: &Process, tid: u32) -> bool {
+    proc.thread_signals(tid).is_some_and(|state| state.stack_fault.is_some())
+        || proc.next_deliverable_signal(tid).is_some()
+}
+
 /// Prepare one caught signal for an exact live task. The caller owns the
 /// returned value and its destination; no host scratch or publication policy
 /// participates in selecting the signal or applying its default action.
@@ -1958,5 +1969,59 @@ mod tests {
         assert_eq!(record.handler, 9);
         assert_eq!(proc.signals.get_handler(SIGUSR1), SignalHandler::Default);
         assert_eq!(proc.blocked_for(68), 0);
+    }
+
+    #[test]
+    fn dequeue_has_work_exactly_when_a_dequeue_would_act() {
+        let dequeue = |proc: &mut crate::process::Process| {
+            dequeue_caught_signal_for_task(
+                proc,
+                &mut crate::lock::AdvisoryLockManager::new(),
+                &mut crate::process::test_host::NoopHost,
+                proc.pid,
+            ).unwrap()
+        };
+        let mut proc = crate::process::Process::new(69);
+        proc.signals.set_action(SIGUSR1, SignalAction {
+            handler: SignalHandler::Handler(9), flags: 0, mask: 0,
+        }).unwrap();
+
+        // Nothing pending: the hosts skip the dequeue, which would find nothing.
+        assert!(!caught_signal_dequeue_has_work(&proc, 69));
+        assert!(dequeue(&mut proc).is_none());
+
+        // A blocked signal stays pending and is not work.
+        proc.signals.blocked = sig_bit(SIGUSR1);
+        assert!(proc.raise_signal(SIGUSR1));
+        assert!(!caught_signal_dequeue_has_work(&proc, 69));
+        assert!(dequeue(&mut proc).is_none());
+        assert!(proc.signals.is_pending(SIGUSR1));
+
+        // Unblocked, it is delivered.
+        proc.signals.blocked = 0;
+        assert!(caught_signal_dequeue_has_work(&proc, 69));
+        assert_eq!(dequeue(&mut proc).unwrap().signum, SIGUSR1);
+        assert!(proc.return_from_caught_handler_for(69));
+
+        // A signal whose default action is to ignore is never deliverable,
+        // so neither the check nor the dequeue sees it.
+        assert!(proc.raise_signal(SIGCHLD));
+        assert!(!caught_signal_dequeue_has_work(&proc, 69));
+        assert!(dequeue(&mut proc).is_none());
+
+        // A terminating default action returns no record, but the dequeue
+        // must still run to apply it.
+        let mut doomed = crate::process::Process::new(71);
+        assert!(doomed.raise_signal(SIGTERM));
+        assert!(caught_signal_dequeue_has_work(&doomed, 71));
+        assert!(dequeue(&mut doomed).is_none());
+        assert_eq!(doomed.exit_signal, SIGTERM);
+
+        // A pending stack fault is work even with every signal blocked.
+        let mut fault = stack_fault_process(70, SA_ONSTACK, true);
+        raise_stack_fault(&mut fault, true);
+        fault.signals.blocked = !0;
+        assert!(caught_signal_dequeue_has_work(&fault, 70));
+        assert_eq!(dequeue(&mut fault).unwrap().signum, SIGSEGV);
     }
 }

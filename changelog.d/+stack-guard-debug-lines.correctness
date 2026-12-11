@@ -1,0 +1,1 @@
+Backtraces and the Rust debugger report the right source lines again for programs whose shadow-stack check was inserted during preparation, `-g` programs keep DWARF that points at the right code, and Rust programs that cannot fork no longer check each stack adjustment twice.

@@ -720,14 +720,18 @@ fn build_clang_args_internal(
             // archive member (including an entire language runtime).
             let caller_limits_exports = filtered.iter().any(|arg| {
                 arg.strip_prefix("-Wl,").is_some_and(|options| {
-                    options.split(',').any(|option| option == "--no-export-dynamic")
+                    options
+                        .split(',')
+                        .any(|option| option == "--no-export-dynamic")
                 })
-            }) || filtered.windows(2).any(|pair| {
-                pair[0] == "-Xlinker" && pair[1] == "--no-export-dynamic"
-            });
-            args.extend(shared_link_flags().into_iter().filter(|flag| {
-                !caller_limits_exports || flag != "-Wl,--export-all"
-            }));
+            }) || filtered
+                .windows(2)
+                .any(|pair| pair[0] == "-Xlinker" && pair[1] == "--no-export-dynamic");
+            args.extend(
+                shared_link_flags()
+                    .into_iter()
+                    .filter(|flag| !caller_limits_exports || flag != "-Wl,--export-all"),
+            );
         } else {
             let Some(lld_major) = toolchain.lld_major else {
                 return Err("wasm-ld version is unresolved; call prepare_executable_linker() before building \
@@ -937,9 +941,27 @@ fn run_compiler_passthrough_capturing_stderr(
     Ok(run_passthrough_capturing_stderr(compiler, &args))
 }
 
+/// The object `clang -c` writes in its working directory for `source`.
+fn glue_object_name(source: &str) -> String {
+    let name = basename(source);
+    match name
+        .strip_suffix(".cpp")
+        .or_else(|| name.strip_suffix(".c"))
+    {
+        Some(stem) => format!("{stem}.o"),
+        None => name.to_string(),
+    }
+}
+
 /// Compile the link-time glue for an executable link into a temporary
 /// directory. Returns the objects (in link order) and the directory holding
 /// them, or `None` when this invocation is not an executable link.
+///
+/// A `dry_run` (`-###`, see `is_dry_run`) compiles nothing. The objects
+/// are empty files in the directory instead: the printed link names the
+/// glue objects where a real link would compile them, and clang, which
+/// checks that a link's inputs exist even when it only prints the link,
+/// finds them.
 pub fn compile_executable_glue(
     user_args: &[String],
     toolchain: &Toolchain,
@@ -947,6 +969,7 @@ pub fn compile_executable_glue(
     language: Language,
     executable_linker: Option<LinkerPreparation>,
     fiction_selections: &[crate::fictions::Selection],
+    dry_run: bool,
 ) -> Result<Option<(Glue, TempDir)>> {
     if !matches!(
         executable_linker,
@@ -972,16 +995,41 @@ pub fn compile_executable_glue(
     // One compiler process per glue language: `-c` with several inputs
     // writes <basename>.o files into the working directory. The C glue must
     // not get the C++ exception flags, so C++ glue has its own process.
-    let mut compiles = vec![build_glue_compile_args(
-        &c_sources,
-        toolchain,
-        arch,
-        define.as_deref(),
+    let mut compiles = vec![(
+        build_glue_compile_args(&c_sources, toolchain, arch, define.as_deref()),
+        c_sources,
     )];
     if !cxx_sources.is_empty() {
-        compiles.push(build_cxx_glue_compile_args(&cxx_sources, toolchain, arch));
+        compiles.push((
+            build_cxx_glue_compile_args(&cxx_sources, toolchain, arch),
+            cxx_sources,
+        ));
     }
-    for args in &compiles {
+    // Most links compile the same glue with the same command, so reuse
+    // the objects an earlier link compiled (see glue_cache). A dry run
+    // compiles nothing, so it neither reads nor fills the cache.
+    let cache = if dry_run {
+        None
+    } else {
+        crate::glue_cache::GlueCache::from_environment()
+    };
+    let identity = cache.as_ref().and_then(|_| sdk_identity(toolchain).ok());
+    let plugin_library = match &toolchain.calltypes_plugin {
+        Some(crate::flags::CallTypesPlugin::Library(path)) => Some(path.as_str()),
+        _ => None,
+    };
+    for (args, sources) in compiles.iter().filter(|_| !dry_run) {
+        let objects: Vec<String> = sources
+            .iter()
+            .map(|source| glue_object_name(source))
+            .collect();
+        let key = identity.as_ref().and_then(|identity| {
+            crate::glue_cache::compile_key(identity, &toolchain.cc, plugin_library, args)
+        });
+        let entry = cache.as_ref().zip(key.as_ref());
+        if entry.is_some_and(|(cache, key)| cache.restore(key, &objects, dir.path())) {
+            continue;
+        }
         // The glue is the SDK's code, compiled with the SDK's flags: a
         // caller's CCC_OVERRIDE_OPTIONS edits the caller's own clang jobs,
         // not this one. (It could also move this compile's working
@@ -999,19 +1047,12 @@ pub fn compile_executable_glue(
                 result.stderr.trim()
             ));
         }
+        if let Some((cache, key)) = entry {
+            cache.store(key, &objects, dir.path());
+        }
     }
     let dir_text = dir.path().to_string_lossy().into_owned();
-    let object = |source: &String| {
-        let name = basename(source);
-        let object = match name
-            .strip_suffix(".cpp")
-            .or_else(|| name.strip_suffix(".c"))
-        {
-            Some(stem) => format!("{stem}.o"),
-            None => name.to_string(),
-        };
-        node_path::join(&[&dir_text, &object])
-    };
+    let object = |source: &String| node_path::join(&[&dir_text, &glue_object_name(source)]);
     let mut objects = Glue {
         leading: sources.leading.iter().map(object).collect(),
         loader: sources.loader.iter().map(object).collect(),
@@ -1021,26 +1062,9 @@ pub fn compile_executable_glue(
     for selection in fiction_selections {
         let name = crate::fictions::source_name(selection);
         let source = dir.path().join(&name);
-        std::fs::write(&source, crate::fictions::source(selection))
-            .map_err(|error| format!("cannot write {}: {error}", source.display()))?;
         let source_text = source.to_string_lossy().into_owned();
-        let mut args = glue_compile_base(toolchain, arch);
-        args.push("-iquote".into());
-        args.push(toolchain.glue_dir.clone());
-        args.extend(["-O2", "-x", "c", "-c"].map(String::from));
-        args.push(source_text.clone());
-        let result = run_without_env(
-            &toolchain.cc,
-            &args,
-            Some(dir.path()),
-            &["CCC_OVERRIDE_OPTIONS"],
-        );
-        if result.exit_code != 0 {
-            return Err(format!(
-                "compiling the declared fiction {} failed:\n{}",
-                selection.fiction.name,
-                result.stderr.trim()
-            ));
+        if !dry_run {
+            compile_fiction(selection, &source, toolchain, arch, dir.path())?;
         }
         objects.fictions.push(object(&source_text));
         let library = crate::fictions::support_library(selection).to_string();
@@ -1048,7 +1072,45 @@ pub fn compile_executable_glue(
             objects.fiction_libraries.push(library);
         }
     }
+    if dry_run {
+        for object in objects
+            .leading
+            .iter()
+            .chain(&objects.loader)
+            .chain(&objects.fallback)
+            .chain(&objects.fictions)
+        {
+            std::fs::write(object, b"")
+                .map_err(|error| format!("cannot write {object}: {error}"))?;
+        }
+    }
     Ok(Some((objects, dir)))
+}
+
+/// Write a declared fiction's source to `source` and compile it in `dir`.
+fn compile_fiction(
+    selection: &crate::fictions::Selection,
+    source: &std::path::Path,
+    toolchain: &Toolchain,
+    arch: WasmArch,
+    dir: &std::path::Path,
+) -> Result<()> {
+    std::fs::write(source, crate::fictions::source(selection))
+        .map_err(|error| format!("cannot write {}: {error}", source.display()))?;
+    let mut args = glue_compile_base(toolchain, arch);
+    args.push("-iquote".into());
+    args.push(toolchain.glue_dir.clone());
+    args.extend(["-O2", "-x", "c", "-c"].map(String::from));
+    args.push(source.to_string_lossy().into_owned());
+    let result = run_without_env(&toolchain.cc, &args, Some(dir), &["CCC_OVERRIDE_OPTIONS"]);
+    if result.exit_code != 0 {
+        return Err(format!(
+            "compiling the declared fiction {} failed:\n{}",
+            selection.fiction.name,
+            result.stderr.trim()
+        ));
+    }
+    Ok(())
 }
 
 pub fn prepare_executable_linker(
@@ -1242,6 +1304,16 @@ pub fn run_compiler_driver(
     linking: bool,
     abi_contract: Option<&[u8; 32]>,
 ) -> Result<i32> {
+    run_compiler_link(compiler, args, linking, abi_contract, false)
+}
+
+fn run_compiler_link(
+    compiler: &str,
+    args: &[String],
+    linking: bool,
+    abi_contract: Option<&[u8; 32]>,
+    spill_roots: bool,
+) -> Result<i32> {
     if !linking || args.iter().any(|a| a == "-###") {
         return run_compiler_passthrough(compiler, args);
     }
@@ -1325,6 +1397,16 @@ pub fn run_compiler_driver(
         if !failures.is_empty() {
             return Err(failures.join("; "));
         }
+        if let Some(prepared) =
+            prepare_dynamic_link(module, &facts, spill_roots).map_err(|error| {
+                let _ = std::fs::remove_file(&output);
+                error
+            })?
+        {
+            write_output(&output, &prepared)?;
+            stamp_abi_contract(&output, abi_contract)?;
+            return Ok(0);
+        }
         if is_fork_capable(module)? || has_local_continuations(module)? {
             if let Some(hashed) = with_code_hash_section(module)? {
                 write_output(&output, &hashed)?;
@@ -1352,6 +1434,70 @@ pub fn run_compiler_driver(
     Ok(0)
 }
 
+/// Prepare guest-built plugins and their hosts at link time. The cross SDK
+/// leaves fork preparation to the package installer as usual.
+fn prepare_dynamic_link(
+    module: &[u8],
+    facts: &wasm_artifact::ArtifactFacts,
+    spill_roots: bool,
+) -> Result<Option<Vec<u8>>> {
+    if spill_roots && !facts.is_relocatable {
+        return Err("-fkandelo-conservative-roots requires a shared module link".into());
+    }
+    let spilled = spill_roots
+        .then(|| wasm_local_root_spill::spill(module, &Default::default()))
+        .transpose()
+        .map_err(|error| format!("cannot spill shared-module GC roots: {error:#}"))?;
+
+    #[cfg(target_os = "kandelo")]
+    {
+        use fork_instrument::{Options, SideModules, artifact_io::MemfdSpoolStorage, native};
+        use wasm_posix_program_abi::program_extensions::loader_v1;
+
+        if facts.is_relocatable {
+            // Add any missing guard imports before the fork pass records
+            // indices for the shared module.
+            let input = spilled.as_deref().unwrap_or(module);
+            let guarded = stack_check::guard_stack_pointer(input, true)?;
+            let prepared = native::instrument_side_module_with_storage(
+                guarded.as_deref().unwrap_or(input),
+                Default::default(),
+                &MemfdSpoolStorage,
+            )
+            .map_err(|error| format!("cannot prepare shared module: {error:#}"))?;
+            return Ok(Some(prepared.bytes.bytes().to_vec()));
+        }
+        if facts.function_import_entries.iter().any(|entry| {
+            entry.module == loader_v1::MODULE && entry.name == loader_v1::IMPORT
+        }) {
+            // Instrument even a non-forking plugin host so it can own a
+            // prepared plugin's activation. A forking host has to account
+            // for plugin entries it cannot know about while linking.
+            let options = Options {
+                side_modules: if facts.imports_kernel_fork {
+                    SideModules::AssumeAllEntriesForkReturning
+                } else {
+                    SideModules::TracedEntries
+                },
+                facts: false,
+                ..Default::default()
+            };
+            let prepared = native::instrument(module, &options, Default::default())
+                .map_err(|error| format!("cannot prepare shared-module host: {error:#}"))?;
+            let bytes = prepared.bytes.bytes();
+            return Ok(Some(
+                stack_check::guard_stack_pointer(bytes, false)?.unwrap_or_else(|| bytes.to_vec()),
+            ));
+        }
+    }
+
+    if let Some(spilled) = spilled {
+        let guarded = stack_check::guard_stack_pointer(&spilled, true)?;
+        return Ok(Some(guarded.unwrap_or(spilled)));
+    }
+    Ok(None)
+}
+
 /// Reject a `__stack_pointer` that would leave the thread's stack window
 /// before the assignment is committed. Relocatable objects are left alone.
 fn apply_stack_guard(output: &str) -> Result<()> {
@@ -1361,8 +1507,15 @@ fn apply_stack_guard(output: &str) -> Result<()> {
     if !is_wasm_module(&module) || is_relocatable(&module)? {
         return Ok(());
     }
-    if let Some(guarded) = stack_check::guard_stack_pointer(&module, true)? {
-        write_output(output, &guarded)?;
+    if let Some(guarded) = stack_check::guard(&module, true)? {
+        if guarded.removed_dwarf_lines {
+            eprintln!(
+                "kandelo: removed DWARF from {output}: its code was rewritten after linking \
+                 (an optimizer compacted it), so the shadow-stack check could not keep the \
+                 line tables' code offsets. Link -g programs without optimization to keep DWARF."
+            );
+        }
+        write_output(output, &guarded.module)?;
     }
     Ok(())
 }
@@ -1455,6 +1608,15 @@ fn write_output(path: &str, bytes: &[u8]) -> Result<()> {
     std::fs::write(path, bytes).map_err(|error| format!("cannot write {path}: {error}"))
 }
 
+/// Does this invocation only print the jobs it would run (`-###`)? Clang
+/// runs nothing then, so the SDK compiles nothing either: not its glue, and
+/// not the compiler plugin, whose path the printed compile jobs name. The
+/// traces that decide the link's SDK flags are themselves `-###` runs and
+/// still run, so the printed link is the link a real run would make.
+pub fn is_dry_run(user_args: &[String]) -> bool {
+    user_args.iter().any(|arg| arg == "-###")
+}
+
 /// Does this invocation compile anything (and so need the facts plugin)?
 pub fn may_compile(user_args: &[String], arch: WasmArch) -> Result<bool> {
     let parsed = parse_args(&filter_args(user_args, arch).filtered)?;
@@ -1474,6 +1636,14 @@ pub fn compiler_main(arch: WasmArch, language: Language, user_args: &[String]) -
         Ok(read_llvm_response_file(path, &directory))
     })?;
     let user_args = expanded.as_slice();
+    let spill_roots = user_args
+        .iter()
+        .any(|arg| arg == "-fkandelo-conservative-roots");
+    let user_args: Vec<String> = expanded
+        .into_iter()
+        .filter(|arg| arg != "-fkandelo-conservative-roots")
+        .collect();
+    let user_args = user_args.as_slice();
     let mut toolchain = crate::toolchain::resolve_toolchain(arch)?;
     if user_args == ["--print-kandelo-sdk"] {
         return print_sdk_identity(&toolchain);
@@ -1482,8 +1652,14 @@ pub fn compiler_main(arch: WasmArch, language: Language, user_args: &[String]) -
         Language::C => toolchain.cc.clone(),
         Language::Cxx => toolchain.cxx.clone(),
     };
+    let dry_run = is_dry_run(user_args);
     if may_compile(user_args, arch)? {
-        toolchain.calltypes_plugin = Some(crate::plugin::ensure_calltypes_plugin(&toolchain.cc)?);
+        // A dry run prints the plugin's path; only a compile loads it.
+        toolchain.calltypes_plugin = Some(if dry_run {
+            crate::plugin::locate_calltypes_plugin(&toolchain.cc)?
+        } else {
+            crate::plugin::ensure_calltypes_plugin(&toolchain.cc)?
+        });
     }
     let executable_linker =
         prepare_executable_linker(user_args, &mut toolchain, arch, language, &compiler)?;
@@ -1498,6 +1674,7 @@ pub fn compiler_main(arch: WasmArch, language: Language, user_args: &[String]) -
         language,
         executable_linker,
         &fiction_selections,
+        dry_run,
     )?;
     // An executable link links the glue, and carries the glue's digest.
     let abi_contract = glue
@@ -1514,7 +1691,13 @@ pub fn compiler_main(arch: WasmArch, language: Language, user_args: &[String]) -
     )?;
     let parsed = parse_args(&filter_args(user_args, arch).filtered)?;
     let linking = needs_linking(&parsed) && executable_linker != Some(LinkerPreparation::NoLink);
-    let result = run_compiler_driver(&compiler, &args, linking, abi_contract.as_ref());
+    let result = run_compiler_link(
+        &compiler,
+        &args,
+        linking,
+        abi_contract.as_ref(),
+        spill_roots,
+    );
     drop(glue);
     result
 }
@@ -1548,14 +1731,24 @@ mod compiler_response_tests {
 
 /// Identify the SDK used by an external compiler that caches linked outputs.
 fn print_sdk_identity(toolchain: &Toolchain) -> Result<i32> {
-    use sha2::{Digest, Sha256};
-
     let sysroot = std::fs::canonicalize(&toolchain.sysroot)
         .map_err(|error| format!("cannot resolve sysroot {}: {error}", toolchain.sysroot))?;
     let sysroot = sysroot
         .to_str()
         .filter(|path| !path.contains(['\n', '\r']))
         .ok_or("SDK identity requires a UTF-8 sysroot path without line breaks")?;
+    println!(
+        "{sysroot}\n{}",
+        crate::glue_cache::hex(&sdk_identity(toolchain)?)
+    );
+    Ok(0)
+}
+
+/// A digest of the SDK files whose change changes what a link produces: the
+/// ABI contract, the LLVM location, the startup object, libc, the host import
+/// allowance, the glue sources and headers, and this driver.
+pub fn sdk_identity(toolchain: &Toolchain) -> Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
 
     let mut hash = Sha256::new();
     hash.update(read_abi_contract_digest(&toolchain.glue_dir)?);
@@ -1594,6 +1787,5 @@ fn print_sdk_identity(toolchain: &Toolchain) -> Result<i32> {
             .map_err(|error| format!("cannot read SDK input {}: {error}", path.display()))?;
         hash.update(Sha256::digest(bytes));
     }
-    println!("{sysroot}\n{:x}", hash.finalize());
-    Ok(0)
+    Ok(hash.finalize().into())
 }

@@ -1,11 +1,13 @@
-# Packages whose configure run-tests `xtask autoconf-probes` measures on
-# Kandelo to produce the generated block in sdk/config.site.
+# Packages whose configure scripts `xtask autoconf-probes` runs on Kandelo
+# to produce the generated block in sdk/config.site: run-test answers, and
+# the SDK facts (headers, functions, type sizes) those runs compute.
 #
 # A package belongs here when its configure script has run-tests (programs
-# configure compiles and runs to learn target behavior) that sdk/config.site
-# should answer for every package. `args` are the configure options the
-# package's build script passes, less any that need a dependency the
-# measurement does not stage; they decide which tests run, not their answers.
+# configure compiles and runs to learn target behavior) or SDK checks that
+# sdk/config.site should answer for every package. `args` are the configure
+# options the package's build script passes, less any that need a dependency
+# the measurement does not stage; they decide which tests run, not their
+# answers.
 # See docs/sdk-guide.md ("Run-test answers are measured").
 #
 # `env` is configure's environment as the build script sets it. A value may
@@ -68,6 +70,12 @@ name = "nano"
 args = ["--disable-nls", "--disable-browser", "--disable-speller", "--disable-libmagic", "--enable-utf8", "--disable-extra"]
 env = { NCURSESW_CFLAGS = "-I${WASM_POSIX_DEP_NCURSES_DIR}/include", NCURSESW_LIBS = "-L${WASM_POSIX_DEP_NCURSES_DIR}/lib -lncursesw -ltinfow" }
 
+# Thomas Dickey's Autoconf, with his cf_cv_* checks. The options are the
+# Homebrew formula's, which builds ncurses inside Kandelo.
+[[package]]
+name = "ncurses"
+args = ["--enable-pc-files", "--enable-sigwinch", "--enable-symlinks", "--enable-widec", "--without-shared", "--with-gpm=no", "--without-ada"]
+
 [[package]]
 name = "patch"
 args = ["--disable-nls"]
@@ -104,3 +112,56 @@ reason = "Older gnulib (gzip) expects %lc with a NUL wide character to print not
 [[timing_dependent]]
 name = "gl_cv_func_pthread_sigmask_unblock_works"
 reason = "The test blocks SIGINT, has a background `sh -c 'sleep 1; kill -INT'` send it while the test sleeps 2 seconds, then checks delivery on unblock. Starting that shell can take over a second under load, which fails the test; idle, it passes. A pass is reported as a guess, so only the load-induced failure could ever be recorded."
+
+[[timing_dependent]]
+name = "gl_cv_func_getcwd_path_max"
+reason = "gnulib's test (coreutils) builds a directory chain deeper than PATH_MAX under alarm(5). Under load that takes longer than 5 seconds and SIGALRM fails the test; idle, and in older gnulib (bison) without the alarm, it passes."
+
+# Variables whose answer depends on the package that asks (its options, its
+# own headers and libraries, its flags) under a name a shared answer would
+# otherwise fill. The tool records none of them, and config.site must not
+# answer them by hand. Header and function answers need no entry: the tool
+# keeps only those the bare SDK confirms.
+
+[[package_dependent]]
+name = "cf_cv_typeof_chtype"
+reason = "ncurses sets chtype from its own options (--enable-widec, --with-chtype); uint32_t is that build's choice, not a fact about Kandelo."
+
+[[package_dependent]]
+name = "cf_cv_type_of_bool"
+reason = "ncurses runs this test with the C++ compiler, and the result depends on the C++ library the build links against and the package's stdbool option."
+
+[[package_dependent]]
+name = "cf_cv_cpp_override"
+reason = "A C++ language test: the answer depends on the package's C++ compiler, -std flags and C++ library, not on Kandelo."
+
+[[package_dependent]]
+name = "cf_cv_cpp_param_init"
+reason = "A C++ language test: the answer depends on the package's C++ compiler, -std flags and C++ library, not on Kandelo."
+
+[[package_dependent]]
+name = "cf_cv_have_PATH_TTYS"
+reason = "Tests whether /etc/ttys exists on the machine running configure, which is a property of that filesystem, not of Kandelo."
+
+[[package_dependent]]
+name = "ac_cv_func_dlclose"
+reason = "Which definition a program links depends on its link line: the SDK places its loader ahead of libc's stubs, or just before a libc the program names itself. config.site leaves the dlfcn checks to configure (\"Dynamic loading needs no preset\"; sdk/test/config-site.test.ts)."
+
+[[package_dependent]]
+name = "ac_cv_func_dlopen"
+reason = "Which definition a program links depends on its link line: the SDK places its loader ahead of libc's stubs, or just before a libc the program names itself. config.site leaves the dlfcn checks to configure (\"Dynamic loading needs no preset\"; sdk/test/config-site.test.ts)."
+
+[[package_dependent]]
+name = "ac_cv_func_dlsym"
+reason = "Which definition a program links depends on its link line: the SDK places its loader ahead of libc's stubs, or just before a libc the program names itself. config.site leaves the dlfcn checks to configure (\"Dynamic loading needs no preset\"; sdk/test/config-site.test.ts)."
+
+# Hand-written answers in sdk/config.site that deliberately differ from what
+# the bare SDK reports (`check-sdk`) or a configure run measures (`check`).
+
+[[hand_answer]]
+name = "ac_cv_func_sigsetjmp"
+reason = "musl's <setjmp.h> defines sigsetjmp as a macro over the SDK's setjmp support, so AC_CHECK_FUNC's bare link finds no sigsetjmp symbol, as on glibc. A program that includes <setjmp.h> can use it."
+
+[[hand_answer]]
+name = "ac_cv_func_process_vm_readv"
+reason = "It links, but the kernel returns ENOSYS (docs/posix-status.md). An availability answer must agree with the kernel; \"no\" keeps packages on their fallback."

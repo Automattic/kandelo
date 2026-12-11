@@ -42,7 +42,7 @@ import { snapshotPersistentImageReadBinding, type PersistentImageReadBinding } f
 import type { WasmModuleCacheStats } from "./wasm-module-cache";
 import type { GpuDeviceState, KgpuHostStatus } from "./kgpu/kgpu-host";
 import type { KmsDisplayGrid, KmsDisplayReportResult } from "./kernel";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { pathToFileURL } from "node:url";
@@ -67,6 +67,7 @@ import type { ProcessSnapshot, SyscallTraceEvent } from "./kernel-worker";
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
 import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
 import { compiledWorkerEntryIsCurrent } from "./compiled-worker-entry";
+import { nodeCompiledWorkerExecArgv } from "./worker-adapter";
 import { createDestroyProgressFanout } from "./destroy-progress-fanout";
 import {
   snapshotClosedLazyAssets,
@@ -81,6 +82,7 @@ import {
 } from "./constants";
 import type { MountSpec } from "./vfs/default-mounts";
 import type { VfsDirEntrySnapshot, VfsPathStat } from "./vfs/vfs";
+import { projectGuestTree } from "./vfs/guest-tree-projection";
 import { awaitGracefulKernelRealmDestroyOutcome, PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS } from "./kernel-realm-destroy";
 import { FILE_MODES } from "./generated/abi";
 import {
@@ -302,6 +304,17 @@ export interface NodeKernelHostOptions {
     uid?: number;
     /** Virtual group for existing host-backed mount entries. Defaults to root. */
     gid?: number;
+    /**
+     * When `hostPath` does not exist, create it before boot from the image's
+     * directory at `mountPoint`, so the tree the image holds there is served
+     * from the host instead (for example, so SDK tool delegation reaches it).
+     * Every entry must be owned by `uid`/`gid`; set-ID bits, devices, FIFOs
+     * and sockets are refused. The parent of `hostPath` must exist, and
+     * must be case-sensitive if the tree has names that differ only in case.
+     * An existing `hostPath` is mounted as it is. See docs/sdk-guide.md,
+     * "Compiling against files in the image".
+     */
+    seedFromImage?: boolean;
   }>;
   /**
    * Seed an existing per-boot scratch mount from an absolute, quiescent host
@@ -483,6 +496,8 @@ export class NodeKernelHost {
       throw new Error("sessionSeedTrees requires rootfsImage");
     }
 
+    await this.seedMountsFromImage(wasmBytes);
+
     if (this.processGenerationRealm === Number.MAX_SAFE_INTEGER) {
       throw new RangeError("process observation realm space exhausted");
     }
@@ -654,7 +669,7 @@ export class NodeKernelHost {
           rootfsLazyAssetDirectory: this.options.rootfsLazyAssetDirectory,
           rootfsLazyAssets,
           rootfsLazyAssetSources,
-          extraMounts: this.options.extraMounts,
+          extraMounts: this.options.extraMounts?.map(({ seedFromImage: _seed, ...mount }) => mount),
           sessionSeedTrees,
           enableTcpNetwork: this.options.enableTcpNetwork,
           offlineEgressLink: this.options.offlineEgressLink,
@@ -1298,6 +1313,49 @@ export class NodeKernelHost {
       throw new Error("kernel worker returned invalid VFS file bytes");
     }
     return result;
+  }
+
+  /**
+   * Create each missing `seedFromImage` mount's host directory from the
+   * image, read through a machine of its own that boots the same image with
+   * no mounts and is gone before this machine starts.
+   */
+  private async seedMountsFromImage(kernelWasmBytes: ArrayBuffer): Promise<void> {
+    const missing = (this.options.extraMounts ?? []).filter(
+      (mount) => mount.seedFromImage === true && !existsSync(mount.hostPath),
+    );
+    if (missing.length === 0) return;
+    const options = this.options;
+    if (options.rootfsImage === undefined && options.rootfsImageFile === undefined) {
+      throw new Error("seedFromImage requires rootfsImage or rootfsImageFile");
+    }
+    if (options.rootfsPersistentImageBinding !== undefined
+      || options.experimentalFixedPersistencePath !== undefined
+      || options.experimentalResizablePersistencePath !== undefined) {
+      throw new Error("seedFromImage cannot read a persistent image: a second machine would share its storage");
+    }
+    const reader = new NodeKernelHost({
+      rootfsImage: options.rootfsImage,
+      rootfsImageFile: options.rootfsImageFile,
+      rootfsImageIntegrity: options.rootfsImageIntegrity,
+      rootfsMountSpec: options.rootfsMountSpec,
+      rootfsLazyUrlBase: options.rootfsLazyUrlBase,
+      rootfsLazyAssetDirectory: options.rootfsLazyAssetDirectory,
+      rootfsLazyAssets: options.rootfsLazyAssets,
+      rootfsLazyAssetSources: options.rootfsLazyAssetSources,
+      rootfsMetadataBytes: options.rootfsMetadataBytes,
+      maxVfsFileReadBytes: options.maxVfsFileReadBytes,
+      kernelMaxPages: options.kernelMaxPages,
+      exchange: { activation: "off" },
+    });
+    try {
+      await reader.init(kernelWasmBytes);
+      for (const mount of missing) {
+        await projectGuestTree(reader, mount.mountPoint, mount.hostPath, { uid: mount.uid ?? 0, gid: mount.gid ?? 0 });
+      }
+    } finally {
+      await reader.destroy();
+    }
   }
 
   async readFileRangeFromVfs(path: string, offset: number, length: number): Promise<Uint8Array | null> {
@@ -1949,10 +2007,14 @@ function spawnHostWorkerThread(entry = "node-kernel-worker-entry"): NodeThreadWo
 
   // Check for compiled .js version first (much faster startup)
   if (compiledWorkerEntryIsCurrent(entryTs, distJs)) {
-    return new NodeThreadWorker(distJs);
+    return new NodeThreadWorker(distJs, {
+      execArgv: nodeCompiledWorkerExecArgv(),
+    });
   }
   if (compiledWorkerEntryIsCurrent(entryTs, entryJs)) {
-    return new NodeThreadWorker(entryJs);
+    return new NodeThreadWorker(entryJs, {
+      execArgv: nodeCompiledWorkerExecArgv(),
+    });
   }
 
   // Fallback: tsx eval bootstrap

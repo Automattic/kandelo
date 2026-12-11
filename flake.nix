@@ -479,6 +479,43 @@
         # through the dev shell's KANDELO_NIX_BIN.
         packages.swift-bootstrap = assert swiftPkgs.swift.version == "6.4.2";
           swiftPkgs.swift;
+        # The native world of the Kandelo CI base image (images/ci-base/):
+        # the Node that runs the guest daemon, and the native SDK that SDK
+        # tool delegation runs, which must be the guest SDK's exact LLVM
+        # (llvmTree, with Kandelo's lld) and Binaryen. The image keeps this
+        # closure in /nix/store, outside every PATH directory. Linux only.
+        packages.ci-base-native = pkgs.symlinkJoin {
+          name = "kandelo-ci-base-native";
+          paths = [ nodePkgs.nodejs_24 llvmTree pkgs.binaryen ];
+        };
+        # Builds the image's own native programs: kandelo-cc and its
+        # compiler plugin against llvmTree, the guest shim as a static musl
+        # executable, and the host bundle with the same Node.
+        devShells.ci-base-build =
+          let
+            muslTarget = "${pkgs.stdenv.hostPlatform.parsed.cpu.name}-unknown-linux-musl";
+            packages = [
+              (rustToolchain.override { targets = [ muslTarget ]; })
+              llvmPkg.clang
+              nodePkgs.nodejs_24
+            ];
+          in
+          pkgs.mkShell {
+            inherit packages;
+            shellHook = ''
+              export KANDELO_DEV_SHELL_TOOL_PATH="${pkgs.lib.makeBinPath packages}"
+              export PATH="$KANDELO_DEV_SHELL_TOOL_PATH:$PATH"
+              export KANDELO_MUSL_TARGET=${muslTarget}
+              export LLVM_BIN=${llvmTree}/bin
+              # As in the default shell: the plugin is built against the
+              # LLVM/Clang that loads it.
+              export KANDELO_LLVM_DEV=${llvmPkg.llvm.dev}
+              export KANDELO_LLVM_LIB=${llvmPkg.llvm.lib}
+              export KANDELO_CLANG_DEV=${llvmPkg.clang-unwrapped.dev}
+              export KANDELO_CLANG_LIB=${llvmPkg.clang-unwrapped.lib}
+              export SSL_CERT_FILE="${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+            '';
+          };
         devShells.changelog = mkChangelogShell pkgs.mkShellNoCC changelogTools;
         devShells.changelog-render = mkChangelogShell pkgs.mkShell changelogRenderTools;
         devShells.changelog-github = mkChangelogShell pkgs.mkShellNoCC (changelogTools ++ [ pkgs.gh ]);

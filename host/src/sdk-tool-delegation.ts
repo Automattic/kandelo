@@ -13,23 +13,27 @@
  * guest exactly as it would have.
  *
  * This service provides what only the host can: the connection, a native
- * copy of the guest's SDK read out of the guest filesystem, the operator's
- * configuration, the supervisor's reports to `onDecision`, and killing
- * native processes when the machine goes away.
+ * copy of the guest's SDK read out of the guest filesystem, a private
+ * temporary directory and SDK glue cache, the operator's configuration, the
+ * supervisor's reports to `onDecision`, and killing native processes when
+ * the machine goes away.
  *
  * Trust boundary: a delegated tool acts with the host user's permissions on
  * the host-backed mounts, not with the guest's credentials, and any guest
  * process can ask; the program list decides which runs are eligible, not
  * who asks. What a guest can obtain is a run of one of the native driver's
  * five SDK tool modes, which the supervisor confines with an operating
- * system sandbox to the mounts, the SDK copy and the native toolchain.
+ * system sandbox to the mounts, the SDK copy, this service's private
+ * temporary directory and glue cache, and the native toolchain.
  * See docs/sdk-guide.md, "Running SDK tools natively".
  */
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
+import {
+  chmodSync, closeSync, mkdtempSync, mkdirSync, openSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, posix } from "node:path";
-import type { Readable, Writable } from "node:stream";
+import type { Readable } from "node:stream";
 
 import type { HostTcpConnection, HostTcpService } from "./networking/host-tcp-service";
 import { MAX_VFS_FILE_RANGE_BYTES } from "./vfs/file-range";
@@ -141,6 +145,7 @@ type SupervisorConfig = [string, string][];
 export class SdkToolDelegationService {
   private service?: HostTcpService;
   private prepared?: Promise<SupervisorConfig>;
+  private configFile?: Promise<string>;
   private readonly work: string;
   private readonly running = new Set<Run>();
   private closed = false;
@@ -177,7 +182,10 @@ export class SdkToolDelegationService {
     return service;
   }
 
-  /** Stop answering, kill native tools still running, remove the SDK copy. */
+  /**
+   * Stop answering, kill native tools still running, remove the SDK copy
+   * and the glue cache.
+   */
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
@@ -209,8 +217,34 @@ export class SdkToolDelegationService {
     return this.prepared;
   }
 
+  /**
+   * @internal A private file holding the encoded configuration, which each
+   * supervisor reads as its descriptor 3. A regular file always ends where
+   * its bytes do. A stdio socket the host ends with `end()` sometimes never
+   * reaches end-of-file on macOS when other children start at the same
+   * time: Node reports the stream finished, but its end stays open. In one
+   * test starting eight children at a time, about 1 start in 1,000 left its
+   * child reading forever; here that was a supervisor, and the guest's
+   * compile waiting on it.
+   */
+  config(): Promise<string> {
+    this.configFile ??= this.prepare().then(
+      (config) => config,
+      // The supervisor refuses with this reason, naming the command.
+      (error): SupervisorConfig => [["unavailable", error instanceof Error ? error.message : String(error)]],
+    ).then((config) => {
+      const path = join(this.work, "config");
+      writeFileSync(path, encodeFields(config), { mode: 0o600, flag: "wx" });
+      return path;
+    });
+    return this.configFile;
+  }
+
   /** @internal */
   get driver(): string { return this.options.driver; }
+
+  /** @internal The SDK glue cache this service's links share. */
+  get glueCache(): string { return join(this.work, "glue-cache"); }
 
   /** @internal */
   get operatorEnv(): Record<string, string> {
@@ -250,7 +284,7 @@ export class SdkToolDelegationService {
       throw new Error(`the guest SDK has ${versions.length} clang resource directories in ${GUEST_CLANG_RESOURCE_PARENT}`);
     }
     const guestResource = `${GUEST_CLANG_RESOURCE_PARENT}/${versions[0]!.name}`;
-    const nativeResource = realpathSync(await this.nativeResourceDir());
+    const nativeResource = realpathSync(await this.nativeResourceDir(sysroot, glue));
     if (basename(nativeResource) !== versions[0]!.name) {
       throw new Error(
         `the native clang (${nativeResource}) is not the guest SDK's clang ${versions[0]!.name}`,
@@ -259,6 +293,11 @@ export class SdkToolDelegationService {
 
     const tmp = join(this.work, "tmp");
     mkdirSync(tmp, { recursive: true });
+    // Links reuse the SDK glue objects an earlier link compiled
+    // (crates/kandelo-cc/src/glue_cache.rs). The cache is this service's:
+    // it holds only what this machine's links compiled, lasts as long as the
+    // service, and is removed with its work directory.
+    mkdirSync(this.glueCache, { recursive: true });
     for (const mount of this.mounts) {
       fields.push(["mount", `${mount.readonly ? "ro" : "rw"} ${mount.mountPoint} ${mount.hostPath}`]);
     }
@@ -269,6 +308,7 @@ export class SdkToolDelegationService {
     fields.push(["sdk-glue", real(glue)]);
     fields.push(["translate", `${nativeResource} ${guestResource}`]);
     fields.push(["tmpdir", real(tmp)]);
+    fields.push(["glue-cache", real(this.glueCache)]);
     for (const [key, value] of Object.entries(this.operatorEnv)) {
       if (!key.includes("=") && !key.includes("\0") && !value.includes("\0")) {
         fields.push(["tool-env", `${key}=${value}`]);
@@ -277,10 +317,20 @@ export class SdkToolDelegationService {
     return fields;
   }
 
-  private nativeResourceDir(): Promise<string> {
+  /**
+   * Ask the driver for clang's resource directory, with the SDK it will
+   * compile against: the driver checks for a sysroot before it runs clang,
+   * and an installed driver has none of its own.
+   */
+  private nativeResourceDir(sysroot: string, glue: string): Promise<string> {
     return new Promise((resolve, reject) => {
       const child = spawn(this.options.driver, ["-print-resource-dir"], {
-        env: { ...this.operatorEnv, WASM_POSIX_INVOKED_AS: "wasm32posix-cc" },
+        env: {
+          ...this.operatorEnv,
+          WASM_POSIX_INVOKED_AS: "wasm32posix-cc",
+          WASM_POSIX_SYSROOT: sysroot,
+          WASM_POSIX_GLUE_DIR: glue,
+        },
         stdio: ["ignore", "pipe", "pipe"],
       });
       let out = "";
@@ -411,15 +461,17 @@ class Run {
     const unanswered = (reason: string) =>
       this.owner.decide({ pid, name: "", args: [], delegated: false, reason });
     try {
-      let config: SupervisorConfig;
-      try { config = await this.owner.prepare(); } catch (error) {
-        // The supervisor refuses with this reason, naming the command.
-        config = [["unavailable", error instanceof Error ? error.message : String(error)]];
+      const config = openSync(await this.owner.config(), "r");
+      let child: ChildProcess;
+      try {
+        child = spawn(this.owner.driver, ["delegate"], {
+          env: { ...this.owner.operatorEnv, WASM_POSIX_INVOKED_AS: "kandelo-cc" },
+          stdio: ["pipe", "pipe", "ignore", config, "pipe"],
+        });
+      } finally {
+        // The child has its own descriptor for the file once spawn returns.
+        closeSync(config);
       }
-      const child = spawn(this.owner.driver, ["delegate"], {
-        env: { ...this.owner.operatorEnv, WASM_POSIX_INVOKED_AS: "kandelo-cc" },
-        stdio: ["pipe", "pipe", "ignore", "pipe", "pipe"],
-      });
       this.supervisor = child;
       const startError = await new Promise<Error | null>((resolve) => {
         child.once("spawn", () => resolve(null));
@@ -432,7 +484,6 @@ class Run {
         return;
       }
       const exited = new Promise<number | null>((resolve) => child.once("close", (code) => resolve(code)));
-      (child.stdio[3] as Writable).end(Buffer.from(encodeFields(config)));
 
       const [toGuest, fromGuest] = this.relay(child);
       let decided = false;
