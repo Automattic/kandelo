@@ -152,6 +152,35 @@ export function preparePhpTestFixtures(
     if (updated !== source) writeFileSync(basedirInodeFixture, updated, "utf8");
   }
 
+  // stat() exposes ino_t through PHP's signed integer type. Allow either
+  // sign for both inode entries while preserving the other stat assertions.
+  for (const variation of [18, 19, 20]) {
+    const fixture = join(sourceRoot, `ext/standard/tests/file/lstat_stat_variation${variation}.phpt`);
+    if (!existsSync(fixture)) continue;
+    const source = readFileSync(fixture, "utf8");
+    const expected = source.indexOf("--EXPECTF--");
+    if (expected < 0) continue;
+    const updated = source.slice(0, expected) + source.slice(expected).replace(
+      /^(  \[(?:1|"ino")\]=>\r?\n  int\()%d(\))/gm,
+      "$1%i$2",
+    );
+    if (updated !== source) writeFileSync(fixture, updated, "utf8");
+  }
+
+  const statpageFixture = join(sourceRoot, "ext/standard/tests/file/statpage.phpt");
+  if (existsSync(statpageFixture)) {
+    const source = readFileSync(statpageFixture, "utf8");
+    const call = "var_dump(getmyinode());";
+    const result = /(--EXPECTF--\r?\nint\(%d\)\r?\n)int\(%d\)(?=\r?\nint\(%d\)\r?\nint\(%d\)\r?\nint\(%d\)\r?\nDone)/;
+    if (source.includes(call) && result.test(source)) {
+      const updated = source.replace(call, [
+        "$inode = getmyinode();",
+        "var_dump(is_int($inode) && $inode === fileinode(__FILE__));",
+      ].join("\n")).replace(result, "$1bool(true)");
+      writeFileSync(statpageFixture, updated, "utf8");
+    }
+  }
+
   // Socket options can be tested with the bundled HTTP server on localhost.
   const tcpNodelayFixture = join(sourceRoot, "ext/standard/tests/streams/stream_context_tcp_nodelay_fopen.phpt");
   if (existsSync(tcpNodelayFixture)) {

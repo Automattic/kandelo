@@ -13,6 +13,30 @@ import { preparePhpTestFixtures } from "../../images/vfs/scripts/php-test-fixtur
 import { resolvePhpTestRuntime } from "../../scripts/php-test-runtime";
 
 describe("preparePhpTestFixtures", () => {
+  it("keeps native stat inode values signed and compares a script to its own inode", () => {
+    const root = mkdtempSync(join(tmpdir(), "kandelo-php-native-inode-test-"));
+    try {
+      const dir = join(root, "ext/standard/tests/file");
+      mkdirSync(dir, { recursive: true });
+      const stat = join(dir, "lstat_stat_variation18.phpt");
+      const statpage = join(dir, "statpage.phpt");
+      writeFileSync(stat, '--FILE--\n<?php /* int(%d) */ ?>\n--EXPECTF--\n  [1]=>\n  int(%d)\n  [2]=>\n  int(%d)\n  ["ino"]=>\n  int(%d)\n');
+      writeFileSync(statpage, "--FILE--\n<?php var_dump(getmyinode()); ?>\n--EXPECTF--\n" + "int(%d)\n".repeat(5) + "Done\n");
+
+      preparePhpTestFixtures(root, join(root, "missing-fixtures"));
+      const statText = readFileSync(stat, "utf8");
+      const statpageText = readFileSync(statpage, "utf8");
+      expect(statText).toBe('--FILE--\n<?php /* int(%d) */ ?>\n--EXPECTF--\n  [1]=>\n  int(%i)\n  [2]=>\n  int(%d)\n  ["ino"]=>\n  int(%i)\n');
+      expect(statpageText).toContain("is_int($inode) && $inode === fileinode(__FILE__)");
+      expect(statpageText).toContain("--EXPECTF--\nint(%d)\nbool(true)\n" + "int(%d)\n".repeat(3) + "Done");
+      preparePhpTestFixtures(root, join(root, "missing-fixtures"));
+      expect(readFileSync(stat, "utf8")).toBe(statText);
+      expect(readFileSync(statpage, "utf8")).toBe(statpageText);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("allows signed inodes for permitted lookups while keeping open_basedir denials", () => {
     const root = mkdtempSync(join(tmpdir(), "kandelo-php-fixtures-basedir-test-"));
     try {
