@@ -147,13 +147,14 @@ measurements. The timings apply to these workloads on this machine.
 | MariaDB InnoDB, startup and compressed-table check on Chromium | 2,999 ms | 2,999 ms | −0.5% to +2.4% |
 
 The gawk timer includes a fresh guest process and excludes image staging and
-machine initialization. Output stayed at 104,858 lines, and a separate Node
-profile recorded 8,193 versus 257 reads, including EOF. The PHP-FPM figure is
-the median of five run medians, each over 20 warm requests through Nginx. The
-MariaDB figure includes launching `mysqltest`, inserting 128 rows, flushing
-the table, and reading it back. Database initialization is outside that timed
-interval. The Chromium app timers include guest service startup, the requests
-or SQL checks, and teardown. The app ranges cross zero on both hosts.
+machine initialization. Gawk counted 104,858 lines on both revisions. A
+separate Node profile recorded 8,193 versus 257 reads, including EOF. The
+PHP-FPM figure is the median of five run medians, each over 20 warm requests
+through Nginx. The MariaDB figure includes launching `mysqltest`, inserting
+128 rows, flushing the table, and reading it back. Database initialization is
+outside that timed interval. The Chromium app timers include guest service
+startup, the requests or SQL checks, and teardown. The app ranges cross zero
+on both hosts.
 
 The PHP probe reported a 32 KiB I/O preference and one allocated sector for
 a 210-byte file written into the running Node image. The FastCGI cache probe
@@ -192,5 +193,36 @@ a full response for worker requests. Both app probes passed on Node,
 Chromium, Firefox, and WebKit with the same guest memory settings. A child worker
 startup error before fork replay now rolls back the launch with `EAGAIN`.
 
-The Firefox and WebKit runs checked correctness. The paired timing results
-above still cover Node and Chromium.
+### Paired timings on Firefox and WebKit
+
+Compared `cef48e740`, the same develop revision used for the Node and
+Chromium timings, with PR revision `03a1f9750` on the Mac described above.
+Each revision used its own kernel and host, with the same frozen guest
+binaries and images. Both checkouts used the corrected benchmark preview
+policy so they could start forked workers under WebKit. Each observation
+used a fresh browser process. Five pairs per workload and engine alternated
+revision order. The gawk timer covers the guest command on the 8 MiB input.
+The service timings include startup, the application checks and guest
+teardown, as in the Chromium probes.
+
+| Browser | Workload | Develop median | Candidate median | Range of changes across pairs |
+|---|---|---:|---:|---:|
+| WebKit 27.2 | gawk | 530 ms | 151 ms | −76.8% to −66.7% |
+| WebKit 27.2 | Nginx/PHP-FPM startup and cache check | 1,460 ms | 1,399 ms | −14.1% to +7.2% |
+| WebKit 27.2 | MariaDB InnoDB startup and compressed-table check | 3,554 ms | 3,559 ms | −3.5% to +1.1% |
+| Firefox 159 | gawk | 535 ms | 188 ms | −69.7% to −62.7% |
+| Firefox 159 | Nginx/PHP-FPM startup and cache check | 1,646 ms | 1,673 ms | −0.8% to +35.8% |
+| Firefox 159 | MariaDB InnoDB startup and compressed-table check | 4,356 ms | 4,419 ms | −8.2% to +1.5% |
+
+All 60 observations passed their output checks. Gawk counted 104,858 lines
+on both revisions and ran faster in each pair. Every service timing range
+crossed zero. Other builds were active during the run, with a one-minute
+load average of 7.27 to 26.75 at sample start.
+
+Five more alternating Firefox Nginx/PHP-FPM pairs ran at a one-minute load
+average of 5.53 to 6.84. The medians were 1,622 ms on develop and 1,621 ms
+on the candidate. Paired changes ranged from −2.9% to +1.8%. All ten runs
+passed their cache and metadata checks.
+
+The timings cover these three probes. The full benchmark suites were not
+compared on Firefox or WebKit.
