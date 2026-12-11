@@ -125,11 +125,7 @@ fn build_env(
     // every locked version: an unported one fails here, not at run time.
     let sdk_patches = patch_files(&layout.crate_patches)?;
     let package_patches = patch_files(patches)?;
-    let vendored = std::fs::read_dir(&vendor)
-        .map_err(|error| format!("reading {}: {error}", vendor.display()))?
-        .flatten()
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
+    let vendored = vendored_crates(&vendor)?;
     for (crate_name, _) in sdk_patches.iter().map(|(entry, _)| split(entry)) {
         for locked in &vendored {
             let ported = locked
@@ -207,6 +203,19 @@ fn build_env(
         cargo(src, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
     }
     Ok(())
+}
+
+/// The `<crate>-<version>` directories `cargo vendor` wrote. A graph with no
+/// registry crates (its only one, `libc`, patched to the fork) vendors
+/// nothing, and `cargo vendor` then creates no directory.
+fn vendored_crates(vendor: &Path) -> crate::Result<Vec<String>> {
+    Ok(match std::fs::read_dir(vendor) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        result => result.map_err(|error| format!("reading {}: {error}", vendor.display()))?,
+    }
+    .flatten()
+    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+    .collect())
 }
 
 /// `<crate>-<version>.patch` files in `directory`, by name: (entry, path).
@@ -390,6 +399,18 @@ mod tests {
         // A representation the line scan cannot edit is refused.
         assert!(workspace_exclusions("[workspace.metadata]\nx = 1\n[workspace]\nexclude = []\n").is_ok());
         assert!(workspace_exclusions("workspace.exclude = [\"old\"]\n").is_err());
+    }
+
+    #[test]
+    fn a_graph_with_no_registry_crates_vendors_none() {
+        let dir = std::env::temp_dir().join(format!("kandelo-vendor-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(vendored_crates(&dir.join(".kandelo-vendor")).unwrap(), Vec::<String>::new());
+        std::fs::create_dir_all(dir.join(".kandelo-vendor/memchr-2.7.4")).unwrap();
+        assert_eq!(vendored_crates(&dir.join(".kandelo-vendor")).unwrap(), vec!["memchr-2.7.4".to_owned()]);
+        std::fs::write(dir.join("file"), "").unwrap();
+        assert!(vendored_crates(&dir.join("file")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

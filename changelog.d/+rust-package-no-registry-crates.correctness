@@ -1,0 +1,1 @@
+**Rust packages with no crates.io dependencies build again.** Preparing a Rust package build failed when its dependency graph had no crates to vendor, because `cargo vendor` then creates no directory.
