@@ -29,16 +29,18 @@
 //! too.
 //!
 //! The generated block records a digest of what the measurement ran on: the
-//! kernel, libc, SDK and Node host, and the probe harness
-//! (`MEASUREMENT_INPUTS`). A measured "no" is true of that Kandelo and may not
-//! be of a later one, so `check-sdk` fails once those inputs change, until the
-//! block is measured again.
+//! kernel, libc, SDK and Node host, the probe harness, and the hand-written
+//! config.site answers the measurement still sees (`measurement_inputs_digest`).
+//! A measured "no" is true of that Kandelo and may not be of a later one, so
+//! `check-sdk` fails once those inputs change, until the block is measured
+//! again.
 //!
-//! A hand-written header or function answer of "no" is allowed only for what
-//! Kandelo deliberately refuses or cannot provide, each listed under `refused`
-//! in `sdk/autoconf-probes.toml` with the reason. Anything else is left to
-//! configure, which checks it live: cheaply in a cross build, and correctly
-//! when a dependency supplies what the bare SDK lacks.
+//! config.site never answers "no" for a header or function the bare SDK lacks
+//! anyway. Configure finds that absence itself, cheaply in a cross build, and
+//! a preset "no" would override what a package supplies: a dependency's
+//! header or library, an opt-in SDK library such as `-lkandelo-mprotect`, or a
+//! declared fiction. The only "no" left is a `hand_answer` for a function the
+//! bare SDK links but Kandelo does not provide (`process_vm_readv`).
 //!
 //! Run it through `scripts/autoconf-probes.sh`.
 //!
@@ -47,9 +49,9 @@
 //! * `check` fails when the generated block differs from a fresh measurement
 //!   or a hand-written answer disagrees with Kandelo.
 //! * `check-sdk` checks every header and function answer in config.site
-//!   against the bare SDK, without running configure, checks that each
-//!   hand-written "no" is listed under `refused`, and that the generated
-//!   block was measured on the current inputs.
+//!   against the bare SDK, without running configure, rejects a "no" the bare
+//!   SDK gives anyway, and checks that the generated block was measured on
+//!   the current inputs.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -66,9 +68,8 @@ const BLOCK_BEGIN: &str = "# BEGIN xtask autoconf-probes (generated; do not edit
 const BLOCK_END: &str = "# END xtask autoconf-probes";
 const MEASURED_INPUTS: &str = "# Measured on inputs sha256:";
 
-/// What a measurement runs on, besides the package toolchain inputs (the SDK,
-/// libc and the build environment; `sdk/config.site` aside, since the block
-/// recording the digest lives there): the kernel, the Node host that runs it,
+/// Files a measurement runs on besides the package toolchain inputs (the SDK,
+/// libc and the build environment): the kernel, the Node host that runs it,
 /// and the probe harness. The canonical rootfs the probes run in is not
 /// included.
 const MEASUREMENT_INPUTS: &[&str] = &[
@@ -76,13 +77,16 @@ const MEASUREMENT_INPUTS: &[&str] = &[
     "host/src",
     "examples/run-example-rootfs.ts",
     "scripts/autoconf-probe-server.ts",
-    "sdk/autoconf-probes.toml",
 ];
 
-/// The digest of everything a measurement depends on (see
-/// `MEASUREMENT_INPUTS`), as lowercase hex.
+/// The digest of everything a measurement depends on, as lowercase hex: the
+/// package toolchain inputs and `MEASUREMENT_INPUTS`, the hand-written
+/// config.site answers the measurement keeps (`measurement_seeds`; the file
+/// itself is left out, since the block recording the digest lives there), and
+/// the manifest's measured packages and lists (`measured_manifest`).
 fn measurement_inputs_digest() -> Result<String, String> {
     use sha2::{Digest, Sha256};
+    let root = repo_root();
     let inputs: Vec<&str> = crate::build_deps::GLOBAL_PACKAGE_TOOLCHAIN_INPUTS
         .iter()
         .copied()
@@ -90,12 +94,43 @@ fn measurement_inputs_digest() -> Result<String, String> {
         .chain(MEASUREMENT_INPUTS.iter().copied())
         .collect();
     let mut hasher = Sha256::new();
-    for (label, digest) in crate::build_deps::repo_input_digests(&repo_root(), &inputs)? {
+    let mut add = |label: &str, digest: &[u8]| {
         hasher.update(label.as_bytes());
         hasher.update([0]);
         hasher.update(digest);
+    };
+    for (label, digest) in crate::build_deps::repo_input_digests(&root, &inputs)? {
+        add(&label, &digest);
     }
+    let read = |path: &str| fs::read_to_string(root.join(path)).map_err(|e| format!("read {path}: {e}"));
+    let seeds = measurement_seeds(&read("sdk/config.site")?)?;
+    add("sdk/config.site seeds", &Sha256::digest(seeds.as_bytes()));
+    let manifest = measured_manifest(&read("sdk/autoconf-probes.toml")?)?;
+    add("sdk/autoconf-probes.toml measured", &Sha256::digest(manifest.as_bytes()));
     Ok(crate::util::hex(&hasher.finalize()))
+}
+
+/// The hand-written config.site answers a measurement still runs with: those
+/// outside the generated block, less the SDK facts `measurement_site` drops,
+/// without comments or blank lines.
+fn measurement_seeds(site: &str) -> Result<String, String> {
+    let (before, _, after) = split_config_site(site)?;
+    let hand = format!("{before}{after}");
+    let facts = assigned_names(&hand).into_iter().filter(|name| fact_kind(name).is_some()).collect();
+    Ok(without_variables(&hand, &facts)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| format!("{line}\n"))
+        .collect())
+}
+
+/// The manifest as a measurement uses it: everything but the reviewed
+/// hand-written answers (`hand_answer`), which no configure run reads.
+fn measured_manifest(text: &str) -> Result<String, String> {
+    let mut manifest: toml::Table = toml::from_str(text).map_err(|e| format!("parse sdk/autoconf-probes.toml: {e}"))?;
+    manifest.remove("hand_answer");
+    toml::to_string(&manifest).map_err(|e| format!("serialize sdk/autoconf-probes.toml: {e}"))
 }
 
 /// The inputs digest the generated block was measured on.
@@ -124,11 +159,6 @@ struct ProbeManifest {
     /// bare SDK's or a configure run's answer, each with the reason.
     #[serde(default)]
     hand_answer: Vec<ListedVariable>,
-    /// Hand-written header and function answers of "no": what Kandelo
-    /// deliberately refuses or cannot provide, each with the reason. No other
-    /// header or function answer may be "no".
-    #[serde(default)]
-    refused: Vec<ListedVariable>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1165,26 +1195,29 @@ impl FactEvidence {
 }
 
 /// `check-sdk`: every header and function answer config.site gives, in the
-/// generated block and by hand, against the bare SDK; every "no" among them
-/// against `refused`; and the generated block's measured inputs against the
+/// generated block and by hand, against the bare SDK, with no "no" the bare
+/// SDK gives anyway; and the generated block's measured inputs against the
 /// current ones. Needs only the SDK.
 fn check_sdk_answers(manifest: &ProbeManifest, opts: &Options) -> Result<(), String> {
     let deliberate = hand_answer_names(manifest);
-    let refused = refused_names(manifest);
     let site = fs::read_to_string(repo_root().join("sdk/config.site")).map_err(|e| format!("read sdk/config.site: {e}"))?;
     fs::create_dir_all(&opts.work).map_err(|e| format!("create {}: {e}", opts.work.display()))?;
     let mut errors = Vec::new();
     let mut checked = 0;
     for &arch in &opts.arches {
         let values = evaluate_site(&site, arch, &opts.work)?;
-        errors.extend(negative_answer_errors(&values, &refused, arch));
         let functions = values.keys().filter_map(|v| linked_function(v).map(str::to_owned)).collect();
         let sdk = SdkView::load(arch, &opts.work, &functions)?;
         for (var, value) in &values {
+            let bare = sdk.answer(var, value);
+            if let Some(error) = preset_absence_error(var, value, bare, arch) {
+                errors.push(error);
+                continue;
+            }
             if deliberate.contains(var) {
                 continue;
             }
-            if let Some(bare) = sdk.answer(var, value) {
+            if let Some(bare) = bare {
                 checked += 1;
                 if bare != value {
                     errors.push(format!("{var} ({}): config.site says {value:?} but the bare SDK answers {bare:?}", arch.name()));
@@ -1197,9 +1230,8 @@ fn check_sdk_answers(manifest: &ProbeManifest, opts: &Options) -> Result<(), Str
     errors.extend(stale_measurement_error(recorded_inputs_digest(&block), &current));
     if errors.is_empty() {
         eprintln!(
-            "autoconf-probes: {checked} header and function answers in sdk/config.site match the SDK; {} deliberately differ and {} are refused (sdk/autoconf-probes.toml); the measured answers hold for the current inputs",
-            deliberate.len(),
-            refused.len()
+            "autoconf-probes: {checked} header and function answers in sdk/config.site match the SDK; {} deliberately differ (sdk/autoconf-probes.toml); the measured answers hold for the current inputs",
+            deliberate.len()
         );
         Ok(())
     } else {
@@ -1219,29 +1251,18 @@ fn availability_check(var: &str) -> bool {
     }
 }
 
-/// config.site may say a header or function is absent only when Kandelo
-/// refuses it (`refused` in sdk/autoconf-probes.toml). Any other absence is
-/// configure's to find: a package's dependencies can supply what the bare SDK
-/// lacks, and a preset "no" would hide them.
-fn negative_answer_errors(values: &BTreeMap<String, String>, refused: &BTreeSet<String>, arch: Arch) -> Vec<String> {
-    let mut errors = Vec::new();
-    for (var, value) in values {
-        if value == "no" && availability_check(var) && !refused.contains(var) {
-            errors.push(format!(
-                "{var} ({}): config.site answers \"no\". Leave it to configure, which finds what a package's dependencies supply, or list it under `refused` in sdk/autoconf-probes.toml with the reason Kandelo refuses it",
-                arch.name()
-            ));
-        }
-    }
-    for var in refused {
-        if values.get(var).map(String::as_str) != Some("no") {
-            errors.push(format!(
-                "{var} ({}): sdk/autoconf-probes.toml lists it under `refused`, but config.site does not answer it \"no\"",
-                arch.name()
-            ));
-        }
-    }
-    errors
+/// An error for a header or function config.site answers "no" when the bare
+/// SDK (`bare`) lacks it anyway. Configure finds that absence itself, and a
+/// preset "no" overrides what a package supplies: a dependency, an opt-in SDK
+/// library (`-lkandelo-mprotect`) or a declared fiction. A "no" belongs only
+/// where the bare SDK would wrongly answer "yes" (a `hand_answer`).
+fn preset_absence_error(var: &str, value: &str, bare: Option<&str>, arch: Arch) -> Option<String> {
+    (value == "no" && bare == Some("no")).then(|| {
+        format!(
+            "{var} ({}): config.site answers \"no\", which configure finds by itself. Remove it: a preset \"no\" overrides a dependency, an opt-in SDK library or a declared fiction that supplies it",
+            arch.name()
+        )
+    })
 }
 
 /// An error when the generated block was measured on other inputs than the
@@ -1561,9 +1582,7 @@ fn hand_answer_names(manifest: &ProbeManifest) -> BTreeSet<String> {
     manifest.hand_answer.iter().map(|v| v.name.clone()).collect()
 }
 
-fn refused_names(manifest: &ProbeManifest) -> BTreeSet<String> {
-    manifest.refused.iter().map(|v| v.name.clone()).collect()
-}
+
 
 fn update_config_site(manifest: &ProbeManifest, results: &[Measurement], facts: &FactEvidence, inputs: &str) -> Result<(), String> {
     let path = repo_root().join("sdk/config.site");
@@ -2035,24 +2054,32 @@ fi
     }
 
     #[test]
-    fn allows_a_hand_written_no_only_for_what_kandelo_refuses() {
-        let values = BTreeMap::from([
-            ("ac_cv_func_mprotect".to_string(), "no".to_string()),
-            ("ac_cv_func_arc4random".to_string(), "no".to_string()),
-            ("ac_cv_header_zlib_h".to_string(), "no".to_string()),
-            // Behavior checks, a header check naming no header, and "yes"
-            // answers are not absence claims.
-            ("ac_cv_func_closedir_void".to_string(), "no".to_string()),
-            ("ac_cv_header_stat_broken".to_string(), "no".to_string()),
-            ("gl_cv_func_getcwd_abort_bug".to_string(), "no".to_string()),
-            ("ac_cv_func_fork".to_string(), "yes".to_string()),
-        ]);
-        let refused = BTreeSet::from(["ac_cv_func_mprotect".to_string(), "ac_cv_func_fork".to_string()]);
-        let errors = negative_answer_errors(&values, &refused, Arch::Wasm32);
-        assert_eq!(errors.len(), 3, "{errors:#?}");
-        assert!(errors[0].starts_with("ac_cv_func_arc4random (wasm32): config.site answers \"no\""), "{errors:#?}");
-        assert!(errors[1].starts_with("ac_cv_header_zlib_h (wasm32): config.site answers \"no\""), "{errors:#?}");
-        assert!(errors[2].starts_with("ac_cv_func_fork (wasm32): sdk/autoconf-probes.toml lists it under `refused`"), "{errors:#?}");
+    fn rejects_a_preset_no_the_bare_sdk_gives_anyway() {
+        // The bare SDK lacks it: configure finds that, and a package may supply it.
+        let error = preset_absence_error("ac_cv_func_mprotect", "no", Some("no"), Arch::Wasm32).unwrap();
+        assert!(error.starts_with("ac_cv_func_mprotect (wasm32): config.site answers \"no\""), "{error}");
+        // The bare SDK links it, but Kandelo does not provide it.
+        assert_eq!(preset_absence_error("ac_cv_func_process_vm_readv", "no", Some("yes"), Arch::Wasm32), None);
+        // Present, and not an availability check.
+        assert_eq!(preset_absence_error("ac_cv_func_fork", "yes", Some("yes"), Arch::Wasm32), None);
+        assert_eq!(preset_absence_error("ac_cv_func_closedir_void", "no", None, Arch::Wasm32), None);
+    }
+
+    #[test]
+    fn measurement_seeds_skip_facts_and_comments() {
+        let site = format!(
+            "# header\nac_cv_func_fork=${{ac_cv_func_fork=yes}}\n{BLOCK_BEGIN}\ngl_cv_a=${{gl_cv_a=no}}\n{BLOCK_END}\n\n\
+             gl_cv_func_getcwd_abort_bug=${{gl_cv_func_getcwd_abort_bug=no}}  \nac_cv_header_x_h=${{ac_cv_header_x_h=yes}}\n"
+        );
+        assert_eq!(measurement_seeds(&site).unwrap(), "gl_cv_func_getcwd_abort_bug=${gl_cv_func_getcwd_abort_bug=no}\n");
+    }
+
+    #[test]
+    fn hand_answers_are_not_a_measurement_input() {
+        let base = "[[package]]\nname = \"bash\"\n";
+        let with_hand = format!("{base}\n[[hand_answer]]\nname = \"x\"\nreason = \"y\"\n");
+        assert_eq!(measured_manifest(base).unwrap(), measured_manifest(&with_hand).unwrap());
+        assert_ne!(measured_manifest(base).unwrap(), measured_manifest("[[package]]\nname = \"gawk\"\n").unwrap());
     }
 
     #[test]

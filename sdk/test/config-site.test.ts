@@ -24,16 +24,21 @@ function dynamicLoadingSiteFacts(overrides: Record<string, string> = {}): string
 }
 
 // Functions and headers musl and the SDK lack are configure's to find: a
-// package's dependencies can supply them (ncurses' termcap.h and tgetent for
-// bash, zlib's zlib.h), and a preset "no" would hide them. config.site says
-// "no" only for what Kandelo refuses (`refused` in sdk/autoconf-probes.toml).
+// package can supply them through a dependency (ncurses' termcap.h and
+// tgetent for bash, zlib's zlib.h), an opt-in SDK library
+// (-lkandelo-mprotect, -lkandelo-ucontext-unsupported) or a declared fiction,
+// and a preset "no" would override that.
 const leftToConfigure = [
   'ac_cv_func_arc4random',
   'ac_cv_func_close_range',
   'ac_cv_func_fmtcheck',
+  'ac_cv_func_getcontext',
   'ac_cv_func_getprogname',
   'ac_cv_func_mbschr',
+  'ac_cv_func_mprotect',
+  'ac_cv_func_setcontext',
   'ac_cv_header_error_h',
+  'ac_cv_header_stropts_h',
   'ac_cv_header_sys_event_h',
   'ac_cv_header_termcap_h',
   'ac_cv_header_zlib_h',
@@ -122,7 +127,7 @@ describe('config.site dynamic loading facts', () => {
 });
 
 describe('config.site absent headers and functions', () => {
-  it('leaves absences Kandelo does not refuse to configure', () => {
+  it('leaves absences to configure', () => {
     expect(leftToConfigureSiteFacts()).toEqual(leftToConfigure.map(() => 'unset'));
   });
 
@@ -199,21 +204,10 @@ describe('config.site answers that agree with the sysroot and kernel', () => {
     expect(siteFacts(['ac_cv_func_clock_nanosleep', 'ac_cv_func_pthread_create'])).toEqual(['yes', 'yes']);
   });
 
-  // Kandelo refuses these (`refused` in sdk/autoconf-probes.toml): mprotect
-  // is opt-in through -lkandelo-mprotect, because Wasm cannot enforce page
-  // protection; process_vm_readv links but the kernel returns ENOSYS; Wasm
-  // cannot switch stacks for the ucontext functions; and the sysroot leaves
-  // out the STREAMS headers.
-  it('keeps what Kandelo refuses absent', () => {
-    const refused = [
-      'ac_cv_func_getcontext',
-      'ac_cv_func_mprotect',
-      'ac_cv_func_process_vm_readv',
-      'ac_cv_func_setcontext',
-      'ac_cv_header_stropts_h',
-      'ac_cv_header_sys_stropts_h',
-    ];
-    expect(siteFacts(refused)).toEqual(refused.map(() => 'no'));
+  // process_vm_readv links, so configure's link check would find it, but the
+  // kernel returns ENOSYS: the one "no" config.site gives for a function.
+  it('reports process_vm_readv absent', () => {
+    expect(siteFacts(['ac_cv_func_process_vm_readv'])).toEqual(['no']);
   });
 
   it('preserves caller overrides', () => {

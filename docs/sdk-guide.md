@@ -745,8 +745,9 @@ uses `mprotect()` only to make memory readable and writable, such as committing
 pages of a `PROT_NONE` reservation. A program that relies on `mprotect()` to
 make memory read-only or inaccessible (guard pages, write barriers, W^X JITs)
 gets `ENOTSUP` from it and must handle that or use another strategy.
-`config.site` reports `mprotect` absent, and build systems that probe by linking
-(Meson, CMake) find it absent too unless the library is added to their link.
+Configure, Meson and CMake probe by linking, so they find `mprotect` absent
+unless the library is added to their link; `config.site` leaves the check to
+them.
 
 A static library that calls `mprotect()` fails the link of every program that
 pulls in the calling archive member, including programs that never reach the
@@ -980,8 +981,8 @@ records the syscall counts behind it.
 ### No STREAMS headers
 
 The sysroot leaves out musl's `<stropts.h>` and `<sys/stropts.h>`, and
-`isastream()` with them, and `sdk/config.site` reports both headers
-absent. They declare System V STREAMS, which Kandelo does not implement.
+`isastream()` with them, so configure finds both headers absent. They
+declare System V STREAMS, which Kandelo does not implement.
 STREAMS was always optional in POSIX, which marked it obsolescent in
 POSIX.1-2008 and removed it in POSIX.1-2024; glibc dropped the header in
 2.30, and Linux, macOS and the BSDs never had it. Code that finds the
@@ -1170,18 +1171,18 @@ or the user's environment stay out: `ac_cv_path_*`, `ac_cv_prog_*`,
 compiler identity. A library's presence (`ac_cv_lib_crypto_*`) is a fact about
 one build, and a recipe that needs it sets it itself.
 
-A header or function answer of "no" is allowed only for what Kandelo
-explicitly refuses or cannot provide at all, and each is listed under
-`refused` in `sdk/autoconf-probes.toml` with its reason: `process_vm_readv`
-links but the kernel returns ENOSYS, Wasm cannot enforce the page protection
-`mprotect` exists for or switch stacks for `getcontext` and `setcontext`, and
-the sysroot leaves out the STREAMS headers (below). Any other absence is left
-to configure. Its
-link or header check is cheap in a cross build, and it finds what a package's
-dependencies supply, which a preset "no" hides: `termcap.h` and `tgetent` come
-from ncurses for bash, `zlib.h` from zlib. Inside Kandelo each such check
-starts a guest process, so a package that asks for many absent functions
-configures more slowly there; that cost does not justify a wrong answer.
+`config.site` never answers "no" for a header or function the bare SDK lacks.
+Configure finds that absence itself, and its link or header check is cheap in
+a cross build. A preset "no" would override whatever the package supplies: a
+dependency (`termcap.h` and `tgetent` come from ncurses for bash, `zlib.h`
+from zlib), an opt-in SDK library (`-lkandelo-mprotect`,
+`-lkandelo-ucontext-unsupported`), or a declared fiction. The only "no" left
+is for a function configure's check would wrongly find: `process_vm_readv`
+links, but the kernel returns ENOSYS. It is listed under `hand_answer` in
+`sdk/autoconf-probes.toml` with that reason, and `check-sdk` rejects any "no"
+the bare SDK gives anyway. Inside Kandelo each such check starts a guest
+process, so a package that asks for many absent functions configures more
+slowly there; that cost does not justify a wrong answer.
 
 Run-test answers are measured, not written by hand. A run-test compiles a
 small program and runs it to learn how the target behaves, which a cross build
@@ -1216,8 +1217,10 @@ by hand go into the generated block after the run-test answers; a hand-written
 fact is compared with what the runs measured instead.
 
 The generated block records a digest of what it was measured on: the package
-toolchain inputs (SDK, libc, build environment; `config.site` itself aside),
-the kernel's Cargo closure, the Node host and the probe harness. A measured
+toolchain inputs (SDK, libc, build environment), the kernel's Cargo closure,
+the Node host, the probe harness, the hand-written answers in `config.site`
+that the measurement keeps (not the SDK facts it drops, comments or the block
+itself), and the manifest's packages and lists other than `hand_answer`. A measured
 "no" (`gl_cv_func_getcwd_succeeds_beyond_4k=no`) is true of that Kandelo and
 may stop being true when the kernel or libc improves, so
 `scripts/autoconf-probes.sh check-sdk` fails once the digest no longer
@@ -1231,8 +1234,8 @@ hand-written answer disagrees with what Kandelo measures: either a regression,
 or a fix whose new answer should be reviewed and committed with
 `scripts/autoconf-probes.sh update`. `scripts/autoconf-probes.sh check-sdk`
 checks every header and function answer in the file, generated or hand-written,
-against the bare SDK in a few minutes, rejects a "no" not listed under
-`refused`, and compares the block's measured inputs with the current ones; it
+against the bare SDK in a few minutes, rejects a "no" the bare SDK gives
+anyway, and compares the block's measured inputs with the current ones; it
 needs only the SDK and both sysroots.
 A hand-written answer that deliberately differs is listed under `hand_answer`
 in `sdk/autoconf-probes.toml` with its reason (`sigsetjmp` is a macro, so it

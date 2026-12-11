@@ -14,12 +14,11 @@
 #   - Function availability: what links against musl libc and the SDK's
 #     support libraries (`AC_CHECK_FUNC`'s test), NOT whether the kernel
 #     implements it completely.
-#   - Absence ("no") only for what Kandelo explicitly refuses or cannot
-#     provide at all: a function that links but the kernel answers with
-#     ENOSYS, one Wasm cannot support, a header the sysroot leaves out on
-#     purpose. Any other absence is configure's to find, because a package's
-#     dependencies can supply what the bare SDK lacks;
-#     sdk/autoconf-probes.toml lists each refusal under `refused`.
+#   - Absence ("no") only where configure's own check would wrongly find
+#     the function: it links, but the kernel answers with ENOSYS. Any other
+#     absence is configure's to find, because a package can supply what the
+#     bare SDK lacks (a dependency, an opt-in SDK library such as
+#     -lkandelo-mprotect, or a declared fiction).
 #   - Type sizes and alignments.
 #   - Run-test results, measured on Kandelo (the generated block below).
 # What does not: answers that depend on the package, its build directory,
@@ -28,8 +27,8 @@
 # declarations selected by feature macros, and compiler identity checks.
 #
 # `scripts/autoconf-probes.sh check-sdk` checks every header and function
-# answer against the bare SDK, that each "no" among them is a listed
-# refusal, and that the measured block holds for the current kernel, libc,
+# answer against the bare SDK, rejects a "no" the bare SDK gives anyway,
+# and checks that the measured block holds for the current kernel, libc,
 # SDK and host; `scripts/autoconf-probes.sh check` also
 # re-measures the generated block and checks hand-written answers against
 # live configure runs on Kandelo. sdk/autoconf-probes.toml lists the
@@ -993,27 +992,16 @@ ac_cv_have_decl_strerror_r=${ac_cv_have_decl_strerror_r=yes}
 # closedir does NOT return void (POSIX says int)
 ac_cv_func_closedir_void=${ac_cv_func_closedir_void=no}
 
-# ─── Functions Kandelo refuses ─────────────────────────────────────────────────
-# The only "no" answers for functions. Each is listed under `refused` in
-# sdk/autoconf-probes.toml with its reason; `check-sdk` rejects any other.
-# Functions musl and the SDK simply lack are left to configure's link check,
-# which also finds them when a package's dependencies supply them.
+# ─── Functions that link but Kandelo does not provide ─────────────────────────
+# The only "no" answers for functions: configure's link check would find
+# them. Each is a `hand_answer` in sdk/autoconf-probes.toml. Functions musl
+# and the SDK lack are left to configure, which also finds them when a
+# package supplies them: mprotect through the opt-in -lkandelo-mprotect or
+# the mprotect fiction, the ucontext functions through
+# -lkandelo-ucontext-unsupported, others through a dependency.
 
 # process_vm_readv() links, but the kernel returns ENOSYS (docs/posix-status.md).
 ac_cv_func_process_vm_readv=${ac_cv_func_process_vm_readv=no}
-
-# The ucontext stack-switching functions are unsupported and not planned
-# (docs/posix-status.md): Wasm gives a program no access to its own call
-# stack, so no library can supply them either.
-ac_cv_func_getcontext=${ac_cv_func_getcontext=no}
-ac_cv_func_setcontext=${ac_cv_func_setcontext=no}
-
-# Wasm cannot enforce page protection, so libc.a defines no public mprotect
-# (docs/posix-status.md). A package that only makes memory accessible links
-# the opt-in -lkandelo-mprotect, whose mprotect() refuses requests that would
-# remove access with ENOTSUP; configure still reports it absent so guard
-# pages, write barriers and W^X schemes are not enabled.
-ac_cv_func_mprotect=${ac_cv_func_mprotect=no}
 
 # Extended attributes link and the kernel implements them: user.* attributes
 # on the exchange filesystem, and ENOTSUP elsewhere, as Linux reports for a
@@ -1039,9 +1027,9 @@ ac_cv_func_setxattr=${ac_cv_func_setxattr=yes}
 
 # ─── Headers ───────────────────────────────────────────────────────────────────
 # Each is in the SDK's include path (`scripts/autoconf-probes.sh check-sdk`).
-# Headers the SDK lacks are left to configure, which also finds them when a
-# package's dependencies supply them, except the ones Kandelo refuses at the
-# end of this section.
+# Headers the SDK lacks, such as the STREAMS headers the sysroot leaves out,
+# are left to configure, which also finds them when a package's dependencies
+# supply them.
 
 ac_cv_header_arpa_inet_h=${ac_cv_header_arpa_inet_h=yes}
 ac_cv_header_dlfcn_h=${ac_cv_header_dlfcn_h=yes}
@@ -1078,13 +1066,6 @@ ac_cv_header_sys_un_h=${ac_cv_header_sys_un_h=yes}
 ac_cv_header_sys_xattr_h=${ac_cv_header_sys_xattr_h=yes}
 ac_cv_header_syslog_h=${ac_cv_header_syslog_h=yes}
 ac_cv_header_utmp_h=${ac_cv_header_utmp_h=yes}
-
-# Headers Kandelo refuses (`refused` in sdk/autoconf-probes.toml). The
-# sysroot leaves out musl's STREAMS headers because Kandelo does not
-# implement System V STREAMS, which POSIX.1-2024 removed (docs/sdk-guide.md,
-# "No STREAMS headers").
-ac_cv_header_stropts_h=${ac_cv_header_stropts_h=no}
-ac_cv_header_sys_stropts_h=${ac_cv_header_sys_stropts_h=no}
 
 
 # ─── Declarations ──────────────────────────────────────────────────────────────
