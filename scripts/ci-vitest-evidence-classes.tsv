@@ -238,6 +238,7 @@ host/test/host-diagnostic-routing.test.ts	source-only
 host/test/host-directory-readdir-inode.test.ts	source-only
 host/test/host-env-imports.test.ts	source-only
 host/test/host-file-offset.test.ts	source-only
+host/test/host-fs-native-permissions.test.ts	source-only
 host/test/host-owned-process-reap.test.ts	prepared-product
 host/test/host-process-pointer-width.test.ts	source-only
 host/test/host-resolution-imports.test.ts	source-only
