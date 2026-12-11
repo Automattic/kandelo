@@ -38,6 +38,8 @@ cd "$WORK"
 ./configure --prefix="$PREFIX" --cc="${CC:-cc}" \
     --disable-doc --disable-autodetect --enable-pthreads --disable-asm \
     --extra-cflags="-ffp-contract=off"
-make -j"$(getconf _NPROCESSORS_ONLN)"
+# An empty count would make -j unbounded: make starts every job at once
+# and exhausts the build machine's processes when getconf is not on PATH.
+make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || echo 4)"
 make install
 "$PREFIX/bin/ffmpeg" -version | head -1
