@@ -333,11 +333,11 @@ fn unported(name: &str, version: &str, patches: &Path) -> String {
     )
 }
 
-fn toml_string(path: &Path) -> String {
+pub(crate) fn toml_string(path: &Path) -> String {
     serde_json::to_string(&path.to_string_lossy()).expect("a string serializes")
 }
 
-fn crate_version(manifest: &Path) -> crate::Result<String> {
+pub(crate) fn crate_version(manifest: &Path) -> crate::Result<String> {
     let text = std::fs::read_to_string(manifest)
         .map_err(|error| format!("reading {}: {error}", manifest.display()))?;
     text.lines()

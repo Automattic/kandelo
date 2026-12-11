@@ -226,9 +226,8 @@ Kandelo a stack switch must move the thread's shadow-stack window with
 [SDK guide](../../docs/sdk-guide.md#why-an-8-mib-main-thread-stack)).
 Upstream `psm` moves only the pointer, so the first switch raises `SIGSEGV`.
 `stacker` cannot read the stack limit on Kandelo, so every `maybe_grow`
-switches on its outermost call. Registry packages through this helper get the port.
-librsvg's own environment script does not apply them; its lockfile does not
-select `psm`.
+switches on its outermost call. Every Rust package recipe gets the port
+through this helper.
 
 `libc` is ported the same way, from `sdk/rust/libc-upstream` and
 `sdk/rust/libc-kandelo.patch`: upstream `libc` has no Kandelo module, so a

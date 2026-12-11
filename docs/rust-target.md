@@ -640,25 +640,35 @@ run` and `test` run programs with `examples/run-wasm.ts` through Cargo's
 
 ### Rust packages
 
-`packages/registry/librsvg/` (a library, through Meson and cargo-c) and
-`packages/registry/rsvg-convert/` (a program, through cargo) are the
-references for packages whose build compiles Rust for the target. Both
-source `packages/registry/librsvg/rust-build-env.sh`, which:
+Package recipes that compile Rust for the target source
+`scripts/package-rust-build-env.sh` and call
+`kandelo_package_rust_build_env REPO SRC WORK PATCHES`. The Rust SDK
+program does the work (`crates/kandelo-rustc/src/package_env.rs`) and
+prints the variables the helper exports. It:
 
-- assembles a private sysroot in its work root
-  (`KANDELO_RUST_DIR=<work>/rust scripts/build-rust-sysroot.sh`) rather
-  than sharing `~/.kandelo/rust` with other checkouts (each package lists
-  the sysroot's sources, and this helper, in `build.toml` `inputs`: they
-  are not in the global toolchain fingerprint);
+- assembles a private sysroot in `SRC/.kandelo-rust` rather than sharing
+  `~/.kandelo/rust` with other checkouts (each package lists the program's
+  Cargo closure, the sysroot's sources and this helper in `build.toml`
+  `inputs`: they are not in the global toolchain fingerprint), and keeps
+  its directories out of the application's Cargo workspace;
+- remaps the source and work paths and caps lints, so panic locations and
+  crate metadata do not embed the resolver's work directory;
 - moves the lockfile's `libc` to the fork's exact version (`[patch]`
   replaces only that version) with `cargo update -p libc --precise`;
 - vendors the remaining crates with `cargo vendor --locked` (Cargo checks
-  each against the lockfile's checksums), applies the package's crate
-  patches as path overrides, then builds offline;
+  each against the lockfile's checksums), applies the SDK's crate ports
+  and the package's crate patches as path overrides, then builds offline;
+- sets `KANDELO_RUSTC_PREPARE=0`, because the recipe's install step
+  prepares linked programs under the package's fork policy;
 - writes these overrides to `$CARGO_HOME/config.toml`, because build
   systems such as Meson run cargo from their build directory with
   `--manifest-path`, and cargo finds `.cargo/config.toml` from its working
   directory, not from the manifest.
+
+`packages/registry/librsvg/` (a library, through Meson and cargo-c) and
+`packages/registry/rsvg-convert/` (a program, through cargo) source
+`packages/registry/librsvg/rust-build-env.sh`, which adds librsvg's static
+pkg-config settings to this environment.
 
 Programs that link such a library are fork-instrumented like any program
 whose libraries use `fork` (glib does).
