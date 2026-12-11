@@ -118,6 +118,15 @@ export function preparePhpTestFixtures(
     if (updated !== source) writeFileSync(pdoPgsqlFixture, updated, "utf8");
   }
 
+  // This case inspects PDO's errorInfo after a failed lookup. Use a reserved
+  // hostname for a deterministic lookup failure in both hosts.
+  const pdoMysqlConnectFixture = join(sourceRoot, "ext/pdo_mysql/tests/bug_64705.phpt");
+  if (existsSync(pdoMysqlConnectFixture)) {
+    const source = readFileSync(pdoMysqlConnectFixture, "utf8");
+    const updated = source.replace("host=DonotExistsHost;", "host=does-not-exist.invalid;");
+    if (updated !== source) writeFileSync(pdoMysqlConnectFixture, updated, "utf8");
+  }
+
   // These child interpreters start with -n to compare separate file caches.
   // Enable OPcache explicitly because the Kandelo package makes it opt-in.
   const opcacheEnvironmentFixture = join(sourceRoot, "ext/opcache/tests/gh17733.phpt");

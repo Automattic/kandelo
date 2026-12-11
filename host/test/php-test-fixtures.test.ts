@@ -153,6 +153,37 @@ describe("preparePhpTestFixtures", () => {
     }
   });
 
+  it("uses a reserved DNS name for the PDO connection failure fixture", () => {
+    const root = mkdtempSync(join(tmpdir(), "kandelo-php-fixtures-pdo-mysql-test-"));
+    try {
+      const sourceRoot = join(root, "source");
+      const fixtureDir = join(sourceRoot, "ext/pdo_mysql/tests");
+      const fixture = join(fixtureDir, "bug_64705.phpt");
+      mkdirSync(fixtureDir, { recursive: true });
+      const testBody = [
+        "--FILE--",
+        "$dsn = 'mysql:host=DonotExistsHost;dbname=test';",
+        "var_dump(!empty($e->errorInfo) && is_array($e->errorInfo));",
+        "--EXPECT--",
+        "bool(true)",
+        "",
+      ].join("\n");
+      writeFileSync(fixture, testBody);
+
+      preparePhpTestFixtures(sourceRoot, root);
+      const updated = readFileSync(fixture, "utf8");
+      expect(updated).toBe(testBody.replace(
+        "host=DonotExistsHost;",
+        "host=does-not-exist.invalid;",
+      ));
+
+      preparePhpTestFixtures(sourceRoot, root);
+      expect(readFileSync(fixture, "utf8")).toBe(updated);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("enables OPcache in subprocesses that compare file-cache environments", () => {
     const root = mkdtempSync(join(tmpdir(), "kandelo-php-fixtures-opcache-test-"));
     try {
