@@ -1,0 +1,35 @@
+# @suggest-upstream
+# Purpose: maintain a valid output stream when the caller closes standard output.
+# Reason: the client closes its FILE and subsequently writes results through it.
+# On musl the permanent stdout object retains descriptor 1, so those writes can
+# reach the connection after it acquires that free descriptor.
+# Justification: open the standard null device on a closed stdout before making
+# the connection. Preserve every existing open output stream.
+# Exit: remove when the packaged client supports closed standard output.
+--- a/client/mysql.cc
++++ b/client/mysql.cc
+@@ -35,2 +35,5 @@
+ #include <stdarg.h>
++#ifndef __WIN__
++#include <fcntl.h>
++#endif
+ #include <my_dir.h>
+@@ -1173,2 +1176,3 @@
+     */
++#ifdef __WIN__
+     int stdout_fileno_copy;
+@@ -1179,2 +1183,14 @@
+       close(stdout_fileno_copy);             /* Clean up dup(). */
++#else
++    // Keep the stream open when the caller discards standard output.
++    // A later connection can reuse the closed descriptor, and a closed
++    // permanent FILE is no longer valid for printing query results.
++    if (fcntl(fileno(stdout), F_GETFD) == -1 && errno == EBADF &&
++        !freopen("/dev/null", "w", stdout))
++    {
++      perror("mariadb: reopen stdout");
++      my_end(0);
++      return 1;
++    }
++#endif
+   }
