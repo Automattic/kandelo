@@ -405,24 +405,24 @@ install_composed_scalar \
 
 mkdir -p \
     "$composed_repo/scripts" \
-    "$composed_repo/host/wasm" \
     "$composed_repo/examples" \
-    "$composed_repo/benchmarks/wasm" \
     "$composed_repo/target/$HOST_TARGET/release"
 for packer_support in \
     pack-ci-test-workspace.sh \
+    ci-test-workspace-required-artifacts.txt \
     browser-memory64-example-fixtures.sh \
     browser-memory64-example-fixtures.txt; do
     cp "$REPO_ROOT/scripts/$packer_support" "$composed_repo/scripts/"
 done
-: >"$composed_repo/host/wasm/rootfs.kandelo-disk"
-for required in \
-    gencat.wasm \
-    pthread_channel_reuse_test.wasm \
-    wait_lifecycle_test.wasm \
-    orphan_reparent_test.wasm; do
-    : >"$composed_repo/examples/$required"
-done
+# Use the packer's inventory for unrelated inputs. Keep the installed kernel
+# mirror so the test still verifies generation relocation for the real fixture.
+while IFS= read -r required || [ -n "$required" ]; do
+    artifact="$composed_repo/$required"
+    if [ ! -e "$artifact" ] && [ ! -L "$artifact" ]; then
+        mkdir -p "$(dirname "$artifact")"
+        : >"$artifact"
+    fi
+done < "$composed_repo/scripts/ci-test-workspace-required-artifacts.txt"
 memory64_sources="$(
     BROWSER_MEMORY64_FIXTURES_REPO_ROOT="$REPO_ROOT"
     BROWSER_MEMORY64_FIXTURES_MANIFEST="$REPO_ROOT/scripts/browser-memory64-example-fixtures.txt"
@@ -434,16 +434,6 @@ while IFS= read -r source; do
     cp "$REPO_ROOT/$source" "$composed_repo/$source"
     : >"$composed_repo/${source%.c}.wasm64.wasm"
 done <<<"$memory64_sources"
-for required in \
-    pipe-throughput.wasm \
-    file-throughput.wasm \
-    syscall-latency.wasm \
-    fork-bench.wasm \
-    clone-bench.wasm \
-    spawn-bench.wasm \
-    hello.wasm; do
-    : >"$composed_repo/benchmarks/wasm/$required"
-done
 cp "$real_xtask" "$composed_repo/target/$HOST_TARGET/release/xtask"
 
 composed_archive="$work/composed-workspace.tar.zst"

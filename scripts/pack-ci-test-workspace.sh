@@ -64,24 +64,15 @@ if [ ! -x "$xtask_path" ]; then
     exit 1
 fi
 
-required_items=(
-    local-binaries/kernel.wasm
-    local-binaries/test-fixtures/wasm32/kms-cursor.wasm
-    local-binaries/test-fixtures/wasm32/host-tcp-service-client.wasm
-    local-binaries/test-fixtures/wasm32/fork-memory-clone.wasm
-    host/wasm/rootfs.kandelo-disk
-    examples/gencat.wasm
-    examples/pthread_channel_reuse_test.wasm
-    examples/wait_lifecycle_test.wasm
-    examples/orphan_reparent_test.wasm
-    benchmarks/wasm/pipe-throughput.wasm
-    benchmarks/wasm/file-throughput.wasm
-    benchmarks/wasm/syscall-latency.wasm
-    benchmarks/wasm/fork-bench.wasm
-    benchmarks/wasm/clone-bench.wasm
-    benchmarks/wasm/spawn-bench.wasm
-    benchmarks/wasm/hello.wasm
-)
+required_artifact_manifest="scripts/ci-test-workspace-required-artifacts.txt"
+if [ ! -s "$required_artifact_manifest" ]; then
+    echo "pack-ci-test-workspace: required artifact manifest is missing or empty: $required_artifact_manifest" >&2
+    exit 1
+fi
+required_items=()
+while IFS= read -r required || [ -n "$required" ]; do
+    required_items+=("$required")
+done < "$required_artifact_manifest"
 memory64_example_outputs="$(browser_memory64_fixture_outputs)"
 while IFS= read -r output; do
     required_items+=("$output")

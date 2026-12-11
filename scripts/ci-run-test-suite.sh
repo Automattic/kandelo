@@ -551,11 +551,11 @@ case "$suite" in
         ;;
     cargo-xtask)
         # Package-system automation unit tests (tools/xtask/**): package
-        # resolver, binaries-dir placement, and archive staging/naming. Host-
-        # target cargo tests; no prepared workspace needed. The process import
-        # audit tests read the kernel import contract from both sysroots'
-        # libc.a, and one CLI test builds them as a side effect, so prepare
-        # them first rather than let test order decide what the audit sees.
+        # resolver, binaries-dir placement, and archive staging/naming. The
+        # program preparation integration tests embed the pinned ABI fixtures.
+        # The process import audit reads the kernel import contract from both
+        # sysroots' libc.a, so prepare both before running any tests.
+        python3 "$REPO_ROOT/scripts/build-program-baseline.py"
         bash "$REPO_ROOT/scripts/build-musl.sh" --ensure
         bash "$REPO_ROOT/scripts/build-musl.sh" --ensure --arch wasm64posix
         HOST_TARGET="$(host_target)"

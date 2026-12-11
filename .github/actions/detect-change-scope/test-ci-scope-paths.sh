@@ -191,6 +191,9 @@ assert_matches binary_materialization_changed_files \
 assert_matches binary_materialization_changed_files \
   "scripts/pack-ci-test-workspace.sh" \
   "scripts/pack-ci-test-workspace.sh"
+assert_matches binary_materialization_changed_files \
+  "scripts/ci-test-workspace-required-artifacts.txt" \
+  "scripts/ci-test-workspace-required-artifacts.txt"
 for blocker_materialization_script in \
   scripts/activate-local-shell-build-override.sh \
   scripts/install-local-shell-artifact.sh \
