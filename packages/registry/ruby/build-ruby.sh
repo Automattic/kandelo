@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build Ruby 4.0.5 for wasm32-posix-kernel.
+# Build Ruby (the version in package.toml) for wasm32-posix-kernel.
 #
 # Two-phase build:
 #   1. Host-native miniruby (generates C source files during cross-compilation)
