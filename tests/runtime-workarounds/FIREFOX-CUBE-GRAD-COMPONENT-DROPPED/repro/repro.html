@@ -1,0 +1,166 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Cube textureGrad level of detail</title>
+<pre id="result">Running</pre>
+<script>
+// GLSL ES 3.00.6 §8.8: textureGrad(samplerCube P, dPdx, dPdy) takes the
+// derivatives of P "in the coordinate system used before texture coordinates
+// are projected onto the appropriate cube face". OpenGL ES 3.0.6 §3.8.10
+// (equation 3.20) maps P to face coordinates s = (sc/|ma| + 1)/2, t =
+// (tc/|ma| + 1)/2, and §3.8.10.1 takes λ = log2 ρ from the derivatives of
+// u = 256·s, v = 256·t. When P lies inside a face and only one tangential
+// component of dPdx or dPdy is non-zero, ∂ma = 0 and the chain rule gives a
+// single non-zero derivative, ∂u = 256·d / (2|ma|); every permitted
+// approximation of ρ (max ≤ ρ ≤ sum) then equals it exactly, so λ is fixed.
+//
+// dEQP-GLES3.functional.shaders.texture_functions.texturegrad.
+// {samplercube_fixed,isamplercube}_{fragment,vertex} use exactly this shape
+// (+Z face at |ma| = 1.01, dPdx.x in [0, 0.2] or dPdy.x in [-0.2, 0]); the
+// −Z cases with a .y derivative pass on Firefox. This page probes every face,
+// both tangent axes, dPdx and dPdy, in the fragment and the vertex shader,
+// with 2D textureGrad as a control. Each mipmap level of a 256² RGBA8 cube is
+// one solid color, identical on all faces, and the min filter is
+// LINEAR_MIPMAP_LINEAR, so a pixel's red channel is 30·λ (clamped to the 8
+// levels). A pixel fails when its λ differs from the exact λ by more than
+// 0.25 (generous: covers 8-bit color steps and LOD precision). The verdict
+// counts the ±X and ±Z faces and the 2D control; ±Y results are reported in
+// `yFaces` only (see the note at the verdict).
+try {
+  const W = 128, H = 112, D_MAX = 0.2, MA = 1.01, TOL = 0.25;
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
+  const gl = canvas.getContext('webgl2', {antialias: false, preserveDrawingBuffer: true});
+  if (!gl) throw new Error('no WebGL 2');
+
+  const LEVELS = 9, STEP = 30;
+  const color = l => [STEP * l, 255 - STEP * l, 128, 255];
+  const cube = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_CUBE_MAP, cube);
+  for (let f = 0; f < 6; f++) for (let l = 0; l < LEVELS; l++) {
+    const s = 256 >> l, d = new Uint8Array(s * s * 4);
+    for (let i = 0; i < s * s; i++) d.set(color(l), i * 4);
+    gl.texImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X + f, l, gl.RGBA8, s, s, 0, gl.RGBA, gl.UNSIGNED_BYTE, d);
+  }
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_CUBE_MAP, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.activeTexture(gl.TEXTURE1);
+  const tex2d = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex2d);
+  for (let l = 0; l < LEVELS; l++) {
+    const s = 256 >> l, d = new Uint8Array(s * s * 4);
+    for (let i = 0; i < s * s; i++) d.set(color(l), i * 4);
+    gl.texImage2D(gl.TEXTURE_2D, l, gl.RGBA8, s, s, 0, gl.RGBA, gl.UNSIGNED_BYTE, d);
+  }
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+
+  // Per pixel (x, y): P = ma·axis + a·tanA + b·tanB with a, b in (-0.9, 0.9),
+  // and the derivative d = ±D_MAX·(x + 0.5)/W along `dirVec`, placed in dPdx
+  // or dPdy. The 2D control uses P.xy and the same d.
+  const LOOKUP = `
+    uniform highp samplerCube u_cube;
+    uniform highp sampler2D u_tex2d;
+    uniform highp vec3 u_axis, u_tanA, u_tanB, u_dir;
+    uniform highp float u_sign;
+    uniform bool u_inDy, u_is2d;
+    highp vec4 lookup(highp vec2 pix) {
+      highp vec2 n = pix / vec2(${W}.0, ${H}.0);
+      highp float d = u_sign * ${D_MAX} * n.x;
+      highp vec3 g = u_dir * d;
+      highp vec3 dx = u_inDy ? vec3(0.0) : g, dy = u_inDy ? g : vec3(0.0);
+      if (u_is2d) return textureGrad(u_tex2d, (n * 1.8 - 0.9), dx.xy, dy.xy);
+      highp vec3 P = ${MA} * u_axis + (n.y * 1.8 - 0.9) * u_tanA + (n.x * 1.6 - 0.8) * u_tanB;
+      return textureGrad(u_cube, P, dx, dy);
+    }`;
+  const shader = (type, text) => {
+    const s = gl.createShader(type); gl.shaderSource(s, text); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  };
+  const program = (vs, fs) => {
+    const p = gl.createProgram();
+    gl.attachShader(p, shader(gl.VERTEX_SHADER, vs)); gl.attachShader(p, shader(gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    return p;
+  };
+  const fragProg = program(
+    '#version 300 es\nin highp vec2 a_pos;\nvoid main() { gl_Position = vec4(a_pos, 0.0, 1.0); }\n',
+    `#version 300 es\nprecision highp float;\n${LOOKUP}\nout highp vec4 o;\nvoid main() { o = lookup(gl_FragCoord.xy); }\n`);
+  // Vertex stage: one point per pixel centre; the vertex does the lookup.
+  const vertProg = program(
+    `#version 300 es\nprecision highp float;\n${LOOKUP}\nout highp vec4 v_color;\nvoid main() {\n  highp vec2 pix = vec2(float(gl_VertexID % ${W}), float(gl_VertexID / ${W})) + 0.5;\n  v_color = lookup(pix);\n  gl_Position = vec4(pix / vec2(${W}.0, ${H}.0) * 2.0 - 1.0, 0.0, 1.0);\n  gl_PointSize = 1.0;\n}\n`,
+    '#version 300 es\nprecision highp float;\nin highp vec4 v_color;\nout highp vec4 o;\nvoid main() { o = v_color; }\n');
+  const quad = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+
+  // Faces in GL order with their (sc, tc) axes (ES 3.0.6 table 3.21).
+  const FACES = {
+    '+X': [[1, 0, 0], [0, 0, 1], [0, 1, 0]], '-X': [[-1, 0, 0], [0, 0, 1], [0, 1, 0]],
+    '+Y': [[0, 1, 0], [1, 0, 0], [0, 0, 1]], '-Y': [[0, -1, 0], [1, 0, 0], [0, 0, 1]],
+    '+Z': [[0, 0, 1], [1, 0, 0], [0, 1, 0]], '-Z': [[0, 0, -1], [1, 0, 0], [0, 1, 0]],
+  };
+  const px = new Uint8Array(W * H * 4);
+  const results = {};
+  const run = (stage, name, cfg) => {
+    const p = stage === 'fragment' ? fragProg : vertProg;
+    gl.useProgram(p);
+    const u = n => gl.getUniformLocation(p, n);
+    gl.uniform1i(u('u_cube'), 0); gl.uniform1i(u('u_tex2d'), 1);
+    gl.uniform3fv(u('u_axis'), cfg.axis); gl.uniform3fv(u('u_tanA'), cfg.tanA); gl.uniform3fv(u('u_tanB'), cfg.tanB);
+    gl.uniform3fv(u('u_dir'), cfg.dir); gl.uniform1f(u('u_sign'), cfg.sign);
+    gl.uniform1i(u('u_inDy'), cfg.inDy ? 1 : 0); gl.uniform1i(u('u_is2d'), cfg.is2d ? 1 : 0);
+    gl.viewport(0, 0, W, H);
+    gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+    if (stage === 'fragment') {
+      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    } else {
+      gl.disableVertexAttribArray(0);
+      gl.drawArrays(gl.POINTS, 0, W * H);
+    }
+    gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    let bad = 0, worst = null;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const o = (y * W + x) * 4;
+      const d = D_MAX * (x + 0.5) / W;
+      const rho = cfg.is2d ? 256 * d : 256 * d / (2 * MA);
+      const exact = Math.min(Math.max(Math.log2(rho), 0), LEVELS - 1);
+      const implied = px[o] / STEP;
+      const err = Math.abs(implied - exact);
+      if (px[o + 3] !== 255 || err > TOL) {
+        bad++;
+        if (!worst || err > worst.err) worst = {x, y, rgba: Array.from(px.slice(o, o + 4)), impliedLod: +implied.toFixed(3), exactLod: +exact.toFixed(3), err: +err.toFixed(3)};
+      }
+    }
+    // λ the implementation used along the derivative ramp (row H/2).
+    const ramp = [8, 32, 64, 96, 127].map(x => ({d: +(D_MAX * (x + 0.5) / W).toFixed(4), implied: +(px[((H >> 1) * W + x) * 4] / STEP).toFixed(2),
+      exact: +Math.min(Math.max(Math.log2((cfg.is2d ? 256 : 256 / (2 * MA)) * D_MAX * (x + 0.5) / W), 0), 8).toFixed(2)}));
+    results[`${stage}.${name}`] = {badPixels: bad, worst, ramp};
+  };
+  for (const stage of ['fragment', 'vertex']) {
+    for (const [fname, [axis, sAxis, tAxis]] of Object.entries(FACES))
+      for (const [dname, dir] of [['s', sAxis], ['t', tAxis]])
+        for (const inDy of [false, true])
+          run(stage, `cube${fname}.${inDy ? 'dPdy' : 'dPdx'}.${dname}`, {axis, tanA: tAxis, tanB: sAxis, dir, sign: inDy ? -1 : 1, inDy, is2d: false});
+    for (const [dname, dir] of [['x', [1, 0, 0]], ['y', [0, 1, 0]]])
+      for (const inDy of [false, true])
+        run(stage, `2d.${inDy ? 'dPdy' : 'dPdx'}.${dname}`, {axis: [0, 0, 1], tanA: [0, 1, 0], tanB: [1, 0, 0], dir, sign: 1, inDy, is2d: true});
+  }
+  // The verdict covers the ±X and ±Z faces and the 2D control. The ±Y faces
+  // are reported but excluded: Chromium 159 also deviates there (λ + 0.5 for
+  // an x derivative, z derivative dropped), a separate finding (../entry.md).
+  const all = Object.entries(results).filter(([, r]) => r.badPixels).map(([k, r]) => `${k}:${r.badPixels}`);
+  const failed = all.filter(k => !/cube[+-]Y/.test(k));
+  const yFaces = all.filter(k => /cube[+-]Y/.test(k));
+  const error = gl.getError();
+  const verdict = error !== gl.NO_ERROR ? 'inconclusive' : failed.length ? 'reproduced' : 'not-reproduced';
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const details = {failed, yFaces, error, renderer: gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : gl.RENDERER), results};
+  window.__reproVerdict = {verdict, details: JSON.stringify(details)};
+  document.querySelector('#result').textContent = JSON.stringify({verdict, details}, null, 2);
+} catch (error) {
+  window.__reproVerdict = {verdict: 'inconclusive', details: JSON.stringify({error: String(error && error.stack || error)})};
+}
+</script>
