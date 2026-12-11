@@ -59,8 +59,11 @@ else
 fi
 M4_cv_func_rename_open_file_works=${M4_cv_func_rename_open_file_works=yes}
 ac_cv_c_bigendian=${ac_cv_c_bigendian=no}
+ac_cv_c_bigendian_php=${ac_cv_c_bigendian_php=no}
 ac_cv_c_flexmember=${ac_cv_c_flexmember=yes}
+ac_cv_ebcdic=${ac_cv_ebcdic=no}
 ac_cv_func_chown_works=${ac_cv_func_chown_works=yes}
+ac_cv_func_fnmatch_works=${ac_cv_func_fnmatch_works=yes}
 ac_cv_func_fork_works=${ac_cv_func_fork_works=yes}
 ac_cv_func_getgroups_works=${ac_cv_func_getgroups_works=yes}
 ac_cv_func_getpgrp_void=${ac_cv_func_getpgrp_void=yes}
@@ -74,6 +77,12 @@ ac_cv_func_strnlen_working=${ac_cv_func_strnlen_working=yes}
 ac_cv_func_vfork_works=${ac_cv_func_vfork_works=yes}
 ac_cv_func_working_mktime=${ac_cv_func_working_mktime=yes}
 ac_cv_header_stdc=${ac_cv_header_stdc=yes}
+ac_cv_lib_resolv___dns_search=${ac_cv_lib_resolv___dns_search=no}
+ac_cv_lib_resolv___res_ndestroy=${ac_cv_lib_resolv___res_ndestroy=no}
+ac_cv_lib_resolv___res_nsearch=${ac_cv_lib_resolv___res_nsearch=no}
+ac_cv_lib_socket___dns_search=${ac_cv_lib_socket___dns_search=no}
+ac_cv_lib_socket___res_ndestroy=${ac_cv_lib_socket___res_ndestroy=no}
+ac_cv_lib_socket___res_nsearch=${ac_cv_lib_socket___res_nsearch=no}
 ac_cv_sizeof_signed_char=${ac_cv_sizeof_signed_char=1}
 ac_cv_type_getgroups=${ac_cv_type_getgroups=gid_t}
 ac_cv_type_long_long_int=${ac_cv_type_long_long_int=yes}
@@ -287,6 +296,20 @@ gt_cv_int_divbyzero_sigfpe=${gt_cv_int_divbyzero_sigfpe=no}
 gt_cv_locale_fake=${gt_cv_locale_fake=no}
 make_cv_synchronous_posix_spawn=${make_cv_synchronous_posix_spawn=yes}
 make_cv_sys_gnu_glob=${make_cv_sys_gnu_glob=no}
+php_cv_align_mm=${php_cv_align_mm='(size_t)8 (size_t)3 0'}
+php_cv_func_getaddrinfo=${php_cv_func_getaddrinfo=yes}
+php_cv_func_ptrace=${php_cv_func_ptrace=no}
+php_cv_have_broken_gcc_strlen_opt=${php_cv_have_broken_gcc_strlen_opt=no}
+php_cv_have_flush_io=${php_cv_have_flush_io=yes}
+php_cv_have_shadow_stack_syscall=${php_cv_have_shadow_stack_syscall=no}
+php_cv_have_stack_limit=${php_cv_have_stack_limit=yes}
+php_cv_have_write_stdout=${php_cv_have_write_stdout=yes}
+php_cv_preserve_none=${php_cv_preserve_none=no}
+php_cv_shm_ipc=${php_cv_shm_ipc=yes}
+php_cv_shm_mmap_anon=${php_cv_shm_mmap_anon=yes}
+php_cv_shm_mmap_posix=${php_cv_shm_mmap_posix=yes}
+php_cv_time_r_type=${php_cv_time_r_type=POSIX}
+php_cv_type_cookie_off64_t=${php_cv_type_cookie_off64_t=no}
 sed_cv_fopen_rt=${sed_cv_fopen_rt=yes}
 sed_cv_libcp_needed=${sed_cv_libcp_needed=no}
 sv_cv_sigaltstack=${sv_cv_sigaltstack=yes}
@@ -303,7 +326,6 @@ if [ "${WASM_POSIX_TARGET_ARCH:-wasm32}" = "wasm64" ]; then
     ac_cv_sizeof_char_p=${ac_cv_sizeof_char_p=8}
 else
     ac_cv_func_getlogin_r=${ac_cv_func_getlogin_r=yes}
-    ac_cv_func_glob=${ac_cv_func_glob=yes}
     ac_cv_func_iswalnum=${ac_cv_func_iswalnum=yes}
     ac_cv_func_iswalpha=${ac_cv_func_iswalpha=yes}
     ac_cv_func_iswpunct=${ac_cv_func_iswpunct=yes}
@@ -312,6 +334,7 @@ else
     ac_cv_sizeof_char_p=${ac_cv_sizeof_char_p=4}
 fi
 ac_cv_func___xpg_strerror_r=${ac_cv_func___xpg_strerror_r=yes}
+ac_cv_func_alphasort=${ac_cv_func_alphasort=yes}
 ac_cv_func_asctime_r=${ac_cv_func_asctime_r=yes}
 ac_cv_func_asprintf=${ac_cv_func_asprintf=yes}
 ac_cv_func_atexit=${ac_cv_func_atexit=yes}
@@ -320,10 +343,13 @@ ac_cv_func_bcopy=${ac_cv_func_bcopy=yes}
 ac_cv_func_btowc=${ac_cv_func_btowc=yes}
 ac_cv_func_bzero=${ac_cv_func_bzero=yes}
 ac_cv_func_catgets=${ac_cv_func_catgets=yes}
+ac_cv_func_clearenv=${ac_cv_func_clearenv=yes}
 ac_cv_func_closedir=${ac_cv_func_closedir=yes}
 ac_cv_func_ctime_r=${ac_cv_func_ctime_r=yes}
 ac_cv_func_dcgettext=${ac_cv_func_dcgettext=yes}
 ac_cv_func_dirfd=${ac_cv_func_dirfd=yes}
+ac_cv_func_dn_expand=${ac_cv_func_dn_expand=yes}
+ac_cv_func_dn_skipname=${ac_cv_func_dn_skipname=yes}
 ac_cv_func_dprintf=${ac_cv_func_dprintf=yes}
 ac_cv_func_drand48=${ac_cv_func_drand48=yes}
 ac_cv_func_duplocale=${ac_cv_func_duplocale=yes}
@@ -345,6 +371,7 @@ ac_cv_func_fseeko=${ac_cv_func_fseeko=yes}
 ac_cv_func_fstatfs=${ac_cv_func_fstatfs=yes}
 ac_cv_func_fsync=${ac_cv_func_fsync=yes}
 ac_cv_func_ftello=${ac_cv_func_ftello=yes}
+ac_cv_func_ftok=${ac_cv_func_ftok=yes}
 ac_cv_func_funlockfile=${ac_cv_func_funlockfile=yes}
 ac_cv_func_futimes=${ac_cv_func_futimes=yes}
 ac_cv_func_futimesat=${ac_cv_func_futimesat=yes}
@@ -365,9 +392,13 @@ ac_cv_func_getopt_long=${ac_cv_func_getopt_long=yes}
 ac_cv_func_getopt_long_only=${ac_cv_func_getopt_long_only=yes}
 ac_cv_func_getpagesize=${ac_cv_func_getpagesize=yes}
 ac_cv_func_getpass=${ac_cv_func_getpass=yes}
+ac_cv_func_getprotobynumber=${ac_cv_func_getprotobynumber=yes}
 ac_cv_func_getservent=${ac_cv_func_getservent=yes}
+ac_cv_func_gettid=${ac_cv_func_gettid=yes}
 ac_cv_func_gettimeofday=${ac_cv_func_gettimeofday=yes}
+ac_cv_func_glob=${ac_cv_func_glob=yes}
 ac_cv_func_hasmntopt=${ac_cv_func_hasmntopt=yes}
+ac_cv_func_inet_ntop=${ac_cv_func_inet_ntop=yes}
 ac_cv_func_initstate=${ac_cv_func_initstate=yes}
 ac_cv_func_isascii=${ac_cv_func_isascii=yes}
 ac_cv_func_isatty=${ac_cv_func_isatty=yes}
@@ -418,7 +449,9 @@ ac_cv_func_realpath=${ac_cv_func_realpath=yes}
 ac_cv_func_regcomp=${ac_cv_func_regcomp=yes}
 ac_cv_func_regexec=${ac_cv_func_regexec=yes}
 ac_cv_func_remove=${ac_cv_func_remove=yes}
+ac_cv_func_res_search=${ac_cv_func_res_search=yes}
 ac_cv_func_rewinddir=${ac_cv_func_rewinddir=yes}
+ac_cv_func_scandir=${ac_cv_func_scandir=yes}
 ac_cv_func_secure_getenv=${ac_cv_func_secure_getenv=yes}
 ac_cv_func_setbuf=${ac_cv_func_setbuf=yes}
 ac_cv_func_setbuffer=${ac_cv_func_setbuffer=yes}
@@ -434,6 +467,7 @@ ac_cv_func_sig2str=${ac_cv_func_sig2str=yes}
 ac_cv_func_sigsuspend=${ac_cv_func_sigsuspend=yes}
 ac_cv_func_sleep=${ac_cv_func_sleep=yes}
 ac_cv_func_snprintf=${ac_cv_func_snprintf=yes}
+ac_cv_func_statfs=${ac_cv_func_statfs=yes}
 ac_cv_func_statx=${ac_cv_func_statx=yes}
 ac_cv_func_stime=${ac_cv_func_stime=yes}
 ac_cv_func_stpncpy=${ac_cv_func_stpncpy=yes}
@@ -491,6 +525,8 @@ ac_cv_func_wctomb=${ac_cv_func_wctomb=yes}
 ac_cv_func_wctype=${ac_cv_func_wctype=yes}
 ac_cv_func_wcwidth=${ac_cv_func_wcwidth=yes}
 ac_cv_func_wmemchr=${ac_cv_func_wmemchr=yes}
+ac_cv_header_alloca_h=${ac_cv_header_alloca_h=yes}
+ac_cv_header_arpa_nameser_h=${ac_cv_header_arpa_nameser_h=yes}
 ac_cv_header_byteswap_h=${ac_cv_header_byteswap_h=yes}
 ac_cv_header_dirent_h=${ac_cv_header_dirent_h=yes}
 ac_cv_header_endian_h=${ac_cv_header_endian_h=yes}
@@ -511,6 +547,7 @@ ac_cv_header_mntent_h=${ac_cv_header_mntent_h=yes}
 ac_cv_header_netdb_h=${ac_cv_header_netdb_h=yes}
 ac_cv_header_paths_h=${ac_cv_header_paths_h=yes}
 ac_cv_header_regex_h=${ac_cv_header_regex_h=yes}
+ac_cv_header_resolv_h=${ac_cv_header_resolv_h=yes}
 ac_cv_header_sched_h=${ac_cv_header_sched_h=yes}
 ac_cv_header_search_h=${ac_cv_header_search_h=yes}
 ac_cv_header_semaphore_h=${ac_cv_header_semaphore_h=yes}
@@ -526,6 +563,7 @@ ac_cv_header_stdlib_h=${ac_cv_header_stdlib_h=yes}
 ac_cv_header_string_h=${ac_cv_header_string_h=yes}
 ac_cv_header_strings_h=${ac_cv_header_strings_h=yes}
 ac_cv_header_sys_file_h=${ac_cv_header_sys_file_h=yes}
+ac_cv_header_sys_ipc_h=${ac_cv_header_sys_ipc_h=yes}
 ac_cv_header_sys_mman_h=${ac_cv_header_sys_mman_h=yes}
 ac_cv_header_sys_mount_h=${ac_cv_header_sys_mount_h=yes}
 ac_cv_header_sys_mtio_h=${ac_cv_header_sys_mtio_h=yes}
@@ -545,6 +583,7 @@ ac_cv_header_termios_h=${ac_cv_header_termios_h=yes}
 ac_cv_header_threads_h=${ac_cv_header_threads_h=yes}
 ac_cv_header_time_h=${ac_cv_header_time_h=yes}
 ac_cv_header_uchar_h=${ac_cv_header_uchar_h=yes}
+ac_cv_header_ucontext_h=${ac_cv_header_ucontext_h=yes}
 ac_cv_header_ulimit_h=${ac_cv_header_ulimit_h=yes}
 ac_cv_header_unistd_h=${ac_cv_header_unistd_h=yes}
 ac_cv_header_utime_h=${ac_cv_header_utime_h=yes}
@@ -644,7 +683,6 @@ ac_cv_func_fdopendir=${ac_cv_func_fdopendir=yes}
 ac_cv_func_fexecve=${ac_cv_func_fexecve=yes}
 ac_cv_func_flock=${ac_cv_func_flock=yes}
 ac_cv_func_fnmatch=${ac_cv_func_fnmatch=yes}
-ac_cv_func_fnmatch_works=${ac_cv_func_fnmatch_works=yes}
 ac_cv_func_fstat=${ac_cv_func_fstat=yes}
 ac_cv_func_fstatat=${ac_cv_func_fstatat=yes}
 ac_cv_func_fstatvfs=${ac_cv_func_fstatvfs=yes}
