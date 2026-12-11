@@ -13210,11 +13210,9 @@ fn bump_ephemeral_port(proc: &mut Process) {
     }
 }
 
-fn allocate_udp_ephemeral_port(
+fn allocate_ephemeral_bind_port(
     proc: &mut Process,
-    sock_idx: usize,
-    addr: [u8; 4],
-    reuse_addr: bool,
+    can_bind: impl Fn(u32, u16) -> bool,
 ) -> Result<u16, Errno> {
     if proc.next_ephemeral_port < 49152 {
         proc.next_ephemeral_port = 49152;
@@ -13223,7 +13221,7 @@ fn allocate_udp_ephemeral_port(
     loop {
         let port = proc.next_ephemeral_port;
         bump_ephemeral_port(proc);
-        if crate::socket::udp_can_bind(proc.pid, sock_idx, addr, port, reuse_addr) {
+        if can_bind(proc.pid, port) {
             return Ok(port);
         }
         if proc.next_ephemeral_port == start {
@@ -13248,7 +13246,9 @@ fn udp_bind_socket(
         udp_reuse_addr(&sock)
     };
     let assigned_port = if port == 0 {
-        allocate_udp_ephemeral_port(proc, sock_idx, addr, reuse_addr)?
+        allocate_ephemeral_bind_port(proc, |pid, candidate| {
+            crate::socket::udp_can_bind(pid, sock_idx, addr, candidate, reuse_addr)
+        })?
     } else {
         port
     };
@@ -13827,20 +13827,9 @@ fn udp6_bind_socket(
         .unwrap_or(0)
         != 0;
     let assigned_port = if port == 0 {
-        if proc.next_ephemeral_port < 49152 {
-            proc.next_ephemeral_port = 49152;
-        }
-        let start = proc.next_ephemeral_port;
-        loop {
-            let candidate = proc.next_ephemeral_port;
-            bump_ephemeral_port(proc);
-            if crate::socket::udp6_can_bind(proc.pid, sock_idx, addr, candidate, reuse_addr) {
-                break candidate;
-            }
-            if proc.next_ephemeral_port == start {
-                return Err(Errno::EADDRINUSE);
-            }
-        }
+        allocate_ephemeral_bind_port(proc, |pid, candidate| {
+            crate::socket::udp6_can_bind(pid, sock_idx, addr, candidate, reuse_addr)
+        })?
     } else {
         port
     };
@@ -15327,12 +15316,9 @@ pub fn sys_bind(
 
             drop(sock);
             let assigned_port = if port == 0 {
-                let p = proc.next_ephemeral_port;
-                proc.next_ephemeral_port = proc.next_ephemeral_port.wrapping_add(1);
-                if proc.next_ephemeral_port == 0 {
-                    proc.next_ephemeral_port = 49152;
-                }
-                p
+                allocate_ephemeral_bind_port(proc, |pid, candidate| {
+                    crate::socket::tcp_can_bind(pid, sock_idx, ip, candidate)
+                })?
             } else {
                 port
             };
@@ -15359,28 +15345,11 @@ pub fn sys_bind(
             let dual_stack = is_unspecified_addr6(ip) && !ipv6_v6only(&sock);
             drop(sock);
             let assigned_port = if port == 0 {
-                if proc.next_ephemeral_port < 49152 {
-                    proc.next_ephemeral_port = 49152;
-                }
-                let start = proc.next_ephemeral_port;
-                loop {
-                    let candidate = proc.next_ephemeral_port;
-                    bump_ephemeral_port(proc);
-                    if crate::socket::tcp6_can_bind(proc.pid, sock_idx, ip, candidate)
+                allocate_ephemeral_bind_port(proc, |pid, candidate| {
+                    crate::socket::tcp6_can_bind(pid, sock_idx, ip, candidate)
                         && (!dual_stack
-                            || crate::socket::tcp_can_bind(
-                                proc.pid,
-                                sock_idx,
-                                [0, 0, 0, 0],
-                                candidate,
-                            ))
-                    {
-                        break candidate;
-                    }
-                    if proc.next_ephemeral_port == start {
-                        return Err(Errno::EADDRINUSE);
-                    }
-                }
+                            || crate::socket::tcp_can_bind(pid, sock_idx, [0, 0, 0, 0], candidate))
+                })?
             } else {
                 port
             };
@@ -45218,6 +45187,42 @@ impl HostIO for NetMock {
             "ephemeral port should be >= 49152, got {}",
             port
         );
+    }
+
+    #[test]
+    fn tcp_ephemeral_bind_skips_ports_reserved_by_another_process() {
+        use wasm_posix_shared::socket::{AF_INET, SOCK_STREAM};
+
+        let mut first = Process::new(9051);
+        let mut second = Process::new(9052);
+        let mut host = MockHostIO::new();
+        let mut loopback = [0u8; 16];
+        loopback[..2].copy_from_slice(&(AF_INET as u16).to_ne_bytes());
+        loopback[4..8].copy_from_slice(&[127, 0, 0, 1]);
+
+        first.next_ephemeral_port = 59_991;
+        second.next_ephemeral_port = first.next_ephemeral_port;
+        let first_fd = sys_socket(&mut first, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        let second_fd = sys_socket(&mut second, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        sys_bind(&mut first, &mut host, first_fd, &loopback).unwrap();
+
+        let mut first_addr = [0u8; 16];
+        sys_getsockname(&first, first_fd, &mut first_addr).unwrap();
+        assert_eq!(
+            sys_bind(&mut second, &mut host, second_fd, &first_addr),
+            Err(Errno::EADDRINUSE),
+        );
+
+        sys_bind(&mut second, &mut host, second_fd, &loopback).unwrap();
+        let mut second_addr = [0u8; 16];
+        sys_getsockname(&second, second_fd, &mut second_addr).unwrap();
+        let first_port = u16::from_be_bytes([first_addr[2], first_addr[3]]);
+        let second_port = u16::from_be_bytes([second_addr[2], second_addr[3]]);
+        assert_eq!(first_port, 59_991);
+        assert_eq!(second_port, 59_992);
+
+        sys_close(&mut first, &mut host, first_fd).unwrap();
+        sys_close(&mut second, &mut host, second_fd).unwrap();
     }
 
     #[test]
