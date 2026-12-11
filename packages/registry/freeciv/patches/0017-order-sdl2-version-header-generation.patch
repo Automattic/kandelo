@@ -1,0 +1,19 @@
+# @suggest-upstream
+# Add the generated version header to the Freeciv SDL2 executable sources.
+# fc_config.h includes version_gen.h. The client_common link dependency
+# does not order SDL2 object compilation after the generator, so parallel
+# builds can see the partial header and report an unterminated conditional.
+# The generator belongs to the upstream Meson graph. The Ninja object
+# rule now waits for version_gen.h, including for canvas.c.
+# Drop this patch once the pinned release declares that dependency.
+#
+--- a/meson.build
++++ b/meson.build
+@@ -3816,6 +3816,7 @@
+   'client/gui-sdl2/wldlg.c',
+   sdl2_gfx_src,
+   clienticon,
++  verhdr,
+   c_args: sdl2_gfx_cargs,
+   include_directories: [client_inc, sdl2_gfx_inc ],
+   dependencies: [sdl2main_dep, audio_dep,
