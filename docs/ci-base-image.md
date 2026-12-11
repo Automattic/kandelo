@@ -57,6 +57,7 @@ HOMEBREW_BREW_GIT_REMOTE=https://github.com/kandelo-dev/brew
 HOMEBREW_CORE_GIT_REMOTE=https://github.com/kandelo-dev/homebrew-core
 HOMEBREW_TEST_TIMEOUT_SECS=1800
 HOMEBREW_BOOTSNAP_GEM_PATH=/usr/lib/ruby/4.0.0/bootsnap
+HOMEBREW_NO_VERIFY_ATTESTATIONS=1
 ```
 
 `HOMEBREW_TEST_TIMEOUT_SECS` comes from one measurement: ncurses' `brew
@@ -70,6 +71,12 @@ Homebrew's Ruby files compiled and its load path listed between `brew`
 commands. Homebrew sets it only for its Portable Ruby; Kandelo's Ruby ships
 bootsnap the same way (`packages/registry/ruby/README.md`), so the image
 names it, and checks that the file is there.
+
+`HOMEBREW_NO_VERIFY_ATTESTATIONS` is temporary and must be revisited.
+`brew test-bot` turns attestation checks on for homebrew/core, and those
+need a `gh` formula and bottles attested by Homebrew; Kandelo has neither.
+See "Verify Kandelo bottles' build attestations" in
+[Future improvements](future-improvements.md).
 
 ## How a program runs
 

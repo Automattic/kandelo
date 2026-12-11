@@ -56,6 +56,17 @@ const GUEST_GID = 1000;
  * ships bootsnap, and leaves it to the environment for a system Ruby.
  * Kandelo's Ruby ships bootsnap as Portable Ruby does
  * (packages/registry/ruby/README.md, "Homebrew's bootsnap").
+ *
+ * HOMEBREW_NO_VERIFY_ATTESTATIONS: TEMPORARY, revisit (see "Verify Kandelo
+ * bottles' build attestations" in docs/future-improvements.md). `brew
+ * test-bot --only-formulae` sets HOMEBREW_VERIFY_ATTESTATIONS for
+ * homebrew/core, which on Kandelo is kandelo-dev/homebrew-core. Verifying
+ * then installs `gh` from homebrew/core, which has no `gh` formula for
+ * Kandelo, and checks each bottle against Homebrew's own attestations,
+ * which Kandelo's bottles don't have. So test-bot could pour no bottle,
+ * and failed installing the dependencies of the formula it built (ncurses).
+ * Upstream's setting turns verification off. Only test-bot turns it on,
+ * so Homebrew outside this image is unaffected.
  */
 const BOOTSNAP_GEM_PATH = "/usr/lib/ruby/4.0.0/bootsnap";
 const BREW_ENV = `HOMEBREW_NO_INSTALL_FROM_API=1
@@ -63,6 +74,7 @@ HOMEBREW_BREW_GIT_REMOTE=https://github.com/kandelo-dev/brew
 HOMEBREW_CORE_GIT_REMOTE=https://github.com/kandelo-dev/homebrew-core
 HOMEBREW_TEST_TIMEOUT_SECS=1800
 HOMEBREW_BOOTSNAP_GEM_PATH=${BOOTSNAP_GEM_PATH}
+HOMEBREW_NO_VERIFY_ATTESTATIONS=1
 `;
 
 const ROOT_SETUP = `set -eu
