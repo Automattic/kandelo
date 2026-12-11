@@ -3363,7 +3363,7 @@ it:
 | Prefix | Authority | Module |
 |--------|-----------|--------|
 | `/` (everything not listed below, `/var/log` included: capped at `VAR_LOG_BYTE_LIMIT`) | in-kernel root filesystem built from the VFS image | `crates/runtime-core/src/rootfs.rs` |
-| `/tmp`, `/run`, `/dev/shm` | in-kernel tmpfs | `crates/runtime-core/src/tmpfs.rs` |
+| `/tmp`, `/run`, `/dev/shm` | in-kernel tmpfs, except that a host directory mounted at exactly `/tmp` replaces it there | `crates/runtime-core/src/tmpfs.rs` |
 | `/dev` (except `/dev/shm`) | kernel devfs and virtual devices | `crates/runtime-core/src/devfs.rs` |
 | `/proc` | kernel procfs | `crates/runtime-core/src/procfs.rs` |
 | a host directory mounted beneath `/` | the host, one path component at a time | `crates/runtime-core/src/hostdir.rs` |

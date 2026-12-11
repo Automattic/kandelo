@@ -2146,8 +2146,9 @@ fn reject_fixed_persistence_mutation() -> Result<(), Errno> {
 ///
 /// Populated once by the host at overlay-configure time via
 /// `set_foreign_prefixes`. tmpfs scratch mounts are excluded separately by
-/// `tmpfs::owns_path`; a tmpfs prefix appearing here too is harmless (either
-/// check independently disqualifies the path).
+/// `tmpfs::owns_path`, so the overlay never claims a path under either. A
+/// prefix that is exactly `/tmp` also takes `/tmp` from the tmpfs
+/// (`tmpfs::claims_path`); see [`is_foreign_mount_point`].
 struct ForeignMounts {
     locked: AtomicBool,
     prefixes: UnsafeCell<Vec<Vec<u8>>>,
@@ -2477,6 +2478,13 @@ fn path_under_foreign(path: &[u8]) -> bool {
                 || (path.len() > p.len() && path.starts_with(p) && path[p.len()] == b'/')
         })
     })
+}
+
+/// Whether the host registered a foreign mount at exactly `mount_point`. The
+/// tmpfs asks this of its own mount points: a host mount at one that allows
+/// it replaces the scratch mount there.
+pub(crate) fn is_foreign_mount_point(mount_point: &[u8]) -> bool {
+    FOREIGN_MOUNTS.with(|prefixes| prefixes.iter().any(|p| p.as_slice() == mount_point))
 }
 
 /// Split a canonical absolute path into non-empty components.
