@@ -1,0 +1,1 @@
+PHP raises a catchable error when deeply nested array and object comparisons reach the WebAssembly comparison limit.

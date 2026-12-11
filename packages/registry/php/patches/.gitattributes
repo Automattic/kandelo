@@ -1,0 +1,2 @@
+# Unified diff context retains upstream whitespace.
+0001-bound-structural-comparison-on-wasm.patch -whitespace
