@@ -33,6 +33,8 @@ pub fn tool_main(tool: &str, args: &[String]) -> Result<i32> {
         #[cfg(not(target_os = "kandelo"))]
         "kandelo-rust-sysroot" => sysroot::main(args),
         #[cfg(not(target_os = "kandelo"))]
+        "kandelo-rust-export-overlay" => sysroot::export_overlay(args),
+        #[cfg(not(target_os = "kandelo"))]
         "kandelo-rust-package-env" => package_env::main(args),
         _ => compiler_main(args),
     }

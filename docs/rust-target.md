@@ -616,7 +616,10 @@ in a private sysroot:
   `--sysroot` and `-Zunstable-options` (rustc resolves a custom target by
   name from the sysroot only with that flag), and `kandelo-rust.json`,
   the layout it reads;
-  `scripts/export-rust-overlay.sh` captures std-overlay edits.
+  `scripts/export-rust-overlay.sh` (the program's
+  `kandelo-rust-export-overlay`) captures std-overlay edits made in the
+  private sysroot. It leaves out files `std-kandelo.patch` changes, and
+  refuses when those were edited: those edits belong in the patch.
 
 First checkout: `git submodule update --init sdk/rust/libc-upstream`.
 
