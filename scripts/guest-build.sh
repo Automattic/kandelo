@@ -77,11 +77,7 @@ kandelo_guest_build() {
     done
     [ "$timeout_given" -eq 1 ] && args=()
     if [ "$delegate" -eq 1 ]; then
-        # The native SDK driver is a build-machine program: build it with the
-        # build machine's compiler, not the recipe's cross toolchain.
-        if ! env -u CC -u CXX -u AR -u RANLIB -u NM -u LD -u CPP \
-            -u CFLAGS -u CXXFLAGS -u CPPFLAGS -u LDFLAGS \
-            bash "$repo_root/scripts/build-kandelo-cc.sh" --if-stale >&2; then
+        if ! bash "$repo_root/scripts/build-kandelo-cc.sh" --if-stale >&2; then
             echo "kandelo_guest_build: cannot build the native SDK driver" >&2
             return 2
         fi

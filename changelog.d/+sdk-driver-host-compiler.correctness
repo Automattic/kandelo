@@ -1,0 +1,1 @@
+The SDK driver now builds on first use inside a package recipe that selects a Kandelo cross-compiler. The driver's native Cargo dependencies use the build machine's toolchain.

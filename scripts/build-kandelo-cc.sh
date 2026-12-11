@@ -31,10 +31,15 @@ if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; the
 fi
 HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
 
-# A package build reaches the SDK with flags meant for its own Rust target;
-# none of them apply to the driver or to xtask.
+# The SDK can be built on first use from inside a cross-compiling recipe.
+# Cargo's native dependencies must use build-machine tools and flags, even
+# when the caller has selected different defaults for its target.
 host_cargo() {
-    env -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS -u CARGO_BUILD_RUSTFLAGS \
+    env -u CC -u CXX -u AR -u RANLIB -u AS -u LD -u NM -u CPP \
+        -u CFLAGS -u CXXFLAGS -u CPPFLAGS -u LDFLAGS -u ARFLAGS \
+        -u TARGET_CC -u TARGET_CXX -u TARGET_AR -u TARGET_RANLIB \
+        -u TARGET_CFLAGS -u TARGET_CXXFLAGS -u TARGET_ARFLAGS \
+        -u RUSTFLAGS -u CARGO_ENCODED_RUSTFLAGS -u CARGO_BUILD_RUSTFLAGS \
         -u CARGO_BUILD_TARGET -u CARGO_TARGET_DIR -u CARGO_BUILD_TARGET_DIR \
         -u RUSTC -u RUSTC_WRAPPER -u RUSTC_WORKSPACE_WRAPPER \
         cargo "$@"
