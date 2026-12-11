@@ -152,10 +152,10 @@ fi
 # --- Apply wasm32 source patches ---
 echo "==> Applying wasm32 source patches..."
 
-# 1. Patch mariadb_connector_c.cmake: disable SSL for cross-builds
+# 1. Honor the native helper build’s explicit Connector/C SSL setting
 CONC_CMAKE="$SRC_DIR/cmake/mariadb_connector_c.cmake"
 if grep -q 'IF(NOT CONC_WITH_SSL)' "$CONC_CMAKE" 2>/dev/null; then
-    echo "  Patching cmake/mariadb_connector_c.cmake (disable SSL for cross-build)..."
+    echo "  Patching cmake/mariadb_connector_c.cmake (honor explicit host SSL setting)..."
     sed -i.bak 's/IF(NOT CONC_WITH_SSL)/IF(NOT CONC_WITH_SSL AND NOT CONC_WITH_SSL STREQUAL "OFF")/' "$CONC_CMAKE"
 fi
 
@@ -267,6 +267,19 @@ fi
     echo "ERROR: libcxx resolve missing include/c++/v1 at $LIBCXX_PREFIX" >&2
     exit 1
 }
+
+# Resolve OpenSSL for the guest so CMake cannot select a native library.
+OPENSSL_PREFIX="${WASM_POSIX_DEP_OPENSSL_DIR:-}"
+if [ -z "$OPENSSL_PREFIX" ]; then
+    echo "==> Resolving openssl via cargo xtask build-deps..."
+    OPENSSL_PREFIX="$(resolve_dep openssl)"
+fi
+for member in include/openssl/ssl.h lib/libssl.a lib/libcrypto.a; do
+    if [ ! -f "$OPENSSL_PREFIX/$member" ]; then
+        echo "ERROR: OpenSSL dependency is missing $member at $OPENSSL_PREFIX" >&2
+        exit 1
+    fi
+done
 
 # The resolver normally provides these variables. Export the same authority for
 # direct invocation after resolving its fallback so the shared helper can build
@@ -427,8 +440,12 @@ cmake "$SRC_DIR" \
     -DWITHOUT_DYNAMIC_PLUGIN=ON \
     -DDISABLE_SHARED=ON \
     \
-    -DWITH_SSL=OFF \
-    -DCONC_WITH_SSL=OFF \
+    -DWITH_SSL=system \
+    -DCONC_WITH_SSL=OPENSSL \
+    -DOPENSSL_ROOT_DIR="$OPENSSL_PREFIX" \
+    -DOPENSSL_INCLUDE_DIR="$OPENSSL_PREFIX/include" \
+    -DOPENSSL_SSL_LIBRARY="$OPENSSL_PREFIX/lib/libssl.a" \
+    -DOPENSSL_CRYPTO_LIBRARY="$OPENSSL_PREFIX/lib/libcrypto.a" \
     -DWITH_PCRE=system \
     -DWITH_EDITLINE=bundled \
     -DWITH_ZLIB=system \

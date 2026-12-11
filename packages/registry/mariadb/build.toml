@@ -20,4 +20,5 @@ commit      = "UNPUBLISHED"
 # Revision 15 includes the client test executable required by upstream MTR.
 # Revision 17 links Performance Schema and keeps the stock MTR tools.
 # Revision 17 also aligns the InnoDB deadlock wait callback signature.
-revision    = 17
+# Revision 18 enables TLS in the guest server and connector.
+revision    = 18

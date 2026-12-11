@@ -1,0 +1,1 @@
+**Connect to MariaDB over TLS.** The Kandelo MariaDB server and client now support encrypted connections. Request TLS with `mariadb --ssl` and use `SHOW SESSION STATUS LIKE 'Ssl_cipher'` to confirm the session negotiated a cipher.
