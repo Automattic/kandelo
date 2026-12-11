@@ -12926,7 +12926,11 @@ pub fn write_accept_peer_address(
     fd: i32,
     addr: &mut [u8],
 ) -> Result<u32, Errno> {
-    let actual = sys_getpeername(proc, fd, addr)?;
+    // accept returns the peer recorded when the connection was established.
+    // A reset in the backlog may make getpeername fail while the accepted
+    // descriptor still owns that address and already delivered data.
+    let socket = socket_address_endpoint(proc, fd)?;
+    let actual = write_socket_peer_address(&socket, addr);
     u32::try_from(actual).map_err(|_| Errno::EOVERFLOW)
 }
 
@@ -14356,13 +14360,7 @@ fn getpeername(
 ) -> Result<usize, Errno> {
     use crate::socket::{SocketDomain, SocketState};
 
-    let entry = proc.fd_table.get(fd)?;
-    let ofd = proc.ofd_table.get(entry.ofd_ref.0).ok_or(Errno::EBADF)?;
-    if ofd.file_type != FileType::Socket {
-        return Err(Errno::ENOTSOCK);
-    }
-    let sock_idx = (-(ofd.host_handle + 1)) as usize;
-    let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
+    let sock = socket_address_endpoint(proc, fd)?;
     // Must be connected
     match sock.domain {
         SocketDomain::Inet | SocketDomain::Inet6 => {
@@ -14385,17 +14383,33 @@ fn getpeername(
         }
         SocketDomain::Netlink => {}
     }
+    Ok(write_socket_peer_address(&sock, buf))
+}
+
+fn socket_address_endpoint(
+    proc: &Process,
+    fd: i32,
+) -> Result<core::cell::Ref<'_, crate::socket::SocketInfo>, Errno> {
+    let entry = proc.fd_table.get(fd)?;
+    let ofd = proc.ofd_table.get(entry.ofd_ref.0).ok_or(Errno::EBADF)?;
+    if ofd.file_type != FileType::Socket {
+        return Err(Errno::ENOTSOCK);
+    }
+    let sock_idx = (-(ofd.host_handle + 1)) as usize;
+    proc.sockets.get(sock_idx).ok_or(Errno::EBADF)
+}
+
+fn write_socket_peer_address(sock: &crate::socket::SocketInfo, buf: &mut [u8]) -> usize {
+    use crate::socket::SocketDomain;
+
     match sock.domain {
-        SocketDomain::Inet => Ok(write_sockaddr_in(buf, sock.peer_addr, sock.peer_port)),
-        SocketDomain::Inet6 => Ok(write_sockaddr_in6(buf, sock.peer_addr6, sock.peer_port)),
+        SocketDomain::Inet => write_sockaddr_in(buf, sock.peer_addr, sock.peer_port),
+        SocketDomain::Inet6 => write_sockaddr_in6(buf, sock.peer_addr6, sock.peer_port),
         SocketDomain::Unix => {
             write_sockaddr_family_prefix(buf, wasm_posix_shared::socket::AF_UNIX as u16);
-            Ok(
-                wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_PATH_OFFSET_BYTES
-                    as usize,
-            )
+            wasm_posix_shared::kernel_scratch_wire::SOCKADDR_UNIX_PATH_OFFSET_BYTES as usize
         }
-        SocketDomain::Netlink => Ok(crate::netlink::write_sockaddr(buf, 0, 0)),
+        SocketDomain::Netlink => crate::netlink::write_sockaddr(buf, 0, 0),
     }
 }
 
@@ -36627,6 +36641,37 @@ pub(crate) mod tests {
             assert!(pipes.get(recv).is_none());
             assert!(pipes.get(send).is_none());
         }
+        sys_close(&mut proc, &mut host, listener).unwrap();
+    }
+
+    #[test]
+    fn tcp_reset_before_accept_preserves_the_recorded_peer_address() {
+        use wasm_posix_shared::socket::*;
+
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let listener = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        let addr = [2, 0, 0x46, 0xa6, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0];
+        sys_bind(&mut proc, &mut host, listener, &addr).unwrap();
+        sys_listen(&mut proc, &mut host, listener, 4).unwrap();
+
+        let client = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        sys_connect(&mut proc, &mut host, client, &addr).unwrap();
+        let mut expected = [0; 16];
+        assert_eq!(sys_getsockname(&proc, client, &mut expected), Ok(16));
+        sys_setsockopt_linger(&mut proc, client, 1, 0).unwrap();
+        assert_eq!(sys_send(&mut proc, &mut host, client, b"request", 0), Ok(7));
+        sys_close(&mut proc, &mut host, client).unwrap();
+
+        let accepted = sys_accept(&mut proc, &mut host, listener).unwrap();
+        let mut actual = [0; 16];
+        assert_eq!(write_accept_peer_address(&proc, accepted, &mut actual), Ok(16));
+        assert_eq!(actual, expected);
+        assert_eq!(sys_getpeername(&proc, accepted, &mut actual), Err(Errno::ENOTCONN));
+        assert_eq!(sys_read(&mut proc, &mut host, accepted, &mut actual), Ok(7));
+        assert_eq!(&actual[..7], b"request");
+        assert_eq!(sys_read(&mut proc, &mut host, accepted, &mut actual), Err(Errno::ECONNRESET));
+        sys_close(&mut proc, &mut host, accepted).unwrap();
         sys_close(&mut proc, &mut host, listener).unwrap();
     }
 
