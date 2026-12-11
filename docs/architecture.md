@@ -6,14 +6,26 @@ This document describes the internal architecture of Kandelo. It is written for 
 lessons behind ownership boundaries, host bookkeeping, filesystem migrations
 and validation. This document remains the reference for implemented behavior.
 
-Graphics run on the Rust GPU stack. Every machine is a kgpu display
-machine: GL programs link the Rust EGL and GLES2 driver from the SDK
-sysroot and submit command streams to the kernel, and a kernel-owned GPU
-worker runs them on WebGL 2 and presents the KMS display
-([Kernel GPU execution](#kernel-gpu-execution-kgpu)). The Rust GPU switch
-removed the earlier stack, which bridged guest GL calls to WebGL in the
-host. Its B1 shipment decisions (D-63, D-64) and evidence stay in
-[the graphics compatibility record](graphics/compatibility-v1.md).
+The B1 graphics shipment follows the maintainer's D-63 incremental
+release scope: selected graphical demos generally work, while known
+defects and full validation remain explicit follow-ups. The combined
+normal-built shipment checkpoint passed 23 of 24 graphical cases; WebKit
+Cage startup failed before rendering and its isolated control reproduced
+the failure. The [Cage follow-up](https://github.com/Automattic/kandelo/pull/1678)
+attributes that startup failure to the test's ephemeral storage context and
+records a separate terminal visibility/resize ordering repair. The original
+failures remain release evidence. The implemented ownership and publication
+contracts below still apply. This release makes no native-feel or
+full-conformance claim.
+
+D-64 combines the Cage/Sway foundation and B1 in one release. Kernel and
+host ship against one program 56 / host 4 / GL 17 / fork 21 family;
+intermediate branch versions of host 4 had different interfaces and are
+not separate release contracts. Both original frozen fixture cohorts
+remain unchanged. See the [combined landing
+decision](graphics/compatibility-v1.md#combined-landing-decision-d-64-2026-11-08)
+for exact shipment evidence, the original startup failure and contributor
+credit.
 
 ## Overview
 
@@ -51,88 +63,6 @@ Kandelo is a shared, multi-process POSIX kernel that runs as WebAssembly. A sing
      │ + glue     │  │ + glue     │  │ + glue     │
      └────────────┘  └───────────┘  └───────────┘
 ```
-
-## Experimental process address spaces
-
-The internal shared-memory backend distinguishes a process's guest addresses
-from its physical instantiation memory. Ordinary processes keep genuine linear
-memory and direct native views. Grouped images use explicit checked byte,
-scalar and atomic operations over a page-table root; they expose no substitute
-`.buffer` or rewritten global constructors. Fork continuation, reference and
-loader metadata use the same image source. A grouped side module loads
-through the translated variant installed at the SHA-256 of the bytes
-`dlopen` read; without one it is refused before the loader allocates
-anything. Executables and side modules both use the SDK producer.
-
-The dedicated kernel Worker registers an image source only through its owned
-published replica handle and an exact Rust receipt/generation check. Once an
-explicit source provider is installed, missing custody never falls back to a
-native or graphics lookup. Kernel process-byte imports, extent validation,
-syscall planning and completion use that source. The native snapshot comparator
-remains on its direct path; grouped comparisons request an owned read.
-
-Kernel image access outlives any one execution replica. Native channel listeners
-pin the exact physical word they armed until the engine promise settles, even
-after source revocation or a page-table change. Notification alone proves no
-retirement. Unpublished allocation rollback requires exact Rust cancellation;
-published or uncertain storage stays charged. Independent device buffers remain
-the only transport into persistent page/audio realms.
-
-Grouped anonymous map/unmap/protect/remap/brk dispatch retains one exact pending
-request, queues same-image mutations, and acquires Rust preparation only after
-the all-replica barrier supplies a stable logical extent. It copies arguments
-and bounded kernel records, observes native control-word progress
-outside kernel entry, then revalidates the caller, Rust metadata and root/PTE
-baseline before synchronous publication. Failed commit restores old entries;
-uncertain publication contains storage. Removed PTE references stay charged.
-Unpublished cancellation can finish after channel removal without changing a
-successor image, and a busy pool keeps cleanup custody. Its completion does
-not establish native-observer or Worker retirement. Rust owns budgeted linear
-image intervals, heap and reserved controls; protection/unmap preserve holes,
-and observed virtual growth does not recreate old unmapped pages. Grouped
-fork copies this metadata from its live kernel parent without changing the
-ordinary fork wire. Heap queries allocate no preparation, and growth admission
-failure preserves the old break. Private-file preparation retains the backing
-and OFD lock identity independently of the descriptor. Rust selects a bounded
-population interval and sequential read cursor; the host writes only fresh
-unpublished pages. Remap tails use that same file and byte offset after
-close/unlink. Population errors cancel the original plan before publication.
-Final native close effects use a budgeted cold journal drained by the outer
-kernel scope, after process/MM borrows end. Anonymous and private-file C probes
-exercise the normal SDK and process Worker entries on Node and the three
-browsers. Whole-page EOF/SIGBUS and truncation, remaining kernel-dereferenced
-I/O, physical fork/thread, shared-object and device effects remain unfinished.
-These mechanism checks do not establish POSIX conformance, reclamation or
-Node/browser performance acceptance.
-
-The Node/browser process entries share a memory-free prepare/ready exchange
-before one backing is transported on the authenticated parent channel. They
-validate the versioned artifact, reject an implicit Wasm start, and bind replica
-controls before initialization. Both public hosts now accept the explicit
-`experimentalMemoryGroup` launch option for bytes or installed VFS paths;
-ordinary artifacts retain their ordinary backend. Initial path validation uses
-an optional kernel capability bound to a configured group and the exact retained
-target. Commit owns the executable descriptor and advances generation before
-execution admission reserves its receipt. Grouped-parent `posix_spawn` also
-validates the pending child and parent group; it preserves the committed
-executable identity. The full app has not yet wired shared-mode configuration. Cancellation before decoding validates only the exact stopped
-identity and publishes the receiving realm's own terminal fence without
-constructing a guest instance. If shutdown cancels a prepared fork before the
-execution envelope has been sent, the host sends the cancellation over the
-initialization channel. The worker acknowledges retirement without receiving
-guest memory. A stop racing a retirement-marker read cannot authorize a read
-from revoked grouped storage.
-
-The desktop-first implementation also admits whole fixed-size tmpfs shared
-objects and immutable read leases on ephemeral rootfs files. Exact owned EGL
-command streams use staged private process pages; GL reads checked virtual
-bytes before the existing queue copies the submitted range. An exact driver
-mapping that `munmap`, `MAP_FIXED` or `mprotect` split into several VMAs
-retires in one scattered transaction: every surviving fragment loses its
-pages and device binding together, and whatever lies between them stays.
-General object resize/offset semantics, CPU BO mappings and full preview
-acceptance remain unfinished. See
-[shared-memory groups](shared-memory-groups.md).
 
 ## Three Layers
 
@@ -257,8 +187,7 @@ host_close(handle) → 0
 host_fstatat(dir_handle, name, flags, buf) → 0
 host_fstat(handle, buf) → 0
 host_image_read(buf, len, offset) → bytes      (the boot image the host holds)
-host_resolve_resource(request, uri, size, reload) → 0 | -errno (start resolving a file the image only names)
-host_resolved_store_read/_write(offset, buf, len) → bytes (scratch store the kernel lays out)
+host_fetch_deferred(uri, buf, len, offset, …) → bytes | -errno (a file the image only names)
 host_getrandom(buf, len) → bytes
 host_connect(addr, port) → handle
 host_send(handle, buf, len) → bytes_sent
@@ -279,11 +208,7 @@ The shared Node/browser `host_getrandom` adapter allocates an independent
 buffer of at most 65,536 bytes, the
 [Web Crypto per-call quota](https://www.w3.org/TR/webcrypto/#Crypto-method-getRandomValues).
 It publishes one initialized window to the Rust-lent destination and returns
-its byte count. The backing buffer, as well as its view, is bounded. Nonempty
-requests fail with `ENOSYS` if the cryptographic provider is unavailable; no
-weak-randomness fallback is permitted. Each window is copied only after its
-provider call succeeds, so a failed fill leaves that window unchanged. Rust
-owns syscall progress and preserves bytes from earlier completed windows.
+its byte count. The backing buffer, as well as its view, is bounded.
 
 Large `/dev/urandom`, `/dev/random`, and `getrandom()` requests bypass the
 request-sized transfer reservation. During normal dispatch Rust selects the
@@ -332,13 +257,7 @@ import would stall all of them.
 
 **Location**: `host/src/`
 
-The host runtime instantiates the kernel and guest modules, manages engine
-resources, transports requests and results, and provides platform I/O. Rust
-owns guest state and portable runtime decisions. Existing TypeScript paths
-for syscall marshalling, blocking retry, and fork sequencing are migration
-work. Keep the kernel-host protocol usable by native Wasm engines.
-
-The JavaScript host has two main classes:
+The host runtime loads and manages the kernel and process workers. It has two main classes:
 
 **`CentralizedKernelWorker`** (`kernel-worker.ts`): The primary runtime. Creates the kernel Wasm instance, manages process registration, listens for syscall channel activity via `Atomics.waitAsync`, and dispatches to the kernel's `kernel_handle_channel` export. **Must be instantiated in a dedicated worker thread**, not on the main thread.
 
@@ -348,7 +267,7 @@ Key host components:
 
 | Component | File | Purpose |
 |-----------|------|---------|
-| CentralizedKernelWorker | `kernel-worker.ts` | Manages the kernel instance and process channels. Still handles some legacy syscall marshalling and blocking retries |
+| CentralizedKernelWorker | `kernel-worker.ts` | Manages kernel instance, process channels, blocking retry |
 | SyscallChannel | `channel.ts` | Typed view into SharedArrayBuffer channel region |
 | NodePlatformIO | `platform/node.ts` | Node.js handle-only `*at` filesystem calls, networking, clocks, random |
 | VirtualPlatformIO | `vfs/vfs.ts` | Host-mount router for directories mounted beneath the kernel's `/` — used by both Node and browser hosts |
@@ -361,6 +280,7 @@ Key host components:
 | SharedIpcTable | `shared-ipc-table.ts` | SysV IPC (msg queues, semaphores, shm) |
 | NodeWorkerAdapter | `worker-adapter.ts` | Creates Node.js worker_threads |
 | BrowserWorkerAdapter | `worker-adapter-browser.ts` | Creates Web Workers |
+| SpareWorkerPool | `spare-worker-pool.ts` | Keeps process and thread Workers started before a launch takes them |
 
 `NodeWorkerAdapter` prefers the compiled worker entry distributed with the
 host package. In a source checkout without `host/dist`, it bundles the
@@ -369,12 +289,19 @@ process workers; if bundling is unavailable, it falls back to the `tsx`
 loader. Browser worker entries are bundled by the browser build and do not use
 this Node-only source fallback.
 
-When the parent's `process.execArgv` loads `tsx` (the `tsx` CLI, or `node
---import tsx`), the kernel worker and the process workers that start from a
-compiled or bundled entry receive an empty `execArgv`, so they do not load
-`tsx` again. V8 flags are process-wide and stay in effect; Node per-thread
-options such as `--conditions` are not passed to those workers. The `tsx`
-fallback keeps the inherited arguments.
+Both adapters keep up to two spare Workers (`SpareWorkerPool`). A spare has
+evaluated the worker entry and waits in its event loop for its one init
+message. A fork child, an exec replacement, a `posix_spawn` child, or a thread
+takes a spare when one is ready, so starting the Worker realm is not on its
+launch path. The pool starts its first spares after the first launch, and
+refills on a later task, after the taking launch has posted its init. A spare
+holds no Memory, program, channel, or pid, and it is never parked in
+`Atomics.wait`, so `terminate()` reclaims an unused spare on every engine.
+Machine destroy terminates the spares first. Node uses spares only for the
+built-in entry, which reads its init as a message; an unused spare is
+`unref()`'d so it does not keep the Node process alive. A spare that fails to
+start before a launch takes it is terminated, and the launch takes the next
+spare or constructs its own Worker.
 
 Kernel module instantiation snapshots the caller's exact intrinsic
 `ArrayBuffer`, typed-array, or `DataView` byte window before inspecting it.
@@ -392,24 +319,6 @@ partially published state and may be retried. This matters because a
 pointer, and capacity that created it; replacing the wrapper generation while
 retaining an audio or public-API region would make the old allocation appear
 valid under unrelated new state.
-
-### Guest host-import failures
-
-Kandelo platform failures raised by guest imports trap. The shared Node.js and
-browser process-worker adapter records the original diagnostic before entering
-a Wasm `unreachable`, so guest exception handlers cannot resume a failed host
-operation. Process and pthread workers report that diagnostic through their
-worker error message alongside the trap kind. This keeps a pthread trap
-process-fatal even when the diagnostic contains no engine trap text. A
-recorded fault takes precedence over clean exit and exec retirement.
-
-Host imports that implement an errno or loader-result contract still return
-those results. Fork exception replay and owner-RPC exception completions
-deliver catchable exceptions. Invalid replay lookups and RPC argument,
-transport, or protocol failures trap. WASI's `WasiExit` remains exit control
-flow. Rust owns the kernel's process and signal decisions. The adapter
-identifies and delivers failures at the JavaScript/Wasm boundary, where the
-engine and mailbox distinguish a platform failure from an intended exception.
 
 ### Kernel-owned scratch transfers
 
@@ -702,12 +611,6 @@ revalidate the exact host process generation before each PID-only kernel
 operation, so an `exec` that reuses the PID cannot receive a stale
 continuation's address-space or thread mutation. Child-launch paths use
 monotonic task IDs or the expected process memory as their equivalent guard.
-
-Host-owned process reaping follows the same immediate-entry rule after exact
-generation detachment. A busy gate refuses before retaining a reap callback;
-both hosts await a later-turn retry before recording job detachment. Rust
-still verifies parent ownership and exited state, so a guest parent's wait
-status remains available to that parent.
 
 A prepared exec rechecks the old worker's exact memory registration and
 still-pending exec syscall channel inside the commit entry. A cooperative
@@ -1132,7 +1035,8 @@ surface.
 
 Host-runtime failure diagnostics are kept separate from guest file descriptor
 2. Worker traps, protocol failures, failed process or thread transitions, and
-and GPU worker faults produce typed
+GL emulation the host could not apply to a guest draw (the draw still runs
+with WebGL's behavior; `host/src/webgl/diagnostics.ts`) produce typed
 `host_diagnostic` messages; `NodeKernelHost` and `BrowserKernel`
 expose them through `onHostDiagnostic`. An ordinary process exit, including a
 nonzero exit used as POSIX control flow, is reported only through its exit
@@ -1403,13 +1307,7 @@ paired wait context through the existing `rt_sigreturn` and exact-task
 cancellation operations. `siglongjmp` then applies the jump environment's
 saved mask when requested; an application using `longjmp` from a catcher must
 restore its signal mask as POSIX requires. An ordinary jump outside a catcher
-has no handler context to retire. An exception that leaves a catcher (a C++
-`throw` or another language's Wasm exception) is retired the same way: libc
-calls every handler inside a `try_table` trampoline whose `catch_all_ref`
-retires that handler frame through the same helper, restores the
-shadow-stack window the delivery replaced, and rethrows the exception
-unchanged with `throw_ref`. A `__c_longjmp` crossing the trampoline has
-already been retired by `longjmp` and passes through untouched. A finite restarted `ppoll`
+has no handler context to retire. A finite restarted `ppoll`
 keeps its absolute deadline in the libc call frame rather than host channel
 state. Nested calls and later same-argument calls therefore have independent
 deadlines, while catcher time is still charged to the interrupted call. The
@@ -1468,14 +1366,6 @@ decision, clears readiness outputs, and restores any temporary `ppoll()` or
 `pselect6()` signal mask. The host rebuilds the pass from its immutable request
 snapshot; it does not overwrite the caller's original timeout or arguments.
 
-Both select syscalls copy only the word-rounded `nfds` extent of each guest
-bitmap. The public libc `fd_set` stays at 1024 bits. Host-adapter version 8
-admits wider, eight-byte-aligned kernel slots, using the existing token-owned
-channel reservation when the full layout exceeds the fixed mailbox. A wide
-retry retains only the supplied bitmap bytes under the host's shared retry
-bitmap budget. Closing a descriptor leaves subsequent checks against the
-current descriptor table. A failed check publishes no bitmap changes.
-
 `F_SETLKW` uses the same parking mechanism with a narrower wake contract. A
 conflict returns the internal retry result, and the host parks only that lock
 request. Unlock, conversion, close, exit, and other Rust-side changes that may
@@ -1485,12 +1375,7 @@ A short retry timer remains a scheduling safety net. `ENOLCK` is a completed
 guest-visible failure, not a retry result. Native runtimes can consume the same
 generic wake event without implementing advisory-lock storage.
 
-**Epoll parks in the kernel.** Rust pins the epoll description, keeps the
-monotonic deadline and optional mask, and writes events in the caller's memory.
-The host delivers its timer and publishes the completion. See the
-[epoll contract](epoll.md).
-
-**Host-retried finite waits keep one kernel-owned deadline across retries.** Each retry re-enters the handler (`handleBlockingRetry`, `handleSelect`, `handlePselect6`) from scratch, so a handler that recomputed `deadline = now + timeout` on every wake would never time out on a busy system — broad wakes arrive every ~10 ms and each one used to push the deadline out again. The deadline is kernel state on `CLOCK_MONOTONIC` (`crates/runtime-core/src/wait_queue.rs`): the first time a call is known to block, the host opens a wait with `kernel_wait_deadline_open(pid, tid, kind, timeout_ms)` and keeps only the returned handle on the channel (`ChannelInfo.waitHandle`); every re-entry asks `kernel_wait_deadline_remaining_ns`, and `clearReadinessWait` closes the handle when the call completes or is abandoned. A handle is an execution generation and is never reused, so a timer armed before an `exec` cannot complete a request issued after it. Because the clock is monotonic, a wall-clock step (an NTP correction, a DST change, a user setting the date) no longer moves pending timeouts. A call that finds its descriptor ready, fails, or is non-blocking never opens a deadline. The host still owns the park itself — the timer and the wake routing — and refuses to boot a kernel that lacks the deadline exports rather than falling back to wall-clock arithmetic.
+**Finite-timeout waits keep one kernel-owned deadline across retries.** Each retry re-enters the handler (`handleBlockingRetry`, `handleSelect`, `handlePselect6`, `handleEpollPwait`) from scratch, so a handler that recomputed `deadline = now + timeout` on every wake would never time out on a busy system — broad wakes arrive every ~10 ms and each one used to push the deadline out again. The deadline is kernel state on `CLOCK_MONOTONIC` (`crates/runtime-core/src/wait_queue.rs`): the first time a call is known to block, the host opens a wait with `kernel_wait_deadline_open(pid, tid, kind, timeout_ms)` and keeps only the returned handle on the channel (`ChannelInfo.waitHandle`); every re-entry asks `kernel_wait_deadline_remaining_ns`, and `clearReadinessWait` closes the handle when the call completes or is abandoned. A handle is an execution generation and is never reused, so a timer armed before an `exec` cannot complete a request issued after it. Because the clock is monotonic, a wall-clock step (an NTP correction, a DST change, a user setting the date) no longer moves pending timeouts. A call that finds its descriptor ready, fails, or is non-blocking never opens a deadline. The host still owns the park itself — the timer and the wake routing — and refuses to boot a kernel that lacks the deadline exports rather than falling back to wall-clock arithmetic.
 
 **epoll interests and delivery state belong to open file descriptions.**
 Instances live in the kernel-global backing table. Interests use Linux's
@@ -1845,23 +1730,7 @@ TLS-bearing side modules additionally record their live,
 positive `__tls_base`. A child restores the pointer-width-correct mutable
 global without calling `__wasm_init_tls`, because copied memory already holds
 the parent's live TLS bytes and reinitialization would reset C++ unwinder state
-and application `thread_local` values. The recorded base is the loading
-thread's block. Every other thread's Worker materializes the module with a
-block of its own (`threadLocalStorage: "fresh"` in `host/src/dylink.ts`): it
-maps the block through the kernel (`mmap`, so the kernel owns the address
-space and its accounting), runs the module's `__wasm_init_tls` on it, and
-keeps it Worker-local, never in the archive. The Worker unmaps it at
-`dlclose` (or when it reconciles a peer's `dlclose`) and before its thread
-exits, through the thread's own channel; which blocks a thread owns is
-recorded in that Worker, not in the kernel (a known gap: Rust does not yet
-own their lifetime). A fork child replays the archived base, and the fork
-arena then restores the forking thread's own `__tls_base`, so the child
-keeps that thread's values; the child's loader then adopts that block as
-its own (`adoptForkingThreadTls`), so the child's `dlclose` unmaps it and a
-`dlsym` of a thread-local symbol names the forking thread's object. The
-export-info flag that marks a thread-local export is LLVM's
-`WASM_SYMBOL_TLS` (0x100). Covered for modules the main thread loads and for one a pthread loads
-(below). C++ exceptions and longjmp use one
+and application `thread_local` values. C++ exceptions and longjmp use one
 canonical pointer-width tag identity across the main image and all side
 modules; a main-exported tag wins over the host-created fallback.
 
@@ -1910,12 +1779,6 @@ and after `dlclose`. Constructors still begin only after both the import and
 checkpoint return, so signal delivery and dynamic initialization add no
 host-to-Wasm reentrancy.
 
-Live pthread replicas resolve function-pointer imports from the current module
-closure, including the module's own exports. Their newly instantiated GOT cells
-may start at zero until those exports are published. This is distinct from a
-fork snapshot: saved import values and table positions must match exactly, and
-an inconsistent saved function pointer remains an error.
-
 The dlopen replay list and its atomic pthread-fork lock live in a transient,
 host-private control record. The same host build writes and reads that record
 during one process lifetime; guest code and persisted artifacts never
@@ -1928,12 +1791,8 @@ pthread owns a local dynamic-linker replica. Under the process archive lock it
 compares a shared generation, instantiates missing side modules at their exact
 bases, registers fresh function/exception catalogs, and applies the typed table
 journal. The same mechanism supports `dlopen`/`dlsym` from a pthread and fork
-from a pthread after dynamic loading, both tested on both backends
-(`host/test/grouped-side-modules.test.ts`, `pthread_dlopen_serves_every_thread`:
-a pthread loads and calls a module and exits, then the main thread and a
-second pthread call it with their own thread-local blocks and the main
-thread closes it); the fork child reconstructs only the calling thread but
-receives the process module/table recipe state. The
+from a pthread after dynamic loading; the fork child reconstructs only the
+calling thread but receives the process module/table recipe state. The
 generation fast path avoids reparsing or reinstantiating unchanged state.
 
 Fork and non-forking spawn copy each process's descriptor-table shell while
@@ -1950,8 +1809,7 @@ Descriptor-backing arenas retain ordinary I/O credit for their actual slot
 capacity, including free slots. A new value is published only after fallible
 arena preparation; eventfd, timerfd, signalfd, memfd, epoll, procfs, synthetic
 regular-file and PCM creation propagate refusal through their prepared
-descriptor. PCM backing admission happens after a mixer voice is reserved;
-a refused backing releases that voice.
+descriptor. PCM backing admission precedes the exclusive transport claim.
 An arena slot remains occupied while a shared mapping pins its value after the
 final descriptor closes, and cannot alias a newly created object until final
 unpin. Payload credit follows that same lifetime, independently of retained
@@ -2077,7 +1935,8 @@ separate, unfinished work.
    Asyncify, the expected ABI marker); a refusal is `ENOEXEC`. The host then
    runs the one check the kernel does not yet own, the fork-instrumentation
    contract (`describeWasmArtifactPolicyFailures`), obtains the module for
-   those same bytes from the kernel worker's compiled module cache (see
+   those same bytes from the kernel worker's
+   content-addressed cache (see
    [Compiled module sharing](#compiled-module-sharing)), validates the 4 MiB
    combined argv/environment
    representation and generated vector caps, and completes replacement
@@ -2097,15 +1956,9 @@ separate, unfinished work.
    yielding. Rust consumes the token,
    revalidates the final retained target's exact handle, byte length, bytes,
    metadata, and execute capability, then atomically commits the in-place
-   process transition. On the kernel's own filesystems an unchanged file
-   version proves the bytes, because every write retires the version, so
-   they are not read again. A bound shared-memory pair uses its source and
-   image content generations the same way. Files on host filesystems have
-   neither and are re-read and, for a pair's source, re-hashed. The process's pointer width is replaced there, from the
+   process transition. The process's pointer width is replaced there, from the
    committed bytes, so an exec may switch between wasm32 and wasm64 and the
-   host never re-registers it. Rust also derives psync admission from those
-   bytes and reserves any required state before retiring the old image.
-   Commit closes CLOEXEC fds and directory
+   host never re-registers it. Commit closes CLOEXEC fds and directory
    streams, resets image-specific state including the program break, and
    preserves the exact
    kernel objects behind surviving descriptors without pathname re-resolution.
@@ -2452,14 +2305,6 @@ Owned jobs are a host primitive, not a browser feature. `BrowserKernel` and
 `readOwnedJob(id, offset, limit, cancel)` and `releaseOwnedJob(id)`. The WebMCP
 `kandelo_run_command` tool is one consumer; see `docs/webmcp.md`.
 
-### Host PTY output
-
-Node and browser workers attach the host's PTY output forwarding before an
-ordinary or grouped process starts. When a child inherits a PTY slave across
-fork, its writes reach the same master as the parent's writes. The kernel
-owns the descriptor and PTY buffers, and the host forwards bytes from the
-master.
-
 ### Activity terminal ownership
 
 Browser activity launches allocate a fresh logical PTY and attach the normal
@@ -2516,7 +2361,7 @@ cleanup loudly rather than traversing a peer's interrupted native graph.
 The parent connection and exact kernel resource ownership must remain
 intact. Detector and regression work is pending; ordinary Wayland cleanup,
 single-threaded/fresh-child graphics and the remaining acceptance criteria
-are not waived. The decision's record is in
+are not waived. See the current shipping decisions in
 [`graphics/compatibility-v1.md`](graphics/compatibility-v1.md).
 
 ### Compiled module sharing
@@ -2528,8 +2373,8 @@ machine code however many workers it is posted to, while each separate
 compilation of the same bytes makes another copy (measurements below;
 SpiderMonkey was not measured). Compiled code is the dominant browser
 cost for large guests — SpiderMonkey caps all JIT and Wasm code at 2 GiB per
-content process — so the kernel worker shares a compiled copy across launches
-with the same executable identity.
+content process — so the kernel worker compiles a given program once while a
+compiled copy is still alive.
 
 `WasmModuleCache` (`host/src/wasm-module-cache.ts`) is that compiler. One
 instance belongs to each `CentralizedKernelWorker` (`kernelWorker.wasmModules`)
@@ -2543,30 +2388,16 @@ on both hosts:
 | `fork`/`vfork` | the parent's module; a fork never compiles |
 | `clone` | `threadModule(programBytes, patchWasmForThread)` |
 
-**Identity comes from the prepared executable.** The optional
-`kernel_exec_target_content_identity` export describes the complete read.
-For a verified archive member, the kernel derives a portable key from the
-archive SHA-256, decoder method, compressed data offset and length, and
-decoded length. The key uses a versioned domain and is independent of the
-URL, inode, and filesystem format. A raw Zstandard asset starts at offset
-zero. The kernel returns a key only when all observed bytes came from the
-same authenticated extent. Compiling the same bytes from an unrelated
-source may yield a separate cache entry.
+**Identity is the exact bytes.** The key is the SHA-256 digest and byte
+length of the bytes being launched, plus the variant (`program` or `thread`),
+never a path. Exec and spawn read the target's current bytes from the kernel
+for every launch, so a file rewritten in place hashes differently at its next
+exec and can never run a module compiled from older contents. The thread
+variant is keyed on the *program's* digest; `patchWasmForThread` is a pure
+function of those bytes. When the patch leaves the bytes unchanged (a module
+without a start section), the thread module is the program module itself.
 
-Ordinary kernel-owned files use their file version scoped to the kernel
-instance. Hard links share the underlying file's version. Writes and
-truncations retire the version. A verified standalone lazy file keeps the
-same version when its bytes are fetched and stored. An executable without
-a kernel identity gets a local ID for its admitted byte buffer. Separate file
-copies or separately supplied buffers can compile separately, even with equal bytes.
-The running process keeps its module and template ID so fork works after the
-last name is unlinked. The cache keys the program and thread variants
-separately using the same executable identity. When the thread patch leaves
-the bytes unchanged, the thread module is the program module itself.
-
-**Admission is never skipped.** Exec and spawn read the current target on
-each launch. The cache reuses compilation and recognizes verified archive
-extents and unchanged file versions.
+**Admission is never skipped.** The cache replaces only the compile step.
 The ABI marker and artifact-policy checks still run on every launch's bytes
 before the lookup, exec permission and set-ID policy are still decided by the
 kernel's prepared target, and the process worker still re-runs the artifact
@@ -2574,90 +2405,30 @@ policy and fork-instrumentation validation on the module it is given. A
 compile failure is reported to every caller waiting on it and is never
 cached.
 
-Within one artifact-policy check, the import declarations, export names,
-and custom-section names are read once for the checks that use them. The
-program-extension and fork-contract checks share one successful decode of
-the detailed fork artifact facts. The same Worker can use the decoded
-function signatures when routing the admitted main module's imports. It
-also carries the ABI-marker absence from admission to the legacy warning
-after instantiation. ABI mismatches are rejected before instantiation.
-The Worker uses these facts for that invocation's owned bytes.
-See [the fork-child measurements](measurements/2026-11-26-wasm-admission-facts.md).
-
 **Lifetime.** The cache's own index holds each module through a `WeakRef`.
 Strong references belong to the users: each process record's
 `programModule`, the per-process thread module, and launch continuations in
 flight. A module is therefore shareable exactly while some live process
 or pending launch holds it and becomes collectable with its last user. Two
-launches with the same executable identity share one in-flight compilation.
+launches of the same bytes that overlap share one in-flight compilation.
 
-On top of that a bounded retention window keeps recently used modules
-strongly referenced, each for 30 seconds after its most recent use, in two
-pools evicted least recently used first. A use is a launch, or the end of a
-process running the module: both hosts report each process exit and each
-exec replacement to `WasmModuleCache.released`, so the window measures idle
-time and a program that runs longer than 30 seconds is still retained after
-it ends.
+On top of that a bounded retention window keeps recently launched modules
+strongly referenced: at most 16 MiB of Wasm bytes in total, each for 30
+seconds after its most recent launch, least recently launched evicted first.
+Modules larger than the bound (Quickshell at 75 MB, Waybar at 51 MB,
+qtgallery at 23 MB) are never retained past their last user. The window exists
+because weak references alone lose short-lived programs to the garbage
+collector between runs: a shell running coreutils `ls` 20 times compiled
+coreutils 10–13 times with weak references only, and once with the window
+(Node 24, measured). The bound keeps the retained code small next to the
+2 GiB SpiderMonkey arena; the timer never keeps a Node kernel worker alive.
 
-| Pool | Holds | Bound |
-|---|---|---|
-| small | modules of at most 16 MiB | 16 MiB of Wasm bytes in total |
-| large | modules over 16 MiB (the guest `ldc2` at 26 MB, Waybar at 51 MB, Quickshell at 75 MB, the guest `clang` at 110 MB) launched at least twice within the window | 128 MiB of Wasm bytes in total |
-
-A module evicts only modules from its own pool, so one large program never
-pushes out the short programs a shell reuses, and many small programs never
-fill the large budget. A large module joins its pool at its second launch of
-the same executable identity (one archive extent, or one unchanged VFS file
-version); a launch without kernel provenance has an identity of its own and
-never repeats. Until then the cache remembers only its key, so a big
-application run once does not hold engine code after it exits. Once it has
-joined, each later launch or exit re-admits it, even when its window closed
-while a long run was still using it. The cache remembers at most 64 keys
-of each kind. A module over 128 MiB is never retained past its last user.
-
-The small pool exists because weak references alone lose short-lived
-programs to the garbage collector between runs: a shell running coreutils
-`ls` 20 times compiled coreutils 10–13 times with weak references only, and
-once with the window (Node 24, measured).
-
-The large pool exists for big programs a build runs again and again, such as
-a compiler driven by `make` or `dub`. With weak references alone the garbage
-collector drops such a module soon after each run, so every launch compiles
-it again. Measured on 2026-11-26 with Playwright's Chromium, Firefox and
-WebKit, one page per engine: the guest C compiler (`wasm32posix-cc` running
-the 110 MB guest `clang`) compiled a small C file six times back to back and
-twice more after 20 seconds idle.
-
-| Engine | Per launch, weak references only | Per launch, large pool (third launch on) | Engine compiles, weak only / large pool |
-|---|---|---|---|
-| Chromium | 1,140–1,195 ms | 645–683 ms | 12 / 5 |
-| Firefox | 879–1,594 ms | 826–969 ms | 10 / 4 |
-| WebKit | 2,549–2,938 ms | 2,434–2,522 ms | 9 / 3 |
-
-The engine compile counts cover the whole page, including `ldc2` runs before
-the C compiles. The guest `ldc2` (26 MB) gained little in the same runs: its
-module mostly survived between back-to-back launches anyway. With `clang`
-retained, the 128 MiB budget has no room for `ldc2` as well, so the least
-recently used of the two is evicted. These are single runs per engine on one
-Apple silicon Mac.
-
-Its cost is the retained engine code of at most 128 MiB of Wasm for 30
-seconds after the last use, next to SpiderMonkey's 2 GiB code arena. That
-is engine code memory, not the `WebAssembly.Memory` and `SharedArrayBuffer`
-ceilings that `host/src/runtime-memory-profile.ts` budgets. The timer never
-keeps a Node kernel worker alive.
-
-A larger large-pool budget is a possible follow-up. 128 MiB cannot hold
-`clang` (110 MB) and `ldc2` (26 MB) together, so a build that alternates
-between them evicts one at each switch. A larger budget would keep both at
-the cost of more retained engine code. Changing the default needs its own
-measurement, including engine memory on WebKit.
-
-**Cost.** A verified archive launch hashes only the small identity record
-for cache and fork-template lookup. The kernel still verifies the archive
-and its reads. The host can use a file version or assign a buffer ID
-without scanning the program bytes. Process and thread workers receive the
-original program's template ID from that lookup.
+**Cost.** Each spawn or exec hashes its target bytes with WebCrypto SHA-256
+in the kernel worker. A thread lookup reuses the digest recorded for the
+process's own bytes buffer. Hashing 78 MB took 33–42 ms on Node 24, and
+34 ms in Chromium and 53 ms in WebKit inside a dedicated worker. That is less
+than the JavaScript byte-by-byte comparison it replaced on the spawn path
+(67–294 ms, 68 ms and 59 ms for the same bytes).
 
 An 11 MB synthetic module posted to 8 workers that each instantiated it
 and ran every function grew the process by about 140 MB on Node 24, 365 MB
@@ -2673,24 +2444,6 @@ in a real browser that three processes running the same threaded program
 compile one thread module between them.
 
 ## Memory Layout
-
-Opt-in shared-memory groups belong to Rust's `ProcessTable` and `MemoryGroups`, separately from POSIX process groups. The kernel owns admission and budgets, backing resource leases, physical page custody, image roots and replica scratch, shared objects, mapping transactions, barriers and exact retirement. Prepared construction can roll back; live, stopping or quarantined Workers prevent reuse. Old exec-image custody remains distinct from its successor. SDK private-memory growth sends its unsigned page delta through the admitted syscall channel. The kernel's existing storage owner allocates and zeroes frames, retains image custody and publishes the new virtual extent; the SDK does not allocate physical pages.
-
-Shared-object collection during a mapping operation is opportunistic. If a participant holds the notification queue or an exact native observation still pins an orphan, the kernel retains its physical pages and accounting for a later sweep. This retryable condition cannot turn a successful mapping into a fatal operation, including after mapping publication. Invalid storage state remains an error.
-
-Host-adapter 38 supplies raw bounded reads, writes, copies, growth and atomics over a kernel-issued backing resource. These imports bridge separate Wasm memories: the kernel's own pointers cannot directly address the group's `WebAssembly.Memory`. TypeScript retains the actual Memory, Worker and native Promise objects, transports kernel-issued descriptors and reports genuine completion. It does not choose physical pages, reconstruct mapping effects or decide when storage can be reused. Graphics mappings retain their Rust BO/object ownership. Program ABI 56 is unchanged. The public Node/browser launch API selects this backend only through explicit opt-in. See [shared-memory groups](shared-memory-groups.md) for the trust boundary, scope and validation requirements.
-
-Host-adapter 33 retains grouped syscall completions in the actual
-`ProcessTable`. Rust captures and consumes request flags, permits dispatch,
-retains full-width results and prepared signals, and selects publication,
-stop holds, native queue observations, interruption, terminal unwind and
-discard. A prepared admission can bind its native channel before Worker
-construction; it cannot dispatch until Rust starts the task. Completion holds
-prevent control/image reuse independently of native pins. Actual thread exit,
-process exit and exec commit grant the corresponding terminal authority.
-The host binds real objects, copies detached outputs, executes requested
-platform effects and reports exact observation settlement. An acknowledgement
-releases the completion hold; it proves neither Worker stop nor page reuse.
 
 Each process has a WebAssembly linear memory (shared, up to 1GB by default). The host does not instantiate that memory at the maximum size. It creates the memory large enough for the wasm import minimum plus the main-thread control pages, then grows it after successful guest allocation syscalls or after dynamically reserving a pthread control slot.
 
@@ -2720,15 +2473,6 @@ For current binaries, `control_base` is page-aligned from the larger of the impo
 
 The Rust ABI declaration in `crates/shared/src/lib.rs` is the source of truth for this layout and is mirrored into `abi/snapshot.json` plus generated TypeScript constants. The main control area uses three Wasm pages: fork-save/scratch, syscall channel primary, and syscall channel spill. Each pthread slot is four Wasm pages addressed from the slot start: TLS/control, per-thread fork-save/scratch, syscall channel primary, and syscall channel spill. Pthread workers share the process `WebAssembly.Memory`; the host gives each worker a distinct dynamically reserved slot and returns the slot to that process's allocator after thread exit.
 
-On ABI 56 the host reads `__tls_size` and `__tls_align` from the executable.
-TLS that fits uses the first page. Larger or over-aligned TLS receives an
-aligned range after the four pages in the same reservation. The worker
-receives the explicit TLS address and length before `__wasm_init_tls` runs.
-The full reservation follows the thread's lifetime. Fork reserves the
-calling thread's range at the same address in the child and keeps its live
-TLS bytes. Separate TLS reservations for all pthreads are scheduled for the
-[next program ABI](abi-versioning.md#required-changes-for-the-next-program-abi).
-
 Processes may export `__wasm_posix_thread_slots` to declare their maximum concurrent pthread count. A value of `-1` uses the host default, `0` allows no pthreads, and a positive value sets the exact per-process limit. The kernel worker creation options expose `defaultThreadSlots` for the `-1`/missing-export case. The built-in default is 1024: an intentionally arbitrary high limit meant to avoid pthread availability problems for most programs now that slots are reserved on demand. Hosts can lower or raise it with `defaultThreadSlots` when they need a different resource policy. This limit is a resource-control guard, not a static memory reservation.
 
 `mmap` remains coherent because the kernel has one per-process address-space model for brk, mmap, and host-reserved dynamic control ranges. Automatic `mmap` starts at the process's `mmap_base`, not at the legacy fixed 64MB floor. A usable non-fixed address hint is preferred after rounding it down to the 64KB Wasm page boundary; an occupied or invalid hint falls back to the ordinary first-fit search. `brk` growth succeeds only when the adjacent range is free; if an mmap region or host-reserved pthread slot occupies the next pages, `brk` fails by returning the old break. `MAP_FIXED`, `munmap`, and `mremap` growth are rejected when they would overlap the reserved prefix, legacy host-control range, or a host-reserved pthread slot. `munmap` rounds its length up to a Wasm page before updating both kernel mappings and host-owned bindings. The host grows the process `WebAssembly.Memory` after successful brk/mmap/mremap syscalls and after dynamic pthread-slot reservations so returned guest addresses are backed before user code touches them.
@@ -2737,35 +2481,6 @@ For the earlier allocator tradeoffs and deferred linker/compaction proposals,
 see the [May 2026 design record](history/2026-05-30-process-memory-allocation.md).
 
 ### Shared mapping coherence
-
-Rust assigns anonymous shared mappings an object ID when they are created.
-Fragments carry their offset in that object, so a split or move preserves
-the identity of each surviving byte. Fork copies those identities from the
-live parent without adding fields to the fork record. Private memory has an
-address-space identity that vfork borrows and exec replaces. Grouped mappings
-use the owning image's virtual mapping metadata for the same lookup.
-
-For shared regular files, Rust records device, inode and file offset.
-Kernel-owned inode namespaces assign new inode numbers or an allocation
-generation when a slot can be reused. For host-mounted regular files the
-host must keep the identity reported by stat valid while Rust retains the
-backing reference. Node satisfies this through the live native file handle,
-which keeps an unlinked inode allocated. The kernel owns the reference
-lifetime and the host owns the filesystem guarantee. No identity is carried
-between kernel sessions.
-
-SysV segment identities include a generation. `IPC_RMID` hides the key
-immediately, while the segment's bytes and public ID remain live until the
-last attachment detaches. An authorized caller can attach by ID while the
-segment is retained, matching Linux.
-When an address-range edit splits an attachment, each surviving mirror range
-keeps its offset into the segment. The VM syscall implementation in
-`runtime-core` publishes writes before changing the address range and commits
-the mirror update after the change succeeds. The Wasm adapter supplies the
-byte transfers. `shmdt` removes the attachment's remaining ranges and
-releases its segment reference once, so it leaves replacement mappings alone.
-Growing a SysV fragment with `mremap` returns `EOPNOTSUPP`. The coherence
-mirror represents the fixed segment bytes and cannot extend the backing.
 
 `/proc/kandelo/shared_mapping_failures` retains the first eight failed
 publication, refresh or fork-inheritance operations, plus total and dropped
@@ -2845,14 +2560,7 @@ write-through backing retains dirty pages, it first persists that already
 accepted prefix, releases the resulting clean cache, and retries the same
 immutable source page once against its advanced comparison snapshot. This
 avoids needing a whole mapping of dirty cache in addition to its retained
-snapshots. Waiting for that refusal is not enough when persisting needs
-I/O memory too, as the journaled persistent root filesystem's writes do:
-the refusal leaves nothing to stage the flush in. So once the I/O budget
-is half used, publication to a write-through backing also persists each
-persistent-journal batch of dirty pages (64 pages) as it fills, as Linux
-starts writeback at its dirty limit; a refused early flush keeps its pages
-dirty for the refusal path. Below that, publication adds no per-page
-flush. A failed pressure
+snapshots. Ordinary publication adds no per-page flush. A failed pressure
 writeback retains dirty custody and records the writeback loss; the
 unaccepted tail still returns its original admission failure. A retry
 cannot replay an accepted prefix over a later descriptor write. Failure invalidation walks resident cache entries without
@@ -3063,10 +2771,9 @@ This is syscall-boundary coherence, not shared physical memory. A process that
 only performs direct loads/stores does not import peer changes until one of its
 syscalls completes; for kernel-owned files its own stores reach a peer at the
 peer's next completion without a syscall of its own, and for host-owned
-mappings and SysV attachments only at its next syscall. Raw futex waits and
-wakes use process-local keys, including inside shared-memory groups. Lock-free
-C11 atomics on memory shared across processes require coherent shared pages
-inside a shared-memory group. In-kernel memfd shared mappings converge the same
+mappings and SysV attachments only at its next syscall. Futex waits and wakes also target the caller's own
+process `SharedArrayBuffer`, so process-shared pthread mutexes/futexes remain
+unsupported across PIDs. In-kernel memfd shared mappings converge the same
 way, backed by the memfd's kernel pages. File mappings on any backend that
 cannot provide stable identity return `ENOTSUP`; `MAP_PRIVATE` is unaffected.
 File bytes past the current EOF are zero-filled or discarded on refresh/writeback rather than
@@ -3078,53 +2785,6 @@ changed bytes. These comparisons do not add dirty-store tracking or omit any
 publication boundary, alias or final writer. The boundary scans are on the
 syscall hot path; no application performance claim is made without before/after
 Node and browser benchmarks.
-
-Libc routes process-shared semaphores, mutexes, conditions, rwlocks,
-barriers and spin locks through `kandelo.psync.v1` in both memory models.
-Group members use those same kernel transitions even when their Wasm
-atomics are coherent. Process-private objects use musl's user-space paths.
-Raw futex waits and wakes stay within the caller's process. Outside a
-group, lock-free C11 atomics cannot synchronize across processes.
-
-The kernel associates each state entry with its backing object and byte
-offset. For files the key includes the device, inode and generation.
-Anonymous mappings preserve an object id across fragments and forks,
-and SysV attachments use the segment id and generation. A private
-fallback is keyed to the address space, including a vfork loan. Grouped
-addresses are resolved through the member's mapping metadata. Each
-acquire and release crosses the ordinary memory boundary. The releaser's
-stores are visible when the acquirer returns, including when completion
-pulls bytes lazily from a releaser's kernel-owned file mapping.
-
-The table admits entries fallibly up to a fixed limit. State ends on
-explicit destruction or at the end of its backing object's lifetime.
-Named semaphores register their temporary inode before publication.
-Open handles remain usable after unlink, and state ends on final inode
-release. A host-mounted file entry retains the host's session identity
-until explicit destruction or machine stop. After restart an initialized
-file recreates fresh state from libc's supplied initialization attributes.
-
-Semaphore posts, mutex unlocks and spin unlocks hand state directly to
-the oldest eligible waiter. A condition waiter with a shared mutex
-moves to its mutex queue on signal, broadcast, timeout or cancellation
-and returns only after reacquiring the mutex. For a shared condition
-paired with a private mutex in one process, libc reads a kernel
-notification sequence before unlocking. The kernel checks the sequence
-and parks in one operation. Libc reacquires the private mutex before
-returning or acting on cancellation. Rwlocks prefer queued writers to new
-readers, and the last barrier arrival releases the round. Robust mutexes
-are owned by kernel TID. Each task heads an intrusive list of the
-robust mutexes it owns. Lock, unlock and handoff modify that list with
-a fixed number of table lookups and no allocation. Thread exit, process exit and exec
-walk the list and trigger owner-death handoffs. A stalled mutex stays
-held after its owner leaves.
-
-Parks use the normal wait queue and publish through the exact PID, TID and
-park generation on both hosts. A parked syscall is a blocked task state.
-It does not establish a grouped Worker's execution stop. The existing
-retirement protocol still requires the exact Worker fence or a supported
-native join before reusing that Worker's storage. Exit and exec retire the
-old image's parks, so later handoffs cannot complete retired channels.
 
 Every spawn or exec computes a fresh layout from the target binary's memory
 import and `__heap_base`; the brk, mmap, control-channel, allocator, and kernel
@@ -3276,13 +2936,6 @@ before a queued Rust retirement marker is written. Fence listeners remain
 active; an expected cancellation must not become a second crash report.
 This handoff is enabled only for ordinary fork. A vfork borrower's existing
 lifetime completion and address-space containment protocol remains its owner.
-
-The browser construction factory preserves the closed creator owner's private
-cancellation reason for pending allocations and admitted preparation that
-resumes after disposal. Only that private reason is expected shutdown; copied
-error text, constructor failures and failed Worker termination remain visible.
-Allocation failure diagnostics retain the original error alongside context.
-
 This preserves the syscall-time snapshot even if a sibling thread execs while
 the child Worker is prepared. The child copies the current length, not the
 configured maximum, because `memory.size()` and the accessible address-space
@@ -3308,50 +2961,11 @@ The dynamic slot rules follow that POSIX shape:
 
 Retaining the caller slot instead of migrating its TLS into the main control prefix keeps fork replay simple: `wpk_fork_rewind_begin` restores the saved `__tls_base`, `__stack_pointer`, and other mutable globals exactly as the calling thread wrote them. The cost is one retained 256 KiB address-space reservation for fork-from-pthread children.
 
-### Process byte-transfer preflight
-
-`HostIO::proc_validate_range` carries an explicit guest access direction.
-The kernel/host import checks the complete virtual range and, for grouped
-images, the required page rights without copying a payload. Scalar and
-vector reads preflight output before consuming descriptor state and recheck
-on retry; entropy rechecks its remaining destinations on each resumed turn.
-Grouped scalar I/O uses the Rust guest-address path for every buffer size.
-Writes gather from readable memory, so a read-only source remains valid.
-Preflight is an observation, not a lease: actual byte transfers validate
-again. Mapping publication is serialized through the kernel worker; logical
-C memory growth can append pages but cannot revoke existing permissions.
-
-Generic grouped output plans and frozen retries check write authority before
-kernel effects. `runtime-core::guest_recvmsg::GuestRecvmsg` copies caller
-metadata, resolves the exact socket/OFD, observes bounded output shape from
-kernel-owned queue metadata and preflights before receive. The Wasm adapter
-ends its active retry binding before the owned result publishes fields and
-SCM_RIGHTS descriptors, so publication cannot accidentally target the parked
-carrier's OFD. A stale process/image refuses publication and releases its
-owned references. Name/control checks cover only the possible kernel output
-prefix; caller inputs, padding and unused capacity are not output buffers.
-DRI/GL output probes use explicit write preflight instead of reading an
-allocation sized to the output; KMS inputs explicitly request read access.
-Generic input and captured-length faults remain EFAULT before kernel effects. These observations do not promise that a later failing
-host callback or concurrent writer can be rolled back.
-
 ### Heap initialization (brk)
 
 The kernel's `MemoryManager` tracks `program_break` per process. On every `spawn` and `exec`, the host parses `__heap_base` from the new program's exports (`extractHeapBase` in `host/src/constants.ts`), computes the low control slab, and calls `kernel_set_brk_base(pid, control_end)` *before* the new worker can issue its first syscall. The new program's first `brk(0)` returns the first guest-managed byte after host control memory, so musl's malloc places the heap above the data, shadow-stack, and host control regions.
 
 The kernel's hardcoded `INITIAL_BRK` (16MB) is a fallback for binaries that don't export `__heap_base`. Programs built with our SDK always export it, so the fallback is rarely used in normal operation. `fork` correctly inherits the parent's brk, mmap base, max address, reserved prefix, and mappings via the kernel's process-state serialization; `exec` resets them (POSIX-correct) and the host installs the new program's computed layout.
-
-### Prepared address-space metadata
-
-`memory::change` owns one-shot staged `mmap`, `munmap`, `mprotect`, `mremap`
-and `brk` metadata. Preparation retains baseline and proposed metadata under
-admitted I/O credit. Commit validates the exact manager, baseline, file
-references and offsets, then moves the proposal without another allocation.
-Cancellation drops its snapshots and never restores old metadata over newer
-state. The grouped coordinator stages backing and supported device effects
-behind the all-replica barrier before publication. Ordinary operations leave
-this staging owner empty. The idle manager holds one optional nonzero 64-bit
-transaction number; snapshots allocate only during preparation.
 
 ## Filesystem
 
@@ -3400,16 +3014,6 @@ commits. Synthetic root mount points reserve fixed prefix positions;
 callers must treat all returned directory cookies as opaque. Cookies are
 runtime state, rebuilt with the directory tree at boot; directory file
 descriptions do not survive a machine reboot.
-
-A mounted KIFS v3 volume stores directory entries by name, and its cookies
-are positions in name order. Each `getdents64` call records where it stopped
-(directory, volume revision, cookie and last name, for up to eight
-directories), and a call at that cookie resumes at the next name instead of
-walking from the first entry. Listing a directory of N entries therefore
-costs about N entry lookups rather than N²/2, which held the shared kernel
-Worker for 10 ms per call (113 ms on Firefox) under file-heavy browser loads
-and starved audio. Any committed change to the volume advances its revision,
-so a changed directory falls back to the walk and cookies keep their meaning.
 
 Persistent-root `statfs` computes the canonical composed-checkpoint footprint
 from live inodes, retaining allocations held by open descriptions or
@@ -3481,36 +3085,7 @@ types, seek constants and errno values to the host.
 
 ### The in-kernel root filesystem
 
-The Rust VFS resolves paths and checks permissions before dispatching
-to the mounted filesystem. KIFS v2 and v3 share the mount interface
-for pathname and descriptor I/O, namespace changes, capacity and
-sync. Backends implement their own allocation and persistence.
-The worker negotiates stat certification after mounting. A mount
-without certification uses the ordinary stat syscall.
-
-An activated KIFS v3 saved computer mounts its own positioned volume.
-Rust owns the copy-on-write tree of inode records, directory entries and
-file block references. File data and metadata consume one logical capacity.
-The worker supplies positioned I/O through a Node file or an OPFS handle.
-A mounted transaction combines adjacent appends in a bounded kernel buffer
-and drains it before installing a new live root. Reads follow that root.
-Grouped publication flushes the appended
-pages, writes and flushes one superblock, then writes and flushes the second.
-The two root replicas recover commits within a volume. Superblocks, records,
-pages, file blocks and the redo journal are checked with CRC32C, which finds
-accidental damage and torn writes but does not authenticate content. Volumes
-from the retired SHA-256 revision 3, which only development builds made from
-2026-11-27 to 2026-12-03 created, are refused with `EOPNOTSUPP`. Separate generation
-controls select a volume during upgrade or compaction. Ordinary v3 boot opens
-the selected volume directly. [Persistence and synchronization guarantees](persistence-durability.md#live-writes-synchronization-and-power-failure)
-
-Node and browser boot use the same generation selection protocol.
-The worker entries provide their storage handles. The activated
-generation selects the format for a saved computer. A format upgrade
-stages and verifies a successor before publishing it. Worker runtime
-paths use the configured snapshot and writeback capabilities.
-
-On the image-backed path, the worker entry hands the kernel worker the decoded image bytes
+At boot the worker entry hands the kernel worker the decoded image bytes
 (`configureRootfsOverlay`), and `init` calls `kernel_rootfs_load_image`. The
 kernel parses the image itself: it mounts the image's KIFS filesystem
 (`crates/runtime-core/src/kandelo_image_fs.rs`), walks it, and reads the
@@ -3520,7 +3095,7 @@ retired `KLZY` section, or one whose metadata declares a different
 `kernelAbi`, is refused (`EINVAL` / `EPROTO`), and the boot fails at that
 cause; there is no host-side fallback.
 
-On the in-memory overlay path, the kernel keeps the tree's metadata, every guest change, and
+Normally, the kernel keeps the tree's metadata, every guest change, and
 every file the guest creates in its own memory. Unmodified file content stays
 in the image:
 the kernel reads it on demand through `host_image_read`, a positioned window
@@ -3528,14 +3103,6 @@ onto the bytes the worker entry holds (`imageReadFromContainer` in
 `host/src/vfs/rootfs-lazy-archives.ts`). Writing to an image-backed file
 copies it into kernel memory first unless experimental fixed-overwrite or
 resizable persistence is enabled.
-
-The Rust rootfs uses a mounted-filesystem interface for pathname metadata,
-symlink reads and pathname-based directory listing. Its two backends are the replayed
-legacy namespace and the standalone authenticated volume. Create and
-delete permission checks can reuse ancestor search from the current VFS
-resolution on either backend. The worker negotiates fast stat using the
-active mount's certification capability after mount. If the capability
-or the certificate export is unavailable, stat uses the ordinary syscall.
 
 `crates/runtime-core/src/persistent_overlay.rs` prototypes a separate,
 append-only durable overlay bound to a specific base-image SHA-256 digest. It
@@ -3593,11 +3160,10 @@ Aggregate recovery and whole-process memory acceptance remain unfinished, so
 this is not yet general production persistent POSIX storage. Browser sessions use
 an OPFS `FileSystemSyncAccessHandle` in the kernel worker;
 its exclusive handle provides the single-writer lease and is closed on destroy.
-Node sessions use an absolute journal path and an exclusive SQLite transaction
-on a sibling `.lock` file. Concurrent Node sessions fail closed. Closing the
-connection or exiting the process releases the lock, and the lock file stays
-in place for future sessions. Keep journal paths private because both adapters
-assume exclusive access by Kandelo. Offsets must
+Node sessions use an absolute journal path and a sibling `.lock` directory;
+concurrent Node sessions fail closed, and a crash may require manual removal
+of a stale lock after confirming no writer remains. Journal paths must be
+private; neither adapter protects against an external writer. Offsets must
 fit JavaScript's safe-integer range. Nonpersistent boots still materialize
 source bytes. Journal-tail maps are admitted separately from namespace state;
 indexed checkpoints do not retain a location for every changed block in RAM.
@@ -3837,15 +3403,11 @@ including inherited and queued `SCM_RIGHTS` references. Last I/O-endpoint
 release discards the volatile data and frees the buffer/credit even if names
 or path-only references retain the inode. Logical pipe capacity remains
 64 KiB, and neither open buffers nor this memory quota count as filesystem
-blocks or OPFS storage. Anonymous pipes and TCP stream rings admit their
-backing before publication. Unix stream pairs start with empty rings and
-admit backing as writes need it, up to the same 64 KiB logical capacity in
-each direction. Growth preserves queued bytes and descriptor barriers, and
-read shutdown or final reader close releases the direction's backing.
-Pipe arena capacity retains I/O credits while slots are free. Arena and
-ring growth admit old and new backing together. Contiguous pair allocation
-prepares both slots before publishing either pipe, and descriptor
-reservations roll back on refusal.
+blocks or OPFS storage. Anonymous and socket stream rings use that same
+fallible I/O admission before allocation. Pipe arena capacity also retains
+I/O credits while slots are free; growth admits old and new backing together.
+Contiguous pair allocation prepares both payloads and arena capacity before
+publishing either pipe, and descriptor reservations roll back on refusal.
 Host-stdin payload/slot preparation precedes closing the original fd 0.
 Impossible descriptor limits fail before that close, and failed later
 installation releases the unclaimed pipe and its payload. Unclaimed buffers
@@ -4173,16 +3735,10 @@ arguments and existing descriptor retry authority, and asks the live compactor
 to run immediately. Both Node and browser wait for that handoff rather than
 the two-second background poll. Concurrent waiters share one compaction.
 The compactor's ordinary failure backoff does not delay a demand request.
-A host write of a whole file (`write_vfs_file`, used for example when an
-Activity installs its assets) waits the same way and then resumes at the
-chunk the overlay refused, which accepted none of that chunk's bytes
-(`rootfsWriteFileWaitingForCompaction`). Restarting from the file's start
-could never fit a file larger than the bound into one kernel entry.
 
 After successful activation, the worker retries the original operation. This
 also covers namespace mutations such as create and rename; their path bytes
-are retained while waiting, including operations sent as opaque records by
-existing binaries. Regular-file `O_NONBLOCK` does not bypass storage
+are retained while waiting. Regular-file `O_NONBLOCK` does not bypass storage
 maintenance. An actual compaction failure completes current waiters with its
 storage errno (`ENOSPC` for quota, `ENOMEM` for admission, otherwise `EIO`),
 without caching that failure for future calls. Existing logical capacity
@@ -4512,7 +4068,8 @@ status before mutating that exact child. Existing priority, ownership and
 `WNOWAIT` rules remain unchanged. Actual workload cost is still unmeasured.
 
 Clean journal reads evict old payloads before retrying admission. Verified reads
-reclaim their local chunks, then can reclaim other read-cache owners. Journal
+reclaim local chunks and inactive verification tables, then can reclaim other
+read-cache owners while keeping the current verification identity. Journal
 cache reclamation uses a nonblocking lock attempt so nested I/O cannot deadlock
 on a journal already borrowed by its caller. Persistent writes reclaim clean
 read caches at half ordinary I/O allowance before staging another chunk. These
@@ -4579,17 +4136,12 @@ A deferred file is one the image names but does not carry: a URL-backed lazy
 file, or a member of a lazy ZIP archive. The image records its real size, the
 URI its bytes live at, and the SHA-256 digest they must hash to. `stat` and
 directory listing never fetch. The first read or exec asks the host for the
-kernel to resolve the URI: it asks the host (`host_resolve_resource`), the host
-resolves it through its lazy transport (`buildRootfsResolution`) and hands
-every byte to the kernel (`kernel_resolve_data`), and reads answer `EAGAIN`
-until the kernel holds and has checked the bytes; the guest's ordinary retry
-then finishes the read. Ephemeral roots check an archive's digest before caching its whole body
-and extracted members in kernel memory, without eviction. A member moves out
-of that cache into its file when the file is materialized, so one copy of the
-member stays resident, not two. When the kernel heap cannot hold the archive,
-the extracted member or the materialized file, the read fails with `ENOMEM`;
-the kernel survives and a later read can succeed once memory is free.
-Persistent roots use the bounded positioned path below. Archives may be sealed into atomic
+bytes with `host_fetch_deferred(uri, ...)`; the host fetches the URI through
+its lazy transport (`buildRootfsLazyWiring`), answers `EAGAIN` while the fetch
+is in flight, and the guest's ordinary retry finishes the read once the bytes
+land. Ephemeral roots check an archive's digest before caching its whole body
+and extracted members in kernel memory, without eviction. Persistent roots use
+the bounded positioned path below. Archives may be sealed into atomic
 activation cohorts (`seal.rs`); the kernel verifies the cohort digests when it
 loads the image.
 
@@ -4601,47 +4153,27 @@ spools downloaded bytes into a temporary host file: an unlinked file in the
 Node session directory, or an OPFS scratch file in the browser. That cache can
 consume host storage (and browser origin quota) without reducing guest `df`
 availability. Copying the content into a guest-owned file or modifying a
-lazy file charges the resulting guest allocation normally. (The scratch
-store is the kernel's resolved-resource store, below.) Ephemeral rootfs
+lazy file charges the resulting guest allocation normally. Ephemeral rootfs
 and unlimited scratch mounts currently report nominal, constant capacity and
 free space; they do not measure live allocation or available host memory.
 
 Persistent digest-declared reads do not turn deferred descriptors into embedded
-checkpoint content. A deferred resource belongs to the kernel from its first
-byte (`runtime-core::resolved`). The host resolves the URI the image recorded
-by whatever means it has and hands the bytes over as they arrive
-(`kernel_resolve_data`, at most 64 KiB per call, a transport limit); the
-kernel writes them into its scratch store. Checking is a separate part of
-the kernel (`runtime-core::resolved::check`) that sees only how many bytes
-are stored and whether the transfer has ended. It hashes stored bytes as
-they arrive, at most 64 KiB per background step (`kernel_background_step`),
-so a large file that arrives in one burst is still hashed in bounded steps
-and never inside a transfer call or a read. The kernel asks for steps with
-`host_kernel_wake`; the host runs one step per task on the Worker's
-immediate queue, between other work, while the kernel reports more. Every
-transfer call and every step is ordinary kernel ingress: it runs on its own
-task, through the kernel entry gate and in order behind ingress already
-queued there, such as audio frames. A transfer that called the kernel
-directly would be refused whenever other ingress was queued, and its file
-would fail to read. Each
-resource keeps its own check, reset whenever its stored bytes are
-rewritten. Every other step goes to the oldest resource with work, and the
-rest go through resources in order of age, so a stream of new files cannot
-hold up an older one. A resource becomes readable once checked; a read then compares the
-recorded digest with the one its file declared, which hashes nothing, and
-copies bytes through four cached 1 MiB chunks. A mismatch refuses the bytes:
-the read fails with `EIO`, the kernel forgets them and every cached chunk,
-and the next read resolves them again with `reload` set, so the host bypasses
-its caches. Archive members are decoded from an accepted archive and are not
-hashed again, and image files are covered by the image's own block checks.
-Hashing at read time, the previous design, held the shared kernel Worker for
-150 to 400 ms per file under file-heavy browser loads, and repeated the work
-on every pass over a large tree.
+checkpoint content. The Rust verified-read cache authenticates the complete
+file in 1 MiB windows, retaining at most 8 MiB of per-chunk SHA-256 tables
+across 64 files and four 1 MiB data chunks. A cache miss authenticates fetched
+bytes against the previously authenticated chunk hash before exposing them;
+transport bytes are not assumed immutable. Evicting a file's table requires
+whole-file verification again. A file too large for one table uses a bounded
+verified-window fallback, rehashing the file for each window; that path has
+not met a throughput acceptance gate. Rejecting a shared URI clears every
+dependent verification proof so prefetch must wait for replacement transport
+bytes.
 
 Persistent archive reads do not retain a whole ZIP or decoded member. Rust
-accepts raw archive bytes by their arrival digest before interpreting their
-directory, and keeps a separate cache of four 1 MiB raw archive chunks. File
-and archive chunk caches have independent local caps. Both compete for the shared admitted
+authenticates raw archive bytes before interpreting their directory, using a
+separate verified-read cache with the same 8 MiB hash-table / 64-object and
+four 1 MiB chunk limits. File and archive caches have independent local
+caps, not a combined 12 MiB cache cap. Both compete for the shared admitted
 Rust I/O allowance; neither local cap reserves extra capacity outside it.
 Legacy resources without an expected
 digest remain unverified against an authoritative source identity.
@@ -4654,17 +4186,11 @@ end-record tail and a reusable 65,535-byte name buffer, not an archive-sized
 allocation. ZIP64, encrypted entries, and data descriptors remain unsupported.
 
 Stored members read directly through the authenticated archive source. DEFLATE
-members use incremental miniz state, a 64 KiB input buffer, a 128 KiB output
-window, and at most eight decoder checkpoints per reader, spaced by at least
-1 MiB of output. Rootfs retains at most two readers; a native unit test limits
-each reader's heap retention to less than 1 MiB, excluding allocator overhead.
-Sequential reads advance the decoder rather than restarting for every small
-request. Before decoding more, the window keeps the last 64 KiB it decoded
-(DEFLATE and zstd alike). A buffered reader that seeks reads again from its
-logical position, up to one buffer behind its last read: musl's stdio
-discards its buffer on every `fseek`, and stb_vorbis seeks between Ogg pages.
-Those reads are served from the kept bytes instead of decoding again from the
-last checkpoint (up to 1 MiB per read, or the whole member for zstd).
+members use incremental miniz state, 64 KiB input/output buffers, and at most
+eight decoder checkpoints per reader, spaced by at least 1 MiB of output.
+Rootfs retains at most two readers; a native unit test limits each reader's
+heap retention to less than 1 MiB, excluding allocator overhead. Sequential
+reads advance the decoder rather than restarting for every small request.
 On a cache miss, those two cached readers can overlap a new active reader
 before eviction. ZIP directory indexes, parsing scratch and decoder vectors
 have these separate structural limits but are not charged to the shared I/O
@@ -4689,21 +4215,25 @@ reads preserve deferred archive identity and URI/digest metadata in snapshots;
 external resources remain an offline dependency unless separately mirrored.
 Ephemeral write-copy-on-write behavior is unchanged.
 
-The kernel keeps resolved resources in one scratch store per kernel worker,
-which the host provides as plain positioned storage
-(`host_resolved_store_read`/`_write`): a private temporary file for
-persistent roots, or this worker's memory when there is no scratch file. The
-kernel lays it out. Each native URI owns one extent of its declared size,
-reserved when its first byte arrives; extents never move, so resolutions may
-arrive interleaved and no call copies bytes already stored. A retried or
-refused resolution reuses its URI's extent. Deployment aliases are resolved
-only at the host's fetch boundary and cannot share an extent. Storage reads
-and writes use at most 64 KiB per call; OPFS uses one 64 KiB nonshared bounce
-buffer because kernel destinations can be shared Wasm memory. Extents are
-reclaimed with the store, not by journal compaction. The host's transport
-applies the declared transfer bound and streams each response into the
-kernel; Node's local asset responses also stream from their files rather
-than first reading a complete asset into a buffer.
+Persistent roots stage deferred transport in one private temporary byte file
+per kernel worker instead of retaining completed resources as JavaScript
+arrays. `DeferredByteSpool` serializes downloads, applies the native declared
+transfer bound, and streams each response into positioned storage. Native URIs
+remain the staging identities; deployment aliases are
+resolved only at the fetch boundary and cannot share writable staging extents.
+Storage reads and writes use at most 64 KiB per storage call; OPFS uses one
+64 KiB nonshared
+bounce buffer because kernel destinations can be shared Wasm memory. Retrying
+or rejecting a URI reuses its extent rather than appending another complete
+copy. Extents grow from received bytes, not the declared maximum, so a short
+response cannot reserve a resource-sized hole before the next download. A
+growing retry can relocate its prefix with at most 64 KiB of copy scratch;
+other URI extents remain unchanged. Retired extents are reclaimed with the
+temporary store, not by journal compaction. Only completed transfers become
+readable. Rust still verifies lengths,
+whole-file digests, and authenticated chunk reads; staging is not a second
+filesystem or content authority. Node's local asset responses also stream from
+their files rather than first reading a complete asset into a buffer.
 
 Node unlinks the private temporary file immediately after opening it, so its
 descriptor owns the bytes until close or process death. This requires no-follow
@@ -4808,11 +4338,11 @@ work. The new `rootfs::load_persistent_image` path mounts its logical VFSI
 payload and keeps the bounded verified cache for later file reads and image
 export. The source browser composer produces this envelope; the frozen
 WordPress checkpoint has not yet been rebuilt with it.
-Data and index pages are checked with CRC32C for accidental corruption. The
-header records that policy in its canonical identity. Images that recorded
-the retired, opt-in SHA-256 policy are refused with `EOPNOTSUPP`. Both readers
-retain one source and use bounded, I/O-admitted data/index caches whose
-budgets are independent of image size. The core writer owns one target, which may itself be an
+Creation explicitly selects CRC32C accidental-corruption checking or SHA-256
+content binding; that choice is recorded in the canonical header identity,
+not selected again at open. Both readers retain one source and use bounded,
+I/O-admitted data/index caches whose budgets are independent of image size
+and checking policy. The core writer owns one target, which may itself be an
 exclusive borrow, and returns an identity after flush. The positioned image
 module adds bounded stored-byte readback before releasing that identity to
 its host caller; crash-safe generation publication remains a separate step.
@@ -4826,12 +4356,14 @@ trees, checks stored payload blocks in bounded steps, and refuses a nested
 writer operation before retaining any new target. The host retains the
 exclusive physical handle through completion or cancellation. Ordinary VFSI
 composition remains available and the default image module still has zero
-imports. `KandeloImageFs.createPositioned` and its
+imports. `KandeloImageFs.createPositioned` and its explicit-policy
 `writePersistentImageTo`/`exportPersistentImageTo` methods expose this writer
 to both Node file and browser OPFS adapters, with separate write/readback
 progress. `createFromPositionedImage` can mount its output with an expected
 identity and bounded Rust caches. The source browser composer and checkpoint
-flow now publish these images through version 6 manifests. Header inspection in the
+flow now publish these images through version 6 manifests. New computers
+default to CRC32C, with SHA-256 available as an explicit creation option;
+reopen and checkpoint retain the recorded choice. Header inspection in the
 Rust module admits a saved base using a bounded ordinary prefix supplied by
 the host, without another OPFS sync handle or a payload scan. The frozen
 WordPress demo has not yet been rebuilt with this integration.
@@ -5030,9 +4562,9 @@ deferred descriptions through reboot and checkpoint. Host transport and
 closed-asset buffers are not covered by that kernel ceiling.
 
 If native length or digest validation rejects a deferred body, the read fails
-with `EIO` without materializing it. The kernel forgets those bytes and tells
-the host (`host_resolution_rejected`), which changes the download's progress
-from complete to error and emits a `vfs-integrity` host diagnostic (also visible on the console). This
+with `EIO` without materializing it. `host_discard_deferred` evicts that
+transport body, changes its download progress from complete to error, and
+emits a `vfs-integrity` host diagnostic (also visible on the console). This
 remains visible even if the guest library handles `EIO` by omitting a font
 or other data. No automatic retry follows an integrity failure. A later
 explicit read requests `cache: "reload"`; the browser service worker evicts
@@ -5063,38 +4595,9 @@ count and SHA-256 before boot.
 The host stages and reads kernel-owned files only through kernel exports
 (`kernel_rootfs_read_file`, `kernel_rootfs_write_file`,
 `kernel_rootfs_stat_mode`, `kernel_rootfs_unlink_file`,
-`kernel_rootfs_mkdir_parents`, `kernel_rootfs_rename_file`). Writes, unlink and the browser's TLS root
+`kernel_rootfs_mkdir_parents`). Writes, unlink and the browser's TLS root
 certificate use these methods. Worker inspection uses
 the namespace methods below, including foreign mounts and cross-mount links.
-
-`CentralizedKernelWorker.rootfsRenameFile` publishes a staged entry with the
-existing tmpfs/rootfs rename operation, preserving open readers on the old
-inode and the native FIFO/Unix-socket registration policy. It accepts canonical
-absolute paths through two checked kernel scratch spans and does not borrow a
-guest process identity. Cross-authority moves fail with `EXDEV`; a kernel
-without the optional export fails with `ENOSYS`. Callers stage a complete file
-before renaming it: `rootfsWriteFile` truncates in place and is not itself an
-atomic publication primitive. Both hosts share this worker implementation.
-
-`ConnectedNamesFile` publishes `/run/kandelo/hosts-connected` in the dedicated
-kernel worker on both hosts. The native `/run` layout supplies its root-owned
-0755 parent even for image-less boots. The publisher checks directory ownership
-and modes, writes a complete 0644 staging file, then uses atomic rename. It
-does not edit `/etc/hosts`. Its source is the network owner's complete name,
-address and alias table, including real fallback virtual networks; Internet
-lookup results and UI snapshots are not membership sources. Departures remove
-only names still owned by the departing address. A machine ID cannot be reused
-until its previous attachment is retired.
-
-Initial publication precedes worker readiness; network-control replies await
-publication too. Membership changes schedule publication outside network
-callbacks, coalescing intermediate directory updates. Disposal revokes queued
-and staged generations before network/kernel retirement. Publication or staging
-cleanup errors produce host diagnostics and reject readiness/control replies;
-they do not count an older complete file as current. Failed publication retains
-the last complete file and attempts to remove the staging name. Interface tests
-exercise these rules but do not establish four-host guest DNS behavior. The
-libc resolver has not yet been changed to consume this file.
 
 For resizable persistent browsers, host-managed TLS provisioning runs after
 journal selection, recovery and any boot-time compaction, but before the worker
@@ -5165,19 +4668,6 @@ to Node foreign mounts are not reported, and an inode modified through a
 hard-link name is not reported under every alias. See [WebMCP](webmcp.md)
 for the consumer-facing contract.
 
-Guest processes can subscribe through the optional `vfs-events` kernel feature.
-An open description for `/dev/kandelo/fs-events` binds to a readable rootfs or
-tmpfs descriptor. Mutations queue rename and change records with raw basenames
-for immediate directory children. Duplicated watcher descriptors share the
-queue until the last reference closes. A full queue reports overflow, so a
-consumer can rescan. Watches on the same directory share a bounded index
-of child inodes and names. Resident directories rebuild their index after a
-namespace change. Positioned directories build their index on the first
-write and update it as names are committed. The shared index budget is
-2 MiB. If a directory exceeds the budget, the kernel enumerates its names
-directly. The last watch releases its index. See
-[guest VFS events](posix-status.md) for the record format.
-
 ### Inspection of the live filesystem
 
 Both host workers answer `read_vfs_file`, `read_vfs_dir` and
@@ -5237,10 +4727,10 @@ Lazy progress events identify the resolved transport URL on both hosts,
 including deployment mappings and relative URL bases. Their stable transfer
 ID retains the image URI; neither progress nor URL mapping mutates the image.
 
-When native length or digest validation rejects a completed download, the
-kernel forgets only those bytes. The failed read returns `EIO` without
-changing the inode or automatically fetching again; a later explicit read
-resolves a fresh response, bypassing host caches. Stream progress remains
+When native length or digest validation rejects a completed download,
+`host_discard_deferred` evicts only those transport bytes. The failed read
+returns `EIO` without changing the inode or automatically fetching again;
+a later explicit read can fetch a fresh response. Stream progress remains
 a host transfer observation, independent of native materialization.
 
 ### Default mount layout
@@ -5271,7 +4761,7 @@ at boot, so an image without one has none. See "Filesystem" in
 
 Homes (`/home/maker` and `/root`), `/srv`, `/var/log` and `/var/tmp` belong to the root filesystem,
 not to scratch mounts. Their initial directories, owners and permissions come
-from the image (`rootfs.kandelo-manifest` for the canonical rootfs). Their contents use the
+from the image (`MANIFEST` for the canonical rootfs). Their contents use the
 same bounded caches and journal as other rootfs files on a resizable persistent
 computer; a memory-only computer still loses its rootfs changes at shutdown.
 These directories inherit rootfs mount flags, not the scratch mounts' `nosuid`.
@@ -5300,7 +4790,7 @@ walk from.
 
 `/etc/passwd`, `/etc/group`, `/etc/hosts`, `/etc/nsswitch.conf`,
 `/etc/resolv.conf`, and static OpenSSL policy/trust files under `/etc/ssl` are
-real files inside `host/wasm/rootfs.kandelo-disk`, served through `/`. Any program
+real files inside `host/wasm/rootfs.vfs.zst`, served through `/`. Any program
 that calls `getpwnam`, `gethostbyname`, `getservbyname`, or OpenSSL's default
 configuration/trust lookup reads the same image bytes that `cat` would. The
 kernel synthesizes `/etc/mtab` because it reports live mount state; it does
@@ -5355,10 +4845,10 @@ images may omit the field.
 `NodeKernelHost` accepts
 `rootfsImage: "default" | ArrayBuffer | Uint8Array | undefined`. With
 `"default"` (the path used by the vitest suite), the host first resolves
-`programs/rootfs.kandelo-disk` through the binary resolver's selected architecture
+`programs/rootfs.vfs.zst` through the binary resolver's selected architecture
 and provenance policy. Only a missing registered artifact permits fallback
-to the standalone `rootfs.kandelo-disk` alias, which can resolve to
-`host/wasm/rootfs.kandelo-disk`. A present artifact rejected by policy, or an I/O
+to the standalone `rootfs.vfs.zst` alias, which can resolve to
+`host/wasm/rootfs.vfs.zst`. A present artifact rejected by policy, or an I/O
 failure, is not permission to boot a stale alias. Whatever the caller supplies,
 the host zstd-decodes
 it (`maybeDecompressImage`, `host/src/vfs/vfs-image-transport.ts`, which bounds
@@ -5410,7 +4900,7 @@ their separate result categories.
 ### Browser host
 
 `BrowserKernel.boot({ vfsImage, ... })` and `initFromImage` take a VFS image
-(per-demo `.kandelo-disk`, typically built on top of the canonical rootfs as a base
+(per-demo `.vfs.zst`, typically built on top of the canonical rootfs as a base
 layer). The main thread zstd-decodes it and transfers the bytes to the kernel
 worker, which hands them to the kernel; the main thread holds no filesystem.
 Once the kernel exists and before any guest process launches, browser
@@ -5459,7 +4949,7 @@ memory.
 A builder creates a tree (`KandeloImageFs.create()`), writes files,
 directories, symlinks and ownership into it, registers lazy files and lazy
 archives with their URIs and digests, and calls `saveImage()`, which returns
-a VFSI container the image builder wraps in one zstd frame for `.kandelo-disk`
+a VFSI container the image builder wraps in one zstd frame for `.vfs.zst`
 artifacts. `KandeloImageFs.load(image)` reads an image back for derivation.
 Publication checks run beside the writer (`crates/runtime-core/src/image_policy.rs`):
 an image must keep the runtime headroom its product profile declares, record
@@ -5498,19 +4988,6 @@ recreated on the next boot. Deferred files that were never read stay deferred
 after export, with their URIs and digests. Callers must await the export
 before destroying the host.
 
-`NodeKernelHost.exportBootableImage(path)` and
-`BrowserKernel.exportBootableImage(file)` take a live snapshot of the
-published root filesystem. The existing serialized kernel entry keeps guest
-syscalls pending while the exporter writes its plan and file contents to local
-staging storage. Writable shared mappings contribute the changes already
-published to the filesystem. Read-back verification yields to the worker
-event loop after staging so guest syscalls can resume. The same portable writer
-reads KIFS v3 namespaces and produces an ordinary VFSI boot image. It resolves
-deferred file and archive URLs through the source machine's transport mapping
-without fetching their bodies, and writes those absolute addresses with their
-original integrity metadata. An export fails if a remaining lazy reference
-has no portable HTTP or HTTPS address.
-
 The file-export methods use a separately named synchronous borrowed-chunk
 path on both hosts. One ordinary host destination is allocated after entry
 admission and reused for the stream. Only `kernel-scratch.ts` can create its
@@ -5548,17 +5025,17 @@ from the canonical rootfs (`images/vfs/lib/rootfs-etc-overlay.ts`).
 
 | Demo | VFS Image | Build Script | Boot pattern |
 |------|-----------|-------------|--------------|
-| Perl | `perl.kandelo-disk` | `build-perl-vfs-image.sh` | `kernel.boot` → `perl` |
-| PHP | `php.kandelo-disk` | `build-php-vfs-image.sh` | `kernel.boot` → `php` |
-| Ruby | `ruby.kandelo-disk` | `build-ruby-vfs-image.sh` | `kernel.boot` → `ruby` |
-| nginx | `nginx-vfs.kandelo-disk` | `build-nginx-vfs-image.sh` | `kernel.boot` → dinit → nginx |
-| nginx-php | `nginx-php-vfs.kandelo-disk` | `build-nginx-php-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx |
-| Redis | `redis.kandelo-disk` | `build-redis-vfs-image.sh` | `kernel.boot` → dinit → redis-server |
-| MariaDB | `mariadb.kandelo-disk` | `build-mariadb-vfs-image.sh` | `kernel.boot` → dinit → mariadb-bootstrap → mariadbd |
-| WordPress | `wordpress.kandelo-disk` | `build-wp-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx (SQLite WP) |
-| LAMP | `lamp.kandelo-disk` | `build-lamp-vfs-image.sh` | `kernel.boot` → dinit → mariadb + php-fpm + nginx |
-| MariaDB test | `mariadb-test.kandelo-disk` | `build-mariadb-test-vfs-image.sh` | `kernel.boot` → dinit → mariadb; mysqltest via `kernel.spawn` |
-| Shell | `shell.kandelo-disk` | resolver-owned `packages/registry/shell/build-shell.sh` from the reviewed package closure | `kernel.spawnFromVfs` → image-owned Bash |
+| Perl | `perl.vfs.zst` | `build-perl-vfs-image.sh` | `kernel.boot` → `perl` |
+| PHP | `php.vfs.zst` | `build-php-vfs-image.sh` | `kernel.boot` → `php` |
+| Ruby | `ruby.vfs.zst` | `build-ruby-vfs-image.sh` | `kernel.boot` → `ruby` |
+| nginx | `nginx-vfs.vfs.zst` | `build-nginx-vfs-image.sh` | `kernel.boot` → dinit → nginx |
+| nginx-php | `nginx-php-vfs.vfs.zst` | `build-nginx-php-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx |
+| Redis | `redis.vfs.zst` | `build-redis-vfs-image.sh` | `kernel.boot` → dinit → redis-server |
+| MariaDB | `mariadb.vfs.zst` | `build-mariadb-vfs-image.sh` | `kernel.boot` → dinit → mariadb-bootstrap → mariadbd |
+| WordPress | `wordpress.vfs.zst` | `build-wp-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx (SQLite WP) |
+| LAMP | `lamp.vfs.zst` | `build-lamp-vfs-image.sh` | `kernel.boot` → dinit → mariadb + php-fpm + nginx |
+| MariaDB test | `mariadb-test.vfs.zst` | `build-mariadb-test-vfs-image.sh` | `kernel.boot` → dinit → mariadb; mysqltest via `kernel.spawn` |
+| Shell | `shell.vfs.zst` | resolver-owned `packages/registry/shell/build-shell.sh` from the reviewed package closure | `kernel.spawnFromVfs` → image-owned Bash |
 
 Build scripts are in `images/vfs/scripts/` and share common helpers
 (`vfs-image-helpers.ts` for write primitives and publication checks,
@@ -5568,9 +5045,9 @@ images: they write transient runtime configuration into a private copy of the
 image, give it to `NodeKernelHost`, and start `/sbin/dinit` with
 `spawnFromVfs()`.
 
-**Binary format.** A `.kandelo-disk` file carries a VFSI container
-(`crates/runtime-core/src/vfsi_container.rs`) as raw bytes or wrapped in zstd.
-Readers detect compression from the file header. The decoded layout is:
+**Binary format.** A `.vfs.zst` file is one zstd frame around a VFSI
+container (`crates/runtime-core/src/vfsi_container.rs`). Raw `.vfs` files
+carry the same container without compression. Decompressed:
 
 ```
 Offset   Size   Field
@@ -5861,11 +5338,10 @@ WebRTC or proxy-based external transports should attach as additional `NetworkIO
 star segment: one `10.89.0.0/24` link whose hosting computer is `10.89.0.1` and
 forwards every packet between the computers that join it. A session starts and
 ends while machines run. Each kernel worker installs a `SessionNetwork` for the
-machine's whole life. It handles host TCP services and routes traffic to the
-session or the configured fallback backend.
-`RemoteSegmentRuntime` attaches and detaches segments through worker messages.
-Hosting assigns `10.89.0.1`. Joining waits for the host's directory to assign
-the next free address. Wildcard UDP
+machine's whole life; without a session it behaves exactly like the backend it
+wraps (or like an absent network), and `RemoteSegmentRuntime` attaches and
+detaches segments through worker messages. Hosting assigns `10.89.0.1`; joining
+waits for the host's directory to assign the next free address. Wildcard UDP
 sockets and TCP listeners opened before a session are replayed into it, so a
 program that was already listening hears the session. Leaving removes the
 address, resets streams that used it, and keeps wildcard sockets for the next
@@ -5876,54 +5352,6 @@ Both `NodeKernelHost` and `BrowserKernel` expose `hostRemoteNetwork`,
 kernel workers. Address ownership, forwarding, bindings and error decisions stay
 in the worker. Paired Node MessagePorts exercise the same segment. Node has no
 built-in WebRTC implementation; the RTC adapter is a browser transport boundary.
-
-A **host TCP service** lets an embedder accept its machine's guest TCP
-connections on an IPv4 address and port, like QEMU user networking's
-`guestfwd`. The embedder registers it with
-`BrowserKernel.serveHostTcp(address, port, onConnection)` or the matching
-`NodeKernelHost` method. The callback receives each connection as a
-`ReadableStream` and a `WritableStream`. Closing the writable stream
-half-closes the connection. Calling `connection.abort()` resets it.
-Each connection's `peer` reports the guest process ID and effective user
-and group IDs at `connect()` time. The kernel supplies those values in the
-service's private opening message. Closing the service unregisters it and
-resets its open connections.
-
-`SessionNetwork` routes connects to registered endpoints before the session
-and the internet backend. Services are private to the registering machine
-and stay outside the session's routing and listener directory. TCP connects
-to `192.0.2.1` (TEST-NET-1) return `ECONNREFUSED` unless a service is
-registered for the destination port. The guest end of a service connection
-uses `192.0.2.2`. Registration rejects wildcard, loopback, multicast and
-broadcast addresses, addresses in the session subnet, and duplicate endpoints.
-
-The host runtime uses two services of its own on `192.0.2.1`: linux-run
-(ports 7022 and 7023, [docs/linux-run.md](linux-run.md)) and, on Node only,
-SDK tool delegation (port 7024). Delegation lets the guest SDK driver ask the
-host to run a compile, link, archive or symbol-listing command natively. The
-guest process stays the tool's process, and its pid, standard streams,
-signals and exit status are the guest's. For each connection the service
-starts the native driver's supervisor (`kandelo-cc delegate`) and passes
-the connection's bytes through without reading them. The supervisor
-decides everything the guest sees: whether the operator listed the
-program, whether every guest path maps onto a host-backed mount, the
-tool's output and its exit status. It runs the tool in an operating system
-sandbox (`sandbox-exec` on macOS, Landlock on Linux) that confines it to
-the mounts, the SDK copy and the native toolchain, and refuses every run
-where it cannot. A refusal, or no service at all, runs the tool in the
-guest. The protocol and the policy live in the Rust driver
-(`crates/kandelo-cc/src/delegate/`). The service supplies only what the
-host owns: the connection, a native copy of the guest SDK, the operator's
-configuration, and killing native processes when the machine goes away. See
-[Running SDK tools natively](sdk-guide.md#running-sdk-tools-natively).
-
-Both ends use `RemoteTcpEngine` over a MessagePort bounded by
-`SegmentPortBridge`, sharing the session's rules for flow control, half-close
-and reset. The kernel decides readiness from the engine's reported state.
-`host/test/host-tcp-service.test.ts` covers stream behavior, session isolation
-and a Node guest's blocking connect, `poll` and half-close.
-`apps/browser-demos/test/host-tcp-service.spec.ts` runs the guest probe through
-the browser host.
 
 The browser adapter carries raw unreliable UDP frames and reliable directory
 messages through bounded port bridges. Each direction admits at most 128 frames
@@ -6080,16 +5508,7 @@ The session KMS pointer adapter sends each complete evdev frame through the
 existing Node/browser batch transport: position records and their `SYN_REPORT`
 first, then changed buttons and their own `SYN_REPORT`. The worker preserves
 record order and schedules blocked-reader wake work after each complete frame.
-The worker and transport retain repeated updates; they neither coalesce motion
-nor drop frames. The kernel's event producer (`push_event`) then applies the
-filter of Linux's input core: an `ABS_X`/`ABS_Y` value equal to the axis's
-current one is ignored (`input_handle_abs_event`), and a `SYN_REPORT` closing a
-frame with no other event is not delivered (`input_event_dispose` flushes only
-when `num_vals >= 2`). A pointer that has not moved therefore reports nothing,
-as on Linux. Firefox fires a `pointermove` at an unchanged position after a
-pointer-lock release; before this filter it reached Sway as motion, and in the
-SFWBar spec the next typed text landed in the window under the stationary
-cursor instead of the newly opened one.
+Repeated updates are retained; there is no motion coalescing or frame dropping.
 Adapters without the optional batch method send the same records individually.
 
 SDL2's direct evdev backend merges pending keyboard and pointer records by
@@ -6389,63 +5808,36 @@ Audio model.
                  |
           OSS /dev/dsp frontend
                  |
-   Kandelo PCM core: one voice per open
-   format + geometry + volume + position
+        Kandelo PCM stream core
+   format + geometry + monotonic cursors
                  |
-     Rust mixer: convert, sum, clip
-                 |
-   48 kHz stereo S16 device stream in the
        shared bounded PCM transport
           /                    \
  Browser AudioWorklet      Node clocked sink
 ```
 
-Every `open()` of `/dev/dsp` gets its own virtual channel (a *voice*,
-`crates/runtime-core/src/audio/mixer.rs`), as FreeBSD's vchans do. A voice
-owns its requested and actual format, sample rate and channel count; fragment
-geometry and a bounded ring of exactly that capacity in its own format;
-played position; started, stopped and draining state;
-reset generation; underrun count; and its write/drain waiters. To its program
-it behaves like an exclusive device. The OSS frontend translates fixed-width
-`soundcard.h` arguments into that model. No Web Audio concept appears in the
-guest ABI.
+The PCM core owns requested and actual format, sample rate and channel count;
+fragment geometry; 64-bit monotonic producer, consumer, and discard positions;
+started, stopped, and draining state; reset generation; underrun count; and
+write/drain waiters. The OSS frontend translates fixed-width `soundcard.h`
+arguments into that model. No Web Audio concept appears in the guest ABI.
+Configuration fields are published under a configuring flag and become visible
+as one generation. Finishing a drain also advances the generation, so host
+resamplers reset their phase before the next logical playback stream.
 
-Ownership belongs to the open file description (OFD): `dup()` and descriptors
-inherited through `fork()` share one voice, and a surviving non-`CLOEXEC`
-descriptor keeps it across `exec`. A distinct `open()` gets a distinct voice.
-At most 16 voices exist (FreeBSD's default `hw.snd.maxautovchans`); the next
-`open()` returns `EBUSY`. There is no capture stream or routing policy.
-
-The Rust mixer converts each voice to one fixed **device stream** (48 kHz,
-stereo, signed 16-bit) with linear interpolation in 32.32 fixed point, sums
-in 32 bits and saturates. A 48 kHz stereo
-S16 voice passes through bit for bit. The device stream is the only thing the
-transport carries, so hosts stay transports and the same Rust runs on Node,
-the browser and Wasmtime. Its configuration is published, under a configuring
-flag as one generation, only when the device goes from closed to open; it
-never changes while anything plays.
-
-The mix commits eagerly up to the shortest horizon among running voices, so
-every committed frame holds real data from every running voice and a lone
-voice keeps the latency and stall tolerance it had with an exclusive device.
-The audio clock also advances the mix: each reconcile keeps at least 256
-frames (5.33 ms) mixed ahead, and a clock that takes more (Node's paced sink,
-the legacy pull) first mixes what it takes. A running voice with nothing
-queued when the floor reaches it plays silence for its gap and records one
-underrun episode; the others keep playing, and while it underruns it no
-longer bounds the eager mix. Nothing is mixed past the last frame any voice
-has, so an idle device underruns truthfully. A voice opened mid-playback
-starts where the already-mixed audio ends. See
-[the design record](superpowers/specs/2026-12-04-oss-virtual-channels-design.md).
+There is one physical/default playback device and, initially, one exclusive
+stream. Ownership belongs to the open file description (OFD): `dup()` and
+descriptors inherited through `fork()` share the stream, while a distinct
+`open()` returns `EBUSY`. A surviving non-`CLOEXEC` descriptor keeps the same
+stream across `exec`. There is no kernel mixer, routing policy, capture stream,
+or concatenation of data from unrelated writers.
 
 The transport reserves one 64 KiB PCM ring plus a 128-byte fixed-width control
-header in the kernel's shared Wasm memory: 65,664 bytes total. Each voice's
-queue is latency-sized: four 1024-byte fragments (4096 bytes) by default, and
-`SETFRAGMENT` may select another geometry up to 64 KiB. At the default 48 kHz,
-stereo S16 configuration, 4096 bytes are about 21.3 ms of queued audio. A
-voice's delay and free space count its mixed-but-unplayed frames, so mixing
-ahead never deepens a program's buffer. Node's sink receives a descriptor for
-this same memory. Browser presentation
+header in the kernel's shared Wasm memory: 65,664 bytes total. The active queue is latency-sized:
+four 1024-byte fragments (4096 bytes) by default, and `SETFRAGMENT` may select
+another geometry up to the 64 KiB physical bound. At the default 48 kHz,
+stereo S16 configuration, 4096 bytes are about 21.3 ms of queued audio. The
+Node's sink receives a descriptor for this same memory. Browser presentation
 uses an independent bounded mirror with the same absolute cursors and queue
 capacity, as described below. Browser-engine Float32 render buffers are
 transient.
@@ -6468,16 +5860,13 @@ monotonic cursors and wakes writers, poll waiters, and drain waiters. Running
 out of queued frames is an underrun and produces silence; it does not move the
 producer or overwrite old frames.
 
-An explicit final `close()` drains that voice to the audio clock; other voices
-keep playing. `SNDCTL_DSP_RESET` is the explicit discard operation for an
-application that does not want to drain; mixed frames are discarded from the
-device queue only when no other voice has audio there. Exit, `CLOEXEC`, and
-forced teardown cannot keep a syscall alive, so a queued tail becomes an
-orphan: it keeps playing, but it never holds the device. Once the whole tail
-is mixed into the device ring the voice is released, even while the audio
-clock is stopped (a page whose audio never started), and when all voices are
-taken the oldest orphan gives up its unmixed bytes before an `open()` fails.
-Caught signals interrupt a blocked write, `SYNC`, or
+An explicit final `close()` drains to the audio clock before releasing the
+exclusive device. `SNDCTL_DSP_RESET` is the explicit discard operation for an
+application that does not want to drain. Exit, `CLOEXEC`, and forced teardown
+cannot keep a syscall alive, so a queued tail becomes an orphan drain: the
+device remains exclusive until the host consumes that tail, then releases
+automatically. This prevents a final buffer from being truncated or joined to
+the next opener's stream. Caught signals interrupt a blocked write, `SYNC`, or
 explicit final close through the ordinary `EINTR` path. `SA_RESTART` restarts
 write and `SYNC`; an interrupted close leaves the descriptor valid for an
 explicit caller retry.
@@ -6554,33 +5943,15 @@ reproducible worklet hang class, not proof of the cause of an application
 checkpoint's missing acknowledgement.
 Node uses the same cursor and wakeup contract with a wall-clock-paced null sink
 for headless execution, so callbacks cannot run at CPU speed. Its running tick
-follows the device stream's 256-frame period, preserves fractional-frame drift,
-and falls back to 10 ms polling while idle. Each clock update first lets the
-mixer supply the frames it is about to take, then consumes; it does not mix
-again until the next update, so the sink reads exactly the consumed bytes for
-its optional observer after the update returns.
-
-`SYNC` and explicit close complete only when the voice's converter has emitted
-every frame it took (with a non-48 kHz stream it holds one input frame for
-interpolation) and the clock has played them. A running stream that simply
-stops writing plays out that held frame once the clock's floor reaches the
-end of its data, so its `GETODELAY` reaches zero. A write that arrives while
-the frame is still held continues from it. The held frame is mixed only while
-the device still has audio queued ahead of the clock, so it directly follows
-the audio before it. If the device has already run dry, for example because
-the kernel was busy past the queued audio, the mixer drops the frame and
-counts it as played. Mixed on its own after silence, one frame would be a
-click, and the AudioWorklet would count the silence after it as a second
-underrun. Free space counts the held frame as consumed, so a program that
-waits for its whole buffer to be free before writing again still makes
-progress.
+follows the negotiated fragment duration, preserves fractional-frame drift,
+and falls back to 10 ms polling while idle.
 
 A permanent sink failure is distinct from recoverable browser suspension. The
 host latches a shared fatal flag and wakes the kernel: writes and drains fail
 with `EIO`, polling reports `POLLERR`, and final close discards the unplayable
-tail, releases the voice, and returns `EIO`. If the failure arrives after an
+tail, releases ownership, and returns `EIO`. If the failure arrives after an
 implicit close has orphaned a tail, reconciliation discards that unplayable
-tail and releases the voice; no descriptor remains to receive `EIO`. A
+tail and releases ownership; no descriptor remains to receive `EIO`. A
 suspended or interrupted `AudioContext` does not set that flag; it stops the
 consumer clock and applies normal queue backpressure until resume.
 
@@ -6637,24 +6008,20 @@ throughput or performance claim.
 
 ## DRM/KMS (`/dev/dri/card0`, `/dev/dri/renderD128`)
 
-Every machine is a kgpu display machine. GL, EGL and GPU buffers are
-served by the Rust GPU driver through kgpu
-([Kernel GPU execution](#kernel-gpu-execution-kgpu)): the SDK sysroot's
-`libEGL.a` and `libGLESv2.a` are that driver, a kernel-owned GPU worker
-runs its command streams, and the same worker presents the KMS display.
-This section covers the DRM and KMS device itself. The old GL stack's
-requests (`GLIO_*`, `WPK_BIND_FOREIGN_TEXTURE`, `WPK_IMPORT_IMAGE`,
-`WPK_EXPORT_IMAGE`, `WPK_IMPORT_PLANAR_IMAGE` and `WPK_EXPORT_FENCE`)
-stay in the frozen ABI-56 record, so the program digest did not move.
-The kernel answers each with `ENODEV` and one kernel log line per process
-(`dri::old_gl`), because the Rust GPU switch removed everything that
-served them.
+Graphics execution currently remains synchronous on the kernel worker.
+The maintainer's revised D-54 requires guest-local GL authority (Stage B),
+Rust asynchronous scheduling and fences (C1), executor separation (C2), and
+a dedicated GPU worker (C3) in the current baseline. These are planned
+changes, not the architecture implemented here. Each stage must preserve
+kernel ownership, ordering, mapped-buffer publication and Node/browser
+parity. See the [current shipping targets](graphics/compatibility-v1.md#current-shipping-priority-2026-11-03)
+and [migration plan](future-improvements.md#move-gl-authority-into-the-guest-library-and-the-rust-kernel-current-iteration).
 
 Kernel BO references, not the host mapping inventory, own DRI pixel
 backing. Unmapped PRIME imports and selected cursors retain storage after
 the allocator exits. Normal OFD close and process removal share the same
 DRI release collector: kernel references retire synchronously, then the
-owning adapter drains final BO, framebuffer and master notifications.
+owning adapter drains final BO, framebuffer, GL, and master notifications.
 Failed spawn rollback drains those effects too. GEM names and their allocator belong to the DRM open description: dup,
 fork, vfork and spawn aliases share one namespace. Each entry owns one BO
 reference; final namespace close releases its remaining entries. Fork
@@ -6665,36 +6032,84 @@ PRIME reimport returns an existing live handle on the same DRM file.
 KMS master, cursor and event inheritance still have separate gaps; see
 [graphics compatibility v1](graphics/compatibility-v1.md).
 
-Only memory-group processes map BOs. Every machine is a kgpu display
-machine, whose GPU worker scans a CPU BO out of memory-group storage, the
-only storage it can reach, so the kernel refuses an ordinary process's dumb
-buffer and BO mapping (`refuse_ordinary_dumb`). A grouped mapping aliases
-the BO's kernel-owned group object, so every process that maps a BO sees
-the same bytes without a publication step. The host keeps no BO record at
-all: no copy of its bytes and no mapping metadata, because the GPU worker
-reads and writes the group object itself and the kernel owns every
-mapping and reference. Applications must synchronize overlapping writers,
-as with any shared mapping.
+The worker's DRI registry merges changed byte runs relative to a private
+snapshot of each mapping. It uses the same merge primitive as anonymous
+`MAP_SHARED` publication. Allocator and importer writes both publish at
+mapping, readiness, successful receive/child-wait completion, texture
+submission, and cursor/scanout presentation boundaries; unchanged readers do not
+overwrite newer bytes. A readiness wake is insufficient when a producer
+stores pixels and sends another commit while the consumer is draining its
+socket. Successful `read`, `readv`, `recvfrom` and `recvmsg` completions
+therefore refresh live imported BO mappings after their output writes land
+and before the guest resumes. Successful `wait4` and `waitid` completions
+refresh after status/siginfo and shared-map materialization too: child exit
+can publish BO bytes while leaving the parent's independent view stale.
+Both ordinary/frozen retries and kernel-decided parked waits refresh before
+completion publication. `waitid` succeeds with zero; a successful WNOHANG
+zero may refresh without claiming a child event. Failed waits preserve their
+errno and pending readers. EOF, failed receives and unrelated calls do not
+perform this scan; a process without mapped imports does not copy BOs.
+Refreshing a reader also refreshes its snapshot. A pending reader remains eligible for
+refresh after the last writer unmaps, exits, or replaces its address space.
+Publication scans retain the independent baseline without copying it when
+no changed runs are found. A changed publication advances only its copied
+runs, using the exact bytes that reached canonical storage, and marks
+readers pending. It never rereads the live producer to advance that
+baseline: stores made during the scan must remain detectable at the next
+publication, including stores to an earlier byte the scan already passed.
+Each reader records the canonical revision it has imported. A current
+reader needs no copy; a stale reader imports only changed byte runs and
+advances its baseline from canonical bytes, so a concurrent guest store
+remains detectable. Unrestricted mutable `pixelView` access permanently
+disables that revision shortcut for the BO. Internal read-only consumers
+borrow `readPixelView`; device writes use `publishDevicePixels`.
 
-A BO is retired only when its final kernel reference goes; that release
-reaches no host (a kgpu BO's reaches the kgpu device). Partial DRI `munmap` trims or splits that ownership instead of revoking the whole
+A mapping comparison can be reused only when the existing process mutation
+epoch proves every thread is parked and no vfork alias can write. The proof
+is checked against the original mapped memory, before and after the scan;
+unknown or running address spaces always scan. Host imports invalidate the
+same epoch. A prefix comparison proves only that prefix.
+
+Large mappings with authenticated constructor metadata use the existing
+read-only Wasm comparator on 64 KiB blocks. Each mapping owns an independent,
+nonshared baseline memory whose initial and maximum sizes both equal the
+rounded allocation. Instances and exports exist only during a synchronous
+borrow of the original process memory. Dirty blocks still use exact
+changed-byte publication; small mappings, unavailable native capabilities,
+and JavaScriptCore hosts (WebKit and Bun) use the JavaScript comparison with
+owned-array baselines. Fixed Wasm baselines spend additional reservation
+capacity on JavaScriptCore; optional comparison bookkeeping must not reduce
+the capacity available to guest processes. Splits allocate independent baselines, and
+retirement releases them with their mappings. No guest memory is sent to a
+persistent browser realm, and no ABI or memory-budget ceiling changes.
+This remains boundary synchronization, not live aliasing between Wasm memories. A snapshot is bounded by the
+mapping length and BO size and retired with its mapping; backing is retired
+only by the kernel's final-reference destroy notification. Partial DRI
+`munmap` trims or splits that ownership instead of revoking the whole
 mapping. Each surviving fragment retains its canonical BO byte offset and
-one kernel reference. A replaced hole no longer belongs to the mapping.
+one kernel reference; fork registers those offsets before priming the
+child's memory. A replaced hole no longer participates in device coherence.
 Split metadata and additional references are acquired before destructive
-cleanup, so reference overflow leaves the mappings unchanged. All guest
-mappings stay inside disposable workers.
+cleanup, so reference overflow leaves the mappings unchanged. Pending
+reader refresh survives alias retirement, including publications made by
+that retirement itself. GPU textures follow the same final destruction
+event. All guest mappings and snapshots stay inside disposable workers.
+The host bind import includes the canonical offset; it ships with the
+matching kernel within the single program ABI 56 / host-adapter 4 family.
 Fixed anonymous, private-file and new device mappings retire the affected
 device interval before the host populates replacement bytes. DRI admission
-stages new metadata, then commits clipped views with their canonical
-offsets. Allocation rejection returns temporary references and restores the old allocator and device
+stages new metadata, flushes the old aliases, then commits clipped views
+with their canonical offsets. This preserves dirty storage when the same
+BO is remapped through a PRIME descriptor. Allocation or bind rejection
+returns temporary references and restores the old allocator and device
 bindings; accepted retirement cannot revoke the newly installed view.
-Framebuffer replacements install their new owner after retiring old
-device bindings. Device `mremap` shrink retires only its tail through
+Framebuffer and GL command replacements install their new owner after
+retiring old device bindings. Device `mremap` shrink retires only its tail through
 that same plan, and an unchanged-size remap retains the existing binding.
 GEM mappings cannot expand: growth, including `MREMAP_MAYMOVE`, fails with
 `EFAULT` without changing the mapping or storage references, following
-Linux GEM's fixed-size VMA model. The fixed framebuffer mappings also
-reject expansion. Ordinary moved mappings preserve their protection
+Linux GEM's fixed-size VMA model. The fixed framebuffer/GL command mappings
+also reject expansion. Ordinary moved mappings preserve their protection
 and shared-publication metadata. Broader remap flag/partial-file coverage
 remains separate work; see the
 compatibility ledger.
@@ -6717,7 +6132,7 @@ This section is the implementation walk-through; [Linux-compatible graphics devi
 - **Mode objects.** One CRTC (id 1), one virtual encoder (2), one virtual connector (3) and one primary plane (4). Linux allocates every mode object and property from one id space, and libdrm clients read properties with `DRM_MODE_OBJECT_ANY`, so no two objects share an id (`crates/runtime-core/src/dri/kms.rs`). The primary plane is listed by MODE_GETPLANERESOURCES only after `DRM_CLIENT_CAP_UNIVERSAL_PLANES`, and reports the formats ADDFB2 accepts (XRGB8888, ARGB8888, RGB565, ABGR8888, XBGR8888, R8, GR88, the four 2101010 orders, ABGR16161616F and XBGR16161616F). R8 and GR88 show their channels with the channels they lack zero; 10-bit and half-float planes are reduced to 8 bits per channel (see the scanout formats below). The legacy cursor ioctl is available separately; the general plane list contains the primary plane.
 - **Capabilities.** GET_CAP answers every capability Linux defines and fails with `EINVAL` for an unknown one, as `drm_getcap` does. `CRTC_IN_VBLANK_EVENT` and `TIMESTAMP_MONOTONIC` are 1 (flip events carry the CRTC id and a `CLOCK_MONOTONIC` timestamp); `ADDFB2_MODIFIERS` and `ASYNC_PAGE_FLIP` are 0; `SYNCOBJ` and `SYNCOBJ_TIMELINE` are 1 on both nodes (see [explicit synchronization](#explicit-synchronization-fences-sync_file-and-drm-sync-objects)). SET_CLIENT_CAP accepts `STEREO_3D`, `UNIVERSAL_PLANES`, `ASPECT_RATIO` and `ATOMIC` (0, 1 or 2, as `drm_setclientcap` takes it; it sets universal planes alike), and `WRITEBACK_CONNECTORS` only after `ATOMIC` (there are no writeback connectors to list). The atomic cap is advertised as soon as atomic commits are implemented (decision D-13), so a compositor that probes it takes the atomic path by itself.
 - **Properties.** The planes carry the immutable `type` enum (Primary, Cursor). The connector carries `EDID` (an immutable blob, below), `DPMS`, `link-status` (Good) and `non-desktop` (0). The CRTC carries `GAMMA_LUT` and the immutable `GAMMA_LUT_SIZE` (256). The atomic properties are attached as Linux attaches them and, as Linux does, listed by OBJ_GETPROPERTIES and GETCONNECTOR only to a file that enabled `DRM_CLIENT_CAP_ATOMIC`: each plane's `FB_ID`, `CRTC_ID`, `SRC_X`/`Y`/`W`/`H` (16.16), `CRTC_X`/`Y` (signed), `CRTC_W`/`H`, `IN_FENCE_FD` and `FB_DAMAGE_CLIPS`; the CRTC's `ACTIVE`, `MODE_ID` and `OUT_FENCE_PTR`; the connector's `CRTC_ID` (one property shared with the planes). They carry `DRM_MODE_PROP_ATOMIC` and Linux's types (object, signed range, range, blob). There is no `IN_FORMATS`: no format modifiers are advertised (decision D-15, below). Any file can still read a property by id, and the master can set any mutable one through OBJ_SETPROPERTY, which becomes a one-property commit (below).
-- **Legacy gamma.** The CRTC has a 256-entry gamma ramp per channel, as common 8-bit legacy drivers report through MODE_GETCRTC's `gamma_size`, following `drivers/gpu/drm/drm_color_mgmt.c`. The ramp (`gamma_store`) starts as the identity `i << 8`. MODE_GETGAMMA copies it to anyone; MODE_SETGAMMA needs the master. Both fail with `ENOENT` for another CRTC and `EINVAL` for another size, and copy red, green and blue in turn, so a fault is `EFAULT` after the channels before it moved. A complete SETGAMMA then does what `drm_atomic_helper_legacy_gamma_set` does: it makes `GAMMA_LUT` a new kernel-owned blob of 256 `drm_color_lut` entries (no file may destroy it), which `kms_color`'s legacy-gamma-reset reads back. `OBJ_SETPROPERTY` sets `GAMMA_LUT` to 0 (no LUT) or to any blob of exactly 256 entries (`EINVAL` otherwise) without touching the ramp. The CRTC holds a reference on the blob it uses, so it outlives its creator's DESTROYPROPBLOB or close and is freed when replaced. On a kgpu display machine each change of the LUT is a `Gamma` display record (see [the display records](#the-presenter-and-the-display-sink)); off one, nothing presents the CRTC.
+- **Legacy gamma.** The CRTC has a 256-entry gamma ramp per channel, as common 8-bit legacy drivers report through MODE_GETCRTC's `gamma_size`, following `drivers/gpu/drm/drm_color_mgmt.c`. The ramp (`gamma_store`) starts as the identity `i << 8`. MODE_GETGAMMA copies it to anyone; MODE_SETGAMMA needs the master. Both fail with `ENOENT` for another CRTC and `EINVAL` for another size, and copy red, green and blue in turn, so a fault is `EFAULT` after the channels before it moved. A complete SETGAMMA then does what `drm_atomic_helper_legacy_gamma_set` does: it makes `GAMMA_LUT` a new kernel-owned blob of 256 `drm_color_lut` entries (no file may destroy it), which `kms_color`'s legacy-gamma-reset reads back. `OBJ_SETPROPERTY` sets `GAMMA_LUT` to 0 (no LUT) or to any blob of exactly 256 entries (`EINVAL` otherwise) without touching the ramp. The CRTC holds a reference on the blob it uses, so it outlives its creator's DESTROYPROPBLOB or close and is freed when replaced. Each change of the LUT reaches the host through `host_kms_set_gamma(crtc, lut, entries)` (0 entries: none).
 - **Scanout state.** SETCRTC validates its connector list as Linux does and records the mode and framebuffer, which MODE_GETCRTC and MODE_GETPLANE report. The mode lives in a kernel-owned `MODE_ID` blob (a new one only when the mode changes), as `drm_atomic_set_mode_for_crtc` keeps it.
 - **One commit path.** Every change to the CRTC, its planes and its connector is a commit (`dri/atomic.rs`): a copy of the device state is staged, the whole result is checked once, and only then is the device state replaced and the host told. WHY: on a Linux atomic driver the legacy ioctls are helpers that build an atomic state, so one check gives SETCRTC, PAGE_FLIP, SETPLANE, CURSOR/CURSOR2, DPMS, SETGAMMA, OBJ_SETPROPERTY and MODE_ATOMIC the same rules and errnos, and a rejected request can never leave half of its change behind. Nothing after a successful check may fail: an internal failure there (a blob or BO that vanished) is a kernel fault that stops the kernel, never a partial commit. Legacy commits take effect when the ioctl returns, as before; PAGE_FLIP and atomic commits on a lit CRTC are pending until the vblank that completes them.
 - **Event storage.** Event-requesting legacy flips, atomic commits and
@@ -6728,47 +6143,481 @@ This section is the implementation walk-through; [Linux-compatible graphics devi
   replacement admits its new binding in the survivor table it will publish,
   while final whole unmap needs no extra binding slots.
 - **Atomic commits.** MODE_ATOMIC needs the current master and the atomic cap (`EINVAL` without it, `EACCES` on the render node). It copies each element of the request arrays into the kernel once and parses that copy, in the order Linux's `get_user` loop reaches the elements (in bounded chunks, falling back to the one element a chunk past the caller's memory would hide), so a fault or an invalid object or property id reports Linux's errno at the same element (`EFAULT`, `ENOENT`). Values are checked as `drm_property_change_valid_get` checks them (`EINVAL` for an immutable property, a value out of range, or an id that is not a live object of the property's type), then staged as `drm_atomic_set_property` stages them, and the result is checked as `drm_atomic_check_only` checks it: plane `CRTC_ID` and `FB_ID` together or not at all, formats, coordinates (`ERANGE`), sources inside the framebuffer (`ENOSPC`), damage rectangles, `ACTIVE` only with a mode, an enabled CRTC driving its connector and showing a mode the connector advertises, the primary plane present while the CRTC has a mode, and `DRM_MODE_ATOMIC_ALLOW_MODESET` for any mode, active or routing change. `TEST_ONLY` runs the check and nothing else: no host effects, events or fences (and `TEST_ONLY` with `PAGE_FLIP_EVENT` is `EINVAL`). `NONBLOCK` is `EBUSY` while the previous commit is pending. A blocking commit waits for the previous commit, applies, then waits for its own flip, and neither wait is interrupted by a signal. WHY: Linux's `drm_atomic_helper_commit` swaps in the new state at its point of no return and waits for the previous commit (`drm_atomic_helper_wait_for_dependencies`) and its own flip (`drm_atomic_helper_wait_for_vblanks`) with uninterruptible waits, so a blocking commit never fails with `EINTR` and never runs twice. Kandelo applies after the previous commit completes rather than before, so that commit's frame still gets its vblank, as Linux programs the hardware only then. Both waits park the caller on the host's ordinary EAGAIN retry path under a per-thread wait record; while the record exists the kernel leaves the thread's caught signals pending (`kernel_dequeue_signal` delivers none), as in `TASK_UNINTERRUPTIBLE`, and delivers them when the ioctl returns; default actions such as termination still apply. The parked thread cannot issue another system call, so the host's retry of its ioctl is the only call that finds the record: the retry of an applied commit only waits. `PAGE_FLIP_EVENT` reserves event space (`ENOMEM` when full; `EINVAL` when no CRTC is in the commit) and queues `DRM_EVENT_FLIP_COMPLETE` with the request's `user_data`, the CRTC id and the real vblank sequence and time when the host's vblank pump completes the commit, or at once when the commit turns the CRTC off. `PAGE_FLIP_ASYNC` is `EINVAL` (`DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP` is 0). WHY the hot path stays allocation-free: a compositor issues one atomic commit per frame plus TEST_ONLY probes for direct scanout, so staging copies fixed-size state, the arrays are copied through stack buffers, and the mode list and blobs are read only when a commit changes them.
-- **Planes (decision D-12).** The CRTC has a primary plane and a cursor plane and no overlay planes, and neither plane scales. WHY: the DRM uAPI leaves the plane set and each plane's limits to the driver, the presenter shows exactly an unscaled primary that covers the CRTC plus a positioned cursor, and no program Kandelo runs needs overlays or scaling. The check refuses the rest the way Linux drivers with the same planes do through `drm_atomic_helper_check_plane_state` with no scaling: scaling is `ERANGE`; positioning, partial coverage or a sub-pixel source origin of the primary, a primary on a disabled CRTC, and no primary on an enabled CRTC are `EINVAL`. The cursor plane is positioned freely (negative and off-screen positions included) but takes only a packed, zero-offset ARGB8888 image of up to 64×64, uncropped (`EINVAL`). A larger primary framebuffer still pans by whole pixels through `SRC_X`/`SRC_Y`, which GETCRTC reports as `x`/`y`.
+- **Planes (decision D-12).** The CRTC has a primary plane and a cursor plane and no overlay planes, and neither plane scales. WHY: the DRM uAPI leaves the plane set and each plane's limits to the driver, the host presenters show exactly an unscaled primary that covers the CRTC plus a positioned cursor, and no program Kandelo runs needs overlays or scaling. The check refuses the rest the way Linux drivers with the same planes do through `drm_atomic_helper_check_plane_state` with no scaling: scaling is `ERANGE`; positioning, partial coverage or a sub-pixel source origin of the primary, a primary on a disabled CRTC, and no primary on an enabled CRTC are `EINVAL`. The cursor plane is positioned freely (negative and off-screen positions included) but takes only a packed, zero-offset ARGB8888 image of up to 64×64, uncropped (`EINVAL`). A larger primary framebuffer still pans by whole pixels through `SRC_X`/`SRC_Y`, which GETCRTC reports as `x`/`y`.
 
-- **Modifiers (decision D-15).** Framebuffers are linear, and no plane carries `IN_FORMATS`. WHY: CPU buffers are linear by definition and kgpu buffers are opaque device storage, so advertising a tiled layout or modifier list would describe a layout that does not exist (the same reason `DRM_CAP_ADDFB2_MODIFIERS` is 0).
+Immediate GPU flips and the vblank pump use the same checked primary-plane
+scanout helper. Both force only the displayed alpha to one, preserving BO
+alpha for EGLImage siblings and restoring native framebuffer selectors,
+scissor, color mask and clear color. Copying alpha only on the immediate
+path would expose the browser page between otherwise opaque presentations.
+
+- **Modifiers (decision D-15).** Framebuffers are linear, and no plane carries `IN_FORMATS`. WHY: CPU buffers are linear by definition and GPU-tier buffers are opaque native textures, so advertising a tiled layout or modifier list would describe a layout that does not exist (the same reason `DRM_CAP_ADDFB2_MODIFIERS` is 0).
 - **Fences.** `IN_FENCE_FD` takes -1 (no fence) or a `sync_file` fd, whose fence the plane waits for; any other fd is `EINVAL`, as `sync_file_get_fence` fails on Linux, and so is a second `IN_FENCE_FD` on one plane in one commit. A nonblocking commit with an unsignaled in-fence swaps its state in at once (GET reports it) but latches its host effects (scanout, cursor, color stage, and the releases that follow them) at the first vblank after the fence signals; its flip events and out-fence complete at that vblank, and the CRTC stays busy (`EBUSY` for another nonblocking commit) until then. A blocking commit waits for its in-fences before its state is swapped in, interruptibly, as `drm_atomic_helper_commit` does, so it parks with no commit record and a signal can end it; legacy `OBJ_SETPROPERTY` commits do the same. A nonzero `OUT_FENCE_PTR` receives -1 when staged (`EFAULT` for a bad pointer). A TEST_ONLY commit makes no fence. A real commit creates the CRTC's next fence (one fence context per CRTC, `drm_crtc_create_fence`), installs a close-on-exec `sync_file` for it and writes the fd once the commit is certain to apply (after its check and busy test; a fault fails the commit untouched); the vblank that completes the commit signals it with that vblank's time, a commit that leaves the CRTC dark signals it at once, and a CRTC turned off by removing its framebuffer signals it with the last vblank's time. See [explicit synchronization](#explicit-synchronization-fences-sync_file-and-drm-sync-objects).
-- **ACTIVE and DPMS.** `ACTIVE` off keeps the mode and planes but scans out nothing: the display is sent a `Dark` record with no cursor image, and the vblank counter stops. A dark CRTC's output is black (the presenter draws a `Dark` record as black, and window frames do not reach a dark CRTC), cleared once per dark period, and the stats buffer's slot 9 reads 0 on Node and in the browser alike; a CRTC whose scanned framebuffer was removed is dark too. WHY: a display that is off shows nothing, so keeping the last frame on screen would present a state the system is not in. Legacy DPMS is an `ACTIVE` commit, as `drm_atomic_connector_commit_dpms` makes it: On lights the CRTC, Standby, Suspend and Off darken it and read back as Off, and after every modeset DPMS follows `ACTIVE`. Atomic writes to `DPMS` are `EINVAL`, as on Linux.
+- **ACTIVE and DPMS.** `ACTIVE` off keeps the mode and planes but scans out nothing: the host is told to show no framebuffer, the cursor transport reports no image, and the vblank counter stops. A dark CRTC's output is black on every presenter (the 2D blit, the WebGL2 scanout presenter, direct GPU scanout and a GL session that owns the canvas, whose window frames do not reach a dark CRTC), cleared once per dark period, and the stats buffer's slot 9 reads 0 on Node and in the browser alike; a CRTC whose scanned framebuffer was removed is dark too. WHY: a display that is off shows nothing, so keeping the last frame on screen would present a state the system is not in. Legacy DPMS is an `ACTIVE` commit, as `drm_atomic_connector_commit_dpms` makes it: On lights the CRTC, Standby, Suspend and Off darken it and read back as Off, and after every modeset DPMS follows `ACTIVE`. Atomic writes to `DPMS` are `EINVAL`, as on Linux.
 - **EDID (decision D-14).** The connector's `EDID` is a Kandelo-identified E-EDID 1.4 base block (`dri/edid.rs`) with a stable identity: manufacturer `KDL` (a code chosen for Kandelo, not an assigned PNP ID), product code 1, product name `Kandelo`, serial 1 and serial string `0001`. WHY: compositors name outputs by EDID make, model and serial, and their configuration matches on that name, so a stable identity lets a user's output configuration keep applying. Its preferred detailed timing is the connector's first mode exactly as GETCONNECTOR lists it, a display range limits descriptor (no timing formula) bounds every advertised mode, and its sizes are the connector's `mm_width`/`mm_height` (undefined when the host reports none). It claims no established or standard timings, because those name VESA timings that differ from the virtual modes. `KDL` is an unregistered virtual-device identity: EDID parsers accept any three-letter code and show an unknown one as it is, so a registered ID is not needed for correct parsing; registration guarantees uniqueness among physical products, and `KDL` is unassigned in the UEFI PNP ID registry today. Probing the connector (GETCONNECTOR, or OBJ_GETPROPERTIES on it) rebuilds the blob when the host's preferred mode or size changed, as `drm_connector_update_edid_property` replaces it, and keeps the same blob otherwise. A preferred mode that cannot be a detailed timing is a host fault (the host bounds it at 3840×2160) and stops the kernel.
 - **Damage.** `FB_DAMAGE_CLIPS` is a hint: its rectangles are validated (`EINVAL` for a blob that is not whole `drm_mode_rect`s, or an empty or negative rectangle) and the blob is held by the plane state, but the host presents the whole plane each vblank.
 - **Framebuffers.** RMFB of the framebuffer on the CRTC disables the CRTC, as on Linux. CLOSEFB drops the fd's framebuffer id but leaves a scanned-out framebuffer on the CRTC until the next SETCRTC or PAGE_FLIP replaces it; wlroots closes its framebuffers this way. Framebuffer ids are device-wide. Framebuffers belong to the open file: a child that inherits it through `fork()` or `posix_spawn()` shares the parent's framebuffers, and they are removed only when the last process closes the open file, as Linux does with a `drm_file`. A compositor's child that closes its inherited `O_CLOEXEC` `card0` fd at `exec` leaves the compositor's scanout framebuffer on the CRTC.
-- **Cursor.** MODE_CURSOR and MODE_CURSOR2 take a 64×64 ARGB cursor image and hold a reference on its BO. The presenter composes the cursor from `Cursor` display records.
+- **Cursor.** MODE_CURSOR and MODE_CURSOR2 retain main's negotiated 64×64 ARGB cursor implementation and BO references. Hosts without that transport report zero cursor capacity and reject cursor operations with ENOTSUP.
 - **Master.** The first open of `card0` while no file is master becomes master, as Linux's `drm_master_open` does, so a compositor that never calls SET_MASTER (wlroots over libseat's noop backend) can modeset. DROP_MASTER and the master's last close release it; a later SET_MASTER from another file then succeeds.
 - **Authentication and leases.** GET_MAGIC issues a per-open-file token and AUTH_MAGIC lets the master accept it (`EACCES` from a non-master, `EINVAL` for an unknown token such as the 0 that libdrm's `drmIsMaster` probes with). Kandelo does not gate primary-node ioctls on authentication. MODE_CREATE_LEASE fails with `EOPNOTSUPP`: DRM leases are not implemented.
 
 Nested KMS query outputs are preprobed together before any write. DRM
 leases are not implemented. The DRM
 nodes report char devices 226:0 and 226:128 and are described by sysfs.
-A memory-group process maps a CPU BO's PRIME fd at offset zero. A kgpu
-BO has no CPU bytes, and an ordinary process maps no BO (`EOPNOTSUPP`). PRIME fstat reports the BO size and anonymous-inode mode.
+CPU-tier PRIME fds map their BO at offset zero; GPU-tier mappings fail
+with EINVAL. PRIME fstat reports the BO size and anonymous-inode mode.
 
-The connector's first mode is flagged PREFERRED so KMSDRM's mode-selection loop picks it up. The kernel derives it (`preferred_mode_size` in `crates/runtime-core/src/dri/modes.rs`) from the display the embedder reports through the `kernel_kms_report_display` export (`setKmsDisplaySize`, fed by the pane's ResizeObserver): device pixels, or a reference grid with the image's maximum. The mode follows the reported dimensions, even-aligned and scaled uniformly into [640, 3840] × [480, 2160] (or the image's maximum) so it keeps the pane's aspect; an aspect the range cannot hold is clamped per axis without scaling, and the maximum always wins. So a mode-picking client (wlcompositor, SDL2 KMSDRM) fills the pane with no letterbox; without a reported size (Node hosts, headless) it stays the historical 1920×1080@60. The preferred mode is sampled per GETCONNECTOR call and clients generally cache it at startup; resizing the pane afterwards changes presentation rather than switching the guest mode. The kernel also advertises 17 standard 60 Hz modes from 640×480 through 3840×2160, deduplicating the preferred size. Only the derived first mode is preferred. Both hosts expose this same catalog through the existing DRM ioctl. A count query reports the full list length; an undersized modes buffer is left untouched so libdrm can retry. The guest can switch modes using ordinary SDL or libdrm APIs, and the browser fits the selected scanout with letterboxing. The connector-id parameter is plumbed through but v1 advertises a single connector. `libc/glue/libgbm_stub.c` implements a 2-BO scanout ring (lock_front_buffer / release_buffer / has_free_buffers / destroy) on top of the dumb-buffer surface so KMSDRM's swap chain has somewhere to hand off frames. The SDK's `libEGL.a` / `libGLESv2.a` are the Rust driver, which submits GLES work to the kgpu GPU worker ([Kernel GPU execution](#kernel-gpu-execution-kgpu)).
+`host_kms_mode_info` returns a mode flagged PREFERRED so KMSDRM's mode-selection loop picks it up. When the embedder has reported the display pane's device-pixel size (`setKmsDisplaySize`, fed by the Modeset pane's ResizeObserver), the mode follows the reported pixel dimensions, even-aligned and clamped to [640, 3840] × [480, 2160], so a mode-picking client (wlcompositor, SDL2 KMSDRM) fills the pane with no letterbox; without a reported size (Node hosts, headless) it stays the historical 1920×1080@60. The preferred mode is sampled per GETCONNECTOR call and clients generally cache it at startup; resizing the pane afterwards changes presentation rather than switching the guest mode. The kernel also advertises 17 standard 60 Hz modes from 640×480 through 3840×2160, deduplicating the preferred size. Only the host-provided first mode is preferred. Both hosts expose this same catalog through the existing DRM ioctl, without a new host import or ABI layout. A count query reports the full list length; an undersized modes buffer is left untouched so libdrm can retry. The guest can switch modes using ordinary SDL or libdrm APIs, and the browser fits the selected scanout with letterboxing. The connector-id parameter is plumbed through but v1 advertises a single connector. `libc/glue/libgbm_stub.c` implements a 2-BO scanout ring (lock_front_buffer / release_buffer / has_free_buffers / destroy) on top of the dumb-buffer surface so KMSDRM's swap chain has somewhere to hand off frames. The `libEGL.a` / `libGLESv2.a` stubs (in `libc/glue/`) route GLES commands through the `/dev/dri/renderD128` cmdbuf to the host's WebGL2 bridge.
 
 
-The EGL and GLES libraries are the Rust driver. Its dma-buf EGLImages,
-window surfaces on GBM and Wayland, fences and syncs are described under
-[Kernel GPU execution](#kernel-gpu-execution-kgpu): see
-[kgpu buffer objects](#kgpu-buffer-objects) and
-[Windows, EGLImages and zero on fault](#windows-eglimages-and-zero-on-fault).
+The EGL library imports single-plane linear dma-buf images and the GLES
+library binds them to textures or renderbuffers. The image handle and its
+GL siblings have independent lifetimes. The implementation and evidence
+ledger is [graphics compatibility v1](graphics/compatibility-v1.md);
+these interfaces do not establish complete EGL1.5 or GLES2 conformance.
+
+GLES vertex-array buffer identity and format are tracked independently of
+native WebGL state. Clearing an attribute uses a native null ARRAY binding
+and `vertexAttribPointer` with offset zero, as WebGL permits. The logical
+size, type, stride and original offset remain available to GLES queries;
+no temporary native buffer is allocated merely to represent null. Native
+changes and their inverses are checked before logical publication. A
+restoration a live renderer refuses is a fatal host fault (see native
+retirement below).
+Deleted buffer names and backing-storage retirement remain separate, so
+another context or an unbound vertex array can retain the old storage.
+
+
+Compressed texture uploads use checked opaque staging rather than texture
+row bands. A context admits the original signed metadata and a monotonic
+upload token, copies consecutive chunks into independently owned host bytes,
+then consumes that token for one full native compressed image/subimage call.
+The staging acknowledgement does not promise native storage acceptance;
+format-specific sizing, level and block rules remain native COMMIT checks.
+The selected context, logical texture, view, storage revision and unit must
+still match. Cancellation drops bytes, and an uncertain COMMIT is never
+replayed. Context retirement releases staged bytes before native retirement.
+The resource policy bounds one staged upload to 16 MiB per context; larger
+uploads or allocation failure report `GL_OUT_OF_MEMORY`, not success or
+truncation. Empty uploads still validate through the full native operation.
+Positive-size NULL compressed sources are refused without synthesizing data;
+ES2 defines no compressed NULL-allocation counterpart to `TexImage2D`.
+Actual native compressed-format enumeration is unchanged, and no compression
+extension is enabled merely by this transport. Normal rebuilt guests and
+native browser compressed-format validation remain separate evidence gates.
+
+`DRM_IOCTL_WPK_BIND_FOREIGN_TEXTURE` (a WPK extension, `'d'` nr `0xE1`) bridges the two tiers: it (re)uploads a CPU-tier bo's current pixels into a `WebGLTexture` in the calling fd's GL context — the host reads the bo's canonical SAB storage directly, so window-sized textures never squeeze through the 64 KB-capped cmdbuf TLV records. The bo handle and the GL session must live on the same fd; `libEGL` exposes the flow as `wpkEglImportDmabufHandle(prime_fd, fourcc)` (PRIME import on the EGL fd, refused with `EINVAL` when a GPU-tier bo was made in storage `fourcc` does not name, by the same `DRM_IOCTL_WPK_CHECK_BO_FORMAT` check an `EGL_LINUX_DMA_BUF_EXT` import applies) + `wpkEglBindBoTexture(handle, GL_TEXTURE_2D)` (idempotent per bo; re-call to refresh after the producer commits). Texture lifetime is tied to the bo: the last GEM_CLOSE deletes it.
+
+`DRM_IOCTL_WPK_CREATE_GPU_BO` (`'d'` nr `0xE0`) allocates host-native
+texture/FBO storage without CPU-mappable bytes. The virtual GPU has one
+native renderer, independent of DRM master and of whichever process first
+creates an EGL context. It prefers an already registered WebGL2 display
+context and otherwise creates an offscreen resource context. A render-node
+file may therefore create GPU resources before any primary-file context.
+Logical GL object groups, context state and file authority remain separate;
+the shared native context does not grant another context's public names or
+KMS controls. Node without a configured WebGL backend returns ENOSYS from
+GPU allocation and retains the existing CPU-buffer fallback.
+
+A client can target a retained GPU BO through its window surface or import
+its dma-buf as an EGLImage and attach a logical renderbuffer/texture view.
+The kernel resolves per-file GEM handles to backing storage. Surface targets
+and image siblings retain their own references; public image/handle deletion
+does not authorize deletion of a surviving sibling's storage. GPU BOs include
+color, 24-bit depth and 8-bit stencil attachments.
+
+`GL_OES_EGL_image_external` gives every texture unit a third binding,
+`TEXTURE_EXTERNAL_OES`, whose textures take only EGLImages and are sampled
+through `samplerExternalOES` (wlroots samples external-only dma-bufs this
+way). WebGL 2 has no such target, so the host
+(`host/src/webgl/external-texture.ts`) keeps each unit's external binding in
+its shadow state, separate from the unit's TEXTURE_2D binding, and an
+external texture's storage is an ordinary native 2D texture (the image
+sibling view) that only the draws of a program sampling it bind, to that
+unit's native TEXTURE_2D, restoring the unit's 2D binding after the draw.
+Why: one native binding point cannot hold both of a unit's bindings, and
+binding per draw only for programs that sample external textures costs
+every other draw one lookup. When `glShaderSource` gives the host a
+shader that names the extension, the host compiles a rewrite once: the
+shader's own `#extension GL_OES_EGL_image_external` directive defines a
+private type macro as `sampler2D` (`disable` undefines it), so the type
+exists exactly where the extension is enabled, even under conditional
+compilation, `GL_OES_EGL_image_external` is defined as 1, and `#line`
+keeps the guest's line numbers; `glGetShaderSource` still returns the
+guest's text. Reflection reports `SAMPLER_EXTERNAL_OES` for those samplers.
+Because WebGL then sees sampler2Ds, the rewrite also checks sampler flow
+the way a conforming compiler types it, through global uniforms, array
+elements, struct members and function parameters: a lookup the extension
+does not define for an external sampler (any Lod, Grad, projective-Lod,
+cube, 3D or shadow lookup, or `texture2D`/`texture2DProj` with a bias) and
+an external sampler given to a parameter of another sampler type (or the
+reverse) become calls to an undeclared function named for the misuse
+(`samplerExternalOES_cannot_use_texture2DLodEXT`), so the compile fails
+with that name in the info log; overloads that differ only between
+sampler2D and samplerExternalOES are renamed per sampler signature and
+each call to the overload its arguments select, so they stay distinct.
+A sampler2D and a samplerExternalOES reading one unit are two sampler
+types on one unit, which ES 2.0 section 2.10.4 makes `INVALID_OPERATION`
+at draw and a `glValidateProgram` failure; WebGL compiles both as
+sampler2D, so the host checks that itself, from sampler units cached per
+link and per `glUniform1i`. An external texture starts with LINEAR
+filters and CLAMP_TO_EDGE wraps, accepts only NEAREST or LINEAR filters
+and CLAMP_TO_EDGE wraps (`INVALID_ENUM` otherwise), takes no image or
+mipmap command, and its object keeps the external target
+(`INVALID_OPERATION` for a 2D or cube bind, and the reverse). It samples
+one RGBA image, so `REQUIRED_TEXTURE_IMAGE_UNITS_OES` is 1 for every
+target and no texture unit or uniform is taken from the advertised
+limits. Its sibling view copies the image only when the image's storage
+write count moved (`host/src/webgl/image-writes.ts`), as 2D siblings do.
+
+Targeting a texture at the image it is already a sibling of keeps its
+sibling view: `glEGLImageTargetTexture2DOES` then refreshes the view's
+copy if the image was written since, and advances the object's image
+revision, as any accepted respecification does. It allocates a new view
+only when the texture is not exactly that image's sibling (another image,
+other levels, or a respecified texture). WHY: wlroots makes a new
+`wlr_texture` over its cached EGLImage and GL texture name on every commit
+of a client dmabuf, and so targets the same image at the same texture once
+per client frame. Natively the texture keeps the image's storage; a new
+view each time cost a texture, a framebuffer, a full copy, a retarget of
+every container and two deletions per client frame.
+
+GLSL ES 1.00's built-in limit constants (`gl_MaxVertexAttribs` through
+`gl_MaxDrawBuffers`) must equal the values the guest queries, but WebGL's
+compiler gives them native WebGL 2 values. Those differ where the host
+reserves private uniform rows from the advertised limits (one fragment
+row for the blend-fold variant; one vertex row on Firefox for the
+depth-range workaround; `host/src/webgl/limits.ts`), and for
+`gl_MaxDrawBuffers`, which is 1 because ES 2.0 has one color output and
+Kandelo does not advertise `EXT_draw_buffers`, while WebGL 2 compilers
+report the native draw-buffer count. GLSL ES reserves `gl_` names, so
+the constants cannot be redefined; when `glShaderSource` gives the host
+an ESSL 1.00 shader that names one, the host compiles a rewrite, made
+once, in which each use in code or in a `#define` body becomes
+`int(N)`, N the queried value. `int(N)` is, like the built-in, a
+constant expression, not an l-value and not a macro, so other
+preprocessor directives still treat the name as the engine does.
+`glGetShaderSource` returns the guest's text.
+
+OpenGL ES 2.0 has one shading language, GLSL ES 1.00, and the context
+reports `OpenGL ES GLSL ES 1.00` as `GL_SHADING_LANGUAGE_VERSION`. WebGL 2
+also compiles ESSL 3.00, so `glCompileShader` refuses a shader whose
+leading `#version` directive names any other number (`#version 300 es`,
+`#version 110`, ...) before any rewrite or translation
+(`unsupportedShaderVersion` in `host/src/webgl/essl3-translation.ts`). The
+shader object then fails natively, as on an ES 2.0 driver:
+`COMPILE_STATUS` is `GL_FALSE`, the info log reads `unsupported shading
+language version 300 es; this OpenGL ES 2.0 context supports GLSL ES 1.00
+(#version 100) only` at the directive's line, a program linking it fails,
+and `glGetShaderSource` still returns the guest's text. Why: compiling the
+guest's ESSL 3.00 as written gave an ES 2.0 context ES 3.0 shaders
+(integer types, `texture()`, `in`/`out`, ES 3.0 sampling of cube maps and
+depth textures) that no ES 2.0 driver offers, and let them link with the
+host's translations of ES 1.00 partners. A version that is not a decimal
+number (`#version AAA`, `#version 100.0`) and a `#version` that is not
+first stay with the ES 1.00 compile, which rejects them with its own log.
+The ESSL 3.00 that WebGL compiles is therefore always the host's own
+translation of an ES 1.00 shader.
+
+OpenGL ES 2.0 compiles all of GLSL ES 1.00, but WebGL holds ESSL 1.00
+shaders to the "minimum functionality" of GLSL ES 1.00 Appendix A: no
+`while` or `do`-`while` loops, `for` loops only with a constant-bounded,
+constant-stepped index, and temporary arrays indexed only by constants and
+loop indices. GLES 2 drivers accept more, and guest software (and
+dEQP-GLES2, e.g. `functional.shaders.indexing.tmp_array.*` and about 830
+performance and stress shaders) relies on it. WebGL does not apply
+Appendix A to ESSL 3.00, whose language is a superset of ESSL 1.00, so the
+host compiles such a shader as an ESSL 3.00 translation with the same
+meaning (`host/src/webgl/essl3-translation.ts`). The engine's own ESSL
+1.00 front end stays the judge of ES 1.00 validity: `glCompileShader`
+first compiles the guest's 1.00 source, and translates only when the
+compile fails with nothing but Appendix A errors. ANGLE (the front end of
+Chromium, Firefox and WebKit) runs its Appendix A pass only after a shader
+has parsed and type-checked without error, and each of its messages is
+unique to that pass, so such a shader is otherwise valid ES 1.00, while
+every other failure, its info log included, reaches the guest unchanged.
+Why: a translator that also had to reject everything ES 1.00 rejects but
+ESSL 3.00 accepts (bitwise and modulo operators, `switch`, `uint`, array
+constructors, `.length()`, `in`/`out` globals, ...) would need a complete
+ES 1.00 front end of its own; asking the engine needs none, and leaves
+every shader WebGL already compiled exactly as it was, at no extra cost.
+The one ES 1.00 rule ANGLE checks after Appendix A, that a fragment shader
+cannot use both `gl_FragColor` and `gl_FragData`, the translation reports
+itself. A translated shader costs the rejected 1.00 compile, the
+translation (about 0.1 to 0.8 ms for a 4 KB source in Chromium, Firefox
+and WebKit) and the 3.00 compile, once per `glCompileShader`; no draw pays
+anything. ES forbids linking shaders of different language versions, so
+`glLinkProgram` compiles a 1.00 partner of a translated shader as its own
+translation (its meaning, and `COMPILE_STATUS`, are unchanged; its info
+log is now the 3.00 compile's).
+
+A failed native ES100 compile now also retries two source normalizations,
+still through the same ES100 syntax/type validator. Macro-produced `defined`
+in conditional expressions is evaluated against the current macro table;
+WebGL deliberately rejects that otherwise undefined GLES preprocessing
+choice. Only affected conditionals change, while other directives and
+malformed operators remain visible to native validation. ES100 function
+bodies receive a child compound statement so their locals can shadow
+parameters as §4.2.2 requires. The ES300 translation preserves that child
+scope too. Same-scope duplicates remain invalid. Original guest source
+bytes still serve GetShaderSource; retained private executables rebuild
+the exact normalized ES100 source that passed validation. This is
+compile-only work and introduces no draw/frame cost for unused features.
+See the standalone WebGL scope control in
+`tests/runtime-workarounds/WEBGL-ESSL100-PARAMETER-SCOPE/`.
+
+Firefox also rejects a local that hides a global structure type when the
+initializer uses a dynamic constructor. A failed-native-compile retry
+alpha-renames only the proven local binding and its lexical references.
+Each initializer sees the preceding binding; publishing an alias sooner
+would turn its constructor into a variable reference. Same-scope duplicates
+reuse the alias so they remain invalid. Member selectors and public types
+retain their own namespaces. Conditional/macro bindings, local structures,
+arrays and colliding parameter names remain unchanged when this lexical
+proof cannot establish ownership. The standalone reproduction and removal
+criteria are in `tests/runtime-workarounds/FIREFOX-ESSL100-STRUCT-HIDING/`.
+This adds compilation work, with no per-frame feature bookkeeping.
+
+A native expression-complexity rejection can also decompose a long flat
+float/vector product into bounded local prefixes. The proof requires
+unambiguous identifier operands with the same explicit type and precision.
+Only standalone local declarations in proven function compound blocks are
+split: for headers, unbraced controlled statements and initializer ranges
+containing directives remain intact. In addition,
+macro-expanded operands, calls, const results and self-shadowing
+initializers remain with native validation. Every prefix is the original
+left fold, placed first in the next expression. Multiplying independently
+computed chunks would reassociate operations and change rounding. Private
+names cannot capture guest identifiers, and subsequent source lines retain
+their numbering. The same ES100 compiler validates the transformed full
+shader; its accepted source also supplies private executable rebuilds.
+The native ES100 retry runs only after an expression-complexity rejection;
+ES300 output also applies the decomposition because an Appendix A rejection
+can precede the native expression-budget check. Private variants therefore
+receive the same bounded expressions. This adds compile-time work, with no
+new per-draw/frame lookup. No application or compile-time performance
+improvement is claimed.
+
+The translation works on the shader after preprocessing
+(`host/src/webgl/essl-preprocessor.ts`, ES 1.00 rules for input ANGLE has
+already accepted), so each decision is about code the compiler parsed, not
+text in an inactive `#if` group or an unused macro, and it emits one
+output line per guest line with `#line`, so info logs and `__LINE__` keep
+the guest's numbering. `#version 300 es` comes first; `attribute` becomes
+`in`, `varying` becomes `out` or `in`; `gl_FragColor` and `gl_FragData`
+become declared mediump outputs (`gl_FragData` an array of one, ES 2.0
+having one draw buffer, so `gl_FragData[1]` stays an error); the ES 1.00
+lookups take their 3.00 names where that stage has them (`texture2D` to
+`texture`, `texture2DLod` to `textureLod`, ...). Identifiers that ESSL
+3.00 reserves or names but ES 1.00 does not (`sample`, `layout`, `uint`,
+`texture`, `round`, ...) are renamed `kandelo_essl1_<name>`, and guest
+identifiers beginning `kandelo_essl` are escaped the same way, so the
+renaming is injective. Uniform and attribute names are API-visible:
+reflection, location queries and `glBindAttribLocation` of a translated
+program translate them both ways, so the guest only ever sees its own
+names. ES 1.00 lets a shader overload a built-in function; ESSL 3.00 does
+not, so the name is renamed and private forwarders with the ES 1.00
+signatures call the built-in, except inside constant expressions, where
+the built-in is the only possible meaning. ANGLE accepts non-constant
+global initializers only for ES 1.00, so the translation runs them, in
+order, at the start of a new `main`. ESSL 3.00 fragment inputs cannot be
+invariant and `#pragma STDGL invariant(all)` is vertex-only, so the
+fragment qualifiers go and an invariant varying is renamed in both
+stages: an invariance mismatch, a link error in ES 1.00, then still fails
+to link. Draw-time variants (reversed depth, depth sampling, blend
+folding, attribute aliasing) rewrite the ES 1.00 source as before and are
+then translated the same way, so each of those rewrites stays ES
+1.00-only.
+
+`GL_OES_standard_derivatives` is advertised because WebGL 2 has the
+derivatives, but WebGL 2 enables no ESSL 1.00 extension, so `#extension
+GL_OES_standard_derivatives : require` failed and `dFdx` was undeclared.
+Every ES 1.00 source now gets the extension the way
+`GL_OES_EGL_image_external` is provided: uses of the macro name read a
+private macro defined as 1, each `dFdx`, `dFdy` and `fwidth` token is a
+macro that names the guest's own identifier until the shader's own
+`#extension` directive (rewritten on its line) makes it the built-in, so
+the functions exist exactly where the extension is enabled. The validity
+compile declares them with the extension's genType signatures, so calls
+type-check as against the real built-ins, and a fragment shader that
+enables them is compiled as ESSL 3.00, where they are the core functions.
+They do not exist in vertex shaders.
+
+Known gaps in translated programs: a fragment shader's `invariant
+gl_FragCoord` no longer requires an invariant `gl_Position` in the vertex
+shader (ES 1.00 makes that a link error); a dynamically indexed
+`gl_FragData` is still rejected, as ESSL 3.00 requires constant output
+indices; and a sampler array indexed by a loop index (ES 1.00 Appendix A
+allows it; ESSL 3.00 requires a constant expression) fails to compile.
+Headless Chromium also loses the WebGL context when it
+links an ESSL 3.00 program that overloads a function by array size (a
+suspected engine defect, reproduced without Kandelo code; the ES 1.00
+form links), so such a shader that also needs the translation loses the
+context. ANGLE's own failures stay what they are in either language:
+"Expression too complex" for very long expressions, a `defined` produced
+by macro expansion in `#if`, and a local variable that hides a function
+parameter (valid ES 1.00, where the function body is a new scope).
+
+OpenGL ES 2.0 samples a cube map one face at a time (sections 3.7.5 and
+3.7.7): the major axis of the direction selects a face, and that face's
+(s, t) are wrapped and filtered within the face alone. WebGL 2 follows ES
+3.0, where cube-map sampling is always seamless: linear filtering near an
+edge mixes texels of the adjacent face, and no WebGL state turns that off
+(reproduced in Chromium, Firefox and WebKit without Kandelo code). So a
+guest cube map is stored as a native six-layer `TEXTURE_2D_ARRAY` (layer i
+is face `TEXTURE_CUBE_MAP_POSITIVE_X + i`, `host/src/webgl/cube-storage.ts`),
+each layer wrapped and filtered by itself exactly as ES 2.0 samples a
+face, and every shader that uses `samplerCube` is compiled as its ESSL
+3.00 translation, even when ES 1.00 accepts it, because ESSL 1.00 has no
+`sampler2DArray`. There `samplerCube` becomes `sampler2DArray` (with
+`samplerCube`'s default `lowp` precision) and `textureCube` and
+`textureCubeLod` become private functions that select the face by ES 2.0
+table 3.21 and sample its layer. A fragment lookup passes explicit
+gradients: the derivatives of the selected face's (s, t), computed from
+the derivatives of the direction in that face's frame by the quotient
+rule. Why: ES 2.0 derives the level of detail from the selected face's
+u(x, y) and v(x, y); `texture()` on the array would differentiate the face
+coordinates themselves, which jump where neighbouring fragments select
+different faces, and pick a far too small level along every edge. A bias
+scales the gradients by 2^bias; a vertex lookup uses level 0 or the given
+level. Reflection reports `SAMPLER_CUBE` for those uniforms. Every cube
+image command (`TexImage2D`, `TexSubImage2D`, `CopyTexImage2D`,
+`CopyTexSubImage2D` and the compressed commands on a face,
+`GenerateMipmap`, `TexParameter`, `GetTexParameter`) works on that
+storage; `FramebufferTexture2D` of a face attaches its layer; an EGLImage
+exported from a face (`KHR_gl_texture_cubemap_image`) is its layer and is
+orphaned on respecification as a 2D source is. `MAX_CUBE_MAP_TEXTURE_SIZE`
+reports what that storage can hold: the smaller of the native cube and 2D
+limits (array layers are 2D-limited; WebGL 2 guarantees at least 256
+layers).
+
+A 2D array level has one size and format for all six layers, while ES 2.0
+lets each face of a level have its own while the cube is incomplete, and
+every face image stays an image that can be attached, copied from or
+updated. So a cube owns one or more arrays, each face image lives in
+exactly one at its own layer, and images of one size and format gather in
+one array: a cube specified in the usual ways (six faces per level in any
+order, `GenerateMipmap`, every face respecified at a new size) has all its
+images in its own array, while a face respecified apart from its siblings
+moves to a second array instead of destroying their images, taking its
+framebuffer attachments along. When the images a complete cube samples
+are spread over arrays they are copied into the array holding the base
+level; that copy goes through a framebuffer, so a format that cannot be
+attached (luminance, for one) reports `GL_OUT_OF_MEMORY` there, as
+orphaning a linked EGLImage source already does. A draw samples the array
+holding all six base images only while the cube is complete under ES 2.0
+rules; otherwise no texture, which samples (0, 0, 0, 1), because the
+array allocates all six layers of a level and would otherwise accept
+faces never specified (likewise, an attached face never specified is
+`FRAMEBUFFER_INCOMPLETE_ATTACHMENT`). That array is bound to the unit's
+`TEXTURE_2D_ARRAY` for the draw only when it differs from the unit's
+guest binding; a complete cube in its own array costs a cached comparison,
+and a program without cube samplers keeps the one per-draw lookup it
+already made for external textures.
+
+ES 2.0 section 3.7.9 makes the minification/magnification switch-over
+point c = 0.5 when the magnification filter is `LINEAR` and the
+minification filter is `NEAREST_MIPMAP_NEAREST` or `NEAREST_MIPMAP_LINEAR`
+(ES 2.0's initial pair is `NEAREST_MIPMAP_LINEAR` with `LINEAR`), so a
+level of detail lambda in (0, 0.5] magnifies: `LINEAR` on level 0. ES 3.0
+dropped that case, and Chromium, Firefox and WebKit minify there (c = 0,
+reproduced without Kandelo code), returning `NEAREST` from level 0 or a
+`NEAREST` blend of levels 0 and 1. The host emulates c = 0.5
+(`host/src/webgl/lod-switchover.ts`). It records each 2D and cube
+texture's filters at `TexParameter`, and each context keeps the traits of
+its unit bindings (and texture zero) in the summary depth-texture sampling
+already kept (`samplingUnits` in `host/src/webgl/depth-sampling.ts`), so a
+bind looks up only the texture it binds and a draw while no unit holds a
+depth texture or a texture with the pair makes the one comparison it made
+before. Otherwise the program's sampler units (cached per link and
+`Uniform1i`) name the samplers that read such a texture, and the draw runs
+a private variant,
+built once per program and sampler set like the reversed-depth and
+depth-sampling variants. In it the lookups through those samplers compute
+lambda as ES 2.0 section 3.7.7 does (log2 of the larger derivative length
+of (s, t) times the level-0 size, plus the bias; for a cube map from the
+selected face's (s, t), as the per-face lookups do; in a vertex shader the
+`texture2DLod`, `texture2DProjLod` or `textureCubeLod` argument) and call
+`textureLod` at lambda when lambda > 0.5 and at 0 otherwise. Why that is
+exact: `textureLod(..., 0.0)` has lambda 0 <= c = 0 in WebGL 2, so it is
+the magnification ES 2.0 makes for lambda <= 0.5 (same `MAG` filter, level
+0, since ES 2.0 has no base level or LOD clamps); above 0.5 both rules
+minify, and `textureLod` at lambda makes ES 2.0's level choice and blend at
+that lambda. A vertex shader's implicit lookups have level of detail 0 and
+magnify under either rule, and ES 2.0 fragment shaders have no explicit
+level of detail, so neither changes. The rewrite works on the
+translation's preprocessed tokens (`textureSize` and fragment `textureLod`
+exist only in ESSL 3.00, so the variant of an ES 1.00 program is its
+translation): a uniform sampler, a member or constant-indexed element of
+one, an element indexed by an expression (a per-index function) and a
+sampler parameter of a user function (an added `bool` parameter every call
+passes) are resolved; other lookups (a sampler inside a struct parameter,
+an array parameter, overloads of one arity with different sampler
+positions, an index containing a call) keep c = 0, as does a draw whose
+variant does not compile (a sampler array indexed by a loop index, which
+ESSL 3.00 rejects): those are the remaining gap, never a refused draw.
+They are not silent (decision D-55): the translation returns each
+unattributed lookup that may read an affected sampler, and the variant
+builder reports it, or a variant that did not build, as a host diagnostic
+(`host/src/webgl/diagnostics.ts`, source `GLES texture switch-over
+point`) naming the process, the guest program id, the samplers and the
+reason, once per linked executable, reason and sampler, at build time
+rather than per draw. Compositors such as wlroots set
+`LINEAR` or `NEAREST` filters, and imported foreign textures start
+`LINEAR`, so their draws never select the variant; costs are measured in
+`docs/measurements/2026-11-02-gles2-lod-switchover.md`.
+
+GBM, `DRM_IOCTL_WPK_CREATE_GPU_BO` and dma-buf import share one set of
+single-plane formats, each stored exactly: R8, GR88, RGB565, the four
+8888 orders, the four 2101010 orders, and ABGR/XBGR16161616F. A GPU-tier
+BO is a WebGL 2 texture of the format's own internal format (R8, RG8,
+RGB565, RGBA8, RGB10_A2 or RGBA16F; RGBA16F renders only with
+`EXT_color_buffer_float`, which the device context enables, and
+allocation fails without it), with a LINEAR-equivalent stride of the
+format's bytes per pixel rounded to 4 bytes. A GPU BO has no CPU bytes,
+so ARGB and ABGR orders share storage; a format without alpha keeps a
+stored alpha of 1.0 that rendering never writes. A CPU-tier BO imported
+as an EGLImage is mirrored in a texture of the same internal format, with
+an exact byte conversion each way (`host/src/webgl/cpu-image-codec.ts`:
+10-bit fields swap for the ARGB order, half floats read back as float32
+and convert to the same half, padding bits are preserved). An exported
+GLES image's BO is described in its format's bytes per pixel. The kernel
+records each GPU-tier BO's format (the allocation's fourcc, or the DRM
+format naming an exported image's internal format), and libgbm and libEGL
+check a dma-buf import's claimed fourcc against it with
+`DRM_IOCTL_WPK_CHECK_BO_FORMAT`: a GPU BO is a texture of that format, so
+a claim naming other storage (GR88 over RGB565, ABGR8888 over
+ABGR2101010) or a format without alpha over storage with alpha fails
+(`EINVAL`; `EGL_BAD_MATCH`), while channel order alone (ARGB over ABGR) is
+not observable on a GPU BO and is accepted. CPU-tier BOs are bytes that
+any format may describe, as on Linux. EGL window
+surfaces, and therefore `gbm_surface`s, remain 8888 only, because
+Kandelo's EGL configs are 8888 configs. General CPU/GPU coherence,
+format reinterpretation and native GBM ring posting remain incomplete;
+see the graphics compatibility ledger for the exact implemented scope.
 
 Every layer sizes a pixel format from one table: the planes, bytes per
 sample and chroma subsampling of each format, Linux's `drm_format_info`
 for R8, GR88, RGB565, the 8888, 2101010 and 16161616F orders, and the YUV
-formats NV12, NV21, YUV420, YVU420, YUYV, UYVY and P010. The kernel
-(`wasm_posix_shared::dri::DRM_FORMATS`) and libgbm
-(`libc/glue/drm_format_info.h`) carry the same rows. Why: a plane that
-the allocator, the importer and the kernel size differently is read out
-of bounds or misread, so the layout has exactly one definition.
-MODE_ADDFB2 runs Linux's `framebuffer_check` over every plane of the
-format first (a missing handle or short pitch of any plane is EINVAL, a
-plane extent past 32 bits is ERANGE) and only then refuses a format no
-plane of this device scans out (EINVAL, as i915 and amdgpu do at
+formats NV12, NV21, YUV420, YVU420, YUYV, UYVY and P010, with each RGB
+format's GPU-tier storage (its WebGL 2 internal format, which the GPU
+buffer allocator, the dma-buf format check, the CPU mirror codecs and the
+scanout presenters all read) and whether its alpha is padding. The kernel
+(`wasm_posix_shared::dri::DRM_FORMATS`), libgbm and libEGL
+(`libc/glue/drm_format_info.h`) and the host
+(`host/src/webgl/drm-format-info.ts`) carry the same rows, and
+`host/test/webgl-drm-format-info.test.ts` fails if they differ. Why: a
+plane that the allocator, the importer, the kernel and the host size
+differently is read out of bounds or misread, so the layout has exactly one
+definition. MODE_ADDFB2 runs Linux's `framebuffer_check` over every plane
+of the format first (a missing handle or short pitch of any plane is
+EINVAL, a plane extent past 32 bits is ERANGE) and only then refuses a
+format no plane of this device scans out (EINVAL, as i915 and amdgpu do at
 framebuffer creation): the primary plane scans out RGB only, so a
-well-formed YUV framebuffer is refused there.
+well-formed YUV framebuffer is refused there. `DRM_IOCTL_WPK_IMPORT_IMAGE`
+takes a plane of any single-plane RGB format at that format's own bytes
+per pixel; the dumb buffer's allocation bpp plays no part, because a
+dma-buf is bytes whose meaning the importer names.
 
 GBM allocates a YUV buffer (NV12, NV21, YUV420, YVU420, YUYV, UYVY, P010)
 as one linear CPU-tier dumb object holding every plane, as Mesa's drivers
@@ -6784,7 +6633,152 @@ rendering, therefore fails too). `gbm_bo_get_bpp` is 0 for YUV, as Mesa
 reports. `GBM_BO_IMPORT_FD_MODIFIER` takes one fd, stride and offset per
 plane of the format (one object or several), checks each plane against
 its own object's size, and `GBM_BO_IMPORT_FD` names one plane, so it
-takes packed YUYV/UYVY but not a planar format.
+takes packed YUYV/UYVY but not a planar format. A plane may also be a
+GPU-tier object whose storage is the plane's own format (NV12's luma R8
+and chroma GR88; each YUV420/YVU420 plane R8), at offset 0, since a
+texture has no byte addressing; `DRM_IOCTL_WPK_CHECK_BO_FORMAT` checks it
+against that plane format (EINVAL otherwise), and an import with any
+GPU-tier plane refuses `GBM_BO_USE_WRITE`, whose bytes it does not have.
+P010 and the packed formats have no GPU-tier plane: no GPU buffer has
+R16, GR1616 or YUYV storage.
+
+`EGL_EXT_image_dma_buf_import` imports those YUV formats with one fd,
+offset and pitch per plane (planes 0 to 2; a plane the format lacks is
+`EGL_BAD_ATTRIBUTE`, a missing attribute of a plane it has
+`EGL_BAD_PARAMETER`, a pitch shorter than a row or a plane past its
+dma-buf `EGL_BAD_ACCESS`, and every plane that names a modifier must name
+plane 0's, as Mesa requires). The color-space, sample-range and siting
+hints select the conversion; absent hints are BT.601, narrow range and
+siting 0, Mesa's defaults. `eglQueryDmaBufModifiersEXT` reports the YUV
+formats `external_only`: a YUV image is the sibling of an external texture
+only (`GL_OES_EGL_image_external`), and a TEXTURE_2D or renderbuffer
+target is `GL_INVALID_OPERATION`. A plane is CPU-tier bytes or GPU-tier
+storage of the plane's format at offset 0 (as for GBM above; another
+format is `EGL_BAD_MATCH`, an offset `EGL_BAD_ACCESS`), and
+`GBM_BO_IMPORT_EGL_IMAGE` of a YUV image yields a bo with all of its
+planes. Binding the image through `DRM_IOCTL_WPK_IMPORT_PLANAR_IMAGE`
+gives the host the planes' bo ids and the conversion; the kernel checks
+each plane against its object first (CPU bytes against the object's size,
+GPU storage against the plane format it recorded and the plane's size).
+The host (`host/src/webgl/yuv-convert.ts`, `yuv-gpu-convert.ts`,
+`cpu-image-storage.ts`) converts the planes to an RGBA texture (RGBA8 for 8-bit formats, RGB10_A2 for P010, so
+no sample loses precision) with the BT.601, BT.709 or BT.2020 matrix and
+narrow or full range, reconstructing chroma by linear interpolation
+between the samples where the siting hints place them, and no transfer
+function (the extension keeps the source's color space). Why convert, and
+when: sampling RGBA keeps an external texture to one texture unit and no
+private uniforms, so `REQUIRED_TEXTURE_IMAGE_UNITS_OES` is 1 and no
+advertised limit shrinks; converting only when a plane's canonical bytes
+were written (each BO's write count, advanced when a CPU writer's mapping
+is merged or a device writes it) means no draw and no unchanged frame
+pays for it. An image with a GPU-tier plane is converted on the GPU, so
+those pixels never leave it: each plane is copied (GPU planes) or
+uploaded (CPU planes) into a private texture of its plane format only
+when its write count changed (a GPU plane's storage write count, advanced
+by every draw, clear, texture command or copy into it), and a fragment
+shader computing exactly the CPU converter's arithmetic writes the RGBA8
+image in a private native pass after which the guest's context is
+replayed; a native error in that pass is a fatal host fault. The
+converted texture's own write count then lets sibling views copy it only
+after a conversion. With the image write-count audit
+on (the graphics test gate), an unchanged count with changed plane bytes
+is a fatal fault.
+
+`EGL_MESA_image_dma_buf_export` describes any image with a DRM format as
+dma-bufs: `eglExportDMABUFImageQueryMESA` reports the format, its plane
+count and each plane's modifier, and `eglExportDMABUFImageMESA` returns a
+caller-owned PRIME descriptor, pitch and byte offset per plane (one per
+plane even when planes share a dma-buf, as current Mesa exports them).
+A plane of CPU bytes reports LINEAR; GPU-tier storage (an exported GLES
+image or a GPU BO) reports `DRM_FORMAT_MOD_INVALID`, an implicit layout,
+because a native texture has no byte layout to name; importing either
+works. An image no DRM format describes (for example an RGBA32F texture
+image) cannot be exported: `EGL_BAD_MATCH`, where Mesa returns
+`EGL_FALSE` with no error, so a caller can tell why.
+
+In the image-backed producer path, rendering resources and presenting them
+are separate operations. Authorized KMS operations select a framebuffer;
+the vblank pump presents its retained GPU BO even when the producer uses
+an independent render file. On the same native display context it blits
+the selected FBO, with KMS row zero at the top. Primary scanout forces only
+its displayed alpha to one, matching both CPU presenters; source BO alpha
+remains available to image siblings. Native color masks and clear values
+are restored through the same checked inverse journal. A 2D display or
+a different native canvas receives an independent RGBA readback. GPU access
+is synchronous inside the kernel entry while the latched framebuffer owns
+its BO; only owned pixel bytes survive into detached presentation.
+
+Native device blits/readback restore their selector, scissor and packing
+inverses through the shared checked journal. They retain native handles and
+scalars rather than guest memories or bindings. CPU WebGL scanout also resets
+its complete draw/upload dependencies on each accepted frame. Every utility
+captures the outgoing logical owner's errors before native work. Generic
+presenter callbacks invalidate the muxer so later GLES work restores that
+context's state. A reviewed already-current drawable release/rebind may instead
+retain the exact selected owner with only its read/draw framebuffer selectors
+marked unknown only if the pure synchronous logical commit changes those
+references. Comparing its two local pre-commit references can add dirtiness,
+never clear an earlier dirty bit. Before that owner executes again, a private checked sequence
+rebinds both selectors from desired logical state; a failed prefix invalidates
+and refuses dependent work. This does not treat a mutated shadow as proof of
+physical selector values. First-current viewport/scissor initialization,
+new surfaceless allocation, owner-dead surface collection, pending repair or
+execution cleanup and client-array restoration retain full invalidation.
+A forwarded drawable mark follows only its acknowledged successful pure logical
+commit. Peer selection and full invalidation discard the partial witness;
+a thrown full-replay prefix also revokes the previous owner's identity. The fixed GPU cursor readback, scanout and GBM front-copy/readback
+helpers may preserve its selected owner after their complete checked selector
+inverse succeeds. Front export retains its own errno and private errors; CPU
+front bytes are published only after the final error, context-loss and pending
+repair checks succeed. Failed native export or publication revokes selection
+reuse. Shared query, submit, import and front-copy preparation invalidates
+before pending native cleanup can change selectors. Resize invalidates before the first drawing-buffer
+dimension write. Failure
+or context loss also invalidates, and private device errors remain separate
+from the guest's pending flags. This is selector validity, not content
+immutability. Package-private immutable
+graphics access exposes these native operations separately from raw kernel
+memory authority. Context loss stands GPU scanout down; complete restoration
+of lost resources remains an ordinary implementation gap.
+
+The vblank pump observes every GPU-tier CRTC and the cursor plane at every
+vblank (about 60 times a second), idle or not. An observation that would return what the previous
+one returned is not repeated; anything that could change the result makes
+the next observation do the full native work. A GPU cursor readback is
+reused while the BO, its native storage, the renderer's loss count and that
+storage's image write count (`host/src/webgl/image-writes.ts`) are all
+unchanged and no native repair is pending. Every image write path advances
+that count: draws and clears into the BO or an EGLImage sibling of it, image
+commands through a sibling, a sibling view's refresh of its private copy
+(the storage of a GLES image exported from that sibling), GBM front copies,
+multisample resolves, mirror uploads and foreign-texture uploads. GPU-tier BOs have no CPU mapping, and
+CPU-tier cursors are still read from their mapping on every observation.
+Same-BO writes without another cursor request are therefore still observed.
+The graphics test gate turns on the write-count audit, under which every
+reuse reads back anyway and a change behind an unchanged count is fatal.
+A direct GPU scanout is not blitted again while the canvas provably still
+shows it: same storage, framebuffer, kernel commit count and viewport,
+the canvas at the framebuffer's size, the same color-stage LUT and cursor
+when a stage is in use, an unchanged loss count, no pending repair, a
+context created with `preserveDrawingBuffer`, and an unchanged write epoch
+of the native context (`host/src/webgl/context-writes.ts`). That epoch
+counts every call on the context except a fixed list of calls that cannot
+change any pixel (state, binds, queries, buffer data, object creation,
+program work, `readPixels`), so writes to the source storage and every
+other writer of the canvas (a GL session presenting to it, a dark CRTC's
+clear, any host utility) invalidate it without being enumerated. WHY: on
+an idle labwc or sway desktop in Chromium the pump otherwise issued about
+3,300 WebGL calls a second, half of them `getError`, to redraw and re-read
+unchanged pixels. A
+reused observation issues no native call, so it neither borrows device
+state nor reads the selected owner's error flags; the stats slots still
+report each presented vblank.
+
+`gbm_bo_create` treats SCANOUT as CPU-facing. Modifier-aware rendering
+allocators, including wlroots' SCANOUT|RENDERING allocations, request GPU
+storage. GBM native-window ring storage/posting still needs repair: its
+current lock/release bookkeeping does not establish a faithful rendered
+front/back-buffer contract. This limitation is not a browser boundary.
 
 The absolute pointer defaults to a fixed 0–65535 device range on both hosts.
 Display pixels are converted to these device units by the KMS session
@@ -6794,6 +6788,23 @@ The low-level `setInputCanvasDims` API remains available for embedders
 that explicitly configure a different input producer's coordinate range.
 Display setup, pane resizing, and guest modesets preserve that range too;
 `setInputCanvasDims` is not a scanout-size notification.
+
+Canvas-backed GL sessions draw into a host-owned offscreen framebuffer and
+blit it to the canvas at presentation.
+The SDK's GBM/EGL handoff reads dimensions from a registered live native
+GBM window, without interpreting another backend's opaque window pointer.
+EGL surface dimensions are stored independently of the current CRTC:
+when SDL replaces its context before latching the new scanout, that old
+scanout cannot override the new drawable and clear its completed frame.
+Destroying a guest context retires its owned GL objects and shadow state,
+including its current program, while preserving an independent EGL
+surface and BO-owned GPU textures. The shared native WebGL context can
+then serve a replacement context without replaying deleted objects. Recreating an EGL window surface
+rebuilds that target before the guest's next draw, including when the GL
+context survives. The shared-context multiplexer invalidates its cached
+binding so the next submission binds the replacement target. GPU-backed
+buffer producers retain their own targets. Node has no WebGL context and
+continues to use the CPU scanout path.
 
 The cursor plane accepts Linux's 28-byte `drm_mode_cursor` and 36-byte
 `drm_mode_cursor2` layouts. Requests require DRM master and CRTC 1;
@@ -6819,50 +6830,113 @@ SDL's KMS backend converts pointer coordinates to image coordinates on
 motion, warp, and shape changes. This keeps nonzero-hotspot cursors aligned
 without changing DRM semantics for other clients.
 
-The GPU worker's presenter composes the cursor from `Cursor` display
-records. The Rust GPU switch removed the host cursor record transport
-(`kernel_kms_cursor_configure`, `kernel_kms_cursor_read`) with the kernel
-worker's presenter.
+Cursor transport adds no required Wasm import. The
+`kernel_kms_cursor_configure(version)` export accepts protocol 4 and returns
+4, or negative `ENOTSUP` for other versions. Until negotiation, cursor
+capabilities report zero and valid master cursor requests that reach the
+kernel fail `ENOTSUP` before retaining a buffer. Both Node and browser hosts
+negotiate support; a visible display is not required. The two cursor exports
+were optional in ABI 50 and became required in ABI 51 through the export
+lifecycle table. Current hosts refuse a mismatched protocol acknowledgment.
+
+`kernel_kms_cursor_read(out, capacity)` returns 0 when unchanged, 40 after
+copying one complete state, or negative `EINVAL` for a null/short output.
+The 40-byte protocol-4 record contains eight reserved zero bytes (protocol 3
+carried the master grant there), then eight 32-bit words: buffer ID, width, height, signed x/y, signed hotspot
+x/y and actual framebuffer ID. Offset 36 is framebuffer identity, not a
+reserved word. A displayed image has nonzero buffer and framebuffer IDs;
+a disabled image has zero buffer, framebuffer, dimensions and hotspot.
+Shared Rust constants generate the host values and the kernel-host snapshot.
+
+Image and motion requests coalesce without losing framebuffer identity.
+Before draining, the kernel reads the actual cursor plane under its global
+lock; a master change does not alter the record. An authoritative disabled plane replaces a stale pending
+or cached image once. A nonzero framebuffer mismatch returns `EIO` without
+writing output or consuming pending state; no missing image is fabricated.
+The host drains inside the vblank kernel entry before reading pixels, using
+a scratch lease and owned copies, and rejects a record with nonzero reserved
+bytes. Same-buffer, same-geometry images with different framebuffer IDs
+are distinct replacements. The plane's reference keeps the presented image
+alive; when the kernel destroys a buffer the host is still presenting (the
+replacement record is already pending), the host stops presenting it rather
+than read retired storage.
+
+`KmsRegistry` refreshes the packed cursor image from its producer mapping
+at vblank, using the shared GBM coherence boundary. It retains an owned
+RGBA snapshot until pixels change; position-only updates reuse it. The
+copy is bounded to the cursor image rather than the allocation size.
+The worker composites this state
+on a separate transparent canvas at vblank, independently of CPU, GPU,
+or application-owned scanout, while the CRTC has no color stage.
 
 The CRTC color stage is the legacy gamma LUT, which Linux applies to the
-CRTC output after the planes are blended. The kernel sends it as a
-`Gamma` display record (256 entries, or none for no stage), and the
-presenter applies it on the GPU after blending the cursor, so no frame
-is read back to the CPU
-([The presenter and the display sink](#the-presenter-and-the-display-sink)).
+CRTC output after the planes are blended. The host reduces each 16-bit
+entry to 8 bits as `drm_color_lut_extract` does; a table that maps every
+value to itself is no stage at all, and the presenters then do exactly
+what they do without a LUT. With a stage, every presenter shows the
+blended, corrected frame. The 2D blit already converts each pixel on the
+CPU, so it blends the cursor and looks each channel up in the 8-bit
+table there (`host/src/dri/kms-gamma.ts`). Every WebGL presenter applies
+the stage on the GPU instead (`host/src/webgl/kms-color-stage.ts`): the
+table is a 256x1 texture uploaded once per LUT change, the cursor image
+a texture uploaded once per image, and a fragment shader blends the
+cursor and indexes the table per pixel with the same integer arithmetic
+as the CPU stage, so both produce identical bytes and no frame is read
+back to the CPU. The WebGL2 scanout presenter draws its raw scanout
+texture through the stage at framebuffer size and then scales that
+output as usual. A CRTC whose canvas a GL session owns (a direct GPU
+scanout, a SETCRTC flip onto the session's canvas, an EGL window
+present, or a frame drawn straight to the canvas) copies the frame into
+a texture with a GPU blit and draws it to the canvas through the stage.
+That texture keeps the frame before correction, so a new LUT or a moved
+cursor is shown at the next vblank even when the guest presents nothing
+more, and the frame is restored as presented when the LUT is cleared.
+The cursor overlay shows nothing while the stage is active. Node and
+browser run the same code. It never reads live guest memory during
+that detached presentation phase and never exposes a partially drawn
+application frame. Node retains the same state without a canvas.
 
-Address-space retirement distinguishes exec from process exit. Exec
-removes old buffer mappings but retains buffer ownership and DRM master
-state for open descriptions the kernel kept. The replacement can map a
-retained handle into its new memory and recover its pixels, which live in
-the buffer's group object. Kernel close-on-exec and final-reference
-releases still destroy buffers and release master state; trap/exit
-cleanup retains its process teardown backstop. Both Node and browser use this same path.
+Host address-space retirement distinguishes exec from process exit. Exec
+flushes and removes old buffer mappings but retains buffer ownership and
+DRM master state for open descriptions the kernel kept. The replacement
+can map a retained handle into its new memory and recover its pixels.
+Kernel close-on-exec and final-reference callbacks still destroy buffers
+and release master state; trap/exit cleanup retains its process teardown
+backstop. Both Node and browser use this same path.
 
 Those kernel callbacks must finish, or the kernel stops. The kernel
-retires a DRM master grant immediately: `close` and `_exit` have no POSIX
-failure for a host that cannot release it, and the kernel goes on to reuse
-the identity it named. It then calls `host_kms_drop_master`, which runs
-synchronously in the kernel worker and either completes
-(`dri_cleanup_status::COMPLETE`) or reports a fatal host fault. Buffer
-releases reach no host: the host holds nothing of a BO. Whatever the host
-failed to release could never be released again, so it is treated as the
-system breaking down, not as a loss to record. The host reports the fault
-through the kernel callback `onHostFault` with a message naming the
-operation, object, pid and reason (`DriCleanupFault`), then throws out of
-the import. `CentralizedKernelWorker` turns
+retires a DRM buffer, framebuffer, master grant or GL session immediately:
+`close`, `munmap`, `_exit` and `RMFB` have no POSIX failure for a host that
+cannot release its copy, and the kernel goes on to reuse the address range
+or file the object named. It then calls `host_gbm_bo_unbind`,
+`host_gbm_bo_destroy`, `host_kms_rmfb`, `host_kms_drop_master` or
+`host_gl_unbind`, which run synchronously in the kernel worker. Each either
+completes (`dri_cleanup_status::COMPLETE`) or reports a fatal host fault:
+the unmapped range must detach and its final writeback must reach the
+buffer, the buffer's backing and every native GL view of it must be
+deleted, and no GL execution may still hold a retired context. Whatever the
+host failed to release could never be released again (a detached mapping's
+lost bytes, a binding that would copy a reused range into the buffer, a GPU
+object nothing will delete), so it is treated as the system breaking down,
+not as a loss to record. The host reports the fault through the kernel
+callback `onHostFault` with a message naming the operation, object, pid and
+reason (`DriCleanupFault`, or `GbmMappingFault` from the buffer registry),
+then throws out of the import. `CentralizedKernelWorker` turns
 `onHostFault` into the same fatal shutdown as a trapped kernel export
 (`onKernelFatal`, a `kernel fatal` diagnostic and worker termination), on
 Node and in the browser alike. A host that returned anything but `COMPLETE`
 would make the kernel trap (`syscalls::apply_dri_release_effect`). The exec
-and exit backstop (`WasmPosixKernel.releaseProcessViews`, which releases
-framebuffer views) follows the same rule.
+and exit backstop (`WasmPosixKernel.releaseProcessViews`) and the buffer
+registry's own publication paths follow the same rule: a primed mapping
+that has lost its address space or baseline cannot publish, and is fatal.
+Native GL deletions are not deferred past these calls: the host keeps no
+journal that would retry a refused deletion before later GL work, which
+nothing guarantees will ever come.
 
 The browser's optional image-owned `presentation.displayScale` advertises
 a readable virtual monitor for bitmap interfaces. `displayMaxSize` selects
 a CSS-reference grid without HiDPI supersampling and bounds its preferred
-pixel dimensions, preserving aspect within connector bounds; the kernel
-derives the mode, and the maximum wins over the minimum's scale-up. An explicit
+pixel dimensions, preserving aspect within connector bounds. An explicit
 scale applies before this maximum. The guest mode, 96-DPI reference size,
 scanout, input range and cursor use one grid; this bounds real guest
 framebuffers rather than only enlarging their CSS presentation. Cage's
@@ -6875,7 +6949,8 @@ See [display presentation](browser-support.md) for bounds and resampling
 limitations.
 
 KMS display stats distinguish scene presentations from page flips. Cursor-plane updates do not increment scene presentation counters. Slot 0 counts
-the frames the GPU worker's presenter draws; slot 5 remains the kernel's `MODE_PAGE_FLIP` queue count. A
+canvas presentations from the CPU/scanout presenters and successful direct
+GL presents; slot 5 remains the kernel's `MODE_PAGE_FLIP` queue count. A
 first frame drawn during `MODE_SETCRTC` need not issue a page flip. The
 browser's restart indicator therefore samples the live presentation count
 after stopping the old program and completes on a new presentation, including
@@ -6883,11 +6958,11 @@ for static menus. Cancelled progress subscriptions cannot revive the indicator
 with late terminal output. These are host/UI changes; guest imports, the
 stats buffer layout, and ABI 50 are unchanged.
 
-`MODE_PAGE_FLIP` latches the new framebuffer as the CRTC's scanout immediately (on a kgpu display machine a `Scanout` display record, as `MODE_SETCRTC` queues, carrying the CRTC's viewport: the mode's active area at its panning offset, and the plane offset ADDFB2 gave; the presenter shows exactly that region of the BO); the flip completes at the next vblank (described below), which retires a `DRM_EVENT_FLIP_COMPLETE` into the fd's event ring only when the caller passed `DRM_MODE_PAGE_FLIP_EVENT`. Until that tick the CRTC is busy (`EBUSY`) whichever file queued the flip. Two consequences: libdrm's `drmModePageFlip → poll → drmHandleEvent` loop runs at refresh rate rather than ioctl rate, and any host-side consumer of the current scanout (the vblank pump's WebGL2 scanout presenter or the legacy 2D canvas blit used by CPU-rendered demos) always reads the most recently flipped buffer, never a double-buffered client's back buffer. The immediate latch is race-free because a well-behaved client fully paints a bo before flipping to it and only reuses the old bo after the flip-complete event.
+`MODE_PAGE_FLIP` latches the new framebuffer as the host-side scanout immediately (`host_kms_set_fb`, same call `MODE_SETCRTC` makes, carrying the CRTC's viewport: the mode's active area at its panning offset; `host_kms_addfb` carries the plane offset, and every presenter shows exactly that region of the BO); the flip completes at the next vblank of the host's vblank pump (described below), which retires a `DRM_EVENT_FLIP_COMPLETE` into the fd's event ring only when the caller passed `DRM_MODE_PAGE_FLIP_EVENT`. Until that tick the CRTC is busy (`EBUSY`) whichever file queued the flip. Two consequences: libdrm's `drmModePageFlip → poll → drmHandleEvent` loop runs at refresh rate rather than ioctl rate, and any host-side consumer of the current scanout (the vblank pump's WebGL2 scanout presenter or the legacy 2D canvas blit used by CPU-rendered demos) always reads the most recently flipped buffer, never a double-buffered client's back buffer. The immediate latch is race-free because a well-behaved client fully paints a bo before flipping to it and only reuses the old bo after the flip-complete event.
 
 The same tick drives `DRM_IOCTL_WAIT_VBLANK`. The kernel keeps a 64-bit vblank counter for the one CRTC, stamped with each vblank's `CLOCK_MONOTONIC` time, and follows `drm_wait_vblank_ioctl`: `RELATIVE`, `ABSOLUTE` and `NEXTONMISS` resolve a target once; a blocking wait returns `EAGAIN` onto the host's ordinary blocking-retry path, and the kernel keeps the resolved target per waiting task so the host's retries of the unchanged request continue the same wait; `_DRM_VBLANK_EVENT` queues a `DRM_EVENT_VBLANK` for the target vblank within the file's 4 KiB event space. When a tick queues an event or reaches a parked waiter's target, the kernel raises a coalesced flag that the host takes with `kernel_kms_take_vblank_wake` and wakes its parked retries at that vblank (Node and browser run the same pump). The counter runs only while the CRTC is lit (a mode set and connector DPMS On); turning it off sends queued vblank events and ends parked waits successfully, as `drm_crtc_vblank_off` does. Like Linux, the parked attempt leaves the request rewritten to its absolute target (`RELATIVE` cleared). When a handler signal ends the wait, the host's `EINTR` completion publishes that in/out argument (as it publishes every failed ioctl's argument), so libdrm's `drmWaitVBlank` retry, or an `SA_RESTART` resubmission, waits for the same vblank; the kernel forgets the task's record, so a later identical request is a new wait.
 
-**When a vblank happens** (`host/src/dri/vblank-clock.ts`). Every mode the connector advertises refreshes at 60 Hz, and the display's `VblankClock` gives the kernel about 60 vblanks a second while the kernel needs them: the GPU worker runs it while the device is up, and the kernel worker's down-mode clock while the device is down ([KMS display records and vblanks](#kms-display-records-and-vblanks)). In Chromium and Firefox the worker's `requestAnimationFrame` is the display: each vblank lands on a display frame and the host calls `kernel_vblank_elapsed` with the frame's age, so the kernel stamps flip events, `WAIT_VBLANK` replies, vblank events and out-fences with the frame's time (its `CLOCK_MONOTONIC` minus that age, never before the previous vblank). Frames are decimated to the mode's cumulative 60 Hz schedule: a 60 Hz display gives a vblank on every frame, a 120 Hz display on every other frame, and other faster rates a mix of frame spacings averaging 60 Hz (100–120 Hz panels give every other frame, 110 Hz 55 Hz, since no two vblanks come closer than 0.6 periods); a display a little faster than 60 Hz skips a frame now and then (60.05 Hz about one in 1200) so the counter keeps the mode's rate; a display or browser delivering fewer frames (a low-power 30 Hz throttle, a 50 Hz panel) gives one vblank per frame it shows, because a frame the browser cannot show is not a vblank. When no frame arrives for 2.5 periods (a hidden page: browsers stop or throttle animation frames there) and on Node, which has no display, a timer gives vblanks at the mode's rate, stamped when it fires, until frames resume. WHY frames: a free-running `setInterval(1000 / 60)` ran every 16 ms in Chromium at a phase unrelated to the display's, so about one display frame in 24 got two vblanks and under load composed frames were replaced before they were shown; Firefox ran the same timer at 58–59 Hz on the labwc desktop (about 52 Hz in an idle worker). WHY a hidden page keeps 60 Hz: the guest turned the CRTC on and only the guest turns it off (`ACTIVE`/DPMS, which stops the counter); a page nobody looks at is a monitor nobody watches, which on Linux keeps scanning out at its mode's refresh, and slowing or stopping vblanks there would make vblank counts disagree with the advertised mode or stall clients waiting for flips. The advertised mode stays 60 Hz on a 120 Hz display: the mode list does not follow the measured display rate, because the rate can change while a compositor holds a mode and Kandelo reports no connector hotplug to make it re-probe. Per engine (checked with Playwright's Chromium 153, Firefox 155 and WebKit 26.6, headless): Chromium and Firefox call a dedicated worker's animation frames on the display's frames, without any `OffscreenCanvas`, with the page's frame timestamps; WebKit's worker animation frames come from a 15 ms timer (`WorkerAnimationController`) stamped with the callback time, not from the display (the HTML standard leaves a worker's frame cadence to the browser), so on WebKit (`isJavaScriptCoreUserAgent`) the clock keeps the timer: following those frames ran the counter at 63 Hz undecimated and, decimated to 60 Hz, gave more doubled display frames than the timer on the labwc desktop in Playwright WebKit (39 and 60 per window against 21 and 42). Display-aligned vblanks on WebKit would need the page's own animation frames relayed to the worker, which this does not do. A worker that cannot animate (the HTML standard has `requestAnimationFrame` throw `NotSupportedError` there) keeps the clock on the timer. While frames flow the clock's watchdog timer is re-armed at each frame and never fires, so the worker wakes once per display frame (twice per vblank on a 120 Hz display) rather than once per 16 ms timer tick.
+**When a vblank happens** (`host/src/dri/vblank-clock.ts`). Every mode the connector advertises refreshes at 60 Hz, and the pump in the kernel worker gives the kernel about 60 vblanks a second while it runs (from the first canvas or stats attach, or the first scanout; a kernel that never touches KMS has no pump). In Chromium and Firefox the kernel worker's `requestAnimationFrame` is the display: each vblank lands on a display frame and the host calls `kernel_vblank_elapsed` with the frame's age, so the kernel stamps flip events, `WAIT_VBLANK` replies, vblank events and out-fences with the frame's time (its `CLOCK_MONOTONIC` minus that age, never before the previous vblank). Frames are decimated to the mode's cumulative 60 Hz schedule: a 60 Hz display gives a vblank on every frame, a 120 Hz display on every other frame, and other faster rates a mix of frame spacings averaging 60 Hz (100–120 Hz panels give every other frame, 110 Hz 55 Hz, since no two vblanks come closer than 0.6 periods); a display a little faster than 60 Hz skips a frame now and then (60.05 Hz about one in 1200) so the counter keeps the mode's rate; a display or browser delivering fewer frames (a low-power 30 Hz throttle, a 50 Hz panel) gives one vblank per frame it shows, because a frame the browser cannot show is not a vblank. When no frame arrives for 2.5 periods (a hidden page: browsers stop or throttle animation frames there) and on Node, which has no display, a timer gives vblanks at the mode's rate, stamped when it fires, until frames resume. WHY frames: a free-running `setInterval(1000 / 60)` ran every 16 ms in Chromium at a phase unrelated to the display's, so about one display frame in 24 got two vblanks and under load composed frames were replaced before they were shown; Firefox ran the same timer at 58–59 Hz on the labwc desktop (about 52 Hz in an idle worker). WHY a hidden page keeps 60 Hz: the guest turned the CRTC on and only the guest turns it off (`ACTIVE`/DPMS, which stops the counter); a page nobody looks at is a monitor nobody watches, which on Linux keeps scanning out at its mode's refresh, and slowing or stopping vblanks there would make vblank counts disagree with the advertised mode or stall clients waiting for flips. The advertised mode stays 60 Hz on a 120 Hz display: the mode list does not follow the measured display rate, because the rate can change while a compositor holds a mode and Kandelo reports no connector hotplug to make it re-probe. Per engine (checked with Playwright's Chromium 153, Firefox 155 and WebKit 26.6, headless): Chromium and Firefox call a dedicated worker's animation frames on the display's frames, without any `OffscreenCanvas`, with the page's frame timestamps; WebKit's worker animation frames come from a 15 ms timer (`WorkerAnimationController`) stamped with the callback time, not from the display (the HTML standard leaves a worker's frame cadence to the browser), so a WebKit kernel worker (`isJavaScriptCoreUserAgent`) keeps the timer: following those frames ran the counter at 63 Hz undecimated and, decimated to 60 Hz, gave more doubled display frames than the timer on the labwc desktop in Playwright WebKit (39 and 60 per window against 21 and 42). Display-aligned vblanks on WebKit would need the page's own animation frames relayed to the kernel worker, which this does not do. A worker that cannot animate (the HTML standard has `requestAnimationFrame` throw `NotSupportedError` there) keeps the pump on the timer. While frames flow the pump's watchdog timer is re-armed at each frame and never fires, so the kernel worker wakes once per display frame (twice per vblank on a 120 Hz display) rather than once per 16 ms timer tick.
 
 ### Explicit synchronization (fences, `sync_file` and DRM sync objects)
 
@@ -6907,8 +6982,9 @@ eventfd) follows from one model.
 
 Final-reference release walks owned fence containers iteratively. A long
 sync-object timeline or nested array therefore uses bounded call-stack
-space when retired. Shared children keep their other owners, and weak poll
-references do not retain the payload.
+space when retired. Shared children keep their other owners, weak poll
+references do not retain the payload, and each pending host GL leaf queues
+its native release exactly once when its last strong reference disappears.
 Leaf-only release keeps the direct path and allocates no traversal storage.
 
 **Fences and their sources.** A leaf fence is pending on one source until
@@ -6922,35 +6998,27 @@ signal is a kernel invariant violation and stops the kernel. Sources:
 - *KMS*: a commit's completion at the vblank that retires it
   (`OUT_FENCE_PTR`), on the CRTC's own fence context; see the atomic
   **Fences** notes above for in-fences and latching.
-- *kgpu*: a kgpu submission (Rust GPU slice 5, ruling G8). The new stack's
-  driver turns a point of a context's work into a fence with
-  `KGPU2_OP_FENCE_EXPORT` (`crates/runtime-core/src/dri/kgpu`). Each kgpu
-  context has its own fence context, its seqnos the submissions', and
-  `SYNC_IOC_FILE_INFO` names the driver `kgpu` and the timeline
-  `kgpu-<context>`. **D-17 does not apply**: a kgpu fence is pending
-  until its submission retires, which the executor reports only once the
-  GPU has completed it (protocol 2), and the kernel signals it then from
-  the completion, stamped with the time the kernel learned of it. A
-  context loss or device reset fails it with `-EIO`. Only the executor's
-  own consumers may treat it as complete earlier, by ring order: a display
-  record or later submission queued behind its submission in the device's
-  one FIFO outbox runs after it (`Fence::ring_ordered_for_kgpu`). Every
-  other consumer -- `poll`, a `sync_file` merge, sync-object waits, the
-  implicit-sync gates, the CPU -- sees it pending until retirement. A submission whose
-  BOs carry pending fences of another source parks its thread before it
-  commits (see "kgpu buffer objects" below): a committed submission
-  takes its place in the single FIFO, so holding one back there would
-  stall every context and display record behind it. That park cannot
-  deadlock: the only pending fences of another source are KMS out-fences
-  (sync objects attach signaled stubs), and
-  an out-fence completes at a vblank, from the GPU worker or, while the
-  device is down, from the timer clock (G6, Task 8a), never from a guest
-  thread. `out_fence_completes_from_the_vblank_pump_alone` pins that the
-  out-fence depends on nothing of the GPU device; Task 8a's
-  `submit_parked_on_out_fence_completes_while_device_down` and
-  `flip_completes_while_device_down` drive it with the device down, and
-  the GPU hang watchdog (ruling F17, "Loss, status and restart") bounds a
-  hung worker that is not detected as down.
+- *Host GL*: a GL fence. Decision D-17 makes a fence on the virtual GPU's
+  shared native context complete in submission order: every Kandelo
+  consumer of its results (another session on that context, the KMS
+  presenter) runs later in that same command stream, exactly as
+  `eglWaitSync` already treats it, so it is created signaled and costs
+  nothing. A fence on a *separate* native context has no shared command
+  stream; the host retains it under a kernel-issued export id and the fence
+  stays pending until the host observes its native status. The host polls
+  only fences a waiter has enabled (poll/epoll, a parked wait, an armed
+  eventfd), once per worker turn, because WebGL updates a sync's status
+  only between tasks. Enabling is sticky, as Linux's
+  `dma_fence_enable_sw_signaling` is, so a fence that a timed-out waiter
+  enabled is still polled until it completes. That is deliberate: Linux
+  never disarms a fence's completion path once a waiter armed it, the next
+  waiter would have to arm it again at once, and the cost is bounded
+  because a GL fence completes as soon as its already submitted work does
+  (decision recorded with the maintainer, 2026-11-01). A context loss completes the
+  fence with `-EIO`, as a device loss completes Linux fences with an error.
+  The host learns of new work, and of fences the kernel released, only from
+  the coalesced `IDX_FENCE_HOST_WORK` wake event, so a machine with no
+  waited separate-context fence does no fence work at all.
 
 **Waking waiters.** A signal (or a sync object gaining a fence) queues one
 coalesced `TYPE_READABLE` wake record with the reserved index
@@ -7006,15 +7074,50 @@ reports `POLLIN` once writers have signaled and `POLLOUT` once every fence
 has. A KMS plane update without an explicit `IN_FENCE_FD` waits for its
 framebuffer buffer's unsignaled writers, as `drm_gem_plane_helper_prepare_fb`
 does (an explicit in-fence overrides them); while no buffer holds a fence
-that costs one integer test per commit. A kgpu
-submission adds its own kgpu fence to every BO it lists: as the exclusive
-writer for a WRITE entry, as a reader for a READ one.
+that costs one integer test per commit. GL rendering adds no implicit
+fences: under D-17 it is complete in submission order.
 
-**EGL_ANDROID_native_fence_sync.** The Rust driver implements it over
-kgpu fences: a native fence sync exports its submission's fence as a
-`sync_file` (`KGPU2_OP_FENCE_EXPORT`), and a sync made from a `sync_file`
-takes ownership of the descriptor; see "EGL syncs" under
-[Known gaps](#known-gaps) for what it leaves out.
+GL work waits for implicit fences too, as a Linux driver makes a job that
+reads a buffer wait for its writers and a job that writes it wait for every
+fence (`crates/runtime-core/src/dri/implicit_sync.rs`). Kandelo's GL runs
+synchronously, so there is no job queue to wait in, and deferring the work is
+not truthful (the host reads the commands from the guest's own buffer, and
+every later command, query and presentation depends on them). The GL entry
+points that can read or write buffer contents (command and query submission,
+presentation, image import and export, foreign-texture upload) therefore
+wait before reaching the host until every fence of every buffer the process
+names through its DRM files has signaled; fence queries, server waits and
+surface limits do not wait. Draw sampling, EGLImage sibling copies, CPU-tier
+mirror uploads and publication, and readback all happen inside those entry
+points, so none of them can observe a buffer whose writers are unfinished or
+overtake its readers. KMS scanout waits through the plane rule above. The
+grain is coarser than Linux's (the kernel cannot see which buffers a
+command buffer touches, so a process waits for any buffer it names, as a
+writer would), which can only delay work, never reorder it. The wait cannot
+deadlock: the only fences that can be pending are a GL fence on a separate
+native context (the host observes its completion) and a KMS out-fence (the
+vblank pump completes it); neither depends on a guest thread. It is
+uninterruptible, because on Linux the call never waits and so never fails
+with `EINTR`: caught signals stay pending until it proceeds, default
+actions still apply. While no buffer holds a fence it is one integer test.
+
+**EGL_ANDROID_native_fence_sync.** `eglCreateSync(KHR)` with
+`EGL_SYNC_NATIVE_FENCE_ANDROID` creates a GL fence (condition
+`PRIOR_COMMANDS_COMPLETE`), or, given `EGL_SYNC_NATIVE_FENCE_FD_ANDROID`,
+takes ownership of that `sync_file` (condition
+`NATIVE_FENCE_SIGNALED_ANDROID`; a descriptor that is not a `sync_file` is
+`EGL_BAD_ATTRIBUTE` and stays the caller's). `eglDupNativeFenceFDANDROID`
+exports a GL fence once through the private render-node ioctl
+`DRM_IOCTL_WPK_EXPORT_FENCE` (the kernel asks the host with the
+kernel-only query `QOP_EXPORT_FENCE` whether the fence is on the shared
+context or must be retained) and returns close-on-exec duplicates.
+Client waits and status on an imported sync poll its descriptor.
+`eglWaitSync` on an imported sync sends `QOP_SERVER_WAIT` with the
+descriptor and token 0: the kernel answers itself when nothing is pending
+(`ORDERED`) or when a pending fence has no native command stream to wait in
+(`CLIENT_SIGNAL`, after which the caller waits on the descriptor), and
+forwards exactly one pending host fence to the host, which issues the
+native `waitSync` when the destination shares that fence's context.
 
 ## Wayland kiosk compositor (`cage`)
 
@@ -7036,36 +7139,26 @@ the client's status. It reaches the platform the way a Linux compositor does:
   `WLR_DRM_NO_ATOMIC=1` selects its legacy path (SETCRTC, PAGE_FLIP).
 - **Rendering.** The card has a render node, so wlroots chooses its GLES2
   renderer. It opens `/dev/dri/renderD128`, creates a gbm device on it, and
-  reaches EGL through the GBM platform (`eglGetPlatformDisplayEXT` with
-  `EGL_KHR_platform_gbm`). cage and sway link `kandelo-gl`, the Rust
-  EGL/GLES2 driver, and reach the GPU only through kgpu
-  (`kandelo.kgpu.v2`), as members of the machine's memory group. The gbm
-  allocator gives wlroots kgpu BOs for its scanout and cursor buffers
-  (`gbm_bo_create_with_modifiers`); wlroots binds each one as a dma-buf
-  EGLImage renderbuffer, renders into it, and commits it with atomic KMS,
-  which on a kgpu display machine becomes display records queued in the
-  kgpu ring behind the rendering they show (ruling G8). Each frame's render
-  pass exports a native fence (`eglDupNativeFenceFDANDROID`) into the
-  output's timeline syncobj, and the commit names that point, exported as a
-  sync file, as the primary plane's `IN_FENCE_FD` (explicit sync, ruling
-  J4). A client's `wl_shm` buffer is uploaded as a texture with
-  `GL_EXT_texture_format_BGRA8888` and `GL_EXT_unpack_subimage`; WebGL 2
-  stores RGBA8, so kandelo-gl swizzles and repacks the rows while it copies
-  them into upload staging. A readback into an XRGB8888 or ARGB8888 buffer
-  (screencopy, for example) uses `glReadPixels` with `GL_BGRA_EXT`
-  (`GL_EXT_read_format_bgra`), which the driver converts after the RGBA
-  read under the caller's pack alignment. A GL client's `linux-dmabuf`
-  buffer (a `libwayland-egl` front, an XBGR8888 kgpu BO) is imported with
-  `EGL_EXT_image_dma_buf_import` and sampled in place through
-  `GL_OES_EGL_image_external`; the compositor's submissions name it READ
-  only, so its read never serializes the client's next frame (ruling F19).
-  A CPU-tier dma-buf import is `EGL_BAD_MATCH` (ruling J14), which the
-  client sees as a refused `linux-dmabuf` buffer. `WLR_RENDERER=pixman`
-  composites into DRM dumb buffers, which the GPU worker's presenter scans
-  out from the CPU, and reads a client's `wl_shm` pool by mapping the pool
-  fd, a PRIME fd or a memfd. The Node smokes run pixman on ordinary
-  machines; `host/test/kgpu-desktop.test.ts` runs the GLES2 renderer on a
-  Node display machine against the WebGL 2 test double.
+  reaches EGL through the GBM platform (`EGL_KHR_platform_gbm`). The gbm
+  allocator gives it GPU-tier scanout buffers
+  (`gbm_bo_create_with_modifiers`); wlroots binds each one as an EGLImage
+  renderbuffer and renders into it, and the page flip that scans it out
+  blits it onto the display canvas, which cage's GL context claimed. A
+  client's `wl_shm` buffer is uploaded as a texture with
+  `GL_EXT_texture_format_BGRA8888` and `GL_EXT_unpack_subimage`. A
+  readback into an XRGB8888 or ARGB8888 buffer (screencopy, for example)
+  uses `glReadPixels` with `GL_BGRA_EXT`, which wlroots refuses without
+  `GL_EXT_read_format_bgra`. WebGL 2 reads no BGRA layout, so the guest
+  encoder asks the host for the native RGBA/UNSIGNED_BYTE read and
+  converts the rows itself (byte swizzle, or ARGB4444/ARGB1555 packing)
+  under the caller's pack alignment. A
+  `linux-dmabuf` buffer is imported with `EGL_EXT_image_dma_buf_import`,
+  zero-copy for a GPU-tier buffer (a GL client's) and copied from the
+  dma-buf mapping for a CPU-tier one. The Node host has no WebGL2, so the
+  GLES2 renderer cannot start there and a session must ask for the pixman
+  renderer with `WLR_RENDERER=pixman`; pixman composites into DRM dumb
+  buffers and reads a client's `wl_shm` pool by mapping the pool fd, a
+  PRIME fd or a memfd.
 - **Input.** libinput's udev backend reads the evdev devices, and cage
   routes keys and buttons to the focused toplevel.
 
@@ -7074,23 +7167,21 @@ the desktops (`wldesktop`, `omarchydesktop`, `hyprdesktop`) and their shell
 clients (Waybar, mako, quickshell, kclipd, qtgallery) stay on `wlcompositor`.
 
 The browser shell image carries cage as a lazy file, and its `cage` machine
-runs `cage -- foot`. Its profile asks for `kms`, `evdev-input` and the
-`memory-group` backend (slice 7 ruling J2), so Cage runs grouped, and the
-GPU worker's presenter shows every display record on the pane's sink canvas, GLES2 frames
-and pixman's dumb buffers alike. Cage 0.3.1 has no renderer-lost listener,
-so after a kgpu device reset a Cage session stays black until it is
-restarted; that is Cage's boundary, not a platform one. The connector's
-preferred mode follows the containing layout viewport's device pixels (or
-its explicit bitmap render scale). The fitted guest canvas is not display
-authority: changing a guest framebuffer's backing size or aspect must not
-withdraw the monitor mode that the guest selected before its first page
-flip. `LiveKernelHost.attachKmsDisplay` accepts a host-local
-`displayViewport` element for this purpose, observes genuine viewport
-resizing, and never sends that DOM element to a worker. Standalone canvas
-embedders may retain the canvas itself as their physical surface. Closing or
-remounting a pane retires or replaces the observation target. Terminal and
-demo dock controls reserve the same row height, so switching views does not
-invent a monitor resize while a hidden KMS pane is being measured.
+runs `cage -- wlterm`. The machine declares `kms-gl-scanout`, so the vblank
+pump's WebGL2 scanout presenter shows the CRTC whenever no GL context owns
+the canvas: before cage's GLES2 context claims it, after that context ends,
+and for a session on the pixman renderer. The connector's preferred mode
+follows the containing layout viewport's device pixels (or its explicit
+bitmap render scale). The fitted guest canvas is not display authority:
+changing a guest framebuffer's backing size or aspect must not withdraw
+the monitor mode that the guest selected before its first page flip.
+`LiveKernelHost.attachKmsDisplay` accepts a host-local `displayViewport`
+element for this purpose, observes genuine viewport resizing, and never
+sends that DOM element to a worker. Standalone canvas embedders may retain
+the canvas itself as their physical surface. Closing or remounting a pane
+retires or replaces the observation target. Terminal and demo dock
+controls reserve the same row height, so switching views does not invent
+a monitor resize while a hidden KMS pane is being measured.
 
 Gates: `host/test/cage-smoke.test.ts` (a raw libwayland client gets a
 configure, a presentation feedback after a real page flip, the keymap, a key
@@ -7147,33 +7238,12 @@ the bottom of the workspace and runs its `status_command`. A config error
 starts swaynag, which reserves the top of the workspace, and a click on its
 "Exit sway" button ends the session with status 0.
 
-The browser shell image carries sway, swaybar, swaynag, swaymsg and swaybg
-as lazy files, and its `sway` and `sway-sfwbar` machines run sway on the
-GLES2 renderer. Like the `cage` machine they are kgpu display machines, so a
-sway started again from the machine's shell on the pixman renderer still
-reaches the sink canvas, as CPU scanout. wlroots learns of a lost context
-through `glGetGraphicsResetStatusKHR` and emits its renderer-lost event, on
-which sway makes a new renderer (ruling J5); a context create made while the
-device restarts waits for the new executor, within the kernel's bound
-("Loss, status and restart"). SFWBar draws through GTK's `wl_shm` path. Its
-installed binary, plain and grouped, imports no kgpu interface: GTK links
-the driver, but SFWBar makes no GL call, and while it runs in the browser no
-old-stack refusal line appears. SDL2 clients started from sway are sway's children in
-its memory group and draw through kandelo-gl: Freeciv asks for a fixed
-640x480 window, so sway floats it, and ScummVM's resizable window is tiled
-and redrawn at each new tile size. A client takes sway's configure only when
-its event loop runs, and a hidden one gets no frame callbacks, so it resizes
-once it is shown. Sway's IPC `geometry` is the view's natural size, fixed
-when it maps (sway 1.12 `desktop/xdg_shell.c`), not its committed size, so
-the gate reads the picture. `apps/browser-demos/test/kandelo-sway.spec.ts`
-gates the GLES2 renderer, swaybar, workspaces, tiling, swaynag's exit button
-and that restart; `apps/browser-demos/test/kgpu-desktop.spec.ts` gates the
-display machine (the presenter, aims through the published KMS geometry,
-recovery after a GPU reset, Freeciv floating in sway and taking an aimed
-click, ScummVM redrawn at a halved tile, no old-stack refusal while SFWBar
-runs, and the GPU worker's retirement at a switch), and
-`host/test/kgpu-desktop.test.ts` the GLES2 path on Node and SFWBar's import
-list.
+The browser shell image carries sway, swaybar, swaynag, swaymsg and swaybg as
+lazy files, and its `sway` machine runs sway on the GLES2 renderer. Like the
+`cage` machine it declares `kms-gl-scanout`, so a sway started again from
+the machine's shell on the pixman renderer still reaches the canvas.
+`apps/browser-demos/test/kandelo-sway.spec.ts` gates the GLES2 renderer,
+swaybar, workspaces, tiling, swaynag's exit button and that restart.
 
 ## Wayland compositor (`wlcompositor`, `wlterm`)
 
@@ -7183,7 +7253,7 @@ The compositor owns fd mapping, buffer offsets and texture upload; clients
 need no renderer-specific pool allocator. Node exercises the same pool
 protocol through CPU compositing, while browser specs exercise GPU drawing.
 
-On top of the DRM/KMS + evdev surfaces above sits a real Wayland stack that runs entirely in-kernel — no host-side Wayland. `programs/wlcompositor/` is a Wayland server (a desktop machine's launcher script, `wldesktop` or `omarchydesktop`, starts it in the background and waits for its socket) built against a wasm32 port of `libwayland-server`: it owns the `card0` scanout (via the same KMSDRM/`libgbm` path SDL2 uses), reads input from `/dev/input/event0` (keyboard) and `event1` (pointer) through a real `libinput` 1.28.1 port, and exports the core protocol plus `wl_shm`, `xdg_shell`, `wl_seat`, `wl_output`, `zwp_linux_dmabuf_v1`, and `wp_presentation` (clock_id `CLOCK_MONOTONIC`; `presented` feedback carries the PAGE_FLIP timestamp, refresh interval, and flip sequence — the frame-pacing signal `foot` and other upstream clients consume), plus the logical-output/scale surface GTK3, Waybar and mako query: `wl_output` at v4 (`name`/`description` — mako binds v4 unconditionally), `zxdg_output_manager_v1` (v3; the single virtual output at (0,0), logical size = the mode), `wp_fractional_scale_manager_v1` (fixed `preferred_scale` 120 = scale 1), and `wp_viewporter` (per-surface crop + scale, honored by both compositing paths — nearest-sampled in the CPU blit, a uv sub-rect on the GPU quad; gated by `host/test/wlcompositor-protocols-smoke.test.ts`). Clients connect over a Unix socket at `/tmp/wayland-0` (`/` is a read-only rootfs and `/var/run` is `EACCES` for non-root, so the well-known runtime dir is `/tmp`). A `wl_shm` pool is any mappable fd the client passes over `SCM_RIGHTS` — a memfd, a `/dev/shm` file, or a `gbm` dumb BO's prime-fd — and the compositor maps it `PROT_READ`/`MAP_SHARED` at `create_pool` (remapping on `resize`, refusing a shrink, as libwayland's `wl_shm` does), so each buffer is read at its offset in that mapping and the kernel's shared-mapping coherence (see `mmap()` in `docs/posix-status.md`) carries the client's later stores into it at the compositor's syscall boundaries (`host/test/wlcompositor-shm-memfd-smoke.test.ts`). A dumb BO's prime-fd can also arrive over `zwp_linux_dmabuf_v1` (advertised at version 3, `XRGB8888`/`ARGB8888`/`XBGR8888`/`ABGR8888` + `LINEAR` only, no feedback; a GL client's buffer from `libwayland-egl` is `XBGR8888`, because a WebGL RGBA texture stores `[R,G,B,A]` bytes, and the compositor samples it without the red/blue swizzle it applies to `XRGB8888` `[B,G,R,X]` buffers): `zwp_linux_buffer_params_v1.create[_immed]` first imports the plane with `gbm_bo_import` as the claimed fourcc and refuses a buffer no import can sample (`failed`, or `invalid_wl_buffer` for `create_immed`): a plane outside its dma-buf, or a GPU-tier buffer made in storage that fourcc does not name. `add`/`create[_immed]` wrap the plane fd in a synthetic single-ref `shm_pool` so the resulting `wl_buffer` reuses the exact `shm_buffer` import/composite/destroy path. Compositing is GPU-first: the compositor makes an EGL context on its GBM device and imports each client dma-buf with `eglCreateImageKHR(EGL_LINUX_DMA_BUF_EXT)` and `glEGLImageTargetTexture2DOES`, so the texture shares the client's BO and needs no rebind per commit; a `wl_shm` buffer whose pool is no dma-buf, or that starts partway into its pool, is uploaded from the pool mapping instead (`glTexImage2D`, then `glTexSubImage2D` per dirtying commit), and the wallpaper is one plain texture. It renders wallpaper, z-ordered window quads and the focus border in one submission per frame. Without GL (`WLC_NO_GPU=1`, a machine with no renderer, or a runtime failure) it CPU-blits into the scanout buffer, reading `wl_shm` buffers from the pool mapping and `linux-dmabuf` buffers through `gbm_bo_import`. The `wayland-demo` package has no grouped output yet, so `wlcompositor`, which makes dumb buffers, cannot start on a display machine; see [Known gaps](#known-gaps). Either way it keeps committing PAGE_FLIPs as the frame clock. Keymaps are compiled with a wasm32 `libxkbcommon` port and handed to clients as an mmap'd fd over `wl_keyboard.keymap`.
+On top of the DRM/KMS + evdev surfaces above sits a real Wayland stack that runs entirely in-kernel — no host-side Wayland. `programs/wlcompositor/` is a Wayland server (a desktop machine's launcher script, `wldesktop` or `omarchydesktop`, starts it in the background and waits for its socket) built against a wasm32 port of `libwayland-server`: it owns the `card0` scanout (via the same KMSDRM/`libgbm` path SDL2 uses), reads input from `/dev/input/event0` (keyboard) and `event1` (pointer) through a real `libinput` 1.28.1 port, and exports the core protocol plus `wl_shm`, `xdg_shell`, `wl_seat`, `wl_output`, `zwp_linux_dmabuf_v1`, and `wp_presentation` (clock_id `CLOCK_MONOTONIC`; `presented` feedback carries the PAGE_FLIP timestamp, refresh interval, and flip sequence — the frame-pacing signal `foot` and other upstream clients consume), plus the logical-output/scale surface GTK3, Waybar and mako query: `wl_output` at v4 (`name`/`description` — mako binds v4 unconditionally), `zxdg_output_manager_v1` (v3; the single virtual output at (0,0), logical size = the mode), `wp_fractional_scale_manager_v1` (fixed `preferred_scale` 120 = scale 1), and `wp_viewporter` (per-surface crop + scale, honored by both compositing paths — nearest-sampled in the CPU blit, a uv sub-rect on the GPU quad; gated by `host/test/wlcompositor-protocols-smoke.test.ts`). Clients connect over a Unix socket at `/tmp/wayland-0` (`/` is a read-only rootfs and `/var/run` is `EACCES` for non-root, so the well-known runtime dir is `/tmp`). A `wl_shm` pool is any mappable fd the client passes over `SCM_RIGHTS` — a memfd, a `/dev/shm` file, or a `gbm` dumb BO's prime-fd — and the compositor maps it `PROT_READ`/`MAP_SHARED` at `create_pool` (remapping on `resize`, refusing a shrink, as libwayland's `wl_shm` does), so each buffer is read at its offset in that mapping and the kernel's shared-mapping coherence (see `mmap()` in `docs/posix-status.md`) carries the client's later stores into it at the compositor's syscall boundaries (`host/test/wlcompositor-shm-memfd-smoke.test.ts`). A dumb BO's prime-fd can also arrive over `zwp_linux_dmabuf_v1` (advertised at version 3, `XRGB8888`/`ARGB8888`/`XBGR8888`/`ABGR8888` + `LINEAR` only, no feedback; a GL client's buffer from `libwayland-egl` is `XBGR8888`, because a WebGL RGBA texture stores `[R,G,B,A]` bytes, and the compositor samples it without the red/blue swizzle it applies to `XRGB8888` `[B,G,R,X]` buffers): `zwp_linux_buffer_params_v1.create[_immed]` first imports the plane with `gbm_bo_import` as the claimed fourcc and refuses a buffer no import can sample (`failed`, or `invalid_wl_buffer` for `create_immed`): a plane outside its dma-buf, or a GPU-tier buffer made in storage that fourcc does not name. `add`/`create[_immed]` wrap the plane fd in a synthetic single-ref `shm_pool` so the resulting `wl_buffer` reuses the exact `shm_buffer` import/composite/destroy path — for a GPU-tier bo the downstream `BIND_FOREIGN_TEXTURE` is zero-copy. Compositing is GPU-first: at boot the compositor probes the renderD128 GLES bridge (shader compile via sync queries — they fail cleanly on hosts without WebGL2) and, when available, imports each client bo as a texture (`wpkEglImportDmabufHandle` with the buffer's real fourcc + `wpkEglBindBoTexture`, re-bound only for buffers dirtied by a commit) — a `wl_shm` buffer whose pool is no dma-buf, or that starts partway into its pool, is uploaded from the pool mapping instead (`glTexImage2D`, then `glTexSubImage2D` per dirtying commit, its bytes as `GL_RGBA` so the shader's swizzle matches an imported bo) — and renders wallpaper + z-ordered window quads + focus border in a single cmdbuf flush per frame; its GL context claims the CRTC canvas and the vblank pump's presenter stands down. Without GL (Node smokes, `WLC_NO_GPU=1`, or a runtime failure — which also terminates EGL so the pump presenter resumes), it falls back to CPU-blitting into the scanout buffer, reading `wl_shm` buffers from the pool mapping and `linux-dmabuf` buffers through `gbm_bo_import`. A lost WebGL2 context (a browser GPU-process crash) enters the same degrade chain through the present path: `host_gl_present` returns `-ENODEV` once the binding's renderer was lost (`host/src/webgl/renderer-loss.ts`; sticky across a later restoration of the same context object), `GLIO_PRESENT` propagates the errno, the guest's `eglSwapBuffers` fails with `EGL_CONTEXT_LOST`, and the compositor's repaint falls through to the CPU path and terminates EGL. An `ENODEV` reply on submit, query or make-current lets libEGL record the context reset; its failure-only checked scope receipt propagates known physical renderer loss to the share group while keeping logical A3 resets local. `glGetGraphicsResetStatus` (`GL_EXT_robustness`/`GL_KHR_robustness`) answers from the recorded state without another host request. Either way it keeps committing PAGE_FLIPs as the frame clock. Keymaps are compiled with a wasm32 `libxkbcommon` port and handed to clients as an mmap'd fd over `wl_keyboard.keymap`.
 
 Kandelo-authored clients build on `libkwl` (`examples/libs/libkwl/`), a small toolkit over `libwayland-client` that wraps registry bind, an `xdg` CSD toplevel, double-buffered `wl_shm` back buffers, xkb keysym/UTF-8 translation, and a `kwl_dispatch` event loop; it exposes `kwl_display_fd()` so an app can `poll` the Wayland connection alongside its own fds. Drawing goes through `libwpkdraw` (`examples/libs/wpkdraw/`), a CPU rasterizer (alpha-blended clear/pixel/rect + an `stb_truetype` font engine over a bundled Inconsolata) that renders into a caller-owned ARGB buffer. `programs/wlterm/` is the first real client: a terminal that `forkpty()`s `sh` (bash, which every Kandelo image binds to `/bin/sh`), runs an in-tree VT100 core (`vt100.c`), and multiplexes the Wayland display fd and the PTY master fd in one `poll` loop — Wayland key events become PTY writes, PTY output feeds the VT100 grid and is rendered back into the libkwl window. Because `wlterm` forks, its wasm is mandatorily processed by `wasm-fork-instrument` (see [fork-instrumentation.md](fork-instrumentation.md)).
 
@@ -7203,7 +7273,7 @@ ignored, and resizing restores full-screen margins. This is terminal behavior,
 independent of the child program or package. The existing limited terminal
 subset (including no alternate screen or VT100 line-drawing set) is unchanged.
 
-The stack is dual-host in design: the Node smoke gates (`host/test/{wlcompositor,wldesktop,wldesktop-liveness}-smoke.test.ts`) drive compositor+client harnesses (two-process for the single-client gates, compositor + wlclock + wlpaint for the desktop gates), and `apps/browser-demos/test/kandelo-wayland.spec.ts` boots the compositor plus three clients — `wlclock` (animated clock), `wlpaint` (pointer painting), and `wlterm` — on a KMS pane with DOM keyboard input injected as evdev events and the pane's pointer bridge feeding `event1`. Since the Rust GPU switch both are skipped: `wayland-demo` has no grouped output, and its compositor's dumb buffers need a memory-group process on a display machine (Known gaps). No shipped image has a `wayland` machine. `libkwl` and `wlterm` are gated under cage, grouped. See [browser-support.md](browser-support.md#wayland-desktop-demo).
+The stack is dual-host: the Node smoke gates (`host/test/{wpkdraw,wlcompositor,wldesktop,wldesktop-liveness}-smoke.test.ts`) drive compositor+client harnesses (two-process for the single-client gates, compositor + wlclock + wlpaint for the desktop gates; `libkwl` and `wlterm` are gated under cage), and the browser demo (the `wayland` machine in the shell image, declared in `packages/registry/shell/source-rootfs-shell-demo.json`, listed in `apps/browser-demos/pages/kandelo/gallery-roster.json`, and gated by `apps/browser-demos/test/kandelo-wayland.spec.ts`) boots the compositor plus three clients — `wlclock` (animated clock), `wlpaint` (pointer painting), and `wlterm` — against `card0` mirrored to an `OffscreenCanvas`, with DOM keyboard input injected as evdev events and the pane's pointer bridge feeding `event1`. This is the same KMS-to-canvas + `BrowserInputSource` path the `modeset` and `sdl2` demos use. The pane opts into the vblank pump's WebGL2 scanout presenter (`mode: "webgl2-scanout"`: scanout-to-texture upload with shader-side XRGB→RGB swizzle, change-driven presents gated on the kernel commit count plus a ~15 Hz content-probe backstop, and GPU scaling at the pane's device-pixel resolution); in the browser the compositor's own GLES context then claims the canvas for GPU compositing (`markKmsCanvasGlOwned` — the presenter stands down, stats slot 7 flips to 3/`webgl2-gl`), while headless/Node runs stay on the CPU-composite + presenter pipeline. A legacy `mode: "2d"` putImageData blit remains available. See [browser-support.md](browser-support.md#wayland-desktop-demo).
 
 ### Tiling window manager (`WLC_LAYOUT`, workspaces, `kwlctl`, keybinds)
 
@@ -7404,2750 +7474,6 @@ matrix over arities × types × call/closure via `programs/libffi_full_test.c`)
 and `host/test/libffi-shim-unit.test.ts` (the PR1 Wayland arity gate, kept
 green through the rewrite).
 
-## Kernel GPU execution (kgpu)
-
-kgpu is the foundation of the Rust GPU driver
-([design](plans/2026-11-27-rust-gpu-driver-design.md)). A guest program
-in a memory group creates a kernel GPU context and submits a low-level
-command stream. The kernel pins the memory the submission names and queues
-it. A kernel-owned GPU worker then runs it through a Rust executor on
-WebGL 2, and the kernel retires it when the GPU has finished it. Programs
-draw through the userspace EGL 1.5 and GLES 2.0 driver, `crates/kandelo-gl`
-(see [the userspace driver](#userspace-driver-slice-2)).
-
-Every shipped GL program uses kgpu: `modeset`, the SDL2 playground
-(`sdl2-demo`), the Freeciv client, ScummVM, LÖVE, `ffplay`, Cage and Sway
-(brought up in Rust GPU slices 6 and 7). Each links the driver through the
-SDK sysroot's `-lEGL -lGLESv2` and runs as a grouped program. Since the
-Rust GPU switch every machine is a kgpu display machine: its GPU worker
-presents the KMS display, and the KMS pane shows the GPU worker's frames
-and the device's state (see "Display machines in the session and app" and
-"The device's state reaches the user" under
-[The presenter and the display sink](#the-presenter-and-the-display-sink)).
-The GPU worker starts at the first kick, and a group's backing is
-allocated at the first grouped launch
-([shared memory groups](shared-memory-groups.md)), so a machine that never
-draws pays only for its construction. Node resolves the executor through
-the binary resolver on first GPU use and keeps those bytes for worker
-restarts. This lets package recipes run text commands before the build
-publishes its program projection. A deployment that does not serve
-the GPU executor boots machines without a GPU: the device goes down at
-the first kick, KMS flips complete on the kernel worker's timer vblanks,
-and GL answers `ENODEV`. The device-level contract is in
-[Linux-compatible graphics devices](#linux-compatible-graphics-devices).
-
-### Security model
-
-> **GL programs on one machine must trust one another.** kgpu serves only
-> memory-group programs, and a machine has one memory group, whose
-> members share one physical `WebAssembly.Memory`. Any member can read and
-> write any other member's memory, whatever their guest user IDs.
-> Translation enforces program semantics; it is not a security boundary
-> ([shared memory groups](shared-memory-groups.md#purpose-and-trust)).
-> Do not run a GL program you would not let read your compositor's,
-> terminal's or other GL programs' memory.
-
-kgpu does not widen what a guest can reach outside Kandelo. A guest
-reaches the GPU only through the executor's WebGL 2 calls, which the
-browser validates as it would for any web page; the guest's shaders
-are GLSL ES 3.00 text that WebGL and ANGLE compile again.
-
-Inside Kandelo, its boundaries are:
-
-- **Memory groups.** As above. This is the largest difference from a
-  native graphics stack, where each process has its own address space
-  and the GPU's page tables keep one process's buffers from another's.
-  Removing the requirement (kernel copy-in for programs outside a group)
-  is planned work.
-- **One WebGL 2 context per machine.** Every kgpu context shares the GPU
-  worker's WebGL 2 context. The executor keeps each context's objects in
-  its own tables and never resolves one context's names in another's,
-  but nothing beneath it enforces that, as a GPU MMU does natively. A
-  context's own fault loses only that context. A lost renderer (a GPU
-  hang, the browser reclaiming the context) loses every context on the
-  machine, and after three resets in 60 seconds the device stays down
-  and answers `ENODEV`. A browser may also refuse WebGL to the whole
-  origin after repeated GPU resets, which reaches every machine there.
-- **The executor's input.** The command stream is guest-written. The GPU
-  worker copies a stream once into the executor's private memory, and
-  each upload once out of guest memory, so no group member can change
-  them after validation, and the executor validates every record
-  completely before it runs any command.
-  The decoder is Rust: `kgpu-stream` has no `unsafe` code. The executor
-  runs in its own Wasm instance with a 16 MiB private memory and never
-  writes guest memory: `KgpuHost` writes each readback at the extents of
-  the record it forwarded. The shell checks the extents the executor
-  names only against the group's backing, so a defect in the executor
-  could read any group member's memory (which members can already do)
-  but not the kernel's or another machine's. Pinned frames are not
-  reused until the submission retires.
-- **Buffers.** kgpu BOs are created zeroed, including after a GPU
-  restart. GEM names belong to a DRM open file description, so there is
-  no global `flink` namespace to guess. Only memory-group processes can
-  create KMS dumb buffers or map BOs.
-- **Credentials.** Group admission ignores guest credentials, and guest
-  processes run as uid 0 by default, so DRM device permissions do not
-  separate GL programs today.
-
-### Who owns what
-
-| Component | Owns |
-|---|---|
-| Kernel device (`crates/runtime-core/src/dri/kgpu`) | Contexts, submission sequence numbers, translation and pinning, the submission outbox, completions, waits, context loss and device reset |
-| Memory-group storage (`crates/runtime-core/src/memory_group`) | Which backing frames a guest range names, device pins, and refusing to reuse a pinned frame |
-| Kernel Wasm boundary (`crates/kernel/src/wasm_api.rs`) | The `kernel_kgpu_*` and `kernel_device_pinned_frames` exports and the `host_kgpu_kick` import |
-| Formats (`crates/shared/src/kgpu.rs`, `crates/kgpu-stream`) | Argument structs, submission and completion records (`KGPU_PROTOCOL_VERSION = 2`), and the command stream (`KGPU_STREAM_VERSION = 23`) |
-| Executor (`crates/gpu-executor`, `kandelo_gpu_executor32.wasm`) | Decoding and validating every record and stream, each context's surface, texture and buffer tables, per-context isolation, backend calls, one completion per record, and when a submit retires (one fence per batch) |
-| GPU worker shell (`host/src/kgpu/gpu-worker.ts`) | Transport only: rings, doorbells, the single copy of stream bytes into executor memory, the single copy of upload bytes out of the extents a record names, and posting each readback on the session port; it never writes guest memory |
-| `KgpuHost` (`host/src/kgpu/kgpu-host.ts`, in the kernel worker) | The GPU worker's lifecycle, moving records between the kernel and the rings, and writing each readback at the extents of the record it forwarded before delivering the completion that covers it |
-| WebGL 2 backend (`host/src/kgpu/webgl2-backend.ts`) | GL objects for each surface and texture, and each context's bound surface, viewport, clear values, scissor, write masks and dither; it decides nothing a guest can observe |
-| Userspace driver (`crates/kandelo-gl`, the sysroot's `libEGL.a`/`libGLESv2.a`) | In the guest process: the EGL and GLES2 entry points, EGL and GL state, validation and errors, each context's command buffer, and its kgpu calls |
-
-The host moves records; Rust decides what they mean. The kernel validates a
-stream's header, and the executor validates the rest, because the stream is
-guest-written and only bytes copied into the executor's private memory are
-safe from a group member rewriting them.
-
-The C view of the stream, `<kandelo/kgpu_stream.h>`, is generated by
-`cargo xtask dump-abi` (and checked by `dump-abi --check`) into
-`crates/kgpu-stream/include`, not into the musl overlay. It is the
-driver-to-executor wire format, not a guest interface, and anything in the
-overlay is part of the sysroot's input hash, so a stream version bump there
-would re-key every package built against the sysroot. Its C producers,
-`programs/kgpu-clear.c` and the host kgpu fixtures, add that directory
-with `-I`. `<kandelo/kgpu_v2.h>`, the `kandelo.kgpu.v2` interface, is a
-sysroot header, generated by `cargo xtask program-extensions`.
-
-### The `kandelo.kgpu.v2` extension
-
-Programs reach kgpu through the required import
-`kandelo.kgpu.v2.__kandelo_kgpu_v2(arg, size, op) -> i32`, not through
-ioctls, so the frozen ABI-56 base program surface is unchanged. The six
-ops are create context, destroy context, submit, wait, context status and
-fence export. The process worker serves the import with kernel-host
-request 605 (`HOST_ADAPTER_VERSION` 50). The first version (request
-604, never reused) was retired by the Rust GPU switch: request 604
-answers `ENOSYS`, and a program importing that version is refused at
-admission, by name. It returns a non-negative result or a
-negative errno and never sets `errno`. A task outside a memory group gets
-`-95` (`EOPNOTSUPP`) from every op. A machine without a renderer answers
-context creation with `-19` (`ENODEV`). The op table, staging bounds,
-blocking and the host adapter contract are in
-[program extensions](program-extensions.md#gpu-command-submission-version-2).
-`programs/kgpu-clear.c` is the smallest complete client.
-
-### Extents and pins
-
-A submission names guest virtual ranges: its command stream and up to
-`KGPU_MAX_BUFFERS` buffers, each read or write. In one synchronous kernel
-entry, `MemoryGroups::device_translate_and_pin` translates them into
-physical extents and pins those frames. Each extent is an offset into the
-group's shared backing plus a length, and 64 KiB pages may be
-discontiguous. A pinned frame stays allocated even if the guest unmaps or
-frees the memory, so the executor never reads or writes a frame that has
-been given to someone else. Pins are released when the executor retires
-the submission. When the executor reports the context lost, the kernel
-unpins that context's in-flight work, since the executor promises never to
-touch it again. A device reset also unpins. `devicePinnedFrames` in the
-memory-group usage report counts the frames still pinned
-([shared memory groups](shared-memory-groups.md)).
-
-A process that exits with work in flight is published as exited only after
-that work is retired or the device is reset. The process's contexts are
-destroyed at the device's next kernel entry.
-
-### Rings and doorbells
-
-The kernel queues encoded records in a 256 KiB outbox. When the outbox goes
-from empty to non-empty, the kernel calls `host_kgpu_kick`. `KgpuHost`
-answers from a later kernel entry: it calls `kernel_kgpu_drain` and forwards
-the bytes through a 64 KiB shared byte ring
-(`host/src/device-worker/ring.ts`). It feeds 32-byte completion records back
-through a second ring to `kernel_kgpu_complete`. Payload-free
-`MessagePort` messages are the doorbells in both directions.
-
-Neither worker blocks on the other, and the GPU worker never calls
-`Atomics.wait`. A full ring leaves the bytes in the kernel outbox. A submit
-that finds the outbox full commits nothing and answers `EAGAIN` to the
-host, which re-executes the request once a drain frees room. Only the
-calling guest thread waits.
-
-### The GPU worker
-
-`KgpuHost` starts one disposable GPU worker per machine, on the first kick.
-It gives the worker the group's shared backing, the two rings, a doorbell
-port and the executor module. The worker reassembles whole records and
-copies each submit's stream bytes from the backing into executor memory,
-once, before the executor reads them. It then calls `ge_handle`. A control
-record, or a submit that faults, is answered at once. A submit that ran
-is answered later, when the GPU has completed it (see
-[retirement](#retirement-on-gpu-completion)). The executor's memory is
-private, with a
-16 MiB ceiling that `host/src/runtime-memory-profile.ts` budgets as
-`GPU_EXECUTOR_RESERVATION_BYTES`.
-
-The executor checks every record and stream completely before running any
-command. A violation faults only the submitting context: it answers
-`ContextLost`, and no other context's state is consulted or changed. The
-executor drives a `Backend`. It uses the WebGL 2 backend through
-`kgpu_backend` imports, one import per backend call (batching them
-measured no faster on any engine). Native
-`cargo test` uses a recording backend, and a host without a renderer uses
-a null backend, which refuses context creation with `-19` (`ENODEV`).
-
-**Regression replays (test-only, Rust GPU slice 7 J8).** A spec can have
-the first GPU worker capture everything its executor consumes, from the
-worker's start: each record with its stream and the completions it
-answered at once, each flush, poll and vblank, and the guest bytes each one
-read (`GpuWorkerInit.capture`, set only through a development build's spec
-hook). The executor decides every captured byte and the shell only copies
-them (`ge_capture`, the `capture_write` and `capture_copy` imports;
-`host/src/kgpu/replay-capture.ts`). A packed replay
-(`tests/graphics/replays/`, format in `crates/gpu-executor/src/replay.rs`)
-runs through a fresh executor in a GPU worker with no kernel
-(`GPU_REPLAY_INIT`, `ge_replay_feed`): every record must answer as it did
-when recorded and every recorded frame must be drawn, and the presenter's
-last frame is compared with an image reviewed for that engine. A replay
-recorded at another stream, protocol or shell interface version is refused
-before it runs. The shell interface is 14 from this change.
-
-### Retirement on GPU completion
-
-A submission retires when the GPU has finished it, so a kernel wait, and
-`glFinish` with it, means completion (GLES 2.0.25 §5.1; slice 5 ruling
-F13). Retiring at issue let dEQP's performance calibration queue backlogs
-large enough that Chromium 153 lost its WebGL context.
-
-- **One fence per batch.** At the end of each pump the GPU worker calls
-  `ge_flush`. The submits run since the last flush form one batch, covered
-  by one WebGL `fenceSync`. The backend flushes after each fence, since
-  GL need never signal an unflushed fence and Firefox 155 does not.
-- **Polling.** `ge_poll` answers one `Retired` per context per signaled
-  batch, with the batch's highest seqno for that context, oldest batch
-  first. WebGL updates a sync's status only between tasks (WebGL 2.0
-  §5.15), so the worker polls after each pump and then on a
-  `setTimeout(…, 1)` chain while `ge_pending` is nonzero. Every poll runs
-  inside the same guard as a pump, so a renderer loss raised inside a fence
-  query is reported only once the executor has returned.
-- **Readbacks retire at once.** A batch whose last command was a
-  synchronous readback (`ReadPixels`, or a `BufferRead` that read) gets no
-  fence, and it and every earlier batch retire at the flush with no task
-  hop. That is not because the read proves the GPU finished: WebGL's
-  `getBufferSubData` waits only for writes to its own buffer. It is safe
-  because nothing an early retirement releases is still read (uploads and
-  streams were copied out of guest memory when issued, and the read's own
-  bytes have arrived), and every other consumer of GPU results is ordered
-  on the one renderer context. An early `Retired` shows only in timing.
-- **Faults and destroys.** A context that faults loses its unanswered
-  retirements: its `ContextLost` covers them. A destroyed context keeps
-  them, since the kernel unpins its work only on them. A fence the
-  renderer reports lost, or one it cannot make, faults every live context,
-  and every destroyed one with work pending, with `EIO`.
-
-A new context has no surface. Its streams create surfaces by a nonzero
-name the driver chooses (`kandelo-gl` creates one for each EGL pbuffer,
-the first time it is made current), unique within the context, sized 1 to
-`MAX_SURFACE_DIM` (4096) each way and at most 64 at once
-(`MAX_SURFACES_PER_CONTEXT`). `SurfaceBind` picks the surface that clears
-and reads target, and binding 0 leaves none. The executor checks each
-surface command against the context's table as the stream's earlier
-commands leave it, so a duplicate or unknown name, a size out of range, a
-full table, or a clear or read with no surface bound faults the context
-before any of its commands run. Destroying the bound surface leaves none
-bound, and destroying a context releases all of its surfaces. A surface
-has a depth and stencil size, 0/0, 24/0 or 24/8 (the driver's three EGL
-configs); any other is `EINVAL`. Viewport, clear color and the clear-time
-state are per context, not per surface, as in GL. `SetState` sets that
-state: one 40-byte record whose presence bits name the fields it changes
-among the scissor box and test, dither, the color, depth and stencil
-write masks, and the clear depth and stencil (`kgpu_stream::StateBlock`).
-Every absent field's bytes must be zero, a negative scissor size or a
-clear depth outside [0, 1] is `EINVAL`, and a new context starts at GL's
-initial values with the scissor box, like the viewport, at 0,0,0,0. The
-WebGL 2 backend gives each surface its own framebuffer with an RGBA8
-renderbuffer of its size and, for a depth config, a `DEPTH_COMPONENT24`
-or `DEPTH24_STENCIL8` renderbuffer, and applies the context's state at
-each clear.
-
-Textures (stream version 4) are named the same way, within the context,
-by the driver: `TextureCreate` makes a 2D or cube map texture with no
-images and GL's initial parameters, and `TextureImage`, `TextureSubImage`,
-`TextureCopy`, `TextureCopySub`, `TextureParam`, `GenerateMipmap` and
-`TextureDestroy` name a live one. Targets, faces, formats, types and
-parameters are the GLES 2.0 enumerants, and the tables both sides check
-(the eight Table 3.4 format and type pairs, the parameter values, the
-level and size limits) are `kgpu_stream::tex`. Upload data is a READ
-entry of the submission's buffer table holding the image in tight rows,
-bottom row first; `TextureImage` may name none (`KGPU_TEXTURE_NO_BUFFER`)
-for unspecified contents. The executor checks each texture command against
-the context's texture table in stream order, as for surfaces (at most
-16,384 textures, `MAX_TEXTURES_PER_CONTEXT`): an unknown or duplicate
-name, a face of the other target, a level past log2(4096), a size above
-that level's maximum, a non-square cube face, an internal format other
-than the format, an invalid pair or parameter value, a source buffer that
-is not READ or holds fewer than the image's bytes, and a copy with no
-surface bound each fault the context. It does not track image sizes: the
-driver does, and a region the renderer refuses faults the context with
-`EIO`. The GPU worker copies an upload's bytes out of the group backing
-once, into a buffer of its own, before handing them to the backend. The
-WebGL 2 backend gives each texture a WebGL texture of its target, uploads
-with `UNPACK_ALIGNMENT` 1, hands packed 16-bit types on as `Uint16Array`,
-copies from the context's bound surface, and leaves any refusal of an
-image, copy, parameter or mipmap call to the run's check
-([Error checks once per context run](#error-checks-once-per-context-run)).
-Destroying a context deletes its textures.
-
-A `TextureCopySub` (stream version 8) also names the destination image's
-format and type and the bound color buffer's, as the driver models them
-(an RGBA8 surface is `RGBA`/`UNSIGNED_BYTE`), and its rectangle lies
-inside that buffer. GLES 2.0 allows a sub-copy that changes a component's
-size, such as the RGBA8 surface into an `UNSIGNED_SHORT_4_4_4_4` image or
-a 4444 buffer into a `LUMINANCE_ALPHA` one (§3.7.2). ES 3.0.6 §3.8.5,
-which WebGL 2 follows, refuses one: an unsized image's type checks use its
-sized effective format (Table 3.12), whose component sizes must exactly
-match the source's, luminance counted as red. Firefox 155.0, Chromium
-153.0.8010.12 and WebKit 26.6 (Playwright) accept these copies anyway:
-`programs/kgpu-egl-fbo.c`'s copies passed on all three before the executor
-converted them. The executor does not rely on that (Ruling S17). When `kgpu_stream::tex::copy_converts` finds a size
-that differs, it makes the copy in steps every conformant WebGL 2 takes,
-with no guest wait: into an `RGB` or `RGBA` image, a blit of the
-rectangle from the bound color buffer into the image, attached for the
-call to a scratch framebuffer (`texture_blit_sub`; only the scissor test
-would apply, and it is disabled); into an `ALPHA`, `LUMINANCE` or
-`LUMINANCE_ALPHA` image, which no WebGL 2 framebuffer holds, or an image
-the backend cannot attach (`ENOTSUP`), the rows are read as RGBA8 into
-executor memory (`read_rgba8`), converted with `tex::pack_rgba8` (Table
-3.9's components, round to nearest) and uploaded (`texture_sub_image_bytes`),
-256 KiB of RGBA8 (`COPY_CHUNK_BYTES`, 16 rows of a 4096-wide copy) at a
-time. The GPU worker reads into and uploads from executor memory after
-checking the range lies inside it, as it does for guest extents.
-
-Buffers (stream version 5) are named the same way: `BufferCreate` makes a
-buffer with an empty store, `BufferData` replaces its store with `size`
-bytes and a GLES 2.0 usage, from a READ entry of the buffer table or
-zero-filled for none (`KGPU_BUFFER_NO_SOURCE`), `BufferSubData` replaces
-a region of it, and `BufferDestroy` frees it. The executor keeps each
-context's buffer table with every store's size (at most 16,384 buffers,
-`MAX_BUFFERS_PER_CONTEXT`, and stores of at most 64 MiB,
-`kgpu_stream::buf::MAX_SIZE`, the GPU worker's staging limit for one
-upload). An unknown or duplicate name, a usage other than `STREAM_DRAW`,
-`STATIC_DRAW` and `DYNAMIC_DRAW`, a store past the limit, a region past
-the store, and a source that is not READ or holds fewer than the size
-each fault the context. `BufferRead` (stream version 10) copies a region
-of a store into a WRITE entry, which the guest driver waits for: the
-WebGL 2 backend reads it with `getBufferSubData` at `COPY_READ_BUFFER`,
-and the GPU worker writes it across the entry's extents. GLES 2.0 lets
-one buffer hold vertices and indices, while WebGL 2 fixes a buffer's type
-at its first bind (WebGL 2.0, "Buffer Object Binding"):
-`ELEMENT_ARRAY_BUFFER` makes it element data, and any other target,
-`COPY_READ_BUFFER` and `COPY_WRITE_BUFFER` included, makes it other data,
-which can never be bound as indices, and no data is copied between the
-two types ("Copying Buffers"). So each kgpu buffer has up to two WebGL
-buffers, its twins (Ruling S15, `gpu_executor::backend::Twin`), and the
-executor, not the backend, decides which exist. A buffer has none until it
-is used: its first data op makes the twin its target hint names
-(`BufferData.target`, stream version 10: the element twin for a store
-specified while bound as indices, else the other-data twin) unless it
-already has a twin, so an index buffer needs no seed; an array (`AttribPointer`) needs the other-data twin and an
-indexed draw (slice 4b Task 5) the element twin. A twin made while the
-buffer has the other one is seeded from it by the GPU worker
-(`seed_buffer`: `getBufferSubData` of the first, then `bufferData` of the
-second) with no guest wait, from the store as the stream has left it at
-that point, since the executor's per-context store table follows
-execution. Every data op updates each twin the buffer has. The WebGL 2
-backend binds an other-data twin to `COPY_WRITE_BUFFER` for stores and to
-`ARRAY_BUFFER` for arrays, and an element twin to `ELEMENT_ARRAY_BUFFER`
-with an upload vertex array object of its own bound, since that binding is
-vertex array state, so no context's arrays change. A refused fill or
-seed is left to the run's check. Destroying a buffer deletes its twins, each
-with the vertex array object that may hold it bound (the context's for
-the other-data twin, the upload one for the element twin), since a delete
-detaches a buffer from the bound vertex array object only; destroying a
-context deletes its buffers. An upload vertex array object that cannot be
-created refuses the element twin with `ENOMEM`.
-
-Vertex arrays (stream version 9): `AttribPointer {index, buffer, size,
-type, normalized, stride, offset}` makes a generic attribute's array read
-a buffer of the context, `AttribEnable` enables or disables it, and
-`AttribCurrent` sets its current value, which a draw reads while the array
-is disabled. The executor refuses an index past 15, an unknown buffer
-(`ENOENT`), and any layout WebGL 2 refuses (`EINVAL`): a size outside 1-4,
-a type other than `BYTE`, `UNSIGNED_BYTE`, `SHORT`, `UNSIGNED_SHORT` and
-`FLOAT` (WebGL has no `GL_FIXED`), a stride past 255, and a stride or
-offset that is not a multiple of the type's size (WebGL 1.0, "Vertex
-Attribute Data Stride" and "Buffer Offset and Stride Requirements"). The
-guest driver lowers every GLES 2.0 array outside these rules first. The
-WebGL 2 backend gives each kgpu context one vertex array object, which
-holds its arrays and enables. Current values are GL context state that all
-kgpu contexts share, so the backend keeps each context's and each draw
-sets the ones that differ from what GL holds before it runs.
-
-Renderbuffers and framebuffer objects (stream version 6) are named the
-same way. `RenderbufferCreate` makes a renderbuffer with no storage,
-`RenderbufferStorage` gives it storage of one of Table 4.5's formats
-(`RGBA4`, `RGB5_A1`, `RGB565`, `DEPTH_COMPONENT16`, `STENCIL_INDEX8`) or
-of `GL_OES_rgb8_rgba8`'s (`RGB8`, `RGBA8`; stream version 7) of at most
-4096 each way, and `RenderbufferDestroy` frees it.
-`FramebufferCreate` makes a framebuffer object with nothing attached,
-`FramebufferAttach` attaches a renderbuffer, a texture image (level 0 of
-the texture's 2D target or one of its cube faces) or nothing to one of the
-three attachment points, `FramebufferDestroy` frees it, and
-`FramebufferBind` makes it the target of clears, reads and copies; binding
-0 makes the bound surface the target again. The executor keeps each
-context's renderbuffer table and framebuffer table (what each point
-holds, and which framebuffer is bound), at most 16,384 of each
-(`MAX_RENDERBUFFERS_PER_CONTEXT`, `MAX_FRAMEBUFFERS_PER_CONTEXT`). An
-unknown or duplicate name, a format, size, attachment point, kind, target
-or level outside those, and a clear, read or copy with neither a
-framebuffer object nor a surface bound each fault the context. Destroying
-a renderbuffer or texture first detaches it from every framebuffer that
-holds it (the executor adds those detaches to the stream it runs), since
-its objects die at once; destroying the bound framebuffer makes the
-surface the target. The executor does not decide completeness: the driver
-models it, and a clear the renderer refuses (a framebuffer object WebGL
-finds incomplete) faults the context with `EPROTO` at the run's check. The WebGL 2 backend
-gives each renderbuffer and framebuffer object a WebGL one, attaches with
-`framebufferRenderbuffer` and `framebufferTexture2D`, and binds the
-context's framebuffer object, or its surface's, before each clear, read
-and copy. Destroying a context deletes them.
-
-The executor accepts a context only from a renderer that meets every
-limit behind the driver's fixed implementation values
-(`kgpu_stream::REQUIRED_LIMITS`, read with `getParameter` at the first
-context). Otherwise the context answers `ContextLost` with `-95`
-(`ENOTSUP`): the driver would report a limit the renderer cannot honour.
-The values are at or below what Firefox 155, WebKit 26.6 and Chromium 153
-report on the project's test machines: textures, cube maps, renderbuffers
-and viewports of 4096, 16 vertex attributes, 16 texture image units each
-for fragments and vertices and 32 combined, 256 vertex (the driver
-reports 254, keeping one for its depth uniform, ruling F11, and one for
-its flip uniform, slice 5 ruling G9) and 224 fragment uniform vectors (it
-reports 222, keeping one for its blend uniform, ruling F12, and one for
-its flip uniform), 15 varying vectors, 4 subpixel bits, points from 1 to 64
-(Firefox on Apple GPUs reports 64, WebKit 511) and lines of width 1.
-Since stream version 21 (Rust GPU slice 6) the renderer must also expose
-every WebGL 2 extension in `kgpu_stream::REQUIRED_EXTENSIONS`, today
-`EXT_color_buffer_float`, which the executor enables with `getExtension`
-before the first context's work (the shell's `extension` import,
-executor interface 12); a renderer without it refuses contexts the same
-way. Firefox 155, Chromium 153 and WebKit 26.6 expose it on WebGL 2 on
-the project's macOS test machines; no iOS or Android browser has been
-checked (Known gaps).
-
-**Half floats (stream version 21, Rust GPU slice 6).** The driver
-advertises `GL_OES_texture_half_float`, `GL_OES_texture_half_float_linear`
-and `GL_EXT_color_buffer_half_float`; modeset's fluid simulation needs
-all three. `HALF_FLOAT_OES` images of all five formats upload and filter
-linearly. WebGL 2 takes half floats only sized (ES 3.0.6 Table 3.2 has
-no unsized half-float row) and has no luminance or alpha float formats,
-so the driver sends every half-float image as RGBA, expanding RGB,
-luminance and alpha images the way a texture samples them (alpha 1,
-luminance in red, green and blue) and keeping their own format in its
-model; the executor spells the type `HALF_FLOAT` and stores the image as
-`RGBA16F`, which `EXT_color_buffer_float` renders to, and refuses any
-other half-float pair (`tex::executor_pair`). A sub-image of another type
-converts through floating point in the driver. RGBA half-float
-textures and `GL_RGBA16F_EXT` renderbuffers are color-renderable, and no
-other half-float texture is (the extension names only "RGBA, RGBA,
-HALF_FLOAT_OES" textures), so an RGB one is
-`GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT`. `GL_RGB16F_EXT` renderbuffers are
-attachment complete (the extension's Table 4.5), but WebGL 2 cannot
-render to them, so the executor stores one as RGBA16F and a framebuffer
-with it is `GL_FRAMEBUFFER_UNSUPPORTED` (§4.4.5 allows that for any
-combination).
-`glClearColor` stores its values unclamped, and a fixed-point buffer
-clamps them when it is cleared. The fragment wrapper (F12) clamps the
-color to the draw target's bounds, which the driver sends in the
-draw-target uniform's `.zw` (`_gFlip`): [0, 1] for a fixed-point color
-buffer (§4.1.8) and the whole float range for a floating-point one, which
-the extension does not clamp (§3.8.2). The fold stays exact: the
-constant factor times the color, clamped or not, is the source term GL
-blends, and blending into a floating-point buffer does not clamp (WebGL
-2's own rules). `glBlendColor` stores and answers its values unclamped
-(§4.1.6). Every draw sends them clamped to [0, 1], since WebGL 2 clamps
-`blendColor` itself (ES 3.0 §4.1.7) and the executor refuses any other
-value; only a folded source factor into a floating-point buffer keeps
-its value (Known gaps). `glReadPixels` of a floating-point color
-buffer accepts RGBA `FLOAT` and the buffer's own pair, RGBA
-`HALF_FLOAT_OES` (`GL_IMPLEMENTATION_COLOR_READ_*`); the executor reads
-RGBA floats (`ReadPixels.type_`) and the driver rounds them to halves
-when asked. `GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE_EXT` answers `FLOAT`
-or `UNSIGNED_NORMALIZED_EXT`, and `UNSIGNED_INT` for stencil (ES 3.0.6
-§6.1.13). Copies to or from half floats are refused (Known gaps).
-
-**Red and red-green images (stream version 22, Rust GPU slice 6 Task
-4).** The driver advertises `GL_EXT_texture_rg`: `GL_RED_EXT` and
-`GL_RG_EXT` images of bytes and of half floats, and the `GL_R8_EXT`,
-`GL_RG8_EXT` and, with `GL_EXT_color_buffer_half_float`, `GL_R16F_EXT`
-and `GL_RG16F_EXT` renderbuffers, all color-renderable; they sample as
-(R, 0, 0, 1) and (R, G, 0, 1). WebGL 2 has no unsized red or red-green
-formats, so the executor stores the images sized (`R8`, `RG8`, `R16F`,
-`RG16F`, `tex::internal_format`), which WebGL 2 samples and renders the
-same way, with `EXT_color_buffer_float` for the float ones. Copies follow
-Table 3.9 with the extension's rows (a red source gives luminance and red
-only); a `glCopyTexImage2D` into RED or RG goes through executor memory,
-since WebGL 2 copies into a sized image only from a buffer of the same
-component sizes. `glReadPixels` takes RGBA and the buffer's own pair
-(`GL_IMPLEMENTATION_COLOR_READ_FORMAT` is `GL_RED_EXT` or `GL_RG_EXT`).
-
-**Red, red-green and half-float EGLImages (stream version 23, executor
-interface 13, Rust GPU slice 6 Task 8).** A texture image of any pair,
-and a renderbuffer of any format but `GL_RGB16F_EXT`, makes an EGLImage
-of a GL object that aliases the GPU worker's object, as an RGBA one does.
-The image's description keeps its own pair or format. A color
-renderbuffer's storage moves into a texture of its own sized format
-(`R8`, `RG8`, `R16F`, `RG16F`, `RGBA16F`; `img::texture_pair`), so one
-blit copies it. A texture sibling of a red or red-green image samples
-(R, 0, 0, 1) or (R, G, 0, 1), and a renderbuffer sibling takes the
-matching format (`img::renderbuffer_format`). A half-float RGB, luminance
-or alpha image is stored as RGBA16F; its siblings share that storage and
-sample as the source does, but it makes no renderbuffer sibling, since
-`GL_EXT_color_buffer_half_float` names only RGBA (and with
-`GL_EXT_texture_rg` RED and RG) half-float textures color-renderable. The
-executor gives a kept copy and a dead import's zero storage the format it
-stores (`tex::executor_format`), spelled as WebGL 2 takes it, and the
-shell's `texture_keep` takes the internal format (interface 13). A kept
-red, red-green or half-float level is copied with one blit; luminance and
-alpha bytes still go through a draw. dma-buf images keep their four
-32-bit formats. A `GL_RGB16F_EXT` renderbuffer is refused (Known gaps).
-
-**wlroots' extensions (Rust GPU slice 7 Task 1, ruling J3).** wlroots'
-GLES2 renderer refuses to start without `EGL_EXT_platform_base`,
-`GL_EXT_texture_format_BGRA8888` and `GL_EXT_unpack_subimage`, and
-imports a client's dma-buf only with `GL_OES_EGL_image_external`. The
-driver meets each in Rust, with no stream op and no version change:
-- `EGL_EXT_platform_base` is the client extension and the EXT forms of
-  the EGL 1.5 platform entry points, with `EGLint` attributes; the pixmap
-  form answers what `eglCreatePixmapSurface` does.
-- `GL_BGRA_EXT` (and revision 1.4's `GL_BGRA8_EXT`) images of bytes and
-  BGRA renderbuffers are color-renderable, as revision 1.3 makes them on
-  ES 2.0. WebGL 2 has no BGRA, so each is RGBA8 in the executor, and an
-  upload's texels are swizzled in the driver's staging copy. The model
-  keeps the BGRA format for its own rules; reads and copies see RGBA8.
-- `GL_UNPACK_ROW_LENGTH_EXT`, `GL_UNPACK_SKIP_ROWS_EXT` and
-  `GL_UNPACK_SKIP_PIXELS_EXT` are model state applied in the same staging
-  copy, so the stream still carries tight rows.
-- `GL_EXT_read_format_bgra`: `glReadPixels` of BGRA bytes,
-  `UNSIGNED_SHORT_4_4_4_4_REV_EXT` and `UNSIGNED_SHORT_1_5_5_5_REV_EXT`
-  from any fixed-point color buffer, converted from the RGBA8 readback.
-  As in Mesa, these pairs are accepted whatever
-  `GL_IMPLEMENTATION_COLOR_READ_*` answers (still RGBA bytes).
-- `GL_OES_EGL_image_external`: the `GL_TEXTURE_EXTERNAL_OES` target and
-  GLSL's `samplerExternalOES`. WebGL 2 has no external textures, and
-  every image the driver makes is one RGBA plane, so an external texture
-  is a 2D texture in the executor (created, bound and sampled on the
-  unit's 2D target), its uniform is a `sampler2D` in the stream, and
-  `kandelo-glsl` emits `samplerExternalOES` as `sampler2D`. The model
-  keeps the extension's rules: its own binding per unit, LINEAR and
-  CLAMP_TO_EDGE initial parameters, no image calls and no mipmaps, and a
-  unit sampled by two sampler types is `GL_INVALID_OPERATION` at a draw.
-- `GL_KHR_robustness` (Open decision 2): "Guest robustness" in
-  `docs/program-extensions.md`.
-
-**Readbacks travel through the kernel worker (ruling G5).** The GPU worker
-never writes guest memory. A `ReadPixels` or `BufferRead` names its table
-entry, and the executor hands the backend a target (`ReadTarget`: the
-submission's seqno, the entry, the byte offset in it and the length), never
-the entry's extents. The shell reads into a fresh `ArrayBuffer` and posts
-it on the session port as `{type: "readback", context, seqno, buffer,
-offset, bytes, ordinal}`, with the buffer transferred; `ordinal` is how
-many readbacks it posted before this one. Each completion the shell
-pushes carries in `aux` the same count (mod 2^32). `KgpuHost` parses the
-WRITE extents of every submit it forwards, writes each readback across
-them (refusing, as a protocol fault of the session, one whose ordinal is
-not the next it expects, which catches duplicates, drops and reorders, or
-one that names no forwarded submit or entry, or reaches past its entry),
-and hands the kernel a completion only once it has written the readbacks
-its `aux` counts. So a wait never returns before its bytes have landed,
-and the pins that keep those frames are released only after. The shell
-stages a context run's readbacks and posts them only once the run's
-error check has passed, dropping them if it failed
-([Error checks once per context run](#error-checks-once-per-context-run)).
-Node uses the same transport.
-
-When the worker exits, throws, reports a fault or breaks the protocol, the
-host closes its session port and then terminates it. This includes the
-loss of its WebGL context. It then calls `kernel_kgpu_reset`: on Node after
-the worker's exit is observed, in browsers as soon as `Worker.terminate()`
-returns. A browser worker can outlive `terminate()`, but it can no longer
-reach guest memory or the kernel: it only reads the group backing, its
-readbacks reach a closed port, and its completion ring is no longer read.
-That closes what was the "Termination in browsers" known gap (rulings
-R21/R22). The reset loses every context and unpins all in-flight work, so
-those waits answer `-5` (`EIO`). It also discards the outbox and clears the
-renderer. The same reset happens when the group backing the worker was
-given is replaced. The kernel then decides whether and when the device
-restarts ([Loss, status and restart](#loss-status-and-restart)).
-
-In browsers, `BrowserKernelOptions.gpuExecutorUrl` supplies the executor,
-and the worker draws with WebGL 2 on a 1x1 `OffscreenCanvas`, each surface
-on its own framebuffer. `apps/browser-demos/test/kgpu-clear.spec.ts` runs
-`programs/kgpu-clear.c` this way in Playwright's Firefox, WebKit and
-Chromium builds, and `apps/browser-demos/test/kgpu-egl-clear.spec.ts`
-runs the driver's `programs/kgpu-egl-clear.c` the same way.
-
-### Loss, status and restart
-
-A lost context, a lost renderer and a dead GPU worker are reported to the
-guest truthfully and the device recovers by itself (slice 5 ruling G6).
-
-- **Status in the kernel.** Each context keeps the errno and reset class of
-  its first loss (`Context::note_loss`). A `ContextLost` with the
-  executor's `-EIO` (a lost renderer) is `KGPU_RESET_UNKNOWN`; any other
-  errno, a fault of the context's own work, is `KGPU_RESET_GUILTY`. The
-  kernel's own conclusions (a malformed completion batch, a device reset)
-  record `-EIO` and `UNKNOWN` on every context not already lost.
-  `KGPU_RESET_INNOCENT` is never produced: isolation means one context's
-  fault changes no other. `kandelo.kgpu.v2`'s `KGPU2_OP_CONTEXT_STATUS`
-  answers this from kernel state, with no GPU work.
-- **Restart, decided in the kernel.** `kernel_kgpu_reset` answers the
-  restart delay: 100 ms while this is at most the third reset in the
-  trailing 60 s of host monotonic time, else -1. The policy is native Rust
-  with an injected clock (`restart_policy_backs_off_after_three_resets`);
-  `KgpuHost` only obeys it. After the delay it starts a new GPU worker and,
-  once that is ready, sets the renderer; the kernel then queues
-  `restart_replay()` before any new work: contexts need nothing, since every
-  context of the dead executor is lost and detached, and every live kgpu BO
-  gets a `BoCreate` (re-created zeroed); Task 8a adds the display state.
-  While a restart is scheduled, a context create waits for it (`EAGAIN`,
-  which the host retries; a signal ends it with `EINTR`), as context
-  creation waits out a recoverable Linux GPU reset; once the new executor
-  serves it is created there. Only a device that stays down, or never had a
-  renderer, answers `ENODEV`. WHY: wlroots makes its new renderer as soon as
-  it reads the reset, usually inside the restart window, and an `ENODEV`
-  there ("no GPU renderer") made Sway's re-creation fail for good ("Unable
-  to create renderer"), so the desktop stayed black after the device came
-  back (slice 7 Task 3,
-  `create_during_a_restart_waits_for_the_new_executor`). The wait is bounded
-  and interruptible (slice 7 ruling T1). From the reset until the restart
-  serves, `KgpuHost` asks `kernel_kgpu_watchdog`, which then watches the
-  restart: it answers the ms until the restart must have served, and once
-  `RESTART_SERVE_TIMEOUT_NS` (10 s, the hang watchdog's bound) has passed
-  since the reset with no replacement executor ready it declares the device
-  down, writes one kernel log line, wakes the waiting creates, which answer
-  `ENODEV`, and answers -2 (`RESTART_TIMED_OUT`, once). The host stops the
-  worker it was starting and reports `down` with `restartTimedOut`. As for a
-  hang, a call more than 2 s past the time the kernel asked for is a host
-  stall (a frozen or throttled tab starts no worker either) and starts the
-  bound again. WHY: a restart the host never completes (a GPU worker whose
-  init never finishes) would otherwise park every creator forever. A caught
-  signal ends the waiting create with `EINTR`, nothing allocated, as the
-  import's other parks (`interrupt_host_park`); the driver runs the handler
-  and re-issues it, as `drmIoctl` does, since the import has no libc
-  `SA_RESTART` path. Every create waits this way. Node
-  tests: `restart_that_never_serves_takes_the_device_down` and
-  `signal_ends_a_create_waiting_for_a_restart_with_eintr`
-  (`host/test/kgpu-host.test.ts`). A device the kernel keeps down stays so
-  until `BrowserKernel.restartGpu()` or `NodeKernelHost.restartGpu()`. A
-  `setRenderer` the kernel's entry gate retries is made only while the
-  worker it was for is still the live one, so a worker that fails first
-  never leaves the flag claiming it. `getGpuStatus()` on both embedders
-  reports the GPU host's state, workers started and resets, for inspection.
-- **The device's state reaches the user (slice 6 ruling H9).** `KgpuHost`
-  relays each decision to the embedder as a `GpuDeviceState`: `restarting`
-  with the delay `kernel_kgpu_reset()` answered, `down` when it answered -1
-  or when the restart did not serve within the kernel's bound
-  (`restartTimedOut`), and `up` once a restarted worker serves, each with
-  the resets so far. The kernel worker posts it (`gpu_device_state`) to
-  `BrowserKernelOptions.onGpuDeviceState` and
-  `NodeKernelHostOptions.onGpuDeviceState` alike; nothing is reported before
-  the first reset. The session keeps it on `KernelHost`
-  (`setGpuDeviceState`, `getGpuDeviceState`, `restartGpu`), and the KMS pane
-  shows "GPU stopped after repeated resets" with a Restart control that
-  calls `restartGpu()` while the device is down (`gpuDeviceNotice`, rendered
-  by the pane's `GpuDeviceToast`; a failed restart's error is cleared by the
-  next state). If the kernel's reset entry throws instead of answering, the
-  kernel decided nothing: the device is `down` with `resetFailed` (the
-  error), the reset is not counted, and the pane says the reset failed
-  rather than naming the restart limit. The policy stays in Rust; TypeScript
-  reports it.
-- **The GPU hang watchdog (ruling F17).** A GPU worker that hangs without
-  failing would otherwise hold every waiter on its submissions forever.
-  (A submission parked on another source's fence is not its waiter: that
-  fence bounds it, "Implicit fences" above.) The kernel
-  decides a hang: when the oldest forwarded submission has made no
-  progress for `GPU_HANG_TIMEOUT_NS` (10 s), measured from the later of
-  its forwarding (the host's drain) and the device's last retirement, so
-  a slow but progressing device never trips it. That is the Linux DRM
-  scheduler's rule: a job that does not complete within its timeout
-  resets the GPU (amdgpu's `lockup_timeout` is 10 s for graphics rings),
-  and each completion restarts the timer. `KgpuHost` asks
-  `kernel_kgpu_watchdog` once forwarded work is pending and again when
-  the kernel says (it answers -1 idle, 0 hung, or the ms until it would
-  be), first pumping the completion ring so the kernel holds every
-  retirement the worker wrote; a call more than 2 s past the time the
-  kernel asked for is a host stall and restarts the timeout (Known
-  gaps). A drain without a clock reading stamps forwarding with the last
-  time read, never 0. A hang is written to the kernel log once, naming the context and
-  seqno, and the host resets the device through the ordinary path: it
-  fails the worker, then calls `kernel_kgpu_reset`, so contexts are
-  UNKNOWN, fences fail with `-EIO` and the restart policy applies. The
-  longest dEQP-GLES2 performance case measured after the F15 throttle
-  took 8.6 s in all (Chromium, `blend.dst_in`), so not even a whole case
-  approaches 10 s without a retirement; single submissions were not
-  timed. The watchdog bounds kgpu work, the waits on submissions; the
-  submit-time park on foreign fences is bounded by those fences (vblanks,
-  review M6) and is interruptible ("Implicit fences" above).
-- **The guest.** The driver learns of a loss at a kgpu call it already
-  makes. On `-EIO` it asks the context's status once and names the
-  executor's errno in its one diagnostic; with
-  `EGL_LOSE_CONTEXT_ON_RESET_EXT`, `glGetGraphicsResetStatusEXT` reports the
-  class once, from the driver's model.
-- **Evidence.** `worker_crash_restarts_device` (Node, the GPU worker
-  killed) and `apps/browser-demos/test/kgpu-reset.spec.ts` (a real
-  `WEBGL_lose_context.loseContext()` in Firefox, WebKit and Chromium):
-  the program reports `GL_UNKNOWN_CONTEXT_RESET_EXT`, and the next program
-  renders on the restarted worker.
-
-### kgpu buffer objects
-
-A GPU buffer is device storage the executor holds, not a texture of the
-kernel worker's (ruling G9). Slice 5 ruling G1 made this a per-machine
-choice; since the Rust GPU switch every machine is a display machine.
-
-- **The display.** The kernel worker calls `kernel_kgpu_set_display(1)`
-  at init, before any process runs, on Node and in the browser. The
-  embedder's only display option is the sink's port,
-  `BrowserKernelOptions.displayPort` or `NodeKernelHostOptions.displayPort`,
-  which carries the presenter's frames
-  ([The presenter and the display sink](#the-presenter-and-the-display-sink)).
-- **Old-stack GL is refused.** Every request of the old GL stack answers
-  `ENODEV` and writes `old-stack GL request refused: the Rust GPU switch
-  removed it; relink against the SDK's libEGL/libGLESv2 (pid <p>)` to the
-  kernel log once per process (`dri::old_gl`). `CREATE_GPU_BO` on a
-  machine with no kgpu display answers `ENODEV` too.
-  `frozen_old_stack_program_fails_cleanly`
-  (`host/test/old-gl-refusal.test.ts`) runs a program built before the
-  switch, ordinary and grouped, and pins the answer and the log line.
-- **Formats and tier.** `DRM_IOCTL_WPK_CREATE_GPU_BO` makes a
-  `BoTier::Kgpu` BO of `ARGB8888` or `ABGR8888` (RGBA8 storage) or
-  `XRGB8888` or `XBGR8888` (RGB8, so sampling reads alpha 1); any other
-  format, a zero size, or a width or height past `KGPU_BO_MAX_DIM`
-  (4096, the executor's `MAX_SURFACE_DIM`, which `REQUIRED_LIMITS`
-  guarantees of the renderer), is `EINVAL`. Live kgpu storage is bounded
-  machine-wide by `KGPU_BO_BUDGET_BYTES` (256 MiB, at 4 bytes a pixel
-  rounded up to 4 KiB pages: four BOs of the largest size, or a 4K
-  display's three scanout buffers and a compositor's clients); past it
-  allocation is `ENOMEM`, as a Linux driver answers when its memory is
-  exhausted. Both are synchronous refusals, so no guest allocation
-  reaches the renderer as one it refuses, which would fault the device
-  for every process (Task 6 review C1). Its stride is the LINEAR
-  equivalent. Storage is top row first, as a DRM buffer's is.
-  `WPK_CHECK_BO_FORMAT` accepts a format of the same storage. The host
-  holds nothing of it: its creation and final release reach only the
-  kgpu device (below).
-- **No CPU storage (review I3).** `BoTier::is_device_only()` is true for
-  kgpu BOs, and every test that means "has no CPU storage" uses it:
-  `MODE_MAP_DUMB`, both mmap paths (a PRIME fd, and a forged DRM offset),
-  the owned-resource map and its tier code, the ADDFB2 view rule (origin
-  and pitch) and the legacy cursor. Each has a test named for its
-  operation.
-- **Device records.** The DRM ioctl and the BO registry cannot reach the
-  device, so a creation and a final release are noted
-  (`kgpu::note_bo_created`, `note_bo_released`) and applied at the
-  device's next entry, which every syscall's settle pass and every kgpu op
-  makes first: `BoCreate { bo, width, height, fourcc }` and
-  `BoDestroy { bo }`, records of context 0 with 16- and 8-byte payloads
-  (`kgpu::BoCreatePayload`, `BoDestroyPayload`). They have no caller to
-  send back, so like exit cleanup they may wait in the outbox's backlog;
-  the BO registry's memory budget bounds them. The executor answers each at
-  once with a `Retired` of context 0 and seqno 0, which names no
-  submission.
-- **Listing BOs.** A `kandelo.kgpu.v2` buffer entry with
-  `KGPU_ACCESS_BO`, READ and/or WRITE, `addr` 0 and `len` 0 names a BO by
-  a DRM fd and GEM handle, or by a PRIME fd and handle 0, as a Linux
-  execbuffer lists its BOs. Resolution is for the calling process: a
-  descriptor that is neither is `EBADF`; a handle the file does not hold,
-  or a PRIME file whose BO is gone, `ENOENT`. A kgpu BO becomes a record
-  entry with its `BoId` and no extents. A CPU BO with group storage in the
-  caller's group becomes the extents of that storage (another group's is
-  `EACCES`); one without group storage is `EINVAL`. The executor checks that each listed BO is in its device
-  table (an unknown one faults the device; one without storage faults the
-  submitting context with `ENOMEM`). Stream version 17's ops use them
-  ("Windows, EGLImages and zero on fault").
-- **Held until retired (review focus 5).** A submission takes a kernel
-  reference to each kgpu BO it lists (`InFlight::bos`) and holds the
-  storage of each CPU BO (so its frames are not swept), released only
-  when it retires, is dropped by a loss or the device resets. So a
-  `GEM_CLOSE`, or the file closing at exit, while work is in flight leaves
-  the BO alive, and its `BoDestroy` follows the retirement, as the last
-  record naming it. Scanouts hold their BOs the same way in Task 8a.
-- **Implicit fences (ruling G8).** Before it commits, a submission waits
-  for each listed BO's pending fences that ring order does not satisfy:
-  writers for a READ entry, every fence for a WRITE one, skipping fences
-  whose pending leaves are all kgpu (`Fence::ring_ordered_for_kgpu`). It
-  commits nothing and answers `EAGAIN`, so the host re-executes the request
-  when a fence signals, and only the calling thread waits: the device, its
-  outbox and every other submission go on. The wait is interruptible
-  (Task 6 review I2, ruled 2026-11-30), as a Linux driver's CPU wait on a
-  reservation is (`dma_resv_wait_timeout(intr=true)`, ending the ioctl
-  with `-ERESTARTSYS`). The kernel decides it: every `kandelo.kgpu.v2`
-  op that would answer `EAGAIN` answers `EINTR` instead while a caught
-  signal is pending for the caller, with the targeting kernel-owned parks use
-  (`ProcessTable::interrupt_host_park`, `wait_park::signal_targets_task`).
-  WHY not the host's retry, which ends an ordinary syscall's park once it
-  dequeues a handler: the kgpu import is completed by the process
-  worker's JavaScript, not by libc's trampoline, so its requests carry
-  `REQUEST_FLAG_DEFER_SIGNAL_DELIVERY` and no handler is ever dequeued
-  for them (defect D1, found by `kgpu-park-signal`). The signal stays
-  pending, and the driver delivers it through libc's
-  `__wasm_posix_signal_checkpoint` before it looks at the answer
-  (`kgpu::raw`), so the handler runs before the call returns, as on
-  Linux; otherwise a re-issued call would meet the same signal and
-  answer `EINTR` again. Since nothing committed, the driver then
-  re-issues the request as libdrm's `drmIoctl` does
-  (`kgpu::retry_interrupted`). The import has no libc restart path, so
-  `SA_RESTART` does not change the answer: a raw caller sees `EINTR`
-  either way, and the driver re-issues either way, as `drmIoctl` does on
-  Linux. `SIGKILL` and other default actions apply as at any wait. What bounds the wait is
-  the fence: on a kgpu display machine the only foreign fences that can be
-  pending are KMS out-fences, which a vblank completes, from the GPU
-  worker or from the timer while the device is down (review M6); kgpu
-  fences never park a kgpu submission (ring order). Any other answer ends the record. After it
-  commits, the submission's kgpu fence becomes each WRITE entry's
-  exclusive writer and each READ entry's reader.
-- **Executor storage.** The executor keeps a device table
-  (`Executor::bos`) and gives each BO storage at its `BoCreate`, in a
-  device run (review I1): a refusal there, a second create of one id, a
-  destroy of an unknown one, a size past the kernel's bound or a
-  malformed payload faults the device, never a context. A storage
-  refusal for memory (`OUT_OF_MEMORY`, or the device table at the
-  persistent ceiling, which counts each entry) does not: the BO is kept
-  with no storage. Listing it faults nothing, and it reads as zeros to
-  anyone who samples it (a sibling of it gets zero storage of its size),
-  so an importer such as a compositor is never faulted; only a stream
-  that writes it (renders, clears, uploads or binds it as a target)
-  faults its own context, with `ENOMEM`, before it runs (Task 7 review
-  M2). Faulting the device there would not recover, since the
-  restart's replay sends the same `BoCreate` (Task 6 review C1). The WebGL 2 backend makes an RGBA8 or RGB8 texture,
-  zeroed (`texImage2D` with no source), in no context's table, and leaves
-  it unbound; the null backend keeps nothing.
-- **Memory.** BO storage is WebGL texture memory, owned by the browser's
-  GPU process (or the Node embedder's renderer), not WebAssembly memory or
-  a `SharedArrayBuffer`. So no `host/src/runtime-memory-profile.ts`
-  reservation applies, and WebKit's reservation budget is unchanged. What
-  the executor's own memory keeps per BO is one table entry (a few dozen
-  bytes, counted against `PERSISTENT_CEILING`); the kernel's budget
-  bounds how many exist (65,536 at most, by the 4 KiB rounding). The
-  texture bytes are bounded by `KGPU_BO_BUDGET_BYTES`. A texture the
-  platform still cannot allocate is an `OUT_OF_MEMORY` at the device
-  run's check, which leaves the BO without storage (above).
-- **Evidence.** Kernel: `dri::kgpu::tests::bo_tests` and
-  `syscalls::tests::kgpu_tiers`, with mutation checks of the hold, the
-  ring-order filter, the replay, the fence update and each converted tier
-  site. Executor: `bo_create_destroy_device_table`,
-  `duplicate_bo_create_faults_device`, `bo_create_oom_fails_only_its_users`,
-  `bo_create_out_of_range_is_a_protocol_violation`. Node: `restart_replays_live_bos`
-  (a program keeps listing its BO across a killed GPU worker) and
-  `attach_kms_canvas_throws_on_display_machine`.
-
-### Windows, EGLImages and zero on fault
-
-Slice 5 Task 7 (rulings G4, G9, G10) makes kgpu BOs things a stream draws
-into and samples.
-
-- **Stream version 19 (Task 12): EGLImages of GL objects.** Each
-  context names images in a table of its own (`gpu-executor/src/images.rs`).
-  `ImageCreate` makes a texture's image (a 2D level or a cube face's) or a
-  renderbuffer the storage of a device image the executor keys itself; a
-  color renderbuffer's storage moves into a texture of its format (its
-  pixels blitted once), so texture siblings can share it.
-  `TextureFromImage` (a 2D level 0 or a moved renderbuffer only: WebGL 2
-  has no texture views) and `RenderbufferFromImage` (a renderable format)
-  make siblings; the backend keeps the WebGL object while the image, its
-  source or any sibling holds it. The executor does not know which
-  process owns a context, so an image reaches another context only by an
-  `ImageExport` naming that context, issued in a context holding it, and
-  the matching `ImageImport` (from, to, image): the kernel accepts each
-  half only from its context's owner, so no process can alias another's
-  image without that process's export. The guest driver exports only
-  between contexts of its own process; through raw streams, two owners
-  that both consent may alias across processes.
-  Offers are purged when either end goes and capped per offerer; an
-  import with no offer is a dead image whose siblings get zero storage,
-  faulting nothing (all components zero: a half-float RGB or luminance
-  image's zero storage is RGBA16F, so it samples alpha 0
-  where GLES 2.0 would give an RGB or luminance texture alpha 1; a dead
-  image's content is a Kandelo boundary already, so the storage is not
-  filled); an export to a context that is lost or destroyed
-  records no offer and succeeds, so it never faults the exporter (Task 12
-  review I2). `TextureOrphan` and the `TextureKeep`s after it move
-  a re-specified source to fresh storage with its other images copied
-  (a blit, or for luminance and alpha a draw through RGBA8); a source
-  given zero storage as a sibling of a dead image, or of a BO with no
-  storage, is orphaned first, so the zeros never reach the image (review
-  M1). The guest driver marks each (face, level) image that is a source
-  on its own and keeps the mark after `eglDestroyImage`, until the
-  texture is re-specified there or deleted: under KHR_image_base the
-  source stays an EGLImage sibling while siblings share its storage, so a
-  new image of it is `EGL_BAD_ACCESS` and re-specifying it orphans it
-  (review I1, M3). A texture sibling's sampler clamps `TEXTURE_MAX_LOD`
-  to 0, so it samples only the image's level 0 of a shared mipmapped
-  texture (review M2), and a renderbuffer whose storage is now an
-  image's or a BO's lets go of its own WebGL renderbuffer (review M4).
-  Nothing is listed (no BO), and zero on fault does not cover these
-  images.
-- **Stream version 18 (Task 9).** `SurfaceCreate`'s byte 14 is the
-  color format (RGBA8 or RGB8, the RGB8 EGL configs' pbuffers); the
-  record flag `COPY_FLIP_Y` on `TextureCopy` and `TextureCopySub` copies
-  a window's rectangle with its rows reversed (a blit with reversed
-  destination y for RGB and RGBA images, else through executor memory;
-  every other record flag is refused); `SurfaceColor` with
-  `SURFACE_COLOR_NONE` detaches a window's color buffer, which a swap's
-  stream ends with (see "What the driver lists").
-- **Stream version 17.** Each op names a BO by its index in the
-  submission's buffer table, which must be a BO entry. `SurfaceBo`
-  makes a window surface whose depth and stencil are device storage keyed
-  by (its anchor BO, the bits): the window's idle back buffer, listed
-  READ and never rendered to (a `SurfaceColor` naming it is `EINVAL`), so
-  one depth buffer serves every frame. `SurfaceColor` makes a listed WRITE
-  frame BO of the anchor's size its color buffer until the next one:
-  draws, clears and reads go straight to the BO, with nothing copied at
-  the swap. `TextureFromBo` and `RenderbufferFromBo` make an object an
-  EGLImage sibling of a listed BO; re-specifying or destroying it ends
-  the relation, a re-specified sibling being a fresh object (OES_EGL_image's
-  orphaning). `GenerateMipmap` on a sibling is `EINVAL`, since its levels
-  would live in the BO's shared texture.
-- **Framebuffers follow storage (Task 7 review C1).** A sibling relation
-  that begins or ends changes the platform object behind a texture or
-  renderbuffer, while GL's framebuffer attachments name platform objects.
-  So after any command that changes it (`TextureFromBo`,
-  `RenderbufferFromBo`, or re-specifying a sibling), the executor emits a
-  `FramebufferAttach` at every framebuffer point that names the object,
-  as it emits detaches before a destroy, and GL renders into exactly what
-  the executor's model says. Re-specifying a plain object keeps its
-  platform object and attaches nothing again.
-- **Listing (G9).** Every command that touches a BO-backed object needs
-  that BO in its submission's table, checked at planning before anything
-  runs, else `EACCES` faults the context: binding a window (its anchor and
-  color), drawing or clearing into one or into a framebuffer object with a
-  sibling attached (WRITE), reading or copying from one, binding,
-  attaching, sampling (any unit's 2D texture at a draw) or setting the
-  parameters of a sibling, and uploading or copying into one (WRITE).
-  Binding a BO-backed target (a window, or a framebuffer object with a
-  sibling at its color point) and attaching into a framebuffer object
-  need WRITE for its color BO and count as writes of the run, which zero
-  on fault clears (Task 7 review I3): GL renders into that BO until
-  another bind succeeds, so after a refused later bind the BO is the real
-  target whatever the model says.
-  After a sibling relation changes, the framebuffers that hold the object
-  are attached again (above), so the BO a command reaches through GL is
-  always one the model names, and the kernel holds every BO a command can
-  reach for as long as the command can run (review focus 5).
-- **What the driver lists (ruling F19, Task 9).** `kandelo-gl` lists a
-  BO only in a submission one of whose commands touches it, with the
-  access that command needs, from a mirror of the executor's model kept
-  per context (`gles::listing`): READ to sample, read or copy from it,
-  or set a sibling's parameters; WRITE for a render, clear or upload
-  target, any bind of a window or of a framebuffer object with a sibling
-  color (even one bound only to read from it), and any attach of a
-  sibling. WHY: each entry becomes an implicit fence (a WRITE entry the
-  BO's exclusive writer, a READ entry a reader), and listing every live
-  sibling READ and WRITE in every submission made a compositor that
-  samples a client's buffer wait for every other reader of it, and the
-  client wait for the compositor. A swap ends its stream by detaching the
-  frame it hands over (`SurfaceColor` with `SURFACE_COLOR_NONE`), and the
-  executor ends the run with its check after any submit that carries
-  that detach, so no later bind or fault of the context names, or
-  zeroes, a frame handed to the display or a compositor, even when no
-  display record comes between (a Wayland commit, or a KMS program that
-  flushes its next frame before it flips). A display record also ends
-  the current context run, for a flip of a framebuffer-object target,
-  which no swap detaches. `eglMakeCurrent` flushes the calling thread's
-  context whenever its surface stops being current, including a switch
-  of the same context to another surface (EGL 1.5 §3.7.3), so its draws
-  into a window's reserved frame reach the ring before another context
-  can take the window and swap that frame.
-- **EGL on GBM (Task 9, rulings G9, G11, G12).** `eglGetPlatformDisplay`
-  with `EGL_PLATFORM_GBM_KHR`, or `eglGetDisplay`, gives one EGL display
-  per live `gbm_device`, each with its own initialized state and six
-  configs (IDs 1-3 ARGB8888, 4-6 XRGB8888 with alpha 0; windows and
-  pbuffers, without `EGL_SWAP_BEHAVIOR_PRESERVED_BIT`). The driver
-  reaches libgbm through its private window hooks (`gbm_window.h`),
-  declared `extern_weak`, so a program that links no libgbm links
-  unchanged and the GBM platform answers `EGL_BAD_PARAMETER`. A window
-  surface holds the window lease; the acquire's back frame is its anchor.
-  The first draw, clear, read or copy of a frame reserves a free GPU slot
-  of the ring (`_wpk_gbm_window_prepare`) and attaches it
-  (`SurfaceColor`); with no free slot those commands are skipped and the
-  swap is `EGL_BAD_ALLOC`. The driver renders straight into the frame,
-  y-flipped. `eglSwapBuffers` waits, without the driver lock, for the
-  swap two before it, detaches the frame, submits, and hands the frame
-  over (`_wpk_gbm_window_finish`); nothing is copied, and the swap
-  behavior is `EGL_BUFFER_DESTROYED`. Frames are listed through the
-  display's alias of the device's DRM file
-  (`_wpk_gbm_device_acquire_fd`). Surfaces whose flags would give a CPU
-  front (`GBM_BO_USE_WRITE`, `_LINEAR`, `_CURSOR`) are `EGL_BAD_MATCH`.
-  Leases are released through retirement capsules kept in a
-  process-global list. A release runs without the driver lock, at the
-  end of the entry that let the window go, since retiring a ring runs
-  the program's `gbm_bo_destroy` user-data callbacks, which may call EGL;
-  a release libgbm cannot finish yet stays marked, and each later EGL
-  entry (a swap, a make-current) retries it; GL entries do not. A fork child's first EGL or GL entry releases the ones it
-  inherited the same way. Pinned by `egl::window_tests`, `links_without_libgbm`,
-  `gbm_frame_layout_matches_c`, `egl_gbm_window_frames_flip_through_kms`
-  (Node) and `kgpu-egl-gbm.spec.ts` (three engines).
-- **EGL on Wayland (Task 10, rulings G9, G11, G12).**
-  `eglGetPlatformDisplay` with `EGL_PLATFORM_WAYLAND_KHR`, or
-  `eglGetDisplay`, gives one EGL display per live `wl_display`
-  (`_wpk_wl_display_metadata`), with six configs of its own: since
-  libwayland-egl's frames are XBGR8888, IDs 1-3 (alpha 8) make pbuffers
-  only, and only the alpha-less 4-6 make windows, with `XBGR8888` as
-  their native visual (Task 10 review M1). The hooks of `wayland-native.h` and the client calls the
-  frame callbacks need are `extern_weak`, so a program that links no
-  libwayland links unchanged. A window surface takes a `wl_egl_window`;
-  `_wpk_wlegl_acquire`'s idle back is its anchor, and the metadata frame
-  the acquire opens is ended at once (`_wpk_wlegl_finish(lease, 0)`), as
-  that frame refuses resizes. Frames are fronts of libwayland-egl's GBM
-  ring, listed with the ring's own DRM file and handles, which the driver
-  never imports or closes. Reserving a front
-  (`_wpk_wlegl_prepare_present`) dispatches until the compositor releases
-  one, and the interval-1 frame-callback wait dispatches the driver's own
-  queue; both run without the driver lock, so an unreleased front blocks
-  only the thread that needs a frame of that window (Review focus 2): a
-  thread whose current surface is a Wayland window reserves its frame
-  before each draw, clear, read or copy, and the swap reserves and waits
-  before it takes the lock. `eglSwapBuffers` throttles, waits for the
-  previous frame callback (interval 1), reserves a frame if none,
-  detaches and submits, requests `wl_surface.frame` through a wrapper of
-  the window's surface set to the driver's queue for that request alone,
-  then `_wpk_wlegl_finish(lease, 1)`
-  attaches and commits; a failure is `EGL_BAD_SURFACE`. A resize between
-  frames calls the driver's `_wpk_egl_window_retarget`, which advances a
-  process-wide epoch; the window's next use reads its idle back again and,
-  if it changed, replaces the executor surface in each context (new
-  anchor, new depth storage) and takes the new size. The driver's
-  `_wpk_egl_request_native_drain` only sets a flag, and the next entry
-  runs both drain hooks once the lock is released. Each window holds its
-  lease and a hold on its `wl_surface` (`_wpk_wl_surface_acquire`), each
-  in a retirement capsule of a leaked process-global node, released
-  outside the lock, as on GBM, with `_wpk_wlegl_release_pending` and
-  `_wpk_wl_surface_release_pending`. libwayland clears a capsule's
-  `live` with the reference it drops, so a fork child that inherits a
-  node in any state releases it again without dropping a reference twice.
-  The child first discards the inherited frame callback and queue with
-  `_wpk_wl_proxy_discard_inherited` and `_wpk_wl_queue_discard_inherited`.
-  No surface wrapper is on that queue: each frame request destroys its
-  own at once, since libwayland 1.26's `wl_event_queue_release` logs
-  every proxy still attached to a non-default queue and the child cannot
-  detach one without the inherited display mutex (Task 11 review M3). A
-  release a hook refuses for good (`WPK_WL_RETIRE_ERROR`: no such lease
-  or hold, or no reference left) writes one diagnostic and is never
-  retried; its reference leaks (Task 11 review M5).
-  Pinned by `egl::wayland_tests`,
-  `links_without_libwayland`, `wlegl_frame_layout_matches_c`,
-  `egl_wayland_client_presents_through_a_compositor` (Node) and
-  `kgpu-egl-wayland.spec.ts` (three engines).
-- **Zero on fault (G4, review C1).** Planning also finds the BOs each
-  stream writes, once per stream, so a draw into a listed BO costs what any
-  other draw does: the crossing bench's `pairsListedBo` variant measured
-  1,780, 1,136 and 727 ns per uniform+draw pair on Firefox, WebKit and
-  Chromium against 1,570, 1,098 and 706 for the same pairs into a pbuffer
-  in the same pages (ranges overlap; `.context/s5t7/bench`). When a run
-  fails its check, `Executor::fault_run` zeroes each of them in a device
-  run before the fault is reported, and so before any other record, the
-  presenter or a readback post can see them; a zeroing failure faults
-  the device. Contents after a fault are undefined, as after a Linux GPU
-  reset; zero is the value chosen. The WebGL 2 backend clears the BO's
-  texture through a scratch framebuffer with every write mask on and no
-  scissor.
-- **The WebGL 2 backend.** A window surface is a framebuffer with the
-  frame BO's texture at `COLOR_ATTACHMENT0` and the anchor's depth and
-  stencil renderbuffer, freed with the anchor. That depth and stencil
-  storage is device storage like a BO's: the executor counts it at the
-  BO rate (4 bytes a pixel, page-rounded) against the same 256 MiB
-  budget, with its table entry against the persistent ceiling, and a
-  stream that would pass either faults ENOMEM before it runs; a later
-  BO past what is left gets no storage (Task 7 review M5). A texture sibling samples
-  the BO's texture through a sampler object of its own, which holds that
-  texture's parameters, so two contexts' siblings of one BO keep their own
-  filters; `releaseBindings` unbinds samplers too. A renderbuffer sibling
-  attaches the BO's texture with `framebufferTexture2D`.
-- **EGLImages in kandelo-gl.** `EGL_KHR_image_base`,
-  `EGL_EXT_image_dma_buf_import(_modifiers)` and `GL_OES_EGL_image` are
-  exposed. `eglCreateImage(EGL_LINUX_DMA_BUF_EXT)` takes one plane at
-  offset 0, LINEAR or no modifier, and `ARGB8888`, `ABGR8888`, `XRGB8888`
-  or `XBGR8888` (checked with `WPK_CHECK_BO_FORMAT`); a dma-buf of a
-  CPU-tier BO (one `MODE_MAP_DUMB` accepts) is `EGL_BAD_MATCH` with one
-  diagnostic (G10). `EGL_GL_TEXTURE_2D`, the six cube faces and
-  `EGL_GL_RENDERBUFFER` (EGL 1.5 core; `EGL_KHR_gl_texture_2D_image`,
-  `_cubemap_image` and `_renderbuffer_image` listed) take a GL context of
-  the display and `EGL_GL_TEXTURE_LEVEL`, with EGL 1.5 §3.9.1's errors
-  (Task 12); the image is never BO-backed and cannot leave the process.
-  Any other target is `EGL_BAD_PARAMETER`. The driver
-  opens its own `/dev/dri/renderD128` once per process and imports there
-  (`drm::Handles`, review I4), so the caller may close its fd at once.
-  Handles are refcounted: the image holds one reference and each sibling
-  another, so `eglDestroyImage` right after `glEGLImageTargetTexture2DOES`
-  keeps the storage, a PRIME reimport shares one handle, and `GEM_CLOSE`
-  comes with the last release once no queued record can name the BO.
-  Every submission of a context lists the BO of each live sibling, READ
-  and WRITE, as an execbuffer lists the BOs its batch may use. The format
-  queries answer from the model.
-- **Y-flipped windows (G9).** A window surface's DRM buffer is stored top
-  row first, so while the default framebuffer is a window surface the
-  driver lowers every draw flipped: the emitter's `_gFlip`
-  (`kandelo_glsl::FLIP_UNIFORM`) is `(-1, H, 0, 0)`, else `(1, 0, 0, 0)`,
-  uploaded only when the orientation or height changes; the vertex
-  wrapper multiplies `gl_Position.y` by `_gFlip.x`; `gl_FragCoord.y` is
-  `_gFlip.y + _gFlip.x * y`; `dFdy(e)` is `_gFlip.x * dFdy(e)`;
-  `gl_PointCoord.t` is mirrored about the point's center; the viewport and
-  scissor box go at `H - (y + h)`; the front face is inverted, which keeps
-  culling and `gl_FrontFacing` as GL defines them; polygon offset is
-  unchanged; and `glReadPixels` reads at storage y, staged, reversing the
-  rows. Framebuffer objects, pbuffers and siblings are never flipped
-  (Open decision 8): a sibling samples storage row 0 at t = 0, as a
-  dma-buf texture does on Linux, which keeps render-to-texture and
-  sampling an identity (ES 2.0.25 §4.4.3). EGL window surfaces arrive with
-  slice 5 Tasks 9 and 10; until then no target is flipped.
-- **Evidence.** Stream: `bo_ops_round_trip`, `rejects_version_16_stream`,
-  `reported_uniform_vectors_254_222`. Executor:
-  `surface_color_renders_into_listed_bo`, `stream_using_unlisted_bo_faults_eacces`,
-  `sibling_sampler_params_per_context`, `draw_sampling_a_sibling_needs_its_bo_listed`,
-  `respecify_orphans_sibling`, `surface_color_size_mismatch_einval`,
-  `depth_shared_across_frame_bos_by_anchor`, `anchor_never_written`,
-  `faulted_run_bo_writes_zeroed`, `zero_failure_faults_device`. Driver:
-  `gles::image_tests` and the `flip_*` cases of `gles::draw_tests`;
-  emitter: `emit::tests::flip_*`, each validated by glslang, and the emit
-  oracle (1,795 programs). Node: `faulted_run_bo_writes_zeroed` over the
-  WebGL 2 double (another context's sampling and readback, and the BO's
-  texture, all zero) and `egl_image_shares_a_kgpu_bo_between_processes`
-  (`programs/kgpu-egl-image.c` on a display machine). Browser:
-  `kgpu-egl-image.spec.ts` on Firefox, WebKit and Chromium.
-
-### KMS display records and vblanks
-
-Slice 5 Task 8a (rulings G1, G6, G8 and G13) moves a kgpu display
-machine's KMS effects into the kgpu ring. The presenter that draws them
-is Task 8b ([below](#the-presenter-and-the-display-sink)); no host
-presenter ever sees a kgpu BO.
-
-- **Records, not imports.** On a display machine the commit engine's
-  apply step (`dri/atomic.rs`, `HostEffects::publish_display`) queues a
-  `Display` record whose payload is a `kgpu::DisplayOp`: `Scanout` (a kgpu BO by its BO entry, or a CPU BO by
-  its group storage's READ extents, laid out as ADDFB2 gave it),
-  `Dark`, `Gamma` (256 entries or none) and `Cursor`. RMFB of the
-  scanned-out framebuffer and closing its file queue `Dark`, a delayed
-  cursor release a hidden cursor. These records are the kernel's only
-  presentation path: the Rust GPU switch removed the `host_kms_*`
-  presentation imports and the host cursor transport. Each
-  record's seqno is the
-  kernel's display sequence, from 1, assigned when the engine notes it
-  (`kgpu::note_display`).
-- **Ring order (G8).** The device queues the noted records at its next
-  entry (every kgpu entry, the settle pass each completed syscall ends
-  with, and the end of every channel dispatch,
-  `ProcessTable::kgpu_queue_noted_display`), after the BO changes noted
-  with them and after every submission
-  committed before the commit applied, so a flip never overtakes the
-  rendering it shows. A plane's in-fence or implicit writer that is kgpu
-  work is therefore satisfied by ring order for display records
-  (`blocks_latch`); any other pending fence still holds the commit.
-  WHY the dispatch end too (slice 7 Task 2): a blocking atomic commit
-  applies and then parks its caller (EAGAIN) until the vblank that
-  completes it, and the host runs no settle pass for a parked call. On a
-  display machine that vblank is the GPU worker's, and the worker starts
-  at the first kick, so a program whose only GPU work is its commits
-  (wlroots' pixman renderer, `kgpu-atomic-dumb`) waited forever for a
-  record that sat noted. `note_display` raises a lock-free flag, and the
-  dispatch end takes the kernel lock only when it is set
-  (`kgpu::take_display_noted`), so an ordinary system call pays one
-  relaxed atomic load.
-- **Vblanks.** The GPU worker runs the display's `VblankClock` (display
-  frames where `vblankFrameScheduler` allows them, else its timer, and
-  always its timer on Node and over the null backend) and calls
-  `ge_vblank` at each, inside its one executor guard. It runs the clock
-  only while the executor says so (`ge_clock`, review M4): while the
-  kernel's last `DisplayOp::Clock` said on, or a record waits for the
-  vblank that applies it. The kernel sends `Clock` when its need changes
-  (`KgpuDevice::note_clock`): it needs vblanks while the CRTC is lit,
-  since Linux's counter and `WAIT_VBLANK` run only then, or while a
-  commit is pending. WHY: a display machine whose CRTC never lights (a
-  GL-only program) would otherwise pay an executor call, a doorbell and a
-  kernel entry 60 times a second for its whole life. The executor
-  applies the records received since the last vblank to its device CRTC
-  (`Executor::display`) and answers one `Vblank` completion with the
-  highest display sequence applied. Its `time_us` is on the kernel
-  worker's `performance.now()` timeline (`kernelTimeOrigin`), and
-  `KgpuHost` replaces it with the vblank's age when it delivers it, as
-  the kernel worker's down-mode clock passes `kernel_vblank_elapsed` an age.
-  `dri::retire_kgpu_vblank` ticks the counter and retires flips, events
-  and `WAIT_VBLANK` as `retire_vblank` does, but completes the pending
-  commit only once its last record has been applied: a commit behind
-  the GPU worker's backlog stays pending. A vblank for another CRTC, or
-  claiming a record never queued or not yet drained, is malformed.
-- **Coalescing (review M3).** Legacy commits (SETCRTC, SETGAMMA,
-  `MODE_CURSOR`) apply at once, unpaced, so a master can note records
-  faster than the GPU worker drains them. A record therefore replaces
-  every undrained record of its plane (primary, cursor, color stage):
-  the executor would only have overwritten it at its next vblank. The
-  replaced record's own hold ends, the holds it was to end pass to its
-  replacement, and a commit whose record was replaced completes when the
-  replacement is applied. At most one record per plane waits, and each
-  plane has one note slot, so noting never allocates; queueing reserves
-  first, and a record that cannot get memory stays noted and is tried
-  again at the next entry, its commit pending meanwhile.
-- **BO lifetime (review focus 5).** A record holds the kgpu BO it shows
-  (a kernel reference taken when it is noted) or the CPU BO's storage,
-  until a later record of its plane has been applied. RMFB, `GEM_CLOSE`
-  and exit therefore never end a BO the display may still show, and its
-  `BoDestroy` follows the replacing record in the ring.
-- **Down mode (G6).** While a display machine's kgpu device is down or
-  resetting, `KgpuHost`'s `onDown` starts the kernel worker's own timer
-  `VblankClock`, which calls `kernel_vblank_elapsed` and presents
-  nothing; it completes every pending commit, since no executor exists
-  to apply records, so flips, events, out-fences and `WAIT_VBLANK` keep
-  completing. `onUp` stops it once a worker serves again. The kernel,
-  not the host's timer, decides whether such a tick counts: on a display
-  machine `retire_vblank` ignores a host vblank unless the device is down
-  (`kgpu::device_down`), so a tick that races the restart (after the
-  replay is queued, before `onUp`) can neither complete a flip whose
-  record the executor has not applied nor count a vblank twice. The device
-  queues no display record while down, and the restart replay sends the
-  live BOs and then the current scanout (or dark), color stage and
-  cursor before any new work.
-- **No renderer (G13).** A display machine on a host with no WebGL 2
-  still runs a GPU worker, over the null backend, for its records and
-  vblanks; it reports itself with `kernel_kgpu_executor_ready` instead
-  of setting the renderer, so context creation still answers `ENODEV`.
-  The worker starts at the first kick (the first record), once the
-  memory group it addresses exists.
-- **Stats.** The kernel worker writes stats slots 5, 6, 8 and 9 (commit
-  count, last frame interval, master pid, scanning:
-  `kernel_kms_crtc_scanning`) after each kgpu or down-mode vblank, and
-  retries the callers the vblank released (`kernel_kms_take_vblank_wake`).
-  Slots 0 to 4 and 7 belong to the presenter (Task 8b, below).
-- **Tests.** Kernel (`dri/kgpu/display_tests.rs`):
-  `display_machine_queues_scanout_not_host_import`,
-  `flip_record_follows_render_submit_in_ring`,
-  `flip_completes_at_vblank_applying_its_seq`,
-  `vblank_behind_backlog_delays_flip`,
-  `vblank_for_an_undrained_record_is_refused`,
-  `kgpu_writer_fence_does_not_delay_latch`, `dark_crtc_queues_dark`,
-  `gamma_record_carries_lut`, `scanout_holds_bo_until_replacement_applied`,
-  `restart_replays_display_state` and
-  `submit_parked_on_out_fence_completes_while_device_down`. Executor:
-  `display_records_apply_in_ring_order`,
-  `vblank_reports_highest_applied_seq`,
-  `malformed_display_record_faults_device`. Node
-  (`host/test/kgpu-display.test.ts`, null backend):
-  `kms_dumb_flips_at_the_gpu_workers_vblanks` (`programs/kgpu-kms-dumb.c`),
-  `flip_completes_while_device_down` and
-  `vblank_scheduler_skips_raf_on_webkit`.
-- **The KMS test suites on a display machine (slice 6 ruling H10).**
-  The shared Node test helper (`host/test/centralized-test-helper.ts`)
-  always boots a display machine. A test's `grouped: true` adds a memory
-  group and runs each wasm32 test program, and each of its exec targets,
-  grouped: the SDK translator converts them as the resolver makes a
-  package's `shared_memory_from` output, and the image holds every
-  target's grouped module at the path the shell composer uses. The GPU
-  worker then has the group's backing, so its vblanks complete the
-  programs' flips. A grouped display run fails if any kgpu or GPU worker
-  diagnostic is said, or if the GPU host reset or kept down a worker it
-  started. The `dri-kms-*` and other `dri-*` suites that make dumb
-  buffers run that way. An ordinary run has no memory group, so the
-  device stays down, the kernel worker's down-mode timer completes flips,
-  and the program can make no dumb buffer. A wasm64 program always runs
-  ordinary (memory groups and kgpu are memory32 only).
-  `vblanks_from_live_gpu_worker` (`dri-kms-pageflip.test.ts`) pins the
-  source: 60 flips of `programs/kgpu-kms-dumb.c` complete while one GPU
-  worker runs with no reset, and their median interval per vblank is
-  within 0.5 ms of 60 Hz.
-
-### The presenter and the display sink
-
-Slice 5 Task 8b (rulings G2 and G13, review I7) draws the display in the
-GPU worker. Rust decides every frame; the shell performs WebGL, canvas
-and `ImageBitmap` effects only.
-
-- **When a frame is drawn** (`crates/gpu-executor/src/presenter.rs`). At
-  each vblank, after applying the display records, the executor draws a
-  frame if the screen changed: a scanout, dark, cursor or gamma record, a
-  different display size, or a context run that wrote the BO the plane
-  or the cursor shows (`run_write_bos`). A CPU plane or cursor counts as
-  changed at every vblank, since its bytes are guest memory that changes
-  without a record (the kernel worker's presenter also reads the whole
-  plane each vblank). WHY not every vblank for a kgpu scanout: a frame
-  costs a draw, a `transferToImageBitmap` and two `postMessage` hops
-  (Open decision 3), and an unchanged one shows nothing new.
-- **One device run.** The uploads and the draw are one device run (G4):
-  every context run before it has ended with its check, so nothing a
-  refused call taints reaches the frame, and a refusal inside it faults
-  the device, never a context. `ge_vblank` then answers the device fault.
-- **CPU planes never pass through executor memory (review I7).** The
-  executor passes the plane BO's extents; the shell copies the scanout
-  rectangle's rows straight from the group backing into a staging buffer
-  it reuses, and uploads them as `crate::scanout` decides for the fourcc:
-  the four 32-bit RGB orders as `RGBA8UI`, `RGB565` as `R16UI`, `R8` as
-  `R8`, `GR88` as `RG8`, the four 2101010 orders as `R32UI` and the two
-  16161616F formats as their bits in `RGBA16UI`. One fragment shader
-  unpacks each exactly as `host/src/dri/scanout-format.ts` does: integer
-  formats, 10-bit channels and half floats in integer arithmetic (a half
-  is decoded from its bits, so NaN shows as 0 without relying on `isnan`
-  or on a float texture keeping NaN and Inf; `reduce_half_bits` is checked
-  against the float reference for all 65,536 halfs), and `R8` and `RG8`
-  from unorm texels. Every channel is reduced to 8 bits. It blends the
-  cursor as premultiplied source-over (`round(src + dst * (255 - a) /
-  255)`, `kms-gamma.ts` `compositeKmsCursor`), then applies the gamma LUT from a 256x3 `R16UI`
-  texture as `drm_color_lut_extract` to 8 bits does. A kgpu cursor (a
-  GL-rendered GBM cursor, Task 8a review C1) is sampled from its BO.
-- **The display.** The frame is the GPU worker's canvas's default
-  framebuffer, resized to the display size `setKmsDisplaySize` reported
-  (forwarded by `KgpuHost` as `display-size`), else the mode's size. The
-  mode is letterboxed into it with its aspect (`backend::letterbox`,
-  computed in Rust), black around it, each pixel mapped nearest; every
-  pixel of the display is drawn. The frame is taken with
-  `transferToImageBitmap()` in the same call.
-- **Nothing else touches the default framebuffer.** Between runs GL holds
-  an incomplete sentinel framebuffer object, never the default one
-  (`webgl2-backend.ts`). A guest framebuffer bind WebGL refuses binds
-  the sentinel, and the binding cache records it, so the run's later
-  clears, draws, reads and copies fail with
-  `INVALID_FRAMEBUFFER_OPERATION`, which the run's check reports, and
-  touch nothing. An attach after a refused bind is skipped, so the
-  sentinel never gains an image. Deleting any framebuffer binds the
-  sentinel again, since WebGL binds the default one when a bound
-  framebuffer is deleted, and a failed check replaces the sentinel with
-  a fresh one. Only `present` binds null, and binds the sentinel before
-  it returns.
-  Each present overwrites every pixel and takes the frame at once, so
-  nothing persists from one frame to the next.
-- **Relay and backpressure.** The shell posts `{type: "frame", sequence,
-  bitmap, mode, viewport}` on the session port (bitmap transferred; null
-  over the null backend). `KgpuHost` relays it to the display port and
-  the sink's acknowledgement back, writes stats slots 0 to 4 and 7
-  (frames, last time, width, height, draw µs, presenter 4) and drops a
-  failed session's frames. Slots 10 to 15 hold the CRTC's mode and the
-  rectangle of the display-sized frame it fills, as the presenter
-  letterboxed it (Rust GPU slice 6 Task 4): the page maps pointer input
-  through them to mode pixels (`kmsPointerGeometry`,
-  `kmsClientToModePixel` in `web-libs/kandelo-session/src/kms-pointer.ts`)
-  and the Modeset pane's status names the mode, so TypeScript never
-  re-derives the letterbox. The slots carry no generation: an event read
-  while a resize or mode change is being written can pair a new frame
-  with the old rectangle (or the reverse) and land a few pixels off. The
-  next event reads them whole, so this is a known one-event race, left
-  without a seqlock (the 64-byte stats buffer has no free slot; Task 4
-  review Minor 1). The shell tells the executor whether the last frame was
-  acknowledged, and the executor draws none until it is: frames are
-  skipped, never queued, and vblanks go on (review focus 4). A machine
-  with no display port acknowledges each frame at once.
-- **The sink.** `attachKgpuDisplaySink(canvas, port)`
-  (`host/src/kgpu/display-sink.ts`) shows each frame newer than the last
-  with a `bitmaprenderer` context and acknowledges it; a stale one is
-  closed unseen.
-- **Display machines in the session and app (Rust GPU slice 6 Task 3,
-  rulings H3 to H6; the Rust GPU switch).** Every machine is a display
-  machine. `constructMachineKernel`
-  (`web-libs/kandelo-session/src/machine-display.ts`) gives every
-  `BrowserKernel` a display channel, and `gpuExecutorUrl` when the
-  deployment serves the executor (the app's `@kandelo-gpu-executor32-wasm`
-  module, which a build without `kandelo_gpu_executor32.wasm` cannot
-  resolve). A profile with `kms` needs the executor and a memory group,
-  and otherwise fails the boot before any kernel exists, naming what is
-  missing (`KGPU_EXECUTOR_NOT_SERVED`, `KGPU_MEMORY_GROUP_NOT_ENABLED`);
-  any other profile boots on any deployment. Image metadata validation
-  requires `executionBackend: "memory-group"` for `kms`, and refuses the
-  two retired display features by name (`RETIRED_RUNTIME_FEATURE`): a boot
-  input is untrusted, and the platform refuses a claim it does not honor.
-  The session keeps the channel's other port
-  (`LiveKernelHost.attachKernel(kernel, { displayPort })`, then
-  `hasKmsDisplay()` is true). `attachKmsDisplay` attaches the sink to the
-  pane's canvas once per canvas, never transfers it and mounts no cursor
-  plane (the executor composites the cursor); it registers the pane's
-  stats with `kmsAttachStats` and always forwards the pane's size, which
-  the boot waits for. Replacing, detaching or halting the kernel detaches
-  the sink and closes the port.
-  Every terminal is ordinary, including the one a user lands in after the
-  machine's command exits (maintainer ruling 2026-12-02, revising H6, which
-  grouped the terminals: a grouped terminal can exec only programs with a
-  grouped output, so `find`, `less`, `tar` and most other packages failed
-  there with `ENOEXEC`). The machine's command and its dock actions start
-  grouped in their own right instead: `KernelHost.startMachineProgram`
-  spawns the machine terminal's login shell with the memory-group backend
-  and has it `exec` the command, so no shell stays behind the program, and
-  when the program exits the terminal's after-exit program, on a display
-  machine the same automatic login as a new terminal's, starts ordinary
-  (`applyMachineTerminalBackend`). Because the program replaced the shell
-  that would have waited for it, `$?` in that after-exit shell is not the
-  program's status; the boot log reports it instead (`<command> exited
-  with status N`), from the status the kernel gave at the process's exit,
-  which `startMachineProgram` resolves with under `untilExit`, without
-  waiting for the after-exit prompt (a session longer than that wait's
-  300 s still reports). The command is written as `exec <command> || exit
-  $?`: an interactive shell prints a failed exec's error and a new prompt
-  instead of exiting, so the shell exits with exec's status (127, 126) and
-  the kernel's report covers that failure too. A dock action on the
-  machine terminal stops the display's owner and starts its command that way, ending the
-  shell left there if the program had already exited. Every other KMS
-  launch is grouped too (`launchBackend`: Activities, package
-  sessions and `kandelo-page-terminal --display=kms` requests, each in a
-  grouped terminal of its own; a dock action on such a terminal refuses
-  one that is not grouped). A GL program typed in an ordinary terminal
-  fails `eglInitialize` with the driver's one `EOPNOTSUPP` line, which
-  names the dock and `kandelo-page-terminal --display=kms COMMAND` as the
-  ways to start it grouped. Exec does not admit a GL program into a group
-  (Known gaps). A framebuffer
-  (`/dev/fb0`) launch uses no GL and stays ordinary: fbdoom, DOSBox, the
-  retro emulators and FFmpeg's fbdev output have no grouped output, and a
-  grouped exec of them fails with `ENOEXEC` (slice 6 review I2). The
-  Doom Activity runs on the modeset computer on Firefox, Chromium and
-  WebKit (`kandelo-kgpu-demos.spec.ts`, "a framebuffer Activity runs on a
-  kgpu display machine"). Every Activity can start on every machine: a
-  KMS Activity runs grouped and a framebuffer Activity ordinary
-  (`activities_have_no_machine_kind_refusal`). The Modeset pane labels
-  presenter 4 `kgpu`. Tests: `web-libs/kandelo-session/test/machine-display.test.ts`,
-  `apps/browser-demos/pages/kandelo/panes/kms-status.test.ts`.
-- **Node and the null backend (G13).** The null backend draws nothing
-  but counts a present as a frame with no bitmap, so the whole frame
-  path runs on Node. A WebGL 2 factory with no presentable canvas (the
-  test double) answers no frame.
-- **Tests.** Executor: `presenter_redraws_only_on_change_for_kgpu_bo`,
-  `sink_not_ready_keeps_the_change_for_later`,
-  `scanout_decode_for_every_addfb2_format`,
-  `cpu_scanout_never_copies_into_executor_memory`,
-  `gamma_lut_upload_on_change_only`, `cursor_composited_with_hotspot`,
-  `presenter_draws_after_the_context_run_is_checked`,
-  `present_failure_faults_device`, `letterbox_keeps_the_mode_aspect`.
-  Node: `refused_bind_never_reaches_the_display` (the WebGL 2 double),
-  and in `kgpu-display.test.ts` `sink_backpressure_skips_frames`,
-  `acknowledged_frames_keep_coming` and `hidden_page_keeps_vblank_rate`.
-  Browser (`apps/browser-demos/test/kgpu-kms.spec.ts`, Firefox, WebKit
-  and Chromium): the dumb buffer's colors with gamma and the cursor,
-  exactly, flips at 60 Hz, and the format matrix
-  (`kgpu-kms-dumb --formats`) against `scanoutRgba`.
-
-### Error checks once per context run
-
-Every kgpu context shares the worker's one WebGL 2 context, so a GL error
-flag one context's refused call leaves must never be read in another
-context's work. The executor checks once per *run*: the work of one owner
-since the last check (slice 5 ruling G4, F14). The owner is a context, or
-the device itself (fence insertion, polls and deletion now; BO storage and
-the presenter in later tasks).
-
-- **When.** The executor calls `Backend::check` when the next record
-  belongs to another owner, before `ge_flush` returns, before and after
-  each device run, and after each call whose result it branches on: reads
-  (`ReadPixels`, `BufferRead`, the reads of a converting sub-copy), the
-  blit probe that falls back to a copy through memory, and program
-  creation. No other call asks WebGL anything: a refusal stays pending as a
-  GL error flag until the run's check.
-- **What a check means.** `drain_errors` (`crates/gpu-executor/src/backend.rs`)
-  reads `getError` until `NO_ERROR`, at most 16 times, so no flag survives
-  into another owner's run; a 17th is itself a fault. Any
-  `OUT_OF_MEMORY` is `ENOMEM`, any other flag `EPROTO`, and a lost renderer
-  `EIO`. The policy is Rust's; the shell's `get_error` import only reads one
-  flag.
-- **Who is charged.** A failed context run faults its context with that
-  errno, and the GPU worker's console gets one line:
-  `kgpu: context <c> refused a call in seqno <a>..<b>, commands <i>..<j>: <errno>`.
-  Submits of that context in the run answer `ContextLost`, not `Retired`.
-  A context whose run the next record's owner change faulted is answered
-  before that record (`ge_handle` writes up to two completions). A failed
-  device run faults the device: `ge_handle`, `ge_flush` and `ge_poll`
-  answer `GE_DEVICE_FAULT` (`u32::MAX`), the shell reports the worker
-  failed, and the kernel resets the device. Device work is never charged
-  to a context (review I1).
-- **Nothing a refused call taints escapes before its check (review C1).**
-  The backend caches the bindings GL holds (`held`), and a refused bind
-  would leave that cache naming a binding GL never made. So at the end of
-  every context run the executor has the backend bind nothing at every
-  cached point (`release_bindings`: program, vertex array object, array
-  and copy buffers, the element bindings of the default vertex array
-  object and of the upload one every context stores element buffers
-  through, the texture units in use, framebuffers and the renderbuffer).
-  A context's own vertex array object keeps its element binding, which is
-  that object's state and which only it binds. A destroy's and a fault's
-  deletions bind shared objects too, so a release follows them. A refused
-  bind in the next run then leaves only that run's own object, or
-  nothing, bound, never another context's, and the next call binds
-  afresh. After a failed check the backend also forgets its cached
-  fixed-function state and current attribute values, so a refused call
-  there cannot leave the next draw skipping state GL never took. A
-  renderer that still answers errors after the 16 flags one check drains
-  is broken: the 17th faults the device, not the run's context, and
-  `checkEachCall` drains the same way. A run's readbacks are staged in the shell and
-  posted only when the executor reports its check passed (`run_checked`);
-  a failed run's are dropped, and `aux` counts only posted readbacks. The
-  check before a write into a BO a submission lists arrives with BOs
-  (slice 5 Tasks 6 and 7), and with it the zeroing of every BO a faulted
-  run wrote (`Executor::fault_run` is the hook).
-- **Debugging.** `GpuWorkerInit.checkEachCall` makes the backend read
-  `getError` after every call and keep each flag for the executor's next
-  drain, at most once, as GL itself holds a flag (so many refusals of one
-  run still fault its context, not the device); a call that left one
-  answers `-EPROTO`, so the executor checks
-  there and the diagnostic's command range ends at that call. It changes
-  only how precisely a refusal is located, never which context faults or
-  its errno.
-
-The cost: a uniform upload and a draw went from 12 to 65 µs a pair to
-0.6 to 1.4 µs, within spread of no checks at all, and the null-bind costs
-nothing measurable.
-
-### The Node boundary
-
-On Node the same kernel device, `KgpuHost`, GPU worker and executor run,
-with the worker on `worker_threads` (`host/src/kgpu-node.ts`). Node has no
-WebGL 2. Unless the embedder passes `NodeKernelHostOptions.kgpuWebGL2Factory`,
-a module whose `createWebGL2Context()` returns `{ gl, canvas }`, the
-renderer is never set and context creation answers `-19`. The device does
-not pretend to draw. `host/test/kgpu-host.test.ts` runs the whole path on
-Node against a WebGL 2 test double. It covers backpressure, pins held
-across exit, worker crash and reset, and the no-renderer answer, and runs
-the userspace driver's programs: a clear and readback, a fork child that
-reinitializes EGL, the no-renderer answer, a scissored and masked clear
-of a depth-stencil pbuffer, a renderer below the driver's limits, and a
-worker crash during `eglInitialize`'s device probe.
-
-### Userspace driver (slice 2)
-
-`crates/kandelo-gl` is the guest side of the Rust GPU driver: one no_std
-Rust crate (core and alloc) built as one wasm32 static library that
-defines both the EGL and the GLES2 entry points with the Khronos
-signatures. `crates/kandelo-gl/build-archive.sh` builds it with LTO, and
-`scripts/build-musl.sh` installs it in the SDK sysroot as `libEGL.a` and
-`libGLESv2.a` (the Rust GPU switch, ruling F16), so `-lEGL`, `-lGLESv2`, `egl.pc` and
-`glesv2.pc` name it. The library allocates with the program's musl `malloc`, and
-a panic writes `kandelo-gl: panic: <message>` and calls `abort()`. Its only
-host import is `kandelo.kgpu.v2.__kandelo_kgpu_v2` (since slice 5 Task 4;
-`host/test/kgpu-gl-link.test.ts` checks the linked program's imports).
-
-All EGL and GL state lives in the process and is validated there. The
-driver calls kgpu to create and destroy contexts, submit, wait, ask a lost
-context's status and export a submission's fence as a `sync_file`.
-Queries (`glGet*`, `glGetError`, `glGetString`, `eglQuery*`,
-`eglGetConfigAttrib`) and state setters make no kgpu call. A call waits
-only where the GPU must answer or a bound requires it:
-- `glReadPixels`, `glFinish`, `eglClientWaitSync` (for its timeout; a zero
-  timeout only polls) and `eglInitialize`'s device probe wait for their
-  answer.
-- The submission throttle (ruling F15, command buffers below): a flush
-  that finds eight streams, or more than 16 MiB of staging, held arms a
-  wait on the newest held submission whose retirement brings both back
-  under the limits, and the entry point makes it before returning. It
-  takes only the throttle of its own thread's current context, so a
-  throttle armed by another context's flush waits for that context's own
-  next call.
-- The swap throttle (ruling G11): `eglSwapBuffers` on a GBM or Wayland
-  window first waits for the swap two before it.
-- On a Wayland window, the swap at interval 1 waits for the previous
-  frame callback, and reserving a free front (`_wpk_wlegl_prepare_present`)
-  dispatches until the compositor releases one. On a GBM window a frame
-  with no free slot is not waited for: its draws are skipped and the swap
-  is `EGL_BAD_ALLOC`.
-
-`glFlush`, `eglWaitClient` and a pbuffer's `eglSwapBuffers` submit and wait
-for nothing but the submission throttle.
-
-One spin lock guards the shared state, and each of those waits runs with
-it released: the throttle and sync waits after the entry's locked
-section, the swap throttle, frame callback and front reservation before
-the swap takes it, and window releases after it (`gles::call`). A
-zero-timeout poll never parks, so it may run under the lock.
-
-One wait still happens under the lock: the kgpu submit itself. A v2
-submit parks in the kernel until a foreign implicit fence of a BO it
-lists signals (ruling G8: one ring order does not satisfy, such as the
-KMS out-fence of a BO on screen) or until the outbox has room (Ruling
-R13), and while it parks the process's other threads spin at the lock.
-The submit stays under the lock because a submission takes its sequence
-number, and its place in its context's order, in the locked section that
-queued it: `glFinish`, fence syncs, `glReadPixels` and the throttle read
-the sequence number right after the flush, and another thread may flush
-the same context (`gl_image_in` flushes an image's exporter), so issuing
-outside the lock could reorder one context's submissions. v2 defines
-`KGPU2_SUBMIT_NONBLOCK`, whose would-park submit answers `EAGAIN` at once
-with nothing committed, so a driver can issue under the lock and re-issue
-a refused submit without it. The driver does not set it yet: that needs
-the flush, and every reader of its sequence number, moved out of the
-locked section, with one context's submissions kept in order (a
-follow-up). The park does not deadlock the
-process: what ends it needs no thread of the process to take the lock.
-The GPU worker drains the outbox, the kernel restarts a lost device, and
-kgpu fences of any process's submissions are ring-ordered, so no submit
-parks on them. A foreign fence signals from its own source: a KMS
-out-fence at the vblank after a flip already queued, a software timeline
-when its timeline advances. None of these needs a GL call. A caught signal ends the park with
-`EINTR`, and the driver runs the handler and re-issues the submit. The
-driver lists no frame KMS shows for writing, since a swap detaches it.
-A program could still hang this way only by making the event that
-signals the fence wait for one of its own threads' GL calls: rendering
-into a dma-buf image of a BO it still scans out, say, and leaving the
-flip that releases it to a thread that first draws the next frame.
-
-**EGL.** There are three kinds of display. The surfaceless platform's:
-both `eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,
-EGL_DEFAULT_DISPLAY, NULL)` and `eglGetDisplay(EGL_DEFAULT_DISPLAY)` return
-it. One GBM display per live `gbm_device` and one Wayland display per live
-`wl_display` (slice 5 Tasks 9 and 10; see EGL on GBM and EGL on Wayland
-above). Each display's `eglInitialize` probes the device: it creates one kgpu context, waits for an empty
-submission on it, and destroys it. `-ENODEV` (no renderer) and
-`-EOPNOTSUPP` (outside a memory group) from the create leave the display
-uninitialized with `EGL_NOT_INITIALIZED` and no diagnostic. A failed wait
-leaves it uninitialized with one diagnostic: the executor refuses every
-context of a renderer below the driver's limits, and the kernel reports
-that loss to the wait as `-EIO` (`kandelo-gl: eglInitialize: GPU context
-lost`). The client
-extensions are `EGL_EXT_client_extensions EGL_EXT_platform_base
-EGL_MESA_platform_surfaceless EGL_KHR_platform_gbm EGL_MESA_platform_gbm
-EGL_KHR_platform_wayland EGL_EXT_platform_wayland`. Each platform is served
-by both forms of the platform entry points: the core
-`eglGetPlatformDisplay` and `eglCreatePlatformWindowSurface`, and
-`EGL_EXT_platform_base`'s `eglGetPlatformDisplayEXT`,
-`eglCreatePlatformWindowSurfaceEXT` and
-`eglCreatePlatformPixmapSurfaceEXT`, which take `EGLint` attributes
-(slice 7 Task 1; wlroots requires them). Neither pixmap form makes a
-surface: no platform has native pixmaps. The display extensions
-(`egl/display.rs`) are surfaceless and no-config contexts, create-context
-robustness, the three sync extensions (`EGL_KHR_fence_sync`,
-`EGL_KHR_wait_sync`, `EGL_ANDROID_native_fence_sync`), `EGL_KHR_image_base`,
-dma-buf import with modifiers, and the three GL-object image extensions.
-Every config has the ES2 renderable type and conformance, in three depth
-and stencil pairs, 0/0, 24/0 and 24/8, and a surface's executor storage
-has its config's depth and stencil buffers. The surfaceless display has
-three, IDs 1-3, RGBA8 with pbuffer surfaces only. A GBM display has six:
-IDs 1-3 ARGB8888 and 4-6 XRGB8888 (alpha 0), each making windows and
-pbuffers. A Wayland display has six too, but only the alpha-less 4-6
-make windows (XBGR8888); 1-3 make pbuffers only. Only the surfaceless
-configs have `EGL_SWAP_BEHAVIOR_PRESERVED_BIT` (ruling G11).
-`eglChooseConfig` applies the EGL 1.5 Table 3.4 defaults, which are a
-window surface and an ES 1 renderable, so on the surfaceless display a
-program must ask for `EGL_SURFACE_TYPE, EGL_PBUFFER_BIT` and
-`EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT` to get one; the smallest depth and stencil sort first. Pbuffers follow §3.5.2: the size defaults to
-0x0, which is valid and is backed by 1x1 executor storage, and a size over
-4096 is `EGL_BAD_ALLOC` unless `EGL_LARGEST_PBUFFER` clamps it. A pbuffer's
-executor surface is created in the kgpu context it is first made current
-with. Contexts are ES 2.0. The error, the bound API and the current context
-are per thread (§3.12). Destroying a current context or surface, or
-terminating the display, defers deletion until it is no longer current
-(§3.7.3, §3.2). `eglSwapBuffers` on a pbuffer submits the queued commands
-and has no other effect (§3.10.1). `eglWaitClient` submits without waiting:
-the driver's native rendering is the kgpu ring itself, which orders it.
-`eglWaitGL` is `eglWaitClient`, and `eglWaitNative(EGL_CORE_NATIVE_ENGINE)`
-returns `EGL_TRUE` without a flush.
-
-Every EGL 1.4 function is defined, plus EGL 1.5's `eglGetPlatformDisplay`.
-The surfaceless platform has no native windows or pixmaps
-(EGL_MESA_platform_surfaceless), so `eglCreateWindowSurface` on it is
-`EGL_BAD_NATIVE_WINDOW`; GBM and Wayland displays make windows (above).
-No display has pixmaps, so `eglCreatePixmapSurface` and `eglCopyBuffers`
-are `EGL_BAD_NATIVE_PIXMAP`. `eglCreatePbufferFromClientBuffer` is
-`EGL_BAD_PARAMETER`, since no client buffer type is supported. The config
-binds to no texture, so `eglBindTexImage` and `eglReleaseTexImage` are
-`EGL_BAD_MATCH` (§3.6). `eglSurfaceAttrib` sets `EGL_MIPMAP_LEVEL` (no
-effect without a texture), `EGL_MULTISAMPLE_RESOLVE_DEFAULT` and either
-swap behavior where the config allows it: the surfaceless configs have
-`EGL_SWAP_BEHAVIOR_PRESERVED_BIT`, since a pbuffer swap changes nothing,
-and the GBM and Wayland configs lack it (ruling G11). The configs lack the box-resolve bit, so
-`EGL_MULTISAMPLE_RESOLVE_BOX` is `EGL_BAD_MATCH` (§3.5.6).
-
-**GLES2.** Every function in `gl2.h` is defined, so a program that links
-all of GLES 2.0, such as dEQP, links. Each context models the whole GLES
-2.0.25 context state, tables 6.2 to 6.24 except the contents of objects:
-every capability, blending, depth, stencil, culling, polygon offset,
-scissor, viewport, depth range, write masks, clear values, line width,
-hints, sample coverage, pixel store alignments, the active texture unit,
-the binding points held as names, each of the 16 vertex attributes, and
-the fixed implementation values. The state calls (`glEnable`,
-`glBlendFunc`, `glStencilFuncSeparate`, `glVertexAttribPointer` and the
-rest) validate as §2-§5 require, and `glGet*`, `glIsEnabled` and
-`glGetVertexAttrib*` answer from the model with the §6.1.2 conversions: a
-Z+ stencil mask of all ones reads back from `glGetIntegerv` as `i32::MAX`,
-the nearest value an integer holds, and a query of a stencil reference
-clamps it to the stencil bits (§4.1.4). Binding an unused name creates the
-object (§2.9, §3.7.13, §4.4); a texture keeps the target it was first
-bound to. A bound framebuffer object's bits are its attachments' when it
-is complete, and 0 when it is not (§4.4.6 leaves them undefined).
-`glUseProgram(0)` is valid; the program objects it takes are described
-below (slices 4a and 4b).
-
-Textures have their whole model (`gles/texture.rs`, `gles/format.rs`): each
-object's target, every face and level's width, height, format and type,
-and its four parameters, with the two default textures (name 0) shared by
-every unit and the names `glGenTextures` reserved until bound. GLES 2.0.25
-§3.7 defines each error but no order among them; the driver checks enums
-first, then values, then operations, so a call with several faults records
-the first of those that applies: an image target other than `TEXTURE_2D` and the six cube
-faces, or a format or type outside Tables 3.2 and 3.3, is
-`GL_INVALID_ENUM`; an internal format outside Table 3.8, a level outside
-0 to 12, a size above 4096 shifted by the level, a non-power-of-two size
-above level 0, a nonzero border or a non-square cube face is
-`GL_INVALID_VALUE`; a pair Table 3.4 does not list, or an internal format
-that is not the format, is `GL_INVALID_OPERATION`. `glTexSubImage2D` and
-`glCopyTexSubImage2D` on a level never specified are
-`GL_INVALID_OPERATION`, a region outside the image is `GL_INVALID_VALUE`,
-and copies from an incomplete framebuffer are
-`GL_INVALID_FRAMEBUFFER_OPERATION`. A copy reads the bound framebuffer's
-color buffer: the default framebuffer's RGBA8 surface, or a framebuffer
-object's color attachment. Its components must cover the internal
-format's (Table 3.9: from an RGB source only `LUMINANCE` and `RGB`),
-else `GL_INVALID_OPERATION`, and a complete framebuffer object with no
-color attachment is `GL_INVALID_OPERATION` too (WebGL 2 refuses the copy;
-ES 3.0 says so outright). A copied image's type follows the source, as
-WebGL 2 chooses the effective internal format of an unsized one (ES 3.0
-§3.8.5): `ALPHA`, `LUMINANCE` and `LUMINANCE_ALPHA` are bytes, `RGB` is
-`UNSIGNED_SHORT_5_6_5` from a source of at most 5/6/5 bits and bytes from
-RGBA8, and `RGBA` keeps the source's type (4444, 5551 or bytes). A copy
-into the image the bound framebuffer has attached would read itself, which
-§4.4.4 leaves undefined and WebGL 2 refuses: `glCopyTexImage2D` then
-re-specifies the image without contents and `glCopyTexSubImage2D` leaves
-it. `glCopyTexSubImage2D` clips its rectangle to the color buffer: texels
-whose source lies outside are undefined (§4.3.1) and are left as they
-were, which WebGL 2's copy does and every step the executor takes for a
-copy between component sizes does too. There are no compressed formats, so both
-compressed calls are `GL_INVALID_ENUM`. `glGenerateMipmap` is
-`GL_INVALID_OPERATION` for a cube map that is not cube complete, and for a
-level 0 that is missing, empty or not a power of two in both dimensions;
-it gives levels 1 to q level 0's format and type. Deleting a texture
-unbinds it from every unit that has it bound. Completeness (§3.7.10) and
-§3.8.2's rule that a non-power-of-two texture samples only with
-`CLAMP_TO_EDGE` and a filter without mipmaps are computed from the model
-for slice 4's draws; neither is queryable. `glGetTexParameter*`,
-`glIsTexture` and `glGenTextures` make no kgpu call.
-
-What a texture call encodes is lowered by the driver. A texture gets an
-executor name the first time the executor must hold something for it (an
-image with an area, or a copy), and only the parameters that differ from
-the initial ones follow its `TextureCreate`, so dEQP's per-case reset (0x0
-images and the initial parameters on every unit's default textures)
-encodes nothing. An upload is repacked from `GL_UNPACK_ALIGNMENT` rows to
-tight rows in a staging copy in the driver's heap at the call, so the
-program may reuse its memory once the call returns; the copy is held with
-its stream until the submission retires, also when the context is
-destroyed first (ruling S13, below). If a staging copy cannot be allocated,
-the driver polls its held submissions once (zero timeout) to release those
-that retired and tries again; a second failure is `GL_OUT_OF_MEMORY`. The
-executor holds at most `kgpu_stream::tex::MAX_TEXTURES` (16,384) textures
-per context; an image that would need one more is `GL_OUT_OF_MEMORY` in
-the driver rather than an executor fault. A sub-image of another type
-than its image's is converted to the image's type, since WebGL 2 accepts
-only the image's own; GLES 2.0 allows any type that matches the format.
-A NULL source for a sub-image with an area is `GL_INVALID_VALUE`, a
-Kandelo choice like `glReadPixels`'.
-
-Renderbuffers and framebuffer objects have their whole model
-(`gles/framebuffer.rs`): each renderbuffer's Table 6.23 state, each
-framebuffer object's three attachment points (Table 6.24), and the names
-`glGenRenderbuffers` and `glGenFramebuffers` reserve until bound. Every
-call of §4.4 and its queries is implemented. `glRenderbufferStorage`
-checks the target and format (`GL_INVALID_ENUM`), then the sizes
-(negative or above 4096: `GL_INVALID_VALUE`), then the binding
-(`GL_INVALID_OPERATION` with 0 bound). `glFramebufferRenderbuffer` and
-`glFramebufferTexture2D` check the target, attachment point and (for a
-nonzero object) the renderbuffer or texture target (`GL_INVALID_ENUM`),
-then a texture level other than 0 (`GL_INVALID_VALUE`), then the
-framebuffer binding and that the object exists with that target
-(`GL_INVALID_OPERATION`); with object 0 the target and level are ignored.
-`glGetFramebufferAttachmentParameteriv` answers `NONE` for an empty point
-and `GL_INVALID_ENUM` for any other pname of it, a renderbuffer's type and
-name only, and a texture's type, name, level 0 and cube face (0 for a 2D
-texture); with framebuffer 0 bound it is `GL_INVALID_OPERATION`.
-`glGetRenderbufferParameteriv` answers a renderbuffer's size, format and
-component bits (0 until its first storage).
-
-Completeness follows §4.4.5. A point holds an image that exists, has a
-nonzero size, and is renderable at that point, else
-`GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT`; nothing attached is
-`..._MISSING_ATTACHMENT`; images of different sizes are
-`..._INCOMPLETE_DIMENSIONS`. Renderable formats are Table 4.5's and the
-`RGB8_OES` and `RGBA8_OES` of `GL_OES_rgb8_rgba8`, which the driver
-exposes (Ruling S16: WebGL 2 renders to both, and GLES 2 programs that
-render to textures mostly use RGBA bytes), and as textures the unsized
-equivalents of those color formats (`RGBA` with `UNSIGNED_BYTE`,
-`UNSIGNED_SHORT_4_4_4_4` or `UNSIGNED_SHORT_5_5_5_1`, `RGB` with
-`UNSIGNED_BYTE` or `UNSIGNED_SHORT_5_6_5`), which dEQP takes as
-color-renderable after Khronos bug 7333 and with the extension. Nothing
-else is renderable: luminance and alpha textures are renderable at no
-point, and there are no depth or stencil textures. Deleting an
-attached renderbuffer or texture detaches it from the bound framebuffer
-only (§4.4.3). Another framebuffer keeps the object (ES 2.0.25 Appendix
-C.1.3: it stays in use while attached to any container): it still
-answers its type and name, stays complete and renders into it, while the
-name is free and a new object under it is another object. The driver
-holds such an object as an orphan, with its executor object, until the
-last attachment holding it is replaced or its framebuffer deleted; then
-the executor object is destroyed. WebGL 2
-makes depth and stencil attachments that are different images
-`FRAMEBUFFER_UNSUPPORTED`, and no GLES 2.0 format is both, so every
-framebuffer with both is `GL_FRAMEBUFFER_UNSUPPORTED` (§4.4.5 allows that
-for any combination); the driver never calls complete a framebuffer
-WebGL 2 would refuse to use. The default framebuffer is complete with a
-surface and `GL_FRAMEBUFFER_UNDEFINED_OES` without one. `glClear`,
-`glReadPixels` and the copies on an incomplete framebuffer are
-`GL_INVALID_FRAMEBUFFER_OPERATION`, and encode nothing.
-
-What a framebuffer call encodes is lowered by the driver. A renderbuffer
-gets an executor name with its first storage that has an area, and every
-storage after that is encoded; the executor holds at most 16,384 per
-context, and storage that would need one more is `GL_OUT_OF_MEMORY`. A
-framebuffer object reaches the executor only when a clear, read or copy
-uses it while it is complete: its `FramebufferCreate` once, a
-`FramebufferAttach` for each point that differs from what the executor
-framebuffer holds, and `FramebufferBind`; returning to the default
-framebuffer encodes `FramebufferBind` 0. Binding, attaching, deleting
-unused objects and every query encode nothing. Deleting an object with an
-executor object destroys it, and the driver forgets what the executor
-detached. A surfaceless context's framebuffer objects work the same way:
-the viewport and clear color are encoded once a framebuffer object is
-bound.
-
-Buffer objects have their whole model (`gles/buffer.rs`): each object's
-store size and usage (Table 6.3), the names `glGenBuffers` reserves until
-bound, and the two bindings. `glBufferData`, `glBufferSubData`,
-`glGetBufferParameteriv`, `glGenBuffers`, `glDeleteBuffers` and
-`glIsBuffer` are implemented. §2.9 defines each error but no order; the
-driver checks enums first (a target other than `ARRAY_BUFFER` and
-`ELEMENT_ARRAY_BUFFER`, a usage other than the three GLES 2.0 ones, a
-`pname` other than `BUFFER_SIZE` and `BUFFER_USAGE`), then values (a
-negative size or offset), then the binding (`GL_INVALID_OPERATION` with 0
-bound), then a region past the store (`GL_INVALID_VALUE`). A store larger
-than 64 MiB, or one that would need a 16,385th executor buffer, is
-`GL_OUT_OF_MEMORY` (§2.9), as is a staging copy that cannot be allocated
-after the held submissions that retired are released. A NULL source for a
-sub-data region with a size is `GL_INVALID_VALUE`, a Kandelo choice like
-`glTexSubImage2D`'s. Deleting a buffer reverts every binding to it in the
-current context to 0: both targets and each vertex attribute array's
-(§2.9). Queries make no kgpu call. A buffer gets an executor name with
-its first store that has a size, so binding, and a zero-size store on a
-fresh buffer, encode nothing; data is copied at the call into a staging
-copy held with its stream until the submission retires, as for texture
-uploads. A store without data is zero-filled; GLES 2.0 leaves it
-undefined. The driver keeps a copy of a store's contents
-(`Buffer::contents`, its shadow) only where it reads them on the CPU
-(slice 4b F6, F7, Ruling F8b): a store specified while bound to
-`GL_ELEMENT_ARRAY_BUFFER` is copied, since indexed draws scan their
-indices, and a buffer that has a copy keeps one, updated by
-`glBufferSubData`. Any other buffer a draw must read on the CPU (a
-`GL_FIXED` array, a layout WebGL 2 refuses, or a first use as indices) is
-read back once from the executor (`buffer::read_back`: a `BufferRead`
-into a WRITE entry, submitted and waited for without the driver lock, as
-`glReadPixels` is) and keeps the copy from then on. This saves a second
-copy of every vertex buffer for one stall on a rare path.
-
-Draw-time vertex state (`gles/draw.rs`, slice 4b) lowers the GLES 2.0
-vertex arrays to the executor's, per generic attribute location, so
-attributes a program aliases to one location share it (F3). For a draw of
-`count` vertices from `first`, `stage_vertex_range` copies each enabled
-array the current program reads that WebGL 2 cannot read in place: client
-memory, `GL_FIXED` (converted to `GL_FLOAT`, F6), and a buffer array with
-a stride past 255 or a stride or offset that is not a multiple of its
-type's size, read from the driver's copy, which `prepare_arrays` reads
-back first where there is none. The copy is tight and taken at
-the call (F7), so the application may change its memory once the call
-returns. `sync_vertex_arrays` uploads each copy into its location's own
-staging buffer, an executor buffer the driver owns whose store grows when
-a draw needs more, at the byte where a draw from `first` reads vertex
-`first`, so arrays read in place and staged ones share one vertex
-numbering. It then encodes, location by location, each array, enable and
-current value that differs from what the executor holds. An array nothing
-reads is not staged and is disabled for the executor, since WebGL refuses
-a draw with an enabled array that has no buffer. A staging store past
-64 MiB, or a copy that cannot be allocated, is `GL_OUT_OF_MEMORY`.
-`index_range` and `max_index` give an indexed draw's vertex range from its
-indices.
-
-Draws (slice 4b Task 5, stream version 14). `glDrawArrays` and
-`glDrawElements` check, in this order: the mode (`GL_INVALID_ENUM`; for
-`glDrawElements` then the index type, `GL_UNSIGNED_BYTE` or
-`GL_UNSIGNED_SHORT`, since `GL_OES_element_index_uint` is not exposed), a
-negative count or first (`GL_INVALID_VALUE`), an incomplete framebuffer
-(`GL_INVALID_FRAMEBUFFER_OPERATION`). With no program in use the draw does
-nothing and is no error: ES 2.0.25 §2.10.3 says the results are undefined
-"However, this is not an error" (the plan's constraint list named
-`GL_INVALID_OPERATION`; the spec wins). Samplers of different types on one
-unit are `GL_INVALID_OPERATION` (§2.10.5). A constant-color blend factor
-(`CONSTANT_COLOR`, `ONE_MINUS_CONSTANT_COLOR`) against a constant-alpha
-one (`CONSTANT_ALPHA`, `ONE_MINUS_CONSTANT_ALPHA`) as the source and
-destination RGB factors, which GLES 2.0 allows and WebGL refuses ("Blending
-With Constant Color", WebGL 1.0 §6.13, for `srcRGB` and `dstRGB` only;
-`kgpu_stream::draw::constant_blend_conflict`), is drawn exactly (ruling
-F12, `State::blend_fold`). In such a pair the source RGB factor is a
-constant of the blend color. Every emitted fragment shader that writes a
-color runs the program's `main` as `_kmain` from a wrapper `main` that
-writes the output as `clamp(color, _gFlip.z, _gFlip.w) * _gBlendSrc`,
-and the driver sets `_gBlendSrc` (`kandelo_glsl::BLEND_UNIFORM`, a highp
-vec4) to that factor's RGB and 1, and sends WebGL `GL_ONE` for the source
-RGB factor; the alpha factors are sent as set. Otherwise, and with
-blending off, `_gBlendSrc` is 1s. The bounds are the draw target's
-(`_gFlip.zw`, the draw-target uniform): [0, 1] for a fixed-point color
-buffer, which GL clamps before blending (§4.1.8), and the whole float
-range for a floating-point one, which it does not
-(`GL_EXT_color_buffer_half_float` §3.8.2). This is exact: the three blend
-equations are linear in the source term, and the clamp alone changes
-nothing a fixed-point buffer stores. A shader that writes no color
-declares no output and no `_gBlendSrc` (GLES leaves the color undefined);
-WebGL finds the uniform inactive and the backend ignores its uploads. The
-executor refuses a `DrawState` with such a pair (`EINVAL`, stream version
-16), so WebGL is never given one. A depth range with near past far, which WebGL refuses (WebGL
-1.0 §6.12), is emulated exactly (ruling F11): the driver sends WebGL the
-range ordered, and every emitted vertex shader runs the program's `main`
-as `_kmain` from a wrapper `main` that then multiplies `gl_Position.z` by
-`_gDepth.w`. `_gDepth` (`kandelo_glsl::DEPTH_UNIFORM`, a highp vec4) is
-the driver's uniform: GLES's near, far and `far - near` as set, and -1
-when near is past far, else 1. Negating clip z makes WebGL's window z,
-(f' - n')/2 · (-z) + (n' + f')/2 with n' = far and f' = near, equal
-GLES's (f - n)/2 · z + (n + f)/2 (§2.12.1), so depth tests, depth writes
-and `gl_FragCoord.z` see GLES's value; clipping (§2.12) is symmetric in z
-and polygon offset (§3.5.5) uses |dz|. `gl_DepthRange` (GLSL ES 1.00 §7.5)
-is emitted as `_gDepth`'s components (`gl_DepthRange.near` is
-`_gDepth.x`); as a whole value it is `_gsgl_DepthRangeParameters(...)` of
-an emitter-defined structure, which also stands for the type, so WebGL's
-built-in, which holds the ordered range, is never read (nor its Firefox
-defect, `FIREFOX-VERTEX-DEPTH-RANGE-UNIFORM`). The interface table names
-`_gDepth` at location 4,095 (`uniform::DEPTH_LOCATION`, the last the
-stream allows) and `_gBlendSrc` at 4,094 (`uniform::BLEND_LOCATION`);
-program locations from 4,094 are a boundary, which the packing limits
-keep any program from reaching. Each executable keeps the values last
-uploaded, and `Context::flush_driver_uniforms`, after `flush_uniforms`,
-uploads each inline (`UniformData`, `GL_FLOAT_VEC4`) only when it
-differs, so a new executable's first draw uploads both once (WebGL starts
-them at zero). `_gDepth` takes one vertex uniform vector, `_gBlendSrc`
-one fragment uniform vector, and the flip uniform `_gFlip` (slice 5
-ruling G9, "Windows, EGLImages and zero on fault") one vector in each
-stage, so the driver reports `GL_MAX_VERTEX_UNIFORM_VECTORS` 254 and
-`GL_MAX_FRAGMENT_UNIFORM_VECTORS` 222 (`kgpu_stream::limits`, which are also the linker's packing limits and
-`gl_MaxVertexUniformVectors` and `gl_MaxFragmentUniformVectors`) and
-requires 256 and 224 of the renderer, WebGL 2's minimums
-(`RESERVED_VERTEX_UNIFORM_VECTORS`, `RESERVED_FRAGMENT_UNIFORM_VECTORS`).
-A fragment shader that reads `gl_DepthRange` also declares `_gDepth`; the
-linker packs it there as one whole vec4 row, not as three floats. A
-vertex shader's `gl_DepthRange` costs nothing: it reads the `_gDepth` that
-the 255 already leaves out. WebGL 1.0 §6.10 takes one stencil
-reference and pair of masks for both faces (each face keeps its own
-function and ops). Where front and back differ in the stencil bits with
-the test on, points and lines use the front state (§4.1.4), and with
-culling on the one face drawn sends its own (§3.5.1). A polygon draw with
-culling off is drawn twice (ruling F10, `State::draw_state`): with back
-faces culled under the front face's reference and masks, then with front
-faces culled under the back face's, each followed by the same draw record.
-Each polygon reaches the stencil test in exactly one pass, with its own
-face's state. This is an approximation: GL processes one draw's
-primitives in order, and the passes draw every front-facing primitive
-before every back-facing one. The result differs only where front- and
-back-facing primitives of one draw overlap and their per-fragment
-operations do not commute (for example `GL_REPLACE` against `GL_INCR`, or
-blending). Shadow volumes' `GL_INCR_WRAP` against `GL_DECR_WRAP` commute
-with depth writes off, as shadow volumes draw them; with depth writes on,
-the depth test of a later primitive depends on the order. A zero-count
-draw sends nothing. Indices past the
-element buffer's store are `GL_INVALID_OPERATION`, as WebGL requires, and
-client indices no staging buffer can hold `GL_OUT_OF_MEMORY` (review focus
-5). An element buffer without a driver copy is read back once (Ruling
-F8b), so its indices are scanned for the vertex range (F7); an array the
-program reads from a buffer that does not hold that range skips the draw
-with no GL error and one diagnostic per context (review focus 1: GLES
-leaves it undefined, WebGL refuses it). Then, in order: `sync_program`,
-`flush_uniforms` (which may answer `GL_OUT_OF_MEMORY`), `prepare_arrays`
-over the range, the target, the viewport, the clear-time `SetState`, one
-`DrawState` holding every draw-time field when any differs from what the
-executor holds (blend, depth and stencil tests, culling, polygon offset,
-sample coverage, the line width clamped to the aliased range, the depth
-range), a `TextureBind` per sampled unit that differs, and `Draw` or
-`DrawIndexed {mode, count, type, buffer, offset}`. Client staging covers
-vertices `[0, last]` at their own numbers, since WebGL 2 has no base
-vertex. Client indices, and buffer indices at an offset that is not a
-multiple of the index size (WebGL refuses it), are staged into the
-context's index staging buffer, whose store is created with the element
-target hint. WebGL 2 always restarts a primitive at the index type's
-largest value (WebGL 2.0 §5.18), which GLES 2.0 draws as a vertex, so a
-draw whose largest index is 255 (`GL_UNSIGNED_BYTE`) or 65535
-(`GL_UNSIGNED_SHORT`) draws them widened to the next type; the
-executor accepts `GL_UNSIGNED_INT` in `DrawIndexed` for these alone
-(stream version 15), and the application still cannot draw with it.
-Client indices, and indices at an unaligned offset, are staged widened
-per draw. Indices at an aligned offset of an element buffer are read from
-the buffer's widened copy (`buffer::Widened`), an executor buffer of its
-own holding the whole store widened. It is made at the first such draw.
-`glBufferSubData` widens only the indices it changes into the copy, so
-streamed index updates cost their own size; `glBufferData` destroys the
-copy, so a re-specified store holds no executor memory for indices it may
-not widen again; deleting the buffer destroys it too. Draws that alternate
-the index type on one store re-widen the whole store at each change of
-type. Before Task 7 these were restaged at
-every draw too, each copy held until its draw retired; dEQP's shader
-performance cases, which draw a 256x256 grid many times between waits, ran
-the heap out (`GL_OUT_OF_MEMORY`). A store too large to widen within
-64 MiB, no executor buffer name left for the copy, or a driver heap that
-cannot stage the whole store widened even after reclaiming retired
-submissions, falls back to staging the draw's own indices, so the copy
-never fails a draw whose own indices fit.
-A sampled texture that is not complete for sampling (§3.8.2)
-binds texture 0, for which the executor binds a 1x1 (0, 0, 0, 1) texture of
-the target; a destroyed texture leaves its units black in both the model of
-what was sent and the backend. A sampled texture whose storage is the color image
-drawn to (a feedback loop, undefined in GLES, refused by WebGL) skips the
-draw with a diagnostic. Storage is compared, not names: an EGLImage
-sibling of a GL object or of a dma-buf's BO shares one WebGL object with
-its source and every other sibling, so sampling one while another is the
-color image is the same loop (slice 7 Task 1 review M1; an external
-texture is always such a sibling). After a draw, the current values of the arrays it
-read are treated as unknown by the driver and the backend and sent again
-before they are next read. The WebGL 2 backend applies each draw's program,
-vertex array object (holding its element twin, which a destroy detaches
-there first), current values, units, target and fixed-function state
-through its record of what GL holds. A refusal is a guest driver defect,
-reported at the run's check (`EPROTO`) with the run's diagnostic line.
-
-Shaders and programs (`gles/program.rs`, slice 4a) are decided by the
-driver's own GLSL ES 1.00 front end, `crates/kandelo-glsl`: it gives
-each compile and link its status, info log and reflection, and every
-shader and program query answers from that model with no kgpu call.
-Shaders and programs share
-one per-context name space (§2.10.1): a name of neither kind is
-`GL_INVALID_VALUE`, one of the other kind `GL_INVALID_OPERATION`.
-`glShaderSource` copies the strings at the call, so the caller may free
-them at once; each stays its own source string for the log's
-`<string>:<line>` numbers. Compiling and linking run without the driver
-lock, which spins: the call takes shared references to the source or to
-the attached shaders' last good compiles under the lock, compiles or links
-without it, and takes it again to store the result. The executable in use
-is kept apart from the program's last link (§2.10.3): `glUseProgram`
-installs the program's last successful link, a successful relink of the
-program in use replaces it at once, and a failed relink leaves it in use
-while the program's own queries answer as unlinked. A shader attached to a
-program, and the program in use, are flagged by their deletes and deleted
-once detached from the last program or no longer in use. Validation
-(§2.10.5) fails an unlinked program and one whose active samplers of
-different types share a texture unit; every sampler's unit is 0 after a
-link until `glUniform1i` sets it. `glGetShaderPrecisionFormat`
-answers the GLSL ES 3.00 minimums, which every WebGL 2 engine provides:
-highp float 127/127/23, mediump 14/14/10, lowp 1/1/8, and ints 31/30,
-15/14 and 8/7, in both stages. There are no shader binary formats, so
-`glShaderBinary` is always `GL_INVALID_ENUM`.
-
-The executor holds one program per executable (slice 4b, stream version
-11). A successful `glLinkProgram` queues `ProgramCreate {program, vertex,
-fragment, interface, attributes, uniforms}` without waiting, under a new
-executor name, from three READ entries: the GLSL ES 3.00 sources
-`kandelo-glsl` emitted for the link, and an interface table
-(`kgpu_stream::prog::Interface`: (location, name offset) pairs for each
-emitted vertex input, (location, name offset, GL type) triples for each
-driver uniform location (stream version 13), then the NUL-terminated
-names). The executor copies the table into its own memory
-(`read_guest`) and checks it before the stream runs: locations in
-increasing order, attributes below 16, names of 1 to 1,024 bytes of GLSL
-identifier and path characters, at most 1 MiB in all. A stream's tables
-together are at most 1 MiB too (`prog::MAX_STREAM_INTERFACE_BYTES`), since
-the executor keeps each until the stream has run; the driver submits what
-is queued before a `ProgramCreate` that would pass it. The WebGL 2 backend
-compiles both stages, binds each attribute location, links, and resolves
-each uniform's `WebGLUniformLocation` once by its driver location (null
-for one WebGL finds inactive). WebGL refusing a program the driver linked
-is a driver defect, not a GL error: the context faults with `EPROTO`
-(`EIO` if the renderer was lost), the backend writes WebGL's info log (or,
-for an object WebGL could not create or a GL error while the uniforms
-resolve, what failed) and both sources to the GPU worker's console, and the driver's loss
-diagnostic names the last GL program it sent and its kgpu name.
-`glUseProgram` changes only the model; a draw sends `ProgramUse` when the
-executable in use is not the executor's (`Context::sync_program`, called
-by slice 4b's draws), and the backend keeps each context's program, since
-all kgpu contexts share one WebGL context. An executable is destroyed
-(`ProgramDestroy`) once it is neither its program's last link nor the
-executable in use (§2.10.3's deferred deletion), with `ProgramUse(0)`
-first if the executor still uses it; the executor refuses to destroy the
-program in use (`EBUSY`). A context holds at most 4,096 executor programs
-(`prog::MAX_PROGRAMS`); past that a link fails with `GL_OUT_OF_MEMORY`,
-except a relink of a program not in use, which frees the program's own
-executable first. An emitted uniform path longer than WebGL's 1,024
-characters cannot be named to WebGL, and a uniform location at or past
-`prog::MAX_UNIFORM_LOCATIONS` (4,096) has no table entry: each is left out
-of the table with its own diagnostic, so setting that uniform has no
-effect (a boundary).
-
-Uniform values (slice 4b Task 3, stream version 12) belong to the
-executable: each successful link's `Arc<LinkedProgram>` has its
-`gles::uniform::Uniforms` beside it in the context's table of executables,
-every value zero after the link, sampler units included (§2.10.4). So a
-failed relink of the program in use keeps the old executable's values in
-use, and `glUniform*` keeps setting them (§2.10.3). `glUniform*` and
-`glUniformMatrix*` set the executable in use; `glGetUniform*` reads a
-program's last successful link; neither makes a kgpu call. The errors
-follow §2.10.4: a transpose other than `GL_FALSE` and a negative count are
-`GL_INVALID_VALUE` first (dEQP's negative case expects the transpose error
-at a location of another type); with no executable in use every call is
-`GL_INVALID_OPERATION`; location -1 is then ignored; a location the
-executable lacks, a command of another size or type (booleans take the
-float and int commands, samplers only `glUniform1i{v}`) and a count above
-1 for a non-array are `GL_INVALID_OPERATION`, with no value changed.
-Elements past an array's end are ignored. A sampler value outside [0, 32)
-is `GL_INVALID_VALUE`: ES 2.0 states the range without an error, ES 3.0
-§2.12.6 and WebGL 2 make it this error, and the driver must not send a
-unit WebGL refuses. Queries convert as §6.1.2 (floats round to the
-nearest integer, booleans are 0 or 1); an unlinked program or a location
-it lacks, -1 included, is `GL_INVALID_OPERATION`. Each executable keeps a
-dirty bit per location; a draw (Task 5) calls `Context::flush_uniforms`
-after `sync_program`, which sends one `UniformData {program, location,
-count, type, src, data[16]}` per run of changed elements of one uniform,
-the values inline when there are at most 16 words and from a staging copy
-otherwise. The executor checks the program is live, the type is one of
-`kgpu_stream::uni::TYPES` and is the type the program's interface table
-gives every location of the run, a sampler's units are below 32 (a sampler
-run is always inline: a stage links at most 16), the words the record
-does not use are zero, and the values are inline exactly when they fit;
-it reads staged values once into its memory, straight into the words.
-Each live program's locations are kept as a fixed 512-byte bitset with a
-type byte per named location. The WebGL 2 backend sets the uniform with
-the call of its type, installing the program for the call and then what
-GL held before; an upload WebGL refuses is reported (`status()`), so the
-context faults with `EPROTO` rather than leaving an error pending in the
-GL context that every kgpu context shares. An upload to a location WebGL
-found inactive (unreached from `main`, resolved to null) does nothing,
-while the driver keeps modeling its value.
-
-All kgpu contexts share one WebGL 2 context, so the backend keeps one
-record of what that context holds (`held` in `webgl2-backend.ts`): the
-program installed, the vertex array object, the draw and read framebuffer
-and renderbuffer bindings, the array, copy-read and copy-write buffer
-bindings, each vertex array object's element buffer, the active texture
-unit and each unit's bindings, and the current vertex attribute values.
-Every bind goes through it and compares against what GL holds, not
-against what one kgpu context last asked for, and deleting an object
-clears what GL unbinds with it. A context's program is recorded by
-`ProgramUse` and installed by its own work, never assumed to be GL's.
-
-Ruling F9 bounds the executor's persistent memory. Every context's
-tables (surfaces, textures, buffers and their stores, renderbuffers,
-framebuffer objects, program names and location bitsets) are accounted
-against one ceiling across all contexts, `PERSISTENT_CEILING` (8 MiB). A
-stream whose tables would pass it faults only its own context, with
-`ENOMEM`, before anything runs; the guest driver cannot predict that and
-reports a lost context. The device-wide table of GL-object EGLImages and
-the offers between contexts (stream version 19) are outside this
-footprint: only each context's image table entries count. Each is bounded
-by the per-context caps instead, `img::MAX_IMAGES` (256) names and
-`img::MAX_OFFERS` (64) outstanding offers per context (slice 5 Task 12
-review M5). Each stream's own work (its commands, interface
-copies, the copy-on-write clones of one context's tables while it is
-planned, a staged uniform run, a sub-copy's chunks) is bounded per stream
-and kept within the memory the ceiling leaves free: those allocations,
-`BTreeMap` inserts and `Cow::to_mut` clones included, have no fallible
-form. At a draw, `Objects::sampler_conflict`
-names a unit that active samplers of different types share, which the
-draw refuses with `GL_INVALID_OPERATION` (§2.10.5).
-
-**The GLSL ES 1.00 front end.** `crates/kandelo-glsl` is a pure no_std +
-alloc library with no GL or device dependency, written for Kandelo (slice
-4a plan, ruling E2: naga's GLSL front end refuses `#version 100` and drops
-GL uniform names and precision, the Rust GLSL parsers are not ES
-1.00-aware and need std, and glslang would add 0.5 to 0.9 MB of C++ to
-every program). It runs the phases of GLSL ES 1.00.17 §3.3 in order:
-`pp/` preprocesses the source strings (§3.1-§3.5), `lex.rs` and
-`parse.rs` build the syntax tree by Chapter 9's grammar, `check.rs` with
-`expr.rs`, `fold.rs`, `builtins.rs`, `scope.rs` and `types.rs` applies
-Chapters 4-8 and folds constant expressions, and `link.rs` with `pack.rs`
-and `reflect.rs` applies the link rules and produces the reflection.
-`kandelo-gl` owns the GL objects and their errors and calls only
-`compile` and `link`; every compile and link verdict, every info-log
-line and every `glGetActive*` and `glGet*Location` answer comes from the
-crate. Each log error line starts `ERROR: <string>:<line>: `, and a
-failed compile always has a non-empty log. These are the decisions it
-makes as product behavior. Rulings E1-E5 are in the
-[slice 4a plan](plans/2026-11-28-rust-gpu-slice4a-plan.md)'s header;
-E6-E12 were made while it was carried out and are recorded here.
-
-- **The whole language** (ruling E8). Appendix A's loop and index
-  restrictions are not enforced: `while`, `do`-`while` and general `for`
-  loops compile, and so does dynamic indexing of uniforms, attributes,
-  varyings, temporaries, vectors and matrices, as Mesa and native drivers
-  allow and as applications such as ScummVM and Freeciv need. Dynamic
-  indexing of a sampler array (or of an array of structures holding
-  samplers) stays a compile error, since GLSL ES 3.00, which slice 4b
-  emits, cannot express it; a loop index of an unmodified Appendix A §A.4
-  `for` loop counts as constant there, as ES 2.0 requires.
-- **Strict link rules.** A varying's invariance must match in both stages
-  (§4.6.4, ruling E10): a vertex-only `#pragma STDGL invariant(all)` fails
-  the link unless the fragment shader declares the varyings invariant. A
-  uniform declared in both stages must have the same type and precision
-  whether or not either stage uses it (§4.2.4, ruling E11). dEQP expects
-  both; drivers that only warn would accept such programs.
-- **Attribute locations** (ruling E12). The link fails when the active
-  attributes need more than `GL_MAX_VERTEX_ATTRIBS` (16) generic attribute
-  locations, with aliased `glBindAttribLocation` bindings counting their
-  shared location once (§2.10.4 allows aliasing). Aliasing is recorded
-  for slice 4b. Uniforms and varyings are packed by Appendix A §7 against
-  the limits slice 3 reports, which the `gl_Max*` constants equal.
-- **Shader extensions.** Slice 4a exposed none. Slice 4b exposes
-  `GL_OES_standard_derivatives` (ruling F4): its macro is defined,
-  `#extension` with it works as GLSL ES 1.00 §3.4 says, and `dFdx`,
-  `dFdy` and `fwidth` emit as GLSL ES 3.00's core functions.
-  `#extension all : warn` enables every supported extension with a
-  warning on use (ruling E13). `#extension` of any other with `require`
-  fails the compile, and `enable` or `warn` warns.
-- **Bounded on hostile input.** Real nesting (parentheses, blocks, calls,
-  constructors, and assignments and unary operators toward the same count;
-  rulings E7 and E9) stops at 64 levels with a compile error. Operator and
-  `else if` chains parse iteratively, with no length limit beyond the
-  input. Macro expansion stops at 64 levels and 1,000,000 tokens, `#if`
-  nesting at 64 and the log at 100 messages; constant values, structure
-  facts and reflected names have size caps; and the preprocessor charges
-  expansion work before it allocates it. The preprocessor keeps pragma
-  and extension state for the later phases, and tokens hold interned
-  spellings rather than heap strings (ruling E6). `host/test/fixtures/kgpu-gl-stack.c` compiles the
-  worst cases on a pthread with musl's default 128 KiB stack: the deepest
-  used 63,137 bytes on Node.
-
-The front end is checked natively, in seconds, by two tests in the crate
-(rulings E3 and E4). `tests/deqp_corpus.rs` runs every case of dEQP's
-`data/gles2/shaders/*.test` corpus (19 files, 2,793 cases) through
-compile and link and checks each expected status, `compile_fail`,
-`link_fail` or success; all 2,793 agree. The corpus is derived at test
-time from the pinned VK-GL-CTS archive, the same URL and sha256 as the
-`graphics-cts` package, by `xtask deqp-glsl-corpus` through the
-sha256-checked source cache, and is never committed. The test fails when
-`KANDELO_DEQP_GLSL_CORPUS` names no staged corpus; the `cargo-workspace`
-CI suite stages it first. `tests/glslang_oracle.rs` compiles the same
-5,586 shaders with `glslangValidator` from the dev shell (nixpkgs glslang
-16.6.0), configured with the same limits and with Appendix A's
-restrictions off except sampler indexing, and requires the compile status
-to agree except for the 9 shaders `tests/glslang-disagreements.txt` lists,
-each with the GLSL ES 1.00.17 rule or dEQP expectation that decides it.
-In all 9 the spec and dEQP side with kandelo-glsl. The oracle compares
-compile status only, not link status or reflection.
-`tests/memory_bound.rs` measures the peak heap of `check_shader` on
-hostile 1 MiB sources and macro bombs, and bounds their time.
-
-**The GLSL ES 3.00 emitter** (slice 4b, `crates/kandelo-glsl/src/emit/`,
-whose module documentation lists each rewrite and its reason). A
-successful link emits both shaders from the checked IR as GLSL ES 3.00
-that WebGL 2 compiles, and records the map from source names to emitted
-names and locations that the interface table carries. The text is fully
-macro-expanded, with `#version 300 es` as its only directive. User
-identifiers become `_k` + their name, so no GLSL ES 3.00 keyword or
-built-in collides, and emitter names start with `_g`; a name past
-WebGL's 1,024 characters becomes `_l<n>`, numbered alike in both stages.
-`attribute` and `varying` become located `in` and `out`, and the texture
-functions take their GLSL ES 3.00 names. Constants are written as the
-folded values, with `intBitsToFloat` of the bits for a float a decimal
-cannot carry exactly. Declarations nothing uses, and functions `main`
-does not reach, are left out. Every declaration states its precision,
-and where the IR has none the emitter writes highp, which only raises it.
-The rulings it carries:
-- **F1.** A sampler-array argument indexed by a loop index calls a helper
-  that selects among the constant indices; an index past the end takes the
-  last element.
-- **F2.** Every other dynamic index is clamped to the array, and a store
-  through an out-of-range index is dropped by a guard, with its operands
-  evaluated once, in order.
-- **F3.** Attributes sharing a location are one `highp vec4` input, of
-  which each name reads a view.
-- **F4.** `dFdx`, `dFdy` and `fwidth` are core.
-
-WebGL 2 refuses `,` operands and `?:` results of void, array or
-array-holding structure type, which GLSL ES 1.00 allows; these go through
-forwarder functions (`_gw`, `_gq`, `_ga`) that keep the source's order of
-evaluation. The vertex wrapper `main` (F11) and the fragment wrapper `main`
-(F12) are described under draws below. The vertex wrapper also clamps a
-written `gl_PointSize` to the `[1, 64]` the driver reports as
-`GL_ALIASED_POINT_SIZE_RANGE` (§3.3), since the renderer clamps only to
-its own, larger, range (`kandelo_glsl::POINT_SIZE_RANGE`). The checker refuses a sampler as a
-`,` or `?:` operand (GLSL ES 1.00 §4.1.7, which allows samplers only as
-uniforms and arguments), and the linker refuses structures nested past
-WebGL's 4 levels, so the model never accepts a program that WebGL
-rejects. Two WebGL refusals are left as boundaries. A uniform path past
-1,024 characters gets no WebGL location. A uniform the linker counts
-active by static use but WebGL finds inactive (used only by a function
-`main` does not reach, or an unread field of a used structure) resolves
-to null. In both cases the driver keeps the value in its model and the
-backend ignores the upload. glslang validates and links every emitted
-program of dEQP's shader corpus, 1,795 in all, and checks the
-reflection both ways (`tests/emit_oracle.rs`). In the dEQP-GLES2 runs on
-Firefox, WebKit and Chromium (every group but `performance`, of whose
-1,783 cases 113 were sampled, so most of its `compiler` and `shader`
-subgroups did not run), no engine refused an emitted program
-for a reason in the program. The only refusals were two compiles on
-Chromium that failed with empty logs just before its WebGL context was
-lost ([kgpu conformance](graphics/kgpu-conformance.md)).
-
-The front end and the program API cost about 0.5 MB of archive. With
-them, `libkandelo_gl.a` grew from 947,654 to 1,467,482 bytes, and its
-code and data (`llvm-size -t`) from 255,230 to 587,405 bytes. Before
-`kandelo-gl` called it, a probe static library of the front end alone
-measured about 290 KB. The plan's budget was 500 KB of archive (ruling
-E5): the file is 3.9% over it, and its code and data are within it
-(ruling E5b).
-
-Only the state a clear obeys is encoded, as one `SetState` before a clear
-that follows a change; the scissor box is sent only while the scissor test
-is on. Draw-time state is encoded at each draw (`DrawState`, below).
-Since slice 4b every `gl2.h` function is implemented, so the stub table
-(`gles/stubs.rs`) is empty; the path stays for any later entry point.
-Calling a function the model does not implement with a current
-context writes `kandelo-gl: <function> not implemented` and calls
-`abort()` once the driver lock is released (`gles/stubs.rs`). With no
-current context, and on a lost one, every GL call does nothing:
-`glGetError` returns `GL_NO_ERROR` and `glGetString` returns NULL. The
-first make-current of a context sets its viewport and scissor box to the
-surface size (0x0 if surfaceless) and encodes the viewport even when it
-equals the executor's 0x0 start. `glReadPixels` checks its arguments in
-this order, and none of the failures submits:
-
-1. A negative size is `GL_INVALID_VALUE`.
-2. A format outside Table 3.4's five (`ALPHA`, `LUMINANCE`,
-   `LUMINANCE_ALPHA`, `RGB`, `RGBA`), or a type other than
-   `UNSIGNED_BYTE` and the three packed types, is `GL_INVALID_ENUM`
-   (§2.5, §3.6.2). The luminance formats are allowable enums that
-   ReadPixels never accepts (Ruling S14).
-3. With no surface, or an incomplete framebuffer object bound, the
-   framebuffer is incomplete: `GL_INVALID_FRAMEBUFFER_OPERATION`
-   (§4.4.5).
-4. A complete framebuffer object with no color attachment has nothing to
-   read: `GL_INVALID_OPERATION` (WebGL 2 refuses it; ES 3.0 says so).
-5. Any pair other than `RGBA`/`UNSIGNED_BYTE` and the implementation read
-   pair is `GL_INVALID_OPERATION` (§4.3.1). The implementation pair
-   (`GL_IMPLEMENTATION_COLOR_READ_FORMAT`/`TYPE`) follows the color
-   buffer: `RGBA`/`UNSIGNED_BYTE` for the default framebuffer,
-   `RGBA`/`UNSIGNED_SHORT_4_4_4_4` for RGBA4, `RGBA`/`..._5_5_5_1` for
-   RGB5_A1 and `RGB`/`UNSIGNED_SHORT_5_6_5` for RGB565.
-6. A zero-area read does nothing.
-7. A NULL pointer, or a byte count no kgpu buffer can name, is
-   `GL_INVALID_VALUE`. GLES leaves both undefined; the driver never hands
-   the kernel address 0.
-
-A read is clipped to the bound framebuffer: the EGL surface, or the
-framebuffer object's size. The executor always reads RGBA8, which WebGL 2
-takes from every color buffer; a read of another pair, one that lies
-partly outside, and one whose rows `GL_PACK_ALIGNMENT` pads go through a
-staging buffer, and the driver packs each pixel into the requested pair
-(Table 4.4's round to nearest) and the caller's rows. Pixels outside stay
-as they were, since they are undefined (§4.3.1), and so does row padding.
-
-**Command buffers.** Each context encodes `kgpu-stream` records into a heap
-buffer as calls are made, and submits it whole. Making another context
-current submits the previous one's queue, and a record that would take the
-stream past `KGPU_MAX_STREAM` first submits what is queued. The GPU worker
-copies a stream out of guest memory when it drains the submission, not at
-the submit, so the driver keeps every submitted stream's bytes unchanged
-until it knows the submission retired, and starts the next stream in other
-memory. A successful wait retires its submission and every earlier one on
-the context. Upload staging copies are held the same way, packed into a
-staging arena (slice review S1, stream version 20): chunks of at most
-64 KiB, each one READ entry of the submission's buffer table, and each
-upload record names its chunk's entry and its byte offset there. A copy
-of 64 KiB or more is a chunk of its own; `ProgramCreate`'s sources keep
-an entry each. With an entry per copy, a draw from client arrays (its
-vertices and its indices) took two of the table's 64 entries, so such a
-frame submitted every 32 draws. A stream also holds at most
-`kgpu_stream::MAX_RECORDS` (16,384) records, which the executor enforces
-(`EPROTO`): it decodes a whole stream, at 128 bytes a record, before
-running it, in 16 MiB of memory (`host/src/kgpu/protocol.ts`), and a
-1 MiB stream of small records would plan in up to 11 MiB. A record that
-would pass either bound first submits what is queued. A flush that finds eight or more streams,
-or more than 16 MiB of upload staging copies, held is a submission
-throttle (ruling F15), as a
-native driver's is: once the call has released the lock, it makes one
-blocking `kgpu wait` on the newest held submission whose retirement brings
-both back under the limits, then releases what retired. Every surface kind
-is throttled, pbuffers included, so a program that only submits blocks in
-its submit rather than queueing without bound. A failed throttle wait
-releases nothing and reports nothing; the context's next submit or wait
-reports the loss. Destroying the context does not retire
-them: the kernel queues the destroy after the context's work, so the GPU
-worker may still copy a stream or upload after the destroy is issued, and a
-freed and reused buffer would fault the dying context with a spurious
-diagnostic. So the driver polls the last submission once (`timeout_ns` 0)
-before destroying. If it is still pending, the context's command buffer
-moves, with its kgpu context still alive, to a driver-wide retiring list
-(ruling S13). Every later call that submits on any context, every
-`eglMakeCurrent` and `eglTerminate` poll that list the same way, never
-parking. Once a retiring context's last submission retires, or a poll
-answers `-EIO` (the kernel has retired its work), its streams and staging
-copies are freed and only then is its kgpu context destroyed. Nothing is
-leaked, nothing blocks, and a query never polls. A fork child forgets the
-list with the rest of the driver state; process exit leaves it to the
-kernel, which tears down the contexts and their pins. A context that is
-kept but never flushed again holds its last streams (up to seven) until a
-wait, a flush or its destroy. Reusing the
-buffer at once let the next stream overwrite one in flight, and the
-executor faulted the context with `EPROTO` (found by dEQP's
-`functional.prerequisite.clear_color`).
-
-**Errors and loss.** Every kgpu error that reaches the driver writes one
-`kandelo-gl: <call> ...` line to stderr, except `-ENODEV` and `-EOPNOTSUPP`
-from the initialization probe, which are the expected boundary. `-EIO` from
-a submit or wait means the renderer lost the context: the driver writes
-`kandelo-gl: <call>: GPU context lost` once and marks the context lost.
-Later GL calls on it do nothing, and `eglSwapBuffers` fails with
-`EGL_CONTEXT_LOST`. `eglMakeCurrent` still binds it, with no kgpu call: a
-program learns of the reset from `glGetGraphicsResetStatus*` on the current
-context, and wlroots binds its context afresh at every render pass, so a
-refused bind would leave Sway black after a reset instead of making a new
-renderer. The two answers differ because the calls promise different things.
-A bind only names the current context and makes no kgpu call, so it can
-succeed truthfully. A swap promises a posted frame, which a lost context
-cannot produce, so it must fail, and `EGL_CONTEXT_LOST` is the error that
-tells a client to rebuild its contexts. A client that never asks for
-robustness learns of the reset only there (slice 5's choice). kandelo-gl
-treats a device reset as EGL 1.5 treats a power management event for both
-swap and context creation (§3.7.3, §3.10.1). dEQP-EGL does not reach this
-path on kgpu: its `functional.robustness` cases need an ES3 config and
-report NotSupported. After the change, the make-current families it does run
-(`create_context`, `query_context`, `surfaceless_context`, `multithread`,
-`negative_api`, `thread_cleanup`) and dEQP-GLES2 `functional.fbo` and
-`capability.extensions` gave the same results on Firefox as before it (slice
-7 Task 3c); the reset path is pinned by kandelo-gl's native `lost_context_*`
-tests and the Sway reset spec. Context creation maps `-ENOSPC` and `-ENOMEM`
-to `EGL_BAD_ALLOC`, and `-EIO` or `-ENODEV` after initialization to
-`EGL_CONTEXT_LOST`. Any other errno is reported as a driver defect: context
-creation then fails with `EGL_BAD_ALLOC`, and any other call loses the
-context. If a wait fails with anything but `-EIO`, the GPU may still write a
-staging buffer, so the driver leaks it rather than free it.
-
-**Fork.** The first `eglInitialize` registers a `pthread_atfork` child
-handler. A fork child does not own its parent's kgpu contexts, so the
-handler forgets the inherited driver state without destroying any context
-and leaves the driver lock free. It never frees that state: Kandelo's
-`fork` runs the handlers without musl's malloc-lock handling, so `free` in
-the child could deadlock. The child then sees an uninitialized display and
-no current context, and may call `eglInitialize` again.
-`programs/kgpu-egl-fork.c` runs this on Node.
-
-The native tests (`cargo test -p kandelo-gl`) drive the EGL and GL models
-over a fake device that decodes every submitted stream and, at every submit
-and wait, checks that each unretired stream still holds the bytes submitted.
-`programs/kgpu-egl-clear.c` uses only the Khronos headers. It clears a 16x8
-pbuffer and reads it back on Node and in each browser engine.
-`programs/kgpu-egl-fbo.c` does the same through framebuffer objects, and
-copies between component sizes (Ruling S17).
-
-Upstream dEQP-GLES2 and dEQP-EGL run on the driver too (slice 3 plan,
-decision D1): the test-support package
-[`graphics-cts`](../packages/registry/graphics-cts/README.md) links the
-pinned VK-GL-CTS to the driver through the sysroot's `-lEGL -lGLESv2`,
-and `scripts/run-graphics-cts.sh gles2 <engine> <selector>` (or `egl`)
-runs it grouped on a display machine with the kgpu GPU worker, in
-Firefox, WebKit and Chromium (Node has no WebGL 2 without an embedder).
-The results per family and engine, and what each crash is, are in
-[kgpu conformance](graphics/kgpu-conformance.md).
-
-### Known gaps
-
-- (Closed by slice 6 Task 5: "A device kept down needs the embedder". The
-  KMS pane shows a device the kernel keeps down and restarts it on
-  request; see "The device's state reaches the user". The former "Restart
-  is not public" and "Lost-context status" gaps were closed by slice 5
-  Task 4.)
-- **One backing.** Records name backing offsets, not groups, so the device
-  works only while the machine has a single memory-group backing.
-- **Exit waits for the GPU.** A process's exit is not published until its
-  in-flight work retires or the device resets. Linux decouples the two.
-- **A refusal is located only to its run.** The executor checks GL's
-  error flags once per context run
-  ([Error checks once per context run](#error-checks-once-per-context-run)),
-  so a refusal's diagnostic names the run's seqno and command range, not
-  the call. `GpuWorkerInit.checkEachCall` narrows it to the call, at the
-  old cost of one synchronous `getError` per call. (A refused framebuffer
-  bind no longer falls back to the default framebuffer: see the sentinel
-  in [The presenter and the display sink](#the-presenter-and-the-display-sink).)
-- **The submission throttle's cost is unmeasured.** A flush that finds
-  eight submitted streams, or more than 16 MiB of upload staging, held
-  makes one blocking `kgpu wait` for the newest held submission whose
-  retirement brings both back under the limits (ruling F15).
-  That bounds in-flight work per context, but no benchmark has measured
-  what the wait costs a submit-heavy program.
-- **WebKit clears after a long history.** Through slice 4b Task 6c, seven
-  dEQP `color_clear` cases failed on WebKit 26.6 only; in the Task 7 run
-  all 19 passed, a build that did not hit the defect for reasons not
-  examined, and the defect itself is unchanged. After about 36,000 calls the driver's
-  `glClear` treats a changed scissor or color mask as unchanged, so it
-  never sends the `SetState`. Chromium runs the same `deqp-gles2.wasm`
-  correctly. It is a confirmed JavaScriptCore defect: on ARM64 the
-  optimizing WebAssembly tier drops operands of an OR when it compiles a
-  branch on the OR being zero
-  ([`JSC-OMG-CCMP-DROPS-OR-OPERANDS`](../tests/runtime-workarounds/JSC-OMG-CCMP-DROPS-OR-OPERANDS/entry.md)).
-  There is no workaround ([kgpu conformance](graphics/kgpu-conformance.md)).
-- **`EXT_color_buffer_float` is verified on macOS only.** Since stream
-  version 21 the renderer must expose it, or the executor refuses every
-  kgpu context, including those of programs that never make a float
-  buffer (the SDL2 playground, Freeciv, ScummVM). Firefox, Chromium and
-  WebKit expose it on WebGL 2 on macOS. iOS and Android browsers are
-  unverified: on a device whose WebGL 2 lacks it, every kgpu display
-  computer would fail its first context.
-- **Two fragment uniform vectors are the driver's.** WebGL 2 refuses a
-  constant-color blend factor against a constant-alpha one in the RGB
-  pair; the driver folds the source factor into the fragment shader (F12),
-  which takes one of WebGL's 224 fragment uniform vectors, and the window
-  flip (slice 5 ruling G9) takes another, so it reports 222
-  (`limits::MAX_FRAGMENT_UNIFORM_VECTORS`). A reversed depth range is
-  emulated the same way (F11), at one vertex vector. Neither is a
-  draw-time boundary.
-- **Two-sided stencil is approximated.** A polygon draw whose front and
-  back stencil references or masks differ, with culling off, is drawn in
-  two passes, front faces then back faces (F10). Where front- and
-  back-facing primitives of one draw overlap and their per-fragment
-  operations do not commute, the result can differ from GL's in-order
-  processing.
-- **Half-float copies are refused.** `GL_EXT_color_buffer_half_float`
-  Issue 9 resolves that `glCopyTexImage2D` and `glCopyTexSubImage2D`
-  are supported for floating-point formats, superseding
-  `OES_texture_half_float` issue 3. The executor's copy steps (one
-  WebGL 2 copy, a blit, or rows through executor memory) are fixed
-  point, so a copy from a floating-point color buffer or into a
-  half-float image is `GL_INVALID_OPERATION`, and the executor refuses a
-  `TextureCopySub` naming half floats before running. WebGL 2's
-  `copyTexSubImage2D` on RGBA16F and `blitFramebuffer` between fixed and
-  floating point (ES 3.0.6 §4.3.3 refuses only integer to non-integer)
-  are the route to closing it.
-- **A `GL_RGB16F_EXT` renderbuffer is no EGLImage.** It is refused with
-  `EGL_BAD_MATCH` and one diagnostic. WebGL 2 cannot render to RGB16F, so
-  the executor stores it as RGBA16F, and a framebuffer with it is
-  unsupported. Red, red-green and every other half-float texture or
-  renderbuffer is an EGLImage (stream version 23, slice 6 Task 8).
-- **`GL_RGB16F_EXT` renderbuffers are unsupported.** WebGL 2 cannot
-  render to RGB16F, so a framebuffer with one is
-  `GL_FRAMEBUFFER_UNSUPPORTED` (§4.4.5 allows that for any combination).
-- **Constant blend factors above 1 on half-float targets.**
-  `GL_EXT_color_buffer_half_float` §4.1.6 leaves the constant blend color
-  unclamped for a floating-point color buffer. The driver stores it
-  unclamped and answers `GL_BLEND_COLOR` with it, but sends the draw
-  state's blend color clamped to [0, 1]: WebGL 2 (ES 3.0 §4.1.7) clamps
-  `blendColor` to [0, 1] itself, and the executor refuses any other value
-  before the stream runs. So a constant-color or constant-alpha factor
-  (`CONSTANT_COLOR`, `ONE_MINUS_CONSTANT_COLOR`, `CONSTANT_ALPHA`,
-  `ONE_MINUS_CONSTANT_ALPHA`) outside [0, 1] blends as if clamped. Only
-  the source factor the F12 fold carries in `_gBlendSrc` keeps its value.
-  This is a WebGL 2 boundary.
-- **Seamless cube filtering.** WebGL 2 always filters cube maps across
-  face edges (ES 3.0.6 §3.8.9.1) and cannot turn that off; GLES 2.0
-  filters each face alone (§3.7.7). `LINEAR` cube sampling near a face
-  edge differs: 23 dEQP-GLES2 cases on every engine
-  ([kgpu conformance](graphics/kgpu-conformance.md)). It is a WebGL 2
-  boundary.
-- **Widened client indices are restaged on every draw.** A draw whose
-  largest index is the type's restart value (255 or 65535) has its
-  indices widened (WebGL 2.0 §5.18). From an element buffer at an aligned
-  offset they come from the buffer's widened copy, made once and patched
-  by `glBufferSubData`; its executor memory, up to twice the store, is
-  not counted against any budget. Client indices, an unaligned offset,
-  and a store whose copy the heap cannot stage, are widened, staged and uploaded at
-  each such draw, and each staging copy is held until its draw retires.
-  Retention is bounded by the submission throttle, which waits once a
-  flush finds more than 16 MiB of staging held. Many such draws inside one
-  flush can still run the heap out (`GL_OUT_OF_MEMORY`). The cost
-  is not measured.
-- **GLSL front-end limits.** A sampler array indexed by anything but a
-  constant or an Appendix A §A.4 loop index is a compile error (GLSL ES
-  3.00 cannot express it; F1 lowers the loop index).
-  `GL_OES_standard_derivatives` is the one shader extension exposed
-  (slice 4b F4, in `GL_EXTENSIONS`, with its hint); shaders that require
-  any other fail to compile. The strict invariance and uniform-precision link rules (rulings
-  E10 and E11) may refuse programs that permissive native drivers accept
-  with a warning; whether that matters for programs beyond the shipped
-  ones is unknown. `glGetShaderPrecisionFormat` answers the guaranteed minimums,
-  not what the engine provides. The worst-case compiles' linear-memory
-  stack was measured on Node only; the engines' own call stacks in browser
-  workers were not.
-- **Bounds not yet tightened.** Context ids are never reused, so 2^32
-  creates exhaust them. The 16 MiB executor ceiling is
-  budgeted, but no production caller checks the machine's declared
-  reservation against it.
-- **Evidence not yet gathered.** `./run.sh test browser-memory` was
-  waived for slices 1 to 3 (Ruling R20), because no shipped image opens
-  the device. Slice 5 adds the GPU worker's display canvas, restart and
-  the relay, which are device lifecycle, so it ran in slice 5 Task 11:
-  at `a0715638ef` all its vitest suites passed, and 15 of its 18
-  Playwright tests. `kandelo-memory-switch` failed on all three engines.
-  WordPress MariaDB failed to boot with `ENOMEM: exportImageLength`. The
-  browser composer exports the image through a 30 MiB I/O budget, and the
-  WordPress image outgrew it before this branch's merge base, so the
-  failure already happens there. A Node reproduction without slice 5 code
-  confirms it. Develop's `4b69740302` raises that budget.
-  Slice 6 Task 9 ran it again at `8a76e1b79c` against the canonical
-  products: every vitest suite (1,440, 19, 3 and 7 tests) and 18 of 18
-  Playwright tests on three engines passed, with the memory switch's
-  Freeciv display machine retiring its GPU worker in each of four cycles
-  per engine.
-  After merging develop (`05c6ecc455`) and fixing two develop-side
-  defects the run exposed, the final run at `5d0cfc4946` passed in full:
-  every vitest suite (1,440, 19, 3 and 7 tests) and 18 of 18 Playwright
-  tests on three engines. At slice 5 that suite
-  (`scripts/check-browser-memory.sh`) opened no kgpu device, since no
-  shipped image did, so it showed that slice 5 left the existing
-  machines' memory behavior intact; the kgpu specs check the same
-  boundary with `installBrowserMemoryBoundaryProbe`. Since slice 6 the
-  suite's `kandelo-memory-switch` Freeciv step boots a kgpu display
-  machine, and its GPU worker probe requires every Freeciv realm to
-  create one GPU worker and terminate it before the realm ends. That
-  passed on all three engines.
-  Chromium and Firefox list the nested GPU worker going away; WebKit
-  lists no nested workers, so there the worker's end, and on every
-  engine its WebGL context's release, is inferred from the host's
-  `terminate()` and the parent realm's end. In the browser, pins are
-  checked only after each exit, not while work is held; Node covers the
-  held case. Native Safari and iOS are unverified.
-- **CPU-tier dma-buf EGLImages are `EGL_BAD_MATCH` (ruling G10).**
-  `eglCreateImage` from a dma-buf without device storage (a dumb buffer,
-  a CPU GBM BO) fails with one diagnostic naming the boundary. No shipped
-  program needs them.
-- **`glFinish` and retirement hold pins to completion (Open decision
-  6).** A submission's pins and the driver's held streams and staging
-  are released when the GPU has finished it, not when it was issued.
-  The swap throttle and the submission throttle bound how much a program
-  holds. In slice 5's dEQP-GLES2 run, the Chromium performance chunks
-that lost their WebGL context in Slice 4b, and WebKit's `stress.draw`
-after `performance.texture`, ran with no context loss. dEQP's
-`flush_finish` cases warned on Firefox and Chromium in that run (WebKit
-already did in Slice 4b) that the wait does not grow with the work. The
-likely mechanism is the buffer table, not the stream size: each staging
-copy took a table entry, so client-array draws submitted every 32 draws,
-and past the throttle's count each submit waited for the GPU while dEQP
-was still issuing. With the staging arena and the record bound (slice
-review S1), all five cases pass on Firefox and Chromium. WebKit kept one
-warning, `finish`, in the first rerun, and passed all five after the
-develop merge
-([conformance](graphics/kgpu-conformance.md)).
-- **No preserved swaps on windows (ruling G11).** Each window frame
-  renders into another BO, so `EGL_SWAP_BEHAVIOR` is
-  `EGL_BUFFER_DESTROYED`, no GBM or Wayland config has
-  `EGL_SWAP_BEHAVIOR_PRESERVED_BIT`, and asking for
-  `EGL_BUFFER_PRESERVED` is `EGL_BAD_MATCH`. Pbuffers keep the bit.
-- **A Wayland resize mid-frame is dropped (Open decision 7).**
-  libwayland-egl refuses `wl_egl_window_resize` while a frame's front is
-  reserved, which with direct rendering is from the frame's first draw to
-  its swap, so such a resize is lost; Mesa applies it to the next frame.
-  Deferring the resize to `_wpk_wlegl_finish` would close it; no target
-  program needed it (Sway's tiled SDL2 clients resize between frames).
-- **Wayland windows need a config without alpha.** libwayland-egl's
-  frames are XBGR8888 (kgpu RGB8), so a Wayland display's configs 1-3
-  lack `EGL_WINDOW_BIT`: a chooser that requires alpha in a window gets
-  no config, and one that scores configs falls back to 4-6. A client
-  that wants an alpha channel in its buffer cannot have one until
-  libwayland-egl allocates ARGB fronts.
-- **Each window keeps one idle back BO.** Its anchor is the hooks' idle
-  back frame, which is never rendered to: one window-sized GPU BO per GBM
-  or Wayland window, the cost of using the hooks unchanged.
-- **In the sysroot.** Since the Rust GPU switch (ruling F16) the SDK
-  sysroot's `libEGL.a` and `libGLESv2.a` are the driver: `build-musl.sh`
-  builds it into the core wasm32 sysroot, so `-lEGL -lGLESv2` reach it
-  with no package dependency, and every package re-keys on a driver edit.
-  Each GL package checks its linked programs with
-  `scripts/check-kgpu-gl-imports.py`. **wasm32 only:** `sysroot64` has no
-  GL archive, so a wasm64 `-lEGL` fails to link.
-- **GL outside a group fails.** The driver serves only memory-group
-  processes. A program that links it and runs ordinary finds no GPU
-  (`-EOPNOTSUPP`): `eglInitialize` fails with one `kandelo-gl` line naming
-  the boundary, as it fails with `-ENODEV` on a machine with no renderer.
-  That covers the ordinary output of every GL package and the link-only
-  programs (`wayland-demo`, `waybar`, the GTK demos) if they call GL. GTK
-  makes no GL call without a GtkGLArea, so SFWBar and the GTK demos draw
-  through `wl_shm` and run ordinary. The design leaves kernel copy-in for
-  programs outside a group to a later iteration (1b).
-- **Ordinary terminals cannot start GL programs.** Every terminal is
-  ordinary, including the one left after the machine's command exits
-  (maintainer ruling 2026-12-02). A GL program typed there fails
-  `eglInitialize` with the driver's `EOPNOTSUPP` line, which names the dock
-  and `kandelo-page-terminal --display=kms COMMAND`. Exec does not admit a
-  GL program into a group. The old stack ran such a program on an
-  ordinary machine, so this is a loss a user can see; closing it is a
-  recorded follow-up (maintainer decision M3), see
-  [future improvements](future-improvements.md#start-gl-programs-from-an-ordinary-terminal).
-  A dock action on the machine terminal ends the shell left there after
-  the program exited before it starts its command. On a shell computer,
-  `/usr/bin/modeset` typed in a terminal runs the ordinary output, which
-  prints the driver's one line and exits (`activity-launcher.spec.ts`).
-- **The `wlcompositor` desktops cannot start.** `wayland-demo`
-  (`wlcompositor`, `wlterm`, `wlclock`, `wlpaint`, `klauncher`,
-  `kclipd`) has no grouped output, and its compositor and clients make
-  dumb buffers, which a display machine gives only to memory-group
-  processes. So its desktops and clients, and the Node smokes that run
-  them (21 `wlcompositor`-family files and `kandelo-wayland.spec.ts`), are
-  skipped with that reason until they launch grouped. None of them is in
-  the shell image.
-- **labwc is not built.** Its port's source stays in
-  `packages/registry/labwc`, but it is excluded from the supported set
-  (maintainer decision M4), and its specs are skipped with that reason.
-- **A display machine's footprint is not budgeted (Open decision 7).** A
-  display machine adds the executor's 16 MiB declared ceiling, a WebGL 2
-  context in the GPU worker and at most one unacknowledged ImageBitmap in
-  the sink. Slice 6 measured it (Chromium RSS about 850 MiB above a shell
-  computer, Firefox about 704 MiB; no WebKit footprint)
-  and added no gate: no production code checks a machine's declared
-  reservation, so a gate for kgpu alone would be uneven. Since the switch
-  every machine is a display machine, but the GPU worker starts at the
-  first kick and a group's backing at the first grouped launch, so a
-  machine that never draws pays only for its construction. Each process
-  is a Worker of its own, about 33 MiB of engine state each on Chromium
-  beyond guest pages.
-- **wasm32 only (an initial limitation, maintainer decision 2026-11-28).**
-  kgpu needs a memory group, and groups are memory32 only; there is no
-  wasm64 Kandelo Rust target either. No package that builds for wasm64
-  uses GL. Since the Rust GPU switch `sysroot64` has no GL archive, so a
-  wasm64 GL program fails to link ("unable to find library -lEGL").
-  Lifting the limitation depends on memory groups gaining memory64.
-- **No sharing.** `eglCreateContext` with a share context is
-  `EGL_BAD_MATCH`. A pbuffer's storage lives in the kgpu context it was
-  first made current with. Making it current with another context is
-  `EGL_BAD_MATCH`, with a diagnostic naming the limit, and so is making it
-  current after that context was destroyed, because its contents cannot
-  be moved. Each kgpu context holds at most 64 such surfaces; the 65th is
-  `EGL_BAD_ALLOC`. Slice 5 made window frames kernel BOs, which any
-  context may render into, but pbuffers stay per-context storage; share
-  groups (`EGL_BAD_MATCH` above) and pbuffers as kernel BOs are later
-  work.
-- **Thread exit.** A thread that exits with a context current never
-  releases it, so other threads get `EGL_BAD_ACCESS` for it, as if
-  `eglReleaseThread` had not run.
-- **Fork leaks.** A fork child leaks its copy of the parent's driver
-  state, once per fork, until it execs or exits. A fork while another
-  thread is inside an EGL or GL call is outside what POSIX allows a child
-  to rely on. If `pthread_atfork` fails, the driver reports it and retries
-  at the next `eglInitialize`; a child forked meanwhile reuses the parent's
-  context ids, which the kernel refuses. Its EGL syncs' fds (an imported
-  `sync_file`, a native fence's export) stay open in the child with them.
-- **EGL syncs.** `EGL_KHR_reusable_sync` is not exposed, and
-  `EGL_SYNC_CL_EVENT` (EGL 1.5 core, which needs OpenCL) is
-  `EGL_BAD_PARAMETER`. A sync destroyed while another thread waits on it
-  is not signaled early, as EGL 1.5 says a waiter is woken "as if
-  signaled": the wait continues until the condition holds, as Mesa's fence
-  syncs do. Fence timestamps are the time the kernel learned of the
-  retirement, not the GPU's completion time, which WebGL does not report.
-- **CPU BO entries.** The positive path of a CPU BO entry (one with
-  group storage) has no test of its own yet (Task 6 review M5): it needs a
-  group shared mapping staged and installed, and no kgpu op writes CPU BOs
-  (G10).
-- **Image sizes come from the attributes.** `eglCreateImage` models the
-  sibling at the dma-buf's `EGL_WIDTH` and `EGL_HEIGHT`; the executor uses
-  the BO's own size, so attributes that disagree with the BO give a
-  sibling whose modeled and real sizes differ.
-- **The watchdog watches submissions only.** A GPU worker that hangs
-  with no submission in flight, only display records, is not detected:
-  display records are not watched. The
-  watchdog's host timer is a `setTimeout`, which a hidden browser tab
-  may slow. Two rules keep a slow or stalled host from looking like a
-  hung GPU (Task 6 review I1): the host pumps the completion ring into
-  the kernel before it asks (`KgpuHost`, transport only), and the kernel
-  declares a hang only at a call that comes within
-  `WATCHDOG_STALL_SLACK_NS` (2 s) of the time it asked for. A later call,
-  after system sleep, a frozen tab, a debugger or a long kernel entry,
-  restarts the timeout instead. So a hang is detected late, never early;
-  a host whose timers are always more than 2 s late (intensive background
-  throttling) detects none.
-- **A dma-buf EGLImage's width and height are checked only through its
-  size.** The kernel reports no geometry of a dma-buf beyond its byte
-  size (`lseek(SEEK_END)`), so `eglCreateImage` checks a kgpu BO's
-  claimed `EGL_WIDTH`, `EGL_HEIGHT` and pitch only against that size
-  (`egl/image.rs`, Task 7 review M1). A claim of other dimensions with
-  the same byte count (32x128 of a 64x64 BO) passes and samples the BO
-  as its own 64x64 texture, where Linux would reinterpret the bytes.
-  Only the importer's own view is affected; isolation holds. Closing it
-  needs a dma-buf geometry query, an ABI change.
-- **Dumb buffers on a display machine are memory-group storage.** The
-  GPU worker scans a CPU BO out of its memory-group storage, the only
-  storage it can reach. A process outside a memory group therefore gets
-  `EOPNOTSUPP` from `DRM_IOCTL_MODE_CREATE_DUMB`, and from `mmap` of a
-  dumb buffer or BO it got some other way (a PRIME import), with one kernel
-  log line per process: "a dumb buffer on a kgpu display machine needs a
-  memory-group process (pid N); start the program from the dock or with
-  `kandelo-page-terminal --display=kms COMMAND`" (slice 7 Task 3, the
-  Gate 7 ruling; `dri::kgpu::refuse_ordinary_dumb`). Before, such a
-  buffer was created and committed, and every frame scanned out black
-  while the commits succeeded: wlroots' pixman Sway typed in an ordinary
-  terminal showed a black screen. Its error is now wlroots' own failed
-  dumb-buffer allocation. A grouped process's dumb buffer it has not
-  mapped yet names no buffer and shows black, which is its content
-  (zeros).
-
 ## Signal Subsystem
 
 Signals are delivered at syscall boundaries. When a process has a pending signal:
@@ -10168,11 +7494,7 @@ Signals are delivered at syscall boundaries. When a process has a pending signal
    separate contexts. `sigsuspend` and `pause` use that same exact
    post-handler cancellation to restore their pre-wait mask before returning
    `EINTR`. `longjmp` and `siglongjmp` retire abandoned handler/wait contexts;
-   `siglongjmp` then applies the jump buffer's saved mask when requested. An
-   exception leaving the handler is caught by libc's handler trampoline,
-   which retires the frame the way `longjmp` does, restores the shadow-stack
-   window, and rethrows it. As on Linux, where the exception skips
-   `rt_sigreturn`, the handler's mask stays installed.
+   `siglongjmp` then applies the jump buffer's saved mask when requested.
 5. If the signal interrupted a blocking syscall, EINTR is returned
 
 A terminating default signal is checked before it consumes its queued
@@ -10252,10 +7574,9 @@ does. The host validates every guest output range before asking the kernel to
 consume a record, so an `EFAULT` cannot lose child status or reap a zombie.
 
 Default stop actions park execution cooperatively at the syscall boundary. The
-kernel emits a process-transition event. The shared Node/browser host holds
-ordinary completions by exact channel identity; grouped completions and their
-all-thread resume signal barrier remain in `ProcessTable` until SIGCONT.
-SIGCONT changes state immediately even when blocked,
+kernel emits a process-transition event, and the shared Node/browser host holds
+prepared completions by exact channel identity, including every pthread
+channel, until SIGCONT. SIGCONT changes state immediately even when blocked,
 ignored, or caught; SIGKILL can terminate a stopped process. Current Wasm
 workers do not provide arbitrary-instruction preemption, so CPU-bound code that
 never reaches a syscall cannot be suspended immediately; that boundary is
@@ -10300,60 +7621,1437 @@ activation retains its original readiness/request deadlines and error reporting.
 Kandelo exposes a small Linux-shaped graphics stack through virtual character
 devices:
 
-- `/dev/dri/renderD128` accepts the render-node subset that `libdrm`,
-  `libgbm` and the kgpu driver use.
-- `/dev/dri/card0` adds the KMS subset for one virtual connector, encoder,
-  CRTC, primary and cursor planes, dumb buffers, framebuffer objects,
-  `SET_MASTER`, `SET_CRTC`, atomic commits and `PAGE_FLIP` events.
+- `/dev/dri/renderD128` accepts the render-node subset used by `libdrm`,
+  `libgbm`, EGL, and GLES userspace shims.
+- `/dev/dri/card0` adds the KMS subset used for one virtual connector, encoder,
+  CRTC, dumb buffers, framebuffer objects, `SET_MASTER`, `SET_CRTC`, and
+  `PAGE_FLIP` events.
 - `/dev/fb0` remains the simpler framebuffer path for software that writes a
-  linear BGRA buffer directly. It uses no GL, and its programs run as
-  ordinary processes on every machine.
+  linear BGRA buffer directly.
 
-KMS uses device-wide object IDs and framebuffer IDs. Inherited open file
-descriptions share their framebuffer table; the last reference removes its
-entries. Connector and property queries preprobe every nested output before
-writing any of them. The walk-through is under
-[DRM/KMS](#drmkms-devdricard0-devdrirenderd128).
+KMS now uses device-wide object IDs and framebuffer IDs. Inherited open
+file descriptions share their framebuffer table; the last reference removes
+its entries. Connector and property queries preprobe every nested output
+before writing any of them. The full dynamic mode catalog and cursor path
+remain available. See [the compatibility inventory](graphics/compatibility-v1.md)
+for implementation and validation status.
 
 The kernel owns the device ABI, fd-local GEM handles, DRM-master ownership,
 KMS framebuffer refcounts, BO mmap authorization, and process lifecycle
 cleanup. User programs cannot mmap an arbitrary BO id: the mmap offset must
-come from `DRM_IOCTL_MODE_MAP_DUMB` on the same open file description. Only
-a memory-group process maps a BO, because a BO's CPU bytes live in its
-group's storage, which the GPU worker reads. The host keeps no BO record.
+come from `DRM_IOCTL_MODE_MAP_DUMB` on the same open file description. On
+`munmap`, `exec`, `exit`, or final fd close, the kernel unbinds BO and GL
+memory from the host before those Wasm memory ranges can be reused.
 
-Every machine is a kgpu display machine. GL runs in the guest: the SDK
-sysroot's `libEGL.a` and `libGLESv2.a` are the Rust driver
-(`crates/kandelo-gl`), which keeps every EGL and GL state in the process
-and submits command streams through `kandelo.kgpu.v2`. The kernel pins and
-queues them, a kernel-owned GPU worker runs them on WebGL 2, and the same
-worker presents the KMS display
-([Kernel GPU execution](#kernel-gpu-execution-kgpu)). The kernel worker
-holds no GL context and draws nothing. The driver serves only memory-group
-processes, so KMS and GL launches run grouped and framebuffer launches stay
-ordinary.
+Pixel and GL execution are host responsibilities. The TypeScript host keeps
+GBM BO metadata/SAB snapshots, KMS scanout state, and WebGL contexts. GLIO
+command buffers live in the user process's Wasm memory; `libGLESv2.a` appends
+TLV commands, the kernel validates the submitted range, and the host decodes
+the commands against a browser `WebGL2RenderingContext` or a test double in
+Node.js. The kernel does not contain GL rendering code.
 
-The old GL stack is gone. The Rust GPU switch deleted the browser host's
-WebGL bridge, the kernel's synchronous GL imports, the C `libEGL` and
-`libGLESv2`, and the kernel worker's presenters. Their ioctl formats stay in
-the frozen ABI-56 record, so the program digest did not move, and the kernel
-answers each old request with `ENODEV` and one kernel log line per process.
-A program built against the old libraries fails cleanly, and the line names
-the fix: relink against the SDK.
+GL always executes in the kernel worker, on both hosts. Command submission,
+queries, and context and surface lifecycle run against
+the WebGL 2 context the kernel worker owns (an `OffscreenCanvas`, a transferred
+KMS canvas, or an embedder-supplied canvas). There is no main-thread GL
+forwarding path: an earlier exported fallback that replayed commands and
+queries on the page's main thread had no production caller and was removed.
+
+For `GLIO_QUERY`, the kernel rejects nonzero reserved fields, bounds both
+buffer lengths and validates every nonempty guest range before renderer
+dispatch. It probes the full output capacity even if the renderer might
+return no bytes: queries can consume error flags or mutate object state.
+Nonempty null ranges fail with `EFAULT`; zero-length pointers are ignored.
+Input is copied before dispatch, so overlapping input/output buffers work.
+Failed or oversized host replies return `EIO` without publishing output;
+a successful short reply leaves the unused destination tail untouched.
+The host-memory bridge still permits address zero as an ordinary byte;
+the query ioctl owns its null-pointer semantics.
+
+`GLIO_SUBMIT_QUERY` adds one synchronous ordered request for a nonempty
+command prefix followed by a checked query. Its native-width `InOut` header
+is 48 bytes for wasm32 or 64 for wasm64. The kernel captures the descriptor,
+open file description, session and caller TID once, executes the existing
+submit path, then reads input and validates output for the existing query
+path. Submit failure prevents query execution; query failure leaves the
+already-consumed prefix intact. Both phases retain their native checks,
+CPU-image publication and error ownership. Ordinary submit/query requests
+keep their existing contract.
+
+The outer ioctl returns success to acknowledge a complete phase result,
+including negative per-phase errno values. It does not accept a GL mutation:
+only the nested checked reply can commit C binding or reference state. The
+client consumes the prefix on every compound return and never retries or
+falls back after uncertain execution. Reply and phase data remain heap-owned;
+allocation failure takes the original ordinary-flush path before reporting
+OOM. Empty command queues keep the ordinary query. This is not rollback,
+persistent replay authority or deferred server ordering. The program-surface
+digest includes the new transport; normal SDK and product artifacts need a
+coherent rebuild. Validation status remains in the compatibility inventory.
+
+Framebuffer selection is authoritative in the host. Ordinary
+`glBindFramebuffer` queues the existing command rather than maintaining a C
+selector mirror. Image attachment queries optionally return a 16-byte checked
+receipt containing the accepted logical container name. Image deletion queries
+optionally return a 20-byte receipt containing the invoking context's selected
+draw/read container names. Identity is captured after the queued prefix and
+before query effects; zero identifies logical default storage, while accepted
+attachments require a named container. Legacy 12-byte replies retain their
+layout and behavior.
+
+C reserves attachment publication storage and uncertain-completion holds before
+query entry. Only a validated successful receipt publishes ownership changes;
+definite non-entry releases candidates, while uncertain entry retains them
+through the existing group lifetime without replay. Deletion releases matching
+object references only in the acknowledged selected containers. Unbound and
+peer containers retain their references. The Program digest binds these opt-in
+layouts so matching numeric epochs cannot admit older incompatible products.
+
+The combined graphics branch uses ABI 56, one version above current main's
+ABI 55, with kernel-host version 3. It joins main's kernel-owned waits,
+executable admission and lifecycle contracts with the graphics interfaces
+from earlier development versions.
+Operation table 17 remains independently versioned. Generated source metadata
+and normal SDK/program/package/image artifacts must be regenerated and
+validated together after integration with main.
+
+EGL exposes two RGBA8/depth24/stencil8 ES2 configs for ABGR8888 and
+ARGB8888 native windows, using one attribute table for enumeration,
+selection and queries. Selection honors size minima, masks, exact values,
+defaults and explicit config IDs. Config operations require an initialized
+display and publish outputs only after validation. Both configs' renderable
+masks remain ES2-only; EGL's default ES1 selection filter consequently matches
+none. Tools enumerating all configurations use eglGetConfigs. The source
+facade supports independent window and pbuffer surfaces. Other EGL core
+gaps and normal rebuilt-guest validation remain tracked in the graphics
+compatibility inventory.
+
+Operation-table version 16 adds an immutable surface-capability query to
+initialized, mapped object sessions in a live display generation. It requires
+no context or current binding and grants no authority to inspect ordinary
+context-local state. The exact zero-byte input and 16-byte output carry
+width, height, maximum pixel count and the completion marker. The renderer
+uses the smaller texture/renderbuffer dimension and caps the pixel count
+only at the representable EGLint maximum. C caches the accepted limits per
+display generation; a malformed reply leaves caller output unchanged.
+The kernel worker preserves outgoing GLES errors before querying, without selecting a logical context, changing drawable bindings,
+resizing a canvas or claiming KMS presentation. A host without an available
+renderer reports failure.
+
+Both configs advertise PBUFFER_BIT. Pbuffer creation validates attributes,
+uses generation-owned offscreen storage and preserves the pending native
+window target. It stores accepted dimensions and query attributes. Largest
+requests obey native dimensions/pixel limits and search smaller pixel budgets
+only after definite allocation rejection; unknown completion stops the search.
+A context created after its pbuffer reuses its existing offscreen renderer
+without resizing or claiming KMS scanout. Context-first KMS ordering and
+pump coexistence remain in the lifecycle audit. Texture binding
+capabilities remain false, so texture-bound requests fail
+with BAD_MATCH. Logical zero dimensions use minimal private native storage;
+viewport/scissor initialization honors those logical dimensions. Pbuffer swaps
+still validate the current draw surface and flush, without posting. Raw
+presentation also recognizes the surface kind and avoid blitting
+its private target to the visible canvas.
+
+Core and EXT platform-window constructors validate live GBM dimensions,
+format and rendering usage before allocating a backend surface. GBM lookup
+uses its locked live registry without dereferencing foreign pointers. The
+window format must match its config's native visual; mismatches fail with
+BAD_MATCH. Public config IDs remain distinct in context/surface queries.
+Both byte orders use canonical RGBA8 native storage. Exported CPU fronts
+pack ABGR or ARGB bytes after successful native readback/restoration,
+including top-row-first orientation and independent alpha. GPU fronts
+preserve logical native color channels. The core attribute parser checks
+pointer-width EGLAttrib keys/values before narrowing;
+EXT attributes retain their EGLint layout. Requested render buffer and GL
+colorspace are stored separately from actual rendering: QueryContext reports
+BACK_BUFFER even for a SINGLE_BUFFER request. Public ES2 contexts do not
+support sRGB rendering, so both windows and pbuffers retain the requested
+colorspace but render linearly as permitted by EGL 1.5 section 3.5.1.
+
+Surface setters support default resolve/destroyed behavior and the no-effect
+NO_TEXTURE mipmap level. Unsupported config capabilities return BAD_MATCH.
+Texture bind/release, pixmap creation/copy and OpenVG client-buffer creation
+now expose entry points and the specific errors required by the current
+configuration and GBM platform. They preserve queued GL work and thread
+ownership. Implemented EGL functions resolve through GetProcAddress; core
+server waits, GL-source images and broader error/lifecycle semantics
+remain inventory gaps.
+
+Core EGL image creation reads pointer-width EGLAttrib lists, while the KHR
+entry point reads EGLint lists. Both use one retained-image registry and
+support the existing dma-buf import target; either destruction spelling
+invalidates the same public handle without releasing surviving siblings.
+Attribute keys and values are checked before narrowing or importing.
+Required plane offset presence is distinct from zero. Validated YUV hints
+have no effect on supported RGB images. GL-source image creation and full
+CPU/storage metadata conformance remain open compatibility work.
+
+Surface allocation reserves native deletion receipts and every selector update
+before creating texture/renderbuffer/framebuffer objects. Checked storage and
+read/draw/texture/renderbuffer inverses are checked; a refused restoration or
+cleanup is a fatal host fault. Accepted replacement storage stays committed if retiring an old
+target fails. Surface destruction retires the
+same receipts, preserving the distinction between owned native targets and
+borrowed BO framebuffers. Broader resource factories, context loss and unknown
+transport completion remain in the compatibility inventory.
+
+EGL client/GL waits flush pending commands and require successful native
+finish through the existing empty QOP_FINISH query. The host preserves earlier
+GL errors and rejects failed completion or renderer loss, and acknowledges only
+after acceptance. Chromium's and WebKit's WebGL `finish()` return before
+earlier draws complete, so on those engines the host also waits on a private
+buffer copy read back with `getBufferSubData` before acknowledging
+(`host/src/webgl/finish.ts`; see "Chromium and WebKit WebGL finish() returns
+early" in `docs/browser-support.md`). The C wait keeps current ownership
+and reports failure without holding the EGL metadata mutex during completion.
+GLES glFinish also exposes failed completion instead of discarding it. Swap
+interval validates display/context/draw ownership; every request clamps to the
+configs' zero bounds. Retained EGL fence client waits are described
+below; server-side wait ordering remains separate compatibility work.
+
+EGL error status and bound client API are thread-local; an unsupported API
+bind reports BAD_PARAMETER while preserving the calling thread's prior API.
+Current bindings use heap-backed pthread-key records with exclusive context
+ownership. Release and thread exit flush before dropping current references;
+destroy-current and terminate-current defer backend retirement until release.
+Each created EGL context also owns an opaque heap encoder record. The
+current thread binding selects that record; it contains the cursor, client
+arrays, upload layout, errors, image siblings and returned strings. Each
+encoder also owns the mipmap-generation and advertised OES derivative hint
+values. Both start at DONT_CARE and remain independent in contexts that
+share objects. Hint quality is advisory, but valid values remain queryable
+through integer, float and boolean getters; invalid targets or modes raise
+INVALID_ENUM without changing either value.
+An unbound thread cannot mutate another context's client state. Release preserves the record for transfer
+to another thread; final destruction retires its image references and
+frees it without selecting it or emitting into another command stream.
+Allocation failure precedes backend creation and leaves no published
+context. C encoders retain a separate reference-counted name owner. Metadata-only
+locks serialize whole-batch buffer/texture/renderbuffer reservations and
+shader/program name allocation, including implicit binds. Array bindings
+and every VAO's element/attribute capture retain actual buffer records;
+namespace deletion does not erase an inactive container's old identity.
+Texture 2D/cube units, the renderbuffer binding and framebuffer attachments
+also retain explicit C records. First bind fixes texture dimensionality;
+wrong-target binds and unrealized/wrong-type attachments preserve old
+client references. Inactive FBOs keep an unnamed old record through name
+reuse. Binding queries retain logical names; the host canonicalizes native
+image views to their logical objects. Ordinary/raw WPK queries retain native
+authority. Public
+WPK BO texture names are registered after acknowledged creation, and checked
+liveness reconciles owner-revoked names before C bind/attachment validation.
+Private EGLImage source tokens use a separate registry and never enter the
+public GLuint namespace. The inline 32-unit
+capacity grows to the queried renderer limit,
+with failed growth preserving selection and final teardown releasing it.
+Public C texture/renderbuffer binds now wait for a checked renderer reply
+before replacing binding references or fixing a texture's dimensionality.
+The query and queued paths share native candidate creation and validation;
+namespace bookkeeping is reserved before native binding and a rejected
+candidate is removed. Accepted query binds also collect retired images.
+This establishes definite bind acceptance, while an indeterminate transport
+failure still needs lifecycle reconciliation or context-loss handling.
+GPU image targets now retain distinct logical texture/RBO identities while
+sharing canonical source pixels. Texture views preserve independent sampling
+parameters; FBO attachments target canonical storage and retain their logical
+query identity. Sampling views copy current source pixels before drawing.
+Respecification stages an owned view and retargets all referencing group
+FBOs before replacement. Shared container retargeting retains exact host
+bookkeeping checks even inside a predicted guest batch: publishing a new
+image while a healthy peer still attaches the previous storage would make
+attachment reads disagree with sampling. An unpredicted native refusal
+resets the submitting context and unwinds the container changes before
+the replacement is published. Guest acceptance remains host-predicted;
+the private publication checks do not turn native flags into late API errors.
+C image holds release old backing only after checked
+orphaning. Confirmed holds belong to retained shared object records;
+ambiguous imports retain candidate object/image references until final group
+retirement. Association revisions prevent older completions from replacing
+newer holds. Final reference and replacement cleanup release images outside
+the metadata mutex. CPU coherence, concurrent C/native namespace ordering
+and indeterminate multi-failure recovery remain open. Public C contexts
+now join these object groups; this is not complete image conformance.
+
+Client staging retains a separate buffer-record reference, restores its
+pointer/name/serial directly and keeps any pending capture encoder-owned.
+The host saves the actual native ARRAY view in a context-local slot across
+submit boundaries; buffer collection includes that pin across group
+members, including separate index/vertex views. Empty BEGIN/END commands
+restore identity independently of public names. The private ARRAY savepoint
+uses exact host-bookkeeping restoration before publishing END completion.
+A logical reset unwinds its native inverse; refusal by a live renderer is
+fatal rather than a later END retry. Context destruction releases its pin.
+Full indeterminate-submit recovery and interrupted temporary-name cleanup
+remain open.
+Name reservation is separate from GPU realization for buffers, textures
+and renderbuffers. Their Gen records do not allocate or mutate host object
+maps; the first accepted Bind publishes the native object. Delayed shared
+reservations cannot replace a peer's realized storage or revive a deleted
+name. The C owner still reserves complete batches before returning names.
+Local reference cleanup precedes releasing the common owner. The private
+shared-owner constructor supplies public C shared-context creation. A
+separate group dispatch mutex spans standard buffer/texture/RBO name lookup,
+native binding/deletion/attachment and C publication. Metadata locks stay
+outside device IO; general indeterminate failure recovery remains open.
+User-visible context/surface handles are monotonic. Each backend
+session admits one context and surface. The public EGL facade allocates
+additional sessions for independent context/surface records within a
+generation. Each context has its own encoder and command mapping; current
+bindings can select separate draw/read surfaces from other sessions in the
+same generation. A surface can survive its session's context destruction.
+A retained current old generation can overlap a newly initialized one.
+Public C shared contexts join the retained C owner and native/kernel group;
+the full API/error and lifecycle audit remains open.
+
+Surface creation uses a 36-byte input/output GlSurfaceCreateInfo:
+32 attribute bytes followed by a zero-on-input surface identity. The
+kernel returns a fresh identity and accepted dimensions only after the
+renderer acknowledges creation. A private copy translates the caller's
+GEM handle for the host; the successful guest reply preserves that handle.
+Failure leaves caller bytes, context/current state and previous backing
+unchanged, with ordered candidate cleanup. The C library stores the
+returned ID and uses it for make-current; it no longer assumes ID 1.
+
+The host stages private surface storage before publishing it. Explicit
+storage retains its accepted size independently of a shared canvas. A retired
+request frees its unpublished candidate. Identity-checked destruction
+cannot remove a later surface. Ordinary canvas swap blits private storage
+to the visible default target. Source tests exercise
+accepted dimensions, retained pixels and stale cleanup across all three browser engines; full
+guest marshalling and the public C cross-context facade remain unvalidated.
+
+The GLES bridge exposes a GLES2 API over WebGL2. Operation-table version 2
+adds commands while preserving version 1 tags and payloads. `GLIO_INIT`
+accepts versions 1 through 17, and rejects zero or newer versions with `ENOSYS`.
+Its version and extension strings describe that API. Extension queries carry
+an optional operation-table version: legacy requests retain their empty list,
+while version 2 advertises bridged capabilities. Optional float rendering and
+filtering extensions appear only when the host enables them. Uniform
+reflection, vector/matrix uploads, indexed draws, texture updates and
+depth/stencil operations use the same command/query path as other programs.
+A submitted command batch is structurally validated in full before dispatch;
+an invalid trailing TLV record cannot execute earlier records in that batch.
+This does not roll back valid commands that report ordinary GL errors.
+The source-only host gate is `cd host && npx vitest run --config
+vitest.graphics.config.ts`; rendered and guest integration checks are separate.
+Uniform getters use one checked, fixed-size renderer reply carrying count
+and values. They do not depend on an earlier reflection call or a C width
+cache. Shared program/location associations validate ownership and link
+state before reading without changing the current program. C publishes
+only a completed successful reply; failed or malformed results preserve
+caller output. Table 7 adds this query, preserving all older
+tags/layouts. Table 8 adds checked active-uniform chunks and context-owned
+name lookup transfers in the existing 64 KiB query messages. Uniform
+locations are numbered per program, as Mesa and native ANGLE number them
+(decision D-41, `host/src/webgl/uniform-layout.ts`): active uniforms in
+GetActiveUniform order from 0, one location per array element, no
+location for `gl_` built-ins or host-private variant uniforms. Ported
+software (and dEQP-GLES2 `performance.shader.operator`) uses one
+program's location with another program of the same declarations
+current, which works on Linux drivers. Uniform* resolves a location
+against the context's installed executable, GetUniformLocation and
+GetUniform* against the named program's latest successful link; a
+location the current executable lacks, or a mismatched signature, is
+`INVALID_OPERATION`. A relink with an identical active set keeps the
+previous numbering. Lookup transfers are token-checked, replaced
+or cancelled independently per context and released on retirement. C
+publishes reflected metadata/names only after accumulating every requested
+chunk. Fixed C name/reflection buffers are removed. Shader-name translation
+beyond WebGL limits and the full setter/link audit remain open.
+See [the graphics compatibility inventory](graphics/compatibility-v1.md).
+Texture uploads copy shared and
+possibly unaligned guest bytes into the typed views WebGL requires. GLES2's
+unsized float, red/green and depth formats map to equivalent sized WebGL2
+formats. New opcodes occupy unused slots; existing opcode numbers and record layouts are
+preserved. Buffer allocation also accepts a data-free record carrying its size.
+
+Canvas-backed default framebuffers render into an offscreen color buffer with
+24-bit depth and 8-bit stencil, then blit the color buffer at presentation.
+GPU-backed Wayland window buffers also own 24-bit depth and 8-bit stencil
+attachments. Allocation checks framebuffer completeness and restores the
+shared context's texture, renderbuffer, and separate read/draw framebuffer
+bindings. Destroying the buffer releases all three GL objects.
+Host surface records own presentation allocations independently of context
+state. An explicit live surface keeps its target when its context is
+destroyed and recreated. Draw/read selectors retain their surface records;
+retiring the owner description defers target deletion until both kinds of
+reference end. Framebuffer zero resolves the selected draw and read targets
+separately, including a combined `GL_FRAMEBUFFER` bind. A candidate resize
+allocates a complete replacement before changing the surface or any of its
+selectors. Failed allocation preserves the previous target and pixels;
+successful replacement preserves user FBOs and updates selecting contexts.
+Kernel and host selectors now resolve independent draw/read surfaces across
+object sessions within a live display generation. The kernel checks PID,
+generation and validated current TID before backend entry. Retired owners
+cannot grant new selection. Explicit destruction is busy while selected;
+owner close, unmap or termination retires its ownership while existing
+current selectors retain storage. One canonical surface record owns its BO
+hold, independent of the number of owner/draw/read references. The public C
+facade now owns separate context/surface records and exposes independent
+draw/read selection and shared object-group creation. C image holds belong
+to retained group records and program metadata belongs to the host group.
+Kernel surfaces hold their target BO independently of GEM handles. An acknowledged update transfers that hold only after acceptance;
+rejection releases its candidate and preserves the previous hold. Native
+surface destruction/unbind precedes the final host BO destruction effect.
+
+Graphics cleanup identity and surface BO holds are shared across inherited
+open descriptions; command mappings and current-thread authority remain
+local to the creating image. Closing or execing a child cannot retire the
+parent's renderer. Final description close releases it once. The creating
+image also keeps weak cleanup references, so exec, exit, forced removal or
+command-memory unmap revokes its native binding even after its last local
+fd closes while a child retains the description. Weak references do not
+extend description or storage lifetime. They carry mapping bounds for
+revocation, never submission authority in the child. General forked GEM
+handle-map sharing remains an open part of the full OFD model. Current
+cleanup reachability also survives closing a context's last local fd while
+a child retains that description: replacement or thread retirement releases
+its former selectors before their final BO destruction. Backend rejection
+preserves the prior current references.
+
+Host surface lookup grants new selection only through a live owner on the
+same process and renderer. The kernel worker selects the actual records; framebuffer zero and swap use the selected draw/read
+resources. GPU retargeting prepares all affected default references and
+drawable metadata before publication, then changes the canonical record
+without native calls or allocation during commit. User FBOs, independent
+read targets and viewport/scissor state are preserved. The BO registry now
+keeps original width/height separately from padded stride, so accepted
+kernel retargets retain actual geometry.
+The multiplexer restores masks, stencil operations, clear values, dither,
+constant vertex attributes, independent 2D/cube texture bindings and pixel
+storage state when switching guest contexts. A scalar constant-attribute
+clearing range survives full invalidation and retirement; incoming indices
+enter that range before the first fallible native replay prefix. Replay
+bounds it by a checked native attribute limit, restoring incoming constants
+or the default `(0,0,0,1)` even after former owner metadata is discarded.
+Only accepted vertex-attribute limit queries populate that immutable native
+limit cache; unavailable or rejected queries refuse entry and can retry. Generic native
+callbacks mark all attribute constants unknown before callback effects, so
+restoration covers the entire accepted native range, including indices absent
+all guest shadows. No guest bindings, attribute values or sparse key sets are
+retained by that clearing range. Full replay still has its existing unchecked
+native-error behavior; this change closes lost reset coverage, not acceptance
+checking for every state replay. Queued constant-attribute setters validate the
+index against the accepted native limit before any write or shadow growth.
+Their old scalar value enters the native repair journal before effects, and
+new shadow values publish only after checked acceptance. A refused inverse
+is a fatal host fault. Existing private tuples
+update without a Map clone; new indices reserve only valid native slots before
+publication, rather than copying historical invalid entries. Synchronous native-state queries
+select the caller through that same multiplexer after destination preflight.
+
+Fixed GPU KMS presentation helpers capture the actual native read/draw FBO,
+pack-buffer/layout, scissor, color mask and clear-color selectors through a
+checked native query before each synchronous operation. They compare that
+snapshot with the selectors needed by that operation and reserve inverse
+records only for writes that will actually be attempted. A write whose value
+already matches is omitted along with its redundant inverse. Every attempted
+native operation still receives its checked post-call error capture, and a
+refused inverse is a fatal host fault.
+
+Owned RGBA/UNSIGNED_BYTE readback uses zero pack row length and skips. It
+retains captured PACK_ALIGNMENT 1/2/4/8 when that alignment divides width*4;
+otherwise it selects alignment4. Thus alignment8 is retained for even widths
+and temporarily changed for odd widths. Primary scanout still blits then
+clears alpha to1 with RGB masked off. Its alpha-only clear retains the captured
+clear RGB; when captured clear alpha is already1, no clear-color write or
+inverse is needed. This is per-operation native-state admission, without a
+persistent selector cache, pixel cache or presentation/frame elision. Storage
+ownership, context-loss gates, operation order, alpha semantics and final
+restoration/repair requirements are unchanged.
+
+
+The host now has a retained native-fence owner as a prerequisite for EGL
+sync support. Creation reserves a private candidate and deletion receipt
+before inserting the native fence; publication is separate from acceptance.
+Public-token destruction prevents new lookups while existing waiter leases
+retain the actual native context and sync object. Context destruction does
+not retire these references. Final session removal revokes public authority;
+the final waiter release permits checked deletion. Failed deletion remains
+in the existing native-retirement queue and blocks dependent admission.
+Records retain native handles and private error flags, with no guest memory
+or binding callback. Kernel teardown captures errors from all
+retained native contexts, including fences whose creator is already gone.
+Operation table 17 connects this owner to create/status/release queries.
+Each request carries one nonzero, monotonically allocated client token;
+its 16-byte reply contains status, echoed token, a signaled bit and magic.
+The client knows the token before creation, so cancellation can retire a
+lost reply and tombstone a request delivered late. Duplicate creation
+returns the retained identity without inserting another native fence.
+Creation requires current-thread and live-display authority. Status and
+release require a mapped, native-live object session owned by the caller,
+including after its creator/display root retires; this grants no ordinary
+GL query authority. Replies publish creation only
+after output acceptance. Empty-payload flush has a separate acknowledgement
+and does not imply completion. Public C glFlush submits the encoder before
+requesting this native flush, and preserves GL error reporting on failure.
+Internal encoder-only submission retains its separate helper contract.
+
+Core eglCreateSync, eglDestroySync, eglGetSyncAttrib and eglClientWaitSync
+now use generation-owned records and never-reused public handles. Each
+record reserves heap request/reply storage and a reply mutex before native
+creation, and independently retains its creator's initialized session.
+Destroying the creator does not invalidate its syncs. Public destruction
+invalidates future lookups while existing waiters keep their references;
+display termination invalidates public handles while in-flight waits retain
+the old mapping and descriptor. Unknown creation and deletion replies keep
+the known token for idempotent cleanup; unresolved cleanup gates further
+allocation on that session instead of discarding ownership.
+
+Client waits poll outside the EGL metadata lock, serialize only each wire
+reply, and use monotonic elapsed time for finite waits. They yield between
+polls, implement zero/FOREVER timeouts, and flush the waiting thread's
+current context only when requested and initially unsignaled. Cancellation
+releases the waiter reference. Metadata retirement disables cancellation
+until unlocking, so a cleanup ioctl cannot strand peers. The four
+KHR_fence_sync spellings share these records, retain 64-bit timeout values,
+validate their narrow input lists independently and copy only EGLint-sized
+attribute outputs. Unsupported types produce KHR's BAD_ATTRIBUTE rather
+than core's BAD_PARAMETER. EGL advertises EGL_KHR_fence_sync and the C GLES
+extension layer adds GL_OES_EGL_sync, indicating that this client API can
+place fences.
+
+eglWaitSync and EGL_KHR_wait_sync (`QOP_SERVER_WAIT`) rely on the host
+executing every accepted submission before `host_gl_submit` returns, and on
+fences being created only while their session has no queued work. The guest
+names the fence's session by its own fd; the kernel replaces that fd with
+the session identity of an object session the same process owns, so the host
+never interprets a guest fd number. When the fence and the waiting context
+share one physical WebGL context, the host issues the native `waitSync`
+barrier. Separate physical contexts share no native command stream, so the
+host answers `CLIENT_SIGNAL` and the C facade observes the fence's signal
+before eglWaitSync returns; later destination commands therefore follow the
+source work. That is stronger than the minimum server-wait contract and
+never passes one context's sync handle to another. The definitions still
+require the normal combined graphics build and conformance phase.
+
+Owned drawable allocation leases now retain the native framebuffer,
+dimensions and private retirement receipt independently of the mutable
+surface or its selecting bindings. Resize may publish fresh storage while
+a retained allocation remains usable; surface destruction revokes lookup
+without deleting that held allocation. Existing leases may clone their
+hold after retirement, while a new lookup cannot acquire a retiring receipt.
+
+Native retirement distinguishes a deliberate reference hold from failed
+cleanup. Held allocations and their retirement dependants do not block
+admission, so retained work can execute and release them; the last release
+captures selected-owner errors and deletes the storage in the same call
+(at the end of the native change in flight, if any). A deletion or a state
+restoration that a live renderer refuses is not retried "before later GL
+work": nothing guarantees that work will come, the host created and still
+tracks every object involved, so a live WebGL renderer has no valid reason to
+refuse, and the refusal means host state no longer matches the renderer. It
+is a fatal host fault (`NativeGlFault`, `host/src/webgl/native-recovery.ts`),
+reported through the kernel's `onHostFault` before it is thrown, so the
+kernel worker stops exactly as for a trapped kernel export on Node and in
+the browser. The reporter latches the original fatal cause before invoking
+shutdown callbacks. Reentrant reporting or a second failure during final
+cleanup rethrows that same cause without reporting another transition.
+A kernel-export failure raised by the reporter retains its exact branded
+identity through cleanup. Installing a new kernel's reporter clears this
+latch; ordinary per-context resets do not enter this fatal path.
+A lost renderer is the exception and a normal event: its
+objects and state are gone with it (including after a restoration of the
+same context object, detected through the renderer's loss count), so cleanup
+completes without native calls, pending restorations are dropped, and the
+bindings that used it report the loss as a graphics reset through
+`host/src/webgl/renderer-loss.ts` (`ENODEV` replies).
+Native cleanup keeps the object's original renderer generation, even when
+its deletion receipt is first created after restoration. Independent native
+owners and exported images copy that generation without retaining a guest
+binding. A synchronous loss result advances it before the queued canvas
+loss event, which does not count the same loss twice. Ending a context
+clears its session's observation baseline, so a new independent context can
+use the restored renderer. Hosts without canvas events observe restoration
+when a new owner begins, so its next physical loss is detected too.
+Refused cleanup of that new generation remains
+fatal; a logical guest reset alone does not discard live native resources.
+Prepared program-query custody also separates public names from native
+executables. Deleting a program with no logical current context removes its
+name even while private query pins retain the native program. A sharing peer
+therefore cannot select or query that deleted name. A program still current
+in a peer remains delete-pending until that context unbinds it. The last pin
+releases an unnamed executable through the existing exact native cleanup,
+including fatal refused deletion. This custody foundation does not enable
+local guest program-selection validation or its deferred command path.
+The same leases cover borrowed GPU BO allocations through a native-only
+allocation receipt copied into the surface record. Public BO retirement
+revokes lookup while existing leases keep the old allocation usable. A
+replacement BO with the same numeric ID receives a distinct texture ID,
+receipt and storage. New holds cannot revive a retiring allocation; existing
+holds may clone. Surface destruction drops its allocation description
+without taking over the kernel BO's ownership.
+
+GPU BO allocation now reserves native cleanup before creating its texture,
+framebuffer and depth/stencil buffer. Checked creation, storage setup,
+completeness and selected texture/renderbuffer/read/draw restoration all
+precede publication. A refused inverse restoration is a fatal host fault. The kernel host import captures
+selected-owner errors before this private utility runs. Cleanup receipts
+can enforce member order, preserving canonical texture backing after a
+rejected container deletion and skipping members already accepted.
+Retained execution groups remain part of raw BO-view retirement even after
+public context replacement.
+
+Context execution leases separately retain a native execution owner after
+public context destruction or session removal. Acquisition reserves a fresh
+public slot before work can be accepted. Destruction revokes lookup and
+clears the old guest command view; the session may
+create a replacement context with fresh local state while existing leases
+continue to use the old native identities. Public fence ownership remains
+session-scoped. Existing execution references may clone after revocation;
+fresh lookups cannot revive the retired context.
+
+Final execution release captures selected-peer errors before forgetting
+the muxer's current state. Failed capture or native cleanup retains a
+renderer-scoped retirement record. Admission retries failed unreferenced
+records before new native work, while intentionally retained executions
+remain usable. Native cleanup receipts retain local containers, shaders,
+programs and default textures; checked image/buffer retirement preserves
+rejected ownership without replaying accepted members. Live share-group
+peers continue owning their shared objects. These are source ownership
+models; normal submits still drain synchronously.
+
+GL submission now captures only the requested command span into an owned
+SubmitFrame before validation. Kernel-worker dispatch validates and decodes
+that same snapshot, so guest rewrites or renderer
+callbacks cannot change later accepted records. Captured typed-array
+accessors avoid overridable source properties. A frame is admitted once,
+consumed before dispatch, and cleared on session/process purge. A failed
+or partially executed packet is not replayed.
+
+Empty queue entries release their actual lane membership without rechecking
+DRM master authority. The file grant may change after admission, and failed
+dispatch can stop the drain immediately. Cleanup must release the consumed
+binding's references in that same turn rather than wait for another drain.
+
+During synchronous dispatch the binding temporarily exposes the owned bytes
+to the existing decoder. Finally restores its cached guest view only if a
+memory rebind or teardown has not replaced it. Drain
+remains synchronous: deferred server waits still need per-work drawable
+selection, dependency ownership, query/presentation barriers and asynchronous
+retirement. Command snapshots
+and execution leases do not yet implement server ordering.
+
+`GLIO_QUERY` and `GLIO_SUBMIT_QUERY` execute their query and publish its
+result within the ioctl (`gl_query_request::GlQueryRequest`); there is no
+retained or parked query path between the kernel and host.
+
+The retained server-wait source model separates command custody from result
+custody. A queue owns the exact source `GlFenceLease`, destination execution and
+operation ticket; an accepted wait survives result cancellation or Forget.
+Same-native ordering uses the captured sync handle, while foreign-native
+ordering polls that source on later host turns without blocking peer streams.
+A fence lease also pins its actual native-retirement journal, so the sync is
+not deleted while a query or wait still owns it. Public kernel
+source-fd capture, scheduling and lifecycle activation remain required before
+this source model supports end-to-end EGL server waits.
+
+Variable shader/program queries use a context-owned copied-result transaction.
+The C facade requests one original log, source, active-variable record or
+attached-shader list through `QOP_OBJECT_CAPTURE` (0x34). BEGIN captures both
+metadata and the requested prefix; CHUNK copies those independent bytes and
+never re-reads an object that another shared context may have changed. RELEASE
+acknowledges disposal before C publishes any caller output. Unknown completion
+never replays the original query. Each context admits monotonic caller tokens;
+stale cancellation cannot dispose of a later capture. Public context retirement
+and canvas detachment revoke copied storage separately from native execution
+custody. The 64 MiB copied-storage budget is independent of the 64 KiB transport
+limit and fails with OUT_OF_MEMORY rather than silently truncating a query.
+This source implementation still requires rebuilt runtime validation.
+
+The host import returns success only after a live renderer accepts creation;
+the kernel publishes its context identity afterwards. Missing, lost or
+throwing renderers leave creation retryable and do not claim the KMS canvas.
+EGL exposes backend allocation failure as
+`EGL_NO_CONTEXT` and `EGL_BAD_ALLOC`. A Node host without a rendering
+backend follows the same failure path as a browser without a usable context.
+Each GL open description has a distinct kernel-issued session identity.
+Initialization distinguishes display roots from object sessions. A root
+returns a fresh generation identity; an object session must join a live
+same-process root using its descriptor and generation. Duplicated root
+descriptors retain authority until the last alias closes. Revocation or
+final close prevents new contexts, surfaces and positive binds, while
+already-current children retain submit/query/release/destruction paths.
+Descriptor reuse cannot revive an old generation. Roots have no command
+mapping or renderer and therefore send no renderer unbind on cleanup.
+An EGL native GBM device selects its exact DRM open file. Display roots
+still keep their GL state on separate render-node files, so independent
+EGL displays may reference aliases of the same native file without
+colliding. `GlInitInfo.display_fd` on a DISPLAY initialization selects a
+held DRM file, or -1 keeps that render file's own identity; OBJECTS still
+joins its display root. The kernel validates the selected file before
+publishing state and passes its stable identity to the host. It does not
+infer native display or master authority from the process ID.
+The GBM library resolves native handles through a live-device registry
+with monotonic identities. EGL display handles are cached by device
+identity, independent of recycled heap pointers. Immutable display
+records are atomically published for safe handle validation; each record
+selects its active generation under the context lock. The default display
+chooses a primary DRM file. Each initialized generation owns a CLOEXEC
+duplicate of its native file until final context/surface/sync retirement,
+including after public termination. Display metadata has process lifetime.
+KMS scanout advertises the same thirteen formats accepted by ADDFB2:
+XRGB8888, ARGB8888, XBGR8888, ABGR8888, RGB565, R8, GR88, the four
+2101010 orders, and ABGR/XBGR16161616F. Every presenter (a 2D canvas or a
+WebGL canvas) outputs 8 bits per channel, so the CRTC behaves like one
+connected to a monitor at 8 bpc: a 10-bit channel is shown as
+round(v * 255 / 1023) and a half float clamped to [0, 1] (NaN as 0) as
+round(f * 255). The reduction is defined once and applied identically on
+every presentation path, on the CPU for the 2D blit
+(`host/src/dri/scanout-format.ts`) and in the CRTC output stage's shader
+for every WebGL path (`host/src/webgl/kms-color-stage.ts`), because a
+blit or a readback would leave the rounding to the driver (and refuses
+float-to-fixed blits outright): the same framebuffer must look the same
+whichever presenter shows it. The gamma LUT is indexed by the reduced
+8-bit value, as an 8-bpc legacy LUT is. Framebuffer admission
+checks complete visible row extents against BO backing before retaining or
+publishing an FB. GPU views also remain within the native texture extent;
+valid padded RGB565 CPU views remain admitted. Nonzero-offset presentation
+and the complete layout/modifier model remain incomplete. CPU presenters validate
+visible row lengths and pitch before copying. The 2D presenter converts
+little-endian pixels to opaque RGBA; the WebGL presenter uploads each
+format to its own texture (RGBA8 with a shader channel swap, RGB565, R8,
+RG8). Pixel snapshots are copied
+under the kernel entry before detached presentation. The low-rate
+unflipped-write check compares the entire owned snapshot against the last
+upload instead of relying on a sparse hash that could miss one pixel.
+This does not complete flip admission/vblank ordering or all buffer views.
+
+The EGL library retains one heap record per display generation. Public
+lookups use that display's active generation; thread bindings retain their actual
+generation's descriptor, mapping and encoder after termination. A new
+initialization can therefore overlap old current resources. Successful
+replacement releases the old generation after backend acceptance; a failed
+bind preserves it. Images retain their importing generation so cleanup
+cannot close a reused numeric GEM handle on a newer description. Image
+lookup acquires a temporary reference before a GL sibling is installed,
+and termination revokes public image handles under the same reference lock.
+Public image tokens are monotonic, independent of heap addresses, so a
+recycled allocation cannot revive a deleted or prior-generation handle.
+Command buffers, native object maps, shadow state, queries and
+retirement are selected by process plus session. Process-only registry
+lookups refuse ambiguity. Closing or unmapping one session leaves sibling
+sessions intact, while process memory growth invalidates every cached view.
+KMS canvas ownership is retained until its last claiming session releases.
+GL context identities are also kernel-issued and returned by creation;
+foreign texture imports select the exact context. Cross-process inherited
+descriptions cannot operate another process's renderer or invalidate its
+command mapping; final cleanup retains the renderer's original process.
+Context creation can name a live source context in the same process
+and display generation. The kernel validates authority before backend
+entry; the host joins the new context to its source's object maps before
+acknowledgement. Source-session lookup preserves local bindings, errors, default textures and FBO/VAO containers.
+Cancelled creation removes only its unpublished member. Source destruction
+leaves surviving members and their shared storage usable. The C facade
+still rejects sharing until its own client object/reference layer can join
+that group safely; see the graphics compatibility ledger.
+The kernel owns each session's current thread identity. Bind requests name
+the context and both draw/read surfaces; zero surfaces bind surfaceless,
+while an all-zero request releases the caller's bindings. Submit, query and
+foreign-texture operations require that authoritative thread identity.
+Another thread cannot acquire a live binding. A replacement is acknowledged
+before displacing the caller's prior binding, and thread exit revokes it.
+The first accepted bind initializes viewport/scissor from the drawable,
+including zero dimensions for surfaceless; later binds preserve client state.
+Native Wayland window resizing updates an existing GPU target atomically
+without destroying its current EGL surface. Failed updates preserve the old
+target and attached size. This path currently requires an existing GPU
+window target on the same native renderer. Native Wayland buffers own
+independent render descriptors rather than borrowing a current context's
+fd. EGL transfers BO names into context/surface sessions through PRIME,
+closes export capabilities and temporary imported names after the operation,
+and preserves names already owned by images on the generation descriptor.
+Resize queries update only after accepted retargeting. Public surface
+queries report stored accepted dimensions and attributes; deleted handles
+remain invalid while current bindings retain storage. Native/source-browser
+checks cover multiple public contexts, independent surfaces and generation
+overlap. Share groups, the full lifecycle/error audit, normal guest-artifact
+and conformance validation remain pending.
+
+Surfaceless bindings use a context-owned native framebuffer with no
+attachments to represent the absent default framebuffer. It has no guest
+name, cannot accept guest attachments, and is retired with its context.
+Native completeness checks therefore reject clear/draw/copy/read commands;
+the status query exposes `GL_FRAMEBUFFER_UNDEFINED_OES`. The GLES extension
+list includes `GL_OES_surfaceless_context` for this host behavior. First-bind
+allocation failure preserves the prior drawable and reports failure to EGL.
+User framebuffer objects remain usable. Read/draw framebuffer state is
+retained independently through native context switches; deleting a bound
+user FBO restores the appropriate default target. Native readback errors
+are retained for glGetError and return no output bytes, so libc does not
+overwrite the caller's buffer with an unsuccessful reply. These source
+semantics still require guest CTS and combined-artifact validation.
+Native GL errors are drained into the outgoing session's error flags before
+renderer switching or invalidation. Error queries merge native and retained flags before
+consumption, so another session cannot consume them or repeat a duplicate.
+A failed drain preserves the outgoing flags for a later retry and does not
+prevent cleanup. Queue dispatch reports renderer exceptions as EIO and
+releases the consumed frame. Complete GL negative-API coverage remains open.
+
+Because native flags are sticky and owned by the selected session until a
+capture moves them, the host reads them (`getError`, a synchronous renderer
+round trip, a GPU-process IPC in Chromium) only where something depends on
+the answer. Flags are captured when ownership changes (a muxer switch or
+invalidation), when the session queries them, before native work that
+would otherwise absorb them into another owner (a pending repair or
+retirement, a fence poll, a storage lease's release), and before and after
+device operations. A submission or query entry with no pending repair or
+retirement captures nothing. A guest call keeps its own exact check only
+where host bookkeeping commits on native acceptance that the host cannot
+know in advance: object creation and deletion (names, fences, VAOs,
+framebuffers), shader compilation, attachment and program link/use,
+framebuffer binding with its selector rollback, blend factors and depth
+range (whose WebGL-specific refusals the host does not pre-validate), image
+and storage commands, and attribute arrays at or past the renderer's limit.
+A capability toggle on one of ES 2.0's nine capabilities, and an attribute
+array below the limit already read from the renderer, cannot be refused, so
+they commit their shadow with no check. Host device operations built from
+state they just read (KMS blit and readback) check once per dependency
+group: the selectors before the blit or readback that reads and writes
+through them, the blit and alpha mask before the clear that relies on the
+mask; their inverse is one batched group whose single check still turns a
+refusal by a live renderer into a `NativeGlFault`. A flag therefore reaches
+the guest exactly once, possibly in a different order relative to other
+pending flags than a per-call drain gave; ES 2.0 section 2.5 leaves that
+order to the implementation. A renderer whose flags never clear still fails
+loudly at the next capture, and context loss is still detected at every
+entry (`renderer-loss.ts`).
+
+Framebuffer name deletion separates reversible selector changes from
+irreversible native retirement. It reserves an empty native cleanup ticket
+before unbinding, commits the logical name/attachment removal after the
+selectors accept, then retires the native framebuffer through that ticket.
+A live renderer's refusal is fatal and leaves explicit pending ownership;
+it cannot be predicted as a successful deletion followed by a context reset
+that loses the native handle. Failed selectors retain their native inverses
+and keep the public name. This uses the existing retirement protocol on
+Node and browser, with no new wire field or version.
+
+Guest execution now uses host GLES validation as the acceptance authority
+(`webgl/native-batch.ts`). Each submitted frame, result-bearing query and
+present runs in one synchronous native batch, including muxer replay and
+CPU-image preparation/publication. Checked calls on that guest's error owner
+execute without native `getError`; guest-owned inverses use the same policy.
+Native flags are sampled at batch completion before another logical context
+can acquire the shared renderer. A clean submitted batch takes one error
+sample. A `glGetError` query that only reads host-owned flags issues no
+native sample; muxer replay or utility work on that path still marks native
+execution and receives its boundary sample.
+Fence creation, status queries and same-renderer server waits share this
+batch policy too; retained fence leases borrow the requesting error owner
+only for that synchronous execution, without storing a guest binding. Fence
+creation/status errors reset that binding before a reply or new fence is
+published. Export/release paths with no native work need no sample, and
+retained sync cleanup remains available after the guest context resets.
+Off-batch or foreign-context polling keeps exact private checks and preserves
+the previously selected guest's flags separately.
+Private allocation and retirement owners still use exact checks where native
+success is required to publish or delete a handle. If such a check discovers
+an error within a guest batch, it routes the error to that batch's reset
+policy instead of swallowing it in a private error queue. Private buffer
+transfers also retain exact checks while a guest batch is active: allocation,
+selector changes, chunk reads/writes and restoration must succeed before a
+shared or derived view becomes valid. An early logical reset unwinds nested
+native changes and retires unpublished buffers before another context can
+acquire the renderer. Refused restoration on a live renderer remains fatal;
+physical renderer loss drops the obsolete native state. These checks do not
+change guest-command acceptance or consume previously recorded guest flags.
+Private ARRAY savepoints and widened/padded index draws also check their
+selector finalizers before discarding the inverse. Guest draw acceptance
+remains predicted. A private restoration cannot claim completion merely
+because the active guest owns the same error queue; if its final sample
+were deferred, the batch could reset after losing the inverse needed to
+restore shared native state. These checks run on those private paths;
+direct index draws do not acquire a new restoration check.
+Private image allocation and preservation copies also require native success
+before a sibling view is published. Refreshing an image view leaves its sync
+count stale until the private copy succeeds, so a healthy peer cannot skip a
+needed refresh after the submitter resets. Possible writes remain counted
+through reset unwinding for exported siblings. Framebuffer attachment and
+sampling must resolve coherent contents for the accepted shared generation.
+
+An unpredicted native error resets the guilty logical binding, emits a
+`gl-context-reset` host diagnostic naming its process, session, batch and
+entry, and returns `ENODEV`. Later work on that binding executes nothing;
+unrelated logical contexts keep their renderer and objects. The guest's
+robustness handling records that context's reset. A failure-only checked
+`QOP_CONTEXT_RESET_SCOPE` receipt distinguishes a logical reset from physical
+renderer loss before libc invalidates any shared peer. Only a known physical
+loss propagates to the EGL share group; a logical reset leaves its healthy
+peers and shared objects usable. An unavailable or malformed scope receipt
+prints a diagnostic and retains the reset locally; peers learn a physical
+loss from their own device replies. Reset/error getters remain local after
+that observation. Native `OUT_OF_MEMORY` uses the logical reset path:
+WebGL's asynchronous allocation failure is an approved platform boundary,
+rather than a late API error attributed to a later command. Native flags
+never enter the guest's API-error queue on these paths. Host validation and
+the guest's client-error trailer own those flags.
+
+The native-divergence audit (`webgl/native-audit.ts`) remains opt-in through
+`KernelConfig.glAudit`. It instruments every native method and compares the
+observed error with the host prediction, naming the native call, kernel
+import, process, session, batch and guest operation. The gap inventory in
+`webgl/native-predictions.ts` identifies rules needing additional coverage.
+`"record"` collects per-call findings; `"fatal"` latches a `NativeGlFault`
+at the first divergence. A validation divergence under either audit mode is fatal, so the production
+reset cannot hide it during audit validation. Native OOM and actual context
+loss remain reset boundaries in the audit too. The audit
+adds a native round trip per call and is disabled by default. Node has no
+WebGL renderer and keeps its documented loud initialization failure.
+
+The first audit of dEQP-GLES2, dEQP-EGL and the compositor sessions on
+Chromium found every native refusal at a site the gap table already named,
+all in dEQP's negative API cases, plus one host defect: a texture view of a
+renderbuffer EGLImage was allocated with RGBA/UNSIGNED_BYTE whatever the
+renderbuffer's format, which WebGL 2 refuses for RGB565. The host now
+evaluates those rules itself (`webgl/es2-validation.ts`) and records the
+GLES 2.0 error before any native call: TexParameter values (table 3.10),
+TexImage2D and CopyTexImage2D sizes and border, sub-image bounds of a level
+the host recorded, RenderbufferStorage's target, size and binding rules,
+AttachShader's one shader per type, BindAttribLocation's index and `gl_`
+prefix, and attribute array indices. Framebuffer completeness for draws,
+clears, reads and copies combines the ES 2.0 clauses WebGL 2 does not apply
+with the renderer's own `checkFramebufferStatus`, asked once per framebuffer
+whenever its inputs change (`image-sizes.ts`), so an incomplete framebuffer
+is refused before the call rather than by `getError` after it. Sibling
+views take the transfer pair WebGL 2 requires for their sized format.
+The host also predicts rules real applications reach on hot paths, so the
+renderer is not asked about them either: CreateShader types, UseProgram of
+a program whose link the host saw fail, a texture bound to a target other
+than the one recorded at its first bind, sampler uniform values outside the
+texture units (WebGL's INVALID_VALUE, which the guest has always seen
+here), BufferData usages, and WebGL's rule that client pixel data must
+cover what a TexImage2D or TexSubImage2D reads at the current unpack
+alignment. What remains left to the renderer is listed with its rule in
+`webgl/native-predictions.ts`. Node has
+no WebGL renderer, so there it has nothing to instrument. Running suites
+with it is described in
+[graphics conformance testing](graphics/conformance-testing.md#native-divergence-audit).
+
+Translated sampler-array lookups use private dispatch functions with
+constant native indices (`webgl/sampler-arrays.ts`), because ESSL 1.00
+accepts loop-indexed sampler arrays while ESSL 3.00 requires constant integral
+indices. Dispatch preserves one evaluation of the coordinates and index,
+selects one lookup, carries the c = 0.5 flag, and preserves guest `out`/`inout`
+parameters. Guest sampler-array parameters are flattened into scalar sampler
+parameters too. A standalone WebGL page reproduces a Firefox 153/155 link
+crash when array-parameter elements are forwarded to another function;
+scalar parameters avoid it (registry
+`FIREFOX-SAMPLER-ARRAY-DISPATCH-LINK-CRASH`). Shaders without an indexed sampler
+lookup get no dispatch helper. This is shader work at compile time and adds
+no host draw-time branch.
+
+The guest side of the same contract keeps `glGetError` off the transport
+when the answer is already known. Applications that check every call (a
+debug GL wrapper is `glGetError(); call; glGetError()`) otherwise pay a
+synchronous kernel-worker request for each check, most of them with
+nothing queued since the previous answer. `glGetError` sends the
+`QOP_GET_ERROR` retained-drain form (`shared::gl::error_drain_receipt`): queued commands
+ride as the compound submit prefix, the encoder's unacknowledged client
+flags ride in the request mask, and the renderer captures native flags and
+moves every recorded flag, oldest first, into a checked reply that also
+says whether any flag was retained. libGLESv2 holds the moved flags in the
+context encoder beside its own client flags and returns one per call. When
+nothing was retained, only proven infallible scalar setters have been queued
+and no graphics-device request has been made since (libEGL counts every request
+from both libraries, process-wide; a fork child's count is advanced by a
+`pthread_atfork` handler), no command can have recorded a new flag, so
+`glGetError` answers from the guest with no request. The first B1 increment
+tracks the end of that exact command prefix for `glClearColor`,
+`glBlendColor`, `glClearDepthf`, `glClearStencil`, `glColorMask`,
+`glDepthMask`, `glStencilMask`, `glPolygonOffset`, `glDepthRangef` and
+`glSampleCoverage`. These scalar setters cannot raise GLES API errors;
+their original records still reach the host for independent validation and
+execution. An unknown command leaves the proven prefix behind and forces
+the next error drain. Automatic buffer submission also invalidates the
+request epoch, even when the command cursor wraps to the same address.
+Draws and object-dependent commands do not extend this exact prefix.
+Ordinary requests, including a state query, make-current, swap, fence
+operation or another thread's work, void that knowledge, and the next
+`glGetError` drains again. This relies on the host recording a flag only into the context
+whose request produced it, as described above. Reset reporting is
+consulted before any local answer and is still learned from the next
+request's `ENODEV`. A malformed or failed drain reply is reported as one
+`GL_INVALID_OPERATION` and never establishes local knowledge. Each context
+reserves one fixed receipt before native execution. The new 12-byte request
+adds a wrapping transaction identity; the 52-byte reply seals its status and
+identity before copying out the original count/retained/error-list payload.
+The old empty/4-byte pop and 8-byte drain forms keep their contracts.
+
+On a lost or malformed reply, C retains that transaction and its client-mask
+custody. The next `glGetError` first uses read-only `QOP_ERROR_DRAIN_RECEIPT`
+to recover the exact completed transfer or prove nonentry. It never retries
+an entered drain. Recovery neither selects a native context, captures/drains
+errors, interrupts an upload nor synchronizes buffers; ordinary current-thread
+and context ownership still apply. After recovery a fresh drain observes new
+queued work before local knowledge can resume. The original failed call has
+already returned `INVALID_OPERATION`, so recovery consumes that earlier
+coalesced flag once while preserving other flags and a later repetition.
+Only the successor transaction may enter. Serial context ownership and one
+outstanding call make unsigned 32-bit wrap unambiguous; no exhaustion boundary
+is added. Unexpected drain bookkeeping faults retain indeterminate custody
+and report a fatal attributed host fault. Acknowledged backend retirement clears its numeric receipt. Normal successful checks retain one device request;
+additional read-only recovery occurs only on failure.
+
+The scalar validator also covers viewport/scissor dimensions, capabilities,
+depth/face/line arguments, blend factors/equations, stencil arguments,
+attribute enable/disable, active texture and pixel-store alignment. Their
+original records, including rejected arguments, still reach the independent
+host validator. Locally predicted flags live beside held flags in the guest;
+`OP_ERROR_OBSERVED` records their pending mask and the one flag already
+returned by `glGetError`. The host consumes that flag at this exact stream
+position, preserving unrelated flags and allowing a later command to record
+the same value again. It performs no native GL operation. The fatal audit
+compares the pending mask before consumption and rejects a divergence with
+process, context, batch and operation identity. Client-only guards remain a
+separate error source and cannot mask an incorrect command prediction.
+Reserving an observation can submit a full buffer; the guest rechecks the
+epoch before consuming any flag and uses the ordinary drain if it changed.
+A fully checked synchronous mutation receipt can retain an existing exact
+proof. The guest snapshots its current encoder, command-buffer base and
+request count before the query. It restores knowledge only for an accepted
+mutation in the same context, with exactly one device request, an emptied
+command buffer, no reset and no pending client-only trailer. Ordinary query
+success, an unknown prefix, extra I/O and rejected or malformed receipts
+provide no such proof. Binds still execute synchronously. An unreturned
+predicted flag may remain on the host after acceptance; even with an empty
+buffer, a local `glGetError` must queue its ordered observation before
+consuming that flag. Later I/O revokes the proof through the normal epoch
+check.
+
+Validated array-buffer storage definitions can also extend an existing exact
+error proof. Their binding must have a separate acceptance proof: a lost
+mutation reply can change the host binding without publishing its C mirror,
+and draining error flags cannot recover that binding. Failed transport,
+failed submission and indeterminate mutation replies revoke binding
+knowledge. Until an acknowledged array bind restores it, `glBufferData`
+checks actual binding presence through the existing buffer-parameter query
+and leaves error observation on the ordinary drain path. It does not infer
+an object identity from that query. Healthy acknowledged bindings need no
+extra query. Element-buffer definitions retain the ordinary path because
+queued vertex-array selection is not yet mirrored exactly.
+
+Large `glBufferData` calls define storage and fill it with the existing
+bounded subdata records. The driver preserves its exact error proof
+across that fill only for a known array binding and an uninterrupted
+prefix: each chunk is in range of the immediately preceding definition.
+The normal request epoch and cursor checks revoke that proof if reserve
+submits mid-call or foreign device I/O intervenes. Standalone
+`glBufferSubData`, unknown bindings and element-buffer definitions
+retain their normal error observation. No storage-size cache or extra
+per-draw/per-frame owner scan is introduced.
+
+The large path emits its definition directly and stops if reservation
+fails. A recursive void definition used to return after a refused
+prefix, allowing the outer call to fill unrelated old storage. After a
+lost accepted bind reply, the normal checked binding-presence query
+remains sufficient for the complete large definition and fill; a stale C
+name cannot reject a buffer that the host actually bound. Such unknown
+bindings still do not establish local error knowledge. Native controls
+verify complete bytes, held errors, standalone fallback, rollover
+revocation, refused-prefix stop and actual binding recovery.
+
+Admitted program journals also support exact scalar, vector and matrix
+uniform error prediction. Each cold journal owns32 numeric signature cells keyed by
+its current generation token and dense uniform location. Token zero
+identifies the executable installed at admission; successful same-name
+selections still update the token, rejected selections keep their
+predecessor, and closure clears the cache. Public names cannot prove a
+signature because a peer relink leaves this context's older executable
+installed.
+
+Small inline client-array draws can also retain the error proof when all
+enabled attributes have known client definitions and packed source spans,
+the default VAO/framebuffer have never been displaced and EGL has a live draw
+surface. A cold bounded scan of the owned executable's uniform signatures
+proves that every active sampler has the same guest type (or that there are
+none); numeric per-token cells, with a last-cell hint, retain that immutable
+fact until journal closure. It does not infer a signature from a mutable public
+program name. Original draw records still
+reach the independent host validator and error audit. Mixed client/VBO rows,
+mixed sampler types, unresolved metadata and framebuffer/VAO uncertainty retain
+the existing error observation. Buffer-backed draw/storage authority remains
+separate required B1 work; this selected proof does not complete the stage.
+No additional scan runs when the draw has no inline client arrays.
+
+Vertex-pointer setters reserve their complete command record before changing
+C layout or buffer-reference ownership. A refused rollover prefix leaves the
+old size, type, normalization and pointer observable through getters; it
+cannot publish a new client layout whose command was never recorded.
+
+Optional journal action8 reads the owned immutable pin's uniform type,
+remaining array elements and already-known native-location state. It
+requires own-current-thread/context/journal authority, cannot run
+through the lifecycle barrier, leaves sealed mutation receipts intact
+and neither selects the queried program nor drains errors, interrupts
+uploads, resolves deferred long names or synchronizes buffers. A cold C
+miss publishes metadata and submits only the caller's prefix. Small
+scalar, vector and matrix updates retain the exact error proof for type,
+boolean conversion, count and native-location presence checks while their
+original records reach the independent host oracle. Sampler integer setters
+check only the accepted array prefix, ignoring excessive tails. They use an
+already learned immutable texture-unit limit, or accept only units0–7 under
+the ES2 guaranteed minimum; other values keep host observation until the
+existing explicit active-texture path learns the actual limit. Ordinary
+setters add no limit query.
+
+Optional action9 uses the same request and reply lengths to add the guest type
+in reply word9. Action8 retains its exact layout, including zero in word9.
+The guest type comes from the owned executable's existing translation metadata:
+ordinary and external2D samplers have the same native setter type but different
+guest types, while translated cubes have a different native type. Draw proof
+requests action9, upgrades an existing numeric signature cell in place and
+refuses unknown or mixed guest kinds. Same-kind sampler arrays are permitted;
+same-kind samplers cannot conflict solely because they share a texture unit.
+Ordinary uniform
+setters keep action8 and add no guest-type query. Both queries preserve the
+same current-thread/context/journal authority and immutable-generation lifetime.
+This cache is not B4's public program interface.
+
+Inactive location-1 updates use known logical executable presence without
+reading data. Unresolved positive-count
+locations, ordinary/uncertain state and large uniform uploads keep
+ordinary observation. Journals now admit ordinary applications at their
+first eligible program selection. A failed standalone numeric getter revokes
+binding/error observation without discarding the independently owned program
+namespace: it cannot create, delete, relink or select a program. In particular,
+GLES3 version probes rejected by the GLES2 surface do not permanently disable
+local program selection. Compound submissions with uncertain mutating prefixes
+and ENODEV resets still revoke program knowledge. The failed getter preserves
+its GL error and leaves caller output untouched. This remains partial B1 and
+does not finish B4's once-per-link interface cache.
+
+Ordinary vertex-layout updates can reuse an existing host attribute slot
+inside an authoritative guest batch. Aligned BYTE/UNSIGNED_BYTE/SHORT/
+UNSIGNED_SHORT/FLOAT layouts with stride at most 255 need neither a shadow
+map clone nor a native-retirement reservation. First installations, converted
+layouts and private exact owners keep the transactional path. The guest
+extends its error proof only for a known array binding, a known existing
+slot and a context that has never selected a nondefault VAO. Attribute
+creation remains ordered before use. Indeterminate submissions or mutations
+revoke slot knowledge separately from error flags; acknowledging an array
+bind does not restore those slots. Wider encoded offsets remain outside this
+proof. Client arrays retain their usual draw-time staging.
+
+Program selection retains its ordinary submission/error path. A successful
+link-status observation alone cannot prove future program namespace or
+executable ownership. A new sharing context on another pthread can delete or
+relink a program while its selection is still queued. Guest validation must
+retain logical current and pending-version references before making that
+selection local; disabling a cache after sharing begins cannot repair work
+already accepted. The normal program-sharing fixture keeps the original
+context current, deletes its program through a newly created peer, then
+checks errors and rendered pixels in the original context.
+
+This is still partial B1; the remaining draw/object validation, later driver
+stages and desktop acceptance measurements are not established by these
+scalar checks.
+Host object groups own shareable name maps, shader/program metadata and
+imported textures. Normal EGL shared-context creation joins the requested
+source group on its renderer. Context state, errors, VAOs and FBO containers
+stay local. Group resources survive member retirement until the last owner
+ends; pending program deletion and retained link executables consider
+every member.
+Deleted texture/renderbuffer names now retain their native objects while
+another context binding or FBO attachment still refers to them. Deletion
+unbinds only the caller and detaches only its bound FBO attachments;
+unbound FBOs retain storage. Reusing a name creates a distinct object, while
+surviving bindings still query their original name. Packed depth/stencil
+attachments retain each point independently. Native retirement follows the
+last reference; BO-owned textures retain their separate canonical owner.
+Deleted buffer names likewise retain native objects referenced by other
+contexts or unbound VAOs. Array bindings stay context-local; element bindings
+and attribute definitions belong to each VAO. Caller deletion clears only its
+active VAO references, using the legal native null-buffer attribute definition
+to clear references without allocating scratch storage or deleting shared
+storage. Logical offsets and strides remain intact. Retirement scans every group
+member and container. The C encoder mirrors VAO ownership, reserves buffer
+names and distinguishes reused-name generations; failed client staging drops
+temporary names and suppresses the draw. Logical buffer stores track size,
+usage and one authoritative native view; separate stable vertex/index views
+synchronize before binding, partial updates and draws. Transfers use bounded
+independent 64 KiB readback chunks, preserve native copy bindings and avoid a
+full CPU mirror. Queries and retirement resolve each view to the logical
+identity, including old references after name reuse. Failed synchronization
+keeps the view invalid and suppresses drawing until a successful retry.
+Fixed-point and wide-stride attributes use stable packed derived views.
+Raw source updates invalidate them; conversion uses bounded independent
+source/output chunks and preserves native copy bindings. Logical VAOs retain
+GLES formats, strides and offsets while native pointers use packed data.
+Disabled/unbound attributes retain views; replacement and container teardown
+release unused views. Small positive nonindexed client-array draws on the
+default VAO use one owned `OP_DRAW_CLIENT_ARRAYS` record (0x0506). Its
+16-byte header and sorted 20-byte attribute descriptors carry only packed
+referenced elements, with a total payload at most 65535 bytes and at most
+16 attributes. The encoder validates every source layout and overflow before
+reservation or source reads. No public buffer names or logical ARRAY bindings
+change. The host validates the whole record before effects, copies bounded
+independent upload bytes, converts FIXED values and reserves retirement
+receipts before acquiring private native buffers. Checked pointer inverses
+restore the exact prior null definitions and ARRAY selector. Failed inverses
+fence subsequent work and retain backing until repair; cleanup retries never
+replay a submitted draw. Mixed public VBO attributes retain their normal
+storage preparation. Indexed, larger, zero-count and named-VAO draws retain
+the existing path. Normal guest/desktop acceptance of this new record is
+pending; isolated C and native-browser evidence is in the compatibility ledger.
+Client staging likewise packs only referenced elements,
+avoiding unreadable prefixes, stride gaps and sparse-index holes, with bounded
+scratch/masks and signed size checks. Indexed draws widen byte/short values into private native index buffers,
+using bounded chunks and one draw to preserve complete primitive topology.
+This keeps GLES2 maximum indices from becoming WebGL restart markers.
+Native element/copy bindings are restored and private handles deleted on
+all exits. Core draw enums are checked before client reads. Bound index
+buffers can also drive client attributes: a checked synchronous query reads
+the authoritative index storage and returns its maximum and an 8192-byte
+presence bitset. The encoder stages only referenced client vertices. New
+operation-table v3 queries use a status/payload/completion envelope; GL
+failures remain owned by the host error flags, and malformed/incomplete
+replies preserve caller outputs. Existing operation layouts remain valid;
+the global ABI stays 55. Buffer queries read logical size/usage rather than
+stale native views. Vertex queries preserve original client pointers,
+formats and strides despite private draw staging. Object and enable
+predicates use the appropriate logical namespace and context state.
+Operation-table v4 adds core attribute/source/attached-shader and image
+parameter queries plus program validation. Original source bytes belong to
+the shared shader object; attachment queries retain old names through
+namespace reuse. String/list replies use bounded chunks, with private C
+accumulation before caller outputs change. EGLImage attachment queries
+translate matching native storage back to its public sibling type/name.
+Each GLES context also owns separate unnamed 2D and cube textures. Private
+native stand-ins materialize on storage/parameter use and bind to every
+unit whose logical name is zero, including unselected units. Muxer replay,
+named-object deletion and explicit zero binding restore those stand-ins;
+queries still return name zero. They do not enter shared name maps and
+retire with their individual context. Failed allocation/binding rolls back
+partial installation and suppresses the dependent texture operation.
+Operation-table v5 removes the single-record shader source upload limit.
+Large source calls concatenate into bounded acknowledged chunks and commit
+only a complete upload. Pending bytes belong to one context; replacement,
+abort, shader deletion and context teardown retire that ownership. Source
+bytes belong to the shared shader only after native installation succeeds.
+Failed submissions are observable and stop dependent queries/uploads.
+All 142 GLES2 core symbols are defined and resolved. Full conformance,
+complete query/negative/limit coverage, device-failure propagation, image sibling
+sampler identity, kernel display-generation authority and C group routing
+remain open.
+Shader/program attachment records retain deleted shaders and current
+programs until their last logical reference releases. Native program deletion
+is deferred while the program is current in its owner, allowing muxer replay
+after another owner temporarily uses the shared WebGL context. Rejected
+program switches and attachments preserve the prior ownership state and keep
+the driver's error observable. Destroying a context unbinds its physically
+current program before deleting objects, without unbinding another owner.
+The logical current program name is distinct from its installed native
+executable. Relinking a current program uses a separate native link target:
+failure updates link status/logs while keeping the installed executable;
+success installs the replacement, which keeps the previous uniform
+numbering when its active uniforms are identical. Shader
+attachments and explicit attribute bindings seed replacement targets. Native
+shader deletion is deferred while these logical attachments retain it.
+Context teardown releases both the latest link target and any older installed
+executable.
+Foreign BO uploads save the physical context's alignment and unpack skips,
+neutralize them for the upload, and restore them even on failure. A failed
+new upload does not publish a texture name. Node
+hosts without WebGL2 cannot render these sessions; no software simulation
+stands in for the native LÖVE renderer.
+
+Operation-table v11 adds checked implicit-bound image target/state queries.
+They address the retained logical object rather than resolving its public
+number again after peer deletion/reuse. A shared per-object image-association
+revision advances on accepted import/orphaning, remains unchanged after
+definite replacement failure and is removed at final native collection.
+Unsigned revision exhaustion fails before publication. The v10 explicit-name
+queries keep their original request/reply layouts. C imports and orphan-state
+reads use the implicit-bound queries. Shared retained C records own confirmed
+image/source/revision state; bindings and containers retain those records
+instead of separate image/query mirrors. Publication accepts newer revisions
+and discards stale candidates. Older owned-state replies cannot clear a
+newer import or authorize dependent texture rows. Standard C name-based
+transactions now serialize lookup through publication across peers. Raw WPK
+publication uses the same group scope. Its retained group also reserves one
+pending unpublished texture name before native allocation can occur. Rejected
+or unknown candidate deletion keeps that slot; subsequent name transactions
+and object-existence queries must reconcile it before proceeding. No new raw
+allocation or ordinary realization can reuse the name while cleanup is pending.
+Deletion is safely repeatable here because the candidate was never published
+and group dispatch prevents reuse; general opaque mutations are not retried.
+The slot survives submitting-encoder retirement, and final acknowledged native
+group teardown owns remaining candidate destruction. General failure
+reconciliation and full error validation remain open.
+Indeterminate import candidates already belong to the group: submitting
+encoder retirement cannot release backing a peer might retain. Final group
+retirement releases these candidates outside the metadata mutex.
+
+Operation-table v12 adds checked image attachment/deletion and allocation.
+C container and namespace references publish only after accepted native
+mutation. Uncertain attachments pin the candidate object in the shared
+group's quarantine, preserving the old C attachment until reconciliation or
+retirement. Confirmed backing follows the retained object itself. Texture
+allocation is acknowledged before C emits pixel rows, so a failed allocation
+cannot overwrite existing storage through later rows.
+Queued/checked paths share host ownership transactions and storage dispatch.
+Metadata allocation precedes native effects; definite deletion failure restores
+attempted active attachments and bindings. FBO deletion preserves separate
+read/draw defaults. General transport and context-loss recovery remain incomplete.
+
+Operation-table v13 adds an exact checked framebuffer-bind query. C updates
+its attachment-container selection only after native acceptance. Host queued
+and checked binds share candidate realization, namespace staging and rollback,
+including independent EGL read/draw defaults. Indeterminate completion still
+needs general native/client reconciliation before full sharing is supported.
+
+Operation-table v14 adds a checked buffer-bind query (target/name, eight-byte
+input, 12-byte acceptance reply). C changes its ARRAY/ELEMENT object record,
+name and serial only after acceptance, preserving pointer interpretation on
+definite rejection. Queued and checked host binds share native realization,
+view synchronization and rollback. Namespace/store/view metadata is reserved
+before binding; failed candidates and their metadata are removed and prior
+native selection restored. Standard name transactions use group dispatch
+serialization. Indeterminate completion still requires general reconciliation.
+
+Operation-table v15 adds checked single-name buffer deletion (four-byte
+input, 12-byte acceptance reply). C pins the selected record through native
+acceptance before releasing namespace, active ARRAY/ELEMENT and active-VAO
+attribute references. Host queued/batched and checked deletion share staged
+namespace/retired/attribute metadata. Native clearing uses a temporary buffer,
+then checks individual attribute, ARRAY and ELEMENT changes. A definite
+failure restores attempted steps in reverse, including original converted
+vertex views and the separate native index view. Metadata publishes after
+all native changes accept; final storage collection follows logical retirement.
+Inactive containers, other contexts and saved client-array identities keep
+retired storage. Failed native restoration now retains typed inverse calls for
+buffer deletion, image deletion and framebuffer selection/deletion. The repair
+record is reserved before mutation and belongs to the physical native context,
+so neither the same logical context nor another group can run over dirty state.
+Recovery replays all attempted inverses, including the rejected step. Selector
+failure suppresses dependent calls; independent restorations are still attempted.
+Only native handles, scalars, error flags and context-local shadow lifetime enter
+the journal. Callbacks and guest bindings are excluded. Queries preserve output
+when restoration remains blocked, command batches stop before dependent records,
+and muxer switching repairs before its cached-owner shortcut. Surface/current/
+GPU allocation and raw BO revocation also respect pending repairs. Image
+import/orphan/retarget utility work and buffer binding/copy-view synchronization
+use the same journal. Nested plans restore copy selectors before the outer
+binding can complete. Image retargeting stages each affected peer container and
+the selected native bindings, restoring utility selectors on success or failure.
+Its shared inverse survives submitter retirement; retiring a native container
+prunes that target instead of reviving it. Context-local plans retire with their
+owner. Neither path destroys shared peer objects.
+
+Once a change is known to be rejected, its pending native inverse is exact
+host recovery even if it shares the active guest batch's error owner.
+Prediction cannot establish that restoration completed. A live renderer
+refusing that recovery remains fatal; real renderer loss drops obsolete
+native state. This scope runs on pending recovery, while ordinary successful
+guest acceptance keeps its batch prediction and native sampling policy.
+
+Native candidate and retired-view ownership is reserved before allocation or
+publication. Cleanup receipts retain handles across failed deletion, clear each
+accepted delete independently and retry the remainder without repeating accepted
+calls. Image destruction retains its receipt until collection completes. Pending
+cleanup gates native work and delays canonical GPU BO retirement. Native cleanup
+keeps the retired error owner; a reused session receives a fresh error array.
+These native inverse and cleanup records retain no full guest binding or
+address space. Vertex pointer installation stages its attribute map, converted
+view maps and view field before native effects. Both normal and converted formats
+retain the prior native pointer and ARRAY selection through rejection. Restoring
+an initially unbound attribute allocates an owned private buffer only if inverse
+repair needs one, then retires it after restoration. Native GLES2 format/size/
+index/stride preflight uses the actual attribute limit.
+
+Private client-array END records retain a native completion ticket. Native repair
+sets the ticket; query, decoder and muxer admission publish the saved ARRAY
+identity and release the capture pin before using or replaying state. Reservation
+failure preserves the end request, and failed decoded batches request restoration
+for an active capture. Neither path requires another private END record. Local
+retirement cancels the ticket without publishing into a reused context. Tickets
+contain only native identity/scalar completion, with no guest-binding callback.
+
+Promoted-index and deletion temporaries use reserved ownership and retained
+selectors. Recovery never repeats the already accepted draw. Converted cache
+retirement and final buffer collection share cleanup dependencies, preventing
+duplicate accepted deletes. Reusing a layout after completed retirement creates
+a new native view rather than reviving the old handle.
+
+Raw CPU uploads and GPU carrier initialization also reserve native ownership
+before creating their texture. Namespace or native failure leaves cleanup owned
+until deletion accepts. CPU uploads journal selection of unit zero before
+querying its binding, then reserve a nested texture/unpack finalizer before
+upload effects. GPU initialization retains its actual active-unit binding.
+Failed utility restoration fences queries and subsequent uploads; repair and
+candidate cleanup survive retirement of the submitting context. Pixel-store
+inverses contain only scalar state, with no upload bytes or guest address space.
+Accepted uploads are not replayed by native repair. CPU image coherence, other
+resources and the full staging/error audit remain open. Indeterminate transport,
+context loss/recreation and general failed resource deletion remain open.
+
+Raw BO revocation stages retired-name and peer-container metadata before native
+detachment. It captures actual unit bindings in a separate retained utility
+transaction, completing active-unit restoration before attachment/binding
+mutations. A shared mutation plan snapshots native image attachment identities,
+sampling views and separate draw/read selectors. Failed detach or utility
+finalization retains every attempted inverse and fences dependent work before
+logical retirement commits. Repair survives submitting-context and final-member
+retirement; native container retirement prunes dead targets. BO canonical
+storage remains owned until shared repairs and native view cleanup complete.
+These records contain native handles/scalars rather than callbacks, logical
+bindings or guest memory.
+
+Public `eglCreateContext` sharing validates a live source handle in the active
+display generation, joins its retained C object owner, and sends the source
+backend identity through the existing ABI-58 creation request. Native failure
+unwinds the unpublished encoder/session without disturbing the source. Source
+retirement does not retire objects retained by peers. Standard name-based C
+operations hold a separate group dispatch mutex across lookup, checked native
+mutation and client publication. Scoped cleanup releases it on every return;
+cancellation is disabled during the transaction and the caller's state restored
+after unlocking. Metadata reservation remains independent, allowing final image
+cleanup to reenter the allocator without holding its mutex. This establishes
+ordinary shared creation and tested name ordering, not complete sharing
+conformance: indeterminate transport, multiple native restoration failures and
+worker/process crash recovery still need their full audit and normal guest
+lifecycle validation.
+
+Raw WPK BO texture publication holds the C group dispatch scope across the
+checked command flush, native candidate allocation and C namespace adoption.
+Native allocation skips realized names; C rejects candidates that collide with
+reserved or ordinary names, deletes only the unpublished candidate through the
+existing checked image-delete query and retries. A rejected flush cannot publish
+a raw name. The private cross-archive guard changes no device/wire layout.
+
+GPU raw imports own distinct logical texture views of private canonical BO
+pixels. Parameters and respecification belong to the logical object. Explicit
+refresh can reimport canonical pixels into the same live object; delete and
+reimport creates a new identity, preserving peers' retained deleted views.
+CPU raw imports still upload snapshots; full CPU canonical coherence is open.
+
+BO ownership tracks every raw view by object identity, including deleted names
+retained by peer bindings or containers. BO retirement clears those references
+without deleting an unrelated replacement using the same public number. Native
+detachment and utility state restoration precede logical publication. Definite
+failure keeps a cleanup journal and canonical GPU storage for retry, including
+after the last member retires. Journal owners hold only shared object metadata,
+native context and error state, never guest memory authority. Dependent submit,
+query, present and raw-bind operations retry pending retirement and reject an
+affected group while its raw views remain. Invalid query destinations and
+malformed command spans are rejected before cleanup is attempted. Native view
+and canonical deletion failures remain reachable for retry. This does not
+establish general recovery after repeated rollback failure or context loss.
 
 The user-space libraries are sysroot libraries, not kernel build outputs:
-`scripts/build-musl.sh` installs the headers, installs the Rust driver as
-`libEGL.a` and `libGLESv2.a` (wasm32 only), and, through
-`scripts/build-dri-stubs.sh`, resolves the `libdrm` package into
-`sysroot/lib/libdrm.a` and builds `libgbm.a` from `libc/glue/`, plus
-matching pkg-config files. `libdrm` is upstream 2.4.120, KMS subset only —
-the kernel implements enough of the `DRM_IOCTL_MODE_*` surface for
-unmodified upstream sources to drive it. Packages that depend on these APIs
-link through `wasm32posix-pkg-config` and declare their resulting program
-artifacts as packages. The `modeset` demo is one such package: its VFS image
-installs `/usr/bin/modeset`, and `/etc/kandelo/demo.json` selects the KMS
-surface and the `init.shellCommand` that starts it. The browser loader stays
-generic; it does not special-case `modeset.wasm`.
+`scripts/build-musl.sh` installs the headers, resolves the `libdrm` package
+into `sysroot/lib/libdrm.a`, and builds `libgbm.a`, `libEGL.a`, and
+`libGLESv2.a` from `libc/glue/`, plus matching pkg-config files. `libdrm` is
+upstream 2.4.120, KMS subset only — the kernel implements enough of the
+`DRM_IOCTL_MODE_*` surface for unmodified upstream sources to drive it.
+Packages that depend on these APIs link through `wasm32posix-pkg-config` and
+declare their resulting program artifacts as packages. The `modeset` demo is
+one such package: its VFS image installs `/usr/bin/modeset`, and
+`/etc/kandelo/demo.json` selects the KMS surface and the `init.shellCommand`
+that starts it. The browser loader stays generic; it does not special-case
+`modeset.wasm`.
 
 ## Performance Architecture
 
@@ -10384,18 +9082,9 @@ The following "optimizations" in `kernel-worker.ts` were benchmarked and **all m
 
 4. **Conditional debug ring logging**: Skipping syscall ring buffer entries for 0-arg syscalls. The ring buffer is a fixed-size array push — negligible cost, but valuable for crash diagnostics.
 
-The crash history contains up to 30 syscalls on the live process
-registration. An exec replacement inherits the history. The browser reports
-Worker failure context while the registration is still live, and detaching
-the last registration releases the history.
+**Why they fail**: The Wasm kernel execution (calling `kernel_handle_channel` which dispatches into Rust-compiled syscall logic) dominates each syscall's wall time. The TypeScript overhead around it — reading 6 args, creating views, draining events, logging — is noise. Micro-optimizing noise adds complexity and risk for no throughput gain.
 
-These changes failed the application benchmarks. Attribute syscall cost to the
-actual request before choosing a layer to optimize. A phase probe of `getpid`
-found that Worker scheduling and host dispatch and completion can take
-substantially longer than the Wasm handler itself. Grouped processes add
-Rust-owned capture, signal preparation and completion operations across the
-host adapter. Application workloads also include the work of their individual
-handlers. [Syscall round-trip measurements](https://github.com/Automattic/kandelo/blob/cb3466784f49b6f89106e8e942ed72839d898ce9/docs/measurements/2026-12-06-syscall-round-trip.md).
+**What to optimize instead**: If syscall throughput needs improvement, focus on the kernel Wasm code (`crates/kernel/`), the channel protocol, or the worker thread scheduling. The TypeScript host path is not the bottleneck.
 
 ## Build System
 
@@ -10411,7 +9100,7 @@ order:
 3. `sysroot64` — provisions the wasm64 musl sysroot the same way
 4. `sdk` — verifies the `wasm32posix-cc` toolchain wrappers resolve against `sysroot`
 5. `engine` — builds every package in the local-build graph, including the kernel: `cargo build` with `-Z build-std=core,alloc` targeting `wasm32-unknown-unknown`, then copies `kandelo-kernel.wasm` to `host/wasm/`
-6. `rootfs` — builds the canonical rootfs image via `scripts/build-rootfs.sh`, which invokes the `mkrootfs` CLI (`tools/mkrootfs/`) against the top-level `rootfs.kandelo-manifest` + `images/rootfs/` source tree, stamps the current `ABI_VERSION` into image metadata, and writes `host/wasm/rootfs.kandelo-disk`
+6. `rootfs` — builds the canonical rootfs image via `scripts/build-rootfs.sh`, which invokes the `mkrootfs` CLI (`tools/mkrootfs/`) against the top-level `MANIFEST` + `images/rootfs/` source tree, stamps the current `ABI_VERSION` into image metadata, and writes `host/wasm/rootfs.vfs.zst`
 7. `host-dist` — builds the TypeScript host via `npm run build` (tsup → ESM + CJS)
 
 ```bash
@@ -10425,7 +9114,7 @@ step that `./run.sh setup` does not run: use `./run.sh build programs`
 (`scripts/build-programs.sh`) when you need them, e.g. for the wasm64
 Vitest cases or benchmark suites.
 
-`host/wasm/` is gitignored — `rootfs.kandelo-disk`, `kernel.wasm`, and the rest are built artifacts. `tools/mkrootfs/` is the source of the image-builder CLI; the canonical owners/modes/sticky-bits live in `rootfs.kandelo-manifest`, the file content under `images/rootfs/`.
+`host/wasm/` is gitignored — `rootfs.vfs.zst`, `kernel.wasm`, and the rest are built artifacts. `tools/mkrootfs/` is the source of the image-builder CLI; the canonical owners/modes/sticky-bits live in `MANIFEST`, the file content under `images/rootfs/`.
 
 Manifest node paths and archive mount points use canonical absolute POSIX
 paths. ZIP archives ingested by `mkrootfs` require byte-exact UTF-8 canonical
@@ -10447,9 +9136,7 @@ The SDK (`sdk/`) provides `wasm32posix-cc` which wraps clang with:
 For programs that use `fork()` or fork-like helpers, the in-tree
 `wasm-fork-instrument` tool (see
 [fork-instrumentation.md](fork-instrumentation.md)) runs after linking and
-after any `wasm-opt` pass, and then runs `wasm-opt -Os` over its own output,
-skipping Binaryen's `constraint-analysis` pass (see
-[Revisit Binaryen's constraint-analysis pass](future-improvements.md#revisit-binaryens-constraint-analysis-pass)).
+after any `wasm-opt` pass, and then runs `wasm-opt -O2` over its own output.
 Build scripts call
 `scripts/run-wasm-fork-instrument.sh`, which builds the tool on demand if the
 prebuilt `tools/bin/wasm-fork-instrument` is absent. The tool auto-discovers
@@ -10594,20 +9281,506 @@ application response. These method requirements change neither production
 rendering nor the desktop ship bar.
 
 
-The complete-response control uses an explicit selected-display ROI policy.
-It retains owned PID/window/foreground/geometry checks and overlay metadata,
-while determining response visibility from actual unfiltered display pixels.
-The recorder rejects legacy sparse matcher commands in that mode before
-changing state. This prevents a sparse configuration from inheriting relaxed
-rectangle authority. Synthetic source challenges paint with the response;
-unarmed originals and failures remain in the evidence ledger. The standalone
-launcher copies and seals its authored source/config closure before compiling
-or executing it and refuses changed origin or sealed inputs afterward.
+Surfaceless EGL contexts retain normal GL error semantics: their absent
+default framebuffer rejects clear, read and copy operations with
+`GL_INVALID_FRAMEBUFFER_OPERATION` before native work. This guest API error
+does not reset the context or its sharing peers. A later real drawable can
+render normally. Real window-system default targets are complete by
+construction; guest framebuffer attachment caches apply to user targets.
 
-Integrated Swift/Node and three-engine headless controls validate these tooling
-contracts only. Physical opaque/partial/hidden-window adversarial controls and
-observer overhead remain unqualified. No complete-presentation coverage,
-originating native layer, application latency or native-feel claim follows.
+
+The guest driver has a narrow exact-error proof for logical-zero framebuffer
+binds and clears on a real EGL drawable before any user framebuffer has been
+selected. Indeterminate submissions revoke the clear proof permanently for
+that context. Host execution still validates the original commands. Default
+targets are preallocated: authoritative zero binds need no rollback metadata,
+and GPU allocation reserves the color-storage write counter before publishing
+its target. Private exact and user framebuffer operations keep transactional
+allocation/error behavior; surfaceless clears retain ordinary host validation.
+
+
+Program captures retain an exact native executable independently of its public
+program name. Internal share-group captures remain private. Optional GL17
+`QOP_PROGRAM_CAPTURE` (0x3a) exposes context-owned captures with ordinary query
+replay, buffer dependencies and current-thread authority. Acquire is `[1,name]`,
+checked selection is `[2,name,handle]`, and release is `[3,handle]`. The16-byte
+reply is `[status,linked_or_accepted,handle_or_zero,QUERY_REPLY_MAGIC]`.
+Successful acquisition of an unlinked program returns `[0,0,0,magic]` without
+replacing an older current executable. Selection requires this context's exact
+capture of the latest named executable; a stale, deleted or peer-owned capture
+cannot select a different generation. Release may end a shared peer's context
+cache owner, but cannot release a private internal group capture.
+
+Acquisition reserves result storage and execution/cache ownership before
+publication. Ordinary resource failure supplies no handle; refused private
+native retirement is a fatal host fault, preserving custody for containment.
+The registry closes each context's acquired cache before retiring its execution
+and closes internal group caches before the last public context retires.
+Accepted work retains independent clones. Retained private execution keeps its
+installed native program but ceases to own a public program-name reference at
+context destruction. Delete-pending names therefore disappear while accepted
+work can still render using the retained native executable.
+
+The C API does not yet consume these capture receipts. Its typed shared names,
+current references and shader attachments remain on checked mutation receipts.
+Complete C executable generations, pending-batch custody and ordered logical
+current publication before enabling local program-selection error proofs.
+These are intermediate B1 mechanisms, not application performance acceptance.
+
+
+The optional GL17 `QOP_CREATE_SHADER_PROGRAM` receipt creates a reserved
+shader/program name only on its owning current context. Its12-byte request
+is `[object_kind, shader_type_or_zero, reserved_name]`, where4 denotes a
+shader and5 a program; the12-byte reply is `[status, accepted_name_or_zero,
+QUERY_REPLY_MAGIC]`. Status0 acknowledges the echoed name, while status1
+has a zero payload and preserves the operation's API error in the original
+binding. Malformed lengths, object kinds or a nonzero program type fail with
+EINVAL before renderer execution and leave output untouched. Shader enums
+remain API validation, including their priority over a colliding name.
+
+This allocation path reserves both reply bytes and the reply view before
+native ownership, then uses exact private allocation checks. Older guest
+flags remain with the original context; a reply cannot acknowledge a
+preexisting colliding object. Failed map publication rolls back the native
+handle, and native OOM follows the existing local-reset boundary. The query
+retains ordinary replay, CPU-image publication and buffer dependencies;
+it does not bypass them or grant pre-MakeCurrent query authority. The C driver
+now uses this receipt for glCreateShader/glCreateProgram and returns a name
+only after canonical acceptance. It holds the existing dispatch/name scope
+across admission, keeps name reservation monotonic, and never retries an
+uncertain creation. A malformed or lost reply returns zero and invalidates
+binding knowledge; older guest flags remain independently observable. The
+legacy creation commands remain available to existing clients. No guest
+program-selection cache is enabled: C executable-generation/pending references
+and ordered logical-current publication remain necessary.
+
+Immediate GL queries preserve a recognized renderer-reset ENODEV through
+both plain and compound GLIO replies, allowing libc to record the already
+specified reset scope. Other negative or oversized host results remain EIO.
+Failure never publishes output bytes or authorizes a query replay. In
+particular, native OOM resets only the guilty logical context while a healthy
+shared peer keeps running; this is the existing native-OOM boundary, not a
+new boundary for C metadata allocation failure.
+
+The optional query is an additive program-surface snapshot entry. Existing
+receipt fields are exact compatibility contracts, and their modification or
+removal is rejected. Versions stay program56/host3/GL17/fork21; the changed
+program digest requires normally rebuilt coherent programs and images.
+
+
+The optional GL17 `QOP_PROGRAM_MUTATION` query admits one shared shader/program
+operation through the ordinary dispatcher: attach/detach (12 input bytes),
+delete shader/program, link or use (8 input bytes). Each input prefixes the
+unchanged command payload with its u32 opcode. Kernel and host validate the
+entire shape and require the caller's own current context before execution;
+ordinary query replay and buffer dependencies remain in force. The12-byte
+reply is `[status, accepted_boolean, QUERY_REPLY_MAGIC]`. An accepted command
+returns `[0,1,magic]`; a recorded operation error returns `[1,0,magic]`.
+
+The receipt reserves its staging bytes and view before dispatch. Its private
+error scope uses the real binding, so current-program changes and peer
+finalization publish to the actual context while older flags stay observable.
+Even a repeated error already set before admission produces rejection. Reset
+retains its existing authority and does not resurrect the old flags. A
+completed link can have false LINK_STATUS and still be acknowledged: the
+installed old executable remains separate from the latest failed link. An
+unaccepted or uncertain reply supplies no new mirror-state proof and never
+authorizes replay of a possibly executed mutation.
+
+The ordinary C mutation entrypoints now wait for these receipts; no local
+selector is enabled by this query. The remaining driver work is immutable
+executable-generation/pending custody and ordered logical-current publication.
+The additive program-surface mutation and capture entries change the digest,
+with versions56/3/17/21 unchanged; final normal desktop products must be rebuilt
+coherently.
+
+
+The C driver now reserves a typed shader/program record before native creation
+and publishes it only after the creation receipt. Attach, detach, use, delete
+and link use the checked mutation query under the shared dispatch scope.
+Current-context references and program attachment references retain separate C
+records through delete-pending state. A context keeps its current-program
+reference while unbound or transferred to another thread; retirement drops it
+after host context destruction using C-only cleanup, with no query to the
+dead session. The metadata mutex is not held across device IO, and cancellation
+stays disabled until receipt handling and C publication finish.
+
+Shared dispatch guards support same-thread nesting so a query, submission or
+lifecycle barrier can compose with its surrounding object operation. The
+recursive dispatch mutex keeps other threads excluded until the outer guard
+ends. Only the outer name scope reconciles an unpublished external candidate;
+an inner scope must not recursively reconcile that same candidate. Retirement
+scopes keep their separate rule of performing no current-context reconciliation.
+Each guard restores its incoming cancellation state after releasing its lock,
+so pending asynchronous cancellation cannot interrupt outer C publication.
+Ending a guard clears it; a later cleanup of that same guard has no effect.
+The separate metadata mutex remains free across device IO. This composition
+does not itself enable C journal publication or local program selection.
+
+Every reference increment has reserved capacity before native admission.
+Rejected or uncertain mutation receipts do not publish a new C reference;
+uncertainty revokes group knowledge and never authorizes replay. Link-status
+observations are serialized with mutations. The context-owned cold capture
+layer below now retains native generations separately from these names;
+pending-batch custody and ordered logical-current publication remain required.
+Selection stays synchronous. This is intermediate B1 ownership implementation,
+not native-feel acceptance.
+
+
+The checked diagnostic C link/use path does not acquire private executable captures.
+Its checked mutation receipt establishes public-name/current-reference state;
+the host retains the installed executable independently. An explicitly admitted
+journal acquires a native-generation pin only on a cold cache miss, registers
+that pin with its journal token, then releases the temporary capture after the
+exact receipt. The bounded token cache owns queued selection generations.
+Removing the older selected/prepared capture descriptors avoids private device
+queries for applications that never enable journals. A successful checked use
+establishes a linked program; otherwise cold acquisition observes link status
+before local acceptance. A failed link supplies no fresh capture and cannot
+replace an older installed executable. Peer contexts acquire their own handles
+and never read or flush another encoder. Captures do not keep public names alive.
+
+Capture request, reply and compound-packet storage are embedded in the encoder
+before its context is published. Cold capture publication and release therefore
+need no later C heap allocation. Successful release clears its descriptor only
+after the exact receipt. A rejected, malformed or uncertain capture operation
+stops further acquisition in that context; known handles and any host owner
+whose receipt was lost remain covered by acknowledged native-context retirement.
+Transport failure also atomically revokes shared program-mirror knowledge.
+None of this metadata authorizes guest-local program acceptance or a retry of
+an uncertain mutation. The ordinary checked selection remains authoritative.
+
+EGL holds its lifetime guard and the share group's dispatch guard across
+GLIO_DESTROY_CONTEXT and C program/capture retirement. EBUSY/refusal preserves
+all C owners. On acknowledgement the host has already closed its context-owned
+capture index; C then drops descriptors and current-name references without
+querying the destroyed session. Creation-failure encoders have no host captures.
+Other object/image cleanup follows after releasing dispatch serialization.
+This is cold program/context work, with no added draw/frame maintenance; its
+application performance and the full final memory/conformance gates remain
+unmeasured. The next layer must reserve independent pending-work/result custody
+and publish ordered logical-current history before enabling local selection.
+
+The prepared host `GlProgramJournal` separates a public logical program name
+from the installed native executable. Only the public getter and name retirement
+consult the optional logical owner; draw/uniform paths continue using installed
+state. Journal activation and capture registration are cold operations. They
+reserve bounded intent/result cells, an exact installed-executable root pin
+(including an old executable after failed relink), and immutable captured
+native generations before publication can begin.
+
+Publication uses a shared group sequence and a per-context execution ticket.
+It validates names/generations independently, changes logical name ownership,
+and stores its result in the reserved cell. It does not install a native program
+or insert an early error into the runtime queue. Execution later selects the
+captured executable or records that stored error at its original command
+position. Repeated errors separated by observations therefore remain distinct.
+Each successor retains its predecessor until the native switch completes, even
+if the predecessor has already lost its public name and cache owner.
+
+Publication accepts metadata only within one process/object group. The optional
+journal query validates the caller's live current-thread session authority;
+peer entries name host-issued group-scoped journal handles, never context
+pointers. Namespace cleanup uses the metadata caller's error owner, not the
+target peer's. No peer native-selection authority is granted. Busy
+cells, stale tickets and out-of-order execution are refused. Native selection
+failure is consumed and cannot be replayed. A driver must drain and disable
+journal mode before an ordinary synchronous link/use operation.
+
+Public context retirement closes journal caches and logical name ownership
+while accepted cells retain independent generation/context custody. Exact
+cleanup refusals retain their receivers for containment; neither a partially
+published cold index nor a failed public-name finalization loses ownership.
+Session reuse clears the retired logical-name override. These mechanisms are
+shared by Node and browser and add no journal lookup to draw/uniform handlers.
+
+The optional GL17 query0x3b now exposes cold journal reservation, own-context
+capture registration, batched logical publication, cache release/disable and
+read-only recovery/status. The kernel freezes and validates the full nested
+shape and destination before effects. A48-byte receipt retains transaction,
+action, result and group/context progress; it is staged as indeterminate before
+entry. A possibly entered mutation is never replayed: READ_LAST retrieves the
+retained receipt, while indeterminate status blocks further mutators. Read-only
+recovery remains available after reset, without native replay, error draining,
+buffer synchronization or interruption of pending uploads. A recovered receipt
+does not clear a context reset; existing reset-scope handling still governs
+execution. The host import preflights its destination and reserves reply storage
+before ordinary upload interruption or foreign retirement work. Its metadata
+path preserves staged uniform/compressed transfers as well as older error flags;
+the lower-level query exception alone is insufficient. Transactions and
+handles are bounded nonzero u32 values; sequence/ticket counters are exact u53
+values. Handles never wrap into older authority within their owning scope.
+
+Receipt completion is published only after every progress field is sealed.
+Unexpected exceptions before that seal follow the existing fatal host-invariant
+path, attributed to process, session, transaction and action before propagation.
+A partly published group cannot continue behind an ordinary EIO. Legitimate
+context-reset unwinds and kernel-export faults retain their existing handling.
+A lost copyout after a completed seal still recovers the retained receipt
+without replay. Tests check both direct host queries and kernel imports, plus
+actual browser machines refusing subsequent work after the fatal latch.
+
+Publication preflights every row before committing any intent. Native command
+0x030c selects only the submitting context's exact journal/slot/ticket. Original
+error-observation records consume independently predicted slot results at their
+execution positions. Neither peer metadata publication nor a retained pointer
+grants new public submission authority. Metadata-only queries do not touch
+buffer contents; actual submit prefixes and selectors retain ordinary buffer
+ordering. Legacy queries and commands keep their existing contracts.
+
+Lifecycle query0x3c provides only publication and recovery (actions3/6/7) through
+a live public object context owned by the calling process. EGL retirement can
+run without a current binding, yet pending peer selections must become visible
+before retirement finalizes a delete-pending name. Rust checks creator PID,
+context liveness, object-session role and mapped native-resource ownership.
+An unbound context or one current on another thread grants only this metadata
+capability. Ordinary0x3b operations keep their own-current-TID checks; creation,
+capture registration, cache release/disable and native command prefixes gain no
+authority from0x3c. A retained private execution cannot replace a live public
+context. Both query paths share the outer context's transaction receipt ledger.
+Publication fails after reset; read-only recovery remains available without
+reviving the context. The explicitly admitted C prototype publishes through
+this barrier before shared-name queries, caller-prefix submission and EGL
+retirement, including retirement without a current GL binding.
+
+A wire receipt owns logical metadata, not an admitted native job. Stage B submits
+synchronously, so public context/session retirement discards abandoned wire
+cells that can no longer be submitted. Retained host executions keep their
+separate accepted-work lifetime. When adding asynchronous submission in C1,
+transfer exact slot custody to the accepted job before admission and preserve
+it through completion or explicit cancellation. Native program counts are
+checked before whole-machine teardown, including pending-context destruction
+and process exit, so terminating a worker cannot hide leaked owners.
+
+The checked diagnostic path uses synchronous program selection. An
+internal diagnostic admission entry point now enables a C selection prototype.
+Each context owns a cold-allocated stream with a32-entry generation-token cache,
+256 bounded intent/result slots and persistent request/recovery storage. Cache
+keys include the public name and link epoch; private native captures and C
+logical-current references retain separate executable and name lifetimes.
+Warm selection reserves its command record and immutable shared intent before
+local acceptance. Publication never reads or flushes a peer's mutable encoder.
+Cold capture acquisition submits only the caller's older prefix. Successful
+synchronous prefix acknowledgement permits slot reuse; asynchronous C1 jobs
+must acquire explicit slot custody before their admission acknowledgement.
+
+A group-level receiver is reserved before publication enters the device. If
+its response is lost, another publisher must reconcile that receiver with
+READ_LAST before issuing a new mutation. Read-only recovery validates the exact
+transaction/action/count and clears only receipt uncertainty, preserving
+execution-loss and capture ownership. A proven unchanged predecessor permits
+retry; an unknown entered result cannot authorize replay. Group ownership is
+stamped before any fork: inherited dispatch is refused before taking a possibly
+orphaned mutex, and sharing such an encoder reports EGL_BAD_CONTEXT. A refused
+cold registration releases known capture ownership after an acknowledged
+journal disable, rather than dropping its descriptor.
+
+A failed guest error observation now appends an empty transport-observation
+record before any later command. It consumes only the coalesced earlier
+INVALID_OPERATION that this call already returned. Other flags and later
+repetitions remain independent; ordinary exact-mask observations retain their
+fatal audit. Reserved tail space and coalescing adjacent failure records make
+this path allocation-free without retrying publication or command execution.
+Only the failure path scans records; unused encoders gain no failure-state
+lookup per command. The optional Program snapshot section changes the contract
+digest while keeping versions56/3/17/21, requiring normal matching products.
+
+Connected C-journal controls now inject native OOM during selector execution
+while a healthy thread retains an unsubmitted prefix and an older error flag.
+They check context-only reset, subsequent peer pixels and selections, public
+name retirement, and native program ownership before process exit can reap
+forgotten descriptors. This covers those explicit scenarios, rather than the
+complete publication-loss and final-context audit.
+
+A native reset can interrupt publication after a logical prefix. The C
+receiver now uses read-only snapshots to require one consistent group sequence
+and each affected journal's exact published/executed tickets. Only that proven
+prefix becomes published locally; a healthy metadata caller publishes the
+remaining suffix under fresh transaction authority. The reset caller stays
+blocked and its consumed transaction is never retried. Inconsistent snapshots
+retain every receiver for a later read-only retry. This failure path allocates
+no C storage and adds no normal draw/frame work.
+
+Shader public names also retire independently of their native objects. Public
+shader creation reserves one cleanup node before native allocation. When a
+program's last logical reference ends, all dependent shader names retire before
+any fallible native cleanup. Intrusive group custody retains interrupted
+cleanup without allocating after logical publication. Shader finalization and
+explicit context retirement drain it; ordinary draws do not inspect it. Its
+physical renderer epoch survives a logical context reset, while pre-existing
+errors still belong to the current cleanup caller. Refused native cleanup
+remains fatal; read-only recovery performs neither cleanup nor error drains.
+
+Focused controls recover interrupted metadata publication, including a lost
+caller's pending intent and an inconsistent snapshot retry, on three engines
+and both widths. Healthy rendering, vanished public names, no selector replay
+and native shader/program ownership before process exit are checked. They do
+not establish full native-loss/final-context coverage or desktop performance.
+C retirement no longer requires a successful publication through a lost
+final publisher before attempting backend retirement. After a
+publication failure, read-only reset-scope checks distinguish a lost
+physical renderer, individually reset contexts and healthy shared
+contexts. A healthy owner can carry metadata through the existing
+lifecycle barrier even if it never enabled a journal. The share group's
+cold carrier is reserved before the first local selection; it owns only
+a transport receiver, no selector slots or native pins. It cannot change
+owners while an entered publication still needs reconciliation, and its
+authority ends before that context enables its own journal.
+
+When every owner is proven reset, retirement keeps each exact C receiver
+until that owner's backend destroy acknowledges success, then releases
+only its records. Unknown scope retains ownership with a loud diagnostic
+and permits a later proof/retry. It never guesses that healthy shared
+objects vanished. Foreign metadata ENODEV marks the actual encoder owner
+through a cookie whose lifetime is protected by the dispatch guard.
+Sticky loss and pending CONTEXT_LOST occupy one atomic state, so
+notification never writes another thread's TLS or consumes an unrelated
+current context's errors. Checked flush reports ENODEV for already known
+loss, without a new device request. Recovery scans and reset-scope
+probes occur only after publication failure; ordinary draws and frames
+perform no additional member scan. Native and three-engine regressions
+sample zero public contexts, executions, bindings and native
+programs/shaders before guest exit after explicit cleanup, including
+both shared retirement orders, unavailable-proof retry, native OOM and
+healthy unadmitted peers.
+
+Automatic journal admission now runs at the first eligible nonzero
+program selection under dispatch serialization. A known program can
+enter the existing cold journal without an application-specific call;
+unknown records and invalid/known-failed names keep checked host
+validation. Uncertain admission stops selection and preserves its exact
+custody. Context creation samples the presence of
+KANDELO_GL_CHECKED_PROGRAM_SELECTION to retain checked selection for
+diagnostics/raw-wire controls. This adds no per-draw/frame scan or new
+wire/version. The default path has focused Node and three-engine browser
+controls, including sharing, creation, target errors and matrix-
+generation semantics. Full B1 conformance, loss/final-context audit
+closure, application measurements and a coherent normal preview remain
+acceptance work. Warm device counts do not establish application latency
+or native desktop feel.
+
+
+The program journal also owns an optional, cold-prepared buffer-copy bank.
+Cold preparation reserves bounded receivers and native deletion custody before
+creating buffers, and retains partial failure until exact retirement. Accepted
+small definitions copy their bytes separately from mutable ordinary storage;
+resolution checks the canonical object, generation, byte range and retained
+context/renderer authority. Later shared reallocation or public-name reuse
+cannot change an accepted copy. Reusing a cell is synchronous command order,
+not asynchronous job eviction; borrowed native handles must not outlive that
+command stack. Warm uploads use the existing predicted batch and one final
+native sample. Optional journal action10 now prepares it through a sealed mutation receipt;
+OP_BUFFER_DATA_SNAPSHOT0x0107 independently validates and copies original
+ARRAY definitions. Lost preparation replies recover without native replay.
+Restoration metadata is reserved before the original storage mutation, so
+CPU reservation refusal cannot leave an accepted definition without its copy.
+The ordinary C driver now activates the bank for eligible small-buffer draws
+on a known default framebuffer. Cold action11 captures the actual retained
+attribute store, including definitions older than journal admission. Its sealed
+receipt recovers the same generation after copyout loss. Opcode0x0507 validates
+every enabled row against canonical identity, token, layout and byte span before
+borrowing native sources and restoring the public VAO. A cold derived binding
+shares the original logical reset identity and excludes ordinary robust padding
+only for these independently range-proven sources.
+
+The C cache uses object serials and nonwrapping tokens, revokes standalone
+updates and unknown raw I/O, and does not evict a row while gathering one draw.
+First sharing is ordered with local admission; new local proofs remain revoked
+after the last peer leaves. Known own bind0 can restore default-target knowledge
+only while its independent rearmable proof survives. Ordinary inactive paths
+allocate no bank or duplicate uploads. The duplicate-upload/application cost is
+unmeasured. See the compatibility ledger's R432–R444 evidence and limits.
+
+The journal also cold-captures eligible offscreen targets and input native
+generations. Private framebuffer metadata describes the retained attachment,
+separately from a public texture that can acquire replacement storage. Target
+pins force storage orphaning; input pins preserve native identity while following
+in-place metadata updates until replacement. Their deletion custody converges
+with EGLImage ownership rather than manufacturing a new BO/export lifetime.
+Private framebuffer deletion precedes release of its target pin. Raw graphics
+I/O revokes program, layout and target knowledge together; a later successful
+error drain cannot recreate that authority.
+
+Upload scratch, native call arguments, inverse receivers and uniform write
+counters are reserved before granting their corresponding local prediction.
+Uniform uploads borrow bounded nonshared arrays synchronously. Optional CPU
+preparation refusal is distinct from guest GL flags: a preallocated scope binds
+the exact private error receiver, preserving earlier flags and nested owners.
+Definite refusal executes the original API through its observed path; uncertain
+entry is reconciled without replay. Native OOM retains the approved context-reset
+policy, including under the audit; other unpredicted native errors remain fatal
+under the audit. No numeric error filtering substitutes for provenance.
+
+Optional action13 now reserves exact executable/sampling authority before the
+guest accepts eligible retained-buffer or inline draws. Separate families avoid
+allocating inline upload storage for VBO users. The bounded C readiness cache
+keys canonical input serials and shared image revisions: a peer's replacement
+storage renews new-call authority, while ordinary content updates keep the warm
+proof. Old accepted records retain their original native generations. Private
+uniform mirrors exist only while opted-in proofs reference their executable;
+exceptional native-reset recovery reconciles them before a healthy peer resumes.
+
+Prepared inline records preserve the full first-vertex operand and use bounded
+CPU upload scratch. A compact header handles the existing maximum-size payload
+without narrowing the GL API. Successful native context admission reserves the
+bounded payload receiver, immutable scalar capabilities and checked native-call
+rows before acknowledging creation. Journals share that binding-owned receiver;
+Node's null-renderer refusal allocates none. Decoding borrows bytes only for the
+synchronous command stack and clears them in finally,
+including after Wasm memory growth. Full shape and authority checks precede any
+upload or private pointer mutation. Stale authority gets the ordinary GL error;
+an invariant lost after preflight fails loudly.
+
+Cold CPU receivers own native pins before any later map insertion. Shader
+variants likewise reserve program/shader deletion receipts and their result
+receiver before native creation, retaining the original context owner through
+publication failure, deferred cleanup and normal retirement. Nested retirement
+cannot collect the same in-flight receipt twice.
+
+Predicted scalar setters mutate their context's live rows without replacing
+tuples or querying capabilities late. Shared blend variants compare both context
+row identity and value revision; saturation stays permanently dirty rather than
+reusing stale values. Checked native DepthRange/BlendFunc failures still use the
+current logical context's original reset authority.
+
+These controls do not establish B1 completion. Final application/conformance
+checks, measurements and the complete normal preview remain required. Ordinary
+GL now shares reusable decoding, whose CPU cost remains unmeasured. Retaining
+storage alone does not prove every later CPU emulation receiver exists.
+
+### Fatal native-error audit and submitted batches
+
+The native error audit has two evidence modes. Record mode retains the
+per-method native oracle for inventory and localization. Fatal mode follows
+the production submission boundary for host-accepted work: validated native
+calls do not independently read `getError`, and the submitted batch samples
+the real native error queue. Explicit error predictions, remaining
+native-decides paths, and private bookkeeping retain exact checks. Before
+crossing into an exact check, the audit fences earlier deferred work so its
+error cannot be attributed to the next operation or authorize publication.
+Unexpected flags reset the original logical owner before the fatal boundary;
+native out-of-memory retains its documented context-reset policy.
+
+Oracle-held flags distinguish older observations from observations in the
+current submission. A current exact boundary cannot disappear merely because
+a utility omitted its own drain; an older held flag cannot become a new
+batch failure. The submission identity is an empty token, without a logical
+binding, guest memory or a cleanup callback. An allocation result reaches its
+reserved native receiver before an exact out-of-memory post-check resets the
+context. Batch diagnostics describe actual observed flags at their real
+boundary and do not claim a fabricated per-method `NO_ERROR` result.
+
+The internal `withNativeBatch` dispatcher is a live ESM binding. Audit
+configuration installs its fatal adapter, and reset/record configuration
+restores the original production body. Production callers use ESM imports;
+dynamic test consumers retain the module namespace. Copying/destructuring
+this internal callable is forbidden by the source lifetime guard, including
+common literal element and string-key captures. This is an internal caller
+constraint, not a guest API or wire ABI change. The guard checks supported
+callers and common capture forms; it is not a general JavaScript alias
+interpreter. Configure-before-import and configure/reset/reconfigure controls
+protect module initialization and import cycles.
+
 
 ### Exact graphics file and buffer ownership
 
@@ -10637,10 +9810,12 @@ receipt cannot zero or re-prime a mapping that guest code has since used.
 Read-only polls retain their original timeout budget and exact task
 identity; cancellation retires that wait rather than an unrelated request.
 
-The endpoint is additive within program ABI 56. The C EGL and GLES
-libraries that used it for images, surfaces and renderer holds were
-deleted by the Rust GPU switch; the paragraphs below describe the C glue
-that remains.
+The endpoint is additive within program 56, unpublished host 3, GL 17 and
+fork 21. This source checkpoint and its focused controls do not establish
+complete B1 application, browser-memory, conformance or native-feel
+acceptance. The new guest-library connection and coherent normal-built
+preview must complete those gates in this iteration.
+
 
 The guest graphics libraries now carry these capabilities through private C
 receivers instead of retaining public descriptor numbers for later cleanup.
@@ -10652,11 +9827,30 @@ transaction, acknowledgement and consumption metadata before clearing its
 pending marker, so a forked child recovers the original immutable receipt
 rather than repeating an operation.
 
+Public image identity, explicit storage holds, renderer holds and lexical
+per-thread borrows are separate lifetime categories. A child preserves the
+fork caller's active borrows and process storage while dropping vanished
+peer-thread borrows and inherited renderer access. Graphics metadata mutexes
+use process epochs rather than inherited pthread owners. Cold publication
+uses one fork guard for pointer/reference changes and transfers retiring
+capabilities into a globally rooted, epoch-claimed queue before native work.
+No native operation, receiver lock or driver futex wake runs under that guard.
+
 The ownership connection now has selected normally built target controls for
 descriptor reuse, replacement mappings and inherited BO/image storage on Node
-and all three browser engines. Full raw-client callback enforcement, the complete application/image
+and all three browser engines. EGL's outer queues have durable pending native
+capsules. Full raw-client callback enforcement, the complete application/image
 rebuild and stage, memory, conformance and latency gates remain required.
 
+
+An image now retains an independent exact source-file edge as well as its BO
+storage. Final generation retirement revokes every matching image's borrowed
+generation pointer before freeing the generation; allocator address reuse
+cannot admit an old image to a replacement renderer. A cold retain/publish
+transaction couples the FILE reference increment with the global image root,
+and releases the publication guard before receiver unlock. Private transfers
+use the retained source file, while renderer/public admission requires a live
+matching generation. Only creation and final retirement perform this work.
 
 Private mapping actions13/14 additionally bind cleanup to a nonzero,
 monotonic Rust-owned mapping identity. Splitting/shrinking a mapping keeps
@@ -10675,15 +9869,17 @@ fork21 serialized layout, including after every prior mapping has retired.
 Guest mapping capsules remain rooted with their FILE/BO sources until exact
 retirement is known complete. Receipt recovery publishes the capsule before
 another FILE operation can acknowledge its result; atomic release/acquire
-phase publication also covers unrelated same-FILE recovery callers. GBM
-BO/surface destruction
+phase publication also covers unrelated same-FILE recovery callers. Private
+EGL session/image constructors become discoverable before native effects
+but cannot be selected publicly until sealed. GBM BO/surface destruction
 keeps whole rings rooted through callbacks and removes exact nodes rather
 than retaining list cursors. A pending front-hold release consumes its caller
 slot with the corresponding ring obligation in one guarded publication.
 Ordinary frame release acquires no retirement actor or global queue scan.
 
 Heap ActorScope identities distinguish a continuing callback stack from a
-dead/vanished peer. Durable native leaf APIs distinguish pending
+dead/vanished peer. EGL outer surface/generation queues use independent
+claims and bounded cold retries. Durable native leaf APIs distinguish pending
 custody, completion and explicit inherited-boundary transfer; unknown progress
 cannot be inferred from a void return. Raw-client D-59 entry and callback-return
 enforcement now has source/native controls; rebuilt target and application
@@ -10691,6 +9887,13 @@ acceptance remains required. These controls do not establish full B1. Libc
 preserves a child-only multithreaded-fork epoch
 before rebinding its copied thread list; this primitive alone does not
 implement the approved Wayland boundary.
+
+Native cleanup backends request EGL's existing cold post-context-unlock drain
+only after publishing actual ready work. The backend retains an exact heap
+actor claim; another live actor's work rearms that request, and completed or
+blocked work does not introduce a repeated frame scan. Each positive rearm
+is persisted before entering the next callback-capable backend, because that
+callback may end its thread. Cached unlocks add no new native hook.
 
 D-59's foundation classifies inherited Wayland custody using the private libc
 multithread-fork epoch and platform-owned metadata, without following an old
@@ -10703,7 +9906,7 @@ balanced provenance index. The copied native graph is never used as proof.
 Wayland native continuations retain caller-rooted live/retired capsules across
 proxy, queue, surface and connection release. Owned ordinary logging captures
 immutable formatted text and the selected canonical handler; native progress
-seals before handlers run outside native and window locks. Separate diagnostic
+seals before handlers run outside native/window/EGL locks. Separate diagnostic
 owners preserve FIFO per origin, and independent actor claims prevent replay
 of a handler that ended its thread. The event/error-only resolver uses an
 existing claimed window operation; cached successful frames do not prepare or
@@ -10711,15 +9914,40 @@ scan diagnostic state. Single-thread child disconnect performs local cleanup
 without shutting down the parent's shared socket OFD. Inherited rendering
 admission remains revoked independently of the multithread native boundary.
 
+EGL's outer surface/generation queues now retain these exact live/retired
+capsules, publishing custody before enqueue and keeping an independent actor
+claim across native effects and callbacks. PENDING or ERROR retains the shell
+for another cold lifecycle event; ERROR emits a raw diagnostic outside locks.
+COMPLETE and BOUNDARY_TRANSFERRED remain distinct, and either permits shell
+retirement only after every child slot is empty. Optional native backends must
+provide the pending contract before acquisition; no opaque void release can
+substitute for it. Both pending references remain weak for KMS-only linkage.
+No hot draw/frame retry or diagnostic scan is added. Normal-target runtime and
+application acceptance remains pending; neither an opaque native return nor
+explicit boundary transfer acknowledges completed native cleanup.
+
+
 Raw callback continuations capture original native object references before
 upstream validation can replace a destroyed argument with NULL. Application
 arguments retain native semantics; only the original native unref tail is
 completed after a callback ends. Delivered file descriptors are marked before
 user code runs and cannot be closed by later closure cleanup after number reuse.
 Cancellation is suspended only around actual undelivered descriptor closure,
-then restored after native unlock. An entry with no
+then restored after native unlock. An exact cold token permits the audited
+hidden EGL queue to use its retained owner instead of public callback custody;
+queue identity, epochs, owner claim and current log capture must all agree.
+A generic log capture does not authorize this exception. An entry with no
 callback roots does not traverse the callback-completion list. The package
 build checks the exact reviewed upstream layouts before compiling these hooks.
+
+Cold EGL buffer transfers keep acquired FILE, PRIME and up to three BO owners
+in a persistent capsule on the already rooted target session. A claim is
+published before effects, and completed capture outputs never live only on a
+vanished peer's stack. The capsule spans the final native consumer and all
+YUV planes; every remaining edge moves to durable exact retirement before its
+claim is cleared. A separate generation-rooted receiver owns import/format
+validation until it atomically publishes the public record. It avoids a second
+anonymous public-BO retain. Unknown outcomes remain rooted and loud.
 
 Foreign-fork cleanup adopts vanished-peer receivers but retains a continuing
 forkcaller's entire old operation, including session and storage owner fields.
@@ -10731,14 +9959,17 @@ queries. Node/browser execution, coherent application builds, conformance and
 native-feel measurements remain separate acceptance requirements.
 
 
-### Thread Worker startup and early process exit
+The complete-response control uses an explicit selected-display ROI policy.
+It retains owned PID/window/foreground/geometry checks and overlay metadata,
+while determining response visibility from actual unfiltered display pixels.
+The recorder rejects legacy sparse matcher commands in that mode before
+changing state. This prevents a sparse configuration from inheriting relaxed
+rectangle authority. Synthetic source challenges paint with the response;
+unarmed originals and failures remain in the evidence ledger. The standalone
+launcher copies and seals its authored source/config closure before compiling
+or executing it and refuses changed origin or sealed inputs afterward.
 
-The shared Node/browser Worker protocol acknowledges pthread TLS, table and
-syscall-channel initialization before the existing clone transaction returns
-success. Merely constructing a Worker leaves asynchronous module loading and
-instantiation outstanding; an immediate parent abort could otherwise overtake
-that startup and require forced containment. Startup cancellation settles the
-same transaction without fabricating readiness. The startup acknowledgement
-is separate from `memory_quiescent` and never proves resource retirement.
-A running compute-only thread can still require the documented forced path.
-This change is undergoing the Node port's native and browser regression gates.
+Integrated Swift/Node and three-engine headless controls validate these tooling
+contracts only. Physical opaque/partial/hidden-window adversarial controls and
+observer overhead remain unqualified. No complete-presentation coverage,
+originating native layer, application latency or native-feel claim follows.
