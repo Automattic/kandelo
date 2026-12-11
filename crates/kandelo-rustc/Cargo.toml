@@ -13,6 +13,10 @@ serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 wasm-artifact = { path = "../wasm-artifact" }
 
+# Package recipes' Cargo workspace edits run only on the build machine.
+[target.'cfg(not(target_os = "kandelo"))'.dependencies]
+toml = "0.8"
+
 [build-dependencies]
 serde_json = "=1.0.149"
 sha2 = "0.10"

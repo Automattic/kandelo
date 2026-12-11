@@ -185,14 +185,20 @@ mod wasm_api_source_guards {
     /// parked call, so every channel dispatch queues the display records
     /// its call noted before it returns. `kgpu_queue_noted_display` is
     /// tested in `runtime_core::dri::kgpu` (display_tests); this pins the
-    /// call at the one dispatch boundary, after the call has run.
+    /// call in `finish_channel_dispatch`, which the dispatch boundary runs
+    /// once the call has run.
     #[test]
     fn channel_dispatch_queues_noted_kgpu_display_records() {
         let source = include_str!("wasm_api.rs");
         let start = source.find("fn handle_owned_channel_allocation<").expect("dispatch boundary");
         let body = &source[start..start + source[start..].find("\n}\n").expect("end")];
+        let finish = body.find("    finish_channel_dispatch(has_task_binding);\n").expect("the boundary finishes the dispatch");
+        let call = body.find("let mut outcome").expect("the call's outcome");
+        assert!(finish > call, "finished after the call has run");
+        let start = source.find("fn finish_channel_dispatch(").expect("dispatch finish");
+        let body = &source[start..start + source[start..].find("\n}\n").expect("end")];
         let release = body.find("    release_orphaned_ofd_locks();\n").expect("cleanup after the call");
-        let queue = body.find("    queue_noted_kgpu_display();\n").expect("the dispatch queues noted display records");
+        let queue = body.find("    queue_noted_kgpu_display();").expect("the dispatch queues noted display records");
         assert!(queue > release, "queued after the call and its cleanup");
         assert_eq!(source.matches("table.kgpu_queue_noted_display(&WasmHostIO);").count(), 1);
         // Follow-up R1: the ordinary system call pays the lock-free flag's

@@ -14,6 +14,7 @@ const REQUIRED_KERNEL_CALLBACKS = [
   "onExec",
   "onExit",
   "onFork",
+  "onGpuDeviceState",
   "onGroupedClone",
   "onGroupedExec",
   "onGroupedFork",
@@ -50,13 +51,15 @@ const FORBIDDEN_WORKER_MEMBERS = new Set([
 // `configureRootfsOverlay`, `readRootfsFileWithRetry` calls
 // `rootfsReadFile`, and `readNamespaceFileWithRetry` calls
 // `rootfsInspectFile`; the ranged reader calls `rootfsInspectFileRange` through
-// the same entry-gated retry path. The declaration check keeps these helpers
+// the same entry-gated retry path; and `prepareProcessPty` calls `setupPty`,
+// `ptySetWinsize` and `onPtyOutput`. The declaration check keeps these helpers
 // where both entries share them.
 const REVIEWED_KERNEL_WORKER_HELPERS = new Set([
   "configureRootfsOverlayFromImage",
   "readRootfsFileWithRetry",
   "readNamespaceFileWithRetry",
   "readNamespaceFileRangeWithRetry",
+  "prepareProcessPty",
 ]);
 
 type Finding = {

@@ -20,11 +20,13 @@
 //! The same configure runs also compute SDK facts live: header presence
 //! (`ac_cv_header_*`), function availability (`ac_cv_func_*`, "what links"),
 //! and type sizes and alignments (`ac_cv_sizeof_*`, `ac_cv_alignof_*`). A
-//! header or function answer counts only when the bare SDK gives the same
-//! answer (the header file is in the compiler's include path; the function
-//! links with no library but the SDK's), so an answer that came from the
-//! package's own headers, flags or libraries is left out. A fact one package
-//! measures differently from another is left out too.
+//! header or function answer counts only when it is "yes" and the bare SDK
+//! gives the same answer (the header file is in the compiler's include path;
+//! the function links with no library but the SDK's), so an answer that came
+//! from the package's own headers, flags or libraries is left out. A "no" is
+//! left out as well: a package's dependencies can supply what the bare SDK
+//! lacks. A fact one package measures differently from another is left out
+//! too.
 //!
 //! Run it through `scripts/autoconf-probes.sh`.
 //!
@@ -1012,6 +1014,15 @@ impl FactEvidence {
                     }
                     let kind = fact_kind(var).expect("facts are fact variables");
                     match sdk.answer(var, value) {
+                        // A header or function the bare SDK lacks can still
+                        // come from the asking package's dependencies
+                        // (ncurses' termcap.h and tgetent, zlib's zlib.h), so
+                        // "no" describes one build, not Kandelo.
+                        Some("no") => {
+                            excluded.entry(var.clone()).or_insert_with(|| {
+                                format!("{} ({}) measured \"no\", which a package's dependencies can change", m.package, arch.name())
+                            });
+                        }
                         Some(bare) if bare != value => {
                             excluded.entry(var.clone()).or_insert_with(|| {
                                 format!("{} ({}) measured {value:?} but the bare SDK answers {bare:?}", m.package, arch.name())
@@ -1249,7 +1260,8 @@ fn render_block(run_tests: &BTreeMap<String, BTreeMap<Arch, String>>, facts: &BT
         block.push_str(
             "# SDK facts the same configure runs computed: headers the compiler finds,\n\
              # functions that link, type sizes and alignments. Each header and function\n\
-             # answer matches the bare SDK, and every package measured the same value.\n",
+             # answer is a \"yes\" the bare SDK confirms (a \"no\" can change with a\n\
+             # package's dependencies), and every package measured the same value.\n",
         );
         block.push_str(&render_section(facts));
     }
@@ -1911,9 +1923,12 @@ fi
         let per_arch = vec![(Arch::Wasm32, hand32, sdk()), (Arch::Wasm64, BTreeMap::from([("ac_cv_sizeof_long".to_string(), "4".to_string())]), sdk())];
         let deliberate: BTreeSet<String> = ["ac_cv_func_sigsetjmp".to_string()].into_iter().collect();
         let evidence = FactEvidence::assess(&BTreeSet::new(), &deliberate, &results, &per_arch);
-        assert_eq!(evidence.values.keys().collect::<Vec<_>>(), ["ac_cv_func_kqueue", "ac_cv_header_stdio_h", "ac_cv_sizeof_long"]);
+        assert_eq!(evidence.values.keys().collect::<Vec<_>>(), ["ac_cv_header_stdio_h", "ac_cv_sizeof_long"]);
         assert_eq!(evidence.values["ac_cv_sizeof_long"], BTreeMap::from([(Arch::Wasm32, "4".to_string()), (Arch::Wasm64, "8".to_string())]));
-        for var in ["ac_cv_header_curses_h", "ac_cv_func_tgetent", "ac_cv_sizeof_x", "ac_cv_func_getpgrp_void"] {
+        // A "no" is not a fact even when no package contradicts it: bash's
+        // measurement, without its ncurses dependency, found no termcap.h.
+        assert!(evidence.excluded["ac_cv_func_kqueue"].contains("measured \"no\""));
+        for var in ["ac_cv_header_curses_h", "ac_cv_func_tgetent", "ac_cv_sizeof_x", "ac_cv_func_getpgrp_void", "ac_cv_func_kqueue"] {
             assert!(evidence.excluded.contains_key(var), "{var}");
         }
         assert_eq!(evidence.hand_errors.len(), 2, "{:?}", evidence.hand_errors);

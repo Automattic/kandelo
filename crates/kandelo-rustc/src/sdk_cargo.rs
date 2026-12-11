@@ -306,8 +306,15 @@ mod tests {
             "pub fn actual_compiler() -> u32 { 42 }\n",
         )
         .unwrap();
-        let rustc = resolve_executable(OsStr::new("rustc")).unwrap();
-        let rustc = std::fs::canonicalize(rustc).unwrap();
+        // Ask the toolchain for its own compiler. Under rustup, `rustc` on
+        // PATH is a link to `rustup`, which answers `-vV` about itself.
+        let sysroot = Command::new("rustc")
+            .args(["--print", "sysroot"])
+            .output()
+            .unwrap();
+        assert!(sysroot.status.success());
+        let sysroot = String::from_utf8(sysroot.stdout).unwrap();
+        let rustc = Path::new(sysroot.trim()).join("bin/rustc");
         let compiler = serde_json::to_string(&rustc.to_string_lossy()).unwrap();
         std::fs::write(
             project.join(".cargo/config.toml"),

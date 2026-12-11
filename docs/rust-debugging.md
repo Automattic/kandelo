@@ -130,11 +130,11 @@ LLVM, Clang and Rust; a preinstalled Kandelo cache is not an input. The
 pinned Nix toolchain still uses its normal binary cache.
 
 For a prepared local checkout, the same strict checks accept explicit
-standalone SDK and native-fixture archives:
+SDK, native-fixture and crate-port-fixture archives:
 
 ```sh
-scripts/dev-shell.sh bash scripts/check-rust-development.sh node SDK.zip NATIVE-FIXTURES.zip
-scripts/dev-shell.sh bash scripts/check-rust-development.sh browser SDK.zip NATIVE-FIXTURES.zip
+scripts/dev-shell.sh bash scripts/check-rust-development.sh node SDK.zip NATIVE-FIXTURES.zip CRATE-PORT-FIXTURES.zip
+scripts/dev-shell.sh bash scripts/check-rust-development.sh browser SDK.zip NATIVE-FIXTURES.zip CRATE-PORT-FIXTURES.zip
 ```
 
 Build the partial shell with Cargo, rustc, kandelo-rustc,

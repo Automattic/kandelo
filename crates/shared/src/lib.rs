@@ -2855,6 +2855,8 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_set_main_channel_addr"),
         HostAdapterKernelExport::optional("kernel_set_max_addr"),
         HostAdapterKernelExport::optional("kernel_set_mmap_base"),
+        HostAdapterKernelExport::optional("kernel_settle_wakeup_events"),
+        HostAdapterKernelExport::optional("kernel_signal_dequeue_has_work"),
         HostAdapterKernelExport::required("kernel_spawn_exec_commit"),
         HostAdapterKernelExport::required("kernel_spawn_exec_target_prepare"),
         HostAdapterKernelExport::required("kernel_spawn_exec_target_prepare_handle"),

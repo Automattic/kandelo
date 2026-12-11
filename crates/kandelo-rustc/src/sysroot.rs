@@ -43,6 +43,98 @@ pub fn main(args: &[String]) -> crate::Result<i32> {
     Ok(0)
 }
 
+/// `kandelo-rust-export-overlay`: capture edits made directly in the private
+/// sysroot's rust-src `library/` into `sdk/rust/std-overlay/`. The std port is
+/// developed by editing that writable tree; assembly copies the overlay back
+/// over a fresh rust-src, so the port survives sysroot rebuilds. Only files
+/// the toolchain's rust-src also has are compared: the overlay adds none.
+pub fn export_overlay(args: &[String]) -> crate::Result<i32> {
+    if !args.is_empty() {
+        return Err("usage: kandelo-rust-export-overlay (KANDELO_RUST_DIR selects the sysroot)".into());
+    }
+    let out = directory()?;
+    let edited = out.join("sysroot/lib/rustlib/src/rust/library");
+    if !edited.is_dir() {
+        return Err(format!(
+            "no private sysroot at {}; run scripts/build-rust-sysroot.sh",
+            edited.display()
+        ));
+    }
+    let own = [
+        std::env::current_exe().and_then(std::fs::canonicalize).ok(),
+        std::fs::canonicalize(out.join(PROGRAM)).ok(),
+    ];
+    let rustc = find_on_path("rustc", &own)?
+        .ok_or("rustc is not on PATH; run inside scripts/dev-shell.sh")?;
+    let real = String::from_utf8(output(Command::new(&rustc).args(["--print", "sysroot"]))?)
+        .map_err(|error| error.to_string())?;
+    let pristine = Path::new(real.trim()).join("lib/rustlib/src/rust/library");
+    let overlay = repository().join("sdk/rust/std-overlay");
+    // Files std-kandelo.patch changes are compared with what assembly makes
+    // of them (rust-src, then the overlay, then the patch). The overlay must
+    // not capture them: assembly would then apply the patch twice.
+    let patch = String::from_utf8_lossy(&read(&repository().join("sdk/rust/std-kandelo.patch"))?).into_owned();
+    let patched = patch_paths(&patch);
+    let expected = std::env::temp_dir().join(format!("kandelo-std-patched-{}", std::process::id()));
+    remove(&expected)?;
+    for relative in &patched {
+        let base = [overlay.join(relative), pristine.join(relative)]
+            .into_iter()
+            .find(|path| path.is_file())
+            .ok_or_else(|| format!("std-kandelo.patch names {}, which rust-src lacks", relative.display()))?;
+        std::fs::create_dir_all(expected.join(relative).parent().unwrap()).map_err(|error| error.to_string())?;
+        std::fs::copy(&base, expected.join(relative)).map_err(|error| error.to_string())?;
+        // rust-src comes from the read-only store.
+        set_mode(&expected.join(relative), 0o644)?;
+    }
+    apply_patch(&expected, &patch).map_err(|error| format!("sdk/rust/std-kandelo.patch: {error}"))?;
+    let mut files = Vec::new();
+    files_below(&edited, &mut files)?;
+    files.sort();
+    let (mut count, mut unexported) = (0, Vec::new());
+    for file in files.iter().filter(|file| file.extension().is_some_and(|extension| extension == "rs")) {
+        let relative = file.strip_prefix(&edited).unwrap();
+        if patched.iter().any(|path| path == relative) {
+            if read(file)? != read(&expected.join(relative))? {
+                unexported.push(relative.display().to_string());
+            }
+            continue;
+        }
+        let Ok(base) = std::fs::read(pristine.join(relative)) else { continue };
+        if read(file)? == base {
+            continue;
+        }
+        let destination = overlay.join(relative);
+        std::fs::create_dir_all(destination.parent().unwrap()).map_err(|error| error.to_string())?;
+        std::fs::copy(file, &destination).map_err(|error| format!("copying {}: {error}", file.display()))?;
+        eprintln!("  captured library/{}", relative.display());
+        count += 1;
+    }
+    remove(&expected)?;
+    eprintln!("==> Exported {count} changed file(s) to {}", overlay.display());
+    if !unexported.is_empty() {
+        return Err(format!(
+            "these files sdk/rust/std-kandelo.patch changes were edited, so they belong in the patch, not the overlay:\n  library/{}",
+            unexported.join("\n  library/")
+        ));
+    }
+    Ok(0)
+}
+
+/// The files a unified diff changes, relative to its `-p1` root.
+fn patch_paths(patch: &str) -> Vec<PathBuf> {
+    let mut paths = patch
+        .lines()
+        .filter_map(|line| line.strip_prefix("+++ "))
+        .map(|header| header.split('\t').next().unwrap_or_default())
+        .filter(|name| *name != "/dev/null")
+        .map(|name| PathBuf::from(name.split_once('/').map_or(name, |(_, rest)| rest)))
+        .collect::<Vec<_>>();
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
 /// `KANDELO_RUST_DIR`, or `~/.kandelo/rust`.
 pub fn directory() -> crate::Result<PathBuf> {
     if let Some(directory) = std::env::var_os("KANDELO_RUST_DIR").filter(|value| !value.is_empty()) {
@@ -457,7 +549,7 @@ fn files_below(directory: &Path, files: &mut Vec<PathBuf>) -> crate::Result<()> 
     Ok(())
 }
 
-fn remove(path: &Path) -> crate::Result<()> {
+pub(crate) fn remove(path: &Path) -> crate::Result<()> {
     let result = match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => Err(error),
@@ -477,7 +569,7 @@ fn set_mode(path: &Path, mode: u32) -> crate::Result<()> {
 /// `follow` copies what symlinks point at (the toolchain's read-only rust-src
 /// is a tree of store links); otherwise symlinks are copied as links. Copies
 /// are writable by their owner.
-fn copy_tree(source: &Path, destination: &Path, follow: bool) -> crate::Result<()> {
+pub(crate) fn copy_tree(source: &Path, destination: &Path, follow: bool) -> crate::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let metadata = if follow { std::fs::metadata(source) } else { std::fs::symlink_metadata(source) }
         .map_err(|error| format!("reading {}: {error}", source.display()))?;
@@ -508,6 +600,17 @@ fn copy_tree(source: &Path, destination: &Path, follow: bool) -> crate::Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn patch_paths_name_each_changed_file_once() {
+        let patch = "header\n--- a/std/src/a.rs\t2026\n+++ b/std/src/a.rs\t2026\n@@ -1 +1 @@\n-x\n+y\n\
+                     --- /dev/null\n+++ b/test/src/new.rs\n@@ -0,0 +1 @@\n+z\n\
+                     --- a/std/src/a.rs\n+++ b/std/src/a.rs\n";
+        assert_eq!(
+            patch_paths(patch),
+            [PathBuf::from("std/src/a.rs"), PathBuf::from("test/src/new.rs")]
+        );
+    }
 
     #[test]
     fn std_libc_patch_replaces_earlier_entries_and_needs_its_anchor() {

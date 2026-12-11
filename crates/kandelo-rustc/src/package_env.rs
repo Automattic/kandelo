@@ -1,0 +1,401 @@
+//! The build environment of package recipes that compile Rust for Kandelo
+//! (`scripts/package-rust-build-env.sh` sources the result):
+//!
+//!   kandelo-rust-package-env guest-env REPO WORK
+//!   kandelo-rust-package-env build-env REPO SRC WORK PATCHES
+//!
+//! Each prints the shell `export` statements its caller evaluates. PATCHES
+//! holds package-local `<crate>-<version>.patch` files; the SDK's crate ports
+//! in REPO/sdk/rust/crate-patches apply to every package too. Progress goes
+//! to stderr.
+
+use crate::sdk_crates::toml_string;
+use crate::sysroot::{copy_tree, remove};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// The helper's directories inside the application's source tree. Path
+/// dependencies stay below its workspace for reproducible crate identities,
+/// and must not become workspace members.
+const PRIVATE: [&str; 3] = [".kandelo-rust", ".kandelo-patched-crates", ".kandelo-vendor"];
+
+pub fn main(args: &[String]) -> crate::Result<i32> {
+    let mut exports = Exports::default();
+    match args {
+        [command, repo, work] if command == "guest-env" => {
+            guest_env(&mut exports, repo, Path::new(work))?;
+        }
+        [command, repo, src, work, patches] if command == "build-env" => {
+            build_env(&mut exports, repo, Path::new(src), Path::new(work), Path::new(patches))?;
+        }
+        _ => {
+            return Err("usage: kandelo-rust-package-env guest-env REPO WORK\n       \
+                        kandelo-rust-package-env build-env REPO SRC WORK PATCHES"
+                .into());
+        }
+    }
+    print!("{}", exports.shell());
+    Ok(0)
+}
+
+/// Variables for the caller, also set here for the commands that follow.
+#[derive(Default)]
+struct Exports(Vec<(&'static str, String)>);
+
+impl Exports {
+    fn set(&mut self, name: &'static str, value: String) {
+        // SAFETY: this program runs no other threads.
+        unsafe { std::env::set_var(name, &value) };
+        self.0.retain(|(existing, _)| *existing != name);
+        self.0.push((name, value));
+    }
+
+    fn shell(&self) -> String {
+        self.0
+            .iter()
+            .map(|(name, value)| format!("export {name}='{}'\n", value.replace('\'', r"'\''")))
+            .collect()
+    }
+}
+
+/// The compiler flags and private Cargo home of every guest Rust build. A
+/// package that builds a second Kandelo std (rustc ships one) runs this
+/// alone, before `build-env` writes the Cargo config.
+fn guest_env(exports: &mut Exports, repo: &str, work: &Path) -> crate::Result<()> {
+    // Apply to std as well as the application. Panic locations and crate
+    // metadata otherwise embed the resolver's random work directory, making
+    // two builds of one cache key disagree. Encoded flags preserve spaces.
+    let mut flags = std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
+    for flag in [
+        "--cap-lints=warn".to_owned(),
+        format!("--remap-path-prefix={repo}=/kandelo/source"),
+        format!("--remap-path-prefix={}=/kandelo/build", work.display()),
+    ] {
+        if !flags.is_empty() {
+            flags.push('\u{1f}');
+        }
+        flags.push_str(&flag);
+    }
+    exports.set("CARGO_ENCODED_RUSTFLAGS", flags);
+    let home = work.join("guest-cargo-home");
+    std::fs::create_dir_all(&home).map_err(|error| format!("creating {}: {error}", home.display()))?;
+    exports.set("CARGO_HOME", home.display().to_string());
+    Ok(())
+}
+
+fn build_env(
+    exports: &mut Exports,
+    repo: &str,
+    src: &Path,
+    work: &Path,
+    patches: &Path,
+) -> crate::Result<()> {
+    guest_env(exports, repo, work)?;
+    prepare_workspace(&src.join("Cargo.toml"))?;
+    let layout = crate::sysroot::ensure(&src.join(".kandelo-rust"))?;
+    let fork = &layout.libc_port;
+    let version = crate::sdk_crates::crate_version(&fork.join("Cargo.toml"))?;
+    exports.set("RUSTC", layout.compiler.display().to_string());
+    exports.set("RUST_LIBC_UNSTABLE_MUSL_V1_2_3", "1".into());
+    // install_local_binary prepares linked programs under the package's own
+    // fork policy, which may need the raw executable; the SDK compiler must
+    // not prepare them at link time first.
+    exports.set("KANDELO_RUSTC_PREPARE", "0".into());
+
+    let config = Path::new(&std::env::var("CARGO_HOME").unwrap()).join("config.toml");
+    let mut text = format!("[patch.crates-io]\nlibc = {{ path = {} }}\n", toml_string(fork));
+    write(&config, &text)?;
+    cargo(src, &["update", "-p", "libc", "--precise", &version])?;
+    // Cargo authenticates every registry crate against the lockfile checksum.
+    let vendor = src.join(".kandelo-vendor");
+    let vendor_config = Command::new(&layout.cargo)
+        .current_dir(src)
+        .args(["vendor", "--locked", "--versioned-dirs"])
+        .arg(&vendor)
+        .stderr(Stdio::inherit())
+        .output()
+        .map_err(|error| format!("running cargo vendor: {error}"))?;
+    if !vendor_config.status.success() {
+        return Err(format!("cargo vendor failed ({})", vendor_config.status));
+    }
+    exports.set("CARGO_NET_OFFLINE", "true".into());
+
+    // SDK-owned crate ports apply to every package whose Cargo.lock selects
+    // that exact version. A crate the SDK ports at one version is ported at
+    // every locked version: an unported one fails here, not at run time.
+    let sdk_patches = patch_files(&layout.crate_patches)?;
+    let package_patches = patch_files(patches)?;
+    let vendored = std::fs::read_dir(&vendor)
+        .map_err(|error| format!("reading {}: {error}", vendor.display()))?
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    for (crate_name, _) in sdk_patches.iter().map(|(entry, _)| split(entry)) {
+        for locked in &vendored {
+            let ported = locked
+                .strip_prefix(crate_name)
+                .and_then(|rest| rest.strip_prefix('-'))
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+            if ported && !sdk_patches.iter().any(|(entry, _)| entry == locked) {
+                return Err(format!(
+                    "Cargo.lock selects {locked}, which has no Kandelo port in sdk/rust/crate-patches"
+                ));
+            }
+        }
+    }
+    let patched = src.join(".kandelo-patched-crates");
+    std::fs::create_dir_all(&patched).map_err(|error| error.to_string())?;
+    let mut applied = Vec::new();
+    let mut updates = Vec::new();
+    for (sdk, (entry, patch)) in sdk_patches
+        .iter()
+        .map(|patch| (true, patch))
+        .chain(package_patches.iter().map(|patch| (false, patch)))
+    {
+        if !vendored.contains(entry) {
+            if sdk {
+                continue;
+            }
+            return Err(format!("patch {entry} is absent from Cargo.lock"));
+        }
+        if applied.contains(entry) {
+            return Err(format!(
+                "{entry} is patched by sdk/rust/crate-patches; remove the package copy"
+            ));
+        }
+        applied.push(entry.clone());
+        let destination = patched.join(entry);
+        remove(&destination)?;
+        copy_tree(&vendor.join(entry), &destination, false)?;
+        remove(&destination.join(".cargo-checksum.json"))?;
+        let patch_input = std::fs::File::open(patch)
+            .map_err(|error| format!("reading {}: {error}", patch.display()))?;
+        let status = Command::new("patch")
+            .arg("-d")
+            .arg(&destination)
+            .arg("-p1")
+            .stdin(patch_input)
+            .stdout(Stdio::null())
+            .status()
+            .map_err(|error| format!("running patch: {error}"))?;
+        if !status.success() {
+            return Err(format!("{} does not apply to {entry}", patch.display()));
+        }
+        // The [patch] key only has to be unique and a valid bare TOML key.
+        // Semver build metadata (libgit2-sys 0.18.3+1.9.2) contains '+'.
+        let (name, version) = split(entry);
+        let key = format!(
+            "{}_{}",
+            name.replace('-', "_"),
+            version.replace(|c: char| !c.is_ascii_alphanumeric() && c != '_', "_")
+        );
+        text.push_str(&format!(
+            "{key} = {{ path = {}, package = {} }}\n",
+            toml_string(&destination),
+            toml_string(Path::new(name))
+        ));
+        updates.extend(["-p".to_owned(), format!("{name}@{version}")]);
+    }
+    text.push_str(&String::from_utf8_lossy(&vendor_config.stdout));
+    // Registry dependencies normally receive Cargo's lint cap. A [patch]
+    // path override loses it; the --cap-lints flag above keeps newer
+    // compiler warnings from failing an old dependency's deny(warnings).
+    write(&config, &text)?;
+    if !updates.is_empty() {
+        let mut args = vec!["update".to_owned(), "--offline".to_owned()];
+        args.extend(updates);
+        cargo(src, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
+    }
+    Ok(())
+}
+
+/// `<crate>-<version>.patch` files in `directory`, by name: (entry, path).
+fn patch_files(directory: &Path) -> crate::Result<Vec<(String, PathBuf)>> {
+    let mut patches = match std::fs::read_dir(directory) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        result => result.map_err(|error| format!("reading {}: {error}", directory.display()))?,
+    }
+    .flatten()
+    .filter_map(|entry| {
+        let path = entry.path();
+        let name = path.file_name()?.to_str()?.strip_suffix(".patch")?.to_owned();
+        Some((name, path))
+    })
+    .collect::<Vec<_>>();
+    patches.sort();
+    Ok(patches)
+}
+
+/// `<crate>-<version>`: the version follows the last '-'.
+fn split(entry: &str) -> (&str, &str) {
+    entry.rsplit_once('-').unwrap_or((entry, ""))
+}
+
+fn cargo(directory: &Path, args: &[&str]) -> crate::Result<()> {
+    let status = Command::new("cargo")
+        .current_dir(directory)
+        .args(args)
+        .status()
+        .map_err(|error| format!("running cargo: {error}"))?;
+    if !status.success() {
+        return Err(format!("cargo {} failed ({status})", args.join(" ")));
+    }
+    Ok(())
+}
+
+fn write(path: &Path, text: &str) -> crate::Result<()> {
+    std::fs::write(path, text).map_err(|error| format!("writing {}: {error}", path.display()))
+}
+
+/// Keep the helper's directories out of the application's Cargo workspace,
+/// preserving every upstream member, exclusion and setting. Excluding only
+/// their `/**` contents does not reliably exclude nested path dependencies.
+/// An unsupported representation is refused rather than partly rewritten.
+fn prepare_workspace(manifest: &Path) -> crate::Result<()> {
+    let source = std::fs::read_to_string(manifest)
+        .map_err(|error| format!("reading {}: {error}", manifest.display()))?;
+    if let Some(updated) = workspace_exclusions(&source)? {
+        write(manifest, &updated)?;
+    }
+    Ok(())
+}
+
+fn workspace_exclusions(source: &str) -> crate::Result<Option<String>> {
+    let parse = |text: &str| -> crate::Result<toml::Table> {
+        text.parse().map_err(|error| format!("Cargo.toml: {error}"))
+    };
+    let data = parse(source)?;
+    let workspace = match data.get("workspace") {
+        None => toml::Table::new(),
+        Some(toml::Value::Table(table)) => table.clone(),
+        Some(_) => return Err("Cargo workspace must be a table".into()),
+    };
+    let existing = match workspace.get("exclude") {
+        None => Vec::new(),
+        Some(toml::Value::Array(items)) => items
+            .iter()
+            .map(|item| item.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()
+            .ok_or("Cargo workspace.exclude must be an array of strings")?,
+        Some(_) => return Err("Cargo workspace.exclude must be an array of strings".into()),
+    };
+    let missing = PRIVATE
+        .iter()
+        .filter(|path| !existing.iter().any(|existing| existing == *path))
+        .map(|path| (*path).to_owned())
+        .collect::<Vec<_>>();
+    if missing.is_empty() {
+        return Ok(None);
+    }
+    let quoted = |paths: &[String]| {
+        paths
+            .iter()
+            .map(|path| serde_json::to_string(path).unwrap())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let all = missing.iter().chain(&existing).cloned().collect::<Vec<_>>();
+    // Line starts, so a section is the text up to the next table header.
+    let lines = line_spans(source);
+    let header = lines.iter().position(|&(start, end)| {
+        let line = source[start..end].trim_start_matches([' ', '\t']);
+        line.strip_prefix("[workspace]")
+            .is_some_and(|rest| matches!(rest.trim_start_matches([' ', '\t']).chars().next(), None | Some('#')))
+    });
+    let updated = match header {
+        None => format!("{source}\n[workspace]\nexclude = [{}]\n", quoted(&all)),
+        Some(header) => {
+            let start = lines[header].1;
+            let section = &lines[header + 1..];
+            let end = section
+                .iter()
+                .find(|&&(line_start, line_end)| {
+                    source[line_start..line_end].trim_start_matches([' ', '\t']).starts_with('[')
+                })
+                .map_or(source.len(), |&(line_start, _)| line_start);
+            if workspace.contains_key("exclude") {
+                let array = section
+                    .iter()
+                    .take_while(|&&(line_start, _)| line_start < end)
+                    .find_map(|&(line_start, line_end)| {
+                        let line = &source[line_start..line_end];
+                        let trimmed = line.trim_start_matches([' ', '\t']);
+                        let rest = ["exclude", "\"exclude\"", "'exclude'"]
+                            .iter()
+                            .find_map(|key| trimmed.strip_prefix(key))?;
+                        let rest = rest.trim_start_matches([' ', '\t']).strip_prefix('=')?;
+                        let rest = rest.trim_start_matches([' ', '\t']).strip_prefix('[')?;
+                        Some(line_end - rest.len())
+                    })
+                    .ok_or("Cannot locate Cargo workspace.exclude array")?;
+                format!("{}{}, {}", &source[..array], quoted(&missing), &source[array..])
+            } else {
+                format!("{}\nexclude = [{}]{}", &source[..start], quoted(&missing), &source[start..])
+            }
+        }
+    };
+    // Validate before writing: every upstream workspace setting survives.
+    let mut expected = workspace;
+    expected.insert(
+        "exclude".into(),
+        toml::Value::Array(all.into_iter().map(toml::Value::String).collect()),
+    );
+    if parse(&updated)?.get("workspace") != Some(&toml::Value::Table(expected)) {
+        return Err("Cargo workspace settings changed while adding private exclusions".into());
+    }
+    Ok(Some(updated))
+}
+
+/// (start, end) of each line's text, without its newline.
+fn line_spans(source: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut start = 0;
+    for (index, byte) in source.bytes().enumerate() {
+        if byte == b'\n' {
+            spans.push((start, index));
+            start = index + 1;
+        }
+    }
+    if start < source.len() {
+        spans.push((start, source.len()));
+    }
+    spans
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_exclusions_keep_upstream_settings() {
+        let private = r#"".kandelo-rust", ".kandelo-patched-crates", ".kandelo-vendor""#;
+        assert_eq!(
+            workspace_exclusions("[package]\nname = \"a\"\n").unwrap().unwrap(),
+            format!("[package]\nname = \"a\"\n\n[workspace]\nexclude = [{private}]\n")
+        );
+        assert_eq!(
+            workspace_exclusions("[workspace] # top\nmembers = [\"x\"]\n[profile.release]\nlto = true\n")
+                .unwrap()
+                .unwrap(),
+            format!("[workspace] # top\nexclude = [{private}]\nmembers = [\"x\"]\n[profile.release]\nlto = true\n")
+        );
+        assert_eq!(
+            workspace_exclusions("[workspace]\n  exclude = [ \"old\"]\n").unwrap().unwrap(),
+            format!("[workspace]\n  exclude = [{private},  \"old\"]\n")
+        );
+        let done = format!("[workspace]\nexclude = [{private}]\n");
+        assert_eq!(workspace_exclusions(&done).unwrap(), None);
+        assert!(workspace_exclusions("workspace = 1\n").is_err());
+        assert!(workspace_exclusions("[workspace]\nexclude = [1]\n").is_err());
+        // A representation the line scan cannot edit is refused.
+        assert!(workspace_exclusions("[workspace.metadata]\nx = 1\n[workspace]\nexclude = []\n").is_ok());
+        assert!(workspace_exclusions("workspace.exclude = [\"old\"]\n").is_err());
+    }
+
+    #[test]
+    fn exports_quote_for_the_shell() {
+        let mut exports = Exports::default();
+        exports.0.push(("A", "it's a b".into()));
+        assert_eq!(exports.shell(), "export A='it'\\''s a b'\n");
+    }
+}

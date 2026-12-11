@@ -6286,12 +6286,6 @@ fn retain_blocking_retry_target(syscall_nr: u32, args: &[i64; 6]) -> Result<(), 
     Ok(())
 }
 
-/// Dispatch one already-owned widened-channel allocation.
-///
-/// `allocation_capacity` covers the header and the complete initialized data
-/// area. The ordinary public export keeps its exact fixed-capacity ABI below;
-/// the tokenized large-channel export can call this same implementation with a
-/// larger Rust-owned allocation without weakening that public boundary.
 /// How the host delivered one channel request's arguments.
 ///
 /// WHY an explicit transport, not the record magic: the magic is ordinary
@@ -6339,6 +6333,12 @@ fn finish_channel_dispatch(has_task_binding: bool) {
 
 // Specialize the private guest-address transport at compile time. Ordinary
 // raw/record calls retain their original transport and parking decisions.
+/// Dispatch one already-owned widened-channel allocation.
+///
+/// `allocation_capacity` covers the header and the complete initialized data
+/// area. The ordinary public export keeps its exact fixed-capacity ABI below;
+/// the tokenized large-channel export can call this same implementation with a
+/// larger Rust-owned allocation without weakening that public boundary.
 fn handle_owned_channel_allocation<const GUEST_IO: bool>(
     offset: usize,
     allocation_capacity: usize,
