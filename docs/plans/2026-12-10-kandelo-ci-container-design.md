@@ -190,8 +190,12 @@ Upstream publishes `ghcr.io/homebrew/brew` from Homebrew/brew's own
 - **The Kandelo base image** is a Kandelo machine: everything above except
   Homebrew. Its Dockerfile and build script live in Automattic/kandelo,
   because they build Kandelo.
-- **`ghcr.io/kandelo-dev/brew`** is published by `kandelo-dev/brew`'s
-  `docker.yml`, the workflow it already has from upstream. The fork's
+- **`ghcr.io/kandelo-dev/brew`** is published by `kandelo-dev/brew`'s own
+  `kandelo-docker.yml`. Upstream's `docker.yml` builds one Ubuntu image per
+  release and architecture and merges their digests; rewriting it would be
+  a large patch that conflicts whenever upstream changes it, so it stays
+  disabled in the fork, and a separate fork-only workflow (like
+  `follow-upstream.yml`) does the Kandelo build. The fork's
   `Dockerfile` keeps upstream's shape and Homebrew steps, but starts `FROM`
   the Kandelo base image, drops the `apt-get` and `useradd` block (the base
   image provides those programs and the user), and installs into
@@ -285,26 +289,34 @@ process start and delegation get faster.
 Decided with the maintainer:
 
 - **Owner.** Everything is published to `kandelo-dev`.
-- **Publisher and name.** `kandelo-dev/brew`'s `docker.yml` publishes
-  `ghcr.io/kandelo-dev/brew`, as upstream publishes `ghcr.io/homebrew/brew`.
+- **Publisher and name.** `kandelo-dev/brew`'s `kandelo-docker.yml`
+  publishes `ghcr.io/kandelo-dev/brew`, as upstream's `docker.yml` publishes
+  `ghcr.io/homebrew/brew`.
 - **Pinning.** The tap names `:main`, as upstream's workflows do.
 - **Test time.** `HOMEBREW_TEST_TIMEOUT_SECS` in the image, as above.
-- **Bundler platform.** Bundler names Kandelo's platform `wasm32-unknown`,
-  which Homebrew's `Gemfile.lock` does not list; the local proof added the
-  platform to the lockfile in the guest. The first step is to find out on
-  the Kandelo side why Bundler does not fall back to the lockfile's `ruby`
-  platform and whether Kandelo's Ruby reports its platform as Ruby does
-  elsewhere. A fork patch or upstream change comes only if that fails.
+- **Bundler platform.** A lockfile records RubyGems' platform names, and
+  RubyGems names any operating system outside its fixed list `unknown`, so
+  Kandelo (`RUBY_PLATFORM` `wasm32-kandelo`) is `wasm32-unknown` to every
+  RubyGems. Homebrew lists one lockfile platform per supported platform
+  (no generic `ruby`) and installs its gems in frozen mode, so the fork's
+  `Gemfile.lock` lists `wasm32-unknown`. A `wasm32-kandelo` line is
+  rewritten by Bundler and fails frozen installs on every host. We may
+  later propose `kandelo` to RubyGems, as WASI was added (rubygems#7629).
+- **Ruby version.** Kandelo's Ruby follows the version of Homebrew's
+  portable Ruby (4.0.10, with Bundler 4.0.20). With an older Bundler,
+  Bundler restarts itself to the lockfile's version and loses the
+  `BUNDLE_GEMFILE` Homebrew set after loading it.
 
-- **Who publishes the base image.** `kandelo-dev/brew`'s `docker.yml`
-  builds it in a job before the `brew` image, from a pinned
-  Automattic/kandelo commit. Automattic/kandelo is public, so the checkout
-  needs no token, and the job pushes to `ghcr.io/kandelo-dev` with the
-  fork's own `GITHUB_TOKEN`. The fork's `docker.yml` needs a patch anyway:
-  upstream's runs only when `github.repository_owner == 'Homebrew'`, tags
-  `ghcr.io/homebrew/...`, and builds one image per Ubuntu release. The tap
-  is not used: its workflows are only the ones `brew tap-new` generates.
-  Moving to a newer Kandelo is a commit to the fork that changes the pin.
+- **Who publishes the base image.** `kandelo-dev/brew`'s
+  `kandelo-docker.yml` builds `ghcr.io/kandelo-dev/kandelo-ci-base:<revision>`
+  in a job before the `brew` image, once per pinned Automattic/kandelo
+  revision. Automattic/kandelo is public, so the checkout needs no token,
+  and the job pushes with the fork's own `GITHUB_TOKEN`. The tap is not
+  used: its workflows are only the ones `brew tap-new` generates. Moving to
+  a newer Kandelo is a commit to the fork that changes the pin.
+- **`/tmp`.** A host mount at exactly `/tmp` replaces the kernel's tmpfs
+  there, so the container's `/tmp` is the guest's and Homebrew's builds in
+  `HOMEBREW_TEMP` are delegated (Automattic/kandelo#1977).
 
 ## Validation plan
 
@@ -334,6 +346,6 @@ tap. The sdk-sandbox Linux CI job (Landlock) covers delegation on Linux.
 3. Base image Dockerfile and build script, multi-arch.
 4. The fork's `Dockerfile` on the base image, as a `kandelo-dev/brew` patch.
 5. The local runner-replay test above.
-6. The fork's `docker.yml`: a base image job from the pinned Kandelo
-   commit, then the `brew` image.
+6. The fork's `kandelo-docker.yml`: a base image job from the pinned
+   Kandelo commit, then the `brew` image.
 7. The tap's `tests.yml` image name.
