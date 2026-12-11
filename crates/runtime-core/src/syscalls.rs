@@ -21374,6 +21374,61 @@ fn start_entropy_read(proc: &mut Process, host: &mut dyn HostIO, tid: u32,
     } else { Ok(GuestIoOutcome::Complete(result as usize)) }
 }
 
+fn validate_guest_io_ranges(
+    host: &mut dyn HostIO,
+    pid: i32,
+    entries: &[crate::msghdr::NativeIovec],
+    access: wasm_posix_shared::ProcessMemoryAccess,
+) -> Result<(), Errno> {
+    for entry in entries {
+        if entry.len != 0 && host.proc_validate_range(pid, entry.base, entry.len, access) < 0 {
+            return Err(Errno::EFAULT);
+        }
+    }
+    Ok(())
+}
+
+fn prepare_vector_io_request(
+    proc: &Process,
+    host: &mut dyn HostIO,
+    index: usize,
+    kind: VectorIoKind,
+    entries: crate::IoBuffer<crate::msghdr::NativeIovec>,
+    requested: usize,
+) -> Result<crate::blocked_retry::PendingVectorIo, Errno> {
+    let ofd = proc.ofd_table.get(index).ok_or(Errno::EBADF)?;
+    let mut total = requested;
+    if matches!(ofd.file_type, FileType::Regular | FileType::MemFd) {
+        let available = crate::io_buffer::available_payload_bytes();
+        if available != 0 && requested > available {
+            // A regular file accepts one short operation. Leave room for
+            // the backing to stage data while this transfer still owns its
+            // input or output buffer.
+            total = (available / 2).max(1);
+        }
+    }
+
+    let pid = proc.pid as i32;
+    let outgoing = if kind.is_write() {
+        if total != requested {
+            validate_guest_io_ranges(
+                host,
+                pid,
+                &entries,
+                wasm_posix_shared::ProcessMemoryAccess::Read,
+            )?;
+        }
+        crate::msghdr::gather_prefix(host, pid, &entries, total)?
+    } else {
+        crate::IoBuffer::new()
+    };
+    Ok(crate::blocked_retry::PendingVectorIo {
+        entries,
+        outgoing,
+        total,
+    })
+}
+
 /// Large scalar I/O uses caller addresses, not a request-sized host payload.
 /// The ordinary vector engine owns admission, a single gathered write and
 /// exact-OFD retries. No guest view or global scratch survives a yield.
@@ -21413,10 +21468,7 @@ pub fn sys_guest_io(proc: &mut Process, host: &mut dyn HostIO,
                 let read = crate::entropy_read::EntropyRead::from_entries(proc, host, tid, entries)?;
                 return start_entropy_read(proc, host, tid, read);
             }
-            let outgoing = if kind.is_write() {
-                crate::msghdr::gather(host, proc.pid as i32, &entries)?
-            } else { crate::IoBuffer::new() };
-            crate::blocked_retry::PendingVectorIo { entries, outgoing, total: length }
+            prepare_vector_io_request(proc, host, index, kind, entries, length)?
         }
     };
     execute_vector_request(proc, host, locks, tid, syscall, fd, kind, request)
@@ -21433,8 +21485,9 @@ pub fn sys_guest_io(proc: &mut Process, host: &mut dyn HostIO,
 /// `writev` as `write` applied to the concatenation of the `iovcnt` buffers,
 /// so issuing one scalar operation is what preserves PIPE_BUF atomicity and
 /// datagram boundaries; iterating per entry would create several operations
-/// with observably different boundaries. `readv` likewise makes exactly one
-/// observation and scatters only the prefix that came back.
+/// with observably different boundaries. Regular-file I/O can admit a short
+/// prefix when a full buffer would exceed the staging budget. `readv` makes
+/// exactly one observation and scatters only the prefix that came back.
 ///
 /// A request that blocks is retained rather than re-read; see
 /// [`crate::blocked_retry::PendingVectorIo`] for why that is a POSIX
@@ -21472,16 +21525,7 @@ pub fn sys_vector_io(
                 let read = crate::entropy_read::EntropyRead::from_entries(proc, host, tid, entries)?;
                 return start_entropy_read(proc, host, tid, read);
             }
-            let outgoing = if kind.is_write() {
-                crate::msghdr::gather(host, pid, &entries)?
-            } else {
-                crate::IoBuffer::new()
-            };
-            crate::blocked_retry::PendingVectorIo {
-                entries,
-                outgoing,
-                total,
-            }
+            prepare_vector_io_request(proc, host, index, kind, entries, total)?
         }
     };
 
@@ -21500,11 +21544,9 @@ fn execute_vector_request(proc: &mut Process, host: &mut dyn HostIO,
             // Include frozen retries: current permissions may have changed
             // while the exact OFD request was parked. Refuse before consuming
             // a pipe/socket/event or advancing a file offset.
-            for entry in &*request.entries {
-                if entry.len != 0 && host.proc_validate_range(pid, entry.base, entry.len, wasm_posix_shared::ProcessMemoryAccess::Write) < 0 {
-                    return Err(Errno::EFAULT);
-                }
-            }
+            validate_guest_io_ranges(
+                host, pid, &request.entries, wasm_posix_shared::ProcessMemoryAccess::Write,
+            )?;
             match crate::guest_ptr::zeroed_io_staging(request.total, wasm_posix_shared::platform_limits::MAX_REPORTABLE_TRANSFER_BYTES) {
                 Err(error) => Err(error),
                 Ok(mut staging) => {
@@ -40566,6 +40608,73 @@ pub(crate) mod tests {
             host.pwrite_calls,
             vec![(101, 0, b"abcd".to_vec()), (101, 9, b"efgh".to_vec()),],
         );
+    }
+
+    #[test]
+    fn regular_file_io_makes_short_progress_under_staging_pressure() {
+        use wasm_posix_shared::Syscall;
+
+        for vectored in [false, true] {
+            let mut proc = Process::new(81_156);
+            let mut host = MockHostIO::new();
+            let mut locks = AdvisoryLockManager::new();
+            let reader = sys_open(&mut proc, &mut host, b"/bounded-read", O_RDONLY, 0).unwrap();
+            let writer = sys_open(
+                &mut proc,
+                &mut host,
+                b"/bounded-write",
+                O_WRONLY | O_CREAT,
+                0o644,
+            )
+            .unwrap();
+            let mut input = [b'b'; 1024];
+            input[..32].fill(b'a');
+            let table = stage_guest_iovecs(
+                &mut host, IOV_TABLE_ADDR, IOV_BUFFERS_ADDR, &[&input[..32], &input[32..]], 4,
+            );
+            let baseline = crate::io_buffer::IO_MEMORY.usage().0;
+            let _limits = crate::io_buffer::test_budget(baseline + 512);
+
+            let write = |proc: &mut Process, host: &mut MockHostIO, locks: &mut AdvisoryLockManager| {
+                if vectored {
+                    sys_vector_io(proc, host, locks, 0, Syscall::Writev as u32, writer, table, 2, 4, VectorIoKind::Write)
+                } else {
+                    sys_guest_io(proc, host, locks, 0, Syscall::Write as u32, writer,
+                        IOV_BUFFERS_ADDR, input.len() as u64, 0)
+                }
+            };
+
+            let written = match write(&mut proc, &mut host, &mut locks) {
+                Ok(GuestIoOutcome::Complete(written)) => written,
+                other => panic!("expected a short regular-file write, got {other:?}"),
+            };
+            assert!(written > 32 && written < input.len());
+            assert_eq!(host.pwrite_calls, vec![(101, 0, input[..written].to_vec())]);
+            assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
+
+            let tail = IOV_BUFFERS_ADDR + (input.len() - 1) as u64;
+            host.proc_read_denied = Some(tail..tail + 1);
+            assert_eq!(write(&mut proc, &mut host, &mut locks), Err(Errno::EFAULT));
+            assert_eq!(host.pwrite_calls.len(), 1);
+            host.proc_read_denied = None;
+
+            let read = if vectored {
+                sys_vector_io(&mut proc, &mut host, &mut locks, 0, Syscall::Readv as u32, reader,
+                    table, 2, 4, VectorIoKind::Read)
+            } else {
+                sys_guest_io(&mut proc, &mut host, &mut locks, 0, Syscall::Read as u32, reader,
+                    IOV_BUFFERS_ADDR, input.len() as u64, 0)
+            };
+            assert_eq!(read, Ok(GuestIoOutcome::Complete(5)));
+            assert_eq!(host.pread_calls.len(), 1);
+            let (handle, offset, length) = host.pread_calls[0];
+            assert_eq!((handle, offset), (100, 0));
+            assert!(length >= 5 && length < input.len());
+            let start = IOV_BUFFERS_ADDR as usize;
+            assert_eq!(&host.proc_memory[start..start + 5], b"hello");
+            assert_eq!(&host.proc_memory[start + 5..start + input.len()], &input[5..]);
+            assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
+        }
     }
 
     #[test]
