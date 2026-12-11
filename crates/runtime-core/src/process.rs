@@ -4442,6 +4442,7 @@ mod tests {
             dst_addr6: [0; 16],
             src_port: 12345,
             src_endpoint_id: 0,
+            src_unix_name: None,
             ipv6_tclass: 0,
             src_pid: parent_pid,
             src_uid: 0,

@@ -1342,7 +1342,7 @@ fn serialize_fork_state_into(proc: &Process, mut w: &mut Writer<'_>) -> Result<u
                         .unwrap_or(0xFFFFFFFF),
                 )?;
                 // bind_path for AF_UNIX
-                match &sock.bind_path {
+                match sock.unix_bind_path() {
                     Some(p) => {
                         write_bounded_len(&mut w, p.len(), MAX_PATH_LEN)?;
                         w.write_bytes(p)?;
@@ -1794,7 +1794,7 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
             let bp_len = r.read_u32()?;
             if bp_len != 0xFFFFFFFF {
                 let bp = r.read_bounded_bytes(bp_len as usize, MAX_PATH_LEN)?;
-                sock.bind_path = Some(crate::IoBuffer::copy_from(bp)?);
+                sock.set_unix_bind_path(crate::IoBuffer::copy_from(bp)?)?;
             }
             let aw_raw = r.read_u32()?;
             sock.accept_wake_idx = if aw_raw == 0xFFFFFFFF {

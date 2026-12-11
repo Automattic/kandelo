@@ -700,11 +700,11 @@ mod tests {
             write_msghdr(&mut host, BASE, width, header);
             let layout = msghdr_layout(width).unwrap();
             host.write_fault = Some(match unused { 0 => BASE + layout.iov as u64..BASE + layout.iov as u64 + width as u64,
-                1 => name + 2..control, _ => control + control_space(width, 4).unwrap() as u64..u64::MAX });
+                1 => name..control, _ => control + control_space(width, 4).unwrap() as u64..u64::MAX });
             let received = GuestRecvmsg::receive(&mut proc, &mut host, &mut locks, tid, receiver, BASE, 0).unwrap();
             assert_eq!(received.publish(&mut proc, &mut host, &mut locks), Ok(0));
             let output = read_msghdr(&mut host, tid as i32, BASE, width).unwrap();
-            assert_eq!(output.name_len, 2); assert_eq!(output.control_len as usize, control_space(width, 4).unwrap());
+            assert_eq!(output.name_len, 0); assert_eq!(output.control_len as usize, control_space(width, 4).unwrap());
             let records = read_control(&mut host, tid as i32, control, output.control_len, width).unwrap();
             let received = i32::from_le_bytes(records[0].data[..4].try_into().unwrap());
             for fd in [sender, receiver, original, received] { syscalls::sys_close_with_locks(&mut proc, &mut locks, &mut host, fd).unwrap(); }
