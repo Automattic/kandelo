@@ -981,9 +981,9 @@ artifacts for `--all`. Each run uses a private guest for its database. Set
 `MARIADB_TEST_IMAGE` to reuse a previously built test image.
 To run the full main suite with upstream server startup options, test
 combinations, and restart supervision, use `--stock` on either host. Both
-commands use the same pinned fixtures and upstream supervisor. Chromium prepares
-a private file-backed test volume for the fixtures, server data, logs, and
-temporary tables. The direct Node and browser runners skip cases when they
+commands use the same pinned fixtures and upstream supervisor. Each stock runner
+uses a private file-backed test volume for server data, logs, and temporary
+tables under `/var/tmp`. The direct Node and browser runners skip cases when they
 invoke the upstream server-control fixtures.
 
 ```bash

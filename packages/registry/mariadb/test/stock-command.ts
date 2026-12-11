@@ -1,5 +1,6 @@
 export const MARIADB_STOCK_SUITE = "/usr/share/mysql-test";
-export const MARIADB_STOCK_VARDIR = "/tmp/mtr-guest";
+const stockTempDir = "/var/tmp";
+export const MARIADB_STOCK_VARDIR = stockTempDir + "/mtr-guest";
 
 export function mariaDbStockCommand(names: readonly string[]) {
   for (const name of names) {
@@ -19,7 +20,7 @@ export function mariaDbStockCommand(names: readonly string[]) {
       cwd: MARIADB_STOCK_SUITE,
       uid: 1000,
       gid: 1000,
-      env: ["PATH=/usr/bin:/bin:/usr/sbin", "HOME=/tmp", "TMPDIR=/tmp", "MTR_BINDIR=/usr"],
+      env: ["PATH=/usr/bin:/bin:/usr/sbin", "HOME=/tmp", "TMPDIR=" + stockTempDir, "MTR_BINDIR=/usr"],
     },
   };
 }

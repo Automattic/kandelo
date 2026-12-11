@@ -1,44 +1,23 @@
 /** Run the pinned upstream MariaDB harness inside a private Kandelo guest. */
-import { createWriteStream, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { Readable } from "node:stream";
-import { pipeline } from "node:stream/promises";
-import { createZstdCompress } from "node:zlib";
-import { resolveBinary } from "../../../../host/src/binary-resolver";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
-import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
-import { MARIADB_STOCK_SUITE, MARIADB_STOCK_VARDIR, mariaDbStockCommand } from "./stock-command";
-import { prepareMariaDbStockSources } from "./stock-inputs";
-
-const stockStorageBytes = 1024 * 1024 * 1024;
-
-async function stockTestImage(path: string, scratch: string): Promise<Uint8Array> {
-  const original = readFileSync(path);
-  const image = KandeloImageFs.create(readFileSync(resolveBinary("kandelo_image_module32.wasm")));
-  image.loadImage(original);
-  // MTR keeps logs and temporary tables over the whole suite. Its writable
-  // test volume needs more room than the normal direct-runner image.
-  if (image.loadedImageCapacityBytes() >= stockStorageBytes) return original;
-  image.setImageCapacity(stockStorageBytes);
-  const output = join(scratch, "stock-mariadb.kandelo-disk");
-  await pipeline(Readable.from(image.exportImageChunks(), { objectMode: false }),
-    createZstdCompress(), createWriteStream(output));
-  return readFileSync(output);
-}
+import { MARIADB_STOCK_VARDIR, mariaDbStockCommand } from "./stock-command";
+import { prepareMariaDbStockImage } from "./stock-inputs";
 
 async function main(): Promise<number> {
-  const [scratch, ...names] = process.argv.slice(2);
+  const [scratchPath, ...names] = process.argv.slice(2);
   const imagePath = process.env.MARIADB_TEST_IMAGE;
-  if (!scratch || !imagePath) throw new Error("Expected a private directory and MARIADB_TEST_IMAGE");
+  if (!scratchPath || !imagePath) throw new Error("Expected a private directory and MARIADB_TEST_IMAGE");
+  const scratch = resolve(scratchPath);
   const command = mariaDbStockCommand(names);
-  const { fixtures, charsets } = prepareMariaDbStockSources(scratch);
+  const stockImage = prepareMariaDbStockImage(resolve(imagePath), scratch);
   const host = new NodeKernelHost({
-    rootfsImage: await stockTestImage(imagePath, scratch),
+    rootfsImage: readFileSync(stockImage),
+    experimentalResizablePersistencePath: join(scratch, "stock-mariadb-volume"),
+    kifsUpgradeProfile: "development",
+    journalEnabled: false,
     offlineEgressLink: true,
-    extraMounts: [
-      { mountPoint: MARIADB_STOCK_SUITE, hostPath: fixtures, readonly: true },
-      { mountPoint: "/usr/share/mariadb/charsets", hostPath: charsets, readonly: true },
-    ],
     onStdout: (_pid, bytes) => process.stdout.write(bytes),
     onStderr: (_pid, bytes) => process.stderr.write(bytes),
   });

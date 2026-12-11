@@ -185,8 +185,8 @@ async function main() {
     || resolveBinary("programs/wasm32/mariadb-test.kandelo-disk"));
   let stockImage: string | undefined;
   if (stockScratch) {
-    const { prepareMariaDbStockBrowserImage } = await import("../packages/registry/mariadb/test/stock-inputs");
-    stockImage = prepareMariaDbStockBrowserImage(imagePath, stockScratch);
+    const { prepareMariaDbStockImage } = await import("../packages/registry/mariadb/test/stock-inputs");
+    stockImage = prepareMariaDbStockImage(imagePath, stockScratch);
   }
 
   const imageResponse = stockImage === undefined
