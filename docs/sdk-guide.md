@@ -923,6 +923,20 @@ When linking an executable (not compile-only), the SDK adds:
   throw `std::bad_alloc`.
 - `sysroot/lib/libc.a` — musl libc
 
+A command that only prints its jobs (`-###`) compiles nothing: the SDK
+neither compiles this glue nor builds the compiler plugin. It still runs the
+`-###` traces that choose the link's SDK flags, so it prints the link a real
+run would make. The printed link names the glue objects in the link's own
+temporary directory, where a real link compiles them, as Clang's own `-###`
+names the temporary objects of its compile jobs. While Clang prints, that
+directory holds empty files in their place, because Clang checks that a
+link's inputs exist; it is removed afterwards. Printing a real link's paths,
+rather than the glue sources, keeps the output the command a link runs, which
+is what a tool that reads `-###` output expects. The compile jobs name the
+compiler plugin where a compile builds it. `--version`, `-v`, `-dumpversion`,
+`-dumpmachine` and the `-print-*` options, given no inputs, compile nothing
+either.
+
 The injected glue and startup objects precede user linker inputs, and the final
 musl archive follows them. The SDK preserves user source, object, archive, and
 `-l` ordering between those boundaries. This also makes an explicit `-lc`, as
