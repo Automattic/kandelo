@@ -71,7 +71,7 @@ export function encodeEntryRecord(entry: ExchangeEntryRecord): Uint8Array {
   view.setBigUint64(20, entry.source, true);
   view.setBigUint64(28, entry.size, true);
   const seconds = Math.floor(entry.mtimeMs / 1000);
-  view.setBigUint64(36, BigInt(Math.max(0, seconds)), true);
+  view.setBigInt64(36, BigInt(seconds), true);
   view.setUint32(44, Math.max(0, Math.floor((entry.mtimeMs - seconds * 1000) * 1_000_000)), true);
   view.setUint32(48, entry.index ?? 0xffffffff, true);
   const tail: number[] = [entry.path.length & 0xff, entry.path.length >> 8];

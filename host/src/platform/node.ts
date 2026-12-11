@@ -33,8 +33,6 @@ import { ST_NOSUID } from "../vfs/types";
 import { AT_FLAGS, OPEN_FLAGS } from "../generated/abi";
 import { NativeMetadataOverlay, nativeEntryInode } from "./native-metadata";
 
-const UTIME_NOW = 0x3fffffff;
-const UTIME_OMIT = 0x3ffffffe;
 
 function makeFsError(code: string, message: string): Error & { code: string } {
   const error = new Error(`${code}: ${message}`) as Error & { code: string };
@@ -410,29 +408,7 @@ export class NodePlatformIO implements PlatformIO {
   }
 
   utimensat(path: string, atimeSec: number, atimeNsec: number, mtimeSec: number, mtimeNsec: number): void {
-    const nativePath = this.rewritePath(path);
-    if (atimeNsec === UTIME_OMIT && mtimeNsec === UTIME_OMIT) return;
-
-    const stat = fs.statSync(nativePath, { bigint: true });
-    const current = this.metadata.toStatResult(stat);
-    const nowMs = Date.now();
-    const atimeMs = atimeNsec === UTIME_OMIT
-      ? current.atimeMs
-      : atimeNsec === UTIME_NOW
-        ? nowMs
-        : atimeSec * 1000 + Math.floor(atimeNsec / 1_000_000);
-    const mtimeMs = mtimeNsec === UTIME_OMIT
-      ? current.mtimeMs
-      : mtimeNsec === UTIME_NOW
-        ? nowMs
-        : mtimeSec * 1000 + Math.floor(mtimeNsec / 1_000_000);
-    fs.utimesSync(nativePath, atimeMs / 1000, mtimeMs / 1000);
-    this.metadata.utimens(
-      stat,
-      atimeMs,
-      mtimeMs,
-      fs.statSync(nativePath, { bigint: true }),
-    );
+    this.metadata.utimensat(this.rewritePath(path), atimeSec, atimeNsec, mtimeSec, mtimeNsec);
   }
 
   private openDirAnchor(path: string): number {

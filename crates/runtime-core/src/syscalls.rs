@@ -3873,9 +3873,7 @@ fn exchange_now_ms(host: &mut dyn HostIO) -> Result<u64, Errno> {
 }
 
 fn tmpfs_stamp_now(host: &mut dyn HostIO) -> Result<(), Errno> {
-    let (sec, nsec) = host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_REALTIME)?;
-    let sec = u64::try_from(sec).map_err(|_| Errno::EINVAL)?;
-    let nsec = u32::try_from(nsec).map_err(|_| Errno::EINVAL)?;
+    let (sec, nsec) = realtime_timestamp(host)?;
     crate::tmpfs::set_now(sec, nsec);
     crate::rootfs::set_now(sec, nsec);
     Ok(())
@@ -8678,10 +8676,10 @@ fn update_fifo_metadata(
     Ok(())
 }
 
-fn realtime_timestamp(host: &mut dyn HostIO) -> Result<(u64, u32), Errno> {
+fn realtime_timestamp(host: &mut dyn HostIO) -> Result<(i64, u32), Errno> {
     let (sec, nsec) = host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_REALTIME)?;
     Ok((
-        u64::try_from(sec).map_err(|_| Errno::EINVAL)?,
+        sec,
         u32::try_from(nsec).map_err(|_| Errno::EINVAL)?,
     ))
 }
@@ -9115,7 +9113,7 @@ fn unlink_fifo_marker(host: &mut dyn HostIO, resolved: &[u8]) -> Option<Result<(
 
 fn rekey_fifo_names_after_rename(
     prepared: crate::fifo::PreparedFifoRename,
-    displaced_ctime: Option<(u64, u32)>,
+    displaced_ctime: Option<(i64, u32)>,
 ) {
     let registry = unsafe { crate::fifo::global_fifo_table() };
     let pipes = unsafe { crate::pipe::global_pipe_table() };
@@ -9132,7 +9130,7 @@ fn refresh_displaced_fifo_before_rename(
     host: &mut dyn HostIO,
     oldpath: &[u8],
     newpath: &[u8],
-) -> Result<Option<(u64, u32)>, Errno> {
+) -> Result<Option<(i64, u32)>, Errno> {
     let registry = unsafe { crate::fifo::global_fifo_table() };
     let old_pipe = registry.lookup(oldpath);
     let new_pipe = registry.lookup(newpath);
@@ -11265,11 +11263,11 @@ fn check_utimens_permissions(
     Ok(true)
 }
 
-fn resolve_file_time(seconds: i64, nanos: i64, current: (u64, u32), now: (u64, u32)) -> Result<(u64, u32), Errno> {
+fn resolve_file_time(seconds: i64, nanos: i64, current: (i64, u32), now: (i64, u32)) -> Result<(i64, u32), Errno> {
     match nanos {
         UTIME_OMIT => Ok(current),
         UTIME_NOW => Ok(now),
-        0..=999_999_999 => Ok((u64::try_from(seconds).map_err(|_| Errno::EINVAL)?, nanos as u32)),
+        0..=999_999_999 => Ok((seconds, nanos as u32)),
         _ => Err(Errno::EINVAL),
     }
 }
@@ -11370,55 +11368,17 @@ pub fn sys_utimensat(
                 });
             }
 
-            let changes_atime = atime_nsec != UTIME_OMIT;
-            let changes_mtime = mtime_nsec != UTIME_OMIT;
-            let now = if changes_atime || changes_mtime {
-                Some(host.host_clock_gettime(0)?)
-            } else {
-                None
-            };
+            let now = realtime_timestamp(host)?;
             return update_fifo_metadata(pipe_idx, |metadata| {
-                let normalize = |current_sec: u64,
-                                 current_nsec: u32,
-                                 requested_sec: i64,
-                                 requested_nsec: i64|
-                 -> Result<(u64, u32), Errno> {
-                    match requested_nsec {
-                        UTIME_OMIT => Ok((current_sec, current_nsec)),
-                        UTIME_NOW => {
-                            let (sec, nsec) = now.ok_or(Errno::EINVAL)?;
-                            Ok((
-                                u64::try_from(sec).map_err(|_| Errno::EINVAL)?,
-                                u32::try_from(nsec).map_err(|_| Errno::EINVAL)?,
-                            ))
-                        }
-                        0..=999_999_999 => Ok((
-                            u64::try_from(requested_sec).map_err(|_| Errno::EINVAL)?,
-                            u32::try_from(requested_nsec).map_err(|_| Errno::EINVAL)?,
-                        )),
-                        _ => Err(Errno::EINVAL),
-                    }
-                };
-                let (new_atime_sec, new_atime_nsec) = normalize(
-                    metadata.st_atime_sec,
-                    metadata.st_atime_nsec,
-                    atime_sec,
-                    atime_nsec,
+                let accessed = resolve_file_time(
+                    atime_sec, atime_nsec, (metadata.st_atime_sec, metadata.st_atime_nsec), now,
                 )?;
-                let (new_mtime_sec, new_mtime_nsec) = normalize(
-                    metadata.st_mtime_sec,
-                    metadata.st_mtime_nsec,
-                    mtime_sec,
-                    mtime_nsec,
+                let modified = resolve_file_time(
+                    mtime_sec, mtime_nsec, (metadata.st_mtime_sec, metadata.st_mtime_nsec), now,
                 )?;
-                metadata.st_atime_sec = new_atime_sec;
-                metadata.st_atime_nsec = new_atime_nsec;
-                metadata.st_mtime_sec = new_mtime_sec;
-                metadata.st_mtime_nsec = new_mtime_nsec;
-                if let Some((sec, nsec)) = now {
-                    metadata.st_ctime_sec = u64::try_from(sec).map_err(|_| Errno::EINVAL)?;
-                    metadata.st_ctime_nsec = u32::try_from(nsec).map_err(|_| Errno::EINVAL)?;
-                }
+                (metadata.st_atime_sec, metadata.st_atime_nsec) = accessed;
+                (metadata.st_mtime_sec, metadata.st_mtime_nsec) = modified;
+                (metadata.st_ctime_sec, metadata.st_ctime_nsec) = now;
                 Ok(())
             });
         }
@@ -24438,7 +24398,7 @@ pub(crate) mod tests {
         /// host-side VFS owns ownership; tests use `set_file_with_owner` to seed.
         file_owners: std::collections::HashMap<Vec<u8>, (u32, u32)>,
         file_modes: std::collections::HashMap<Vec<u8>, u32>,
-        file_times: std::collections::HashMap<Vec<u8>, (u64, u32, u64, u32)>,
+        file_times: std::collections::HashMap<Vec<u8>, (i64, u32, i64, u32)>,
         /// Per-handle owner mapping captured at host_open time so host_fstat
         /// returns the same owners host_stat would for the path.
         handle_owners: std::collections::HashMap<i64, (u32, u32)>,
@@ -25006,30 +24966,10 @@ pub(crate) mod tests {
             if self.missing_paths.contains(path) {
                 return Err(Errno::ENOENT);
             }
-            const UTIME_NOW: i64 = 0x3fff_ffff;
-            const UTIME_OMIT: i64 = 0x3fff_fffe;
             let current = self.file_times.get(path).copied().unwrap_or((0, 0, 0, 0));
-            let now = self.clock_time;
-            let normalize = |current_sec: u64,
-                             current_nsec: u32,
-                             requested_sec: i64,
-                             requested_nsec: i64|
-             -> Result<(u64, u32), Errno> {
-                match requested_nsec {
-                    UTIME_OMIT => Ok((current_sec, current_nsec)),
-                    UTIME_NOW => Ok((
-                        u64::try_from(now.0).map_err(|_| Errno::EINVAL)?,
-                        u32::try_from(now.1).map_err(|_| Errno::EINVAL)?,
-                    )),
-                    0..=999_999_999 => Ok((
-                        u64::try_from(requested_sec).map_err(|_| Errno::EINVAL)?,
-                        u32::try_from(requested_nsec).map_err(|_| Errno::EINVAL)?,
-                    )),
-                    _ => Err(Errno::EINVAL),
-                }
-            };
-            let atime = normalize(current.0, current.1, atime_sec, atime_nsec)?;
-            let mtime = normalize(current.2, current.3, mtime_sec, mtime_nsec)?;
+            let now = (self.clock_time.0, u32::try_from(self.clock_time.1).map_err(|_| Errno::EINVAL)?);
+            let atime = resolve_file_time(atime_sec, atime_nsec, (current.0, current.1), now)?;
+            let mtime = resolve_file_time(mtime_sec, mtime_nsec, (current.2, current.3), now)?;
             self.file_times
                 .insert(path.to_vec(), (atime.0, atime.1, mtime.0, mtime.1));
             Ok(())

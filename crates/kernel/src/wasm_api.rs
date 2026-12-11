@@ -2994,10 +2994,11 @@ pub extern "C" fn kernel_set_rootfs_now(sec_lo: u32, sec_hi: u32, nsec: u32) -> 
     // An image-build kernel's wall clock is the build's epoch, whatever the
     // host's clock says (`image_build_determinism`).
     if let Some(epoch) = crate::image_build_determinism::epoch_sec() {
-        crate::rootfs::set_now(epoch, 0);
+        // Deterministic image mode validates its epoch against i64::MAX.
+        crate::rootfs::set_now(epoch as i64, 0);
         return 0;
     }
-    let sec = ((sec_hi as u64) << 32) | (sec_lo as u64);
+    let sec = (i64::from(sec_hi as i32) << 32) | i64::from(sec_lo);
     crate::rootfs::set_now(sec, nsec);
     0
 }

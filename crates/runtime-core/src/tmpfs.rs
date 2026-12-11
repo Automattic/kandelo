@@ -30,7 +30,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::hint::spin_loop;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 
 use wasm_posix_shared::mode::{S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
 use wasm_posix_shared::Errno;
@@ -328,11 +328,11 @@ struct Inode {
     frozen: bool,
     st_dev: u64,
     ino: u64,
-    atime_sec: u64,
+    atime_sec: i64,
     atime_nsec: u32,
-    mtime_sec: u64,
+    mtime_sec: i64,
     mtime_nsec: u32,
-    ctime_sec: u64,
+    ctime_sec: i64,
     ctime_nsec: u32,
 }
 
@@ -801,16 +801,16 @@ pub fn is_enabled() -> bool {
 /// metadata mutations. The tmpfs core is host-free, so the kernel reads the host
 /// clock once per mutating syscall and publishes it here; the store reads it
 /// when stamping atime/mtime/ctime. Defaults to the epoch until first set.
-static TMPFS_NOW_SEC: AtomicU64 = AtomicU64::new(0);
+static TMPFS_NOW_SEC: AtomicI64 = AtomicI64::new(0);
 static TMPFS_NOW_NSEC: AtomicU32 = AtomicU32::new(0);
 
 /// Publish the current wall-clock time for subsequent metadata stamps.
-pub fn set_now(sec: u64, nsec: u32) {
+pub fn set_now(sec: i64, nsec: u32) {
     TMPFS_NOW_SEC.store(sec, Ordering::Relaxed);
     TMPFS_NOW_NSEC.store(nsec, Ordering::Relaxed);
 }
 
-fn now() -> (u64, u32) {
+fn now() -> (i64, u32) {
     (
         TMPFS_NOW_SEC.load(Ordering::Relaxed),
         TMPFS_NOW_NSEC.load(Ordering::Relaxed),
@@ -1163,7 +1163,7 @@ pub fn create_host_backed(
     mode: u32,
     uid: u32,
     gid: u32,
-    mtime: (u64, u32),
+    mtime: (i64, u32),
 ) -> Result<(), Errno> {
     let (mount_idx, rel) = match_mount(path).ok_or(Errno::ENOENT)?;
     let comps = split_components(rel);
@@ -2270,11 +2270,11 @@ fn fchown_mutation(handle: i64, uid: u32, gid: u32, clear_setid: bool) -> Result
 /// applied UTIME_NOW/UTIME_OMIT). ctime is set to the supplied change time.
 pub fn utimensat(
     path: &[u8],
-    atime_sec: u64,
+    atime_sec: i64,
     atime_nsec: u32,
-    mtime_sec: u64,
+    mtime_sec: i64,
     mtime_nsec: u32,
-    ctime_sec: u64,
+    ctime_sec: i64,
     ctime_nsec: u32,
 ) -> Result<(), Errno> {
     let path_entry = crate::vfs_events::Entry::capture(path, lstat);
@@ -2285,11 +2285,11 @@ pub fn utimensat(
 
 fn utimensat_mutation(
     path: &[u8],
-    atime_sec: u64,
+    atime_sec: i64,
     atime_nsec: u32,
-    mtime_sec: u64,
+    mtime_sec: i64,
     mtime_nsec: u32,
-    ctime_sec: u64,
+    ctime_sec: i64,
     ctime_nsec: u32,
 ) -> Result<(), Errno> {
     let idx = walk_to_inode(path)?;

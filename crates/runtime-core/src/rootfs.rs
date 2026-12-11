@@ -250,11 +250,11 @@ struct Inode {
     synced_content_gen: u64,
     ino: u64,
     persistent_size: Option<u64>,
-    atime_sec: u64,
+    atime_sec: i64,
     atime_nsec: u32,
-    mtime_sec: u64,
+    mtime_sec: i64,
     mtime_nsec: u32,
-    ctime_sec: u64,
+    ctime_sec: i64,
     ctime_nsec: u32,
 }
 
@@ -919,11 +919,11 @@ struct PersistentInodeMetadata {
     mode: u32,
     uid: u32,
     gid: u32,
-    atime_sec: u64,
+    atime_sec: i64,
     atime_nsec: u32,
-    mtime_sec: u64,
+    mtime_sec: i64,
     mtime_nsec: u32,
-    ctime_sec: u64,
+    ctime_sec: i64,
     ctime_nsec: u32,
 }
 
@@ -1588,16 +1588,16 @@ fn decode_inode_record(value: &[u8]) -> Result<PersistentInodeMetadata, Errno> {
         return Err(Errno::EIO);
     }
     let read_u32 = |start| u32::from_le_bytes(value[start..start + 4].try_into().unwrap());
-    let read_u64 = |start| u64::from_le_bytes(value[start..start + 8].try_into().unwrap());
+    let read_seconds = |start| i64::from_le_bytes(value[start..start + 8].try_into().unwrap());
     let metadata = PersistentInodeMetadata {
         mode: read_u32(4),
         uid: read_u32(8),
         gid: read_u32(12),
-        atime_sec: read_u64(16),
+        atime_sec: read_seconds(16),
         atime_nsec: read_u32(24),
-        mtime_sec: read_u64(28),
+        mtime_sec: read_seconds(28),
         mtime_nsec: read_u32(36),
-        ctime_sec: read_u64(40),
+        ctime_sec: read_seconds(40),
         ctime_nsec: read_u32(48),
     };
     if metadata.atime_nsec >= 1_000_000_000
@@ -2585,17 +2585,17 @@ pub fn is_nosuid() -> bool {
     ROOTFS_NOSUID.load(Ordering::SeqCst)
 }
 
-static ROOTFS_NOW_SEC: AtomicU64 = AtomicU64::new(0);
+static ROOTFS_NOW_SEC: AtomicI64 = AtomicI64::new(0);
 static ROOTFS_NOW_NSEC: AtomicU32 = AtomicU32::new(0);
 
 /// Publish the current wall-clock time for subsequent metadata stamps (the core
 /// stays host-free; the syscall layer reads the host clock once per mutating op).
-pub fn set_now(sec: u64, nsec: u32) {
+pub fn set_now(sec: i64, nsec: u32) {
     ROOTFS_NOW_SEC.store(sec, Ordering::Relaxed);
     ROOTFS_NOW_NSEC.store(nsec, Ordering::Relaxed);
 }
 
-fn now() -> (u64, u32) {
+fn now() -> (i64, u32) {
     (
         ROOTFS_NOW_SEC.load(Ordering::Relaxed),
         ROOTFS_NOW_NSEC.load(Ordering::Relaxed),
@@ -3655,7 +3655,7 @@ fn ensure_directory(path: &[u8]) -> Result<(), Errno> {
 /// Set a just-inserted base entry's atime/mtime/ctime to the image's real mtime.
 /// (The image carries one meaningful timestamp per entry; atime/ctime distinct
 /// from mtime are rarely load-bearing and are not preserved separately.)
-fn set_base_times(path: &[u8], mtime_sec: u64, mtime_nsec: u32) {
+fn set_base_times(path: &[u8], mtime_sec: i64, mtime_nsec: u32) {
     let comps = split_components(path);
     ROOTFS.with(|state| {
         let Some(root) = state.root else { return };
@@ -4684,12 +4684,11 @@ fn demote_unverifiable_setid() {
     });
 }
 
-/// [`set_base_times`] for a source that reports one millisecond timestamp, which
-/// is what an KIFS inode carries. Split the same way the RTFS manifest producer
-/// split it, so the two loaders agree to the nanosecond.
-fn set_base_times_from_ms(path: &[u8], mtime_ms: u64) {
-    let sec = mtime_ms / 1000;
-    let nsec = ((mtime_ms % 1000) * 1_000_000) as u32;
+/// Split a legacy image's millisecond timestamp into seconds and a
+/// nonnegative nanosecond fraction.
+fn set_base_times_from_ms(path: &[u8], mtime_ms: i64) {
+    let sec = mtime_ms.div_euclid(1000);
+    let nsec = (mtime_ms.rem_euclid(1000) * 1_000_000) as u32;
     set_base_times(path, sec, nsec);
 }
 
@@ -6970,7 +6969,7 @@ pub fn fchown(handle: i64, uid: u32, gid: u32, clear_setid: bool) -> Result<(), 
     Ok(())
 }
 
-type FileTime = (u64, u32);
+type FileTime = (i64, u32);
 
 fn set_times(target: MetadataTarget<'_>, accessed: FileTime, modified: FileTime, changed: FileTime) -> Result<(), Errno> {
     update_metadata(target, |fields| {
@@ -6985,7 +6984,7 @@ fn set_times(target: MetadataTarget<'_>, accessed: FileTime, modified: FileTime,
 }
 
 /// Set already-resolved timestamps (the caller applies UTIME_NOW/UTIME_OMIT).
-pub fn utimensat(path: &[u8], atime_sec: u64, atime_nsec: u32, mtime_sec: u64, mtime_nsec: u32, ctime_sec: u64, ctime_nsec: u32) -> Result<(), Errno> {
+pub fn utimensat(path: &[u8], atime_sec: i64, atime_nsec: u32, mtime_sec: i64, mtime_nsec: u32, ctime_sec: i64, ctime_nsec: u32) -> Result<(), Errno> {
     let entry = crate::vfs_events::Entry::capture(path, lstat);
     set_times(MetadataTarget::Path(path), (atime_sec, atime_nsec), (mtime_sec, mtime_nsec), (ctime_sec, ctime_nsec))?;
     if let Some(entry) = entry { entry.committed(true); }
@@ -7838,6 +7837,12 @@ fn insert_export_identity<K: Ord + crate::prepared_map::MapMemory>(
     Ok(())
 }
 
+/// Convert to the legacy image's signed millisecond representation.
+fn image_timestamp_ms((seconds, nanos): FileTime) -> Result<i64, Errno> {
+    i64::try_from(i128::from(seconds) * 1000 + i128::from(nanos / 1_000_000))
+        .map_err(|_| Errno::EOVERFLOW)
+}
+
 /// Copy ownership, permissions and timestamps from the overlay inode onto the
 /// emitted one.
 ///
@@ -7852,15 +7857,14 @@ fn apply_export_metadata(
 ) -> Result<(), Errno> {
     let (uid, gid, mode, is_symlink, atime, mtime, ctime) = ROOTFS.with(|state| {
         let inode = state.get(overlay).ok_or(Errno::EIO)?;
-        let ms = |sec: u64, nsec: u32| sec.saturating_mul(1000) + u64::from(nsec) / 1_000_000;
         Ok::<_, Errno>((
             inode.uid,
             inode.gid,
             inode.mode,
             matches!(inode.kind, InodeKind::Symlink(_)),
-            ms(inode.atime_sec, inode.atime_nsec),
-            ms(inode.mtime_sec, inode.mtime_nsec),
-            ms(inode.ctime_sec, inode.ctime_nsec),
+            image_timestamp_ms((inode.atime_sec, inode.atime_nsec))?,
+            image_timestamp_ms((inode.mtime_sec, inode.mtime_nsec))?,
+            image_timestamp_ms((inode.ctime_sec, inode.ctime_nsec))?,
         ))
     })?;
     writer.set_owner(out_ino, uid, gid)?;
@@ -7871,7 +7875,10 @@ fn apply_export_metadata(
         writer.set_mode(out_ino, mode)?;
     }
     match ROOTFS.with(|state| state.export_timestamp_ms) {
-        Some(fixed) => writer.set_times(out_ino, fixed, fixed, fixed),
+        Some(fixed) => {
+            let fixed = i64::try_from(fixed).map_err(|_| Errno::EOVERFLOW)?;
+            writer.set_times(out_ino, fixed, fixed, fixed)
+        }
         None => writer.set_times(out_ino, atime, mtime, ctime),
     }?;
     Ok(())
@@ -12339,7 +12346,7 @@ mod tests {
         let root_stat = fs.stat_ino(root).expect("root stat");
         assert_eq!(
             (root_stat.mtime_ms, root_stat.ctime_ms, root_stat.atime_ms),
-            (FIXED, FIXED, FIXED),
+            (FIXED as i64, FIXED as i64, FIXED as i64),
             "the root carries the normalised instant",
         );
 
@@ -12347,13 +12354,13 @@ mod tests {
         let etc_stat = fs.stat_ino(etc).expect("etc stat");
         assert_eq!(
             (etc_stat.mtime_ms, etc_stat.ctime_ms, etc_stat.atime_ms),
-            (FIXED, FIXED, FIXED),
+            (FIXED as i64, FIXED as i64, FIXED as i64),
         );
         let passwd = fs.resolve(b"/etc/passwd", true).expect("/etc/passwd");
         let passwd_stat = fs.stat_ino(passwd).expect("passwd stat");
         assert_eq!(
             (passwd_stat.mtime_ms, passwd_stat.ctime_ms, passwd_stat.atime_ms),
-            (FIXED, FIXED, FIXED),
+            (FIXED as i64, FIXED as i64, FIXED as i64),
         );
     }
 
@@ -18181,7 +18188,9 @@ mod tests {
             (stat.st_mtime_sec, stat.st_mtime_nsec, stat.st_ctime_sec, stat.st_ctime_nsec)
         };
         reopen();
-        utimensat(b"/", 10, 1, 11, 2, 12, 3).unwrap();
+        utimensat(b"/", 10, 1, -11, 2, 12, 3).unwrap();
+        reopen();
+        assert_eq!(times(b"/"), (-11, 2, 12, 3));
 
         set_now(2_000, 1);
         mkdir(b"/a", 0o755, 0, 0).unwrap();
@@ -21001,12 +21010,16 @@ mod tests {
         let _guard = TestGuard::acquire();
         set_now(1_700_000_123, 456_000_000);
         write_file_at(b"/stamped", 0, b"x", 0o644, true, no_bytes()).expect("write");
+        utimensat(b"/stamped", 12, 125_000_000, -2, 500_000_000, 1_700_000_123, 456_000_000)
+            .expect("set signed timestamps");
 
         let bytes = drain_export(8192, &mut no_bytes());
         let fs = crate::kandelo_image_fs::KandeloImageFs::mount(bytes.as_slice()).expect("mount");
         let ino = fs.resolve(b"/stamped", true).expect("resolve");
         let stat = fs.stat_ino(ino).unwrap();
-        assert_eq!(stat.mtime_ms, 1_700_000_123 * 1000 + 456);
+        assert_eq!(stat.atime_ms, 12_125);
+        assert_eq!(stat.mtime_ms, -1_500);
+        assert_eq!(stat.ctime_ms, 1_700_000_123 * 1000 + 456);
     }
 
     #[test]

@@ -12,7 +12,7 @@
 //! | 3 | reserved, zero |
 //! | 8 | source |
 //! | 8 | size |
-//! | 8 | mtime seconds |
+//! | 8 | signed mtime seconds |
 //! | 4 | mtime nanoseconds |
 //! | 4 | index, `u32::MAX` for none |
 //! | 2 | component count, then each component as `u16` length + bytes |
@@ -91,7 +91,8 @@ pub fn decode_entry(bytes: &[u8]) -> Result<(ExchangeId, StagedEntry), Errno> {
     }
     let source = reader.u64()?;
     let size = reader.u64()?;
-    let mtime = (reader.u64()?, reader.u32()?);
+    let seconds = i64::from_le_bytes(reader.take(8)?.try_into().map_err(|_| Errno::EINVAL)?);
+    let mtime = (seconds, reader.u32()?);
     if mtime.1 >= 1_000_000_000 {
         return Err(Errno::EINVAL);
     }

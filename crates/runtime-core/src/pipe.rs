@@ -971,7 +971,7 @@ impl PipeBuffer {
         }
     }
 
-    pub fn remove_fifo_name_at(&mut self, ctime_sec: u64, ctime_nsec: u32) {
+    pub fn remove_fifo_name_at(&mut self, ctime_sec: i64, ctime_nsec: u32) {
         self.remove_fifo_name();
         if let Some(st) = self.fifo_metadata.as_mut() {
             st.st_ctime_sec = ctime_sec;
@@ -2155,7 +2155,7 @@ impl PipeTable {
         self.free_if_closed(idx);
     }
 
-    pub fn remove_fifo_name_at(&mut self, idx: usize, ctime_sec: u64, ctime_nsec: u32) {
+    pub fn remove_fifo_name_at(&mut self, idx: usize, ctime_sec: i64, ctime_nsec: u32) {
         if let Some(pipe) = self.get_mut(idx) {
             pipe.remove_fifo_name_at(ctime_sec, ctime_nsec);
         }

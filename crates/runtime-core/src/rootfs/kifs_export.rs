@@ -143,6 +143,6 @@ fn apply_metadata(
 ) -> Result<(), Errno> {
     writer.set_owner(target, record.uid, record.gid)?;
     if record.mode & S_IFMT != S_IFLNK { writer.set_mode(target, record.mode)?; }
-    let ms = |time: Timestamp| time.seconds.saturating_mul(1000) + u64::from(time.nanoseconds / 1_000_000);
-    writer.set_times(target, ms(record.accessed), ms(record.modified), ms(record.changed))
+    let ms = |time: Timestamp| super::image_timestamp_ms((time.seconds, time.nanoseconds));
+    writer.set_times(target, ms(record.accessed)?, ms(record.modified)?, ms(record.changed)?)
 }

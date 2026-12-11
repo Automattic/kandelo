@@ -1795,14 +1795,14 @@ impl KandeloImageWriter {
     pub fn set_times(
         &mut self,
         ino: u32,
-        atime_ms: u64,
-        mtime_ms: u64,
-        ctime_ms: u64,
+        atime_ms: i64,
+        mtime_ms: i64,
+        ctime_ms: i64,
     ) -> Result<(), Errno> {
         self.require_inode(ino)?;
-        self.ino_w64(ino, INO_ATIME, atime_ms);
-        self.ino_w64(ino, INO_MTIME, mtime_ms);
-        self.ino_w64(ino, INO_CTIME, ctime_ms);
+        self.ino_w64(ino, INO_ATIME, atime_ms as u64);
+        self.ino_w64(ino, INO_MTIME, mtime_ms as u64);
+        self.ino_w64(ino, INO_CTIME, ctime_ms as u64);
         Ok(())
     }
 
@@ -2490,7 +2490,7 @@ mod tests {
         let fs = KandeloImageFs::mount(source).expect("mount");
         for path in [&b"/"[..], b"/www", b"/www/index.php"] {
             let st = fs.stat_ino(fs.resolve(path, false).expect("resolve")).expect("stat");
-            assert_eq!(st.mtime_ms, wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS);
+            assert_eq!(st.mtime_ms, wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS as i64);
         }
     }
 

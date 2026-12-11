@@ -202,7 +202,6 @@ pub fn pwrite(handle: i64, offset: u64, src: &[u8], host: &mut dyn HostIO) -> Re
     if matches!(object, Object::Executable(_)) { return Err(Errno::EPERM); }
     if !matches!(object, Object::MemFd(_)) {
         let (sec, nsec) = host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_REALTIME)?;
-        let sec = u64::try_from(sec).map_err(|_| Errno::EINVAL)?;
         let nsec = u32::try_from(nsec).map_err(|_| Errno::EINVAL)?;
         crate::tmpfs::set_now(sec, nsec);
         crate::rootfs::set_now(sec, nsec);

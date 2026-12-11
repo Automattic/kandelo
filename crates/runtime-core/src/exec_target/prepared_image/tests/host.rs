@@ -21,7 +21,7 @@ struct MutableHost {
     corrupt_source_on_image_read: bool,
     source_bytes_read: usize,
     corrupt_image_after_source_bytes: Option<usize>,
-    image_revision: u64,
+    image_revision: i64,
 }
 
 impl HostIO for MutableHost {

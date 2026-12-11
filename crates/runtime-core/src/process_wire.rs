@@ -731,11 +731,11 @@ pub fn write_statx(bytes: &mut [u8], stat: &WasmStat) -> Result<(), Errno> {
     if blocks_known {
         write_u64(bytes, 48, stat.st_blocks)?;
     }
-    write_u64(bytes, 64, stat.st_atime_sec as u64)?;
+    write_i64(bytes, 64, stat.st_atime_sec)?;
     write_u32(bytes, 72, stat.st_atime_nsec)?;
-    write_u64(bytes, 96, stat.st_ctime_sec as u64)?;
+    write_i64(bytes, 96, stat.st_ctime_sec)?;
     write_u32(bytes, 104, stat.st_ctime_nsec)?;
-    write_u64(bytes, 112, stat.st_mtime_sec as u64)?;
+    write_i64(bytes, 112, stat.st_mtime_sec)?;
     write_u32(bytes, 120, stat.st_mtime_nsec)?;
     // statx splits dev_t into major/minor numbers. Copying the raw dev_t into
     // its major field makes statx consumers disagree with stat/fstat/procfs.
@@ -758,11 +758,11 @@ pub fn write_stat(bytes: &mut [u8], stat: &WasmStat) -> Result<(), Errno> {
     write_u32(bytes, UID_OFFSET as usize, stat.st_uid)?;
     write_u32(bytes, GID_OFFSET as usize, stat.st_gid)?;
     write_u64(bytes, SIZE_OFFSET as usize, stat.st_size)?;
-    write_u64(bytes, ATIME_SEC_OFFSET as usize, stat.st_atime_sec)?;
+    write_i64(bytes, ATIME_SEC_OFFSET as usize, stat.st_atime_sec)?;
     write_u32(bytes, ATIME_NSEC_OFFSET as usize, stat.st_atime_nsec)?;
-    write_u64(bytes, MTIME_SEC_OFFSET as usize, stat.st_mtime_sec)?;
+    write_i64(bytes, MTIME_SEC_OFFSET as usize, stat.st_mtime_sec)?;
     write_u32(bytes, MTIME_NSEC_OFFSET as usize, stat.st_mtime_nsec)?;
-    write_u64(bytes, CTIME_SEC_OFFSET as usize, stat.st_ctime_sec)?;
+    write_i64(bytes, CTIME_SEC_OFFSET as usize, stat.st_ctime_sec)?;
     write_u32(bytes, CTIME_NSEC_OFFSET as usize, stat.st_ctime_nsec)?;
     write_u64(bytes, RDEV_OFFSET as usize, stat.st_rdev)?;
     write_u32(bytes, BLKSIZE_OFFSET as usize, stat.st_blksize)?;
@@ -1318,7 +1318,7 @@ mod tests {
             st_size: 0x6162_6364_6566_6768,
             st_atime_sec: 0x7172_7374_7576_7778,
             st_atime_nsec: 0x0102_0304,
-            st_mtime_sec: 0x1112_1314_1516_1718,
+            st_mtime_sec: -0x1112_1314_1516_1718,
             st_mtime_nsec: 0x2122_2324,
             st_ctime_sec: 0x3132_3334_3536_3738,
             st_ctime_nsec: 0x4142_4344,
@@ -1349,6 +1349,7 @@ mod tests {
                 read_u32(bytes, 132).unwrap()), stat.st_rdev);
             assert_eq!(read_u64(bytes, 32).unwrap(), stat.st_ino);
             assert_eq!(read_u64(bytes, 40).unwrap(), stat.st_size);
+            assert_eq!(read_i64(bytes, 112).unwrap(), stat.st_mtime_sec);
             assert!(bytes[144..].iter().all(|byte| *byte == 0));
             let mut short = [0x5a; 255];
             assert_eq!(write_statx(&mut short, &stat), Err(Errno::EINVAL));
@@ -1371,8 +1372,8 @@ mod tests {
             stat.st_dev
         );
         assert_eq!(
-            read_u64(bytes, process_layout::stat::CTIME_SEC_OFFSET as usize).unwrap(),
-            stat.st_ctime_sec
+            read_i64(bytes, process_layout::stat::MTIME_SEC_OFFSET as usize).unwrap(),
+            stat.st_mtime_sec
         );
         assert_eq!(
             read_u32(bytes, process_layout::stat::CTIME_NSEC_OFFSET as usize).unwrap(),

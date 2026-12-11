@@ -398,7 +398,7 @@ pub(super) fn assemble(
         .map(|path| read_disk(path, derived))
         .transpose()?
         .unwrap_or_default();
-    rootfs::set_now(KANDELO_REFERENCE_EPOCH_SECONDS, 0);
+    rootfs::set_now(KANDELO_REFERENCE_EPOCH_SECONDS as i64, 0);
     let budget = rootfs::io_budget_usage().1;
     if derived {
         rootfs::set_io_budget_bytes(derived::IO_BUDGET)
@@ -1820,11 +1820,11 @@ mod tests {
         assert_eq!(rootfs::loaded_image_capacity_bytes(), Some(4 << 20));
         assert_eq!(
             rootfs::lstat(b"/inherited").unwrap().st_mtime_sec,
-            base_timestamp
+            base_timestamp as i64
         );
         assert_eq!(
             rootfs::lstat(b"/added").unwrap().st_mtime_sec,
-            wasm_posix_shared::KANDELO_REFERENCE_EPOCH_SECONDS,
+            wasm_posix_shared::KANDELO_REFERENCE_EPOCH_SECONDS as i64,
         );
         rootfs::reset();
     }
