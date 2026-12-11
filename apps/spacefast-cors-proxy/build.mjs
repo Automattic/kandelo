@@ -2,14 +2,13 @@ import { build } from "esbuild";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
-import { buildOptions, proxyEntry, buildSessionRoute } from "./build-options.mjs";
+import { buildOptions, proxyEntry } from "./build-options.mjs";
 
 const { approved } = buildOptions(process.argv.slice(2));
 const app = fileURLToPath(new URL("./", import.meta.url));
 const scratch = fileURLToPath(new URL("../../.scratch/", import.meta.url));
 await mkdir(scratch, { recursive: true });
 const output = await mkdtemp(join(scratch, "spacefast-cors-proxy-build-"));
-await buildSessionRoute(output, approved);
 await build({
   stdin: { contents: proxyEntry(approved), resolveDir: app, sourcefile: "proxy-entry.ts" },
   outfile: join(output, "handler.mjs"),

@@ -3,7 +3,10 @@ kind = "library"
 name = "sdl2"
 version = "2.32.10"
 kernel_abi = 43
-depends_on = ["libdrm@2.4.134", "libwayland@1.24.0", "libxkbcommon@1.13.2"]
+depends_on = ["libdrm@2.4.134", "libudev-zero@1.0.5", "libwayland@1.26.0", "libxkbcommon@1.13.2"]
+# SDL opens libudev.so.1 at run time (SDL_udev.c) to find input devices, so
+# an image with an SDL program installs libudev-zero's side module.
+runtime_libraries = ["libudev-zero@1.0.5"]
 arches = ["wasm32"]
 
 [source]

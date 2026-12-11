@@ -1,9 +1,12 @@
 import { setInternalsOpen } from "./support/dock";
-import { expect, test, type Page } from "../playwright-test";
+import { modeBox } from "./support/kms-geometry";
+import { expect, type Page } from "../playwright-test";
+import { test } from "./support/persistent-page";
 import { gotoMachine } from "./support/kandelo-machine";
 import { encodeBootDescriptor } from "../../../web-libs/kandelo-session/src/boot-descriptor";
 import { createInlineBootInput } from "../../../web-libs/kandelo-session/src/boot-inputs";
 import type { BootDescriptor } from "../../../web-libs/kandelo-session/src/kernel-host";
+import { armReplayCapture, markReplayCapture } from "./support/kgpu-replay-capture";
 
 const games = [
   ["pong", "Pong"], ["snake", "Snake"], ["breakout", "Breakout"],
@@ -73,12 +76,17 @@ test("LÖVE menu launches all six games through the native renderer @slow", asyn
     }
   });
   await installAudioProbe(page);
+  await armReplayCapture(page);
   await gotoMachine(page, "love");
   await page.bringToFront();
   await showDemo(page);
   const canvas = page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first();
   await expect(canvas).toBeVisible({ timeout: 180_000 });
   await expect(page.getByText(/Waiting for PAGE_FLIP on CRTC/)).toBeHidden({ timeout: 180_000 });
+  // LÖVE's computer is a kgpu display machine (slice 7 Task 7, ruling J6):
+  // the GPU worker's presenter draws it, and the surface controls name it.
+  await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
+    .then(text => text.join(" ")), { timeout: 180_000 }).toMatch(/·\s*kgpu\b/i);
 
   const menuButton = page.getByTestId("kms-dock-action-games");
   await menuButton.click();
@@ -126,11 +134,48 @@ test("LÖVE menu launches all six games through the native renderer @slow", asyn
     // Sustained flips prove the guest is running its loop after startup.
     const before = await flips(page);
     await expect.poll(() => flips(page), { timeout: 30_000 }).toBeGreaterThan(before + 5);
+    if (index === 0) await markReplayCapture(page, "love-pong");
     if (id === "bytepath") {
-      // Exercise the full upstream intro, including delayed text-glitch
-      // callbacks, rather than stopping at its first visible frame.
-      await expect.poll(() => flips(page), { timeout: 120_000 })
-        .toBeGreaterThan(before + 2_000);
+      // The completed intro draws a gold input prompt and an orange command
+      // list in the lower console. Earlier boot text can also be gold.
+      // J12: the fractions are of the mode, read in its client box; the
+      // canvas is the display frame, with the mode letterboxed in it.
+      await expect.poll(async () => {
+        const screenshot = await page.screenshot({ clip: await modeBox(page, canvas) });
+        return page.evaluate(async encoded => {
+          const bitmap = await createImageBitmap(await (await fetch(
+            `data:image/png;base64,${encoded}`,
+          )).blob());
+          const { width, height } = bitmap;
+          const context = new OffscreenCanvas(width, height).getContext("2d")!;
+          context.drawImage(bitmap, 0, 0);
+          bitmap.close();
+
+          const consoleWidth = Math.floor(width * 0.26);
+          const consoleTop = Math.floor(height * 0.55);
+          const pixels = context.getImageData(0, consoleTop, consoleWidth, height - consoleTop).data;
+          let promptPixels = 0;
+          let commandPixels = 0;
+          for (let y = consoleTop; y < height; y++) {
+            for (let x = 0; x < consoleWidth; x++) {
+              const i = ((y - consoleTop) * consoleWidth + x) * 4;
+              const [r, g, b] = [pixels[i], pixels[i + 1], pixels[i + 2]];
+              if (x >= width * 0.02 && x < width * 0.055 && y >= height * 0.8 &&
+                  r > 205 && g > 145 && b < 150 && r - g > 28 && g - b > 52) {
+                promptPixels++;
+              }
+              if (x >= width * 0.09 && y < height * 0.92 &&
+                  r > 170 && g >= 45 && g < 133 && b < 103 && r - g > 70 && g - b > 20) {
+                commandPixels++;
+              }
+            }
+          }
+          return { promptVisible: promptPixels > 20, commandsVisible: commandPixels > 200 };
+        }, screenshot.toString("base64"));
+      }, { timeout: 120_000, intervals: [1_000] }).toEqual({
+        promptVisible: true,
+        commandsVisible: true,
+      });
     }
     // BYTEPATH's upstream introduction starts dark. Require visible rendering,
     // as well as flips, before capturing the selected game's surface.
@@ -160,7 +205,8 @@ test("LÖVE menu launches all six games through the native renderer @slow", asyn
 
 // Read the rendered probe, since the production canvas belongs to a worker.
 async function pointerMarker(canvas: ReturnType<Page["locator"]>) {
-  const bytes = await canvas.screenshot();
+  // J12: the marker is read in the mode's client box (see gamePoint).
+  const bytes = await canvas.page().screenshot({ clip: await modeBox(canvas.page(), canvas) });
   return canvas.page().evaluate(async (base64) => {
     const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${base64}`)).blob());
     const scratch = new OffscreenCanvas(bitmap.width, bitmap.height);
@@ -204,7 +250,9 @@ function love.draw()
   love.graphics.rectangle("fill", x - 8, y - 8, 16, 16)
 end
 LUA
-exec /usr/bin/love /tmp/love-pointer-probe
+# LÖVE runs grouped on its kgpu display machine (slice 7 ruling J6);
+# an ordinary exec has no GPU there (ruling H2).
+exec kandelo-page-terminal --display=kms "/usr/bin/love /tmp/love-pointer-probe"
 `;
   return scriptFragment(script, "love-pointer-probe");
 }
@@ -223,9 +271,12 @@ async function scriptFragment(script: string, id: string) {
   return (await encodeBootDescriptor(descriptor)).fragment;
 }
 
+// J12: on a kgpu display machine the canvas shows the display-sized frame
+// with the mode letterboxed in it at the published geometry, so LÖVE's
+// 960 x 540 game area is fitted into the mode's client box, not the
+// canvas's.
 async function gamePoint(canvas: ReturnType<Page["locator"]>, x: number, y: number) {
-  const box = await canvas.boundingBox();
-  if (!box) throw new Error("LÖVE canvas is not visible");
+  const box = await modeBox(canvas.page(), canvas);
   const scale = Math.min(box.width / 960, box.height / 540);
   return {
     x: box.x + (box.width - 960 * scale) / 2 + x * scale,
@@ -308,7 +359,13 @@ function love.run()
   return function() return 0 end
 end
 LUA
-exec /usr/bin/love /tmp/snkrx-cursor-check
+# LÖVE runs grouped on its kgpu display machine (slice 7 ruling J6);
+# an ordinary exec has no GPU there (ruling H2). It runs in a terminal of
+# its own, which stays open after it, so this script starts it in the
+# background and shows its output from a file.
+kandelo-page-terminal --display=kms "/usr/bin/love /tmp/snkrx-cursor-check > /tmp/snkrx-cursor-check.log 2>&1" &
+for i in $(seq 1 90); do grep -q 'hover check' /tmp/snkrx-cursor-check.log 2>/dev/null && break; sleep 1; done
+cat /tmp/snkrx-cursor-check.log
 `;
   await gotoMachine(page, "love", { hash: await scriptFragment(script, "snkrx-cursor-check") });
   await page.bringToFront();

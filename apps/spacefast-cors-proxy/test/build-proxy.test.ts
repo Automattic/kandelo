@@ -22,10 +22,8 @@ test("standalone output contains only runtime files and enforces the compiled al
   const { stdout } = await execute(process.execPath, [builder, "--allow-referer", "https://wp.example",
     "--allow-referer", "https://app.example"]);
   const output = stdout.trim(); t.after(() => rm(output, { recursive: true, force: true }));
-  assert.deepEqual((await readdir(output)).sort(), ["functions", "handler.mjs", "sf.jsonc"]);
-  const session = await readFile(join(output, "functions/cors-proxy-session.php"), "utf8");
-  assert.ok(session.includes('["https://wp.example","https://app.example"]'));
-  assert.ok(!session.includes("__KANDELO_APPROVED_ORIGINS__"));
+  // One worker serves both the proxy and its session route; Spacefast no longer runs PHP.
+  assert.deepEqual((await readdir(output)).sort(), ["handler.mjs", "sf.jsonc"]);
   const config = JSON.parse(await readFile(join(output, "sf.jsonc"), "utf8"));
   assert.equal(config.runtime.entry, "handler.mjs");
   const { default: worker } = await import(pathToFileURL(join(output, "handler.mjs")).href);
@@ -43,6 +41,13 @@ test("standalone output contains only runtime files and enforces the compiled al
     assert.equal((await worker.fetch(new Request(url, { headers }), { CORS_PROXY_DISABLE_RATE_LIMIT: "1" })).status, 403);
   }
   assert.equal(fetched, 2);
+  // The session route honours the compiled allowlist, not the runtime one.
+  const session = (referer: string) => worker.fetch(new Request("https://proxy.example/cors-proxy-session",
+    { headers: { Referer: referer } }), { CORS_PROXY_ALLOWED_REFERER_ORIGINS: "https://evil.example" });
+  assert.equal((await session("https://evil.example/")).status, 403);
+  const admitted = await session("https://wp.example/page");
+  assert.equal(admitted.status, 503, "an approved caller reaches issuance, which needs the database");
+  assert.deepEqual(await admitted.json(), { error: "Proxy session unavailable" });
   assert.equal((await worker.fetch(new Request(url, { headers: { Referer: "https://wp.example/" } }), {})).status, 503);
   const preflight = await worker.fetch(new Request(url, { method: "OPTIONS", headers: { Origin: "https://wp.example" } }), {});
   assert.equal(preflight.status, 204);

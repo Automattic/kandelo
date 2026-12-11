@@ -1,5 +1,9 @@
 # FIREFOX-VERTEX-DEPTH-RANGE-UNIFORM
 
+**Retired by the Rust GPU switch.** The workaround's code was deleted with
+the old GL stack (Rust GPU slice 8). The record below is kept as history;
+its paths name files that no longer exist.
+
 Status: confirmed (Playwright Firefox 155.0 on macOS; not yet checked on a
 released Firefox or on Linux).
 

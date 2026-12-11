@@ -19,7 +19,7 @@
  * run can see another's state.
  *
  * Usage: tsx capture-help-output.ts <spec.json> <capture-dir>
- *        <kernel.wasm> <rootfs.vfs.zst>
+ *        <kernel.wasm> <rootfs.kandelo-disk>
  *
  * The spec:
  *   {
@@ -155,7 +155,7 @@ async function main() {
   const [specPath, outDir, kernelPath, rootfsPath] = process.argv.slice(2);
   if (!specPath || !outDir || !kernelPath || !rootfsPath) {
     console.error(
-      "usage: capture-help-output.ts <spec.json> <capture-dir> <kernel.wasm> <rootfs.vfs.zst>",
+      "usage: capture-help-output.ts <spec.json> <capture-dir> <kernel.wasm> <rootfs.kandelo-disk>",
     );
     process.exit(2);
   }

@@ -54,6 +54,8 @@ with absolute compiler paths or direct sysroot reads.
 | C++ programs | `depends_on` libcxx plus `kandelo_package_prepare_private_sysroot`, as in `packages/registry/dinit/` |
 | Rust programs and dependency portability | `sdk/rust/README.md` "Porting Rust dependencies"; termchat is the standalone program reference, librsvg/rsvg-convert cover native dependencies |
 | Fork-using programs | `docs/fork-instrumentation.md` |
+| Choosing fork optimization order | Use `xtask audit-fork-optimization` when comparing build orders for an executable. See [optimization around instrumentation](../../../docs/fork-instrumentation.md#optimization-around-instrumentation). |
+| Measuring a guest command | Use `xtask perf-program`. For a reusable package benchmark, see [program workloads](../../../docs/profiling.md#program-workloads). |
 | The build compiles helpers and runs them to generate headers or data the program reads (type sizes, struct layouts, OS names must be the target's) | Build inside a Kandelo machine with `scripts/guest-build.sh`: `docs/package-management.md` "Building inside Kandelo". `host/test/fixtures/guest-build/gen-header` is the smallest working example. Do not patch layouts to agree with a host-built helper |
 | Large compiler builds or engine resource failures | `docs/porting-guide.md` "Large compiler builds and runtime limits"; `docs/browser-support.md` "Firefox executable-code limit" |
 | Include it in `./run.sh setup` / `local-build` | Add a `[[packages]]` entry to `packages/sets/local-supported.toml` (the local-build set; an unlisted package is never built there) |
@@ -114,13 +116,10 @@ for permission, and do not switch silently. When to use the full build
 instead, and what the final report must say: `docs/agent-guidance/packages-and-builds.md`
 "Partial images are development builds".
 
-Once the package builds, put
-it in the canonical shell's contract (its role in
-`packages/registry/shell/source-rootfs-shell-dependencies.json`, the same
-`name@version` in `packages/registry/shell/package.toml` `depends_on`, and
-its entry in the composer table that installs it: `SHELL_LAZY_BINARY_SPECS`
-or `SHELL_LAZY_ARCHIVE_SPECS`), then compose a shell carrying only the
-rootfs base and your package:
+Once the package builds, declare its files with `package=` ownership in the
+shell manifest at `images/vfs/manifests/shell/shell.kandelo-manifest` and lock the
+dependency in `packages/registry/shell/package.toml`. Then compose a partial
+shell carrying the rootfs base and your package.
 
 ```bash
 ./run.sh partial shell <pkg> [<pkg>...]   # --with-tests runs packages/registry/<pkg>/test/
@@ -196,6 +195,25 @@ cross build:
   `docs/porting-guide.md`.
 - **Wasm traces without names** mean `wasm-opt` stripped the name section; keep it for debugging rather than guessing from `wasm-function[N]`.
 - **A missing POSIX API is a platform gap**, not a package patch. Stub honestly or implement it in the kernel/libc.
+
+## Include reader-facing news
+
+Include a `changelog.d/` entry with a new port or a meaningful package
+capability change. Read `docs/changelog.md` "Write about what people can do"
+for category choice, the fragment format, and automatic highlight nominations.
+Lead with the workflow the port enables: who can use it, what they can now
+do inside Kandelo, and why that matters. Include availability, a concrete
+example or usage link, and material limits backed by the validation performed.
+
+Nominate a highlight for a significant new workflow or audience using the
+optional `headline` and `highlight` front matter. Compiler, language-tooling,
+and agent-facing ports can enable development inside the browser OS; explain
+that capability when demonstrated. A library port may unlock an application
+or ecosystem. Routine recipe maintenance need not become a highlight.
+Distinguish build success, a tested partial image, and default image
+availability. Do not advertise any of those as another. For internal-only
+maintenance, use the documented `Changelog: none <reason>` omission instead.
+Run `scripts/dev-shell.sh scripts/changelog check` before the PR.
 
 ## Feedback
 

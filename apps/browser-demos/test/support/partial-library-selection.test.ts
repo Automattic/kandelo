@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { partialLibrarySelection } from "./partial-library-selection.ts";
 const page = "http://127.0.0.1:7788/";
-const image = new URL("/@kandelo-partial/image.vfs.zst", page).href;
-const manifest = { schema: 1, image: "shell", productId: "shell-vfs", file: "shell-partial.vfs.zst",
+const image = new URL("/@kandelo-partial/image.kandelo-disk", page).href;
+const manifest = { schema: 1, image: "shell", productId: "shell-vfs", file: "shell-partial.kandelo-disk",
   sha256: "a".repeat(64), bytes: 1234, packages: ["wayland-demo"], selection: ["wayland-demo"],
   activities: ["omarchy"], excludedActivities: [], builtAt: "2026-11-07T00:00:00Z" };
 function urls(vfs = image, profile = "omarchy") {
@@ -19,7 +19,7 @@ test("unset opt-in leaves canonical selection unchanged without parsing prepared
 test("explicit manifest and exact partial URL select only its partial row", () => {
   assert.deepEqual(select(), { imageId: "partial-shell", imageUrl: image, sha256: manifest.sha256, bytes: 1234 });
 });
-test("deployment-base partial route remains explicit", () => {
+test("deployment-base legacy partial route remains explicit", () => {
   const url = new URL("/base/?profile=omarchy", page);
   const vfs = new URL("/base/@kandelo-partial/image.vfs.zst", page).href; url.searchParams.set("vfs", vfs);
   assert.equal(partialLibrarySelection("omarchy", page, JSON.stringify(manifest), JSON.stringify({ omarchy: url.href }))?.imageUrl, vfs);
@@ -45,7 +45,7 @@ test("excluded activity rejects even contradictory present activities", () => {
   assert.throws(() => select(JSON.stringify({ ...manifest, excludedActivities: [{ profile: "omarchy", missing: ["foot"] }] })), /does not admit/);
 });
 test("row identity and manifest filename must agree", () => {
-  for (const image of ["other", "bad\"selector"]) assert.throws(() => select(JSON.stringify({ ...manifest, image })), /image\/file mismatch/);
+  for (const image of ["other", "bad\"selector"]) assert.throws(() => select(JSON.stringify({ ...manifest, image })), /partial.json (file|image)/);
 });
 test("malformed manifest digest remains loud", () => {
   assert.throws(() => select(JSON.stringify({ ...manifest, sha256: "bad" })), /sha256/);

@@ -35,16 +35,19 @@
 #include <sys/soundcard.h>
 #include <sys/uio.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/select.h>
 #include <sys/epoll.h>
 #include <sys/msg.h>
 #include <sys/shm.h>
 #include <sys/sem.h>
+#include <sys/resource.h>
 #include <bits/kandelo_channel_scalars.h>
 #include <bits/kandelo_process_layouts.h>
 #include <bits/kandelo_syscall_marshal.h>
 #include <bits/kandelo_thread_syscalls.h>
 #include "abi_constants.h"
+#include "kandelo-stat-cache.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -172,6 +175,7 @@ static long __do_syscall_impl(long n, long long a1, long long a2, long long a3,
                               long long a4, long long a5, long long a6,
                               int cancellation_point,
                               uint32_t extra_request_flags);
+extern void __kandelo_note_stack_rlimit(uintptr_t rlim_ptr);
 
 static _Thread_local uint32_t kandelo_caught_handler_depth;
 
@@ -180,7 +184,22 @@ unsigned long __wasm_posix_caught_handler_depth(void)
     return kandelo_caught_handler_depth;
 }
 
-void __wasm_posix_longjmp_cleanup(unsigned long target_depth)
+/* Retire the innermost caught-handler frame in libc and in the kernel. The
+ * kernel's rt_sigreturn leaves that frame's alternate stack, if it entered
+ * one. What follows tells the kernel how the frame ended: a normal return
+ * restores the pre-handler mask with sigprocmask; an abandoned frame issues
+ * an exact self cancellation (see kandelo_abandon_caught_handlers). */
+static void kandelo_retire_caught_handler(void)
+{
+    kandelo_caught_handler_depth--;
+    (void)__do_syscall(SYS_RT_SIGRETURN, 0, 0, 0, 0, 0, 0);
+}
+
+/* Retire every caught-handler frame above target_depth that is being left
+ * without returning: by longjmp, siglongjmp or an exception. As on Linux,
+ * where such an exit skips rt_sigreturn, the blocked mask stays the
+ * handler's mask; siglongjmp then applies its saved mask itself. */
+static void kandelo_abandon_caught_handlers(unsigned long target_depth)
 {
     /* Generic setjmp/longjmp at equal depth is an ordinary nonlocal jump.
      * Avoid even a diagnostic syscall so signal-aware longjmp can share this
@@ -193,12 +212,18 @@ void __wasm_posix_longjmp_cleanup(unsigned long target_depth)
     while (kandelo_caught_handler_depth > target_depth) {
         /* Retire the handler frame first. The immediately following exact
          * self cancellation is then distinguishable from normal return,
-         * whose rt_sigreturn is followed by libc's old-mask restoration. */
-        kandelo_caught_handler_depth--;
-        (void)__do_syscall(SYS_RT_SIGRETURN, 0, 0, 0, 0, 0, 0);
+         * whose rt_sigreturn is followed by libc's old-mask restoration.
+         * The cancellation discards a mask-wait context (sigsuspend,
+         * ppoll, pselect) that the abandoned handler interrupted. */
+        kandelo_retire_caught_handler();
         if (tid > 0)
             (void)__do_syscall(SYS_THREAD_CANCEL, tid, 0, 0, 0, 0, 0);
     }
+}
+
+void __wasm_posix_longjmp_cleanup(unsigned long target_depth)
+{
+    kandelo_abandon_caught_handlers(target_depth);
 }
 
 /*
@@ -288,6 +313,9 @@ static void kandelo_ppoll_remaining(
     }
 }
 
+extern int __kandelo_psync_restartable(long, long long)
+    __attribute__((__weak__, visibility("hidden")));
+
 /*
  * Classify only operations whose zero-progress interruption may be submitted
  * again after the caught handler runs.
@@ -364,7 +392,7 @@ static int kandelo_should_restart_after_handler(
                 || command == KANDELO_FUTEX_WAIT_BITSET);
     }
     default:
-        return 0;
+        return __kandelo_psync_restartable && __kandelo_psync_restartable(n, a1);
     }
 }
 
@@ -549,8 +577,14 @@ _Static_assert(offsetof(siginfo_t, si_overrun)
  * threads' pointer arithmetic into the same memory region. */
 #if __SIZEOF_POINTER__ == 8
 __asm__(".globaltype __channel_base, i64\n");
+__asm__(
+	".globaltype __stack_limit, i64\n"
+	".globaltype __stack_base, i64\n");
 #else
 __asm__(".globaltype __channel_base, i32\n");
+__asm__(
+	".globaltype __stack_limit, i32\n"
+	".globaltype __stack_base, i32\n");
 #endif
 
 static inline uintptr_t get_channel_base(void) {
@@ -736,8 +770,158 @@ int vfork(void)
 extern long __syscall_cp_check(long r);
 extern int __syscall_cp_cancel_wake_allowed(void);
 
-static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered)
+/* One caught-handler invocation, owned by __deliver_pending_signal's frame.
+ *
+ * WHY: an exception (C++ `throw`, or another language's) can leave a
+ * handler without returning. On Linux it unwinds through the signal frame
+ * and skips rt_sigreturn. Here nothing would retire the frame: libc's and
+ * the kernel's handler depth, the kernel's SS_ONSTACK state and the
+ * shadow-stack window would all still say "inside the handler", and with
+ * the window still on the alternate stack the catching frame's stack
+ * pointer is outside it, a false stack overflow. The trampoline below
+ * retires the frame the way longjmp does, then lets the exception continue.
+ *
+ * __kandelo_call_signal_handler reads restore_limit and restore_base by
+ * offset; keep them first. */
+struct kandelo_signal_call {
+    uintptr_t restore_limit;
+    uintptr_t restore_base;
+    /* Nonzero when an exception leaving the handler must publish
+     * restore_limit/restore_base: the handler runs on an alternate stack
+     * that this delivery, or the stack-fault entry, switched to. */
+    uint32_t restore_window;
+    uint32_t entry_depth;
+    uint32_t handler;
+    uint32_t flags;
+    int signum;
+    siginfo_t *info;
+};
+
+_Static_assert(offsetof(struct kandelo_signal_call, restore_limit) == 0,
+               "trampoline reads restore_limit at offset 0");
+_Static_assert(offsetof(struct kandelo_signal_call, restore_base)
+                   == sizeof(uintptr_t),
+               "trampoline reads restore_base at pointer offset");
+
+/* Runs the user handler. The indirect call stays in C so the compiler's
+ * call-type checks apply to it as before. */
+__attribute__((used, visibility("hidden")))
+void __kandelo_run_signal_handler(struct kandelo_signal_call *call)
 {
+    /* Invoke the signal handler via function pointer.
+     * In Wasm, function pointers are table indices — casting the
+     * handler_index to a function pointer and calling it uses
+     * call_indirect, which looks up the indirect function table. */
+    if (call->flags & SA_SIGINFO) {
+        void (*sa)(int, siginfo_t *, void *) =
+            (void (*)(int, siginfo_t *, void *))(uintptr_t)call->handler;
+        sa(call->signum, call->info, (void *)0);
+    } else {
+        void (*sa)(int) = (void (*)(int))(uintptr_t)call->handler;
+        sa(call->signum);
+    }
+}
+
+/* An exception is leaving the handler of `call`. Retire its frame unless a
+ * longjmp being carried by this exception (__c_longjmp) already did; that
+ * longjmp has also published its own target's stack window. Returns
+ * nonzero when the trampoline must publish the saved window before it
+ * rethrows. */
+__attribute__((used, visibility("hidden")))
+uint32_t __kandelo_unwind_signal_handler(struct kandelo_signal_call *call)
+{
+    if (kandelo_caught_handler_depth <= call->entry_depth)
+        return 0;
+    kandelo_abandon_caught_handlers(call->entry_depth);
+    return call->restore_window;
+}
+
+/*
+ * __kandelo_call_signal_handler(call): run the handler inside a try_table.
+ * Any exception that escapes it is caught with catch_all_ref, the frame is
+ * retired, and the same exception is rethrown with throw_ref, so its tag,
+ * payload and identity are unchanged. A __c_longjmp passing through is
+ * rethrown untouched (__kandelo_unwind_signal_handler finds it retired).
+ * A Kandelo platform failure in a host import never reaches this catch: the
+ * host turns it into an `unreachable` trap, which no Wasm handler can catch
+ * (docs/architecture.md, "Guest host-import failures"). Only exceptions the
+ * guest is meant to see, its own or ones the host replays, are retired here.
+ *
+ * The catch first moves the stack pointer back to this function's entry
+ * value, as a compiler landing pad does, so the retirement call runs in
+ * this frame's window. Publishing the saved window must come last and in
+ * this function: a callee's epilogue would restore a pointer the new window
+ * no longer contains. The pointer stays outside the published window only
+ * until the catching frame's landing pad assigns its own pointer.
+ *
+ * The caught exnref is held in a local, as compiler-generated catches do,
+ * not on the operand stack across the retirement call: post-link rewriters
+ * such as wasm-local-root-spill (Ruby's GC roots) reject an untyped
+ * operand-stack carryover before a call.
+ *
+ * WHY assembly: C has no try_table, and libc must not depend on C++
+ * `catch (...)`.
+ */
+#if __SIZEOF_POINTER__ == 8
+#define KANDELO_SIGCALL_GP "i64"
+#define KANDELO_SIGCALL_PTR_SIZE "8"
+#else
+#define KANDELO_SIGCALL_GP "i32"
+#define KANDELO_SIGCALL_PTR_SIZE "4"
+#endif
+__attribute__((visibility("hidden")))
+void __kandelo_call_signal_handler(struct kandelo_signal_call *call);
+__asm__(
+    ".globaltype __stack_pointer, " KANDELO_SIGCALL_GP "\n"
+    ".functype __kandelo_run_signal_handler (" KANDELO_SIGCALL_GP ") -> ()\n"
+    ".functype __kandelo_unwind_signal_handler (" KANDELO_SIGCALL_GP ") -> (i32)\n"
+    ".section .text.__kandelo_call_signal_handler,\"\",@\n"
+    ".hidden __kandelo_call_signal_handler\n"
+    ".globl __kandelo_call_signal_handler\n"
+    ".type __kandelo_call_signal_handler,@function\n"
+    "__kandelo_call_signal_handler:\n"
+    ".functype __kandelo_call_signal_handler (" KANDELO_SIGCALL_GP ") -> ()\n"
+    ".local " KANDELO_SIGCALL_GP ", exnref\n"
+    "global.get __stack_pointer\n"
+    "local.set 1\n"
+    "block exnref\n"
+    "try_table (catch_all_ref 0)\n"
+    "local.get 0\n"
+    "call __kandelo_run_signal_handler\n"
+    "return\n"
+    "end_try_table\n"
+    "unreachable\n"
+    "end_block\n"
+    "local.set 2\n"
+    "local.get 1\n"
+    "global.set __stack_pointer\n"
+    "local.get 0\n"
+    "call __kandelo_unwind_signal_handler\n"
+    "if\n"
+    "local.get 0\n"
+    KANDELO_SIGCALL_GP ".load 0\n"
+    "global.set __stack_limit\n"
+    "local.get 0\n"
+    KANDELO_SIGCALL_GP ".load " KANDELO_SIGCALL_PTR_SIZE "\n"
+    "global.set __stack_base\n"
+    "end_if\n"
+    "local.get 2\n"
+    "throw_ref\n"
+    "end_function\n"
+    ".text\n");
+
+/* The shadow-stack window a stack-fault delivery left. */
+struct kandelo_stack_window {
+    uintptr_t limit;
+    uintptr_t base;
+};
+
+static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered,
+                                         const struct kandelo_stack_window *fault_window)
+{
+    /* A stack fault's trampoline has already switched to the alternate
+     * stack, and terminates the process if the handler returns. */
+    int already_switched = fault_window != 0;
     *delivered = 0;
     uint32_t *sig_signum_ptr  = (uint32_t *)(uintptr_t)(base + CH_SIG_SIGNUM);
     uint32_t *sig_handler_ptr = (uint32_t *)(uintptr_t)(base + CH_SIG_HANDLER);
@@ -821,24 +1005,55 @@ static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered)
     /* Clear signal delivery area before calling handler */
     *sig_signum_ptr = 0;
 
-    /* Save the current shadow stack pointer and switch to alt stack
-     * if the kernel told us to.  We use inline asm to access the wasm
-     * __stack_pointer global directly.  The saved_sp local lives in a
-     * wasm register (not on the shadow stack) so it survives the switch. */
+    /* Save the shadow-stack window and switch to the alt stack when the
+     * kernel told us to. Limit and base move first, in this same function:
+     * a helper that returned would fault on its epilogue, because the
+     * caller's pointer is outside the new window. The saved values live in
+     * wasm registers, so they survive the switch. */
+    uintptr_t saved_limit = 0;
+    uintptr_t saved_base = 0;
     void *saved_sp = 0;
-    if (alt_sp != 0) {
-        __asm__ volatile("global.get __stack_pointer\nlocal.set %0" : "=r"(saved_sp));
-        void *new_sp = (void *)(uintptr_t)(alt_sp + alt_size);
-        /* Shadow stack grows downward — set to top of alt stack buffer */
-        __asm__ volatile("local.get %0\nglobal.set __stack_pointer" :: "r"(new_sp));
+    int switched = alt_sp != 0 && !already_switched;
+    if (switched) {
+        uintptr_t alt_low = alt_sp;
+        uintptr_t alt_high = (alt_sp + alt_size) & ~(uintptr_t)15;
+        __asm__ volatile(
+            "global.get __stack_limit\n"
+            "local.set %0\n"
+            "global.get __stack_base\n"
+            "local.set %1\n"
+            "global.get __stack_pointer\n"
+            "local.set %2\n"
+            "local.get %3\n"
+            "global.set __stack_limit\n"
+            "local.get %4\n"
+            "global.set __stack_base\n"
+            "local.get %4\n"
+            "global.set __stack_pointer\n"
+            : "=&r"(saved_limit), "=&r"(saved_base), "=&r"(saved_sp)
+            : "r"(alt_low), "r"(alt_high)
+            : "memory");
+    }
+
+    struct kandelo_signal_call call = {
+        .entry_depth = kandelo_caught_handler_depth,
+        .handler = handler,
+        .flags = flags,
+        .signum = (int)signum,
+    };
+    if (switched) {
+        call.restore_limit = saved_limit;
+        call.restore_base = saved_base;
+        call.restore_window = 1;
+    } else if (fault_window) {
+        call.restore_limit = fault_window->limit;
+        call.restore_base = fault_window->base;
+        call.restore_window = 1;
     }
 
     kandelo_caught_handler_depth++;
 
-    /* Invoke the signal handler via function pointer.
-     * In Wasm, function pointers are table indices — casting the
-     * handler_index to a function pointer and calling it uses
-     * call_indirect, which looks up the indirect function table. */
+    siginfo_t info;
     if (flags & SA_SIGINFO) {
         /* Build the native musl type so its compiler-owned alignment and
          * effective type cannot drift from the generated layout assertions. */
@@ -852,13 +1067,15 @@ static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered)
             *(int32_t *)(uintptr_t)(base + CH_SIGINFO_WORD_1);
         int32_t siginfo_word_2 =
             *(int32_t *)(uintptr_t)(base + CH_SIGINFO_WORD_2);
-        siginfo_t info;
         __builtin_memset(&info, 0, sizeof(info));
         info.si_signo = (int)signum;
         info.si_code = si_code;
         if (si_code == SI_TIMER) {
             info.si_timerid = siginfo_word_1;
             info.si_overrun = siginfo_word_2;
+        } else if (signum == SIGSEGV && si_code == SEGV_MAPERR) {
+            uint64_t address = (uint32_t)siginfo_word_1 | ((uint64_t)(uint32_t)siginfo_word_2 << 32);
+            info.si_addr = (void *)(uintptr_t)address;
         } else {
             info.si_pid = (pid_t)siginfo_word_1;
             info.si_uid = (uid_t)(uint32_t)siginfo_word_2;
@@ -871,23 +1088,34 @@ static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered)
          * gives a wasm32 recipient the low 32 bits.
          */
         __builtin_memcpy(&info.si_value, &si_value_bits, sizeof(info.si_value));
-        void (*sa)(int, siginfo_t *, void *) =
-            (void (*)(int, siginfo_t *, void *))(uintptr_t)handler;
-        sa((int)signum, &info, (void *)0);
-    } else {
-        void (*sa)(int) = (void (*)(int))(uintptr_t)handler;
-        sa((int)signum);
+        call.info = &info;
     }
 
-    /* Restore shadow stack before making further syscalls */
-    if (saved_sp != 0) {
-        __asm__ volatile("local.get %0\nglobal.set __stack_pointer" :: "r"(saved_sp));
+    __kandelo_call_signal_handler(&call);
+
+    /* The fault trampoline terminates if its handler returns. Keep the
+     * alternate stack marked active until that terminal request. */
+    if (already_switched)
+        return flags;
+
+    /* Restore the previous window before the next shadow-stack assignment.
+     * Limit and base move first so that assignment is inside the window. */
+    if (switched) {
+        __asm__ volatile(
+            "local.get %0\n"
+            "global.set __stack_limit\n"
+            "local.get %1\n"
+            "global.set __stack_base\n"
+            "local.get %2\n"
+            "global.set __stack_pointer\n"
+            :
+            : "r"(saved_limit), "r"(saved_base), "r"(saved_sp)
+            : "memory");
     }
 
     /* Notify kernel that signal handler has returned.
      * This clears SS_ONSTACK if we were on the alt stack. */
-    kandelo_caught_handler_depth--;
-    __do_syscall(SYS_RT_SIGRETURN, 0, 0, 0, 0, 0, 0);
+    kandelo_retire_caught_handler();
 
     /* Restore the old blocked mask via sigprocmask syscall.
      * This also triggers delivery of any further pending signals
@@ -896,6 +1124,17 @@ static uint32_t __deliver_pending_signal(uintptr_t base, int *delivered)
                  (long)(uintptr_t)&old_mask, 0, 8, 0, 0);
 
     return flags;
+}
+
+/* The stackless fault entry has already switched to the kernel-selected
+ * alternate stack. Use the same frame bookkeeping as a syscall signal.
+ * limit and base are the faulting thread's window before that switch; an
+ * exception leaving the handler restores it. */
+void __kandelo_deliver_stack_fault(uintptr_t limit, uintptr_t base)
+{
+    int delivered;
+    struct kandelo_stack_window window = { .limit = limit, .base = base };
+    __deliver_pending_signal(get_channel_base(), &delivered, &window);
 }
 
 /* ================================================================== */
@@ -1880,7 +2119,8 @@ restart_wait_syscall:
      * semantics (raise() doesn't return until signal handler completes). */
     delivered_flags = __deliver_pending_signal(
         get_channel_base(),
-        &delivered_signal
+        &delivered_signal,
+        0
     );
 
     /* A host-deferred blocking operation or slow PCM drain completes the
@@ -1924,12 +2164,31 @@ restart_wait_syscall:
     if (err) {
         return -(long)err;
     }
+    if (n == SYS_prlimit64 && a1 == 0 && a2 == RLIMIT_STACK && a3 != 0)
+        __kandelo_note_stack_rlimit((uintptr_t)a3);
     return result;
 }
+
+#if __SIZEOF_POINTER__ == 4
+__attribute__((import_module(KANDELO_STAT_CACHE_MODULE), import_name(KANDELO_STAT_CACHE_IMPORT)))
+extern int __kandelo_stat_cache_v1(const void *path, uint32_t output, uint32_t request);
+#endif
 
 static long __do_syscall(long n, long long a1, long long a2, long long a3,
                          long long a4, long long a5, long long a6)
 {
+#if __SIZEOF_POINTER__ == 4
+    if ((n == SYS_stat || n == SYS_lstat)
+        && __kandelo_stat_cache_v1((const void *)(uintptr_t)a1, (uint32_t)a2, (uint32_t)n) == 1) {
+        return 0;
+    }
+    if (n == SYS_fstatat && a1 == AT_FDCWD && (uint64_t)a4 <= KANDELO_STAT_CACHE_FLAGS_MAX) {
+        uint32_t request = (uint32_t)n | ((uint32_t)a4 << KANDELO_STAT_CACHE_SYSCALL_BITS);
+        if (__kandelo_stat_cache_v1((const void *)(uintptr_t)a2, (uint32_t)a3, request) == 1) {
+            return 0;
+        }
+    }
+#endif
     return __do_syscall_impl(n, a1, a2, a3, a4, a5, a6, 0, 0u);
 }
 

@@ -1,3 +1,4 @@
+import { parseManifest } from "../src/manifest.ts";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,28 +55,18 @@ const supportablePosixUtilities = [
 // Utilities a real package supplies (lex is flex, yacc is Berkeley yacc,
 // patch is GNU patch).
 const existingPackageUtilities = new Set([
-  "awk", "cmp", "diff", "find", "lex", "patch", "tabs", "tput", "xargs", "yacc",
+  "awk", "cmp", "diff", "find", "lex", "logger", "patch", "tabs", "tput", "xargs", "yacc",
 ]);
 
-function quotedValues(text: string): string[] {
-  return [...text.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
-}
+const entries = parseManifest(readFileSync(resolve(repoRoot, "images/rootfs/packages.kandelo-manifest"), "utf8"));
+const nodes = entries.filter(entry => entry.kind === "node");
 
 describe("rootfs package composition", () => {
   it("maps every supportable missing POSIX utility into the root VFS", () => {
-    const text = readFileSync(resolve(repoRoot, "images/rootfs/PACKAGES.toml"), "utf8");
-    const installedPaths = new Set<string>();
-
-    for (const match of text.matchAll(/^\s*path\s*=\s*"([^"]+)"/gm)) {
-      installedPaths.add(match[1]);
-    }
-    for (const match of text.matchAll(/^\s*aliases\s*=\s*\[([^\]]*)\]/gms)) {
-      for (const alias of quotedValues(match[1])) {
-        installedPaths.add(alias);
-      }
-    }
-
-    const missing = supportablePosixUtilities.filter((utility) => !installedPaths.has(`/usr/bin/${utility}`));
+    const installedPaths = new Set(nodes.map(entry => entry.path));
+    const essential = new Set(["ed", "more", "ps"]);
+    const missing = supportablePosixUtilities.filter(utility =>
+      !installedPaths.has(`${essential.has(utility) ? "/bin" : "/usr/bin"}/${utility}`));
     expect(missing).toEqual([]);
   });
 
@@ -97,18 +88,19 @@ describe("rootfs package composition", () => {
   it("installs yacc and lex from the real generators", () => {
     // posix-utils-lite's placeholders wrote a parser that parsed nothing and
     // reported success; the rootfs must not ship them again.
-    const text = readFileSync(resolve(repoRoot, "images/rootfs/PACKAGES.toml"), "utf8");
-    expect(text).toContain('binary = "programs/wasm32/yacc.wasm"\npath = "/usr/bin/yacc"');
-    expect(text).toContain('binary = "programs/wasm32/flex.wasm"\npath = "/usr/bin/flex"');
-    expect(text).toMatch(/aliases = \[[^\]]*"\/usr\/bin\/lex"/);
-    expect(text).not.toMatch(/posix-utils-lite\/(yacc|lex)\.wasm/);
+    expect(nodes.find(entry => entry.path === "/usr/bin/yacc")).toMatchObject({
+      package: "byacc", artifact: "programs/wasm32/yacc.wasm",
+    });
+    expect(nodes.find(entry => entry.path === "/usr/bin/lex")).toMatchObject({
+      package: "flex", target: "/usr/bin/flex",
+    });
   });
 
   it("installs patch from GNU patch", () => {
     // posix-utils-lite's placeholder printed `patching file X`, changed
     // nothing, and exited 0; the rootfs must not ship it again.
-    const text = readFileSync(resolve(repoRoot, "images/rootfs/PACKAGES.toml"), "utf8");
-    expect(text).toContain('binary = "programs/wasm32/patch.wasm"\npath = "/usr/bin/patch"');
-    expect(text).not.toMatch(/posix-utils-lite\/patch\.wasm/);
+    expect(nodes.find(entry => entry.path === "/usr/bin/patch")).toMatchObject({
+      package: "patch", artifact: "programs/wasm32/patch.wasm",
+    });
   });
 });

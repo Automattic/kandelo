@@ -51,7 +51,7 @@ describe("dev lazy-asset route", () => {
     const batches: string[][] = [];
     const single: string[] = [];
     const approved: string[] = [];
-    const serve = batchedResolverFiles({
+    const { serve, prepare } = batchedResolverFiles({
       projectionPath: "/repo/projection.json",
       identity: () => identity,
       listMembers: () => ["programs/wasm32/tmux.wasm", "programs/wasm32/gone.wasm"],
@@ -70,6 +70,8 @@ describe("dev lazy-asset route", () => {
         return `/canonical${file}`;
       },
     });
+    prepare?.();
+    expect(batches).toEqual([["programs/wasm32/tmux.wasm", "programs/wasm32/gone.wasm"]]);
     const file = (path: string) => ({ kind: "file", file: path });
     expect(serve("programs/wasm32/tmux.wasm", "/kandelo/"))
       .toEqual(file("/canonical/repo/v1/tmux.wasm"));
@@ -96,10 +98,10 @@ describe("dev lazy-asset route", () => {
     let batches = 0;
     const approved: string[] = [];
     const failure = new Error("Original companion is not owned by the selected package generation");
-    const serve = batchedResolverFiles({
+    const { serve } = batchedResolverFiles({
       projectionPath: "/projection.json",
       identity: () => identity,
-      listMembers: () => ["programs/wasm32/coreutils.wasm", "programs/wasm32/stale.wasm"],
+      listMembers: () => ["programs/wasm32/coreutils/coreutils.wasm", "programs/wasm32/stale.wasm"],
       resolveBatch: () => {
         batches += 1;
         return ["/cache/coreutils.wasm", identity === "old" ? failure : "/cache/rebuilt.wasm"];
@@ -111,9 +113,9 @@ describe("dev lazy-asset route", () => {
       },
     });
     const coreutils = { kind: "file", file: "/cache/coreutils.wasm" };
-    expect(serve("programs/wasm32/coreutils.wasm", "/")).toEqual(coreutils);
+    expect(serve("programs/wasm32/coreutils/coreutils.wasm", "/")).toEqual(coreutils);
     expect(() => serve("programs/wasm32/stale.wasm", "/")).toThrow(failure);
-    expect(serve("programs/wasm32/coreutils.wasm", "/")).toEqual(coreutils);
+    expect(serve("programs/wasm32/coreutils/coreutils.wasm", "/")).toEqual(coreutils);
     expect(() => serve("programs/wasm32/stale.wasm", "/")).toThrow(failure);
     expect(batches).toBe(1);
     expect(approved).toEqual(["/cache/coreutils.wasm", "/cache/coreutils.wasm"]);
@@ -123,7 +125,7 @@ describe("dev lazy-asset route", () => {
   });
 
   it("keeps approved checkout paths literal for byte streaming", () => {
-    const serve = batchedResolverFiles({
+    const { serve } = batchedResolverFiles({
       projectionPath: "/p.json",
       identity: () => "v1",
       listMembers: () => ["programs/wasm32/tmux.wasm"],

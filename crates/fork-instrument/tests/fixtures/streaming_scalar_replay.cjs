@@ -8,10 +8,9 @@ const wasmModule = new WebAssembly.Module(fs.readFileSync(process.argv[1]));
 const memory64 = process.argv[2] === '1';
 const frameSizes = process.argv[3].split(',').map(Number);
 const pointer = value => memory64 ? BigInt(value) : value;
-const descriptor = pointer(512);
-
 function createRun(failAt = 0) {
   let instance;
+  let descriptor = pointer(512);
   let mode = 'normal';
   let capture = true;
   let reservations = 0;
@@ -63,7 +62,7 @@ function createRun(failAt = 0) {
       assert.equal(Number(size), pendingReplay[0].size);
       return pointer(pendingReplay[0].address);
     },
-    __wpk_fork_resume_peek: () => pendingReplay.length ? pendingReplay[0].functionOrdinal : 0,
+    __kandelo_fork_resume_peek_v1: () => pendingReplay.length ? pendingReplay[0].functionOrdinal : 0,
   };
   const imports = {
     h: {
@@ -110,22 +109,30 @@ function createRun(failAt = 0) {
 
   instance = new WebAssembly.Instance(wasmModule, imports);
   const exports = instance.exports;
-  for (const namespace of Object.values(imports)) {
-    for (const value of Object.values(namespace)) {
-      if (value instanceof WebAssembly.Table) {
-        value.set(1, exports.resume_child);
-        value.set(2, exports.resume_root);
-      }
-    }
-  }
+  // kandelo.fork-tables.v1: the module owns its resume table; no table is
+  // imported, so the host fills the exported one.
+  assert(!WebAssembly.Module.imports(wasmModule).some(entry => entry.kind === 'table'));
+  const resumeTable = exports.__kandelo_fork_resume_table_v1;
+  assert(resumeTable instanceof WebAssembly.Table);
+  resumeTable.grow(3 - resumeTable.length);
+  resumeTable.set(1, exports.resume_child);
+  resumeTable.set(2, exports.resume_root);
   return {
     exports, events, trace, committed,
     disableCapture() { capture = false; },
-    rewind() {
-      mode = 'rewind';
-      pendingReplay = committed.slice().reverse();
+    enableCapture(address) {
+      descriptor = pointer(address);
+      capture = true;
+    },
+    finishCapture() {
       exports.wpk_fork_unwind_end();
-      exports.wpk_fork_rewind_begin(descriptor);
+      mode = 'normal';
+      return { descriptor, frames: committed.splice(0) };
+    },
+    rewind(saved = this.finishCapture()) {
+      mode = 'rewind';
+      pendingReplay = saved.frames.slice().reverse();
+      exports.wpk_fork_rewind_begin(saved.descriptor);
     },
     routeThroughSecondRootCall() {
       const root = committed.find(frame => frame.functionOrdinal === 2);
@@ -192,7 +199,32 @@ function checkNonlexicalResume() {
   assert.equal(run.exports.counter.value, 1);
 }
 
+function checkIndependentCaptures() {
+  const run = createRun();
+  const { exports } = run;
+  const isUnwind = error => error instanceof WebAssembly.Exception && error.is(exports.unwind_tag);
+  assert.throws(() => exports.root(3), isUnwind);
+  const first = run.finishCapture();
+  assert.equal(exports.wpk_fork_state(), 0);
+
+  run.enableCapture(1024);
+  assert.throws(() => exports.root(0), isUnwind);
+  const second = run.finishCapture();
+
+  run.rewind(second);
+  assert.equal(exports.resume_root(), 12);
+  assert.equal(exports.counter.value, 3);
+  run.rewind(first);
+  assert.equal(exports.resume_root(), 15);
+  assert.equal(exports.wpk_fork_state(), 0);
+  // Fork replay restores the mutable globals from the selected descriptor.
+  assert.equal(exports.counter.value, 2);
+  assert.deepEqual(run.trace, [3, 4, 4, 2, 3, 2]);
+  assert.deepEqual(consumedOrdinals(run), [2, 1, 2, 1]);
+}
+
 checkNormalExecution();
 for (const input of [0, 3]) checkCaptureAndRewind(input);
 for (const failAt of [1, 2]) checkAllocationFailure(failAt);
 checkNonlexicalResume();
+checkIndependentCaptures();

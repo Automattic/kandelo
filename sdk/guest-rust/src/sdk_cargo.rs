@@ -13,10 +13,12 @@ use std::{
     process::Command,
 };
 
+const INSTALLED_CARGO: &str = "/usr/libexec/cargo";
+
 pub(super) fn run(args: &[String]) -> crate::Result<i32> {
-    let mut command = Command::new("/usr/libexec/cargo");
-    command.args(args);
+    let mut command = Command::new(INSTALLED_CARGO);
     if !cargo_query(args) {
+        default_c_tools(&mut command);
         let explicit = std::env::var_os("RUSTC");
         let requested = explicit.clone().unwrap_or_else(|| "rustc".into());
         if let Some(compiler) = resolve_executable(&requested) {
@@ -46,9 +48,50 @@ pub(super) fn run(args: &[String]) -> crate::Result<i32> {
                 )?;
             }
         }
+        // Global options before the command: Cargo reads --config anywhere.
+        let crates = crate::sdk_crates::overrides(
+            &|| {
+                let mut cargo = Command::new(INSTALLED_CARGO);
+                for (name, value) in command.get_envs() {
+                    match value {
+                        Some(value) => cargo.env(name, value),
+                        None => cargo.env_remove(name),
+                    };
+                }
+                cargo
+            },
+            args,
+            Path::new(crate::sdk_crates::INSTALLED_PORTS),
+        )?;
+        command.args(crates);
     }
+    command.args(args);
     let error = command.exec();
     Err(format!("starting installed Cargo: {error}"))
+}
+
+/// Build scripts compile C, C++ and assembly through the cc crate, which
+/// reads <TOOL>_<target> before TARGET_<TOOL> and <TOOL>. Default them to the
+/// SDK's tools for Kandelo's target; a caller's own setting wins. Inside
+/// Kandelo the build host is the target, so a plain <TOOL> counts too. The
+/// host's wasm32posix-cargo sets the same defaults.
+fn default_c_tools(command: &mut Command) {
+    for (tool, driver) in [
+        ("CC", "wasm32posix-cc"),
+        ("CXX", "wasm32posix-c++"),
+        ("AR", "wasm32posix-ar"),
+        ("CXXSTDLIB", "c++"),
+    ] {
+        let names = [
+            format!("{tool}_wasm32_unknown_kandelo_std"),
+            format!("{tool}_wasm32-unknown-kandelo-std"),
+            format!("TARGET_{tool}"),
+            tool.to_owned(),
+        ];
+        if names.iter().all(|name| std::env::var_os(name).is_none()) {
+            command.env(&names[0], driver);
+        }
+    }
 }
 
 fn select_sdk_compiler(command: &mut Command, link: &Path, explicit: bool) -> crate::Result<()> {

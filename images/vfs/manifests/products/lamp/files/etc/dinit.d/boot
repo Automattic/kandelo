@@ -1,0 +1,9 @@
+type = internal
+depends-on = mariadb
+depends-on = wp-config-init
+depends-on = smtp-capture
+depends-on = wordpress-secrets
+depends-on = mariadb-ready
+depends-on = php-fpm
+depends-on = nginx
+restart = false

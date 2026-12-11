@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, readSync } from "node:fs";
 import { basename, dirname, join, posix } from "node:path";
 
+import { resolveRootfsArtifact } from "../host/src/node-kernel-host";
 import { tryResolveBinaries } from "../host/src/binary-resolver";
 import {
   MAX_CLOSED_LAZY_ASSETS,
@@ -9,7 +10,6 @@ import {
   type ClosedLazyAsset,
 } from "../host/src/vfs/closed-lazy-assets";
 import { KandeloImageFs } from "../images/vfs/lib/kandelo-image-fs";
-import type { PersistentImageIntegrityPolicy } from "../images/vfs/lib/kandelo-image-fs";
 import type { PersistentImageReadBinding } from "../host/src/vfs/image-integrity";
 import { HostFileSystem } from "../host/src/vfs/host-fs";
 import { OverlayStorageFile } from "../host/src/vfs/overlay-storage";
@@ -40,6 +40,11 @@ function readExactArtifact(path: string, size: number, url: string): Uint8Array 
   } finally {
     closeSync(descriptor);
   }
+}
+
+export function prepareDefaultRunExampleRootfs(): ReturnType<typeof prepareRunExampleRootfs> {
+  const { selectedPath } = resolveRootfsArtifact();
+  return prepareRunExampleRootfs(readFileSync(selectedPath));
 }
 
 /** Bind the canonical rootfs's deferred files to verified local artifacts. */
@@ -108,7 +113,6 @@ export async function prepareCheckedPersistentRunExampleRootfs(
   image: Uint8Array,
   fixtureRoot: string,
   imagePath: string,
-  policy: PersistentImageIntegrityPolicy,
 ): Promise<{ rootfsImageFile: string; rootfsPersistentImageBinding: PersistentImageReadBinding }> {
   const [modulePath] = tryResolveBinaries(["kandelo_image_module_positioned32.wasm"]);
   if (modulePath === null || modulePath === undefined) throw new Error("persistent runner requires the positioned image module");
@@ -116,7 +120,7 @@ export async function prepareCheckedPersistentRunExampleRootfs(
   populatePersistentRunExampleRootfs(filesystem, image, fixtureRoot);
   const target = OverlayStorageFile.open(new HostFileSystem(dirname(imagePath)), "/" + basename(imagePath));
   try {
-    const receipt = await filesystem.exportPersistentImageTo(target, policy);
+    const receipt = await filesystem.exportPersistentImageTo(target);
     return { rootfsImageFile: imagePath, rootfsPersistentImageBinding: {
       identitySha256: receipt.identitySha256, dataCachePages: 2, indexCachePages: 2,
     } };

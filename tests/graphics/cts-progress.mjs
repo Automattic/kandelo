@@ -35,6 +35,22 @@ export function ctsAttemptCeilingMs(cases, { startupMs, caseMs }) {
   return startupMs + caseMs * Math.max(1, cases);
 }
 
+/** The longest delay a JavaScript timer holds. A longer one overflows and
+ * fires at once, so Playwright would time a chunk out immediately. */
+export const MAX_TIMER_MS = 2 ** 31 - 1;
+
+/** A chunk's whole test timeout: each of `maxAttempts` attempts may use
+ * its ceiling plus a minute of setup and teardown, plus two minutes for the
+ * chunk, bounded by `MAX_TIMER_MS`. At the bound (about 24.8 days) the
+ * per-case deadlines inside each attempt still end any real hang. */
+export function ctsChunkTimeoutMs(cases, deadlines, maxAttempts) {
+  if (!Number.isInteger(maxAttempts) || maxAttempts < 1) {
+    throw new Error(`KANDELO_CTS_MAX_ATTEMPTS must be a positive integer, not ${maxAttempts}`);
+  }
+  const ms = (ctsAttemptCeilingMs(cases, deadlines) + 60_000) * maxAttempts + 120_000;
+  return Math.min(ms, MAX_TIMER_MS);
+}
+
 /** Tracks dEQP case entries in a guest's stdout. `feed` takes decoded text
  * in arbitrary pieces; `deadline` is the time the attempt expires unless a
  * new case line arrives first. */

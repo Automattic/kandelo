@@ -1,10 +1,9 @@
+import { parseManifest } from "../../tools/mkrootfs/src/manifest.ts";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { withProgramIndexFreshness } from "../../host/src/binary-resolver";
 import { resolveImageOwnedLazyAsset } from "../../host/src/vfs/vfs-asset-group-reference";
-import {
-  SHELL_LAZY_BINARY_SPECS,
-  shellLazyPlaceholderUrl,
-} from "../../images/vfs/lib/init/shell-binaries";
+import { SHELL_LAZY_BINARY_SPECS, shellLazyPlaceholderUrl } from "../../images/vfs/lib/init/shell-program-manifests";
 import { SHELL_LAZY_ARCHIVE_SPECS, SHELL_LAZY_DATA_ARCHIVE_SPECS } from "../../images/vfs/scripts/shell-lazy-archives";
 
 /**
@@ -26,21 +25,32 @@ function member(resolverPath: string): string {
 }
 
 function rootfsLazyAddresses(): string[] {
-  // Every rootfs output is lazy except those marked eager; each lazy one is
-  // recorded as `binaries/<binary>` (images/rootfs/PACKAGES.toml
-  // `lazy_url_prefix`).
-  const mapping = readFileSync(new URL("../../images/rootfs/PACKAGES.toml", import.meta.url), "utf8");
-  const addresses: string[] = [];
-  for (const block of mapping.split(/^\[\[packages\]\]$/m).slice(1)) {
-    if (/^install\s*=\s*"eager"/m.test(block.split(/^\[\[packages\.outputs\]\]$/m)[0]!)) continue;
-    for (const match of block.matchAll(/^\s*binary\s*=\s*"([^"]+)"/gm)) {
-      addresses.push(`binaries/${match[1]!}`);
-    }
-  }
-  return addresses;
+  const mapping = readFileSync(new URL("../../images/rootfs/packages.kandelo-manifest", import.meta.url), "utf8");
+  return parseManifest(mapping).flatMap(entry =>
+    entry.kind === "node" && entry.lazyUrl ? [entry.lazyUrl] : []);
 }
 
 describe("lazy deployment URL closure", () => {
+  it("binds each lazy URI to a declared member of its actual producer", () => {
+    const index = withProgramIndexFreshness(() =>
+      JSON.parse(readFileSync(new URL("../../packages/registry/program-packages.json", import.meta.url), "utf8")),
+    ) as {
+      packages: Record<string, { members: { mirrorPath: string }[] }>;
+    };
+    const declarations = [
+      ...SHELL_LAZY_BINARY_SPECS.map(spec => ({ ...spec, url: shellLazyPlaceholderUrl(spec) })),
+      ...[...SHELL_LAZY_ARCHIVE_SPECS, ...SHELL_LAZY_DATA_ARCHIVE_SPECS]
+        .map(spec => ({ ...spec, url: spec.archiveUrl })),
+    ];
+    for (const spec of declarations) {
+      const path = member(spec.url.slice("kandelo-lazy:".length)).replace(/^programs\/wasm(?:32|64)\//, "");
+      const producer = index.packages[spec.dependency];
+      expect(producer, `${spec.id}: missing producer ${spec.dependency}`).toBeDefined();
+      expect(producer.members.map(row => row.mirrorPath), `${spec.id}: URI belongs to ${spec.dependency}`)
+        .toContain(path);
+    }
+  });
+
   it("serves every shell lazy file at its package member", () => {
     for (const spec of SHELL_LAZY_BINARY_SPECS) {
       expect(
@@ -55,14 +65,14 @@ describe("lazy deployment URL closure", () => {
       expect(
         resolveImageOwnedLazyAsset(DIRECTORY, spec.archiveUrl),
         `${spec.id} declares ${spec.archiveUrl}`,
-      ).toBe(`${DIRECTORY}assets/${member(spec.resolverPath)}`);
+      ).toBe(`${DIRECTORY}assets/${member(spec.archiveUrl.slice("kandelo-lazy:".length))}`);
     }
   });
 
   it("serves every rootfs lazy output at its package member", () => {
     const addresses = rootfsLazyAddresses();
-    expect(addresses).toContain("binaries/programs/wasm32/bash.wasm");
-    expect(addresses).not.toContain("binaries/programs/wasm32/login.wasm");
+    expect(addresses).toContain("binaries/programs/wasm32/bash/bash.wasm");
+    expect(addresses).not.toContain("binaries/programs/wasm32/login/login.wasm");
     for (const address of addresses) {
       expect(resolveImageOwnedLazyAsset(DIRECTORY, address), address).toBe(
         `${DIRECTORY}assets/${address.slice("binaries/".length)}`,

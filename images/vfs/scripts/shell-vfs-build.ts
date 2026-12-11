@@ -1,9 +1,11 @@
+import { lazyFileReference, registerManifestLazyFile } from "../../../tools/mkrootfs/src/lazy-file.ts";
+import { installManifestNodes } from "./install-manifest-nodes";
 /**
  * Shared VFS-image populator for the Shell environment.
  *
  * Encapsulates everything build-shell-vfs-image.ts used to do inline and
  * exposes a loader for service demos that layer nginx/php-fpm (+ MariaDB)
- * and application files on top of the already-built shell.vfs.zst image.
+ * and application files on top of the already-built shell.kandelo-disk image.
  *
  * Builtin service images reuse the filesystem helpers below while preserving
  * the source composition of the already-resolved shell base.
@@ -22,19 +24,10 @@ import {
   resolveDirectProgramPackageArtifact,
   type ResolvedDirectProgramPackageArtifact,
 } from "../../../host/src/binary-resolver";
-import {
-  COREUTILS_NAMES,
-  coreutilsCommandPath,
-  SHELL_LAZY_BINARY_SPECS,
-  shellLazyPlaceholderUrl,
-  displaceBasePlaceholders,
-  shellLazySpecDependency,
-  shellLazySpecDisplaces,
-  shellLazySpecMode,
-} from "../lib/init/shell-binaries";
+import { COREUTILS_ALIASES, readShellManifestFragment } from "../lib/init/shell-manifest-files";
+import { SHELL_ARCHIVE_SYMLINKS, SHELL_LAZY_BINARY_SPECS, displaceBasePlaceholders, shellLazySpecDependency, shellLazySpecDisplaces } from "../lib/init/shell-program-manifests";
 import { registerShellRustSdkManifest } from "./shell-rust-sdk-manifest";
 import {
-  displacePosixUtilsLiteManApplet,
   installNethackGames,
   populateTerminfoDatabase,
   registerDeclaredShellLazyArchive,
@@ -162,7 +155,7 @@ export function resolvePolicyBoundVfsWasmArtifact(
 export async function loadShellBaseFileSystem(
   maxByteLength: number,
 ): Promise<KandeloImageFs> {
-  const shellImagePath = resolveVfsArtifact("programs/shell.vfs.zst", "shell");
+  const shellImagePath = resolveVfsArtifact("programs/shell.kandelo-disk", "shell");
   const shellImage = new Uint8Array(readFileSync(shellImagePath));
   return await loadShellBaseFileSystemFromImage(shellImage, maxByteLength);
 }
@@ -445,7 +438,7 @@ export interface ShellVfsOptions extends ProgramOriginalImageOptions {
 /**
  * Populate `fs` with the canonical Shell environment. Called by the shell VFS
  * builder itself; service-image builders should prefer
- * `loadShellBaseFileSystem()` so they inherit the exact shell.vfs.zst artifact.
+ * `loadShellBaseFileSystem()` so they inherit the exact shell.kandelo-disk artifact.
  *
  * Order is load-bearing: lazy archive metadata must be written before
  * extended symlinks point at their (lazy-stub) targets — the symlink
@@ -465,11 +458,11 @@ export function populateShellEnvironment(
     if (opts.eagerBinaries) populateBash(fs, resolveArtifact);
     if (!opts.eagerBinaries) populateLazyBinaries(fs, resolveArtifact, opts);
     populateCoreutilsSymlinks(fs);
-    if (opts.eagerBinaries) populateCoreutils(fs, resolveArtifact);
-    populateGrepSedSymlinks(fs);
+    if (opts.eagerBinaries) populateResidentShellProgram(fs, "coreutils", resolveArtifact);
+    populateGrepSymlinks(fs);
     if (opts.eagerBinaries) {
-      populateGrep(fs, resolveArtifact);
-      populateSed(fs, resolveArtifact);
+      populateResidentShellProgram(fs, "grep", resolveArtifact);
+      populateResidentShellProgram(fs, "sed", resolveArtifact);
     }
     if (opts.eagerBinaries) populateBaseExtendedBinaries(fs, resolveArtifact);
     populateMagic(fs, resolveArtifact, strictArtifactResolution);
@@ -488,7 +481,6 @@ export function populateShellEnvironment(
     populateLazyBinaries(fs, resolveArtifact, { ...opts, skipExisting: true });
   }
   for (const spec of SHELL_LAZY_ARCHIVE_SPECS) {
-    if (spec.id === "man") displacePosixUtilsLiteManApplet(fs);
     registerDeclaredShellLazyArchive(fs, spec, resolveArtifact);
   }
   installNethackGames(fs);
@@ -510,7 +502,7 @@ function populateShellOverlay(fs: KandeloImageFs): void {
   // user-facing aliases the shell demo expects. Recreate the aliases
   // here so shell.vfs stays self-contained even as rootfs stays minimal.
   populateCoreutilsSymlinks(fs);
-  populateGrepSedSymlinks(fs);
+  populateGrepSymlinks(fs);
   populateDemoExtendedSymlinks(fs);
 }
 
@@ -525,43 +517,31 @@ function populateBash(
   fs: KandeloImageFs,
   resolveArtifact: ShellLazyArchiveResolver,
 ): void {
-  const bashBytes = readFileSync(resolveArtifact("programs/bash.wasm", "bash"));
+  const bashBytes = readFileSync(resolveArtifact("programs/bash/bash.wasm", "bash"));
   installBashAsPosixShell(fs, new Uint8Array(bashBytes));
 }
 
 function populateCoreutilsSymlinks(fs: KandeloImageFs): void {
-  for (const name of [...COREUTILS_NAMES, "["]) {
-    symlink(fs, "/bin/coreutils", coreutilsCommandPath(name));
+  for (const path of COREUTILS_ALIASES) {
+    symlink(fs, "/bin/coreutils", path);
   }
 }
 
-function populateCoreutils(
+function populateResidentShellProgram(
   fs: KandeloImageFs,
+  id: string,
   resolveArtifact: ShellLazyArchiveResolver,
 ): void {
-  const bytes = readFileSync(resolveArtifact("programs/coreutils.wasm", "coreutils"));
-  writeVfsBinary(fs, "/bin/coreutils", new Uint8Array(bytes));
+  const spec = SHELL_LAZY_BINARY_SPECS.find(entry => entry.id === id);
+  if (!spec) throw new Error(`Missing shell program declaration: ${id}`);
+  const bytes = readFileSync(resolveArtifact(spec.resolverPath, shellLazySpecDependency(spec)));
+  writeVfsBinary(fs, spec.vfsPath, bytes, spec.mode);
 }
 
-function populateGrepSedSymlinks(fs: KandeloImageFs): void {
-  symlink(fs, "/bin/grep", "/bin/egrep");
-  symlink(fs, "/bin/grep", "/bin/fgrep");
-}
-
-function populateGrep(
-  fs: KandeloImageFs,
-  resolveArtifact: ShellLazyArchiveResolver,
-): void {
-  const bytes = readFileSync(resolveArtifact("programs/grep.wasm", "grep"));
-  writeVfsBinary(fs, "/bin/grep", new Uint8Array(bytes));
-}
-
-function populateSed(
-  fs: KandeloImageFs,
-  resolveArtifact: ShellLazyArchiveResolver,
-): void {
-  const bytes = readFileSync(resolveArtifact("programs/sed.wasm", "sed"));
-  writeVfsBinary(fs, "/bin/sed", new Uint8Array(bytes));
+function populateGrepSymlinks(fs: KandeloImageFs): void {
+  const grep = SHELL_LAZY_BINARY_SPECS.find(entry => entry.id === "grep");
+  if (!grep) throw new Error("Missing shell grep declaration");
+  for (const path of grep.symlinks) symlink(fs, grep.vfsPath, path);
 }
 
 function populateLazyBinaries(
@@ -576,19 +556,8 @@ function populateLazyBinaries(
     const resolved = resolveArtifact(spec.resolverPath, dependency);
     const program = registerResolvedProgramOriginal(fs, spec.resolverPath, dependency, resolved, spec.vfsPath, opts.resolveOriginal);
     if (existing !== null) continue;
-    const size = statSync(resolved).size;
-    // Hashed from the artifact this line already opened to measure. Length was
-    // the only check these files had, and several of them ship setuid-root, so
-    // bytes of the same length from a substituting host or a poisoned cache
-    // executed as root inside the guest. The kernel refuses them now, but only
-    // because this says what they should have been.
-    fs.registerLazyFile(
-      spec.vfsPath,
-      shellLazyPlaceholderUrl(spec),
-      size,
-      shellLazySpecMode(spec),
-      createHash("sha256").update(program).digest("hex"),
-    );
+    registerManifestLazyFile(fs, { path: spec.vfsPath, mode: spec.mode },
+      lazyFileReference(spec.url, program));
   }
 }
 
@@ -599,23 +568,14 @@ function populateDemoExtendedSymlinks(fs: KandeloImageFs): void {
     displaceBasePlaceholders(fs, shellLazySpecDisplaces(spec));
     for (const alias of spec.symlinks) symlink(fs, spec.vfsPath, alias);
   }
-  symlink(fs, "/usr/bin/vim", "/usr/bin/vi");
+  for (const link of SHELL_ARCHIVE_SYMLINKS) symlink(fs, link.target, link.path);
 }
 
 function populateBaseExtendedBinaries(
   fs: KandeloImageFs,
   resolveArtifact: ShellLazyArchiveResolver,
 ): void {
-  const extended: Array<{ relPath: string; vfsPath: string }> = [
-    { relPath: "programs/bc.wasm",                   vfsPath: "/usr/bin/bc" },
-    { relPath: "programs/file/file.wasm",            vfsPath: "/usr/bin/file" },
-    { relPath: "programs/m4.wasm",                   vfsPath: "/usr/bin/m4" },
-    { relPath: "programs/make.wasm",                 vfsPath: "/usr/bin/make" },
-  ];
-  for (const { relPath, vfsPath } of extended) {
-    const bytes = readFileSync(resolveArtifact(relPath, artifactDepName(relPath)));
-    writeVfsBinary(fs, vfsPath, new Uint8Array(bytes));
-  }
+  installManifestNodes(fs, readShellManifestFragment("layered-base"), undefined, resolveArtifact);
 }
 
 /** Bake every demo extended-toolset binary. Required for kernelOwnedFs demos. */
@@ -623,27 +583,7 @@ function populateDemoExtendedBinaries(
   fs: KandeloImageFs,
   resolveArtifact: ShellLazyArchiveResolver,
 ): void {
-  const extended: Array<{ relPath: string; vfsPath: string }> = [
-    { relPath: "programs/less.wasm",                 vfsPath: "/usr/bin/less" },
-    { relPath: "programs/tar.wasm",                  vfsPath: "/bin/tar" },
-    { relPath: "programs/curl.wasm",                 vfsPath: "/usr/bin/curl" },
-    { relPath: "programs/netcat/nc.wasm",                   vfsPath: "/usr/bin/nc" },
-    { relPath: "programs/wget.wasm",                 vfsPath: "/usr/bin/wget" },
-    { relPath: "programs/git/git.wasm",              vfsPath: "/usr/bin/git" },
-    { relPath: "programs/git/git-remote-http.wasm",  vfsPath: "/usr/bin/git-remote-http" },
-    { relPath: "programs/gzip.wasm",                 vfsPath: "/bin/gzip" },
-    { relPath: "programs/bzip2.wasm",                vfsPath: "/usr/bin/bzip2" },
-    { relPath: "programs/xz.wasm",                   vfsPath: "/usr/bin/xz" },
-    { relPath: "programs/zstd.wasm",                 vfsPath: "/usr/bin/zstd" },
-    { relPath: "programs/zip.wasm",                  vfsPath: "/usr/bin/zip" },
-    { relPath: "programs/unzip.wasm",                vfsPath: "/usr/bin/unzip" },
-    { relPath: "programs/nano.wasm",                 vfsPath: "/usr/bin/nano" },
-    { relPath: "programs/lsof.wasm",                 vfsPath: "/usr/bin/lsof" },
-  ];
-  for (const { relPath, vfsPath } of extended) {
-    const bytes = readFileSync(resolveArtifact(relPath, artifactDepName(relPath)));
-    writeVfsBinary(fs, vfsPath, new Uint8Array(bytes));
-  }
+  installManifestNodes(fs, readShellManifestFragment("layered-eager"), undefined, resolveArtifact);
 }
 
 // ── Magic database (for `file`) ─────────────────────────────────
@@ -705,6 +645,5 @@ function populateMagic(
       `Build the file utility: bash packages/registry/file/build-file.sh`,
     );
   }
-  const bytes = readFileSync(magicPath);
-  writeVfsBinary(fs, "/usr/share/misc/magic", new Uint8Array(bytes), 0o644);
+  installManifestNodes(fs, readShellManifestFragment("layered-magic"), undefined, () => magicPath);
 }

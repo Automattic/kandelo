@@ -1,0 +1,1 @@
+**Rust programs start commands with `posix_spawn`, as on Linux.** `std::process::Command` on Kandelo now launches child processes with `posix_spawn` instead of forking, and resolves a bare program name against the child's `PATH`. Commands that `posix_spawn` cannot express, such as `pre_exec` or changing user and group IDs, still fork.

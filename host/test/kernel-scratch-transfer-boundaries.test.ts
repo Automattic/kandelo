@@ -14,6 +14,7 @@ import {
   WasmPosixKernel,
 } from "../src/kernel";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
+import { emptyProcessTimerCleanup } from "./kernel-worker-test-scratch";
 import {
   ABI_SYSCALLS,
   CH_ARGS,
@@ -127,6 +128,7 @@ const NETWORK_IFREQ_HANDLERS = [
 interface TestChannel {
   pid: number;
   memory: WebAssembly.Memory;
+  source: WebAssembly.Memory;
   channelOffset: number;
   i32View: Int32Array;
   consecutiveSyscalls: number;
@@ -248,6 +250,7 @@ function makeScratchHarness(
   const channel: TestChannel = {
     pid,
     memory: processMemory,
+    source: processMemory,
     channelOffset,
     i32View: new Int32Array(
       processMemory.buffer,
@@ -310,6 +313,7 @@ function makeScratchHarness(
     kernel_dequeue_signal: () => 0,
     // PTY input drains kernel wakeup events; these fixtures queue none.
     kernel_drain_wakeup_events: () => 0,
+    kernel_take_process_timer_cleanup: emptyProcessTimerCleanup(kernelMemory),
     kernel_get_socket_timeout_ms: () => -1n,
     kernel_is_fd_nonblock: () => 0,
     kernel_get_process_exit_signal: () => 0,
@@ -402,6 +406,7 @@ function makeScratchHarness(
       {
         pid,
         memory: processMemory,
+        source: processMemory,
         channels: [channel],
         ptrWidth,
       },
@@ -439,7 +444,6 @@ function prepareGenericSyscallHarness(
   ptrWidth: 4 | 8,
 ): void {
   harness.worker.config = {};
-  harness.worker.syscallRing = new Map();
   harness.worker.syscallTraceEnabled = false;
   harness.worker.syscallTraceRing = [];
   harness.worker.syscallTraceCap = 64;
@@ -450,6 +454,7 @@ function prepareGenericSyscallHarness(
       {
         pid: harness.channel.pid,
         memory: harness.channel.memory,
+        source: harness.channel.source,
         channels: [harness.channel],
         ptrWidth,
       },
@@ -493,6 +498,25 @@ function dispatchScratchBoundarySyscallWithArgs(
   );
   dispatchScratchBoundarySyscall(harness);
 }
+
+it("retains bounded syscall diagnostics until the exact process registration detaches", () => {
+  const harness = makeScratchHarness();
+  prepareGenericSyscallHarness(harness, 4);
+  const { worker, channel } = harness;
+  for (let fd = 0; fd < 35; fd++) {
+    dispatchScratchBoundarySyscallWithArgs(harness, ABI_SYSCALLS.Fcntl, [fd, 1, 0]);
+  }
+
+  const history = worker.dumpLastSyscalls(channel.pid).split("\n");
+  expect(history).toHaveLength(30);
+  expect(history[0]).toContain("fcntl(5,");
+  expect(history.at(-1)).toContain("fcntl(34,");
+  expect(worker.deactivateProcess(channel.pid, sharedMemory(2))).toBe(false);
+  expect(worker.dumpLastSyscalls(channel.pid)).toBe(history.join("\n"));
+
+  expect(worker.deactivateProcess(channel.pid, channel.memory)).toBe(true);
+  expect(worker.dumpLastSyscalls(channel.pid)).toBe("");
+});
 
 function invokeNetworkIoctlHandler(
   harness: ScratchHarness,
@@ -1107,6 +1131,60 @@ describe("trusted host executable target preparation", () => {
     });
     expect(harness.worker.spawnHostExecTargetPrepare(1, 100, { bytes, name: "current-preparer" })).toBe(71);
     expect(prepare).toHaveBeenCalledOnce();
+  });
+});
+
+describe("kernel-owned file publication rename", () => {
+  it.each([4, 8] as const)("lends both paths through checked %i-byte scratch pointers", (width) => {
+    const harness = makeScratchHarness(width);
+    const rename = vi.fn((oldPtr: number | bigint, oldLen: number, newPtr: number | bigint, newLen: number) => {
+      expect(typeof oldPtr).toBe(width === 8 ? "bigint" : "number");
+      expect(typeof newPtr).toBe(width === 8 ? "bigint" : "number");
+      const decode = (ptr: number | bigint, length: number) => new TextDecoder().decode(
+        harness.kernelBytes.subarray(Number(ptr), Number(ptr) + length),
+      );
+      expect(decode(oldPtr, oldLen)).toBe("/run/staged");
+      expect(decode(newPtr, newLen)).toBe("/run/current");
+      expect(Number(newPtr)).toBe(Number(oldPtr) + oldLen);
+      return 0;
+    });
+    harness.kernelExports.kernel_rootfs_rename_file = rename;
+    harness.worker.rootfsRenameFile("/run/staged", "/run/current");
+    expect(rename).toHaveBeenCalledOnce();
+    expectScratchTailUntouched(harness);
+  });
+
+  it.each([-2, 1])("preserves errno or rejects an invalid native result %s", (result) => {
+    const harness = makeScratchHarness();
+    harness.kernelExports.kernel_rootfs_rename_file = () => result;
+    try {
+      harness.worker.rootfsRenameFile("/run/staged", "/run/current");
+      throw new Error("rename unexpectedly succeeded");
+    } catch (error) {
+      expect(error).toBeInstanceOf(KernelScratchError);
+      expect((error as KernelScratchError).errno).toBe(result === -2 ? 2 : EIO);
+    }
+    expectScratchTailUntouched(harness);
+  });
+
+  it("reports an unavailable optional export", () => {
+    const harness = makeScratchHarness(4, ["kernel_rootfs_rename_file"]);
+    expect(() => harness.worker.rootfsRenameFile("/run/staged", "/run/current"))
+      .toThrow(/rootfs rename failed/);
+    expectScratchTailUntouched(harness);
+  });
+
+  it("refuses reentry before invoking the namespace mutation", () => {
+    const harness = makeScratchHarness();
+    const rename = vi.fn();
+    harness.kernelExports.kernel_rootfs_rename_file = rename;
+    harness.kernelExports.kernel_exec_target_size = () => {
+      expect(() => harness.worker.rootfsRenameFile("/run/staged", "/run/current"))
+        .toThrow(/cannot run while kernel_exec_target_size is active/);
+      return 0n;
+    };
+    expect(harness.worker.execTargetSize(100, 1)).toBe(0n);
+    expect(rename).not.toHaveBeenCalled();
   });
 });
 
@@ -1897,6 +1975,38 @@ describe("kernel scratch transfer capacity regressions", () => {
     expect(harness.completeChannelRaw).not.toHaveBeenCalled();
   });
 
+  // The kernel judges the count itself: a wasm32 getgroups(-1, list) passes
+  // its int as the size_t 0xffffffff, which must reach Rust unchanged so it
+  // can answer EINVAL. Only the lent capacity is bounded.
+  it.each([
+    ["above NGROUPS_MAX", BigInt(POSIX_NGROUPS_MAX + 1)],
+    ["of a negative wasm32 int", 0xffff_ffffn],
+  ] as const)("forwards a getgroups count %s unchanged", (_name, count) => {
+    const harness = makeScratchHarness(4);
+    prepareGenericSyscallHarness(harness, 4);
+    const destination = harness.processBytes.byteLength - POSIX_NGROUPS_MAX * 4;
+    let forwarded: bigint | undefined;
+    harness.handleChannel.mockImplementation(() => {
+      const channelView = new DataView(
+        harness.kernelBytes.buffer,
+        harness.scratchOffset,
+      );
+      forwarded = channelView.getBigInt64(CH_ARGS, true);
+      channelView.setBigInt64(CH_RETURN, -1n, true);
+      channelView.setUint32(CH_ERRNO, EINVAL, true);
+      return 0;
+    });
+
+    writeChannelSyscall(harness, ABI_SYSCALLS.Getgroups, [
+      count,
+      BigInt(destination),
+    ]);
+    dispatchScratchBoundarySyscall(harness);
+
+    expect(harness.handleChannel).toHaveBeenCalledOnce();
+    expect(forwarded).toBe(count);
+  });
+
   it.each([
     ["multiplication overflow", BigInt(Number.MAX_SAFE_INTEGER), 1n, EINVAL],
     ["null output", 1n, 0n, EFAULT],
@@ -2671,7 +2781,8 @@ describe("kernel scratch transfer capacity regressions", () => {
     "rejects an out-of-range %s fd_set before copying it",
     (_name, _method, syscall) => {
       const harness = makeScratchHarness();
-      const invalidSet = harness.processBytes.byteLength - 4;
+      // Even a one-descriptor set requires a complete native word.
+      const invalidSet = harness.processBytes.byteLength - 1;
 
       expect(() =>
         dispatchScratchBoundarySyscallWithArgs(harness, syscall, [
@@ -2784,10 +2895,17 @@ describe("kernel scratch transfer capacity regressions", () => {
     expectScratchTailUntouched(harness);
   });
 
-  it("rejects an out-of-range epoll output array before polling", () => {
+  it("forwards epoll output addresses for kernel validation and publishes EFAULT", () => {
     const harness = makeScratchHarness();
     const invalidEvents =
       harness.processBytes.byteLength - STRUCT_SIZE_WASM_EPOLL_EVENT + 1;
+    harness.handleChannel.mockImplementation(() => {
+      const view = new DataView(harness.kernelBytes.buffer, harness.scratchOffset);
+      expect(view.getBigInt64(CH_ARGS + CH_ARG_SIZE, true)).toBe(BigInt(invalidEvents));
+      view.setBigInt64(CH_RETURN, -1n, true);
+      view.setUint32(CH_ERRNO, EFAULT, true);
+      return 0;
+    });
 
     expect(() =>
       dispatchScratchBoundarySyscallWithArgs(harness, ABI_SYSCALLS.EpollPwait, [
@@ -2800,16 +2918,12 @@ describe("kernel scratch transfer capacity regressions", () => {
       ]),
     ).not.toThrow();
 
-    expect(harness.handleChannel).not.toHaveBeenCalled();
-    expect(harness.completeChannelRaw).toHaveBeenCalledWith(
-      harness.channel,
-      -1,
-      EFAULT,
-    );
+    expect(harness.handleChannel).toHaveBeenCalledTimes(1);
+    expect(harness.completeChannel.mock.lastCall?.slice(4, 6)).toEqual([-1, EFAULT]);
     expectScratchTailUntouched(harness);
   });
 
-  it("writes one exact-size epoll result with zero padding and data at offset eight", () => {
+  it("preserves direct guest epoll copyout when publishing the kernel result", () => {
     const harness = makeScratchHarness();
     const eventsPointer =
       harness.processBytes.byteLength - STRUCT_SIZE_WASM_EPOLL_EVENT;
@@ -2819,8 +2933,9 @@ describe("kernel scratch transfer capacity regressions", () => {
       eventsPointer,
       eventsPointer + STRUCT_SIZE_WASM_EPOLL_EVENT,
     );
-    // The host asks the kernel's own epoll_pwait for one nonblocking pass
-    // (the kernel owns the registrations) and copies its events out.
+    // Rust owns validation and copyout. This transport fixture preserves the
+    // guest pointer and must not overwrite the result with stale scratch bytes.
+    // The real SDK epoll fixture exercises the kernel's translated copyout.
     harness.handleChannel.mockImplementation(() => {
       const channelView = new DataView(
         harness.kernelBytes.buffer,
@@ -2829,10 +2944,8 @@ describe("kernel scratch transfer capacity regressions", () => {
       expect(channelView.getUint32(CH_SYSCALL, true)).toBe(ABI_SYSCALLS.EpollPwait);
       expect(channelView.getBigInt64(CH_ARGS, true)).toBe(3n);
       expect(channelView.getBigInt64(CH_ARGS + 3 * CH_ARG_SIZE, true)).toBe(0n);
-      const eventsPointer = Number(
-        channelView.getBigInt64(CH_ARGS + CH_ARG_SIZE, true),
-      );
-      const kernelEvents = new DataView(harness.kernelBytes.buffer, eventsPointer);
+      expect(channelView.getBigInt64(CH_ARGS + CH_ARG_SIZE, true)).toBe(BigInt(eventsPointer));
+      const kernelEvents = new DataView(harness.processBytes.buffer, eventsPointer);
       kernelEvents.setUint32(WASM_EPOLL_EVENT_EVENTS_OFFSET, 1, true);
       kernelEvents.setUint32(WASM_EPOLL_EVENT_PAD_OFFSET, 0, true);
       kernelEvents.setBigUint64(WASM_EPOLL_EVENT_DATA_OFFSET, expectedData, true);
@@ -2860,11 +2973,7 @@ describe("kernel scratch transfer capacity regressions", () => {
     expect(output.getBigUint64(WASM_EPOLL_EVENT_DATA_OFFSET, true)).toBe(
       expectedData,
     );
-    expect(harness.completeChannelRaw).toHaveBeenCalledWith(
-      harness.channel,
-      1,
-      0,
-    );
+    expect(harness.completeChannel.mock.lastCall?.slice(4, 6)).toEqual([1, 0]);
     expectScratchTailUntouched(harness);
   });
 
@@ -4674,7 +4783,7 @@ describe("kernel scratch transfer capacity regressions", () => {
         const value = super.getUint32(byteOffset, littleEndian);
         if (
           this.buffer === harness.channel.memory.buffer &&
-          byteOffset === lengthPointer &&
+          this.byteOffset + byteOffset === lengthPointer &&
           capturedReads++ === 0
         ) {
           // Model a second guest thread changing socklen_t after the sizing
@@ -4783,7 +4892,7 @@ describe("kernel scratch transfer capacity regressions", () => {
       getUint32(byteOffset: number, littleEndian?: boolean): number {
         if (
           this.buffer === harness.channel.memory.buffer &&
-          byteOffset === lengthPointer &&
+          this.byteOffset + byteOffset === lengthPointer &&
           sizingReads++ === 0
         ) {
           // With the old order-dependent planner, the preceding fixed
@@ -5651,46 +5760,4 @@ describe("kernel scratch transfer capacity regressions", () => {
       expectScratchTailUntouched(harness);
     },
   );
-});
-
-
-describe("DRI mmap original-Memory prime admission", () => {
-  it.each([4, 8] as const)("retains wasm%s success and rolls a refused prime back before EIO", (ptrWidth) => {
-    for (const refused of [false, true]) {
-      const harness = makeScratchHarness(ptrWidth);
-      prepareGenericSyscallHarness(harness,ptrWidth);
-      const bos = harness.worker.bos;
-      const oldMemory = new WebAssembly.Memory({initial:2,maximum:2,shared:true});
-      const mappedAddress = 65_536;
-      bos.setProcessMemoryResolver(() => refused ? oldMemory : harness.channel.memory);
-      bos.create({pid:harness.channel.pid,bo_id:72,size:64,w:4,h:4,stride:16});
-      bos.pixelView(72)!.fill(91);
-      const operations: number[] = [];
-      harness.handleChannel.mockImplementation((pointer: number | bigint) => {
-        const view = new DataView(harness.kernelMemory.buffer,Number(pointer));
-        const operation = view.getUint32(CH_SYSCALL,true);
-        operations.push(operation);
-        if (operation === ABI_SYSCALLS.Mmap) {
-          expect(bos.bind(harness.channel.pid,72,mappedAddress,64)).toBe(0);
-          view.setBigInt64(CH_RETURN,BigInt(mappedAddress),true);
-        } else {
-          expect(operation).toBe(ABI_SYSCALLS.Munmap);
-          expect(view.getBigInt64(CH_ARGS,true)).toBe(BigInt(mappedAddress));
-          expect(view.getBigInt64(CH_ARGS+CH_ARG_SIZE,true)).toBe(65_536n);
-          bos.unbind(harness.channel.pid,72,mappedAddress,65_536);
-          view.setBigInt64(CH_RETURN,0n,true);
-        }
-        view.setUint32(CH_ERRNO,0,true);
-        return 0;
-      });
-      writeChannelSyscall(harness,ABI_SYSCALLS.Mmap,[0n,64n,3n,0x22n,-1n,0n]);
-      dispatchScratchBoundarySyscall(harness);
-      expect(operations).toEqual(refused ? [ABI_SYSCALLS.Mmap,ABI_SYSCALLS.Munmap] : [ABI_SYSCALLS.Mmap]);
-      expect(harness.completeChannel).toHaveBeenCalledOnce();
-      expect(harness.completeChannel.mock.calls[0]?.slice(4,6)).toEqual(refused ? [-1,EIO] : [mappedAddress,0]);
-      expect(bos.findBindingByAddr(harness.channel.pid,mappedAddress)).toBe(refused ? undefined : 72);
-      expect(harness.processBytes[mappedAddress]).toBe(refused ? 0 : 91);
-      expect(new Uint8Array(oldMemory.buffer)[mappedAddress]).toBe(0);
-    }
-  });
 });

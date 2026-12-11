@@ -2,7 +2,7 @@
 # Build GNU Libtool for Kandelo as libtool.zip, mounted at /usr. See
 # scripts/package-guest-script-tree.sh. Configured through the SDK's
 # configure wrapper, so the installed libtool script describes the guest
-# (wasm32-unknown-linux-musl, wasm32posix-cc) rather than the build machine.
+# (wasm32-unknown-kandelo, wasm32posix-cc) rather than the build machine.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../../.." && pwd)"

@@ -1,0 +1,76 @@
+Keep the direct KMS evdev pointer in the active window during a modeset.
+
+SDL updates a fullscreen window's logical dimensions before the swap
+that updates the display mode. Scaling absolute input with the stale
+mode during that interval can put the pointer outside the resized window
+and clear mouse focus. The active KMS window provides both the current
+input bounds and a focus target for an in-bounds motion.
+
+--- a/src/core/linux/SDL_evdev.c
++++ b/src/core/linux/SDL_evdev.c
+@@ -355,6 +355,36 @@
+     return (int)SDL_clamp(pixel, 0, extent - 1);
+ }
+ 
++static void SDL_EVDEV_SendAbsoluteMouseMotion(SDL_Mouse *mouse, SDL_evdevlist_item *item)
++{
++    SDL_Window *window = mouse->focus;
++    const char *driver = SDL_GetCurrentVideoDriver();
++    const SDL_bool direct_kms = driver && SDL_strcmp(driver, "KMSDRM") == 0;
++    int width, height;
++
++    if (direct_kms && !window) {
++        /* KMSDRM owns the screen. It has no window server to report that
++         * an absolute pointer has entered its active window again. */
++        window = SDL_GetKeyboardFocus();
++    }
++    if (direct_kms && window) {
++        /* A fullscreen resize reaches the window before the next swap
++         * updates the display mode. Match the window bounds that SDL uses
++         * for focus while that modeset is pending. */
++        SDL_GetWindowSize(window, &width, &height);
++    } else {
++        SDL_DisplayMode mode;
++        if (SDL_GetCurrentDisplayMode(0, &mode) < 0) {
++            return;
++        }
++        width = mode.w;
++        height = mode.h;
++    }
++    SDL_SendMouseMotion(window, (SDL_MouseID)item->fd, SDL_FALSE,
++                        SDL_EVDEV_AbsoluteToPixel(item->mouse_x, item->min_x, item->range_x, width),
++                        SDL_EVDEV_AbsoluteToPixel(item->mouse_y, item->min_y, item->range_y, height));
++}
++
+ void SDL_EVDEV_Poll(void)
+ {
+     struct input_event event;
+@@ -553,12 +583,7 @@
+                         item->mouse_x = item->mouse_y = 0;
+                     }
+                 } else if (item->range_x > 0 && item->range_y > 0) {
+-                    /* TODO: test with multiple display scenarios */
+-                    SDL_DisplayMode mode;
+-                    SDL_GetCurrentDisplayMode(0, &mode);
+-                    SDL_SendMouseMotion(mouse->focus, (SDL_MouseID)item->fd, item->relative_mouse,
+-                        SDL_EVDEV_AbsoluteToPixel(item->mouse_x, item->min_x, item->range_x, mode.w),
+-                        SDL_EVDEV_AbsoluteToPixel(item->mouse_y, item->min_y, item->range_y, mode.h));
++                    SDL_EVDEV_SendAbsoluteMouseMotion(mouse, item);
+                 }
+ 
+                 if (item->mouse_wheel != 0 || item->mouse_hwheel != 0) {
+@@ -830,13 +855,9 @@
+         /* Relative movement cannot be recovered. Absolute positions and
+          * held buttons are device state, independent of the event ring. */
+         if (!item->relative_mouse && item->range_x > 0 && item->range_y > 0) {
+-            SDL_DisplayMode mode;
+             if (ioctl(item->fd, EVIOCGABS(ABS_X), &abs) >= 0) item->mouse_x = abs.value;
+             if (ioctl(item->fd, EVIOCGABS(ABS_Y), &abs) >= 0) item->mouse_y = abs.value;
+-            SDL_GetCurrentDisplayMode(0, &mode);
+-            SDL_SendMouseMotion(mouse->focus, (SDL_MouseID)item->fd, SDL_FALSE,
+-                                SDL_EVDEV_AbsoluteToPixel(item->mouse_x, item->min_x, item->range_x, mode.w),
+-                                SDL_EVDEV_AbsoluteToPixel(item->mouse_y, item->min_y, item->range_y, mode.h));
++            SDL_EVDEV_SendAbsoluteMouseMotion(mouse, item);
+         }
+         SDL_zero(keys);
+         if (ioctl(item->fd, EVIOCGKEY(sizeof(keys)), keys) < 0) return;

@@ -1,7 +1,7 @@
 use runtime_core::IoBuffer;
 use runtime_core::kandelo_image_fs::BlockSource;
 use runtime_core::persistent_image::{
-    CacheConfig, DATA_BYTES, ImageBuilder, ImageIdentity, IntegrityPolicy, PositionedImageWriter,
+    CacheConfig, DATA_BYTES, ImageBuilder, ImageIdentity, PositionedImageWriter,
     VerifiedImage,
 };
 use spin::Mutex;
@@ -116,26 +116,82 @@ impl BlockSource for HostTarget {
         {
             return Err(Errno::EIO);
         }
-        let mut consumed = 0;
-        while consumed < destination.len() {
-            let position = i64::try_from(offset + consumed as u64).map_err(|_| Errno::EOVERFLOW)?;
-            let count = (destination.len() - consumed).min(DATA_BYTES);
-            let result = unsafe {
-                host_image_target_read(
-                    self.0,
-                    position,
-                    destination[consumed..].as_mut_ptr(),
-                    count as u32,
-                )
-            };
-            let read = checked_result(i64::from(result))? as usize;
-            if read == 0 || read > count {
-                return Err(Errno::EIO);
-            }
-            consumed += read;
-        }
-        Ok(())
+        read_target(self.0, offset, destination)
     }
+}
+
+fn read_target(token: u32, offset: u64, destination: &mut [u8]) -> Result<(), Errno> {
+    let mut consumed = 0;
+    while consumed < destination.len() {
+        let position = i64::try_from(offset + consumed as u64).map_err(|_| Errno::EOVERFLOW)?;
+        let count = (destination.len() - consumed).min(DATA_BYTES);
+        let result = unsafe {
+            host_image_target_read(
+                token,
+                position,
+                destination[consumed..].as_mut_ptr(),
+                count as u32,
+            )
+        };
+        let read = checked_result(i64::from(result))? as usize;
+        if read == 0 || read > count {
+            return Err(Errno::EIO);
+        }
+        consumed += read;
+    }
+    Ok(())
+}
+
+struct VolumeTarget(u32);
+
+impl runtime_core::positioned_storage::PositionedStorage for VolumeTarget {
+    fn len(&mut self) -> Result<u64, Errno> {
+        HostTarget(self.0, 0).get_size()
+    }
+
+    fn read_exact_at(&mut self, offset: u64, destination: &mut [u8]) -> Result<(), Errno> {
+        read_target(self.0, offset, destination)
+    }
+
+    fn write_all_at(&mut self, offset: u64, source: &[u8]) -> Result<(), Errno> {
+        HostTarget(self.0, 0).write_all_at(offset, source)
+    }
+
+    fn flush(&mut self) -> Result<(), Errno> {
+        HostTarget(self.0, 0).flush()
+    }
+
+    fn truncate(&mut self, length: u64) -> Result<(), Errno> {
+        HostTarget(self.0, 0).set_size(length)
+    }
+}
+
+/// Build and verify a standalone KIFS v3 image in an empty target.
+///
+/// # Safety
+/// `identity` addresses 32 readable bytes in the image module's memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sm_stage_kifs_v3(
+    target: u32,
+    capacity_blocks: u64,
+    identity: *const [u8; 32],
+) -> i64 {
+    use runtime_core::positioned_storage::PositionedStorage;
+    let result = enter(|state| {
+        if !matches!(state, State::Idle) {
+            return Err(Errno::EBUSY);
+        }
+        let identity = unsafe { identity.as_ref() }.copied().ok_or(Errno::EINVAL)?;
+        super::seal_export_archives()?;
+        let stage = runtime_core::rootfs::stage_kifs_v3(
+            VolumeTarget(target),
+            capacity_blocks,
+            identity,
+            super::image_source,
+        )?;
+        i64::try_from(stage.into_volume().into_storage().len()?).map_err(|_| Errno::EOVERFLOW)
+    });
+    result.unwrap_or_else(|error| i64::from(super::err(error)))
 }
 
 enum State {
@@ -168,17 +224,11 @@ pub extern "C" fn sm_persistent_image_inspect(
     digest5: u32,
     digest6: u32,
     digest7: u32,
-    policy: u32,
 ) -> i64 {
     match enter(|state| {
         if !matches!(state, State::Idle) {
             return Err(Errno::EBUSY);
         }
-        let policy = match policy {
-            1 => IntegrityPolicy::Crc32c,
-            2 => IntegrityPolicy::Sha256,
-            _ => return Err(Errno::EINVAL),
-        };
         let mut expected = [0u8; 32];
         for (index, word) in [
             digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7,
@@ -190,9 +240,6 @@ pub extern "C" fn sm_persistent_image_inspect(
         }
         let length = (u64::from(length_hi) << 32) | u64::from(length_lo);
         let image = VerifiedImage::open(InputImage(length), expected, CacheConfig::new(1, 1)?)?;
-        if image.policy() != policy {
-            return Err(Errno::EINVAL);
-        }
         i64::try_from(image.payload_length()).map_err(|_| Errno::EOVERFLOW)
     }) {
         Ok(length) => length,
@@ -216,7 +263,6 @@ pub extern "C" fn sm_persistent_image_begin(
     target: u32,
     length_lo: u32,
     length_hi: u32,
-    policy: u32,
 ) -> i32 {
     status(enter(|state| {
         if !matches!(state, State::Idle) {
@@ -225,15 +271,10 @@ pub extern "C" fn sm_persistent_image_begin(
         if target == 0 {
             return Err(Errno::EINVAL);
         }
-        let policy = match policy {
-            1 => IntegrityPolicy::Crc32c,
-            2 => IntegrityPolicy::Sha256,
-            _ => return Err(Errno::EINVAL),
-        };
         let length = (u64::from(length_hi) << 32) | u64::from(length_lo);
         let target = HostTarget(target, 0);
         *state = State::Failed;
-        let builder = ImageBuilder::begin(length, policy, target)?;
+        let builder = ImageBuilder::begin(length, target)?;
         *state = State::Building { target, builder };
         Ok(())
     }))
@@ -406,7 +447,7 @@ mod tests {
         if target.reenter {
             assert_eq!(sm_persistent_image_cancel(), -(Errno::EBUSY as i32));
             assert_eq!(
-                sm_persistent_image_begin(12, 17, 0, 1),
+                sm_persistent_image_begin(12, 17, 0),
                 -(Errno::EBUSY as i32)
             );
         }
@@ -471,91 +512,87 @@ mod tests {
 
     #[test]
     fn checked_writer_retains_target_and_withholds_identity_until_readback() {
-        for policy in [1, 2] {
-            reset();
-            TARGET.lock().unwrap().reenter = true;
-            let bytes: Vec<u8> = (0..DATA_BYTES + 71)
-                .map(|index| (index % 251) as u8)
-                .collect();
-            assert_eq!(
-                sm_persistent_image_begin(11, bytes.len() as u32, 0, policy),
-                0
-            );
-            assert_eq!(
-                sm_persistent_image_identity_word(0),
-                -(Errno::EINVAL as i64)
-            );
-            for chunk in bytes.chunks(DATA_BYTES) {
-                assert_eq!(push(chunk), 0);
-            }
-            assert_eq!(sm_persistent_image_finish(), 0);
-            assert_eq!(TARGET.lock().unwrap().flushes, 1);
-            assert_eq!(
-                sm_persistent_image_identity_word(0),
-                -(Errno::EINVAL as i64)
-            );
-            assert_eq!(sm_persistent_image_check_step(), DATA_BYTES as i32);
-            assert_eq!(
-                sm_persistent_image_identity_word(0),
-                -(Errno::EINVAL as i64)
-            );
-            assert_eq!(sm_persistent_image_check_step(), 71);
-            assert_eq!(sm_persistent_image_check_step(), 0);
-            let mut digest = [0u8; 32];
-            for index in 0..8 {
-                let word = sm_persistent_image_identity_word(index) as u32;
-                digest[index as usize * 4..index as usize * 4 + 4]
-                    .copy_from_slice(&word.to_le_bytes());
-            }
-            assert_ne!(digest, [0; 32]);
-            assert_eq!(sm_persistent_image_identity_word(8), bytes.len() as i64);
-            let target = TARGET.lock().unwrap();
-            assert_eq!(
-                sm_persistent_image_identity_word(10),
-                target.bytes.len() as i64
-            );
-            assert_eq!(&target.bytes[128..128 + bytes.len()], bytes);
-            drop(target);
-            assert_eq!(
-                sm_persistent_image_begin(11, 17, 0, policy),
-                -(Errno::EBUSY as i32)
-            );
-            assert_eq!(sm_persistent_image_cancel(), 0);
+        reset();
+        TARGET.lock().unwrap().reenter = true;
+        let bytes: Vec<u8> = (0..DATA_BYTES + 71)
+            .map(|index| (index % 251) as u8)
+            .collect();
+        assert_eq!(
+            sm_persistent_image_begin(11, bytes.len() as u32, 0),
+            0
+        );
+        assert_eq!(
+            sm_persistent_image_identity_word(0),
+            -(Errno::EINVAL as i64)
+        );
+        for chunk in bytes.chunks(DATA_BYTES) {
+            assert_eq!(push(chunk), 0);
         }
+        assert_eq!(sm_persistent_image_finish(), 0);
+        assert_eq!(TARGET.lock().unwrap().flushes, 1);
+        assert_eq!(
+            sm_persistent_image_identity_word(0),
+            -(Errno::EINVAL as i64)
+        );
+        assert_eq!(sm_persistent_image_check_step(), DATA_BYTES as i32);
+        assert_eq!(
+            sm_persistent_image_identity_word(0),
+            -(Errno::EINVAL as i64)
+        );
+        assert_eq!(sm_persistent_image_check_step(), 71);
+        assert_eq!(sm_persistent_image_check_step(), 0);
+        let mut digest = [0u8; 32];
+        for index in 0..8 {
+            let word = sm_persistent_image_identity_word(index) as u32;
+            digest[index as usize * 4..index as usize * 4 + 4]
+                .copy_from_slice(&word.to_le_bytes());
+        }
+        assert_ne!(digest, [0; 32]);
+        assert_eq!(sm_persistent_image_identity_word(8), bytes.len() as i64);
+        let target = TARGET.lock().unwrap();
+        assert_eq!(
+            sm_persistent_image_identity_word(10),
+            target.bytes.len() as i64
+        );
+        assert_eq!(&target.bytes[128..128 + bytes.len()], bytes);
+        drop(target);
+        assert_eq!(
+            sm_persistent_image_begin(11, 17, 0),
+            -(Errno::EBUSY as i32)
+        );
+        assert_eq!(sm_persistent_image_cancel(), 0);
     }
 
     #[test]
     fn checked_writer_refuses_damaged_stored_bytes_after_successful_flush() {
-        for policy in [1, 2] {
-            reset();
-            TARGET.lock().unwrap().corrupt_flush = true;
-            assert_eq!(sm_persistent_image_begin(11, 31, 0, policy), 0);
-            assert_eq!(push(&[19; 31]), 0);
-            assert_eq!(sm_persistent_image_finish(), 0);
-            assert_eq!(sm_persistent_image_check_step(), -(Errno::EIO as i32));
-            assert_eq!(
-                sm_persistent_image_identity_word(0),
-                -(Errno::EINVAL as i64)
-            );
-            assert_eq!(sm_persistent_image_cancel(), 0);
-        }
+        reset();
+        TARGET.lock().unwrap().corrupt_flush = true;
+        assert_eq!(sm_persistent_image_begin(11, 31, 0), 0);
+        assert_eq!(push(&[19; 31]), 0);
+        assert_eq!(sm_persistent_image_finish(), 0);
+        assert_eq!(sm_persistent_image_check_step(), -(Errno::EIO as i32));
+        assert_eq!(
+            sm_persistent_image_identity_word(0),
+            -(Errno::EINVAL as i64)
+        );
+        assert_eq!(sm_persistent_image_cancel(), 0);
     }
 
     #[test]
     fn checked_writer_preserves_quota_failure_and_requires_explicit_cancel() {
         reset();
-        assert_eq!(sm_persistent_image_begin(11, 31, 0, 1), 0);
+        assert_eq!(sm_persistent_image_begin(11, 31, 0), 0);
         TARGET.lock().unwrap().fail_write = true;
         assert_eq!(push(&[19; 31]), -(Errno::ENOSPC as i32));
         assert_eq!(sm_persistent_image_finish(), -(Errno::EINVAL as i32));
         assert_eq!(
-            sm_persistent_image_begin(11, 31, 0, 1),
+            sm_persistent_image_begin(11, 31, 0),
             -(Errno::EBUSY as i32)
         );
         assert_eq!(sm_persistent_image_cancel(), 0);
         TARGET.lock().unwrap().fail_write = false;
         assert_eq!(
-            sm_persistent_image_begin(11, 31, 0, 1),
+            sm_persistent_image_begin(11, 31, 0),
             -(Errno::EINVAL as i32)
         );
         assert_eq!(&TARGET.lock().unwrap().bytes[..128], &[0; 128]);
@@ -566,16 +603,12 @@ mod tests {
     fn checked_writer_refuses_short_readback_and_invalid_call_order() {
         reset();
         assert_eq!(
-            sm_persistent_image_begin(11, 31, 0, 0),
-            -(Errno::EINVAL as i32)
-        );
-        assert_eq!(
-            sm_persistent_image_begin(0, 31, 0, 1),
+            sm_persistent_image_begin(0, 31, 0),
             -(Errno::EINVAL as i32)
         );
         assert_eq!(push(&[1]), -(Errno::EINVAL as i32));
         assert_eq!(sm_persistent_image_finish(), -(Errno::EINVAL as i32));
-        assert_eq!(sm_persistent_image_begin(11, 31, 0, 2), 0);
+        assert_eq!(sm_persistent_image_begin(11, 31, 0), 0);
         assert_eq!(push(&[0; 31]), 0);
         assert_eq!(sm_persistent_image_finish(), 0);
         TARGET.lock().unwrap().fail_read = true;

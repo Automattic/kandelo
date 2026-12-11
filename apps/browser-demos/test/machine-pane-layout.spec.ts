@@ -7,7 +7,8 @@
 // rendered as a small box in the corner. Nothing else caught it: the panes
 // were present, visible, and hit-testable -- just tiny.
 
-import { expect, test } from "../playwright-test";
+import { expect } from "../playwright-test";
+import { test } from "./support/persistent-page";
 
 const appUrl = (path: string): string => {
   const baseUrl = process.env.KANDELO_TEST_BASE_URL;

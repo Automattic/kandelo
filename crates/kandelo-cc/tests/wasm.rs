@@ -1,7 +1,7 @@
 //! The post-link module edits, checked against the fork instrumenter that
 //! reads them.
 
-use kandelo_cc::driver::is_fork_capable;
+use kandelo_cc::driver::{has_local_continuations, is_fork_capable};
 use kandelo_cc::wasm::{
     CALLTYPES_CODE_HASH_SECTION, CALLTYPES_SECTION, is_relocatable, with_abi_contract_section,
     with_code_hash_section, without_custom_section,
@@ -189,4 +189,18 @@ fn relocatable_objects_are_told_apart_from_programs() {
     assert!(!is_relocatable(&module(FORK_MODULE)).unwrap());
     assert!(is_relocatable(&with_custom(module(FORK_MODULE), "linking", &[2])).unwrap());
     assert!(is_relocatable(&with_custom(module(FORK_MODULE), "reloc.CODE", &[0])).unwrap());
+}
+
+#[test]
+fn local_continuations_are_the_provider_link_exports() {
+    let provider = r#"(module
+      (func (export "__kandelo_local_continuation_dispatch_v2"))
+      (func (export "_start")))"#;
+    assert!(has_local_continuations(&module(provider)).unwrap());
+    let other = r#"(module
+      (global (export "__kandelo_local_continuation_flag") i32 (i32.const 0))
+      (func (export "__kandelo_local_continuations"))
+      (func (export "_start")))"#;
+    assert!(!has_local_continuations(&module(other)).unwrap());
+    assert!(!has_local_continuations(&module(FORK_MODULE)).unwrap());
 }

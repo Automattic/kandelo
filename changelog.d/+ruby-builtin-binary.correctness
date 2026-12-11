@@ -1,0 +1,1 @@
+Ruby loads RubyGems at startup, as it does natively, and no longer compiles its builtin Ruby sources each time it starts. Its build runs the wasm32 `miniruby` inside Kandelo to precompile them, which upstream skips when cross compiling.

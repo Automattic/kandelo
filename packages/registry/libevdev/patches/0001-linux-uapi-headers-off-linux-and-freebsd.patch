@@ -1,11 +1,9 @@
 Use the bundled Linux UAPI headers on platforms other than FreeBSD.
 
-include/linux/input.h and include/linux/uinput.h pick the bundled
-Linux or FreeBSD copy by __linux__ / __FreeBSD__ and expand to nothing
-anywhere else, so the build fails on any other platform that speaks the
-Linux evdev and uinput ABI. Kandelo implements that ABI but is not
-Linux and does not define __linux__ (sdk/config.site). Fall back to the
-Linux copy instead of to nothing.
+Kandelo implements the Linux evdev and uinput ABI. Use the bundled Linux
+headers when building the library and generating event names. FreeBSD
+keeps its own bundled headers. Remove this patch when upstream selects
+the bundled UAPI the same way.
 
 --- a/include/linux/input.h
 +++ b/include/linux/input.h
@@ -25,3 +23,11 @@ Linux copy instead of to nothing.
 +#else
 +#include "linux/uinput.h"
  #endif
+--- a/meson.build
++++ b/meson.build
+@@ -43,2 +43,3 @@
+-input_h = dir_root / 'include' / 'linux' / host_machine.system() / 'input.h'
+-input_event_codes_h = dir_root / 'include' / 'linux' / host_machine.system() / 'input-event-codes.h'
++uapi_system = host_machine.system() == 'freebsd' ? 'freebsd' : 'linux'
++input_h = dir_root / 'include' / 'linux' / uapi_system / 'input.h'
++input_event_codes_h = dir_root / 'include' / 'linux' / uapi_system / 'input-event-codes.h'

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { SHELL_LAZY_BINARY_SPECS } from "../../images/vfs/lib/init/shell-binaries";
+import { SHELL_LAZY_BINARY_SPECS } from "../../images/vfs/lib/init/shell-program-manifests";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { ensureDirRecursive, writeVfsBinary } from "../src/vfs/image-helpers";
@@ -10,7 +10,7 @@ import type { LazyDownloadEvent } from "../src/vfs/lazy-download-event";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 const jqBinary = tryResolveBinary("programs/jq.wasm");
-const bashBinary = tryResolveBinary("programs/bash.wasm");
+const bashBinary = tryResolveBinary("programs/bash/bash.wasm");
 
 describe.skipIf(!jqBinary)("jq CLI on Kandelo", () => {
   it.each([

@@ -1,0 +1,25 @@
+# libuuid from util-linux: RFC 4122 UUID generation and parsing
+# (<uuid/uuid.h>). Only the library is built; util-linux's programs are not.
+kind = "library"
+
+name = "libuuid"
+version = "2.40.2"
+kernel_abi = 56
+depends_on = []
+arches = ["wasm32"]
+
+[source]
+url = "https://www.kernel.org/pub/linux/utils/util-linux/v2.40/util-linux-2.40.2.tar.xz"
+sha256 = "d78b37a66f5922d70edf3bdfb01a6b33d34ed3c3cafd6628203b2a2b67c8e8b3"
+provider = "archive"
+
+[license]
+spdx = "BSD-3-Clause"
+url = "https://github.com/util-linux/util-linux/blob/v2.40.2/libuuid/COPYING"
+
+[build]
+script_path = "packages/registry/libuuid/build-libuuid.sh"
+
+[outputs]
+libs = ["lib/libuuid.a"]
+headers = ["include/uuid"]

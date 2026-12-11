@@ -230,8 +230,6 @@ ac_cv_func_epoll_create1=no
 ac_cv_func_epoll_ctl=no
 ac_cv_func_kqueue=no
 ac_cv_func_mprotect=no
-ac_cv_func_mremap=no
-ac_cv_func_madvise=no
 ac_cv_func_mlockall=no
 ac_cv_func_getrlimit=no
 ac_cv_func_setrlimit=no
@@ -459,7 +457,7 @@ disable = {
     'HAVE_POSIX2TIME', 'HAVE_TIME2POSIX', 'HAVE_PPOLL',
     # Misc not available
     'HAVE_ELF_H', 'HAVE_LIBUTIL', 'HAVE_VSYSLOG',
-    'HAVE_SYS_STROPTS_H', 'HAVE_MALLOPT',
+    'HAVE_MALLOPT',
     # Struct members that don't exist
     'HAVE_STRUCT_IFREQ_IFR_HWADDR', 'HAVE_STRUCT_IFREQ_IFR_IFINDEX',
     'HAVE_STRUCT_IFREQ_IFR_MAP',

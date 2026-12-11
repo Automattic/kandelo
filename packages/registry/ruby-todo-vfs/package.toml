@@ -3,16 +3,13 @@ name = "ruby-todo-vfs"
 version = "0.1.0"
 kernel_abi = 52
 depends_on = [
-  "ruby@4.0.5",
+  "ruby@4.0.10",
 ]
 
-# Composite VFS image for the Ruby + Roda + SQLite todo browser demo. Built on
-# an empty filesystem, not the shell image (images/vfs/scripts/
-# build-ruby-todo-vfs-image.ts explains why), it embeds the Kandelo Ruby build
-# (with the sqlite3 gem linked in as a built-in extension), the Ruby
-# standard-library runtime, and a small Roda application served by a minimal
-# Rack server on port 8080. This is an honest example of the Ruby web stack
-# Kandelo supports today — not Rails.
+# Dedicated VFS image for the Ruby + Roda + SQLite todo browser demo.
+# The Ruby Todo manifest starts from an empty filesystem and embeds the
+# interpreter with its built-in SQLite extension, the Ruby standard library,
+# and the Roda application served by a small Rack server on port 8080.
 [source]
 url = "https://github.com/Automattic/kandelo"
 sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
@@ -27,6 +24,6 @@ script_path = "images/vfs/scripts/build-ruby-todo-vfs-image.sh"
 
 [[outputs]]
 name = "ruby-todo-vfs"
-wasm = "ruby-todo-vfs.vfs.zst"
+wasm = "ruby-todo-vfs.kandelo-disk"
 # This output is a prebuilt VFS image, not a Wasm executable.
 fork_instrumentation = "disabled"

@@ -64,6 +64,7 @@ pub enum ProcfsEntry {
     Stat(u32),            // /proc/<pid>/stat
     Status(u32),          // /proc/<pid>/status
     Cmdline(u32),         // /proc/<pid>/cmdline
+    Comm(u32),            // /proc/<pid>/comm
     Environ(u32),         // /proc/<pid>/environ
     Maps(u32),            // /proc/<pid>/maps
     Cwd(u32),             // /proc/<pid>/cwd (symlink)
@@ -162,6 +163,7 @@ pub fn entry_pid(entry: &ProcfsEntry) -> Option<u32> {
         | ProcfsEntry::Stat(pid)
         | ProcfsEntry::Status(pid)
         | ProcfsEntry::Cmdline(pid)
+        | ProcfsEntry::Comm(pid)
         | ProcfsEntry::Environ(pid)
         | ProcfsEntry::Maps(pid)
         | ProcfsEntry::Cwd(pid)
@@ -315,6 +317,7 @@ fn match_pid_subpath(pid: u32, remainder: &[u8]) -> Option<ProcfsEntry> {
         b"stat" => Some(ProcfsEntry::Stat(pid)),
         b"status" => Some(ProcfsEntry::Status(pid)),
         b"cmdline" => Some(ProcfsEntry::Cmdline(pid)),
+        b"comm" => Some(ProcfsEntry::Comm(pid)),
         b"environ" => Some(ProcfsEntry::Environ(pid)),
         b"maps" => Some(ProcfsEntry::Maps(pid)),
         b"mounts" => Some(ProcfsEntry::PidMounts(pid)),
@@ -376,6 +379,9 @@ pub fn generate_stat(proc: &Process) -> Result<crate::IoBuffer<u8>, Errno> {
     // value from field 19; field 18 is the scheduler priority.  Kandelo does
     // not have a host CPU scheduler, but exposing the stored POSIX nice value
     // in the Linux-compatible procfs slot is observable process metadata.
+    //
+    // vsize and rss stay zero. Those slots are not the /proc/<pid>/status
+    // VmRSS measurement, and this fixed record cannot report a missing quantity.
     let priority = 20 + proc.nice;
     crate::IoBuffer::formatted(format_args!(
         "{} ({}) {} {} {} {} 0 0 0 0 0 0 0 0 0 0 0 {} {} 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
@@ -395,10 +401,107 @@ impl core::fmt::Display for SupplementaryGroups<'_> {
     }
 }
 
+/// One address-space measurement shared by every procfs view.
+///
+/// Grouped memory reports the published linear extent and the resident PTE
+/// count, both converted from 65536-byte pages to 1024-byte kB. Ordinary
+/// linear memory has no guest page table, so a live process has no resident
+/// guest frames and reports `0 kB`. That zero is not the linear reservation.
+/// A zombie whose grouped image is already gone also reports `0 kB`.
+/// A snapshot `EAGAIN` or `EIO` stays an error and is not a zero.
+enum ResidentReport {
+    Ordinary,
+    Absent,
+    Measured { virtual_pages: u32, resident_pages: u32 },
+}
+
+fn pages_kib(pages: u32) -> Result<u32, Errno> {
+    // PAGE_BYTES / 1024. Both factors are constants and the product fits.
+    pages.checked_mul(64).ok_or(Errno::EOVERFLOW)
+}
+
+fn report_without_group(state: crate::process::ProcessState) -> ResidentReport {
+    match state {
+        crate::process::ProcessState::Exited | crate::process::ProcessState::Limbo => ResidentReport::Absent,
+        crate::process::ProcessState::Running | crate::process::ProcessState::Stopped => ResidentReport::Ordinary,
+    }
+}
+
+fn resident_report(
+    pid: u32,
+    generation: u64,
+    state: crate::process::ProcessState,
+    host: Option<&mut dyn crate::process::HostIO>,
+) -> Result<ResidentReport, Errno> {
+    #[cfg(not(any(target_arch = "wasm32", target_arch = "wasm64")))]
+    {
+        let _ = (pid, generation, host);
+        Ok(report_without_group(state))
+    }
+    #[cfg(any(target_arch = "wasm32", target_arch = "wasm64"))]
+    {
+        wasm_resident_report(pid, generation, state, host)
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", target_arch = "wasm64"))]
+fn wasm_resident_report(
+    pid: u32,
+    generation: u64,
+    state: crate::process::ProcessState,
+    host: Option<&mut dyn crate::process::HostIO>,
+) -> Result<ResidentReport, Errno> {
+    // SAFETY: status text is generated on the serialized kernel entry, the
+    // same reborrow procfs already uses for the process table.
+    let table = unsafe { &*crate::process_table::GLOBAL_PROCESS_TABLE.0.get() };
+    let groups = table.memory_groups_ref();
+    let Some(group) = groups.image_group(pid, generation) else {
+        return Ok(report_without_group(state));
+    };
+    let storage = match groups.storage(group) {
+        Ok(storage) => storage,
+        Err(Errno::ENOENT) => return Err(Errno::EIO),
+        Err(error) => return Err(error),
+    };
+    let host = host.ok_or(Errno::EIO)?;
+    let resource = storage.resource();
+    match storage.resident_address_bytes(
+        &crate::memory_group::physical::HostMemory { resource, host },
+        pid,
+        generation,
+    ) {
+        Ok(pages) => Ok(ResidentReport::Measured {
+            virtual_pages: pages.virtual_pages,
+            resident_pages: pages.resident_pages,
+        }),
+        // The ledger image exists but its page table is not published yet.
+        Err(Errno::ESRCH) => Err(Errno::EAGAIN),
+        Err(error) => Err(error),
+    }
+}
+
+fn status_quantities(report: ResidentReport) -> Result<(u32, u32), Errno> {
+    Ok(match report {
+        // Ordinary VmSize remains the historical placeholder. It is not a
+        // measured extent, and rewriting it would change every process.
+        // VmRSS is zero because this process has no resident guest frames.
+        // It is not the linear reservation.
+        ResidentReport::Ordinary | ResidentReport::Absent => (0, 0),
+        ResidentReport::Measured { virtual_pages, resident_pages } => {
+            (pages_kib(virtual_pages)?, pages_kib(resident_pages)?)
+        }
+    })
+}
+
 /// Generate /proc/<pid>/status content.
 pub fn generate_status(proc: &Process) -> Result<crate::IoBuffer<u8>, Errno> {
+    generate_status_with(proc, resident_report(proc.pid, proc.exec_generation, proc.state, None))
+}
+
+fn generate_status_with(proc: &Process, report: Result<ResidentReport, Errno>) -> Result<crate::IoBuffer<u8>, Errno> {
     let name = process_name(proc);
     let groups = SupplementaryGroups(proc.supplementary_groups());
+    let (vm_size, vm_rss) = status_quantities(report?)?;
 
     let state_str = match proc.state {
         crate::process::ProcessState::Running => "R (running)",
@@ -419,7 +522,8 @@ pub fn generate_status(proc: &Process) -> Result<crate::IoBuffer<u8>, Errno> {
          Gid:\t{}\t{}\t{}\t{}\n\
          Groups:\t{}\n\
          FDSize:\t{}\n\
-         VmSize:\t0 kB\n\
+         VmSize:\t{vm_size} kB\n\
+         VmRSS:\t{vm_rss} kB\n\
          Threads:\t{}\n\
          SigPnd:\t{:016x}\n\
          SigBlk:\t{:016x}\n",
@@ -450,6 +554,38 @@ pub fn cmdline_len(proc: &Process) -> Result<usize, Errno> {
     let length = proc.argv.iter().try_fold(proc.argv.len().saturating_sub(1),
         |length, argument| length.checked_add(argument.len()).ok_or(Errno::ENOMEM))?;
     if length == 0 { Ok(0) } else { length.checked_add(1).ok_or(Errno::ENOMEM) }
+}
+
+/// Generate /proc/<pid>/comm: the process name and a newline, as Linux
+/// gives it. The name is what `PR_SET_NAME` set, or the basename of the
+/// path the process last exec'd (`exec_target::finish_commit`), or, for a
+/// process that never exec'd, its `argv[0]`'s basename; at most
+/// `TASK_COMM_LEN - 1` (15) bytes.
+pub fn generate_comm(proc: &Process) -> Result<crate::IoBuffer<u8>, Errno> {
+    let name = comm_bytes(process_name(proc).as_bytes());
+    let mut buf = crate::IoBuffer::try_with_capacity(name.len() + 1)?;
+    buf.extend_from_slice(name);
+    buf.push(b'\n');
+    Ok(buf)
+}
+
+/// Linux's `TASK_COMM_LEN` less its terminator.
+pub const COMM_MAX_BYTES: usize = wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize - 1;
+
+fn comm_bytes(name: &[u8]) -> &[u8] { &name[..name.len().min(COMM_MAX_BYTES)] }
+
+/// The comm a successful exec of `path` gives a process, as Linux sets it
+/// from the exec'd filename (`__set_task_comm(kbasename(filename))`): the
+/// final component, truncated to 15 bytes, NUL-padded to the prctl size.
+pub fn comm_for_exec_path(path: &[u8]) -> [u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize] {
+    let base = match path.iter().rposition(|&b| b == b'/') {
+        Some(slash) => &path[slash + 1..],
+        None => path,
+    };
+    let mut name = [0u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
+    let base = comm_bytes(base);
+    name[..base.len()].copy_from_slice(base);
+    name
 }
 
 pub fn generate_cmdline(proc: &Process) -> Result<crate::IoBuffer<u8>, Errno> {
@@ -766,6 +902,7 @@ fn entry_ids(entry: &ProcfsEntry) -> (u32, u8) {
         ProcfsEntry::KandeloWritebackLosses => (0, 23),
         ProcfsEntry::KandeloFilesystemMemory => (0, 24),
         ProcfsEntry::KandeloSharedMappingFailures => (0, 25),
+        ProcfsEntry::Comm(pid) => (*pid, 26),
     }
 }
 
@@ -797,6 +934,7 @@ pub fn procfs_open(
     entry: &ProcfsEntry,
     resolved_path: Vec<u8>,
     oflags: u32,
+    host: Option<&mut dyn crate::process::HostIO>,
 ) -> Result<i32, Errno> {
     use crate::ofd::FileType;
     use wasm_posix_shared::fd_flags::{FD_CLOEXEC, FD_CLOFORK};
@@ -844,7 +982,7 @@ pub fn procfs_open(
     // Regular file: generate one snapshot backing per open file description.
     let object_id = regular_file_object_id(entry).ok_or(Errno::EINVAL)?;
     proc.open_descriptor(FileType::Regular, status_flags, &resolved_path, fd_flags, |proc, description| {
-        let content = generate_content(proc, entry)?;
+        let content = generate_content(proc, entry, host)?;
         let index = crate::descriptor_backing::with_procfs_bufs(|table| {
             table.try_alloc(crate::descriptor_backing::ProcfsBacking::new(content))
         })?;
@@ -854,19 +992,25 @@ pub fn procfs_open(
 }
 
 /// Generate content for a procfs regular file entry.
-pub(crate) fn generate_content(proc: &Process, entry: &ProcfsEntry) -> Result<crate::IoBuffer<u8>, Errno> {
+pub(crate) fn generate_content(
+    proc: &Process,
+    entry: &ProcfsEntry,
+    host: Option<&mut dyn crate::process::HostIO>,
+) -> Result<crate::IoBuffer<u8>, Errno> {
     match entry {
         ProcfsEntry::Stat(pid)
         | ProcfsEntry::Status(pid)
         | ProcfsEntry::Cmdline(pid)
+        | ProcfsEntry::Comm(pid)
         | ProcfsEntry::Environ(pid)
         | ProcfsEntry::Maps(pid) => {
             validate_pid(proc, *pid)?;
             if *pid == proc.pid {
                 match entry {
                     ProcfsEntry::Stat(_) => generate_stat(proc),
-                    ProcfsEntry::Status(_) => generate_status(proc),
+                    ProcfsEntry::Status(_) => generate_status_with(proc, resident_report(proc.pid, proc.exec_generation, proc.state, host)),
                     ProcfsEntry::Cmdline(_) => generate_cmdline(proc),
+                    ProcfsEntry::Comm(_) => generate_comm(proc),
                     ProcfsEntry::Environ(_) => generate_environ(proc),
                     ProcfsEntry::Maps(_) => generate_maps(proc),
                     _ => unreachable!(),
@@ -874,7 +1018,7 @@ pub(crate) fn generate_content(proc: &Process, entry: &ProcfsEntry) -> Result<cr
             } else {
                 #[cfg(any(target_arch = "wasm32", target_arch = "wasm64"))]
                 {
-                    crate::procfs::procfs_generate_for_pid(*pid, entry)
+                    crate::procfs::procfs_generate_for_pid(*pid, entry, host)
                 }
                 #[cfg(not(any(target_arch = "wasm32", target_arch = "wasm64")))]
                 {
@@ -889,11 +1033,11 @@ pub(crate) fn generate_content(proc: &Process, entry: &ProcfsEntry) -> Result<cr
             } else {
                 #[cfg(any(target_arch = "wasm32", target_arch = "wasm64"))]
                 {
-                    crate::procfs::procfs_generate_for_pid(*pid, entry)
+                    crate::procfs::procfs_generate_for_pid(*pid, entry, host)
                 }
                 #[cfg(not(any(target_arch = "wasm32", target_arch = "wasm64")))]
                 {
-                    let _ = fd;
+                    let _ = (fd, host);
                     Err(Errno::ENOENT)
                 }
             }
@@ -1234,6 +1378,7 @@ pub(crate) fn dir_entries(
             entries.try_push((crate::IoBuffer::copy_from(b"stat")?, DT_REG, procfs_ino(pid, 11)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"status")?, DT_REG, procfs_ino(pid, 12)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"cmdline")?, DT_REG, procfs_ino(pid, 13)))?;
+            entries.try_push((crate::IoBuffer::copy_from(b"comm")?, DT_REG, procfs_ino(pid, 26)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"environ")?, DT_REG, procfs_ino(pid, 14)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"maps")?, DT_REG, procfs_ino(pid, 15)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"mounts")?, DT_REG, procfs_ino(pid, 5)))?;
@@ -1358,13 +1503,18 @@ pub fn procfs_all_pids() -> Result<crate::IoBuffer<u32>, Errno> {
 /// Generate procfs content for a foreign process (cross-process access).
 /// Returns None if the pid doesn't exist or is the current process
 /// (caller should use the local Process for self-access).
-pub fn procfs_generate_for_pid(pid: u32, entry: &ProcfsEntry) -> Result<crate::IoBuffer<u8>, Errno> {
+pub fn procfs_generate_for_pid(
+    pid: u32,
+    entry: &ProcfsEntry,
+    host: Option<&mut dyn crate::process::HostIO>,
+) -> Result<crate::IoBuffer<u8>, Errno> {
     let table = unsafe { &*crate::process_table::GLOBAL_PROCESS_TABLE.0.get() };
     let proc = table.get(pid).ok_or(Errno::ENOENT)?;
     match entry {
         ProcfsEntry::Stat(_) => generate_stat(proc),
-        ProcfsEntry::Status(_) => generate_status(proc),
+        ProcfsEntry::Status(_) => generate_status_with(proc, resident_report(proc.pid, proc.exec_generation, proc.state, host)),
         ProcfsEntry::Cmdline(_) => generate_cmdline(proc),
+        ProcfsEntry::Comm(_) => generate_comm(proc),
         ProcfsEntry::Environ(_) => generate_environ(proc),
         ProcfsEntry::Maps(_) => generate_maps(proc),
         ProcfsEntry::FdInfo(_, fd) => generate_fdinfo(proc, *fd),
@@ -1626,6 +1776,29 @@ mod tests {
         assert_eq!(fields.next().unwrap(), "5"); // field 19: nice value
     }
 
+    // /proc/PID/comm: Linux's task name and a newline, at most 15 bytes.
+    #[test]
+    fn comm_names_the_exec_path_prctl_name_or_argv0() {
+        assert_eq!(match_procfs(b"/proc/42/comm", 1), Some(ProcfsEntry::Comm(42)));
+        let mut proc = Process::new(42);
+        proc.argv.try_push(&b"/usr/bin/test_program".to_vec()).unwrap();
+        assert_eq!(&generate_comm(&proc).unwrap()[..], b"test_program\n");
+        proc.thread_name = comm_for_exec_path(b"/usr/libexec/a-very-long-program-name");
+        assert_eq!(&generate_comm(&proc).unwrap()[..], b"a-very-long-pro\n");
+        assert_eq!(&comm_for_exec_path(b"ffplay")[..7], b"ffplay\0");
+        sys_prctl_name(&mut proc, b"worker\0");
+        assert_eq!(&generate_comm(&proc).unwrap()[..], b"worker\n");
+        proc.argv = crate::process::ProcessStrings::copy_from(&[b"x".repeat(40).as_slice()]).unwrap();
+        proc.thread_name = [0; 16];
+        assert_eq!(generate_comm(&proc).unwrap().len(), 16);
+    }
+
+    fn sys_prctl_name(proc: &mut Process, name: &[u8]) {
+        let mut buf = [0u8; 16];
+        buf[..name.len()].copy_from_slice(name);
+        crate::syscalls::sys_prctl(proc, wasm_posix_shared::prctl::PR_SET_NAME, 0, &mut buf).unwrap();
+    }
+
     #[test]
     fn test_generate_status() {
         let mut proc = Process::new(1);
@@ -1640,6 +1813,22 @@ mod tests {
         assert!(status_str.contains("Pid:\t1\n"));
         assert!(status_str.contains("Umask:\t0022\n"));
         assert!(status_str.contains("SigPnd:\t0000000001000002\n"));
+        assert!(status_str.contains("VmSize:\t0 kB\n"));
+        assert!(status_str.contains("VmRSS:\t0 kB\n"));
+        assert!(!status_str.contains("unavailable"));
+
+        proc.state = crate::process::ProcessState::Exited;
+        let zombie = generate_status(&proc).unwrap();
+        let zombie = core::str::from_utf8(&zombie).unwrap();
+        assert!(zombie.contains("VmRSS:\t0 kB\n"));
+        assert!(zombie.contains("VmSize:\t0 kB\n"));
+
+        let measured = generate_status_with(&proc, Ok(ResidentReport::Measured { virtual_pages: 5, resident_pages: 3 })).unwrap();
+        let measured = core::str::from_utf8(&measured).unwrap();
+        assert!(measured.contains("VmSize:\t320 kB\n"));
+        assert!(measured.contains("VmRSS:\t192 kB\n"));
+        assert_eq!(generate_status_with(&proc, Err(Errno::EAGAIN)).unwrap_err(), Errno::EAGAIN);
+        assert_eq!(generate_status_with(&proc, Err(Errno::EIO)).unwrap_err(), Errno::EIO);
     }
 
     #[test]
@@ -1680,7 +1869,7 @@ mod tests {
     #[test]
     fn test_generate_mounts_content() {
         let proc = Process::new(1);
-        let mounts = generate_content(&proc, &ProcfsEntry::Mounts).unwrap();
+        let mounts = generate_content(&proc, &ProcfsEntry::Mounts, None).unwrap();
         let mounts_str = core::str::from_utf8(&mounts).unwrap();
         assert!(mounts_str.contains("kandelo-root / kandelo-vfs rw"));
         assert!(mounts_str.contains("proc /proc proc rw,nosuid,nodev,noexec 0 0"));
@@ -1693,7 +1882,7 @@ mod tests {
         assert!(mounts_str.contains("kandelo-exchange /run/kandelo/exchange kandelo-exchange rw,nosuid 0 0\n"));
         assert_eq!(mounts_str.lines().count(), 8);
 
-        let mountinfo = generate_content(&proc, &ProcfsEntry::PidMountinfo(1)).unwrap();
+        let mountinfo = generate_content(&proc, &ProcfsEntry::PidMountinfo(1), None).unwrap();
         let mountinfo_str = core::str::from_utf8(&mountinfo).unwrap();
         assert!(mountinfo_str.contains(" - kandelo-vfs kandelo-root "));
         assert!(mountinfo_str.starts_with("1 0 0:471040 / / rw"));
@@ -1936,13 +2125,13 @@ mod tests {
         let baseline = crate::io_buffer::IO_MEMORY.usage().0;
         {
             let _limit = crate::io_buffer::test_budget(held);
-            assert_eq!(procfs_open(&mut proc, &ProcfsEntry::Stat(81_120), b"/proc/81120/stat".to_vec(), 0), Err(Errno::ENOMEM));
+            assert_eq!(procfs_open(&mut proc, &ProcfsEntry::Stat(81_120), b"/proc/81120/stat".to_vec(), 0, None), Err(Errno::ENOMEM));
             assert_eq!(proc.fd_table.iter().count(), 3);
             assert_eq!(proc.ofd_table.iter().count(), 3);
             assert_eq!(proc.ofd_table.reserved_count(), 0);
             assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
         }
-        let fd = procfs_open(&mut proc, &ProcfsEntry::Stat(81_120), b"/proc/81120/stat".to_vec(), 0).unwrap();
+        let fd = procfs_open(&mut proc, &ProcfsEntry::Stat(81_120), b"/proc/81120/stat".to_vec(), 0, None).unwrap();
         let mut host = crate::process::test_host::NoopHost;
         crate::syscalls::sys_close(&mut proc, &mut host, fd).unwrap();
     }
@@ -1953,7 +2142,7 @@ mod tests {
         proc.argv.try_push(&b"test".to_vec()).unwrap();
 
         let entry = ProcfsEntry::Stat(1);
-        let fd = procfs_open(&mut proc, &entry, b"/proc/1/stat".to_vec(), 0).unwrap();
+        let fd = procfs_open(&mut proc, &entry, b"/proc/1/stat".to_vec(), 0, None).unwrap();
         assert!(fd >= 0);
 
         // Verify OFD has procfs buf handle
@@ -2006,9 +2195,9 @@ mod tests {
             procfs_getdents64(&proc, b"/proc/1", &mut buf, 0, &[1]).unwrap();
         assert!(bytes > 0);
         assert!(exhausted);
-        // . , .. , fd, fdinfo, stat, status, cmdline, environ, maps,
-        // mounts, mountinfo, cwd, exe, root, net = 15
-        assert_eq!(offset, 15);
+        // . , .. , fd, fdinfo, stat, status, cmdline, comm, environ, maps,
+        // mounts, mountinfo, cwd, exe, root, net = 16
+        assert_eq!(offset, 16);
     }
 
     #[test]
@@ -2077,7 +2266,7 @@ mod tests {
         assert!(!entry.is_symlink());
         assert_ne!(regular_file_object_id(&entry), regular_file_object_id(&ProcfsEntry::KandeloFilesystemMemory));
         let process = crate::process::Process::new(1);
-        let report = generate_content(&process, &entry).unwrap();
+        let report = generate_content(&process, &entry, None).unwrap();
         assert!(report.starts_with(b"version 1\ntotal "));
         let entries = dir_entries(&process, b"/proc/kandelo", &[]).unwrap();
         assert!(entries.iter().any(|(name, _, _)| name.as_slice() == b"shared_mapping_failures"));
@@ -2092,7 +2281,7 @@ mod tests {
         assert!(!entry.is_symlink());
         assert_ne!(regular_file_object_id(&entry), regular_file_object_id(&ProcfsEntry::KandeloWritebackLosses));
         let process = crate::process::Process::new(1);
-        let report = generate_content(&process, &entry).unwrap();
+        let report = generate_content(&process, &entry, None).unwrap();
         let text = core::str::from_utf8(&report).unwrap();
         assert!(text.starts_with("version 1\nunits admission_credits\nlifetime kernel\naggregate current="));
         for owner in ["namespace", "journal", "journal_writeback", "io", "io_writeback"] {
@@ -2160,7 +2349,7 @@ mod tests {
         let entry = match_procfs(b"/proc/kandelo/writeback_losses", 1).expect("path resolves");
 
         let read_report = |entry: &ProcfsEntry| -> String {
-            String::from_utf8(generate_content(&proc, entry).expect("readable").as_slice().to_vec())
+            String::from_utf8(generate_content(&proc, entry, None).expect("readable").as_slice().to_vec())
                 .expect("ASCII report")
         };
 
@@ -2254,6 +2443,7 @@ mod tests {
             dev,
             ino: 1234,
             name: b"/usr/lib/libfoo.so".to_vec(),
+            private_source: None, group_shared: None, psync_backing: None,
         });
         assert!(proc.memory.set_mapping_file(addr, 0x20000, file));
         let line = maps_text(&proc, |_| None);
@@ -2277,6 +2467,7 @@ mod tests {
             dev: 0,
             ino: 9,
             name: b"/dev/fb0".to_vec(),
+            private_source: None, group_shared: None, psync_backing: None,
         });
         proc.memory.set_mapping_file(addr, 0, file);
         let line = maps_text(&proc, |_| None);
@@ -2293,6 +2484,7 @@ mod tests {
             dev: 0x801,
             ino: 55,
             name: b"/dev/shm/pool".to_vec(),
+            private_source: None, group_shared: None, psync_backing: None,
         });
         proc.memory.set_mapping_file(addr, 0x100000, file);
         // Trim the first page, then punch a hole in the middle.
@@ -2352,6 +2544,7 @@ mod tests {
             dev: 0,
             ino: 77,
             name: b"/memfd:pool (deleted)".to_vec(),
+            private_source: None, group_shared: None, psync_backing: None,
         });
         parent.memory.set_mapping_file(addr, 0, file);
         let mut child = Process::new(8);
@@ -2360,7 +2553,7 @@ mod tests {
             mappings.push(crate::memory::MappedRegion::anonymous(mapping.addr, mapping.len, mapping.prot, mapping.flags));
         }
         child.memory.set_mappings(mappings);
-        child.memory.inherit_mapping_files(parent.memory.mappings());
+        child.memory.inherit_mapping_backings(parent.memory.mappings());
         assert_eq!(maps_text(&child, |_| None), maps_text(&parent, |_| None));
     }
 }

@@ -18,7 +18,7 @@ import {
   parseKandeloDemoConfig,
   validateKandeloDemoConfig,
 } from "../../../web-libs/kandelo-session/src/demo-config";
-import { composeSourceRootfsDemoConfig } from "./build-source-rootfs-shell-image";
+import { composeSourceRootfsDemoConfig } from "./shell-demo-contract";
 import {
   filterDemoConfigForSelection,
   partialShellSelection,

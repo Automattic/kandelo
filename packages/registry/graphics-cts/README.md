@@ -1,93 +1,135 @@
-# Upstream EGL and GLES2 CTS
+# Upstream GLES2 and EGL CTS on the Rust GL driver
 
-This package builds the complete `deqp-egl` and `deqp-gles2` executables from
-VK-GL-CTS revision `a119e62de3bb38dae67f05abee8acd011e0c729c`, the same pin
-recorded by the older `graphics-cts-egl` extracted-method fixture. It retains
-the real upstream framework, main, package registration, filters, logging,
-comparisons, reference renderer, and every EGL/GLES2 test source. The older
-fixture remains separate and is not evidence of full harness execution.
+This test-support package builds the complete upstream `deqp-gles2` and
+`deqp-egl` executables from a pinned VK-GL-CTS revision, linked to Kandelo's
+Rust EGL and OpenGL ES driver (`crates/kandelo-gl`) through the SDK
+sysroot's `libEGL` and `libGLESv2`. It is how Kandelo runs real dEQP (slice 3
+plan, `docs/plans/2026-11-28-rust-gpu-slice3-plan.md`, decision D1). Results
+are recorded in
+[`docs/graphics/kgpu-conformance.md`](../../../docs/graphics/kgpu-conformance.md).
 
-`upstream.json` binds the complete archive and original module/registration
-files. `prepare-source.py` verifies them and copies upstream's module/data
-macros verbatim. The package-owned root CMake composes the original framework
-and both original module CMake graphs. It does not configure unrelated Vulkan,
-OpenGL, GLES3 or GLES31 suites or fetch their compiler dependencies. JsonCpp,
-PNG and zlib are declared normal resolver dependencies rather than downloads
-performed by upstream's all-API `fetch_sources.py`. Tests are not translated,
-renamed, removed, filtered at build time or given replacement expectations.
-Assertions remain enabled (`RelWithAsserts`, `DE_DEBUG=1`).
+## Source and patches
 
-The portability patch adds distinct WebAssembly32/64 CPU identities and extends
-the existing CPU/pointer-width check to them. It preserves mismatched-width
-rejection and all test assertions; it does not identify Kandelo as x86 or Linux.
-No executable test body or test registration is patched.
+- `upstream.json` and `prepare-source.py`: the pin check over the archive's
+  module and registration files, upstream's module/data macros, and the
+  package's root composition (`cmake/CMakeLists.txt`) and platform
+  (`src/tcuKandeloSurfacelessPlatform.cpp`) copied over the source.
+- `patches/`: the WebAssembly CPU identity and the fail-closed directed
+  rounding patches (each documents itself). Kandelo's musl exposes
+  nearest-only WebAssembly rounding, so the reference oracle reports an
+  upstream `InternalError` for a case that needs directed rounding rather
+  than computing a nearest-only bound or skipping it. Exact software
+  directed reference arithmetic is an open completeness gap.
+- `build-jobs.sh`: the private job-count control.
 
-A separate reference-oracle patch recognizes absent `FE_*` modes as unavailable
-and checks directed rounding before calculating either interval bound. It
-throws the upstream `InternalError` result rather than computing a nearest-only
-bound, skipping a test, or reporting a capability exemption. Saved rounding is
-restored on capability failure and bound exceptions; a failed restoration
-terminates rather than allowing subsequent reference calculations in an unknown
-mode. Supported native rounding modes keep their original implementation.
-Kandelo currently exposes nearest-only Wasm rounding, so dependent cases will
-fail with a reference-oracle error. Exact software directed reference arithmetic
-is an ordinary completeness/validation gap; this does not establish a GLES
-platform boundary or a validated oracle.
+Test sources, registration, assertions and result policies are upstream's.
+No test is patched, filtered or given a replacement expectation.
 
-The native port uses the ordinary SDK's EGL/GLES2/GBM and a real
-`/dev/dri/renderD128` description. It registers a GBM display and render-window
-factory with the upstream EGL platform, which also supplies upstream's GLES2
-context factory. Config-specific windows use the actual `EGL_NATIVE_VISUAL_ID`.
-The library loader uses the unchanged upstream EGL1.4 static symbol table and
-actual `eglGetProcAddress` for later core/extension symbols. A missing symbol
-remains missing; no fake entry point or success result is supplied. This avoids
-hard-linking absent EGL1.5 functions before the full harness can run, while
-preserving all affected tests and their failures. There is no direct host
-WebGL, alternate renderer, dummy native handle, or
-reported screen presentation. The port advertises native creation and queried
-dimensions only. Native pixmaps, KMS screen readback/visibility and native
-window resizing are not implemented; tests remain in the upstream inventory
-and the framework must report those missing platform capabilities honestly.
-An unsupported outcome is not a pass for a required advertised platform API.
+## Platform, libraries and checks
 
-Normal outputs are `deqp-egl.wasm`, `deqp-gles2.wasm`, and `deqp-data.zip`.
-The ZIP contains the original GLES2 data/shader tree rooted at `gles2/`.
-Consumers must unpack/mount it through the normal VFS and pass its root as
-`--deqp-archive-dir`, not serve it through a special graphics implementation.
-Both executables use normal SDK linking, ABI stamping and fork instrumentation.
-The data archive uses its declared disabled fork policy at installation;
-the executable policy must not leak into that non-program output. Resolver
-metadata remains authoritative and mismatched policy requests fail loudly.
+- **Platform.** `src/tcuKandeloSurfacelessPlatform.cpp` is written for this package from the dEQP
+  platform API (`egluNativeDisplay.hpp`, `egluNativeWindow.hpp`) and
+  registers two native display factories:
+  - `surfaceless` (the default, used by `deqp-gles2` only with
+    `KANDELO_CTS_KGPU_SURFACE=pbuffer`): `EGL_PLATFORM_SURFACELESS_MESA`, reached only through
+    `eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA,
+    EGL_DEFAULT_DISPLAY, NULL)`, with no native window or pixmap factory, so
+    a window or pixmap request gets upstream's own NotSupportedError.
+  - `gbm` (Rust GPU slice 5 Task 11, used by `deqp-egl`, and since slice 6
+    by `deqp-gles2`, with `--deqp-egl-display-type=gbm`): `EGL_KHR_platform_gbm` on a
+    `gbm_device` of `/dev/dri/renderD128`, reached through
+    `eglGetPlatformDisplay` and `eglGetDisplay`. Its one window factory
+    makes a `gbm_surface` per window, with the config's
+    `EGL_NATIVE_VISUAL_ID` as its format and `GBM_BO_USE_RENDERING`, and
+    hands it to `eglCreatePlatformWindowSurface` and
+    `eglCreateWindowSurface`. A window's size can be read but not changed
+    (GBM has no resize). A `gbm_surface` is not on a screen, so no screen
+    size or screen readback is claimed, and a requested visibility is
+    accepted as given: nothing can observe it. Tests that need resizing,
+    screen pixels or pixmaps get upstream's NotSupportedError.
 
-After normal package provisioning, inventory the real registered tests with
-each executable's unchanged `--deqp-runmode=stdout-caselist` mode. Execution
-uses upstream `--deqp-case=...`, log/result output and exit semantics. Preserve
-the complete inventory and raw QPA log; do not turn missing EGL/GLES2 functions,
-incorrect rendering or unsupported required native operations into skips or
-successful fixture output. GLES1/VG/Vulkan are not supplied by this package.
+  Upstream's `eglu::GLContextFactory` creates the render contexts and the
+  direct-linked GLES2 function table. The EGL loader uses upstream's static
+  EGL 1.4 table and the driver's `eglGetProcAddress` for later functions.
+  It never uses `de::DynamicLibrary`.
+- **Libraries.** The modules link `EGL` and `GLESv2` by name. Both names
+  are the SDK sysroot's Rust driver archive (`crates/kandelo-gl`, Rust GPU
+  slice 8 ruling F16); it defines
+  every GLES 2.0 entry point and every EGL entry point the driver serves.
+  The GBM platform links the SDK sysroot's `libgbm.a` and the
+  declared `libdrm` dependency's `libdrm.a` (so a libdrm revision re-keys
+  the package),
+  and the driver's weak GBM window hooks resolve against that libgbm. `DEQP_SUPPORT_DRM` stays off: it
+  selects upstream's Linux DRM helpers for Vulkan, which neither module
+  uses.
+- **Driver.** The driver is part of the SDK sysroot, built by
+  `scripts/build-musl.sh`; this recipe runs no Cargo. A driver edit re-keys
+  the sysroot, and through it every SDK package, this one included.
+- **Modules.** The GLES2 and EGL modules.
+- **Import check.** After linking, the build runs
+  `scripts/check-kgpu-gl-imports.py` on each executable, the check every
+  GL program runs. It fails unless the one kgpu import is
+  `kandelo.kgpu.v2.__kandelo_kgpu_v2`, no import names GL or EGL, and every
+  other module is `env`, `kernel` or a registered program extension that is
+  not a kgpu version (`abi/program-extensions.json`). Any other kgpu
+  version and any unregistered module are refused.
 
-Build through this checkout's normal SDK/resolver, using the package selector
-`graphics-cts` in `packages/sets/local-supported.toml`. Its test-support role
-does not add it to every browser image. A normal package build is not a CTS
-runtime pass, and listing test cases does not establish rendering conformance.
-Node and browser must consume the same admitted artifacts and full logs in
-subsequent validation; no broad baseline or conformance acceptance is claimed.
+## Outputs
 
-The intermediate port is under review. Normal SourceOnly build R7 completed
-successfully (3m43s): both complete executables compiled, linked, received normal
-fork instrumentation, and published with the data archive. Five resolver
-dependencies were cache hits. This is build evidence, not rendering acceptance.
-The subsequent recipe-only positive-job validation change has separate helper
-controls; the R7 artifact/source identity remains the pre-housekeeping cohort.
+`deqp-gles2.wasm` (normal SDK link, ABI stamp and full fork-reachable
+instrumentation via `--no-sinks`), `deqp-egl.wasm` (the installer's
+ordinary fork preparation) and
+`deqp-data.zip`
+(the upstream GLES2 data tree rooted at `gles2/`, fork instrumentation
+disabled). wasm32 only, like the driver (slice 2 ruling S3).
 
-Actual dedicated-worker Node enumeration of the R7 artifact listed 4,117 unique
-EGL cases and 308 groups, exited0, and completed worker destruction without host
-diagnostics. GLES2 default enumeration failed initialization because its normal
-windowed visibility requests the unimplemented visible native factory. A
-separate unfiltered run using upstream `--deqp-visibility=hidden` reached real
-`eglCreatePlatformWindowSurface` and failed with `EGL_BAD_ALLOC`, before any
-GLES2 cases were enumerated. Both failures and the exact arguments are retained;
-neither zero-case run is an inventory or conformance pass. No fake renderer or
-alternative surface replaced the missing operation. Native renderer-backed
-GLES2 inventory and full actual EGL/GLES2 execution remain open. wasm64 is not
-claimed by this wasm32 package.
+`deqp-gles2-shared.zip` and `deqp-egl-shared.zip` (Rust GPU slice 6
+ruling H8) are the executables' memory-group programs: `shared_memory_from`
+outputs, which the normal resolver derives from the instrumented
+executables with the SDK translator (`wasm32posix-shared-memory`), each a
+ZIP holding `program.wasm`. The driver reaches the GPU only through
+`kandelo.kgpu.v2`, which answers only a group member, so these are the
+programs the conformance runner launches.
+
+## Building and running
+
+Build the package and its dependencies through the normal resolver into the
+shared source cache and `local-binaries/source-only-v1`:
+
+```sh
+scripts/dev-shell.sh bash -c 'export PATH="$KANDELO_DEV_SHELL_TOOL_PATH" && target/aarch64-apple-darwin/release/xtask bootstrap graphics-cts'
+```
+
+Run a selection in a browser engine:
+
+```sh
+scripts/dev-shell.sh bash scripts/run-graphics-cts.sh gles2 firefox info
+scripts/dev-shell.sh bash scripts/run-graphics-cts.sh egl firefox functional.color_clears
+```
+
+The runner builds a guest image the way the shell composer does
+(`tests/graphics/cts-guest.ts`): each ordinary executable at `/bin`, and
+its packaged grouped output at
+`/usr/libexec/kandelo/memory-group/<sha256 of the ordinary>/program.wasm`.
+It boots `BrowserKernel` as a kgpu display machine (`displayPort`, with
+the page's display sink attached) with a memory group and the GPU worker's
+executor, and launches the ordinary path with `executionBackend:
+"memory-group"`, so the kernel runs the grouped output. Only on a display
+machine are a GBM surface's frames kgpu BOs the driver can render into
+(slice 5 rulings G1 and G9). A launched process that is not a group
+participant (`getMemoryGroupUsage()`) fails the run as an infrastructure
+error; no case verdict comes from it.
+
+- GLES2 gets `--deqp-egl-display-type=gbm --deqp-egl-window-type=gbm
+  --deqp-visibility=hidden --deqp-surface-type=window
+  --deqp-gl-config-name=rgba8888d24s8ms0 --deqp-surface-width=512
+  --deqp-surface-height=512`: hidden 512x512 GBM windows, the size of the
+  slice 5 pbuffers (slice 6 Open decision 4).
+  `KANDELO_CTS_KGPU_SURFACE=pbuffer` gives the slice 5 arguments instead,
+  `--deqp-surface-type=pbuffer --deqp-gl-config-name=rgba8888d24s8ms0` on
+  the surfaceless display, for comparison runs.
+- EGL gets `--deqp-egl-display-type=gbm --deqp-egl-window-type=gbm
+  --deqp-visibility=hidden`.
+
+Node has no WebGL 2 renderer, so the suite runs in browsers only
+(decision D4).

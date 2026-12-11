@@ -90,6 +90,7 @@ function anonymousHarness() {
     seenVersion: 0,
   });
   const channel = (pid: number, memory: WebAssembly.Memory) => ({
+    source: memory,
     pid,
     memory,
     channelOffset: 0,
@@ -106,9 +107,9 @@ function anonymousHarness() {
       [peerPid, new Map([[mapAddr, mapping()]])],
     ]),
     processes: new Map([
-      [parentPid, { pid: parentPid, memory: parentMemory, channels: [parentChannel] }],
-      [peerPid, { pid: peerPid, memory: peerMemory, channels: [peerChannel] }],
-      [childPid, { pid: childPid, memory: childMemory, channels: [childChannel] }],
+      [parentPid, { pid: parentPid, memory: parentMemory, source: parentMemory, channels: [parentChannel] }],
+      [peerPid, { pid: peerPid, memory: peerMemory, source: peerMemory, channels: [peerChannel] }],
+      [childPid, { pid: childPid, memory: childMemory, source: childMemory, channels: [childChannel] }],
     ]),
   });
   installKernelWorkerTestScratch(
@@ -223,7 +224,7 @@ describe("anonymous MAP_SHARED coherence", () => {
     const replacement = sharedMemory();
     (h.kw as any).processes.set(h.parentPid, {
       pid: h.parentPid,
-      memory: replacement,
+      memory: replacement, source: replacement,
       channels: [],
     });
     new Uint8Array(h.parentMemory.buffer)[h.mapAddr + 1] = 0xff;
@@ -373,7 +374,7 @@ function sysvHarness(options: SysvMirrorStubOptions = {}) {
   const sysv = createKernelSharedMappingStub(options);
   const processes = new Map(pids.map((pid) => {
     const memory = memories.get(pid)!;
-    return [pid, { pid, memory, channels: [{ pid, memory, channelOffset: 0 }] }];
+    return [pid, { pid, memory, source: memory, channels: [{ pid, memory, source: memory, channelOffset: 0 }] }];
   }));
   const kw = Object.assign(createCentralizedKernelWorkerTestDouble(), {
     currentHandlePid: 0,
@@ -461,7 +462,6 @@ describe("kernel-owned shared-mapping boundary failures", () => {
     channel.consecutiveSyscalls = 0;
     Object.assign(h.kw as any, {
       config: {},
-      syscallRing: new Map(),
       syscallTraceEnabled: false,
       pendingCancels: new Set(),
     });
@@ -546,92 +546,6 @@ describe("kernel-owned shared-mapping boundary failures", () => {
     ]);
   });
 
-  it.each([ABI_SYSCALLS.Read, ABI_SYSCALLS.Readv, ABI_SYSCALLS.Recvfrom,
-    ABI_SYSCALLS.Recvmsg])(
-    "refreshes BO imports when receive %i consumes a publication newer than its readiness wake",
-    (syscallNr) => {
-      const h = sysvHarness(), channel = pendingChannel(h);
-      const reader = channel.memory, writer = h.memories.get(h.pids[1])!;
-      const kernel = new WasmPosixKernel({}, {} as any, {
-        getProcessMemory: pid => h.memories.get(pid),
-      });
-      h.kw.testAuthority.replaceKernelForScratchBoundaryTest(kernel);
-      const address = 0x6000, size = 256;
-      kernel.bos.create({ pid: h.pids[1], bo_id: 7, size, w: 16, h: 4, stride: 64 });
-      for (const [pid, memory] of [[channel.pid, reader], [h.pids[1], writer]] as const) {
-        kernel.bos.bind(pid, 7, address, size);
-        kernel.bos.primeBindFromSab(pid, 7, memory, address);
-      }
-      // A previous message woke the reader. The producer paints and sends
-      // another commit while the reader is still draining that socket.
-      kernel.bos.syncImportsForPid(channel.pid, reader);
-      new Uint8Array(writer.buffer)[address + 17] = 0xdc;
-      const observed: number[] = [];
-      h.kw.testAuthority.configureScratchBoundaryHooksForTest({
-        relistenChannel: () => { observed.push(...new Uint8Array(reader.buffer, address + 17, 2)); },
-      });
-      (h.kw as any).completeChannel(channel, syscallNr, [4, address + 18, 1], undefined, 1, 0,
-        [{ ptr: address + 18, bytes: new Uint8Array([0x5d]) }]);
-      expect(new Uint8Array(reader.buffer)[address + 17]).toBe(0xdc);
-      expect([...kernel.bos.pixelView(7)!.slice(17, 19)]).toEqual([0xdc, 0x5d]);
-      expect(observed).toEqual([0xdc, 0x5d]);
-    },
-  );
-
-  it.each([
-    [ABI_SYSCALLS.Wait4, 42, false],
-    [ABI_SYSCALLS.Wait4, 0, false],
-    [ABI_SYSCALLS.Waitid, 0, false],
-    [ABI_SYSCALLS.Wait4, 42, true],
-    [ABI_SYSCALLS.Waitid, 0, true],
-  ] as const)("imports departed child BO writes for wait %i result %i raw=%s before resume", (syscallNr, result, raw) => {
-    const h=sysvHarness(),channel=pendingChannel(h),reader=channel.memory;
-    const writer=h.memories.get(h.pids[1])!;
-    const kernel=new WasmPosixKernel({},{} as any,{getProcessMemory:pid=>h.memories.get(pid)});
-    h.kw.testAuthority.replaceKernelForScratchBoundaryTest(kernel);
-    const address=0x6000,size=256;
-    kernel.bos.create({pid:h.pids[1],bo_id:7,size,w:16,h:4,stride:64});
-    for(const [pid,memory] of [[channel.pid,reader],[h.pids[1],writer]] as const){
-      kernel.bos.bind(pid,7,address,size);kernel.bos.primeBindFromSab(pid,7,memory,address);
-    }
-    new Uint8Array(writer.buffer)[address+17]=0xdc;
-    kernel.bos.unbind(h.pids[1],7,address,size);
-    expect(kernel.bos.pixelView(7)![17]).toBe(0xdc);
-    expect(new Uint8Array(reader.buffer)[address+17]).toBe(0);
-    const observed:number[]=[];
-    h.kw.testAuthority.configureScratchBoundaryHooksForTest({
-      relistenChannel:()=>{observed.push(...new Uint8Array(reader.buffer,address+17,2));},
-    });
-    if(raw){
-      // Kernel-decided wait outputs precede the completion event; preserve
-      // them while importing the departed writer's disjoint byte.
-      new Uint8Array(reader.buffer)[address+18]=0x5d;
-      (h.kw as any).completeChannelRaw(channel,result,0,undefined,true,true);
-    }else{
-      (h.kw as any).completeChannel(channel,syscallNr,[],undefined,result,0,
-        [{ptr:address+18,bytes:new Uint8Array([0x5d])}]);
-    }
-    expect(observed).toEqual([0xdc,0x5d]);
-    expect([...kernel.bos.pixelView(7)!.slice(17,19)]).toEqual([0xdc,0x5d]);
-  });
-
-  it.each([
-    [ABI_SYSCALLS.Recvmsg, 0, 0],
-    [ABI_SYSCALLS.Recvmsg, -1, 11],
-    [ABI_SYSCALLS.Getpid, 61, 0],
-    [ABI_SYSCALLS.Wait4, -1, 10],
-    [ABI_SYSCALLS.Waitid, -1, 10],
-  ])("does not scan BO imports for syscall %i returning %i with errno %i", (syscallNr, value, errno) => {
-    const h = sysvHarness(), channel = pendingChannel(h);
-    const kernel = new WasmPosixKernel({}, {} as any);
-    h.kw.testAuthority.replaceKernelForScratchBoundaryTest(kernel);
-    const scan = vi.spyOn(kernel.bos, "hasStaleableImports");
-    h.kw.testAuthority.configureScratchBoundaryHooksForTest({ relistenChannel: vi.fn() });
-    (h.kw as any).completeChannel(channel, syscallNr, [], undefined, value, errno, []);
-    expect(scan).not.toHaveBeenCalled();
-    expect(new DataView(channel.memory.buffer).getBigInt64(CH_RETURN, true)).toBe(BigInt(value));
-  });
-
   // `host_proc_quiescent_epoch` (`CleanStamp` in runtime-core memory.rs):
   // an epoch only while no guest code of the process can run, and a new one
   // after anything that can change its memory.
@@ -643,6 +557,7 @@ describe("kernel-owned shared-mapping boundary failures", () => {
       const sibling = {
         pid: channel.pid,
         memory: channel.memory,
+        source: channel.source,
         channelOffset: siblingOffset,
         i32View: new Int32Array(channel.memory.buffer, siblingOffset, 1),
       };
@@ -970,117 +885,22 @@ describe("SysV SHM coherence and lifecycle", () => {
     expect(relisten).toHaveBeenCalledWith(channel);
   });
 
-  it("resolves shmdt identity in Rust before publishing and detaching", () => {
+  it("passes shmdt to the kernel without a synthetic unmap", () => {
     const h = sysvHarness();
     const pid = h.pids[0];
     const process = (h.kw as any).processes.get(pid);
     const channel = process.channels[0];
-    const relisten = vi.fn();
-    h.kw.testAuthority.configureScratchBoundaryHooksForTest({
-      relistenChannel: relisten,
-    });
-    new Uint8Array(process.memory.buffer)[h.mapAddr + 7] = 0x7d;
-
-    writeChannelSyscall(
-      channel,
-      ABI_SYSCALLS.Shmdt,
-      [BigInt(h.mapAddr)],
-    );
-    h.kw.testAuthority.dispatchScratchBoundarySyscallForTest(channel);
-
-    expect(h.lookupForTask).toHaveBeenCalledWith(
-      pid,
-      pid,
-      h.mapAddr,
-    );
-    // Publish, detach, and only then forget: a failed detach must leave a
-    // mirrored attachment rather than one nobody reconciles.
-    expect(
-      h.sysv.calls
-        .map((call) => call.name)
-        .filter((name) =>
-          name === "kernel_shared_mapping_sysv_publish_mapping"
-          || name === "kernel_shared_mapping_sysv_drop_mapping"
-        ),
-    ).toEqual([
-      "kernel_shared_mapping_sysv_publish_mapping",
-      "kernel_shared_mapping_sysv_drop_mapping",
-    ]);
-    expect(h.sysv.callsTo("kernel_shared_mapping_sysv_publish_mapping"))
-      .toEqual([
-        {
-          name: "kernel_shared_mapping_sysv_publish_mapping",
-          args: [pid, h.mapAddr, h.segId, h.size],
-        },
-      ]);
-    expect(h.shmdtAddrForTask).toHaveBeenCalledExactlyOnceWith(
-      pid,
-      pid,
-      h.mapAddr,
-    );
-    expect(h.sysv.count(pid)).toBe(0);
-    expect(h.syntheticMemorySyscalls.at(-1)).toMatchObject({
-      syscallNr: ABI_SYSCALLS.Munmap,
-    });
-    const view = new DataView(channel.memory.buffer, channel.channelOffset);
-    expect(Number(view.getBigInt64(CH_RETURN, true))).toBe(0);
-    expect(view.getUint32(CH_ERRNO, true)).toBe(0);
-    expect(view.getUint32(CH_STATUS, true)).toBe(CHANNEL_STATUS_COMPLETE);
-    expect(relisten).toHaveBeenCalledWith(channel);
-  });
-
-  it("keeps the host mirror when address-owned shmdt fails", () => {
-    const h = sysvHarness();
-    const pid = h.pids[0];
-    const process = (h.kw as any).processes.get(pid);
-    const channel = process.channels[0];
-    h.shmdtAddrForTask.mockReturnValue(-5);
     h.kw.testAuthority.configureScratchBoundaryHooksForTest({
       relistenChannel: vi.fn(),
     });
+    writeChannelSyscall(channel, ABI_SYSCALLS.Shmdt, [BigInt(h.mapAddr)]);
 
-    writeChannelSyscall(
-      channel,
-      ABI_SYSCALLS.Shmdt,
-      [BigInt(h.mapAddr)],
-    );
     h.kw.testAuthority.dispatchScratchBoundarySyscallForTest(channel);
 
-    expect(h.sysv.count(pid)).toBe(1);
-    expect(h.sysv.callsTo("kernel_shared_mapping_sysv_drop_mapping")).toEqual([]);
-    expect(h.syntheticMemorySyscalls).toHaveLength(0);
-    const view = new DataView(channel.memory.buffer, channel.channelOffset);
-    expect(Number(view.getBigInt64(CH_RETURN, true))).toBe(-5);
-    expect(view.getUint32(CH_ERRNO, true)).toBe(5);
-  });
-
-  it("does not alias a wasm64 shmdt address to an existing low mapping", () => {
-    const h = sysvHarness();
-    const process = (h.kw as any).processes.get(h.pids[0]);
-    process.ptrWidth = 8;
-    const relisten = vi.fn();
-    h.kw.testAuthority.configureScratchBoundaryHooksForTest({
-      relistenChannel: relisten,
-    });
-    const channel = process.channels[0];
-    const highAddress = BigInt(h.mapAddr) + 0x1_0000_0000n;
-
-    writeChannelSyscall(
-      channel,
-      ABI_SYSCALLS.Shmdt,
-      [highAddress],
-    );
-    h.kw.testAuthority.dispatchScratchBoundarySyscallForTest(channel);
-
-    expect(h.sysv.count(h.pids[0])).toBe(1);
-    expect(h.sysv.callsTo("kernel_shared_mapping_sysv_publish_mapping")).toEqual([]);
+    expect(h.syntheticMemorySyscalls.map(({ syscallNr }) => syscallNr))
+      .toEqual([ABI_SYSCALLS.Shmdt]);
     expect(h.lookupForTask).not.toHaveBeenCalled();
     expect(h.shmdtAddrForTask).not.toHaveBeenCalled();
-    expect(h.handleChannel).not.toHaveBeenCalled();
-    const view = new DataView(channel.memory.buffer, channel.channelOffset);
-    expect(Number(view.getBigInt64(CH_RETURN, true))).toBe(-22);
-    expect(view.getUint32(CH_ERRNO, true)).toBe(22);
-    expect(view.getUint32(CH_STATUS, true)).toBe(CHANNEL_STATUS_COMPLETE);
-    expect(relisten).toHaveBeenCalledWith(channel);
+    expect(h.sysv.callsTo("kernel_shared_mapping_sysv_publish_mapping")).toEqual([]);
   });
 });

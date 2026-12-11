@@ -36,7 +36,7 @@ machinery serves two audiences:
   `local-binaries/`, which the resolver prefers over the cache.
 
 **Scope**: static-library artifacts (`.a` + headers + pkgconfig),
-ported program binaries (`.wasm`), composite VFS images (`.vfs.zst`),
+ported program binaries (`.wasm`), composite VFS images (`.kandelo-disk`),
 and source-tree extracts. Programs continue to statically link;
 this work caches the build outputs, not the linker step. Runtime
 `.so` loading is out of scope (see "Out of scope" below).
@@ -49,6 +49,7 @@ Most readers want one of these. Detailed sections follow further down.
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Add a new package to the registry             | [Schema: `package.toml`](#schema-packagetoml) + [docs/porting-guide.md](porting-guide.md#adding-a-new-package-to-the-registry) for the end-to-end workflow.                                                                                                        |
 | Try a package in a machine without building the whole shell | [Partial images](#partial-images) — `./run.sh partial shell <pkg>...` composes the rootfs base plus only the named packages. |
+| Add an optional compiler to the full shell    | [Optional shell packages](#optional-shell-packages) — `./run.sh local-build --with-package-group compilers-extra` (or `--with-package <name>`) builds the standard shell plus the named bundles. |
 | Resolve one package on demand                 | `cargo xtask build-deps resolve <name>` — source-builds if needed, populates the local cache.                                                                                                                                                                      |
 | Build every local VFS product                 | [Local DAG build](#local-dag-build) — one parallel, resumable command for all seven products and their package dependencies.                                                                                                                                       |
 | Find where an output lands                    | `cargo xtask build-deps output-path <name> <declared-artifact>` — single source of truth for the layout convention (flat for a one-member output/runtime closure, nested under `<pkg>/` for two or more members). A basename is accepted only when unique.         |
@@ -104,7 +105,7 @@ From the repository root, build what the supported products demand with:
 
 `./run.sh build rootfs` (or `xtask bootstrap rootfs`) first selects the
 registered rootfs package and its dependencies, then composes the canonical
-`host/wasm/rootfs.vfs.zst` image from the published artifacts. An existing
+`host/wasm/rootfs.kandelo-disk` image from the published artifacts. An existing
 published tree may contain only an earlier narrow package selection; its
 presence does not establish that the rootfs dependencies are available.
 The image generator continues to reject missing selected artifacts rather
@@ -132,6 +133,11 @@ package builds (rootfs, shell, coreutils-docs, and others) execute
 `node_modules/tsx` from the checkout but must not install it themselves, so
 the caller provisions the locked tree. A tree that already matches, such as
 one CI installed, is left untouched.
+
+The setup runner compiles the native `xtask` orchestrator with Cargo's
+release profile, matching build planning and the other `run.sh` entry points.
+Program, SDK and kernel build profiles continue to come from their declared
+build steps. Cache validation and package selection use the same engine.
 
 `./run.sh setup` builds this same graph. `./run.sh local-build` runs `xtask
 bootstrap packages`, the SDK prerequisites and the same engine step setup's
@@ -320,12 +326,70 @@ rebuilding unaffected packages. Unknown non-doc paths should also run
 the non-package test gate as a fail-safe, but should not trigger a
 package rebuild unless they are package build inputs.
 
-### Current package-backed root and shell images (2026-08-24)
+### Current package-backed root and shell images
 
-The package registry owns both the base rootfs and browser shell. Rootfs
-revision 11 composes only declared Kandelo package outputs. Shell revision 29
-extends that exact rootfs package artifact with shell demo assets and records
-the base artifact's digest, byte length, and kernel ABI.
+The base rootfs composes the repository's `rootfs.kandelo-manifest` and
+`images/rootfs/packages.kandelo-manifest`. The rootfs package recipe uses
+`xtask vfs-image prepare-rootfs` to stage exact dependency artifacts and
+record lazy addresses, sizes, digests, and original-program companions in a
+build-local fragment. It passes the base manifest and that fragment to
+`xtask vfs-image build`. Both commands run in the resolver's own executable.
+Standalone `mkrootfs` builds can use custom manifests. The shell recipe
+uses `xtask vfs-image build-shell` to extend the resolved rootfs artifact
+and preserve its kernel ABI. The same command accepts the package selection
+for a partial shell.
+
+The shell's ordered sections live in
+`images/vfs/manifests/shell/shell.kandelo-manifest`. Use
+`artifact=` and `package=` on files and `target=` on symlinks. Add
+`lazy_url=` to defer a file. Use `archive` for resident ZIP contents and
+`lazy-archive` with `required=` for a deferred bundle. Deferred bundle
+registration records the size and digest from the built package output,
+which both hosts verify when downloading it. Keep locked dependency versions in
+`packages/registry/shell/package.toml`. The shell checks the recipe graph
+against the same manifest ownership fields used to select partial contents.
+See [image content manifests](filesystem-layout.md#image-content-manifests)
+for the grammar and fragment collision rules.
+
+Service, SDK, and test-image overlays have image manifests under
+`images/vfs/manifests/products/`. These declare the guest paths for tracked
+configurations, built programs, staged runtime trees, aliases, and generated
+files. WordPress and LAMP apply their overlays to the built shell disk.
+WordPress Family starts from LAMP and copies selected SQLite files from
+WordPress. Shared manifests such as dinit describe layers that recipes
+can add independently. Recipe code supplies exact build inputs and
+generates state such as database bootstrap files. The product definitions
+in `images/vfs/products/` identify the output and its build and boot contracts.
+
+`xtask vfs-image build` accepts named eager outputs and staged trees through
+`--artifact <name>=<path>`. For a shell-derived product, `--shell-derived`
+binds the output to the digest and size of its exact shell input, inherits the
+ABI and partial selection, and checks the product's runtime headroom.
+For a standalone product, `--standalone-product` records the current ABI and
+checks the output's capacity and resident programs. The opt-in Python image
+uses this path with `--resolver-artifacts` to install the CPython interpreter
+and expand its runtime ZIP from the exact CPython dependency. Redis uses
+ordered stages on an empty filesystem and includes the shared dinit stages.
+Nginx uses the shell-derived path and includes the shared dinit stages at the
+points declared in its manifest. The image keeps resident account files and
+requires either a complete inherited dinit pair or both resolver-provided
+binaries. Nginx with PHP-FPM also assembles a temporary build image and
+imports the generated opcode cache as a staged tree during final composition.
+Nginx with Python uses the same staging process for bytecode. Its manifest
+replaces the shell's deferred Python archive with the resident interpreter
+and standard library before running the build guest.
+The standalone Kandelo SDK stages the verified sysroot and matching Clang
+resource headers, then uses the manifest to install them alongside libc++,
+the driver, and the SDK's command aliases.
+Both standalone MariaDB architectures use the same contents manifest and
+shared dinit stages. They reuse the shell's coreutils aliases with resident
+coreutils and install bootstrap SQL from the exact MariaDB dependency.
+The upstream SQLite test image uses the same coreutils aliases when it
+embeds coreutils. Its manifest excludes generated build files from the
+staged tests and checks the remaining tree for collisions with tool aliases.
+WordPress composes its service configuration and staged source on the shell.
+The build guest prepares the SQLite database and opcode cache, which the
+final manifest imports with their guest permissions and ownership.
 
 The standalone rootfs builder uses the verified published program tree
 when no artifact authority is selected. An explicit
@@ -341,6 +405,11 @@ effect. The image-owned experimental terminal declaration starts
 `login -p -f maker` once and then uses `login -p` after logout.
 
 The browser shell embeds Bash because the default login immediately runs it.
+Its manifest uses `materialize=in-place` to keep the inherited Bash inode and
+its `/bin/sh` alias.
+NetHack's manifest assigns the setgid mode to the verified deferred executable
+with `archive_member=` and resolves the shared playground's `group=games`
+from the inherited account database.
 Optional eSpeak voice data and desktop assets are verified lazy ZIP archives
 at `/usr/share/espeak-ng-data` and `/usr/share/kandelo`; ordinary file reads
 fetch the complete archive on first use and inflate members as needed. The
@@ -353,18 +422,6 @@ replacing the browser session's `/etc/ssl/certs/ca-certificates.crt`
 does not change `/etc/ssl/cert.pem`. The base rootfs still embeds its
 trust roots. Terminal definitions and libinput device quirks remain
 eager.
-
-The shell, CA data, and new login packages are pending publication while
-this change is under review. Their `commit = "UNPUBLISHED"` placeholders
-must be stamped with the truthful producer commit before release.
-Changes to the base image, shell composition, or terminal declaration
-rebuild the reverse-dependent image closure:
-
-- `rootfs` revision 11;
-- `shell` revision 29;
-- `lamp` revision 17;
-- `wordpress` revision 18; and
-- `nginx-vfs` and `nginx-php-vfs` revision 7.
 
 Each derived image verifies and records the exact package-shell digest and
 bytes. It therefore cannot silently combine a new Node, nginx, PHP, or
@@ -380,20 +437,19 @@ memory before the first prompt. Lazy files and lazy archives cost nothing
 at boot. Choosing one over the other is a one-line decision in a composer,
 so an image can grow without anyone deciding that it should. The browser
 shell did exactly that: an eager copy of the xkeyboard-config keymap tree
-(293 files, 3,332,352 bytes) took the compressed `shell.vfs.zst` from
+(293 files, 3,332,352 bytes) took the compressed `shell.kandelo-disk` from
 1,047,839 to 1,436,395 bytes, and no check noticed. Moving that tree to a
 lazy archive brought it back down.
 
-The shell composer
-(`images/vfs/scripts/build-source-rootfs-shell-image.ts`) now enforces a
-checked-in budget, `packages/registry/shell/eager-budget.json`. It fails
+The shell composer, `xtask vfs-image build-shell`, enforces the budget in
+`packages/registry/shell/eager-budget.json`. It fails
 the package build, writing no image, when any of three limits is exceeded:
 
 | Limit | Measures | Why this number |
 |---|---|---|
 | `maxEagerBytes` | Sum of the sizes of regular files stored in the image (not deferred), once per inode | Deterministic and attributable to paths, so a failure can say what grew; also the boot memory cost |
 | `maxEagerFiles` | Count of the same files | Many small files cost directory and inode records and boot work beyond their bytes |
-| `maxCompressedBytes` | Size of the zstd-19 `shell.vfs.zst` | What a visitor downloads; also catches growth in lazy-file records and directories that adds no eager bytes |
+| `maxCompressedBytes` | Size of the zstd-19 `shell.kandelo-disk` | What a visitor downloads; also catches growth in lazy-file records and directories that adds no eager bytes |
 
 The measurement (`images/vfs/scripts/image-eager-budget.ts`) walks the
 composer's own tree just before serialization, so it runs on the normal
@@ -413,11 +469,8 @@ explanatory `why`, `measurement` and `raising` fields.
 
 When the build fails on the budget:
 
-1. Ask whether the new content can be lazy. Programs belong in
-   `SHELL_LAZY_BINARY_SPECS` and optional data trees in
-   `SHELL_LAZY_DATA_ARCHIVE_SPECS`
-   (`images/vfs/scripts/shell-lazy-archives.ts`); both are fetched on
-   first read on Node and in the browser.
+1. Ask whether the new content can be lazy. The shell fragments declare
+   deferred programs and data, fetched on first read on Node and in the browser.
 2. If it must be present at boot, raise the limits and update `measured`
    to the new image's totals in a commit whose message names the content,
    its size, and why it must be eager. The failure message prints the
@@ -482,11 +535,13 @@ What each producer step does to keep its bytes a function of its inputs:
   the serialized copy and zeroes the file-cache persistence arena (matching
   upstream's shared-memory path), so allocator padding cannot leak into
   cache files. It also clears the unused user-function argument-default field
-  in the serialized copy; actual defaults remain in their bytecode. The
-  prewarm is reproducible in both validation modes. `host/test/opcache-prewarm.test.ts` ("writes byte-identical cache
-  files when run again later") runs the prewarm twice, more than a second
-  apart, and requires identical `.bin` files; it fails against the unpatched
-  OPcache implementation (built into PHP since 8.5). OPcache also records each source file's mtime, and a runtime
+  in the serialized copy. Actual defaults remain in their bytecode. The Nginx
+  with PHP-FPM, standalone WordPress and LAMP images also seed the build
+  guest's entropy at the image epoch. Repeated compiles with real entropy
+  changed bytes and checksums in their `.bin` files.
+  `host/test/opcache-prewarm.test.ts`
+  runs the prewarm twice, more than a second apart, and requires identical
+  `.bin` files. OPcache also records each source file's mtime, and a runtime
   with `opcache.validate_timestamps=1` (`nginx-php-vfs`) unlinks any entry
   whose recorded mtime differs from the shipped file's; "writes entries a
   timestamp-validating runtime accepts" in the same file covers that.
@@ -648,7 +703,7 @@ To find which files inside two builds of an image differ, run
 `cargo run -p xtask --target <host-target> -- vfs-image diff <a> <b>`. The
 determinism check
 (`xtask check-determinism`) compares build output trees file by file; when
-a `.vfs` or `.vfs.zst` differs it decodes both images and names the
+a `.vfs` or `.kandelo-disk` differs it decodes both images and names the
 differing files inside them. `check-determinism diff <dir-a> <dir-b>` does
 this for two already-built trees, and `run` accepts `--product` more than
 once (for example `--product browser-main-shell --product
@@ -729,7 +784,7 @@ files = ["share/runtime-data.bin"]                   # other runtime data
   the declared `build.toml.inputs` closure from the current repository, not a
   Git branch, `HEAD`, or `build.toml.commit`.
 - `dev-shell` requires the all-zero SHA sentinel. It is currently used only by
-  `libcxx`, whose identity binds the exact LLVM 21.1.7 compiler and Nix source
+  `libcxx`, whose identity binds the exact LLVM 23.1.3 compiler and Nix source
   paths supplied by the repository dev shell.
 
 ## Schema: `package.toml` (recipe) + `build.toml` (project view)
@@ -798,7 +853,7 @@ files = ["share/runtime-data.bin"]                   # other runtime data
   the declared `build.toml.inputs` closure from the current repository, not a
   Git branch, `HEAD`, or `build.toml.commit`.
 - `dev-shell` requires the all-zero SHA sentinel. It is currently used only by
-  `libcxx`, whose identity binds the exact LLVM 21.1.7 compiler and Nix source
+  `libcxx`, whose identity binds the exact LLVM 23.1.3 compiler and Nix source
   paths supplied by the repository dev shell.
 
 The checked-in local-supported authority must spell the provider explicitly.
@@ -816,13 +871,15 @@ separately reviewed reparse-safe handle traversal. This boundary does not
 restrict Archive providers or the Default resolution policy.
 
 `source.extract_exclude_members` is an exceptional Archive-only compatibility
-boundary for a verified upstream archive whose members cannot coexist on the
-host filesystem, such as a root `BUILD` file alongside a `build/` directory on
-case-insensitive macOS volumes. Each value is the exact normalized portable
+boundary for a verified upstream archive whose members cannot be materialized
+safely on the host filesystem. Examples are a root `BUILD` file alongside a
+`build/` directory on case-insensitive macOS volumes, and a symbolic link into
+a sibling upstream checkout that leaves the extraction destination once the
+wrapper directory is flattened. Each value is the exact normalized portable
 member path before single-wrapper-directory flattening. Values must be sorted,
-unique, and may name only regular files. Extraction fails if an authorized
-member is absent, duplicated, or has another type; no unlisted member is
-omitted. The verified archive bytes remain unchanged in the shared source
+unique, and may name only regular files or symbolic links; the recipe must not
+use the excluded member. Extraction fails if an authorized member is absent,
+duplicated, or has another type; no unlisted member is omitted. The verified archive bytes remain unchanged in the shared source
 cache, while the nonempty exclusion list participates in the SourceOnly cache
 identity. Do not use this field to remove ordinary unwanted upstream content.
 
@@ -893,6 +950,236 @@ requires regular non-symlink runtime files after fresh builds and cache
 hits. It mirrors them at
 `{local-,}binaries/programs/<arch>/<package>/<artifact>` independently of the
 number of `[[outputs]]` entries.
+
+### Fork optimization profiles
+
+Program packages can set a top-level `[fork_optimization]` default and
+override individual fields under `[outputs.fork_optimization]`.
+
+```toml
+[fork_optimization]
+post = "Oz"
+
+[[outputs]]
+name = "tool"
+wasm = "tool.wasm"
+
+[outputs.fork_optimization]
+require_facts = true
+
+[[outputs]]
+name = "helper"
+wasm = "helper.wasm"
+
+[outputs.fork_optimization]
+pre = "O2"
+post = "Os"
+```
+
+`pre` accepts `none` (the default), `O2` and `Oz`. `post` accepts `Os`
+(the default), `O2` and `Oz`. `require_facts` defaults to false. Set it
+to true when the output must use compiler facts with at least one linked
+function binding. It is incompatible with pre-optimization.
+
+The installer applies nondefault profiles to raw wasm32 main executables
+that import `kernel.kernel_fork` and use `fork_instrumentation = "auto"`.
+Pass the original link to `install_local_binary` for a profiled output.
+Package defaults apply to auto-instrumented Wasm declarations. Set the
+output fields to their defaults for outputs that need their established
+preparation path, such as side modules and copies of prepared executables.
+The resolver keys each nondefault effective profile with its output and
+supplies the settings through sealed output metadata.
+
+See [optimization around instrumentation](fork-instrumentation.md#optimization-around-instrumentation)
+for the pre-pass and its analysis.
+
+### Shared-memory outputs
+
+An SDK program can declare a separate compatible executable as a normal ZIP
+output. The source name refers to another ordinary output of the same producer:
+
+```toml
+[[outputs]]
+name = "probe"
+wasm = "probe.wasm"
+
+[[outputs]]
+name = "probe-shared"
+wasm = "probe-shared.zip"
+shared_memory_from = "probe"
+fork_instrumentation = "disabled"
+```
+
+The recipe produces `probe.wasm`. Before publication, the normal resolver invokes
+`wasm32posix-shared-memory` and creates a deterministic ZIP containing executable
+`program.wasm`. The derived output must disable ordinary fork instrumentation
+because translation consumes the already instrumented source. Chained outputs,
+side modules, stale ABI contracts and unsupported architectures are rejected;
+this setting currently supports SDK memory32 executables only. The source remains
+ordinary and is never rewritten. Adding an output follows the existing
+multi-output mirror directory rules.
+
+The setting and translator/helper source closure enter the producer's cache key.
+Fresh builds, cache admission and complete local receipts validate the archive,
+source digest, shared-memory layout and current program ABI contract. Standalone
+local installation derives the output when collecting the complete generation.
+
+For image recipes the resolver supplies `WASM_POSIX_DEP_SHARED_MEMORY_OUTPUTS`, a
+readonly bounded JSON handoff in the private work directory. It identifies the
+consumer and the reachable declared producer outputs with source SHA-256,
+verified archive path, normal resolver URI, byte length and SHA-256. The shell
+composer registers these through normal lazy archives at
+`/usr/libexec/kandelo/memory-group/<source-sha256>/program.wasm`. No central program
+list or desktop dependency is required. The runtime retains kernel descriptor
+binding; availability in an image does not opt an ordinary launch into sharing.
+See [shared-memory groups](shared-memory-groups.md) for launch and trust limits.
+
+**Side-module variants.** A grouped process loads a side module only through
+its translated variant, so the resolver derives one for each side module a
+grouped process may load (`tools/xtask/src/shared_memory_side_modules.rs`):
+
+- a program with a `shared_memory_from` output derives one for each `.so`
+  `[[runtime_files]]` artifact. The manifest loader declares it as a derived
+  ZIP output beside the source (`lib/scummvm/libsky.so` →
+  `lib/scummvm/libsky-shared.zip`, output name `libsky-shared`), so it is
+  receipted, mirrored and validated like any output and reaches image
+  recipes through the same `WASM_POSIX_DEP_SHARED_MEMORY_OUTPUTS` handoff,
+  keyed by the SHA-256 of the installed library;
+- a library derives one for each `.so` in `[outputs].libs`, as a declared
+  output beside it (`lib/libfoo.so` → `lib/libfoo-shared.wasm`). Fresh
+  builds, cache admission and complete receipts validate it like any
+  declared output, and also require its layout to name the SHA-256 of the
+  library beside it. A bundle that installs the library installs the variant
+  at `/usr/libexec/kandelo/memory-group/<sha256 of the library>/program.wasm`
+  (the Node bundle does).
+
+**Run-time side modules.** A program that opens a library by name at run
+time needs the library's side module in its image. Nothing in the program's
+own outputs names it, and the package that does the loading is often a static
+library linked into the program (sdl2 into ffplay), so two declarations say
+it (`tools/xtask/src/runtime_side_modules.rs`):
+
+```toml
+# libudev-zero/package.toml: where an image installs the side module.
+[outputs]
+libs = ["lib/libudev.a", "lib/libudev.so"]
+files = ["lib/libudev-imports.txt"]   # what a loading program exports
+
+[[side_modules]]
+artifact = "lib/libudev.so"          # a .so of [outputs].libs
+guest_path = "/usr/lib/libudev.so.1" # the name programs open
+
+# sdl2/package.toml: the libraries its programs load at run time.
+depends_on = ["libudev-zero@1.0.5", ...]
+runtime_libraries = ["libudev-zero@1.0.5"]
+```
+
+Each `runtime_libraries` entry must also be in `depends_on`, and must name a
+library with `[[side_modules]]`, which in turn needs its grouped variants.
+For an image recipe, the resolver walks the image's dependency closure and
+hands it every side module that a package in the closure lists, through
+`WASM_POSIX_DEP_RUNTIME_SIDE_MODULES`, a readonly bounded JSON file in the
+private work directory: the library's guest path, and the library file and
+its variant from the library's validated cache entry, each with its size,
+SHA-256 and program-mirror path. The shell composer installs both as lazy
+files, like every program it adds: the library at its guest path and the
+variant at `/usr/libexec/kandelo/memory-group/<sha256 of the library>/program.wasm`
+(`images/vfs/scripts/runtime-side-modules.ts`); two packages that load one
+library install it once, and different bytes at one path are refused. A
+static link is not a run-time load: libinput links libudev.a and lists
+nothing, so a compositor image carries no `libudev.so.1` on its account.
+A partial image's closure holds only its selected programs, so it carries
+only what they load. Both declarations enter the declaring package's cache
+key.
+
+A library with `[[side_modules]]` is the one kind of library the program
+mirror carries: each side module and its grouped variant are projected under
+`programs/<arch>/<library>/` (`programs/wasm32/libudev-zero/lib/libudev.so`
+and `lib/libudev-shared.wasm`) and listed in the program-package index as
+runtime-file members, both with the side module's guest path. The image
+records `kandelo-lazy:<mirror path>` for each, so the dev server, the Node
+host and a deployment's asset group serve them as they serve programs' lazy
+files. The projection is derived from `[[side_modules]]`
+(`DepsManifest::mirror_runtime_files`), so it adds nothing to the library's
+cache key. Every mirror carries them: the source-only projection
+(`local-binaries/source-only-v1`) copies them, and a `--binaries-dir`
+publication of the resolver cache (a host that uses fetched binaries) links
+them into the library's generation under the cache's `libs/` namespace,
+which the binary resolver accepts as a fetched generation and
+`scripts/stage-portable-resolver-binaries.sh` transports beside program
+generations. The direct local tier (`local-binaries/programs/`) holds
+program generations only; a local build serves a library's side modules
+from the source-only projection.
+The binary resolver's executable-program policy (an entry point, the ABI
+export, only the program extensions every backend supports) judges every
+projected member named `.wasm` except a library's side modules. The
+projection marks those members `"sideModule": true` (a library's
+`[[side_modules]]` modules and their grouped variants): a side module has
+no `_start`, and a grouped variant imports the memory-group extensions only
+a grouped Worker supplies. The loader that maps a side module judges it
+there (inspection at `dlopen`; the variant's identity, layout and ABI in
+runtime-core's side-module variant admission). A program's own
+`[[runtime_files]]` named `.wasm` carry no mark and stay judged as
+executables.
+
+A side module takes its libc, and anything else it does not define, from the
+program that loads it: each function it imports from `env` and each symbol it
+imports through `GOT.func` or `GOT.mem` must be an export of the program, or
+`dlopen` fails ("unresolved side module binding: <symbol>", from libc's
+loader as it binds the module's imports). A static program links
+only the libc members it calls, so it must be linked with
+`-Wl,-u,<symbol> -Wl,--export=<symbol>` for each. Three pieces make that hold
+(`tools/xtask/src/side_module_imports.rs`):
+
+- **The list.** A library with `[[side_modules]]` installs, beside each side
+  module, the symbols a program must export for it: `lib/libfoo.so` ->
+  `lib/libfoo-imports.txt`, one symbol per line in byte order, listed in
+  `[outputs].files` (the manifest loader refuses a `[[side_modules]]` entry
+  without it). The recipe derives it from the installed module with
+  `cargo xtask side-module-imports <module> -o <list>`; it is never committed.
+  The fork-instrumentation imports (`__wpk_*`, `fork`), which the loader's
+  activation provides, the loader's own globals, tables and memory, and the
+  module's own exports are left out. Fresh outputs, cache admission and receipt
+  validation refuse a list that differs from the module.
+- **The flags.** The resolver hands every package whose dependency closure
+  lists a library in `runtime_libraries` the union of those lists in
+  `WASM_POSIX_DEP_RUNTIME_LIBRARY_IMPORTS` (a readonly file in the private work
+  directory, beside `WASM_POSIX_DEP_RUNTIME_SIDE_MODULES`). The package that
+  loads the library puts the flags where its consumers link from: sdl2 appends
+  them to `sdl2.pc`'s `Libs`, so FFmpeg, Freeciv and the SDL_mixer, SDL_image
+  and SDL_ttf consumers get them through pkg-config. A recipe that links the
+  library without its pkg-config file (LÖVE, the SDL2 playground, ScummVM's
+  `sdl2-config` shim) turns the resolver's list into the same flags.
+- **The check.** After a program package builds, the resolver fails it when one
+  of its programs imports the SDK's dynamic loader (`env.__wasm_dlopen`) and
+  does not export every symbol of every list in its closure, naming the program
+  and the missing symbols. A program that cannot `dlopen` (ffmpeg and ffprobe
+  beside ffplay) is not checked. ScummVM checks its own engine plugins the same
+  way in its recipe (`build-scummvm.sh`, "Exporting plugin imports").
+
+The resolver stamps each side module's ABI contract first (idempotently), so
+the installed bytes are the ones the variant names, then runs
+`wasm32posix-shared-memory --side-module` and validates a single
+`program.wasm` whose layout records that digest. A derived output name or
+path never shadows a declared one. A program without a grouped output derives
+none. To opt out, declare why:
+
+```toml
+[shared_memory]
+side_module_variants = false
+reason = "…"
+```
+
+The opt-out covers every side module of the package. `cargo xtask build-deps
+show <pkg>` prints its reason, and the package README must state the same
+reason: an opt-out is a recorded boundary for review, never a way around a
+translator failure, which is a platform defect to fix. Standalone local
+installation (`install-local-binary.sh`) never rewrites an installed
+generation member, so it refuses a side module that does not already carry
+the current ABI contract; stamp it before installing it.
+
+The translator, its helpers and this derivation enter the cache key of the
+packages that derive variants, with the derived list itself.
 
 Optional [package session procedures](package-sessions.md) use this same
 runtime-file contract. Packages declare offer setup forms, participant join
@@ -1065,7 +1352,7 @@ Tier membership alone is not a package identity. Every selected symlink under
 the mutable `local-binaries/` or `binaries/` mirrors must resolve through its
 declared source-artifact suffix into one approved generation root. A fetched
 generation root must be a canonically named direct child of the program-cache
-namespace; a local generation root must be a direct child of that package's
+namespace (or, for a library's side modules, of the library-cache namespace); a local generation root must be a direct child of that package's
 hidden local-generation namespace. A preexisting directory whose links point
 at different or arbitrary roots is rejected even when every mirror path
 exists. A versioned installed host package is one immutable installation
@@ -1141,7 +1428,7 @@ a second `sh` resolver output; guest images own their explicit `/bin/sh`
 symlink. That symlink always targets bash: every Kandelo image installs
 `/bin/bash` and links `/bin/sh` to it, and bash
 honors POSIX mode when invoked as `sh`. The base rootfs declares the binding
-as bash's `aliases` in `images/rootfs/PACKAGES.toml`; images composed on it
+as a symlink in `images/rootfs/packages.kandelo-manifest`, and images composed on it
 (the source-rootfs shell image) inherit it and assert that `/bin/bash`
 and `/bin/sh` both resolve to the image's
 bash; images built from scratch (the MariaDB, MariaDB-test and SQLite-test
@@ -1372,7 +1659,7 @@ unchanged.
 Repository identities therefore follow declared bytes across Git checkouts and
 ignore project refs and informational commits. The `libcxx` dev-shell identity
 binds the locked `flake.nix` and `flake.lock` bytes through declared build
-inputs. It also length-binds the exact LLVM 21.1.7 version, canonical compiler
+inputs. It also length-binds the exact LLVM 23.1.3 version, canonical compiler
 prefix, complete bounded `clang --version` output, and canonical
 libcxx/libcxxabi/libunwind Nix source roots. Missing, mismatched, symlinked,
 non-store, non-UTF-8, oversized, or failing compiler/source inputs fail before
@@ -1557,6 +1844,13 @@ than compiling another xtask inside every recipe's private Cargo roots.
 Standalone callers still prepare xtask through Cargo and use its reported
 artifact path.
 
+For a checkout-local rootfs build, set `KANDELO_SOURCE_CACHE_ROOT` to a
+directory below `.scratch`. The rootfs wrapper accepts the resolver's
+private work and output directories when both are below that cache's
+canonical `source-only-v1/compiled` directory. The two destinations must
+remain disjoint. This also supports `./run.sh partial shell` with an
+isolated cache in the checkout.
+
 The resolver also supplies `WASM_POSIX_INSTALL_OUTPUT_METADATA`, a JSON array
 of Rust-selected program output declarations for this exact package. Sealed
 `install_local_binary` calls use it without Cargo, verify the package name and
@@ -1589,7 +1883,10 @@ companion generations below the reserved
 `programs/<arch>/.originals/<package>/<cache-key>/` namespace. Originals are
 associated data, not executable/runtime members that change scalar layout.
 Companions become durable before executable activation and are never replaced
-with different content at the same generation path. The `less` recipe is the
+with different content at the same generation path. The default Node resolver
+uses the executable's selected tier to identify the companion. When it selects
+the local SourceOnly projection, the companion path and receipt use that
+projection's cache key. The `less` recipe is the
 first SourceOnly producer to enable retention. Shell image builders resolve
 the exact associated original from the selected package, validate its binding
 in Rust and register a read-only digest-bound lazy file rather than embedding
@@ -1659,8 +1956,10 @@ Archive recipes read primary version, URL, and SHA-256 identity with
 `package.toml` using Python 3.11+'s TOML parser, rejects a conflicting resolver
 tuple, and supplies the same metadata for standalone builds. It does not
 export standalone identity into child recipes. Scripts must not maintain
-fallback copies of these fields. NetSurf library wrappers use the shared
-NetSurf driver for this check; output-only wrappers delegate compilation.
+fallback copies of these fields. Man-page recipes that stage upstream source
+call `kandelo_man_pages_stage_source`, which loads the same manifest before
+staging. NetSurf library wrappers use the shared NetSurf driver for this
+check. Output-only wrappers delegate compilation.
 
 The formerly legacy primary download paths now consume resolver-verified
 source and caller-owned work roots. `kandelo_package_stage_primary_source`
@@ -1850,8 +2149,8 @@ every shell to a single worktree's SDK.
 
 ### Sysroot libraries are not packages
 
-The opt-in `libkandelo-ucontext-unsupported.a` is also a sysroot artifact,
-not a package. Bootstrap checks required core outputs and installed-byte
+The opt-in `libkandelo-ucontext-unsupported.a` and `libkandelo-mprotect.a` are also sysroot artifacts,
+not packages. Bootstrap checks required core outputs and installed-byte
 receipts against the current musl, overlay, glue, build-script, and
 toolchain inputs. Missing archives, stale input stamps, or altered outputs
 trigger `scripts/build-musl.sh --ensure`, including sysroots provisioned
@@ -1860,23 +2159,27 @@ The full `./run.sh local-build` and `./run.sh build-browser` paths provision
 the SDK and both architecture sysroots before deriving the package graph's
 cache identities, matching the prerequisite ordering of bootstrap builds.
 
-Some APIs are part of the Kandelo sysroot rather than the package graph. The
-GBM/EGL/GLES shims (`libgbm.a`, `libEGL.a`, `libGLESv2.a`) are built by
-`scripts/build-musl.sh` and exposed through `wasm32posix-pkg-config`; they are
-not outputs of the `kernel` package and should not be modeled as standalone
-package dependencies. `libdrm.a` sits beside them in the sysroot and is
-reached the same way, but it *is* a package — `scripts/build-dri-stubs.sh`
-resolves `packages/registry/libdrm` and copies the result in.
+Some APIs are part of the Kandelo sysroot rather than the package graph.
+`libgbm.a` and the Rust GL driver, installed as `libEGL.a` and
+`libGLESv2.a` (wasm32 only), are built by `scripts/build-musl.sh` and
+exposed through `wasm32posix-pkg-config`; they are not outputs of the
+`kernel` package and should not be modeled as standalone package
+dependencies. `libdrm.a` sits beside them in the sysroot and is reached the
+same way, but it *is* a package — `scripts/build-dri-stubs.sh` resolves
+`packages/registry/libdrm` and copies the result in.
 
-Both stub scripts record the digest of the sources they build from in
-`sysroot/.kandelo-{dri,gles}-stubs.input-hash`, and `xtask bootstrap
-sysroot` runs them on every resync — including the fast path that reuses
-a core whose source stamp and installed-byte receipt are current.
-Without that, a sysroot provisioned before a glue or `libdrm` change kept
-its old archives indefinitely: declaring the sources in `build.toml.inputs`
-moves the *cache key*, but the link still consumes whatever `sysroot/lib`
-happens to hold, and `-Wl,--allow-undefined` turns each missing entry point
-into an `env.*` import that traps at call time instead of failing the link.
+`scripts/build-dri-stubs.sh` records the digest of the sources it builds
+from in `sysroot/.kandelo-dri-stubs.input-hash`, and `xtask bootstrap
+sysroot` runs it on every resync — including the fast path that reuses a
+core whose source stamp and installed-byte receipt are current. Without
+that, a sysroot provisioned before a glue or `libdrm` change kept its old
+archives indefinitely: declaring the sources in `build.toml.inputs` moves
+the *cache key*, but the link still consumes whatever `sysroot/lib` happens
+to hold, and `-Wl,--allow-undefined` turns each missing entry point into an
+`env.*` import that traps at call time instead of failing the link. The GL
+driver is part of the core sysroot instead: the core's freshness key covers
+the driver's Cargo closure, and every package key covers it through the
+`cargo:kandelo-gl` global toolchain input.
 
 A package that depends on those libraries should:
 
@@ -1885,11 +2188,11 @@ A package that depends on those libraries should:
 2. Link with `wasm32posix-pkg-config --cflags/--libs` for `libdrm`, `gbm`,
    `egl`, and/or `glesv2`.
 3. Declare only the consumer artifact in `[[outputs]]`.
-4. Add the relevant sysroot/glue inputs (`libc/glue/lib*_stub.c`,
-   `libc/glue/gl_abi.h`, `packages/registry/libdrm/*`,
-   `scripts/build-musl.sh`, `scripts/build-dri-stubs.sh`,
-   `scripts/build-gles-stubs.sh`) to `build.toml.inputs` so cache keys move
-   when the sysroot implementation changes.
+4. Add the relevant DRI inputs (`libc/glue/libgbm_stub.c`,
+   `packages/registry/libdrm/*`, `scripts/build-dri-stubs.sh`) to
+   `build.toml.inputs` so cache keys move when those libraries change. The
+   GL driver (`libEGL.a`, `libGLESv2.a`) is part of the core sysroot, whose
+   inputs already key every SDK package.
 
 ### Building inside Kandelo
 
@@ -1920,8 +2223,16 @@ The contract:
   expanded under `/usr` (`cc`, `c++`, `wasm32posix-ar`, `wasm32posix-ranlib`
   and the LLVM tools) and the clang package's binary tools in `/usr/bin`
   (`ar`, `ranlib`, `nm`, `strip`, `objdump`, `llvm-readobj`, ...; see
-  `LLVM_BINARY_TOOL_SPECS` in `images/vfs/lib/init/shell-binaries.ts`).
+  `images/vfs/manifests/shell/shell.kandelo-manifest`). The native image
+  builder reads `images/vfs/manifests/build-image.kandelo-manifest`, which
+  includes the shell's LLVM and developer-tool sections and binds them to
+  the recipe's exact resolver outputs.
   It is never served to browsers.
+- A step that only runs programs it already has, and compiles nothing in the
+  guest, lists `rootfs@0.1.0` instead of `kandelo-build-image@0.1.0`, and the
+  machine boots the base rootfs. That avoids building the guest compiler
+  toolchain the build image carries. Ruby's build runs its wasm32 `miniruby`
+  this way (`packages/registry/ruby`).
 - `build.toml` `inputs` lists `scripts/guest-build.sh`,
   `scripts/guest-build.ts`, `host/src/node-guest-build.ts` and the host runtime
   it imports, and `cargo:runtime-core`, as `coreutils-docs` does: the kernel and
@@ -1954,6 +2265,17 @@ The contract:
   digest (see [the SDK guide](sdk-guide.md#compile-inside-the-base-shell)).
   A program built this way that calls `fork()` cannot run until it is
   instrumented on the build machine.
+- `--delegate-sdk-tools` runs the guest's compiler, linker, archiver and
+  symbol lister as this checkout's native SDK driver whenever every path a
+  command names is on `/build` or an `--input`, and in the guest otherwise.
+  The outputs are the same bytes; configure, make and the programs the
+  build runs stay in the guest. The runner builds the native driver with
+  `scripts/build-kandelo-cc.sh` if needed, logs every SDK run that stayed in
+  the guest with the reason, and ends with a count. The native tools act
+  with the host user's permissions on the mounts, in a sandbox that
+  confines them to the mounts, the SDK and the native toolchain (macOS and
+  Linux only). See
+  [Running SDK tools natively](sdk-guide.md#running-sdk-tools-natively).
 
 This is a Node host facility. The browser host has no host-directory mount
 backend, and package builds do not run in browsers.
@@ -2121,7 +2443,7 @@ target terminfo privately from the declared `ncurses-source` dependency on both
 architectures; it does not substitute libc or a host library for curses.
 
 ```toml
-depends_on = ["pcre2-source@10.44", "ncurses-source@6.5", "libcxx@21.1.7"]
+depends_on = ["pcre2-source@10.44", "ncurses-source@6.5", "libcxx@23.1.3"]
 ```
 
 The MariaDB build script (`packages/registry/mariadb/build-mariadb.sh`,
@@ -2136,17 +2458,12 @@ fi
 [ -f "$PCRE2_SOURCE_DIR/CMakeLists.txt" ] || {
     echo "ERROR: pcre2-source missing CMakeLists.txt" >&2; exit 1; }
 
-# Build PCRE2 statically into a script-local tree (NOT cached as
-# a library — the build is mariadb-specific by configuration).
-PCRE2_BUILD="$SCRIPT_DIR/pcre2-wasm-build"
-if [ ! -f "$PCRE2_BUILD/libpcre2-8.a" ]; then
-    cmake "$PCRE2_SOURCE_DIR" \
-        -DCMAKE_C_COMPILER="$LLVM_CLANG" \
-        -DCMAKE_C_FLAGS="--target=$WASM_TARGET … --sysroot=$SYSROOT -O2 -DNDEBUG" \
-        -DCMAKE_SIZEOF_VOID_P=$PCRE2_SIZEOF_VOID_P \
-        -DPCRE2_BUILD_TESTS=OFF -DBUILD_SHARED_LIBS=OFF …
-    make -j"$NPROC" pcre2-8-static pcre2-posix-static
-fi
+# Build PCRE2 in the consumer's work root with the same SDK toolchain
+# selected for MariaDB's target architecture.
+cmake -S "$PCRE2_SOURCE_DIR" -B "$PCRE2_BUILD" \
+    -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE" \
+    -DPCRE2_BUILD_TESTS=OFF -DBUILD_SHARED_LIBS=OFF …
+cmake --build "$PCRE2_BUILD" --target pcre2-8-static pcre2-posix-static
 
 # Install into sysroot for mariadb's main cmake to link against.
 cp "$PCRE2_BUILD/libpcre2-8.a"     "$SYSROOT/lib/"
@@ -2217,13 +2534,14 @@ Real issues encountered during D.1–D.5 and how to avoid them.
 ### 5. Optimization-level workarounds
 
 A few cross-compiles use a lower `-O` level for specific files
-because of a suspected LLVM 21 wasm32 codegen bug at higher levels.
-None of these has a standalone reduction yet, so the compiler bug
-is unverified; the per-file rules stay until one exists or the
-fault is found elsewhere. The migration pattern doesn't change
-this — these are pre-existing issues that surface independent of
-the cache — but consumers must keep the per-file workaround in
-place when porting their build script:
+because of suspected LLVM wasm32 codegen bugs at higher levels,
+observed on LLVM 21. They have not yet been re-tested on Kandelo's
+pinned LLVM 23.1.3. None of these has a standalone reduction yet,
+so the compiler bug is unverified; the per-file rules stay until
+one exists or the fault is found elsewhere. The migration pattern
+doesn't change this — these are pre-existing issues that surface
+independent of the cache — but consumers must keep the per-file
+workaround in place when porting their build script:
 
 - **Erlang `erl_unicode.c`** — compiled at `-O1` (rest of OTP
   builds at `-O2`). At `-O2`, aggregate initialization of structs
@@ -2235,11 +2553,12 @@ place when porting their build script:
   [`LLVM-WASM32-O2-ERLANG-MISCOMPILE`](../tests/runtime-workarounds/LLVM-WASM32-O2-ERLANG-MISCOMPILE/entry.md)
   and the `packages/registry/erlang/build-erlang.sh` comments.
 - **Redis `tls.c`** — the build notes record LLVM 21.1.8 crashing
-  inside `llvm::AsmPrinter::emitGlobalVariable` at `-O1` and above.
-  That crash claim is unverified and has no registry entry: the
-  Redis build has TLS turned off, and stubbing `tls.c` out is a
-  configuration choice that follows from that, not a workaround
-  tied to a measured compiler defect. Re-enabling TLS would first
+  inside `llvm::AsmPrinter::emitGlobalVariable` at `-O1` and above,
+  and it has not been re-tested on LLVM 23.1.3. That crash claim
+  is unverified and has no registry entry: the Redis build has TLS
+  turned off, and stubbing `tls.c` out is a configuration choice
+  that follows from that, not a workaround tied to a measured
+  compiler defect. Re-enabling TLS would first
   need the crash reproduced; if it holds, a per-target Makefile
   rule could compile just `tls.c` at `-O0`.
 
@@ -2300,21 +2619,32 @@ What it contains:
 - the `rootfs` package's closure (bash, coreutils, grep, sed, gawk,
   findutils, diffutils, make, login, sudo, ...) and `ca-certificates`;
 - each named package, installed exactly as the canonical shell installs it:
-  the same role from `packages/registry/shell/source-rootfs-shell-dependencies.json`,
-  the same lazy file or archive entry, wrappers, exchange rules and
+  the same manifest entries, wrappers, exchange rules and
   `/etc/profile.d` script;
 - only the activities whose `requires` packages are present (see
   [docs/package-sessions.md](package-sessions.md) "Activity catalog and game
   data"). The command prints every activity it left out and the packages
   that activity needs, e.g. `left out scummvm: needs scummvm, curl, unzip`.
 
-A package must already be in the canonical shell to go into a partial
-image: its role in `source-rootfs-shell-dependencies.json`, the same
-`name@version` in `packages/registry/shell/package.toml` `depends_on`, and
-the composer table entry that installs it (`SHELL_LAZY_BINARY_SPECS` in
-`images/vfs/lib/init/shell-binaries.ts` or `SHELL_LAZY_ARCHIVE_SPECS` in
-`images/vfs/scripts/shell-lazy-archives.ts`). The command refuses any other
-name and lists those three places. Naming a base package is a no-op.
+A partial image can select packages already declared by the canonical shell.
+Add the content with `package=` ownership to the shell manifest
+and lock the dependency in `packages/registry/shell/package.toml`.
+Naming a base package is a no-op.
+
+**Optional packages** are the exception: bundles the canonical shell never
+carries (see [Optional shell packages](#optional-shell-packages)). A partial
+shell carries one only when it is named, together with everything it
+requires. A group name stands for its members:
+
+```bash
+./run.sh partial shell flang-browser-bundle kandelo-sdk-browser-bundle
+./run.sh partial shell compilers-extra kandelo-sdk-browser-bundle wasm-fork-instrument
+```
+
+The narrowed `shell` recipe depends on the registry's current version of each
+named optional package. The Rust shell composer registers it through the same
+path as a `lazy-archive` entry in the shell manifest. The command refuses an
+optional package whose requirements are not also named.
 
 How it is built: `xtask partial-image` builds the kernel, SDK and member
 packages (and, for a derived image, its packages that do not embed the
@@ -2323,9 +2653,8 @@ writes a registry root, `local-binaries/partial/registry/`, whose only
 package is a `shell` recipe narrowed to the selection, and builds the image
 package through the ordinary resolver with that root first on the
 [registry search path](#registry-search-path). The narrowed recipe runs
-`packages/registry/shell/build-shell.sh --selection`, which hands the shell
-composer (`images/vfs/scripts/build-source-rootfs-shell-image.ts`) an
-explicit package selection (`images/vfs/scripts/shell-selection.ts`).
+`packages/registry/shell/build-shell.sh --selection`, which passes the
+explicit package selection to `xtask vfs-image build-shell`.
 Without a selection the composer builds the canonical shell with every
 completeness check unchanged; with one it holds the image to that
 selection: every file a selected package owns is present, every file an
@@ -2341,9 +2670,9 @@ entries without replacing them, and an unchanged selection is a cache hit.
 What it is not:
 
 - **Not a product.** It is copied into `local-binaries/partial/`
-  (`<image>-partial.vfs.zst`, the manifest `partial.json`, and the baked
+  (`<image>-partial.kandelo-disk`, the manifest `partial.json`, and the baked
   `demo.json`), never into this worktree's published program view, so it
-  cannot stand in for `shell.vfs.zst` or any canonical image. One partial
+  cannot stand in for `shell.kandelo-disk` or any canonical image. One partial
   image exists per worktree; a new build replaces the previous one. The
   browser never serves it from a cache (see
   [docs/browser-support.md](browser-support.md) "Consumer-owned product
@@ -2358,6 +2687,84 @@ Node tests can boot it: `host/test/partial-image.test.ts` boots the
 worktree's partial image, runs the named packages' programs (fetched as lazy
 files from this worktree's package view), and checks that unselected
 programs are absent. It is skipped when no partial image is built.
+
+## Optional shell packages
+
+Some bundles are too large, or too rarely used, for every visitor's shell:
+the Zig, Fortran (Flang), Swift and D compilers. They stay out of the
+standard shell entirely. They are not in `packages/registry/shell/package.toml`,
+the shell manifest or its dependency contract, the set lists them as
+`registry_non_roots`, and a build without them never resolves them. The
+standard shell image is the same with or without this mechanism.
+
+`packages/registry/shell/optional-packages.json` is the one list. Each entry
+names the package, the lazy archive it installs (address, mount point and a
+member that must be present), and the shell packages it needs at run time
+(`requires`). `groups` names sets of entries:
+
+| Group | Packages |
+|---|---|
+| `compilers-extra` | `zig-browser-bundle`, `flang-browser-bundle`, `swift-browser-bundle`, `d-browser-bundle` |
+
+A [partial shell](#partial-images) takes optional packages and groups by
+name. A full build takes them with two repeatable flags:
+
+```bash
+./run.sh local-build --plan --with-package-group compilers-extra   # preview it
+./run.sh local-build --with-package-group compilers-extra
+./run.sh local-build --with-package zig-browser-bundle --with-package d-browser-bundle
+./run.sh browser --with-package-group compilers-extra              # build, then serve it
+./run.sh prepare-browser --with-package-group compilers-extra
+./run.sh build-browser --with-package-group compilers-extra --base /kandelo/
+```
+
+`xtask bootstrap packages` and `xtask local-build run` and `plan --status`
+take the same flags. An unknown package or group fails before anything
+builds, listing what the file declares.
+
+How it is built: the engine writes a `shell` recipe for the named set under
+`local-binaries/shell-extension/registry-<digest>/shell/`
+(`tools/xtask/src/shell_optional.rs`). It is the standard recipe with each
+optional package, at the registry's current version, added to `depends_on`,
+and its build pointed at a generated wrapper that runs
+`packages/registry/shell/build-shell.sh --with-package <name>...`. For that
+run the recipe shadows the registry's `shell` (the
+[registry search path](#registry-search-path) with that root first); every
+other package resolves from `packages/registry` as usual. The engine snapshots
+the generated `package.toml` into its graph authority, so the plan, its
+authority hash and every child build agree on the extended graph. The
+optional packages and their closures build with the rest of the tree, and the
+shell composer (`xtask vfs-image build-shell --optional-packages <name,...>`,
+`tools/xtask/src/vfs_image_build/shell.rs`) installs each one exactly as it
+does for a partial shell, with every canonical completeness check still
+applied.
+
+Identity: the extended recipe has its own cache key (its `depends_on` and
+its wrapper's text differ), and so does every image built on it (`lamp`,
+`wordpress`, the nginx images and the image families embed the shell). They
+sit in the shared cache beside the standard entries and never replace them.
+The published program view (`local-binaries/source-only-v1/`) records those
+keys and the extended graph authority. The image itself records the
+additions in its metadata, `optionalPackages: {schema: 1, packages: [...]}`,
+and an image derived from it inherits that record, so an extended image
+cannot pass for a standard one. The standard shell's metadata is unchanged.
+
+The shell's [eager-content budget](#image-eager-content-budgets) still
+limits an extended image's eager bytes and files: an optional package is a
+lazy archive and adds none. Its path catalog must be present at boot, though,
+so it adds compressed bytes. The compressed ceiling stays the standard
+shell's; an extended image that exceeds it reports by how much instead of
+failing (`check_budget` in `tools/xtask/src/vfs_image_build/shell.rs`).
+
+A build without the flags (including `./run.sh test` and a later plain
+`./run.sh browser`) publishes the standard shell again, from the cache when
+it is current. To keep serving an extended shell, pass the same flags to
+`./run.sh browser`.
+
+To add an optional package: build its lazy ZIP as a package, list it in
+`registry_non_roots` in `packages/sets/local-supported.toml`, add an entry
+(and group membership, if any) to `optional-packages.json`, and check it in a
+partial shell and a full extended build on Node and in the browser.
 
 ## Atomic cache install
 
@@ -2607,6 +3014,8 @@ Optional:
 - `[build].script_path` — see "Override" below.
 - `[[host_tools]]` — see the Host-tool requirements section below.
 
+(`[[fictions]]` is program-only; see "Declared fictions".)
+
 Rejected at parse time (the parser surfaces a clear error):
 
 - `[outputs]` and `[[outputs]]` — sources have no built-artifact
@@ -2766,6 +3175,112 @@ registry context, then run `cargo xtask build-deps check`.
 See decisions 10 (cache-key impact) and 11 (probe + install hint
 contract) in `docs/plans/2026-04-22-deps-management-v2-design.md`.
 
+## Declared fictions
+
+A **fiction** is behaviour Kandelo reports as provided without providing it,
+for software that cannot run on the truthful answer. Fictions are never the
+default: a program gets the truthful behaviour unless its package declares
+the fiction. The design and review rules are in
+[the design record](plans/2026-11-17-declared-fictions-design.md).
+
+The registry is `sdk/fictions/<name>.toml`. Each entry states what is faked,
+how that differs from POSIX, the risks, the intents a declaration may and may
+not use it for, the truthful alternative, and the configuration schema.
+Today there is one fiction, `mprotect` (below).
+
+A program package declares a fiction with a reason and a configuration:
+
+```toml
+[[fictions]]
+name = "mprotect"
+reason = "cont.c fiber stack guard pages (one 64 KiB PROT_NONE page per fiber stack); GC compaction is compiled out"
+config = { prot_none = "accept-unenforced", prot_none_max = 65536 }
+```
+
+- Only `kind = "program"` manifests may declare fictions: a fiction changes
+  what an executable link produces. A program declares the fictions the code
+  it links needs, including code from library packages.
+- `reason` is required. It names the caller and what the fiction is used for,
+  and a reviewer checks it against the registry's allowed and forbidden
+  intents. It is free text and not part of the cache key.
+- `config` is required and must depart from the truthful default; keys and
+  values are checked against the registry when the package builds. A config
+  change is part of the cache key.
+- The build sets `KANDELO_FICTIONS` for the recipe, so every SDK link in the
+  build applies the declaration without recipe edits. A package that declares
+  none has the variable removed.
+- `program-packages.json` reports each package's declarations (`name`,
+  `reason`, `selection`).
+
+Outside a package build, select a fiction by hand with the same syntax:
+
+```sh
+wasm32posix-cc app.c -o app.wasm \
+    --kandelo-fiction=mprotect:prot_none=accept-unenforced,prot_none_max=65536
+KANDELO_FICTIONS='mprotect:read_only=accept-unenforced' make
+```
+
+The driver validates every selection (unknown names, keys or values, and a
+selection equal to the truthful default, are errors) and applies it to
+executable links only. For each fiction a program actually links, the program
+carries a line with the full selection in its `kandelo.fictions` custom
+section; a program that never calls the faked interface carries nothing. The
+section survives the post-link wasm-opt, fork instrumentation and install.
+
+### The `mprotect` fiction
+
+WebAssembly memory has no page protection. With only `-lkandelo-mprotect`, a
+request that keeps read and write access succeeds and anything else is
+`ENOTSUP` (see `docs/posix-status.md`). The fiction makes chosen classes of
+restrictive request report success without effect:
+
+| Key | Values | Meaning |
+|---|---|---|
+| `prot_none` | `enotsup` (default), `accept-unenforced` | requests without `PROT_READ` (`PROT_NONE`, write-only, exec-only) |
+| `prot_none_max` | bytes, `0` (default) = no limit | larger `prot_none` requests stay `ENOTSUP` |
+| `read_only` | `enotsup` (default), `accept-unenforced` | requests with `PROT_READ` but not `PROT_WRITE` |
+| `read_only_max` | bytes, `0` (default) = no limit | larger `read_only` requests stay `ENOTSUP` |
+
+Lengths are compared after rounding the request out to 64 KiB pages. The
+driver links the declared `mprotect()` in place of the library's truthful
+one, even when the link names `-lkandelo-mprotect` itself. An accepted
+request still reaches the kernel, which validates it and logs the first one
+of each process image to `/dev/kmsg` (`pid N mprotect(addr, len, PROT_NONE)
+succeeded but is not enforced: ...`).
+
+Declarations in the registry:
+
+| Package | Config | Caller |
+|---|---|---|
+| ruby | `prot_none = "accept-unenforced"`, `prot_none_max = 65536` | `cont.c` fiber stack guard pages; fibers run on the SDK continuation provider. GC compaction, whose read barrier would need real protection and uses requests of the same size, is compiled out (`GC.compact` raises `NotImplementedError`). See `packages/registry/ruby/README.md`. |
+| quickshell | `prot_none = "accept-unenforced"` | Qt QML's V4 `OSAllocator::decommit` makes released JS heap pages `PROT_NONE` after `MADV_DONTNEED` and crashes if that fails. Its executable-memory probe (`PROT_READ\|PROT_EXEC`) stays `ENOTSUP`, which keeps the QML JIT off. |
+| file | `read_only = "accept-unenforced"` | libmagic's `apprentice_map` seals a loaded compiled magic database (`.mgc`) with `PROT_READ` as hardening and refuses the database if that fails. Nothing writes the map afterwards. Text databases, such as the shipped `/usr/share/misc/magic`, never reach the call. |
+
+Packages whose `mprotect` callers only widen access link `-lkandelo-mprotect`
+and declare nothing. PHP links it too: Zend's fiber stack guard gets
+`ENOTSUP`, and `Fiber::start()` throws a catchable exception ("Fiber stack
+protect failed") instead of reaching `makecontext()`.
+
+A library package cannot declare a fiction, so a library's `mprotect` callers
+reach its consumers one of three ways:
+
+- **Compiled out.** OpenSSL is built `no-secure-memory`: its secure heap,
+  whose arena has `PROT_NONE` guard pages, reports itself unavailable and the
+  secure allocators use the ordinary heap (`packages/registry/openssl/README.md`).
+- **Truthful library in the link interface.** Qt6Core (`qresource.cpp`, makes
+  a remapped resource writable) and Qt6Qml (V4 heap commit) list
+  `kandelo-mprotect` as a private library, which a static Qt exports in its
+  CMake link interface, so every consumer links it without naming it.
+- **Declared by each program.** Qt6Qml's V4 `decommit()` also asks for
+  `PROT_NONE` and crashes when refused. Every program that links Qt6Qml
+  declares the fiction for it, as quickshell does; one that does not still
+  links (through the truthful library above) and crashes at its first heap
+  decommit.
+
+SpiderMonkey links `-lkandelo-mprotect` for `ArrayBuffer` and Wasm buffer
+commits; its read-only and `PROT_NONE` callers are DEBUG-only GC checks or
+JIT code paths, neither of which its release, JIT-less build runs.
+
 ## Packages that are not real upstream builds yet
 
 Packages should be real upstream software built through the normal platform
@@ -2852,9 +3367,9 @@ the boundary they sit at, because that decides who owns the fix.
 
 The former foot, mako, GTK and Qt `wl_shm` DRM-pool patches have been
 retired. wlcompositor maps ordinary pool fds with `MAP_SHARED`; the four
-clients use their upstream shared-memory allocation paths. Rebuilt Node
-smokes, browser desktop specs and before/after measurements are tracked in
-`docs/graphics/compatibility-v1.md`.
+clients use their upstream shared-memory allocation paths. The Node smokes,
+browser desktop specs and before/after measurements of that change are
+recorded in `docs/graphics/compatibility-v1.md`.
 
 **Kandelo platform gaps.** These work around something the platform should
 provide. The fix belongs in the kernel, libc or host, and the patch should be
@@ -2890,24 +3405,25 @@ The Harper recipe sets its dependency's documented `CONST_RANDOM_SEED` build
 option to the verified upstream source hash, so independent builds retain
 the same compiled constants. Runtime OS entropy is unaffected.
 
-Its `tree-sitter-gitcommit-0.5.0.patch` skips LLVM's costly irreducibility
-analysis only for that grammar's reducible generated state machines. The
-complete grammar still compiles through the SDK and normal instrumentation.
-The standalone reproduction and retirement conditions are recorded in
-[the compiler reachability-cost entry](../tests/runtime-workarounds/LLVM-WASM-CFG-REACHABILITY-COST/entry.md).
-This compiler option is unsuitable as a general SDK default: other programs
-can have irreducible control flow and need the analysis.
+Under LLVM 21, Harper's Git commit grammar needed a patch that skipped LLVM's
+costly irreducibility analysis. LLVM 23 fixed the analysis and removed the
+option, so the grammar now compiles through the normal pass; the evidence is
+kept in
+[the retired compiler reachability-cost entry](../tests/runtime-workarounds/LLVM-WASM-CFG-REACHABILITY-COST/entry.md).
 
 | Package | Patch | Reason | Follow-up |
 |---|---|---|---|
 | `harper` | `patches/chrono-0.4.45.patch`, `cubecl-common-0.8.1.patch`, `dirs-7.0.0.patch`, `getrandom-0.3.4.patch`, `getrandom-0.4.3.patch`, `mio-1.2.4.patch`, `tokio-1.53.3.patch`, `socket2-0.6.5.patch`, `parking_lot_core-0.9.12.patch`, `open-5.4.4.patch`. | Recognize Unix Wasm and Kandelo's existing libc interfaces: time, XDG directories, entropy, native future execution, threads, files, sockets, epoll/eventfd, peer credentials, and musl layouts. `open` selects guest Unix launcher commands; no opener is bundled, and an absent launcher remains an I/O failure. | Upstream target-recognition changes and the musl field-initialization fix; retain the actual Unix APIs rather than replacing them with browser stubs. |
+| `json-c` | `patches/0001-free-containers-outside-assert.patch`: evaluate final container deletion outside `assert`. | json-c 0.19 release builds define `NDEBUG`, removing a required freeing call. A native reproduction retains 200 objects after 100 nested releases; the patch retains zero. | Upstream the correction; remove it when the packaged release includes it. See `packages/registry/json-c/README.md`. |
 | `vim` | `patches/0001-clamp-expired-input-check.patch`: clamp an expired calculated input timeout to zero before the first availability check. | Upstream `inchar_loop()` subtracts elapsed time from a zero/finite timeout, then passes a negative result to a helper that means "wait indefinitely". Slow or preempted execution stalls startup and insert-mode redraw until another key arrives. Clock and POSIX select behavior are correct; this is an upstream timing defect. | Send upstream; drop the patch when the pinned release includes the correction. |
 | `sdl2` | `patches/0001-recognize-kandelo-as-unix.patch`: `configure` accepts `wasm32-*-none` as a Unix target. `patches/0002-kmsdrm-display-dpi-from-connector.patch`: the KMSDRM backend answers `SDL_GetDisplayDPI` from the connector's physical size. | SDL's `configure` has a fixed list of host triples. SDL2's KMSDRM backend has no DPI query, unlike its X11 and Wayland backends, so a fullscreen client that scales by DPI (ScummVM) stayed at 1x. | Both are upstreamable: generic-Unix detection, and a missing backend feature that is not Kandelo-specific. |
 | `scummvm` | `patches/0001-kandelo-host-triple.patch`: `configure` maps the `wasm32posix` host to its generic POSIX/SDL backend (every `wasm32-*` triple otherwise selects the Emscripten port). `patches/0002-kandelo-opengl-default-graphics-manager.patch`: default to the OpenGL graphics manager. | ScummVM's hand-written `configure` keys on the triple. Kandelo's SDL2 is built without `SDL_Render`, so the OpenGL manager is the only presentation path. | The first is upstreamable. The second goes away if SDL2 is built with a renderer. |
-| `glib` | `src/wasm-credentials.patch`: declare Linux `ucred` credentials for wasm32. `src/giomodule-no-dbus-builtins.patch`: guard the D-Bus built-in GIO modules behind a build flag. | `gcredentialsprivate.h` has a fixed list of platforms; the kernel provides `SO_PEERCRED`. The second follows from the hand-rolled build, which leaves out the D-Bus-backed GIO sources those registrations point at. | The first needs a generic upstream path for a non-Linux `SO_PEERCRED` platform. The second goes away with an upstream meson build. |
+| `glib` | `src/wasm-credentials.patch`: declare Linux `ucred` credentials for wasm32. `src/giomodule-no-dbus-builtins.patch`: guard the D-Bus built-in GIO modules behind a build flag. `src/gtype-unused-parent-class.patch`: mark the `parent_class` static that `G_DEFINE_TYPE` and its relatives (in `gtype.h`) and `G_DEFINE_DYNAMIC_TYPE_EXTENDED` (in `gtypemodule.h`) generate `G_GNUC_UNUSED`. | `gcredentialsprivate.h` has a fixed list of platforms; the kernel provides `SO_PEERCRED`. The second follows from the hand-rolled build, which leaves out the D-Bus-backed GIO sources those registrations point at. For the third, Clang 23's `-Wunused-but-set-global` fires on that static in every type that never chains up, which breaks consumers built with `-Werror=unused-but-set-variable` such as pango; it backports GLib commits `1567250294e9` (2.90.0) and `e1e24568cb56` (main). | The first needs a generic upstream path for a non-Linux `SO_PEERCRED` platform. The second goes away with an upstream meson build. Drop the third when the pinned GLib release contains both commits. |
 | `libinput` | `patches/0003-meson-build-libinput-as-a-library.patch`: build the library with `library()` instead of `shared_library()`. | Upstream hard-codes a shared library, which ignores `default_library=static`; Kandelo links statically. | Upstreamable: honour `default_library`. |
+| `gtk3` | `src/gtklabel-queue-resize-widget.patch`: pass the `GtkWidget` pointer, not the `GtkLabel` one, to `gtk_widget_queue_resize()` in `gtk_label_style_updated()`. | Upstream type defect. Clang 23 makes `-Wincompatible-pointer-types` an error by default, so `gtklabel.c` stopped compiling. Backport of GTK commit `a3e82f20a1a1` (3.24.36). | Drop when the pinned GTK 3 release is 3.24.36 or later. |
 | `glibmm`, `fmt` | `glibmm/src/libcxx-contenttype-string.patch`, `fmt/src/include-cstdlib.patch`. | Upstream defects against current libc++ (a removed `char_traits<unsigned char>`, a missing `<cstdlib>` include). | Drop when the pinned upstream versions carry the fixes. |
-| `librsvg`, `rsvg-convert` | `librsvg/patches/system-deps-7.0.8.patch`: evaluate `cfg(...)`-keyed dependencies from the `CARGO_CFG_*` values Cargo gives build scripts. `librsvg/patches/parking_lot_core-0.9.12.patch`: build `libc::timespec` by field assignment. | Both crates assume a target known to the Rust ecosystem. `system-deps` parses an unknown target name as a `target-lexicon` triple and panics on `kandelo`; `parking_lot_core` uses a struct literal, which `libc`'s private time64 padding on 32-bit musl forbids (as on any 32-bit musl target with `RUST_LIBC_UNSTABLE_MUSL_V1_2_3`). | Upstream both fixes (system-deps, parking_lot); then drop the patches. A second Rust package would want a shared SDK location for crate patches. |
+| `librsvg`, `rsvg-convert` | `librsvg/patches/system-deps-7.0.8.patch`: evaluate `cfg(...)`-keyed dependencies from the `CARGO_CFG_*` values Cargo gives build scripts. `librsvg/patches/parking_lot_core-0.9.12.patch`: build `libc::timespec` by field assignment. | Both crates assume a target known to the Rust ecosystem. `system-deps` parses an unknown target name as a `target-lexicon` triple and panics on `kandelo`; `parking_lot_core` uses a struct literal, which `libc`'s private time64 padding on 32-bit musl forbids (as on any 32-bit musl target with `RUST_LIBC_UNSTABLE_MUSL_V1_2_3`). | Upstream both fixes (system-deps, parking_lot); then drop the patches. These stay package-local because librsvg's environment script does not apply the SDK ports in `sdk/rust/crate-patches/`. |
+| Every Rust package built through `scripts/package-rust-build-env.sh` | `sdk/rust/crate-patches/psm-0.1.21.patch`, `psm-0.1.26.patch`, `psm-0.1.32.patch`: assemble a Kandelo `wasm32` stack switch that moves `__stack_limit` and `__stack_base` with `__stack_pointer`, and restores the caller's window on return. | Upstream `psm` moves only `__stack_pointer`, so Kandelo's stack-window check raises `SIGSEGV` on the first `stacker` segment switch. `stacker` cannot read Kandelo's stack limit, so its outermost `maybe_grow` always switches. Affects `wasm-fork-instrument`, `kandelo-ffi-adapter` and `rustc`; the helper rejects a lockfile that selects an unported `psm` version. `wasm32posix-cargo` and the in-guest `cargo` apply the same ports to user projects. | Upstream `target_os = "kandelo"` support in `psm` with the same window protocol. See [`sdk/rust/README.md`](../sdk/rust/README.md#sdk-owned-crate-ports). |
 
 ## Out of scope
 

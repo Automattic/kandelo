@@ -8,6 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use wasm_encoder::{FuncType, Function, Instruction, reencode::Reencode};
 use wasmparser::{Operator, Parser, Payload, ValType};
 
+mod guards;
+use guards::GuardAction;
+pub use guards::GuardPlan;
+
 #[derive(Clone, Copy, Debug)]
 pub struct TableMarkers {
     /// `(first: i64, count: i64) -> ()`, after a successful mutation.
@@ -22,12 +26,87 @@ pub struct DropBit {
     pub mask: u32,
 }
 
+/// The table barrier emitted in place before reads of a synchronized table:
+/// `call_indirect`, `return_call_indirect`, `table.get` and `table.size`.
+/// Functions never resumed mid-body skip it where `guards.rs` proves an
+/// earlier guard already covers the index. Each pthread Worker owns a separate copy of the table, so
+/// the reader first compares the process-wide table generation with the last
+/// generation this Worker applied:
+///
+/// ```wat
+/// global.get $generation_addr   ;; immutable import, pointer-width address
+/// i32.wrap_i64                  ;; wasm32 only
+/// i64.load                      ;; plain load, offset 0
+/// global.get $last_generation
+/// i64.ne
+/// if
+///   call $reconcile             ;; host import; returns the applied generation
+///   global.set $last_generation
+/// end
+/// ```
+///
+/// WHY inline: the common case is one load, one compare and one untaken
+/// branch. The earlier helper call cost a full call per indirect call.
+///
+/// WHY a plain load: a thread can only hold a table index for an entry that
+/// another thread published after the same synchronization that made the
+/// publication's generation store visible (the loader's lock, or the guest's
+/// own lock or atomic that hands the pointer over). The Wasm memory model
+/// gives a plain load after that synchronization the published value. A
+/// stale value can only be observed for an index this thread could not yet
+/// have obtained without a data race.
+///
+/// WHY small indices: every byte of this sequence repeats at every guarded
+/// site, and indices are LEB128-encoded, so an index below 128 takes one
+/// byte and anything larger takes two or more. The reconcile call is a direct
+/// call of the host import, not of a local helper: imports occupy the lowest
+/// function indices (source imports, then the instrumenter's appended
+/// imports), while local helpers follow every source function and usually
+/// need three bytes. The generation address is likewise an appended global
+/// import and `$last_generation` a module global, both normally below 128.
+/// With all indices below 128 the sequence is 16 bytes on wasm32 and 15 on
+/// wasm64. See `docs/fork-instrumentation.md`.
+#[derive(Clone, Copy, Debug)]
+pub struct InlineTableGuard {
+    /// Immutable i64 global import holding the generation word's address.
+    pub generation_address: u32,
+    /// Process memory that holds the generation word.
+    pub memory: u32,
+    /// Whether the process memory uses 32-bit addresses.
+    pub wasm32: bool,
+    /// Instance-local copy of the last applied generation.
+    pub last_generation: u32,
+    /// Host import `() -> i64` that applies the latest table publication.
+    pub reconcile: u32,
+}
+
+impl InlineTableGuard {
+    pub fn emit(&self, output: &mut Function) {
+        output.instruction(&Instruction::GlobalGet(self.generation_address));
+        if self.wasm32 {
+            output.instruction(&Instruction::I32WrapI64);
+        }
+        output
+            .instruction(&Instruction::I64Load(wasm_encoder::MemArg {
+                offset: 0,
+                align: 3,
+                memory_index: self.memory,
+            }))
+            .instruction(&Instruction::GlobalGet(self.last_generation))
+            .instruction(&Instruction::I64Ne)
+            .instruction(&Instruction::If(wasm_encoder::BlockType::Empty))
+            .instruction(&Instruction::Call(self.reconcile))
+            .instruction(&Instruction::GlobalSet(self.last_generation))
+            .instruction(&Instruction::End);
+    }
+}
+
 /// Hook indices are already final output indices. Original table/segment keys
 /// remain in the source index spaces, independent of the output remapping.
 #[derive(Clone, Debug)]
 pub struct StateHooks {
     pub mutation_begin: u32,
-    pub reconcile: u32,
+    pub guard: InlineTableGuard,
     pub tables: BTreeMap<u32, TableMarkers>,
     pub data: BTreeMap<u32, DropBit>,
     pub elements: BTreeMap<u32, DropBit>,
@@ -99,6 +178,14 @@ impl Key {
         })
     }
 
+    /// Reads are guarded in place; only mutations use a generated helper.
+    fn reads(self) -> bool {
+        matches!(
+            self,
+            Self::Get(_) | Self::Size(_) | Self::Indirect { .. } | Self::TailIndirect { .. }
+        )
+    }
+
     fn mutation_table(self) -> Option<u32> {
         match self {
             Self::Set(t) | Self::Fill(t) | Self::Grow(t) => Some(t),
@@ -136,7 +223,7 @@ impl StateRewrites {
                 let mut reader = body.get_operators_reader()?;
                 while !reader.eof() {
                     if let Some(key) = Key::from_op(&reader.read()?, &synchronized, resume_table) {
-                        if !keys.contains(&key) {
+                        if !key.reads() && !keys.contains(&key) {
                             ensure!(
                                 keys.len() < helper_limit,
                                 "state rewrite exceeds helper budget"
@@ -210,22 +297,8 @@ impl StateRewrites {
                     (vec![index_type(table), ValType::I32, ValType::I32], vec![])
                 }
                 Key::Grow(t) => (vec![reference(t), index_type(t)], vec![index_type(t)]),
-                Key::Get(t) => (vec![index_type(t)], vec![reference(t)]),
-                Key::Size(t) => (vec![], vec![index_type(t)]),
-                Key::Indirect { table, ty } | Key::TailIndirect { table, ty } => {
-                    let ty = types
-                        .get(types.core_type_at_in_module(ty))
-                        .unwrap()
-                        .composite_type
-                        .unwrap_func();
-                    ensure!(
-                        ty.params().len() + ty.results().len()
-                            < (metadata_budget / 16).saturating_sub(values),
-                        "state helpers exceed metadata budget"
-                    );
-                    let mut params = ty.params().to_vec();
-                    params.push(index_type(table));
-                    (params, ty.results().to_vec())
+                Key::Get(_) | Key::Size(_) | Key::Indirect { .. } | Key::TailIndirect { .. } => {
+                    unreachable!("table reads are guarded in place")
                 }
             };
             values = values
@@ -268,16 +341,9 @@ impl StateRewrites {
                     elem_index: map.element_index(elem)?,
                 },
                 Key::Grow(t) => Instruction::TableGrow(map.table_index(t)?),
-                Key::Get(t) => Instruction::TableGet(map.table_index(t)?),
-                Key::Size(t) => Instruction::TableSize(map.table_index(t)?),
-                Key::Indirect { table, ty } => Instruction::CallIndirect {
-                    table_index: map.table_index(table)?,
-                    type_index: map.type_index(ty)?,
-                },
-                Key::TailIndirect { table, ty } => Instruction::ReturnCallIndirect {
-                    table_index: map.table_index(table)?,
-                    type_index: map.type_index(ty)?,
-                },
+                Key::Get(_) | Key::Size(_) | Key::Indirect { .. } | Key::TailIndirect { .. } => {
+                    unreachable!("table reads are guarded in place")
+                }
             };
             let marker = key
                 .mutation_table()
@@ -346,14 +412,18 @@ impl FrozenStateRewrites {
         Ok(output)
     }
 
-    /// Generated indirect transports must reconcile the same physical table
-    /// before invocation. This leaves their arguments on the operand stack.
-    pub fn consumer_guard(&self, source: &Operator<'_>) -> Option<u32> {
-        matches!(
-            Key::from_op(source, &self.synchronized, self.resume_table),
-            Some(Key::Get(_) | Key::Size(_) | Key::Indirect { .. } | Key::TailIndirect { .. })
-        )
-        .then_some(self.hooks.reconcile)
+    /// Whether `source` reads a synchronized table and so needs the inline
+    /// guard. The guard leaves the operand stack unchanged.
+    fn guards(&self, source: &Operator<'_>) -> bool {
+        Key::from_op(source, &self.synchronized, self.resume_table).is_some_and(Key::reads)
+    }
+
+    /// Decide which inline guards a body that is never resumed mid-way can
+    /// skip or move in front of a loop. See `guards.rs`.
+    pub fn plan_guards(&self, body: &FunctionIr<'_>) -> GuardPlan {
+        guards::plan(&body.instructions, body.locals.len(), &|op| {
+            Key::from_op(op, &self.synchronized, self.resume_table).filter(|k| k.reads())
+        })
     }
 
     /// Compose with constructor and continuation hooks. Branch depths and
@@ -378,7 +448,25 @@ impl FrozenStateRewrites {
         output: &mut Function,
         limit: usize,
     ) -> Result<std::ops::Range<usize>> {
+        self.emit_planned_source_range(source, operation, output, limit, None)
+    }
+
+    /// As `emit_source_range`, applying `plan` from `plan_guards` for the
+    /// same body. Without a plan every synchronized-table read is guarded.
+    pub(crate) fn emit_planned_source_range(
+        &self,
+        source: &SourceInstruction<'_>,
+        operation: Instruction<'_>,
+        output: &mut Function,
+        limit: usize,
+        plan: Option<&GuardPlan>,
+    ) -> Result<std::ops::Range<usize>> {
         let op = &source.operation;
+        let action = plan.and_then(|plan| plan.action(source.point.offset));
+        if action == Some(GuardAction::Hoist) {
+            self.hooks.guard.emit(output);
+        }
+        let guard = self.guards(op) && action != Some(GuardAction::Skip);
         let range = if matches!(
             op,
             Operator::CallIndirect { .. } | Operator::ReturnCallIndirect { .. }
@@ -386,8 +474,15 @@ impl FrozenStateRewrites {
         {
             // The continuation/tail plan already selected its transport.
             // Retain that route rather than replacing it with a raw call.
-            if let Some(guard) = self.consumer_guard(op) {
-                output.instruction(&Instruction::Call(guard));
+            if guard {
+                self.hooks.guard.emit(output);
+            }
+            let start = output.byte_len();
+            output.instruction(&operation);
+            start..output.byte_len()
+        } else if self.guards(op) {
+            if guard {
+                self.hooks.guard.emit(output);
             }
             let start = output.byte_len();
             output.instruction(&operation);
@@ -450,11 +545,8 @@ impl FrozenStateRewrites {
             )
         });
         let mut output = Function::new(locals.into_iter());
-        output.instruction(&Instruction::Call(if helper.marker.is_some() {
-            self.hooks.mutation_begin
-        } else {
-            self.hooks.reconcile
-        }));
+        // Every remaining helper mutates a table (reads are guarded in place).
+        output.instruction(&Instruction::Call(self.hooks.mutation_begin));
         for i in 0..helper.params.len() as u32 {
             output.instruction(&Instruction::LocalGet(i));
         }

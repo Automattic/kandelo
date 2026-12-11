@@ -1,7 +1,7 @@
 schema = 1
 id = "test-mariadb"
 architecture = "wasm32"
-output = "mariadb-test.vfs.zst"
+output = "mariadb-test.kandelo-disk"
 builder = "images/vfs/scripts/build-mariadb-test-vfs-image.sh"
 
 [[composition.repository]]

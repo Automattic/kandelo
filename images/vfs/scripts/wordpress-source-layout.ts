@@ -1,19 +1,7 @@
 import type { VfsImageFilesystem } from "../../../host/src/vfs/vfs-image-filesystem";
 import { ensureSourceExtract } from "./source-extract-helper";
-import { walkAndWrite } from "./vfs-image-helpers";
+import { installProductManifest } from "./product-manifest";
 
-/**
- * `packages/registry/wordpress/setup.sh` creates this host-only alias so the
- * local, unpacked WordPress tree can find the separately unpacked SQLite
- * plugin. Product VFS builders compose their dependencies explicitly instead:
- * the SQLite image copies the pinned plugin source into the VFS, while the
- * MariaDB image must not include it.
- *
- * The setup alias is absolute and names the checkout that created it, so it
- * must never be preserved in a portable VFS image or followed implicitly.
- */
-export const WORDPRESS_SETUP_SQLITE_PLUGIN_ALIAS =
-  "wp-content/plugins/sqlite-database-integration";
 export const WORDPRESS_CORE_GUEST_PATH = "/srv/www/html";
 export const WORDPRESS_SQLITE_PLUGIN_GUEST_PATH =
   "/srv/www/html/wp-content/plugins/sqlite-database-integration";
@@ -40,27 +28,13 @@ export function resolveWordPressSqlitePluginSource(
   );
 }
 
-export function isWordPressSetupOnlySourceEntry(relativePath: string): boolean {
-  return relativePath === WORDPRESS_SETUP_SQLITE_PLUGIN_ALIAS;
-}
-
-/** Product policy for generated and mutable entries outside WordPress core. */
-export function isExcludedWordPressCoreSourceEntry(
-  relativePath: string,
-): boolean {
-  return relativePath.endsWith(".db") ||
-    relativePath === "wp-config.php" ||
-    relativePath === "wp-content/db.php" ||
-    isWordPressSetupOnlySourceEntry(relativePath);
-}
-
 /** Copy verified WordPress core without local setup or mutable database state. */
 export function copyWordPressCoreSource(
   fs: VfsImageFilesystem,
   sourceDir: string,
 ): number {
-  return walkAndWrite(fs, sourceDir, WORDPRESS_CORE_GUEST_PATH, {
-    exclude: isExcludedWordPressCoreSourceEntry,
+  return installProductManifest(fs, "wordpress-source#core", {
+    "wordpress-source": { root: sourceDir },
   });
 }
 
@@ -73,10 +47,7 @@ export function materializeWordPressSqlitePlugin(
   fs: VfsImageFilesystem,
   sourceDir: string,
 ): number {
-  return walkAndWrite(
-    fs,
-    sourceDir,
-    WORDPRESS_SQLITE_PLUGIN_GUEST_PATH,
-    { exclude: (relativePath) => relativePath.endsWith(".db") },
-  );
+  return installProductManifest(fs, "wordpress-source#sqlite", {
+    "sqlite-source": { root: sourceDir },
+  });
 }

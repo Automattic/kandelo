@@ -1,0 +1,61 @@
+id = "JSC-MODULE-REFLECTION-GC-TABLES"
+kind = "bug"
+status = "confirmed"
+runtimes = ["webkit", "safari"]
+summary = "WebAssembly.Module.imports()/exports() throw a TypeError for a valid module that imports or exports a table of anyref or exnref"
+reports = "human-only"
+
+# The page judges itself: funcref and externref tables are the controls,
+# anyref and exnref tables the subjects. probe.js also runs alone in a
+# JavaScript shell (jsc, node, bun); see entry.md.
+[[repro]]
+kind = "browser-page"
+entry = "repro.html"
+targets = ["webkit"]
+self_judging = true
+attempts = 3
+min_reproduced = 3
+timeout_seconds = 60
+
+# Playwright 1.62.1 (webkit-2336), driven by an unmodified copy of
+# driver.mjs whose Playwright import resolved to that install.
+[[observed]]
+runtime = "webkit"
+version = "26.5"
+os = "macos"
+reproduced = true
+date = 2026-12-07
+source = "suite"
+released = false
+
+# Playwright 1.63.0 (webkit-2359), same arrangement, one attempt.
+[[observed]]
+runtime = "webkit"
+version = "26.6"
+os = "macos"
+reproduced = false
+date = 2026-12-07
+source = "suite"
+released = false
+
+# Playwright 1.65.2 (webkit-2388), this tree's driver.
+[[observed]]
+runtime = "webkit"
+version = "27.2"
+os = "macos"
+reproduced = false
+date = 2026-12-07
+source = "suite"
+released = false
+
+# Not a Safari page: probe.js in macOS 27.2.1's system jsc shell, which
+# loads the JavaScriptCore framework Safari 27.2 loads (both build
+# 22625.2.8.11.9). See entry.md.
+[[observed]]
+runtime = "safari"
+version = "27.2"
+os = "macos"
+reproduced = true
+date = 2026-12-07
+source = "manual"
+released = true

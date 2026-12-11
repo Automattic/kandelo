@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build Qt 6.10.2 QtCore, QtGui, QtWidgets, QtWaylandClient, QtConcurrent
+# Build Qt 6.12.0 QtCore, QtGui, QtWidgets, QtWaylandClient, QtConcurrent
 # and QtXml (static) for wasm32-posix-kernel.
 #
 # Qt 6.10 moved the Wayland client platform plugin out of qtwayland and
@@ -20,9 +20,9 @@
 # Qt through QT_HOST_PATH; CMake rejects a host/target version mismatch,
 # so the two versions move together.
 #
-# Three target adaptations, each for a stated reason:
+# Four target adaptations, each for a stated reason:
 #
-#   -D__linux__=1   qsystemdetection.h:134 has no wasm branch and errors
+#   -D__linux__=1   qsystemdetection.h:138 has no wasm branch and errors
 #                   out. CMAKE_SYSTEM_NAME only settles the build
 #                   system; the headers read preprocessor macros, and
 #                   this toolchain defines __unix__ but not __linux__.
@@ -34,11 +34,22 @@
 #                   futex syscall (qfutex_p.h:41), which this kernel is.
 #                   It also steers Qt off glibc-only paths — backtrace,
 #                   inotify syscall stubs, sched_getaffinity — toward
-#                   the portable ones. Two upstream sites forgot to
-#                   honour it; src/qmutex-honour-qt-linuxbase.patch
-#                   fixes those.
+#                   the portable ones. Three upstream sites forgot to
+#                   honour it: src/qmutex-honour-qt-linuxbase.patch
+#                   fixes the two in QMutex, and
+#                   src/qthread-name-honour-qt-linuxbase.patch restores
+#                   the thread-name guard Qt 6.12 dropped.
 #
 #   src/include     supplies the empty <linux/fs.h> QtCore includes.
+#
+#   -lkandelo-mprotect  QtCore's resource engine makes a remapped resource
+#                   writable with mprotect(PROT_READ|PROT_WRITE), and
+#                   libc.a has no mprotect(). The SDK's opt-in library
+#                   carries out such requests (it refuses only those that
+#                   remove read or write access, which QtCore never
+#                   makes). src/qtcore-link-kandelo-mprotect-on-wasm.patch
+#                   puts it in Qt6Core's link interface so consumers
+#                   link it through Qt6CoreTargets.cmake.
 #
 # OpenGL is off, so the Wayland client runs on wl_shm alone. Qt refuses
 # that through INPUT_opengl rather than FEATURE_opengl: gui/configure.cmake
@@ -144,9 +155,11 @@ if [ ! -d "$SRC_DIR" ]; then
         "${WASM_POSIX_DEP_SOURCE_DIR:-}" "$SOURCE_URL" "$SOURCE_SHA256" \
         "$KANDELO_PACKAGE_WORK_DIR"
     patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/qmutex-honour-qt-linuxbase.patch"
+    patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/qthread-name-honour-qt-linuxbase.patch"
     patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/forkfd-generic-on-wasm.patch"
     patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/wayland-fd-notifier-on-wasm.patch"
     patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/dbus-manager-on-thread-on-wasm.patch"
+    patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/src/qtcore-link-kandelo-mprotect-on-wasm.patch"
 fi
 
 rm -rf "$BUILD_DIR"

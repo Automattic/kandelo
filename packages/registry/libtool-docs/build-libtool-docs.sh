@@ -6,7 +6,7 @@
 # each script's --help. Those describe the maintainer's machine: libtool(1)
 # and libtoolize(1) end with the configuration the scripts were built for
 # (host x86_64-pc-linux-gnu, an ELF linker, the maintainer's Automake).
-# Kandelo's libtool is configured for wasm32-unknown-linux-musl, so this
+# Kandelo's libtool is configured for wasm32-unknown-kandelo, so this
 # recipe runs upstream's rule over Kandelo's scripts instead: each runs
 # inside Kandelo as the shell installs it, and help2man lays out what it
 # printed, with the names and options upstream's Makefile passes. The
@@ -37,7 +37,7 @@ for zip in \
     "${WASM_POSIX_DEP_AUTOCONF_DIR:?}/autoconf.zip" \
     "${WASM_POSIX_DEP_AUTOMAKE_DIR:?}/automake.zip" \
     "${WASM_POSIX_DEP_PERL_BROWSER_BUNDLE_DIR:?}/perl.zip"; do
-    unzip -q -n "$zip" -d "$TREE"
+    python3.14 "$REPO_ROOT/images/vfs/scripts/extract-deterministic-zip.py" --keep-existing "$zip" "$TREE"
 done
 SPEC="$WORK/help-capture.json"
 cat > "$SPEC" <<JSON

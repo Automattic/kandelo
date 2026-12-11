@@ -5,9 +5,15 @@ run, follow the [README quick start](README.md#quick-start).
 
 ## Development environment
 
-Use Git and Nix with flakes enabled on macOS or Linux (x86-64 or ARM64).
+Use Git and Nix with flakes enabled on macOS on Apple silicon
+(`aarch64-darwin`) or Linux on x86-64 or ARM64 (`x86_64-linux`,
+`aarch64-linux`). The flake has no Intel Mac (`x86_64-darwin`) system because
+the pinned nixpkgs-unstable no longer evaluates `x86_64-darwin`. On an Intel
+Mac, run Linux natively or in a VM and use the `x86_64-linux` shell; open the
+demo in a browser inside that Linux system, or forward port 5401 to the Mac's
+localhost (for example `ssh -L 5401:127.0.0.1:5401 <vm>`).
 `./run.sh setup` enters the repository's Nix development shell and provides
-the pinned Rust nightly, LLVM 21, Node.js 24, and package build tools.
+the pinned Rust nightly, LLVM 23, Node.js 24, and package build tools.
 Installing those tools separately does not replace Nix for this workflow.
 
 To work inside that environment, run from the repository root:
@@ -108,6 +114,9 @@ commands, promotion requirements, and the CI transition status.
 - Keep Node.js and browser behavior aligned. Document differences caused
   by real host limits.
 - Update the docs that describe changed behavior. State known gaps plainly.
+- Add a `changelog.d/` fragment for a user or contributor change, or explain
+  `Changelog: none <reason>` in the PR body. See the
+  [changelog workflow](docs/changelog.md) for categories and publication.
 - Use commit and PR titles such as `Docs: Shorten the README` or
   `Kernel: Preserve shared file offsets`. Explain the problem before the fix.
 
@@ -212,10 +221,39 @@ started with `scripts/agent-job` store logs and scratch under
 Playwright profiles and temporary storage use `.scratch/validation-scratch/`;
 its screenshots, traces, and reports use the suite's `test-results/`.
 Keep temporary checkouts and large experiments under `.scratch/` too.
-Conductor retains `.context/` on archive, so reserve it for notes,
-checkpoints, attachments, and selected evidence that should survive archival.
+A workspace manager may retain `.context/` on archive, so reserve it for
+notes, checkpoints, attachments, and selected evidence that should survive
+archival.
 
-Evidence stays available until you release it or remove its worktree:
+Before a handoff, run `python3 scripts/retained_context.py`. It checks a
+250 MiB total warning threshold, 100 MiB per file and 20,000 files, and
+reports the ten largest entries when exceeded. Warnings do not block work
+or archival; `--strict` explicitly makes them fail. The check is read-only
+and does not follow symlinks. Both the standalone check and `agent-job cleanup`
+accept `--max-mib`, `--max-file-mib` and `--max-files` threshold overrides.
+Compressed build trees are still disposable build data. Do not duplicate
+them into an external handoff just to make `.context/` smaller.
+
+For routine runs whose full success log and scratch are disposable, declare
+that when starting the job:
+
+```bash
+scripts/agent-job start --discard-on-success -- <command...>
+scripts/agent-job tidy --dry-run
+scripts/agent-job tidy
+```
+
+Each new job start automatically tidies earlier successful runs with that
+declaration in the same workspace. `tidy` can also run during a campaign;
+it does not close the worktree. Active runs, failed runs, unmarked runs and
+other workspaces are left alone. Exit status, command, bounded log tail and
+health summary stay in the registry. The existing lease, process and UUID
+checks must establish that every writer has exited before release.
+Do not use the flag for outputs needed by later jobs, required qualification
+evidence, or uncommitted source experiments. No arbitrary file truncation
+is performed. Browser-profile teardown keeps its existing lifecycle.
+
+Other evidence stays available until you release it or remove its worktree:
 
 ```bash
 scripts/agent-job release <job-id-or-playwright-run-uuid> --dry-run
@@ -229,6 +267,16 @@ while a registered run still has active writers. After a refusal, finish
 the run and retry, or use `scripts/agent-job reopen` to resume work. Cleanup
 never stops a process. An optional editor or worktree-removal hook can call
 the same command, but must honor its failure before removing the worktree.
+After releasing managed payloads, `cleanup` also checks the retained-context
+size and warns if remaining caller-owned data needs review. `--dry-run`
+checks the current files, including legacy payloads it has not removed.
+Read/ownership errors and active writers remain failures, even without
+`--strict`; advisory sizing never weakens the deletion safety checks.
+If your workspace manager runs a script when it archives a workspace, such
+as Conductor's Archive script, set it to `scripts/agent-job cleanup`
+(preserving any existing archive steps). Each teammate configures this in
+their own workspace manager; this repository cannot enforce a local app
+setting.
 
 The bulk payload is inside the worktree, so removing the directory also
 removes that payload even if no hook ran. A small machine-wide registry in
@@ -245,3 +293,23 @@ also create OS-managed staging files outside `TMPDIR`; these retain their
 existing guarded teardown and may need inspection after an interrupted run.
 See [Playwright storage](docs/agent-guidance/validation.md#playwright-storage-on-macos)
 for that boundary. Worktree cleanup does not sweep those shared directories.
+
+## Retire a finished worktree
+
+A worktree's build output (`target/`, `local-binaries/`, `.scratch/`) is
+typically several gigabytes and often tens, and nothing removes it unless a
+workspace manager does when the workspace is archived. Retire a worktree
+when its work ends: its PR merges or closes, or the work is dropped. Do it
+when you learn of the merge, not when the disk fills, and confirm with the
+person you work for first.
+
+Git does not protect uncommitted work on removal, so check first:
+`git status --short` (untracked files included), `git log @{u}..HEAD` for
+unpushed commits, changes inside submodules (Git needs `--force` to remove
+a worktree with initialized submodules), `.context/` notes and `.scratch/`
+contents, and worktrees nested inside it. Then release validation evidence
+with `scripts/agent-job cleanup` and run
+`git worktree remove --force <path>` and `git branch -D <branch>` from the
+main checkout. Pushed commits stay recoverable from GitHub's
+`refs/pull/<n>/head`. Before handing work back, list the worktrees you are
+keeping and why.

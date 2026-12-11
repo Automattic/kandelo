@@ -1,8 +1,12 @@
+import { linuxRunAssets } from "./linux-run-assets";
+import { BUILTIN_DISTROS } from "../../../../../host/src/linux/engine";
 import { waitForHttpPreview } from "../../../lib/init/http-preview-readiness";
 import { WebPreviewConnection } from "./web-preview-connection";
-import { BrowserComputerStore } from "../../../../../web-libs/kandelo-session/src/browser-computer-store";
+import { BrowserComputerStore, readBrowserComputerLocalImage } from "../../../../../web-libs/kandelo-session/src/browser-computer-store";
+import { sha256 } from "@noble/hashes/sha2.js";
+import { openReferenceFiles } from "./reference-files";
 import type { ComputerLibrarySnapshot, ComputerRetention, StoredComputer } from "../../../../../web-libs/kandelo-session/src/computer-library";
-import { DEFAULT_COMPUTER_RETENTION, filesystemProfileId, JOURNALED_OPFS_IMAGE_STORAGE_FORMAT } from "../../../../../web-libs/kandelo-session/src/computer-library";
+import { DEFAULT_COMPUTER_RETENTION, filesystemProfileId, isLocalVfsImage, JOURNALED_OPFS_IMAGE_STORAGE_FORMAT, LOCAL_VFS_IMAGE_REF } from "../../../../../web-libs/kandelo-session/src/computer-library";
 import { browserComputerIdForStorageName, browserComputerStorageName, browserPersistenceDirectory } from "../../../../../host/src/browser-computer-storage";
 import { observePreviewRequest } from "../panes/preview-progress";
 import { demoAssetFetchUrl } from "./configured-assets";
@@ -10,9 +14,16 @@ import { ensurePersistentProfileAssets } from "./persistent-profile-assets";
 import { runImageActivityCommand } from "./image-activity-command";
 import { createServiceControls } from "./service-controls";
 import { imageActivity, imageActivityPresentation } from "../../../../../web-libs/kandelo-session/src/image-activities";
+import { applyMachineTerminalBackend, constructMachineKernel } from "../../../../../web-libs/kandelo-session/src/machine-display";
+// The deployment's GPU executor (Rust GPU slice 6 ruling H5). A build that
+// cannot supply it fails, so a kgpu display machine's request is granted
+// whenever this app runs; the URL is the deployment's, never an image's.
+import gpuExecutorUrl from "@kandelo-gpu-executor32-wasm?url";
+import { isDiskImageFilename, stripDiskImageExtension } from "../../../../../web-libs/kandelo-session/src/disk-image-name";
 // Builds a LiveKernelHost over a real BrowserKernel for the Kandelo page.
 
 import { BrowserKernel } from "@host/browser-kernel-host";
+import type { TrustedMemoryGroupOptions } from "@host/grouped-session-runtime";
 import { isNoValidOverlayGenerationError } from "@host/vfs/overlay-generation-selection";
 import { setWebMcpSession, type WebMcpIdentity } from "../webmcp/runtime";
 import { detectRuntimeMemoryProfile } from "@host/runtime-memory-profile";
@@ -132,12 +143,25 @@ import {
   type PagesVfsProductEntry,
 } from "./pages-vfs-product-loader";
 import { readStreamedBody } from "../../../../../web-libs/kandelo-session/src/sized-download";
-import { stageRawVfsSourceImage, type StagedSourceImage } from "./opfs-source-image";
+import { MAX_STAGED_VFS_IMAGE_BYTES, stageRawVfsSourceImage, type StagedSourceImage } from "./opfs-source-image";
 import {
   deploymentScopeFromServiceWorkerUrl,
 } from "../../../../../web-libs/kandelo-session/src/deployment-scope";
 import { createCoiReloadSessionState } from "./coi-reload-session-state";
 import { DinitBootStatusTracker } from "./dinit-boot-status";
+import {
+  countUsage,
+  discardBeforeIsolationReload,
+  noteBootImage,
+  noteBootStage,
+  noteComputerCreated,
+  noteComputerOpened,
+  recordComputerDeleted,
+  recordComputerKept,
+  recordIsolationReload,
+  recordLibraryLoaded,
+  trackBoots,
+} from "../app/usage-events";
 
 import kernelWasmUrl from "@kernel-wasm?url";
 // @ts-expect-error Vite owns this virtual module (vite/dev-partial-image.ts).
@@ -168,8 +192,10 @@ const CANONICAL_PAGES_VFS_LOADER = CANONICAL_PAGES_VFS_PRODUCTS === null
  */
 export const PARTIAL_IMAGE = partialImageModule as {
   imageUrl: string;
+  legacyImageUrl: string;
   manifest: {
     image: string;
+    productId: string;
     sha256: string;
     packages: string[];
     activities: string[];
@@ -180,12 +206,12 @@ export const PARTIAL_IMAGE = partialImageModule as {
 
 
 const OPTIONAL_BINARY_URLS = {
-  ...import.meta.glob("../../../../../local-binaries/programs/wasm32/web-stack-vfs.vfs.zst", { query: "?url", import: "default" }),
-  ...import.meta.glob("../../../../../binaries/programs/wasm32/web-stack-vfs.vfs.zst", { query: "?url", import: "default" }),
-  ...import.meta.glob("../../../../../local-binaries/programs/wasm32/wordpress-family-vfs.vfs.zst", { query: "?url", import: "default" }),
-  ...import.meta.glob("../../../../../binaries/programs/wasm32/wordpress-family-vfs.vfs.zst", { query: "?url", import: "default" }),
-  ...import.meta.glob("../../../../../local-binaries/programs/wasm32/redis-vfs.vfs.zst", { query: "?url", import: "default" }),
-  ...import.meta.glob("../../../../../binaries/programs/wasm32/redis-vfs.vfs.zst", { query: "?url", import: "default" }),
+  ...import.meta.glob("../../../../../local-binaries/programs/wasm32/web-stack-vfs.kandelo-disk", { query: "?url", import: "default" }),
+  ...import.meta.glob("../../../../../binaries/programs/wasm32/web-stack-vfs.kandelo-disk", { query: "?url", import: "default" }),
+  ...import.meta.glob("../../../../../local-binaries/programs/wasm32/wordpress-family-vfs.kandelo-disk", { query: "?url", import: "default" }),
+  ...import.meta.glob("../../../../../binaries/programs/wasm32/wordpress-family-vfs.kandelo-disk", { query: "?url", import: "default" }),
+  ...import.meta.glob("../../../../../local-binaries/programs/wasm32/redis-vfs.kandelo-disk", { query: "?url", import: "default" }),
+  ...import.meta.glob("../../../../../binaries/programs/wasm32/redis-vfs.kandelo-disk", { query: "?url", import: "default" }),
 
   ...import.meta.glob(
     "../../../../../local-binaries/programs/wasm32/fbtest.wasm",
@@ -199,51 +225,51 @@ const OPTIONAL_BINARY_URLS = {
     import: "default",
   }),
   ...import.meta.glob(
-    "../../../../../local-binaries/programs/wasm32/nginx-vfs.vfs.zst",
+    "../../../../../local-binaries/programs/wasm32/nginx-vfs.kandelo-disk",
     {
       query: "?url",
       import: "default",
     },
   ),
   ...import.meta.glob(
-    "../../../../../binaries/programs/wasm32/nginx-vfs.vfs.zst",
+    "../../../../../binaries/programs/wasm32/nginx-vfs.kandelo-disk",
     {
       query: "?url",
       import: "default",
     },
   ),
   ...import.meta.glob(
-    "../../../../../local-binaries/programs/wasm32/nginx-php-vfs.vfs.zst",
+    "../../../../../local-binaries/programs/wasm32/nginx-php-vfs.kandelo-disk",
     {
       query: "?url",
       import: "default",
     },
   ),
   ...import.meta.glob(
-    "../../../../../binaries/programs/wasm32/nginx-php-vfs.vfs.zst",
+    "../../../../../binaries/programs/wasm32/nginx-php-vfs.kandelo-disk",
     {
       query: "?url",
       import: "default",
     },
   ),
   ...import.meta.glob(
-    "../../../../../local-binaries/programs/wasm32/nginx-python-vfs.vfs.zst",
+    "../../../../../local-binaries/programs/wasm32/nginx-python-vfs.kandelo-disk",
     {
       query: "?url",
       import: "default",
     },
   ),
   ...import.meta.glob(
-    "../../../../../binaries/programs/wasm32/nginx-python-vfs.vfs.zst",
+    "../../../../../binaries/programs/wasm32/nginx-python-vfs.kandelo-disk",
     {
       query: "?url",
       import: "default",
     },
   ),
-  ...import.meta.glob("../../../../../local-binaries/programs/wasm32/ruby-todo-vfs.vfs.zst", {
+  ...import.meta.glob("../../../../../local-binaries/programs/wasm32/ruby-todo-vfs.kandelo-disk", {
     query: "?url", import: "default",
   }),
-  ...import.meta.glob("../../../../../binaries/programs/wasm32/ruby-todo-vfs.vfs.zst", {
+  ...import.meta.glob("../../../../../binaries/programs/wasm32/ruby-todo-vfs.kandelo-disk", {
     query: "?url", import: "default",
   }),
 } as Record<string, () => Promise<string>>;
@@ -264,8 +290,9 @@ async function optionalBinaryUrl(
 }
 
 const HTTP_PORT = 8080;
-/** Longest a `kms-gl-scanout` boot waits for its display pane's size. The
- *  pane normally reports within a frame of the kernel attaching. */
+/** Longest a boot whose presentation shows the KMS pane waits for that
+ *  pane's size. The pane normally reports within a frame of the kernel
+ *  attaching. */
 const KMS_DISPLAY_SIZE_WAIT_MS = 5_000;
 const ROOT_UID = 0;
 const ROOT_GID = 0;
@@ -399,17 +426,17 @@ type VfsProductSource =
 
 const VFS_PRODUCTS: Record<GalleryProductId, VfsProductSource> = {
   "browser-web-stack": {
-    kind: "optional-binary", label: "web-stack-vfs.vfs.zst", productId: "browser-web-stack",
-    relPaths: ["../../../../../local-binaries/programs/wasm32/web-stack-vfs.vfs.zst", "../../../../../binaries/programs/wasm32/web-stack-vfs.vfs.zst"],
+    kind: "optional-binary", label: "web-stack-vfs.kandelo-disk", productId: "browser-web-stack",
+    relPaths: ["../../../../../local-binaries/programs/wasm32/web-stack-vfs.kandelo-disk", "../../../../../binaries/programs/wasm32/web-stack-vfs.kandelo-disk"],
   },
   "browser-wordpress-family": {
-    kind: "optional-binary", label: "wordpress-family-vfs.vfs.zst", productId: "browser-wordpress-family",
-    relPaths: ["../../../../../local-binaries/programs/wasm32/wordpress-family-vfs.vfs.zst", "../../../../../binaries/programs/wasm32/wordpress-family-vfs.vfs.zst"],
+    kind: "optional-binary", label: "wordpress-family-vfs.kandelo-disk", productId: "browser-wordpress-family",
+    relPaths: ["../../../../../local-binaries/programs/wasm32/wordpress-family-vfs.kandelo-disk", "../../../../../binaries/programs/wasm32/wordpress-family-vfs.kandelo-disk"],
   },
   "browser-main-shell": shellVfsUrl === null
     ? {
       kind: "optional-binary",
-      label: "shell.vfs.zst",
+      label: "shell.kandelo-disk",
       productId: "browser-main-shell",
       relPaths: CANONICAL_SHELL_REL_PATHS,
     }
@@ -419,34 +446,34 @@ const VFS_PRODUCTS: Record<GalleryProductId, VfsProductSource> = {
       url: shellVfsUrl,
     },
   "browser-redis": {
-    kind: "optional-binary", label: "redis-vfs.vfs.zst", productId: "browser-redis",
-    relPaths: ["../../../../../local-binaries/programs/wasm32/redis-vfs.vfs.zst", "../../../../../binaries/programs/wasm32/redis-vfs.vfs.zst"],
+    kind: "optional-binary", label: "redis-vfs.kandelo-disk", productId: "browser-redis",
+    relPaths: ["../../../../../local-binaries/programs/wasm32/redis-vfs.kandelo-disk", "../../../../../binaries/programs/wasm32/redis-vfs.kandelo-disk"],
   },
   "browser-nginx": {
     kind: "optional-binary",
-    label: "nginx-vfs.vfs.zst",
+    label: "nginx-vfs.kandelo-disk",
     productId: "browser-nginx",
     relPaths: [
-      "../../../../../local-binaries/programs/wasm32/nginx-vfs.vfs.zst",
-      "../../../../../binaries/programs/wasm32/nginx-vfs.vfs.zst",
+      "../../../../../local-binaries/programs/wasm32/nginx-vfs.kandelo-disk",
+      "../../../../../binaries/programs/wasm32/nginx-vfs.kandelo-disk",
     ],
   },
   "browser-nginx-php": {
     kind: "optional-binary",
-    label: "nginx-php-vfs.vfs.zst",
+    label: "nginx-php-vfs.kandelo-disk",
     productId: "browser-nginx-php",
     relPaths: [
-      "../../../../../local-binaries/programs/wasm32/nginx-php-vfs.vfs.zst",
-      "../../../../../binaries/programs/wasm32/nginx-php-vfs.vfs.zst",
+      "../../../../../local-binaries/programs/wasm32/nginx-php-vfs.kandelo-disk",
+      "../../../../../binaries/programs/wasm32/nginx-php-vfs.kandelo-disk",
     ],
   },
   "browser-nginx-python": {
     kind: "optional-binary",
-    label: "nginx-python-vfs.vfs.zst",
+    label: "nginx-python-vfs.kandelo-disk",
     productId: "browser-nginx-python",
     relPaths: [
-      "../../../../../local-binaries/programs/wasm32/nginx-python-vfs.vfs.zst",
-      "../../../../../binaries/programs/wasm32/nginx-python-vfs.vfs.zst",
+      "../../../../../local-binaries/programs/wasm32/nginx-python-vfs.kandelo-disk",
+      "../../../../../binaries/programs/wasm32/nginx-python-vfs.kandelo-disk",
     ],
   },
   "browser-wordpress": {
@@ -461,11 +488,11 @@ const VFS_PRODUCTS: Record<GalleryProductId, VfsProductSource> = {
   },
   "browser-ruby-todo": {
     kind: "optional-binary",
-    label: "ruby-todo-vfs.vfs.zst",
+    label: "ruby-todo-vfs.kandelo-disk",
     productId: "browser-ruby-todo",
     relPaths: [
-      "../../../../../local-binaries/programs/wasm32/ruby-todo-vfs.vfs.zst",
-      "../../../../../binaries/programs/wasm32/ruby-todo-vfs.vfs.zst",
+      "../../../../../local-binaries/programs/wasm32/ruby-todo-vfs.kandelo-disk",
+      "../../../../../binaries/programs/wasm32/ruby-todo-vfs.kandelo-disk",
     ],
   },
 };
@@ -545,6 +572,7 @@ interface LiveProfile {
   /** Resolved product id when the image is one this deployment ships. */
   productId: GalleryProductId | null;
   vfsUrl: string;
+  localImageComputerId?: string;
   vfsSource?: VfsProductSource;
   candidateEvidence?: InjectedProtectedCandidateVfsV1;
   candidateVfsPlacement?: ProtectedCandidatePagesVfsPlacement;
@@ -644,7 +672,6 @@ export interface CreateLiveHostOptions {
   computerId?: string | null;
   experimentalPersistenceName?: string | null;
   experimentalPersistenceMode?: "fixed" | "resizable";
-  experimentalPersistenceIntegrity?: FixedPersistenceImageHandle["integrityPolicy"];
   /** Prepare the image, then wait for explicit Join and open consent. */
   deferActivityLaunch?: boolean;
   /**
@@ -692,11 +719,6 @@ async function createLiveHostWithLease(
   let bootSeq = 0;
   const persistenceName = opts.experimentalPersistenceName ?? undefined;
   const persistenceMode = opts.experimentalPersistenceMode ?? "fixed";
-  if (opts.experimentalPersistenceIntegrity !== undefined && opts.experimentalPersistenceIntegrity !== "crc32c"
-    && opts.experimentalPersistenceIntegrity !== "sha256") throw new Error("persistent image checking must be crc32c or sha256");
-  if (opts.experimentalPersistenceIntegrity !== undefined && persistenceName === undefined) {
-    throw new Error("persistent image checking requires a computer name");
-  }
   if (persistenceName === undefined && persistenceMode !== "fixed") {
     throw new Error("resizable persistence requires a computer name");
   }
@@ -732,6 +754,7 @@ async function createLiveHostWithLease(
   if (opts.computerId && computerStore === null) throw new Error("Computer library is unavailable for this boot");
   if (computerStore !== null) await computerStore.cleanup(Date.now(), opts.computerId);
   let currentComputer = opts.computerId ? await computerStore!.read(opts.computerId) : null;
+  if (currentComputer !== null) noteComputerOpened(currentComputer);
   let librarySnapshot: ComputerLibrarySnapshot = { current: currentComputer, computers: [], issues: [], storageProtected: false };
   const libraryListeners = new Set<() => void>();
   let storageProtectionRequest: Promise<void> | null = null;
@@ -761,6 +784,7 @@ async function createLiveHostWithLease(
   if (computerStore !== null && currentComputer === null && !initialDescriptor.boot.inputs?.length
     && initialDescriptor.boot.parameters?.runScript === undefined) {
     currentComputer = await computerStore.create(initialDescriptor, DEFAULT_COMPUTER_RETENTION, opts.profile ?? null);
+    noteComputerCreated("page_load", currentComputer);
   }
   if (currentComputer !== null) window.history.replaceState(null, "", computerUrl(currentComputer.id));
   let host: LiveKernelHost;
@@ -787,7 +811,7 @@ async function createLiveHostWithLease(
       }
       if (computerStore !== null && !desc.boot.inputs?.length && desc.boot.parameters?.runScript === undefined) {
         if (currentComputer !== null && JSON.stringify(desc) === JSON.stringify(h.getBootDescriptor())) {
-          await startBoot(h, profileForDescriptor(currentComputer.descriptor, "none", currentComputer.profileId), currentComputer.descriptor);
+          await startBoot(h, profileForDescriptor(currentComputer.descriptor, "none", currentComputer.profileId, currentComputer.id), currentComputer.descriptor);
         } else {
           await createComputer(desc);
         }
@@ -799,6 +823,8 @@ async function createLiveHostWithLease(
       await startBoot(h, profileForDescriptor(desc, "none", null), desc, false, false, null);
     },
   });
+  // Before the first boot starts, so its status and progress are all observed.
+  trackBoots(host);
 
   async function refreshLibrary(): Promise<void> {
     if (computerStore === null) return;
@@ -811,7 +837,7 @@ async function createLiveHostWithLease(
   }
 
   async function storedImage(computer: StoredComputer): Promise<FixedPersistenceImageHandle | null> {
-    const profile = await bindVfsProduct(profileForDescriptor(computer.descriptor, "none", computer.profileId));
+    const profile = await bindVfsProduct(profileForDescriptor(computer.descriptor, "none", computer.profileId, computer.id));
     return loadFixedPersistenceImageHandle(browserComputerStorageName(computer.id), persistenceIdentity(profile, computer.descriptor, "resizable", filesystemProfileId(computer)));
   }
 
@@ -831,7 +857,7 @@ async function createLiveHostWithLease(
       computer = await computerStore!.read(computer.id);
       if (requireFilesystem && await storedImage(computer) === null) throw new Error("Saved filesystem is missing; cannot open this computer");
       computer = await updateBootProfile(computer, profileId);
-      const profile = profileForDescriptor(computer.descriptor, "none", computer.profileId);
+      const profile = profileForDescriptor(computer.descriptor, "none", computer.profileId, computer.id);
       transferred = true;
       await startBoot(host, profile, computer.descriptor, false, false, computer, lease);
     } finally {
@@ -845,6 +871,7 @@ async function createLiveHostWithLease(
   async function createComputer(descriptor: BootDescriptor, retention: ComputerRetention = DEFAULT_COMPUTER_RETENTION, title?: string): Promise<void> {
     if (computerStore === null) throw new Error("Computer library is unavailable");
     const computer = await computerStore.create(descriptor, retention, descriptor.id, title);
+    noteComputerCreated("library", computer);
     if (retention === "saved") requestStorageProtection();
     await activateComputer(computer, undefined, false);
   }
@@ -861,7 +888,34 @@ async function createLiveHostWithLease(
       subscribe: listener => { libraryListeners.add(listener); return () => { libraryListeners.delete(listener); }; },
       refresh: refreshLibrary,
       create: createComputer,
-      open: async (id, profileId) => { await activateComputer(await computerStore.read(id), profileId); },
+      importImage: async source => {
+        let descriptor: BootDescriptor;
+        let file: File | undefined;
+        if (typeof source === "string") {
+          let url: URL | undefined;
+          try { url = new URL(source.trim()); } catch {}
+          if (!url || (url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password) {
+            throw new Error("Enter a complete HTTP or HTTPS image URL without embedded credentials.");
+          }
+          descriptor = provisionalDescriptor(url.href);
+        } else {
+          file = source;
+          if (!isDiskImageFilename(file.name)) throw new Error("Choose a .kandelo-disk, .vfs, or .vfs.zst file");
+          if (file.size === 0) throw new Error("The disk image file is empty");
+          if (file.size > MAX_STAGED_VFS_IMAGE_BYTES) throw new Error("The disk image exceeds Kandelo’s size limit");
+          const title = stripDiskImageExtension(file.name).trim() || "Local disk image";
+          descriptor = { ...provisionalDescriptor(LOCAL_VFS_IMAGE_REF), title };
+        }
+        const title = descriptor.title.slice(0, 120).trim() || "Disk image";
+        const computer = await computerStore.create({ ...descriptor, title }, DEFAULT_COMPUTER_RETENTION, null, title, file);
+        noteComputerCreated("import", computer);
+        await activateComputer(computer, undefined, false);
+      },
+      open: async (id, profileId) => {
+        const computer = await computerStore.read(id);
+        noteComputerOpened(computer);
+        await activateComputer(computer, profileId);
+      },
       bootProfiles: async id => {
         const name = browserComputerStorageName(id);
         const lease = currentPersistenceLease?.computerName === name ? null : await acquireFixedPersistenceRuntimeLease(name);
@@ -884,18 +938,23 @@ async function createLiveHostWithLease(
         } finally { await lease?.(); }
       },
       keep: async id => {
+        const computer = await computerStore.read(id);
         await computerStore.update(id, { retention: "saved" });
+        recordComputerKept(computer, currentComputer);
         await refreshLibrary();
         requestStorageProtection();
       },
       rename: async (id, title) => { await computerStore.update(id, { title }); await refreshLibrary(); },
       remove: async id => {
         if (id === currentComputer?.id) throw new Error("Open another computer before deleting this one");
+        const computer = await computerStore.read(id);
         await computerStore.remove(id);
+        recordComputerDeleted(computer);
         await refreshLibrary();
       },
     };
     await refreshLibrary();
+    recordLibraryLoaded(librarySnapshot);
   }
 
   function requireServiceWorker(
@@ -906,11 +965,13 @@ async function createLiveHostWithLease(
       serviceWorkerReady = ensureServiceWorkerReady(SW_URL, SW_SCOPE)
         .then(async (controller): Promise<ServiceWorker> => {
           if (window.crossOriginIsolated) {
+            if (COI_RELOAD_SESSION_STATE.wasAttempted()) recordIsolationReload("recovered");
             COI_RELOAD_SESSION_STATE.clear();
             return controller;
           }
 
           if (COI_RELOAD_SESSION_STATE.wasAttempted()) {
+            recordIsolationReload("failed");
             COI_RELOAD_SESSION_STATE.clear();
             throw new Error(
               "Kandelo could not enable cross-origin isolation after the service worker became active. " +
@@ -919,6 +980,7 @@ async function createLiveHostWithLease(
           }
 
           COI_RELOAD_SESSION_STATE.markAttempted();
+          discardBeforeIsolationReload();
           tick?.(
             "service worker active; reloading to enable cross-origin isolation...",
           );
@@ -950,7 +1012,7 @@ async function createLiveHostWithLease(
   if (protectedProfile === undefined) {
     void startBoot(
       host,
-      profileForDescriptor(initialDescriptor, opts.fb, currentComputer === null ? opts.profile ?? null : currentComputer.profileId),
+      profileForDescriptor(initialDescriptor, opts.fb, currentComputer === null ? opts.profile ?? null : currentComputer.profileId, currentComputer?.id),
       initialDescriptor,
       opts.legacyScriptIgnored ?? false,
       opts.deferActivityLaunch ?? false,
@@ -1115,9 +1177,11 @@ async function createLiveHostWithLease(
         const boot = (preferred?: FixedPersistenceImageHandle) => bootProfile(
           h, profile, descriptor, bootStartedAt, () => seq === bootSeq,
           requireServiceWorker, legacyScriptIgnored,
-          persistenceName, persistenceMode, persistenceLease ?? undefined, preferred, opts.experimentalPersistenceIntegrity, deferActivityLaunch,
+          persistenceName, persistenceMode, persistenceLease ?? undefined, preferred, deferActivityLaunch,
           requireExistingFilesystem, managedComputerId === undefined ? undefined : () => computerStore!.markFilesystemInitialized(managedComputerId),
           computer === null ? undefined : filesystemProfileId(computer),
+          computer?.referenceImageIdentity,
+          managedComputerId === undefined ? undefined : async identity => { await computerStore!.update(managedComputerId, { referenceImageIdentity: identity }); },
         );
         let booted: Awaited<ReturnType<typeof boot>>;
         try {
@@ -1324,14 +1388,17 @@ function profileForDescriptor(
   desc: BootDescriptor,
   fb: FbDemo | undefined,
   queryProfileId: string | null,
+  computerId?: string,
 ): LiveProfile {
   const vfsUrl = vfsImageUrlFromDescriptor(desc) ?? "";
+  const localImage = isLocalVfsImage(desc);
+  if (localImage && computerId === undefined) throw new Error("A local disk image must be opened from a file on this device");
   // A descriptor applied in place carries its profile as its id. Ignore the
   // id when it is only the placeholder `descriptorForBootQuery` derived from
   // the image FILENAME — that is not a profile anybody asked for, and
   // treating it as one would fail a bare `?vfs=` boot that should have used
   // the image's declared default.
-  const descriptorProfileId = vfsUrl && desc.id === demoIdFromVfsImageUrl(vfsUrl)
+  const descriptorProfileId = localImage || vfsUrl && desc.id === demoIdFromVfsImageUrl(vfsUrl)
     ? null
     : nonEmptyId(desc.id);
   const requestedProfileId = queryProfileId ?? descriptorProfileId;
@@ -1349,6 +1416,7 @@ function profileForDescriptor(
     productId: null,
     maxVfsByteLength: CUSTOM_VFS_PROFILE_MAX_BYTES,
     vfsUrl,
+    localImageComputerId: localImage ? computerId : undefined,
     descriptor: desc,
     framebufferTest: fb === "test",
   };
@@ -1364,7 +1432,7 @@ function profileForDescriptor(
  * more — that asymmetry is what this work removes.
  */
 async function bindVfsProduct(profile: LiveProfile): Promise<LiveProfile> {
-  if (profile.candidateEvidence !== undefined) return profile;
+  if (profile.candidateEvidence !== undefined || profile.localImageComputerId !== undefined) return profile;
   // A descriptor that names no image (an older pasted link that carried only
   // a script) gets the same image a bare page load gets: the roster's first
   // entry. That is the app choosing a DEFAULT MACHINE, which it is allowed to
@@ -1507,7 +1575,9 @@ function reportInitError(
   webPaneLabel: string | null,
   message: string,
   tick: (msg: string) => void,
+  stage: "init" | "startup_script" = "init",
 ): void {
+  noteBootStage(stage);
   tick(message);
   if (webPaneLabel !== null) {
     host.setWebPreview({
@@ -1593,11 +1663,12 @@ async function bootProfile(
   experimentalPersistenceMode: "fixed" | "resizable" = "fixed",
   experimentalPersistenceLease?: Awaited<ReturnType<typeof acquireFixedPersistenceRuntimeLease>>,
   preferredPersistenceImage?: FixedPersistenceImageHandle,
-  experimentalPersistenceIntegrity: FixedPersistenceImageHandle["integrityPolicy"] = "crc32c",
   deferActivityLaunch = false,
   requireExistingFilesystem = false,
   markFilesystemInitialized?: () => Promise<void>,
   storageProfileId?: string | null,
+  referenceImageIdentity?: string,
+  recordReferenceIdentity?: (identity: string) => Promise<void>,
 ): Promise<{
   kernel: BrowserKernel;
   persistenceIdentity: string | null;
@@ -1715,6 +1786,11 @@ async function bootProfile(
   // and the host's capacity policy depends on the same answer.
   profile = await bindVfsProduct(profile);
   assertCurrent();
+  noteBootImage(profile.productId, profile.vfsUrl);
+
+  // The embedder enables a backend, independently of image/product names.
+  // Allocation remains lazy; ordinary launches keep ordinary execution.
+  const experimentalMemoryGroup: TrustedMemoryGroupOptions = { maximumPages: 8192 };
 
   const persistence = experimentalPersistenceName === undefined
     ? null
@@ -1748,7 +1824,7 @@ async function bootProfile(
       ...(report.error === undefined ? {} : { error: report.error }),
     });
     const operation = report.operation ?? "download";
-    const label = `${operation === "mount" ? "Opening" : "Downloading"} ${vfsImageLabel}`;
+    const label = `${operation === "mount" ? "Opening" : operation === "import" ? "Importing" : "Downloading"} ${vfsImageLabel}`;
     host.pushDmesg({ t: bootElapsedMs(bootStartedAt), facility: "image", level: report.status === "error" ? "err" : "info",
       msg: `${label}: ${report.error ?? (operation === "mount" ? `filesystem metadata and journal recovery (${report.status})` : `${report.loadedBytes}${report.totalBytes === undefined ? "" : ` / ${report.totalBytes}`} bytes (${report.status})`)}`,
       progress: { id: `${imageProgressId}/${operation}`, label, completed: report.loadedBytes, total: report.totalBytes, unit: "bytes", status: report.status } });
@@ -1774,6 +1850,13 @@ async function bootProfile(
         lazyAssets: restoredHandle.lazyAssets,
       } as LoadedVfsImage),
   ]);
+  if (restoredHandle === null) {
+    try {
+      referenceImageIdentity = referenceIdentity(loadedVfs);
+      await recordReferenceIdentity?.(referenceImageIdentity);
+    }
+    catch (error) { await loadedVfs.positionedSource?.remove(); throw error; }
+  }
   try {
     assertCurrent();
   } catch (error) {
@@ -1786,6 +1869,8 @@ async function bootProfile(
         ?? loadedVfs.positionedSource?.integrity.length ?? loadedVfs.imageBytes.byteLength
     )}`,
   );
+  const lazyUrlBase = restoredHandle?.composition.lazyUrlBase
+    ?? imageSourceDirectory(loadedVfs.imageUrl ?? profile.vfsUrl);
   // Compose the boot image in a DISPOSABLE worker, never on this thread.
   // Composition instantiates the image-writer module (KandeloImageFs), whose
   // Wasm memory grows with the staged tree; on WebKit only Worker.terminate()
@@ -1815,7 +1900,7 @@ async function bootProfile(
               name: persistence.name,
               identity: persistence.identity,
               lazyAssets: loadedVfs.lazyAssets,
-              integrityPolicy: experimentalPersistenceIntegrity,
+              lazyUrlBase,
             },
           }
           : {}),
@@ -1883,7 +1968,6 @@ async function bootProfile(
   // once here: `init` is the single block that says what a machine runs.
   const machineShellCommand = deferActivityLaunch ? null : shellCommandForMachine(machine.init);
 
-  host.setKmsDisplayMode("webgl2-scanout");
   const initLaunch = deferActivityLaunch || machine.init === null
     ? null
     : profile.candidateEvidence === undefined
@@ -1935,9 +2019,32 @@ async function bootProfile(
     );
   };
   let kernel: BrowserKernel | null = null;
+  // The session's end of the machine's display channel; owned here until
+  // the host takes it with the kernel.
+  let displayPort: MessagePort | null = null;
+  let displayPortAttached = false;
+  let filesystemUpgradeMessage: string | undefined;
   try {
-    kernel = new BrowserKernel({
+    const linuxAssets = linuxRunAssets(location);
+    // Every machine is a kgpu display machine. A `kms` profile needs this
+    // deployment to serve the executor and enable a memory group (ruling
+    // H3); otherwise the boot fails here, before any kernel exists.
+    const machineKernel = constructMachineKernel(machine.runtime, {
+      gpuExecutorUrl,
+      memoryGroup: experimentalMemoryGroup !== undefined,
+    }, (display) => new BrowserKernel({
+      linux: linuxAssets && {
+        requireGuestPackage: true,
+        webSdkUrl: new URL("web.mjs", linuxAssets).href,
+        distros: BUILTIN_DISTROS.map((distro) => ({
+          ...distro,
+          image: new URL(distro.name + ".erofs", linuxAssets).href,
+        })),
+      },
       kernelOwnedFs: true,
+      experimentalMemoryGroup,
+      ...display,
+      ...specGpuTestHooks(),
       // Keep the host on the same memory profile as the app-side sizing
       // above (BrowserKernel auto-detects when this is undefined).
       memoryProfile: memoryProfileOverride(),
@@ -1965,15 +2072,25 @@ async function bootProfile(
       onStderr: (data) => recordProcessOutput(data, "stderr"),
       onHostDiagnostic: (diagnostic) => {
         if (!isCurrent()) return;
+        const upgrading = diagnostic.source === "Filesystem upgrade";
+        if (upgrading) {
+          filesystemUpgradeMessage = diagnostic.message;
+          tick(diagnostic.message);
+        }
         host.pushDmesg({
           t: bootElapsedMs(bootStartedAt),
-          level: "warn",
+          level: upgrading ? "info" : "warn",
           facility: "kernel",
           msg: diagnostic.message,
         });
       },
       onProcessEvent: (event) => {
         if (isCurrent()) host.emitProcessEvent(event);
+      },
+      // The kgpu device's state as the kernel decided it (Rust GPU slice
+      // 6 ruling H9), for the KMS pane's notice and Restart control.
+      onGpuDeviceState: (state) => {
+        if (isCurrent()) host.setGpuDeviceState(state);
       },
       onHttpBridgePendingRequests: (count) => {
         if (isCurrent()) host.setWebPreviewPendingRequests(count);
@@ -1987,17 +2104,27 @@ async function bootProfile(
           },
         );
       },
-    });
+    }));
+    kernel = machineKernel.kernel;
+    displayPort = machineKernel.displayPort;
+    tick(gpuExecutorUrl
+      ? "kgpu display machine: the GPU worker draws the display"
+      : "kgpu display machine without a GPU executor: KMS flips on timer vblanks, GL answers ENODEV");
     // Typed against the host's own init contract, so an option the host does
     // not accept (the lazy-asset directory above) is a type error, never a field the
     // host silently drops.
     if (opfsImage !== undefined && opfsImage !== null && persistence !== null) {
+      // The Library owns first boot. Keep a failed initialization eligible for
+      // retry, and let initialized computers reopen their saved generation.
+      const initializeKifsV3 = markFilesystemInitialized !== undefined
+        && !requireExistingFilesystem && !opfsImage.journalInitialized;
       try {
         try {
           await kernel.initFromOpfsImage({
             kernelWasm: kernelBytes,
             vfsImageFile: opfsImage.file,
             persistentImageBinding: opfsImage.persistentImageBinding,
+            lazyUrlBase,
             lazyAssetDirectory,
             ...(experimentalPersistenceMode === "resizable"
               ? { experimentalResizablePersistenceName: opfsImage.journalName }
@@ -2005,6 +2132,7 @@ async function bootProfile(
             persistentComputerName: experimentalPersistenceName,
             persistenceComputerLease: experimentalPersistenceLease,
             requireExistingRootfsPersistence: opfsImage.journalInitialized,
+            ...(initializeKifsV3 ? { kifsUpgradeProfile: "development", journalEnabled: true } : {}),
           });
         } catch (error) {
           if (isNoValidOverlayGenerationError(error) &&
@@ -2015,6 +2143,10 @@ async function bootProfile(
             if (previous !== null) throw new RetryPreviousPersistenceGeneration(previous);
           }
           throw error;
+        }
+        if (initializeKifsV3 && (kernel.getRootfsFormatVersion() !== 3 || !kernel.getRootfsJournalEnabled())) {
+          const reason = filesystemUpgradeMessage === undefined ? "" : ` ${filesystemUpgradeMessage}`;
+          throw new Error(`Could not initialize the new computer as journaled KIFS v3.${reason}`);
         }
         await assertPersistentImageBootMetadata(kernel, opfsImage.composition);
         if (profileId !== opfsImage.composition.profileId) {
@@ -2050,6 +2182,7 @@ async function bootProfile(
         ? {
           kernelWasm: kernelBytes,
           vfsImage: vfsImageBytes,
+          lazyUrlBase,
           lazyAssetDirectory,
           ...(experimentalPersistenceName === undefined
             ? {}
@@ -2078,11 +2211,53 @@ async function bootProfile(
     composed.bootInputFiles = undefined;
     await markFilesystemInitialized?.();
     assertCurrent();
-    host.attachKernel(kernel);
+    host.attachKernel(kernel, displayPort === null ? {} : { displayPort });
+    displayPortAttached = true;
+    const referenceIdentityAtBoot = referenceImageIdentity;
+    const referenceUnavailable = referenceIdentityAtBoot === undefined
+      ? "The original reference image is not known for this computer. You can still export All files."
+      : undefined;
+    host.referenceFiles = {
+      unavailableReason: referenceUnavailable,
+      open: async signal => {
+        if (referenceUnavailable) throw new Error(referenceUnavailable);
+        signal.throwIfAborted();
+        assertCurrent();
+        const reference = await loadVfsImage(profile, () => {}, persistence?.name);
+        let readerOwnsSource = false;
+        try {
+          signal.throwIfAborted();
+          assertCurrent();
+          if (referenceIdentity(reference) !== referenceIdentityAtBoot) throw new Error("The reference image has changed or is unavailable. Choose All files to export without comparison.");
+          readerOwnsSource = true;
+          return await openReferenceFiles(
+            () => new BrowserKernel({ kernelOwnedFs: true, memoryProfile: memoryProfileOverride(), corsProxy: BROWSER_CORS_PROXY, maxWorkers: 1 }),
+            async reader => {
+              const source = reference.positionedSource;
+              // Retain the URL policy rather than the initial boot image's bytes.
+              const referenceLazyAssetDirectory = reference.lazyAssets ? imageOwnedLazyAssetDirectory(reference.lazyAssets) : lazyAssetDirectory;
+              const referenceLazyUrlBase = imageSourceDirectory(reference.imageUrl ?? profile.vfsUrl);
+              if (source) await reader.initFromOpfsImage({ kernelWasm: kernelBytes, vfsImageFile: source.file, integrity: source.integrity,
+                lazyAssetDirectory: referenceLazyAssetDirectory, lazyUrlBase: referenceLazyUrlBase });
+              else await reader.initFromImage({ kernelWasm: kernelBytes, vfsImage: new Uint8Array(reference.imageBytes),
+                lazyAssetDirectory: referenceLazyAssetDirectory, lazyUrlBase: referenceLazyUrlBase });
+            },
+            signal, assertCurrent, async () => { await reference.positionedSource?.remove(); },
+          );
+        } catch (error) {
+          // openReferenceFiles owns a started reader's source until proven
+          // retirement. A pre-initialization refusal has no worker to retire.
+          if (!readerOwnsSource) await reference.positionedSource?.remove();
+          throw error;
+        }
+      },
+    };
     host.services = createServiceControls(host, agentIdentity(), assertCurrent);
     const storageId = persistence === null ? null : browserComputerIdForStorageName(persistence.name);
+    const version = kernel.getRootfsFormatVersion();
     host.setFilesystemConfiguration(opfsImage && persistence ? {
       storage: "opfs",
+      version,
       computerId: storageId ?? undefined,
       format: JOURNALED_OPFS_IMAGE_STORAGE_FORMAT,
       directory: storageId === null ? "kandelo-persistent-overlay" : `kandelo/computers/${storageId}/filesystem`,
@@ -2090,9 +2265,9 @@ async function bootProfile(
       baseFile: opfsImage.file.name,
       baseGeneration: opfsImage.generation,
       baseBytes: opfsImage.length,
-      verification: opfsImage.integrityPolicy,
+      verification: "crc32c",
       journalNamespace: opfsImage.journalName,
-    } : { storage: "memory" });
+    } : { storage: "memory", version });
     host.imageActivities = {
       list: async () => {
         assertCurrent();
@@ -2132,6 +2307,12 @@ async function bootProfile(
       } });
     setWebMcpSession(host, agentIdentity());
     const terminalPolicy = experimentalTerminalSessionPolicy(terminalSession);
+    // Terminals run grouped on a memory-group desktop. On a kgpu display
+    // machine every terminal is ordinary, and the machine's command starts
+    // grouped in its own right below (`applyMachineTerminalBackend`).
+    if (!deferActivityLaunch) {
+      applyMachineTerminalBackend(terminalPolicy, machine.runtime, experimentalMemoryGroup !== undefined);
+    }
     const runScriptId = requestedDescriptor.boot.parameters?.runScript;
     const scriptInput = typeof runScriptId === "string"
       ? bootInputManifest?.inputs.find((entry) => entry.id === runScriptId)
@@ -2241,10 +2422,9 @@ async function bootProfile(
     // Only when the pane is part of this machine's presentation: the KMS
     // demo surface mounts from runningPrimary, so without "kms" there no
     // pane will ever report.
-    if (
-      machine.runtime.features.includes("kms-gl-scanout")
-      && presentation.runningPrimary.includes("kms")
-    ) {
+    // The GPU worker draws at the pane's size (ruling H3), and the
+    // program's first mode should be the pane's.
+    if (presentation.runningPrimary.includes("kms")) {
       const size = await host.whenKmsDisplaySized(KMS_PRIMARY_CRTC, KMS_DISPLAY_SIZE_WAIT_MS);
       assertCurrent();
       tick(
@@ -2362,6 +2542,7 @@ async function bootProfile(
             `boot-link script failed: boot.parameters.runScript names an ` +
               `unmaterialized input: ${JSON.stringify(runScriptId)}`,
             tick,
+            "startup_script",
           );
         }
       } else {
@@ -2384,8 +2565,17 @@ async function bootProfile(
     } else if (machineShellCommand !== null) {
       const autoCommand = machineShellCommand;
       tick(`running ${autoCommand}...`);
-      void host.runShellCommand(autoCommand).then(
-        () => tick(`${autoCommand} exited`),
+      // A `kms` machine's command is the machine terminal's grouped
+      // program, not a child of its (ordinary) shell.
+      const started = machine.runtime.features.includes("kms")
+        ? host.startMachineProgram(autoCommand, { executionBackend: "memory-group", untilExit: true })
+        : host.runShellCommand(autoCommand);
+      void started.then(
+        // A display machine's program replaced the terminal's shell, so the
+        // kernel's exit status is the only report of how it ended.
+        (status: number | void) => tick(typeof status === "number"
+          ? `${autoCommand} exited with status ${status}`
+          : `${autoCommand} exited`),
         (err) => {
           const message = err instanceof Error ? err.message : String(err);
           // A machine whose configured command never returns (an editor, an
@@ -2411,6 +2601,8 @@ async function bootProfile(
     };
   } catch (err) {
     webReadiness.controller.abort(new BootSuperseded());
+    // Before the host took it, the display port is this boot's to close.
+    if (!displayPortAttached) displayPort?.close();
     if (kernel) {
       if (isCurrent()) setWebMcpSession(host, null);
       await kernel.destroy().catch(() => {});
@@ -2423,6 +2615,37 @@ async function bootProfile(
     }
     throw err;
   }
+}
+
+/**
+ * Browser specs only: the kgpu GPU worker hooks a spec installs before the
+ * page loads (`globalThis.__kandeloSpecGpuTestHooks`), for a kgpu display
+ * machine's kernel (`BrowserKernelOptions.gpuTestHooks`). WHY: a desktop's
+ * recovery from a GPU reset (Rust GPU slice 7 J5,
+ * `desktop_recovers_after_gpu_reset`) can only be shown on a real loss;
+ * `loseContextAfter` makes the first GPU worker lose its own WebGL context
+ * through `WEBGL_lose_context`, so the worker fails and KgpuHost and the
+ * kernel take the ordinary reset and restart path. Nothing is simulated.
+ * Off in normal use: only a development build reads it (a production build
+ * drops this code), and nothing but a spec's init script sets it.
+ */
+function specGpuTestHooks(): { gpuTestHooks: { loseContextAfter?: number; capture?: string } } | Record<string, never> {
+  if (!import.meta.env.DEV) return {};
+  const hooks = (globalThis as { __kandeloSpecGpuTestHooks?: { loseContextAfter?: unknown; capture?: unknown } })
+    .__kandeloSpecGpuTestHooks;
+  if (hooks === undefined) return {};
+  const after = hooks.loseContextAfter;
+  if (after !== undefined && (typeof after !== "number" || !Number.isSafeInteger(after) || after < 1)) {
+    throw new Error("__kandeloSpecGpuTestHooks.loseContextAfter must be a positive integer");
+  }
+  // A regression replay's recording (slice 7 J8,
+  // scripts/record-kgpu-replays.sh): the GPU worker captures what its
+  // executor consumes to this BroadcastChannel.
+  const capture = hooks.capture;
+  if (capture !== undefined && (typeof capture !== "string" || !/^[\w.-]{1,64}$/.test(capture))) {
+    throw new Error("__kandeloSpecGpuTestHooks.capture must be a channel name");
+  }
+  return { gpuTestHooks: { ...(after === undefined ? {} : { loseContextAfter: after }), ...(capture === undefined ? {} : { capture }) } };
 }
 
 /**
@@ -2515,6 +2738,7 @@ function attachDeclaredInputSource(
             // The log names lengths and outcomes, never the pasted text.
             offer: async (text: string) => {
               const result = await kernel.offerClipboardText(text);
+              countUsage("clipboard.paste", { result: result.ok ? "ok" : result.reason });
               tick(
                 `clipboard: paste of ${text.length} characters `
                   + (result.ok
@@ -2535,7 +2759,10 @@ function attachDeclaredInputSource(
             onCopyGesture: () => {
               const copied = startHostClipboardCopyOut(() => kernel.waitForGuestClipboardText());
               copied.then(
-                (text) => tick(`clipboard: copied ${text.length} characters to the host`),
+                (text) => {
+                  countUsage("clipboard.copy");
+                  tick(`clipboard: copied ${text.length} characters to the host`);
+                },
                 (error: unknown) => tick(
                   `clipboard: copy chord copied nothing to the host (${
                     error instanceof CopyOutFailure ? error.reason : String(error)})`,
@@ -2578,8 +2805,25 @@ function withFocusedKeyboard(
 
 interface LoadedVfsImage {
   imageBytes: ArrayBuffer;
+  imageUrl?: string;
   lazyAssets?: ImageOwnedRuntimeLazyAssets;
   positionedSource?: StagedSourceImage;
+}
+
+function imageSourceDirectory(source: string | undefined): string | undefined {
+  if (!source) return undefined;
+  const url = new URL(source, location.href);
+  return url.protocol === "https:" || url.protocol === "http:" ? new URL(".", url).href : undefined;
+}
+
+function referenceIdentity(image: LoadedVfsImage): string {
+  if (image.positionedSource) {
+    const digest = image.positionedSource.integrity.imageSha256;
+    if (!digest) throw new Error("The reference image lacks a whole-image identity");
+    return `vfs-sha256:${digest}`;
+  }
+  const digest = Array.from(sha256(new Uint8Array(image.imageBytes)), byte => byte.toString(16).padStart(2, "0")).join("");
+  return `download-sha256:${digest}`;
 }
 
 /**
@@ -2591,7 +2835,7 @@ type VfsImageProgressReport = (report: {
   totalBytes?: number;
   status: "loading" | "complete" | "error";
   error?: string;
-  operation?: "download" | "mount";
+  operation?: "download" | "import" | "mount";
   decompression?: ImageDecompressionProgress;
 }) => void;
 
@@ -2631,6 +2875,7 @@ async function loadVfsImage(
         const activation = await CANONICAL_PAGES_VFS_LOADER.activatePositioned(productId, stagingDirectory);
         return {
           imageBytes: new ArrayBuffer(0),
+          imageUrl: activation.imageUrl,
           positionedSource: activation.source,
           lazyAssets: activation.lazyAssets === undefined
             ? undefined
@@ -2640,6 +2885,7 @@ async function loadVfsImage(
       const activation = await CANONICAL_PAGES_VFS_LOADER.activate(productId);
       return {
         imageBytes: activation.imageBytes.slice(0),
+        imageUrl: activation.imageUrl,
         lazyAssets:
           activation.lazyAssets === undefined
             ? undefined
@@ -2649,19 +2895,30 @@ async function loadVfsImage(
       off();
     }
   }
-  const vfsUrl = await resolveProfileVfsUrl(profile);
+  const localImageId = profile.localImageComputerId;
+  const operation = localImageId === undefined ? "download" : "import";
   const label = imageLabel(profile);
   try {
     const stagingDirectory = persistentInstall
       ? await browserPersistenceDirectory(persistentInstall)
       : undefined;
-    const response = await fetch(vfsUrl).then(failOn(label));
+    let response: Response;
+    let imageUrl: string | undefined;
+    if (localImageId !== undefined) {
+      if (!persistentInstall) throw new Error("A local disk image requires a browser computer");
+      const file = await readBrowserComputerLocalImage(localImageId);
+      response = new Response(file, { headers: { "Content-Length": String(file.size) } });
+    } else {
+      const vfsUrl = await resolveProfileVfsUrl(profile);
+      response = await fetch(vfsUrl).then(failOn(label));
+      imageUrl = response.url || vfsUrl;
+    }
     if (persistentInstall) {
       let loadedBytes = 0;
       let totalBytes: number | undefined;
       let decompression: ImageDecompressionProgress | undefined;
       const publish = (status: "loading" | "complete") => reportProgress({
-        loadedBytes, totalBytes, decompression, status, operation: "download",
+        loadedBytes, totalBytes, decompression, status, operation,
       });
       const source = await stageRawVfsSourceImage(response, (loaded, total) => {
         loadedBytes = loaded;
@@ -2672,7 +2929,7 @@ async function loadVfsImage(
         publish("loading");
       });
       publish("complete");
-      return { imageBytes: new ArrayBuffer(0), positionedSource: source };
+      return { imageBytes: new ArrayBuffer(0), positionedSource: source, imageUrl };
     }
     const bytes = await readStreamedBody(
       response,
@@ -2685,11 +2942,12 @@ async function loadVfsImage(
       totalBytes: bytes.byteLength,
       status: "complete",
     });
-    return { imageBytes: bytes.buffer as ArrayBuffer };
+    return { imageBytes: bytes.buffer as ArrayBuffer, imageUrl };
   } catch (error) {
     reportProgress({
       loadedBytes: 0,
       status: "error",
+      operation,
       error: error instanceof Error ? error.message : String(error),
     });
     throw error;
@@ -2706,9 +2964,10 @@ async function resolveProfileVfsUrl(profile: LiveProfile): Promise<string> {
  *  the machine is not known until the image has been read. */
 function imageLabel(profile: LiveProfile): string {
   if (profile.productId !== null) return `${profile.productId} image`;
-  return profile.vfsUrl
-    ? `${demoIdFromVfsImageUrl(profile.vfsUrl)}.vfs.zst`
-    : "VFS image";
+  if (profile.localImageComputerId !== undefined) return profile.descriptor.title;
+  if (!profile.vfsUrl) return "Disk image";
+  const name = new URL(profile.vfsUrl, location.href).pathname.split("/").pop();
+  return name || "Disk image";
 }
 
 
@@ -2956,10 +3215,11 @@ function partialImageUrl(): string | null {
 
 /** Whether `vfsUrl` names this worktree's partial image. */
 function isPartialImageUrl(vfsUrl: string | null | undefined): boolean {
-  const partial = partialImageUrl();
-  if (partial === null || !vfsUrl) return false;
+  if (PARTIAL_IMAGE === null || !vfsUrl) return false;
   try {
-    return withoutUrlHash(vfsUrl) === partial;
+    const requested = withoutUrlHash(vfsUrl);
+    return requested === partialImageUrl() ||
+      requested === new URL(PARTIAL_IMAGE.legacyImageUrl, location.href).href;
   } catch {
     return false;
   }

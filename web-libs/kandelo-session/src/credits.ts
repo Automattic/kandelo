@@ -1,9 +1,7 @@
-// Credits for the open source projects that have helped Kandelo.
+// Acknowledgments and distribution notices for Kandelo's dependencies.
 //
-// One list feeds both the docs site's Credits page
-// (docs-site/reference/credits.md) and the browser app's Credits dialog, so
-// the two cannot drift apart. Licenses for third-party code kept in the
-// repository are tracked in LICENSE, not here.
+// The docs site's Credits page and the browser app's Credits dialog share
+// these entries. LICENSE tracks licenses for code kept in the repository.
 //
 // Array order is display order, with the projects that mattered most to
 // Kandelo first in each section.
@@ -13,7 +11,7 @@ export interface CreditEntry {
   url: string;
   /** The people or project behind it. Omitted when the name says it. */
   by?: string;
-  /** What it is and what Kandelo uses it for, in plain words. */
+  /** The project's contribution or the text of its distribution notice. */
   use: string;
 }
 
@@ -120,3 +118,37 @@ export const CREDITS: readonly CreditSection[] = [
     ],
   },
 ];
+
+/** Notices required when distributing the listed components. */
+export const THIRD_PARTY_LICENSE_NOTICES: CreditSection = {
+  title: "Third-party license notices",
+  entries: [
+    {
+      name: "libjpeg-turbo",
+      url: "https://github.com/libjpeg-turbo/libjpeg-turbo/blob/3.2.1/LICENSE.md",
+      use: "This software is based in part on the work of the Independent JPEG Group.",
+    },
+  ],
+};
+
+/** Shown for computers built with the optional linux-run package. */
+export const LINUX_RUN_CREDITS: CreditSection = {
+  title: "Optional Linux support",
+  entries: [
+    {
+      name: "Unkernel",
+      url: "https://github.com/pithings/unkernel",
+      use: "Runs the Linux kernel in WebAssembly for the linux-run package.",
+    },
+    {
+      name: "Alpine Linux",
+      url: "https://www.alpinelinux.org/",
+      use: "Provides the default Linux userspace.",
+    },
+    {
+      name: "Debian",
+      url: "https://www.debian.org/",
+      use: "Provides an additional Linux userspace.",
+    },
+  ],
+};

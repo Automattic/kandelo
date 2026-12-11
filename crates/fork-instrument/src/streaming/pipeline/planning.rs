@@ -6,6 +6,7 @@ use anyhow::Context;
 use wasm_encoder::{EntityType, reencode::RoundtripReencoder};
 
 // NativeRuntime's seven public controls occupy the first helper ordinals.
+// Guest-local continuations append their own runtime helpers after them.
 const CONTROLS: u32 = 7;
 
 pub(super) fn plan<'a>(
@@ -19,6 +20,22 @@ pub(super) fn plan<'a>(
     let gc_plan =
         NativeGcPlan::discover(scan, &source_types, &mut RoundtripReencoder, limits.gc_plan)?;
     let mut inputs = RuntimeInputs::default();
+    let combined_source = options.combined.clone();
+    if let Some(source) = &combined_source {
+        // Slot zero means "no saved frame"; activation ordinals start at 1.
+        let resume_slots = u32::try_from(reaching.activations.len())?
+            .checked_add(1)
+            .context("local continuation resume table overflow")?;
+        inputs.combined = Some(super::super::combined::CombinedInputs {
+            source: source.clone(),
+            resume_slots,
+        });
+    }
+    let controls = if combined_source.is_some() {
+        super::super::combined::HELPERS
+    } else {
+        CONTROLS
+    };
     if let Some(memory) = options.staging_memory {
         ensure!(
             scan.types.as_ref().memory_count() == 0,
@@ -31,7 +48,7 @@ pub(super) fn plan<'a>(
             ty: EntityType::Memory(memory),
         });
     }
-    let loader_plan = LegacyLoaderPlan::reserve(scan, &mut inputs, CONTROLS, limits.loader)?;
+    let loader_plan = LegacyLoaderPlan::reserve(scan, &mut inputs, controls, limits.loader)?;
     for source in loader_plan.source_functions() {
         ensure!(
             reaching.control_reachable.contains(&source),
@@ -41,7 +58,7 @@ pub(super) fn plan<'a>(
     let boundary = reserve_boundary(scan, &mut inputs, &options)?;
     let root_imports = RootStateImports::append(scan, &mut inputs, limits.metadata_bytes)?;
     let table_imports = TableStateImports::append(scan, &mut inputs, limits.metadata_bytes)?;
-    let first_constructors = CONTROLS
+    let first_constructors = controls
         .checked_add(loader_plan.helper_count())
         .context("native pipeline loader count overflow")?;
     let constructors = GcConstructorPlan::reserve(
@@ -83,7 +100,13 @@ pub(super) fn plan<'a>(
     )?;
     let loader = loader_plan.freeze(scan, &imports, &mut module)?;
     let constructors = constructors.freeze(&imports)?;
-    let gc = gc.freeze(scan, &gc_plan, &imports, runtime.indices(), &mut module)?;
+    let gc = gc.freeze(
+        scan,
+        &gc_plan,
+        &imports,
+        runtime.fork_indices(),
+        &mut module,
+    )?;
     let mut cursor = Cursor::new(scan, &imports);
     for declarations in [
         runtime.function_declarations(),
@@ -93,7 +116,7 @@ pub(super) fn plan<'a>(
     ] {
         cursor.advance(declarations)?;
     }
-    let references = runtime.indices().codecs;
+    let references = runtime.fork_indices().codecs;
     let exception = NativeExceptionCodec::plan(
         scan,
         &source_types,
@@ -115,6 +138,11 @@ pub(super) fn plan<'a>(
         &mut module,
         &mut cursor,
         limits,
+        options.side_module,
+        reaching
+            .activations
+            .iter()
+            .any(|&function| function >= scan.imported_functions),
     )?;
     let boundary = boundary
         .map(|ordinal| {
@@ -132,9 +160,9 @@ pub(super) fn plan<'a>(
         ActivationModuleOptions {
             shared_codecs: options.shared_codecs,
             table_guards: state
-                .tables
-                .synchronized_tables()
-                .into_iter()
+                .guarded
+                .iter()
+                .copied()
                 .map(|table| (table, state.tables.reconcile))
                 .collect(),
             boundaries: options
@@ -146,6 +174,33 @@ pub(super) fn plan<'a>(
         limits.activations,
     )?;
     cursor.advance(activations.declarations())?;
+    if let Some(combined) = runtime.indices().combined {
+        // Local resume slots are activation ordinal + 1, as the SDK
+        // provider's `resume_peek` reports them from a frame's first word.
+        let mut resumes = vec![None; activations.entries().count()];
+        for (_, entry) in activations.entries() {
+            let slot = resumes
+                .get_mut(entry.ordinal as usize)
+                .context("activation ordinal outside the local resume table")?;
+            ensure!(slot.is_none(), "duplicate activation ordinal");
+            *slot = Some(entry.resume);
+        }
+        let resumes = resumes
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .context("activation ordinals are not dense")?;
+        ensure!(
+            u32::try_from(resumes.len())? < combined.local_resume_slots,
+            "local continuation resume table is too small"
+        );
+        module.element(
+            ElementMode::Active {
+                table: combined.local_resume_table,
+                offset: wasm_encoder::ConstExpr::i32_const(1),
+            },
+            ElementValues::Functions(resumes),
+        )?;
+    }
     let environment = runtime.frame_environment(scan, limits.metadata_bytes)?;
     let loader_activation = loader.plan_activation(
         &runtime,

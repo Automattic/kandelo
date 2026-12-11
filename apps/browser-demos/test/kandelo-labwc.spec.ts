@@ -5,6 +5,8 @@ import { setInternalsOpen } from "./support/dock";
 import { typePhysicalText } from "./support/physical-typing";
 import { footFrame, menuChange, panelStart, type Frame, type Rect } from "./support/labwc-frame";
 
+test.skip(true, "labwc is retired (maintainer ruling M4): its source is kept, but it is not relinked against the Rust GL driver and the world build excludes it");
+
 // These real-rendering checks must never claim the user's desktop focus.
 test.use({ headless: true });
 

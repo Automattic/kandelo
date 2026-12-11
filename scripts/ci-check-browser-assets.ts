@@ -12,6 +12,7 @@ import {
 import {
   browserImageModule32ModuleSpecifier,
   browserPositionedImageModule32ModuleSpecifier,
+  browserGpuExecutor32ModuleSpecifier,
   browserKernelModuleSpecifier,
   browserRootfsModuleSpecifier,
 } from "../apps/browser-demos/browser-module-contract.mjs";
@@ -19,10 +20,12 @@ import {
 // The wasm modules the browser needs beyond the kernel, keyed by the same
 // specifiers the Vite alias plugin resolves, so a module added to the browser
 // contract cannot escape this check. The image writer runs in the page to
-// assemble the boot image, and the browser cannot boot without an image.
+// assemble the boot image, and the browser cannot boot without an image. The
+// GPU executor runs in a kgpu display machine's GPU worker.
 const BROWSER_WASM_MODULE_ARTIFACTS: ReadonlyArray<readonly [string, string]> = [
   [browserImageModule32ModuleSpecifier, "kandelo_image_module32.wasm"],
   [browserPositionedImageModule32ModuleSpecifier, "kandelo_image_module_positioned32.wasm"],
+  [browserGpuExecutor32ModuleSpecifier, "kandelo_gpu_executor32.wasm"],
 ];
 
 export function browserAssetImportsForPolicy(
@@ -50,10 +53,10 @@ export function browserAssetImportsForPolicy(
 
 function resolveRootfsVfs(): string {
   if (process.env.WASM_POSIX_RESOLUTION_POLICY === "source-only-v1") {
-    return resolveBinary("programs/wasm32/rootfs.vfs.zst");
+    return resolveBinary("programs/wasm32/rootfs.kandelo-disk");
   }
-  return tryResolveBinary("rootfs.vfs.zst")
-    ?? resolveBinary("programs/wasm32/rootfs.vfs.zst");
+  return tryResolveBinary("rootfs.kandelo-disk")
+    ?? resolveBinary("programs/wasm32/rootfs.kandelo-disk");
 }
 
 function resolveAssetImport(spec: string): string {

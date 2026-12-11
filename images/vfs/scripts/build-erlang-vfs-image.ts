@@ -1,3 +1,4 @@
+import { installProductManifest } from "./product-manifest";
 /**
  * Build a pre-built VFS image containing Erlang/OTP 28 runtime files
  * (kernel, stdlib, erts, compiler, and release boot scripts).
@@ -13,11 +14,8 @@ import { KandeloImageFs } from "../lib/kandelo-image-fs";
 import { KANDELO_REFERENCE_EPOCH_SECONDS } from "../../../host/src/generated/abi";
 import {
   exactVfsImageMetadata,
-  ensureDir,
-  ensureDirRecursive,
   saveImage,
   type ExactVfsImageAbi,
-  walkAndWrite,
 } from "./vfs-image-helpers";
 const BLOCK_SIZE = 4096;
 const IMAGE_HEADROOM = 1024 * 1024;
@@ -96,21 +94,9 @@ export async function buildErlangVfsImage(
   // the old constructor's first argument.
   fs.setImageCapacity(imageCapacity(bytes));
 
-  // Standard directories
-  ensureDir(fs, "/tmp");
-  fs.chmod("/tmp", 0o1777);
-  ensureDir(fs, "/home");
-  ensureDirRecursive(fs, "/home/maker");
-  fs.chown("/home/maker", 1000, 1000);
-
-  // OTP directory tree
-  const otpRoot = "/usr/lib/erlang";
-  ensureDirRecursive(fs, otpRoot);
-  const totalFiles = walkAndWrite(fs, installDirectory, otpRoot, {
-    preserveMode: true,
-    preserveSymlinks: true,
+  installProductManifest(fs, "erlang", {
+    "erlang-otp": { root: installDirectory, preserveMode: true, preserveSymlinks: true },
   });
-  console.log(`Wrote ${totalFiles} OTP runtime files (${bytes} bytes)`);
   await saveImage(fs, inputs.outputPath, {
     // A fixed instant keeps the image reproducible; the reference instant
     // rather than 0 because 0 reads as "no timestamp".

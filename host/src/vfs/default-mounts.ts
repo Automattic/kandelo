@@ -20,7 +20,8 @@ import type { MountConfig } from "./types";
  * mount whose path is one of these is served entirely by the kernel, so the
  * host must not also materialise a backend for it (that would be a second
  * authority the kernel never consults). A scratch mount at any other path (e.g.
- * `/mnt/session`) stays host-backed.
+ * `/mnt/session`) stays host-backed. An `extraMounts` host directory at exactly
+ * `/tmp` is not a scratch mount: the kernel gives `/tmp` to it instead.
  */
 export const KERNEL_TMPFS_OWNED_PREFIXES: readonly string[] = [
   "/tmp",
@@ -46,7 +47,7 @@ export interface MountSpec {
   readonly?: boolean;
   /** Ignore set-ID mode bits. Omission preserves normal set-ID semantics. */
   nosuid?: boolean;
-  /** Directory mode for scratch mount roots. Mirrors MANIFEST for defaults. */
+  /** Directory mode for scratch mount roots. Mirrors rootfs.kandelo-manifest for defaults. */
   mode?: number;
   /** Virtual owner for scratch mount roots. Defaults to root. */
   uid?: number;
@@ -58,7 +59,7 @@ export interface MountSpec {
 
 /**
  * Canonical mount layout. Mirrors the top-level system directories declared
- * in `MANIFEST`: `/` is the writable rootfs image; `/tmp` and `/run` are
+ * in `rootfs.kandelo-manifest`: `/` is the writable rootfs image; `/tmp` and `/run` are
  * scratch mounts. Homes, `/srv`, `/var/log` and `/var/tmp` belong to the root
  * image and its persistent overlay when configured. `/var/run` links to /run.
  */

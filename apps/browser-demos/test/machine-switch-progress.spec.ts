@@ -37,26 +37,27 @@ test("a machine switch shows teardown then load progress @slow", async ({
   await page.exposeFunction("__recordHeadline", (text: string) => {
     if (text && headlines.at(-1) !== text) headlines.push(text);
   });
-  // 50ms is deliberately short. If it ever misses a very fast phase on a
-  // faster machine, the failure direction is a false NEGATIVE (the test
-  // fails because a headline is missing) -- never a false pass. Do not
-  // "optimise" this interval upward; a longer interval trades a safe
-  // failure mode for an unsafe one.
+  // Sample the rendered headline each frame so a short teardown phase is
+  // observable before the throttled download replaces it.
   await page.evaluate(() => {
-    setInterval(() => {
-      const el = document.querySelector(".kmprogress-headline");
-      if (el) {
-        (window as unknown as {
-          __recordHeadline: (t: string) => void;
-        }).__recordHeadline(el.textContent ?? "");
+    function recordHeadline() {
+      const headline = document.querySelector(".kmprogress-headline");
+      if (headline) {
+        void (window as unknown as {
+          __recordHeadline: (text: string) => Promise<void>;
+        }).__recordHeadline(headline.textContent ?? "");
       }
-    }, 50);
+      requestAnimationFrame(recordHeadline);
+    }
+    requestAnimationFrame(recordHeadline);
   });
 
   await configureNewComputer(page, "node");
   await page.getByRole("button", { name: "Create and boot", exact: true }).click();
 
-  await expect(page.locator(".kmprogress-card")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("status").getByRole("progressbar", {
+    name: /^Downloading .+ image$/,
+  })).toBeVisible({ timeout: 30_000 });
 
   // toBeVisible() does not consider occlusion. The gallery pane that started
   // this switch is still open at this point (closeDockPane() only runs after
@@ -93,22 +94,22 @@ test("a machine switch shows teardown then load progress @slow", async ({
   await expect(page.locator(".kmprogress-card")).toHaveCount(0);
 
   const firstUnloading = headlines.findIndex((h) => h.startsWith("Unloading"));
-  const firstLoading = headlines.findIndex((h) => h.startsWith("Loading"));
+  const firstDownload = headlines.findIndex((h) => h.startsWith("Downloading "));
 
   expect(firstUnloading, `headlines seen: ${JSON.stringify(headlines)}`)
     .toBeGreaterThanOrEqual(0);
-  expect(firstLoading, `headlines seen: ${JSON.stringify(headlines)}`)
+  expect(firstDownload, `headlines seen: ${JSON.stringify(headlines)}`)
     .toBeGreaterThanOrEqual(0);
   // Teardown precedes the load: the outgoing machine is destroyed before the
   // incoming image is read. Asserting only presence would pass if the two
   // phases were emitted in the wrong order.
   expect(firstUnloading, `headlines seen: ${JSON.stringify(headlines)}`)
-    .toBeLessThan(firstLoading);
+    .toBeLessThan(firstDownload);
 
   // A degraded headline that kept the right prefix but lost its subject
   // (e.g. "Unloading" with nothing after it) must not pass. Do not hard-code
   // a specific machine or image name here -- the roster can change -- but
   // require a non-empty subject after the verb.
   expect(headlines[firstUnloading]).toMatch(/^Unloading \S/);
-  expect(headlines[firstLoading]).toMatch(/^Loading \S/);
+  expect(headlines[firstDownload]).toMatch(/^Downloading \S.* image$/);
 });

@@ -4,6 +4,7 @@ import { test } from "./support/persistent-page";
 import { gotoMachine, waitForMachineBootInput } from "./support/kandelo-machine";
 import { typePhysicalText } from "./support/physical-typing";
 import { runTerminalCommand } from "./support/terminal-command";
+import { expectMachineProgramExit, showsAfterExitPrompt } from "./support/machine-program-exit";
 import { painted, isLauncher, type Rect } from "./support/scummvm-paint";
 
 test.use({ headless: true });
@@ -20,22 +21,23 @@ async function showDemo(page: Page) {
   await expect(canvas(page)).toBeVisible();
 }
 
-test.describe("ScummVM's ordinary Wayland GLES launcher inside Sway", () => {
+test.describe("ScummVM's Wayland GLES launcher inside shared Sway", () => {
   test.use({ deviceScaleFactor: 1, viewport: { width: 1440, height: 1000 } });
 
   test("paints the launcher, handles its dialog and quits without taking the compositor's DRM master", async ({ page }) => {
     test.setTimeout(480_000);
     await gotoMachine(page, "sway");
     await showDemo(page);
+    // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
     await expect.poll(async () => (await page.locator(".kdemo-surface-controls").allInnerTexts()).join(" "),
-      { timeout: 180_000 }).toMatch(/webgl2-gl/i);
+      { timeout: 180_000 }).toMatch(/\bkgpu\b/i);
     await expect.poll(async () => {
       const p = await painted(page); return p.footPixels / (p.width * p.height);
     }, { timeout: 180_000, intervals: [1_000] }).toBeGreaterThan(0.5);
     const swayOwner = await owner(page);
     expect(swayOwner).toBeGreaterThan(0);
 
-    // Ordinary wrapper chooses Wayland from the actual inherited compositor
+    // The wrapper chooses Wayland from the inherited compositor
     // socket. No SDL/GL driver overrides or test-created theme/config files.
     // This real interactive shell waits for the exact wrapper PID, then saves
     // its exit status and the post-wait process table. Echoed input cannot
@@ -134,11 +136,18 @@ test.describe("ScummVM's ordinary Wayland GLES launcher inside Sway", () => {
     await expect(page.getByLabel("Computer views").getByRole("button", { name: "Terminal", exact: true }))
       .toHaveAttribute("aria-current", "true", { timeout: 60_000 });
 
-    // Capture $? in the launching shell itself before any probe child runs.
+    // Sway is the program the machine terminal's login shell exec'd, so no
+    // shell waited for it and `$?` in the shell after it is not its status
+    // (ruling C1); the boot log reports the status the kernel gave at its
+    // exit. Keys typed before the after-exit shell starts reach no process,
+    // so the report below waits for that shell's prompt (on WebKit the
+    // former `$?` line was typed into the gap and lost its first letters).
+    await expectMachineProgramExit(page, "/usr/bin/sway", 0);
+    await setInternalsOpen(page, false);
+    await expect.poll(async () => showsAfterExitPrompt(
+      await page.locator(".kshell-terminal-slot:not([hidden]) .xterm-rows").innerText()),
+      { timeout: 60_000, message: "the after-exit shell is at its prompt" }).toBe(true);
     await page.locator(".kshell-terminal-slot:not([hidden]) .xterm-screen").click();
-    await typePhysicalText(page, 'printf "SWAY_STATUS:%s\\n" "$?"\n', { delay: 30 });
-    await expect.poll(() => page.locator(".kshell-terminal-slot:not([hidden]) .xterm-rows").innerText(),
-      { timeout: 30_000 }).toContain("SWAY_STATUS:0");
     const report = await runTerminalCommand(page,
       "printf 'SCUMM_STATUS:'; cat /tmp/scumm-sway-result; "
       + "printf 'WRAPPER:'; cat /tmp/scumm-sway-wrapper; "

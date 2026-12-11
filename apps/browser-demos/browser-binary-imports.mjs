@@ -19,7 +19,7 @@ import { builtinModules } from "node:module";
 import {
   browserRepositoryAliases,
   browserVirtualModuleCapabilities,
-  browserOptionalDataModules,
+  browserNonArtifactDataModules,
 } from "./browser-module-contract.mjs";
 
 const modulePath = fileURLToPath(import.meta.url);
@@ -541,7 +541,7 @@ export function browserRequiredInputs(
         capabilities.add(capability);
         continue;
       }
-      if (browserOptionalDataModules.includes(pathPart)) {
+      if (browserNonArtifactDataModules.includes(pathPart)) {
         if (kind === "glob") {
           throw new Error(
             `required browser source uses a virtual-module glob: ${file}`,

@@ -44,6 +44,31 @@ function zipEntry(over: Partial<ZipEntry> & { fileName: string }): ZipEntry {
  * points, reached through real wasm, from the language that will call them.
  */
 describe("KandeloImageFs", () => {
+  it("creates real hard links and retains them through lazy replacement and serialization", async () => {
+    const filesystem = KandeloImageFs.create();
+    try {
+      filesystem.mkdir("/bin", 0o755);
+      filesystem.writeFile("/bin/shell", new Uint8Array([1, 2, 3]), 0o755);
+      filesystem.link("/bin/shell", "/bin/sh");
+      expect(filesystem.stat("/bin/sh").ino).toBe(filesystem.stat("/bin/shell").ino);
+      filesystem.writeFile("/bin/sh", new Uint8Array([4]), 0o755);
+      expect([...filesystem.readFile("/bin/shell")]).toEqual([4]);
+      expect(() => filesystem.link("/bin/sh", "/bin/shell")).toThrow(expect.objectContaining({ errno: ERRNO.EEXIST }));
+      filesystem.unlink("/bin/sh"); filesystem.unlink("/bin/shell");
+      filesystem.registerLazyFile("/bin/shell", "kandelo-lazy:programs/fixture.zip", 17, 0o4755, "ab".repeat(32));
+      filesystem.link("/bin/shell", "/bin/sh");
+      const restored = KandeloImageFs.create();
+      try {
+        restored.loadImage(await filesystem.saveImage());
+        const original = restored.stat("/bin/shell"), alias = restored.stat("/bin/sh");
+        expect(original.deferred).toBe(true); expect(alias.deferred).toBe(true);
+        expect(alias.ino).toBe(original.ino); expect(alias.nlink).toBe(2);
+        expect(alias.mode & 0o7777).toBe(0o4755);
+        expect(() => restored.link("/missing", "/bin/nope")).toThrow(expect.objectContaining({ errno: ERRNO.ENOENT }));
+      } finally { restored.reset(); }
+    } finally { filesystem.reset(); }
+  });
+
   it("copies large image metadata without a second native allocation", () => {
     const filesystem = KandeloImageFs.create();
     const metadata = { version: 1, kernelAbi: ABI_VERSION, createdBy: "metadata-copy", note: "x".repeat(1024 * 1024) };
@@ -789,6 +814,26 @@ describe("KandeloImageFs", () => {
     expect(no.freeBytes).toBe(ok.freeBytes);
   });
 
+  it("preserves the exported inode count across byte capacity changes and image reload", async () => {
+    const fs = KandeloImageFs.create();
+    fs.writeFile("/f", Uint8Array.of(7), 0o644);
+    fs.setImageCapacity(64 * 1024 * 1024);
+    const legacy = fs.checkHeadroom(0, 0);
+    fs.setExportInodeCapacity(65_536);
+    const explicit = fs.checkHeadroom(0, 0);
+    expect(fs.exportCapacityBytes()).toBe(64 * 1024 * 1024);
+    expect(explicit.freeInodes - legacy.freeInodes).toBe(65_536 - 4_096);
+    expect(explicit.freeBytes).toBeLessThan(legacy.freeBytes);
+
+    const reloaded = KandeloImageFs.create();
+    reloaded.loadImage(await fs.saveImage());
+    reloaded.setImageCapacity(128 * 1024 * 1024);
+    const expanded = reloaded.checkHeadroom(0, 0);
+    expect(reloaded.exportCapacityBytes()).toBe(128 * 1024 * 1024);
+    expect(expanded.freeInodes).toBe(explicit.freeInodes);
+    expect(reloaded.readFile("/f")).toEqual(Uint8Array.of(7));
+  });
+
   it("refuses one archive declared with two different lengths", () => {
     // The member's size and the ARCHIVE's size are different numbers, and the
     // second is what bounds the fetch. Two lengths for one archive would make
@@ -907,7 +952,7 @@ describe("KandeloImageFs", () => {
   });
 
   it("loads a zstd-compressed image without the caller unwrapping it", () => {
-    // Shipped images are `.vfs.zst`. The module reads IMAGES, not archives, so
+    // Shipped images are `.kandelo-disk`. The module reads IMAGES, not archives, so
     // a compressed one reaches it as EINVAL -- a truthful refusal of the wrong
     // question, and a confusing one to meet from a builder that was handed the
     // bytes of a shipped artifact. Decompression is transport and happens in

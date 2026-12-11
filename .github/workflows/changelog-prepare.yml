@@ -1,0 +1,87 @@
+name: Prepare changelog update
+
+on:
+  schedule:
+    - cron: "0 14 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: changelog-prepare
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: develop
+          token: ${{ secrets.CHANGELOG_BOT_TOKEN || github.token }}
+      - uses: ./.github/actions/setup-nix
+      - name: Check for pending entries and an open update PR
+        id: pending
+        env:
+          GH_TOKEN: ${{ secrets.CHANGELOG_BOT_TOKEN || github.token }}
+        run: |
+          scripts/dev-shell.sh --shell changelog-github bash -e -u -o pipefail -s -- "$GITHUB_OUTPUT" <<'CHECK_PENDING'
+          open_updates=$(gh pr list --base develop --state open --json headRefName --limit 1000 \
+            --jq '[.[] | select(.headRefName | startswith("changelog/update-"))] | length')
+          if [[ "$open_updates" == 0 && -n "$(find changelog.d -type f ! -name README.md -print -quit)" ]]; then
+            echo 'prepare=true' >> "$1"
+          fi
+          CHECK_PENDING
+      - name: Prepare and validate the update
+        if: steps.pending.outputs.prepare == 'true'
+        id: update
+        run: |
+          scripts/dev-shell.sh --shell changelog-render bash -e -u -o pipefail -s -- "$GITHUB_OUTPUT" <<'PREPARE'
+          update_date=$(date -u +%F)
+          update_id=${update_date//-/.}
+          scripts/changelog prepare --date "$update_date"
+          scripts/changelog check
+          python3 -m unittest discover -s tests/changelog -v
+          echo "id=$update_id" >> "$1"
+          PREPARE
+      - name: Open a reviewable update PR
+        if: steps.pending.outputs.prepare == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.CHANGELOG_BOT_TOKEN || github.token }}
+          UPDATE_ID: ${{ steps.update.outputs.id }}
+        run: |
+          scripts/dev-shell.sh --shell changelog-github bash -e -u -o pipefail -s -- "$UPDATE_ID" <<'OPEN_PR'
+          update_id="$1"
+          branch="changelog/update-$update_id"
+          git switch -c "$branch"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add CHANGELOG.md changelog/updates changelog.d
+          git commit -m "Docs: Summarize Kandelo changes for $update_id"
+          git push origin "HEAD:refs/heads/$branch"
+          body_file=$(mktemp)
+          cat > "$body_file" <<'BODY'
+          ## Purpose
+
+          Give readers a dated account of what they can do with Kandelo and what they need to update.
+
+          ## Approach
+
+          Collect reviewed fragments and nominated highlights, and record the source commit and compatibility versions. The maintainer reviews the highlights and chooses the update's title before merging. Promotion to stable `main` publishes the GitHub release.
+
+          ## Validation
+
+          - Changelog validation and rendering and publication tests passed.
+          - Runtime tests were skipped for this documentation update.
+          - The default Actions token suppresses downstream PR workflows. Run any required checks separately.
+          BODY
+          gh pr create --draft --base develop --head "$branch" \
+            --title "Docs: Summarize Kandelo changes for $update_id" --body-file "$body_file"
+          OPEN_PR

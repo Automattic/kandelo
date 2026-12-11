@@ -2,6 +2,8 @@
 # Source inside a subshell: these Cargo overrides must not escape to the
 # repository's host Cargo (including install_local_binary).
 # Usage: kandelo_package_rust_build_env REPO SRC WORK PATCHES
+# PATCHES holds package-local <crate>-<version>.patch files. SDK-owned
+# ports in REPO/sdk/rust/crate-patches apply to every package too.
 # Keep helper-owned dependency trees out of any upstream Cargo workspace.
 # Path dependencies stay below src for reproducible crate identities, but
 # must not become workspace members (including the private std/libc tree).
@@ -53,6 +55,24 @@ manifest.write_text(updated)
 PY
 }
 
+# Usage: kandelo_package_rust_guest_env REPO WORK
+# Export the compiler flags and private Cargo home of every guest Rust build.
+# A package that builds a second Kandelo std (rustc ships one) calls this
+# directly, before kandelo_package_rust_build_env writes the Cargo config.
+kandelo_package_rust_guest_env() {
+    local repo="$1" work="$2" guest_flags
+    # Apply to std as well as the application. Panic locations and crate
+    # metadata otherwise embed the resolver's random work directory, making
+    # two builds of one cache key disagree. Encoded flags preserve spaces.
+    printf -v guest_flags '%s\037%s\037%s' \
+        '--cap-lints=warn' \
+        "--remap-path-prefix=$repo=/kandelo/source" \
+        "--remap-path-prefix=$work=/kandelo/build"
+    export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:+${CARGO_ENCODED_RUSTFLAGS}$'\037'}$guest_flags"
+    export CARGO_HOME="$work/guest-cargo-home"
+    mkdir -p "$CARGO_HOME"
+}
+
 kandelo_package_rust_build_env() {
     local repo="$1" src="$2" work="$3" patches="$4"
     # Keep path dependencies below the application's workspace. Cargo hashes
@@ -60,18 +80,8 @@ kandelo_package_rust_build_env() {
     # remaps source locations.
     local rust_dir="$src/.kandelo-rust" patched="$src/.kandelo-patched-crates"
     local fork_libc version config vendor patch entry crate
-    # Apply to std as well as the application. Panic locations and crate
-    # metadata otherwise embed the resolver's random work directory, making
-    # two builds of one cache key disagree. Encoded flags preserve spaces.
-    local guest_flags
-    printf -v guest_flags '%s\037%s\037%s' \
-        '--cap-lints=warn' \
-        "--remap-path-prefix=$repo=/kandelo/source" \
-        "--remap-path-prefix=$work=/kandelo/build"
-    export CARGO_ENCODED_RUSTFLAGS="${CARGO_ENCODED_RUSTFLAGS:+${CARGO_ENCODED_RUSTFLAGS}$'\037'}$guest_flags"
+    kandelo_package_rust_guest_env "$repo" "$work"
     kandelo_package_rust_prepare_workspace "$src" || return
-    export CARGO_HOME="$work/guest-cargo-home"
-    mkdir -p "$CARGO_HOME"
     KANDELO_RUST_DIR="$rust_dir" bash "$repo/scripts/build-rust-sysroot.sh" || return
     fork_libc="$rust_dir/sysroot/libc-kandelo"
     version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$fork_libc/Cargo.toml" | head -n1)"
@@ -85,18 +95,46 @@ kandelo_package_rust_build_env() {
     (cd "$src" && cargo vendor --locked --versioned-dirs "$vendor" > "$work/vendor-config.toml") || return
     export CARGO_NET_OFFLINE=true
     mkdir -p "$patched"
+    # SDK-owned crate ports apply to every package whose Cargo.lock selects
+    # that exact version. A crate the SDK ports at one version is ported at
+    # every locked version: an unported one fails here, not at run time.
+    local sdk_patches="$repo/sdk/rust/crate-patches" locked applied=" "
+    for patch in "$sdk_patches"/*.patch; do
+        [ -f "$patch" ] || continue
+        entry="$(basename "$patch" .patch)"
+        crate="${entry%-*}"
+        for locked in "$vendor/$crate"-[0-9]*; do
+            [ -d "$locked" ] || continue
+            [ -f "$sdk_patches/$(basename "$locked").patch" ] || {
+                echo "ERROR: Cargo.lock selects $(basename "$locked"), which has no Kandelo port in sdk/rust/crate-patches" >&2
+                return 1
+            }
+        done
+    done
     local -a updates=()
-    for patch in "$patches"/*.patch; do
+    for patch in "$sdk_patches"/*.patch "$patches"/*.patch; do
         [ -f "$patch" ] || continue
         entry="$(basename "$patch" .patch)"
         crate="${entry%-*}"
         version="${entry##*-}"
-        [ -d "$vendor/$entry" ] || { echo "ERROR: patch $entry is absent from Cargo.lock" >&2; return 1; }
+        if [ ! -d "$vendor/$entry" ]; then
+            [ "$patch" = "$sdk_patches/$entry.patch" ] && continue
+            echo "ERROR: patch $entry is absent from Cargo.lock" >&2
+            return 1
+        fi
+        case "$applied" in
+            *" $entry "*)
+                echo "ERROR: $entry is patched by sdk/rust/crate-patches; remove the package copy" >&2
+                return 1 ;;
+        esac
+        applied+="$entry "
         cp -R "$vendor/$entry" "$patched/$entry"
         rm -f "$patched/$entry/.cargo-checksum.json"
         patch -d "$patched/$entry" -p1 < "$patch" || return
+        # The [patch] key only has to be unique and a valid bare TOML key.
+        # Semver build metadata (libgit2-sys 0.18.3+1.9.2) contains '+'.
         printf '%s = { path = "%s", package = "%s" }\n' \
-            "${crate//-/_}_${version//./_}" "$patched/$entry" "$crate" >> "$config"
+            "${crate//-/_}_${version//[^A-Za-z0-9_]/_}" "$patched/$entry" "$crate" >> "$config"
         updates+=(-p "$crate@$version")
     done
     cat "$work/vendor-config.toml" >> "$config"

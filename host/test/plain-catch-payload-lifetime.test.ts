@@ -105,6 +105,7 @@ describe("plain-catch payload lifetime", () => {
       };
 
       instance = new WebAssembly.Instance(module, {
+        ...runtime.extensionImports,
         env: {
           memory,
           ...runtime.envImports,
@@ -251,6 +252,7 @@ describe("plain-catch payload lifetime", () => {
       });
 
       instance = new WebAssembly.Instance(module, {
+        ...runtime.extensionImports,
         env: {
           memory,
           ...runtime.envImports,
@@ -386,6 +388,7 @@ describe("plain-catch payload lifetime", () => {
           label: "mixed-catch-parent",
         });
         parentInstance = new WebAssembly.Instance(module, {
+          ...parentRuntime.extensionImports,
           env: {
             memory: parentMemory,
             ...parentRuntime.envImports,
@@ -437,6 +440,7 @@ describe("plain-catch payload lifetime", () => {
           });
           let childInstance: WebAssembly.Instance;
           childInstance = new WebAssembly.Instance(module, {
+            ...childRuntime.extensionImports,
             env: {
               memory: childMemory,
               ...childRuntime.envImports,

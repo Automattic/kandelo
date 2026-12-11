@@ -132,6 +132,7 @@ mkdir -p \
     "$FIXTURE/benchmarks/wasm" \
     "$FIXTURE/apps/browser-demos" \
     "$FIXTURE/apps/browser-demos/public" \
+    "$FIXTURE/crates/program-policy" \
     "$FIXTURE/crates/shared/src" \
     "$FIXTURE/packages/registry/zip/test" \
     "$FIXTURE/bin"
@@ -142,6 +143,7 @@ cp \
     "$REPO_ROOT/scripts/check-vitest-evidence-classes.sh" \
     "$REPO_ROOT/scripts/ci-run-test-suite.sh" \
     "$REPO_ROOT/scripts/ci-vitest-resource-isolated-cases.tsv" \
+    "$REPO_ROOT/scripts/conformance-prerequisites.sh" \
     "$REPO_ROOT/scripts/pack-ci-test-workspace.sh" \
     "$REPO_ROOT/scripts/record-test-report.sh" \
     "$REPO_ROOT/scripts/stage-portable-resolver-binaries.sh" \
@@ -169,6 +171,8 @@ printf '%s\t%s\n' \
     > "$FIXTURE/scripts/ci-vitest-evidence-classes.tsv"
 printf '%s\n' 'pub const ABI_VERSION: u32 = 42;' \
     > "$FIXTURE/crates/shared/src/lib.rs"
+printf '%s\n' '#!/bin/bash' '[ "${1:-}" = --verify-fresh ]' \
+    > "$FIXTURE/crates/program-policy/build-wasm.sh"
 mkdir -p "$FIXTURE/packages/registry/ruby/test"
 : > "$FIXTURE/packages/registry/ruby/test/posix-spawn.test.ts"
 
@@ -214,6 +218,11 @@ EOF
 
 cat > "$FIXTURE/bin/npx" <<'EOF'
 #!/usr/bin/env bash
+if [ "${1:-}" = playwright ]; then
+    [ -z "${WASM_POSIX_RESOLUTION_POLICY+x}" ] &&
+        [ -z "${WASM_POSIX_SOURCE_ONLY_BINARY_ROOT+x}" ]
+    exit $?
+fi
 select_vitest_files() {
     local -a filters=()
     local -a excludes=()
@@ -322,14 +331,18 @@ EOF
 
 cat > "$FIXTURE/scripts/ci-check-browser-assets.sh" <<'EOF'
 #!/usr/bin/env bash
-exit 0
+[ "${WASM_POSIX_RESOLUTION_POLICY:-}" = source-only-v1 ] &&
+    [ "${WASM_POSIX_SOURCE_ONLY_BINARY_ROOT:-}" = "$PWD/local-binaries/source-only-v1" ]
 EOF
 
 cat > "$FIXTURE/scripts/resolve-binary.sh" <<'EOF'
 #!/usr/bin/env bash
-[ "$#" -eq 1 ] || exit 2
 case "$1" in
-    programs/shell.vfs.zst)
+    --check-candidates) exit 0 ;;
+    kernel.wasm|programs/ruby/ruby.wasm|programs/exec-child.wasm)
+        printf '%s\n' "$PWD/host/wasm/$1"
+        ;;
+    programs/shell.kandelo-disk)
         printf '%s\n' "$FIXTURE_SHELL_IMAGE"
         ;;
     *) exit 2 ;;
@@ -382,6 +395,20 @@ chmod +x \
     "$FIXTURE/scripts/resolve-binary.sh" \
     "$FIXTURE/scripts/materialize-ci-publication-blockers.sh" \
     "$prepared_xtask"
+
+# Cargo dispatch prepares these inputs itself. Keep those calls inside the
+# disposable fixture as well, since this test observes only the dispatch.
+printf '#!/bin/sh\nexit 0\n' > "$FIXTURE/scripts/build-musl.sh"
+printf '# Stubbed native baseline preparation.\n' > "$FIXTURE/scripts/build-program-baseline.py"
+
+# Required setup inputs for the CI dispatch fixture. These files are never
+# read by the stubbed conformance runners or Vitest CLI.
+mkdir -p "$FIXTURE"/{sysroot/lib,sysroot64/lib,tests/libc/libc-test/src/common,tests/sortix/os-test,host/wasm/programs/ruby}
+touch "$FIXTURE"/{sysroot/lib/libc.a,sysroot64/lib/libc.a,tests/libc/libc-test/src/common/test.h,tests/sortix/os-test/Makefile}
+touch "$FIXTURE"/host/wasm/{kernel.wasm,programs/ruby/ruby.wasm,programs/exec-child.wasm}
+touch "$FIXTURE/local-binaries/kandelo_image_module32.wasm"
+
+
 
 git -C "$FIXTURE" init -q
 git -C "$FIXTURE" config user.name "Kandelo CI fixture"
@@ -565,6 +592,12 @@ run_vitest_group 1/2 \
 run_vitest_group 2/2 \
     "vitest run --shard=2/2 $resource_exclude $disabled_software_excludes" 0
 run_vitest_group resource-isolated "$resource_invocations" 0
+
+mkdir -p "$FIXTURE/host/node_modules"
+ln -s "$REPO_ROOT/host/node_modules/typescript" "$FIXTURE/host/node_modules/typescript"
+# Test data that contains import syntax must remain data to the closure check.
+printf '%s\n' "const example = 'import \"./missing-example\";';" \
+    >> "$FIXTURE/host/test/source-only.test.ts"
 
 exact_vitest_capture="$TMP_DIR/vitest-exact-abi-source.args"
 exact_vitest_selected="$TMP_DIR/vitest-exact-abi-source.selected"
@@ -832,6 +865,8 @@ PATH="$FIXTURE/bin:$PATH" RUN_CAPTURE="$browser_capture" \
     BLOCKER_CAPTURE="$blocker_capture" \
     PRODUCTION_BUILD_CAPTURE="$production_build_capture" \
     RUNNER_TEMP="$runner_temp" \
+    WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
+    WASM_POSIX_SOURCE_ONLY_BINARY_ROOT="$TMP_DIR/inherited-source-only" \
     PREPARE_BROWSER_ASSETS=true \
     VERIFY_BROWSER_PRODUCTION_BUILD=true \
     bash "$FIXTURE/scripts/ci-run-test-suite.sh" browser
@@ -1116,9 +1151,9 @@ if [ "${1:-}" = "build-deps" ]; then
                         '{"source_artifact":"bin/local-one.wasm","mirror_path":"local-one.wasm"}'
                     exit 0
                     ;;
-                shell:shell.vfs.zst)
+                shell:shell.kandelo-disk)
                     printf '%s\n' \
-                        '{"source_artifact":"shell.vfs.zst","mirror_path":"shell.vfs.zst"}'
+                        '{"source_artifact":"shell.kandelo-disk","mirror_path":"shell.kandelo-disk"}'
                     exit 0
                     ;;
             esac
@@ -1131,6 +1166,7 @@ fi
 exit 2
 EOF
 chmod +x "$prepared_xtask"
+
 
 mkdir -p "$FIXTURE/.ci-test-binary-cache/programs"
 cache_capture="$TMP_DIR/portable-cache-root"
@@ -1177,10 +1213,14 @@ rm -rf "$FIXTURE/.ci-test-binary-cache"
 prepared_files=(
     target/fixture-host/release/xtask
     local-binaries/kernel.wasm
-    host/wasm/rootfs.vfs.zst
+    local-binaries/test-fixtures/wasm32/kms-cursor.wasm
+    local-binaries/test-fixtures/wasm32/host-tcp-service-client.wasm
+    local-binaries/test-fixtures/wasm32/fork-memory-clone.wasm
+    host/wasm/rootfs.kandelo-disk
     examples/gencat.wasm
     examples/pthread_channel_reuse_test.wasm
     examples/wait_lifecycle_test.wasm
+    examples/orphan_reparent_test.wasm
 )
 BROWSER_MEMORY64_FIXTURES_REPO_ROOT="$FIXTURE"
 BROWSER_MEMORY64_FIXTURES_MANIFEST="$FIXTURE/scripts/browser-memory64-example-fixtures.txt"
@@ -1246,7 +1286,7 @@ ln -s \
     "$FIXTURE/binaries/programs/wasm32/fixture/runtime.dat"
 ln -s \
     "$source_cache/programs/$generation/bin/fixture.wasm" \
-    "$FIXTURE/binaries/programs/wasm32/shell.vfs.zst"
+    "$FIXTURE/binaries/programs/wasm32/shell.kandelo-disk"
 fixture_provenance="$source_cache/programs/.$generation.kandelo-provenance.toml"
 printf 'fixture immutable Git provenance\n' > "$fixture_provenance"
 ln -s \
@@ -1637,17 +1677,21 @@ fi
 mkdir -p \
     "$pack_extract/scripts" \
     "$pack_extract/host" \
+    "$pack_extract/crates/program-policy" \
     "$pack_extract/apps/browser-demos"
 cp \
     "$FIXTURE/scripts/activate-ci-test-workspace.sh" \
     "$FIXTURE/scripts/check-vitest-evidence-classes.sh" \
     "$FIXTURE/scripts/ci-run-test-suite.sh" \
+    "$FIXTURE/scripts/conformance-prerequisites.sh" \
     "$FIXTURE/scripts/ci-check-browser-assets.sh" \
+    "$FIXTURE/scripts/record-test-report.sh" \
     "$FIXTURE/scripts/resolve-binary.sh" \
     "$FIXTURE/scripts/materialize-ci-publication-blockers.sh" \
     "$FIXTURE/scripts/validate-publication-blocker-report.sh" \
     "$pack_extract/scripts/"
 cp "$FIXTURE/run.sh" "$pack_extract/run.sh"
+cp "$FIXTURE/crates/program-policy/build-wasm.sh" "$pack_extract/crates/program-policy/"
 git -C "$pack_extract" init -q
 git -C "$pack_extract" fetch -q "$FIXTURE" HEAD
 fixture_source_commit="$(git -C "$FIXTURE" rev-parse HEAD)"
@@ -1682,7 +1726,7 @@ grep -Fxq \
     exit 1
 }
 grep -Fxq -- \
-    "--already-materialized --fetch-only prepare-browser" \
+    "prepare-browser" \
     "$TMP_DIR/relocated-browser-run.args"
 grep -Fxq materialized "$TMP_DIR/relocated-browser-blockers"
 

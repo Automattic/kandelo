@@ -1,45 +1,53 @@
-//! Implementation-neutral, playback-only PCM stream core.
+//! Implementation-neutral, playback-only PCM core with virtual channels.
 //!
-//! OSS `/dev/dsp` is a frontend in `syscalls.rs`. The authoritative playback
-//! state is a refcounted open-file-description backing, while one fixed,
-//! versioned transport exposes the default physical device to browser and
-//! Node audio clocks. No mixer, routing policy, capture, or Web Audio concept
-//! is part of this module's guest-facing model.
+//! OSS `/dev/dsp` is a frontend in `syscalls.rs`. Every open of the device
+//! gets its own virtual channel ([`mixer::Voice`]) with its own format,
+//! geometry, position and underrun accounting, so each program sees
+//! what looks like an exclusive device, as with FreeBSD's vchans. The
+//! [`mixer::Mixer`] converts and sums the channels into one fixed device
+//! stream that a single versioned transport exposes to the browser and Node
+//! audio clocks. Hosts consume only that device stream; conversion, mixing
+//! and every per-program decision stay here.
 
 extern crate alloc;
 
-use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+pub mod mixer;
 
+use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use mixer::{
+    DEVICE_CHANNELS, DEVICE_FRAME_BYTES, DEVICE_RATE, LEAD_FLOOR_FRAMES, Mixer, Voice, VoiceFormat,
+    VoiceState,
+};
 use wasm_posix_shared::{Errno, pcm};
 
-const DEFAULT_RATE: u32 = 48_000;
-const DEFAULT_CHANNELS: u32 = 2;
+const DEFAULT_RATE: u32 = DEVICE_RATE;
+const DEFAULT_CHANNELS: u32 = DEVICE_CHANNELS;
 const DEFAULT_FORMAT: u32 = pcm::PCM_FORMAT_S16_LE;
+/// Default per-stream geometry: four 1 KiB fragments, 21.3 ms of 48 kHz
+/// stereo S16.
 const DEFAULT_FRAGMENT_BYTES: u32 = 1024;
 const DEFAULT_FRAGMENT_COUNT: u32 = 4;
+/// The device stream's period, used by Node's paced sink: 256 frames.
+const DEVICE_FRAGMENT_BYTES: u32 = 1024;
+const DEVICE_FRAGMENT_COUNT: u32 = pcm::PCM_TRANSPORT_RING_BYTES / DEVICE_FRAGMENT_BYTES;
 const MIN_RATE: u32 = 8_000;
 const MAX_RATE: u32 = 192_000;
 const MIN_FRAGMENT_EXP: u32 = 4;
 const MAX_FRAGMENT_EXP: u32 = 16;
 const PCM_WAKE_BASE: u32 = 0x2000_0000;
 
-/// State owned by one logical PCM open file description. Forked process OFD
-/// copies refer to the same backing table entry; `dup` aliases the local OFD.
+/// Backing of one logical PCM open file description. Forked process OFD
+/// copies refer to the same backing table entry; `dup` aliases the local
+/// OFD. The audio itself lives in the mixer voice, which can outlive this
+/// backing as an orphaned tail.
 #[derive(Debug)]
 pub struct PcmStream {
-    pub requested_format: u32,
-    pub actual_format: u32,
-    pub requested_rate: u32,
-    pub actual_rate: u32,
-    pub requested_channels: u32,
-    pub actual_channels: u32,
-    pub fragment_bytes: u32,
-    pub fragment_count: u32,
-    pub optr_played_base: u64,
-    pub optr_consumer_base: u64,
-    pub last_optr_blocks: u64,
-    pub nonblock: bool,
+    voice: usize,
+    nonblock: bool,
+    optr_played_base: u64,
+    last_optr_blocks: u64,
 }
 
 /// Implementation-neutral output-buffer availability returned to frontends.
@@ -57,33 +65,6 @@ pub struct PcmPosition {
     pub played_bytes: u64,
     pub completed_fragments: u32,
     pub ring_offset: u32,
-}
-
-impl PcmStream {
-    fn new() -> Self {
-        Self {
-            requested_format: DEFAULT_FORMAT,
-            actual_format: DEFAULT_FORMAT,
-            requested_rate: DEFAULT_RATE,
-            actual_rate: DEFAULT_RATE,
-            requested_channels: DEFAULT_CHANNELS,
-            actual_channels: DEFAULT_CHANNELS,
-            fragment_bytes: DEFAULT_FRAGMENT_BYTES,
-            fragment_count: DEFAULT_FRAGMENT_COUNT,
-            optr_played_base: 0,
-            optr_consumer_base: 0,
-            last_optr_blocks: 0,
-            nonblock: false,
-        }
-    }
-
-    fn frame_bytes(&self) -> u32 {
-        sample_bytes(self.actual_format) * self.actual_channels
-    }
-
-    fn capacity(&self) -> u32 {
-        self.fragment_bytes * self.fragment_count
-    }
 }
 
 #[repr(C)]
@@ -124,13 +105,13 @@ impl AtomicPcmControl {
             version: AtomicU32::new(pcm::PCM_TRANSPORT_VERSION),
             header_bytes: AtomicU32::new(pcm::PCM_TRANSPORT_HEADER_BYTES),
             physical_capacity_bytes: AtomicU32::new(pcm::PCM_TRANSPORT_RING_BYTES),
-            active_capacity_bytes: AtomicU32::new(DEFAULT_FRAGMENT_BYTES * DEFAULT_FRAGMENT_COUNT),
+            active_capacity_bytes: AtomicU32::new(pcm::PCM_TRANSPORT_RING_BYTES),
             format: AtomicU32::new(DEFAULT_FORMAT),
             rate: AtomicU32::new(DEFAULT_RATE),
             channels: AtomicU32::new(DEFAULT_CHANNELS),
-            frame_bytes: AtomicU32::new(4),
-            fragment_bytes: AtomicU32::new(DEFAULT_FRAGMENT_BYTES),
-            fragment_count: AtomicU32::new(DEFAULT_FRAGMENT_COUNT),
+            frame_bytes: AtomicU32::new(DEVICE_FRAME_BYTES),
+            fragment_bytes: AtomicU32::new(DEVICE_FRAGMENT_BYTES),
+            fragment_count: AtomicU32::new(DEVICE_FRAGMENT_COUNT),
             state: AtomicU32::new(pcm::PCM_STATE_CLOSED),
             generation: AtomicU32::new(0),
             flags: AtomicU32::new(0),
@@ -166,21 +147,10 @@ static TRANSPORT: SharedTransport = SharedTransport {
     ring: UnsafeCell::new([0; pcm::PCM_TRANSPORT_RING_BYTES as usize]),
 };
 
-static ACTIVE_STREAM: AtomicI32 = AtomicI32::new(-1);
-static ORPHAN_DRAINING: AtomicBool = AtomicBool::new(false);
-
 struct KernelCursor(UnsafeCell<u64>);
+// SAFETY: the kernel runs on one thread; only kernel entries touch this.
 unsafe impl Sync for KernelCursor {}
 static LAST_RECONCILED_CONSUMER: KernelCursor = KernelCursor(UnsafeCell::new(0));
-static PLAYED_BYTES: KernelCursor = KernelCursor(UnsafeCell::new(0));
-
-fn sample_bytes(format: u32) -> u32 {
-    match format {
-        pcm::PCM_FORMAT_U8 => 1,
-        pcm::PCM_FORMAT_S16_LE | pcm::PCM_FORMAT_S16_BE => 2,
-        _ => 0,
-    }
-}
 
 fn read_cursor(seq: &AtomicU32, lo: &AtomicU32, hi: &AtomicU32) -> u64 {
     loop {
@@ -243,6 +213,27 @@ fn publish_discard(value: u64) {
     write_cursor(&c.discard_seq, &c.discard_lo, &c.discard_hi, value);
 }
 
+
+// ---------------------------------------------------------------------------
+// Mixer state
+// ---------------------------------------------------------------------------
+
+static MIXER: spin::Mutex<Option<Mixer>> = spin::Mutex::new(None);
+
+fn with_mixer<R>(f: impl FnOnce(&mut Mixer) -> R) -> R {
+    let mut guard = MIXER.lock();
+    f(guard.get_or_insert_with(Mixer::new))
+}
+
+fn fatal() -> bool {
+    TRANSPORT.control.flags.load(Ordering::Acquire) & pcm::PCM_FLAG_FATAL_ERROR != 0
+}
+
+/// Audio-clock position of the device stream, in device frames.
+fn clock() -> u64 {
+    effective_consumer() / u64::from(DEVICE_FRAME_BYTES)
+}
+
 pub fn stream_handle(idx: usize) -> i64 {
     -(idx as i64) - 1
 }
@@ -262,28 +253,38 @@ pub fn wake_token_for_handle(handle: i64) -> Result<u32, Errno> {
     Ok(wake_token(stream_index(handle)?))
 }
 
-fn configure_transport(stream: &PcmStream) {
-    let c = &TRANSPORT.control;
-    c.active_capacity_bytes
-        .store(stream.capacity(), Ordering::Release);
-    c.format.store(stream.actual_format, Ordering::Release);
-    c.rate.store(stream.actual_rate, Ordering::Release);
-    c.channels.store(stream.actual_channels, Ordering::Release);
-    c.frame_bytes.store(stream.frame_bytes(), Ordering::Release);
-    c.fragment_bytes
-        .store(stream.fragment_bytes, Ordering::Release);
-    c.fragment_count
-        .store(stream.fragment_count, Ordering::Release);
+fn with_stream<R>(handle: i64, f: impl FnOnce(&mut PcmStream) -> R) -> Result<R, Errno> {
+    let idx = stream_index(handle)?;
+    crate::descriptor_backing::with_pcm_streams(|table| table.get_mut(idx).map(f).ok_or(Errno::EBADF))
 }
 
-/// Publish configuration as one host-observable generation. The configuring
-/// bit closes the interval in which the individual atomic fields would
-/// otherwise form a torn snapshot for a concurrent host audio clock.
-fn publish_configuration(stream: &PcmStream) {
+fn with_voice<R>(handle: i64, f: impl FnOnce(&mut Voice) -> R) -> Result<R, Errno> {
+    let voice = with_stream(handle, |stream| stream.voice)?;
+    with_mixer(|mixer| mixer.voice_mut(voice).map(f).ok_or(Errno::EBADF))
+}
+
+// ---------------------------------------------------------------------------
+// Device transport publication
+// ---------------------------------------------------------------------------
+
+fn configure_transport() {
     let c = &TRANSPORT.control;
-    c.flags
-        .fetch_or(pcm::PCM_FLAG_CONFIGURING, Ordering::AcqRel);
-    configure_transport(stream);
+    c.active_capacity_bytes.store(pcm::PCM_TRANSPORT_RING_BYTES, Ordering::Release);
+    c.format.store(pcm::PCM_FORMAT_S16_LE, Ordering::Release);
+    c.rate.store(DEVICE_RATE, Ordering::Release);
+    c.channels.store(DEVICE_CHANNELS, Ordering::Release);
+    c.frame_bytes.store(DEVICE_FRAME_BYTES, Ordering::Release);
+    c.fragment_bytes.store(DEVICE_FRAGMENT_BYTES, Ordering::Release);
+    c.fragment_count.store(DEVICE_FRAGMENT_COUNT, Ordering::Release);
+}
+
+/// Publish the device configuration as one host-observable generation. The
+/// configuring bit closes the interval in which the individual atomic fields
+/// would otherwise form a torn snapshot for a concurrent host audio clock.
+fn publish_configuration() {
+    let c = &TRANSPORT.control;
+    c.flags.fetch_or(pcm::PCM_FLAG_CONFIGURING, Ordering::AcqRel);
+    configure_transport();
     c.generation.fetch_add(1, Ordering::AcqRel);
     c.flags.fetch_and(
         !(pcm::PCM_FLAG_CONFIGURING | pcm::PCM_FLAG_UNDERRUN_ACTIVE),
@@ -292,10 +293,7 @@ fn publish_configuration(stream: &PcmStream) {
 }
 
 fn clear_underrun_episode() {
-    TRANSPORT
-        .control
-        .flags
-        .fetch_and(!pcm::PCM_FLAG_UNDERRUN_ACTIVE, Ordering::AcqRel);
+    TRANSPORT.control.flags.fetch_and(!pcm::PCM_FLAG_UNDERRUN_ACTIVE, Ordering::AcqRel);
 }
 
 fn note_underrun_episode() {
@@ -310,189 +308,192 @@ fn note_underrun_episode() {
     }
 }
 
-fn enter_stopped_generation() {
-    clear_underrun_episode();
-    TRANSPORT
-        .control
-        .state
-        .store(pcm::PCM_STATE_STOPPED, Ordering::Release);
-    TRANSPORT.control.generation.fetch_add(1, Ordering::AcqRel);
-}
-
-/// Actual playback/configuration notifications for edge-triggered polling.
-/// Reading the shared clock history preserves consume/refill activity even
-/// when the stream is writable at both epoll waits.
-pub fn readiness_generation() -> (u64, u32) {
-    let c = &TRANSPORT.control;
-    (
-        effective_consumer(),
-        c.generation.load(Ordering::Acquire).wrapping_mul(2)
-            | u32::from(c.flags.load(Ordering::Acquire) & pcm::PCM_FLAG_FATAL_ERROR != 0),
-    )
-}
-
-pub fn has_fatal_error(handle: i64) -> Result<bool, Errno> {
-    with_stream(handle, |_| {
-        TRANSPORT.control.flags.load(Ordering::Acquire) & pcm::PCM_FLAG_FATAL_ERROR != 0
-    })
-}
-
-fn reset_transport_for_open(stream: &mut PcmStream) {
-    let c = &TRANSPORT.control;
-    c.state.store(pcm::PCM_STATE_CLOSED, Ordering::Release);
-
-    // The host audio clock can still be finishing a quantum from the previous
-    // generation while RESET + close + reopen runs in the kernel worker. Keep
-    // the live transport cursors monotonic across opens so such a stale
-    // consumer publication can never jump ahead of the new stream. The new
-    // discard floor makes every byte from the prior generation unreachable;
-    // subsequent writes continue from the same absolute producer position.
-    let base = producer();
-    publish_discard(base);
-    unsafe { *LAST_RECONCILED_CONSUMER.0.get() = base };
-    unsafe { *PLAYED_BYTES.0.get() = 0 };
-    stream.optr_played_base = 0;
-    stream.optr_consumer_base = base;
-    stream.last_optr_blocks = 0;
-    c.underruns.store(0, Ordering::Release);
-    publish_configuration(stream);
-    c.state.store(pcm::PCM_STATE_STOPPED, Ordering::Release);
-    ORPHAN_DRAINING.store(false, Ordering::Release);
-}
-
-/// Allocate and exclusively claim the one default playback stream.
-pub fn open_stream() -> Result<i64, Errno> {
-    if ACTIVE_STREAM.load(Ordering::Acquire) != -1 {
-        return Err(Errno::EBUSY);
+/// The device state the hosts see. The device is running while any voice is
+/// running, so a device underrun means every running voice was late (or the
+/// mixer was). Tails of drained or orphaned voices play as `DRAINING`.
+fn publish_device_state(mixer: &Mixer) {
+    let running = mixer.voices().any(|(_, v)| v.state == VoiceState::Running);
+    let pending = queued_bytes() != 0
+        || mixer.voices().any(|(_, v)| v.state != VoiceState::Stopped && !v.fully_mixed());
+    let state = if running {
+        pcm::PCM_STATE_RUNNING
+    } else if pending {
+        pcm::PCM_STATE_DRAINING
+    } else if !mixer.is_empty() {
+        pcm::PCM_STATE_STOPPED
+    } else {
+        pcm::PCM_STATE_CLOSED
+    };
+    if state != pcm::PCM_STATE_RUNNING {
+        clear_underrun_episode();
     }
-    let stream = PcmStream::new();
-    let idx = crate::descriptor_backing::with_pcm_streams(|table| table.try_alloc(stream))?;
-    if ACTIVE_STREAM
-        .compare_exchange(-1, idx as i32, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        crate::descriptor_backing::with_pcm_streams(|table| {
-            table.release(idx);
+    TRANSPORT.control.state.store(state, Ordering::Release);
+}
+
+/// Mix into the device ring up to the mixer's target, keeping at least
+/// `floor` frames ahead of the audio clock while a voice is running.
+fn run_mixer(mixer: &mut Mixer, floor: u64) {
+    if fatal() {
+        return;
+    }
+    let capacity = u64::from(TRANSPORT.control.active_capacity_bytes.load(Ordering::Acquire));
+    let frame = u64::from(DEVICE_FRAME_BYTES);
+    let start = producer();
+    let report = mixer.mix(clock(), start / frame, capacity / frame, floor, &mut |position, samples| {
+        // SAFETY: the kernel is the ring's only producer and the host only
+        // reads bytes below the published producer cursor.
+        let ring = unsafe { &mut *TRANSPORT.ring.get() };
+        let mut at = (position * frame % capacity) as usize;
+        for sample in samples {
+            let bytes = sample.to_le_bytes();
+            ring[at] = bytes[0];
+            ring[at + 1] = bytes[1];
+            at = (at + 2) % capacity as usize;
+        }
+    });
+    if report.frames != 0 {
+        publish_producer(start + report.frames * frame);
+    }
+    release_finished_orphans(mixer);
+    publish_device_state(mixer);
+}
+
+/// An orphan whose tail is entirely in the device ring no longer needs a
+/// voice: no descriptor can observe its position, and the device plays the
+/// tail. Releasing it here keeps orphans from holding channels while the
+/// audio clock is stopped.
+fn release_finished_orphans(mixer: &mut Mixer) {
+    let fatal = fatal();
+    for idx in 0..mixer::MAX_VOICES {
+        let finished = mixer.voice(idx).is_some_and(|v| {
+            v.owner.is_none() && (fatal || v.state == VoiceState::Stopped || v.fully_mixed())
         });
-        return Err(Errno::EBUSY);
+        if finished {
+            mixer.retire_orphan(idx);
+        }
     }
-    crate::descriptor_backing::with_pcm_streams(|table| {
-        let stream = table.get_mut(idx).expect("new PCM backing");
-        reset_transport_for_open(stream);
+}
+
+// ---------------------------------------------------------------------------
+// Open, close and lifecycle
+// ---------------------------------------------------------------------------
+
+/// Open a new virtual playback channel. Fails with `EBUSY` when every one of
+/// the [`mixer::MAX_VOICES`] channels belongs to an open descriptor.
+pub fn open_stream() -> Result<i64, Errno> {
+    let fmt = VoiceFormat { format: DEFAULT_FORMAT, rate: DEFAULT_RATE, channels: DEFAULT_CHANNELS };
+    let voice = with_mixer(|mixer| mixer.allocate(fmt, DEFAULT_FRAGMENT_BYTES, DEFAULT_FRAGMENT_COUNT))
+        .ok_or(Errno::EBUSY)?;
+    let stream = PcmStream { voice, nonblock: false, optr_played_base: 0, last_optr_blocks: 0 };
+    let idx = match crate::descriptor_backing::with_pcm_streams(|table| table.try_alloc(stream)) {
+        Ok(idx) => idx,
+        Err(error) => {
+            with_mixer(|mixer| {
+                mixer.free(voice);
+                publish_device_state(mixer);
+            });
+            return Err(error);
+        }
+    };
+    with_mixer(|mixer| {
+        if let Some(v) = mixer.voice_mut(voice) {
+            v.owner = Some(idx);
+        }
+        // The device stream is continuous across opens. Its configuration is
+        // published only when the device is idle, so another program's
+        // playback never sees a generation fence.
+        if TRANSPORT.control.state.load(Ordering::Acquire) == pcm::PCM_STATE_CLOSED {
+            publish_configuration();
+        }
+        publish_device_state(mixer);
     });
     Ok(stream_handle(idx))
 }
 
 pub fn rollback_open(handle: i64) {
-    if let Ok(idx) = stream_index(handle) {
-        crate::descriptor_backing::with_pcm_streams(|table| {
-            table.release(idx);
+    let Ok(idx) = stream_index(handle) else { return };
+    let voice = crate::descriptor_backing::with_pcm_streams(|table| {
+        let voice = table.get(idx).map(|s| s.voice);
+        table.release(idx);
+        voice
+    });
+    if let Some(voice) = voice {
+        with_mixer(|mixer| {
+            mixer.free(voice);
+            publish_device_state(mixer);
         });
-        finish_closed(idx);
-    }
-}
-
-fn finish_closed(idx: usize) {
-    if ACTIVE_STREAM
-        .compare_exchange(idx as i32, -1, Ordering::AcqRel, Ordering::Acquire)
-        .is_ok()
-    {
-        ORPHAN_DRAINING.store(false, Ordering::Release);
-        clear_underrun_episode();
-        TRANSPORT
-            .control
-            .state
-            .store(pcm::PCM_STATE_CLOSED, Ordering::Release);
     }
 }
 
 /// Called after the final cross-process OFD reference disappears. A queued
-/// tail becomes an orphan drain and keeps exclusive ownership until the audio
-/// clock reaches the producer; empty streams release immediately.
+/// tail becomes an orphan that keeps playing; it never holds the device, and
+/// the voice is released as soon as the tail has been mixed.
 pub fn on_last_ofd_released(idx: usize) {
-    if ACTIVE_STREAM.load(Ordering::Acquire) != idx as i32 {
-        return;
-    }
-    if TRANSPORT.control.flags.load(Ordering::Acquire) & pcm::PCM_FLAG_FATAL_ERROR != 0 {
-        publish_discard(producer());
-        finish_closed(idx);
-        return;
-    }
-    pad_terminal_frame();
-    if queued_bytes() == 0 {
-        finish_closed(idx);
-    } else {
-        ORPHAN_DRAINING.store(true, Ordering::Release);
-        clear_underrun_episode();
-        TRANSPORT
-            .control
-            .state
-            .store(pcm::PCM_STATE_DRAINING, Ordering::Release);
+    with_mixer(|mixer| {
+        let Some(voice) = mixer.find_owner(idx) else { return };
+        let v = mixer.voice_mut(voice).expect("owned voice");
+        v.owner = None;
+        if fatal() {
+            // An unplayable tail: drop it rather than leave it queued.
+            publish_discard(producer());
+        }
+        if !fatal() && v.state != VoiceState::Stopped {
+            v.pad_terminal_frame();
+            v.state = VoiceState::Draining;
+        }
+        run_mixer(mixer, LEAD_FLOOR_FRAMES);
+        release_finished_orphans(mixer);
+        publish_device_state(mixer);
+    });
+}
+
+fn ensure_configurable(v: &Voice) -> Result<(), Errno> {
+    match v.state {
+        VoiceState::Running | VoiceState::Draining => Err(Errno::EBUSY),
+        VoiceState::Stopped => Ok(()),
     }
 }
 
-fn with_stream<R>(handle: i64, f: impl FnOnce(&mut PcmStream) -> R) -> Result<R, Errno> {
-    let idx = stream_index(handle)?;
-    crate::descriptor_backing::with_pcm_streams(|table| {
-        table.get_mut(idx).map(f).ok_or(Errno::EBADF)
-    })
-}
-
-fn ensure_configurable() -> Result<(), Errno> {
-    match TRANSPORT.control.state.load(Ordering::Acquire) {
-        pcm::PCM_STATE_RUNNING | pcm::PCM_STATE_DRAINING => Err(Errno::EBUSY),
-        _ => Ok(()),
-    }
+fn reconfigure(handle: i64, apply: impl FnOnce(&mut VoiceFormat)) -> Result<VoiceFormat, Errno> {
+    with_voice(handle, |v| {
+        ensure_configurable(v)?;
+        let mut fmt = v.fmt;
+        apply(&mut fmt);
+        if fmt != v.fmt {
+            v.configure(fmt);
+        }
+        Ok(v.fmt)
+    })?
 }
 
 pub fn set_rate(handle: i64, requested: u32) -> Result<u32, Errno> {
     if requested == 0 {
-        return with_stream(handle, |stream| stream.actual_rate);
+        return with_voice(handle, |v| v.fmt.rate);
     }
-    ensure_configurable()?;
-    with_stream(handle, |stream| {
-        stream.requested_rate = requested;
-        stream.actual_rate = requested.clamp(MIN_RATE, MAX_RATE);
-        publish_configuration(stream);
-        stream.actual_rate
-    })
+    reconfigure(handle, |fmt| fmt.rate = requested.clamp(MIN_RATE, MAX_RATE)).map(|f| f.rate)
 }
 
 pub fn set_channels(handle: i64, requested: u32) -> Result<u32, Errno> {
     if requested == 0 {
-        return with_stream(handle, |stream| stream.actual_channels);
+        return with_voice(handle, |v| v.fmt.channels);
     }
-    ensure_configurable()?;
-    with_stream(handle, |stream| {
-        stream.requested_channels = requested;
-        stream.actual_channels = if requested == 1 { 1 } else { 2 };
-        publish_configuration(stream);
-        stream.actual_channels
-    })
+    reconfigure(handle, |fmt| fmt.channels = if requested == 1 { 1 } else { 2 }).map(|f| f.channels)
 }
 
 pub fn set_format(handle: i64, requested: u32) -> Result<u32, Errno> {
     if requested == pcm::PCM_FORMAT_UNKNOWN {
-        return with_stream(handle, |stream| stream.actual_format);
+        return with_voice(handle, |v| v.fmt.format);
     }
-    if !matches!(
-        requested,
-        pcm::PCM_FORMAT_U8 | pcm::PCM_FORMAT_S16_LE | pcm::PCM_FORMAT_S16_BE
-    ) {
+    if !matches!(requested, pcm::PCM_FORMAT_U8 | pcm::PCM_FORMAT_S16_LE | pcm::PCM_FORMAT_S16_BE) {
         return Err(Errno::EINVAL);
     }
-    ensure_configurable()?;
-    with_stream(handle, |stream| {
-        stream.requested_format = requested;
-        stream.actual_format = requested;
-        publish_configuration(stream);
-        stream.actual_format
-    })
+    reconfigure(handle, |fmt| fmt.format = requested).map(|f| f.format)
 }
 
 pub fn set_fragment(handle: i64, encoded: u32) -> Result<u32, Errno> {
-    ensure_configurable()?;
-    with_stream(handle, |stream| {
+    let consumer = clock();
+    let (result, played) = with_voice(handle, |v| {
+        ensure_configurable(v)?;
         let exp = (encoded & 0xffff).clamp(MIN_FRAGMENT_EXP, MAX_FRAGMENT_EXP);
         let fragment_bytes = 1u32 << exp;
         let requested_count = encoded >> 16;
@@ -502,30 +503,22 @@ pub fn set_fragment(handle: i64, encoded: u32) -> Result<u32, Errno> {
         } else {
             requested_count.clamp(max_count.min(2), max_count)
         };
-        stream.fragment_bytes = fragment_bytes;
-        stream.fragment_count = fragment_count;
-        let played = unsafe { *PLAYED_BYTES.0.get() };
-        stream.last_optr_blocks =
-            played.saturating_sub(stream.optr_played_base) / fragment_bytes as u64;
-        publish_configuration(stream);
-        (fragment_count << 16) | exp
-    })
+        v.set_geometry(fragment_bytes, fragment_count);
+        Ok(((fragment_count << 16) | exp, v.played_bytes(consumer)))
+    })??;
+    with_stream(handle, |stream| {
+        let fragment_bytes = 1u64 << (result & 0xffff);
+        stream.last_optr_blocks = played.saturating_sub(stream.optr_played_base) / fragment_bytes;
+    })?;
+    Ok(result)
 }
 
 pub fn config(handle: i64) -> Result<(u32, u32, u32), Errno> {
-    with_stream(handle, |stream| {
-        (
-            stream.actual_format,
-            stream.actual_rate,
-            stream.actual_channels,
-        )
-    })
+    with_voice(handle, |v| (v.fmt.format, v.fmt.rate, v.fmt.channels))
 }
 
 pub fn geometry(handle: i64) -> Result<(u32, u32), Errno> {
-    with_stream(handle, |stream| {
-        (stream.fragment_bytes, stream.fragment_count)
-    })
+    with_voice(handle, |v| (v.fragment_bytes, v.fragment_count))
 }
 
 pub fn set_nonblock(handle: i64, enabled: bool) -> Result<(), Errno> {
@@ -536,17 +529,37 @@ pub fn is_nonblock(handle: i64) -> Result<bool, Errno> {
     with_stream(handle, |stream| stream.nonblock)
 }
 
+/// Per-stream readiness history for edge-triggered polling: the stream's
+/// played position and its reset/drain generation, plus the device's fatal
+/// latch. Another stream's playback does not make this one ready.
+pub fn readiness_generation(handle: i64) -> (u64, u32) {
+    let consumer = clock();
+    let fatal = u32::from(fatal());
+    with_voice(handle, |v| (v.played_bytes(consumer), v.generation.wrapping_mul(2) | fatal))
+        .unwrap_or((0, fatal))
+}
+
+pub fn has_fatal_error(handle: i64) -> Result<bool, Errno> {
+    with_stream(handle, |_| fatal())
+}
+
+// ---------------------------------------------------------------------------
+// Data path
+// ---------------------------------------------------------------------------
+
 pub fn write(handle: i64, data: &[u8], nonblock: bool) -> Result<usize, Errno> {
     if data.is_empty() {
         return Ok(0);
     }
-    with_stream(handle, |stream| {
-        if TRANSPORT.control.flags.load(Ordering::Acquire) & pcm::PCM_FLAG_FATAL_ERROR != 0 {
+    let voice = with_stream(handle, |stream| stream.voice)?;
+    with_mixer(|mixer| {
+        if fatal() {
             return Err(Errno::EIO);
         }
-        let capacity = stream.capacity() as usize;
-        let queued = queued_bytes().min(capacity as u64) as usize;
-        let free = capacity.saturating_sub(queued);
+        let consumer = clock();
+        let v = mixer.voice_mut(voice).ok_or(Errno::EBADF)?;
+        let capacity = v.capacity() as usize;
+        let free = v.free_bytes(consumer) as usize;
         if free == 0 {
             return Err(Errno::EAGAIN);
         }
@@ -554,99 +567,50 @@ pub fn write(handle: i64, data: &[u8], nonblock: bool) -> Result<usize, Errno> {
             // A queued partial frame cannot be consumed by the audio clock.
             // Permit a short write when it completes that frame; insisting on
             // room for the entire request here would deadlock both sides.
-            let frame = stream.frame_bytes().max(1) as usize;
-            let remainder = queued % frame;
-            let completes_partial = remainder != 0 && free >= frame - remainder;
-            if !completes_partial {
+            let frame = v.fmt.frame_bytes().max(1) as usize;
+            let remainder = (v.ring().queued() % frame as u64) as usize;
+            if remainder == 0 || free < frame - remainder {
                 return Err(Errno::EAGAIN);
             }
         }
-        let n = data.len().min(free);
+        let n = v.write(&data[..data.len().min(free)]);
         if n == 0 {
             return Err(Errno::EAGAIN);
         }
-        let producer_before = producer();
-        let start = (producer_before % capacity as u64) as usize;
-        let first = n.min(capacity - start);
-        unsafe {
-            let ring = (*TRANSPORT.ring.get()).as_mut_ptr();
-            core::ptr::copy_nonoverlapping(data.as_ptr(), ring.add(start), first);
-            if first < n {
-                core::ptr::copy_nonoverlapping(data.as_ptr().add(first), ring, n - first);
-            }
-        }
-        publish_producer(producer_before + n as u64);
-        TRANSPORT
-            .control
-            .state
-            .store(pcm::PCM_STATE_RUNNING, Ordering::Release);
+        run_mixer(mixer, LEAD_FLOOR_FRAMES);
         Ok(n)
-    })?
-}
-
-/// Complete a final partial frame before a drain. OSS exposes `/dev/dsp` as a
-/// byte stream, while the physical sink advances in whole frames. Padding is
-/// therefore part of drain/close, not an alignment restriction on `write()`.
-fn pad_terminal_frame() {
-    let frame = TRANSPORT.control.frame_bytes.load(Ordering::Acquire).max(1) as u64;
-    let queued = queued_bytes();
-    let remainder = queued % frame;
-    if remainder == 0 {
-        return;
-    }
-    let padding = (frame - remainder) as usize;
-    let capacity = TRANSPORT
-        .control
-        .active_capacity_bytes
-        .load(Ordering::Acquire) as usize;
-    if capacity == 0 || queued.saturating_add(padding as u64) > capacity as u64 {
-        return;
-    }
-    let fill = if TRANSPORT.control.format.load(Ordering::Acquire) == pcm::PCM_FORMAT_U8 {
-        0x80
-    } else {
-        0
-    };
-    let before = producer();
-    let start = (before % capacity as u64) as usize;
-    unsafe {
-        let ring = (*TRANSPORT.ring.get()).as_mut_ptr();
-        for offset in 0..padding {
-            ring.add((start + offset) % capacity).write(fill);
-        }
-    }
-    publish_producer(before + padding as u64);
+    })
 }
 
 pub fn poll_writable(handle: i64) -> Result<bool, Errno> {
-    with_stream(handle, |stream| {
-        if TRANSPORT.control.flags.load(Ordering::Acquire) & pcm::PCM_FLAG_FATAL_ERROR != 0 {
-            return Err(Errno::EIO);
-        }
-        let free = stream.capacity() as u64 - queued_bytes().min(stream.capacity() as u64);
-        Ok(free >= stream.fragment_bytes as u64)
-    })?
+    if fatal() {
+        with_stream(handle, |_| ())?;
+        return Err(Errno::EIO);
+    }
+    let consumer = clock();
+    with_voice(handle, |v| v.free_bytes(consumer) >= u64::from(v.fragment_bytes))
 }
 
 pub fn output_space(handle: i64) -> Result<PcmOutputSpace, Errno> {
-    with_stream(handle, |stream| {
-        if TRANSPORT.control.flags.load(Ordering::Acquire) & pcm::PCM_FLAG_FATAL_ERROR != 0 {
-            return Err(Errno::EIO);
-        }
-        let free = stream.capacity() as u64 - queued_bytes().min(stream.capacity() as u64);
-        Ok(PcmOutputSpace {
-            available_fragments: (free / stream.fragment_bytes as u64) as u32,
-            total_fragments: stream.fragment_count,
-            fragment_bytes: stream.fragment_bytes,
+    if fatal() {
+        with_stream(handle, |_| ())?;
+        return Err(Errno::EIO);
+    }
+    let consumer = clock();
+    with_voice(handle, |v| {
+        let free = v.free_bytes(consumer);
+        PcmOutputSpace {
+            available_fragments: (free / u64::from(v.fragment_bytes)) as u32,
+            total_fragments: v.fragment_count,
+            fragment_bytes: v.fragment_bytes,
             available_bytes: free as u32,
-        })
-    })?
+        }
+    })
 }
 
 pub fn output_delay(handle: i64) -> Result<i32, Errno> {
-    with_stream(handle, |stream| {
-        queued_bytes().min(stream.capacity() as u64) as i32
-    })
+    let consumer = clock();
+    with_voice(handle, |v| v.delay_bytes(consumer).min(i32::MAX as u64) as i32)
 }
 
 pub fn output_pointer(handle: i64) -> Result<PcmPosition, Errno> {
@@ -654,75 +618,95 @@ pub fn output_pointer(handle: i64) -> Result<PcmPosition, Errno> {
     // GETOPTR observes the audio clock, so first account for a consumer
     // publication that has not yet passed through the syscall path.
     reconcile();
+    let consumer = clock();
+    let (played, fragment_bytes, capacity) =
+        with_voice(handle, |v| (v.played_bytes(consumer), v.fragment_bytes, v.capacity()))?;
     with_stream(handle, |stream| {
-        let played = unsafe { *PLAYED_BYTES.0.get() }.saturating_sub(stream.optr_played_base);
-        let blocks = played / stream.fragment_bytes as u64;
+        let played = played.saturating_sub(stream.optr_played_base);
+        let blocks = played / u64::from(fragment_bytes);
         let delta = blocks.saturating_sub(stream.last_optr_blocks);
         stream.last_optr_blocks = blocks;
         PcmPosition {
             played_bytes: played,
-            completed_fragments: delta.min(u32::MAX as u64) as u32,
-            ring_offset: (effective_consumer().saturating_sub(stream.optr_consumer_base)
-                % stream.capacity() as u64) as u32,
+            completed_fragments: delta.min(u64::from(u32::MAX)) as u32,
+            ring_offset: (played % u64::from(capacity)) as u32,
         }
     })
 }
 
 pub fn post(handle: i64) -> Result<(), Errno> {
-    with_stream(handle, |_| ())?;
-    if has_fatal_error(handle)? {
+    let voice = with_stream(handle, |stream| stream.voice)?;
+    if fatal() {
         return Err(Errno::EIO);
     }
-    clear_underrun_episode();
-    TRANSPORT
-        .control
-        .state
-        .store(pcm::PCM_STATE_RUNNING, Ordering::Release);
+    with_mixer(|mixer| {
+        if let Some(v) = mixer.voice_mut(voice) {
+            v.state = VoiceState::Running;
+        }
+        run_mixer(mixer, LEAD_FLOOR_FRAMES);
+    });
     Ok(())
+}
+
+/// Wait (by `EAGAIN` retry) until every byte this stream wrote has been
+/// played. Other streams keep playing and do not delay it.
+fn drain(handle: i64, stop_when_drained: bool) -> Result<(), Errno> {
+    let voice = with_stream(handle, |stream| stream.voice)?;
+    reconcile();
+    with_mixer(|mixer| {
+        let consumer = clock();
+        let v = mixer.voice_mut(voice).ok_or(Errno::EBADF)?;
+        v.pad_terminal_frame();
+        if v.drained(consumer) {
+            if stop_when_drained {
+                v.stop_after_drain();
+            }
+            publish_device_state(mixer);
+            Ok(())
+        } else {
+            v.state = VoiceState::Draining;
+            run_mixer(mixer, LEAD_FLOOR_FRAMES);
+            Err(Errno::EAGAIN)
+        }
+    })
 }
 
 pub fn sync(handle: i64) -> Result<(), Errno> {
     with_stream(handle, |_| ())?;
-    if has_fatal_error(handle)? {
+    if fatal() {
         return Err(Errno::EIO);
     }
-    pad_terminal_frame();
-    reconcile();
-    if queued_bytes() == 0 {
-        enter_stopped_generation();
-        Ok(())
-    } else {
-        clear_underrun_episode();
-        TRANSPORT
-            .control
-            .state
-            .store(pcm::PCM_STATE_DRAINING, Ordering::Release);
-        Err(Errno::EAGAIN)
-    }
+    drain(handle, true)
 }
 
 pub fn reset_stream(handle: i64) -> Result<(), Errno> {
-    with_stream(handle, |_| ())?;
-    // Account for a shared-clock consumer update before discard changes the
-    // effective-consumer floor; otherwise RESET could erase played position.
+    let voice = with_stream(handle, |stream| stream.voice)?;
+    // Account for a shared-clock consumer update before the reset changes
+    // what is queued; otherwise RESET could erase played position.
     reconcile();
-    let end = producer();
-    publish_discard(end);
-    TRANSPORT.control.generation.fetch_add(1, Ordering::AcqRel);
-    TRANSPORT
-        .control
-        .state
-        .store(pcm::PCM_STATE_STOPPED, Ordering::Release);
-    clear_underrun_episode();
-    reconcile();
-    let played_base = unsafe { *PLAYED_BYTES.0.get() };
-    let consumer_base = effective_consumer();
-    with_stream(handle, |stream| {
-        stream.optr_played_base = played_base;
-        stream.optr_consumer_base = consumer_base;
-        stream.last_optr_blocks = 0;
+    let played = with_mixer(|mixer| {
+        let consumer = clock();
+        let alone = !mixer.others_audible(voice, consumer);
+        let v = mixer.voice_mut(voice).ok_or(Errno::EBADF)?;
+        v.reset();
+        let played = v.played_bytes(consumer);
+        if alone && queued_bytes() != 0 {
+            // Nobody else is in the device queue: drop this stream's mixed
+            // tail too, exactly as an exclusive device would. With other
+            // streams playing, the already-mixed part (bounded by the
+            // shortest running stream's queue) still plays. An empty queue
+            // has nothing to discard, so the host sees no new generation.
+            publish_discard(producer());
+            TRANSPORT.control.generation.fetch_add(1, Ordering::AcqRel);
+        }
+        publish_device_state(mixer);
+        Ok::<_, Errno>(played)
     })?;
-    Ok(())
+    reconcile();
+    with_stream(handle, |stream| {
+        stream.optr_played_base = played;
+        stream.last_optr_blocks = 0;
+    })
 }
 
 /// Explicit final close drains before fd/OFD removal. The host turns this
@@ -733,68 +717,62 @@ pub fn preflight_close(handle: i64) -> Result<(), Errno> {
     if !last {
         return Ok(());
     }
-    if has_fatal_error(handle)? {
-        publish_discard(producer());
+    if fatal() {
+        with_voice(handle, Voice::reset)?;
         return Err(Errno::EIO);
     }
-    pad_terminal_frame();
-    reconcile();
-    if queued_bytes() == 0 {
-        Ok(())
-    } else {
-        clear_underrun_episode();
-        TRANSPORT
-            .control
-            .state
-            .store(pcm::PCM_STATE_DRAINING, Ordering::Release);
-        Err(Errno::EAGAIN)
-    }
+    drain(handle, false)
 }
 
+/// Account audio-clock progress: update every stream's played position,
+/// wake the descriptors whose state changed, and advance the mix.
 pub fn reconcile() -> i32 {
-    let active = ACTIVE_STREAM.load(Ordering::Acquire);
-    if active < 0 {
-        return 0;
-    }
+    reconcile_and(true)
+}
+
+fn reconcile_and(mix: bool) -> i32 {
     let now = effective_consumer();
-    let discard_floor = discard();
     let previous = unsafe { &mut *LAST_RECONCILED_CONSUMER.0.get() };
     let advanced = now > *previous;
-    let played_delta = now.saturating_sub((*previous).max(discard_floor));
-    if played_delta != 0 {
-        unsafe {
-            *PLAYED_BYTES.0.get() = (*PLAYED_BYTES.0.get()).saturating_add(played_delta);
-        }
-    }
     *previous = (*previous).max(now);
-    if advanced {
-        crate::wakeup::push(wake_token(active as usize), crate::wakeup::WAKE_WRITABLE);
-    }
-    // There is no OFD left to observe EIO once an implicit close has turned a
-    // queued tail into an orphan drain. If the physical sink fails after that
-    // transition, it can never advance the consumer to empty the queue. Drop
-    // only the unplayed tail and release exclusive ownership; consumer bytes
-    // reconciled above remain the sole source of played-position accounting.
-    let fatal_orphan = ORPHAN_DRAINING.load(Ordering::Acquire)
-        && TRANSPORT.control.flags.load(Ordering::Acquire) & pcm::PCM_FLAG_FATAL_ERROR != 0;
-    if fatal_orphan {
-        publish_discard(producer());
-        finish_closed(active as usize);
-    } else if queued_bytes() == 0 {
-        if ORPHAN_DRAINING.load(Ordering::Acquire) {
-            finish_closed(active as usize);
-        } else if TRANSPORT.control.state.load(Ordering::Acquire) == pcm::PCM_STATE_DRAINING {
-            enter_stopped_generation();
+    with_mixer(|mixer| {
+        if mixer.is_empty() && queued_bytes() == 0 {
+            return;
         }
-    }
+        let changed = mixer.observe_clock(clock());
+        if mix {
+            run_mixer(mixer, LEAD_FLOOR_FRAMES);
+        } else {
+            release_finished_orphans(mixer);
+            publish_device_state(mixer);
+        }
+        for (i, v) in mixer.voices() {
+            if changed & (1 << i) != 0 || (advanced && v.state == VoiceState::Draining) {
+                if let Some(owner) = v.owner {
+                    crate::wakeup::push(wake_token(owner), crate::wakeup::WAKE_WRITABLE);
+                }
+            }
+        }
+        if fatal() {
+            // A failed sink can never play queued audio. Wake every stream so
+            // blocked writers and drains observe EIO.
+            for (_, v) in mixer.voices() {
+                if let Some(owner) = v.owner {
+                    crate::wakeup::push(wake_token(owner), crate::wakeup::WAKE_WRITABLE);
+                }
+            }
+            publish_discard(producer());
+        }
+    });
     if advanced { 1 } else { 0 }
 }
 
+// ---------------------------------------------------------------------------
+// Host audio clocks
+// ---------------------------------------------------------------------------
+
 pub fn claim_transport(mode: u32) -> Result<(), Errno> {
-    if !matches!(
-        mode,
-        pcm::PCM_TRANSPORT_LEGACY_PULL | pcm::PCM_TRANSPORT_SHARED_CLOCK
-    ) {
+    if !matches!(mode, pcm::PCM_TRANSPORT_LEGACY_PULL | pcm::PCM_TRANSPORT_SHARED_CLOCK) {
         return Err(Errno::EINVAL);
     }
     let slot = &TRANSPORT.control.transport_mode;
@@ -806,28 +784,38 @@ pub fn claim_transport(mode: u32) -> Result<(), Errno> {
         if current != pcm::PCM_TRANSPORT_UNCLAIMED {
             return Err(Errno::EBUSY);
         }
-        if slot
-            .compare_exchange(current, mode, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
+        if slot.compare_exchange(current, mode, Ordering::AcqRel, Ordering::Acquire).is_ok() {
             return Ok(());
         }
     }
+}
+
+/// Like a sound card interrupt: mix at least the frames the clock is about
+/// to take, so a clock that asks for more than the standing lead is not
+/// starved by mixer cadence.
+fn premix(frames: u64) {
+    with_mixer(|mixer| {
+        if !mixer.is_empty() {
+            mixer.observe_clock(clock());
+            run_mixer(mixer, frames.max(LEAD_FLOOR_FRAMES));
+        }
+    });
 }
 
 pub fn clock_update(requested_frames: u32) -> u32 {
     if claim_transport(pcm::PCM_TRANSPORT_SHARED_CLOCK).is_err() {
         return 0;
     }
-    let frame = TRANSPORT.control.frame_bytes.load(Ordering::Acquire).max(1) as u64;
+    premix(u64::from(requested_frames));
+    let frame = u64::from(DEVICE_FRAME_BYTES);
     let available_frames = queued_bytes() / frame;
-    let consumed_frames = available_frames.min(requested_frames as u64);
+    let consumed_frames = available_frames.min(u64::from(requested_frames));
     let state = TRANSPORT.control.state.load(Ordering::Acquire);
     if consumed_frames != 0 || state != pcm::PCM_STATE_RUNNING {
         clear_underrun_episode();
     }
     if requested_frames != 0
-        && consumed_frames < requested_frames as u64
+        && consumed_frames < u64::from(requested_frames)
         && state == pcm::PCM_STATE_RUNNING
     {
         note_underrun_episode();
@@ -836,7 +824,9 @@ pub fn clock_update(requested_frames: u32) -> u32 {
         publish_consumer(effective_consumer() + consumed_frames * frame);
     }
     TRANSPORT.control.wake_seq.fetch_add(1, Ordering::AcqRel);
-    reconcile();
+    // Mixing again now could refill the ring slots this update just consumed
+    // before the host reads them. The next update premixes instead.
+    reconcile_and(false);
     consumed_frames as u32
 }
 
@@ -846,12 +836,9 @@ pub fn drain_into(out: &mut [u8]) -> usize {
     if claim_transport(pcm::PCM_TRANSPORT_LEGACY_PULL).is_err() {
         return 0;
     }
-    let frame = TRANSPORT.control.frame_bytes.load(Ordering::Acquire).max(1) as usize;
-    let capacity = TRANSPORT
-        .control
-        .active_capacity_bytes
-        .load(Ordering::Acquire)
-        .max(1) as usize;
+    let frame = DEVICE_FRAME_BYTES as usize;
+    premix((out.len() / frame) as u64);
+    let capacity = TRANSPORT.control.active_capacity_bytes.load(Ordering::Acquire).max(1) as usize;
     let available = queued_bytes().min(capacity as u64) as usize;
     let n = out.len().min(available) / frame * frame;
     if n == 0 {
@@ -873,15 +860,14 @@ pub fn drain_into(out: &mut [u8]) -> usize {
     n
 }
 
+/// Mixed device bytes queued ahead of the audio clock.
 pub fn pending_bytes() -> usize {
     queued_bytes() as usize
 }
 
+/// Device stream rate and channel count. Every stream is converted to these.
 pub fn current_config() -> (u32, u32) {
-    (
-        TRANSPORT.control.rate.load(Ordering::Acquire),
-        TRANSPORT.control.channels.load(Ordering::Acquire),
-    )
+    (DEVICE_RATE, DEVICE_CHANNELS)
 }
 
 pub fn transport_ptr() -> *const u8 {
@@ -897,40 +883,41 @@ pub static TEST_AUDIO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 pub fn reset_for_test() {
-    let active = ACTIVE_STREAM.swap(-1, Ordering::AcqRel);
-    if active >= 0 {
-        crate::descriptor_backing::with_pcm_streams(|table| {
-            while table.ref_count(active as usize).is_some() {
-                if table.release(active as usize) {
+    *MIXER.lock() = None;
+    crate::descriptor_backing::with_pcm_streams(|table| {
+        for idx in 0..64 {
+            while table.ref_count(idx).is_some() {
+                if table.release(idx) {
                     break;
                 }
             }
-        });
-    }
-    ORPHAN_DRAINING.store(false, Ordering::Release);
-    TRANSPORT
-        .control
-        .state
-        .store(pcm::PCM_STATE_CLOSED, Ordering::Release);
-    TRANSPORT
-        .control
-        .transport_mode
-        .store(pcm::PCM_TRANSPORT_UNCLAIMED, Ordering::Release);
-    TRANSPORT.control.flags.store(0, Ordering::Release);
-    TRANSPORT.control.underruns.store(0, Ordering::Release);
+        }
+    });
+    let c = &TRANSPORT.control;
+    c.state.store(pcm::PCM_STATE_CLOSED, Ordering::Release);
+    c.transport_mode.store(pcm::PCM_TRANSPORT_UNCLAIMED, Ordering::Release);
+    c.flags.store(0, Ordering::Release);
+    c.underruns.store(0, Ordering::Release);
     publish_producer(0);
     publish_consumer(0);
     publish_discard(0);
     unsafe { *LAST_RECONCILED_CONSUMER.0.get() = 0 };
-    unsafe { *PLAYED_BYTES.0.get() = 0 };
 }
 
 #[cfg(test)]
 pub fn mark_fatal_error_for_test() {
-    TRANSPORT
-        .control
-        .flags
-        .fetch_or(pcm::PCM_FLAG_FATAL_ERROR, Ordering::AcqRel);
+    TRANSPORT.control.flags.fetch_or(pcm::PCM_FLAG_FATAL_ERROR, Ordering::AcqRel);
+}
+
+/// Streams still owned by an open file description (orphaned tails excluded).
+#[cfg(test)]
+pub fn owned_streams_for_test() -> usize {
+    with_mixer(|m| m.voices().filter(|(_, v)| v.owner.is_some()).count())
+}
+
+#[cfg(test)]
+pub fn voice_underruns_for_test(handle: i64) -> u32 {
+    with_voice(handle, |v| v.underruns).unwrap()
 }
 
 #[cfg(test)]
@@ -938,39 +925,66 @@ mod tests {
     use super::*;
     use core::mem::{offset_of, size_of};
 
-    fn fresh() -> (std::sync::MutexGuard<'static, ()>, i64) {
+    fn lock() -> std::sync::MutexGuard<'static, ()> {
         let guard = TEST_AUDIO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset_for_test();
+        guard
+    }
+
+    fn fresh() -> (std::sync::MutexGuard<'static, ()>, i64) {
+        let guard = lock();
         let handle = open_stream().unwrap();
         (guard, handle)
     }
 
+    fn release(handle: i64) {
+        let idx = stream_index(handle).unwrap();
+        assert!(crate::descriptor_backing::with_pcm_streams(|table| table.release(idx)));
+        on_last_ofd_released(idx);
+    }
+
+    fn frames(values: &[(i16, i16)]) -> Vec<u8> {
+        values.iter().flat_map(|(l, r)| [l.to_le_bytes(), r.to_le_bytes()].concat()).collect()
+    }
+
+    fn samples(bytes: &[u8]) -> Vec<i16> {
+        bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect()
+    }
+
     #[test]
     fn atomic_transport_matches_shared_layout() {
-        assert_eq!(
-            size_of::<AtomicPcmControl>(),
-            pcm::PCM_TRANSPORT_HEADER_BYTES as usize
-        );
-        assert_eq!(
-            offset_of!(SharedTransport, ring),
-            pcm::PCM_TRANSPORT_HEADER_BYTES as usize
-        );
-        assert_eq!(
-            size_of::<SharedTransport>(),
-            pcm::PCM_TRANSPORT_BYTES as usize
-        );
+        assert_eq!(size_of::<AtomicPcmControl>(), pcm::PCM_TRANSPORT_HEADER_BYTES as usize);
+        assert_eq!(offset_of!(SharedTransport, ring), pcm::PCM_TRANSPORT_HEADER_BYTES as usize);
+        assert_eq!(size_of::<SharedTransport>(), pcm::PCM_TRANSPORT_BYTES as usize);
+    }
+
+    #[test]
+    fn device_stream_is_fixed_and_published_on_first_open() {
+        let _guard = lock();
+        assert_eq!(TRANSPORT.control.state.load(Ordering::Acquire), pcm::PCM_STATE_CLOSED);
+        let before = TRANSPORT.control.generation.load(Ordering::Acquire);
+        let a = open_stream().unwrap();
+        assert_eq!(TRANSPORT.control.generation.load(Ordering::Acquire), before.wrapping_add(1));
+        set_rate(a, 22_050).unwrap();
+        // A second open never fences the device generation another stream
+        // may be playing under.
+        let b = open_stream().unwrap();
+        assert_eq!(TRANSPORT.control.generation.load(Ordering::Acquire), before.wrapping_add(1));
+        assert_eq!(TRANSPORT.control.rate.load(Ordering::Acquire), DEVICE_RATE);
+        assert_eq!(TRANSPORT.control.format.load(Ordering::Acquire), pcm::PCM_FORMAT_S16_LE);
+        assert_eq!(current_config(), (48_000, 2));
+        assert_eq!(config(a).unwrap().1, 22_050);
+        assert_eq!(config(b).unwrap().1, 48_000);
     }
 
     #[test]
     fn ring_wraparound_preserves_pcm() {
         let (_guard, handle) = fresh();
         set_fragment(handle, (2 << 16) | 4).unwrap();
-        let first = [1u8; 28];
-        assert_eq!(write(handle, &first, false).unwrap(), 28);
+        assert_eq!(write(handle, &[1u8; 28], false).unwrap(), 28);
         let mut drained = [0u8; 24];
         assert_eq!(drain_into(&mut drained), 24);
-        let second = [2u8; 24];
-        assert_eq!(write(handle, &second, false).unwrap(), 24);
+        assert_eq!(write(handle, &[2u8; 24], false).unwrap(), 24);
         let mut all = [0u8; 28];
         assert_eq!(drain_into(&mut all), 28);
         assert_eq!(&all[..4], &[1; 4]);
@@ -981,11 +995,9 @@ mod tests {
     fn blocking_and_nonblocking_backpressure() {
         let (_guard, handle) = fresh();
         set_fragment(handle, (2 << 16) | 4).unwrap();
-        let full = [0u8; 32];
-        assert_eq!(write(handle, &full, false).unwrap(), 32);
+        assert_eq!(write(handle, &[0u8; 32], false).unwrap(), 32);
         assert_eq!(write(handle, &[0; 4], false), Err(Errno::EAGAIN));
-        let mut out = [0u8; 8];
-        assert_eq!(drain_into(&mut out), 8);
+        assert_eq!(drain_into(&mut [0u8; 8]), 8);
         assert_eq!(write(handle, &[0; 12], false), Err(Errno::EAGAIN));
         assert_eq!(write(handle, &[0; 12], true).unwrap(), 8);
     }
@@ -995,12 +1007,22 @@ mod tests {
         let (_guard, handle) = fresh();
         set_fragment(handle, (2 << 16) | 4).unwrap();
         assert_eq!(write(handle, &[1], false).unwrap(), 1);
-
         // Waiting for all 32 bytes would deadlock: the audio clock cannot
         // consume the queued single byte until this write completes a frame.
         assert_eq!(write(handle, &[2; 32], false).unwrap(), 31);
         assert_eq!(pending_bytes(), 32);
         assert_eq!(drain_into(&mut [0; 32]), 32);
+    }
+
+    #[test]
+    fn reset_of_a_played_out_stream_discards_nothing() {
+        let (_guard, handle) = fresh();
+        write(handle, &[0; 16], false).unwrap();
+        assert_eq!(drain_into(&mut [0; 16]), 16);
+        let generation = TRANSPORT.control.generation.load(Ordering::Acquire);
+        reset_stream(handle).unwrap();
+        assert_eq!(discard(), 0);
+        assert_eq!(TRANSPORT.control.generation.load(Ordering::Acquire), generation);
     }
 
     #[test]
@@ -1012,6 +1034,7 @@ mod tests {
         assert_eq!(pending_bytes(), 0);
         assert_eq!(producer(), before);
         assert_eq!(discard(), before);
+        assert_eq!(output_delay(handle).unwrap(), 0);
     }
 
     #[test]
@@ -1019,15 +1042,8 @@ mod tests {
         let (_guard, handle) = fresh();
         assert_eq!(set_fragment(handle, 3).unwrap(), (4096 << 16) | 4);
         assert_eq!(geometry(handle).unwrap(), (16, 4096));
-        assert_eq!(
-            set_fragment(handle, (1 << 16) | 10).unwrap(),
-            (2 << 16) | 10
-        );
-        reset_stream(handle).unwrap();
-        assert_eq!(
-            set_fragment(handle, (7 << 16) | 20).unwrap(),
-            (1 << 16) | 16
-        );
+        assert_eq!(set_fragment(handle, (1 << 16) | 10).unwrap(), (2 << 16) | 10);
+        assert_eq!(set_fragment(handle, (7 << 16) | 20).unwrap(), (1 << 16) | 16);
         assert_eq!(geometry(handle).unwrap(), (65_536, 1));
     }
 
@@ -1041,22 +1057,8 @@ mod tests {
         reset_stream(handle).unwrap();
         assert_eq!(
             output_pointer(handle).unwrap(),
-            PcmPosition {
-                played_bytes: 0,
-                completed_fragments: 0,
-                ring_offset: 0,
-            }
+            PcmPosition { played_bytes: 0, completed_fragments: 0, ring_offset: 0 }
         );
-    }
-
-    #[test]
-    fn reset_reconciles_shared_consumer_before_discarding_tail() {
-        let (_guard, handle) = fresh();
-        write(handle, &[1; 16], false).unwrap();
-        publish_consumer(8);
-        reset_stream(handle).unwrap();
-        assert_eq!(output_pointer(handle).unwrap().played_bytes, 0);
-        assert_eq!(pending_bytes(), 0);
     }
 
     #[test]
@@ -1064,102 +1066,68 @@ mod tests {
         let (_guard, handle) = fresh();
         set_fragment(handle, (4 << 16) | 4).unwrap();
         write(handle, &[1; 64], false).unwrap();
-
         // Model a shared-clock publication that has not reached reconcile().
         publish_consumer(48);
         assert_eq!(
             output_pointer(handle).unwrap(),
-            PcmPosition {
-                played_bytes: 48,
-                completed_fragments: 3,
-                ring_offset: 48,
-            }
+            PcmPosition { played_bytes: 48, completed_fragments: 3, ring_offset: 48 }
         );
-
         reset_stream(handle).unwrap();
         assert_eq!(
             output_pointer(handle).unwrap(),
-            PcmPosition {
-                played_bytes: 0,
-                completed_fragments: 0,
-                ring_offset: 0,
-            }
+            PcmPosition { played_bytes: 0, completed_fragments: 0, ring_offset: 0 }
         );
-
         write(handle, &[2; 32], false).unwrap();
         publish_consumer(producer());
         assert_eq!(
             output_pointer(handle).unwrap(),
-            PcmPosition {
-                played_bytes: 32,
-                completed_fragments: 2,
-                ring_offset: 32,
-            }
+            PcmPosition { played_bytes: 32, completed_fragments: 2, ring_offset: 32 }
         );
     }
 
     #[test]
-    fn delay_space_position_sync_and_reconfiguration_follow_the_audio_clock() {
+    fn delay_space_position_and_sync_follow_the_audio_clock() {
         let (_guard, handle) = fresh();
         set_fragment(handle, (2 << 16) | 4).unwrap();
         write(handle, &[1; 32], false).unwrap();
-
         assert_eq!(output_delay(handle).unwrap(), 32);
         assert_eq!(
             output_space(handle).unwrap(),
-            PcmOutputSpace {
-                available_fragments: 0,
-                total_fragments: 2,
-                fragment_bytes: 16,
-                available_bytes: 0,
-            }
+            PcmOutputSpace { available_fragments: 0, total_fragments: 2, fragment_bytes: 16, available_bytes: 0 }
         );
         assert_eq!(set_rate(handle, 44_100), Err(Errno::EBUSY));
         assert_eq!(sync(handle), Err(Errno::EAGAIN));
-
         assert_eq!(drain_into(&mut [0; 16]), 16);
         assert_eq!(output_delay(handle).unwrap(), 16);
         assert_eq!(
             output_pointer(handle).unwrap(),
-            PcmPosition {
-                played_bytes: 16,
-                completed_fragments: 1,
-                ring_offset: 16,
-            }
+            PcmPosition { played_bytes: 16, completed_fragments: 1, ring_offset: 16 }
         );
         assert_eq!(output_pointer(handle).unwrap().completed_fragments, 0);
-
         assert_eq!(drain_into(&mut [0; 16]), 16);
-        let before_stop = TRANSPORT.control.generation.load(Ordering::Acquire);
+        let before_stop = readiness_generation(handle).1;
         assert_eq!(sync(handle), Ok(()));
-        let stopped = TRANSPORT.control.generation.load(Ordering::Acquire);
-        assert_eq!(stopped, before_stop.wrapping_add(1));
+        assert_ne!(readiness_generation(handle).1, before_stop);
         assert_eq!(set_rate(handle, 44_100), Ok(44_100));
-        assert_eq!(
-            TRANSPORT.control.generation.load(Ordering::Acquire),
-            stopped.wrapping_add(1)
-        );
-        assert_eq!(TRANSPORT.control.rate.load(Ordering::Acquire), 44_100);
-        assert_eq!(
-            TRANSPORT.control.flags.load(Ordering::Acquire) & pcm::PCM_FLAG_CONFIGURING,
-            0
-        );
+        assert_eq!(TRANSPORT.control.rate.load(Ordering::Acquire), DEVICE_RATE);
+        assert_eq!(TRANSPORT.control.flags.load(Ordering::Acquire) & pcm::PCM_FLAG_CONFIGURING, 0);
     }
 
     #[test]
     fn shared_clock_underrun_consumes_available_frames_and_records_silence_gap() {
         let (_guard, handle) = fresh();
         write(handle, &[1; 4], false).unwrap();
-
         assert_eq!(clock_update(2), 1);
         assert_eq!(pending_bytes(), 0);
         assert_eq!(TRANSPORT.control.underruns.load(Ordering::Acquire), 1);
+        assert_eq!(voice_underruns_for_test(handle), 1);
         assert_eq!(clock_update(2), 0);
         assert_eq!(TRANSPORT.control.underruns.load(Ordering::Acquire), 1);
-
+        assert_eq!(voice_underruns_for_test(handle), 1);
         write(handle, &[2; 4], false).unwrap();
         assert_eq!(clock_update(2), 1);
         assert_eq!(TRANSPORT.control.underruns.load(Ordering::Acquire), 2);
+        assert_eq!(voice_underruns_for_test(handle), 2);
     }
 
     #[test]
@@ -1167,77 +1135,28 @@ mod tests {
         let (_guard, handle) = fresh();
         write(handle, &[1; 8], false).unwrap();
         assert_eq!(sync(handle), Err(Errno::EAGAIN));
-        let before_stop = TRANSPORT.control.generation.load(Ordering::Acquire);
-
+        assert_eq!(TRANSPORT.control.state.load(Ordering::Acquire), pcm::PCM_STATE_DRAINING);
         assert_eq!(clock_update(128), 2);
         assert_eq!(TRANSPORT.control.underruns.load(Ordering::Acquire), 0);
-        assert_eq!(
-            TRANSPORT.control.flags.load(Ordering::Acquire) & pcm::PCM_FLAG_UNDERRUN_ACTIVE,
-            0
-        );
-        assert_eq!(
-            TRANSPORT.control.state.load(Ordering::Acquire),
-            pcm::PCM_STATE_STOPPED
-        );
-        assert_eq!(
-            TRANSPORT.control.generation.load(Ordering::Acquire),
-            before_stop.wrapping_add(1)
-        );
+        assert_eq!(voice_underruns_for_test(handle), 0);
+        assert_eq!(TRANSPORT.control.flags.load(Ordering::Acquire) & pcm::PCM_FLAG_UNDERRUN_ACTIVE, 0);
+        assert_eq!(sync(handle), Ok(()));
+        assert_eq!(TRANSPORT.control.state.load(Ordering::Acquire), pcm::PCM_STATE_STOPPED);
     }
 
     #[test]
     fn fatal_sink_error_fails_io_and_implicit_close_does_not_stall() {
         let (_guard, handle) = fresh();
         write(handle, &[1; 8], false).unwrap();
-        TRANSPORT
-            .control
-            .flags
-            .fetch_or(pcm::PCM_FLAG_FATAL_ERROR, Ordering::AcqRel);
-
+        mark_fatal_error_for_test();
         assert_eq!(write(handle, &[2; 4], false), Err(Errno::EIO));
         assert_eq!(poll_writable(handle), Err(Errno::EIO));
         assert_eq!(output_space(handle), Err(Errno::EIO));
         assert_eq!(sync(handle), Err(Errno::EIO));
         assert_eq!(preflight_close(handle), Err(Errno::EIO));
-
-        let idx = stream_index(handle).unwrap();
-        let freed = crate::descriptor_backing::with_pcm_streams(|table| table.release(idx));
-        assert!(freed);
-        on_last_ofd_released(idx);
-        assert_eq!(ACTIVE_STREAM.load(Ordering::Acquire), -1);
+        release(handle);
+        assert!(with_mixer(|m| m.is_empty()));
         assert_eq!(pending_bytes(), 0);
-    }
-
-    #[test]
-    fn fatal_sink_after_orphaning_tail_discards_without_counting_playback() {
-        let (_guard, handle) = fresh();
-        write(handle, &[1; 16], false).unwrap();
-        // Model consumer progress that the host published immediately before
-        // process teardown, but which no syscall has reconciled yet.
-        publish_consumer(8);
-
-        let idx = stream_index(handle).unwrap();
-        let freed = crate::descriptor_backing::with_pcm_streams(|table| table.release(idx));
-        assert!(freed);
-        on_last_ofd_released(idx);
-        assert_eq!(ACTIVE_STREAM.load(Ordering::Acquire), idx as i32);
-        assert!(ORPHAN_DRAINING.load(Ordering::Acquire));
-        assert_eq!(pending_bytes(), 8);
-        assert_eq!(open_stream(), Err(Errno::EBUSY));
-
-        mark_fatal_error_for_test();
-        assert_eq!(reconcile(), 1);
-        assert_eq!(ACTIVE_STREAM.load(Ordering::Acquire), -1);
-        assert!(!ORPHAN_DRAINING.load(Ordering::Acquire));
-        assert_eq!(pending_bytes(), 0);
-        assert_eq!(discard(), producer());
-        assert_eq!(unsafe { *PLAYED_BYTES.0.get() }, 8);
-
-        // The physical failure remains sticky, but it must not retain the old
-        // stream's exclusive-open claim.
-        let reopened = open_stream().unwrap();
-        assert!(has_fatal_error(reopened).unwrap());
-        rollback_open(reopened);
     }
 
     #[test]
@@ -1247,9 +1166,9 @@ mod tests {
         set_channels(handle, 2).unwrap();
         write(handle, &[1, 2, 3], false).unwrap();
         assert_eq!(sync(handle), Err(Errno::EAGAIN));
-        let mut out = [0; 4];
-        assert_eq!(drain_into(&mut out), 4);
-        assert_eq!(out, [1, 2, 3, 0x80]);
+        let mut out = [0; 8];
+        assert_eq!(drain_into(&mut out), 8);
+        assert_eq!(samples(&out), [(1 - 128) << 8, (2 - 128) << 8, (3 - 128) << 8, 0]);
     }
 
     #[test]
@@ -1265,58 +1184,386 @@ mod tests {
     #[test]
     fn reset_close_reopen_keeps_live_cursors_monotonic() {
         let (_guard, first) = fresh();
-        set_format(first, pcm::PCM_FORMAT_U8).unwrap();
-        set_channels(first, 1).unwrap();
-        write(first, &[1, 2, 3, 4], false).unwrap();
-
-        let mut played = [0; 2];
-        assert_eq!(drain_into(&mut played), 2);
-        assert_eq!(played, [1, 2]);
-        assert_eq!(output_pointer(first).unwrap().played_bytes, 2);
-
-        // RESET permits the final close without waiting for the old tail. This
-        // is the lifecycle in which an already-running AudioWorklet quantum
-        // can otherwise publish an old absolute consumer after the reopen.
+        write(first, &frames(&[(1, 1), (2, 2), (3, 3), (4, 4)]), false).unwrap();
+        let mut played = [0; 8];
+        assert_eq!(drain_into(&mut played), 8);
+        assert_eq!(samples(&played), [1, 1, 2, 2]);
         reset_stream(first).unwrap();
         let base = producer();
         let old_consumer = consumer();
-        assert_eq!(base, 4);
-        assert_eq!(old_consumer, 2);
-        assert_eq!(discard(), base);
-
-        let first_idx = stream_index(first).unwrap();
-        let freed = crate::descriptor_backing::with_pcm_streams(|table| table.release(first_idx));
-        assert!(freed);
-        on_last_ofd_released(first_idx);
+        assert_eq!((base, old_consumer, discard()), (16, 8, 16));
+        release(first);
 
         let second = open_stream().unwrap();
         assert_eq!(producer(), base, "producer must not rewind across opens");
-        assert_eq!(
-            consumer(),
-            old_consumer,
-            "kernel must not race the host consumer writer"
-        );
-        assert_eq!(
-            discard(),
-            base,
-            "the new generation starts at the old producer"
-        );
+        assert_eq!(consumer(), old_consumer, "kernel must not race the host consumer writer");
         assert_eq!(output_pointer(second).unwrap().played_bytes, 0);
-
-        // Model a late publication from the old worklet generation. Because it
-        // cannot exceed that generation's producer, the new discard floor wins
-        // and no byte from the new stream is consumed or skipped.
-        publish_consumer(base - 1);
+        // A late publication from the old worklet quantum cannot exceed the
+        // old producer; the discard floor wins.
+        publish_consumer(base - 4);
         assert_eq!(pending_bytes(), 0);
+        assert_eq!(write(second, &frames(&[(9, 9)]), false).unwrap(), 4);
+        let mut next = [0; 4];
+        assert_eq!(drain_into(&mut next), 4);
+        assert_eq!(samples(&next), [9, 9]);
+        assert_eq!(output_pointer(second).unwrap().played_bytes, 4);
+    }
 
-        set_format(second, pcm::PCM_FORMAT_U8).unwrap();
-        set_channels(second, 1).unwrap();
-        assert_eq!(write(second, &[9, 10], false).unwrap(), 2);
-        assert_eq!(producer(), base + 2);
-        let mut next = [0; 2];
-        assert_eq!(drain_into(&mut next), 2);
-        assert_eq!(next, [9, 10]);
-        assert_eq!(consumer(), base + 2);
-        assert_eq!(output_pointer(second).unwrap().played_bytes, 2);
+    // ---- virtual channels ----
+
+    /// One audio-clock period: return the device frames the clock takes.
+    fn tick(frames: u32) -> Vec<i16> {
+        let start = effective_consumer();
+        let got = clock_update(frames) as usize;
+        let ring = unsafe { &*TRANSPORT.ring.get() };
+        let cap = ring.len();
+        (0..got * 4)
+            .map(|i| ring[(start as usize + i) % cap])
+            .collect::<Vec<u8>>()
+            .chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .collect()
+    }
+
+    /// Write what fits, as a blocking OSS program does each period.
+    fn top_up(handle: i64, byte: u8) {
+        loop {
+            match write(handle, &[byte; 1024], true) {
+                Ok(_) => continue,
+                Err(Errno::EAGAIN) => break,
+                Err(e) => panic!("{e:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn simultaneous_writers_are_summed_at_the_device() {
+        let _guard = lock();
+        claim_transport(pcm::PCM_TRANSPORT_SHARED_CLOCK).unwrap();
+        let a = open_stream().unwrap();
+        let b = open_stream().unwrap();
+        let c = open_stream().unwrap();
+        // b plays mono U8 at 24 kHz; the device converts it.
+        set_format(b, pcm::PCM_FORMAT_U8).unwrap();
+        set_channels(b, 1).unwrap();
+        set_rate(b, 24_000).unwrap();
+        let mut last = Vec::new();
+        for _ in 0..40 {
+            top_up(a, 0x01); // S16 0x0101 = 257
+            top_up(b, 0x81); // U8 +1 -> 256
+            top_up(c, 0x02); // S16 0x0202 = 514
+            last = tick(256);
+            assert_eq!(last.len(), 512, "the device never runs dry");
+        }
+        assert!(last.iter().all(|s| *s == 257 + 256 + 514), "{:?}", &last[..8]);
+        assert_eq!(TRANSPORT.control.underruns.load(Ordering::Acquire), 0);
+        for h in [a, b, c] {
+            assert_eq!(voice_underruns_for_test(h), 0);
+            // Each stream's delay stays within its own buffer, in its bytes.
+            let delay = output_delay(h).unwrap();
+            assert!(delay > 0 && delay <= 4096, "{delay}");
+        }
+    }
+
+    #[test]
+    fn resampled_writers_drain_to_completion() {
+        let _guard = lock();
+        claim_transport(pcm::PCM_TRANSPORT_SHARED_CLOCK).unwrap();
+        let a = open_stream().unwrap();
+        let b = open_stream().unwrap();
+        let c = open_stream().unwrap();
+        set_format(b, pcm::PCM_FORMAT_U8).unwrap();
+        set_channels(b, 1).unwrap();
+        set_rate(b, 22_050).unwrap();
+        set_fragment(b, (2 << 16) | 9).unwrap();
+        set_rate(c, 44_100).unwrap();
+        set_fragment(c, (2 << 16) | 11).unwrap();
+        set_fragment(a, (2 << 16) | 11).unwrap();
+        let mut remaining = [48_000u64 * 4, 22_050, 44_100 * 4];
+        let handles = [a, b, c];
+        let mut synced = [false; 3];
+        for _ in 0..2000 {
+            for (i, h) in handles.iter().enumerate() {
+                while remaining[i] > 0 {
+                    let n = remaining[i].min(1024) as usize;
+                    match write(*h, &vec![0x88u8; n], true) {
+                        Ok(w) => remaining[i] -= w as u64,
+                        Err(Errno::EAGAIN) => break,
+                        Err(e) => panic!("{e:?}"),
+                    }
+                }
+                if remaining[i] == 0 && !synced[i] {
+                    synced[i] = sync(*h).is_ok();
+                }
+            }
+            if synced.iter().all(|s| *s) {
+                return;
+            }
+            tick(256);
+        }
+        panic!(
+            "never drained: remaining {remaining:?} synced {synced:?} delays {:?}",
+            handles.map(|h| output_delay(h).unwrap())
+        );
+    }
+
+    #[test]
+    fn blocking_full_buffer_writes_make_progress_after_resampling() {
+        let _guard = lock();
+        claim_transport(pcm::PCM_TRANSPORT_SHARED_CLOCK).unwrap();
+        let h = open_stream().unwrap();
+        set_format(h, pcm::PCM_FORMAT_U8).unwrap();
+        set_channels(h, 1).unwrap();
+        set_rate(h, 22_050).unwrap();
+        assert_eq!(set_fragment(h, (2 << 16) | 9).unwrap(), (2 << 16) | 9);
+        let mut written = 0;
+        let mut ticks = 0;
+        while written < 22_050 {
+            match write(h, &[0x88; 1024], false) {
+                Ok(n) => written += n,
+                Err(Errno::EAGAIN) => {
+                    tick(256);
+                    ticks += 1;
+                    assert!(ticks < 2_000, "stuck: written {written} delay {:?} space {:?} pending {}",
+                        output_delay(h), output_space(h), pending_bytes());
+                }
+                Err(e) => panic!("{e:?}"),
+            }
+        }
+        while sync(h) == Err(Errno::EAGAIN) {
+            tick(256);
+            ticks += 1;
+            assert!(ticks < 4_000, "sync stuck: delay {:?} pending {}", output_delay(h), pending_bytes());
+        }
+    }
+
+    #[test]
+    fn sync_waits_for_the_frame_the_converter_holds() {
+        let _guard = lock();
+        claim_transport(pcm::PCM_TRANSPORT_SHARED_CLOCK).unwrap();
+        let h = open_stream().unwrap();
+        set_rate(h, 44_100).unwrap();
+        write(h, &frames(&[(7, 7); 10]), false).unwrap();
+        let mut heard = Vec::new();
+        let mut ticks = 0;
+        while sync(h) == Err(Errno::EAGAIN) {
+            heard.extend(tick(4));
+            ticks += 1;
+            assert!(ticks < 100);
+        }
+        // Every converted frame reached the clock before SYNC returned.
+        assert_eq!(pending_bytes(), 0);
+        assert_eq!(heard.len() / 2, (10 * 48_000 + 44_099) / 44_100);
+        assert!(heard.iter().all(|s| *s == 7));
+        assert_eq!(output_delay(h).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_device_that_ran_dry_drops_the_held_frame_instead_of_playing_it_alone() {
+        let _guard = lock();
+        claim_transport(pcm::PCM_TRANSPORT_SHARED_CLOCK).unwrap();
+        let h = open_stream().unwrap();
+        set_rate(h, 44_100).unwrap();
+        // Enough data that the mix stays above the lead floor and leaves the
+        // converter's held frame for later.
+        write(h, &frames(&[(9, 9); 600]), false).unwrap();
+        reconcile();
+        let mixed = producer();
+        assert!(mixed > 0);
+        // The kernel was busy while the clock played everything mixed: the
+        // first reconcile afterwards finds the device dry.
+        publish_consumer(mixed);
+        reconcile();
+        assert_eq!(producer(), mixed, "a held frame mixed alone after silence");
+        assert_eq!(output_delay(h).unwrap(), 0);
+        assert_eq!(voice_underruns_for_test(h), 1);
+        // The next write starts a new run of audio from the device's clock.
+        write(h, &frames(&[(7, 7); 600]), false).unwrap();
+        reconcile();
+        assert!(producer() > mixed);
+    }
+
+    #[test]
+    fn a_stream_that_stops_writing_plays_its_last_frame_and_reaches_zero_delay() {
+        let _guard = lock();
+        claim_transport(pcm::PCM_TRANSPORT_SHARED_CLOCK).unwrap();
+        let h = open_stream().unwrap();
+        set_rate(h, 44_100).unwrap();
+        // Two bursts with a gap between them, and no SYNC: the program just
+        // stops writing, as SDL2 does before it polls GETODELAY to zero.
+        let mut heard = Vec::new();
+        write(h, &frames(&[(9, 9); 100]), false).unwrap();
+        for _ in 0..20 {
+            heard.extend(tick(64));
+        }
+        write(h, &frames(&[(9, 9); 100]), false).unwrap();
+        for _ in 0..20 {
+            heard.extend(tick(64));
+        }
+        assert_eq!(output_delay(h).unwrap(), 0);
+        let played = heard.iter().filter(|s| **s == 9).count() / 2;
+        // Each burst plays every input frame, its held last frame included:
+        // ceil(100 * 48000 / 44100) frames, none dropped at the gap.
+        assert!((216..=218).contains(&played), "{played}");
+    }
+
+    #[test]
+    fn one_streams_underrun_does_not_silence_the_others() {
+        let _guard = lock();
+        claim_transport(pcm::PCM_TRANSPORT_SHARED_CLOCK).unwrap();
+        let a = open_stream().unwrap();
+        let b = open_stream().unwrap();
+        for _ in 0..10 {
+            top_up(a, 0x01);
+            top_up(b, 0x02);
+            tick(256);
+        }
+        // b stops writing; a keeps its buffer full.
+        let mut last = Vec::new();
+        for _ in 0..10 {
+            top_up(a, 0x01);
+            last = tick(256);
+            assert_eq!(last.len(), 512);
+        }
+        assert!(last.iter().all(|s| *s == 257), "{:?}", &last[..8]);
+        assert_eq!(TRANSPORT.control.underruns.load(Ordering::Acquire), 0);
+        assert_eq!(voice_underruns_for_test(a), 0);
+        assert_eq!(voice_underruns_for_test(b), 1);
+        assert_eq!(output_delay(b).unwrap(), 0);
+        // b resumes and is mixed again without another device underrun.
+        for _ in 0..10 {
+            top_up(a, 0x01);
+            top_up(b, 0x02);
+            last = tick(256);
+        }
+        assert!(last.iter().all(|s| *s == 257 + 514));
+        assert_eq!(voice_underruns_for_test(b), 1);
+        assert_eq!(TRANSPORT.control.underruns.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn a_stream_drains_and_closes_while_another_plays() {
+        let _guard = lock();
+        claim_transport(pcm::PCM_TRANSPORT_SHARED_CLOCK).unwrap();
+        let a = open_stream().unwrap();
+        let b = open_stream().unwrap();
+        for _ in 0..4 {
+            top_up(a, 0x01);
+            top_up(b, 0x02);
+            tick(256);
+        }
+        assert_eq!(sync(b), Err(Errno::EAGAIN));
+        assert_eq!(preflight_close(b), Err(Errno::EAGAIN));
+        let mut ticks = 0;
+        while sync(b) == Err(Errno::EAGAIN) {
+            top_up(a, 0x01);
+            tick(256);
+            ticks += 1;
+            assert!(ticks < 10);
+        }
+        assert_eq!(preflight_close(b), Ok(()));
+        release(b);
+        assert_eq!(TRANSPORT.control.state.load(Ordering::Acquire), pcm::PCM_STATE_RUNNING);
+        top_up(a, 0x01);
+        assert!(tick(256).iter().all(|s| *s == 257));
+        assert_eq!(voice_underruns_for_test(a), 0);
+        assert_eq!(TRANSPORT.control.underruns.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn a_stream_opened_mid_playback_starts_after_the_mixed_lead() {
+        let _guard = lock();
+        claim_transport(pcm::PCM_TRANSPORT_SHARED_CLOCK).unwrap();
+        let a = open_stream().unwrap();
+        top_up(a, 0x01);
+        tick(256);
+        let lead_frames = (producer() - effective_consumer()) / 4;
+        let b = open_stream().unwrap();
+        write(b, &[0x02; 64], false).unwrap();
+        // b's first frame lands where a's already-mixed audio ends.
+        let mut heard = Vec::new();
+        for _ in 0..8 {
+            top_up(a, 0x01);
+            heard.extend(tick(256));
+        }
+        let first_b = heard.chunks_exact(2).position(|f| f[0] == 257 + 514).unwrap() as u64;
+        assert_eq!(first_b, lead_frames);
+    }
+
+    #[test]
+    fn opening_past_the_channel_cap_is_ebusy() {
+        let _guard = lock();
+        let handles: Vec<i64> = (0..mixer::MAX_VOICES).map(|_| open_stream().unwrap()).collect();
+        assert_eq!(open_stream(), Err(Errno::EBUSY));
+        release(handles[0]);
+        let again = open_stream().unwrap();
+        rollback_open(again);
+    }
+
+    #[test]
+    fn orphaned_tails_never_hold_the_device_while_the_clock_is_stopped() {
+        let _guard = lock();
+        claim_transport(pcm::PCM_TRANSPORT_SHARED_CLOCK).unwrap();
+        // Programs exit with queued tails while the page's audio never
+        // started: no clock_update ever runs.
+        for _ in 0..(mixer::MAX_VOICES * 3) {
+            let handle = open_stream().unwrap();
+            assert_eq!(write(handle, &[3; 64], false).unwrap(), 64);
+            release(handle);
+            reconcile();
+        }
+        assert!(with_mixer(|m| m.is_empty()), "fully mixed orphans release their channels");
+        // Their tails are still queued, in order, for the clock to play later.
+        assert_eq!(pending_bytes(), mixer::MAX_VOICES * 3 * 64);
+        assert_eq!(TRANSPORT.control.state.load(Ordering::Acquire), pcm::PCM_STATE_DRAINING);
+        assert_eq!(clock_update(64), 64);
+    }
+
+    #[test]
+    fn orphan_with_unmixed_tail_is_reclaimed_before_ebusy() {
+        let _guard = lock();
+        let mut held = Vec::new();
+        for _ in 0..mixer::MAX_VOICES - 1 {
+            held.push(open_stream().unwrap());
+        }
+        let orphan = open_stream().unwrap();
+        // The device ring is full, so this tail cannot be mixed yet.
+        write(held[0], &[1; 4096], false).unwrap();
+        set_fragment(orphan, 16).unwrap();
+        assert_eq!(write(orphan, &[1; 65536], true).unwrap(), 65536);
+        release(orphan);
+        assert!(with_mixer(|m| !m.is_empty() && m.voices().count() == mixer::MAX_VOICES));
+        // Every channel is taken, but the oldest orphan yields its slot.
+        let fresh = open_stream().unwrap();
+        assert!(with_mixer(|m| m.voices().all(|(_, v)| v.owner.is_some())));
+        rollback_open(fresh);
+    }
+
+    #[test]
+    fn readiness_is_per_stream() {
+        let _guard = lock();
+        let a = open_stream().unwrap();
+        let b = open_stream().unwrap();
+        claim_transport(pcm::PCM_TRANSPORT_SHARED_CLOCK).unwrap();
+        write(a, &frames(&[(1, 1); 64]), false).unwrap();
+        let b_before = readiness_generation(b);
+        let a_before = readiness_generation(a);
+        clock_update(32);
+        assert_ne!(readiness_generation(a), a_before);
+        assert_eq!(readiness_generation(b), b_before);
+    }
+
+    #[test]
+    fn single_stream_reset_discards_device_tail_but_not_with_others_playing() {
+        let _guard = lock();
+        let a = open_stream().unwrap();
+        let b = open_stream().unwrap();
+        write(a, &frames(&[(1, 1); 16]), false).unwrap();
+        write(b, &frames(&[(2, 2); 16]), false).unwrap();
+        reset_stream(a).unwrap();
+        // b's audio follows in the same device queue: it must keep playing.
+        assert_eq!(pending_bytes(), 128);
+        reset_stream(b).unwrap();
+        assert_eq!(pending_bytes(), 0);
     }
 }

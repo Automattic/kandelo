@@ -48,155 +48,6 @@ typedef union {
     uint32_t u;
 } f32_bits;
 
-/* ===== fp128 → double conversion (no compiler-rt calls) ===== */
-
-static double fp128_to_f64(fp128 a) {
-    fp128_bits in;
-    memcpy(&in, &a, sizeof(in));
-
-    /* Extract fp128 fields */
-    uint64_t lo = in.u[0];  /* fraction bits [0..63] */
-    uint64_t hi = in.u[1];  /* fraction bits [64..111], exp [112..126], sign [127] */
-
-    uint32_t sign = (hi >> 63) & 1;
-    uint32_t exp128 = (hi >> 48) & 0x7FFF;
-    /* Fraction: top 48 bits in hi[47:0], bottom 64 bits in lo */
-
-    f64_bits out;
-
-    if (exp128 == 0x7FFF) {
-        /* Inf or NaN */
-        uint64_t frac_hi = hi & 0x0000FFFFFFFFFFFFULL;
-        if (frac_hi == 0 && lo == 0) {
-            /* Infinity */
-            out.u = ((uint64_t)sign << 63) | 0x7FF0000000000000ULL;
-        } else {
-            /* NaN - preserve some fraction bits */
-            out.u = ((uint64_t)sign << 63) | 0x7FF8000000000000ULL | 1;
-        }
-        return out.f;
-    }
-
-    if (exp128 == 0) {
-        /* Zero or subnormal → flush to zero for simplicity */
-        out.u = (uint64_t)sign << 63;
-        return out.f;
-    }
-
-    /* Normal number: convert exponent */
-    int32_t unbiased = (int32_t)exp128 - 16383;
-
-    if (unbiased > 1023) {
-        /* Overflow → infinity */
-        out.u = ((uint64_t)sign << 63) | 0x7FF0000000000000ULL;
-        return out.f;
-    }
-
-    if (unbiased < -1074) {
-        /* Underflow → zero */
-        out.u = (uint64_t)sign << 63;
-        return out.f;
-    }
-
-    /* Extract top 52 bits of the 112-bit fraction.
-     * fp128 fraction: hi[47:0] are bits [111:64], lo is bits [63:0].
-     * We want the top 52 bits = hi[47:0] (48 bits) + lo[63:60] (4 bits). */
-    uint64_t frac52 = ((hi & 0x0000FFFFFFFFFFFFULL) << 4) | (lo >> 60);
-
-    if (unbiased < -1022) {
-        /* Subnormal double: shift fraction right */
-        int shift = -1022 - unbiased;
-        /* Add implicit 1 bit */
-        frac52 = (1ULL << 52) | frac52;
-        if (shift < 64) {
-            frac52 >>= shift;
-        } else {
-            frac52 = 0;
-        }
-        out.u = ((uint64_t)sign << 63) | frac52;
-        return out.f;
-    }
-
-    uint64_t exp64 = (uint64_t)(unbiased + 1023) & 0x7FF;
-    out.u = ((uint64_t)sign << 63) | (exp64 << 52) | (frac52 & 0x000FFFFFFFFFFFFFULL);
-    return out.f;
-}
-
-/* ===== double → fp128 conversion ===== */
-
-static fp128 f64_to_fp128(double a) {
-    f64_bits in;
-    in.f = a;
-
-    uint32_t sign = (in.u >> 63) & 1;
-    uint32_t exp64 = (in.u >> 52) & 0x7FF;
-    uint64_t frac52 = in.u & 0x000FFFFFFFFFFFFFULL;
-
-    fp128_bits out;
-
-    if (exp64 == 0x7FF) {
-        /* Inf or NaN */
-        out.u[1] = ((uint64_t)sign << 63) | (0x7FFFULL << 48);
-        if (frac52 != 0) {
-            out.u[1] |= 0x0000800000000000ULL; /* quiet NaN */
-            out.u[0] = 1;
-        } else {
-            out.u[0] = 0;
-        }
-        fp128 result;
-        memcpy(&result, &out, sizeof(result));
-        return result;
-    }
-
-    if (exp64 == 0 && frac52 == 0) {
-        /* Zero */
-        out.u[1] = (uint64_t)sign << 63;
-        out.u[0] = 0;
-        fp128 result;
-        memcpy(&result, &out, sizeof(result));
-        return result;
-    }
-
-    int32_t unbiased;
-    if (exp64 == 0) {
-        /* Subnormal double → normalize */
-        unbiased = -1022;
-        while (!(frac52 & (1ULL << 52))) {
-            frac52 <<= 1;
-            unbiased--;
-        }
-        frac52 &= 0x000FFFFFFFFFFFFFULL; /* remove implicit 1 */
-    } else {
-        unbiased = (int32_t)exp64 - 1023;
-    }
-
-    uint64_t exp128 = (uint64_t)(unbiased + 16383) & 0x7FFF;
-
-    /* Place 52-bit fraction into 112-bit field.
-     * Top 48 bits of fraction → hi[47:0], remaining 4 bits → lo[63:60] */
-    uint64_t frac_hi = frac52 >> 4;
-    uint64_t frac_lo = (frac52 & 0xF) << 60;
-
-    out.u[1] = ((uint64_t)sign << 63) | (exp128 << 48) | frac_hi;
-    out.u[0] = frac_lo;
-
-    fp128 result;
-    memcpy(&result, &out, sizeof(result));
-    return result;
-}
-
-/* ===== float → fp128 conversion ===== */
-
-static fp128 f32_to_fp128(float a) {
-    return f64_to_fp128((double)a);
-}
-
-/* ===== fp128 → float conversion ===== */
-
-static float fp128_to_f32(fp128 a) {
-    return (float)fp128_to_f64(a);
-}
-
 /* ===== 128-bit unsigned integer helpers ===== */
 
 /* 128-bit unsigned integer as (lo, hi) pair */
@@ -337,6 +188,116 @@ static fp128 fp128_inf(uint32_t sign) {
     return fp128_pack(sign, FP128_EXP_INF, u128_from64(0));
 }
 
+/* The significand includes guard, round and sticky bits in positions 2, 1 and 0. */
+static fp128 fp128_round(uint32_t sign, int exp, uint128_t_ significand) {
+    if (exp <= 0) {
+        int shift = 1 - exp;
+        if (shift > FP128_FRAC_BITS + 1) return fp128_zero(sign);
+        int discarded = !u128_is_zero(u128_shl(significand, 128 - shift));
+        significand = u128_shr(significand, shift);
+        significand.lo |= discarded;
+        exp = 1; /* Effective exponent for both subnormals and the smallest normal. */
+    }
+
+    uint32_t round_bits = significand.lo & 7;
+    significand = u128_shr(significand, 3);
+    if (round_bits > 4 || (round_bits == 4 && (significand.lo & 1))) {
+        significand = u128_add(significand, u128_from64(1));
+        uint128_t_ carry = u128_shl(u128_from64(1), FP128_FRAC_BITS + 1);
+        if (!u128_is_zero(u128_and(significand, carry))) {
+            significand = u128_shr(significand, 1);
+            exp++;
+        }
+    }
+    if (exp >= FP128_EXP_INF) return fp128_inf(sign);
+
+    uint128_t_ implicit = u128_shl(u128_from64(1), FP128_FRAC_BITS);
+    if (exp == 1 && u128_is_zero(u128_and(significand, implicit))) {
+        exp = 0;
+    }
+    return fp128_pack(sign, exp, u128_and(significand, u128_not(implicit)));
+}
+
+/* ===== Conversions between IEEE binary128, binary64 and binary32 ===== */
+
+static uint64_t fp128_to_binary(fp128 a, int fraction_bits, int exponent_bits, int bias) {
+    fp128_bits in;
+    memcpy(&in, &a, sizeof(in));
+    uint64_t sign = (in.u[1] >> 63) << (exponent_bits + fraction_bits);
+    int exponent_limit = (1 << exponent_bits) - 1;
+    uint64_t infinity = (uint64_t)exponent_limit << fraction_bits;
+    int exponent = (in.u[1] >> 48) & FP128_EXP_INF;
+    uint128_t_ fraction = { in.u[0], in.u[1] & 0x0000FFFFFFFFFFFFULL };
+    int shift = FP128_FRAC_BITS - fraction_bits;
+
+    if (exponent == FP128_EXP_INF) {
+        uint64_t payload = u128_shr(fraction, shift).lo;
+        if (!u128_is_zero(fraction)) payload |= 1ULL << (fraction_bits - 1);
+        return sign | infinity | payload;
+    }
+    if (exponent == 0) return sign; /* Binary128 subnormals are below either output range. */
+
+    exponent += bias - FP128_EXP_BIAS;
+    if (exponent >= exponent_limit) return sign | infinity;
+    if (exponent <= 0) shift += 1 - exponent;
+    if (shift > FP128_FRAC_BITS + 1) return sign;
+
+    uint128_t_ significand = u128_or(fraction, u128_shl(u128_from64(1), FP128_FRAC_BITS));
+    uint64_t rounded = u128_shr(significand, shift).lo;
+    uint128_t_ discarded = u128_shl(significand, 128 - shift);
+    const uint64_t halfway = 1ULL << 63;
+    if (discarded.hi > halfway ||
+        (discarded.hi == halfway && (discarded.lo || (rounded & 1)))) {
+        rounded++;
+    }
+
+    /* The retained leading bit supplies one exponent unit for normals.
+     * Addition also carries a rounded subnormal or significand overflow. */
+    uint64_t encoded_exp = (uint64_t)(exponent > 0 ? exponent - 1 : 0) << fraction_bits;
+    return sign | (encoded_exp + rounded);
+}
+
+static fp128 fp128_from_binary(uint64_t bits, int fraction_bits, int exponent_bits, int bias) {
+    uint64_t fraction_mask = (1ULL << fraction_bits) - 1;
+    uint64_t fraction = bits & fraction_mask;
+    int exponent_limit = (1 << exponent_bits) - 1;
+    int exponent = (bits >> fraction_bits) & exponent_limit;
+    uint32_t sign = bits >> (exponent_bits + fraction_bits);
+
+    if (exponent == exponent_limit) {
+        if (fraction != 0) fraction |= 1ULL << (fraction_bits - 1);
+        exponent = FP128_EXP_INF;
+    } else if (exponent != 0) {
+        exponent += FP128_EXP_BIAS - bias;
+    } else if (fraction != 0) {
+        int shift = u128_clz(u128_from64(fraction)) - (127 - fraction_bits);
+        fraction = (fraction << shift) & fraction_mask;
+        exponent = FP128_EXP_BIAS + 1 - bias - shift;
+    }
+
+    return fp128_pack(sign, exponent, u128_shl(u128_from64(fraction), FP128_FRAC_BITS - fraction_bits));
+}
+
+static double fp128_to_f64(fp128 a) {
+    f64_bits out = { .u = fp128_to_binary(a, 52, 11, 1023) };
+    return out.f;
+}
+
+static float fp128_to_f32(fp128 a) {
+    f32_bits out = { .u = (uint32_t)fp128_to_binary(a, 23, 8, 127) };
+    return out.f;
+}
+
+static fp128 f64_to_fp128(double a) {
+    f64_bits in = { .f = a };
+    return fp128_from_binary(in.u, 52, 11, 1023);
+}
+
+static fp128 f32_to_fp128(float a) {
+    f32_bits in = { .f = a };
+    return fp128_from_binary(in.u, 23, 8, 127);
+}
+
 /* ===== Proper fp128 addition ===== */
 
 fp128 __addtf3(fp128 a, fp128 b) {
@@ -471,39 +432,7 @@ fp128 __addtf3(fp128 a, fp128 b) {
         }
     }
 
-    /* Round: bits [2:0] are guard(2), round(1), sticky(0) */
-    uint32_t round_bits = result_sig.lo & 0x7;
-    result_sig = u128_shr(result_sig, 3); /* Remove guard/round/sticky */
-
-    /* Round to nearest, ties to even */
-    if (round_bits > 4 || (round_bits == 4 && (result_sig.lo & 1))) {
-        result_sig = u128_add(result_sig, u128_from64(1));
-        /* Check for carry into exponent */
-        if (!u128_is_zero(u128_and(result_sig, u128_shl(u128_from64(1), 113)))) {
-            result_sig = u128_shr(result_sig, 1);
-            result_exp++;
-        }
-    }
-
-    /* Handle overflow */
-    if (result_exp >= FP128_EXP_INF) {
-        return fp128_inf(result_sign);
-    }
-
-    /* Handle underflow to subnormal */
-    if (result_exp <= 0) {
-        int shift = 1 - result_exp;
-        result_sig = u128_shr(result_sig, shift);
-        result_exp = 0;
-    }
-
-    /* Strip implicit bit for normal numbers */
-    uint128_t_ implicit = u128_shl(u128_from64(1), FP128_FRAC_BITS);
-    if (result_exp > 0) {
-        result_sig = u128_and(result_sig, u128_not(implicit));
-    }
-
-    return fp128_pack(result_sign, result_exp, result_sig);
+    return fp128_round(result_sign, result_exp, result_sig);
 }
 
 /* ===== Proper fp128 subtraction ===== */
@@ -610,16 +539,21 @@ fp128 __multf3(fp128 a, fp128 b) {
     if (exp_a == 0 && u128_is_zero(sig_a)) return fp128_zero(result_sign);
     if (exp_b == 0 && u128_is_zero(sig_b)) return fp128_zero(result_sign);
 
-    /* Add implicit bits */
+    /* Normalize both significands before multiplying. */
+    uint128_t_ implicit = u128_shl(u128_from64(1), FP128_FRAC_BITS);
     if (exp_a != 0) {
-        sig_a = u128_or(sig_a, u128_shl(u128_from64(1), FP128_FRAC_BITS));
+        sig_a = u128_or(sig_a, implicit);
     } else {
-        exp_a = 1; /* subnormal */
+        int shift = u128_clz(sig_a) - (127 - FP128_FRAC_BITS);
+        sig_a = u128_shl(sig_a, shift);
+        exp_a = 1 - shift;
     }
     if (exp_b != 0) {
-        sig_b = u128_or(sig_b, u128_shl(u128_from64(1), FP128_FRAC_BITS));
+        sig_b = u128_or(sig_b, implicit);
     } else {
-        exp_b = 1;
+        int shift = u128_clz(sig_b) - (127 - FP128_FRAC_BITS);
+        sig_b = u128_shl(sig_b, shift);
+        exp_b = 1 - shift;
     }
 
     /* Result exponent (before normalization) */
@@ -631,116 +565,21 @@ fp128 __multf3(fp128 a, fp128 b) {
      * bit from everything below. */
     uint256_t_ prod = u128_mul_full(sig_a, sig_b);
 
-    /* Find MSB of the 256-bit product. It's in w[3] at bit (127+128) or w[3]:w[2].
-     * For two 113-bit significands, MSB is at bit 224 or 225. */
+    /* Extract the 116 highest bits. The least significant bit folds in the
+     * rest of the product so rounding retains all discarded information. */
     uint128_t_ prod_hi = { prod.w[2], prod.w[3] };
-    int lz = u128_clz(prod_hi);
-    int msb_pos = 255 - lz; /* position in 256-bit product */
-
-    /* We want 116 bits starting from msb_pos going down, placed at
-     * positions [115:0] of result_sig. Position 115 = implicit bit,
-     * positions [114:3] = fraction, positions [2:0] = guard/round/sticky.
-     * Plus a sticky bit from all remaining lower bits. */
-    int top_bit = msb_pos; /* e.g. 224 or 225 */
-    int bottom_bit = top_bit - 115; /* lowest bit we extract, e.g. 109 or 110 */
-
-    /* Extract bits [top_bit : bottom_bit] from the 256-bit product into result_sig.
-     * Shift the product right by bottom_bit positions, then mask to 116 bits. */
-    /* Shift the 256-bit product right by bottom_bit */
-    uint128_t_ result_sig;
-    if (bottom_bit >= 128) {
-        /* Only need bits from high 128 */
-        int shift = bottom_bit - 128;
-        result_sig = u128_shr(prod_hi, shift);
-    } else if (bottom_bit > 0) {
-        /* Need bits spanning both high and low halves */
-        uint128_t_ prod_lo = { prod.w[0], prod.w[1] };
-        result_sig.lo = (prod_lo.lo >> bottom_bit) | (prod_lo.hi << (64 - bottom_bit));
-        result_sig.hi = (prod_lo.hi >> bottom_bit) | (prod_hi.lo << (64 - bottom_bit));
-        if (bottom_bit < 64) {
-            result_sig.lo = (prod.w[1] << (64 - bottom_bit)) | (prod.w[0] >> bottom_bit);
-            result_sig.hi = (prod.w[2] << (64 - bottom_bit)) | (prod.w[1] >> bottom_bit);
-        } else {
-            int s = bottom_bit - 64;
-            if (s == 0) {
-                result_sig.lo = prod.w[1];
-                result_sig.hi = prod.w[2];
-            } else {
-                result_sig.lo = (prod.w[2] << (64 - s)) | (prod.w[1] >> s);
-                result_sig.hi = (prod.w[3] << (64 - s)) | (prod.w[2] >> s);
-            }
-        }
-    } else {
-        uint128_t_ prod_lo = { prod.w[0], prod.w[1] };
-        result_sig = prod_lo;
+    int top_bit = 255 - u128_clz(prod_hi); /* 224 or 225 */
+    int shift = top_bit - 115 - 64;
+    uint128_t_ result_sig = {
+        (prod.w[2] << (64 - shift)) | (prod.w[1] >> shift),
+        (prod.w[3] << (64 - shift)) | (prod.w[2] >> shift),
+    };
+    if (prod.w[0] || (prod.w[1] & ((1ULL << shift) - 1))) {
+        result_sig.lo |= 1;
     }
-    /* Mask to 116 bits (positions [115:0]) */
-    result_sig.hi &= (1ULL << 52) - 1; /* 52 bits in hi (116-64=52) */
+    result_exp += top_bit - 2 * FP128_FRAC_BITS;
 
-    /* Compute sticky from all bits below bottom_bit */
-    int sticky = 0;
-    if (bottom_bit > 0) {
-        /* Check if any bits [bottom_bit-1 : 0] are set in the 256-bit product */
-        if (bottom_bit >= 128) {
-            sticky = (prod.w[0] != 0 || prod.w[1] != 0);
-            if (bottom_bit > 128) {
-                uint64_t mask = (bottom_bit - 128 >= 64) ? 0xFFFFFFFFFFFFFFFFULL
-                              : ((1ULL << (bottom_bit - 128)) - 1);
-                sticky |= (prod.w[2] & mask) != 0;
-            }
-            if (bottom_bit > 192) {
-                uint64_t mask = ((1ULL << (bottom_bit - 192)) - 1);
-                sticky |= (prod.w[3] & mask) != 0;
-            }
-        } else if (bottom_bit >= 64) {
-            sticky = (prod.w[0] != 0);
-            uint64_t mask = (bottom_bit - 64 >= 64) ? 0xFFFFFFFFFFFFFFFFULL
-                          : ((1ULL << (bottom_bit - 64)) - 1);
-            sticky |= (prod.w[1] & mask) != 0;
-        } else {
-            uint64_t mask = (1ULL << bottom_bit) - 1;
-            sticky |= (prod.w[0] & mask) != 0;
-        }
-    }
-    if (sticky) result_sig.lo |= 1; /* fold sticky into LSB */
-
-    /* Adjust exponent: MSB should represent 2^(result_exp).
-     * The MSB is at bit (top_bit) of the 256-bit product = bit (112+112)=224 nominally.
-     * If at 225, product overflowed by 1 bit → add 1 to exponent. */
-    result_exp += (top_bit - 224);
-
-    /* Round: bits [2:0] are guard/round/sticky */
-    uint32_t round_bits = result_sig.lo & 0x7;
-    result_sig = u128_shr(result_sig, 3);
-
-    if (round_bits > 4 || (round_bits == 4 && (result_sig.lo & 1))) {
-        result_sig = u128_add(result_sig, u128_from64(1));
-        if (!u128_is_zero(u128_and(result_sig, u128_shl(u128_from64(1), 113)))) {
-            result_sig = u128_shr(result_sig, 1);
-            result_exp++;
-        }
-    }
-
-    /* Overflow */
-    if (result_exp >= FP128_EXP_INF) {
-        return fp128_inf(result_sign);
-    }
-
-    /* Underflow */
-    if (result_exp <= 0) {
-        int shift = 1 - result_exp;
-        if (shift >= 113) return fp128_zero(result_sign);
-        result_sig = u128_shr(result_sig, shift);
-        result_exp = 0;
-    }
-
-    /* Strip implicit bit */
-    if (result_exp > 0) {
-        uint128_t_ implicit = u128_shl(u128_from64(1), FP128_FRAC_BITS);
-        result_sig = u128_and(result_sig, u128_not(implicit));
-    }
-
-    return fp128_pack(result_sign, result_exp, result_sig);
+    return fp128_round(result_sign, result_exp, result_sig);
 }
 
 /* ===== Proper fp128 division ===== */
@@ -810,6 +649,12 @@ fp128 __divtf3(fp128 a, fp128 b) {
     uint128_t_ quotient = u128_from64(0);
     uint128_t_ remainder = sig_a;
     int carry = 0;
+    if (!u128_ge(sig_a, sig_b)) {
+        /* Make the first quotient bit implicit while retaining all guard bits. */
+        carry = 1;
+        remainder = u128_shl(remainder, 1);
+        result_exp--;
+    }
 
     for (int i = 0; i < 116; i++) {
         quotient = u128_shl(quotient, 1);
@@ -823,45 +668,8 @@ fp128 __divtf3(fp128 a, fp128 b) {
         remainder = u128_shl(remainder, 1);
     }
 
-    /* Sticky bit from remainder */
-    if (!u128_is_zero(remainder)) quotient.lo |= 1;
-
-    /* Now quotient has 116 bits: implicit at bit 115, fraction bits [114:3], guard bits [2:0] */
-    /* If sig_a >= sig_b, first quotient bit is 1; otherwise 0.
-     * If 0, shift left and decrement exponent */
-    uint128_t_ bit115 = u128_shl(u128_from64(1), 115);
-    if (u128_is_zero(u128_and(quotient, bit115))) {
-        quotient = u128_shl(quotient, 1);
-        result_exp--;
-    }
-
-    /* Round */
-    uint32_t round_bits = quotient.lo & 0x7;
-    uint128_t_ result_sig = u128_shr(quotient, 3);
-
-    if (round_bits > 4 || (round_bits == 4 && (result_sig.lo & 1))) {
-        result_sig = u128_add(result_sig, u128_from64(1));
-        if (!u128_is_zero(u128_and(result_sig, u128_shl(u128_from64(1), 113)))) {
-            result_sig = u128_shr(result_sig, 1);
-            result_exp++;
-        }
-    }
-
-    if (result_exp >= FP128_EXP_INF) return fp128_inf(result_sign);
-
-    if (result_exp <= 0) {
-        int shift = 1 - result_exp;
-        if (shift >= 113) return fp128_zero(result_sign);
-        result_sig = u128_shr(result_sig, shift);
-        result_exp = 0;
-    }
-
-    if (result_exp > 0) {
-        uint128_t_ implicit = u128_shl(u128_from64(1), FP128_FRAC_BITS);
-        result_sig = u128_and(result_sig, u128_not(implicit));
-    }
-
-    return fp128_pack(result_sign, result_exp, result_sig);
+    if (carry || !u128_is_zero(remainder)) quotient.lo |= 1;
+    return fp128_round(result_sign, result_exp, quotient);
 }
 
 /* ===== Public API: Conversions ===== */
@@ -1059,9 +867,8 @@ unsigned long long __fixunstfdi(fp128 a) {
 
 /* ===== Public API: Comparisons ===== */
 
-/* Proper fp128 comparison — returns -1, 0, or 1.
- * Handles NaN (returns 1 for unordered), ±0, sign, exponent, and fraction. */
-static int fp128_compare(fp128 a, fp128 b) {
+/* The compare builtins choose the unordered sentinel for their predicate. */
+static int fp128_compare(fp128 a, fp128 b, int unordered) {
     fp128_bits ua, ub;
     memcpy(&ua, &a, sizeof(ua));
     memcpy(&ub, &b, sizeof(ub));
@@ -1076,7 +883,7 @@ static int fp128_compare(fp128 a, fp128 b) {
     /* Check NaN: exp=0x7FFF and frac!=0 */
     int a_nan = (exp_a == 0x7FFF) && (frac_a_hi != 0 || ua.u[0] != 0);
     int b_nan = (exp_b == 0x7FFF) && (frac_b_hi != 0 || ub.u[0] != 0);
-    if (a_nan || b_nan) return 1; /* unordered */
+    if (a_nan || b_nan) return unordered;
 
     /* Check ±0: both +0 and -0 are equal */
     int a_zero = (exp_a == 0) && (frac_a_hi == 0) && (ua.u[0] == 0);
@@ -1105,27 +912,27 @@ static int fp128_compare(fp128 a, fp128 b) {
 }
 
 int __eqtf2(fp128 a, fp128 b) {
-    return fp128_compare(a, b);
+    return fp128_compare(a, b, 1);
 }
 
 int __netf2(fp128 a, fp128 b) {
-    return fp128_compare(a, b);
+    return fp128_compare(a, b, 1);
 }
 
 int __letf2(fp128 a, fp128 b) {
-    return fp128_compare(a, b);
+    return fp128_compare(a, b, 1);
 }
 
 int __getf2(fp128 a, fp128 b) {
-    return fp128_compare(a, b);
+    return fp128_compare(a, b, -1);
 }
 
 int __lttf2(fp128 a, fp128 b) {
-    return fp128_compare(a, b);
+    return fp128_compare(a, b, 1);
 }
 
 int __gttf2(fp128 a, fp128 b) {
-    return fp128_compare(a, b);
+    return fp128_compare(a, b, -1);
 }
 
 int __unordtf2(fp128 a, fp128 b) {
@@ -1219,41 +1026,52 @@ __int128 __ashrti3(__int128 a, int b) {
     return result.i;
 }
 
-/* ===== 128-bit integer multiply (needed by scanf/printf internals) ===== */
+/* ===== 128-bit integer multiply (needed by scanf/printf internals) =====
+ *
+ * Clang lowers every __int128 multiply, including a 64x64->128 widening
+ * one, to __multi3, so nothing in this body may be recognizable as a
+ * 128-bit multiply. Clang 23's AggressiveInstCombine (foldMulHigh) turns
+ * the high word of a split 32-bit multiply, computed on its own, into
+ * `mul i128` of the zero-extended operands; the Wasm backend lowers that
+ * back to a call to __multi3, so the previous body here called itself
+ * until the stack overflowed. -fno-builtin does not stop that fold.
+ *
+ * mul_64x64 follows LLVM compiler-rt's __mulddi3 (lib/builtins/multi3.c):
+ * the low and high words are built from the same partial sums, the form
+ * upstream compiles its own __multi3 from and one foldMulHigh does not
+ * match, because those sums have more than one use. Adapted from LLVM
+ * compiler-rt, Apache-2.0 WITH LLVM-exception. The compiler-builtins
+ * guest test (host/test/compiler-builtins-guest.test.ts) fails if any
+ * function in this file calls itself.
+ */
 
+static u128 mul_64x64(uint64_t a, uint64_t b) {
+    const uint64_t lower_mask = 0xFFFFFFFFULL;
+    u128 r;
+    r.lo = (a & lower_mask) * (b & lower_mask);
+    uint64_t t = r.lo >> 32;
+    r.lo &= lower_mask;
+    t += (a >> 32) * (b & lower_mask);
+    r.lo += (t & lower_mask) << 32;
+    r.hi = t >> 32;
+    t = r.lo >> 32;
+    r.lo &= lower_mask;
+    t += (b >> 32) * (a & lower_mask);
+    r.lo += (t & lower_mask) << 32;
+    r.hi += t >> 32;
+    r.hi += (a >> 32) * (b >> 32);
+    return r;
+}
+
+/* (a_hi * 2^64 + a_lo) * (b_hi * 2^64 + b_lo) mod 2^128
+ * = a_lo*b_lo + (a_hi*b_lo + a_lo*b_hi) * 2^64 */
 __int128 __multi3(__int128 a, __int128 b) {
-    i128_bits ua, ub;
+    i128_bits ua, ub, r;
     ua.i = a;
     ub.i = b;
-
-    uint64_t a_lo = ua.parts.lo, a_hi = ua.parts.hi;
-    uint64_t b_lo = ub.parts.lo, b_hi = ub.parts.hi;
-
-    /* (a_hi * 2^64 + a_lo) * (b_hi * 2^64 + b_lo) mod 2^128
-     * = a_lo*b_lo + (a_lo*b_hi + a_hi*b_lo) * 2^64 */
-    uint64_t lo = a_lo * b_lo;
-
-    /* High 64 bits of a_lo * b_lo */
-    /* Use the widening multiply: split into 32-bit pieces */
-    uint64_t a_lo_lo = a_lo & 0xFFFFFFFF;
-    uint64_t a_lo_hi = a_lo >> 32;
-    uint64_t b_lo_lo = b_lo & 0xFFFFFFFF;
-    uint64_t b_lo_hi = b_lo >> 32;
-
-    uint64_t cross1 = a_lo_lo * b_lo_hi;
-    uint64_t cross2 = a_lo_hi * b_lo_lo;
-    uint64_t lo_lo = a_lo_lo * b_lo_lo;
-    uint64_t hi_hi = a_lo_hi * b_lo_hi;
-
-    uint64_t carry = ((lo_lo >> 32) + (cross1 & 0xFFFFFFFF) + (cross2 & 0xFFFFFFFF)) >> 32;
-    uint64_t hi = hi_hi + (cross1 >> 32) + (cross2 >> 32) + carry;
-
-    hi += a_lo * b_hi + a_hi * b_lo;
-
-    i128_bits result;
-    result.parts.lo = lo;
-    result.parts.hi = hi;
-    return result.i;
+    r.parts = mul_64x64(ua.parts.lo, ub.parts.lo);
+    r.parts.hi += ua.parts.hi * ub.parts.lo + ua.parts.lo * ub.parts.hi;
+    return r.i;
 }
 
 /* ===== 128-bit integer division and modulo =====
@@ -1348,6 +1166,252 @@ __int128 __modti3(__int128 a, __int128 b) {
     u128_divmod(u128_abs_signed(a), u128_abs_signed(b), &r);
     return u128_to_bits(a < 0 ? u128_negate(r) : r);
 }
+
+/* IEEE 754 binary16 (_Float16, Swift's Float16):
+ *   bits [0..9]   = fraction (10 bits)
+ *   bits [10..14] = exponent (5 bits, bias 15)
+ *   bit  [15]     = sign
+ *
+ * LLVM's WebAssembly runtime calls pass a half as its 16 bits in an i32.
+ * Narrowing rounds to nearest, ties to even, once; NaNs keep their sign,
+ * quiet bit and leading payload bits. */
+
+/* Round a finite, nonzero magnitude sig * 2^(exp - 52), where sig has its
+ * leading one at bit 52, to binary16. */
+static uint16_t half_round(uint16_t sign, int exp, uint64_t sig) {
+    if (exp > 15)
+        return sign | 0x7c00;
+    int normal = exp >= -14;
+    int shift = normal ? 42 : 28 - exp;
+    if (shift >= 54)
+        return sign;
+    uint64_t m = sig >> shift;
+    uint64_t rem = sig & ((1ULL << shift) - 1);
+    uint64_t halfway = 1ULL << (shift - 1);
+    if (rem > halfway || (rem == halfway && (m & 1)))
+        m++;
+    /* A carry out of the fraction moves into the exponent, up to infinity. */
+    uint32_t bits = normal ? ((uint32_t)(exp + 14) << 10) + (uint32_t)m : (uint32_t)m;
+    return sign | (uint16_t)bits;
+}
+
+uint16_t __truncdfhf2(double a) {
+    f64_bits d;
+    d.f = a;
+    uint16_t sign = (uint16_t)((d.u >> 48) & 0x8000);
+    int exp = (int)((d.u >> 52) & 0x7ff);
+    uint64_t frac = d.u & 0xfffffffffffffULL;
+    if (exp == 0x7ff)
+        return sign | 0x7c00 | (frac ? (uint16_t)(0x200 | (frac >> 42)) : 0);
+    if (exp == 0)
+        return sign; /* zero, or a double subnormal far below binary16 */
+    return half_round(sign, exp - 1023, frac | (1ULL << 52));
+}
+
+uint16_t __truncsfhf2(float a) {
+    f32_bits f;
+    f.f = a;
+    uint16_t sign = (uint16_t)((f.u >> 16) & 0x8000);
+    int exp = (int)((f.u >> 23) & 0xff);
+    uint64_t frac = f.u & 0x7fffff;
+    if (exp == 0xff)
+        return sign | 0x7c00 | (frac ? (uint16_t)(0x200 | (frac >> 13)) : 0);
+    if (exp == 0)
+        return sign; /* zero, or a float subnormal far below binary16 */
+    return half_round(sign, exp - 127, (frac | 0x800000) << 29);
+}
+
+float __extendhfsf2(uint16_t a) {
+    uint32_t sign = (uint32_t)(a & 0x8000) << 16;
+    uint32_t exp = (a >> 10) & 0x1f;
+    uint32_t frac = a & 0x3ff;
+    f32_bits f;
+    if (exp == 0x1f) {
+        f.u = sign | 0x7f800000 | (frac << 13);
+    } else if (exp != 0) {
+        f.u = sign | ((exp + 112) << 23) | (frac << 13);
+    } else if (frac == 0) {
+        f.u = sign;
+    } else {
+        int shift = 0;
+        while (!(frac & 0x400)) {
+            frac <<= 1;
+            shift++;
+        }
+        f.u = sign | ((uint32_t)(113 - shift) << 23) | ((frac & 0x3ff) << 13);
+    }
+    return f.f;
+}
+
+/* Generic atomic library calls (the libatomic ABI). Clang calls these for
+ * an atomic object that no Wasm instruction updates atomically: one wider
+ * than 8 bytes, or not naturally aligned. A naturally aligned 1-, 2-, 4- or
+ * 8-byte object still uses Wasm atomics, so these calls stay coherent with
+ * inline atomic code on the same object. Any other object is guarded by a
+ * spinlock chosen by its address, as compiler-rt's atomic.c does. The locks
+ * live in the process's shared memory, so they order its threads. */
+#pragma redefine_extname kandelo_atomic_load __atomic_load
+#pragma redefine_extname kandelo_atomic_store __atomic_store
+#pragma redefine_extname kandelo_atomic_exchange __atomic_exchange
+#pragma redefine_extname kandelo_atomic_compare_exchange __atomic_compare_exchange
+
+#define KANDELO_ATOMIC_LOCK_COUNT 1024
+static int kandelo_atomic_locks[KANDELO_ATOMIC_LOCK_COUNT];
+
+static int *atomic_lock_for(const volatile void *ptr) {
+    uintptr_t hash = (uintptr_t)ptr >> 4;
+    hash ^= hash >> 10;
+    return &kandelo_atomic_locks[hash % KANDELO_ATOMIC_LOCK_COUNT];
+}
+
+static void atomic_lock(int *lock) {
+    while (__atomic_exchange_n(lock, 1, __ATOMIC_ACQUIRE))
+        while (__atomic_load_n(lock, __ATOMIC_RELAXED))
+            ;
+}
+
+static void atomic_unlock(int *lock) {
+    __atomic_store_n(lock, 0, __ATOMIC_RELEASE);
+}
+
+static int atomic_is_native(unsigned long size, const volatile void *ptr) {
+    return (size == 1 || size == 2 || size == 4 || size == 8) &&
+           ((uintptr_t)ptr & (size - 1)) == 0;
+}
+
+#define KANDELO_NATIVE_ATOMIC(size, op)                                         \
+    switch (size) {                                                             \
+    case 1: op(uint8_t); break;                                                 \
+    case 2: op(uint16_t); break;                                                \
+    case 4: op(uint32_t); break;                                                \
+    default: op(uint64_t); break;                                               \
+    }
+
+void kandelo_atomic_load(unsigned long size, void *src, void *dest, int model) {
+    (void)model;
+    if (atomic_is_native(size, src)) {
+#define LOAD(type) *(type *)dest = __atomic_load_n((type *)src, __ATOMIC_SEQ_CST)
+        KANDELO_NATIVE_ATOMIC(size, LOAD)
+#undef LOAD
+        return;
+    }
+    int *lock = atomic_lock_for(src);
+    atomic_lock(lock);
+    memcpy(dest, src, size);
+    atomic_unlock(lock);
+}
+
+void kandelo_atomic_store(unsigned long size, void *dest, void *src, int model) {
+    (void)model;
+    if (atomic_is_native(size, dest)) {
+#define STORE(type) __atomic_store_n((type *)dest, *(type *)src, __ATOMIC_SEQ_CST)
+        KANDELO_NATIVE_ATOMIC(size, STORE)
+#undef STORE
+        return;
+    }
+    int *lock = atomic_lock_for(dest);
+    atomic_lock(lock);
+    memcpy(dest, src, size);
+    atomic_unlock(lock);
+}
+
+void kandelo_atomic_exchange(unsigned long size, void *ptr, void *val, void *old,
+                             int model) {
+    (void)model;
+    if (atomic_is_native(size, ptr)) {
+#define EXCHANGE(type)                                                         \
+    *(type *)old = __atomic_exchange_n((type *)ptr, *(type *)val, __ATOMIC_SEQ_CST)
+        KANDELO_NATIVE_ATOMIC(size, EXCHANGE)
+#undef EXCHANGE
+        return;
+    }
+    int *lock = atomic_lock_for(ptr);
+    atomic_lock(lock);
+    memcpy(old, ptr, size);
+    memcpy(ptr, val, size);
+    atomic_unlock(lock);
+}
+
+int kandelo_atomic_compare_exchange(unsigned long size, void *ptr, void *expected,
+                                    void *desired, int success, int failure) {
+    (void)success;
+    (void)failure;
+    if (atomic_is_native(size, ptr)) {
+        int exchanged = 0;
+#define COMPARE_EXCHANGE(type)                                                 \
+    exchanged = __atomic_compare_exchange_n((type *)ptr, (type *)expected,      \
+                                            *(type *)desired, 0,                \
+                                            __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)
+        KANDELO_NATIVE_ATOMIC(size, COMPARE_EXCHANGE)
+#undef COMPARE_EXCHANGE
+        return exchanged;
+    }
+    int *lock = atomic_lock_for(ptr);
+    atomic_lock(lock);
+    int exchanged = memcmp(ptr, expected, size) == 0;
+    if (exchanged)
+        memcpy(ptr, desired, size);
+    else
+        memcpy(expected, ptr, size);
+    atomic_unlock(lock);
+    return exchanged;
+}
+
+/* Sized 16-byte calls, for naturally aligned 16-byte atomic objects. They
+ * share the generic calls' locks, so both forms agree on one object. */
+#pragma redefine_extname kandelo_atomic_load_16 __atomic_load_16
+#pragma redefine_extname kandelo_atomic_store_16 __atomic_store_16
+#pragma redefine_extname kandelo_atomic_exchange_16 __atomic_exchange_16
+#pragma redefine_extname kandelo_atomic_compare_exchange_16 __atomic_compare_exchange_16
+#pragma redefine_extname kandelo_atomic_fetch_add_16 __atomic_fetch_add_16
+#pragma redefine_extname kandelo_atomic_fetch_sub_16 __atomic_fetch_sub_16
+#pragma redefine_extname kandelo_atomic_fetch_and_16 __atomic_fetch_and_16
+#pragma redefine_extname kandelo_atomic_fetch_or_16 __atomic_fetch_or_16
+#pragma redefine_extname kandelo_atomic_fetch_xor_16 __atomic_fetch_xor_16
+#pragma redefine_extname kandelo_atomic_fetch_nand_16 __atomic_fetch_nand_16
+
+typedef unsigned __int128 atomic_u128;
+
+atomic_u128 kandelo_atomic_load_16(atomic_u128 *ptr, int model) {
+    atomic_u128 value;
+    kandelo_atomic_load(16, ptr, &value, model);
+    return value;
+}
+
+void kandelo_atomic_store_16(atomic_u128 *ptr, atomic_u128 value, int model) {
+    kandelo_atomic_store(16, ptr, &value, model);
+}
+
+atomic_u128 kandelo_atomic_exchange_16(atomic_u128 *ptr, atomic_u128 value, int model) {
+    atomic_u128 old;
+    kandelo_atomic_exchange(16, ptr, &value, &old, model);
+    return old;
+}
+
+int kandelo_atomic_compare_exchange_16(atomic_u128 *ptr, atomic_u128 *expected,
+                                       atomic_u128 desired, int success, int failure) {
+    return kandelo_atomic_compare_exchange(16, ptr, expected, &desired, success, failure);
+}
+
+#define KANDELO_ATOMIC_FETCH_16(name, expr)                                    \
+    atomic_u128 kandelo_atomic_fetch_##name##_16(atomic_u128 *ptr,             \
+                                                 atomic_u128 value, int model) \
+    {                                                                          \
+        (void)model;                                                           \
+        int *lock = atomic_lock_for(ptr);                                      \
+        atomic_lock(lock);                                                     \
+        atomic_u128 old = *ptr;                                                \
+        *ptr = (expr);                                                         \
+        atomic_unlock(lock);                                                   \
+        return old;                                                            \
+    }
+
+KANDELO_ATOMIC_FETCH_16(add, old + value)
+KANDELO_ATOMIC_FETCH_16(sub, old - value)
+KANDELO_ATOMIC_FETCH_16(and, old & value)
+KANDELO_ATOMIC_FETCH_16(or, old | value)
+KANDELO_ATOMIC_FETCH_16(xor, old ^ value)
+KANDELO_ATOMIC_FETCH_16(nand, ~(old & value))
 
 #ifdef __cplusplus
 }

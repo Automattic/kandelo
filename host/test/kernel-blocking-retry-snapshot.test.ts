@@ -19,6 +19,7 @@ import {
   CH_SYSCALL,
   CHANNEL_REQUEST_FLAG_CANCELLATION_POINT,
   CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED,
+  CHANNEL_REQUEST_FLAG_OPAQUE_RECORD,
   PROCESS_MSGHDR_WASM32_CONTROLLEN_OFFSET,
   PROCESS_MSGHDR_WASM32_CONTROL_OFFSET,
   PROCESS_MSGHDR_WASM32_FLAGS_OFFSET,
@@ -36,6 +37,8 @@ import {
   PROCESS_MSGHDR_WASM64_NAME_OFFSET,
   PROCESS_MSGHDR_WASM64_SIZE,
   PROCESS_STATE_EXITED,
+  RECORD_HEADER_BYTES,
+  RECORD_LEN_OFFSET,
   SELECT_FD_SET_BYTES,
   SIGNAL_MASK_BYTES,
   STRUCT_SIZE_WASM_POLL_FD,
@@ -171,6 +174,7 @@ function createRetryHarness(
   options: {
     readonly channelOffsets?: readonly number[];
     readonly maximumProcessPages?: number;
+    readonly combinedRecordCompletion?: boolean;
   } = {},
 ): RetryHarness {
   const pid = 41;
@@ -215,6 +219,7 @@ function createRetryHarness(
     kernel_get_socket_timeout_ms: vi.fn(() => 0n),
     kernel_generate_host_signal: () => 0,
     kernel_handle_channel: () => 0,
+    kernel_handle_channel_record: () => 0,
     kernel_owned_mapping_finish: vi.fn(() => 0),
     kernel_rootfs_take_compaction_request: () => 0,
     kernel_is_fd_nonblock: () => 0,
@@ -227,6 +232,7 @@ function createRetryHarness(
     kernel_drain_wakeup_events: vi.fn(() => 0),
     kernel_wait_next_timeout_ns: vi.fn(() => -1n),
   };
+  if (options.combinedRecordCompletion) kernelExports.kernel_handle_channel_record_complete = () => 0;
   const onKernelFatal = vi.fn();
   const worker = createCentralizedKernelWorkerTestDouble({
     callbacks: { onKernelFatal },
@@ -962,6 +968,70 @@ describe("blocking retry request snapshots", () => {
     await vi.waitFor(() => expect(requestStatus(harness)).toBe(CHANNEL_STATUS_COMPLETE));
     expect(paths).toEqual(Array(2).fill(["/home/maker/before", "/home/maker/after"]));
     expect(requestResult(harness).errno).toBe(0);
+  });
+
+  it("replays the detached namespace record after compaction", async () => {
+    const harness = createRetryHarness(4);
+    const mailbox = new DataView(harness.processMemory.buffer, harness.channel.channelOffset);
+    const length = RECORD_HEADER_BYTES + 8;
+    writeRequest(harness, ABI_SYSCALLS.Rename, []);
+    mailbox.setUint32(CH_REQUEST_FLAGS, CHANNEL_REQUEST_FLAG_OPAQUE_RECORD, true);
+    mailbox.setUint32(CH_DATA + RECORD_LEN_OFFSET, length, true);
+    mailbox.setUint8(CH_DATA + RECORD_HEADER_BYTES, 42);
+    const record = harness.processBytes.slice(
+      harness.channel.channelOffset + CH_DATA,
+      harness.channel.channelOffset + CH_DATA + length,
+    );
+
+    let release!: () => void;
+    let started!: () => void;
+    const reached = new Promise<void>(done => { started = done; });
+    const compacted = new Promise<void>(done => { release = done; });
+    harness.worker.setRootfsCompactionHandler(async () => { started(); await compacted; });
+    const attempts: Uint8Array[] = [];
+    harness.kernelExports.kernel_rootfs_take_compaction_request = () => Number(attempts.length === 1);
+    harness.kernelExports.kernel_handle_channel_record = (pointer: number | bigint) => {
+      const start = Number(pointer) + CH_DATA;
+      attempts.push(harness.kernelBytes.slice(start, start + length));
+      publishKernelResult(kernelView(harness, pointer), attempts.length === 1 ? -1 : 0, attempts.length === 1 ? EAGAIN : 0);
+      return 0;
+    };
+    harness.worker.handleSyscall(harness.channel);
+    await reached;
+    expect(requestStatus(harness)).toBe(CHANNEL_STATUS_PENDING);
+    mailbox.setUint8(CH_DATA + RECORD_HEADER_BYTES, 99);
+    mailbox.setUint32(CH_SYSCALL, ABI_SYSCALLS.Mkdir, true);
+    release();
+
+    await vi.waitFor(() => expect(requestStatus(harness)).toBe(CHANNEL_STATUS_COMPLETE));
+    expect(attempts).toEqual([record, record]);
+    expect(requestResult(harness)).toEqual({ status: CHANNEL_STATUS_COMPLETE, returnValue: 0, errno: 0 });
+    expect(harness.kernelExports.kernel_blocking_retry_token).not.toHaveBeenCalled();
+  });
+
+  it("publishes the combined record signal and interrupts a pending compaction", () => {
+    const harness = createRetryHarness(4, { combinedRecordCompletion: true });
+    const mailbox = new DataView(harness.processMemory.buffer, harness.channel.channelOffset);
+    writeRequest(harness, ABI_SYSCALLS.Rename, []);
+    mailbox.setUint32(CH_REQUEST_FLAGS, CHANNEL_REQUEST_FLAG_OPAQUE_RECORD, true);
+    mailbox.setUint32(CH_DATA + RECORD_LEN_OFFSET, RECORD_HEADER_BYTES + 8, true);
+    const compact = vi.fn(async () => {});
+    harness.worker.setRootfsCompactionHandler(compact);
+    harness.kernelExports.kernel_rootfs_take_compaction_request = () => 1;
+    harness.kernelExports.kernel_dequeue_signal = vi.fn(() => 0);
+    harness.kernelExports.kernel_handle_channel_record_complete = (pointer: number | bigint) => {
+      const scratch = kernelView(harness, pointer);
+      publishKernelResult(scratch, -1, EAGAIN);
+      scratch.setUint32(CH_SIG_SIGNUM, SIGUSR1, true);
+      return SIGUSR1;
+    };
+
+    harness.worker.handleSyscall(harness.channel);
+
+    expect(requestResult(harness)).toEqual({ status: CHANNEL_STATUS_COMPLETE, returnValue: -1, errno: EINTR });
+    expect(mailbox.getUint32(CH_SIG_SIGNUM, true)).toBe(SIGUSR1);
+    expect(harness.kernelExports.kernel_dequeue_signal).not.toHaveBeenCalled();
+    expect(compact).not.toHaveBeenCalled();
   });
 
   it.each(WIDTHS)(
@@ -4655,7 +4725,7 @@ describe("remaining pointer-bearing blocking retry snapshots", () => {
   );
 
   it.each(WIDTHS)(
-    "%s restores pselect6's temporary mask before terminal retry-preflight EIO",
+    "%s restores pselect6's temporary mask before terminal retry staging EFAULT",
     async (_name, pointerWidth) => {
       vi.useFakeTimers();
       const harness = createRetryHarness(pointerWidth);
@@ -4717,7 +4787,9 @@ describe("remaining pointer-bearing blocking retry snapshots", () => {
       );
       harness.worker.blockingRetrySnapshots.set(harness.channel, {
         ...snapshot,
-        readBytes: new Uint8Array(0),
+        // The mask slot requires exactly SIGNAL_MASK_BYTES; a truncated
+        // retained mask must fail staging before a second pselect6 dispatch.
+        maskBytes: new Uint8Array(0),
       });
       await vi.advanceTimersByTimeAsync(50);
       await Promise.resolve();
@@ -4873,7 +4945,7 @@ describe("owned graphics retry custody", () => {
 
 
 describe("owned mapping construction", () => {
-  for (const exact of [false, true]) for (const kind of ["command", "buffer", "capacity-failure", "backing-failure", "fixed-capacity-failure", "fixed-backing-failure", "identity-zero", "identity-changed"] as const) {
+  for (const exact of [false, true]) for (const kind of ["command", "capacity-failure", "backing-failure", "fixed-capacity-failure", "fixed-backing-failure", "identity-zero", "identity-changed"] as const) {
     if (!exact && kind.startsWith("identity-")) continue;
     it.each(WIDTHS)(`%s finishes ${exact ? "exact " : ""}${kind} once before publishing its receipt`, async (_name, width) => {
       const h = createRetryHarness(width);
@@ -4893,10 +4965,6 @@ describe("owned mapping construction", () => {
       const request=0xc14064e7;
       let receipt:Uint8Array|undefined;
       let constructors=0,finishes=0;
-      if(kind === "buffer") {
-        h.worker.bos.create({pid:h.channel.pid,bo_id:71,size:16,w:2,h:2,stride:8});
-        expect(h.worker.bos.publishDevicePixels(71,new Uint8Array(16).fill(0x91))).toBe(true);
-      }
       h.kernelExports.kernel_owned_mapping_finish=vi.fn((_pid:number,_tid:number,token:number,tx:bigint,errno:number)=>{
         expect(token).toBe(7);expect(tx).toBe(1n);
         expect(h.processBytes[oldProbe]).toBe(0x5a);
@@ -4906,7 +4974,6 @@ describe("owned mapping construction", () => {
         packet.setUint32(52,1,true);
         if(kind === "identity-changed")packet.setBigUint64(96,42n,true);
         packet.setInt32(48,kind.includes("backing-failure") ? -12 : -errno,true);
-        if(kind === "buffer")expect(h.worker.bos.bind(h.channel.pid,71,address,length,0,length)).toBe(0);
         return 0;
       });
       h.kernelExports.kernel_handle_channel=vi.fn((raw:number|bigint)=>{
@@ -4950,7 +5017,7 @@ describe("owned mapping construction", () => {
         expect(h.processBytes[oldProbe]).toBe(0x5a);
         expect(h.processMemory.buffer.byteLength).toBe(originalBytes);
       } else {
-        expect(h.processBytes[address]).toBe(kind === "buffer" ? 0x91 : 0);
+        expect(h.processBytes[address]).toBe(0);
         expect(h.processBytes[address+16]).toBe(0);
         // A recovered sealed receipt cannot initialize the address again,
         // including after the caller has modified this mapping's contents.

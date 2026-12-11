@@ -1,26 +1,42 @@
-# Package-owned composition of the complete pinned upstream EGL/GLES2 modules.
-# No test source lists, registration, assertions, result policies or filters are
-# replaced. Vulkan/OpenGL/GLES3 suites are separate APIs, not selected here.
+# Package-owned composition of the complete pinned upstream GLES2 and EGL
+# modules on the Rust GL driver. No test source lists, registration,
+# assertions, result policies or filters are replaced; only the root
+# composition, the platform port and the EGL/GLES libraries are Kandelo's.
 cmake_minimum_required(VERSION 3.20)
-project(dEQP-Kandelo LANGUAGES C CXX)
+project(dEQP-Kandelo-kgpu LANGUAGES C CXX)
 set(DE_OS DE_OS_UNIX)
 set(DE_CPU DE_CPU_WASM32)
 set(DE_PTR_SIZE 4)
 set(DE_DEBUG 1)
-set(DEQP_TARGET_NAME "Kandelo GBM")
+set(DEQP_TARGET_NAME "Kandelo kgpu")
 set(DEQP_ANDROID_APP OFF)
 set(DEQP_ANDROID_EXE OFF)
 set(DEQP_SUPPORT_GLES1 OFF)
 set(DEQP_SUPPORT_VG OFF)
-set(DEQP_SUPPORT_DRM ON)
-set(DEQP_PLATFORM_LIBRARIES gbm EGL GLESv2 drm c++ c++abi)
+# DEQP_SUPPORT_DRM selects upstream's Linux DRM helpers for Vulkan, which
+# neither module uses. The GBM platform below reaches /dev/dri through the
+# SDK's libgbm and libdrm, as any GBM program does.
+set(DEQP_SUPPORT_DRM OFF)
+foreach(archive KANDELO_GBM_ARCHIVE KANDELO_DRM_ARCHIVE)
+  if(NOT ${archive})
+    message(FATAL_ERROR "${archive} must name an archive (build-graphics-cts.sh)")
+  endif()
+endforeach()
+# EGL and GLESv2 are linked by name, as any program links them. Both names
+# are the SDK sysroot's Rust driver archive (crates/kandelo-gl), which
+# defines every GLES 2.0 entry point
+# and every EGL entry point the driver serves; the first one named keeps
+# every member, so the two names link one copy. libgbm and libdrm follow
+# them: the platform's GBM display and windows call libgbm, and the
+# driver's weak GBM window hooks resolve against the same libgbm object.
+set(DEQP_PLATFORM_LIBRARIES EGL GLESv2 "${KANDELO_GBM_ARCHIVE}" "${KANDELO_DRM_ARCHIVE}" c++ c++abi)
 set(DEQP_EGL_LIBRARIES EGL)
 set(DEQP_GLES2_LIBRARIES GLESv2)
 set(DETHREAD_STANDALONE_TEST OFF CACHE BOOL "Separate library self-test, not a CTS module")
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/framework/delibs/cmake")
 include(framework/delibs/cmake/Defs.cmake NO_POLICY_SCOPE)
 include(framework/delibs/cmake/CFlags.cmake)
-add_compile_definitions(DEQP_TARGET_NAME="${DEQP_TARGET_NAME}" DE_ASSERT_FAILURE_CALLBACK DEQP_GLES2_DIRECT_LINK=1 DEQP_SUPPORT_DRM=1)
+add_compile_definitions(DEQP_TARGET_NAME="${DEQP_TARGET_NAME}" DE_ASSERT_FAILURE_CALLBACK DEQP_GLES2_DIRECT_LINK=1)
 include(upstream-module-macros.cmake)
 set(MODULE_LIB_TARGET_POSTFIX "-package")
 set(MODULE_DATA_TARGET_POSTFIX "-data")
@@ -33,9 +49,7 @@ find_library(JSONCPP_LIBRARY NAMES jsoncpp REQUIRED)
 find_path(JSONCPP_INCLUDE_DIR json/json.h REQUIRED)
 add_library(jsoncpp_static STATIC IMPORTED)
 set_target_properties(jsoncpp_static PROPERTIES IMPORTED_LOCATION "${JSONCPP_LIBRARY}" INTERFACE_INCLUDE_DIRECTORIES "${JSONCPP_INCLUDE_DIR}")
-find_path(DRM_INCLUDE_DIR drm.h PATH_SUFFIXES drm libdrm REQUIRED)
-find_path(DRM_PUBLIC_INCLUDE_DIR xf86drm.h PATH_SUFFIXES libdrm REQUIRED)
-include_directories(${PNG_INCLUDE_DIRS} ${ZLIB_INCLUDE_DIRS} ${DRM_INCLUDE_DIR} ${DRM_PUBLIC_INCLUDE_DIR}
+include_directories(${PNG_INCLUDE_DIRS} ${ZLIB_INCLUDE_DIRS}
   framework/delibs/debase framework/delibs/depool framework/delibs/dethread
   framework/delibs/deutil framework/delibs/destream framework/delibs/decpp
   framework/common framework/qphelper framework/opengl framework/opengl/wrapper
@@ -51,7 +65,7 @@ add_subdirectory(framework/egl)
 add_subdirectory(framework/xexml)
 add_subdirectory(framework/randomshaders)
 add_subdirectory(framework/referencerenderer)
-add_library(tcutil-platform STATIC framework/platform/tcuKandeloPlatform.cpp)
+add_library(tcutil-platform STATIC framework/platform/tcuKandeloSurfacelessPlatform.cpp)
 target_link_libraries(tcutil-platform tcutil glutil eglutil ${DEQP_PLATFORM_LIBRARIES})
 add_subdirectory(modules/glshared)
 add_subdirectory(modules/gles2)

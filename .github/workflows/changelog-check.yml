@@ -1,0 +1,64 @@
+name: Changelog checks
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main, develop]
+    paths:
+      - "changelog/**"
+      - "changelog.d/**"
+      - "CHANGELOG.md"
+      - "towncrier.toml"
+      - "cliff.toml"
+      - "scripts/changelog*"
+      - "scripts/dev-shell.sh"
+      - "tests/changelog/**"
+      - "flake.nix"
+      - "flake.lock"
+      - "rust-toolchain.toml"
+      - ".github/actions/setup-nix/**"
+      - ".github/workflows/changelog*.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  changelog:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          # Check the proposed head, not GitHub's synthetic merge commit.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      # A branch from before the changelog check (#1674) lacks the checker,
+      # the `changelog` shell, and dev-shell.sh `--shell`, which all arrived
+      # together. Its dev-shell.sh would run `--shell` as a command after
+      # realizing the whole SDK shell, which outlasts the timeout and ends as
+      # an unexplained cancellation.
+      - name: Require the changelog tooling in the proposed head
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          if [[ ! -f scripts/changelog ]]; then
+            echo "::error title=Branch predates the changelog check::Merge or rebase onto $BASE_REF to get scripts/changelog, then add a changelog.d/ fragment or explain the omitted entry in the PR description. See docs/changelog.md."
+            exit 1
+          fi
+      - uses: ./.github/actions/setup-nix
+      - name: Validate entries and generated index
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [[ -n "$PR_BASE" ]]; then
+            scripts/dev-shell.sh --shell changelog scripts/changelog check --base "$PR_BASE" --event "$GITHUB_EVENT_PATH"
+          else
+            scripts/dev-shell.sh --shell changelog scripts/changelog check
+          fi
+      - name: Verify rendering and publication behavior
+        if: github.event_name == 'workflow_dispatch'
+        run: bash scripts/ci-pr-check.sh changelog

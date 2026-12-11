@@ -1,22 +1,16 @@
 #!/usr/bin/env bash
 # package-system build wrapper for the MariaDB test VFS image.
 #
-# Calls the existing browser-side builder with MARIADB_TEST_VFS_OUT
-# pointed at a staging path so install_local_binary picks up
-# `mariadb-test.vfs.zst` (matching the manifest's program name).
+# The same builder supplies the browser runner and the package output.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 WORK_DIR="${WASM_POSIX_DEP_WORK_DIR:-$SCRIPT_DIR}"
 
 mkdir -p "$WORK_DIR"
-STAGE="$WORK_DIR/mariadb-test.vfs.zst"
-MARIADB_TEST_TSX_TMP="$(mktemp -d /tmp/kandelo-mariadb-test.XXXXXX)"
-trap 'rm -rf -- "$MARIADB_TEST_TSX_TMP"' EXIT
+STAGE="$WORK_DIR/mariadb-test.kandelo-disk"
 MARIADB_TEST_VFS_OUT="$STAGE" \
-    TMPDIR="$MARIADB_TEST_TSX_TMP" \
-    node "$REPO_ROOT/node_modules/tsx/dist/cli.mjs" \
-    "$REPO_ROOT/images/vfs/scripts/build-mariadb-test-vfs-image.ts" "$@"
+    bash "$REPO_ROOT/images/vfs/scripts/build-mariadb-test-vfs-image.sh" "$@"
 [ -f "$STAGE" ] || { echo "ERROR: $STAGE not produced" >&2; exit 1; }
 
 if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then

@@ -6,7 +6,7 @@
 //! will depend on it directly.
 #![cfg_attr(any(target_arch = "wasm32", target_arch = "wasm64"), no_std)]
 #![cfg_attr(target_arch = "wasm64", feature(simd_wasm64))]
-#![feature(allocator_api)]
+#![feature(allocator_api, optimize_attribute)]
 
 extern crate alloc;
 extern crate wasm_posix_shared;
@@ -18,7 +18,9 @@ pub mod channel_result;
 pub mod channel_scratch;
 pub mod clipboard;
 pub mod console_device;
+pub mod cpu_time;
 pub mod credentials;
+mod crc32c;
 pub mod descriptor_backing;
 pub mod exchange;
 pub mod devfs;
@@ -35,14 +37,20 @@ pub mod dri;
 pub mod epoll;
 pub mod entropy_read;
 pub mod exec_target;
+pub mod exec_control;
+mod group_layout;
+pub mod root_control;
+pub mod retirement_control;
 pub mod executable_backing;
 pub mod fd;
 pub mod fifo;
+mod filesystem_tree;
 pub mod fork;
 pub mod framebuffer;
 pub mod fs_changes;
+mod vfs_events;
 pub mod guest_ptr;
-pub mod gl_query_request;
+pub mod guest_recvmsg;
 pub mod hostdir;
 pub mod image_build_determinism;
 pub mod image_policy;
@@ -52,12 +60,18 @@ pub mod ipc;
 pub mod ipc_wire;
 pub mod kandelo_image_fs;
 pub mod kernel_file_mapping;
+pub mod private_mapping;
 pub mod kandelo_image_write;
+pub mod kifs_v3;
 pub mod klogctl;
 pub mod kmsg;
 pub mod kmsg_device;
+pub mod side_module_variant;
 pub mod lock;
 pub mod memory;
+pub mod memory_group;
+pub mod grouped_exec;
+pub mod group_memory_change;
 pub mod mouse;
 pub mod mqueue;
 pub mod msghdr;
@@ -73,6 +87,7 @@ mod overlay_generation_policy;
 mod storage_digest;
 pub mod persistent_overlay;
 pub mod persistent_image;
+pub mod positioned_storage;
 pub mod persistent_overlay_index;
 pub mod path;
 pub mod complete_copy;
@@ -80,12 +95,16 @@ pub mod pipe;
 pub mod process;
 pub mod process_snapshot_wire;
 pub mod process_table;
+pub mod group_operation;
+pub mod group_completion;
 pub mod process_wire;
 pub mod device_id;
 pub mod program_preparation;
 pub mod procfs;
 pub mod pshared;
+pub mod psync;
 pub mod pty;
+pub mod resolved;
 pub mod rootfs;
 mod rootfs_image;
 mod verified_read_cache;
@@ -105,6 +124,7 @@ pub mod transfer;
 pub mod unix_socket;
 pub mod vfsi_container;
 pub mod wait_child;
+pub mod wait_epoll;
 pub mod wait_park;
 pub mod wait_queue;
 pub mod wait_retry;
@@ -115,6 +135,7 @@ pub mod xattr;
 pub mod writeback_loss;
 pub mod zip;
 mod zip_stream;
+mod zstd;
 
 // The engine-agnostic capability contract. `HostCapabilities` is the forward
 // name for the Rust-first design; `HostIO` is kept as the primary name to

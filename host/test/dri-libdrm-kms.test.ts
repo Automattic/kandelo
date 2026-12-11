@@ -11,6 +11,7 @@ describe("dri libdrm KMS wrappers", () => {
       const result = await runCentralizedProgram({
         programPath: programBinary!,
         argv: ["libdrm-kms-smoke"],
+        grouped: true,
         timeout: 5_000,
       });
       expect(

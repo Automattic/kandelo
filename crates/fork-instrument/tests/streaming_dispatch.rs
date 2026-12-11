@@ -339,6 +339,18 @@ fn recursive_buckets_drain_boundary_results_and_keep_emitted_nesting_bounded() {
         }
     }
     assert!(max_depth < 128, "bucketed nesting depth {max_depth}");
+    let table_targets: usize = body
+        .instructions
+        .iter()
+        .filter_map(|instruction| match &instruction.operation {
+            wasmparser::Operator::BrTable { targets } => Some(targets.len() as usize + 1),
+            _ => None,
+        })
+        .sum();
+    assert!(
+        table_targets <= 2 * calls,
+        "emitted {table_targets} table targets"
+    );
     execute(&bytes, &output, &[0, 31, 32, 1023, 1024, 4096], 0);
 }
 
@@ -422,8 +434,12 @@ fn original_function_label_branches_cross_all_capture_wrapper_blocks() {
 
 #[test]
 fn dispatch_capture_replay_round_trips_virtual_scratch_spills_at_bucket_boundaries() {
-    let body = format!("{} local.get 0",
-        "local.get 0 global.get $counter call $fork i32.add local.set 0 global.get $counter i32.const 1 i32.add global.set $counter ".repeat(40));
+    // Call operands are pooled across call sites, so 40 sequential calls alone
+    // stay small. Seventy values carried across every call force scratch.
+    let body = format!("{} {} local.get 0 {}",
+        "local.get 0 ".repeat(70),
+        "local.get 0 global.get $counter call $fork i32.add local.set 0 global.get $counter i32.const 1 i32.add global.set $counter ".repeat(40),
+        "i32.add ".repeat(70));
     for wide in [false, true] {
         let bytes = source(wide, &body);
         let scan = scan(&bytes).unwrap();

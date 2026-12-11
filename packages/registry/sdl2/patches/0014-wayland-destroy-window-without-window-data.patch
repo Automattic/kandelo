@@ -1,0 +1,36 @@
+# Purpose: src/video/wayland/SDL_waylandwindow.c, Wayland_DestroyWindow
+# returns early when the window has no driver data, as upstream SDL2 does
+# after 99ecc409cf75 ("Fix Wayland_DestroyWindow SEGFAULT", 2026-02-20,
+# the SDL2 branch; SDL3 already checks).
+#
+# Reason: SDL_CreateRenderer's GLES2 driver recreates a window as an
+# OpenGL window. SDL_RecreateWindow destroys the native window (its
+# driver data becomes NULL) before it loads EGL, and returns when the load
+# fails; the GLES2 driver then recreates the window with its old flags,
+# which calls Wayland_DestroyWindow again, and 2.32.10 reads the NULL
+# window data. On Kandelo this is Freeciv (or any SDL2 Wayland client that
+# renders) when kandelo-gl's eglInitialize fails, for example under pixman
+# Sway on a display machine with no WebGL 2 (ENODEV): the program aborted
+# with libwayland's "data is non-NULL with zero alloc" (wl_array_add)
+# instead of reporting the failure.
+#
+# Justification: an upstream defect, not a Kandelo gap. Linux faults on the
+# NULL read; WebAssembly has no unmapped page at address 0, so the read
+# returns whatever low memory holds and the program fails later and
+# elsewhere. The fix is upstream's own one-line change. Covered by
+# host/test/kgpu-demos.test.ts `sdl2_wayland_client_reports_failed_egl_without_abort`.
+#
+# Exit: drop it when the packaged SDL2 is a release containing 99ecc409cf75
+# (https://github.com/libsdl-org/SDL/commit/99ecc409cf75).
+
+--- a/src/video/wayland/SDL_waylandwindow.c
++++ b/src/video/wayland/SDL_waylandwindow.c
+@@ -2292,7 +2292,7 @@ void Wayland_DestroyWindow(_THIS, SDL_Window *window)
+     SDL_VideoData *data = _this->driverdata;
+     SDL_WindowData *wind = window->driverdata;
+
+-    if (data) {
++    if (data && wind) {
+ #ifdef SDL_VIDEO_OPENGL_EGL
+         if (wind->egl_surface) {
+             SDL_EGL_DestroySurface(_this, wind->egl_surface);

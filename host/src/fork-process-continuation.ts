@@ -8,6 +8,11 @@ import {
   ForkActivationRegistry,
 } from "./fork-activation-registry";
 import {
+  FORK_TABLES_MODULE,
+  FORK_TABLES_RESUME_PEEK,
+  FORK_TABLES_RESUME_TABLE_EXPORT,
+} from "./generated/program-extensions";
+import {
   invokeForkContinuationBegin,
   LinkedForkContinuation,
 } from "./fork-continuation";
@@ -30,6 +35,7 @@ import {
 import type {
   DecodedSegmentedForkReferenceTransaction,
 } from "./fork-reference-segments";
+import { processDataView, processMemoryByteLength, type ProcessMemorySource } from "./process-memory-views";
 
 const WPK_FORK_NORMAL = 0;
 const WPK_FORK_UNWINDING = 1;
@@ -111,6 +117,18 @@ function requireExportFunction(
   return value as CallableFunction;
 }
 
+/**
+ * The resume table a `kandelo.fork-tables.v1` module defines and exports.
+ * Admission already required it of every module importing the resume peek;
+ * an ABI-56 module has none and dispatches through the imported table.
+ */
+function moduleResumeTable(
+  instance: WebAssembly.Instance,
+): WebAssembly.Table | undefined {
+  const table = instance.exports[FORK_TABLES_RESUME_TABLE_EXPORT];
+  return table instanceof WebAssembly.Table ? table : undefined;
+}
+
 function activationState(activation: CompleteForkProcessActivation): number {
   return Number(requireExportFunction(activation, "wpk_fork_state")());
 }
@@ -135,7 +153,7 @@ export class ForkProcessContinuationCoordinator {
   private replayOwnership: ProcessReplayOwnership | null = null;
 
   constructor(
-    private readonly memory: WebAssembly.Memory,
+    private readonly memory: ProcessMemorySource,
     private readonly registry: ForkActivationRegistry,
     private readonly label: string,
   ) {}
@@ -193,7 +211,11 @@ export class ForkProcessContinuationCoordinator {
     }
     this.registry.registerActivation(registration);
     try {
-      this.resumeTable.registerActivation(registration.activationId, resumeTargets);
+      this.resumeTable.registerActivation(
+        registration.activationId,
+        resumeTargets,
+        moduleResumeTable(registration.instance),
+      );
     } catch (error) {
       this.registry.unregisterActivation(registration.activationId);
       throw error;
@@ -299,6 +321,21 @@ export class ForkProcessContinuationCoordinator {
         this.resumeTable.slotFor(this.events.peek()),
       [WPK_FORK_RESUME_IMPORT_TABLE]:
         this.resumeTable.table as unknown as WebAssembly.ImportValue,
+    };
+  }
+
+  /**
+   * The `kandelo.fork-tables.v1` namespace, shared by every activation in
+   * this Worker. The resume slot indexes the caller's own exported table,
+   * which `ForkResumeTable` keeps identical to every other activation's.
+   */
+  forkTablesImports(): WebAssembly.Imports {
+    return {
+      [FORK_TABLES_MODULE]: {
+        [FORK_TABLES_RESUME_PEEK]: (_typeDiagnostic: number): number =>
+          this.resumeTable.slotFor(this.events.peek()),
+        ...this.registry.gcTransitAccessors(),
+      },
     };
   }
 
@@ -1017,12 +1054,12 @@ export class ForkProcessContinuationCoordinator {
       continuation.format.ptrWidth,
       `${this.label}: ${operation} frame`,
     );
-    if (offset > this.memory.buffer.byteLength - 4) {
+    if (offset > processMemoryByteLength(this.memory) - 4) {
       throw new RangeError(
         `${this.label}: ${operation} frame header escapes process memory`,
       );
     }
-    return new DataView(this.memory.buffer).getUint32(offset, true);
+    return processDataView(this.memory).getUint32(offset, true);
   }
 
   private getActivation(activationId: number): CompleteForkProcessActivation {

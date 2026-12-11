@@ -1,6 +1,7 @@
 # Workaround: `Worker.terminate()` leaves `Atomics.wait`-blocked workers waiting (Bun; older WebKit)
 
-**Status:** active workaround for a runtime defect confirmed on Bun.
+**Status:** active workaround for a runtime defect confirmed on older Bun
+and Playwright WebKit builds.
 The defect, its evidence, its standalone reproduction, the draft upstream
 report and the removal criteria live in the registry entry
 [`tests/runtime-workarounds/JSC-TERMINATE-ATOMICS-WAIT-LEAK/`](../tests/runtime-workarounds/JSC-TERMINATE-ATOMICS-WAIT-LEAK/entry.md).
@@ -30,17 +31,15 @@ Where it has been observed (details in the entry):
 | Runtime | `terminate()` on a blocked worker |
 |---|---|
 | Bun 1.3.3 (`node:worker_threads`) | leaks thread + memory while the worker stays blocked; `terminate()` settles only after something wakes the waiter |
+| Bun 1.4.4 (macOS, `node:worker_threads`) | reclaimed in the standalone probe |
 | Playwright WebKit webkit-2311 | the terminated worker stays a registered waiter; leaked thread + memory measured |
 | Playwright WebKit webkit-2359 | reclaimed |
 | Released Safari | not rechecked since July 2026 |
 | Node.js, Chromium, Firefox | reclaimed: the workaround is a no-op |
 
-Because Bun is affected, the **Node host entry** (`node-kernel-worker-entry.ts`)
-needs the workaround too when run under Bun, not just the browser. The
-workaround is therefore applied in **both** host entries, unconditionally:
-it is required where the defect is present and a small, bounded no-op cost
-elsewhere, which is cheaper and less fragile than sniffing the engine at
-runtime.
+The Node and browser host entries both apply the workaround to cover
+affected Bun and WebKit versions. On versions that already reclaim the
+worker, it adds a small, bounded cost and avoids relying on engine detection.
 
 ## How the workaround reaches a clean exit
 
@@ -98,13 +97,11 @@ the truthful cost of an unresponsive guest). Delivering SIGKILL through the ordi
 (signal-waits, futex, `wait4`, pipe readers), never a channel merely parked at
 `CH_PENDING` on a blocked `read`/`accept` — the wake must scan `CH_STATUS`.
 
-The Node host's `handleTerminate` does **not** do this per-process wake: it
-terminates the process's workers directly. On Node.js (V8) that reclaims an
-`Atomics.wait`-parked worker. Under Bun, which reproduces the defect, a
-process killed through `terminate_process` on the Node host still leaks its
-blocked worker; that is a known gap in the Node host, not covered by this
-workaround today. (The Node host's whole-machine destroy and its normal
-process-exit teardown do wake blocked workers first.)
+The Node host's `handleTerminate` terminates the process's workers directly.
+This reclaims a worker parked in `Atomics.wait` on Node.js (V8). On affected
+Bun versions, including 1.3.3, a process killed through `terminate_process`
+can still leave a blocked worker alive. Whole-machine destroy and normal
+process-exit teardown wake blocked workers before terminating them.
 
 ## Exec retirement
 

@@ -5,6 +5,11 @@ import { gotoMachine, waitForMachineBootInput } from "./support/kandelo-machine"
 import { setInternalsOpen } from "./support/dock";
 import { workspaceButtonPixels } from "./support/sway-workspace-pixels";
 import { typePhysicalText } from "./support/physical-typing";
+import { configureNewComputer, bootStoredComputer } from "./support/computer-library";
+import { runTerminalCommand } from "./support/terminal-command";
+import { waitForSwayFootPrompt } from "./support/sway-foot-prompt";
+import { expectMachineProgramExit, showsAfterExitPrompt } from "./support/machine-program-exit";
+import { attachProcs } from "./support/procs-evidence";
 import { readFileSync } from "node:fs";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { extractZipEntry, parseZipCentralDirectory } from "../../../host/src/vfs/zip";
@@ -224,6 +229,9 @@ async function releasePointer(page: Page) {
 
 /** Read Sway's own IPC result through the shipped kernel-owned VFS view. */
 async function workspaceEvidence(page: Page, file: string, focused: string) {
+  // The desktop as the command was typed into it, before Internals covers
+  // it: a missing file is then attributable to what the terminal showed.
+  await test.info().attach(`${file}-desktop.png`, { body: await canvasLocator(page).screenshot(), contentType: "image/png" });
   await releasePointer(page);
   await openSurface(page, "Internals");
   await page.getByRole("tab", { name: "VFS", exact: true }).click();
@@ -233,12 +241,17 @@ async function workspaceEvidence(page: Page, file: string, focused: string) {
   }).first();
   await row("tmp/").click();
   const preview = page.locator("pre").filter({ hasText: /^\s*\[[\s\S]*\]\s*$/ });
-  await expect.poll(async () => {
-    await page.getByRole("button", { name: "refresh", exact: true }).click();
-    if (await row(file).count() !== 1) return false;
-    await row(file).click();
-    return preview.isVisible();
-  }, { timeout: 60_000, intervals: [500, 1_000] }).toBe(true);
+  try {
+    await expect.poll(async () => {
+      await page.getByRole("button", { name: "refresh", exact: true }).click();
+      if (await row(file).count() !== 1) return false;
+      await row(file).click();
+      return preview.isVisible();
+    }, { timeout: 60_000, intervals: [500, 1_000] }).toBe(true);
+  } catch (error) {
+    await attachProcs(page, `${file}-procs.txt`);
+    throw error;
+  }
   const text = await preview.innerText();
   await test.info().attach(file, { body: text, contentType: "application/json" });
   const workspaces = JSON.parse(text) as { name: string; focused: boolean; visible: boolean }[];
@@ -310,10 +323,23 @@ async function clickOutput({ canvas, ...size }: Output, x: number, y: number) {
 }
 
 /** Exit through Sway's actual confirmation action, then observe its shell. */
-async function exitSway(page: Page, out: Output, marker: string) {
-  await canvasLocator(page).focus();
-  await page.keyboard.press("Alt+m");
-  await page.keyboard.press("q");
+/** Sway exits through swaynag. `exit` says how its status is known: the
+ *  machine's own Sway is the program the machine terminal's login shell
+ *  exec'd, whose status only the boot log reports (ruling C1); a Sway typed
+ *  in the after-exit shell is that shell's child, so `$?` is its status. */
+async function exitSway(page: Page, out: Output,
+  exit: { machineProgram: true } | { shellMarker: string }) {
+  const canvas = canvasLocator(page);
+  await canvas.focus();
+  await expect(canvas).toBeFocused();
+  // Wait for the native bar to show desktop mode before sending its exit key.
+  const bar = await barHeight(out);
+  const bindingMode = () => outputShot(out, 24, out.height - bar, out.width / 2 - 24, bar);
+  const defaultMode = await bindingMode();
+  await page.keyboard.press("Alt+KeyM");
+  await expect.poll(async () => !(await bindingMode()).equals(defaultMode),
+    { timeout: 15_000, message: "Swaybar shows the desktop keyboard mode before Q" }).toBe(true);
+  await page.keyboard.press("KeyQ");
   // swaynag lays out Yes, exit sway about 56–155 pixels from the right edge.
   const top = 120;
   let band: number[] = [];
@@ -330,20 +356,32 @@ async function exitSway(page: Page, out: Output, marker: string) {
     .getByRole("button", { name: "Terminal", exact: true }))
     .toHaveAttribute("aria-current", "true", { timeout: 60_000 });
   await releasePointer(page);
+  if ("machineProgram" in exit) {
+    await expectMachineProgramExit(page, "/usr/bin/sway", 0);
+    await openSurface(page, "Terminal");
+    // Keys typed before the after-exit shell starts reach no process.
+    await expect.poll(async () => showsAfterExitPrompt(await terminalText(page)),
+      { timeout: 60_000, message: "the after-exit shell is at its prompt" }).toBe(true);
+    await page.locator(".kshell-host:visible .xterm").first().click();
+    return;
+  }
   await page.locator(".kshell-host:visible .xterm").first().click();
+  const marker = exit.shellMarker;
   await typePhysicalText(page, `echo ${marker}=$?\n`, { delay: 40 });
   await expect.poll(() => terminalText(page), { timeout: 30_000 }).toMatch(new RegExp(`${marker}=0(?:\\s|$)`));
 }
 
 /**
  * Browser gate for the sway machine: upstream sway on wlroots' GLES2
- * renderer, which reaches the host's WebGL2 bridge through libEGL's GBM
- * platform. The Node gates (host/test/sway-smoke.test.ts) run the pixman
- * renderer, so this spec is the only gate on that path for sway.
+ * renderer, which runs on kandelo-gl on a kgpu display machine (slice 7
+ * Task 3). The Node gates (host/test/sway-smoke.test.ts) run the pixman
+ * renderer, and host/test/kgpu-desktop.test.ts runs GLES2 against the
+ * WebGL 2 double, so this spec is the browser gate on that path.
  *
  * Gates:
- *   1. The machine runs sway, and sway's GL context owns the canvas: the
- *      Modeset chip reports the `webgl2-gl` renderer.
+ *   1. The machine runs sway, and its frames reach the sink canvas through
+ *      the GPU worker's presenter: the Modeset chip reports `kgpu` (J12:
+ *      it reported the kernel worker's `webgl2-gl` before).
  *   2. The native Swaybar paints its clock glyphs and redraws
  *      HH:MM:SS every second, without input.
  *   3. The config's `exec $term` starts foot, whose window fills the
@@ -356,12 +394,19 @@ async function exitSway(page: Page, out: Output, marker: string) {
  *   6. Alt+M then Q starts swaynag, and its "Yes, exit sway" button runs
  *      `swaymsg exit`: sway exits with status 0 to the machine's shell.
  *   7. A sway started next on the pixman renderer reaches the canvas that
- *      the GLES2 session gave up: the vblank pump presents its CPU frames,
- *      so the same native Swaybar clock moves again.
+ *      the GLES2 session gave up: the GPU worker's presenter scans out its
+ *      dumb buffers, so the same native Swaybar clock moves again. It is
+ *      started the supported way, grouped: the after-exit shell is
+ *      ordinary (maintainer ruling 2026-12-02), and an ordinary process
+ *      is refused a dumb buffer on a display machine (slice 7 Task 3,
+ *      Gate 7 ruling), so it asks the page for a `--display=kms`
+ *      terminal, as the dock and the kernel's diagnostic say to.
  */
 test("Kandelo sway tiles foot terminals above its native workspace bar with wlroots' GLES2 renderer", async ({ page }) => {
   test.setTimeout(420_000);
 
+  const startupErrors: string[] = [];
+  page.on("pageerror", error => startupErrors.push(error.stack ?? error.message));
   await gotoMachine(page, "sway");
 
   await openSurface(page, "Internals");
@@ -374,9 +419,10 @@ test("Kandelo sway tiles foot terminals above its native workspace bar with wlro
   await openSurface(page, "Graphics");
   const canvas = canvasLocator(page);
   await expect(canvas).toBeVisible({ timeout: 30_000 });
+  // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
   await expect
     .poll(() => chipText(page), { timeout: 120_000 })
-    .toMatch(/webgl2-gl/i);
+    .toMatch(/\bkgpu\b/i);
   await expect.poll(() => displayOwner(page), { timeout: 120_000 }).toBeGreaterThan(0);
   const glesOwner = await displayOwner(page);
   let out = await output(page);
@@ -404,6 +450,7 @@ test("Kandelo sway tiles foot terminals above its native workspace bar with wlro
       return still;
     }, { timeout: 60_000, intervals: [0] })
     .toBe(true);
+  await waitForSwayFootPrompt(page, canvas, 1);
   await typePhysicalText(page, "echo sway-gles2-ok\n", { delay: 40 });
   await expect
     .poll(async () => (await prompt()).equals(idle), { timeout: 60_000, intervals: [500, 1_000] })
@@ -431,6 +478,7 @@ test("Kandelo sway tiles foot terminals above its native workspace bar with wlro
   await page.keyboard.press("Alt+Enter");
   await expect.poll(async () => isFoot(await meanColor(page, await middle(out))),
     { timeout: 180_000, intervals: [1_000] }).toBe(true);
+  await waitForSwayFootPrompt(page, canvas, 1);
   await typePhysicalText(page, "swaymsg -r -t get_workspaces > /tmp/sway-workspace-two\n", { delay: 40 });
   await workspaceEvidence(page, "sway-workspace-two", "2");
   await page.keyboard.press("Alt+Shift+Q");
@@ -453,13 +501,16 @@ test("Kandelo sway tiles foot terminals above its native workspace bar with wlro
   await page.keyboard.press("Alt+Enter");
   await expect.poll(tiled, { timeout: 180_000, intervals: [2_000] }).toBe(true);
 
-  // Gate 6: real swaynag action, owner release, terminal return and exit0.
-  await exitSway(page, out, "sway-exit");
+  // Gate 6: real swaynag action, owner release, terminal return and exit
+  // status 0 (from the boot log: the machine's Sway, ruling C1).
+  await exitSway(page, out, { machineProgram: true });
 
-  // Gate 7.
+  // Gate 7: a grouped terminal of its own types the command (the Gate 7
+  // ruling); its shell waits for Sway, so `$?` there is Sway's status.
   await typePhysicalText(page,
-    "WLR_RENDERER=pixman LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp XDG_CONFIG_HOME=/usr/share/kandelo"
-      + " FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/sway -c /usr/share/kandelo/sway/config\n",
+    "kandelo-page-terminal --display=kms 'WLR_RENDERER=pixman LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp"
+      + " XDG_CONFIG_HOME=/usr/share/kandelo FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf"
+      + " /usr/bin/sway -c /usr/share/kandelo/sway/config'\n",
     { delay: 20 },
   );
   await openSurface(page, "Graphics");
@@ -468,7 +519,11 @@ test("Kandelo sway tiles foot terminals above its native workspace bar with wlro
   // CPU frames reached the scanout presenter; then measure its moving clock.
   await expect.poll(() => displayOwner(page), { timeout: 180_000 }).toBeGreaterThan(0);
   expect(await displayOwner(page)).not.toBe(glesOwner);
-  await expect.poll(() => chipText(page), { timeout: 180_000 }).toMatch(/·\s*webgl2\s*$/i);
+  // J12 (slice 7 Task 3): on a kgpu display machine the pixman session's
+  // dumb buffers are CPU scanout records the GPU worker's presenter shows,
+  // so the label stays kgpu, where the kernel worker's webgl2 scanout
+  // presenter took over before.
+  await expect.poll(() => chipText(page), { timeout: 180_000 }).toMatch(/\bkgpu\b/i);
   out = await output(page);
   await expect
     .poll(async () => isFoot(await meanColor(page, await middle(out))), { timeout: 180_000, intervals: [2_000] })
@@ -477,37 +532,52 @@ test("Kandelo sway tiles foot terminals above its native workspace bar with wlro
   await nativeBarProcess(page);
   // This second foreground compositor must retire too; context closure is
   // not a substitute for its real exit or the display's authority release.
-  await exitSway(page, out, "sway-pixman-exit");
+  await exitSway(page, out, { shellMarker: "sway-pixman-exit" });
   await openSurface(page, "Internals");
   await page.getByRole("tab", { name: "Procs", exact: true }).click();
-  await expect(page.locator(".ktable tbody tr > td:last-child").filter({
-    hasText: /^(?:\/\S*\/)?(?:sway|swaybar|swaynag|swaybg|foot)(?:\s|$)/,
-  })).toHaveCount(0, { timeout: 90_000 });
+  await expect.poll(async () => {
+    const rows = await page.locator(".ktable tbody tr").evaluateAll(elements => elements.flatMap(row => {
+      const cells = row.querySelectorAll("td");
+      return cells.length === 5 ? [{
+        pid: Number(cells[0].textContent?.match(/\d+/)?.[0]),
+        command: cells[4].textContent ?? "",
+      }] : [];
+    }));
+    // The process owner briefly renders Loading; only an initialized
+    // snapshot can prove every graphical process actually retired.
+    return { initialized: rows.some(row => row.pid === 1),
+      graphical: rows.filter(row => /^(?:\/\S*\/)?(?:sway|swaybar|swaynag|swaybg|foot)(?:\s|$)/.test(row.command)).length };
+  }, { timeout: 90_000 }).toEqual({ initialized: true, graphical: 0 });
   expect(await displayOwner(page)).toBe(0);
+  expect(startupErrors).toEqual([]);
 });
 
 
-/** Activity launch uses its own login/PTY; it must exercise the same real keys. */
-test("Sway Activity from shell opens another tiled Foot with Alt+Enter and exits cleanly", async ({ page }, testInfo) => {
+/** The gallery changes machines; the ordinary shell keeps its own filesystem. */
+test("Sway gallery launch preserves the shell, tiles another Foot and exits cleanly", async ({ page }, testInfo) => {
   test.setTimeout(420_000);
   await gotoMachine(page, "shell");
   await waitForMachineBootInput(page);
   await expect.poll(() => terminalText(page), { timeout: 120_000 })
     .toMatch(/maker@[^\r\n]*[$]\s*$/);
-  const computerUrl = page.url();
-  await page.getByRole("button", { name: "Activities", exact: true }).click();
-  const activities = page.getByRole("region", { name: "Installed activities" });
-  await activities.getByRole("button", { name: "Apps & Tools", exact: true }).click();
-  const sway = activities.locator('[data-image-activity="sway"]');
-  await expect(sway).toBeVisible({ timeout: 60_000 });
-  await expect(sway.getByRole("button", { name: "Start", exact: true })).toBeEnabled();
-  await sway.getByRole("button", { name: "Start", exact: true }).click();
-  await expect(activities).not.toBeVisible({ timeout: 180_000 });
-  expect(page.url(), "launch the Activity on this shell computer").toBe(computerUrl);
+  const shellId = new URL(page.url()).searchParams.get("computer");
+  expect(shellId).not.toBeNull();
+  await runTerminalCommand(page,
+    "printf 'ordinary-shell-proof\\n' > /home/projects/desktop-gallery-proof && sync && echo DESKTOP_GALLERY_WRITTEN", "DESKTOP_GALLERY_WRITTEN");
+  await configureNewComputer(page, "sway");
+  await expect(page.getByRole("radio", { name: "Temporary", exact: true })).toBeChecked();
+  await page.getByRole("button", { name: "Create and boot", exact: true }).click();
+  await expect(page.locator(".kmprogress-overlay")).toBeVisible({ timeout: 30_000 });
+  await waitForMachineBootInput(page);
+  const desktopId = new URL(page.url()).searchParams.get("computer");
+  expect(desktopId, "desktop uses the normal computer store").toMatch(/^[0-9a-f-]{36}$/);
+  expect(desktopId).not.toBe(shellId);
+  await expect(page.getByRole("button", { name: "Library", exact: true })).toBeEnabled();
 
   await openSurface(page, "Graphics");
   await expect(canvasLocator(page)).toBeVisible({ timeout: 30_000 });
-  await expect.poll(() => chipText(page), { timeout: 120_000 }).toMatch(/webgl2-gl/i);
+  // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
+  await expect.poll(() => chipText(page), { timeout: 120_000 }).toMatch(/\bkgpu\b/i);
   await expect.poll(() => displayOwner(page), { timeout: 120_000 }).toBeGreaterThan(0);
   const compositorOwner = await displayOwner(page);
   const out = await output(page);
@@ -556,14 +626,26 @@ test("Sway Activity from shell opens another tiled Foot with Alt+Enter and exits
   await testInfo.attach("activity-two-foot-tiles.png", { body: await canvasLocator(page).screenshot(), contentType: "image/png" });
 
   // The shared helper presses Alt+M/Q, clicks real swaynag confirmation,
-  // then requires owner0, automatic terminal handback and parent exit status0.
-  await exitSway(page, out, "sway-activity-exit");
+  // then requires owner0, automatic terminal handback and exit status 0
+  // from the boot log (ruling C1).
+  await exitSway(page, out, { machineProgram: true });
   await openSurface(page, "Internals");
   await page.getByRole("tab", { name: "Procs", exact: true }).click();
   await expect(page.locator(".ktable tbody tr > td:last-child").filter({
     hasText: /^(?:\/\S*\/)?(?:sway|swaybar|swaynag|swaybg|foot)(?:\s|$)/,
   })).toHaveCount(0, { timeout: 90_000 });
   expect(await displayOwner(page)).toBe(0);
+  await page.getByRole("button", { name: "Library", exact: true }).click();
+  await bootStoredComputer(page, shellId!);
+  // The old computer can still say Running while the asynchronous switch
+  // starts. Do not send this command to its soon-to-be-retired terminal.
+  await expect.poll(() => new URL(page.url()).searchParams.get("computer"),
+    { timeout: 240_000 }).toBe(shellId);
+  await waitForMachineBootInput(page);
+  await expect.poll(() => terminalText(page), { timeout: 120_000 })
+    .toMatch(/maker@[^\r\n]*[$]\s*$/);
+  await runTerminalCommand(page,
+    "test \"$(cat /home/projects/desktop-gallery-proof)\" = ordinary-shell-proof && echo DESKTOP_GALLERY_RESTORED", "DESKTOP_GALLERY_RESTORED");
 });
 
 for (const deviceScaleFactor of [1, 2]) {
@@ -616,7 +698,7 @@ for (const deviceScaleFactor of [1, 2]) {
       test.setTimeout(300_000);
       // These are the normal resolver-owned archive bytes mounted by the
       // shell image at /usr/share/kandelo, not a test-only substitute config.
-      const zip = new Uint8Array(readFileSync(resolveBinary("programs/wayland-demo/kandelo-desktop-data.zip")));
+      const zip = new Uint8Array(readFileSync(resolveBinary("programs/desktop-data/desktop-data.zip")));
       const entries = parseZipCentralDirectory(zip);
       const member = (path: string) => {
         const entry = entries.find(entry => entry.fileName === path);
@@ -670,7 +752,8 @@ for (const deviceScaleFactor of [1, 2]) {
         expect(Math.abs(pixels.width - pixels.cssWidth * deviceScaleFactor)).toBeLessThanOrEqual(1);
         expect(Math.abs(pixels.height - pixels.cssHeight * deviceScaleFactor)).toBeLessThanOrEqual(1);
       }
-      await expect.poll(() => chipText(page), { timeout: 180_000 }).toMatch(/webgl2-gl/i);
+      // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.
+      await expect.poll(() => chipText(page), { timeout: 180_000 }).toMatch(/\bkgpu\b/i);
       const out = await output(page);
       await expect.poll(async () => isFoot(await meanColor(page, await middle(out))),
         { timeout: 180_000, intervals: [1_000] }).toBe(true);
@@ -696,10 +779,18 @@ for (const deviceScaleFactor of [1, 2]) {
       await expect.poll(() => displayOwner(page), { timeout: 60_000 }).toBe(0);
       await expect(page.getByLabel("Computer views").getByRole("button", { name: "Terminal", exact: true }))
         .toHaveAttribute("aria-current", "true", { timeout: 60_000 });
-      await page.locator(".xterm").first().click();
-      await typePhysicalText(page, "echo HIDPI_EXIT=$?; cat /tmp/sway-hidpi-click; "
+      // Ruling C1 (slice 7): the after-exit shell is a new process, not
+      // Sway's parent. Its `$?` (HIDPI_EXIT=$? before) is not Sway's
+      // status, and keys typed before it starts are lost, which dropped the
+      // start of this command in one Firefox run. Read Sway's status from
+      // the boot log and type only at the new shell's prompt.
+      await expectMachineProgramExit(page, "/usr/bin/sway", 0);
+      await openSurface(page, "Terminal");
+      await expect.poll(async () => showsAfterExitPrompt(await terminalText(page)),
+        { timeout: 60_000, message: "the after-exit shell is at its prompt" }).toBe(true);
+      await page.locator(".kshell-host:visible .xterm").first().click();
+      await typePhysicalText(page, "cat /tmp/sway-hidpi-click; "
         + `while IFS= read -r line; do case "$line" in *'"scale"'*) echo HIDPI_SCALE:$line;; esac; done < /tmp/sway-hidpi-outputs\n`, { delay: 20 });
-      await expect.poll(() => terminalText(page), { timeout: 30_000 }).toContain("HIDPI_EXIT=0");
       await expect.poll(() => terminalText(page), { timeout: 30_000 }).toContain(`HIDPI_CLICK_${deviceScaleFactor}`);
       await expect.poll(() => terminalText(page), { timeout: 30_000 })
         .toMatch(new RegExp(`HIDPI_SCALE:.*"scale":\\s*${deviceScaleFactor}(?:\\.0)?(?:,|\\s|$)`));

@@ -5,7 +5,7 @@ large guest software on both Node.js and browser hosts where possible.
 
 Status date: 2026-06-16.
 
-The PHP package was updated to **8.5.12** on 2026-10-21. The dated PHP
+The PHP package was updated to **8.5.13** on 2026-12-02. The dated PHP
 results and inventory totals below remain historical **8.3.15** evidence.
 
 > **PHP evidence provenance:** the PHP counts in this document were imported
@@ -159,6 +159,27 @@ artifact catalog, and this ABI 19 scratch did not contain the unrelated
 `less.wasm` artifact. Browser PHPT results are therefore not claimed here; the
 dedicated real-Chromium ZIP test above is the browser runtime evidence for this
 package change.
+
+## 2026-12-02 PHP GD Package Validation
+
+The PHP package now publishes `gd.so` as an opt-in shared extension built from
+PHP's bundled libgd, with PNG support from the resolver-built libpng 1.6.43
+package and JPEG support from the new libjpeg-turbo 3.2.1 package. The package
+targets wasm32. WebP, AVIF, and FreeType are not enabled. This update does not
+revise the historical full-run counts above.
+
+Focused validation ran on a partial shell image (`./run.sh partial shell php`)
+on the Node host only:
+
+- The four `gd.so` tests of the Node/Vitest PHP package suite passed: the PNG
+  and JPEG support flags, a PNG round trip, a JPEG round trip, and a corrupt
+  JPEG that returns `false` without a trap.
+- `gd.so` has 216 imports. The four libc functions that `php.wasm` did not
+  already export (`atof`, `frexp`, `rewind`, `tmpfile`) are now kept in the
+  executable.
+
+No browser run and no upstream `ext/gd` PHPT run loaded `gd.so`. Browser results
+are therefore not claimed here.
 
 ## 2026-06-14 PHP PHPT Node Chunked Full Run
 
@@ -387,7 +408,7 @@ PHP binary built by `packages/registry/php/build-php.sh` (PHP 8.3.15). The
 node host mounts the source tree at `/php-src`, mounts the PHP binary
 directory at `/kandelo-bin`, and runs tests from `/php-src` to match upstream
 `run-tests.php` working-directory semantics. The browser host uses the
-`php-test` Vite page and `apps/browser-demos/public/php-test.vfs.zst`. The
+`php-test` Vite page and `apps/browser-demos/public/php-test.kandelo-disk`. The
 harness fingerprints the inputs and rebuilds a stale image automatically;
 `--rebuild-vfs` forces a rebuild when diagnosing the builder itself.
 
@@ -457,7 +478,7 @@ scripts/run-php-upstream-tests.sh \
 ```
 
 The browser VFS builder layers PHP and the PHPT source tree onto the canonical
-`rootfs.vfs.zst`, so shell and utility coverage comes from the same packaged rootfs
+`rootfs.kandelo-disk`, so shell and utility coverage comes from the same packaged rootfs
 used by other Kandelo hosts. Set `ROOTFS_VFS` or `PHP_WASM` only when testing an
 explicit alternate artifact. The browser page rewrites the rootfs's relative
 lazy executable URLs to Vite-managed assets before the legacy shared-filesystem
@@ -698,7 +719,7 @@ completion:
   and `packages/registry/sqlite/build-testfixture.sh` both used
   `-DSQLITE_OMIT_WAL`.
 - The no-WAL flag has been removed from both builds. `sqlite3.wasm`,
-  `testfixture.wasm`, and `apps/browser-demos/public/sqlite-test.vfs.zst`
+  `testfixture.wasm`, and `apps/browser-demos/public/sqlite-test.kandelo-disk`
   were rebuilt with WAL enabled.
 - Targeted validation through the official runner:
   `test-runs/sqlite-official-node-full/20260601-213948/` ran

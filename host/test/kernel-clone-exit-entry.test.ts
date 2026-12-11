@@ -56,6 +56,7 @@ afterEach(() => {
 interface TestChannel {
   readonly pid: number;
   readonly memory: WebAssembly.Memory;
+  source: WebAssembly.Memory;
   readonly channelOffset: number;
   i32View: Int32Array;
   consecutiveSyscalls: number;
@@ -88,6 +89,7 @@ function makeHarness(
     shared: true,
   });
   const channel: TestChannel = {
+    source: processMemory,
     pid: 41,
     memory: processMemory,
     channelOffset: 0,
@@ -150,7 +152,7 @@ function makeHarness(
     pendingSelectRetries: new Map(),
     processes: new Map([[channel.pid, {
       pid: channel.pid,
-      memory: channel.memory,
+      memory: channel.memory, source: channel.source,
       execGeneration: 0n,
       channels: [channel],
       ptrWidth: pointerWidth,
@@ -158,7 +160,6 @@ function makeHarness(
     }]]),
     relistenBatchSize: 64,
     relistenCount: 0,
-    syscallRing: new Map(),
     syscallTraceCap: 64,
     syscallTraceEnabled: false,
     syscallTraceRing: [],
@@ -223,7 +224,7 @@ async function flushLifecycleContinuations(): Promise<void> {
 }
 
 describe("clone and exit entry authority", () => {
-  it.each([false, true])("rejects an obsolete clone completion after retirement (reject=%s)", async rejectLaunch => {
+  it.each([false, true])("rolls back an unattached clone without publishing into its retired request (reject=%s)", async rejectLaunch => {
     let resolveLaunch!: () => void;
     let rejectLaunchPromise!: (error: Error) => void;
     const launch = new Promise<void>((resolve, reject) => {
@@ -567,6 +568,30 @@ describe("clone and exit entry authority", () => {
       "queued canvas dimensions",
       "queued evdev record",
     ]);
+  });
+
+  it("drains Rust wakeups after the whole evdev frame is queued", () => {
+    const order: string[] = [];
+    const inputEvent = vi.fn((_device: number, eventType: number) => {
+      order.push(`event ${eventType}`);
+      return 0;
+    });
+    const drainWakeups = vi.fn(() => {
+      order.push("wake drain");
+      return 0;
+    });
+    const { worker } = makeHarness(4, {}, {
+      kernel_input_event: inputEvent,
+      kernel_drain_wakeup_events: drainWakeups,
+    });
+
+    worker.injectInputEventBatch([
+      { device: 0, ev_type: 1, code: 30, value: 1 },
+      { device: 0, ev_type: 0, code: 0, value: 0 },
+    ]);
+
+    expect(order).toEqual(["event 1", "event 0", "wake drain"]);
+    expect(inputEvent.mock.calls).toEqual([[0, 1, 30, 1], [0, 0, 0, 0]]);
   });
 
   it("keeps host exit state private when Rust cannot prove the committed status", async () => {

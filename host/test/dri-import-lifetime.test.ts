@@ -1,7 +1,14 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { NodeKernelHost } from "../src/node-kernel-host";
+import { groupedFixture, KGPU_DISPLAY_GROUP_PAGES } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
+
+// Every machine is a kgpu display machine, and there a dumb buffer belongs
+// to a memory-group process (`refuse_ordinary_dumb`). Each case runs its
+// fixture grouped, as a KMS launch is.
+const displayMachine = { experimentalMemoryGroup: { maximumPages: KGPU_DISPLAY_GROUP_PAGES } };
+const grouped = (path: string) => Uint8Array.from(groupedFixture(new Uint8Array(readFileSync(path)))).buffer;
 
 let fixture: ReturnType<typeof compileSdkFixture>;
 let gemFixture: ReturnType<typeof compileSdkFixture>;
@@ -41,6 +48,7 @@ it.each(["unmapped-owner", "mapped-owner", "terminate-owner", "trap-owner"])(
     let resolveAllocator!: (pid: number) => void;
     const allocatorReaped = new Promise<number>(resolve => { resolveAllocator = resolve; });
     const host = new NodeKernelHost({
+      ...displayMachine,
       onStdout: (_pid, data) => {
         stdout += new TextDecoder().decode(data);
         const match = stdout.match(/allocator-reaped=(\d+)/);
@@ -53,9 +61,9 @@ it.each(["unmapped-owner", "mapped-owner", "terminate-owner", "trap-owner"])(
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await host.init();
-      const exit = host.spawn(Uint8Array.from(readFileSync(fixture.programPath)).buffer,
+      const exit = host.spawn(grouped(fixture.programPath),
         ["kms-import-lifetime", mode], {
-          uid: 1000, gid: 1000,
+          uid: 1000, gid: 1000, executionBackend: "memory-group",
           onStarted: pid => { rootPid = pid; },
         });
       if (mode === "terminate-owner") {
@@ -88,13 +96,14 @@ it.each(["unmapped-owner", "mapped-owner", "terminate-owner", "trap-owner"])(
 it.each(["namespace", "prime"])("preserves the guest DRM file contract (%s)", async mode => {
   const diagnostics: unknown[] = [];
   const host = new NodeKernelHost({
+    ...displayMachine,
     onHostDiagnostic: diagnostic => diagnostics.push(diagnostic),
   });
   try {
     await host.init();
-    const code = await host.spawn(Uint8Array.from(readFileSync(gemFixture.programPath)).buffer,
+    const code = await host.spawn(grouped(gemFixture.programPath),
       ["dri-gem-namespace", mode], {
-        uid: 1000, gid: 1000,
+        uid: 1000, gid: 1000, executionBackend: "memory-group",
         ownedJob: { id: "gem-namespace", timeoutMs: 15_000 },
       });
     let output = await ownedOutput(host, "gem-namespace");
@@ -119,6 +128,7 @@ it.each(["master", "cursor"])("retains the inherited KMS file after opener Worke
   let resolveChildExit!: (status: number | undefined) => void;
   const childExit = new Promise<number | undefined>(resolve => { resolveChildExit = resolve; });
   const host = new NodeKernelHost({
+    ...displayMachine,
     onHostDiagnostic: diagnostic => diagnostics.push(diagnostic),
     onProcessEvent: event => {
       if (event.kind === "exit" && event.pid === childPid) resolveChildExit(event.exitStatus);
@@ -134,9 +144,9 @@ it.each(["master", "cursor"])("retains the inherited KMS file after opener Worke
   };
   try {
     await host.init();
-    const openerExit = await host.spawn(Uint8Array.from(readFileSync(inheritedFixture.programPath)).buffer,
+    const openerExit = await host.spawn(grouped(inheritedFixture.programPath),
       ["dri-kms-inheritance", mode], {
-        uid: 1000, gid: 1000,
+        uid: 1000, gid: 1000, executionBackend: "memory-group",
         ownedJob: { id: "kms-inherited-file", timeoutMs: 15_000 },
         onStarted: pid => { openerPid = pid; },
       });

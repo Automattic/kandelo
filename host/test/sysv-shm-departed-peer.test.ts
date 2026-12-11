@@ -28,4 +28,17 @@ describe("SysV SHM after a departed peer", () => {
     expect(result.exitCode).toBe(0);
     expect(result.stderr).toBe("");
   }, 30_000);
+
+  it("keeps SysV bytes attached to the surviving ranges after VM edits", async () => {
+    const programPath = join(__dirname, "../../examples/sysv_shm_departed_peer_test.wasm");
+    const result = await runCentralizedProgram({
+      programPath,
+      argv: [programPath, "vm-edits"],
+      timeout: 20_000,
+      useDefaultRootfs: false,
+    });
+
+    expect(result.exitCode, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain("sysv-vm-edits: PASS");
+  }, 30_000);
 });

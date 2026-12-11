@@ -47,6 +47,10 @@ const C_TEST_FIXTURES = [
   },
   {src:join(fixturesDir,"tcp-state-observation.c"),out:join(fixturesDir,"tcp-state-observation.wasm")},
   {
+    src: join(fixturesDir, "host-tcp-service-client.c"),
+    out: join(fixturesDir, "host-tcp-service-client.wasm"),
+  },
+  {
     src: join(fixturesDir, "udp-state-observation.c"),
     out: join(fixturesDir, "udp-state-observation.wasm"),
     // The probe forks to check that a connected UDP source survives fork.
@@ -156,16 +160,24 @@ const TEST_PROGRAMS = [
   "mqueue_test.c",
   "epoll_semantics_test.c",
   "mmap_file_test.c",
+  "mremap_madvise_test.c",
   "clock_getcpuclockid_test.c",
+  "setpgid_group_test.c",
+  "cpu_time_test.c",
   "syscall_cp_offset_test.c",
   "select_signal_test.c",
   "dsp_signal_test.c",
   "lseek_invalid_test.c",
+  "stdio_read_buffer_test.c",
   "int128_division_test.c",
+  "compiler_builtins_test.c",
   "environment_lifecycle_test.c",
   "chown_sentinel_test.c",
   "random_read_test.c",
   "fstatat_empty_path_test.c",
+  "at_empty_path_test.c",
+  "fchmodat_gnulib_probe_test.c",
+  "posix_edge_errnos_test.c",
   "pthread_channel_reuse_test.c",
   "wait_lifecycle_test.c",
   "orphan_reparent_test.c",
@@ -219,17 +231,23 @@ const TEST_PROGRAMS = [
   "thread-exit-group.c",
   "fifo_lifecycle_test.c",
   "kernel_allocator_churn_test.c",
+  "psync_semantics_test.c",
 ];
 
 /** Memory64 counterparts needed to prove pointer-width-neutral syscall input. */
 const WASM64_TEST_PROGRAMS = [...new Set([
   "lseek_invalid_test.c",
+  "cpu_time_test.c",
+  "stdio_read_buffer_test.c",
   "int128_division_test.c",
+  "compiler_builtins_test.c",
   ...readBrowserMemory64FixtureSources().map(source => basename(source)),
 ])];
 
 const FORK_INSTRUMENTED_PROGRAMS = new Set([
   "channel_request_validation_test.c",
+  "setpgid_group_test.c",
+  "cpu_time_test.c",
   "shm_mapping_fence_test.c",
   "epoll_semantics_test.c",
   "sysv_shm_departed_peer_test.c",
@@ -251,6 +269,8 @@ const FORK_INSTRUMENTED_PROGRAMS = new Set([
   "unix_dgram_cross_process_test.c",
   // Forks a client so the daemon half is a different process.
   "syslog_client_test.c",
+  // Runs every case in a forked child, and most cases fork a peer.
+  "psync_semantics_test.c",
 ]);
 
 /** WAT fixtures used by host runtime tests. */

@@ -13,5 +13,5 @@ kandelo_package_prepare_build_roots "$HERE" wasm32
 source "$REPO_ROOT/scripts/install-package-man-pages.sh"
 OWNER="${WASM_POSIX_DEP_SUDO_LITE_DIR:?sudo-lite dependency dir required}"
 
-kandelo_man_pages_own_commands sudo-lite-docs sudo-lite 0.1.0 \
+kandelo_man_pages_own_commands --native sudo-lite-docs sudo-lite 0.1.0 \
     sudo-lite.8="$OWNER/sudo-lite.wasm"

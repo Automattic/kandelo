@@ -1,7 +1,21 @@
+import { startLinuxService, type LinuxService } from "./linux/broker";
+import type { LinuxOptions } from "./linux/engine";
+import { browserLinuxEngine } from "./linux/browser-engine";
+import { startLinuxWorkerService } from "./linux/worker-service";
+import linuxWorkerUrl from "./linux/browser-worker.ts?worker&url";
+import { validateMemoryGroupUsage, type MemoryGroupUsage } from './memory-group-usage';
+import type { TrustedMemoryGroupOptions } from './grouped-session-runtime';
 import { deliverProcessGenerationEvent, type ProcessGenerationEvent } from "./process-generation-observation";
 export type { ProcessGenerationEvent } from "./process-generation-observation";
 import { ExchangeController, exchangeByteLimit } from "./exchange-controller";
 import type { PcmTransportSnapshot } from "./audio/pcm-transport";
+import {
+  HostTcpServiceEndpoint,
+  parseHostTcpServiceAddress,
+  validHostTcpServicePort,
+  type HostTcpConnection,
+  type HostTcpService,
+} from "./networking/host-tcp-service";
 import type { RemoteSegmentInit, RemoteSegmentPeer } from "./networking/remote-segment-port";
 import type { RemoteSessionSnapshot } from "./networking/remote-segment-runtime";
 import { assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES, vfsPathIsWithin } from "./vfs/vfs";
@@ -23,6 +37,8 @@ import { createOwnedJobLifetime } from "./owned-job-lifetime";
 
 import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
 import type { WasmModuleCacheStats } from "./wasm-module-cache";
+import type { GpuDeviceState, KgpuHostStatus } from "./kgpu/kgpu-host";
+import type { KmsDisplayGrid, KmsDisplayReportResult } from "./kernel";
 import { FramebufferRegistry } from "./framebuffer/registry";
 import { createDestroyProgressFanout } from "./destroy-progress-fanout";
 import type { StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
@@ -31,6 +47,7 @@ import type {
   HostDiagnostic,
   MainToKernelMessage,
   KernelToMainMessage,
+  ReadyMessage,
   VfsFileSnapshot,
   DestroyProgressEvent,
 } from "./browser-kernel-protocol";
@@ -39,7 +56,7 @@ import {
   type BrowserCorsProxyConfig,
   validateBrowserCorsProxyConfig,
 } from "./networking/browser-cors-proxy";
-import type { InputEvent, InputSource } from "./input/input-source";
+import type { InputEvent, InputSource, MouseInputPacket } from "./input/input-source";
 import { batchBySynReport } from "./input/input-batch";
 
 export type { HttpRequest, HttpResponse };
@@ -100,6 +117,32 @@ const defaultPcmWorkletUrl = new URL(
 );
 
 export interface BrowserKernelOptions {
+  /** Experimental opt-in for compatible trusted memory-group artifacts only. */
+  experimentalMemoryGroup?: TrustedMemoryGroupOptions;
+  /**
+   * Where the deployment serves `kandelo_gpu_executor32.wasm`, the kgpu GPU
+   * worker's executor. Without it the machine has no renderer and kgpu
+   * context creation answers ENODEV.
+   */
+  gpuExecutorUrl?: string;
+  /**
+   * Browser specs only: hooks the kgpu GPU worker runs
+   * (`GpuWorkerInit.testHooks`), such as losing its WebGL context after a
+   * number of records, in every worker with `everyWorker`, or capturing
+   * what the executor consumes for a regression replay to the
+   * BroadcastChannel `capture` names (`kgpu/replay-capture.ts`). Not for
+   * embedders.
+   */
+  gpuTestHooks?: { loseContextAfter?: number; everyWorker?: boolean; capture?: string };
+  /**
+   * Every machine is a kgpu display machine (the Rust GPU switch): KMS
+   * presents through the GPU worker's presenter, whose frames go to this
+   * port's display sink (`attachKgpuDisplaySink`). Without
+   * `gpuExecutorUrl` the machine has no GPU worker: its device goes down
+   * at the first kick, KMS flips still complete on the kernel worker's
+   * timer vblanks, and GL answers ENODEV.
+   */
+  displayPort?: MessagePort;
   /**
    * Kandelo exchange: whether the platform may start the image's agent
    * (`/usr/libexec/kandelo/exchange-agent`) when a batch needs a consumer.
@@ -108,6 +151,8 @@ export interface BrowserKernelOptions {
    * shared URL, or image file.
    */
   exchange?: { activation?: "on-demand" | "off" };
+  /** Enable the guest-local linux-run service. No Linux instance starts until use. */
+  linux?: boolean | LinuxOptions;
   /** Worker-owned remote UDP segment; a joiner transfers its native peer port. */
   remoteNetwork?: RemoteSegmentInit;
   /** Maximum concurrent workers (default: 4) */
@@ -170,6 +215,14 @@ export interface BrowserKernelOptions {
   onProcessStderr?: (pid: number, data: Uint8Array) => void;
   /** Called for host-runtime diagnostics that are not guest stderr. */
   onHostDiagnostic?: (diagnostic: HostDiagnostic) => void;
+  /**
+   * The kgpu device's state after a reset (Rust GPU slice 6 ruling H9):
+   * `restarting` with the delay the kernel chose, `down` when the kernel's
+   * restart limit keeps it down until `restartGpu()`, and `up` once a
+   * restarted GPU worker serves. The kernel decides; this only reports.
+   * Mirrors `NodeKernelHostOptions.onGpuDeviceState`.
+   */
+  onGpuDeviceState?: (state: GpuDeviceState) => void;
   /** Called when a process requests a TCP listener (for service worker bridging) */
   onListenTcp?: (pid: number, fd: number, port: number) => void;
   /** Called when the service-worker HTTP bridge gains or completes preview requests. */
@@ -200,12 +253,6 @@ export interface BrowserKernelOptions {
   kernelOwnedFs?: boolean;
   /** Debug: log every syscall to the kernel-worker console. Noisy. */
   enableSyscallLog?: boolean;
-  /** Test-only GL native-divergence audit; see KernelConfig.glAudit. When
-   *  absent, a test page may supply it through the dev server's test hook
-   *  `globalThis.__KANDELO_TEST_GL_AUDIT__` (apps/browser-demos vite.config.ts,
-   *  KANDELO_BROWSER_TEST_GL_AUDIT), which also receives every "gl-audit"
-   *  diagnostic. */
-  glAudit?: "record" | "fatal";
   /** Debug: only log syscalls for processes of the given pointer width
    *  (4=wasm32, 8=wasm64). Use 8 to focus on a single wasm64 process in a
    *  mixed-arch demo. */
@@ -228,12 +275,14 @@ export interface BrowserKernelBootOptions {
   experimentalResizablePersistenceName?: string;
   persistentComputerName?: string;
   persistenceComputerLease?: BrowserPersistenceComputerLease;
+  kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   /** Kernel wasm bytes; if omitted, fetched from the bundled URL. */
   kernelWasm?: ArrayBuffer;
   /**
    * Pre-built VFS image bytes from `KandeloImageFs.saveImage()`, OR
-   * the literal `"default"` to fetch the canonical `host/wasm/rootfs.vfs.zst`
+   * the literal `"default"` to fetch the canonical `host/wasm/rootfs.kandelo-disk`
    * shipped with the worker entry. The worker takes ownership; the main
    * thread no longer has FS access.
    */
@@ -283,6 +332,8 @@ export interface BrowserKernelOwnedImageInitOptions {
   experimentalResizablePersistenceName?: string;
   persistentComputerName?: string;
   persistenceComputerLease?: BrowserPersistenceComputerLease;
+  kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+  journalEnabled?: boolean;
   requireExistingRootfsPersistence?: boolean;
   kernelWasm?: ArrayBuffer;
   /**
@@ -302,6 +353,8 @@ export interface BrowserKernelOpfsImageInitOptions extends Omit<
   "vfsImage"
 > {
   vfsImageFile: FileSystemFileHandle;
+  /** Identity of an explicitly selected disposable KIFS v3 volume at vfsImageFile. */
+  experimentalKifsV3Identity?: string;
   integrity?: OpfsImageIntegrity;
   persistentImageBinding?: PersistentImageReadBinding;
   lazyUrlMap?: Readonly<Record<string, string>>;
@@ -346,7 +399,7 @@ async function fetchDefaultRootfsVfsImage(): Promise<ArrayBuffer> {
 }
 
 /**
- * Decode a zstd-compressed VFS image (`rootfs.vfs.zst`, `*.vfs.zst`) into one
+ * Decode a zstd-compressed VFS image (`rootfs.kandelo-disk`, `*.kandelo-disk`) into one
  * whole ordinary ArrayBuffer view; return any other image unchanged.
  *
  * The kernel's image reader takes decoded bytes — zstd is a host-side
@@ -368,17 +421,6 @@ function decodeVfsImage(image: Uint8Array): Uint8Array {
   return whole;
 }
 
-/** Test-only hook a development server may install in a test page (see
- * apps/browser-demos vite.config.ts, KANDELO_BROWSER_TEST_GL_AUDIT). It lets
- * an unmodified demo page boot its machine with the GL native-divergence
- * audit (webgl/native-audit.ts) and collect its records. Production pages
- * never define it. */
-type GlAuditTestHook = { mode?: unknown; report?: (record: string) => void };
-function glAuditTestHook(): GlAuditTestHook | undefined {
-  const hook = (globalThis as { __KANDELO_TEST_GL_AUDIT__?: GlAuditTestHook }).__KANDELO_TEST_GL_AUDIT__;
-  return hook && typeof hook === "object" ? hook : undefined;
-}
-
 export class BrowserKernel {
   private kernelWorkerHandle!: Worker;
   private workerStarted = false;
@@ -393,6 +435,9 @@ export class BrowserKernel {
   private releasePersistentJournalLease: BrowserPersistenceJournalLease | null = null;
   private releasePersistentComputerLease: (() => Promise<void>) | null = null;
   private initialized = false;
+  private linuxService?: Promise<LinuxService>;
+  private rootfsFormatVersion: number | undefined;
+  private rootfsJournalEnabled = false;
   private maxPages: number;
   private readonly memoryProfile: RuntimeMemoryProfile;
   /** Set when a caller asked for more per-process pages than the budget allows. */
@@ -456,6 +501,10 @@ export class BrowserKernel {
   private audioActivityListeners = new Set<(active: boolean) => void>();
 
   constructor(options: BrowserKernelOptions = {}) {
+    if (options.displayPort !== undefined && typeof MessagePort === "function"
+        && !(options.displayPort instanceof MessagePort)) {
+      throw new Error("displayPort must be a MessagePort");
+    }
     // Resolve the reservation budget before anything sizes an address space.
     // On WebKit a declared ceiling is charged whether or not it is used, so
     // this is a real allocation decision, not presentation.
@@ -499,13 +548,6 @@ export class BrowserKernel {
     // included (the in-kernel tmpfs serves `/dev/shm`). The main thread holds
     // no filesystem buffer at all, so nothing accumulates on it across image
     // switches.
-  }
-
-  /** The explicit option wins; otherwise a test page's hook may select it. */
-  private glAuditMode(): "record" | "fatal" | undefined {
-    if (this.options.glAudit !== undefined) return this.options.glAudit;
-    const mode = glAuditTestHook()?.mode;
-    return mode === "record" || mode === "fatal" ? mode : undefined;
   }
 
   /**
@@ -587,6 +629,8 @@ export class BrowserKernel {
     experimentalResizablePersistenceName?: string;
     persistentComputerName?: string;
     persistenceComputerLease?: BrowserPersistenceComputerLease;
+    kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+    journalEnabled?: boolean;
     requireExistingRootfsPersistence?: boolean;
     kernelWasm?: ArrayBuffer;
     vfsImage: Uint8Array | "default";
@@ -619,6 +663,8 @@ export class BrowserKernel {
       experimentalResizablePersistenceName: options.experimentalResizablePersistenceName,
       persistentComputerName: options.persistentComputerName,
       persistenceComputerLease: options.persistenceComputerLease,
+      kifsUpgradeProfile: options.kifsUpgradeProfile,
+      journalEnabled: options.journalEnabled,
       requireExistingRootfsPersistence: options.requireExistingRootfsPersistence,
       takeVfsImageOwnership: false,
     });
@@ -655,6 +701,8 @@ export class BrowserKernel {
       experimentalResizablePersistenceName: options.experimentalResizablePersistenceName,
       persistentComputerName: options.persistentComputerName,
       persistenceComputerLease: options.persistenceComputerLease,
+      kifsUpgradeProfile: options.kifsUpgradeProfile,
+      journalEnabled: options.journalEnabled,
       requireExistingRootfsPersistence: options.requireExistingRootfsPersistence,
       takeVfsImageOwnership: true,
     });
@@ -673,6 +721,7 @@ export class BrowserKernel {
       kernelWasmBytes: wasmBytes,
       vfsImage: new Uint8Array(),
       opfsImage: await referenceOpfsFile(options.vfsImageFile),
+      experimentalKifsV3Identity: options.experimentalKifsV3Identity,
       opfsImageIntegrity: options.integrity,
       rootfsPersistentImageBinding: persistentImageBinding,
       lazyUrlBase: options.lazyUrlBase ?? import.meta.env.BASE_URL,
@@ -684,6 +733,8 @@ export class BrowserKernel {
       experimentalResizablePersistenceName: options.experimentalResizablePersistenceName,
       persistentComputerName: options.persistentComputerName,
       persistenceComputerLease: options.persistenceComputerLease,
+      kifsUpgradeProfile: options.kifsUpgradeProfile,
+      journalEnabled: options.journalEnabled,
       requireExistingRootfsPersistence: options.requireExistingRootfsPersistence,
       takeVfsImageOwnership: false,
     });
@@ -698,10 +749,13 @@ export class BrowserKernel {
     experimentalResizablePersistenceName?: string;
     persistentComputerName?: string;
     persistenceComputerLease?: BrowserPersistenceComputerLease;
+    kifsUpgradeProfile?: import("./vfs/overlay-generation-selection").SavedKifsProfile;
+    journalEnabled?: boolean;
     requireExistingRootfsPersistence?: boolean;
     kernelWasmBytes: ArrayBuffer;
     vfsImage: Uint8Array;
     opfsImage?: OpfsFileReference;
+    experimentalKifsV3Identity?: string;
     opfsImageIntegrity?: OpfsImageIntegrity;
     rootfsPersistentImageBinding?: PersistentImageReadBinding;
     lazyUrlBase?: string;
@@ -844,6 +898,8 @@ export class BrowserKernel {
             return;
           }
           if (e.data?.type === "ready") {
+            this.rootfsFormatVersion = (e.data as ReadyMessage).rootfsFormatVersion;
+            this.rootfsJournalEnabled = (e.data as ReadyMessage).rootfsJournalEnabled === true;
             settleResolve();
           } else if (e.data?.type === "init_error") {
             if (this.releasePersistentJournalLease !== null) {
@@ -875,6 +931,7 @@ export class BrowserKernel {
           kernelWasmBytes: transferBuf,
           vfsImage: opts.vfsImage,
           opfsImage: opts.opfsImage,
+          experimentalKifsV3Identity: opts.experimentalKifsV3Identity,
           opfsImageIntegrity: opts.opfsImageIntegrity,
           rootfsPersistentImageBinding: opts.rootfsPersistentImageBinding,
           lazyUrlBase: opts.lazyUrlBase,
@@ -888,9 +945,15 @@ export class BrowserKernel {
             : opts.rootfsMountSpec.map((mount) => ({ ...mount })),
           experimentalFixedPersistenceName: opts.experimentalFixedPersistenceName,
           experimentalResizablePersistenceName: opts.experimentalResizablePersistenceName,
+          kifsUpgradeProfile: opts.kifsUpgradeProfile,
+          journalEnabled: opts.journalEnabled,
           requireExistingRootfsPersistence: opts.requireExistingRootfsPersistence,
           workerEntryUrl,
           config: {
+            experimentalMemoryGroup: this.options.experimentalMemoryGroup === undefined ? undefined : { ...this.options.experimentalMemoryGroup },
+            gpuExecutorUrl: this.options.gpuExecutorUrl,
+            ...(this.options.gpuTestHooks === undefined ? {} : { gpuTestHooks: { ...this.options.gpuTestHooks } }),
+            ...(this.options.displayPort === undefined ? {} : { displayPort: this.options.displayPort }),
             maxWorkers: this.options.maxWorkers,
             maxMemoryPages: this.maxPages,
             kernelMaxPages: this.memoryProfile.kernelMaxPages,
@@ -907,7 +970,6 @@ export class BrowserKernel {
             env: this.options.env,
             enableSyscallLog: this.options.enableSyscallLog,
             syscallLogPtrWidth: this.options.syscallLogPtrWidth,
-            glAudit: this.glAuditMode(),
             dnsAliases: this.options.dnsAliases,
             corsProxy: this.options.corsProxy,
           },
@@ -928,8 +990,33 @@ export class BrowserKernel {
         if (this.options.remoteNetwork?.role === "joiner") {
           transfer.push(this.options.remoteNetwork.peer.port as MessagePort);
         }
+        if (this.options.displayPort !== undefined) transfer.push(this.options.displayPort);
         worker.postMessage(initMsg, transfer);
       });
+      this.initialized = true;
+      const linux = this.options.linux;
+      if (linux && (typeof linux !== "object" || !linux.requireGuestPackage ||
+        Boolean(await this.statVfsPath("/usr/bin/linux-run")))) {
+        const settings = linux === true ? {} : linux;
+        if (settings.engine) {
+          this.linuxService = startLinuxService(settings, browserLinuxEngine(settings.webSdkUrl),
+            (address, port, accept) => this.serveHostTcp(address, port, accept));
+        } else {
+          const worker = new Worker(linuxWorkerUrl, { type: "module" });
+          this.linuxService = startLinuxWorkerService({
+            initialize: (data, ports) => worker.postMessage(data, ports),
+            onFailure: fail => {
+              worker.onerror = event => fail(new Error(event.message));
+              worker.onmessageerror = () => fail(new Error("The Linux worker sent an unreadable message"));
+            },
+            terminate: () => worker.terminate(),
+          }, settings, (address, port, socket) => this.registerHostTcpService(address, port, socket), {
+            corsProxy: this.options.corsProxy,
+            dnsAliases: this.options.dnsAliases,
+          });
+        }
+        await this.linuxService;
+      }
     } catch (error) {
       // WHY: an init_error leaves no usable kernel, but the browser worker
       // remains alive unless the host explicitly releases it. Mirror Node:
@@ -937,7 +1024,6 @@ export class BrowserKernel {
       await this.destroy();
       throw error;
     }
-    this.initialized = true;
   }
 
   /**
@@ -968,10 +1054,6 @@ export class BrowserKernel {
     }) as number;
 
     const exit = this.claimExitStatus(pid, spawnStartedBeforeExitSequence);
-
-    if (options.pty) {
-      this.sendToKernel({ type: "register_pty_output", pid });
-    }
 
     this.options.onProcessEvent?.({ kind: "spawn", pid });
     return { pid, exit };
@@ -1004,6 +1086,7 @@ export class BrowserKernel {
     programBytes: ArrayBuffer,
     argv: string[],
     options?: {
+      executionBackend?: "ordinary" | "memory-group";
       env?: string[];
       cwd?: string;
       stdin?: Uint8Array;
@@ -1026,6 +1109,7 @@ export class BrowserKernel {
 
     const pid = await this.request(requestId, {
       type: "spawn",
+      executionBackend: options?.executionBackend,
       requestId,
       programBytes: bytesToSend,
       argv,
@@ -1041,11 +1125,6 @@ export class BrowserKernel {
     }, [bytesToSend]) as number;
 
     const exitPromise = this.claimExitStatus(pid, spawnStartedBeforeExitSequence);
-
-    // Register PTY output callback if pty was requested
-    if (options?.pty) {
-      this.sendToKernel({ type: "register_pty_output", pid });
-    }
 
     this.options.onProcessEvent?.({ kind: "spawn", pid });
 
@@ -1073,6 +1152,7 @@ export class BrowserKernel {
     programPath: string,
     argv: string[],
     options?: {
+      executionBackend?: "ordinary" | "memory-group";
       ownedJob?: { id: string; timeoutMs: number };
       env?: string[];
       cwd?: string;
@@ -1089,6 +1169,7 @@ export class BrowserKernel {
     const pid = await this.request(requestId, {
       type: "spawn",
       ownedJob: options?.ownedJob,
+      executionBackend: options?.executionBackend,
       requestId,
       programPath,
       argv,
@@ -1104,10 +1185,6 @@ export class BrowserKernel {
     }) as number;
 
     const exit = this.claimExitStatus(pid, spawnStartedBeforeExitSequence);
-
-    if (options?.pty) {
-      this.sendToKernel({ type: "register_pty_output", pid });
-    }
 
     return { pid, exit };
   }
@@ -1132,6 +1209,15 @@ export class BrowserKernel {
     return typeof result === "bigint" ? result : BigInt(result as number);
   }
 
+  /** The on-disk KIFS version reported at successful rootfs boot. */
+  getRootfsFormatVersion(): number | undefined {
+    return this.rootfsFormatVersion;
+  }
+
+  getRootfsJournalEnabled(): boolean {
+    return this.rootfsJournalEnabled;
+  }
+
   /**
    * Return the kernel Wasm instance's current size in 64 KiB pages.
    * This is kernel allocator telemetry, not guest process memory. Mirrors
@@ -1147,6 +1233,46 @@ export class BrowserKernel {
       throw new Error(`kernel worker returned an invalid memory-page count: ${String(result)}`);
     }
     return result;
+  }
+
+  /** Configured memory of active and starting Linux instances, in bytes. */
+  async getLinuxMemoryUsage(): Promise<{ instances: number; configuredBytes: number } | null> {
+    const service = await this.linuxService;
+    return service?.memoryUsage() ?? null;
+  }
+
+  /** Read independent admission/backing counters for this machine's opted-in
+   * group. Null means no group has been created; this never reserves memory.
+   * Physical extent is capacity, not resident memory or per-process usage.
+   * Rejects with EAGAIN if the guest allocator is busy; callers may retry. */
+  async getMemoryGroupUsage(): Promise<MemoryGroupUsage | null> {
+    const requestId = this.nextRequestId++;
+    return validateMemoryGroupUsage(await this.request(requestId, {
+      type: "get_memory_group_usage", requestId,
+    }));
+  }
+
+  /**
+   * Start a new kgpu GPU worker after a device reset, and set the renderer
+   * again once it is ready. The kernel restarts the device by itself after
+   * a reset unless its restart limit (three resets in 60 s) was reached;
+   * this is the manual restart after that. Nothing without a renderer.
+   * Mirrors `NodeKernelHost.restartGpu`.
+   */
+  async restartGpu(): Promise<void> {
+    const requestId = this.nextRequestId++;
+    await this.request(requestId, { type: "restart_gpu", requestId });
+  }
+
+  /**
+   * The kernel worker's kgpu GPU host counters: its state, how many GPU
+   * workers it started and how many device resets it made; `null` on a
+   * machine without one. Inspection only. Mirrors
+   * `NodeKernelHost.getGpuStatus`.
+   */
+  async getGpuStatus(): Promise<KgpuHostStatus | null> {
+    const requestId = this.nextRequestId++;
+    return await this.request(requestId, { type: "get_gpu_status", requestId }) as KgpuHostStatus | null;
   }
 
   async getStorageMetadataMemoryUsage(): Promise<StorageMemoryUsage> {
@@ -1458,6 +1584,11 @@ export class BrowserKernel {
     this.sendToKernel({ type: "mouse_inject", dx, dy, buttons });
   }
 
+  injectMouseEventBatch(packets: readonly MouseInputPacket[]): void {
+    if (packets.length === 0) return;
+    this.sendToKernel({ type: "mouse_inject", packets });
+  }
+
   /**
    * Push one evdev record into the kernel's `/dev/input/event{0,1}`
    * ring. `device` is 0 for the keyboard, 1 for the pointer; the
@@ -1526,41 +1657,26 @@ export class BrowserKernel {
     );
   }
 
-  /**
-   * Hand an `OffscreenCanvas` to the kernel worker as the scanout
-   * target for KMS CRTC `crtcId`. The worker's vblank pump blits the
-   * CRTC's currently-bound framebuffer into this canvas at 60 Hz.
-   *
-   * `canvas` is transferred — the main thread loses control of it.
-   * Pass `stats` to receive blit + page-flip telemetry (see
-   * `attachKmsStats` for the slot layout).
-   */
-  kmsAttachCanvas(
-    crtcId: number,
-    canvas: OffscreenCanvas,
-    stats?: SharedArrayBuffer,
-    opts?: { mode?: "auto" | "2d" | "webgl2" | "webgl2-scanout"; cursorCanvas?: OffscreenCanvas },
-  ): void {
-    this.sendToKernel(
-      { type: "kms_attach_canvas", crtcId, canvas, stats, opts },
-      opts?.cursorCanvas ? [canvas, opts.cursorCanvas] : [canvas],
-    );
-  }
 
   /**
-   * Report the CRTC canvas's current display size in device pixels.
-   * Feeds the virtual connector's PREFERRED mode and the vblank pump's
-   * `webgl2-scanout` presenter, which resizes the drawing buffer and
-   * GPU-scales the scanout into it. Feed from a ResizeObserver on the
-   * placeholder canvas element.
+   * Report the display a CRTC is shown on: device pixels, or with `grid` a
+   * reference grid and the image's maximum mode. The kernel derives the
+   * connector's PREFERRED mode from it; the vblank pump's `webgl2-scanout`
+   * presenter and a kgpu display's presenter draw at the resolved
+   * `display` size. Feed from a ResizeObserver on the placeholder canvas
+   * element. See `CentralizedKernelWorker.setKmsDisplaySize`.
    */
   kmsSetDisplaySize(
     crtcId: number,
     width: number,
     height: number,
     physicalMm?: { width: number; height: number },
-  ): void {
-    this.sendToKernel({ type: "kms_set_display_size", crtcId, width, height, physicalMm });
+    grid?: KmsDisplayGrid,
+  ): Promise<KmsDisplayReportResult | undefined> {
+    const requestId = this.nextRequestId++;
+    return this.request(requestId, {
+      type: "kms_set_display_size", crtcId, width, height, physicalMm, grid, requestId,
+    });
   }
 
   /**
@@ -1950,6 +2066,22 @@ export class BrowserKernel {
     file: FileSystemFileHandle,
     onProgress?: (progress: StagedRootfsImageProgress) => void,
   ): Promise<OpfsImageIntegrity> {
+    return this.#exportRootfsFile(file, onProgress);
+  }
+
+  /** Stage a portable VFS image of the live root filesystem in an empty OPFS file. */
+  async exportBootableImage(
+    file: FileSystemFileHandle,
+    onProgress?: (progress: StagedRootfsImageProgress) => void,
+  ): Promise<OpfsImageIntegrity> {
+    return this.#exportRootfsFile(file, onProgress, true);
+  }
+
+  async #exportRootfsFile(
+    file: FileSystemFileHandle,
+    onProgress?: (progress: StagedRootfsImageProgress) => void,
+    portable?: true,
+  ): Promise<OpfsImageIntegrity> {
     if (!this.initialized) {
       throw new Error("rootfs export requires an initialized kernel");
     }
@@ -1961,6 +2093,7 @@ export class BrowserKernel {
         requestId,
         file: await referenceOpfsFile(file),
         reportProgress: onProgress !== undefined,
+        ...(portable ? { portable } : {}),
       });
       if (!isStagedRootfsImageIntegrity(result)) {
         throw new Error("kernel worker returned invalid rootfs image integrity");
@@ -2007,6 +2140,44 @@ export class BrowserKernel {
     }
   }
 
+  /**
+   * Answer this machine's guest TCP connects to `address`:`port` in this
+   * thread, like QEMU's `guestfwd` (networking/host-tcp-service.ts). Each
+   * connection reaches `onConnection` as Web streams. Only this machine's
+   * guests can reach the service, never a network session's members.
+   */
+  async serveHostTcp(
+    address: string,
+    port: number,
+    onConnection: (connection: HostTcpConnection) => void,
+  ): Promise<HostTcpService> {
+    const addr = parseHostTcpServiceAddress(address);
+    if (!validHostTcpServicePort(port)) throw new Error(`invalid host TCP service port: ${port}`);
+    const { port1, port2 } = new MessageChannel();
+    const service = new HostTcpServiceEndpoint(addr, port, port1, onConnection);
+    try {
+      await this.registerHostTcpService(address, port, port2);
+    } catch (error) {
+      service.close();
+      throw error;
+    }
+    return service;
+  }
+
+  private async registerHostTcpService(address: string, port: number, servicePort: MessagePort): Promise<void> {
+    const addr = parseHostTcpServiceAddress(address);
+    if (!validHostTcpServicePort(port)) throw new Error(`invalid host TCP service port: ${port}`);
+    const requestId = this.nextRequestId++;
+    try {
+      await this.request(requestId, {
+        type: "host_tcp_service_add", requestId, address: Array.from(addr), port, servicePort,
+      }, [servicePort]);
+    } catch (error) {
+      this.pendingRequests.delete(requestId);
+      throw error;
+    }
+  }
+
   /** Leave the session. Its address disappears and its streams reset. */
   async leaveRemoteNetwork(): Promise<void> {
     const requestId = this.nextRequestId++;
@@ -2029,6 +2200,10 @@ export class BrowserKernel {
     this.attachedInputSource = null;
     if (!this.workerStarted) return;
     this.shuttingDown = true;
+    await this.linuxService?.then((service) => service.close()).catch((error: unknown) => {
+      console.warn("Linux service shutdown failed", error);
+    });
+    this.linuxService = undefined;
     const rejectedPersistentInitialization =
       this.rejectedPersistentInitializationWorker === this.kernelWorkerHandle;
     this.rejectedPersistentInitializationWorker = null;
@@ -2051,6 +2226,8 @@ export class BrowserKernel {
       }
     }
     this.initialized = false;
+    this.rootfsFormatVersion = undefined;
+    this.rootfsJournalEnabled = false;
     await this.pcmDriver?.close().catch(error => {
       const audioFailure = `PCM output shutdown failed: ${formatHostErrorDiagnostic(error)}`;
       gracefulDetachFailure = gracefulDetachFailure === undefined
@@ -2200,6 +2377,7 @@ export class BrowserKernel {
   private failKernelHost(error: Error): void {
     if (this.kernelFatalError !== null) return;
     this.kernelFatalError = error;
+    void this.linuxService?.then((service) => service.close()).catch(() => {});
     for (const { reject } of this.pendingRequests.values()) reject(error);
     this.pendingRequests.clear();
     for (const { reject } of this.exitResolvers.values()) reject(error);
@@ -2322,8 +2500,14 @@ export class BrowserKernel {
         this.options.onStderr?.(msg.data);
         this.options.onProcessStderr?.(msg.pid, msg.data);
         break;
+      case "gpu_device_state":
+        try {
+          this.options.onGpuDeviceState?.({ ...msg.state });
+        } catch (callbackError) {
+          console.error("[BrowserKernel] onGpuDeviceState callback failed:", callbackError);
+        }
+        break;
       case "host_diagnostic": {
-        if (msg.source === "gl-audit") glAuditTestHook()?.report?.(msg.message);
         this.options.onHostDiagnostic?.({
           pid: msg.pid,
           source: msg.source,

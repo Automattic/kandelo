@@ -1,7 +1,7 @@
 script_path = "packages/registry/cargo/build.sh"
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "UNPUBLISHED"
-revision = 2
+revision = 3
 inputs = [
   "packages/registry/cargo/build.sh",
   "packages/registry/cargo/source-patches",
@@ -16,6 +16,7 @@ inputs = [
   "sdk/rust/wasm32-unknown-kandelo-std.json",
   "sdk/rust/libc-upstream",
   "sdk/rust/libc-kandelo.patch",
+  "sdk/rust/crate-patches",
   "sdk/rust/std-overlay",
   "sdk/rust/std-kandelo.patch",
 ]

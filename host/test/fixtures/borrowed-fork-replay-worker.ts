@@ -48,6 +48,7 @@ const runtime = new SingleActivationForkRuntime({
 });
 let instance: WebAssembly.Instance;
 instance = new WebAssembly.Instance(module, {
+  ...runtime.extensionImports,
   env: {
     memory,
     ...runtime.envImports,

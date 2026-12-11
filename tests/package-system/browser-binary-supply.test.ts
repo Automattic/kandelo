@@ -33,7 +33,7 @@ describe("browser binary supply", () => {
   it("collects the browser app's required imports, not local fixtures", () => {
     const binaries = browserImportDemands(repoRoot).map((demand) => demand.binary);
     // The exec test runner's /bin/sh is the image's Bash, not a separate dash.
-    expect(binaries).toContain("programs/wasm32/bash.wasm");
+    expect(binaries).toContain("programs/wasm32/bash/bash.wasm");
     expect(binaries).not.toContain("programs/wasm32/dash.wasm");
     // A local conformance fixture, not a package output.
     expect(binaries).not.toContain("programs/wasm32/fbtest.wasm");
@@ -42,9 +42,9 @@ describe("browser binary supply", () => {
     expect(binaries).not.toContain("programs/wasm32/termchat/termchat.wasm");
   });
 
-  it("selects the Node runner's built-ins including both Node entry points", () => {
+  it("selects the Node runner's declared package artifact", () => {
     const binaries = nodeRunnerDemands(repoRoot).map((demand) => demand.binary);
-    expect(binaries).toContain("programs/wasm32/spidermonkey-node.wasm");
+    expect(binaries).not.toContain("programs/wasm32/spidermonkey-node/spidermonkey-node.wasm");
     expect(binaries).toContain("programs/wasm32/node.wasm");
     expect(binaries).not.toContain("programs/wasm32/echo.wasm");
     expect(hostProgramDemands(repoRoot).map((demand) => demand.binary)).toEqual(
@@ -139,22 +139,23 @@ note = 'literal #string'
 
   it("reports a body every image references once, with all its consumers", () => {
     const merged = mergeDemands([
-      { binary: "programs/wasm32/tmux.wasm", consumers: ["shell.vfs.zst"], bytes: 10 },
-      { binary: "programs/wasm32/tmux.wasm", consumers: ["lamp.vfs.zst"], bytes: 10 },
-      { binary: "programs/wasm32/tmux.wasm", consumers: ["stale.vfs.zst"], bytes: 9 },
+      { binary: "programs/wasm32/tmux.wasm", consumers: ["shell.kandelo-disk"], bytes: 10 },
+      { binary: "programs/wasm32/tmux.wasm", consumers: ["lamp.kandelo-disk"], bytes: 10 },
+      { binary: "programs/wasm32/tmux.wasm", consumers: ["stale.kandelo-disk"], bytes: 9 },
     ]);
     expect(merged).toEqual([
-      { binary: "programs/wasm32/tmux.wasm", consumers: ["shell.vfs.zst", "lamp.vfs.zst"], bytes: 10 },
-      { binary: "programs/wasm32/tmux.wasm", consumers: ["stale.vfs.zst"], bytes: 9 },
+      { binary: "programs/wasm32/tmux.wasm", consumers: ["shell.kandelo-disk", "lamp.kandelo-disk"], bytes: 10 },
+      { binary: "programs/wasm32/tmux.wasm", consumers: ["stale.kandelo-disk"], bytes: 9 },
     ]);
   });
 
   it("checks the published artifacts behind the browser's virtual modules", () => {
     expect(virtualModuleDemands().map((demand) => demand.binary).sort()).toEqual([
+      "kandelo_gpu_executor32.wasm",
       "kandelo_image_module32.wasm",
       "kandelo_image_module_positioned32.wasm",
       "kernel.wasm",
-      "programs/wasm32/rootfs.vfs.zst",
+      "programs/wasm32/rootfs.kandelo-disk",
     ]);
     expect(
       unpublishedBinaryDemands("/nonexistent-kandelo-root", [

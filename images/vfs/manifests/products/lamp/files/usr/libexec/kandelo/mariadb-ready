@@ -1,0 +1,17 @@
+#!/bin/sh
+set -u
+
+path='/run/mysqld/mysql.sock'
+label='MariaDB'
+i=0
+
+while [ "$i" -lt 60 ]; do
+    if [ -S "$path" ] || [ -e "$path" ]; then
+        exit 0
+    fi
+    sleep 1
+    i=$((i + 1))
+done
+
+echo "$label readiness timed out waiting for $path" >&2
+exit 1

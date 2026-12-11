@@ -124,6 +124,86 @@ mod wasm {
 mod wasm_api_source_guards {
     use alloc::vec::Vec;
 
+    /// `wasm_api.rs` is compiled only for Wasm targets, so `channel_kgpu`
+    /// cannot run in a native test. Its behavior lives in
+    /// `ProcessTable::kgpu_request`, whose tests in `runtime_core::dri::kgpu`
+    /// model the host transport (including the EAGAIN re-execution of a
+    /// submission that meets a full outbox). This guard pins the glue those
+    /// tests rely on: request 605 reaches that one entry with the staged
+    /// argument, `size` and `op`; its outcome is reported like every other
+    /// park; and the kgpu settle runs in both drains that decide parks.
+    #[test]
+    fn kgpu_requests_reach_the_tested_device_entry() {
+        let source = include_str!("wasm_api.rs");
+        let arm = "wasm_posix_shared::extension_requests::KGPU_V2 => {\n            channel_kgpu(channel_mut_ptr!(0, u8), a2, a3)\n        }";
+        assert_eq!(source.matches(arm).count(), 1, "the KGPU_V2 arm changed");
+        let start = source.find("fn channel_kgpu(").expect("channel_kgpu");
+        let body = &source[start..start + source[start..].find("\n}\n").expect("end")];
+        for required in [
+            "op_arg_size_v2(op)",
+            "table.kgpu_request(&mut host, task.pid, task.tid, op, arg)",
+            "report_park(outcome)",
+        ] {
+            assert!(body.contains(required), "channel_kgpu lost `{required}`");
+        }
+        // The device alone decides; the glue must not park or answer itself.
+        assert!(!body.contains("wait_park::"), "channel_kgpu parks on its own");
+        assert_eq!(
+            source.matches("    settle_retry_waits();\n    settle_kgpu_waits();").count(),
+            2,
+            "both wake-event and wait-completion drains must settle kgpu waits"
+        );
+    }
+
+    /// `kandelo.kgpu.v1` was retired by the Rust GPU switch: request 604
+    /// has no arm, so it falls to the dispatcher's ENOSYS like any
+    /// unassigned request, and its number is never reused.
+    #[test]
+    fn v1_request_is_unknown() {
+        let source = include_str!("wasm_api.rs");
+        assert!(!source.contains("extension_requests::KGPU_V1"), "request 604 still has an arm");
+        let shared = include_str!("../../shared/src/lib.rs");
+        assert!(!shared.contains("pub const KGPU_V1"), "request 604 is named again");
+    }
+
+    /// A non-blocking kgpu submit's EAGAIN is final (`FINAL_EAGAIN_ERRNO`):
+    /// the dispatch boundary takes the decision every entry, before the
+    /// parked-result check, so it can never leak into a later entry.
+    #[test]
+    fn channel_dispatch_reports_a_final_eagain() {
+        let source = include_str!("wasm_api.rs");
+        let start = source.find("fn handle_owned_channel_allocation<").expect("dispatch boundary");
+        let body = &source[start..start + source[start..].find("\n}\n").expect("end")];
+        let take = body.find("crate::wait_park::take_eagain_final()").expect("the boundary takes the decision");
+        let parked = body.find("if outcome.channel_errno == wasm_posix_shared::wait_completion_wire::PARKED_ERRNO").expect("park check");
+        assert!(take < parked);
+        assert!(body.contains("outcome.channel_errno = wasm_posix_shared::wait_completion_wire::FINAL_EAGAIN_ERRNO;"));
+    }
+
+    /// Rust GPU slice 7 Task 2 (blocker B1): a blocking atomic commit parks
+    /// its caller with EAGAIN, and the host runs no wake-event drain for a
+    /// parked call, so every channel dispatch queues the display records
+    /// its call noted before it returns. `kgpu_queue_noted_display` is
+    /// tested in `runtime_core::dri::kgpu` (display_tests); this pins the
+    /// call at the one dispatch boundary, after the call has run.
+    #[test]
+    fn channel_dispatch_queues_noted_kgpu_display_records() {
+        let source = include_str!("wasm_api.rs");
+        let start = source.find("fn handle_owned_channel_allocation<").expect("dispatch boundary");
+        let body = &source[start..start + source[start..].find("\n}\n").expect("end")];
+        let release = body.find("    release_orphaned_ofd_locks();\n").expect("cleanup after the call");
+        let queue = body.find("    queue_noted_kgpu_display();\n").expect("the dispatch queues noted display records");
+        assert!(queue > release, "queued after the call and its cleanup");
+        assert_eq!(source.matches("table.kgpu_queue_noted_display(&WasmHostIO);").count(), 1);
+        // Follow-up R1: the ordinary system call pays the lock-free flag's
+        // load, and takes the kernel lock only when a record was noted.
+        let helper = source.find("fn queue_noted_kgpu_display() {").expect("helper");
+        let helper = &source[helper..helper + source[helper..].find("\n}\n").expect("end")];
+        let gate = helper.find("if !crate::dri::kgpu::take_display_noted() {").expect("flag gate");
+        let lock = helper.find("GklGuard::acquire()").expect("lock");
+        assert!(gate < lock, "the flag is read before the kernel lock is taken");
+    }
+
     #[test]
     fn raw_channel_pointer_allowlist_contains_only_process_addresses() {
         let dispatcher = include_str!("wasm_api.rs");
@@ -315,12 +395,11 @@ mod wasm_api_source_guards {
     ///
     /// The width is registered per process now. The dispatcher reads it once,
     /// into `caller_pointer_width`, and every caller-native decision names
-    /// that. So `args[5]` has exactly one legitimate use left: the scalar
-    /// alias `a6`, which is the caller's own sixth argument -- `preadv2` and
-    /// `pwritev2`'s `flags` among others.
-    ///
-    /// A new `args[5]` here means someone is either reintroducing the stamp or
-    /// reading a caller argument without going through the scalar contract.
+    /// that. The scalar alias `a6` handles 32-bit arguments such as
+    /// `preadv2` and `pwritev2` flags. The `epoll_pwait` arm passes its
+    /// signal-mask size through at full width so a wasm64 caller cannot
+    /// have an invalid size truncated into a valid one. The psync request
+    /// validates its reserved sixth argument at full width.
     #[test]
     fn wasm_api_reads_the_sixth_slot_only_as_the_callers_own_argument() {
         let wasm_api_source = include_str!("wasm_api.rs");
@@ -332,7 +411,14 @@ mod wasm_api_source_guards {
             .collect();
         assert_eq!(
             uses,
-            vec!["let a6 = args[5] as i32;"],
+            [
+                "let a6 = args[5] as i32;",
+                concat!(
+                    "241 => channel_epoll_pwait(a1, args[1] as u64, a3, a4, ",
+                    "args[4] as u64, args[5] as u64),"
+                ),
+                "if args[5] != 0 { return Err(Errno::EINVAL); }",
+            ],
             "args[5] is the caller's own sixth argument; read the caller's \
              data model from `caller_pointer_width` instead",
         );

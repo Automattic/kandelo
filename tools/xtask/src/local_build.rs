@@ -22,6 +22,7 @@ use crate::local_build_executor::{
     validate_child_result,
 };
 use crate::pkg_manifest::{BuildToml, DepsManifest, ManifestKind, SourceProvider, TargetArch};
+use crate::shell_optional::OptionalPackageFlags;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -125,6 +126,10 @@ pub(crate) struct LocalBuildPlanV1 {
 struct PlannedGraphV1 {
     plan: LocalBuildPlanV1,
     dependencies: BTreeMap<PlanNodeV1, BTreeSet<PlanNodeV1>>,
+    /// Registry non-root package nodes. They are in `dependencies` and the
+    /// authority, so a run that names one can build and publish it, but a
+    /// complete selection (no filters, or `all`) never includes them.
+    explicit_only: BTreeSet<PlanNodeV1>,
     authority: GraphAuthorityV1,
     authority_sha256: String,
     product_execution: BTreeMap<String, ProductExecutionAuthorityV1>,
@@ -270,6 +275,9 @@ struct LocalBuildRunArgsV1 {
     jobs: usize,
     rebuild: bool,
     verify_cache: bool,
+    /// `--with-package` / `--with-package-group`: optional packages to add
+    /// to the standard shell (see `shell_optional`).
+    optional_packages: OptionalPackageFlags,
 }
 
 /// `plan --status`: the same selection inputs as `run`, read without writing.
@@ -286,6 +294,7 @@ struct LocalBuildPlanStatusArgsV1 {
     products: Vec<String>,
     jobs: usize,
     json: bool,
+    optional_packages: OptionalPackageFlags,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -300,6 +309,9 @@ struct LocalBuildRunNodeArgsV1 {
     result_json: PathBuf,
     rebuild: bool,
     verify_cache: bool,
+    /// The aggregate's resolved optional packages, one `--with-package` each,
+    /// so the child plans the same graph.
+    optional_packages: OptionalPackageFlags,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -421,7 +433,7 @@ pub(crate) struct BootstrapStep {
 /// resolution models, so nothing rebuilds it as a side effect of building a
 /// package node; `sdk` itself only checks that `sysroot`'s toolchain wrappers
 /// resolve, so it must run after `sysroot`); `rootfs` must follow `engine`
-/// (`build-rootfs.sh` assembles the canonical `host/wasm/rootfs.vfs.zst` image
+/// (`build-rootfs.sh` assembles the canonical `host/wasm/rootfs.kandelo-disk` image
 /// from packages the engine step just built) and precede `host-dist` (the
 /// TypeScript host build should see a fresh rootfs image, even though it
 /// does not currently read it at build time); `host-dist` must follow
@@ -498,6 +510,10 @@ fn resolve_source_cache_root(
 /// `Err` on a non-zero exit or a failure to launch the script.
 fn run_repo_script(repo: &Path, rel: &str, args: &[&str]) -> Result<(), String> {
     run_repo_script_with_env(repo, rel, args, &[])
+}
+
+pub(crate) fn ensure_package_sdk_driver(repo: &Path) -> Result<(), String> {
+    run_repo_script(repo, "scripts/build-kandelo-cc.sh", &["--if-stale"])
 }
 
 /// Same as `run_repo_script`, plus extra environment variables set on the
@@ -800,6 +816,7 @@ fn supported_tree_run_args(
     jobs: usize,
     rebuild: bool,
     verify_cache: bool,
+    optional_packages: OptionalPackageFlags,
 ) -> LocalBuildRunArgsV1 {
     LocalBuildRunArgsV1 {
         set: repo.join(SUPPORTED_SET_REL),
@@ -809,6 +826,7 @@ fn supported_tree_run_args(
         jobs,
         rebuild,
         verify_cache,
+        optional_packages,
     }
 }
 
@@ -824,6 +842,23 @@ pub(crate) fn run_bootstrap_step(
     verify_cache: bool,
     products: Vec<String>,
 ) -> Result<(), String> {
+    run_bootstrap_step_with(repo, name, jobs, rebuild, verify_cache, products, OptionalPackageFlags::default())
+}
+
+/// [`run_bootstrap_step`] with optional shell packages for the `engine` step
+/// (`--with-package`, `--with-package-group`).
+fn run_bootstrap_step_with(
+    repo: &Path,
+    name: &str,
+    jobs: usize,
+    rebuild: bool,
+    verify_cache: bool,
+    products: Vec<String>,
+    optional_packages: OptionalPackageFlags,
+) -> Result<(), String> {
+    if !optional_packages.is_empty() && name != "engine" {
+        return Err(format!("bootstrap step {name:?} takes no optional shell packages"));
+    }
     match name {
         "fork-instrument-tool" => {
             run_repo_script(repo, "scripts/build-fork-instrument-tool.sh", &[])
@@ -842,6 +877,7 @@ pub(crate) fn run_bootstrap_step(
                 jobs,
                 rebuild,
                 verify_cache,
+                optional_packages,
             ))
         }
         // `--rebuild` (`bootstrap --rebuild` / `./run.sh rebuild`) must force
@@ -900,8 +936,15 @@ pub(crate) fn run_bootstrap_step(
 pub(crate) fn run_bootstrap(args: Vec<String>) -> Result<(), String> {
     // Reject malformed operator settings before any SDK/tool preparation.
     crate::local_build_disk_guard::DiskReserve::from_env()?;
+    let (optional_packages, args) = OptionalPackageFlags::take(&args)?;
     let (selection, rest) = bootstrap_selection_from_args(&args)?;
     let repo = crate::repo_root();
+    if !optional_packages.is_empty() && !matches!(selection, Selection::All | Selection::Packages) {
+        return Err(
+            "--with-package and --with-package-group apply only to `bootstrap [all]` and `bootstrap packages`"
+                .to_string(),
+        );
+    }
     let mut flags = parse_named_flags(
         &rest,
         &["--jobs"],
@@ -922,23 +965,23 @@ pub(crate) fn run_bootstrap(args: Vec<String>) -> Result<(), String> {
     match selection {
         Selection::All => {
             for step in bootstrap_step_plan() {
-                let products = if step.name == "engine" {
-                    supported_tree_products(all_packages)
+                let (products, optional) = if step.name == "engine" {
+                    (supported_tree_products(all_packages), optional_packages.clone())
                 } else {
-                    Vec::new()
+                    (Vec::new(), OptionalPackageFlags::default())
                 };
-                run_bootstrap_step(&repo, step.name, jobs, rebuild, verify_cache, products)?;
+                run_bootstrap_step_with(&repo, step.name, jobs, rebuild, verify_cache, products, optional)?;
             }
             Ok(())
         }
         Selection::Packages => {
             for step in bootstrap_packages_step_plan() {
-                let products = if step == "engine" {
-                    supported_tree_products(all_packages)
+                let (products, optional) = if step == "engine" {
+                    (supported_tree_products(all_packages), optional_packages.clone())
                 } else {
-                    Vec::new()
+                    (Vec::new(), OptionalPackageFlags::default())
                 };
-                run_bootstrap_step(&repo, step, jobs, rebuild, verify_cache, products)?;
+                run_bootstrap_step_with(&repo, step, jobs, rebuild, verify_cache, products, optional)?;
             }
             Ok(())
         }
@@ -1496,7 +1539,7 @@ pub(crate) fn expected_source_only_cache_key(
 /// directly or transitively — i.e. everything cleaning `node` invalidates.
 /// The returned set always includes `node` itself.
 ///
-/// This replaces the hand-written "also invalidated shell.vfs.zst" warnings
+/// This replaces the hand-written "also invalidated shell.kandelo-disk" warnings
 /// `run.sh`'s old `clean_target` hardcoded per package: the dependency graph
 /// already knows which products embed a given package (e.g. `nethack` is
 /// pulled in by `nethack-browser-bundle`, which `shell` depends on, which the
@@ -1969,7 +2012,10 @@ fn run_plan_status(args: LocalBuildPlanStatusArgsV1) -> Result<(), String> {
     let set = resolve_repo_file(&repo, &args.set, "supported set")?;
     let set = fs::canonicalize(&set)
         .map_err(|error| format!("canonicalize supported set {}: {error}", set.display()))?;
-    let registry = fixed_registry(&repo);
+    // The one write a dry run makes: the generated shell recipe it plans
+    // with, identical to the one the build itself would write.
+    let optional = resolve_optional_packages(&repo, &args.optional_packages)?;
+    let registry = engine_registry(&repo, &optional)?;
     let graph = load_and_plan(&repo, &set, &registry)?;
     // A dry run writes nothing: the demanded selection reads the program
     // index and root node_modules a build already provisioned.
@@ -2202,6 +2248,47 @@ fn fixed_registry(repo: &Path) -> Registry {
     }
 }
 
+/// The registry a run plans and builds against. Without optional shell
+/// packages it is the fixed registry. With them, the generated `shell`
+/// recipe (`shell_optional::write_extended_shell_recipe`) shadows the
+/// registry's, so the shell, and every image built on it, resolves to the
+/// extended recipe and its own cache keys. Every other package resolves from
+/// the fixed registry as usual.
+fn engine_registry(repo: &Path, optional: &BTreeSet<String>) -> Result<Registry, String> {
+    let fixed = fixed_registry(repo);
+    if optional.is_empty() {
+        return Ok(fixed);
+    }
+    let root = crate::shell_optional::write_extended_shell_recipe(repo, &fixed, optional)?;
+    Ok(Registry {
+        roots: vec![root, repo.join("packages/registry")],
+    })
+}
+
+/// The registry root a run's program projection is generated for: its
+/// highest-priority root (see `engine_registry`).
+fn projection_registry_root<'a>(repo: &Path, registry: &'a Registry) -> std::borrow::Cow<'a, Path> {
+    match registry.roots.first() {
+        Some(root) => std::borrow::Cow::Borrowed(root.as_path()),
+        None => std::borrow::Cow::Owned(repo.join("packages/registry")),
+    }
+}
+
+/// Resolve a run's `--with-package` flags and report what they add.
+fn resolve_optional_packages(
+    repo: &Path,
+    flags: &OptionalPackageFlags,
+) -> Result<BTreeSet<String>, String> {
+    let optional = flags.resolve(repo)?;
+    if !optional.is_empty() {
+        eprintln!(
+            "==> Adding optional packages to the shell: {}",
+            optional.iter().cloned().collect::<Vec<_>>().join(", ")
+        );
+    }
+    Ok(optional)
+}
+
 static LOCAL_BUILD_RUN_COUNTER: AtomicU64 = AtomicU64::new(0);
 static LOCAL_BUILD_RESULT_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -2312,8 +2399,9 @@ fn source_only_program_projection_is_current(
             return false;
         }
     }
-    // The projection records the nodes that materialize members (programs and
-    // the root-mirrored kernel); libraries carry receipts but mirror nothing.
+    // The projection records the nodes that materialize members (programs,
+    // the root-mirrored kernel, and libraries with `[[side_modules]]`, which
+    // mirror those modules); other libraries carry receipts but mirror nothing.
     // Misclassifying here only fails safe: the finalizer re-derives and runs.
     let expected = receipts
         .iter()
@@ -2414,7 +2502,7 @@ fn carry_forward_published_nodes(
         expected_receipt_nodes: expected_receipt_nodes.clone(),
         receipts: receipts.clone(),
     };
-    if selected.len() == graph.dependencies.len() {
+    if is_complete_selection(graph, selected) {
         return Ok(publication);
     }
     let mut memo = BTreeMap::new();
@@ -2785,7 +2873,9 @@ fn run_aggregate(args: LocalBuildRunArgsV1) -> Result<(), String> {
     let set = resolve_repo_file(&repo, &args.set, "supported set")?;
     let set = fs::canonicalize(&set)
         .map_err(|error| format!("canonicalize supported set {}: {error}", set.display()))?;
-    let registry = fixed_registry(&repo);
+    let optional = resolve_optional_packages(&repo, &args.optional_packages)?;
+    let optional_args = OptionalPackageFlags::args_for(&optional);
+    let registry = engine_registry(&repo, &optional)?;
     let graph = report_phase("Planning the build graph", || {
         load_and_plan(&repo, &set, &registry)
     })?;
@@ -2992,6 +3082,7 @@ fn run_aggregate(args: LocalBuildRunArgsV1) -> Result<(), String> {
                 let compiled_cache_root = compiled_cache_root.clone();
                 let output_root = output_root.clone();
                 let authority_sha256 = authority_sha256.clone();
+                let optional_args = optional_args.clone();
                 let retained_receipts = Arc::clone(&retained_receipts);
                 std::thread::spawn(move || {
                     let validated = run_child_process(
@@ -3006,6 +3097,7 @@ fn run_aggregate(args: LocalBuildRunArgsV1) -> Result<(), String> {
                         rebuild,
                         verify_cache,
                         receipt_required,
+                        &optional_args,
                     );
                     let completion = match validated {
                         Ok(validated) => {
@@ -3376,7 +3468,9 @@ fn execute_admitted_node(
     validate_run_roots(&repo, &set, &source_cache_root, &output_root)?;
 
     let _repo_root_override = crate::install_repo_root_override(repo.clone())?;
-    let registry = fixed_registry(&repo);
+    // The aggregate hands over its resolved optional packages; the recipe it
+    // generated for them is already in place, byte for byte.
+    let registry = engine_registry(&repo, &args.optional_packages.resolve(&repo)?)?;
     let graph = load_and_plan(&repo, &set, &registry)?;
     require_expected_graph_authority(&graph, &args.graph_authority_sha256)?;
     if !graph.dependencies.contains_key(&args.node) {
@@ -3409,7 +3503,7 @@ fn execute_admitted_node(
             };
             let expected_authority = args.graph_authority_sha256.clone();
             let mut before_projection =
-                || require_current_graph_authority(&repo, &set, &expected_authority);
+                || require_current_graph_authority(&repo, &set, &registry, &expected_authority);
             let output = resolve_local_build_package_node_with_cache_policy(
                 &manifest,
                 &registry,
@@ -3422,7 +3516,7 @@ fn execute_admitted_node(
                 args.verify_cache,
                 &mut before_projection,
             )?;
-            require_current_graph_authority(&repo, &set, &args.graph_authority_sha256)?;
+            require_current_graph_authority(&repo, &set, &registry, &args.graph_authority_sha256)?;
             let receipt_required = manifest.kind != ManifestKind::Source;
             if receipt_required != output.package_receipt.is_some() {
                 return Err(if receipt_required {
@@ -3495,7 +3589,7 @@ fn execute_admitted_node(
             };
             let expected_authority = args.graph_authority_sha256.clone();
             let mut before_projection =
-                || require_current_graph_authority(&repo, &set, &expected_authority);
+                || require_current_graph_authority(&repo, &set, &registry, &expected_authority);
             let output = resolve_local_build_package_node_with_cache_policy(
                 &manifest,
                 &registry,
@@ -3508,7 +3602,7 @@ fn execute_admitted_node(
                 args.verify_cache,
                 &mut before_projection,
             )?;
-            require_current_graph_authority(&repo, &set, &args.graph_authority_sha256)?;
+            require_current_graph_authority(&repo, &set, &registry, &args.graph_authority_sha256)?;
             if output.package_receipt.is_none() {
                 return Err(format!(
                     "product {id:?} mapped package {:?} omitted its package receipt",
@@ -3538,9 +3632,13 @@ fn require_expected_graph_authority(graph: &PlannedGraphV1, expected: &str) -> R
     Ok(())
 }
 
-fn require_current_graph_authority(repo: &Path, set: &Path, expected: &str) -> Result<(), String> {
-    let registry = fixed_registry(repo);
-    let current = load_and_plan(repo, set, &registry)?;
+fn require_current_graph_authority(
+    repo: &Path,
+    set: &Path,
+    registry: &Registry,
+    expected: &str,
+) -> Result<(), String> {
+    let current = load_and_plan(repo, set, registry)?;
     require_expected_graph_authority(&current, expected)
 }
 
@@ -3628,6 +3726,16 @@ pub(crate) const CORESIDENT_SIDE_MODULES: &[CoresidentSideModule] = &[Coresident
     closure_crates: &["kandelo-program-policy"],
     artifacts: &[("kandelo_program_policy32.wasm", "wasm32", true)],
     closure_description: "crates/program-policy and its workspace dependencies",
+}, CoresidentSideModule {
+    // The kgpu executor the kernel-spawned GPU worker instantiates. Like the
+    // image writer it is built once for wasm32: it runs in its own private
+    // memory, never in a guest's address space.
+    node_name: "kandelo-gpu-executor",
+    script: "crates/gpu-executor/build-wasm.sh",
+    closure_crates: &["kandelo-gpu-executor", "kgpu-stream", "wasm-posix-shared"],
+    artifacts: &[("kandelo_gpu_executor32.wasm", "wasm32", true)],
+    closure_description: "crates/gpu-executor, crates/kgpu-stream, crates/shared and their \
+                          workspace dependencies",
 }];
 
 /// Whether a projection node name belongs to a co-resident side module rather
@@ -3966,8 +4074,10 @@ fn refreshed_source_only_program_projection(
         );
     }
     let selected_nodes = selected_resolved_package_nodes(&selected)?;
+    // The run's highest-priority root: the fixed registry, or the generated
+    // shell recipe that shadows it when the run adds optional packages.
     let projection = source_only_program_package_index_for_nodes(
-        &repo.join("packages/registry"),
+        &projection_registry_root(repo, registry),
         registry,
         &selected_nodes,
         wasm_posix_shared::ABI_VERSION,
@@ -4202,8 +4312,10 @@ fn finalize_partial_source_only_program_projection(
         })
         .collect::<Result<BTreeSet<_>, String>>()?;
 
+    // The run's highest-priority root: the fixed registry, or the generated
+    // shell recipe that shadows it when the run adds optional packages.
     let projection = source_only_program_package_index_for_nodes(
-        &repo.join("packages/registry"),
+        &projection_registry_root(repo, registry),
         registry,
         &selected_nodes,
         wasm_posix_shared::ABI_VERSION,
@@ -4447,6 +4559,7 @@ fn run_child_process(
     rebuild: bool,
     verify_cache: bool,
     receipt_required: bool,
+    optional_args: &[String],
 ) -> Result<ValidatedChildResultV1, String> {
     let executable = std::env::current_exe()
         .map_err(|error| format!("resolve current xtask executable: {error}"))?;
@@ -4473,6 +4586,7 @@ fn run_child_process(
         .arg(output_root)
         .arg("--result-json")
         .arg(result_json)
+        .args(optional_args)
         .env("WASM_POSIX_DEPS_REGISTRY", repo.join("packages/registry"))
         .env("WASM_POSIX_BINARY_RESOLVER_REPO_ROOT", repo);
     match node {
@@ -4808,7 +4922,11 @@ struct StableDirectoryIdentity {
     inode: u64,
 }
 
-fn snapshot_graph_inputs(repo: &Path, set_path: &Path) -> Result<GraphInputSnapshot, String> {
+fn snapshot_graph_inputs(
+    repo: &Path,
+    set_path: &Path,
+    overlays: &[PathBuf],
+) -> Result<GraphInputSnapshot, String> {
     let repo = canonical_real_directory(repo, "local-build repository root")?;
     let registry_root = repo.join("packages/registry");
     let product_root = repo.join("images/vfs/products");
@@ -4868,6 +4986,51 @@ fn snapshot_graph_inputs(repo: &Path, set_path: &Path) -> Result<GraphInputSnaps
                     manifest_path.display()
                 ));
             }
+        }
+    }
+
+    // A generated shell recipe shadows the registry's package of the same
+    // name and nothing else: it may not add a package the set does not
+    // classify.
+    let extension_dir = repo.join(crate::shell_optional::EXTENSION_DIR);
+    for overlay in overlays {
+        let overlay = canonical_real_directory(overlay, "generated registry root")?;
+        if overlay.parent() != Some(extension_dir.as_path()) {
+            return Err(format!(
+                "generated registry root {} must be directly below {}",
+                overlay.display(),
+                extension_dir.display()
+            ));
+        }
+        directory_identities.insert(
+            repo_relative_path(&repo, &overlay)?,
+            stable_directory_identity(&overlay, "generated registry root")?,
+        );
+        for entry in sorted_directory_entries(&overlay, "generated registry root")? {
+            let name = normalized_entry_name(&entry, "generated registry root")?;
+            let path = entry.path();
+            let metadata = fs::symlink_metadata(&path)
+                .map_err(|error| format!("cannot inspect {}: {error}", path.display()))?;
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(format!("generated registry entry must be a real directory: {}", path.display()));
+            }
+            if !registry_package_toml.contains_key(&name) {
+                return Err(format!(
+                    "generated registry root {} adds package {name:?}, which the fixed registry does not have",
+                    overlay.display()
+                ));
+            }
+            directory_identities.insert(
+                repo_relative_path(&repo, &path)?,
+                stable_directory_identity(&path, "generated registry package directory")?,
+            );
+            let snapshot = snapshot_graph_file(
+                &repo,
+                &path.join("package.toml"),
+                MAX_GRAPH_MANIFEST_BYTES,
+                "generated registry package.toml",
+            )?;
+            registry_package_toml.insert(name, snapshot);
         }
     }
 
@@ -5108,9 +5271,13 @@ fn stable_directory_identity(path: &Path, label: &str) -> Result<StableDirectory
 }
 
 fn read_stable_regular_file(path: &Path, limit: usize, label: &str) -> Result<Vec<u8>, String> {
+    read_stable_file(path, 1, limit, label)
+}
+
+pub(crate) fn read_stable_file(path: &Path, minimum: usize, limit: usize, label: &str) -> Result<Vec<u8>, String> {
     #[cfg(not(unix))]
     {
-        let _ = (path, limit, label);
+        let _ = (path, minimum, limit, label);
         Err("stable graph authority reads require Unix no-follow semantics".to_string())
     }
     #[cfg(unix)]
@@ -5150,15 +5317,15 @@ fn read_stable_regular_file(path: &Path, limit: usize, label: &str) -> Result<Ve
                 path.display()
             ));
         }
-        if initial_metadata.len() == 0 || initial_metadata.len() > limit as u64 {
+        if initial_metadata.len() < minimum as u64 || initial_metadata.len() > limit as u64 {
             return Err(format!(
-                "{label} {} must contain 1 through {limit} bytes",
+                "{label} {} must contain {minimum} through {limit} bytes",
                 path.display()
             ));
         }
         let initial = stable_file_identity(&initial_metadata);
         let mut bytes = Vec::with_capacity(initial.length as usize);
-        file.read_to_end(&mut bytes)
+        (&mut file).take((limit as u64).saturating_add(1)).read_to_end(&mut bytes)
             .map_err(|error| format!("cannot read {label} {}: {error}", path.display()))?;
         let after = stable_file_identity(&file.metadata().map_err(|error| {
             format!(
@@ -5324,9 +5491,17 @@ fn resolve_repo_file(repo: &Path, path: &Path, label: &str) -> Result<PathBuf, S
 fn load_and_plan(
     repo: &Path,
     set_path: &Path,
-    _registry: &Registry,
+    registry: &Registry,
 ) -> Result<PlannedGraphV1, String> {
     let repo = canonical_real_directory(repo, "local-build repository root")?;
+    // Every root before the fixed registry is a generated shell recipe
+    // (`engine_registry`); a graph planned without one is the standard graph.
+    let overlays = match registry.roots.split_last() {
+        Some((fixed, overlays)) if canonical_real_directory(fixed, "fixed package registry")? == repo.join("packages/registry") => {
+            overlays.to_vec()
+        }
+        _ => return Err("the local-build registry must end with the fixed package registry".to_string()),
+    };
     let set_metadata = fs::symlink_metadata(set_path).map_err(|error| {
         format!(
             "cannot inspect supported set {}: {error}",
@@ -5345,7 +5520,7 @@ fn load_and_plan(
             set_path.display()
         )
     })?;
-    let input_snapshot = snapshot_graph_inputs(&repo, &set_path)?;
+    let input_snapshot = snapshot_graph_inputs(&repo, &set_path, &overlays)?;
     let set = parse_supported_set_bytes(&set_path, &input_snapshot.supported_set.bytes)?;
     let manifests = parse_registry_snapshot(&repo, &input_snapshot.registry_package_toml)?;
     validate_registry_partition(&set, &manifests, &repo)?;
@@ -5373,6 +5548,13 @@ fn load_and_plan(
         .map(String::as_str)
         .collect::<BTreeSet<_>>();
 
+    // A generated shell recipe adds optional packages, which are registry
+    // non-roots, to the shell's closure. Only then may a root's closure
+    // reach a non-root; the standard graph keeps the stricter check.
+    let mut root_admitted = selected.clone();
+    if !overlays.is_empty() {
+        root_admitted.extend(set.registry_non_roots.iter().map(|entry| entry.name.as_str()));
+    }
     let mut dependencies = BTreeMap::<PlanNodeV1, BTreeSet<PlanNodeV1>>::new();
     let mut public_dependencies = BTreeMap::<PlanNodeV1, BTreeSet<PlanNodeV1>>::new();
     for package in &set.packages {
@@ -5382,12 +5564,46 @@ fn load_and_plan(
             add_resolved_package_graph(
                 &package.name,
                 &graph,
-                &selected,
+                &root_admitted,
                 &excluded,
                 &dependency_only,
                 &mut dependencies,
                 &mut public_dependencies,
             )?;
+        }
+    }
+
+    // Registry non-roots are resolved only when a run names one (an optional
+    // compiler and its browser bundle, a diagnostic fixture). Their closures
+    // may reach selected packages and other non-roots; nothing selected may
+    // depend on them, so they stay out of the plan's public levels and of
+    // every complete selection.
+    let mut explicit_only = BTreeSet::new();
+    // Non-roots a root's closure already reached (an optional package the
+    // generated shell recipe depends on) build with the roots.
+    let reached_from_roots = dependencies.keys().cloned().collect::<BTreeSet<_>>();
+    let mut admitted = selected.clone();
+    admitted.extend(set.registry_non_roots.iter().map(|entry| entry.name.as_str()));
+    for non_root in &set.registry_non_roots {
+        let manifest = &manifests[&non_root.name];
+        if !is_buildable(manifest.kind) {
+            continue;
+        }
+        for arch in &manifest.target_arches {
+            let graph = resolved_dependency_graph_from_manifests(manifest, &manifests, *arch)?;
+            add_resolved_package_graph(
+                &non_root.name,
+                &graph,
+                &admitted,
+                &excluded,
+                &dependency_only,
+                &mut dependencies,
+                &mut BTreeMap::new(),
+            )?;
+            let node = PlanNodeV1::package(&non_root.name, arch.as_str());
+            if !reached_from_roots.contains(&node) {
+                explicit_only.insert(node);
+            }
         }
     }
 
@@ -5693,12 +5909,13 @@ fn load_and_plan(
     authority_hash.update(&authority_bytes);
     let authority_sha256 = format!("{:x}", authority_hash.finalize());
 
-    let refreshed_snapshot = snapshot_graph_inputs(&repo, &set_path)?;
+    let refreshed_snapshot = snapshot_graph_inputs(&repo, &set_path, &overlays)?;
     if refreshed_snapshot != input_snapshot {
         return Err("local-build graph authority inputs changed while planning".to_string());
     }
 
     Ok(PlannedGraphV1 {
+        explicit_only,
         plan: LocalBuildPlanV1 {
             schema: LOCAL_SUPPORTED_SCHEMA,
             policy: LOCAL_SUPPORTED_POLICY.to_string(),
@@ -6050,7 +6267,7 @@ fn select_graph_dependencies_with(
         return Err("product filter 'all' may not be mixed with product IDs".to_string());
     }
     if product_filters.is_empty() || unique.contains("all") {
-        return Ok(graph.dependencies.clone());
+        return Ok(complete_selection(graph));
     }
 
     let active_products = graph
@@ -6115,6 +6332,29 @@ fn select_graph_dependencies_with(
     }
     pending.extend(extra_seeds.iter().cloned());
     close_graph_selection(graph, pending)
+}
+
+/// Every node a complete selection builds: the whole graph except the
+/// explicit-only registry non-roots.
+fn complete_selection(graph: &PlannedGraphV1) -> BTreeMap<PlanNodeV1, BTreeSet<PlanNodeV1>> {
+    graph
+        .dependencies
+        .iter()
+        .filter(|(node, _)| !graph.explicit_only.contains(*node))
+        .map(|(node, dependencies)| (node.clone(), dependencies.clone()))
+        .collect()
+}
+
+/// Whether `selected` builds the complete graph (explicit-only nodes aside).
+fn is_complete_selection(
+    graph: &PlannedGraphV1,
+    selected: &BTreeMap<PlanNodeV1, BTreeSet<PlanNodeV1>>,
+) -> bool {
+    graph
+        .dependencies
+        .keys()
+        .filter(|node| !graph.explicit_only.contains(*node))
+        .all(|node| selected.contains_key(node))
 }
 
 /// The dependency closure of `seeds`, as the selected subgraph.
@@ -6515,6 +6755,8 @@ fn parse_local_build_args_with_jobs(
     let (command, rest) = args
         .split_first()
         .ok_or_else(|| "usage: xtask local-build <plan|run|run-node> ...".to_string())?;
+    let (optional_packages, rest) = OptionalPackageFlags::take(rest)?;
+    let rest = rest.as_slice();
     match command.as_str() {
         "plan" => {
             let mut flags = parse_named_flags(
@@ -6537,6 +6779,9 @@ fn parse_local_build_args_with_jobs(
                     .next()
                 {
                     return Err(format!("local-build plan flag {flag} requires --status"));
+                }
+                if !optional_packages.is_empty() {
+                    return Err("local-build plan --with-package requires --status".to_string());
                 }
                 return Ok(LocalBuildCommandV1::Plan { set });
             }
@@ -6566,6 +6811,7 @@ fn parse_local_build_args_with_jobs(
                 products,
                 jobs,
                 json: flags.switches.contains("--json"),
+                optional_packages,
             }))
         }
         "run" => {
@@ -6608,6 +6854,7 @@ fn parse_local_build_args_with_jobs(
                 jobs,
                 rebuild: flags.switches.remove("--rebuild"),
                 verify_cache: flags.switches.remove("--verify-cache"),
+                optional_packages,
             }))
         }
         "run-node" => {
@@ -6707,6 +6954,7 @@ fn parse_local_build_args_with_jobs(
                 result_json,
                 rebuild: flags.switches.remove("--rebuild"),
                 verify_cache: flags.switches.remove("--verify-cache"),
+                optional_packages,
             }))
         }
         _ => Err(format!("unknown local-build subcommand {command:?}")),
@@ -6875,7 +7123,6 @@ mod tests {
             for script in [
                 "install-overlay-headers.sh",
                 "build-dri-stubs.sh",
-                "build-gles-stubs.sh",
             ] {
                 write(&repo.join("scripts").join(script), "exit 0\n");
             }
@@ -7728,9 +7975,8 @@ mod tests {
     }
 
     /// Stage 4 gap enumeration: every `build_*_vfs` function `run.sh` defines
-    /// must be accounted for as either (a) folded into a declared
-    /// `[[products]]` id (or, for `mariadb-test`, a declared bare package —
-    /// see its comment below) that `xtask bootstrap <id>` can already select,
+    /// must be accounted for as either (a) folded into a declared product
+    /// or package target that `xtask bootstrap <id>` can already select,
     /// or (b) left as a bash builder because its underlying package/product
     /// is a documented, pre-existing exclusion/dormant entry that predates
     /// this fold and is out of scope to reactivate here. If a future edit
@@ -7764,7 +8010,10 @@ mod tests {
             /// (`[[products]]`) or bare package name already selectable by
             /// `select_graph_dependencies`.
             FoldedProduct(&'static str),
-            FoldedPackage(&'static str),
+            FoldedPackage {
+                name: &'static str,
+                target: &'static str,
+            },
             /// Left as bash: `<excluded_name>` is the registry package or
             /// product id a pre-existing `[[exclusions]]`/`[[dormant_products]]`
             /// entry in `local-supported.toml` already keeps out of the
@@ -7786,12 +8035,7 @@ mod tests {
                 "build_nginx_php_vfs",
                 Expectation::FoldedProduct("browser-nginx-php"),
             ),
-    // mariadb-test has no `[[products]]` entry (matching the
-            // sibling test-support manifests test-php.toml/test-sqlite.toml,
-            // which are also manifest-only with no active product) but its
-            // package is already declared and bootstraps the identical
-            // build-mariadb-test.sh the bash builder called directly.
-            ("build_mariadb_test_vfs", Expectation::FoldedPackage("mariadb-test")),
+            // MariaDB test images are packages without active browser products.
             // NOTE: keep this table's folded (fn, id) pairs and the
             // `run_sh_folded_dispatch_matches_this_table` loop below in sync
             // — the second loop reads run.sh itself and asserts that each
@@ -7799,8 +8043,27 @@ mod tests {
             // `bootstrap_target <id>` with the SAME id listed here, so a
             // routing typo/regression (wrong product, or a revert to inline
             // bash) fails even though local-supported.toml is untouched.
-            ("build_mariadb_vfs", Expectation::DormantOrExcluded("mariadb-vfs")),
-            ("build_mariadb64_vfs", Expectation::DormantOrExcluded("mariadb-vfs")),
+            (
+                "build_mariadb_test_vfs",
+                Expectation::FoldedPackage {
+                    name: "mariadb-test",
+                    target: "mariadb-test",
+                },
+            ),
+            (
+                "build_mariadb_vfs",
+                Expectation::FoldedPackage {
+                    name: "mariadb-vfs",
+                    target: "mariadb-vfs",
+                },
+            ),
+            (
+                "build_mariadb64_vfs",
+                Expectation::FoldedPackage {
+                    name: "mariadb-vfs",
+                    target: "mariadb-vfs64",
+                },
+            ),
             ("build_erlang_vfs", Expectation::DormantOrExcluded("erlang-vfs")),
             ("build_python_vfs", Expectation::DormantOrExcluded("python-vfs")),
             ("build_perl_vfs", Expectation::DormantOrExcluded("perl-vfs")),
@@ -7828,13 +8091,13 @@ mod tests {
                     // passing. Read run.sh itself to close that gap.
                     assert_run_sh_folded_dispatch(&run_sh_source, function, id);
                 }
-                Expectation::FoldedPackage(name) => {
+                Expectation::FoldedPackage { name, target } => {
                     assert!(
                         package_names.contains(name),
                         "{function} expects declared package {name:?}; \
                          packages = {package_names:?}",
                     );
-                    assert_run_sh_folded_dispatch(&run_sh_source, function, name);
+                    assert_run_sh_folded_dispatch(&run_sh_source, function, target);
                 }
                 Expectation::DormantOrExcluded(name) => assert!(
                     dormant_products.contains(name) || excluded.contains(name),
@@ -8905,8 +9168,12 @@ materialization = "lazy"
     }
 
     #[test]
-    fn coresident_table_has_the_image_writer_and_isolated_program_policy() {
-        assert_eq!(CORESIDENT_SIDE_MODULES.len(), 2);
+    fn coresident_table_has_the_image_writer_policy_and_gpu_executor() {
+        assert_eq!(CORESIDENT_SIDE_MODULES.len(), 3);
+        let executor = CORESIDENT_SIDE_MODULES.iter().find(|module| module.node_name == "kandelo-gpu-executor").unwrap();
+        assert_eq!(executor.script, "crates/gpu-executor/build-wasm.sh");
+        assert_eq!(executor.closure_crates, &["kandelo-gpu-executor", "kgpu-stream", "wasm-posix-shared"]);
+        assert_eq!(executor.artifacts, &[("kandelo_gpu_executor32.wasm", "wasm32", true)]);
         let policy = CORESIDENT_SIDE_MODULES.iter().find(|module| module.node_name == "kandelo-program-policy").unwrap();
         assert_eq!(policy.script, "crates/program-policy/build-wasm.sh");
         assert_eq!(policy.closure_crates, &["kandelo-program-policy"]);
@@ -9453,6 +9720,7 @@ materialization = "lazy"
                 jobs: 2,
                 rebuild: true,
                 verify_cache: false,
+                optional_packages: OptionalPackageFlags::default(),
             })
         );
 
@@ -9549,6 +9817,7 @@ materialization = "lazy"
             result_json: result_json.clone(),
             rebuild: false,
             verify_cache: false,
+            optional_packages: OptionalPackageFlags::default(),
         })
         .unwrap_err();
 
@@ -9725,7 +9994,9 @@ materialization = "lazy"
                         original_wasm: None,
                         guest_path: None,
                         mode: None,
+                        side_module: None,
                     }],
+                    fictions: Vec::new(),
                 },
             )]),
         };
@@ -10154,6 +10425,167 @@ materialization = "lazy"
     }
 
     #[test]
+    fn builds_registry_non_roots_only_when_named() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        package(root, "selected", &[], &[]);
+        package(root, "compiler", &[], &[("selected", "1.0.0")]);
+        package(root, "compiler-bundle", &[], &[("compiler", "1.0.0")]);
+        let selected_product = product(root, "selected-product", &[]);
+        let set = authority(
+            root,
+            &[("selected", "user-software")],
+            &[("selected-product", "selected", selected_product.as_path())],
+            &[],
+            &[],
+        );
+        let mut source = fs::read_to_string(&set)
+            .unwrap()
+            .replace("registry_non_roots = []\n", "");
+        source.push_str(concat!(
+            "\n[[registry_non_roots]]\nname = \"compiler\"\nreason = \"optional compiler\"\n",
+            "\n[[registry_non_roots]]\nname = \"compiler-bundle\"\nreason = \"optional compiler bundle\"\n",
+        ));
+        write(&set, &source);
+
+        let graph = load_and_plan(root, &set, &registry(root)).unwrap();
+        let compiler = PlanNodeV1::package("compiler", "wasm32");
+        let bundle = PlanNodeV1::package("compiler-bundle", "wasm32");
+        assert_eq!(graph.explicit_only, [bundle.clone(), compiler.clone()].into());
+        assert!(graph.authority.nodes.contains(&bundle));
+        assert!(!graph.plan.packages.iter().any(|package| package.name.starts_with("compiler")));
+        for complete in [vec![], vec!["all".to_string()]] {
+            let selected = select_graph_dependencies(&graph, &complete).unwrap();
+            assert!(!selected.contains_key(&compiler) && !selected.contains_key(&bundle));
+            assert!(is_complete_selection(&graph, &selected));
+        }
+        let named = select_graph_dependencies(&graph, &["compiler-bundle".to_string()]).unwrap();
+        assert!(named.contains_key(&bundle) && named.contains_key(&compiler));
+        assert!(named.contains_key(&PlanNodeV1::package("selected", "wasm32")));
+        assert!(!is_complete_selection(&graph, &named));
+    }
+
+    /// A generated shell recipe (`engine_registry`) that shadows `shell` and
+    /// adds a registry non-root plans that non-root with the roots, under a
+    /// different graph authority, and the standard graph is unchanged.
+    #[test]
+    fn plans_optional_packages_a_generated_shell_recipe_adds() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        package(root, "rootfs", &[], &[]);
+        package(root, "shell", &[], &[("rootfs", "1.0.0")]);
+        package(root, "compiler", &[], &[("rootfs", "1.0.0")]);
+        package(root, "compiler-bundle", &[], &[("compiler", "1.0.0")]);
+        let shell_product = product(root, "shell-product", &[]);
+        let set = authority(
+            root,
+            &[("rootfs", "user-software"), ("shell", "user-software")],
+            &[("shell-product", "shell", shell_product.as_path())],
+            &[],
+            &[],
+        );
+        let mut source = fs::read_to_string(&set)
+            .unwrap()
+            .replace("registry_non_roots = []\n", "");
+        source.push_str(concat!(
+            "\n[[registry_non_roots]]\nname = \"compiler\"\nreason = \"optional compiler\"\n",
+            "\n[[registry_non_roots]]\nname = \"compiler-bundle\"\nreason = \"optional compiler bundle\"\n",
+        ));
+        write(&set, &source);
+
+        let standard = load_and_plan(root, &set, &registry(root)).unwrap();
+        let shell = PlanNodeV1::package("shell", "wasm32");
+        let compiler = PlanNodeV1::package("compiler", "wasm32");
+        let bundle = PlanNodeV1::package("compiler-bundle", "wasm32");
+        assert_eq!(standard.explicit_only, [bundle.clone(), compiler.clone()].into());
+        assert!(!standard.dependencies[&shell].contains(&bundle));
+
+        // The generated recipe: the standard one plus the bundle.
+        let overlay = root.join(crate::shell_optional::EXTENSION_DIR).join("registry-test");
+        let shell_manifest = fs::read_to_string(root.join("packages/registry/shell/package.toml"))
+            .unwrap()
+            .replace("depends_on = [\"rootfs@1.0.0\"]", "depends_on = [\"rootfs@1.0.0\", \"compiler-bundle@1.0.0\"]");
+        write(&overlay.join("shell/package.toml"), &shell_manifest);
+        for file in ["build.toml", "build-shell.sh"] {
+            write(
+                &overlay.join("shell").join(file),
+                &fs::read_to_string(root.join("packages/registry/shell").join(file)).unwrap(),
+            );
+        }
+        let extended_registry = Registry {
+            roots: vec![overlay.clone(), root.join("packages/registry")],
+        };
+        let extended = load_and_plan(root, &set, &extended_registry).unwrap();
+        assert!(extended.dependencies[&shell].contains(&bundle));
+        assert!(extended.explicit_only.is_empty());
+        assert_ne!(extended.authority_sha256, standard.authority_sha256);
+        assert!(extended
+            .authority
+            .registry_package_toml
+            .iter()
+            .any(|entry| entry.repo_relative_path.ends_with("registry-test/shell/package.toml")));
+        let complete = select_graph_dependencies(&extended, &[]).unwrap();
+        assert!(complete.contains_key(&bundle) && complete.contains_key(&compiler));
+        assert!(is_complete_selection(&extended, &complete));
+        // Planning the standard graph again gives the standard authority.
+        assert_eq!(
+            load_and_plan(root, &set, &registry(root)).unwrap().authority_sha256,
+            standard.authority_sha256
+        );
+
+        // A generated root may only shadow a package the registry has.
+        write(&overlay.join("stray/package.toml"), "kind = \"program\"\nname = \"stray\"\n");
+        let error = load_and_plan(root, &set, &extended_registry).unwrap_err();
+        assert!(error.contains("adds package \"stray\""), "{error}");
+        fs::remove_dir_all(overlay.join("stray")).unwrap();
+
+        // And it must live where the engine generates recipes.
+        let elsewhere = root.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let error = load_and_plan(
+            root,
+            &set,
+            &Registry { roots: vec![elsewhere, root.join("packages/registry")] },
+        )
+        .unwrap_err();
+        assert!(error.contains("must be directly below"), "{error}");
+    }
+
+    #[test]
+    fn parses_optional_package_flags_for_run_plan_and_children() {
+        let run = parse_local_build_args_with_jobs(
+            &[
+                "run", "--set", "/repo/set.toml", "--source-cache-root", "/cache", "--output-root", "/out",
+                "--with-package-group", "compilers-extra", "--with-package", "zig-browser-bundle",
+            ]
+            .map(str::to_string),
+            None,
+            None,
+        )
+        .unwrap();
+        let LocalBuildCommandV1::Run(run) = run else { panic!("expected run") };
+        assert_eq!(run.optional_packages.groups, ["compilers-extra".to_string()]);
+        assert_eq!(run.optional_packages.packages, ["zig-browser-bundle".to_string()]);
+
+        let plan = parse_local_build_args_with_jobs(
+            &["plan", "--set", "/repo/set.toml", "--status", "--with-package", "zig-browser-bundle"].map(str::to_string),
+            None,
+            None,
+        )
+        .unwrap();
+        let LocalBuildCommandV1::PlanStatus(plan) = plan else { panic!("expected plan --status") };
+        assert_eq!(plan.optional_packages.packages, ["zig-browser-bundle".to_string()]);
+
+        let error = parse_local_build_args_with_jobs(
+            &["plan", "--set", "/repo/set.toml", "--with-package", "zig-browser-bundle"].map(str::to_string),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(error.contains("requires --status"), "{error}");
+    }
+
+    #[test]
     fn rejects_source_dependency_not_declared_dependency_only() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -10385,6 +10817,7 @@ materialization = "lazy"
                 products: vec!["shell".to_string()],
                 jobs: 5,
                 json: true,
+                optional_packages: OptionalPackageFlags::default(),
             })
         );
         assert!(

@@ -27,7 +27,7 @@ describe("validateVfsAssetGroupManifest", () => {
           id: "browser-main-shell",
           image: {
             bytes: 11,
-            path: "images/shell.vfs.zst",
+            path: "images/shell.kandelo-disk",
             sha256: IMAGE_SHA256,
           },
           lazy_groups: [],
@@ -36,7 +36,7 @@ describe("validateVfsAssetGroupManifest", () => {
       schema: 1,
     });
 
-    expect(manifest.products[0]?.image.path).toBe("images/shell.vfs.zst");
+    expect(manifest.products[0]?.image.path).toBe("images/shell.kandelo-disk");
     expect(manifest.assets[0]?.group).toBe("runtime");
   });
 
@@ -59,7 +59,7 @@ describe("validateVfsAssetGroupManifest", () => {
             id: "browser-main-shell",
             image: {
               bytes: 11,
-              path: "images/shell.vfs.zst",
+              path: "images/shell.kandelo-disk",
               sha256: IMAGE_SHA256,
             },
             lazy_groups: [],
@@ -82,7 +82,7 @@ describe("validateVfsAssetGroupManifest", () => {
             id: "browser-main-shell",
             image: {
               bytes: 11,
-              path: "images/shell.vfs.zst",
+              path: "images/shell.kandelo-disk",
               sha256: IMAGE_SHA256,
             },
             lazy_groups: [],
@@ -92,7 +92,7 @@ describe("validateVfsAssetGroupManifest", () => {
             id: "browser-main-shell",
             image: {
               bytes: 12,
-              path: "images/other.vfs.zst",
+              path: "images/other.kandelo-disk",
               sha256: ASSET_SHA256,
             },
             lazy_groups: [],

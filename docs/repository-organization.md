@@ -10,6 +10,7 @@ Kandelo is organized as a kernel-first monorepo. The kernel and host runtimes ar
 |------|------|--------------|
 | `crates/runtime-core/` | Engine-independent POSIX subsystems: syscalls, process table, fd tables, filesystems, signals, sockets, PTY, devices | Worker lifecycle, browser APIs, package builds |
 | `crates/kernel/` | Wasm exports and host-import adapter around runtime-core | Independent POSIX implementations, package builds |
+| `crates/host-native/` | Wasmtime runner for kernel smoke tests and short single-process build commands | General-purpose native hosting |
 | `crates/program-abi/` | Program ABI version and artifact declarations consumed by the fork instrumenter | Kernel-host-only metadata |
 | `crates/shared/` | Platform contracts and re-exports of program ABI declarations | Fork instrumentation implementation |
 | `host/src/` | TypeScript host runtime shared by Node.js and browser environments | Browser demo UI |
@@ -27,6 +28,8 @@ Kandelo is organized as a kernel-first monorepo. The kernel and host runtimes ar
 | `tools/` | Repo automation such as `xtask` and `mkrootfs` | Product runtime code |
 | `sdk/` | Cross-compilation wrapper CLI and SDK support code | Runtime host implementation |
 | `libc/` | musl submodule, musl overlay, syscall glue | General package registry |
+| `changelog.d/` | Pending reader-facing change fragments | Commit history or release artifacts |
+| `changelog/updates/` | Canonical dated updates; generates `CHANGELOG.md` | ABI and package version policy |
 
 ## Host Runtime Layout
 
@@ -92,8 +95,8 @@ Package behavior tests live with the package so future CI can map changes to rel
 
 | Path | Contents and lifetime |
 |------|-----------------------|
-| `.context/` | Retained notes, checkpoints, attachments, integration records, and the small validation ownership marker. Conductor preserves this directory when archiving a workspace. |
-| `.scratch/` | Disposable bulk data: job logs/scratch, Playwright temporary profiles and storage, temporary worktrees, source/build experiments, fuzz results, and deployment bundles. Removed with the workspace; Conductor does not preserve it as archived context. |
+| `.context/` | Retained notes, checkpoints, attachments, integration records, and the small validation ownership marker. A workspace manager may preserve this directory when archiving a workspace. |
+| `.scratch/` | Disposable bulk data: job logs/scratch, Playwright temporary profiles and storage, temporary worktrees, source/build experiments, fuzz results, and deployment bundles. Removed with the workspace; never preserved as archived context. |
 | `test-results/<run-id>/` | Playwright screenshots, traces, attachments, and reports, beside each suite's config. Removed with the workspace; explicit output/reporter overrides remain caller-owned. |
 | `test-runs/` | Ignored raw SQLite runner databases, logs and per-run summaries. Select evidence for retention explicitly; do not commit this output tree. |
 
@@ -101,6 +104,34 @@ Use a unique directory per run under `.scratch/`, or the job-provided
 `$KANDELO_AGENT_SCRATCH_DIR`. Never nest scratch checkouts or bulk generated
 output in `.context/`. Copy a concise result and any selected evidence that
 must survive archival into `.context/` or another durable destination.
+
+An archive follows the same rule as its contents: a compressed sysroot,
+build tree, browser profile, or job payload still belongs in `.scratch/`.
+For handoffs, retain decisions, source patches, result summaries, artifact
+hashes and selected compressed logs. Do not copy every build artifact into
+retained storage as a precaution, including an external handoff directory.
+Before archiving a workspace, check `.context/` with `du -sh .context` and
+review its largest entries. If bulk data has accumulated, extract any unique
+source changes and useful failure evidence, verify the smaller replacement,
+then remove the disposable payloads and redundant backup copies. Preserve
+registered validation evidence through the ownership-aware cleanup below.
+
+`python3 scripts/retained_context.py` checks the retained directory before a
+handoff; `scripts/agent-job cleanup` runs the same check after releasing its
+owned payloads. The defaults are advisory warnings at 250 MiB total, 100 MiB
+per file and 20,000 files; `--strict` opts into failure on size. The check
+never moves or deletes content. Its output is bounded to a summary and the
+ten largest entries, including with `--json`. An explicit directory
+argument can audit an archived context or external handoff. See the
+[contributor workflow](../CONTRIBUTING.md#retain-and-clean-validation-evidence)
+for reviewed overrides and workspace-manager archive-hook setup.
+
+Jobs explicitly started with `--discard-on-success` can have their entire
+successful payload retired by the next job start or `agent-job tidy` once
+their writers exit. Summaries remain in the registry. This provides ongoing
+cleanup in `.scratch/` without guessing which source or evidence is useful;
+failed and unmarked runs remain until reviewed. Never mark required outputs
+or unique source experiments disposable.
 
 Keep private agent progress ledgers and handoffs in `.context/`, not in
 tracked tool-specific directories. Keep reusable design rationale in `docs/`

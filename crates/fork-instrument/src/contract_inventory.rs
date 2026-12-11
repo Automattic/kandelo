@@ -36,10 +36,11 @@ pub struct ReservedEnvImport {
 ///
 /// * `__wasm_posix_*` — private libc/glue helpers.
 /// * `drmFoo` / `gbm_foo` / `eglFoo` / `glFoo` — the sysroot platform
-///   libraries `scripts/build-dri-stubs.sh` and `scripts/build-gles-stubs.sh`
-///   install. The host implements none of these by name; guests reach the
-///   real implementations through `/dev/dri/*` ioctls, so an import here is
-///   always an unresolved symbol.
+///   libraries: `scripts/build-dri-stubs.sh`'s libdrm and libgbm, and the
+///   Rust GL driver `scripts/build-musl.sh` installs as libEGL and
+///   libGLESv2. The host implements none of these by name; guests reach
+///   the real implementations through `/dev/dri/*` ioctls and the kgpu
+///   extension, so an import here is always an unresolved symbol.
 ///
 /// The library families match on an uppercase letter (or `_` for GBM) after
 /// the prefix, which is how their upstream naming works and which keeps

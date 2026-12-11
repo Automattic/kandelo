@@ -13,5 +13,5 @@ kandelo_package_prepare_build_roots "$HERE" wasm32
 source "$REPO_ROOT/scripts/install-package-man-pages.sh"
 OWNER="${WASM_POSIX_DEP_MODESET_DIR:?modeset dependency dir required}"
 
-kandelo_man_pages_own_commands modeset-docs modeset 0.1.0 \
+kandelo_man_pages_own_commands --native modeset-docs modeset 0.1.0 \
     modeset.1="$OWNER/modeset.wasm"

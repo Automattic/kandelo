@@ -1,0 +1,29 @@
+{
+  "image": "/opt/kandelo/guest/rootfs.kandelo-disk",
+  "kernel": "/opt/kandelo/guest/kernel.wasm",
+  "uid": 1000,
+  "gid": 1000,
+  "maxWorkers": 8,
+  "env": {
+    "HOME": "/root",
+    "TMPDIR": "/run/kandelo"
+  },
+  "mounts": [
+    { "path": "/__w", "exclusiveNativeWriters": true },
+    { "path": "/__e", "readonly": true },
+    { "path": "/__t", "exclusiveNativeWriters": true },
+    { "path": "/github", "exclusiveNativeWriters": true },
+    { "path": "/tmp", "exclusiveNativeWriters": true },
+    { "path": "/usr/local", "seedFromImage": true, "exclusiveNativeWriters": true }
+  ],
+  "sdkToolDelegation": {
+    "driver": "/opt/kandelo/bin/kandelo-cc",
+    "env": {
+      "PATH": "@NATIVE@/bin",
+      "LLVM_BIN": "@NATIVE@/bin",
+      "WASM_POSIX_CALLTYPES_PLUGIN": "/opt/kandelo/lib/KandeloCallTypes.so",
+      "HOME": "/root",
+      "TMPDIR": "/run/kandelo"
+    }
+  }
+}

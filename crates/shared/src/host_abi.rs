@@ -14,6 +14,15 @@ use crate::{
     SCHED_AFFINITY_MASK_SIZE, WASM_RUSAGE_WIRE_SIZE,
 };
 
+/// Already-raw caller addresses carried unchanged through host staging for
+/// readiness calls whose copyout runs in the kernel, including after a park.
+/// These are kernel-host staging rules. The guest still writes the same
+/// six words to the same channel, and its ABI digest stays fixed.
+pub const DIRECT_READINESS_ADDRESS_SLOTS: &[(u32, &[u8])] = &[
+    (extra_syscalls::SYS_EPOLL_PWAIT, &[1, 4]),
+    (extra_syscalls::SYS_EPOLL_WAIT, &[1]),
+];
+
 /// Direction of a marshalled pointer argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyscallArgDirection {
@@ -254,8 +263,7 @@ macro_rules! entry {
 /// Pointer argument descriptors for kernel requests that serve a program
 /// extension (`crate::extension_requests`). They stage exactly like
 /// [`SYSCALL_ARG_DESCRIPTORS`], but they are a kernel-host contract rather
-/// than base program surface: no program's libc marshals these numbers, the
-/// process worker issues them on the program's behalf.
+/// than base program surface. The import either issues or negotiates them.
 pub const EXTENSION_REQUEST_DESCRIPTORS: &[SyscallArgDescriptor] = &[
     entry!(
         // klogctl(action, buf, len). The size and clear actions take no buffer
@@ -273,6 +281,42 @@ pub const EXTENSION_REQUEST_DESCRIPTORS: &[SyscallArgDescriptor] = &[
                 crate::extension_requests::KMSG_CAPACITY_BYTES as u32,
             )]
     ),
+    entry!(
+        crate::extension_requests::PSYNC_V1,
+        [
+            desc!(1, In, kernel_dereferenced!(), nullable),
+            desc!(4, In, kernel_dereferenced!(), nullable),
+        ]
+    ),
+    // The fault address is diagnostic data, never a pointer to dereference.
+    entry!(crate::extension_requests::STACK_FAULT_V1, []),
+    entry!(
+        // kgpu.v2 op argument: one InOut struct whose length is the import's
+        // `size`. The process worker's import answers -22 before issuing the
+        // request unless `size` is the op's struct size
+        // (`kgpu::op_arg_size_v2`, Ruling R11), which bounds what it stages;
+        // the kernel handler re-checks. A request issued on a channel
+        // directly is bounded by scratch capacity, like any other
+        // argument-sized buffer.
+        crate::extension_requests::KGPU_V2,
+        [desc!(0, InOut, arg!(1), required)]
+    ),
+    entry!(
+        // Grouped side-module variant admission: (fd, the library's SHA-256
+        // in, the admitted variant's SHA-256 out).
+        crate::extension_requests::GROUPED_SIDE_MODULE_V1,
+        [desc!(1, In, fixed!(32), required), desc!(2, Out, fixed!(32), required)]
+    ),
+];
+
+/// These requests park explicitly in the kernel. Retry-shaped errors are
+/// results to publish, including a failed try operation or timed signal poll.
+pub const KERNEL_FINAL_RETRY_RESULTS: &[u32] = &[
+    extra_syscalls::SYS_FUTEX,
+    extra_syscalls::SYS_RT_SIGTIMEDWAIT,
+    extra_syscalls::SYS_FLOCK,
+    Syscall::Fcntl as u32,
+    crate::extension_requests::PSYNC_V1,
 ];
 
 /// The descriptor entry for a channel request: a base syscall first, then an

@@ -1,3 +1,4 @@
+import type { ProcessMemoryLayout } from "./process-memory";
 import { describeWasmArtifactPolicyFailures } from "./constants";
 import {
   CH_DATA_SIZE,
@@ -6,6 +7,7 @@ import {
 import { waitForDeferredFetch } from "./vfs/rootfs-lazy-archives";
 import { KernelReentrantEntryError } from "./kernel-entry-gate";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
+import type { KernelExecContentIdentity } from "./wasm-module-cache";
 
 const EAGAIN = 11;
 const EFBIG = 27;
@@ -17,8 +19,8 @@ const EOVERFLOW = 75;
 const ETIMEDOUT = 110;
 
 // An exec target the image only names (a lazy file, or a lazy-archive member)
-// is fetched by the host on first read through `host_fetch_deferred`, and the
-// kernel's read returns EAGAIN until that fetch settles, then either bytes or
+// is resolved by the host on first read (`host_resolve_resource`), and the
+// kernel's read returns EAGAIN until the kernel has it, then either bytes or
 // a terminal error. So EAGAIN here is transient and retrying is safe: the
 // kernel's exec-target read records nothing before it fails, making a
 // same-offset retry idempotent. The retry waits for the fetch to settle
@@ -49,6 +51,8 @@ export interface PreparedExecKernel {
   ): number;
   execTargetCancel(ownerPid: number, target: number): number;
   execTargetAdmit(ownerPid: number, target: number, expectedAbi: number): ExecTargetAdmission;
+  /** Attest the exact fully observed bytes of a kernel-owned file version. */
+  execTargetContentIdentity?(ownerPid: number, target: number): KernelExecContentIdentity | undefined;
   /** The next settlement of a deferred fetch in flight, or `null` when none
    *  is; see `CentralizedKernelWorker.deferredFetchSettled`. Optional: a
    *  kernel without a deferred pipe never returns EAGAIN for one. */
@@ -117,7 +121,7 @@ export async function readPreparedExecTarget(
   kernel: PreparedExecKernel,
   ownerPid: number,
   target: number,
-): Promise<Uint8Array> {
+): Promise<Uint8Array<ArrayBuffer>> {
   try {
     const size = await retryKernelEntryResult(() => kernel.execTargetSize(ownerPid, target));
     if (size < 0n) {
@@ -139,7 +143,7 @@ export async function readPreparedExecTarget(
       );
     }
 
-    let output: Uint8Array;
+    let output: Uint8Array<ArrayBuffer>;
     try {
       // This is the sole target-sized allocation. Every kernel read is copied
       // into a bounded view of this exact destination.
@@ -218,6 +222,72 @@ export async function readPreparedExecTarget(
   }
 }
 
+/**
+ * Retain, read and bind the SDK-prepared group image at `variantPath`, the
+ * installed variant path of a grouped program's exact source bytes. `null`
+ * when the image carries no variant for this source; the exec then proceeds
+ * with the source alone. Otherwise the image bytes the kernel bound, which
+ * commit revalidates. The image token is this function's own and is
+ * cancelled exactly once before it returns; the caller's exec target stays
+ * the caller's.
+ */
+export async function prepareSdkGroupImage(
+  kernel: PreparedExecKernel,
+  ownerPid: number,
+  variantPath: string,
+  prepareImageTarget: (path: string) => number,
+  bindImage: (image: number) => number,
+): Promise<Uint8Array<ArrayBuffer> | null> {
+  const image = await retryKernelEntryResult(() => prepareImageTarget(variantPath));
+  if (image === -ENOENT) return null;
+  if (image <= 0) {
+    throw new PreparedExecTargetError("Cannot retain SDK program variant", image < 0 ? -image : EIO);
+  }
+  let imageCancelled = false;
+  try {
+    // Populate the retained candidate before Rust checks its exact bytes,
+    // source digest, ABI, permissions and executable binding.
+    let observedImage: Uint8Array<ArrayBuffer>;
+    try {
+      observedImage = await readPreparedExecTarget(kernel, ownerPid, image);
+    } catch (cause) {
+      if (!(cause instanceof PreparedExecTargetError) || !cause.targetCancelled) throw cause;
+      // WHY: a failed read has already cancelled the image token. A second
+      // cancel finds no token and fails with EINVAL, which used to replace
+      // the read's own errno (an ENOMEM became EINVAL). The flag spoke for
+      // the image token only, so the caller gets a fresh error and still
+      // cancels its own exec target.
+      imageCancelled = true;
+      throw new PreparedExecTargetError(cause.message, cause.errno);
+    }
+    const result = await retryKernelEntryResult(() => bindImage(image));
+    if (result < 0) throw new PreparedExecTargetError("Kernel refused SDK group image binding", -result);
+    // Binding verified this observation against the retained executable
+    // and installed the image as the target's snapshot.
+    return observedImage;
+  } finally {
+    if (!imageCancelled) {
+      const cancelled = await retryKernelEntryResult(() => kernel.execTargetCancel(ownerPid, image));
+      if (cancelled < 0) throw new PreparedExecTargetError("Cannot release SDK image target", -cancelled);
+    }
+  }
+}
+
+/** Copied layout only. KernelWorker's private association supplies authority;
+ * a matching object shape cannot select or attach a memory backend. */
+export interface GroupedExecReservation {
+  readonly kind: "memory-group-exec";
+  readonly layout: Readonly<ProcessMemoryLayout>;
+}
+
+export interface PreparedExecBackend {
+  readonly reservation: GroupedExecReservation;
+  readonly supportedProgramExtensions: ReadonlySet<string>;
+  readonly rollback: (outcome: "uncommitted" | "rejected" | "uncertain") => void | Promise<void>;
+  /** Synchronous publication before startAfterCommit, without yielding. */
+  readonly committed: () => void;
+}
+
 export interface PreparedExecLaunchRequest {
   readonly pid: number;
   diagnosticPath: string;
@@ -225,12 +295,13 @@ export interface PreparedExecLaunchRequest {
   readonly envp: string[];
   readonly targetBytes: ArrayBuffer;
   readonly targetModule: WebAssembly.Module;
+  readonly groupedExec?: GroupedExecReservation;
 }
 
 /** Host work that becomes legal only after the shared launcher commits. */
 export interface PreparedExecLaunchPlan {
   /** Release replacement resources when the kernel rejects the commit. */
-  readonly onCommitFailure: (result?: number) => void;
+  readonly onCommitFailure: (result?: number) => void | Promise<void>;
   /** Retire the old image and start the replacement without another commit. */
   readonly startAfterCommit: () => Promise<number>;
 }
@@ -248,7 +319,8 @@ export interface PreparedExecLaunchOptions {
   readonly argv: string[];
   readonly envp: string[];
   readonly expectedAbi: number;
-  readonly prepareInitialTarget: () => number;
+  /** May wait for a persistent checkpoint the kernel requested first. */
+  readonly prepareInitialTarget: () => number | Promise<number>;
   readonly prepareInterpreterTarget: (interpreterPath: string) => number;
   readonly commitTarget: (
     target: number,
@@ -257,10 +329,21 @@ export interface PreparedExecLaunchOptions {
   ) => number;
   /** Compile, or reuse the module already compiled for, exactly these bytes. */
   readonly compileModule: CompileWasmModule;
+  /** Only the shared launcher sees the retained token. Backend preparation
+   * returns an opaque context, never commit/target authority to callbacks. */
+  readonly prepareBackend?: (target: number, bytes: ArrayBuffer) => PreparedExecBackend | Promise<PreparedExecBackend>;
+  /** Bind a descriptor-backed SDK implementation before final admission.
+   * Return the exact bytes the kernel bound, or null when no variant exists. */
+  readonly prepareImage?: (target: number, bytes: ArrayBuffer,
+    prepareImageTarget: (path: string) => number) => Promise<Uint8Array<ArrayBuffer> | null>;
+  /** Initial launch only: Rust independently validates the exact target under
+   * its explicitly selected group. This grants no allocation or commit. */
+  readonly supportedProgramExtensions?: ReadonlySet<string>;
 }
 
 export type CompileWasmModule = (
   bytes: ArrayBuffer,
+  identity?: KernelExecContentIdentity,
 ) => Promise<WebAssembly.Module>;
 
 /** Decode the record `kernel_exec_target_admit` writes. */
@@ -289,10 +372,6 @@ function preparedTargetToken(result: number): number {
   );
 }
 
-function exactArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  return bytes.buffer as ArrayBuffer;
-}
-
 export async function launchPreparedExecTarget(
   options: PreparedExecLaunchOptions,
   callback: ExecLaunchCallback,
@@ -302,6 +381,13 @@ export async function launchPreparedExecTarget(
   // waited out on a later turn rather than reported as an exec failure.
   let target = preparedTargetToken(await retryKernelEntryResult(options.prepareInitialTarget));
   let targetLive = true;
+  let backend: PreparedExecBackend | undefined;
+  let backendSettled = false;
+  const rollbackBackend = async (outcome: "uncommitted" | "rejected" | "uncertain"): Promise<void> => {
+    if (!backend || backendSettled) return;
+    backendSettled = true;
+    await backend.rollback(outcome);
+  };
   let launchArgv = [...options.argv];
   let finalDiagnosticPath = options.diagnosticPath;
   try {
@@ -346,12 +432,26 @@ export async function launchPreparedExecTarget(
         );
       }
     }
-    const targetBytes = exactArrayBuffer(bytes);
+    if (options.prepareImage) {
+      const boundImage = await options.prepareImage(
+        target, bytes.buffer, options.prepareInterpreterTarget,
+      );
+      if (boundImage) {
+        bytes = boundImage;
+        admission = await admit();
+      }
+    }
+    const targetBytes = bytes.buffer;
+    if (admission.kind !== "refused" && options.prepareBackend) {
+      backend = await retryKernelEntryResult(() => options.prepareBackend!(target, targetBytes));
+    }
     // The kernel judged these exact bytes; the host adds only the fork
     // contract, which the kernel cannot judge until the fork work lands.
     const refusal = admission.kind === "refused"
       ? admission.reason
-      : describeWasmArtifactPolicyFailures(targetBytes).join("; ");
+      : describeWasmArtifactPolicyFailures(targetBytes, {
+          supportedProgramExtensions: backend?.supportedProgramExtensions ?? options.supportedProgramExtensions,
+        }).join("; ");
     if (refusal !== "") {
       throw new PreparedExecTargetError(
         `prepared exec target is not runnable: ${refusal}`,
@@ -359,11 +459,14 @@ export async function launchPreparedExecTarget(
       );
     }
 
-    // Every admission check above ran on these exact bytes; the cache only
-    // replaces the compile step, never the checks.
+    // All admission checks still run on these bytes. The kernel can attest
+    // their verified archive extent or identify a previously hashed version.
     let targetModule: WebAssembly.Module;
     try {
-      targetModule = await options.compileModule(targetBytes);
+      const identity = options.kernel.execTargetContentIdentity
+        ? await retryKernelEntryResult(() => options.kernel.execTargetContentIdentity!(options.ownerPid, target))
+        : undefined;
+      targetModule = await options.compileModule(targetBytes, identity);
     } catch (cause) {
       if (cause instanceof WebAssembly.CompileError) {
         throw new PreparedExecTargetError(
@@ -381,9 +484,11 @@ export async function launchPreparedExecTarget(
       envp: [...options.envp],
       targetBytes,
       targetModule,
+      ...(backend ? { groupedExec: backend.reservation } : {}),
     };
     const decision = await callback(request);
     if (typeof decision === "number") {
+      await rollbackBackend("uncommitted");
       targetLive = false;
       await retryKernelEntryResult(() => options.kernel.execTargetCancel(options.ownerPid, target));
       return decision < 0 ? decision : -EIO;
@@ -419,16 +524,23 @@ export async function launchPreparedExecTarget(
           await new Promise<void>(resolve => setTimeout(resolve, 0));
           continue;
         }
-        decision.onCommitFailure();
+        try { await rollbackBackend(targetLive ? "uncommitted" : "uncertain"); }
+        finally { await decision.onCommitFailure(); }
         throw cause;
       }
     }
     if (commitResult < 0) {
-      decision.onCommitFailure(commitResult);
+      try { await rollbackBackend("rejected"); }
+      finally { await decision.onCommitFailure(commitResult); }
       return commitResult;
     }
+    // This stays on the commit stack: no await may expose a committed image
+    // before its host owner starts the exact replacement transition.
+    backendSettled = true;
+    backend?.committed();
     return await decision.startAfterCommit();
   } catch (cause) {
+    await rollbackBackend("uncommitted");
     if (targetLive) {
       targetLive = false;
       const error = targetError(cause, "prepared exec launch failed");

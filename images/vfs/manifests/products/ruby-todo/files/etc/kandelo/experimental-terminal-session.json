@@ -1,0 +1,14 @@
+{
+  "kind": "kandelo-experimental-terminal-session",
+  "version": 1,
+  "initial": {
+    "path": "/usr/bin/ruby",
+    "argv": [
+      "ruby",
+      "-e",
+      "require 'irb'; IRB.start"
+    ],
+    "uid": 0,
+    "gid": 0
+  }
+}

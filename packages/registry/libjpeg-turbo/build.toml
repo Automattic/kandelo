@@ -1,0 +1,8 @@
+script_path = "packages/registry/libjpeg-turbo/build-libjpeg-turbo.sh"
+inputs = [
+  "sdk/cmake/Platform/Kandelo.cmake",
+  "packages/registry/libjpeg-turbo/build-libjpeg-turbo.sh",
+]
+repo_url    = "https://github.com/Automattic/kandelo.git"
+commit      = "UNPUBLISHED"
+revision    = 1

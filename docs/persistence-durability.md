@@ -73,7 +73,7 @@ image. This removes JavaScript decoded-image hashing from this import path,
 not the two passes themselves. Some compressed streams have no decoded length
 upfront, while the checked-image writer requires that length; staging therefore
 keeps the raw import format rather than inventing another saved-image format.
-The final checked base still uses the selected CRC32C or SHA-256 policy.
+The final checked base uses CRC32C checks.
 
 Authenticated asset-download hashes are a separate contract and remain checked
 before source EOF can complete. The importer snapshots at most 64 KiB of a
@@ -99,19 +99,19 @@ directory or dispatching a writer. A refusal before dispatch removes that
 healthy file without retiring another source's uncertain ownership.
 
 The source saved-computer envelope is version 6. Its immutable base is a
-Rust checked image containing an ordinary VFS image. The manifest records
+Rust checked image containing a Kandelo disk. The manifest records
 the checking policy, expected header identity, physical and logical lengths,
-journal identity and generation. Ordinary product VFS imports remain valid
+journal identity and generation. Product Kandelo disks remain valid
 installation inputs. Earlier saved-computer envelopes are not migration
 inputs and must not be silently converted, reset or recomposed from a URL.
 Native journal/index formats have their own admission rules; an envelope
 version is not a guest ABI version. The current guest ABI is 55.
 
-New computers default to CRC32C. SHA-256 content binding is opt-in at
-creation. Reopen preserves the recorded policy. CRC32C checks
-accidental damage, not malicious substitutions. SHA-256 binds blocks to an
-expected identity; storing that identity in the same origin does not create
-an external trust anchor or prevent coordinated rollback of all local files.
+Checked bases use CRC32C. It checks accidental damage, not malicious
+substitutions. The opt-in SHA-256 policy was removed; a base that recorded
+it is refused when opened. Storing an identity in the same origin would not
+have created an external trust anchor or prevented coordinated rollback of
+all local files in any case.
 
 ## Acknowledgements and sync
 
@@ -175,10 +175,11 @@ computers. Installing a replacement must retain ownership, verify its
 bytes and preserve the last bootable generation through publication.
 
 Automatic journal compaction creates a separate journal/index/seal target.
-New writes and metadata mutations wait for immediate host compaction when the
-active tail reaches its admission bound. This maintenance pressure is not
+New writes and metadata mutations, from guests or from the host's own
+whole-file writes, wait for immediate host compaction when the active tail
+reaches its admission bound. This maintenance pressure is not
 reported as `ENOSPC`; logical filesystem capacity and actual host quota still
-produce `ENOSPC`. Waiting does not acknowledge data or alter the existing
+produce `ENOSPC`. When the underlying storage refuses a write, flush or truncate for lack of space, the host emits a `storage-capacity` diagnostic once per boot. Logical capacity refusals occur in the kernel. Waiting does not acknowledge data or alter the existing
 checkpoint/activation publication order. Already accepted dirty data can
 still flush while new mutations wait.
 Activation controls identify the acknowledged writable generation. A valid
@@ -240,6 +241,269 @@ unrepresentable file growth is `EFBIG`; memory admission can fail with
 Host quota errors must remain distinguishable from integrity failure and
 must not trigger automatic rollback, format conversion or reset.
 
+Legacy KIFS images store separate block and inode ceilings. Shell images declare 512 MiB
+and 65,536 inode slots, with a build gate of 32,768 free slots. A byte-only
+rebase of an imported image preserves its inode capacity when the tree fits.
+The serialized image reserves 128 bytes per inode slot as part of its block
+geometry. The image writer materializes inode table pages as it needs them,
+and the mounted namespace allocates resident entries as objects are loaded
+or created. The logical ceilings do not change the runtime memory budgets.
+
+Legacy saved computers store their checked base image, KOVL version 1
+journal and any checkpoint on disk. The kernel reconstructs the live
+namespace in memory during boot. The
+[KIFS v3 design](plans/2026-11-25-disk-backed-rootfs-metadata.md)
+uses one authenticated on-disk tree for the namespace and file-block
+references. The shared Node and browser boot path can select a standalone
+volume for a new or saved computer.
+This path covers guest lookup, directory listing, file and symlink reads,
+regular-file creation, writes, truncation, sync, hard links, regular-file
+rename and unlink, directory and symlink creation, permissions, ownership,
+and timestamps. Descriptor-based file metadata changes address the pinned
+inode after rename or unlink. Shrinking a sparse file releases the removed
+blocks and clears any discarded bytes in its last retained block. Growing it
+again exposes zeroes in that range. Open directory descriptions pin their
+v3 inodes. Renaming an ancestor updates the paths used for descriptor-relative
+lookup. Replacing or removing an open directory detaches its last name.
+The descriptor can still stat the original inode until close. Removing the last name, including replacement by rename, keeps
+the old inode readable through its open descriptor. Its data remains
+charged until the last descriptor or mapping releases it. KIFS records
+that inode in an indexed orphan set in the same commit that removes its
+last name. Final release removes the marker and reclaims the inode in one
+commit. A fresh exclusive writable mount checks this set and finishes
+interrupted releases. A read-only open leaves the volume untouched.
+A failed reclaim preserves the storage error for sync and stops writes
+until the next mount. Logical reclamation makes space reusable inside the
+filesystem. Compaction recovers physical space in the backing file.
+On the standalone mount, opening a deferred file reads its declaration from the
+authenticated tree. The shared Rust reader verifies declared file or archive
+digests and serves ordinary reads and private file mappings. Archive
+descriptors in the mounted volume select ZIP members or standalone Zstandard
+files. A mismatch returns `EIO`. Host adapter version 9 carries the
+resource length with the positioned read, so the first fetch can use bounded
+disk staging without enumerating the volume's deferred files at boot.
+
+A quiescent standalone v3 computer can export a compact KIFS snapshot
+to an empty positioned file on Node or in OPFS. The Rust writer copies
+reachable records, verifies both new superblocks and reads back the
+authenticated tree and file blocks. The host returns the physical length
+and SHA-256 digest. A failed export leaves the mounted computer authoritative.
+A writer with an uncertain published root must reopen before exporting.
+The byte-returning API stages the same snapshot on temporary storage,
+allocates its result at the compact file length and checks the returned
+bytes against the digest. On Node the temporary file is unlinked after
+opening. OPFS uses the existing scratch-file owner lock and orphan cleanup.
+Both export APIs leave the original generation active.
+
+The bootable Kandelo disk export uses the live namespace, including
+visible journaled writes, to produce a portable `.kandelo-disk` file.
+The exported computer boots from its own disk. The original checkpoint
+and redo log continue to back the saved Library computer.
+
+### Upgrading a saved computer
+
+The shared Node and browser boot protocol accepts an explicit upgrade
+profile for checked resizable computers. The development profile selects
+at least 1 GiB. The custom profile keeps a computer's declared capacity.
+The Kandelo app enables the CRC32C journal on the first initialization of
+a new Library computer. The host's positive `journalEnabled` option
+selects the journal for a development-profile first boot. The app marks
+the filesystem initialized after checking that the journal is mounted.
+An interrupted initialization can retry with the same checked base.
+Existing computers reopen their saved format. The app
+shows the mounted version in Internals → Config. An activated KIFS volume takes
+precedence over every profile. Raw images without a checked binding retain
+their existing default. Fixed computers keep their declared geometry. On v3,
+live metadata and allocated data draw from the same capacity. The volume
+grows as records are written, and `statvfs` reports zero for the separate
+inode-limit fields.
+
+### Live writes, synchronization and power failure
+
+On a journaled volume, a successful `write` admits logical quota and
+makes the accepted bytes visible in the live mount. Accepted writes
+remain buffered until the log drains. Backing-store quota and I/O
+errors can surface at that point, including during `fsync`. Failed syncs
+leave accepted dirty bytes available for retry while the mount is alive.
+The journal bounds memory and log space and applies backpressure before
+admitting more changes.
+
+Successful `fsync` means Node's `fsyncSync` or Chromium, Firefox, and
+WebKit's OPFS access-handle `flush()` acknowledged the log and its commit
+descriptor. Clean shutdown synchronizes pending changes and confirms
+both handles closed. These are host acknowledgements. Survival of an
+actual physical power loss remains pending qualification.
+
+### Classic v3 writes and synchronization
+
+A mounted KIFS v3 transaction combines adjacent appends in an optional
+16 KiB buffer charged to the kernel I/O budget. The first buffered
+append attempts admission and falls back to direct writes when memory
+is unavailable. The transaction still writes every file block to
+positioned storage before returning success.
+
+Within a publication group, the kernel can retain up to 2,048 changed
+index keys in an admitted edit map. Ordinary reads see those edits.
+Publication builds the corresponding index pages before publishing
+either root replica. An operation that outgrows the edit map can
+materialize the group during its own transaction. Until publication,
+recovery uses the previous durable root. A failed write or partial append
+can leave storage beyond that root available for reuse.
+
+KIFS v3 groups publication to amortize the three host flushes required
+for a durable root. A successful ordinary `write` makes its returned bytes
+visible through the live root. Namespace operations and allocation counters
+advance with that root. A worker crash or power failure can lose several
+successful, unsynced operations together. Eager v3 published each mutation
+before returning success and exposed a smaller window of unsynced work.
+
+A successful guest `fsync` on this volume covers the root containing
+that change. To publish pending work, the kernel waits for the host to
+acknowledge the appended pages, then each root replica in turn. A clean
+sync can return without further I/O. After writing A, syncing successfully, and then
+writing B, a crash can recover A or a subsequently published B. This
+guarantee depends on the host and device preserving acknowledged flushes.
+Tests cover interrupted publication and abrupt worker termination. Physical
+power cuts and hosts that reorder or lose acknowledged writes belong to
+the [durability follow-up](plans/2026-11-25-disk-backed-rootfs-metadata.md#durability-follow-up).
+
+The next mutation publishes the current group once it has accumulated
+64 operations or 1 MiB of appended pages. A metadata operation may
+succeed in the live edit map and a later `fsync` can report host
+`ENOSPC` during index construction. The previous durable root and
+live edits remain available if index construction fails before either
+root replica is written. Kernel workers also request
+publication every two seconds while runnable. Suspension can delay that
+timer indefinitely. Explicit synchronization, clean shutdown and
+compaction publish pending changes. If flushing appended data fails, the
+live root remains available for retry. A failure writing or flushing a
+root replica leaves publication uncertain and stops the writer until reopen.
+
+### Physical power-loss qualification
+
+Use a disposable computer and a disposable storage device. Record the
+computer model, storage model and firmware, connection, OS build, host
+runtime version, and hashes of the candidate kernel, host bundle and image.
+The witness needs a separate power source. Record the witness computer and
+the independently controlled switched outlet or DC relay used to cut power
+to both the test machine and any separately powered storage. Remove battery
+backup from the test path, or use a test machine with no battery. Use a
+supported electrical switching device sized for the equipment.
+
+Start from a fresh saved computer. Run a guest workload that records
+monotonic transaction IDs and hashes, maintains a hard link, and reports the
+guest fsync result to the witness. The witness appends the ID, expected
+contents and namespace, and received result to its own log and flushes
+that log before requesting a post-acknowledgement cut. Also run separate
+cuts before the acknowledgement. Record the requested and observed cut
+times and the last acknowledgement on the witness. Never send a clean
+shutdown during a cut trial.
+
+Repeat across first creation, ordinary journal commits, and forced
+checkpoint rotation under disposable storage pressure. After each cut,
+boot the same Kandelo build and compare its recovered state with the
+witness log. Require every acknowledged transaction to be present, allow
+a later unacknowledged transaction only when its complete state is
+consistent, and check inode identities, hard-link counts, contents and
+space accounting. Reopen again to check that recovery converges. Keep
+the full attempt log, including failures and ambiguous results. Repeat
+per host and device under qualification.
+
+Process termination and simulated cuts exercise persistence ordering
+under the model that successful flushes survive. The physical procedure
+tests that assumption on an identified host and device. Qualification
+remains pending until an actual cut and verified recovery are recorded.
+
+### Upgrade activation and retirement
+
+A journaled saved generation uses a distinct KIFG seal revision to
+require CRC32C redo revision 2. Revision 4 selects a journaled
+successor from a legacy (SHA-256 KOVL) predecessor. Revision 5 selects one
+from a KIFS predecessor. The current activation record binds the seal
+and the checkpoint identity. The redo descriptors bind the log to
+the checkpoint's identity and committed root. The reader requires
+both files. A missing or unreadable redo file prevents the mount.
+
+Boot prepares the first checkpoint and initializes the redo file in
+the inactive slot. Later rotations flush the active journal before
+building the inactive checkpoint. Both activation controls must
+acknowledge the replacement before the next generation can accept
+guest writes. Reclamation follows successful activation. Older
+readers must refuse the new generation after publication. A rollback
+that needs the saved data requires an export compatible with its
+target reader.
+
+A full redo log refuses further writes with `EAGAIN` and asks for a
+rotation; the call that met it waits for the checkpoint and runs again.
+Shared file mappings follow the same rule. When their writeback meets a
+full log, the refused pages stay dirty in the kernel and are not recorded
+as lost. `munmap`, `MAP_FIXED`, `msync` and exec or spawn target
+preparation wait for the rotation and retry, as ordinary calls do. The
+rotation's own fence of mapped files does not wait for that writeback:
+it checkpoints the committed state, and the retained pages are written
+into the successor log by the retried call. Previously the fence's refused
+writeback cancelled every rotation, so one large mapped write could leave
+the volume refusing all later writes and execs.
+
+Boot replays the source under its exclusive lease. Rust copies the effective
+namespace into a separate positioned file and opens the result for a
+read-only comparison with the source. It checks inode numbers, contents,
+metadata, sparse blocks, deferred descriptors and allocator state. Upgrade
+diagnostics cover the copy and the handoff. Ordinary v3 boots open the
+selected generation directly.
+
+The two existing KOGA activation controls authenticate a 136-byte KIFG
+seal. The seal binds the predecessor's sequence, generation, slot, base
+digest and seal digest, the new slot and a fresh nonce. Its CRC32C and 28
+bytes of that nonce form the expected identity of the v3 volume. Legacy
+conversion also stages a 72- or 104-byte revision 2 KIFR retirement receipt.
+Its nonce and CRC32C supply the KIFG nonce. It binds fresh randomness and
+SHA-256 digests of the complete source journal and optional index, which is
+how the legacy KOVL format identifies them. KIFG version 1 seals and KIFR
+revision 1 receipts named SHA-256 KIFS volumes from development builds and
+are refused. The legacy KOVL journal, its index and its SHA-256 KOGA
+activation records stay readable until `main` ships the KIFS v3 conversion
+and saved computers have had time to convert. The predecessor activation already
+binds its checkpoint seal. The `.volume`, `.volume-seal` and `.retirement`
+files in slots g0 and g1 belong to this protocol. The checked base,
+source journal and checkpoint remain available through publication.
+
+Before activation the current controls continue to name the source. A retry
+reuses the inactive staging files after confirming that
+authority. A host space refusal, native logical-space refusal or memory
+admission failure during candidate staging releases the partial target and
+reports why the upgrade was deferred. The verified source can continue
+serving the current session. A storage error during activation requires
+recovery before another write. Once either control durably names the successor, restart checks
+the successor and repairs the other replica. A KOVL-only reader refuses
+the published successor. Conflicting controls or an absent active volume
+fail recovery. Boot with no controls and leftover v3 staging also requires
+recovery.
+
+During use, the runtime requests compaction when the committed file exceeds
+both 32 MiB and three times the live allocation. Node and browser workers
+check periodically. Compaction copies reachable records and verifies them
+under a new seal. Mutations are held through publication. The running kernel
+keeps open descriptions and mapping pins while switching backing files. Once
+both controls and the mount select the new volume, the worker closes the
+previous v3 handle and removes its two owned files. Compaction requires space
+for the candidate alongside the source.
+
+After the first upgrade the worker compares each remaining predecessor
+file against the authenticated retirement evidence under the same lease.
+It removes the exact journal, index and seal, then removes the receipt.
+A crash between unlinks leaves the receipt for the next owner. Boot skips
+files already removed and verifies the rest before continuing cleanup.
+A changed source is preserved and reported. An invalid receipt cannot
+authorize deletion. The immutable checked base stays bound to the computer.
+After cleanup ordinary boots probe for the small receipt and open the
+active generation without scanning the original journal or its directory.
+
+Resizable development shells use the development profile described above to
+stage their first v3 generation. The plan records the functional cutover
+and the remaining work.
+[Power-loss qualification and recovery](plans/2026-11-25-disk-backed-rootfs-metadata.md#durability-follow-up).
+
 OPFS is local to a browser origin/profile. Browser eviction, explicit site
 data removal, private-browsing lifecycle or profile/device loss can remove
 it. The source candidate does not promise eviction immunity or a successful
@@ -261,6 +525,7 @@ report open workload failures separately from historical evidence.
 | --- | --- |
 | Dirty-cache visibility and failed writeback | `host/test/fixed-rootfs-persistence.test.ts` and `apps/browser-demos/test/fixed-rootfs-persistence.spec.ts` cover write, partial-write, eviction and flush failures, retained dirty reads, sync errors and reopening. Guest write success and sync success remain distinct. |
 | Compaction publication crash cuts | `host/test/overlay-compaction-crash.test.ts` interrupts operations before and after their effects under both flush-only and write-through storage models. It reopens through real seal/selection policy, but its simulated mount callback does not prove native journal replay. Native replay and real OPFS guest cases are separate coverage. |
+| OPFS fallback and staging reuse | `apps/browser-demos/test/persistent-inode-capacity.spec.ts` terminates the owner after the journal, index and seal pass storage verification and before activation. It checks native v1 replay, guest inode identities, writes to the source after fallback, and reuse of the abandoned slot when compaction is retried. |
 | Activation and lost acknowledgements | `host/test/overlay-generation-activation.test.ts` covers conflicting/damaged replicas, repaired authority, publication cuts, lost close proof and rollback refusal. `host/test/overlay-generation-seal.test.ts` covers target preparation, source protection and retirement. |
 | Cancellation and uncertain owners | `host/test/storage-close-ledger.test.ts`, the composer/codec client tests and `apps/browser-demos/test/persistent-boot-quarantine.spec.ts` cover draining admitted work, failed close, superseded boots and retained ownership. A timeout never grants reuse authority. |
 | Immutable-image checking and large images | The persistent-image binding/base/boot-I/O tests and checked-pressure fixtures cover both policies, demand reads, corrupted input, bounded caches and larger-than-kernel images. A demand-verified mount is not a complete scrub of untouched blocks. |
@@ -280,14 +545,16 @@ are different evidence; neither establishes OS power-loss correctness.
 Desktop WebKit is not physical iPhone validation.
 
 The Chromium quota-manager cases lower the origin's browser-managed quota
-without filling the host disk. An observer records original OPFS journal
-methods throwing `QuotaExceededError`; it does not inject that exception.
-Both checking policies preserve previously durable data through failed writes,
-orderly shutdown and reopening the same stored computer after quota is lifted.
-The imported source route is blocked during recovery. These cases establish
-neither browser-process crash recovery nor guarantees for an unacknowledged
-partial write. Other engines retain explicit injected-quota coverage because
-this browser-managed override is a Chromium protocol feature.
+without filling the host disk. An observer records the native OPFS
+`QuotaExceededError` on the active KIFS volume. The host reports the
+storage-capacity diagnostic and its VFS write call returns `ENOSPC`.
+Both checking policies preserve previously durable data through the failed
+write and reopening the stored computer after quota is lifted. Shutdown
+while quota is still limited can report `ENOSPC`. With the imported source
+route blocked, the fixture retries the same write, shuts down cleanly,
+and reopens to verify both files. Other engines use injected-quota cases.
+The browser-managed override is a Chromium protocol feature.
+[Packaged results](measurements/2026-11-27-kifs-stat-cache-associativity.md#compatibility-and-release-scope)
 
 Per-cache limits and kernel page counts are not an aggregate host-memory
 bound. A large-image fixture may use more memory while being constructed

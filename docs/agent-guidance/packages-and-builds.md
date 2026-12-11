@@ -113,6 +113,53 @@ test it against a scratch `KANDELO_SOURCE_CACHE_ROOT`, and set
 `KANDELO_CACHE_GC_AUTO=0` when a build must not collect. See
 [Cache garbage collection](../package-management.md#cache-garbage-collection).
 
+## Patch documentation
+
+Kandelo aims to build upstream software unpatched. Carrying a patch is a
+last resort.
+
+Before patching, look for a fix through the platform (libc, SDK, kernel,
+host), an upstream configure option or build flag, or a newer upstream
+release. When a patch is still needed, keep it as small as the problem.
+Where possible, gate it on the missing capability, so the code behaves as
+upstream does wherever that capability exists, and mark it
+`# @suggest-upstream` when upstream could take it (see below).
+
+Every patch the repository carries against third-party source documents
+itself. That covers package patches, SDK and toolchain patches under `sdk/`,
+and any `.patch` or `.diff` a build script applies. A reader must be able to
+tell from the patch file alone why it exists. Test fixtures whose patch
+content is the input under test are exempt.
+
+Open each patch with a comment header before the first diff header. GNU
+`patch` and `git apply` skip text before the first diff. In a `git
+format-patch` file, the commit message is the header. The header states:
+
+- **Purpose:** what the patch changes, grouped by file or hunk when it
+  touches several areas.
+- **Reason:** the failure or boundary that makes Kandelo need it. Give the
+  observed error, measurement or missing interface, not just "needed for
+  Kandelo".
+- **Justification:** why a patch is the right fix rather than a change to
+  Kandelo. Name the boundary it belongs to (upstream portability, a
+  WebAssembly or browser limit, a documented platform gap with its
+  follow-up), and the test or evidence that covers it.
+- **Exit:** the condition for dropping the patch, such as an upstream
+  release, a Kandelo feature landing, or a measurement that no longer holds.
+
+When the reason for an individual hunk is not obvious from the header, put a
+comment at that site in the patched source too. Explain the Kandelo reason
+there, not just the mechanics.
+
+Write header lines as `#` comments. Never start one with `--- `, `+++ `,
+`*** `, `@@`, `diff ` or `Index:`, because patch tools read those as diff
+syntax. Keep the header current when hunks change. When a patch you edit
+has no header, add one in the same change. The script that applies a
+patch needs only a short pointer comment; the patch is the authority, and
+package READMEs or `docs/package-management.md` summarize and link to it.
+After editing a patch, check that it still applies with
+`patch --fuzz=0` to the pinned source.
+
 ## Upstream submission candidates
 
 Mark a package patch that may be suitable for upstream review with this
@@ -232,10 +279,41 @@ patch that compensates for that, consider building the package inside Kandelo
 with `scripts/guest-build.sh`. See "Building inside Kandelo" in
 `docs/package-management.md` for the recipe contract.
 
-Fork-using packages must be instrumented with
-`scripts/run-wasm-fork-instrument.sh` after linking and after optimization.
+Fork-using packages must run `scripts/run-wasm-fork-instrument.sh` on
+linked Wasm. Preserve linked code, names and call-type sections when the
+recipe relies on compiler facts. A recipe that checks for usable facts
+should check both the `source facts` line and a positive `bound` count in
+`--sink-report`. By default, the instrumenter optimizes the whole module
+after instrumentation. If a recipe also optimizes before instrumentation,
+document the package-specific reason and validate the resulting fork behavior.
+See [optimization around instrumentation](../fork-instrumentation.md#optimization-around-instrumentation).
 Missing `wpk_fork_*` exports are a build/runtime error. Legacy Asyncify
 artifacts are stale and must be rebuilt, not supported.
+
+For an executable that can `dlopen`, the instrumented set also depends on
+what it assumes about loaded libraries (`--side-modules`). Before accepting
+a large instrumented set, read
+[which analysis runs](../fork-instrumentation.md#fork-sinks-and-compiler-facts)
+and check `--sink-report`'s `source` line. A program that can `dlopen` but
+never forks (for example a compiler that launches tools with `posix_spawn`)
+reports `no-fork-entry` and needs no instrumented functions.
+
+When investigating or changing fork optimization order, use
+`xtask audit-fork-optimization` to compare the current recipe and candidate
+orders from the same linked Wasm and toolchain. Compare whether compiler
+facts were used, how many functions received fork support, final Wasm size,
+and runtime on a representative workload. Treat function counts as a
+diagnostic and use workload timings to judge runtime. Choose settings per
+executable and record the reason for any change. See the
+[audit instructions](../fork-instrumentation.md#optimization-around-instrumentation)
+and [manifest settings](../package-management.md#fork-optimization-profiles).
+
+When you have a reusable workload, consider declaring it in
+`benchmarks.toml` so the audit can run it. Use `xtask perf-program` for a
+one-off guest command or to run a declared workload on its own. Use the
+same fixture image and workload for each candidate, check the guest result,
+and report which hosts and browser runtimes ran or were skipped. See
+[program workloads](../profiling.md#program-workloads).
 
 Package revisions are cache invalidation, not progress markers. Bump
 `build.toml.revision` only when output bytes legitimately change: source,
@@ -367,11 +445,28 @@ they were not.
 Keep three rules:
 
 - A package enters a partial image only the way it enters the canonical
-  shell. Add it to the shell's contract and composer table; do not teach the
-  partial path to install something the canonical shell does not.
+  shell. Declare its entries with `package=` in the shell manifest
+  and lock its dependency in the shell recipe.
 - The shell composer's partial mode is a selection, not a relaxation. Every
   installation step it guards must name the package that owns it, and the
   canonical shell (no selection) must keep every completeness check.
 - A partial image is evidence for its named packages on the base image only.
   It is never cached, published or a substitute for building the canonical
   products before a PR.
+
+## Homebrew and published packages live in kandelo-dev
+
+Everything Homebrew- and packaging-related that is published outside this
+repository lives in the `kandelo-dev` GitHub organization, not in
+`Automattic`: the `kandelo-dev/brew` fork, the `kandelo-dev/homebrew-core`
+tap, its bottles in GitHub Packages, and container images such as the CI
+image (`docs/plans/2026-12-10-kandelo-ci-container-design.md`). The work is
+experimental, and its packages and images should not fill the Automattic
+organization. The code that builds an image may live here; the image is
+published to `ghcr.io/kandelo-dev/...`.
+
+Do not create repositories, packages or images for this work in
+`Automattic`. If Kandelo's Homebrew support works well, other people are
+expected to publish their own taps and packages from their own
+organizations, as `kandelo-dev` does. This decision can be revisited; until
+then, ask before publishing anywhere else.

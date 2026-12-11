@@ -3,8 +3,30 @@ import {
   LAZY_PREPARATION_TIMEOUT_MS,
   LAZY_TRANSFER_IDLE_TIMEOUT_MS,
   fetchLazyResourceBytes,
+  streamLazyResourceBytes,
 } from "../src/vfs/lazy-fetch-bytes";
-import { buildRootfsLazyWiring } from "../src/vfs/rootfs-lazy-archives";
+import type { LazyFetch } from "../src/vfs/lazy-download-event";
+import { buildRootfsResolution, type ResolutionKernel } from "../src/vfs/rootfs-lazy-archives";
+import type { LazyDownloadEvent } from "../src/vfs/lazy-download-event";
+
+/** Resolve through the native byte transport into a kernel that records what
+ * it received and how the resolution ended. */
+function resolveThrough(fetcher: LazyFetch, maxBytes: number, onProgress?: (event: LazyDownloadEvent) => void) {
+  const received: number[] = [];
+  const ends: number[] = [];
+  let ended!: () => void;
+  // The transport reports the outcome once the kernel has taken it.
+  const done = new Promise<void>((resolve) => { ended = resolve; })
+    .then(() => new Promise<void>((resolve) => { setTimeout(resolve, 0); }));
+  const kernel: ResolutionKernel = {
+    resolveData: async (_request, bytes) => { received.push(...bytes); return 0; },
+    resolveRestart: async () => { received.length = 0; return 0; },
+    resolveEnd: async (_request, status) => { ends.push(status); ended(); return 0; },
+  };
+  const { resolution } = buildRootfsResolution((uri, _size, _reload, sink, progress, signal) =>
+    streamLazyResourceBytes(fetcher, uri, maxBytes, sink, progress, { signal }), () => kernel, onProgress);
+  return { resolution, received, ends, done };
+}
 
 afterEach(() => vi.useRealTimers());
 describe("native rootfs lazy transport retry policy", () => {
@@ -17,16 +39,14 @@ describe("native rootfs lazy transport retry policy", () => {
       },
     }), { headers: { "content-length": "3" } });
     const events: Array<{ status: string; loadedBytes: number; totalBytes?: number }> = [];
-    const wiring = buildRootfsLazyWiring((url, progress) =>
-      fetchLazyResourceBytes(async () => response, url, 3, progress), event => {
-        events.push(event);
-        if (event.status === "progress") throw new Error("observer failure");
-      });
-    const dest = new Uint8Array(3);
-    expect(wiring.deferredProvider("uri", 0n, dest)).toBe(-11);
-    await wiring.whenFetchSettles();
-    expect(wiring.deferredProvider("uri", 0n, dest)).toBe(3);
-    expect(dest).toEqual(new Uint8Array([1, 2, 3]));
+    const { resolution, received, ends, done } = resolveThrough(async () => response, 3, event => {
+      events.push(event);
+      if (event.status === "progress") throw new Error("observer failure");
+    });
+    expect(resolution.resolve(1, "uri", 3, false)).toBe(0);
+    await done;
+    expect(ends).toEqual([0]);
+    expect(received).toEqual([1, 2, 3]);
     expect(events.map(({ status, loadedBytes }) => [status, loadedBytes])).toEqual([
       ["started", 0], ["progress", 2], ["progress", 3], ["complete", 3],
     ]);
@@ -123,14 +143,11 @@ it.each(["advertised", "streamed"])("preserves the %s native-bound rejection cau
     start(controller) { if (kind === "streamed") controller.enqueue(new Uint8Array([1, 2, 3, 4])); },
     cancel() { cancelled = true; },
   }), kind === "advertised" ? { headers: { "content-length": "4" } } : {}));
-  const wiring = buildRootfsLazyWiring((uri, progress) => fetchLazyResourceBytes(fetcher, uri, 3, progress),
-    event => events.push(event));
-  const dest = new Uint8Array(3).fill(99);
-  expect(wiring.deferredProvider("font.bin", 0n, dest)).toBe(-11);
-  await wiring.whenFetchSettles();
-  expect(wiring.deferredProvider("font.bin", 0n, dest)).toBe(-5);
-  expect(wiring.deferredProvider("font.bin", 0n, dest)).toBe(-5);
-  expect(dest).toEqual(new Uint8Array(3).fill(99));
+  const { resolution, ends, done } = resolveThrough(fetcher, 3, event => events.push(event));
+  expect(resolution.resolve(1, "font.bin", 3, false)).toBe(0);
+  await done;
+  // A bound failure is permanent: one attempt, ended as EIO for the kernel.
+  expect(ends).toEqual([-5]);
   expect(fetcher).toHaveBeenCalledTimes(1);
   expect(cancelled).toBe(true);
   expect(events.at(-1)).toMatchObject({ status: "error", error: expect.stringContaining("native byte bound 3") });
@@ -140,10 +157,10 @@ it.each(["advertised", "streamed"])("preserves the %s native-bound rejection cau
 it("preserves exhausted HTTP failure attribution without restarting failed reads", async () => {
   const events: Array<{ status: string; error?: string }> = [];
   const fetcher = vi.fn(async () => new Response("not found", { status: 404 }));
-  const wiring = buildRootfsLazyWiring(uri => fetchLazyResourceBytes(fetcher, uri, 3), event => events.push(event));
-  expect(wiring.deferredProvider("font.bin", 0n, new Uint8Array(3))).toBe(-11);
-  await wiring.whenFetchSettles();
-  expect(wiring.deferredProvider("font.bin", 0n, new Uint8Array(3))).toBe(-5);
+  const { resolution, ends, done } = resolveThrough(fetcher, 3, event => events.push(event));
+  expect(resolution.resolve(1, "font.bin", 3, false)).toBe(0);
+  await done;
+  expect(ends).toEqual([-5]);
   expect(events.at(-1)).toMatchObject({ status: "error", error: expect.stringContaining("HTTP 404") });
   expect(fetcher).toHaveBeenCalledTimes(1);
 });

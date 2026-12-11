@@ -97,7 +97,8 @@ class AgentJobTest(JobsDirCase):
         self.assertEqual(set(hints), {"interactive main", "headless main", "subagent"}, started)
         self.assertIn("run_in_background: true", hints["interactive main"])
         self.assertIn("--timeout 0", hints["interactive main"])
-        self.assertIn("one completion notification", hints["interactive main"])
+        self.assertIn("timeout: 7200000", hints["interactive main"])
+        self.assertIn("re-arm once per still-running notice", hints["interactive main"])
         self.assertIn("foreground", hints["headless main"])
         self.assertIn("repeat only if wait reports still running", hints["headless main"])
         self.assertIn("FAILED (exit 124) is final", hints["headless main"])
@@ -158,17 +159,18 @@ class AgentJobTest(JobsDirCase):
         self.assertEqual(code, 7)
 
     def test_finished_exit_124_is_a_final_failure_not_a_wait_timeout(self):
-        job_id = self.agent_job("start", "--", "exit 124").stdout.splitlines()[0]
+        job_id = self.agent_job("start", "--", "echo command-timed-out; exit 124").stdout.splitlines()[0]
         for timeout in ("30", "0"):
             with self.subTest(timeout=timeout):
                 waited = self.agent_job("wait", job_id, "--timeout", timeout, check=False)
-                self.assertEqual(waited.returncode, 124, waited.stdout + waited.stderr)
+                self.assertEqual(waited.returncode, 1, waited.stdout + waited.stderr)
                 self.assertIn(f"{job_id}: FAILED (exit 124)", waited.stdout)
+                self.assertIn("command-timed-out", waited.stdout)
                 self.assertNotIn("agent-job: still running", waited.stdout)
-                self.assertNotIn("resume with:", waited.stdout)
+                self.assertNotIn("re-arm:", waited.stdout)
         result = self.agent_job("result", job_id, check=False)
-        self.assertEqual(result.returncode, 124)
-        self.assertIn(f"{job_id}: FAILED (exit 124)", result.stdout)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, waited.stdout)
 
     def test_job_key_unchanged_for_common_commands(self):
         # Timing history ("usually takes 18m") is keyed by job_key. The same
@@ -193,6 +195,76 @@ class AgentJobTest(JobsDirCase):
         cmd = aj.shell_command(["scripts/dev-shell.sh", "bash", "-c", "cd host && npx vitest run"])
         self.assertTrue(aj.LOCKED.search(cmd))
         self.assertTrue(aj.LOCKED.search(aj.shell_command(["./run.sh", "setup"])))
+
+
+class RetainedContextTest(JobsDirCase):
+    def check_context(self, *args):
+        return subprocess.run([sys.executable, str(REPO / 'scripts/retained_context.py'),
+                               str(pathlib.Path(self.cwd, '.context')), *args],
+                              capture_output=True, text=True, timeout=30)
+
+    def test_absent_context_passes_without_creating_it(self):
+        self.assertEqual(self.check_context().returncode, 0)
+        self.assertFalse(pathlib.Path(self.cwd, '.context').exists())
+
+    def test_budgets_use_logical_bytes_even_for_sparse_files_and_compressed_names(self):
+        root = pathlib.Path(self.cwd, '.context')
+        root.mkdir()
+        large = root / 'build-tree.tar.gz'
+        with large.open('wb') as f:
+            f.truncate(25 * 1024 * 1024 + 1)
+        result = self.check_context('--json', '--max-file-mib', '25')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads(result.stdout)
+        self.assertTrue(report['warnings'])
+        self.assertEqual(report['bytes'], large.stat().st_size)
+        self.assertEqual(report['largest'][0]['path'], large.name)
+        self.assertEqual(large.stat().st_size, 25 * 1024 * 1024 + 1)
+        self.assertEqual(self.check_context('--strict', '--max-file-mib', '25').returncode, 1)
+        self.assertEqual(self.check_context('--strict', '--max-file-mib', '26').returncode, 0)
+
+    def test_total_and_count_limits_catch_many_small_files_with_bounded_output(self):
+        root = pathlib.Path(self.cwd, '.context')
+        root.mkdir()
+        for i in range(20):
+            (root / f'log-{i}.txt').write_bytes(b'a' * 100)
+        result = self.check_context('--json', '--max-files', '10', '--max-mib', '0.001')
+        self.assertEqual(result.returncode, 0)
+        report = json.loads(result.stdout)
+        self.assertEqual(report['files'], 20)
+        self.assertEqual(report['bytes'], 2000)
+        self.assertEqual(len(report['warnings']), 2)
+        self.assertEqual(len(report['largest']), 10)
+        self.assertEqual(len(list(root.iterdir())), 20)
+
+    def test_links_do_not_scan_peer_trees_and_root_links_are_rejected(self):
+        root = pathlib.Path(self.cwd, '.context')
+        root.mkdir()
+        peer = pathlib.Path(self.tmp.name, 'peer')
+        peer.mkdir()
+        (peer / 'large').write_bytes(b'x' * 1024)
+        (root / 'peer').symlink_to(peer, target_is_directory=True)
+        (root / 'dangling').symlink_to(peer / 'missing')
+        report = json.loads(self.check_context('--json').stdout)
+        self.assertEqual(report['symlinks'], 2)
+        self.assertEqual(report['files'], 2)
+        root.rename(root.with_name('saved-context'))
+        root.symlink_to(peer, target_is_directory=True)
+        self.assertNotEqual(self.check_context().returncode, 0)
+        self.assertEqual((peer / 'large').read_bytes(), b'x' * 1024)
+
+    def test_incomplete_or_invalid_checks_fail(self):
+        root = pathlib.Path(self.cwd, '.context')
+        root.write_text('not a directory')
+        self.assertNotEqual(self.check_context().returncode, 0)
+        root.unlink()
+        root.mkdir()
+        os.mkfifo(root / 'pipe')
+        self.assertNotEqual(self.check_context().returncode, 0)
+        for limit in ('0', '-1', 'nan', 'inf'):
+            result = self.check_context('--max-mib', limit)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('budgets must be finite and positive', result.stderr)
 
 
 class PeerJobTest(JobsDirCase):
@@ -306,7 +378,7 @@ class PeerJobTest(JobsDirCase):
     def test_cleanup_command_runs_from_an_ordinary_checkout(self):
         scripts = pathlib.Path(self.main, "scripts")
         scripts.mkdir()
-        for name in ("agent-job", "validation_artifacts.py"):
+        for name in ("agent-job", "validation_artifacts.py", "retained_context.py"):
             shutil.copy(REPO / "scripts" / name, scripts / name)
         _, payload = self.finish(self.main, "archive-me")
         peer = self.start_running(self.peer, "sleep 60")
@@ -325,6 +397,100 @@ class PeerJobTest(JobsDirCase):
         report.parent.mkdir(parents=True)
         report.write_text("{}")
         self.assertEqual(self.git(self.main, "status", "--porcelain", "--untracked-files=all"), "")
+
+    def test_cleanup_warns_and_strict_cleanup_fails_without_deleting_oversized_data(self):
+        _, payload = self.finish(self.main, 'owned-build-log')
+        context = pathlib.Path(self.main, '.context')
+        large = context / 'caller-build.tar.gz'
+        with large.open('wb') as f:
+            f.truncate(26 * 1024 * 1024)
+        warned = self.agent_job('cleanup', '--max-file-mib', '25', cwd=self.main)
+        self.assertIn('WARNING:', warned.stdout)
+        refused = self.agent_job('cleanup', '--strict', '--max-file-mib', '25', cwd=self.main, check=False)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn('retained context warning threshold exceeded', refused.stderr)
+        self.assertIn(large.name, refused.stdout)
+        self.assertFalse(payload.exists())
+        self.assertEqual(large.stat().st_size, 26 * 1024 * 1024)
+        # A reviewed exception is explicit, rather than deleting evidence or
+        # silently raising the default budget for every future workspace.
+        self.agent_job('cleanup', '--max-file-mib', '26', cwd=self.main)
+
+    def test_tidy_releases_only_inactive_disposable_success_and_keeps_summaries(self):
+        disposable = self.agent_job('start', '--discard-on-success', '--',
+                                    'echo disposable-success; echo "[suite-health] kept"', cwd=self.main).stdout.splitlines()[0]
+        self.agent_job('wait', disposable, '--timeout', '30', cwd=self.main)
+        payload = pathlib.Path(self.meta(disposable)['payload_dir'])
+        self.assertTrue(payload.exists())
+        dry_run = self.agent_job('tidy', '--dry-run', cwd=self.main)
+        self.assertIn('would release 1', dry_run.stdout)
+        self.assertTrue(payload.exists())
+        # An ordinary subsequent start performs the automatic maintenance.
+        _, unmarked = self.finish(self.main, 'keep-full-unmarked-log')
+        self.assertFalse(payload.exists())
+        self.assertTrue(unmarked.exists())
+        result = self.agent_job('result', disposable, cwd=self.main)
+        self.assertIn('succeeded', result.stdout)
+        self.assertIn('disposable-success', result.stdout)
+        self.assertIn('[suite-health] kept', result.stdout)
+        self.assertIn('retained summary', result.stdout)
+        # Tidy must not close the workspace or remove the ordinary job.
+        self.agent_job('tidy', cwd=self.main)
+        self.finish(self.main, 'work-continues')
+        self.assertTrue(unmarked.exists())
+
+    def test_tidy_keeps_failed_active_peer_and_unfinished_disposable_jobs(self):
+        failed = self.agent_job('start', '--discard-on-success', '--', 'echo failure-evidence; exit 7',
+                                cwd=self.main).stdout.splitlines()[0]
+        self.agent_job('wait', failed, '--timeout', '30', check=False)
+        active = self.agent_job('start', '--discard-on-success', '--', 'sleep 60',
+                                cwd=self.main).stdout.splitlines()[0]
+        self.addCleanup(self.stop, active)
+        peer = self.agent_job('start', '--discard-on-success', '--', 'echo peer-evidence',
+                              cwd=self.peer).stdout.splitlines()[0]
+        self.agent_job('wait', peer, '--timeout', '30')
+        unfinished, _ = self.finish(self.main, 'unknown-completion')
+        meta = self.meta(unfinished)
+        meta['discard_on_success'] = True
+        pathlib.Path(self.jobs_dir, 'jobs', unfinished, 'meta.json').write_text(json.dumps(meta))
+        pathlib.Path(self.jobs_dir, 'jobs', unfinished, 'result.json').unlink()
+        self.agent_job('tidy', cwd=self.main)
+        for job in (failed, active, peer, unfinished):
+            self.assertTrue(pathlib.Path(self.meta(job)['payload_dir']).exists(), job)
+        self.assertIn('failure-evidence', (pathlib.Path(self.meta(failed)['payload_dir']) / 'output.log').read_text())
+        pathlib.Path(self.jobs_dir, 'jobs', unfinished, 'result.json').write_text('[]')
+        self.agent_job('tidy', cwd=self.main)
+        self.assertTrue(pathlib.Path(self.meta(unfinished)['payload_dir']).exists())
+
+    def test_tidy_does_not_trust_cross_job_pointers_or_inherited_writer_leases(self):
+        _, victim = self.finish(self.main, 'not-disposable')
+        disposable = self.agent_job('start', '--discard-on-success', '--', 'echo disposable',
+                                    cwd=self.main).stdout.splitlines()[0]
+        self.agent_job('wait', disposable, '--timeout', '30')
+        meta = self.meta(disposable)
+        payload = pathlib.Path(meta['payload_dir'])
+        meta_path = pathlib.Path(self.jobs_dir, 'jobs', disposable, 'meta.json')
+        module = load_agent_job()
+        artifact_path = pathlib.Path(self.jobs_dir, 'artifacts', meta['artifact_id'] + '.json')
+        record = json.loads(artifact_path.read_text())
+        # A completed result is insufficient while a descendant holds its
+        # inherited lease. Exercise the actual flock, not a fake busy answer.
+        with mock.patch.object(module.artifacts, 'ROOT', pathlib.Path(self.jobs_dir)):
+            lease = module.artifacts.open_lease(record)
+            try:
+                self.agent_job('tidy', cwd=self.main)
+                self.assertTrue(payload.exists())
+            finally:
+                os.close(lease)
+        other_record = next(p for p in pathlib.Path(self.jobs_dir, 'artifacts').glob('*.json')
+                            if json.loads(p.read_text()).get('roots') == [str(victim.relative_to(self.main))])
+        meta['artifact_id'] = other_record.stem
+        meta_path.write_text(json.dumps(meta))
+        result = self.agent_job('tidy', cwd=self.main, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('ownership mismatch', result.stderr)
+        self.assertTrue(victim.exists())
+        self.assertTrue(payload.exists())
 
     def test_removing_worktree_removes_payload_without_external_bulk(self):
         jid, payload = self.finish(self.peer, "removed-owner")
@@ -608,10 +774,7 @@ class PeerJobTest(JobsDirCase):
         self.assertEqual(timed_out.returncode, 124, timed_out.stdout + timed_out.stderr)
         self.assertIn(f"waiting on {original}", timed_out.stdout)
         self.assertIn("agent-job: still running", timed_out.stdout)
-        resume = [line.removeprefix("resume with: ") for line in timed_out.stdout.splitlines()
-                  if line.startswith("resume with: ")]
-        self.assertEqual(len(resume), 1, timed_out.stdout)
-        command = shlex.split(resume[0])
+        command = shlex.split(timed_out.stdout.strip().rsplit(", re-arm: ", 1)[1])
         self.assertNotIn("--peer", command)
         self.assertEqual(command[-2:], ["--timeout", "1"])
 
@@ -630,9 +793,40 @@ class PeerJobTest(JobsDirCase):
         self.assertIn(f"{original}: FAILED (exit 7)", retried.stdout)
         self.assertNotIn(replacement, retried.stdout)
 
-    def test_wait_timeout_exits_124_without_ps_on_path(self):
-        # scripts/dev-shell.sh's PATH has no `ps`. A timed-out wait prints
-        # status, which lists processes; it must still exit 124.
+    def test_background_wait_rearms_with_the_same_window_and_job(self):
+        release = pathlib.Path(self.tmp.name, "release-background")
+        job_id = self.start_running(self.main, "echo waiting-for-release; "
+                                    f"while [ ! -e {shlex.quote(str(release))} ]; do sleep 0.05; done; "
+                                    "echo background-finished; exit 7")
+        window_env = "KANDELO_AGENT_WAIT_WINDOW_SECONDS"
+        self.env[window_env] = "7200"
+        invalid = self.agent_job("wait", job_id, "--timeout", "0", cwd=self.main, check=False)
+        self.assertEqual(invalid.returncode, 1)
+        self.assertIn(f"{window_env} must be an integer from 1 to 7000", invalid.stderr)
+
+        self.env[window_env] = "2"
+        expired = self.agent_job("wait", job_id, "--timeout", "0", cwd=self.main, check=False)
+        self.assertEqual(expired.returncode, 124, expired.stdout + expired.stderr)
+        self.assertEqual(len(expired.stdout.splitlines()), 1)
+        self.assertIn(f"agent-job: still running {job_id} after ", expired.stdout)
+        self.assertIn("last log line: 'waiting-for-release'", expired.stdout)
+        self.assertTrue(expired.stdout.rstrip().endswith(" (Bash run_in_background: true, timeout: 7200000)"))
+        command = expired.stdout.rsplit(", re-arm: ", 1)[1].rsplit(" (Bash ", 1)[0]
+        self.assertEqual(shlex.split(command), [f"{window_env}=2", str(AGENT_JOB), "wait", job_id, "--timeout", "0"])
+
+        # Execute the printed command from a fresh shell with no override.
+        del self.env[window_env]
+        with subprocess.Popen(["bash", "-c", command], cwd=self.main, env=self.env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as waiter:
+            release.touch()
+            stdout, stderr = waiter.communicate(timeout=10)
+        self.assertEqual(waiter.returncode, 7, stdout + stderr)
+        self.assertIn(f"{job_id}: FAILED (exit 7)", stdout)
+        self.assertIn("background-finished", stdout)
+
+    def test_wait_timeout_and_status_work_without_ps_on_path(self):
+        # scripts/dev-shell.sh's PATH has no `ps`. Status can still show
+        # processes using the system ps, and wait needs no process listing.
         job_id = self.start_running(self.main, "sleep 60")
         bare = os.path.join(self.tmp.name, "bare-bin")
         os.makedirs(bare)
@@ -641,7 +835,7 @@ class PeerJobTest(JobsDirCase):
         self.env["PATH"] = bare
         r = self.agent_job("wait", job_id, "--timeout", "1", cwd=self.main, check=False)
         self.assertEqual(r.returncode, 124, r.stdout + r.stderr)
-        self.assertIn(f"{job_id}: running", r.stdout)
+        self.assertIn(f"agent-job: still running {job_id}", r.stdout)
         self.assertEqual(self.agent_job("status", job_id, cwd=self.main, check=False).returncode, 0)
 
     def test_wait_needs_exactly_one_of_id_and_peer(self):

@@ -22,6 +22,10 @@ import {
   WPK_FORK_REQUIRED_TABLE_IMPORTS,
   WPK_FORK_UNWIND_TAG_IMPORT_NAME,
 } from "../../../../host/src/generated/abi";
+import {
+  FORK_TABLES_FUNCTIONS,
+  FORK_TABLES_MODULE,
+} from "../../../../host/src/generated/program-extensions";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -64,6 +68,9 @@ describe.skipIf(!READY)("PHP curl as a runtime-loadable side module", () => {
       ...WPK_FORK_REQUIRED_IMPORTS.map(({ name }) => name),
       ...WPK_FORK_REQUIRED_TABLE_IMPORTS.map(({ name }) => name),
     ]);
+    // The process's fork activation owner serves the fork-tables namespace
+    // to every fork-instrumented module the loader maps.
+    const forkTablesImports = new Set<string>(FORK_TABLES_FUNCTIONS.map(({ name }) => name));
 
     const missing = WebAssembly.Module.imports(sideModule)
       .filter(({ module, name }) => {
@@ -72,6 +79,9 @@ describe.skipIf(!READY)("PHP curl as a runtime-loadable side module", () => {
         }
         if (module === "GOT.mem" || module === "GOT.func") {
           return !mainExports.has(name) && !sideExports.has(name);
+        }
+        if (module === FORK_TABLES_MODULE) {
+          return !forkTablesImports.has(name);
         }
         return true;
       })

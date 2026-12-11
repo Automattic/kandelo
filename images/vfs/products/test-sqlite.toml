@@ -1,7 +1,7 @@
 schema = 1
 id = "test-sqlite"
 architecture = "wasm32"
-output = "sqlite-test.vfs.zst"
+output = "sqlite-test.kandelo-disk"
 builder = "images/vfs/scripts/build-sqlite-test-vfs-image.sh"
 
 [[software.package]]

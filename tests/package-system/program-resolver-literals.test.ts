@@ -169,9 +169,12 @@ function staleFlatPackagePaths(
 
 function sourceFilesUnder(relPath: string): string[] {
   // WHY: recorded failures and parser fixtures quote historical source and
-  // diagnostics. They are evidence, so treating those quotes as live resolver
+  // diagnostics. Historical plans and specs record the paths used at the
+  // time. Treating these references as live resolver
   // calls would make committing a known failure create a new audit failure.
-  if (relPath === "tests/baselines") return [];
+  if (relPath === "tests/baselines" || relPath === "docs/measurements"
+      || relPath === "docs/plans" || relPath === "docs/superpowers/plans"
+      || relPath === "docs/superpowers/specs") return [];
   if (ignoredSourcePaths.has(relPath)) return [];
   const absolute = join(repoRoot, relPath);
   if (!existsSync(absolute)) return [];
@@ -179,7 +182,7 @@ function sourceFilesUnder(relPath: string): string[] {
     if (entry.isSymbolicLink()) return [];
     const child = join(relPath, entry.name);
     if (entry.isDirectory()) {
-      if (excludedDirectories.has(entry.name) || child === "docs/plans") {
+      if (excludedDirectories.has(entry.name)) {
         return [];
       }
       return sourceFilesUnder(child);
@@ -281,6 +284,9 @@ function staleLiteralFailures(
 describe("program resolver source literals", () => {
   it("separates historical evidence from authored source without losing tooling", () => {
     expect(sourceFilesUnder("tests/baselines")).toEqual([]);
+    expect(sourceFilesUnder("docs/measurements")).toEqual([]);
+    expect(sourceFilesUnder("docs/superpowers/plans")).toEqual([]);
+    expect(sourceFilesUnder("docs/superpowers/specs")).toEqual([]);
     expect(sourceFilesUnder("tools/xtask/src")).toContain(
       "tools/xtask/src/test_failures.rs",
     );

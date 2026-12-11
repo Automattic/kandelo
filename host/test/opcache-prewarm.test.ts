@@ -96,6 +96,42 @@ describe.skipIf(!OPCACHE_AVAILABLE)("opcache prewarmer", () => {
     }
   }, 60_000);
 
+  // On 32-bit targets PHP 8.5.12 stores a process-local pointer to a
+  // constant's attributes in the file cache (php/php-src#24745). A later
+  // process then loses the attributes or traps.
+  it("loads an attributed constant from the file cache", async () => {
+    const previousSkip = process.env.KANDELO_NO_OPCACHE_PREWARM;
+    delete process.env.KANDELO_NO_OPCACHE_PREWARM;
+
+    try {
+      const fs = createPrewarmFs();
+      writeVfsFile(fs, "/srv/www/hit.php",
+        "<?php #[Deprecated(message: 'cached-ok')] const ATTRIBUTED_FOR_PREWARM_TEST = 4;\n");
+
+      const written = await prewarmOpcache(fs, {
+        sourceRoots: ["/srv/www"],
+        label: "attributed-constant-test",
+      });
+      expect(written).toBeGreaterThanOrEqual(1);
+
+      writeVfsFile(fs, "/srv/www/hit.php", "<?php this is invalid php ;\n");
+
+      const { exitCode, stdout, stderr } = await runPhpFromImage(
+        await fs.saveImage(),
+        "require '/srv/www/hit.php'; echo (new ReflectionConstant('ATTRIBUTED_FOR_PREWARM_TEST'))->getAttributes()[0]->getArguments()['message'];",
+      );
+      expect(stderr).toBe("");
+      expect(stdout).toBe("cached-ok");
+      expect(exitCode).toBe(0);
+    } finally {
+      if (previousSkip === undefined) {
+        delete process.env.KANDELO_NO_OPCACHE_PREWARM;
+      } else {
+        process.env.KANDELO_NO_OPCACHE_PREWARM = previousSkip;
+      }
+    }
+  }, 60_000);
+
   it("lets the unprivileged FPM owner read prewarmed entries and cache new scripts", async () => {
     const previousSkip = process.env.KANDELO_NO_OPCACHE_PREWARM;
     delete process.env.KANDELO_NO_OPCACHE_PREWARM;

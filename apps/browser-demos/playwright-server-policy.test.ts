@@ -14,8 +14,13 @@ test("offline program compatibility owns a production fixture instead of borrowi
   const spec = "/checkout/apps/browser-demos/test/program-compatibility.spec.ts";
   assert.equal(playwrightTestIgnoreForEnvironment({}).some(pattern => pattern.test(spec)), true);
   assert.equal(playwrightTestIgnoreForEnvironment({
-    KANDELO_PROGRAM_COMPATIBILITY_IMAGE_URL: "http://127.0.0.1:57413/program-compatibility.vfs",
+    KANDELO_PROGRAM_COMPATIBILITY_IMAGE_URL: "http://127.0.0.1:57413/program-compatibility.kandelo-disk",
   }).some(pattern => pattern.test(spec)), false);
+});
+
+test("offline program policy is collected only by its production fixture", () => {
+  const spec = "/checkout/apps/browser-demos/test/program-policy.spec.ts";
+  assert.equal(playwrightTestIgnoreForEnvironment({}).some(pattern => pattern.test(spec)), true);
 });
 
 test("assembled-site proof runs only with its sealed site root", () => {

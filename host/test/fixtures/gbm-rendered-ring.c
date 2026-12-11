@@ -13,18 +13,19 @@
 #include <unistd.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"line %d: %s errno=%d EGL=%x GL=%x\n",__LINE__,#x,errno,eglGetError(),glGetError()); exit(1); } } while (0)
 static EGLDisplay display;
+static EGLConfig config; /* An opaque handle: read back, never assumed. */
 static unsigned callbacks;
 static void retired(struct gbm_bo *bo, void *data) {
     CHECK(bo && data == &callbacks);
     EGLint red = -1;
-    CHECK(eglGetConfigAttrib(display,(EGLConfig)1,EGL_RED_SIZE,&red) && red == 8);
+    CHECK(eglGetConfigAttrib(display,config,EGL_RED_SIZE,&red) && red == 8);
     CHECK(!eglDestroySurface(display,EGL_NO_SURFACE) && eglGetError() == EGL_BAD_SURFACE);
     ++callbacks;
 }
 static void read_front(struct gbm_bo *bo, unsigned r, unsigned g, unsigned b) {
     int prime = gbm_bo_get_fd(bo); CHECK(prime >= 0);
     const EGLint attrs[] = {EGL_WIDTH,4,EGL_HEIGHT,3,
-        EGL_LINUX_DRM_FOURCC_EXT,GBM_FORMAT_ABGR8888,
+        EGL_LINUX_DRM_FOURCC_EXT,GBM_FORMAT_ARGB8888,
         EGL_DMA_BUF_PLANE0_FD_EXT,prime,EGL_DMA_BUF_PLANE0_OFFSET_EXT,0,
         EGL_DMA_BUF_PLANE0_PITCH_EXT,gbm_bo_get_stride(bo),EGL_NONE};
     EGLImageKHR image = eglCreateImageKHR(display,EGL_NO_CONTEXT,EGL_LINUX_DMA_BUF_EXT,NULL,attrs);
@@ -52,15 +53,17 @@ static void read_front(struct gbm_bo *bo, unsigned r, unsigned g, unsigned b) {
 int main(void) {
     int fd = open("/dev/dri/renderD128",O_RDWR|O_CLOEXEC); CHECK(fd >= 0);
     struct gbm_device *device = gbm_create_device(fd); CHECK(device);
-    struct gbm_surface *window = gbm_surface_create(device,4,3,GBM_FORMAT_ABGR8888,
+    struct gbm_surface *window = gbm_surface_create(device,4,3,GBM_FORMAT_ARGB8888,
         GBM_BO_USE_RENDERING|GBM_BO_USE_SCANOUT); CHECK(window);
     CHECK(gbm_surface_has_free_buffers(window) == 1);
     CHECK(!gbm_surface_lock_front_buffer(window));
     display = eglGetDisplay((EGLNativeDisplayType)device);
     CHECK(display && eglInitialize(display,NULL,NULL));
-    EGLConfig config; EGLint count;
-    const EGLint config_attrs[] = {EGL_SURFACE_TYPE,EGL_WINDOW_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES2_BIT,EGL_NONE};
+    EGLint count;
+    const EGLint config_attrs[] = {EGL_SURFACE_TYPE,EGL_WINDOW_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES2_BIT,EGL_ALPHA_SIZE,8,EGL_NONE};
     CHECK(eglChooseConfig(display,config_attrs,&config,1,&count) && count == 1);
+    EGLint visual = 0; /* The window surface must be the config's native visual. */
+    CHECK(eglGetConfigAttrib(display,config,EGL_NATIVE_VISUAL_ID,&visual) && visual == GBM_FORMAT_ARGB8888);
     const EGLint context_attrs[] = {EGL_CONTEXT_CLIENT_VERSION,2,EGL_NONE};
     EGLContext context = eglCreateContext(display,config,EGL_NO_CONTEXT,context_attrs); CHECK(context);
     EGLSurface surface = eglCreateWindowSurface(display,config,(EGLNativeWindowType)window,NULL); CHECK(surface);
@@ -85,6 +88,10 @@ int main(void) {
         read_front(front[j],j == 0 ? 255 : 0,j == 1 ? 255 : 0,j == 2 ? 255 : 0);
     gbm_surface_release_buffer(window,front[1]);
     CHECK(gbm_surface_has_free_buffers(window) == 1);
+    /* The yellow frame above had no slot, so it failed with the swap (the
+     * kgpu driver's Review focus 2), and EGL_SWAP_BEHAVIOR is
+     * EGL_BUFFER_DESTROYED, as on Mesa's GBM platform: redraw it. */
+    glClearColor(1,1,0,1); glClear(GL_COLOR_BUFFER_BIT);
     CHECK(eglSwapBuffers(display,surface));
     struct gbm_bo *yellow = gbm_surface_lock_front_buffer(window); CHECK(yellow);
     read_front(yellow,255,255,0);

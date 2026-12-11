@@ -1,10 +1,12 @@
-import { expect, test, type FrameLocator, type Page } from "../playwright-test";
+import { expect, type FrameLocator, type Page } from "../playwright-test";
+import { test } from "./support/persistent-page";
 import { runTerminalCommand } from "./support/terminal-command";
 import { configureNewComputer, currentComputerMetadata } from "./support/computer-library";
 import {
   gotoInPreview,
   gotoMachineOrSkip,
   machineAppPrefix,
+  waitForMachineBootInput,
 } from "./support/kandelo-machine";
 
 type BrowserDiagnostics = {
@@ -193,6 +195,7 @@ async function runWordPressPreinstalledLogin(page: Page, demo: string, title: st
     // while Launch still assigned the image an undersized custom-image
     // capacity profile.
     await gotoMachineOrSkip(page, "shell");
+    await waitForMachineBootInput(page);
     await configureNewComputer(page, demo, title);
     await page.getByRole("button", { name: "Create and boot", exact: true }).click();
     await expect
@@ -201,12 +204,14 @@ async function runWordPressPreinstalledLogin(page: Page, demo: string, title: st
         { timeout: 60_000 },
       )
       .toBe(demo);
-    const vfsParam = (await currentComputerMetadata(page)).descriptor.mounts.find(mount => mount.path === "/")?.ref;
+    const computer = await currentComputerMetadata(page);
+    expect(computer.title).toBe(title);
+    const vfsParam = computer.descriptor.mounts.find(mount => mount.path === "/")?.ref;
     expect(vfsParam).not.toBeNull();
     expect(vfsParam).not.toContain("#");
     expect(vfsParam).not.toContain("%23");
     expect(new URL(page.url()).searchParams.get("demo")).toBeNull();
-    await expect(page.locator(".kdock-status-title")).toHaveText(title, {
+    await expect(page.locator(".kdock-status-title")).toHaveText(`${title} · Temporary`, {
       timeout: 60_000,
     });
 
@@ -337,12 +342,9 @@ test("Kandelo Node.js demo evaluates JavaScript in the terminal", async ({ page 
 
   await gotoMachineOrSkip(page, "node");
   await waitForReady(page);
-  // The shell image ships one /etc/profile.d for every machine it carries
-  // (#1409), so the prompt is the shared user/host/directory prompt and no longer names the
-  // machine. The machine's identity is its image-declared title.
-  await expect(
-    page.getByRole("button", { name: /^Current computer: Node\.js,/ }),
-  ).toBeVisible({ timeout: 120_000 });
+  // Temporary computers get their own name. The stored profile identifies
+  // the Node.js boot on the shared shell image.
+  expect((await currentComputerMetadata(page)).profileId).toBe("node");
   await expect(page.locator(".xterm-rows").first()).toBeVisible({ timeout: 120_000 });
   await waitForTerminalContent(page, KANDELO_PROMPT);
   expect(await terminalText(page)).not.toContain("Segmentation fault");
@@ -367,7 +369,7 @@ test("Kandelo Node.js demo evaluates JavaScript in the terminal", async ({ page 
   // WHY: bash is the image's only shell, including /bin/sh (#1403), and ships
   // eagerly, so login never fetches a shell runtime and dash is not in the
   // image at all. The `id` utility still resolves through the image's lazy
-  // Coreutils identity (images/rootfs/PACKAGES.toml installs package outputs
+  // Coreutils identity (images/rootfs/packages.kandelo-manifest installs package outputs
   // lazily by default), so exactly one Coreutils fetch is expected. An
   // environment switch once selected zero for Homebrew-bottle images, which
   // shipped Coreutils eagerly; #1316 removed those images and the switch's
@@ -404,13 +406,12 @@ test("Kandelo nginx demo serves its web preview", async ({ page }) => {
   );
   await runTerminalCommand(
     page,
-    "set -eu; printf '%s\\n' '<!doctype html><title>Kandelo nginx</title><h1>KANDELO_EDIT_OK</h1>' > /srv/www/html/index.html; " +
+    "set -eu; printf '%s\\n' '<!doctype html><title>Kandelo nginx</title><h1>KANDELO_EDIT_OK</h1>' > /srv/www/static/index.html; " +
       "printf 'KANDELO_NGINX_EDIT_OK\\n'",
     "KANDELO_NGINX_EDIT_OK",
   );
-  await webFrame(page, "nginx").locator("body").evaluate(() => {
-    window.location.reload();
-  });
+  await page.getByRole("button", { name: "Web", exact: true }).click();
+  await page.getByRole("button", { name: "Reload preview", exact: true }).click();
   await expect(webFrame(page, "nginx").locator("body")).toContainText("KANDELO_EDIT_OK", {
     timeout: 120_000,
   });
@@ -557,7 +558,7 @@ test("Kandelo fbDOOM demo renders and starts the OSS audio sink", async ({ page 
   test.setTimeout(240_000);
 
   await gotoMachineOrSkip(page, "doom");
-  const canvas = page.locator("canvas").first();
+  const canvas = page.locator("canvas.kframebuffer-canvas");
   await expect(canvas).toBeVisible({ timeout: 180_000 });
 
   await canvas.click({ position: { x: 8, y: 8 } });

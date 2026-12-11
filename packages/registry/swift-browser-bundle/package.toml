@@ -1,0 +1,26 @@
+kind = "program"
+name = "swift-browser-bundle"
+version = "6.4.2"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = ["swift@6.4.2"]
+
+[source]
+url = "https://github.com/Automattic/kandelo"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+provider = "repository"
+
+[license]
+spdx = "Apache-2.0 WITH LLVM-exception AND BSD-2-Clause"
+url = "https://github.com/swiftlang/swift/blob/swift-6.4.2-RELEASE/LICENSE.txt"
+
+[build]
+script_path = "packages/registry/swift-browser-bundle/build-swift-browser-bundle.sh"
+
+# The swift package's compiler, standard library and licenses, rooted for a
+# lazy mount at /usr. The compiler inside is already fork-instrumented and
+# ABI-stamped; the ZIP is data, not an executable.
+[[outputs]]
+name = "swift"
+wasm = "swift.zip"
+fork_instrumentation = "disabled"

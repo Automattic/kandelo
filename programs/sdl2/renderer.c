@@ -37,18 +37,13 @@
 
 /* ----- font / atlas configuration -------------------------------- */
 
-/* The atlas uploads as a single GL_LUMINANCE texture in one
- * OP_TEX_IMAGE_2D TLV record. libglesv2_stub.c packs the payload
- * length into a u16, so the largest single-call upload is ≈65499
- * bytes. ATLAS_W*ATLAS_H = 61440 stays under the cap and holds 95
- * glyphs at 28 px height.
+/* The atlas uploads as a single GL_LUMINANCE texture.
+ * ATLAS_W*ATLAS_H = 61440 bytes holds 95 glyphs at 28 px height.
  *
  * We use stbtt_Pack* (not the older BakeFontBitmap) so glyphs carry
  * grayscale-coverage antialiasing and sample back with bilinear
  * filtering at display time. At 28 px the glyphs hold enough detail
- * that 1× oversampling already looks smooth — and 2× horizontal
- * oversampling at this height would push the atlas past the
- * single-upload payload cap (256×360 ≈ 92 KB > 65499). The render
+ * that 1× oversampling already looks smooth. The render
  * target is the full 1920×1080 framebuffer, which the kandelo Modeset
  * pane down-samples to its CSS width; a larger bake (28 px vs the
  * prior 20 px) therefore reads as a crisp modern editor font instead
@@ -82,9 +77,8 @@ void renderer_set_error_visible(int v) { g_error_visible = v ? 1 : 0; }
 
 /* `real_failure_out` is OR'd in: we leave it untouched on success and
  * set it to 1 only when the compile actually produced an info-log
- * entry. Empty-log failures are the headless-GL stub described in
- * handoff-2 §C — they get a WARN but are treated as a no-op so the
- * Node test path can still run the binary end-to-end. */
+ * entry. Empty-log failures get a WARN but are treated as a no-op so
+ * a host without a usable compiler can still run the binary end-to-end. */
 static GLuint compile_shader(GLenum type, const char *src, const char *tag,
                              int *real_failure_out) {
     GLuint s = glCreateShader(type);

@@ -2,7 +2,7 @@
 //!
 //! `wasm32posix-<tool>` and `wasm64posix-<tool>`, for the tools `cc`, `c++`,
 //! `ar`, `ranlib`, `nm`, `strip`, `configure` and `pkg-config`; inside
-//! Kandelo also the conventional `cc`, `c89`, `c99` and `c++`. The SDK's
+//! Kandelo also `cc`, `c89`, `c99`, `c++`, `clang` and `clang++`. The SDK's
 //! wrapper scripts pass the name in `WASM_POSIX_INVOKED_AS`; otherwise the
 //! program's own name decides. Run as `kandelo-cc`, it offers:
 //!
@@ -30,7 +30,8 @@ fn tool_name(name: &str) -> &str {
         return tool;
     }
     match name {
-        "c89" | "c99" => "cc",
+        "c89" | "c99" | "clang" => "cc",
+        "clang++" => "c++",
         other => other,
     }
 }
@@ -53,7 +54,7 @@ fn run_tool(tool: &str, arch: WasmArch, args: &[String]) -> Option<Result<i32>> 
 /// `kandelo-cc --help`. The page `man kandelo-cc` shows is laid out from it.
 const HELP: &str = "\
 Usage: kandelo-cc calltypes-plugin CLANG
-  or:  cc|c89|c99|c++ [CLANG-OPTION]... FILE...
+  or:  cc|c89|c99|c++|clang|clang++ [CLANG-OPTION]... FILE...
   or:  wasm32posix-TOOL [ARG]...
 
 Compile and build programs for Kandelo: the Kandelo SDK driver.
@@ -63,11 +64,11 @@ The SDK's wrapper scripts name it in WASM_POSIX_INVOKED_AS, which overrides
 the program's own name. Each wasm32posix-TOOL also exists as
 wasm64posix-TOOL, which targets wasm64.
 
-  cc, c89, c99, wasm32posix-cc
+  cc, c89, c99, clang, wasm32posix-cc
          compile and link C with clang for Kandelo: the Kandelo sysroot,
          its libc and link flags, and the post-link steps a Kandelo
          program needs. Options are clang's; `cc --help` lists them.
-  c++, wasm32posix-c++
+  c++, clang++, wasm32posix-c++
          the same for C++.
   wasm32posix-ar, wasm32posix-ranlib, wasm32posix-nm
          run LLVM's llvm-ar, llvm-ranlib or llvm-nm with the arguments.
@@ -75,11 +76,11 @@ wasm64posix-TOOL, which targets wasm64.
          do nothing and exit 0: for Wasm, the linker and wasm-opt decide
          what a module keeps.
   wasm32posix-configure
-         run ./configure with --host=wasm32-unknown-linux-musl
+         run ./configure with --host=wasm32-unknown-kandelo
          --prefix=/usr and the arguments, with CC, CXX, AR, RANLIB and NM
          set to the SDK's tools and CONFIG_SITE to its cross-compilation
-         cache (unless already set). The host triple selects musl
-         behavior in Autoconf; it does not claim a Linux kernel.
+         cache (unless already set). --print-host prints the GNU host
+         for the selected architecture without running configure.
   wasm32posix-pkg-config
          run pkg-config on the Kandelo sysroot's .pc files and the
          Kandelo package directories in PKG_CONFIG_PATH.
@@ -136,6 +137,24 @@ fn main() -> ExitCode {
 
     if name == "kandelo-cc" {
         match args.first().map(String::as_str) {
+            // The build machine's half of SDK tool delegation, started by
+            // the Node host's delegation service (see delegate::supervisor).
+            #[cfg(not(target_os = "kandelo"))]
+            Some("delegate") if args.len() == 1 => {
+                return exit(kandelo_cc::delegate::supervisor::supervisor_main());
+            }
+            // The host service checks its operator's program list here, so
+            // which programs may be delegated is decided in one place.
+            #[cfg(not(target_os = "kandelo"))]
+            Some("delegate") if args.get(1).map(String::as_str) == Some("--check-programs") => {
+                return match kandelo_cc::delegate::supervisor::check_programs(&args[2..]) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(message) => {
+                        eprintln!("{message}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
             Some("--help") => {
                 print!("{HELP}");
                 return ExitCode::SUCCESS;
@@ -145,6 +164,15 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             _ => return calltypes_plugin_command(&args),
+        }
+    }
+
+    // Inside Kandelo, a host that enabled SDK tool delegation runs this tool
+    // natively; otherwise (and whenever the host refuses) it runs here.
+    #[cfg(target_os = "kandelo")]
+    if kandelo_cc::delegate::Tool::from_driver_name(&name).is_some() {
+        if let Some(code) = kandelo_cc::delegate::client::run(&name, &args) {
+            return exit(code);
         }
     }
 

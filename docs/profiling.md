@@ -67,6 +67,56 @@ allocations are reported separately. The default guard is 16 GiB and the
 per-process deadline is 30 minutes. These subsystem measurements do not measure
 package build time or Node/browser application performance.
 
+## Program workloads
+
+Use `xtask perf-program` for a local Wasm executable or a named package
+workload. Use a fixture image with the workload's dependencies and guest
+inputs embedded. The runner stages each executable at its guest path and
+starts each sample with fresh guest state. Image staging and machine boot
+are outside the timer. Run inside `scripts/dev-shell.sh bash`.
+
+```bash
+host_target="$(rustc -vV | awk '/^host:/ {print $2}')"
+cargo run -q -p xtask --target "$host_target" -- perf-program \
+  --image ./test-rootfs.kandelo-disk --program ./build/tool.wasm \
+  --guest-path /usr/bin/tool --variant candidate=./build/tool-next.wasm \
+  --rounds 12 -- /usr/bin/tool /fixtures/input.dat
+```
+
+The runner defaults to the Node host. Use `--host browser` for the browser
+host and `--browser-runtime chromium|firefox|webkit` to select its runtime
+(default Chromium). The kernel comes from the binary resolver and the
+image writer comes from `local-binaries/kandelo_image_module32.wasm`.
+Use `--kernel` and `--image-writer` to select exact fixture artifacts.
+
+A package can declare workloads in `benchmarks.toml` beside its recipe.
+Specify the affected outputs, their guest paths, the guest argv and the
+expected result. An optional `fixture_dir` is installed at `/fixtures`.
+The declaration is portable across hosts and browser runtimes.
+See [the Bash workload](../packages/registry/bash/benchmarks.toml).
+
+```bash
+cargo run -q -p xtask --target "$host_target" -- perf-program \
+  --package bash --output bash.wasm --workload subshells \
+  --image ./test-rootfs.kandelo-disk --program ./bash.wasm
+```
+
+`xtask audit-fork-optimization` runs matching package workloads
+against its baseline and candidates after measuring their binaries.
+Use `KANDELO_PERF_IMAGE`, `KANDELO_PERF_KERNEL` and
+`KANDELO_PERF_IMAGE_WRITER` to select exact fixtures. Set
+`KANDELO_PERF_HOST` and `KANDELO_PERF_BROWSER_RUNTIME` to select the
+environment, and `KANDELO_PERF_ROUNDS` to set the round count. The audit
+reports missing fixture artifacts as skips. Guest correctness failures on
+the selected host or runtime fail the workload.
+
+The runner prints a fresh gitignored `.scratch/perf/` directory by
+default. Use `--out-dir` to choose a new directory. The fork audit uses
+`perf/` beneath its output directory. Each workload records artifact
+hashes, environment, median time and per-round samples with guest output.
+The runner interleaves variants across rounds and treats timing as
+measurement evidence. A sample with a wrong result fails the run.
+
 ## Syscall Profiler
 
 The host runtime includes a built-in syscall profiler that measures every syscall handled by the kernel worker. It is zero-cost when disabled — no data structures are allocated and no timing code runs.
@@ -169,18 +219,17 @@ Some suites require additional binaries:
 | `mariadb-aria`, `mariadb-innodb` | wasm32 MariaDB programs; MariaDB VFS image for browser |
 | `mariadb-aria-64`, `mariadb-innodb-64` | wasm64 MariaDB programs; wasm64 MariaDB VFS image for browser |
 
-The standalone MariaDB benchmark images are not selected by ordinary browser
-product setup. Prepare both architectures through the package resolver:
+Prepare the browser application images through the local build graph. The
+MariaDB images are test fixtures. Build both architectures so the browser
+runner can resolve and verify them alongside WordPress:
 
 ```bash
-scripts/dev-shell.sh bash -c '
-  target="$(rustc -vV | sed -n "s/^host: //p")"
-  for arch in wasm32 wasm64; do
-    cargo run -q -p xtask --target "$target" -- build-deps resolve \
-      mariadb-vfs --arch "$arch" --binaries-dir "$PWD/binaries" || exit
-  done
-'
+./run.sh build wp-vfs mariadb-vfs mariadb64-vfs
 ```
+
+These targets publish the images through the same SourceOnly projection. For
+Node-only runs, `./run.sh build php mariadb mariadb64` supplies the executables
+for the WordPress and database suites.
 
 Browser benchmark extraction completes positive short reads in at most
 64 KiB windows and fails on premature EOF or invalid progress. The returned
@@ -225,8 +274,8 @@ excludes runtime-owned `wp-content/database` state and `wp-content/debug.log`.
 Resolver-selected paths are retained alongside the logical artifact names;
 browser VFS evidence reflects the public asset that the benchmark page selects
 first. Kernel fingerprints use the same policy-aware binary resolver as each
-host. Node rootfs evidence records which of the runtime's `rootfs.vfs.zst` then
-`programs/rootfs.vfs.zst` fallback requests won, and is required for the
+host. Node rootfs evidence records which of the runtime's `rootfs.kandelo-disk` then
+`programs/rootfs.kandelo-disk` fallback requests won, and is required for the
 `syscall-io` and established `process-lifecycle` suites that boot that default
 image. The Node `spawn-scratch` suite supplies both of its executables and
 explicitly uses an empty VFS, so it neither resolves nor records a rootfs.
@@ -278,6 +327,36 @@ capacity tests.
 | `lock_dense_file_conflict_us_per_op` | microseconds/operation | Find each dense-file lock from an independently opened OFD |
 | `lock_dense_file_replace_us_per_op` | microseconds/operation | Replace each dense-file write range with a read range under the same OFD owner |
 | `lock_dense_file_unlock_us_per_op` | microseconds/operation | Unlock each dense-file range |
+
+On the Node host, all but the timed-wait metrics measure warm-up, not
+steady-state cost. Each program gets a fresh kernel worker and times 127 to
+1000 operations, often under 50 ms, which has two consequences:
+
+- The kernel worker's JavaScript is still being compiled while it is timed.
+  On one binary the 1000-call `getpid()` window ranged from about 300,000 to
+  480,000 retired instructions per call, depending on when V8's background
+  threads got CPU, against about 200,000 once warm. Background load moves
+  this suite far more than the long-running ones, and `--rounds` does not
+  remove that: it takes a median inside one parent process.
+- A single garbage collection can outweigh a phase. The kernel worker's
+  collection during the lock workload takes about 7 ms, and the 127-operation
+  `lock_many_files_conflict` phase about 5 to 10 ms. A small change in
+  startup allocation moves that collection into or out of the phase and
+  changes that metric two to three times. The move from Node.js 24.17 to
+  24.18 did this with no measurable change in the cost of a syscall.
+
+Before attributing a difference in this suite to a runtime, toolchain or
+host change:
+
+- alternate several invocations per side, include an identical A/A arm and
+  record the load;
+- check whether a collection moved, by repeating both sides as
+  `npx tsx --min-semi-space-size=64 --max-semi-space-size=64 benchmarks/run.ts`
+  (a difference that disappears was a displaced collection);
+- compare warm-up work with kernel-worker instruction counts under
+  `node --single-threaded`, which compiles and collects synchronously.
+
+Keep those diagnostics separate from timed results.
 
 For a focused advisory-lock comparison, run the same benchmark source and
 round count before and after the change on both hosts. Rebuild the guest
@@ -466,7 +545,8 @@ Build requirements: `cmake` and the `wasm32posix-cc` / `wasm64posix-cc` SDK
 supplied through the declared development shell. The build is a two-phase
 cross-compilation (host build for code generators, then wasm cross-compile).
 The wasm64 build uses `-O1` instead of `-O2` because of a suspected, unverified
-LLVM 21 wasm64 backend miscompilation in table-lookup sign-extension (no
+LLVM wasm64 backend miscompilation in table-lookup sign-extension, observed
+on LLVM 21 and not yet re-tested on the pinned LLVM 23.1.3 (no
 standalone reduction yet; see the registry entry
 [`LLVM-WASM64-O2-TABLE-SIGNEXT-MISCOMPILE`](../tests/runtime-workarounds/LLVM-WASM64-O2-TABLE-SIGNEXT-MISCOMPILE/entry.md)).
 A missing declared tool is a
@@ -487,26 +567,9 @@ environment (for example, both under `scripts/dev-shell.sh`, which sets its own
 
 ### Building All Suite Prerequisites
 
-To run the complete benchmark suite, build all prerequisites in order:
-
-```bash
-# 1. SDK toolchain (required by all application suites)
-scripts/dev-shell.sh bash -lc 'cd sdk && npm link'
-
-# 2. Base benchmark programs (syscall-io, process-lifecycle, spawn-scratch)
-scripts/dev-shell.sh bash scripts/build-programs.sh
-
-# 3. Erlang/OTP
-scripts/dev-shell.sh bash packages/registry/erlang/build-erlang.sh
-
-# 4. PHP + WordPress (PHP build includes SQLite, zlib, OpenSSL, libxml2)
-scripts/dev-shell.sh bash packages/registry/php/build-php.sh
-# Download WordPress into packages/registry/wordpress/wordpress/
-
-# 5. MariaDB
-scripts/dev-shell.sh bash packages/registry/mariadb/build-mariadb.sh          # wasm32
-scripts/dev-shell.sh bash packages/registry/mariadb/build-mariadb.sh --wasm64 # wasm64 (optional)
-```
+Follow the [prerequisites](#prerequisites) in each comparison checkout. For
+both hosts, prepare the unpacked WordPress tree for Node and the verified
+application images for the browser.
 
 ### Running the Complete Suite for Performance Work
 

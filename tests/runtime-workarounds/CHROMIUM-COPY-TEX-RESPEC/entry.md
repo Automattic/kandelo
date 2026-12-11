@@ -1,5 +1,9 @@
 # CHROMIUM-COPY-TEX-RESPEC
 
+**Retired by the Rust GPU switch.** The workaround's code was deleted with
+the old GL stack (Rust GPU slice 8). The record below is kept as history;
+its paths name files that no longer exist.
+
 Status: confirmed on Playwright Chromium 153.0.8010.12, macOS, using the
 `chromium` channel (new headless). Not filed upstream.
 
@@ -47,6 +51,8 @@ performance improvement is claimed or measured.
 - The updated product regression passes Chromium, Firefox and WebKit with
   the unchanged blue-pixel assertion, including independent sibling state,
   canonical writes, mipmap/reimport, native failure and final cleanup.
+
+On 2026-12-04 the suite repro no longer reproduced on Playwright 1.65.2's Chromium 159.0.8154.6 (build `chromium-1255`), macOS, in two runs. That is a development build, so the entry is only possibly retirable; a released Chrome must also stop reproducing before the status changes.
 
 ## Why this is not a Kandelo defect
 

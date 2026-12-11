@@ -1,6 +1,8 @@
 import type { KernelHost, VfsChangeEvent, VfsDirent } from "../kernel-host";
 import type { ModelContext } from "./model-context";
 import { imageTool, registerTool } from "./registry";
+import { bucket } from "../../../lib/usage-stats";
+import { countUsage } from "../app/usage-events";
 import { announceGuestScript, runGuestScript, type GuestScriptResult } from "./runtime";
 import {
   VFS_TOOLS_DIRS,
@@ -68,6 +70,7 @@ export async function registerVfsTools(
         console.error(`WebMCP: registering ${tool.name} failed`, error);
       });
     }
+    if (tools.length) countUsage("webmcp.tools_registered", { image: bucket("count", tools.length) });
   };
   const offs: Array<() => void> = [];
   try {

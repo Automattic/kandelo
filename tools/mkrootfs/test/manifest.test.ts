@@ -1,5 +1,93 @@
 import { describe, it, expect } from "vitest";
-import { parseManifest } from "../src/manifest.ts";
+import { matchesTreeExclusion, parseManifest, parseManifestSection } from "../src/manifest.ts";
+
+it("parses staged tree exclusions and matches their declared scope", () => {
+  const entries = parseManifest("/var/test d 0755 artifact=source package=demo tree_exclude=.git,build/,*.o");
+  expect(entries).toEqual([expect.objectContaining({ treeExclude: [".git", "build/", "*.o"] })]);
+  expect(matchesTreeExclusion(".git", ".git")).toBe(true);
+  expect(matchesTreeExclusion("nested/.git", ".git")).toBe(false);
+  expect(matchesTreeExclusion("build", "build/")).toBe(false);
+  expect(matchesTreeExclusion("build/output", "build/")).toBe(true);
+  expect(matchesTreeExclusion("nested/discard.o", "*.o")).toBe(true);
+});
+
+it("rejects staged tree exclusions on other nodes and invalid relative paths", () => {
+  expect(() => parseManifest("/var/test f 0644 artifact=source package=demo tree_exclude=.git"))
+    .toThrow("tree_exclude=");
+  for (const pattern of ["../source", "/source", "build//", "test,,foo", "**/*.o"]) {
+    expect(() => parseManifest(`/var/test d 0755 artifact=source package=demo tree_exclude=${pattern}`))
+      .toThrow("tree_exclude=");
+  }
+});
+
+it("selects an install section without changing source line numbers", () => {
+  const manifest = "# @section files\n/etc/test d 0755\n# @section links\n/bin/test l 0777 target=/usr/bin/test\n";
+  expect(parseManifestSection(manifest, "links", "image.kandelo-manifest")).toEqual([
+    expect.objectContaining({ path: "/bin/test", lineNumber: 4 }),
+  ]);
+  expect(parseManifest(manifest)).toHaveLength(2);
+  expect(() => parseManifestSection(manifest, "missing", "image.kandelo-manifest")).toThrow("missing section missing");
+  expect(() => parseManifestSection(manifest + "# @section links\n", "links", "image.kandelo-manifest"))
+    .toThrow("duplicate section links");
+});
+
+it("stops selecting a section when an included stage begins", () => {
+  const manifest = [
+    "# @section files",
+    "/etc/test d 0755",
+    "# @include common.kandelo-manifest#shared",
+    "/etc/not-in-files d 0755",
+  ].join("\n");
+  expect(parseManifestSection(manifest, "files", "image.kandelo-manifest")).toEqual([
+    expect.objectContaining({ path: "/etc/test", lineNumber: 2 }),
+  ]);
+});
+
+it("parses replacement of an inherited lazy archive by an eager archive", () => {
+  const old = "kandelo-lazy:programs/runtime.zip";
+  expect(parseManifest(`archive url=new.zip replaces_archive=${old}`)).toEqual([
+    expect.objectContaining({ replacesArchive: old }),
+  ]);
+  for (const line of [
+    "archive url=new.zip replaces_archive=old.zip",
+    "archive url=new.zip replaces_archive=kandelo-lazy:../old.zip",
+    `lazy-archive url=new.zip required=member replaces_archive=${old}`,
+  ]) {
+    expect(() => parseManifest(line)).toThrow("replaces_archive=");
+  }
+});
+
+it("parses a named group and metadata for an existing lazy archive member", () => {
+  const path = "/usr/bin/game f 2755 0";
+  const member = "archive_member=kandelo-lazy:programs/game.zip package=game";
+  expect(parseManifest(`${path} group=games ${member}`)).toEqual([
+    expect.objectContaining({
+      path: "/usr/bin/game", mode: 0o2755, group: "games",
+      archiveMember: "kandelo-lazy:programs/game.zip", package: "game",
+    }),
+  ]);
+  expect(() => parseManifest(`${path} 60 group=games ${member}`)).toThrow("without a numeric GID");
+  expect(() => parseManifest(`${path} ${member} src=other`)).toThrow("metadata-only file");
+  expect(() => parseManifest(`${path} archive_member=game.zip package=game`)).toThrow("kandelo-lazy:");
+  expect(() => parseManifest(`${path} archive_member=kandelo-lazy:game.zip`)).toThrow("package=");
+});
+
+it("parses policies for inherited regular files and directories", () => {
+  expect(parseManifest([
+    "/etc d 0755 chmod=always",
+    "/etc/passwd f 0644 src=passwd inherit=prefer",
+    "/etc/services f 0644 inherit=required",
+    "/sbin/daemon f 0755 artifact=daemon package=daemon inherit=set:daemon",
+  ].join("\n"))).toEqual([
+    expect.objectContaining({ chmod: "always" }),
+    expect.objectContaining({ inherit: "prefer" }),
+    expect.objectContaining({ inherit: "required" }),
+    expect.objectContaining({ inherit: "set:daemon" }),
+  ]);
+  expect(() => parseManifest("/etc/services f 0644 src=services inherit=required")).toThrow("needs a file with no source");
+  expect(() => parseManifest("/etc/passwd f 0644 inherit=set:../escape")).toThrow("expected inherit=");
+  expect(() => parseManifest("/etc/passwd f 0644 chmod=always")).toThrow("applies to a directory");
+});
 
 describe("manifest parser — directories, files, symlinks, devices", () => {
   describe("directories", () => {
@@ -104,6 +192,28 @@ describe("manifest parser — directories, files, symlinks, devices", () => {
     it("leaves a resident set-user-ID file alone", () => {
       const [node] = parseManifest("/usr/bin/sudo  f  4755  0  0  src=sudo.wasm\n");
       expect(node).toMatchObject({ path: "/usr/bin/sudo", mode: 0o4755 });
+    });
+  });
+
+  describe("in-place materialization", () => {
+    it("parses an eager overlay with an explicit artifact", () => {
+      expect(parseManifest("/bin/tool f 0755 artifact=tool.wasm package=tool materialize=in-place"))
+        .toMatchObject([{ path: "/bin/tool", artifact: "tool.wasm", materialize: "in-place" }]);
+    });
+
+    it.each([
+      "/bin/tool f 0755",
+      "/bin/tool f 0755 artifact=tool lazy_url=kandelo-lazy:tool",
+      "/bin/tool f 0755 src=tool replaces=/bin/tool",
+      "/bin/tool l 0777 target=/bin/other",
+    ])("rejects materialization on %s", (entry) => {
+      expect(() => parseManifest(`${entry} materialize=in-place`))
+        .toThrow(/requires an eager src= or artifact= file without replaces=/);
+    });
+
+    it("rejects unknown materialization values", () => {
+      expect(() => parseManifest("/bin/tool f 0755 src=tool materialize=copy"))
+        .toThrow(/expected materialize=in-place/);
     });
   });
 
@@ -290,7 +400,7 @@ describe("manifest parser — directories, files, symlinks, devices", () => {
     });
 
     it("includes sourcePath in errors when provided", () => {
-      expect(() => parseManifest("/x  q  0644\n", "MANIFEST")).toThrow(/MANIFEST/);
+      expect(() => parseManifest("/x  q  0644\n", "image.kandelo-manifest")).toThrow(/image\.kandelo-manifest/);
     });
 
     it("reports invalid integer for uid", () => {
@@ -353,12 +463,12 @@ describe("manifest parser — directories, files, symlinks, devices", () => {
       );
     });
 
-    it.each(["", "archive", "preserve", "fixed,legacy"])(
+    it.each(["", "archive", "fixed,legacy"])(
       "rejects invalid archive fmode_policy=%j",
       (policy) => {
         expect(() =>
           parseManifest(`archive  url=./x.zip  fmode_policy=${policy}\n`),
-        ).toThrow(/invalid fmode_policy.*expected fixed or preserve-executable/);
+        ).toThrow(/invalid fmode_policy.*expected fixed, preserve-executable or preserve/);
       },
     );
 
@@ -403,7 +513,7 @@ describe("manifest parser — directories, files, symlinks, devices", () => {
     });
 
     it("includes sourcePath in archive errors when provided", () => {
-      expect(() => parseManifest("archive  base=/usr\n", "MANIFEST")).toThrow(/MANIFEST/);
+      expect(() => parseManifest("archive  base=/usr\n", "image.kandelo-manifest")).toThrow(/image\.kandelo-manifest/);
     });
   });
 
@@ -429,7 +539,7 @@ describe("manifest parser — directories, files, symlinks, devices", () => {
       ]);
       // Discriminator narrows: archive entries have url, nodes have path.
       const archives = entries.filter((e) => e.kind === "archive");
-      expect(archives.map((a) => a.url)).toEqual(["./system.zip", "./vim.zip"]);
+      expect(archives.map((a) => a.kind !== "node" ? a.url : undefined)).toEqual(["./system.zip", "./vim.zip"]);
       const nodes = entries.filter((e) => e.kind === "node");
       expect(nodes.map((n) => n.path)).toEqual(["/etc", "/etc/passwd", "/dev/null"]);
     });
@@ -454,5 +564,89 @@ describe("manifest parser — directories, files, symlinks, devices", () => {
         "/dev/null",
       ]);
     });
+  });
+});
+
+describe("package-backed manifest entries", () => {
+  it("parses a lazy archive with multiple required members and metadata", () => {
+    expect(parseManifest(
+      "lazy-archive url=https://example.test/tool.zip src=programs/tool.zip base=/usr " +
+      "required=bin/tool,share/help fmode=0750 dmode=0755 uid=3 gid=4 package=tool",
+    )).toMatchObject([{
+      kind: "lazy-archive", url: "https://example.test/tool.zip", src: "programs/tool.zip",
+      base: "/usr", requiredMembers: ["bin/tool", "share/help"], fmode: 0o750,
+      dmode: 0o755, uid: 3, gid: 4, package: "tool",
+    }]);
+  });
+
+  it("parses a resolver-backed lazy file and its package-owned alias", () => {
+    expect(parseManifest(
+      "/bin/app f 4755 artifact=programs/app.wasm lazy_url=kandelo-lazy:programs/app.wasm package=app\n" +
+      "/bin/alias l 0777 target=/bin/app package=app",
+    )).toMatchObject([
+      { artifact: "programs/app.wasm", lazyUrl: "kandelo-lazy:programs/app.wasm", package: "app" },
+      { target: "/bin/app", package: "app" },
+    ]);
+  });
+
+  it.each([
+    ["lazy-archive url=app.zip", /requires required=/],
+    ["lazy-archive url=app.zip required=", /canonical relative/],
+    ["lazy-archive url=app.zip required=../x", /canonical relative/],
+    ["lazy-archive url=app.zip required=x,x", /unique/],
+    ["lazy-archive url=app.zip required=x url=other.zip", /duplicate/],
+    ["lazy-archive url=x.zst required=x,y format=zstd", /exactly one/],
+    ["lazy-archive url=x.zip required=x format=zstd", /\.zst URL/],
+    ["lazy-archive url=x.tar required=x format=tar", /format=/],
+    ["lazy-archive url=x.zip required=x lazy_sha256=123", /unknown archive field/],
+    ["/bin/app f 0755 artifact=app src=other", /cannot be combined/],
+    ["/bin/app l 0777 target=/bin/other artifact=app", /file or directory/],
+    ["/bin/app f 0755 artifact=app package=../app", /invalid package/],
+  ] as const)("rejects %s", (line, error) => {
+    expect(() => parseManifest(line, "test.kandelo-manifest")).toThrow(error);
+  });
+});
+
+it("parses named overlay entries and validates replacement paths", () => {
+  expect(parseManifest("/bin/tool f 0755 id=tool replaces=/bin/tool,/bin/alias")[0])
+    .toMatchObject({ id: "tool", replaces: ["/bin/tool", "/bin/alias"] });
+  expect(() => parseManifest("/bin/tool f 0755 replaces=/usr/../bin/tool"))
+    .toThrow(/canonical absolute paths/);
+});
+
+describe("product overlay inputs", () => {
+  it("parses a staged directory and its package-relative source", () => {
+    expect(parseManifest("/usr/share/tool d 0750 12 34 artifact=runtime artifact_src=share/tool package=tool")).toMatchObject([
+      { kind: "node", path: "/usr/share/tool", type: "d", mode: 0o750, uid: 12, gid: 34,
+        artifact: "runtime", artifactSource: "share/tool", package: "tool" },
+    ]);
+  });
+
+  it.each(["", "/usr/share", "../share", "share//tool", "share/./tool", "share/tool/", "share\\tool"])(
+    "rejects a noncanonical artifact source %j",
+    source => {
+      expect(() => parseManifest(`/target d 0755 artifact=runtime artifact_src=${source} package=tool`)).toThrow(/canonical package-relative path/);
+    },
+  );
+
+  it("requires a bound artifact and package for a staged source", () => {
+    expect(() => parseManifest("/target d 0755 artifact_src=share/tool package=tool")).toThrow(/artifact_src=/);
+    expect(() => parseManifest("/target d 0755 artifact=runtime artifact_src=share/tool")).toThrow(/artifact_src=/);
+    expect(() => parseManifest("/target d 0755 artifact=runtime lazy_url=kandelo-lazy:runtime package=tool")).toThrow(/only apply to regular files/);
+  });
+
+  it("parses additional package requirements on an owned overlay node", () => {
+    expect(parseManifest("/rule f 0644 src=rule package=importer requires=python,unzip")).toMatchObject([
+      { package: "importer", requires: ["python", "unzip"] },
+    ]);
+  });
+
+  it.each([
+    "/rule f 0644 src=rule requires=python",
+    "/rule f 0644 src=rule package=importer requires=",
+    "/rule f 0644 src=rule package=importer requires=python,python",
+    "/rule f 0644 src=rule package=importer requires=python,../unzip",
+  ])("rejects invalid package requirements in %s", line => {
+    expect(() => parseManifest(line)).toThrow(/requires/);
   });
 });

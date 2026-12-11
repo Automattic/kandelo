@@ -39,6 +39,7 @@ describe("package runtime-file closure metadata", () => {
       "php/phar.so",
       "php/zend_test.so",
       "php/zip.so",
+      "php/gd.so",
       "php/intl.so",
       "php/icu.dat",
       "php/sessions.json",

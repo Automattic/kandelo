@@ -14,7 +14,7 @@ import { runGuestBuild } from "../src/node-guest-build";
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = join(here, "fixtures/guest-build/meson");
 const kernelPath = tryResolveBinary("kernel.wasm");
-const imagePath = tryResolveBinary("programs/kandelo-build-image.vfs.zst");
+const imagePath = tryResolveBinary("programs/kandelo-build-image.kandelo-disk");
 const available = kernelPath !== null && imagePath !== null;
 
 const workspaces: string[] = [];
@@ -64,14 +64,14 @@ describe.skipIf(!available)("Meson and Ninja inside Kandelo (Node host, build im
     // the guest compiler, and runs its sanity-check program there.
     const setup = read("setup.log");
     expect(setup).toMatch(/^Build type: native build$/m);
-    expect(setup).toMatch(/^C compiler for the host machine: cc \(clang 21\.1\.7/m);
+    expect(setup).toMatch(/^C compiler for the host machine: cc \(clang 23\.1\.3/m);
     expect(setup).toMatch(/^Host machine cpu family: wasm32$/m);
     expect(setup).toMatch(/^Has header "unistd\.h" : YES/m);
     expect(setup).toMatch(/^Checking for function "getopt" : YES/m);
     expect(setup).toMatch(/^Checking for size of "long" : 4 *$/m);
 
     // The executable has no .js suffix (Meson's Emscripten convention).
-    expect(read("calc-version.out")).toBe("calc 1.0 (wasm-posix wasm32, long is 4 bytes)\n");
+    expect(read("calc-version.out")).toBe("calc 1.0 (kandelo wasm32, long is 4 bytes)\n");
     expect(read("test.log")).toMatch(/^Ok: +3 *$/m);
     expect(read("test.log")).toMatch(/^Fail: +0 *$/m);
     expect(read("stage/usr/local/bin/calc").length).toBeGreaterThan(0);

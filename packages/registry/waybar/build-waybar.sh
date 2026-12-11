@@ -279,8 +279,8 @@ done
 # Link order is semantic on wasm-ld (dependents before dependencies,
 # libffi after glib, libc++ last) — the gtk3_smoke closure in
 # scripts/build-programs.sh is the model. gdk-wayland's EGL/dmabuf path
-# reaches the sysroot GL + gbm/drm stubs (built by build-musl.sh and
-# build-gles-stubs.sh), the same archives every DRI program links.
+# reaches the sysroot GL driver and gbm/drm stubs (built by build-musl.sh
+# and build-dri-stubs.sh), the same archives every DRI program links.
 echo "==> Linking waybar.wasm..."
 wasm32posix-c++ "${OBJS[@]}" "${PROTO_OBJS[@]}" \
     "$BUILD_DIR/glib-static-init.o" \

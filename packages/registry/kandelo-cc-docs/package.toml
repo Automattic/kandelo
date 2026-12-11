@@ -5,8 +5,8 @@ kernel_abi = 56
 depends_on = ["kandelo-cc@0.1.0", "bash@5.2.37", "coreutils@9.6", "kernel@0.1.0", "rootfs@0.1.0"]
 
 # The manual page for kandelo-cc, the Kandelo SDK driver, and the names it
-# runs as (cc, c89, c99, c++, wasm32posix-*), generated from what it prints
-# for --help and --version while running inside Kandelo. Kandelo writes
+# runs as (cc, c89, c99, c++, clang, clang++, wasm32posix-*). The page comes
+# from --help and --version inside Kandelo. Kandelo writes
 # this command, so the source is the in-repository sentinel, as for
 # coreutils-docs.
 [source]

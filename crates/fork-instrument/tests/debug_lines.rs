@@ -89,6 +89,8 @@ fn linked_dwarf4_and_dwarf5_resolve_executed_frame_locations() {
     )
     .unwrap();
     let module = directory.path().join("linked.wasm");
+    // The DWARF harness instantiates a freestanding module with its own
+    // env.capture import and calls outer directly.
     for version in [4, 5] {
         output(
             Command::new(llvm.join("clang"))
@@ -108,7 +110,6 @@ fn linked_dwarf4_and_dwarf5_resolve_executed_frame_locations() {
                 .args([
                     "-Wl,--export=outer",
                     "-Wl,--no-entry",
-                    "-Wl,--allow-undefined",
                     "inner.c",
                     "outer.c",
                     "-o",
@@ -277,6 +278,151 @@ fn linked_dwarf4_and_dwarf5_resolve_executed_frame_locations() {
     }
 }
 
+/// `(global.set __stack_pointer, call __kandelo_stack_overflow)` counts,
+/// found through the exports the fixture links with.
+fn stack_checks(module: &[u8]) -> (usize, usize) {
+    let (mut pointer, mut overflow) = (None, None);
+    let (mut sets, mut calls) = (0, 0);
+    for payload in wasmparser::Parser::new(0).parse_all(module) {
+        match payload.unwrap() {
+            wasmparser::Payload::ExportSection(reader) => {
+                for export in reader {
+                    let export = export.unwrap();
+                    match export.name {
+                        "__stack_pointer" => pointer = Some(export.index),
+                        "__kandelo_stack_overflow" => overflow = Some(export.index),
+                        _ => {}
+                    }
+                }
+            }
+            wasmparser::Payload::CodeSectionEntry(body) => {
+                let mut reader = body.get_operators_reader().unwrap();
+                while !reader.eof() {
+                    match reader.read().unwrap() {
+                        wasmparser::Operator::GlobalSet { global_index } if Some(global_index) == pointer => sets += 1,
+                        wasmparser::Operator::Call { function_index } if Some(function_index) == overflow => calls += 1,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (sets, calls)
+}
+
+#[test]
+fn source_locations_survive_the_shadow_stack_guard() {
+    let llvm = std::path::PathBuf::from(
+        std::env::var_os("LLVM_BIN").expect("run this test using scripts/dev-shell.sh"),
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let source_root = directory.path().canonicalize().unwrap();
+    for (name, source) in [
+        ("inner.c", include_str!("fixtures/debug-lines/inner.c")),
+        ("outer.c", include_str!("fixtures/debug-lines/outer.c")),
+        ("stack-guard.s", include_str!("fixtures/debug-lines/stack-guard.s")),
+    ] {
+        fs::write(directory.path().join(name), source).unwrap();
+    }
+    // Assembled on its own: `-g` on hand-written Wasm assembly makes the
+    // assembler fail ("section doesn't have defining symbol").
+    output(
+        Command::new(llvm.join("clang"))
+            .current_dir(&source_root)
+            .args(["--target=wasm32-unknown-unknown", "-c", "stack-guard.s", "-o", "stack-guard.o"]),
+    );
+    let module = directory.path().join("linked.wasm");
+    output(
+        Command::new(llvm.join("clang"))
+            .current_dir(&source_root)
+            .args(["--target=wasm32-unknown-unknown", "-g", "-O0", "-nostdlib"])
+            .arg(format!("-fuse-ld={}", llvm.join("wasm-ld").display()))
+            .arg(format!(
+                "-fdebug-prefix-map={}=/kandelo-debug-fixture",
+                source_root.display()
+            ))
+            .args([
+                "-Wl,--export=outer",
+                "-Wl,--no-entry",
+                "-Wl,--export=__stack_pointer",
+                "-Wl,--export=__stack_limit",
+                "-Wl,--export=__stack_base",
+                "-Wl,--export=__stack_check_suspend",
+                "-Wl,--export=__kandelo_stack_overflow",
+                "inner.c",
+                "outer.c",
+                "stack-guard.o",
+                "-o",
+            ])
+            .arg(&module),
+    );
+    let input = fs::read(&module).unwrap();
+    let (sets, calls) = stack_checks(&input);
+    assert!(sets > 0, "the -O0 fixture must move its stack pointer");
+    assert_eq!(calls, 0);
+    // The SDK link step guards a program it does not expect to be
+    // instrumented; with DWARF, as here, each assignment calls one checker.
+    let sdk_linked = directory.path().join("sdk-linked.wasm");
+    fs::write(
+        &sdk_linked,
+        stack_check::guard_stack_pointer(&input, true).unwrap().unwrap(),
+    )
+    .unwrap();
+    // A program that cannot fork is copied, then guarded; a fork-capable one
+    // is instrumented and optimized first. Both must keep their lines and
+    // end with one check per assignment, whether or not the link guarded it.
+    for linked in [&module, &sdk_linked] {
+    for entry in ["kernel.kernel_fork", "env.capture"] {
+        for optimize in ["none", "O1"] {
+            let prepared = directory.path().join("prepared.wasm");
+            output(
+                Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"))
+                    .arg(linked)
+                    .arg("-o")
+                    .arg(&prepared)
+                    .args([
+                        "--entry",
+                        entry,
+                        "--no-sinks",
+                        "--keep-names",
+                        "--debug-map",
+                        "--post-optimize",
+                        optimize,
+                    ]),
+            );
+            let bytes = fs::read(&prepared).unwrap();
+            let (sets, calls) = stack_checks(&bytes);
+            assert!(
+                sets > 0 && calls == sets,
+                "{} {entry} {optimize}: {sets} sets, {calls} checks",
+                linked.display()
+            );
+            let map = fork_instrument::debug_info::embedded_map(&bytes, Default::default())
+                .unwrap()
+                .unwrap();
+            check_locations(&map.files, &frames(&prepared), |pc| map.lookup(pc));
+
+            // Preparing a program that cannot fork again (its SDK link already
+            // guarded it, then preparation runs) keeps one check each. An
+            // instrumented program cannot be prepared again.
+            if entry != "kernel.kernel_fork" {
+                continue;
+            }
+            let again = directory.path().join("again.wasm");
+            output(
+                Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"))
+                    .arg(&prepared)
+                    .arg("-o")
+                    .arg(&again)
+                    .args(["--entry", "kernel.kernel_fork", "--no-sinks", "--keep-names"]),
+            );
+            assert_eq!(stack_checks(&fs::read(&again).unwrap()), (sets, calls));
+        }
+    }
+    }
+}
+
 #[test]
 fn missing_dwarf_fails_before_replacing_the_destination() {
     let directory = tempfile::tempdir().unwrap();
@@ -355,6 +501,7 @@ fn rust_source_locations_survive_the_full_optimized_cli() {
     let source_root = directory.path().canonicalize().unwrap();
     let source = directory.path().join("frames.rs");
     fs::write(&source, include_str!("fixtures/debug-lines/frames.rs")).unwrap();
+    // Build a freestanding cdylib for the same direct-call DWARF harness.
     let module = directory.path().join("rust.wasm");
     output(
         Command::new("rustc")
@@ -366,7 +513,6 @@ fn rust_source_locations_survive_the_full_optimized_cli() {
                 "-g",
                 "-Cpanic=abort",
                 "-Copt-level=0",
-                "-Clink-arg=--allow-undefined",
             ])
             .arg(format!(
                 "--remap-path-prefix={}=/kandelo-debug-fixture",

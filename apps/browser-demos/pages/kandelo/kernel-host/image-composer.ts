@@ -21,7 +21,7 @@
  * as plain data on {@link ComposeImageJob}.
  */
 
-import { KandeloImageFs, type PersistentImageIntegrityPolicy } from "../../../../../images/vfs/lib/kandelo-image-fs";
+import { KandeloImageFs } from "../../../../../images/vfs/lib/kandelo-image-fs";
 import type { StorageMemoryUsage } from "../../../../../host/src/vfs/storage-memory-budget";
 import { readComposerFile } from "./composer-file";
 import { OpfsImageReader, type OpfsImageIntegrity } from "../../../../../host/src/vfs/opfs-image-reader";
@@ -51,6 +51,7 @@ import {
 } from "../../../lib/init/wordpress-mariadb-readiness";
 import {
   KANDELO_DEMO_CONFIG_PATH,
+  KANDELO_MACHINE_PROFILE_PATH,
   resolveDefaultProfileId,
   resolveDemoAssets,
   resolveDemoDisplay,
@@ -80,6 +81,8 @@ import {
 } from "../../../../../web-libs/kandelo-session/src/boot-inputs";
 import type { BootDescriptor } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import {
+  SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES,
+  SHELL_DERIVED_VFS_PROFILE_MAX_BYTES,
   assertVfsImageCapacityMetadata,
   assertVfsImageFitsProfile,
   declaredVfsMaxByteLength,
@@ -88,7 +91,7 @@ import { MAX_STAGED_VFS_IMAGE_BYTES } from "./opfs-source-image";
 import { openOpfsFileReference, type OpfsFileReference } from "../../../../../host/src/vfs/opfs-file-reference";
 import { ABI_VERSION, ERRNO } from "../../../../../host/src/generated/abi";
 import { stageConfiguredAssets } from "./configured-assets";
-import { prepareMariadbWritableDirectories } from "../../../../../images/vfs/scripts/mariadb-image-helpers";
+import { prepareMariadbWritableDirectories } from "../../../lib/init/mariadb-image-layout";
 
 const ROOT_UID = 0;
 const ROOT_GID = 0;
@@ -151,7 +154,7 @@ export interface ComposeImageJob {
     identity: string;
     journalName?: string;
     lazyAssets?: ImageOwnedRuntimeLazyAssets;
-    integrityPolicy: PersistentImageIntegrityPolicy;
+    lazyUrlBase?: string;
   };
   /** Host filesystem budget; the image's own capacity still governs. */
   maxVfsByteLength: number;
@@ -287,6 +290,10 @@ export async function composeKandeloImage(
       buildFs.loadImage(sourceImage);
       sourceLength = sourceImage.byteLength;
     }
+    // Use the same transient writer budget as the shell-derived builders.
+    if (job.maxVfsByteLength === SHELL_DERIVED_VFS_PROFILE_MAX_BYTES) {
+      buildFs.setIoBudgetBytes(SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES);
+    }
     vfsMetadata = buildFs.getImageMetadata();
   } catch (error) {
     if ((error as { errno?: number } | null)?.errno === ERRNO.EPROTO) {
@@ -407,6 +414,15 @@ export async function composeKandeloImage(
       writeFile: (path, bytes, mode) => { bootInputFiles.push({ path, bytes, mode }); },
     });
   }
+
+  // The profile this machine booted, for guest programs that read their own
+  // profile's image metadata (the game importer reads the ScummVM
+  // computer's `exchange.prefer`). The image holds every profile's
+  // metadata, and nothing else in the guest says which one is running.
+  // Like the boot inputs, it goes into the fresh /run after the kernel
+  // mounts it; the kernel's scratch layout always has /run/kandelo
+  // (docs/filesystem-layout.md).
+  bootInputFiles.push({ path: KANDELO_MACHINE_PROFILE_PATH, bytes: new TextEncoder().encode(`${profileId}\n`), mode: 0o644 });
 
   // The image's lazy URLs are NOT rewritten here: the image keeps its
   // canonical addresses and the page hands the deployment's lazy-asset directory to the

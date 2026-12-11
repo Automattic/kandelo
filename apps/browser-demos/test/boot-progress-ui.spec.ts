@@ -36,7 +36,7 @@ test("shows no progress bar before the image load starts", async ({ page }) => {
 test("reports a real percentage while the image loads", async ({ page }) => {
   await setProgress(page, {
     phase: "image",
-    label: "wordpress-sqlite.vfs.zst",
+    label: "wordpress-sqlite.kandelo-disk",
     completed: 1024 * 1024,
     total: 4 * 1024 * 1024,
     unit: "bytes",
@@ -44,7 +44,7 @@ test("reports a real percentage while the image loads", async ({ page }) => {
   });
 
   await expect(page.locator(bar)).toHaveAttribute("aria-valuenow", "25");
-  await expect(page.getByText("Loading wordpress-sqlite.vfs.zst"))
+  await expect(page.getByText("Loading wordpress-sqlite.kandelo-disk"))
     .toBeVisible();
   await expect(page.getByText("1.0 MiB / 4.0 MiB")).toBeVisible();
 });
@@ -52,27 +52,27 @@ test("reports a real percentage while the image loads", async ({ page }) => {
 test("names the image being loaded", async ({ page }) => {
   await setProgress(page, {
     phase: "image",
-    label: "browser-main-shell.vfs.zst",
+    label: "browser-main-shell.kandelo-disk",
     completed: 512,
     total: 2048,
     unit: "bytes",
     status: "loading",
   });
 
-  await expect(page.getByText("Loading browser-main-shell.vfs.zst"))
+  await expect(page.getByText("Loading browser-main-shell.kandelo-disk"))
     .toBeVisible();
 });
 
 test("keeps download bytes above a separate decompression bar", async ({ page }) => {
   await setProgress(page, {
-    phase: "image", label: "shell.vfs.zst", operation: "download",
+    phase: "image", label: "shell.kandelo-disk", operation: "download",
     completed: 2 * 1024 * 1024, total: 2 * 1024 * 1024,
     unit: "bytes", status: "loading",
     decompression: { completed: 8 * 1024 * 1024, status: "loading" },
   });
   await expect(page.locator(bar)).toHaveCount(2);
-  const download = page.getByRole("progressbar", { name: "Downloading shell.vfs.zst" });
-  const decompression = page.getByRole("progressbar", { name: "Decompressing shell.vfs.zst" });
+  const download = page.getByRole("progressbar", { name: "Downloading shell.kandelo-disk" });
+  const decompression = page.getByRole("progressbar", { name: "Decompressing shell.kandelo-disk" });
   await expect(download).toHaveAttribute("aria-valuenow", "100");
   await expect(download).toHaveAttribute("aria-valuetext", "2.0 MiB / 2.0 MiB");
   await expect(decompression).not.toHaveAttribute("aria-valuenow", /.*/);
@@ -88,7 +88,7 @@ test("falls back to an indeterminate bar when no total is known", async ({ page 
   // denominator; the bar must not invent one.
   await setProgress(page, {
     phase: "image",
-    label: "custom.vfs.zst",
+    label: "custom.kandelo-disk",
     completed: 4096,
     unit: "bytes",
     status: "loading",
@@ -101,21 +101,21 @@ test("falls back to an indeterminate bar when no total is known", async ({ page 
 test("surfaces a failed image load", async ({ page }) => {
   await setProgress(page, {
     phase: "image",
-    label: "custom.vfs.zst",
+    label: "custom.kandelo-disk",
     completed: 0,
     unit: "bytes",
     status: "error",
-    error: "custom.vfs.zst returned HTTP 503",
+    error: "custom.kandelo-disk returned HTTP 503",
   });
 
-  await expect(page.getByText("custom.vfs.zst returned HTTP 503"))
+  await expect(page.getByText("custom.kandelo-disk returned HTTP 503"))
     .toBeVisible();
 });
 
 test("removes the bar once the machine is running", async ({ page }) => {
   await setProgress(page, {
     phase: "image",
-    label: "shell.vfs.zst",
+    label: "shell.kandelo-disk",
     completed: 2048,
     total: 2048,
     unit: "bytes",

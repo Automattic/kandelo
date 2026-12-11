@@ -2,12 +2,24 @@
 
 pub mod channel_record;
 pub mod channel_scalar;
+pub mod stat_cache_wire;
 pub mod dri_sync;
 pub mod dri_owned;
+pub mod kgpu;
 pub mod host_abi;
 pub mod host_raw_syscalls;
 pub mod ioctl_contract;
-pub mod kms_cursor;
+pub mod memory_group;
+pub mod group_storage;
+pub mod group_operation;
+pub mod group_completion;
+pub mod exec_control;
+pub mod root_control;
+pub mod retirement_control;
+pub mod group_access;
+pub mod group_memory_change;
+pub mod group_memory_layout;
+pub mod group_exec;
 pub mod process_layout;
 
 // The program ABI is owned separately so host-only edits do not rebuild
@@ -75,12 +87,111 @@ pub mod extension_requests {
     /// host-intercepted `SYS_SPAWN` (500).
     pub const KLOG_V1: u32 = 600;
 
+    /// Grouped SDK private memory.grow; handled by the actual completion owner,
+    /// never the base syscall dispatcher. One unsigned delta; no caller-selected
+    /// image, root or physical frame. The Wasm result is old pages or -1.
+    pub const MEMORY_GROUP_GROW_V1: u32 = 601;
+
+    /// Ordinary channel request negotiated by kandelo.psync.v1.
+    pub const PSYNC_V1: u32 = 602;
+
+    /// Synchronous linear-memory stack fault from a stackless guest import.
+    pub const STACK_FAULT_V1: u32 = 603;
+
+    // 604 was `kandelo.kgpu.v1`, retired by the Rust GPU switch (host
+    // adapter 50). It is never reused: a request 604 answers `ENOSYS`, like
+    // any unassigned request.
+
+    /// `kandelo.kgpu.v2`: GPU context create, destroy, submit, wait, status
+    /// and fence export (Rust GPU slice 5, ruling G7). One InOut argument
+    /// struct staged by the kernel; the op number is the request's second
+    /// argument.
+    pub const KGPU_V2: u32 = 605;
+
+    /// Admit a grouped `dlopen`'s translated side-module variant
+    /// (`runtime_core::side_module_variant`): `(fd, source_sha256[32],
+    /// variant_sha256[32] out)`. The process worker issues it after reading
+    /// the variant from `fd`; the kernel decides whether the file is the
+    /// library's translation at its trusted content address and answers the
+    /// digest of the bytes it admitted.
+    pub const GROUPED_SIDE_MODULE_V1: u32 = 606;
+
     /// Size of the kernel message ring, and so the largest count a klog
     /// request can return. The ring lives in `runtime_core::kmsg`; the bound is
     /// here because the host's copy-back check needs it: the size actions
     /// return a count rather than a transfer length.
     pub const KMSG_CAPACITY_BYTES: usize = 128 * 1024;
 }
+
+/// Process-shared pthread requests that ABI-56 programs issue.
+///
+/// WHY a separate record: the ABI-56 libc overlay
+/// (`libc/musl-overlay/src/thread/wasm32posix/pthread_*.c`) issues these
+/// numbers for `PTHREAD_PROCESS_SHARED` mutexes, condition variables and
+/// barriers, so every ABI-56 program that uses one binds to them. They
+/// predate the program digest's syscall table and are absent from it. Adding
+/// them to the digested `syscalls` section would change the frozen ABI-56
+/// digest and refuse every existing program, so `xtask dump-abi` records them
+/// in the `program_legacy_requests` section, under the "frozen baseline
+/// record" surface: checked, but outside the digest. Their numbers and
+/// argument meanings must not change while ABI-56 programs are supported.
+/// See docs/abi-versioning.md, "Frozen baseline records", and
+/// docs/plans/2026-11-15-process-shared-synchronization-design.md.
+pub mod legacy_pshared {
+    pub const MUTEX_INIT: u32 = 400;
+    pub const MUTEX_LOCK: u32 = 401;
+    pub const MUTEX_TRYLOCK: u32 = 402;
+    pub const MUTEX_UNLOCK: u32 = 403;
+    pub const MUTEX_DESTROY: u32 = 404;
+    pub const COND_INIT: u32 = 405;
+    pub const COND_WAIT_BEGIN: u32 = 406;
+    pub const COND_WAIT_CHECK: u32 = 407;
+    pub const COND_SIGNAL: u32 = 408;
+    pub const COND_BROADCAST: u32 = 409;
+    pub const COND_DESTROY: u32 = 410;
+    pub const BARRIER_INIT: u32 = 411;
+    pub const BARRIER_WAIT: u32 = 412;
+    pub const BARRIER_DESTROY: u32 = 413;
+    pub const COND_WAIT_ABORT: u32 = 414;
+
+    /// One recorded request: number, the overlay's `SYS_PSHARED_*` name, its
+    /// arguments in channel order, and its result convention.
+    pub struct Request {
+        pub number: u32,
+        pub name: &'static str,
+        pub args: &'static [&'static str],
+        pub result: &'static str,
+    }
+
+    const ID_OR_ERRNO: &str = "new nonzero object id, or -errno";
+    const ZERO_OR_ERRNO: &str = "0, or -errno";
+
+    /// Every request, in number order.
+    pub const REQUESTS: &[Request] = &[
+        Request { number: MUTEX_INIT, name: "SYS_PSHARED_MUTEX_INIT", args: &["mutex_type"], result: ID_OR_ERRNO },
+        Request { number: MUTEX_LOCK, name: "SYS_PSHARED_MUTEX_LOCK", args: &["mutex_id"], result: ZERO_OR_ERRNO },
+        Request { number: MUTEX_TRYLOCK, name: "SYS_PSHARED_MUTEX_TRYLOCK", args: &["mutex_id"], result: ZERO_OR_ERRNO },
+        Request { number: MUTEX_UNLOCK, name: "SYS_PSHARED_MUTEX_UNLOCK", args: &["mutex_id"], result: ZERO_OR_ERRNO },
+        Request { number: MUTEX_DESTROY, name: "SYS_PSHARED_MUTEX_DESTROY", args: &["mutex_id"], result: ZERO_OR_ERRNO },
+        Request { number: COND_INIT, name: "SYS_PSHARED_COND_INIT", args: &[], result: ID_OR_ERRNO },
+        Request { number: COND_WAIT_BEGIN, name: "SYS_PSHARED_COND_WAIT_BEGIN", args: &["cond_id", "mutex_id"], result: ZERO_OR_ERRNO },
+        Request { number: COND_WAIT_CHECK, name: "SYS_PSHARED_COND_WAIT_CHECK", args: &["cond_id", "mutex_id"], result: ZERO_OR_ERRNO },
+        Request { number: COND_SIGNAL, name: "SYS_PSHARED_COND_SIGNAL", args: &["cond_id"], result: ZERO_OR_ERRNO },
+        Request { number: COND_BROADCAST, name: "SYS_PSHARED_COND_BROADCAST", args: &["cond_id"], result: ZERO_OR_ERRNO },
+        Request { number: COND_DESTROY, name: "SYS_PSHARED_COND_DESTROY", args: &["cond_id"], result: ZERO_OR_ERRNO },
+        Request { number: BARRIER_INIT, name: "SYS_PSHARED_BARRIER_INIT", args: &["count"], result: ID_OR_ERRNO },
+        Request { number: BARRIER_WAIT, name: "SYS_PSHARED_BARRIER_WAIT", args: &["barrier_id"], result: "PTHREAD_BARRIER_SERIAL_THREAD (-1) for one waiter per round, 0 for the others, or -errno" },
+        Request { number: BARRIER_DESTROY, name: "SYS_PSHARED_BARRIER_DESTROY", args: &["barrier_id"], result: ZERO_OR_ERRNO },
+        Request { number: COND_WAIT_ABORT, name: "SYS_PSHARED_COND_WAIT_ABORT", args: &["cond_id"], result: "0" },
+    ];
+}
+
+/// Kernel-host byte-range access, from the guest's perspective. The import
+/// accepts exactly one direction, never an unchecked mask or bounds-only mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum ProcessMemoryAccess { Read = 1, Write = 2 }
+
 
 pub mod platform_limits {
     pub const ARG_MAX_BYTES: usize = 4 * 1024 * 1024;
@@ -118,6 +229,10 @@ pub mod platform_limits {
     /// Largest private host/kernel transfer allocation representable by the
     /// u32 byte-length wire used by tokenized scratch reservations.
     pub const MAX_TRANSFER_ALLOCATION_BYTES: usize = u32::MAX as usize;
+    /// Machine-wide admission budget for retained kernel I/O allocations.
+    pub const LIVE_IO_BUDGET_BYTES: usize = 30 * 1024 * 1024;
+    /// Highest combined I/O budget selected by the supported host profiles.
+    pub const MAX_KERNEL_IO_BUDGET_BYTES: usize = 128 * 1024 * 1024;
     pub const IOV_MAX: usize = 1024;
     /// Largest `msg_controllen` a caller may present to `sendmsg`/`recvmsg`.
     ///
@@ -232,23 +347,16 @@ pub mod wakeup_event_wire {
     /// may now finish, so hosts apply their broad retry. Pipe indices never
     /// reach the reserved top of the `u32` range.
     pub const IDX_FENCE_READY: u32 = u32::MAX;
-    /// `idx` of a [`TYPE_READABLE`] record: the kernel has GL-fence work for
-    /// the host (a waiter enabled a separate-context fence the host must
-    /// poll, or the kernel released one); the host collects it with
-    /// `kernel_dri_fence_host_requests`. Raised only on those changes, so a
-    /// host never asks while nothing is pending.
-    pub const IDX_FENCE_HOST_WORK: u32 = u32::MAX - 1;
 }
 
-/// Checked outcome of one DRI/GL cleanup effect the kernel asks the host to
-/// apply (`host_gbm_bo_unbind`, `host_gbm_bo_destroy`, `host_gl_unbind`,
-/// `host_kms_rmfb`, `host_kms_drop_master`).
+/// Checked outcome of one DRI cleanup effect the kernel asks the host to
+/// apply (`host_kms_drop_master`).
 ///
-/// The kernel has already retired the object and will reuse the address
-/// range or identity it named, so the host must finish in the same call:
-/// detach the mapping and publish its final writeback, free the backing and
-/// every native view, retire the session, framebuffer or grant. Production
-/// GL and DRI run synchronously in the kernel worker, so the host answers
+/// The kernel has already retired the object and will reuse the identity
+/// it named, so the host must finish in the same call: retire the grant.
+/// The host holds nothing of a buffer object, so a BO release reaches no
+/// host. Production DRI
+/// cleanup runs synchronously in the kernel worker, so the host answers
 /// [`COMPLETE`] or reports a fatal host fault (it throws out of the import
 /// with the precise reason, which stops the kernel instance). A host that
 /// returns any other value has broken this contract and the kernel stops
@@ -298,6 +406,14 @@ pub mod wait_completion_wire {
     /// syscall really returns; every host intercepts it before publication, so
     /// a guest never observes it.
     pub const PARKED_ERRNO: u32 = 0x1_0000;
+
+    /// The `errno` of an `EAGAIN` that is the caller's final answer, not a
+    /// request for the host's blocking retry: a non-blocking call that
+    /// would have parked (`kgpu::KGPU_SUBMIT_NONBLOCK`). The host publishes
+    /// it as `EAGAIN` and does not re-execute the request, so the kernel,
+    /// not the host, decides which `EAGAIN` ends a call. Above `MAX_ERRNO`,
+    /// like `PARKED_ERRNO`; a guest never observes it.
+    pub const FINAL_EAGAIN_ERRNO: u32 = 0x2_0000;
 
     pub const GENERATION_OFFSET: usize = 0;
     pub const PID_OFFSET: usize = GENERATION_OFFSET + size_of::<u64>();
@@ -966,6 +1082,8 @@ pub enum Errno {
     EHOSTUNREACH = 113,
     EALREADY = 114,
     EINPROGRESS = 115,
+    EOWNERDEAD = program_extensions::psync_v1::ERRNO_EOWNERDEAD,
+    ENOTRECOVERABLE = program_extensions::psync_v1::ERRNO_ENOTRECOVERABLE,
 }
 
 impl Errno {
@@ -1044,6 +1162,8 @@ impl Errno {
             113 => Some(Errno::EHOSTUNREACH),
             114 => Some(Errno::EALREADY),
             115 => Some(Errno::EINPROGRESS),
+            130 => Some(Errno::EOWNERDEAD),
+            131 => Some(Errno::ENOTRECOVERABLE),
             _ => None,
         }
     }
@@ -1061,6 +1181,8 @@ pub mod flags {
     pub const O_TRUNC: u32 = 0o1000;
     pub const O_APPEND: u32 = 0o2000;
     pub const O_NONBLOCK: u32 = 0o4000;
+    /// musl's O_SYNC and O_RSYNC also include this data-sync bit.
+    pub const O_DSYNC: u32 = 0o10000;
     pub const O_ASYNC: u32 = 0o20000;
     pub const O_DIRECTORY: u32 = 0o200000;
     pub const O_NOFOLLOW: u32 = 0o400000;
@@ -1783,6 +1905,7 @@ pub mod signal {
     pub const SIGBUS: u32 = 7;
     pub const SIGFPE: u32 = 8;
     pub const SIGKILL: u32 = 9;
+    pub const SIGSEGV: u32 = 11;
     pub const SIGUSR1: u32 = 10;
     pub const SIGUSR2: u32 = 12;
     pub const SIGPIPE: u32 = 13;
@@ -1844,6 +1967,8 @@ pub mod rlimit {
 pub mod rusage {
     pub const RUSAGE_SELF: i32 = 0;
     pub const RUSAGE_CHILDREN: i32 = -1;
+    /// Linux's per-thread request (musl `<sys/resource.h>`).
+    pub const RUSAGE_THREAD: i32 = 1;
 }
 
 /// Process-wait event, option, result, and host-wakeup constants.
@@ -1984,9 +2109,29 @@ mod wait_abi_tests {
 
 /// select() constants.
 pub mod select {
+    use super::{Errno, platform_limits::MAX_KERNEL_IO_BUDGET_BYTES};
+
     pub const FD_SETSIZE: usize = 1024;
     /// Size of fd_set in bytes (FD_SETSIZE / 8).
     pub const FD_SET_BYTES: usize = FD_SETSIZE / 8;
+
+    /// The descriptor table charges at least this many bytes per heap slot.
+    pub const MIN_FD_SLOT_CHARGE: usize = 16;
+    pub const INLINE_FD_SLOTS: usize = 3;
+    /// A bitmap can address every descriptor physically representable by the
+    /// shared I/O budget, even after a process lowers its open-file limit.
+    pub const MAX_NFDS: usize =
+        INLINE_FD_SLOTS + MAX_KERNEL_IO_BUDGET_BYTES / MIN_FD_SLOT_CHARGE;
+
+    /// Kernel channel slots are eight-byte-aligned for either guest word size.
+    /// Keep the original slot offsets for ordinary fd_set calls.
+    pub fn slot_bytes(nfds: i64) -> Result<usize, Errno> {
+        let nfds = usize::try_from(nfds).map_err(|_| Errno::EINVAL)?;
+        if nfds > MAX_NFDS {
+            return Err(Errno::EINVAL);
+        }
+        Ok(FD_SET_BYTES.max(nfds.div_ceil(64) * 8))
+    }
 }
 
 /// Clock ID constants for clock_gettime/clock_settime.
@@ -2154,6 +2299,36 @@ pub mod process_memory {
     /// together occupy exactly one dedicated 64 KiB scratch page.
     pub const FORK_SAVE_BUFFER_SIZE: u32 = WASM_PAGE_SIZE - FORK_SAVE_CONTROL_PREFIX_SIZE;
 
+    /// The host dynamic loader's control words in the control prefix of a
+    /// process main channel's fork save page, each named by its distance in
+    /// bytes below the save buffer (`channel - FORK_SAVE_BUFFER_SIZE`):
+    /// the archive head (a pointer), the archive writer lock, the staged
+    /// load's owner (u32 each) and the generation fence (u64). Fork's copy
+    /// carries them to the child, which walks the archive to replay each
+    /// loaded module. The host loader owns their meaning
+    /// (host/src/worker-main.ts); the kernel reads them only to give a child
+    /// that runs on another task's channel the process's words
+    /// (`Storage::adopt_fork_loader_control`).
+    pub const DLOPEN_HEAD_OFFSET_WASM32: u32 = 12;
+    pub const DLOPEN_HEAD_OFFSET_WASM64: u32 = 24;
+    pub const DLOPEN_LOCK_OFFSET_WASM32: u32 = 20;
+    pub const DLOPEN_LOCK_OFFSET_WASM64: u32 = 40;
+    pub const DLOPEN_OWNER_OFFSET_WASM32: u32 = 24;
+    pub const DLOPEN_OWNER_OFFSET_WASM64: u32 = 36;
+    pub const DLOPEN_GENERATION_OFFSET_WASM32: u32 = 32;
+    pub const DLOPEN_GENERATION_OFFSET_WASM64: u32 = 48;
+
+    /// The 32-bit words of the wasm32 loader control slots, as distances
+    /// below the save buffer: head, lock, owner, and the generation fence's
+    /// two halves.
+    pub const DLOPEN_CONTROL_WORDS_WASM32: [u32; 5] = [
+        DLOPEN_HEAD_OFFSET_WASM32,
+        DLOPEN_LOCK_OFFSET_WASM32,
+        DLOPEN_OWNER_OFFSET_WASM32,
+        DLOPEN_GENERATION_OFFSET_WASM32,
+        DLOPEN_GENERATION_OFFSET_WASM32 - 4,
+    ];
+
     /// Main-thread fork-save/scratch page, relative to `controlBasePage`.
     pub const MAIN_FORK_SAVE_PAGE: u32 = 0;
 
@@ -2186,6 +2361,15 @@ pub mod process_memory {
 /// an ABI change and requires bumping [`ABI_VERSION`].
 pub mod abi {
     pub use wasm_posix_program_abi::abi::*;
+
+    /// Engine observations with enough information to describe a failed indirect call.
+    /// A zero reason on `kernel_mark_process_signaled` carries only a signal.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    #[repr(u32)]
+    pub enum WasmIndirectCallTrap {
+        SignatureMismatch = 1,
+        NullOrSignatureMismatch = 2,
+    }
 
     /// Patterns (applied as prefix match) for kernel-wasm exports that
     /// are implementation details of the toolchain, not part of the
@@ -2280,7 +2464,81 @@ pub mod abi {
     ///    descriptor in `host_abi::EXTENSION_REQUEST_DESCRIPTORS`.
     /// 7: bounded entropy continuations, process-range validation, and private
     ///    guest-address I/O transport.
-    pub const HOST_ADAPTER_VERSION: u32 = 7;
+    /// 8–37: opt-in memory-group ownership and execution (feature branch).
+    /// 38: length-derived select bitmap slots above FD_SETSIZE.
+    /// 39: direct shared-group page-table scanning.
+    /// 40: integrate kernel-owned epoll waits with those group contracts.
+    /// 41: carry the engine-observed indirect-call trap in a signal exit.
+    /// 42: publish a kernel-owned transfer bound for the deferred byte import.
+    /// 43: detach fragmented SysV attachments through the ordinary channel.
+    /// 44: register and transport the negotiated process-shared POSIX requests.
+    /// 45: publish the admitted executable's content identity.
+    /// 46: resolve deferred asset URLs while writing a portable disk image.
+    /// 47: carry guest peer credentials on external TCP connection requests.
+    /// 48: transport the kandelo.stack-fault.v1 synchronous SIGSEGV request.
+    /// 49: develop's 48 combined with the Rust GPU branch's kgpu contracts.
+    ///    That branch numbered them 42 and 43 before merging develop's 42,
+    ///    then 44 before merging develop's 43-47, then 48 before merging
+    ///    develop's 48; none of those branch-only numbers was released, and
+    ///    42-48 keep develop's meanings. Develop's `PSYNC_V1` kept request
+    ///    602 and `STACK_FAULT_V1` request 603, so the branch's requests
+    ///    moved above them (kgpu.v1 604, kgpu.v2 605, grouped side module
+    ///    606). The contracts:
+    ///    the kgpu.v1 extension request, plus the kgpu host adapter
+    ///    boundary: the `host_kgpu_kick` import and the `kernel_kgpu_drain`,
+    ///    `kernel_kgpu_complete`, `kernel_kgpu_set_renderer`,
+    ///    `kernel_kgpu_reset` and `kernel_device_pinned_frames` exports;
+    ///    kgpu kernel-executor protocol 2 (`kgpu::KGPU_PROTOCOL_VERSION`):
+    ///    32-byte submission headers with an inline payload, 16-byte buffer
+    ///    entries naming a BO, 32-byte completions with `aux` and `time_us`,
+    ///    and the BO, display and vblank record kinds; submits retire on
+    ///    GPU completion; the GPU worker never writes guest memory, and
+    ///    each completion's `aux` counts the readbacks the kernel worker
+    ///    writes first; the kgpu.v2 extension request (605) and its
+    ///    descriptor; and `kernel_kgpu_reset` answers the restart delay in
+    ///    ms, or -1 to stay down; the `kernel_kgpu_watchdog` export (the
+    ///    GPU hang watchdog, ruling F17); the `kernel_kgpu_set_display` export
+    ///    (kgpu display machines, kgpu BOs), and BO records whose payloads
+    ///    are `kgpu::BoCreatePayload` and `kgpu::BoDestroyPayload`; display
+    ///    records whose payloads are `kgpu::DisplayOp`, whose seqno is the
+    ///    kernel's display sequence, and which `Vblank` completions (CRTC,
+    ///    highest applied sequence, age in `time_us`) answer, on a display
+    ///    machine instead of the `host_kms_*` presenter imports; and the
+    ///    `kernel_kgpu_executor_ready` and `kernel_kms_crtc_scanning`
+    ///    exports (Rust GPU slices 1-5); and, while a restart is
+    ///    outstanding, `kernel_kgpu_watchdog` watches it, answering -2 once
+    ///    it did not serve within the kernel's bound (slice 7 ruling T1);
+    ///    and the connector's preferred mode is the kernel's: the host
+    ///    reports its display through the `kernel_kms_report_display`
+    ///    export, which replaces the `host_kms_mode_info` and
+    ///    `host_kms_connector_mm` imports (slice 7 review I2); and
+    ///    extension request 606 (`GROUPED_SIDE_MODULE_V1`) and its
+    ///    descriptor, with which a grouped `dlopen` has the kernel admit a
+    ///    side module's translated variant (slice 7 Task 9 review I1).
+    /// 50: the Rust GPU switch. The kernel no longer imports the old GL
+    ///    stack's host renderer: every `host_gl_*` import and
+    ///    `host_gbm_gpu_bo_create` are gone, and the kernel answers the old
+    ///    stack's requests with `ENODEV` itself (`dri::old_gl`). The old
+    ///    presenter's `host_kms_addfb`, `host_kms_rmfb`, `host_kms_set_fb`
+    ///    and `host_kms_set_gamma` imports, the ordinary-process
+    ///    `host_gbm_bo_bind` import, and the `kernel_kms_cursor_*` and
+    ///    `kernel_dri_fence_host_*` exports are gone: every machine is a
+    ///    kgpu display machine. The `host_gbm_bo_create`,
+    ///    `host_gbm_bo_destroy`, `host_gbm_bo_bind_group` and
+    ///    `host_gbm_bo_unbind` imports are gone too: a dumb BO's storage
+    ///    is its memory-group object, so the host keeps no BO record. Extension request 604 (`kandelo.kgpu.v1`)
+    ///    and its descriptor are retired and the number is never reused;
+    ///    `kandelo.kgpu.v2` (605) is the only GPU interface. A channel
+    ///    result may carry `wait_completion_wire::FINAL_EAGAIN_ERRNO`, an
+    ///    `EAGAIN` the host completes instead of retrying
+    ///    (`KGPU_SUBMIT_NONBLOCK`).
+    /// 51: the host resolves deferred resources into bytes; the kernel owns
+    ///     their storage, checking and readiness (`host_resolve_resource`,
+    ///     `kernel_resolve_*`, `host_kernel_wake`, `kernel_background_step`).
+    /// 52: select dispatch while capturing a fresh grouped syscall request and return an executed scalar result.
+    /// 53: the host reports each live task's estimated CPU time
+    ///     (`host_task_cpu_time`).
+    pub const HOST_ADAPTER_VERSION: u32 = 53;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -2387,12 +2645,17 @@ pub mod abi {
         }
     }
 
+    /// A positive record completion at this offset plus the signal number
+    /// reports process termination. Lower values describe caught delivery.
+    pub const RECORD_COMPLETION_EXIT: i32 = 256;
+
     /// Sorted single source for generated host checks and artifact admission.
     /// Keep scheduled records after promotion so the reviewed deadline remains
     /// visible. Optional interfaces without a deadline never auto-promote.
     pub const HOST_ADAPTER_KERNEL_EXPORTS: &[HostAdapterKernelExport] = &[
         HostAdapterKernelExport::required("__abi_version"),
         HostAdapterKernelExport::required("kernel_alloc_scratch"),
+        HostAdapterKernelExport::required("kernel_background_step"),
         HostAdapterKernelExport::required("kernel_blocking_retry_release"),
         HostAdapterKernelExport::required("kernel_blocking_retry_token"),
         HostAdapterKernelExport::optional("kernel_clipboard_ack"),
@@ -2404,12 +2667,10 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_create_process"),
         HostAdapterKernelExport::required("kernel_create_process_with_stdio"),
         HostAdapterKernelExport::required("kernel_dequeue_signal"),
+        HostAdapterKernelExport::required("kernel_device_pinned_frames"),
         HostAdapterKernelExport::required("kernel_drain_wait_completions"),
         HostAdapterKernelExport::required("kernel_entropy_read_cancel"),
         HostAdapterKernelExport::required("kernel_entropy_read_step"),
-        HostAdapterKernelExport::required("kernel_epoll_wait_finish"),
-        HostAdapterKernelExport::optional("kernel_epoll_wait_retry_state"),
-        HostAdapterKernelExport::required("kernel_epoll_wait_token"),
         HostAdapterKernelExport::required("kernel_exchange_activate"),
         HostAdapterKernelExport::required("kernel_exchange_add_entry"),
         HostAdapterKernelExport::required("kernel_exchange_agent_failed"),
@@ -2433,6 +2694,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_exec_commit"),
         HostAdapterKernelExport::required("kernel_exec_target_admit"),
         HostAdapterKernelExport::required("kernel_exec_target_cancel"),
+        HostAdapterKernelExport::optional("kernel_exec_target_content_identity"),
         HostAdapterKernelExport::required("kernel_exec_target_prepare"),
         HostAdapterKernelExport::required("kernel_exec_target_read"),
         HostAdapterKernelExport::required("kernel_exec_target_size"),
@@ -2442,16 +2704,38 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_get_fd_path"),
         HostAdapterKernelExport::required("kernel_get_parent_pid"),
         HostAdapterKernelExport::required("kernel_get_process_exec_generation"),
+        HostAdapterKernelExport::required("kernel_get_process_exit_published"),
         HostAdapterKernelExport::required("kernel_get_process_exit_signal"),
         HostAdapterKernelExport::required("kernel_get_process_state"),
         HostAdapterKernelExport::required("kernel_get_socket_timeout_ms"),
+        HostAdapterKernelExport::optional("kernel_group_completion"),
+        HostAdapterKernelExport::optional("kernel_group_exec_control"),
+        HostAdapterKernelExport::optional("kernel_group_exec_target_bind_image"),
+        HostAdapterKernelExport::optional("kernel_group_memory_break"),
+        HostAdapterKernelExport::optional("kernel_group_memory_change_prepare"),
+        HostAdapterKernelExport::optional("kernel_group_memory_change_validate"),
+        HostAdapterKernelExport::optional("kernel_group_memory_exec_action"),
+        HostAdapterKernelExport::optional("kernel_group_memory_exec_layout"),
+        HostAdapterKernelExport::optional("kernel_group_memory_exec_prepare"),
+        HostAdapterKernelExport::optional("kernel_group_memory_fork"),
+        HostAdapterKernelExport::optional("kernel_group_memory_layout_install"),
+        HostAdapterKernelExport::optional("kernel_group_memory_thread_control_prepare"),
+        HostAdapterKernelExport::optional("kernel_group_memory_thread_control_release"),
+        HostAdapterKernelExport::optional("kernel_group_memory_thread_control_reuse"),
+        HostAdapterKernelExport::optional("kernel_group_operation"),
+        HostAdapterKernelExport::optional("kernel_group_owned_mapping_prepare"),
+        HostAdapterKernelExport::optional("kernel_group_owned_mapping_validate"),
+        HostAdapterKernelExport::optional("kernel_group_retirement_control"),
+        HostAdapterKernelExport::optional("kernel_group_root_control"),
         HostAdapterKernelExport::required("kernel_handle_channel"),
         HostAdapterKernelExport::required("kernel_handle_channel_record"),
+        HostAdapterKernelExport::optional("kernel_handle_channel_record_complete"),
         HostAdapterKernelExport::required("kernel_handle_guest_io"),
         HostAdapterKernelExport::required("kernel_has_sa_nocldstop"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_len"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_ptr"),
         HostAdapterKernelExport::required("kernel_initial_exec_commit"),
+        HostAdapterKernelExport::optional("kernel_initial_group_exec_target_admit"),
         HostAdapterKernelExport::required("kernel_install_host_stdin_pipe"),
         HostAdapterKernelExport::required("kernel_ipc_shm_lookup_mapping_for_task"),
         HostAdapterKernelExport::required("kernel_ipc_shm_record_mapping_for_process"),
@@ -2463,9 +2747,34 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_ipc_shmdt_for_process"),
         HostAdapterKernelExport::required("kernel_ipc_shmdt_for_task"),
         HostAdapterKernelExport::required("kernel_is_fd_nonblock"),
-        HostAdapterKernelExport::optional_until("kernel_kms_cursor_configure", 50, 51),
-        HostAdapterKernelExport::optional_until("kernel_kms_cursor_read", 50, 51),
+        HostAdapterKernelExport::required("kernel_kgpu_complete"),
+        HostAdapterKernelExport::required("kernel_kgpu_drain"),
+        HostAdapterKernelExport::required("kernel_kgpu_reset"),
+        HostAdapterKernelExport::required("kernel_kgpu_set_display"),
+        HostAdapterKernelExport::required("kernel_kgpu_set_renderer"),
+        HostAdapterKernelExport::required("kernel_kgpu_watchdog"),
+        HostAdapterKernelExport::required("kernel_kms_report_display"),
         HostAdapterKernelExport::required("kernel_mark_process_signaled"),
+        HostAdapterKernelExport::optional("kernel_memory_group_capabilities"),
+        HostAdapterKernelExport::optional("kernel_memory_group_configure"),
+        HostAdapterKernelExport::optional("kernel_memory_group_create"),
+        HostAdapterKernelExport::optional("kernel_memory_group_prepare_process"),
+        HostAdapterKernelExport::optional("kernel_memory_group_protocol_version"),
+        HostAdapterKernelExport::optional("kernel_memory_group_remove"),
+        HostAdapterKernelExport::optional("kernel_memory_group_retire_image"),
+        HostAdapterKernelExport::optional("kernel_memory_group_seal"),
+        HostAdapterKernelExport::optional("kernel_memory_group_snapshot"),
+        HostAdapterKernelExport::optional("kernel_memory_group_stop_next"),
+        HostAdapterKernelExport::optional("kernel_memory_group_storage_action"),
+        HostAdapterKernelExport::optional("kernel_memory_group_storage_create"),
+        HostAdapterKernelExport::optional("kernel_memory_group_storage_drop"),
+        HostAdapterKernelExport::optional("kernel_memory_group_storage_fork"),
+        HostAdapterKernelExport::optional("kernel_memory_group_storage_mapping"),
+        HostAdapterKernelExport::optional("kernel_memory_group_storage_prepare"),
+        HostAdapterKernelExport::optional("kernel_memory_group_storage_snapshot"),
+        HostAdapterKernelExport::optional("kernel_memory_group_storage_sweep"),
+        HostAdapterKernelExport::optional("kernel_memory_group_task_action"),
+        HostAdapterKernelExport::optional("kernel_memory_group_task_receipt"),
         HostAdapterKernelExport::optional("kernel_owned_mapping_finish"),
         HostAdapterKernelExport::required("kernel_pcm_claim_transport"),
         HostAdapterKernelExport::required("kernel_pcm_clock_update"),
@@ -2484,6 +2793,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_process_metadata_read"),
         HostAdapterKernelExport::required("kernel_process_metadata_stage"),
         HostAdapterKernelExport::required("kernel_process_secure_exec"),
+        HostAdapterKernelExport::required("kernel_psync_admit_image"),
         HostAdapterKernelExport::optional_until("kernel_publish_process_exit", 53, 54),
         HostAdapterKernelExport::required("kernel_publish_spawn_child"),
         HostAdapterKernelExport::required("kernel_reap_exited_child"),
@@ -2491,6 +2801,27 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_reserve_host_region"),
         HostAdapterKernelExport::optional("kernel_reserve_host_region_at"),
         HostAdapterKernelExport::required("kernel_reset_tcp_connection"),
+        HostAdapterKernelExport::required("kernel_resolve_data"),
+        HostAdapterKernelExport::required("kernel_resolve_end"),
+        HostAdapterKernelExport::required("kernel_resolve_restart"),
+        HostAdapterKernelExport::optional("kernel_rootfs_activate_kifs_handoff"),
+        HostAdapterKernelExport::optional("kernel_rootfs_activate_kifs_journal_handoff"),
+        HostAdapterKernelExport::optional("kernel_rootfs_cancel_kifs_handoff"),
+        HostAdapterKernelExport::optional("kernel_rootfs_cancel_kifs_journal_handoff"),
+        HostAdapterKernelExport::optional("kernel_rootfs_compact_kifs_v3"),
+        HostAdapterKernelExport::optional("kernel_rootfs_export_portable_read"),
+        HostAdapterKernelExport::optional("kernel_rootfs_format_version"),
+        HostAdapterKernelExport::optional("kernel_rootfs_initialize_saved_kifs_journal"),
+        HostAdapterKernelExport::optional("kernel_rootfs_kifs_compaction_needed"),
+        HostAdapterKernelExport::optional("kernel_rootfs_mount_kifs_v3"),
+        HostAdapterKernelExport::optional("kernel_rootfs_mount_kifs_v3_journaled"),
+        HostAdapterKernelExport::optional("kernel_rootfs_prepare_kifs_handoff"),
+        HostAdapterKernelExport::optional("kernel_rootfs_prepare_kifs_journal_checkpoint"),
+        HostAdapterKernelExport::optional("kernel_rootfs_prepare_kifs_journal_log"),
+        HostAdapterKernelExport::optional("kernel_rootfs_rename_file"),
+        HostAdapterKernelExport::optional("kernel_rootfs_stage_saved_kifs_v3"),
+        HostAdapterKernelExport::optional("kernel_rootfs_stat_lease"),
+        HostAdapterKernelExport::optional("kernel_rootfs_supports_stat_lease"),
         HostAdapterKernelExport::required("kernel_rootfs_take_compaction_request"),
         HostAdapterKernelExport::required("kernel_set_current_tid"),
         HostAdapterKernelExport::required("kernel_set_cwd"),
@@ -4041,20 +4372,16 @@ mod oss_abi_tests {
     }
 }
 
-/// GLES / EGL ABI: ioctl numbers, opcode tables, and marshalled argument
-/// structs for `/dev/dri/renderD128`.
+/// The old GL stack's ABI: ioctl numbers, opcode tables, and marshalled
+/// argument structs for `/dev/dri/renderD128`.
 ///
-/// These are part of the kernel↔user-space ABI: any change to the ioctl
-/// numbers, the marshalled struct layouts, or surface-kind tags requires
-/// bumping `ABI_VERSION` (see crate root) and updating `abi/snapshot.json`.
-///
-/// The kernel itself never decodes the cmdbuf opcode (`OP_*`) or sync-query
-/// (`QOP_*`) tables — it forwards bytes to `HostIO::gl_submit` /
-/// `HostIO::gl_query`. The opcodes are still owned by `shared::gl` because
-/// they are the wire contract between Phase B's host TS bridge and Phase
-/// C's user-space `libGLESv2` cmdbuf encoder; both sides mirror this
-/// table. Adding new opcodes bumps `OP_VERSION`, not `ABI_VERSION`, since
-/// the byte layout is unchanged from the kernel's perspective.
+/// Frozen ABI-56 record; the kernel answers this request ENODEV since the
+/// Rust GPU switch. Every `GLIO_*` request here is one of those requests.
+/// Programs built against the C `libEGL`/`libGLESv2` the SDK shipped before
+/// the switch carry these numbers, layouts and tables, and the program
+/// digest covers them, so they stay byte-identical. No kernel or host code
+/// decodes them any more (`dri::old_gl` in runtime-core); GL runs through
+/// the kgpu driver, `kandelo-gl`. Never change or reuse an entry.
 pub mod gl {
     /// Cmdbuf mmap length (1 MiB). Single fixed size in v1; see
     /// the design doc §3 "Cmdbuf overflow".
@@ -4063,7 +4390,12 @@ pub mod gl {
     /// Version of the GLES op-table. Bumped independently of `ABI_VERSION`
     /// when the cmdbuf opcode set changes; the libGLESv2 stub records this
     /// at compile time; GLIO_INIT accepts compatible versions 1..=OP_VERSION.
-    pub const OP_VERSION: u32 = 17;
+    pub const OP_VERSION: u32 = 18;
+    /// Operation table bound into the supported ABI-56 program snapshot.
+    /// This is the existing table those binaries requested, not the maximum
+    /// additive table accepted by the current runtime. Keep its layouts and
+    /// meanings unchanged as OP_VERSION advances through GLIO_INIT negotiation.
+    pub const BASELINE_OP_VERSION: u32 = 17;
     /// One owned TLV replaces public-name staging for bounded client draws.
     /// Keep this record in the program digest even during the unpublished epoch.
     pub mod inline_client_draw {
@@ -4190,6 +4522,8 @@ pub mod gl {
     pub const OP_BIND_TEXTURE: u16 = 0x0202;
     pub const OP_TEX_IMAGE_2D: u16 = 0x0203;
     pub const OP_TEX_SUB_IMAGE_2D: u16 = 0x0204;
+    /// Version 18: same 36-byte RGBA/UNSIGNED_BYTE header; BGRA8 source pixels.
+    pub const OP_TEX_SUB_IMAGE_2D_BGRA8: u16 = 0x020D;
     pub const OP_TEX_PARAMETERI: u16 = 0x0205;
     pub const OP_ACTIVE_TEXTURE: u16 = 0x0206;
     pub const OP_GENERATE_MIPMAP: u16 = 0x0207;
@@ -4803,9 +5137,8 @@ pub mod dri {
 
     /// The memory layout of a pixel format: `struct drm_format_info` from
     /// `drivers/gpu/drm/drm_fourcc.c`, for the formats a Kandelo buffer can
-    /// describe. libgbm, libEGL (`libc/glue/drm_format_info.h`) and the
-    /// host (`host/src/webgl/drm-format-info.ts`) carry the same table, so
-    /// every layer sizes and validates a plane identically.
+    /// describe. libgbm (`libc/glue/drm_format_info.h`) carries the same
+    /// table, so both layers size and validate a plane identically.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct DrmFormatInfo {
         pub format: u32,
@@ -5055,10 +5388,14 @@ pub mod dri {
     /// view of private canonical GPU storage. Sampling synchronizes that
     /// view without a CPU upload. Deleting and reimporting creates a fresh
     /// name/object; peers can retain the deleted object until bo retirement.
+    ///
+    /// Frozen ABI-56 record; the kernel answers this request ENODEV since the Rust GPU switch (`dri::old_gl` in runtime-core).
     pub const DRM_IOCTL_WPK_BIND_FOREIGN_TEXTURE: u32 = 0xc010_64e1;
 
     /// Import a linear image view with explicit layout; source is a private
     /// token, separate from public texture names and local GEM handles.
+    ///
+    /// Frozen ABI-56 record; the kernel answers this request ENODEV since the Rust GPU switch (`dri::old_gl` in runtime-core).
     pub const DRM_IOCTL_WPK_IMPORT_IMAGE: u32 = 0xc020_64e2;
 
     #[repr(C)]
@@ -5097,6 +5434,8 @@ pub mod dri {
     /// EGL_EXT_image_dma_buf_import's hints select. The host converts the
     /// planes to an RGBA image whenever their bytes change; `source` is the
     /// private token of that image, as `IMPORT_IMAGE` returns.
+    ///
+    /// Frozen ABI-56 record; the kernel answers this request ENODEV since the Rust GPU switch (`dri::old_gl` in runtime-core).
     pub const DRM_IOCTL_WPK_IMPORT_PLANAR_IMAGE: u32 = 0xc048_64e5;
 
     /// YCbCr-to-RGB matrices of `WpkDrmImportPlanarImage::color_space`.
@@ -5138,6 +5477,8 @@ pub mod dri {
     /// kernel returns a new GPU-tier bo handle whose storage is that object's
     /// own image: the object becomes an EGLImage sibling, and respecifying
     /// or deleting it orphans the image rather than changing it.
+    ///
+    /// Frozen ABI-56 record; the kernel answers this request ENODEV since the Rust GPU switch (`dri::old_gl` in runtime-core).
     pub const DRM_IOCTL_WPK_EXPORT_IMAGE: u32 = 0xc030_64e3;
 
     /// `EXPORT_IMAGE` argument. 48 bytes; every output and reserved word is

@@ -41,8 +41,20 @@ pub(crate) fn cargo_metadata_output(repo_root: &Path) -> Result<Arc<Output>, Str
     if let Some(hit) = cache.get(repo_root) {
         return Ok(Arc::clone(hit));
     }
+    // The workspace graph does not depend on the compiler, but cargo runs
+    // `rustc -vV` through any ambient wrapper to answer it. A cache key's
+    // inputs must not depend on, or fail because of, the caller's compiler
+    // substitution (the SDK driver's and GL driver's closures are global
+    // package inputs, so every key reads this graph).
+    let mut command = Command::new("cargo");
+    for name in [
+        "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER",
+        "CARGO_BUILD_RUSTC", "CARGO_BUILD_RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+    ] {
+        command.env_remove(name);
+    }
     let output = Arc::new(
-        Command::new("cargo")
+        command
             .args(CARGO_METADATA_ARGS)
             .current_dir(repo_root)
             .output()
@@ -54,15 +66,32 @@ pub(crate) fn cargo_metadata_output(repo_root: &Path) -> Result<Arc<Output>, Str
     Ok(output)
 }
 
-pub(crate) fn cargo_closure_paths(
-    repo_root: &Path,
-    crate_name: &str,
-) -> Result<Vec<String>, String> {
-    let output = cargo_metadata_output(repo_root)
-        .map_err(|e| format!("`{crate_name}` closure: {e}"))?;
+/// Workspace members by crate name: manifest path and dependency names.
+type WorkspaceGraph = BTreeMap<String, (String, Vec<String>)>;
+
+/// Parse the workspace graph out of [`cargo_metadata_output`] at most once
+/// per process.
+///
+/// WHY: `cargo metadata` prints several megabytes of JSON, and every
+/// `cargo:<crate>` build input of every package used to parse all of it again.
+/// One program-index freshness proof computes each package's cache key in two
+/// passes, so that was about a third of the proof's time. The graph is a pure
+/// function of the cached metadata output, so it can share that cache's
+/// lifetime and staleness argument. The closure itself, and the hashing of the
+/// files in it, still run on every call.
+fn workspace_graph(repo_root: &Path) -> Result<Arc<WorkspaceGraph>, String> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<WorkspaceGraph>>>> = OnceLock::new();
+    let mut cache = CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(hit) = cache.get(repo_root) {
+        return Ok(Arc::clone(hit));
+    }
+    let output = cargo_metadata_output(repo_root)?;
     if !output.status.success() {
         return Err(format!(
-            "cargo metadata for `{crate_name}` closure failed: {}",
+            "cargo metadata failed: {}",
             String::from_utf8_lossy(&output.stderr)
         ));
     }
@@ -81,8 +110,7 @@ pub(crate) fn cargo_closure_paths(
         .filter_map(|v| v.as_str())
         .collect();
 
-    // id -> (name, manifest_path, [dependency names]) for workspace members only.
-    let mut by_name: BTreeMap<&str, (&str, &str, Vec<&str>)> = BTreeMap::new();
+    let mut by_name = WorkspaceGraph::new();
     for pkg in packages {
         let id = pkg.get("id").and_then(|v| v.as_str()).unwrap_or_default();
         if !workspace_members.contains(id) {
@@ -99,11 +127,23 @@ pub(crate) fn cargo_closure_paths(
             .map(|arr| {
                 arr.iter()
                     .filter_map(|d| d.get("name").and_then(|v| v.as_str()))
+                    .map(str::to_string)
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        by_name.insert(name, (name, manifest, deps));
+        by_name.insert(name.to_string(), (manifest.to_string(), deps));
     }
+    let graph = Arc::new(by_name);
+    cache.insert(repo_root.to_path_buf(), Arc::clone(&graph));
+    Ok(graph)
+}
+
+pub(crate) fn cargo_closure_paths(
+    repo_root: &Path,
+    crate_name: &str,
+) -> Result<Vec<String>, String> {
+    let by_name =
+        workspace_graph(repo_root).map_err(|e| format!("`{crate_name}` closure: {e}"))?;
 
     if !by_name.contains_key(crate_name) {
         return Err(format!(
@@ -119,22 +159,26 @@ pub(crate) fn cargo_closure_paths(
         if !seen.insert(name) {
             continue;
         }
-        let Some((_, manifest, deps)) = by_name.get(name) else {
+        let Some((manifest, deps)) = by_name.get(name) else {
             continue; // registry crate: covered by Cargo.lock elsewhere
         };
         let dir = crate_dir_relative(repo_root, manifest)?;
         dirs.insert(dir);
         for dep in deps {
             if by_name.contains_key(dep) {
-                queue.push(dep);
+                queue.push(dep.as_str());
             }
         }
     }
 
-    // `.cargo/config.toml` governs codegen/link flags but is not a graph
-    // node — the exact input omitted today. Include it when present.
-    if repo_root.join(".cargo/config.toml").exists() {
-        dirs.insert(".cargo/config.toml".to_string());
+    // Workspace files that decide the compiled output but are not graph
+    // nodes: `.cargo/config.toml` (codegen/link flags), the root manifest
+    // (the release profile: LTO, opt-level), the lock file (registry
+    // dependency versions) and the toolchain pin. Include each when present.
+    for file in [".cargo/config.toml", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml"] {
+        if repo_root.join(file).exists() {
+            dirs.insert(file.to_string());
+        }
     }
 
     Ok(dirs.into_iter().collect())
@@ -235,9 +279,12 @@ pub(crate) fn side_module_build_key(
 pub(crate) fn run_workspace_closure_sha(args: Vec<String>) -> Result<(), String> {
     let mut crates: Option<String> = None;
     let mut recipe: Option<String> = None;
+    let mut list = false;
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
-        if let Some(value) = arg.strip_prefix("--crates=") {
+        if arg == "--list" {
+            list = true;
+        } else if let Some(value) = arg.strip_prefix("--crates=") {
             if crates.is_some() {
                 return Err("--crates given more than once".to_string());
             }
@@ -274,6 +321,21 @@ pub(crate) fn run_workspace_closure_sha(args: Vec<String>) -> Result<(), String>
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>();
     let repo = crate::repo_root();
+    if list {
+        // The paths the digest reads, one per line: the crate closure and
+        // the recipe. A caller that must notice a change more cheaply than
+        // this command runs (the SDK driver's per-compile check) watches
+        // these paths and asks for the digest again when they change.
+        let mut paths: BTreeSet<String> = BTreeSet::new();
+        for name in &names {
+            paths.extend(cargo_closure_paths(&repo, name)?);
+        }
+        paths.extend(recipe);
+        for path in paths {
+            println!("{path}");
+        }
+        return Ok(());
+    }
     let digest = match &recipe {
         Some(recipe) => {
             if Path::new(recipe).is_absolute() {

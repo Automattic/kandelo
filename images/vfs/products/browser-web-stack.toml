@@ -1,7 +1,7 @@
 schema = 1
 id = "browser-web-stack"
 architecture = "wasm32"
-output = "web-stack-vfs.vfs.zst"
+output = "web-stack-vfs.kandelo-disk"
 builder = "packages/registry/web-stack-vfs/build.sh"
 
 [[composition.product]]

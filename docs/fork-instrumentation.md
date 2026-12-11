@@ -15,6 +15,76 @@ Some conservative-GC package builds run an additional local-root visibility
 pass before fork instrumentation. That pass is not part of the fork ABI; see
 [`crates/wasm-local-root-spill/README.md`](../crates/wasm-local-root-spill/README.md)
 for its Ruby-focused rationale, risk profile, and extension limits.
+
+The tool also lowers guest-local continuations when a linked input carries
+private `__kandelo_local_continuation_*` exports. Those exports identify
+the dispatcher, suspend function, and guest-owned frame providers. The tool
+consumes the exports, lowers suspension up to the dispatcher, and restores
+the selected linear stack pointer on resume. How it lowers depends on
+whether the program can fork:
+
+- A main program that imports the fork entry (`kernel.kernel_fork`) and
+  links the SDK provider is instrumented once, for fork and continuations
+  together. A pre-pass rewrites the provider's trapping placeholders into
+  ordinary code: `dispatch_v2` becomes the stack switch described below and
+  calls a private `enter_v3(record, entry, argument, resume)` that runs the
+  entry, and the typed tables that hold references saved by a suspended
+  continuation are added, with their codecs, as module tables and globals.
+  The fork pass then instruments the union of the fork and suspend
+  closures. A capture-kind global, set by the controls that start an unwind
+  or rewind, sends saved frames to the host's fork transport or to the
+  provider. The call from `dispatch_v2` to `enter_v3` is where a local
+  capture stops; a fork capture continues through it. So `fork()` inside a
+  running continuation saves the dispatcher like any other frame, and the
+  forked child can suspend and resume that continuation again. Because the
+  reference tables belong to the fork pass's input, the fork pass captures
+  them like any source table, and a child can resume a continuation that
+  was suspended holding a reference. When a fork sink (see
+  [Fork sinks](#fork-sinks-and-compiler-facts)) lies on a continuation's
+  stack, the fork closure is not pruned to sinks, because a continuation
+  running there can still suspend to a dispatcher above the sink.
+- Any other module keeps the local-only lowering and then passes the result
+  to the ordinary fork analysis. This covers a program that cannot fork
+  (the fork pass copies it unchanged, so each function is still
+  instrumented once and it carries no fork runtime), a side module, and the
+  raw link protocol, whose hand-written `dispatch` catches the capture's
+  exception tag itself and so cannot let a fork capture pass through.
+
+Compiler facts and source offsets describe the original input and are
+discarded for either rewrite.
+
+The wasm32 SDK continuation provider supplies the active record through
+pthread TLS and owns the saved activation payloads in guest memory. The
+instrumenter generates the shadow stack switch, private exception delimiter,
+resume table, and typed reference tables. The switch follows the SDK's
+shadow-stack window protocol ([sdk-guide.md](sdk-guide.md#why-an-8-mib-main-thread-stack)):
+the provider's `dispatch_v2` receives the continuation's stack bounds, and
+the dispatcher narrows `[__stack_limit, __stack_base]` to that stack before
+the first pointer assignment onto it, then restores the caller's window
+before the caller's pointer on every exit. The SDK driver leaves a module
+that carries these exports unoptimized, as it does a fork-capable one, so
+Binaryen cannot inline a trapping placeholder before the instrumenter
+replaces it. A suspended continuation can be
+resumed by its originating pthread. The caller owns the shadow stack and can
+visit conservative root ranges while the owner is quiescent. A different
+pthread has its own Wasm instance and reference tables. See
+[`sdk/kandelo/continuation`](../sdk/kandelo/continuation) for the provider, a
+Rust static library that C and D programs link through `continuation.h`, and
+its C pthread and fork fixture, which `host/test/local-continuation.test.ts`
+builds and runs.
+
+The provider and the instrumenter share a fixed contract, versioned by the
+`dispatch_v2` link symbol: the capture record starts with a 16-byte prefix
+holding the active frame pointer at offset 0 and the saved stack pointer at
+offset 8 (a compile-time assertion in the provider checks this); the first word
+of every saved frame is the zero-based activation ordinal; and
+`resume_peek` returns that ordinal plus one, or 0 when no frame remains.
+Changing any of these requires a new dispatch symbol version. The tool
+refuses a provider whose link symbols have other signatures, naming the
+symbol, and refuses an input that already exports `enter_v3` or the
+generated reference codecs. Saved local frames live in guest memory, which
+fork copies like any other memory, so the host's fork contract is unchanged.
+
 For motivation, tradeoffs, and the rollout plan that led here, read
 [`plans/2026-04-20-fork-instrumentation-design.md`](plans/2026-04-20-fork-instrumentation-design.md);
 for the post-rollout switch-dispatch redesign and non-fork-path-call gating
@@ -95,6 +165,17 @@ Helper function/type declarations can be frozen before emission; their bodies
 are generated and spooled one at a time. The source table barrier and segment
 drop rewrites also have a native implementation: they consume frozen hook
 indices and visit all functions, without filtering by fork activation.
+For pthread replicas, the bootstrap also invokes wasm-ld's instance-local PIC
+address initializer when its complete body can be proven to assign only local
+scalar globals from immutable imported `env.__memory_base`/`env.__table_base`
+addresses plus constants. Recognition requires the first direct call in the
+original start body and does not depend on function names. It rejects memory
+writes, calls, control flow, imported/shared-global writes and other effects.
+The original helper body is retained. Shared data, relocations, constructors
+and arbitrary original-start effects are not replayed. Fork restoration keeps
+its captured globals and does not run this pthread-only initializer. This is a
+producer correction with unchanged bootstrap signatures and saved-state layout;
+existing binaries remain valid, while affected side modules need re-preparation.
 The source hook also composes with already-lowered indirect transports: it
 preserves the selected direct/tail route and reconciles its physical table
 before invocation. A separate guard lookup supports generated call sites.
@@ -103,6 +184,58 @@ as described below. `NativePipeline` and `native::instrument` compose these
 components into the default complete transform described later in this section.
 Validator-canonical concrete heap identities are resolved to source type
 indices before output remapping; they are never encoded as binary indices.
+
+Library consumers that already have a guest side module can use
+`native::instrument_side_module_with_storage` to supply an invocation-owned
+`artifact_io::SpoolStorage`. The input must contain `dylink.0`. This entry
+uses the existing complete side-module transform, feature declaration and
+validation; both intermediate artifacts and every code/data section spool
+use the supplied owner. It does not run main-program facts analysis or
+generate optional source maps. Existing library and CLI entries retain their
+temporary-file storage and analysis policy.
+
+`SpoolStorage` is an unsafe implementation contract: each file must be fresh,
+empty, seekable and exclusively owned, with no externally writable alias.
+On Unix the file must have no public pathname. Freezing an artifact maps its
+completed bytes read-only and closes the last writable handle. Kandelo's
+`MemfdSpoolStorage` uses the existing libc `memfd_create` with close-on-exec;
+it does not require a writable directory or change `TMPDIR`. This storage
+entry alone does not supply a C ABI, qualify guest dynamic loading, or
+establish working FFI adapters.
+
+`kandelo-ffi-adapter` includes `fork-instrument-capi` through its Rust library
+dependency and installs `kandelo_fork_instrument.h`. There is no separate unused
+instrumenter-library package/archive build. Its synchronous C entry takes
+immutable input, an output-byte budget and a private-file factory/context.
+The factory transfers each descriptor exclusively to Rust and is never
+retained. An opaque result owns either the mapped output or a NUL-terminated
+error. Accessors borrow those bytes; the matching release function frees the
+result through the same Rust allocator. C must not copy or free its internals.
+The C boundary does not invoke the instrumenter CLI or an optimizer process.
+Ordinary input, storage and transform failures return status plus an error
+result. Unwind-enabled Rust builds catch transform panics at this boundary;
+the current Kandelo target uses `panic=abort`, so unexpected Rust panics and
+OOM remain fatal. Guest failure/resource qualification is still required;
+building this library does not qualify FFI generation, loading or Node startup.
+
+`kandelo-ffi-adapter` is the separate target emitter that consumes this C
+boundary as a Rust library dependency, so its static artifact includes one
+instrumenter/Rust allocator closure. Its C entry emits a typed call, callback
+or callback-slot reservation module and then runs the original complete side
+transform. It does not copy fork metadata or offer raw generated bytes to the
+guest loader. Call adapters receive the target and argument/result pointers at
+each invocation; callback adapters embed one live native closure identity and
+call the guest's native dispatch function synchronously.
+
+The reservation module addresses libffi's requirement to return a callback
+address before receiving its signature. It reserves a normal loader table
+coordinate; a later ordinary Wasm table write installs the typed function at
+that coordinate. Both reservation and callback module/fd owners must remain
+live until defined teardown. There is no fixed callback pool or retained
+pointer to the caller's code-output variable. The portable libffi C backend
+must still connect these owners, cache signatures and qualify normal loader,
+fork/thread, permission and retirement behavior. Host code-generator fixtures
+use explicit test imports and are not guest-loader or Node acceptance.
 
 `facts::call_facts_from_scan` now uses `facts::storage::FactsStore`: interned
 names, binding, call-site, conversion, slot-flow and resolved-target relations
@@ -119,6 +252,16 @@ caller. Known typed refinements remain separate, and a filtered view exposes
 the original target-group API.
 Return-flow queries start from each function's small visited-slot set so the
 planner does not rescan all module call sites for every function.
+
+Conversion and slot-origin reachability use packed graphs within the resident
+metadata allowance. The solver visits strongly connected components in
+dependency order and shares equal sets. Cast reach is recorded once per
+distinct type set, and convergence compares the per-function group IDs and
+the start-name set. Slot origins are propagated only to components that can
+reach a read. The read-back queries share each read slot's origin set, and
+slot aliases are interned once per type and parameter. If the graph or
+unique sets exceed the resident allowance, the same reachability relations
+are computed by file-backed recursive SQL.
 
 Default storage budgets are a 32 MiB page-cache target for each main/temp
 schema, 1 MiB name cache,
@@ -160,6 +303,13 @@ regions, 4,096 frame slots and 1,048,576 memberships in distinct retained
 call-target sets per body. Equal sorted sets share storage across call sites;
 each site's union remains independent when later interpretation adds targets.
 Superseded sets are released when no site uses them.
+The metadata program reuses frozen table and reference membership groups
+across callers. It uses up to 2 MiB of its remaining header allowance.
+Caller-specific policy and return or throw effects are evaluated separately.
+The child fixed point reads call sites in source order and reuses effects
+for equal target groups within one caller evaluation. It also retains up to
+2 MiB of large reaching target groups across callers. Each revisit uses the
+current child summaries with the same ordered target membership.
 The sink interpreter also memoizes indirect/reference target selection under
 its frozen policy with a 2 MiB estimated payload allowance. Keys include the
 original call point, invocation, selector and tail-call status. Eviction or an
@@ -213,7 +363,12 @@ and its active control states, then discarding them. Explicit smaller budgets
 remain available to library callers and resource-failure tests. Deep structured
 control uses temporary native stack segments through `stacker` on the same
 analysis thread. Segments are acquired only when needed and released on return;
-they do not retain module instruction IR or alter the guest stack. A 2,000-level
+they do not retain module instruction IR or alter the guest stack. In the
+in-guest build `stacker` cannot read the thread's stack limit, so every
+outermost walk starts on a fresh segment, and nested walks switch again only
+when that segment runs low. The SDK's `psm` port publishes each segment as the
+thread's shadow-stack window, as the
+[SDK guide](sdk-guide.md#why-an-8-mib-main-thread-stack) requires. A 2,000-level
 fixture runs with precise frame tracking on a 256 KiB calling thread stack.
 Work includes state copies and fixed-point revisits; its default is a generous
 runaway-analysis check. Aggregate passes allow sixteen trillion units, leaving
@@ -497,10 +652,87 @@ each emitted helper enforce metadata, work and output limits.
 Dirty markers cache repeated single-page marks but publish every successful
 nonempty mutation. Empty ranges and failed grows abort the writer transaction.
 Source traps escaping a mutation still require the host's normal execution
-boundary to release active transactions. Consumer guards use an atomic fence
-load for shared process memory and a normal aligned load for unshared memory.
-They cache the exact generation returned by reconciliation, so a concurrent
-newer publication remains visible to the next guard.
+boundary to release active transactions. Guards cache the exact generation
+returned by reconciliation, so a concurrent newer publication remains visible
+to the next guard.
+
+### Inline table guards
+
+Each pthread Worker instantiates its own copy of every synchronized table,
+because Wasm cannot share a table between threads. When one Worker maps a
+module, it publishes the new entries and bumps a process-wide generation word
+in process memory. Every other Worker must apply that publication before it
+calls through an index into the new entries. So before each read of a
+synchronized table (`call_indirect`, `return_call_indirect`, `table.get` and
+`table.size`), the instrumenter writes this sequence in place
+(`InlineTableGuard` in `crates/fork-instrument/src/streaming/state.rs`):
+
+| Instruction | Bytes | Purpose |
+|---|---|---|
+| `global.get $generation_addr` | 2 | Address of the generation word (immutable i64 global import) |
+| `i32.wrap_i64` | 1 | wasm32 only: narrow the address |
+| `i64.load offset=0` | 3 | Read the process generation |
+| `global.get $last_generation` | 2 | This instance's last applied generation |
+| `i64.ne` | 1 | |
+| `if` | 2 | Taken only after another Worker published |
+| `call $reconcile` | 2 | Host import: apply the publication, return its generation |
+| `global.set $last_generation` | 2 | |
+| `end` | 1 | |
+
+That is 16 bytes on wasm32 and 15 on wasm64, followed by the original
+instruction. The normal case runs one load, one compare and one untaken
+branch, with no call.
+
+**The byte counts need small indices.** Wasm encodes every function and global
+index as LEB128: an index below 128 takes one byte, below 16,384 two, and so on.
+The sequence repeats at every guarded site (about 37,000 in the in-guest
+clang), so each extra byte of index costs tens of kilobytes. The layout keeps
+all three indices small:
+
+- The slow path calls the host import `__wpk_fork_module_state_table_reconcile`
+  directly. Function imports take the lowest indices: source imports first,
+  then the instrumenter's appended imports. A generated local helper would sit
+  after every source function and usually need three bytes (the in-guest clang
+  has about 67,000 functions). In the in-guest clang the import is function 26.
+- `$generation_addr` is an appended global import, so its index is the number
+  of source global imports plus its position among the appended ones.
+- `$last_generation` is a module global. wasm-ld output defines few globals.
+
+A program with enough function imports to push the reconcile import past 127,
+or a side module that imports many `GOT.*` globals, gets two-byte indices and
+a correspondingly longer guard. It still works. Moving these imports ahead of the source imports
+would make the indices one byte in every module, but it would renumber every
+source import; the instrumenter does not do that today.
+
+**The load is a plain load.** A Worker can only hold a table index into newly
+mapped entries after synchronizing with the Worker that mapped them: through
+the loader's process lock, or through the guest's own lock or atomic that
+handed the pointer over. The mapping Worker stores the new generation before
+that synchronization, so the Wasm memory model guarantees a plain load after it
+sees the new value. A stale value is only possible for an index this Worker
+could not have obtained without a data race. A plain load also avoids the
+acquire barrier an atomic load needs on ARM.
+
+**A guard covers every index the Worker already holds.** After a guard
+runs, any table index this Worker obtained earlier names a current entry:
+later publications only add entries the Worker has not been handed yet, or
+reuse slots of unloaded modules, which a correct program no longer calls.
+So in a function that is never resumed mid-body, the instrumenter skips the
+guard on a read whose index comes straight from `local.get L` when a guard
+has run on every path since `L` was last written
+(`crates/fork-instrument/src/streaming/state/guards.rs`). Only a write to `L`
+undoes this. Calls, atomics and locks do not, because they cannot change
+the value in `L`. A loop that reads a table index from a local it never
+writes, such as a `qsort` comparator or a callback parameter, gets one
+guard before the loop instead of one per iteration. Pointers loaded from
+memory at each use, such as C++ virtual calls and dispatch tables, keep a
+guard per call. Functions that can be resumed by fork keep every guard,
+since a fork child resumes them past guards that ran in the parent.
+
+Table mutations keep their generated helpers, which take the process writer
+lock, mark dirty pages and publish. Generated transports, activation entries
+and loader activation still call the out-of-line reconcile helper; they run
+far less often than source indirect calls.
 
 `NativeModuleState` composes the full module-state save/restore/finish exports
 and the table-only checkpoint exports. Save captures roots and canonical tables;
@@ -670,6 +902,8 @@ through the next normal chunk before closing their empty block. The last
 child emits outside all bucket labels so source region results retain their
 original types. Replay gates reject invalid call ordinals, skip preceding
 normal chunks, enter the selected nested region and force the saved `if` arm.
+Gates use a branch table for dense destinations and compare range boundaries
+when many call ordinals share a destination.
 Typed entry-parameter bridges preserve multi-value block and arm inputs.
 
 Original symbolic branch targets are translated through the inserted labels,
@@ -791,8 +1025,8 @@ can be emitted again. Descriptor budgets are checked before writing a header.
 It seeds every matching fork import, every side-module function import, raw
 loader imports and conservative dynamic dispatch. It rejects previous private
 runtime imports, exports and metadata. Valid compiler facts use private SQLite
-relations with the requested effective-type policy; unreadable facts fall back
-to the bounded native baseline. Dlopen facts preserve the explicit side-module
+relations with the requested effective-type policy. Missing, stale or unsupported
+facts allow the bounded native baseline; storage and solver errors fail the build. Dlopen facts preserve the explicit side-module
 contract, including automatic full-entry planning for returning function
 pointers. No facts database survives into helper or source emission.
 
@@ -1038,6 +1272,37 @@ __wpk_fork_frame_next(expected_frame_size: ptr) -> ptr
   mismatches before generated code reads it.
 ```
 
+### Resume and transit tables
+
+Replay dispatches cross-module and indirect resumes with `call_indirect`
+through a resume table, and Wasm-GC codecs pass references through a
+host-owned transit table. Current output owns the first and reaches the
+second through functions, using the required program extension
+[`kandelo.fork-tables.v1`](program-extensions.md#fork-continuation-tables-version-1):
+
+```
+kandelo.fork-tables.v1.__kandelo_fork_resume_peek_v1(type: i32) -> i32
+kandelo.fork-tables.v1.__kandelo_fork_gc_transit_get_v1(slot: i32) -> anyref
+kandelo.fork-tables.v1.__kandelo_fork_gc_transit_set_v1(slot: i32, value: anyref)
+export __kandelo_fork_resume_table_v1: (table 1 funcref)
+```
+
+The instrumenter defines the resume table after every source table and
+exports it, so the module imports no table and its own function table stays
+at index 0. Imported tables take the lowest indices; with the ABI-56 imports
+`env.__wpk_fork_resume_table` and `env.__wpk_fork_ref_gc_transit` the
+program's function table was index 2, and Chromium's baseline tier compiles
+`call_indirect` on a nonzero table much more slowly. Every C function-pointer
+call paid for it, whether or not the program forked.
+
+Resume slots are process-wide. A transport in one module may resume a thunk
+another module exported, so the host mirrors each activation's thunks into
+every activation's exported table at the same slot. The resume table is not
+guest state: it is outside table tracking and module-state capture, and each
+fresh Worker fills it from the resume catalogs. Programs instrumented before
+this interface import the `env` tables and peek instead, and both hosts
+still run them; a module never mixes the two forms.
+
 The control exports identify the state-machine ABI, but they do not prove which
 import seeded call-graph discovery. The tool therefore also emits the custom
 section `kandelo.wpk_fork.capabilities`. Its two-byte payload is
@@ -1045,9 +1310,14 @@ section `kandelo.wpk_fork.capabilities`. Its two-byte payload is
 
 - bit 0 (`0x01`): the module was instrumented with `--entry env.fork`, so an
   `env.fork`-importing side module has complete side-entry coverage;
-- bit 1 (`0x02`): a default-entry main module imported Kandelo's dynamic-linker
-  functions and conservatively instrumented every `call_indirect` boundary
-  plus its direct callers;
+- bit 1 (`0x02`): a default-entry main module imported both Kandelo's
+  dynamic-linker functions and the fork entry, and was instrumented for
+  side-module entries as its `--side-modules` contract records. Hosts
+  coordinate a side module's `env.fork` only in a main program with this bit.
+  A fork-instrumented main program without it and without the fork entry
+  hosts side modules without fork (see "Fork sinks and compiler facts"); any
+  other main program without it refuses a fork-instrumented side module at
+  `dlopen`;
 - bit 2 (`0x04`, `WPK_FORK_CAP_ACTIVATION_STATE_SAFE`): the instrumenter
   emitted and validated the complete ABI 43 activation, reference, exception,
   module-state, and table-reconstruction contracts required by a fresh module
@@ -1223,7 +1493,10 @@ cannot expose either the monolithic callback or instantiation-time guest
 reentry. Source modules may contain a start section; the zero-count rule
 applies to the completed instrumented artifact after its start has become an
 explicit bootstrap. `DynamicLinker.dlopenSync()` remains a lower-level embedder
-API, not an import reachable from an accepted ABI 43 process artifact.
+API, not an import reachable from an accepted ABI 43 process artifact. The
+next program ABI removes the import and this lowering; see
+[required changes for the next program
+ABI](abi-versioning.md#required-changes-for-the-next-program-abi).
 
 The staged host can issue internal VFS and mapping channel requests while an
 import is active. Those completions set the ABI 43
@@ -1302,7 +1575,11 @@ positive `__tls_base`. Replay restores only that mutable global using the
 process pointer type. It does not call `__wasm_init_tls`: the child memory copy
 already contains live TLS, and reinitialization would overwrite C++ landing-pad
 and application `thread_local` state. TLS-relative exports relocate from that
-base, while `__tls_size` and `__tls_align` remain scalar constants.
+base, while `__tls_size` and `__tls_align` remain scalar constants. A
+pthread Worker, or the process Worker materializing a module another thread
+loaded, does not replay that base: it gets a block of its own
+(`threadLocalStorage: "fresh"`, [architecture](architecture.md)), and its
+TLS-relative exports relocate from that block.
 
 Every participating module owns an independent linked continuation. Side and
 main nodes may occupy several mappings and may contain a frame larger than one
@@ -1501,7 +1778,17 @@ so these historical measurements are constraints on generated shape, not a
 current performance claim.
 
 Synthetic scalar locals include only call arguments and operand-stack
-carryovers that cannot be replayed directly. Catch code uses one exact-arm
+carryovers that cannot be replayed directly. Call sites share them: a call's
+saved arguments and carryovers are written just before that call and read
+only while it is in flight (to re-push them after it returns, to capture
+them when it unwinds, or to replay that one landing), and an activation has
+at most one call in flight. So the n-th saved operand of a given scalar type
+uses the same local at every call site (`FrameBuilder::saved_call_operand`),
+and a function declares as many of them per type as its busiest call site
+needs rather than one per site. Reference operands keep a local per site,
+because each one is typed by what it refers to and feeds the reference
+recipe; region inputs keep their own locals, because they stay live across a
+whole region rather than one call. Catch code uses one exact-arm
 selector per function and one typed operand-scratch union sized to the maximum
 simultaneously selected payload, not one tuple per static arm or region.
 Reference-bearing and untagged exceptions are retained through the complete
@@ -1522,8 +1809,9 @@ tail-transparent boundaries, and targets whose lexical identity is not proven
 still use the process resume catalog. Every such boundary is a generated
 `__wpk_fork_unwind_transport_*` helper, so the routing lives once in each
 helper rather than in each caller: during replay the helper asks
-`__wpk_fork_resume_peek` for the next event and either calls the resume thunk
-it names or falls through to the original operation. Callers therefore emit
+the resume peek for the next event and either calls the resume thunk it names
+through the module's resume table or falls through to the original operation.
+See [Resume and transit tables](#resume-and-transit-tables). Callers therefore emit
 one lexical call for both normal execution and replay. The lexical fast path
 adds no ordinary-activation local and no continuation bytes; the
 non-consuming event lookup runs only during replay.
@@ -1549,16 +1837,19 @@ decoded value on entry.
 ## Scratch-frame spill storage
 
 Synthetic scalar spills (per-call arguments, operand-stack carryovers,
-SubRegion/IfElse carryovers) are structurally co-live as Wasm locals: each
-spill's `local.set`→`local.get` straddles its call's state-gate region, and
-the regions chain across every fork-reaching call site. Baseline-tier
+SubRegion/IfElse carryovers) are structurally co-live as Wasm locals: the
+one unwind handler per function reads every saved local, so no optimizer can
+prove two of them disjoint. Call operands are shared between call sites by
+construction (see [Frame format](#frame-format)); region carryovers are not.
+Baseline-tier
 engines (V8 Liftoff) reserve one native stack slot per *declared* local, so
 a call-site-heavy function pays that co-liveness in native frame bytes.
 CPython's `_PyEval_EvalFrameDefault` (~583 sites) gained ~2,676 spill
 locals and a ~21.6 KB Liftoff frame; its ~26-deep import recursion needed
 ~0.82 MB of worker stack, overflowing browser Web Worker stacks.
 `wasm-opt --coalesce-locals` cannot help (measured: ~2,705 co-live locals
-remain either way).
+remain either way). That measurement predates shared call-operand locals,
+which leave fewer functions above the threshold below.
 
 A function whose scalar spill region is at least
 `SCRATCH_SPILL_THRESHOLD_BYTES` (256) therefore stores those spills in a
@@ -1686,17 +1977,62 @@ with that backend.
 
 ## Optimization around instrumentation
 
-A fork-using program goes through Binaryen's `wasm-opt` twice:
+A fork-using program goes through Binaryen's `wasm-opt` once or twice:
 
-1. **Before instrumentation.** The SDK's `-O` link runs `wasm-opt` (clang
-   schedules it after `wasm-ld`), and some recipes run their own pass.
-   Inlining, dead-function removal and identical-function merging shrink
-   the call graph the instrumenter has to cover. Quickshell's raw link has
-   108,860 functions on the fork path; after `wasm-opt -O2` it has 51,960.
-2. **After instrumentation.** The CLI runs `wasm-opt -Os` over its own
-   output (`--post-optimize`; `$WASM_OPT`, else `wasm-opt` on PATH). This
-   pass simplifies the dispatch and frame code the transform adds, merges
-   or removes generated helpers, and drops runtime imports nothing calls.
+1. **Before instrumentation, only if the recipe asks.** The SDK holds
+   clang's post-link `wasm-opt` back for a fork-capable module and leaves
+   it as `wasm-ld` wrote it, so the compiler facts still describe the
+   linked functions (see "Links" in the
+   [SDK guide](sdk-guide.md#compiler-facts-for-fork-instrumentation)). Some
+   recipes (CPython, Git's `git-remote-http`, PHP, Vim) run their own
+   `wasm-opt -O2` before instrumenting. A recipe can also use a
+   [fork optimization profile](package-management.md#fork-optimization-profiles)
+   to request the pre-pass through the installer. The instrumenter drops
+   the original call-type and source-location sections before this pass and
+   uses the full fork closure. Inlining can erase the source-level patterns
+   that the sink analysis uses. Inlining, dead-function removal and
+   identical-function merging shrink the call graph the instrumenter has
+   to cover. Quickshell's raw link has 108,860 functions on the fork path;
+   after `wasm-opt -O2` it has 51,960.
+2. **After instrumentation.** The CLI runs
+   `wasm-opt -Os --skip-pass=constraint-analysis` over its own output
+   (`--post-optimize`; `$WASM_OPT`, else `wasm-opt` on PATH). This pass
+   simplifies the dispatch and frame code the transform adds, merges or
+   removes generated helpers, and drops runtime imports nothing calls.
+
+`xtask audit-fork-optimization` compares one package output across
+optimization profiles. Capture the raw link and the input that the recipe
+passes to the instrumenter from the same source build. Use the raw link for
+both inputs if the recipe passes it through unchanged. Supply any existing
+instrumenter flags after the output directory. Run inside `scripts/dev-shell.sh bash`.
+
+```sh
+mkdir -p .scratch
+host_target="$(rustc -vV | awk '/^host:/ {print $2}')"
+cargo run -q -p xtask --target "$host_target" -- audit-fork-optimization \
+    vim vim.wasm vim-linked.wasm vim-pre-O2.wasm .scratch/vim-audit --no-facts
+```
+
+The new directory contains the resolver's output declaration, input hashes,
+plan reports, final binaries and a `summary.tsv` with plan source, binding
+count, instrumented function count, boundary count and final bytes. The
+candidates use the raw link with final `Os`, `O2` or `Oz`, or a shared
+pre-`O2` or pre-`Oz` pass with final `Os`. The audit also runs any
+declared [program workloads](profiling.md#program-workloads) that cover
+the output. Test promising variants with the relevant runtime workload
+before selecting a package profile.
+
+The post-instrumentation run skips Binaryen's `constraint-analysis` pass,
+which Binaryen 133 schedules at `-O3`, `-O4`, `-Os` and `-Oz`; the CLI
+passes `--skip-pass=constraint-analysis` at every `--post-optimize` level.
+The SDK's post-link job for modules that do not fork carries the same
+flag. A recipe's own `-O2` needs none, because `-O2` does not schedule the
+pass. In 133 the pass aborts on FFmpeg's `ff_spatial_dwt` built by LLVM 23
+(instrumented or not), and it measured no worthwhile size or speed win on
+Kandelo's programs. The skip is to be revisited, not kept by default: see
+[`BINARYEN-133-CONSTRAINT-ANALYSIS`](../tests/runtime-workarounds/BINARYEN-133-CONSTRAINT-ANALYSIS/entry.md)
+and [Revisit Binaryen's constraint-analysis pass](future-improvements.md#revisit-binaryens-constraint-analysis-pass).
+The table below was measured before Kandelo moved to Binaryen 133.
 
 Measured on code-section size (static, captured links, 2026-10-02):
 
@@ -1716,6 +2052,15 @@ Instrumenting the raw link instead (last column) gives up step 1: every
 function of the unoptimized graph gets instrumented, and wasm-opt does not
 recover that afterwards. On C programs the difference is small; on Qt
 programs it is large.
+
+In a matched ABI 56 build of Vim 9.1.0900 at `c2a3365cf` with Binaryen
+133, the recipe's `-O2` pre-pass followed by instrumentation and final
+`-Os` gave a 5,133,557-byte module with 3,496 instrumented functions.
+Instrumentation of the same raw link bound compiler facts to 5,733 of
+5,736 functions and instrumented 4,374. The facts-first module was
+5,148,560 bytes with final `-Os` and 5,165,049 bytes with final `-O2`.
+Vim explicitly uses `--no-facts` after pre-optimization to select analysis
+of that rewritten input.
 
 Why a pass after instrumentation is safe:
 
@@ -1768,6 +2113,13 @@ The flag fails if the input has no usable DWARF; `--keep-names` separately
 retains function names. `--debug-map-if-present` uses available line
 information but accepts absent or empty line tables; present malformed or
 oversized metadata still fails. Rust compiler entry points use this mode.
+Preparation inserts the shadow-stack check
+([sdk-guide.md](sdk-guide.md#why-an-8-mib-main-thread-stack)) after the
+map is built and moves the map with the code it inserts, so a check carries
+the location of the `__stack_pointer` assignment it guards. A module that
+will be instrumented first loses any checks the SDK link step inserted
+(`stack_check::unguard`), before pre-optimization and instrumentation; that
+removal keeps DWARF code offsets.
 Compile the linked input with debug information:
 
 ```sh
@@ -2054,7 +2406,13 @@ the fork closure remain untouched. Within a live activation, the generated
 representation is selected by value class:
 
 - scalar locals, parameters, arguments, and carryovers use the linked frame;
-- `funcref` values use an activation-scoped immutable function catalog;
+- `funcref` values use an activation-scoped immutable function catalog.
+  Each registry snapshots the instrumenter's fixed function ordinals on
+  activation registration. Fork capture, replay, peer-table checkpoints and
+  short table patches share that snapshot. Registration and removal require
+  an idle registry. The inverse index is built on the first non-null encode
+  after a membership change. Unregister and clear release the snapshots.
+  [Fork catalog measurement](measurements/2026-11-26-fork-function-catalog.md)
 - static references use the fresh instance's static-root catalog;
 - concrete and abstract GC references use versioned typed struct/array/i31
   recipes with graph identity established before recursive fields, preserving
@@ -2283,16 +2641,64 @@ Which analysis runs:
 | Module | Analysis |
 |---|---|
 | wasm32 main module, `kernel.kernel_fork` entry, facts with a matching hash | with facts |
-| main module that cannot dlopen, facts absent, unreadable, unhashed or stale, or wasm64 | without facts |
-| main module that can dlopen, no usable facts | none (full closure) |
+| main module that cannot dlopen, facts absent, unsupported, unhashed or stale, or wasm64 | without facts |
+| main module that can dlopen, no fork entry, `--side-modules=traced-entries` | none needed: no function made resumable (`no-fork-entry`) |
+| main module that can dlopen, no usable facts, or no fork entry with `assume-all-entries-fork-returning` | none (full closure) |
 | side module (`dylink.0` or `--entry env.fork`) | none (full closure) |
 
-A module that can dlopen is analysed with facts too. What it may assume
-about side modules is chosen with `--side-modules`:
+A main program that can dlopen but has no fork entry needs no analysis
+under the default `traced-entries`: no function in it can fork, and the
+hosts refuse a side module that imports `env.fork` into it. So no
+main-program frame can be on a fork path, and the instrumenter makes no
+function resumable. It still emits module state, which owns the
+activations of fork-instrumented side modules, and in a program that
+imports `kernel.kernel_clone` it emits the table barriers too: each
+pthread Worker has its own function table, and the barriers reconcile it
+before an indirect call can reach a function another thread mapped. A
+program that cannot start threads runs on one Worker, whose table the
+loader writes directly, so its indirect calls get no barrier. Each
+barrier is a load, a compare and an untaken branch written in place before
+the indirect call ([Inline table guards](#inline-table-guards)). On a
+`qsort` benchmark it cost 4-9% over an uninstrumented build across Node and
+the three browsers.
+It also rewrites historical loader imports and records the fork metadata.
+The package installer's `auto` policy therefore instruments every
+executable that imports the module mapper, with or without the fork
+entry. The hosts refuse every mapping in an uninstrumented program that
+imports `kernel.kernel_clone` (`dylinkRefusesMapping` in
+`host/src/dylink.ts`): a thread there would call an empty table slot.
+The mapper answers with `EOPNOTSUPP`, and `dlerror()` reports that the
+threaded program lacks table barriers.
+
+The linker keeps the fork entry in a program that can map modules only when
+the SDK driver passes `--kandelo-fork-for-plugins` (an executable linked
+with `-ldl`) and no later `--no-kandelo-fork-for-plugins` cancels it;
+threads alone do not keep it. Compilers that launch their tools with
+`posix_spawn` and can load plugins, such as clang and rustc, land here:
+LLVM's CMake links with `-ldl`, so the clang recipe passes the negation. The hosts infer this role from the main program itself: it is
+fork-instrumented and imports no `kernel.kernel_fork`
+(`dylinkActivationOwnerRole` in `host/src/dylink.ts`). They then own side
+activations without fork, so fork-instrumented side modules load with
+inert instrumentation and uninstrumented ones load as before.
+
+A main program that can dlopen and has the fork entry is analysed with facts
+too. In such a module
+every function export is a possible target of indirect calls through
+`__indirect_function_table`, even with no element segment naming it:
+`dlsym(RTLD_DEFAULT, name)` and a side module's `GOT.func` relocation
+append the export to that table at run time (`symbolAddress` in
+`host/src/dylink.ts`). Otherwise a call through such a pointer would have
+no targets, would be treated as never returning, and the frames above a
+later fork would not be instrumented. What the module may assume about
+side modules is
+chosen with `--side-modules`:
 
 - `traced-entries` (the default). The analysis treats a side module as
   entering the main program only through its imports (an `env` function or
-  a `GOT.func` slot). A function whose fork child can return to a caller is
+  a `GOT.func` slot). A main-program call through a pointer that may reach
+  a side module still returns normally and may throw, but no fork child
+  returns through it, so it does not by itself keep its callers
+  instrumented. A function whose fork child can return to a caller is
   *fork-returning*; it stays instrumented in the callers' frames. The
   instrumenter records the main module's side of that assumption in a
   `kandelo.wpk_fork.dlopen_contract` custom section: the exported
@@ -2314,21 +2720,34 @@ about side modules is chosen with `--side-modules`:
   boundary. The contract section says so and the hosts impose no
   restriction. Use it for a program that must load arbitrary plugins.
 
-Facts that cannot be read, or an
-internal error in the facts analysis, fall back to the analysis without
-facts with a one-line message, never to anything less conservative. The
+Missing or mismatched code hashes, unsupported facts formats, and modules the
+sink planner explicitly cannot model allow analysis without facts. Malformed
+bound facts, exceeded resource budgets, and SQLite or temporary-file failures
+fail instrumentation; the error identifies the temporary directory. The
 `kandelo.calltypes` and `kandelo.calltypes.code-sha256` sections are removed
 from every output, including a module the instrumenter otherwise returns
 unchanged.
 
 Flags:
 
-- `--no-facts` ignores the facts (diagnosis).
+- `--no-facts` selects analysis without compiler facts. Use it for
+  diagnosis or when the recipe intentionally plans from rewritten Wasm.
+- `--require-facts` requires that the instrumentation plan use compiler facts
+  and that the facts bind to at least one linked function.
 - `--no-effective-types` applies C's effective-type rule nowhere.
 - `--side-modules=traced-entries|assume-all-entries-fork-returning` (above).
-- `--sink-report` (hidden) prints which analysis decided (`source\t<closure|builtin|facts>`),
+  When the module can dlopen but the analysis that honours `traced-entries`
+  cannot run (no usable facts, `--no-sinks`), the instrumenter says so on
+  stderr and instruments for every side-module entry.
+- `--sink-report` (hidden) prints which analysis decided (`source\t<closure|builtin|facts|no-fork-entry>`),
   the facts' coverage, and the instrumented set and boundaries as
   `A\t<name>`/`B\t<name>` rows.
+- `--explain FUNCTION` (hidden, with `--sink-report`, repeatable) adds the
+  shortest call chain from FUNCTION to the fork entry, one
+  `W\t<function>\t<step>\t<name>\t<edge>` row per step. The edge to the
+  next step is `call`, `tail-call` or `indirect`; a function outside the
+  instrumented set prints one `not instrumented or not found` row. Use it to
+  find the edge that pulls a function into the instrumented set.
 
 When the analysis moved into this crate (#1471) it was checked against the
 research tools it replaced, on their research links, with the per-object
@@ -2529,6 +2948,55 @@ For the concrete numbers landed by the Phase 7 rollout PR, see Task 15 of
 for fork-heavy programs is expected to be equal or smaller than under the
 prior full-module fork-continuation carve-out (most notably git), since the tool instruments
 a tighter reachable set.
+
+## Engine stack depth
+
+Guest Wasm calls run on the JavaScript engine's native stack, not on the C
+stack in linear memory, so the depth a recursive guest reaches depends on the
+engine's frame size per Wasm activation. Some engine tiers size that frame
+from every declared local, live or not (see
+[Engine stack depth](browser-support.md#engine-stack-depth) for WebKit's
+measured costs), so every local the instrumenter adds to a recursive
+function costs depth on every activation. Only functions that a fork can
+return or unwind through get those locals. A program with no fork path,
+such as the guest D compiler (`sdk/d/README.md`), is left unchanged.
+
+Sharing call operands between call sites ([Frame format](#frame-format))
+matters most where the instrumented set is large. Measured on 16 programs
+built from their packages on 2026-11-26 (tcl, nginx, vim, bash, git and
+`git-remote-http`, sqlite, PHP, php-fpm and five PHP extension modules,
+CPython, Ruby), it removed 21% of all declared locals and 4.4% of code
+bytes. Programs whose compiler facts narrow the instrumented set to a
+handful of functions (git, nginx, tclsh, sqlite) were unchanged. In the
+rest, locals fell 15–45%, the 99th-percentile locals per function fell by
+about a third, and functions declaring more than 64 locals roughly halved.
+A few functions gained locals: their spill had been at least 256 bytes and
+went to shadow-stack scratch (see
+[Scratch-frame spill storage](#scratch-frame-spill-storage)); smaller
+shared spills now fall under that threshold and stay in Wasm locals, as in
+vim, where the largest function grew from 100 to 140. On an earlier guest
+D compiler instrumented through nearly all of its code, the smallest Node
+worker stack that one compile passed with fell from 0.44 MB to 0.36 MB.
+
+### Possible future work: spilling activations off the engine stack
+
+Smaller frames delay an engine stack overflow but cannot remove it: a
+recursion deep enough overflows any fixed native stack. The continuation
+machinery already serializes a chain of activations into linear memory and
+re-enters them, so it could also bound engine stack use. A depth check would
+unwind the oldest activations into linear memory before the engine stack runs
+out, continue on a fresh engine stack, and replay those activations as the
+newer ones return. That would give the same depth on every engine and tier,
+limited by memory instead of the engine stack.
+
+It is not implemented. It would need: a cheap depth or stack-remaining
+measure at function entry; unwinding that keeps the newest activations
+running instead of unwinding to the root; replay that resumes an activation
+at its return point with the callee's results; correct interaction with
+fork, signals, exceptions, `setjmp`/`longjmp` and threads in the same chain;
+and benchmarks for the cost of the entry check on ordinary code. It also
+changes the fork continuation contract, so it is ABI surface (see
+[ABI versioning](abi-versioning.md)).
 
 ## Maintainer notes
 

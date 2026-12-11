@@ -1,5 +1,6 @@
 script_path = "packages/registry/composer-docs/build-composer-docs.sh"
 inputs = [
+  "images/vfs/scripts/extract-deterministic-zip.py",
   "packages/registry/composer-docs/build-composer-docs.sh",
   "images/vfs/scripts/capture-help-output.ts",
   "images/vfs/scripts/create-deterministic-zip.sh",
@@ -15,4 +16,4 @@ inputs = [
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"
-revision    = 1
+revision    = 3

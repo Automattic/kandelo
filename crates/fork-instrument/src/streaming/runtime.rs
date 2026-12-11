@@ -63,6 +63,52 @@ pub struct RuntimeInputs {
     /// later catalogs may reserve their helpers before imports are frozen.
     /// This avoids a declaration cycle and unused placeholder codec imports.
     pub helper_codecs: NativeCodecOverrides,
+    /// Use guest-local providers, private controls, and a stack-only snapshot.
+    pub local_frames: Option<LocalFrameTransport>,
+    /// Fork transport plus guest-local continuations, selected
+    /// at run time by a capture-kind global.
+    pub combined: Option<super::combined::CombinedInputs>,
+}
+
+/// Source indices for frame providers linked into the instrumented module.
+/// Hosts remain responsible for the default process-fork transport.
+#[derive(Clone, Copy, Debug)]
+pub struct LocalFrameTransport {
+    pub reserve: u32,
+    pub commit: u32,
+    pub next: u32,
+    pub peek: u32,
+    pub resume_peek: u32,
+    pub vector_begin: u32,
+    pub vector_append: u32,
+    pub vector_finish: u32,
+    pub vector_get: u32,
+    pub entities: LocalContinuationEntities,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum LocalContinuationEntities {
+    Linked { resume_table: u32, unwind_tag: u32 },
+    Generated { resume_slots: u32 },
+}
+
+#[derive(Clone, Copy)]
+enum Provider {
+    Import(u32),
+    Source(u32),
+}
+
+impl Provider {
+    fn resolve(
+        self,
+        imports: &mut FrozenImports,
+        remap: impl FnOnce(&mut FrozenImports, u32) -> Result<u32, Error<ImportIndexError>>,
+    ) -> Result<u32> {
+        match self {
+            Self::Import(ordinal) => imports.index(ordinal).context("unfrozen runtime provider"),
+            Self::Source(index) => Ok(remap(imports, index)?),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -97,6 +143,7 @@ pub struct NativeRuntimeIndices {
     pub abort_end: u32,
     pub state: u32,
     pub codecs: NativeReferenceCodecs,
+    pub combined: Option<super::combined::CombinedIndices>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -117,6 +164,7 @@ pub struct NativeRuntime {
     frames_start: u32,
     fixed_prefix: u32,
     cleanup: Option<u32>,
+    combined: Option<super::combined::CombinedRuntime>,
 }
 
 fn add_type(
@@ -206,47 +254,97 @@ impl NativeRuntime {
         let vv = add_type(&mut inputs.types, base, &[], &[], budget)?;
         let vi = add_type(&mut inputs.types, base, &[], &[ValType::I32], budget)?;
         let module = wasm_posix_program_abi::abi::WPK_FORK_FRAME_IMPORT_MODULE;
-        let mut function = |name, ty| {
-            add_import(
+        let local = inputs.local_frames;
+        let mut provider = |source, module, name, ty| -> Result<Provider> {
+            if let Some(source) = source {
+                return Ok(Provider::Source(source));
+            }
+            Ok(Provider::Import(add_import(
                 &mut inputs.imports,
                 module,
                 name,
-                EntityType::Function(ty),
+                ty,
                 budget,
-            )
+            )?))
         };
-        let reserve = function(names::IMPORT_FRAME_RESERVE, pp)?;
-        let commit = function(names::IMPORT_FRAME_COMMIT, pv)?;
-        let next = function(names::IMPORT_FRAME_NEXT, pp)?;
-        let peek = function(names::IMPORT_FRAME_PEEK, pp)?;
-        let resume_peek = function(names::IMPORT_RESUME_PEEK, ii)?;
-        let vector_begin = function(names::IMPORT_REFERENCE_VECTOR_BEGIN, ii)?;
-        let vector_append = function(names::IMPORT_REFERENCE_VECTOR_APPEND, iiv)?;
-        let vector_finish = function(names::IMPORT_REFERENCE_VECTOR_FINISH, ii)?;
-        let vector_get = function(names::IMPORT_REFERENCE_VECTOR_GET, iii)?;
-        let table = add_import(
-            &mut inputs.imports,
+        let mut function_in =
+            |source, module, name, ty| provider(source, module, name, EntityType::Function(ty));
+        let reserve = function_in(
+            local.map(|p| p.reserve),
             module,
-            names::IMPORT_RESUME_TABLE,
-            EntityType::Table(TableType {
-                element_type: RefType::FUNCREF,
-                minimum: 1,
-                maximum: None,
-                table64: false,
-                shared: false,
-            }),
-            budget,
+            names::IMPORT_FRAME_RESERVE,
+            pp,
         )?;
-        let tag = add_import(
-            &mut inputs.imports,
-            names::IMPORT_UNWIND_TAG_MODULE,
-            names::IMPORT_UNWIND_TAG,
-            EntityType::Tag(TagType {
-                kind: TagKind::Exception,
-                func_type_idx: vv,
-            }),
-            budget,
+        let commit = function_in(
+            local.map(|p| p.commit),
+            module,
+            names::IMPORT_FRAME_COMMIT,
+            pv,
         )?;
+        let next = function_in(local.map(|p| p.next), module, names::IMPORT_FRAME_NEXT, pp)?;
+        let peek = function_in(local.map(|p| p.peek), module, names::IMPORT_FRAME_PEEK, pp)?;
+        // WHY: the resume slot indexes this module's own exported table, so
+        // the peek comes from the interface that defines that contract rather
+        // than the ABI-56 `env` import paired with an imported table.
+        let resume_peek = function_in(
+            local.map(|p| p.resume_peek),
+            names::IMPORT_FORK_TABLES_MODULE,
+            names::IMPORT_RESUME_PEEK,
+            ii,
+        )?;
+        let mut function = |source, name, ty| function_in(source, module, name, ty);
+        let vector_begin = function(
+            local.map(|p| p.vector_begin),
+            names::IMPORT_REFERENCE_VECTOR_BEGIN,
+            ii,
+        )?;
+        let vector_append = function(
+            local.map(|p| p.vector_append),
+            names::IMPORT_REFERENCE_VECTOR_APPEND,
+            iiv,
+        )?;
+        let vector_finish = function(
+            local.map(|p| p.vector_finish),
+            names::IMPORT_REFERENCE_VECTOR_FINISH,
+            ii,
+        )?;
+        let vector_get = function(
+            local.map(|p| p.vector_get),
+            names::IMPORT_REFERENCE_VECTOR_GET,
+            iii,
+        )?;
+        let tag_type = TagType {
+            kind: TagKind::Exception,
+            func_type_idx: vv,
+        };
+        let table_type = |minimum, maximum| TableType {
+            element_type: RefType::FUNCREF,
+            minimum,
+            maximum,
+            table64: false,
+            shared: false,
+        };
+        let linked = match local.map(|p| p.entities) {
+            Some(LocalContinuationEntities::Linked {
+                resume_table,
+                unwind_tag,
+            }) => Some((
+                Some(Provider::Source(resume_table)),
+                Provider::Source(unwind_tag),
+            )),
+            Some(LocalContinuationEntities::Generated { .. }) => None,
+            // The resume table is defined below, after any source tables, so
+            // the program's function table keeps its index.
+            None => Some((
+                None,
+                provider(
+                    None,
+                    names::IMPORT_UNWIND_TAG_MODULE,
+                    names::IMPORT_UNWIND_TAG,
+                    EntityType::Tag(tag_type),
+                )?,
+            )),
+        };
         let mut codecs = [None; 4];
         for (i, reference, encode, decode, override_pair, helper_pair) in [
             (
@@ -373,8 +471,20 @@ impl NativeRuntime {
             helper.checked_add(7).is_some(),
             "runtime helper function index overflow"
         );
-        let functions =
-            FrozenDeclarations::new(inputs.types, vec![pv, vv, pv, vv, pv, vv, vi], budget)?;
+        let mut runtime_functions = vec![pv, vv, pv, vv, pv, vv, vi];
+        if inputs.combined.is_some() {
+            ensure!(
+                local.is_none(),
+                "combined and local-only continuation runtimes"
+            );
+            let mut add = |params: &[ValType], results: &[ValType]| {
+                add_type(&mut inputs.types, base, params, results, budget)
+            };
+            runtime_functions.extend(super::combined::CombinedRuntime::plan_types(
+                &mut add, pointer,
+            )?);
+        }
+        let functions = FrozenDeclarations::new(inputs.types, runtime_functions, budget)?;
         let mut declarations = ModuleDeclarationBuilder::new(scan, Some(&imports), budget)?;
         let mut global = |ty, zero| {
             declarations.global(
@@ -397,36 +507,69 @@ impl NativeRuntime {
         let buf_global = global(pointer, zero())?;
         let call_index_global = global(ValType::I32, ConstExpr::i32_const(0))?;
         let frame_global = global(pointer, zero())?;
-        for (i, name) in [
-            names::EXPORT_UNWIND_BEGIN,
-            names::EXPORT_UNWIND_END,
-            names::EXPORT_REWIND_BEGIN,
-            names::EXPORT_REWIND_END,
-            names::EXPORT_ABORT_BEGIN,
-            names::EXPORT_ABORT_END,
-            names::EXPORT_STATE,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            declarations.export(name, ExportKind::Func, helper + i as u32)?;
+        let combined_entities = inputs
+            .combined
+            .as_ref()
+            .map(|c| super::combined::CombinedRuntime::declare(&mut declarations, c.resume_slots))
+            .transpose()?;
+        if local.is_none() {
+            for (i, name) in [
+                names::EXPORT_UNWIND_BEGIN,
+                names::EXPORT_UNWIND_END,
+                names::EXPORT_REWIND_BEGIN,
+                names::EXPORT_REWIND_END,
+                names::EXPORT_ABORT_BEGIN,
+                names::EXPORT_ABORT_END,
+                names::EXPORT_STATE,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                declarations.export(name, ExportKind::Func, helper + i as u32)?;
+            }
         }
+        let (resume_table, unwind_tag) = if let Some((table, tag)) = linked {
+            let table = match table {
+                Some(table) => table.resolve(&mut imports, Reencode::table_index)?,
+                None => {
+                    // The host grows this table and mirrors every activation's
+                    // resume slots into it, so it has no maximum.
+                    let table = declarations.table(table_type(1, None), None)?;
+                    declarations.export(names::EXPORT_RESUME_TABLE, ExportKind::Table, table)?;
+                    table
+                }
+            };
+            (table, tag.resolve(&mut imports, Reencode::tag_index)?)
+        } else {
+            let Some(LocalContinuationEntities::Generated { resume_slots }) =
+                local.map(|p| p.entities)
+            else {
+                unreachable!("missing local continuation entities")
+            };
+            let slots = u64::from(resume_slots);
+            (
+                declarations.table(table_type(slots, Some(slots)), None)?,
+                declarations.tag(tag_type)?,
+            )
+        };
         let indices = NativeRuntimeIndices {
             state_global,
             buf_global,
             call_index_global,
             frame_global,
-            frame_reserve: index(reserve),
-            frame_commit: index(commit),
-            frame_next: index(next),
-            frame_peek: index(peek),
-            resume_peek: index(resume_peek),
-            resume_table: index(table),
-            unwind_tag: index(tag),
-            reference_vector_begin: index(vector_begin),
-            reference_vector_append: index(vector_append),
-            reference_vector_finish: index(vector_finish),
-            reference_vector_get: index(vector_get),
+            frame_reserve: reserve.resolve(&mut imports, Reencode::function_index)?,
+            frame_commit: commit.resolve(&mut imports, Reencode::function_index)?,
+            frame_next: next.resolve(&mut imports, Reencode::function_index)?,
+            frame_peek: peek.resolve(&mut imports, Reencode::function_index)?,
+            resume_peek: resume_peek.resolve(&mut imports, Reencode::function_index)?,
+            resume_table,
+            unwind_tag,
+            reference_vector_begin: vector_begin.resolve(&mut imports, Reencode::function_index)?,
+            reference_vector_append: vector_append
+                .resolve(&mut imports, Reencode::function_index)?,
+            reference_vector_finish: vector_finish
+                .resolve(&mut imports, Reencode::function_index)?,
+            reference_vector_get: vector_get.resolve(&mut imports, Reencode::function_index)?,
             unwind_begin: helper,
             unwind_end: helper + 1,
             rewind_begin: helper + 2,
@@ -435,7 +578,9 @@ impl NativeRuntime {
             abort_end: helper + 5,
             state: helper + 6,
             codecs: reference_codecs,
+            combined: None,
         };
+        let mut indices = indices;
         let mut excluded = std::collections::BTreeSet::new();
         let mut source_global = 0;
         for payload in Parser::new(0).parse_all(scan.input()) {
@@ -452,7 +597,24 @@ impl NativeRuntime {
             }
         }
         let map = &mut imports;
-        let mut saved = Vec::with_capacity(types.global_count() as usize);
+        let stack_pointer = if local.is_some() {
+            ensure!(
+                types.memory_count() != 0,
+                "local continuation requires primary memory"
+            );
+            Some(
+                super::FrameEnvironment::discover(scan, map, budget)?
+                    .stack_pointer
+                    .context("local continuation requires a mutable stack pointer")?,
+            )
+        } else {
+            None
+        };
+        let mut saved = Vec::with_capacity(if stack_pointer.is_some() {
+            1
+        } else {
+            types.global_count() as usize
+        });
         let mut frames_start = 2 * width;
         for source_global in 0..types.global_count() {
             let ty = types.global_at(source_global);
@@ -462,10 +624,14 @@ impl NativeRuntime {
             {
                 continue;
             }
+            let global = map.global_index(source_global)?;
+            if stack_pointer.is_some_and(|stack| stack != global) {
+                continue;
+            }
             let ty = map.val_type(ty.content_type)?;
             let bytes = scalar_size(ty);
             saved.push(SavedScalar {
-                global: map.global_index(source_global)?,
+                global,
                 ty,
                 offset: frames_start,
             });
@@ -479,6 +645,106 @@ impl NativeRuntime {
         let memory = process_memory
             .map(|memory| memory.resolve(map))
             .transpose()?;
+        let combined = if let Some(inputs) = &inputs.combined {
+            use super::combined::*;
+            let (kind_global, local_resume_table) = combined_entities.unwrap();
+            ensure!(
+                pointer == ValType::I32,
+                "combined continuations require wasm32"
+            );
+            let stack_pointer = super::FrameEnvironment::discover(scan, map, budget)?
+                .stack_pointer
+                .context("combined continuations require a mutable stack pointer")?;
+            let source = &inputs.source;
+            let mut f = |index| -> Result<u32> { Ok(Reencode::function_index(map, index)?) };
+            let local = [
+                f(source.reserve)?,
+                f(source.commit)?,
+                f(source.next)?,
+                f(source.peek)?,
+                f(source.resume_peek)?,
+                f(source.vector_begin)?,
+                f(source.vector_append)?,
+                f(source.vector_finish)?,
+                f(source.vector_get)?,
+            ];
+            let mut local_codecs = [0; 8];
+            for (i, &(encode, decode)) in source.codecs.iter().enumerate() {
+                local_codecs[2 * i] = f(encode)?;
+                local_codecs[2 * i + 1] = f(decode)?;
+            }
+            let enter = f(source.enter)?;
+            // Matched against source bodies during emission.
+            let aliases = source.aliases;
+            let fork = [
+                indices.frame_reserve,
+                indices.frame_commit,
+                indices.frame_next,
+                indices.frame_peek,
+                indices.resume_peek,
+                indices.reference_vector_begin,
+                indices.reference_vector_append,
+                indices.reference_vector_finish,
+                indices.reference_vector_get,
+            ];
+            let c = indices.codecs;
+            let fork_codecs = [
+                c.funcref.encode,
+                c.funcref.decode,
+                c.externref.encode,
+                c.externref.decode,
+                c.exnref.encode,
+                c.exnref.decode,
+                c.anyref.encode,
+                c.anyref.decode,
+            ];
+            let h = |ordinal: u32| helper + ordinal;
+            indices.frame_reserve = h(MUX_TRANSPORT);
+            indices.frame_commit = h(MUX_TRANSPORT + 1);
+            indices.frame_next = h(MUX_TRANSPORT + 2);
+            indices.frame_peek = h(MUX_TRANSPORT + 3);
+            indices.resume_peek = h(MUX_TRANSPORT + 4);
+            indices.reference_vector_begin = h(MUX_TRANSPORT + 5);
+            indices.reference_vector_append = h(MUX_TRANSPORT + 6);
+            indices.reference_vector_finish = h(MUX_TRANSPORT + 7);
+            indices.reference_vector_get = h(MUX_TRANSPORT + 8);
+            let pair = |i: u32| CodecPair {
+                encode: h(MUX_CODECS + 2 * i),
+                decode: h(MUX_CODECS + 2 * i + 1),
+            };
+            indices.codecs = NativeReferenceCodecs {
+                funcref: pair(0),
+                externref: pair(1),
+                exnref: pair(2),
+                anyref: pair(3),
+            };
+            let combined_indices = CombinedIndices {
+                kind_global,
+                local_resume_table,
+                local_resume_slots: inputs.resume_slots,
+                // The SDK provider's capture prefix: frame pointer, reserved
+                // word, saved stack pointer, then the frames.
+                local_frames_start: 2 * width + 4,
+                enter,
+                enter_source: source.enter,
+                local_rewind_begin: h(LOCAL_REWIND_BEGIN),
+                local_unwind_end: h(LOCAL_UNWIND_END),
+            };
+            indices.combined = Some(combined_indices);
+            Some(CombinedRuntime {
+                indices: combined_indices,
+                fork,
+                local,
+                fork_codecs,
+                local_codecs,
+                stack_pointer,
+                memory: memory.context("combined continuations require linear memory")?,
+                helper_base: helper,
+                aliases,
+            })
+        } else {
+            None
+        };
         Ok(Self {
             imports,
             functions,
@@ -490,7 +756,41 @@ impl NativeRuntime {
             frames_start,
             fixed_prefix,
             cleanup,
+            combined,
         })
+    }
+    /// Indices with the fork transport and codecs, for fork-only helpers
+    /// (GC and exception codecs) that must not route through the mux.
+    pub fn fork_indices(&self) -> NativeRuntimeIndices {
+        let mut indices = self.indices;
+        if let Some(combined) = &self.combined {
+            let [r, c, n, p, rp, vb, va, vf, vg] = combined.fork;
+            indices.frame_reserve = r;
+            indices.frame_commit = c;
+            indices.frame_next = n;
+            indices.frame_peek = p;
+            indices.resume_peek = rp;
+            indices.reference_vector_begin = vb;
+            indices.reference_vector_append = va;
+            indices.reference_vector_finish = vf;
+            indices.reference_vector_get = vg;
+            let k = combined.fork_codecs;
+            let pair = |i: usize| CodecPair {
+                encode: k[2 * i],
+                decode: k[2 * i + 1],
+            };
+            indices.codecs = NativeReferenceCodecs {
+                funcref: pair(0),
+                externref: pair(1),
+                exnref: pair(2),
+                anyref: pair(3),
+            };
+            indices.combined = None;
+        }
+        indices
+    }
+    pub fn combined(&self) -> Option<&super::combined::CombinedRuntime> {
+        self.combined.as_ref()
     }
     pub fn indices(&self) -> NativeRuntimeIndices {
         self.indices
@@ -536,9 +836,28 @@ impl NativeRuntime {
         self.fixed_prefix
     }
     pub fn emit_control(&self, helper: u32, limit: usize) -> Result<Function> {
-        ensure!(helper < 7, "unknown runtime control helper");
+        if helper >= 7 {
+            let combined = self
+                .combined
+                .as_ref()
+                .context("unknown runtime control helper")?;
+            ensure!(
+                helper < super::combined::HELPERS,
+                "unknown runtime control helper"
+            );
+            let f = combined.emit(helper, self.indices.state_global, self.indices.buf_global);
+            ensure!(
+                f.byte_len() <= limit,
+                "runtime helper exceeds output budget"
+            );
+            return Ok(f);
+        }
         let mut f = Function::new([]);
         let r = self.indices;
+        if let (Some(combined), 0 | 2 | 4) = (&self.combined, helper) {
+            f.instruction(&Instruction::I32Const(super::combined::KIND_FORK));
+            f.instruction(&Instruction::GlobalSet(combined.indices.kind_global));
+        }
         if matches!(helper, 1 | 3 | 5) {
             if let Some(cleanup) = self.cleanup {
                 f.instruction(&Instruction::Call(cleanup));

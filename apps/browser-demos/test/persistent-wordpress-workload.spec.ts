@@ -146,7 +146,7 @@ printf 'WORDPRESS_WORKLOAD_VERIFIED\n'`, "WORDPRESS_WORKLOAD_VERIFIED");
 }
 
 test("MariaDB updates, media deletion and 32 MiB guest files survive source-free reload", async ({ playwright, browserName }, testInfo) => {
-  test.skip(process.env.KANDELO_TEST_MACHINE_URLS === undefined && !tryResolveBinary("programs/wasm32/lamp.vfs.zst"),
+  test.skip(process.env.KANDELO_TEST_MACHINE_URLS === undefined && !tryResolveBinary("programs/wasm32/lamp.kandelo-disk"),
     "ABI-matched WordPress MariaDB product is required");
   test.setTimeout(600_000);
   const projectUse = testInfo.project.use as {

@@ -31,7 +31,7 @@ else
 fi
 
 # Step 3: LAMP service VFS image
-if ! "$REPO_ROOT/scripts/resolve-binary.sh" programs/lamp.vfs.zst >/dev/null 2>&1; then
+if ! "$REPO_ROOT/scripts/resolve-binary.sh" programs/lamp.kandelo-disk >/dev/null 2>&1; then
     echo "--- Building LAMP VFS image ---"
     bash "$REPO_ROOT/run.sh" build lamp-vfs
 else

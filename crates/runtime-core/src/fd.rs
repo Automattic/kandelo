@@ -2,6 +2,7 @@ extern crate alloc;
 
 use crate::io_buffer::IoBuffer;
 use wasm_posix_shared::Errno;
+use wasm_posix_shared::select::{INLINE_FD_SLOTS, MIN_FD_SLOT_CHARGE};
 
 /// Reference to an open file description (index into the OFD table).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,12 +22,14 @@ enum FdSlot {
     Open(FdEntry),
 }
 
+const _: () = assert!(2 * core::mem::size_of::<FdSlot>() >= MIN_FD_SLOT_CHARGE);
+
 /// Per-process file descriptor table.
 ///
 /// Maps integer file descriptors to open file description references.
 /// Guarantees lowest-available-fd allocation (POSIX requirement).
 pub struct FdTable {
-    inline: [FdSlot; 3],
+    inline: [FdSlot; INLINE_FD_SLOTS],
     slots: IoBuffer<FdSlot>,
     occupied_slots: usize,
     max_fds: usize,
@@ -42,7 +45,7 @@ impl FdTable {
 
     pub fn with_max(max_fds: usize) -> Self {
         FdTable {
-            inline: [FdSlot::Free; 3],
+            inline: [FdSlot::Free; INLINE_FD_SLOTS],
             slots: IoBuffer::new(),
             occupied_slots: 0,
             max_fds,
@@ -256,6 +259,17 @@ impl FdTable {
             .enumerate()
             .filter_map(|(index, slot)| match slot {
                 FdSlot::Open(entry) => Some((index as i32, entry)),
+                _ => None,
+            })
+    }
+
+    /// A monotonically advancing exec cursor needs no descriptor-sized Vec
+    /// after commit. Skip the raw slot iterator before filtering so each scan
+    /// resumes at the next slot rather than rescanning an open-descriptor list.
+    pub(crate) fn next_close_on_exec(&self, first_slot: usize) -> Option<i32> {
+        self.inline.iter().chain(self.slots.iter()).enumerate().skip(first_slot)
+            .find_map(|(index, slot)| match slot {
+                FdSlot::Open(entry) if entry.fd_flags & wasm_posix_shared::fd_flags::FD_CLOEXEC != 0 => Some(index as i32),
                 _ => None,
             })
     }

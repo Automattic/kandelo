@@ -47,7 +47,12 @@ function latestMotion(stdout: string): { x: number; y: number } | undefined {
   return last && { x: Number(last[1]), y: Number(last[2]) };
 }
 
-describe("labwc — real decorated floating sessions", () => {
+// Skipped: labwc is retired by maintainer decision M4. Its source stays,
+// but the Rust GPU switch did not relink it against the SDK's Rust GL
+// driver and the world build excludes it (packages/sets/local-supported.toml),
+// so there is no current artifact to run. On a kgpu display machine its
+// ordinary pixman session's dumb buffers are refused as well.
+describe.skip("labwc — real decorated floating sessions", () => {
   it("moves and focuses a presented client, exits cleanly and releases KMS for the next session", async () => {
     let stdout = "", stderr = "";
     const host = new NodeKernelHost({
@@ -116,6 +121,9 @@ describe("labwc — real decorated floating sessions", () => {
         // The standard modifier+drag binding moves a floating decorated
         // window without forwarding the drag button to its client.
         key(125, 1); // Super_L
+        // libinput reads the keyboard and pointer separately. Wait for the
+        // compositor to dispatch the modifier before pressing the pointer.
+        await expect.poll(output, { timeout: 30_000 }).toContain("GOT_KEY key=125 state=1");
         await button(1);
         move(170, 170);
         move(450, 330);

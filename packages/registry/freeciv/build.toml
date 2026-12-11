@@ -1,7 +1,7 @@
 script_path = "packages/registry/freeciv/build-freeciv.sh"
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "UNPUBLISHED"
-revision = 24
+revision = 32
 inputs = [
   "packages/registry/freeciv/build-freeciv.sh",
   "packages/registry/freeciv/patches",
@@ -10,4 +10,8 @@ inputs = [
   "scripts/install-local-binary.sh",
   "scripts/run-wasm-fork-instrument.sh",
   "images/vfs/scripts/create-deterministic-zip.sh",
+  # The GL import check and the registry it reads (Rust GPU slice 6,
+  # ruling H1). The driver reaches the key through the SDK sysroot.
+  "scripts/check-kgpu-gl-imports.py",
+  "abi/program-extensions.json",
 ]

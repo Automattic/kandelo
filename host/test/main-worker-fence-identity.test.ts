@@ -3,7 +3,12 @@ import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { MockWorkerHandle } from "../src/worker-adapter";
 import { createWorkerQuiescence } from "../src/worker-quiescence";
-import { classifiedSignalOrFallback, classifiedTrapExitStatus, signalExitStatus } from "../src/trap-signals";
+import {
+  classifiedSignalOrFallback,
+  classifiedTrapExitStatus,
+  observeWasmIndirectCallTrap,
+  signalExitStatus,
+} from "../src/trap-signals";
 import { signalFromExitStatus } from "../src/process-lifecycle";
 import { ProcessGenerationObservations } from "../src/process-generation-observation";
 
@@ -49,7 +54,7 @@ function listenerControl(host: Host, ptrWidth: 4 | 8) {
     intentionallyTerminated, processTeardowns:new Map(), kernelWorker:{notifyHostProcessCrashed:vi.fn()},
     async finishProcessExit(pid:number,status:number,worker:MockWorkerHandle) {finalizations(pid,status,worker);},
     handleExit(pid:number,status:number,_signal:number,worker:MockWorkerHandle) {finalizations(pid,status,worker);},
-    classifiedSignalOrFallback,classifiedTrapExitStatus,signalExitStatus,signalFromExitStatus,
+    classifiedSignalOrFallback,classifiedTrapExitStatus,observeWasmIndirectCallTrap,signalExitStatus,signalFromExitStatus,
     reportHostDiagnostic:diagnostics,formatProcessFailureContext:()=>"source control context",
     handleVmInterruptTimer:timerDispatches, dispatchForkHostImport:unexpected,SIGSEGV:11 };
   const install = new Function(...Object.keys(dependencies), code + "\nreturn installProcessWorkerListeners;")(

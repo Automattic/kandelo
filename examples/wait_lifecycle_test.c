@@ -376,6 +376,24 @@ static int expect_zero_rusage(const struct rusage *usage)
     return 0;
 }
 
+/* An exit reports the child's CPU time: valid user and system timevals,
+ * every other field zero, and the reserved tail untouched. */
+static int expect_exit_rusage(const struct rusage *usage)
+{
+    struct rusage copy = *usage;
+    if (copy.ru_utime.tv_sec < 0 || copy.ru_utime.tv_usec < 0 ||
+        copy.ru_utime.tv_usec >= 1000000 || copy.ru_stime.tv_sec < 0 ||
+        copy.ru_stime.tv_usec < 0 || copy.ru_stime.tv_usec >= 1000000) {
+        fprintf(stderr, "exit rusage time out of range: %lld.%06ld %lld.%06ld\n",
+            (long long)copy.ru_utime.tv_sec, (long)copy.ru_utime.tv_usec,
+            (long long)copy.ru_stime.tv_sec, (long)copy.ru_stime.tv_usec);
+        return -1;
+    }
+    memset(&copy.ru_utime, 0, sizeof(copy.ru_utime));
+    memset(&copy.ru_stime, 0, sizeof(copy.ru_stime));
+    return expect_zero_rusage(&copy);
+}
+
 static pid_t spawn_stopping_child(int gate[2], int exit_code)
 {
     if (pipe(gate) != 0) {
@@ -473,7 +491,7 @@ static int test_wait4_lifecycle(void)
     memset(&usage, 0xa5, sizeof(usage));
     got = wait4(pid, &status, 0, &usage);
     if (got != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 42 ||
-        expect_zero_rusage(&usage) != 0) {
+        expect_exit_rusage(&usage) != 0) {
         fprintf(stderr, "wait4 exit mismatch: got=%d status=%#x\n",
             (int)got, status);
         return -1;
@@ -973,9 +991,25 @@ static int test_getrusage_pointer_validation(void)
 
     struct rusage usage;
     memset(&usage, 0xa5, sizeof(usage));
-    if (getrusage(RUSAGE_SELF, &usage) != 0)
-        return fail("getrusage valid");
-    return expect_zero_rusage(&usage);
+    errno = 0;
+    if (getrusage(-2, &usage) != -1 || errno != EINVAL) {
+        fprintf(stderr, "getrusage did not reject an unknown who: errno=%d\n", errno);
+        return -1;
+    }
+    const unsigned char *bytes = (const unsigned char *)&usage;
+    for (size_t index = 0; index < sizeof(usage); index++) {
+        if (bytes[index] != 0xa5) {
+            fprintf(stderr, "getrusage wrote to the result on failure\n");
+            return -1;
+        }
+    }
+
+    /* Only CPU time is accounted; every other field reads zero. */
+    if (getrusage(RUSAGE_SELF, &usage) != 0) {
+        fprintf(stderr, "getrusage(RUSAGE_SELF) failed: errno=%d\n", errno);
+        return -1;
+    }
+    return expect_exit_rusage(&usage);
 }
 
 struct delayed_stop_ctx {
@@ -1744,7 +1778,7 @@ static int test_memory64_wait_layouts(void)
     memset(&usage, 0xa5, sizeof(usage));
     pid_t got = wait4(pid, &status, 0, &usage);
     if (got != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 7 ||
-        expect_zero_rusage(&usage) != 0) {
+        expect_exit_rusage(&usage) != 0) {
         fprintf(stderr, "memory64 wait4 exit mismatch: got=%d status=%#x\n",
             (int)got, status);
         return -1;

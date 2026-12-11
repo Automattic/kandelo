@@ -1,45 +1,34 @@
 script_path = "packages/registry/perl-vfs/build-perl-vfs.sh"
 inputs = [
-  "images/vfs/scripts/filesystem-layout.ts",
-
   "packages/registry/perl-vfs/build-perl-vfs.sh",
-  "packages/registry/perl/package.toml",
   "images/vfs/scripts/build-perl-vfs-image.sh",
-  "images/vfs/scripts/build-perl-vfs-image.ts",
+  "packages/registry/perl/package.toml",
   "images/vfs/scripts/source-extract-helper.ts",
-  "images/vfs/scripts/vfs-image-helpers.ts",
+  "images/vfs/manifests/perl.kandelo-manifest",
+  "scripts/check-image-layout.ts",
   "scripts/install-local-binary.sh",
   "scripts/wasm-artifact-guards.sh",
-  "host/src/constants.ts",
-  "host/src/file-offset.ts",
-  "host/src/generated/abi.ts",
-  "host/src/pathconf.ts",
-  "host/src/statfs.ts",
-  "host/src/types.ts",
-  "host/src/vfs/deferred-tree-limits.ts",
-  "host/src/vfs/image-helpers.ts",
-  "host/src/vfs/tar.ts",
-  "host/src/vfs/types.ts",
-  "host/src/vfs/zip.ts",
-  "host/src/networking/byte-range-fetch.ts",
-  "host/src/vfs/lazy-archive-paths.ts",
-  "host/src/vfs/vfs-errors.ts",
-  "host/src/vfs/vfs-image-transport.ts",
+  "cargo:xtask",
+  "web-libs/kandelo-session/src/package-sessions.ts",
+  "web-libs/kandelo-session/src/session-dependencies.ts",
+  "web-libs/kandelo-session/src/game-levels.ts",
+  "images/vfs/scripts/filesystem-layout.ts",
   "images/vfs/lib/kandelo-image-fs.ts",
-  # The image writer these builders drive (images/vfs/lib/kandelo-image-fs.ts
-  # loads local-binaries/kandelo_image_module32.wasm): its cargo closure and
-  # recipe, so a writer change invalidates the images it wrote.
-  "cargo:kandelo-image-module",
-  "cargo:runtime-core",
-  "crates/kandelo-image-module/build-wasm.sh",
-  "host/src/vfs/image-integrity.ts",
-  "host/src/vfs/image-manifest-memory.ts",
-  "host/src/vfs/overlay-seal-codec.ts",
-  "host/src/vfs/storage-memory-budget.ts",
   "images/vfs/lib/positioned-image-targets.ts",
-  "host/src/generated/program-extensions.ts",
+  "host/src/constants.ts",
+  "host/src/generated/abi.ts",
+  "host/src/vfs",
+  "host/src/file-offset.ts",
   "host/src/program-extensions.ts",
+  "host/src/generated/program-extensions.ts",
+  "host/src/wasm-module-reflection.ts",
+  "web-libs/kandelo-session/src/demo-config.ts",
+  "web-libs/kandelo-session/src/demo-config-vfs.ts",
+  "cargo:kandelo-image-module",
+  "crates/kandelo-image-module/build-wasm.sh",
+  "package.json",
+  "package-lock.json",
 ]
-repo_url    = "https://github.com/brandonpayton/kandelo.git"
-commit      = "8c53383229fab78f97b098c3207a655159c03041"
-revision    = 5
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 5

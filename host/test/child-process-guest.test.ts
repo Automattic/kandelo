@@ -180,7 +180,7 @@ describe("spidermonkey-node child_process (real async spawn)", () => {
   const nodeWasm =
     (envNode && existsSync(envNode))
       ? envNode
-      : (safeResolve("programs/spidermonkey-node.wasm") ??
+      : (safeResolve("programs/spidermonkey-node/spidermonkey-node.wasm") ??
         (() => {
           const pkg = join(__dirname, "../../packages/registry/spidermonkey/bin/node.wasm");
           return existsSync(pkg) ? pkg : null;

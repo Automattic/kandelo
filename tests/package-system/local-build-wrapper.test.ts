@@ -206,6 +206,7 @@ function successfulSummary(): string {
 function expectedCargoArgs(...selection: string[]): string[] {
   return [
     "run",
+    "--release",
     "-p",
     "xtask",
     "--target",
@@ -360,6 +361,44 @@ exit 92
     expect(result.stdout).toBe(`${successfulResult}\n`);
   });
 
+  it("passes optional shell packages to the engine step", () => {
+    const fixture = makeFixture();
+    const result = spawnSync(
+      "/bin/bash",
+      [
+        join(repoRoot, "run.sh"), "local-build", "--with-package-group", "compilers-extra",
+        "--with-package=zig-browser-bundle", "--all",
+      ],
+      {
+        cwd: repoRoot,
+        encoding: "utf8",
+        env: { ...fixture.env, KANDELO_DEV_SHELL_TOOL_PATH: fixture.env.PATH },
+      },
+    );
+
+    expect(result.status, result.stderr || result.stdout).toBe(0);
+    expect(
+      readFileSync(fixture.cargoRecord, "utf8").trim().split("\n"),
+    ).toEqual(expectedCargoArgs(
+      "--all-packages",
+      "--with-package-group", "compilers-extra",
+      "--with-package", "zig-browser-bundle",
+    ));
+  });
+
+  it("refuses an optional package flag without a value", () => {
+    const fixture = makeFixture();
+    const result = spawnSync(
+      "/bin/bash",
+      [join(repoRoot, "run.sh"), "local-build", "--with-package"],
+      { cwd: repoRoot, encoding: "utf8", env: fixture.env },
+    );
+
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("--with-package requires a value");
+    expect(() => readFileSync(fixture.cargoRecord, "utf8")).toThrow();
+  });
+
   it("summarizes failed and blocked nodes without hiding failure", () => {
     const fixture = makeFixture(failedResult, 1);
     const result = spawnSync(
@@ -427,6 +466,25 @@ describe("run.sh browser", () => {
       ].join("\n"),
     );
     expect(readFileSync(fixture.nixRecord, "utf8")).toBe("call\ncall\n");
+  });
+
+  it("builds optional shell packages and gives Vite the other arguments", () => {
+    const fixture = makeFixture();
+    const result = spawnSync(
+      "/bin/bash",
+      [join(repoRoot, "run.sh"), "browser", "--with-package-group", "compilers-extra", "--port", "5199"],
+      {
+        cwd: repoRoot,
+        encoding: "utf8",
+        env: { ...fixture.env, KANDELO_DEV_SHELL_TOOL_PATH: fixture.env.PATH },
+      },
+    );
+
+    expect(result.status, result.stderr || result.stdout).toBe(0);
+    expect(
+      readFileSync(fixture.cargoRecord, "utf8").trim().split("\n"),
+    ).toEqual(expectedCargoArgs("--with-package-group", "compilers-extra"));
+    expect(readFileSync(fixture.npxRecord, "utf8")).toContain("arg=vite\narg=--port\narg=5199\nend\n");
   });
 
   it("rejects the retired PR-staging browser selection before remote access", () => {

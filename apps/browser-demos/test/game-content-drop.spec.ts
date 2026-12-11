@@ -18,7 +18,7 @@ async function boot(page: Page) {
   await expect(terminal(page)).toContainText(/maker@[^:\s]+:[^\r\n]*\$ ?/, { timeout: 180_000 });
 }
 
-async function drop(page: Page, name: string, bytes: Uint8Array) {
+async function drop(page: Page, name: string, bytes: Uint8Array, target = ".kshell-surface, .kframebuffer-surface") {
   const transfer = await page.evaluateHandle(({ name, base64 }) => {
     const binary = atob(base64);
     const bytes = Uint8Array.from(binary, c => c.charCodeAt(0));
@@ -26,7 +26,7 @@ async function drop(page: Page, name: string, bytes: Uint8Array) {
     transfer.items.add(new File([bytes], name, { type: "application/octet-stream" }));
     return transfer;
   }, { name, base64: Buffer.from(bytes).toString("base64") });
-  const surface = page.locator(".kshell-surface, .kframebuffer-surface").first();
+  const surface = page.locator(target).first();
   await surface.dispatchEvent("dragover", { dataTransfer: transfer });
   await surface.dispatchEvent("drop", { dataTransfer: transfer });
   await transfer.dispose();
@@ -102,7 +102,11 @@ test("unknown ZIPs stay ordinary downloads and unsafe members are refused @slow"
   await expect(page.locator("canvas.kframebuffer-canvas")).not.toBeVisible();
 });
 
-test("ScummVM identifies a ZIP using its own detection database @slow", async ({ page, request }) => {
+// ScummVM links the kgpu driver, which serves only memory-group processes
+// (Rust GPU slice 7 Task 9). Every computer is a kgpu display machine (the
+// Rust GPU switch), so a SCUMM game dropped on the shell computer asks for
+// a KMS terminal, which starts it grouped, and the game presents frames.
+test("a SCUMM game dropped on the shell computer starts grouped and presents @slow", async ({ page, request }) => {
   test.setTimeout(600_000);
   const response = await request.get("https://downloads.scummvm.org/frs/extras/Mystery%20House/MYSTHOUS.zip");
   expect(response.ok()).toBe(true);
@@ -112,9 +116,40 @@ test("ScummVM identifies a ZIP using its own detection database @slow", async ({
   await boot(page);
   await drop(page, "mystery.zip", archive);
   await expect.poll(() => batchStatus(page), { timeout: 240_000 }).toMatch(/^opened a terminal: scummvm /);
-  await expect(page.locator(".kmodeset-surface canvas").first()).toBeVisible({ timeout: 120_000 });
+  // The game, a DRM master, presents frames.
+  const surface = page.locator(".kmodeset-surface").first();
   await expect.poll(async () => {
-    const badge = await page.locator(".kdemo-surface-badge").first().innerText();
-    return Number(/(\d+) flips/i.exec(badge)?.[1] ?? 0);
-  }, { timeout: 120_000 }).toBeGreaterThan(1);
+    const owner = await surface.getAttribute("data-kms-owner-pid");
+    return owner !== null && owner !== "0";
+  }, { timeout: 180_000 }).toBe(true);
+  await expect.poll(() => surface.getAttribute("data-kms-present-count").then(Number),
+    { timeout: 180_000 }).toBeGreaterThan(20);
+  await expect(page.locator(".xterm-rows").filter({ hasText: "Exec format error" })).toHaveCount(0);
+});
+
+test("a game ZIP dropped on the ScummVM computer runs grouped on its kgpu display @slow", async ({ page, request }) => {
+  // The importer asks for a KMS terminal, which starts ScummVM grouped,
+  // replacing the computer's own launcher; the engine plugin loads through
+  // its grouped variant (slice 7 Task 9).
+  test.setTimeout(600_000);
+  const response = await request.get("https://downloads.scummvm.org/frs/extras/Mystery%20House/MYSTHOUS.zip");
+  expect(response.ok()).toBe(true);
+  const archive = await response.body();
+  expect(createHash("sha256").update(archive).digest("hex")).toBe("ada412228a149394489b28c6c7f9ebab0722b52e04732fd0aa22949673cfa3a0");
+  await gotoMachineOrSkip(page, "scummvm");
+  const surface = page.locator(".kmodeset-surface").first();
+  await expect.poll(() => surface.getAttribute("data-kms-present-count").then(Number),
+    { timeout: 240_000 }).toBeGreaterThan(0);
+  const launcher = await surface.getAttribute("data-kms-owner-pid");
+  await drop(page, "mystery.zip", archive, ".kmodeset-surface");
+  await expect.poll(() => batchStatus(page), { timeout: 240_000 }).toMatch(/^opened a terminal: scummvm /);
+  // The game, a new DRM master, presents frames.
+  await expect.poll(async () => {
+    const owner = await page.locator(".kmodeset-surface").first().getAttribute("data-kms-owner-pid");
+    return owner !== null && owner !== "0" && owner !== launcher;
+  }, { timeout: 180_000 }).toBe(true);
+  const started = Number(await page.locator(".kmodeset-surface").first().getAttribute("data-kms-present-count"));
+  await expect.poll(() => page.locator(".kmodeset-surface").first().getAttribute("data-kms-present-count").then(Number),
+    { timeout: 180_000 }).toBeGreaterThan(started + 20);
+  await expect(page.locator(".xterm-rows").filter({ hasText: "Exec format error" })).toHaveCount(0);
 });

@@ -1,0 +1,83 @@
+# @include mariadb-writable.kandelo-manifest#writable
+
+# @section binaries
+/etc/my.cnf f 0644 src=images/vfs/manifests/products/lamp/files/etc/my.cnf
+/usr/sbin d 0755
+/usr/sbin/nginx f 0755 artifact=nginx package=nginx
+/usr/sbin/php-fpm f 0755 artifact=php-fpm package=php
+/usr/sbin/msmtpd f 0755 artifact=msmtpd package=msmtpd
+
+# @section mariadb
+/usr/sbin/mariadbd f 0755 artifact=mariadbd package=mariadb
+/etc/mariadb d 0755
+/etc/mariadb/bootstrap.sql f 0644 artifact=bootstrap-sql package=lamp
+
+# @section config
+/etc/nginx d 0755
+/srv/www/html d 0755
+/var/log/nginx d 0755
+/tmp/nginx_client_temp d 0755
+/tmp/nginx_fastcgi_temp d 0755
+/tmp/nginx_proxy_temp d 0755
+/etc/nginx/nginx.conf f 0644 src=images/vfs/manifests/products/lamp/files/etc/nginx/nginx.conf
+/etc/php-fpm.d d 0755
+/var/log d 0755
+/etc/php-fpm.conf f 0644 src=images/vfs/manifests/products/lamp/files/etc/php-fpm.conf
+/usr/lib/php/extensions d 0755
+/etc/php.ini f 0644 src=images/vfs/manifests/products/lamp/files/etc/php.ini
+/etc/php-opcache-blacklist.txt f 0644 src=images/vfs/manifests/products/lamp/files/etc/php-opcache-blacklist.txt
+/srv/www/fpm-router.php f 0644 src=images/vfs/manifests/products/lamp/files/srv/www/fpm-router.php
+
+# @include smtp-capture.kandelo-manifest#files
+
+# @include wordpress-source.kandelo-manifest#first-boot
+
+# @section bootstrap
+/etc/mariadb/bootstrap.sh f 0644 src=images/vfs/manifests/products/lamp/files/etc/mariadb/bootstrap.sh
+
+# @section app-config
+/etc/wp-config-template.php f 0644 artifact=wp-template package=lamp
+/etc/wp-config-init.sh f 0644 artifact=wp-init package=lamp
+/srv/www/html d 0755
+/srv/www/html/wp-config.php f 0644 artifact=wp-config package=lamp
+/srv/www/html/kandelo-mysql-bench.php f 0644 artifact=mysql-benchmark package=lamp
+/srv/www/html/wp-content/mu-plugins d 0755
+/srv/www/html/wp-content/mu-plugins/wasm-optimizations.php f 0644 artifact=smtp-plugin package=lamp
+/srv/www/html/wp-content/mu-plugins/kandelo-admin-email.php f 0644 artifact=admin-email-plugin package=lamp
+
+# @include wordpress-source.kandelo-manifest#core
+
+# @section uploads
+/srv/www/html/wp-content/uploads d 0775 65534 65534
+
+# @section readiness
+/usr/libexec/kandelo d 0755
+/usr/libexec/kandelo/mariadb-ready f 0755 src=images/vfs/manifests/products/lamp/files/usr/libexec/kandelo/mariadb-ready
+
+# @include dinit.kandelo-manifest#binaries
+
+# @include dinit.kandelo-manifest#accounts
+
+# @include dinit.kandelo-manifest#runtime
+
+# @section services
+/etc/dinit.d/boot f 0644 src=images/vfs/manifests/products/lamp/files/etc/dinit.d/boot
+/etc/dinit.d/mariadb f 0644 src=images/vfs/manifests/products/lamp/files/etc/dinit.d/mariadb
+/etc/dinit.d/wp-config-init f 0644 src=images/vfs/manifests/products/lamp/files/etc/dinit.d/wp-config-init
+/etc/dinit.d/smtp-capture f 0644 src=images/vfs/manifests/products/lamp/files/etc/dinit.d/smtp-capture
+/etc/dinit.d/wordpress-secrets f 0644 src=images/vfs/manifests/products/lamp/files/etc/dinit.d/wordpress-secrets
+/etc/dinit.d/mariadb-ready f 0644 src=images/vfs/manifests/products/lamp/files/etc/dinit.d/mariadb-ready
+/etc/dinit.d/php-fpm f 0644 src=images/vfs/manifests/products/lamp/files/etc/dinit.d/php-fpm
+/etc/dinit.d/nginx f 0644 src=images/vfs/manifests/products/lamp/files/etc/dinit.d/nginx
+
+# @section built-state
+/var/lib/mysql d 0775 101 101 artifact=mysql-data tree_modes=preserve package=lamp
+/var/cache/opcache d 0755 65534 65534 artifact=opcache tree_modes=preserve package=lamp
+
+# @section demo
+/etc/kandelo d 0755
+/etc/kandelo/demo.json f 0644 replaces=/etc/kandelo/demo.json src=packages/registry/wordpress/lamp-demo.json
+
+# @section sessions
+/usr/share/kandelo/sessions d 0755
+/usr/share/kandelo/sessions/lamp.json f 0644 src=packages/registry/lamp/sessions.json package=lamp

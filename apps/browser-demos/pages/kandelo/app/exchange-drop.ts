@@ -10,6 +10,7 @@
 import * as React from "react";
 import type { ExchangeOfferItem } from "../../../../../web-libs/kandelo-session/src/exchange-session";
 import { useExchangeConsumer, useKernelHost } from "../kernel-host/react";
+import { countUsage, offerFiles } from "./usage-events";
 
 /** The kernel's batch limits (crates/runtime-core/src/exchange/batches.rs). */
 const MAX_ENTRIES = 1024;
@@ -122,8 +123,11 @@ export function useExchangeDrop(enabled = true): {
         if (refused) return;
         const exchange = host.getExchange();
         collectDroppedItems(event.dataTransfer).then(
-          (items) => { if (items.length > 0) void exchange.offer(items, "drop"); },
-          (error) => exchange.reportUnreadable(error instanceof Error ? error.message : String(error)),
+          (items) => { if (items.length > 0) offerFiles(exchange, items, "drop"); },
+          (error) => {
+            countUsage("files.unreadable");
+            exchange.reportUnreadable(error instanceof Error ? error.message : String(error));
+          },
         );
       },
     };

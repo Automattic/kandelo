@@ -1,0 +1,51 @@
+# Purpose: engine/sound.lua's Sound() takes an optional source type,
+# and main.lua loads the six music tracks as 'stream' sources. Sound
+# effects stay 'static'.
+#
+# Reason: every Sound() was a 'static' source, so starting the game
+# decoded all six Ogg Vorbis tracks (1911 s of audio, 46 MB of Ogg)
+# into memory before the first frame, about 320 MiB of PCM at 44.1 kHz
+# stereo 16-bit. Where the decoder runs slower than native this was
+# most of the start: 16 s of a 19.6 s start in Chromium, 18 s of 23 s
+# in Firefox (memory-group LÖVE, December 2026).
+#
+# Justification: 'stream' is LÖVE's documented type for long music; it
+# decodes while the track plays, using a few buffers. This is upstream
+# behaviour that shortens start and memory on any machine, and it names
+# or detects no platform. ripple clones sources per instance, which
+# LÖVE supports for stream sources. Covered by the SNKRX browser spec's
+# first-frame ceiling.
+#
+# Exit: drop when upstream streams its music.
+diff --git a/engine/sound.lua b/engine/sound.lua
+--- a/engine/sound.lua
++++ b/engine/sound.lua
+@@ -1,4 +1,5 @@
+ -- TODO: actually implement this later, for now ripple works fine with just name swaps on top of it for naming consistency.
+-Sound = function(asset_name, options) return ripple.newSound(love.audio.newSource('assets/sounds/' .. asset_name, 'static'), options) end
++-- source_type is love.audio.newSource's type: 'static' (the default) decodes the whole file at load; 'stream' decodes while it plays.
++Sound = function(asset_name, options, source_type) return ripple.newSound(love.audio.newSource('assets/sounds/' .. asset_name, source_type or 'static'), options) end
+ SoundTag = ripple.newTag
+ Effect = love.audio.setEffect
+diff --git a/main.lua b/main.lua
+--- a/main.lua
++++ b/main.lua
+@@ -118,12 +118,12 @@ function init()
+   rogue_crit1 = Sound('Dagger Stab (Flesh) 4.ogg', s)
+   rogue_crit2 = Sound('Sword hits another sword 6.ogg', s)
+ 
+-  song1 = Sound('Kubbi - Ember - 01 Pathfinder.ogg', {tags = {music}})
+-  song2 = Sound('Kubbi - Ember - 02 Ember.ogg', {tags = {music}})
+-  song3 = Sound('Kubbi - Ember - 03 Firelight.ogg', {tags = {music}})
+-  song4 = Sound('Kubbi - Ember - 04 Cascade.ogg', {tags = {music}})
+-  song5 = Sound('Kubbi - Ember - 05 Compass.ogg', {tags = {music}})
+-  death_song = Sound('Kubbi - Ember - 09 Formed by Glaciers.ogg', {tags = {music}})
++  song1 = Sound('Kubbi - Ember - 01 Pathfinder.ogg', {tags = {music}}, 'stream')
++  song2 = Sound('Kubbi - Ember - 02 Ember.ogg', {tags = {music}}, 'stream')
++  song3 = Sound('Kubbi - Ember - 03 Firelight.ogg', {tags = {music}}, 'stream')
++  song4 = Sound('Kubbi - Ember - 04 Cascade.ogg', {tags = {music}}, 'stream')
++  song5 = Sound('Kubbi - Ember - 05 Compass.ogg', {tags = {music}}, 'stream')
++  death_song = Sound('Kubbi - Ember - 09 Formed by Glaciers.ogg', {tags = {music}}, 'stream')
+ 
+   lock_image = Image('lock')
+   speed_booster_elite = Image('speed_booster_elite')

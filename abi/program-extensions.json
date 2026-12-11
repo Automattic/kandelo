@@ -63,6 +63,505 @@
       "results": [
         "i32"
       ]
+    },
+    {
+      "errors": {
+        "ACCESS_DENIED": -13,
+        "ARGUMENT_LIST_TOO_LONG": -7,
+        "BAD_DESCRIPTOR": -9,
+        "INTERRUPTED": -4,
+        "INVALID_ADDRESS": -14,
+        "INVALID_ARGUMENT": -22,
+        "IO_ERROR": -5,
+        "NOT_FOUND": -2,
+        "NOT_SUPPORTED": -95,
+        "NO_DEVICE": -19,
+        "NO_MEMORY": -12,
+        "NO_SPACE": -28,
+        "OVERFLOW": -75,
+        "PERMISSION_DENIED": -1,
+        "TIMED_OUT": -62,
+        "TOO_MANY_FILES": -24,
+        "TRY_AGAIN": -11
+      },
+      "kind": "function",
+      "linkAllowance": true,
+      "module": "kandelo.kgpu.v2",
+      "name": "__kandelo_kgpu_v2",
+      "params": [
+        "pointer",
+        "i32",
+        "i32"
+      ],
+      "results": [
+        "i32"
+      ],
+      "wire": {
+        "ACCESS_BO": 4,
+        "ACCESS_READ": 1,
+        "ACCESS_WRITE": 2,
+        "KgpuBufferV2.access": 12,
+        "KgpuBufferV2.access.signed": 0,
+        "KgpuBufferV2.addr": 0,
+        "KgpuBufferV2.addr.signed": 0,
+        "KgpuBufferV2.bytes": 24,
+        "KgpuBufferV2.fd": 16,
+        "KgpuBufferV2.fd.signed": 1,
+        "KgpuBufferV2.handle": 20,
+        "KgpuBufferV2.handle.signed": 0,
+        "KgpuBufferV2.len": 8,
+        "KgpuBufferV2.len.signed": 0,
+        "KgpuContextCreate.bytes": 8,
+        "KgpuContextCreate.context": 4,
+        "KgpuContextCreate.context.signed": 0,
+        "KgpuContextCreate.flags": 0,
+        "KgpuContextCreate.flags.signed": 0,
+        "KgpuContextDestroy.bytes": 8,
+        "KgpuContextDestroy.context": 0,
+        "KgpuContextDestroy.context.signed": 0,
+        "KgpuContextDestroy.pad": 4,
+        "KgpuContextDestroy.pad.signed": 0,
+        "KgpuContextStatus.bytes": 16,
+        "KgpuContextStatus.context": 0,
+        "KgpuContextStatus.context.signed": 0,
+        "KgpuContextStatus.flags": 4,
+        "KgpuContextStatus.flags.signed": 0,
+        "KgpuContextStatus.reset": 12,
+        "KgpuContextStatus.reset.signed": 0,
+        "KgpuContextStatus.status": 8,
+        "KgpuContextStatus.status.signed": 1,
+        "KgpuFenceExport.bytes": 24,
+        "KgpuFenceExport.context": 0,
+        "KgpuFenceExport.context.signed": 0,
+        "KgpuFenceExport.fd": 16,
+        "KgpuFenceExport.fd.signed": 1,
+        "KgpuFenceExport.flags": 4,
+        "KgpuFenceExport.flags.signed": 0,
+        "KgpuFenceExport.pad": 20,
+        "KgpuFenceExport.pad.signed": 0,
+        "KgpuFenceExport.seqno": 8,
+        "KgpuFenceExport.seqno.signed": 0,
+        "KgpuSubmit.buffer_count": 20,
+        "KgpuSubmit.buffer_count.signed": 0,
+        "KgpuSubmit.buffers_addr": 24,
+        "KgpuSubmit.buffers_addr.signed": 0,
+        "KgpuSubmit.bytes": 40,
+        "KgpuSubmit.context": 0,
+        "KgpuSubmit.context.signed": 0,
+        "KgpuSubmit.flags": 4,
+        "KgpuSubmit.flags.signed": 0,
+        "KgpuSubmit.seqno": 32,
+        "KgpuSubmit.seqno.signed": 0,
+        "KgpuSubmit.stream_addr": 8,
+        "KgpuSubmit.stream_addr.signed": 0,
+        "KgpuSubmit.stream_len": 16,
+        "KgpuSubmit.stream_len.signed": 0,
+        "KgpuWait.bytes": 24,
+        "KgpuWait.context": 0,
+        "KgpuWait.context.signed": 0,
+        "KgpuWait.flags": 4,
+        "KgpuWait.flags.signed": 0,
+        "KgpuWait.seqno": 8,
+        "KgpuWait.seqno.signed": 0,
+        "KgpuWait.timeout_ns": 16,
+        "KgpuWait.timeout_ns.signed": 1,
+        "MAX_BUFFERS": 64,
+        "MAX_STREAM": 1048576,
+        "OP_CONTEXT_CREATE": 1,
+        "OP_CONTEXT_CREATE.argBytes": 8,
+        "OP_CONTEXT_DESTROY": 2,
+        "OP_CONTEXT_DESTROY.argBytes": 8,
+        "OP_CONTEXT_STATUS": 5,
+        "OP_CONTEXT_STATUS.argBytes": 16,
+        "OP_FENCE_EXPORT": 6,
+        "OP_FENCE_EXPORT.argBytes": 24,
+        "OP_SUBMIT": 3,
+        "OP_SUBMIT.argBytes": 40,
+        "OP_WAIT": 4,
+        "OP_WAIT.argBytes": 24,
+        "RESET_GUILTY": 1,
+        "RESET_INNOCENT": 2,
+        "RESET_NONE": 0,
+        "RESET_UNKNOWN": 3,
+        "SUBMIT_NONBLOCK": 1
+      }
+    },
+    {
+      "kind": "function",
+      "module": "kandelo.loader.v1",
+      "name": "__kandelo_map_module_v1",
+      "params": [
+        "pointer",
+        "i32",
+        "i32"
+      ],
+      "results": [
+        "i32"
+      ],
+      "wire": {
+        "ADVANCE": 3,
+        "BIND_DATA": 3,
+        "BIND_DIRECT": 1,
+        "BIND_FUNCTION_POINTER": 2,
+        "BIND_WEAK": 128,
+        "INSPECT": 1,
+        "MAP": 2,
+        "MAX_IMPORTS": 8192,
+        "REASON": 5,
+        "RETIRE": 4,
+        "TLS_BASE": 6
+      }
+    },
+    {
+      "kind": "function",
+      "module": "kandelo.stat-cache.v1",
+      "name": "__kandelo_stat_cache_v1",
+      "params": [
+        "pointer",
+        "i32",
+        "i32"
+      ],
+      "results": [
+        "i32"
+      ],
+      "wire": {
+        "FLAGS_MAX": 16777215,
+        "SYSCALL_BITS": 8,
+        "SYSCALL_MASK": 255
+      }
+    },
+    {
+      "errors": {
+        "BUFFER_TOO_SMALL": -105,
+        "INVALID_ADDRESS": -14,
+        "INVALID_ARGUMENT": -22
+      },
+      "kind": "function",
+      "module": "kandelo.psync.v1",
+      "name": "__kandelo_psync_v1",
+      "operations": {
+        "BARRIER_DESTROY": 65,
+        "BARRIER_INIT": 64,
+        "BARRIER_WAIT": 66,
+        "COND_BROADCAST": 36,
+        "COND_DESTROY": 33,
+        "COND_INIT": 32,
+        "COND_SEQUENCE": 37,
+        "COND_SIGNAL": 35,
+        "COND_WAIT": 34,
+        "COND_WAIT_PRIVATE": 38,
+        "MUTEX_CONSISTENT": 21,
+        "MUTEX_DESTROY": 17,
+        "MUTEX_INIT": 16,
+        "MUTEX_LOCK": 18,
+        "MUTEX_TRYLOCK": 19,
+        "MUTEX_UNLOCK": 20,
+        "RWLOCK_DESTROY": 49,
+        "RWLOCK_INIT": 48,
+        "RWLOCK_RDLOCK": 50,
+        "RWLOCK_TRYRDLOCK": 51,
+        "RWLOCK_TRYWRLOCK": 53,
+        "RWLOCK_UNLOCK": 54,
+        "RWLOCK_WRLOCK": 52,
+        "SEM_DESTROY": 2,
+        "SEM_GETVALUE": 7,
+        "SEM_INIT": 1,
+        "SEM_POST": 6,
+        "SEM_TIMEDWAIT": 5,
+        "SEM_TRYWAIT": 4,
+        "SEM_WAIT": 3,
+        "SPIN_DESTROY": 81,
+        "SPIN_INIT": 80,
+        "SPIN_LOCK": 82,
+        "SPIN_TRYLOCK": 83,
+        "SPIN_UNLOCK": 84
+      },
+      "params": [
+        "pointer",
+        "i32",
+        "i32"
+      ],
+      "pthread_fields": {
+        "BARRIER_SERIAL": 1,
+        "COND_SEQUENCE_BYTES": 8,
+        "COND_USE_ATTRIBUTE_CLOCK": 4294967295,
+        "COND_WAIT_BYTES": 24,
+        "COND_WAIT_DEADLINE_OFFSET": 16,
+        "COND_WAIT_MUTEX_ATTR_OFFSET": 8,
+        "COND_WAIT_MUTEX_OFFSET": 0,
+        "COND_WAIT_PRIVATE_BYTES": 16,
+        "COND_WAIT_PRIVATE_DEADLINE_OFFSET": 8,
+        "COND_WAIT_PRIVATE_SEQUENCE_OFFSET": 0,
+        "ERRNO_ENOTRECOVERABLE": 131,
+        "ERRNO_EOWNERDEAD": 130,
+        "MUTEX_ATTR_ROBUST": 4,
+        "MUTEX_TYPE_ERRORCHECK": 2,
+        "MUTEX_TYPE_NORMAL": 0,
+        "MUTEX_TYPE_RECURSIVE": 1
+      },
+      "pthread_operation_errors": {
+        "BARRIER_DESTROY": [
+          "EBUSY"
+        ],
+        "BARRIER_INIT": [
+          "EBUSY"
+        ],
+        "BARRIER_WAIT": [],
+        "COND_BROADCAST": [],
+        "COND_DESTROY": [
+          "EBUSY"
+        ],
+        "COND_INIT": [
+          "EBUSY"
+        ],
+        "COND_SEQUENCE": [],
+        "COND_SIGNAL": [],
+        "COND_WAIT": [
+          "EPERM",
+          "ETIMEDOUT",
+          "EOWNERDEAD",
+          "ENOTRECOVERABLE"
+        ],
+        "COND_WAIT_PRIVATE": [
+          "EINTR",
+          "ETIMEDOUT"
+        ],
+        "MUTEX_CONSISTENT": [
+          "EPERM"
+        ],
+        "MUTEX_DESTROY": [
+          "EBUSY"
+        ],
+        "MUTEX_INIT": [
+          "EBUSY"
+        ],
+        "MUTEX_LOCK": [
+          "EDEADLK",
+          "EAGAIN",
+          "ETIMEDOUT",
+          "EOWNERDEAD",
+          "ENOTRECOVERABLE"
+        ],
+        "MUTEX_TRYLOCK": [
+          "EBUSY",
+          "EAGAIN",
+          "EOWNERDEAD",
+          "ENOTRECOVERABLE"
+        ],
+        "MUTEX_UNLOCK": [
+          "EPERM"
+        ],
+        "RWLOCK_DESTROY": [
+          "EBUSY"
+        ],
+        "RWLOCK_INIT": [
+          "EBUSY"
+        ],
+        "RWLOCK_RDLOCK": [
+          "EAGAIN",
+          "ETIMEDOUT"
+        ],
+        "RWLOCK_TRYRDLOCK": [
+          "EBUSY",
+          "EAGAIN"
+        ],
+        "RWLOCK_TRYWRLOCK": [
+          "EBUSY"
+        ],
+        "RWLOCK_UNLOCK": [
+          "EPERM"
+        ],
+        "RWLOCK_WRLOCK": [
+          "ETIMEDOUT"
+        ],
+        "SPIN_DESTROY": [
+          "EBUSY"
+        ],
+        "SPIN_INIT": [
+          "EBUSY"
+        ],
+        "SPIN_LOCK": [],
+        "SPIN_TRYLOCK": [
+          "EBUSY"
+        ],
+        "SPIN_UNLOCK": [
+          "EPERM"
+        ]
+      },
+      "pthread_request_args": [
+        "opcode:u32",
+        "object:pointer",
+        "attributes:u32",
+        "clock_id:u32",
+        "payload:pointer",
+        "reserved:zero"
+      ],
+      "request_common_errors": [
+        "EINVAL",
+        "EFAULT",
+        "ENOMEM",
+        "ENOSYS"
+      ],
+      "results": [
+        "i32"
+      ],
+      "semaphore_operation_errors": {
+        "SEM_DESTROY": [
+          "EBUSY"
+        ],
+        "SEM_GETVALUE": [],
+        "SEM_INIT": [
+          "EBUSY"
+        ],
+        "SEM_POST": [
+          "EOVERFLOW"
+        ],
+        "SEM_TIMEDWAIT": [
+          "EINTR",
+          "ETIMEDOUT"
+        ],
+        "SEM_TRYWAIT": [
+          "EAGAIN"
+        ],
+        "SEM_WAIT": [
+          "EINTR"
+        ]
+      },
+      "semaphore_request_args": [
+        "opcode:u32",
+        "object:pointer",
+        "initial_value:u32",
+        "clock_id:i32",
+        "absolute_deadline:timespec_pointer",
+        "reserved:zero"
+      ],
+      "wire": {
+        "MAGIC": 1314476875,
+        "MAGIC_OFFSET": 0,
+        "PACKET_BYTES": 12,
+        "REQUEST_OFFSET": 8,
+        "VERSION": 1,
+        "VERSION_OFFSET": 4
+      }
+    },
+    {
+      "kind": "function",
+      "module": "kandelo.stack-fault.v1",
+      "name": "__kandelo_stack_fault_v1",
+      "params": [
+        "pointer",
+        "i32",
+        "i32"
+      ],
+      "results": [
+        "i32"
+      ]
+    },
+    {
+      "kind": "function",
+      "module": "kandelo.memory-group-growth.v1",
+      "name": "__kandelo_memory_group_grow_v1",
+      "params": [
+        "i32"
+      ],
+      "results": [
+        "i32"
+      ],
+      "status": "required by the opt-in grouped SDK; old virtual pages or -1",
+      "version": 1
+    },
+    {
+      "kind": "function",
+      "module": "kandelo.fork-tables.v1",
+      "name": "__kandelo_fork_resume_peek_v1",
+      "params": [
+        "i32"
+      ],
+      "required_exports": [
+        {
+          "element": "funcref",
+          "kind": "table",
+          "maximum": null,
+          "name": "__kandelo_fork_resume_table_v1",
+          "table64": false
+        }
+      ],
+      "results": [
+        "i32"
+      ]
+    },
+    {
+      "kind": "function",
+      "module": "kandelo.fork-tables.v1",
+      "name": "__kandelo_fork_gc_transit_get_v1",
+      "params": [
+        "i32"
+      ],
+      "required_exports": [],
+      "results": [
+        "anyref"
+      ]
+    },
+    {
+      "kind": "function",
+      "module": "kandelo.fork-tables.v1",
+      "name": "__kandelo_fork_gc_transit_set_v1",
+      "params": [
+        "i32",
+        "anyref"
+      ],
+      "required_exports": [],
+      "results": []
+    },
+    {
+      "initialPages": 1,
+      "kind": "memory",
+      "maximumPages": 65536,
+      "memory64": false,
+      "module": "kandelo.memory-group.v3",
+      "name": "memory",
+      "section": "kandelo.memory-group",
+      "shared": true,
+      "status": "explicit opt-in for compatible, mutually trusting participants",
+      "wire": {
+        "BITMAP": 6144,
+        "BITMAP_BYTES": 2048,
+        "CONTROL": 4096,
+        "FORK_REPLAY_VERSION": 1,
+        "LAYOUT": 3,
+        "MAGIC": 860310859,
+        "MAXIMUM_PAGES": 16384,
+        "PAGE_BYTES": 65536,
+        "REPLAY_CANCELLED": 2,
+        "REPLAY_COMMITTED": 1,
+        "REPLAY_PAUSED": 3,
+        "REPLAY_PENDING": 0,
+        "REPLICA_ACK": 8,
+        "REPLICA_BYTES": 64,
+        "REPLICA_FORK_REPLAY": 44,
+        "REPLICA_GENERATION": 24,
+        "REPLICA_GROUP": 40,
+        "REPLICA_MAGIC": 861031755,
+        "REPLICA_MAGIC_OFFSET": 60,
+        "REPLICA_PID": 32,
+        "REPLICA_REQUEST": 4,
+        "REPLICA_ROOT": 12,
+        "REPLICA_RUN": 0,
+        "REPLICA_SERIAL": 16,
+        "REPLICA_TID": 36,
+        "REPLICA_WAIT_NODE": 52,
+        "ROOT_GROW_LOCK": 52,
+        "ROOT_HEADER_BYTES": 64,
+        "ROOT_RUN": 56,
+        "VERSION": 3,
+        "WAIT_FREE": 0,
+        "WAIT_HEADER": 4112,
+        "WAIT_NODES": 8192,
+        "WAIT_NODE_BYTES": 32,
+        "WAIT_NOTIFIED": 2,
+        "WAIT_STOPPED": 3,
+        "WAIT_WAITING": 1
+      }
     }
   ],
   "format": 1,

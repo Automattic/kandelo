@@ -1,5 +1,6 @@
 import * as React from "react";
 import { useDialogDismiss } from "./use-dialog-dismiss";
+import { countUsage } from "./usage-events";
 
 export const PERSISTENCE_RELEASE_WARNING = "Saved computers from this release will not work in the next release. Export important files before updating Kandelo.";
 
@@ -15,6 +16,7 @@ export const PersistenceWarningDialog: React.FC<{ title: string; onKeep?: () => 
   const dialog = React.useRef<HTMLDialogElement>(null);
   const { close, ...dismiss } = useDialogDismiss(dialog, onClose);
   React.useEffect(() => {
+    countUsage("persistence.warning_shown");
     const element = dialog.current;
     element?.showModal();
     return () => element?.close();

@@ -1083,6 +1083,8 @@ static const uint32_t kandelo_raw_syscalls[] = {
     81u,
     82u,
     85u,
+    87u,
+    88u,
     90u,
     92u,
     103u,
@@ -1138,6 +1140,6 @@ static const uint32_t kandelo_raw_syscalls[] = {
     500u,
 };
 
-#define KANDELO_RAW_SYSCALL_COUNT 79u
+#define KANDELO_RAW_SYSCALL_COUNT 81u
 
 #endif /* KANDELO_SYSCALL_MARSHAL_H */

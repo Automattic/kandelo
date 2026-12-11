@@ -1,6 +1,7 @@
 //! xtask — repo-local utilities.
 //!
 //! Subcommands:
+//!   wasm-indirect-call-report  Report resolvable indirect-call type mismatches in linked Wasm.
 //!   dump-abi              Regenerate `abi/snapshot.json` from authoritative sources.
 //!   bundle-program        Zip-bundle one program's binary + runtime + LICENSE.
 //!   build-deps            Wasm library dep-graph resolver (see docs/dependency-management.md).
@@ -19,7 +20,8 @@
 //!                         coverage. Every `crates/*/build-wasm.sh` stamps the
 //!                         key this prints; nothing may compute part of that
 //!                         key itself, or the stamp and the checks that read it
-//!                         stop describing the same thing.
+//!                         stop describing the same thing. --list prints the
+//!                         paths the digest reads instead (closure and recipe).
 //!   sort-package-matrix   Order a package matrix so selected package dependencies
 //!                         appear before their dependents.
 //!   partition-package-matrix
@@ -63,6 +65,9 @@
 //!                         consistent, `run` runs the self-judging reproductions, and
 //!                         `list` prints the weekly report.
 //!   test-failures         Import failures and anomalies from runner reports as JSON.
+//!   deqp-glsl-corpus      Stage dEQP's GLES 2 shader corpus (data/gles2/shaders/
+//!                         *.test from the pinned graphics-cts source) into a
+//!                         directory for crates/kandelo-glsl/tests/deqp_corpus.rs.
 //!   set-build-commit      Stamp `[build].commit = <sha>` into one
 //!                         `packages/registry/<name>/package.toml`. Used by the
 //!                         publish flow to record source provenance.
@@ -74,15 +79,19 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 
+mod vfs_image_build;
 mod vfs_image_describe;
 mod vfs_products;
 mod archive_extract_member;
+mod autoconf_probes;
+mod audit_fork_optimization;
 mod build_deps;
 mod build_stamp;
 mod bundle_program;
 #[cfg(unix)]
 mod cache_gc;
 mod cargo_closure;
+mod deqp_glsl_corpus;
 mod determinism_check;
 mod dump_abi;
 mod host_tool_probe;
@@ -94,9 +103,13 @@ mod local_build_timing;
 mod package_archive_limits;
 mod package_matrix;
 mod partial_image;
+mod shell_optional;
+mod perf_program;
 mod pkg_manifest;
 mod program_env_imports;
 mod program_extensions;
+mod group_memory_scan;
+mod wasm_indirect_call_report;
 mod package_imports;
 mod recipe_tree_guard;
 mod remote_fetch;
@@ -104,6 +117,7 @@ mod root_js_deps;
 mod runtime_workarounds;
 mod source_archive_cache;
 mod source_extract;
+mod side_module_imports;
 mod stamp_abi_contract;
 mod supported_program_baseline;
 mod test_failures;
@@ -117,7 +131,7 @@ fn main() -> ExitCode {
         None => {
             eprintln!("usage: xtask <subcommand> [args...]");
             eprintln!(
-                "subcommands: vfs, dump-abi, check-program-env-imports, bundle-program, build-deps, compute-cache-key-sha, workspace-closure-sha, vfs-image, sort-package-matrix, partition-package-matrix, package-dependency-artifacts, archive-extract-member, set-build-commit, local-build, check-determinism, bootstrap, clean, cache-gc, verify-fresh, test-failures, runtime-workarounds check|list|run"
+                "subcommands: vfs, wasm-indirect-call-report, dump-abi, check-program-env-imports, bundle-program, build-deps, compute-cache-key-sha, workspace-closure-sha, vfs-image, sort-package-matrix, partition-package-matrix, package-dependency-artifacts, archive-extract-member, set-build-commit, local-build, check-determinism, bootstrap, clean, cache-gc, verify-fresh, audit-fork-optimization, perf-program, test-failures, deqp-glsl-corpus, runtime-workarounds check|list|run, autoconf-probes measure|update|check"
             );
             return ExitCode::from(2);
         }
@@ -147,9 +161,13 @@ fn main() -> ExitCode {
         "dump-abi" => dump_abi::run(rest),
         "check-program-env-imports" => program_env_imports::run(rest),
         "program-extensions" => program_extensions::run(rest),
+        "wasm-indirect-call-report" => wasm_indirect_call_report::run(&rest),
+        "group-memory-scan" => group_memory_scan::run(&rest),
         "check-package-imports" => package_imports::run(rest),
         "bundle-program" => bundle_program::run(rest),
         "build-deps" => build_deps::run(rest),
+        "audit-fork-optimization" => audit_fork_optimization::run(&rest),
+        "perf-program" => perf_program::run(&rest),
         "compute-cache-key-sha" => build_deps::run_compute_cache_key_sha(rest),
         "workspace-closure-sha" => cargo_closure::run_workspace_closure_sha(rest),
         "sort-package-matrix" => package_matrix::run_sort(rest),
@@ -165,11 +183,14 @@ fn main() -> ExitCode {
         #[cfg(unix)]
         "cache-gc" => cache_gc::run(rest),
         "stamp-abi-contract" => stamp_abi_contract::run(&rest),
+        "side-module-imports" => side_module_imports::run(&rest),
         "abi-program-digest" => stamp_abi_contract::run_print(&rest),
         "check-program-baseline" => supported_program_baseline::run(&rest),
         "runtime-workarounds" => runtime_workarounds::run(rest),
         "verify-fresh" => local_build::run_verify_fresh(rest),
         "test-failures" => test_failures::run(rest),
+        "deqp-glsl-corpus" => deqp_glsl_corpus::run(rest),
+        "autoconf-probes" => autoconf_probes::run(rest),
         other => {
             eprintln!("xtask: unknown subcommand {other:?}");
             return ExitCode::from(2);

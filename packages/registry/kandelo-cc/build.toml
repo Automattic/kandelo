@@ -3,10 +3,15 @@ inputs = [
   "packages/registry/kandelo-cc/build-kandelo-cc.sh",
   "crates/kandelo-cc/Cargo.toml",
   "crates/kandelo-cc/src",
+  "crates/stack-check/Cargo.toml",
+  "crates/stack-check/src",
   "crates/wasm-artifact/Cargo.toml",
   "crates/wasm-artifact/src",
   "crates/program-abi/Cargo.toml",
   "crates/program-abi/src",
+  "crates/fork-instrument",
+  "crates/wasm-local-root-spill",
+  "packages/registry/wasm-fork-instrument/patches",
   "Cargo.lock",
   "Cargo.toml",
   "scripts/package-build-roots.sh",
@@ -17,4 +22,4 @@ inputs = [
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"
-revision    = 3
+revision    = 7

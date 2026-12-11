@@ -1,0 +1,16 @@
+[package]
+name = "kandelo-continuation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# The guest-local continuation provider: a wasm32 static library that C and
+# D programs link (libkandelo-continuation.a) through continuation.h.
+# build-archive.sh builds it for the Kandelo no_std target with the root
+# manifest's `continuation` profile. A native build, such as CI's workspace
+# test, compiles an empty crate (src/lib.rs).
+[lib]
+crate-type = ["staticlib"]
+test = false
+doctest = false

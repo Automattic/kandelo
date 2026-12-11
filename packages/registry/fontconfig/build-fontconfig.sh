@@ -88,7 +88,7 @@ echo "==> Configuring fontconfig for wasm32 (freetype at $FREETYPE_PREFIX, libxm
     ac_cv_func_getexecname=no \
     ac_cv_func_fstatfs=no \
     "$SRC_DIR/configure" \
-        --host=wasm32-unknown-none \
+        --host="$(wasm32posix-configure --print-host)" \
         --prefix="$INSTALL_DIR" \
         --enable-static \
         --disable-shared \

@@ -206,8 +206,8 @@ cd "$ICU_SRC"
 make distclean 2>/dev/null || true
 
 # ICU maps the configure host triple to a config/mh-<platform> makefile
-# fragment. Our SDK forces --host=wasm32-unknown-none, whose OS component
-# ("none") ICU does not recognize, so it selects the stock config/mh-unknown —
+# fragment. ICU does not recognize the Kandelo host, so it selects
+# the stock config/mh-unknown —
 # a stub that hard-errors "configure could not detect your platform" and aborts
 # `make`. ICU's own remedy (printed in that error) is to supply mh-unknown from
 # a known platform. We use mh-linux: this is a --disable-shared --enable-static
@@ -229,7 +229,7 @@ wasm32posix-configure \
     --with-cross-build="$HOST_BUILD" \
     --enable-static --disable-shared \
     --disable-tools --disable-tests --disable-samples --disable-extras \
-    --disable-layoutex \
+    --disable-layoutex --disable-icu-config \
     --with-data-packaging=archive \
     --prefix="$INSTALL_DIR"
 
@@ -243,6 +243,13 @@ run_logged wasm-make make -j"$NPROC" ICUDATA_DIR=/usr/lib/php
 
 echo "==> Installing to $INSTALL_DIR..."
 run_logged wasm-install make install
+
+# ICU still installs two legacy build-tool fragments even with target tools
+# disabled. The host tools consume their build-tree copies. The installed
+# fragments retain the staging prefix, and consumers use pkg-config.
+icu_config_dir="$INSTALL_DIR/lib/icu"
+rm -f "$icu_config_dir/Makefile.inc" "$icu_config_dir/pkgdata.inc" \
+    "$icu_config_dir/$ICU_VERSION/Makefile.inc" "$icu_config_dir/$ICU_VERSION/pkgdata.inc"
 
 # ICU's generated pkg-config metadata records --prefix verbatim. Resolver
 # builds install into a temporary directory and later rewrite that to the

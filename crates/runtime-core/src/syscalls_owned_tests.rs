@@ -1,7 +1,7 @@
 // These controls use the actual runtime OFD/GEM tables and syscall dispatch,
 // rather than a receiver double that can accidentally assume fd stability.
 use super::*;
-use wasm_posix_shared::{dri::*, dri_owned as W, gl};
+use wasm_posix_shared::{dri::*, dri_owned as W};
 
 fn call(proc: &mut Process, host: &mut MockHostIO, packet: W::Packet) -> W::Packet {
     let mut bytes = [0; 320];
@@ -106,6 +106,15 @@ fn release(proc: &mut Process, host: &mut MockHostIO, token: u32, tx: u64, bo: b
 fn word(packet: &W::Packet, offset: usize) -> u32 {
     u32::from_le_bytes(packet.body[offset..offset + 4].try_into().unwrap())
 }
+/// The bo a captured create named through `fd`'s GEM table. The host holds
+/// nothing of a bo, so its lifetime is observed in the kernel registry.
+fn created_bo(proc: &Process, fd: i32, captured: &W::Packet) -> crate::dri::BoId {
+    let index = proc.fd_table.get(fd).unwrap().ofd_ref.0;
+    dri_state(proc, index).unwrap().gem.borrow().handles[&word(captured, 16)]
+}
+fn bo_live(bo: crate::dri::BoId) -> bool {
+    crate::dri::with_registry(|r| r.get(bo).is_some())
+}
 
 #[test]
 fn owned_resource_original_ofd_and_bo_survive_fd_reuse_without_closing_replacement() {
@@ -151,7 +160,7 @@ fn owned_resource_original_ofd_and_bo_survive_fd_reuse_without_closing_replaceme
     sys_close(&mut proc, &mut host, replacement).unwrap();
 }
 #[test]
-fn owned_resource_bo_proof_survives_external_gem_close_and_maps_exact_storage() {
+fn owned_resource_bo_proof_survives_external_gem_close_and_ordinary_map_is_refused() {
     let mut proc = Process::new(1);
     let mut host = MockHostIO::new();
     let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
@@ -191,25 +200,17 @@ fn owned_resource_bo_proof_survives_external_gem_close_and_maps_exact_storage() 
     map.body[16..24].copy_from_slice(&(u64::from(bo) << 12).to_le_bytes());
     map.body[24..28].copy_from_slice(&wasm_posix_shared::mmap::PROT_READ.to_le_bytes());
     map.body[28..32].copy_from_slice(&wasm_posix_shared::mmap::MAP_SHARED.to_le_bytes());
-    let mapped = call(&mut proc, &mut host, map);
-    assert_eq!(mapped.result, 0);
-    assert_eq!(host.gbm_bo_bind_calls.len(), 1);
-    map.transaction = 4;
-    map.acknowledge = 3;
-    map.body[16..24].fill(0);
-    assert_eq!(
-        call(&mut proc, &mut host, map).result,
-        0,
-        "explicit BO source also maps its dma-buf origin at offset0"
-    );
-    assert_eq!(host.gbm_bo_bind_calls.len(), 2);
+    // The proof admits the BO, but an ordinary process has no storage to
+    // map it into (`dri::kgpu::refuse_ordinary_dumb`), with no host bind.
+    assert_eq!(call(&mut proc, &mut host, map).result, -(Errno::EOPNOTSUPP as i32));
+    assert!(proc.dri_bindings.is_empty());
     release_process_dri_mappings(&mut proc, &mut host);
     assert_eq!(
         release(&mut proc, &mut host, captured.source_token, 1, true).result,
         0
     );
     assert!(crate::dri::with_registry(|r| r.get(bo).is_none()));
-    release(&mut proc, &mut host, token, 5, false);
+    release(&mut proc, &mut host, token, 4, false);
     sys_close(&mut proc, &mut host, fd).unwrap();
 }
 #[test]
@@ -219,6 +220,7 @@ fn owned_resource_recovery_proves_consumed_release_without_replaying_cleanup() {
     let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
     let token = acquire(&mut proc, &mut host, fd, 1);
     let captured = create(&mut proc, &mut host, token, 1);
+    let bo = created_bo(&proc, fd, &captured);
     let original = W::Packet {
         action: W::BO_RELEASE,
         transaction: 1,
@@ -227,7 +229,7 @@ fn owned_resource_recovery_proves_consumed_release_without_replaying_cleanup() {
     };
     let consumed = call(&mut proc, &mut host, original);
     assert_eq!(consumed.source_token, 1);
-    let count = host.gbm_bo_destroy_calls.len();
+    let refs = crate::dri::with_registry(|r| r.get(bo).map(|b| b.refcount));
     let recovered = call(
         &mut proc,
         &mut host,
@@ -240,7 +242,7 @@ fn owned_resource_recovery_proves_consumed_release_without_replaying_cleanup() {
     );
     assert_eq!(recovered, consumed);
     assert_eq!(call(&mut proc, &mut host, original), consumed);
-    assert_eq!(host.gbm_bo_destroy_calls.len(), count);
+    assert_eq!(crate::dri::with_registry(|r| r.get(bo).map(|b| b.refcount)), refs);
     for _ in 0..2 {
         assert_eq!(
             call(
@@ -394,45 +396,6 @@ fn owned_resource_open_is_atomic_and_has_no_descriptor_leak() {
     assert_eq!(proc.fd_table.iter().count(), count);
 }
 #[test]
-fn owned_resource_gl_session_replacement_cannot_retarget_old_driver() {
-    let mut proc = Process::new(1);
-    let mut host = MockHostIO::new();
-    let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-    let token = acquire(&mut proc, &mut host, fd, 1);
-    let mut init = operation(token, 1, gl::GLIO_INIT, 16);
-    init.body[..16].copy_from_slice(&glio_init_bytes(gl::GlInitInfo {
-        op_version: gl::OP_VERSION,
-        role: gl::SESSION_DISPLAY,
-        display_fd: -1,
-        display_id: 0,
-    }));
-    assert_eq!(call(&mut proc, &mut host, init).result, 0);
-    sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_TERMINATE, &mut []).unwrap();
-    let mut raw = glio_init_bytes(gl::GlInitInfo {
-        op_version: gl::OP_VERSION,
-        role: gl::SESSION_DISPLAY,
-        display_fd: -1,
-        display_id: 0,
-    });
-    sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_INIT, &mut raw).unwrap();
-    let new_session = gl_session_id(&proc, proc.fd_table.get(fd).unwrap().ofd_ref.0).unwrap();
-    assert_eq!(
-        call(
-            &mut proc,
-            &mut host,
-            operation(token, 2, gl::GLIO_TERMINATE, 0)
-        )
-        .result,
-        -(Errno::EACCES as i32)
-    );
-    assert_eq!(
-        gl_session_id(&proc, proc.fd_table.get(fd).unwrap().ofd_ref.0).unwrap(),
-        new_session
-    );
-    release(&mut proc, &mut host, token, 3, false);
-    sys_close(&mut proc, &mut host, fd).unwrap();
-}
-#[test]
 fn owned_resource_exec_and_exit_drain_hidden_original_ofds() {
     for exec in [false, true] {
         let mut proc = Process::new(1);
@@ -440,6 +403,7 @@ fn owned_resource_exec_and_exit_drain_hidden_original_ofds() {
         let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
         let token = acquire(&mut proc, &mut host, fd, 1);
         let captured = create(&mut proc, &mut host, token, 1);
+        let bo = created_bo(&proc, fd, &captured);
         let target = proc
             .owned_resources
             .target(token, 1, proc.exec_generation)
@@ -453,7 +417,7 @@ fn owned_resource_exec_and_exit_drain_hidden_original_ofds() {
         assert!(proc.owned_resources.resources.is_empty());
         assert!(proc.owned_resources.creations.is_empty());
         assert!(proc.ofd_table.get(target.index).is_none());
-        assert_eq!(host.gbm_bo_destroy_calls.len(), 1);
+        assert!(!bo_live(bo));
         assert_ne!(captured.source_token, 0);
     }
 }
@@ -465,6 +429,7 @@ fn owned_resource_source_prime_capture_and_reimports_hold_independent_storage() 
     let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
     let source = acquire(&mut proc, &mut host, fd, 1);
     let created = create(&mut proc, &mut host, source, 1);
+    let bo = created_bo(&proc, fd, &created);
     let handle = word(&created, 16);
     let mut export = operation(source, 2, DRM_IOCTL_PRIME_HANDLE_TO_FD, 12);
     export.flags = W::CAPTURE_FD;
@@ -529,7 +494,7 @@ fn owned_resource_source_prime_capture_and_reimports_hold_independent_storage() 
     release(&mut proc, &mut host, target, 3, false);
     sys_close(&mut proc, &mut host, fd).unwrap();
     sys_close(&mut proc, &mut host, fd2).unwrap();
-    assert_eq!(host.gbm_bo_destroy_calls.len(), 1);
+    assert!(!bo_live(bo));
 }
 #[test]
 fn owned_resource_production_table_and_fork_have_independent_storage_receipts() {
@@ -559,6 +524,7 @@ fn owned_resource_production_table_and_fork_have_independent_storage_receipts() 
     assert_eq!(response.result, 0);
     let token = response.token;
     let captured = create(table.get_mut(pid).unwrap(), &mut host, token, 1);
+    let bo = created_bo(table.get(pid).unwrap(), fd, &captured);
     let name = word(&captured, 16);
     let child = table.fork_process_for_caller(pid, pid).unwrap();
     assert_eq!(table.get(child).unwrap().owned_resources.resources.len(), 2);
@@ -595,7 +561,7 @@ fn owned_resource_production_table_and_fork_have_independent_storage_receipts() 
     sys_close(child_proc, &mut host, fd).unwrap();
     let parent = table.get_mut(pid).unwrap();
     sys_close(parent, &mut host, fd).unwrap();
-    assert_eq!(host.gbm_bo_destroy_calls.len(), 1);
+    assert!(!bo_live(bo));
 }
 #[test]
 fn owned_resource_forced_removal_retires_independent_bo_hold() {
@@ -625,6 +591,7 @@ fn owned_resource_malformed_bo_binding_is_rejected_before_any_effect() {
     let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
     let token = acquire(&mut proc, &mut host, fd, 1);
     let captured = create(&mut proc, &mut host, token, 1);
+    let bo = created_bo(&proc, fd, &captured);
     let mut packet = operation(token, 2, DRM_IOCTL_WPK_CHECK_BO_FORMAT, 20);
     packet.flags = W::BO_BINDINGS;
     for (offset, value) in [
@@ -649,7 +616,7 @@ fn owned_resource_malformed_bo_binding_is_rejected_before_any_effect() {
         .last_transaction,
         1
     );
-    assert_eq!(host.gbm_bo_destroy_calls.len(), 0);
+    assert!(bo_live(bo));
     release(&mut proc, &mut host, captured.source_token, 1, true);
     release(&mut proc, &mut host, token, 2, false);
     sys_close(&mut proc, &mut host, fd).unwrap();
@@ -666,79 +633,6 @@ fn try_packet(
     (result, unsafe {
         core::ptr::read_unaligned(bytes.as_ptr().cast())
     })
-}
-#[test]
-fn owned_resource_parked_bo_proof_outlives_source_cap_and_external_namespace() {
-    use crate::dri::fence::{Fence, Source, Timeline, Usage};
-    let mut proc = Process::new(1);
-    let mut host = MockHostIO::new();
-    let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-    let token = acquire(&mut proc, &mut host, fd, 1);
-    let captured = create(&mut proc, &mut host, token, 1);
-    let handle = word(&captured, 16);
-    let target = proc
-        .owned_resources
-        .target(token, 1, proc.exec_generation)
-        .unwrap();
-    let bo = dri_state(&proc, target.index).unwrap().gem.borrow().handles[&handle];
-    let fence = Fence::pending(1, 1, "owned", Timeline::Static("test"), Source::Software);
-    crate::dri::with_registry(|r| r.get_mut(bo).unwrap().reservation.add(&fence, Usage::Write));
-    let mut packet = operation(token, 2, DRM_IOCTL_WPK_BIND_FOREIGN_TEXTURE, 28);
-    packet.flags = W::BO_BINDINGS;
-    for (offset, value) in [(0, handle), (16, 1), (20, 0), (24, captured.source_token)] {
-        packet.body[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-    }
-    let (result, pending) = try_packet(&mut proc, &mut host, packet);
-    assert_eq!(result, Err(Errno::EAGAIN));
-    assert_eq!(pending.state, W::PENDING);
-    assert_eq!(
-        call(
-            &mut proc,
-            &mut host,
-            W::Packet {
-                action: W::READ_LAST,
-                token,
-                transaction: 2,
-                ..Default::default()
-            }
-        )
-        .state,
-        W::PENDING
-    );
-    let mut close = [0; 8];
-    close[..4].copy_from_slice(&handle.to_le_bytes());
-    sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_GEM_CLOSE, &mut close).unwrap();
-    release(&mut proc, &mut host, captured.source_token, 1, true);
-    sys_close(&mut proc, &mut host, fd).unwrap();
-    let replacement = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-    assert_eq!(replacement, fd);
-    raw_create(&mut proc, &mut host, replacement);
-    assert_eq!(
-        try_packet(&mut proc, &mut host, packet).0,
-        Err(Errno::EAGAIN),
-        "retained storage still waits after its raw GEM name and source cap disappear"
-    );
-    fence.signal(0, 1);
-    let resumed = call(&mut proc, &mut host, packet);
-    assert_eq!(
-        resumed.result,
-        -(Errno::EINVAL as i32),
-        "no GL context was created by this fixture"
-    );
-    assert_eq!(resumed.state, W::COMPLETE);
-    assert!(crate::dri::with_registry(|r| r.get(bo).is_none()));
-    let replacement_index = proc.fd_table.get(replacement).unwrap().ofd_ref.0;
-    assert_eq!(
-        dri_state(&proc, replacement_index)
-            .unwrap()
-            .gem
-            .borrow()
-            .handles
-            .len(),
-        1
-    );
-    release(&mut proc, &mut host, token, 3, false);
-    sys_close(&mut proc, &mut host, replacement).unwrap();
 }
 #[test]
 fn owned_resource_poll_uses_exact_file_and_frozen_monotonic_deadline() {
@@ -1048,159 +942,8 @@ fn owned_resource_actual_tid_authority_and_thread_exit_terminalize_poll() {
     sys_close(table.get_mut(pid).unwrap(), &mut host, fd).unwrap();
 }
 
-#[test]
-fn owned_resource_context_replacement_within_same_session_cannot_retarget_driver() {
-    let mut proc = Process::new(1);
-    let mut host = MockHostIO::new();
-    let (root, _) = glio_display_test(&mut proc, &mut host, gl::OP_VERSION).unwrap();
-    let (fd, old_context) = glio_cross_new_context(&mut proc, &mut host, root);
-    let token = acquire(&mut proc, &mut host, fd, 1);
-    sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_DESTROY_CONTEXT, &mut []).unwrap();
-    let mut attrs = [0; 16];
-    attrs[..4].copy_from_slice(&2u32.to_le_bytes());
-    sys_ioctl(
-        &mut proc,
-        &mut host,
-        fd,
-        gl::GLIO_CREATE_CONTEXT,
-        &mut attrs,
-    )
-    .unwrap();
-    let replacement = u32::from_le_bytes(attrs[12..16].try_into().unwrap());
-    assert_ne!(old_context, replacement);
-    assert_eq!(
-        call(
-            &mut proc,
-            &mut host,
-            operation(token, 1, gl::GLIO_DESTROY_CONTEXT, 0)
-        )
-        .result,
-        -(Errno::EACCES as i32)
-    );
-    let index = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-    assert_eq!(
-        dri_state(&proc, index)
-            .unwrap()
-            .gl
-            .as_ref()
-            .unwrap()
-            .context_id,
-        Some(replacement)
-    );
-    release(&mut proc, &mut host, token, 2, false);
-    sys_close(&mut proc, &mut host, fd).unwrap();
-    sys_close(&mut proc, &mut host, root).unwrap();
-}
 
-#[test]
-fn owned_resource_fork_inherits_storage_authority_without_inheriting_renderer() {
-    use crate::process_table::ProcessTable;
-    let mut table = ProcessTable::new();
-    let pid = table.create_process().unwrap();
-    let mut host = MockHostIO::new();
-    let (fd, _) =
-        glio_display_test(table.get_mut(pid).unwrap(), &mut host, gl::OP_VERSION).unwrap();
-    let parent_token = acquire(table.get_mut(pid).unwrap(), &mut host, fd, 1);
-    let child = table.fork_process_for_caller(pid, pid).unwrap();
-    let proc = table.get_mut(child).unwrap();
-    let child_token = acquire(proc, &mut host, fd, 1);
-    let created = create(proc, &mut host, child_token, 1);
-    let handle = word(&created, 16);
-    let index = proc.fd_table.get(fd).unwrap().ofd_ref.0;
-    assert!(dri_state(proc, index).unwrap().gl.is_none());
-    assert_eq!(
-        dri_state(proc, index)
-            .unwrap()
-            .gl_resources
-            .borrow()
-            .owner
-            .unwrap()
-            .pid,
-        pid as i32
-    );
-    assert_eq!(
-        call(
-            proc,
-            &mut host,
-            operation(child_token, 2, gl::GLIO_TERMINATE, 0)
-        )
-        .result,
-        -(Errno::EACCES as i32)
-    );
-    let duplicate = call(
-        proc,
-        &mut host,
-        W::Packet {
-            action: W::DUP_FD,
-            token: child_token,
-            transaction: 3,
-            acknowledge: 2,
-            ..Default::default()
-        },
-    );
-    assert!(duplicate.result >= 0);
-    sys_close(proc, &mut host, duplicate.result).unwrap();
-    let mut map = W::Packet {
-        action: W::MMAP,
-        token: child_token,
-        transaction: 4,
-        acknowledge: 3,
-        source_token: created.source_token,
-        length: 32,
-        ..Default::default()
-    };
-    map.body[8..16].copy_from_slice(&64u64.to_le_bytes());
-    map.body[24..28].copy_from_slice(&wasm_posix_shared::mmap::PROT_READ.to_le_bytes());
-    map.body[28..32].copy_from_slice(&wasm_posix_shared::mmap::MAP_SHARED.to_le_bytes());
-    assert_eq!(call(proc, &mut host, map).result, 0);
-    release_process_dri_mappings(proc, &mut host);
-    release(proc, &mut host, created.source_token, 1, true);
-    assert!(!dri_state(proc, index)
-        .unwrap()
-        .gem
-        .borrow()
-        .handles
-        .contains_key(&handle));
-    release(proc, &mut host, child_token, 5, false);
-    release(proc, &mut host, parent_token, 1, false);
-    sys_close(proc, &mut host, fd).unwrap();
-    let parent = table.get_mut(pid).unwrap();
-    let index = parent.fd_table.get(fd).unwrap().ofd_ref.0;
-    assert!(dri_state(parent, index).unwrap().gl.is_some());
-    release(parent, &mut host, parent_token, 1, false);
-    sys_close(parent, &mut host, fd).unwrap();
-    assert_eq!(host.gbm_bo_destroy_calls.len(), 1);
-}
 
-#[test]
-fn owned_resource_renderer_replacement_does_not_revoke_drm_namespace_authority() {
-    let mut proc = Process::new(1);
-    let mut host = MockHostIO::new();
-    let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-    let token = acquire(&mut proc, &mut host, fd, 1);
-    let mut init = glio_init_bytes(gl::GlInitInfo {
-        op_version: gl::OP_VERSION,
-        role: gl::SESSION_DISPLAY,
-        display_fd: -1,
-        display_id: 0,
-    });
-    sys_ioctl(&mut proc, &mut host, fd, gl::GLIO_INIT, &mut init).unwrap();
-    let created = create(&mut proc, &mut host, token, 1);
-    assert_eq!(word(&created, 16), 1);
-    assert_eq!(
-        call(
-            &mut proc,
-            &mut host,
-            operation(token, 2, gl::GLIO_TERMINATE, 0)
-        )
-        .result,
-        -(Errno::EACCES as i32)
-    );
-    release(&mut proc, &mut host, created.source_token, 1, true);
-    release(&mut proc, &mut host, token, 3, false);
-    sys_close(&mut proc, &mut host, fd).unwrap();
-    assert_eq!(host.gbm_bo_destroy_calls.len(), 1);
-}
 
 #[test]
 fn owned_resource_fork_hidden_caps_share_exact_final_name_custody() {
@@ -1272,7 +1015,7 @@ fn owned_resource_fork_hidden_caps_share_exact_final_name_custody() {
             .ofd_table
             .get(target.index)
             .is_none());
-        assert_eq!(host.gbm_bo_destroy_calls.len(), 1);
+        assert!(!bo_live(bo));
         assert!(table.remove_process(first).unwrap().dri_effects.is_empty());
         assert!(table.remove_process(last).unwrap().dri_effects.is_empty());
     }
@@ -1297,6 +1040,7 @@ fn owned_resource_fork_recovers_unknown_cold_and_child_capture_without_parent_ac
     );
     let token = cold.token;
     let captured = create(p, &mut host, token, 1);
+    let bo = created_bo(p, fd, &captured);
     let original = p.owned_resources.resources[p
         .owned_resources
         .index(token, parent, p.exec_generation)
@@ -1385,88 +1129,7 @@ fn owned_resource_fork_recovers_unknown_cold_and_child_capture_without_parent_ac
     release(c, &mut host, captured.source_token, 1, true);
     release(c, &mut host, token, 2, false);
     sys_close(c, &mut host, fd).unwrap();
-    assert_eq!(host.gbm_bo_destroy_calls.len(), 1);
-}
-#[test]
-fn owned_resource_fork_pending_work_is_child_tombstone_without_temporary_pins() {
-    use crate::dri::fence::{Fence, Source, Timeline, Usage};
-    use crate::process_table::ProcessTable;
-    for retire_source in [false, true] {
-        let mut table = ProcessTable::new();
-        let parent = table.create_process().unwrap();
-        let mut host = MockHostIO::new();
-        let p = table.get_mut(parent).unwrap();
-        let fd = sys_open(p, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let token = acquire(p, &mut host, fd, 1);
-        let captured = create(p, &mut host, token, 1);
-        let handle = word(&captured, 16);
-        let index = p.fd_table.get(fd).unwrap().ofd_ref.0;
-        let bo = dri_state(p, index).unwrap().gem.borrow().handles[&handle];
-        let fence = Fence::pending(1, 1, "owned", Timeline::Static("test"), Source::Software);
-        crate::dri::with_registry(|r| r.get_mut(bo).unwrap().reservation.add(&fence, Usage::Write));
-        let mut pending = operation(token, 2, DRM_IOCTL_WPK_BIND_FOREIGN_TEXTURE, 28);
-        pending.flags = W::BO_BINDINGS;
-        for (offset, value) in [(0, handle), (16, 1), (20, 0), (24, captured.source_token)] {
-            pending.body[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-        }
-        assert_eq!(try_packet(p, &mut host, pending).0, Err(Errno::EAGAIN));
-        if retire_source {
-            release(p, &mut host, captured.source_token, 1, true);
-        }
-        let child = table.fork_process_for_caller(parent, parent).unwrap();
-        assert_eq!(
-            crate::dri::with_registry(|r| r.get(bo).unwrap().refcount),
-            if retire_source { 1 } else { 4 }
-        );
-        let c = table.get_mut(child).unwrap();
-        let tombstone = call(
-            c,
-            &mut host,
-            W::Packet {
-                action: W::READ_LAST,
-                token,
-                transaction: 2,
-                ..Default::default()
-            },
-        );
-        assert_eq!(tombstone.state, W::COMPLETE);
-        assert_eq!(tombstone.result, -(Errno::EINTR as i32));
-        assert_eq!(call(c, &mut host, pending), tombstone);
-        let p = table.get_mut(parent).unwrap();
-        assert_eq!(
-            call(
-                p,
-                &mut host,
-                W::Packet {
-                    action: W::READ_LAST,
-                    token,
-                    transaction: 2,
-                    ..Default::default()
-                }
-            )
-            .state,
-            W::PENDING
-        );
-        fence.signal(0, 1);
-        assert_eq!(call(p, &mut host, pending).result, -(Errno::EINVAL as i32));
-        if !retire_source {
-            release(p, &mut host, captured.source_token, 1, true);
-            release(
-                table.get_mut(child).unwrap(),
-                &mut host,
-                captured.source_token,
-                1,
-                true,
-            );
-        }
-        assert!(crate::dri::with_registry(|r| r.get(bo).is_none()));
-        for pid in [parent, child] {
-            let proc = table.get_mut(pid).unwrap();
-            release(proc, &mut host, token, 3, false);
-            sys_close(proc, &mut host, fd).unwrap();
-        }
-        assert_eq!(host.gbm_bo_destroy_calls.len(), 1);
-    }
+    assert!(!bo_live(bo));
 }
 #[test]
 fn owned_resource_failed_capture_does_not_return_input_file_as_bo_custody() {
@@ -1488,136 +1151,6 @@ fn owned_resource_failed_capture_does_not_return_input_file_as_bo_custody() {
     release(&mut proc, &mut host, token, 2, false);
     sys_close(&mut proc, &mut host, fd).unwrap();
 }
-#[test]
-fn owned_resource_staged_fixed_mapping_rolls_back_before_native_bind_or_seals_actual_error() {
-    use wasm_posix_shared::mmap::*;
-    for errno in [0, Errno::ENOMEM as u32, Errno::EIO as u32] {
-        for bind_failure in [false, true] {
-            let mut proc = Process::new(1);
-            let mut host = MockHostIO::new();
-            let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-            let token = acquire(&mut proc, &mut host, fd, 1);
-            let captured = create(&mut proc, &mut host, token, 1);
-            let old = sys_mmap(
-                &mut proc,
-                &mut host,
-                0,
-                0x10000,
-                PROT_READ | PROT_WRITE,
-                MAP_PRIVATE | MAP_ANONYMOUS,
-                -1,
-                0,
-            )
-            .unwrap();
-            let old_flags = proc
-                .memory
-                .mappings()
-                .iter()
-                .find(|m| m.addr == old)
-                .unwrap()
-                .flags;
-            let mut map = W::Packet {
-                action: W::MMAP,
-                token,
-                transaction: 2,
-                acknowledge: 1,
-                source_token: captured.source_token,
-                length: 32,
-                ..Default::default()
-            };
-            map.body[..8].copy_from_slice(&(old as u64).to_le_bytes());
-            map.body[8..16].copy_from_slice(&64u64.to_le_bytes());
-            map.body[24..28].copy_from_slice(&(PROT_READ | PROT_WRITE).to_le_bytes());
-            map.body[28..32].copy_from_slice(&(MAP_FIXED | MAP_SHARED).to_le_bytes());
-            let (status, pending) = try_packet(&mut proc, &mut host, map);
-            assert_eq!(status, Ok(()));
-            assert_eq!(pending.state, W::PENDING);
-            assert_eq!(pending.result, 0);
-            assert!(proc.dri_bindings.is_empty());
-            assert!(host.gbm_bo_bind_calls.is_empty());
-            assert_eq!(try_packet(&mut proc, &mut host, map).1, pending);
-            assert_eq!(
-                sys_munmap(&mut proc, &mut host, old, 0x10000),
-                Err(Errno::EBUSY)
-            );
-            if bind_failure {
-                host.gbm_bo_bind_rc = -(Errno::ENOMEM as i32);
-            }
-            crate::owned_resource::finish_mapping(
-                &mut proc,
-                &mut AdvisoryLockManager::new(),
-                &mut host,
-                1,
-                token,
-                2,
-                errno,
-            )
-            .unwrap();
-            let receipt = call(
-                &mut proc,
-                &mut host,
-                W::Packet {
-                    action: W::READ_LAST,
-                    token,
-                    transaction: 2,
-                    ..Default::default()
-                },
-            );
-            let expected = if errno != 0 {
-                -(errno as i32)
-            } else if bind_failure {
-                -(Errno::ENOMEM as i32)
-            } else {
-                0
-            };
-            assert_eq!(receipt.result, expected);
-            assert_eq!(receipt.state, W::COMPLETE);
-            assert_eq!(host.gbm_bo_bind_calls.len(), usize::from(errno == 0));
-            if expected != 0 {
-                assert_eq!(
-                    proc.memory
-                        .mappings()
-                        .iter()
-                        .find(|m| m.addr == old)
-                        .unwrap()
-                        .flags,
-                    old_flags
-                );
-                assert!(proc.dri_bindings.is_empty());
-            }
-            let count = host.gbm_bo_bind_calls.len();
-            crate::owned_resource::finish_mapping(
-                &mut proc,
-                &mut AdvisoryLockManager::new(),
-                &mut host,
-                1,
-                token,
-                2,
-                errno,
-            )
-            .unwrap();
-            assert_eq!(host.gbm_bo_bind_calls.len(), count);
-            assert_eq!(
-                crate::owned_resource::finish_mapping(
-                    &mut proc,
-                    &mut AdvisoryLockManager::new(),
-                    &mut host,
-                    1,
-                    token,
-                    2,
-                    if errno == 0 { Errno::ENOMEM as u32 } else { 0 }
-                ),
-                Err(Errno::EALREADY)
-            );
-            sys_munmap(&mut proc, &mut host, old, 0x10000).unwrap();
-            release(&mut proc, &mut host, captured.source_token, 1, true);
-            release(&mut proc, &mut host, token, 3, false);
-            sys_close(&mut proc, &mut host, fd).unwrap();
-            assert_eq!(host.gbm_bo_destroy_calls.len(), 1);
-        }
-    }
-}
-
 #[test]
 fn owned_resource_fork_public_gem_close_and_fd_reuse_never_retarget_caps() {
     use crate::process_table::ProcessTable;
@@ -1663,20 +1196,8 @@ fn owned_resource_fork_public_gem_close_and_fd_reuse_never_retarget_caps() {
         release(proc, &mut host, token, 2, false);
         sys_close(proc, &mut host, fd).unwrap();
     }
-    assert_eq!(
-        host.gbm_bo_destroy_calls
-            .iter()
-            .filter(|(_, bo)| *bo == old_bo)
-            .count(),
-        1
-    );
-    assert_eq!(
-        host.gbm_bo_destroy_calls
-            .iter()
-            .filter(|(_, bo)| *bo == new_bo)
-            .count(),
-        1
-    );
+    assert!(!bo_live(old_bo));
+    assert!(!bo_live(new_bo));
 }
 #[test]
 fn owned_resource_fork_exec_exit_balance_cap_pins_without_synthetic_gem_close() {
@@ -1708,145 +1229,7 @@ fn owned_resource_fork_exec_exit_balance_cap_pins_without_synthetic_gem_close() 
             sys_close(table.get_mut(parent).unwrap(), &mut host, fd).unwrap();
         }
         assert!(crate::dri::with_registry(|r| r.get(bo).is_none()));
-        assert_eq!(host.gbm_bo_destroy_calls.len(), 1);
     }
-}
-#[test]
-fn owned_resource_mapping_finish_checks_real_task_and_fork_cannot_snapshot_constructor() {
-    use crate::{process::ThreadInfo, process_table::ProcessTable};
-    use wasm_posix_shared::mmap::*;
-    let mut table = ProcessTable::new();
-    let pid = table.create_process().unwrap();
-    let tid = pid + 100;
-    let mut host = MockHostIO::new();
-    let p = table.get_mut(pid).unwrap();
-    p.add_thread(ThreadInfo::new(tid, 0, 0, 0));
-    let fd = sys_open(p, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-    let token = acquire(p, &mut host, fd, 1);
-    let captured = create(p, &mut host, token, 1);
-    table.bind_current_tid(pid, tid).unwrap();
-    let mut map = W::Packet {
-        action: W::MMAP,
-        token,
-        transaction: 2,
-        acknowledge: 1,
-        source_token: captured.source_token,
-        length: 32,
-        ..Default::default()
-    };
-    map.body[8..16].copy_from_slice(&64u64.to_le_bytes());
-    map.body[24..28].copy_from_slice(&PROT_READ.to_le_bytes());
-    map.body[28..32].copy_from_slice(&MAP_SHARED.to_le_bytes());
-    let mut bytes = [0; 320];
-    unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr().cast(), map) };
-    table.ioctl(&mut host, -1, W::REQUEST, &mut bytes).unwrap();
-    let pending: W::Packet = unsafe { core::ptr::read_unaligned(bytes.as_ptr().cast()) };
-    assert_eq!(pending.state, W::PENDING);
-    assert!(host.gbm_bo_bind_calls.is_empty());
-    assert_eq!(
-        table.finish_owned_mapping(&mut host, pid, pid, token, 2, 0),
-        Err(Errno::EACCES)
-    );
-    assert_eq!(
-        table.finish_owned_mapping(&mut host, pid, 999_999, token, 2, 0),
-        Err(Errno::ESRCH)
-    );
-    assert_eq!(table.fork_process_for_caller(pid, pid), Err(Errno::EBUSY));
-    table
-        .finish_owned_mapping(&mut host, pid, tid, token, 2, 0)
-        .unwrap();
-    assert_eq!(host.gbm_bo_bind_calls.len(), 1);
-    table
-        .finish_owned_mapping(&mut host, pid, tid, token, 2, 0)
-        .unwrap();
-    assert_eq!(host.gbm_bo_bind_calls.len(), 1);
-    let c = table.fork_process_for_caller(pid, pid).unwrap();
-    sys_exit(table.get_mut(c).unwrap(), &mut host, 0);
-    sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
-    assert_eq!(host.gbm_bo_destroy_calls.len(), 1);
-}
-#[test]
-fn owned_resource_forced_removal_rolls_back_staged_split_holds_before_old_mapping_release() {
-    use crate::process_table::ProcessTable;
-    use wasm_posix_shared::mmap::*;
-    let mut table = ProcessTable::new();
-    let pid = table.create_process().unwrap();
-    let mut host = MockHostIO::new();
-    let p = table.get_mut(pid).unwrap();
-    let fd = sys_open(p, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-    let token = acquire(p, &mut host, fd, 1);
-    let mut large = operation(token, 1, DRM_IOCTL_MODE_CREATE_DUMB, 32);
-    large.flags = W::CAPTURE_BO;
-    for (offset, value) in [(0, 768u32), (4, 64), (8, 32)] {
-        large.body[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-    }
-    let old = call(p, &mut host, large);
-    assert_eq!(old.result, 0);
-    let index = p.fd_table.get(fd).unwrap().ofd_ref.0;
-    let old_bo = dri_state(p, index).unwrap().gem.borrow().handles[&word(&old, 16)];
-    let addr = sys_mmap(
-        p,
-        &mut host,
-        0,
-        0x30000,
-        PROT_READ | PROT_WRITE,
-        MAP_SHARED,
-        fd,
-        (u64::from(old_bo) << 12) as i64,
-    )
-    .unwrap();
-    release(p, &mut host, old.source_token, 1, true);
-    let new = create(p, &mut host, token, 2);
-    let new_bo = dri_state(p, index).unwrap().gem.borrow().handles[&word(&new, 16)];
-    let mut map = W::Packet {
-        action: W::MMAP,
-        token,
-        transaction: 3,
-        acknowledge: 2,
-        source_token: new.source_token,
-        length: 32,
-        ..Default::default()
-    };
-    map.body[..8].copy_from_slice(&((addr + 0x10000) as u64).to_le_bytes());
-    map.body[8..16].copy_from_slice(&64u64.to_le_bytes());
-    map.body[24..28].copy_from_slice(&PROT_READ.to_le_bytes());
-    map.body[28..32].copy_from_slice(&(MAP_SHARED | MAP_FIXED).to_le_bytes());
-    assert_eq!(try_packet(p, &mut host, map).1.state, W::PENDING);
-    assert_eq!(
-        crate::dri::with_registry(|r| r.get(old_bo).unwrap().refcount),
-        2
-    );
-    let removed = table.remove_process(pid).unwrap();
-    assert!(crate::dri::with_registry(
-        |r| r.get(old_bo).is_none() && r.get(new_bo).is_none()
-    ));
-    assert_eq!(
-        removed
-            .dri_effects
-            .iter()
-            .filter(|e| **e == DriReleaseEffect::DestroyBo(old_bo))
-            .count(),
-        1
-    );
-    assert_eq!(
-        removed
-            .dri_effects
-            .iter()
-            .filter(|e| **e == DriReleaseEffect::DestroyBo(new_bo))
-            .count(),
-        1
-    );
-}
-
-fn exact_map_packet(token: u32, bo: u32, tx: u64, addr: usize, len: usize, fixed: bool) -> W::Packet {
-    use wasm_posix_shared::mmap::*;
-    let mut packet = W::Packet { action: W::MMAP_EXACT, token, source_token: bo,
-        transaction: tx, acknowledge: tx - 1, length: 40, ..Default::default() };
-    packet.body[..8].copy_from_slice(&(addr as u64).to_le_bytes());
-    packet.body[8..16].copy_from_slice(&(len as u64).to_le_bytes());
-    packet.body[24..28].copy_from_slice(&(PROT_READ | PROT_WRITE).to_le_bytes());
-    packet.body[28..32].copy_from_slice(&(MAP_SHARED | if fixed { MAP_FIXED } else { 0 }).to_le_bytes());
-    packet
 }
 fn exact_unmap_packet(token: u32, bo: u32, tx: u64, id: u64) -> W::Packet {
     let mut packet = W::Packet { action: W::UNMAP_EXACT, token, source_token: bo,
@@ -1856,174 +1239,6 @@ fn exact_unmap_packet(token: u32, bo: u32, tx: u64, id: u64) -> W::Packet {
 fn exact_mapping_id(packet: &W::Packet) -> u64 {
     u64::from_le_bytes(packet.body[32..40].try_into().unwrap())
 }
-#[test]
-fn exact_mapping_same_address_same_bo_replacement_survives_old_cleanup_and_recovery() {
-    let mut proc = Process::new(1); let mut host = MockHostIO::new();
-    let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-    let token = acquire(&mut proc, &mut host, fd, 1);
-    let bo = create(&mut proc, &mut host, token, 1).source_token;
-    let first = call(&mut proc, &mut host, exact_map_packet(token, bo, 2, 0, 0x10000, false));
-    assert_eq!(first.result, 0); let first_id = exact_mapping_id(&first);
-    let addr = u64::from_le_bytes(first.body[..8].try_into().unwrap()) as usize;
-    let replacement = call(&mut proc, &mut host, exact_map_packet(token, bo, 3, addr, 0x10000, true));
-    assert_eq!(replacement.result, 0); let replacement_id = exact_mapping_id(&replacement);
-    assert!(replacement_id > first_id);
-    sys_close(&mut proc, &mut host, fd).unwrap();
-    let unbinds = host.gbm_bo_unbind_calls.len();
-    let cleanup = exact_unmap_packet(token, bo, 4, first_id);
-    assert_eq!(call(&mut proc, &mut host, cleanup).result, 0);
-    assert_eq!(host.gbm_bo_unbind_calls.len(), unbinds);
-    assert_eq!(proc.dri_bindings.len(), 1);
-    assert_eq!(call(&mut proc, &mut host, cleanup).result, 0);
-    let recovered = call(&mut proc, &mut host, W::Packet { action: W::READ_LAST,
-        token, transaction: 4, ..Default::default() });
-    assert_eq!(recovered.action, W::UNMAP_EXACT); assert_eq!(recovered.result, 0);
-    assert_eq!(host.gbm_bo_unbind_calls.len(), unbinds);
-    assert_eq!(proc.memory.exact_mapping_ranges(replacement_id,
-        proc.owned_resources.target(token, proc.pid, proc.exec_generation).unwrap().id.0, None).unwrap(),
-        [(addr, addr + 0x10000)]);
-    assert_eq!(call(&mut proc, &mut host, exact_unmap_packet(token, bo, 5, replacement_id)).result, 0);
-    assert!(proc.dri_bindings.is_empty()); sys_exit(&mut proc, &mut host, 0);
-}
-#[test]
-fn exact_mapping_partial_replacement_preserves_new_middle_and_retires_only_old_fragments() {
-    use wasm_posix_shared::mmap::*;
-    let mut proc = Process::new(1); let mut host = MockHostIO::new();
-    let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-    let token = acquire(&mut proc, &mut host, fd, 1);
-    let mut create_packet = operation(token, 1, DRM_IOCTL_MODE_CREATE_DUMB, 32);
-    create_packet.flags = W::CAPTURE_BO;
-    create_packet.body[..4].copy_from_slice(&768u32.to_le_bytes());
-    create_packet.body[4..8].copy_from_slice(&64u32.to_le_bytes());
-    create_packet.body[8..12].copy_from_slice(&32u32.to_le_bytes());
-    let created = call(&mut proc, &mut host, create_packet); assert_eq!(created.result, 0);
-    let bo = created.source_token;
-    let mapped = call(&mut proc, &mut host, exact_map_packet(token, bo, 2, 0, 0x30000, false));
-    assert_eq!(mapped.result, 0); let id = exact_mapping_id(&mapped);
-    let addr = u64::from_le_bytes(mapped.body[..8].try_into().unwrap()) as usize;
-    sys_mmap(&mut proc, &mut host, addr + 0x10000, 0x10000,
-        PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0).unwrap();
-    let before = host.gbm_bo_unbind_calls.len();
-    assert_eq!(call(&mut proc, &mut host, exact_unmap_packet(token, bo, 3, id)).result, 0);
-    let spans: Vec<_> = host.gbm_bo_unbind_calls[before..].iter().map(|v| (v.2, v.3)).collect();
-    assert_eq!(spans, [(addr, 0x10000), (addr + 0x20000, 0x10000)]);
-    assert!(proc.dri_bindings.is_empty());
-    assert!(proc.memory.mappings().iter().any(|m| m.addr == addr + 0x10000 && m.len == 0x10000 && m.exact_mapping.is_none()));
-    sys_exit(&mut proc, &mut host, 0);
-}
-#[test]
-fn exact_mapping_same_bo_prefix_preserves_replacement_through_old_cleanup_recovery() {
-    let mut proc = Process::new(1); let mut host = MockHostIO::new();
-    let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-    let token = acquire(&mut proc, &mut host, fd, 1);
-    let mut create_packet = operation(token, 1, DRM_IOCTL_MODE_CREATE_DUMB, 32);
-    create_packet.flags = W::CAPTURE_BO;
-    create_packet.body[..4].copy_from_slice(&192u32.to_le_bytes());
-    create_packet.body[4..8].copy_from_slice(&256u32.to_le_bytes());
-    create_packet.body[8..12].copy_from_slice(&32u32.to_le_bytes());
-    let created = call(&mut proc, &mut host, create_packet); assert_eq!(created.result, 0);
-    let bo = created.source_token;
-    let first = call(&mut proc, &mut host, exact_map_packet(token, bo, 2, 0, 0x30000, false));
-    assert_eq!(first.result, 0);
-    let first_id = exact_mapping_id(&first);
-    let addr = u64::from_le_bytes(first.body[..8].try_into().unwrap()) as usize;
-    let replacement = call(&mut proc, &mut host,
-        exact_map_packet(token, bo, 3, addr + 0x10000, 0x10000, true));
-    assert_eq!(replacement.result, 0);
-    let replacement_id = exact_mapping_id(&replacement);
-    assert!(replacement_id > first_id);
-    sys_close(&mut proc, &mut host, fd).unwrap();
-    // Same address/BO is insufficient authority: only the old mapping's two
-    // surviving fragments belong to this receipt, including after recovery.
-    let before = host.gbm_bo_unbind_calls.len();
-    let cleanup = exact_unmap_packet(token, bo, 4, first_id);
-    assert_eq!(call(&mut proc, &mut host, cleanup).result, 0);
-    let spans: Vec<_> = host.gbm_bo_unbind_calls[before..].iter().map(|v| (v.2, v.3)).collect();
-    assert_eq!(spans, [(addr, 0x10000), (addr + 0x20000, 0x10000)]);
-    assert_eq!(call(&mut proc, &mut host, cleanup).result, 0);
-    let recovered = call(&mut proc, &mut host, W::Packet { action: W::READ_LAST,
-        token, transaction: 4, ..Default::default() });
-    assert_eq!(recovered.action, W::UNMAP_EXACT); assert_eq!(recovered.result, 0);
-    assert_eq!(host.gbm_bo_unbind_calls.len(), before + 2);
-    assert_eq!(proc.dri_bindings.len(), 1);
-    assert_eq!((proc.dri_bindings[0].addr, proc.dri_bindings[0].len), (addr + 0x10000, 0x10000));
-    assert_eq!(call(&mut proc, &mut host,
-        exact_unmap_packet(token, bo, 5, replacement_id)).result, 0);
-    assert!(proc.dri_bindings.is_empty());
-    sys_exit(&mut proc, &mut host, 0);
-}
-#[test]
-fn exact_mapping_failed_constructor_burns_identity_and_preserves_old_vma() {
-    use wasm_posix_shared::mmap::*;
-    for backing_failure in [false, true] {
-        let mut proc = Process::new(1); let mut host = MockHostIO::new();
-        let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-        let token = acquire(&mut proc, &mut host, fd, 1);
-        let bo = create(&mut proc, &mut host, token, 1).source_token;
-        let addr = sys_mmap(&mut proc, &mut host, 0, 0x10000, PROT_READ | PROT_WRITE,
-            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0).unwrap();
-        let (status, pending) = try_packet(&mut proc, &mut host, exact_map_packet(token, bo, 2, addr, 0x10000, true));
-        assert_eq!(status, Ok(())); assert_eq!(pending.state, W::PENDING);
-        let failed_id = exact_mapping_id(&pending); assert_ne!(failed_id, 0);
-        if backing_failure { host.gbm_bo_bind_rc = -(Errno::ENOMEM as i32); }
-        crate::owned_resource::finish_mapping(&mut proc, &mut AdvisoryLockManager::new(), &mut host,
-            1, token, 2, if backing_failure { 0 } else { Errno::ENOMEM as u32 }).unwrap();
-        let failed = call(&mut proc, &mut host, W::Packet { action: W::READ_LAST,
-            token, transaction: 2, ..Default::default() });
-        assert_eq!(failed.result, -(Errno::ENOMEM as i32)); assert_eq!(exact_mapping_id(&failed), failed_id);
-        assert!(proc.memory.mappings().iter().any(|m| m.addr == addr && m.exact_mapping.is_none()));
-        host.gbm_bo_bind_rc = 0;
-        let next = call(&mut proc, &mut host, exact_map_packet(token, bo, 3, addr, 0x10000, true));
-        assert_eq!(next.result, 0); assert!(exact_mapping_id(&next) > failed_id);
-        sys_exit(&mut proc, &mut host, 0);
-    }
-}
-#[test]
-fn exact_mapping_rejects_wrong_file_and_bo_before_unbinding_anything() {
-    let mut proc = Process::new(1); let mut host = MockHostIO::new();
-    let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-    let token = acquire(&mut proc, &mut host, fd, 1);
-    let bo = create(&mut proc, &mut host, token, 1).source_token;
-    let mapped = call(&mut proc, &mut host, exact_map_packet(token, bo, 2, 0, 0x10000, false));
-    let id = exact_mapping_id(&mapped);
-    let other_fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-    let other_file = acquire(&mut proc, &mut host, other_fd, 2);
-    assert_eq!(call(&mut proc, &mut host, exact_unmap_packet(other_file, 0, 1, id)).result, -(Errno::EACCES as i32));
-    let other_bo = create(&mut proc, &mut host, token, 3).source_token;
-    assert_eq!(call(&mut proc, &mut host, exact_unmap_packet(token, other_bo, 4, id)).result, -(Errno::EACCES as i32));
-    assert!(host.gbm_bo_unbind_calls.is_empty()); assert_eq!(proc.dri_bindings.len(), 1);
-    assert_eq!(call(&mut proc, &mut host, exact_unmap_packet(token, bo, 5, id)).result, 0);
-    sys_exit(&mut proc, &mut host, 0);
-}
-#[test]
-fn exact_mapping_fork_inherits_live_identity_and_retired_high_water_mark() {
-    use crate::process_table::ProcessTable;
-    let mut table = ProcessTable::new(); let pid = table.create_process().unwrap();
-    let mut host = MockHostIO::new(); let proc = table.get_mut(pid).unwrap();
-    let fd = sys_open(proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
-    let token = acquire(proc, &mut host, fd, 1); let bo = create(proc, &mut host, token, 1).source_token;
-    let mapped = call(proc, &mut host, exact_map_packet(token, bo, 2, 0, 0x10000, false));
-    let id = exact_mapping_id(&mapped); let child = table.fork_process_for_caller(pid, pid).unwrap();
-    let child_proc = table.get_mut(child).unwrap();
-    assert_eq!(call(child_proc, &mut host, exact_unmap_packet(token, bo, 3, id)).result, 0);
-    assert!(child_proc.dri_bindings.is_empty());
-    let new = call(child_proc, &mut host, exact_map_packet(token, bo, 4, 0, 0x10000, false));
-    assert!(exact_mapping_id(&new) > id);
-    assert_eq!(table.get(pid).unwrap().dri_bindings.len(), 1);
-    sys_exit(table.get_mut(child).unwrap(), &mut host, 0);
-    let parent = table.get_mut(pid).unwrap();
-    assert_eq!(call(parent, &mut host, exact_unmap_packet(token, bo, 3, id)).result, 0);
-    let retired_high = exact_mapping_id(&call(parent, &mut host, exact_map_packet(token, bo, 4, 0, 0x10000, false)));
-    assert_eq!(call(parent, &mut host, exact_unmap_packet(token, bo, 5, retired_high)).result, 0);
-    assert!(parent.dri_bindings.is_empty());
-    let next_child = table.fork_process_for_caller(pid, pid).unwrap();
-    let next = call(table.get_mut(next_child).unwrap(), &mut host,
-        exact_map_packet(token, bo, 6, 0, 0x10000, false));
-    assert!(exact_mapping_id(&next) > retired_high, "no live ID remains from which to reconstruct the allocator");
-    sys_exit(table.get_mut(next_child).unwrap(), &mut host, 0);
-    sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
-}
-
 #[test]
 fn exact_mapping_metadata_does_not_change_fork21_serialized_bytes() {
     use crate::memory::ExactMappingIdentity;
@@ -2049,4 +1264,419 @@ fn exact_mapping_metadata_does_not_change_fork21_serialized_bytes() {
     child.memory.inherit_exact_mapping_ids(&proc.memory);
     assert_eq!(child.memory.mappings()[0].exact_mapping.unwrap().id, id);
     assert!(child.memory.reserve_exact_mapping_id().unwrap() > burned);
+}
+
+
+
+fn grouped_cpu_setup() -> (crate::process_table::ProcessTable, u32, u32, i32, u32, MockHostIO) {
+    use crate::{memory::linear::InitialLayout, memory_group::MemoryGroupLimits, process_table::ProcessTable};
+    let mut table = ProcessTable::new();
+    table.memory_groups().configure(128, 1).unwrap();
+    let group = table.memory_groups().create(MemoryGroupLimits { maximum_pages: 64, maximum_processes: 4, maximum_tasks: 8 }).unwrap();
+    let pid = table.create_process().unwrap();
+    table.get_mut(pid).unwrap().memory.install_group_linear_layout(InitialLayout { initial_pages: 4, maximum_pages: 64,
+        brk_base: 3 * 65536, mmap_base: 4 * 65536, brk_limit: 64 * 65536, control_start: 0, control_end: 3 * 65536 }).unwrap();
+    let admission = table.prepare_process_memory_group(group, pid).unwrap();
+    table.memory_groups().start(admission).unwrap();
+    let mut host = MockHostIO::new();
+    let proc = table.get_mut(pid).unwrap();
+    let fd = sys_open(proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
+    let handle = raw_create(proc, &mut host, fd);
+    let bo = *dri_state(proc, proc.fd_table.get(fd).unwrap().ofd_ref.0).unwrap().gem.borrow().handles.get(&handle).unwrap();
+    (table, pid, group.as_raw(), fd, bo, host)
+}
+
+#[test]
+fn grouped_cpu_mmap_uses_one_object_across_alias_fork_close_and_fixed_retirement() {
+    use wasm_posix_shared::mmap::*;
+    let (mut table, pid, group, fd, bo, mut host) = grouped_cpu_setup();
+    let args = [0, 65536, 3, MAP_SHARED as u64, fd as u64, bo as u64];
+    let first = table.prepare_group_memory_change_with_io(pid, pid, Syscall::Mmap as u32, args, 4, &mut host).unwrap();
+    assert_eq!((first.population_length, first.shared_length, first.shared_offset), (0, 65536, 0));
+    assert_ne!(first.shared_object, 0);
+    assert!(table.get(pid).unwrap().dri_bindings.is_empty());
+    table.cancel_group_memory_change(pid, pid, first.token).unwrap();
+    assert!(table.get(pid).unwrap().memory.mappings().is_empty());
+    let next = table.prepare_group_memory_change_with_io(pid, pid, Syscall::Mmap as u32, args, 4, &mut host).unwrap();
+    assert_ne!(next.shared_object, first.shared_object);
+    table.commit_group_memory_change_with_io(pid, pid, next.token, &mut host).unwrap();
+    let alias = table.prepare_group_memory_change_with_io(pid, pid, Syscall::Mmap as u32, args, 5, &mut host).unwrap();
+    assert_eq!(alias.shared_object, next.shared_object);
+    table.commit_group_memory_change_with_io(pid, pid, alias.token, &mut host).unwrap();
+    assert_eq!(crate::dri::with_registry(|r| r.group_storage(bo).map(|s| s.group())), Some(group));
+    let receipt = table.memory_group_task(pid, pid).unwrap().unwrap().record();
+    let child = table.fork_group_memory_process(receipt, 6).unwrap();
+    assert_eq!(table.get(child).unwrap().dri_bindings.len(), 2);
+    sys_close(table.get_mut(pid).unwrap(), &mut host, fd).unwrap();
+    let fixed = [next.result(), 65536, 3, (MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS) as u64, u64::MAX, 0];
+    let replacement = table.prepare_group_memory_change_with_io(pid, pid, Syscall::Mmap as u32, fixed, 6, &mut host).unwrap();
+    table.commit_group_memory_change_with_io(pid, pid, replacement.token, &mut host).unwrap();
+    assert_eq!(table.get(pid).unwrap().dri_bindings.len(), 1);
+    assert!(table.get(pid).unwrap().dri_bindings.iter().all(|b| b.addr != next.result() as usize));
+    assert_eq!(table.get(child).unwrap().dri_bindings.len(), 2);
+    sys_exit(table.get_mut(child).unwrap(), &mut host, 0);
+    sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
+    assert!(!crate::dri::with_registry(|r| r.group_storage_alive(group, next.shared_object)));
+}
+
+#[test]
+fn grouped_cpu_owned_mapping_retains_exact_unmap_identity_and_shared_object() {
+    use wasm_posix_shared::mmap::*;
+    let (mut table, pid, _, fd, bo, mut host) = grouped_cpu_setup();
+    let token = acquire(table.get_mut(pid).unwrap(), &mut host, fd, 1);
+    let mut map = W::Packet { action: W::MMAP_EXACT, token, transaction: 1, length: 40, ..Default::default() };
+    map.body[8..16].copy_from_slice(&65536u64.to_le_bytes());
+    map.body[16..24].copy_from_slice(&((bo as u64) << 12).to_le_bytes());
+    map.body[24..28].copy_from_slice(&(PROT_READ | PROT_WRITE).to_le_bytes());
+    map.body[28..32].copy_from_slice(&MAP_SHARED.to_le_bytes());
+    let mut bytes = [0; 320];
+    unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr().cast(), map); }
+    let first = table.prepare_group_owned_mapping(pid, pid, 4, &mut bytes, &mut host).unwrap().unwrap();
+    assert_ne!(first.shared_object, 0);
+    let response: W::Packet = unsafe { core::ptr::read_unaligned(bytes.as_ptr().cast()) };
+    let identity = exact_mapping_id(&response);
+    assert_eq!(table.finish_group_owned_mapping(pid, pid, token, 1, 0, &mut host), Ok(0));
+    let unmap = exact_unmap_packet(token, 0, 2, identity);
+    unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr().cast(), unmap); }
+    let removal = table.prepare_group_owned_mapping(pid, pid, 5, &mut bytes, &mut host).unwrap().unwrap();
+    assert!(matches!(removal.effect, crate::group_memory_change::Effect::Unmap { .. }));
+    assert_eq!(table.finish_group_owned_mapping(pid, pid, token, 2, 0, &mut host), Ok(0));
+    assert!(table.get(pid).unwrap().dri_bindings.is_empty());
+    assert!(table.get(pid).unwrap().memory.mappings().is_empty());
+    sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
+}
+
+
+#[test]
+fn grouped_cpu_fixed_bo_mapping_reserves_its_slot_in_the_replacement_table() {
+    use wasm_posix_shared::mmap::*;
+    let (mut table, pid, _, fd, bo, mut host) = grouped_cpu_setup();
+    let args = [0, 65536, 3, MAP_SHARED as u64, fd as u64, bo as u64];
+    let first = table.prepare_group_memory_change_with_io(pid, pid, Syscall::Mmap as u32, args, 4, &mut host).unwrap();
+    table.commit_group_memory_change_with_io(pid, pid, first.token, &mut host).unwrap();
+    let second = table.prepare_group_memory_change_with_io(pid, pid, Syscall::Mmap as u32, args, 5, &mut host).unwrap();
+    table.commit_group_memory_change_with_io(pid, pid, second.token, &mut host).unwrap();
+    let fixed = [first.result(), 65536, 3, (MAP_SHARED | MAP_FIXED) as u64, fd as u64, bo as u64];
+    let next = table.prepare_group_memory_change_with_io(pid, pid, Syscall::Mmap as u32, fixed, 6, &mut host).unwrap();
+    table.commit_group_memory_change_with_io(pid, pid, next.token, &mut host).unwrap();
+    assert_eq!(table.get(pid).unwrap().dri_bindings.len(), 2);
+    sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
+}
+
+#[test]
+fn grouped_cpu_cancel_after_descriptor_close_destroys_the_last_native_storage_once() {
+    use wasm_posix_shared::mmap::*;
+    let (mut table, pid, _, fd, bo, mut host) = grouped_cpu_setup();
+    let args = [0, 65536, 3, MAP_SHARED as u64, fd as u64, bo as u64];
+    let plan = table.prepare_group_memory_change_with_io(pid, pid, Syscall::Mmap as u32, args, 4, &mut host).unwrap();
+    sys_close(table.get_mut(pid).unwrap(), &mut host, fd).unwrap();
+    assert!(bo_live(bo), "the pending mapping holds the bo");
+    table.cancel_group_memory_change_with_io(pid, pid, plan.token, &mut host).unwrap();
+    assert!(!bo_live(bo));
+    sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
+    assert!(!bo_live(bo));
+}
+
+#[test]
+fn grouped_cpu_exit_during_unpublished_mapping_releases_pending_native_custody() {
+    use wasm_posix_shared::mmap::*;
+    let (mut table, pid, _, fd, bo, mut host) = grouped_cpu_setup();
+    let args = [0, 65536, 3, MAP_SHARED as u64, fd as u64, bo as u64];
+    let plan = table.prepare_group_memory_change_with_io(pid, pid, Syscall::Mmap as u32, args, 4, &mut host).unwrap();
+    sys_close(table.get_mut(pid).unwrap(), &mut host, fd).unwrap();
+    sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
+    assert!(!bo_live(bo));
+    table.cancel_group_memory_change_with_io(pid, pid, plan.token, &mut host).unwrap();
+    assert!(!bo_live(bo));
+}
+
+
+#[test]
+fn grouped_cpu_prefix_maps_encode_the_full_descriptor_object_without_population() {
+    use wasm_posix_shared::mmap::*;
+    let (mut table, pid, _, fd, bo, mut host) = grouped_cpu_setup();
+    crate::dri::with_registry(|r| r.get_mut(bo).unwrap().size = 3 * 65536);
+    let args = [0, 65536, 3, MAP_SHARED as u64, fd as u64, bo as u64];
+    let plan = table.prepare_group_memory_change_with_io(pid, pid, Syscall::Mmap as u32, args, 4, &mut host).unwrap();
+    assert_eq!((plan.population_length, plan.shared_length), (0, 3 * 65536));
+    let mut bytes = [0; wasm_posix_shared::group_memory_change::DESCRIPTION_BYTES];
+    plan.record().encode(&mut bytes).unwrap();
+    table.cancel_group_memory_change_with_io(pid, pid, plan.token, &mut host).unwrap();
+    sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
+}
+
+/// A kgpu BO (Rust GPU slice 5 ruling G9) through an owned capability: one
+/// made here from a dumb BO by hand, since only the tier matters to these
+/// paths. Returns (proc, host, fd, driver token, BO capability, bo).
+fn owned_kgpu_bo() -> (Process, MockHostIO, i32, u32, W::Packet, u32) {
+    let mut proc = Process::new(1);
+    let mut host = MockHostIO::new();
+    let fd = sys_open(&mut proc, &mut host, b"/dev/dri/renderD128", O_RDWR, 0).unwrap();
+    let token = acquire(&mut proc, &mut host, fd, 1);
+    let captured = create(&mut proc, &mut host, token, 1);
+    let bo = match proc.owned_resources.resources[proc
+        .owned_resources
+        .index(captured.source_token, 1, proc.exec_generation)
+        .unwrap()]
+    .kind
+    .unwrap()
+    {
+        crate::owned_resource::Kind::Bo { bo, .. } => bo,
+        _ => unreachable!(),
+    };
+    crate::dri::with_registry(|r| r.get_mut(bo).unwrap().tier = crate::dri::BoTier::Kgpu);
+    (proc, host, fd, token, captured, bo)
+}
+
+fn end_owned_kgpu_bo(mut proc: Process, mut host: MockHostIO, fd: i32, token: u32, captured: W::Packet, bo: u32,
+    tx: u64, driver_tx: u64) {
+    crate::dri::with_registry(|r| r.get_mut(bo).unwrap().tier = crate::dri::BoTier::CpuShared);
+    release(&mut proc, &mut host, captured.source_token, tx, true);
+    release(&mut proc, &mut host, token, driver_tx, false);
+    sys_close(&mut proc, &mut host, fd).unwrap();
+}
+
+#[test]
+fn kgpu_bo_owned_map_refused() {
+    let (mut proc, mut host, fd, token, captured, bo) = owned_kgpu_bo();
+    let mut map = W::Packet {
+        action: W::MMAP,
+        token,
+        transaction: 2,
+        acknowledge: 1,
+        source_token: captured.source_token,
+        length: 32,
+        ..Default::default()
+    };
+    map.body[8..16].copy_from_slice(&64u64.to_le_bytes());
+    map.body[16..24].copy_from_slice(&(u64::from(bo) << 12).to_le_bytes());
+    map.body[24..28].copy_from_slice(&wasm_posix_shared::mmap::PROT_READ.to_le_bytes());
+    map.body[28..32].copy_from_slice(&wasm_posix_shared::mmap::MAP_SHARED.to_le_bytes());
+    assert_eq!(call(&mut proc, &mut host, map).result, -(Errno::EINVAL as i32));
+    end_owned_kgpu_bo(proc, host, fd, token, captured, bo, 1, 3);
+}
+
+#[test]
+fn kgpu_bo_owned_tier_code() {
+    let (mut proc, mut host, fd, token, captured, bo) = owned_kgpu_bo();
+    let info = call(
+        &mut proc,
+        &mut host,
+        W::Packet {
+            action: W::BO_INFO,
+            transaction: 1,
+            token: captured.source_token,
+            length: 32,
+            ..Default::default()
+        },
+    );
+    assert_eq!(info.result, 0);
+    assert_eq!(word(&info, 24), 1, "device-only: no CPU storage to map");
+    end_owned_kgpu_bo(proc, host, fd, token, captured, bo, 2, 2);
+}
+
+// POSIX munmap and MAP_FIXED may split an exact device mapping anywhere.
+// A memory-group process must then retire every surviving fragment, in any
+// order and through any path, and release the BO with the last of them.
+const GP: usize = 65536;
+fn grouped_extent(table: &crate::process_table::ProcessTable, pid: u32) -> u32 {
+    table.get(pid).unwrap().memory.group_virtual_extent().unwrap()
+}
+/// One three-page exact BO mapping: (token, exact identity, address).
+fn grouped_exact_bo_map(table: &mut crate::process_table::ProcessTable, pid: u32, fd: i32, bo: u32,
+    host: &mut MockHostIO) -> (u32, u64, usize) {
+    use wasm_posix_shared::mmap::*;
+    crate::dri::with_registry(|r| r.get_mut(bo).unwrap().size = (3 * GP) as _);
+    let token = acquire(table.get_mut(pid).unwrap(), host, fd, 1);
+    let mut map = W::Packet { action: W::MMAP_EXACT, token, transaction: 1, length: 40, ..Default::default() };
+    map.body[8..16].copy_from_slice(&(3 * GP as u64).to_le_bytes());
+    map.body[16..24].copy_from_slice(&((bo as u64) << 12).to_le_bytes());
+    map.body[24..28].copy_from_slice(&(PROT_READ | PROT_WRITE).to_le_bytes());
+    map.body[28..32].copy_from_slice(&MAP_SHARED.to_le_bytes());
+    let mut bytes = [0; 320];
+    unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr().cast(), map); }
+    let extent = grouped_extent(table, pid);
+    let plan = table.prepare_group_owned_mapping(pid, pid, extent, &mut bytes, host).unwrap().unwrap();
+    let response: W::Packet = unsafe { core::ptr::read_unaligned(bytes.as_ptr().cast()) };
+    assert_eq!(table.finish_group_owned_mapping(pid, pid, token, 1, 0, host), Ok(0));
+    (token, exact_mapping_id(&response), plan.result() as usize)
+}
+/// One whole ordinary grouped syscall: prepare, then commit.
+fn grouped_syscall(table: &mut crate::process_table::ProcessTable, pid: u32, host: &mut MockHostIO,
+    syscall: Syscall, args: [u64; 6]) -> Result<crate::group_memory_change::Description, Errno> {
+    let extent = grouped_extent(table, pid);
+    let plan = table.prepare_group_memory_change_with_io(pid, pid, syscall as u32, args, extent, host)?;
+    table.commit_group_memory_change_with_io(pid, pid, plan.token, host)
+}
+/// gbm_bo_unmap's exact retirement: the prepared description (None when no
+/// fragment survives) and the guest-visible result.
+fn grouped_exact_unmap(table: &mut crate::process_table::ProcessTable, pid: u32, host: &mut MockHostIO,
+    token: u32, tx: u64, id: u64) -> (Option<crate::group_memory_change::Description>, i32) {
+    let mut bytes = [0; 320];
+    unsafe { core::ptr::write_unaligned(bytes.as_mut_ptr().cast(), exact_unmap_packet(token, 0, tx, id)); }
+    let extent = grouped_extent(table, pid);
+    let plan = table.prepare_group_owned_mapping(pid, pid, extent, &mut bytes, host).unwrap();
+    if plan.is_some() {
+        return (plan, table.finish_group_owned_mapping(pid, pid, token, tx, 0, host).unwrap());
+    }
+    let response: W::Packet = unsafe { core::ptr::read_unaligned(bytes.as_ptr().cast()) };
+    (None, response.result)
+}
+fn mapped_pages(table: &crate::process_table::ProcessTable, pid: u32) -> Vec<(usize, usize)> {
+    table.get(pid).unwrap().memory.mappings().iter().map(|m| (m.addr, m.len)).collect()
+}
+fn binding_spans(table: &crate::process_table::ProcessTable, pid: u32) -> Vec<(usize, usize, u64)> {
+    let mut spans: Vec<_> = table.get(pid).unwrap().dri_bindings.iter().map(|b| (b.addr, b.len, b.bo_offset)).collect();
+    spans.sort();
+    spans
+}
+fn unmap_args(addr: usize, len: usize) -> [u64; 6] { [addr as u64, len as u64, 0, 0, 0, 0] }
+fn fixed_anonymous_args(addr: usize) -> [u64; 6] {
+    use wasm_posix_shared::mmap::*;
+    [addr as u64, GP as u64, 3, (MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS) as u64, u64::MAX, 0]
+}
+
+#[test]
+fn grouped_exact_unmap_retires_what_survives_a_head_middle_or_tail_munmap() {
+    for page in 0..3 {
+        let (mut table, pid, _, fd, bo, mut host) = grouped_cpu_setup();
+        let (token, id, base) = grouped_exact_bo_map(&mut table, pid, fd, bo, &mut host);
+        grouped_syscall(&mut table, pid, &mut host, Syscall::Munmap, unmap_args(base + page * GP, GP)).unwrap();
+        let survivors: Vec<_> = (0..3).filter(|at| *at != page)
+            .map(|at| (base + at * GP, GP, (at * GP) as u64)).collect();
+        // Head and tail leave one contiguous fragment; the middle leaves two.
+        let mut expected = survivors.clone();
+        if page != 1 { expected = vec![(survivors[0].0, 2 * GP, survivors[0].2)]; }
+        assert_eq!(binding_spans(&table, pid), expected, "page {page}");
+        let (plan, result) = grouped_exact_unmap(&mut table, pid, &mut host, token, 2, id);
+        assert_eq!(result, 0, "exact retirement after munmap of page {page}");
+        let first = survivors[0].0;
+        let end = survivors.last().unwrap().0 + GP;
+        assert_eq!(plan.unwrap().effect, crate::group_memory_change::Effect::Unmap { addr: first, len: end - first });
+        assert!(table.get(pid).unwrap().dri_bindings.is_empty(), "page {page}");
+        assert!(mapped_pages(&table, pid).is_empty(), "page {page}");
+        assert!(bo_live(bo), "the GEM name still holds the BO");
+        sys_close(table.get_mut(pid).unwrap(), &mut host, fd).unwrap();
+        release(table.get_mut(pid).unwrap(), &mut host, token, 3, false);
+        assert!(!bo_live(bo), "page {page}: the last custody released the BO");
+        sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
+    }
+}
+
+#[test]
+fn grouped_exact_unmap_keeps_a_fixed_anonymous_replacement_of_the_middle() {
+    let (mut table, pid, _, fd, bo, mut host) = grouped_cpu_setup();
+    let (token, id, base) = grouped_exact_bo_map(&mut table, pid, fd, bo, &mut host);
+    let replacement = grouped_syscall(&mut table, pid, &mut host, Syscall::Mmap, fixed_anonymous_args(base + GP)).unwrap();
+    assert_eq!(replacement.result() as usize, base + GP);
+    assert_eq!(binding_spans(&table, pid), vec![(base, GP, 0), (base + 2 * GP, GP, 2 * GP as u64)]);
+    let (_, result) = grouped_exact_unmap(&mut table, pid, &mut host, token, 2, id);
+    assert_eq!(result, 0);
+    assert!(table.get(pid).unwrap().dri_bindings.is_empty());
+    let survivors = table.get(pid).unwrap().memory.mappings();
+    assert_eq!(survivors.len(), 1, "only the replacement survives");
+    assert_eq!((survivors[0].addr, survivors[0].len), (base + GP, GP));
+    assert!(survivors[0].exact_mapping.is_none() && survivors[0].file.is_none());
+    // A second retirement of the same identity finds nothing left to remove.
+    assert_eq!(grouped_exact_unmap(&mut table, pid, &mut host, token, 3, id), (None, 0));
+    sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
+}
+
+#[test]
+fn grouped_exact_unmap_keeps_a_fixed_mapping_of_the_same_bo_at_the_same_address() {
+    use wasm_posix_shared::mmap::*;
+    let (mut table, pid, _, fd, bo, mut host) = grouped_cpu_setup();
+    let (token, id, base) = grouped_exact_bo_map(&mut table, pid, fd, bo, &mut host);
+    let fixed = [(base + GP) as u64, GP as u64, 3, (MAP_SHARED | MAP_FIXED) as u64, fd as u64, bo as u64];
+    grouped_syscall(&mut table, pid, &mut host, Syscall::Mmap, fixed).unwrap();
+    assert_eq!(binding_spans(&table, pid), vec![(base, GP, 0), (base + GP, GP, 0), (base + 2 * GP, GP, 2 * GP as u64)]);
+    let (_, result) = grouped_exact_unmap(&mut table, pid, &mut host, token, 2, id);
+    assert_eq!(result, 0);
+    // Same BO and same address is still a different mapping.
+    assert_eq!(binding_spans(&table, pid), vec![(base + GP, GP, 0)]);
+    assert_eq!(mapped_pages(&table, pid), vec![(base + GP, GP)]);
+    sys_close(table.get_mut(pid).unwrap(), &mut host, fd).unwrap();
+    release(table.get_mut(pid).unwrap(), &mut host, token, 3, false);
+    assert!(bo_live(bo), "the surviving mapping holds the BO");
+    grouped_syscall(&mut table, pid, &mut host, Syscall::Munmap, unmap_args(base + GP, GP)).unwrap();
+    assert!(!bo_live(bo), "its last mapping released the BO");
+    sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
+}
+
+#[test]
+fn grouped_exact_fragments_unmap_in_either_order_and_release_the_bo_with_the_last() {
+    for order in [[0usize, 2], [2, 0]] {
+        let (mut table, pid, _, fd, bo, mut host) = grouped_cpu_setup();
+        let (token, id, base) = grouped_exact_bo_map(&mut table, pid, fd, bo, &mut host);
+        grouped_syscall(&mut table, pid, &mut host, Syscall::Mmap, fixed_anonymous_args(base + GP)).unwrap();
+        sys_close(table.get_mut(pid).unwrap(), &mut host, fd).unwrap();
+        release(table.get_mut(pid).unwrap(), &mut host, token, 2, false);
+        assert!(bo_live(bo), "the fragments hold the BO");
+        grouped_syscall(&mut table, pid, &mut host, Syscall::Munmap, unmap_args(base + order[0] * GP, GP)).unwrap();
+        assert_eq!(binding_spans(&table, pid), vec![(base + order[1] * GP, GP, (order[1] * GP) as u64)]);
+        assert!(bo_live(bo), "{order:?}: one fragment still holds the BO");
+        grouped_syscall(&mut table, pid, &mut host, Syscall::Munmap, unmap_args(base + order[1] * GP, GP)).unwrap();
+        assert!(table.get(pid).unwrap().dri_bindings.is_empty());
+        assert!(!bo_live(bo), "{order:?}: the last fragment released the BO");
+        assert_eq!(mapped_pages(&table, pid), vec![(base + GP, GP)]);
+        let _ = id;
+        sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
+    }
+    // Exact retirement of the second fragment after the first was unmapped.
+    for first in [0usize, 2] {
+        let (mut table, pid, _, fd, bo, mut host) = grouped_cpu_setup();
+        let (token, id, base) = grouped_exact_bo_map(&mut table, pid, fd, bo, &mut host);
+        grouped_syscall(&mut table, pid, &mut host, Syscall::Munmap, unmap_args(base + GP, GP)).unwrap();
+        grouped_syscall(&mut table, pid, &mut host, Syscall::Munmap, unmap_args(base + first * GP, GP)).unwrap();
+        assert_eq!(grouped_exact_unmap(&mut table, pid, &mut host, token, 2, id).1, 0);
+        assert!(table.get(pid).unwrap().dri_bindings.is_empty() && mapped_pages(&table, pid).is_empty());
+        sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
+        assert!(!bo_live(bo));
+    }
+}
+
+#[test]
+fn grouped_mprotect_of_an_exact_fragment_keeps_it_retirable() {
+    let (mut table, pid, _, fd, bo, mut host) = grouped_cpu_setup();
+    let (token, id, base) = grouped_exact_bo_map(&mut table, pid, fd, bo, &mut host);
+    grouped_syscall(&mut table, pid, &mut host, Syscall::Mmap, fixed_anonymous_args(base + 2 * GP)).unwrap();
+    // Protection splits the surviving two-page fragment into two VMAs.
+    grouped_syscall(&mut table, pid, &mut host, Syscall::Mprotect, [(base + GP) as u64, GP as u64, 1, 0, 0, 0]).unwrap();
+    let protections: Vec<_> = table.get(pid).unwrap().memory.mappings().iter()
+        .map(|m| (m.addr, m.prot, m.exact_mapping.map(|e| e.id))).collect();
+    assert_eq!(protections, vec![(base, 3, Some(id)), (base + GP, 1, Some(id)), (base + 2 * GP, 3, None)]);
+    let (_, result) = grouped_exact_unmap(&mut table, pid, &mut host, token, 2, id);
+    assert_eq!(result, 0);
+    assert!(table.get(pid).unwrap().dri_bindings.is_empty());
+    assert_eq!(mapped_pages(&table, pid), vec![(base + 2 * GP, GP)]);
+    sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
+    assert!(!bo_live(bo));
+}
+
+#[test]
+fn grouped_fork_inherits_exact_fragments_that_each_process_retires_alone() {
+    let (mut table, pid, _, fd, bo, mut host) = grouped_cpu_setup();
+    let (token, id, base) = grouped_exact_bo_map(&mut table, pid, fd, bo, &mut host);
+    grouped_syscall(&mut table, pid, &mut host, Syscall::Mmap, fixed_anonymous_args(base + GP)).unwrap();
+    let receipt = table.memory_group_task(pid, pid).unwrap().unwrap().record();
+    let extent = grouped_extent(&table, pid);
+    let child = table.fork_group_memory_process(receipt, extent).unwrap();
+    let child_main = table.memory_group_task(child, child).unwrap().unwrap();
+    table.memory_groups().start(child_main).unwrap();
+    let fragments = vec![(base, GP, 0), (base + 2 * GP, GP, 2 * GP as u64)];
+    assert_eq!(binding_spans(&table, child), fragments);
+    let (_, result) = grouped_exact_unmap(&mut table, child, &mut host, token, 2, id);
+    assert_eq!(result, 0, "the child retires its inherited fragments");
+    assert!(table.get(child).unwrap().dri_bindings.is_empty());
+    assert_eq!(mapped_pages(&table, child), vec![(base + GP, GP)]);
+    assert_eq!(binding_spans(&table, pid), fragments, "the parent's fragments are its own");
+    sys_exit(table.get_mut(child).unwrap(), &mut host, 0);
+    let (_, result) = grouped_exact_unmap(&mut table, pid, &mut host, token, 2, id);
+    assert_eq!(result, 0);
+    assert!(table.get(pid).unwrap().dri_bindings.is_empty());
+    assert_eq!(mapped_pages(&table, pid), vec![(base + GP, GP)]);
+    sys_close(table.get_mut(pid).unwrap(), &mut host, fd).unwrap();
+    release(table.get_mut(pid).unwrap(), &mut host, token, 3, false);
+    assert!(!bo_live(bo));
+    sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
 }

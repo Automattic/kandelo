@@ -10,22 +10,23 @@ import { writeFileSync } from "node:fs";
 import { constants as zlibConstants, zstdCompressSync } from "node:zlib";
 import { buildImage } from "../builder.ts";
 
-const SUBCOMMAND_USAGE = `Usage: mkrootfs build <MANIFEST> <sourceTree> -o <output.vfs> [options]
+const SUBCOMMAND_USAGE = `Usage: mkrootfs build <manifest> <sourceTree> -o <output.kandelo-disk> [options]
 
 Required:
-  <MANIFEST>             path to the manifest file
+  <manifest>             path to the manifest file
   <sourceTree>           on-disk rootfs source directory (implicit src=)
   -o, --output <path>    write the VFS image to this path
 
 Options:
   --repo-root <path>     root for resolving relative src= and url= paths (default: cwd)
   --manifest-fragment <path>
-                        additional manifest to apply after MANIFEST (repeatable)
+                        additional manifest to apply after manifest (repeatable)
   --sab-size <bytes>     backing SharedArrayBuffer size (default: 16777216)
   --max-size <bytes>     maximum growable filesystem size
   --kernel-abi <n>       declare exact kernel ABI required by this VFS image
   --abi-snapshot-sha256 <digest>
                         bind the image to the exact structural ABI snapshot
+  --compress             write a zstd-compressed image (also implied by .zst)
   --quiet                suppress non-fatal override warnings
   --help                 print this message
 
@@ -44,6 +45,7 @@ interface ParsedArgs {
   maxSizeBytes?: number;
   kernelAbi?: number;
   abiSnapshotSha256?: string;
+  compress: boolean;
   quiet: boolean;
 }
 
@@ -58,6 +60,7 @@ function parseArgs(args: string[]): ParsedArgs | "help" {
   let maxSizeBytes: number | undefined;
   let kernelAbi: number | undefined;
   let abiSnapshotSha256: string | undefined;
+  let compress = false;
   let quiet = false;
 
   const parseKernelAbi = (value: string): number => {
@@ -81,6 +84,10 @@ function parseArgs(args: string[]): ParsedArgs | "help" {
     if (a === "--help" || a === "-h") return "help";
     if (a === "--quiet") {
       quiet = true;
+      continue;
+    }
+    if (a === "--compress") {
+      compress = true;
       continue;
     }
     if (a === "-o" || a === "--output") {
@@ -167,7 +174,7 @@ function parseArgs(args: string[]): ParsedArgs | "help" {
 
   if (positional.length !== 2) {
     throw new UsageError(
-      `expected 2 positional args (MANIFEST, sourceTree), got ${positional.length}`,
+      `expected 2 positional args (manifest, sourceTree), got ${positional.length}`,
     );
   }
   if (!output) {
@@ -186,6 +193,7 @@ function parseArgs(args: string[]): ParsedArgs | "help" {
     maxSizeBytes,
     kernelAbi,
     abiSnapshotSha256,
+    compress,
     quiet,
   };
 }
@@ -273,14 +281,7 @@ export async function runBuild(args: string[]): Promise<number> {
     return 1;
   }
 
-  // WHY the extension decides: `.vfs.zst` is already how every other VFS
-  // product declares a compressed artifact (see images/vfs/scripts
-  // /vfs-image-helpers.ts, which requires that suffix). Honouring it here lets
-  // the canonical rootfs ship compressed like its peers instead of being the
-  // one product published raw. Level 19 costs build time only — decompression
-  // speed does not vary with level — and `KandeloImageFs.loadImage()`
-  // detects the zstd frame magic, so no consumer needs to know which it got.
-  const encoded = parsed.output.endsWith(".zst")
+  const encoded = parsed.compress || parsed.output.endsWith(".zst")
     ? zstdCompressSync(image, {
         params: { [zlibConstants.ZSTD_c_compressionLevel]: 19 },
       })

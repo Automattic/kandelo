@@ -1,0 +1,5 @@
+type = process
+command = /usr/sbin/mariadbd --no-defaults --user=mysql --datadir=/var/lib/mysql --tmpdir=/var/tmp/mysql --default-storage-engine=Aria --aria-log-file-size=16777216 --aria-pagecache-buffer-size=1048576 --innodb-log-file-size=16777216 --innodb-log-buffer-size=1048576 --innodb-buffer-pool-size=8388608 --skip-grant-tables --key-buffer-size=1048576 --table-open-cache=10 --sort-buffer-size=262144 --bind-address=0.0.0.0 --port=3306 --socket=/run/mysqld/mysql.sock --max-connections=10 --log-error=/var/log/mysql/error.log
+env-file = /etc/dinit.d/env
+restart = false
+logfile = /var/log/mariadb.log

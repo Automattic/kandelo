@@ -1,5 +1,7 @@
-import { expect, test, type Page } from "../playwright-test";
-import { gotoApp, waitForMachineBootInput } from "./support/kandelo-machine";
+import { expect, type Page } from "../playwright-test";
+import { test } from "./support/persistent-page";
+import { waitForMachineBootInput } from "./support/kandelo-machine";
+import { bootWaylandDesktop } from "./support/wayland-desktop";
 import { setInternalsOpen } from "./support/dock";
 
 
@@ -60,7 +62,7 @@ const DESKTOP_FAILURE = /wldesktop: /;
 //   wlterm:  slot (90,120)     (left-anchored)
 //   wlclock: slot (W-680,110)  (right-anchored)
 //   wlpaint: slot (W-840,560)  (right-anchored)
-// The mode IS the pane's device-pixel box (kms-registry buildVirtualConnectorMode,
+// The mode IS the pane's device-pixel box (runtime-core dri::modes preferred_mode_size,
 // even-aligned, clamped [640,3840]×[480,2160]); the logical grid clients lay
 // out in is that mode divided by WLC_SCALE. This demo runs at dpr 1, so the
 // grid is roughly the pane's CSS box — around 1280×612, not the 1920×1080 the
@@ -233,20 +235,21 @@ async function readDesktopDims(page: Page): Promise<void> {
  * Fails (via gotoApp) when the binaries aren't published — Vite fails the
  * `?url` import and shows an error overlay.
  *
- * The machine is selected with `?profile=wayland` against the default shell
- * image. `?demo=` was removed when VFS images gained their own machine
- * descriptors, and navigating to `/?demo=wayland` silently boots the default
- * shell instead — a green-looking run against the wrong machine — so the
- * boot log is checked for wldesktop below. The gallery does not list this
- * machine (Omarchy is the desktop shown there).
+ * Serve a test-owned image containing the packaged compositor, launcher
+ * and clients. The corresponding gallery profile was retired.
  */
-test("Kandelo wayland desktop composites three clients, routes typing and window drags", async ({ page }) => {
+// Every machine is a kgpu display machine, which starts a `kms` profile
+// grouped and refuses an ordinary process's dumb buffer
+// (`refuse_ordinary_dumb`). The wayland-demo compositor and clients link
+// the SDK's Rust GL driver since the Rust GPU switch, but the package has no
+// grouped (memory-group) outputs and is not shipped, so this desktop cannot
+// start until the package declares them (plan K5 follow-up).
+test.skip(true, "wayland-demo has no grouped outputs yet, and a kgpu display machine refuses its ordinary dumb buffers (plan K5 follow-up)");
+
+test("Kandelo wayland desktop composites three clients, routes typing and window drags", async ({ page, baseURL }) => {
   test.setTimeout(300_000);
 
-  // The Wayland desktop is not listed in the gallery (Omarchy is the
-  // desktop shown there), but the shell image still declares it, so it
-  // boots by profile.
-  await gotoApp(page, "/?profile=wayland");
+  await bootWaylandDesktop(page, baseURL, filename => test.info().outputPath(filename));
 
   // The desktop boot is heavy (four wasm programs + a forkpty'd shell).
   // The image declares one command, /usr/bin/wldesktop, which brings

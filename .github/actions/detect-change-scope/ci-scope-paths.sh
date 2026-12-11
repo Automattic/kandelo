@@ -88,10 +88,13 @@ kernel_runtime_changed_files() {
     -e '^apps/browser-demos/pages/kandelo/kernel-host/pages-vfs-(products\.(toml|generated\.json)|product-gallery\.json)$' \
     -e '^tests/vfs-products\.(toml|generated\.json)$' \
     -e '^tools/xtask/src/abi_staging/' \
+    -e '^tools/xtask/src/deqp_glsl_corpus\.rs$' \
+    -e '^packages/registry/graphics-cts/package\.toml$' \
     -e '^(Cargo\.(lock|toml)|flake\.(nix|lock)|rust-toolchain\.toml|\.gitmodules)$' \
     -e '^scripts/browser-memory64-example-fixtures\.(sh|txt)$' \
     -e '^scripts/check-browser-memory64-example-fixtures\.ts$' \
     -e '^scripts/(build-musl|build-libcxx|build-programs|check-abi-version|check-libcxx-toolchain-version|check-vitest-evidence-classes|ci-check-browser-assets|ci-run-test-suite|dev-shell|run-libc-tests|run-posix-tests|run-sortix-tests)\.sh$' \
+    -e '^scripts/(conformance-prerequisites\.sh|check-conformance-rootfs\.ts|test-conformance-preflight\.sh)$' \
     -e '^scripts/(abi-staging-pages-(producer(-fixture)?|readiness)(\.test)?\.ts|abi-staging-product-(browser|node)-evidence(\.test)?\.ts|abi-staging-product-input-sources\.ts|check-pages-vfs-product-registry(\.test)?\.mjs|test-abi-staging-(mini-lifecycle|pages-atomic|product-authority)\.sh|vfs-product-catalog(\.test)?\.mjs)$' \
     -e '^examples/run-example\.ts$' \
     || true

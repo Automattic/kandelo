@@ -95,6 +95,43 @@ diagnostic strings only: no source file is opened or fetched by capture or
 resolution. Worker memory and guest views are neither transferred to a
 persistent browser realm nor retained across an asynchronous operation.
 
+## Stack fault version 1
+
+Module `kandelo.stack-fault.v1` supplies `__kandelo_stack_fault_v1`:
+
+```text
+(address: pointer, may_catch: i32, reserved: i32) -> i32
+```
+
+libc's `__kandelo_stack_overflow` trampoline is the only caller. The SDK's
+shadow-stack check (inserted at link time or during preparation; see
+[sdk-guide.md](sdk-guide.md#why-an-8-mib-main-thread-stack)) calls that
+trampoline when a new `__stack_pointer` would leave
+the thread's `[__stack_limit, __stack_base]` window, before the assignment
+commits. The trampoline has no shadow frame, so the call needs no stack.
+
+The host sends channel request 603 with the rejected pointer, and does not
+defer signal delivery for it. The kernel, for the calling task only:
+
+- with `may_catch` 1, a caught `SIGSEGV` disposition with `SA_ONSTACK`,
+  `SIGSEGV` unblocked, and an enabled alternate stack that is not already in
+  use, prepares a `SIGSEGV` delivery record (`si_code` `SEGV_MAPERR`,
+  `si_addr` the rejected pointer) ahead of any pending signal, marks the
+  alternate stack in use, applies `sa_mask`, `SA_NODEFER` and
+  `SA_RESETHAND`, and returns 0;
+- otherwise terminates the process with `SIGSEGV`. This is the outcome Linux
+  produces when it cannot push a signal frame: no alternate stack, a handler
+  without `SA_ONSTACK`, a blocked or ignored `SIGSEGV`, or an alternate stack
+  that is already in use.
+
+On 0 the trampoline reads the record's alternate stack from the channel,
+moves the window and `__stack_pointer` to it, and runs the ordinary libc
+signal dispatcher. The handler may leave with `siglongjmp`, which retires the
+handler frame and clears `SS_ONSTACK`. If the handler returns, the faulting
+assignment would fail again, so the trampoline calls the import with
+`may_catch` 0 and the process dies with `SIGSEGV`. `reserved` must be 0.
+A non-zero result is a negative errno and the trampoline traps.
+
 ## Kernel log version 1
 
 Module `kandelo.klog.v1` supplies `__kandelo_klogctl_v1`:
@@ -104,8 +141,7 @@ Module `kandelo.klog.v1` supplies `__kandelo_klogctl_v1`:
 ```
 
 It is `klogctl(action, buffer, capacity)` over the kernel message ring, with
-the arguments reordered to the `(pointer, i32, i32)` shape every extension
-uses. musl's `klogctl()` is replaced in the overlay
+the arguments reordered to the `(pointer, i32, i32)` shape shared with stack capture. musl's `klogctl()` is replaced in the overlay
 (`libc/musl-overlay/src/linux/klogctl.c`) to call it, so a program imports
 the interface only if it links `klogctl()`; every other program keeps its
 base identity. A non-negative return is `klogctl`'s result. An error is a
@@ -135,5 +171,608 @@ and descriptor are kernel-host surface (`extension_requests` in
 program digest. They are reachable only through this import: no
 program's libc marshals 600.
 
+## GPU command submission version 1 (retired)
+
+Version 1 of the `kandelo.kgpu` module (`__kandelo_kgpu_v1`, kernel-host
+request 604) was the first GPU interface. The Rust GPU switch retired it with
+`HOST_ADAPTER_VERSION` 50: it is no longer an implemented extension, so a
+program that imports it is refused at admission, naming the import, like
+any unknown required version. Request 604 answers `ENOSYS` like any
+unassigned request and is never reused. Its header, `<kandelo/kgpu.h>`, is
+gone from the sysroot.
+
+## GPU command submission version 2
+
+Module `kandelo.kgpu.v2` supplies `__kandelo_kgpu_v2`:
+
+```text
+(arg: pointer, size: i32, op: i32) -> i32
+```
+
+`op` selects one of six operations, each with its own argument struct
+(`crates/shared/src/kgpu.rs`, generated into `<kandelo/kgpu_v2.h>` by
+`cargo xtask program-extensions`, which also checks it for drift); the
+[operations](#gpu-command-submission-operations) are listed below. It is
+the interface of the Rust GL driver (`crates/kandelo-gl`), which the SDK's
+`libEGL` and `libGLESv2` are. v2 is frozen once the Rust GPU branch
+merges: a later change is a v3, never a new meaning under this name.
+
+`size` must equal the op's struct size, or the result is `-22`. A
+non-negative return is the op's result. An error is a negative errno and
+never sets the caller's `errno`. The errors are exactly those the kernel's
+v2 path can return (`kgpu_v2::ERRORS`); each names where it comes from:
+
+| errno | meaning |
+|---|---|
+| `-1` `EPERM` | the context belongs to another process |
+| `-2` `ENOENT` | a context destroyed or never created (also a wait parked on a context destroyed meanwhile); a BO handle the DRM file does not hold, or a PRIME file whose BO is gone |
+| `-4` `EINTR` | a caught signal ended a call that was waiting: a submit waiting for fences or outbox room, a create waiting out a device restart, or a wait; nothing was committed |
+| `-5` `EIO` | the context was lost (a fault, a lost renderer or a device reset) |
+| `-7` `E2BIG` | a submission whose record could never fit the outbox |
+| `-9` `EBADF` | a BO entry's descriptor is neither a DRM nor a PRIME file |
+| `-11` `EAGAIN` | a `KGPU2_SUBMIT_NONBLOCK` submit that would have waited |
+| `-12` `ENOMEM` | the kernel could not allocate the call's records |
+| `-13` `EACCES` | a CPU BO of another memory group's storage |
+| `-14` `EFAULT` | an unusable stream, buffer-table or buffer address |
+| `-19` `ENODEV` | no renderer, or a device that stays down |
+| `-22` `EINVAL` | an invalid size, op, flag or argument |
+| `-24` `EMFILE` | a fence export with the descriptor table full |
+| `-28` `ENOSPC` | the kernel's context limit |
+| `-62` `ETIME` | a wait whose timeout passed (or a zero-timeout poll of pending work) |
+| `-75` `EOVERFLOW` | sequence numbers or a BO's reference count exhausted |
+| `-95` `EOPNOTSUPP` | a program outside a memory group |
+
+The driver's answer to each is tested in
+`crates/kandelo-gl/src/egl/tests.rs` (`errno_*_maps_to_*`): at context
+creation `-28` and `-12` are `EGL_BAD_ALLOC`, `-5` and `-19`
+`EGL_CONTEXT_LOST`, and the rest `EGL_BAD_ALLOC`; at a submit every error
+loses the context, which the next swap reports as `EGL_CONTEXT_LOST`; each
+writes one diagnostic naming the errno. `-4` is re-issued, never reported.
+
+**Why an extension.** The ABI-56 base program surface is frozen, and
+adding GPU ioctls to it changes the digest every supported program
+carries. A program that links the GL driver imports this instead, so it is
+refused on a host that cannot serve it, and every other program keeps its
+base identity.
+
+**How the call reaches the kernel.** The process worker, on Node and in
+browsers, serves the import by issuing kernel-host request
+`extension_requests::KGPU_V2` (605) on the calling thread's own channel.
+The kernel stages the argument through that request's descriptor in
+`host_abi::EXTENSION_REQUEST_DESCRIPTORS`, so no argument bytes pass
+through host code. The request number and descriptor are kernel-host
+surface, versioned by `HOST_ADAPTER_VERSION` (50), not by the program
+digest.
+
+**Bounded staging.** The descriptor sizes its buffer from `size`. Before
+issuing 605, the import answers `-22` unless `op` is 1 to 6 and `size` is
+that op's struct size, read from `KGPU2_OP_ARG_SIZES`, which `dump-abi`
+generates from `wasm_posix_shared::kgpu` into `host/src/generated/abi.ts`.
+The host therefore never stages more than the largest op struct. The
+kernel checks the size again.
+
+**Blocking.** A wait parks in the kernel like any other kernel-owned wait.
+An op that finds the kernel's 256 KiB submission outbox full commits
+nothing and answers `EAGAIN` to the host. The import sets no flag that
+forbids the host's blocking retry, so the host re-executes the request once
+a drain frees room, and the guest sees only the final answer: the
+submission's real sequence number, or `-5` if its context was lost
+meanwhile. A caught signal ends that wait with `-4` (the kernel decides,
+`ProcessTable::interrupt_host_park`).
+
+**Non-blocking submit.** `KGPU2_SUBMIT_NONBLOCK` (1) in `kgpu2_submit`'s
+`flags` makes a submit that would wait (for outbox room, or for another
+source's fences on its BOs) answer `-11` at once, having committed
+nothing; any other flag bit is `-22`. The kernel decides that this `EAGAIN`
+is the caller's answer and reports it to the host as
+`wait_completion_wire::FINAL_EAGAIN_ERRNO`, which the host publishes as
+`EAGAIN` instead of retrying, so the host keeps no policy of its own about
+it. The flag lets a driver issue submits under its lock and re-issue a
+refused one without it; `kandelo-gl` does not set it yet (that needs its
+flush and every reader of a submission's sequence number moved out of the
+locked section; architecture, "Userspace driver").
+
+**The host GPU adapter.** The kernel owns the device, and the adapter only
+moves records:
+
+- The kernel calls the `host_kgpu_kick` import when its outbox goes from
+  empty to non-empty. The host must not re-enter the kernel inside that
+  call.
+- From a later kernel entry, the host calls `kernel_kgpu_drain` into a
+  buffer of at least `KGPU_OUTBOX_CAPACITY` bytes until it returns 0.
+- It delivers the executor's records through `kernel_kgpu_complete`. That
+  export returns 0, or a negative errno for a malformed batch, which applies
+  no record and loses every context. The records are kernel-executor
+  protocol 2 (`KGPU_PROTOCOL_VERSION`, `crates/shared/src/kgpu.rs`). A
+  `Retired` arrives once the GPU has completed the work, not when the
+  executor issued it, so a wait, and `glFinish` with it, means completion
+  (GLES 2.0.25 §5.1). The `Vblank` kind is refused as malformed until
+  display records exist.
+- After either call, the host drains the kernel's wake events, so freed room
+  or a decided wait reaches the guest.
+- `kernel_kgpu_set_renderer` says whether a renderer exists. Without one,
+  context creation answers `-19`.
+- `kernel_kgpu_reset` resets the device after the host's GPU worker dies,
+  and answers the restart delay in ms the kernel decided, or -1 to stay
+  down (see [version 2](#gpu-command-submission-version-2)).
+  The host calls it after closing the worker's session port and
+  terminating it. On Node the worker's exit is observed first. In browsers
+  `Worker.terminate()` returns before the worker has stopped, but the GPU
+  worker never writes guest memory: its readbacks travel on the session
+  port and the kernel worker writes them (`docs/architecture.md`, "Readbacks
+  travel through the kernel worker"). A worker that outlives `terminate()`
+  reaches a closed port, so it cannot write frames the reset has released.
+  In one step the
+  reset loses every context and unpins every in-flight submission without
+  retiring it, so those waits answer `-5`. It also discards the outbox and
+  its backlog, and clears the renderer. The host sets the renderer again
+  only after a new worker has started. The new executor never knew the old
+  contexts, so destroying one sends no record.
+- `kernel_device_pinned_frames` counts the group frames that device pins
+  still hold.
+
+**Losing a context.** When the executor reports `ContextLost` for a
+context, the kernel unpins all of that context's in-flight submissions,
+drained or not. The executor never touches a lost context's memory again.
+Waits past the context's last retirement answer `-5`, and any later
+completion for the context is ignored. Since kernel-executor protocol 2 a
+submit retires only when the GPU completes it, so a submit that ran
+before a later fault of its context, in the same batch or in one whose
+fence had not yet signaled, is covered by the `ContextLost` and a wait on
+it answers `-5`; protocol 1 answered success. The seqno-0 `Retired` that answers
+a lost context's destroy names no submission, so it is accepted and
+changes nothing. A malformed completion batch is different. There the
+kernel concludes the adapter is out of step, and nothing promises the
+executor has stopped, so drained work stays pinned until it is retired or
+the host resets the device.
+
+**The GPU worker.** On Node and in browsers, the kernel worker's
+`KgpuHost` (`host/src/kgpu/kgpu-host.ts`) starts a disposable GPU worker
+(`host/src/kgpu/gpu-worker.ts`) on the first kick. That worker runs the Rust
+executor (`kandelo_gpu_executor32.wasm`, `crates/gpu-executor`) over one
+WebGL 2 context. Records cross a 64 KiB shared byte ring in each direction
+(`host/src/device-worker/ring.ts`), with payload-free `MessagePort`
+doorbells and, from the GPU worker, readbacks. Neither worker blocks on
+the other. The GPU worker copies each
+submit's stream bytes from the group's shared backing into executor memory
+once, before the executor reads them. It never writes guest memory: it
+posts each readback on the session port, and `KgpuHost` writes it at the
+WRITE extents of the record it forwarded before it hands the kernel the
+completion that covers it (the completion's `aux` counts the readbacks
+posted before it). When the worker exits, errors, reports a
+fault (including the loss of its WebGL context) or breaks the protocol, the
+host terminates it, and only after
+termination completes does it call `kernel_kgpu_reset`. The same happens,
+before any further record reaches the worker, when the group backing it was
+given has been replaced (its group removed and another created): records
+name offsets into the current backing, which that worker cannot see. The
+kernel then decides whether the device restarts (ruling G6; see
+[version 2](#gpu-command-submission-version-2), "Loss and restart"): after
+at most three resets in 60 s the host starts a new worker 100 ms later,
+and past that the device stays down until the embedder's
+`BrowserKernel.restartGpu()` or `NodeKernelHost.restartGpu()`. The
+executor's memory has a
+16 MiB ceiling. `host/src/kgpu/protocol.ts` gives the arithmetic, and
+`runtime-memory-profile.ts` budgets it.
+
+**Status.** `kandelo.kgpu.v2` is in the implemented-extension and
+grouped-worker lists (Rust and TypeScript).
+Every op from a program outside a memory group answers `-95`. A renderer
+exists only where the embedder provides one. In browsers that needs
+`BrowserKernelOptions.gpuExecutorUrl` and `OffscreenCanvas`.
+`apps/browser-demos/test/kgpu-clear.spec.ts` runs `programs/kgpu-clear.c`
+(a clear and a 4x4 readback) through that path in Playwright's Chromium,
+Firefox and WebKit builds; native iOS Safari is unverified. On Node it needs
+`NodeKernelHostOptions.kgpuWebGL2Factory`, a module whose
+`createWebGL2Context()` returns `{ gl, canvas }`, since Node has no WebGL 2.
+Without a renderer, context creation answers `-19`. The device addresses
+group memory only while the machine has a single memory-group backing,
+because records name backing offsets, not groups.
+
+### GPU command submission operations
+
+| op | name | struct | bytes |
+|---|---|---|---|
+| 1 | `KGPU2_OP_CONTEXT_CREATE` | `kgpu2_context_create { flags, context /*out*/ }` | 8 |
+| 2 | `KGPU2_OP_CONTEXT_DESTROY` | `kgpu2_context_destroy { context, pad }` | 8 |
+| 3 | `KGPU2_OP_SUBMIT` | `kgpu2_submit { context, flags, stream_addr, stream_len, buffer_count, buffers_addr, seqno /*out*/ }`; `buffers_addr` names `kgpu2_buffer` entries | 40 |
+| 4 | `KGPU2_OP_WAIT` | `kgpu2_wait { context, flags, seqno, timeout_ns }` | 24 |
+| 5 | `KGPU2_OP_CONTEXT_STATUS` | `kgpu2_context_status { context, flags, status /*out*/, reset /*out*/ }` | 16 |
+| 6 | `KGPU2_OP_FENCE_EXPORT` | `kgpu2_fence_export { context, flags, seqno, fd /*out*/, pad }` | 24 |
+
+- **Buffer entries.** `kgpu2_buffer { addr: u64, len: u32, access: u32,
+  fd: i32, handle: u32 }` is 24 bytes. A memory entry has `fd` -1 and
+  `handle` 0; any other value there is `-22`. A BO entry has
+  `access & KGPU_ACCESS_BO` (4), `addr` 0 and `len` 0, and names the BO by
+  a DRM fd with its GEM handle, or by a PRIME fd with `handle` 0, and
+  must carry READ and/or WRITE (`-22` otherwise). A descriptor that is
+  neither a DRM nor a PRIME file is `-9`; a handle the file does not
+  hold, or a PRIME file whose BO is gone, `-2`; a CPU BO without memory
+  group storage `-22`; a CPU BO of another
+  group's storage `-13`. A submission whose BOs carry pending fences of
+  another source waits for them before it commits, interruptibly (`-4`),
+  or answers `-11` with `KGPU2_SUBMIT_NONBLOCK` (`docs/architecture.md`
+  "kgpu buffer objects").
+- **Fence export** (ruling G8) installs a close-on-exec `sync_file` for
+  submission `seqno` of the caller's own context and writes its
+  descriptor to `fd`. Its fence is pending until that submission retires,
+  which the executor reports only once the GPU has completed it, then
+  signals with no error; a context loss or device reset fails it with
+  `-5`. A seqno at or below the context's last retired one (and 0, which
+  names no work) gives an already signaled fence; a later seqno of a
+  context already lost gives a fence failed with `-5`. A seqno never
+  assigned, or one above every submission of the context still in flight
+  (which the context will never reach), is `-22`, as is a nonzero
+  `flags` or `pad`. The test is the context's own retirement, not whose
+  submission the seqno was: another context's seqno at or below this
+  context's last retired one gives a signaled fence, and one between
+  that and this context's last in-flight submission a pending one; a context destroyed or never
+  created is `-2`, another process's `-1`. Every export of one pending
+  point shares one kernel fence, so their merge is that fence. The fence's
+  driver is `kgpu` and its timeline `kgpu-<context>`
+  (`SYNC_IOC_FILE_INFO`). It never blocks and queues nothing for the GPU.
+  The driver's `EGL_ANDROID_native_fence_sync` exports through it.
+- **Context status** answers from what the kernel stored, with no GPU
+  work. `status` is 0 for a live context, else the negative errno it was
+  lost with: the executor's own (`-71` a refused call, `-12` out of GPU
+  memory, `-95` a renderer below the driver's limits), or `-5` for a lost
+  renderer or a device reset. `reset` is the reset class:
+  `KGPU_RESET_NONE` (0) while live, `KGPU_RESET_GUILTY` (1) for a fault of
+  the context's own work, `KGPU_RESET_UNKNOWN` (3) for `-5`.
+  `KGPU_RESET_INNOCENT` (2) is defined but never produced: one context's
+  fault changes no other context. A context keeps its first loss's
+  status: a later reset does not overwrite a fault the executor already
+  reported. A context destroyed or never created answers `-2`, another
+  process's `-1`, and a nonzero `flags` `-22`.
+
+**Link allowance.** `__kandelo_kgpu_v2` is in
+`libc/glue/kandelo-link-imports.txt` (`linkAllowance: true` in
+`abi/program-extensions.json`), and v1's import is not. The Rust driver
+also names the import's module itself
+(`#[link(wasm_import_module = "kandelo.kgpu.v2")]`), and C code including
+`kgpu_v2.h` gets the same through its `import_module` attribute.
+
+**Loss and restart (ruling G6).** A device reset (`kernel_kgpu_reset`)
+answers the restart delay the kernel decided: 100 ms if this is at most
+the third reset in the trailing 60 s of host monotonic time
+(`RESTART_LIMIT`, `RESTART_WINDOW_NS` in `crates/runtime-core/src/dri/kgpu`),
+else -1, and the device stays down. The kernel worker's `KgpuHost` only
+obeys it: after the delay it starts a new GPU worker and sets the renderer
+once that worker is ready, and the kernel then replays the device state to
+it: every live kgpu BO is created again with zeroed contents, as VRAM is
+lost in a Linux GPU reset, then the current display state is applied.
+Contexts are not replayed: every context of the dead executor is lost, and
+a guest that wants one again creates it. Until the renderer is set again,
+context creation answers
+`-19`. `BrowserKernel.restartGpu()` and `NodeKernelHost.restartGpu()` are
+the manual restart for a device the kernel kept down.
+
+**Guest robustness.** The driver reports a reset through
+`GL_EXT_robustness` and `EGL_EXT_create_context_robustness`. When a kgpu
+call answers `-5`, it asks the context's status once and writes
+`kandelo-gl: <call>: GPU context lost: <errno name> (<meaning>)`. With
+`EGL_LOSE_CONTEXT_ON_RESET_EXT`, `glGetGraphicsResetStatusEXT` reports the
+reset once (`GL_GUILTY_CONTEXT_RESET_EXT` or
+`GL_UNKNOWN_CONTEXT_RESET_EXT`), then `GL_NO_ERROR`; it answers from the
+driver's model, with no kgpu call, so it learns of a loss only at the next
+kgpu call the driver already makes (a submit, a wait or a flush poll).
+With the default `EGL_NO_RESET_NOTIFICATION_EXT` it always answers
+`GL_NO_ERROR`, though the context is lost all the same.
+`GL_KHR_robustness` is listed beside it for ES 2.0 contexts (Rust GPU
+slice 7, Open decision 2): wlroots detects a GPU reset only through
+`glGetGraphicsResetStatusKHR`, which it loads once
+`GL_RESET_NOTIFICATION_STRATEGY_KHR` answers
+`GL_LOSE_CONTEXT_ON_RESET_KHR` (the EXT tokens' values). The KHR entry
+points are the EXT ones' behavior under KHR names
+(`glGetGraphicsResetStatusKHR`, `glReadnPixelsKHR`, `glGetnUniformfvKHR`,
+`glGetnUniformivKHR`); `glGetnUniformuivKHR` is not defined, since the
+extension removes it without ES 3.0. A context created with
+`EGL_LOSE_CONTEXT_ON_RESET` now reports `GL_CONTEXT_LOST_KHR` from the
+call that lost it and from every later call but `glGetError` and the
+reset status query; such calls have no other effect. A context with
+`EGL_NO_RESET_NOTIFICATION` reports nothing, as before.
+
+**Status.** Served on Node and in browsers, and in the
+implemented-extension and grouped-worker lists. v2 is frozen when the Rust
+GPU branch merges: any later change is a new version. Its wire
+contract (op numbers, argument struct sizes and field offsets, buffer
+access bits and reset classes) is recorded as the kgpu2 entry's `wire` map
+in `abi/program-extensions.json`, generated from
+`wasm_posix_shared::kgpu`. A change to any of them fails
+`cargo xtask program-extensions --check` until the record is regenerated,
+so it shows in review as the ABI change it is. The record is not a
+program-digest input.
+
 See [optional source-line maps](fork-instrumentation.md#optional-source-line-maps)
 and the [Rust debugging workflow](rust-target.md#source-diagnostics-and-backtraces).
+
+## Side module mapping version 1
+
+An executable that can open a named side module declares
+`kandelo.loader.v1.__kandelo_map_module_v1`. Its arguments are a pointer
+to a request in process memory, a byte length and an action. Its result
+is an i32. Four pointer-width words form each request; actions 1 to 6
+are defined.
+
+| Action | Request words | Result |
+| --- | --- | --- |
+| Inspect (1) | Module bytes, byte count, response buffer, capacity | Encoded byte count or negative error |
+| Map (2) | Module bytes, byte count, guest mapping record, table high-water mark | Staged mapping token or negative error |
+| Advance (3) | Token and three output words | Positive table slot to call, zero when finished, or negative error |
+| Retire (4) | Guest mapping record and three reserved words | Zero on retirement or negative error |
+| Reason (5) | Buffer, capacity, two reserved words | Copied length, or zero when no refusal is pending |
+| TLS base (6) | Guest mapping record and three words; the second receives the base | Zero, or `-ENOENT` when the calling thread has no block for the module |
+
+A negative result is a negated errno. `ENOEXEC` means the module is
+not a loader v1 side module for the program's pointer width.
+`EOPNOTSUPP` means the program cannot map modules: it can start threads
+but lacks the instrumenter's table barriers
+([fork instrumentation](fork-instrumentation.md#fork-sinks-and-compiler-facts)).
+Libc's `dlerror()` names both causes.
+
+Inspection returns the module's needed names, import rows and symbol
+index in one transfer. Libc selects providers and builds a binding
+vector before calling Map. The stable record contains addresses for
+the binding and dependency vectors, their counts and the nonzero
+mapping generation. Libc calls initializer slots from Wasm. Advance
+returns the memory and table bases and tracks the table high-water
+mark across Workers. Retire releases the process-selected mapping
+after libc has applied its lifetime rules and called finalizers.
+
+Reason copies the host's account of why it refused this Worker's last
+Map or Advance (a grouped process's missing variant, a variant naming
+other bytes, a link on the variant's path) into the buffer, and clears
+it. The text is truncated at a UTF-8 boundary to capacity minus one and
+always NUL-terminated; the result counts the bytes before the NUL. The
+host clears a pending reason at the next Map, so a reason never outlives
+the refusal it explains. Libc's `dlerror` uses it when it is nonempty and
+appends the library's path when the reason does not name it.
+
+TLS base answers the calling thread's thread-local block for a mapped
+module: the base the loader gave this thread (in a fork child, the
+forking thread's). `dlsym` of a thread-local symbol adds the symbol's
+offset to it, so each thread names its own object, as POSIX requires.
+
+Both actions are additive within ABI 56. An older host answers either
+with `-EINVAL`; libc then keeps its generic "side module mapping failed"
+message, and `dlsym` of a thread-local symbol fails with "no thread-local
+block for symbol".
+
+The extension preserves the base program ABI. The runtime still
+recognizes artifacts using the ABI-56 host loader imports. SDK links
+refuse those imports in new executables. Artifacts may declare one
+loader interface. The host rejects mixed interfaces before execution.
+
+## Stat cache version 1
+
+Module `kandelo.stat-cache.v1` supplies `__kandelo_stat_cache_v1`:
+
+```text
+(path: pointer, output: i32, request: i32) -> i32
+```
+
+The low eight bits of `request` are the ordinary `stat`, `lstat`, or
+`fstatat` syscall number. For `fstatat` the upper 24 bits carry its flags
+and the directory argument is implicitly `AT_FDCWD`. The path is a guest
+C string. A return of 1 writes the ordinary memory32 stat record to
+`output`. A return of 0 leaves the output and guest errno alone. The SDK
+then uses the ordinary syscall, including all error and signal handling.
+Memory64 and native engines without the accelerator supply the 0 result.
+
+The kernel certifies successful results for exact regular-file names on
+KIFS v3. It checks pathname routing, search permissions, the process
+credentials and cwd, and mount and inode generations. The host publishes
+that detached result after request completion and closes the publication
+before subsequent kernel ingress. One bounded publication per computer
+can serve the exact process generation that holds its token. A later
+mount, pathname, credential or inode change invalidates the affected
+results. Fork children sharing an address space, pthreads, and other
+ineligible requests use the syscall path.
+
+The SDK adds this import to memory32 programs that link the syscall glue.
+Those builds require a host that declares this extension. Existing
+ABI-56 programs keep their original admission and syscall behavior.
+The extension does not change the filesystem disk format.
+
+## Process-shared POSIX synchronization version 1
+
+Module `kandelo.psync.v1` supplies `__kandelo_psync_v1`:
+
+```text
+(info: pointer, capacity: i32, flags: i32) -> i32
+```
+
+The pointer is i32 for memory32 and i64 for memory64. The process worker
+serves negotiation synchronously. With zero flags and at least 12 bytes of
+capacity, it writes the following little-endian packet and returns 12.
+Nonzero flags return `-22`, insufficient capacity returns `-105`, and an
+unusable pointer returns `-14`. Errors leave the output buffer untouched.
+
+| Offset | Type | Meaning |
+|---|---|---|
+| 0 | u32 | Four bytes `KSYN` |
+| 4 | u32 | Version 1 |
+| 8 | u32 | Kernel request number for this host adapter |
+
+Libc caches the negotiation result in the executable's memory. A fork copies
+that cache and an exec starts with a fresh cache. Linking `sem_init`,
+`sem_open`, `pthread_spin_init`, or a pthread `*attr_setpshared` function
+pulls in the required import, even if the caller chooses private mode at
+runtime. The operation paths use weak references. An executable that
+only operates on a process-shared object created by another image must
+also opt in by linking one of these functions. Existing ABI-56 binaries
+keep their original imports and legacy requests.
+
+For a retained executable, the kernel takes the declaration from the bytes
+it commits, including a prepared group image. The replacement's reservation
+must succeed before exec retires the outgoing image. For fresh launches from
+host-supplied modules, the host reports the import before the worker runs.
+
+The negotiated request uses the calling thread's ordinary syscall channel
+and receives `(operation: u32, object: pointer, initial: u32, clock: u32,
+deadline: pointer, reserved: 0)`. Libc supplies the value recorded at init,
+including on later calls, which lets a file-backed object start fresh when
+the kernel table is empty. Pass zero for clock and deadline when they are
+unused. The deadline points to an ABI timespec and is absolute in the
+specified clock. The kernel resolves the address to a memory-object key
+and never decodes musl's `sem_t`.
+
+| Operation | Code | Successful result | Operation-specific errors |
+|---|---:|---|---|
+| `SEM_INIT` | 1 | 0 | `EINVAL` for an invalid value, `EBUSY` with waiters |
+| `SEM_DESTROY` | 2 | 0 | `EBUSY` with waiters |
+| `SEM_WAIT` | 3 | 0 | `EINTR` after a handler without `SA_RESTART` |
+| `SEM_TRYWAIT` | 4 | 0 | `EAGAIN` when a permit is unavailable |
+| `SEM_TIMEDWAIT` | 5 | 0 | `EINTR` after a handler without `SA_RESTART`, `ETIMEDOUT` at the deadline, `EINVAL` for an invalid clock or timespec |
+| `SEM_POST` | 6 | 0 | `EOVERFLOW` at `SEM_VALUE_MAX` |
+| `SEM_GETVALUE` | 7 | Current count | |
+
+Errors are returned as negative errnos. `EINVAL` also covers a misaligned
+address or a missing object in non-file memory. An inaccessible address
+returns `EFAULT`. The kernel returns `ENOMEM` when object or wait admission
+is exhausted. It returns `ENOSYS` for an unknown operation or a request
+from an image that did not declare the import. The usual cancellation-point
+glue handles semaphore cancellation. Both host adapters publish completions
+through the existing wait queue transport and treat trywait's `EAGAIN` as
+a final result.
+
+Pthread operations use those same six slots as
+`(operation, object, attributes, clock, payload, reserved)`. The clock
+and attributes are u32 and the payload is a pointer. Unused slots are
+zero. Mutex attributes use the low two bits for normal (0), recursive
+(1) or error-checking (2), with bit 2 set for robust. Cond operations
+pass the condition's initial clock as attributes, barrier operations
+pass the participant count, and rwlock and spin operations pass zero.
+
+| Operation | Code | Clock and payload | Operation-specific errors or results |
+|---|---:|---|---|
+| `MUTEX_INIT` | 0x10 | | `EBUSY` |
+| `MUTEX_DESTROY` | 0x11 | | `EBUSY` |
+| `MUTEX_LOCK` | 0x12 | Clock and optional timespec pointer | `EDEADLK`, `EAGAIN`, `ETIMEDOUT`, `EOWNERDEAD`, `ENOTRECOVERABLE` |
+| `MUTEX_TRYLOCK` | 0x13 | | `EBUSY`, `EAGAIN`, `EOWNERDEAD`, `ENOTRECOVERABLE` |
+| `MUTEX_UNLOCK` | 0x14 | | `EPERM` |
+| `MUTEX_CONSISTENT` | 0x15 | | `EPERM`, `EINVAL` |
+| `COND_INIT` | 0x20 | | `EBUSY` |
+| `COND_DESTROY` | 0x21 | | `EBUSY` |
+| `COND_WAIT` | 0x22 | Clock or 0xffffffff, condition input packet | `EPERM`, `ETIMEDOUT`, `EOWNERDEAD`, `ENOTRECOVERABLE` |
+| `COND_SIGNAL` | 0x23 | | |
+| `COND_BROADCAST` | 0x24 | | |
+| `COND_SEQUENCE` | 0x25 | Pointer to an eight-byte output buffer | Writes the current notification sequence |
+| `COND_WAIT_PRIVATE` | 0x26 | Clock or 0xffffffff, private-mutex condition input packet | `ETIMEDOUT`, internal `EINTR` |
+| `RWLOCK_INIT` | 0x30 | | `EBUSY` |
+| `RWLOCK_DESTROY` | 0x31 | | `EBUSY` |
+| `RWLOCK_RDLOCK` | 0x32 | Clock and optional timespec pointer | `EAGAIN`, `ETIMEDOUT` |
+| `RWLOCK_TRYRDLOCK` | 0x33 | | `EBUSY`, `EAGAIN` |
+| `RWLOCK_WRLOCK` | 0x34 | Clock and optional timespec pointer | `ETIMEDOUT` |
+| `RWLOCK_TRYWRLOCK` | 0x35 | | `EBUSY` |
+| `RWLOCK_UNLOCK` | 0x36 | | `EPERM` |
+| `BARRIER_INIT` | 0x40 | | `EBUSY` |
+| `BARRIER_DESTROY` | 0x41 | | `EBUSY` |
+| `BARRIER_WAIT` | 0x42 | | Returns 1 for the last arrival in a round |
+| `SPIN_INIT` | 0x50 | | `EBUSY` |
+| `SPIN_DESTROY` | 0x51 | | `EBUSY` |
+| `SPIN_LOCK` | 0x52 | | |
+| `SPIN_TRYLOCK` | 0x53 | | `EBUSY` |
+| `SPIN_UNLOCK` | 0x54 | | `EPERM` |
+
+The condition input packet holds three little-endian u64 fields. The
+mutex pointer is at byte 0, its attributes at byte 8 and the optional
+timespec pointer at byte 16. Narrow guest pointers are zero-extended.
+Clock 0xffffffff selects the condition's stored clock. A zero timespec
+pointer requests an untimed wait. Deadlines use `CLOCK_REALTIME` (0)
+or `CLOCK_MONOTONIC` (1) and are converted once per park to the kernel's
+monotonic clock.
+
+A caller waiting on a shared condition with a private mutex reads the
+condition sequence with `COND_SEQUENCE` while it holds the mutex.
+The kernel writes a little-endian u64. Libc releases the mutex and sends
+`COND_WAIT_PRIVATE` with two little-endian u64 fields. Byte 0 holds the
+observed sequence, and byte 8 holds the zero-extended optional
+timespec pointer. The clock and deadline rules are the same as for
+`COND_WAIT`. If the sequence has changed, the wait returns immediately.
+Otherwise the comparison and park are one kernel operation. Signal and
+broadcast advance the sequence and wake registered waiters in the same
+kernel entry. Libc reacquires the private mutex before returning or
+acting on cancellation.
+
+Pthread operations return zero on success except for the last barrier
+arrival, which libc translates to `PTHREAD_BARRIER_SERIAL_THREAD`.
+`EOWNERDEAD` (130) indicates acquisition of a robust mutex and
+`ENOTRECOVERABLE` (131) indicates failure to acquire it. Condition waits
+use the cancellation-point transport and delay cancellation until mutex
+reacquisition. The kernel may report an internal interruption to libc
+to run a signal handler and resume a pthread operation. Pthread callers
+do not receive `EINTR` from these operations.
+
+The host-to-kernel request, argument descriptors and image registration are
+adapter-versioned. A program discovers the request number from the packet.
+The ABI-56 program digest does not include any of these adapter details.
+
+## Fork continuation tables version 1
+
+Module `kandelo.fork-tables.v1` lets a fork-instrumented module import no
+tables. ABI-56 fork instrumentation imports two: the resume table
+`env.__wpk_fork_resume_table` (funcref) and the Wasm-GC transit table
+`env.__wpk_fork_ref_gc_transit` (anyref). Imported tables take the lowest
+table indices, so the program's own function table moved from index 0 to 2.
+Some engines compile `call_indirect` through a nonzero table much more
+slowly; Chromium's baseline tier made every C function-pointer call in an
+instrumented program pay for it. With this interface the program's
+function table keeps its index.
+
+| Import | Signature | Meaning |
+|---|---|---|
+| `__kandelo_fork_resume_peek_v1` | `(i32) -> i32` | Slot of the next replay frame's resume thunk, or 0 |
+| `__kandelo_fork_gc_transit_get_v1` | `(i32) -> anyref` | Read one Wasm-GC transit slot |
+| `__kandelo_fork_gc_transit_set_v1` | `(i32, anyref) -> ()` | Write one Wasm-GC transit slot |
+
+The peek's argument is a diagnostic type index, as for the ABI-56
+`env.__wpk_fork_resume_peek`. A module importing the peek must export one
+32-bit funcref table named `__kandelo_fork_resume_table_v1` with no
+maximum. The returned slot indexes that table. The host grows it and keeps
+every slot identical to the process-wide resume table, so a slot names the
+same thunk in every main and side module of the Worker. A thunk may belong
+to another module because replay can resume a side module's frame from the
+main program's transport, and the reverse. A module imports only the
+functions it calls: one without Wasm-GC state has no transit imports.
+
+The transit accessors read and write the same host-owned slots that ABI-56
+modules import as a table. The host's fixed provider module exports both the
+table and the accessors, so a GC reference never crosses the JavaScript
+boundary in either form. Slot contents and their transaction lifetime are
+unchanged.
+
+The instrumenter emits this form for every module it instruments. Existing
+ABI-56 artifacts keep their `env` tables and run unchanged; neither the base
+snapshot nor the program digest changes. Admission refuses a module that
+mixes the `env` resume table, peek or transit table with this interface,
+imports an unknown name or signature, or imports the peek without the
+exported table. A host without the interface refuses the module before
+instantiation.
+
+## Shared-memory execution and private growth
+
+A grouped executable requires the shared memory import
+`kandelo.memory-group.v3.memory` and the function import
+`kandelo.memory-group-growth.v1.__kandelo_memory_group_grow_v1`:
+
+```text
+(delta_pages: i32) -> i32
+```
+
+The delta is unsigned. The result is the previous private virtual page count,
+or -1 on allocation refusal; zero delta queries that count without allocating.
+The actual kernel image and frame-pool owners choose, zero, charge and retain
+physical frames before publishing the new virtual extent. The worker supplies
+only its admitted channel and transports the scalar request. Caught signals
+remain pending until an ordinary request with the libc signal-return shim.
+
+The normal SDK translator adds the exact function import and `kernelGrowth: 1`
+metadata. Old grouped artifacts must be rebuilt; the ordinary ABI-56 baseline
+and base libc linker allowance are unchanged. Hosts without grouped execution
+refuse these required interfaces. The kernel-host transport is request 601,
+versioned with the host adapter rather than the program digest.
+
+This grows a process's private virtual memory. Resizing shared objects remains
+a follow-up. See [shared-memory groups](shared-memory-groups.md) for the
+complete executable, ownership and preview limits.

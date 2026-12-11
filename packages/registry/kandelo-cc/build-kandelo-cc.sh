@@ -26,7 +26,7 @@ done
 SRC_DIR="$WORK_DIR/src"
 rm -rf "$SRC_DIR"
 mkdir -p "$SRC_DIR/crates"
-for member in kandelo-cc wasm-artifact program-abi; do
+for member in kandelo-cc stack-check wasm-artifact program-abi fork-instrument wasm-local-root-spill; do
     cp -R "$REPO_ROOT/crates/$member" "$SRC_DIR/crates/$member"
     rm -rf "$SRC_DIR/crates/$member/target" "$SRC_DIR/crates/$member/tests"
     # Everything from [dev-dependencies] to the next table goes.
@@ -37,7 +37,7 @@ cp "$REPO_ROOT/Cargo.lock" "$SRC_DIR/Cargo.lock"
 # The workspace package fields and release profile the member inherits,
 # copied from the repository's Cargo.toml.
 {
-    printf '[workspace]\nresolver = "2"\nexclude = [".kandelo-rust", ".kandelo-patched-crates", ".kandelo-vendor"]\nmembers = ["crates/kandelo-cc", "crates/wasm-artifact", "crates/program-abi"]\n\n'
+    printf '[workspace]\nresolver = "2"\nexclude = [".kandelo-rust", ".kandelo-patched-crates", ".kandelo-vendor"]\nmembers = ["crates/kandelo-cc", "crates/stack-check", "crates/wasm-artifact", "crates/program-abi", "crates/fork-instrument", "crates/wasm-local-root-spill"]\n\n'
     sed -n '/^\[workspace.package\]/,/^$/p' "$REPO_ROOT/Cargo.toml"
     sed -n '/^\[profile.release\]/,/^$/p' "$REPO_ROOT/Cargo.toml"
 } > "$SRC_DIR/Cargo.toml"
@@ -49,7 +49,12 @@ TARGET_DIR="$WORK_DIR/target"
     # later runs the repository's own host tools through cargo.
     # shellcheck source=/dev/null
     source "$REPO_ROOT/scripts/package-rust-build-env.sh"
-    kandelo_package_rust_build_env "$REPO_ROOT" "$SRC_DIR" "$WORK_DIR" "$SCRIPT_DIR/patches"
+    # WHY: The embedded and standalone fork instrumenters share the same
+    # target-specific Rust crate ports.
+    kandelo_package_rust_build_env "$REPO_ROOT" "$SRC_DIR" "$WORK_DIR" \
+        "$REPO_ROOT/packages/registry/wasm-fork-instrument/patches"
+    export CC_wasm32_unknown_kandelo_std=wasm32posix-cc
+    export AR_wasm32_unknown_kandelo_std=llvm-ar
     # The private sysroot's prebuilt std carries no LLVM bitcode, so the
     # workspace release profile's LTO cannot run for this target.
     export CARGO_PROFILE_RELEASE_LTO=false

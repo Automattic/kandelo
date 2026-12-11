@@ -18,6 +18,12 @@ export function playwrightTestIgnoreForEnvironment(
   ignored.push(
     /browser-package-layer\.spec\.ts$/,
     /rootfs-export\.spec\.ts$/,
+    // The offline worker must come from the bundled production fixture.
+    /program-policy\.spec\.ts$/,
+    // Need a dev server with usage counting turned on; they run under
+    // playwright.usage-stats*.config.ts.
+    /usage-stats\.spec\.ts$/,
+    /usage-stats-collector\.spec\.ts$/,
   );
   if (env.KANDELO_ABI_STAGING_ASSEMBLED_SITE_ROOT === undefined) {
     ignored.push(/abi-staging-pages-assembled-site\.spec\.ts$/);

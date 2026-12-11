@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
-import { SHELL_LAZY_BINARY_SPECS } from "../../../images/vfs/lib/init/shell-binaries";
+import { test as persistentTest } from "./support/persistent-page";
+import { SHELL_LAZY_BINARY_SPECS } from "../../../images/vfs/lib/init/shell-program-manifests";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { ABI_VERSION } from "../../../host/src/generated/abi";
 import { ensureDirRecursive } from "../../../host/src/vfs/image-helpers";
@@ -9,7 +10,7 @@ import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { gotoMachineOrSkip } from "./support/kandelo-machine";
 import { runTerminalCommand } from "./support/terminal-command";
 
-test("base shell boots and fetches packaged jq on first use", async ({ page }) => {
+persistentTest("base shell boots and fetches packaged jq on first use", async ({ page }) => {
   test.setTimeout(240_000);
   const downloads: string[] = [];
   page.on("request", (request) => {

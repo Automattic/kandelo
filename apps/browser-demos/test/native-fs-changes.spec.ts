@@ -10,7 +10,7 @@ test("native filesystem notifications observe guest exec and observer writes", a
   const image = KandeloImageFs.create();
   for (const path of ["/bin", "/etc", "/etc/mcp", "/tmp"]) image.mkdir(path, 0o755);
   for (const program of ["bash", "coreutils"]) {
-    image.writeFile(`/bin/${program}`, readFileSync(resolveBinary(`programs/${program}.wasm`)), 0o755);
+    image.writeFile(`/bin/${program}`, readFileSync(resolveBinary(`programs/wasm32/${program}/${program}.wasm`)), 0o755);
   }
   for (const command of ["mv", "rm", "cat"]) image.symlink("/bin/coreutils", `/bin/${command}`);
   const imageBytes = await image.saveImage();

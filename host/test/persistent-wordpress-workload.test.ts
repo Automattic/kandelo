@@ -10,6 +10,7 @@ import { HostFileSystem } from "../src/vfs/host-fs";
 import { OverlayStorageFile } from "../src/vfs/overlay-storage";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { configureWordPressRuntime } from "../../packages/registry/service-vfs-demo";
+import { SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES } from "../../web-libs/kandelo-session/src/vfs-capacity";
 import { parseFilesystemMemory, validateFilesystemMemoryBounds } from "./fixtures/filesystem-memory";
 
 const encoder = new TextEncoder();
@@ -40,7 +41,7 @@ it("runs MariaDB mixed writes and source-free live recovery through the Node hos
     const preparationStarted = performance.now();
     const rawDescriptor = openSync(rawPath, "wx");
     try {
-      const decompression = spawnSync("zstd", ["-d", "-c", resolveBinary("programs/wasm32/lamp.vfs.zst")], {
+      const decompression = spawnSync("zstd", ["-d", "-c", resolveBinary("programs/wasm32/lamp.kandelo-disk")], {
         stdio: ["ignore", rawDescriptor, "pipe"], timeout: 180_000,
       });
       if (decompression.error) throw decompression.error;
@@ -52,10 +53,11 @@ it("runs MariaDB mixed writes and source-free live recovery through the Node hos
       statSync(rawPath).size, (offset, destination) => readSync(sourceDescriptor, destination, 0, destination.length, offset));
     let binding;
     try {
+      filesystem.setIoBudgetBytes(SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES);
       configureWordPressRuntime(filesystem, { port, freshSqliteDatabase: false, phpFpmWorkers: 1 });
       const target = OverlayStorageFile.open(new HostFileSystem(directory), "/checked.base");
       try {
-        const result = await filesystem.exportPersistentImageTo(target, "crc32c");
+        const result = await filesystem.exportPersistentImageTo(target);
         binding = { identitySha256: result.identitySha256, dataCachePages: 0, indexCachePages: 0 };
       } finally { target.close(); }
       const configuredDescriptor = openSync(configuredPath, "wx");
@@ -170,7 +172,7 @@ for ((index=0; index<64; index++)); do test "$(cat /home/projects/node-workload/
         rmSync(configuredPath);
       }
     }
-    console.info("Node MariaDB persistence workload", JSON.stringify({ preparationMs, policy: "crc32c",
+    console.info("Node MariaDB persistence workload", JSON.stringify({ preparationMs,
       physicalBaseBytes: statSync(checkedPath).size, configuredKernelPages: 12288, configuredProcessPages: 4096,
       timings, memory, imageCheckpoints: 0,
       interpretation: "Sequential desktop diagnostics. The memory baseline starts from image state, not the warmed database; not a matched speedup or mobile measurement." }));

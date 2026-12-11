@@ -138,10 +138,10 @@ async function init() {
       if (!r.ok) throw new Error(`kernel fetch failed: ${r.status}`);
       return r.arrayBuffer();
     }),
-    fetch("/sqlite-test.vfs.zst").then((r) => {
+    fetch("/sqlite-test.kandelo-disk").then((r) => {
       if (!r.ok) {
         throw new Error(
-          `sqlite-test.vfs.zst not found (${r.status}). Run: bash images/vfs/scripts/build-sqlite-test-vfs-image.sh`,
+          `sqlite-test.kandelo-disk not found (${r.status}). Run: bash images/vfs/scripts/build-sqlite-test-vfs-image.sh`,
         );
       }
       return r.arrayBuffer();

@@ -1113,7 +1113,7 @@ pub fn read_i32_const_export(bytes: &[u8], export_name: &str) -> Option<i32> {
 /// caller asks for may be one `call` away from the export. In practice the
 /// chain is one link; four is generous and bounds a malformed or hostile
 /// artifact that made its markers mutually recursive.
-const MAX_MARKER_WRAPPER_DEPTH: u32 = 4;
+pub const MAX_MARKER_WRAPPER_DEPTH: u32 = 4;
 
 /// Read the constant a trivial marker export returns, following a wrapper.
 ///
@@ -1147,7 +1147,27 @@ fn read_i32_const_from_function(
         Ok(Payload::CodeSectionEntry(body)) => Some(body),
         _ => None,
     }).nth(defined_ordinal as usize)?;
+    match read_marker_body(&body_reader)? {
+        MarkerAnswer::Constant(value) => Some(value),
+        MarkerAnswer::Call(callee) => {
+            read_i32_const_from_function(bytes, callee, imported_functions, depth + 1)
+        }
+    }
+}
 
+/// What one marker body yields: its constant, or the function whose constant
+/// it returns. A reader that holds the module follows the call
+/// ([`read_i32_const_export`]); one that streams it, such as the kernel's
+/// side-module variant admission, finds the callee's body on another pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkerAnswer {
+    Constant(i32),
+    Call(u32),
+}
+
+/// Read one marker body by the rule [`read_i32_const_from_function`]
+/// states. `None` when the body yields neither.
+pub fn read_marker_body(body_reader: &wasmparser::FunctionBody<'_>) -> Option<MarkerAnswer> {
     // `OperatorsReader` decodes each instruction's immediates properly, which is
     // the whole reason this is not a hand-rolled byte skipper: the previous
     // TypeScript had to enumerate every opcode's immediate shape, and an opcode
@@ -1162,30 +1182,20 @@ fn read_i32_const_from_function(
     }
     let operators = body_reader.get_operators_reader().ok()?;
 
-    let mut pending: Option<Pending> = None;
+    let mut pending: Option<MarkerAnswer> = None;
     for operator in operators.into_iter() {
         let operator = operator.ok()?;
         match (&pending, &operator) {
             // A value immediately returned, or falling out of the body's final
             // `end`, is the marker's answer.
             (Some(_), wasmparser::Operator::Return)
-            | (Some(_), wasmparser::Operator::End) => {
-                return match pending.take()? {
-                    Pending::Constant(value) => Some(value),
-                    Pending::Call(callee) => read_i32_const_from_function(
-                        bytes,
-                        callee,
-                        imported_functions,
-                        depth + 1,
-                    ),
-                };
-            }
+            | (Some(_), wasmparser::Operator::End) => return pending,
             _ => {}
         }
         pending = match operator {
-            wasmparser::Operator::I32Const { value } => Some(Pending::Constant(value)),
+            wasmparser::Operator::I32Const { value } => Some(MarkerAnswer::Constant(value)),
             wasmparser::Operator::Call { function_index } => {
-                Some(Pending::Call(function_index))
+                Some(MarkerAnswer::Call(function_index))
             }
             // Anything else discards the candidate: only a value produced
             // immediately before the return is the one the marker yields.
@@ -1193,13 +1203,6 @@ fn read_i32_const_from_function(
         };
     }
     None
-}
-
-/// A value that would be the marker's answer if a `return` or the final `end`
-/// came next.
-enum Pending {
-    Constant(i32),
-    Call(u32),
 }
 
 /// Decode a function body that must be `(local decls) i32.const N end`.

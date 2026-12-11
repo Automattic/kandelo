@@ -1,4 +1,10 @@
 export interface KernelConfig {
+  /**
+   * The kgpu GPU worker this kernel worker may start (`kgpu/kgpu-host.ts`).
+   * Absent, or with renderer "null", the kernel has no renderer and guest
+   * context creation answers ENODEV.
+   */
+  kgpu?: import("./kgpu/kgpu-host").KgpuHostConfig;
   maxWorkers: number;
   dataBufferSize: number;
   useSharedMemory: boolean;
@@ -11,15 +17,6 @@ export interface KernelConfig {
    *  are wasm32 — enabling enableSyscallLog drowns the trace in unrelated
    *  syscalls. */
   syscallLogPtrWidth?: 4 | 8;
-  /**
-   * Test-only GL native-divergence audit (host/src/webgl/native-audit.ts):
-   * every native WebGL call is checked against the host's prediction.
-   * "fatal" latches a host fault at the first divergence; "record" reports
-   * each divergence as an `onHostDiagnostic` with source "gl-audit" and
-   * continues. Never set by default: it adds a GPU-process round trip after
-   * every native GL call.
-   */
-  glAudit?: "record" | "fatal";
   /**
    * Ceiling for the kernel's own wasm address space, in 64 KiB pages.
    *
@@ -265,6 +262,12 @@ export interface PlatformIO {
   network?: NetworkIO;
 }
 
+export interface GuestTcpPeer {
+  readonly pid: number;
+  readonly uid: number;
+  readonly gid: number;
+}
+
 export interface NetworkAddress {
   addr: Uint8Array;
   port: number;
@@ -292,8 +295,8 @@ export interface TcpConnectionPeer {
   abort(): void;
 }
 
-export interface TcpListenTarget {
-  accept(peer: TcpConnectionPeer, local: NetworkAddress, remote: NetworkAddress): number;
+export interface TcpListenTarget<OpenContext = undefined> {
+  accept(peer: TcpConnectionPeer, local: NetworkAddress, remote: NetworkAddress, context?: OpenContext): number;
 }
 
 export interface UdpDatagram {
@@ -312,7 +315,18 @@ export interface UdpReceiveTarget {
   receive(datagram: UdpDatagram): number;
 }
 
+/** A real connected-computer name, never a synthetic Internet lookup result. */
+export interface ConnectedComputerName {
+  readonly canonicalName: string;
+  readonly hostname: string;
+  readonly address: Uint8Array;
+}
+
 export interface NetworkIO {
+  /** Complete owned snapshots of the live membership table, including aliases. */
+  connectedComputerNames?(): readonly ConnectedComputerName[];
+  /** Changes are coalesced outside network mutation; unsubscribe before disposal. */
+  onConnectedComputerNamesChanged?(listener: () => void): () => void;
   /** IPv4 address owned by this guest network stack, when known. */
   readonly localAddress?: Uint8Array;
   /** True when this binding belongs to a virtual link. The runtime must not
@@ -326,7 +340,7 @@ export interface NetworkIO {
   readonly localNetmask?: Uint8Array;
   /** Select a real routed UDP source; positive errno when no route exists. */
   udpSourceAddress?(destination: Uint8Array): Uint8Array | number;
-  connect(handle: number, addr: Uint8Array, port: number, source?: NetworkAddress): void;
+  connect(handle: number, addr: Uint8Array, port: number, source?: NetworkAddress, peer?: GuestTcpPeer): void;
   /** 0 = connected, positive errno = failed, -11 = still pending (EAGAIN). */
   connectStatus(handle: number): number;
   send(handle: number, data: Uint8Array, flags: number): number;

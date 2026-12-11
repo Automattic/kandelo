@@ -18,15 +18,15 @@ fn strings(values: &[&str]) -> Vec<String> {
 #[test]
 fn configure_args_include_host_and_prefix() {
     let args = configure_args(&[], WasmArch::Wasm32);
-    assert!(args.contains(&"--host=wasm32-unknown-linux-musl".to_string()));
+    assert!(args.contains(&"--host=wasm32-unknown-kandelo".to_string()));
     assert!(args.contains(&"--prefix=/usr".to_string()));
 }
 
 #[test]
-fn configure_args_use_the_musl_userland_identity_for_wasm64() {
+fn configure_args_use_the_kandelo_identity_for_wasm64() {
     assert!(
         configure_args(&[], WasmArch::Wasm64)
-            .contains(&"--host=wasm64-unknown-linux-musl".to_string())
+            .contains(&"--host=wasm64-unknown-kandelo".to_string())
     );
 }
 
@@ -91,6 +91,16 @@ fn pkg_config_libdir_is_the_sysroot_lib_and_share_dirs() {
     assert_eq!(
         value(&env, "PKG_CONFIG_LIBDIR"),
         Some("/tmp/test-sysroot/lib/pkgconfig:/tmp/test-sysroot/share/pkgconfig")
+    );
+}
+
+#[test]
+fn pkg_config_keeps_the_callers_relative_build_tree_paths() {
+    // Ruby's install checks its generated .pc with PKG_CONFIG_PATH=.
+    assert_eq!(pc_path(".", ""), ".");
+    assert_eq!(
+        pc_path("/nix/store/abc-zlib-dev/lib/pkgconfig:build/pkgconfig", ""),
+        "build/pkgconfig"
     );
 }
 

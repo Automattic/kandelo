@@ -12,7 +12,8 @@ pub(super) struct GcImports {
 #[derive(Clone, Copy)]
 pub(super) struct GcHost {
     pub activation: u32,
-    pub transit: u32,
+    pub transit_get: u32,
+    pub transit_set: u32,
     pub lookup: u32,
     pub claim: u32,
     pub i31: u32,
@@ -92,7 +93,8 @@ impl GcImports {
         let provenance = self.provenance.freeze(imports)?;
         Ok(GcHost {
             activation: provenance.activation,
-            transit: provenance.transit,
+            transit_get: provenance.transit_get,
+            transit_set: provenance.transit_set,
             lookup: functions[0],
             claim: functions[1],
             i31: functions[2],

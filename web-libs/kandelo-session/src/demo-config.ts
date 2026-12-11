@@ -86,6 +86,14 @@ export interface DemoExchangeConfig {
 }
 
 /**
+ * Where the session records the profile a machine booted (its id and a
+ * newline), so guest programs can read their own profile's image metadata
+ * in `/etc/kandelo/demo.json`. It is under `/run`, so it describes this
+ * boot only.
+ */
+export const KANDELO_MACHINE_PROFILE_PATH = "/run/kandelo/profile";
+
+/**
  * A dock button that replaces the machine's foreground program.
  *
  * A display machine's command is a long-lived program that owns the
@@ -151,6 +159,7 @@ const MAX_DOCK_MENU_ENTRIES = 40;
  * when it is answered.
  */
 export interface DemoRuntimeConfig {
+  executionBackend?: "ordinary" | "memory-group";
   features: DemoRuntimeFeature[];
   requests: DemoResourceRequests;
 }
@@ -166,26 +175,40 @@ export interface DemoRuntimeConfig {
  * reach for that rather than the raw block.
  */
 export interface DemoRuntimeConfigInput {
+  executionBackend?: "ordinary" | "memory-group";
   features?: DemoRuntimeFeature[];
   requests?: DemoResourceRequests;
 }
 
 /**
  * Each feature here changes what the host actually does: `framebuffer` and
- * `kms` select a display surface, `kms-gl-scanout` additionally routes that
- * surface through the vblank pump's WebGL2 scanout presenter, and
- * `evdev-input` makes the host attach a DOM input source before the machine's
- * command runs, and `clipboard` makes that source turn the browser's paste
- * gesture into an offer on `/dev/kandelo/clipboard` (the image runs an agent,
- * kclipd, that reads it). A feature with no consumer is a claim the platform
- * does not honour, so it does not belong in this union.
+ * `kms` select a display surface, `evdev-input` makes the host attach a DOM
+ * input source before the machine's command runs, and `clipboard` makes that
+ * source turn the browser's paste gesture into an offer on
+ * `/dev/kandelo/clipboard` (the image runs an agent, kclipd, that reads it).
+ * A feature with no consumer is a claim the platform does not honour, so it
+ * does not belong in this union.
+ *
+ * Every machine is a kgpu display machine (the Rust GPU switch): the GPU
+ * worker's presenter draws the KMS display. A `kms` profile's programs link
+ * the kgpu driver, so the profile needs the GPU executor and a memory group,
+ * which the embedder grants (`constructMachineKernel`, machine-display.ts).
  */
 export type DemoRuntimeFeature =
   | "framebuffer"
   | "kms"
-  | "kms-gl-scanout"
   | "evdev-input"
   | "clipboard";
+
+/** Features the Rust GPU switch retired. An image that still declares one
+ * is refused by name (ruling M9): KMS displays always present through kgpu,
+ * so the claim is one the platform no longer honours. */
+const RETIRED_RUNTIME_FEATURES: ReadonlySet<string> = new Set(["kgpu-display", "kms-gl-scanout"]);
+
+/** The refusal of a retired runtime feature (ruling K3). */
+export function RETIRED_RUNTIME_FEATURE(name: string): string {
+  return `runtime feature \`${name}\` was retired by the Rust GPU switch; KMS displays always present through kgpu`;
+}
 
 /**
  * What the image ASKS for. The host clamps each of these to its own policy
@@ -542,7 +565,6 @@ export function resolveDemoDockActions(
 const RUNTIME_FEATURES = new Set<DemoRuntimeFeature>([
   "framebuffer",
   "kms",
-  "kms-gl-scanout",
   "evdev-input",
   "clipboard",
 ]);
@@ -552,12 +574,18 @@ function normalizeRuntime(value: unknown, field: string): DemoRuntimeConfig {
     throw new Error(`${field} must be an object`);
   }
 
+  if (value.executionBackend !== undefined && value.executionBackend !== "ordinary" && value.executionBackend !== "memory-group") {
+    throw new Error(`${field}.executionBackend must be ordinary or memory-group`);
+  }
   const features: DemoRuntimeFeature[] = [];
   if (value.features !== undefined) {
     if (!Array.isArray(value.features)) {
       throw new Error(`${field}.features must be an array`);
     }
     value.features.forEach((entry, index) => {
+      if (typeof entry === "string" && RETIRED_RUNTIME_FEATURES.has(entry)) {
+        throw new Error(`${field}.features[${index}]: ${RETIRED_RUNTIME_FEATURE(entry)}`);
+      }
       if (
         typeof entry !== "string"
         || !RUNTIME_FEATURES.has(entry as DemoRuntimeFeature)
@@ -573,22 +601,22 @@ function normalizeRuntime(value: unknown, field: string): DemoRuntimeConfig {
       features.push(entry as DemoRuntimeFeature);
     });
   }
-  // kms-gl-scanout only refines how a KMS display is presented. Without
-  // "kms" there is no display for it to refine -- and the boot flow, which
-  // waits for the KMS pane's size on this feature, would wait for a pane
-  // that never mounts. Reject the combination from untrusted image metadata.
-  if (features.includes("kms-gl-scanout") && !features.includes("kms")) {
-    throw new Error(`${field}.features: "kms-gl-scanout" requires "kms"`);
-  }
   // The paste gesture is part of the DOM input source; without one there is
   // nothing to carry it.
   if (features.includes("clipboard") && !features.includes("evdev-input")) {
     throw new Error(`${field}.features: "clipboard" requires "evdev-input"`);
   }
+  // A KMS program links the kgpu driver, and a dumb buffer belongs to a
+  // memory-group process, so a `kms` profile's display launches run grouped:
+  // the embedder must be asked for the group.
+  if (features.includes("kms") && value.executionBackend !== "memory-group") {
+    throw new Error(`${field}.features: "kms" requires executionBackend "memory-group"`);
+  }
 
   return {
     features,
     requests: normalizeResourceRequests(value.requests, `${field}.requests`),
+    ...(value.executionBackend === undefined ? {} : { executionBackend: value.executionBackend as "ordinary" | "memory-group" }),
   };
 }
 

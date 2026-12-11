@@ -1,0 +1,12 @@
+[package]
+name="crate-port-probe"
+version="0.1.0"
+edition="2024"
+[workspace]
+[dependencies]
+libc="0.2"
+psm="=0.1.21"
+[profile.dev]
+debug=0
+codegen-units=1
+incremental=false

@@ -6,8 +6,10 @@ kind = "program"
 # building the local test fixture, the same split modeset uses.
 name = "sdl2-demo"
 version = "0.1.0"
-kernel_abi = 43
-depends_on = ["sdl2@2.32.10", "libwayland@1.24.0", "libxkbcommon@1.13.2", "libffi@0.1.0"]
+kernel_abi = 56
+# The program and libSDL2 link the SDK sysroot's Rust GL driver as -lEGL
+# and -lGLESv2 (Rust GPU slice 8, ruling F16).
+depends_on = ["sdl2@2.32.10", "libwayland@1.26.0", "libxkbcommon@1.13.2", "libffi@0.1.0"]
 arches = ["wasm32"]
 
 [source]
@@ -23,7 +25,8 @@ url = "https://github.com/Automattic/kandelo/blob/main/COPYING"
 script_path = "packages/registry/sdl2-demo/build-sdl2-demo.sh"
 
 # scripts/build-programs.sh regenerates the same TTF→C byte-array header
-# this build generates into its work dir.
+# this build generates into its work dir; scripts/check-kgpu-gl-imports.py
+# checks the linked program.
 [[host_tools]]
 name = "python3"
 version_constraint = ">=3.11"
@@ -33,3 +36,13 @@ install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run thro
 [[outputs]]
 name = "sdl2"
 wasm = "sdl2.wasm"
+
+# The memory-group program a kgpu display machine launches (ruling H1):
+# its GL reaches the GPU only through kandelo.kgpu.v2, which answers only
+# a group member. The ordinary output stays at its path; outside a group
+# its EGL initialization fails (ruling H2).
+[[outputs]]
+name = "sdl2-shared"
+wasm = "sdl2-shared.zip"
+shared_memory_from = "sdl2"
+fork_instrumentation = "disabled"

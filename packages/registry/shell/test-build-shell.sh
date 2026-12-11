@@ -6,7 +6,6 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 SHELL_BUILDER="$SCRIPT_DIR/build-shell.sh"
 BUILD_TOML="$SCRIPT_DIR/build.toml"
 PACKAGE_TOML="$SCRIPT_DIR/package.toml"
-CONTRACT="$SCRIPT_DIR/source-rootfs-shell-dependencies.json"
 CONTRACT_READER="$SCRIPT_DIR/source-rootfs-shell-dependency-contract.mjs"
 TMP_ROOT="$(mktemp -d)"
 
@@ -42,17 +41,14 @@ grep -Eq '^publication_state[[:space:]]*=[[:space:]]*"pending"$' \
 
 for canonical_input in \
     packages/registry/shell/build-shell.sh \
-    packages/registry/shell/source-rootfs-shell-dependencies.json \
+    images/vfs/manifests/shell \
+    scripts/check-shell-image.ts \
     packages/registry/shell/source-rootfs-shell-demo-profiles.json \
     packages/registry/shell/source-rootfs-shell-dependency-contract.mjs \
-    images/vfs/scripts/build-source-rootfs-shell-image.ts \
-    images/vfs/scripts/source-rootfs-shell-overlay.ts \
     images/vfs/scripts/package-session-files.ts \
-    scripts/package-runtime-file.ts \
     web-libs/kandelo-session/src/package-sessions.ts \
-    images/vfs/scripts/shell-lazy-archives.ts \
     images/vfs/scripts/vfs-image-helpers.ts \
-    images/vfs/lib/init/shell-binaries.ts \
+    images/vfs/lib/init/shell-manifest-files.ts \
     host/src/binary-resolver.ts \
     host/src/file-offset.ts \
     host/src/vfs/vfs-image-transport.ts \
@@ -71,6 +67,8 @@ do
         fail "canonical shell cache identity omits $canonical_input"
 done
 
+grep -Fq '"cargo:xtask"' "$BUILD_TOML" || fail "canonical shell cache identity omits xtask"
+
 for forbidden in \
     prepare-build-tools.sh \
     resolve-binary.sh npm\ install bottle-cache mirror-repository
@@ -85,15 +83,15 @@ grep -Eq '\bcurl\b|\bwget\b' "$SHELL_BUILDER" &&
 # dependency additions need no fixed-count update. Capture its status before
 # mapfile; a failing command inside process substitution would be ignored.
 declared_dependency_names="$(
-    node "$CONTRACT_READER" --print-resolver-owned "$CONTRACT" "$PACKAGE_TOML"
+    node "$CONTRACT_READER" --print-resolver-owned
 )"
 [ -n "$declared_dependency_names" ] ||
     fail "canonical contract must expose resolver-owned dependencies"
 mapfile -t declared_dependencies <<<"$declared_dependency_names"
 [ "$(grep -Fc '[[outputs]]' "$PACKAGE_TOML")" -eq 1 ] ||
     fail "canonical shell must publish exactly one output"
-grep -Fq 'wasm = "shell.vfs.zst"' "$PACKAGE_TOML" ||
-    fail "canonical shell output must be shell.vfs.zst"
+grep -Fq 'wasm = "shell.kandelo-disk"' "$PACKAGE_TOML" ||
+    fail "canonical shell output must be shell.kandelo-disk"
 [ "$(grep -Fc '[[host_tools]]' "$PACKAGE_TOML")" -eq 2 ] ||
     fail "canonical shell must declare Node and the Cargo metadata tool"
 grep -Fq 'name = "cargo"' "$PACKAGE_TOML" ||
@@ -113,6 +111,16 @@ set -euo pipefail
 if [[ "${1:-}" == */source-rootfs-shell-dependency-contract.mjs ]]; then
     exec "$REAL_NODE" "$@"
 fi
+[ "$1" = --import ]
+[[ "$2" == */node_modules/tsx/dist/loader.mjs ]]
+[[ "$3" == */scripts/check-shell-image.ts ]]
+[ -f "$4" ]
+FAKE_NODE
+chmod 0755 "$FAKE_BIN/node"
+
+cat >"$FAKE_BIN/xtask" <<'FAKE_XTASK'
+#!/bin/bash
+set -euo pipefail
 for name in \
     GH_TOKEN GITHUB_TOKEN \
     NPM_TOKEN NODE_AUTH_TOKEN NODE_OPTIONS NODE_PATH \
@@ -130,44 +138,26 @@ done
     echo "shell wrapper did not pin SOURCE_DATE_EPOCH" >&2
     exit 82
 }
-tsx="${1:-}"
-composer="${2:-}"
-shift 2
-[[ "$tsx" == */node_modules/tsx/dist/cli.mjs ]] || exit 83
-[[ "$composer" == */images/vfs/scripts/build-source-rootfs-shell-image.ts ]] || exit 84
+[ "$#" -eq 4 ] && [ "$1" = vfs-image ] && [ "$2" = build-shell ] && [ "$3" = -o ]
+[ -f "$WASM_POSIX_DEP_ROOTFS_DIR/rootfs.kandelo-disk" ]
+[ -f "$WASM_POSIX_DEP_CA_CERTIFICATES_DIR/ca-certificates.zip" ]
+[ -f "$WASM_POSIX_DEP_BASH_DIR/bash.wasm" ]
 printf '%s\n' "$*" >>"$FAKE_LOG"
-out=""
-while [ "$#" -gt 0 ]; do
-    case "$1" in
-        --rootfs|--ca-bundle|--bash|--fbdoom|--modeset|--demo-config|\
-        --demo-profile-overlay|--dependency-contract|--wldesktop|\
-        --omarchydesktop|--omarchy-theme-hook|--desktop-data|\
-        --libinput-quirks|--xkeyboard-config|--espeak-ng-data)
-            [ -f "${2:-}" ] || { echo "missing input for $1" >&2; exit 85; }
-            shift 2
-            ;;
-        --out)
-            out="${2:-}"
-            shift 2
-            ;;
-        *) echo "unexpected composer argument: $1" >&2; exit 86 ;;
-    esac
-done
-[ -n "$out" ] || exit 87
+out="$4"
 if [ "${FAKE_COMPOSER_FAILURE:-0}" = 1 ]; then
     echo "simulated source shell build failure" >&2
     exit 88
 fi
 printf 'source shell\n' >"$out"
-FAKE_NODE
-chmod 0755 "$FAKE_BIN/node"
+FAKE_XTASK
+chmod 0755 "$FAKE_BIN/xtask"
 
 make_fixture() {
     local name="$1"
     local root="$TMP_ROOT/$name"
     mkdir -p "$root/out" "$root/work" "$root/rootfs" "$root/bash" \
         "$root/fbdoom" "$root/modeset" "$root/dependencies"
-    printf 'rootfs\n' >"$root/rootfs/rootfs.vfs.zst"
+    printf 'rootfs\n' >"$root/rootfs/rootfs.kandelo-disk"
     printf 'bash\n' >"$root/bash/bash.wasm"
     printf 'fbdoom\n' >"$root/fbdoom/fbdoom.wasm"
     printf 'modeset\n' >"$root/modeset/modeset.wasm"
@@ -176,9 +166,8 @@ make_fixture() {
         mkdir "$root/dependencies/$dependency"
     done
     local runtime_file
-    for runtime_file in wldesktop omarchydesktop omarchy-theme-changed \
-        kandelo-desktop-data.zip libinput-quirks.zip xkeyboard-config.zip; do
-        printf 'desktop runtime\n' >"$root/dependencies/wayland-demo/$runtime_file"
+    for runtime_file in kandelo-desktop-data.zip libinput-quirks.zip xkeyboard-config.zip; do
+        printf 'desktop runtime\n' >"$root/dependencies/desktop-data/$runtime_file"
     done
     printf 'speech data\n' >"$root/dependencies/espeak-ng/espeak-ng-data.zip"
     printf 'CA bundle\n' >"$root/dependencies/ca-certificates/ca-certificates.zip"
@@ -192,6 +181,7 @@ run_fixture() {
     local env_args=(
         "REAL_NODE=$REAL_NODE"
         "FAKE_LOG=$FAKE_LOG"
+        "WASM_POSIX_XTASK_BIN=$FAKE_BIN/xtask"
         "FAKE_COMPOSER_FAILURE=$fail_composer"
         "KANDELO_DEV_SHELL_TOOL_PATH=$FAKE_BIN"
         "WASM_POSIX_DEP_TARGET_ARCH=wasm32"
@@ -226,8 +216,8 @@ wait "$parallel_one_pid" || fail "first concurrent shell build failed"
 wait "$parallel_two_pid" || fail "second concurrent shell build failed"
 
 for name in parallel-one parallel-two; do
-    [ -f "$TMP_ROOT/$name/out/shell.vfs.zst" ] ||
-        fail "$name omitted shell.vfs.zst"
+    [ -f "$TMP_ROOT/$name/out/shell.kandelo-disk" ] ||
+        fail "$name omitted shell.kandelo-disk"
     [ "$(find "$TMP_ROOT/$name/out" -mindepth 1 -maxdepth 1 -print | wc -l | tr -d '[:space:]')" -eq 1 ] ||
         fail "$name published more than its declared output"
     [ -z "$(find "$TMP_ROOT/$name/work" -mindepth 1 -maxdepth 1 -print -quit)" ] ||
@@ -235,20 +225,13 @@ for name in parallel-one parallel-two; do
 done
 [ "$(wc -l <"$FAKE_LOG" | tr -d '[:space:]')" -eq 2 ] ||
     fail "concurrent builds did not make two isolated composer invocations"
-if grep -Fq -- "--shell-config" "$FAKE_LOG"; then
-    fail "wrapper still passes the removed shell-config input"
-fi
-grep -Fq -- \
-    "--demo-profile-overlay $SCRIPT_DIR/source-rootfs-shell-demo-profiles.json" \
-    "$FAKE_LOG" || fail "wrapper omitted canonical demo profile overlay"
+grep -Fq -- "vfs-image build-shell -o " "$FAKE_LOG" ||
+    fail "wrapper omitted the native shell composer"
 
-grep -Fq -- \
-    "--xkeyboard-config $TMP_ROOT/parallel-one/dependencies/wayland-demo/xkeyboard-config.zip" \
-    "$FAKE_LOG" || fail "wrapper omitted xkeyboard-config dependency output"
-
-make_fixture missing-xkeyboard-config
-rm "$TMP_ROOT/missing-xkeyboard-config/dependencies/wayland-demo/xkeyboard-config.zip"
-expect_failure "xkeyboard-config dependency output" run_fixture missing-xkeyboard-config
+make_fixture missing-desktop-data
+rmdir_path="$TMP_ROOT/missing-desktop-data/dependencies/desktop-data"
+mv "$rmdir_path" "$rmdir_path.absent"
+expect_failure "WASM_POSIX_DEP_DESKTOP_DATA_DIR must be a real directory" run_fixture missing-desktop-data
 
 make_fixture failed
 expect_failure "simulated source shell build failure" run_fixture failed 1
@@ -263,7 +246,7 @@ expect_failure "supports only wasm32" env \
     WASM_POSIX_DEP_WORK_DIR="$TMP_ROOT/wrong-arch/work" \
     WASM_POSIX_DEP_ROOTFS_DIR="$TMP_ROOT/wrong-arch/rootfs" \
     WASM_POSIX_DEP_BASH_DIR="$TMP_ROOT/wrong-arch/bash" \
-    WASM_POSIX_DEP_WAYLAND_DEMO_DIR="$TMP_ROOT/wrong-arch/dependencies/wayland-demo" \
+    WASM_POSIX_DEP_DESKTOP_DATA_DIR="$TMP_ROOT/wrong-arch/dependencies/desktop-data" \
     WASM_POSIX_DEP_ESPEAK_NG_DIR="$TMP_ROOT/wrong-arch/dependencies/espeak-ng" \
     WASM_POSIX_DEP_FBDOOM_DIR="$TMP_ROOT/wrong-arch/fbdoom" \
     WASM_POSIX_DEP_MODESET_DIR="$TMP_ROOT/wrong-arch/modeset" \

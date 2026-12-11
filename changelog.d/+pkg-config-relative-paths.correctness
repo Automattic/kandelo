@@ -1,0 +1,1 @@
+**The SDK's `pkg-config` finds a build's own `.pc` files.** `wasm32posix-pkg-config` and `wasm64posix-pkg-config` dropped relative `PKG_CONFIG_PATH` entries along with the host's packages, so a build checking a `.pc` file it had just generated, as Ruby's `make install` does with `PKG_CONFIG_PATH=.`, could not find it. Relative entries name the build's own tree and are kept.

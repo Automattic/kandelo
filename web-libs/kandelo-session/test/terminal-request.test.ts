@@ -12,11 +12,13 @@ import {
 const bytes = (value: unknown) => new TextEncoder().encode(typeof value === "string" ? value : JSON.stringify(value));
 
 describe("parseTerminalRequest", () => {
-  it("accepts a command, a title and an optional framebuffer display", () => {
+  it("accepts a command, a title and an optional framebuffer or KMS display", () => {
     expect(parseTerminalRequest(bytes({ version: 1, command: "retro-run ~/roms/x.nes", title: "x.nes" })))
       .toEqual({ command: "retro-run ~/roms/x.nes", title: "x.nes" });
     expect(parseTerminalRequest(bytes({ version: 1, command: "fbdoom", title: "DOOM", display: "framebuffer" })))
       .toEqual({ command: "fbdoom", title: "DOOM", display: "framebuffer" });
+    expect(parseTerminalRequest(bytes({ version: 1, command: "scummvm x", title: "x", display: "kms" })))
+      .toEqual({ command: "scummvm x", title: "x", display: "kms" });
   });
 
   it.each([
@@ -28,7 +30,7 @@ describe("parseTerminalRequest", () => {
     ["a newline in the command", { version: 1, command: "ls\nreboot", title: "ls" }, /command contains control characters/],
     ["an escape in the title", { version: 1, command: "ls", title: "\u001b[2J" }, /title contains control characters/],
     ["a long command", { version: 1, command: "x".repeat(2049), title: "x" }, /command is longer than 2048/],
-    ["an unknown display", { version: 1, command: "ls", title: "ls", display: "kms" }, /unknown display "kms"/],
+    ["an unknown display", { version: 1, command: "ls", title: "ls", display: "wayland" }, /unknown display "wayland"/],
     ["an unknown field", { version: 1, command: "ls", title: "ls", user: "root" }, /unknown field "user"/],
   ])("refuses %s", (_what, value, message) => {
     expect(() => parseTerminalRequest(bytes(value))).toThrow(InvalidTerminalRequestError);

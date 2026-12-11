@@ -44,9 +44,10 @@ instrumentation, artifact validation, and publication.
 | Sequential Freeciv and bundle nodes | 559.1 s (9m 19s) |
 
 This is a single measurement under competing build load, excluding the
-cost of building dependencies and fetching uncached sources. It is not a
-measured increase in the entire build's elapsed time: independent work can
-run in parallel with Freeciv.
+cost of building dependencies and fetching uncached sources. It predates
+the move to LLVM 23.1.3 and has not been repeated with that toolchain.
+It is not a measured increase in the entire build's elapsed time:
+independent work can run in parallel with Freeciv.
 
 Separate cached `xtask build-deps --source-only --arch=wasm32 resolve`
 invocations took 24.4 seconds for Freeciv and 29.4 seconds for the complete
@@ -74,6 +75,29 @@ Cage and Sway in Chromium; this does not establish full-game acceptance.
 Kandelo's separate `wlcompositor` ignores client cursor surfaces and relies
 on the browser pointer. Switching backends alone does not establish correct
 bitmap UI scaling or fix Freeciv widget defects.
+
+## GL driver
+
+Since Rust GPU slice 6 (ruling H1), the client's GL is the Rust driver,
+`crates/kandelo-gl`, which the SDK sysroot installs as `libEGL.a` and
+`libGLESv2.a` (slice 8, ruling F16), so libSDL2's `-lEGL -lGLESv2` reach
+only the driver, and the build checks that the client's one GPU import is
+`kandelo.kgpu.v2` and that the server has none
+(`scripts/check-kgpu-gl-imports.py --no-gpu`).
+
+The client therefore draws only as a memory-group member on a kgpu
+display machine (its grouped output, `freeciv-client-shared`). Its
+ordinary output fails `eglInitialize` with the driver's diagnostic
+(ruling H2). A grouped client inside Sway or Cage, which are not display
+machines until slice 7, is expected to fail too; that has not been
+observed yet, and the desktop checks are marked expected failures.
+
+The helper seeds the private sysroot from this checkout's `sysroot/`.
+Before slice 6 the recipe seeded it from an inherited `WASM_POSIX_SYSROOT`
+when one was set, as `kandelo_package_prepare_private_sysroot`'s shared
+contract allows; a harness can no longer inject a seed that way. The
+resolver never sets that variable for this recipe, and the checkout's
+sysroot is what the cache key's toolchain inputs describe.
 
 ## Wayland startup geometry and temporary workaround
 
@@ -223,7 +247,9 @@ than treating global nation IDs as row positions. Random defaults and
 replacement selections also come from the actual available nations; taken
 nations stay disabled, and availability updates tolerate nations omitted from
 the dialog. This prevents a blank initial Core list and invalid random choices
-in filtered sets.
+in filtered sets. The SDL2 client reuses one in-memory copy of its theme
+font across point sizes. FreeType can read glyphs while rebuilding the
+Extended list without a separate guest filesystem seek for each lookup.
 
 ## Saves and runtime files
 
@@ -238,11 +264,12 @@ under its upstream name, `icudt74l.dat`, so Freeciv's Unicode operations
 use the actual data rather than a stub library alone.
 
 The Node host can run the dedicated server and the clients' CLI options.
-Graphical presentation uses the browser's GLES2 bridge, like the other
-SDL2 programs; Node supplies no GL context. The bare-display launcher
-selects Freeciv's fullscreen option so its drawing and pointer coordinates
-match the display mode. Inside Wayland it uses a normal window. An
-explicit `--` GUI argument block overrides the fullscreen default.
+Graphical presentation uses the kgpu GPU worker on a kgpu display machine
+(above); Node supplies no WebGL 2 context of its own. The bare-display
+launcher selects Freeciv's fullscreen option so its drawing and pointer
+coordinates match the display mode. Inside Wayland it uses a normal
+window. An explicit `--` GUI argument block overrides the fullscreen
+default.
 
 ### Known Wayland window-size limitation
 
@@ -333,17 +360,12 @@ invented default-arrow drawing have been removed. SDL supplies the normal
 arrow. This is an application use of a platform cursor facility; the KMS
 implementation also serves other SDL and libdrm applications.
 
-The cursor transport uses optional kernel exports, with no new required
-host import under ABI 50. The host negotiates protocol 1 through
-`kernel_kms_cursor_configure` and reads coalesced complete state through
-`kernel_kms_cursor_read` before presenting a frame. Hosts that do not
-negotiate support see zero cursor dimensions and can still instantiate the
-kernel. Requests reaching the kernel fail with `ENOTSUP`; older host
-adapters may reject an unknown ioctl earlier with `EINVAL`. Clients should
-query the capability before using the plane. This is an explicit
-unsupported-device boundary, not an automatic SDL software-cursor fallback.
-Both exports are scheduled to become required at ABI 51. This establishes
-the next host baseline without requiring a cursor-specific ABI bump.
+The cursor plane exists on a kgpu display machine, whose GPU worker
+composes it from the kernel's `Cursor` display records. Elsewhere the KMS
+device reports zero cursor dimensions and lists no cursor plane, and
+the legacy cursor ioctls fail with `ENXIO`. Clients should query the capability
+before using the plane. This is an explicit unsupported-device boundary,
+not an automatic SDL software-cursor fallback.
 
 SDL's shared evdev backend supplies printable US ASCII `SDL_TEXTINPUT` when
 no console keymap is available, including Shift, Caps Lock, repeats, and
@@ -363,7 +385,16 @@ SDL maps inclusive absolute-axis bounds to inclusive display pixels,
 including overflow recovery. A maximum device sample reaches `width - 1`
 or `height - 1`, never the first pixel outside the window. Leaving the
 graphics pane can produce such an edge sample; mapping it outside would
-clear SDL's mouse focus and hide the cursor even after returning.
+clear SDL's mouse focus and hide the cursor even after returning. During a
+KMS modeset, absolute evdev coordinates follow the active window size as
+soon as the window resizes. This keeps the pointer within the new bounds
+while the next swap updates the display mode. In-bounds motion can also
+restore mouse focus to the active KMS window after a transition.
+
+The native vertical scrollbar preserves the point where the user grabbed
+the thumb. It follows the absolute pointer position and clamps the thumb
+to the ends of its track, including when the pointer moves into the
+area occupied by the thumb at the bottom.
 
 ## Future work: report SDL's absolute-pointer endpoint bug
 

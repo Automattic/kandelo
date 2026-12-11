@@ -94,7 +94,7 @@ echo "==> Configuring gdk-pixbuf for wasm32..."
     PKG_CONFIG_PATH="$PC_PATH" \
     gio_can_sniff=no \
     "$SRC_DIR/configure" \
-        --host=wasm32-unknown-none \
+        --host="$(wasm32posix-configure --print-host)" \
         --prefix="$INSTALL_DIR" \
         --enable-static \
         --disable-shared \

@@ -1,0 +1,5 @@
+type = scripted
+command = /bin/sh /etc/mariadb/innodb-bootstrap.sh
+env-file = /etc/dinit.d/env
+restart = false
+logfile = /var/log/innodb-bootstrap.log

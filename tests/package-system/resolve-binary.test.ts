@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -423,6 +424,52 @@ describe("source-only binary resolver boundary", () => {
       expect(Buffer.from(captured[0]!.bytes)).toEqual(originalBytes);
     } finally {
       allocation.mockRestore();
+      if (previousPolicy === undefined) delete process.env.WASM_POSIX_RESOLUTION_POLICY;
+      else process.env.WASM_POSIX_RESOLUTION_POLICY = previousPolicy;
+      if (previousRoot === undefined) delete process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT;
+      else process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT = previousRoot;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // F6: the dev server holds one session for its lifetime. A partial
+  // rebuild rewrites members and then replaces the projection; a session
+  // pinned to the first authority failed every rebuilt member ("member size
+  // is A, expected B") until the server restarted.
+  it("reloads a projection that a rebuild replaced", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "kandelo-source-only-reload-")));
+    const fixture = writeSourceOnlyFixture(root);
+    const siblingRel = "programs/wasm32/source-only-fixture/sidecar.dat";
+    const previousPolicy = process.env.WASM_POSIX_RESOLUTION_POLICY;
+    const previousRoot = process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT;
+    process.env.WASM_POSIX_RESOLUTION_POLICY = "source-only-v1";
+    process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT = root;
+    try {
+      const session = createSourceOnlyBinarySnapshotSession();
+      const first = session.authority!();
+      const read = () => Buffer.from(session.snapshots([siblingRel], 1024 * 1024)[0]!.bytes).toString("utf8");
+      expect(read()).toBe("source-only closure sidecar\n");
+      expect(session.authority!()).toBe(first);
+
+      // The rebuild writes the member, then atomically replaces the
+      // aggregate that records its new size and digest.
+      const rebuilt = Buffer.from("rebuilt sidecar, with a different size\n");
+      writeFileSync(fixture.sibling, rebuilt);
+      chmodSync(fixture.sibling, 0o644);
+      const authority = JSON.parse(readFileSync(fixture.projectionPath, "utf8"));
+      const member = authority.nodes
+        .flatMap((node: { members: { mirrorPath: string; size: number; sha256: string }[] }) => node.members)
+        .find((candidate: { mirrorPath: string }) => candidate.mirrorPath === siblingRel);
+      member.size = rebuilt.byteLength;
+      member.sha256 = sha256(rebuilt);
+      const staged = `${fixture.projectionPath}.staged`;
+      writeFileSync(staged, `${JSON.stringify(authority)}\n`, { mode: 0o644 });
+      chmodSync(staged, 0o644);
+      renameSync(staged, fixture.projectionPath);
+
+      expect(session.authority!()).not.toBe(first);
+      expect(read()).toBe(rebuilt.toString("utf8"));
+    } finally {
       if (previousPolicy === undefined) delete process.env.WASM_POSIX_RESOLUTION_POLICY;
       else process.env.WASM_POSIX_RESOLUTION_POLICY = previousPolicy;
       if (previousRoot === undefined) delete process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT;

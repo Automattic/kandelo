@@ -14,6 +14,9 @@ path = "src/main.rs"
 name = "fork_instrument"
 path = "src/lib.rs"
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("kandelo"))'] }
+
 [dependencies]
 wasm-posix-program-abi = { path = "../program-abi" }
 wasm-artifact = { path = "../wasm-artifact" }
@@ -33,6 +36,7 @@ clap = { version = "4", features = ["derive"] }
 # tempfile spools code/data sections until their encoded lengths are known.
 wasmparser = "0.247"
 wasm-encoder = { version = "0.247", features = ["wasmparser"] }
+stack-check = { path = "../stack-check" }
 tempfile = "3"
 # Read-only maps are created only from private, unlinked snapshots whose last
 # writable handle is then closed. Never map a mutable user/optimizer file.

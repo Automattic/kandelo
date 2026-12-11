@@ -1,0 +1,25 @@
+# The repository root is the build context; send only what the Dockerfile
+# copies. The guest image comes from the `guest` build context.
+*
+!flake.nix
+!flake.lock
+!rust-toolchain.toml
+!nix/
+!sdk/lld/
+!sdk/zig/
+!sdk/rust/cargo-c-kandelo.patch
+!Cargo.toml
+!Cargo.lock
+!.cargo/
+!crates/
+!tools/xtask/
+!sdk/kandelo/continuation/
+!sdk/src/plugin/
+!host/
+host/node_modules
+host/dist
+host/test
+host/test-results
+host/.vitest.scratch.config.ts
+!images/ci-base/guest-daemon.json.in
+**/target

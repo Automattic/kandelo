@@ -16,13 +16,12 @@ if [ "$#" -ne 0 ]; then
     esac
 fi
 
-# Build the canonical rootfs.vfs.zst image from the top-level MANIFEST +
-# images/rootfs/ source tree, using the mkrootfs CLI under tools/mkrootfs/.
-# Output defaults to host/wasm/rootfs.vfs.zst (gitignored — built artifact).
+# Build the canonical rootfs.kandelo-disk image from the top-level rootfs.kandelo-manifest +
+# images/rootfs/ source tree. Resolver-owned builds use the native image builder.
+# Output defaults to the compressed host/wasm/rootfs.kandelo-disk artifact.
+# Set ROOTFS_OUT to select another output path.
 #
-# This is a Node.js/TypeScript invocation, not a wasm cross-compile,
-# so it does not need scripts/dev-shell.sh — only `node` and `npx`
-# from PATH (npx pulls tsx via the host package's devDeps).
+# Standalone builds use the mkrootfs CLI, which also accepts custom manifests.
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
@@ -30,7 +29,7 @@ cd "$REPO_ROOT"
 # shellcheck source=build-step-input-hash.sh
 source "$REPO_ROOT/scripts/build-step-input-hash.sh"
 
-OUT="${ROOTFS_OUT:-host/wasm/rootfs.vfs.zst}"
+OUT="${ROOTFS_OUT:-host/wasm/rootfs.kandelo-disk}"
 STAMP="$OUT.input-hash"
 
 # The default Node resolver prefers the engine's published program tree.
@@ -55,8 +54,8 @@ fi
 # the digest must track the RESOLVED value, not the literal default —
 # otherwise a caller that overrides one of these while still writing to the
 # default $ROOTFS_OUT would get a false "up to date" skip against a
-# rootfs.vfs.zst built from different inputs.
-ROOTFS_MANIFEST_PATH="${ROOTFS_MANIFEST:-MANIFEST}"
+# rootfs.kandelo-disk built from different inputs.
+ROOTFS_MANIFEST_PATH="${ROOTFS_MANIFEST:-rootfs.kandelo-manifest}"
 ROOTFS_SOURCE_TREE_PATH="${ROOTFS_SOURCE_TREE:-images/rootfs}"
 if [ -n "${ROOTFS_ABI_VERSION:-}" ]; then
     ABI_VERSION="$ROOTFS_ABI_VERSION"
@@ -79,10 +78,10 @@ if [ -n "${ROOTFS_ABI_SNAPSHOT_SHA256:-}" ] &&
     exit 2
 fi
 
-PKG_MANIFEST="${ROOTFS_PACKAGE_MANIFEST:-target/rootfs-packages.MANIFEST}"
+PKG_MANIFEST="${ROOTFS_PACKAGE_MANIFEST:-target/rootfs-packages.kandelo-manifest}"
 ROOTFS_SAB_SIZE="${ROOTFS_SAB_SIZE:-16777216}"
 ROOTFS_MAX_SIZE="${ROOTFS_MAX_SIZE:-536870912}"
-ROOTFS_PACKAGES="${ROOTFS_PACKAGES_CONFIG:-images/rootfs/PACKAGES.toml}"
+ROOTFS_PACKAGES="${ROOTFS_PACKAGES_CONFIG:-images/rootfs/packages.kandelo-manifest}"
 ROOTFS_BUILD_REPO_ROOT="${ROOTFS_REPO_ROOT:-$REPO_ROOT}"
 
 generator_args=(
@@ -114,11 +113,33 @@ elif [ -n "${ROOTFS_RESOLVED_OUTPUT_MAP:-}" ]; then
     resolver_mode=0
 fi
 
+native_builder=()
+if [ "${ROOTFS_SEALED_BUILD:-0}" = "1" ] && [ "${ROOTFS_STAGE_RESOLVER_BINARIES:-0}" = "1" ]; then
+    if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
+        native_builder=("$WASM_POSIX_XTASK_BIN" vfs-image)
+    else
+        # Direct invocations of the package wrapper may supply staged
+        # dependencies without running inside the resolver.
+        HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
+        [ -n "$HOST_TARGET" ] || { echo "build-rootfs: rustc -vV did not report host triple" >&2; exit 2; }
+        native_builder=(cargo run --quiet -p xtask --target "$HOST_TARGET" -- vfs-image)
+    fi
+fi
+
 generate_package_fragment() {
-    node scripts/generate-rootfs-package-manifest.mjs "${generator_args[@]}"
+    if [ "${#native_builder[@]}" -gt 0 ] && [[ "$ROOTFS_PACKAGES" != *.toml ]]; then
+        local install_args=()
+        if [ -n "$rootfs_default_install" ]; then
+            install_args=(--default-install "$rootfs_default_install")
+        fi
+        "${native_builder[@]}" prepare-rootfs "$ROOTFS_PACKAGES" "$ROOTFS_BINARIES_DIR" "$PKG_MANIFEST" ${install_args[@]+"${install_args[@]}"}
+        echo "==> Prepared rootfs package fragment with xtask vfs-image prepare-rootfs"
+    else
+        node scripts/generate-rootfs-package-manifest.mjs "${generator_args[@]}"
+    fi
 }
 
-# The exact input set for host/wasm/rootfs.vfs.zst.
+# The exact input set for host/wasm/rootfs.kandelo-disk.
 #
 # The package binaries enter through the generated fragment ($PKG_MANIFEST):
 # it records a SHA-256 for every output it resolved (`lazy_sha256=` on a lazy
@@ -149,6 +170,9 @@ rootfs_input_hash() {
         "$ROOTFS_MANIFEST_PATH" \
         "$ROOTFS_SOURCE_TREE_PATH" \
         tools/mkrootfs/src \
+        tools/xtask/src/vfs_image_build.rs \
+        tools/xtask/src/vfs_image_build \
+        Cargo.lock \
         images/vfs/lib/kandelo-image-fs.ts \
         images/vfs/scripts/program-originals.ts \
         images/vfs/scripts/dependency-original-inputs.ts \
@@ -184,7 +208,7 @@ if [ "$resolver_mode" = 1 ] &&
    generate_package_fragment >/dev/null 2>&1; then
     ROOTFS_INPUT_HASH="$(rootfs_input_hash)"
     if build_step_is_current "$OUT" "$STAMP" "$ROOTFS_INPUT_HASH"; then
-        echo "==> rootfs.vfs.zst up to date ($ROOTFS_INPUT_HASH)"
+        echo "==> $OUT up to date ($ROOTFS_INPUT_HASH)"
         exit 0
     fi
 fi
@@ -235,21 +259,14 @@ if [ "${ROOTFS_SKIP_PACKAGE_RESOLVE:-0}" != "1" ]; then
     }
 
     echo "==> Resolving rootfs packages from $ROOTFS_PACKAGES..."
-    awk '
-        /^\[\[packages\]\]/ { in_pkg = 1; next }
-        /^\[/ { in_pkg = 0; next }
-        in_pkg && /^name[[:space:]]*=/ {
-            line = $0
-            sub(/^[^=]*=[[:space:]]*/, "", line)
-            gsub(/["[:space:]]/, "", line)
-            if (line != "" && !seen[line]++) print line
-        }
-    ' "$ROOTFS_PACKAGES" | while IFS= read -r pkg; do
+    rootfs_package_names="$(node scripts/generate-rootfs-package-manifest.mjs --packages "$ROOTFS_PACKAGES" --print-packages)"
+    while IFS= read -r pkg; do
+        [ -n "$pkg" ] || continue
         echo "  resolve $pkg (wasm32)"
         cargo run --release -p xtask --target "$HOST_TARGET" --quiet -- \
             build-deps --arch wasm32 --binaries-dir "$REPO_ROOT/binaries" \
             resolve "$pkg" >/dev/null
-    done
+    done <<<"$rootfs_package_names"
 else
     echo "==> Skipping package resolution (ROOTFS_SKIP_PACKAGE_RESOLVE=1)"
 fi
@@ -258,22 +275,28 @@ echo "==> Generating rootfs package manifest from $ROOTFS_PACKAGES..."
 generate_package_fragment
 ROOTFS_INPUT_HASH="$(rootfs_input_hash)"
 
-echo "==> Building rootfs.vfs.zst from MANIFEST + images/rootfs/ + packages..."
-if [ "${ROOTFS_SEALED_BUILD:-0}" = "1" ]; then
+echo "==> Building $OUT from $ROOTFS_MANIFEST_PATH + images/rootfs/ + packages..."
+if [ "${#native_builder[@]}" -gt 0 ] && [ "$ROOTFS_MANIFEST_PATH" = rootfs.kandelo-manifest ]; then
+    echo "==> Assembling rootfs with xtask vfs-image build"
+    builder=("${native_builder[@]}")
+elif [ "${ROOTFS_SEALED_BUILD:-0}" = "1" ]; then
     # WHY: the wrapper uses npx, which is allowed to install missing tools.
     # Package builds instead execute the already-installed lockfile version so
     # an undeclared network fetch can never become build authority.
     ROOTFS_TSX_TMP="$(mktemp -d /tmp/kandelo-rootfs.XXXXXX)"
     trap 'rm -rf -- "$ROOTFS_TSX_TMP"' EXIT
-    mkrootfs=(env TMPDIR="$ROOTFS_TSX_TMP" node node_modules/tsx/dist/cli.mjs tools/mkrootfs/src/index.ts)
+    builder=(env TMPDIR="$ROOTFS_TSX_TMP" node node_modules/tsx/dist/cli.mjs tools/mkrootfs/src/index.ts)
 else
-    mkrootfs=(node tools/mkrootfs/bin/mkrootfs.mjs)
+    builder=(node tools/mkrootfs/bin/mkrootfs.mjs)
 fi
 metadata_args=(--kernel-abi "$ABI_VERSION")
 if [ -n "${ROOTFS_ABI_SNAPSHOT_SHA256:-}" ]; then
     metadata_args+=(--abi-snapshot-sha256 "$ROOTFS_ABI_SNAPSHOT_SHA256")
 fi
-"${mkrootfs[@]}" build "$ROOTFS_MANIFEST_PATH" "$ROOTFS_SOURCE_TREE_PATH" \
+case "$OUT" in
+    *.kandelo-disk) metadata_args+=(--compress) ;;
+esac
+"${builder[@]}" build "$ROOTFS_MANIFEST_PATH" "$ROOTFS_SOURCE_TREE_PATH" \
     -o "$OUT" \
     --repo-root "$ROOTFS_BUILD_REPO_ROOT" \
     --manifest-fragment "$PKG_MANIFEST" \

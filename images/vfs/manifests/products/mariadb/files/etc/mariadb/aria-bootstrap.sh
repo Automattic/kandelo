@@ -1,0 +1,1 @@
+exec /usr/sbin/mariadbd --no-defaults --user=mysql --datadir=/var/lib/mysql --tmpdir=/var/tmp/mysql --default-storage-engine=Aria --skip-grant-tables --key-buffer-size=1048576 --table-open-cache=10 --sort-buffer-size=262144 --bootstrap --skip-networking --log-warnings=0 --log-error=/var/log/mysql/aria-bootstrap.log < /etc/mariadb/bootstrap.sql

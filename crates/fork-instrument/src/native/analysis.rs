@@ -7,6 +7,43 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 
+/// Whether [`analyze`] would instrument `input`, decided from its imports
+/// and `dylink.0` alone, before anything rewrites its code.
+pub fn participates(input: &[u8], entry_import: &str) -> Result<bool> {
+    if entry_import == "env.fork" {
+        return Ok(true);
+    }
+    let entry = entry_import.split_once('.');
+    for payload in wasmparser::Parser::new(0).parse_all(input) {
+        match payload.context("reading module imports")? {
+            wasmparser::Payload::CustomSection(section) if section.name() == "dylink.0" => {
+                return Ok(true);
+            }
+            wasmparser::Payload::ImportSection(reader) => {
+                for import in reader.into_imports() {
+                    let import = import.context("reading module imports")?;
+                    if !matches!(
+                        import.ty,
+                        wasmparser::TypeRef::Func(_) | wasmparser::TypeRef::FuncExact(_)
+                    ) {
+                        continue;
+                    }
+                    if entry == Some((import.module, import.name))
+                        || crate::call_graph::is_dynamic_linker_function_import(
+                            import.module,
+                            import.name,
+                        )
+                    {
+                        return Ok(true);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
 pub fn analyze<'a>(
     input: &'a [u8],
     options: &Options,
@@ -41,8 +78,9 @@ pub fn analyze<'a>(
         }
     }
     let participates = side_module || dynamic_linker || !entry_imports.is_empty();
+    let whole_tables = side_module || dynamic_linker;
     let reaching = if participates {
-        scan.reaching_from_seeds(seeds, side_module || dynamic_linker)?
+        scan.reaching_from_seeds(seeds.clone(), whole_tables)?
     } else {
         ReachingPlan {
             activations: BTreeSet::new(),
@@ -50,9 +88,11 @@ pub fn analyze<'a>(
             tail_sites: BTreeSet::new(),
         }
     };
+    let combined = crate::streaming::combined::CombinedSource::discover(&scan)?;
     let mut analysis = Analysis {
         scan,
         reaching,
+        combined,
         boundaries: BTreeSet::new(),
         decision: Decision {
             participates,
@@ -65,15 +105,92 @@ pub fn analyze<'a>(
             dlopen_contract: None,
         },
     };
-    if participates
-        && options.sinks
-        && !side_module
-        && options.entry_import == "kernel.kernel_fork"
-        && analysis.decision.entry_imports.len() == 1
+    if participates && options.sinks && !side_module && options.entry_import == "kernel.kernel_fork"
     {
-        refine(&mut analysis, options, limits)?;
+        if analysis.decision.entry_imports.len() == 1 {
+            refine(&mut analysis, options, limits).with_context(|| {
+                format!(
+                    "planning fork sinks using temporary directory {}",
+                    tempfile::env::temp_dir().display()
+                )
+            })?;
+        } else if analysis.decision.entry_imports.is_empty()
+            && options.side_modules == SideModules::TracedEntries
+        {
+            no_fork_entry(&mut analysis);
+        }
+    }
+    if let Some(combined) = &analysis.combined {
+        // `combined::lower` pre-lowers only fork-capable main programs.
+        ensure!(
+            participates && !side_module,
+            "pre-lowered continuations require a fork-capable main program"
+        );
+        // One instrumentation for the union of the fork and suspend closures.
+        let local = combined.reaching(&analysis.scan)?;
+        let fork_activations = analysis.reaching.activations.len();
+        if analysis
+            .boundaries
+            .iter()
+            .any(|function| local.activations.contains(function))
+        {
+            // A sink ends a fork child's replay at the sink's frame, but a
+            // continuation running there can still suspend up to its
+            // dispatcher, which would then not be on the child's stack. The
+            // sink proof does not model continuations, so use the unpruned
+            // fork closure.
+            crate::progress::Progress::new("continuations").note(format_args!(
+                "a fork sink lies on a continuation stack; using the full fork closure"
+            ));
+            analysis.reaching = analysis.scan.reaching_from_seeds(seeds, whole_tables)?;
+            analysis.boundaries.clear();
+            analysis.decision.source = PlanSource::Closure;
+        }
+        let local_activations = local.activations.len();
+        let reaching = &mut analysis.reaching;
+        reaching.activations.extend(local.activations);
+        reaching.control_reachable.extend(local.control_reachable);
+        reaching.tail_sites.extend(local.tail_sites);
+        // The dispatcher always hosts the transport that ends a local
+        // capture, and is a fork frame when a continuation forks.
+        reaching.activations.insert(combined.dispatch);
+        reaching.control_reachable.insert(combined.dispatch);
+        reaching.control_reachable.insert(combined.enter);
+        // Suspend is the local capture's leaf, like the fork import: its
+        // callers reach it through transports, and it must re-run fresh on a
+        // replay instead of restoring a frame of its own.
+        reaching.activations.remove(&combined.suspend);
+        reaching.control_reachable.insert(combined.suspend);
+        crate::progress::Progress::new("continuations").note(format_args!(
+            "fork closure {fork_activations}, suspend closure {local_activations}, union {}",
+            reaching.activations.len()
+        ));
     }
     Ok(analysis)
+}
+
+/// A main program that can dlopen but never imports the fork entry.
+///
+/// WHY: no main-program function can fork. A side module could only fork
+/// through its own `env.fork` import, which the hosts coordinate only for a
+/// main program with the dynamic-linker fork role
+/// (`WPK_FORK_CAP_DYLINK_MAIN`). That role requires the fork entry, so the
+/// hosts refuse such side modules at dlopen and no main-program frame is
+/// ever on a fork path. The module still participates so historical loader
+/// imports are rewritten.
+fn no_fork_entry(analysis: &mut Analysis<'_>) {
+    let imported = analysis.scan.imported_functions;
+    analysis
+        .reaching
+        .activations
+        .retain(|function| *function < imported);
+    analysis
+        .reaching
+        .control_reachable
+        .retain(|function| *function < imported);
+    analysis.reaching.tail_sites.clear();
+    analysis.boundaries.clear();
+    analysis.decision.source = PlanSource::NoForkEntry;
 }
 
 fn refine(analysis: &mut Analysis<'_>, options: &Options, limits: AnalysisLimits) -> Result<()> {
@@ -86,28 +203,38 @@ fn refine(analysis: &mut Analysis<'_>, options: &Options, limits: AnalysisLimits
             .next()
             .is_some()
     {
-        match facts_plan(analysis, seed, options, limits) {
-            Ok((plan, report, mode)) => {
-                if analysis.decision.dynamic_linker {
-                    analysis.decision.dlopen_contract = Some(dlopen_contract(
-                        &analysis.scan,
-                        &plan,
-                        mode,
-                        limits.program.metadata_bytes,
-                    )?);
+        let unavailable = if (0..analysis.scan.types.as_ref().memory_count())
+            .any(|memory| analysis.scan.types.as_ref().memory_at(memory).memory64)
+        {
+            "the facts analysis models wasm32 only".into()
+        } else if let Err(error) = analysis.scan.verify_facts_hash() {
+            // Hash verification only inspects the immutable input bytes.
+            format!("{error:#}")
+        } else {
+            match facts_plan(analysis, seed, options, limits) {
+                Ok(Some((plan, report, mode))) => {
+                    if analysis.decision.dynamic_linker {
+                        analysis.decision.dlopen_contract = Some(dlopen_contract(
+                            &analysis.scan,
+                            &plan,
+                            mode,
+                            limits.program.metadata_bytes,
+                        )?);
+                    }
+                    apply(analysis, plan);
+                    analysis.decision.source = PlanSource::Facts;
+                    analysis.decision.facts = Some(report);
+                    return Ok(());
                 }
-                apply(analysis, plan);
-                analysis.decision.source = PlanSource::Facts;
-                analysis.decision.facts = Some(report);
-                return Ok(());
+                Ok(None) => "the facts analysis could not model this module".into(),
+                Err(error) if error.is::<crate::facts::stream::UnsupportedFormat>() => {
+                    format!("{error:#}")
+                }
+                Err(error) => return Err(error).context("analyzing compiler facts"),
             }
-            Err(error) => {
-                progress.note(format_args!(
-                    "unavailable: {error:#}; trying builtin analysis"
-                ));
-                analysis.decision.facts_error = Some(format!("{error:#}"));
-            }
-        }
+        };
+        progress.note(format_args!("compiler facts unavailable: {unavailable}"));
+        analysis.decision.facts_error = Some(unavailable);
     }
     if analysis.decision.dynamic_linker {
         return Ok(());
@@ -133,19 +260,10 @@ fn facts_plan(
     seed: u32,
     options: &Options,
     limits: AnalysisLimits,
-) -> Result<(sink::NativeSinkPlan, FactsReport, SideModules)> {
-    ensure!(
-        !(0..analysis.scan.types.as_ref().memory_count()).any(|memory| analysis
-            .scan
-            .types
-            .as_ref()
-            .memory_at(memory)
-            .memory64),
-        "the facts analysis models wasm32 only"
-    );
+) -> Result<Option<(sink::NativeSinkPlan, FactsReport, SideModules)>> {
     let progress = crate::progress::Progress::new("facts");
     progress.note(format_args!("load"));
-    let mut store = FactsStore::from_scan(&analysis.scan, limits.storage)?;
+    let mut store = FactsStore::from_verified_scan(&analysis.scan, limits.storage)?;
     progress.note(format_args!("resolve calls"));
     let report = store.resolve_calls(
         &analysis.scan,
@@ -158,22 +276,26 @@ fn facts_plan(
     progress.note(format_args!("sink plan"));
     let mut mode = options.side_modules;
     let dynamic_linking = program.dynamic_linking;
-    program.dynamic_linking &= mode != SideModules::TracedEntries;
-    let first = sink::plan_sinks(
+    // Under traced-entries a side-module call still returns normally; only
+    // its fork path is excluded (the host enforces the contract at dlopen).
+    program.side_modules_fork_return = mode != SideModules::TracedEntries;
+    let Some(first) = sink::plan_sinks(
         &mut program,
         seed,
         &analysis.reaching,
         SinkPolicy::default(),
         limits.sinks,
     )?
-    .context("the facts analysis could not model this module")?;
+    else {
+        return Ok(None);
+    };
     if dynamic_linking
         && mode == SideModules::TracedEntries
         && address_taken(&analysis.scan, &first)
     {
         // WHY: a returning function pointer can enter an untraced side module.
         // Preserve loading by selecting the conservative full-entry contract.
-        program.dynamic_linking = true;
+        program.side_modules_fork_return = true;
         mode = SideModules::AssumeAllEntriesForkReturning;
         let plan = sink::plan_sinks(
             &mut program,
@@ -181,11 +303,10 @@ fn facts_plan(
             &analysis.reaching,
             SinkPolicy::default(),
             limits.sinks,
-        )?
-        .context("full-entry facts analysis could not model this module")?;
-        Ok((plan, report, mode))
+        )?;
+        Ok(plan.map(|plan| (plan, report, mode)))
     } else {
-        Ok((first, report, mode))
+        Ok(Some((first, report, mode)))
     }
 }
 

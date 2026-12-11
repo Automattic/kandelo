@@ -477,6 +477,43 @@ impl BlockingRetryState {
         self.active.map(|(tid, _, _)| tid)
     }
 
+    /// Admit a fresh syscall or activate the exact host retry for this task.
+    /// Cancellation is allowed to enter while the park still owns its binding.
+    pub fn begin_host_dispatch(
+        &mut self,
+        pid: u32,
+        tid: u32,
+        syscall: u32,
+        token: i64,
+    ) -> Result<(), Errno> {
+        self.begin_dispatch(tid)?;
+        let result = match token {
+            0 => {
+                if syscall != wasm_posix_shared::abi::extended_syscalls::SYS_THREAD_CANCEL
+                    && self.has_binding_for_tid(tid)
+                {
+                    Err(Errno::EBUSY)
+                } else {
+                    Ok(())
+                }
+            }
+            1.. => (|| {
+                self.activate(tid, token, BlockingRetryOperation::from_syscall(syscall)?)?;
+                // A host retry cannot run work owned by a live kernel park.
+                if crate::wait_park::has_parked_retry(pid, tid, token) {
+                    self.clear_active();
+                    return Err(Errno::EBUSY);
+                }
+                Ok(())
+            })(),
+            _ => Err(Errno::EINVAL),
+        };
+        if result.is_err() {
+            self.clear_dispatch();
+        }
+        result
+    }
+
     pub fn begin_dispatch(&mut self, tid: u32) -> Result<(), Errno> {
         if self.dispatch_tid.is_some() {
             return Err(Errno::EBUSY);
@@ -775,6 +812,46 @@ mod tests {
         );
         assert_eq!(state.token_for_syscall(17, 3), Ok(token));
         assert_eq!(state.token_for_syscall(17, 82), Ok(token));
+    }
+
+    #[test]
+    fn host_dispatch_preserves_the_binding_owner() {
+        use crate::wait_park::Resume;
+        use crate::wait_queue::{WaitKind, WakeSource};
+        use crate::wait_retry::RetryOp;
+        use wasm_posix_shared::abi::extended_syscalls::SYS_THREAD_CANCEL;
+
+        let mut state = BlockingRetryState::new();
+        let (pid, tid, syscall) = (100, 101, wasm_posix_shared::Syscall::Read as u32);
+        assert_eq!(state.begin_host_dispatch(pid, tid, syscall, 0), Ok(()));
+        state.clear_dispatch();
+        let token = insert(&mut state, tid, BlockingRetryOperation::Read, ofd_target(3, 4, 5));
+        assert_eq!(state.begin_host_dispatch(pid, tid, syscall, 0), Err(Errno::EBUSY));
+        assert_eq!(state.begin_host_dispatch(pid, tid + 1, syscall, token), Err(Errno::EINVAL));
+        assert_eq!(state.begin_host_dispatch(pid, tid, syscall + 1, token), Err(Errno::EINVAL));
+        assert_eq!(state.begin_host_dispatch(pid, tid, syscall, token), Ok(()));
+        state.clear_active();
+        state.clear_dispatch();
+
+        let op = RetryOp::Transfer {
+            syscall, fd: 3, buf: 4096, count: 1, flags: 0, pipe: 1, token, restartable: true,
+        };
+        crate::wait_park::with(|parks| {
+            parks.park(
+                pid,
+                tid,
+                WaitKind::Transfer { operation: BlockingRetryOperation::Read },
+                alloc::vec![WakeSource::Pipe(1)],
+                None,
+                Resume::Retry(op),
+            ).unwrap();
+        });
+        assert_eq!(state.begin_host_dispatch(pid, tid, syscall, token), Err(Errno::EBUSY));
+        assert!(state.active_tid().is_none());
+        assert!(state.dispatch_tid().is_none());
+        assert_eq!(state.begin_host_dispatch(pid, tid, SYS_THREAD_CANCEL, 0), Ok(()));
+        state.clear_dispatch();
+        crate::wait_park::retire_task(pid, tid);
     }
 
     #[test]

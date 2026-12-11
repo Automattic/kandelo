@@ -173,7 +173,8 @@ pub fn describe_container(image: &[u8], label: &str) -> Result<ImageDescription,
         .get(body_offset as usize..(body_offset + body_len) as usize)
         .ok_or_else(|| format!("{}: body span outside image", path.display()))?
         .to_vec();
-    let fs = KandeloImageFs::mount(body).map_err(|e| format!("{}: mount: {e:?}", path.display()))?;
+    let fs =
+        KandeloImageFs::mount(body).map_err(|e| format!("{}: mount: {e:?}", path.display()))?;
 
     // Deferred set first: an entry's digest depends on knowing whether it is
     // deferred, and asking the image twice would let the two answers drift.
@@ -181,7 +182,14 @@ pub fn describe_container(image: &[u8], label: &str) -> Result<ImageDescription,
 
     let mut entries = Vec::new();
     let mut by_ino: BTreeMap<u32, Vec<String>> = BTreeMap::new();
-    walk(&fs, fs_root(&fs), "", &mut entries, &mut by_ino, &deferred_by_ino)?;
+    walk(
+        &fs,
+        fs_root(&fs),
+        "",
+        &mut entries,
+        &mut by_ino,
+        &deferred_by_ino,
+    )?;
     entries.sort_by(|a, b| a.path.cmp(&b.path));
 
     let hardlink_groups: BTreeMap<u32, Vec<String>> = by_ino
@@ -193,10 +201,8 @@ pub fn describe_container(image: &[u8], label: &str) -> Result<ImageDescription,
         })
         .collect();
 
-    let ino_to_path: BTreeMap<u32, String> = entries
-        .iter()
-        .map(|e| (e.ino, e.path.clone()))
-        .collect();
+    let ino_to_path: BTreeMap<u32, String> =
+        entries.iter().map(|e| (e.ino, e.path.clone())).collect();
     let mut deferred: Vec<Deferred> = deferred_by_ino
         .into_iter()
         .map(|(ino, d)| Deferred {
@@ -261,9 +267,11 @@ fn read_deferred<S: kandelo_image_fs::BlockSource>(
         .map_err(|e| format!("KLZY: {e:?}"))?
         .is_some()
     {
-        return Err("image carries a KLZY section, which the kernel no longer reads \
+        return Err(
+            "image carries a KLZY section, which the kernel no longer reads \
                     and refuses at load; rebuild the image"
-            .to_string());
+                .to_string(),
+        );
     }
 
     if let Some(section) = fs.deferred_section().map_err(|e| format!("SDEF: {e:?}"))? {
@@ -289,7 +297,6 @@ fn read_deferred<S: kandelo_image_fs::BlockSource>(
         return Ok((out, archives, "sdef"));
     }
 
-
     Ok((out, archives, "none"))
 }
 
@@ -301,7 +308,9 @@ fn walk<S: kandelo_image_fs::BlockSource>(
     by_ino: &mut BTreeMap<u32, Vec<String>>,
     deferred: &BTreeMap<u32, Deferred>,
 ) -> Result<(), String> {
-    let dirents = fs.read_dir(ino).map_err(|e| format!("readdir {prefix}: {e:?}"))?;
+    let dirents = fs
+        .read_dir(ino)
+        .map_err(|e| format!("readdir {prefix}: {e:?}"))?;
     for dirent in dirents {
         let name = String::from_utf8_lossy(&dirent.name).to_string();
         if name == "." || name == ".." {
@@ -416,7 +425,7 @@ fn load_into_kernel(bytes: &[u8], what: &str) -> Result<usize, String> {
 /// capacity and carrier). It is not byte equality, and must not be: the
 /// export may describe its deferred files in SDEF where the input used KLZY.
 fn roundtrip(path: &Path, out: Option<&Path>) -> Result<(), String> {
-    // `load_container` already handles the `.vfs.zst` every production image
+    // `load_container` already handles the `.kandelo-disk` every production image
     // but the rootfs ships as; reusing it rather than writing a second reader
     // keeps one answer to "what is an image file".
     let original = load_container(path)?;
@@ -443,9 +452,12 @@ fn roundtrip(path: &Path, out: Option<&Path>) -> Result<(), String> {
     // those two can disagree. A round-trip check that never re-enters its own
     // output is checking a transform, not a round trip.
     println!("  loading the export back into the kernel");
-    let reentered = load_into_kernel(&exported, "the export cannot be loaded back")
-        .map_err(|e| {
-            format!("{}: {e} -- the kernel wrote an image it cannot read", path.display())
+    let reentered =
+        load_into_kernel(&exported, "the export cannot be loaded back").map_err(|e| {
+            format!(
+                "{}: {e} -- the kernel wrote an image it cannot read",
+                path.display()
+            )
         })?;
     println!("  loaded the export back: {reentered} entries");
     if reentered != entries {
@@ -560,6 +572,13 @@ fn drain_container(image: &[u8]) -> Result<Vec<u8>, String> {
 
 pub fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
+        Some("build") => crate::vfs_image_build::run(&args[1..]),
+        Some("build-shell") => crate::vfs_image_build::shell::run(&args[1..]),
+        Some("prepare-perl-source") => crate::vfs_image_build::perl_source::run(&args[1..]),
+        Some("prepare-rootfs") => crate::vfs_image_build::rootfs_packages::run(&args[1..]),
+        Some("prepare-shell-demo") => crate::vfs_image_build::shell_demo::run(&args[1..]),
+        Some("prepare-shell-sdk") => crate::vfs_image_build::shell_sdk::run(&args[1..]),
+        Some("prepare-shell-scummvm") => crate::vfs_image_build::scummvm::run(&args[1..]),
         Some("describe") => {
             let path = args.get(1).ok_or("usage: xtask vfs-image describe <image>")?;
             let desc = describe(Path::new(path))?;
@@ -592,7 +611,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             // the next question is always "how", and that needs the bytes.
             roundtrip(Path::new(path), args.get(2).map(Path::new))
         }
-        _ => Err("usage: xtask vfs-image <describe|diff|roundtrip> ...".to_string()),
+        _ => Err("usage: xtask vfs-image <build|build-shell|prepare-rootfs|prepare-shell-demo|prepare-shell-sdk|prepare-shell-scummvm|prepare-perl-source|describe|diff|roundtrip> ...".to_string()),
     }
 }
 
@@ -601,7 +620,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
 ///
 /// The determinism check (`xtask check-determinism`) compares build outputs
 /// as opaque files, so a non-reproducible VFS image shows up there as one
-/// differing `.vfs.zst` -- which names the package but not the producer step
+/// differing `.kandelo-disk` -- which names the package but not the producer step
 /// at fault. Reporting the differing paths inside it (an opcache `.bin`, a
 /// database file) is what points at that step. Returns the differing entry
 /// paths; the full report goes to stderr like the `vfs-image diff` command.
@@ -629,8 +648,7 @@ fn differing_entry_paths(a: &ImageDescription, b: &ImageDescription) -> Vec<Stri
     let mut out = Vec::new();
     for (path, ea) in &pa {
         match pb.get(path) {
-            Some(eb)
-                if serde_json::to_value(ea).ok() == serde_json::to_value(eb).ok() => {}
+            Some(eb) if serde_json::to_value(ea).ok() == serde_json::to_value(eb).ok() => {}
             _ => out.push((*path).clone()),
         }
     }
@@ -713,14 +731,20 @@ fn report_difference(a: &ImageDescription, b: &ImageDescription) {
         }
     }
     if a.deferred.len() != b.deferred.len() {
-        eprintln!("deferred count: {} vs {}", a.deferred.len(), b.deferred.len());
+        eprintln!(
+            "deferred count: {} vs {}",
+            a.deferred.len(),
+            b.deferred.len()
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use runtime_core::kandelo_image_write::{Content, NoContent, KandeloImageConfig, KandeloImageWriter};
+    use runtime_core::kandelo_image_write::{
+        Content, KandeloImageConfig, KandeloImageWriter, NoContent,
+    };
 
     /// Wrap a raw KIFS body in the minimal VFS image container.
     ///
@@ -780,7 +804,10 @@ mod tests {
     fn differing_entry_paths_names_only_the_changed_file() {
         let a = describe_ok(&build(0o644, b"hello image\n"));
         let b = describe_ok(&build(0o644, b"hello IMAGE\n"));
-        assert_eq!(differing_entry_paths(&a, &b), vec!["/hello.txt".to_string()]);
+        assert_eq!(
+            differing_entry_paths(&a, &b),
+            vec!["/hello.txt".to_string()]
+        );
         assert!(differing_entry_paths(&a, &a).is_empty());
     }
 
@@ -819,9 +846,23 @@ mod tests {
     fn one_changed_mode_bit_is_caught() {
         let a = describe_ok(&build(0o644, b"hello image\n"));
         let b = describe_ok(&build(0o645, b"hello image\n"));
-        assert_ne!(as_json(&a), as_json(&b), "a mode bit change must be visible");
-        let ma = a.entries.iter().find(|e| e.path == "/hello.txt").unwrap().mode;
-        let mb = b.entries.iter().find(|e| e.path == "/hello.txt").unwrap().mode;
+        assert_ne!(
+            as_json(&a),
+            as_json(&b),
+            "a mode bit change must be visible"
+        );
+        let ma = a
+            .entries
+            .iter()
+            .find(|e| e.path == "/hello.txt")
+            .unwrap()
+            .mode;
+        let mb = b
+            .entries
+            .iter()
+            .find(|e| e.path == "/hello.txt")
+            .unwrap()
+            .mode;
         assert_ne!(ma, mb);
     }
 
@@ -833,7 +874,10 @@ mod tests {
         let b = describe_ok(&build(0o644, b"hello IMAGE\n"));
         let da = a.entries.iter().find(|e| e.path == "/hello.txt").unwrap();
         let db = b.entries.iter().find(|e| e.path == "/hello.txt").unwrap();
-        assert_eq!(da.size, db.size, "sizes equal, so only the digest can differ");
+        assert_eq!(
+            da.size, db.size,
+            "sizes equal, so only the digest can differ"
+        );
         assert_ne!(
             da.content_sha256, db.content_sha256,
             "a content change with an unchanged size must still be visible"
@@ -877,7 +921,7 @@ mod corpus_tests {
         };
         let mut out: Vec<PathBuf> = entries
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.to_string_lossy().ends_with(".vfs.zst"))
+            .filter(|p| p.to_string_lossy().ends_with(".kandelo-disk"))
             .collect();
         out.sort();
         out
@@ -924,9 +968,18 @@ mod corpus_tests {
         for window in descriptions.windows(2) {
             let (pa, a) = &window[0];
             let (pb, b) = &window[1];
-            assert_ne!(a, b, "{} and {} must not describe alike", pa.display(), pb.display());
+            assert_ne!(
+                a,
+                b,
+                "{} and {} must not describe alike",
+                pa.display(),
+                pb.display()
+            );
         }
-        eprintln!("described {} shipped images deterministically", images.len());
+        eprintln!(
+            "described {} shipped images deterministically",
+            images.len()
+        );
     }
 
     /// The deferred set is decoded, not skipped, on images that carry
@@ -947,7 +1000,9 @@ mod corpus_tests {
             if !d.deferred.is_empty() {
                 with_deferred += 1;
                 assert!(
-                    d.deferred.iter().all(|e| !e.path.starts_with("<unreachable")),
+                    d.deferred
+                        .iter()
+                        .all(|e| !e.path.starts_with("<unreachable")),
                     "{}: every deferred record must resolve to a path in the tree",
                     path.display(),
                 );
@@ -957,7 +1012,9 @@ mod corpus_tests {
             with_deferred > 0,
             "the shipped corpus carries deferred content; reading none means the decoder is not running",
         );
-        eprintln!("{with_deferred} of {} images carry deferred entries", images.len());
+        eprintln!(
+            "{with_deferred} of {} images carry deferred entries",
+            images.len()
+        );
     }
-
 }

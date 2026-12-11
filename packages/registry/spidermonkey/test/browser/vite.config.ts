@@ -2,13 +2,19 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import fs from "node:fs";
 import type { Plugin } from "vite";
+import { resolveBinary } from "../../../../../host/src/binary-resolver";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../../../..");
 
+const binaryAliases = new Map([
+  ["@kernel-wasm", "kernel.wasm"],
+  ["@rootfs-vfs", "rootfs.kandelo-disk"],
+  ["@kandelo-image-module32-wasm", "kandelo_image_module32.wasm"],
+  ["@kandelo-image-module-positioned32-wasm", "kandelo_image_module_positioned32.wasm"],
+]);
+
 function resolveKernelArtifactsAlias(): Plugin {
-  const KERNEL = "@kernel-wasm";
-  const ROOTFS = "@rootfs-vfs";
   return {
     name: "resolve-kernel-artifacts-alias",
     enforce: "pre",
@@ -17,57 +23,19 @@ function resolveKernelArtifactsAlias(): Plugin {
       const pathPart = queryIdx === -1 ? source : source.slice(0, queryIdx);
       const query = queryIdx === -1 ? "" : source.slice(queryIdx);
 
-      if (pathPart === KERNEL) {
-        const candidates = [
-          path.resolve(repoRoot, "local-binaries/kernel.wasm"),
-          path.resolve(repoRoot, "binaries/kernel.wasm"),
-        ];
-        const file = candidates.find((candidate) => fs.existsSync(candidate));
-        if (file) return file + query;
-        this.error(
-          "kernel.wasm not found. Run `bash build.sh` from the repo root.\n" +
-          `  Looked at: ${candidates.join("\n  Looked at: ")}`,
-        );
-      }
-
-      if (pathPart === ROOTFS) {
-        const file = path.resolve(repoRoot, "host/wasm/rootfs.vfs.zst");
-        if (fs.existsSync(file)) return file + query;
-        this.error(
-          "rootfs.vfs.zst not found. Run `bash build.sh` from the repo root.\n" +
-          `  Looked at: ${file}`,
-        );
-      }
-
-      return null;
+      const artifact = binaryAliases.get(pathPart);
+      return artifact === undefined ? null : resolveBinary(artifact) + query;
     },
   };
-}
-
-function findJsBinary(): string | null {
-  const candidates = [
-    path.resolve(repoRoot, "local-binaries/programs/wasm32/js.wasm"),
-    path.resolve(repoRoot, "binaries/programs/wasm32/js.wasm"),
-    path.resolve(repoRoot, "packages/registry/spidermonkey/bin/js.wasm"),
-  ];
-  return candidates.find((candidate) => fs.existsSync(candidate)) ?? null;
 }
 
 function serveJsWasm(): Plugin {
   return {
     name: "serve-js-wasm",
     configureServer(server) {
+      const jsBinary = resolveBinary("programs/wasm32/js.wasm");
       server.middlewares.use((req, res, next) => {
         if (req.url === "/js.wasm") {
-          const jsBinary = findJsBinary();
-          if (!jsBinary) {
-            res.statusCode = 404;
-            res.end(
-              "js.wasm not found. Run `bash packages/registry/spidermonkey/build-spidermonkey.sh` " +
-              "or fetch package binaries.",
-            );
-            return;
-          }
           const data = fs.readFileSync(jsBinary);
           res.setHeader("Content-Type", "application/wasm");
           res.end(data);
@@ -82,6 +50,7 @@ function serveJsWasm(): Plugin {
 export default {
   root: __dirname,
   plugins: [resolveKernelArtifactsAlias(), serveJsWasm()],
+  resolve: { alias: { "@host": path.join(repoRoot, "host/src") } },
   server: {
     headers: {
       "Cross-Origin-Opener-Policy": "same-origin",

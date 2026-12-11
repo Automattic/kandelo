@@ -4,10 +4,13 @@
 
 use crate::Result;
 use crate::arch::{Language, WasmArch, target_triple};
-use crate::exec::{run, run_passthrough, run_without_env};
+use crate::exec::{
+    RunResult, run, run_passthrough, run_passthrough_capturing_stderr, run_without_env,
+};
 use crate::flags::{
     MAX_EXECUTABLE_MEMORY_SIZE, ParsedArgs, ResponseFileContents, THREAD_SLOT_USE_HOST_DEFAULT,
-    calltypes_plugin_flags, compile_flags, compiles_cxx, cxx_compile_flags, filter_args,
+    calltypes_plugin_flags, compile_flags, compiles_cxx, cxx_compile_flags,
+    default_visibility_flags, expand_response_files, filter_args, function_table_base,
     host_imports_allowance, infer_thread_slot_declaration, join, link_flags,
     main_thread_stack_size, needs_linking, parse_args, read_text_file, requests_cfi,
     shared_link_flags, thread_slot_declaration_define, tokenize_gnu_response_file,
@@ -15,8 +18,8 @@ use crate::flags::{
 use crate::node_path::{self, basename, cwd, is_absolute, resolve};
 use crate::toolchain::{Toolchain, read_abi_contract_digest, resolve_lld_major};
 use crate::wasm::{
-    CALLTYPES_SECTION, imports_function, is_relocatable, is_wasm_module, with_abi_contract_section,
-    with_code_hash_section, without_custom_section,
+    CALLTYPES_SECTION, exports_function_with_prefix, imports_function, is_relocatable,
+    is_wasm_module, with_abi_contract_section, with_code_hash_section, without_custom_section,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -92,6 +95,27 @@ fn recipe_work_prefix_map_flags() -> Vec<String> {
     flags
 }
 
+/// The host-to-guest maps of a delegated run (`crate::delegate`): when the
+/// build machine runs this tool for a Kandelo guest, debug info and
+/// `__FILE__` name the guest's paths, as the guest's own compile would.
+/// Only the build machine's driver reads them; the supervisor that sets them
+/// builds the tool's environment itself.
+#[cfg(not(target_os = "kandelo"))]
+fn delegated_prefix_map_flags() -> Vec<String> {
+    let Ok(maps) = std::env::var(crate::delegate::supervisor::PREFIX_MAPS_ENV) else {
+        return Vec::new();
+    };
+    maps.lines()
+        .filter_map(|line| line.split_once('='))
+        .flat_map(|(host, guest)| source_prefix_map_flags(host, guest))
+        .collect()
+}
+
+#[cfg(target_os = "kandelo")]
+fn delegated_prefix_map_flags() -> Vec<String> {
+    Vec::new()
+}
+
 /// Decode a response file as LLVM does: UTF-16 with a byte-order mark,
 /// otherwise UTF-8.
 pub fn decode_llvm_response_file(bytes: &[u8]) -> Result<String> {
@@ -138,13 +162,15 @@ pub enum LinkerPreparation {
     NoLink,
     ExecutableLink {
         main_thread_stack_size_bytes: u64,
+        function_table_base: u64,
     },
 }
 
 /// The internal-only third state: the provisional trace
 /// `prepare_executable_linker` takes to discover what the caller asked for.
-/// That trace must never inject a stack-size flag of its own — it would sit
-/// after, and so override, any real request forwarded from the caller.
+/// That trace must never inject a stack-size or table-base flag of its own —
+/// it would sit after, and so override, any real request forwarded from the
+/// caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Preparation {
     Prepared(LinkerPreparation),
@@ -317,7 +343,8 @@ pub fn working_directory_from_clang_trace(
 
     // The provisional argv always adds absolute glue C sources, so an
     // executable link, including an object-only user link, emits cc1 jobs.
-    // Pinned LLVM 21 constructs this exact slot by pushing -resource-dir, its
+    // Clang's driver (Clang::ConstructJob in clang/lib/Driver/ToolChains/
+    // Clang.cpp) constructs this exact slot by pushing -resource-dir, its
     // value, and then Args.AddLastArg(OPT_working_directory), before
     // preprocessing and -Xclang arguments. This is the effective driver cwd
     // even when a config file or CCC_OVERRIDE_OPTIONS supplied it.
@@ -362,33 +389,79 @@ pub fn working_directory_from_clang_trace(
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Glue {
     /// Linked as objects ahead of crt1.o and the caller's inputs, in this
-    /// order: the syscall channel and compiler-rt builtins, the dlopen loader
-    /// when the link asks for it, and the C++ runtime entry
-    /// (`cxxrt_entry.cpp`) when the link includes libc++abi.
+    /// order: the syscall channel and compiler-rt builtins, and the C++
+    /// runtime entry (`cxxrt_entry.cpp`) when the link includes libc++abi.
     pub leading: Vec<String>,
-    /// The minimal C++ runtime fallback (`cxxrt.c`), linked lazily after the
-    /// caller's inputs and the C++ libraries: a member is used only when
-    /// nothing earlier defines what it provides.
+    /// Executable lookup and named loading are separate lazy members.
+    /// See `loader_position` for where they precede the musl archives.
+    pub loader: Vec<String>,
+    /// Linked lazily after the caller's inputs and the C++ libraries, ahead
+    /// of libc.a: the minimal C++ runtime fallback (`cxxrt.c`), used only
+    /// for what libc++ and libc++abi did not define.
     pub fallback: Vec<String>,
+    /// The generated definitions of the declared fictions
+    /// (`crate::fictions`), linked lazily ahead of crt1.o and the caller's
+    /// inputs: a member is used only when the program refers to what it
+    /// defines, and then in place of the SDK library's truthful definition
+    /// (lld keeps the first lazy definition of a symbol).
+    pub fictions: Vec<String>,
+    /// The SDK libraries the fictions' definitions call, linked after the
+    /// caller's inputs.
+    pub fiction_libraries: Vec<String>,
 }
 
 /// The glue source that installs the C++ runtime's language entries.
 pub const CXX_ENTRY_GLUE: &str = "cxxrt_entry.cpp";
 
 /// Link-time libc glue sources, in link order.
-pub fn glue_sources(toolchain: &Toolchain, link_dl: bool, cxx_runtime: bool) -> Glue {
+pub fn glue_sources(toolchain: &Toolchain, cxx_runtime: bool) -> Glue {
     let mut leading = vec!["channel_syscall.c", "compiler_rt.c"];
-    if link_dl {
-        leading.push("dlopen.c");
-    }
     if cxx_runtime {
         leading.push(CXX_ENTRY_GLUE);
     }
     let path = |name: &&str| join(&toolchain.glue_dir, name);
     Glue {
         leading: leading.iter().map(path).collect(),
+        loader: ["dynsym.c", "dlopen.c"].iter().map(path).collect(),
         fallback: ["cxxrt.c"].iter().map(path).collect(),
+        ..Glue::default()
     }
+}
+
+/// Where the dlopen loader goes among the caller's link inputs: just
+/// before the caller's own libc (`-lc`, `-l c`, `-l:libc.a` or a path to a
+/// `libc.a`), or `None` when the caller does not name libc, in which case
+/// the loader follows the caller's inputs. A caller's libc would otherwise
+/// offer musl's static dlopen stubs first, and the linker extracts the
+/// first lazy definition of a symbol it sees: librsvg's pkg-config file
+/// adds -lc, and cargo's link did the same.
+///
+/// [RUNTIME-WORKAROUND: WASM-LD-LAZY-SIGNATURE-MISMATCH] The loader is not
+/// simply placed ahead of every caller input. When a lazy definition
+/// (archive member or --start-lib object) precedes an undefined reference
+/// with a different signature, wasm-ld 23 extracts it without its
+/// signature check and emits a direct call with the wrong arguments, an
+/// invalid module. Autoconf's `char dlopen (void);` probes make exactly
+/// that reference, so a loader ahead of them broke every dlopen probe.
+/// After the inputs, as libc.a is, wasm-ld reports the mismatch and links
+/// its trapping stub.
+pub fn loader_position(forwarded: &[String]) -> Option<usize> {
+    let mut i = 0;
+    while i < forwarded.len() {
+        let arg = forwarded[i].as_str();
+        let names_libc = match arg {
+            "-lc" | "-l:libc.a" => true,
+            "-l" => forwarded
+                .get(i + 1)
+                .is_some_and(|next| next == "c" || next == ":libc.a"),
+            _ => !arg.starts_with('-') && (arg == "libc.a" || arg.ends_with("/libc.a")),
+        };
+        if names_libc {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
 }
 
 fn is_cxx_glue(source: &str) -> bool {
@@ -433,6 +506,14 @@ pub fn build_cxx_glue_compile_args(
 
 fn glue_compile_base(toolchain: &Toolchain, arch: WasmArch) -> Vec<String> {
     let mut args = compile_flags(arch);
+    // The glue is the platform's private implementation (the syscall
+    // channel, the fork entry, compiler builtins), so it stays hidden
+    // (Clang's WebAssembly default, which user code compiled for an
+    // executable does not get; see default_visibility_flags): a program's
+    // -rdynamic does not export it, and exporting therefore does not keep
+    // fork, and with it the kernel's fork import, in a program that never
+    // calls fork. The dlopen loader marks its public interface default.
+    args.push("-fvisibility=hidden".into());
     // The glue is code of every executable, so its facts must be in the link
     // like any other object's.
     if let Some(plugin) = &toolchain.calltypes_plugin {
@@ -441,6 +522,7 @@ fn glue_compile_base(toolchain: &Toolchain, arch: WasmArch) -> Vec<String> {
     args.push(format!("--sysroot={}", toolchain.sysroot));
     args.extend(sdk_source_prefix_map_flags(toolchain, arch));
     args.extend(recipe_work_prefix_map_flags());
+    args.extend(delegated_prefix_map_flags());
     args
 }
 
@@ -509,10 +591,23 @@ fn build_clang_args_internal(
     }
     let filtered = filter.filtered;
 
-    let parsed = parse_args(&filtered)?;
+    let mut parsed = parse_args(&filtered)?;
     let no_link = executable_linker == Some(Preparation::Prepared(LinkerPreparation::NoLink));
     let linking = needs_linking(&parsed) && !no_link;
     let has_source_files = !parsed.source_files.is_empty();
+    // Follow upstream clang: it rejects `-dynamic` or `-mdynamic-no-pic` with
+    // `-static` only in a compile job (CheckCodeGenerationOptions in
+    // clang/lib/Driver/ToolChains/Clang.cpp), so a link of prebuilt inputs
+    // ignores them, and for wasm32 neither flag reaches wasm-ld. ncurses'
+    // configure links its programs with `-static ... -dynamic`. The SDK adds
+    // compile jobs for its glue to every executable link, which would make
+    // clang report the error, so drop the flags here as upstream clang does.
+    // A caller's own sources still get upstream clang's error.
+    if linking && !has_source_files && parsed.forwarded_args.iter().any(|arg| arg == "-static") {
+        parsed
+            .forwarded_args
+            .retain(|arg| arg != "-dynamic" && arg != "-mdynamic-no-pic");
+    }
 
     let mut args: Vec<String> = Vec::new();
     let target = format!("--target={}", target_triple(arch));
@@ -526,9 +621,18 @@ fn build_clang_args_internal(
     // Inject compile flags for visible sources and compile-only modes, links
     // that compile glue, and response-hidden compile jobs found by the trace.
     if may_run_compile {
+        // An executable link may have only prebuilt inputs. Mark the SDK's
+        // compile flags as optional in that case, keeping caller diagnostics.
+        if linking {
+            args.push("--start-no-unused-arguments".into());
+        }
         args.extend(compile_flags(arch));
+        args.extend(default_visibility_flags(&parsed));
         if compiles_cxx(language, &filtered) {
             args.extend(cxx_compile_flags());
+        }
+        if linking {
+            args.push("--end-no-unused-arguments".into());
         }
     }
     // The call-type facts plugin, for invocations that can run a compile job.
@@ -536,6 +640,12 @@ fn build_clang_args_internal(
     // flags went unused.
     let assembly_only_inputs =
         !has_source_files && parsed.other_args.iter().any(|a| is_assembly_input(a));
+    if !parsed.preprocess_only
+        && !assembly_only_inputs
+        && (has_source_files || parsed.compile_only || parsed.assembly_only || no_link)
+    {
+        args.extend(crate::flags::no_red_zone_flags());
+    }
     if let Some(plugin) = &toolchain.calltypes_plugin {
         if !requests_cfi(&filtered)
             && !parsed.preprocess_only
@@ -581,6 +691,7 @@ fn build_clang_args_internal(
     let mut sdk_compile_args = if may_run_compile {
         let mut maps = sdk_source_prefix_map_flags(toolchain, arch);
         maps.extend(recipe_work_prefix_map_flags());
+        maps.extend(delegated_prefix_map_flags());
         maps
     } else {
         Vec::new()
@@ -604,18 +715,38 @@ fn build_clang_args_internal(
         }
         if parsed.shared {
             // Shared library build: no CRT, no libc, no syscall glue.
-            args.extend(shared_link_flags());
+            // A library may explicitly export only its C ABI. Do not turn
+            // the caller's --no-export-dynamic back into an export of every
+            // archive member (including an entire language runtime).
+            let caller_limits_exports = filtered.iter().any(|arg| {
+                arg.strip_prefix("-Wl,").is_some_and(|options| {
+                    options
+                        .split(',')
+                        .any(|option| option == "--no-export-dynamic")
+                })
+            }) || filtered
+                .windows(2)
+                .any(|pair| pair[0] == "-Xlinker" && pair[1] == "--no-export-dynamic");
+            args.extend(
+                shared_link_flags()
+                    .into_iter()
+                    .filter(|flag| !caller_limits_exports || flag != "-Wl,--export-all"),
+            );
         } else {
             let Some(lld_major) = toolchain.lld_major else {
                 return Err("wasm-ld version is unresolved; call prepare_executable_linker() before building \
                             executable link arguments"
                     .into());
             };
-            let prepared_stack_size = match executable_linker {
+            let (prepared_stack_size, prepared_table_base) = match executable_linker {
                 Some(Preparation::Prepared(LinkerPreparation::ExecutableLink {
                     main_thread_stack_size_bytes,
-                })) => Some(main_thread_stack_size_bytes),
-                Some(Preparation::MeasureOnly) => None,
+                    function_table_base,
+                })) => (
+                    Some(main_thread_stack_size_bytes),
+                    Some(function_table_base),
+                ),
+                Some(Preparation::MeasureOnly) => (None, None),
                 _ => {
                     return Err("executable linker arguments are unprepared; call prepare_executable_linker() \
                                 and pass its result to build_clang_args()"
@@ -637,16 +768,42 @@ fn build_clang_args_internal(
             }
             let glue = match glue_objects {
                 Some(objects) => objects.clone(),
-                None => glue_sources(
-                    toolchain,
-                    parsed.link_dl,
-                    links_cxx_runtime(language, &filtered),
-                ),
+                None => glue_sources(toolchain, links_cxx_runtime(language, &filtered)),
             };
             args.extend(glue.leading);
+            if parsed.link_dl {
+                args.push("-Wl,--kandelo-fork-for-plugins".into());
+            }
+            if !glue.fictions.is_empty() {
+                args.push("-Wl,--start-lib".into());
+                args.extend(glue.fictions);
+                args.push("-Wl,--end-lib".into());
+            }
             let lib = join(&toolchain.sysroot, "lib");
             args.push(join(&lib, "crt1.o"));
-            args.extend(parsed.forwarded_args.iter().cloned());
+            let lazy_group = |members: Vec<String>| -> Vec<String> {
+                if members.is_empty() {
+                    return members;
+                }
+                let mut group = vec!["-Wl,--start-lib".to_string()];
+                group.extend(members);
+                group.push("-Wl,--end-lib".into());
+                group
+            };
+            // The dlopen loader is lazy like libc's own members, and goes
+            // ahead of the first libc archive (see loader_position).
+            let mut late_lazy = glue.fallback;
+            match loader_position(&parsed.forwarded_args) {
+                Some(at) => {
+                    args.extend(parsed.forwarded_args[..at].iter().cloned());
+                    args.extend(lazy_group(glue.loader));
+                    args.extend(parsed.forwarded_args[at..].iter().cloned());
+                }
+                None => {
+                    args.extend(parsed.forwarded_args.iter().cloned());
+                    late_lazy.extend(glue.loader);
+                }
+            }
             args.extend(sdk_compile_args);
             // Where clang puts the C++ library: after the caller's inputs,
             // before libc. Side modules (above) take it from the program
@@ -654,16 +811,15 @@ fn build_clang_args_internal(
             if links_cxx_stdlib(language, &filtered) {
                 args.extend(["-lc++", "-lc++abi"].map(String::from));
             }
+            args.extend(glue.fiction_libraries);
             // The minimal C++ runtime is a fallback for C++ code linked
             // without libc++ and libc++abi. As a lazy member after them it
             // supplies only what they did not: libc++'s operator new, which
             // throws std::bad_alloc, is weak like the fallback's, so a
             // fallback object linked earlier would win and abort instead.
-            if !glue.fallback.is_empty() {
-                args.push("-Wl,--start-lib".into());
-                args.extend(glue.fallback);
-                args.push("-Wl,--end-lib".into());
-            }
+            // The dlopen loader joins this group unless the caller named
+            // libc itself.
+            args.extend(lazy_group(late_lazy));
             args.push(join(&lib, "libc.a"));
             // LLD 22 made --stack-first the default; LLD 21 neither defaults to
             // it nor accepts --no-stack-first. Preserve Kandelo's established
@@ -675,6 +831,7 @@ fn build_clang_args_internal(
                 arch,
                 &host_imports_allowance(&toolchain.glue_dir),
                 prepared_stack_size,
+                prepared_table_base,
             ));
         }
     }
@@ -746,15 +903,73 @@ impl Drop for TempDir {
     }
 }
 
+/// Keep long normalized compiler invocations below host argv limits. LLVM's
+/// GNU response syntax quotes each argument, preserving ordering and escapes.
+fn compiler_command_args(args: &[String]) -> Result<(Vec<String>, Option<TempDir>)> {
+    if args.iter().map(|arg| arg.len() + 1).sum::<usize>() < 16 * 1024 {
+        return Ok((args.to_vec(), None));
+    }
+    let directory = TempDir::new("kandelo-compiler-args-")?;
+    let path = directory.path().join("command.rsp");
+    let contents = args
+        .iter()
+        .map(|arg| format!("\"{}\"", arg.replace('\\', "\\\\").replace('\"', "\\\"")))
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&path, contents)
+        .map_err(|error| format!("cannot write compiler response file: {error}"))?;
+    Ok((vec![format!("@{}", path.display())], Some(directory)))
+}
+
+fn run_compiler(compiler: &str, args: &[String]) -> Result<RunResult> {
+    let (args, _directory) = compiler_command_args(args)?;
+    Ok(run(compiler, &args, None))
+}
+
+fn run_compiler_passthrough(compiler: &str, args: &[String]) -> Result<i32> {
+    let (args, _directory) = compiler_command_args(args)?;
+    Ok(run_passthrough(compiler, &args))
+}
+
+/// Like `run_compiler_passthrough`, but also returns the compiler's stderr
+/// (still shown to the caller) so a link failure can be explained.
+fn run_compiler_passthrough_capturing_stderr(
+    compiler: &str,
+    args: &[String],
+) -> Result<(i32, String)> {
+    let (args, _directory) = compiler_command_args(args)?;
+    Ok(run_passthrough_capturing_stderr(compiler, &args))
+}
+
+/// The object `clang -c` writes in its working directory for `source`.
+fn glue_object_name(source: &str) -> String {
+    let name = basename(source);
+    match name
+        .strip_suffix(".cpp")
+        .or_else(|| name.strip_suffix(".c"))
+    {
+        Some(stem) => format!("{stem}.o"),
+        None => name.to_string(),
+    }
+}
+
 /// Compile the link-time glue for an executable link into a temporary
 /// directory. Returns the objects (in link order) and the directory holding
 /// them, or `None` when this invocation is not an executable link.
+///
+/// A `dry_run` (`-###`, see `is_dry_run`) compiles nothing. The objects
+/// are empty files in the directory instead: the printed link names the
+/// glue objects where a real link would compile them, and clang, which
+/// checks that a link's inputs exist even when it only prints the link,
+/// finds them.
 pub fn compile_executable_glue(
     user_args: &[String],
     toolchain: &Toolchain,
     arch: WasmArch,
     language: Language,
     executable_linker: Option<LinkerPreparation>,
+    fiction_selections: &[crate::fictions::Selection],
+    dry_run: bool,
 ) -> Result<Option<(Glue, TempDir)>> {
     if !matches!(
         executable_linker,
@@ -769,30 +984,52 @@ pub fn compile_executable_glue(
     }
     let define = executable_thread_slot_define(user_args, arch)?;
     let dir = TempDir::new("kandelo-glue-")?;
-    let sources = glue_sources(
-        toolchain,
-        parsed.link_dl,
-        links_cxx_runtime(language, &filtered),
-    );
+    let sources = glue_sources(toolchain, links_cxx_runtime(language, &filtered));
     let (cxx_sources, c_sources): (Vec<String>, Vec<String>) = sources
         .leading
         .iter()
+        .chain(&sources.loader)
         .chain(&sources.fallback)
         .cloned()
         .partition(|source| is_cxx_glue(source));
     // One compiler process per glue language: `-c` with several inputs
     // writes <basename>.o files into the working directory. The C glue must
     // not get the C++ exception flags, so C++ glue has its own process.
-    let mut compiles = vec![build_glue_compile_args(
-        &c_sources,
-        toolchain,
-        arch,
-        define.as_deref(),
+    let mut compiles = vec![(
+        build_glue_compile_args(&c_sources, toolchain, arch, define.as_deref()),
+        c_sources,
     )];
     if !cxx_sources.is_empty() {
-        compiles.push(build_cxx_glue_compile_args(&cxx_sources, toolchain, arch));
+        compiles.push((
+            build_cxx_glue_compile_args(&cxx_sources, toolchain, arch),
+            cxx_sources,
+        ));
     }
-    for args in &compiles {
+    // Most links compile the same glue with the same command, so reuse
+    // the objects an earlier link compiled (see glue_cache). A dry run
+    // compiles nothing, so it neither reads nor fills the cache.
+    let cache = if dry_run {
+        None
+    } else {
+        crate::glue_cache::GlueCache::from_environment()
+    };
+    let identity = cache.as_ref().and_then(|_| sdk_identity(toolchain).ok());
+    let plugin_library = match &toolchain.calltypes_plugin {
+        Some(crate::flags::CallTypesPlugin::Library(path)) => Some(path.as_str()),
+        _ => None,
+    };
+    for (args, sources) in compiles.iter().filter(|_| !dry_run) {
+        let objects: Vec<String> = sources
+            .iter()
+            .map(|source| glue_object_name(source))
+            .collect();
+        let key = identity.as_ref().and_then(|identity| {
+            crate::glue_cache::compile_key(identity, &toolchain.cc, plugin_library, args)
+        });
+        let entry = cache.as_ref().zip(key.as_ref());
+        if entry.is_some_and(|(cache, key)| cache.restore(key, &objects, dir.path())) {
+            continue;
+        }
         // The glue is the SDK's code, compiled with the SDK's flags: a
         // caller's CCC_OVERRIDE_OPTIONS edits the caller's own clang jobs,
         // not this one. (It could also move this compile's working
@@ -810,24 +1047,70 @@ pub fn compile_executable_glue(
                 result.stderr.trim()
             ));
         }
+        if let Some((cache, key)) = entry {
+            cache.store(key, &objects, dir.path());
+        }
     }
     let dir_text = dir.path().to_string_lossy().into_owned();
-    let object = |source: &String| {
-        let name = basename(source);
-        let object = match name
-            .strip_suffix(".cpp")
-            .or_else(|| name.strip_suffix(".c"))
-        {
-            Some(stem) => format!("{stem}.o"),
-            None => name.to_string(),
-        };
-        node_path::join(&[&dir_text, &object])
-    };
-    let objects = Glue {
+    let object = |source: &String| node_path::join(&[&dir_text, &glue_object_name(source)]);
+    let mut objects = Glue {
         leading: sources.leading.iter().map(object).collect(),
+        loader: sources.loader.iter().map(object).collect(),
         fallback: sources.fallback.iter().map(object).collect(),
+        ..Glue::default()
     };
+    for selection in fiction_selections {
+        let name = crate::fictions::source_name(selection);
+        let source = dir.path().join(&name);
+        let source_text = source.to_string_lossy().into_owned();
+        if !dry_run {
+            compile_fiction(selection, &source, toolchain, arch, dir.path())?;
+        }
+        objects.fictions.push(object(&source_text));
+        let library = crate::fictions::support_library(selection).to_string();
+        if !objects.fiction_libraries.contains(&library) {
+            objects.fiction_libraries.push(library);
+        }
+    }
+    if dry_run {
+        for object in objects
+            .leading
+            .iter()
+            .chain(&objects.loader)
+            .chain(&objects.fallback)
+            .chain(&objects.fictions)
+        {
+            std::fs::write(object, b"")
+                .map_err(|error| format!("cannot write {object}: {error}"))?;
+        }
+    }
     Ok(Some((objects, dir)))
+}
+
+/// Write a declared fiction's source to `source` and compile it in `dir`.
+fn compile_fiction(
+    selection: &crate::fictions::Selection,
+    source: &std::path::Path,
+    toolchain: &Toolchain,
+    arch: WasmArch,
+    dir: &std::path::Path,
+) -> Result<()> {
+    std::fs::write(source, crate::fictions::source(selection))
+        .map_err(|error| format!("cannot write {}: {error}", source.display()))?;
+    let mut args = glue_compile_base(toolchain, arch);
+    args.push("-iquote".into());
+    args.push(toolchain.glue_dir.clone());
+    args.extend(["-O2", "-x", "c", "-c"].map(String::from));
+    args.push(source.to_string_lossy().into_owned());
+    let result = run_without_env(&toolchain.cc, &args, Some(dir), &["CCC_OVERRIDE_OPTIONS"]);
+    if result.exit_code != 0 {
+        return Err(format!(
+            "compiling the declared fiction {} failed:\n{}",
+            selection.fiction.name,
+            result.stderr.trim()
+        ));
+    }
+    Ok(())
 }
 
 pub fn prepare_executable_linker(
@@ -845,7 +1128,7 @@ pub fn prepare_executable_linker(
     let classification_args = build_clang_args_internal(
         user_args, toolchain, arch, language, None, false, true, None,
     )?;
-    let classification = run(compiler, &with_trace_flag(&classification_args), None);
+    let classification = run_compiler(compiler, &with_trace_flag(&classification_args))?;
     if classification.exit_code != 0 {
         return Err(format!(
             "clang -### failed while classifying the requested jobs:\n{}",
@@ -873,7 +1156,7 @@ pub fn prepare_executable_linker(
         false,
         None,
     )?;
-    let trace = run(compiler, &with_trace_flag(&provisional), None);
+    let trace = run_compiler(compiler, &with_trace_flag(&provisional))?;
     if trace.exit_code != 0 {
         return Err(format!(
             "clang -### failed while preparing the executable link:\n{}",
@@ -897,9 +1180,12 @@ pub fn prepare_executable_linker(
         };
         Ok(read_llvm_response_file(path, &directory))
     };
-    let size = main_thread_stack_size(&linker_args, Some(&mut reader))?;
+    let lld_args = expand_response_files(&linker_args, &mut reader)?;
+    let size = main_thread_stack_size(&lld_args, None)?;
+    let table_base = function_table_base(&lld_args)?;
     Ok(Some(LinkerPreparation::ExecutableLink {
         main_thread_stack_size_bytes: size,
+        function_table_base: table_base,
     }))
 }
 
@@ -914,6 +1200,31 @@ fn with_trace_flag(args: &[String]) -> Vec<String> {
 pub const FORK_ENTRY_IMPORT: (&str, &str) = ("kernel", "kernel_fork");
 
 const KEEP_TARGET_FEATURES: &str = "--keep-section=target_features";
+
+/// [RUNTIME-WORKAROUND: BINARYEN-133-CONSTRAINT-ANALYSIS] Binaryen 133
+/// runs its new `constraint-analysis` pass at -O3, -O4, -Os and -Oz, and the
+/// pass aborts on code LLVM 23 emits (FFmpeg's `ff_spatial_dwt`). The fix,
+/// WebAssembly/binaryen#9258, is in no release yet. The pass also had a run
+/// of wrong-code fixes before 133, and it measured no worthwhile size or
+/// speed win on Kandelo's programs, so Kandelo skips it. Re-enabling it is
+/// a separate, re-measured decision: see
+/// tests/runtime-workarounds/BINARYEN-133-CONSTRAINT-ANALYSIS/entry.md and
+/// "Revisit Binaryen's constraint-analysis pass" in
+/// docs/future-improvements.md. fork-instrument's post-instrumentation
+/// wasm-opt carries the same flag (crates/fork-instrument/src/cli/optimize.rs).
+///
+/// wasm-opt accepts `--skip-pass` with a pass name it does not know, so the
+/// flag is harmless with a Binaryen that lacks the pass and at levels that
+/// do not schedule it.
+pub const SKIP_CONSTRAINT_ANALYSIS: &str = "--skip-pass=constraint-analysis";
+
+/// The post-link wasm-opt job the driver runs for a module that does not
+/// fork: clang's scheduled job, plus `SKIP_CONSTRAINT_ANALYSIS`.
+pub fn post_link_wasm_opt_job(job: &[String]) -> Vec<String> {
+    let mut job = job.to_vec();
+    job.push(SKIP_CONSTRAINT_ANALYSIS.into());
+    job
+}
 
 fn without_one(args: &[String], value: &str) -> Vec<String> {
     let mut out = args.to_vec();
@@ -956,9 +1267,26 @@ fn comparable_linker(jobs: &[Vec<String>], linker: &[String]) -> Vec<String> {
 /// make those facts describe the wrong functions, so the module must reach
 /// the instrumenter as wasm-ld wrote it. The instrumenter runs wasm-opt
 /// itself after instrumenting. Any other module needs no facts: it loses the
-/// section and gets exactly the optimization clang would have run.
+/// section and gets the optimization clang scheduled, with one Binaryen pass
+/// skipped (`SKIP_CONSTRAINT_ANALYSIS`).
 pub fn is_fork_capable(module: &[u8]) -> Result<bool> {
     imports_function(module, FORK_ENTRY_IMPORT.0, FORK_ENTRY_IMPORT.1)
+}
+
+/// The export prefix of the guest-local continuation provider's link
+/// symbols (`sdk/kandelo/continuation/src/lib.rs`).
+pub const LOCAL_CONTINUATION_PREFIX: &str = "__kandelo_local_continuation_";
+
+/// Does the linked module carry guest-local continuations? Such a link is
+/// instrumented next too, so it skips the post-link wasm-opt like a
+/// fork-capable one.
+///
+/// WHY: the provider's link placeholders trap until fork-instrument replaces
+/// them. Binaryen would inline the dispatch placeholder into
+/// `kandelo_continuation_enter`, leaving an `unreachable` where the
+/// instrumenter expects the call it lowers.
+pub fn has_local_continuations(module: &[u8]) -> Result<bool> {
+    exports_function_with_prefix(module, LOCAL_CONTINUATION_PREFIX)
 }
 
 fn is_linker_job(job: &[String]) -> bool {
@@ -976,13 +1304,23 @@ pub fn run_compiler_driver(
     linking: bool,
     abi_contract: Option<&[u8; 32]>,
 ) -> Result<i32> {
+    run_compiler_link(compiler, args, linking, abi_contract, false)
+}
+
+fn run_compiler_link(
+    compiler: &str,
+    args: &[String],
+    linking: bool,
+    abi_contract: Option<&[u8; 32]>,
+    spill_roots: bool,
+) -> Result<i32> {
     if !linking || args.iter().any(|a| a == "-###") {
-        return Ok(run_passthrough(compiler, args));
+        return run_compiler_passthrough(compiler, args);
     }
-    let trace = run(compiler, &with_trace_flag(args), None);
+    let trace = run_compiler(compiler, &with_trace_flag(args))?;
     // A failing trace is a failing command: let the real run report it.
     if trace.exit_code != 0 {
-        return Ok(run_passthrough(compiler, args));
+        return run_compiler_passthrough(compiler, args);
     }
     let jobs = traced_jobs(&trace.stderr)?;
     let wasm_opt: Vec<&Vec<String>> = jobs.iter().filter(|job| is_wasm_opt_job(job)).collect();
@@ -1016,7 +1354,7 @@ pub fn run_compiler_driver(
     if wasm_opt.len() == 1 {
         link_args.push("--no-wasm-opt".into());
         link_args.push(format!("-Wl,{KEEP_TARGET_FEATURES}"));
-        let held_back = run(compiler, &with_trace_flag(&link_args), None);
+        let held_back = run_compiler(compiler, &with_trace_flag(&link_args))?;
         let held_back_jobs = if held_back.exit_code == 0 {
             traced_jobs(&held_back.stderr)?
         } else {
@@ -1037,8 +1375,11 @@ pub fn run_compiler_driver(
             );
         }
     }
-    let exit_code = run_passthrough(compiler, &link_args);
+    let (exit_code, link_stderr) = run_compiler_passthrough_capturing_stderr(compiler, &link_args)?;
     if exit_code != 0 {
+        if let Some(hint) = link_failure_hint(&link_stderr) {
+            eprintln!("{hint}");
+        }
         return Ok(exit_code);
     }
 
@@ -1046,9 +1387,27 @@ pub fn run_compiler_driver(
     let module = std::fs::read(&output).ok();
     if let Some(module) = module.as_deref().filter(|m| is_wasm_module(m)) {
         let facts = wasm_artifact::read_artifact_facts(module).map_err(|error| error.0)?;
-        let failures = wasm_artifact::program_extensions::describe_failures(&facts, wasm_artifact::program_extensions::IMPLEMENTED);
-        if !failures.is_empty() { return Err(failures.join("; ")); }
-        if is_fork_capable(module)? {
+        if abi_contract.is_some() && wasm_artifact::program_extensions::uses_abi56_loader(&facts) {
+            return Err("link inputs request the old ABI-56 loader; rebuild them with the current Kandelo SDK".into());
+        }
+        let failures = wasm_artifact::program_extensions::describe_failures(
+            &facts,
+            wasm_artifact::program_extensions::IMPLEMENTED,
+        );
+        if !failures.is_empty() {
+            return Err(failures.join("; "));
+        }
+        if let Some(prepared) =
+            prepare_dynamic_link(module, &facts, spill_roots).map_err(|error| {
+                let _ = std::fs::remove_file(&output);
+                error
+            })?
+        {
+            write_output(&output, &prepared)?;
+            stamp_abi_contract(&output, abi_contract)?;
+            return Ok(0);
+        }
+        if is_fork_capable(module)? || has_local_continuations(module)? {
             if let Some(hashed) = with_code_hash_section(module)? {
                 write_output(&output, &hashed)?;
             }
@@ -1060,13 +1419,159 @@ pub fn run_compiler_driver(
         }
     }
     if let Some(job) = wasm_opt.first() {
+        // [RUNTIME-WORKAROUND: BINARYEN-133-CONSTRAINT-ANALYSIS] skip the pass.
+        let job = post_link_wasm_opt_job(job);
         let exit_code = run_passthrough(&job[0], &job[1..]);
         if exit_code != 0 {
             return Ok(exit_code);
         }
     }
+    // Fork-capable and continuation modules return above, still unoptimized:
+    // fork-instrument inserts this same check after its own wasm-opt. Doing
+    // it here would shift indices the instrumenter records.
+    apply_stack_guard(&output)?;
     stamp_abi_contract(&output, abi_contract)?;
     Ok(0)
+}
+
+/// Prepare guest-built plugins and their hosts at link time. The cross SDK
+/// leaves fork preparation to the package installer as usual.
+fn prepare_dynamic_link(
+    module: &[u8],
+    facts: &wasm_artifact::ArtifactFacts,
+    spill_roots: bool,
+) -> Result<Option<Vec<u8>>> {
+    if spill_roots && !facts.is_relocatable {
+        return Err("-fkandelo-conservative-roots requires a shared module link".into());
+    }
+    let spilled = spill_roots
+        .then(|| wasm_local_root_spill::spill(module, &Default::default()))
+        .transpose()
+        .map_err(|error| format!("cannot spill shared-module GC roots: {error:#}"))?;
+
+    #[cfg(target_os = "kandelo")]
+    {
+        use fork_instrument::{Options, SideModules, artifact_io::MemfdSpoolStorage, native};
+        use wasm_posix_program_abi::program_extensions::loader_v1;
+
+        if facts.is_relocatable {
+            // Add any missing guard imports before the fork pass records
+            // indices for the shared module.
+            let input = spilled.as_deref().unwrap_or(module);
+            let guarded = stack_check::guard_stack_pointer(input, true)?;
+            let prepared = native::instrument_side_module_with_storage(
+                guarded.as_deref().unwrap_or(input),
+                Default::default(),
+                &MemfdSpoolStorage,
+            )
+            .map_err(|error| format!("cannot prepare shared module: {error:#}"))?;
+            return Ok(Some(prepared.bytes.bytes().to_vec()));
+        }
+        if facts.function_import_entries.iter().any(|entry| {
+            entry.module == loader_v1::MODULE && entry.name == loader_v1::IMPORT
+        }) {
+            // Instrument even a non-forking plugin host so it can own a
+            // prepared plugin's activation. A forking host has to account
+            // for plugin entries it cannot know about while linking.
+            let options = Options {
+                side_modules: if facts.imports_kernel_fork {
+                    SideModules::AssumeAllEntriesForkReturning
+                } else {
+                    SideModules::TracedEntries
+                },
+                facts: false,
+                ..Default::default()
+            };
+            let prepared = native::instrument(module, &options, Default::default())
+                .map_err(|error| format!("cannot prepare shared-module host: {error:#}"))?;
+            let bytes = prepared.bytes.bytes();
+            return Ok(Some(
+                stack_check::guard_stack_pointer(bytes, false)?.unwrap_or_else(|| bytes.to_vec()),
+            ));
+        }
+    }
+
+    if let Some(spilled) = spilled {
+        let guarded = stack_check::guard_stack_pointer(&spilled, true)?;
+        return Ok(Some(guarded.unwrap_or(spilled)));
+    }
+    Ok(None)
+}
+
+/// Reject a `__stack_pointer` that would leave the thread's stack window
+/// before the assignment is committed. Relocatable objects are left alone.
+fn apply_stack_guard(output: &str) -> Result<()> {
+    let Ok(module) = std::fs::read(output) else {
+        return Ok(());
+    };
+    if !is_wasm_module(&module) || is_relocatable(&module)? {
+        return Ok(());
+    }
+    if let Some(guarded) = stack_check::guard(&module, true)? {
+        if guarded.removed_dwarf_lines {
+            eprintln!(
+                "kandelo: removed DWARF from {output}: its code was rewritten after linking \
+                 (an optimizer compacted it), so the shadow-stack check could not keep the \
+                 line tables' code offsets. Link -g programs without optimization to keep DWARF."
+            );
+        }
+        write_output(output, &guarded.module)?;
+    }
+    Ok(())
+}
+
+/// Guidance for a link that failed on a symbol Kandelo deliberately leaves
+/// out of libc.a, naming the opt-in library and why it is not the default.
+pub fn link_failure_hint(linker_stderr: &str) -> Option<&'static str> {
+    let undefined = |symbol: &str| {
+        linker_stderr.lines().any(|line| {
+            line.split("undefined symbol: ").skip(1).any(|rest| {
+                rest.strip_prefix(symbol).is_some_and(|after| {
+                    !after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                })
+            })
+        })
+    };
+    undefined("mprotect").then_some(MPROTECT_LINK_HINT)
+}
+
+const MPROTECT_LINK_HINT: &str = "kandelo: mprotect() is not linked by default. \
+WebAssembly memory has no page protection, so Kandelo cannot make memory read-only, \
+inaccessible or executable. If this program only uses mprotect() to make memory \
+readable and writable (for example to commit a PROT_NONE reservation), link \
+-lkandelo-mprotect: its mprotect() accepts PROT_READ|PROT_WRITE (with or without \
+PROT_EXEC) and fails with ENOTSUP for a request that would remove read or write \
+access. See \"Opt-in libraries for unsupported APIs\" in docs/sdk-guide.md.";
+
+#[cfg(test)]
+mod link_hint_tests {
+    use super::link_failure_hint;
+
+    #[test]
+    fn names_the_mprotect_opt_in_for_an_undefined_mprotect() {
+        let stderr = "wasm-ld: error: /tmp/a.o: undefined symbol: mprotect\n\
+            clang: error: linker command failed with exit code 1\n";
+        let hint = link_failure_hint(stderr).expect("hint");
+        assert!(hint.contains("-lkandelo-mprotect"));
+        assert!(hint.contains("ENOTSUP"));
+    }
+
+    #[test]
+    fn stays_quiet_for_other_symbols() {
+        assert_eq!(
+            link_failure_hint("wasm-ld: error: a.o: undefined symbol: mprotect_all\n"),
+            None
+        );
+        assert_eq!(
+            link_failure_hint("wasm-ld: error: a.o: undefined symbol: __mprotect\n"),
+            None
+        );
+        assert_eq!(
+            link_failure_hint("wasm-ld: error: a.o: undefined symbol: getcontext\n"),
+            None
+        );
+        assert_eq!(link_failure_hint(""), None);
+    }
 }
 
 /// Append the SDK's `kandelo.abi.contract` digest to a linked program, after
@@ -1103,6 +1608,15 @@ fn write_output(path: &str, bytes: &[u8]) -> Result<()> {
     std::fs::write(path, bytes).map_err(|error| format!("cannot write {path}: {error}"))
 }
 
+/// Does this invocation only print the jobs it would run (`-###`)? Clang
+/// runs nothing then, so the SDK compiles nothing either: not its glue, and
+/// not the compiler plugin, whose path the printed compile jobs name. The
+/// traces that decide the link's SDK flags are themselves `-###` runs and
+/// still run, so the printed link is the link a real run would make.
+pub fn is_dry_run(user_args: &[String]) -> bool {
+    user_args.iter().any(|arg| arg == "-###")
+}
+
 /// Does this invocation compile anything (and so need the facts plugin)?
 pub fn may_compile(user_args: &[String], arch: WasmArch) -> Result<bool> {
     let parsed = parse_args(&filter_args(user_args, arch).filtered)?;
@@ -1114,17 +1628,54 @@ pub fn may_compile(user_args: &[String], arch: WasmArch) -> Result<bool> {
 
 /// The shared entry of wasm{32,64}posix-cc and -c++: the exit status.
 pub fn compiler_main(arch: WasmArch, language: Language, user_args: &[String]) -> Result<i32> {
+    // Build systems use compiler response files once their link command grows.
+    // Apply the same SDK target/flag/glue contract inside them as on argv.
+    // Linker-only -Wl,@file remains governed by the traced linker preparation.
+    let directory = cwd();
+    let expanded = expand_response_files(user_args, &mut |path| {
+        Ok(read_llvm_response_file(path, &directory))
+    })?;
+    let user_args = expanded.as_slice();
+    let spill_roots = user_args
+        .iter()
+        .any(|arg| arg == "-fkandelo-conservative-roots");
+    let user_args: Vec<String> = expanded
+        .into_iter()
+        .filter(|arg| arg != "-fkandelo-conservative-roots")
+        .collect();
+    let user_args = user_args.as_slice();
     let mut toolchain = crate::toolchain::resolve_toolchain(arch)?;
+    if user_args == ["--print-kandelo-sdk"] {
+        return print_sdk_identity(&toolchain);
+    }
     let compiler = match language {
         Language::C => toolchain.cc.clone(),
         Language::Cxx => toolchain.cxx.clone(),
     };
+    let dry_run = is_dry_run(user_args);
     if may_compile(user_args, arch)? {
-        toolchain.calltypes_plugin = Some(crate::plugin::ensure_calltypes_plugin(&toolchain.cc)?);
+        // A dry run prints the plugin's path; only a compile loads it.
+        toolchain.calltypes_plugin = Some(if dry_run {
+            crate::plugin::locate_calltypes_plugin(&toolchain.cc)?
+        } else {
+            crate::plugin::ensure_calltypes_plugin(&toolchain.cc)?
+        });
     }
     let executable_linker =
         prepare_executable_linker(user_args, &mut toolchain, arch, language, &compiler)?;
-    let glue = compile_executable_glue(user_args, &toolchain, arch, language, executable_linker)?;
+    // Validated for every invocation, so a bad selection fails at the first
+    // compile rather than at a configure test's link.
+    let fiction_flags = parse_args(&filter_args(user_args, arch).filtered)?.fictions;
+    let fiction_selections = crate::fictions::selections_from_environment(&fiction_flags)?;
+    let glue = compile_executable_glue(
+        user_args,
+        &toolchain,
+        arch,
+        language,
+        executable_linker,
+        &fiction_selections,
+        dry_run,
+    )?;
     // An executable link links the glue, and carries the glue's digest.
     let abi_contract = glue
         .as_ref()
@@ -1140,7 +1691,101 @@ pub fn compiler_main(arch: WasmArch, language: Language, user_args: &[String]) -
     )?;
     let parsed = parse_args(&filter_args(user_args, arch).filtered)?;
     let linking = needs_linking(&parsed) && executable_linker != Some(LinkerPreparation::NoLink);
-    let result = run_compiler_driver(&compiler, &args, linking, abi_contract.as_ref());
+    let result = run_compiler_link(
+        &compiler,
+        &args,
+        linking,
+        abi_contract.as_ref(),
+        spill_roots,
+    );
     drop(glue);
     result
+}
+
+#[cfg(test)]
+mod compiler_response_tests {
+    use super::*;
+
+    #[test]
+    fn long_compiler_commands_preserve_order_and_quoting_in_private_response_files() {
+        let mut args = vec![
+            "space path.o".to_string(),
+            "-DQUOTE=\"hello\"".to_string(),
+            "-DBACKSLASH=a\\b".to_string(),
+            "-DMULTILINE=a\nb".to_string(),
+        ];
+        args.extend((0..1000).map(|i| format!("/long dependency path/{i}.a")));
+        let (command, owner) = compiler_command_args(&args).unwrap();
+        let owner = owner.expect("long command needs owned response storage");
+        assert_eq!(
+            command,
+            [format!("@{}", owner.path().join("command.rsp").display())]
+        );
+        let encoded = std::fs::read_to_string(owner.path().join("command.rsp")).unwrap();
+        assert_eq!(tokenize_gnu_response_file(&encoded), args);
+        let path = owner.path().to_path_buf();
+        drop(owner);
+        assert!(!path.exists());
+    }
+}
+
+/// Identify the SDK used by an external compiler that caches linked outputs.
+fn print_sdk_identity(toolchain: &Toolchain) -> Result<i32> {
+    let sysroot = std::fs::canonicalize(&toolchain.sysroot)
+        .map_err(|error| format!("cannot resolve sysroot {}: {error}", toolchain.sysroot))?;
+    let sysroot = sysroot
+        .to_str()
+        .filter(|path| !path.contains(['\n', '\r']))
+        .ok_or("SDK identity requires a UTF-8 sysroot path without line breaks")?;
+    println!(
+        "{sysroot}\n{}",
+        crate::glue_cache::hex(&sdk_identity(toolchain)?)
+    );
+    Ok(0)
+}
+
+/// A digest of the SDK files whose change changes what a link produces: the
+/// ABI contract, the LLVM location, the startup object, libc, the host import
+/// allowance, the glue sources and headers, and this driver.
+pub fn sdk_identity(toolchain: &Toolchain) -> Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+
+    let mut hash = Sha256::new();
+    hash.update(read_abi_contract_digest(&toolchain.glue_dir)?);
+    hash.update(toolchain.llvm_dir.as_bytes());
+    hash.update([0]);
+    let mut inputs = vec![
+        join(&toolchain.sysroot, "lib/crt1.o"),
+        join(&toolchain.sysroot, "lib/libc.a"),
+        host_imports_allowance(&toolchain.glue_dir),
+    ];
+    let glue = glue_sources(toolchain, true);
+    inputs.extend(glue.leading);
+    inputs.extend(glue.loader);
+    inputs.extend(glue.fallback);
+    inputs.extend(
+        std::fs::read_dir(&toolchain.glue_dir)
+            .map_err(|error| format!("cannot read SDK glue directory: {error}"))?
+            .filter_map(|entry| match entry {
+                Ok(entry) if entry.path().extension().is_some_and(|ext| ext == "h") => {
+                    Some(Ok(entry.path().to_string_lossy().into_owned()))
+                }
+                Ok(_) => None,
+                Err(error) => Some(Err(format!("cannot read SDK glue directory: {error}"))),
+            })
+            .collect::<Result<Vec<_>>>()?,
+    );
+    inputs.sort_unstable();
+    let driver =
+        std::env::current_exe().map_err(|error| format!("cannot locate SDK driver: {error}"))?;
+    for path in inputs
+        .iter()
+        .map(std::path::Path::new)
+        .chain([driver.as_path()])
+    {
+        let bytes = std::fs::read(path)
+            .map_err(|error| format!("cannot read SDK input {}: {error}", path.display()))?;
+        hash.update(Sha256::digest(bytes));
+    }
+    Ok(hash.finalize().into())
 }

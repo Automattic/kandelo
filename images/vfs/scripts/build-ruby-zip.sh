@@ -39,7 +39,7 @@ fi
 trap 'rm -rf "$STAGING" "$EXTRACT"' EXIT
 
 echo "==> Extracting ruby-runtime.zip..."
-unzip -q "$RUNTIME_ZIP" -d "$EXTRACT"
+python3.14 "$SCRIPT_DIR/extract-deterministic-zip.py" "$RUNTIME_ZIP" "$EXTRACT"
 # runtime zip is rooted at usr/ — strip that prefix.
 [ -d "$EXTRACT/usr/lib/ruby" ] || { echo "runtime zip missing usr/lib/ruby" >&2; exit 1; }
 [ -d "$EXTRACT/usr/bin" ] || { echo "runtime zip missing usr/bin" >&2; exit 1; }
@@ -48,6 +48,7 @@ echo "==> Staging ruby.zip tree..."
 mkdir -p "$STAGING/bin" "$STAGING/lib"
 # stdlib tree (lib/ruby/4.0.0/...)
 cp -R "$EXTRACT/usr/lib/ruby" "$STAGING/lib/ruby"
+cp -R "$EXTRACT/usr/include" "$STAGING/include"
 # command suite from the runtime bin/, EXCEPT the interpreter itself
 # (we use the instrumented ruby.wasm output for bin/ruby).
 for f in "$EXTRACT/usr/bin/"*; do
@@ -61,11 +62,11 @@ chmod 755 "$STAGING/bin/"*
 
 # Normalize wrapper shebangs to absolute /usr/bin/ruby so they resolve
 # without a working /usr/bin/env (the kernel does no PATH search for the
-# shebang interpreter). gem/bundle/bundler ship as #!/usr/bin/env ruby;
-# make-install stubs already use #!/usr/bin/ruby (harmless to re-apply).
-for w in gem bundle bundler irb erb racc rdoc ri; do
-    f="$STAGING/bin/$w"
-    [ -f "$f" ] || continue
+# shebang interpreter). Ruby's make install writes its executables with the
+# configured prefix's ruby, which is already #!/usr/bin/ruby for a /usr build
+# (harmless to re-apply).
+for f in "$STAGING/bin/"*; do
+    [ "$(basename "$f")" = ruby ] && continue
     # only rewrite text scripts (skip if somehow binary)
     if head -c2 "$f" | grep -q '#!'; then
         sed -i.bak '1s|^#!.*ruby.*$|#!/usr/bin/ruby|' "$f" && rm -f "$f.bak"

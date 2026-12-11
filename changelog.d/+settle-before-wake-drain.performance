@@ -1,0 +1,1 @@
+**Every syscall does a little less host work.** After each syscall the host used to lease kernel scratch to collect wake events even when there were none. The kernel now reports whether any are queued, so the host skips that work in the common case. Trivial syscalls took up to about 4% less time in Chromium, Node and grouped WebKit guests.

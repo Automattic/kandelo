@@ -1,9 +1,10 @@
 import { expect, test } from "../playwright-test";
+import { test as persistentTest } from "./support/persistent-page";
 import { ABI_VERSION } from "../../../host/src/generated/abi";
-import { appUrl, gotoMachine } from "./support/kandelo-machine";
+import { appUrl, gotoMachine, waitForMachineBootInput } from "./support/kandelo-machine";
 import { configureNewComputer, currentComputerMetadata } from "./support/computer-library";
 
-test("Kandelo dock defaults to full width", async ({ page }) => {
+persistentTest("Kandelo dock defaults to full width", async ({ page }) => {
   await gotoMachine(page, "shell");
 
   // WHY: a brand-new origin reloads once after its service worker first takes
@@ -16,8 +17,10 @@ test("Kandelo dock defaults to full width", async ({ page }) => {
     .toHaveClass(/\bis-dock-full-width\b/);
 });
 
-test("Kandelo Library creates a local computer with the chosen image and profile", async ({ page }) => {
+persistentTest("Kandelo Library creates a local computer with the chosen image and profile", async ({ page }) => {
+  test.setTimeout(360_000);
   await gotoMachine(page, "shell");
+  await waitForMachineBootInput(page);
 
   await configureNewComputer(page, "node", "Node.js");
   await page.getByRole("button", { name: "Create and boot", exact: true }).click();
@@ -30,14 +33,17 @@ test("Kandelo Library creates a local computer with the chosen image and profile
   expect(url.searchParams.get("computer")).toMatch(/^[0-9a-f-]{36}$/);
   expect(url.searchParams.get("vfs")).toBeNull();
   expect(url.searchParams.get("profile")).toBeNull();
-  const image = (await currentComputerMetadata(page)).descriptor.mounts.find(mount => mount.path === "/")?.ref;
-  expect(image).toContain("/shell.vfs.zst");
+  const computer = await currentComputerMetadata(page);
+  expect(computer.title).toBe("Node.js");
+  const image = computer.descriptor.mounts.find(mount => mount.path === "/")?.ref;
+  expect(image).toContain("/shell.kandelo-disk");
   expect(image).not.toContain("#");
   expect(image).not.toContain("%23");
   expect(url.searchParams.get("demo")).toBeNull();
+  await waitForMachineBootInput(page);
   await expect(
     page.getByRole("button", {
-      name: /^Current computer: Node\.js,/,
+      name: /^Current computer: Node\.js · Temporary, Running$/,
     }),
   ).toBeVisible({ timeout: 30_000 });
 });
@@ -52,7 +58,7 @@ test("Kandelo URL helper preserves a selected VFS image URL", async ({ page }) =
       readKandeloBootQuery,
       vfsImageUrlFromDescriptor,
     } = await import("/pages/kandelo/url-state.ts");
-    const vfsImageUrl = "https://cdn.example.invalid/site.vfs.zst";
+    const vfsImageUrl = "https://cdn.example.invalid/site.kandelo-disk";
     const descriptor = {
       version: 1,
       id: "shell",
@@ -72,7 +78,7 @@ test("Kandelo URL helper preserves a selected VFS image URL", async ({ page }) =
       boot: { argv: ["bash", "-l", "-i"], cwd: "/home", env: {} },
       caps: { network: false },
     };
-    const withRelativeVfs = descriptorWithVfsImageUrl(descriptor, "images/site.vfs.zst");
+    const withRelativeVfs = descriptorWithVfsImageUrl(descriptor, "images/site.kandelo-disk");
     const href = galleryItemUrl({
       id: "site",
       title: "Site",
@@ -86,10 +92,10 @@ test("Kandelo URL helper preserves a selected VFS image URL", async ({ page }) =
       estimatedUrlBytes: 120,
     }, "https://kandelo.dev/?demo=shell");
     const fragmentImage =
-      "https%3A%2F%2Fcdn.example.invalid%2Fsite.vfs.zst%23doom";
+      "https%3A%2F%2Fcdn.example.invalid%2Fsite.kandelo-disk%23doom";
     return {
       href,
-      parsed: readKandeloBootQuery("?demo=site&vfs=https%3A%2F%2Fcdn.example.invalid%2Fsite.vfs.zst"),
+      parsed: readKandeloBootQuery("?demo=site&vfs=https%3A%2F%2Fcdn.example.invalid%2Fsite.kandelo-disk"),
       // `&profile=` is the ONLY channel now: a fragment on the image URL is
       // never read as a profile id, whether or not `&profile=` is also
       // present.
@@ -101,7 +107,7 @@ test("Kandelo URL helper preserves a selected VFS image URL", async ({ page }) =
       },
       localRefUrl: vfsImageUrlFromDescriptor(descriptor),
       relativeRefUrl: vfsImageUrlFromDescriptor(withRelativeVfs),
-      expectedRelativeRefUrl: new URL("images/site.vfs.zst", window.location.href).href,
+      expectedRelativeRefUrl: new URL("images/site.kandelo-disk", window.location.href).href,
     };
   }, ABI_VERSION);
 
@@ -110,24 +116,24 @@ test("Kandelo URL helper preserves a selected VFS image URL", async ({ page }) =
   // the profile the image declares instead.
   expect(url.searchParams.get("profile")).toBe("site");
   expect(url.searchParams.get("demo")).toBeNull();
-  expect(url.searchParams.get("vfs")).toBe("https://cdn.example.invalid/site.vfs.zst");
+  expect(url.searchParams.get("vfs")).toBe("https://cdn.example.invalid/site.kandelo-disk");
   // The app never stamps a fragment on an image URL it generates.
   expect(url.searchParams.get("vfs")).not.toContain("#");
   expect(url.searchParams.get("vfs")).not.toContain("%23");
   // A surviving `?demo=` in the wild is IGNORED, not rejected: the link still
   // resolves its image and boots that image's declared default profile.
   expect(result.parsed).toEqual({
-    vfsImageUrl: "https://cdn.example.invalid/site.vfs.zst",
+    vfsImageUrl: "https://cdn.example.invalid/site.kandelo-disk",
     profileId: null,
   });
   expect(result.singleChannel).toEqual({
     // `&profile=` is read regardless of what fragment the image URL happens
     // to carry.
-    queryWithFragmentPresent: { vfsImageUrl: "https://cdn.example.invalid/site.vfs.zst#doom", profileId: "shell" },
+    queryWithFragmentPresent: { vfsImageUrl: "https://cdn.example.invalid/site.kandelo-disk#doom", profileId: "shell" },
     // With no `&profile=`, the image URL's `#doom` fragment is NOT read as a
     // profile id: this is the one boot machine loses if it only carries a
     // fragment, by design.
-    fragmentAloneIsNotAProfile: { vfsImageUrl: "https://cdn.example.invalid/site.vfs.zst#doom", profileId: null },
+    fragmentAloneIsNotAProfile: { vfsImageUrl: "https://cdn.example.invalid/site.kandelo-disk#doom", profileId: null },
   });
   expect(result.localRefUrl).toBeNull();
   expect(result.relativeRefUrl).toBe(result.expectedRelativeRefUrl);
@@ -142,46 +148,46 @@ test("Kandelo identifies a built-in VFS image only by its exact source", async (
     const candidates = [
       {
         id: "alpha",
-        resolveVfsImageUrl: () => "./images/alpha.vfs.zst",
+        resolveVfsImageUrl: () => "./images/alpha.kandelo-disk",
       },
       {
         id: "beta",
         resolveVfsImageUrl: async () =>
-          "https://cdn.example.invalid/beta.vfs.zst",
+          "https://cdn.example.invalid/beta.kandelo-disk",
       },
     ] as const;
 
     return {
       exact: await matchTrustedVfsSourceId(
-        "https://cdn.example.invalid/beta.vfs.zst#beta",
+        "https://cdn.example.invalid/beta.kandelo-disk#beta",
         candidates,
         baseHref,
       ),
       fragmentDoesNotChangeSource: await matchTrustedVfsSourceId(
-        "https://kandelo.example/app/images/alpha.vfs.zst#beta",
+        "https://kandelo.example/app/images/alpha.kandelo-disk#beta",
         candidates,
         baseHref,
       ),
       relativeSource: await matchTrustedVfsSourceId(
-        "https://kandelo.example/app/images/alpha.vfs.zst",
+        "https://kandelo.example/app/images/alpha.kandelo-disk",
         candidates,
         baseHref,
       ),
       unmatched: await matchTrustedVfsSourceId(
-        "https://cdn.example.invalid/other.vfs.zst",
+        "https://cdn.example.invalid/other.kandelo-disk",
         candidates,
         baseHref,
       ),
       ambiguousSource: await matchTrustedVfsSourceId(
-        "https://cdn.example.invalid/shared.vfs.zst#shell",
+        "https://cdn.example.invalid/shared.kandelo-disk#shell",
         [
-          { id: "shell", resolveVfsImageUrl: () => "https://cdn.example.invalid/shared.vfs.zst" },
-          { id: "doom", resolveVfsImageUrl: () => "https://cdn.example.invalid/shared.vfs.zst" },
+          { id: "shell", resolveVfsImageUrl: () => "https://cdn.example.invalid/shared.kandelo-disk" },
+          { id: "doom", resolveVfsImageUrl: () => "https://cdn.example.invalid/shared.kandelo-disk" },
         ] as const,
         baseHref,
       ),
       failedResolver: await matchTrustedVfsSourceId(
-        "https://cdn.example.invalid/missing.vfs.zst#missing",
+        "https://cdn.example.invalid/missing.kandelo-disk#missing",
         [{
           id: "missing",
           resolveVfsImageUrl: () => Promise.reject(new Error("not built")),
@@ -189,15 +195,15 @@ test("Kandelo identifies a built-in VFS image only by its exact source", async (
         baseHref,
       ),
       duplicateIds: await matchTrustedVfsSourceId(
-        "https://cdn.example.invalid/one.vfs.zst#same",
+        "https://cdn.example.invalid/one.kandelo-disk#same",
         [
-          { id: "same", resolveVfsImageUrl: () => "https://cdn.example.invalid/one.vfs.zst" },
-          { id: "same", resolveVfsImageUrl: () => "https://cdn.example.invalid/two.vfs.zst" },
+          { id: "same", resolveVfsImageUrl: () => "https://cdn.example.invalid/one.kandelo-disk" },
+          { id: "same", resolveVfsImageUrl: () => "https://cdn.example.invalid/two.kandelo-disk" },
         ] as const,
         baseHref,
       ),
       invalidProtocol: await matchTrustedVfsSourceId(
-        "file:///tmp/alpha.vfs.zst#alpha",
+        "file:///tmp/alpha.kandelo-disk#alpha",
         candidates,
         baseHref,
       ),
@@ -225,13 +231,13 @@ test("Kandelo service worker app probe does not capture the shell page client", 
     await response.text();
   });
 
-  await page.goto(appUrl("/?vfs=https%3A%2F%2Fcdn.example.invalid%2Fshell.vfs.zst"), {
+  await page.goto(appUrl("/?vfs=https%3A%2F%2Fcdn.example.invalid%2Fshell.kandelo-disk"), {
     waitUntil: "domcontentloaded",
   });
 
   const url = new URL(page.url());
   expect(url.pathname).toBe("/");
-  expect(url.searchParams.get("vfs")).toBe("https://cdn.example.invalid/shell.vfs.zst");
+  expect(url.searchParams.get("vfs")).toBe("https://cdn.example.invalid/shell.kandelo-disk");
 });
 
 async function installDummyAppBridge(page: import("@playwright/test").Page): Promise<void> {

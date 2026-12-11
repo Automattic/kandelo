@@ -13,9 +13,12 @@
 //! (`toolchain`, `plugin`).
 
 pub mod arch;
+pub mod delegate;
 pub mod driver;
 pub mod exec;
+pub mod fictions;
 pub mod flags;
+pub mod glue_cache;
 pub mod node_path;
 pub mod plugin;
 pub mod toolchain;

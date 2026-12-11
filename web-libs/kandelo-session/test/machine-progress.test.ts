@@ -5,7 +5,7 @@ import type { KernelLike, MachineProgress } from "../src/kernel-host";
 function loadingImage(overrides: Partial<MachineProgress> = {}): MachineProgress {
   return {
     phase: "image",
-    label: "wordpress-sqlite.vfs.zst",
+    label: "wordpress-sqlite.kandelo-disk",
     completed: 1024,
     total: 4096,
     unit: "bytes",

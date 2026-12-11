@@ -1,8 +1,14 @@
 import { expect, test } from "../playwright-test";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { convertToDevice } from "../../../host/test/pcm-device-oracle";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+// audiotest writes 256 bytes of 44.1 kHz stereo S16 (byte i = i & 0xff);
+// the kernel converts them to the 48 kHz stereo S16 device stream.
+const deviceBytes = convertToDevice(
+  new Uint8Array(256).map((_, i) => i & 0xff), "s16le", 44_100, 2,
+).byteLength;
 const programPath = resolve(
   __dirname,
   "../../../local-binaries/programs/wasm32/audiotest.wasm",
@@ -93,12 +99,13 @@ test("the production AudioWorklet drains /dev/dsp after a trusted resume", async
       audioState: "suspended",
       settled: false,
       stdout: expect.stringContaining("wrote 256"),
+      queuedBytes: deviceBytes,
     });
     const queued = await page.evaluate(
       (): AudioSnapshot => (window as any).__audioTestSnapshot(),
     );
     expect(queued.producerBytes).toBeGreaterThan(queued.consumerBytes);
-    expect(queued.queuedBytes).toBe(256);
+    expect(queued.queuedBytes).toBe(deviceBytes);
 
     await page.waitForTimeout(250);
     const held = await page.evaluate(

@@ -1,7 +1,7 @@
 //! Consistency between the registry's entries and the tags in tracked source.
 
 use super::entry::{
-    Entry, OS_NAMES, RELEASED_RUNTIMES, ReportPolicy, Status, TARGETS, is_runtime_name,
+    Entry, OS_NAMES, RELEASED_RUNTIMES, ReportPolicy, ReproKind, Status, TARGETS, is_runtime_name,
     load_registry,
 };
 use super::registry;
@@ -139,8 +139,7 @@ fn entry_problems(
             );
         }
     }
-    if matches!(entry.status, Status::Reported | Status::FixedUpstream) && entry.upstream.is_empty()
-    {
+    if entry.status == Status::Reported && entry.upstream.is_empty() {
         problem("no upstream report recorded".to_string());
     }
     // A control runtime that never had the defect is not evidence of a fix,
@@ -201,6 +200,16 @@ fn entry_problems(
 
     let mut declared: BTreeSet<&str> = BTreeSet::new();
     for repro in &entry.repro {
+        if let Some(quota) = repro.origin_quota_bytes {
+            if quota == 0 || repro.kind != ReproKind::BrowserPage || repro.targets != ["chromium"] {
+                problem("origin_quota_bytes requires a positive quota and a Chromium browser-page repro".into());
+            }
+        }
+        if repro.chromium_gpu_restart
+            && (repro.kind != ReproKind::BrowserPage || repro.targets != ["chromium"])
+        {
+            problem("chromium_gpu_restart requires a Chromium-only browser-page repro".to_string());
+        }
         for target in &repro.targets {
             if !TARGETS.contains(&target.as_str()) {
                 problem(format!("repro target {target:?} is not one of {TARGETS:?}"));
@@ -650,8 +659,7 @@ summary = "a defect"
             format!(
                 "{}\n{extra}",
                 confirmed_toml(ID, true).replace("confirmed", "fixed-upstream")
-            ) + "\n[[upstream]]\nproject = \"WebKit\"\nurl = \"https://example.invalid/1\"\n\
-                 filed = 2026-10-22\nfiled_by = \"someone\"\n"
+            )
         };
         repo.entry(ID, &toml(""));
         repo.write("src/a.ts", format!("// {}\n", tag(ID)));

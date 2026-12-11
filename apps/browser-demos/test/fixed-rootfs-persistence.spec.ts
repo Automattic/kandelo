@@ -1025,6 +1025,7 @@ test("browser reopens sparse image and created files after namespace changes", a
         await writer.write(imageBytes);
         await writer.close();
         const statuses = [];
+        let sparseJournalSize = 0;
         for (const mode of ["resize", "verify-resize", "verify-zero", "rename-state", "verify-rename", "unlink-state", "verify-unlink", "create-file", "verify-created", "verify-created-shrunk", "verify-created-link", "create-symlink", "verify-symlink", "verify-symlink-moved", "create-tree", "verify-tree", "verify-tree-moved", "verify-tree-removed", "set-metadata", "verify-metadata", "replace-open", "verify-replacement", "create-fifo", "verify-fifo", "create-socket", "verify-socket"]) {
           const kernel = new BrowserKernel({ kernelOwnedFs: true });
           try {
@@ -1052,12 +1053,19 @@ test("browser reopens sparse image and created files after namespace changes", a
           } finally {
             await kernel.destroy();
           }
+          if (mode === "verify-zero") {
+            sparseJournalSize = (await (await directory.getFileHandle(`${name}.journal`)).getFile()).size;
+          }
         }
         const journal = await (await directory.getFileHandle(`${name}.journal`)).getFile();
-        return { statuses, journalSize: journal.size };
+        return { statuses, sparseJournalSize, journalSize: journal.size };
       }, { moduleUrl: new URL(`/@fs/${browserKernelPath}`, baseURL).href, kernelUrl, imageUrl });
       expect(result.statuses).toEqual(Array(26).fill(0));
-      expect(result.journalSize).toBeLessThan(64 * 1024);
+      expect(result.sparseJournalSize).toBeGreaterThan(0);
+      expect(result.sparseJournalSize).toBeLessThan(64 * 1024);
+      // Each reopen installs that session's TLS root. Allow its journal writes
+      // separately from the existing namespace and sparse-file bound.
+      expect(result.journalSize).toBeLessThan(64 * 1024 + result.statuses.length * 8 * 1024);
     } finally {
       await context.close();
     }
@@ -1309,7 +1317,8 @@ test("browser kernel mounts a named OPFS journal and reopens it after destroy", 
         transactionBytes: Array.from(transaction),
         cuts,
       });
-      expect(tornWrites).toEqual(cuts.map((cut) => ({ cut, state: "XYcdefgh", journalSize: original.length })));
+      // Opening a journal validates the committed prefix without rewriting its torn tail.
+      expect(tornWrites).toEqual(cuts.map((cut) => ({ cut, state: "XYcdefgh", journalSize: original.length + cut })));
       const count = Math.ceil((32 * 1024 * 1024 - original.byteLength) / transactionLength) + 1;
       const repeated = Buffer.allocUnsafe(count * transactionLength);
       for (let index = 0; index < count; index++) {
@@ -1381,47 +1390,34 @@ test("browser kernel mounts a named OPFS journal and reopens it after destroy", 
         } finally {
           await indexed.destroy();
         }
+        const refusesReopen = async () => {
+          const kernel = new BrowserKernel({ kernelOwnedFs: true });
+          try {
+            await kernel.initFromOpfsImage({ kernelWasm: kernelBytes, vfsImageFile: imageFile, experimentalFixedPersistenceName: name, persistentComputerName: name });
+            return false;
+          } catch (error) {
+            return isNoValidOverlayGenerationError(error);
+          } finally {
+            await kernel.destroy();
+          }
+        };
         await tearSeal();
-        const fallback = new BrowserKernel({ kernelOwnedFs: true });
-        let state: string;
-        try {
-          await fallback.initFromOpfsImage({ kernelWasm: kernelBytes, vfsImageFile: imageFile, experimentalFixedPersistenceName: name, persistentComputerName: name });
-          state = new TextDecoder().decode(await fallback.readFileFromVfs("/state"));
-        } finally {
-          await fallback.destroy();
-        }
-        await tearSeal();
+        const tornActiveRejected = await refusesReopen();
         const legacyFile = await directory.getFileHandle(`${name}.journal`);
         const emptyWriter = await legacyFile.createWritable();
         await emptyWriter.close();
-        const empty = new BrowserKernel({ kernelOwnedFs: true });
-        let emptyRejected = false;
-        try {
-          await empty.initFromOpfsImage({ kernelWasm: kernelBytes, vfsImageFile: imageFile, experimentalFixedPersistenceName: name, persistentComputerName: name });
-        } catch (error) {
-          emptyRejected = isNoValidOverlayGenerationError(error);
-        } finally {
-          await empty.destroy();
-        }
+        const emptyRejected = await refusesReopen();
         const emptyStillEmpty = (await legacyFile.getFile()).size === 0;
         await directory.removeEntry(`${name}.journal`);
-        const missing = new BrowserKernel({ kernelOwnedFs: true });
-        let rejected = false;
-        try {
-          await missing.initFromOpfsImage({ kernelWasm: kernelBytes, vfsImageFile: imageFile, experimentalFixedPersistenceName: name, persistentComputerName: name });
-        } catch (error) {
-          rejected = isNoValidOverlayGenerationError(error);
-        } finally {
-          await missing.destroy();
-        }
-        return { indexedState, state, emptyRejected, emptyStillEmpty, rejected };
+        const missingRejected = await refusesReopen();
+        return { indexedState, tornActiveRejected, emptyRejected, emptyStillEmpty, missingRejected };
       }, {
         moduleUrl: new URL(`/@fs/${browserKernelPath}`, baseURL).href,
         overlaySelectionUrl: new URL(`/@fs/${overlaySelectionPath}`, baseURL).href,
         kernelUrl,
         name: result.name,
       });
-      expect(recovery).toEqual({ indexedState: "XYcdefgh", state: "XYcdefgh", emptyRejected: true, emptyStillEmpty: true, rejected: true });
+      expect(recovery).toEqual({ indexedState: "XYcdefgh", tornActiveRejected: true, emptyRejected: true, emptyStillEmpty: true, missingRejected: true });
     } finally {
       await context.close();
     }
@@ -1431,7 +1427,7 @@ test("browser kernel mounts a named OPFS journal and reopens it after destroy", 
 });
 
 for (const mode of ["fixed", "resizable"] as const) {
-test(`browser ${mode} mode rejects a semantically invalid indexed generation and restores the prior slot`, async ({ playwright, browserName, baseURL }, testInfo) => {
+test(`browser ${mode} mode refuses an invalid latest generation without silently mounting the prior slot`, async ({ playwright, browserName, baseURL }, testInfo) => {
   test.setTimeout(90_000);
   const filesystem = KandeloImageFs.create(new Uint8Array(readFileSync(imageModulePath!)));
   filesystem.mkdir("/bin", 0o755);
@@ -1545,7 +1541,9 @@ test(`browser ${mode} mode rejects a semantically invalid indexed generation and
             await kernel.destroy();
           }
         };
-        const newest = await readState();
+        // Model an installation that has sealed generations but no activation controls yet.
+        await directory.removeEntry(`${name}.activation0`);
+        await directory.removeEntry(`${name}.activation1`);
         await writeBytes("g1.seal", await seal(committed, 1, index));
         let ambiguousRefused = false;
         try {
@@ -1576,16 +1574,18 @@ test(`browser ${mode} mode rejects a semantically invalid indexed generation and
         } finally {
           globalThis.Worker = OriginalWorker;
         }
+        const refusesBoot = async () => {
+          try {
+            await readState();
+            return false;
+          } catch (error) {
+            return isNoValidOverlayGenerationError(error);
+          }
+        };
+        const invalidIndexRefused = await refusesBoot();
         await writeBytes("g1.index", Uint8Array.of(0, 2, 3));
-        const fallback = await readState();
-        await writeBytes("g0.seal", Uint8Array.of(0));
-        let refused = false;
-        try {
-          await readState();
-        } catch (error) {
-          refused = isNoValidOverlayGenerationError(error);
-        }
-        return { newest, ambiguousRefused, readFailed, redirected, fallback, refused };
+        const damagedIndexRefused = await refusesBoot();
+        return { ambiguousRefused, readFailed, redirected, invalidIndexRefused, damagedIndexRefused };
       }, {
         moduleUrl: new URL(`/@fs/${browserKernelPath}`, baseURL).href,
         overlaySelectionUrl: new URL(`/@fs/${overlaySelectionPath}`, baseURL).href,
@@ -1594,7 +1594,7 @@ test(`browser ${mode} mode rejects a semantically invalid indexed generation and
         readFaultWorkerUrl: new URL(`/@fs/${readFaultWorkerPath}`, baseURL).href,
         mode,
       });
-      expect(result).toEqual({ newest: "abcdefgh", ambiguousRefused: true, readFailed: true, redirected: 1, fallback: "abcdefgh", refused: true });
+      expect(result).toEqual({ ambiguousRefused: true, readFailed: true, redirected: 1, invalidIndexRefused: true, damagedIndexRefused: true });
     } finally {
       await context.close();
     }
@@ -1716,6 +1716,9 @@ test("browser recovers a committed source write instead of a stale sealed target
         await writer.seek(journal.size);
         await writer.write(transaction);
         await writer.close();
+        // Exercise the pre-activation layout with the writable source and its stale target.
+        await directory.removeEntry(`${name}.activation0`);
+        await directory.removeEntry(`${name}.activation1`);
         const reopened = await boot(true);
         try {
           return new TextDecoder().decode((await reopened.readFileFromVfs("/state"))!);
@@ -1858,7 +1861,7 @@ test("browser converts an oversized unindexed fixed journal before mounting", as
           return {
             state: new TextDecoder().decode(await kernel.readFileFromVfs("/state")),
             redirected,
-            deferred: diagnostics.find((message) => message.includes("boot compaction deferred")) ?? diagnostics.join(" | "),
+            deferred: diagnostics.find((message) => message.includes("Boot compaction deferred")) ?? diagnostics.join(" | "),
             sealLength: (await (await directory.getFileHandle(`${name}.g0.seal`)).getFile()).size,
             sourceLength: (await (await directory.getFileHandle(`${name}.journal`)).getFile()).size,
           };
@@ -1903,7 +1906,7 @@ test("browser converts an oversized unindexed fixed journal before mounting", as
               if (await exit !== 0) throw new Error("guest quota-write did not observe ENOSPC");
               return {
                 state: new TextDecoder().decode(await kernel.readFileFromVfs("/state")),
-                deferred: diagnostics.find((message) => message.includes("boot compaction deferred")) ?? "",
+                deferred: diagnostics.find((message) => message.includes("Boot compaction deferred")) ?? "",
               };
             } finally {
               await kernel.destroy();
@@ -1936,7 +1939,7 @@ test("browser converts an oversized unindexed fixed journal before mounting", as
               });
               return {
                 state: new TextDecoder().decode(await kernel.readFileFromVfs("/state")),
-                deferred: diagnostics.find((message) => message.includes("boot compaction deferred")) ?? "",
+                deferred: diagnostics.find((message) => message.includes("Boot compaction deferred")) ?? "",
                 sourceLength: (await (await directory.getFileHandle(`${name}.journal`)).getFile()).size,
                 journalLength: (await (await directory.getFileHandle(`${name}.g0.journal`)).getFile()).size,
                 indexLength: (await (await directory.getFileHandle(`${name}.g0.index`)).getFile()).size,
@@ -2508,7 +2511,9 @@ test("browser converts an oversized unindexed resizable journal before mounting"
   }
 });
 
-for (const mode of ["fixed-v1", "fixed-v1-two-slots", "fixed-v1-three-slots", "fixed-v1-four-slots", "resizable-v2", "resizable-v2-two-slots", "resizable-v2-three-slots", "resizable-v3"] as const) test(`browser recovers an oversized sealed ${mode} checkpoint from a valid source`, async ({ playwright, browserName, baseURL }, testInfo) => {
+for (const mode of ["fixed-v1", "fixed-v1-two-slots", "fixed-v1-three-slots", "fixed-v1-four-slots", "resizable-v2", "resizable-v2-two-slots", "resizable-v2-three-slots", "resizable-v3"] as const) test(mode === "resizable-v3"
+  ? "browser mounts an oversized sealed resizable-v3 checkpoint and refuses it after active index corruption"
+  : `browser recovers an oversized sealed ${mode} checkpoint from a valid source`, async ({ playwright, browserName, baseURL }, testInfo) => {
   test.setTimeout(180_000);
   const filesystem = KandeloImageFs.create(new Uint8Array(readFileSync(imageModulePath!)));
   filesystem.mkdir("/bin", 0o755);
@@ -2597,7 +2602,7 @@ for (const mode of ["fixed-v1", "fixed-v1-two-slots", "fixed-v1-three-slots", "f
           }
           return position;
         };
-        const legacyLength = await grow(await directory.getFileHandle(`${name}.journal`));
+        await grow(await directory.getFileHandle(`${name}.journal`));
         const compacted = await boot();
         await compacted.destroy();
         if (mode.endsWith("two-slots") || mode.endsWith("three-slots") || mode.endsWith("four-slots")) {
@@ -2663,7 +2668,10 @@ for (const mode of ["fixed-v1", "fixed-v1-two-slots", "fixed-v1-three-slots", "f
             }
           }
         }
-        return { name, sourceLength: mode === "resizable-v3" ? legacyLength : sourceLength };
+        // These synthetic pre-activation checkpoints replace the on-disk seals.
+        await directory.removeEntry(`${name}.activation0`);
+        await directory.removeEntry(`${name}.activation1`);
+        return { name, sourceLength };
       }, { moduleUrl, kernelUrl, imageUrl, mode });
       await page.reload();
       if (mode === "resizable-v3") {
@@ -2705,6 +2713,28 @@ for (const mode of ["fixed-v1", "fixed-v1-two-slots", "fixed-v1-three-slots", "f
           await sealWriter.close();
         }, { moduleUrl, kernelUrl, name: prepared.name });
         await page.reload();
+        const refused = await page.evaluate(async ({ moduleUrl, kernelUrl, name, overlaySelectionUrl }) => {
+          const { BrowserKernel } = await import(moduleUrl);
+          const { isNoValidOverlayGenerationError } = await import(overlaySelectionUrl);
+          const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
+          const kernel = new BrowserKernel({ kernelOwnedFs: true });
+          try {
+            await kernel.initFromOpfsImage({
+              kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
+              vfsImageFile: await directory.getFileHandle(`${name}.base`),
+              experimentalResizablePersistenceName: name,
+              persistentComputerName: name,
+            });
+            return false;
+          } catch (error) {
+            return isNoValidOverlayGenerationError(error);
+          } finally {
+            await kernel.destroy();
+          }
+        }, { moduleUrl, kernelUrl, name: prepared.name,
+          overlaySelectionUrl: new URL(`/@fs/${overlaySelectionPath}`, baseURL).href });
+        expect(refused).toBe(true);
+        return;
       }
       const recover = () => page.evaluate(async ({ moduleUrl, kernelUrl, name, mode }) => {
         const { BrowserKernel } = await import(moduleUrl);
@@ -2724,36 +2754,70 @@ for (const mode of ["fixed-v1", "fixed-v1-two-slots", "fixed-v1-three-slots", "f
             ? new TextDecoder().decode((await kernel.readFileRangeFromVfs("/created", 8 * 1024 * 1024 * 1024 + 7, 4))!)
             : null;
           const sourceSlot = mode.endsWith("three-slots") || mode.endsWith("four-slots") ? "g2" : mode.endsWith("two-slots") ? "g1" : "g0";
-          const source = await (await directory.getFileHandle(mode === "resizable-v3" ? `${name}.journal` : `${name}.${sourceSlot}.journal`)).getFile();
+          const source = await (await directory.getFileHandle(`${name}.${sourceSlot}.journal`)).getFile();
           const oldIndex = await (await directory.getFileHandle(`${name}.${sourceSlot}.index`)).getFile();
-          const nextSlot = mode.endsWith("three-slots") || mode.endsWith("four-slots") ? "g3" : mode.endsWith("two-slots") ? "g2" : mode === "resizable-v3" ? "g0" : "g1";
-          const nextIndex = await (await directory.getFileHandle(`${name}.${nextSlot}.index`)).getFile();
+          let targetSlot: string | null = mode.endsWith("three-slots") || mode.endsWith("four-slots")
+            ? "g3" : mode.endsWith("two-slots") ? "g2" : "g1";
+          let activeGeneration: number | null = null;
+          if (mode === "fixed-v1-four-slots") {
+            const records = await Promise.all([0, 1].map(async replica => {
+              const file = await (await directory.getFileHandle(`${name}.activation${replica}`)).getFile();
+              if (file.size !== 128) throw new Error("missing activation control record");
+              const record = new DataView(await file.slice(8, 32).arrayBuffer());
+              return { sequence: record.getBigUint64(0, true), generation: Number(record.getBigUint64(8, true)),
+                slot: `g${record.getBigUint64(16, true) - 1n}` };
+            }));
+            const active = records[0].sequence >= records[1].sequence ? records[0] : records[1];
+            activeGeneration = active.generation;
+            targetSlot = active.slot === sourceSlot ? null : active.slot;
+          }
+          const nextIndex = targetSlot === null ? null
+            : await (await directory.getFileHandle(`${name}.${targetSlot}.index`)).getFile();
           let olderRetired: boolean | null = null;
-          if (nextSlot === "g3") {
+          if (targetSlot === "g3") {
             const names = new Set<string>();
             for await (const filename of directory.keys()) names.add(filename);
             olderRetired = ["g0", "g1"].every((slot) => ["journal", "index", "seal"]
               .every((suffix) => !names.has(`${name}.${slot}.${suffix}`)));
           }
           return {
+            activeGeneration, targetSlot,
             state, created, olderRetired,
             sourceLength: source.size,
-            sourceVersion: mode === "resizable-v3" ? null : new DataView(await oldIndex.slice(4, 8).arrayBuffer()).getUint32(0, true),
-            targetVersion: new DataView(await nextIndex.slice(4, 8).arrayBuffer()).getUint32(0, true),
+            sourceVersion: new DataView(await oldIndex.slice(4, 8).arrayBuffer()).getUint32(0, true),
+            targetVersion: nextIndex === null ? null : new DataView(await nextIndex.slice(4, 8).arrayBuffer()).getUint32(0, true),
           };
         } finally {
           await kernel.destroy();
         }
       }, { moduleUrl, kernelUrl, name: prepared.name, mode });
-      const recovered = browserName === "chromium" && mode === "fixed-v1-four-slots"
-        ? await withChromiumOriginQuota(context, page, 4 * 1024 * 1024, recover)
-        : await recover();
-      expect(recovered).toEqual({
+      let recovered;
+      if (browserName === "chromium" && mode === "fixed-v1-four-slots") {
+        const limited = await withChromiumOriginQuota(context, page, 4 * 1024 * 1024, recover);
+        expect(limited).toMatchObject({ state: "XYcdefgh", sourceLength: prepared.sourceLength, sourceVersion: 1 });
+        // A quota refusal must preserve the valid source. Retry the upgrade
+        // with the override removed if it could not publish its target.
+        if (limited.targetSlot === null) {
+          expect(limited.activeGeneration).toBe(3);
+          await page.reload();
+          recovered = await recover();
+        } else {
+          recovered = limited;
+        }
+      } else {
+        recovered = await recover();
+      }
+      const { activeGeneration, targetSlot, ...recoveredState } = recovered;
+      if (mode === "fixed-v1-four-slots") {
+        expect(activeGeneration).toBe(4);
+        expect(targetSlot).toMatch(/^g[013]$/);
+      }
+      expect(recoveredState).toEqual({
         state: mode.startsWith("fixed-v1") ? "XYcdefgh" : "abcdefgh",
         created: mode.startsWith("fixed-v1") ? null : "NEWW",
-        olderRetired: mode.endsWith("three-slots") || mode.endsWith("four-slots") ? true : null,
+        olderRetired: targetSlot === "g3" ? true : null,
         sourceLength: prepared.sourceLength,
-        sourceVersion: mode.startsWith("fixed-v1") ? 1 : mode.startsWith("resizable-v2") ? 2 : null,
+        sourceVersion: mode.startsWith("fixed-v1") ? 1 : 2,
         targetVersion: mode.startsWith("fixed-v1") ? 5 : 4,
       });
       if (mode === "fixed-v1-three-slots") {
@@ -2790,9 +2854,18 @@ for (const mode of ["fixed-v1", "fixed-v1-two-slots", "fixed-v1-three-slots", "f
         expect(retried).toEqual({ state: "XYcdefgh", orphanRemoved: true, sourceRetained: true });
       }
       if (mode === "fixed-v1-four-slots") {
-        const migrated = await page.evaluate(async ({ moduleUrl, kernelUrl, name }) => {
+        const migrated = await page.evaluate(async ({ moduleUrl, kernelUrl, name, targetSlot }) => {
           const { BrowserKernel } = await import(moduleUrl);
           const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
+          // Quota cleanup can free a ring slot before the retry. Assemble
+          // the historical fourth slot from whichever target was activated.
+          if (targetSlot !== "g3") {
+            for (const suffix of ["journal", "index", "seal"]) {
+              const original = await (await directory.getFileHandle(`${name}.${targetSlot}.${suffix}`)).getFile();
+              const fourth = await directory.getFileHandle(`${name}.g3.${suffix}`, { create: true });
+              await original.stream().pipeTo(await fourth.createWritable());
+            }
+          }
           for (const slot of ["g0", "g1"]) {
             for (const suffix of ["journal", "index", "seal"]) {
               const backup = await (await directory.getFileHandle(`${name}.backup-${slot}.${suffix}`)).getFile();
@@ -2845,6 +2918,9 @@ for (const mode of ["fixed-v1", "fixed-v1-two-slots", "fixed-v1-three-slots", "f
             }
           };
           await grow(journalFile);
+          // The altered seal represents a checkpoint from before activation controls.
+          await directory.removeEntry(`${name}.activation0`);
+          await directory.removeEntry(`${name}.activation1`);
           const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
           const imageFile = await directory.getFileHandle(`${name}.base`);
           const boot = async () => {
@@ -2895,7 +2971,7 @@ for (const mode of ["fixed-v1", "fixed-v1-two-slots", "fixed-v1-three-slots", "f
               .every((suffix) => !names.has(`${name}.${slot}.${suffix}`))),
             sourceRetained: names.has(`${name}.g4.seal`),
           };
-        }, { moduleUrl, kernelUrl, name: prepared.name });
+        }, { moduleUrl, kernelUrl, name: prepared.name, targetSlot });
         expect(migrated).toEqual({
           state: "XYcdefgh", targetVersion: 5, retiredAtBoot: true, bootSourceRetained: true,
           compactedState: "XYcdefgh",
@@ -3166,36 +3242,58 @@ test("browser retires a legacy OPFS journal after two sealed generations", async
       }, { moduleUrl: new URL(`/@fs/${browserKernelPath}`, baseURL).href, kernelUrl, imageUrl });
       expect(result).toMatchObject({ versions: [4, 3], legacyPresent: false });
       await page.reload();
-      const fallback = await page.evaluate(async ({ moduleUrl, kernelUrl, name }) => {
+      const recovery = await page.evaluate(async ({ moduleUrl, overlaySelectionUrl, kernelUrl, name }) => {
         const { BrowserKernel } = await import(moduleUrl);
+        const { isNoValidOverlayGenerationError } = await import(overlaySelectionUrl);
         const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle("kandelo-persistent-overlay");
+        const image = await directory.getFileHandle(`${name}.base`);
+        const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
+        const boot = (kernel: InstanceType<typeof BrowserKernel>) => kernel.initFromOpfsImage({
+          kernelWasm: kernelWasm.slice(0),
+          vfsImageFile: image,
+          experimentalFixedPersistenceName: name,
+          persistentComputerName: name,
+          requireExistingRootfsPersistence: true,
+        });
+
+        const reopened = new BrowserKernel({ kernelOwnedFs: true });
+        let size: number | undefined;
+        let written: number[] | null;
+        try {
+          await boot(reopened);
+          size = (await reopened.statVfsPath("/large"))?.size;
+          const bytes = await reopened.readFileRangeFromVfs("/large", 13, 4);
+          written = bytes === null ? null : [...bytes];
+        } finally {
+          await reopened.destroy();
+        }
+
+        // A stray empty legacy file and the older seal cannot authorize
+        // rolling back an activated generation whose seal is now damaged.
         const legacy = await directory.getFileHandle(`${name}.journal`, { create: true });
         await (await legacy.createWritable()).close();
         const seal = await directory.getFileHandle(`${name}.g1.seal`);
         const writer = await seal.createWritable();
         await writer.write(Uint8Array.of(0));
         await writer.close();
-        const kernel = new BrowserKernel({ kernelOwnedFs: true });
+        const damaged = new BrowserKernel({ kernelOwnedFs: true });
+        let refused = false;
         try {
-          await kernel.initFromOpfsImage({
-            kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
-            vfsImageFile: await directory.getFileHandle(`${name}.base`),
-            experimentalFixedPersistenceName: name,
-            persistentComputerName: name,
-          });
-          let legacyRetired = false;
-          try {
-            await directory.getFileHandle(`${name}.journal`);
-          } catch (error) {
-            if (!(error instanceof DOMException && error.name === "NotFoundError")) throw error;
-            legacyRetired = true;
-          }
-          return { size: (await kernel.statVfsPath("/large"))?.size, legacyRetired };
+          await boot(damaged);
+        } catch (error) {
+          if (!isNoValidOverlayGenerationError(error)) throw error;
+          refused = true;
         } finally {
-          await kernel.destroy();
+          await damaged.destroy();
         }
-      }, { moduleUrl: new URL(`/@fs/${browserKernelPath}`, baseURL).href, kernelUrl, name: result.name });
-      expect(fallback).toEqual({ size: 32 * 1024 * 1024, legacyRetired: true });
+        const unchangedLegacy = await (await directory.getFileHandle(`${name}.journal`)).getFile();
+        return { size, written, refused, legacyBytes: unchangedLegacy.size };
+      }, { moduleUrl: new URL(`/@fs/${browserKernelPath}`, baseURL).href,
+        overlaySelectionUrl: new URL(`/@fs/${overlaySelectionPath}`, baseURL).href,
+        kernelUrl, name: result.name });
+      expect(recovery).toEqual({
+        size: 32 * 1024 * 1024, written: [0, 1, 2, 3], refused: true, legacyBytes: 0,
+      });
     } finally {
       await context.close();
     }

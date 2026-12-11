@@ -7,9 +7,10 @@ kandelo_package_prepare_build_roots "$here" wasm32
 work="$KANDELO_PACKAGE_WORK_DIR"
 stage="$work/stage"
 mkdir -p "$stage/bin" "$stage/libexec"
-unzip -q "${WASM_POSIX_DEP_KANDELO_SDK_BROWSER_BUNDLE_DIR:?missing C SDK}/kandelo-sdk.zip" -d "$stage"
-unzip -q "${WASM_POSIX_DEP_RUSTC_DIR:?missing compiler}/rust-std.zip" -d "$stage"
-unzip -q "${WASM_POSIX_DEP_RUST_PROFILER_RUNTIME_BUNDLE_DIR:?missing matching profiler runtime}/rust-profiler-runtime.zip" -d "$stage"
+python3.14 "$repo/images/vfs/scripts/extract-deterministic-zip.py" "${WASM_POSIX_DEP_KANDELO_SDK_BROWSER_BUNDLE_DIR:?missing C SDK}/kandelo-sdk.zip" "$stage"
+python3.14 "$repo/images/vfs/scripts/extract-deterministic-zip.py" "${WASM_POSIX_DEP_RUSTC_DIR:?missing compiler}/rust-std.zip" "$stage"
+python3.14 "$repo/images/vfs/scripts/extract-deterministic-zip.py" "${WASM_POSIX_DEP_KANDELO_RUSTC_DIR:?missing compiler entry point}/rust-crate-ports.zip" "$stage"
+python3.14 "$repo/images/vfs/scripts/extract-deterministic-zip.py" "${WASM_POSIX_DEP_RUST_PROFILER_RUNTIME_BUNDLE_DIR:?missing matching profiler runtime}/rust-profiler-runtime.zip" "$stage"
 for tool in llvm-cov llvm-profdata; do
   install -m755 "${WASM_POSIX_DEP_RUST_COVERAGE_TOOLS_DIR:?missing matching coverage tools}/$tool.wasm" "$stage/bin/$tool"
 done
@@ -41,6 +42,7 @@ manifest_args=(
   --component cargo-fmt "$stage/bin/cargo-fmt"
   --component cargo-clippy "$stage/bin/cargo-clippy"
   --component rust-std "$WASM_POSIX_DEP_RUSTC_DIR/rust-std.zip"
+  --component rust-crate-ports "$WASM_POSIX_DEP_KANDELO_RUSTC_DIR/rust-crate-ports.zip"
   --component kandelo-sdk "$WASM_POSIX_DEP_KANDELO_SDK_BROWSER_BUNDLE_DIR/kandelo-sdk.zip"
   --component wasm-fork-instrument "$stage/bin/wasm-fork-instrument"
 )

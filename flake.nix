@@ -2,15 +2,27 @@
   description = "kandelo dev environment";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
-    # Node only. nixos-25.11 stops at Node 24.18, which aborts the process
-    # when a Worker is terminated while it parses a CommonJS module
-    # (`FATAL ERROR: v8::ToLocalChecked Empty MaybeLocal` in
-    # node::cjs_lexer::Parse; nodejs/node#63323, fixed in 24.19.0). The
-    # next stable release channel carries a fixed Node 24. Bump this input
-    # deliberately: flake.lock is a package cache-key input, so every move
-    # rebuilds every package.
+    # A locked nixpkgs-unstable revision. The clang, libcxx, binaryen,
+    # qtbase, qtdeclarative, qtshadertools and libwayland guest recipes must
+    # match versions from it, so move it (`nix flake update nixpkgs`) only
+    # with them, after checking cache.nixos.org has the new revision for
+    # every system below. Update other inputs by name (`nix flake update
+    # rust-overlay`), never with a bare `nix flake update`.
+    nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+    # Node only, on its own input so Node moves independently of the
+    # toolchain pin above. Node before 24.19.0 aborts the process when a
+    # Worker is terminated while it parses a CommonJS module (`FATAL ERROR:
+    # v8::ToLocalChecked Empty MaybeLocal` in node::cjs_lexer::Parse;
+    # nodejs/node#63323). Bump this input deliberately: flake.lock is a
+    # package cache-key input, so every move rebuilds every package.
     nixpkgs-node.url = "github:NixOS/nixpkgs/nixos-26.05";
+    # Swift 6.4.2, only for the optional swift-browser-bundle package
+    # (packages.swift-bootstrap below). The toolchain pin above has Swift
+    # 6.4.0, and nothing in the default shell uses Swift. Locked to a
+    # revision whose Swift 6.4.2 is on cache.nixos.org for every system
+    # below; move it only with the Swift version the Kandelo patches in
+    # sdk/swift target.
+    nixpkgs-swift.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -18,10 +30,9 @@
     flake-utils.url = "github:numtide/flake-utils";
   };
 
-  outputs = { self, nixpkgs, nixpkgs-node, rust-overlay, flake-utils }:
+  outputs = { self, nixpkgs, nixpkgs-node, nixpkgs-swift, rust-overlay, flake-utils }:
     flake-utils.lib.eachSystem [
       "aarch64-darwin"
-      "x86_64-darwin"
       "x86_64-linux"
       "aarch64-linux"
     ] (system:
@@ -31,11 +42,37 @@
           overlays = [ (import rust-overlay) ];
         };
         nodePkgs = import nixpkgs-node { inherit system; };
+        swiftPkgs = import nixpkgs-swift { inherit system; };
 
         rustToolchain = pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
 
-        llvmPkg = pkgs.llvmPackages_21;
+        changelogTools = with pkgs; [ bash gitMinimal python3 ];
+        changelogRenderTools = changelogTools ++ (with pkgs; [
+          openssl pkg-config
+          # The changelog crates build native binaries. Only the workspace's
+          # Rust channel applies here, without its Wasm targets or components.
+          (rust-bin.fromRustupToolchain {
+            inherit ((builtins.fromTOML (builtins.readFile ./rust-toolchain.toml)).toolchain) channel;
+            profile = "minimal";
+          })
+        ]);
+        mkChangelogShell = mkShell: packages: mkShell {
+          inherit packages;
+          shellHook = ''
+            export KANDELO_DEV_SHELL_TOOL_PATH="${pkgs.lib.makeBinPath packages}"
+            export PATH="$KANDELO_DEV_SHELL_TOOL_PATH:$PATH"
+            export SSL_CERT_FILE="${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+          '';
+        };
+
+        llvmPkg = pkgs.llvmPackages_23;
         llvmVersion = llvmPkg.llvm.version;
+        kandeloLld = llvmPkg.lld.overrideAttrs (old: {
+          # nixpkgs applies LLD's own patches from the lld/ subdirectory.
+          postPatch = (old.postPatch or "") + ''
+            patch -p2 < ${./sdk/lld/0001-kandelo-dynamic-symbol-index.patch}
+          '';
+        });
 
         # Combined tree so LLVM_PREFIX/bin contains clang + llvm-* + wasm-ld,
         # and LLVM_PREFIX/include/c++/v1 contains libc++ headers for generic
@@ -47,7 +84,7 @@
           paths = [
             llvmPkg.clang-unwrapped
             llvmPkg.llvm
-            llvmPkg.lld
+            kandeloLld
             llvmPkg.libcxx
             llvmPkg.libcxx.dev
           ];
@@ -107,7 +144,18 @@
             pkgs.qt6.qtshadertools.dev
           ] ++ pkgs.lib.optional (!qtHostHasWaylandScanner) qtWaylandScanner;
         };
+        # nixpkgs' zigVersions recipe builds Zig 0.17.1 with LLVM 22.
+        # The SDK still uses LLVM 23 for the final Kandelo executable link.
+        kandeloZig = assert pkgs.zig_0_17.version == "0.17.1";
+          pkgs.zig_0_17.overrideAttrs (old: {
+            patches = (old.patches or [ ]) ++ [
+              ./sdk/zig/0001-kandelo-target.patch
+              ./sdk/zig/0002-delegate-executable-link.patch
+              ./sdk/zig/0003-stdlib-musl.patch
+            ];
+          });
         devShellPackages = [
+            kandeloZig
             rustToolchain
             # The wrapper supplies host `cc`, `c++`, `ar`, and linker tools
             # with the pinned Darwin/Linux SDK flags. llvmTree below carries
@@ -121,6 +169,8 @@
             # memory64 on, matching the host Macs the team develops
             # on (system-installed Node 24/25).
             nodePkgs.nodejs_24
+            # Native Go used to build the source-verified Kandelo toolchain.
+            pkgs.go_1_26
             # Bun: a JavaScriptCore-based runtime. We ship it so the host's
             # teardown reclamation path can be exercised on JSC (the same engine
             # as Safari) in addition to V8 (Node): `npm run test:teardown:engines`
@@ -185,9 +235,10 @@
             # libwayland), so it is darwin+linux clean — unlike the full
             # `wayland` library, whose meta.badPlatforms includes darwin
             # and which we therefore do NOT add here (it is Linux-only and
-            # would break `nix develop` on the team's Macs). Pinned to
-            # 1.24.0 via nixpkgs-25.11; PR3's libwayland must pin the same
-            # wayland version so its runtime matches the generated glue.
+            # would break `nix develop` on the team's Macs). Its version
+            # comes from the locked nixpkgs; the libwayland recipe
+            # (`packages/registry/libwayland`) must pin the same wayland
+            # version so its runtime matches the generated glue.
             # Consumers declare it as a `[[host_tools]]` prerequisite.
             pkgs.wayland-scanner
             # hwdata — build-machine data (pnp.ids) that libdisplay-info
@@ -197,6 +248,11 @@
             # qt_add_shaders(... OPTIMIZED), which Quickshell's widgets
             # module uses.
             pkgs.spirv-tools
+            # glslangValidator — the differential oracle for kandelo-glsl's
+            # GLSL ES 1.00 compile status (crates/kandelo-glsl/tests/
+            # glslang_oracle.rs, slice 4a plan decision E4). A test tool
+            # only; nothing links glslang.
+            pkgs.glslang
             # Qt 6 host tools — the code generators a Qt cross-build runs on
             # the build machine: moc, rcc, uic, qmltyperegistrar and
             # qmlcachegen. They emit plain C++ that consumers compile to
@@ -204,8 +260,9 @@
             #
             # Qt cross-builds require a host Qt of the *same* version as the
             # target: CMake reads it through QT_HOST_PATH and refuses a
-            # mismatch. So nixpkgs' 6.10.2 fixes the version the qtbase and
-            # qtdeclarative recipes pin. Bumping nixpkgs moves both.
+            # mismatch. So the locked nixpkgs' Qt fixes the version the
+            # qtbase and qtdeclarative recipes pin. Bumping nixpkgs moves
+            # both.
             #
             # Taken from nixpkgs rather than built from the qtbase recipe's
             # own source: a host build would compile Qt twice per cold cache,
@@ -355,7 +412,7 @@
             # tarball ships no pre-generated configure, so
             # build-libepoxy.sh runs autoreconf and aclocal needs the
             # macro definitions. Host-side m4 only, no X libraries.
-            pkgs.xorg.utilmacros
+            pkgs.util-macros
             # Host glib dev tools — glib-compile-resources and
             # glib-compile-schemas are compiled C programs (not
             # scripts), so the wasm32 glib port cannot provide them.
@@ -376,7 +433,7 @@
             # cross-build under packages/registry/sqlite/ — that's the
             # target binary, this is the host CLI used by tests.
             pkgs.sqlite
-        ] ++ pkgs.lib.optionals pkgs.stdenv.isDarwin [
+        ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [
             # Mozilla's host configure invokes xcrun directly on Darwin to
             # discover the macOS SDK. Use nixpkgs' implementation so exact
             # package-build PATHs do not fall back to /usr/bin or ambient
@@ -386,7 +443,7 @@
 
         # A macOS SDK for the ONE build that needs a newer one than the dev
         # shell's default. SpiderMonkey's configure refuses any macOS SDK
-        # older than 15.5 (`mac_sdk_min_version()` in
+        # older than its `mac_sdk_min_version()` (26.5 for ESR 153, in
         # build/moz.configure/toolchain.configure), and this nixpkgs pins the
         # default Darwin SDK at 14.4 -- so before this existed, the recipe
         # reached outside Nix for /Applications/Xcode.app instead, which is
@@ -395,14 +452,104 @@
         # devShellPackages on purpose: putting it in the package set would
         # move SDKROOT for every host-side compile in the shell (perl's
         # miniperl, MariaDB's host tools, every configure probe) from 14.4 to
-        # 15.5, and nothing but SpiderMonkey needs that.
+        # 26.5, and nothing but SpiderMonkey needs that.
         #
-        # 15.5 and not the newest available: the failure this replaced was a
+        # 26.5 and not the newest available: the failure this replaced was a
         # too-NEW SDK (see packages/registry/spidermonkey/build-spidermonkey.sh),
         # so the oldest version Mozilla accepts is the safest point to sit.
-        macosSdk = pkgs.lib.optionalString pkgs.stdenv.isDarwin
-          "${pkgs.apple-sdk_15}";
+        # Raise it only when a SpiderMonkey upgrade raises the minimum.
+        macosSdk = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isDarwin
+          "${pkgs.apple-sdk_26}";
       in {
+        packages.zig = kandeloZig;
+        # LDC links LLVM's C++ API, and LDC 1.43 supports LLVM 18 through 22,
+        # not the SDK's LLVM 23. LLVM 22 is the version LDC's own release
+        # packages use. Its libraries and TableGen are optional inputs to the
+        # D compiler bootstrap, alongside the main SDK.
+        packages.d-llvm = pkgs.symlinkJoin {
+          name = "kandelo-d-llvm-${pkgs.llvmPackages_22.llvm.version}";
+          paths = [ pkgs.llvmPackages_22.llvm pkgs.llvmPackages_22.llvm.dev ];
+        };
+        # The Swift compiler that bootstraps the Kandelo-patched host Swift
+        # compiler in packages/registry/swift-browser-bundle. Swift's
+        # compiler is partly written in Swift, so building it needs an
+        # existing Swift compiler (Swift's HOSTTOOLS bootstrapping). It is a
+        # separate output, not a dev-shell package: its closure is several
+        # GiB and its bin/ carries its own clang. The recipe realizes it
+        # through the dev shell's KANDELO_NIX_BIN.
+        packages.swift-bootstrap = assert swiftPkgs.swift.version == "6.4.2";
+          swiftPkgs.swift;
+        # The native world of the Kandelo CI base image (images/ci-base/):
+        # the Node that runs the guest daemon, and the native SDK that SDK
+        # tool delegation runs, which must be the guest SDK's exact LLVM
+        # (llvmTree, with Kandelo's lld) and Binaryen. The image keeps this
+        # closure in /nix/store, outside every PATH directory. Linux only.
+        packages.ci-base-native = pkgs.symlinkJoin {
+          name = "kandelo-ci-base-native";
+          paths = [ nodePkgs.nodejs_24 llvmTree pkgs.binaryen ];
+        };
+        # Builds the image's own native programs: kandelo-cc and its
+        # compiler plugin against llvmTree, the guest shim as a static musl
+        # executable, and the host bundle with the same Node.
+        devShells.ci-base-build =
+          let
+            muslTarget = "${pkgs.stdenv.hostPlatform.parsed.cpu.name}-unknown-linux-musl";
+            packages = [
+              (rustToolchain.override { targets = [ muslTarget ]; })
+              llvmPkg.clang
+              nodePkgs.nodejs_24
+            ];
+          in
+          pkgs.mkShell {
+            inherit packages;
+            shellHook = ''
+              export KANDELO_DEV_SHELL_TOOL_PATH="${pkgs.lib.makeBinPath packages}"
+              export PATH="$KANDELO_DEV_SHELL_TOOL_PATH:$PATH"
+              export KANDELO_MUSL_TARGET=${muslTarget}
+              export LLVM_BIN=${llvmTree}/bin
+              # As in the default shell: the plugin is built against the
+              # LLVM/Clang that loads it.
+              export KANDELO_LLVM_DEV=${llvmPkg.llvm.dev}
+              export KANDELO_LLVM_LIB=${llvmPkg.llvm.lib}
+              export KANDELO_CLANG_DEV=${llvmPkg.clang-unwrapped.dev}
+              export KANDELO_CLANG_LIB=${llvmPkg.clang-unwrapped.lib}
+              export SSL_CERT_FILE="${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+            '';
+          };
+        devShells.changelog = mkChangelogShell pkgs.mkShellNoCC changelogTools;
+        devShells.changelog-render = mkChangelogShell pkgs.mkShell changelogRenderTools;
+        devShells.changelog-github = mkChangelogShell pkgs.mkShellNoCC (changelogTools ++ [ pkgs.gh ]);
+
+        # The targeted PR checks for SDK tool delegation's sandbox
+        # (scripts/ci-pr-check.sh sdk-sandbox-linux|sdk-sandbox-macos). They
+        # compile with the SDK driver and its KandeloCallTypes plugin under
+        # Landlock or sandbox-exec, so they need the default shell's Rust,
+        # host compiler and LLVM, and nothing else. The LLVM tree takes
+        # nixpkgs' lld in place of kandeloLld, which has no binary cache and
+        # would build from source on every run; these checks do not link.
+        devShells.sdk-sandbox =
+          let
+            packages = [ rustToolchain llvmPkg.clang ];
+            llvm = pkgs.symlinkJoin {
+              name = "llvm-${llvmVersion}-sdk-sandbox";
+              paths = [ llvmPkg.clang-unwrapped llvmPkg.llvm llvmPkg.lld ];
+            };
+          in
+          pkgs.mkShell {
+            inherit packages;
+            shellHook = ''
+              export KANDELO_DEV_SHELL_TOOL_PATH="${pkgs.lib.makeBinPath packages}"
+              export PATH="$KANDELO_DEV_SHELL_TOOL_PATH:$PATH"
+              export LLVM_BIN=${llvm}/bin
+              # As in the default shell: the plugin is built against the
+              # LLVM/Clang that loads it.
+              export KANDELO_LLVM_DEV=${llvmPkg.llvm.dev}
+              export KANDELO_LLVM_LIB=${llvmPkg.llvm.lib}
+              export KANDELO_CLANG_DEV=${llvmPkg.clang-unwrapped.dev}
+              export KANDELO_CLANG_LIB=${llvmPkg.clang-unwrapped.lib}
+            '';
+          };
+
         devShells.default = pkgs.mkShell {
           packages = devShellPackages;
 
@@ -414,6 +561,30 @@
             # binary ahead of the flake-pinned version.
             export KANDELO_DEV_SHELL_TOOL_PATH="${pkgs.lib.makeBinPath devShellPackages}"
             export PATH="$KANDELO_DEV_SHELL_TOOL_PATH:$PATH"
+            ${pkgs.lib.optionalString (system == "aarch64-linux") ''
+              # mkShell repeats store include and prefix-map flags across
+              # dependency roles. The compiler wrapper combines those roles
+              # into one environment value, which can exceed Linux's per-value
+              # exec limit on 4 KiB page hosts. Keep the first occurrence of
+              # each repeated Nix store flag without changing search order.
+              compact_nix_compile_flags() {
+                ${pkgs.gawk}/bin/awk '{
+                  for (i = 1; i <= NF; i++) {
+                    flag = $i
+                    if (flag == "-isystem" && $(i + 1) ~ /^\/nix\/store\//) {
+                      flag = flag " " $(++i)
+                    } else if (flag !~ /^-fmacro-prefix-map=\/nix\/store\//) {
+                      printf "%s ", flag
+                      continue
+                    }
+                    if (!seen[flag]++) printf "%s ", flag
+                  }
+                }' <<< "$1"
+              }
+              export NIX_CFLAGS_COMPILE="$(compact_nix_compile_flags "$NIX_CFLAGS_COMPILE")"
+              export NIX_CFLAGS_COMPILE_FOR_BUILD="$(compact_nix_compile_flags "$NIX_CFLAGS_COMPILE_FOR_BUILD")"
+              unset -f compact_nix_compile_flags
+            ''}
             export LLVM_BIN=${llvmTree}/bin
             export LLVM_PREFIX=${llvmTree}
             export LLVM_VERSION=${llvmVersion}
@@ -439,7 +610,7 @@
             export KANDELO_CLANG_LIB=${llvmPkg.clang-unwrapped.lib}
             export WASM_POSIX_LLVM_LIBCXX_SOURCE=${llvmPkg.libcxx.src}
             export WASM_POSIX_LLVM_LIBUNWIND_SOURCE=${llvmPkg.libunwind.src}
-            ${pkgs.lib.optionalString pkgs.stdenv.isDarwin ''
+            ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
             # The newer-than-default macOS SDK described at `macosSdk` above.
             # Only the SpiderMonkey recipe reads these; the shell's own
             # SDKROOT/DEVELOPER_DIR stay on the nixpkgs default so no other

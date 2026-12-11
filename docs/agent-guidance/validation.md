@@ -69,9 +69,9 @@ skips a local fixture, rerun it under the normal policy; the skip is not
 evidence for the fixture's runtime behavior.
 
 Also check the canonical image when switching back to the ordinary Node
-runner. `resolveRootfsArtifact()` tries the `programs/rootfs.vfs.zst`
-package request first and falls back to `rootfs.vfs.zst`, so an older
-`host/wasm/rootfs.vfs.zst` is used only when no package rootfs resolves.
+runner. `resolveRootfsArtifact()` tries the `programs/rootfs.kandelo-disk`
+package request first and falls back to `rootfs.kandelo-disk`, so an older
+`host/wasm/rootfs.kandelo-disk` is used only when no package rootfs resolves.
 Refresh it with `scripts/dev-shell.sh bash scripts/build-rootfs.sh` before
 the broad host run. Outside SourceOnly, that package request runs the
 program-index freshness check on every call, which takes seconds in a
@@ -79,8 +79,15 @@ source checkout. For a lazy artifact size mismatch, check the selected image and
 executable identities and repair stale inputs. Do not relax size checks
 or substitute unrelated executable bytes.
 
-Conformance wrappers must reject an empty selected test inventory. A missing
-upstream checkout is provisioning work, never a successful zero-test run.
+Conformance wrappers check their selected inventories, source checkouts,
+sysroot and runtime artifacts before compiling or launching cases. A failed
+preflight exits with a SETUP ERROR and no case totals. Node runtime suites
+also validate the rootfs's deferred files. The browser wrappers validate the
+image and tools their test page loads. Sortix's compile-only include suite
+requires the source checkout and toolchain. A prerequisite lost during a run
+is recorded as SETUP for affected cases. Run
+`bash scripts/test-conformance-preflight.sh` to exercise these checks without
+building products.
 Browser exec fixtures must use Bash for `/bin/sh`, matching the normal Node
 rootfs. Required-tool HTTP or body failures must stop fixture readiness;
 missing tools are not a partially working conformance environment.
@@ -201,7 +208,10 @@ CI-shaped Vitest run collects has exactly one row. Each failure names the file
 and says whether to delete, move, or add a row. Every `ci-run-test-suite.sh
 vitest` group runs this check before any test, and
 `tests/package-system/vitest-evidence-classes.test.ts` runs it inside a plain
-`npx vitest run`.
+`npx vitest run`. Pull requests run it too: the targeted `test-classes` check
+is selected whenever a test file, the registry, the check or
+`host/vitest.config.ts` changes, because the Vitest suites themselves are not
+part of per-PR CI.
 
 The optional group reproduces CI's deterministic suite partitions. Vitest
 accepts `1/2`, `2/2`, or `resource-isolated`; libc accepts
@@ -211,8 +221,10 @@ test inventory and `--all` for Sortix. Vitest's complete run excludes each
 file declared in `scripts/ci-vitest-resource-isolated-cases.tsv` from its main
 worker and then runs every declared case in a fresh worker process. Each row
 names a regex-safe identifier that occurs in exactly one test. Before excluding
-a file, the runner requires those identifiers to map one-to-one onto its full
-machine-readable `vitest list --json` inventory.
+a file, the runner checks its required prepared artifacts and requires the
+identifiers to map one-to-one onto its full machine-readable
+`vitest list --json` inventory. The inventory config leaves fixture compilation
+to the run itself.
 
 For direct Cargo commands, compute `<host-target>` with:
 
@@ -222,6 +234,24 @@ rustc -vV | awk '/^host/ {print $2}'
 
 `scripts/ci-run-test-suite.sh` does not currently expose an `abi` suite; run
 `bash scripts/check-abi-version.sh` separately for ABI-adjacent changes.
+
+## Wasmtime smoke
+
+Run `./run.sh build kernel` and ensure the wasm32 SDK sysroot with
+`scripts/dev-shell.sh bash scripts/build-musl.sh --ensure`. In the dev shell,
+run the smoke check with the kernel from that build:
+
+```bash
+bash scripts/test-wasmtime-smoke.sh "$(bash scripts/resolve-binary.sh kernel.wasm)"
+```
+
+The runner loads the production wasm32 kernel and a minimal VFS image with
+Wasmtime. The SDK-built test program opens and reads the image, sleeps through
+the kernel's parked-wait protocol, and exits through the guest syscall channel.
+The native adapter validates the ABI's read and write access directions and
+the requested range in the guest's shared linear memory.
+Missing imports trap when used. This is third-engine evidence for the tested
+path. Keep it in candidate validation alongside Node and browser tests.
 
 ## Browser memory regression gate
 
@@ -236,7 +266,7 @@ builds the host, and runs:
 - The host memory-authority audit, memory budgets, bounded device buffers,
   futex retirement, exit-trap, generation, and teardown regressions;
   blocked-worker/pthread lifecycle checks on Node/V8 and Bun/JavaScriptCore.
-- Four Doom → Quake → Freeciv → LÖVE → cage → sway → tmux + DOS → WordPress
+- Four Doom → Quake → Freeciv → LÖVE → Cage → Sway → Sway/SFWBar → tmux + DOS → WordPress
   cycles in each of
   Chromium, Firefox, and WebKit, in one page per engine with the constrained
   memory profile. Games must render and reach running audio through trusted
@@ -357,9 +387,10 @@ WebKit runner, a new nonpersistent context can reject even
 `navigator.storage.getDirectory()` with an `UnknownError`; a subsequent
 cleanup request can then stall. Diagnose the fixture's storage access before
 attributing that failure to filesystem recovery or masking it with retries.
-Firefox retains a separate home directory: macOS privacy
-protection can reject traversal of its standard user directories, even in
-an isolated home. Do not bypass those protections with a blanket sweeper.
+Firefox and Chromium launch with the user's real home directory.
+Playwright 1.65 and later bundle Firefox 159, which no longer needs a
+substitute home to start on macOS 27 without Full Disk Access
+([microsoft/playwright#42768](https://github.com/microsoft/playwright/issues/42768)).
 
 WebKit also creates `FileSystemWritableStream*` staging copies in the macOS
 temporary directory's
@@ -391,9 +422,18 @@ Run-owned homes and browser temporary profiles now live below
 changes only its own `TMPDIR`. Retained local roots can be explicitly
 released with `scripts/agent-job release <run-uuid>` after the runner exits;
 removing the worktree removes these roots even if teardown was skipped.
-Conductor preserves `.context/` on archive, so browser storage belongs in
-`.scratch/`. Existing registered roots under `.context/` remain releasable.
+A workspace manager may preserve `.context/` on archive, so browser storage
+belongs in `.scratch/`. Existing registered roots under `.context/` remain releasable.
 This does not redirect Darwin-managed staging files described above.
+
+`rm -rf .scratch` must always work. macOS adds a `group:everyone deny delete`
+access control entry to each standard directory it creates in a home, such as
+`Documents`, `Downloads` and `Library`, and `rm -rf` then reports
+`Permission denied` on directories you own. A run-owned home creates those
+directories itself, because macOS leaves an existing directory unchanged. Do
+the same for any new home placed under `.scratch/`. A root from an older run
+can still hold the entry; clear it first:
+`chmod -R -N .scratch && rm -rf .scratch`.
 
 `npm run test:unit` includes the cleanup safety tests. On macOS, run
 `npx playwright test test/playwright-storage.spec.ts --project=webkit` to
@@ -442,22 +482,23 @@ and the rest ran outside the dev shell from the repo root. If a vitest job
 log's ` RUN  v… <path>` line names the repo root instead of `.../host`, the
 run used the wrong config and toolchain, and its results are invalid.
 
-- **Waiting:** choose by session type. An interactive main session runs
-  `scripts/agent-job wait <id> --timeout 0` once with the Bash tool's
-  `run_in_background` and acts on its single completion notification.
-  Never write Monitor, `until`, or `sleep` loops over status files or
-  `agent-job list`; expiring waiters create re-arm turns. A headless
-  main session repeats foreground `agent-job wait <id>` (540 s default).
-  A subagent waiting on targeted work uses foreground
-  `agent-job wait <id> --timeout 240`, one wait per Bash call, until it
-  returns the job's status. Keep the explicit timeout on retries, including
-  waits by peer id. Repeat only when the wait-window notice says
-  `agent-job: still running`. Exit 124 alone is ambiguous: a finished
-  command can itself exit 124 (for example, when killed by `timeout`).
-  `FAILED (exit 124)` is a completed failure, not a retry. It must not end
-  its turn while waiting: it stops there, and the result is lost. If an
-  agent client yields a running terminal session, resume that session to
-  collect the result.
+- **Interactive main sessions** start one `scripts/agent-job wait <id> --timeout 0`
+  with Bash's `run_in_background: true` and `timeout: 7200000`. The
+  7,000 s window leaves 200 s of margin below the 7,200,000 ms Bash
+  background cap. Set `KANDELO_AGENT_WAIT_WINDOW_SECONDS` to an integer
+  from 1 to 7000 to shorten the window. On a still-running notification,
+  execute the printed `re-arm:` command exactly once with the printed
+  Bash settings, then wait for the next notification. Use notifications
+  alone, without manual polls or foreground wait loops.
+- **Headless main sessions** repeat foreground `agent-job wait <id>`
+  (540 s default). A subagent waiting on targeted work uses foreground
+  `agent-job wait <id> --timeout 240`, one wait per Bash call, until the
+  job finishes. Keep the explicit timeout on retries, including waits by
+  peer id. Repeat only on the `agent-job: still running` wait-window
+  notice. Keep the turn open while waiting. If an agent client yields a
+  running terminal session, resume that session to collect the result.
+  Use `agent-job wait` in place of Monitor, `until`, or `sleep` loops
+  over status files or `agent-job list`.
 - **Subagents** must not wait on whole-tree builds or full suites. A
   subagent's prompt cache was observed to expire after about 5 minutes,
   so long blocking calls can rewrite its whole context. Return other known
@@ -486,6 +527,8 @@ run used the wrong config and toolchain, and its results are invalid.
   `KANDELO_PLAYWRIGHT_PORT` only when needed; an occupied explicit port
   fails loudly. Vite retains `--strictPort`, so losing the free-port probe's
   bind race also fails rather than moving silently to a different origin.
+  The browser test server disables Vite's dev socket and dependency
+  rediscovery so test pages keep their document state across host activity.
   Each run owns `test-results/<run-id>/artifacts` and default HTML, blob,
   JSON and JUnit reports beside it. CI uploads the enclosing `test-results`
   directory. Explicit `--output`, reporter options or reporter environment
@@ -505,7 +548,12 @@ run used the wrong config and toolchain, and its results are invalid.
 - **Evidence lifecycle:** keep evidence until it has been reviewed, then use
   `scripts/agent-job release <job-id|playwright-run-uuid>`. Bulk job output
   lives in `.scratch/agent-jobs/<job-id>`; Playwright scratch and reports also
-  stay in the worktree. `cleanup` closes the current tree to new runs and
+  stay in the worktree. For a routine job whose entire success log and scratch
+  are disposable, `start --discard-on-success` opts into automatic retirement
+  on a later start or `tidy`, after all writers exit. Failed and unmarked runs
+  remain; do not opt in for required qualification logs or source experiments.
+  Exit status and bounded summaries remain after retirement.
+  `cleanup` closes the current tree to new runs and
   refuses active writers. Use `reopen` if work will continue after cleanup.
   `gc --dry-run` previews reconciliation of removed worktrees and recovery
   of interrupted releases. UUID ownership prevents a reused worktree path
@@ -553,7 +601,7 @@ run used the wrong config and toolchain, and its results are invalid.
     stderr and exits 2; then wait on one by id. A job that itself exits
     2 also makes `wait` exit 2, so read the output.
   - **Pin retries to the resolved job id.** If a selector wait times out,
-    use the id printed in `waiting on <id>` or the `resume with:` command.
+    use the id printed in `waiting on <id>` or run the `re-arm:` command.
     Never repeat `--peer`: the original can finish before the next call,
     so the selector can match a replacement job or miss the original's
     recorded result. Wait by id to retain that job's outcome.
@@ -563,10 +611,12 @@ run used the wrong config and toolchain, and its results are invalid.
   any program package whose artifact closure would fail to resolve with
   "Package artifact closure is incomplete". It takes about 3 s once warm, and
   saves the minutes a suite would spend reaching the same error.
-- **Results:** `agent-job result <id>` gives the final exit status, log
-  tail and `[suite-health]` lines. A LOST result means the run failed to
-  record completion; it is not a pass. Search the saved log around
-  relevant errors rather than reading it whole.
+- **Results:** both `agent-job wait <id>` and `agent-job result <id>`
+  report a completed job's exit status, log tail and `[suite-health]`
+  lines. CLI exit 124 is reserved for a still-running job. When the job
+  itself exits 124, both commands print `FAILED (exit 124)` and return
+  CLI exit 1. A LOST result means the run failed to record completion.
+  Search the saved log around relevant errors to diagnose a failure.
 - **Every Vitest run** ends with a `[suite-health]` line. When many files
   fail to load, it groups them by the missing thing, so one line replaces
   scrolling hundreds of failure blocks. `WARN` means part of the suite did
@@ -636,7 +686,7 @@ part of the task. Build what is missing:
    outputs and refreshing the graphics archives, then builds the
    kernel, every supported package, and the rootfs, producing
    `local-binaries/source-only-v1/kernel.wasm` (the binary resolver prefers
-   the published tree over `binaries/`) and `host/wasm/rootfs.vfs.zst`.
+   the published tree over `binaries/`) and `host/wasm/rootfs.kandelo-disk`.
    The default rootfs records lazy-file sizes from that same published
    tree, including the programs' ABI-contract stamps:
    ```bash
@@ -664,7 +714,7 @@ part of the task. Build what is missing:
    images. `setup --all` source-builds the supported graph declared in
    `packages/sets/local-supported.toml` into `local-binaries/source-only-v1/`.
    It does not build excluded packages or dormant standalone images such as
-   `mariadb-vfs` and `perl-vfs`. If a selected test loads one, resolve that
+   `perl-vfs`. If a selected test loads one, resolve that
    recipe through the normal package resolver for its declared architecture.
    There is no separate fetch step. (`scripts/fetch-binaries.sh` was deleted when binary resolution became
    local-first; do not look for it. A single package can be resolved on demand
@@ -767,7 +817,7 @@ OLD kernel code. The supported paths:
   the images built inside a Kandelo machine such as `nethack`, `lamp` and
   `wordpress`; it lists each "dropping ... from the published projection").
   Node Vitest and the conformance runners, which need only the kernel,
-  programs, test fixtures and `host/wasm/rootfs.vfs.zst`, run immediately;
+  programs, test fixtures and `host/wasm/rootfs.kandelo-disk`, run immediately;
   browser specs and demos need `./run.sh prepare-browser` (or setup) first.
   Pass `KANDELO_CACHE_GC_AUTO=0` if the shared cache must not be collected
   during the build. If its musl freshness check rebuilds a sysroot, rerun

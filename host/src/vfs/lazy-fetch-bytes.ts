@@ -153,12 +153,13 @@ function timeoutError(message: string): Error {
 async function readBoundedResponse(
   response: Response,
   maxBytes: number | undefined,
-  sink: { reset(): void; write(bytes: Uint8Array): void },
+  sink: { reset(): void | Promise<void>; write(bytes: Uint8Array): void | Promise<void> },
   onProgress: DeferredByteProgress | undefined,
   transfer: LazyTransfer,
 ): Promise<number> {
   const { signal } = transfer;
-  sink.reset();
+  await sink.reset();
+  if (signal.aborted) throw signal.reason;
   const header = response.headers.get("content-length");
   const advertised = header !== null && /^\d+$/.test(header.trim()) ? Number(header) : undefined;
   if (maxBytes !== undefined && advertised !== undefined && advertised > maxBytes) {
@@ -187,7 +188,9 @@ async function readBoundedResponse(
       if (!Number.isSafeInteger(length) || (maxBytes !== undefined && length > maxBytes)) {
         throw new Error(`Lazy response exceeds native byte bound ${maxBytes}`);
       }
-      sink.write(value);
+      // A sink may yield while it hands bytes over; see `buildRootfsResolution`.
+      await sink.write(value);
+      if (signal.aborted) throw signal.reason;
       transfer.progressed();
       progress(onProgress, length, total);
     }
@@ -301,7 +304,7 @@ export async function streamLazyResourceBytes(
   fetcher: LazyFetch,
   url: string,
   maxBytes: number,
-  sink: { reset(): void; write(bytes: Uint8Array): void },
+  sink: { reset(): void | Promise<void>; write(bytes: Uint8Array): void | Promise<void> },
   onProgress?: DeferredByteProgress,
   options?: LazyTransferOptions,
 ): Promise<number> {

@@ -420,7 +420,7 @@ describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () =
     // assert the success line is absent — the precise errno depends on
     // the host's /etc/services (macOS has one, Linux too), so we can't
     // hard-code a value. The point is: with a custom `io`, the call no
-    // longer goes through the rootfs.vfs.zst image we built for these tests
+    // longer goes through the rootfs.kandelo-disk image we built for these tests
     // (size differs from the host's /etc/services).
     if (result.exitCode === 0) {
       const expected = readFileSync(servicesSource);

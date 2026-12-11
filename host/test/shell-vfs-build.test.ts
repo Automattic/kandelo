@@ -26,7 +26,7 @@ import {
   SHELL_DERIVED_VFS_PROFILE_MAX_BYTES,
 } from "../../web-libs/kandelo-session/src/vfs-capacity";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { populateShellRuntimeLayout } from "../src/shell-runtime-layout";
+import { populateShellRuntimeLayout } from "../../images/vfs/scripts/shell-runtime-layout";
 
 const MiB = 1024 * 1024;
 const O_RDONLY = 0x0000;
@@ -298,17 +298,16 @@ describe("shell VFS base composition", () => {
       )
       .sort();
 
-    expect(builders).toEqual([
-      "build-lamp-vfs-image.ts",
-      "build-nginx-php-vfs-image.ts",
-      "build-nginx-python-vfs-image.ts",
-      "build-nginx-vfs-image.ts",
-      "build-wp-vfs-image.ts",
-    ]);
-    for (const builder of builders) {
-      const source = readFileSync(join(scriptsDir, builder), "utf8");
-      expect(source, builder).toContain("saveShellDerivedVfsImage(");
-      expect(source, builder).not.toMatch(/\bsaveImage\(/);
+    expect(builders).toEqual([]);
+    const nativeBuilders = {
+      lamp: "build-lamp-vfs-image.sh",
+      "nginx-vfs": "build-nginx-vfs-image.sh",
+      "nginx-php-vfs": "build-nginx-php-vfs-image.sh",
+      "nginx-python-vfs": "build-nginx-python-vfs-image.sh",
+      wordpress: "build-wp-vfs-image.sh",
+    };
+    for (const wrapper of Object.values(nativeBuilders)) {
+      expect(readFileSync(join(scriptsDir, wrapper), "utf8")).toContain("--shell-derived");
     }
 
     const packageRegistry = join(import.meta.dirname, "../../packages/registry");
@@ -327,7 +326,7 @@ describe("shell VFS base composition", () => {
         /^commit\s*=\s*"UNPUBLISHED"$/m,
       );
       for (const input of [
-        "images/vfs/scripts/package-shell-vfs-build.ts",
+        Object.hasOwn(nativeBuilders, name) ? "cargo:xtask" : "images/vfs/scripts/package-shell-vfs-build.ts",
         "web-libs/kandelo-session/src/demo-config.ts",
       ]) {
         expect(build, `${name} cache input`).toContain(`"${input}"`);
@@ -416,7 +415,7 @@ describe("shell VFS base composition", () => {
     writeFile(fs, DEMO_CONFIG_PATH, SOURCE_DEMO_CONFIG);
 
     await expect(
-      saveShellDerivedVfsImage(fs, "/tmp/not-written.vfs.zst"),
+      saveShellDerivedVfsImage(fs, "/tmp/not-written.kandelo-disk"),
     ).rejects.toThrow(
       new RegExp(
         `${largerProfile}-byte VFS capacity.*` +
@@ -430,7 +429,7 @@ describe("shell VFS base composition", () => {
     const fs = productFs(smallerProfile);
 
     expect(() =>
-      saveShellDerivedVfsImage(fs, "/tmp/not-written.vfs.zst", {
+      saveShellDerivedVfsImage(fs, "/tmp/not-written.kandelo-disk", {
         expectedMaxByteLength: smallerProfile,
       })
     ).toThrow(
@@ -445,7 +444,7 @@ describe("shell VFS base composition", () => {
     const fs = productFs(SHELL_DERIVED_VFS_PROFILE_MAX_BYTES);
 
     expect(() =>
-      saveShellDerivedVfsImage(fs, "/tmp/not-written.vfs.zst")
+      saveShellDerivedVfsImage(fs, "/tmp/not-written.kandelo-disk")
     ).toThrow(/omits inherited shell image metadata/);
   });
 
@@ -472,7 +471,7 @@ describe("shell VFS base composition", () => {
     try {
       const image = await saveShellDerivedVfsImage(
         fs,
-        join(dir, "product.vfs.zst"),
+        join(dir, "product.kandelo-disk"),
       );
 
       expect(KandeloImageFs.readImageMetadata(image)).toEqual({
@@ -521,7 +520,7 @@ describe("shell VFS base composition", () => {
     fs.setImageMetadata(metadata);
 
     expect(() =>
-      saveShellDerivedVfsImage(fs, "/tmp/not-written.vfs.zst")
+      saveShellDerivedVfsImage(fs, "/tmp/not-written.kandelo-disk")
     ).toThrow(/omits a supported shell composition binding/);
 
     fs.setImageMetadata({
@@ -529,7 +528,7 @@ describe("shell VFS base composition", () => {
       shellComposition: { schema: 2, kind: "source-rootfs" },
     });
     expect(() =>
-      saveShellDerivedVfsImage(fs, "/tmp/not-written.vfs.zst")
+      saveShellDerivedVfsImage(fs, "/tmp/not-written.kandelo-disk")
     ).toThrow(/invalid source shell composition binding/);
   });
 
@@ -556,7 +555,7 @@ describe("shell VFS base composition", () => {
 
         const image = await saveShellDerivedVfsImage(
           fs,
-          join(dir, "product.vfs.zst"),
+          join(dir, "product.kandelo-disk"),
           normalizeTimestampsMs === undefined
             ? {}
             : { normalizeTimestampsMs },
@@ -611,7 +610,7 @@ describe("shell VFS base composition", () => {
     try {
       const image = await saveShellDerivedVfsImage(
         fs,
-        join(dir, "product.vfs.zst"),
+        join(dir, "product.kandelo-disk"),
         expectedMaxByteLength === undefined ? {} : { expectedMaxByteLength },
       );
 

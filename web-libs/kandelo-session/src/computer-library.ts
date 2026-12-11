@@ -2,6 +2,7 @@ import type { BootDescriptor } from "./kernel-host";
 
 export type ComputerRetention = "saved" | "temporary";
 export const DEFAULT_COMPUTER_RETENTION: ComputerRetention = "temporary";
+export const LOCAL_VFS_IMAGE_REF = "kandelo:local-vfs";
 export const JOURNALED_OPFS_IMAGE_STORAGE_FORMAT = "kandelo-opfs-image-v1";
 export type ComputerStorageFormat = typeof JOURNALED_OPFS_IMAGE_STORAGE_FORMAT;
 
@@ -42,6 +43,8 @@ export interface StoredComputer {
    * different build resets the filesystem instead of booting on stale state.
    */
   partialImageSha256?: string;
+  /** SHA-256 identity of the original reference; retained across restarts. */
+  referenceImageIdentity?: string;
 }
 
 export interface ComputerLibrarySnapshot {
@@ -56,12 +59,17 @@ export interface ComputerLibrary {
   subscribe(listener: () => void): () => void;
   refresh(): Promise<void>;
   create(descriptor: BootDescriptor, retention?: ComputerRetention, title?: string): Promise<void>;
+  importImage(source: File | string): Promise<void>;
   open(id: string, profileId?: string): Promise<void>;
   bootProfiles(id: string): Promise<ComputerBootProfile[]>;
   saveBootProfile(id: string, profileId: string): Promise<void>;
   keep(id: string): Promise<void>;
   rename(id: string, title: string): Promise<void>;
   remove(id: string): Promise<void>;
+}
+
+export function isLocalVfsImage(descriptor: BootDescriptor): boolean {
+  return descriptor.mounts.some(mount => mount.path === "/" && mount.source === "image" && mount.ref === LOCAL_VFS_IMAGE_REF);
 }
 
 export interface ComputerBootProfile {

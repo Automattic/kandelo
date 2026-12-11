@@ -141,6 +141,25 @@ pub fn imports_function(bytes: &[u8], module: &str, field: &str) -> Result<bool>
     Ok(false)
 }
 
+/// Does the module export a function whose name starts with `prefix`?
+pub fn exports_function_with_prefix(bytes: &[u8], prefix: &str) -> Result<bool> {
+    let all = sections(bytes)?;
+    let Some(exports) = all.iter().find(|s| s.id == 7) else {
+        return Ok(false);
+    };
+    let (mut count, mut offset) = read_leb(bytes, exports.body_start)?;
+    while count > 0 {
+        let (name, next) = read_name(bytes, offset)?;
+        let kind = byte_at(bytes, next)?;
+        (_, offset) = read_leb(bytes, next + 1)?;
+        if kind == 0x00 && name.starts_with(prefix) {
+            return Ok(true);
+        }
+        count -= 1;
+    }
+    Ok(false)
+}
+
 /// The module without its custom sections named `name`, or `None` when it
 /// has none.
 pub fn without_custom_section(bytes: &[u8], name: &str) -> Result<Option<Vec<u8>>> {

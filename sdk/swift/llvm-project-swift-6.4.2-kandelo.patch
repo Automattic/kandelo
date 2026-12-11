@@ -1,0 +1,17 @@
+LLVM's Support/Error.h uses errno without including <cerrno>. Textual
+includes reach it through other headers; with libc++'s per-header Clang
+modules, as when Swift imports LLVM headers, the macro is not visible.
+
+Apply to Swift's llvm-project at swift-6.4.2-RELEASE, with
+packages/registry/clang/patches/0004-wasm-path-statvfs.patch.
+
+--- a/llvm/include/llvm/Support/Error.h
++++ b/llvm/include/llvm/Support/Error.h
+@@ -23,6 +23,7 @@
+ #include "llvm/Support/Format.h"
+ #include "llvm/Support/raw_ostream.h"
+ #include <cassert>
++#include <cerrno>
+ #include <cstdint>
+ #include <cstdlib>
+ #include <functional>

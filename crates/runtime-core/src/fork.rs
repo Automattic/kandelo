@@ -854,8 +854,6 @@ fn read_dri_fd_state(r: &mut Reader<'_>) -> Result<crate::ofd::DriFdState, Errno
     if next_handle == 0 || handles.keys().any(|handle| *handle >= next_handle) { return Err(Errno::EINVAL); }
     Ok(crate::ofd::DriFdState {
         gem: crate::ofd::SharedGemNamespace::new(crate::ofd::GemNamespace { handles, next_handle }),
-        gl: None,
-        gl_resources: crate::ofd::SharedGlResources::default(),
         syncobjs: Default::default(),
     })
 }
@@ -1599,7 +1597,7 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
         let flags = r.read_u32()?;
         // The backing object of a file mapping is not serialized; the
         // process table copies it from the live parent
-        // (`MemoryManager::inherit_mapping_files`).
+        // (`MemoryManager::inherit_mapping_backings`).
         mappings.push(MappedRegion::anonymous(addr, len, prot, flags));
     }
     memory.set_mappings(mappings);
@@ -1851,10 +1849,6 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
     // `descriptor_backing::with_epolls`, keyed by the OFD's handle, and
     // `bump_inherited_resource_refcounts` takes the child's reference.
     child.posix_timers.clear();
-    child.alt_stack_sp = 0;
-    child.alt_stack_flags = 2; // SS_DISABLE
-    child.alt_stack_size = 0;
-    child.alt_stack_depth = 0;
     child.fork_pipe_replay = IoBuffer::new();
     child.has_exec = false;
     // Framebuffer ownership is not inherited. The same-machine ProcessTable
@@ -1863,6 +1857,8 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
     child.fb_binding = None;
     child.dri_bindings.clear();
     child.fork_count = 0;
+    // A child's CPU time starts at zero (POSIX fork: tms_* and ru_* reset).
+    child.cpu = crate::cpu_time::ProcessCpu::default();
     Ok(())
 }
 
@@ -2325,15 +2321,12 @@ pub fn deserialize_exec_state(buf: &[u8], pid: u32) -> Result<Process, Errno> {
     // OFD-keyed in `descriptor_backing`, and CLOEXEC-dropped descriptors
     // release their reference through `removed_backings_for_exec`.
     process.posix_timers.clear();
-    process.alt_stack_sp = 0;
-    process.alt_stack_flags = 2; // SS_DISABLE
-    process.alt_stack_size = 0;
-    process.alt_stack_depth = 0;
     process.fork_pipe_replay = IoBuffer::new();
     process.has_exec = false;
     process.fb_binding = None;
     process.dri_bindings.clear();
     process.fork_count = 0;
+    process.cpu = crate::cpu_time::ProcessCpu::default();
     crate::process_table::bump_inherited_dri_bos(&process);
     Ok(process)
 }
