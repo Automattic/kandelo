@@ -98,16 +98,17 @@ Main risks:
   memory64, and non-`i32` root widths fail or stay out of scope rather than
   producing silent partial coverage.
 
-This is a package-build compatibility pass, not a kernel ABI. It does not add
-host imports, exports, syscalls, or VFS behavior, and it should not make Node
-and browser hosts diverge.
+The guest C and C++ driver can also apply this pass to shared links. Side
+modules use the existing process stack global and keep their leading
+`dylink.0` section.
 
 ## Known gaps
 
 These are deliberate limits of the first Ruby-focused implementation:
 
 - only the `ruby` profile is accepted;
-- only wasm32 modules with a mutable `i32` `__stack_pointer` are supported;
+- wasm32 executables need a mutable `i32` `__stack_pointer`; side modules can
+  import it from the process when the original link did not need one;
 - only 32-bit `VALUE`-like roots are spilled;
 - `i64`, `f32`, `f64`, `v128`, and reference-typed values are not root slots;
 - memory64 and runtimes that depend on Wasm GC refs are unsupported;

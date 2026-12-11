@@ -3,7 +3,7 @@ name = "ruby-todo-vfs"
 version = "0.1.0"
 kernel_abi = 52
 depends_on = [
-  "ruby@4.0.5",
+  "ruby@4.0.10",
 ]
 
 # Dedicated VFS image for the Ruby + Roda + SQLite todo browser demo.

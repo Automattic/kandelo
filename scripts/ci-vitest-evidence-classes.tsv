@@ -520,11 +520,13 @@ host/test/rust-backtrace.test.ts	prepared-product
 host/test/rust-c-interop.test.ts	prepared-product
 host/test/rust-compatibility-in-guest.test.ts	prepared-product
 host/test/rust-coverage-in-guest.test.ts	prepared-product
+host/test/rust-crate-ports-in-guest.test.ts	prepared-product
 host/test/rust-debugger.test.ts	prepared-product
 host/test/rust-devtools-in-guest.test.ts	prepared-product
 host/test/rust-first-host-boundary.test.ts	source-only
 host/test/rust-man-pages.test.ts	prepared-product
 host/test/rust-native-dependencies-in-guest.test.ts	prepared-product
+host/test/rust-sdk-crates.test.ts	prepared-product
 host/test/rust-sdk-upgrade.test.ts	prepared-product
 host/test/rust-std-spawn.test.ts	prepared-product
 host/test/rust-std.test.ts	prepared-product
@@ -637,6 +639,7 @@ host/test/virtual-network-e2e.test.ts	prepared-product
 host/test/virtual-network.test.ts	source-only
 host/test/vite-startup-output.test.ts	source-only
 host/test/vm-interrupt-timer.test.ts	source-only
+host/test/wait-async-delivery-bound.test.ts	source-only
 host/test/wait-lifecycle-guest.test.ts	prepared-product
 host/test/wasi-shim.test.ts	prepared-product
 host/test/wasm-binary-parse.test.ts	prepared-product

@@ -184,8 +184,29 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    // The SDK link step guards a program it does not expect to be
+    // instrumented, such as one that maps side modules, or a side module.
+    // Optimizing after instrumentation would rewrite those checks past
+    // recognition, and the transform would add a second check after each.
+    // Remove them first; the transform adds them back once, last.
+    let unguarded = if fork_instrument::native::participates(input, &cli.entry)? {
+        stack_check::unguard(input)
+            .map_err(|error| anyhow::anyhow!(error))
+            .with_context(|| format!("removing link-time shadow-stack checks from {input_name}"))?
+            .map(|bytes| {
+                fork_instrument::artifact_io::MappedArtifact::snapshot(
+                    std::io::Cursor::new(bytes),
+                    cli.max_output_bytes,
+                )
+            })
+            .transpose()?
+    } else {
+        None
+    };
+    let source = unguarded.as_ref().unwrap_or(&snapshot);
+    let input = source.bytes();
     let preoptimized = cli.pre_optimize.as_deref().map(|level| {
-        transform::preoptimize(&snapshot, level, cli.max_output_bytes)
+        transform::preoptimize(source, level, cli.max_output_bytes)
             .with_context(|| format!("pre-optimizing {input_name}"))
     }).transpose()?;
     let input = preoptimized.as_ref().map_or(input, |artifact| artifact.bytes());

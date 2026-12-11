@@ -7,4 +7,4 @@ inputs = [
 ]
 repo_url    = "https://github.com/brandonpayton/kandelo.git"
 commit      = "309c7f1f4974a4cbae3a74c27a3bc3fc449c00c9"
-revision    = 2
+revision    = 3

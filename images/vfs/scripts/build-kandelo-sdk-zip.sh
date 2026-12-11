@@ -13,8 +13,9 @@
 # The SDK driver is the build machine's driver (crates/kandelo-cc) compiled
 # for Kandelo and wasm-opt is the Binaryen release the build machine uses, so
 # a program compiled inside Kandelo goes through the same compiler, linker and
-# post-link jobs it would on the build machine. The fork instrumenter is not
-# in the archive yet: it does not build for Kandelo (see docs/sdk-guide.md).
+# post-link jobs it would on the build machine. The guest driver prepares
+# plugins and their hosts at link time. The standalone fork tool has its
+# own package (see docs/sdk-guide.md).
 #
 # Usage:
 #   build-kandelo-sdk-zip.sh <clang-dir> <libcxx-dir> <kandelo-cc-dir> \

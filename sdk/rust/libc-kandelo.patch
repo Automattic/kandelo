@@ -1,3 +1,30 @@
+# Purpose: add target_os = "kandelo" to the Rust libc crate at the
+#   version pinned by sdk/rust/libc-upstream (0.2.185, the version the
+#   toolchain's std locks).
+#   - src/unix/mod.rs, src/unix/linux_like/mod.rs, src/new/mod.rs and
+#     src/new/common/** (including the pthread modules): accept
+#     "kandelo" wherever a cfg selects Linux, so Kandelo reuses the
+#     Linux-like musl declarations, as Emscripten does upstream.
+#   - src/unix/linux_like/linux/musl/b64/wasm32/mod.rs: start from the
+#     WALI (wasm32-wali-linux-musl) module and change the types and
+#     layouts where Kandelo's musl differs, for example a 32-bit nlink_t
+#     and blksize_t (libc/musl-overlay/arch/wasm32posix/bits).
+# Reason: upstream libc chooses declarations by target_os and does not
+#   know "kandelo". Registry libc 0.2.185 fails with 179 missing
+#   definitions (pthread_mutex_t, off_t, dirent, fd_set, ...), and
+#   0.2.191 stops in build.rs when RUST_LIBC_UNSTABLE_MUSL_V1_2_3 selects
+#   64-bit time_t on a non-Linux OS.
+# Justification: Kandelo is its own operating system, not Linux, so it
+#   cannot borrow target_os = "linux" (CLAUDE.md, "Kandelo is not
+#   Linux"), and WALI's x86_64-like layouts do not match Kandelo's musl.
+#   The patched crate backs the prebuilt std (scripts/build-rust-sysroot.sh),
+#   replaces registry libc in package builds
+#   (scripts/package-rust-build-env.sh), and replaces it in projects
+#   built with wasm32posix-cargo and the in-guest cargo.
+# Exit: drop when upstream Rust accepts Kandelo as a tier 3 target
+#   (wasm32-unknown-kandelo) and libc releases a Kandelo module. We
+#   intend to propose that target; see the Target Tier Policy at
+#   https://doc.rust-lang.org/rustc/target-tier-policy.html.
 diff -ruN --exclude=.cargo* --exclude=Cargo.toml.orig --exclude=target a/src/new/common/linux_like/mod.rs b/src/new/common/linux_like/mod.rs
 --- a/src/new/common/linux_like/mod.rs	2006-07-23 21:21:28
 +++ b/src/new/common/linux_like/mod.rs	2026-09-07 17:36:57

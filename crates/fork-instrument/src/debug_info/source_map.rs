@@ -300,6 +300,28 @@ impl SourceMap {
         }
         writer.finish()
     }
+    /// Re-encode this map for code another pass moved. `translate` maps each
+    /// offset in the old module to the new one and must never move a later
+    /// offset before an earlier one. Two locations that land on the same
+    /// offset keep the later one.
+    pub fn translate(&self, translate: impl Fn(u64) -> u64, limit: u64) -> Result<MappedArtifact> {
+        let mut segments: Vec<(u64, Option<Location>)> = Vec::with_capacity(self.segments.len());
+        for &(offset, location) in &self.segments {
+            let offset = translate(offset);
+            if let Some(&(last, _)) = segments.last() {
+                ensure!(offset >= last, "translation reordered source-map locations");
+                if offset == last {
+                    segments.pop();
+                }
+            }
+            segments.push((offset, location));
+        }
+        let mut writer = Writer::new(&self.files, limit)?;
+        for (offset, location) in segments {
+            writer.segment(offset, location)?;
+        }
+        writer.finish()
+    }
     pub(super) fn check_offsets(&mut self, code: std::ops::Range<usize>) -> Result<()> {
         for &(offset, location) in &self.segments {
             ensure!(
@@ -443,6 +465,35 @@ mod tests {
                 .to_string()
                 .contains("file budget")
         );
+    }
+
+    #[test]
+    fn translation_moves_ranges_and_keeps_the_later_of_two_collapsed_locations() {
+        let location = Location {
+            file: 0,
+            line: 4,
+            column: 2,
+        };
+        let mut writer = Writer::new(&["source.rs".into()], 4096).unwrap();
+        writer.range(100, 102, location).unwrap();
+        writer.range(102, 104, Location { line: 9, ..location }).unwrap();
+        let map = SourceMap::read(writer.finish().unwrap().bytes(), Default::default()).unwrap();
+        // 20 bytes inserted at 102; the first range then collapses onto 101.
+        let moved = map
+            .translate(|offset| if offset >= 102 { offset + 20 } else { offset }, 4096)
+            .unwrap();
+        let moved = SourceMap::read(moved.bytes(), Default::default()).unwrap();
+        assert_eq!(moved.lookup(100), Some(location));
+        assert_eq!(moved.lookup(121).unwrap().line, 4);
+        assert_eq!(moved.lookup(122).unwrap().line, 9);
+        assert_eq!(moved.lookup(124), None);
+        let collapsed = map.translate(|offset| offset.max(102), 4096).unwrap();
+        let collapsed = SourceMap::read(collapsed.bytes(), Default::default()).unwrap();
+        assert_eq!(collapsed.lookup(102).unwrap().line, 9);
+        let Err(error) = map.translate(|offset| 200 - offset, 4096) else {
+            panic!("a translation that reorders locations must fail");
+        };
+        assert!(error.to_string().contains("reordered"), "{error}");
     }
 
     #[test]

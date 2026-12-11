@@ -311,6 +311,7 @@ archive url=programs/ncurses/terminfo.zip base=/usr fmode_policy=preserve requir
 lazy-archive url=kandelo-lazy:programs/wasm32/rust-docs.zip base=/usr required=share/man/man1/rustc.1 package=rust-docs id=rust-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/rust-profiler-runtime.zip base=/usr required=lib/rustlib/wasm32-unknown-kandelo-std/lib/libprofiler_builtins.rlib package=rust-profiler-runtime-bundle id=rust-profiler-runtime
 lazy-archive url=kandelo-lazy:programs/wasm32/rustc/rust-std.zip base=/usr required=lib/rustlib/wasm32-unknown-kandelo-std/target.json package=rustc id=rust-std
+lazy-archive url=kandelo-lazy:programs/wasm32/kandelo-rustc/rust-crate-ports.zip base=/usr required=share/kandelo/rust-sdk/crates/libc/Cargo.toml package=kandelo-rustc id=rust-crate-ports
 lazy-archive url=kandelo-lazy:programs/wasm32/harper.zip base=/usr required=bin/harper-cli package=harper-browser-bundle id=harper
 lazy-archive url=kandelo-lazy:programs/wasm32/composer.zip base=/usr required=bin/composer package=composer id=composer
 lazy-archive url=kandelo-lazy:programs/wasm32/freeciv-browser-bundle/freeciv.zip base=/usr required=bin/freeciv-play package=freeciv-browser-bundle id=freeciv

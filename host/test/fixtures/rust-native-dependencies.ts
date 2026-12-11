@@ -27,25 +27,28 @@ export async function exerciseRustNativeDependencies(host: GuestHost, env: strin
     }
     return result;
   }
-  const discovery = await run("native-default-discovery", [], 101);
+  // The SDK's Cargo entry point defaults cc's CC, CXX, AR and CXXSTDLIB for
+  // Kandelo's target to its own tools (sdk/guest-rust/src/sdk_cargo.rs).
+  const defaults = await run("native-sdk-defaults", [], expectCompilerStackLimit ? 101 : 0);
   if (expectCompilerStackLimit) {
-    if (!discovery.stderr.includes("could not compile `cc` (lib)") ||
-        !discovery.stderr.includes("rustc --crate-name cc ") ||
-        !discovery.stderr.includes("(exit status: 139)")) {
-      throw new Error(`compiler stack boundary changed: ${discovery.stderr}`);
+    if (!defaults.stderr.includes("could not compile `cc` (lib)") ||
+        !defaults.stderr.includes("rustc --crate-name cc ") ||
+        !defaults.stderr.includes("(exit status: 139)")) {
+      throw new Error(`compiler stack boundary changed: ${defaults.stderr}`);
     }
     // The browser caller additionally requires the actual worker stack-limit
     // diagnostic. This result records a failed capability, not native output.
-    return { discovery, configured: null };
+    return { defaults, configured: null };
   }
-  if (!discovery.stderr.includes('failed to find tool "clang"')) {
-    throw new Error(`default discovery failed for another reason: ${discovery.stderr}`);
+  if (defaults.stdout !== "cc-rs native execution=42/7\n") {
+    throw new Error(`native dependency output did not execute with SDK defaults: ${defaults.stdout}`);
   }
+  // A project's own settings still take effect.
   const configured = await run("native-configured-sdk", [
     "CC=wasm32posix-cc", "CXX=wasm32posix-c++", "AR=wasm32posix-ar", "CXXSTDLIB=c++",
   ], 0);
   if (configured.stdout !== "cc-rs native execution=42/7\n") {
     throw new Error(`native dependency output did not execute: ${configured.stdout}`);
   }
-  return { discovery, configured };
+  return { defaults, configured };
 }

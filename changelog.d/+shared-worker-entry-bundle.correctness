@@ -1,0 +1,1 @@
+**Running Kandelo from a source checkout no longer fills your temporary directory.** When Node.js ran guests from TypeScript source without a built `host/dist`, every host bundled its Worker entry into a new 4 MB temporary directory and never removed it. A day of tests or agent runs could leave hundreds of copies behind. Hosts now share one bundle per distinct source state.
