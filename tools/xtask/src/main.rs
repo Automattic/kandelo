@@ -68,6 +68,10 @@
 //!   deqp-glsl-corpus      Stage dEQP's GLES 2 shader corpus (data/gles2/shaders/
 //!                         *.test from the pinned graphics-cts source) into a
 //!                         directory for crates/kandelo-glsl/tests/deqp_corpus.rs.
+//!   khronos-headers       Check the SDK's Khronos GL/EGL headers against
+//!                         their provenance manifest (`check`), or derive
+//!                         them again from the pinned registries
+//!                         (`verify-upstream`, network).
 //!   set-build-commit      Stamp `[build].commit = <sha>` into one
 //!                         `packages/registry/<name>/package.toml`. Used by the
 //!                         publish flow to record source provenance.
@@ -79,6 +83,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 
+mod khronos_headers;
 mod vfs_image_build;
 mod vfs_image_describe;
 mod vfs_products;
@@ -132,7 +137,7 @@ fn main() -> ExitCode {
         None => {
             eprintln!("usage: xtask <subcommand> [args...]");
             eprintln!(
-                "subcommands: vfs, wasm-indirect-call-report, dump-abi, check-program-env-imports, bundle-program, build-deps, compute-cache-key-sha, workspace-closure-sha, vfs-image, sort-package-matrix, partition-package-matrix, package-dependency-artifacts, archive-extract-member, set-build-commit, local-build, check-determinism, bootstrap, clean, cache-gc, verify-fresh, check-rust-development, audit-fork-optimization, perf-program, test-failures, deqp-glsl-corpus, runtime-workarounds check|list|run, autoconf-probes measure|update|check"
+                "subcommands: vfs, wasm-indirect-call-report, dump-abi, check-program-env-imports, bundle-program, build-deps, compute-cache-key-sha, workspace-closure-sha, vfs-image, sort-package-matrix, partition-package-matrix, package-dependency-artifacts, archive-extract-member, set-build-commit, local-build, check-determinism, bootstrap, clean, cache-gc, verify-fresh, check-rust-development, audit-fork-optimization, perf-program, test-failures, deqp-glsl-corpus, khronos-headers check|verify-upstream, runtime-workarounds check|list|run, autoconf-probes measure|update|check"
             );
             return ExitCode::from(2);
         }
@@ -192,6 +197,7 @@ fn main() -> ExitCode {
         "verify-fresh" => local_build::run_verify_fresh(rest),
         "test-failures" => test_failures::run(rest),
         "deqp-glsl-corpus" => deqp_glsl_corpus::run(rest),
+        "khronos-headers" => khronos_headers::run(rest),
         "autoconf-probes" => autoconf_probes::run(rest),
         other => {
             eprintln!("xtask: unknown subcommand {other:?}");

@@ -142,6 +142,12 @@ def select(paths):
                 if not re.fullmatch(r"[a-zA-Z0-9_-]+", name):
                     raise ValueError(f"Invalid crate name in {manifest}")
                 selected.add(("rust", name))
+        # The Khronos headers are checked against their provenance manifest
+        # by xtask's tests (`khronos_headers`).
+        if path == "libc/musl-overlay/include/khronos-sources.json" or path.startswith(tuple(
+            f"libc/musl-overlay/include/{d}/" for d in ("GLES2", "GLES3", "EGL", "KHR")
+        )):
+            selected.add(("rust", "xtask"))
         if path in {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml"}:
             selected.add(("rust", ""))
         if path.startswith("packages/registry/") or matcher["matches_declared_input"](path, package_inputs):
