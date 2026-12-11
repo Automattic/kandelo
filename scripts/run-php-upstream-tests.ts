@@ -658,12 +658,12 @@ function replaceExpectfPlaceholders(text: string): string {
 }
 
 function pcrePatternToJs(pattern: string): string {
-  // PHP's PCRE \R token has no JavaScript equivalent. Preserve its generic
-  // newline semantics rather than letting JS interpret it as a literal "R".
-  return pattern.replace(
-    /\\R/g,
-    "(?:\\r\\n|[\\n\\r\\v\\f\\x85\\u2028\\u2029])",
-  );
+  // Both expectation formats already enable dotAll through the JS flags.
+  // A leading PCRE (?s) repeats that setting. Translate PCRE's generic
+  // newline escape as well.
+  return pattern
+    .replace(/^\(\?s\)/, "")
+    .replace(/\\R/g, "(?:\\r\\n|[\\n\\r\\v\\f\\x85\\u2028\\u2029])");
 }
 
 function expectfToRegExp(expectf: string): RegExp {
@@ -689,7 +689,7 @@ function expectfToRegExp(expectf: string): RegExp {
 export function compareExpectation(
   test: PhptTest,
   actualRaw: string,
-): { ok: boolean; detail?: string } {
+): { ok: boolean; borked?: boolean; detail?: string } {
   const actual = normalizeOutput(actualRaw);
   if (test.sections.EXPECT !== undefined) {
     const expected = normalizeOutput(test.sections.EXPECT);
@@ -701,28 +701,30 @@ export function compareExpectation(
           : `expected exact output length ${expected.length}, got ${actual.length}`,
     };
   }
-  if (test.sections.EXPECTF !== undefined) {
-    const expected = normalizeOutput(test.sections.EXPECTF);
-    const re = expectfToRegExp(expected);
-    const matched = re.test(actual);
+  const kind = test.sections.EXPECTF === undefined ? "EXPECTREGEX" : "EXPECTF";
+  const section = test.sections[kind];
+  if (section === undefined) {
+    return { ok: false, detail: "no supported EXPECT section" };
+  }
+  const expected = normalizeOutput(section);
+  try {
+    // php-src wraps both regex formats in ^...$ and enables dotAll.
+    const pattern = kind === "EXPECTF"
+      ? expectfToRegExp(expected)
+      : new RegExp(`^${pcrePatternToJs(expected)}$`, "s");
+    const matched = pattern.test(actual);
     return {
       ok: matched,
-      detail: matched ? undefined : "EXPECTF pattern did not match",
+      detail: matched ? undefined : `${kind} pattern did not match`,
     };
-  }
-  if (test.sections.EXPECTREGEX !== undefined) {
-    const expected = normalizeOutput(test.sections.EXPECTREGEX);
-    // php-src's run-tests.php wraps EXPECTREGEX in ^...$ before matching.
-    // Leaving it unanchored would let otherwise unexpected prefix/suffix
-    // output turn a failing PHPT into a false pass.
-    const re = new RegExp(`^${pcrePatternToJs(expected)}$`, "s");
-    const matched = re.test(actual);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
     return {
-      ok: matched,
-      detail: matched ? undefined : "EXPECTREGEX pattern did not match",
+      ok: false,
+      borked: true,
+      detail: `cannot compile ${kind} pattern: ${error.message}`,
     };
   }
-  return { ok: false, detail: "no supported EXPECT section" };
 }
 
 function failureSnippet(actualOutput: string): string {
@@ -1974,6 +1976,7 @@ async function runPhptAttempt(
   const main = await runMain();
 
   let ok = false;
+  let mainBorked = false;
   let detail = main.error;
   let actualOutput = main.output ?? `${main.stdout}${main.stderr}`;
   if (main.error) {
@@ -1991,6 +1994,7 @@ async function runPhptAttempt(
     // PHPTs often intentionally trigger fatal errors; upstream run-tests.php
     // treats matching output as the authority rather than requiring exit 0.
     ok = compared.ok;
+    mainBorked = compared.borked === true;
     detail = compared.detail;
     if (!ok && detail) {
       const snippet = failureSnippet(actualOutput);
@@ -2037,6 +2041,7 @@ async function runPhptAttempt(
   if (
     !retried &&
     !main.error &&
+    !mainBorked &&
     !cleanFailure &&
     !mainMatched &&
     (skipFlakyReason !== undefined || phptMayRetry(test, actualOutput))
@@ -2065,7 +2070,7 @@ async function runPhptAttempt(
           ? `SKIPIF xleak: ${skipXleakReason || "no reason given"}`
           : undefined;
   let status: TestStatus;
-  if (cleanBorked) status = "bork";
+  if (mainBorked || cleanBorked) status = "bork";
   else if (cleanFailure) status = cleanTimedOut ? "time" : "fail";
   else if (main.error === "TIMEOUT") status = "time";
   else if (main.error) status = "fail";
