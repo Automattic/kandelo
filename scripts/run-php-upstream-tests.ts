@@ -948,6 +948,7 @@ class NodePhpRunner implements PhpRunner {
     private ownsSourceRoot = false,
     private hostResetInterval = 50,
     private enableTcpNetwork = true,
+    private networkSession = false,
     private runUid?: number,
     private runGid?: number,
   ) {
@@ -1035,6 +1036,7 @@ class NodePhpRunner implements PhpRunner {
       maxWorkers: 4,
       rootfsImage: "default",
       enableTcpNetwork: this.enableTcpNetwork,
+      remoteNetwork: this.networkSession ? { role: "host" } : undefined,
       extraMounts: [
         {
           mountPoint: "/var/lib/kandelo-tests/php",
@@ -1338,7 +1340,7 @@ function makeSourceTreeWritableByGuest(sourceRoot: string): void {
 
 const PHP_TEST_VFS_ROUTE = "php-test.kandelo-disk";
 
-async function startViteServer(): Promise<ChildProcess> {
+async function startViteServer(networkSession: boolean): Promise<ChildProcess> {
   return new Promise((resolvePromise, reject) => {
     const viteBin = join(BROWSER_DIR, "node_modules", ".bin", "vite");
     const useLocalVite = existsSync(viteBin);
@@ -1362,6 +1364,7 @@ async function startViteServer(): Promise<ChildProcess> {
           KANDELO_BROWSER_DEMO_INPUTS: "",
           KANDELO_BROWSER_TEST_NO_HMR: "1",
           VITE_PHP_TEST_VFS_URL: PHP_TEST_VFS_ROUTE,
+          VITE_PHP_TEST_NETWORK_SESSION: networkSession ? "1" : "0",
         },
       },
     );
@@ -1428,6 +1431,7 @@ class BrowserPhpRunner implements PhpRunner {
     private rebuildVfs: boolean,
     private availableSharedExtensions: Set<string>,
     private ownsSourceRoot = false,
+    private networkSession = false,
     private runUid?: number,
     private runGid?: number,
   ) {}
@@ -1483,7 +1487,7 @@ class BrowserPhpRunner implements PhpRunner {
       );
     }
     this.fixtureImage = readFileSync(PHP_TEST_VFS);
-    this.vite = await startViteServer();
+    this.vite = await startViteServer(this.networkSession);
     await this.launchBrowser();
     await this.reloadPage();
   }
@@ -2059,6 +2063,8 @@ Options:
                         Reboot each Node-host Kandelo kernel after n PHPTs
                         per worker to reclaim host-side Wasm memory
                         (default: PHP_TEST_HOST_RESET_INTERVAL or 50; 0 disables)
+  --network-session     Host a virtual network for tests that require a
+                        multicast-capable guest interface
   --disable-tcp-network Disable Node-host outbound TCP/DNS bridging
                         (enabled by default; set PHP_TEST_ENABLE_TCP_NETWORK=0
                         for the same effect)
@@ -2100,6 +2106,7 @@ async function main() {
     10,
   );
   let enableTcpNetwork = process.env.PHP_TEST_ENABLE_TCP_NETWORK !== "0";
+  let networkSession = false;
   let json = false;
   let report = false;
   let rebuildVfs = false;
@@ -2156,6 +2163,8 @@ async function main() {
       if (!Number.isFinite(hostResetInterval) || hostResetInterval < 0) {
         throw new Error(`invalid host reset interval: ${hostResetInterval}`);
       }
+    } else if (arg === "--network-session") {
+      networkSession = true;
     } else if (arg === "--disable-tcp-network") {
       enableTcpNetwork = false;
     } else if (arg === "--json") {
@@ -2209,6 +2218,7 @@ async function main() {
     if (!json) {
       console.error("===== PHP PHPT runtime tests =====");
       console.error(`Host: ${host}`);
+      if (networkSession) console.error("Network: guest-hosted virtual network");
       console.error(`php-src input: ${sourceInputRoot}`);
       console.error(`php-src harness copy: ${sourceRoot}`);
       console.error(`PHP wasm: ${phpPath}`);
@@ -2246,6 +2256,7 @@ async function main() {
         rebuildVfs,
         availableSharedExtensions,
         true,
+        networkSession,
         runUid,
         runGid,
       );
@@ -2264,6 +2275,7 @@ async function main() {
           true,
           hostResetInterval,
           enableTcpNetwork,
+          networkSession,
           runUid,
           runGid,
         );

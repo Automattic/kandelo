@@ -135,6 +135,7 @@ async function ensureKernel(uid?: number, gid?: number): Promise<BrowserKernel> 
     const nextKernel = new BrowserKernel({
       kernelOwnedFs: true,
       maxWorkers: 4,
+      remoteNetwork: import.meta.env.VITE_PHP_TEST_NETWORK_SESSION === "1" ? { role: "host" } : undefined,
       onStdout: (data) => {
         if (!activeOutput) return;
         const text = bytesToBinaryString(data);
