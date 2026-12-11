@@ -1,0 +1,1 @@
+Enable libcurl's threaded DNS resolver so short connection deadlines work in curl and PHP.
