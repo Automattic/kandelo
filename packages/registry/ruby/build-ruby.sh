@@ -863,9 +863,17 @@ STATIC_EXTLIBS="-lyaml -lz -lssl -lcrypto"
 STATIC_LINK_PATHS="-L. -L$SYSROOT/lib -L$ZLIB_PREFIX/lib -L$OPENSSL_PREFIX/lib -L$KANDELO_CONTINUATION_DIR/lib"
 # WHY: CRuby's POSIX loader binds extension imports to this executable's
 # Ruby API. The existing archive and builtins remain statically linked.
-# Keep memcmp available to extensions even when Ruby's own calls to it
-# are inlined and the final link would omit it from the static libc archive.
-FINAL_RUBY_LDFLAGS="$STATIC_LINK_PATHS -rdynamic -ldl -Wl,-u,memcmp,--export=memcmp"
+# A side module's libc imports resolve against this executable's exports, so
+# keep the libc functions gem extensions call available even when Ruby's own
+# calls to them are inlined and the final link would omit them from the
+# static libc archive: memcmp, and strlen and isxdigit, which Homebrew's gems
+# (bigdecimal, prism, rbs) import.
+RUBY_EXTENSION_LIBC="memcmp strlen isxdigit"
+RUBY_EXTENSION_LIBC_LDFLAGS=""
+for symbol in $RUBY_EXTENSION_LIBC; do
+    RUBY_EXTENSION_LIBC_LDFLAGS="$RUBY_EXTENSION_LIBC_LDFLAGS -Wl,-u,$symbol,--export=$symbol"
+done
+FINAL_RUBY_LDFLAGS="$STATIC_LINK_PATHS -rdynamic -ldl$RUBY_EXTENSION_LIBC_LDFLAGS"
 
 echo "==> Relinking Ruby with static extensions and encodings..."
 make -f exts.mk \

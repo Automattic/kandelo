@@ -142,6 +142,7 @@ archive url=programs/ncurses/terminfo.zip base=/usr fmode_policy=preserve requir
 /usr/bin/lzma l 0777 target=/usr/bin/xz package=xz
 /usr/bin/unlzma l 0777 target=/usr/bin/xz package=xz
 /usr/bin/lzcat l 0777 target=/usr/bin/xz package=xz
+/usr/bin/which f 0755 artifact=programs/which.wasm lazy_url=kandelo-lazy:programs/which.wasm package=which id=which
 /usr/bin/zstd f 0755 artifact=programs/zstd.wasm lazy_url=kandelo-lazy:programs/zstd.wasm package=zstd id=zstd
 /usr/bin/unzstd l 0777 target=/usr/bin/zstd package=zstd
 /usr/bin/zstdcat l 0777 target=/usr/bin/zstd package=zstd

@@ -758,6 +758,22 @@ mkdir -p "$RUNTIME_STAGE/lib"
 # Root the archive at lib/perl5 so consumers mount it at /usr/lib/perl5 — the
 # interpreter's compiled-in @INC — and can self-locate every module.
 cp -R "$PERL_STAGE/usr/lib/perl5" "$RUNTIME_STAGE/lib/perl5"
+# Perl's own command-line tools (shasum, prove, json_pp, ...), which a Perl
+# install puts in /usr/bin: GitHub Actions such as Homebrew's setup-homebrew
+# run `shasum`. Each is a script that runs the guest's /usr/bin/perl; the
+# interpreter itself ships as perl.wasm.
+mkdir -p "$RUNTIME_STAGE/bin"
+for script in "$PERL_STAGE/usr/bin/"*; do
+    [ -f "$script" ] && [ ! -L "$script" ] || continue
+    if [ "$(head -n 1 "$script")" = "#!/usr/bin/perl" ]; then
+        cp "$script" "$RUNTIME_STAGE/bin/"
+    fi
+done
+[ -f "$RUNTIME_STAGE/bin/shasum" ] || {
+    echo "ERROR: install.perl did not install shasum running /usr/bin/perl:" >&2
+    head -n 1 "$PERL_STAGE/usr/bin/"* >&2 || true
+    exit 1
+}
 # Drop documentation from the runtime archive — .pod files and the pod/ tree
 # are several MB and never loaded when running code.
 find "$RUNTIME_STAGE/lib/perl5" -type d -name pod -prune -exec rm -rf {} + 2>/dev/null || true
