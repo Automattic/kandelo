@@ -5,7 +5,7 @@ guard="$HERE/check-sdk-link-contract.py"
 fixture="$(mktemp -d)"
 trap 'rm -rf "$fixture"' EXIT
 git -C "$fixture" init -q
-mkdir -p "$fixture"/{sdk,crates/kandelo-cc,.cargo,docs,host/test,tools/xtask/src}
+mkdir -p "$fixture"/{sdk,crates/kandelo-cc,.cargo,docs,changelog.d,changelog/updates,host/test,tools/xtask/src}
 
 # Split the fixture strings so this tracked test does not itself spell out
 # the flags it asks the guard to catch.
@@ -24,6 +24,9 @@ host_allowance="kandelo-host-""imports.txt"
 sdk_allowance="kandelo-link-""imports.txt"
 for directory in sdk crates/kandelo-cc .cargo docs; do
     printf 'ld --%s\n' "${link_flags[0]}" >"$fixture/$directory/excluded"
+done
+for release_note in changelog.d/+option.completeness changelog/updates/2026.01.01.md CHANGELOG.md; do
+    printf 'The SDK accepts `--%s`.\n' "${link_flags[1]%%=*}" >"$fixture/$release_note"
 done
 printf '  # --%s\n  // --%s\n  * %s\n' \
     "${link_flags[0]}" "${link_flags[1]}" "$host_allowance" \
