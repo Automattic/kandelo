@@ -355,17 +355,31 @@ pub fn gather(
     pid: i32,
     entries: &[NativeIovec],
 ) -> Result<crate::IoBuffer<u8>, Errno> {
-    let total = iovec_total(entries)?;
-    let mut out = guest_ptr::zeroed_io_staging(total, platform_limits::MAX_REPORTABLE_TRANSFER_BYTES)?;
-    let mut cursor = 0usize;
+    gather_prefix(host, pid, entries, iovec_total(entries)?)
+}
+
+/// Gather a single transfer's admitted prefix without allocating for the tail.
+pub(crate) fn gather_prefix(
+    host: &mut dyn HostIO,
+    pid: i32,
+    entries: &[NativeIovec],
+    length: usize,
+) -> Result<crate::IoBuffer<u8>, Errno> {
+    let mut out =
+        guest_ptr::zeroed_io_staging(length, platform_limits::MAX_REPORTABLE_TRANSFER_BYTES)?;
+    let mut cursor = 0;
     for entry in entries {
-        if entry.len == 0 {
-            continue;
+        if cursor == length {
+            break;
         }
+        let take = entry.len.min(length - cursor);
         guest_ptr::read_guest_bytes_into_at_any_address(
-            host, pid, entry.base, &mut out[cursor..cursor + entry.len],
+            host, pid, entry.base, &mut out[cursor..cursor + take],
         )?;
-        cursor += entry.len;
+        cursor += take;
+    }
+    if cursor != length {
+        return Err(Errno::EINVAL);
     }
     Ok(out)
 }

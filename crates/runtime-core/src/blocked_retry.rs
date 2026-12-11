@@ -233,7 +233,7 @@ pub struct PendingVectorIo {
     /// Bytes gathered from the caller at entry. Empty for a read, whose
     /// buffers are outputs rather than inputs.
     pub outgoing: crate::IoBuffer<u8>,
-    /// Total bytes the retained table addresses.
+    /// Bytes admitted for this attempt, which may cover only a prefix of the table.
     pub total: usize,
 }
 
