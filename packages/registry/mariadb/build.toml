@@ -21,4 +21,5 @@ commit      = "UNPUBLISHED"
 # Revision 17 links Performance Schema and keeps the stock MTR tools.
 # Revision 17 also aligns the InnoDB deadlock wait callback signature.
 # Revision 18 enables TLS in the guest server and connector.
-revision    = 18
+# Revision 19 enables the generic epoll-based thread pool.
+revision    = 19

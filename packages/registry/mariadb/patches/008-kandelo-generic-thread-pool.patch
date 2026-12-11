@@ -1,0 +1,66 @@
+# Purpose: Select MariaDB's generic epoll-based connection thread pool when
+# the Kandelo target headers and libraries provide its event interface.
+# Reason: The stock thread_pool_info case failed at server startup because
+# MariaDB gated the pool on platform identity and Kandelo disabled it.
+# Justification: The target SDK supplies epoll. A compile and link check
+# selects the existing upstream pool while preserving one-thread-per-connection
+# as the default.
+# Exit: Drop this patch when the packaged MariaDB release selects its generic
+# thread pool on Kandelo from a target epoll capability check.
+# @suggest-upstream
+
+diff --git a/sql/CMakeLists.txt b/sql/CMakeLists.txt
+--- a/sql/CMakeLists.txt
++++ b/sql/CMakeLists.txt
+@@ -184,7 +184,27 @@
+     COMPILE_FLAGS "-Wno-unused-but-set-variable")
+ ENDIF()
+
++# Kandelo exposes the generic pool's epoll interface through its POSIX SDK.
++# Check the target headers and link all three operations before enabling it.
++IF(CMAKE_SYSTEM_NAME STREQUAL "Kandelo" AND NOT DISABLE_THREADPOOL)
++  INCLUDE(CheckCSourceCompiles)
++  CHECK_C_SOURCE_COMPILES([=[
++    #include <sys/epoll.h>
++    int main(void) {
++      struct epoll_event event = {0};
++      int fd = epoll_create(1);
++      return epoll_ctl(fd, EPOLL_CTL_ADD, 0, &event) +
++             epoll_wait(fd, &event, 1, 0);
++    }
++  ]=] HAVE_KANDELO_EPOLL)
++  IF(NOT HAVE_KANDELO_EPOLL)
++    MESSAGE(FATAL_ERROR "Kandelo's generic thread pool requires the target epoll interface")
++  ENDIF()
++  ADD_DEFINITIONS(-DHAVE_KANDELO_EPOLL)
++ENDIF()
++
+ IF ((CMAKE_SYSTEM_NAME MATCHES "Linux" OR
++     HAVE_KANDELO_EPOLL OR
+      CMAKE_SYSTEM_NAME MATCHES "SunOS" OR
+      WIN32 OR
+      HAVE_KQUEUE)
+diff --git a/sql/threadpool_generic.h b/sql/threadpool_generic.h
+--- a/sql/threadpool_generic.h
++++ b/sql/threadpool_generic.h
+@@ -35,7 +35,7 @@
+ #define  INVALID_HANDLE_VALUE -1
+ #endif
+
+-#ifdef __linux__
++#if defined(__linux__) || defined(HAVE_KANDELO_EPOLL)
+ #include <sys/epoll.h>
+ typedef struct epoll_event native_event;
+ #elif defined(HAVE_KQUEUE)
+diff --git a/sql/threadpool_generic.cc b/sql/threadpool_generic.cc
+--- a/sql/threadpool_generic.cc
++++ b/sql/threadpool_generic.cc
+@@ -170,7 +170,7 @@
+  On Linux: epoll_wait()
+ */
+
+-#if defined (__linux__)
++#if defined(__linux__) || defined(HAVE_KANDELO_EPOLL)
+ #ifndef EPOLLRDHUP
+ /* Early 2.6 kernel did not have EPOLLRDHUP */
+ #define EPOLLRDHUP 0
