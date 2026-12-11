@@ -140,6 +140,30 @@ export function preparePhpTestFixtures(
     if (updated !== source) writeFileSync(inodeLinksFixture, updated, "utf8");
   }
 
+  // Socket options can be tested with the bundled HTTP server on localhost.
+  const tcpNodelayFixture = join(sourceRoot, "ext/standard/tests/streams/stream_context_tcp_nodelay_fopen.phpt");
+  if (existsSync(tcpNodelayFixture)) {
+    const source = readFileSync(tcpNodelayFixture, "utf8");
+    const updated = source
+      .replace(
+        "sockets\n--SKIPIF--\n<?php\nif (getenv(\"SKIP_ONLINE_TESTS\")) die(\"skip online test\");\n?>",
+        "sockets\npcntl\nposix\n--INI--\nallow_url_fopen=1\n--SKIPIF--\n<?php require __DIR__ . '/../http/server.inc'; http_server_skipif(); ?>",
+      )
+      .replace(
+        "--FILE--\n<?php\n$ctxt",
+        "--FILE--\n<?php\nrequire __DIR__ . '/../http/server.inc';\n['pid' => $pid, 'uri' => $uri] = http_server([\n    \"data://text/plain,HTTP/1.1 200 OK\\r\\nContent-Length: 4\\r\\n\\r\\ntest\"\n]);\n\n$ctxt",
+      )
+      .replace(
+        "fopen(\"http://www.php.net\", \"r\", false,  $ctxt)",
+        "fopen($uri, \"r\", false, $ctxt)",
+      )
+      .replace(
+        "var_dump(socket_get_option($socket, STREAM_IPPROTO_TCP, TCP_NODELAY) > 0);\n?>",
+        "var_dump(socket_get_option($socket, STREAM_IPPROTO_TCP, TCP_NODELAY) > 0);\n\nfclose($stream);\nhttp_server_kill($pid);\n?>",
+      );
+    if (updated !== source) writeFileSync(tcpNodelayFixture, updated, "utf8");
+  }
+
   // PostgreSQL supplies the PDO::PGSQL_TRANSACTION_* constants. Declare
   // the driver so the full PHPT inventory can check whether it is available.
   const pdoPgsqlFixture = join(sourceRoot, "ext/pdo_pgsql/tests/transations_deprecations.phpt");
