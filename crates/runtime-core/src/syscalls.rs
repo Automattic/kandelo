@@ -15875,7 +15875,8 @@ fn sys_connect_impl(
                 return Ok(());
             }
 
-            if sock.state == SocketState::Connected {
+            // A passive TCP socket remains a listener for subsequent accept calls.
+            if matches!(sock.state, SocketState::Connected | SocketState::Listening) {
                 return Err(Errno::EISCONN);
             }
 
@@ -45119,6 +45120,42 @@ impl HostIO for NetMock {
         let port = u16::from_be_bytes([buf[2], buf[3]]);
         assert_eq!(port, 8080);
         assert_eq!(&buf[4..8], &[127, 0, 0, 1]);
+    }
+
+    #[test]
+    fn tcp_listener_rejects_connect_without_changing_its_state() {
+        use wasm_posix_shared::socket::{AF_INET, AF_INET6, SOCK_STREAM};
+
+        let mut proc = Process::new(9053);
+        let mut host = MockHostIO::new();
+        for domain in [AF_INET, AF_INET6] {
+            let mut address = [0u8; 28];
+            address[..2].copy_from_slice(&(domain as u16).to_ne_bytes());
+            if domain == AF_INET {
+                address[4..8].copy_from_slice(&[127, 0, 0, 1]);
+            } else {
+                address[23] = 1;
+            }
+
+            let listener = sys_socket(&mut proc, &mut host, domain, SOCK_STREAM, 0).unwrap();
+            sys_bind(&mut proc, &mut host, listener, &address).unwrap();
+            sys_listen(&mut proc, &mut host, listener, 1).unwrap();
+            let length = sys_getsockname(&proc, listener, &mut address).unwrap();
+            let address = &address[..length];
+
+            assert_eq!(
+                sys_connect(&mut proc, &mut host, listener, address),
+                Err(Errno::EISCONN),
+            );
+            assert_eq!(sys_accept(&mut proc, &mut host, listener), Err(Errno::EAGAIN));
+
+            let client = sys_socket(&mut proc, &mut host, domain, SOCK_STREAM, 0).unwrap();
+            sys_connect(&mut proc, &mut host, client, address).unwrap();
+            let accepted = sys_accept(&mut proc, &mut host, listener).unwrap();
+            sys_close(&mut proc, &mut host, accepted).unwrap();
+            sys_close(&mut proc, &mut host, client).unwrap();
+            sys_close(&mut proc, &mut host, listener).unwrap();
+        }
     }
 
     #[test]
