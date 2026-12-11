@@ -30,7 +30,6 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import {
   basename,
-  delimiter,
   dirname,
   isAbsolute,
   join,
@@ -43,9 +42,10 @@ import { ABI_SYSCALL_NAMES } from "../host/src/generated/abi";
 import { ensureSourceExtract } from "../images/vfs/scripts/source-extract-helper";
 import { preparePhpTestFixtures } from "../images/vfs/scripts/php-test-fixtures";
 import {
-  resolvePackageRuntimeFile,
-  type ResolvedPackageRuntimeFile,
-} from "./package-runtime-file";
+  normalizePhpExtensionName as normalizeExtensionName,
+  resolvePhpTestRuntime,
+  type PhpTestIcuData,
+} from "./php-test-runtime";
 
 const REPO_ROOT = resolve(new URL(".", import.meta.url).pathname, "..");
 const LOCAL_PHP_SRC = join(REPO_ROOT, "packages/registry/php/php-src");
@@ -215,31 +215,6 @@ async function withTimeout<T>(
   } finally {
     if (timeoutId !== undefined) clearTimeout(timeoutId);
   }
-}
-
-function resolvePhpBinary(runtimeFile: ResolvedPackageRuntimeFile | undefined): string {
-  const candidate =
-    process.env.PHP_WASM ??
-    runtimeFile?.closureHostPaths.get("php/php.wasm") ??
-    join(LOCAL_PHP_SRC, "sapi/cli/php");
-  if (!candidate || !existsSync(candidate)) {
-    throw new Error(
-      "PHP wasm not found. Run: bash packages/registry/php/build-php.sh",
-    );
-  }
-  return candidate;
-}
-
-function resolvePhpFpmBinary(
-  phpPath: string,
-  runtimeFile: ResolvedPackageRuntimeFile | undefined,
-): string | null {
-  const explicit = process.env.PHP_FPM_WASM;
-  if (explicit) return resolve(explicit);
-  const resolved = runtimeFile?.closureHostPaths.get("php/php-fpm.wasm");
-  if (resolved) return resolved;
-  const sibling = join(dirname(phpPath), "php-fpm.wasm");
-  return existsSync(sibling) ? sibling : null;
 }
 
 export function resolvePhpSource(): string {
@@ -528,48 +503,6 @@ function extensionArgs(extensions: string | undefined): string[] {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line && !line.startsWith("#"));
-}
-
-function normalizeExtensionName(extension: string): string {
-  const name = extension.trim().toLowerCase();
-  if (name === "zend opcache") return "opcache";
-  return name.replace(/^(?:php_)?(.+?)(?:\.so)?$/, "$1");
-}
-
-function sharedExtensionPathsForPhp(
-  phpPath: string,
-  runtimeFile: ResolvedPackageRuntimeFile | undefined,
-): Map<string, string> {
-  const out = new Map<string, string>();
-  const extensionDirs = [
-    dirname(phpPath),
-    ...((process.env.PHP_EXTENSION_DIR ?? "")
-      .split(delimiter)
-      .map((dir) => dir.trim())
-      .filter(Boolean)),
-  ];
-  for (const dir of extensionDirs) {
-    if (!existsSync(dir)) continue;
-    for (const entry of readdirSync(dir)) {
-      if (entry.endsWith(".so")) {
-        out.set(normalizeExtensionName(entry), join(dir, entry));
-      }
-    }
-  }
-  // When the declared package closure is materialized, use its selected
-  // side-module paths directly. They were resolved together with php.wasm and
-  // icu.dat from one complete provenance tier.
-  for (const name of [
-    "curl",
-    "phar",
-    "zend_test",
-    "zip",
-    "intl",
-  ]) {
-    const resolved = runtimeFile?.closureHostPaths.get(`php/${name}.so`);
-    if (resolved) out.set(name, resolved);
-  }
-  return out;
 }
 
 function loadExtensionIniArgs(
@@ -1011,7 +944,7 @@ class NodePhpRunner implements PhpRunner {
     private phpPath: string,
     private phpFpmPath: string | null,
     private sharedExtensionPaths: Map<string, string>,
-    private icuRuntime: ResolvedPackageRuntimeFile | undefined,
+    private icuRuntime: PhpTestIcuData | undefined,
     private ownsSourceRoot = false,
     private hostResetInterval = 50,
     private enableTcpNetwork = true,
@@ -2259,10 +2192,9 @@ async function main() {
       sourceRoot,
       join(REPO_ROOT, "tests/php-fixtures"),
     );
-    const icuRuntime = resolvePackageRuntimeFile(REPO_ROOT, "php", "icu.dat");
-    const phpPath = resolvePhpBinary(icuRuntime);
-    const phpFpmPath = resolvePhpFpmBinary(phpPath, icuRuntime);
-    const sharedExtensionPaths = sharedExtensionPathsForPhp(phpPath, icuRuntime);
+    const runtime = resolvePhpTestRuntime(REPO_ROOT);
+    const { phpPath, extensions: sharedExtensionPaths, icuData: icuRuntime } = runtime;
+    const phpFpmPath = runtime.phpFpmPath ?? null;
     const availableSharedExtensions = new Set(sharedExtensionPaths.keys());
     let tests = discoverTests(sourceRoot, selectors);
     if (shard !== null) {

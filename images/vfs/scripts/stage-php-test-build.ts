@@ -10,6 +10,7 @@ import {
   readFileSync,
   readdirSync,
   readlinkSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -17,16 +18,13 @@ import {
 } from "node:fs";
 import { createHash, type Hash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findRepoRoot, tryResolveBinary } from "../../../host/src/binary-resolver";
 import { preparePhpTestFixtures } from "./php-test-fixtures";
 import { ensureSourceExtract } from "./source-extract-helper";
-import {
-  prepareRuntimeMetadataXtask,
-  readPackageRuntimeFileContract,
-  resolvePackageRuntimeFile,
-} from "../../../scripts/package-runtime-file";
+import { prepareRuntimeMetadataXtask } from "../../../scripts/package-runtime-file";
+import { resolvePhpTestRuntime } from "../../../scripts/php-test-runtime";
 
 const DEFAULT_FS_MAX_BYTES = 2 * 1024 * 1024 * 1024;
 
@@ -69,8 +67,7 @@ interface PhpTestFingerprintInputs {
   rootfsPath: string;
   phpPath: string;
   phpFpmPath?: string;
-  extensionDirectories: readonly string[];
-  intlPath?: string;
+  extensions: ReadonlyMap<string, string>;
   icuPath?: string;
   runtimeContract?: {
     artifact: string;
@@ -82,7 +79,7 @@ interface PhpTestFingerprintInputs {
 
 function phpTestVfsFingerprint(inputs: PhpTestFingerprintInputs): string {
   const hash = createHash("sha256");
-  hash.update(`php-test-vfs-v3\0max=${inputs.maximumBytes}\0`);
+  hash.update(`php-test-vfs-v4\0max=${inputs.maximumBytes}\0`);
   hashInputPath(hash, "builder", fileURLToPath(import.meta.url));
   hashInputPath(
     hash,
@@ -92,6 +89,7 @@ function phpTestVfsFingerprint(inputs: PhpTestFingerprintInputs): string {
   const repo = fileURLToPath(new URL("../../..", import.meta.url));
   for (const path of [
     "images/vfs/scripts/build-php-test-vfs-image.sh",
+    "scripts/php-test-runtime.ts",
     "images/vfs/manifests/products/php-test.kandelo-manifest",
     "tools/xtask/src/vfs_image_build.rs",
     "tools/xtask/src/vfs_image_build",
@@ -101,13 +99,15 @@ function phpTestVfsFingerprint(inputs: PhpTestFingerprintInputs): string {
   hashInputPath(hash, "source", inputs.sourceRoot);
   hashInputPath(hash, "fixtures", inputs.fixtureRoot);
   hashInputPath(hash, "rootfs", inputs.rootfsPath);
-  hashInputPath(hash, "php", inputs.phpPath);
-  hashInputPath(hash, "php-fpm", inputs.phpFpmPath);
-  for (const [index, extensionDir] of inputs.extensionDirectories.entries()) {
-    hashInputPath(hash, `extensions-${index}`, extensionDir);
+  const hashArtifact = (label: string, path: string | undefined): void => {
+    hashInputPath(hash, label, path && existsSync(path) ? realpathSync(path) : path);
+  };
+  hashArtifact("php", inputs.phpPath);
+  hashArtifact("php-fpm", inputs.phpFpmPath);
+  for (const [name, path] of [...inputs.extensions].sort(([a], [b]) => a.localeCompare(b))) {
+    hashArtifact(`extension-${name}`, path);
   }
-  hashInputPath(hash, "intl", inputs.intlPath);
-  hashInputPath(hash, "intl-icu-data", inputs.icuPath);
+  hashArtifact("intl-icu-data", inputs.icuPath);
   if (inputs.runtimeContract !== undefined) {
     const runtime = inputs.runtimeContract;
     hash.update(
@@ -318,28 +318,7 @@ function main(): void {
   const repositoryRoot = findRepoRoot();
   const fixtureRoot = join(repositoryRoot, "tests/php-fixtures");
   const localSource = join(repositoryRoot, "packages/registry/php/php-src");
-  const phpInput = process.env.WASM_POSIX_DEP_PHP_DIR;
-  const runtime = phpInput === undefined
-    ? resolvePackageRuntimeFile(repositoryRoot, "php", "icu.dat")
-    : {
-      ...readPackageRuntimeFileContract(repositoryRoot, "php", "icu.dat"),
-      hostPath: join(phpInput, "icu.dat"),
-      closureHostPaths: new Map(["php.wasm", "php-fpm.wasm", "intl.so"].map(
-        name => [`php/${name}`, join(phpInput, name)],
-      )),
-    };
-  const phpPath = process.env.PHP_WASM ?? runtime?.closureHostPaths.get("php/php.wasm")
-    ?? join(localSource, "sapi/cli/php");
-  const extensionDirectories = [
-    dirname(phpPath),
-    ...((process.env.PHP_EXTENSION_DIR ?? "").split(delimiter)
-      .map((path) => path.trim()).filter(Boolean)),
-  ];
-  const phpFpmPath = process.env.PHP_FPM_WASM ??
-    runtime?.closureHostPaths.get("php/php-fpm.wasm");
-  const intlPath = runtime?.closureHostPaths.get("php/intl.so") ??
-    [...extensionDirectories].reverse().map((dir) => join(dir, "intl.so"))
-      .find((path) => existsSync(path));
+  const { phpPath, phpFpmPath, extensions, icuData } = resolvePhpTestRuntime(repositoryRoot);
   const rootfsPath = process.env.ROOTFS_VFS ?? tryResolveBinary("rootfs.kandelo-disk") ??
     tryResolveBinary("programs/rootfs.kandelo-disk") ?? join(repositoryRoot, "host/wasm/rootfs.kandelo-disk");
   const sourceRoot = process.env.PHP_SOURCE_DIR ?? ensureSourceExtract(
@@ -354,16 +333,15 @@ function main(): void {
     rootfsPath,
     phpPath,
     ...(phpFpmPath === undefined ? {} : { phpFpmPath }),
-    extensionDirectories,
-    ...(intlPath === undefined ? {} : { intlPath }),
-    ...(runtime === undefined ? {} : { icuPath: runtime.hostPath }),
-    ...(runtime === undefined
+    extensions,
+    ...(icuData === undefined ? {} : { icuPath: icuData.hostPath }),
+    ...(icuData === undefined
       ? {}
       : {
           runtimeContract: {
-            artifact: runtime.artifact,
-            guestPath: runtime.guestPath,
-            mode: runtime.mode,
+            artifact: icuData.artifact,
+            guestPath: icuData.guestPath,
+            mode: icuData.mode,
           },
         }),
     maximumBytes,
@@ -377,29 +355,13 @@ function main(): void {
   if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 0) {
     throw new Error("PHP_TEST_VFS_MAX_BYTES must be a non-negative safe integer");
   }
-  const extensions = new Map<string, string>();
-  for (const directory of extensionDirectories) {
-    if (!existsSync(directory)) continue;
-    for (const entry of readdirSync(directory).sort()) {
-      if (entry.endsWith(".so")) extensions.set(entry, join(directory, entry));
-    }
-  }
-  if (intlPath !== undefined) {
-    if (runtime === undefined) {
-      throw new Error("PHP intl.so is present without its declared icu.dat runtime file");
-    }
-    extensions.set("intl.so", intlPath);
-  }
-  if (extensions.has("intl.so") !== (runtime !== undefined)) {
-    throw new Error("PHP intl.so and icu.dat must be supplied together");
-  }
   const extensionTree = join(staging, "extensions");
   mkdirSync(extensionTree);
   for (const [name, path] of extensions) {
-    if (!/^[A-Za-z0-9_+-]+\.so$/.test(name) || statSync(path).size === 0) {
+    if (!/^[A-Za-z0-9_+-]+$/.test(name) || statSync(path).size === 0) {
       throw new Error(`PHP extension input is invalid: ${name}`);
     }
-    const output = join(extensionTree, name);
+    const output = join(extensionTree, `${name}.so`);
     copyFileSync(path, output);
     chmodSync(output, 0o755);
   }
@@ -410,7 +372,7 @@ function main(): void {
     "xtask-path": prepareRuntimeMetadataXtask(repositoryRoot),
     "maximum-bytes": String(maximumBytes),
     ...(phpFpmPath === undefined ? {} : { "fpm-path": resolve(phpFpmPath) }),
-    ...(runtime === undefined ? {} : { "icu-path": resolve(runtime.hostPath) }),
+    ...(icuData === undefined ? {} : { "icu-path": resolve(icuData.hostPath) }),
   };
   for (const [name, value] of Object.entries(inputs)) writeFileSync(join(staging, name), value);
   prepareTests(sourceRoot, fixtureRoot, join(staging, "phpt"));
