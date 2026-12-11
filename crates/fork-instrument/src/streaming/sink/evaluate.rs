@@ -271,6 +271,69 @@ struct Walk<'a, 'b, E> {
     target_sets: target_sets::TargetSets,
 }
 
+/// A suspended instruction loop over `i..end` (see `Walk::region`).
+struct RunFrame {
+    i: usize,
+    end: usize,
+    state: State,
+    /// The region the instruction at `opener` opened, while it is evaluated.
+    opened: Option<Opened>,
+}
+
+struct Opened {
+    region: RegionId,
+    kind: RegionKind,
+    stop: usize,
+    opener: usize,
+    resume: Resume,
+}
+
+/// What a run does with the result of the region it opened.
+enum Resume {
+    /// The `then` arm finished; evaluate the `else` arm from `start`.
+    Then { other: State, start: usize },
+    /// Both arms finished; join them.
+    Else { then: State },
+    /// A block, loop or try body finished.
+    Body { handlers: Vec<usize> },
+    /// A legacy `catch` handler finished; later handlers start at `next`.
+    Handler {
+        handlers: Vec<usize>,
+        next: usize,
+        joined: State,
+    },
+}
+
+/// A block or loop being evaluated, one pass per loop iteration.
+struct RegionFrame {
+    region: RegionId,
+    is_loop: bool,
+    results: usize,
+    ent: Option<State>,
+    iterations: usize,
+    start: usize,
+    end: usize,
+}
+
+enum Frame {
+    Run(RunFrame),
+    Region(RegionFrame),
+}
+
+/// Move a state out, leaving an empty dead one.
+fn take_state(state: &mut State) -> State {
+    std::mem::replace(
+        state,
+        State {
+            live: false,
+            locals: Vec::new(),
+            stack: Vec::new(),
+            memory: Vec::new(),
+            stack_pointer: None,
+        },
+    )
+}
+
 impl<E: Environment> Walk<'_, '_, E> {
     fn charge(&mut self, n: usize) -> Result<()> {
         self.work = self.work.checked_sub(n).with_context(|| {
@@ -443,6 +506,16 @@ impl<E: Environment> Walk<'_, '_, E> {
         Ok(())
     }
 
+    /// Evaluate `region` from `entry` over instructions `start..end`.
+    ///
+    /// WHY a frame stack, not recursion: LLVM emits thousands of nested
+    /// switch labels in ordinary functions, and each nesting level was three
+    /// calls deep. Inside Kandelo the instrumenter's linear-memory stack can
+    /// grow, but the engine's own call stack cannot, and WebKit exhausted it
+    /// preparing an ordinary Rust test binary (docs/future-improvements.md,
+    /// "Engine call-stack exhaustion is still uncatchable"). The walk keeps
+    /// the recursive evaluation order exactly: a `Run` frame is a suspended
+    /// instruction loop, a `Region` frame a block or loop being iterated.
     fn region(
         &mut self,
         region: RegionId,
@@ -450,241 +523,330 @@ impl<E: Environment> Walk<'_, '_, E> {
         start: usize,
         end: usize,
     ) -> Result<State> {
-        // LLVM emits thousands of nested switch labels in ordinary functions.
-        // Keep recursive control traversal independent of the caller's native
-        // thread stack; each temporary segment is released while unwinding.
-        stacker::maybe_grow(256 * 1024, 2 * 1024 * 1024, || {
-            self.region_on_stack(region, entry, start, end)
+        let mut frames = vec![Frame::Region(self.region_frame(region, entry, start, end))];
+        // What the frame now on top receives from the frame that just ended.
+        let mut returned: Option<State> = None;
+        loop {
+            match frames.last_mut().unwrap() {
+                Frame::Region(frame) => match returned.take() {
+                    None => {
+                        let state = self.enter_region(frame)?;
+                        let (start, end) = (frame.start, frame.end);
+                        frames.push(Frame::Run(RunFrame {
+                            i: start,
+                            end,
+                            state,
+                            opened: None,
+                        }));
+                    }
+                    Some(out) => {
+                        if let Some(out) = self.leave_region(frame, out)? {
+                            frames.pop();
+                            if frames.is_empty() {
+                                return Ok(out);
+                            }
+                            returned = Some(out);
+                        }
+                    }
+                },
+                Frame::Run(run) => {
+                    if let Some(out) = returned.take() {
+                        if let Some(next) = self.resume(run, out)? {
+                            frames.push(Frame::Region(next));
+                            continue;
+                        }
+                    }
+                    if let Some(next) = self.advance(run)? {
+                        frames.push(Frame::Region(next));
+                    } else {
+                        let Some(Frame::Run(run)) = frames.pop() else {
+                            unreachable!("the top frame is a run");
+                        };
+                        returned = Some(run.state);
+                    }
+                }
+            }
+        }
+    }
+
+    fn region_frame(&self, region: RegionId, entry: State, start: usize, end: usize) -> RegionFrame {
+        RegionFrame {
+            region,
+            is_loop: self.body.regions[region.0].kind == RegionKind::Loop,
+            results: signature(self.scan, self.body.regions[region.0].signature).1,
+            ent: Some(entry),
+            iterations: 0,
+            start,
+            end,
+        }
+    }
+
+    /// Begin one pass over a region's instructions.
+    fn enter_region(&mut self, frame: &mut RegionFrame) -> Result<State> {
+        let source = frame.ent.as_ref().unwrap();
+        self.charge(12usize.saturating_mul(
+            source.locals.len() + source.stack.len() + 3 * source.memory.len() + 1,
+        ))?;
+        debug_assert!(self.labels.last().is_none_or(|entry| entry.0 < frame.region));
+        self.labels.push((frame.region, None));
+        Ok(if frame.is_loop {
+            frame.ent.as_ref().unwrap().clone()
+        } else {
+            frame.ent.take().unwrap()
         })
     }
 
-    fn region_on_stack(
-        &mut self,
-        region: RegionId,
-        entry: State,
-        start: usize,
-        end: usize,
-    ) -> Result<State> {
-        let is_loop = self.body.regions[region.0].kind == RegionKind::Loop;
-        let results = signature(self.scan, self.body.regions[region.0].signature).1;
-        let mut ent = Some(entry);
-        let mut iterations = 0;
-        let mut out;
-        loop {
-            let source = ent.as_ref().unwrap();
-            self.charge(12usize.saturating_mul(
-                source.locals.len() + source.stack.len() + 3 * source.memory.len() + 1,
-            ))?;
-            debug_assert!(self.labels.last().is_none_or(|entry| entry.0 < region));
-            self.labels.push((region, None));
-            let state = if is_loop {
-                ent.as_ref().unwrap().clone()
-            } else {
-                ent.take().unwrap()
-            };
-            out = self.run(start, end, state)?;
-            let (label, branch) = self.labels.pop().unwrap();
-            debug_assert_eq!(label, region);
-            if !is_loop {
-                let mut joined = Some(out);
-                if let Some(branch) = branch {
-                    join_state(&mut joined, &branch);
-                }
-                out = joined.unwrap();
-                break;
+    /// Finish one pass: the region's result, or `None` when a loop must run
+    /// again with its widened entry state.
+    fn leave_region(&mut self, frame: &mut RegionFrame, mut out: State) -> Result<Option<State>> {
+        let (label, branch) = self.labels.pop().unwrap();
+        debug_assert_eq!(label, frame.region);
+        if !frame.is_loop {
+            let mut joined = Some(out);
+            if let Some(branch) = branch {
+                join_state(&mut joined, &branch);
             }
-            let mut next = ent.clone();
-            if !branch
+            out = joined.unwrap();
+        } else {
+            let mut next = frame.ent.clone();
+            if branch
                 .as_ref()
                 .is_some_and(|branch| join_state(&mut next, branch))
             {
-                break;
-            }
-            iterations += 1;
-            if iterations > 6 {
-                if let (Some(a), Some(b)) = (&ent, &mut next) {
-                    if a.live && b.live {
-                        for (x, y) in a.locals.iter().zip(&mut b.locals) {
-                            if x != y {
-                                *y = Value::Unknown;
+                frame.iterations += 1;
+                if frame.iterations > 6 {
+                    if let (Some(a), Some(b)) = (&frame.ent, &mut next) {
+                        if a.live && b.live {
+                            for (x, y) in a.locals.iter().zip(&mut b.locals) {
+                                if x != y {
+                                    *y = Value::Unknown;
+                                }
                             }
                         }
                     }
                 }
+                if frame.iterations > 40 {
+                    self.output.unsupported = true;
+                } else {
+                    frame.ent = next;
+                    return Ok(None);
+                }
             }
-            if iterations > 40 {
-                self.output.unsupported = true;
-                break;
-            }
-            ent = next;
         }
-        if out.stack.len() > results {
-            out.stack.drain(..out.stack.len() - results);
+        if out.stack.len() > frame.results {
+            out.stack.drain(..out.stack.len() - frame.results);
         }
-        if !is_loop && out.stack.len() < results {
+        if !frame.is_loop && out.stack.len() < frame.results {
             out.stack.splice(
                 0..0,
-                std::iter::repeat_n(Value::Unknown, results - out.stack.len()),
+                std::iter::repeat_n(Value::Unknown, frame.results - out.stack.len()),
             );
         }
-        Ok(out)
+        Ok(Some(out))
     }
 
-    fn run(&mut self, start: usize, end: usize, mut state: State) -> Result<State> {
-        let mut i = start;
-        while i < end {
+    /// Run instructions until one opens a region, which is returned for
+    /// evaluation, or until the run ends (`None`).
+    fn advance(&mut self, run: &mut RunFrame) -> Result<Option<RegionFrame>> {
+        while run.i < run.end {
+            let i = run.i;
             // WHY: without injections, normal control can revive only at the
             // enclosing region's join. Injected landings must still be visited.
-            if !state.live && !self.options.child && self.options.injections.is_none() {
+            if !run.state.live && !self.options.child && self.options.injections.is_none() {
                 break;
             }
             self.charge(1)?;
-            let mut next = i + 1;
-            if let Some(region) = self.body.instructions[i].opens {
-                let r = &self.body.regions[region.0];
-                let stop = r.end;
-                let kind = r.kind;
-                let alternative = r.alternative;
-                let handlers = if kind == RegionKind::LegacyTry {
-                    r.handlers.iter().map(|h| h.instruction).collect::<Vec<_>>()
-                } else {
-                    Vec::new()
-                };
-                let (params, _) = signature(self.scan, r.signature);
-                let condition = if kind == RegionKind::If {
-                    Some(self.pop(&mut state, 1)[0])
-                } else {
-                    None
-                };
-                if let Some(condition) = condition {
-                    self.escape(&[condition]);
-                }
-                let args = self.pop(&mut state, params);
-                let inner = State {
-                    live: state.live,
-                    locals: std::mem::take(&mut state.locals),
-                    stack: args.into_vec(),
-                    memory: std::mem::take(&mut state.memory),
-                    stack_pointer: state.stack_pointer,
-                };
-                let out = if kind == RegionKind::If {
-                    let mut a = inner.clone();
-                    let mut b = inner;
-                    a.live &= condition != Some(Value::Constant(0));
-                    b.live &= !matches!(condition, Some(Value::Constant(c)) if c != 0);
-                    let a = self.region(region, a, i + 1, alternative.unwrap_or(stop))?;
-                    let b = self.region(region, b, alternative.map_or(stop, |v| v + 1), stop)?;
-                    let mut joined = Some(a);
-                    join_state(&mut joined, &b);
-                    joined.unwrap()
-                } else {
-                    if kind == RegionKind::TryTable {
-                        self.handlers.push(region);
-                    }
-                    if kind == RegionKind::LegacyTry {
-                        self.legacy.push(region);
-                    }
-                    let out = self.region(
-                        region,
-                        inner,
-                        i + 1,
-                        handlers.first().copied().unwrap_or(stop),
-                    )?;
-                    if kind == RegionKind::TryTable {
-                        self.handlers.pop();
-                    }
-                    if kind == RegionKind::LegacyTry {
-                        self.legacy.pop();
-                        let mut joined = Some(out);
-                        for (h, &handler) in handlers.iter().enumerate() {
-                            if let Some(Some(entry)) = self.legacy_entries.remove(&handler) {
-                                let result = self.region(
-                                    region,
-                                    entry,
-                                    handler + 1,
-                                    handlers.get(h + 1).copied().unwrap_or(stop),
-                                )?;
-                                join_state(&mut joined, &result);
-                            }
-                        }
-                        joined.unwrap()
-                    } else {
-                        out
-                    }
-                };
-                state.live = out.live;
-                state.locals = out.locals;
-                state.memory = out.memory;
-                state.stack_pointer = out.stack_pointer;
-                state.stack.extend(out.stack);
-                next = stop + 1;
+            let Some(region) = self.body.instructions[i].opens else {
+                self.step(i, &mut run.state)?;
+                self.after(i, &mut run.state)?;
+                run.i = i + 1;
+                continue;
+            };
+            let r = &self.body.regions[region.0];
+            let stop = r.end;
+            let kind = r.kind;
+            let alternative = r.alternative;
+            let handlers = if kind == RegionKind::LegacyTry {
+                r.handlers.iter().map(|h| h.instruction).collect::<Vec<_>>()
             } else {
-                self.step(i, &mut state)?;
+                Vec::new()
+            };
+            let (params, _) = signature(self.scan, r.signature);
+            let condition = if kind == RegionKind::If {
+                Some(self.pop(&mut run.state, 1)[0])
+            } else {
+                None
+            };
+            if let Some(condition) = condition {
+                self.escape(&[condition]);
             }
-            if self
-                .options
-                .record_states
-                .is_some_and(|set| set.contains(&i))
-                && state.live
-            {
-                self.charge(state.locals.len() + state.stack.len() + state.memory.len() * 3 + 1)?;
-                let mut old = self.output.states.remove(&i);
-                join_state(&mut old, &state);
-                self.output.states.insert(i, old.unwrap());
+            let args = self.pop(&mut run.state, params);
+            let inner = State {
+                live: run.state.live,
+                locals: std::mem::take(&mut run.state.locals),
+                stack: args.into_vec(),
+                memory: std::mem::take(&mut run.state.memory),
+                stack_pointer: run.state.stack_pointer,
+            };
+            let opened = |resume| Opened {
+                region,
+                kind,
+                stop,
+                opener: i,
+                resume,
+            };
+            return Ok(Some(if kind == RegionKind::If {
+                let mut a = inner.clone();
+                let mut b = inner;
+                a.live &= condition != Some(Value::Constant(0));
+                b.live &= !matches!(condition, Some(Value::Constant(c)) if c != 0);
+                run.opened = Some(opened(Resume::Then {
+                    other: b,
+                    start: alternative.map_or(stop, |v| v + 1),
+                }));
+                self.region_frame(region, a, i + 1, alternative.unwrap_or(stop))
+            } else {
+                if kind == RegionKind::TryTable {
+                    self.handlers.push(region);
+                }
+                if kind == RegionKind::LegacyTry {
+                    self.legacy.push(region);
+                }
+                let end = handlers.first().copied().unwrap_or(stop);
+                run.opened = Some(opened(Resume::Body { handlers }));
+                self.region_frame(region, inner, i + 1, end)
+            }));
+        }
+        Ok(None)
+    }
+
+    /// Continue a run whose open region returned `out`: either the next
+    /// region to evaluate for the same opener, or `None` once the opener's
+    /// result is back in the run's state.
+    fn resume(&mut self, run: &mut RunFrame, out: State) -> Result<Option<RegionFrame>> {
+        let opened = run.opened.take().expect("a run receives only its region's result");
+        let (region, stop) = (opened.region, opened.stop);
+        let (joined, handlers, next) = match opened.resume {
+            Resume::Then { other, start } => {
+                run.opened = Some(Opened {
+                    resume: Resume::Else { then: out },
+                    ..opened
+                });
+                return Ok(Some(self.region_frame(region, other, start, stop)));
             }
-            if let Some(injection) = self.options.injections.and_then(|map| map.get(&i)) {
-                if matches!(
-                    self.body.instructions[i].operation,
-                    Operator::ReturnCall { .. }
-                        | Operator::ReturnCallIndirect { .. }
-                        | Operator::ReturnCallRef { .. }
-                ) {
-                    if self.options.child {
-                        if let Some(value) = injection.returned {
-                            self.output.returned = Some(
-                                self.output
-                                    .returned
-                                    .map_or(value, |old| join_value(old, value)),
-                            );
-                        }
-                        self.output.thrown |= injection.thrown;
-                    }
-                } else if let Some(base) = self
-                    .options
-                    .normal_states
-                    .and_then(|map| map.get(&i))
-                    .filter(|s| s.live)
-                {
-                    self.charge(
-                        3 * (base.locals.len() + base.stack.len() + base.memory.len() * 3 + 1),
-                    )?;
-                    self.thrown(base, injection.thrown)?;
-                    if let Some(values) = &injection.payload {
-                        ensure!(
-                            values.len() <= base.stack.len(),
-                            "sink injection payload exceeds original stack"
-                        );
-                        let mut injected = base.clone();
-                        let offset = injected.stack.len() - values.len();
-                        injected.stack[offset..].copy_from_slice(values);
-                        let mut old = Some(state);
-                        join_state(&mut old, &injected);
-                        state = old.unwrap();
-                    }
+            Resume::Else { then } => {
+                let mut joined = Some(then);
+                join_state(&mut joined, &out);
+                (joined.unwrap(), Vec::new(), 0)
+            }
+            Resume::Body { handlers } => {
+                if opened.kind == RegionKind::TryTable {
+                    self.handlers.pop();
+                }
+                if opened.kind == RegionKind::LegacyTry {
+                    self.legacy.pop();
+                }
+                (out, handlers, 0)
+            }
+            Resume::Handler {
+                handlers,
+                next,
+                joined,
+            } => {
+                let mut joined = Some(joined);
+                join_state(&mut joined, &out);
+                (joined.unwrap(), handlers, next)
+            }
+        };
+        for (h, &handler) in handlers.iter().enumerate().skip(next) {
+            if let Some(Some(entry)) = self.legacy_entries.remove(&handler) {
+                let end = handlers.get(h + 1).copied().unwrap_or(stop);
+                run.opened = Some(Opened {
+                    resume: Resume::Handler {
+                        handlers: handlers.clone(),
+                        next: h + 1,
+                        joined,
+                    },
+                    ..opened
+                });
+                return Ok(Some(self.region_frame(region, entry, handler + 1, end)));
+            }
+        }
+        let state = &mut run.state;
+        state.live = joined.live;
+        state.locals = joined.locals;
+        state.memory = joined.memory;
+        state.stack_pointer = joined.stack_pointer;
+        state.stack.extend(joined.stack);
+        self.after(opened.opener, state)?;
+        run.i = stop + 1;
+        Ok(None)
+    }
+
+    /// Record states and apply injections after instruction `index`.
+    fn after(&mut self, index: usize, state: &mut State) -> Result<()> {
+        if self
+            .options
+            .record_states
+            .is_some_and(|set| set.contains(&index))
+            && state.live
+        {
+            self.charge(state.locals.len() + state.stack.len() + state.memory.len() * 3 + 1)?;
+            let mut old = self.output.states.remove(&index);
+            join_state(&mut old, &state);
+            self.output.states.insert(index, old.unwrap());
+        }
+        if let Some(injection) = self.options.injections.and_then(|map| map.get(&index)) {
+            if matches!(
+                self.body.instructions[index].operation,
+                Operator::ReturnCall { .. }
+                    | Operator::ReturnCallIndirect { .. }
+                    | Operator::ReturnCallRef { .. }
+            ) {
+                if self.options.child {
                     if let Some(value) = injection.returned {
-                        let mut injected = base.clone();
-                        if let Some(last) = injected.stack.last_mut() {
-                            *last = value;
-                        }
-                        let mut old = Some(state);
-                        join_state(&mut old, &injected);
-                        state = old.unwrap();
+                        self.output.returned = Some(
+                            self.output
+                                .returned
+                                .map_or(value, |old| join_value(old, value)),
+                        );
                     }
+                    self.output.thrown |= injection.thrown;
+                }
+            } else if let Some(base) = self
+                .options
+                .normal_states
+                .and_then(|map| map.get(&index))
+                .filter(|s| s.live)
+            {
+                self.charge(
+                    3 * (base.locals.len() + base.stack.len() + base.memory.len() * 3 + 1),
+                )?;
+                self.thrown(base, injection.thrown)?;
+                if let Some(values) = &injection.payload {
+                    ensure!(
+                        values.len() <= base.stack.len(),
+                        "sink injection payload exceeds original stack"
+                    );
+                    let mut injected = base.clone();
+                    let offset = injected.stack.len() - values.len();
+                    injected.stack[offset..].copy_from_slice(values);
+                    let mut old = Some(take_state(state));
+                    join_state(&mut old, &injected);
+                    *state = old.unwrap();
+                }
+                if let Some(value) = injection.returned {
+                    let mut injected = base.clone();
+                    if let Some(last) = injected.stack.last_mut() {
+                        *last = value;
+                    }
+                    let mut old = Some(take_state(state));
+                    join_state(&mut old, &injected);
+                    *state = old.unwrap();
                 }
             }
-            i = next;
         }
-        Ok(state)
+        Ok(())
     }
 
     fn step(&mut self, index: usize, state: &mut State) -> Result<()> {
