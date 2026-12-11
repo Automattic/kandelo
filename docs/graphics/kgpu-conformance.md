@@ -1,6 +1,6 @@
 # kgpu dEQP conformance record
 
-What upstream dEQP-GLES2 and dEQP-EGL report for the Rust GL driver
+What upstream dEQP-GLES3, dEQP-GLES2 and dEQP-EGL report for the Rust GL driver
 (`crates/kandelo-gl`) on the kgpu stack. The executables are the
 [`graphics-cts`](../../packages/registry/graphics-cts/README.md) package:
 the pinned VK-GL-CTS revision `a119e62de3bb38dae67f05abee8acd011e0c729c`,
@@ -21,6 +21,11 @@ hidden GBM windows since slice 6 (before, on the surfaceless/pbuffer
 display). The case inventory and its accounting are described in
 [conformance consumers](conformance-testing.md). Only results listed here
 were run; nothing is inferred for an engine or family that is not listed.
+
+These records are results, not a conformance claim. Every engine fails
+cases each suite requires, at WebGL 2's boundaries, so the driver's EGL
+configs claim conformance for no API (`EGL_CONFORMANT` 0; see
+[architecture](../architecture.md), OpenGL ES 3.0).
 
 Each run is one command per family and engine:
 
@@ -57,6 +62,139 @@ harness converted, with `ordinaryProgram` beside it. Compare records across
 the two by these fields' meanings, not their names.
 
 ## Current results
+
+### OpenGL ES 3.0: the conformance groups on three engines
+
+Run 2026-12-09 and 2026-12-10 on Playwright headless Chromium
+159.0.8154.6, Firefox 159.0 and WebKit 27.2 (macOS, Apple silicon), one
+engine at a time, at `c5e0827e98`. dEQP-GLES3 ran on the same hidden
+512x512 GBM windows as GLES2 (above), with an ES 3.0 context. The
+selection is every case of each suite's conformance groups: dEQP-GLES3
+`accuracy`, `functional` and `info` (45,738 cases), dEQP-GLES2
+`accuracy`, `capability`, `functional` and `info` (17,775), and dEQP-EGL
+`functional` and `info` (3,925). The `performance` and `stress` groups,
+which measure speed and exhaustion rather than conformance, were not run.
+Evidence: `.context/es3/results/{gles3,gles2,egl}-conf-c5e0827e98/`.
+
+**dEQP-GLES3**, Pass / Fail / Crash / NotSupported / InternalError:
+
+| Engine | Pass | Fail | Crash | NotSupported | InternalError | Other |
+|---|---|---|---|---|---|---|
+| Chromium | 41,825 | 37 | 4 | 2,590 | 1,278 | 4 QW |
+| WebKit | 41,820 | 37 | 4 | 2,590 | 1,278 | 4 QW, 5 CW |
+| Firefox | 41,768 | 90 | 4 | 2,590 | 1,278 | 4 QW, 3 CW, 1 Timeout |
+
+The InternalErrors are all `shaders.builtin_functions` precision cases,
+"Reference oracle requires an unavailable rounding mode": dEQP's
+reference needs directed rounding (`FE_UPWARD` and the others), which
+WebAssembly does not have ([Wasm limitations](../wasm-limitations.md)).
+That is a Kandelo boundary, not a driver result. The NotSupported cases
+are features the driver does not expose: more than 4 samples, RGB16F
+rendering, separate depth and stencil images, ASTC and the ES 3.1+
+extensions.
+
+Every Fail and Crash on Chromium and WebKit but one was fixed at
+`57d496ced0`, and the regate below shows them passing: the level-of-detail
+bias limit (10), constant-expression derivatives (12), `lowp uint`
+negation (8), MIN and MAX blending with a folded constant factor (6
+`fragment_ops`), `DEPTH32F_STENCIL8` cube faces specified one at a time
+(2 crashes) and the two `pbo.upload.split_upload_last_*` crashes (which of the
+fixes cured them was not isolated). The one left is `fbo.completeness.size.distinct`: ES 3.0 makes
+a framebuffer of different-sized attachments complete, and WebGL 2
+refuses it (Known gaps).
+
+**dEQP-GLES2**: Chromium 17,383 Pass / 35 Fail, WebKit 17,382 / 35,
+Firefox 17,363 / 56; 353 NotSupported each. Against the last
+full run before ES 3.0 (29, 29 and 50 Fails), the 6 more on every engine are
+`texture.mipmap.{2d,cube}.bias`, broken by an interim level-of-detail
+bias clamp and passing again at `57d496ced0`. The rest are the known
+seamless cube filtering boundary and the sized `R8`/`RG8` disagreement.
+
+**dEQP-EGL**, the same case for case on all three engines: Pass 610,
+Fail 132, NotSupported 2,888, Missing 294, QualityWarning 1. Every Fail
+and Missing case is the "No sharing" gap: `sharing` (98 Fail; dEQP's
+sharing threads abort the process when the share context is refused,
+which leaves the 294 Missing), and the cases that make a second context
+current on one pbuffer (`color_clears`, `render`, `query_context`,
+`multicontext`, `thread_cleanup`). Their number grew from 9 before ES
+3.0 because ES 3.0 configs now exist: the `gles3` and `gles2_gles3` variants,
+and `query_context`'s second API, meet the same limit.
+
+**Regate at `57d496ced0`** (adds multisampled window configs), the
+families those changes touch: dEQP-GLES3 `fbo`, `texture.mipmap`,
+`texture.format`, `texture.specification`, `pbo`, `negative_api.texture`,
+`shaders.constant_expressions`, `shaders.operator.unary_operator`,
+`shaders.invariance`, `fragment_ops`, `multisample`, `state_query` and
+`implementation_limits` (10,071 cases); dEQP-GLES2 `texture.mipmap`,
+`fragment_ops`, `fbo`, `state_query`, `shaders.invariance` and
+`implementation_limits` (3,194); dEQP-EGL `choose_config`,
+`query_config`, `create_context`, `query_context`, `create_surface`,
+`query_surface`, `swap_buffers`, `preserve_swap`, `resize`,
+`color_clears`, `render`, `multicontext` and `info` (1,045). Evidence:
+`.context/es3/results/regate-57d496ced0/`.
+
+| Engine | GLES3 Pass / Fail | GLES2 Pass / Fail | EGL Pass / Fail |
+|---|---|---|---|
+| Chromium | 9,946 / 1 | 3,021 / 12 | 211 / 33 |
+| WebKit | 9,946 / 1 | 3,021 / 12 | 211 / 33 |
+| Firefox | 9,897 / 50 | 3,000 / 33 | 211 / 33 |
+
+Chromium and WebKit fail only the boundaries named above. The EGL Fails
+are all "No sharing"; `choose_config` and `query_config` pass with the
+multisampled configs. Firefox fails, besides those, cases Chromium and
+WebKit pass with the same driver output. Standalone WebGL 2 pages with no
+Kandelo code reproduce these as confirmed Firefox defects, on Firefox
+159.0 and not on Chromium or WebKit:
+
+- `shaders.invariance` (12 in each suite):
+  [`FIREFOX-INVARIANT-POSITION-IGNORED`](../../tests/runtime-workarounds/FIREFOX-INVARIANT-POSITION-IGNORED/entry.md).
+  GLES2 meets it too because the driver emits every shader as GLSL ES
+  3.00.
+- `texture.mipmap.*.projected` (19 in GLES3, 9 in GLES2; the other 2
+  GLES2 cases are the seamless cube boundary on every engine): the level
+  of detail falls below the ES 3.0.6 §3.8.10.1 lower bound along the
+  triangles' shared edge,
+  [`FIREFOX-PROJECTED-MIPMAP-EDGE-LOD`](../../tests/runtime-workarounds/FIREFOX-PROJECTED-MIPMAP-EDGE-LOD/entry.md).
+- `multisample.fbo_{4,max}_samples` coverage-invert cases (4):
+  `SAMPLE_COVERAGE_INVERT` is ignored (§4.1.3),
+  [`FIREFOX-SAMPLE-COVERAGE-INVERT-IGNORED`](../../tests/runtime-workarounds/FIREFOX-SAMPLE-COVERAGE-INVERT-IGNORED/entry.md).
+- `fbo.blit.rect.nearest_consistency_{min, min_reverse_src_dst_x,
+  min_reverse_src_dst_y}` (3): a minifying `NEAREST` blit is not
+  separable (§4.3.3),
+  [`FIREFOX-BLIT-NEAREST-MIN-INCONSISTENT`](../../tests/runtime-workarounds/FIREFOX-BLIT-NEAREST-MIN-INCONSISTENT/entry.md).
+
+The other 11 Firefox blit Fails remain suspected Firefox defects: the
+magnifying `nearest_consistency_mag*` cases (3), whose standalone
+variants are consistent, the `out_of_bounds*_linear` cases (7) and
+`fbo.blit.default_framebuffer.srgb8_alpha8_linear_out_of_bounds_blit_to_default`
+(1). The full run also had 4 `shaders.texture_functions.texturegrad`
+Fails on Firefox, which the regate did not select. They are a confirmed
+Firefox defect, not intermittent: cube `textureGrad` drops one tangential
+gradient component per face,
+[`FIREFOX-CUBE-GRAD-COMPONENT-DROPPED`](../../tests/runtime-workarounds/FIREFOX-CUBE-GRAD-COMPONENT-DROPPED/entry.md).
+A `texture.units.all_units.only_2d` Timeout on Firefox was not rerun.
+
+**Regate at `19b203f10c`** (the level-of-detail bias limit becomes 14
+and a renderer requirement; `EGL_CONFORMANT` becomes 0): dEQP-GLES3 and
+dEQP-GLES2 `info`, `color_clear`, `texture.mipmap`,
+`shaders.texture_functions`, `state_query` and `implementation_limits`
+(1,875 and 569 cases), and dEQP-EGL `choose_config`, `query_config`,
+`create_context`, `query_context` and `info` (191), on all three
+engines. Every case has the status it had in the last run that selected
+it (the regate above, else the full run). The suites still choose their
+configs with no conformance bit set. Evidence:
+`.context/es3/results/regate-19b203f10c/`.
+
+| Engine | GLES3 Pass / Fail | GLES2 Pass / Fail | EGL Pass / Fail |
+|---|---|---|---|
+| Chromium | 1,866 / 0 | 562 / 7 | 114 / 8 |
+| WebKit | 1,866 / 0 | 562 / 7 | 114 / 8 |
+| Firefox | 1,843 / 23 | 553 / 16 | 114 / 8 |
+
+The GLES2 Fails on every engine are the seamless cube boundary, the EGL
+Fails "No sharing" (`query_context` on a second pbuffer context), and
+Firefox's others its projected-mipmap and cube `textureGrad` defects
+above.
 
 ### Slice 7 Task 7: `GL_OES_texture_npot`, Firefox
 
@@ -1066,18 +1204,23 @@ known to us:
   There is no workaround; the confirmed entry is
   [`FIREFOX-INVARIANT-POSITION-IGNORED`](../../tests/runtime-workarounds/FIREFOX-INVARIANT-POSITION-IGNORED/entry.md)
   (recorded after this run).
-- **Projected mipmapping on Firefox, 7 cases (suspected engine
-  defect).** `texture.mipmap.2d.projected.{linear_linear_clamp,
+- **Projected mipmapping on Firefox, 7 cases (engine defect,
+  confirmed).** `texture.mipmap.2d.projected.{linear_linear_clamp,
   linear_nearest_mirror, linear_nearest_repeat, nearest_linear_clamp,
   nearest_linear_repeat, nearest_nearest_mirror}` (6) and
   `texture.mipmap.cube.projected.nearest_linear` (1) find 31 or so pixels
   outside dEQP's LOD bounds on Firefox and pass on Chromium and WebKit,
-  from the same `deqp-gles2.wasm` and stream. No standalone reproduction
-  separates the engine yet, so this is suspected. An open alternative:
-  Firefox's LOD approximation for projected coordinates may be one the
-  specification permits (ES 2.0.25 §3.7.7 allows an approximation of the
-  scale factor), which would make these cases a precision boundary rather
-  than a defect.
+  from the same `deqp-gles2.wasm` and stream. A standalone WebGL 2 page
+  with no Kandelo code (self-judging, a port of dEQP's verifier) later
+  reproduced it on Firefox 159.0 on macOS, and not on Chromium
+  159.0.8154.6 or WebKit 27.2: on the pixels along the edge a quad's two
+  triangles share, Firefox's level of detail is up to 0.66 below the
+  lower bound OpenGL ES 3.0.6 §3.8.10.1 places on any approximation of
+  the scale factor. That settles the open alternative this run left, that
+  Firefox's approximation might be one the specification permits. There
+  is no workaround; the confirmed entry is
+  [`FIREFOX-PROJECTED-MIPMAP-EDGE-LOD`](../../tests/runtime-workarounds/FIREFOX-PROJECTED-MIPMAP-EDGE-LOD/entry.md)
+  (recorded after this run).
 
 **NotSupported, with dEQP's reasons:** `texture` 113 (72 compressed
 formats: "Compressed texture format not supported"; 41
@@ -1607,10 +1750,32 @@ These are open limits of the stack or of this record, not results.
   face alone. `LINEAR` cube sampling near a face edge differs (slice 4b
   Task 6, above).
 - **Firefox ignores `invariant gl_Position`** on macOS with an Apple GPU
-  (Firefox 155.0; confirmed,
+  (Firefox 155.0 and 159.0; confirmed,
   [`FIREFOX-INVARIANT-POSITION-IGNORED`](../../tests/runtime-workarounds/FIREFOX-INVARIANT-POSITION-IGNORED/entry.md)),
-  with no workaround: 12 `functional.shaders.invariance` cases, one shape
-  reproduced standalone.
+  with no workaround: 12 `functional.shaders.invariance` cases in each of
+  dEQP-GLES2 and dEQP-GLES3, one shape reproduced standalone.
+- **Firefox under-estimates projected mipmap level of detail** along the
+  shared edge of a quad's two triangles, below the ES 3.0.6 §3.8.10.1
+  lower bound, on macOS with an Apple GPU (Firefox 159.0; confirmed,
+  [`FIREFOX-PROJECTED-MIPMAP-EDGE-LOD`](../../tests/runtime-workarounds/FIREFOX-PROJECTED-MIPMAP-EDGE-LOD/entry.md)),
+  with no workaround: `texture.mipmap.*.projected`, 19 cases in
+  dEQP-GLES3 and 9 in dEQP-GLES2.
+- **Firefox ignores `SAMPLE_COVERAGE_INVERT`** (ES 3.0.6 §4.1.3) on macOS
+  with an Apple GPU (Firefox 159.0; confirmed,
+  [`FIREFOX-SAMPLE-COVERAGE-INVERT-IGNORED`](../../tests/runtime-workarounds/FIREFOX-SAMPLE-COVERAGE-INVERT-IGNORED/entry.md)),
+  with no workaround: 4 `multisample.fbo_{4,max}_samples` cases.
+- **Firefox drops one tangential component of a cube `textureGrad`
+  gradient** per face on macOS with an Apple GPU (Firefox 159.0;
+  confirmed,
+  [`FIREFOX-CUBE-GRAD-COMPONENT-DROPPED`](../../tests/runtime-workarounds/FIREFOX-CUBE-GRAD-COMPONENT-DROPPED/entry.md)),
+  with no workaround: 4 `shaders.texture_functions.texturegrad` cube
+  cases.
+- **Firefox's minifying `NEAREST` blits are not separable** (ES 3.0.6
+  §4.3.3) on macOS with an Apple GPU (Firefox 159.0; confirmed,
+  [`FIREFOX-BLIT-NEAREST-MIN-INCONSISTENT`](../../tests/runtime-workarounds/FIREFOX-BLIT-NEAREST-MIN-INCONSISTENT/entry.md)),
+  with no workaround: 3 `fbo.blit.rect.nearest_consistency_min*` cases.
+  The other 11 Firefox-only `fbo.blit` Fails are not reproduced
+  standalone and remain suspected.
 
 ## Defects found and fixed
 

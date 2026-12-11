@@ -11,8 +11,8 @@ and validation results remain separate in the ledger.
 
 The source pin is `a119e62de3bb38dae67f05abee8acd011e0c729c` from
 [Khronos VK-GL-CTS](https://github.com/KhronosGroup/VK-GL-CTS/tree/a119e62de3bb38dae67f05abee8acd011e0c729c).
-The `graphics-cts` package builds original `deqp-egl`, `deqp-gles2` and
-their data archive, linked against the Rust driver. The old stack's adapted
+The `graphics-cts` package builds original `deqp-egl`, `deqp-gles2`,
+`deqp-gles3` and their data archive, linked against the Rust driver. The old stack's adapted
 dEQP-EGL subset package was deleted by the Rust GPU switch.
 
 An API family is not complete merely because a C symbol exists or a focused
@@ -29,13 +29,19 @@ authorized by this map.
 | Suite | Unique case paths | Unique groups | SHA256 of recorded case list |
 | --- | --- | --- | --- |
 | GLES2 | 19,825 | 941 | `d39ae3e3c1ab3595f747edc071d227ae2797498d99fbf77a25576314a46f876a` |
+| GLES3 | 48,336 | 2,376 | `11ffa20e3d9d1b6cbdc7538ac3faaefc19c850ad2e0374ea42c78b2c39abd248` |
 | EGL | 4,117 | 308 | `6cfc775002e37be1670aaa6486434099eaea9ef9b3ea68140e807778f83d8fc8` |
 
 Group counts exclude the suite root and count distinct non-case prefixes.
 
 The GLES2 inventory was observed through the normal browser renderer in
 `graphics-cts-renderer-caselist-r3-1031-215558-fa20`; the EGL inventory was
-reconfirmed through the real Node guest retirement consumer. Their original
+reconfirmed through the real Node guest retirement consumer. The GLES3
+inventory is what `deqp-gles3 --deqp-runmode=txt-caselist` registers on
+Chromium through the normal browser renderer
+(`scripts/run-graphics-cts.sh gles3 chromium --caselist`, which repeats it
+for a new pin); it contains every case of the pinned AOSP `gles3-*`
+must-pass lists (44,804) plus the accuracy, performance and stress trees. Their original
 case lists are retained in the evidence locations recorded by the ledger.
 Enumerating cases does not execute their assertions.
 
@@ -103,6 +109,77 @@ Enumerating cases does not execute their assertions.
 | `dEQP-GLES2.stress.memory.*` | 80 | G01, G03, G06, G08 |
 | `dEQP-GLES2.stress.special_float.*` | 21 | G07 |
 | `dEQP-GLES2.stress.vertex_arrays.*` | 116 | G03 |
+
+## GLES3 families
+
+The baseline IDs above describe ES 2.0 and EGL. The OpenGL ES 3.0 areas are
+not yet in the compatibility record, so these rows have no baseline
+mapping yet.
+
+| Upstream case or family | Cases | Baseline areas |
+| --- | --- | --- |
+| `dEQP-GLES3.accuracy.interpolation.*` | 32 | pending |
+| `dEQP-GLES3.accuracy.texture.*` | 188 | pending |
+| `dEQP-GLES3.functional.attribute_location.*` | 298 | pending |
+| `dEQP-GLES3.functional.buffer.*` | 695 | pending |
+| `dEQP-GLES3.functional.clipping.*` | 602 | pending |
+| `dEQP-GLES3.functional.color_clear.*` | 19 | pending |
+| `dEQP-GLES3.functional.default_vertex_array_object.*` | 1 | pending |
+| `dEQP-GLES3.functional.default_vertex_attrib.*` | 80 | pending |
+| `dEQP-GLES3.functional.depth_stencil_clear.*` | 11 | pending |
+| `dEQP-GLES3.functional.dither.*` | 20 | pending |
+| `dEQP-GLES3.functional.draw.*` | 324 | pending |
+| `dEQP-GLES3.functional.draw_buffers_indexed.*` | 76 | pending |
+| `dEQP-GLES3.functional.fbo.*` | 2,079 | pending |
+| `dEQP-GLES3.functional.fence_sync.*` | 11 | pending |
+| `dEQP-GLES3.functional.flush_finish.*` | 5 | pending |
+| `dEQP-GLES3.functional.fragment_ops.*` | 3,176 | pending |
+| `dEQP-GLES3.functional.fragment_out.*` | 940 | pending |
+| `dEQP-GLES3.functional.implementation_limits.*` | 49 | pending |
+| `dEQP-GLES3.functional.instanced.*` | 45 | pending |
+| `dEQP-GLES3.functional.lifetime.*` | 58 | pending |
+| `dEQP-GLES3.functional.multisample.*` | 64 | pending |
+| `dEQP-GLES3.functional.negative_api.*` | 316 | pending |
+| `dEQP-GLES3.functional.occlusion_query.*` | 66 | pending |
+| `dEQP-GLES3.functional.pbo.*` | 56 | pending |
+| `dEQP-GLES3.functional.polygon_offset.*` | 28 | pending |
+| `dEQP-GLES3.functional.prerequisite.*` | 3 | pending |
+| `dEQP-GLES3.functional.primitive_restart.*` | 504 | pending |
+| `dEQP-GLES3.functional.rasterization.*` | 108 | pending |
+| `dEQP-GLES3.functional.rasterizer_discard.*` | 51 | pending |
+| `dEQP-GLES3.functional.read_pixels.*` | 48 | pending |
+| `dEQP-GLES3.functional.samplers.*` | 42 | pending |
+| `dEQP-GLES3.functional.shader_api.*` | 59 | pending |
+| `dEQP-GLES3.functional.shaders.*` | 21,935 | pending |
+| `dEQP-GLES3.functional.state_query.*` | 952 | pending |
+| `dEQP-GLES3.functional.texture.*` | 5,917 | pending |
+| `dEQP-GLES3.functional.transform_feedback.*` | 1,320 | pending |
+| `dEQP-GLES3.functional.ubo.*` | 2,357 | pending |
+| `dEQP-GLES3.functional.uniform_api.*` | 2,182 | pending |
+| `dEQP-GLES3.functional.vertex_array_objects.*` | 10 | pending |
+| `dEQP-GLES3.functional.vertex_arrays.*` | 1,005 | pending |
+| `dEQP-GLES3.info.extensions` | 1 | pending |
+| `dEQP-GLES3.info.render_target` | 1 | pending |
+| `dEQP-GLES3.info.renderer` | 1 | pending |
+| `dEQP-GLES3.info.shading_language_version` | 1 | pending |
+| `dEQP-GLES3.info.vendor` | 1 | pending |
+| `dEQP-GLES3.info.version` | 1 | pending |
+| `dEQP-GLES3.performance.api.*` | 175 | pending |
+| `dEQP-GLES3.performance.blend.*` | 16 | pending |
+| `dEQP-GLES3.performance.buffer.*` | 447 | pending |
+| `dEQP-GLES3.performance.compiler.*` | 370 | pending |
+| `dEQP-GLES3.performance.depth.*` | 56 | pending |
+| `dEQP-GLES3.performance.shader.*` | 1,008 | pending |
+| `dEQP-GLES3.performance.texture.*` | 109 | pending |
+| `dEQP-GLES3.stress.draw.*` | 74 | pending |
+| `dEQP-GLES3.stress.fence_sync.*` | 6 | pending |
+| `dEQP-GLES3.stress.long.*` | 28 | pending |
+| `dEQP-GLES3.stress.long_running_shaders.*` | 32 | pending |
+| `dEQP-GLES3.stress.long_shaders.*` | 8 | pending |
+| `dEQP-GLES3.stress.memory.*` | 80 | pending |
+| `dEQP-GLES3.stress.occlusion_query.*` | 4 | pending |
+| `dEQP-GLES3.stress.special_float.*` | 31 | pending |
+| `dEQP-GLES3.stress.vertex_arrays.*` | 154 | pending |
 
 ## EGL families
 
