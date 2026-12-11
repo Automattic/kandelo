@@ -157,6 +157,24 @@ not prove POSIX behavior. A passing Node/Vitest path does not prove browser
 behavior. A passing browser demo does not prove ABI compatibility. A
 micro-benchmark does not prove application performance.
 
+### Browser engine coverage for shared runtime changes
+
+For a shared kernel, VFS, ABI, or host-runtime change that affects browser
+guests, run a focused browser test on Chromium, Firefox, and WebKit before
+handing off the change. Choose a test that exercises the changed behavior in
+a real guest on each engine. For an engine-specific path, include the
+affected engine and exercise the shared path on the other engines as applicable.
+
+For a Playwright spec, select `--project=chromium --project=firefox
+--project=webkit`. For `xtask perf-program`, run the workload once per engine
+with `--host browser --browser-runtime <engine>` for correctness coverage.
+The Chromium app and conformance commands below keep their existing scope.
+Use the focused three-engine check alongside the applicable suite.
+
+Report the outcome for each engine, including skipped cases and the specific
+reason an engine or guest configuration could not run. Identify the engines
+used for performance measurements and limit performance claims to those runs.
+
 Core validation surface:
 
 | Suite | Command | Primary evidence for |
