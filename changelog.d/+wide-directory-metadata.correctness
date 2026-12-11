@@ -1,0 +1,1 @@
+Charge root filesystem directory entries and inode tables for their allocated metadata, allowing wide directories within the existing memory limit.

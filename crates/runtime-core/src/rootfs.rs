@@ -68,14 +68,16 @@ const O_TRUNC: u32 = 0o1000;
 const O_DIRECTORY: u32 = 0o200000;
 const MAX_DIRTY_PERSISTENT_TIMESTAMPS: usize = 64;
 const RESERVED_IMAGE_INODES: u64 = 2;
-const INODE_METADATA_BYTES: usize = 512;
-const FREE_INODE_METADATA_BYTES: usize = 8;
+// These slots live inline in two contiguous vectors. Charge their actual
+// target layout; directory entries and other separately owned metadata carry
+// their own reservations.
+const INODE_METADATA_BYTES: usize = core::mem::size_of::<Option<Inode>>();
+const FREE_INODE_METADATA_BYTES: usize = core::mem::size_of::<u32>();
 type OwnedMetadata = crate::metadata_budget::MetadataBytes<'static>;
 
 fn own_metadata(bytes: &[u8]) -> Result<OwnedMetadata, Errno> {
     OwnedMetadata::copy_from(&ROOTFS_METADATA, bytes)
 }
-const _: () = assert!(core::mem::size_of::<Option<Inode>>() <= INODE_METADATA_BYTES);
 
 /// Directory entry type codes as reported through getdents64 `d_type`.
 const DT_FIFO: u32 = 1;
@@ -9465,6 +9467,7 @@ mod tests {
         let mut source = image_host(&image);
         load_image(image.len() as u64, &mut source).unwrap();
         enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
+        link(b"/hello.txt", b"/reclaimable").unwrap();
         let before = metadata_budget_usage().0;
         set_metadata_budget_bytes(before).unwrap();
         let tree = export_tree();
@@ -9475,6 +9478,12 @@ mod tests {
         assert_eq!(export_tree(), tree);
         assert_eq!(*storage.0.lock(), journal);
         unlink(b"/hello.txt").unwrap();
+        // Removing the overlay name releases its entire directory-entry charge.
+        // The base name still needs a retained tombstone for journal lookups.
+        let after_base_unlink = metadata_budget_usage().0;
+        assert!(after_base_unlink < before);
+        unlink(b"/reclaimable").unwrap();
+        assert!(metadata_budget_usage().0 < after_base_unlink);
         rename(b"/big.txt", b"/z").unwrap();
         assert_eq!(lstat(b"/z").unwrap().st_size, 45_000);
         assert!(metadata_budget_usage().0 < before);
