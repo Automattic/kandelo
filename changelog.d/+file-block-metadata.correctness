@@ -1,1 +1,0 @@
-Programs now get a preferred I/O size and an allocated-block count from the same filesystem metadata in `stat`, `fstat`, `lstat`, `fstatat`, and `statx`. Sparse KIFS files report the blocks they occupy, and Node directory mounts report the host's own values. Existing ABI 56 programs can read the updated fields with their current libc.
