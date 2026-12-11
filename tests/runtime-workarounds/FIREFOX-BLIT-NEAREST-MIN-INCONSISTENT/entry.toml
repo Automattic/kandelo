@@ -1,0 +1,37 @@
+id = "FIREFOX-BLIT-NEAREST-MIN-INCONSISTENT"
+kind = "bug"
+status = "confirmed"
+runtimes = ["firefox"]
+summary = "A minifying NEAREST blitFramebuffer maps some destination pixels to the wrong source texel, breaking a uniform grid"
+reports = "human-only"
+
+# The page judges itself: it blits a grid of uniform cells with NEAREST in
+# 14 rectangle and orientation variants and checks that the result is a
+# grid. Chromium and WebKit are controls, run by hand with the driver (see
+# entry.md).
+[[repro]]
+kind = "browser-page"
+entry = "repro.html"
+targets = ["firefox"]
+self_judging = true
+attempts = 2
+min_reproduced = 1
+timeout_seconds = 180
+
+# No product workaround exists; these prose sites disclose the defect.
+[[sites_without_tags]]
+path = "docs/graphics/kgpu-conformance.md"
+note = "Prose: the Firefox fbo.blit.rect.nearest_consistency_min* failures on the kgpu stack, their cause, and the link to this entry; the other Firefox blit failures stay suspected. No workaround is implemented."
+
+[[sites_without_tags]]
+path = "docs/browser-support.md"
+note = "Prose: the Firefox known-limitation section for this defect; links this entry and the conformance record. No workaround is implemented."
+
+[[observed]]
+runtime = "firefox"
+version = "159.0"
+os = "macos"
+reproduced = true
+date = 2026-12-10
+source = "suite"
+released = false
