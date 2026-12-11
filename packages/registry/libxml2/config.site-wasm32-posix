@@ -1,0 +1,7 @@
+: "${WASM_POSIX_SDK_CONFIG_SITE:?WASM_POSIX_SDK_CONFIG_SITE must name sdk/config.site}"
+# shellcheck source=/dev/null
+. "$WASM_POSIX_SDK_CONFIG_SITE"
+
+# The resolver adds zlib's include directory through CPPFLAGS, so the
+# header probe depends on the package's inputs.
+unset ac_cv_header_zlib_h
