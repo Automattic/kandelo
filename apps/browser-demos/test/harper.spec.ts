@@ -6,6 +6,7 @@ import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { ABI_VERSION } from "../../../host/src/generated/abi";
 import { ensureDirRecursive } from "../../../host/src/vfs/image-helpers";
+import { resolveImageOwnedLazyAsset } from "../../../host/src/vfs/vfs-asset-group-reference";
 
 // An isolated guest image exercises the packaged executables and canonical
 // lazy paths without rebuilding the full shell product or its other packages.
@@ -18,10 +19,12 @@ test("Harper shares one lazy archive for CLI linting and LSP diagnostics and cor
   fs.chown("/home/maker", 1000, 1000);
   fs.writeFile("/home/maker/probe.md", new TextEncoder().encode("This is an test.\n"));
   fs.writeFile("/home/maker/code.c", new TextEncoder().encode("// This is an test.\nint main(void) { return 0; }\n"));
-  const archiveUrl = new URL("/harper-probe.zip", baseURL).href;
   const spec = SHELL_LAZY_ARCHIVE_SPECS.find(spec => spec.id === "harper")!;
-  const archive = registerDeclaredShellLazyArchive(fs, { ...spec, archiveUrl },
-    resolverPath => resolveBinary(resolverPath));
+  // The image keeps the shell's own address for the archive; the kernel maps
+  // it under a directory whose request this test answers.
+  const lazyAssetDirectory = new URL("/harper-probe/", baseURL).href;
+  const archiveUrl = resolveImageOwnedLazyAsset(lazyAssetDirectory, spec.archiveUrl)!;
+  const archive = registerDeclaredShellLazyArchive(fs, spec, resolverPath => resolveBinary(resolverPath));
   let archiveRequests = 0;
   await page.route(archiveUrl, route => {
     archiveRequests++;
@@ -38,7 +41,7 @@ test("Harper shares one lazy archive for CLI linting and LSP diagnostics and cor
     .toBe(true);
   const moduleUrl = (relative: string) => new URL(
     `/@fs/${fileURLToPath(new URL(relative, import.meta.url))}`, baseURL).href;
-  const results = await page.evaluate(async ({ kernelModule, probeModule, kernelUrl, imageUrl }) => {
+  const results = await page.evaluate(async ({ kernelModule, probeModule, kernelUrl, imageUrl, lazyAssetDirectory }) => {
     const { BrowserKernel } = await import(kernelModule);
     const { HarperLspProbe, exerciseHarperLsp } = await import(probeModule);
     let stdout = "";
@@ -56,6 +59,7 @@ test("Harper shares one lazy archive for CLI linting and LSP diagnostics and cor
       await kernel.initFromImage({
         kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
         vfsImage: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
+        lazyAssetDirectory,
       });
       const downloadsAtBoot = downloads.length;
       const run = async (text: string, file?: string) => {
@@ -88,7 +92,7 @@ test("Harper shares one lazy archive for CLI linting and LSP diagnostics and cor
   }, {
     kernelModule: moduleUrl("../../../host/src/browser-kernel-host.ts"),
     probeModule: moduleUrl("../../../host/test/support/harper-lsp-probe.ts"),
-    kernelUrl, imageUrl,
+    kernelUrl, imageUrl, lazyAssetDirectory,
   });
   expect(results.bad.code, results.bad.stderr).toBe(1);
   expect(JSON.parse(results.bad.stdout)[0].lints.some((lint: any) => lint.rule === "AnA" && lint.suggestions.includes("Replace with: “a”"))).toBe(true);
