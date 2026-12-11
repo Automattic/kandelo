@@ -1,0 +1,1 @@
+Return PHP script inode integers even when their high bit is set on 32-bit guests.
