@@ -951,8 +951,10 @@ An entry's key covers the SDK identity (the glue sources and headers, libc,
 `crt1.o`, the ABI contract, the LLVM directory and the driver), the clang
 and plugin files, the exact compile command and the include-path variables
 clang reads, so any change compiles the glue again. Without a writable cache
-directory the glue is compiled on every link. Delegated links run in a
-sandbox that cannot reach the cache, so they compile the glue as before.
+directory the glue is compiled on every link. A link delegated from a guest
+(see [Running SDK tools natively](#running-sdk-tools-natively)) uses its
+delegation service's own cache instead, so the links of one machine share
+their glue.
 
 ### stdio read buffering
 
@@ -2133,6 +2135,17 @@ requires the native clang to be the guest SDK's clang version. Clang's
 resource directory is mapped to the guest's, so `-g` objects are also the
 same bytes.
 
+Delegated links reuse the SDK glue objects an earlier delegated link
+compiled (see [Files linked automatically](#files-linked-automatically)).
+The cache belongs to the delegation service: it is in the service's
+private directory beside the SDK copy, holds only what that machine's
+delegated links compiled, and is removed with it when the machine is
+destroyed. The supervisor names it to the native tool in a variable the
+tool's environment gets from the supervisor alone, so a guest can neither
+set it nor point a tool at another cache. Like the private temporary
+directory beside it, no guest path maps to it unless a mount contains the
+host's temporary directory.
+
 Files the native tool creates are host files with the guest's umask
 applied, so the guest sees the same mode as for a file it created itself.
 Their owner is the mount's default owner (`extraMounts` `uid` and `gid`,
@@ -2173,7 +2186,8 @@ for each run. The sandbox lets it:
   libraries a native program needs (`/usr/lib` and `/System` on macOS;
   `/usr`, `/lib` and the dynamic loader's files on Linux; the Nix store
   where it exists);
-- write the service's private temporary directory and `/dev/null`;
+- write the service's private temporary directory and glue cache, and
+  `/dev/null`;
 - look up the metadata of any host path. Neither sandbox confines `stat`
   separately from reading a directory, so a guest can learn that a host
   path exists, and its size and times, but not what it holds.

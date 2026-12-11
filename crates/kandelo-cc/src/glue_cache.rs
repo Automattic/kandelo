@@ -14,10 +14,12 @@
 //! changed SDK or command compiles again rather than reusing old objects.
 //!
 //! Entries live in `$XDG_CACHE_HOME/kandelo/sdk-glue`, or
-//! `$HOME/.cache/kandelo/sdk-glue`. Each is published whole by renaming a
-//! finished staging directory, so a reader never sees a partial entry. The
-//! cache only saves time: any failure to read or write it compiles the glue
-//! as before.
+//! `$HOME/.cache/kandelo/sdk-glue`. A link delegated from a Kandelo guest
+//! (`crate::delegate`) uses the cache directory of the host service that
+//! ran it instead, which its supervisor names. Each entry is published whole
+//! by renaming a finished staging directory, so a reader never sees a
+//! partial entry. The cache only saves time: any failure to read or write it
+//! compiles the glue as before.
 
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -48,9 +50,14 @@ fn absolute_env(name: &str) -> Option<PathBuf> {
 }
 
 impl GlueCache {
-    /// The user's cache directory, or `None` when neither `XDG_CACHE_HOME`
-    /// nor `HOME` names one.
+    /// The delegation service's cache for a delegated link, otherwise the
+    /// user's cache directory, or `None` when neither `XDG_CACHE_HOME` nor
+    /// `HOME` names one.
     pub fn from_environment() -> Option<GlueCache> {
+        #[cfg(not(target_os = "kandelo"))]
+        if let Some(root) = absolute_env(crate::delegate::supervisor::GLUE_CACHE_ENV) {
+            return Some(GlueCache::at(root));
+        }
         let base = absolute_env("XDG_CACHE_HOME")
             .or_else(|| absolute_env("HOME").map(|home| home.join(".cache")))?;
         Some(GlueCache::at(base.join("kandelo").join("sdk-glue")))
