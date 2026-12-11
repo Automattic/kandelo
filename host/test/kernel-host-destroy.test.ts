@@ -176,6 +176,25 @@ describe("kernel host destroy containment boundary", () => {
     ]);
   });
 
+  it("stops syscall trace polling when the Node kernel host is destroyed", async () => {
+    vi.useFakeTimers();
+    try {
+      const { host, testable } = testableHost(() => {});
+      testable.request = vi.fn(async () => ({ gracefulDetachComplete: true }));
+      const unsubscribe = host.subscribeSyscalls(vi.fn());
+
+      expect(vi.getTimerCount()).toBe(1);
+      await host.destroy();
+      expect(vi.getTimerCount()).toBe(0);
+
+      testable.worker.postMessage.mockClear();
+      unsubscribe();
+      expect(testable.worker.postMessage).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("bounds a missing Node destroy response before final realm release", async () => {
     vi.useFakeTimers();
     try {
