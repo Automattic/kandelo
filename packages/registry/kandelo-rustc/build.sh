@@ -6,18 +6,23 @@ source "$repo/scripts/package-build-roots.sh"
 kandelo_package_prepare_build_roots "$here" wasm32
 work="$KANDELO_PACKAGE_WORK_DIR"
 src="$work/src"
-project="$src/sdk/guest-rust"
-mkdir -p "$project" "$src/crates"
-cp "$repo/sdk/guest-rust/Cargo.toml" "$repo/sdk/guest-rust/Cargo.lock" "$project/"
-cp -R "$repo/sdk/guest-rust/src" "$project/src"
-for member in wasm-artifact program-abi; do
+rm -rf "$src"
+mkdir -p "$src/crates"
+# The program is a workspace crate built natively for the build machine and
+# here for Kandelo, like kandelo-cc: stage it with its path dependencies and
+# the workspace lockfile.
+for member in kandelo-rustc wasm-artifact program-abi; do
   cp -R "$repo/crates/$member" "$src/crates/$member"
   rm -rf "$src/crates/$member/target" "$src/crates/$member/tests"
   awk '/^\[dev-dependencies\]/ { skip = 1; next } /^\[/ { skip = 0 } !skip' \
     "$repo/crates/$member/Cargo.toml" > "$src/crates/$member/Cargo.toml"
 done
+cp "$repo/Cargo.lock" "$src/Cargo.lock"
+# build.rs reuses xtask's canonical ABI digest calculation.
+mkdir -p "$src/tools/xtask/src"
+cp "$repo/tools/xtask/src/local_abi_identity.rs" "$src/tools/xtask/src/"
 {
-  printf '[workspace]\nresolver = "2"\nmembers = ["crates/wasm-artifact", "crates/program-abi"]\nexclude = ["sdk/guest-rust"]\n\n'
+  printf '[workspace]\nresolver = "2"\nmembers = ["crates/kandelo-rustc", "crates/wasm-artifact", "crates/program-abi"]\n\n'
   sed -n '/^\[workspace.package\]/,/^$/p' "$repo/Cargo.toml"
 } > "$src/Cargo.toml"
 source "$repo/sdk/activate.sh"
@@ -35,18 +40,20 @@ fi
 export KANDELO_GUEST_PROGRAM_ABI_DIGEST="$digest"
 (
   source "$repo/scripts/package-rust-build-env.sh"
-  kandelo_package_rust_build_env "$repo" "$project" "$work" "$here/patches"
+  kandelo_package_rust_build_env "$repo" "$src" "$work" "$here/patches"
   export CARGO_PROFILE_RELEASE_LTO=false
-  cd "$project"
-  cargo build --locked --release --target wasm32-unknown-kandelo-std --target-dir "$work/target"
+  cd "$src"
+  cargo build --locked --release --target wasm32-unknown-kandelo-std --target-dir "$work/target" \
+    -p kandelo-rustc --bin kandelo-rustc
 )
 # The SDK's crate ports, which the Cargo entry point selects for projects
 # that lock registry libc or psm (src/sdk_crates.rs): the Kandelo libc this
-# build's std uses, assembled by scripts/build-rust-sysroot.sh from
+# build's std uses, assembled by the build machine's copy of this program
+# (src/sysroot.rs) from
 # sdk/rust/libc-upstream and libc-kandelo.patch, and the psm ports.
 ports="$work/crate-ports/share/kandelo/rust-sdk/crates"
 mkdir -p "$ports/patches"
-cp -R "$project/.kandelo-rust/sysroot/libc-kandelo" "$ports/libc"
+cp -R "$src/.kandelo-rust/sysroot/libc-kandelo" "$ports/libc"
 cp "$repo"/sdk/rust/crate-patches/*.patch "$ports/patches/"
 bash "$repo/images/vfs/scripts/create-deterministic-zip.sh" "$work/crate-ports" "$work/rust-crate-ports.zip"
 export WASM_POSIX_INSTALL_LOCAL_MIRROR=0 WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto

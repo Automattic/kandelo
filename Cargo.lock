@@ -1042,6 +1042,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kandelo-rustc"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "wasm-artifact",
+ "wasm-posix-program-abi",
+]
+
+[[package]]
 name = "kgpu-stream"
 version = "0.1.0"
 

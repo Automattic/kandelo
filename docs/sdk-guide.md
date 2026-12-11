@@ -791,7 +791,7 @@ check into programs that cannot fork. Fork-capable programs, and programs
 linked with raw clang against the Kandelo libc, get it when they are prepared
 (`scripts/run-wasm-fork-instrument.sh`). An assignment that already has the
 check keeps it, so a program that passes through both steps, such as every
-Rust binary `wasm32posix-cargo` builds, has one check per assignment.
+Rust binary the SDK's rustc links, has one check per assignment.
 Preparation also instruments some programs the link step guarded: one that
 maps side modules (rustc and the clang tools do) and a side module itself.
 It removes their checks before instrumenting, because its optimizer would

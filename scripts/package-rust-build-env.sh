@@ -87,6 +87,10 @@ kandelo_package_rust_build_env() {
     version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$fork_libc/Cargo.toml" | head -n1)"
     [ -n "$version" ] || return 1
     export RUSTC="$rust_dir/rustc-kandelo" RUST_LIBC_UNSTABLE_MUSL_V1_2_3=1
+    # install_local_binary prepares linked programs under the package's own
+    # fork policy, which may need the raw executable; the SDK compiler must
+    # not prepare them at link time first.
+    export KANDELO_RUSTC_PREPARE=0
     config="$CARGO_HOME/config.toml"
     printf '[patch.crates-io]\nlibc = { path = "%s" }\n' "$fork_libc" > "$config"
     (cd "$src" && cargo update -p libc --precise "$version") || return

@@ -19,6 +19,8 @@ inputs = [
   "scripts/package-build-roots.sh",
   "scripts/package-rust-build-env.sh",
   "scripts/build-rust-sysroot.sh",
+  "cargo:kandelo-rustc",
+  "sdk/src/kandelo-rustc.sh",
   "sdk/activate.sh",
   "sdk/rust",
 ]

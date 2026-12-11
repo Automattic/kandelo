@@ -1,6 +1,8 @@
 fn main() -> std::process::ExitCode {
     let mut arguments = std::env::args();
     let executable = arguments.next().unwrap_or_else(|| "rustc".into());
+    // The name the program runs as selects the entry point: the SDK wrapper
+    // scripts start it under the tool's name.
     let tool = std::path::Path::new(&executable)
         .file_name()
         .and_then(|name| name.to_str())

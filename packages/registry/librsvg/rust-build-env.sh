@@ -44,6 +44,9 @@ librsvg_rust_build_env() {
     [ -n "$fork_libc_version" ] || { echo "ERROR: cannot read the libc fork version" >&2; return 1; }
 
     export RUSTC="$LIBRSVG_RUSTC"
+    # The package's install step prepares linked programs; the SDK compiler
+    # must not prepare them at link time first.
+    export KANDELO_RUSTC_PREPARE=0
     export RUST_LIBC_UNSTABLE_MUSL_V1_2_3=1
     # WHY a directory of its own: the package resolver already exports
     # <work-dir>/cargo-home as the recipe's CARGO_HOME. The vendored-crate

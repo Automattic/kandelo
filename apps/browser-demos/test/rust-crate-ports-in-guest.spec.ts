@@ -5,7 +5,12 @@ import { expect } from "@playwright/test";
 import { opfsTest as test } from "./support/opfs-page";
 import { createRustCargoImage, resolveRustCargoArtifacts } from "../../../host/test/fixtures/rust-cargo";
 import { rustCompilerEnv } from "../../../host/test/fixtures/rust-compiler";
-import { RUST_CRATE_PORT_FIXTURE_FILES } from "../../../host/test/fixtures/rust-crate-ports";
+import {
+  RUST_CRATE_PORT_FIXTURE_FILES,
+  RUST_CRATE_PORT_NOTICES,
+  RUST_CRATE_PORT_RECORD,
+  RUST_CRATE_PORT_TREE,
+} from "../../../host/test/fixtures/rust-crate-ports";
 import { rustSourceFixtureFiles } from "../../../host/test/fixtures/rust-native-dependency-source";
 
 const paths = resolveRustCargoArtifacts();
@@ -75,6 +80,9 @@ test("guest Cargo builds registry libc and psm as the SDK's ports", async ({ pag
       body: JSON.stringify(result, null, 2), contentType: "application/json",
     });
     expect(result.result.stdout).toContain("psm stack switches kept 10 marks");
+    for (const notice of RUST_CRATE_PORT_NOTICES) expect(result.result.stderr).toContain(notice);
+    for (const row of RUST_CRATE_PORT_RECORD) expect(result.record).toContain(row);
+    for (const shown of RUST_CRATE_PORT_TREE) expect(result.tree.stdout).toContain(shown);
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.close(error => error ? reject(error) : resolve());

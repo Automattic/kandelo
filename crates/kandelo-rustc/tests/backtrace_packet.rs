@@ -1,8 +1,8 @@
 //! Native decoder/ownership tests. Actual VM capture is tested by the host.
 extern crate alloc;
-#[path = "../../rust/std-overlay/backtrace/src/backtrace/kandelo.rs"]
+#[path = "../../../sdk/rust/std-overlay/backtrace/src/backtrace/kandelo.rs"]
 mod kandelo;
-#[path = "../../rust/std-overlay/backtrace/src/backtrace/kandelo_wire.rs"]
+#[path = "../../../sdk/rust/std-overlay/backtrace/src/backtrace/kandelo_wire.rs"]
 mod wire;
 pub struct Frame { inner: kandelo::Frame }
 #[unsafe(no_mangle)]

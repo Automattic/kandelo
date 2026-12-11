@@ -5,7 +5,7 @@ revision = 2
 inputs = [
   "packages/registry/rust-profiler-runtime-bundle/build.sh",
   "images/vfs/scripts/create-deterministic-zip.sh",
-  "sdk/guest-rust/licenses",
+  "crates/kandelo-rustc/licenses",
   "scripts/package-build-roots.sh",
   "scripts/install-local-binary.sh",
 ]

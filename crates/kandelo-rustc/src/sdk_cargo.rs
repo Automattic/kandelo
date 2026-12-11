@@ -2,7 +2,7 @@
 //! A versioned executable path alone does not invalidate crate fingerprints:
 //! Cargo also hashes the complete, genuine verbose compiler version output.
 
-use crate::sdk_identity;
+use crate::layout::{Layout, TARGET};
 use std::os::unix::{
     fs::{PermissionsExt, symlink},
     process::{CommandExt, ExitStatusExt},
@@ -13,69 +13,88 @@ use std::{
     process::Command,
 };
 
-const INSTALLED_CARGO: &str = "/usr/libexec/cargo";
-
 pub(super) fn run(args: &[String]) -> crate::Result<i32> {
-    let mut command = Command::new(INSTALLED_CARGO);
-    if !cargo_query(args) {
-        default_c_tools(&mut command);
+    let layout = Layout::for_cargo()?;
+    let mut command = Command::new(&layout.cargo);
+    // The libc crate selects musl's 64-bit time ABI, Kandelo's, with this.
+    if std::env::var_os("RUST_LIBC_UNSTABLE_MUSL_V1_2_3").is_none() {
+        command.env("RUST_LIBC_UNSTABLE_MUSL_V1_2_3", "1");
+    }
+    // Inside Kandelo the build host is the target. Elsewhere Cargo builds for
+    // Kandelo unless told otherwise, and `cargo tree` shows Kandelo's graph.
+    if !layout.native && std::env::var_os("CARGO_BUILD_TARGET").is_none() {
+        command.env("CARGO_BUILD_TARGET", TARGET);
+    }
+    let query = cargo_query(args);
+    if !query {
+        default_c_tools(&mut command, layout.native);
+    }
+    // Queries skip compiler selection inside Kandelo. The build machine's
+    // own rustc does not know the Kandelo target, so there `cargo tree` and
+    // `cargo metadata` need the SDK's compiler for its target information.
+    if !query || !layout.native {
         let explicit = std::env::var_os("RUSTC");
         let requested = explicit.clone().unwrap_or_else(|| "rustc".into());
-        if let Some(compiler) = resolve_executable(&requested) {
-            let own = std::env::current_exe()
-                .and_then(std::fs::canonicalize)
-                .map_err(|error| format!("locating SDK compiler: {error}"))?;
-            // Custom compilers and other tool modes keep their original
-            // executable selection. A symlink to this SDK's rustc is safe.
-            let rustc_name = matches!(
+        let sdk = std::fs::canonicalize(&layout.compiler)
+            .map_err(|error| format!("locating SDK compiler {}: {error}", layout.compiler.display()))?;
+        // Custom compilers and other tool modes keep their original
+        // executable selection. A link to this SDK's rustc is safe.
+        let ours = resolve_executable(&requested).is_some_and(|compiler| {
+            matches!(
                 compiler.file_name().and_then(OsStr::to_str),
-                Some("rustc" | "kandelo-rustc" | "wasm32posix-rustc")
+                Some("rustc" | "kandelo-rustc" | "wasm32posix-rustc" | "rustc-kandelo")
+            ) && std::fs::canonicalize(&compiler).ok().as_ref() == Some(&sdk)
+        });
+        // The build machine's own rustc cannot build for Kandelo, so there
+        // the SDK's compiler is also the default.
+        if ours || (explicit.is_none() && !layout.native) {
+            let link = compiler_link(&layout.compiler_cache()?, &layout.identity()?, &sdk)?;
+            select_sdk_compiler(&mut command, &link, explicit.is_some())?;
+        }
+    }
+    if !query {
+        // `cargo run` and `cargo test` hand Kandelo programs to the runner
+        // where this machine cannot run them itself. Cargo's own variable
+        // for the runner takes precedence.
+        if let Some(runner) = &layout.runner {
+            let variable = format!(
+                "CARGO_TARGET_{}_RUNNER",
+                TARGET.to_ascii_uppercase().replace('-', "_")
             );
-            if rustc_name && std::fs::canonicalize(&compiler).ok().as_ref() == Some(&own) {
-                let identity = sdk_identity::read(Path::new(sdk_identity::INSTALLED_MANIFEST))?;
-                let home = match std::env::var_os("CARGO_HOME").filter(|value| !value.is_empty()) {
-                    Some(home) => PathBuf::from(home),
-                    None => PathBuf::from(
-                        std::env::var_os("HOME")
-                            .ok_or("Cargo SDK entry point requires HOME or CARGO_HOME")?,
-                    )
-                    .join(".cargo"),
-                };
-                select_sdk_compiler(
-                    &mut command,
-                    &compiler_link(&home, &identity, &own)?,
-                    explicit.is_some(),
-                )?;
+            if std::env::var_os(variable).is_none() {
+                let runner = serde_json::to_string(runner).map_err(|error| error.to_string())?;
+                command.args(["--config".to_owned(), format!("target.{TARGET}.runner={runner}")]);
             }
         }
-        // Global options before the command: Cargo reads --config anywhere.
-        let crates = crate::sdk_crates::overrides(
-            &|| {
-                let mut cargo = Command::new(INSTALLED_CARGO);
-                for (name, value) in command.get_envs() {
-                    match value {
-                        Some(value) => cargo.env(name, value),
-                        None => cargo.env_remove(name),
-                    };
-                }
-                cargo
-            },
-            args,
-            Path::new(crate::sdk_crates::INSTALLED_PORTS),
-        )?;
-        command.args(crates);
     }
+    // Builds use the ports, and so do `cargo tree` and `cargo metadata`, so
+    // that they show the graph that builds. Other commands get none. Global
+    // options go before the command: Cargo reads --config anywhere.
+    let crates = crate::sdk_crates::overrides(
+        &|| {
+            let mut cargo = Command::new(&layout.cargo);
+            for (name, value) in command.get_envs() {
+                match value {
+                    Some(value) => cargo.env(name, value),
+                    None => cargo.env_remove(name),
+                };
+            }
+            cargo
+        },
+        args,
+        &layout,
+    )?;
+    command.args(crates);
     command.args(args);
     let error = command.exec();
-    Err(format!("starting installed Cargo: {error}"))
+    Err(format!("starting {}: {error}", layout.cargo.display()))
 }
 
 /// Build scripts compile C, C++ and assembly through the cc crate, which
 /// reads <TOOL>_<target> before TARGET_<TOOL> and <TOOL>. Default them to the
 /// SDK's tools for Kandelo's target; a caller's own setting wins. Inside
-/// Kandelo the build host is the target, so a plain <TOOL> counts too. The
-/// host's wasm32posix-cargo sets the same defaults.
-fn default_c_tools(command: &mut Command) {
+/// Kandelo the build host is the target, so a plain <TOOL> counts too.
+fn default_c_tools(command: &mut Command, native: bool) {
     for (tool, driver) in [
         ("CC", "wasm32posix-cc"),
         ("CXX", "wasm32posix-c++"),
@@ -88,7 +107,8 @@ fn default_c_tools(command: &mut Command) {
             format!("TARGET_{tool}"),
             tool.to_owned(),
         ];
-        if names.iter().all(|name| std::env::var_os(name).is_none()) {
+        let considered = if native { &names[..] } else { &names[..3] };
+        if considered.iter().all(|name| std::env::var_os(name).is_none()) {
             command.env(&names[0], driver);
         }
     }
@@ -165,7 +185,7 @@ fn cargo_query(args: &[String]) -> bool {
         })
 }
 
-fn compiler_link(home: &Path, identity: &str, compiler: &Path) -> crate::Result<PathBuf> {
+fn compiler_link(cache: &Path, identity: &str, compiler: &Path) -> crate::Result<PathBuf> {
     if identity.len() != 64
         || !identity
             .bytes()
@@ -176,7 +196,7 @@ fn compiler_link(home: &Path, identity: &str, compiler: &Path) -> crate::Result<
     if !compiler.is_absolute() {
         return Err("SDK compiler-cache target must be absolute".into());
     }
-    let directory = home.join("kandelo/compilers").join(identity);
+    let directory = cache.join(identity);
     std::fs::create_dir_all(&directory)
         .map_err(|error| format!("creating SDK compiler cache: {error}"))?;
     // Canonicalize only the directory: canonicalizing the executable symlink
@@ -210,9 +230,13 @@ pub(super) fn verbose_version_query(args: &[String]) -> bool {
     }
 }
 
-pub(super) fn compiler_version(compiler: &str, args: &[String]) -> crate::Result<i32> {
+pub(super) fn compiler_version(
+    layout: &Layout,
+    compiler: &Path,
+    args: &[String],
+) -> crate::Result<i32> {
     use std::io::Write;
-    let identity = sdk_identity::read(Path::new(sdk_identity::INSTALLED_MANIFEST))?;
+    let identity = layout.identity()?;
     let output = Command::new(compiler)
         .args(args)
         .output()
@@ -369,9 +393,9 @@ mod tests {
             .join("rustc");
         std::fs::create_dir_all(link.parent().unwrap()).unwrap();
         std::fs::write(&link, b"keep me").unwrap();
-        assert!(compiler_link(&directory.0, &id, &compiler).is_err());
+        assert!(compiler_link(&directory.0.join("kandelo/compilers"), &id, &compiler).is_err());
         assert_eq!(std::fs::read(link).unwrap(), b"keep me");
-        assert!(compiler_link(&directory.0, "../other", &compiler).is_err());
+        assert!(compiler_link(&directory.0.join("kandelo/compilers"), "../other", &compiler).is_err());
     }
 
     #[test]

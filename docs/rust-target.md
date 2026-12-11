@@ -41,7 +41,9 @@ copies of either fail: `libc` does not build, and `psm` raises `SIGSEGV` at
 its first stack switch. `wasm32posix-cargo` and the in-guest `cargo` build
 them as the SDK's Kandelo ports instead, from a private copy of the
 project's lockfile under the target directory. The project's `Cargo.toml`
-and `Cargo.lock` are unchanged.
+and `Cargo.lock` are unchanged. Every build says which ports it uses on
+stderr, and lists them in `<target-dir>/kandelo-sdk-crates/ports.txt`.
+`cargo tree` and `cargo metadata` show the ports too.
 
 - `libc` builds as `libc` 0.2.185 with `sdk/rust/libc-kandelo.patch`,
   whatever 0.2 version the project locks. A dependency that requires a
@@ -466,14 +468,11 @@ and aborting panics. Node, Chromium and Firefox resolve the expected user
 source lines. The tested WebKit engine provides function names without
 instruction offsets, so its trace has names but no source lines.
 
-Build through the normal `wasm32posix-cargo` wrapper. It retains function
-names and prepares available DWARF source lines automatically. The guest
-compiler entry point selects the same preparation flags. Ordinary guest Cargo
-builds capture backtraces across a persistent reboot and a source edit on all
-four hosts. The host wrapper retains immutable
-original linker outputs below the Cargo target directory, so a no-change build
-can prepare from the original again. It does not instrument generated fork
-runtime code a second time. Release builds still need debug information for
+Build through the normal `wasm32posix-cargo` wrapper. The SDK's rustc, the
+same program on the build machine and inside Kandelo, prepares each linked
+program once, when it links: it retains function names and prepares
+available DWARF source lines. Ordinary guest Cargo builds capture backtraces
+across a persistent reboot and a source edit on all four hosts. Release builds still need debug information for
 user source lines, for example:
 
 ```toml
@@ -553,9 +552,10 @@ Loading a Rust `cdylib` with `dlopen` is not validated.
 `std::process` (and anything reaching `fork`) uses fork+exec on musl.
 Kandelo runs `fork` via a compile-time Wasm transform
 (`wasm-fork-instrument`), and the kernel refuses an uninstrumented
-artifact at guest-initiated exec. `wasm32posix-cargo` detects fork-using
-outputs (they import `kernel.kernel_fork`) and runs
-`scripts/run-wasm-fork-instrument.sh` automatically. `wasm-fork-instrument`
+artifact at guest-initiated exec. The SDK's rustc prepares every linked
+program with `wasm-fork-instrument` (through
+`scripts/run-wasm-fork-instrument.sh` on the build machine), which
+instruments those that import `kernel.kernel_fork`. `wasm-fork-instrument`
 is verified to work on Rust/LLVM codegen.
 
 ## Documented boundaries
@@ -601,14 +601,21 @@ in a private sysroot:
 - `sdk/rust/std-overlay/` — `kandelo` arms in `library/std` (the unix
   pal and errno), `library/unwind` and `library/backtrace` (file-copy
   overlay onto the toolchain's `rust-src`, which is not a submodule).
-- `scripts/build-rust-sysroot.sh` — assembles the fork (submodule +
-  patch) and the private sysroot (mirror-by-symlink + patched `rust-src`),
-  installs the std target spec as
+- `crates/kandelo-rustc` — the SDK's `rustc`, `cargo`, `rustdoc` and
+  `clippy-driver` entry points: one program, built for Kandelo by the
+  `kandelo-rustc` package and for the build machine by
+  `sdk/bin/wasm32posix-cargo` and `scripts/build-rust-sysroot.sh`. Its
+  `src/layout.rs` is the only place the two differ: where the toolchain,
+  sysroot, crate ports and fork instrumenter are, and whether Cargo needs
+  a runner. On the build machine `src/sysroot.rs` assembles the fork
+  (submodule + patch) and the private sysroot (mirror-by-symlink + patched
+  `rust-src`), installs the std target spec as
   `lib/rustlib/wasm32-unknown-kandelo-std/target.json`, compiles `std`
   for that target once into `lib/rustlib/wasm32-unknown-kandelo-std/lib/`,
-  and writes a `rustc` wrapper that injects `--sysroot` and
-  `-Zunstable-options` (rustc resolves a custom target by name from the
-  sysroot only with that flag);
+  and installs the program beside it as `rustc-kandelo`, which injects
+  `--sysroot` and `-Zunstable-options` (rustc resolves a custom target by
+  name from the sysroot only with that flag), and `kandelo-rust.json`,
+  the layout it reads;
   `scripts/export-rust-overlay.sh` captures std-overlay edits.
 
 First checkout: `git submodule update --init sdk/rust/libc-upstream`.
@@ -620,13 +627,16 @@ installed Rust target: builds need only the `RUSTC` wrapper,
 `-Z json-target-spec`. `wasm32posix-cargo` supplies these. The target
 must be selected by name, not by JSON path: rlibs record their target
 identity, and the prebuilt `std` does not load into a build that names
-the target by path (E0461). `scripts/build-rust-sysroot.sh` records a
-digest of its inputs (the script, target spec, libc submodule commit and
-patch, std overlay, and toolchain) and rebuilds only when it changes, so
-`wasm32posix-cargo` runs it before every build. Cargo does not track the
-sysroot's `std`, so after a rebuild `wasm32posix-cargo` also discards the
-crate's `target/wasm32-unknown-kandelo-std/` output; a build that drives
-cargo directly against a changed sysroot needs a clean target directory.
+the target by path (E0461). The sysroot records a digest of its inputs
+(`src/sysroot.rs`, the target spec, libc submodule commit and patch, std
+overlay and patch, and toolchain) and rebuilds only when it changes, so
+`wasm32posix-cargo` brings it up to date before every command. As inside
+Kandelo, the SDK's rustc adds the SDK's identity (that digest and the
+program's own source) to `rustc -vV`, which Cargo fingerprints, so a
+changed SDK rebuilds the crates built with the old one. `wasm32posix-cargo
+run` and `test` run programs with `examples/run-wasm.ts` through Cargo's
+`target.wasm32-unknown-kandelo-std.runner` setting, unless
+`CARGO_TARGET_WASM32_UNKNOWN_KANDELO_STD_RUNNER` names another runner.
 
 ### Rust packages
 

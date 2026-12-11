@@ -31,21 +31,28 @@ npx tsx examples/run-wasm.ts <name>.wasm
 ```
 
 `std` builds use the private sysroot with a prebuilt `std` (from
-`scripts/build-rust-sysroot.sh`); see below.
+`scripts/build-rust-sysroot.sh`, which runs the Rust SDK program's
+`src/sysroot.rs`); see below.
 
 ## Quick start: `wasm32posix-cargo`
 
 From a Rust package directory, inside `scripts/dev-shell.sh`:
 
 ```
-wasm32posix-cargo run --release -- [prog args]   # build + (instrument) + run
+wasm32posix-cargo run --release -- [prog args]   # build + run
 wasm32posix-cargo build --release                # just build
 ```
 
-The wrapper assembles the private sysroot (including the prebuilt
-`std`) on first use, selects the target by name, sets the `RUSTC`
-wrapper and the musl-time64 env var, and fork-instruments any output
-that uses fork (e.g. a `std::process` command that needs `pre_exec`). The manual flow below is what it automates.
+`wasm32posix-cargo` is the Rust SDK's Cargo entry point
+(`crates/kandelo-rustc`), the same program Kandelo runs as `cargo`. It
+assembles the private sysroot (including the prebuilt `std`) on first
+use, builds for `wasm32-unknown-kandelo-std` unless told otherwise, makes
+the SDK's rustc Cargo's compiler, sets the musl-time64 env var, and runs
+programs with `examples/run-wasm.ts` (Cargo's runner setting). The SDK's
+rustc prepares each linked program when it links: it keeps names and
+debug source lines, and fork-instruments programs that use fork (e.g. a
+`std::process` command that needs `pre_exec`). The manual flow below is
+what it automates.
 
 The wrapper also builds a project's registry `libc` and `psm` as the SDK's
 Kandelo ports, without changing its `Cargo.toml` or `Cargo.lock` (see
@@ -63,7 +70,11 @@ rustc drives the SDK driver and its `lang_start` entry connects to
 Kandelo's crt1). `cargo build` produces a runnable `.wasm` directly — no
 staticlib or separate link step. `scripts/build-rust-sysroot.sh`
 installs the target spec into the private sysroot and compiles `std` and `libtest` for
-it once, so the target is selected by name with no `-Z build-std`.
+it once, so the target is selected by name with no `-Z build-std`. It
+installs the SDK's rustc there as `rustc-kandelo`; output it links is
+prepared like `wasm32posix-cargo`'s. Package recipes set
+`KANDELO_RUSTC_PREPARE=0`, because their install step prepares programs
+under the package's fork policy.
 
 The SDK supplies the linker and CRT objects; the target disables Rust's
 self-contained linker fallback. It does not require a separate Rust-bundled
@@ -225,8 +236,9 @@ registry `libc` fails to build. The patch header explains the port and its
 exit condition, upstream recognition of a Kandelo tier-3 target.
 
 User projects get both ports from `wasm32posix-cargo` and the in-guest
-`cargo` (`sdk/guest-rust/src/sdk_crates.rs`). For `build`, `run`, `check`,
-`test`, `bench`, `doc`, `rustc`, `rustdoc` and `clippy`, they:
+`cargo` (`crates/kandelo-rustc/src/sdk_crates.rs`). For `build`, `run`, `check`,
+`test`, `bench`, `doc`, `rustc`, `rustdoc`, `clippy`, `tree` and
+`metadata`, they:
 
 1. resolve the project with `cargo metadata`, which updates or checks its
    `Cargo.lock` as the build would, honoring `--locked`, `--frozen` and
@@ -238,6 +250,26 @@ User projects get both ports from `wasm32posix-cargo` and the in-guest
 3. copy `Cargo.lock` there, move its `libc` to the port's version and its
    `psm` to the patched copy, and build with `resolver.lockfile-path`
    pointing at that copy.
+
+Each of these commands that uses a port says so on stderr, unless given
+`-q` or `CARGO_TERM_QUIET=true`. It prints one line per port: the
+version that builds, the version `Cargo.lock` selects when the two
+differ, and the port's path. A final line names the opt-out:
+
+```
+Kandelo: using the SDK's port of libc 0.2.185 for Cargo.lock's 0.2.191 (/usr/share/kandelo/rust-sdk/crates/libc)
+Kandelo: using the SDK's port of psm 0.1.21 (crates.io source patched by /usr/share/kandelo/rust-sdk/crates/patches/psm-0.1.21.patch)
+Kandelo: ports listed in /home/maker/project/target/kandelo-sdk-crates/ports.txt
+Kandelo: KANDELO_RUST_SDK_CRATES=0 uses the crates.io copies instead
+```
+
+`cargo tree` and `cargo metadata` show the ports, so they describe the graph
+that builds. Each build also writes
+`<target-dir>/kandelo-sdk-crates/ports.txt`, with one tab-separated row per
+port: the crate, the version `Cargo.lock` selects, the version that builds,
+the port, and the patch's SHA-256 (`-` for `libc`, whose port is a whole
+crate). A build that uses no port removes the file. A build with
+`KANDELO_RUST_SDK_CRATES=0` leaves the file as it was.
 
 The project's `Cargo.toml` and `Cargo.lock` never change, and plain
 `cargo` outside the SDK builds the upstream crates. A project that patches

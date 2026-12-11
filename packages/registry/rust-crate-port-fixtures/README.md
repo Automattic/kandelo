@@ -12,7 +12,7 @@ Guest acceptance (`host/test/rust-crate-ports-in-guest.test.ts` and its
 browser twin) copies this tree into the persistent VFS and runs
 `cargo run --offline --locked -j1`. The SDK's `cargo` builds `libc` and `psm`
 as its Kandelo ports from a private lockfile
-(`sdk/guest-rust/src/sdk_crates.rs`); the program then switches to heap
+(`crates/kandelo-rustc/src/sdk_crates.rs`); the program then switches to heap
 stacks through `psm`, nested, and checks the frames it left there. The
 acceptance also requires the project's `Cargo.lock` to be unchanged.
 
