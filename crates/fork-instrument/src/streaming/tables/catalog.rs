@@ -84,7 +84,20 @@ pub(super) fn discover(
     }
     let kinds = FrozenReferenceKinds::new(scan, runtime, limits.metadata_bytes)?;
     let types = SourceTypes::new(scan);
-    let source: [u8; 32] = scan.source_fingerprint();
+    // Snapshot records bind the executable table baseline. Debug paths and
+    // compiler analysis records can vary before emission discards them, so
+    // omit those sections from this identity while keeping all executable
+    // sections and runtime custom sections such as dylink.0.
+    let mut source = Sha256::new();
+    crate::artifact_io::copy_without_custom(scan.input(), &mut source, |name| {
+        matches!(name, "name" | "producers")
+            || name == crate::facts::SECTION
+            || name == crate::facts::CODE_HASH_SECTION
+            || name == crate::debug_info::SECTION
+            || name.starts_with(".debug_")
+            || name.starts_with(".zdebug_")
+    })?;
+    let source = source.finalize();
     let mut tables = Vec::new();
     let mut descriptor = Vec::new();
     descriptor.extend_from_slice(&abi::WPK_FORK_IMPORTED_TABLES_MAGIC);
@@ -142,7 +155,7 @@ pub(super) fn discover(
         // A fingerprint is an opaque, guest-checked binding to this exact
         // artifact's baseline. It is not a cross-backend serialization of IR.
         let mut hash = Sha256::new();
-        hash.update(b"kandelo-native-table-baseline-v1\0");
+        hash.update(b"kandelo-native-table-baseline-v2\0");
         hash.update(source);
         hash.update(owner.to_le_bytes());
         let last_page = module.global(

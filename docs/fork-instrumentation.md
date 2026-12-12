@@ -641,9 +641,10 @@ read-only local tables use their static baseline without a generation guard.
 Imported-table descriptors preserve the existing format.
 
 Save emits the existing 56-byte descriptor and one full single-run record for
-each dirty page. The baseline fingerprint remains an opaque 32-byte binding;
-native generation hashes the exact original module and original table owner,
-using source coordinates. Restore checks that binding and page
+each dirty page. The baseline fingerprint remains an opaque 32-byte binding.
+Native generation hashes the original executable sections, runtime custom
+sections, and original table owner. Names, producer labels, debug sections,
+and compiler analysis records are excluded. Restore checks that binding and page
 headers, grows with a saved typed entry spanning the old end, decodes entries
 inside Wasm and marks restored pages dirty. One nine-local scalar tuple serves
 all original tables, including mixed table32/table64 declarations. Planning and
