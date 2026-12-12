@@ -1,5 +1,5 @@
-use crate::{IoBuffer, kandelo_image_fs::BlockSource};
-use core::cell::RefCell;
+use crate::{IoBuffer, io_buffer::StagedIoBuffer, kandelo_image_fs::BlockSource};
+use core::{cell::RefCell, ops::DerefMut};
 use sha2::{Digest, Sha256};
 use wasm_posix_shared::Errno;
 
@@ -457,26 +457,54 @@ impl<Target: PositionedImageWriter> ImageBuilder<Target> {
     }
 }
 
-struct CachedPage<Key> {
-    key: Option<Key>,
-    bytes: IoBuffer<u8>,
+trait PageBytes: DerefMut<Target = [u8]> + Sized {
+    fn zeroed(length: usize) -> Result<Self, Errno>;
 }
+
+impl PageBytes for IoBuffer<u8> {
+    fn zeroed(length: usize) -> Result<Self, Errno> {
+        Self::try_filled(length, 0)
+    }
+}
+
+impl PageBytes for StagedIoBuffer<u8> {
+    fn zeroed(length: usize) -> Result<Self, Errno> {
+        Self::try_filled(length, 0)
+    }
+}
+
+struct CachedPage<Key, Page = IoBuffer<u8>> {
+    key: Option<Key>,
+    bytes: Option<Page>,
+}
+
+impl<Key, Page> CachedPage<Key, Page> {
+    const fn empty() -> Self {
+        Self { key: None, bytes: None }
+    }
+}
+
+type DataPage<Page = IoBuffer<u8>> = CachedPage<u64, Page>;
+type IndexPage<Page = IoBuffer<u8>> = CachedPage<(usize, u64), Page>;
 
 struct ReadCache {
-    data: IoBuffer<CachedPage<u64>>,
-    index: IoBuffer<CachedPage<(usize, u64)>>,
+    data: IoBuffer<DataPage>,
+    index: IoBuffer<IndexPage>,
 }
 
-fn prepare_cache_page<Key>(pages: &mut [CachedPage<Key>], length: usize) -> Result<(), Errno> {
-    if !pages[0].bytes.is_empty() {
+fn prepare_cache_page<Key, Page: PageBytes>(
+    pages: &mut [CachedPage<Key, Page>],
+    length: usize,
+) -> Result<(), Errno> {
+    if pages[0].bytes.is_some() {
         return Ok(());
     }
-    match IoBuffer::try_filled(length, 0) {
-        Ok(bytes) => pages[0].bytes = bytes,
+    match Page::zeroed(length) {
+        Ok(bytes) => pages[0].bytes = Some(bytes),
         Err(Errno::ENOMEM) => {
             let victim = pages
                 .iter()
-                .position(|page| !page.bytes.is_empty())
+                .position(|page| page.bytes.is_some())
                 .ok_or(Errno::ENOMEM)?;
             pages.swap(0, victim);
         }
@@ -489,14 +517,12 @@ impl ReadCache {
     fn discard(&mut self) -> usize {
         let mut released = 0;
         for page in self.data.iter_mut() {
-            released += page.bytes.capacity();
-            page.key = None;
-            page.bytes = IoBuffer::new();
+            released += page.bytes.as_ref().map_or(0, IoBuffer::capacity);
+            *page = CachedPage::empty();
         }
         for page in self.index.iter_mut() {
-            released += page.bytes.capacity();
-            page.key = None;
-            page.bytes = IoBuffer::new();
+            released += page.bytes.as_ref().map_or(0, IoBuffer::capacity);
+            *page = CachedPage::empty();
         }
         released
     }
@@ -504,21 +530,31 @@ impl ReadCache {
     fn new(config: CacheConfig) -> Result<Self, Errno> {
         let mut data = IoBuffer::try_with_capacity(config.data_pages)?;
         for _ in 0..config.data_pages {
-            data.push(CachedPage {
-                key: None,
-                bytes: IoBuffer::new(),
-            });
+            data.push(CachedPage::empty());
         }
         let mut index = IoBuffer::try_with_capacity(config.index_pages)?;
         for _ in 0..config.index_pages {
-            index.push(CachedPage {
-                key: None,
-                bytes: IoBuffer::new(),
-            });
+            index.push(CachedPage::empty());
         }
         Ok(Self { data, index })
     }
+}
 
+/// One verified data page and one index page are enough to stream a checked
+/// image. A snapshot owns these temporary pages only when its export plan
+/// leaves too little live I/O credit for the regular cache.
+pub(crate) struct StagedImageReadCache {
+    identity: [u8; 32],
+    data: DataPage<StagedIoBuffer<u8>>,
+    index: IndexPage<StagedIoBuffer<u8>>,
+}
+
+struct ReadPages<'a, Page> {
+    data: &'a mut [DataPage<Page>],
+    index: &'a mut [IndexPage<Page>],
+}
+
+impl<Page: PageBytes> ReadPages<'_, Page> {
     fn ensure_index<Source: BlockSource>(
         &mut self,
         image: &VerifiedImage<Source>,
@@ -542,7 +578,8 @@ impl ReadCache {
             let width = DIGEST_BYTES;
             let start = (node % FANOUT as u64) as usize * width;
             let mut digest = [0; 32];
-            digest[..width].copy_from_slice(&self.index[parent].bytes[start..start + width]);
+            let bytes = self.index[parent].bytes.as_ref().ok_or(Errno::EIO)?;
+            digest[..width].copy_from_slice(&bytes[start..start + width]);
             if self.index.iter().all(|page| page.key.is_some()) {
                 self.index[..=parent].rotate_right(1);
             }
@@ -550,15 +587,11 @@ impl ReadCache {
         };
         prepare_cache_page(&mut self.index, INDEX_BYTES)?;
         self.index[0].key = None;
-        image.source.read_exact_at(
-            image.layout.node_offset(level, node)?,
-            &mut self.index[0].bytes,
-        )?;
+        let bytes = self.index[0].bytes.as_deref_mut().ok_or(Errno::EIO)?;
+        image.source.read_exact_at(image.layout.node_offset(level, node)?, bytes)?;
         let entries = image.layout.node_entries(level, node)?;
-        if self.index[0].bytes[entries * DIGEST_BYTES..]
-            .iter()
-            .any(|byte| *byte != 0)
-            || index_digest(level, entries, &self.index[0].bytes) != expected
+        if bytes[entries * DIGEST_BYTES..].iter().any(|byte| *byte != 0)
+            || index_digest(level, entries, bytes) != expected
         {
             return Err(Errno::EIO);
         }
@@ -581,15 +614,15 @@ impl ReadCache {
         let node = self.ensure_index(image, 0, block / fanout)?;
         let start = (block % fanout) as usize * width;
         let mut expected = [0; 32];
-        expected[..width].copy_from_slice(&self.index[node].bytes[start..start + width]);
+        let index_bytes = self.index[node].bytes.as_ref().ok_or(Errno::EIO)?;
+        expected[..width].copy_from_slice(&index_bytes[start..start + width]);
         let length = image.layout.block_length(block)?;
         prepare_cache_page(&mut self.data, DATA_BYTES)?;
         self.data[0].key = None;
         let offset = HEADER_BYTES as u64 + block * DATA_BYTES as u64;
-        image
-            .source
-            .read_exact_at(offset, &mut self.data[0].bytes[..length])?;
-        if leaf_digest(&self.data[0].bytes[..length]) != expected {
+        let bytes = &mut self.data[0].bytes.as_deref_mut().ok_or(Errno::EIO)?[..length];
+        image.source.read_exact_at(offset, bytes)?;
+        if leaf_digest(bytes) != expected {
             return Err(Errno::EIO);
         }
         self.data[0].key = Some(block);
@@ -647,6 +680,42 @@ impl<Source: BlockSource> VerifiedImage<Source> {
     }
 
     pub fn read_exact_at(&self, offset: u64, destination: &mut [u8]) -> Result<(), Errno> {
+        let mut cache = self.cache.try_borrow_mut().map_err(|_| Errno::EIO)?;
+        let ReadCache { data, index } = &mut *cache;
+        self.read_with_pages(offset, destination, ReadPages { data, index })
+    }
+
+    pub(crate) fn read_exact_at_for_export(
+        &self,
+        offset: u64,
+        destination: &mut [u8],
+        cache: &mut Option<StagedImageReadCache>,
+    ) -> Result<(), Errno> {
+        if cache.as_ref().is_some_and(|staged| staged.identity != self.identity) {
+            *cache = None;
+        }
+        if cache.is_none() {
+            match self.read_exact_at(offset, destination) {
+                Err(Errno::ENOMEM) => {},
+                result => return result,
+            }
+        }
+        let staged = cache.get_or_insert_with(|| StagedImageReadCache {
+            identity: self.identity,
+            data: CachedPage::empty(),
+            index: CachedPage::empty(),
+        });
+        let data = core::slice::from_mut(&mut staged.data);
+        let index = core::slice::from_mut(&mut staged.index);
+        self.read_with_pages(offset, destination, ReadPages { data, index })
+    }
+
+    fn read_with_pages<Page: PageBytes>(
+        &self,
+        offset: u64,
+        destination: &mut [u8],
+        mut cache: ReadPages<'_, Page>,
+    ) -> Result<(), Errno> {
         if self.source.len() != self.layout.physical_length
             || offset
                 .checked_add(destination.len() as u64)
@@ -655,7 +724,6 @@ impl<Source: BlockSource> VerifiedImage<Source> {
         {
             return Err(Errno::EIO);
         }
-        let mut cache = self.cache.try_borrow_mut().map_err(|_| Errno::EIO)?;
         let mut done = 0;
         while done < destination.len() {
             let position = offset + done as u64;
@@ -663,8 +731,8 @@ impl<Source: BlockSource> VerifiedImage<Source> {
             let within = (position % DATA_BYTES as u64) as usize;
             let page = cache.ensure_data(self, block)?;
             let count = (destination.len() - done).min(self.layout.block_length(block)? - within);
-            destination[done..done + count]
-                .copy_from_slice(&cache.data[page].bytes[within..within + count]);
+            let bytes = cache.data[page].bytes.as_ref().ok_or(Errno::EIO)?;
+            destination[done..done + count].copy_from_slice(&bytes[within..within + count]);
             done += count;
         }
         Ok(())

@@ -3988,7 +3988,13 @@ prepared AVL entries admitted against that I/O pool, rather than infallible
 standard B-tree insertion. Pointer expansion admits both its old runs and new
 page before replacement. Materialized blocks retain only their occupied byte
 prefix, expanding under old/new admission; emission synthesizes the unchanged
-zero tail rather than retaining a full 4 KiB for every small directory.
+zero tail rather than retaining a full 4 KiB for every small directory. Legacy image
+export retains one directory cursor per level and keeps content references
+only for files with bytes to stream. If the normal checked-image cache
+cannot admit a page while the export plan is live, the export holds up to
+one data page and one index page in the temporary I/O budget. These pages
+use the same verification as ordinary reads and release with the export
+plan at EOF, cancellation, replacement or reset.
 Directory append, record splitting and indexed-slot reuse prepare destination
 growth before modifying existing records or consuming a valid free slot.
 Directory-index credit ends before deferred-section sealing;
