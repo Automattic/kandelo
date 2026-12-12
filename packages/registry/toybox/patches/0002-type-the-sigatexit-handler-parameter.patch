@@ -8,20 +8,25 @@
 #     // signal 0 to let signal handlers tell actual signal from regular exit.
 #     ((void (*)(int))(al->arg))(0);
 #
-# Both handlers that reach it are declared to take nothing:
-# `dmesg_cleanup(void)` in toys/lsb/dmesg.c and `tempfile_handler(void)` in
-# lib/lib.c. Calling a function through an incompatible pointer type is
-# undefined behaviour. On x86 and ARM the extra argument is ignored, so the
-# bug is invisible; WebAssembly type-checks `call_indirect` against the table
-# entry at run time and traps instead, which Kandelo reports as SIGILL -- a
-# shell prints "Illegal instruction".
+# Four handlers that reach it are declared to take nothing:
+# `dmesg_cleanup(void)` in toys/lsb/dmesg.c, `tempfile_handler(void)` in
+# lib/lib.c, `top_cursor_cleanup(void)` in toys/posix/ps.c (top) and
+# `oflush(void)` in toys/net/netcat.c (netcat -o). Calling a function
+# through an incompatible pointer type is undefined behaviour. On x86 and
+# ARM the extra argument is ignored, so the bug is invisible; WebAssembly
+# type-checks `call_indirect` against the table entry at run time and traps
+# instead, which Kandelo reports as SIGILL -- a shell prints "Illegal
+# instruction".
 #
 # `dmesg` reaches it only on a terminal, under
 # `if (TT.use_color) sigatexit(dmesg_cleanup)` where `use_color` is
 # `isatty(1)`, so `dmesg | cat` is fine and `dmesg` at a prompt dies after
 # printing every record it was asked for.
 #
-# This fixes the two handlers AND the API that allowed them. Declaring the
+# `top` registers its handler whenever it runs without -b, and `netcat`
+# whenever -o is given, so both would trap on every normal exit.
+#
+# This fixes the four handlers AND the API that allowed them. Declaring the
 # parameter as `void (*)(int)` rather than `void *` makes a mis-shaped handler
 # a compile error everywhere, with no extra warning flags:
 #
@@ -29,9 +34,12 @@
 #            parameter of type 'void (*)(int)'
 #            [-Wincompatible-function-pointer-types]
 #
-# which clang treats as an error by default. That is the reason to prefer this
-# over just correcting the two handlers: it fixes the class rather than the
-# instances, and it would have caught this at build time on any host.
+# which clang treats as an error by default. That is the reason to prefer
+# this over just correcting the handlers: it fixes the class rather than the
+# instances, and it would have caught this at build time on any host. It is
+# how the top and netcat handlers were found. `oflush()` is also called
+# directly, so netcat gets a one-line `oflush_handler(int)` wrapper instead
+# of a changed signature.
 #
 # `sigatexit(0)` still clears the list, through the same `if (handler)` branch
 # as before. The list stores `char *`, so the now-typed pointer needs an
@@ -102,4 +110,43 @@ index cd58019..baecff2 100644
 +static void dmesg_cleanup(int signo)
  {
    color(0);
+ }
+diff --git a/toys/net/netcat.c b/toys/net/netcat.c
+index a280a1c..6c5e2c9 100644
+--- a/toys/net/netcat.c
++++ b/toys/net/netcat.c
+@@ -99,6 +99,12 @@ void oflush(void)
+   TT.opos = 0;
+ }
+ 
++// sigatexit() handlers take the signal number; see sigatexit() in lib/lib.c.
++static void oflush_handler(int signo)
++{
++  oflush();
++}
++
+ // Write data to output, and hex dump to -o if enabled.
+ void ohexwrite(int fd, void *buf, size_t len)
+ {
+@@ -137,7 +143,7 @@ void netcat_main(void)
+   if (TT.o) {
+     if (!strcmp(TT.o, "-")) TT.ofd = 1;
+     else TT.ofd = xcreate(TT.o, O_CREAT|O_TRUNC|O_WRONLY, 0666);
+-    sigatexit(oflush);
++    sigatexit(oflush_handler);
+   }
+ 
+   // Adjust idle and quit_delay to ms or -1 for no timeout
+diff --git a/toys/posix/ps.c b/toys/posix/ps.c
+index 582f76c..499204f 100644
+--- a/toys/posix/ps.c
++++ b/toys/posix/ps.c
+@@ -1493,7 +1493,7 @@ static int header_line(int line, int rev)
+   return line-1;
+ }
+ 
+-static void top_cursor_cleanup(void)
++static void top_cursor_cleanup(int signo)
+ {
+   xputsn("\e[?25h");
  }
