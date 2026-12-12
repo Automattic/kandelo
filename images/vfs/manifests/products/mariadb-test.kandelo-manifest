@@ -227,6 +227,8 @@ archive url=programs/wasm32/perl.zip base=/usr fmode_policy=preserve package=per
 /bin d 0755
 /usr d 0755
 /usr/bin d 0755
+/usr/lib d 0755
+/usr/lib/plugin d 0755
 /usr/local d 0755
 /usr/local/bin d 0755
 /usr/share d 0755
@@ -268,6 +270,7 @@ archive url=programs/wasm32/perl.zip base=/usr fmode_policy=preserve package=per
 /usr/bin/mariadb-upgrade f 0755 artifact=mariadb-upgrade.wasm package=mariadb
 /usr/bin/my_print_defaults f 0755 artifact=my_print_defaults.wasm package=mariadb
 /usr/bin/mariadb-client-test f 0755 artifact=mariadb-client-test.wasm package=mariadb
+/usr/lib/plugin/qa_auth_client.so f 0644 artifact=qa_auth_client.so package=mariadb
 # Upstream 10.5 mysql-test-run still looks for the original program name.
 /usr/bin/mysql_client_test l 0777 target=/usr/bin/mariadb-client-test package=mariadb
 /usr/bin/mariadb-import f 0755 artifact=mariadb-import.wasm package=mariadb
