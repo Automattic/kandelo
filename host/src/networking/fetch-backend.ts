@@ -2,6 +2,7 @@ import { notifyReadiness, readinessGeneration } from "./readiness-generation";
 import type { NetworkAddress, NetworkIO, UdpReceiveTarget } from "../types";
 import { EgressLink, SyntheticHostAddresses } from "./egress-link";
 import { NET_READINESS } from "../generated/abi";
+import { readHttpRequestHead } from "./http-request-head";
 import {
   parseNumericIpv4Hostname,
   validateSyntheticDnsHostname,
@@ -96,26 +97,13 @@ export class FetchNetworkBackend implements NetworkIO {
     newBuf.set(data, conn.sendBuf.length);
     conn.sendBuf = newBuf;
 
-    // Check if we have a complete HTTP request (headers end with \r\n\r\n)
-    const headerEnd = findHeaderEnd(conn.sendBuf);
-    if (headerEnd === -1) {
-      return data.length; // Still buffering
-    }
+    const request = readHttpRequestHead(conn.sendBuf);
+    if (!request) return data.length;
+    const { method, path, version, headers, contentLength, bodyStart } = request;
+    if (conn.sendBuf.length - bodyStart < contentLength) return data.length;
 
-    // Parse headers to check Content-Length
-    const headerStr = new TextDecoder().decode(conn.sendBuf.subarray(0, headerEnd));
-    const contentLength = parseContentLength(headerStr);
-    const bodyStart = headerEnd + 4; // skip \r\n\r\n
-    const bodyReceived = conn.sendBuf.length - bodyStart;
-
-    if (contentLength > 0 && bodyReceived < contentLength) {
-      return data.length; // Still waiting for body
-    }
-
-    // We have a complete request — parse and issue fetch asynchronously.
-    // Don't block with Atomics.wait — that deadlocks in web workers where the
-    // event loop must yield for fetch() promises to resolve.
-    const { method, path, headers, body } = parseHttpRequest(conn.sendBuf, headerEnd);
+    // Issue fetch asynchronously so the worker can service its promise.
+    const body = conn.sendBuf.subarray(bodyStart);
     const hostHeader = lastHeaderValue(headers, "host");
     const scheme = conn.port === 443 ? "https" : "http";
     const portSuffix = (conn.port === 80 || conn.port === 443) ? "" : `:${conn.port}`;
@@ -131,7 +119,7 @@ export class FetchNetworkBackend implements NetworkIO {
     // Copy body into a standard ArrayBuffer-backed Uint8Array for fetch compatibility
     // (the input buffer may be backed by SharedArrayBuffer which isn't accepted as BodyInit)
     const fetchBody: Uint8Array<ArrayBuffer> | undefined =
-      body && body.length > 0 ? new Uint8Array(body) as Uint8Array<ArrayBuffer> : undefined;
+      body.length > 0 ? new Uint8Array(body) as Uint8Array<ArrayBuffer> : undefined;
 
     // Fire-and-forget: start the async fetch. The response will be available
     // when recv() is called later. If recv() is called before the fetch completes,
@@ -159,7 +147,7 @@ export class FetchNetworkBackend implements NetworkIO {
           }
         }
 
-        conn.responseBuf = formatHttpResponse(response.status, response.statusText, response.headers, await response.arrayBuffer());
+        conn.responseBuf = formatHttpResponse(version, response.status, response.statusText, response.headers, await response.arrayBuffer());
         conn.fetchDone = true;
         notifyReadiness(conn, 0);
       } catch (e) {
@@ -270,47 +258,6 @@ function rewriteHostAlias(host: string, aliases: Record<string, string> | undefi
   return mapped ? `${mapped}${suffix}` : host;
 }
 
-/** Find the position of \r\n\r\n in the buffer. Returns -1 if not found. */
-function findHeaderEnd(buf: Uint8Array): number {
-  for (let i = 0; i <= buf.length - 4; i++) {
-    if (buf[i] === 0x0d && buf[i + 1] === 0x0a && buf[i + 2] === 0x0d && buf[i + 3] === 0x0a) {
-      return i;
-    }
-  }
-  return -1;
-}
-
-/** Extract Content-Length from raw header string. Returns 0 if not present. */
-function parseContentLength(headers: string): number {
-  const match = headers.match(/content-length:\s*(\d+)/i);
-  return match ? parseInt(match[1], 10) : 0;
-}
-
-/** Parse a raw HTTP request into method, path, headers, body. */
-function parseHttpRequest(buf: Uint8Array, headerEnd: number): {
-  method: string;
-  path: string;
-  headers: HttpHeaderOccurrence[];
-  body: Uint8Array | null;
-} {
-  const headerStr = new TextDecoder().decode(buf.subarray(0, headerEnd));
-  const lines = headerStr.split("\r\n");
-  const [method, path] = lines[0].split(" ");
-  const headers: HttpHeaderOccurrence[] = [];
-  for (let i = 1; i < lines.length; i++) {
-    const colon = lines[i].indexOf(":");
-    if (colon > 0) {
-      headers.push([
-        lines[i].substring(0, colon).trim(),
-        lines[i].substring(colon + 1).trim(),
-      ]);
-    }
-  }
-  const bodyStart = headerEnd + 4;
-  const body = bodyStart < buf.length ? buf.subarray(bodyStart) : null;
-  return { method, path, headers, body };
-}
-
 function lastHeaderValue(
   headers: readonly HttpHeaderOccurrence[],
   name: string,
@@ -349,13 +296,15 @@ const HOP_BY_HOP_HEADERS = new Set([
 
 /** Format an HTTP response as raw bytes. */
 function formatHttpResponse(
+  requestVersion: string,
   status: number,
   statusText: string,
   headers: Headers,
   body: ArrayBuffer,
 ): Uint8Array {
   const bodyBytes = new Uint8Array(body);
-  let headerStr = `HTTP/1.1 ${status} ${statusText}\r\n`;
+  const version = requestVersion === "HTTP/1.0" ? "HTTP/1.0" : "HTTP/1.1";
+  let headerStr = `${version} ${status} ${statusText}\r\n`;
   headers.forEach((value, key) => {
     if (!HOP_BY_HOP_HEADERS.has(key.toLowerCase())) {
       headerStr += `${key}: ${value}\r\n`;
