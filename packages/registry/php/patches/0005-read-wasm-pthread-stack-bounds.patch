@@ -1,0 +1,33 @@
+# @suggest-upstream
+# Purpose: use real Wasm linear-memory stack bounds for Zend stack checks.
+# Reason: when native platform detection has no branch, Kandelo's pthread API still reports stack bounds.
+# Justification: use the configured pthread APIs for both main and worker threads on Wasm.
+# Exit: remove when Zend detects stack bounds through these pthread APIs on Wasm.
+--- a/Zend/zend_call_stack.c
++++ b/Zend/zend_call_stack.c
+@@ -795,6 +795,25 @@
+ /** Get the stack information for the calling thread */
+ ZEND_API bool zend_call_stack_get(zend_call_stack *stack)
+ {
++#if defined(__wasm__) && defined(HAVE_PTHREAD_GETATTR_NP) && defined(HAVE_PTHREAD_ATTR_GETSTACK)
++	pthread_attr_t attr;
++	void *addr;
++	size_t max_size;
++
++	/* The Wasm libc reports the linear-memory stack for main and pthreads. */
++	if (pthread_getattr_np(pthread_self(), &attr) != 0) {
++		return false;
++	}
++	int error = pthread_attr_getstack(&attr, &addr, &max_size);
++	pthread_attr_destroy(&attr);
++	if (error != 0 || !addr || !max_size) {
++		return false;
++	}
++	stack->base = (uint8_t *)addr + max_size;
++	stack->max_size = max_size;
++	return true;
++#endif
++
+ 	if (zend_call_stack_get_linux(stack)) {
+ 		return true;
+ 	}
