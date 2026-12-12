@@ -94,6 +94,9 @@ if [ ! -f "$OPENSSL_PREFIX/lib/libssl.a" ] \
 fi
 
 kandelo_package_stage_primary_source libcurl "$SRC_DIR" "$SCRIPT_DIR"
+for patch_file in "$SCRIPT_DIR"/patches/*.patch; do
+    patch --batch --fuzz=0 -p1 -d "$SRC_DIR" < "$patch_file"
+done
 
 cd "$SRC_DIR"
 
