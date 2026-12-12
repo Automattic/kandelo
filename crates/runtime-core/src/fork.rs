@@ -1254,23 +1254,30 @@ fn serialize_fork_state_into(proc: &Process, mut w: &mut Writer<'_>) -> Result<u
                 socket_roots.push(SocketTable::index_from_ofd_handle(ofd.host_handle)?);
             }
         }
-        let mut inherited_sockets = proc.sockets.try_clone()?;
-        inherited_sockets.retain_inherited_roots(&socket_roots)?;
-
-        if inherited_sockets.len() > MAX_SOCKET_SLOTS {
+        let slot_count = proc.sockets.len();
+        if slot_count > MAX_SOCKET_SLOTS {
             return Err(Errno::EINVAL);
         }
-        // Count actual sockets
-        let mut sock_count = 0u32;
-        for idx in 0..inherited_sockets.len() {
-            if inherited_sockets.get(idx).is_some() {
-                sock_count += 1;
+        // The wire describes the OFD-owned socket slots. Read their durable
+        // state in place so serializing a fork does not allocate endpoints or
+        // clone socket options. Other slots and their queues stay with the
+        // live parent.
+        socket_roots.sort_unstable();
+        let mut previous = None;
+        socket_roots.retain(|&idx| {
+            let unique = previous != Some(idx);
+            previous = Some(idx);
+            unique
+        });
+        for &idx in &socket_roots {
+            if proc.sockets.get(idx).is_none() {
+                return Err(Errno::EBADF);
             }
         }
-        w.write_u32(inherited_sockets.len() as u32)?; // total slots (for index preservation)
-        w.write_u32(sock_count)?;
-        for idx in 0..inherited_sockets.len() {
-            if let Some(sock) = inherited_sockets.get(idx) {
+        w.write_u32(slot_count as u32)?;
+        w.write_u32(socket_roots.len() as u32)?;
+        for &idx in &socket_roots {
+            if let Some(sock) = proc.sockets.get(idx) {
                 w.write_u32(idx as u32)?;
                 w.write_u32(match sock.domain {
                     SocketDomain::Unix => 0,
@@ -1294,7 +1301,10 @@ fn serialize_fork_state_into(proc: &Process, mut w: &mut Writer<'_>) -> Result<u
                     SocketState::Connecting => 4,
                 })?;
                 // peer_idx, recv_buf_idx, send_buf_idx as Option<u32> (0xFFFFFFFF = None)
-                w.write_u32(sock.peer_idx.map(|v| v as u32).unwrap_or(0xFFFFFFFF))?;
+                let inherited_peer = sock.peer_idx.filter(|peer| {
+                    sock.peer_owner_pid.is_some() || socket_roots.binary_search(peer).is_ok()
+                });
+                w.write_u32(inherited_peer.map(|v| v as u32).unwrap_or(0xFFFFFFFF))?;
                 w.write_u32(sock.recv_buf_idx.map(|v| v as u32).unwrap_or(0xFFFFFFFF))?;
                 w.write_u32(sock.send_buf_idx.map(|v| v as u32).unwrap_or(0xFFFFFFFF))?;
                 w.write_u32(if sock.shut_rd { 1 } else { 0 })?;
@@ -1332,7 +1342,7 @@ fn serialize_fork_state_into(proc: &Process, mut w: &mut Writer<'_>) -> Result<u
                         .unwrap_or(0xFFFFFFFF),
                 )?;
                 // bind_path for AF_UNIX
-                match &sock.bind_path {
+                match sock.unix_bind_path() {
                     Some(p) => {
                         write_bounded_len(&mut w, p.len(), MAX_PATH_LEN)?;
                         w.write_bytes(p)?;
@@ -1347,7 +1357,7 @@ fn serialize_fork_state_into(proc: &Process, mut w: &mut Writer<'_>) -> Result<u
                 w.write_u32(sock.accept_wake_idx.unwrap_or(0xFFFFFFFF))?;
                 w.write_u32(sock.netlink_port)?;
                 w.write_u32(sock.netlink_groups)?;
-                write_durable_socket_state(&mut w, sock)?;
+                write_durable_socket_state(&mut w, &sock)?;
                 // Skip dgram_queue for fork (child starts with empty queue)
             }
         }
@@ -1768,8 +1778,6 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
             sock.bind_port = bind_port;
             sock.peer_addr = peer_addr;
             sock.peer_port = peer_port;
-            // sock.listen_backlog stays at default (Vec::new()) — see the
-            // read-and-discard block above.
             sock.global_pipes = r.read_u32()? != 0;
             // Shared listener backlog idx (AF_INET/AF_INET6 listening sockets). The
             // refcount bump for inherited references happens in
@@ -1786,7 +1794,7 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
             let bp_len = r.read_u32()?;
             if bp_len != 0xFFFFFFFF {
                 let bp = r.read_bounded_bytes(bp_len as usize, MAX_PATH_LEN)?;
-                sock.bind_path = Some(crate::IoBuffer::copy_from(bp)?);
+                sock.set_unix_bind_path(crate::IoBuffer::copy_from(bp)?)?;
             }
             let aw_raw = r.read_u32()?;
             sock.accept_wake_idx = if aw_raw == 0xFFFFFFFF {

@@ -488,6 +488,19 @@ pub mod fork_tables_v1 {
     }
 }
 
+/// A synchronous CLOCK_REALTIME reading from the process worker's host.
+pub mod clock_v1 {
+    pub const MODULE: &str = "kandelo.clock.v1";
+    pub const IMPORT: &str = "__kandelo_clock_gettime_v1";
+    /// Signed little-endian 64-bit seconds and nanoseconds.
+    pub const TIMESPEC_BYTES: u32 = 16;
+    pub const ERRORS: &[(&str, i32)] = &[
+        ("INVALID_ADDRESS", -14),
+        ("INVALID_ARGUMENT", -22),
+        ("UNAVAILABLE", -38),
+    ];
+}
+
 /// Every implemented extension, by module and its single function import.
 /// Each has the signature `(pointer, i32, i32) -> i32`.
 pub const EXTENSIONS: &[(&str, &str)] = &[
@@ -498,6 +511,7 @@ pub const EXTENSIONS: &[(&str, &str)] = &[
     (stat_cache_v1::MODULE, stat_cache_v1::IMPORT),
     (psync_v1::MODULE, psync_v1::IMPORT),
     (stack_fault_v1::MODULE, stack_fault_v1::IMPORT),
+    (clock_v1::MODULE, clock_v1::IMPORT),
 ];
 
 /// The function import a known extension module supplies.

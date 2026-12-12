@@ -64,6 +64,8 @@ awk '
 # it by the installed target NAME preserves the target identity without a
 # dependency on any std/core build, or on the large guest compiler package.
 # The static runtime is bundled into the rlib through normal rustc linking.
+# Rust metadata records the compiler work directory and the wrapper source.
+# Give both stable paths so independent resolver invocations agree.
 private_sysroot="$work/rust-sysroot"
 target_lib="lib/rustlib/wasm32-unknown-kandelo-std"
 mkdir -p "$private_sysroot/$target_lib/lib"
@@ -72,5 +74,7 @@ rustc --sysroot "$private_sysroot" -Zunstable-options \
   --target wasm32-unknown-kandelo-std --crate-name profiler_builtins \
   --crate-type rlib --edition=2024 -Copt-level=3 -Cpanic=abort \
   -Cembed-bitcode=yes -Zforce-unstable-if-unmarked \
+  "--remap-path-prefix=$work=/kandelo/build/rust-profiler-runtime" \
+  "--remap-path-prefix=$rust_source=/kandelo/rust-src/profiler_builtins" \
   -L "native=$out/lib" -l 'static:+verbatim=libclang_rt.profile.a' \
   "$rust_source/src/lib.rs" -o "$out/$target_lib/lib/libprofiler_builtins.rlib"

@@ -373,11 +373,10 @@ impl MountedKifs {
         number: u64,
         buf: &mut [u8],
         offset: i64,
-        root_entries: &[(&[u8], u8, u64)],
+        mount_entries: &[(&[u8], u8, u64)],
     ) -> Result<(usize, i64, bool), Errno> {
         let record = self.inode(number)?;
-        let extra = if number == ROOT_INODE { root_entries } else { &[] };
-        self.getdents(number, record, buf, offset, extra)
+        self.getdents(number, record, buf, offset, mount_entries)
     }
 
     pub(super) fn size(&mut self, number: u64) -> Result<i64, Errno> {

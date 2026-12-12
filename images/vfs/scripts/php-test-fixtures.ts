@@ -81,6 +81,263 @@ export function preparePhpTestFixtures(
   // and browser VFS images all exercise the same maintained fixture.
   patchNoPharFixture(sourceRoot);
 
+  // This case tests open_basedir's FILE restriction. Use HTTP as the
+  // supported non-FILE control because this libcurl build omits DICT.
+  const curlProtocolFixture = join(sourceRoot, "ext/curl/tests/curl_basic_028.phpt");
+  if (existsSync(curlProtocolFixture)) {
+    const source = readFileSync(curlProtocolFixture, "latin1");
+    const updated = source.replace(
+      /(\bCURLOPT_PROTOCOLS_STR, "(?:FilE,)?)DICT(?=")/g,
+      "$1HTTP",
+    );
+    if (updated !== source) writeFileSync(curlProtocolFixture, updated, "latin1");
+  }
+
+  // Exercise the original cURL and OpenSSL assertions over real loopback
+  // connections. Leave a future upstream replacement in place.
+  for (const [extension, name, original] of [
+    ["curl", "bug64267.phpt", 'curl_init("http://google.com")'],
+    ["curl", "bug78775.phpt", "https://self-signed.badssl.com/"],
+    ["openssl", "bug65538_002.phpt", "http://www.nginx.org"],
+    ["openssl", "bug79589.phpt", "https://chromedriver.storage.googleapis.com/LATEST_RELEASE"],
+  ]) {
+    const upstream = join(sourceRoot, "ext", extension, "tests", name);
+    const local = join(fixtureRoot, extension, name);
+    if (existsSync(upstream) && existsSync(local) &&
+        readFileSync(upstream, "utf8").includes(original)) {
+      cpSync(local, upstream);
+    }
+  }
+
+  // The affinity API reports the guest's available CPUs. Use valid IDs for
+  // the mask round trips and string conversion, and reach the type check even
+  // when the guest exposes only one CPU.
+  const affinityFixture = join(sourceRoot, "ext/pcntl/tests/pcntl_cpuaffinity.phpt");
+  if (existsSync(affinityFixture)) {
+    const source = readFileSync(affinityFixture, "utf8");
+    const updated = source
+      .replace('$mask = [0, 1];', '$mask = array_slice(pcntl_getcpuaffinity(), 0, 2);')
+      .replace('pcntl_setcpuaffinity(null, ["0", "1"])', 'pcntl_setcpuaffinity(null, array_map("strval", $mask))')
+      .replace('pcntl_setcpuaffinity(null, [1, array(1)])', 'pcntl_setcpuaffinity(null, [$mask[0], array(1)])');
+    if (updated !== source) writeFileSync(affinityFixture, updated, "utf8");
+  }
+
+  // ls prints the inode as unsigned. PHP's signed wasm32 integer can
+  // represent the same inode with its high bit set.
+  const inodeFixture = join(sourceRoot, "ext/spl/tests/SplFileInfo_getInode_basic.phpt");
+  if (existsSync(inodeFixture)) {
+    const source = readFileSync(inodeFixture, "utf8");
+    const updated = source.replace(
+      "var_dump($fileInfo->getInode() == (int) $result);",
+      String.raw`var_dump(preg_match('/^\s*([0-9]+)\s/', $result ?? '', $inode) === 1`
+        + "\n    && sprintf('%u', $fileInfo->getInode()) === $inode[1]);",
+    );
+    if (updated !== source) writeFileSync(inodeFixture, updated, "utf8");
+  }
+
+  // Compare the links with their target inode even when PHP exposes a
+  // high-bit wasm32 inode as a negative integer.
+  const inodeLinksFixture = join(sourceRoot, "ext/standard/tests/file/fileinode_variation1.phpt");
+  if (existsSync(inodeLinksFixture)) {
+    const source = readFileSync(inodeLinksFixture, "utf8");
+    const updated = source
+      .replace(
+        'fclose( fopen($file_path."/fileinode_variation1.tmp", "w") );',
+        '$target = $file_path."/fileinode_variation1.tmp";\nfclose(fopen($target, "w"));\n$targetInode = fileinode($target);',
+      )
+      .replace(
+        /var_dump\( fileinode\(\$file_path\."(\/fileinode_variation1_(?:symlink|link)\.tmp)"\) \);[^\n]*/g,
+        'var_dump(is_int($targetInode) && fileinode($file_path."$1") === $targetInode);',
+      )
+      .replace(
+        "--EXPECTF--\n*** Testing fileinode() with links ***\nint(%d)\nint(%d)",
+        "--EXPECT--\n*** Testing fileinode() with links ***\nbool(true)\nbool(true)",
+      );
+    if (updated !== source) writeFileSync(inodeLinksFixture, updated, "utf8");
+  }
+
+  // Native mounts can report high-bit inodes as signed PHP integers. Keep
+  // the access checks and match either sign for the five allowed lookups.
+  const basedirInodeFixture = join(sourceRoot, "tests/security/open_basedir_fileinode.phpt");
+  if (existsSync(basedirInodeFixture)) {
+    const source = readFileSync(basedirInodeFixture, "utf8");
+    const updated = source.replace(
+      /(?:^int\(%d\)\r?\n){5}(?=\*\*\* Finished testing open_basedir configuration \[fileinode\] \*\*\*$)/m,
+      (inodes) => inodes.replaceAll("%d", "%i"),
+    );
+    if (updated !== source) writeFileSync(basedirInodeFixture, updated, "utf8");
+  }
+
+  // stat() exposes ino_t through PHP's signed integer type. Allow either
+  // sign for both inode entries while preserving the other stat assertions.
+  for (const variation of [18, 19, 20]) {
+    const fixture = join(sourceRoot, `ext/standard/tests/file/lstat_stat_variation${variation}.phpt`);
+    if (!existsSync(fixture)) continue;
+    const source = readFileSync(fixture, "utf8");
+    const expected = source.indexOf("--EXPECTF--");
+    if (expected < 0) continue;
+    const updated = source.slice(0, expected) + source.slice(expected).replace(
+      /^(  \[(?:1|"ino")\]=>\r?\n  int\()%d(\))/gm,
+      "$1%i$2",
+    );
+    if (updated !== source) writeFileSync(fixture, updated, "utf8");
+  }
+
+  const statpageFixture = join(sourceRoot, "ext/standard/tests/file/statpage.phpt");
+  if (existsSync(statpageFixture)) {
+    const source = readFileSync(statpageFixture, "utf8");
+    const call = "var_dump(getmyinode());";
+    const result = /(--EXPECTF--\r?\nint\(%d\)\r?\n)int\(%d\)(?=\r?\nint\(%d\)\r?\nint\(%d\)\r?\nint\(%d\)\r?\nDone)/;
+    if (source.includes(call) && result.test(source)) {
+      const updated = source.replace(call, [
+        "$inode = getmyinode();",
+        "var_dump(is_int($inode) && $inode === fileinode(__FILE__));",
+      ].join("\n")).replace(result, "$1bool(true)");
+      writeFileSync(statpageFixture, updated, "utf8");
+    }
+  }
+
+  // Socket options can be tested with the bundled HTTP server on localhost.
+  const tcpNodelayFixture = join(sourceRoot, "ext/standard/tests/streams/stream_context_tcp_nodelay_fopen.phpt");
+  if (existsSync(tcpNodelayFixture)) {
+    const source = readFileSync(tcpNodelayFixture, "utf8");
+    const updated = source
+      .replace(
+        "sockets\n--SKIPIF--\n<?php\nif (getenv(\"SKIP_ONLINE_TESTS\")) die(\"skip online test\");\n?>",
+        "sockets\npcntl\nposix\n--INI--\nallow_url_fopen=1\n--SKIPIF--\n<?php require __DIR__ . '/../http/server.inc'; http_server_skipif(); ?>",
+      )
+      .replace(
+        "--FILE--\n<?php\n$ctxt",
+        "--FILE--\n<?php\nrequire __DIR__ . '/../http/server.inc';\n['pid' => $pid, 'uri' => $uri] = http_server([\n    \"data://text/plain,HTTP/1.1 200 OK\\r\\nContent-Length: 4\\r\\n\\r\\ntest\"\n]);\n\n$ctxt",
+      )
+      .replace(
+        "fopen(\"http://www.php.net\", \"r\", false,  $ctxt)",
+        "fopen($uri, \"r\", false, $ctxt)",
+      )
+      .replace(
+        "var_dump(socket_get_option($socket, STREAM_IPPROTO_TCP, TCP_NODELAY) > 0);\n?>",
+        "var_dump(socket_get_option($socket, STREAM_IPPROTO_TCP, TCP_NODELAY) > 0);\n\nfclose($stream);\nhttp_server_kill($pid);\n?>",
+      );
+    if (updated !== source) writeFileSync(tcpNodelayFixture, updated, "utf8");
+  }
+
+  // Exercise real TCP half-closes over loopback, including ENOTCONN on
+  // a brand-new socket. The original public HTTP endpoint did not provide
+  // a transport-independent way to test shutdown.
+  const shutdownFixture = join(sourceRoot, "ext/sockets/tests/socket_shutdown.phpt");
+  if (existsSync(shutdownFixture)) {
+    const source = readFileSync(shutdownFixture, "utf8");
+    const updated = source
+      .replace(
+        /--FILE--\n<\?php\n\$host = "yahoo\.com";[\s\S]*?(?=^--EXPECTF--$)/m,
+        `--FILE--
+<?php
+$listener = socket_create(AF_INET, SOCK_STREAM, SOL_TCP);
+socket_bind($listener, "127.0.0.1", 0);
+socket_listen($listener);
+socket_getsockname($listener, $host, $port);
+
+foreach ([SHUT_RD, SHUT_WR, SHUT_RDWR] as $how) {
+    $client = socket_create(AF_INET, SOCK_STREAM, SOL_TCP);
+    socket_connect($client, $host, $port);
+    $peer = socket_accept($listener);
+    var_dump(socket_shutdown($client, $how));
+    socket_close($client);
+    socket_close($peer);
+}
+
+$client = socket_create(AF_INET, SOCK_STREAM, SOL_TCP);
+var_dump(socket_shutdown($client, SHUT_RD));
+var_dump(socket_last_error($client) === SOCKET_ENOTCONN);
+socket_connect($client, $host, $port);
+$peer = socket_accept($listener);
+try {
+    socket_shutdown($client, -1);
+} catch (ValueError $error) {
+    echo $error->getMessage(), PHP_EOL;
+}
+socket_close($client);
+socket_close($peer);
+socket_close($listener);
+?>
+`,
+      );
+    if (updated !== source) {
+      writeFileSync(shutdownFixture, updated
+        .replace('if (getenv("SKIP_ONLINE_TESTS")) die("skip online test");\n\n', "")
+        .replace(
+          "bool(false)\n\nmust be one of SHUT_RD, SHUT_WR or SHUT_RDWR",
+          "bool(false)\nbool(true)\nsocket_shutdown(): Argument #2 ($mode) must be one of SHUT_RD, SHUT_WR or SHUT_RDWR",
+        ), "utf8");
+    }
+  }
+
+  // PostgreSQL supplies the PDO::PGSQL_TRANSACTION_* constants. Declare
+  // the driver so the full PHPT inventory can check whether it is available.
+  const pdoPgsqlFixture = join(sourceRoot, "ext/pdo_pgsql/tests/transations_deprecations.phpt");
+  if (existsSync(pdoPgsqlFixture)) {
+    const source = readFileSync(pdoPgsqlFixture, "utf8");
+    const updated = source.replace(
+      /(^--EXTENSIONS--(\r?\n)pdo\2)(?=--SKIPIF--\r?$)/m,
+      "$1pdo_pgsql$2",
+    );
+    if (updated !== source) writeFileSync(pdoPgsqlFixture, updated, "utf8");
+  }
+
+  // This case inspects PDO's errorInfo after a failed lookup. Use a reserved
+  // hostname for a deterministic lookup failure in both hosts.
+  const pdoMysqlConnectFixture = join(sourceRoot, "ext/pdo_mysql/tests/bug_64705.phpt");
+  if (existsSync(pdoMysqlConnectFixture)) {
+    const source = readFileSync(pdoMysqlConnectFixture, "utf8");
+    const updated = source.replace("host=DonotExistsHost;", "host=does-not-exist.invalid;");
+    if (updated !== source) writeFileSync(pdoMysqlConnectFixture, updated, "utf8");
+  }
+
+  // This test expects DNS resolution to fail before FTP opens a connection.
+  // A reserved name keeps that precondition independent of DNS search domains.
+  const ftpConnectFixture = join(sourceRoot, "ext/ftp/tests/ftp_connect_001.phpt");
+  if (existsSync(ftpConnectFixture)) {
+    const source = readFileSync(ftpConnectFixture, "utf8");
+    const updated = source.replaceAll("dummy-host-name", "does-not-exist.invalid");
+    if (updated !== source) writeFileSync(ftpConnectFixture, updated, "utf8");
+  }
+
+  // The WSDL cache regression needs two imports of the XML namespace.
+  // Resolve both to PHP's bundled schema so parsing can run offline.
+  const soapDir = join(sourceRoot, "ext/soap/tests/bugs");
+  const soapImports = ["bug76348.wsdl", "bug76348.xsd"].map((name) => join(soapDir, name));
+  const bundledXmlSchema = join(soapDir, "xml2.xsd");
+  if (existsSync(bundledXmlSchema) && soapImports.every((path) => existsSync(path))) {
+    const localSchema = 'schemaLocation="xml2.xsd"';
+    const resolved = soapImports.map((path) => {
+      const before = readFileSync(path, "utf8");
+      const after = before.replaceAll('schemaLocation="http://www.w3.org/2009/01/xml.xsd"', localSchema);
+      if (after !== before) writeFileSync(path, after, "utf8");
+      return after.includes(localSchema);
+    });
+    const soapCase = join(soapDir, "bug76348.phpt");
+    if (resolved.every(Boolean) && existsSync(soapCase)) {
+      const before = readFileSync(soapCase, "utf8");
+      const after = before.replace(
+        /^--SKIPIF--\r?\n<\?php\r?\nif \(getenv\("SKIP_ONLINE_TESTS"\)\) die\("skip online test"\);\r?\n\?>\r?\n(?=--FILE--)/m,
+        "",
+      );
+      if (after !== before) writeFileSync(soapCase, after, "utf8");
+    }
+  }
+
+  // These child interpreters start with -n to compare separate file caches.
+  // Enable OPcache explicitly because the Kandelo package makes it opt-in.
+  const opcacheEnvironmentFixture = join(sourceRoot, "ext/opcache/tests/gh17733.phpt");
+  if (existsSync(opcacheEnvironmentFixture)) {
+    const source = readFileSync(opcacheEnvironmentFixture, "utf8");
+    const updated = source.replace(
+      /(array_push\(\$cmd,(\r?\n))([ \t]+)'-d', 'opcache\.enable_cli=1',/,
+      "$1$3'-d', 'opcache.enable=1',$2$3'-d', 'opcache.enable_cli=1',",
+    );
+    if (updated !== source) writeFileSync(opcacheEnvironmentFixture, updated, "utf8");
+  }
+
   // PHP 8.3.15's FPM test fixtures need small harness-side maintenance under
   // Kandelo:
   // - ext/opcache/tests/preload_user_004.phpt calls FPM\Tester::getLogLines(),

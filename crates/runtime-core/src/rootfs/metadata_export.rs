@@ -101,7 +101,7 @@ fn tree<'a>(state: &'a RootfsState, walk: &mut Walk<'a>, sink: &mut Sink<'_>, en
         sink.u32(inode.mode & 0o7777)?;
         sink.u32(inode.uid)?;
         sink.u32(inode.gid)?;
-        sink.u64(inode.mtime_sec)?;
+        sink.put(&inode.mtime_sec.to_le_bytes())?;
         sink.u32(inode.mtime_nsec)?;
         sink.u64(inode.stat().st_size)?;
         sink.bytes(path)?;

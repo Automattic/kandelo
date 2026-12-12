@@ -11,6 +11,10 @@ depends_on = [
   "dash@0.5.12",
   "dinit@0.19.4",
   "coreutils@9.6",
+  "grep@3.11",
+  "diffutils@3.10",
+  "patch@2.8",
+  "perl-browser-bundle@5.40.3",
 ]
 
 # Pre-built VFS image for the MariaDB test runner: mariadbd binary,

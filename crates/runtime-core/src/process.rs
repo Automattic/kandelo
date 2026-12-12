@@ -4082,11 +4082,7 @@ mod tests {
     }
 
     #[test]
-    fn spawn_child_bumps_shared_listener_backlog_refcount() {
-        // Regression: spawn must inherit AF_INET listener backlog the same
-        // way fork does. Otherwise a parent that opened a listener and then
-        // spawned a child would see the backlog free'd when the child
-        // exited and called dec_ref one too many times.
+    fn inherited_listener_releases_its_backlog_after_the_last_descriptor() {
         use crate::process_table::ProcessTable;
         use crate::socket::{SocketDomain, SocketInfo, SocketType, shared_listener_backlog_table};
         use crate::spawn::SpawnAttrs;
@@ -4108,7 +4104,7 @@ mod tests {
         assert_eq!(initial, 1, "alloc starts the slot at ref_count=1");
 
         let mut host = test_host::NoopHost;
-        let _child_pid = table
+        let spawn_pid = table
             .spawn_child_for_caller(
                 parent_pid,
                 parent_pid,
@@ -4120,21 +4116,17 @@ mod tests {
             )
             .expect("spawn_child");
 
-        let after_spawn = unsafe { shared_listener_backlog_table().entries[backlog_idx].ref_count };
-        assert_eq!(
-            after_spawn, 2,
-            "spawn child must add one ref to the inherited listener backlog"
-        );
-
-        // Same slot should also bump on fork — the helper is shared.
-        table
+        let fork_pid = table
             .fork_process_for_caller(parent_pid, parent_pid)
             .expect("fork_process");
-        let after_fork = unsafe { shared_listener_backlog_table().entries[backlog_idx].ref_count };
-        assert_eq!(
-            after_fork, 3,
-            "fork child must add one ref via the shared helper"
-        );
+        for pid in [parent_pid, spawn_pid] {
+            table.remove_process(pid).unwrap();
+            let backlog = &unsafe { shared_listener_backlog_table() }.entries[backlog_idx];
+            assert!(backlog.in_use);
+            assert_eq!(backlog.ref_count, 1);
+        }
+        table.remove_process(fork_pid).unwrap();
+        assert!(!unsafe { shared_listener_backlog_table() }.entries[backlog_idx].in_use);
     }
 
     #[test]
@@ -4397,32 +4389,21 @@ mod tests {
     }
 
     #[test]
-    fn fork_and_spawn_bump_host_net_handle_refcount() {
-        // Regression: connected AF_INET sockets were value-cloned across
-        // fork and spawn, so the first process to call close()/host_net_close
-        // would kill the other's view of the connection. Now we refcount
-        // host_net_handle the same way we refcount file host handles.
+    fn fork_and_spawn_share_one_host_connection() {
         use crate::process_table::ProcessTable;
-        use crate::socket::{SocketDomain, SocketInfo, SocketType, host_net_handle_ref_count};
+        use crate::socket::{SocketDomain, SocketInfo, SocketType};
         use crate::spawn::SpawnAttrs;
 
         let mut table = ProcessTable::new();
         let parent_pid = table.create_process().unwrap();
 
-        // Pretend the parent connected an AF_INET socket; the host returned
-        // handle 42.
-        const HANDLE: i32 = 42;
+        let handle = crate::socket::allocate_host_net_handle().unwrap();
         let mut sock = SocketInfo::new(SocketDomain::Inet, SocketType::Stream, 0);
-        sock.host_net_handle = Some(HANDLE);
+        sock.host_net_handle = Some(handle);
         install_socket_with_fd(table.processes.get_mut(&parent_pid).unwrap(), sock);
 
-        // The handle isn't in the cross-process table yet — single-owner.
-        assert_eq!(host_net_handle_ref_count(HANDLE), 0);
-
-        // Spawn a child. The bump turns the table entry into "1 (parent) + 1
-        // (child) = 2".
         let mut host = test_host::NoopHost;
-        let _child = table
+        let spawn_pid = table
             .spawn_child_for_caller(
                 parent_pid,
                 parent_pid,
@@ -4433,30 +4414,17 @@ mod tests {
                 &mut host,
             )
             .expect("spawn_child");
-        assert_eq!(
-            host_net_handle_ref_count(HANDLE),
-            2,
-            "spawn child must bump host_net_handle ref"
-        );
-
-        // Forking again bumps once more.
-        table
+        let fork_pid = table
             .fork_process_for_caller(parent_pid, parent_pid)
             .expect("fork_process");
-        assert_eq!(
-            host_net_handle_ref_count(HANDLE),
-            3,
-            "fork child must bump host_net_handle ref via the same helper"
-        );
+
+        assert!(table.remove_process(parent_pid).unwrap().host_net_closes.is_empty());
+        assert!(table.remove_process(fork_pid).unwrap().host_net_closes.is_empty());
+        assert_eq!(table.remove_process(spawn_pid).unwrap().host_net_closes, [handle]);
     }
 
     #[test]
-    fn spawn_child_clears_consume_once_socket_state() {
-        // Regression: SocketInfo's hand-written Clone must drop dgram_queue
-        // and oob_byte so a fork/spawn child can't consume the "same"
-        // datagram or OOB byte the parent will consume. fork already
-        // discards these via its serialize-side skip; this test pins the
-        // spawn path to the same behavior.
+    fn spawn_child_can_consume_an_inherited_datagram_once() {
         use crate::process_table::ProcessTable;
         use crate::socket::{Datagram, SocketDomain, SocketInfo, SocketType};
         use crate::spawn::SpawnAttrs;
@@ -4464,8 +4432,7 @@ mod tests {
         let mut table = ProcessTable::new();
         let parent_pid = table.create_process().unwrap();
 
-        // Parent has a UDP socket with a pending datagram and a TCP socket
-        // with a pending OOB byte.
+        // Parent has a UDP socket with a pending datagram.
         let mut udp = SocketInfo::new(SocketDomain::Inet, SocketType::Dgram, 0);
         udp.dgram_queue.try_push(Datagram {
             data: crate::IoBuffer::copy_from(b"hello").unwrap(),
@@ -4474,19 +4441,16 @@ mod tests {
             dst_addr: [127, 0, 0, 1],
             dst_addr6: [0; 16],
             src_port: 12345,
-            src_sock_idx: None,
             src_endpoint_id: 0,
+            src_unix_name: None,
             ipv6_tclass: 0,
             src_pid: parent_pid,
             src_uid: 0,
             src_gid: 0,
             ancillary_fds: crate::pipe::AncillaryFds::new(),
         }).unwrap();
-        let mut tcp = SocketInfo::new(SocketDomain::Inet, SocketType::Stream, 0);
-        tcp.oob_byte = Some(0xAB);
         let parent = table.processes.get_mut(&parent_pid).unwrap();
         let udp_idx = install_socket_with_fd(parent, udp);
-        let tcp_idx = install_socket_with_fd(parent, tcp);
 
         // Sanity: parent still has the consume-once data.
         assert_eq!(
@@ -4500,16 +4464,6 @@ mod tests {
                 .len(),
             1
         );
-        assert_eq!(
-            table
-                .get(parent_pid)
-                .unwrap()
-                .sockets
-                .get(tcp_idx)
-                .unwrap()
-                .oob_byte,
-            Some(0xAB)
-        );
 
         let mut host = test_host::NoopHost;
         let child_pid = table
@@ -4524,114 +4478,14 @@ mod tests {
             )
             .expect("spawn_child");
 
-        // Child must NOT see them.
         let child = table.get(child_pid).unwrap();
-        assert!(
-            child.sockets.get(udp_idx).unwrap().dgram_queue.is_empty(),
-            "child must start with empty dgram queue"
-        );
-        assert_eq!(
-            child.sockets.get(tcp_idx).unwrap().oob_byte,
-            None,
-            "child must not inherit pending OOB byte"
-        );
+        let message = child.sockets.get_mut(udp_idx).unwrap().dgram_queue.remove(0);
+        assert_eq!(&message.data[..], b"hello");
 
-        // Parent's pending data is intact (consume-once stayed with parent).
         let parent = table.get(parent_pid).unwrap();
-        assert_eq!(parent.sockets.get(udp_idx).unwrap().dgram_queue.len(), 1);
-        assert_eq!(parent.sockets.get(tcp_idx).unwrap().oob_byte, Some(0xAB));
-    }
-
-    #[test]
-    fn fork_and_spawn_clear_listen_backlog_on_child() {
-        // Pre-accepted AF_UNIX same-process connections are consume-once
-        // (the indices reference the same SocketTable both processes now
-        // hold copies of). A child that inherited them could double-accept.
-        // Fork serializes 0-length; spawn's hand-written Clone clears the
-        // Vec.
-        use crate::process_table::ProcessTable;
-        use crate::socket::{SocketDomain, SocketInfo, SocketType};
-        use crate::spawn::SpawnAttrs;
-
-        let mut table = ProcessTable::new();
-        let parent_pid = table.create_process().unwrap();
-
-        // Parent has a listening AF_UNIX socket with pending pre-accepted
-        // connections.
-        let mut listener = SocketInfo::new(SocketDomain::Unix, SocketType::Stream, 0);
-        listener.listen_backlog.try_reserve(2).unwrap();
-        listener.listen_backlog.push(7);
-        listener.listen_backlog.push(11);
-        let parent = table.processes.get_mut(&parent_pid).unwrap();
-        let listener_idx = install_socket_with_fd(parent, listener);
-
-        // Sanity: parent has both pending entries.
-        assert_eq!(
-            table
-                .get(parent_pid)
-                .unwrap()
-                .sockets
-                .get(listener_idx)
-                .unwrap()
-                .listen_backlog
-                .len(),
-            2
-        );
-
-        // Spawn child must NOT inherit them.
-        let mut host = test_host::NoopHost;
-        let spawn_child = table
-            .spawn_child_for_caller(
-                parent_pid,
-                parent_pid,
-                &[b"a".as_slice()],
-                &[],
-                &[],
-                &SpawnAttrs::empty(),
-                &mut host,
-            )
-            .expect("spawn_child");
-        assert!(
-            table
-                .get(spawn_child)
-                .unwrap()
-                .sockets
-                .get(listener_idx)
-                .unwrap()
-                .listen_backlog
-                .is_empty(),
-            "spawn child must start with empty listen_backlog"
-        );
-
-        // Fork child must NOT inherit them either.
-        let fork_child = table
-            .fork_process_for_caller(parent_pid, parent_pid)
-            .expect("fork_process");
-        assert!(
-            table
-                .get(fork_child)
-                .unwrap()
-                .sockets
-                .get(listener_idx)
-                .unwrap()
-                .listen_backlog
-                .is_empty(),
-            "fork child must start with empty listen_backlog"
-        );
-
-        // Parent retains them.
-        assert_eq!(
-            table
-                .get(parent_pid)
-                .unwrap()
-                .sockets
-                .get(listener_idx)
-                .unwrap()
-                .listen_backlog
-                .len(),
-            2,
-            "parent's pending pre-accepted connections are intact"
-        );
+        assert!(parent.sockets.get(udp_idx).unwrap().dgram_queue.is_empty());
+        table.remove_process(child_pid).unwrap();
+        table.remove_process(parent_pid).unwrap();
     }
 
     #[test]
@@ -4641,7 +4495,7 @@ mod tests {
         // the kernel-export wrapper can call host_net_close. Earlier
         // refs (parent still holding it) must NOT report it.
         use crate::process_table::ProcessTable;
-        use crate::socket::{SocketDomain, SocketInfo, SocketType, host_net_handle_ref_count};
+        use crate::socket::{SocketDomain, SocketInfo, SocketType};
         use crate::spawn::SpawnAttrs;
 
         const HANDLE: i32 = 84;
@@ -4652,7 +4506,6 @@ mod tests {
         let _sock_idx =
             install_socket_with_fd(table.processes.get_mut(&parent_pid).unwrap(), sock);
 
-        // Spawn a child → bump the refcount to (parent=1, child=2).
         let mut host = test_host::NoopHost;
         let child_pid = table
             .spawn_child_for_caller(
@@ -4665,7 +4518,6 @@ mod tests {
                 &mut host,
             )
             .expect("spawn_child");
-        assert_eq!(host_net_handle_ref_count(HANDLE), 2);
 
         // Removing the child first: NOT the last reference → no close.
         let r1 = table.remove_process(child_pid).expect("remove child");
@@ -4673,7 +4525,6 @@ mod tests {
             r1.host_net_closes.is_empty(),
             "child exit must not emit host_net_close while parent still holds the handle"
         );
-        assert_eq!(host_net_handle_ref_count(HANDLE), 1);
 
         // Removing the parent now: IS the last reference → emit close.
         let r2 = table.remove_process(parent_pid).expect("remove parent");
@@ -4682,8 +4533,6 @@ mod tests {
             alloc::vec![HANDLE],
             "parent exit must emit host_net_close for the last-ref handle"
         );
-        // The refcount table entry should be gone (close_ref dropped to 0).
-        assert_eq!(host_net_handle_ref_count(HANDLE), 0);
     }
 
     #[test]

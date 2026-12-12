@@ -3,6 +3,7 @@
 
 # @section bootstrap
 /etc/mariadb/bootstrap.sql f 0644 artifact=bootstrap-sql package=mariadb-test
+/etc/mariadb/mtr-schema.sql f 0644 artifact=mtr-schema package=mariadb-test
 
 # @section commands
 /bin/bash f 0755 artifact=bash package=bash
@@ -10,6 +11,11 @@
 /bin/dash f 0755 artifact=dash package=dash
 /usr/sbin d 0755
 /bin/coreutils f 0755 artifact=coreutils package=coreutils
+/usr/bin/grep f 0755 artifact=grep package=grep
+/usr/bin/diff f 0755 artifact=diff package=diffutils
+
+# @section test-interpreters
+archive url=programs/wasm32/perl.zip base=/usr fmode_policy=preserve package=perl-browser-bundle
 
 # @section curated
 # The browser runner uses this ordered selection of upstream mysql-test files.
@@ -204,29 +210,88 @@
 # @section fixtures
 /var/lib/kandelo-tests/mariadb/include d 0755 artifact=mysql-test artifact_src=include package=mariadb
 /var/lib/kandelo-tests/mariadb/std_data d 0755 artifact=mysql-test artifact_src=std_data package=mariadb
+# Main imports these files from other upstream suites, including nested XA helpers.
+/var/lib/kandelo-tests/mariadb/suite/binlog/include/binlog_xa_prepare_connection.inc f 0644 artifact=mysql-test artifact_src=suite/binlog/include/binlog_xa_prepare_connection.inc package=mariadb
+/var/lib/kandelo-tests/mariadb/suite/binlog/include/binlog_xa_prepare_disconnect.inc f 0644 artifact=mysql-test artifact_src=suite/binlog/include/binlog_xa_prepare_disconnect.inc package=mariadb
+/var/lib/kandelo-tests/mariadb/suite/binlog/include/binlog_xa_prepared_do_and_restart.inc f 0644 artifact=mysql-test artifact_src=suite/binlog/include/binlog_xa_prepared_do_and_restart.inc package=mariadb
+/var/lib/kandelo-tests/mariadb/suite/binlog/include/ctype_cp932_binlog.test f 0644 artifact=mysql-test artifact_src=suite/binlog/include/ctype_cp932_binlog.test package=mariadb
+/var/lib/kandelo-tests/mariadb/suite/binlog/t/binlog_xa_prepared.inc f 0644 artifact=mysql-test artifact_src=suite/binlog/t/binlog_xa_prepared.inc package=mariadb
+/var/lib/kandelo-tests/mariadb/suite/funcs_1/include/show_connection.inc f 0644 artifact=mysql-test artifact_src=suite/funcs_1/include/show_connection.inc package=mariadb
+/var/lib/kandelo-tests/mariadb/suite/innodb/include/wait_all_purged.inc f 0644 artifact=mysql-test artifact_src=suite/innodb/include/wait_all_purged.inc package=mariadb
 
 # @section layout
-/tmp d 0755
+/tmp d 1777 chmod=always
 /home d 0755
 /dev d 0755
 /etc d 0755
 /bin d 0755
 /usr d 0755
 /usr/bin d 0755
+/usr/lib d 0755
+/usr/lib/plugin d 0755
 /usr/local d 0755
 /usr/local/bin d 0755
 /usr/share d 0755
 /root d 0755
 /usr/sbin d 0755
-/var/lib/mysql d 0755
-/var/lib/mysql/mysql d 0755
-/var/tmp/mysql d 0755
-/var/lib/mysql/test d 0755
+# Keep the mysql-test vardir outside the server datadir so schema cleanup
+# cannot remove its scratch files. SQL ../../tmp and ../../std_data paths
+# resolve inside the vardir, as they do under upstream mysql-test-run.
+/var/lib/kandelo-tests/mariadb/t l 0777 target=main
+/var/lib/kandelo-tests/mariadb/var d 0775 101 101
+/var/lib/kandelo-tests/mariadb/var/my.cnf f 0644 artifact=test-server-config
+/var/lib/kandelo-tests/mariadb/var/mysqld.1/data d 0775 101 101
+/var/lib/kandelo-tests/mariadb/var/mysqld.1/data/mysql d 0775 101 101
+/var/lib/kandelo-tests/mariadb/var/tmp d 0775 101 101
+/var/lib/kandelo-tests/mariadb/var/log d 0775 101 101
+# Upstream MTR copies these inputs into its vardir for SQL file loading.
+/var/lib/kandelo-tests/mariadb/var/std_data d 0755 artifact=mysql-test artifact_src=std_data package=mariadb
+/var/log/mysql d 0775 101 101
+/run/mysqld d 0775 101 101 chmod=always
 
 # @section server
+/usr/share/mariadb d 0755 artifact=message-catalogs package=mariadb
 /usr/sbin/mariadbd f 0755 artifact=mariadbd package=mariadb
+/usr/bin/mariadb f 0755 artifact=mariadb package=mariadb
 /usr/bin/mysqltest f 0755 artifact=mysqltest package=mariadb
+/usr/bin/mariadb-test l 0777 target=/usr/bin/mysqltest package=mariadb
 /etc/mariadb d 0755
+
+# @section maintenance
+/usr/bin/mariadb-admin f 0755 artifact=mariadb-admin.wasm package=mariadb
+/usr/bin/mariadb-binlog f 0755 artifact=mariadb-binlog.wasm package=mariadb
+/usr/bin/mariadb-check f 0755 artifact=mariadb-check.wasm package=mariadb
+/usr/bin/mariadb-conv f 0755 artifact=mariadb-conv.wasm package=mariadb
+/usr/bin/mariadb-dump f 0755 artifact=mariadb-dump.wasm package=mariadb
+/usr/bin/mariadb-plugin f 0755 artifact=mariadb-plugin.wasm package=mariadb
+/usr/bin/mariadb-show f 0755 artifact=mariadb-show.wasm package=mariadb
+/usr/bin/mariadb-slap f 0755 artifact=mariadb-slap.wasm package=mariadb
+/usr/bin/mariadb-tzinfo-to-sql f 0755 artifact=mariadb-tzinfo-to-sql.wasm package=mariadb
+/usr/bin/mariadb-upgrade f 0755 artifact=mariadb-upgrade.wasm package=mariadb
+/usr/bin/my_print_defaults f 0755 artifact=my_print_defaults.wasm package=mariadb
+/usr/bin/mariadb-client-test f 0755 artifact=mariadb-client-test.wasm package=mariadb
+/usr/lib/plugin/qa_auth_client.so f 0644 artifact=qa_auth_client.so package=mariadb
+# Upstream 10.5 mysql-test-run still looks for the original program name.
+/usr/bin/mysql_client_test l 0777 target=/usr/bin/mariadb-client-test package=mariadb
+/usr/bin/mariadb-import f 0755 artifact=mariadb-import.wasm package=mariadb
+/usr/bin/perror f 0755 artifact=perror.wasm package=mariadb
+/usr/bin/replace f 0755 artifact=replace.wasm package=mariadb
+/usr/bin/aria_chk f 0755 artifact=aria_chk.wasm package=mariadb
+/usr/bin/aria_pack f 0755 artifact=aria_pack.wasm package=mariadb
+/usr/bin/myisam_ftdump f 0755 artifact=myisam_ftdump.wasm package=mariadb
+/usr/bin/myisamchk f 0755 artifact=myisamchk.wasm package=mariadb
+/usr/bin/myisamlog f 0755 artifact=myisamlog.wasm package=mariadb
+/usr/bin/myisampack f 0755 artifact=myisampack.wasm package=mariadb
+/usr/mysql-test/lib/My/SafeProcess/my_safe_process f 0755 artifact=my_safe_process.wasm package=mariadb
+/usr/bin/patch f 0755 artifact=patch package=patch
+/usr/share/mysql/fill_help_tables.sql f 0644 artifact=system-tables artifact_src=fill_help_tables.sql package=mariadb
+/usr/share/mysql/maria_add_gis_sp_bootstrap.sql f 0644 artifact=system-tables artifact_src=maria_add_gis_sp_bootstrap.sql package=mariadb
+/usr/share/mysql/mysql_fix_privilege_tables.sql f 0644 artifact=system-tables artifact_src=mysql_fix_privilege_tables.sql package=mariadb
+/usr/share/mysql/mysql_performance_tables.sql f 0644 artifact=system-tables artifact_src=mysql_performance_tables.sql package=mariadb
+/usr/share/mysql/mysql_system_tables.sql f 0644 artifact=system-tables artifact_src=mysql_system_tables.sql package=mariadb
+/usr/share/mysql/mysql_system_tables_data.sql f 0644 artifact=system-tables artifact_src=mysql_system_tables_data.sql package=mariadb
+/usr/share/mysql/mysql_test_data_timezone.sql f 0644 artifact=system-tables artifact_src=mysql_test_data_timezone.sql package=mariadb
+/usr/share/mysql/mysql_test_db.sql f 0644 artifact=system-tables artifact_src=mysql_test_db.sql package=mariadb
 
 # @section services
 /etc/dinit.d/boot f 0644 src=images/vfs/manifests/products/mariadb-test/files/etc/dinit.d/boot
@@ -236,6 +301,3 @@
 # @section sql
 /var/lib/kandelo-tests/mariadb/main/__setup.test f 0644 src=images/vfs/manifests/products/mariadb-test/files/var/lib/kandelo-tests/mariadb/main/__setup.test
 /var/lib/kandelo-tests/mariadb/main/__reset.test f 0644 src=images/vfs/manifests/products/mariadb-test/files/var/lib/kandelo-tests/mariadb/main/__reset.test
-
-# @section tmp
-/var/lib/mysql/tmp d 0775 101 101

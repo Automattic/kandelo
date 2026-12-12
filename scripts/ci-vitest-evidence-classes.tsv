@@ -28,6 +28,7 @@ host/test/browser-input-capture-gate.test.ts	source-only
 host/test/browser-input-source.test.ts	source-only
 host/test/browser-kernel.test.ts	source-only
 host/test/browser-lazy-fetcher.test.ts	source-only
+host/test/browser-linux-distro-image.test.ts	source-only
 host/test/browser-mitm-ca-env.test.ts	source-only
 host/test/browser-pcm-driver.test.ts	source-only
 host/test/browser-persistent-image-codec-worker.test.ts	source-only
@@ -350,7 +351,7 @@ host/test/man-shell-lazy-archive.test.ts	prepared-product
 host/test/mariadb-image-helpers.test.ts	prepared-product
 host/test/mariadb-test-source-copy.test.ts	prepared-product
 host/test/masked-wait-wake.test.ts	prepared-product
-host/test/memory-fill.test.ts	prepared-product
+host/test/memory-fill.test.ts	source-only
 host/test/memory-group-admission.test.ts	source-only
 host/test/memory-group-import-guard.test.ts	source-only
 host/test/memory-group-protocol.test.ts	source-only
@@ -694,6 +695,7 @@ host/test/worker-entry.test.ts	prepared-product
 host/test/worker-exit-trap.test.ts	source-only
 host/test/worker-kernel-import-contract.test.ts	source-only
 host/test/worker-quiescence.test.ts	source-only
+host/test/worker-realtime-clock.test.ts	source-only
 host/test/wpkdraw-smoke.test.ts	prepared-product
 host/test/xattr-unsupported.test.ts	prepared-product
 host/test/zip.test.ts	source-only
@@ -787,7 +789,6 @@ tests/package-system/qtdeclarative-package.test.ts	source-only
 tests/package-system/resolve-binary.test.ts	prepared-product
 tests/package-system/rootfs-package-manifest.test.ts	prepared-product
 tests/package-system/rootfs-verified-source-contract.test.ts	prepared-product
-tests/package-system/rust-package-workspace.test.ts	source-only
 tests/package-system/scummvm-play-download.test.ts	source-only
 tests/package-system/sdk-sysroot-content.test.ts	source-only
 tests/package-system/sdl-dsp-packages.test.ts	source-only

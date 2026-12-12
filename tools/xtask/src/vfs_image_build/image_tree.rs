@@ -246,6 +246,7 @@ mod tests {
 
     #[test]
     fn copies_resident_trees_and_rejects_deferred_files_and_wrong_types() {
+        let _image_state = super::super::lock_image_state_for_test();
         let workspace = tempfile::tempdir().unwrap();
         let root = workspace.path();
         let component = root.join("component.kandelo-disk");

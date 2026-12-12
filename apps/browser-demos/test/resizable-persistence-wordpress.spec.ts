@@ -125,14 +125,19 @@ test(`${machineTitle} posts and uploads survive OPFS restart without checkpointi
       const uploadedPath = new URL(uploaded.sourceUrl).pathname;
       expect(uploadedPath.startsWith(appPrefix)).toBe(true);
       const uploadedRelativePath = uploadedPath.slice(appPrefix.length);
-      await page.evaluate(async ({ appPrefix, nonce, postId, sourceUrl }) => {
+      const updatedPost = await page.evaluate(async ({ appPrefix, nonce, postId, sourceUrl }) => {
         const response = await fetch(`${appPrefix}index.php?rest_route=/wp/v2/posts/${postId}`, {
           method: "POST",
           headers: { "Content-Type": "application/json", "X-WP-Nonce": nonce },
           body: JSON.stringify({ content: `<figure class="wp-block-image"><img src="${sourceUrl}" alt="Persistent uploaded image"></figure>` }),
         });
         if (!response.ok) throw new Error(`Embedding uploaded media failed: ${response.status} ${await response.text()}`);
+        const post = await response.json() as { id?: number; content?: { rendered?: string } };
+        return { id: post.id, rendered: post.content?.rendered ?? "" };
       }, { appPrefix, nonce, postId, sourceUrl: uploaded.sourceUrl });
+      expect(updatedPost.id).toBe(postId);
+      expect(updatedPost.rendered).toContain(uploaded.sourceUrl);
+      expect(updatedPost.rendered).toContain('alt="Persistent uploaded image"');
 
       expect(imageSource.observations()).toEqual({ imageRequests: 1, refusedImageRequests: 0 });
       imageSource.disableImage();

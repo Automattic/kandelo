@@ -39,3 +39,12 @@ reproduced = true
 date = 2026-11-28
 source = "suite"
 released = false
+
+[[observed]]
+runtime = "webkit"
+version = "27.2"
+os = "macos"
+reproduced = false
+date = 2026-12-08
+source = "suite"
+released = false

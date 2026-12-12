@@ -1,3 +1,4 @@
+import { copyProcessMetadataEntry, processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
 import { CERT_BYTES, importsStatCache, StatLeasePublisher, type StatLeaseBinding } from "./stat-lease";
 import { RECORD_COMPLETION_EXIT } from "./generated/abi";
 import { createGroupedWorkerCancellation } from './grouped-worker-initialization';
@@ -470,6 +471,8 @@ const E2BIG = 7;
 const ESRCH = 3;
 const ECHILD = 10;
 const EAGAIN = 11;
+const EPIPE = 32;
+const ECONNRESET = 104;
 const EACCES = 13;
 const EBADF = 9;
 const EBUSY = 16;
@@ -1994,8 +1997,8 @@ interface PreparedSharedMappingInheritance {
 interface RegisterProcessOptions {
   /** An admitted host-supplied root module without a kernel exec target. */
   directProgramModule?: WebAssembly.Module;
-  argv?: string[];
-  env?: string[];
+  argv?: ProcessMetadataEntry[];
+  env?: ProcessMetadataEntry[];
   ptrWidth?: 4 | 8;
   /** Width of the exec caller's argv/envp pointer arrays for ARG_MAX accounting. */
   metadataPtrWidth?: 4 | 8;
@@ -2187,7 +2190,7 @@ export interface GroupedForkLaunchRequest {
 export interface ResolvedSpawnProgram {
   programBytes: ArrayBuffer;
   programModule: WebAssembly.Module;
-  argv: string[];
+  argv: ProcessMetadataEntry[];
 }
 
 const threadChannelAttachmentBrand: unique symbol = Symbol(
@@ -2559,7 +2562,7 @@ export interface CentralizedKernelCallbacks {
     parentPid: number,
     childPid: number,
     program: ResolvedSpawnProgram,
-    envp: string[],
+    envp: ProcessMetadataEntry[],
   ) => Promise<number>;
 
   /**
@@ -7483,15 +7486,16 @@ export class CentralizedKernelWorker {
     this.#scratchRegion = initializedRuntime.mainScratch;
     this.#tcpScratchRegion = initializedRuntime.tcpScratch;
 
-    // Try to load Node.js net module for TCP bridging
-    try {
-      const net = await import("net");
-      // Verify it's a real module (Vite externalizes it as an empty stub in browsers)
-      if (typeof net.createServer === "function") {
-        this.netModule = net;
+    if (this.config.publishTcpListeners !== false) {
+      try {
+        const net = await import("net");
+        // Vite externalizes this module as an empty stub in browsers.
+        if (typeof net.createServer === "function") {
+          this.netModule = net;
+        }
+      } catch {
+        // No native listener capability on this host.
       }
-    } catch {
-      // Not in Node.js environment — TCP bridging disabled
     }
 
     this.#initialized = true;
@@ -10463,10 +10467,10 @@ export class CentralizedKernelWorker {
     // cannot replace argv/env or layout fields halfway through registration.
     const argv = options?.argv === undefined
       ? undefined
-      : [...options.argv];
+      : options.argv.map(copyProcessMetadataEntry);
     const env = options?.env === undefined
       ? undefined
-      : [...options.env];
+      : options.env.map(copyProcessMetadataEntry);
     if ((argv === undefined) !== (env === undefined)) {
       // WHY: Rust publishes argv and environment as one pair. Preserving an
       // omitted old vector would make the host's ARG_MAX proof incomplete.
@@ -10831,8 +10835,8 @@ export class CentralizedKernelWorker {
    * image instead of failing while the replacement worker is being installed.
    */
   validateExecMetadata(
-    argv: readonly string[],
-    env: readonly string[],
+    argv: readonly ProcessMetadataEntry[],
+    env: readonly ProcessMetadataEntry[],
     ptrWidth: 4 | 8 = 4,
   ): number {
     if (
@@ -10841,14 +10845,13 @@ export class CentralizedKernelWorker {
     ) {
       return -E2BIG;
     }
-    const encoder = new TextEncoder();
     // Account for the null pointer terminating each vector even when it is
     // explicitly empty. The independently checked generated count ceilings
     // are the startup representation contract; pointer/string bytes remain a
     // separate ARG_MAX contract.
     let totalBytes = 2 * ptrWidth;
     for (const value of [...argv, ...env]) {
-      const encodedLength = encoder.encode(value).byteLength;
+      const encodedLength = processMetadataBytes(value).byteLength;
       if (encodedLength > PROCESS_METADATA_ENTRY_MAX_BYTES) return -E2BIG;
       totalBytes += ptrWidth + encodedLength + 1;
       if (!Number.isSafeInteger(totalBytes) || totalBytes > POSIX_ARG_MAX_BYTES) {
@@ -10860,8 +10863,8 @@ export class CentralizedKernelWorker {
 
   #replaceProcessMetadataWithinKernelEntry(
     pid: number,
-    argv: readonly string[],
-    environment: readonly string[],
+    argv: readonly ProcessMetadataEntry[],
+    environment: readonly ProcessMetadataEntry[],
     entry: KernelWorkerEntryContext,
   ): Error | null {
     const exports = this.#kernelInstanceForEntry(entry).exports;
@@ -10906,7 +10909,6 @@ export class CentralizedKernelWorker {
       );
     }
 
-    const encoder = new TextEncoder();
     let committed = false;
     let cancelAllowed = true;
     let operationError: Error | null = null;
@@ -10917,7 +10919,7 @@ export class CentralizedKernelWorker {
       ] as const;
       for (const [kind, values] of vectors) {
         for (const value of values) {
-          const encoded = encoder.encode(value);
+          const encoded = processMetadataBytes(value);
           if (encoded.byteLength > PROCESS_METADATA_ENTRY_MAX_BYTES) {
             operationError = new Error(
               `Process metadata entry exceeds bounded scratch transport: errno ${E2BIG}`,
@@ -25163,7 +25165,7 @@ export class CentralizedKernelWorker {
     }
     const childPid = result >>> 0;
     let path: string;
-    let metadata: { argv: string[]; envp: string[] };
+    let metadata: { argv: ProcessMetadataEntry[]; envp: ProcessMetadataEntry[] };
     try {
       const start = this.checkedProcessRange(channel, pathPtr, pathLen, "spawn path").pointer;
       path = new TextDecoder()
@@ -25200,10 +25202,9 @@ export class CentralizedKernelWorker {
   #readProcessMetadataWithinKernelEntry(
     pid: number,
     entry: KernelWorkerEntryContext,
-  ): { argv: string[]; envp: string[] } {
+  ): { argv: ProcessMetadataEntry[]; envp: ProcessMetadataEntry[] } {
     const region = this.#requireMainScratchRegion();
-    const decoder = new TextDecoder();
-    const vectors: [string[], string[]] = [[], []];
+    const vectors: [Uint8Array[], Uint8Array[]] = [[], []];
     for (const kind of [PROCESS_METADATA_KIND_ARGV, PROCESS_METADATA_KIND_ENVIRONMENT]) {
       for (let index = 0; ; index++) {
         const result = region.withLease((lease) => {
@@ -25219,7 +25220,7 @@ export class CentralizedKernelWorker {
               region.capacity,
               "kernel_process_metadata_read",
             );
-            vectors[kind].push(decoder.decode(lease.copyOut(0, bytes)));
+            vectors[kind].push(lease.copyOut(0, bytes));
           }
           return length;
         });
@@ -25449,8 +25450,8 @@ export class CentralizedKernelWorker {
     childPid: number,
     pidOutPtr: number,
     authorityPath: string,
-    argv: string[],
-    envp: string[],
+    argv: ProcessMetadataEntry[],
+    envp: ProcessMetadataEntry[],
     entry: KernelWorkerEntryContext,
   ): void {
 
@@ -25688,14 +25689,14 @@ export class CentralizedKernelWorker {
    * ceiling is the maximum the startup representation can hold; it remains
    * separate from the aggregate ARG_MAX byte budget, which includes pointers.
    */
-  private readStringArrayFromProcess(
+  private readMetadataVectorFromProcess(
     mem: CapturedProcessRead,
     arrayPtr: number,
     ptrWidth: 4 | 8 = 4,
     maxCount: number = PROCESS_STARTUP_MAX_ARGV_COUNT,
-  ): { values: string[] } | { errno: number } {
+  ): { values: Uint8Array[] } | { errno: number } {
     if (arrayPtr === 0) return { values: [] };
-    const values: string[] = [];
+    const values: Uint8Array[] = [];
     // Reserve the list's terminating null pointer up front. Every non-null
     // entry consumes at least ptrWidth + one NUL byte, so this byte budget also
     // provides a finite loop bound for arrays containing empty strings.
@@ -25748,8 +25749,7 @@ export class CentralizedKernelWorker {
       }
 
       try {
-        // [RUNTIME-WORKAROUND: CHROMIUM-TEXTDECODER-REJECTS-SHARED-VIEWS] Suspected engine defect; owned bytes preserve TextDecoder compatibility.
-        values.push(new TextDecoder().decode(mem.readBytes(strPtr, byteLength)));
+        values.push(mem.readBytes(strPtr, byteLength));
       } catch { return { errno: EFAULT }; }
     }
     return { errno: E2BIG };
@@ -25797,8 +25797,8 @@ export class CentralizedKernelWorker {
   async launchInitialPath(
     pid: number,
     path: string,
-    argv: string[],
-    envp: string[],
+    argv: ProcessMetadataEntry[],
+    envp: ProcessMetadataEntry[],
     callback: ExecLaunchCallback,
     initialGroup?: number,
     requestedBackend?: ExecutionBackend,
@@ -25833,8 +25833,8 @@ export class CentralizedKernelWorker {
     childPid: number,
     authorityPath: string,
     diagnosticPath: string,
-    argv: string[],
-    envp: string[],
+    argv: ProcessMetadataEntry[],
+    envp: ProcessMetadataEntry[],
   ): Promise<number> {
     const callback = this.callbacks.onSpawn;
     if (!callback) return -ENOSYS;
@@ -25893,8 +25893,8 @@ export class CentralizedKernelWorker {
     authorityPath: string,
     flags: number,
     diagnosticPath: string,
-    argv: string[],
-    envp: string[],
+    argv: ProcessMetadataEntry[],
+    envp: ProcessMetadataEntry[],
     caller: ChannelInfo,
     expectedRequest: FrozenChannelRequest | undefined,
   ): Promise<number> {
@@ -25985,13 +25985,13 @@ export class CentralizedKernelWorker {
     }
     const authorityPath = pathResult.value;
     let path = authorityPath;
-    const argvResult = this.readStringArrayFromProcess(
+    const argvResult = this.readMetadataVectorFromProcess(
       processMem,
       origArgs[1],
       pw,
       PROCESS_STARTUP_MAX_ARGV_COUNT,
     );
-    const envResult = this.readStringArrayFromProcess(
+    const envResult = this.readMetadataVectorFromProcess(
       processMem,
       origArgs[2],
       pw,
@@ -26235,13 +26235,13 @@ export class CentralizedKernelWorker {
       return;
     }
     const pathStr = pathResult.value;
-    const argvResult = this.readStringArrayFromProcess(
+    const argvResult = this.readMetadataVectorFromProcess(
       processMem,
       origArgs[2],
       pw,
       PROCESS_STARTUP_MAX_ARGV_COUNT,
     );
-    const envResult = this.readStringArrayFromProcess(
+    const envResult = this.readMetadataVectorFromProcess(
       processMem,
       origArgs[3],
       pw,
@@ -33291,6 +33291,10 @@ export class CentralizedKernelWorker {
     return this.kernelAbiVersion;
   }
 
+  getWorkerRealtimeClock(): PlatformIO["workerRealtimeClock"] {
+    return this.config.imageBuildDeterminism ? undefined : this.io.workerRealtimeClock;
+  }
+
   /**
    * ABI-contract digest the running kernel was built against, read from its
    * own `kandelo.abi.contract` custom section at startup, or null if the
@@ -33524,7 +33528,7 @@ export class CentralizedKernelWorker {
     // listener here would make independent machines contend for the same
     // host port and expose a virtual-only service outside its link.
     if (this.io.network?.ownsTcpListener?.(new Uint8Array(addr))) return;
-    if (!this.netModule) return; // Not in Node.js environment — no real TCP server
+    if (!this.netModule) return; // Native listener publication is unavailable.
     if (reusableListener) {
       this.tcpListeners.set(key, {
         ...reusableListener,
@@ -34238,10 +34242,12 @@ export class CentralizedKernelWorker {
           });
           return;
         }
+        const connectionId = this.#tcpConnectionIdWithinKernelEntry(recvPipeIdx, entry);
         entry.deferProtocolEffect(() => {
           this.#startNodeTcpConnectionPump(
             target.pid,
             recvPipeIdx,
+            connectionId,
             clientSocket,
             connections,
           );
@@ -34331,9 +34337,31 @@ export class CentralizedKernelWorker {
     return result === 1;
   }
 
+  #tcpConnectionIdWithinKernelEntry(recvPipeIdx: number, entry: KernelWorkerEntryContext): number {
+    const identify = this.#kernelInstanceForEntry(entry).exports.kernel_tcp_connection_id as (recv: number, send: number) => number;
+    const connectionId = identify(recvPipeIdx, recvPipeIdx + 1);
+    if (!connectionId) throw new Error("TCP injection did not mint its backing identity");
+    return connectionId;
+  }
+
+  #reportTcpPeerResetWithinKernelEntry(
+    recvPipeIdx: number,
+    connectionId: number,
+    drained: boolean,
+    entry: KernelWorkerEntryContext,
+  ): void {
+    const report = this.#kernelInstanceForEntry(entry).exports.kernel_report_tcp_peer_reset as (
+      recv: number, send: number, token: number, receiveDrained: number,
+    ) => number;
+    if (report(recvPipeIdx, recvPipeIdx + 1, connectionId, Number(drained)) !== 0) {
+      throw new Error("TCP bridge lost its owned socket backing during peer reset");
+    }
+  }
+
   #startNodeTcpConnectionPump(
     pid: number,
     recvPipeIdx: number,
+    connectionId: number,
     clientSocket: import("net").Socket,
     connections: Set<import("net").Socket>,
   ): void {
@@ -34345,6 +34373,8 @@ export class CentralizedKernelWorker {
     let recvPipeWriteClosed = false;
     let sendPipeReadClosed = false;
     let abortRequested = false;
+    let peerReset = false;
+    let resetReported = false;
     let cleaned = false;
     let scheduled: ReturnType<typeof setImmediate> | null = null;
 
@@ -34403,8 +34433,7 @@ export class CentralizedKernelWorker {
             inboundQueue.length = 0;
           }
           if (
-            (clientEnded && inboundQueue.length === 0)
-            || abortRequested
+            !peerReset && ((clientEnded && inboundQueue.length === 0) || abortRequested)
           ) {
             if (!recvPipeWriteClosed) {
               this.#closeTcpPipeWriteWithinKernelEntry(recvPipeIdx, entry);
@@ -34413,7 +34442,7 @@ export class CentralizedKernelWorker {
             }
           }
 
-          if (!abortRequested && !sendPipeReadClosed) {
+          if (!abortRequested && !peerReset && !sendPipeReadClosed) {
             for (;;) {
               const bytes = this.readPipeChunk(0, sendPipeIdx, entry);
               if (!bytes) break;
@@ -34431,15 +34460,23 @@ export class CentralizedKernelWorker {
           const hasReaders =
             !recvPipeWriteClosed
             && this.#tcpPipeHasReadersWithinKernelEntry(recvPipeIdx, entry);
+          const resetDrained = peerReset && inboundQueue.length === 0;
+          const shouldReportReset = peerReset && (!resetReported || resetDrained);
+          if (shouldReportReset) {
+            this.#reportTcpPeerResetWithinKernelEntry(recvPipeIdx, connectionId, resetDrained, entry);
+            resetReported = true;
+          }
           const shouldEndGuestWrite =
-            !writeOpen
+            !peerReset
+            && !writeOpen
             && outbound.length === 0
             && !guestWriteEnded;
-          const shouldCleanup =
+          const shouldCleanup = peerReset ? resetDrained : (
             abortRequested
             || (!writeOpen && !hasReaders)
             || (guestWriteEnded && clientEnded && inboundQueue.length === 0)
-            || (clientClosed && inboundQueue.length === 0);
+            || (clientClosed && inboundQueue.length === 0)
+          );
           if (shouldCleanup) {
             if (!recvPipeWriteClosed) {
               this.#closeTcpPipeWriteWithinKernelEntry(recvPipeIdx, entry);
@@ -34454,10 +34491,10 @@ export class CentralizedKernelWorker {
           }
 
           entry.deferProtocolEffect(() => {
-            if (wroteAny || closedRecvPipeWrite) {
+            if (wroteAny || closedRecvPipeWrite || shouldReportReset) {
               this.notifyPipeReadable(recvPipeIdx);
             }
-            if (outbound.length > 0 || closedSendPipeRead) {
+            if (outbound.length > 0 || closedSendPipeRead || shouldReportReset) {
               this.notifyPipeWritable(sendPipeIdx);
             }
             for (const bytes of outbound) {
@@ -34488,9 +34525,10 @@ export class CentralizedKernelWorker {
       clientEnded = true;
       schedulePump();
     });
-    clientSocket.on("error", () => {
+    clientSocket.on("error", (error: NodeJS.ErrnoException) => {
       clientEnded = true;
-      abortRequested = true;
+      peerReset = error.code === "ECONNRESET";
+      abortRequested = !peerReset;
       clientSocket.destroy();
       schedulePump();
     });
@@ -34583,13 +34621,7 @@ export class CentralizedKernelWorker {
           result = -recvPipeIdx;
           return;
         }
-        const connectionId = (
-          this.#kernelInstanceForEntry(entry).exports.kernel_tcp_connection_id as (
-            recv: number,
-            send: number,
-          ) => number
-        )(recvPipeIdx, recvPipeIdx + 1);
-        if (!connectionId) throw new Error("TCP injection did not mint its backing identity");
+        const connectionId = this.#tcpConnectionIdWithinKernelEntry(recvPipeIdx, entry);
         result = 0;
         entry.deferProtocolEffect(() => {
           this.wakeTargetPollNow(pid);
@@ -34646,6 +34678,8 @@ export class CentralizedKernelWorker {
     const sendPipeIdx = recvPipeIdx + 1;
     let cleaned = false;
     let abortRequested = false;
+    let peerReset = false;
+    let resetReported = false;
     let peerSendClosed = false;
     let peerReceiveEnded = false;
     let guestReadShutdown = false;
@@ -34672,7 +34706,7 @@ export class CentralizedKernelWorker {
 
       // Peer methods are arbitrary host code. Flush/receive only while no
       // kernel entry is live and retain exact copied suffixes across retries.
-      if (pendingOutbound && !abortRequested) {
+      if (pendingOutbound && !abortRequested && !peerReset) {
         try {
           const sent = peer.send(pendingOutbound, 0);
           if (
@@ -34693,8 +34727,17 @@ export class CentralizedKernelWorker {
           }
         } catch (error) {
           const errno = (error as { errno?: unknown })?.errno;
-          if (errno === 32) { peerSendClosed = true; pendingOutbound = null; }
-          else if (errno !== EAGAIN) abortRequested = true;
+          if (errno === ECONNRESET) {
+            // The send queue can fail while the peer still owns bytes that
+            // arrived before the reset. Stop sending and keep pulling them.
+            peerReset = true;
+            pendingOutbound = null;
+          } else if (errno === EPIPE) {
+            peerSendClosed = true;
+            pendingOutbound = null;
+          } else if (errno !== EAGAIN) {
+            abortRequested = true;
+          }
         }
       }
 
@@ -34718,7 +34761,13 @@ export class CentralizedKernelWorker {
           }
         } catch (error) {
           const errno = (error as { errno?: unknown })?.errno;
-          if (errno !== EAGAIN) abortRequested = true;
+          if (errno === ECONNRESET) {
+            peerReset = true;
+            peerReceiveEnded = true;
+            pendingOutbound = null;
+          } else if (errno !== EAGAIN) {
+            abortRequested = true;
+          }
         }
       }
 
@@ -34754,7 +34803,7 @@ export class CentralizedKernelWorker {
                 guestReadShutdown = true;
                 shutdownPeerRead = true;
               }
-              if (recvPipeWriteOpen) {
+              if (recvPipeWriteOpen && !peerReset) {
                 this.#closeTcpPipeWriteWithinKernelEntry(
                   recvPipeIdx,
                   entry,
@@ -34780,7 +34829,8 @@ export class CentralizedKernelWorker {
             }
 
             if (
-              peerReceiveEnded
+              !peerReset
+              && peerReceiveEnded
               && pendingInbound === null
               && recvPipeWriteOpen
             ) {
@@ -34793,7 +34843,7 @@ export class CentralizedKernelWorker {
               notifyReadable = true;
             }
 
-            if (pendingOutbound === null && sendPipeReadOpen) {
+            if (!peerReset && pendingOutbound === null && sendPipeReadOpen) {
               pendingOutbound = this.readPipeChunk(
                 0,
                 sendPipeIdx,
@@ -34810,7 +34860,8 @@ export class CentralizedKernelWorker {
                 )
               : false;
             if (
-              !writeOpen
+              !peerReset
+              && !writeOpen
               && pendingOutbound === null
               && !guestWriteShutdown
             ) {
@@ -34818,20 +34869,26 @@ export class CentralizedKernelWorker {
               madeProgress = true;
               shutdownPeerWrite = true;
             }
-            closePeer =
+            closePeer = !peerReset && (
               (!writeOpen && !hasReaders && pendingOutbound === null)
-              || (
-                guestWriteShutdown
-                && !recvPipeWriteOpen
-                && pendingOutbound === null
-              );
+              || (guestWriteShutdown && !recvPipeWriteOpen && pendingOutbound === null)
+            );
           }
 
           if (abortRequested) {
             const reset = this.#kernelInstanceForEntry(entry).exports.kernel_reset_tcp_connection as (recv: number, send: number, token: number) => number;
             if (reset(recvPipeIdx, sendPipeIdx, connectionId) !== 0) throw new Error("TCP bridge lost its owned socket backing during reset");
           }
-          if (abortRequested || closePeer) {
+          const resetDrained = peerReset && (
+            guestReadShutdown || (peerReceiveEnded && pendingInbound === null)
+          );
+          if (!abortRequested && peerReset && (!resetReported || resetDrained)) {
+            this.#reportTcpPeerResetWithinKernelEntry(recvPipeIdx, connectionId, resetDrained, entry);
+            resetReported = true;
+            notifyReadable = true;
+            notifyWritable = true;
+          }
+          if (abortRequested || closePeer || resetDrained) {
             if (recvPipeWriteOpen) {
               this.#closeTcpPipeWriteWithinKernelEntry(
                 recvPipeIdx,
@@ -34867,7 +34924,7 @@ export class CentralizedKernelWorker {
                 peer.abort();
               } else if (cleaned) {
                 peer.close();
-              } else {
+              } else if (!peerReset) {
                 if (shutdownPeerRead) peer.shutdown(0);
                 if (shutdownPeerWrite) peer.shutdown(1);
               }

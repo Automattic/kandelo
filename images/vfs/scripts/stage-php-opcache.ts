@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { CACHE_DIR, prewarmOpcache } from "./opcache-prewarm";
 import { loadBuildGuestImage } from "./build-guest-image";
 
-const [input, php, kernel, output, sourceRoot, seed, ...extra] = process.argv.slice(2);
-if (!input || !php || !kernel || !output || !sourceRoot || seed === undefined || extra.length) {
-  throw new Error("Usage: stage-php-opcache.ts IMAGE PHP.wasm KERNEL.wasm OUTPUT-DIR SOURCE-ROOT SEED");
+const [input, php, phpFpm, kernel, output, sourceRoot, seed, ...extra] = process.argv.slice(2);
+if (!input || !php || !phpFpm || !kernel || !output || !sourceRoot || seed === undefined || extra.length) {
+  throw new Error("Usage: stage-php-opcache.ts IMAGE PHP.wasm PHP-FPM.wasm KERNEL.wasm OUTPUT-DIR SOURCE-ROOT SEED");
 }
 if (!/^\d+$/.test(seed) || !Number.isSafeInteger(Number(seed))) {
   throw new Error("The PHP cache seed must be a non-negative integer");
@@ -20,6 +20,7 @@ await prewarmOpcache(fs, {
   determinismSeed: Number(seed),
   programs: {
     php: new Uint8Array(readFileSync(php)),
+    phpFpm: new Uint8Array(readFileSync(phpFpm)),
     kernel: new Uint8Array(readFileSync(kernel)),
   },
 });

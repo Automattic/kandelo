@@ -182,7 +182,6 @@ export class TcpNetworkBackend implements NetworkIO {
   recv(handle: number, maxLen: number, flags: number): Uint8Array {
     const conn = this.connections.get(handle);
     if (!conn) throw new Error("ENOTCONN");
-    if (conn.error) throw Object.assign(conn.error,{errno:mapNetErrnoCode((conn.error as NodeJS.ErrnoException).code)});
 
     if (conn.recvBuf.length > 0) {
       const len = Math.min(maxLen, conn.recvBuf.length);
@@ -197,6 +196,7 @@ export class TcpNetworkBackend implements NetworkIO {
       return result;
     }
 
+    if (conn.error) throw Object.assign(conn.error,{errno:mapNetErrnoCode((conn.error as NodeJS.ErrnoException).code)});
     if (conn.readEnded || conn.closed) return new Uint8Array(0);
 
     throw new EagainError();

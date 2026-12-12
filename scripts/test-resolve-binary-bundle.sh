@@ -42,6 +42,7 @@ touch "$fixture/host/wasm/rootfs.kandelo-disk"
     unset WASM_POSIX_RESOLUTION_POLICY WASM_POSIX_BINARY_RESOLVER_REPO_ROOT
     node scripts/resolve-binary.bundle.mjs --check-candidates rootfs.kandelo-disk programs/rootfs.kandelo-disk
     [ "$(node scripts/resolve-binary.bundle.mjs rootfs.kandelo-disk)" = "$(pwd -P)/host/wasm/rootfs.kandelo-disk" ]
+    [ "$(node scripts/resolve-binary.bundle.mjs --browser-rootfs)" = "$(pwd -P)/host/wasm/rootfs.kandelo-disk" ]
     rm host/wasm/rootfs.kandelo-disk
     if node scripts/resolve-binary.bundle.mjs --check-candidates rootfs.kandelo-disk programs/rootfs.kandelo-disk 2> "$load_err"; then
         echo "test-resolve-binary-bundle: absent rootfs was admitted" >&2

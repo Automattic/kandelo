@@ -4,6 +4,7 @@
 //! unimplemented import fails the run.
 
 use anyhow::{Context, Result, bail, ensure};
+use runtime_core::cpu_time::CpuTime;
 use runtime_core::kandelo_image_write::{
     Content, KandeloImageConfig, KandeloImageWriter, NoContent,
 };
@@ -190,10 +191,14 @@ fn read(memory: &SharedMemory, addr: u64, size: usize) -> Result<Vec<u8>> {
 fn write(memory: &SharedMemory, addr: u64, bytes: &[u8]) -> Result<()> {
     let range =
         memory_range(memory, addr, bytes.len()).context("shared memory write out of range")?;
+    write_range(range, bytes);
+    Ok(())
+}
+
+fn write_range(range: &[std::cell::UnsafeCell<u8>], bytes: &[u8]) {
     for (dst, &value) in range.iter().zip(bytes) {
         unsafe { AtomicU8::from_ptr(dst.get()).store(value, Ordering::Relaxed) };
     }
-    Ok(())
 }
 
 fn memory_range(
@@ -218,6 +223,41 @@ struct KernelHost {
     image: Vec<u8>,
     process: u32,
     clock_start: Instant,
+    task_cpu: TaskCpu,
+}
+
+/// Estimate time for the runner's one guest channel using the same boundaries
+/// as the JavaScript hosts. A parked request owns neither running interval.
+#[derive(Default)]
+struct TaskCpu {
+    total: CpuTime,
+    guest_started: Option<Instant>,
+    kernel_started: Option<Instant>,
+}
+
+impl TaskCpu {
+    fn enter_kernel(&mut self, now: Instant) {
+        if let Some(start) = self.guest_started.take() {
+            self.total.user_ns = self.total.user_ns.saturating_add(elapsed_ns(start, now));
+        }
+        self.kernel_started = Some(now);
+    }
+
+    fn sample(&self, now: Instant) -> CpuTime {
+        let in_kernel = self
+            .kernel_started
+            .map_or(0, |start| elapsed_ns(start, now));
+        self.total.saturating_add(CpuTime::new(0, in_kernel))
+    }
+
+    fn leave_kernel(&mut self, now: Instant) {
+        self.total = self.sample(now);
+        self.kernel_started = None;
+    }
+}
+
+fn elapsed_ns(start: Instant, end: Instant) -> u64 {
+    u64::try_from(end.duration_since(start).as_nanos()).unwrap_or(u64::MAX)
 }
 
 fn link_kernel(
@@ -307,12 +347,30 @@ fn link_kernel(
             0
         },
     )?;
-    // The single-process runner has no per-task CPU sampler. Report this
-    // through the import so process exit can finish its accounting.
     linker.func_wrap(
         "env",
         "host_task_cpu_time",
-        |_pid: u32, _tid: u32, _user: u32, _system: u32| -> i32 { -(Errno::ENOSYS as i32) },
+        |caller: Caller<'_, KernelHost>,
+         pid: u32,
+         tid: u32,
+         user_ptr: u32,
+         system_ptr: u32|
+         -> i32 {
+            let host = caller.data();
+            let Some(user) = memory_range(&host.memory, u64::from(user_ptr), 8) else {
+                return -(Errno::EFAULT as i32);
+            };
+            let Some(system) = memory_range(&host.memory, u64::from(system_ptr), 8) else {
+                return -(Errno::EFAULT as i32);
+            };
+            if pid == 0 || pid != host.process || tid != pid {
+                return -(Errno::ESRCH as i32);
+            }
+            let CpuTime { user_ns, system_ns } = host.task_cpu.sample(Instant::now());
+            write_range(user, &user_ns.to_le_bytes());
+            write_range(system, &system_ns.to_le_bytes());
+            0
+        },
     )?;
     linker.func_wrap(
         "env",
@@ -414,6 +472,7 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
             image: image.to_vec(),
             process: 0,
             clock_start: Instant::now(),
+            task_cpu: TaskCpu::default(),
         },
     );
     let kernel = link_kernel(&engine, &kernel_module, &mut store)?;
@@ -524,6 +583,7 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
                 Some(Duration::from_millis(10)),
             )?;
         }
+        store.data_mut().task_cpu.enter_kernel(Instant::now());
         let mut request = vec![0; MIN_CHANNEL_SIZE];
         request[SYSCALL_OFFSET..].copy_from_slice(&read(
             &guest_mem,
@@ -546,6 +606,7 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
         } else {
             raw.call(&mut store, (scratch, MIN_CHANNEL_SIZE as u32, pid, 0))?;
         }
+        store.data_mut().task_cpu.leave_kernel(Instant::now());
         let result = read(&kernel_mem, u64::from(scratch), MIN_CHANNEL_SIZE)?;
         let mut value = i64_at(&result, RETURN_OFFSET);
         let mut errno = u32_at(&result, ERRNO_OFFSET);
@@ -553,10 +614,12 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
             parked += 1;
             let generation = value as u64;
             loop {
+                store.data_mut().task_cpu.enter_kernel(Instant::now());
                 let found = check(
                     "drain wait",
                     drain.call(&mut store, (scratch, wait::RECORD_BYTES as u32, 1))?,
                 )?;
+                store.data_mut().task_cpu.leave_kernel(Instant::now());
                 if found != 0 {
                     let completion = read(&kernel_mem, u64::from(scratch), wait::RECORD_BYTES)?;
                     ensure!(
@@ -611,6 +674,7 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
         let status = if exiting {
             ChannelStatus::Teardown
         } else {
+            store.data_mut().task_cpu.guest_started = Some(Instant::now());
             ChannelStatus::Complete
         };
         atomic_status(&guest_mem, channel).store(status as u32, Ordering::Release);
@@ -760,7 +824,17 @@ fn run_guest(
     // (libc/glue/channel_syscall.c). Undefined, it trapped any syscall that
     // waited 100 ms, which a loaded build machine reaches.
     linker.func_wrap("kernel", "kernel_heap_safepoint", || -> i64 { -1 })?;
-    use wasm_posix_shared::program_extensions::stat_cache_v1;
+    use wasm_posix_shared::program_extensions::{clock_v1, stat_cache_v1};
+    linker.func_wrap(
+        clock_v1::MODULE,
+        clock_v1::IMPORT,
+        |_output: i32, _clock_id: i32, flags: i32| -> i32 {
+            if flags != 0 {
+                return -(Errno::EINVAL as i32);
+            }
+            -(Errno::ENOSYS as i32)
+        },
+    )?;
     linker.func_wrap(
         stat_cache_v1::MODULE,
         stat_cache_v1::IMPORT,
@@ -830,4 +904,34 @@ fn link_process_objects(
         linker.define(&mut *store, namespace, name, binding)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cpu_time_excludes_startup_and_time_parked() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let time = |user: u64, system: u64| CpuTime::new(user * 1_000_000, system * 1_000_000);
+        let mut cpu = TaskCpu::default();
+
+        cpu.enter_kernel(at(10));
+        assert_eq!(cpu.sample(at(12)), time(0, 2));
+        cpu.leave_kernel(at(13));
+        cpu.guest_started = Some(at(14));
+
+        cpu.enter_kernel(at(20));
+        cpu.leave_kernel(at(22));
+        assert_eq!(cpu.sample(at(100)), time(6, 5));
+
+        cpu.enter_kernel(at(100));
+        assert_eq!(cpu.sample(at(101)), time(6, 6));
+        cpu.leave_kernel(at(102));
+        cpu.guest_started = Some(at(103));
+
+        cpu.enter_kernel(at(107));
+        assert_eq!(cpu.sample(at(109)), time(10, 9));
+    }
 }

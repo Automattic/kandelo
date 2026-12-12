@@ -60,9 +60,20 @@ int main(int argc, char **argv) {
             if (accepted < 0) { require(errno == EAGAIN, "accept"); puts("ACCEPT_EMPTY"); }
             else puts("ACCEPTED");
         } else if (command == 'v') {
-            char byte;
             require(accepted >= 0, "reset descriptor ownership");
+            // Read the complete request already delivered before the timeout.
+            // TCP reports the reset after that prefix is drained.
+            const char request[] = "GET /accepted HTTP/1.1\r\nConnection: close\r\n\r\n";
+            char received[sizeof(request) - 1];
+            for (size_t offset = 0; offset < sizeof(received);) {
+                ssize_t count = recv(accepted, received + offset, sizeof(received) - offset, MSG_DONTWAIT);
+                require(count > 0, "read delivered request");
+                offset += (size_t)count;
+            }
+            require(memcmp(received, request, sizeof(received)) == 0, "delivered request bytes");
+            char byte;
             require(recv(accepted, &byte, 1, MSG_DONTWAIT) == -1 && errno == ECONNRESET, "peer reset");
+            require(recv(accepted, &byte, 1, MSG_DONTWAIT) == 0, "peer EOF after reset");
             require(close(accepted) == 0, "accepted close");
             accepted = -1;
             puts("PEER_RESET");

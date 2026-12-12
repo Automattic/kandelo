@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect } from "../playwright-test";
+import { resolveBinary } from "../../../host/src/binary-resolver";
 import { hostFileReadImage } from "../../../host/test/fixtures/host-file-read-image";
 import { opfsTest as test } from "./support/opfs-page";
 
@@ -15,8 +16,7 @@ test(`OPFS whole-file read admission preserves ranges, symlinks, exec and recove
     const imageUrl = new URL("/read-budget.img", baseURL).href;
     const kernelUrl = new URL("/read-budget-kernel.wasm", baseURL).href;
     await page.route(imageUrl, route => route.fulfill({ body: readFileSync(fixture.path) }));
-    await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(join(repository,
-      "target/wasm32-unknown-unknown/release/kandelo_kernel.wasm")) }));
+    await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(resolveBinary("kernel.wasm")) }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async ({ imageUrl, kernelUrl, binding, kernelModule }) => {
       const { BrowserKernel } = await import(kernelModule) as typeof import("../../../host/src/browser-kernel-host");

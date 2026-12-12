@@ -285,6 +285,16 @@ fn append_coalesced(idx: u32, wake_type: u8) {
     add(unsafe { &mut *WAKEUP_BUFFER.events.get() });
 }
 
+/// Urgent input schedules receive-side waits and reports priority to epoll.
+pub(crate) fn push_urgent(pipe_idx: u32) {
+    crate::wait_park::note_pipe_ready(pipe_idx);
+    crate::epoll::notify(
+        crate::epoll::Source::Pipe(pipe_idx, WAKE_READABLE),
+        wasm_posix_shared::epoll::EPOLLPRI,
+    );
+    append_coalesced(pipe_idx, WAKE_READABLE);
+}
+
 /// Push an accept-readiness event for a listening socket.
 pub fn push_accept(accept_idx: u32) {
     push(accept_idx, WAKE_ACCEPT);

@@ -51,7 +51,7 @@ node --import tsx "$SCRIPT_DIR/stage-python-bytecode.ts" \
 vfs="$stage/nginx-python-vfs.kandelo-disk"
 "${xtask[@]}" vfs-image build "$plan#*" images/rootfs "${args[@]}" --compress \
   --artifact "bytecode=$stage/bytecode" -o "$vfs"
-node --import tsx scripts/check-image-layout.ts --require-demo-config --require-session nginx-python-vfs "$vfs"
+node --import tsx scripts/check-image-layout.ts --build-reader --require-demo-config --require-session nginx-python-vfs "$vfs"
 
 if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
   export WASM_POSIX_INSTALL_LOCAL_MIRROR=0

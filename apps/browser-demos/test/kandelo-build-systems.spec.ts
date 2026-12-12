@@ -60,7 +60,10 @@ test("CMake, Meson and autotools build and run a project in the shell @slow", as
   // automake, and configure's own compile-and-run checks.
   test.setTimeout(2_400_000);
   await gotoMachineOrSkip(page, "shell");
-  await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
+  // The machine can be running while its terminal is still attaching and
+  // logging in. Submit the build only after the interactive shell is ready.
+  await expect(page.locator(".kshell-host:visible .xterm-rows").first())
+    .toContainText(/maker@[^:\s]+:[^\r\n]*\$\s*$/, { timeout: 180_000 });
 
   const script = `set -e\nwork=$(mktemp -d)\ncd "$work"\n${files}` +
     step("cmake", "cmake.log", "cmake -S . -B cmake-build && cmake --build cmake-build") +

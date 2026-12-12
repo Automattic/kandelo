@@ -1,3 +1,5 @@
+import type { RealtimeClockBinding } from "./vfs/time";
+
 export interface KernelConfig {
   /**
    * The kgpu GPU worker this kernel worker may start (`kgpu/kgpu-host.ts`).
@@ -12,6 +14,8 @@ export interface KernelConfig {
   defaultThreadSlots?: number;
   /** Log every syscall with decoded args and return values to stderr */
   enableSyscallLog?: boolean;
+  /** Permit native TCP listener publication when the host supplies that capability. */
+  publishTcpListeners?: boolean;
   /** Log syscalls only for processes with this ptrWidth (4 or 8). Useful when
    *  one wasm64 process in a multi-process demo is misbehaving and the rest
    *  are wasm32 — enabling enableSyscallLog drowns the trace in unrelated
@@ -268,6 +272,7 @@ export interface PlatformIO {
   fchown(handle: number, uid: number, gid: number): void;
 
   // Time
+  readonly workerRealtimeClock?: RealtimeClockBinding;
   clockGettime(clockId: number): { sec: number; nsec: number };
 
   // Networking (optional — only needed for AF_INET support)

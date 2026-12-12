@@ -51,6 +51,8 @@ tables="$WASM_POSIX_DEP_MARIADB_DIR/share/mysql"
   printf 'use mysql;\n'
   cat "$tables/mysql_system_tables.sql"
   printf '\n'
+  cat "$tables/mysql_performance_tables.sql"
+  printf '\n'
   cat "$tables/mysql_system_tables_data.sql"
   printf '\nCREATE DATABASE IF NOT EXISTS test;\n'
 } > "$stage/bootstrap.sql"
@@ -69,5 +71,5 @@ env -u SOURCE_DATE_EPOCH "${xtask[@]}" vfs-image build \
   --artifact "mariadbd=$(realpath -- "$WASM_POSIX_DEP_MARIADB_DIR/mariadbd.wasm")" \
   --artifact "bootstrap-sql=$(realpath -- "$stage/bootstrap.sql")" \
   --artifact "services=$REPO_ROOT/images/rootfs/etc/services" -o "$disk"
-node --import tsx scripts/check-image-layout.ts "$disk"
+node --import tsx scripts/check-image-layout.ts --build-reader "$disk"
 mv -f -- "$disk" "$output"

@@ -169,7 +169,12 @@ describe("dev lazy-asset route", () => {
         }));
       });
     };
+    let releases = 0;
+    const snapshotBytes = new Uint8Array([0, 0x61, 0x73, 0x6d]);
     const { url, close } = await listen((relPath) => {
+      if (relPath === "programs/wasm32/snapshot.wasm") {
+        return { kind: "snapshot", bytes: snapshotBytes, sha256: "a".repeat(64), release: () => { releases++; } };
+      }
       if (relPath === "programs/wasm32/sfwbar/kandelo-sfwbar") {
         return { kind: "file", file: join(root, "kandelo-sfwbar") };
       }
@@ -203,6 +208,15 @@ describe("dev lazy-asset route", () => {
       expect(pinned.status).toBe(418);
       expect(pinned.headers.get("x-pinned-path")).toBe("/@source-only/abc/pinned.wasm");
       expect(pinned.headers.get("cache-control")).toBe("no-store");
+      const snapshotUrl = `${url}/@kandelo-lazy/assets/programs/wasm32/snapshot.wasm`;
+      const snapshot = await fetch(snapshotUrl);
+      expect(snapshot.headers.get("content-type")).toBe("application/wasm");
+      expect(snapshot.headers.get("cache-control")).toBe("no-store");
+      expect(new Uint8Array(await snapshot.arrayBuffer())).toEqual(snapshotBytes);
+      const snapshotHead = await fetch(snapshotUrl, { method: "HEAD" });
+      expect(snapshotHead.headers.get("content-length")).toBe(String(snapshotBytes.byteLength));
+      expect(await snapshotHead.text()).toBe("");
+      expect(releases).toBe(2);
       expect((await fetch(`${url}/@kandelo-lazy/assets/programs/wasm32/missing.wasm`)).status).toBe(404);
       const post = await fetch(`${url}/@kandelo-lazy/assets/programs/wasm32/sfwbar/kandelo-sfwbar`, { method: "POST" });
       expect(post.status).toBe(405);

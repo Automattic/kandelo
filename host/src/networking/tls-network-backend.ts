@@ -17,6 +17,7 @@ import { notifyReadiness, readinessGeneration } from "./readiness-generation";
 import type { NetworkAddress, NetworkIO, UdpReceiveTarget } from "../types";
 import { EgressLink, SyntheticHostAddresses } from "./egress-link";
 import { NET_READINESS } from "../generated/abi";
+import { readHttpRequestHead } from "./http-request-head";
 import { EagainError } from "./fetch-backend";
 import {
   parseNumericIpv4Hostname,
@@ -37,6 +38,8 @@ import {
 } from "./tls/certificates";
 
 const MSG_PEEK = 0x0002;
+const TLS_RECEIVE_HIGH_WATER_MARK = 128 * 1024;
+const TLS_RECEIVE_LOW_WATER_MARK = TLS_RECEIVE_HIGH_WATER_MARK / 2;
 
 // ------------------------------------------------------------------ types
 
@@ -70,6 +73,7 @@ interface TlsConnectionState {
   serverDownstreamWriter: WritableStreamDefaultWriter<Uint8Array>;
   /** Encrypted data from TLS engine, waiting to be returned to program via recv() */
   clientDownstreamBuf: Uint8Array;
+  resumeClientDownstream?: () => void;
   /** Decrypted plaintext HTTP data received from program */
   plaintextBuf: Uint8Array;
   /** Whether a fetch is currently in flight for this connection */
@@ -85,6 +89,18 @@ interface TlsConnectionState {
 type ConnectionState = HttpConnectionState | TlsConnectionState;
 
 // ------------------------------------------------------------------ helpers
+
+function resumeTlsDownstream(conn: TlsConnectionState): void {
+  const resume = conn.resumeClientDownstream;
+  conn.resumeClientDownstream = undefined;
+  resume?.();
+}
+
+function markTlsClosed(conn: TlsConnectionState): void {
+  conn.closed = true;
+  resumeTlsDownstream(conn);
+  notifyReadiness(conn);
+}
 
 function concatBuffers(a: Uint8Array, b: Uint8Array): Uint8Array {
   const result = new Uint8Array(a.length + b.length);
@@ -102,45 +118,6 @@ function appendHttpResponse(conn: HttpConnectionState, piece: Uint8Array): void 
   conn.responseBuf = concatBuffers(unread, piece);
   if (piece.length) notifyReadiness(conn, 0);
   conn.responseOffset = 0;
-}
-
-function findHeaderEnd(buf: Uint8Array): number {
-  for (let i = 0; i <= buf.length - 4; i++) {
-    if (buf[i] === 0x0d && buf[i + 1] === 0x0a && buf[i + 2] === 0x0d && buf[i + 3] === 0x0a) {
-      return i;
-    }
-  }
-  return -1;
-}
-
-function parseContentLength(headers: string): number {
-  const match = headers.match(/content-length:\s*(\d+)/i);
-  return match ? parseInt(match[1], 10) : 0;
-}
-
-function parseHttpRequest(buf: Uint8Array, headerEnd: number): {
-  method: string;
-  path: string;
-  version: string;
-  headers: HttpHeaderOccurrence[];
-  body: Uint8Array | null;
-} {
-  const headerStr = new TextDecoder().decode(buf.subarray(0, headerEnd));
-  const lines = headerStr.split("\r\n");
-  const [method, path, version] = lines[0].split(" ");
-  const headers: HttpHeaderOccurrence[] = [];
-  for (let i = 1; i < lines.length; i++) {
-    const colon = lines[i].indexOf(":");
-    if (colon > 0) {
-      headers.push([
-        lines[i].substring(0, colon).trim(),
-        lines[i].substring(colon + 1).trim(),
-      ]);
-    }
-  }
-  const bodyStart = headerEnd + 4;
-  const body = bodyStart < buf.length ? buf.subarray(bodyStart) : null;
-  return { method, path, version, headers, body };
 }
 
 function indexOfCRLF(buf: Uint8Array, from: number): number {
@@ -289,13 +266,15 @@ const HOP_BY_HOP_HEADERS = new Set([
 ]);
 
 function formatHttpResponse(
+  requestVersion: string,
   status: number,
   statusText: string,
   headers: Headers,
   body: ArrayBuffer,
 ): Uint8Array {
   const bodyBytes = new Uint8Array(body);
-  let headerStr = `HTTP/1.1 ${status} ${statusText}\r\n`;
+  const version = requestVersion === "HTTP/1.0" ? "HTTP/1.0" : "HTTP/1.1";
+  let headerStr = `${version} ${status} ${statusText}\r\n`;
   headers.forEach((value, key) => {
     if (!HOP_BY_HOP_HEADERS.has(key.toLowerCase()) && key.toLowerCase() !== "content-length") {
       headerStr += `${key}: ${value}\r\n`;
@@ -372,6 +351,7 @@ async function* httpResponseBytes(
 ): AsyncGenerator<Uint8Array> {
   if (!responseStreams(method, version, response)) {
     yield formatHttpResponse(
+      version,
       response.status,
       response.statusText,
       response.headers,
@@ -549,8 +529,7 @@ export class TlsNetworkBackend implements NetworkIO {
 
     conn.abort.abort();
     if (conn.kind === "tls") {
-      conn.closed = true;
-      notifyReadiness(conn);
+      markTlsClosed(conn);
       conn.tls.close().catch(() => {});
     }
     this.connections.delete(handle);
@@ -587,12 +566,18 @@ export class TlsNetworkBackend implements NetworkIO {
     const downstreamReader = tls.clientEnd.downstream.readable.getReader();
     (async () => {
       try {
-        while (true) {
+        while (!conn.closed) {
+          if (conn.clientDownstreamBuf.length >= TLS_RECEIVE_HIGH_WATER_MARK) {
+            // Let the TLS writer and fetch body reader feel the guest's
+            // backpressure instead of accumulating the whole response here.
+            await new Promise<void>(resolve => { conn.resumeClientDownstream = resolve; });
+            continue;
+          }
           const { value, done } = await downstreamReader.read();
-          if (done) break;
+          if (done || conn.closed) break;
           if (value && value.length > 0) {
             conn.clientDownstreamBuf = concatBuffers(conn.clientDownstreamBuf, value);
-            if (value.length) notifyReadiness(conn, 0);
+            notifyReadiness(conn, 0);
           }
         }
       } catch {
@@ -602,8 +587,9 @@ export class TlsNetworkBackend implements NetworkIO {
         // buffered. Closing the connection right after the response is written
         // races the async encryption pump: recv() could observe conn.closed
         // with an empty buffer and return a premature 0-byte EOF.
-        conn.closed = true;
-      notifyReadiness(conn);
+        if (conn.closed) await downstreamReader.cancel().catch(() => {});
+        downstreamReader.releaseLock();
+        markTlsClosed(conn);
       }
     })();
 
@@ -632,8 +618,7 @@ export class TlsNetworkBackend implements NetworkIO {
     // Generate server cert and start TLS handshake (async, fire-and-forget)
     this.startHandshake(handle, conn).catch((err) => {
       conn.error = err;
-      conn.closed = true;
-      notifyReadiness(conn);
+      markTlsClosed(conn);
     });
   }
 
@@ -665,8 +650,7 @@ export class TlsNetworkBackend implements NetworkIO {
       if (!conn.closed) {
         conn.error = err;
       }
-      conn.closed = true;
-      notifyReadiness(conn);
+      markTlsClosed(conn);
     });
   }
 
@@ -685,8 +669,7 @@ export class TlsNetworkBackend implements NetworkIO {
     conn.clientUpstreamWriter.write(new Uint8Array(data)).catch(() => {
       // Ignore write errors on closed connections (e.g. SSL_shutdown close_notify)
       if (!conn.closed) {
-        conn.closed = true;
-      notifyReadiness(conn);
+        markTlsClosed(conn);
       }
     });
 
@@ -702,6 +685,9 @@ export class TlsNetworkBackend implements NetworkIO {
       const result = conn.clientDownstreamBuf.slice(0, n);
       if ((flags & MSG_PEEK) === 0) {
         conn.clientDownstreamBuf = conn.clientDownstreamBuf.subarray(n);
+        if (conn.clientDownstreamBuf.length <= TLS_RECEIVE_LOW_WATER_MARK) {
+          resumeTlsDownstream(conn);
+        }
       }
       return result;
     }
@@ -719,13 +705,18 @@ export class TlsNetworkBackend implements NetworkIO {
   private tryProcessHttpRequest(conn: TlsConnectionState): void {
     if (conn.httpResponsePending || conn.closed) return;
 
-    const headerEnd = findHeaderEnd(conn.plaintextBuf);
-    if (headerEnd === -1) return;
-
-    const headerStr = new TextDecoder().decode(conn.plaintextBuf.subarray(0, headerEnd));
-    const contentLength = parseContentLength(headerStr);
-    const isChunked = /transfer-encoding:[^\r\n]*\bchunked\b/i.test(headerStr);
-    const bodyStart = headerEnd + 4;
+    let request;
+    try {
+      request = readHttpRequestHead(conn.plaintextBuf);
+    } catch (error) {
+      conn.error = error as Error;
+      conn.abort.abort(error);
+      markTlsClosed(conn);
+      conn.tls.close().catch(() => {});
+      return;
+    }
+    if (!request) return;
+    const { method, path, version, headers, contentLength, chunked, bodyStart } = request;
     const bodyReceived = conn.plaintextBuf.length - bodyStart;
 
     // Determine whether the full request body has arrived, and isolate exactly
@@ -733,7 +724,7 @@ export class TlsNetworkBackend implements NetworkIO {
     // connection now stays open to receive.
     let requestBody: Uint8Array | null;
     let totalRequestLen: number;
-    if (isChunked) {
+    if (chunked) {
       const parsed = parseChunkedBody(conn.plaintextBuf, bodyStart);
       if (!parsed) return; // terminating zero-chunk not here yet
       requestBody = parsed.body.length > 0 ? parsed.body : null;
@@ -749,7 +740,6 @@ export class TlsNetworkBackend implements NetworkIO {
     // Complete HTTP request — parse and fetch
     conn.httpResponsePending = true;
 
-    const { method, path, version, headers } = parseHttpRequest(conn.plaintextBuf, headerEnd);
     const keepAlive = requestKeepsConnectionAlive(version, headers);
 
     // Consume exactly this request from the plaintext buffer.
@@ -834,6 +824,7 @@ export class TlsNetworkBackend implements NetworkIO {
         // fetch leaves no reliable way to continue this connection.
         const errorBody = `Error fetching ${url}: ${err}`;
         const errorResponse = formatHttpResponse(
+          version,
           502,
           "Bad Gateway",
           new Headers({ "Content-Type": "text/plain" }),
@@ -870,18 +861,13 @@ export class TlsNetworkBackend implements NetworkIO {
     newBuf.set(data, conn.sendBuf.length);
     conn.sendBuf = newBuf;
 
-    const headerEnd = findHeaderEnd(conn.sendBuf);
-    if (headerEnd === -1) return data.length;
+    const request = readHttpRequestHead(conn.sendBuf);
+    if (!request) return data.length;
+    const { method, path, version, headers, contentLength, bodyStart } = request;
+    if (conn.sendBuf.length - bodyStart < contentLength) return data.length;
 
-    const headerStr = new TextDecoder().decode(conn.sendBuf.subarray(0, headerEnd));
-    const contentLength = parseContentLength(headerStr);
-    const bodyStart = headerEnd + 4;
-    const bodyReceived = conn.sendBuf.length - bodyStart;
-
-    if (contentLength > 0 && bodyReceived < contentLength) return data.length;
-
-    // Complete request — parse and issue fetch
-    const { method, path, version, headers, body } = parseHttpRequest(conn.sendBuf, headerEnd);
+    // Complete request — parse and issue fetch.
+    const body = conn.sendBuf.subarray(bodyStart);
     const hostHeader = lastHeaderValue(headers, "host");
     const scheme = conn.port === 443 ? "https" : "http";
     const portSuffix = (conn.port === 80 || conn.port === 443) ? "" : `:${conn.port}`;
@@ -895,7 +881,7 @@ export class TlsNetworkBackend implements NetworkIO {
     const browserHeaders = browserRepresentableHeaders(headers);
 
     const fetchBody: Uint8Array<ArrayBuffer> | undefined =
-      body && body.length > 0 ? new Uint8Array(body) as Uint8Array<ArrayBuffer> : undefined;
+      body.length > 0 ? new Uint8Array(body) as Uint8Array<ArrayBuffer> : undefined;
     const url = this.corsProxy ? this.corsProxy.urlFor(upstreamUrl) : upstreamUrl;
 
     const generation = ++conn.requestGeneration;

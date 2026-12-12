@@ -180,26 +180,30 @@ mod wasm_api_source_guards {
         assert!(body.contains("outcome.channel_errno = wasm_posix_shared::wait_completion_wire::FINAL_EAGAIN_ERRNO;"));
     }
 
-    /// Rust GPU slice 7 Task 2 (blocker B1): a blocking atomic commit parks
-    /// its caller with EAGAIN, and the host runs no wake-event drain for a
-    /// parked call, so every channel dispatch queues the display records
-    /// its call noted before it returns. `kgpu_queue_noted_display` is
-    /// tested in `runtime_core::dri::kgpu` (display_tests); this pins the
-    /// call in `finish_channel_dispatch`, which the dispatch boundary runs
-    /// once the call has run.
+    /// A blocking atomic commit parks its caller, so the dispatch must
+    /// queue its display records before writing back the parked result.
+    /// The host skips its wake-event drain for that result.
     #[test]
     fn channel_dispatch_queues_noted_kgpu_display_records() {
         let source = include_str!("wasm_api.rs");
         let start = source.find("fn handle_owned_channel_allocation<").expect("dispatch boundary");
-        let body = &source[start..start + source[start..].find("\n}\n").expect("end")];
-        let finish = body.find("    finish_channel_dispatch(has_task_binding);\n").expect("the boundary finishes the dispatch");
-        let call = body.find("let mut outcome").expect("the call's outcome");
-        assert!(finish > call, "finished after the call has run");
-        let start = source.find("fn finish_channel_dispatch(").expect("dispatch finish");
+        let dispatch = &source[start..start + source[start..].find("\n}\n").expect("end")];
+        let call = dispatch
+            .find("dispatch_channel_result(syscall_nr, &args, scratch_region)")
+            .expect("dispatch the request");
+        let finish = dispatch
+            .find("    finish_channel_dispatch(has_task_binding);\n")
+            .expect("finish dispatch for parked and completed requests");
+        let reply = dispatch
+            .find("copy_from_slice(&outcome.channel_result.to_le_bytes())")
+            .expect("write the channel reply");
+        assert!(call < finish && finish < reply, "finish between the call and its reply");
+
+        let start = source.find("fn finish_channel_dispatch(").expect("dispatch cleanup");
         let body = &source[start..start + source[start..].find("\n}\n").expect("end")];
         let release = body.find("    release_orphaned_ofd_locks();\n").expect("cleanup after the call");
-        let queue = body.find("    queue_noted_kgpu_display();").expect("the dispatch queues noted display records");
-        assert!(queue > release, "queued after the call and its cleanup");
+        let queue = body.find("    queue_noted_kgpu_display();").expect("queue noted display records");
+        assert!(queue > release, "queue after dispatch cleanup");
         assert_eq!(source.matches("table.kgpu_queue_noted_display(&WasmHostIO);").count(), 1);
         // Follow-up R1: the ordinary system call pays the lock-free flag's
         // load, and takes the kernel lock only when a record was noted.

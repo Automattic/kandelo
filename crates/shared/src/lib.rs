@@ -1831,8 +1831,9 @@ mod channel_abi_tests {
 
 /// Canonical file metadata and the kernel-host stat record.
 ///
-/// Guest encoders write the fixed program ABI explicitly. The layout through
-/// `st_rdev` also anchors the stat prefix recorded in the frozen ABI 56 digest.
+/// Timestamp seconds are signed Unix times, with a nonnegative nanosecond
+/// fraction. Guest encoders write the fixed program ABI explicitly. The
+/// layout through `st_rdev` anchors the stat prefix in the frozen ABI 56 digest.
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct WasmStat {
@@ -1843,11 +1844,11 @@ pub struct WasmStat {
     pub st_uid: u32,
     pub st_gid: u32,
     pub st_size: u64,
-    pub st_atime_sec: u64,
+    pub st_atime_sec: i64,
     pub st_atime_nsec: u32,
-    pub st_mtime_sec: u64,
+    pub st_mtime_sec: i64,
     pub st_mtime_nsec: u32,
-    pub st_ctime_sec: u64,
+    pub st_ctime_sec: i64,
     pub st_ctime_nsec: u32,
     pub _pad: u32,
     /// Linux-encoded device ID for a special file, or zero.
@@ -2544,7 +2545,7 @@ pub mod abi {
     ///     (`host_task_cpu_time`).
     /// 54: host stat and inspection records carry preferred I/O size and allocated blocks.
     /// 55: Rust classifies ordinary fork launch failures reported by the host.
-    pub const HOST_ADAPTER_VERSION: u32 = 55;
+    pub const HOST_ADAPTER_VERSION: u32 = 56;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -2805,6 +2806,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_publish_spawn_child"),
         HostAdapterKernelExport::required("kernel_reap_exited_child"),
         HostAdapterKernelExport::required("kernel_remove_process"),
+        HostAdapterKernelExport::required("kernel_report_tcp_peer_reset"),
         HostAdapterKernelExport::optional("kernel_reserve_host_region"),
         HostAdapterKernelExport::optional("kernel_reserve_host_region_at"),
         HostAdapterKernelExport::required("kernel_reset_tcp_connection"),
@@ -3877,7 +3879,7 @@ pub mod abi {
             let mut prev = None;
             for item in items {
                 if let Some(prev) = prev {
-                    assert!(prev < *item, "items must be sorted and unique");
+                    assert!(prev < *item, "expected {prev:?} before {item:?} in the sorted, unique list");
                 }
                 prev = Some(*item);
             }

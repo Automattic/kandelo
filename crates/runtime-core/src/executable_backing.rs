@@ -119,8 +119,8 @@ struct ImageIdentity {
     inode: u64,
     mode: u32,
     size: u64,
-    mtime: (u64, u32),
-    ctime: (u64, u32),
+    mtime: (i64, u32),
+    ctime: (i64, u32),
     generation: Option<u64>,
 }
 

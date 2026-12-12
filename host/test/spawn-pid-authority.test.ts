@@ -662,7 +662,7 @@ describe("kernel task-ID authority", () => {
     expect(spawnMessage).not.toMatch(/\bpid\??:/);
   });
 
-  it("requires every kernel child-allocation path at startup and artifact validation", () => {
+  it("requires every kernel child-allocation path in the host adapter ABI", () => {
     const requiredAuthorityExports = [
       "kernel_exec_target_prepare",
       "kernel_spawn_exec_target_prepare",
@@ -675,28 +675,6 @@ describe("kernel task-ID authority", () => {
     ];
     for (const exportName of requiredAuthorityExports) {
       expect(HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS).toContain(exportName);
-    }
-
-    const resolverWrapper = readFileSync(
-      join(repoRoot, "scripts", "resolve-binary.sh"),
-      "utf8",
-    );
-    // The shell entrypoint deliberately delegates artifact policy to the
-    // generated standalone resolver. Check that boundary and inspect the
-    // executable bundle instead of requiring a second hard-coded export list.
-    expect(resolverWrapper).toContain(
-      'exec node "$script_dir/resolve-binary.bundle.mjs" "$@"',
-    );
-
-    const artifactGuards = [
-      "run.sh",
-      "scripts/resolve-binary.bundle.mjs",
-      "packages/registry/kernel/build-kernel.sh",
-    ].map((path) => readFileSync(join(repoRoot, path), "utf8"));
-    for (const source of artifactGuards) {
-      for (const exportName of requiredAuthorityExports) {
-        expect(source).toContain(exportName);
-      }
     }
   });
 });

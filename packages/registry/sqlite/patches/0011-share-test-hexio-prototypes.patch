@@ -1,0 +1,94 @@
+# @suggest-upstream
+# Share the real hex helper signatures across the two test translation units.
+# In SQLite 3.49.1, test_malloc.c declares sqlite3TestBinToHex as returning
+# int while test_hexio.c defines it as void. Linking Wasm accepts the input
+# with a warning, but puts a trapping stub at the mismatched call. A Tcl
+# testfixture round trip through memset and memget on an eight-byte SQLite
+# allocation reaches that stub. The matching declarations also keep the hex
+# buffers unsigned at the C boundary. Drop this when the pinned source uses
+# matching prototypes from upstream.
+
+diff --git a/src/test_hexio.c b/src/test_hexio.c
+--- a/src/test_hexio.c
++++ b/src/test_hexio.c
+@@ -19,6 +19,7 @@
+ */
+ #include "sqliteInt.h"
+ #include "tclsqlite.h"
++#include "test_hexio.h"
+ #include <stdlib.h>
+ #include <string.h>
+ #include <assert.h>
+diff --git a/src/test_malloc.c b/src/test_malloc.c
+--- a/src/test_malloc.c
++++ b/src/test_malloc.c
+@@ -15,6 +15,7 @@
+ */
+ #include "sqliteInt.h"
+ #include "tclsqlite.h"
++#include "test_hexio.h"
+ #include <stdlib.h>
+ #include <string.h>
+ #include <assert.h>
+@@ -367,12 +368,6 @@
+ }
+
+ /*
+-** These routines are in test_hexio.c
+-*/
+-int sqlite3TestHexToBin(const char *, int, char *);
+-int sqlite3TestBinToHex(char*,int);
+-
+-/*
+ ** Usage:    memset  ADDRESS  SIZE  HEX
+ **
+ ** Set a chunk of memory (obtained from malloc, probably) to a
+@@ -389,7 +384,7 @@
+   Tcl_Size n;
+   char *zHex;
+   char *zOut;
+-  char zBin[100];
++  unsigned char zBin[100];
+
+   if( objc!=4 ){
+     Tcl_WrongNumArgs(interp, 1, objv, "ADDRESS SIZE HEX");
+@@ -408,7 +403,7 @@
+   }
+   zHex = Tcl_GetStringFromObj(objv[3], &n);
+   if( n>sizeof(zBin)*2 ) n = sizeof(zBin)*2;
+-  n = sqlite3TestHexToBin(zHex, (int)n, zBin);
++  n = sqlite3TestHexToBin((const unsigned char*)zHex, (int)n, zBin);
+   if( n==0 ){
+     Tcl_AppendResult(interp, "no data", (char*)0);
+     return TCL_ERROR;
+@@ -434,7 +429,7 @@
+   void *p;
+   int size, n;
+   char *zBin;
+-  char zHex[100];
++  unsigned char zHex[100];
+
+   if( objc!=3 ){
+     Tcl_WrongNumArgs(interp, 1, objv, "ADDRESS SIZE");
+@@ -462,7 +457,7 @@
+     zBin += n;
+     size -= n;
+     sqlite3TestBinToHex(zHex, n);
+-    Tcl_AppendResult(interp, zHex, (char*)0);
++    Tcl_AppendResult(interp, (const char*)zHex, (char*)0);
+   }
+   return TCL_OK;
+ }
+diff --git a/src/test_hexio.h b/src/test_hexio.h
+new file mode 100644
+--- /dev/null
++++ b/src/test_hexio.h
+@@ -0,0 +1,8 @@
++/* Shared declarations for the binary conversion helpers in test_hexio.c. */
++#ifndef SQLITE_TEST_HEXIO_H
++#define SQLITE_TEST_HEXIO_H
++
++void sqlite3TestBinToHex(unsigned char *, int);
++int sqlite3TestHexToBin(const unsigned char *, int, unsigned char *);
++
++#endif

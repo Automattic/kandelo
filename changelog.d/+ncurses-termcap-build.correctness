@@ -1,0 +1,1 @@
+Fresh Bash and Readline builds use the target ncurses header for terminal support, fixing duplicate-symbol link failures in shell builds.

@@ -86,6 +86,52 @@ bool &kandeloOtherSanitizers() {
   return b;
 }
 
+// Shared with the LLVM pass, which receives Clang's printed IR names after
+// their source locations have been rendered. Keep only the active unit's maps.
+LangOptions &kandeloRecordPathOptions() {
+  static LangOptions Options;
+  return Options;
+}
+
+void kandeloClearRecordPathOptions() {
+  kandeloRecordPathOptions().MacroPrefixMap.clear();
+}
+
+std::string kandeloRemapIRRecordName(llvm::StringRef Name) {
+  const LangOptions &Options = kandeloRecordPathOptions();
+  if (Options.MacroPrefixMap.empty()) return Name.str();
+
+  // A template specialization containing a lambda can print "(lambda at
+  // file:line:column)" inside the IR struct name. Remap the filename without
+  // merging lambdas from different locations.
+  constexpr llvm::StringLiteral Marker = "(lambda at ";
+  std::string Result;
+  llvm::raw_string_ostream Out(Result);
+  for (size_t MarkerPos = Name.find(Marker); MarkerPos != llvm::StringRef::npos;
+       MarkerPos = Name.find(Marker)) {
+    size_t FileStart = MarkerPos + Marker.size();
+    Out << Name.take_front(FileStart);
+    Name = Name.drop_front(FileStart);
+    size_t Close = Name.find(')');
+    for (; Close != llvm::StringRef::npos; Close = Name.find(')', Close + 1)) {
+      llvm::StringRef Location = Name.take_front(Close);
+      auto [FileAndLine, Column] = Location.rsplit(':');
+      auto [File, Line] = FileAndLine.rsplit(':');
+      unsigned Number;
+      if (File.empty() || Line.getAsInteger(10, Number) || Column.getAsInteger(10, Number))
+        continue;
+      llvm::SmallString<256> Path(File);
+      Options.remapPathPrefix(Path);
+      Out << Path << Location.drop_front(File.size()) << ')';
+      Name = Name.drop_front(Close + 1);
+      break;
+    }
+    if (Close == llvm::StringRef::npos) break;
+  }
+  Out << Name;
+  return Result;
+}
+
 namespace {
 
 // Applies -ffile-prefix-map / -fmacro-prefix-map to the file names clang
@@ -906,6 +952,7 @@ public:
     // code generation never ran (-fsyntax-only, an error) leaks nothing.
     kandeloAstFacts().clear();
     kandeloModuleId() = remappedMainFile(CI, C.getSourceManager());
+    kandeloRecordPathOptions().MacroPrefixMap = C.getLangOpts().MacroPrefixMap;
     kandeloOtherSanitizers() = static_cast<bool>(CI.getLangOpts().Sanitize.Mask & ~SanitizerKind::CFIICall);
     // AL: this translation unit was compiled with -fno-strict-aliasing, so
     // reading a struct through an unrelated struct type is defined here and

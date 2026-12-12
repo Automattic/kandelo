@@ -1,7 +1,8 @@
 script_path = "packages/registry/libcurl/build-libcurl.sh"
 inputs = [
   "packages/registry/libcurl/build-libcurl.sh",
+  "packages/registry/libcurl/patches/0001-report-peer-verification-result.patch",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"
-revision    = 5
+revision    = 7

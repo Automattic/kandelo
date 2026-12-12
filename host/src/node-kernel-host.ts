@@ -182,6 +182,12 @@ export interface NodeKernelHostOptions {
    *  external hosts via Node `net.Socket`. */
   enableTcpNetwork?: boolean;
   /**
+   * Publish guest TCP listeners as native host ports when the configured
+   * backend does not own them. Defaults to true. Set false to preserve
+   * guest TCP and outbound networking in an isolated machine.
+   */
+  publishTcpListeners?: boolean;
+  /**
    * Boot the machine with the internet egress link the browser host always
    * gives it (eth0 at 10.0.2.15/24 behind a NAT gateway), but with nothing
    * behind the gateway: connections beyond the machine fail with
@@ -671,6 +677,7 @@ export class NodeKernelHost {
           extraMounts: this.options.extraMounts?.map(({ seedFromImage: _seed, ...mount }) => mount),
           sessionSeedTrees,
           enableTcpNetwork: this.options.enableTcpNetwork,
+          publishTcpListeners: this.options.publishTcpListeners,
           offlineEgressLink: this.options.offlineEgressLink,
         };
         const transfer: Transferable[] = [
@@ -1188,17 +1195,19 @@ export class NodeKernelHost {
    * unsubscribe function. Mirrors `BrowserKernel.subscribeSyscalls`.
    */
   subscribeSyscalls(cb: (event: SyscallTraceEvent) => void): () => void {
+    if (this.kernelFatalError !== null) throw this.kernelFatalError;
+    if (!this.workerStarted || this.shuttingDown) {
+      throw new Error("kernel host is not accepting requests");
+    }
     this.syscallListeners.add(cb);
     if (this.syscallListeners.size === 1) {
       this.sendToWorker({ type: "set_syscall_trace", enabled: true });
       this.startSyscallPoll();
     }
     return () => {
-      this.syscallListeners.delete(cb);
-      if (this.syscallListeners.size === 0) {
-        this.sendToWorker({ type: "set_syscall_trace", enabled: false });
-        this.stopSyscallPoll();
-      }
+      if (!this.syscallListeners.delete(cb) || this.syscallListeners.size > 0) return;
+      this.stopSyscallPoll();
+      this.sendToWorker({ type: "set_syscall_trace", enabled: false });
     };
   }
 
@@ -1458,7 +1467,8 @@ export class NodeKernelHost {
       throw new Error("VFS write requires an initialized kernel");
     }
     const requestId = this._nextRequestId++;
-    const owned = data.slice();
+    // Buffer.slice() can retain a view of a pooled, non-transferable buffer.
+    const owned = new Uint8Array(data);
     await this.request(
       requestId,
       {
@@ -1654,6 +1664,8 @@ export class NodeKernelHost {
   async destroy(): Promise<void> {
     this.attachedInputSource?.stop();
     this.attachedInputSource = null;
+    this.stopSyscallPoll();
+    this.syscallListeners.clear();
     if (!this.workerStarted) return;
     this.shuttingDown = true;
     await this.linuxService?.then((service) => service.close()).catch((error: unknown) => {
@@ -1755,6 +1767,8 @@ export class NodeKernelHost {
   private failKernelHost(error: Error): void {
     if (this.kernelFatalError !== null) return;
     this.kernelFatalError = error;
+    this.stopSyscallPoll();
+    this.syscallListeners.clear();
     void this.linuxService?.then((service) => service.close()).catch(() => {});
     for (const { reject } of this.pendingRequests.values()) reject(error);
     this.pendingRequests.clear();

@@ -19,6 +19,8 @@ inputs = [
   "images/vfs/scripts/filesystem-layout.ts",
   "images/vfs/lib/kandelo-image-fs.ts",
   "images/vfs/lib/positioned-image-targets.ts",
+  "host/src/binary-resolver.ts",
+  "host/src/native-artifact-identity.ts",
   "host/src/constants.ts",
   "host/src/generated/abi.ts",
   "host/src/vfs",
@@ -38,4 +40,4 @@ inputs = [
 ]
 repo_url    = "https://github.com/brandonpayton/kandelo.git"
 commit      = "8c53383229fab78f97b098c3207a655159c03041"
-revision    = 9
+revision    = 10

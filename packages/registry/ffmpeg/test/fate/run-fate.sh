@@ -51,9 +51,7 @@ cd "$WORK"
 ./configure "${FFMPEG_CONFIGURE_FLAGS[@]}" \
     --target-exec="$HERE/kandelo-target-exec.sh" --samples="$SAMPLES"
 bash "$PKG/audit-configure.sh" config "$WORK" "$WASM_POSIX_SYSROOT"
-# An empty count would make -j unbounded: make starts every job at once
-# and exhausts the build machine's processes when getconf is not on PATH.
-make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || echo 4)"
+make -j"${WASM_POSIX_BUILD_JOBS:-8}"
 
 mapfile -t FATE_GROUPS < <(grep -v '^[[:space:]]*$' "$HERE/groups.txt")
 [ -d "$SAMPLES" ] || make fate-rsync SAMPLES="$SAMPLES"

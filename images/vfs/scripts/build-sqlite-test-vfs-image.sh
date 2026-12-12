@@ -26,6 +26,7 @@ fi
 
 resolve_binary="$REPO_ROOT/scripts/resolve-binary.sh"
 bash_wasm="${SQLITE_TEST_BASH_WASM:-$("$resolve_binary" programs/bash/bash.wasm)}"
+awk_wasm="${SQLITE_TEST_AWK_WASM:-$("$resolve_binary" programs/gawk.wasm)}"
 dash="${SQLITE_TEST_DASH_WASM-$("$resolve_binary" programs/dash.wasm 2>/dev/null || true)}"
 coreutils="${SQLITE_TEST_COREUTILS_WASM-$("$resolve_binary" programs/coreutils/coreutils.wasm 2>/dev/null || true)}"
 
@@ -40,20 +41,35 @@ if [ -n "$coreutils" ]; then
   args+=(--manifest-fragment "$manifest#coreutils" --artifact "coreutils=$(realpath -- "$coreutils")"
     --manifest-fragment 'images/vfs/manifests/shell/coreutils-aliases.kandelo-manifest#aliases')
 fi
-for program in "$sqlite3" "$testfixture" "$bash_wasm"; do
+for program in "$sqlite3" "$testfixture" "$bash_wasm" "$awk_wasm"; do
   [ -s "$program" ] || { echo "SQLite staged program is missing or empty: $program" >&2; exit 1; }
 done
 
 mkdir -p -- "$(dirname "$output")"
 stage="$(mktemp -d "$(dirname "$output")/.sqlite-test-vfs.XXXXXX")"
 trap 'rm -rf -- "$stage"' EXIT
+# Official SQLite fixtures include tester.tcl and must match the built
+# testfixture's feature limits. Apply changes to a private copy of the input.
+if [ -f "$source_tree/test/tester.tcl" ]; then
+  staged_source="$stage/sqlite-source"
+  mkdir -p "$staged_source"
+  if command -v rsync >/dev/null 2>&1; then
+    rsync -a --exclude /testdir "$source_tree"/ "$staged_source"/
+  else
+    cp -R "$source_tree"/. "$staged_source"/
+    rm -rf -- "$staged_source/testdir"
+  fi
+  chmod -R u+w "$staged_source"
+  bash "$sqlite_dir/apply-test-source-patches.sh" "$staged_source"
+  source_tree="$staged_source"
+fi
 disk="$stage/sqlite-test.kandelo-disk"
 env -u SOURCE_DATE_EPOCH "${xtask[@]}" vfs-image build "$manifest#base" images/rootfs \
   ${args[@]+"${args[@]}"} --manifest-fragment "$manifest#sources" \
   --standalone-product --max-size "$((512 * 1024 * 1024))" --compress \
   --artifact "sqlite3=$(realpath -- "$sqlite3")" --artifact "testfixture=$(realpath -- "$testfixture")" \
-  --artifact "bash=$(realpath -- "$bash_wasm")" \
+  --artifact "bash=$(realpath -- "$bash_wasm")" --artifact "gawk=$(realpath -- "$awk_wasm")" \
   --artifact "sqlite-source=$(realpath -- "$source_tree")" --artifact "tcl-runtime=$(realpath -- "$tcl_runtime")" \
   -o "$disk"
-node --import tsx scripts/check-image-layout.ts "$disk"
+node --import tsx scripts/check-image-layout.ts --build-reader "$disk"
 mv -f -- "$disk" "$output"

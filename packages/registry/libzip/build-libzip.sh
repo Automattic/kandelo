@@ -58,27 +58,32 @@ fi
 # The resolver provides every direct dependency. The fallback keeps an
 # intentional direct invocation on the same resolver path.
 ZLIB_PREFIX="${WASM_POSIX_DEP_ZLIB_DIR:-}"
-if [ -z "$ZLIB_PREFIX" ]; then
+OPENSSL_PREFIX="${WASM_POSIX_DEP_OPENSSL_DIR:-}"
+if [ -z "$ZLIB_PREFIX" ] || [ -z "$OPENSSL_PREFIX" ]; then
     for tool in rustc cargo; do
         if ! command -v "$tool" >/dev/null 2>&1; then
-            echo "ERROR: $tool is required when zlib is not resolver-injected" >&2
+            echo "ERROR: $tool is required to resolve libzip dependencies" >&2
             exit 1
         fi
     done
     HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
-    echo "==> Resolving zlib for $TARGET_ARCH..."
-    ZLIB_PREFIX="$(
-        cd "$REPO_ROOT"
-        cargo run -p xtask --target "$HOST_TARGET" --quiet -- \
-            build-deps --arch "$TARGET_ARCH" resolve zlib
-    )"
+    resolve_dep() {
+        local name="$1"
+        (cd "$REPO_ROOT" && cargo run --locked -p xtask --target "$HOST_TARGET" --quiet -- \
+            build-deps --arch "$TARGET_ARCH" resolve "$name")
+    }
+    [ -n "$ZLIB_PREFIX" ] || ZLIB_PREFIX="$(resolve_dep zlib)"
+    [ -n "$OPENSSL_PREFIX" ] || OPENSSL_PREFIX="$(resolve_dep openssl)"
 fi
 for required in \
     "$ZLIB_PREFIX/lib/libz.a" \
     "$ZLIB_PREFIX/include/zlib.h" \
-    "$ZLIB_PREFIX/include/zconf.h"; do
+    "$ZLIB_PREFIX/include/zconf.h" \
+    "$OPENSSL_PREFIX/lib/libcrypto.a" \
+    "$OPENSSL_PREFIX/lib/libssl.a" \
+    "$OPENSSL_PREFIX/include/openssl/evp.h"; do
     if [ ! -f "$required" ]; then
-        echo "ERROR: resolved zlib output is missing: $required" >&2
+        echo "ERROR: resolved libzip dependency output is missing: $required" >&2
         exit 1
     fi
 done
@@ -168,6 +173,7 @@ prefix_map_flags() {
 REPRODUCIBLE_FLAGS="$(prefix_map_flags "$WORK_DIR" /usr/src/libzip-build)"
 REPRODUCIBLE_FLAGS+=" $(prefix_map_flags "$REPO_ROOT" /usr/src/kandelo)"
 REPRODUCIBLE_FLAGS+=" $(prefix_map_flags "$ZLIB_PREFIX" /usr/src/kandelo-deps/zlib)"
+REPRODUCIBLE_FLAGS+=" $(prefix_map_flags "$OPENSSL_PREFIX" /usr/src/kandelo-deps/openssl)"
 
 export LC_ALL=C
 export TZ=UTC
@@ -185,7 +191,7 @@ cmake -S "$SRC_DIR" -B "$BUILD_DIR" \
     -DCMAKE_STRIP="$STRIP" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG -fPIC $REPRODUCIBLE_FLAGS" \
-    -DCMAKE_FIND_ROOT_PATH="$SYSROOT;$ZLIB_PREFIX" \
+    -DCMAKE_FIND_ROOT_PATH="$SYSROOT;$ZLIB_PREFIX;$OPENSSL_PREFIX" \
     -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER \
     -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY \
     -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY \
@@ -204,7 +210,7 @@ cmake -S "$SRC_DIR" -B "$BUILD_DIR" \
     -DENABLE_GNUTLS=OFF \
     -DENABLE_LZMA=OFF \
     -DENABLE_MBEDTLS=OFF \
-    -DENABLE_OPENSSL=OFF \
+    -DENABLE_OPENSSL=ON \
     -DENABLE_WINDOWS_CRYPTO=OFF \
     -DENABLE_ZSTD=OFF \
     -DENABLE_FDOPEN=ON \
@@ -212,7 +218,17 @@ cmake -S "$SRC_DIR" -B "$BUILD_DIR" \
     -DZLIB_INCLUDE_DIR="$ZLIB_PREFIX/include" \
     -DZLIB_LIBRARY="$ZLIB_PREFIX/lib/libz.a" \
     -DZLIB_LINK_LIBRARY_NAME=z \
+    -DOPENSSL_ROOT_DIR="$OPENSSL_PREFIX" \
+    -DOPENSSL_USE_STATIC_LIBS=ON \
+    -DOPENSSL_INCLUDE_DIR="$OPENSSL_PREFIX/include" \
+    -DOPENSSL_CRYPTO_LIBRARY="$OPENSSL_PREFIX/lib/libcrypto.a" \
+    -DOPENSSL_SSL_LIBRARY="$OPENSSL_PREFIX/lib/libssl.a" \
     "${CMAKE_PLATFORM_FACTS[@]}"
+
+if ! grep -Eq '^#define[[:blank:]]+HAVE_OPENSSL([[:blank:]]|$)' "$BUILD_DIR/config.h"; then
+    echo "ERROR: libzip did not enable the Kandelo OpenSSL backend" >&2
+    exit 1
+fi
 
 JOBS="$(sysctl -n hw.ncpu 2>/dev/null || nproc)"
 echo "==> Building and installing libzip (-j$JOBS)..."
@@ -256,6 +272,7 @@ REQUIRED_LIBZIP_SYMBOLS=(
     zip_open
     zip_file_set_mtime
     zip_file_set_encryption
+    zip_encryption_method_supported
     zip_libzip_version
     zip_register_progress_callback_with_state
     zip_register_cancel_callback_with_state
@@ -310,6 +327,7 @@ fi
     -Wl,--no-gc-sections \
     "${member_objects[@]}" \
     "$ZLIB_PREFIX/lib/libz.a" \
+    "$OPENSSL_PREFIX/lib/libcrypto.a" \
     -o "$SMOKE_WASM"
 
 bash "$REPO_ROOT/scripts/check-package-imports.sh" --require-startup "$SMOKE_WASM"
@@ -318,7 +336,7 @@ echo "==> Validated $archive_member_count libzip members and the shared process 
 # The package must be movable between resolver cache roots. Reject producer
 # checkout, temporary-build, dependency-cache, and destination paths in every
 # declared output.
-for forbidden in "$WORK_DIR" "$REPO_ROOT" "$ZLIB_PREFIX" "$OUT_DIR"; do
+for forbidden in "$WORK_DIR" "$REPO_ROOT" "$ZLIB_PREFIX" "$OPENSSL_PREFIX" "$OUT_DIR"; do
     if grep -aFq "$forbidden" \
         "$OUT_DIR/lib/libzip.a" \
         "$OUT_DIR/include/zip.h" \

@@ -26,10 +26,13 @@ import { collectSpawnScratchEvidence } from "../../../../benchmarks/spawn-scratc
 import { readImageFileBytes } from "../../../../benchmarks/read-image-file";
 import { SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES } from "../../../../web-libs/kandelo-session/src/vfs-capacity";
 
+import { SYSCALL_IO_PROGRAMS } from "../../../../benchmarks/syscall-io-programs";
+
 // Micro-benchmark wasm URLs (always built by scripts/build-programs.sh)
 import pipeWasmUrl from "../../../../benchmarks/wasm/pipe-throughput.wasm?url";
 import fileWasmUrl from "../../../../benchmarks/wasm/file-throughput.wasm?url";
 import syscallWasmUrl from "../../../../benchmarks/wasm/syscall-latency.wasm?url";
+import blockingWaitWasmUrl from "../../../../benchmarks/wasm/blocking-wait.wasm?url";
 import stdinWasmUrl from "../../../../benchmarks/wasm/stdin-throughput.wasm?url";
 import forkWasmUrl from "../../../../benchmarks/wasm/fork-bench.wasm?url";
 import cloneWasmUrl from "../../../../benchmarks/wasm/clone-bench.wasm?url";
@@ -182,27 +185,22 @@ async function runProgramWithExecMap(
 
 // ─── syscall-io ─────────────────────────────────────────────────────────────
 
+const syscallIoWasmUrls = {
+  "pipe-throughput": pipeWasmUrl,
+  "file-throughput": fileWasmUrl,
+  "syscall-latency": syscallWasmUrl,
+  "blocking-wait": blockingWaitWasmUrl,
+} satisfies Record<typeof SYSCALL_IO_PROGRAMS[number], string>;
+
 async function runSyscallIo(): Promise<Record<string, number>> {
   const results: Record<string, number> = {};
-
-  log("  Running pipe-throughput...");
-  const pipeBytes = await fetchWasm(pipeWasmUrl);
-  const pipe = await runProgram(pipeBytes, ["pipe-throughput"]);
-  if (pipe.exitCode !== 0) throw new Error("pipe-throughput failed");
-  Object.assign(results, parseMetrics(pipe.stdout));
-
-  log("  Running file-throughput...");
-  const fileBytes = await fetchWasm(fileWasmUrl);
-  const file = await runProgram(fileBytes, ["file-throughput"]);
-  if (file.exitCode !== 0) throw new Error("file-throughput failed");
-  Object.assign(results, parseMetrics(file.stdout));
-
-  log("  Running syscall-latency...");
-  const syscallBytes = await fetchWasm(syscallWasmUrl);
-  const syscall = await runProgram(syscallBytes, ["syscall-latency"]);
-  if (syscall.exitCode !== 0) throw new Error("syscall-latency failed");
-  Object.assign(results, parseMetrics(syscall.stdout));
-
+  for (const name of SYSCALL_IO_PROGRAMS) {
+    log(`  Running ${name}...`);
+    const bytes = await fetchWasm(syscallIoWasmUrls[name]);
+    const run = await runProgram(bytes, [name]);
+    if (run.exitCode !== 0) throw new Error(`${name} failed`);
+    Object.assign(results, parseMetrics(run.stdout));
+  }
   return results;
 }
 

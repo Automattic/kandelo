@@ -2994,10 +2994,11 @@ pub extern "C" fn kernel_set_rootfs_now(sec_lo: u32, sec_hi: u32, nsec: u32) -> 
     // An image-build kernel's wall clock is the build's epoch, whatever the
     // host's clock says (`image_build_determinism`).
     if let Some(epoch) = crate::image_build_determinism::epoch_sec() {
-        crate::rootfs::set_now(epoch, 0);
+        // Deterministic image mode validates its epoch against i64::MAX.
+        crate::rootfs::set_now(epoch as i64, 0);
         return 0;
     }
-    let sec = ((sec_hi as u64) << 32) | (sec_lo as u64);
+    let sec = (i64::from(sec_hi as i32) << 32) | i64::from(sec_lo);
     crate::rootfs::set_now(sec, nsec);
     0
 }
@@ -6529,8 +6530,7 @@ pub extern "C" fn kernel_handle_guest_io(scratch_ptr: usize, capacity: u32,
         retry_token, ChannelTransport::Raw)
 }
 
-fn guest_io_result(result: Result<syscalls::GuestIoOutcome, Errno>, tid: u32,
-    syscall: u32, fd: i32) -> ChannelDispatchOutcome {
+fn guest_io_result(result: Result<syscalls::GuestIoOutcome, Errno>) -> ChannelDispatchOutcome {
     match result {
         Ok(syscalls::GuestIoOutcome::Complete(n)) => ChannelDispatchOutcome::narrow(n as i32),
         Ok(syscalls::GuestIoOutcome::EntropyPending(token)) => ChannelDispatchOutcome {
@@ -6538,19 +6538,6 @@ fn guest_io_result(result: Result<syscalls::GuestIoOutcome, Errno>, tid: u32,
             channel_errno: crate::entropy_read::ENTROPY_READ_PENDING as u32,
             export_result: crate::entropy_read::ENTROPY_READ_PENDING,
         },
-        Ok(syscalls::GuestIoOutcome::UnixDatagramWrite(request)) => {
-            // Process/lock borrows in the caller have reached their last use.
-            // Keep the active exact-OFD binding installed through completion.
-            let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-            let pid = table.current_pid();
-            let mut host = WasmHostIO;
-            let result = syscalls::complete_guest_unix_datagram_write(
-                table, pid, &mut host, tid, syscall, fd, request);
-            if let Some((proc, locks)) = table.process_and_advisory_locks(pid) {
-                let _ = deliver_pending_signals_for_tid_with_locks(proc, locks, &mut host, tid);
-            }
-            guest_io_result(result, tid, syscall, fd)
-        }
         Err(error) => ChannelDispatchOutcome::narrow(-(error as i32)),
     }
 }
@@ -6568,7 +6555,7 @@ fn channel_guest_io(syscall: u32, args: &[i64; 6]) -> ChannelDispatchOutcome {
         syscall, args[0] as i32, address, length, args[3]);
     syscalls::drain_deferred_scm_rights_releases(locks, &mut host);
     let _ = deliver_pending_signals_for_tid_with_locks(proc, locks, &mut host, tid);
-    guest_io_result(result, tid, syscall, args[0] as i32)
+    guest_io_result(result)
 }
 
 /// Dispatch one request whose guest set `REQUEST_FLAG_OPAQUE_RECORD`.
@@ -10750,15 +10737,8 @@ fn channel_write(fd: i32, buf: &[u8]) -> i32 {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let mut host = WasmHostIO;
     let result = syscalls::sys_write(proc, &mut host, fd, buf);
-    // `write()` on a connected datagram socket *is* `send()`, so it owes the
-    // same machine-wide retry rather than reporting a reachable peer refused.
-    let unix_dgram_retry =
-        needs_cross_process_unix_dgram_retry(proc, fd, result == Err(Errno::ECONNREFUSED));
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    errno_encoded(
-        complete_cross_process_unix_dgram_send(unix_dgram_retry, fd, buf, 0, None)
-            .unwrap_or(result),
-    )
+    errno_encoded(result)
 }
 
 /// Seek within a file. The 64-bit offset is passed as two 32-bit halves
@@ -10832,7 +10812,6 @@ fn execute_transfer_io_for_task(
     // A large `write()` reaches the same `sys_write` as the channel-sized one,
     // so a refused AF_UNIX datagram owes the same machine-wide retry here.
     // Buffer size must not change which peers a socket can reach.
-    let mut unix_dgram_retry = false;
     let result = (|| {
         let (proc, advisory_locks) = table
             .current_process_and_advisory_locks()
@@ -10862,53 +10841,12 @@ fn execute_transfer_io_for_task(
                 result = Err(error);
             }
         }
-        unix_dgram_retry = matches!(
-            crate::transfer::io_operation_for_syscall(original_syscall),
-            Ok(TransferIoOperation::Write)
-        ) && needs_cross_process_unix_dgram_retry(
-            proc,
-            fd,
-            result == Err(Errno::ECONNREFUSED),
-        );
         proc.blocked_retries.clear_active();
         proc.blocked_retries.clear_dispatch();
         syscalls::drain_deferred_scm_rights_releases(advisory_locks, &mut host);
         let _ = deliver_pending_signals_for_tid_with_locks(proc, advisory_locks, &mut host, tid);
         result
     })();
-    // This function already holds a live `&mut ProcessTable`, so it completes
-    // the retry through that borrow rather than re-deriving a second one from
-    // the global `UnsafeCell`. The closure's `Process` references above have
-    // reached their last use.
-    let result = if unix_dgram_retry {
-        let mut host = WasmHostIO;
-        let mut retried =
-            syscalls::cross_process_unix_dgram_send(table, pid, &mut host, fd, bytes, 0, None);
-        if let Some((proc, advisory_locks)) = table.process_and_advisory_locks(pid) {
-            // A full queue in the receiving process must park this caller
-            // exactly as a full local one does. The binding is keyed by tid
-            // and is independent of the active/dispatch state the closure
-            // above already cleared.
-            if retried == Err(Errno::EAGAIN) {
-                if let Err(error) = syscalls::ensure_blocking_retry_ofd_binding(
-                    proc,
-                    advisory_locks,
-                    &mut host,
-                    tid,
-                    original_syscall,
-                    fd,
-                    None,
-                ) {
-                    retried = Err(error);
-                }
-            }
-            let _ = deliver_pending_signals_for_tid_with_locks(proc, advisory_locks, &mut host, tid);
-        }
-        retried
-    } else {
-        result
-    };
-
     // All ordinary success and errno paths consume this one-shot task
     // authority. A host-import exception traps the Wasm call before cleanup;
     // the host must terminate that failed kernel instance, just as it must not
@@ -12964,8 +12902,8 @@ pub fn kernel_sendmsg(
             return -(err as i32);
         }
     };
-    let (ancillary_fds, binding_template) = if let Some(ancillary) = active_ancillary {
-        (ancillary, None)
+    let (ancillary_fds, binding_template, ipv6_control) = if let Some(ancillary) = active_ancillary {
+        (ancillary, None, None)
     } else {
         // WHY the control chain is parsed HERE, and not before the retained
         // check above: a blocked `sendmsg` keeps its in-flight descriptors in
@@ -12995,6 +12933,13 @@ pub fn kernel_sendmsg(
                 return -(err as i32);
             }
         };
+        let ipv6_control = match crate::msghdr::ipv6_datagram_send_control(&control_records) {
+            Ok(control) => control,
+            Err(error) => bail!(error),
+        };
+        if ipv6_control.is_some() && !ancillary.is_empty() {
+            bail!(Errno::EINVAL);
+        }
         let template = match ancillary.try_clone_retained() {
             Ok(template) => template,
             Err(error) => {
@@ -13004,16 +12949,20 @@ pub fn kernel_sendmsg(
                 return -(error as i32);
             }
         };
-        (ancillary, Some(template))
+        (ancillary, Some(template), ipv6_control)
     };
 
     let buf = payload.as_slice();
     let addr = addr_bytes.as_deref();
-    let mut result =
-        match syscalls::sys_sendmsg(proc, &mut host, fd, buf, flags, addr, ancillary_fds) {
-            Ok(n) => n as i32,
-            Err(e) => -(e as i32),
-        };
+    let sent = if let Some(control) = ipv6_control {
+        syscalls::sys_send_ipv6_datagram_message(proc, fd, buf, flags, addr, control)
+    } else {
+        syscalls::sys_sendmsg(proc, &mut host, fd, buf, flags, addr, ancillary_fds)
+    };
+    let mut result = match sent {
+        Ok(n) => n as i32,
+        Err(e) => -(e as i32),
+    };
     let cross_process_udp = (result >= 0)
         .then(|| syscalls::cross_process_loopback_udp_route(proc, &mut host, fd, addr))
         .flatten();
@@ -13570,25 +13519,7 @@ pub fn kernel_connect(fd: i32, addr_ptr: *const u8, addr_len: u32) -> i32 {
         Ok(()) => 0,
         Err(Errno::ECONNREFUSED) if addr_len >= 3 => {
             let family = u16::from_le_bytes([addr[0], addr[1]]);
-            if family == 1 {
-                // AF_UNIX — try cross-process connect. Datagram and stream
-                // associations are different mechanisms: a datagram records
-                // the foreign endpoint it will send to, while a stream builds
-                // a global pipe pair and queues an accept. Dispatch on the
-                // socket rather than reinterpreting one as the other.
-                let datagram = table
-                    .get(pid)
-                    .is_some_and(|proc| syscalls::unix_datagram_socket_index(proc, fd).is_some());
-                let outcome = if datagram {
-                    syscalls::cross_process_unix_dgram_connect(table, pid, &mut host, fd, addr)
-                } else {
-                    cross_process_unix_connect(table, pid, &mut host, fd, addr)
-                };
-                match outcome {
-                    Ok(()) => 0,
-                    Err(e) => -(e as i32),
-                }
-            } else if family == 2 && addr_len >= 8 {
+            if family == 2 && addr_len >= 8 {
                 // AF_INET loopback
                 let ip = [addr[4], addr[5], addr[6], addr[7]];
                 if ip == [127, 0, 0, 1] {
@@ -13720,6 +13651,7 @@ fn cross_process_loopback_connect(
         client_sock.bind_addr
     };
     let mut client_port = client_sock.bind_port;
+    drop(client_sock);
     if client_port == 0 {
         client_port = proc.next_ephemeral_port;
         proc.next_ephemeral_port = proc.next_ephemeral_port.wrapping_add(1);
@@ -13728,7 +13660,7 @@ fn cross_process_loopback_connect(
         }
     }
 
-    let client = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+    let mut client = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
     client.send_buf_idx = Some(pipe_a_idx);
     client.recv_buf_idx = Some(pipe_b_idx);
     client.state = SocketState::Connected;
@@ -13739,6 +13671,8 @@ fn cross_process_loopback_connect(
         client.bind_port = client_port;
         client.bind_addr = [127, 0, 0, 1];
     }
+
+    drop(client);
 
     // Push the connection metadata to the listener's shared accept queue.
     // The accepting process (any of the listener's fork-inherited copies)
@@ -13759,8 +13693,6 @@ fn cross_process_loopback_connect(
         peer_addr6: [0; 16],
         peer_is_ipv6: false,
         peer_port: client_port,
-        peer_pid: 0,
-        peer_sock_idx: None,
         peer_cred: None,
         recv_pipe_idx: pipe_a_idx, // server reads client's writes
         send_pipe_idx: pipe_b_idx, // server writes to client's reads
@@ -13856,6 +13788,7 @@ fn cross_process_loopback_connect6(
         client_sock.bind_addr6
     };
     let mut client_port = client_sock.bind_port;
+    drop(client_sock);
     if client_port == 0 {
         client_port = client_proc.next_ephemeral_port;
         client_proc.next_ephemeral_port = client_proc.next_ephemeral_port.wrapping_add(1);
@@ -13863,7 +13796,7 @@ fn cross_process_loopback_connect6(
             client_proc.next_ephemeral_port = 49152;
         }
     }
-    let client = client_proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+    let mut client = client_proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
     client.send_buf_idx = Some(pipe_a_idx);
     client.recv_buf_idx = Some(pipe_b_idx);
     client.state = SocketState::Connected;
@@ -13874,6 +13807,7 @@ fn cross_process_loopback_connect6(
         client.bind_addr6 = loopback;
         client.bind_port = client_port;
     }
+    drop(client);
 
     let listener_proc = table.get_mut(listener_pid).ok_or(Errno::ESRCH)?;
     let listener_sock = listener_proc
@@ -13890,8 +13824,6 @@ fn cross_process_loopback_connect6(
         peer_addr6: client_addr6,
         peer_is_ipv6: true,
         peer_port: client_port,
-        peer_pid: 0,
-        peer_sock_idx: None,
         peer_cred: None,
         recv_pipe_idx: pipe_a_idx,
         send_pipe_idx: pipe_b_idx,
@@ -13904,172 +13836,6 @@ fn cross_process_loopback_connect6(
         crate::wakeup::push_accept(idx);
     }
     Ok(())
-}
-
-/// Cross-process AF_UNIX connect.
-///
-/// Looks up the target path in the global UnixSocketRegistry, then creates
-/// global pipe pairs to connect the client (current process) to the listener
-/// (possibly in a different process).
-fn cross_process_unix_connect(
-    table: &mut crate::process_table::ProcessTable,
-    my_pid: u32,
-    host: &mut dyn HostIO,
-    fd: i32,
-    addr: &[u8],
-) -> Result<(), Errno> {
-    use crate::socket::{SocketDomain, SocketState, SocketType};
-
-    // sys_connect already validated this address before the cross-process
-    // fallback, but retain the family-specific bound at this second parser.
-    let path_bytes = syscalls::checked_sockaddr_un_path(addr)?;
-    let (resolved, sock_idx) = {
-        let proc = table.get_mut(my_pid).ok_or(Errno::ESRCH)?;
-        let resolved = if path_bytes.first().copied() == Some(0) {
-            if path_bytes.len() < 2 {
-                return Err(Errno::ECONNREFUSED);
-            }
-            path_bytes.to_vec()
-        } else {
-            let path_end = path_bytes
-                .iter()
-                .position(|&b| b == 0)
-                .unwrap_or(path_bytes.len());
-            if path_end == 0 {
-                return Err(Errno::ECONNREFUSED);
-            }
-            syscalls::resolve_existing_namespace_path(proc, host, &path_bytes[..path_end])?
-        };
-
-        // Only AF_UNIX stream sockets can enter the cross-process stream-pipe
-        // connection path. In particular, never reinterpret a datagram socket
-        // as a stream merely because its registry lookup found another process.
-        let ofd_idx = syscalls::resolve_io_ofd(proc, fd)?;
-        let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
-        if ofd.file_type != FileType::Socket {
-            return Err(Errno::ENOTSOCK);
-        }
-        let sock_idx = (-(ofd.host_handle + 1)) as usize;
-        let client = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
-        // sys_connect already returned ECONNREFUSED for this attempt. Datagram
-        // routing is deliberately not retried through the stream-only path.
-        if client.domain == SocketDomain::Unix && client.sock_type == SocketType::Dgram {
-            return Err(Errno::ECONNREFUSED);
-        }
-        if client.domain != SocketDomain::Unix || client.sock_type != SocketType::Stream {
-            return Err(Errno::EPROTOTYPE);
-        }
-        (resolved, sock_idx)
-    };
-
-    // Look up in global registry
-    let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-    let entry = registry.lookup(&resolved).ok_or(Errno::ECONNREFUSED)?;
-    let listener_pid = entry.pid;
-    let listener_sock_idx = entry.sock_idx;
-
-    // Verify listener exists and is listening
-    let listener_proc = table.get_mut(listener_pid).ok_or(Errno::ECONNREFUSED)?;
-    let listener = listener_proc
-        .sockets
-        .get(listener_sock_idx)
-        .ok_or(Errno::ECONNREFUSED)?;
-    if listener.domain != SocketDomain::Unix
-        || listener.sock_type != SocketType::Stream
-        || listener.state != SocketState::Listening
-    {
-        return Err(Errno::ECONNREFUSED);
-    }
-    let shared_idx = listener.shared_backlog_idx.ok_or(Errno::ECONNREFUSED)?;
-    let accept_wake_idx = listener.accept_wake_idx;
-    // SO_PEERCRED: the client reports the listener's credentials from its
-    // listen(); the accepted socket will report this connecting process.
-    let listener_cred = listener.peer_cred;
-    let client_cred = syscalls::socket_peer_cred(table.get(my_pid).ok_or(Errno::ESRCH)?);
-    unsafe { crate::socket::shared_listener_backlog_table().prepare_push(shared_idx)?; }
-
-    // Allocate pipes only after both endpoints have been validated, so a
-    // stale or wrong-type registry entry cannot leak global pipe slots.
-    let pipe_table = unsafe { crate::pipe::global_pipe_table() };
-    let (pipe_a_idx, pipe_b_idx) = pipe_table.try_alloc_unix_stream_pair()?;
-
-    let pending = crate::socket::PendingConnection {
-        local_addr: [0;4],
-        peer_addr: [0; 4],
-        peer_addr6: [0; 16],
-        peer_is_ipv6: false,
-        peer_port: 0,
-        peer_pid: my_pid,
-        peer_sock_idx: Some(sock_idx),
-        peer_cred: Some(client_cred),
-        recv_pipe_idx: pipe_a_idx,
-        send_pipe_idx: pipe_b_idx,
-        host_connection_id: 0,
-    };
-    if !unsafe { crate::socket::shared_listener_backlog_table().publish_prepared(shared_idx, pending) } {
-        pipe_table.discard_unclaimed(pipe_a_idx);
-        pipe_table.discard_unclaimed(pipe_b_idx);
-        return Err(Errno::ECONNREFUSED);
-    }
-
-    // Set up client socket (in current process)
-    let client_proc = table.get_mut(my_pid).ok_or(Errno::ESRCH)?;
-    let client = client_proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
-    client.send_buf_idx = Some(pipe_a_idx);
-    client.recv_buf_idx = Some(pipe_b_idx);
-    client.state = SocketState::Connected;
-    client.peer_idx = None;
-    client.peer_cred = listener_cred;
-    client.global_pipes = true;
-
-    if let Some(idx) = accept_wake_idx {
-        crate::wakeup::push_accept(idx);
-    }
-
-    Ok(())
-}
-
-/// Whether a refused send should be retried machine-wide, decided while the
-/// sender is still borrowed.
-///
-/// Only an AF_UNIX datagram socket that was refused qualifies: the retry
-/// re-validates the destination and reports `ECONNREFUSED` again for a peer
-/// the process-local path had already decided, so this gate costs one
-/// descriptor lookup and never changes an accepted send.
-fn needs_cross_process_unix_dgram_retry(proc: &Process, fd: i32, refused: bool) -> bool {
-    refused && syscalls::unix_datagram_socket_index(proc, fd).is_some()
-}
-
-/// Finish a refused AF_UNIX datagram send machine-wide, or `None` when no
-/// retry was warranted and the caller keeps its own result.
-///
-/// WHY the two-phase shape: `get_process*()` returns mutable references backed
-/// by the global `UnsafeCell`, so re-entering `PROCESS_TABLE` while one is
-/// live could alias the sender. Callers therefore decide the retry from
-/// borrowed state and invoke this helper after that reference's last use.
-///
-/// A reliable datagram send can raise SIGPIPE for a read-shut peer, and the
-/// caller's own signal-delivery pass already ran before this point, so this
-/// function runs its own.
-fn complete_cross_process_unix_dgram_send(
-    retry: bool,
-    fd: i32,
-    buf: &[u8],
-    flags: u32,
-    addr: Option<&[u8]>,
-) -> Option<Result<usize, Errno>> {
-    if !retry {
-        return None;
-    }
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let pid = table.current_pid();
-    let mut host = WasmHostIO;
-    let result =
-        syscalls::cross_process_unix_dgram_send(table, pid, &mut host, fd, buf, flags, addr);
-    if let Some((proc, advisory_locks)) = table.process_and_advisory_locks(pid) {
-        deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    }
-    Some(result)
 }
 
 /// Collapse a syscall result into the negative-errno convention the exported
@@ -14101,35 +13867,8 @@ fn complete_cross_process_loopback_udp(
 
 #[cfg(test)]
 mod socket_wrapper_tests {
-    use super::{cross_process_unix_connect, write_getsockopt_bytes, WasmHostIO};
+    use super::write_getsockopt_bytes;
     use crate::errno::Errno;
-    use crate::fd::OpenFileDescRef;
-    use crate::ofd::FileType;
-    use crate::process_table::ProcessTable;
-    use crate::socket::{SocketDomain, SocketInfo, SocketType};
-    use wasm_posix_shared::flags::O_RDWR;
-
-    #[test]
-    fn unix_datagram_cross_process_retry_preserves_connrefused() {
-        let mut table = ProcessTable::new();
-        let pid = table.create_process().unwrap();
-        let fd = {
-            let proc = table.get_mut(pid).unwrap();
-            proc.open_descriptor(FileType::Socket, O_RDWR, b"/dev/socket", 0, |proc, _| {
-                let index = proc.sockets.try_alloc(SocketInfo::try_new(SocketDomain::Unix, SocketType::Dgram, 0)?)?;
-                Ok(-((index as i64) + 1))
-            }).unwrap()
-        };
-        // Abstract names do not touch HostIO, which keeps this wrapper test
-        // focused on the retry's socket-type guard.
-        let addr = [1, 0, 0, b'm', b'i', b's', b's'];
-        let mut host = WasmHostIO;
-
-        assert_eq!(
-            cross_process_unix_connect(&mut table, pid, &mut host, fd, &addr),
-            Err(Errno::ECONNREFUSED),
-        );
-    }
 
     #[test]
     fn getsockopt_copy_honors_short_and_unaligned_lengths() {
@@ -14175,15 +13914,9 @@ pub extern "C" fn kernel_send(fd: i32, buf_ptr: *const u8, buf_len: u32, flags: 
     let cross_process_udp = (result >= 0)
         .then(|| syscalls::cross_process_loopback_udp_route(proc, &mut host, fd, None))
         .flatten();
-    let unix_dgram_retry = needs_cross_process_unix_dgram_retry(
-        proc,
-        fd,
-        result == -(Errno::ECONNREFUSED as i32),
-    );
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     complete_cross_process_loopback_udp(cross_process_udp, buf);
-    complete_cross_process_unix_dgram_send(unix_dgram_retry, fd, buf, flags, None)
-        .map_or(result, errno_encoded)
+    result
 }
 
 /// Receive data from a socket. Returns bytes received or negative errno.
@@ -14422,7 +14155,8 @@ pub extern "C" fn kernel_getsockopt(
         return result;
     }
 
-    let result = match syscalls::sys_getsockopt(proc, fd, level, optname) {
+    let mut host = WasmHostIO;
+    let result = match syscalls::sys_getsockopt_with_host(proc, &mut host, fd, level, optname) {
         Ok(val) => match write_getsockopt_bytes(
             optval_ptr,
             optval_capacity,
@@ -14435,7 +14169,6 @@ pub extern "C" fn kernel_getsockopt(
         },
         Err(e) => -(e as i32),
     };
-    let mut host = WasmHostIO;
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     result
 }
@@ -14689,21 +14422,9 @@ pub fn kernel_sendto(
             )
         })
         .flatten();
-    let unix_dgram_retry = needs_cross_process_unix_dgram_retry(
-        proc,
-        fd,
-        result == -(Errno::ECONNREFUSED as i32),
-    );
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     complete_cross_process_loopback_udp(cross_process_udp, buf);
-    complete_cross_process_unix_dgram_send(
-        unix_dgram_retry,
-        fd,
-        buf,
-        flags,
-        (!addr.is_empty()).then_some(addr),
-    )
-    .map_or(result, errno_encoded)
+    result
 }
 
 /// Receive data with sender address. Returns bytes received or negative errno.
@@ -15272,7 +14993,7 @@ fn channel_vector_io(
 
     syscalls::drain_deferred_scm_rights_releases(advisory_locks, &mut host);
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    guest_io_result(result, tid, syscall_nr, fd)
+    guest_io_result(result)
 }
 
 /// writev -- gather the caller's buffers and write them as one operation.
@@ -16564,17 +16285,18 @@ pub fn kernel_getpeername(fd: i32, buf_ptr: *mut u8, addrlen_ptr: *mut u32) -> i
     } else {
         0
     };
+    let mut host = WasmHostIO;
     let result = if addrlen == 0 {
         // WHY: callers may use a zero-capacity address buffer. Do not pass its
         // semantically unused pointer to Rust's non-null raw-slice API.
-        syscalls::sys_getpeername(proc, fd, &mut [])
+        syscalls::sys_getpeername_with_host(proc, &mut host, fd, &mut [])
     } else if buf_ptr.is_null() {
         Err(Errno::EFAULT)
     } else {
         // SAFETY: the host staged exactly addrlen output bytes in
         // capacity-checked kernel scratch.
         let buf = unsafe { core::slice::from_raw_parts_mut(buf_ptr, addrlen as usize) };
-        syscalls::sys_getpeername(proc, fd, buf)
+        syscalls::sys_getpeername_with_host(proc, &mut host, fd, buf)
     };
     let result = match result {
         Ok(n) => {
@@ -16587,7 +16309,6 @@ pub fn kernel_getpeername(fd: i32, buf_ptr: *mut u8, addrlen_ptr: *mut u32) -> i
         }
         Err(e) => -(e as i32),
     };
-    let mut host = WasmHostIO;
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     result
 }
@@ -17860,6 +17581,11 @@ pub extern "C" fn kernel_inject_connection(
     if sock.state != SocketState::Listening {
         return -(Errno::EINVAL as i32);
     }
+    // The injected transport does not yet carry the listener's linger
+    // contract through final close. Leave its accept queue untouched.
+    if sock.linger_onoff != 0 {
+        return -(Errno::EOPNOTSUPP as i32);
+    }
     let shared_idx = match sock.shared_backlog_idx {
         Some(i) => i,
         // Should always be set for AF_INET/AF_INET6 listeners (sys_listen allocates
@@ -17895,8 +17621,6 @@ pub extern "C" fn kernel_inject_connection(
         peer_addr6: [0; 16],
         peer_is_ipv6: false,
         peer_port: peer_port as u16,
-        peer_pid: 0,
-        peer_sock_idx: None,
         peer_cred: None,
         recv_pipe_idx,
         send_pipe_idx,
@@ -17953,6 +17677,28 @@ pub extern "C" fn kernel_reset_tcp_connection(recv: u32, send: u32, token: u32) 
     };
     finish_machine_scm_rights_cleanup_if_pending();
     result
+}
+
+/// Report a transport-observed reset without canceling an established
+/// connection in the accept queue. The bridge can continue writing bytes
+/// already delivered to it until it reports that its receive side is drained.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_report_tcp_peer_reset(
+    recv: u32,
+    send: u32,
+    token: u32,
+    receive_drained: u32,
+) -> i32 {
+    let receive_drained = match receive_drained {
+        0 => false,
+        1 => true,
+        _ => return -(Errno::EINVAL as i32),
+    };
+    let pipes = unsafe { crate::pipe::global_pipe_table() };
+    match pipes.report_tcp_peer_reset(recv as usize, send as usize, token, receive_drained) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
 }
 
 /// Inject a UDP datagram into the kernel's AF_INET SOCK_DGRAM receive path.

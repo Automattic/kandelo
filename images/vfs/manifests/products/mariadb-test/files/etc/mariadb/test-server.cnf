@@ -1,0 +1,11 @@
+[client]
+user=root
+port=3306
+socket=/run/mysqld/mysql.sock
+
+[mysqld]
+lc-messages-dir=/usr/share/mariadb
+socket=/run/mysqld/mysql.sock
+datadir=/var/lib/kandelo-tests/mariadb/var/mysqld.1/data
+tmpdir=/var/lib/kandelo-tests/mariadb/var/tmp
+log-error=/var/lib/kandelo-tests/mariadb/var/log/mysqld.1.err

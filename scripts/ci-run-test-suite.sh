@@ -551,11 +551,11 @@ case "$suite" in
         ;;
     cargo-xtask)
         # Package-system automation unit tests (tools/xtask/**): package
-        # resolver, binaries-dir placement, and archive staging/naming. Host-
-        # target cargo tests; no prepared workspace needed. The process import
-        # audit tests read the kernel import contract from both sysroots'
-        # libc.a, and one CLI test builds them as a side effect, so prepare
-        # them first rather than let test order decide what the audit sees.
+        # resolver, binaries-dir placement, and archive staging/naming. The
+        # program preparation integration tests embed the pinned ABI fixtures.
+        # The process import audit reads the kernel import contract from both
+        # sysroots' libc.a, so prepare both before running any tests.
+        python3 "$REPO_ROOT/scripts/build-program-baseline.py"
         bash "$REPO_ROOT/scripts/build-musl.sh" --ensure
         bash "$REPO_ROOT/scripts/build-musl.sh" --ensure --arch wasm64posix
         HOST_TARGET="$(host_target)"
@@ -603,6 +603,12 @@ case "$suite" in
         install_node_deps
         check_vitest_evidence_coverage "$REPO_ROOT" "$vitest_inventory_dir/evidence"
         if [ "$group" = "exact-abi-source" ]; then
+            # This workspace contains the rootfs fixture and its source. Tests
+            # that create or inspect VFS images need the exact reader as well.
+            image_module_builder="$REPO_ROOT/crates/kandelo-image-module/build-wasm.sh"
+            if ! bash "$image_module_builder" --verify-fresh; then
+                bash "$image_module_builder"
+            fi
             run_exact_abi_source_vitest "$vitest_inventory_dir"
             exit 0
         fi

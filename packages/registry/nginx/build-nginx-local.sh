@@ -140,7 +140,7 @@ fi
 
 # --- Patch auto/feature ---
 # nginx compiles AND runs test programs to detect features.
-# Replace run-check with compile-only (link success = feature present).
+# Compile the probes for Wasm without attempting to execute them.
 if ! grep -q 'wasm32: compile-only feature' auto/feature 2>/dev/null; then
     cat > auto/feature <<'FEATURE_EOF'
 # Copyright (C) Igor Sysoev
@@ -152,6 +152,7 @@ echo $ngx_n "checking for $ngx_feature ...$ngx_c"
 
 cat << END > $NGX_AUTOTEST.c
 
+#include <stddef.h>
 $ngx_feature_incs
 
 int main(void) {
@@ -168,14 +169,13 @@ if test -n "$ngx_feature_name"; then
         | tr abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKLMNOPQRSTUVWXYZ`
 fi
 
+echo "checking for $ngx_feature" >> "$NGX_AUTOCONF_ERR"
 if $CC -c $CC_TEST_FLAGS $CC_AUX_FLAGS \
     $ngx_feature_inc_opt $NGX_AUTOTEST.c \
     -o $NGX_AUTOTEST.o \
-    $ngx_feature_libs >/dev/null 2>&1; then
+    $ngx_feature_libs >> "$NGX_AUTOCONF_ERR" 2>&1; then
     ngx_found=yes
 fi
-
-rm -f $NGX_AUTOTEST $NGX_AUTOTEST.c $NGX_AUTOTEST.o
 
 if [ $ngx_found = yes ]; then
     echo " found"
@@ -203,7 +203,7 @@ else
     echo " not found"
 
     echo "----------"    >> $NGX_AUTOCONF_ERR
-    cat $NGX_AUTOTEST.c  >> $NGX_AUTOCONF_ERR 2>/dev/null || true
+    cat "$NGX_AUTOTEST.c" >> "$NGX_AUTOCONF_ERR"
     echo "----------"    >> $NGX_AUTOCONF_ERR
 fi
 

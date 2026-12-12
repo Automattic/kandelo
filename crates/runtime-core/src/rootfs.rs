@@ -68,14 +68,16 @@ const O_TRUNC: u32 = 0o1000;
 const O_DIRECTORY: u32 = 0o200000;
 const MAX_DIRTY_PERSISTENT_TIMESTAMPS: usize = 64;
 const RESERVED_IMAGE_INODES: u64 = 2;
-const INODE_METADATA_BYTES: usize = 512;
-const FREE_INODE_METADATA_BYTES: usize = 8;
+// These slots live inline in two contiguous vectors. Charge their actual
+// target layout; directory entries and other separately owned metadata carry
+// their own reservations.
+const INODE_METADATA_BYTES: usize = core::mem::size_of::<Option<Inode>>();
+const FREE_INODE_METADATA_BYTES: usize = core::mem::size_of::<u32>();
 type OwnedMetadata = crate::metadata_budget::MetadataBytes<'static>;
 
 fn own_metadata(bytes: &[u8]) -> Result<OwnedMetadata, Errno> {
     OwnedMetadata::copy_from(&ROOTFS_METADATA, bytes)
 }
-const _: () = assert!(core::mem::size_of::<Option<Inode>>() <= INODE_METADATA_BYTES);
 
 /// Directory entry type codes as reported through getdents64 `d_type`.
 const DT_FIFO: u32 = 1;
@@ -250,11 +252,11 @@ struct Inode {
     synced_content_gen: u64,
     ino: u64,
     persistent_size: Option<u64>,
-    atime_sec: u64,
+    atime_sec: i64,
     atime_nsec: u32,
-    mtime_sec: u64,
+    mtime_sec: i64,
     mtime_nsec: u32,
-    ctime_sec: u64,
+    ctime_sec: i64,
     ctime_nsec: u32,
 }
 
@@ -685,12 +687,28 @@ impl RootfsState {
         result
     }
 
+    fn stamp_namespace_timestamps(&mut self, timestamps: &[(u32, NamespaceTimestamp)]) {
+        let (sec, nsec) = now();
+        for &(index, stamp) in timestamps {
+            if let Some(inode) = self.get_mut(index) {
+                if matches!(stamp, NamespaceTimestamp::Modified) {
+                    inode.mtime_sec = sec;
+                    inode.mtime_nsec = nsec;
+                }
+                inode.ctime_sec = sec;
+                inode.ctime_nsec = nsec;
+            }
+        }
+    }
+
     fn link_unpublished_inode(&mut self, parent: u32, name: &[u8], child: u32) -> Result<(), Errno> {
         let result = match self.get_mut(parent).map(|inode| &mut inode.kind) {
             Some(InodeKind::Dir(entries)) => entries.try_insert(name, child).map(|_| ()),
             _ => Err(Errno::ENOTDIR),
         };
-        if result.is_err() {
+        if result.is_ok() {
+            self.stamp_namespace_timestamps(&[(parent, NamespaceTimestamp::Modified)]);
+        } else {
             self.inodes[child as usize] = None;
             self.free_inodes.push(child);
             self.persistent_allocated_blocks = None;
@@ -903,11 +921,11 @@ struct PersistentInodeMetadata {
     mode: u32,
     uid: u32,
     gid: u32,
-    atime_sec: u64,
+    atime_sec: i64,
     atime_nsec: u32,
-    mtime_sec: u64,
+    mtime_sec: i64,
     mtime_nsec: u32,
-    ctime_sec: u64,
+    ctime_sec: i64,
     ctime_nsec: u32,
 }
 
@@ -1572,16 +1590,16 @@ fn decode_inode_record(value: &[u8]) -> Result<PersistentInodeMetadata, Errno> {
         return Err(Errno::EIO);
     }
     let read_u32 = |start| u32::from_le_bytes(value[start..start + 4].try_into().unwrap());
-    let read_u64 = |start| u64::from_le_bytes(value[start..start + 8].try_into().unwrap());
+    let read_seconds = |start| i64::from_le_bytes(value[start..start + 8].try_into().unwrap());
     let metadata = PersistentInodeMetadata {
         mode: read_u32(4),
         uid: read_u32(8),
         gid: read_u32(12),
-        atime_sec: read_u64(16),
+        atime_sec: read_seconds(16),
         atime_nsec: read_u32(24),
-        mtime_sec: read_u64(28),
+        mtime_sec: read_seconds(28),
         mtime_nsec: read_u32(36),
-        ctime_sec: read_u64(40),
+        ctime_sec: read_seconds(40),
         ctime_nsec: read_u32(48),
     };
     if metadata.atime_nsec >= 1_000_000_000
@@ -2481,6 +2499,23 @@ fn mkdir_ancestor_chain(path: &[u8], mode: u32, uid: u32, gid: u32) -> (usize, R
     (created, result)
 }
 
+pub(crate) fn has_foreign_mounts() -> bool {
+    FOREIGN_MOUNTS.with(|prefixes| !prefixes.is_empty())
+}
+
+/// Names of foreign mounts directly below a canonical directory.
+pub(crate) fn foreign_mount_children(directory: &[u8]) -> Vec<Vec<u8>> {
+    FOREIGN_MOUNTS.with(|prefixes| {
+        prefixes
+            .iter()
+            .filter_map(|prefix| {
+                let slash = prefix.iter().rposition(|&byte| byte == b'/')?;
+                (directory == &prefix[..slash.max(1)]).then(|| prefix[slash + 1..].to_vec())
+            })
+            .collect()
+    })
+}
+
 /// Whether `path` lies at or under a registered foreign mount prefix. The match
 /// respects path-component boundaries, so a foreign mount at `/var/lib/kandelo-tests/runner`
 /// matches `/var/lib/kandelo-tests/runner` and `/var/lib/kandelo-tests/runner/...` but not
@@ -2552,17 +2587,17 @@ pub fn is_nosuid() -> bool {
     ROOTFS_NOSUID.load(Ordering::SeqCst)
 }
 
-static ROOTFS_NOW_SEC: AtomicU64 = AtomicU64::new(0);
+static ROOTFS_NOW_SEC: AtomicI64 = AtomicI64::new(0);
 static ROOTFS_NOW_NSEC: AtomicU32 = AtomicU32::new(0);
 
 /// Publish the current wall-clock time for subsequent metadata stamps (the core
 /// stays host-free; the syscall layer reads the host clock once per mutating op).
-pub fn set_now(sec: u64, nsec: u32) {
+pub fn set_now(sec: i64, nsec: u32) {
     ROOTFS_NOW_SEC.store(sec, Ordering::Relaxed);
     ROOTFS_NOW_NSEC.store(nsec, Ordering::Relaxed);
 }
 
-fn now() -> (u64, u32) {
+fn now() -> (i64, u32) {
     (
         ROOTFS_NOW_SEC.load(Ordering::Relaxed),
         ROOTFS_NOW_NSEC.load(Ordering::Relaxed),
@@ -3622,7 +3657,7 @@ fn ensure_directory(path: &[u8]) -> Result<(), Errno> {
 /// Set a just-inserted base entry's atime/mtime/ctime to the image's real mtime.
 /// (The image carries one meaningful timestamp per entry; atime/ctime distinct
 /// from mtime are rarely load-bearing and are not preserved separately.)
-fn set_base_times(path: &[u8], mtime_sec: u64, mtime_nsec: u32) {
+fn set_base_times(path: &[u8], mtime_sec: i64, mtime_nsec: u32) {
     let comps = split_components(path);
     ROOTFS.with(|state| {
         let Some(root) = state.root else { return };
@@ -3643,6 +3678,8 @@ fn set_base_times(path: &[u8], mtime_sec: u64, mtime_nsec: u32) {
 // Image-authoritative base-tree load: the kernel parses its own `/` image.
 // ---------------------------------------------------------------------------
 
+type ImageExportReadCache = core::cell::RefCell<Option<crate::persistent_image::StagedImageReadCache>>;
+
 /// A [`crate::kandelo_image_fs::BlockSource`] backed by the host's raw image window.
 ///
 /// `BlockSource::read_exact_at` takes `&self` because a resident `[u8]` image
@@ -3655,12 +3692,13 @@ fn set_base_times(path: &[u8], mtime_sec: u64, mtime_nsec: u32) {
 /// No block cache. A cache here would be an unmeasured optimisation on a boot
 /// path, and `docs/agent-guidance/performance.md` governs: the cost of this
 /// shape is deliberately left visible until it is measured.
-struct HostImageSource<F> {
+struct HostImageSource<'a, F> {
     byte_source: core::cell::RefCell<F>,
     len: u64,
+    export_cache: Option<&'a ImageExportReadCache>,
 }
 
-impl<F> crate::kandelo_image_fs::BlockSource for HostImageSource<F>
+impl<F> crate::kandelo_image_fs::BlockSource for HostImageSource<'_, F>
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
@@ -3672,7 +3710,10 @@ where
         if dst.is_empty() {
             return Ok(());
         }
-        if crate::rootfs_image::read(offset, dst)?.is_some() {
+        let mut export_cache = self.export_cache
+            .map(|cache| cache.try_borrow_mut().map_err(|_| Errno::EIO))
+            .transpose()?;
+        if crate::rootfs_image::read(offset, dst, export_cache.as_deref_mut())?.is_some() {
             return Ok(());
         }
         // Two failures are possible here and they are different facts.
@@ -3758,12 +3799,13 @@ where
     ImageReadCursor::new().read(ino, offset, dst, byte_source)
 }
 
-struct ImageReadCursor {
+struct ImageReadCursor<'a> {
     position: Option<(u32, crate::kandelo_image_fs::FileReadPosition)>,
+    export_cache: Option<&'a ImageExportReadCache>,
 }
 
-impl ImageReadCursor {
-    fn new() -> Self { Self { position: None } }
+impl ImageReadCursor<'_> {
+    fn new() -> Self { Self { position: None, export_cache: None } }
 
     fn read<F>(&mut self, ino: u32, offset: u64, destination: &mut [u8], byte_source: &mut F) -> Result<usize, Errno>
     where
@@ -3773,6 +3815,7 @@ impl ImageReadCursor {
         let source = HostImageSource {
             byte_source: core::cell::RefCell::new(byte_source),
             len: geometry.image_len,
+            export_cache: self.export_cache,
         };
         let filesystem = crate::kandelo_image_fs::KandeloImageFs::from_geometry(
             SubSource { inner: &source, offset: geometry.fs_offset, len: geometry.fs_len },
@@ -3807,6 +3850,7 @@ where
     let source = HostImageSource {
         byte_source: core::cell::RefCell::new(byte_source),
         len: geometry.image_len,
+        export_cache: None,
     };
     let filesystem = crate::kandelo_image_fs::KandeloImageFs::from_geometry(
         SubSource { inner: &source, offset: geometry.fs_offset, len: geometry.fs_len },
@@ -4152,6 +4196,7 @@ where
     let source = HostImageSource {
         byte_source: core::cell::RefCell::new(byte_source),
         len: image_len,
+        export_cache: None,
     };
 
     // An image carrying a `KLZY` (kernel lazy-linkage) section is refused.
@@ -4651,12 +4696,11 @@ fn demote_unverifiable_setid() {
     });
 }
 
-/// [`set_base_times`] for a source that reports one millisecond timestamp, which
-/// is what an KIFS inode carries. Split the same way the RTFS manifest producer
-/// split it, so the two loaders agree to the nanosecond.
-fn set_base_times_from_ms(path: &[u8], mtime_ms: u64) {
-    let sec = mtime_ms / 1000;
-    let nsec = ((mtime_ms % 1000) * 1_000_000) as u32;
+/// Split a legacy image's millisecond timestamp into seconds and a
+/// nonnegative nanosecond fraction.
+fn set_base_times_from_ms(path: &[u8], mtime_ms: i64) {
+    let sec = mtime_ms.div_euclid(1000);
+    let nsec = (mtime_ms.rem_euclid(1000) * 1_000_000) as u32;
     set_base_times(path, sec, nsec);
 }
 
@@ -6637,9 +6681,9 @@ pub(crate) fn directory_handle_path(handle: i64) -> Result<crate::ofd::OfdPath, 
     ROOTFS.with(|state| state.mounted_filesystem().directory_handle_path(index))
 }
 
-pub(crate) fn getdents_for_handle(handle: i64, buf: &mut [u8], offset: i64, root_entries: &[(&[u8], u8, u64)]) -> Result<(usize, i64, bool), Errno> {
+pub(crate) fn getdents_for_handle(handle: i64, buf: &mut [u8], offset: i64, mount_entries: &[(&[u8], u8, u64)]) -> Result<(usize, i64, bool), Errno> {
     let index = file_handle_to_inode(handle)?;
-    ROOTFS.with(|state| state.mounted_filesystem().getdents_for_handle(index, buf, offset, root_entries))
+    ROOTFS.with(|state| state.mounted_filesystem().getdents_for_handle(index, buf, offset, mount_entries))
 }
 
 pub(crate) fn owns_inode_description(handle: i64, directory: bool) -> bool {
@@ -6937,7 +6981,7 @@ pub fn fchown(handle: i64, uid: u32, gid: u32, clear_setid: bool) -> Result<(), 
     Ok(())
 }
 
-type FileTime = (u64, u32);
+type FileTime = (i64, u32);
 
 fn set_times(target: MetadataTarget<'_>, accessed: FileTime, modified: FileTime, changed: FileTime) -> Result<(), Errno> {
     update_metadata(target, |fields| {
@@ -6952,7 +6996,7 @@ fn set_times(target: MetadataTarget<'_>, accessed: FileTime, modified: FileTime,
 }
 
 /// Set already-resolved timestamps (the caller applies UTIME_NOW/UTIME_OMIT).
-pub fn utimensat(path: &[u8], atime_sec: u64, atime_nsec: u32, mtime_sec: u64, mtime_nsec: u32, ctime_sec: u64, ctime_nsec: u32) -> Result<(), Errno> {
+pub fn utimensat(path: &[u8], atime_sec: i64, atime_nsec: u32, mtime_sec: i64, mtime_nsec: u32, ctime_sec: i64, ctime_nsec: u32) -> Result<(), Errno> {
     let entry = crate::vfs_events::Entry::capture(path, lstat);
     set_times(MetadataTarget::Path(path), (atime_sec, atime_nsec), (mtime_sec, mtime_nsec), (ctime_sec, ctime_nsec))?;
     if let Some(entry) = entry { entry.committed(true); }
@@ -7535,6 +7579,7 @@ pub struct ExportPlan {
     image: crate::kandelo_image_write::KandeloImage,
     contents: crate::io_buffer::IoBuffer<ImageContent>,
     portable_metadata: Option<crate::IoBuffer<u8>>,
+    image_read_cache: ImageExportReadCache,
 }
 
 impl ExportPlan {
@@ -7551,7 +7596,7 @@ impl ExportPlan {
 struct ExportContentSource<'a, F> {
     contents: &'a [ImageContent],
     byte_source: core::cell::RefCell<&'a mut F>,
-    image_read: core::cell::RefCell<ImageReadCursor>,
+    image_read: core::cell::RefCell<ImageReadCursor<'a>>,
 }
 
 impl<F> crate::kandelo_image_write::ContentSource for ExportContentSource<'_, F>
@@ -7611,11 +7656,19 @@ where
     }
 }
 
-/// One directory entry still to emit.
-struct PendingExport {
+/// Progress through a directory in namespace order. Each level retains only
+/// its last emitted name, so wide directories can share the export budget
+/// with the serialized metadata they produce.
+struct ExportDirectory {
     overlay: u32,
-    parent_out: u32,
-    name: OwnedMetadata,
+    image: u32,
+    after: crate::IoBuffer<u8>,
+}
+
+impl ExportDirectory {
+    fn new(overlay: u32, image: u32) -> Self {
+        Self { overlay, image, after: crate::IoBuffer::new() }
+    }
 }
 
 /// What an overlay node becomes in the image. Snapshotted out of the store so
@@ -7745,28 +7798,23 @@ impl SparseFileBlockCounter {
     }
 }
 
-/// Collect a directory's children onto the walk stack in reverse, so popping
-/// yields the directory's own `BTreeMap` order. The emitted image is therefore
-/// deterministic for a given tree, which is what lets it be compared at all.
-fn push_export_children(
-    overlay_dir: u32,
-    parent_out: u32,
-    stack: &mut crate::io_buffer::IoBuffer<PendingExport>,
-) -> Result<(), Errno> {
-    ROOTFS.with(|state| {
-        let inode = state.get(overlay_dir).ok_or(Errno::EIO)?;
-        let InodeKind::Dir(entries) = &inode.kind else {
-            return Err(Errno::ENOTDIR);
-        };
-        for (name, &child) in entries.iter().rev() {
-            stack.try_push(PendingExport {
-                overlay: child,
-                parent_out,
-                name: own_export_metadata(name)?,
-            })?;
+fn next_export_child(stack: &mut crate::IoBuffer<ExportDirectory>) -> Result<Option<u32>, Errno> {
+    while let Some(directory) = stack.last_mut() {
+        let child = ROOTFS.with(|state| {
+            let inode = state.get(directory.overlay).ok_or(Errno::EIO)?;
+            let InodeKind::Dir(entries) = &inode.kind else { return Err(Errno::ENOTDIR); };
+            let Some((name, child)) = entries.next_after(&directory.after) else { return Ok(None); };
+            directory.after.clear();
+            directory.after.try_reserve_exact(name.len())?;
+            directory.after.extend_from_slice(name);
+            Ok(Some(*child))
+        })?;
+        if child.is_some() {
+            return Ok(child);
         }
-        Ok(())
-    })
+        stack.pop();
+    }
+    Ok(None)
 }
 
 fn own_export_metadata(bytes: &[u8]) -> Result<OwnedMetadata, Errno> {
@@ -7805,6 +7853,12 @@ fn insert_export_identity<K: Ord + crate::prepared_map::MapMemory>(
     Ok(())
 }
 
+/// Convert to the legacy image's signed millisecond representation.
+fn image_timestamp_ms((seconds, nanos): FileTime) -> Result<i64, Errno> {
+    i64::try_from(i128::from(seconds) * 1000 + i128::from(nanos / 1_000_000))
+        .map_err(|_| Errno::EOVERFLOW)
+}
+
 /// Copy ownership, permissions and timestamps from the overlay inode onto the
 /// emitted one.
 ///
@@ -7819,15 +7873,14 @@ fn apply_export_metadata(
 ) -> Result<(), Errno> {
     let (uid, gid, mode, is_symlink, atime, mtime, ctime) = ROOTFS.with(|state| {
         let inode = state.get(overlay).ok_or(Errno::EIO)?;
-        let ms = |sec: u64, nsec: u32| sec.saturating_mul(1000) + u64::from(nsec) / 1_000_000;
         Ok::<_, Errno>((
             inode.uid,
             inode.gid,
             inode.mode,
             matches!(inode.kind, InodeKind::Symlink(_)),
-            ms(inode.atime_sec, inode.atime_nsec),
-            ms(inode.mtime_sec, inode.mtime_nsec),
-            ms(inode.ctime_sec, inode.ctime_nsec),
+            image_timestamp_ms((inode.atime_sec, inode.atime_nsec))?,
+            image_timestamp_ms((inode.mtime_sec, inode.mtime_nsec))?,
+            image_timestamp_ms((inode.ctime_sec, inode.ctime_nsec))?,
         ))
     })?;
     writer.set_owner(out_ino, uid, gid)?;
@@ -7838,7 +7891,10 @@ fn apply_export_metadata(
         writer.set_mode(out_ino, mode)?;
     }
     match ROOTFS.with(|state| state.export_timestamp_ms) {
-        Some(fixed) => writer.set_times(out_ino, fixed, fixed, fixed),
+        Some(fixed) => {
+            let fixed = i64::try_from(fixed).map_err(|_| Errno::EOVERFLOW)?;
+            writer.set_times(out_ino, fixed, fixed, fixed)
+        }
         None => writer.set_times(out_ino, atime, mtime, ctime),
     }?;
     Ok(())
@@ -8041,6 +8097,7 @@ fn build_export_image_with_capacity(
             .with(|state| state.export_timestamp_ms)
             .unwrap_or(wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS),
     }, Some(inode_capacity))?;
+    writer.reserve_inode_records(required_inodes)?;
     // The kernel writes its deferred files into the body, so an export with
     // none says so explicitly rather than staying silent — silence is what
     // `load_image` refuses, and an image this kernel wrote must be one it can
@@ -8048,8 +8105,7 @@ fn build_export_image_with_capacity(
     writer.declare_deferred_section()?;
 
     let mut contents = crate::io_buffer::IoBuffer::new();
-    // Overlay arena index -> the KIFS inode it became, so the second and later
-    // names for a hard-linked inode become a `link` rather than a second copy.
+    // Only multiply linked inodes need an identity after their first name.
     let mut emitted = crate::prepared_map::PreparedMap::default();
     // Archives already declared to the writer, so one is declared once however
     // many of its members the tree holds.
@@ -8059,14 +8115,20 @@ fn build_export_image_with_capacity(
     let root_idx = ROOTFS.with(|state| state.root).ok_or(Errno::EIO)?;
     let root_out = writer.root();
     apply_export_metadata(&mut writer, root_idx, root_out)?;
-    insert_export_identity(&mut emitted, root_idx, root_out)?;
 
     let mut stack = crate::io_buffer::IoBuffer::new();
-    push_export_children(root_idx, root_out, &mut stack)?;
+    stack.try_push(ExportDirectory::new(root_idx, root_out))?;
 
-    while let Some(item) = stack.pop() {
-        let (node, mode, already) = ROOTFS.with(|state| {
-            let inode = state.get(item.overlay).ok_or(Errno::EIO)?;
+    while let Some(overlay) = next_export_child(&mut stack)? {
+        let directory = stack.last().ok_or(Errno::EIO)?;
+        let parent_out = directory.image;
+        let name = &directory.after;
+        if let Some(&existing) = emitted.get(&overlay) {
+            writer.link(parent_out, name, existing)?;
+            continue;
+        }
+        let (node, mode, has_hard_links) = ROOTFS.with(|state| {
+            let inode = state.get(overlay).ok_or(Errno::EIO)?;
             let node = match &inode.kind {
                 InodeKind::Dir(_) => ExportNode::Dir,
                 InodeKind::BaseRegular {
@@ -8108,7 +8170,7 @@ fn build_export_image_with_capacity(
                     }
                 },
                 InodeKind::Regular(data) => {
-                    ExportNode::OverlayFile(item.overlay, data.len() as u64)
+                    ExportNode::OverlayFile(overlay, data.len() as u64)
                 }
                 InodeKind::PersistentRegular => {
                     ExportNode::PersistentFile {
@@ -8133,26 +8195,18 @@ fn build_export_image_with_capacity(
                     digest: inode.deferred_digest,
                 },
             };
-            Ok::<_, Errno>((node, inode.mode, emitted.get(&item.overlay).copied()))
+            let has_hard_links = inode.nlink > 1 && !matches!(node, ExportNode::Dir);
+            Ok::<_, Errno>((node, inode.mode, has_hard_links))
         })?;
 
-        if let Some(existing) = already {
-            // A second name for an inode already emitted: one hard link.
-            writer.link(item.parent_out, &item.name, existing)?;
-            continue;
-        }
-
+        let is_directory = matches!(node, ExportNode::Dir);
         let out_ino = match node {
             ExportNode::Special(type_bits) => {
-                writer.mknod_special(item.parent_out, &item.name, mode, type_bits)?
+                writer.mknod_special(parent_out, name, mode, type_bits)?
             }
-            ExportNode::Dir => {
-                let ino = writer.mkdir(item.parent_out, &item.name, mode)?;
-                push_export_children(item.overlay, ino, &mut stack)?;
-                ino
-            }
+            ExportNode::Dir => writer.mkdir(parent_out, name, mode)?,
             ExportNode::Symlink(target) => {
-                writer.symlink(item.parent_out, &item.name, &target)?
+                writer.symlink(parent_out, name, &target)?
             }
             ExportNode::LazyMember {
                 archive_id,
@@ -8200,8 +8254,8 @@ fn build_export_image_with_capacity(
                     None
                 };
                 writer.create_deferred_file(
-                    item.parent_out,
-                    &item.name,
+                    parent_out,
+                    name,
                     mode,
                     size,
                     archive_id,
@@ -8223,8 +8277,8 @@ fn build_export_image_with_capacity(
                 // payload is passed through without being read.
                 let resolved = resolve.map(|resolve| resolve(&uri)).transpose()?;
                 writer.create_deferred_file(
-                    item.parent_out,
-                    &item.name,
+                    parent_out,
+                    name,
                     mode,
                     size,
                     0,
@@ -8240,17 +8294,22 @@ fn build_export_image_with_capacity(
                 // produced in the KIFS images that predate this writer, which
                 // lands on the same bytes as a created empty file: size 0,
                 // data-sequence 1.
-                writer.create_file(item.parent_out, &item.name, mode, Content::Bytes(b""))?
+                writer.create_file(parent_out, name, mode, Content::Bytes(b""))?
+            }
+            ExportNode::ImageFile(_, 0)
+            | ExportNode::OverlayFile(_, 0)
+            | ExportNode::PersistentFile { size: 0, .. } => {
+                writer.create_file(parent_out, name, mode, Content::Bytes(b""))?
             }
             ExportNode::ImageFile(image_inode, size) => {
                 let id = contents.len() as u64;
                 contents.try_push(ImageContent::Image(image_inode))?;
-                let dense = ROOTFS.with(|state| state.get(item.overlay)
+                let dense = ROOTFS.with(|state| state.get(overlay)
                     .map(|inode| inode.base_dense).ok_or(Errno::EIO))?;
                 if dense {
-                    writer.create_file(item.parent_out, &item.name, mode, Content::Deferred { id, len: size })?
+                    writer.create_file(parent_out, name, mode, Content::Deferred { id, len: size })?
                 } else {
-                    writer.create_sparse_file_from(item.parent_out, &item.name, mode, id, size, |visit| {
+                    writer.create_sparse_file_from(parent_out, name, mode, id, size, |visit| {
                         let geometry = ROOTFS.with(|state| state.image).ok_or(Errno::EIO)?;
                         with_image_file_allocations(geometry, image_inode, 0..size.div_ceil(4096),
                             &mut byte_source, |next_base| {
@@ -8266,8 +8325,8 @@ fn build_export_image_with_capacity(
                 let id = contents.len() as u64;
                 contents.try_push(ImageContent::Overlay(overlay_idx))?;
                 writer.create_file(
-                    item.parent_out,
-                    &item.name,
+                    parent_out,
+                    name,
                     mode,
                     Content::Deferred { id, len: size },
                 )?
@@ -8275,16 +8334,16 @@ fn build_export_image_with_capacity(
             ExportNode::PersistentFile { inode, image_inode, base_size, size } => {
                 let id = contents.len() as u64;
                 contents.try_push(ImageContent::Persistent { inode, image_inode, base_size })?;
-                let dense = ROOTFS.with(|state| state.get(item.overlay)
+                let dense = ROOTFS.with(|state| state.get(overlay)
                     .map(|inode| inode.allocated_blocks == blocks_for_file(size)).ok_or(Errno::EIO))?;
                 if dense {
-                    writer.create_file(item.parent_out, &item.name, mode, Content::Deferred { id, len: size })?
+                    writer.create_file(parent_out, name, mode, Content::Deferred { id, len: size })?
                 } else {
-                    writer.create_sparse_file_from(item.parent_out, &item.name, mode, id, size, |visit| {
+                    writer.create_sparse_file_from(parent_out, name, mode, id, size, |visit| {
                         let mut mount = PERSISTENT_ROOTFS.lock();
                         let journal = &mut mount.as_mut().ok_or(Errno::EIO)?.journal;
                         ROOTFS.with(|state| visit_composed_inode_allocations(journal,
-                            state.get(item.overlay).ok_or(Errno::EIO)?, state.image, base_size, size,
+                            state.get(overlay).ok_or(Errno::EIO)?, state.image, base_size, size,
                             0..size.div_ceil(4096), &mut byte_source, |block| {
                                 visit(block)?;
                                 Ok(true)
@@ -8294,8 +8353,13 @@ fn build_export_image_with_capacity(
             }
         };
 
-        insert_export_identity(&mut emitted, item.overlay, out_ino)?;
-        apply_export_metadata(&mut writer, item.overlay, out_ino)?;
+        if has_hard_links {
+            insert_export_identity(&mut emitted, overlay, out_ino)?;
+        }
+        apply_export_metadata(&mut writer, overlay, out_ino)?;
+        if is_directory {
+            stack.try_push(ExportDirectory::new(overlay, out_ino))?;
+        }
     }
 
     drop(stack);
@@ -8320,6 +8384,7 @@ fn build_export_image_with_capacity(
         image: writer.finish()?,
         contents,
         portable_metadata: None,
+        image_read_cache: core::cell::RefCell::new(None),
     })
 }
 
@@ -8407,7 +8472,10 @@ where
         let source = ExportContentSource {
             contents: &plan.contents,
             byte_source: core::cell::RefCell::new(byte_source),
-            image_read: core::cell::RefCell::new(ImageReadCursor::new()),
+            image_read: core::cell::RefCell::new(ImageReadCursor {
+                position: None,
+                export_cache: Some(&plan.image_read_cache),
+            }),
         };
         plan.image.read_at(&source, offset, out)
     })
@@ -9425,6 +9493,7 @@ mod tests {
         let mut source = image_host(&image);
         load_image(image.len() as u64, &mut source).unwrap();
         enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
+        link(b"/hello.txt", b"/reclaimable").unwrap();
         let before = metadata_budget_usage().0;
         set_metadata_budget_bytes(before).unwrap();
         let tree = export_tree();
@@ -9435,6 +9504,12 @@ mod tests {
         assert_eq!(export_tree(), tree);
         assert_eq!(*storage.0.lock(), journal);
         unlink(b"/hello.txt").unwrap();
+        // Removing the overlay name releases its entire directory-entry charge.
+        // The base name still needs a retained tombstone for journal lookups.
+        let after_base_unlink = metadata_budget_usage().0;
+        assert!(after_base_unlink < before);
+        unlink(b"/reclaimable").unwrap();
+        assert!(metadata_budget_usage().0 < after_base_unlink);
         rename(b"/big.txt", b"/z").unwrap();
         assert_eq!(lstat(b"/z").unwrap().st_size, 45_000);
         assert!(metadata_budget_usage().0 < before);
@@ -12106,6 +12181,48 @@ mod tests {
     }
 
     #[test]
+    fn transient_rootfs_stamps_namespace_mutations() {
+        let _guard = TestGuard::acquire();
+        build_sample_tree();
+        let times = |path: &[u8]| {
+            let stat = lstat(path).unwrap();
+            (stat.st_mtime_sec, stat.st_mtime_nsec, stat.st_ctime_sec, stat.st_ctime_nsec)
+        };
+
+        set_now(2_000, 1);
+        mkdir(b"/usr/lib", 0o755, 0, 0).unwrap();
+        assert_eq!(times(b"/usr"), (2_000, 1, 2_000, 1));
+        set_now(2_001, 2);
+        assert_eq!(mkdir(b"/usr/lib", 0o755, 0, 0), Err(Errno::EEXIST));
+        assert_eq!(times(b"/usr"), (2_000, 1, 2_000, 1));
+
+        let handle = open(b"/usr/lib/file", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
+        release_handle(handle);
+        assert_eq!(times(b"/usr/lib"), (2_001, 2, 2_001, 2));
+
+        set_now(2_002, 3);
+        link(b"/usr/lib/file", b"/usr/alias").unwrap();
+        assert_eq!(times(b"/usr"), (2_002, 3, 2_002, 3));
+        assert_eq!(times(b"/usr/lib/file"), (2_001, 2, 2_002, 3));
+
+        set_now(2_003, 4);
+        rename(b"/usr/alias", b"/usr/lib/moved").unwrap();
+        assert_eq!(times(b"/usr"), (2_003, 4, 2_003, 4));
+        assert_eq!(times(b"/usr/lib"), (2_003, 4, 2_003, 4));
+        assert_eq!(times(b"/usr/lib/file"), (2_001, 2, 2_003, 4));
+
+        set_now(2_004, 5);
+        unlink(b"/usr/lib/moved").unwrap();
+        assert_eq!(times(b"/usr/lib"), (2_004, 5, 2_004, 5));
+        assert_eq!(times(b"/usr/lib/file"), (2_001, 2, 2_004, 5));
+        unlink(b"/usr/lib/file").unwrap();
+
+        set_now(2_005, 6);
+        rmdir(b"/usr/lib").unwrap();
+        assert_eq!(times(b"/usr"), (2_005, 6, 2_005, 6));
+    }
+
+    #[test]
     fn unlink_base_and_created_files() {
         let _g = TestGuard::acquire();
         build_sample_tree();
@@ -12264,7 +12381,7 @@ mod tests {
         let root_stat = fs.stat_ino(root).expect("root stat");
         assert_eq!(
             (root_stat.mtime_ms, root_stat.ctime_ms, root_stat.atime_ms),
-            (FIXED, FIXED, FIXED),
+            (FIXED as i64, FIXED as i64, FIXED as i64),
             "the root carries the normalised instant",
         );
 
@@ -12272,13 +12389,13 @@ mod tests {
         let etc_stat = fs.stat_ino(etc).expect("etc stat");
         assert_eq!(
             (etc_stat.mtime_ms, etc_stat.ctime_ms, etc_stat.atime_ms),
-            (FIXED, FIXED, FIXED),
+            (FIXED as i64, FIXED as i64, FIXED as i64),
         );
         let passwd = fs.resolve(b"/etc/passwd", true).expect("/etc/passwd");
         let passwd_stat = fs.stat_ino(passwd).expect("passwd stat");
         assert_eq!(
             (passwd_stat.mtime_ms, passwd_stat.ctime_ms, passwd_stat.atime_ms),
-            (FIXED, FIXED, FIXED),
+            (FIXED as i64, FIXED as i64, FIXED as i64),
         );
     }
 
@@ -12570,6 +12687,9 @@ mod tests {
         mkdir(b"/outer/held", 0o755, 0, 0).unwrap();
         let handle = open_directory_handle(&OfdPath::copy_from(b"/outer/held").unwrap()).unwrap();
         let id = fstat(handle).unwrap().st_ino;
+        let mut dirents = [0; 128];
+        let (written, _, _) = getdents_for_handle(handle, &mut dirents, 0, &[(b"mounted", 4, 91)]).unwrap();
+        assert!(dirents[..written].windows(8).any(|name| name == b"mounted\0"));
         {
             let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
             assert_eq!(rename(b"/outer", b"/moved"), Err(Errno::ENOMEM));
@@ -17200,6 +17320,7 @@ mod tests {
                 }
             }),
             len: 24 + exported_body_len + 4,
+            export_cache: None,
         };
         let (body_offset, body_len) =
             crate::kandelo_image_fs::kandelo_image_span(&exported).unwrap();
@@ -18103,7 +18224,9 @@ mod tests {
             (stat.st_mtime_sec, stat.st_mtime_nsec, stat.st_ctime_sec, stat.st_ctime_nsec)
         };
         reopen();
-        utimensat(b"/", 10, 1, 11, 2, 12, 3).unwrap();
+        utimensat(b"/", 10, 1, -11, 2, 12, 3).unwrap();
+        reopen();
+        assert_eq!(times(b"/"), (-11, 2, 12, 3));
 
         set_now(2_000, 1);
         mkdir(b"/a", 0o755, 0, 0).unwrap();
@@ -20923,12 +21046,16 @@ mod tests {
         let _guard = TestGuard::acquire();
         set_now(1_700_000_123, 456_000_000);
         write_file_at(b"/stamped", 0, b"x", 0o644, true, no_bytes()).expect("write");
+        utimensat(b"/stamped", 12, 125_000_000, -2, 500_000_000, 1_700_000_123, 456_000_000)
+            .expect("set signed timestamps");
 
         let bytes = drain_export(8192, &mut no_bytes());
         let fs = crate::kandelo_image_fs::KandeloImageFs::mount(bytes.as_slice()).expect("mount");
         let ino = fs.resolve(b"/stamped", true).expect("resolve");
         let stat = fs.stat_ino(ino).unwrap();
-        assert_eq!(stat.mtime_ms, 1_700_000_123 * 1000 + 456);
+        assert_eq!(stat.atime_ms, 12_125);
+        assert_eq!(stat.mtime_ms, -1_500);
+        assert_eq!(stat.ctime_ms, 1_700_000_123 * 1000 + 456);
     }
 
     #[test]

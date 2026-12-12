@@ -1,0 +1,31 @@
+# Classify a rejected TLS peer from the connection's verification result.
+#
+# OpenSSL can queue errors from missing hash-directory candidates before the
+# final certificate verification result. The first error alone does not
+# identify a failed peer check. Preserve the existing SSL alerts and fallback.
+#
+# @suggest-upstream: "Use the verification result to classify TLS peer failures"
+# Upstream: curl 8.11.1, lib/vtls/openssl.c.
+
+--- a/lib/vtls/openssl.c
++++ b/lib/vtls/openssl.c
+@@ -4204,12 +4204,14 @@
+       lib = ERR_GET_LIB(errdetail);
+       reason = ERR_GET_REASON(errdetail);
+ 
+-      if((lib == ERR_LIB_SSL) &&
+-         ((reason == SSL_R_CERTIFICATE_VERIFY_FAILED) ||
+-          (reason == SSL_R_SSLV3_ALERT_CERTIFICATE_EXPIRED))) {
++      /* A failed CA-directory lookup can precede the certificate
++         verification error in OpenSSL's error queue. */
++      lerr = SSL_get_verify_result(octx->ssl);
++      if((Curl_ssl_cf_get_primary_config(cf)->verifypeer && lerr != X509_V_OK) ||
++         ((lib == ERR_LIB_SSL) &&
++          ((reason == SSL_R_CERTIFICATE_VERIFY_FAILED) ||
++           (reason == SSL_R_SSLV3_ALERT_CERTIFICATE_EXPIRED)))) {
+         result = CURLE_PEER_FAILED_VERIFICATION;
+-
+-        lerr = SSL_get_verify_result(octx->ssl);
+         if(lerr != X509_V_OK) {
+           ssl_config->certverifyresult = lerr;
+           failf(data, "SSL certificate problem: %s",

@@ -94,6 +94,9 @@ missing tools are not a partially working conformance environment.
 Retain host diagnostics separately from guest stdout/stderr in runner output.
 Probe failing development modules on an isolated server: Vite can broadcast
 an import-error overlay into every connected preview page.
+Playwright gives its own Vite server time to close on SIGTERM so Vite can
+release the verified asset snapshots it owns. The runner can force termination
+if server shutdown exceeds that deadline.
 
 A spec must not skip because a binary or image the supported build produces
 is missing. Missing supported output is a build defect: fail with the reason,
@@ -265,7 +268,8 @@ bash scripts/test-wasmtime-smoke.sh "$(bash scripts/resolve-binary.sh kernel.was
 
 The runner loads the production wasm32 kernel and a minimal VFS image with
 Wasmtime. The SDK-built test program opens and reads the image, sleeps through
-the kernel's parked-wait protocol, and exits through the guest syscall channel.
+the kernel's parked-wait protocol, compares its thread and process CPU clocks,
+and exits through the guest syscall channel.
 The native adapter validates the ABI's read and write access directions and
 the requested range in the guest's shared linear memory.
 Missing imports trap when used. This is third-engine evidence for the tested

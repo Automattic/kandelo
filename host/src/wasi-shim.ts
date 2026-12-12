@@ -1,3 +1,4 @@
+import { processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
 /**
  * WASI Preview 1 compatibility shim.
  *
@@ -438,8 +439,8 @@ export { WasiExit };
 export class WasiShim {
   private memory: WebAssembly.Memory;
   private channelOffset: number;
-  private argv: string[];
-  private env: string[];
+  private readonly argv: Uint8Array[];
+  private readonly env: Uint8Array[];
   private preopens: Map<number, string> = new Map();
   private encoder = new TextEncoder();
   private decoder = new TextDecoder();
@@ -447,13 +448,17 @@ export class WasiShim {
   constructor(
     memory: WebAssembly.Memory,
     channelOffset: number,
-    argv: string[],
-    env: string[],
+    argv: ProcessMetadataEntry[],
+    env: ProcessMetadataEntry[],
   ) {
     this.memory = memory;
     this.channelOffset = channelOffset;
-    this.argv = argv;
-    this.env = env;
+    this.argv = argv.map(value => (
+      typeof value === "string" ? processMetadataBytes(value) : value.slice()
+    ));
+    this.env = env.map(value => (
+      typeof value === "string" ? processMetadataBytes(value) : value.slice()
+    ));
   }
 
   /** Open preopened directories via syscall. Call after kernel registration. */
@@ -692,7 +697,7 @@ export class WasiShim {
     let bufOffset = argvBuf;
     for (let i = 0; i < this.argv.length; i++) {
       view.setUint32(argvPtrs + i * 4, bufOffset, true);
-      const encoded = this.encoder.encode(this.argv[i]);
+      const encoded = this.argv[i];
       mem.set(encoded, bufOffset);
       mem[bufOffset + encoded.length] = 0;
       bufOffset += encoded.length + 1;
@@ -705,7 +710,7 @@ export class WasiShim {
     view.setUint32(argcOut, this.argv.length, true);
     let totalSize = 0;
     for (const arg of this.argv) {
-      totalSize += this.encoder.encode(arg).length + 1;
+      totalSize += arg.byteLength + 1;
     }
     view.setUint32(argvBufSizeOut, totalSize, true);
     return WASI_ESUCCESS;
@@ -717,7 +722,7 @@ export class WasiShim {
     let bufOffset = environBuf;
     for (let i = 0; i < this.env.length; i++) {
       view.setUint32(environPtrs + i * 4, bufOffset, true);
-      const encoded = this.encoder.encode(this.env[i]);
+      const encoded = this.env[i];
       mem.set(encoded, bufOffset);
       mem[bufOffset + encoded.length] = 0;
       bufOffset += encoded.length + 1;
@@ -730,7 +735,7 @@ export class WasiShim {
     view.setUint32(countOut, this.env.length, true);
     let totalSize = 0;
     for (const e of this.env) {
-      totalSize += this.encoder.encode(e).length + 1;
+      totalSize += e.byteLength + 1;
     }
     view.setUint32(sizeOut, totalSize, true);
     return WASI_ESUCCESS;

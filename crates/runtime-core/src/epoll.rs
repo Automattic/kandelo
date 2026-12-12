@@ -13,7 +13,7 @@ pub enum Source {
     Backing(crate::ofd::FileType, i64),
     Network(i32),
     Device(i64),
-    DatagramCapacity(OfdId),
+    DatagramCapacity(u64),
 }
 
 // The index and backings share one lock. Candidate/index callbacks never allocate or

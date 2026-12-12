@@ -24,6 +24,10 @@ import {
   withProgramIndexFreshness,
 } from "../../host/src/binary-resolver";
 import { browserRootfsCandidates } from "../../host/src/browser-rootfs-candidates";
+import {
+  browserRootfsRequest,
+  resolveDefaultBrowserRootfs,
+} from "../../scripts/browser-rootfs-artifact";
 import { browserBinariesImports } from "./browser-binary-imports.mjs";
 import {
   browserImageModule32ModuleSpecifier,
@@ -348,8 +352,9 @@ function injectBlobIframeInterceptorPlaceholder(content: string): string {
  * installed-package tiers). There is no legacy fallback path; a missing
  * kernel fails loudly instead.
  *
- * `@rootfs-vfs` resolves to `<repoRoot>/host/wasm/rootfs.kandelo-disk` (built by
- * mkrootfs during `./run.sh setup`).
+ * `@rootfs-vfs` resolves the wasm32 rootfs package through the same resolver.
+ * Without an explicit SourceOnly projection, older checkout paths remain
+ * available as a fallback.
  *
  * `@kandelo-image-module32-wasm` resolves `kandelo_image_module32.wasm`, the
  * image writer pages build their boot images with, through the same resolver
@@ -439,17 +444,14 @@ function resolveKernelArtifactsAlias(access: BinaryDevAccess): Plugin {
       }
       if (pathPart === ROOTFS) {
         if (configuredSourceOnlyRoot !== null) {
-          return sourceOnlyViteAssets!.resolve(
-            "programs/wasm32/rootfs.kandelo-disk",
-          );
+          return sourceOnlyViteAssets!.resolve(browserRootfsRequest);
         }
-        const candidates = browserRootfsCandidates(repoRoot);
-        for (const file of candidates) {
-          if (fs.existsSync(file)) return access.approve(file) + query;
-        }
+        const resolved = resolveDefaultBrowserRootfs(repoRoot);
+        if (resolved) return access.approve(resolved) + query;
         this.error(
           "rootfs.kandelo-disk not found. Run `bash build.sh` from the repo root, or fetch/build the rootfs package.\n" +
-            candidates.map((file) => `  Looked at: ${file}`).join("\n"),
+            `  Resolver request: ${browserRootfsRequest}\n` +
+            browserRootfsCandidates(repoRoot).map((file) => `  Looked at: ${file}`).join("\n"),
         );
       }
       return null;
@@ -988,9 +990,8 @@ export default defineConfig(() => {
             }),
           }
           : {
-            serve(relPath) {
-              const pinned = sourceOnlyViteAssets.servePath(relPath);
-              return pinned === null ? null : { kind: "path", path: pinned };
+            serve(relPath, base) {
+              return sourceOnlyViteAssets.serveLazyAsset(relPath, base);
             },
           },
       ),

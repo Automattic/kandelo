@@ -215,141 +215,6 @@ has_resolvable() {
     "$REPO_ROOT/scripts/resolve-binary.sh" "$1" >/dev/null 2>&1
 }
 
-KERNEL_REQUIRED_EXPORTS=(
-    __abi_version
-    kernel_alloc_scratch
-    kernel_background_step
-    kernel_blocking_retry_release
-    kernel_blocking_retry_token
-    kernel_commit_process_exit
-    kernel_create_process
-    kernel_create_process_with_stdio
-    kernel_dequeue_signal
-    kernel_device_pinned_frames
-    kernel_drain_wait_completions
-    kernel_entropy_read_cancel
-    kernel_entropy_read_step
-    kernel_exchange_activate
-    kernel_exchange_add_entry
-    kernel_exchange_agent_failed
-    kernel_exchange_begin
-    kernel_exchange_cancel
-    kernel_exchange_commit
-    kernel_exchange_configure
-    kernel_exchange_configure_activation
-    kernel_exchange_consumer_present
-    kernel_exchange_drain_notifications
-    kernel_exchange_init
-    kernel_exchange_output_end
-    kernel_exchange_read_output
-    kernel_exchange_release_output
-    kernel_exchange_set_listener
-    kernel_exchange_stream_end
-    kernel_exchange_stream_push
-    kernel_exchange_stream_read
-    kernel_exchange_stream_start
-    kernel_exchange_take_pending
-    kernel_exec_commit
-    kernel_exec_target_admit
-    kernel_exec_target_cancel
-    kernel_exec_target_prepare
-    kernel_exec_target_read
-    kernel_exec_target_size
-    kernel_fork_process
-    kernel_get_cwd
-    kernel_get_dirfd_path
-    kernel_get_fd_path
-    kernel_get_parent_pid
-    kernel_get_process_exec_generation
-    kernel_get_process_exit_published
-    kernel_get_process_exit_signal
-    kernel_get_process_state
-    kernel_get_socket_timeout_ms
-    kernel_handle_channel
-    kernel_handle_channel_record
-    kernel_handle_guest_io
-    kernel_has_sa_nocldstop
-    kernel_host_adapter_manifest_len
-    kernel_host_adapter_manifest_ptr
-    kernel_initial_exec_commit
-    kernel_install_host_stdin_pipe
-    kernel_ipc_shm_lookup_mapping_for_task
-    kernel_ipc_shm_record_mapping_for_process
-    kernel_ipc_shm_record_mapping_for_task
-    kernel_ipc_shmat_for_process
-    kernel_ipc_shmat_for_task
-    kernel_ipc_shmdt_addr_for_process
-    kernel_ipc_shmdt_addr_for_task
-    kernel_ipc_shmdt_for_process
-    kernel_ipc_shmdt_for_task
-    kernel_is_fd_nonblock
-    kernel_kgpu_complete
-    kernel_kgpu_drain
-    kernel_kgpu_reset
-    kernel_kgpu_set_display
-    kernel_kgpu_set_renderer
-    kernel_kgpu_watchdog
-    kernel_kms_report_display
-    kernel_mark_process_signaled
-    kernel_pcm_claim_transport
-    kernel_pcm_clock_update
-    kernel_pcm_reconcile
-    kernel_pcm_transport_len
-    kernel_pcm_transport_ptr
-    kernel_pick_signal_target_tid
-    kernel_pick_tcp_listener_target
-    kernel_pipe_has_readers
-    kernel_posix_timer_fire
-    kernel_process_attach_exe_handle
-    kernel_process_attach_exe_path
-    kernel_process_metadata_begin
-    kernel_process_metadata_cancel
-    kernel_process_metadata_commit
-    kernel_process_metadata_read
-    kernel_process_metadata_stage
-    kernel_process_secure_exec
-    kernel_psync_admit_image
-    kernel_publish_process_exit
-    kernel_publish_spawn_child
-    kernel_reap_exited_child
-    kernel_remove_process
-    kernel_reset_tcp_connection
-    kernel_resolve_data
-    kernel_resolve_end
-    kernel_resolve_restart
-    kernel_rootfs_take_compaction_request
-    kernel_set_current_tid
-    kernel_set_cwd
-    kernel_set_main_channel_addr
-    kernel_spawn_exec_commit
-    kernel_spawn_exec_target_prepare
-    kernel_spawn_exec_target_prepare_handle
-    kernel_spawn_process
-    kernel_take_process_timer_cleanup
-    kernel_tcp_connection_id
-    kernel_thread_exit
-    kernel_thread_has_deliverable
-    kernel_transfer_channel_execute
-    kernel_transfer_io_execute
-    kernel_transfer_scratch_begin
-    kernel_transfer_scratch_cancel
-    kernel_transfer_scratch_capacity
-    kernel_transfer_scratch_pointer
-    kernel_validate_task
-    kernel_wait_next_timeout_ns
-)
-
-has_valid_kernel_file() {
-    local path="$1"
-    local current_abi
-    [ -f "$path" ] || return 1
-    current_abi="$(wasm_current_abi_version "$REPO_ROOT" || true)"
-    ! wasm_has_legacy_asyncify "$path" &&
-        ! wasm_has_stale_abi "$path" "$current_abi" &&
-        ! wasm_has_missing_exports "$path" "${KERNEL_REQUIRED_EXPORTS[@]}" &&
-        wasm_require_target_aware_exec_authority "$path" >/dev/null 2>&1
-}
-
 # pkg_xtask_bin: build xtask once (lazy) and return the binary path so
 # repeated `pkg_has_output` calls don't pay cargo's setup cost on each
 # call (~50ms × 40 has_* lookups in cmd_status = a real delay).
@@ -477,6 +342,15 @@ has_browser_memory64_example_fixtures() {
         [ -f "$REPO_ROOT/$output" ] || return 1
     done <<< "$outputs"
 }
+has_benchmark_programs() {
+    local source name
+    for source in "$REPO_ROOT"/benchmarks/programs/*.c; do
+        [ -f "$source" ] || return 1
+        name="${source##*/}"
+        [ -f "$REPO_ROOT/benchmarks/wasm/${name%.c}.wasm" ] || return 1
+    done
+}
+
 has_programs() {
     has_resolvable programs/fork-exec.wasm &&
     has_resolvable programs/fbtest.wasm &&
@@ -486,13 +360,7 @@ has_programs() {
     [ -f "$REPO_ROOT/local-binaries/test-fixtures/wasm32/host-tcp-service-client.wasm" ] &&
     [ -f "$REPO_ROOT/local-binaries/test-fixtures/wasm32/fork-memory-clone.wasm" ] &&
     has_browser_memory64_example_fixtures &&
-    [ -f "$REPO_ROOT/benchmarks/wasm/pipe-throughput.wasm" ] &&
-    [ -f "$REPO_ROOT/benchmarks/wasm/file-throughput.wasm" ] &&
-    [ -f "$REPO_ROOT/benchmarks/wasm/syscall-latency.wasm" ] &&
-    [ -f "$REPO_ROOT/benchmarks/wasm/fork-bench.wasm" ] &&
-    [ -f "$REPO_ROOT/benchmarks/wasm/clone-bench.wasm" ] &&
-    [ -f "$REPO_ROOT/benchmarks/wasm/spawn-bench.wasm" ] &&
-    [ -f "$REPO_ROOT/benchmarks/wasm/hello.wasm" ]
+    has_benchmark_programs
 }
 
 # Package-system entries: layout derived from package.toml's
@@ -2573,6 +2441,7 @@ cmd_local_build() {
     # xtask binary because the debug build `cargo run` produces takes 6-15 s
     # to plan, against about 1 s here; see docs/package-management.md.
     local selection=demanded bootstrap_selection=()
+    local jobs="${WASM_POSIX_LOCAL_BUILD_JOBS:-16}"
     local arg plain_args=() optional_args=()
     take_optional_package_flags "$@"
     optional_args=(${OPTIONAL_PACKAGE_ARGS[@]+"${OPTIONAL_PACKAGE_ARGS[@]}"})
@@ -2618,7 +2487,7 @@ cmd_local_build() {
             "$REPO_ROOT/target/$host/release/xtask" local-build plan \
             --set "$REPO_ROOT/packages/sets/local-supported.toml" --status \
             --source-cache-root "${KANDELO_SOURCE_CACHE_ROOT:-$HOME/.cache/kandelo/source-only}" \
-            --output-root "$REPO_ROOT/local-binaries/source-only-v1" --product "$selection" --jobs 16 \
+            --output-root "$REPO_ROOT/local-binaries/source-only-v1" --product "$selection" --jobs "$jobs" \
             "${plan_json[@]+"${plan_json[@]}"}" "${optional_args[@]+"${optional_args[@]}"}" >&2 || status=$?
         command cat -- "$plan_out"
         rm -f -- "$plan_out"
@@ -2658,7 +2527,7 @@ cmd_local_build() {
         ${LOCAL_BUILD_EVENTS_ENV[@]+"${LOCAL_BUILD_EVENTS_ENV[@]}"}
         bash -c 'helper="$1" result="$2"; shift 2; exec bash "$helper" "$@" >"$result"' \
         kandelo-local-build "$helper" "$result_file" \
-        packages --jobs "${WASM_POSIX_LOCAL_BUILD_JOBS:-16}" \
+        packages --jobs "$jobs" \
         ${bootstrap_selection[@]+"${bootstrap_selection[@]}"} \
         ${optional_args[@]+"${optional_args[@]}"}
     )

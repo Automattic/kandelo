@@ -1,0 +1,14 @@
+--- a/main/streams/xp_socket.c
++++ b/main/streams/xp_socket.c
+@@ -907,2 +907,2 @@
+-#ifdef __linux__
+-		/* O_NONBLOCK is not inherited on Linux */
++#if defined(__linux__) || defined(__wasm__)
++		/* accept() returns a blocking descriptor on Linux and Kandelo. */
+--- a/ext/openssl/xp_ssl.c
++++ b/ext/openssl/xp_ssl.c
+@@ -2319,2 +2319,2 @@
+-#ifdef __linux__
+-		/* O_NONBLOCK is not inherited on Linux */
++#if defined(__linux__) || defined(__wasm__)
++		/* accept() returns a blocking descriptor on Linux and Kandelo. */

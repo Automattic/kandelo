@@ -22,6 +22,8 @@ import { verifyOverlayGenerationSeal, writeOverlayGenerationSeal } from "./fixtu
 import { NoValidOverlayGenerationError } from "../src/vfs/overlay-generation-selection";
 import { decodeOverlayActivation, encodeOverlayActivation } from "./fixtures/native-overlay-activation";
 import { appendUnusedBlockTombstones } from "./fixtures/journal-block-tombstones";
+import { persistenceOverwriteProgramPath } from "./fixtures/persistence-overwrite-program";
+import { parseFilesystemMemoryReport } from "./fixtures/filesystem-memory";
 
 const directKernelPath = join(import.meta.dirname, "../../target/wasm32-unknown-unknown/release/kandelo_kernel.wasm");
 const directImageModulePath = join(import.meta.dirname, "../../target/wasm32-unknown-unknown/release/kandelo_image_module.wasm");
@@ -31,7 +33,7 @@ const imageModulePath = [publishedImageModulePath, directImageModulePath].find((
   if (!existsSync(path)) return false;
   return WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(path))).length === 0;
 }) ?? null;
-const guestProgramPath = tryResolveBinary("test-fixtures/wasm32/persistence-overwrite.wasm");
+const guestProgramPath = existsSync(persistenceOverwriteProgramPath) ? persistenceOverwriteProgramPath : null;
 const guestProgramName = "/bin/persistence-overwrite";
 const crashWriterPath = join(import.meta.dirname, "fixtures/persistent-rootfs-crash-writer.ts");
 const tsxLoaderPath = join(import.meta.dirname, "../node_modules/tsx/dist/loader.mjs");
@@ -267,9 +269,16 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
         writeFileSync(imagePath, await filesystem.saveImage());
         mark("image-ready");
         const first = createHost(scenario.budget);
+        let replayDenialBudget: number;
         try {
           await expect(first.init(kernel), "initial base-image boot").resolves.toBeUndefined();
           mark("first-boot");
+          const report = await first.readFileFromVfs("/proc/kandelo/fs_memory");
+          expect(report, "base-image namespace admission report").not.toBeNull();
+          const { namespace } = parseFilesystemMemoryReport(new TextDecoder().decode(report!)).owners;
+          // Allow the measured base-image boot, including its temporary reservation.
+          // Replaying the retained journal entries needs additional live metadata.
+          replayDenialBudget = Math.max(namespace.peak_live, Math.ceil(namespace.peak_temporary / 2));
           const { exit } = await first.spawnFromVfs(guestProgramName, ["persistence-overwrite", scenario.createMode]);
           expect(await exit, stderr.join("")).toBe(0);
           expect(new TextDecoder().decode((await first.readFileFromVfs("/state"))!)).toBe("abcdefgh");
@@ -277,9 +286,9 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
         mark("first-closed");
         const committed = readFileSync(journalPath);
         expect(committed.byteLength).toBeGreaterThan(72);
-        const denied = createHost(8192, true);
+        const denied = createHost(replayDenialBudget, true);
         try {
-          await expect(denied.init(kernel)).rejects.toThrow("errno 12");
+          await expect(denied.init(kernel)).rejects.toThrow("kernel refused resizable rootfs persistence (errno 12)");
         } finally { await denied.destroy(); }
         mark("denied-closed");
         expect(readFileSync(journalPath)).toEqual(committed);
@@ -310,13 +319,17 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
 
   it("reports image metadata exhaustion without an unrelated format-rebuild hint", async () => {
     const diagnostics: string[] = [];
-    const host = new NodeKernelHost({ rootfsImage: await makeImage("abcdefgh"), rootfsMetadataBytes: 4096,
+    const filesystem = KandeloImageFs.create(new Uint8Array(readFileSync(imageModulePath!)));
+    for (let index = 0; index < 32; index++) {
+      filesystem.writeFile(`/image-entry-${index}`, new Uint8Array(), 0o644);
+    }
+    const host = new NodeKernelHost({ rootfsImage: await filesystem.saveImage(), rootfsMetadataBytes: 4096,
       onHostDiagnostic: (diagnostic) => diagnostics.push(diagnostic.message) });
     try {
       const failure = await host.init(new Uint8Array(readFileSync(kernelPath!)).buffer as ArrayBuffer)
         .then(() => null, (error: unknown) => error);
       expect(failure).toBeInstanceOf(Error);
-      expect((failure as Error).message).toContain("errno 12");
+      expect((failure as Error).message).toContain("kernel refused the `/` VFS image (errno 12)");
       expect((failure as Error).message).toContain("metadata budget");
       expect((failure as Error).message).not.toContain("must be rebuilt");
       expect(diagnostics.some((message) => message.includes("fatal kernel instance failure"))).toBe(false);

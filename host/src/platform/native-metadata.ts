@@ -1,4 +1,4 @@
-import { lstatSync, type BigIntStats } from "node:fs";
+import { lstatSync, statSync, utimesSync, type BigIntStats } from "node:fs";
 import { join } from "node:path";
 import { ACCESS_MODES, FILE_MODES } from "../generated/abi";
 import type { StatResult } from "../types";
@@ -15,6 +15,8 @@ const WRITABLE_BITS =
 const MAX_SAFE_INTEGER = BigInt(Number.MAX_SAFE_INTEGER);
 const MIN_SAFE_INTEGER = BigInt(Number.MIN_SAFE_INTEGER);
 const NANOSECONDS_PER_MILLISECOND = 1_000_000n;
+const UTIME_NOW = 0x3fffffff;
+const UTIME_OMIT = 0x3ffffffe;
 
 function overflow(field: string): Error & { code: string } {
   const error = new Error(
@@ -210,16 +212,36 @@ export class NativeMetadataOverlay {
     metadata.ctimeMs = Date.now();
   }
 
-  utimens(
-    s: BigIntStats,
-    atimeMs: number,
-    mtimeMs: number,
-    nativeAfter: BigIntStats,
+  utimensat(
+    nativePath: string,
+    atimeSec: number,
+    atimeNsec: number,
+    mtimeSec: number,
+    mtimeNsec: number,
   ): void {
-    const metadata = this.metadataFor(s);
+    if (atimeNsec === UTIME_OMIT && mtimeNsec === UTIME_OMIT) return;
+
+    const before = statSync(nativePath, { bigint: true });
+    const current = this.toStatResult(before);
+    const nowMs = Date.now();
+    const timestampMs = (seconds: number, nanos: number, currentMs: number) => {
+      if (nanos === UTIME_OMIT) return currentMs;
+      if (nanos === UTIME_NOW) return nowMs;
+      return seconds * 1000 + Math.floor(nanos / 1_000_000);
+    };
+    const atimeMs = timestampMs(atimeSec, atimeNsec, current.atimeMs);
+    const mtimeMs = timestampMs(mtimeSec, mtimeNsec, current.mtimeMs);
+    // Node interprets negative numeric seconds as its current-time sentinel.
+    // The string form accepts explicit seconds with either sign.
+    const nativeTime = (milliseconds: number) =>
+      milliseconds < 0 ? String(milliseconds / 1000) : milliseconds / 1000;
+    utimesSync(nativePath, nativeTime(atimeMs), nativeTime(mtimeMs));
+
+    const nativeAfter = statSync(nativePath, { bigint: true });
     const nativeAtimeMs = checkedMilliseconds(nativeAfter.atimeNs, "st_atime");
     const nativeMtimeMs = checkedMilliseconds(nativeAfter.mtimeNs, "st_mtime");
     const nativeCtimeMs = checkedMilliseconds(nativeAfter.ctimeNs, "st_ctime");
+    const metadata = this.metadataFor(before);
     metadata.atimeMs = atimeMs;
     metadata.mtimeMs = mtimeMs;
     metadata.nativeAtimeMs = nativeAtimeMs;

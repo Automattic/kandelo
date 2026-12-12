@@ -1,3 +1,4 @@
+import type { ProcessMetadataEntry } from "./process-metadata-entry";
 import type { ProcessMemoryLayout } from "./process-memory";
 import { describeWasmArtifactPolicyFailures } from "./constants";
 import {
@@ -38,7 +39,7 @@ const EXEC_TARGET_EAGAIN_MAX_WAIT_MS = 30_000;
 /** What the kernel decides a retained target is (`kernel_exec_target_admit`). */
 export type ExecTargetAdmission =
   | { readonly kind: "program" }
-  | { readonly kind: "script"; readonly interpreter: string; readonly argument?: string }
+  | { readonly kind: "script"; readonly interpreter: string; readonly argument?: ProcessMetadataEntry }
   | { readonly kind: "refused"; readonly reason: string };
 
 export interface PreparedExecKernel {
@@ -291,8 +292,8 @@ export interface PreparedExecBackend {
 export interface PreparedExecLaunchRequest {
   readonly pid: number;
   diagnosticPath: string;
-  readonly argv: string[];
-  readonly envp: string[];
+  readonly argv: ProcessMetadataEntry[];
+  readonly envp: ProcessMetadataEntry[];
   readonly targetBytes: ArrayBuffer;
   readonly targetModule: WebAssembly.Module;
   readonly groupedExec?: GroupedExecReservation;
@@ -316,8 +317,8 @@ export interface PreparedExecLaunchOptions {
   readonly pid: number;
   readonly callerTid: number;
   readonly diagnosticPath: string;
-  readonly argv: string[];
-  readonly envp: string[];
+  readonly argv: ProcessMetadataEntry[];
+  readonly envp: ProcessMetadataEntry[];
   readonly expectedAbi: number;
   /** May wait for a persistent checkpoint the kernel requested first. */
   readonly prepareInitialTarget: () => number | Promise<number>;
@@ -357,7 +358,7 @@ export function decodeExecTargetAdmission(record: Uint8Array): ExecTargetAdmissi
     if (end + view.getUint32(6, true) === record.byteLength) {
       const interpreter = decoder.decode(record.subarray(10, end));
       return record[1] === 1
-        ? { kind: "script", interpreter, argument: decoder.decode(record.subarray(end)) }
+        ? { kind: "script", interpreter, argument: record.slice(end) }
         : { kind: "script", interpreter };
     }
   }

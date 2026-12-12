@@ -44,6 +44,7 @@ inputs = [
   "images/vfs/scripts/tracked-demo-config.ts",
   "packages/registry/wordpress/lamp-demo.json",
   "images/vfs/scripts/opcache-prewarm.ts",
+  "images/vfs/scripts/opcache-fpm.ts",
   "images/vfs/scripts/package-shell-vfs-build.ts",
   "images/vfs/scripts/shell-lazy-archives.ts",
   "images/vfs/scripts/program-originals.ts",
@@ -81,5 +82,5 @@ inputs = [
 ]
 repo_url    = "https://github.com/brandonpayton/kandelo.git"
 commit      = "UNPUBLISHED"
-revision = 33
+revision = 34
 publication_state = "pending"

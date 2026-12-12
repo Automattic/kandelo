@@ -47,11 +47,11 @@ for name in wp-template wp-init wp-config smtp-plugin admin-email-plugin admin-r
 done
 "${xtask[@]}" vfs-image build "${plan[@]}" --artifact "sqlite-data=$stage/empty" \
   --artifact "opcache=$stage/empty" -o "$stage/prewarm.kandelo-disk"
-node --import tsx "$guest_stage" state "$stage/prewarm.kandelo-disk" "$WASM_POSIX_DEP_PHP_DIR/php.wasm" \
+node --import tsx "$guest_stage" state "$stage/prewarm.kandelo-disk" "$WASM_POSIX_DEP_PHP_DIR/php.wasm" "$WASM_POSIX_DEP_PHP_DIR/php-fpm.wasm" \
   "$WASM_POSIX_DEP_KERNEL_DIR/kandelo-kernel.wasm" "$stage"
 
 disk="$stage/wordpress.kandelo-disk"
 "${xtask[@]}" vfs-image build "${plan[@]}" --artifact "sqlite-data=$stage/sqlite-data" \
   --artifact "opcache=$stage/opcache" --compress -o "$disk"
-node --import tsx scripts/check-image-layout.ts --require-demo-config --require-session wordpress "$disk"
+node --import tsx scripts/check-image-layout.ts --build-reader --require-demo-config --require-session wordpress "$disk"
 mv -f -- "$disk" "$output"

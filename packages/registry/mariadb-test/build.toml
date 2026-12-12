@@ -1,7 +1,6 @@
 script_path = "packages/registry/mariadb-test/build-mariadb-test.sh"
 inputs = [
   "images/vfs/manifests/products/mariadb-test.kandelo-manifest",
-  "images/vfs/manifests/products/mariadb-writable.kandelo-manifest",
   "images/vfs/manifests/products/mariadb-test",
   "images/vfs/manifests/products/dinit.kandelo-manifest",
   "images/vfs/manifests/products/dinit",
@@ -78,5 +77,5 @@ inputs = [
 ]
 repo_url    = "https://github.com/brandonpayton/kandelo.git"
 commit      = "UNPUBLISHED"
-revision    = 11
+revision    = 25
 publication_state = "pending"

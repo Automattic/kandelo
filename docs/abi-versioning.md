@@ -4030,3 +4030,14 @@ have destroyed healthy peers. Versions remain program56 / host3 / GL17 /
 fork21. The additive snapshot section changes the program contract digest,
 so the next coherent build must rebuild programs and images normally; an
 older frozen preview does not contain this fix merely because versions match.
+
+### Host adapter 56
+
+The host reports a transport-observed reset with
+`kernel_report_tcp_peer_reset(recv, send, token, receive_drained)`. The report
+closes the send direction immediately while the bridge drains bytes already
+delivered by the transport. An empty receive pipe returns end of file after
+the final report and any pending socket error. The reset remains associated
+with the token and leaves established connections in the accept queue. Host
+cancellation still retires pending synthetic connections through
+`kernel_reset_tcp_connection`.

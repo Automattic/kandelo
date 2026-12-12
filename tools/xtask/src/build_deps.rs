@@ -14890,6 +14890,82 @@ fn stamp_program_outputs(target: &DepsManifest, tmp: &Path, repo_root: &Path,
     Ok(())
 }
 
+const NATIVE_HELP_RUNNER_ENV: &str = "WASM_POSIX_NATIVE_HELP_RUNNER";
+
+fn prepare_native_help_runner(
+    target: &DepsManifest,
+    repo_root: &Path,
+    policy: ResolvePolicy,
+) -> Result<Option<PathBuf>, String> {
+    if !target.dir.join("build.toml").is_file() {
+        return Ok(None);
+    }
+    let build = BuildToml::load(&target.dir)?;
+    if !build.inputs.iter().any(|input| {
+        input.strip_prefix(crate::cargo_closure::CARGO_INPUT_PREFIX)
+            .is_some_and(|name| name.trim() == "host-native")
+    }) {
+        return Ok(None);
+    }
+
+    // Cargo serializes callers sharing this host-tool target directory.
+    // Keep it separate from the SDK driver, the fork instrumenter, and the
+    // private Cargo directories created for SourceOnlyV1 recipes.
+    let target_dir = repo_root.join("target/native-help-runner");
+    let compiler = Command::new("rustc")
+        .current_dir(repo_root)
+        .args(["-vV"])
+        .output()
+        .map_err(|error| format!("query native help runner target: {error}"))?;
+    let version = String::from_utf8_lossy(&compiler.stdout);
+    let host = version
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))
+        .filter(|host| compiler.status.success() && !host.is_empty())
+        .ok_or_else(|| "rustc did not report its host target for the native help runner".to_string())?;
+    let mut cargo = Command::new("cargo");
+    if policy == ResolvePolicy::SourceOnlyV1 {
+        scrub_source_only_recipe_environment(&mut cargo);
+    }
+    for name in [
+        "CC",
+        "CXX",
+        "AR",
+        "RANLIB",
+        "CFLAGS",
+        "CXXFLAGS",
+        "CPPFLAGS",
+        "LDFLAGS",
+        "RUSTFLAGS",
+        "CARGO_BUILD_RUSTFLAGS",
+        "CARGO_ENCODED_RUSTFLAGS",
+    ] {
+        cargo.env_remove(name);
+    }
+    let status = cargo
+        .current_dir(repo_root)
+        .env("CARGO_PROFILE_INSTRUMENTER_LTO", "false")
+        .args([
+            "build", "--locked", "--profile", "instrumenter", "--target", host, "-p", "host-native",
+        ])
+        .arg("--target-dir")
+        .arg(&target_dir)
+        .stdout(Stdio::from(std::io::stderr()))
+        .status()
+        .map_err(|error| format!("build native help runner: {error}"))?;
+    if !status.success() {
+        return Err(format!("build native help runner: cargo exited with {status}"));
+    }
+    let runner = target_dir
+        .join(host)
+        .join("instrumenter")
+        .join(format!("host-native{}", std::env::consts::EXE_SUFFIX));
+    if !runner.is_file() {
+        return Err(format!("native help runner was not produced at {}", runner.display()));
+    }
+    Ok(Some(runner))
+}
+
 fn build_into_cache(
     target: &DepsManifest,
     registry: &Registry,
@@ -14998,6 +15074,9 @@ fn build_into_cache(
         ));
     }
 
+    let native_help_runner = prepare_native_help_runner(target, repo_root, policy)
+        .map_err(|error| format!("{}: {error}", target.spec()))?;
+
     // WHY: OUT_DIR is the atomic publication transaction, not a build tree.
     // A separate resolver-owned root lets recipes configure, patch, and
     // compile without mutating either the reviewed checkout or staged output.
@@ -15094,6 +15173,10 @@ fn build_into_cache(
         let xtask = std::env::current_exe()
             .map_err(|error| format!("{}: locate recipe xtask: {error}", target.spec()))?;
         cmd.env("WASM_POSIX_XTASK_BIN", xtask);
+        cmd.env_remove(NATIVE_HELP_RUNNER_ENV);
+        if let Some(runner) = &native_help_runner {
+            cmd.env(NATIVE_HELP_RUNNER_ENV, runner);
+        }
         cmd.arg(&script);
         configure_primary_source_environment(&mut cmd, target, policy, primary_source.as_ref())?;
         configure_package_toolchain_environment(&mut cmd, repo_root, target.build.toolchain)?;
@@ -23213,12 +23296,14 @@ revision = {revision}
     }
 
     fn tempdir(label: &str) -> PathBuf {
-        let p = std::env::temp_dir()
-            .join("wpk-xtask-test")
-            .join(format!("{label}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&p);
-        fs::create_dir_all(&p).unwrap();
-        fs::canonicalize(p).unwrap()
+        let parent = std::env::temp_dir().join("wpk-xtask-test");
+        fs::create_dir_all(&parent).unwrap();
+        let directory = tempfile::Builder::new()
+            .prefix(&format!("{label}-"))
+            .tempdir_in(parent)
+            .unwrap()
+            .keep();
+        fs::canonicalize(directory).unwrap()
     }
 
     /// Recursively copy `src` into `dst`, skipping `target/`, `.git/`, and
@@ -35304,42 +35389,11 @@ libs = ["lib/libF3b.a"]
 
     #[test]
     fn kernel_key_changes_when_cargo_config_changes() {
-        // Regression test for the reported bug: the kernel's cache key did
-        // not fold `.cargo/config.toml`, so editing kernel codegen/link
-        // flags there (e.g. rustflags) left a stale kernel cached under an
-        // unchanged key. Copy the real repo into a temp dir, compute the
-        // kernel's cache key, mutate `.cargo/config.toml`, recompute, and
-        // assert the key moved. All build-input resolution (including
-        // `cargo:<crate>` expansion) is anchored at the process-wide
-        // `repo_root()`, not at the manifest's own directory, so the repo
-        // root override is installed to point at the temp copy for the
-        // duration of both computations.
-        let src = crate::repo_root();
-        let tmp = tempdir("kernel-cargo-config");
-        // Copy inputs, not unrelated mutable build products. In particular,
-        // private musl scratch trees may disappear during SDK publication.
-        let mut inputs = BTreeSet::new();
-        for input in GLOBAL_PACKAGE_TOOLCHAIN_INPUTS {
-            match input.strip_prefix(crate::cargo_closure::CARGO_INPUT_PREFIX) {
-                Some(name) => inputs.extend(crate::cargo_closure::cargo_closure_paths(&src, name).unwrap()),
-                None => { inputs.insert(input.to_string()); }
-            }
-        }
-        inputs.extend(crate::cargo_closure::cargo_closure_paths(&src, "kandelo").unwrap());
-        inputs.extend(fork_instrument_tool_input_paths(&src).unwrap());
-        inputs.extend(["Cargo.toml", "Cargo.lock", "crates", "tools/xtask", "packages/registry/kernel"]
-            .into_iter().map(str::to_string));
-        for relative in inputs {
-            let source = src.join(&relative);
-            let destination = tmp.join(&relative);
-            if source.is_dir() {
-                copy_dir_recursive(&source, &destination).expect("copy declared input directory");
-            } else {
-                fs::create_dir_all(destination.parent().unwrap()).unwrap();
-                fs::copy(source, destination).expect("copy declared input file");
-            }
-        }
-        let _repo_root = crate::install_repo_root_override(tmp.clone()).unwrap();
+        // Changes to Cargo codegen flags must invalidate the kernel's cache key.
+        // Cargo metadata loads the whole workspace, so copy its members as well
+        // as the kernel's transitive build inputs before changing the config.
+        let tmp = checkout_copy_for_key_measurement("kernel-cargo-config");
+        let repo_root = crate::install_repo_root_override(tmp.clone()).unwrap();
 
         let reg = Registry {
             roots: vec![tmp.join("packages/registry")],
@@ -35355,10 +35409,10 @@ libs = ["lib/libF3b.a"]
         .expect("key before");
 
         // Append a harmless comment to .cargo/config.toml (codegen input).
-        let cfg = tmp.join(".cargo/config.toml");
-        let mut contents = std::fs::read_to_string(&cfg).unwrap();
-        contents.push_str("\n# staleness-regression-probe\n");
-        std::fs::write(&cfg, contents).unwrap();
+        append_to(
+            &tmp.join(".cargo/config.toml"),
+            "\n# staleness-regression-probe\n",
+        );
 
         let after = compute_cache_key_sha_for_package(
             &kernel.dir,
@@ -35372,6 +35426,9 @@ libs = ["lib/libF3b.a"]
             before, after,
             ".cargo/config.toml must be a kernel cache input"
         );
+
+        drop(repo_root);
+        fs::remove_dir_all(tmp).unwrap();
     }
 
     /// A copy of this checkout's files for cache-key measurements that edit
@@ -36962,6 +37019,17 @@ printf 'CLEAN-ENV\n' > "$WASM_POSIX_DEP_OUT_DIR/lib/out.a"
                 .join(package)
                 .join(&script_name),
             package_dir.join(&script_name),
+        )
+        .unwrap();
+        fs::copy(
+            crate::repo_root().join("packages/registry/kernel/required-host-exports.sh"),
+            package_dir.join("required-host-exports.sh"),
+        )
+        .unwrap();
+        fs::create_dir_all(fixture.join("abi")).unwrap();
+        fs::copy(
+            crate::repo_root().join("abi/snapshot.json"),
+            fixture.join("abi/snapshot.json"),
         )
         .unwrap();
         fs::write(

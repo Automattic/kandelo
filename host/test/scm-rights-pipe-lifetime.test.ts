@@ -9,7 +9,7 @@ const programs = [
 
 describe("SCM_RIGHTS pipe and FIFO reference lifetime", () => {
   it.each(programs)(
-    "transfers exact pipe/FIFO ownership and rejects lossy socket rights (%s)",
+    "transfers exact pipe/FIFO ownership and retires unreachable socket cycles (%s)",
     async (_arch, program) => {
       const result = await runCentralizedProgram({
         programPath: program,
@@ -25,7 +25,7 @@ describe("SCM_RIGHTS pipe and FIFO reference lifetime", () => {
       expect(result.stdout).toContain(
         "PASS: SCM_RIGHTS owns pipe and FIFO references in flight and after receipt",
       );
-      expect(result.stdout).toContain("SCM_RIGHTS_SOCKET_REJECTION_PASS");
+      expect(result.stdout).toContain("SCM_RIGHTS_SOCKET_CYCLE_RETIREMENT_PASS");
     },
   );
 });

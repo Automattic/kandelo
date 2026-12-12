@@ -94,6 +94,9 @@ if [ ! -f "$OPENSSL_PREFIX/lib/libssl.a" ] \
 fi
 
 kandelo_package_stage_primary_source libcurl "$SRC_DIR" "$SCRIPT_DIR"
+for patch_file in "$SCRIPT_DIR"/patches/*.patch; do
+    patch --batch --fuzz=0 -p1 -d "$SRC_DIR" < "$patch_file"
+done
 
 cd "$SRC_DIR"
 
@@ -182,6 +185,8 @@ export ZERO_AR_DATE=1
 echo "==> Configuring curl for wasm32..."
 # curl 8.11.1 has no gettext/NLS configure option. Keep option checking fatal
 # so a misspelled or copied option cannot silently make the build host-dependent.
+# Keep threaded DNS enabled. The synchronous SIGALRM resolver rejects a
+# subsecond remaining budget before it calls getaddrinfo.
 PKG_CONFIG_PATH="$ZLIB_PREFIX/lib/pkgconfig:$OPENSSL_PREFIX/lib/pkgconfig" \
 CPPFLAGS="-I$ZLIB_PREFIX/include -I$OPENSSL_PREFIX/include" \
 LDFLAGS="-L$ZLIB_PREFIX/lib -L$OPENSSL_PREFIX/lib" \
@@ -215,7 +220,7 @@ wasm32posix-configure \
     --disable-smtp \
     --disable-gopher \
     --disable-mqtt \
-    --disable-threaded-resolver \
+    --enable-threaded-resolver \
     --disable-manual \
     --disable-docs \
     --disable-ntlm \

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -248,6 +248,11 @@ async function runLogin(
 }
 
 beforeAll(() => {
+  expect(existsSync(loginWasm), loginWasm).toBe(true);
+  const productMirror = join(repoRoot, "local-binaries/programs/wasm32/login.wasm");
+  const mirror = lstatSync(productMirror, { throwIfNoEntry: false });
+  if (mirror) expect(mirror.isSymbolicLink(), productMirror).toBe(true);
+
   writeFileSync(identitySource, identityProgram);
   writeFileSync(ttyFailureSource, ttyFailureProgram);
   execFileSync("wasm32posix-cc", [identitySource, "-o", identityWasm], {

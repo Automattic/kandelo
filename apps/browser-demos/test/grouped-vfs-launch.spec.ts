@@ -320,14 +320,18 @@ test('runs public browser DRM fork and direct-alias controls through normal VFS 
             const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
                 .map(path => fetch(base + path).then(response => response.arrayBuffer())));
             await host.initFromOwnedImage({kernelWasm: kernel, vfsImage: image});
-            for (const probe of ['dri-mapping-fork', 'dri-direct']) for (const arm of ['ordinary', 'grouped']) {
+            // Ordinary processes are refused at allocation. Direct aliases
+            // and forked mappings exercise the supported memory-group path.
+            for (const [probe, arm] of [
+                ['dri-mapping-fork', 'ordinary'], ['dri-mapping-fork', 'grouped'], ['dri-direct', 'grouped'],
+            ]) {
                 const path = `/bin/${probe}-${arm}`, beforeOut = stdout.length, beforeErr = stderr.length;
-                const child = await host.spawnFromVfs(path, [path], {stdin: new Uint8Array(), env: ['PATH=/bin']});
+                const argv = arm === 'ordinary' ? [path, '--require-dumb-refusal'] : [path];
+                const child = await host.spawnFromVfs(path, argv, {stdin: new Uint8Array(), env: ['PATH=/bin']});
                 const code = await child.exit;
                 const row = {probe, arm, code, stdout: stdout.slice(beforeOut), stderr: stderr.slice(beforeErr)};
                 rows.push(row);
-                const expected = probe === 'dri-direct' && arm === 'ordinary' ? 23 : 0;
-                if (code !== expected) throw Error(JSON.stringify({rows, diagnostics}));
+                if (code !== 0) throw Error(JSON.stringify({rows, diagnostics}));
                 if (arm === 'grouped' && await host.readFileFromVfs(`/proc/${child.pid}/stat`) !== null)
                     throw Error('Grouped DRM root retained after exit');
             }
@@ -336,13 +340,13 @@ test('runs public browser DRM fork and direct-alias controls through normal VFS 
     }, {root, out});
     writeFileSync(info.outputPath('result.json'), JSON.stringify({engine: info.project.name, inputs, result, pageErrors}, null, 2) + '\n');
     expect(result.rows.map(row => [row.probe, row.arm, row.code])).toEqual([
-        ['dri-mapping-fork', 'ordinary', 0], ['dri-mapping-fork', 'grouped', 0],
-        ['dri-direct', 'ordinary', 23], ['dri-direct', 'grouped', 0],
+        ['dri-mapping-fork', 'ordinary', 0], ['dri-mapping-fork', 'grouped', 0], ['dri-direct', 'grouped', 0],
     ]);
     for (const row of result.rows) {
-        expect(row.stderr).toBe(row.code === 23 ? 'DIRECT-ALIAS-UNAVAILABLE\n' : '');
-        if (row.probe === 'dri-mapping-fork') expect(row.stdout).toContain('OK fixed PRIME replacement preserves alias storage across fork');
-        else if (row.arm === 'grouped') expect(row.stdout).toContain('grouped-sdk-dri-direct PASS');
+        expect(row.stderr).toBe('');
+        if (row.arm === 'ordinary') expect(row.stdout).toContain('OK dumb buffer creation requires a memory group');
+        else if (row.probe === 'dri-mapping-fork') expect(row.stdout).toContain('OK fixed PRIME replacement preserves alias storage across fork');
+        else expect(row.stdout).toContain('grouped-sdk-dri-direct PASS');
     }
     expect(result.diagnostics).toEqual([]);
     expect(pageErrors).toEqual([]);

@@ -20,13 +20,14 @@
  * GNU hello 2.12.2 (`./configure && make`) is compared and timed when
  * KANDELO_GNU_HELLO_TARBALL names its release tarball (sha256 below).
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -215,20 +216,31 @@ function firstDifference(off: string, on: string): string {
 }
 
 /**
- * Native processes whose command line contains `marker`. The dev shell does
+ * Whether a native process has `marker` in its command line. The dev shell does
  * not put the system's ps on PATH, so fall back to its usual locations, as
  * the suite health reporter does.
  */
-function nativeProcesses(marker: string): string[] {
+async function hasNativeProcess(marker: string): Promise<boolean> {
   for (const ps of ["ps", "/bin/ps", "/usr/bin/ps"]) {
-    let out: string;
+    const child = spawn(ps, ["-axo", "command="], { stdio: ["ignore", "pipe", "inherit"] });
+    const completed = new Promise<number | null>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", resolve);
+    });
     try {
-      out = execFileSync(ps, ["-axo", "pid=,command="], { encoding: "utf8" });
+      const matching = (async () => {
+        let found = false;
+        const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+        for await (const line of lines) found ||= line.includes(marker);
+        return found;
+      })();
+      const [status, found] = await Promise.all([completed, matching]);
+      if (status !== 0) throw new Error(`${ps} failed listing native processes (exit ${status})`);
+      return found;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       throw error;
     }
-    return out.split("\n").filter((line) => line.includes(marker));
   }
   throw new Error("no ps program to list native processes with");
 }
@@ -246,10 +258,10 @@ function glueCacheEntries(cache: string): string[] {
   return readdirSync(cache).filter((name) => !name.startsWith("."));
 }
 
-async function eventually(check: () => boolean, ms = 10_000): Promise<boolean> {
+async function eventually(check: () => boolean | Promise<boolean>, ms = 10_000): Promise<boolean> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
-    if (check()) return true;
+    if (await check()) return true;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   return check();
@@ -550,9 +562,9 @@ while [ ! -e .gone-${marker} ]; do sleep 0.1; done
 kill $(cat .writer-${marker})
 wait $pid; echo "status=$?"
 `, { cwd: "/work/c" });
-      const running = await eventually(() => nativeProcesses(marker).length > 0, 120_000);
+      const running = await eventually(() => hasNativeProcess(marker), 120_000);
       writeFileSync(flag, "");
-      const gone = await eventually(() => nativeProcesses(marker).length === 0, 120_000);
+      const gone = await eventually(async () => !await hasNativeProcess(marker), 120_000);
       writeFileSync(join(delegatedWork, "c", `.gone-${marker}`), "");
       const result = await pending;
       return { running, gone, result };
@@ -587,9 +599,9 @@ wait $pid; echo "status=$?"
         env: ["PATH=/usr/bin:/bin", "HOME=/work", "TMPDIR=/tmp"], cwd: "/work/c", uid: 1000, gid: 1000, stdin: new Uint8Array(),
       });
       void exit.catch(() => {});
-      expect(await eventually(() => nativeProcesses(orphan).length > 0, 120_000)).toBe(true);
+      expect(await eventually(() => hasNativeProcess(orphan), 120_000)).toBe(true);
       await machine.host.destroy();
-      expect(await eventually(() => nativeProcesses(orphan).length === 0)).toBe(true);
+      expect(await eventually(async () => !await hasNativeProcess(orphan))).toBe(true);
     }, 600_000);
   });
 
@@ -634,7 +646,7 @@ wait $pid; echo "status=$?"
       const pending = machine.run(`cc -O2 -D${marker} hello.c -o hello.wasm && ./hello.wasm`, { cwd: "/work/c" })
         .finally(() => { done = true; });
       while (!done) {
-        seen ||= nativeProcesses(marker).length > 0;
+        seen ||= await hasNativeProcess(marker);
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
       const result = await pending;

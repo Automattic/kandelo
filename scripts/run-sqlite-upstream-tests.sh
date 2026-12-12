@@ -7,12 +7,12 @@ set -euo pipefail
 #   scripts/run-sqlite-upstream-tests.sh [--quick | --all] [--report] [test...]
 #
 # Options:
-#   --quick     Run the quick test set (~600 tests)
-#   --all       Run all tests (~1,159 tests)
+#   --quick     Run individual upstream test scripts (default)
+#   --all       Alias for --quick
 #   --report    Write markdown report to docs/sqlite-upstream-results.md
 #   test...     Run specific test files (e.g., select1.test func.test)
 #
-# Default: runs the quick test set.
+# Use run-sqlite-official-tests.sh for upstream test permutations.
 #
 # Prerequisites:
 #   - bash packages/registry/tcl/build-tcl.sh
@@ -20,14 +20,16 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-SQLITE_FULL="$REPO_ROOT/packages/registry/sqlite/sqlite-full-src"
-TCL_INSTALL="$REPO_ROOT/packages/registry/tcl/tcl-install"
-TESTFIXTURE="$REPO_ROOT/packages/registry/sqlite/bin/testfixture.wasm"
+SQLITE_FULL="${SQLITE_TEST_SOURCE_DIR:-$REPO_ROOT/packages/registry/sqlite/sqlite-full-src}"
+TCL_LIBRARY_DIR="${SQLITE_TEST_TCL_DIR:-$REPO_ROOT/packages/registry/tcl/tcl-install/lib/tcl8.6}"
+TESTFIXTURE="${SQLITE_TEST_TESTFIXTURE_WASM:-$REPO_ROOT/packages/registry/sqlite/bin/testfixture.wasm}"
 
 # Per-test timeout in seconds
 TEST_TIMEOUT="${SQLITE_TEST_TIMEOUT:-180}"
-# Process timeout in milliseconds (passed to run-example.ts)
-PROCESS_TIMEOUT_MS=$((TEST_TIMEOUT * 1000))
+if [[ ! "$TEST_TIMEOUT" =~ ^[1-9][0-9]*$ ]]; then
+    echo "ERROR: SQLITE_TEST_TIMEOUT must be a positive number of seconds" >&2
+    exit 2
+fi
 
 # ─── Colors ───────────────────────────────────────────────────────────────────
 if [ -t 1 ] && command -v tput &>/dev/null && [ "$(tput colors 2>/dev/null || echo 0)" -ge 8 ]; then
@@ -50,30 +52,24 @@ if [ ! -d "$SQLITE_FULL/test" ]; then
     exit 1
 fi
 
-if [ ! -d "$TCL_INSTALL/lib/tcl8.6" ]; then
-    echo "ERROR: TCL library not found at $TCL_INSTALL" >&2
+if [ ! -f "$TCL_LIBRARY_DIR/init.tcl" ]; then
+    echo "ERROR: Tcl library not found at $TCL_LIBRARY_DIR" >&2
     exit 1
 fi
 
 # ─── Known failures (XFAIL) ──────────────────────────────────────────────────
 # Tests that are expected to fail on wasm32-posix-kernel.
 XFAIL=(
-    # WAL tests — SQLITE_OMIT_WAL
-    wal.test wal2.test wal3.test wal4.test wal5.test
-    wal64k.test walback.test walbak.test walcksum.test walcrash.test
-    walcrash2.test walcrash3.test walcrash4.test walfault.test walfault2.test
-    walhook.test walmode.test walnoshm.test waloverwrite.test
-    walpersist.test walprotocol.test walro.test walro2.test
-    walsetlk.test walshared.test walslow.test walthread.test
-    nockpt.test
+    # WAL tests
+    wal.test wal3.test wal5.test
+    walback.test walcrash.test
+    walcrash2.test walcrash3.test walcrash4.test
+    walro.test walro2.test
+    walsetlk.test walslow.test walthread.test
 
-    # Thread/mutex tests — SQLITE_THREADSAFE=0
+    # Thread and mutex tests
     thread001.test thread002.test thread003.test thread004.test thread005.test
     threadtest1.test threadtest2.test
-    mutex1.test mutex2.test
-
-    # Syscall override tests — test_syscall.c excluded
-    syscall.test
 
     # Tests requiring dynamic loading
     loadext.test loadext2.test
@@ -87,73 +83,45 @@ XFAIL=(
     shell6.test shell7.test shell8.test shell9.test
 
     # Tests that use system-specific features
-    oserror.test
     symlink.test
-    multiplex.test multiplex2.test
+    multiplex2.test
 
     # Tests depending on mmap (may fail on wasm32)
     mmap1.test mmap2.test mmap3.test mmap4.test mmapfault.test
     bigmmap.test
 
     # Tests that exec testfixture/sqlite3 as subprocesses
-    crash.test crash2.test crash3.test crash4.test crash5.test crash6.test
+    crash.test crash2.test crash4.test crash5.test crash6.test
     crash7.test crash8.test crashM.test
     async.test async2.test async3.test async4.test async5.test
-    backup_malloc.test
-    corruptK.test
-    journal3.test
-    pager1.test pager2.test pager4.test
-    progress.test
+    pager1.test
     superlock.test
 
     # Tests using TCL threads or notifications requiring threads
     notify1.test notify2.test notify3.test
 
-    # Wasm stack overflow — deeply recursive queries or large JSON
-    select7.test
-    json101.test
-
     # Large dataset / memory-intensive tests — wasm memory limits
-    select2.test
-    func.test func6.test
+    func6.test
     bigsort.test
-    boundary1.test boundary2.test boundary3.test
-
-    # Index integrity with large datasets — file I/O edge cases in wasm
-    index2.test index4.test
 
     # Tests that use "exec" to spawn testfixture or other commands
-    misc1.test misc2.test misc3.test misc4.test misc5.test misc6.test misc7.test misc8.test
-    speed1.test speed1p.test speed2.test speed3.test speed4.test speed4p.test
+    speed4.test speed4p.test
     mallocAll.test
     memleak.test
-    sqllimits1.test
     backcompat.test
 
     # Tests that check file permissions or OS-specific behavior
-    lock.test lock2.test lock3.test lock4.test lock5.test lock6.test lock7.test
-    tempdb.test tempdb2.test
-    tkt-02a8e81d44.test
-    nolock.test
-    delete_db.test
+    lock6.test
 
     # Fault injection tests — may be slow or crash in wasm
-    fuzz.test fuzz2.test fuzz3.test fuzz4.test
+    fuzz.test fuzz3.test
     fuzzcheck.test
-    corruptC.test corruptD.test corruptE.test corruptF.test corruptG.test
-    corruptH.test corruptI.test corruptJ.test corruptL.test
-    corrupt2.test corrupt3.test corrupt4.test corrupt5.test
-    corrupt6.test corrupt7.test corrupt8.test corrupt9.test
-    ioerr.test ioerr2.test ioerr3.test ioerr4.test ioerr5.test ioerr6.test
-    autovacuum_ioerr2.test
-    pagerfault2.test dbpagefault.test
-    notnullfault.test
+    corrupt3.test
+    ioerr5.test ioerr6.test
+    pagerfault2.test
 
     # Fault injection + malloc failure tests — very slow in wasm
-    malloc.test malloc2.test malloc3.test malloc4.test malloc5.test
-    mallocA.test mallocB.test mallocC.test mallocD.test mallocE.test
-    mallocF.test mallocG.test mallocH.test mallocI.test mallocJ.test
-    mallocK.test
+    malloc2.test malloc5.test
 
     # Tests requiring external tools (sqlite3_analyzer, etc.)
     analyzer1.test
@@ -162,31 +130,21 @@ XFAIL=(
     atomic.test atomic2.test
     avfs.test
     chunksize.test
-    cksumvfs.test
     pageropt.test
     pcache.test
-
-    # Extension tests — loadable extension vtables not compiled in
-    amatch1.test closure01.test
-    percentile.test
 
     # Tests that require file_control or specific VFS operations
     8_3_names.test
     dbdata.test
-    dbstatus2.test
 
     # Tests that timeout — slow in wasm or hang during finalization
-    analyze4.test analyzeC.test analyzeD.test
-    auth3.test
     autoanalyze1.test
     busy2.test
 
     # FTS tests — some require specific FTS features or are slow
     fts3.test fts4.test fts5aa.test
-    fts3expr4.test fts3misc.test fts3rnd.test fts3tok1.test
-    fts4aa.test fts4growth.test fts4growth2.test fts4incr.test
-    fts4merge.test fts4merge2.test fts4merge3.test fts4merge5.test
-    fts4opt.test
+    fts3expr4.test
+    fts4merge3.test
 
     # Tests producing empty output — likely crash on load
     alias.test
@@ -196,9 +154,6 @@ XFAIL=(
 
     # Tests that use cursorhint (compile-time option)
     cursorhint.test cursorhint2.test
-
-    # Tests with exec/subprocess deps or CSE issues
-    createtab.test cse.test
 )
 
 # Convert XFAIL to a lookup string for fast matching
@@ -236,88 +191,68 @@ discover_tests() {
         return
     fi
 
-    case "$MODE" in
-        quick)
-            # Quick test set: core functionality tests
-            ls "$SQLITE_FULL/test/"*.test | sed 's|.*/||' | sort
-            ;;
-        all)
-            ls "$SQLITE_FULL/test/"*.test | sed 's|.*/||' | sort
-            ;;
-    esac
+    local source test_file
+    for source in "$SQLITE_FULL/test/"*.test; do
+        [ -f "$source" ] || continue
+        test_file="${source##*/}"
+        case "$test_file" in
+            all.test|extraquick.test|permutations.test|quick.test|quickcheck.test|veryquick.test) continue ;;
+        esac
+        printf '%s\n' "$test_file"
+    done | LC_ALL=C sort
 }
 
 # ─── Run one test ─────────────────────────────────────────────────────────────
 run_test() {
     local test_file="$1"
-    local output
-
-    output=$(timeout "$TEST_TIMEOUT" bash -c '
-        TCL_LIBRARY="'"$TCL_INSTALL"'/lib/tcl8.6" \
-        KERNEL_CWD="'"$SQLITE_FULL"'" \
-        TIMEOUT='"$PROCESS_TIMEOUT_MS"' \
-        node --experimental-wasm-exnref --import tsx/esm \
-            '"$REPO_ROOT"'/examples/run-example.ts \
-            '"$TESTFIXTURE"' test/'"$test_file"' 2>&1
-    ' 2>&1) || true
-    local exit_code=$?
-
-    # Detection strategy:
-    # 1. "0 errors out of" — explicit pass from finalize_testing
-    # 2. Count "... Ok" lines and check for "Expected:" / "! " error markers
-    # 3. Timeout detection
-    # 4. Crash/runtime error detection
-
-    if echo "$output" | grep -q "0 errors out of"; then
-        echo "PASS"
-    elif echo "$output" | grep -qiE 'Skipping tests|cannot run because|not available'; then
-        # Test self-skipped — no test cases ran
-        local err_count
-        err_count=$(echo "$output" | grep -cE '! |Expected:|wrong # args|Error in ' || true)
-        if [ "$err_count" -eq 0 ]; then
-            echo "SKIP"
-        else
-            echo "FAIL"
-        fi
-    elif [ "$exit_code" -eq 124 ]; then
-        # timeout(1) returns 124 when it kills the process
-        local ok_count
-        ok_count=$(echo "$output" | grep -c '\.\.\. Ok' || true)
-        local err_count
-        err_count=$(echo "$output" | grep -cE '! |Expected:|wrong # args|Error in ' || true)
-        if [ "$ok_count" -gt 0 ] && [ "$err_count" -eq 0 ]; then
-            # All tests passed but finalization timed out — count as PASS
-            echo "PASS"
-        else
-            echo "TIME"
-        fi
-    elif echo "$output" | grep -q "Process timed out"; then
-        local ok_count
-        ok_count=$(echo "$output" | grep -c '\.\.\. Ok' || true)
-        local err_count
-        err_count=$(echo "$output" | grep -cE '! |Expected:|wrong # args|Error in ' || true)
-        if [ "$ok_count" -gt 0 ] && [ "$err_count" -eq 0 ]; then
-            echo "PASS"
-        else
-            echo "TIME"
-        fi
-    elif echo "$output" | grep -qE '[0-9]+ errors out of [0-9]+ tests'; then
-        echo "FAIL"
-    elif echo "$output" | grep -qE 'Unimplemented import:|Kernel worker failed:'; then
-        echo "FAIL"
-    else
-        local ok_count
-        ok_count=$(echo "$output" | grep -c '\.\.\. Ok' || true)
-        local err_count
-        err_count=$(echo "$output" | grep -cE '! |Expected:|wrong # args|Error in ' || true)
-        if [ "$ok_count" -gt 0 ] && [ "$err_count" -eq 0 ]; then
-            echo "PASS"
-        elif [ "$ok_count" -eq 0 ]; then
-            echo "FAIL"
-        else
-            echo "FAIL"
-        fi
+    local output result exit_code=0 timeout_seconds="$TEST_TIMEOUT"
+    case "$test_file" in
+        # Soak runs for an hour before finishing its current test.
+        soak.test) timeout_seconds=$((3600 + TEST_TIMEOUT)) ;;
+        # The full-size sort spills 2.2 GB and took 21 minutes on a busy host.
+        sort3.test) timeout_seconds=$((1800 + TEST_TIMEOUT)) ;;
+    esac
+    if [ ! -f "$SQLITE_FULL/test/$test_file" ]; then
+        echo "Missing SQLite test script: $test_file" >&2
+        echo "ERROR"
+        return
     fi
+
+    output=$(timeout "$timeout_seconds" node --experimental-wasm-exnref --import tsx/esm \
+        "$REPO_ROOT/scripts/run-sqlite-testfixture.ts" \
+        "$SQLITE_FULL" "$TCL_LIBRARY_DIR" "$TESTFIXTURE" "$test_file" 2>&1) || exit_code=$?
+
+    if [ "$exit_code" -eq 124 ] || grep -q 'Process timed out' <<< "$output"; then
+        result=TIME
+    elif [ "$exit_code" -eq 125 ] || [ "$exit_code" -eq 126 ] || [ "$exit_code" -eq 127 ] || \
+         grep -q 'ERR_MODULE_NOT_FOUND' <<< "$output"; then
+        result=ERROR
+    elif [ "$exit_code" -ne 0 ] || grep -qE '^[1-9][0-9]* errors out of|Unimplemented import:|Kernel worker failed:' <<< "$output"; then
+        result=FAIL
+    elif grep -q '^0 errors out of' <<< "$output"; then
+        # SQLite's finalizer itself counts one check even if a feature was unavailable.
+        if grep -qE '^0 errors out of [01] tests([[:space:]]|$)' <<< "$output" && \
+           ! grep -q '\.\.\. Ok' <<< "$output"; then
+            result=SKIP
+        else
+            result=PASS
+        fi
+    elif grep -qE 'Expected:|wrong # args' <<< "$output"; then
+        result=FAIL
+    elif grep -q '\.\.\. Ok' <<< "$output"; then
+        result=PASS
+    elif [ -z "$output" ] || grep -qiE 'Skipping tests|cannot run because|not available' <<< "$output"; then
+        result=SKIP
+    else
+        result=FAIL
+    fi
+    case "$result" in
+        ERROR|FAIL|TIME)
+            printf '%s (exit %s, limit %ss)\n' "$test_file" "$exit_code" "$timeout_seconds" >&2
+            tail -n 40 <<< "$output" >&2
+            ;;
+    esac
+    printf '%s\n' "$result"
 }
 
 # ─── Main ─────────────────────────────────────────────────────────────────────
@@ -327,6 +262,10 @@ while IFS= read -r t; do
 done < <(discover_tests)
 
 TOTAL=${#TESTS[@]}
+if [ "$TOTAL" -eq 0 ]; then
+    echo "ERROR: No SQLite test scripts discovered under $SQLITE_FULL/test" >&2
+    exit 1
+fi
 echo "${BOLD}SQLite Upstream Test Suite${RESET}"
 echo "Mode: $MODE | Tests: $TOTAL | Timeout: ${TEST_TIMEOUT}s"
 echo ""
@@ -341,6 +280,8 @@ RESULTS=()
 FAIL_LIST=()
 XPASS_LIST=()
 UNEXPECTED_FAILS=()
+case_diagnostics=$(mktemp "${KANDELO_AGENT_SCRATCH_DIR:-${TMPDIR:-/tmp}}/sqlite-case.XXXXXX")
+trap 'rm -f -- "$case_diagnostics"' EXIT
 
 for i in "${!TESTS[@]}"; do
     test_file="${TESTS[$i]}"
@@ -354,8 +295,7 @@ for i in "${!TESTS[@]}"; do
 
     printf "[%4d/%4d] %-40s " "$n" "$TOTAL" "$test_file"
 
-    result_line=$(run_test "$test_file" 2>/dev/null)
-    result="$(echo "$result_line" | head -1)"
+    result=$(run_test "$test_file" 2>"$case_diagnostics")
 
     case "$result" in
         PASS)
@@ -399,18 +339,15 @@ for i in "${!TESTS[@]}"; do
             fi
             ;;
         *)
-            if $is_xfail; then
-                XFAIL_COUNT=$((XFAIL_COUNT + 1))
-                printf "${YELLOW}XFAIL${RESET}\n"
-                RESULTS+=("XFAIL $test_file")
-            else
-                FAIL=$((FAIL + 1))
-                UNEXPECTED_FAILS+=("$test_file")
-                printf "${RED}FAIL${RESET}\n"
-                RESULTS+=("FAIL  $test_file")
-            fi
+            FAIL=$((FAIL + 1))
+            UNEXPECTED_FAILS+=("$test_file")
+            printf "${RED}ERROR${RESET}\n"
+            RESULTS+=("ERROR $test_file")
             ;;
     esac
+    if [ -s "$case_diagnostics" ] && { ! $is_xfail || [ "$result" = ERROR ]; }; then
+        cat "$case_diagnostics" >&2
+    fi
 done
 
 # ─── Summary ──────────────────────────────────────────────────────────────────
@@ -476,7 +413,7 @@ REOF
 fi
 
 # ─── Exit code ────────────────────────────────────────────────────────────────
-if [ "$FAIL" -gt 0 ]; then
+if [ "$FAIL" -gt 0 ] || [ "$TIME" -gt 0 ] || [ "$XPASS" -gt 0 ]; then
     exit 1
 fi
 exit 0

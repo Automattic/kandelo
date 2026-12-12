@@ -173,7 +173,7 @@ LIBXML_LIBS_VALUE="-L$LIBXML2_PREFIX/lib -lxml2 -L$LIBICONV_PREFIX/lib -liconv -
 ICONV_CFLAGS_VALUE="-I$LIBICONV_PREFIX/include"
 ICONV_LIBS_VALUE="-L$LIBICONV_PREFIX/lib -liconv -lcharset"
 LIBZIP_CFLAGS_VALUE="-I$LIBZIP_PREFIX/include"
-LIBZIP_LIBS_VALUE="-L$LIBZIP_PREFIX/lib -lzip -L$ZLIB_PREFIX/lib -lz"
+LIBZIP_LIBS_VALUE="-L$LIBZIP_PREFIX/lib -lzip -L$ZLIB_PREFIX/lib -lz -L$OPENSSL_PREFIX/lib -lcrypto"
 CURL_CFLAGS_VALUE="-I$LIBCURL_PREFIX/include -DCURL_STATICLIB"
 CURL_LIBS_VALUE="-L$LIBCURL_PREFIX/lib -lcurl"
 PNG_CFLAGS_VALUE="-I$LIBPNG_PREFIX/include/libpng16"
@@ -216,6 +216,9 @@ cd "$SRC_DIR"
 
 # Apply patches for Wasm compatibility
 echo "==> Patching PHP for Wasm..."
+for patch_file in "$SCRIPT_DIR"/patches/*.patch; do
+    patch --batch --fuzz=0 -p1 < "$patch_file"
+done
 
 # The upstream no-phar test fixture is a self-extracting PHP stub embedded at
 # fixed byte offsets. It masks CRC values with the literal 0xffffffff; on
@@ -847,49 +850,6 @@ p.write_text(s.replace(old, new + "# wasm-zend-max-execution-timers patch applie
 PY
 fi
 
-# PHP 8.5's packet-socket branches use sockaddr_ll whenever AF_PACKET is
-# defined, but only include Linux's UAPI header. Musl owns the same declaration
-# in <netpacket/packet.h>; include that available header without claiming Linux
-# target identity. Unsupported socket families still fail through socket().
-if ! grep -q "kandelo-sockets-netpacket" ext/sockets/sockets.c; then
-    python3 - <<'PY_PACKET'
-from pathlib import Path
-p = Path("ext/sockets/sockets.c")
-s = p.read_text()
-old = "#  include <linux/if_packet.h>\n# endif\n"
-new = """#  include <linux/if_packet.h>
-# elif defined(__has_include)
-#  if __has_include(<netpacket/packet.h>)
-#   include <netpacket/packet.h> /* kandelo-sockets-netpacket */
-#  endif
-# endif
-"""
-if s.count(old) != 1:
-    raise SystemExit("Sockets packet header patch: include anchor not found")
-p.write_text(s.replace(old, new, 1))
-PY_PACKET
-fi
-
-# ext/sockets gates its Linux classic-BPF socket option implementation only on
-# SO_ATTACH_REUSEPORT_CBPF. Kandelo's musl headers expose that socket option
-# number but do not provide <linux/filter.h>'s `struct sock_filter`/
-# `struct sock_fprog` definitions. Build the rest of the sockets extension and
-# omit only the BPF option arm when the platform lacks those Linux filter
-# declarations.
-if [ -f ext/sockets/sockets.c ] \
-   && ! grep -q "wasm-sockets-cbpf-guard patch applied" ext/sockets/sockets.c; then
-    python3 - <<'PY'
-from pathlib import Path
-p = Path("ext/sockets/sockets.c")
-s = p.read_text()
-s = s.replace(
-    "#ifdef SO_ATTACH_REUSEPORT_CBPF\n",
-    "#if defined(SO_ATTACH_REUSEPORT_CBPF) && defined(HAVE_LINUX_FILTER_H) /* wasm-sockets-cbpf-guard patch applied */\n",
-)
-p.write_text(s)
-PY
-fi
-
 if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
     # Capture the exact patched PHPT source before configure and make add
     # generated files, symlinks, and other build-only state.
@@ -1024,7 +984,7 @@ if [ ! -f Makefile ]; then
     LDFLAGS="$DEP_LDFLAGS -ldl -Wl,--export-all \
 -u setgid -u setuid -u initgroups -u writev -u asctime \
 -u rand -u srand -u remove \
--u inet_pton -u inet_ntop -u sched_yield -u alarm -u basename \
+-u inet_pton -u inet_ntop -u sched_yield -u alarm -u basename -u fnmatch \
 -u OCSP_basic_verify -u OCSP_cert_status_str -u OCSP_crl_reason_str \
 -u OCSP_response_status_str -u SSL_alert_desc_string_long \
 -u aligned_alloc -u div -u modf -u round -u tanhf \
@@ -1353,9 +1313,9 @@ wasm32posix-cc -shared -fPIC -o "$BIN_DIR/zend_test.so" \
 echo "==> zend_test.so: $(wc -c < "$BIN_DIR/zend_test.so") bytes"
 
 # Build ext/zip as a normal shared PHP extension. libzip is linked statically
-# into the side module; its zlib and libc/PHP imports resolve from php.wasm,
-# whose --export-all link is forced to retain the few libc functions used only
-# by libzip.
+# into the side module. Its OpenSSL, zlib, libc, and PHP imports resolve
+# from php.wasm so ZIP and the other extensions share one copy of each
+# library. The base link retains the libc functions used only by libzip.
 echo "==> Building zip.so (extension)..."
 make -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)" \
     EXTRA_CFLAGS="$EXTRA_INC_LIBXML -I$LIBZIP_PREFIX/include" \

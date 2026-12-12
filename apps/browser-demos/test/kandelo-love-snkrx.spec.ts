@@ -14,6 +14,8 @@
 // Playwright clicks unreliable there), then counts frames drawn and fixed
 // updates run while the arena is the current state, for 20 s, and quits.
 // Times are the guest's.
+// A fixed guest seed and simulation-time input timing keep the shop offer
+// and the opening arena workload comparable across browser runs.
 //
 // Floors. Before the patches (round 13c, Apple M-series, one-minute load
 // 2-7 from other worktrees' jobs): first frame 21 s on Chromium and WebKit,
@@ -63,7 +65,10 @@ const HARNESS = String.raw`
 local __clock, __run = love.timer.getTime, love.run
 local __stretch = tonumber(os.getenv("KSNKRX_STRETCH") or "1")
 function love.run()
+  local random_init = Random.init
+  function Random:init(seed) return random_init(self, seed or 0x534e4b52) end
   local step = __run()
+  Random.init = random_init
   local function stretched(f)
     return function(...)
       local a = __clock()
@@ -75,23 +80,28 @@ function love.run()
   local timed_update = stretched(update)
   update = function(...)
     if arena_t and main and main.current and main.current.is and main.current:is(Arena) then arena_updates = arena_updates + 1 end
-    return timed_update(...)
+    timed_update(...)
+    local cur = main and main.current
+    if first and not s1 and time >= 6 and cur and cur.arena_run_button then
+      s1 = time
+      cur.arena_run_button.action(cur.arena_run_button)
+    elseif s1 and not s2 and cur and cur.cards and cur.units and time - s1 >= 4 then
+      s2 = time
+      local unit = cur.cards[1].unit
+      print("KSNKRX scene 0x534e4b52 " .. unit); io.stdout:flush()
+      cur:buy(unit, 1)
+    elseif s2 and not s3 and cur and cur.units and time - s2 >= 2 then
+      s3 = true
+      locked_state = {locked = cur.locked, cards = {}}
+      main:add(Arena'arena')
+      main:go_to('arena', cur.level, cur.loop, cur.units, cur.passives, cur.shop_level, cur.shop_xp, cur.locked)
+    end
   end
   draw = stretched(draw)
   return function()
     local r = step()
     local now, cur = __clock(), main and main.current
     if not first then first = now; print("KSNKRX first-frame " .. os.time()); io.stdout:flush() end
-    if not s1 and now - first > 6 and cur and cur.arena_run_button then
-      s1 = now; cur.arena_run_button.action(cur.arena_run_button)
-    elseif s1 and not s2 and cur and cur.cards and cur.units and now - s1 > 4 then
-      s2 = now; cur:buy(cur.cards[1].unit, 1)
-    elseif s2 and not s3 and cur and cur.units and now - s2 > 2 then
-      s3 = now
-      locked_state = {locked = cur.locked, cards = {}}
-      main:add(Arena'arena')
-      main:go_to('arena', cur.level, cur.loop, cur.units, cur.passives, cur.shop_level, cur.shop_xp, cur.locked)
-    end
     local in_arena = cur and Arena and cur.is and cur:is(Arena)
     if s3 and in_arena and not arena_t then arena_t, arena_frames, arena_updates = now, 0, 0 end
     if arena_t then
@@ -110,12 +120,7 @@ async function terminalRows(page: Page) {
   return (await page.locator(".xterm-rows > div").allTextContents()).join("\n");
 }
 
-// The arena run's results, for the separate simulation-rate check below. The
-// two tests run serially in one worker; the second is skipped if the first fails.
-test.describe.configure({ mode: "serial" });
-let arenaRun: { ups: number; text: string } | undefined;
-
-test("SNKRX starts within its ceiling and keeps the arena above its frame floor", async ({ page }) => {
+test("SNKRX starts within its ceiling and keeps both arena rates above their floors", async ({ page }) => {
   test.setTimeout(420_000);
   const stretch = Number(process.env.KANDELO_SNKRX_PERTURB ?? 1);
   const script = `rm -rf /tmp/snkrx && cp -R /usr/share/love/examples/snkrx /tmp/snkrx
@@ -140,6 +145,7 @@ echo KSNKRX-$((40+2))-DONE
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
   await expect.poll(() => terminalRows(page), { timeout: 240_000, intervals: [2_000] }).toContain("KSNKRX-42-DONE");
   const text = await terminalRows(page);
+  console.log(text.match(/KSNKRX scene 0x534e4b52 \S+/)?.[0]);
   const start = Number(text.match(/KSNKRX start (\d+)/)?.[1]);
   const first = Number(text.match(/KSNKRX first-frame (\d+)/)?.[1]);
   const arena = text.match(/KSNKRX arena (\d+) frames (\d+) updates in ([\d.]+) s/);
@@ -155,12 +161,7 @@ echo KSNKRX-$((40+2))-DONE
   // The arena must last long enough to measure: a game over in the first
   // seconds would make the rate meaningless.
   expect(seconds, text).toBeGreaterThanOrEqual(10);
-  expect(firstFrameS, text).toBeLessThanOrEqual(FIRST_FRAME_CEILING_S);
-  arenaRun = { ups, text };
-  expect(fps, text).toBeGreaterThanOrEqual(ARENA_FLOOR_FPS);
-});
-
-test("SNKRX's arena keeps its simulation rate", async () => {
-  expect(arenaRun, "the arena run did not complete").toBeDefined();
-  expect(arenaRun!.ups, arenaRun!.text).toBeGreaterThanOrEqual(ARENA_FLOOR_UPS);
+  expect.soft(firstFrameS, `SNKRX time to first frame\n${text}`).toBeLessThanOrEqual(FIRST_FRAME_CEILING_S);
+  expect.soft(fps, `SNKRX arena frames per second\n${text}`).toBeGreaterThanOrEqual(ARENA_FLOOR_FPS);
+  expect.soft(ups, `SNKRX arena updates per second\n${text}`).toBeGreaterThanOrEqual(ARENA_FLOOR_UPS);
 });

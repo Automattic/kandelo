@@ -182,18 +182,20 @@ describe.skipIf(!PHP_AVAILABLE)("PHP session + SQLite on kandelo", () => {
         expect(exitCode).toBe(0);
     }, 60_000);
 
-    it("PDO SQLite works", async () => {
-        const { stdout, exitCode } = await runCentralizedProgram({
+    it("PDO SQLite synchronizes file-backed transactions by default", async () => {
+        const { stdout, stderr, exitCode } = await runCentralizedProgram({
             programPath: phpBinaryPath,
             argv: ["php", "-r", `
-            $pdo = new PDO("sqlite::memory:");
+            $pdo = new PDO("sqlite:/tmp/pdo-sync-test.sqlite");
             $pdo->exec("CREATE TABLE t(v TEXT)");
             $pdo->exec("INSERT INTO t VALUES('pdo-ok')");
-            echo $pdo->query("SELECT v FROM t")->fetchColumn();
+            echo $pdo->query("PRAGMA synchronous")->fetchColumn(), PHP_EOL;
+            echo $pdo->query("SELECT v FROM t")->fetchColumn(), PHP_EOL;
         `],
         });
-        expect(stdout).toContain("pdo-ok");
-        expect(exitCode).toBe(0);
+        expect(exitCode, stderr).toBe(0);
+        // SQLite reports the default FULL synchronization level as 2.
+        expect(stdout.trim()).toBe("2\npdo-ok");
     }, 60_000);
 });
 

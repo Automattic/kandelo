@@ -1,3 +1,4 @@
+import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
 import { verifyStagedRootfsImageAsync, type StagedRootfsImageStorage, type StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
 import { ConnectedNamesFile } from "./networking/connected-names-file";
 import { assertInitialExecutionBackend } from './execution-backend';
@@ -263,7 +264,7 @@ interface ProcessInfo extends ProcessGenerationOwnership {
    */
   programModule: WebAssembly.Module;
   worker: ReturnType<BrowserWorkerAdapter["createWorker"]>;
-  argv: string[];
+  argv: ProcessMetadataEntry[];
   channelOffset: number;
   ptrWidth: 4 | 8;
   /** Kernel-owned sticky secure-execution state for this exact image. */
@@ -459,8 +460,8 @@ function basename(path: string): string {
   return idx >= 0 ? path.slice(idx + 1) : path;
 }
 
-function processWorkerTerminationSettleMs(argv: readonly string[] | undefined): number {
-  const name = basename(argv?.[0] ?? "");
+function processWorkerTerminationSettleMs(argv: readonly ProcessMetadataEntry[] | undefined): number {
+  const name = basename(processMetadataText(argv?.[0] ?? ""));
   // Chrome can still have SpiderMonkey Node's process Worker teardown in
   // flight after worker.terminate() resolves. Launching another Node-mode
   // process too quickly can make the second process trap in its wasm runtime.
@@ -471,8 +472,8 @@ function processWorkerTerminationSettleMs(argv: readonly string[] | undefined): 
     : 0;
 }
 
-function readServiceLogForProcess(argv: readonly string[] | undefined): string | null {
-  const name = basename(argv?.[0] ?? "");
+function readServiceLogForProcess(argv: readonly ProcessMetadataEntry[] | undefined): string | null {
+  const name = basename(processMetadataText(argv?.[0] ?? ""));
   const logPath = name === "nginx" ? "/var/log/nginx.log" : null;
   if (!logPath) return null;
   const bytes = readFileFromFs(logPath);
@@ -486,7 +487,7 @@ function formatProcessFailureContext(pid: number): string {
   const serviceLog = readServiceLogForProcess(info?.argv);
   const syscalls = kernelWorker.dumpLastSyscalls(pid) || "<none>";
   return [
-    `argv=${JSON.stringify(info?.argv ?? [])}`,
+    `argv=${JSON.stringify(info?.argv.map(processMetadataText) ?? [])}`,
     serviceLog,
     `last syscalls:\n${syscalls}`,
   ].filter((line): line is string => line !== null).join("\n");
@@ -843,7 +844,7 @@ function reportWorkerProtocolError(message: string): void {
 interface ProcessMemoryAllocationContext {
   operation: "spawn" | "exec" | "posix_spawn";
   path?: string;
-  argv?: readonly string[];
+  argv?: readonly ProcessMetadataEntry[];
 }
 
 function processMemoryAllocationDiagnostics(
@@ -1617,7 +1618,7 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
     const startProgram = async (
       programBytes: ArrayBuffer,
       programModule: WebAssembly.Module,
-      argv: string[],
+      argv: ProcessMetadataEntry[],
       committedSecureExec?: boolean,
     ): Promise<number> => {
       const path = msg.programPath ?? msg.argv[0];
@@ -1674,7 +1675,7 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
       // bytes is a handle onto those bytes, never a kernel copy.
       if (committedSecureExec === undefined) {
         const attached = await retryKernelEntryResult(() => kernelWorker.attachProgram(
-          pid, { bytes: new Uint8Array(programBytes), name: argv[0] || "program" },
+          pid, { bytes: new Uint8Array(programBytes), name: processMetadataText(argv[0] ?? "") || "program" },
         ));
         if (attached < 0) throw new Error(`spawn: the kernel refused pid ${pid}'s executable (errno ${-attached})`);
       }
@@ -1711,6 +1712,7 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
       createdForkHostImports = forkHostImports;
       const initData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
+        realtimeClock: kernelWorker.getWorkerRealtimeClock(),
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, memory, ptrWidth, programModule),
         pid,
         programBytes,
@@ -2240,6 +2242,7 @@ async function handleVfork(
     childForkHostImports = forkHostImports;
     const childInitData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
+      realtimeClock: kernelWorker.getWorkerRealtimeClock(),
       pid: childPid,
       programBytes: parentInfo.programBytes,
       programTemplateId: kernelWorker.wasmModules.programTemplateId(parentInfo.programBytes),
@@ -2642,6 +2645,7 @@ async function handleOrdinaryFork(
     childForkHostImports = forkHostImports;
     const childInitData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
+      realtimeClock: kernelWorker.getWorkerRealtimeClock(),
       pid: childPid,
       programBytes: parentInfo.programBytes,
       programTemplateId: kernelWorker.wasmModules.programTemplateId(parentInfo.programBytes),
@@ -3044,6 +3048,7 @@ async function handleExec(
 
       const execInitData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
+        realtimeClock: kernelWorker.getWorkerRealtimeClock(),
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, newMemory, ptrWidth, programModule),
         pid,
         programBytes: bytes,
@@ -3081,7 +3086,7 @@ async function handleExec(
           return workerAdapter.createWorker(initialPostFailureData);
         }
         if (
-          envp.includes("KANDELO_TEST_EXEC_WORKER_CONSTRUCTION_FAILURE=once")
+          envp.some(value => processMetadataText(value) === "KANDELO_TEST_EXEC_WORKER_CONSTRUCTION_FAILURE=once")
           && !injectedExecWorkerConstructionFailure
         ) {
           injectedExecWorkerConstructionFailure = true;
@@ -3327,7 +3332,7 @@ async function handlePosixSpawn(
   parentPid: number,
   childPid: number,
   program: ResolvedSpawnProgram,
-  envp: string[],
+  envp: ProcessMetadataEntry[],
 ): Promise<number> {
   const secureExec = kernelWorker.takeCommittedExecSecureExec(childPid);
   await waitForProcessTeardowns();
@@ -3353,7 +3358,7 @@ async function handlePosixSpawn(
       maxPages,
       {
         operation: "posix_spawn",
-        path: argv[0],
+        path: argv[0] === undefined ? undefined : processMetadataText(argv[0]),
         argv,
       },
     );
@@ -3421,6 +3426,7 @@ async function handlePosixSpawn(
     forkHostImports = processForkHostImports;
     const initData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
+      realtimeClock: kernelWorker.getWorkerRealtimeClock(),
       pid: childPid,
       programBytes,
       programTemplateId: kernelWorker.wasmModules.programTemplateId(programBytes),
@@ -3640,6 +3646,7 @@ async function handleClone(
   });
   const threadInitData: CentralizedThreadInitMessage = {
     type: "centralized_thread_init",
+    realtimeClock: kernelWorker.getWorkerRealtimeClock(),
     pid,
     tid,
     programBytes: processInfo.programBytes,

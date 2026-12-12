@@ -150,6 +150,7 @@ test("static Wasm evidence follows the selected suite and host", () => {
     "benchmarks/wasm/pipe-throughput.wasm",
     "benchmarks/wasm/file-throughput.wasm",
     "benchmarks/wasm/syscall-latency.wasm",
+    "benchmarks/wasm/blocking-wait.wasm",
   ]);
   assert.deepEqual(usedPaths("node", "stdin-throughput"), [
     "benchmarks/wasm/stdin-throughput.wasm",
@@ -168,6 +169,7 @@ test("static Wasm evidence follows the selected suite and host", () => {
     "benchmarks/wasm/pipe-throughput.wasm",
     "benchmarks/wasm/file-throughput.wasm",
     "benchmarks/wasm/syscall-latency.wasm",
+    "benchmarks/wasm/blocking-wait.wasm",
     "benchmarks/wasm/stdin-throughput.wasm",
     "benchmarks/wasm/hello.wasm",
     "benchmarks/wasm/fork-bench.wasm",

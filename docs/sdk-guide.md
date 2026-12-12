@@ -787,6 +787,10 @@ program's dynamic symbol index, which leaves `__kandelo_` names out. The engine'
 own call stack is a separate limit: running it out is an uncatchable host
 trap, not this `SIGSEGV`.
 
+For alternate signal stacks, `SIGSTKSZ` and `sysconf(_SC_SIGSTKSZ)` recommend
+16 KiB on both Wasm widths to accommodate libc formatting and its callers.
+The kernel accepts stacks of at least `MINSIGSTKSZ` (2 KiB).
+
 The SDK link step (`crates/stack-check`, called from `kandelo-cc`) inserts the
 check into programs that cannot fork. Fork-capable programs, and programs
 linked with raw clang against the Kandelo libc, get it when they are prepared
@@ -1619,9 +1623,10 @@ The archive's sysroot holds only the SDK's declared content: the files in
 the musl output receipt (checked against their recorded digests), the
 other files `scripts/build-musl.sh` installs, the
 [platform graphics libraries](#sysroot-platform-libraries), and libc++
-from the declared `libcxx` dependency.
-The `kandelo-sdk` image's package build stages its sysroot through the
-same script and passes the `libcxx` output separately. Its image builder,
+from the declared `libcxx` dependency. Both SDK packages stage the core
+sysroot in a private directory. They install the declared `libdrm`
+dependency and build `libgbm` there. The `kandelo-sdk` image passes the
+`libcxx` output separately. Its image builder,
 `images/vfs/scripts/build-kandelo-sdk-vfs-image.sh`, has no default
 sysroot: it requires both inputs and refuses a sysroot that still holds
 the build machine's musl output receipt, other `.kandelo-*` stamps, or

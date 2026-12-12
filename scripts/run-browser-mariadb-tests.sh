@@ -10,6 +10,8 @@ set -euo pipefail
 # Usage:
 #   scripts/run-browser-mariadb-tests.sh              # run curated tests
 #   scripts/run-browser-mariadb-tests.sh test1 test2   # run specific tests
+#   scripts/run-browser-mariadb-tests.sh --all        # run all direct cases in the full image
+#   scripts/run-browser-mariadb-tests.sh --stock      # run the full upstream main suite
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 RUNNER="$REPO_ROOT/scripts/browser-mariadb-test-runner.ts"
@@ -35,7 +37,12 @@ is_expected_fail() {
 check_prereqs() {
     local missing=0
 
-    if ! "$REPO_ROOT/scripts/resolve-binary.sh" programs/mariadb-test.kandelo-disk >/dev/null; then
+    if [ -n "${MARIADB_TEST_IMAGE:-}" ]; then
+        if [ ! -f "$MARIADB_TEST_IMAGE" ] || [ ! -s "$MARIADB_TEST_IMAGE" ]; then
+            echo "ERROR: MARIADB_TEST_IMAGE is missing or empty: $MARIADB_TEST_IMAGE" >&2
+            missing=1
+        fi
+    elif ! "$REPO_ROOT/scripts/resolve-binary.sh" programs/mariadb-test.kandelo-disk >/dev/null; then
         echo "ERROR: MariaDB test VFS image not found. Run: ./run.sh build mariadb-test" >&2
         missing=1
     fi
@@ -61,36 +68,84 @@ check_prereqs() {
 
 # ── Main ──
 
+ALL_MODE=false
+STOCK_MODE=false
+LIST_MODE=false
 TEST_ARGS=()
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --all) ALL_MODE=true; shift ;;
+        --stock) STOCK_MODE=true; shift ;;
+        --list)  LIST_MODE=true; shift ;;
         --help|-h)
             echo "Usage: $0 [OPTIONS] [test1 test2 ...]"
             echo ""
-            echo "Without test names, runs the curated set declared in the curated section of mariadb-test.kandelo-manifest."
+            echo "  --all     Run all cases in the full direct image or supplied MARIADB_TEST_IMAGE"
+            echo "  --stock   Run upstream mysql-test-run and its server supervisor in Chromium"
+            echo "  --list    With --stock, print upstream test combinations"
+            echo "With --stock, case names select upstream tests and an empty selection runs the full main suite."
+            echo "The default direct selection is the curated suite."
             echo ""
             echo "Environment:"
-            echo "  TEST_TIMEOUT    Per-test timeout in ms (default: 60000)"
+            echo "  MARIADB_TEST_IMAGE    Use an existing MariaDB test image"
+            echo "  TEST_TIMEOUT    Direct per-test timeout in ms (default: 60000)"
             exit 0
             ;;
         *)  TEST_ARGS+=("$1"); shift ;;
     esac
 done
 
-check_prereqs
+if $ALL_MODE && { $STOCK_MODE || [ ${#TEST_ARGS[@]} -gt 0 ]; }; then
+    echo "Use --all, --stock, or select named direct test cases." >&2
+    exit 2
+fi
 
-if [ ${#TEST_ARGS[@]} -eq 0 ]; then
-    curated_tests="$(
+if $LIST_MODE && ! $STOCK_MODE; then
+    echo "Use --list with --stock." >&2
+    exit 2
+fi
+
+scratch="$(mktemp -d "${KANDELO_AGENT_SCRATCH_DIR:-${TMPDIR:-/tmp}}/mariadb-browser.XXXXXX")"
+trap 'rm -rf -- "$scratch"' EXIT
+if { $ALL_MODE || $STOCK_MODE; } && [ -z "${MARIADB_TEST_IMAGE:-}" ]; then
+    export MARIADB_TEST_IMAGE="$scratch/mariadb-full.kandelo-disk"
+    MARIADB_TEST_VFS_OUT="$MARIADB_TEST_IMAGE" bash "$REPO_ROOT/images/vfs/scripts/build-mariadb-test-vfs-image.sh" --all
+fi
+check_prereqs
+if $STOCK_MODE; then
+    if $LIST_MODE; then TEST_ARGS=(--list "${TEST_ARGS[@]+"${TEST_ARGS[@]}"}"); fi
+    node --import tsx/esm "$RUNNER" --stock "$scratch" "${TEST_ARGS[@]+"${TEST_ARGS[@]}"}"
+    exit
+fi
+
+test_names=
+if $ALL_MODE; then
+    test_names="$(
+        cd "$REPO_ROOT"
+        node --experimental-wasm-exnref --import tsx/esm --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { mariaDbTestNamesInImage } from "./packages/registry/mariadb/test/image-cases.ts";
+            console.log(mariaDbTestNamesInImage(readFileSync(process.env.MARIADB_TEST_IMAGE)).join("\n"));
+        '
+    )"
+elif [ ${#TEST_ARGS[@]} -eq 0 ]; then
+    test_names="$(
         cd "$REPO_ROOT"
         node --import tsx --input-type=module -e '
             import { curatedMariaDbTestNames } from "./images/vfs/scripts/mariadb-test-source-copy.ts";
             console.log(curatedMariaDbTestNames().join("\n"));
         '
     )"
+fi
+if $ALL_MODE || [ ${#TEST_ARGS[@]} -eq 0 ]; then
+    if [ -z "$test_names" ]; then
+        echo "The MariaDB selection contains no test cases." >&2
+        exit 1
+    fi
     while IFS= read -r name; do
         TEST_ARGS+=("$name")
-    done <<< "$curated_tests"
+    done <<< "$test_names"
 fi
 
 echo "===== MariaDB mysql-test (browser) ====="
@@ -98,9 +153,8 @@ echo "Tests: ${#TEST_ARGS[@]}"
 echo ""
 
 # Run the Playwright runner, capture JSON output
-RESULTS_FILE=$(mktemp)
-STDERR_FILE=$(mktemp)
-trap 'rm -f "$RESULTS_FILE" "$STDERR_FILE"' EXIT
+RESULTS_FILE="$scratch/results.jsonl"
+STDERR_FILE="$scratch/stderr.log"
 
 TIMEOUT="${TEST_TIMEOUT:-60000}"
 

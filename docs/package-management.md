@@ -158,7 +158,9 @@ browser loads through virtual modules, and every lazy body each active
 product's published image references must be a regular file of the
 declared size in `local-binaries/source-only-v1`. Either failure ends the
 run, naming the path and what needs it. Narrower selections and custom
-output roots skip both checks.
+output roots skip both checks. Vite and browser conformance preflight resolve
+the wasm32 rootfs through the package resolver. Without a configured
+SourceOnly projection, older checkout rootfs paths are a fallback.
 
 The default output ends with a concise node, cache, build, and product
 summary. Pass `--json` to print the canonical machine-readable result instead:
@@ -525,8 +527,10 @@ What each producer step does to keep its bytes a function of its inputs:
   boot an export stamped the same way as the final image; the opcache
   prewarm does.
 - **Prewarmed PHP opcache** (`images/vfs/scripts/opcache-prewarm.ts`). The
-  build boots Kandelo, compiles every `.php` with PHP's file cache, and ships
-  the `.bin` files under `/var/cache/opcache`. Upstream opcache writes its
+  build boots Kandelo and compiles the PHP source through the same PHP-FPM
+  executable that runs the image. The file-cache identity includes functions
+  registered by the SAPI. The image ships the resulting `.bin` files under
+  `/var/cache/opcache`. Upstream opcache writes its
   shared-memory bookkeeping into each file; with
   `opcache.validate_timestamps=1` that includes the compile's wall-clock
   second (`dynamic_members.revalidate`), which the file-cache loader never
@@ -1823,6 +1827,12 @@ stale-cache repair must not remove or replace a generation while a build or
 consumer is using it. See [Atomic cache install](#atomic-cache-install) for
 the supported creation race and this maintenance boundary.
 
+In Vite, content-addressed import URLs keep their verified snapshots for the
+server lifetime. Runtime lazy asset requests can reuse those snapshots and
+otherwise hold verified bytes only until the HTTP response finishes or
+closes. The in-flight response budget is independent of the import snapshot
+budget.
+
 ## Build-script contract
 
 The build script runs with these environment variables set. A script
@@ -1853,6 +1863,18 @@ recipes. Output and runtime-file metadata queries reuse that source-built driver
 than compiling another xtask inside every recipe's private Cargo roots.
 Standalone callers still prepare xtask through Cargo and use its reported
 artifact path.
+
+Recipes that declare `cargo:host-native` in their build inputs receive
+`WASM_POSIX_NATIVE_HELP_RUNNER`. The resolver builds that native executable
+in a checkout-local Cargo target directory before starting the recipe, so
+manual-page packages share the tool while keeping their guest captures and
+output files in their own work directories.
+
+`WASM_POSIX_LOCAL_BUILD_JOBS` controls how many graph nodes the scheduler can
+run at once. Set `WASM_POSIX_BUILD_JOBS` inside the dev shell to limit
+parallel work within recipes that accept it, for example by running
+`scripts/dev-shell.sh env WASM_POSIX_BUILD_JOBS=2 <command>`. The FFmpeg
+package, native reference build, and FATE build use eight jobs by default.
 
 For a checkout-local rootfs build, set `KANDELO_SOURCE_CACHE_ROOT` to a
 directory below `.scratch`. The rootfs wrapper accepts the resolver's

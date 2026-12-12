@@ -5,6 +5,7 @@
  * transient PHP scripts inside a VFS image containing php-src test assets.
  */
 import { BrowserKernel } from "@host/browser-kernel-host";
+import { resolveBrowserCorsProxyConfig } from "../../lib/browser-cors-proxy";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { restoreVerifiedImageForBuild } from "../../lib/kernel-owned-boot";
 import kernelWasmUrl from "@kernel-wasm?url";
@@ -135,6 +136,15 @@ async function ensureKernel(uid?: number, gid?: number): Promise<BrowserKernel> 
     const nextKernel = new BrowserKernel({
       kernelOwnedFs: true,
       maxWorkers: 4,
+      corsProxy: import.meta.env.VITE_PHP_TEST_APP_CORS_PROXY === "1"
+        ? resolveBrowserCorsProxyConfig({
+            configuredUrl: import.meta.env.VITE_CORS_PROXY_URL,
+            development: import.meta.env.DEV,
+            baseUrl: import.meta.env.BASE_URL,
+            pageUrl: window.location.href,
+          })
+        : undefined,
+      remoteNetwork: import.meta.env.VITE_PHP_TEST_NETWORK_SESSION === "1" ? { role: "host" } : undefined,
       onStdout: (data) => {
         if (!activeOutput) return;
         const text = bytesToBinaryString(data);

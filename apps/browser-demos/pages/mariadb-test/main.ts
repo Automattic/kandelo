@@ -17,6 +17,9 @@
  */
 import { BrowserKernel } from "@host/browser-kernel-host";
 import kernelWasmUrl from "@kernel-wasm?url";
+import {
+  MARIADB_TEST_IMAGE_URL, MARIADB_TEST_ROOT, MARIADB_TEST_SOCKET, mariaDbTestEnvironment,
+} from "../../../../packages/registry/mariadb/test/environment";
 import productCatalog from "../../../../images/vfs/products/generated/catalog.json";
 import { MARIADB_GID, MARIADB_UID } from "../../lib/init/mariadb-image-layout";
 import {
@@ -47,7 +50,10 @@ const MARIADB_TEST_VFS_IMPORTERS = {
   }),
 } as Record<string, () => Promise<string>>;
 
-async function normalMariadbTestVfsUrl(): Promise<string> {
+async function mariadbTestVfsUrl(): Promise<string> {
+  if (new URLSearchParams(location.search).has("prepared-image")) {
+    return MARIADB_TEST_IMAGE_URL;
+  }
   for (const importer of Object.values(MARIADB_TEST_VFS_IMPORTERS)) {
     return importer();
   }
@@ -102,24 +108,18 @@ async function runMysqlTestCommand(
     "--host=127.0.0.1", "--port=3306",
     "--user=root", "--database=test",
     `--test-file=${testFile}`,
-    "--basedir=/var/lib/kandelo-tests/mariadb",
+    `--basedir=${MARIADB_TEST_ROOT}`,
     "--tmpdir=/tmp",
     "--silent",
     "--protocol=tcp",
-  ];
-
-  const env = [
-    "HOME=/tmp", "PATH=/usr/bin", "TMPDIR=/tmp",
-    "MYSQL_TEST_DIR=/var/lib/kandelo-tests/mariadb",
-    "MYSQLTEST_VARDIR=/var/lib/mysql",
-    "MYSQL_TMP_DIR=/tmp",
+    `--socket=${MARIADB_TEST_SOCKET}`,
   ];
 
   try {
     const exitCode = await Promise.race([
       kernel.spawnFromVfs("/usr/bin/mysqltest", argv, {
-        env,
-        cwd: "/var/lib/kandelo-tests/mariadb",
+        env: mariaDbTestEnvironment(MYSQL_PORT),
+        cwd: MARIADB_TEST_ROOT,
         // The upstream client copies table files that the server later opens.
         uid: MARIADB_UID,
         gid: MARIADB_GID,
@@ -146,20 +146,38 @@ async function runMysqlTestCommand(
 async function init() {
   statusEl.textContent = "Loading resources...";
 
+  const fetchKernel = async () => {
+    const response = await fetch(kernelWasmUrl, { cache: "no-store", credentials: "omit" });
+    if (!response.ok) throw new Error(`kernel fetch failed: ${response.status}`);
+    return response.arrayBuffer();
+  };
+  const fetchImage = async () => {
+    const url = await mariadbTestVfsUrl();
+    const response = await fetch(url);
+    if (!response.ok) {
+      throw new Error(`Failed to load VFS image from ${url} (${response.status}). Run: ./run.sh build mariadb-test`);
+    }
+    return response;
+  };
+
+  const parameters = new URLSearchParams(location.search);
+  if (parameters.has("prepared-image") && parameters.has("stock")) {
+    const { runMariadbStock } = await import("./stock");
+    window.__runMariadbStock = async (names, listOnly) => {
+      statusEl.textContent = listOnly ? "Listing stock MariaDB cases" : "Running stock MariaDB suite";
+      const [kernelBytes, response] = await Promise.all([fetchKernel(), fetchImage()]);
+      const code = await runMariadbStock(kernelBytes, response, names, listOnly);
+      statusEl.textContent = `Stock MariaDB suite exited with code ${code}`;
+      return code;
+    };
+    window.__mariadbTestReady = true;
+    statusEl.textContent = "Ready for stock MariaDB test commands";
+    return;
+  }
+
   const [kernelBytes, vfsImageBuf] = await Promise.all([
-    fetch(kernelWasmUrl, { cache: "no-store", credentials: "omit" }).then((r) => {
-      if (!r.ok) throw new Error(`kernel fetch failed: ${r.status}`);
-      return r.arrayBuffer();
-    }),
-    normalMariadbTestVfsUrl().then((url) => fetch(url).then((r) => {
-      if (!r.ok) {
-        throw new Error(
-          `Failed to load VFS image from ${url} (${r.status}). ` +
-          `Run: bash packages/registry/mariadb-test/build-mariadb-test.sh`,
-        );
-      }
-      return r.arrayBuffer();
-    })),
+    fetchKernel(),
+    fetchImage().then(response => response.arrayBuffer()),
   ]);
 
   const vfsImage = new Uint8Array(vfsImageBuf);

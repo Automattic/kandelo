@@ -30,12 +30,15 @@ use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::hint::spin_loop;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 
 use wasm_posix_shared::mode::{S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::WasmStat;
 use wasm_posix_shared::WasmStatfs;
+
+mod file;
+use file::FileBytes;
 
 // Open-file creation flags we honor here (mirrors syscalls.rs values).
 const O_ACCMODE: u32 = 0o3;
@@ -275,7 +278,7 @@ impl DirEntries {
 
 enum InodeKind {
     Dir(DirEntries),
-    Regular(Vec<u8>),
+    Regular(FileBytes),
     /// Symbolic link holding its target path bytes.
     Symlink(Vec<u8>),
     /// A metadata-only special file (AF_UNIX socket or FIFO). The `S_IF*` type
@@ -325,11 +328,11 @@ struct Inode {
     frozen: bool,
     st_dev: u64,
     ino: u64,
-    atime_sec: u64,
+    atime_sec: i64,
     atime_nsec: u32,
-    mtime_sec: u64,
+    mtime_sec: i64,
     mtime_nsec: u32,
-    ctime_sec: u64,
+    ctime_sec: i64,
     ctime_nsec: u32,
 }
 
@@ -409,7 +412,7 @@ impl Inode {
         };
         let size = match &self.kind {
             InodeKind::Dir(entries) => entries.len() as u64,
-            InodeKind::Regular(data) => data.len() as u64,
+            InodeKind::Regular(data) => data.len(),
             InodeKind::HostBacked { size, .. } => *size,
             InodeKind::Symlink(target) => target.len() as u64,
             InodeKind::Special(_) => 0,
@@ -558,7 +561,7 @@ impl TmpfsState {
                 crate::wakeup::push_exchange_pending();
             }
             if let Some(Some(Inode { kind: InodeKind::Regular(data), st_dev, group_storage, .. })) = self.inodes.get(idx as usize) {
-                let (st_dev, freed) = (*st_dev, group_storage.as_ref().filter(|g| g.committed).map_or(data.len(), |g| g.length) as u64);
+                let (st_dev, freed) = (*st_dev, group_storage.as_ref().filter(|g| g.committed).map_or(data.len(), |g| g.length as u64));
                 self.credit(st_dev, freed);
             }
             if let Some(Some(inode)) = self.inodes.get(idx as usize) {
@@ -798,16 +801,16 @@ pub fn is_enabled() -> bool {
 /// metadata mutations. The tmpfs core is host-free, so the kernel reads the host
 /// clock once per mutating syscall and publishes it here; the store reads it
 /// when stamping atime/mtime/ctime. Defaults to the epoch until first set.
-static TMPFS_NOW_SEC: AtomicU64 = AtomicU64::new(0);
+static TMPFS_NOW_SEC: AtomicI64 = AtomicI64::new(0);
 static TMPFS_NOW_NSEC: AtomicU32 = AtomicU32::new(0);
 
 /// Publish the current wall-clock time for subsequent metadata stamps.
-pub fn set_now(sec: u64, nsec: u32) {
+pub fn set_now(sec: i64, nsec: u32) {
     TMPFS_NOW_SEC.store(sec, Ordering::Relaxed);
     TMPFS_NOW_NSEC.store(nsec, Ordering::Relaxed);
 }
 
-fn now() -> (u64, u32) {
+fn now() -> (i64, u32) {
     (
         TMPFS_NOW_SEC.load(Ordering::Relaxed),
         TMPFS_NOW_NSEC.load(Ordering::Relaxed),
@@ -961,7 +964,7 @@ fn open_mutation(path: &[u8], flags: u32, mode: u32, uid: u32, gid: u32) -> Resu
                 if flags & O_TRUNC != 0 && flags & O_ACCMODE != O_RDONLY && inode.group_storage.is_some() { return Err(Errno::EOPNOTSUPP); }
                 if flags & O_TRUNC != 0 && !inode.is_dir() && flags & O_ACCMODE != O_RDONLY {
                     let freed = match state.get(existing).map(|node| (&node.kind, node.st_dev)) {
-                        Some((InodeKind::Regular(data), st_dev)) => Some((st_dev, data.len() as u64)),
+                        Some((InodeKind::Regular(data), st_dev)) => Some((st_dev, data.len())),
                         _ => None,
                     };
                     if let Some((st_dev, bytes)) = freed {
@@ -971,8 +974,8 @@ fn open_mutation(path: &[u8], flags: u32, mode: u32, uid: u32, gid: u32) -> Resu
                         if let InodeKind::Regular(data) = &mut node.kind {
                             // O_TRUNC on an already-empty file is a no-op and
                             // preserves set-ID bits; a real shrink clears them.
-                            let shrank = !data.is_empty();
-                            data.clear();
+                            let shrank = data.len() != 0;
+                            data.truncate(0);
                             if shrank {
                                 node.clear_setid_on_modify();
                             }
@@ -994,7 +997,7 @@ fn open_mutation(path: &[u8], flags: u32, mode: u32, uid: u32, gid: u32) -> Resu
                 let last = last.ok_or(Errno::ENOENT)?;
                 let ino = state.alloc_ino();
                 let new_idx = state.insert_inode(Inode::new(
-                    InodeKind::Regular(Vec::new()),
+                    InodeKind::Regular(FileBytes::default()),
                     mode & 0o7777,
                     uid,
                     gid,
@@ -1052,10 +1055,11 @@ pub(crate) fn prepare_group_storage(handle: i64, group: u32, id: u64, mapped_len
         // Source::capture owns exactly one pin. Existing mappings must not
         // become disconnected when this inode's bytes move into the group.
         if inode.map_pins != 1 { return Err(Errno::EOPNOTSUPP); }
-        let rounded = data.len().checked_add(65535).ok_or(Errno::ENOMEM)? & !65535;
+        let length = usize::try_from(data.len()).map_err(|_| Errno::EOPNOTSUPP)?;
+        let rounded = length.checked_add(65535).ok_or(Errno::ENOMEM)? & !65535;
         if rounded == 0 || rounded != mapped_len { return Err(Errno::EOPNOTSUPP); }
         let object = crate::memory::GroupSharedMapping::new(group, id, rounded)?;
-        inode.group_storage = Some(GroupStorage { object: object.clone(), length: data.len(), committed: false });
+        inode.group_storage = Some(GroupStorage { object: object.clone(), length, committed: false });
         Ok(object)
     })
 }
@@ -1078,8 +1082,8 @@ pub(crate) fn commit_group_storage(handle: i64, id: u64) -> Result<(), Errno> {
         let storage = inode.group_storage.as_mut().filter(|g| g.object.id() == id).ok_or(Errno::ESRCH)?;
         if storage.committed { return Err(Errno::EALREADY); }
         let InodeKind::Regular(data) = &mut inode.kind else { return Err(Errno::EIO); };
-        if data.len() != storage.length { return Err(Errno::EAGAIN); }
-        *data = Vec::new();
+        if data.len() != storage.length as u64 { return Err(Errno::EAGAIN); }
+        *data = FileBytes::default();
         storage.committed = true;
         Ok(())
     })
@@ -1129,15 +1133,7 @@ pub fn read(handle: i64, offset: i64, buf: &mut [u8], source_read: &mut SourceRe
         let inode = state.get(idx).ok_or(Errno::EBADF)?;
         if inode.group_storage.as_ref().is_some_and(|g| g.committed) { return Err(Errno::EOPNOTSUPP); }
         match &inode.kind {
-            InodeKind::Regular(data) => {
-                let start = offset as usize;
-                if start >= data.len() {
-                    return Ok(Err(0));
-                }
-                let n = core::cmp::min(buf.len(), data.len() - start);
-                buf[..n].copy_from_slice(&data[start..start + n]);
-                Ok(Err(n))
-            }
+            InodeKind::Regular(data) => Ok(Err(data.read(offset as u64, buf))),
             InodeKind::HostBacked { source, size } => Ok(Ok((*source, *size))),
             _ => Err(Errno::EISDIR),
         }
@@ -1167,7 +1163,7 @@ pub fn create_host_backed(
     mode: u32,
     uid: u32,
     gid: u32,
-    mtime: (u64, u32),
+    mtime: (i64, u32),
 ) -> Result<(), Errno> {
     let (mount_idx, rel) = match_mount(path).ok_or(Errno::ENOENT)?;
     let comps = split_components(rel);
@@ -1391,40 +1387,24 @@ fn write_mutation(handle: i64, offset: i64, buf: &[u8]) -> Result<usize, Errno> 
             let inode = state.get_mut(idx).ok_or(Errno::EBADF)?;
             inode.discard_abandoned_group_storage();
             if inode.group_storage.is_some() { return Err(Errno::EOPNOTSUPP); }
-            let end = (offset as usize).checked_add(buf.len()).ok_or(Errno::EFBIG)?;
-            let current = match &inode.kind {
-                InodeKind::Regular(data) => data.len(),
-                _ => end,
-            };
-            (inode.st_dev, end.saturating_sub(current) as u64)
-        };
-        if !state.get(idx).ok_or(Errno::EBADF)?.frozen {
-            state.charge(st_dev, growth)?;
-        }
-        let inode = state.get_mut(idx).ok_or(Errno::EBADF)?;
-        if let Err(error) = inode.check_mutable() {
-            return Err(error);
-        }
-        {
-            let data = match &mut inode.kind {
+            inode.check_mutable()?;
+            let data = match &inode.kind {
                 InodeKind::Regular(data) => data,
                 InodeKind::HostBacked { .. } => return Err(Errno::EPERM),
                 _ => return Err(Errno::EISDIR),
             };
-            let start = offset as usize;
-            let end = start.checked_add(buf.len()).ok_or(Errno::EFBIG)?;
-            if end > data.len() {
-                if let Err(error) = grow_file_bytes(data, end, Errno::ENOSPC) {
-                    state.credit(st_dev, growth);
-                    return Err(error);
-                }
-            }
-            data[start..end].copy_from_slice(buf);
+            if buf.is_empty() { return Ok(0); }
+            let end = offset.checked_add(buf.len() as i64).ok_or(Errno::EFBIG)? as u64;
+            (inode.st_dev, end.saturating_sub(data.len()))
+        };
+        state.charge(st_dev, growth)?;
+        let inode = state.get_mut(idx).ok_or(Errno::EBADF)?;
+        let InodeKind::Regular(data) = &mut inode.kind else { unreachable!() };
+        if let Err(error) = data.write(offset as u64, buf) {
+            state.credit(st_dev, growth);
+            return Err(error);
         }
-        // A zero-length write is not a modification and preserves set-ID bits.
-        if !buf.is_empty() {
-            inode.clear_setid_on_modify();
-        }
+        inode.clear_setid_on_modify();
         inode.touch_modified();
         Ok(buf.len())
     })
@@ -1478,7 +1458,7 @@ pub fn size(handle: i64) -> Result<i64, Errno> {
     TMPFS.with(|state| {
         let inode = state.get(idx).ok_or(Errno::EBADF)?;
         match &inode.kind {
-            InodeKind::Regular(data) => Ok(inode.group_storage.as_ref().filter(|g| g.committed).map_or(data.len(), |g| g.length) as i64),
+            InodeKind::Regular(data) => Ok(inode.group_storage.as_ref().filter(|g| g.committed).map_or(data.len(), |g| g.length as u64) as i64),
             InodeKind::HostBacked { size, .. } => i64::try_from(*size).map_err(|_| Errno::EOVERFLOW),
             _ => Err(Errno::EISDIR),
         }
@@ -1489,23 +1469,6 @@ pub fn size(handle: i64) -> Result<i64, Errno> {
 pub fn fstat(handle: i64) -> Result<WasmStat, Errno> {
     let idx = file_handle_to_inode(handle)?;
     TMPFS.with(|state| Ok(state.get(idx).ok_or(Errno::EBADF)?.stat()))
-}
-
-/// Grow a regular file's bytes to `new_len`, zero-filling, or report `err`
-/// when kernel memory cannot hold them.
-///
-/// The filesystem lives in the kernel's linear memory, which has a fixed
-/// ceiling (`kernelMaxPages` on the host). A plain `Vec::resize` past that
-/// ceiling aborts the kernel and takes every process in the machine with it;
-/// a full filesystem must instead fail the one call that filled it, as it does
-/// on any other system. `try_reserve` keeps `Vec`'s amortized growth, so a
-/// stream of appends stays linear.
-fn grow_file_bytes(data: &mut Vec<u8>, new_len: usize, err: Errno) -> Result<(), Errno> {
-    if new_len > data.len() {
-        data.try_reserve(new_len - data.len()).map_err(|_| err)?;
-    }
-    data.resize(new_len, 0);
-    Ok(())
 }
 
 /// Truncate an open tmpfs regular file to `length`, zero-filling any growth.
@@ -1524,41 +1487,32 @@ fn truncate_handle_mutation(handle: i64, length: i64) -> Result<(), Errno> {
 
 fn truncate_handle_inner(handle: i64, length: i64) -> Result<(), Errno> {
     let idx = file_handle_to_inode(handle)?;
-    let new_len = usize::try_from(length).map_err(|_| Errno::EINVAL)?;
+    let new_len = u64::try_from(length).map_err(|_| Errno::EINVAL)?;
     TMPFS.with(|state| {
         let (st_dev, old_len) = {
             let inode = state.get_mut(idx).ok_or(Errno::EBADF)?;
             inode.discard_abandoned_group_storage();
             inode.check_mutable()?;
             if let Some(group) = &inode.group_storage {
-                return if group.committed && new_len == group.length { Ok(()) } else { Err(Errno::EOPNOTSUPP) };
+                return if group.committed && new_len == group.length as u64 { Ok(()) } else { Err(Errno::EOPNOTSUPP) };
             }
             match &inode.kind {
                 InodeKind::Regular(data) => (inode.st_dev, data.len()),
-                _ => (inode.st_dev, new_len),
+                InodeKind::HostBacked { .. } => return Err(Errno::EPERM),
+                _ => return Err(Errno::EISDIR),
             }
         };
         if new_len > old_len {
-            // Growth is real memory here, so it counts against the mount's
-            // limit (ENOSPC) as well as the file-size rule below (EFBIG).
-            state.charge(st_dev, (new_len - old_len) as u64)?;
+            // The mount limit accounts for logical file bytes, including holes.
+            state.charge(st_dev, new_len - old_len)?;
         } else {
-            state.credit(st_dev, (old_len - new_len) as u64);
+            state.credit(st_dev, old_len - new_len);
         }
         let inode = state.get_mut(idx).ok_or(Errno::EBADF)?;
-        let changed = match &mut inode.kind {
-            InodeKind::Regular(data) => {
-                let old_len = data.len();
-                // EFBIG, not ENOSPC: it is the error POSIX gives ftruncate()
-                // for a length the file cannot take.
-                grow_file_bytes(data, new_len, Errno::EFBIG)?;
-                old_len != new_len
-            }
-            InodeKind::HostBacked { .. } => return Err(Errno::EPERM),
-            _ => return Err(Errno::EISDIR),
-        };
+        let InodeKind::Regular(data) = &mut inode.kind else { unreachable!() };
+        data.truncate(new_len);
         // A truncate to the current size is a no-op and preserves set-ID bits.
-        if changed {
+        if old_len != new_len {
             inode.clear_setid_on_modify();
         }
         inode.touch_modified();
@@ -2316,11 +2270,11 @@ fn fchown_mutation(handle: i64, uid: u32, gid: u32, clear_setid: bool) -> Result
 /// applied UTIME_NOW/UTIME_OMIT). ctime is set to the supplied change time.
 pub fn utimensat(
     path: &[u8],
-    atime_sec: u64,
+    atime_sec: i64,
     atime_nsec: u32,
-    mtime_sec: u64,
+    mtime_sec: i64,
     mtime_nsec: u32,
-    ctime_sec: u64,
+    ctime_sec: i64,
     ctime_nsec: u32,
 ) -> Result<(), Errno> {
     let path_entry = crate::vfs_events::Entry::capture(path, lstat);
@@ -2331,11 +2285,11 @@ pub fn utimensat(
 
 fn utimensat_mutation(
     path: &[u8],
-    atime_sec: u64,
+    atime_sec: i64,
     atime_nsec: u32,
-    mtime_sec: u64,
+    mtime_sec: i64,
     mtime_nsec: u32,
-    ctime_sec: u64,
+    ctime_sec: i64,
     ctime_nsec: u32,
 ) -> Result<(), Errno> {
     let idx = walk_to_inode(path)?;
@@ -3166,6 +3120,43 @@ mod tests {
         assert_eq!(readlink(b"/tmp/nolink_x", &mut buf).unwrap_err(), Errno::ENOENT);
         // O_EXCL semantics: a symlink name already taken cannot be recreated.
         assert_eq!(symlink(b"x", b"/tmp/mylink", 0, 0).unwrap_err(), Errno::EEXIST);
+    }
+
+    #[test]
+    fn sparse_file_keeps_bytes_and_length_above_four_gib() {
+        let path = b"/tmp/sparse-beyond-wasm-address-space";
+        let handle = open(path, O_CREAT | 0o2, 0o600, 0, 0).unwrap();
+        let high = 1i64 << 32;
+        write(handle, 0, b"head").unwrap();
+        write(handle, high - 1, b"tail").unwrap();
+        assert_eq!(size(handle), Ok(high + 3));
+        assert_eq!(fstat(handle).unwrap().st_size, (high + 3) as u64);
+
+        let mut bytes = [0xff; 5];
+        assert_eq!(read(handle, 0, &mut bytes, &mut no_source), Ok(5));
+        assert_eq!(&bytes, b"head\0");
+        assert_eq!(read(handle, high - 2, &mut bytes, &mut no_source), Ok(5));
+        assert_eq!(&bytes, b"\0tail");
+        assert_eq!(write(handle, i64::MAX, b"x"), Err(Errno::EFBIG));
+        assert_eq!(size(handle), Ok(high + 3));
+
+        truncate_handle(handle, high + 1).unwrap();
+        truncate_handle(handle, high + 3).unwrap();
+        assert_eq!(read(handle, high - 2, &mut bytes, &mut no_source), Ok(5));
+        assert_eq!(&bytes, b"\0ta\0\0");
+        truncate_handle(handle, 3).unwrap();
+        truncate_handle(handle, high + 3).unwrap();
+        assert_eq!(read(handle, 0, &mut bytes, &mut no_source), Ok(5));
+        assert_eq!(&bytes, b"hea\0\0");
+        assert_eq!(read(handle, high - 2, &mut bytes, &mut no_source), Ok(5));
+        assert_eq!(bytes, [0; 5]);
+
+        let reopened = open(path, 0o2 | O_TRUNC, 0, 0, 0).unwrap();
+        assert_eq!(size(handle), Ok(0));
+        assert_eq!(read(handle, high, &mut bytes, &mut no_source), Ok(0));
+        release_handle(reopened);
+        release_handle(handle);
+        unlink(path).unwrap();
     }
 
     #[test]

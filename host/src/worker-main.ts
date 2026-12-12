@@ -1,3 +1,4 @@
+import { processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
 import { ProcessImportFailures } from "./process-import-failure";
 import { GROUPED_WORKER_EXTENSIONS } from './program-extensions';
 /**
@@ -171,6 +172,11 @@ import { trapProcessWorker } from "./fork-worker-import-exceptions";
 import { createHeapSafepointImport } from "./heap-safepoint";
 import { createStackCaptureImport } from "./wasm-stack-capture";
 import { makeStatLeaseImport, type StatLeaseBinding } from "./stat-lease";
+import { readRealtimeClock, type RealtimeClockBinding } from "./vfs/time";
+import {
+  CLOCK_IMPORT, CLOCK_MODULE, CLOCK_TIMESPEC_BYTES,
+  CLOCK_INVALID_ADDRESS, CLOCK_INVALID_ARGUMENT, CLOCK_UNAVAILABLE,
+} from "./generated/program-extensions";
 import {
   KGPU2_IMPORT,
   KGPU2_INVALID_ARGUMENT,
@@ -476,8 +482,8 @@ interface EncodedStartupMetadata {
 }
 
 function encodeStartupMetadata(
-  argv: readonly string[],
-  env: readonly string[],
+  argv: readonly ProcessMetadataEntry[],
+  env: readonly ProcessMetadataEntry[],
   ptrWidth: 4 | 8,
 ): EncodedStartupMetadata {
   if (argv.length > PROCESS_STARTUP_MAX_ARGV_COUNT) {
@@ -491,17 +497,19 @@ function encodeStartupMetadata(
     );
   }
 
-  const encoder = new TextEncoder();
   // The two terminating null pointers count even for empty vectors.
   let representedBytes = 2 * ptrWidth;
   const encodeVector = (
-    values: readonly string[],
+    values: readonly ProcessMetadataEntry[],
     label: string,
   ): readonly Uint8Array[] => values.map((value, index) => {
-    if (typeof value !== "string") {
-      throw new TypeError(`${label}[${index}] must be a string`);
+    if (typeof value !== "string" && !(value instanceof Uint8Array)) {
+      throw new TypeError(`${label}[${index}] must be text or a byte array`);
     }
-    const encoded = encoder.encode(value);
+    const encoded = processMetadataBytes(value);
+    if (encoded.includes(0)) {
+      throw new TypeError(`${label}[${index}] contains a NUL byte`);
+    }
     if (encoded.byteLength > PROCESS_METADATA_ENTRY_MAX_BYTES) {
       throw new RangeError(
         `${label}[${index}] exceeds the per-entry startup transfer limit: ` +
@@ -518,7 +526,7 @@ function encodeStartupMetadata(
           `errno ${STARTUP_E2BIG}`,
       );
     }
-    return encoded;
+    return typeof value === "string" ? encoded : encoded.slice();
   });
 
   // WHY: startup imports can be queried twice (size, then exact copy). Encode
@@ -534,8 +542,8 @@ function buildKernelImports(
   memory: ProcessMemorySource,
   channelOffset: number,
   ptrWidth: 4 | 8,
-  argv: string[] | undefined,
-  envVars: string[] | undefined,
+  argv: ProcessMetadataEntry[] | undefined,
+  envVars: ProcessMetadataEntry[] | undefined,
   secureExec: boolean,
   onKernelExit?: (status: number) => void,
   groupedWait32?: GroupedWorkerWait32,
@@ -732,8 +740,8 @@ export function buildKernelImportsForTest(
   memory: ProcessMemorySource,
   channelOffset: number,
   ptrWidth: 4 | 8,
-  argv: string[] = [],
-  env: string[] = [],
+  argv: ProcessMetadataEntry[] = [],
+  env: ProcessMetadataEntry[] = [],
   secureExec: boolean = false,
   groupedWait32?: GroupedWorkerWait32,
 ): Record<string, WebAssembly.ExportValue> {
@@ -1217,6 +1225,32 @@ function checkedWasmMemoryRange(
   return { offset, length };
 }
 
+/** Worker-local clock reads use the same realtime origin as this machine. */
+export function makeWorkerRealtimeClockImport(
+  memory: ProcessMemorySource,
+  ptrWidth: 4 | 8,
+  binding?: RealtimeClockBinding,
+): (output: WasmGuestPointer, clockId: number, flags: number) => number {
+  const bytes = new Uint8Array(CLOCK_TIMESPEC_BYTES);
+  const view = new DataView(bytes.buffer);
+  return (output, clockId, flags) => {
+    if (flags !== 0) return CLOCK_INVALID_ARGUMENT;
+    // The Linux CLOCK_REALTIME ID is zero. Other clocks use the kernel.
+    if (!binding || clockId !== 0) return CLOCK_UNAVAILABLE;
+    if (output === 0 || output === 0n) return CLOCK_INVALID_ADDRESS;
+    try {
+      const { offset } = checkedWasmMemoryRange(memory, output, CLOCK_TIMESPEC_BYTES, ptrWidth, CLOCK_IMPORT);
+      const { sec, nsec } = readRealtimeClock(binding);
+      view.setBigInt64(0, BigInt(sec), true);
+      view.setBigInt64(8, BigInt(nsec), true);
+      writeProcessBytes(memory, offset, bytes);
+      return 0;
+    } catch {
+      return CLOCK_INVALID_ADDRESS;
+    }
+  };
+}
+
 /**
  * Build dlopen host imports for a process. These are called directly from
  * the user program's dlopen/dlsym/dlclose C stubs (libc/glue/dlopen.c).
@@ -1273,6 +1307,7 @@ export function buildDlopenImports(
   importFailures?: ProcessImportFailures,
   /** `dylinkRefusesMapping` for the main program: refuse every mapping. */
   refusesMapping = false,
+  realtimeClock?: RealtimeClockBinding,
 ): DlopenSupport {
   if (
     !Number.isInteger(workerIdentity) ||
@@ -1349,6 +1384,7 @@ export function buildDlopenImports(
         : () => 0,
     },
     [PSYNC_MODULE]: { [PSYNC_IMPORT]: psyncImport },
+    [CLOCK_MODULE]: { [CLOCK_IMPORT]: makeWorkerRealtimeClockImport(memory, ptrWidth, realtimeClock) },
     [STACK_FAULT_MODULE]: {
       [STACK_FAULT_IMPORT]: (address: number | bigint, mayCatch: number, reserved: number) => {
         // This caller has a stackless signal trampoline ready to consume the
@@ -4368,6 +4404,8 @@ export async function centralizedWorkerMain(
         grouped?.wait32,
         installedGroupedSideModule(grouped),
         importFailures,
+        false,
+        initData.realtimeClock,
       );
       processDlopenSupport = dlopenSupport;
       processTableReplication = createProcessTableReplicationOwner({
@@ -4953,6 +4991,7 @@ export async function centralizedWorkerMain(
         installedGroupedSideModule(grouped),
         importFailures,
         dylinkRefusesMapping(module, false),
+        initData.realtimeClock,
       );
       const importObject = buildImportObject(
         importFailures,
@@ -6461,6 +6500,7 @@ export async function centralizedThreadWorkerMain(
       installedGroupedSideModule(grouped),
       importFailures,
       dylinkRefusesMapping(module, hasForkInstrumentation),
+      initData.realtimeClock,
     );
     threadDlopenForExit = threadDlopenSupport;
     if (threadActivationRegistry) {

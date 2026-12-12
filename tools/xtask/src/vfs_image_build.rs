@@ -678,7 +678,7 @@ fn build(
     timestamp: u64,
     metadata: &[u8],
 ) -> Result<Vec<u8>, String> {
-    rootfs::set_now(KANDELO_REFERENCE_EPOCH_SECONDS, 0);
+    rootfs::set_now(KANDELO_REFERENCE_EPOCH_SECONDS as i64, 0);
     rootfs::reset();
     let result = build_tree(entries, source_tree, repo, capacity, timestamp, metadata);
     rootfs::reset();
@@ -1262,6 +1262,14 @@ fn compress_image(image: &[u8]) -> io::Result<Vec<u8>> {
     encoder.set_pledged_src_size(Some(image.len() as u64))?;
     encoder.write_all(image)?;
     encoder.finish()
+}
+
+// Image commands normally run in separate processes. Tests share the one
+// process-wide rootfs, so hold a guard across each test's resets and exports.
+#[cfg(test)]
+pub(super) fn lock_image_state_for_test() -> std::sync::MutexGuard<'static, ()> {
+    static IMAGE_STATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    IMAGE_STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]

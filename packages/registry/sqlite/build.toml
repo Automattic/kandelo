@@ -2,6 +2,7 @@ script_path = "packages/registry/sqlite/build-sqlite.sh"
 inputs = [
   "packages/registry/sqlite/build-sqlite.sh",
   "packages/registry/sqlite/build-testfixture.sh",
+  "packages/registry/sqlite/apply-test-source-patches.sh",
   "packages/registry/sqlite/build-vfs-product-inputs.sh",
   "packages/registry/sqlite/patches",
   "packages/registry/sqlite/wasm_stubs.c",
@@ -9,5 +10,6 @@ inputs = [
   "scripts/run-wasm-fork-instrument.sh",
 ]
 repo_url    = "https://github.com/brandonpayton/kandelo.git"
-commit      = "8c53383229fab78f97b098c3207a655159c03041"
-revision    = 5
+commit      = "UNPUBLISHED"
+revision    = 7
+publication_state = "pending"

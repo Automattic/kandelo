@@ -87,8 +87,10 @@ if [ -z "$NCURSES_PREFIX" ]; then
     HOST_TARGET="$(rustc -vV | awk '/^host/ {print $2}')"
     NCURSES_PREFIX="$(cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TARGET" --quiet -- build-deps resolve ncurses)"
 fi
-if [ ! -f "$NCURSES_PREFIX/lib/libncursesw.a" ]; then
-    echo "ERROR: ncurses resolve returned '$NCURSES_PREFIX' but libncursesw.a missing" >&2
+if [ ! -f "$NCURSES_PREFIX/lib/libncursesw.a" ] || \
+   [ ! -f "$NCURSES_PREFIX/lib/libtinfow.a" ] || \
+   [ ! -f "$NCURSES_PREFIX/include/termcap.h" ]; then
+    echo "ERROR: ncurses at '$NCURSES_PREFIX' must provide libncursesw.a, libtinfow.a, and termcap.h" >&2
     exit 1
 fi
 echo "==> ncurses at $NCURSES_PREFIX"
@@ -110,9 +112,11 @@ echo "==> ncurses at $NCURSES_PREFIX"
 # auto/config.cache'".
 CONFIG_MARKER="$SRC_DIR/.kandelo-vim-config"
 expected_config_marker="$NCURSES_PREFIX"
-if [ -f "$SRC_DIR/src/auto/config.mk" ] && \
-   [ "$(cat "$CONFIG_MARKER" 2>/dev/null || true)" != "$expected_config_marker" ]; then
-    echo "==> ncurses prefix changed since the last configure; reconfiguring"
+if [ -f "$SRC_DIR/src/auto/config.mk" ] && {
+    [ "$(cat "$CONFIG_MARKER" 2>/dev/null || true)" != "$expected_config_marker" ] ||
+        ! grep -qx '#define HAVE_TERMCAP_H 1' "$SRC_DIR/src/auto/config.h"
+}; then
+    echo "==> Refreshing Vim configure results for the declared ncurses"
     rm -f "$SRC_DIR/src/auto/config.mk" "$SRC_DIR/src/auto/config.cache"
 fi
 
@@ -190,6 +194,8 @@ if [ ! -f src/auto/config.mk ]; then
     export LDFLAGS="-L$NCURSES_PREFIX/lib"
     export LIBS="-lncursesw -ltinfow"
 
+    WASM_POSIX_SDK_CONFIG_SITE="$REPO_ROOT/sdk/config.site" \
+    CONFIG_SITE="$SCRIPT_DIR/config.site-wasm32-posix" \
     wasm32posix-configure \
         --with-features=normal \
         --with-tlib=tinfow \
@@ -214,6 +220,11 @@ if [ ! -f src/auto/config.mk ]; then
         --with-vim-name=vim \
         --with-modified-by="" \
         2>&1 | tail -30
+
+    if ! grep -qx '#define HAVE_TERMCAP_H 1' src/auto/config.h; then
+        echo "ERROR: Vim configure could not use termcap.h from '$NCURSES_PREFIX/include'" >&2
+        exit 1
+    fi
 
     printf '%s\n' "$expected_config_marker" >"$CONFIG_MARKER"
     echo "==> Configure complete."

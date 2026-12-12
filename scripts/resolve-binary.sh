@@ -23,7 +23,7 @@ wants_program=0
 if [ "$1" != "--check-candidates" ]; then
     for rel_path in "$@"; do
         case "$rel_path" in
-            programs/*) wants_program=1 ;;
+            programs/*|--browser-rootfs) wants_program=1 ;;
         esac
     done
 fi

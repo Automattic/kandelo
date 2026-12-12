@@ -133,7 +133,6 @@ if [ ! -f Makefile ]; then
     export ac_cv_have_decl_strerror_r=yes
     export ac_cv_func_strerror_r=yes
     export ac_cv_func_strerror_r_char_p=no
-    export ac_cv_func_fnmatch_works=yes
     export ac_cv_func_lstat_empty_string_bug=no
     export ac_cv_func_lstat_dereferences_slashed_symlink=yes
     export ac_cv_func_stat_empty_string_bug=no

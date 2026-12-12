@@ -288,12 +288,26 @@ impl ProcessRemovalResources {
                 io.close_file(ofd.host_handle);
             }
         }
+        // Retire only slots authorized by a live socket OFD. Taking a slot
+        // prevents two OFDs naming the same index from releasing it twice.
+        // The detached OFDs can hold any resulting host handles until the
+        // network close phase, without allocating during process removal.
+        for (_, ofd) in self.ofds.iter_mut().filter(|(_, ofd)| ofd.file_type == FileType::Socket) {
+            let index = crate::socket::SocketTable::index_from_ofd_handle(ofd.host_handle);
+            ofd.host_handle = index.ok().and_then(|index| self.sockets.retire(index)).map_or(-1, i64::from);
+        }
+        // Any remaining scratch slots have no owning OFD. Discard their
+        // datagrams before draining deferred rights without releasing a
+        // transport reference those slots never acquired.
+        drop(self.sockets);
+
         let mut lock_state_changed = false;
         while let Some(release) = crate::pipe::pop_deferred_in_flight_release() {
             let released = crate::pipe::release_deferred_in_flight_resource(release);
             if released.final_ofd_reference { lock_state_changed |= locks.remove_ofd(released.ofd_id).changed; }
             if let Some(handle) = released.host_close { io.close_file(handle); }
             if let Some(handle) = released.secondary_host_close { io.close_file(handle); }
+            if let Some(handle) = released.network_close { io.close_network(handle); }
             // The deferred receiver already owns ordered PRIME/DRI retirement;
             // a second numeric BO decref here would consume a successor hold.
             for effect in released.dri_effects { io.release_dri_effect(pid, effect); }
@@ -301,12 +315,9 @@ impl ProcessRemovalResources {
         if lock_state_changed { crate::wakeup::push_advisory_lock(); }
         if had_framebuffer_binding { io.unbind_framebuffer(pid); }
         crate::framebuffer::release_owner(pid);
-        for socket_index in 0..self.sockets.len() {
-            let named = self.ofds.iter().any(|(_, ofd)| ofd.file_type == FileType::Socket
-                && ofd.host_handle < 0 && (-(ofd.host_handle + 1)) as usize == socket_index);
-            if !named { continue; }
-            if let Some(handle) = self.sockets.get(socket_index).and_then(|socket| socket.host_net_handle) {
-                if crate::socket::host_net_handle_close_ref(handle) { io.close_network(handle); }
+        for (_, ofd) in self.ofds.iter().filter(|(_, ofd)| ofd.file_type == FileType::Socket) {
+            if ofd.host_handle >= 0 {
+                io.close_network(ofd.host_handle as i32);
             }
         }
         crate::syscalls::maybe_release_mice(pid);
@@ -352,28 +363,29 @@ struct SpawnInheritFromParent {
     ignored_signals: u64,
     fd_table: crate::fd::FdTable,
     ofd_table: crate::ofd::OfdTable,
-    sockets: crate::socket::SocketTable,
 }
 
 /// Return each socket-table slot owned by at least one live OFD, exactly once.
 ///
 /// `peer_idx` is not authority to retain another slot. Only a socket OFD
 /// inherited through the child's descriptor table is an owning root.
-fn socket_indices_named_by_live_ofds(process: &Process) -> Result<crate::io_buffer::IoBuffer<usize>, Errno> {
-    let socket_ofd_count = process
-        .ofd_table
+fn socket_indices_named_by_live_ofds(
+    ofds: &crate::ofd::OfdTable,
+    sockets: &crate::socket::SocketTable,
+) -> Result<crate::io_buffer::IoBuffer<usize>, Errno> {
+    let socket_ofd_count = ofds
         .iter()
         .filter(|(_, ofd)| ofd.file_type == FileType::Socket)
         .count();
     let mut indices = crate::io_buffer::IoBuffer::allocate(socket_ofd_count, false, |indices| {
         indices.try_reserve_exact(socket_ofd_count).map_err(|_| Errno::ENOMEM)
     })?;
-    for (_, ofd) in process.ofd_table.iter() {
+    for (_, ofd) in ofds.iter() {
         if ofd.file_type != FileType::Socket {
             continue;
         }
         let index = crate::socket::SocketTable::index_from_ofd_handle(ofd.host_handle)?;
-        if process.sockets.get(index).is_none() {
+        if sockets.get(index).is_none() {
             return Err(Errno::EBADF);
         }
         if !indices.contains(&index) {
@@ -383,13 +395,11 @@ fn socket_indices_named_by_live_ofds(process: &Process) -> Result<crate::io_buff
     Ok(indices)
 }
 
-/// Allocation-free ownership query for process teardown.
-fn socket_index_is_named_by_live_ofd(process: &Process, socket_index: usize) -> bool {
-    process.ofd_table.iter().any(|(_, ofd)| {
-        ofd.file_type == FileType::Socket
-            && crate::socket::SocketTable::index_from_ofd_handle(ofd.host_handle)
-                == Ok(socket_index)
-    })
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InheritedSockets {
+    SharedEndpoint,
+    #[cfg(test)]
+    DetachedSnapshot,
 }
 
 /// Bump cross-process refcounts on resources the child inherited from the
@@ -403,16 +413,22 @@ fn socket_index_is_named_by_live_ofd(process: &Process, socket_index: usize) -> 
 /// The function operates only on global tables and the child's own state,
 /// so it does not need access to `ProcessTable`. `parent_pid` identifies the
 /// exact source owner when copying machine-wide INET binding ownership.
-pub fn bump_inherited_resource_refcounts(
+fn retain_inherited_resources(
     parent_pid: u32,
     child: &Process,
+    sockets: InheritedSockets,
 ) -> Result<(), Errno> {
     // Resolve and deduplicate every fallible socket root before the first
     // machine-wide refcount mutation. An allocation or malformed handle must
     // fail without requiring rollback of unrelated inherited resources.
-    let owned_socket_indices = socket_indices_named_by_live_ofds(child)?;
+    let owned_socket_indices = socket_indices_named_by_live_ofds(&child.ofd_table, &child.sockets)?;
     let host_handle_refs = crate::ofd::PreparedHostHandleRefs::prepare(&child.ofd_table)?;
-    let host_net_refs = crate::socket::PreparedNetHandleRefs::prepare(&child.sockets, &owned_socket_indices)?;
+    let copy_socket_transports = sockets != InheritedSockets::SharedEndpoint;
+    let host_net_refs = if copy_socket_transports {
+        Some(crate::socket::PreparedNetHandleRefs::prepare(&child.sockets, &owned_socket_indices)?)
+    } else {
+        None
+    };
     for &sock_idx in &owned_socket_indices {
         crate::socket::prepare_inet_binding_owners(parent_pid, child.pid, sock_idx)?;
     }
@@ -425,45 +441,11 @@ pub fn bump_inherited_resource_refcounts(
     let mut shared_backings_bumped = crate::io_buffer::IoBuffer::allocate(inherited_ofd_count, false, |backings| {
         backings.try_reserve_exact(inherited_ofd_count).map_err(|_| Errno::ENOMEM)
     })?;
-    let mut unix_registry_owners_added = crate::io_buffer::IoBuffer::allocate(owned_socket_indices.len(), false, |owners| {
-        owners.try_reserve_exact(owned_socket_indices.len()).map_err(|_| Errno::ENOMEM)
-    })?;
     for (_idx, ofd) in child.ofd_table.iter() {
         match crate::descriptor_backing::add_ref_for_ofd(ofd.file_type, ofd.host_handle) {
             Ok(true) => shared_backings_bumped.push((ofd.file_type, ofd.host_handle)),
             Ok(false) => {}
             Err(err) => {
-                for (file_type, host_handle) in shared_backings_bumped.into_iter().rev() {
-                    crate::descriptor_backing::release_added_ref_for_ofd(file_type, host_handle);
-                }
-                return Err(err);
-            }
-        }
-    }
-
-    // A bound socket's historical sockaddr can be stale after rename+reuse.
-    // Inherit only from the exact parent owner tuple. This operation can
-    // allocate, so rollback both earlier registry additions and descriptor
-    // backing refs before returning an error.
-    for &sock_idx in &owned_socket_indices {
-        let sock = child
-            .sockets
-            .get(sock_idx)
-            .expect("validated socket OFD lost its table slot");
-        if sock.bind_path.is_none() {
-            continue;
-        }
-        let result = unsafe { crate::unix_socket::global_unix_socket_registry() }
-            .add_inherited_owner(parent_pid, sock_idx, child.pid, sock_idx);
-        match result {
-            Ok(true) => unix_registry_owners_added.push(sock_idx),
-            Ok(false) => {}
-            Err(err) => {
-                let registry =
-                    unsafe { crate::unix_socket::global_unix_socket_registry() };
-                for added_sock_idx in unix_registry_owners_added.into_iter().rev() {
-                    registry.remove_owner_exact(child.pid, added_sock_idx);
-                }
                 for (file_type, host_handle) in shared_backings_bumped.into_iter().rev() {
                     crate::descriptor_backing::release_added_ref_for_ofd(file_type, host_handle);
                 }
@@ -508,47 +490,39 @@ pub fn bump_inherited_resource_refcounts(
         }
     }
 
-    // Global pipes referenced by socket OFDs (cross-process loopback).
-    for (_idx, ofd) in child.ofd_table.iter() {
-        if ofd.file_type == FileType::Socket && ofd.host_handle < 0 {
-            let sock_idx = (-(ofd.host_handle + 1)) as usize;
-            if let Some(sock) = child.sockets.get(sock_idx) {
-                if sock.global_pipes {
-                    if let Some(send_idx) = sock.send_buf_idx {
-                        if let Some(pipe) = pipe_table.get_mut(send_idx) {
-                            pipe.add_writer();
-                        }
-                    }
-                    if let Some(recv_idx) = sock.recv_buf_idx {
-                        if let Some(pipe) = pipe_table.get_mut(recv_idx) {
-                            pipe.add_reader();
-                        }
-                    }
+    // Real fork/spawn descriptors are aliases of an existing endpoint.
+    // Detached wire fixtures alone create a new transport reference.
+    if copy_socket_transports {
+        let backlogs = unsafe { crate::socket::shared_listener_backlog_table() };
+        for &index in &owned_socket_indices {
+            let socket = child.sockets.get(index).expect("validated inherited socket");
+            if socket.global_pipes {
+                if let Some(pipe) = socket.send_buf_idx.and_then(|idx| pipe_table.get_mut(idx)) {
+                    pipe.add_writer();
                 }
+                if let Some(pipe) = socket.recv_buf_idx.and_then(|idx| pipe_table.get_mut(idx)) {
+                    pipe.add_reader();
+                }
+            }
+            if let Some(shared_idx) = socket.shared_backlog_idx {
+                backlogs.add_ref(shared_idx);
             }
         }
     }
-
-    // Shared listener backlog, host_net_handle, INET binding ownership, and
-    // AF_UNIX registry ownership belong only to socket slots named by live
-    // child OFDs. `peer_idx` is not a capability: acquiring ownership for its
-    // target would let CLOFORK or retry-only peer state survive in a child
-    // that inherited no descriptor for it.
-    let backlog_table = unsafe { crate::socket::shared_listener_backlog_table() };
-    for sock_idx in owned_socket_indices {
-        let sock = child
-            .sockets
-            .get(sock_idx)
-            .expect("validated socket OFD lost its table slot");
-        crate::socket::publish_inet_binding_owners(parent_pid, child.pid, sock_idx);
-        if let Some(shared_idx) = sock.shared_backlog_idx {
-            backlog_table.add_ref(shared_idx);
-        }
+    for index in owned_socket_indices {
+        crate::socket::publish_inet_binding_owners(parent_pid, child.pid, index);
     }
-    host_net_refs.publish();
+    if let Some(host_net_refs) = host_net_refs {
+        host_net_refs.publish();
+    }
 
     bump_inherited_dri_bos(child);
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn bump_inherited_resource_refcounts(parent_pid: u32, child: &Process) -> Result<(), Errno> {
+    retain_inherited_resources(parent_pid, child, InheritedSockets::DetachedSnapshot)
 }
 
 /// Incref every DRI bo referenced by the child's inherited card0 / renderD128
@@ -1365,117 +1339,11 @@ impl ProcessTable {
             }
         }
 
-        // Clean up socket OFDs. Active TCP streams use the same orderly FIN
-        // and orphaned receive state as close(2); other socket kinds close
-        // their pipe endpoints directly.
-        // Without this, a peer process reading from a connected socket would
-        // block forever instead of getting EOF when this process exits.
-        //
-        // NOTE: refcount drops for shared_backlog_idx and host_net_handle
-        // happen in the separate per-socket loop below — once per socket
-        // entry, not once per Socket OFD. That matches the per-socket bump
-        // in `bump_inherited_resource_refcounts` and stays consistent
-        // regardless of fd-dup count.
-        {
-            let pipe_table = unsafe { crate::pipe::global_pipe_table() };
-            for (_ofd_idx, ofd) in proc.ofd_table.iter() {
-                if ofd.file_type == FileType::Socket && ofd.host_handle < 0 {
-                    let sock_idx = (-(ofd.host_handle + 1)) as usize;
-                    if let Some(sock) = proc.sockets.get(sock_idx) {
-                        if sock.global_pipes {
-                            let orderly_tcp_close = matches!(
-                                (sock.domain, sock.sock_type),
-                                (
-                                    crate::socket::SocketDomain::Inet
-                                        | crate::socket::SocketDomain::Inet6,
-                                    crate::socket::SocketType::Stream,
-                                )
-                            );
-                            // Cross-process socket: close pipe ends in global table
-                            if let Some(send_idx) = sock.send_buf_idx {
-                                if let Some(pipe) = pipe_table.get_mut(send_idx) {
-                                    pipe.close_write_end();
-                                }
-                                pipe_table.free_if_closed(send_idx);
-                            }
-                            if let Some(recv_idx) = sock.recv_buf_idx {
-                                if let Some(pipe) = pipe_table.get_mut(recv_idx) {
-                                    if orderly_tcp_close {
-                                        pipe.close_read_end_orderly();
-                                    } else {
-                                        pipe.close_read_end();
-                                    }
-                                }
-                                pipe_table.free_if_closed(recv_idx);
-                            }
-                        }
-                        // Clean up unaccepted connections in listen backlog
-                        for &backlog_sock_idx in &sock.listen_backlog {
-                            if let Some(backlog_sock) = proc.sockets.get(backlog_sock_idx) {
-                                if backlog_sock.global_pipes {
-                                    if let Some(send_idx) = backlog_sock.send_buf_idx {
-                                        if let Some(pipe) = pipe_table.get_mut(send_idx) {
-                                            pipe.close_write_end();
-                                        }
-                                        pipe_table.free_if_closed(send_idx);
-                                    }
-                                    if let Some(recv_idx) = backlog_sock.recv_buf_idx {
-                                        if let Some(pipe) = pipe_table.get_mut(recv_idx) {
-                                            pipe.close_read_end();
-                                        }
-                                        pipe_table.free_if_closed(recv_idx);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Drop shared-backlog refcounts for socket roots, once per
-        // deduplicated OFD-named socket root. Network handles remain owned
-        // until the removal finisher can close them through the I/O capability.
-        // Mirrors the root-only bump in
-        // `bump_inherited_resource_refcounts` so a fork/spawn parent and
-        // child each contribute exactly one ref on inheritance and one
-        // drop on exit. Sockets that the process closed via sys_close are
-        // already removed from `proc.sockets` (sys_close calls
-        // `sockets.free` on its happy path), so this loop visits only
-        // owning roots the process held until exit.
-        let shared_backlog_table = unsafe { crate::socket::shared_listener_backlog_table() };
-        for sock_idx in 0..proc.sockets.len() {
-            // A process-local slot without a live OFD never acquired these
-            // machine-wide inherited references, so teardown must not
-            // decrement them.
-            if !socket_index_is_named_by_live_ofd(&proc, sock_idx) {
-                continue;
-            }
-            if let Some(sock) = proc.sockets.get(sock_idx) {
-                if let Some(shared_idx) = sock.shared_backlog_idx {
-                    shared_backlog_table.dec_ref(shared_idx);
-                }
-            }
-        }
-
-        // WHY: AF_UNIX datagrams can own retained SCM_RIGHTS descriptors.
-        // `proc` remains live until this function returns, but the deferred
-        // release queue is drained below. Drop every queued datagram now so
-        // crash/forced-removal cleanup observes those releases in this same
-        // transaction rather than leaving them for an unrelated later syscall.
-        for sock_idx in 0..proc.sockets.len() {
-            if let Some(sock) = proc.sockets.get_mut(sock_idx) {
-                sock.dgram_queue.clear();
-            }
-        }
-
         // Clean up mqueue notifications for this process
         let mq_table = unsafe { crate::mqueue::global_mqueue_table() };
         mq_table.cleanup_process(pid);
 
         // Clean up Unix socket registry entries for this process
-        let unix_reg = unsafe { crate::unix_socket::global_unix_socket_registry() };
-        unix_reg.cleanup_process(pid);
 
         // Clean up AF_INET bind table entries for sockets the process held.
         crate::socket::udp_cleanup_process(pid);
@@ -2053,6 +1921,9 @@ impl ProcessTable {
         // already allocated here; the deserializer cannot select a PID.
         let mut child = Process::new_allocated_empty(child_task_id);
         crate::fork::deserialize_allocated_fork_state(&serialized_parent, &mut child)?;
+        child.sockets.relink_fork_endpoints(
+            &self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.sockets,
+        )?;
         // WHY: bytes preserve an OfdId and scalar snapshot, not object
         // identity. Relink before publication so fork and vfork inherit the
         // parent's exact open file description instead of a matching copy.
@@ -2117,7 +1988,7 @@ impl ProcessTable {
             self.memory_groups
                 .prepare_image(group, child_pid, generation)?;
         }
-        if let Err(error) = bump_inherited_resource_refcounts(parent_pid, entry.value()) {
+        if let Err(error) = retain_inherited_resources(parent_pid, entry.value(), InheritedSockets::SharedEndpoint) {
             if memory_group.is_some() {
                 self.memory_groups
                     .rollback_unconstructed_image(child_pid, generation)
@@ -2187,7 +2058,6 @@ impl ProcessTable {
                 ignored_signals,
                 fd_table: parent.fd_table.try_clone()?,
                 ofd_table: parent.ofd_table.try_clone()?,
-                sockets: parent.sockets.try_clone()?,
             }
         };
 
@@ -2225,7 +2095,6 @@ impl ProcessTable {
         // parent's `exe` would name a slot of the parent's description table
         // that `retain_fd_references` below drops (no descriptor names it).
         child.exe = None;
-        child.sockets = inherit.sockets;
         // An inherited epoll fd keeps naming the parent's live instance: the
         // instance belongs to the epoll open file description
         // (`descriptor_backing::with_epolls`), and the inherited-resource
@@ -2236,8 +2105,9 @@ impl ProcessTable {
         // from the child's actual fd aliases before acquiring any shared
         // backing references, then keep only the socket graph those OFDs own.
         child.ofd_table.retain_fd_references(&child.fd_table)?;
-        let socket_roots = socket_indices_named_by_live_ofds(&child)?;
-        child.sockets.retain_inherited_roots(&socket_roots)?;
+        let parent_sockets = &self.processes.get(&parent_pid).ok_or(Errno::ESRCH)?.sockets;
+        let socket_roots = socket_indices_named_by_live_ofds(&child.ofd_table, parent_sockets)?;
+        child.sockets = parent_sockets.share_roots(&socket_roots)?;
 
         // A host directory iterator is process-local mutable state, not part
         // of the positive backing-handle ownership that fork/spawn refcount.
@@ -2314,7 +2184,7 @@ impl ProcessTable {
         // target launch transaction and publishes that result.
         child.spawn_publication_pending = true;
         let entry = slot.finish(child_pid, child)?;
-        bump_inherited_resource_refcounts(parent_pid, entry.value())?;
+        retain_inherited_resources(parent_pid, entry.value(), InheritedSockets::SharedEndpoint)?;
         self.processes.publish_io(entry);
 
         // Apply file actions in forward order against the child. Any failure
@@ -5219,7 +5089,7 @@ mod tests {
     }
 
     #[test]
-    fn fork_clofork_unix_datagram_peer_fails_truthfully_without_an_orphan_proxy() {
+    fn fork_clofork_unix_datagram_peer_is_reachable_until_its_last_close() {
         use crate::process::test_host::NoopHost;
         use wasm_posix_shared::fd_flags::FD_CLOFORK;
         use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM};
@@ -5267,7 +5137,18 @@ mod tests {
         let owner = unsafe { crate::unix_socket::global_unix_socket_registry() }
             .lookup(ABSTRACT_PATH)
             .unwrap();
-        assert_eq!((owner.pid, owner.sock_idx), (parent_pid, peer_index));
+        assert_eq!(owner, table.get(parent_pid).unwrap().sockets.get(peer_index).unwrap().endpoint_id);
+
+        assert_eq!(
+            crate::syscalls::sys_send(table.get_mut(child_pid).unwrap(), &mut host, source_fd, b"live", 0),
+            Ok(4),
+        );
+        let mut received = [0; 4];
+        assert_eq!(
+            crate::syscalls::sys_recv(table.get_mut(parent_pid).unwrap(), &mut host, peer_fd, &mut received, 0),
+            Ok(4),
+        );
+        assert_eq!(&received, b"live");
 
         {
             let (parent, locks) = table.process_and_advisory_locks(parent_pid).unwrap();
@@ -5375,7 +5256,11 @@ mod tests {
             assert!(child.fd_table.get(source_fd).is_ok());
             assert!(child.fd_table.get(peer_fd).is_err());
             assert!(child.sockets.get(peer_index).is_none());
-            assert_eq!(child.sockets.get(source_index).unwrap().peer_idx, None);
+            let parent = table.get(parent_pid).unwrap();
+            assert_eq!(
+                child.sockets.get(source_index).unwrap().endpoint_id,
+                parent.sockets.get(source_index).unwrap().endpoint_id,
+            );
         }
 
         {
@@ -5465,7 +5350,41 @@ mod tests {
     }
 
     #[test]
-    fn fork_clofork_unix_stream_keeps_pipe_data_but_not_process_local_oob_peer() {
+    fn forked_socket_observes_live_options_and_survives_parent_close() {
+        use crate::process::test_host::NoopHost;
+        use crate::syscalls::{
+            sys_close, sys_getsockopt_timeout, sys_recv, sys_send, sys_setsockopt_timeout, sys_socketpair,
+        };
+        use wasm_posix_shared::socket::{AF_UNIX, SOCK_STREAM, SO_RCVTIMEO, SO_SNDTIMEO};
+
+        let mut table = ProcessTable::new();
+        let mut host = NoopHost;
+        let parent_pid = table.create_process().unwrap();
+        let (sender, receiver) =
+            sys_socketpair(table.get_mut(parent_pid).unwrap(), &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
+        let child_pid = table.fork_process_for_caller(parent_pid, parent_pid).unwrap();
+
+        let parent = table.get_mut(parent_pid).unwrap();
+        sys_setsockopt_timeout(parent, sender, SO_RCVTIMEO, 2_000_000).unwrap();
+        let child = table.get_mut(child_pid).unwrap();
+        assert_eq!(sys_getsockopt_timeout(child, sender, SO_RCVTIMEO), Ok(2_000_000));
+        sys_setsockopt_timeout(child, sender, SO_SNDTIMEO, 3_000_000).unwrap();
+        let parent = table.get_mut(parent_pid).unwrap();
+        assert_eq!(sys_getsockopt_timeout(parent, sender, SO_SNDTIMEO), Ok(3_000_000));
+        sys_close(parent, &mut host, sender).unwrap();
+
+        let child = table.get_mut(child_pid).unwrap();
+        assert_eq!(sys_send(child, &mut host, sender, b"x", 0), Ok(1));
+        let mut byte = [0];
+        let parent = table.get_mut(parent_pid).unwrap();
+        assert_eq!(sys_recv(parent, &mut host, receiver, &mut byte, 0), Ok(1));
+        assert_eq!(&byte, b"x");
+        table.remove_process(child_pid).unwrap();
+        table.remove_process(parent_pid).unwrap();
+    }
+
+    #[test]
+    fn fork_clofork_stream_keeps_data_and_urgent_delivery_to_parent() {
         use crate::process::test_host::NoopHost;
         use wasm_posix_shared::fd_flags::FD_CLOFORK;
         use wasm_posix_shared::socket::{
@@ -5533,8 +5452,14 @@ mod tests {
                 b"X",
                 MSG_OOB | MSG_NOSIGNAL,
             ),
-            Err(Errno::EPIPE)
+            Ok(1)
         );
+        let parent = table.get_mut(parent_pid).unwrap();
+        assert_eq!(
+            crate::syscalls::sys_recv(parent, &mut host, receiver_fd, &mut received, MSG_OOB),
+            Ok(1)
+        );
+        assert_eq!(received[0], b'X');
 
         table.remove_process(child_pid).unwrap();
         table.remove_process(parent_pid).unwrap();
@@ -5583,7 +5508,7 @@ mod tests {
         let owner = unsafe { crate::unix_socket::global_unix_socket_registry() }
             .lookup(ABSTRACT_PATH)
             .unwrap();
-        assert_eq!((owner.pid, owner.sock_idx), (child_pid, socket_index));
+        assert_eq!(owner, table.get(child_pid).unwrap().sockets.get(socket_index).unwrap().endpoint_id);
 
         {
             let (child, locks) = table.process_and_advisory_locks(child_pid).unwrap();
@@ -5591,7 +5516,7 @@ mod tests {
             let owner = unsafe { crate::unix_socket::global_unix_socket_registry() }
                 .lookup(ABSTRACT_PATH)
                 .unwrap();
-            assert_eq!((owner.pid, owner.sock_idx), (child_pid, socket_index));
+            assert_eq!(owner, child.sockets.get(socket_index).unwrap().endpoint_id);
             crate::syscalls::sys_close_with_locks(child, locks, &mut host, alias_fd).unwrap();
         }
         assert!(
@@ -5627,7 +5552,7 @@ mod tests {
             let parent = table.get_mut(parent_pid).unwrap();
             let mut renamed_socket =
                 SocketInfo::new(SocketDomain::Unix, SocketType::Dgram, 0);
-            renamed_socket.bind_path = Some(crate::IoBuffer::copy_from(OLD_NAME).unwrap());
+            renamed_socket.set_unix_bind_path(crate::IoBuffer::copy_from(OLD_NAME).unwrap()).unwrap();
             renamed_socket.state = SocketState::Bound;
             let renamed_index = parent.sockets.alloc(renamed_socket);
             let renamed_ofd = parent.ofd_table.create(
@@ -5643,8 +5568,7 @@ mod tests {
             assert!(
                 unsafe { crate::unix_socket::global_unix_socket_registry() }.register(
                     OLD_NAME.to_vec(),
-                    parent_pid,
-                    renamed_index,
+                    parent.sockets.get(renamed_index).unwrap().endpoint_id,
                 )
             );
 
@@ -5655,7 +5579,7 @@ mod tests {
 
             let mut reused_socket =
                 SocketInfo::new(SocketDomain::Unix, SocketType::Dgram, 0);
-            reused_socket.bind_path = Some(crate::IoBuffer::copy_from(OLD_NAME).unwrap());
+            reused_socket.set_unix_bind_path(crate::IoBuffer::copy_from(OLD_NAME).unwrap()).unwrap();
             reused_socket.state = SocketState::Bound;
             let reused_index = parent.sockets.alloc(reused_socket);
             let reused_ofd = parent.ofd_table.create(
@@ -5672,8 +5596,7 @@ mod tests {
             assert!(
                 unsafe { crate::unix_socket::global_unix_socket_registry() }.register(
                     OLD_NAME.to_vec(),
-                    parent_pid,
-                    reused_index,
+                    parent.sockets.get(reused_index).unwrap().endpoint_id,
                 )
             );
             (renamed_fd, renamed_index, reused_fd, reused_index)
@@ -5695,15 +5618,15 @@ mod tests {
             .lookup(NEW_NAME)
             .unwrap();
         assert_eq!(
-            (renamed_owner.pid, renamed_owner.sock_idx),
-            (child_pid, renamed_index)
+            renamed_owner,
+            table.get(child_pid).unwrap().sockets.get(renamed_index).unwrap().endpoint_id
         );
         let reused_owner = unsafe { crate::unix_socket::global_unix_socket_registry() }
             .lookup(OLD_NAME)
             .unwrap();
         assert_eq!(
-            (reused_owner.pid, reused_owner.sock_idx),
-            (parent_pid, reused_index)
+            reused_owner,
+            table.get(parent_pid).unwrap().sockets.get(reused_index).unwrap().endpoint_id
         );
 
         {
@@ -5746,7 +5669,7 @@ mod tests {
 
         let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
         registry.unregister(ABSTRACT_PATH);
-        assert!(registry.register(ABSTRACT_PATH.to_vec(), PARENT_PID, 0));
+        assert!(registry.register(ABSTRACT_PATH.to_vec(), u64::from(PARENT_PID)));
 
         let mut child = Process::new(CHILD_PID);
         let socket_index = child.sockets.alloc(SocketInfo::new(
@@ -5755,8 +5678,8 @@ mod tests {
             0,
         ));
         assert_eq!(socket_index, 0);
-        child.sockets.get_mut(socket_index).unwrap().bind_path =
-            Some(crate::IoBuffer::copy_from(ABSTRACT_PATH).unwrap());
+        child.sockets.get(socket_index).unwrap()
+            .set_unix_bind_path(crate::IoBuffer::copy_from(ABSTRACT_PATH).unwrap()).unwrap();
         child.ofd_table.create(
             FileType::Regular,
             O_RDONLY,
@@ -5784,12 +5707,10 @@ mod tests {
         let owner = unsafe { crate::unix_socket::global_unix_socket_registry() }
             .lookup(ABSTRACT_PATH)
             .unwrap();
-        assert_eq!((owner.pid, owner.sock_idx), (PARENT_PID, socket_index));
+        assert_eq!(owner, u64::from(PARENT_PID));
 
-        assert!(
-            unsafe { crate::unix_socket::global_unix_socket_registry() }
-                .remove_owner_exact(PARENT_PID, socket_index)
-        );
+        unsafe { crate::unix_socket::global_unix_socket_registry() }
+            .retire_endpoint(u64::from(PARENT_PID));
         assert!(
             unsafe { crate::unix_socket::global_unix_socket_registry() }
                 .lookup(ABSTRACT_PATH)

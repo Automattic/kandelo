@@ -52,8 +52,10 @@ async function bootShell(page: Page) {
  */
 async function guestCommand(page: Page, command: string): Promise<string> {
   const terminal = page.getByRole("button", { name: "Terminal", exact: true });
+  const shell = page.getByRole("tab", { name: "TTY1", exact: true });
   const showTerminal = async () => {
     if (await terminal.getAttribute("aria-current") !== "true") await terminal.click();
+    if (await shell.count() && await shell.getAttribute("aria-selected") !== "true") await shell.click();
   };
   await showTerminal();
   const protocol = buildTerminalCommand(command);
@@ -80,7 +82,7 @@ async function processNames(page: Page): Promise<string> {
 }
 
 async function signal(page: Page, name: string, sig: "STOP" | "CONT") {
-  const output = await guestCommand(page, `p=$(ps | awk -v n='${name}' 'NR > 1 && index($0, n) && $2 !~ /(bash|awk|tr)$/ && $2 != "ps" {print $1}' | tr '\\n' ' '); [ -n "$p" ] && kill -${sig} $p && echo signalled $p`);
+  const output = await guestCommand(page, `p=$(ps | awk -v name='${name}' 'NR > 1 { count = split($2, path, "/"); if (path[count] == name) print $1 }'); [ -n "$p" ] && kill -${sig} "$p" && echo signalled "$p"`);
   expect(output, `${name} must be running`).toContain("signalled");
 }
 
@@ -105,16 +107,13 @@ test("Freeciv and a LÖVE game play together in one computer", async ({ page }) 
   test.setTimeout(600_000);
   await installAudioProbe(page);
   await bootShell(page);
-  await guestCommand(page, "(/usr/bin/freeciv >/tmp/freeciv.log 2>&1 &)");
+  await guestCommand(page, "kandelo-page-terminal --display=kms '/usr/bin/freeciv >/tmp/freeciv.log 2>&1' &");
   await expect(page.locator('[data-audio-active="true"]')).toHaveCount(1, { timeout: 180_000 });
   await expectRunningMachineAudio(page);
   await expectAudible(page, "Freeciv menu music");
 
-  // The user's report: a second game in the same computer found no audio
-  // device. A second KMS game cannot share the console's one display with
-  // Freeciv (that is the display's boundary, not audio's), so this LÖVE
-  // program runs headless, as the packaged audio-check does, and loops
-  // BYTEPATH's music through LÖVE's audio API and SDL2's OSS backend.
+  // Freeciv owns the KMS display. A headless LÖVE program loops BYTEPATH's
+  // music through LÖVE's audio API and SDL2's OSS backend.
   await guestCommand(page, [
     "mkdir -p /tmp/love-mix",
     "printf 'function love.conf(t) t.window = false t.modules.graphics = false t.modules.window = false end\\n' > /tmp/love-mix/conf.lua",
@@ -135,18 +134,18 @@ test("Freeciv and a LÖVE game play together in one computer", async ({ page }) 
   expect(log).toContain("love-mix: playing");
   expect(log).not.toContain("No such audio device");
 
-  await expectEachAudibleWhileTheOtherHoldsAStream(page, "freeciv", "love");
+  await expectEachAudibleWhileTheOtherHoldsAStream(page, "client.wasm", "love");
 });
 
 test("ffplay plays alongside the SDL2 demo", async ({ page }) => {
   test.setTimeout(600_000);
   await installAudioProbe(page);
   await bootShell(page);
-  await guestCommand(page, "(/usr/bin/sdl2 >/tmp/sdl2.log 2>&1 &)");
+  await guestCommand(page, "kandelo-page-terminal --display=kms '/usr/bin/sdl2 >/tmp/sdl2.log 2>&1' &");
   await expect(page.locator('[data-audio-active="true"]')).toHaveCount(1, { timeout: 180_000 });
   await expectRunningMachineAudio(page);
   await expectAudible(page, "SDL2 demo sound shader");
   await guestCommand(page,
-    "(ffplay -hide_banner -loglevel error -nodisp -autoexit -f lavfi -i sine=frequency=440:duration=120 >/tmp/ffplay.log 2>&1 &)");
-  await expectEachAudibleWhileTheOtherHoldsAStream(page, "/usr/bin/sdl2", "ffplay");
+    "(ffplay -hide_banner -loglevel error -nodisp -f lavfi -i sine=frequency=440 >/tmp/ffplay.log 2>&1 &)");
+  await expectEachAudibleWhileTheOtherHoldsAStream(page, "sdl2", "ffplay");
 });

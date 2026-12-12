@@ -12,9 +12,9 @@ for (const { stopped, resume } of [
   { stopped: true, resume: false },
   { stopped: false, resume: true },
 ]) {
-  test(`persistent shutdown retires a ${stopped ? "stopped" : "sleeping"} daemon${resume ? " after audio activation" : ""} and permits strict recovery`, async ({ playwright, browserName, baseURL }, testInfo) => {
+  test(`persistent shutdown retires a ${stopped ? "stopped" : "sleeping"} daemon${resume ? " with an audio activation request" : ""} and permits strict recovery`, async ({ playwright, browserName, baseURL }, testInfo) => {
     test.setTimeout(90_000);
-    const filesystem = KandeloImageFs.create();
+    const filesystem = KandeloImageFs.create(readFileSync(resolveBinary("kandelo_image_module32.wasm")));
     filesystem.setImageCapacity(8 * 1024 * 1024);
     filesystem.writeFile("/state", new TextEncoder().encode("before"));
     const image = await filesystem.saveImage();
@@ -124,9 +124,9 @@ for (const { stopped, resume } of [
           const afterShutdown = await page.evaluate(() => (window as any).__terminalPersistence.snapshot());
           expect(afterShutdown.exits).toEqual([137]);
           expect(afterShutdown.diagnostics.every((message: string) => message.includes("PCM audio context is quarantined"))).toBe(true);
-          if (resume && browserName === "firefox" && process.platform === "darwin") {
-            expect(afterShutdown.diagnostics.some((message: string) => message.includes("PCM audio context is quarantined"))).toBe(true);
-          } else {
+          // Shutdown can close a pending audio request before it acquires a
+          // context. Firefox on macOS can also report a quarantined context.
+          if (!(resume && browserName === "firefox" && process.platform === "darwin")) {
             expect(afterShutdown.diagnostics).toEqual([]);
           }
           await page.route(imageUrl, route => route.abort("failed"));

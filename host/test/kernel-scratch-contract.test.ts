@@ -427,6 +427,14 @@ const ownershipSeeds: OwnershipSeed[] = [
   },
   {
     declaration:
+      "host/src/kernel-worker.ts::CentralizedKernelWorker.#kernelInstanceForEntry",
+    target: "return",
+    owner: "kernel",
+    form: "instance",
+    why: "This selector returns the scoped kernel instance for an active entry or the worker's gated kernel instance.",
+  },
+  {
+    declaration:
       "host/src/kernel-worker.ts::CentralizedKernelWorker.#scratchRegion",
     target: "value",
     owner: "kernel",
@@ -749,7 +757,11 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#dequeueSignalForDelivery::kernel-export-direct-use::hasWork(channel.pid, tid)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.handleIncomingVirtualTcpConnection::kernel-export-direct-use::( this.#kernelInstanceForEntry(entry).exports.kernel_tcp_connection_id as ( recv: number, send: number, ) => number )(recvPipeIdx, recvPipeIdx + 1)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#tcpConnectionIdWithinKernelEntry::kernel-export-direct-use::identify(recvPipeIdx, recvPipeIdx + 1)",
+  ),
+  // The routed peer reset reports only owned pipe IDs, a token and a drain flag.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#reportTcpPeerResetWithinKernelEntry::kernel-export-direct-use::report(recvPipeIdx, recvPipeIdx + 1, connectionId, Number(drained))",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#startIncomingVirtualTcpConnectionPump.pumpHostPhase::kernel-export-direct-use::reset(recvPipeIdx, sendPipeIdx, connectionId)",
@@ -2364,6 +2376,17 @@ describe("kernel scratch static contract", () => {
       kernelWasmApiSource,
       "kernel_publish_process_exit",
     )).toEqual([{ name: "pid", type: "u32" }]);
+  });
+
+  it("keeps the reviewed wake settlement scalar-only", () => {
+    expect(kernelExportSignatureFromSnapshot(
+      abiSnapshotSource,
+      "kernel_settle_wakeup_events",
+    )).toBe("() -> (i32)");
+    expect(rustKernelExportParameters(
+      kernelWasmApiSource,
+      "kernel_settle_wakeup_events",
+    )).toEqual([]);
   });
 
   it("rejects a same-Wasm-signature pointer-pair reorder", () => {

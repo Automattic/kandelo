@@ -1,0 +1,1 @@
+Deliver kernel-captured process credentials through SO_PASSCRED on Unix datagram sockets.

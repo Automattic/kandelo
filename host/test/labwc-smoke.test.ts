@@ -9,9 +9,6 @@ import { NodeKernelHost } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 import { WLROOTS_ENV, compositorBytes, requireSession, sessionRootfs } from "./wlroots-session";
 
-const client = resolveBinary("programs/wlclient-test.wasm");
-const dash = resolveBinary("programs/dash.wasm");
-requireSession("labwc");
 const bytes = (path: string | URL) => new Uint8Array(readFileSync(path));
 const text = (value: string) => new TextEncoder().encode(value);
 const WIDTH = 1024, HEIGHT = 768;
@@ -54,6 +51,9 @@ function latestMotion(stdout: string): { x: number; y: number } | undefined {
 // ordinary pixman session's dumb buffers are refused as well.
 describe.skip("labwc — real decorated floating sessions", () => {
   it("moves and focuses a presented client, exits cleanly and releases KMS for the next session", async () => {
+    requireSession("labwc");
+    const client = resolveBinary("programs/wlclient-test.wasm");
+    const dash = resolveBinary("programs/dash.wasm");
     let stdout = "", stderr = "";
     const host = new NodeKernelHost({
       rootfsImage: await sessionRootfs("labwc", [

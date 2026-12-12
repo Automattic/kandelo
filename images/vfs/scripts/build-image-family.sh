@@ -60,5 +60,5 @@ disk="$stage/$family-vfs.kandelo-disk"
 "$WASM_POSIX_XTASK_BIN" vfs-image build "images/vfs/manifests/products/$family.kandelo-manifest#*" images/rootfs \
   --base "$base" --shell-derived --reuse-inherited --compress "${inputs[@]}" \
   --artifact "control=$(realpath -- "$control")" --artifact "syslogd=$(realpath -- "$syslogd")" -o "$disk"
-node --import tsx scripts/check-image-layout.ts --require-demo-config --require-session "$family-vfs" "$disk"
+node --import tsx scripts/check-image-layout.ts --build-reader --require-demo-config --require-session "$family-vfs" "$disk"
 mv -f -- "$disk" "$output"

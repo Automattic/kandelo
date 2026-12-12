@@ -61,6 +61,21 @@ describe("HostFileSystem component-wise path resolution", () => {
     expect(existsSync(join(root, "target.txt"))).toBe(true);
   });
 
+  it("reports the walked file identity and respects final symlinks and trailing slashes", () => {
+    mkdirSync(join(root, "directory"));
+    writeFileSync(join(root, "directory", "file"), "data");
+    symlinkSync("directory/file", join(root, "file-link"));
+    symlinkSync("directory", join(root, "directory-link"));
+
+    const file = hostFs.stat("/directory/file");
+    expect(hostFs.stat("/file-link").ino).toBe(file.ino);
+    expect(hostFs.lstat("/file-link").ino).not.toBe(file.ino);
+    expect(hostFs.lstat("/directory-link/").ino).toBe(hostFs.stat("/directory").ino);
+    expect(hostFs.stat("/directory/.").ino).toBe(hostFs.stat("/directory").ino);
+    expect(() => hostFs.stat("/file-link/")).toThrow(/ENOTDIR/);
+    expect(() => hostFs.lstat("/missing")).toThrow(/ENOENT/);
+  });
+
   it("does not follow a final symlink for an exclusive create", () => {
     symlinkSync("created-through-link", join(root, "exclusive-link"));
 
@@ -139,6 +154,21 @@ describe("HostFileSystem utimens metadata", () => {
     const result = hostFs.stat("/timestamps");
     expect(result.atimeMs).toBe(before.atimeMs);
     expect(result.mtimeMs).toBe(30_000);
+  });
+
+  it("sets pre-epoch times on the native file and preserves them with UTIME_OMIT", () => {
+    const nativePath = join(root, "pre-epoch");
+    writeFileSync(nativePath, "data");
+
+    hostFs.utimensat("/pre-epoch", -1, 250_000_000, -2, 500_000_000);
+    const native = statSync(nativePath);
+    expect([native.atimeMs, native.mtimeMs]).toEqual([-750, -1500]);
+    expect(hostFs.stat("/pre-epoch").mtimeMs).toBe(-1500);
+
+    hostFs.utimensat("/pre-epoch", 0, UTIME_OMIT, 1, 0);
+    expect(statSync(nativePath).atimeMs).toBe(-750);
+    expect(hostFs.stat("/pre-epoch").atimeMs).toBe(-750);
+    expect(hostFs.stat("/pre-epoch").mtimeMs).toBe(1000);
   });
 
   it("drops timestamp overrides after an external native mutation", () => {

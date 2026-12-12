@@ -76,7 +76,7 @@ else
 fi
 export WASM_POSIX_SYSROOT="$SDK_SYSROOT"
 
-NPROC="$(sysctl -n hw.ncpu 2>/dev/null || nproc)"
+NPROC="${WASM_POSIX_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc)}"
 HOST_CC_COMMAND="${HOST_CC:-}"
 HOST_CXX_COMMAND="${HOST_CXX:-}"
 if [ -n "${NIX_CC_FOR_BUILD:-}" ]; then
@@ -152,10 +152,10 @@ fi
 # --- Apply wasm32 source patches ---
 echo "==> Applying wasm32 source patches..."
 
-# 1. Patch mariadb_connector_c.cmake: disable SSL for cross-builds
+# 1. Honor the native helper build’s explicit Connector/C SSL setting
 CONC_CMAKE="$SRC_DIR/cmake/mariadb_connector_c.cmake"
 if grep -q 'IF(NOT CONC_WITH_SSL)' "$CONC_CMAKE" 2>/dev/null; then
-    echo "  Patching cmake/mariadb_connector_c.cmake (disable SSL for cross-build)..."
+    echo "  Patching cmake/mariadb_connector_c.cmake (honor explicit host SSL setting)..."
     sed -i.bak 's/IF(NOT CONC_WITH_SSL)/IF(NOT CONC_WITH_SSL AND NOT CONC_WITH_SSL STREQUAL "OFF")/' "$CONC_CMAKE"
 fi
 
@@ -267,6 +267,19 @@ fi
     echo "ERROR: libcxx resolve missing include/c++/v1 at $LIBCXX_PREFIX" >&2
     exit 1
 }
+
+# Resolve OpenSSL for the guest so CMake cannot select a native library.
+OPENSSL_PREFIX="${WASM_POSIX_DEP_OPENSSL_DIR:-}"
+if [ -z "$OPENSSL_PREFIX" ]; then
+    echo "==> Resolving openssl via cargo xtask build-deps..."
+    OPENSSL_PREFIX="$(resolve_dep openssl)"
+fi
+for member in include/openssl/ssl.h lib/libssl.a lib/libcrypto.a; do
+    if [ ! -f "$OPENSSL_PREFIX/$member" ]; then
+        echo "ERROR: OpenSSL dependency is missing $member at $OPENSSL_PREFIX" >&2
+        exit 1
+    fi
+done
 
 # The resolver normally provides these variables. Export the same authority for
 # direct invocation after resolving its fallback so the shared helper can build
@@ -399,15 +412,25 @@ cd "$CROSS_BUILD_DIR"
 # MariaDB's linked checks. Set it for those checks and for my_config.h too.
 # Disable DTrace so CMake does not select the build machine's dtrace.
 SOURCE_PREFIX_MAP="-ffile-prefix-map=$BUILD_STATE_ROOT=/usr/src/kandelo-build/mariadb"
-cmake "$SRC_DIR" \
+CROSS_CONFIGURE_LOG="$CROSS_BUILD_DIR/configure.log"
+if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
+    cross_xtask="$WASM_POSIX_XTASK_BIN"
+else
+    xtask_host="$(rustc -vV | sed -n 's/^host: //p')"
+    test -n "$xtask_host"
+    cross_xtask="cargo;run;--manifest-path;$REPO_ROOT/Cargo.toml;--locked;--quiet;-p;xtask;--target;$xtask_host;--"
+fi
+if cmake "$SRC_DIR" \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE" \
+    -DKANDELO_CLIENT_TEST_PLUGIN_CMAKE="$SCRIPT_DIR/client-test-plugin.cmake" \
+    -DKANDELO_XTASK_COMMAND="$cross_xtask" \
     -DCMAKE_INSTALL_PREFIX=/usr \
     -DINSTALL_MYSQLDATADIR=/var/lib/mysql \
     -DIMPORT_EXECUTABLES="$HOST_BUILD_DIR/import_executables.cmake" \
     \
     -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_C_FLAGS=-D_GNU_SOURCE=1 \
+    -DCMAKE_C_FLAGS="-D_GNU_SOURCE=1 -DKANDELO_WORKER_REALTIME_CLOCK=1" \
     -DCMAKE_CXX_FLAGS="-D_GNU_SOURCE=1 -isystem \"$SYSROOT/include/c++/v1\"" \
     -DCMAKE_CXX_STANDARD_LIBRARIES="-lc++ -lc++abi" \
     -DCMAKE_REQUIRED_DEFINITIONS=-D_GNU_SOURCE=1 \
@@ -427,14 +450,17 @@ cmake "$SRC_DIR" \
     -DWITHOUT_DYNAMIC_PLUGIN=ON \
     -DDISABLE_SHARED=ON \
     \
-    -DWITH_SSL=OFF \
-    -DCONC_WITH_SSL=OFF \
+    -DWITH_SSL=system \
+    -DCONC_WITH_SSL=OPENSSL \
+    -DOPENSSL_ROOT_DIR="$OPENSSL_PREFIX" \
+    -DOPENSSL_INCLUDE_DIR="$OPENSSL_PREFIX/include" \
+    -DOPENSSL_SSL_LIBRARY="$OPENSSL_PREFIX/lib/libssl.a" \
+    -DOPENSSL_CRYPTO_LIBRARY="$OPENSSL_PREFIX/lib/libcrypto.a" \
     -DWITH_PCRE=system \
     -DWITH_EDITLINE=bundled \
     -DWITH_ZLIB=system \
     -DWITH_SYSTEMD=no \
     -DWITH_WSREP=OFF \
-    -DDISABLE_THREADPOOL=ON \
     \
     -DPLUGIN_INNODB=STATIC \
     -DPLUGIN_INNOBASE=STATIC \
@@ -448,7 +474,7 @@ cmake "$SRC_DIR" \
     -DPLUGIN_SPHINX=NO \
     -DPLUGIN_COLUMNSTORE=NO \
     -DPLUGIN_S3=NO \
-    -DPLUGIN_PERFSCHEMA=NO \
+    -DPLUGIN_PERFSCHEMA=STATIC \
     -DPLUGIN_CRACKLIB_PASSWORD_CHECK=NO \
     -DPLUGIN_AUTH_GSSAPI=NO \
     -DPLUGIN_AUTH_PAM=NO \
@@ -469,7 +495,13 @@ cmake "$SRC_DIR" \
     -DPLUGIN_PARTITION=STATIC \
     \
     -DHAVE_LLVM_LIBCPP=OFF \
-    2>&1 | tail -40
+    >"$CROSS_CONFIGURE_LOG" 2>&1; then
+    tail -40 "$CROSS_CONFIGURE_LOG"
+else
+    status=$?
+    cat "$CROSS_CONFIGURE_LOG" >&2
+    exit "$status"
+fi
 
 echo "==> CMake configuration complete. Starting build..."
 
@@ -482,6 +514,15 @@ if make -j"$NPROC" mariadb > "$MARIADB_CLIENT_LOG" 2>&1; then
     tail -10 "$MARIADB_CLIENT_LOG"
 else
     tail -60 "$MARIADB_CLIENT_LOG" >&2
+    exit 1
+fi
+
+# The stock mysql-test-run initializes MYSQL_CLIENT_TEST before selecting
+# cases. Build the real upstream client test program with the same SDK.
+echo "==> Building MariaDB client test executable..."
+CLIENT_TEST_LOG="$CROSS_BUILD_DIR/build-mariadb-client-test.log"
+if ! make -j"$NPROC" mariadb-client-test > "$CLIENT_TEST_LOG" 2>&1; then
+    cat "$CLIENT_TEST_LOG" >&2
     exit 1
 fi
 
@@ -512,6 +553,56 @@ else
     exit 1
 fi
 
+# Build the upstream utilities invoked by mysql-test and administrative clients.
+utility_sources=(
+    client/mariadb-admin
+    client/mariadb-binlog
+    client/mariadb-check
+    client/mariadb-conv
+    client/mariadb-dump
+    client/mariadb-import
+    tests/mariadb-client-test
+    client/mariadb-plugin
+    client/mariadb-show
+    client/mariadb-slap
+    sql/mariadb-tzinfo-to-sql
+    client/mariadb-upgrade
+    extra/my_print_defaults
+    extra/perror
+    extra/replace
+    storage/maria/aria_chk
+    storage/maria/aria_pack
+    storage/myisam/myisam_ftdump
+    storage/myisam/myisamchk
+    storage/myisam/myisamlog
+    storage/myisam/myisampack
+    mysql-test/lib/My/SafeProcess/my_safe_process
+)
+utility_targets=()
+for utility in "${utility_sources[@]}"; do
+    utility_targets+=("${utility##*/}")
+done
+UTILITY_LOG="$CROSS_BUILD_DIR/build-mariadb-utilities.log"
+if ! make -j"$NPROC" "${utility_targets[@]}" > "$UTILITY_LOG" 2>&1; then
+    tail -60 "$UTILITY_LOG" >&2
+    exit 1
+fi
+mkdir -p "$INSTALL_DIR/bin"
+for utility in "${utility_sources[@]}"; do
+    cp "$CROSS_BUILD_DIR/$utility.wasm" "$INSTALL_DIR/bin/${utility##*/}.wasm"
+done
+
+system_table_sources=(
+    "$SRC_DIR/scripts/fill_help_tables.sql"
+    "$SRC_DIR/scripts/mysql_performance_tables.sql"
+    "$SRC_DIR/scripts/mysql_system_tables.sql"
+    "$SRC_DIR/scripts/mysql_system_tables_data.sql"
+    "$SRC_DIR/scripts/mysql_test_data_timezone.sql"
+    "$SRC_DIR/scripts/mysql_test_db.sql"
+    "$CROSS_BUILD_DIR/scripts/maria_add_gis_sp_bootstrap.sql"
+    "$CROSS_BUILD_DIR/scripts/mysql_fix_privilege_tables.sql"
+)
+
 # Check if mariadbd was built (10.5+ renames mysqld → mariadbd)
 MYSQLD_BIN="$CROSS_BUILD_DIR/sql/mariadbd.wasm"
 if [ -f "$MYSQLD_BIN" ]; then
@@ -527,28 +618,34 @@ if [ -f "$MYSQLD_BIN" ]; then
 
     # Copy the declared bootstrap SQL runtime members. These files are part of
     # MariaDB's package contract, so missing upstream source is a build error.
-    for system_table in \
-        mysql_system_tables.sql \
-        mysql_system_tables_data.sql; do
-        [ -f "$SRC_DIR/scripts/$system_table" ] || {
-            echo "ERROR: MariaDB source is missing scripts/$system_table" >&2
+    for system_table_source in "${system_table_sources[@]}"; do
+        system_table="${system_table_source##*/}"
+        [ -f "$system_table_source" ] || {
+            echo "ERROR: MariaDB bootstrap SQL is missing: $system_table_source" >&2
             exit 1
         }
-        cp "$SRC_DIR/scripts/$system_table" "$INSTALL_DIR/share/mysql/"
+        cp "$system_table_source" "$INSTALL_DIR/share/mysql/"
     done
 
-    # Copy error message files (generated by comp_err during build)
+    # Include all catalogs emitted by the pinned comp_err generator.
     SHARE_BUILD="$CROSS_BUILD_DIR/sql/share"
-    if [ -d "$SHARE_BUILD" ]; then
-        echo "==> Copying error message files..."
-        for lang in bulgarian chinese czech danish dutch english estonian french german greek hindi hungarian italian japanese korean norwegian norwegian-ny polish portuguese romanian russian serbian slovak spanish swedish ukrainian; do
-            if [ -d "$SHARE_BUILD/$lang" ] && [ -f "$SHARE_BUILD/$lang/errmsg.sys" ]; then
-                mkdir -p "$INSTALL_DIR/share/$lang"
-                cp "$SHARE_BUILD/$lang/errmsg.sys" "$INSTALL_DIR/share/$lang/"
-            fi
-        done
-        echo "==> Error message files copied."
-    fi
+    [ -s "$SHARE_BUILD/english/errmsg.sys" ] || {
+        echo "ERROR: MariaDB did not generate its error-message catalogs" >&2
+        exit 1
+    }
+    catalogs=()
+    for catalog in "$SHARE_BUILD"/*/errmsg.sys; do
+        locale="${catalog%/errmsg.sys}"
+        locale="${locale##*/}"
+        install -Dm644 "$catalog" "$INSTALL_DIR/share/$locale/errmsg.sys"
+        TZ=UTC touch -t 198001010000 "$INSTALL_DIR/share/$locale/errmsg.sys"
+        catalogs+=("$locale/errmsg.sys")
+    done
+    rm -f -- "$INSTALL_DIR/bin/mariadb-errmsg.zip"
+    (
+        cd "$INSTALL_DIR/share"
+        printf '%s\n' "${catalogs[@]}" | LC_ALL=C sort | TZ=UTC zip -q -X "$INSTALL_DIR/bin/mariadb-errmsg.zip" -@
+    )
 
     echo "==> MariaDB install directory: $INSTALL_DIR"
 else
@@ -618,6 +715,16 @@ fi
 # at mariadb-install-64/, which then made build-mariadb-vfs.sh's wasm64
 # branch fail with "mariadbd.wasm not found".
 source "$REPO_ROOT/scripts/install-local-binary.sh"
+
+# Only the test image installs the upstream QA client authentication module.
+mariadb_install_mirror="${WASM_POSIX_INSTALL_LOCAL_MIRROR:-1}"
+if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+    mariadb_install_mirror=0
+fi
+WASM_POSIX_INSTALL_LOCAL_MIRROR="$mariadb_install_mirror" \
+    WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
+    install_local_binary mariadb "$CROSS_BUILD_DIR/tests/qa_auth_client.so" qa_auth_client.so
+
 if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
     WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
         WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
@@ -632,9 +739,18 @@ if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
             WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
             WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
             install_local_binary mariadb "$INSTALL_DIR/bin/mysqltest.wasm" mysqltest.wasm || true
-    for system_table in \
-        mysql_system_tables.sql \
-        mysql_system_tables_data.sql; do
+    for utility in "${utility_targets[@]}"; do
+        WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
+            WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
+            WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
+            install_local_binary mariadb "$INSTALL_DIR/bin/$utility.wasm" "$utility.wasm"
+    done
+    WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
+        WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled \
+        WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
+        install_local_binary mariadb "$INSTALL_DIR/bin/mariadb-errmsg.zip" mariadb-errmsg.zip
+    for system_table_source in "${system_table_sources[@]}"; do
+        system_table="${system_table_source##*/}"
         WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
             WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
             install_local_runtime_file mariadb \
@@ -649,9 +765,15 @@ else
     [ -f "$INSTALL_DIR/bin/mysqltest.wasm" ] && \
         WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
             install_local_binary mariadb "$INSTALL_DIR/bin/mysqltest.wasm" mysqltest.wasm || true
-    for system_table in \
-        mysql_system_tables.sql \
-        mysql_system_tables_data.sql; do
+    for utility in "${utility_targets[@]}"; do
+        WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
+            install_local_binary mariadb "$INSTALL_DIR/bin/$utility.wasm" "$utility.wasm"
+    done
+    WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled \
+        WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
+        install_local_binary mariadb "$INSTALL_DIR/bin/mariadb-errmsg.zip" mariadb-errmsg.zip
+    for system_table_source in "${system_table_sources[@]}"; do
+        system_table="${system_table_source##*/}"
         WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
             install_local_runtime_file mariadb \
                 "$INSTALL_DIR/share/mysql/$system_table" \

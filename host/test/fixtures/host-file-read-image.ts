@@ -1,15 +1,15 @@
 import { readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
 import { HostFileSystem } from "../../src/vfs/host-fs";
 import { resolveBinary } from "../../src/binary-resolver";
+import { persistenceOverwriteProgramPath } from "./persistence-overwrite-program";
 
 export async function hostFileReadImage(directory: string) {
-  const repository = resolve(import.meta.dirname, "../../..");
-  const filesystem = KandeloImageFs.createPositioned(new Uint8Array(readFileSync(join(repository,
-    "local-binaries/kandelo_image_module_positioned32.wasm"))));
-  const program = new Uint8Array(readFileSync(resolveBinary("test-fixtures/wasm32/persistence-overwrite.wasm")));
+  const imageModule = readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm"));
+  const filesystem = KandeloImageFs.createPositioned(new Uint8Array(imageModule));
+  const program = new Uint8Array(readFileSync(persistenceOverwriteProgramPath));
   const value = Uint8Array.from({ length: 257 }, (_, index) => index % 251);
   const large = Uint8Array.from({ length: 2051 }, (_, index) => (index + 17) % 251);
   filesystem.setImageCapacity(64 * 1024 * 1024);

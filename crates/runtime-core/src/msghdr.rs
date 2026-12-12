@@ -222,7 +222,8 @@ pub fn read_msghdr(
 /// Counts come from the exact kernel queue, not caller-chosen physical bounds.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_receive_outputs(host: &mut dyn HostIO, pid: i32, addr: u64,
-    width: u8, header: &NativeMsghdr, entries: &[NativeIovec], rights: usize, name_len: usize) -> Result<(), Errno> {
+    width: u8, header: &NativeMsghdr, entries: &[NativeIovec],
+    shape: &crate::syscalls::RecvmsgOutputShape) -> Result<(), Errno> {
     let layout = msghdr_layout(width)?;
     let mut check = |address: u64, len: usize| {
         if len != 0 && host.proc_validate_range(pid, address, len, wasm_posix_shared::ProcessMemoryAccess::Write) < 0 {
@@ -235,14 +236,24 @@ pub(crate) fn prepare_receive_outputs(host: &mut dyn HostIO, pid: i32, addr: u64
     }
     if header.name_addr != 0 {
         check(addr.checked_add(layout.name_len as u64).ok_or(Errno::EFAULT)?, 4)?;
-        check(header.name_addr, name_len.min(header.name_len as usize))?;
+        check(header.name_addr, shape.name_len.min(header.name_len as usize))?;
     }
     if header.control_addr != 0 {
-        let count = rights.min(control_fd_capacity(width, header.control_len)?);
-        if count != 0 {
+        let credential_len = if shape.credentials {
+            credential_control_span(width, header.control_len)?
+        } else {
+            0
+        };
+        let ipv6_len = ipv6_control_span(width, header.control_len - credential_len, &shape.ipv6)?;
+        let remaining = header.control_len - credential_len - ipv6_len;
+        let count = shape.rights.min(control_fd_capacity(width, remaining)?);
+        let rights_len = if count != 0 {
             let bytes = count.checked_mul(SCM_RIGHTS_FD_BYTES).ok_or(Errno::EOVERFLOW)?;
-            check(header.control_addr, control_space(width, bytes)?.min(header.control_len as usize))?;
-        }
+            control_space(width, bytes)?.min(remaining as usize)
+        } else {
+            0
+        };
+        check(header.control_addr, (credential_len + ipv6_len) as usize + rights_len)?;
     }
     Ok(())
 }
@@ -355,17 +366,31 @@ pub fn gather(
     pid: i32,
     entries: &[NativeIovec],
 ) -> Result<crate::IoBuffer<u8>, Errno> {
-    let total = iovec_total(entries)?;
-    let mut out = guest_ptr::zeroed_io_staging(total, platform_limits::MAX_REPORTABLE_TRANSFER_BYTES)?;
-    let mut cursor = 0usize;
+    gather_prefix(host, pid, entries, iovec_total(entries)?)
+}
+
+/// Gather a single transfer's admitted prefix without allocating for the tail.
+pub(crate) fn gather_prefix(
+    host: &mut dyn HostIO,
+    pid: i32,
+    entries: &[NativeIovec],
+    length: usize,
+) -> Result<crate::IoBuffer<u8>, Errno> {
+    let mut out =
+        guest_ptr::zeroed_io_staging(length, platform_limits::MAX_REPORTABLE_TRANSFER_BYTES)?;
+    let mut cursor = 0;
     for entry in entries {
-        if entry.len == 0 {
-            continue;
+        if cursor == length {
+            break;
         }
+        let take = entry.len.min(length - cursor);
         guest_ptr::read_guest_bytes_into_at_any_address(
-            host, pid, entry.base, &mut out[cursor..cursor + entry.len],
+            host, pid, entry.base, &mut out[cursor..cursor + take],
         )?;
-        cursor += entry.len;
+        cursor += take;
+    }
+    if cursor != length {
+        return Err(Errno::EINVAL);
     }
     Ok(out)
 }
@@ -462,6 +487,35 @@ pub fn read_control(
     Ok(records)
 }
 
+/// Decode optional IPv6 controls from the caller-native ancillary records.
+pub fn ipv6_datagram_send_control(
+    records: &[NativeCmsg],
+) -> Result<Option<crate::socket::Ipv6DatagramSendControl>, Errno> {
+    use wasm_posix_shared::socket::{IPPROTO_IPV6, IPV6_PKTINFO, IPV6_TCLASS};
+
+    let mut control = None;
+    for record in records.iter().filter(|record| record.level == IPPROTO_IPV6) {
+        let options = control.get_or_insert_with(crate::socket::Ipv6DatagramSendControl::default);
+        match record.cmsg_type {
+            IPV6_PKTINFO => {
+                let bytes = record.data.get(..20).ok_or(Errno::EINVAL)?;
+                let address: [u8; 16] = bytes[..16].try_into().unwrap();
+                options.source = (address != [0; 16]).then_some(address);
+                options.interface = u32::from_le_bytes(bytes[16..].try_into().unwrap());
+            }
+            IPV6_TCLASS => {
+                let bytes = record.data.as_slice().try_into().map_err(|_| Errno::EINVAL)?;
+                options.traffic_class = match i32::from_le_bytes(bytes) {
+                    -1 => None,
+                    value => Some(u8::try_from(value).map_err(|_| Errno::EINVAL)?),
+                };
+            }
+            _ => return Err(Errno::EINVAL),
+        }
+    }
+    Ok(control)
+}
+
 /// Byte size one record occupies in a caller-native control buffer.
 pub fn control_space(pointer_width: u8, data_len: usize) -> Result<usize, Errno> {
     let layout = cmsg_layout(pointer_width)?;
@@ -482,6 +536,114 @@ pub fn control_fd_capacity(pointer_width: u8, control_len: u32) -> Result<usize,
         return Ok(0);
     }
     Ok((control_len - layout.data) / SCM_RIGHTS_FD_BYTES)
+}
+
+const SCM_CREDENTIAL_BYTES: usize = 3 * core::mem::size_of::<u32>();
+
+/// Even a partial control record needs room for its complete header.
+fn fixed_control_span(pointer_width: u8, capacity: u32, data_len: usize) -> Result<u32, Errno> {
+    let header_len = cmsg_layout(pointer_width)?.data;
+    if (capacity as usize) < header_len {
+        return Ok(0);
+    }
+    Ok(capacity.min(control_space(pointer_width, data_len)? as u32))
+}
+
+fn credential_control_span(pointer_width: u8, capacity: u32) -> Result<u32, Errno> {
+    fixed_control_span(pointer_width, capacity, SCM_CREDENTIAL_BYTES)
+}
+
+fn ipv6_control_records(control: &crate::syscalls::Ipv6ReceiveControl) -> impl Iterator<Item = (u32, &[u8])> {
+    use wasm_posix_shared::socket::{IPV6_PKTINFO, IPV6_TCLASS};
+
+    [
+        (IPV6_PKTINFO, control.packet_info.as_ref().map(|bytes| bytes.as_slice())),
+        (IPV6_TCLASS, control.traffic_class.as_ref().map(|bytes| bytes.as_slice())),
+    ]
+    .into_iter()
+    .filter_map(|(kind, data)| data.map(|bytes| (kind, bytes)))
+}
+
+fn ipv6_control_span(
+    pointer_width: u8,
+    capacity: u32,
+    control: &crate::syscalls::Ipv6ReceiveControl,
+) -> Result<u32, Errno> {
+    let mut span = 0;
+    for (_, data) in ipv6_control_records(control) {
+        span += fixed_control_span(pointer_width, capacity - span, data.len())?;
+    }
+    Ok(span)
+}
+
+fn write_fixed_control(
+    host: &mut dyn HostIO,
+    pid: i32,
+    addr: u64,
+    capacity: u32,
+    pointer_width: u8,
+    level: u32,
+    kind: u32,
+    data: &[u8],
+) -> Result<(u32, bool), Errno> {
+    let layout = cmsg_layout(pointer_width)?;
+    let record_len = layout.data + data.len();
+    let published = if addr == 0 { 0 } else {
+        fixed_control_span(pointer_width, capacity, data.len())?
+    };
+    let truncated = (published as usize) < record_len;
+    if published != 0 {
+        const MAX_SPACE: usize = process_layout::cmsghdr::WASM64_SIZE as usize + 20 + 7;
+        let mut bytes = [0; MAX_SPACE];
+        let reported_len = record_len.min(published as usize);
+        guest_ptr::write_native_long(&mut bytes, layout.len, pointer_width, reported_len as i64)?;
+        guest_ptr::write_u32_field(&mut bytes, layout.level, level)?;
+        guest_ptr::write_u32_field(&mut bytes, layout.cmsg_type, kind)?;
+        bytes[layout.data..record_len].copy_from_slice(data);
+        guest_ptr::write_guest_bytes(host, pid, addr, &bytes[..published as usize])?;
+    }
+    Ok((published, truncated))
+}
+
+/// Serialize kernel-supplied credentials before any SCM_RIGHTS record.
+pub(crate) fn write_scm_credentials(
+    host: &mut dyn HostIO,
+    pid: i32,
+    addr: u64,
+    capacity: u32,
+    pointer_width: u8,
+    credentials: [u32; 3],
+) -> Result<(u32, bool), Errno> {
+    let mut data = [0; SCM_CREDENTIAL_BYTES];
+    for (field, value) in data.chunks_exact_mut(4).zip(credentials) {
+        field.copy_from_slice(&value.to_le_bytes());
+    }
+    write_fixed_control(
+        host, pid, addr, capacity, pointer_width, SOL_SOCKET,
+        wasm_posix_shared::socket::SCM_CREDENTIALS, &data,
+    )
+}
+
+pub(crate) fn write_ipv6_control(
+    host: &mut dyn HostIO,
+    pid: i32,
+    addr: u64,
+    capacity: u32,
+    pointer_width: u8,
+    control: &crate::syscalls::Ipv6ReceiveControl,
+) -> Result<(u32, bool), Errno> {
+    use wasm_posix_shared::socket::IPPROTO_IPV6;
+    let mut span = 0;
+    let mut truncated = false;
+    for (kind, data) in ipv6_control_records(control) {
+        let next = addr.checked_add(u64::from(span)).ok_or(Errno::EFAULT)?;
+        let (count, partial) = write_fixed_control(
+            host, pid, next, capacity - span, pointer_width, IPPROTO_IPV6, kind, data,
+        )?;
+        span += count;
+        truncated |= partial;
+    }
+    Ok((span, truncated))
 }
 
 /// Serialize one `SCM_RIGHTS` record into the caller's control buffer.
@@ -629,6 +791,168 @@ mod tests {
     }
 
     #[test]
+    fn ipv6_loopback_recvmsg_returns_destination_and_traffic_class() {
+        use crate::{guest_recvmsg::GuestRecvmsg, lock::AdvisoryLockManager, process::Process, syscalls};
+        use wasm_posix_shared::socket::{
+            AF_INET6, IPPROTO_IPV6, IPV6_PKTINFO, IPV6_RECVPKTINFO, IPV6_RECVTCLASS,
+            IPV6_TCLASS, SOCK_DGRAM,
+        };
+
+        for width in [4, 8] {
+            let mut proc = Process::new(81_220 + u32::from(width));
+            proc.pointer_width = width;
+            let tid = proc.pid;
+            let mut host = GuestMemoryHost::new(BASE, 4096);
+            let mut locks = AdvisoryLockManager::new();
+            let receiver = syscalls::sys_socket(&mut proc, &mut host, AF_INET6, SOCK_DGRAM, 0).unwrap();
+            let sender = syscalls::sys_socket(&mut proc, &mut host, AF_INET6, SOCK_DGRAM, 0).unwrap();
+
+            let mut destination = [0; 28];
+            destination[..2].copy_from_slice(&(AF_INET6 as u16).to_le_bytes());
+            destination[23] = 1;
+            syscalls::sys_bind(&mut proc, &mut host, receiver, &destination).unwrap();
+            assert_eq!(syscalls::sys_getsockname(&proc, receiver, &mut destination), Ok(28));
+            syscalls::sys_setsockopt(&mut proc, receiver, IPPROTO_IPV6, IPV6_RECVPKTINFO, 1).unwrap();
+            syscalls::sys_setsockopt(&mut proc, receiver, IPPROTO_IPV6, IPV6_RECVTCLASS, 1).unwrap();
+            syscalls::sys_setsockopt(&mut proc, sender, IPPROTO_IPV6, IPV6_TCLASS, 40).unwrap();
+            assert_eq!(syscalls::sys_sendto(&mut proc, &mut host, sender, b"udp6", 0, &destination), Ok(4));
+
+            let control = BASE + 512;
+            let pktinfo_space = control_space(width, 20).unwrap();
+            let tclass_space = control_space(width, 4).unwrap();
+            write_iovecs(&mut host, BASE + 128, width, &[NativeIovec { base: BASE + 256, len: 4 }]);
+            write_msghdr(&mut host, BASE, width, NativeMsghdr {
+                name_addr: 0, name_len: 0, iov_addr: BASE + 128, iov_count: 1,
+                control_addr: control, control_len: (pktinfo_space + tclass_space) as u32, flags: 0,
+            });
+            let received = GuestRecvmsg::receive(&mut proc, &mut host, &mut locks, tid, receiver, BASE, 0).unwrap();
+            assert_eq!(received.publish(&mut proc, &mut host, &mut locks), Ok(4));
+            let header = read_msghdr(&mut host, tid as i32, BASE, width).unwrap();
+            let records = read_control(&mut host, tid as i32, control, header.control_len, width).unwrap();
+            syscalls::sys_close(&mut proc, &mut host, sender).unwrap();
+            syscalls::sys_close(&mut proc, &mut host, receiver).unwrap();
+
+            assert_eq!(header.control_len as usize, pktinfo_space + tclass_space);
+            assert_eq!(records.len(), 2);
+            assert_eq!((records[0].level, records[0].cmsg_type), (IPPROTO_IPV6, IPV6_PKTINFO));
+            assert_eq!(&records[0].data[..16], &destination[8..24]);
+            assert_eq!(&records[0].data[16..], &1u32.to_le_bytes());
+            assert_eq!((records[1].level, records[1].cmsg_type), (IPPROTO_IPV6, IPV6_TCLASS));
+            assert_eq!(&records[1].data[..], &40i32.to_le_bytes());
+        }
+    }
+
+    #[test]
+    fn ipv6_sendmsg_control_preserves_packet_source_and_traffic_class() {
+        use wasm_posix_shared::socket::{IPPROTO_IPV6, IPV6_PKTINFO, IPV6_TCLASS};
+
+        let mut packet_info = [0; 20];
+        packet_info[15] = 1;
+        packet_info[16..].copy_from_slice(&1u32.to_le_bytes());
+        let mut records = [
+            NativeCmsg { level: IPPROTO_IPV6, cmsg_type: IPV6_PKTINFO,
+                data: crate::IoBuffer::copy_from(&packet_info).unwrap() },
+            NativeCmsg { level: IPPROTO_IPV6, cmsg_type: IPV6_TCLASS,
+                data: crate::IoBuffer::copy_from(&40i32.to_le_bytes()).unwrap() },
+        ];
+
+        let control = ipv6_datagram_send_control(&records).unwrap().unwrap();
+        assert_eq!(control.source, Some(packet_info[..16].try_into().unwrap()));
+        assert_eq!(control.interface, 1);
+        assert_eq!(control.traffic_class, Some(40));
+        records[1].data = crate::IoBuffer::copy_from(&(-1i32).to_le_bytes()).unwrap();
+        assert_eq!(ipv6_datagram_send_control(&records).unwrap().unwrap().traffic_class, None);
+        records[1].data = crate::IoBuffer::copy_from(&256i32.to_le_bytes()).unwrap();
+        assert!(matches!(ipv6_datagram_send_control(&records), Err(Errno::EINVAL)));
+    }
+
+    #[test]
+    fn unix_datagram_recvmsg_carries_credentials_before_rights() {
+        use crate::{guest_recvmsg::GuestRecvmsg, lock::AdvisoryLockManager, process::Process, syscalls};
+        use wasm_posix_shared::socket::{AF_UNIX, MSG_CTRUNC, SCM_CREDENTIALS, SO_PASSCRED, SOCK_DGRAM};
+
+        for width in [4, 8] {
+            let mut proc = Process::new(81_168);
+            proc.pointer_width = width;
+            let tid = proc.pid;
+            let mut host = GuestMemoryHost::new(BASE, 4096);
+            let mut locks = AdvisoryLockManager::new();
+            let (sender, receiver) = syscalls::sys_socketpair(
+                &mut proc, &mut host, AF_UNIX, SOCK_DGRAM, 0,
+            ).unwrap();
+            let control = BASE + 512;
+            let credential_space = control_space(width, SCM_CREDENTIAL_BYTES).unwrap();
+            let rights_space = control_space(width, SCM_RIGHTS_FD_BYTES).unwrap();
+            let mut header = NativeMsghdr {
+                name_addr: 0, name_len: 0, iov_addr: 0, iov_count: 0,
+                control_addr: control, control_len: (credential_space + rights_space) as u32, flags: 0,
+            };
+
+            syscalls::sys_sendmsg(&mut proc, &mut host, sender, b"", 0, None, vec![]).unwrap();
+            syscalls::sys_setsockopt(&mut proc, receiver, SOL_SOCKET, SO_PASSCRED, 1).unwrap();
+            write_msghdr(&mut host, BASE, width, header);
+            let received = GuestRecvmsg::receive(&mut proc, &mut host, &mut locks, tid, receiver, BASE, 0).unwrap();
+            assert_eq!(received.publish(&mut proc, &mut host, &mut locks), Ok(0));
+            let output = read_msghdr(&mut host, tid as i32, BASE, width).unwrap();
+            let records = read_control(&mut host, tid as i32, control, output.control_len, width).unwrap();
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].cmsg_type, SCM_CREDENTIALS);
+            assert_eq!(&records[0].data[..], &[0u32, 65_534, 65_534].map(u32::to_le_bytes).concat());
+
+            let original = syscalls::sys_memfd_create(&mut proc, b"credentials-and-rights", 0).unwrap();
+            let rights = syscalls::snapshot_scm_rights_fd(&proc, original).unwrap();
+            proc.setresgid(5_001, 5_002, 0).unwrap();
+            proc.setresuid(4_001, 4_002, 0).unwrap();
+            syscalls::sys_sendmsg(&mut proc, &mut host, sender, b"", 0, None, vec![rights]).unwrap();
+            proc.setresuid(0, 0, 0).unwrap();
+            proc.setresgid(0, 0, 0).unwrap();
+            write_msghdr(&mut host, BASE, width, header);
+
+            // Reject a fault in the second record before dequeuing the datagram
+            // or installing any of its descriptors.
+            let fault = control + credential_space as u64;
+            host.write_fault = Some(fault..fault + 1);
+            let before = host.memory.clone();
+            assert_eq!(
+                GuestRecvmsg::receive(&mut proc, &mut host, &mut locks, tid, receiver, BASE, 0).err(),
+                Some(Errno::EFAULT),
+            );
+            assert_eq!(host.memory, before);
+            host.write_fault = None;
+
+            let received = GuestRecvmsg::receive(&mut proc, &mut host, &mut locks, tid, receiver, BASE, 0).unwrap();
+            assert_eq!(received.publish(&mut proc, &mut host, &mut locks), Ok(0));
+            let output = read_msghdr(&mut host, tid as i32, BASE, width).unwrap();
+            assert_eq!(output.control_len, header.control_len);
+            assert_eq!(output.flags, 0);
+            let records = read_control(&mut host, tid as i32, control, output.control_len, width).unwrap();
+            assert_eq!(records.iter().map(|r| r.cmsg_type).collect::<alloc::vec::Vec<_>>(), [SCM_CREDENTIALS, SCM_RIGHTS]);
+            assert_eq!(&records[0].data[..], &[tid, 4_001, 5_001].map(u32::to_le_bytes).concat());
+            let transferred = i32::from_le_bytes(records[1].data[..].try_into().unwrap());
+
+            let rights = syscalls::snapshot_scm_rights_fd(&proc, original).unwrap();
+            syscalls::sys_sendmsg(&mut proc, &mut host, sender, b"", 0, None, vec![rights]).unwrap();
+            header.control_len = (cmsg_layout(width).unwrap().data + 4) as u32;
+            write_msghdr(&mut host, BASE, width, header);
+            let count = proc.fd_table.iter().count();
+            let received = GuestRecvmsg::receive(&mut proc, &mut host, &mut locks, tid, receiver, BASE, 0).unwrap();
+            assert_eq!(received.publish(&mut proc, &mut host, &mut locks), Ok(0));
+            let output = read_msghdr(&mut host, tid as i32, BASE, width).unwrap();
+            assert_eq!(output.control_len, header.control_len);
+            assert_eq!(output.flags, MSG_CTRUNC);
+            let records = read_control(&mut host, tid as i32, control, output.control_len, width).unwrap();
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].cmsg_type, SCM_CREDENTIALS);
+            assert_eq!(&records[0].data[..], &tid.to_le_bytes());
+            assert_eq!(proc.fd_table.iter().count(), count);
+
+            for fd in [sender, receiver, original, transferred] {
+                syscalls::sys_close_with_locks(&mut proc, &mut locks, &mut host, fd).unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn recvmsg_output_faults_preserve_queued_bytes_and_descriptor_ownership() {
         use crate::{guest_recvmsg::GuestRecvmsg, process::Process, lock::AdvisoryLockManager, syscalls};
         use wasm_posix_shared::socket::{AF_UNIX, SOCK_DGRAM, SOCK_STREAM, MSG_CMSG_CLOEXEC, MSG_DONTWAIT};
@@ -686,11 +1010,11 @@ mod tests {
             write_msghdr(&mut host, BASE, width, header);
             let layout = msghdr_layout(width).unwrap();
             host.write_fault = Some(match unused { 0 => BASE + layout.iov as u64..BASE + layout.iov as u64 + width as u64,
-                1 => name + 2..control, _ => control + control_space(width, 4).unwrap() as u64..u64::MAX });
+                1 => name..control, _ => control + control_space(width, 4).unwrap() as u64..u64::MAX });
             let received = GuestRecvmsg::receive(&mut proc, &mut host, &mut locks, tid, receiver, BASE, 0).unwrap();
             assert_eq!(received.publish(&mut proc, &mut host, &mut locks), Ok(0));
             let output = read_msghdr(&mut host, tid as i32, BASE, width).unwrap();
-            assert_eq!(output.name_len, 2); assert_eq!(output.control_len as usize, control_space(width, 4).unwrap());
+            assert_eq!(output.name_len, 0); assert_eq!(output.control_len as usize, control_space(width, 4).unwrap());
             let records = read_control(&mut host, tid as i32, control, output.control_len, width).unwrap();
             let received = i32::from_le_bytes(records[0].data[..4].try_into().unwrap());
             for fd in [sender, receiver, original, received] { syscalls::sys_close_with_locks(&mut proc, &mut locks, &mut host, fd).unwrap(); }

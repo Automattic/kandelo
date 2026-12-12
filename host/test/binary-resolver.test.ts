@@ -249,11 +249,8 @@ function groupedSideModuleWasm(): Uint8Array {
 
 function kernelWasmWithExports(
   abi: number,
-  extraExports: readonly string[] = [],
+  exportNames: readonly string[] = HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS,
 ): Uint8Array {
-  const exportNames = [
-    ...new Set([...HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS, ...extraExports]),
-  ];
   const bytes: number[] = [
     0x00, 0x61, 0x73, 0x6d,
     0x01, 0x00, 0x00, 0x00,
@@ -417,7 +414,25 @@ function writeFixturePackageIdentity(
 }
 
 describe("kernel artifact exec authority", () => {
-  it("rejects a hybrid kernel that exports target-aware and legacy exec entrypoints", () => {
+  it.each([
+    {
+      description: "exports legacy exec entrypoints alongside target-aware ones",
+      exports: [
+        ...HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS,
+        "kernel_exec_prepare",
+        "kernel_exec_setup",
+        "kernel_exec_setup_for_thread",
+        "kernel_execve",
+        "kernel_execveat",
+      ],
+    },
+    {
+      description: "lacks a required child-allocation export",
+      exports: HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS.filter(
+        (name) => name !== "kernel_fork_process",
+      ),
+    },
+  ])("rejects a kernel that $description", ({ exports }) => {
     const sourceRepo = mkdtempSync(join(tmpdir(), "kandelo-kernel-resolver-"));
     cleanupDirs.add(sourceRepo);
     writeFileSync(join(sourceRepo, "Cargo.toml"), "[workspace]\n");
@@ -427,16 +442,10 @@ describe("kernel artifact exec authority", () => {
     );
     process.env.WASM_POSIX_BINARY_RESOLVER_REPO_ROOT = sourceRepo;
 
-    const hybrid = writeCandidate(
+    writeCandidate(
       join(sourceRepo, "local-binaries"),
       "kernel.wasm",
-      kernelWasmWithExports(ABI_VERSION, [
-        "kernel_exec_prepare",
-        "kernel_exec_setup",
-        "kernel_exec_setup_for_thread",
-        "kernel_execve",
-        "kernel_execveat",
-      ]),
+      kernelWasmWithExports(ABI_VERSION, exports),
     );
     const targetAware = writeCandidate(
       join(sourceRepo, "binaries"),
@@ -444,7 +453,6 @@ describe("kernel artifact exec authority", () => {
       kernelWasmWithExports(ABI_VERSION),
     );
 
-    expect(hybrid).not.toBe(targetAware);
     expect(resolveBinary("kernel.wasm")).toBe(targetAware);
   });
 });
@@ -574,6 +582,9 @@ describe("program package source freshness boundary", () => {
   });
 
   it.each(["source-only-v1", "default"])("resolves a direct original under %s without needing an aggregate", (policy) => {
+    // Keep precedence and wrong-generation errors independent of any
+    // source-only projection already present in the build checkout.
+    process.env.WASM_POSIX_BINARY_RESOLVER_REPO_ROOT = makeTempRepo();
     const fixture = createScalarOutputFixture("disabled");
     const originalArtifact = "originals/nested/input.wasm";
     const manifestPath = join(fixturePackageDirectory(fixture.name), "package.toml");
@@ -3139,6 +3150,12 @@ guest_path = '/usr/share/runtime.dat'
     cleanupDirs.add(sourceCache);
 
     const actualRepo = findRepoRoot();
+    const requiredArtifactManifest =
+      "scripts/ci-test-workspace-required-artifacts.txt";
+    const requiredArtifacts = readFileSync(
+      join(actualRepo, requiredArtifactManifest),
+      "utf8",
+    ).trimEnd().split(/\r?\n/);
     const memory64FixtureManifest =
       "scripts/browser-memory64-example-fixtures.txt";
     const memory64FixtureReader =
@@ -3171,6 +3188,7 @@ guest_path = '/usr/share/runtime.dat'
     );
     chmodSync(portableStager, 0o755);
     for (const contractFile of [
+      requiredArtifactManifest,
       memory64FixtureManifest,
       memory64FixtureReader,
     ]) {
@@ -3230,24 +3248,9 @@ exit 2
     );
     chmodSync(xtask, 0o755);
 
-    for (const relPath of [
-      "local-binaries/test-fixtures/wasm32/kms-cursor.wasm",
-      "local-binaries/test-fixtures/wasm32/host-tcp-service-client.wasm",
-      "local-binaries/test-fixtures/wasm32/fork-memory-clone.wasm",
-      "host/wasm/rootfs.kandelo-disk",
-      "examples/gencat.wasm",
-      "examples/pthread_channel_reuse_test.wasm",
-      "examples/wait_lifecycle_test.wasm",
-      "examples/orphan_reparent_test.wasm",
-      ...memory64ExampleOutputs,
-      "benchmarks/wasm/pipe-throughput.wasm",
-      "benchmarks/wasm/file-throughput.wasm",
-      "benchmarks/wasm/syscall-latency.wasm",
-      "benchmarks/wasm/fork-bench.wasm",
-      "benchmarks/wasm/clone-bench.wasm",
-      "benchmarks/wasm/spawn-bench.wasm",
-      "benchmarks/wasm/hello.wasm",
-    ]) {
+    const kernelMirror = "local-binaries/kernel.wasm";
+    for (const relPath of [...requiredArtifacts, ...memory64ExampleOutputs]) {
+      if (relPath === kernelMirror) continue;
       const path = join(sourceRepo, relPath);
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, relPath);
@@ -3276,7 +3279,7 @@ exit 2
     );
     symlinkSync(
       kernelTarget,
-      join(sourceRepo, "local-binaries", "kernel.wasm"),
+      join(sourceRepo, kernelMirror),
     );
 
     const fixture = createMultiOutputFixture();

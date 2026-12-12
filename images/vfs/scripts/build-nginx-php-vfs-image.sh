@@ -62,7 +62,7 @@ mkdir -p "$stage/empty-cache"
 "${xtask[@]}" vfs-image build "$plan#base" images/rootfs "${args[@]}" \
   --manifest-fragment "$plan#opcache" --artifact "opcache=$stage/empty-cache" -o "$stage/prewarm.kandelo-disk"
 node --import tsx "$SCRIPT_DIR/stage-php-opcache.ts" \
-  "$stage/prewarm.kandelo-disk" "$WASM_POSIX_DEP_PHP_DIR/php.wasm" \
+  "$stage/prewarm.kandelo-disk" "$WASM_POSIX_DEP_PHP_DIR/php.wasm" "$WASM_POSIX_DEP_PHP_DIR/php-fpm.wasm" \
   "$WASM_POSIX_DEP_KERNEL_DIR/kandelo-kernel.wasm" "$stage/opcache" /srv/www 0
 
 vfs="$stage/nginx-php-vfs.kandelo-disk"
@@ -70,7 +70,7 @@ vfs="$stage/nginx-php-vfs.kandelo-disk"
   --artifact "opcache=$stage/opcache" \
   --artifact "dinit=$WASM_POSIX_DEP_DINIT_DIR/dinit.wasm" \
   --artifact "dinitctl=$WASM_POSIX_DEP_DINIT_DIR/dinitctl.wasm" -o "$vfs"
-node --import tsx scripts/check-image-layout.ts --require-demo-config --require-session nginx-php-vfs "$vfs"
+node --import tsx scripts/check-image-layout.ts --build-reader --require-demo-config --require-session nginx-php-vfs "$vfs"
 
 if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
   export WASM_POSIX_INSTALL_LOCAL_MIRROR=0

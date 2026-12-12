@@ -36,6 +36,20 @@ snapshots remain available in Git history. Selected
 [SQLite full-run failure analyses](history/sqlite-full-run-failures.md)
 are retained with their historical scope and source records.
 
+## Nginx upstream tests
+
+Run `scripts/dev-shell.sh bash scripts/run-nginx-tests.sh` for the
+maintained smoke cases, or add `--all` to run the complete checkout in
+`/tmp/nginx-tests`. The runner needs the built Kandelo kernel, rootfs,
+and Nginx package. It resolves the guest Perl package and stages its
+standard library once for the run.
+
+Each upstream Perl test runs in a fresh guest. Its Nginx process and
+any TCP or UDP helpers share that guest's loopback network and can use
+guest-owned temporary files. The native `prove` process reads the
+guest's TAP and records the result. Set `TEST_NGINX_CATLOG=1` to include
+the guest error log in the diagnostics printed for failed cases.
+
 ## 2026-10-22 Libevent epoll integration
 
 Libevent 2.1.12 has a reusable library package and an unchanged upstream
@@ -690,9 +704,8 @@ Official SQLite suite inventory after the `getdents64` fix:
   Earlier stopped official `full` runs had already reported 586267, 836413,
   and 839152 cases before completion, so the official path is the path that
   reaches the hundreds-of-thousands case count.
-- `scripts/run-software-unit-tests.sh` now runs SQLite through the official
-  testrunner by default. Set `SQLITE_OFFICIAL_PERMUTATION=all` to run the
-  wider permutation set.
+- `scripts/run-sqlite-project-unit-tests.sh --host both --permutation all`
+  runs the wider official permutation set on both hosts.
 
 The earlier 1394/1393 `full` explain counts were wrong. The VFS image
 contained the missing files, but the kernel consumed a host directory entry
@@ -819,24 +832,11 @@ the exact SQLite case count after the fact.
 
 ## Entry Points
 
-```bash
-# Default pragmatic suite set on both hosts. SpiderMonkey here is the smoke
-# suite because official browser-host SpiderMonkey is not wired yet.
-scripts/run-software-unit-tests.sh
-
-# Run one host.
-scripts/run-software-unit-tests.sh --host node
-scripts/run-software-unit-tests.sh --host browser
-
-# Run selected suites. `mysql` is accepted as an alias for MariaDB.
-scripts/run-software-unit-tests.sh --host browser sqlite php nodejs
-scripts/run-software-unit-tests.sh --host node mariadb spidermonkey-official
-```
-
 | Suite | Node.js host | Browser host |
 |-------|--------------|--------------|
-| MariaDB / mysql-test | `scripts/run-mariadb-tests.sh --all` | `scripts/run-browser-mariadb-tests.sh --all` |
-| SQLite direct Tcl scripts | `scripts/run-sqlite-upstream-tests.sh --all` | `scripts/run-browser-sqlite-upstream-tests.sh --all` |
+| MariaDB direct mysqltest | `scripts/run-mariadb-tests.sh --all` | `scripts/run-browser-mariadb-tests.sh --all` |
+| MariaDB stock main suite | `scripts/run-mariadb-tests.sh --stock` | `scripts/run-browser-mariadb-tests.sh --stock` |
+| SQLite direct Tcl scripts | `scripts/run-sqlite-upstream-tests.sh --all` | Use the official testrunner below. |
 | SQLite official testrunner | `scripts/run-sqlite-official-tests.sh --host node --permutation full` | `scripts/run-sqlite-official-tests.sh --host browser --permutation full` |
 | PHP PHPT runtime tests | `scripts/run-php-upstream-tests.sh --host node --all` | `scripts/run-php-upstream-tests.sh --host browser --all` |
 
@@ -859,11 +859,17 @@ scripts/run-php-upstream-tests.sh --host browser --all --offset 500 --limit 100 
 scripts/run-php-upstream-tests.sh --host node --all --report
 ```
 
+Shared fixture preparation uses HTTP as the positive control in
+`ext/curl/tests/curl_basic_028.phpt`. The PHPT still asserts the warning and
+rejection for FILE under `open_basedir`.
+
 The PHPT harness writes the generated `--FILE--` section as the upstream
 `<test-name>.php` beside each `.phpt` file, then restores any pre-existing file.
 This matches php-src's `run-tests.php` behavior for tests that assert `__FILE__`
-or exception source locations. Browser runs use the same generated path inside
-the `/php-src` VFS image and start a temporary Vite server; set
+or exception source locations. Each Node runner mounts a private copy of
+php-src with exclusive native writers, so guest appends can use the exact
+host-backed append operation. Browser runs use the same generated paths under
+`/var/lib/kandelo-tests/php` in the VFS image and start a temporary Vite server. Set
 `PHP_TEST_VITE_PORT` if port `5201` is occupied. Browser PHPT runs pass Chromium
 Wasm stack-switching flags by default so stack-heavy guest workloads get a
 larger secondary Wasm stack in dedicated workers. Add extra browser flags with
@@ -877,6 +883,8 @@ before comparison, `EXPECTF` placeholders include php-src's `%r...%r` regex and
 `%0` NUL forms, and each PHP process runs with `TEST_PHP_SRCDIR` as its current
 directory so source-root-relative paths such as `./ext/standard/tests/file`
 behave like upstream.
+The harness adds the same `Termsig` line as upstream for shell-style signal
+exits, so comparisons include the guest's termination as well as its output.
 
 | SpiderMonkey smoke | `scripts/run-spidermonkey-unit-tests.sh --host node` | `scripts/run-spidermonkey-unit-tests.sh --host browser` |
 | SpiderMonkey official | `scripts/run-spidermonkey-official-tests.sh --host node --suite both` | Not implemented |
@@ -918,6 +926,8 @@ There are now two SQLite paths:
 
 - Direct script runner: runs each `test/*.test` file once through `testfixture`.
   This is the runner used for the completed Node and browser results above.
+  The Node runner mounts the working directory for an unprivileged guest
+  user so the upstream file-permission tests exercise the kernel's access checks.
 - Official testrunner: invokes SQLite's upstream `test/testrunner.tcl` for
   `veryquick`, `full`, or `all` on the Node or browser host. A `full main.test`
   smoke run completed with `0 errors out of 95 tests`.
@@ -937,6 +947,14 @@ scripts/run-sqlite-official-tests.sh --host browser --permutation full
 scripts/run-sqlite-official-tests.sh --host node --permutation all --explain
 ```
 
+The Node runner's default work directory lives under a private native
+directory. The runner owns its files while guest jobs execute, so the host
+mount supports exact append outcomes. A caller-supplied work directory
+retains the externally mutable host-mount semantics. The official browser
+runner gives each invocation a disposable file-backed volume in its own
+on-disk Chromium profile. The volume has a 5 GiB logical ceiling for external sorts
+and other temporary writes.
+
 SQLite `release`, `mdevtest`, and `sdevtest` are not wired as Kandelo guest
 runs yet because they require rebuilding multiple host configurations and
 running additional fuzz/thread/mptest binaries.
@@ -951,13 +969,58 @@ Build or fetch `kernel.wasm` before running any browser or Node suite:
 
 (`bash build.sh` still works as a deprecated delegator to `./run.sh setup`.)
 
-MariaDB needs `mariadbd`, `mysqltest.wasm`, and the `mysql-test/` tree:
+MariaDB's Node and browser runners use the `mariadb-test` guest image. Prepare
+its curated suite through the normal package build:
 
 ```bash
-bash packages/registry/mariadb/build-mariadb.sh
+./run.sh build mariadb-test
 ```
 
-SQLite needs Tcl, SQLite, and the testfixture binary:
+Both direct runners compose a full test image from the same package
+artifacts for `--all`. Each run uses a private guest for its database. Set
+`MARIADB_TEST_IMAGE` to reuse a previously built test image.
+To run the full main suite with upstream server startup options, test
+combinations, and restart supervision, use `--stock` on either host. Both
+commands use the same pinned fixtures and upstream supervisor. Each stock runner
+uses a private file-backed test volume for server data, logs, and temporary
+tables under `/var/tmp`. The direct Node and browser runners skip cases when they
+invoke the upstream server-control fixtures.
+
+```bash
+scripts/run-mariadb-tests.sh --stock
+scripts/run-mariadb-tests.sh --stock main.date_formats main.default_storage_engine
+scripts/run-browser-mariadb-tests.sh --stock
+scripts/run-browser-mariadb-tests.sh --stock main.date_formats main.default_storage_engine
+```
+
+Add `--list` to run the upstream dry run inside the selected host. For a
+sharded run, use the same names in the listing and test commands. The
+upstream runner can choose different combinations for a named selection.
+
+```bash
+scripts/run-mariadb-tests.sh --stock --list main.shutdown_not_windows
+scripts/run-browser-mariadb-tests.sh --stock --list main.shutdown_not_windows
+```
+
+Both runners use the storage-engine, statistics, and stored-function defaults
+from the pinned upstream mysql-test-run configuration. The packaged
+`have_stat_tables.inc` applies its companion upstream option to the current
+server and connection. The shared reset restores the configured default before
+the next case. The packaged debug fixture checks the same server capability as
+stock mysql-test-run so release builds skip debug-only cases. The test image
+installs the matching package's error-message catalogs under
+`/usr/share/mariadb` so locale-specific tests use the upstream messages. The
+bootstrap uses the pinned suite's test-database grants and time zone data.
+The image also installs the pinned main suite's cross-suite includes at
+their upstream paths and resolves `$MYSQL_TEST_DIR/t` to the staged tests.
+SQL file loading is confined to the test vardir, which contains a copy of
+the suite's input data as in upstream mysql-test-run.
+Initialization and service startup use the same upstream InnoDB buffer and
+redo log sizes so a fresh test guest can reuse the log it created.
+
+The official SQLite runners apply the checked-in test patches to their staged
+sources so the fixtures reflect the limits of the guest build. SQLite needs
+Tcl, SQLite, and the testfixture binary:
 
 ```bash
 bash packages/registry/tcl/build-tcl.sh

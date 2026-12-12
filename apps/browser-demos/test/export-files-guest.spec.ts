@@ -8,7 +8,8 @@ import { runTerminalCommand } from "./support/terminal-command";
 import { currentComputerMetadata } from "./support/computer-library";
 
 test("exports files created by a running guest without a guest archiver", async ({ page }, testInfo) => {
-  test.setTimeout(240_000);
+  // This case boots the guest again and byte-compares the whole shell image.
+  test.setTimeout(9 * 60_000);
   await page.addInitScript(() => Object.defineProperty(window, "showSaveFilePicker", { value: undefined, configurable: true }));
   await gotoMachine(page, "shell");
   await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
@@ -50,9 +51,11 @@ test("exports files created by a running guest without a guest archiver", async 
   const reopened = await reopenedEvent;
   expect(Object.keys(unzipSync(await readFile((await reopened.path())!))).sort()).toEqual(Object.keys(files).sort());
   await dialog.getByRole("button", { name: "Whole filesystem", exact: true }).click();
+  // A whole-image comparison also fetches and reads unchanged lazy files.
+  const rootComparisonTimeout = 6 * 60_000;
   const rootOutcome = Promise.race([
-    page.waitForEvent("download", { timeout: 120_000 }),
-    dialog.getByRole("alert").waitFor({ state: "visible", timeout: 120_000 }).then(async () => {
+    page.waitForEvent("download", { timeout: rootComparisonTimeout }),
+    dialog.getByRole("alert").waitFor({ state: "visible", timeout: rootComparisonTimeout }).then(async () => {
       throw new Error(await dialog.getByRole("alert").innerText());
     }),
   ]);

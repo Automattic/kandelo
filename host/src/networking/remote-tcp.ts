@@ -163,7 +163,14 @@ class RemoteTcpPeer<OpenContext> implements TcpConnectionPeer {
   receive(frame: RemoteTcpFrame): void {
     notifyReadiness(this, frame.kind === TCP_FRAME.data || frame.kind === TCP_FRAME.fin ? 0 : 1);
     if (this.error) return;
-    if (frame.kind === TCP_FRAME.reset || frame.kind === TCP_FRAME.refuse) { this.setError(frame.kind === TCP_FRAME.reset ? 104 : frame.value); return; }
+    if (frame.kind === TCP_FRAME.reset) {
+      this.setError(104, this.connected);
+      return;
+    }
+    if (frame.kind === TCP_FRAME.refuse) {
+      this.setError(frame.value);
+      return;
+    }
     if (frame.kind === TCP_FRAME.accept) {
       if (this.connected || this.origin !== this.local.addr[3]) throw new Error('unexpected TCP accept');
       this.connected = true; this.remoteCredit = frame.value; clearTimeout(this.timer); return;
@@ -203,18 +210,29 @@ class RemoteTcpPeer<OpenContext> implements TcpConnectionPeer {
     this.remoteCredit -= length; return length;
   }
   recv(maxLen: number, flags: number): Uint8Array {
-    if (this.error) fail(this.error);
+    // DATA admitted into this receive queue belongs to the reader, even if
+    // the peer subsequently resets the connection.
+    if (this.error && !this.receiveBytes) fail(this.error);
     if (maxLen < 0 || !Number.isInteger(maxLen)) fail(22);
     if (!maxLen || this.readClosed) return new Uint8Array(0);
     const length = Math.min(maxLen, this.receiveBytes);
-    if (!length) { if (this.remoteFin) return new Uint8Array(0); return fail(11); }
+    if (!length) {
+      if (this.remoteFin) return new Uint8Array(0);
+      return fail(11);
+    }
     const result = new Uint8Array(length);
     const first = Math.min(length, this.buffer.length - this.readOffset);
     result.set(this.buffer.subarray(this.readOffset, this.readOffset + first));
     result.set(this.buffer.subarray(0, length - first), first);
     if (!(flags & 2)) {
       this.readOffset = (this.readOffset + length) % this.buffer.length;
-      this.receiveBytes -= length; this.control(TCP_FRAME.credit, length);
+      this.receiveBytes -= length;
+      if (!this.error) {
+        this.control(TCP_FRAME.credit, length);
+      } else if (!this.receiveBytes) {
+        this.buffer = new Uint8Array(0);
+        this.readOffset = 0;
+      }
     }
     return result;
   }
@@ -227,7 +245,8 @@ class RemoteTcpPeer<OpenContext> implements TcpConnectionPeer {
     // A reset or failed connect takes the stream down in both directions.
     if (this.error) {
       return NET_READINESS.ERROR | (this.error << NET_READINESS.ERRNO_SHIFT)
-        | NET_READINESS.RECV_EOF | NET_READINESS.SEND_CLOSED | NET_READINESS.HANGUP;
+        | NET_READINESS.RECV_EOF | NET_READINESS.SEND_CLOSED | NET_READINESS.HANGUP
+        | (this.receiveBytes ? NET_READINESS.RECV_READY : 0);
     }
     let facts = 0;
     if (this.receiveBytes) facts |= NET_READINESS.RECV_READY;
@@ -266,11 +285,19 @@ class RemoteTcpPeer<OpenContext> implements TcpConnectionPeer {
   rejected(errno: number): void { this.setError(errno); }
   disconnected(forceReset = false): void {
     // An orderly peer close must preserve bytes already followed by its FIN.
-    if (forceReset || !this.remoteOrderlyClose) this.setError(this.connected ? 104 : 113);
+    if (forceReset || !this.remoteOrderlyClose) this.setError(this.connected ? 104 : 113, this.connected);
     else { this.remoteReadClosed = true; this.controls.length = 0; this.retire(); notifyReadiness(this); }
   }
-  private setError(errno: number): void {
-    notifyReadiness(this); this.error = errno; this.buffer = new Uint8Array(0); clearTimeout(this.timer); this.controls.length = 0; this.clearReceive(); this.retire();
+  private setError(errno: number, preserveDelivered = false): void {
+    notifyReadiness(this);
+    this.error = errno;
+    if (!preserveDelivered || !this.receiveBytes) {
+      this.buffer = new Uint8Array(0);
+      this.clearReceive();
+    }
+    clearTimeout(this.timer);
+    this.controls.length = 0;
+    this.retire();
   }
   private clearReceive(): void { this.readOffset = 0; this.receiveBytes = 0; }
   private maybeRetire(): void { if (this.orphaned && this.remoteFin && this.finSent && !this.controls.length) this.retire(); }

@@ -1,5 +1,5 @@
---- test/randexpr1.test
-+++ test/randexpr1.test
+--- a/test/randexpr1.test
++++ b/test/randexpr1.test
 @@ -25,8 +25,49 @@
  ifcapable !compound {
    finish_test

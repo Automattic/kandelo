@@ -1,5 +1,6 @@
-import { describe, it, expect } from "vitest";
-import { runCentralizedProgram } from "./centralized-test-helper";
+import { readFileSync } from "node:fs";
+import { beforeAll, describe, it, expect } from "vitest";
+import { groupedFixture, runCentralizedProgram } from "./centralized-test-helper";
 import { resolveBinary } from "../src/binary-resolver";
 import { VBLANK_PERIOD_MS } from "../src/dri/vblank-clock";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
@@ -9,6 +10,11 @@ const programBinary = resolveBinary("programs/kms-pageflip-smoke.wasm");
 const EVENT_LINE = /event type=(\d+) length=(\d+) user_data=0x([0-9a-f]+) seq=(\d+) crtc=(\d+)/;
 
 describe("dri kms page-flip → vblank event round-trip", () => {
+  beforeAll(() => {
+    // Prime the translator's fixture cache before timing the guest round trip.
+    groupedFixture(readFileSync(programBinary));
+  }, 120_000);
+
   it(
     "PAGE_FLIP delivers DRM_EVENT_FLIP_COMPLETE via poll(POLLIN) + read",
     async () => {
@@ -32,11 +38,7 @@ describe("dri kms page-flip → vblank event round-trip", () => {
       expect(parseInt(m![4], 10)).toBeGreaterThanOrEqual(1);
       expect(parseInt(m![5], 10)).toBe(1);
     },
-    // WHY 30 s: booting the Node kernel worker (NodeKernelHost.init) takes
-    // about 6 s on a development machine, past vitest's 5 s default, while
-    // the program's flip round trip takes about 0.1 s (measured
-    // 2026-11-30). The sibling worker-thread KMS tests (dri-kms-cursor,
-    // dri-kms-modes) have carried 30 s and longer for the same boot.
+    // Allow the worker to boot before the program's five-second deadline.
     30_000,
   );
 });

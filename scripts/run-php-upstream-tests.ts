@@ -30,7 +30,6 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import {
   basename,
-  delimiter,
   dirname,
   isAbsolute,
   join,
@@ -42,11 +41,14 @@ import { NodeKernelHost } from "../host/src/node-kernel-host";
 import { ABI_SYSCALL_NAMES } from "../host/src/generated/abi";
 import { ensureSourceExtract } from "../images/vfs/scripts/source-extract-helper";
 import { preparePhpTestFixtures } from "../images/vfs/scripts/php-test-fixtures";
-import { resolvePackageRuntimeFile } from "./package-runtime-file";
+import {
+  normalizePhpExtensionName as normalizeExtensionName,
+  resolvePhpTestRuntime,
+  type PhpTestIcuData,
+} from "./php-test-runtime";
 
 const REPO_ROOT = resolve(new URL(".", import.meta.url).pathname, "..");
 const LOCAL_PHP_SRC = join(REPO_ROOT, "packages/registry/php/php-src");
-const BROWSER_PUBLIC_DIR = join(REPO_ROOT, "apps/browser-demos/public");
 const PHP_TEST_VFS = resolve(
   process.env.PHP_TEST_VFS_OUT ??
     join(REPO_ROOT, "apps/browser-demos/public/php-test.kandelo-disk"),
@@ -55,13 +57,12 @@ const BROWSER_DIR = join(REPO_ROOT, "apps/browser-demos");
 const VITE_HOST = "127.0.0.1";
 const VITE_PORT = Number(process.env.PHP_TEST_VITE_PORT ?? 5201);
 const BROWSER_EXTENSION_DIR = "/usr/lib/php/extensions";
-const PHP_ICU_RUNTIME = resolvePackageRuntimeFile(REPO_ROOT, "php", "icu.dat");
 const RUN_TESTS_BASE_INI = [
   "output_handler=",
   "open_basedir=",
   "disable_functions=",
   "output_buffering=Off",
-  "error_reporting=32767",
+  "error_reporting=E_ALL",
   "fatal_error_backtraces=0",
   "display_errors=1",
   "display_startup_errors=1",
@@ -214,28 +215,6 @@ async function withTimeout<T>(
   } finally {
     if (timeoutId !== undefined) clearTimeout(timeoutId);
   }
-}
-
-function resolvePhpBinary(): string {
-  const candidate =
-    process.env.PHP_WASM ??
-    PHP_ICU_RUNTIME?.closureHostPaths.get("php/php.wasm") ??
-    join(LOCAL_PHP_SRC, "sapi/cli/php");
-  if (!candidate || !existsSync(candidate)) {
-    throw new Error(
-      "PHP wasm not found. Run: bash packages/registry/php/build-php.sh",
-    );
-  }
-  return candidate;
-}
-
-function resolvePhpFpmBinary(phpPath: string): string | null {
-  const explicit = process.env.PHP_FPM_WASM;
-  if (explicit) return resolve(explicit);
-  const resolved = PHP_ICU_RUNTIME?.closureHostPaths.get("php/php-fpm.wasm");
-  if (resolved) return resolved;
-  const sibling = join(dirname(phpPath), "php-fpm.wasm");
-  return existsSync(sibling) ? sibling : null;
 }
 
 export function resolvePhpSource(): string {
@@ -526,45 +505,6 @@ function extensionArgs(extensions: string | undefined): string[] {
     .filter((line) => line && !line.startsWith("#"));
 }
 
-function normalizeExtensionName(extension: string): string {
-  const name = extension.trim().toLowerCase();
-  if (name === "zend opcache") return "opcache";
-  return name.replace(/^(?:php_)?(.+?)(?:\.so)?$/, "$1");
-}
-
-function sharedExtensionPathsForPhp(phpPath: string): Map<string, string> {
-  const out = new Map<string, string>();
-  const extensionDirs = [
-    dirname(phpPath),
-    ...((process.env.PHP_EXTENSION_DIR ?? "")
-      .split(delimiter)
-      .map((dir) => dir.trim())
-      .filter(Boolean)),
-  ];
-  for (const dir of extensionDirs) {
-    if (!existsSync(dir)) continue;
-    for (const entry of readdirSync(dir)) {
-      if (entry.endsWith(".so")) {
-        out.set(normalizeExtensionName(entry), join(dir, entry));
-      }
-    }
-  }
-  // When the declared package closure is materialized, use its selected
-  // side-module paths directly. They were resolved together with php.wasm and
-  // icu.dat from one complete provenance tier.
-  for (const name of [
-    "curl",
-    "phar",
-    "zend_test",
-    "zip",
-    "intl",
-  ]) {
-    const resolved = PHP_ICU_RUNTIME?.closureHostPaths.get(`php/${name}.so`);
-    if (resolved) out.set(name, resolved);
-  }
-  return out;
-}
-
 function loadExtensionIniArgs(
   requiredExtensions: string[],
   availableSharedExtensions: Set<string>,
@@ -651,12 +591,12 @@ function replaceExpectfPlaceholders(text: string): string {
 }
 
 function pcrePatternToJs(pattern: string): string {
-  // PHP's PCRE \R token has no JavaScript equivalent. Preserve its generic
-  // newline semantics rather than letting JS interpret it as a literal "R".
-  return pattern.replace(
-    /\\R/g,
-    "(?:\\r\\n|[\\n\\r\\v\\f\\x85\\u2028\\u2029])",
-  );
+  // Both expectation formats already enable dotAll through the JS flags.
+  // A leading PCRE (?s) repeats that setting. Translate PCRE's generic
+  // newline escape as well.
+  return pattern
+    .replace(/^\(\?s\)/, "")
+    .replace(/\\R/g, "(?:\\r\\n|[\\n\\r\\v\\f\\x85\\u2028\\u2029])");
 }
 
 function expectfToRegExp(expectf: string): RegExp {
@@ -682,7 +622,7 @@ function expectfToRegExp(expectf: string): RegExp {
 export function compareExpectation(
   test: PhptTest,
   actualRaw: string,
-): { ok: boolean; detail?: string } {
+): { ok: boolean; borked?: boolean; detail?: string } {
   const actual = normalizeOutput(actualRaw);
   if (test.sections.EXPECT !== undefined) {
     const expected = normalizeOutput(test.sections.EXPECT);
@@ -694,28 +634,30 @@ export function compareExpectation(
           : `expected exact output length ${expected.length}, got ${actual.length}`,
     };
   }
-  if (test.sections.EXPECTF !== undefined) {
-    const expected = normalizeOutput(test.sections.EXPECTF);
-    const re = expectfToRegExp(expected);
-    const matched = re.test(actual);
+  const kind = test.sections.EXPECTF === undefined ? "EXPECTREGEX" : "EXPECTF";
+  const section = test.sections[kind];
+  if (section === undefined) {
+    return { ok: false, detail: "no supported EXPECT section" };
+  }
+  const expected = normalizeOutput(section);
+  try {
+    // php-src wraps both regex formats in ^...$ and enables dotAll.
+    const pattern = kind === "EXPECTF"
+      ? expectfToRegExp(expected)
+      : new RegExp(`^${pcrePatternToJs(expected)}$`, "s");
+    const matched = pattern.test(actual);
     return {
       ok: matched,
-      detail: matched ? undefined : "EXPECTF pattern did not match",
+      detail: matched ? undefined : `${kind} pattern did not match`,
     };
-  }
-  if (test.sections.EXPECTREGEX !== undefined) {
-    const expected = normalizeOutput(test.sections.EXPECTREGEX);
-    // php-src's run-tests.php wraps EXPECTREGEX in ^...$ before matching.
-    // Leaving it unanchored would let otherwise unexpected prefix/suffix
-    // output turn a failing PHPT into a false pass.
-    const re = new RegExp(`^${pcrePatternToJs(expected)}$`, "s");
-    const matched = re.test(actual);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
     return {
-      ok: matched,
-      detail: matched ? undefined : "EXPECTREGEX pattern did not match",
+      ok: false,
+      borked: true,
+      detail: `cannot compile ${kind} pattern: ${error.message}`,
     };
   }
-  return { ok: false, detail: "no supported EXPECT section" };
 }
 
 function failureSnippet(actualOutput: string): string {
@@ -772,6 +714,19 @@ function unsupportedReason(test: PhptTest): string | null {
     );
   const ini = test.sections.INI ?? "";
   const opcacheConfiguration = `${ini}\n${source}`;
+  // PHP 8.5 builds OPcache into the CLI, so its effective INI can start
+  // the cache without an EXTENSIONS section or a zend_extension directive.
+  const opcacheIni = new Map(
+    Array.from(
+      ini.matchAll(/^[ \t]*opcache\.(enable|enable_cli|file_cache(?:_only)?)[ \t]*=[ \t]*([^;\r\n]*)/gim),
+      ([, name, value]) => [name.toLowerCase(), value.trim().replace(/^["']|["']$/g, "")],
+    ),
+  );
+  const enabled = /^(?:1|on|yes|true)$/i;
+  const disabled = /^(?:0|off|no|false|none)$/i;
+  const activatesBuiltInOpcache =
+    enabled.test(opcacheIni.get("enable_cli") ?? "") &&
+    !disabled.test(opcacheIni.get("enable") ?? "");
   const explicitlyActivatesOpcacheCli =
     /(?:^|[^\w])(?:-d)?opcache\.enable_cli\s*=\s*(?:1|on|yes|true)\b/im.test(
       opcacheConfiguration,
@@ -781,14 +736,17 @@ function unsupportedReason(test: PhptTest): string | null {
     );
   if (
     requiredExtensions.includes("opcache") ||
+    activatesBuiltInOpcache ||
     (explicitlyLoadsOpcache && explicitlyActivatesOpcacheCli)
   ) {
-    const fileCacheOnly =
-      /(?:^|[^\w])(?:-d)?opcache\.file_cache_only\s*=\s*(?:1|on|yes|true)\b/im.test(
+    const fileCacheOnly = activatesBuiltInOpcache
+      ? enabled.test(opcacheIni.get("file_cache_only") ?? "")
+      : /(?:^|[^\w])(?:-d)?opcache\.file_cache_only\s*=\s*(?:1|on|yes|true)\b/im.test(
         opcacheConfiguration,
       );
-    const fileCachePath =
-      /(?:^|[^\w])(?:-d)?opcache\.file_cache(?!_only)\s*=\s*(?:"[^"\r\n]+"|'[^'\r\n]+'|[^\s'";]+)/im.test(
+    const fileCachePath = activatesBuiltInOpcache
+      ? Boolean(opcacheIni.get("file_cache"))
+      : /(?:^|[^\w])(?:-d)?opcache\.file_cache(?!_only)\s*=\s*(?:"[^"\r\n]+"|'[^'\r\n]+'|[^\s'";]+)/im.test(
         opcacheConfiguration,
       );
     if (!fileCacheOnly || !fileCachePath) {
@@ -986,9 +944,11 @@ class NodePhpRunner implements PhpRunner {
     private phpPath: string,
     private phpFpmPath: string | null,
     private sharedExtensionPaths: Map<string, string>,
+    private icuRuntime: PhpTestIcuData | undefined,
     private ownsSourceRoot = false,
     private hostResetInterval = 50,
     private enableTcpNetwork = true,
+    private networkSession = false,
     private runUid?: number,
     private runGid?: number,
   ) {
@@ -1020,24 +980,25 @@ class NodePhpRunner implements PhpRunner {
       chmodSync(destPath, 0o755);
     }
     if (this.sharedExtensionPaths.has("intl")) {
-      if (!PHP_ICU_RUNTIME) {
+      const runtimeFile = this.icuRuntime;
+      if (!runtimeFile) {
         throw new Error(
           "intl.so is available but the declared php:icu.dat runtime file is not materialized",
         );
       }
       const mountPoint = "/usr/lib";
-      if (!PHP_ICU_RUNTIME.guestPath.startsWith(`${mountPoint}/`)) {
+      if (!runtimeFile.guestPath.startsWith(`${mountPoint}/`)) {
         throw new Error(
-          `php:icu.dat guest path ${PHP_ICU_RUNTIME.guestPath} is outside ${mountPoint}`,
+          `php:icu.dat guest path ${runtimeFile.guestPath} is outside ${mountPoint}`,
         );
       }
       const runtimeDest = join(
         root,
-        ...PHP_ICU_RUNTIME.guestPath.slice(mountPoint.length + 1).split("/"),
+        ...runtimeFile.guestPath.slice(mountPoint.length + 1).split("/"),
       );
       mkdirSync(dirname(runtimeDest), { recursive: true });
-      copyFileSync(PHP_ICU_RUNTIME.hostPath, runtimeDest);
-      chmodSync(runtimeDest, PHP_ICU_RUNTIME.mode);
+      copyFileSync(runtimeFile.hostPath, runtimeDest);
+      chmodSync(runtimeDest, runtimeFile.mode);
     }
     this.extensionMountRoot = root;
     return root;
@@ -1075,10 +1036,17 @@ class NodePhpRunner implements PhpRunner {
       maxWorkers: 4,
       rootfsImage: "default",
       enableTcpNetwork: this.enableTcpNetwork,
+      // Each runner has its own guest ports. Publishing them into one shared
+      // native namespace makes parallel PHPTs contend for those ports.
+      publishTcpListeners: false,
+      remoteNetwork: this.networkSession ? { role: "host" } : undefined,
       extraMounts: [
         {
           mountPoint: "/var/lib/kandelo-tests/php",
           hostPath: this.sourceRoot,
+          // Each runner owns its copy and writes generated sections between
+          // guest invocations. No other native writer can race guest appends.
+          exclusiveNativeWriters: this.ownsSourceRoot,
           // The source tree is the PHPT workspace. Present it as owned by the
           // guest account selected for this run so non-root FPM/CLI coverage
           // exercises normal POSIX permission checks instead of a root-owned
@@ -1373,18 +1341,9 @@ function makeSourceTreeWritableByGuest(sourceRoot: string): void {
   }
 }
 
-function phpTestVfsPublicUrl(): string {
-  const rel = relative(BROWSER_PUBLIC_DIR, PHP_TEST_VFS);
-  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
-    throw new Error(
-      `PHP_TEST_VFS_OUT must be inside ${BROWSER_PUBLIC_DIR} for browser runs: ${PHP_TEST_VFS}`,
-    );
-  }
-  return rel.split(sep).join("/");
-}
+const PHP_TEST_VFS_ROUTE = "php-test.kandelo-disk";
 
-async function startViteServer(): Promise<ChildProcess> {
-  const vfsPublicUrl = phpTestVfsPublicUrl();
+async function startViteServer(networkSession: boolean, appCorsProxy: boolean): Promise<ChildProcess> {
   return new Promise((resolvePromise, reject) => {
     const viteBin = join(BROWSER_DIR, "node_modules", ".bin", "vite");
     const useLocalVite = existsSync(viteBin);
@@ -1405,8 +1364,11 @@ async function startViteServer(): Promise<ChildProcess> {
         stdio: ["ignore", "pipe", "pipe"],
         env: {
           ...process.env,
-          KANDELO_BROWSER_DEMO_INPUTS: "php-test",
-          VITE_PHP_TEST_VFS_URL: vfsPublicUrl,
+          KANDELO_BROWSER_DEMO_INPUTS: "",
+          KANDELO_BROWSER_TEST_NO_HMR: "1",
+          VITE_PHP_TEST_VFS_URL: PHP_TEST_VFS_ROUTE,
+          VITE_PHP_TEST_NETWORK_SESSION: networkSession ? "1" : "0",
+          VITE_PHP_TEST_APP_CORS_PROXY: appCorsProxy ? "1" : "0",
         },
       },
     );
@@ -1464,6 +1426,7 @@ class BrowserPhpRunner implements PhpRunner {
   private vite: ChildProcess | null = null;
   private browser: Browser | null = null;
   private page: Page | null = null;
+  private fixtureImage: Buffer | null = null;
   private activeTestId: string | null = null;
   private activeTestSections = 0;
 
@@ -1472,6 +1435,8 @@ class BrowserPhpRunner implements PhpRunner {
     private rebuildVfs: boolean,
     private availableSharedExtensions: Set<string>,
     private ownsSourceRoot = false,
+    private networkSession = false,
+    private appCorsProxy = false,
     private runUid?: number,
     private runGid?: number,
   ) {}
@@ -1520,12 +1485,14 @@ class BrowserPhpRunner implements PhpRunner {
         [builder],
         {
           cwd: REPO_ROOT,
-          stdio: "inherit",
+          // Keep generated-image diagnostics out of the PHPT JSONL stream.
+          stdio: ["ignore", 2, "inherit"],
           env: builderEnv,
         },
       );
     }
-    this.vite = await startViteServer();
+    this.fixtureImage = readFileSync(PHP_TEST_VFS);
+    this.vite = await startViteServer(this.networkSession, this.appCorsProxy);
     await this.launchBrowser();
     await this.reloadPage();
   }
@@ -1542,6 +1509,9 @@ class BrowserPhpRunner implements PhpRunner {
   }
 
   private async reloadPage(): Promise<void> {
+    const fixtureImage = this.fixtureImage;
+    if (!fixtureImage) throw new Error("PHP test fixture image is not initialized");
+    const origin = `http://${VITE_HOST}:${VITE_PORT}`;
     for (let attempt = 0; attempt < 2; attempt++) {
       if (!this.browser || !this.browser.isConnected()) {
         await this.launchBrowser();
@@ -1549,12 +1519,14 @@ class BrowserPhpRunner implements PhpRunner {
       try {
         const context = await this.browser!.newContext();
         this.page = await context.newPage();
+        // The prepared test image is an explicit input to the test, outside
+        // Vite's closed SourceOnly public asset set.
+        await this.page.route(`${origin}/${PHP_TEST_VFS_ROUTE}`, (route) =>
+          route.fulfill({ body: fixtureImage, contentType: "application/octet-stream" }));
         this.page.on("console", (msg) => {
           if (msg.type() === "error") console.error(`[browser] ${msg.text()}`);
         });
-        await this.page.goto(
-          `http://${VITE_HOST}:${VITE_PORT}/pages/php-test/`,
-        );
+        await this.page.goto(`${origin}/pages/php-test/`);
         await this.page.waitForFunction(
           () => (window as any).__phpTestReady === true,
           {},
@@ -1946,6 +1918,7 @@ async function runPhptAttempt(
   const main = await runMain();
 
   let ok = false;
+  let mainBorked = false;
   let detail = main.error;
   let actualOutput = main.output ?? `${main.stdout}${main.stderr}`;
   if (main.error) {
@@ -1954,10 +1927,16 @@ async function runPhptAttempt(
       detail += `; partial actual: ${failureSnippet(actualOutput)}`;
     }
   } else {
+    // run-tests.php adds a signal annotation when only the shell-style
+    // guest exit code is available. Use the same range and line breaks.
+    if (main.exitCode > 128 && main.exitCode < 160) {
+      actualOutput += `\nTermsig=${main.exitCode - 128}\n`;
+    }
     const compared = compareExpectation(test, actualOutput);
     // PHPTs often intentionally trigger fatal errors; upstream run-tests.php
     // treats matching output as the authority rather than requiring exit 0.
     ok = compared.ok;
+    mainBorked = compared.borked === true;
     detail = compared.detail;
     if (!ok && detail) {
       const snippet = failureSnippet(actualOutput);
@@ -1978,7 +1957,7 @@ async function runPhptAttempt(
         // CLEAN runs with the same pre-test INI baseline as SKIPIF upstream.
         argv: preTestArgv,
         env: envForSection(test, "clean", envWithExtraArgs),
-        timeoutMs: Math.min(timeoutMs, 30_000),
+        timeoutMs,
       });
       const cleanOutput = normalizeOutput(
         clean.output ?? `${clean.stdout}${clean.stderr}`,
@@ -2004,6 +1983,7 @@ async function runPhptAttempt(
   if (
     !retried &&
     !main.error &&
+    !mainBorked &&
     !cleanFailure &&
     !mainMatched &&
     (skipFlakyReason !== undefined || phptMayRetry(test, actualOutput))
@@ -2032,7 +2012,7 @@ async function runPhptAttempt(
           ? `SKIPIF xleak: ${skipXleakReason || "no reason given"}`
           : undefined;
   let status: TestStatus;
-  if (cleanBorked) status = "bork";
+  if (mainBorked || cleanBorked) status = "bork";
   else if (cleanFailure) status = cleanTimedOut ? "time" : "fail";
   else if (main.error === "TIMEOUT") status = "time";
   else if (main.error) status = "fail";
@@ -2088,6 +2068,10 @@ Options:
                         Reboot each Node-host Kandelo kernel after n PHPTs
                         per worker to reclaim host-side Wasm memory
                         (default: PHP_TEST_HOST_RESET_INTERVAL or 50; 0 disables)
+  --network-session     Host a virtual network for tests that require a
+                        multicast-capable guest interface
+  --browser-app-proxy   Use the browser app's CORS proxy configuration
+                        (browser host only; respects VITE_CORS_PROXY_URL)
   --disable-tcp-network Disable Node-host outbound TCP/DNS bridging
                         (enabled by default; set PHP_TEST_ENABLE_TCP_NETWORK=0
                         for the same effect)
@@ -2129,6 +2113,8 @@ async function main() {
     10,
   );
   let enableTcpNetwork = process.env.PHP_TEST_ENABLE_TCP_NETWORK !== "0";
+  let networkSession = false;
+  let appCorsProxy = false;
   let json = false;
   let report = false;
   let rebuildVfs = false;
@@ -2185,6 +2171,10 @@ async function main() {
       if (!Number.isFinite(hostResetInterval) || hostResetInterval < 0) {
         throw new Error(`invalid host reset interval: ${hostResetInterval}`);
       }
+    } else if (arg === "--network-session") {
+      networkSession = true;
+    } else if (arg === "--browser-app-proxy") {
+      appCorsProxy = true;
     } else if (arg === "--disable-tcp-network") {
       enableTcpNetwork = false;
     } else if (arg === "--json") {
@@ -2204,6 +2194,10 @@ async function main() {
     }
   }
 
+  if (appCorsProxy && host !== "browser") {
+    throw new Error("--browser-app-proxy requires --host browser");
+  }
+
   if (printSourceDir) {
     console.log(resolvePhpSource());
     return;
@@ -2221,9 +2215,9 @@ async function main() {
       sourceRoot,
       join(REPO_ROOT, "tests/php-fixtures"),
     );
-    const phpPath = resolvePhpBinary();
-    const phpFpmPath = resolvePhpFpmBinary(phpPath);
-    const sharedExtensionPaths = sharedExtensionPathsForPhp(phpPath);
+    const runtime = resolvePhpTestRuntime(REPO_ROOT);
+    const { phpPath, extensions: sharedExtensionPaths, icuData: icuRuntime } = runtime;
+    const phpFpmPath = runtime.phpFpmPath ?? null;
     const availableSharedExtensions = new Set(sharedExtensionPaths.keys());
     let tests = discoverTests(sourceRoot, selectors);
     if (shard !== null) {
@@ -2238,6 +2232,8 @@ async function main() {
     if (!json) {
       console.error("===== PHP PHPT runtime tests =====");
       console.error(`Host: ${host}`);
+      if (networkSession) console.error("Network: guest-hosted virtual network");
+      if (appCorsProxy) console.error("Browser CORS proxy: application configuration");
       console.error(`php-src input: ${sourceInputRoot}`);
       console.error(`php-src harness copy: ${sourceRoot}`);
       console.error(`PHP wasm: ${phpPath}`);
@@ -2275,6 +2271,8 @@ async function main() {
         rebuildVfs,
         availableSharedExtensions,
         true,
+        networkSession,
+        appCorsProxy,
         runUid,
         runGid,
       );
@@ -2289,9 +2287,11 @@ async function main() {
           phpPath,
           phpFpmPath,
           sharedExtensionPaths,
+          icuRuntime,
           true,
           hostResetInterval,
           enableTcpNetwork,
+          networkSession,
           runUid,
           runGid,
         );

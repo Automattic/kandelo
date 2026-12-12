@@ -1,10 +1,5 @@
-CREATE DATABASE IF NOT EXISTS mtr;
-USE mtr;
-CREATE TABLE IF NOT EXISTS test_suppressions (pattern VARCHAR(255));
-DROP PROCEDURE IF EXISTS add_suppression;
-delimiter |;
-CREATE DEFINER='root'@'localhost' PROCEDURE add_suppression(pattern VARCHAR(255))
-BEGIN
-  INSERT INTO test_suppressions (pattern) VALUES (pattern);
-END|
-delimiter ;|
+--disable_warnings
+DROP DATABASE IF EXISTS mtr;
+--enable_warnings
+CREATE DATABASE mtr DEFAULT CHARACTER SET latin1;
+--exec $MYSQL < /etc/mariadb/mtr-schema.sql

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+import { prepareBrowserDistroImage } from "./browser-distro-image";
 import type { LinuxEngine } from "./engine";
 import { kernelOptions, startKernel } from "./unkernel";
 
@@ -27,8 +28,19 @@ export function browserLinuxEngine(webSdkUrl?: string, inline = false): LinuxEng
       if (!support.ok) throw new Error(support.problems.join("; "));
       signal.throwIfAborted();
       progress(openDisk ? `Opening the ${distro.name} disk in your Kandelo home` : `Starting ${distro.name}`);
-      return startKernel(sdk, { ...kernelOptions(distro, distro.image), worker: !inline }, signal, network,
-        openDisk && { open: openDisk, module: () => sdk.loadKernelModule(sdk.bundledKernelUrl, { signal }) });
+      const image = await prepareBrowserDistroImage(distro, signal, progress);
+      const releaseImage = () => {
+        if (image !== distro.image) URL.revokeObjectURL(image);
+      };
+      try {
+        const vm = await startKernel(sdk, { ...kernelOptions(distro, image), worker: !inline }, signal, network,
+          openDisk && { open: openDisk, module: () => sdk.loadKernelModule(sdk.bundledKernelUrl, { signal }) });
+        void vm.exited.then(releaseImage, releaseImage);
+        return vm;
+      } catch (error) {
+        releaseImage();
+        throw error;
+      }
     },
   };
 }

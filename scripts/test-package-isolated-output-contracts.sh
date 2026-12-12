@@ -413,7 +413,7 @@ grep -F 'PCRE2_SOURCE_DIR="$(kandelo_package_source_dependency_dir pcre2-source)
     fail "MariaDB SourceOnly build bypasses its resolver-injected pcre2 source"
 
 # MariaDB must cross-compile against a work-owned private sysroot. Exercise the
-# real recipe up to its cross-CMake boundary while a synchronized competitor
+# real recipe up to its cross-CMake boundary while the configure fixture
 # removes libc++ from the selected SDK seed. The private projection must retain
 # libc++ and the shared seed must not receive package headers or libraries.
 mariadb_fixture="$TEST_ROOT/mariadb-private-sysroot"
@@ -424,6 +424,7 @@ mariadb_work="$mariadb_fixture/work"
 mariadb_out="$mariadb_fixture/out"
 mariadb_seed="$mariadb_fixture/sysroot"
 mariadb_libcxx="$mariadb_fixture/libcxx"
+mariadb_openssl="$mariadb_fixture/openssl"
 mariadb_pcre2="$mariadb_fixture/pcre2-source"
 mariadb_ncurses="$mariadb_fixture/ncurses-source"
 mariadb_fake_bin="$mariadb_fixture/fake-bin"
@@ -445,22 +446,29 @@ mkdir -p \
     "$mariadb_seed/include/c++/v1" \
     "$mariadb_libcxx/lib" \
     "$mariadb_libcxx/include/c++/v1" \
+    "$mariadb_openssl/lib" \
+    "$mariadb_openssl/include/openssl" \
     "$mariadb_pcre2/src" \
     "$mariadb_ncurses" \
     "$mariadb_fake_bin"
 cp "$mariadb" "$mariadb_recipe/build-mariadb.sh"
 package_test_copy_recipe "$REPO_ROOT" "$mariadb_repo" mariadb
 cp -R "$REPO_ROOT/sdk/cmake/." "$mariadb_repo/sdk/cmake/"
-cp "$REPO_ROOT/sdk/activate.sh" "$mariadb_repo/sdk/"
 printf '__wasm32__\n' >"$mariadb_work/source/mysys/my_gethwaddr.c"
 printf 'system tables\n' \
     >"$mariadb_work/source/scripts/mysql_system_tables.sql"
 printf 'system table data\n' \
     >"$mariadb_work/source/scripts/mysql_system_tables_data.sql"
+for sql_fixture in fill_help_tables mysql_performance_tables mysql_test_data_timezone mysql_test_db; do
+    printf 'fixture %s\n' "$sql_fixture" >"$mariadb_work/source/scripts/$sql_fixture.sql"
+done
 : >"$mariadb_seed/lib/libc.a"
 printf 'seed atomic\n' >"$mariadb_seed/include/c++/v1/atomic"
 : >"$mariadb_libcxx/lib/libc++.a"
 : >"$mariadb_libcxx/lib/libc++abi.a"
+: >"$mariadb_openssl/include/openssl/ssl.h"
+: >"$mariadb_openssl/lib/libssl.a"
+: >"$mariadb_openssl/lib/libcrypto.a"
 printf 'private atomic\n' >"$mariadb_libcxx/include/c++/v1/atomic"
 printf 'cached-sysroot=%s\n' "$mariadb_seed" \
     >"$mariadb_work/cross-build/CMakeCache.txt"
@@ -502,13 +510,19 @@ if [ "$1" = "${EXPECTED_MARIADB_PCRE2_SOURCE:?}" ]; then
     exit 0
 fi
 [ -f "${OBSERVED_PCRE2_CONFIGURE:?}" ] || exit 72
-: >"${MARIADB_COMPETITOR_START:?}"
-attempt=0
-while [ ! -e "${MARIADB_COMPETITOR_DONE:?}" ]; do
-    attempt=$((attempt + 1))
-    [ "$attempt" -lt 1000 ] || exit 73
-    sleep 0.01
+openssl="${WASM_POSIX_DEP_OPENSSL_DIR:?}"
+for flag in -DWITH_SSL=system -DCONC_WITH_SSL=OPENSSL \
+    "-DOPENSSL_ROOT_DIR=$openssl" "-DOPENSSL_INCLUDE_DIR=$openssl/include" \
+    "-DOPENSSL_SSL_LIBRARY=$openssl/lib/libssl.a" \
+    "-DOPENSSL_CRYPTO_LIBRARY=$openssl/lib/libcrypto.a"; do
+    if [[ " $* " != *" $flag "* ]]; then
+        echo "fixture: missing MariaDB target OpenSSL setting $flag" >&2
+        exit 72
+    fi
 done
+# A competing build can remove the shared headers before CMake reads them.
+# Trigger that mutation at the cross-configure boundary after sysroot staging.
+rm -rf -- "${EXPECTED_MARIADB_SEED:?}/include/c++/v1"
 if [ -e "${EXPECTED_MARIADB_CROSS_BUILD:?}/CMakeCache.txt" ]; then
     echo "fixture: MariaDB reused its stale cross CMake cache" >&2
     exit 78
@@ -541,8 +555,10 @@ case " $* " in
     : >libpcre2-posix.a
     ;;
   *" mariadbd "*)
-    mkdir -p sql
+    mkdir -p sql/share/english sql/share/french
     printf 'fixture mariadbd\n' >sql/mariadbd.wasm
+    printf 'fixture English messages\n' >sql/share/english/errmsg.sys
+    printf 'fixture French messages\n' >sql/share/french/errmsg.sys
     ;;
   *" mariadb "*)
     mkdir -p client
@@ -551,6 +567,32 @@ case " $* " in
   *" mariadb-test "*)
     mkdir -p client
     printf 'fixture mysqltest\n' >client/mariadb-test.wasm
+    ;;
+  *" mariadb-admin "*)
+    mkdir -p scripts
+    printf 'fixture GIS bootstrap SQL\n' >scripts/maria_add_gis_sp_bootstrap.sql
+    printf 'fixture upgrade SQL\n' >scripts/mysql_fix_privilege_tables.sql
+    for target in "$@"; do
+        case "$target" in
+            -j*) continue ;;
+            mariadb-tzinfo-to-sql) directory=sql ;;
+            my_print_defaults|perror|replace) directory=extra ;;
+            aria_chk|aria_pack) directory=storage/maria ;;
+            myisam_ftdump|myisamchk|myisamlog|myisampack) directory=storage/myisam ;;
+            my_safe_process) directory=mysql-test/lib/My/SafeProcess ;;
+            mariadb-client-test) directory=tests ;;
+            mariadb-admin|mariadb-binlog|mariadb-check|mariadb-conv|mariadb-dump|mariadb-import|mariadb-plugin|mariadb-show|mariadb-slap|mariadb-upgrade)
+                directory=client ;;
+            *) exit 79 ;;
+        esac
+        mkdir -p "$directory"
+        printf 'fixture %s\n' "$target" >"$directory/$target.wasm"
+    done
+    ;;
+  *" mariadb-client-test "*)
+    mkdir -p tests
+    printf 'fixture client test\n' >tests/mariadb-client-test.wasm
+    printf 'fixture client test plugin\n' >tests/qa_auth_client.so
     ;;
   *) [ -f install-prefix ] || exit 79 ;;
 esac
@@ -573,19 +615,6 @@ chmod 0755 \
     "$mariadb_fake_bin/cmake" \
     "$mariadb_fake_bin/make"
 
-mariadb_competitor_start="$mariadb_fixture/competitor-start"
-mariadb_competitor_done="$mariadb_fixture/competitor-done"
-(
-    attempt=0
-    while [ ! -e "$mariadb_competitor_start" ]; do
-        attempt=$((attempt + 1))
-        [ "$attempt" -lt 1000 ] || exit 77
-        sleep 0.01
-    done
-    rm -rf "$mariadb_seed/include/c++/v1"
-    : >"$mariadb_competitor_done"
-) &
-mariadb_competitor_pid=$!
 set +e
 env \
     PATH="$mariadb_fake_bin:$PATH" \
@@ -595,8 +624,6 @@ env \
     EXPECTED_MARIADB_WORK="$mariadb_work" \
     EXPECTED_MARIADB_CROSS_BUILD="$mariadb_work/cross-build" \
     EXPECTED_MARIADB_SEED="$mariadb_seed" \
-    MARIADB_COMPETITOR_START="$mariadb_competitor_start" \
-    MARIADB_COMPETITOR_DONE="$mariadb_competitor_done" \
     OBSERVED_MARIADB_SYSROOT="$mariadb_fixture/observed-sysroot" \
     WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
     WASM_POSIX_DEP_NAME=mariadb \
@@ -605,6 +632,7 @@ env \
     WASM_POSIX_DEP_OUT_DIR="$mariadb_out" \
     WASM_POSIX_DEP_SOURCE_DIR="$mariadb_source" \
     WASM_POSIX_DEP_LIBCXX_DIR="$mariadb_libcxx" \
+    WASM_POSIX_DEP_OPENSSL_DIR="$mariadb_openssl" \
     WASM_POSIX_DEP_K_70637265322D736F75726365_SRC_DIR="$mariadb_pcre2" \
     WASM_POSIX_DEP_K_6E6375727365732D736F75726365_SRC_DIR="$mariadb_ncurses" \
     WASM_POSIX_SYSROOT="$mariadb_seed" \
@@ -612,22 +640,29 @@ env \
         >"$mariadb_fixture/stdout" 2>"$mariadb_fixture/stderr"
 mariadb_status=$?
 set -e
-if ! wait "$mariadb_competitor_pid"; then
-    cat "$mariadb_fixture/stdout" >&2
-    cat "$mariadb_fixture/stderr" >&2
-    fail "MariaDB sysroot competitor did not complete"
-fi
 [ "$mariadb_status" -eq 0 ] || {
     cat "$mariadb_fixture/stdout" >&2
     cat "$mariadb_fixture/stderr" >&2
     fail "MariaDB cross build did not retain libcxx in a work-owned private sysroot"
 }
 for runtime_member in \
+    mariadb-admin.wasm mariadb-binlog.wasm mariadb-check.wasm \
+    mariadb-client-test.wasm qa_auth_client.so mariadb-conv.wasm mariadb-dump.wasm mariadb-import.wasm mariadb-plugin.wasm mariadb-show.wasm mariadb-slap.wasm \
+    aria_chk.wasm aria_pack.wasm my_safe_process.wasm myisam_ftdump.wasm myisamchk.wasm \
+    myisamlog.wasm myisampack.wasm perror.wasm replace.wasm \
+    share/mysql/fill_help_tables.sql share/mysql/maria_add_gis_sp_bootstrap.sql \
+    share/mysql/mysql_fix_privilege_tables.sql share/mysql/mysql_performance_tables.sql \
+    share/mysql/mysql_test_data_timezone.sql share/mysql/mysql_test_db.sql \
+    mariadb-tzinfo-to-sql.wasm mariadb-upgrade.wasm my_print_defaults.wasm \
     share/mysql/mysql_system_tables.sql \
     share/mysql/mysql_system_tables_data.sql; do
     [ -f "$mariadb_out/$runtime_member" ] ||
         fail "MariaDB resolver output omitted declared runtime member $runtime_member"
 done
+[ "$(unzip -p "$mariadb_out/mariadb-errmsg.zip" english/errmsg.sys)" = "fixture English messages" ] ||
+    fail "MariaDB message archive omitted its generated English catalog"
+[ "$(unzip -p "$mariadb_out/mariadb-errmsg.zip" french/errmsg.sys)" = "fixture French messages" ] ||
+    fail "MariaDB message archive omitted its generated French catalog"
 mariadb_observed_sysroot="$(cat "$mariadb_fixture/observed-sysroot")"
 [ "$(cat "$mariadb_observed_sysroot/include/c++/v1/atomic")" = \
     'private atomic' ] ||
@@ -640,7 +675,7 @@ if grep -F "$mariadb_seed" \
     fail "MariaDB cross CMake cache retained the shared sysroot"
 fi
 [ ! -e "$mariadb_seed/include/c++/v1" ] ||
-    fail "MariaDB fixture competitor did not remove the seed libcxx headers"
+    fail "MariaDB fixture did not remove the shared libcxx headers"
 for shared_path in \
     "$mariadb_seed/lib/libc++.a" \
     "$mariadb_seed/lib/libc++abi.a" \
@@ -1063,7 +1098,7 @@ icu_private_sysroot="$(find "$icu_work" -mindepth 1 -maxdepth 1 \
 [ -f "$icu_private_sysroot/include/c++/v1/memory" ] ||
     fail "ICU private sysroot omitted the libcxx headers"
 
-# kandelo-sdk must take its SDK driver and wasm-opt from its declared
+# kandelo-sdk must take its SDK driver, wasm-opt and libdrm from its declared
 # dependencies, leave the shared sysroot alone, and publish only its declared
 # VFS output. A fake VFS-builder boundary makes those inputs observable
 # without building a real VFS.
@@ -1074,13 +1109,15 @@ kandelo_sdk_seed="$kandelo_sdk_fixture/seed"
 kandelo_sdk_work="$kandelo_sdk_fixture/work"
 kandelo_sdk_out="$kandelo_sdk_fixture/out"
 kandelo_sdk_libcxx="$kandelo_sdk_fixture/libcxx"
+kandelo_sdk_libdrm="$kandelo_sdk_fixture/libdrm"
 kandelo_sdk_driver="$kandelo_sdk_fixture/kandelo-cc"
 kandelo_sdk_binaryen="$kandelo_sdk_fixture/binaryen"
 mkdir -p "$kandelo_sdk_recipe_dir" "$kandelo_sdk_repo/scripts" \
     "$kandelo_sdk_repo/sdk" "$kandelo_sdk_repo/libc/glue" \
     "$kandelo_sdk_repo/images/vfs/scripts" \
     "$kandelo_sdk_seed/lib" "$kandelo_sdk_seed/include" "$kandelo_sdk_work" \
-    "$kandelo_sdk_out" "$kandelo_sdk_libcxx/lib" \
+    "$kandelo_sdk_out" "$kandelo_sdk_libcxx/lib" "$kandelo_sdk_libdrm/lib" \
+    "$kandelo_sdk_libdrm/include/drm" \
     "$kandelo_sdk_libcxx/include/c++/v1" "$kandelo_sdk_driver" "$kandelo_sdk_binaryen"
 cp "$REPO_ROOT/packages/registry/kandelo-sdk/build-kandelo-sdk.sh" \
     "$kandelo_sdk_recipe_dir/build-kandelo-sdk.sh"
@@ -1090,6 +1127,21 @@ cp "$REPO_ROOT/scripts/musl-output-state.mjs" \
     "$kandelo_sdk_repo/scripts/musl-output-state.mjs"
 cp "$REPO_ROOT/images/vfs/scripts/stage-sdk-sysroot.sh" \
     "$kandelo_sdk_repo/images/vfs/scripts/stage-sdk-sysroot.sh"
+cat >"$kandelo_sdk_repo/scripts/build-dri-stubs.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$1" = --stage ]
+[ "$3" = "${WASM_POSIX_DEP_LIBDRM_DIR:?}" ]
+case "$2" in
+    "${WASM_POSIX_DEP_WORK_DIR:?}"/.kandelo-kandelo-sdk-sysroot.*) ;;
+    *) exit 1 ;;
+esac
+cp "$3/lib/libdrm.a" "$2/lib/libdrm.a"
+cp -R "$3/include/drm" "$2/include/drm"
+printf 'staged libgbm\n' >"$2/lib/libgbm.a"
+SH
+printf 'resolved libdrm archive\n' >"$kandelo_sdk_libdrm/lib/libdrm.a"
+printf 'resolved DRM header\n' >"$kandelo_sdk_libdrm/include/drm/drm.h"
 cat >"$kandelo_sdk_repo/sdk/activate.sh" <<'SH'
 #!/usr/bin/env bash
 :
@@ -1123,11 +1175,8 @@ SH
 chmod 0755 "$kandelo_sdk_repo/sdk/activate.sh" \
     "$kandelo_sdk_repo/images/vfs/scripts/build-kandelo-sdk-vfs-image.sh" \
     "$kandelo_sdk_repo/scripts/install-local-binary.sh"
-# A complete SDK sysroot (musl receipt, musl libraries, graphics libraries)
-# plus content other tools stage into the shared sysroot, which must not
-# reach the image.
-mkdir -p "$kandelo_sdk_seed/include/bits" "$kandelo_sdk_seed/include/drm" \
-    "$kandelo_sdk_seed/include/libdrm" "$kandelo_sdk_seed/lib/pkgconfig"
+# A core-only sysroot with extra workstation files.
+mkdir -p "$kandelo_sdk_seed/include/bits" "$kandelo_sdk_seed/lib/pkgconfig"
 for kandelo_sdk_file in include/stdio.h include/bits/alltypes.h \
     include/bits/kandelo_thread_syscalls.h lib/libc.a lib/crt1.o lib/crti.o \
     lib/crtn.o lib/libkandelo-ucontext-unsupported.a lib/libkandelo-mprotect.a; do
@@ -1140,9 +1189,7 @@ for kandelo_sdk_file in lib/Scrt1.o lib/rcrt1.o lib/libcrypt.a lib/libdl.a \
     lib/libm.a lib/libpthread.a lib/libresolv.a lib/librt.a lib/libutil.a \
     lib/libxnet.a lib/__main_void.o lib/__main_void_adapter.o \
     lib/sigsetjmp_helpers.o lib/wasm_setjmp_rt.o lib/libEGL.a \
-    lib/libGLESv2.a lib/libdrm.a lib/libgbm.a lib/pkgconfig/egl.pc \
-    lib/pkgconfig/gbm.pc lib/pkgconfig/glesv2.pc lib/pkgconfig/libdrm.pc \
-    include/drm/drm.h include/libdrm/xf86drm.h; do
+    lib/libGLESv2.a lib/pkgconfig/egl.pc lib/pkgconfig/glesv2.pc; do
     printf 'sdk %s\n' "$kandelo_sdk_file" >"$kandelo_sdk_seed/$kandelo_sdk_file"
 done
 printf 'fixture library\n' >"$kandelo_sdk_seed/lib/libgtk-3.a"
@@ -1161,6 +1208,7 @@ env \
     WASM_POSIX_DEP_WORK_DIR="$kandelo_sdk_work" \
     WASM_POSIX_DEP_OUT_DIR="$kandelo_sdk_out" \
     WASM_POSIX_DEP_LIBCXX_DIR="$kandelo_sdk_libcxx" \
+    WASM_POSIX_DEP_LIBDRM_DIR="$kandelo_sdk_libdrm" \
     WASM_POSIX_DEP_KANDELO_CC_DIR="$kandelo_sdk_driver" \
     WASM_POSIX_DEP_BINARYEN_DIR="$kandelo_sdk_binaryen" \
     WASM_POSIX_SYSROOT="$kandelo_sdk_seed" \
@@ -1187,6 +1235,8 @@ kandelo_sdk_private_sysroot="$(find "$kandelo_sdk_work" -mindepth 1 -maxdepth 1 
     [ -f "$kandelo_sdk_private_sysroot/lib/libgbm.a" ] &&
     [ -f "$kandelo_sdk_private_sysroot/include/drm/drm.h" ] ||
     fail "kandelo-sdk private sysroot omitted declared SDK sysroot content"
+cmp -s "$kandelo_sdk_private_sysroot/lib/libdrm.a" "$kandelo_sdk_libdrm/lib/libdrm.a" ||
+    fail "kandelo-sdk did not stage the resolved libdrm archive"
 [ ! -e "$kandelo_sdk_private_sysroot/lib/libgtk-3.a" ] &&
     [ ! -e "$kandelo_sdk_private_sysroot/include/gtk-3.0" ] &&
     [ ! -e "$kandelo_sdk_private_sysroot/.kandelo-musl.input-hash" ] &&
@@ -1216,6 +1266,7 @@ kandelo_sdk_rejects() {
         WASM_POSIX_DEP_OUT_DIR="$out" \
         WASM_POSIX_DEP_SOURCE_DIR="$source" \
         WASM_POSIX_DEP_LIBCXX_DIR="$kandelo_sdk_libcxx" \
+        WASM_POSIX_DEP_LIBDRM_DIR="$kandelo_sdk_libdrm" \
         WASM_POSIX_DEP_KANDELO_CC_DIR="$kandelo_sdk_driver" \
         WASM_POSIX_DEP_BINARYEN_DIR="$kandelo_sdk_binaryen" \
         WASM_POSIX_SYSROOT="$sysroot" \
@@ -1262,7 +1313,7 @@ for lib in libc++.a libc++abi.a libc++-pic.a libc++abi-pic.a; do
     : >"$php_libcxx/lib/$lib"
 done
 printf 'php libcxx header\n' >"$php_libcxx/include/c++/v1/memory"
-for dep in zlib sqlite openssl libxml2 libiconv libzip libcurl icu; do
+for dep in zlib sqlite openssl libxml2 libiconv libzip libcurl icu libpng libjpeg-turbo; do
     mkdir -p "$php_fixture/$dep/lib" "$php_fixture/$dep/include" \
         "$php_fixture/$dep/share"
 done
@@ -1273,6 +1324,8 @@ done
 : >"$php_fixture/libiconv/lib/libiconv.a"
 : >"$php_fixture/libzip/lib/libzip.a"
 : >"$php_fixture/libcurl/lib/libcurl.a"
+: >"$php_fixture/libpng/lib/libpng16.a"
+: >"$php_fixture/libjpeg-turbo/lib/libjpeg.a"
 for lib in libicuuc.a libicui18n.a libicuio.a libicudata.a; do
     : >"$php_fixture/icu/lib/$lib"
 done
@@ -1282,12 +1335,18 @@ cat >"$php_fake_bin/curl" <<'SH'
 : >"${KANDELO_UNEXPECTED_CURL:?}"
 exit 97
 SH
-chmod 0755 "$php_fake_bin/curl"
+cat >"$php_fake_bin/cargo" <<'SH'
+#!/usr/bin/env bash
+: >"${KANDELO_UNEXPECTED_CARGO:?}"
+exit 97
+SH
+chmod 0755 "$php_fake_bin/curl" "$php_fake_bin/cargo"
 php_before="$(tree_digest "$php_seed")"
 set +e
 env \
     PATH="$php_fake_bin:$PATH" \
     KANDELO_UNEXPECTED_CURL="$php_fixture/curl-was-called" \
+    KANDELO_UNEXPECTED_CARGO="$php_fixture/cargo-was-called" \
     WASM_POSIX_RESOLUTION_POLICY=source-only-v1 \
     WASM_POSIX_DEP_NAME=php \
     WASM_POSIX_DEP_TARGET_ARCH=wasm32 \
@@ -1301,6 +1360,8 @@ env \
     WASM_POSIX_DEP_LIBZIP_DIR="$php_fixture/libzip" \
     WASM_POSIX_DEP_LIBCURL_DIR="$php_fixture/libcurl" \
     WASM_POSIX_DEP_ICU_DIR="$php_fixture/icu" \
+    WASM_POSIX_DEP_LIBPNG_DIR="$php_fixture/libpng" \
+    WASM_POSIX_DEP_LIBJPEG_TURBO_DIR="$php_fixture/libjpeg-turbo" \
     WASM_POSIX_DEP_LIBCXX_DIR="$php_libcxx" \
     WASM_POSIX_SYSROOT="$php_seed" \
     WASM_POSIX_KEEP_BUILD_DIR=1 \
@@ -1353,6 +1414,7 @@ env \
     PATH="$php_fake_bin:$PATH" \
     TMPDIR="$php_direct_tmp_link" \
     KANDELO_UNEXPECTED_CURL="$php_fixture/direct-curl-was-called" \
+    KANDELO_UNEXPECTED_CARGO="$php_fixture/cargo-was-called" \
     WASM_POSIX_DEP_TARGET_ARCH=wasm32 \
     WASM_POSIX_DEP_ZLIB_DIR="$php_fixture/zlib" \
     WASM_POSIX_DEP_SQLITE_DIR="$php_fixture/sqlite" \
@@ -1362,6 +1424,8 @@ env \
     WASM_POSIX_DEP_LIBZIP_DIR="$php_fixture/libzip" \
     WASM_POSIX_DEP_LIBCURL_DIR="$php_fixture/libcurl" \
     WASM_POSIX_DEP_ICU_DIR="$php_fixture/icu" \
+    WASM_POSIX_DEP_LIBPNG_DIR="$php_fixture/libpng" \
+    WASM_POSIX_DEP_LIBJPEG_TURBO_DIR="$php_fixture/libjpeg-turbo" \
     WASM_POSIX_DEP_LIBCXX_DIR="$php_libcxx" \
     WASM_POSIX_SYSROOT="$php_direct_seed" \
     bash "$php_direct_repo/packages/registry/php/build-php.sh" \
@@ -1372,6 +1436,8 @@ set -e
     fail "PHP direct fixture unexpectedly passed its controlled source boundary"
 [ -f "$php_fixture/direct-curl-was-called" ] ||
     fail "PHP direct fixture did not exercise the ordinary run.sh path"
+[ ! -e "$php_fixture/cargo-was-called" ] ||
+    fail "PHP sysroot fixtures invoked the dependency resolver"
 php_direct_after="$(tree_digest "$php_direct_seed")"
 [ "$php_direct_after" = "$php_direct_before" ] ||
     fail "PHP direct build mutated its shared SDK sysroot"

@@ -12,7 +12,13 @@ import {
   patchTestrunnerForKandelo,
   testrunnerPlatformShim,
 } from "./testrunner-patch";
+import { stageRawVfsSourceImage, type StagedSourceImage } from "../kandelo/kernel-host/opfs-source-image";
 import kernelWasmUrl from "@kernel-wasm?url";
+
+const SQLITE_MEMORY_IMAGE_CAPACITY = 512 * 1024 ** 2;
+// SQLite's full suite includes an external sort with 2.2 GB of payload.
+// Allow room for the input runs, merged runs, and filesystem metadata.
+const SQLITE_FILE_IMAGE_CAPACITY = 5 * 1024 ** 3;
 
 declare global {
   interface Window {
@@ -26,6 +32,7 @@ declare global {
 interface SqliteRunOptions {
   uid?: number;
   gid?: number;
+  fileBacked?: boolean;
 }
 
 interface SqliteTestResult {
@@ -110,13 +117,11 @@ function installTestrunnerPatches(fs: KandeloImageFs): void {
   ].join("\n"), 0o644);
 }
 
-async function createFs(): Promise<KandeloImageFs> {
+async function createFs(maxByteLength = SQLITE_MEMORY_IMAGE_CAPACITY): Promise<KandeloImageFs> {
   if (!vfsImageBytes) throw new Error("SQLite test VFS image not loaded");
   // WHY: chmod and Tcl patching mutate imported state before the worker sees
   // it, so a forged sealed cohort must fail before either operation.
-  const fs = await restoreVerifiedImageForBuild(vfsImageBytes, {
-    maxByteLength: 512 * 1024 * 1024,
-  });
+  const fs = await restoreVerifiedImageForBuild(vfsImageBytes, { maxByteLength });
   fs.chmod("/var/lib/kandelo-tests/sqlite", 0o777);
   fs.chmod("/tmp", 0o777);
   try {
@@ -172,7 +177,7 @@ async function init() {
     // Assemble the test image in a transient build FS, then hand ownership to
     // the kernel worker (kernelOwnedFs) so the main thread holds no VFS
     // SharedArrayBuffer across the per-test loop (Safari OOM fix).
-    const buildFs = await createFs();
+    const buildFs = await createFs(options.fileBacked ? SQLITE_FILE_IMAGE_CAPACITY : SQLITE_MEMORY_IMAGE_CAPACITY);
     if (argv[1] === "kandelo-testrunner.tcl") {
       installTestrunnerPatches(buildFs);
     }
@@ -198,8 +203,29 @@ async function init() {
     };
     const artifactTimer = window.setInterval(publishArtifactSnapshot, 5000);
 
+    let stagedImage: StagedSourceImage | undefined;
     try {
-      await kernel.initFromImage({ kernelWasm: kernelBytes!, vfsImage });
+      if (options.fileBacked) {
+        stagedImage = await stageRawVfsSourceImage(new Response(vfsImage.slice()), () => {});
+        // The official runner owns an isolated browser context for this boot.
+        // Temporary test I/O uses the file-backed volume without a redo journal.
+        const name = `sqlite-tests-${crypto.randomUUID()}`;
+        await kernel.initFromOpfsImage({
+          kernelWasm: kernelBytes!,
+          vfsImageFile: stagedImage.file,
+          integrity: stagedImage.integrity,
+          persistentComputerName: name,
+          experimentalResizablePersistenceName: name,
+          kifsUpgradeProfile: "development",
+          journalEnabled: false,
+        });
+        if (kernel.getRootfsFormatVersion() !== 3 || kernel.getRootfsJournalEnabled()) {
+          throw new Error("SQLite requires a file-backed KIFS v3 test volume without a redo journal");
+        }
+        console.info("[sqlite-storage] KIFS v3 on OPFS");
+      } else {
+        await kernel.initFromImage({ kernelWasm: kernelBytes!, vfsImage });
+      }
       const textDecoder = new TextDecoder();
       const exitCode = await Promise.race([
         kernel.spawn(testfixtureBytes!, argv, {
@@ -247,6 +273,7 @@ async function init() {
       window.clearInterval(artifactTimer);
       publishArtifactSnapshot();
       await kernel.destroy().catch(() => {});
+      await stagedImage?.remove();
       await settleWebKitReclaim();
     }
   }

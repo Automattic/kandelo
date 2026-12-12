@@ -15,6 +15,13 @@ pub(crate) fn reserve_payload(bytes: usize, writeback: bool) -> Result<MetadataR
     budget.reserve(bytes.checked_mul(2).ok_or(Errno::ENOMEM)?)
 }
 
+/// Unreserved bytes available for a new live I/O payload.
+pub(crate) fn available_payload_bytes() -> usize {
+    let (used, limit) = IO_MEMORY.usage();
+    // Payload reservations charge two credits per byte.
+    limit.saturating_sub(used) / 2
+}
+
 /// Temporary-owned staging cannot become a published IoBuffer without an
 /// admitted replacement. Stage metadata can use the same bounded class while
 /// it holds replacement guards; it never becomes retained kernel state.
@@ -229,6 +236,18 @@ impl<Value> IoBuffer<Value> {
         values.append(&mut self.values);
         self.values = values;
         self.reservation = replacement;
+        Ok(())
+    }
+
+    /// Admit the backing being copied in the temporary I/O pool and publish
+    /// it only if its final capacity can replace the live backing.
+    pub(crate) fn grow_via_staging(&mut self, capacity: usize) -> Result<(), Errno> {
+        if capacity <= self.values.capacity() { return Ok(()); }
+        let StagedIoBuffer { mut values, mut reservation } = StagedIoBuffer::try_with_capacity(capacity)?;
+        IO_MEMORY.exchange(&mut [&mut reservation], &mut [&mut self.reservation])?;
+        values.append(&mut self.values);
+        self.values = values;
+        self.reservation = reservation;
         Ok(())
     }
 

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
@@ -11,10 +11,13 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(testDir, "..", "..");
 const guardsPath = path.join(repoRoot, "scripts", "wasm-artifact-guards.sh");
+const execFileAsync = promisify(execFile);
+const shellSuiteTimeout = 120_000;
 
 describe("wasm artifact ABI guards", () => {
   let fixtureDir: string;
@@ -452,19 +455,24 @@ describe("wasm artifact ABI guards", () => {
   });
 
   it(
-    "extracts only a constant ABI through the primary and fallback paths",
-    // WHY: this is an integration probe that invokes Wabt repeatedly and also
-    // exercises the large-artifact streaming path. Its cold-tool cost is not
-    // bounded by Vitest's unit-test default, especially on shared CI runners.
-    { timeout: 30_000 },
-    () => {
-    const output = execFileSync(
-      "bash",
-      [path.resolve(repoRoot, "scripts", "test-wasm-artifact-guards.sh")],
-      { cwd: repoRoot, encoding: "utf8" },
-    );
+    "runs the shell guard suite with the primary and fallback decoders",
+    // The standalone suite runs many WABT and Binaryen commands, including
+    // the large-artifact streaming checks. Bound the process group and leave
+    // Vitest time to report the command's exit status and diagnostics.
+    { timeout: shellSuiteTimeout + 10_000 },
+    async () => {
+      const { stdout } = await execFileAsync(
+        "timeout",
+        [
+          "--kill-after=5s",
+          `${shellSuiteTimeout / 1000}s`,
+          "bash",
+          path.join(repoRoot, "scripts", "test-wasm-artifact-guards.sh"),
+        ],
+        { cwd: repoRoot, encoding: "utf8" },
+      );
 
-    expect(output).toContain("test-wasm-artifact-guards.sh: ok");
+      expect(stdout).toContain("test-wasm-artifact-guards.sh: ok");
     },
   );
 });

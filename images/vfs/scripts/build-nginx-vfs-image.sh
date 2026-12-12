@@ -36,7 +36,7 @@ vfs="$stage/nginx-vfs.kandelo-disk"
   --base "$WASM_POSIX_DEP_SHELL_DIR/shell.kandelo-disk" --shell-derived --resolver-artifacts \
   --artifact "dinit=$WASM_POSIX_DEP_DINIT_DIR/dinit.wasm" \
   --artifact "dinitctl=$WASM_POSIX_DEP_DINIT_DIR/dinitctl.wasm" --compress -o "$vfs"
-node --import tsx scripts/check-image-layout.ts --require-demo-config --require-session nginx-vfs "$vfs"
+node --import tsx scripts/check-image-layout.ts --build-reader --require-demo-config --require-session nginx-vfs "$vfs"
 
 if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
   export WASM_POSIX_INSTALL_LOCAL_MIRROR=0

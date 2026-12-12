@@ -235,6 +235,36 @@ fn admission_refusal_preserves_bytes_and_releases_credit_for_retry() {
 }
 
 #[test]
+fn export_can_verify_uncached_pages_with_temporary_credit() {
+    use crate::io_buffer::{IO_MEMORY, test_budget};
+    let data = payload(3 * DATA_BYTES);
+    let (file, identity) = build(&data, DATA_BYTES);
+    let image = VerifiedImage::open(&file, identity.digest, CacheConfig::CONSTRAINED).unwrap();
+    let _live = IO_MEMORY.reserve(DATA_BYTES + INDEX_BYTES).unwrap();
+    let live = IO_MEMORY.usage().0;
+    let _limit = test_budget(live);
+    let mut cache = None;
+    let mut bytes = [0xCC; 31];
+
+    assert_eq!(image.read_exact_at(0, &mut bytes), Err(Errno::ENOMEM));
+    assert_eq!(bytes, [0xCC; 31]);
+    let offset = DATA_BYTES - 10;
+    image.read_exact_at_for_export(offset as u64, &mut bytes, &mut cache).unwrap();
+    assert_eq!(bytes, data[offset..offset + bytes.len()]);
+    assert_eq!(IO_MEMORY.usage().0, live);
+    assert_eq!(IO_MEMORY.temporary_usage(), 2 * (DATA_BYTES + INDEX_BYTES));
+
+    file.bytes.borrow_mut()[HEADER_BYTES] ^= 1;
+    bytes.fill(0xCC);
+    assert_eq!(image.read_exact_at_for_export(0, &mut bytes, &mut cache), Err(Errno::EIO));
+    assert_eq!(bytes, [0xCC; 31]);
+
+    drop(cache);
+    assert_eq!(IO_MEMORY.temporary_usage(), 0);
+    assert_eq!(IO_MEMORY.usage().0, live);
+}
+
+#[test]
 fn admitted_clean_pages_are_reused_when_the_configured_cache_cannot_fully_warm() {
     use crate::io_buffer::{IO_MEMORY, test_budget};
     let baseline = IO_MEMORY.usage().0;
@@ -502,12 +532,12 @@ fn cache_configuration_is_bounded_and_evicted_bytes_are_verified_again() {
         let retained = cache
             .data
             .iter()
-            .map(|page| page.bytes.capacity())
+            .map(|page| page.bytes.as_ref().map_or(0, IoBuffer::capacity))
             .sum::<usize>()
             + cache
                 .index
                 .iter()
-                .map(|page| page.bytes.capacity())
+                .map(|page| page.bytes.as_ref().map_or(0, IoBuffer::capacity))
                 .sum::<usize>();
         assert!(retained <= config.payload_limit());
         file.bytes.borrow_mut()[HEADER_BYTES] ^= 1;
@@ -741,7 +771,7 @@ fn two_index_pages_keep_authenticated_leaves_after_consuming_the_parent() {
     assert_eq!(file.reads.get() - before, 2 * DATA_BYTES as u64);
     let cache = image.cache.borrow();
     assert!(cache.index.iter().all(|page| page.key.is_some_and(|(level, _)| level == 0)));
-    assert!(cache.index.iter().map(|page| page.bytes.capacity()).sum::<usize>() <= 2 * INDEX_BYTES);
+    assert!(cache.index.iter().map(|page| page.bytes.as_ref().map_or(0, IoBuffer::capacity)).sum::<usize>() <= 2 * INDEX_BYTES);
 }
 
 #[cfg(unix)]
@@ -769,7 +799,7 @@ fn sparse_32_gib_reopen_reads_only_header_and_demanded_proofs_with_fixed_cache()
         cache
             .data
             .iter()
-            .map(|page| page.bytes.len())
+            .map(|page| page.bytes.as_ref().map_or(0, |bytes| bytes.len()))
             .sum::<usize>()
             <= CacheConfig::DESKTOP.data_pages * DATA_BYTES
     );
@@ -777,7 +807,7 @@ fn sparse_32_gib_reopen_reads_only_header_and_demanded_proofs_with_fixed_cache()
         cache
             .index
             .iter()
-            .map(|page| page.bytes.len())
+            .map(|page| page.bytes.as_ref().map_or(0, |bytes| bytes.len()))
             .sum::<usize>()
             <= CacheConfig::DESKTOP.index_pages * INDEX_BYTES
     );

@@ -3383,6 +3383,11 @@ not own; each becomes a `HostFileSystem` routed by `VirtualPlatformIO`
 (`host/src/vfs/vfs.ts`). The browser has none. Cross-mount operations
 (`rename`, `link`) fail with `EXDEV`.
 
+Scratch files retain 64-bit logical lengths and offsets. Writing beyond EOF
+or growing a file with `ftruncate` leaves a hole that reads back as zero;
+only written blocks occupy kernel memory. Mount byte limits continue to
+account for the logical size of the files they bound.
+
 Because every authority is in the kernel or reached through it, permission
 checks, `nosuid`, sticky directories, `O_EXCL`, FIFOs and AF_UNIX socket nodes
 behave the same on all of them. Creating, removing, linking or renaming an
@@ -3983,7 +3988,13 @@ prepared AVL entries admitted against that I/O pool, rather than infallible
 standard B-tree insertion. Pointer expansion admits both its old runs and new
 page before replacement. Materialized blocks retain only their occupied byte
 prefix, expanding under old/new admission; emission synthesizes the unchanged
-zero tail rather than retaining a full 4 KiB for every small directory.
+zero tail rather than retaining a full 4 KiB for every small directory. Legacy image
+export retains one directory cursor per level and keeps content references
+only for files with bytes to stream. If the normal checked-image cache
+cannot admit a page while the export plan is live, the export holds up to
+one data page and one index page in the temporary I/O budget. These pages
+use the same verification as ordinary reads and release with the export
+plan at EOF, cancellation, replacement or reset.
 Directory append, record splitting and indexed-slot reuse prepare destination
 growth before modifying existing records or consuming a valid free slot.
 Directory-index credit ends before deferred-section sealing;
@@ -4492,6 +4503,10 @@ retained process-group leader moves its existing metadata into limbo rather
 than copying it after teardown. Fork/exec decode and saved fork actions own
 admitted buffers, including action paths; applying actions transfers the whole
 arena instead of collecting another vector.
+
+Guest exec and spawn carry argv and environment entries as bytes through the
+host workers. The replacement program and kernel process metadata receive the
+same bytes. Host-supplied launch strings are encoded as UTF-8.
 
 CWD shares the same admitted immutable path representation as OFDs. The root
 and empty path representations require no heap allocation. Chdir prepares a
@@ -5321,7 +5336,9 @@ shadowed by another mount are rejected, and guest changes are never written
 back to the source. The kernel learns each host mount's prefix
 (`kernel_rootfs_set_foreign_prefixes`) so the rootfs does not claim it, and a
 directory handle for its root (`kernel_rootfs_set_foreign_mount_roots`) to
-walk from.
+walk from. When a foreign mount supplies a child of a rootfs directory, guest
+directory reads and host namespace inspection expose its name even if the
+image has no entry at that mount point.
 
 ### rootfs image as the source of truth
 
@@ -5679,7 +5696,11 @@ enforced by virtual transports. IPv6 multicast remains unsupported.
 A network backend may declare `ownsTcpListener(addr)` for a virtual binding.
 The host runtime then registers only the virtual listener: separate Kandelo
 machines may listen on identical ports without opening or contending for
-physical host sockets. Other Node listeners retain the native bridge.
+physical host sockets. The Node host also supports
+`publishTcpListeners: false` while outbound TCP and DNS remain available.
+The Node PHP conformance runner uses this setting to keep guest listeners
+isolated across test workers. Other Node embedders retain the native bridge
+by default.
 
 User-visible networking is POSIX-first. Guest programs call normal AF_UNIX, AF_INET, and partial AF_INET6 socket syscalls (`socket`, `bind`, `connect`, `listen`, `accept`, `send`, `recv`, `sendto`, `recvfrom`, `poll`, and `select`). The Rust kernel owns the socket file descriptors, datagram queues, stream listener state, loopback routing, and errno behavior. Host transports plug in below that layer through `NetworkIO`; they are backends, not the userspace-visible abstraction.
 
@@ -5766,6 +5787,12 @@ Loopback addresses are scoped to one Kandelo machine, but not every socket path 
 
 Routed virtual IPv4 addresses are explicit backend addresses. For example, the browser network lab attaches separate machines to addresses such as `10.88.0.2`, `10.88.0.3`, and `10.88.0.4`; traffic to `127.0.0.1` stays inside one machine, while traffic to those virtual addresses can cross machines through the backend.
 
+libc resolves `localhost` inside the guest. It returns IPv4 and IPv6 loopback
+addresses according to the requested address family, even on an offline
+machine. A null node name likewise returns loopback addresses, or wildcard
+addresses when the caller sets `AI_PASSIVE`. Egress hostname resolution still
+uses the host's IPv4 resolver.
+
 ### Local Virtual Network
 
 Package-owned [session procedures](package-sessions.md) describe optional
@@ -5811,6 +5838,10 @@ Browsers cannot create external raw TCP or UDP sockets. Local loopback and `Loca
 1. **FetchNetworkBackend**: Buffers an entire HTTP request from the Wasm process, sends it via `fetch()`, and returns the raw HTTP response bytes. Works for simple HTTP clients.
 
 2. **TlsNetworkBackend**: Terminates the guest's TLS connection with a generated, in-VFS CA and sends the decoded HTTP request through browser `fetch()`. Service-worker-controlled apps may proxy cross-origin fetches transparently. Other embedders set `BrowserKernelOptions.corsProxyUrl`; the option crosses the main-thread/worker protocol and routes backend fetches through the application's CORS proxy.
+
+   The browser adapters accept HTTP request heads with either CRLF or
+   consistent LF line endings. HTTP/1.0 requests receive an HTTP/1.0
+   response with a known body length.
 
    The shared TLS 1.2 implementation and its upstream NOTICE live in
    `host/src/networking/tls/`, inside the host runtime's source/declaration

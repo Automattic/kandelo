@@ -1,0 +1,14 @@
+Build the upstream QA client plugin alongside the Kandelo test executable.
+The cross recipe supplies its isolated module and link binding configuration.
+
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -28,4 +28,7 @@
+ TARGET_LINK_LIBRARIES(mariadb-client-test ${CLIENT_LIB})
+ ADD_DEPENDENCIES(mariadb-client-test GenError ${CLIENT_LIB})
+-
++IF(KANDELO_CLIENT_TEST_PLUGIN_CMAKE)
++  INCLUDE("${KANDELO_CLIENT_TEST_PLUGIN_CMAKE}")
++ENDIF()
++
+ IF(WITH_UNIT_TESTS)

@@ -60,11 +60,12 @@ function prepareMariaDbInputs(source: string, output: string, systemTables: stri
     }
   }
   const tables = readFileSync(join(systemTables, "mysql_system_tables.sql"), "utf8");
+  const performance = readFileSync(join(systemTables, "mysql_performance_tables.sql"), "utf8");
   const data = readFileSync(join(systemTables, "mysql_system_tables_data.sql"), "utf8");
   return {
     "wordpress-source-path": patchedSource,
     "mysql-benchmark": MYSQL_BENCHMARK_PHP,
-    "bootstrap-sql": `use mysql;\n${tables}\n${data}\nCREATE DATABASE IF NOT EXISTS wordpress;\n`,
+    "bootstrap-sql": `use mysql;\n${tables}\n${performance}\n${data}\nCREATE DATABASE IF NOT EXISTS wordpress;\n`,
   };
 }
 
@@ -119,6 +120,7 @@ function stageState(
 async function generateState(
   input: string,
   php: string,
+  phpFpm: string,
   kernel: string,
   output: string,
   mariadb?: string,
@@ -126,6 +128,7 @@ async function generateState(
   const fs = loadBuildGuestImage(input);
   const programs = {
     php: new Uint8Array(readFileSync(php)),
+    phpFpm: new Uint8Array(readFileSync(phpFpm)),
     kernel: new Uint8Array(readFileSync(kernel)),
     mariadb: mariadb === undefined ? undefined : new Uint8Array(readFileSync(mariadb)),
   };
@@ -153,12 +156,12 @@ async function generateState(
 const [action, ...args] = process.argv.slice(2);
 if (action === "sources" && (args.length === 1 || args.length === 2)) {
   prepareSources(args[0], args[1]);
-} else if (action === "state" && (args.length === 4 || args.length === 5)) {
-  const [input, php, kernel, output, mariadb] = args;
-  await generateState(input, php, kernel, output, mariadb);
+} else if (action === "state" && (args.length === 5 || args.length === 6)) {
+  const [input, php, phpFpm, kernel, output, mariadb] = args;
+  await generateState(input, php, phpFpm, kernel, output, mariadb);
 } else {
   throw new Error(
     "Usage: stage-wordpress-build.ts sources OUTPUT [MYSQL_SYSTEM_TABLES] | " +
-    "state IMAGE PHP.wasm KERNEL.wasm OUTPUT [MARIADBD.wasm]",
+    "state IMAGE PHP.wasm PHP-FPM.wasm KERNEL.wasm OUTPUT [MARIADBD.wasm]",
   );
 }

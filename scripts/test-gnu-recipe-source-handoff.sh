@@ -14,10 +14,12 @@ fail() {
 }
 
 mkdir -p "$test_root/bin" "$test_root/source" \
-    "$test_root/openssl/lib" "$test_root/zlib/lib"
+    "$test_root/openssl/lib" "$test_root/zlib/lib" "$test_root/sysroot/lib"
 : > "$test_root/openssl/lib/libssl.a"
 : > "$test_root/openssl/lib/libcrypto.a"
 : > "$test_root/zlib/lib/libz.a"
+# The configure sentinel exits before any compiler or linker can use this.
+: > "$test_root/sysroot/lib/libc.a"
 printf 'verified source sentinel\n' > "$test_root/source/source-marker"
 printf 'resolver archive evidence\n' > "$test_root/source.archive"
 cat > "$test_root/bin/curl" <<'CURL'
@@ -50,6 +52,7 @@ for package in libiconv gzip wget; do
         WASM_POSIX_DEP_TARGET_ARCH=wasm32 \
         WASM_POSIX_DEP_OPENSSL_DIR="$test_root/openssl" \
         WASM_POSIX_DEP_ZLIB_DIR="$test_root/zlib" \
+        WASM_POSIX_SYSROOT="$test_root/sysroot" \
         GNU_RECIPE_NETWORK_SENTINEL="$test_root/$package-network" \
         GNU_RECIPE_CONFIGURE_SENTINEL="$test_root/$package-configure" \
         bash "$REPO_ROOT/packages/registry/$package/build-$package.sh" \

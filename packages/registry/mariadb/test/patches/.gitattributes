@@ -1,0 +1,4 @@
+# Preserve whitespace in the pinned mysqltest fixture and expected XML output.
+0001-main-mysqldump-separate-output-streams.patch -whitespace
+0002-main-mysql-upgrade-compare-bootstrap-accounts.patch -whitespace
+0003-main-stat-tables-check-bootstrap-estimate.patch -whitespace

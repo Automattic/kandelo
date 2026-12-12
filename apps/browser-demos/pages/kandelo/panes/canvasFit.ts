@@ -26,8 +26,11 @@ export function useFittedCanvasStyle(
       const containerAspect = rect.width / rect.height;
       const width = containerAspect > aspect ? rect.height * aspect : rect.width;
       const height = width / aspect;
-      const nextWidth = Math.max(1, Math.floor(width));
-      const nextHeight = Math.max(1, Math.floor(height));
+      // The backing frame is already rounded to device pixels. Round its
+      // fitted CSS size to the nearest pixel so a result just below an
+      // integer does not lose an additional pixel at the viewport edge.
+      const nextWidth = Math.max(1, Math.round(width));
+      const nextHeight = Math.max(1, Math.round(height));
 
       setStyle((current) => {
         if (current.width === `${nextWidth}px` && current.height === `${nextHeight}px`) {

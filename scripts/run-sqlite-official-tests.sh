@@ -8,10 +8,10 @@ set -euo pipefail
 # official permutations such as veryquick, full, and all can be attempted.
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SQLITE_FULL="$REPO_ROOT/packages/registry/sqlite/sqlite-full-src"
-TCL_INSTALL="$REPO_ROOT/packages/registry/tcl/tcl-install"
-TESTFIXTURE="$REPO_ROOT/packages/registry/sqlite/bin/testfixture.wasm"
-SQLITE3="$REPO_ROOT/packages/registry/sqlite/sqlite-install/bin/sqlite3.wasm"
+SQLITE_FULL="${SQLITE_TEST_SOURCE_DIR:-$REPO_ROOT/packages/registry/sqlite/sqlite-full-src}"
+TCL_LIBRARY_DIR="${SQLITE_TEST_TCL_DIR:-$REPO_ROOT/packages/registry/tcl/tcl-install/lib/tcl8.6}"
+TESTFIXTURE="${SQLITE_TEST_TESTFIXTURE_WASM:-$REPO_ROOT/packages/registry/sqlite/bin/testfixture.wasm}"
+SQLITE3="${SQLITE_TEST_SQLITE3_WASM:-$REPO_ROOT/packages/registry/sqlite/sqlite-install/bin/sqlite3.wasm}"
 GUEST_SHELL="${SQLITE_TEST_SHELL:-}"
 
 HOST="node"
@@ -124,10 +124,15 @@ if [ "$HOST" = "browser" ]; then
   exec "$REPO_ROOT/scripts/run-browser-sqlite-official-tests.sh" "${BROWSER_ARGS[@]}"
 fi
 
-if [ ! -f "$TESTFIXTURE" ] || [ ! -f "$SQLITE3" ] || [ ! -d "$SQLITE_FULL/test" ] || [ ! -d "$TCL_INSTALL/lib/tcl8.6" ]; then
+if [ -z "${SQLITE_TEST_SQLITE3_WASM:-}" ] && [ ! -s "$SQLITE3" ]; then
+  SQLITE3="$("$REPO_ROOT/scripts/resolve-binary.sh" programs/sqlite3.wasm 2>/dev/null || true)"
+fi
+if [ ! -s "$TESTFIXTURE" ] || [ ! -s "$SQLITE3" ] || [ ! -d "$SQLITE_FULL/test" ] || [ ! -f "$TCL_LIBRARY_DIR/init.tcl" ]; then
   echo "ERROR: SQLite/Tcl test prerequisites are missing." >&2
   echo "Run:" >&2
   echo "  bash packages/registry/tcl/build-tcl.sh" >&2
+  echo "  bash packages/registry/sqlite/build-sqlite.sh" >&2
+  echo "  bash packages/registry/zlib/build-zlib.sh" >&2
   echo "  bash packages/registry/sqlite/build-testfixture.sh" >&2
   exit 1
 fi
@@ -140,11 +145,14 @@ if [ -z "$GUEST_SHELL" ]; then
   fi
 fi
 
+PRIVATE_WORK_ROOT=""
 if [ -z "$WORKDIR" ]; then
-  WORKDIR="$(mktemp -d "${SQLITE_OFFICIAL_TMPDIR:-/tmp}/kandelo-sqlite-official.XXXXXX")"
-else
-  mkdir -p "$WORKDIR"
+  PRIVATE_WORK_ROOT="$(mktemp -d "${SQLITE_OFFICIAL_TMPDIR:-/tmp}/kandelo-sqlite-official.XXXXXX")"
+  # Keep the native parent private while giving the guest's work tree the
+  # permissions expected by SQLite's credential and filesystem tests.
+  WORKDIR="$PRIVATE_WORK_ROOT/work"
 fi
+mkdir -p "$WORKDIR"
 chmod 0777 "$WORKDIR"
 
 if [ -z "$RESULTS_DIR" ]; then
@@ -540,7 +548,7 @@ cleanup() {
   if [ "$KEEP_WORKDIR" = "1" ]; then
     echo "Keeping SQLite official workdir: $WORKDIR"
   else
-    rm -rf "$WORKDIR"
+    rm -rf "${PRIVATE_WORK_ROOT:-$WORKDIR}"
   fi
 }
 trap cleanup EXIT
@@ -551,7 +559,8 @@ else
   cp -R "$SQLITE_FULL"/. "$WORKDIR"/
   rm -rf "$WORKDIR/testdir"
 fi
-chmod -R a+rX "$WORKDIR"
+chmod -R u+w,a+rX "$WORKDIR"
+bash "$REPO_ROOT/packages/registry/sqlite/apply-test-source-patches.sh" "$WORKDIR"
 chmod 0777 "$WORKDIR"
 mkdir -p "$WORKDIR/testdir"
 chmod 0777 "$WORKDIR/testdir"
@@ -592,16 +601,10 @@ echo "Permutation: $PERMUTATION | Jobs: $JOBS | Workdir: $WORKDIR"
 echo "Results dir: $RESULTS_DIR"
 
 set +e
-TCL_LIBRARY="$TCL_INSTALL/lib/tcl8.6" \
-KERNEL_CWD="$WORKDIR" \
-KERNEL_PATH="$WORKDIR:${KERNEL_PATH:-/usr/local/bin:/usr/bin:/bin}" \
-KERNEL_UID="${SQLITE_TEST_UID:-1000}" \
-KERNEL_GID="${SQLITE_TEST_GID:-1000}" \
-TIMEOUT="$TIMEOUT_MS" \
+SQLITE_OFFICIAL_PRIVATE_WORK_ROOT="$PRIVATE_WORK_ROOT" \
 node --experimental-wasm-exnref --import tsx/esm \
-  "$REPO_ROOT/examples/run-example.ts" \
-  "$WORKDIR/testfixture.wasm" \
-  "${ARGS[@]}"
+  "$REPO_ROOT/scripts/run-sqlite-official-node.ts" \
+  "$WORKDIR" "$TCL_LIBRARY_DIR" "$TIMEOUT_MS" "${ARGS[@]}"
 status=$?
 set -e
 

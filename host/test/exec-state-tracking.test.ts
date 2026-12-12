@@ -111,7 +111,7 @@ describe("exec metadata through explicit image sources", () => {
       } else {
         view.setUint32(array, string, true); view.setUint32(array + 4, 0, true);
       }
-      expect(worker.readStringArrayFromProcess(captureProcessRead(source), array, pointerWidth)).toEqual({ values: [text] });
+      expect(worker.readMetadataVectorFromProcess(captureProcessRead(source), array, pointerWidth)).toEqual({ values: [new TextEncoder().encode(text)] });
     } finally { fixture.close(); }
   });
 
@@ -136,7 +136,7 @@ describe("exec metadata through explicit image sources", () => {
       processDataView(source).setUint32(array, string, true);
       processDataView(source).setUint32(array + 4, 0, true);
       ptes[0] &= ~1;
-      expect(worker.readStringArrayFromProcess(captureProcessRead(source), array, 4)).toEqual({ values: ["arg"] });
+      expect(worker.readMetadataVectorFromProcess(captureProcessRead(source), array, 4)).toEqual({ values: [new TextEncoder().encode("arg")] });
     } finally { fixture.close(); }
   });
 
@@ -246,19 +246,19 @@ describe("exact virtual exec caller identity", () => {
     try {
       const path = 65536 - 3, array = 2 * 65536 - 2, argument = 3 * 65536 - 2;
       source.writeBytes(path, new TextEncoder().encode("/bin/next\0"));
-      source.writeBytes(argument, new TextEncoder().encode("alpha\0"));
+      source.writeBytes(argument, Uint8Array.of(0xdf, 0, 0x62));
       const view = processDataView(source, channel.channelOffset);
       processDataView(source).setUint32(array, argument, true); processDataView(source).setUint32(array + 4, 0, true);
       view.setUint32(CH_STATUS, CHANNEL_STATUS_PENDING, true); view.setUint32(CH_SYSCALL, HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE, true);
       view.setBigInt64(CH_ARGS, BigInt(path), true); view.setBigInt64(CH_ARGS + CH_ARG_SIZE, BigInt(array), true);
       const captured = captureProcessRead(source);
       const decodedPath = worker.readExecPathFromProcess(captured, path);
-      const decodedArgv = worker.readStringArrayFromProcess(captured, array, 4);
+      const decodedArgv = worker.readMetadataVectorFromProcess(captured, array, 4);
       expect(decodedPath).toEqual({ value: "/bin/next" });
-      expect(decodedArgv).toEqual({ values: ["alpha"] });
+      expect(decodedArgv).toEqual({ values: [Uint8Array.of(0xdf)] });
       expect(await prepareVirtualTarget(worker, registration, channel,
         decodedPath.value, decodedArgv.values)).toBe(-2);
-      expect(onExec).toHaveBeenCalledOnce(); expect(onExec.mock.calls[0][0].argv).toEqual(["alpha"]);
+      expect(onExec).toHaveBeenCalledOnce(); expect(onExec.mock.calls[0][0].argv).toEqual([Uint8Array.of(0xdf)]);
       // A prepared-target refusal is not permission to publish an unowned
       // synthetic channel. The real SDK path checks errno publication.
       expect(view.getUint32(CH_STATUS, true)).toBe(CHANNEL_STATUS_PENDING);
@@ -700,8 +700,8 @@ describe("opaque prepared exec target launch", () => {
         kind: "refused",
         reason: "ab",
       });
-      expect(decodeExecTargetAdmission(record([1, 1, 2, 0, 0, 0, 1, 0, 0, 0, 0x2f, 0x73, 0x78])))
-        .toEqual({ kind: "script", interpreter: "/s", argument: "x" });
+      expect(decodeExecTargetAdmission(record([1, 1, 2, 0, 0, 0, 1, 0, 0, 0, 0x2f, 0x73, 0xdf])))
+        .toEqual({ kind: "script", interpreter: "/s", argument: Uint8Array.of(0xdf) });
       expect(decodeExecTargetAdmission(record([1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0x2f, 0x73])))
         .toEqual({ kind: "script", interpreter: "/s" });
       expect(() => decodeExecTargetAdmission(record([1, 0, 9, 0, 0, 0, 0, 0, 0, 0])))
@@ -1442,13 +1442,16 @@ describe("exec host-state transition", () => {
     });
   });
 
-  it("launches the spawn child with the argv and environment the kernel decoded", async () => {
+  it("launches the spawn child with the exact argv and environment bytes from the kernel", async () => {
     const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
     const channel = createChannel(7, memory, 0);
     const path = new TextEncoder().encode("/bin/child");
     new Uint8Array(memory.buffer).set(path, 0x100);
     const kernelMemory = new WebAssembly.Memory({ initial: 2 });
-    const vectors = [["child", "x"], ["A=B"]];
+    const vectors = [
+      [new TextEncoder().encode("child"), Uint8Array.of(0xdf, 0xff)],
+      [Uint8Array.of(65, 61, 0x80)],
+    ];
     const onSpawn = vi.fn(() => new Promise<number>(() => {}));
     const worker = createWorker({
       processes: new Map([[7, { channels: [channel], memory, source: memory }]]),
@@ -1464,9 +1467,8 @@ describe("exec host-state transition", () => {
             out: number,
           ) => {
             expect(pid).toBe(100);
-            const entry = vectors[kind]?.[index];
-            if (entry === undefined) return -22;
-            const bytes = new TextEncoder().encode(entry);
+            const bytes = vectors[kind]?.[index];
+            if (bytes === undefined) return -22;
             new Uint8Array(kernelMemory.buffer).set(bytes, out);
             return bytes.byteLength;
           },
@@ -1484,8 +1486,8 @@ describe("exec host-state transition", () => {
     expect(onSpawn).toHaveBeenCalledWith(
       7,
       100,
-      expect.objectContaining({ argv: ["child", "x"] }),
-      ["A=B"],
+      expect.objectContaining({ argv: vectors[0] }),
+      vectors[1],
     );
   });
 
@@ -1939,12 +1941,12 @@ describe("exec host-state transition", () => {
     bytes[stringPtr + 5000] = 0;
     const worker = createWorker({});
 
-    const parsed = worker.readStringArrayFromProcess(captureProcessRead(memory), arrayPtr, 4);
-    expect(parsed).toEqual({ values: ["a".repeat(5000)] });
+    const parsed = worker.readMetadataVectorFromProcess(captureProcessRead(memory), arrayPtr, 4);
+    expect(parsed).toEqual({ values: [new Uint8Array(5000).fill(97)] });
 
     bytes.fill("b".charCodeAt(0), stringPtr, stringPtr + 65_537);
     bytes[stringPtr + 65_537] = 0;
-    expect(worker.readStringArrayFromProcess(captureProcessRead(memory), arrayPtr, 4)).toEqual({ errno: 7 });
+    expect(worker.readMetadataVectorFromProcess(captureProcessRead(memory), arrayPtr, 4)).toEqual({ errno: 7 });
   });
 
   it("accepts a pointer array whose terminator follows 1024 entries", () => {
@@ -1961,7 +1963,7 @@ describe("exec host-state transition", () => {
     view.setUint32(arrayPtr + 1024 * 4, 0, true);
     const worker = createWorker({});
 
-    const parsed = worker.readStringArrayFromProcess(captureProcessRead(memory), arrayPtr, 4);
+    const parsed = worker.readMetadataVectorFromProcess(captureProcessRead(memory), arrayPtr, 4);
     expect("values" in parsed && parsed.values).toHaveLength(1024);
   });
 
@@ -1992,7 +1994,7 @@ describe("exec host-state transition", () => {
       setPointer(PROCESS_STARTUP_MAX_ARGV_COUNT, 0);
       const worker = createWorker({});
 
-      const exact = worker.readStringArrayFromProcess(
+      const exact = worker.readMetadataVectorFromProcess(
         captureProcessRead(memory),
         arrayPtr,
         pointerWidth,
@@ -2003,7 +2005,7 @@ describe("exec host-state transition", () => {
 
       setPointer(PROCESS_STARTUP_MAX_ARGV_COUNT, stringPtr);
       expect(
-        worker.readStringArrayFromProcess(
+        worker.readMetadataVectorFromProcess(
           captureProcessRead(memory),
           arrayPtr,
           pointerWidth,

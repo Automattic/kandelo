@@ -6,6 +6,7 @@ import { expect, test } from "../playwright-test";
 import { routeCurrentImageModules } from "./support/current-image-module";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { tryResolveBinary } from "../../../host/src/binary-resolver";
+import { persistenceOverwriteProgramPath } from "../../../host/test/fixtures/persistence-overwrite-program";
 
 const modulePath = resolve(fileURLToPath(new URL(".", import.meta.url)), "../pages/kandelo/kernel-host/fixed-persistence-image.ts");
 const streamWorkerPath = resolve(fileURLToPath(new URL(".", import.meta.url)), "fixtures/fixed-persistence-stream-worker.ts");
@@ -17,7 +18,7 @@ const imageModulePath = [
 const kernelPath = tryResolveBinary("kernel.wasm") ?? [
   resolve(repoRoot, "target/wasm32-unknown-unknown/release/kandelo_kernel.wasm"),
 ].find(existsSync) ?? null;
-const guestProgramPath = tryResolveBinary("test-fixtures/wasm32/persistence-overwrite.wasm");
+const guestProgramPath = existsSync(persistenceOverwriteProgramPath) ? persistenceOverwriteProgramPath : null;
 const browserKernelPath = resolve(repoRoot, "host/src/browser-kernel-host.ts");
 
 for (const scenario of ["admission"] as const) {

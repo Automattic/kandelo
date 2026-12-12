@@ -1,0 +1,1 @@
+Return pathname and abstract sender addresses from Unix datagram receive calls, including after the sender closes.

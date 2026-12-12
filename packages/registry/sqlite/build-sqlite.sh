@@ -3,12 +3,10 @@
 # Build SQLite static library (libsqlite3.a) — and, in legacy mode,
 # the sqlite3 CLI binary too — for wasm32-posix-kernel.
 #
-# Honors the dep-resolver build-script contract (see
-# docs/dependency-management.md). When resolver env vars are set,
-# only the library is produced, installed into the shared cache. When
-# invoked directly (`bash build-sqlite.sh`), also builds the CLI and
-# registers it with local-binaries/ so the resolver picks it over the
-# fetched release.
+# The dependency resolver builds the library. A test image may request the
+# private CLI explicitly. A direct build also writes that CLI under
+# sqlite-install/bin for the standalone upstream test runners. The shipped
+# CLI is built and registered by the separate sqlite-cli package.
 
 set -euo pipefail
 
@@ -79,7 +77,6 @@ done
 SQLITE_CFLAGS="-O2 \
     -DSQLITE_OMIT_LOAD_EXTENSION \
     -DSQLITE_THREADSAFE=1 \
-    -DSQLITE_DEFAULT_SYNCHRONOUS=0 \
     -DSQLITE_ENABLE_SETLK_TIMEOUT=2 \
     -DSQLITE_MAX_COMPOUND_SELECT=$SQLITE_MAX_COMPOUND_SELECT \
     -DSQLITE_MAX_EXPR_DEPTH=$SQLITE_MAX_EXPR_DEPTH \
@@ -120,19 +117,16 @@ Libs: -L\${libdir} -lsqlite3
 Cflags: -I\${includedir}
 PCEOF
 
-# --- CLI (legacy-only) ---
+# --- Standalone CLI for legacy builds and the upstream test image ---
 if [ "$BUILD_CLI" = "1" ]; then
     echo "==> Building sqlite3 CLI..."
     mkdir -p "$INSTALL_DIR/bin"
+    # The upstream recovery command needs the database-page virtual table in
+    # both the shell and its private engine, just as the Tcl testfixture does.
     # shellcheck disable=SC2086
-    "$CC" $SQLITE_CFLAGS \
+    "$CC" $SQLITE_CFLAGS -DSQLITE_ENABLE_DBPAGE_VTAB \
         "$SRC_DIR/shell.c" "$SRC_DIR/sqlite3.c" \
         -o "$INSTALL_DIR/bin/sqlite3.wasm" -lm
-
-    if [ -z "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
-        source "$REPO_ROOT/scripts/install-local-binary.sh"
-        install_local_binary sqlite "$INSTALL_DIR/bin/sqlite3.wasm"
-    fi
 fi
 
 kandelo_package_project_requested_vfs_output \

@@ -1,0 +1,7 @@
+: "${WASM_POSIX_SDK_CONFIG_SITE:?WASM_POSIX_SDK_CONFIG_SITE must name sdk/config.site}"
+# shellcheck source=/dev/null
+. "$WASM_POSIX_SDK_CONFIG_SITE"
+
+# Vim supplies ncurses's include directory through CFLAGS, so this
+# header probe depends on the package's inputs.
+unset ac_cv_header_termcap_h

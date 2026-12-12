@@ -14,9 +14,9 @@
  * The capture image is the base rootfs plus the files the spec names, so a
  * program runs where the shell installs it, beside what it needs (an
  * interpreter, its library tree). The base rootfs keeps most programs as
- * lazy files, which this host cannot fetch, so a spec names every program
- * a capture executes, including a script's interpreter. Each capture boots its own kernel, so no
- * run can see another's state.
+ * lazy files. Capture runs with no lazy asset bindings, so a spec names
+ * every program it executes, including a script's interpreter. Each
+ * capture boots its own kernel, so no run can see another's state.
  *
  * Usage: tsx capture-help-output.ts <spec.json> <capture-dir>
  *        <kernel.wasm> <rootfs.kandelo-disk>
@@ -132,6 +132,7 @@ async function capture(
   const output = { stdout: "", stderr: "" };
   const host = new NodeKernelHost({
     rootfsImage: image,
+    rootfsLazyAssets: [],
     onStdout: (_pid, bytes) => {
       output.stdout += decoder.stdout.decode(bytes, { stream: true });
     },

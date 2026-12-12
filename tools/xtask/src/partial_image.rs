@@ -494,6 +494,11 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), String> {
 
     let mut selection: BTreeSet<String> = base.clone();
     selection.extend(request.packages.iter().cloned());
+    if selection.contains("rustc") {
+        // Keep the installed compiler and its companion tools in a partial
+        // Rust image. The browser bundle wraps the same source-built tools.
+        selection.insert("rustc-browser-bundle".to_string());
+    }
     for name in request.packages.iter().filter(|name| base.contains(*name)) {
         eprintln!("partial-image: {name} is already in the base; nothing to add");
     }
@@ -512,7 +517,7 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), String> {
     crate::local_build::run_bootstrap_step(&repo, "sdk", jobs, false, false, Vec::new())?;
     let mut products: BTreeSet<String> = EXTRA_BASE_PACKAGES.iter().map(|name| name.to_string()).collect();
     products.insert("kernel".to_string());
-    products.extend(request.packages.iter().filter(|name| !base.contains(*name)).cloned());
+    products.extend(selection.difference(&base).cloned());
     if request.image.package != "shell" {
         products.extend(shell_free_dependencies(&registry, request.image.package)?);
     }

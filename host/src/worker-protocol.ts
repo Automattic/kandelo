@@ -1,4 +1,6 @@
+import type { ProcessMetadataEntry } from "./process-metadata-entry";
 import type { StatLeaseBinding } from "./stat-lease";
+import type { RealtimeClockBinding } from "./vfs/time";
 import type { MemoryGroupTaskReceipt } from "./memory-group-protocol";
 import type { ThreadTlsAllocation } from "./thread-allocator";
 import type { WasmIndirectCallTrap } from "./trap-signals";
@@ -40,6 +42,7 @@ export type HostToWorkerMessage =
 export interface CentralizedWorkerInitMessage {
   statLeaseBinding?: StatLeaseBinding;
   type: "centralized_init";
+  realtimeClock?: RealtimeClockBinding;
   pid: number;
   /** User program bytes (compiled with channel_syscall.c — no kernel imports) */
   programBytes: ArrayBuffer;
@@ -68,9 +71,9 @@ export interface CentralizedWorkerInitMessage {
    */
   forkHostImports?: ForkHostImportWorkerInit;
   /** Optional env vars to set up in the program */
-  env?: string[];
+  env?: ProcessMetadataEntry[];
   /** Optional argv */
-  argv?: string[];
+  argv?: ProcessMetadataEntry[];
   /** Optional cwd */
   cwd?: string;
   /** If true, this is a fork child — drive wpk_fork_rewind_begin instead of normal _start */
@@ -141,6 +144,7 @@ export interface CentralizedWorkerInitMessage {
  */
 export interface CentralizedThreadInitMessage {
   type: "centralized_thread_init";
+  realtimeClock?: RealtimeClockBinding;
   pid: number;
   tid: number;
   programBytes: ArrayBuffer;

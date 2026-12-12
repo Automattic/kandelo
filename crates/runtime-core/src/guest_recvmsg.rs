@@ -42,9 +42,9 @@ impl GuestRecvmsg {
         let iovecs =
             crate::msghdr::read_iovecs(host, pid, header.iov_addr, header.iov_count, width)?;
         let capacity = crate::msghdr::iovec_total(&iovecs)?;
-        let (rights, name_len) = syscalls::recvmsg_output_shape(proc, fd, capacity, flags)?;
+        let shape = syscalls::recvmsg_output_shape(proc, fd, capacity, flags)?;
         crate::msghdr::prepare_receive_outputs(
-            host, pid, msg_addr, width, &header, &iovecs, rights, name_len,
+            host, pid, msg_addr, width, &header, &iovecs, &shape,
         )?;
         let mut payload = crate::guest_ptr::zeroed_io_staging(
             capacity,
@@ -55,7 +55,7 @@ impl GuestRecvmsg {
         let addr_capacity = if header.name_addr == 0 {
             0
         } else {
-            name_len.min(header.name_len as usize)
+            shape.name_len.min(header.name_len as usize)
         };
         let mut addr_staging =
             crate::guest_ptr::zeroed_io_staging(addr_capacity, addr_capacity.max(1))?;
@@ -159,6 +159,33 @@ impl GuestRecvmsg {
                 published_name_len = Some(received.addr_len as u32);
             }
 
+            if result >= 0 {
+                if let Some(credentials) = received.credentials {
+                    match crate::msghdr::write_scm_credentials(
+                        host, pid, header.control_addr, header.control_len, width, credentials,
+                    ) {
+                        Ok((length, truncated)) => {
+                            published_control_len = length;
+                            if truncated { output_msg_flags |= MSG_CTRUNC; }
+                        }
+                        Err(error) => result = -(error as i32),
+                    }
+                }
+            }
+
+            if result >= 0 {
+                match crate::msghdr::write_ipv6_control(
+                    host, pid, header.control_addr + u64::from(published_control_len),
+                    header.control_len - published_control_len, width, &received.ipv6,
+                ) {
+                    Ok((length, truncated)) => {
+                        published_control_len += length;
+                        if truncated { output_msg_flags |= MSG_CTRUNC; }
+                    }
+                    Err(error) => result = -(error as i32),
+                }
+            }
+
             if !received.ancillary_fds.is_empty() {
                 let in_flight = core::mem::take(&mut received.ancillary_fds);
                 if result < 0 {
@@ -178,14 +205,16 @@ impl GuestRecvmsg {
                         host,
                         in_flight,
                         crate::msghdr::ScmRightsOutput {
-                            addr: header.control_addr,
-                            capacity: header.control_len,
+                            // The complete potential control output was
+                            // validated before the message was consumed.
+                            addr: header.control_addr + u64::from(published_control_len),
+                            capacity: header.control_len - published_control_len,
                             pointer_width: width,
                             fd_flags,
                         },
                     ) {
                         Ok(publication) => {
-                            published_control_len = publication.control_len;
+                            published_control_len += publication.control_len;
                             if publication.truncated {
                                 output_msg_flags |= MSG_CTRUNC;
                             }

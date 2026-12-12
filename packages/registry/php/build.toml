@@ -3,6 +3,7 @@ inputs = [
   "packages/registry/php/sessions.json",
   "packages/registry/php/build-php.sh",
   "packages/registry/php/intl-icu-data-loader.c",
+  "packages/registry/php/patches",
   "scripts/install-local-binary.sh",
   "scripts/package-build-roots.sh",
   "scripts/wasm-artifact-guards.sh",
@@ -20,6 +21,6 @@ commit      = "UNPUBLISHED"
 # built-in, opt-in OPcache with a deterministic file-cache arena (19), then
 # move to PHP 8.5.13, whose file cache loads attributed constants on 32-bit
 # targets (22), then add the shared GD extension with PNG and JPEG support
-# (23).
-revision = 23
+# (23), then retain the libc fnmatch export required by curl.so (24).
+revision = 31
 publication_state = "pending"

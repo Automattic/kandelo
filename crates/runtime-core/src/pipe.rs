@@ -84,6 +84,8 @@ pub struct InFlightFd {
     /// For kernel-backed pipe FDs: the exact reference transferred to the
     /// receiver. Non-pipe descriptors leave this as `None`.
     pub pipe_ref_kind: Option<InFlightPipeRefKind>,
+    pub(crate) socket_snapshot: Option<crate::socket::SocketTransfer>,
+    retained_socket: Option<crate::socket::SocketEndpoint>,
     /// For DRM prime-bo FDs: the bo sidecar, without which the fd arrives as a
     /// plain CharDevice and the receiver's `PRIME_FD_TO_HANDLE` import fails.
     pub prime_bo: Option<crate::ofd::PrimeBoState>,
@@ -166,6 +168,8 @@ impl InFlightFd {
             shared_state,
             path,
             pipe_ref_kind: None,
+            socket_snapshot: None,
+            retained_socket: None,
             prime_bo: None,
             dri_snapshot: None,
             sync_state: None,
@@ -181,6 +185,7 @@ impl InFlightFd {
             host_handle: self.host_handle,
             pipe_ref_kind: self.pipe_ref_kind,
             prime_bo_id: self.prime_bo.as_ref().map(|pb| pb.bo_id),
+            socket: None,
             dri_state: None,
         }
     }
@@ -195,6 +200,7 @@ impl InFlightFd {
         // able to bypass sendmsg's complete-batch validation and retain a
         // description the receiver cannot reconstruct.
         crate::syscalls::validate_scm_rights_in_flight_fd(self)?;
+        let socket = self.socket_snapshot.as_ref().map(|snapshot| snapshot.retain()).transpose()?;
         let dri = self.dri_snapshot.as_ref().map(|snapshot| snapshot.retain()).transpose()?;
         reserve_deferred_in_flight_release()?;
         if let Err(err) = crate::ofd::retain_in_flight_ofd(self.ofd_id) {
@@ -214,6 +220,8 @@ impl InFlightFd {
             crate::dri::with_registry(|r| r.incref(pb.bo_id));
         }
         self.retained_dri = dri;
+        if socket.is_some() { crate::socket::retain_queued_socket_right(); }
+        self.retained_socket = socket;
         self.owns_reference = true;
         Ok(())
     }
@@ -223,6 +231,7 @@ impl InFlightFd {
     pub fn transfer_reference(&mut self) {
         debug_assert!(self.owns_reference);
         debug_assert!(self.retained_dri.is_none(), "DRM ownership must be installed before transfer");
+        debug_assert!(self.retained_socket.is_none(), "socket ownership must be installed before transfer");
         if self.owns_reference {
             transfer_in_flight_resource(self.release_metadata());
             // The receiver increfs before this call, so dropping the queued
@@ -256,6 +265,8 @@ impl InFlightFd {
             shared_state: self.shared_state.clone(),
             path,
             pipe_ref_kind: self.pipe_ref_kind,
+            socket_snapshot: self.socket_snapshot.clone(),
+            retained_socket: None,
             prime_bo: self.prime_bo.clone(),
             dri_snapshot: self.dri_snapshot.clone(),
             sync_state: self.sync_state.clone(),
@@ -266,6 +277,16 @@ impl InFlightFd {
             cloned.retain_reference()?;
         }
         Ok(cloned)
+    }
+
+    pub(crate) fn retained_socket(&self) -> Option<&crate::socket::SocketEndpoint> {
+        self.retained_socket.as_ref()
+    }
+
+    pub(crate) fn take_socket(&mut self) -> Option<crate::socket::SocketEndpoint> {
+        let endpoint = self.retained_socket.take()?;
+        crate::socket::release_queued_socket_right();
+        Some(endpoint)
     }
 
     pub fn take_dri_state(&mut self) -> Option<crate::IoBox<crate::ofd::DriOfdState>> {
@@ -291,6 +312,7 @@ impl Drop for InFlightFd {
             crate::ofd::note_possibly_orphaned_ofd_locks();
         }
         let mut release = self.release_metadata();
+        release.socket = self.take_socket();
         release.dri_state = self.retained_dri.take();
         enqueue_deferred_in_flight_release(release);
     }
@@ -308,6 +330,7 @@ pub struct DeferredInFlightFdRelease {
     /// the queued entry owns a bo reference from `retain_reference` onward,
     /// so a message discarded before recvmsg must give it back.
     pub prime_bo_id: Option<u32>,
+    socket: Option<crate::socket::SocketEndpoint>,
     pub dri_state: Option<crate::IoBox<crate::ofd::DriOfdState>>,
 }
 
@@ -318,6 +341,7 @@ pub struct ReleasedInFlightFd {
     pub final_ofd_reference: bool,
     pub host_close: Option<i64>,
     pub secondary_host_close: Option<i64>,
+    pub network_close: Option<i32>,
     /// Ordered graphics retirement effects, including discarded PRIME holds.
     pub dri_effects: Vec<crate::syscalls::DriReleaseEffect>,
 }
@@ -409,6 +433,9 @@ fn enqueue_deferred_in_flight_release(release: DeferredInFlightFdRelease) {
 }
 
 pub fn pop_deferred_in_flight_release() -> Option<DeferredInFlightFdRelease> {
+    if deferred_in_flight_releases().records.is_empty() {
+        crate::socket::collect_socket_rights_cycles();
+    }
     let queue = deferred_in_flight_releases();
     let release = queue.records.pop();
     queue.reclaim_empty();
@@ -421,7 +448,7 @@ pub fn pop_deferred_in_flight_release() -> Option<DeferredInFlightFdRelease> {
 /// the ordinary host-TCP path pays only a queue-length check while any future
 /// ancillary-capable caller cannot strand a deferred backing release.
 pub fn has_deferred_in_flight_releases() -> bool {
-    !deferred_in_flight_releases().records.is_empty()
+    !deferred_in_flight_releases().records.is_empty() || crate::socket::socket_rights_collection_pending()
 }
 
 #[cfg(test)]
@@ -464,7 +491,7 @@ fn retain_in_flight_resource(release: DeferredInFlightFdRelease) -> Result<(), E
                 pty.slave_refs = pty.slave_refs.checked_add(1).ok_or(Errno::EOVERFLOW)?;
             }
         }
-        FileType::Socket | FileType::Epoll => return Err(Errno::EOPNOTSUPP),
+        FileType::Epoll => return Err(Errno::EOPNOTSUPP),
         _ => {}
     }
     Ok(())
@@ -568,6 +595,7 @@ pub fn release_deferred_in_flight_resource(
         final_ofd_reference,
         host_close,
         secondary_host_close,
+        network_close: release.socket.and_then(crate::socket::SocketEndpoint::retire),
         dri_effects,
     }
 }
@@ -603,12 +631,14 @@ pub struct PipeBuffer {
     /// TCP's simplex FIN without inventing a fixed number of successful writes
     /// after EOF.
     orphaned_read: bool,
-    /// Sticky transport failure shared by inherited socket pipe endpoints.
-    stream_error: u32,
+    /// Pending socket error shared by inherited pipe endpoints and cleared on observation.
+    pending_stream_error: u32,
+    /// Urgent data belongs to the receive half even before accept or after fork.
+    urgent_byte: Option<u8>,
     socket_read_shutdown: bool,
     socket_write_shutdown: bool,
     tcp_connection_id: u32,
-    stream_error_pending: bool,
+    stream_reset: bool,
     /// Index of this pipe in the PipeTable (for wakeup events).
     pipe_idx: u32,
     /// True if this pipe backs a named FIFO (see `crate::fifo`). FIFO pipes
@@ -662,6 +692,7 @@ impl PipeBuffer {
     pub fn shutdown_read(&mut self) {
         if !self.socket_read_shutdown {
             self.socket_read_shutdown = true;
+            self.urgent_byte = None;
             self.head = 0;
             self.tail = 0;
             self.len = 0;
@@ -738,44 +769,77 @@ impl PipeBuffer {
     pub fn read_error(&self) -> Option<Errno> {
         Errno::from_u32(self.read_error)
     }
-    /// Reset stream data without releasing endpoint references. Ordinary pipes
-    /// never set this state; the host invokes it for an actual socket reset.
-    pub fn reset_stream(&mut self, error: Errno) {
-        if self.stream_error != 0 {
+    /// Record a TCP reset without relinquishing either owner's pipe reference.
+    /// Keep bytes already delivered to the surviving socket. Its receive
+    /// pipe also owns the pending error consumed by reads, writes or SO_ERROR.
+    fn reset_tcp(&mut self, receive: bool, error: Option<Errno>, drained: bool) {
+        if self.stream_reset && (!drained || self.writes_finished) {
             return;
         }
-        crate::epoll::notify(
-            crate::epoll::Source::Pipe(self.pipe_idx, crate::wakeup::WAKE_READABLE),
-            0x18,
-        );
-        crate::epoll::notify(
-            crate::epoll::Source::Pipe(self.pipe_idx, crate::wakeup::WAKE_WRITABLE),
-            0x18,
-        );
-        self.stream_error = error as u32;
-        self.stream_error_pending = true;
-        self.head = 0;
-        self.tail = 0;
-        self.len = 0;
-        self.release_unix_stream_buffer();
-        self.ancillary_fds.clear();
-        crate::wakeup::push(self.pipe_idx, crate::wakeup::WAKE_READABLE);
-        crate::wakeup::push(self.pipe_idx, crate::wakeup::WAKE_WRITABLE);
+        if !self.stream_reset {
+            self.stream_reset = true;
+            self.pending_stream_error = error.map_or(0, |error| error as u32);
+        }
+        // A bridge can still be copying already delivered bytes into the
+        // receive pipe. Only its final report makes an empty read terminal.
+        self.writes_finished |= drained;
+        if !receive {
+            self.socket_read_shutdown = true;
+            self.urgent_byte = None;
+            self.head = 0;
+            self.tail = 0;
+            self.len = 0;
+        }
+
+        use wasm_posix_shared::poll::{POLLERR, POLLHUP};
+        let mut events = if drained { POLLHUP } else { 0 };
+        if self.pending_stream_error != 0 {
+            events |= POLLERR;
+        }
+        for direction in [crate::wakeup::WAKE_READABLE, crate::wakeup::WAKE_WRITABLE] {
+            crate::epoll::notify(crate::epoll::Source::Pipe(self.pipe_idx, direction), events as u32);
+            crate::wakeup::push(self.pipe_idx, direction);
+        }
     }
     pub fn tcp_connection_id(&self) -> u32 {
         self.tcp_connection_id
     }
-    pub fn stream_error(&self) -> Option<Errno> {
-        Errno::from_u32(self.stream_error)
+    pub(crate) fn stream_was_reset(&self) -> bool {
+        self.stream_reset
     }
-    pub fn take_stream_error(&mut self) -> u32 {
-        let error = if self.stream_error_pending {
-            self.stream_error
+    pub(crate) fn send_urgent(&mut self, prefix: &[u8], byte: u8) -> Result<usize, Errno> {
+        if !self.has_readers() || !self.is_read_end_open() {
+            return Err(Errno::EPIPE);
+        }
+        // Only the last byte is urgent. A short write accepts the regular
+        // prefix it could queue, so the sender can retry the remaining bytes.
+        let written = self.try_write(prefix)?;
+        if written != prefix.len() {
+            return if written == 0 { Err(Errno::EAGAIN) } else { Ok(written) };
+        }
+        self.urgent_byte = Some(byte);
+        crate::wakeup::push_urgent(self.pipe_idx);
+        Ok(written + 1)
+    }
+
+    pub(crate) fn has_urgent(&self) -> bool {
+        self.urgent_byte.is_some()
+    }
+
+    pub(crate) fn receive_urgent(&mut self, peek: bool) -> Option<u8> {
+        if peek {
+            self.urgent_byte
         } else {
-            0
-        };
-        self.stream_error_pending = false;
-        error
+            self.urgent_byte.take()
+        }
+    }
+
+    pub(crate) fn pending_stream_error(&self) -> Option<Errno> {
+        Errno::from_u32(self.pending_stream_error)
+    }
+
+    pub(crate) fn take_stream_error(&mut self) -> Option<Errno> {
+        Errno::from_u32(core::mem::take(&mut self.pending_stream_error))
     }
 
     /// Create a new pipe buffer with the given capacity.
@@ -812,11 +876,12 @@ impl PipeBuffer {
             in_flight_read_count: 0,
             in_flight_write_count: 0,
             orphaned_read: false,
-            stream_error: 0,
+            pending_stream_error: 0,
+            urgent_byte: None,
             socket_read_shutdown: false,
             socket_write_shutdown: false,
             tcp_connection_id: 0,
-            stream_error_pending: false,
+            stream_reset: false,
             pipe_idx: 0,
             is_fifo: false,
             fifo_read_only_count: 0,
@@ -917,7 +982,7 @@ impl PipeBuffer {
         }
     }
 
-    pub fn remove_fifo_name_at(&mut self, ctime_sec: u64, ctime_nsec: u32) {
+    pub fn remove_fifo_name_at(&mut self, ctime_sec: i64, ctime_nsec: u32) {
         self.remove_fifo_name();
         if let Some(st) = self.fifo_metadata.as_mut() {
             st.st_ctime_sec = ctime_sec;
@@ -1324,6 +1389,14 @@ impl PipeBuffer {
         Ok(n)
     }
 
+    pub(crate) fn visit_ancillary(&self, mut visit: impl FnMut(&AncillaryFds)) {
+        for batch in self.ancillary_fds.iter() { visit(&batch.fds); }
+    }
+
+    pub(crate) fn discard_ancillary(&mut self) {
+        self.ancillary_fds.clear();
+    }
+
     /// Write stream bytes and attach one retained SCM_RIGHTS batch to the
     /// exact successfully written range.
     ///
@@ -1569,6 +1642,7 @@ impl PipeBuffer {
         self.read_count = self.read_count.saturating_sub(1);
         if self.read_count == 0 {
             self.orphaned_read = false;
+            self.urgent_byte = None;
             self.head = 0;
             self.tail = 0;
             self.len = 0;
@@ -1595,6 +1669,7 @@ impl PipeBuffer {
     pub fn close_read_end_orderly(&mut self) {
         self.read_count = self.read_count.saturating_sub(1);
         if self.read_count == 0 {
+            self.urgent_byte = None;
             self.head = 0;
             self.tail = 0;
             self.len = 0;
@@ -1824,19 +1899,60 @@ impl PipeTable {
         send: usize,
         token: u32,
     ) -> Result<(), Errno> {
+        self.report_tcp_peer_reset(recv, send, token, true)
+    }
+
+    pub fn report_tcp_peer_reset(
+        &mut self,
+        recv: usize,
+        send: usize,
+        token: u32,
+        receive_drained: bool,
+    ) -> Result<(), Errno> {
         if recv.checked_add(1) != Some(send) || token == 0 {
             return Err(Errno::EINVAL);
         }
         let mut found = false;
-        for index in [recv, send] {
+        for (index, receive) in [(recv, true), (send, false)] {
             if let Some(pipe) = self.get_mut(index) {
                 if pipe.tcp_connection_id == token {
-                    pipe.reset_stream(Errno::ECONNRESET);
+                    pipe.reset_tcp(
+                        receive,
+                        receive.then_some(Errno::ECONNRESET),
+                        !receive || receive_drained,
+                    );
                     found = true;
                 }
             }
         }
         if found { Ok(()) } else { Err(Errno::ENOTCONN) }
+    }
+
+    /// Abort a wholly kernel-backed connection from the closing socket's
+    /// direction. Its outgoing pipe is already the peer's receive queue.
+    pub(crate) fn abort_local_tcp(&mut self, outgoing: usize, incoming: usize) -> bool {
+        let (Some(outgoing_pipe), Some(incoming_pipe)) = (self.get(outgoing), self.get(incoming))
+        else {
+            return false;
+        };
+        if outgoing == incoming
+            || outgoing_pipe.tcp_connection_id != 0
+            || incoming_pipe.tcp_connection_id != 0
+        {
+            return false;
+        }
+        let error = match (outgoing_pipe.is_write_end_open(), incoming_pipe.is_write_end_open()) {
+            (true, _) => Some(Errno::ECONNRESET),
+            (false, true) => Some(Errno::EPIPE),
+            (false, false) => None,
+        };
+        self.get_mut(outgoing)
+            .expect("closing socket still owns its writer")
+            .reset_tcp(true, error, true);
+        self.get_mut(incoming)
+            .expect("closing socket still owns its reader")
+            .reset_tcp(false, None, true);
+        true
     }
 
     /// Allocate two pipe buffers with adjacent indices (`second_idx == first_idx + 1`).
@@ -2050,9 +2166,9 @@ impl PipeTable {
 
     /// Drop ancillary queues whose carrier has no externally owned reader.
     ///
-    /// Socket descriptors are rejected before retain, so queued rights no
-    /// longer form graph edges between carrier pipes. A direct sweep is both
-    /// sufficient and less likely to imply that lossy socket snapshots exist.
+    /// This handles buffers with no reader even locally. Unix socket endpoint
+    /// reachability is also checked after deferred releases, since a socket
+    /// with a live receive end may itself be reachable only through rights.
     fn collect_unreachable_ancillary(&mut self) {
         for index in 0..self.pipes.len() {
             loop {
@@ -2091,7 +2207,7 @@ impl PipeTable {
         self.free_if_closed(idx);
     }
 
-    pub fn remove_fifo_name_at(&mut self, idx: usize, ctime_sec: u64, ctime_nsec: u32) {
+    pub fn remove_fifo_name_at(&mut self, idx: usize, ctime_sec: i64, ctime_nsec: u32) {
         if let Some(pipe) = self.get_mut(idx) {
             pipe.remove_fifo_name_at(ctime_sec, ctime_nsec);
         }
@@ -2266,7 +2382,7 @@ mod tests {
             queue.reserved -= 1;
             queue.records.push(DeferredInFlightFdRelease {
                 ofd_id: OfdId(23), file_type: FileType::Regular, host_handle: 27,
-                pipe_ref_kind: None, prime_bo_id: None, dri_state: None,
+                pipe_ref_kind: None, prime_bo_id: None, socket: None, dri_state: None,
             });
             queue.reclaim_empty();
             assert_eq!(queue.records.len(), 1);
@@ -2317,6 +2433,68 @@ mod tests {
     }
 
     #[test]
+    fn tcp_reset_local_abort_preserves_delivery_and_respects_fin() {
+        for (closing_fin, peer_fin, expected_error) in [
+            (false, false, Some(Errno::ECONNRESET)),
+            (false, true, Some(Errno::ECONNRESET)),
+            (true, false, Some(Errno::EPIPE)),
+            (true, true, None),
+        ] {
+            let mut table = PipeTable::new();
+            let outgoing = table.alloc(PipeBuffer::new(8));
+            let incoming = table.alloc(PipeBuffer::new(8));
+            for (index, fin) in [(outgoing, closing_fin), (incoming, peer_fin)] {
+                let pipe = table.get_mut(index).unwrap();
+                assert_eq!(pipe.write(b"abc"), 3);
+                if fin {
+                    pipe.close_write_end();
+                }
+            }
+            assert!(table.abort_local_tcp(outgoing, incoming));
+
+            let peer_recv = table.get_mut(outgoing).unwrap();
+            let mut received = [0; 3];
+            assert!(peer_recv.stream_was_reset());
+            assert_eq!(peer_recv.read(&mut received), 3);
+            assert_eq!(&received, b"abc");
+            assert_eq!(peer_recv.take_stream_error(), expected_error);
+            assert_eq!(peer_recv.take_stream_error(), None);
+            assert!(peer_recv.read_end_has_eof());
+
+            let peer_send = table.get(incoming).unwrap();
+            assert!(peer_send.stream_was_reset());
+            assert!(!peer_send.is_read_end_open());
+            assert_eq!(peer_send.available(), 0);
+            assert_eq!(peer_send.pending_stream_error(), None);
+        }
+    }
+
+    #[test]
+    fn peer_reset_closes_send_while_the_bridge_delivers_buffered_receive_bytes() {
+        let mut table = PipeTable::new();
+        let (recv, send) = table.alloc_tcp_pair(8).unwrap();
+        let token = table.get(recv).unwrap().tcp_connection_id();
+        table.get_mut(send).unwrap().write(b"lost");
+
+        table.report_tcp_peer_reset(recv, send, token, false).unwrap();
+        assert!(table.get(send).unwrap().stream_was_reset());
+        assert_eq!(table.get(send).unwrap().available(), 0);
+        let incoming = table.get_mut(recv).unwrap();
+        assert_eq!(incoming.take_stream_error(), Some(Errno::ECONNRESET));
+        assert!(!incoming.read_end_has_eof());
+        assert_eq!(incoming.write(b"ready"), 5);
+
+        table.report_tcp_peer_reset(recv, send, token, true).unwrap();
+        let incoming = table.get_mut(recv).unwrap();
+        assert!(incoming.read_end_has_eof());
+        assert_eq!(incoming.pending_stream_error(), None);
+        let mut bytes = [0; 5];
+        assert_eq!(incoming.read(&mut bytes), 5);
+        assert_eq!(&bytes, b"ready");
+        assert_eq!(incoming.read(&mut bytes), 0);
+    }
+
+    #[test]
     fn tcp_reset_does_not_target_a_reused_receive_pipe() {
         let mut table = PipeTable::new();
         let (recv, send) = table.alloc_tcp_pair(8).unwrap();
@@ -2328,11 +2506,9 @@ mod tests {
         assert_eq!(replacement, recv);
         table.get_mut(replacement).unwrap().write(b"new");
         table.reset_tcp_connection(recv, send, token).unwrap();
-        assert_eq!(
-            table.get(send).unwrap().stream_error(),
-            Some(Errno::ECONNRESET)
-        );
-        assert_eq!(table.get(replacement).unwrap().stream_error(), None);
+        assert!(table.get(send).unwrap().stream_was_reset());
+        assert_eq!(table.get(send).unwrap().pending_stream_error(), None);
+        assert!(!table.get(replacement).unwrap().stream_was_reset());
         let mut bytes = [0; 3];
         assert_eq!(table.get_mut(replacement).unwrap().read(&mut bytes), 3);
         assert_eq!(&bytes, b"new");
@@ -2847,6 +3023,23 @@ mod tests {
 
         pipe.close_read_end();
         assert!(!pipe.is_read_end_open());
+    }
+
+    #[test]
+    fn urgent_stream_write_reports_partial_prefix_and_keeps_urgent_byte_pending() {
+        let mut pipe = PipeBuffer::new(3);
+        let mut bytes = [0; 3];
+
+        assert_eq!(pipe.send_urgent(b"head", b'!'), Ok(3));
+        assert_eq!(pipe.receive_urgent(false), None);
+        assert_eq!(pipe.send_urgent(b"d", b'!'), Err(Errno::EAGAIN));
+        assert_eq!(pipe.read(&mut bytes), 3);
+        assert_eq!(&bytes, b"hea");
+
+        assert_eq!(pipe.send_urgent(b"d", b'!'), Ok(2));
+        assert_eq!(pipe.read(&mut bytes[..1]), 1);
+        assert_eq!(bytes[0], b'd');
+        assert_eq!(pipe.receive_urgent(false), Some(b'!'));
     }
 
     #[test]
