@@ -93,6 +93,22 @@ export function preparePhpTestFixtures(
     if (updated !== source) writeFileSync(curlProtocolFixture, updated, "latin1");
   }
 
+  // Exercise the original cURL and OpenSSL assertions over real loopback
+  // connections. Leave a future upstream replacement in place.
+  for (const [extension, name, original] of [
+    ["curl", "bug64267.phpt", 'curl_init("http://google.com")'],
+    ["curl", "bug78775.phpt", "https://self-signed.badssl.com/"],
+    ["openssl", "bug65538_002.phpt", "http://www.nginx.org"],
+    ["openssl", "bug79589.phpt", "https://chromedriver.storage.googleapis.com/LATEST_RELEASE"],
+  ]) {
+    const upstream = join(sourceRoot, "ext", extension, "tests", name);
+    const local = join(fixtureRoot, extension, name);
+    if (existsSync(upstream) && existsSync(local) &&
+        readFileSync(upstream, "utf8").includes(original)) {
+      cpSync(local, upstream);
+    }
+  }
+
   // The affinity API reports the guest's available CPUs. Use valid IDs for
   // the mask round trips and string conversion, and reach the type check even
   // when the guest exposes only one CPU.
