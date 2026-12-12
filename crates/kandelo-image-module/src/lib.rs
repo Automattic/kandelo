@@ -160,6 +160,8 @@ pub unsafe extern "C" fn sm_free(ptr: usize, len: usize) {
         return;
     };
     unsafe { alloc::alloc::dealloc(ptr as *mut u8, layout) };
+    #[cfg(test)]
+    tests::LAST_FREED_BUFFER.set(Some((ptr, len)));
 }
 
 /// The loaded image's bytes, ADOPTED from the host's allocation rather than
@@ -1455,6 +1457,12 @@ pub unsafe extern "C" fn sm_unlink(path_ptr: usize, path_len: usize) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    std::thread_local! {
+        pub(super) static LAST_FREED_BUFFER: core::cell::Cell<Option<(usize, usize)>> = const {
+            core::cell::Cell::new(None)
+        };
+    }
+
     use super::*;
 
     #[test]
@@ -2696,19 +2704,6 @@ mod tests {
 
     #[test]
     fn an_image_that_is_replaced_or_reset_is_freed() {
-        // The adopted buffer is the one allocation here whose lifetime
-        // outlives its call, so it is the one that can leak -- and a leak has
-        // no direct observation. A FREE does: the allocator can hand the region
-        // back.
-        //
-        // An earlier version asserted exact address equality after one replace.
-        // That was too coupled to the allocator's state: folding an inode
-        // allocation into `sm_reset` moved the addresses and broke a test whose
-        // subject had not changed. Counting DISTINCT adopted addresses across
-        // many loads says the same thing without depending on which address
-        // comes back. Each load allocates the new image BEFORE releasing the
-        // old, so a freeing implementation ping-pongs between two regions and
-        // a leaking one climbs forever.
         assert_eq!(sm_reset(0o755, 0, 0), 0);
         assert_eq!(with_two(b"/f", b"hello", |pp, pl, cp, cl| unsafe {
             sm_write_file(pp, pl, 0o644, cp, cl)
@@ -2716,46 +2711,25 @@ mod tests {
         let image = drain_export();
 
         assert_eq!(sm_reset(0o755, 0, 0), 0);
-        const LOADS: usize = 40;
-        let mut seen: alloc::vec::Vec<usize> = alloc::vec::Vec::new();
-        for _ in 0..LOADS {
-            assert!(load_image_bytes(&image) > 0);
-            let at = image_bytes().expect("loaded").as_ptr() as usize;
-            if !seen.contains(&at) {
-                seen.push(at);
-            }
-        }
-        // The property is that the region count stays BOUNDED while the number
-        // of loads grows -- a leak gives one fresh region per load, so forty
-        // loads would show forty.
-        //
-        // It used to assert two regions across eight loads, reasoning that
-        // allocate-before-release ping-pongs. That is what the allocator
-        // happens to do, not what freeing MEANS, and it made the test
-        // intermittent: one run in four observed four regions and failed with
-        // nothing wrong. A bound that encodes the allocator's choice fails for
-        // reasons unrelated to its subject, which is worse than a loose bound
-        // -- an intermittent gate teaches everyone to re-run it.
-        //
-        // Eight is far from both sides: a freeing implementation settles in a
-        // handful, and a leaking one is at forty. More loads than before, so
-        // this catches a leak more decisively than the tighter bound did.
-        assert!(
-            seen.len() <= 8,
-            "{LOADS} loads used {} distinct regions, which grows with the load \
-             count; a load that frees the image it replaces reuses them",
-            seen.len(),
-        );
-
-        // And a reset frees the last one, so the next load can have it back.
-        assert_eq!(sm_reset(0o755, 0, 0), 0);
-        assert!(image_bytes().is_none(), "nothing is loaded after a reset");
         assert!(load_image_bytes(&image) > 0);
-        let after_reset = image_bytes().expect("loaded").as_ptr() as usize;
-        assert!(
-            seen.contains(&after_reset),
-            "the reset released its image, so the next load reused a region",
-        );
+        for _ in 0..3 {
+            let loaded = image_bytes().expect("loaded");
+            let replaced = (loaded.as_ptr() as usize, loaded.len());
+            LAST_FREED_BUFFER.set(None);
+            assert!(load_image_bytes(&image) > 0);
+            assert_eq!(LAST_FREED_BUFFER.get(), Some(replaced));
+        }
+
+        let loaded = image_bytes().expect("loaded");
+        let reset = (loaded.as_ptr() as usize, loaded.len());
+        LAST_FREED_BUFFER.set(None);
+        assert_eq!(sm_reset(0o755, 0, 0), 0);
+        assert!(image_bytes().is_none());
+        assert_eq!(LAST_FREED_BUFFER.get(), Some(reset));
+
+        LAST_FREED_BUFFER.set(None);
+        assert_eq!(sm_reset(0o755, 0, 0), 0);
+        assert_eq!(LAST_FREED_BUFFER.get(), None);
     }
 
     #[test]
