@@ -1508,11 +1508,10 @@ fn apply_stack_guard(output: &str) -> Result<()> {
         return Ok(());
     }
     if let Some(guarded) = stack_check::guard(&module, true)? {
-        if guarded.removed_dwarf_lines {
+        if let Some(reason) = &guarded.dwarf_removed {
             eprintln!(
-                "kandelo: removed DWARF from {output}: its code was rewritten after linking \
-                 (an optimizer compacted it), so the shadow-stack check could not keep the \
-                 line tables' code offsets. Link -g programs without optimization to keep DWARF."
+                "kandelo: removed DWARF from {output}, which could not be moved with the \
+                 shadow-stack check: {reason}"
             );
         }
         write_output(output, &guarded.module)?;

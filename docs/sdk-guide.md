@@ -796,17 +796,16 @@ Rust binary the SDK's rustc links, has one check per assignment.
 Preparation also instruments some programs the link step guarded: one that
 maps side modules (rustc and the clang tools do) and a side module itself.
 It removes their checks before instrumenting, because its optimizer would
-rewrite them past recognition, and inserts them once afterwards. A
-program that keeps DWARF (`-g` without a post-link optimizer) gets the check
-as a call of one appended checker function, written in the same bytes as the
-assignment it replaces, so its DWARF still points at the right instructions.
-Otherwise the check is inline, which avoids the call. Preparation moves its
-embedded source map (`--debug-map`) with the inserted code. If a program's
-DWARF line tables map code but the call cannot fit, because an optimizer
-compacted the code after linking, the check is inserted inline and the DWARF
-is removed with a warning. clang's own post-link `wasm-opt` runs without
-`-g` and already leaves DWARF with no code addresses, so `-g -O2` loses no
-line information here.
+rewrite them past recognition, and inserts them once afterwards. The check
+is always inline, with or without debug information. Inserting or removing
+it moves the code after it, so both steps move every DWARF code address
+(line tables, entries, and range and location lists, in DWARF 4 and 5) with
+the code. That keeps `-g` programs' DWARF right for tools that read it, and
+keeps the source map that preparation builds from it (`--debug-map`) right
+for Rust backtraces and the Rust debugger; preparation also moves that map
+with any check it inserts. DWARF that cannot be moved exactly (split or
+64-bit DWARF, or compressed or unrecognised `.debug_*` sections) is removed
+with a warning that gives the reason.
 
 Code that runs on a stack it allocated itself must move the window with the
 pointer. Before it assigns `__stack_pointer` into the new stack, it sets
