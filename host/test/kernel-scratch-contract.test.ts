@@ -427,6 +427,14 @@ const ownershipSeeds: OwnershipSeed[] = [
   },
   {
     declaration:
+      "host/src/kernel-worker.ts::CentralizedKernelWorker.#kernelInstanceForEntry",
+    target: "return",
+    owner: "kernel",
+    form: "instance",
+    why: "This selector returns the scoped kernel instance for an active entry or the worker's gated kernel instance.",
+  },
+  {
+    declaration:
       "host/src/kernel-worker.ts::CentralizedKernelWorker.#scratchRegion",
     target: "value",
     owner: "kernel",
