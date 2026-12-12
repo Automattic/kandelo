@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Manual pages for toybox's dmesg and logger, as toybox-docs.zip, a lazy
-# archive mounted at /usr/.
+# Manual pages for the toybox applets Kandelo ships, as toybox-docs.zip, a
+# lazy archive mounted at /usr/.
 #
 # The third tier of docs/porting-guide.md "Shipping man pages": toybox
 # has no pages, only the help built into each applet, so
@@ -27,8 +27,16 @@ OWNER="${WASM_POSIX_DEP_TOYBOX_DIR:?toybox dependency dir required}"
 VERSION="${WASM_POSIX_DEP_VERSION:-$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["version"])' "$HERE/package.toml")}"
 EPOCH="$(kandelo_man_pages_date_epoch "$(kandelo_man_pages_release_date "$VERSION" 0.8.15=2026-10-03)")"
 
+# The toybox package's outputs, in its order.
+APPLETS=(
+    dmesg logger
+    ps pgrep pkill kill killall pidof pwdx renice setsid watch
+    xxd getopt flock cpio rev uuidgen dos2unix unix2dos hostname fallocate
+    fsync mountpoint sha3sum crc32 ts ascii count unicode
+)
+
 CAP="$WORK/help-capture"
-for name in dmesg logger; do
+for name in "${APPLETS[@]}"; do
     kandelo_man_pages_capture_native_program toybox "$name" "$OWNER/$name.wasm" "$CAP"
 done
 
@@ -36,7 +44,7 @@ LAID_OUT="$WORK/help-laid-out"
 PAGES="$WORK/pages"
 rm -rf "$LAID_OUT" "$PAGES"
 mkdir -p "$LAID_OUT"
-for name in dmesg logger; do
+for name in "${APPLETS[@]}"; do
     grep -qx "toybox $VERSION" "$CAP/$name.version" || {
         echo "build-toybox-docs: $name --version is not \"toybox $VERSION\"" >&2
         exit 1
@@ -52,4 +60,4 @@ for name in dmesg logger; do
         --source="toybox $VERSION" --version-string="$name (toybox) $VERSION" \
         --name="$summary"
 done
-install_package_man_pages toybox-docs "$PAGES" dmesg.1 logger.1
+install_package_man_pages toybox-docs "$PAGES" "${APPLETS[@]/%/.1}"

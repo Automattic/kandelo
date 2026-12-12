@@ -53,9 +53,10 @@ const supportablePosixUtilities = [
 ];
 
 // Utilities a real package supplies (lex is flex, yacc is Berkeley yacc,
-// patch is GNU patch).
+// patch is GNU patch, ps and renice are toybox's).
 const existingPackageUtilities = new Set([
-  "awk", "cmp", "diff", "find", "lex", "logger", "patch", "tabs", "tput", "xargs", "yacc",
+  "awk", "cmp", "diff", "find", "lex", "logger", "patch", "ps", "renice", "tabs", "tput", "xargs",
+  "yacc",
 ]);
 
 const entries = parseManifest(readFileSync(resolve(repoRoot, "images/rootfs/packages.kandelo-manifest"), "utf8"));
@@ -94,6 +95,17 @@ describe("rootfs package composition", () => {
     expect(nodes.find(entry => entry.path === "/usr/bin/lex")).toMatchObject({
       package: "flex", target: "/usr/bin/flex",
     });
+  });
+
+  it("installs the process tools from toybox", () => {
+    // posix-utils-lite's ps, pgrep and renice understood a few options each,
+    // and there was no pkill, which Homebrew's `brew test` needs.
+    for (const path of ["/bin/ps", "/usr/bin/pgrep", "/usr/bin/pkill", "/usr/bin/renice"]) {
+      const name = path.slice(path.lastIndexOf("/") + 1);
+      expect(nodes.find(entry => entry.path === path)).toMatchObject({
+        package: "toybox", artifact: `programs/wasm32/toybox/${name}.wasm`,
+      });
+    }
   });
 
   it("installs patch from GNU patch", () => {
