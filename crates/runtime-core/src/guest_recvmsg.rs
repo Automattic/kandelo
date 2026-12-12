@@ -173,6 +173,19 @@ impl GuestRecvmsg {
                 }
             }
 
+            if result >= 0 {
+                match crate::msghdr::write_ipv6_control(
+                    host, pid, header.control_addr + u64::from(published_control_len),
+                    header.control_len - published_control_len, width, &received.ipv6,
+                ) {
+                    Ok((length, truncated)) => {
+                        published_control_len += length;
+                        if truncated { output_msg_flags |= MSG_CTRUNC; }
+                    }
+                    Err(error) => result = -(error as i32),
+                }
+            }
+
             if !received.ancillary_fds.is_empty() {
                 let in_flight = core::mem::take(&mut received.ancillary_fds);
                 if result < 0 {
