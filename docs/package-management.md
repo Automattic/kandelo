@@ -1862,6 +1862,12 @@ than compiling another xtask inside every recipe's private Cargo roots.
 Standalone callers still prepare xtask through Cargo and use its reported
 artifact path.
 
+`WASM_POSIX_LOCAL_BUILD_JOBS` controls how many graph nodes the scheduler can
+run at once. Set `WASM_POSIX_BUILD_JOBS` inside the dev shell to limit
+parallel work within recipes that accept it, for example by running
+`scripts/dev-shell.sh env WASM_POSIX_BUILD_JOBS=2 <command>`. The FFmpeg
+package, native reference build, and FATE build use eight jobs by default.
+
 For a checkout-local rootfs build, set `KANDELO_SOURCE_CACHE_ROOT` to a
 directory below `.scratch`. The rootfs wrapper accepts the resolver's
 private work and output directories when both are below that cache's
