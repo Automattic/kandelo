@@ -182,6 +182,12 @@ export interface NodeKernelHostOptions {
    *  external hosts via Node `net.Socket`. */
   enableTcpNetwork?: boolean;
   /**
+   * Publish guest TCP listeners as native host ports when the configured
+   * backend does not own them. Defaults to true. Set false to preserve
+   * guest TCP and outbound networking in an isolated machine.
+   */
+  publishTcpListeners?: boolean;
+  /**
    * Boot the machine with the internet egress link the browser host always
    * gives it (eth0 at 10.0.2.15/24 behind a NAT gateway), but with nothing
    * behind the gateway: connections beyond the machine fail with
@@ -671,6 +677,7 @@ export class NodeKernelHost {
           extraMounts: this.options.extraMounts?.map(({ seedFromImage: _seed, ...mount }) => mount),
           sessionSeedTrees,
           enableTcpNetwork: this.options.enableTcpNetwork,
+          publishTcpListeners: this.options.publishTcpListeners,
           offlineEgressLink: this.options.offlineEgressLink,
         };
         const transfer: Transferable[] = [

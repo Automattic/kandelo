@@ -220,6 +220,8 @@ export interface InitMessage {
   /** Attach a real-TCP backend (TcpNetworkBackend) to the worker's PlatformIO
    *  so wasm programs can dial external hosts via Node `net.Socket`. */
   enableTcpNetwork?: boolean;
+  /** Permit the worker to publish guest TCP listeners as native host ports. */
+  publishTcpListeners?: boolean;
   /** Attach the egress link with nothing behind its gateway
    *  (OfflineEgressBackend). Exclusive with `enableTcpNetwork`. */
   offlineEgressLink?: boolean;

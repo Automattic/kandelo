@@ -1,0 +1,1 @@
+Parallel PHP tests can use the same guest TCP port without competing for a native port. Node embedders can keep their guest listeners private with `publishTcpListeners: false` while retaining outbound TCP and DNS.

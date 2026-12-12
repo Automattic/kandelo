@@ -21,7 +21,11 @@ try {
     let ready!: () => void;
     const listening = new Promise<void>(resolve => { ready = resolve; });
     let output = "";
-    const host = new NodeKernelHost({ offlineEgressLink: true,
+    const network = process.argv[2] === "outbound"
+      ? { enableTcpNetwork: true, publishTcpListeners: false }
+      : { offlineEgressLink: true };
+    const host = new NodeKernelHost({
+      ...network,
       onStdout: (_pid, data) => {
         output += new TextDecoder().decode(data);
         if (output.includes("READY\n")) ready();

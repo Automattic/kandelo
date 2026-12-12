@@ -14,6 +14,8 @@ export interface KernelConfig {
   defaultThreadSlots?: number;
   /** Log every syscall with decoded args and return values to stderr */
   enableSyscallLog?: boolean;
+  /** Permit native TCP listener publication when the host supplies that capability. */
+  publishTcpListeners?: boolean;
   /** Log syscalls only for processes with this ptrWidth (4 or 8). Useful when
    *  one wasm64 process in a multi-process demo is misbehaving and the rest
    *  are wasm32 — enabling enableSyscallLog drowns the trace in unrelated
