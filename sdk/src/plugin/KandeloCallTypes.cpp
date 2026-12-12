@@ -93,6 +93,8 @@ using namespace llvm;
 std::string &kandeloAstFacts();
 // The main file name remapped by the prefix maps (empty: no AST half ran).
 std::string &kandeloModuleId();
+std::string kandeloRemapIRRecordName(StringRef Name);
+void kandeloClearRecordPathOptions();
 // A sanitizer other than the plugin's cfi-icall is enabled (AST half).
 bool &kandeloOtherSanitizers();
 
@@ -166,16 +168,16 @@ std::string fieldOf(Value *P) {
   auto *G = dyn_cast<GEPOperator>(P);
   if (!G) {
     if (auto *AI = dyn_cast<AllocaInst>(P); AI && AI->getAllocatedType()->isStructTy())
-      return AI->getAllocatedType()->getStructName().str() + ":0";
+      return kandeloRemapIRRecordName(AI->getAllocatedType()->getStructName()) + ":0";
     if (auto *GV = dyn_cast<GlobalVariable>(P); GV && GV->getValueType()->isStructTy())
-      return GV->getValueType()->getStructName().str() + ":0";
+      return kandeloRemapIRRecordName(GV->getValueType()->getStructName()) + ":0";
     return "";
   }
   Type *T = G->getSourceElementType();
   // gep T, p, 0, i (, ...): the first struct level after the leading index.
   if (G->getNumIndices() >= 2 && T->isStructTy()) {
     if (auto *CI = dyn_cast<ConstantInt>(G->getOperand(2)))
-      return T->getStructName().str() + ":" + std::to_string(CI->getZExtValue());
+      return kandeloRemapIRRecordName(T->getStructName()) + ":" + std::to_string(CI->getZExtValue());
   }
   return "";
 }
@@ -256,7 +258,7 @@ void addressRecords(Value &Root, const std::string &prefix, raw_ostream &os,
           for (unsigned i = 0; i < CS->getNumOperands(); ++i)
             if (stripCastsOnly(CS->getOperand(i)) == stripCastsOnly(V)) {
               StructType *ST = CS->getType();
-              emit("field", (ST->hasName() ? ST->getName().str() : std::string("anon")) + ":" + std::to_string(i));
+              emit("field", (ST->hasName() ? kandeloRemapIRRecordName(ST->getName()) : std::string("anon")) + ":" + std::to_string(i));
               done = true;
             }
         }
@@ -929,6 +931,7 @@ struct EmitPass : PassInfoMixin<EmitPass> {
     os.flush();
     localTypeIds().clear();
     kandeloModuleId().clear();
+    kandeloClearRecordPathOptions();
     kandeloOtherSanitizers() = true;
     // LLVM-sized programs can accumulate more than wasm-ld's 32-bit section
     // limit in these repetitive names/flow records. Preserve every fact in

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -36,6 +36,46 @@ it('preserves every record when the compiler packs a large facts chunk', async (
     const definitions = records.split('\n').filter(line => line.startsWith('F\t'));
     expect(definitions).toHaveLength(names.length);
     for (const name of names) expect(definitions.some(line => line.startsWith(`F\t${name}\t`))).toBe(true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 120_000);
+
+it('remaps lambda locations in IR record fields across build directories', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'kandelo-record-facts-'));
+  const sourceText = [
+    'template <typename Callable> struct Holder { struct Entry { void *address; }; };',
+    'template <typename Callable> __attribute__((noinline))',
+    'void store(typename Holder<Callable>::Entry *entry, void *address) { entry->address = address; }',
+    'extern void observe(void *);',
+    'void record(void *address) {',
+    '  auto lambda = [] {};',
+    '  Holder<decltype(lambda)>::Entry entry;',
+    '  store<decltype(lambda)>(&entry, address);',
+    '  observe(&entry);',
+    '}',
+  ].join('\n');
+  try {
+    const objects = [];
+    for (const name of ['checkout (one)', 'checkout-two']) {
+      const directory = join(root, name);
+      mkdirSync(directory);
+      const source = join(directory, 'record.cc');
+      const object = join(directory, 'record.o');
+      writeFileSync(source, sourceText);
+      await promisify(execFile)('wasm32posix-c++', [
+        '-O1', '-c', '-ffile-prefix-map=' + directory + '=/kandelo/record-facts',
+        source, '-o', object,
+      ]);
+      objects.push(readFileSync(object));
+    }
+    expect(objects[0]).toEqual(objects[1]);
+    const sections = WebAssembly.Module.customSections(
+      new WebAssembly.Module(objects[0]!), 'kandelo.calltypes',
+    );
+    expect(sections).toHaveLength(1);
+    const records = Buffer.from(sections[0]!).toString('utf8');
+    expect(records).toContain('field\tstruct.Holder<(lambda at /kandelo/record-facts/record.cc:6:17)>::Entry:0');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
