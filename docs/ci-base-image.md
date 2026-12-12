@@ -49,6 +49,7 @@ HOMEBREW_NO_INSTALL_FROM_API=1
 HOMEBREW_BREW_GIT_REMOTE=https://github.com/kandelo-dev/brew
 HOMEBREW_CORE_GIT_REMOTE=https://github.com/kandelo-dev/homebrew-core
 HOMEBREW_TEST_TIMEOUT_SECS=1800
+HOMEBREW_NO_VERIFY_ATTESTATIONS=1
 ```
 
 `HOMEBREW_TEST_TIMEOUT_SECS` comes from one measurement: ncurses' `brew
@@ -56,6 +57,12 @@ test` took 11m24s in the guest and 1m03s natively on the same machine.
 1800 s leaves 2.6 times that. Upstream calls the variable private API, so
 an image that installs Homebrew checks that `test.rb` still reads it.
 Lower it as Kandelo gets faster.
+
+`HOMEBREW_NO_VERIFY_ATTESTATIONS` is temporary and must be revisited.
+`brew test-bot` turns attestation checks on for homebrew/core, and those
+need a `gh` formula and bottles attested by Homebrew; Kandelo has neither.
+See "Verify Kandelo bottles' build attestations" in
+[Future improvements](future-improvements.md).
 
 ## How a program runs
 
