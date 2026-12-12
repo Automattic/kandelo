@@ -12,7 +12,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive } from "../../images/vfs/scripts/vfs-image-helpers";
 import { resolveBinary } from "../src/binary-resolver";
@@ -26,6 +26,7 @@ const FROZEN_SHA256 = "19bd6c11c062ffd11ca00c3db31b1c2af8143c0aac69408bcf8248415
 const PROGRAM = "/bin/old-stack-gl-context";
 const REFUSAL = "old-stack GL request refused: the Rust GPU switch removed it; "
   + "relink against the SDK's libEGL/libGLESv2";
+const FIXTURE_SETUP_TIMEOUT_MS = 300_000;
 
 /** An image holding the frozen program, its memory-group module where the
  * resolver installs one, and toybox's dmesg. */
@@ -35,7 +36,7 @@ function refusalImage(ordinary: Uint8Array): Promise<Uint8Array> {
   try {
     const grouped = join(scratch, "program.grouped.wasm");
     execFileSync(join(repository, "sdk/bin/wasm32posix-shared-memory"), [FROZEN, "-o", grouped],
-      { cwd: repository, stdio: "pipe" });
+      { cwd: repository, stdio: "pipe", timeout: FIXTURE_SETUP_TIMEOUT_MS });
     fs.mkdir("/bin", 0o755);
     fs.mkdir("/tmp", 0o1777);
     fs.writeFile(PROGRAM, ordinary, 0o755);
@@ -51,10 +52,17 @@ function refusalImage(ordinary: Uint8Array): Promise<Uint8Array> {
 }
 
 describe("old-stack GL after the Rust GPU switch", () => {
-  it("frozen_old_stack_program_fails_cleanly", async () => {
+  let rootfsImage: Uint8Array;
+
+  beforeAll(async () => {
     const ordinary = new Uint8Array(readFileSync(FROZEN));
     // A frozen fixture is checked against its pinned artifact.
     expect(createHash("sha256").update(ordinary).digest("hex")).toBe(FROZEN_SHA256);
+    // A cold checkout builds the SDK's memory-group tools during conversion.
+    rootfsImage = await refusalImage(ordinary);
+  }, FIXTURE_SETUP_TIMEOUT_MS);
+
+  it("frozen_old_stack_program_fails_cleanly", async () => {
     const decoder = new TextDecoder();
     const stdout = new Map<number, string>();
     const stderr = new Map<number, string>();
@@ -62,7 +70,7 @@ describe("old-stack GL after the Rust GPU switch", () => {
       streams.set(pid, (streams.get(pid) ?? "") + decoder.decode(bytes));
     };
     const host = new NodeKernelHost({
-      rootfsImage: await refusalImage(ordinary),
+      rootfsImage,
       maxPages: 2048,
       kernelMaxPages: 1024,
       experimentalMemoryGroup: { maximumPages: 2048, maximumProcesses: 8, maximumTasks: 16 },
