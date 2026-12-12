@@ -23,9 +23,9 @@ use wasm_posix_shared::{
     abi::{
         HOST_ADAPTER_MANIFEST_MAGIC, HOST_ADAPTER_MANIFEST_SIZE, HOST_ADAPTER_VERSION,
         HostAdapterManifest, WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
-        WPK_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR, WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT,
-        WPK_FORK_RESUME_IMPORT_TABLE, WPK_FORK_UNWIND_TAG_IMPORT_MODULE,
-        WPK_FORK_UNWIND_TAG_IMPORT_NAME,
+        WPK_FORK_EXPORT_MODULE_BOOTSTRAP, WPK_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR,
+        WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT, WPK_FORK_RESUME_IMPORT_TABLE,
+        WPK_FORK_UNWIND_TAG_IMPORT_MODULE, WPK_FORK_UNWIND_TAG_IMPORT_NAME,
     },
     channel::*,
     clock, wait_completion_wire as wait,
@@ -842,6 +842,14 @@ fn run_guest(
     )?;
     linker.define_unknown_imports_as_traps(module)?;
     let instance = linker.instantiate(&mut store, module)?;
+    // Fork instrumentation moves the module's start function, which copies
+    // its data segments into memory, into this export, and the JavaScript
+    // hosts call it before the program runs
+    // (host/src/fork-activation-registry.ts). Without it, an instrumented
+    // program ran with zeroed static data.
+    if let Some(bootstrap) = instance.get_func(&mut store, WPK_FORK_EXPORT_MODULE_BOOTSTRAP) {
+        bootstrap.typed::<(), ()>(&store)?.call(&mut store, ())?;
+    }
     let start = instance.get_typed_func::<(), ()>(&mut store, "_start")?;
     Ok(start.call(&mut store, ())?)
 }
