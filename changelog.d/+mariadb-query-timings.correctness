@@ -1,0 +1,2 @@
+**Measure MariaDB query timings in Kandelo.** Use `ANALYZE FORMAT=JSON`
+to see elapsed time for parts of a query, including joins.
