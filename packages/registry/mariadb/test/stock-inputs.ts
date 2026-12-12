@@ -13,6 +13,7 @@ const fixturePatches = [
   "0002-main-mysql-upgrade-compare-bootstrap-accounts.patch",
   "0003-main-stat-tables-check-bootstrap-estimate.patch",
   "0004-main-log-slow-check-bootstrap-accounts.patch",
+  "0005-main-upgrade-mdev-19650-check-account-identities.patch",
 ].map(name => fileURLToPath(new URL("./patches/" + name, import.meta.url)));
 
 function prepareMariaDbStockSources(scratch: string) {
