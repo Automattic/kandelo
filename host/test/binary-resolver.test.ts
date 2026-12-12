@@ -582,6 +582,9 @@ describe("program package source freshness boundary", () => {
   });
 
   it.each(["source-only-v1", "default"])("resolves a direct original under %s without needing an aggregate", (policy) => {
+    // Keep precedence and wrong-generation errors independent of any
+    // source-only projection already present in the build checkout.
+    process.env.WASM_POSIX_BINARY_RESOLVER_REPO_ROOT = makeTempRepo();
     const fixture = createScalarOutputFixture("disabled");
     const originalArtifact = "originals/nested/input.wasm";
     const manifestPath = join(fixturePackageDirectory(fixture.name), "package.toml");
