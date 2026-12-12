@@ -56,9 +56,13 @@ case "$check" in
         else
             for crate in "$@"; do
                 case "$crate" in
-                    # These packages have artifact-dependent tests. Type-check
-                    # the selected package here and run its tests daily.
-                    kandelo|host-native|kandelo-program-policy|runtime-core|xtask)
+                    # These packages have tests that need built artifacts or
+                    # dev-shell tools this runner lacks: kandelo-glsl's
+                    # emitter tests validate their output with
+                    # glslangValidator from flake.nix. Type-check the
+                    # selected package here; the cargo-workspace suite runs
+                    # its tests in the dev shell daily and before merge.
+                    kandelo|host-native|kandelo-glsl|kandelo-program-policy|runtime-core|xtask)
                         cargo check --locked --package "$crate" --target "$target" ;;
                     *)
                         cargo test --locked --package "$crate" --target "$target" --lib ;;
