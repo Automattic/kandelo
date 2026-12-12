@@ -26,6 +26,7 @@ outputs = [
   "mariadb-upgrade",
   "my_print_defaults",
   "mariadb-client-test",
+  "qa_auth_client",
   "mariadb-import",
   "perror",
   "replace",

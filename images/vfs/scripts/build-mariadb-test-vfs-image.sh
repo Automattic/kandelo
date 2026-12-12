@@ -44,6 +44,7 @@ for package in mariadb bash dash coreutils dinit grep diffutils patch perl-brows
           if [ ! -f "$dependency/mysqltest.wasm" ] || [ ! -f "$dependency/mariadb-dump.wasm" ] || \
              [ ! -s "$dependency/mariadb-conv.wasm" ] || [ ! -s "$dependency/mariadb-plugin.wasm" ] || \
              [ ! -s "$dependency/mariadb-errmsg.zip" ] || \
+             [ ! -s "$dependency/qa_auth_client.so" ] || \
              [ ! -f "$dependency/share/mysql/mysql_system_tables.sql" ] || \
              [ ! -f "$dependency/share/mysql/mysql_performance_tables.sql" ] || \
              [ ! -f "$dependency/share/mysql/mysql_system_tables_data.sql" ]; then dependency=; fi

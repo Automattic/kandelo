@@ -413,9 +413,18 @@ cd "$CROSS_BUILD_DIR"
 # Disable DTrace so CMake does not select the build machine's dtrace.
 SOURCE_PREFIX_MAP="-ffile-prefix-map=$BUILD_STATE_ROOT=/usr/src/kandelo-build/mariadb"
 CROSS_CONFIGURE_LOG="$CROSS_BUILD_DIR/configure.log"
+if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
+    cross_xtask="$WASM_POSIX_XTASK_BIN"
+else
+    xtask_host="$(rustc -vV | sed -n 's/^host: //p')"
+    test -n "$xtask_host"
+    cross_xtask="cargo;run;--manifest-path;$REPO_ROOT/Cargo.toml;--locked;--quiet;-p;xtask;--target;$xtask_host;--"
+fi
 if cmake "$SRC_DIR" \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_FILE" \
+    -DKANDELO_CLIENT_TEST_PLUGIN_CMAKE="$SCRIPT_DIR/client-test-plugin.cmake" \
+    -DKANDELO_XTASK_COMMAND="$cross_xtask" \
     -DCMAKE_INSTALL_PREFIX=/usr \
     -DINSTALL_MYSQLDATADIR=/var/lib/mysql \
     -DIMPORT_EXECUTABLES="$HOST_BUILD_DIR/import_executables.cmake" \
@@ -706,6 +715,16 @@ fi
 # at mariadb-install-64/, which then made build-mariadb-vfs.sh's wasm64
 # branch fail with "mariadbd.wasm not found".
 source "$REPO_ROOT/scripts/install-local-binary.sh"
+
+# Only the test image installs the upstream QA client authentication module.
+mariadb_install_mirror="${WASM_POSIX_INSTALL_LOCAL_MIRROR:-1}"
+if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
+    mariadb_install_mirror=0
+fi
+WASM_POSIX_INSTALL_LOCAL_MIRROR="$mariadb_install_mirror" \
+    WASM_POSIX_DEP_TARGET_ARCH="$WASM_ARCH" \
+    install_local_binary mariadb "$CROSS_BUILD_DIR/tests/qa_auth_client.so" qa_auth_client.so
+
 if [ -n "${WASM_POSIX_DEP_OUT_DIR:-}" ]; then
     WASM_POSIX_INSTALL_LOCAL_MIRROR=0 \
         WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \

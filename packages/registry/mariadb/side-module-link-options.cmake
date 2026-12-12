@@ -1,0 +1,6 @@
+file(STRINGS "${IMPORTS}" symbols)
+set(options "")
+foreach(symbol IN LISTS symbols)
+    string(APPEND options "-Wl,--undefined=${symbol}\n-Wl,--export=${symbol}\n")
+endforeach()
+file(WRITE "${RESPONSE}" "${options}")

@@ -592,6 +592,7 @@ case " $* " in
   *" mariadb-client-test "*)
     mkdir -p tests
     printf 'fixture client test\n' >tests/mariadb-client-test.wasm
+    printf 'fixture client test plugin\n' >tests/qa_auth_client.so
     ;;
   *) [ -f install-prefix ] || exit 79 ;;
 esac
@@ -646,7 +647,7 @@ set -e
 }
 for runtime_member in \
     mariadb-admin.wasm mariadb-binlog.wasm mariadb-check.wasm \
-    mariadb-client-test.wasm mariadb-conv.wasm mariadb-dump.wasm mariadb-import.wasm mariadb-plugin.wasm mariadb-show.wasm mariadb-slap.wasm \
+    mariadb-client-test.wasm qa_auth_client.so mariadb-conv.wasm mariadb-dump.wasm mariadb-import.wasm mariadb-plugin.wasm mariadb-show.wasm mariadb-slap.wasm \
     aria_chk.wasm aria_pack.wasm my_safe_process.wasm myisam_ftdump.wasm myisamchk.wasm \
     myisamlog.wasm myisampack.wasm perror.wasm replace.wasm \
     share/mysql/fill_help_tables.sql share/mysql/maria_add_gis_sp_bootstrap.sql \

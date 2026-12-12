@@ -123,6 +123,12 @@ name = "mariadb-errmsg"
 wasm = "mariadb-errmsg.zip"
 fork_instrumentation = "disabled"
 
+# The fork-capable upstream client test loads this module in the MTR image.
+[[outputs]]
+name = "qa_auth_client"
+wasm = "qa_auth_client.so"
+fork_instrumentation = "auto"
+
 [[runtime_files]]
 artifact = "share/mysql/mysql_system_tables.sql"
 guest_path = "/usr/share/mysql/mysql_system_tables.sql"
