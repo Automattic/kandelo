@@ -487,6 +487,35 @@ pub fn read_control(
     Ok(records)
 }
 
+/// Decode optional IPv6 controls from the caller-native ancillary records.
+pub fn ipv6_datagram_send_control(
+    records: &[NativeCmsg],
+) -> Result<Option<crate::socket::Ipv6DatagramSendControl>, Errno> {
+    use wasm_posix_shared::socket::{IPPROTO_IPV6, IPV6_PKTINFO, IPV6_TCLASS};
+
+    let mut control = None;
+    for record in records.iter().filter(|record| record.level == IPPROTO_IPV6) {
+        let options = control.get_or_insert_with(crate::socket::Ipv6DatagramSendControl::default);
+        match record.cmsg_type {
+            IPV6_PKTINFO => {
+                let bytes = record.data.get(..20).ok_or(Errno::EINVAL)?;
+                let address: [u8; 16] = bytes[..16].try_into().unwrap();
+                options.source = (address != [0; 16]).then_some(address);
+                options.interface = u32::from_le_bytes(bytes[16..].try_into().unwrap());
+            }
+            IPV6_TCLASS => {
+                let bytes = record.data.as_slice().try_into().map_err(|_| Errno::EINVAL)?;
+                options.traffic_class = match i32::from_le_bytes(bytes) {
+                    -1 => None,
+                    value => Some(u8::try_from(value).map_err(|_| Errno::EINVAL)?),
+                };
+            }
+            _ => return Err(Errno::EINVAL),
+        }
+    }
+    Ok(control)
+}
+
 /// Byte size one record occupies in a caller-native control buffer.
 pub fn control_space(pointer_width: u8, data_len: usize) -> Result<usize, Errno> {
     let layout = cmsg_layout(pointer_width)?;
@@ -811,6 +840,30 @@ mod tests {
             assert_eq!((records[1].level, records[1].cmsg_type), (IPPROTO_IPV6, IPV6_TCLASS));
             assert_eq!(&records[1].data[..], &40i32.to_le_bytes());
         }
+    }
+
+    #[test]
+    fn ipv6_sendmsg_control_preserves_packet_source_and_traffic_class() {
+        use wasm_posix_shared::socket::{IPPROTO_IPV6, IPV6_PKTINFO, IPV6_TCLASS};
+
+        let mut packet_info = [0; 20];
+        packet_info[15] = 1;
+        packet_info[16..].copy_from_slice(&1u32.to_le_bytes());
+        let mut records = [
+            NativeCmsg { level: IPPROTO_IPV6, cmsg_type: IPV6_PKTINFO,
+                data: crate::IoBuffer::copy_from(&packet_info).unwrap() },
+            NativeCmsg { level: IPPROTO_IPV6, cmsg_type: IPV6_TCLASS,
+                data: crate::IoBuffer::copy_from(&40i32.to_le_bytes()).unwrap() },
+        ];
+
+        let control = ipv6_datagram_send_control(&records).unwrap().unwrap();
+        assert_eq!(control.source, Some(packet_info[..16].try_into().unwrap()));
+        assert_eq!(control.interface, 1);
+        assert_eq!(control.traffic_class, Some(40));
+        records[1].data = crate::IoBuffer::copy_from(&(-1i32).to_le_bytes()).unwrap();
+        assert_eq!(ipv6_datagram_send_control(&records).unwrap().unwrap().traffic_class, None);
+        records[1].data = crate::IoBuffer::copy_from(&256i32.to_le_bytes()).unwrap();
+        assert!(matches!(ipv6_datagram_send_control(&records), Err(Errno::EINVAL)));
     }
 
     #[test]

@@ -13935,6 +13935,7 @@ fn udp6_send_datagram(
     buf: &[u8],
     dst_addr: [u8; 16],
     dst_port: u16,
+    control: crate::socket::Ipv6DatagramSendControl,
 ) -> Result<usize, Errno> {
     use crate::socket::{Datagram, SocketDomain, SocketState, SocketType};
 
@@ -13945,6 +13946,13 @@ fn udp6_send_datagram(
     };
     if !is_loopback_addr6(dst_addr) {
         return Err(Errno::ENETUNREACH);
+    }
+    // All supported IPv6 datagram routes use the guest loopback interface.
+    if control.interface > 1 {
+        return Err(Errno::ENODEV);
+    }
+    if control.source.is_some_and(|address| !is_loopback_addr6(address)) {
+        return Err(Errno::EINVAL);
     }
     if !bind_device_allows_ipv6(&*proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?, dst_addr) {
         return Err(Errno::ENETUNREACH);
@@ -13972,14 +13980,14 @@ fn udp6_send_datagram(
     let (src_addr, src_port, traffic_class) = {
         use wasm_posix_shared::socket::{IPPROTO_IPV6, IPV6_TCLASS};
         let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
-        let traffic_class = sock.get_option(IPPROTO_IPV6, IPV6_TCLASS).unwrap_or(0);
+        let traffic_class = control.traffic_class.map(u32::from)
+            .or_else(|| sock.get_option(IPPROTO_IPV6, IPV6_TCLASS))
+            .unwrap_or(0);
         (sock.bind_addr6, sock.bind_port, traffic_class)
     };
-    let src_addr = if is_unspecified_addr6(src_addr) {
-        loopback
-    } else {
-        src_addr
-    };
+    let src_addr = control.source.unwrap_or_else(|| {
+        if is_unspecified_addr6(src_addr) { loopback } else { src_addr }
+    });
     let (src_pid, src_uid, src_gid) = (proc.pid, proc.real_uid(), proc.real_gid());
 
     let mut delivered = false;
@@ -14684,7 +14692,7 @@ pub fn sys_send(
                 let dst_addr = sock.peer_addr6;
                 let dst_port = sock.peer_port;
                 drop(sock);
-                let result = udp6_send_datagram(proc, sock_idx, buf, dst_addr, dst_port);
+                let result = udp6_send_datagram(proc, sock_idx, buf, dst_addr, dst_port, Default::default());
                 return finish_datagram_send(proc, flags, result);
             }
             SocketDomain::Unix if sock.state == SocketState::Connected => {
@@ -15380,8 +15388,17 @@ pub fn sys_setsockopt(
                 sock.set_option(level, optname, if value != 0 { 1 } else { 0 })?;
                 Ok(())
             }
+            IPV6_TCLASS => {
+                let traffic_class = match value as i32 {
+                    -1 => 0,
+                    0..=255 => value,
+                    _ => return Err(Errno::EINVAL),
+                };
+                sock.set_option(level, optname, traffic_class)?;
+                Ok(())
+            }
             IPV6_MULTICAST_IF | IPV6_MULTICAST_HOPS | IPV6_MULTICAST_LOOP | IPV6_PKTINFO
-            | IPV6_RECVPKTINFO | IPV6_RECVTCLASS | IPV6_DONTFRAG | IPV6_TCLASS => {
+            | IPV6_RECVPKTINFO | IPV6_RECVTCLASS | IPV6_DONTFRAG => {
                 sock.set_option(level, optname, value)?;
                 Ok(())
             }
@@ -16486,7 +16503,7 @@ pub fn sys_sendto(
         }
         SocketDomain::Inet6 => {
             let (dst_ip, dst_port) = parse_sockaddr_in6(addr)?;
-            udp6_send_datagram(proc, sock_idx, buf, dst_ip, dst_port)
+            udp6_send_datagram(proc, sock_idx, buf, dst_ip, dst_port, Default::default())
         }
         SocketDomain::Unix if shut_wr => Err(Errno::EPIPE),
         SocketDomain::Unix => {
@@ -16498,7 +16515,6 @@ pub fn sys_sendto(
     finish_datagram_send(proc, flags, result)
 }
 
-/// Data and control metadata produced by one message-aware receive.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Ipv6ReceiveControl {
     pub packet_info: Option<[u8; 20]>,
@@ -16528,6 +16544,7 @@ fn ipv6_receive_control(
     Ipv6ReceiveControl { packet_info, traffic_class }
 }
 
+/// Data and control metadata produced by one message-aware receive.
 pub struct MessageReceive {
     pub return_len: usize,
     pub addr_len: usize,
@@ -22615,6 +22632,33 @@ pub fn copy_getgroups_to_destination(
 /// setgroups — atomically replace the ordered supplementary group list.
 pub fn sys_setgroups(proc: &mut Process, groups: &[u32]) -> Result<(), Errno> {
     proc.setgroups(groups)
+}
+
+/// Send an IPv6 datagram with explicit per-message socket controls.
+pub fn sys_send_ipv6_datagram_message(
+    proc: &mut Process,
+    fd: i32,
+    buf: &[u8],
+    flags: u32,
+    addr: Option<&[u8]>,
+    control: crate::socket::Ipv6DatagramSendControl,
+) -> Result<usize, Errno> {
+    use crate::socket::{SocketDomain, SocketState, SocketType};
+
+    let index = recvmsg_socket_index(proc, fd)?;
+    let (destination, port) = {
+        let socket = proc.sockets.get(index).ok_or(Errno::EBADF)?;
+        if socket.domain != SocketDomain::Inet6 || socket.sock_type != SocketType::Dgram {
+            return Err(Errno::EINVAL);
+        }
+        match addr {
+            Some(addr) => parse_sockaddr_in6(addr)?,
+            None if socket.state == SocketState::Connected => (socket.peer_addr6, socket.peer_port),
+            None => return Err(Errno::EDESTADDRREQ),
+        }
+    };
+    let result = udp6_send_datagram(proc, index, buf, destination, port, control);
+    finish_datagram_send(proc, flags, result)
 }
 
 /// Send one message and its SCM_RIGHTS descriptors as a single owned
