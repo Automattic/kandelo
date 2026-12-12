@@ -1,7 +1,7 @@
 script_path = "packages/registry/v8-tracing/build-v8-tracing.sh"
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "UNPUBLISHED"
-revision = 4
+revision = 5
 inputs = [
   "packages/registry/v8-tracing/build-v8-tracing.sh",
   "packages/registry/v8-tracing/cmake/CMakeLists.txt",

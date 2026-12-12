@@ -19,7 +19,11 @@ add_library(v8-tracing STATIC
 target_compile_features(v8-tracing PUBLIC cxx_std_20)
 target_compile_definitions(v8-tracing PUBLIC V8_PLATFORM_KANDELO=1
   PRIVATE _GNU_SOURCE NODE_WANT_INTERNALS=1)
-target_compile_options(v8-tracing PRIVATE -fno-exceptions -fno-rtti)
+# The SDK maps the resolver's staged Node source. Give the Kandelo
+# sources outside that staging directory stable paths in compiler metadata.
+get_filename_component(V8_TRACING_PACKAGE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+target_compile_options(v8-tracing PRIVATE -fno-exceptions -fno-rtti
+  "-ffile-prefix-map=${V8_TRACING_PACKAGE_DIR}=/usr/src/kandelo/packages/registry/v8-tracing")
 target_include_directories(v8-tracing PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/../src/include" "${CMAKE_CURRENT_BINARY_DIR}/private"
   "${V8_SOURCE_DIR}" "${V8_SOURCE_DIR}/include"

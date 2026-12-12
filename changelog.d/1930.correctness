@@ -1,0 +1,1 @@
+V8 tracing builds produce the same package from different checkouts, so concurrent Node package builds can share the verified archive.
