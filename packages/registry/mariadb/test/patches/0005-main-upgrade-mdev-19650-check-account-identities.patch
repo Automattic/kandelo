@@ -1,0 +1,58 @@
+# @suggest-upstream
+# Purpose: verify the repaired mysql.user view still exposes the expected
+# accounts after the test removes its original definer.
+# Reason: a separate root account for the bootstrap hostname exists only
+# when the hostname differs from the local aliases.
+# Justification: compare the saved account identities after applying the
+# test's explicit account additions and removals.
+# Exit: remove when upstream verifies the post-upgrade account identities.
+
+--- a/main/upgrade_MDEV-19650.test
++++ b/main/upgrade_MDEV-19650.test
+@@ -133,7 +133,23 @@
+ show create table t1;
+ use mysql;
+
+-select count(*) from user;
++# The repaired view should retain the bootstrap identities except for
++# the three accounts this test removed, plus the new non-root user.
++--disable_query_log
++CREATE TEMPORARY TABLE upgrade_expected_accounts AS
++  SELECT Host, User FROM mysqltest1.save_global_priv
++    WHERE NOT (User = 'root' AND Host IN ('localhost', '127.0.0.1', '::1'));
++INSERT INTO upgrade_expected_accounts VALUES ('localhost', 'not_root');
++--enable_query_log
++SELECT COUNT(*) AS missing_accounts
++  FROM upgrade_expected_accounts expected LEFT JOIN mysql.user actual USING (Host, User)
++  WHERE actual.User IS NULL;
++SELECT COUNT(*) AS unexpected_accounts
++  FROM mysql.user actual LEFT JOIN upgrade_expected_accounts expected USING (Host, User)
++  WHERE expected.User IS NULL;
++--disable_query_log
++DROP TEMPORARY TABLE upgrade_expected_accounts;
++--enable_query_log
+
+ --echo # restore environment
+
+--- a/main/upgrade_MDEV-19650.result
++++ b/main/upgrade_MDEV-19650.result
+@@ -185,9 +185,16 @@
+   `g` geometry DEFAULT NULL
+ ) ENGINE=MyISAM DEFAULT CHARSET=latin1 COLLATE=latin1_swedish_ci
+ use mysql;
+-select count(*) from user;
+-count(*)
+-3
++SELECT COUNT(*) AS missing_accounts
++FROM upgrade_expected_accounts expected LEFT JOIN mysql.user actual USING (Host, User)
++WHERE actual.User IS NULL;
++missing_accounts
++0
++SELECT COUNT(*) AS unexpected_accounts
++FROM mysql.user actual LEFT JOIN upgrade_expected_accounts expected USING (Host, User)
++WHERE expected.User IS NULL;
++unexpected_accounts
++0
+ # restore environment
+ delete from global_priv;
+ delete from tables_priv;
