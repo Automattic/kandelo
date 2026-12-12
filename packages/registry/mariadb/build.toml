@@ -28,4 +28,5 @@ commit      = "UNPUBLISHED"
 # Revision 21 supplies the upstream QA client authentication module to stock MTR.
 # Revision 23 instruments the QA client authentication module.
 # Revision 24 resumes caching during buffered inserts and temporary-table spills.
-revision    = 24
+# Revision 25 reads profiling timestamps from the process worker clock.
+revision    = 25
