@@ -1359,6 +1359,29 @@ mod tests {
     }
 
     #[test]
+    fn a_clock_tick_that_empties_the_queue_keeps_the_resampled_tail() {
+        let _guard = lock();
+        claim_transport(pcm::PCM_TRANSPORT_SHARED_CLOCK).unwrap();
+        let h = open_stream().unwrap();
+        set_format(h, pcm::PCM_FORMAT_U8).unwrap();
+        set_channels(h, 1).unwrap();
+        set_rate(h, 22_050).unwrap();
+        assert_eq!(write(h, &[136; 600], false), Ok(600));
+
+        // The next clock period takes exactly the frames already mixed.
+        // Keep the interpolation tail queued so it follows them seamlessly.
+        let lead = (pending_bytes() / DEVICE_FRAME_BYTES as usize) as u32;
+        assert!(lead > 0);
+        let mut heard = tick(lead);
+        assert_eq!(heard.len(), lead as usize * 2);
+        heard.extend(tick(32));
+
+        assert_eq!(sync(h), Ok(()));
+        assert_eq!(heard.len() / 2, (600usize * 48_000).div_ceil(22_050));
+        assert!(heard.iter().all(|&sample| sample == 2048));
+    }
+
+    #[test]
     fn a_device_that_ran_dry_drops_the_held_frame_instead_of_playing_it_alone() {
         let _guard = lock();
         claim_transport(pcm::PCM_TRANSPORT_SHARED_CLOCK).unwrap();
