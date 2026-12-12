@@ -23,7 +23,13 @@ for unit in types prep_cif raw_api java_raw_api debug; do
   wasm32posix-cc -O2 -fPIC -I "$work/include" -I "$ffi/include" -c "$ffi/src/$unit.c" -o "$object"
   objects+=("$object")
 done
+# The SDK maps the staged upstream sources under $work. Give the checked-in
+# Kandelo target a stable path as well, including its call-type metadata.
+source_path=/usr/src/kandelo/packages/registry/node-libffi
 wasm32posix-cc -O2 -fPIC -I "$work/include" -I "$ffi/include" \
+  "-ffile-prefix-map=$here=$source_path" \
+  "-fdebug-prefix-map=$here=$source_path" \
+  "-fmacro-prefix-map=$here=$source_path" \
   -I "$WASM_POSIX_DEP_KANDELO_FFI_ADAPTER_DIR/include" -c "$here/src/ffi.c" -o "$work/objects/kandelo.o"
 objects+=("$work/objects/kandelo.o")
 mkdir -p "$out/include" "$out/lib/pkgconfig" "$out/share/licenses/node-libffi"
