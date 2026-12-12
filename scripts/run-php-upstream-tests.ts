@@ -1036,6 +1036,9 @@ class NodePhpRunner implements PhpRunner {
       maxWorkers: 4,
       rootfsImage: "default",
       enableTcpNetwork: this.enableTcpNetwork,
+      // Each runner has its own guest ports. Publishing them into one shared
+      // native namespace makes parallel PHPTs contend for those ports.
+      publishTcpListeners: false,
       remoteNetwork: this.networkSession ? { role: "host" } : undefined,
       extraMounts: [
         {

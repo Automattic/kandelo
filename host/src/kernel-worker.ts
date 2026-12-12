@@ -7486,15 +7486,16 @@ export class CentralizedKernelWorker {
     this.#scratchRegion = initializedRuntime.mainScratch;
     this.#tcpScratchRegion = initializedRuntime.tcpScratch;
 
-    // Try to load Node.js net module for TCP bridging
-    try {
-      const net = await import("net");
-      // Verify it's a real module (Vite externalizes it as an empty stub in browsers)
-      if (typeof net.createServer === "function") {
-        this.netModule = net;
+    if (this.config.publishTcpListeners !== false) {
+      try {
+        const net = await import("net");
+        // Vite externalizes this module as an empty stub in browsers.
+        if (typeof net.createServer === "function") {
+          this.netModule = net;
+        }
+      } catch {
+        // No native listener capability on this host.
       }
-    } catch {
-      // Not in Node.js environment — TCP bridging disabled
     }
 
     this.#initialized = true;
@@ -33527,7 +33528,7 @@ export class CentralizedKernelWorker {
     // listener here would make independent machines contend for the same
     // host port and expose a virtual-only service outside its link.
     if (this.io.network?.ownsTcpListener?.(new Uint8Array(addr))) return;
-    if (!this.netModule) return; // Not in Node.js environment — no real TCP server
+    if (!this.netModule) return; // Native listener publication is unavailable.
     if (reusableListener) {
       this.tcpListeners.set(key, {
         ...reusableListener,

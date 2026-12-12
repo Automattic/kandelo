@@ -1255,6 +1255,7 @@ async function handleInit(msg: InitMessage) {
       maxVfsFileReadBytes: msg.config.maxVfsFileReadBytes,
       defaultThreadSlots,
       enableSyscallLog: !!process.env.KERNEL_SYSCALL_LOG,
+      publishTcpListeners: msg.publishTcpListeners,
       // Node has no WebGL renderer (D-6), so the audit has no context to
       // instrument here; the option is still parsed for host parity.
       imageBuildDeterminism: msg.config.imageBuildDeterminism,
