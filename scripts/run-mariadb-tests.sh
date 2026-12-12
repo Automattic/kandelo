@@ -217,7 +217,7 @@ while [ $# -gt 0 ]; do
             echo "Options:"
             echo "  --all       Run all cases in the direct mysqltest image"
             echo "  --stock     Run upstream mysql-test-run.pl with its own server supervision"
-            echo "  --list      List tests in the upstream selection or the selected image"
+            echo "  --list      List tests. With --stock, print upstream test combinations."
             echo "  --report    Run tests and write markdown report"
             echo "  --help      Show this help"
             echo ""
@@ -233,8 +233,8 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-if $STOCK_MODE && { $REPORT_MODE || $LIST_MODE; }; then
-    echo "Use --report or --list with the direct runner." >&2
+if $STOCK_MODE && $REPORT_MODE; then
+    echo "Use --report with the direct runner." >&2
     exit 2
 fi
 
@@ -267,6 +267,7 @@ fi
 
 node_options=(--experimental-wasm-exnref --expose-gc --max-old-space-size=16384 --import tsx/esm)
 if $STOCK_MODE; then
+    if $LIST_MODE; then TEST_ARGS=(--list "${TEST_ARGS[@]+"${TEST_ARGS[@]}"}"); fi
     node "${node_options[@]}" packages/registry/mariadb/test/run-stock-mtr.ts "$scratch" "${TEST_ARGS[@]+${TEST_ARGS[@]}}"
     exit
 fi

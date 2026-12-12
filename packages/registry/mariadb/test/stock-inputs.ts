@@ -39,7 +39,7 @@ export function prepareMariaDbStockImage(imagePath: string, scratch: string): st
   const env = { ...process.env };
   delete env.SOURCE_DATE_EPOCH;
   execFileSync(builder ?? "cargo", [
-    ...(builder ? [] : ["run", "--locked", "--quiet", "-p", "xtask", "--target", host!, "--"]),
+    ...(builder ? [] : ["run", "--locked", "--quiet", "--release", "-p", "xtask", "--target", host!, "--"]),
     "vfs-image", "build", "images/vfs/manifests/products/mariadb-stock-test.kandelo-manifest",
     "images/rootfs", "--base", imagePath, "--product-overlay", "--compress",
     "--max-size", String(2 * 1024 ** 3),
