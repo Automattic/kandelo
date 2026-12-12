@@ -1862,6 +1862,12 @@ than compiling another xtask inside every recipe's private Cargo roots.
 Standalone callers still prepare xtask through Cargo and use its reported
 artifact path.
 
+Recipes that declare `cargo:host-native` in their build inputs receive
+`WASM_POSIX_NATIVE_HELP_RUNNER`. The resolver builds that native executable
+in a checkout-local Cargo target directory before starting the recipe, so
+manual-page packages share the tool while keeping their guest captures and
+output files in their own work directories.
+
 `WASM_POSIX_LOCAL_BUILD_JOBS` controls how many graph nodes the scheduler can
 run at once. Set `WASM_POSIX_BUILD_JOBS` inside the dev shell to limit
 parallel work within recipes that accept it, for example by running
