@@ -331,6 +331,33 @@ describe("preparePhpTestFixtures", () => {
     }
   });
 
+  it("uses the same reserved hostname in the FTP lookup and warning", () => {
+    const root = mkdtempSync(join(tmpdir(), "kandelo-php-fixtures-ftp-test-"));
+    try {
+      const fixtureDir = join(root, "ext/ftp/tests");
+      const fixture = join(fixtureDir, "ftp_connect_001.phpt");
+      mkdirSync(fixtureDir, { recursive: true });
+      const original = [
+        "--FILE--",
+        "<?php var_dump(ftp_connect('dummy-host-name', 21, 5)); ?>",
+        "--EXPECTF--",
+        "Warning: ftp_connect(): php_network_getaddresses: getaddrinfo for dummy-host-name failed: %s in %s on line %d",
+        "bool(false)",
+        "",
+      ].join("\n");
+      writeFileSync(fixture, original);
+
+      preparePhpTestFixtures(root, join(root, "missing-fixtures"));
+      const updated = readFileSync(fixture, "utf8");
+      expect(updated).toBe(original.replaceAll("dummy-host-name", "does-not-exist.invalid"));
+
+      preparePhpTestFixtures(root, join(root, "missing-fixtures"));
+      expect(readFileSync(fixture, "utf8")).toBe(updated);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("enables OPcache in subprocesses that compare file-cache environments", () => {
     const root = mkdtempSync(join(tmpdir(), "kandelo-php-fixtures-opcache-test-"));
     try {
