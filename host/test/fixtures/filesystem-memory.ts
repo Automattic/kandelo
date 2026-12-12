@@ -18,7 +18,11 @@ const ownerNames = ["namespace", "journal", "journal_writeback", "io", "io_write
 export function parseFilesystemMemory(output: string): FilesystemAdmissionMemory {
   const reports = [...output.replaceAll("\r\n", "\n").matchAll(/FS_MEMORY_BEGIN\n([\s\S]*?)FS_MEMORY_END/g)];
   if (reports.length !== 1) throw new Error("Expected one filesystem memory report");
-  const lines = reports[0][1].trimEnd().split("\n");
+  return parseFilesystemMemoryReport(reports[0][1]);
+}
+
+export function parseFilesystemMemoryReport(report: string): FilesystemAdmissionMemory {
+  const lines = report.trimEnd().split("\n");
   if (lines.length !== 9 || lines[0] !== "version 1" || lines[1] !== "units admission_credits" || lines[2] !== "lifetime kernel") {
     throw new Error("Invalid filesystem memory report header");
   }
