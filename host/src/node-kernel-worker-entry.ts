@@ -1708,6 +1708,7 @@ async function handleSpawn(msg: SpawnMessage) {
       createdForkHostImports = forkHostImports;
       const initData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
+        realtimeClock: kernelWorker.getWorkerRealtimeClock(),
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, memory, ptrWidth, programModule),
         pid,
         programBytes,
@@ -2090,6 +2091,7 @@ async function handleVfork(
     childForkHostImports = forkHostImports;
     const childInitData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
+      realtimeClock: kernelWorker.getWorkerRealtimeClock(),
       pid: childPid,
       programBytes: parentProgram,
       programTemplateId: kernelWorker.wasmModules.programTemplateId(parentProgram),
@@ -2477,6 +2479,7 @@ async function handleOrdinaryFork(
     childForkHostImports = forkHostImports;
     const childInitData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
+      realtimeClock: kernelWorker.getWorkerRealtimeClock(),
       pid: childPid,
       programBytes: parentProgram,
       programTemplateId: kernelWorker.wasmModules.programTemplateId(parentProgram),
@@ -2843,6 +2846,7 @@ async function handleExec(
 
       const initData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
+        realtimeClock: kernelWorker.getWorkerRealtimeClock(),
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, newMemory, newPtrWidth, programModule),
         pid,
         programBytes,
@@ -3188,6 +3192,7 @@ async function handlePosixSpawn(
     forkHostImports = processForkHostImports;
     const initData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
+      realtimeClock: kernelWorker.getWorkerRealtimeClock(),
       pid: childPid,
       programBytes,
       programTemplateId: kernelWorker.wasmModules.programTemplateId(programBytes),
@@ -3399,6 +3404,7 @@ async function handleClone(
   });
   const threadInitData: CentralizedThreadInitMessage = {
     type: "centralized_thread_init",
+    realtimeClock: kernelWorker.getWorkerRealtimeClock(),
     pid,
     tid,
     programBytes: processInfo.programBytes,

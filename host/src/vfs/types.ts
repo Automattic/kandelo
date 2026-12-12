@@ -5,6 +5,7 @@ import type {
   StatResult,
   StatfsResult,
 } from "../types";
+import type { RealtimeClockBinding } from "./time";
 import { STATFS_FLAGS } from "../generated/abi";
 
 /** POSIX statfs(2) flag for filesystems that ignore set-ID mode bits. */
@@ -112,6 +113,7 @@ export interface VfsChangeEvent {
 export type VfsChangeListener = (event: VfsChangeEvent) => void;
 
 export interface TimeProvider {
+  readonly workerRealtimeClock?: RealtimeClockBinding;
   clockGettime(clockId: number): { sec: number; nsec: number };
 }
 

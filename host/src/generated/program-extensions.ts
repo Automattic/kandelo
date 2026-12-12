@@ -14,6 +14,8 @@ export const PSYNC_MODULE = "kandelo.psync.v1" as const;
 export const PSYNC_IMPORT = "__kandelo_psync_v1" as const;
 export const STACK_FAULT_MODULE = "kandelo.stack-fault.v1" as const;
 export const STACK_FAULT_IMPORT = "__kandelo_stack_fault_v1" as const;
+export const CLOCK_MODULE = "kandelo.clock.v1" as const;
+export const CLOCK_IMPORT = "__kandelo_clock_gettime_v1" as const;
 export const MEMORY_GROUP_GROWTH_MODULE = "kandelo.memory-group-growth.v1" as const;
 export const MEMORY_GROUP_GROWTH_IMPORT = "__kandelo_memory_group_grow_v1" as const;
 export const FORK_TABLES_MODULE = "kandelo.fork-tables.v1" as const;
@@ -50,6 +52,10 @@ export const STACK_FRAME_FILE_LENGTH_OFFSET = 28 as const;
 export const STACK_INVALID_ARGUMENT = -22 as const;
 export const STACK_INVALID_ADDRESS = -14 as const;
 export const STACK_BUFFER_TOO_SMALL = -105 as const;
+export const CLOCK_TIMESPEC_BYTES = 16 as const;
+export const CLOCK_INVALID_ADDRESS = -14 as const;
+export const CLOCK_INVALID_ARGUMENT = -22 as const;
+export const CLOCK_UNAVAILABLE = -38 as const;
 export const FORK_TABLES_FUNCTIONS = [
   { name: "__kandelo_fork_resume_peek_v1", params: [127], results: [127] },
   { name: "__kandelo_fork_gc_transit_get_v1", params: [127], results: [110] },

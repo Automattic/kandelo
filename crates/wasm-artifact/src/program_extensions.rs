@@ -3,7 +3,7 @@ use crate::facts::{ArtifactFacts, DescriptorKind, ValueType};
 use alloc::{format, string::String, vec::Vec};
 use wasmparser::{Parser, Payload, TypeRef};
 use wasm_posix_program_abi::program_extensions::{
-    extension_import, is_extension_import_name, kgpu_v2 as kgpu2, klog_v1 as klog,
+    clock_v1 as clock, extension_import, is_extension_import_name, kgpu_v2 as kgpu2, klog_v1 as klog,
     stack_v1 as stack,
     memory_group_growth_v1 as growth, stat_cache_v1 as stat_cache,
     loader_v1 as loader, psync_v1 as psync, stack_fault_v1 as stack_fault,
@@ -26,6 +26,7 @@ pub const IMPLEMENTED: &[&str] = &[
     psync::MODULE,
     stat_cache::MODULE,
     stack_fault::MODULE,
+    clock::MODULE,
     fork_tables::MODULE,
 ];
 

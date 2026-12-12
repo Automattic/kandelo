@@ -1,6 +1,8 @@
 /** Import namespaces are required interfaces, not optional metadata to ignore. */
 import { wasmModuleImports } from "./wasm-module-reflection";
 import {
+  CLOCK_IMPORT,
+  CLOCK_MODULE,
   KGPU2_IMPORT,
   KGPU2_MODULE,
   ABI56_LOADER_IMPORTS,
@@ -43,6 +45,7 @@ const EXTENSION_IMPORTS: ReadonlyMap<string, string> = new Map([
   [STAT_CACHE_MODULE, STAT_CACHE_IMPORT],
   [PSYNC_MODULE, PSYNC_IMPORT],
   [STACK_FAULT_MODULE, STACK_FAULT_IMPORT],
+  [CLOCK_MODULE, CLOCK_IMPORT],
 ]);
 const FORK_TABLES_SIGNATURES: ReadonlyMap<string, (typeof FORK_TABLES_FUNCTIONS)[number]> =
   new Map(FORK_TABLES_FUNCTIONS.map((entry) => [entry.name, entry]));

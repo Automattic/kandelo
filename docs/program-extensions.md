@@ -24,6 +24,22 @@ ordinary base programs are admitted, while a program requiring stack capture
 is refused. The SDK linker checks the same declarations; a symbol allowance
 alone cannot turn an ordinary `env` import into a versioned interface.
 
+## Realtime clock version 1
+
+Module `kandelo.clock.v1` supplies `__kandelo_clock_gettime_v1` with the
+signature `(output: pointer, clock_id: i32, flags: i32) -> i32`. Flags must
+be zero. Clock ID zero requests `CLOCK_REALTIME`. On success the Worker
+writes signed 64-bit seconds followed by signed 64-bit nanoseconds, both
+little-endian, and returns zero. It returns `-22` for invalid flags,
+`-14` for an invalid output address, and `-38` if the host cannot serve
+the requested clock locally. Errors leave the output unchanged.
+
+The Worker reads the machine's existing realtime clock origin. No kernel
+syscall or signal-delivery boundary occurs on success. Programs can use
+this interface for frequent timestamp samples and fall back to ordinary
+`clock_gettime` when unavailable. CPU-time clocks and deterministic
+image-build clocks retain their existing kernel paths.
+
 ## Stack capture version 1
 
 Module `kandelo.stack.v1` supplies `__kandelo_stack_capture_v1`:

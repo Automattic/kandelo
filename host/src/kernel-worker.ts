@@ -33290,6 +33290,10 @@ export class CentralizedKernelWorker {
     return this.kernelAbiVersion;
   }
 
+  getWorkerRealtimeClock(): PlatformIO["workerRealtimeClock"] {
+    return this.config.imageBuildDeterminism ? undefined : this.io.workerRealtimeClock;
+  }
+
   /**
    * ABI-contract digest the running kernel was built against, read from its
    * own `kandelo.abi.contract` custom section at startup, or null if the

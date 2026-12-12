@@ -1,3 +1,5 @@
+import type { RealtimeClockBinding } from "./vfs/time";
+
 export interface KernelConfig {
   /**
    * The kgpu GPU worker this kernel worker may start (`kgpu/kgpu-host.ts`).
@@ -268,6 +270,7 @@ export interface PlatformIO {
   fchown(handle: number, uid: number, gid: number): void;
 
   // Time
+  readonly workerRealtimeClock?: RealtimeClockBinding;
   clockGettime(clockId: number): { sec: number; nsec: number };
 
   // Networking (optional — only needed for AF_INET support)

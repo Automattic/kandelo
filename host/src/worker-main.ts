@@ -172,6 +172,11 @@ import { trapProcessWorker } from "./fork-worker-import-exceptions";
 import { createHeapSafepointImport } from "./heap-safepoint";
 import { createStackCaptureImport } from "./wasm-stack-capture";
 import { makeStatLeaseImport, type StatLeaseBinding } from "./stat-lease";
+import { readRealtimeClock, type RealtimeClockBinding } from "./vfs/time";
+import {
+  CLOCK_IMPORT, CLOCK_MODULE, CLOCK_TIMESPEC_BYTES,
+  CLOCK_INVALID_ADDRESS, CLOCK_INVALID_ARGUMENT, CLOCK_UNAVAILABLE,
+} from "./generated/program-extensions";
 import {
   KGPU2_IMPORT,
   KGPU2_INVALID_ARGUMENT,
@@ -1220,6 +1225,32 @@ function checkedWasmMemoryRange(
   return { offset, length };
 }
 
+/** Worker-local clock reads use the same realtime origin as this machine. */
+export function makeWorkerRealtimeClockImport(
+  memory: ProcessMemorySource,
+  ptrWidth: 4 | 8,
+  binding?: RealtimeClockBinding,
+): (output: WasmGuestPointer, clockId: number, flags: number) => number {
+  const bytes = new Uint8Array(CLOCK_TIMESPEC_BYTES);
+  const view = new DataView(bytes.buffer);
+  return (output, clockId, flags) => {
+    if (flags !== 0) return CLOCK_INVALID_ARGUMENT;
+    // The Linux CLOCK_REALTIME ID is zero. Other clocks use the kernel.
+    if (!binding || clockId !== 0) return CLOCK_UNAVAILABLE;
+    if (output === 0 || output === 0n) return CLOCK_INVALID_ADDRESS;
+    try {
+      const { offset } = checkedWasmMemoryRange(memory, output, CLOCK_TIMESPEC_BYTES, ptrWidth, CLOCK_IMPORT);
+      const { sec, nsec } = readRealtimeClock(binding);
+      view.setBigInt64(0, BigInt(sec), true);
+      view.setBigInt64(8, BigInt(nsec), true);
+      writeProcessBytes(memory, offset, bytes);
+      return 0;
+    } catch {
+      return CLOCK_INVALID_ADDRESS;
+    }
+  };
+}
+
 /**
  * Build dlopen host imports for a process. These are called directly from
  * the user program's dlopen/dlsym/dlclose C stubs (libc/glue/dlopen.c).
@@ -1276,6 +1307,7 @@ export function buildDlopenImports(
   importFailures?: ProcessImportFailures,
   /** `dylinkRefusesMapping` for the main program: refuse every mapping. */
   refusesMapping = false,
+  realtimeClock?: RealtimeClockBinding,
 ): DlopenSupport {
   if (
     !Number.isInteger(workerIdentity) ||
@@ -1352,6 +1384,7 @@ export function buildDlopenImports(
         : () => 0,
     },
     [PSYNC_MODULE]: { [PSYNC_IMPORT]: psyncImport },
+    [CLOCK_MODULE]: { [CLOCK_IMPORT]: makeWorkerRealtimeClockImport(memory, ptrWidth, realtimeClock) },
     [STACK_FAULT_MODULE]: {
       [STACK_FAULT_IMPORT]: (address: number | bigint, mayCatch: number, reserved: number) => {
         // This caller has a stackless signal trampoline ready to consume the
@@ -4371,6 +4404,8 @@ export async function centralizedWorkerMain(
         grouped?.wait32,
         installedGroupedSideModule(grouped),
         importFailures,
+        false,
+        initData.realtimeClock,
       );
       processDlopenSupport = dlopenSupport;
       processTableReplication = createProcessTableReplicationOwner({
@@ -4956,6 +4991,7 @@ export async function centralizedWorkerMain(
         installedGroupedSideModule(grouped),
         importFailures,
         dylinkRefusesMapping(module, false),
+        initData.realtimeClock,
       );
       const importObject = buildImportObject(
         importFailures,
@@ -6464,6 +6500,7 @@ export async function centralizedThreadWorkerMain(
       installedGroupedSideModule(grouped),
       importFailures,
       dylinkRefusesMapping(module, hasForkInstrumentation),
+      initData.realtimeClock,
     );
     threadDlopenForExit = threadDlopenSupport;
     if (threadActivationRegistry) {

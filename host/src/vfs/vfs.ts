@@ -757,6 +757,10 @@ export class VirtualPlatformIO implements PlatformIO {
 
   // --- Time operations ---
 
+  get workerRealtimeClock(): TimeProvider["workerRealtimeClock"] {
+    return this.time.workerRealtimeClock;
+  }
+
   clockGettime(clockId: number): { sec: number; nsec: number } {
     return this.time.clockGettime(clockId);
   }
