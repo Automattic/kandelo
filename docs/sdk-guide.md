@@ -1623,9 +1623,10 @@ The archive's sysroot holds only the SDK's declared content: the files in
 the musl output receipt (checked against their recorded digests), the
 other files `scripts/build-musl.sh` installs, the
 [platform graphics libraries](#sysroot-platform-libraries), and libc++
-from the declared `libcxx` dependency.
-The `kandelo-sdk` image's package build stages its sysroot through the
-same script and passes the `libcxx` output separately. Its image builder,
+from the declared `libcxx` dependency. Both SDK packages stage the core
+sysroot in a private directory. They install the declared `libdrm`
+dependency and build `libgbm` there. The `kandelo-sdk` image passes the
+`libcxx` output separately. Its image builder,
 `images/vfs/scripts/build-kandelo-sdk-vfs-image.sh`, has no default
 sysroot: it requires both inputs and refuses a sysroot that still holds
 the build machine's musl output receipt, other `.kandelo-*` stamps, or

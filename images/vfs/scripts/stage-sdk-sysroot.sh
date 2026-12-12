@@ -3,7 +3,7 @@
 # Copy the guest SDK's sysroot content out of a build-machine sysroot.
 #
 # Usage:
-#   stage-sdk-sysroot.sh <source-sysroot> <destination>
+#   stage-sdk-sysroot.sh <source-sysroot> <destination> [<libdrm-prefix>]
 #
 # The build machine's sysroot is a shared, mutable directory. Its declared
 # content is what scripts/build-musl.sh produces (musl, Kandelo's overlay
@@ -22,7 +22,8 @@
 #     whose copied bytes are checked against their recorded digests;
 #   - the remaining files build-musl.sh installs (MUSL_LIBRARY_FILES);
 #   - the graphics libraries, headers and pkg-config files
-#     (GRAPHICS_FILES, GRAPHICS_TREES).
+#     (GRAPHICS_FILES, GRAPHICS_TREES). If a resolved libdrm prefix is
+#     supplied, build-dri-stubs.sh stages the graphics files in the destination.
 # Every listed file must be present, so a sysroot missing part of the SDK
 # fails here instead of producing a smaller artifact. Anything else in the
 # source sysroot is left behind. libc++ is not sysroot content: callers
@@ -37,12 +38,13 @@ fail() {
     exit 1
 }
 
-if [ "$#" -ne 2 ]; then
-    echo "usage: $0 <source-sysroot> <destination>" >&2
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ] || { [ "$#" -eq 3 ] && [ -z "$3" ]; }; then
+    echo "usage: $0 <source-sysroot> <destination> [<libdrm-prefix>]" >&2
     exit 2
 fi
 SOURCE="$1"
 DEST="$2"
+LIBDRM_PREFIX="${3:-}"
 
 [ -d "$SOURCE" ] && [ ! -L "$SOURCE" ] ||
     fail "source sysroot is not a directory: $SOURCE"
@@ -132,19 +134,24 @@ copy_file() {
 }
 
 mkdir -p "$DEST"
-for path in "${receipt_paths[@]}" "${MUSL_LIBRARY_FILES[@]}" "${GRAPHICS_FILES[@]}"; do
+for path in "${receipt_paths[@]}" "${MUSL_LIBRARY_FILES[@]}"; do
     copy_file "$path"
 done
-for tree in "${GRAPHICS_TREES[@]}"; do
-    if [ ! -d "$SOURCE/$tree" ] || [ -L "$SOURCE/$tree" ]; then
-        fail "required SDK sysroot directory missing: $SOURCE/$tree"
-    fi
-    if [ -n "$(find "$SOURCE/$tree" ! -type d ! -type f -print -quit)" ]; then
-        fail "SDK sysroot directory holds a non-regular file: $SOURCE/$tree"
-    fi
-    mkdir -p "$DEST/$(dirname "$tree")"
-    cp -R "$SOURCE/$tree" "$DEST/$tree"
-done
+if [ -z "$LIBDRM_PREFIX" ]; then
+    for path in "${GRAPHICS_FILES[@]}"; do
+        copy_file "$path"
+    done
+    for tree in "${GRAPHICS_TREES[@]}"; do
+        if [ ! -d "$SOURCE/$tree" ] || [ -L "$SOURCE/$tree" ]; then
+            fail "required SDK sysroot directory missing: $SOURCE/$tree"
+        fi
+        if [ -n "$(find "$SOURCE/$tree" ! -type d ! -type f -print -quit)" ]; then
+            fail "SDK sysroot directory holds a non-regular file: $SOURCE/$tree"
+        fi
+        mkdir -p "$DEST/$(dirname "$tree")"
+        cp -R "$SOURCE/$tree" "$DEST/$tree"
+    done
+fi
 
 # Check the copied bytes against the receipt snapshot: this catches a
 # sysroot that was already stale and one rewritten while this ran. The
@@ -154,5 +161,9 @@ cp "$RECEIPT_COPY" "$DEST/$RECEIPT"
 node "$OUTPUT_STATE" check "$DEST" ||
     fail "the staged copy of $SOURCE does not match its musl output receipt (stale, or changed during staging); rebuild it with scripts/build-musl.sh"
 rm -f "$DEST/$RECEIPT"
+
+if [ -n "$LIBDRM_PREFIX" ]; then
+    bash "$REPO_ROOT/scripts/build-dri-stubs.sh" --stage "$DEST" "$LIBDRM_PREFIX"
+fi
 
 echo "    sysroot: $(find "$DEST" -type f | wc -l | tr -d ' ') files staged from $SOURCE"
