@@ -48,7 +48,7 @@
 # Every answer here, each "no" included, holds for the kernel, libc, SDK,
 # host and probe harness with this digest; `scripts/autoconf-probes.sh
 # check-sdk` fails once they change, until the block is measured again.
-# Measured on inputs sha256: 72fae27581348a80884c29335862f99c16bc47e9a62a7e09bda2dc543519912c
+# Measured on inputs sha256: af507b928c33e95105c974a2e7b778aa59be7c2a6afa135e1a25881709e8e1c4
 if [ "${WASM_POSIX_TARGET_ARCH:-wasm32}" = "wasm64" ]; then
     ac_cv_func_calloc_0_nonnull=${ac_cv_func_calloc_0_nonnull=yes}
     gl_cv_func_calloc_0_nonnull=${gl_cv_func_calloc_0_nonnull=yes}
