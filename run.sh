@@ -2441,6 +2441,7 @@ cmd_local_build() {
     # xtask binary because the debug build `cargo run` produces takes 6-15 s
     # to plan, against about 1 s here; see docs/package-management.md.
     local selection=demanded bootstrap_selection=()
+    local jobs="${WASM_POSIX_LOCAL_BUILD_JOBS:-16}"
     local arg plain_args=() optional_args=()
     take_optional_package_flags "$@"
     optional_args=(${OPTIONAL_PACKAGE_ARGS[@]+"${OPTIONAL_PACKAGE_ARGS[@]}"})
@@ -2486,7 +2487,7 @@ cmd_local_build() {
             "$REPO_ROOT/target/$host/release/xtask" local-build plan \
             --set "$REPO_ROOT/packages/sets/local-supported.toml" --status \
             --source-cache-root "${KANDELO_SOURCE_CACHE_ROOT:-$HOME/.cache/kandelo/source-only}" \
-            --output-root "$REPO_ROOT/local-binaries/source-only-v1" --product "$selection" --jobs 16 \
+            --output-root "$REPO_ROOT/local-binaries/source-only-v1" --product "$selection" --jobs "$jobs" \
             "${plan_json[@]+"${plan_json[@]}"}" "${optional_args[@]+"${optional_args[@]}"}" >&2 || status=$?
         command cat -- "$plan_out"
         rm -f -- "$plan_out"
@@ -2526,7 +2527,7 @@ cmd_local_build() {
         ${LOCAL_BUILD_EVENTS_ENV[@]+"${LOCAL_BUILD_EVENTS_ENV[@]}"}
         bash -c 'helper="$1" result="$2"; shift 2; exec bash "$helper" "$@" >"$result"' \
         kandelo-local-build "$helper" "$result_file" \
-        packages --jobs "${WASM_POSIX_LOCAL_BUILD_JOBS:-16}" \
+        packages --jobs "$jobs" \
         ${bootstrap_selection[@]+"${bootstrap_selection[@]}"} \
         ${optional_args[@]+"${optional_args[@]}"}
     )
