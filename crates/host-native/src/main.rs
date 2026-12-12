@@ -22,9 +22,9 @@ use wasm_posix_shared::{
     abi::{
         HOST_ADAPTER_MANIFEST_MAGIC, HOST_ADAPTER_MANIFEST_SIZE, HOST_ADAPTER_VERSION,
         HostAdapterManifest, WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
-        WPK_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR, WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT,
-        WPK_FORK_RESUME_IMPORT_TABLE, WPK_FORK_UNWIND_TAG_IMPORT_MODULE,
-        WPK_FORK_UNWIND_TAG_IMPORT_NAME,
+        WPK_FORK_EXPORT_MODULE_BOOTSTRAP, WPK_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR,
+        WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT, WPK_FORK_RESUME_IMPORT_TABLE,
+        WPK_FORK_UNWIND_TAG_IMPORT_MODULE, WPK_FORK_UNWIND_TAG_IMPORT_NAME,
     },
     channel::*,
     clock, wait_completion_wire as wait,
@@ -754,6 +754,15 @@ fn run_guest(
     for name in ["kernel_get_secure_exec", "kernel_is_fork_child"] {
         linker.func_wrap("kernel", name, || -> i32 { 0 })?;
     }
+    // The syscall glue bounds its first wait for a reply and, when that
+    // bound expires, asks this import for the next one
+    // (libc/glue/channel_syscall.c). Only JavaScriptCore needs a bound
+    // (host/src/heap-safepoint.ts). Wasmtime has no JavaScript heap, so
+    // answer as the Node host does for V8: wait without a bound from now on.
+    // Left undefined, it trapped any program whose syscall took longer than
+    // the first bound.
+    let heap_safepoint = wasm_posix_shared::abi::HEAP_SAFEPOINT_PROCESS_IMPORT;
+    linker.func_wrap(heap_safepoint.module, heap_safepoint.name, || -> i64 { -1 })?;
     use wasm_posix_shared::program_extensions::stat_cache_v1;
     linker.func_wrap(
         stat_cache_v1::MODULE,
@@ -762,6 +771,14 @@ fn run_guest(
     )?;
     linker.define_unknown_imports_as_traps(module)?;
     let instance = linker.instantiate(&mut store, module)?;
+    // Fork instrumentation moves the module's start function, which copies
+    // its data segments into memory, into this export, and the JavaScript
+    // hosts call it before the program runs
+    // (host/src/fork-activation-registry.ts). Without it, an instrumented
+    // program ran with zeroed static data.
+    if let Some(bootstrap) = instance.get_func(&mut store, WPK_FORK_EXPORT_MODULE_BOOTSTRAP) {
+        bootstrap.typed::<(), ()>(&store)?.call(&mut store, ())?;
+    }
     let start = instance.get_typed_func::<(), ()>(&mut store, "_start")?;
     Ok(start.call(&mut store, ())?)
 }
