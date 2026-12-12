@@ -1,0 +1,53 @@
+# Purpose: Read high-frequency realtime samples without a kernel round trip.
+# Reason: Performance Schema reads the fallback timer for each timed event.
+# Justification: The worker service samples the same clock as the syscall.
+# Keep the existing clock fallback for hosts and guests without a local source.
+# Exit: Remove when the standard libc timer supplies the equivalent fast path.
+
+--- a/mysys/my_rdtsc.c
++++ b/mysys/my_rdtsc.c
+@@ -93,6 +93,18 @@
+   (b) really has nanosecond resolution.
+ */
+
++#if defined(KANDELO_WORKER_REALTIME_CLOCK)
++/* Use the same realtime origin as the kernel for high-frequency samples. */
++struct kandelo_realtime_sample {
++  longlong seconds;
++  longlong nanoseconds;
++};
++
++__attribute__((import_module("kandelo.clock.v1"),
++               import_name("__kandelo_clock_gettime_v1")))
++extern int kandelo_read_realtime(struct kandelo_realtime_sample *, int, int);
++#endif
++
+ ulonglong my_timer_nanoseconds(void)
+ {
+ #if defined(HAVE_READ_REAL_TIME)
+@@ -107,6 +119,12 @@
+ #elif defined(HAVE_CLOCK_GETTIME) && defined(CLOCK_REALTIME)
+   {
+     struct timespec tp;
++#if defined(KANDELO_WORKER_REALTIME_CLOCK)
++    struct kandelo_realtime_sample sample;
++    if (kandelo_read_realtime(&sample, CLOCK_REALTIME, 0) == 0)
++      return (ulonglong) sample.seconds * 1000000000 +
++             (ulonglong) sample.nanoseconds;
++#endif
+     clock_gettime(CLOCK_REALTIME, &tp);
+     return (ulonglong) tp.tv_sec * 1000000000 + (ulonglong) tp.tv_nsec;
+   }
+@@ -139,6 +157,12 @@
+   {
+     static ulonglong last_value= 0;
+     struct timeval tv;
++#if defined(KANDELO_WORKER_REALTIME_CLOCK)
++    struct kandelo_realtime_sample sample;
++    if (kandelo_read_realtime(&sample, 0, 0) == 0)
++      return (ulonglong) sample.seconds * 1000000 +
++             (ulonglong) sample.nanoseconds / 1000;
++#endif
+     if (gettimeofday(&tv, NULL) == 0)
+       last_value= (ulonglong) tv.tv_sec * 1000000 + (ulonglong) tv.tv_usec;
+     else
