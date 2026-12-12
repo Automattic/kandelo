@@ -23,6 +23,7 @@ if [[ ! -f "$SOURCE_SYSROOT/lib/libc.a" ]]; then
 fi
 
 LIBCXX_DIR="${WASM_POSIX_DEP_LIBCXX_DIR:-}"
+LIBDRM_DIR="${WASM_POSIX_DEP_LIBDRM_DIR:-}"
 # The SDK driver and wasm-opt, built for Kandelo: the image runs the build
 # machine's compiler jobs (crates/kandelo-cc) with the build machine's
 # Binaryen release.
@@ -34,10 +35,12 @@ if [ "$RESOLVER_BUILD" -eq 0 ]; then
     (cd "$REPO_ROOT" && cargo run -q -p xtask --target "$HOST_TARGET" -- build-deps resolve "$1" --arch wasm32)
   }
   [ -n "$LIBCXX_DIR" ] || LIBCXX_DIR="$(resolve_dep libcxx)"
+  [ -n "$LIBDRM_DIR" ] || LIBDRM_DIR="$(resolve_dep libdrm)"
   [ -n "$KANDELO_CC_DIR" ] || KANDELO_CC_DIR="$(resolve_dep kandelo-cc)"
   [ -n "$BINARYEN_DIR" ] || BINARYEN_DIR="$(resolve_dep binaryen)"
 fi
 [[ -f "$LIBCXX_DIR/lib/libc++.a" ]] || { echo "ERROR: libcxx dependency missing" >&2; exit 1; }
+[[ -n "$LIBDRM_DIR" && -f "$LIBDRM_DIR/lib/libdrm.a" ]] || { echo "ERROR: libdrm dependency missing" >&2; exit 1; }
 [[ -f "$KANDELO_CC_DIR/kandelo-cc.wasm" ]] || { echo "ERROR: kandelo-cc dependency missing" >&2; exit 1; }
 [[ -f "$BINARYEN_DIR/wasm-opt.wasm" ]] || { echo "ERROR: binaryen dependency missing" >&2; exit 1; }
 if [ "$RESOLVER_BUILD" -eq 1 ]; then
@@ -85,7 +88,7 @@ fi
 # libraries into it), which is not an input of this image. The image
 # builder refuses an unstaged sysroot and takes libc++ from the declared
 # libcxx dependency itself.
-bash "$REPO_ROOT/images/vfs/scripts/stage-sdk-sysroot.sh" "$SOURCE_SYSROOT" "$SYSROOT"
+bash "$REPO_ROOT/images/vfs/scripts/stage-sdk-sysroot.sh" "$SOURCE_SYSROOT" "$SYSROOT" "$LIBDRM_DIR"
 export WASM_POSIX_SYSROOT="$SYSROOT"
 export KANDELO_SDK_LIBCXX_DIR="$LIBCXX_DIR"
 export KANDELO_SDK_DRIVER="$KANDELO_CC_DIR/kandelo-cc.wasm"

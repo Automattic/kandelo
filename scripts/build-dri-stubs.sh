@@ -4,7 +4,8 @@ set -euo pipefail
 # Install sysroot/lib/libdrm.a from the libdrm package and compile
 # libc/glue/libgbm_stub.c into sysroot/lib/libgbm.a. Run after
 # scripts/build-musl.sh has populated the sysroot with gbm.h from
-# libc/musl-overlay/include/.
+# libc/musl-overlay/include/. Use --stage SYSROOT LIBDRM_PREFIX to
+# populate a private SDK sysroot from a resolved libdrm package.
 #
 # libdrm is upstream 2.4.134, KMS subset only. The recipe lives at
 # packages/registry/libdrm/; the dep-resolver compiles xf86drm.c /
@@ -18,11 +19,21 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ARCH="wasm32posix"
+STAGED_SYSROOT=""
+LIBDRM_PREFIX=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --arch)
             [ $# -ge 2 ] || { echo "Error: --arch requires a value" >&2; exit 1; }
             ARCH="$2"; shift 2 ;;
+        --stage)
+            [ $# -ge 3 ] && [ -n "$2" ] && [ -n "$3" ] || {
+                echo "Error: --stage requires a private sysroot and a libdrm prefix" >&2
+                exit 1
+            }
+            STAGED_SYSROOT="$2"
+            LIBDRM_PREFIX="$3"
+            shift 3 ;;
         *) echo "Unknown argument: $1" >&2; exit 1 ;;
     esac
 done
@@ -31,6 +42,7 @@ case "$ARCH" in
     wasm64posix) TARGET_ARCH=wasm64; SYSROOT="$REPO_ROOT/sysroot64" ;;
     *) echo "Error: unsupported arch '$ARCH'. Use wasm32posix or wasm64posix." >&2; exit 1 ;;
 esac
+SYSROOT="${STAGED_SYSROOT:-$SYSROOT}"
 GLUE_DIR="$REPO_ROOT/libc/glue"
 
 # shellcheck source=build-step-input-hash.sh
@@ -76,43 +88,47 @@ STAMP="$SYSROOT/.kandelo-dri-stubs.input-hash"
 # Record the digest of the sources these archives are built from, so
 # bootstrap can call this script on every sysroot resync and it costs
 # nothing when the archives already match the tree.
-ABI_VERSION="$(sed -nE 's/^pub const ABI_VERSION: u32 = ([0-9]+);$/\1/p' \
-    "$REPO_ROOT/crates/program-abi/src/lib.rs")"
-if [ -z "$ABI_VERSION" ]; then
-    echo "Error: could not read ABI_VERSION from crates/program-abi/src/lib.rs" >&2
-    exit 1
-fi
-DRI_INPUT_HASH="$(repo_input_hash "$REPO_ROOT" \
-    scripts/build-dri-stubs.sh \
-    scripts/write-graphics-pkgconfig.sh \
-    scripts/build-step-input-hash.sh \
-    "literal:ARCH=$ARCH" \
-    packages/registry/libdrm \
-    libc/glue \
-    libc/musl-overlay/include \
-    "literal:ABI_VERSION=$ABI_VERSION")"
+if [ -z "$STAGED_SYSROOT" ]; then
+    ABI_VERSION="$(sed -nE 's/^pub const ABI_VERSION: u32 = ([0-9]+);$/\1/p' \
+        "$REPO_ROOT/crates/program-abi/src/lib.rs")"
+    if [ -z "$ABI_VERSION" ]; then
+        echo "Error: could not read ABI_VERSION from crates/program-abi/src/lib.rs" >&2
+        exit 1
+    fi
+    DRI_INPUT_HASH="$(repo_input_hash "$REPO_ROOT" \
+        scripts/build-dri-stubs.sh \
+        scripts/write-graphics-pkgconfig.sh \
+        scripts/build-step-input-hash.sh \
+        "literal:ARCH=$ARCH" \
+        packages/registry/libdrm \
+        libc/glue \
+        libc/musl-overlay/include \
+        "literal:ABI_VERSION=$ABI_VERSION")"
 
-if [ "${KANDELO_BOOTSTRAP_FORCE_REBUILD:-0}" != "1" ] &&
-   [ -f "$OUT_DIR/libgbm.a" ] &&
-   [ -d "$SYSROOT/include/drm" ] &&
-   [ -d "$SYSROOT/include/libdrm" ] &&
-   [ -f "$PC_DIR/libdrm.pc" ] &&
-   [ -f "$PC_DIR/gbm.pc" ] &&
-   build_step_is_current "$OUT_DIR/libdrm.a" "$STAMP" "$DRI_INPUT_HASH"; then
-    echo "==> sysroot DRI libraries up to date ($DRI_INPUT_HASH)"
-    exit 0
+    if [ "${KANDELO_BOOTSTRAP_FORCE_REBUILD:-0}" != "1" ] &&
+       [ -f "$OUT_DIR/libgbm.a" ] &&
+       [ -d "$SYSROOT/include/drm" ] &&
+       [ -d "$SYSROOT/include/libdrm" ] &&
+       [ -f "$PC_DIR/libdrm.pc" ] &&
+       [ -f "$PC_DIR/gbm.pc" ] &&
+       build_step_is_current "$OUT_DIR/libdrm.a" "$STAMP" "$DRI_INPUT_HASH"; then
+        echo "==> sysroot DRI libraries up to date ($DRI_INPUT_HASH)"
+        exit 0
+    fi
 fi
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$OUT_DIR" "$PC_DIR"
 
-echo "Resolving libdrm (upstream KMS subset)..."
-HOST_TRIPLE="$(rustc -vV | awk '/^host/ {print $2}')"
-(cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TRIPLE" --quiet -- build-deps resolve libdrm --arch "$TARGET_ARCH" >/dev/null)
-LIBDRM_PREFIX="$(cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TRIPLE" --quiet -- build-deps path libdrm --arch "$TARGET_ARCH")"
+if [ -z "$STAGED_SYSROOT" ]; then
+    echo "Resolving libdrm (upstream KMS subset)..."
+    HOST_TRIPLE="$(rustc -vV | awk '/^host/ {print $2}')"
+    (cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TRIPLE" --quiet -- build-deps resolve libdrm --arch "$TARGET_ARCH" >/dev/null)
+    LIBDRM_PREFIX="$(cd "$REPO_ROOT" && cargo run -p xtask --target "$HOST_TRIPLE" --quiet -- build-deps path libdrm --arch "$TARGET_ARCH")"
+fi
 if [ ! -f "$LIBDRM_PREFIX/lib/libdrm.a" ]; then
-    echo "Error: libdrm resolve succeeded but $LIBDRM_PREFIX/lib/libdrm.a is missing." >&2
+    echo "Error: resolved libdrm archive missing: $LIBDRM_PREFIX/lib/libdrm.a" >&2
     exit 1
 fi
 rm -rf "$OUT_DIR/libdrm.a" "$SYSROOT/include/drm" "$SYSROOT/include/libdrm"
@@ -141,4 +157,6 @@ ls -la "$OUT_DIR/libdrm.a" "$OUT_DIR/libgbm.a"
 
 bash "$REPO_ROOT/scripts/write-graphics-pkgconfig.sh" dri "$PC_DIR"
 
-write_build_stamp "$STAMP" "$DRI_INPUT_HASH"
+if [ -z "$STAGED_SYSROOT" ]; then
+    write_build_stamp "$STAMP" "$DRI_INPUT_HASH"
+fi

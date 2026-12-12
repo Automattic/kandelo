@@ -1098,7 +1098,7 @@ icu_private_sysroot="$(find "$icu_work" -mindepth 1 -maxdepth 1 \
 [ -f "$icu_private_sysroot/include/c++/v1/memory" ] ||
     fail "ICU private sysroot omitted the libcxx headers"
 
-# kandelo-sdk must take its SDK driver and wasm-opt from its declared
+# kandelo-sdk must take its SDK driver, wasm-opt and libdrm from its declared
 # dependencies, leave the shared sysroot alone, and publish only its declared
 # VFS output. A fake VFS-builder boundary makes those inputs observable
 # without building a real VFS.
@@ -1109,13 +1109,15 @@ kandelo_sdk_seed="$kandelo_sdk_fixture/seed"
 kandelo_sdk_work="$kandelo_sdk_fixture/work"
 kandelo_sdk_out="$kandelo_sdk_fixture/out"
 kandelo_sdk_libcxx="$kandelo_sdk_fixture/libcxx"
+kandelo_sdk_libdrm="$kandelo_sdk_fixture/libdrm"
 kandelo_sdk_driver="$kandelo_sdk_fixture/kandelo-cc"
 kandelo_sdk_binaryen="$kandelo_sdk_fixture/binaryen"
 mkdir -p "$kandelo_sdk_recipe_dir" "$kandelo_sdk_repo/scripts" \
     "$kandelo_sdk_repo/sdk" "$kandelo_sdk_repo/libc/glue" \
     "$kandelo_sdk_repo/images/vfs/scripts" \
     "$kandelo_sdk_seed/lib" "$kandelo_sdk_seed/include" "$kandelo_sdk_work" \
-    "$kandelo_sdk_out" "$kandelo_sdk_libcxx/lib" \
+    "$kandelo_sdk_out" "$kandelo_sdk_libcxx/lib" "$kandelo_sdk_libdrm/lib" \
+    "$kandelo_sdk_libdrm/include/drm" \
     "$kandelo_sdk_libcxx/include/c++/v1" "$kandelo_sdk_driver" "$kandelo_sdk_binaryen"
 cp "$REPO_ROOT/packages/registry/kandelo-sdk/build-kandelo-sdk.sh" \
     "$kandelo_sdk_recipe_dir/build-kandelo-sdk.sh"
@@ -1125,6 +1127,21 @@ cp "$REPO_ROOT/scripts/musl-output-state.mjs" \
     "$kandelo_sdk_repo/scripts/musl-output-state.mjs"
 cp "$REPO_ROOT/images/vfs/scripts/stage-sdk-sysroot.sh" \
     "$kandelo_sdk_repo/images/vfs/scripts/stage-sdk-sysroot.sh"
+cat >"$kandelo_sdk_repo/scripts/build-dri-stubs.sh" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$1" = --stage ]
+[ "$3" = "${WASM_POSIX_DEP_LIBDRM_DIR:?}" ]
+case "$2" in
+    "${WASM_POSIX_DEP_WORK_DIR:?}"/.kandelo-kandelo-sdk-sysroot.*) ;;
+    *) exit 1 ;;
+esac
+cp "$3/lib/libdrm.a" "$2/lib/libdrm.a"
+cp -R "$3/include/drm" "$2/include/drm"
+printf 'staged libgbm\n' >"$2/lib/libgbm.a"
+SH
+printf 'resolved libdrm archive\n' >"$kandelo_sdk_libdrm/lib/libdrm.a"
+printf 'resolved DRM header\n' >"$kandelo_sdk_libdrm/include/drm/drm.h"
 cat >"$kandelo_sdk_repo/sdk/activate.sh" <<'SH'
 #!/usr/bin/env bash
 :
@@ -1158,11 +1175,8 @@ SH
 chmod 0755 "$kandelo_sdk_repo/sdk/activate.sh" \
     "$kandelo_sdk_repo/images/vfs/scripts/build-kandelo-sdk-vfs-image.sh" \
     "$kandelo_sdk_repo/scripts/install-local-binary.sh"
-# A complete SDK sysroot (musl receipt, musl libraries, graphics libraries)
-# plus content other tools stage into the shared sysroot, which must not
-# reach the image.
-mkdir -p "$kandelo_sdk_seed/include/bits" "$kandelo_sdk_seed/include/drm" \
-    "$kandelo_sdk_seed/include/libdrm" "$kandelo_sdk_seed/lib/pkgconfig"
+# A core-only sysroot with extra workstation files.
+mkdir -p "$kandelo_sdk_seed/include/bits" "$kandelo_sdk_seed/lib/pkgconfig"
 for kandelo_sdk_file in include/stdio.h include/bits/alltypes.h \
     include/bits/kandelo_thread_syscalls.h lib/libc.a lib/crt1.o lib/crti.o \
     lib/crtn.o lib/libkandelo-ucontext-unsupported.a lib/libkandelo-mprotect.a; do
@@ -1175,9 +1189,7 @@ for kandelo_sdk_file in lib/Scrt1.o lib/rcrt1.o lib/libcrypt.a lib/libdl.a \
     lib/libm.a lib/libpthread.a lib/libresolv.a lib/librt.a lib/libutil.a \
     lib/libxnet.a lib/__main_void.o lib/__main_void_adapter.o \
     lib/sigsetjmp_helpers.o lib/wasm_setjmp_rt.o lib/libEGL.a \
-    lib/libGLESv2.a lib/libdrm.a lib/libgbm.a lib/pkgconfig/egl.pc \
-    lib/pkgconfig/gbm.pc lib/pkgconfig/glesv2.pc lib/pkgconfig/libdrm.pc \
-    include/drm/drm.h include/libdrm/xf86drm.h; do
+    lib/libGLESv2.a lib/pkgconfig/egl.pc lib/pkgconfig/glesv2.pc; do
     printf 'sdk %s\n' "$kandelo_sdk_file" >"$kandelo_sdk_seed/$kandelo_sdk_file"
 done
 printf 'fixture library\n' >"$kandelo_sdk_seed/lib/libgtk-3.a"
@@ -1196,6 +1208,7 @@ env \
     WASM_POSIX_DEP_WORK_DIR="$kandelo_sdk_work" \
     WASM_POSIX_DEP_OUT_DIR="$kandelo_sdk_out" \
     WASM_POSIX_DEP_LIBCXX_DIR="$kandelo_sdk_libcxx" \
+    WASM_POSIX_DEP_LIBDRM_DIR="$kandelo_sdk_libdrm" \
     WASM_POSIX_DEP_KANDELO_CC_DIR="$kandelo_sdk_driver" \
     WASM_POSIX_DEP_BINARYEN_DIR="$kandelo_sdk_binaryen" \
     WASM_POSIX_SYSROOT="$kandelo_sdk_seed" \
@@ -1222,6 +1235,8 @@ kandelo_sdk_private_sysroot="$(find "$kandelo_sdk_work" -mindepth 1 -maxdepth 1 
     [ -f "$kandelo_sdk_private_sysroot/lib/libgbm.a" ] &&
     [ -f "$kandelo_sdk_private_sysroot/include/drm/drm.h" ] ||
     fail "kandelo-sdk private sysroot omitted declared SDK sysroot content"
+cmp -s "$kandelo_sdk_private_sysroot/lib/libdrm.a" "$kandelo_sdk_libdrm/lib/libdrm.a" ||
+    fail "kandelo-sdk did not stage the resolved libdrm archive"
 [ ! -e "$kandelo_sdk_private_sysroot/lib/libgtk-3.a" ] &&
     [ ! -e "$kandelo_sdk_private_sysroot/include/gtk-3.0" ] &&
     [ ! -e "$kandelo_sdk_private_sysroot/.kandelo-musl.input-hash" ] &&
@@ -1251,6 +1266,7 @@ kandelo_sdk_rejects() {
         WASM_POSIX_DEP_OUT_DIR="$out" \
         WASM_POSIX_DEP_SOURCE_DIR="$source" \
         WASM_POSIX_DEP_LIBCXX_DIR="$kandelo_sdk_libcxx" \
+        WASM_POSIX_DEP_LIBDRM_DIR="$kandelo_sdk_libdrm" \
         WASM_POSIX_DEP_KANDELO_CC_DIR="$kandelo_sdk_driver" \
         WASM_POSIX_DEP_BINARYEN_DIR="$kandelo_sdk_binaryen" \
         WASM_POSIX_SYSROOT="$sysroot" \
