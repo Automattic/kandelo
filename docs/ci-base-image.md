@@ -82,6 +82,11 @@ are under `/__w`, `/tmp` and `/usr/local`, where Homebrew builds and
 installs. Elsewhere, such as in `/home/maker`, they run in the guest,
 which is much slower. The daemon's log records each decision.
 
+Each guest process and thread runs in its own Node Worker, so a script
+that starts thousands of programs starts thousands of Workers. The daemon
+has V8 compile the host's JavaScript eagerly (`--no-lazy`), so a spare
+Worker compiles it while it waits instead of after it is given a process.
+
 ## Use it in a Dockerfile
 
 A Dockerfile `FROM` this image, such as `kandelo-dev/brew`'s, works under
