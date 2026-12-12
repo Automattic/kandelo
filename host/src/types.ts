@@ -37,6 +37,14 @@ export interface KernelConfig {
    * host has no way to. See `crates/runtime-core/src/image_build_determinism.rs`.
    */
   imageBuildDeterminism?: ImageBuildDeterminism;
+  /**
+   * Processors the machine reports to its programs through `sysconf` and
+   * `sched_getaffinity`, so `nproc` and `make -j$(nproc)` see them: the
+   * processors the host can run guest workers on. The kernel clamps it to
+   * 1..32. Absent, or with a kernel that predates `kernel_set_cpu_count`,
+   * the machine has one processor.
+   */
+  cpuCount?: number;
 }
 
 /** See {@link KernelConfig.imageBuildDeterminism}. */
