@@ -176,6 +176,39 @@ describe("preparePhpTestFixtures", () => {
     }
   });
 
+  it("installs loopback cURL and OpenSSL fixtures only over their matching remote cases", () => {
+    const root = mkdtempSync(join(tmpdir(), "kandelo-php-fixtures-openssl-test-"));
+    try {
+      const sourceRoot = join(root, "source");
+      const fixtureRoot = join(root, "fixtures");
+      const cases = [
+        ["openssl", "bug65538_002.phpt", "'cafile' => 'http://www.nginx.org'", "reject a loopback HTTP CA"],
+        ["openssl", "bug79589.phpt", "'https://chromedriver.storage.googleapis.com/LATEST_RELEASE'", "read to loopback transport EOF"],
+        ["curl", "bug78775.phpt", "'https://self-signed.badssl.com/'", "reject a loopback certificate and reuse a separate TLS stream"],
+      ];
+      for (const [extension, name, original, replacement] of cases) {
+        const upstream = join(sourceRoot, "ext", extension, "tests");
+        const local = join(fixtureRoot, extension);
+        mkdirSync(upstream, { recursive: true });
+        mkdirSync(local, { recursive: true });
+        writeFileSync(join(local, name), replacement);
+        writeFileSync(join(upstream, name), "a future upstream fixture");
+
+        preparePhpTestFixtures(sourceRoot, fixtureRoot);
+        expect(readFileSync(join(upstream, name), "utf8")).toBe("a future upstream fixture");
+
+        writeFileSync(join(upstream, name), original);
+        preparePhpTestFixtures(sourceRoot, fixtureRoot);
+        expect(readFileSync(join(upstream, name), "utf8")).toBe(replacement);
+
+        preparePhpTestFixtures(sourceRoot, fixtureRoot);
+        expect(readFileSync(join(upstream, name), "utf8")).toBe(replacement);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("uses available CPUs for affinity fixtures without changing their assertions", () => {
     const root = mkdtempSync(join(tmpdir(), "kandelo-php-fixtures-affinity-test-"));
     try {
