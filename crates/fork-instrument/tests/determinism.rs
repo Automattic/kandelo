@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use sha2::{Digest, Sha256};
 use wasmparser::Validator;
 
 struct TestDir(PathBuf);
@@ -85,4 +86,46 @@ fn cli_output_is_byte_reproducible_across_processes() {
             expected = Some(bytes);
         }
     }
+}
+
+#[test]
+fn mutable_table_baseline_ignores_discarded_debug_metadata() {
+    use fork_instrument::{Options, instrument};
+    use wasm_encoder::{CustomSection, Module};
+
+    let wasm = wat::parse_str(
+        r#"(module
+          (import "kernel" "kernel_fork" (func $fork (result i32)))
+          (memory 1)
+          (table $table 4 funcref)
+          (func (export "_start") (result i32)
+            i32.const 0
+            ref.null func
+            i32.const 4
+            table.fill $table
+            call $fork))"#,
+    )
+    .expect("compile a mutable fork table");
+
+    let instrument_with_debug = |debug: &[u8]| {
+        let mut debug_module = Module::new();
+        debug_module.section(&CustomSection {
+            name: ".debug_str".into(),
+            data: debug.into(),
+        });
+        let mut input = wasm.clone();
+        input.extend_from_slice(&debug_module.finish()[8..]);
+        instrument(&input, &Options::default()).expect("instrument mutable table fixture")
+    };
+
+    let first = instrument_with_debug(b"/worktree-a/fixture.c\0");
+    let second = instrument_with_debug(b"/different-worktree/fixture.c\0");
+    assert_eq!(
+        Sha256::digest(&first),
+        Sha256::digest(&second),
+        "discarded debug paths must not affect the fork table baseline"
+    );
+    Validator::new()
+        .validate_all(&first)
+        .expect("validate mutable table fixture");
 }
