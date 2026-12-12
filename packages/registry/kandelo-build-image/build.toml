@@ -14,6 +14,9 @@ inputs = [
   "packages/registry/kandelo-build-image/build-kandelo-build-image.sh",
   "host/src/vfs/image-helpers.ts",
   "host/src/vfs/vfs-image-filesystem.ts",
+  "host/src/binary-resolver.ts",
+  "host/src/native-artifact-identity.ts",
+  "host/src/vfs/vfs-asset-group-reference.ts",
   "host/src/constants.ts",
   # The canonical rootfs builder, run here in eager mode: the same inputs
   # packages/registry/rootfs/build.toml declares.

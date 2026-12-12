@@ -158,7 +158,9 @@ browser loads through virtual modules, and every lazy body each active
 product's published image references must be a regular file of the
 declared size in `local-binaries/source-only-v1`. Either failure ends the
 run, naming the path and what needs it. Narrower selections and custom
-output roots skip both checks.
+output roots skip both checks. Vite and browser conformance preflight resolve
+the wasm32 rootfs through the package resolver. Without a configured
+SourceOnly projection, older checkout rootfs paths are a fallback.
 
 The default output ends with a concise node, cache, build, and product
 summary. Pass `--json` to print the canonical machine-readable result instead:

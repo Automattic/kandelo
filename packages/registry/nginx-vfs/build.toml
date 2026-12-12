@@ -17,6 +17,8 @@ inputs = [
   "images/vfs/scripts/filesystem-layout.ts",
   "images/vfs/lib/kandelo-image-fs.ts",
   "images/vfs/lib/positioned-image-targets.ts",
+  "host/src/binary-resolver.ts",
+  "host/src/native-artifact-identity.ts",
   "host/src/constants.ts",
   "host/src/generated/abi.ts",
   "host/src/vfs",
