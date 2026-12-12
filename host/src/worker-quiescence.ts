@@ -104,6 +104,27 @@ export function createWorkerQuiescence(): WorkerQuiescence {
   };
 }
 
+/**
+ * A fence that settles when either of two fences does.
+ *
+ * Exec needs proof that each thread of the old image has left the guest. A
+ * thread that exec stops posts exec_retired; a thread that exited by itself
+ * just before the exec committed posted thread_exit instead and never takes
+ * exec's path. Either proof, followed by memory_quiescent, retires it.
+ */
+export function eitherWorkerQuiescence(
+  first: WorkerQuiescence,
+  second: WorkerQuiescence,
+): WorkerQuiescence {
+  const either = createWorkerQuiescence();
+  if (first.settled || second.settled) {
+    either.settle();
+  } else {
+    void Promise.race([first.promise, second.promise]).then(() => either.settle());
+  }
+  return either;
+}
+
 export async function waitForWorkerQuiescence(
   quiescence: WorkerQuiescence,
   timeoutMs: number,
@@ -178,6 +199,12 @@ export interface ProcessWorkerRetirement {
   readonly worker: WorkerHandle;
   readonly workerQuiescence: WorkerQuiescence;
   readonly execRetirement: WorkerQuiescence;
+  /**
+   * A thread Worker's own exit. A thread that exited just before an exec
+   * committed never takes exec's path, so it never posts exec_retired;
+   * its thread_exit proves the same thing.
+   */
+  readonly threadExit?: WorkerQuiescence;
   workerAbsence?: WorkerAbsence;
 }
 
@@ -210,9 +237,13 @@ export async function waitForProcessWorkerRetirement(
   // A throwing factory never attached the fence listeners. Go straight to
   // forced retirement, which cannot authorize reuse of the backing.
   if (DeferredWorkerHandle.factoryThrew(generation.worker)) return false;
-  return requireExecRetirement
-    ? waitForExecRetirement(generation.execRetirement, generation.workerQuiescence, timeoutMs)
-    : waitForWorkerQuiescence(generation.workerQuiescence, timeoutMs);
+  if (!requireExecRetirement) {
+    return waitForWorkerQuiescence(generation.workerQuiescence, timeoutMs);
+  }
+  const retired = generation.threadExit === undefined
+    ? generation.execRetirement
+    : eitherWorkerQuiescence(generation.execRetirement, generation.threadExit);
+  return waitForExecRetirement(retired, generation.workerQuiescence, timeoutMs);
 }
 
 /** The clone owner must observe initialization before returning success.

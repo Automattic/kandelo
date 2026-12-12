@@ -11,6 +11,7 @@ import {
   prepareProcessWorkerAbsence,
   processWorkerRetirementProven,
   createThreadWorkerReadiness,
+  eitherWorkerQuiescence,
   retireWorkerBatch,
   runWithProcessWorkerQuiescence,
   waitForExecRetirement,
@@ -147,6 +148,44 @@ describe("exact process Worker quiescence fences", () => {
     );
     quiescence.settle();
     await expect(complete).resolves.toBe(true);
+  });
+
+  it("accepts a thread's own exit in place of exec retirement", async () => {
+    vi.useFakeTimers();
+    const generation = {
+      worker: new DeferredWorkerHandle(() => { throw new Error("not started"); }),
+      workerQuiescence: createWorkerQuiescence(),
+      execRetirement: createWorkerQuiescence(),
+      threadExit: createWorkerQuiescence(),
+    };
+    const waiting = waitForProcessWorkerRetirement(generation, 5_000, true);
+    generation.threadExit.settle();
+    generation.workerQuiescence.settle();
+
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(waiting).resolves.toBe(true);
+    expect(generation.execRetirement.settled).toBe(false);
+  });
+
+  it("still waits for exec retirement from a Worker that has no thread exit", async () => {
+    vi.useFakeTimers();
+    const generation = {
+      worker: new DeferredWorkerHandle(() => { throw new Error("not started"); }),
+      workerQuiescence: createWorkerQuiescence(),
+      execRetirement: createWorkerQuiescence(),
+    };
+    const waiting = waitForProcessWorkerRetirement(generation, 5_000, true);
+    generation.workerQuiescence.settle();
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(waiting).resolves.toBe(false);
+  });
+
+  it("settles an either fence at once when one side already has", () => {
+    const settled = createWorkerQuiescence();
+    settled.settle();
+    expect(eitherWorkerQuiescence(createWorkerQuiescence(), settled).settled).toBe(true);
+    expect(eitherWorkerQuiescence(createWorkerQuiescence(), createWorkerQuiescence()).settled).toBe(false);
   });
 });
 
