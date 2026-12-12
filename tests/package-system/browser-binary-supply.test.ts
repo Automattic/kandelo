@@ -1,5 +1,8 @@
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { normalizeImageOwnedLazyReference } from "../../host/src/vfs/vfs-asset-group-reference";
+import { packageOutputOwners } from "../../scripts/browser-binary-package-roots.mjs";
 import {
   browserImportDemands,
   classifyUnsupplied,
@@ -14,6 +17,7 @@ import {
   virtualModuleDemands,
 } from "../../scripts/check-browser-binary-supply";
 import { readLocalSupportedSet } from "../../scripts/local-supported-set.mjs";
+import { parseManifest } from "../../tools/mkrootfs/src/manifest";
 
 const repoRoot = resolve(import.meta.dirname, "../..");
 
@@ -28,6 +32,23 @@ const repoRoot = resolve(import.meta.dirname, "../..");
 describe("browser binary supply", () => {
   it("every browser import is produced by a supported package", () => {
     expect(unsuppliedBinaryDemands(repoRoot)).toEqual([]);
+  });
+
+  it("resolves the shell's package-backed lazy executables to their published paths", () => {
+    const file = resolve(repoRoot, "images/vfs/manifests/shell/shell.kandelo-manifest");
+    const owners = packageOutputOwners(repoRoot);
+    const problems: string[] = [];
+    for (const entry of parseManifest(readFileSync(file, "utf8"), file)) {
+      if (entry.kind !== "node" || !entry.package ||
+          !entry.lazyUrl?.startsWith("kandelo-lazy:programs/") || !entry.lazyUrl.endsWith(".wasm")) {
+        continue;
+      }
+      const path = normalizeImageOwnedLazyReference(entry.lazyUrl).slice("assets/".length);
+      if (owners.get(path)?.packageName !== entry.package) {
+        problems.push(`${entry.path} expects ${entry.package} to publish ${path}`);
+      }
+    }
+    expect(problems).toEqual([]);
   });
 
   it("collects the browser app's required imports, not local fixtures", () => {
