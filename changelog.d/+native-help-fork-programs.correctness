@@ -1,0 +1,1 @@
+**Generate manual pages for programs that fork.** The native runner that docs packages use to capture a program's `--help` now runs programs built with fork support, such as toybox's `setsid` and `watch`, which used to exit before printing anything. It also no longer stops a program whose system call waits longer than a tenth of a second.
