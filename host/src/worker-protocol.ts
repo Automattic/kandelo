@@ -1,5 +1,6 @@
 import type { ProcessMetadataEntry } from "./process-metadata-entry";
 import type { StatLeaseBinding } from "./stat-lease";
+import type { RealtimeClockBinding } from "./vfs/time";
 import type { MemoryGroupTaskReceipt } from "./memory-group-protocol";
 import type { ThreadTlsAllocation } from "./thread-allocator";
 import type { WasmIndirectCallTrap } from "./trap-signals";
@@ -41,6 +42,7 @@ export type HostToWorkerMessage =
 export interface CentralizedWorkerInitMessage {
   statLeaseBinding?: StatLeaseBinding;
   type: "centralized_init";
+  realtimeClock?: RealtimeClockBinding;
   pid: number;
   /** Per-image startup arbitration for ordinary exec replacements. */
   startupPermit?: Int32Array;
@@ -144,6 +146,7 @@ export interface CentralizedWorkerInitMessage {
  */
 export interface CentralizedThreadInitMessage {
   type: "centralized_thread_init";
+  realtimeClock?: RealtimeClockBinding;
   pid: number;
   tid: number;
   /** Per-thread startup arbitration when its process exits during loading. */

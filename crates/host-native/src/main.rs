@@ -824,7 +824,17 @@ fn run_guest(
     // (libc/glue/channel_syscall.c). Undefined, it trapped any syscall that
     // waited 100 ms, which a loaded build machine reaches.
     linker.func_wrap("kernel", "kernel_heap_safepoint", || -> i64 { -1 })?;
-    use wasm_posix_shared::program_extensions::stat_cache_v1;
+    use wasm_posix_shared::program_extensions::{clock_v1, stat_cache_v1};
+    linker.func_wrap(
+        clock_v1::MODULE,
+        clock_v1::IMPORT,
+        |_output: i32, _clock_id: i32, flags: i32| -> i32 {
+            if flags != 0 {
+                return -(Errno::EINVAL as i32);
+            }
+            -(Errno::ENOSYS as i32)
+        },
+    )?;
     linker.func_wrap(
         stat_cache_v1::MODULE,
         stat_cache_v1::IMPORT,

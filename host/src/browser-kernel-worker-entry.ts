@@ -1718,6 +1718,7 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
       createdForkHostImports = forkHostImports;
       const initData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
+        realtimeClock: kernelWorker.getWorkerRealtimeClock(),
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, memory, ptrWidth, programModule),
         pid,
         programBytes,
@@ -2247,6 +2248,7 @@ async function handleVfork(
     childForkHostImports = forkHostImports;
     const childInitData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
+      realtimeClock: kernelWorker.getWorkerRealtimeClock(),
       pid: childPid,
       programBytes: parentInfo.programBytes,
       programTemplateId: kernelWorker.wasmModules.programTemplateId(parentInfo.programBytes),
@@ -2649,6 +2651,7 @@ async function handleOrdinaryFork(
     childForkHostImports = forkHostImports;
     const childInitData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
+      realtimeClock: kernelWorker.getWorkerRealtimeClock(),
       pid: childPid,
       programBytes: parentInfo.programBytes,
       programTemplateId: kernelWorker.wasmModules.programTemplateId(parentInfo.programBytes),
@@ -3067,6 +3070,7 @@ async function handleExec(
       const startupPermit = createProcessWorkerStartupPermit();
       const execInitData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
+        realtimeClock: kernelWorker.getWorkerRealtimeClock(),
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, newMemory, ptrWidth, programModule),
         pid,
         startupPermit,
@@ -3432,6 +3436,7 @@ async function handlePosixSpawn(
     forkHostImports = processForkHostImports;
     const initData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
+      realtimeClock: kernelWorker.getWorkerRealtimeClock(),
       pid: childPid,
       programBytes,
       programTemplateId: kernelWorker.wasmModules.programTemplateId(programBytes),
@@ -3652,6 +3657,7 @@ async function handleClone(
   const startupPermit = createProcessWorkerStartupPermit();
   const threadInitData: CentralizedThreadInitMessage = {
     type: "centralized_thread_init",
+    realtimeClock: kernelWorker.getWorkerRealtimeClock(),
     pid,
     tid,
     startupPermit,
