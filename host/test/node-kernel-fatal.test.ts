@@ -83,19 +83,32 @@ import { NodeKernelHost } from "../src/node-kernel-host";
 
 type MockNodeWorker = InstanceType<typeof workerMock.MockNodeWorker>;
 
+async function startingHost(host: NodeKernelHost): Promise<{
+  worker: MockNodeWorker;
+  init: Promise<void>;
+}> {
+  const init = host.init(new ArrayBuffer(8));
+  const worker = await Promise.race([
+    vi.waitFor(() => {
+      const worker = workerMock.MockNodeWorker.instances.at(-1);
+      if (!worker?.lastMessage("init")) throw new Error("Kernel worker has not received init");
+      return worker;
+    }),
+    init.then(() => { throw new Error("Kernel worker initialized before sending ready"); }),
+  ]);
+  return { worker, init };
+}
+
 async function initializedHost(
   options?: ConstructorParameters<typeof NodeKernelHost>[0],
 ): Promise<{ host: NodeKernelHost; worker: MockNodeWorker }> {
   const host = new NodeKernelHost(options);
-  const initPromise = host.init(new ArrayBuffer(8));
-  const worker = workerMock.MockNodeWorker.instances.at(-1);
-  expect(worker).toBeDefined();
-  expect(worker!.lastMessage("init")).toBeDefined();
-  worker!.emit("message", {
+  const { worker, init } = await startingHost(host);
+  worker.emit("message", {
     type: "ready",
   } satisfies KernelToMainMessage);
-  await initPromise;
-  return { host, worker: worker! };
+  await init;
+  return { host, worker };
 }
 
 async function runningProcess(
@@ -121,10 +134,9 @@ describe("NodeKernelHost fatal worker lifecycle", () => {
 
   it("preserves a typed kernel fatal that arrives before ready", async () => {
     const host = new NodeKernelHost();
-    const initPromise = host.init(new ArrayBuffer(8));
-    const worker = workerMock.MockNodeWorker.instances.at(-1)!;
+    const { worker, init } = await startingHost(host);
     const fatalMessage = "transfer reservation trapped during initialization";
-    const rejected = expect(initPromise).rejects.toThrow(
+    const rejected = expect(init).rejects.toThrow(
       `Kernel worker failed: ${fatalMessage}`,
     );
 
