@@ -80,6 +80,10 @@ name = "web-stack-vfs"
 class = "browser-product"
 
 [[packages]]
+name = "which"
+class = "user-software"
+
+[[packages]]
 name = "wordpress-family-vfs"
 class = "browser-product"
 
