@@ -81,103 +81,69 @@ coverage.
 
 ## Daily validation and promotion
 
-The following is the required design for the replacement CI, not a claim
-that automation is already running:
+Daily develop validation runs from the workflow definition on `main` at
+07:17 UTC or by manual dispatch on `main`. It captures both branch SHAs
+in one fetch, skips a candidate that main already contains, and rejects
+divergent branches. The build checks out the exact captured develop commit.
 
-1. A daily workflow on the default branch captures the exact `develop` SHA
-   and current `main` SHA. If there are no commits on `develop` absent from
-   `main`, finish without a build or promotion. Require `main` to be an
-   ancestor of the candidate; divergence needs explicit reconciliation.
-2. Build and run the full daily test inventory against that fixed candidate,
-   using the pinned development shell and artifacts built from its sources.
-   Do not narrow the inventory with PR path filters. Cover Rust, Node.js,
-   browsers, ABI, the Rust-first host boundary check against the captured
-   `main` SHA, package tooling and the
-   libc/POSIX/Sortix conformance suites;
-   retain suite counts, expected failures, skips and logs. The CI review must
-   explicitly account for additional acceptance and service-contract checks.
-3. Promote only after every required check succeeds. Failed, skipped,
-   cancelled, missing, or incomplete required jobs block promotion. Known
-   expected failures retain their explicit suite accounting.
-4. Advance `main` to the tested commit while preserving its ancestry (a
-   fast-forward, not a squash or rebase). Recheck that `main` has not changed
-   since capture. A stale or divergent base blocks promotion. Never force
-   overwrite branch history. New commits on `develop` remain for a later
-   daily run; they cannot inherit an earlier commit's passing result.
-5. Record the tested SHA and workflow run with the promotion. Publish or
-   deploy stable artifacts only from that promoted commit. Validation must
-   not mutate the canonical release while it is still testing a candidate.
+The candidate runs the declared dev-shell build of all supported packages
+and the standard Rust, xtask, host Vitest, ABI, Node and browser conformance,
+browser smoke and slow, browser memory, runtime workaround, SDK, docs and
+service contract checks. The release bundles the normal production browser
+build and its VFS assets after the shell lazy-data check against those bytes.
+The separate clean Rust compiler and double-build determinism workflows
+are outside this daily inventory. The run retains the suite results and
+logs, and a successful run uploads the bundle, checksums and build metadata.
 
-Serialize promotion runs. A manual retry must use the same full gate and
-cannot bypass failures. Retain `develop` after promotion, and do not squash
-its history into `main`: the next run must be able to distinguish already
-promoted commits from new work. When a daily run fails, leave `main` in place
-and continue integrating fixes into `develop`.
+Publishing and promotion are opt-in. With the repository variable
+`KANDELO_DAILY_PROMOTE=true`, scheduled runs publish and promote after a
+successful validation. Manual runs also require the **promote** input.
+The writer publishes the tested web bundle as an immutable GitHub release,
+then checks the live branch ancestry and fast-forwards main to that commit.
+It takes the GitHub token for release writes and a dedicated repository
+deploy key for branch promotion. The writer does not execute candidate code.
 
-## Manual promotion first
+A failed or incomplete build or test run blocks the writer. If develop
+moves forward during validation, the tested commit is still eligible.
+If main advances along the tested ancestry, the writer can promote using
+the new base. A lease rejects a concurrent update during the push. If main
+diverges, the release remains available as a tested build and main stays
+where it is. Retry the failed job to verify and reuse the same assets.
+Reconcile main into develop and validate a new candidate when needed.
+Release tags include the program ABI, host adapter version, UTC build
+minute, short commit, run ID and run attempt.
 
-Daily validation will be read-only: report the tested develop SHA, captured
-main SHA, required job results and evidence URL. After inspecting that
-report, `brandonpayton` performs the promotion. No App installation, personal
-automation token or deploy key is needed for this phase. The current main
-update restriction gives this account an explicit bypass; daily validation
-is not yet implemented or enabled.
-
-After every required daily check succeeds, use the following in Bash from
-a Kandelo checkout authenticated as `brandonpayton`. Replace the two SHA
-values with those from the passing report, not today's branch heads:
+Download all release assets to one directory. Verify and unpack the bundle
+with GNU coreutils and tar plus zstd:
 
 ```bash
-set -euo pipefail
-tested_sha='<full-tested-develop-sha>'
-expected_main_sha='<full-main-sha-captured-by-validation>'
-[[ "$tested_sha" =~ ^[0-9a-f]{40}$ ]]
-[[ "$expected_main_sha" =~ ^[0-9a-f]{40}$ ]]
-git fetch origin refs/heads/main:refs/remotes/origin/main \
-  refs/heads/develop:refs/remotes/origin/develop
-test "$(git rev-parse refs/remotes/origin/main)" = "$expected_main_sha"
-git merge-base --is-ancestor "$expected_main_sha" "$tested_sha"
-git merge-base --is-ancestor "$tested_sha" refs/remotes/origin/develop
-git push --force-with-lease="refs/heads/main:$expected_main_sha" \
-  origin "$tested_sha:refs/heads/main"
+sha256sum --check SHA256SUMS
+mkdir kandelo-web
+cat kandelo-web.tar.zst.part-* | tar --zstd -xf - -C kandelo-web
 ```
 
-The ancestry checks require a fast-forward; the explicit lease rejects a
-concurrent main update. Do not remove a failed guard or retry with new SHA
-values without new matching validation. The command checks Git state, not
-test evidence: the operator must verify the complete successful report.
-Record the report URL and promoted SHA in the promotion log or tracking PR.
-A GitHub squash/rebase merge of develop is not equivalent: it changes commit
-identities. Keep the existing deletion/history protections enabled.
+Serve the output at `/` using the hosting contract in
+[Browser support](browser-support.md#directory-scoped-production-hosting).
 
-`brandonpayton` retains an emergency PR-merge bypass. An emergency override
-is separate from a daily-tested promotion; record the reason and skipped
-checks, then reconcile main back into develop before the next daily run.
-If automatic promotion is wanted later, evaluate a repository-scoped write
-deploy key and its ruleset/classic-protection permissions as a separate
-change. No automation credential is created by this policy.
+## Bootstrap and enablement
 
-## Transition order and current limits
-
-1. Ship this policy as a bootstrap PR to `main`, before normal development
-   moves to `develop`. Create `develop` from `main` without rewriting either
-   branch. Keep the default branch named `main`.
-2. Individually disable legacy Actions workflows while repository-wide
-   Actions remain disabled. Review their triggers, tests, permissions,
-   artifact sources and publication side effects before adapting them.
-3. Replace per-PR staging and prepare-merge gates with candidate validation
-   and daily promotion. Configure Dependabot version-update targets and
-   contributor entry points for `develop`.
-4. Validate no-change, failed-test, stale-base and concurrent-update cases;
-   establish runner capacity, required suites and evidence retention before
-   enabling the replacement workflows. Keep legacy workflows disabled when
-   repository-wide Actions are eventually re-enabled.
-
-Repository-wide Actions were disabled when this policy was introduced.
-The legacy YAML is not an implementation of this policy. Until replacement
-CI is validated and enabled, there is no automatic daily promotion and no
-basis to treat a change on `develop` as fully tested. Do not promote an
-untested batch to `main`. Existing branch rules must be reviewed separately;
-the active main update restriction permits only the named human account
-until another promotion identity is deliberately configured. This rule
-restricts writers; it does not verify test evidence or the source branch.
+1. Merge the reviewed workflow into develop. Its own PR runs lint and Git
+   promotion tests when Actions are enabled. Full validation can be run
+   locally on the exact candidate with initialized submodules, using
+   `scripts/dev-shell.sh bash scripts/ci-daily-validation.sh MAIN_SHA CANDIDATE_SHA EVIDENCE_DIR`.
+2. Bootstrap the scheduler on main by manually fast-forwarding the first
+   validated batch. GitHub schedules and the manual dispatch entry point
+   require the workflow file on the default branch. Keep the individually
+   disabled legacy workflows off.
+3. Run validation only on the intended Linux GitHub runner. Set
+   `KANDELO_DAILY_RUNNER` to its runner label if the default hosted runner
+   does not have enough disk, memory or time.
+4. Confirm repository release immutability. Configure the
+   `daily-promotion` environment with deployment branches restricted to
+   main, then add `KANDELO_PROMOTION_DEPLOY_KEY` as an environment secret.
+   Verify the write deploy key can fast-forward main under both the update
+   ruleset and classic branch protection. Preserve the existing human
+   emergency bypass and history protections.
+5. Enable `KANDELO_DAILY_PROMOTE` and exercise one supervised promotion.
+   The human emergency merge remains available as described in the
+   [CI transition review](ci-transition-review.md#main-update-restriction-and-emergency-merges).
