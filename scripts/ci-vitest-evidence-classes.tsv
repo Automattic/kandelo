@@ -788,7 +788,6 @@ tests/package-system/qtdeclarative-package.test.ts	source-only
 tests/package-system/resolve-binary.test.ts	prepared-product
 tests/package-system/rootfs-package-manifest.test.ts	prepared-product
 tests/package-system/rootfs-verified-source-contract.test.ts	prepared-product
-tests/package-system/rust-package-workspace.test.ts	source-only
 tests/package-system/scummvm-play-download.test.ts	source-only
 tests/package-system/sdk-sysroot-content.test.ts	source-only
 tests/package-system/sdl-dsp-packages.test.ts	source-only
