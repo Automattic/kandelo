@@ -5948,7 +5948,8 @@ pub fn sys_write(
                 Ok(n)
             } else {
                 // Kernel pipe
-                const PIPE_BUF: usize = 4096;
+                use crate::pipe::PIPE_BUF;
+
                 let pipe_idx = (-(host_handle + 1)) as usize;
                 {
                     let pipe = unsafe { crate::pipe::global_pipe_table().get_mut(pipe_idx) }
@@ -21560,16 +21561,31 @@ fn prepare_vector_io_request(
     requested: usize,
 ) -> Result<crate::blocked_retry::PendingVectorIo, Errno> {
     let ofd = proc.ofd_table.get(index).ok_or(Errno::EBADF)?;
-    let mut total = requested;
-    if matches!(ofd.file_type, FileType::Regular | FileType::MemFd) {
-        let available = crate::io_buffer::available_payload_bytes();
-        if available != 0 && requested > available {
-            // A regular file accepts one short operation. Leave room for
-            // the backing to stage data while this transfer still owns its
-            // input or output buffer.
-            total = (available / 2).max(1);
+    let total = match ofd.file_type {
+        FileType::Regular | FileType::MemFd => {
+            let available = crate::io_buffer::available_payload_bytes();
+            if available != 0 && requested > available {
+                // Leave room for the backing to stage data during a short transfer.
+                (available / 2).max(1)
+            } else {
+                requested
+            }
         }
-    }
+        FileType::Pipe if ofd.host_handle < 0 => {
+            let pipe_idx = (-(ofd.host_handle + 1)) as usize;
+            let pipe = unsafe { crate::pipe::global_pipe_table().get(pipe_idx) }
+                .ok_or(Errno::EBADF)?;
+            // One operation can move at most one queue's worth of data. For
+            // writes, keep the original PIPE_BUF atomicity classification.
+            let capacity = if kind.is_write() {
+                pipe.capacity().max(crate::pipe::PIPE_BUF + 1)
+            } else {
+                pipe.capacity()
+            };
+            requested.min(capacity)
+        }
+        _ => requested,
+    };
 
     let pid = proc.pid as i32;
     let outgoing = if kind.is_write() {
@@ -41269,6 +41285,53 @@ pub(crate) mod tests {
             assert_eq!(&host.proc_memory[start..start + 5], b"hello");
             assert_eq!(&host.proc_memory[start + 5..start + input.len()], &input[5..]);
             assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
+        }
+    }
+
+    #[test]
+    fn guest_pipe_io_progress_is_bounded_by_the_queue_capacity() {
+        use wasm_posix_shared::Syscall;
+
+        let capacity = crate::pipe::DEFAULT_PIPE_CAPACITY;
+        let requested = 8 * capacity;
+        for vectored in [false, true] {
+            let mut proc = Process::new(81_157);
+            let mut host = MockHostIO::new();
+            let mut locks = AdvisoryLockManager::new();
+            let (reader, writer) = sys_pipe(&mut proc).unwrap();
+            let mut input = vec![b'b'; requested];
+            input[..32].fill(b'a');
+            let start = IOV_BUFFERS_ADDR as usize;
+            host.proc_memory.resize(start + requested, 0);
+            let table = stage_guest_iovecs(
+                &mut host, IOV_TABLE_ADDR, IOV_BUFFERS_ADDR, &[&input[..32], &input[32..]], 4,
+            );
+            // The budget has room for the real queue and its transfer staging,
+            // but admitting the entire caller request would fail.
+            let baseline = crate::io_buffer::IO_MEMORY.usage().0;
+            let _limits = crate::io_buffer::test_budget(baseline + 8 * capacity);
+            let write = if vectored {
+                sys_vector_io(&mut proc, &mut host, &mut locks, 0, Syscall::Writev as u32, writer,
+                    table, 2, 4, VectorIoKind::Write)
+            } else {
+                sys_guest_io(&mut proc, &mut host, &mut locks, 0, Syscall::Write as u32, writer,
+                    IOV_BUFFERS_ADDR, requested as u64, 0)
+            };
+            assert_eq!(write, Ok(GuestIoOutcome::Complete(capacity)));
+
+            host.proc_memory[start..start + requested].fill(0);
+            let read = if vectored {
+                sys_vector_io(&mut proc, &mut host, &mut locks, 0, Syscall::Readv as u32, reader,
+                    table, 2, 4, VectorIoKind::Read)
+            } else {
+                sys_guest_io(&mut proc, &mut host, &mut locks, 0, Syscall::Read as u32, reader,
+                    IOV_BUFFERS_ADDR, requested as u64, 0)
+            };
+            assert_eq!(read, Ok(GuestIoOutcome::Complete(capacity)));
+            assert_eq!(&host.proc_memory[start..start + capacity], &input[..capacity]);
+            assert_eq!(host.proc_memory[start + capacity], 0);
+            sys_close(&mut proc, &mut host, reader).unwrap();
+            sys_close(&mut proc, &mut host, writer).unwrap();
         }
     }
 
