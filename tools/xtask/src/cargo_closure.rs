@@ -123,11 +123,11 @@ fn workspace_graph(repo_root: &Path) -> Result<Arc<WorkspaceGraph>, String> {
             .unwrap_or_default();
         // Dev-dependencies build only the crate's own tests, never the
         // artifact a cache key or freshness stamp describes. Following them
-        // made an edit to a test-only crate (the GPU executor that the GL
-        // driver's tests check against, or the fork instrumenter that the
-        // SDK driver's tests run) re-key every package built with the
-        // crate. A crate listed under both kinds appears once per kind and
-        // stays in the closure through its normal or build entry.
+        // made an edit to a test-only crate (such as the GPU executor
+        // used by the GL driver's tests) re-key every package built with
+        // the crate. A dependency listed under both kinds remains in the
+        // closure through its normal or build entry, including entries
+        // that apply only on some targets.
         let deps = pkg
             .get("dependencies")
             .and_then(|v| v.as_array())
@@ -392,10 +392,9 @@ mod tests {
         assert_eq!(paths, sorted, "must be sorted and deduped");
     }
 
-    /// A crate's tests are not its artifact: the GL driver's tests use the GPU
-    /// executor and the SDK driver's tests use the fork instrumenter, and
-    /// neither is linked into what those crates build. Each closure keeps
-    /// its normal dependencies.
+    /// The GL driver's test-only GPU executor stays out of the closure.
+    /// The SDK driver uses the fork instrumenter both in tests and in the
+    /// guest build, so its closure keeps the target-specific dependency.
     #[test]
     fn closures_follow_normal_dependencies_but_not_dev_dependencies() {
         let repo = crate::repo_root();
@@ -405,7 +404,8 @@ mod tests {
         assert!(!gl.iter().any(|p| p == "crates/gpu-executor"), "{gl:?}");
         let cc = cargo_closure_paths(&repo, "kandelo-cc").expect("kandelo-cc closure");
         assert!(cc.iter().any(|p| p == "crates/stack-check"), "{cc:?}");
-        assert!(!cc.iter().any(|p| p == "crates/fork-instrument"), "{cc:?}");
+        assert!(cc.iter().any(|p| p == "crates/fork-instrument"), "{cc:?}");
+        assert!(cc.iter().any(|p| p == "crates/program-abi"), "{cc:?}");
     }
 
     #[test]
