@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { resolveBinary } from "../../../../host/src/binary-resolver";
+import { resolveRootfsArtifact } from "../../../../host/src/node-kernel-host";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive, writeVfsBinary } from "../../../../host/src/vfs/image-helpers";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
@@ -10,7 +11,7 @@ import { runCentralizedProgram } from "../../../../host/test/centralized-test-he
 async function compile(source: string, update?: string, stdin = false) {
   const image = KandeloImageFs.create();
   image.loadImage(
-    new Uint8Array(readFileSync(resolveBinary("rootfs.kandelo-disk"))),
+    new Uint8Array(readFileSync(resolveRootfsArtifact().selectedPath)),
   );
   // /tmp is a separate per-boot scratch mount; fixture inputs belong on the
   // image's root mount so that normal mount composition does not hide them.
