@@ -78,9 +78,7 @@ bash "$HERE/audit-configure.sh" config "$SRC" "$WASM_POSIX_SYSROOT"
 ffmpeg_normalize_configuration "$SRC/config.h" "$HOME" "$REPO_ROOT" "$WORK_DIR"
 
 echo "==> Building ffmpeg, ffprobe, ffplay"
-# An empty count would make -j unbounded: make starts every job at once
-# and exhausts the build machine's processes when getconf is not on PATH.
-make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null || echo 4)" ffmpeg ffprobe ffplay
+make -j"${WASM_POSIX_BUILD_JOBS:-8}" ffmpeg ffprobe ffplay
 
 OUT_STAGE="$WORK_DIR/ffmpeg-dist"
 rm -rf "$OUT_STAGE"; mkdir -p "$OUT_STAGE"
