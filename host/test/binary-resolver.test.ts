@@ -3147,6 +3147,12 @@ guest_path = '/usr/share/runtime.dat'
     cleanupDirs.add(sourceCache);
 
     const actualRepo = findRepoRoot();
+    const requiredArtifactManifest =
+      "scripts/ci-test-workspace-required-artifacts.txt";
+    const requiredArtifacts = readFileSync(
+      join(actualRepo, requiredArtifactManifest),
+      "utf8",
+    ).trimEnd().split(/\r?\n/);
     const memory64FixtureManifest =
       "scripts/browser-memory64-example-fixtures.txt";
     const memory64FixtureReader =
@@ -3179,6 +3185,7 @@ guest_path = '/usr/share/runtime.dat'
     );
     chmodSync(portableStager, 0o755);
     for (const contractFile of [
+      requiredArtifactManifest,
       memory64FixtureManifest,
       memory64FixtureReader,
     ]) {
@@ -3238,24 +3245,9 @@ exit 2
     );
     chmodSync(xtask, 0o755);
 
-    for (const relPath of [
-      "local-binaries/test-fixtures/wasm32/kms-cursor.wasm",
-      "local-binaries/test-fixtures/wasm32/host-tcp-service-client.wasm",
-      "local-binaries/test-fixtures/wasm32/fork-memory-clone.wasm",
-      "host/wasm/rootfs.kandelo-disk",
-      "examples/gencat.wasm",
-      "examples/pthread_channel_reuse_test.wasm",
-      "examples/wait_lifecycle_test.wasm",
-      "examples/orphan_reparent_test.wasm",
-      ...memory64ExampleOutputs,
-      "benchmarks/wasm/pipe-throughput.wasm",
-      "benchmarks/wasm/file-throughput.wasm",
-      "benchmarks/wasm/syscall-latency.wasm",
-      "benchmarks/wasm/fork-bench.wasm",
-      "benchmarks/wasm/clone-bench.wasm",
-      "benchmarks/wasm/spawn-bench.wasm",
-      "benchmarks/wasm/hello.wasm",
-    ]) {
+    const kernelMirror = "local-binaries/kernel.wasm";
+    for (const relPath of [...requiredArtifacts, ...memory64ExampleOutputs]) {
+      if (relPath === kernelMirror) continue;
       const path = join(sourceRepo, relPath);
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, relPath);
@@ -3284,7 +3276,7 @@ exit 2
     );
     symlinkSync(
       kernelTarget,
-      join(sourceRepo, "local-binaries", "kernel.wasm"),
+      join(sourceRepo, kernelMirror),
     );
 
     const fixture = createMultiOutputFixture();
