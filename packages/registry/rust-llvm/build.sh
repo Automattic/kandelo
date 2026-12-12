@@ -59,11 +59,9 @@ if not libs:
 Path(sys.argv[2]).write_text('create ' + sys.argv[3] + '\n' + ''.join('addlib ' + str(p) + '\n' for p in libs) + 'save\nend\n')
 PY
 llvm-ar -M < "$work/merge.mri"
-cp -R "$src/llvm/include/llvm" "$src/llvm/include/llvm-c" "$out/include/"
-cp -R "$work/wasm32/include/llvm"/. "$out/include/llvm/"
-if [ -d "$work/wasm32/include/llvm-c" ]; then
-  cp -R "$work/wasm32/include/llvm-c"/. "$out/include/llvm-c/"
-fi
+# Install the compiler's source and generated headers without CMake's build
+# scripts or TableGen dependency files, which contain the staging path.
+cmake --install "$work/wasm32" --prefix "$out" --component llvm-headers
 python3 - "$work/native/bin/llvm-config" "$out/share/kandelo/llvm-config.json" <<'PY'
 import json, subprocess, sys
 # Only portable configuration facts enter the artifact, never host paths,
