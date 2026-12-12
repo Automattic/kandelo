@@ -821,49 +821,73 @@ static int expect_nonunix_rights_rejected(int family, int type)
 	return 0;
 }
 
+static int test_unix_socket_descriptor_transfer(void)
+{
+	static const char *const test = "Unix socket SCM_RIGHTS";
+	const int types[] = { SOCK_STREAM, SOCK_DGRAM };
+	int carrier[2] = { -1, -1 };
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, carrier) < 0)
+		return fail(test, "carrier socketpair");
+
+	for (size_t i = 0; i < ARRAY_LENGTH(types); ++i) {
+		int data[2] = { -1, -1 };
+		if (socketpair(AF_UNIX, types[i] | SOCK_NONBLOCK, 0, data) < 0)
+			return fail(test, "transferred socketpair");
+		if (send_rights(carrier[0], "S", 1, &data[0], 1) != 1 ||
+		    close(data[0]) < 0 || send(data[1], "R", 1, 0) != 1)
+			return fail(test, "queue socket and send to its peer after close");
+
+		struct received_message received;
+		char byte = 0;
+		if (receive_message(carrier[1], &byte, 1, 1, 0, &received) < 0 ||
+		    received.length != 1 || byte != 'S' || received.fd_count != 1)
+			return fail(test, "receive live socket");
+		int transferred = received.fds[0];
+		int flags = fcntl(transferred, F_GETFL);
+		if (flags < 0 || !(flags & O_NONBLOCK) ||
+		    recv(transferred, &byte, 1, 0) != 1 || byte != 'R' ||
+		    send(transferred, "T", 1, 0) != 1 ||
+		    recv(data[1], &byte, 1, 0) != 1 || byte != 'T')
+			return fail(test, "preserve the socket endpoint and its status flags");
+
+		if (close(transferred) < 0 || close(data[1]) < 0)
+			return fail(test, "retire transferred socketpair");
+	}
+
+	if (close_pair(carrier) < 0)
+		return fail(test, "close carrier");
+	puts("SCM_RIGHTS_UNIX_SOCKET_TRANSFER_PASS");
+	return 0;
+}
+
 static int test_unrepresentable_descriptor_rejection(void)
 {
 	static const char *const test = "unrepresentable SCM_RIGHTS descriptor";
 	int carrier[2] = { -1, -1 };
-	int invalid[4] = { -1, -1, -1, -1 };
 	int data_pipe[2] = { -1, -1 };
-	if (socketpair(AF_UNIX, SOCK_STREAM, 0, carrier) < 0)
-		return fail(test, "carrier socketpair");
-	/*
-	 * The carrier peer is itself a connected AF_UNIX stream descriptor.
-	 * Include unbound datagram and non-Unix sockets too: transferability is
-	 * rejected for every socket family, type, and state, not a narrow cycle.
-	 */
-	invalid[0] = carrier[1];
-	invalid[1] = socket(AF_UNIX, SOCK_DGRAM, 0);
-	invalid[2] = socket(AF_INET, SOCK_DGRAM, 0);
-	invalid[3] = socket(AF_INET6, SOCK_STREAM, 0);
-	if (invalid[1] < 0 || invalid[2] < 0 || invalid[3] < 0)
-		return fail(test, "invalid descriptor setup");
+	if (socketpair(AF_UNIX, SOCK_STREAM, 0, carrier) < 0 || pipe(data_pipe) < 0)
+		return fail(test, "carrier and pipe setup");
+	int invalid[] = { socket(AF_INET, SOCK_DGRAM, 0), socket(AF_INET6, SOCK_STREAM, 0) };
 
 	for (size_t i = 0; i < ARRAY_LENGTH(invalid); ++i) {
+		if (invalid[i] < 0)
+			return fail(test, "INET descriptor setup");
+		// Reject the whole batch before retaining the supported pipe.
+		const int rights[] = { data_pipe[0], invalid[i] };
 		char byte = (char) ('a' + i);
 		errno = 0;
-		ssize_t sent = send_rights(carrier[0], &byte, 1, &invalid[i], 1);
-		int send_errno = errno;
-		if (sent != -1 || send_errno != EOPNOTSUPP) {
-			errno = send_errno;
-			return fail(test, "lossy descriptor was accepted");
-		}
+		ssize_t sent = send_rights(carrier[0], &byte, 1, rights, ARRAY_LENGTH(rights));
+		if (sent != -1 || errno != EOPNOTSUPP)
+			return fail(test, "lossy descriptor batch was accepted");
 		if (expect_empty_nonblocking(carrier[1]) < 0)
 			return fail(test, "rejection published carrier data or rights");
+		close(invalid[i]);
 	}
 
-	/*
-	 * The same channel must remain usable for a supported right. Receiving
-	 * this pipe as the first message proves none of the rejected socket
-	 * descriptors left a hidden control record or carrier byte behind.
-	 */
-	if (pipe(data_pipe) < 0 ||
-	    send_rights(carrier[0], "P", 1, &data_pipe[0], 1) != 1)
+	// The pipe must still be the first message on the same carrier.
+	if (send_rights(carrier[0], "P", 1, &data_pipe[0], 1) != 1 ||
+	    close(data_pipe[0]) < 0)
 		return fail(test, "supported descriptor after rejection");
-	close(data_pipe[0]);
-	data_pipe[0] = -1;
 	char byte = 0;
 	struct received_message received;
 	if (receive_message(carrier[1], &byte, 1, 1, 0, &received) < 0 ||
@@ -871,10 +895,12 @@ static int test_unrepresentable_descriptor_rejection(void)
 	    expect_pipe_byte(received.fds[0], data_pipe[1], 'R') < 0)
 		return fail(test, "supported descriptor was not first in queue");
 
-	close(received.fds[0]);
+	if (close(received.fds[0]) < 0)
+		return fail(test, "close supported descriptor");
+	errno = 0;
+	if (write(data_pipe[1], "x", 1) != -1 || errno != EPIPE)
+		return fail(test, "a rejected batch retained the pipe reader");
 	close(data_pipe[1]);
-	for (size_t i = 1; i < ARRAY_LENGTH(invalid); ++i)
-		close(invalid[i]);
 	close_pair(carrier);
 	puts("SCM_RIGHTS_UNREPRESENTABLE_REJECTION_PASS");
 	return 0;
@@ -995,8 +1021,11 @@ static int run_named_case(const char *name)
 		return test_datagram_truncation();
 	if (strcmp(name, "domain") == 0)
 		return test_nonunix_rejection();
-	if (strcmp(name, "representability") == 0)
+	if (strcmp(name, "representability") == 0) {
+		if (test_unix_socket_descriptor_transfer() < 0)
+			return -1;
 		return test_unrepresentable_descriptor_rejection();
+	}
 	if (strcmp(name, "zero-iov-stream") == 0)
 		return test_stream_zero_iov_preserves_message();
 	if (strcmp(name, "cloexec") == 0)
@@ -1019,6 +1048,7 @@ int main(int argc, char **argv)
 	if (test_stream_barriers() < 0 || test_stream_peek() < 0 ||
 	    test_datagram_rights() < 0 || test_datagram_truncation() < 0 ||
 	    test_nonunix_rejection() < 0 ||
+	    test_unix_socket_descriptor_transfer() < 0 ||
 	    test_unrepresentable_descriptor_rejection() < 0 ||
 	    test_stream_zero_iov_preserves_message() < 0)
 		return 1;
