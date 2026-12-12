@@ -342,6 +342,15 @@ has_browser_memory64_example_fixtures() {
         [ -f "$REPO_ROOT/$output" ] || return 1
     done <<< "$outputs"
 }
+has_benchmark_programs() {
+    local source name
+    for source in "$REPO_ROOT"/benchmarks/programs/*.c; do
+        [ -f "$source" ] || return 1
+        name="${source##*/}"
+        [ -f "$REPO_ROOT/benchmarks/wasm/${name%.c}.wasm" ] || return 1
+    done
+}
+
 has_programs() {
     has_resolvable programs/fork-exec.wasm &&
     has_resolvable programs/fbtest.wasm &&
@@ -351,13 +360,7 @@ has_programs() {
     [ -f "$REPO_ROOT/local-binaries/test-fixtures/wasm32/host-tcp-service-client.wasm" ] &&
     [ -f "$REPO_ROOT/local-binaries/test-fixtures/wasm32/fork-memory-clone.wasm" ] &&
     has_browser_memory64_example_fixtures &&
-    [ -f "$REPO_ROOT/benchmarks/wasm/pipe-throughput.wasm" ] &&
-    [ -f "$REPO_ROOT/benchmarks/wasm/file-throughput.wasm" ] &&
-    [ -f "$REPO_ROOT/benchmarks/wasm/syscall-latency.wasm" ] &&
-    [ -f "$REPO_ROOT/benchmarks/wasm/fork-bench.wasm" ] &&
-    [ -f "$REPO_ROOT/benchmarks/wasm/clone-bench.wasm" ] &&
-    [ -f "$REPO_ROOT/benchmarks/wasm/spawn-bench.wasm" ] &&
-    [ -f "$REPO_ROOT/benchmarks/wasm/hello.wasm" ]
+    has_benchmark_programs
 }
 
 # Package-system entries: layout derived from package.toml's

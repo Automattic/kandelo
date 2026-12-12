@@ -21,6 +21,8 @@ import { fileURLToPath } from "url";
 import { runCentralizedProgram } from "../../host/test/centralized-test-helper.js";
 import type { BenchmarkSuite } from "../types.js";
 
+import { SYSCALL_IO_PROGRAMS } from "../syscall-io-programs.js";
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const wasmDir = resolve(__dirname, "../wasm");
 
@@ -41,46 +43,15 @@ const suite: BenchmarkSuite = {
   async run(): Promise<Record<string, number>> {
     const results: Record<string, number> = {};
 
-    // Pipe throughput
-    const pipe = await runCentralizedProgram({
-      programPath: resolve(wasmDir, "pipe-throughput.wasm"),
-      argv: ["pipe-throughput"],
-      timeout: 60_000,
-    });
-    if (pipe.exitCode !== 0) throw new Error(`pipe-throughput failed: ${pipe.stderr}`);
-    Object.assign(results, parseMetrics(pipe.stdout));
-
-    // File throughput
-    const file = await runCentralizedProgram({
-      programPath: resolve(wasmDir, "file-throughput.wasm"),
-      argv: ["file-throughput"],
-      timeout: 60_000,
-    });
-    if (file.exitCode !== 0) throw new Error(`file-throughput failed: ${file.stderr}`);
-    Object.assign(results, parseMetrics(file.stdout));
-
-    // Syscall latency
-    const syscall = await runCentralizedProgram({
-      programPath: resolve(wasmDir, "syscall-latency.wasm"),
-      argv: ["syscall-latency"],
-      timeout: 60_000,
-    });
-    if (syscall.exitCode !== 0) throw new Error(`syscall-latency failed: ${syscall.stderr}`);
-    Object.assign(results, parseMetrics(syscall.stdout));
-
-    // Timed blocking waits. Nothing above reaches this path: getpid() never
-    // blocks and the throughput programs never arm a timeout, so a change to
-    // how a deadline is armed, re-checked and expired could regress with
-    // every other metric in this suite unchanged.
-    const blocking = await runCentralizedProgram({
-      programPath: resolve(wasmDir, "blocking-wait.wasm"),
-      argv: ["blocking-wait"],
-      timeout: 60_000,
-    });
-    if (blocking.exitCode !== 0) {
-      throw new Error(`blocking-wait failed: ${blocking.stderr}`);
+    for (const name of SYSCALL_IO_PROGRAMS) {
+      const run = await runCentralizedProgram({
+        programPath: resolve(wasmDir, `${name}.wasm`),
+        argv: [name],
+        timeout: 60_000,
+      });
+      if (run.exitCode !== 0) throw new Error(`${name} failed: ${run.stderr}`);
+      Object.assign(results, parseMetrics(run.stdout));
     }
-    Object.assign(results, parseMetrics(blocking.stdout));
 
     return results;
   },
