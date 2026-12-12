@@ -7415,6 +7415,16 @@ export class CentralizedKernelWorker {
           }
         }
 
+        // Report the host's processors before any guest can ask how many
+        // there are. An older kernel without the export keeps one.
+        const cpuCount = this.config.cpuCount;
+        const setCpuCount = instance.exports.kernel_set_cpu_count as
+          | ((count: number) => number)
+          | undefined;
+        if (cpuCount !== undefined && typeof setCpuCount === "function") {
+          setCpuCount(Math.max(1, Math.min(Math.floor(cpuCount), 0xffff_ffff)) >>> 0);
+        }
+
         // Hand scratch-mount ownership to the in-kernel tmpfs, and the `/`
         // tree to the in-kernel rootfs, before any guest filesystem op runs.
         enableKernelTmpfs(instance);

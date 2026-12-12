@@ -206,6 +206,8 @@ export interface RunProgramOptions {
   maxProcessMemoryBytes?: number;
   /** Fork address-space copy mode (NodeKernelHost default when omitted). */
   forkCopy?: ForkAddressSpaceCopy;
+  /** Processors the machine reports (NodeKernelHost default when omitted). */
+  cpuCount?: number;
   /** Custom PlatformIO (defaults to NodePlatformIO).
    *  When provided, forces main-thread mode (PlatformIO can't be serialized). */
   io?: PlatformIO;
@@ -375,6 +377,7 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     maxPages: options.maxPages,
     maxProcessMemoryBytes: options.maxProcessMemoryBytes,
     forkCopy: options.forkCopy,
+    cpuCount: options.cpuCount,
     rootfsImage,
     rootfsMountSpec: options.rootfsNosuid === undefined
       ? undefined
