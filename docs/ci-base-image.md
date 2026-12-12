@@ -69,18 +69,20 @@ exits with the program's status. A program killed by a signal the shim
 relayed kills the shim with the same signal.
 
 The guest sees these native paths at the same path when they exist:
-`/__w`, `/__e` (read-only), `/__t`, `/github`, `/tmp` and `/usr/local`.
-The container's `/tmp` takes the place of the kernel's tmpfs there (see
-"Building in /tmp" in the [SDK guide](sdk-guide.md#building-in-tmp)).
+`/__w`, `/__e` (read-only), `/__t`, `/github`, `/tmp`, `/var/tmp` and
+`/usr/local`. The container's `/tmp` takes the place of the kernel's tmpfs
+there (see "Building in /tmp" in the [SDK guide](sdk-guide.md#building-in-tmp)).
 Everything else in the guest root is the guest image, held in memory, and
 is lost when the daemon stops. That includes `/run`, which the kernel's
 own tmpfs serves in every Kandelo machine.
 
 `cc`, `clang` and the other SDK driver programs are delegated to the
 native `kandelo-cc` when every path they use is on a shared path, as they
-are under `/__w`, `/tmp` and `/usr/local`, where Homebrew builds and
-installs. Elsewhere, such as in `/home/maker`, they run in the guest,
-which is much slower. The daemon's log records each decision.
+are under `/__w`, `/tmp`, `/var/tmp` and `/usr/local`. Homebrew installs
+into `/usr/local` and builds in `HOMEBREW_TEMP`, which is `/var/tmp` when
+the user can write it and `/tmp` otherwise, so both are shared. Elsewhere,
+such as in `/home/maker`, they run in the guest, which is much slower. The
+daemon's log records each decision.
 
 ## Use it in a Dockerfile
 
@@ -89,9 +91,9 @@ these rules:
 
 - Each shell-form `RUN` starts `/bin/sh`, a shim, so it runs in the guest
   as uid 1000 and boots a daemon for that step (a few seconds). Only
-  `/usr/local` and `/tmp` reach the next layer. Install into
-  `/usr/local`, and remove what a step leaves in `/tmp`. Files in
-  `/usr/local` keep the permissions the guest gave them; elsewhere a
+  `/usr/local`, `/tmp` and `/var/tmp` reach the next layer. Install into
+  `/usr/local`, and remove what a step leaves in `/tmp` and `/var/tmp`.
+  Files in `/usr/local` keep the permissions the guest gave them; elsewhere a
   guest `chmod` lasts only until the daemon exits, and the files it
   created are owner-only in the next layer.
 - Do not set `USER`. The native user must stay root: the runner's `docker
@@ -137,8 +139,8 @@ images/ci-base/runner-replay-test.sh [--homebrew]
 replays what the runner does with a job container: `docker create
 --entrypoint tail` with the runner's mounts and its real Node 24
 externals, the OS check, step scripts run with `docker exec -i ... bash
--e`, `cc` delegated in `/usr/local`, in `/tmp` and under `/__w` and run
-in the guest in `/home/maker`, the runner's Node run natively, and `tar`
+-e`, `cc` delegated in `/usr/local`, `/tmp` and `/var/tmp` and under
+`/__w` and run in the guest in `/home/maker`, the runner's Node run natively, and `tar`
 of a `/usr/local` path. `--homebrew` then installs Homebrew into `/usr/local`
 as `install.sh` does. The shim's tests (`cargo test -p
 kandelo-guest-shim`) and the daemon's (`host/test/guest-exec-daemon.test.ts`)
