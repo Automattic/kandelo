@@ -295,8 +295,10 @@ import {
   ABI_CONTRACT_SECTION,
   DEFAULT_KERNEL_MAX_PAGES,
   detectPtrWidth,
+  inspectWasmArtifactPolicy,
   readWasmCustomSectionPayload,
   WASM_PAGE_SIZE,
+  type WasmArtifactPolicyInspection,
 } from "./constants";
 import {
   FORK_SAVE_BUFFER_SIZE,
@@ -33321,6 +33323,36 @@ export class CentralizedKernelWorker {
    */
   getKernelAbiContractDigest(): Uint8Array | null {
     return this.kernelAbiContractDigest;
+  }
+
+  readonly #programArtifactPolicies = new WeakMap<WebAssembly.Module, WasmArtifactPolicyInspection>();
+
+  /**
+   * The policy check a process Worker makes of its program before running
+   * it, against this kernel's ABI version and contract digest, made once
+   * per compiled module.
+   *
+   * WHY: every fork child and exec replacement starts in a fresh Worker,
+   * which parsed the whole module to check it again: about 4 ms of each
+   * Worker's startup, mostly compiling the parser in a cold isolate. A
+   * launch sends the module compiled from exactly these bytes, so the
+   * result of checking them belongs to the module. The Worker still
+   * refuses a program the check failed.
+   */
+  programArtifactPolicy(
+    module: WebAssembly.Module | undefined,
+    bytes: ArrayBuffer,
+  ): WasmArtifactPolicyInspection | undefined {
+    if (module === undefined) return undefined;
+    let inspection = this.#programArtifactPolicies.get(module);
+    if (inspection === undefined) {
+      inspection = inspectWasmArtifactPolicy(bytes, {
+        expectedAbi: this.kernelAbiVersion,
+        expectedAbiContractDigest: this.kernelAbiContractDigest ?? undefined,
+      });
+      this.#programArtifactPolicies.set(module, inspection);
+    }
+    return inspection;
   }
 
   /**

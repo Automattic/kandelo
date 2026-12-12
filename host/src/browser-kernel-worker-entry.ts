@@ -1705,6 +1705,7 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
         ptrWidth,
         kernelAbiVersion: kernelWorker.getKernelAbiVersion(),
         kernelAbiContractDigest: kernelWorker.getKernelAbiContractDigest() ?? undefined,
+        programArtifactPolicy: kernelWorker.programArtifactPolicy(programModule, programBytes),
       };
 
       workerCreationAttempted = true;
@@ -2245,6 +2246,7 @@ async function handleVfork(
       ptrWidth,
       kernelAbiVersion: kernelWorker.getKernelAbiVersion(),
       kernelAbiContractDigest: kernelWorker.getKernelAbiContractDigest() ?? undefined,
+      programArtifactPolicy: kernelWorker.programArtifactPolicy(parentInfo.programModule, parentInfo.programBytes),
     };
 
     childWorker = new DeferredWorkerHandle(() => {
@@ -2643,6 +2645,7 @@ async function handleOrdinaryFork(
       ptrWidth,
       kernelAbiVersion: kernelWorker.getKernelAbiVersion(),
       kernelAbiContractDigest: kernelWorker.getKernelAbiContractDigest() ?? undefined,
+      programArtifactPolicy: kernelWorker.programArtifactPolicy(parentInfo.programModule, parentInfo.programBytes),
     };
 
     childWorker = new DeferredWorkerHandle(
@@ -3057,6 +3060,7 @@ async function handleExec(
         ptrWidth,
         kernelAbiVersion: kernelWorker.getKernelAbiVersion(),
         kernelAbiContractDigest: kernelWorker.getKernelAbiContractDigest() ?? undefined,
+        programArtifactPolicy: kernelWorker.programArtifactPolicy(programModule, bytes),
       };
 
       replacementWorker = new DeferredWorkerHandle(() => {
@@ -3421,6 +3425,7 @@ async function handlePosixSpawn(
       ptrWidth,
       kernelAbiVersion: kernelWorker.getKernelAbiVersion(),
       kernelAbiContractDigest: kernelWorker.getKernelAbiContractDigest() ?? undefined,
+      programArtifactPolicy: kernelWorker.programArtifactPolicy(programModule, programBytes),
     };
 
     newWorker = new DeferredWorkerHandle(
