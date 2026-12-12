@@ -277,6 +277,15 @@ socket_close($listener);
     if (updated !== source) writeFileSync(pdoMysqlConnectFixture, updated, "utf8");
   }
 
+  // This test expects DNS resolution to fail before FTP opens a connection.
+  // A reserved name keeps that precondition independent of DNS search domains.
+  const ftpConnectFixture = join(sourceRoot, "ext/ftp/tests/ftp_connect_001.phpt");
+  if (existsSync(ftpConnectFixture)) {
+    const source = readFileSync(ftpConnectFixture, "utf8");
+    const updated = source.replaceAll("dummy-host-name", "does-not-exist.invalid");
+    if (updated !== source) writeFileSync(ftpConnectFixture, updated, "utf8");
+  }
+
   // The WSDL cache regression needs two imports of the XML namespace.
   // Resolve both to PHP's bundled schema so parsing can run offline.
   const soapDir = join(sourceRoot, "ext/soap/tests/bugs");
