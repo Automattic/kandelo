@@ -754,6 +754,12 @@ fn run_guest(
     for name in ["kernel_get_secure_exec", "kernel_is_fork_child"] {
         linker.func_wrap("kernel", name, || -> i32 { 0 })?;
     }
+    // The syscall glue bounds each channel wait and calls this after a
+    // timeout so a JavaScriptCore VM can finish a collection; Wasmtime needs
+    // no safepoint, so a negative answer makes every later wait unbounded
+    // (libc/glue/channel_syscall.c). Undefined, it trapped any syscall that
+    // waited 100 ms, which a loaded build machine reaches.
+    linker.func_wrap("kernel", "kernel_heap_safepoint", || -> i64 { -1 })?;
     use wasm_posix_shared::program_extensions::stat_cache_v1;
     linker.func_wrap(
         stat_cache_v1::MODULE,
