@@ -13969,9 +13969,11 @@ fn udp6_send_datagram(
     };
     udp6_ensure_bound(proc, sock_idx, auto_bind_addr)?;
 
-    let (src_addr, src_port) = {
+    let (src_addr, src_port, traffic_class) = {
+        use wasm_posix_shared::socket::{IPPROTO_IPV6, IPV6_TCLASS};
         let sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
-        (sock.bind_addr6, sock.bind_port)
+        let traffic_class = sock.get_option(IPPROTO_IPV6, IPV6_TCLASS).unwrap_or(0);
+        (sock.bind_addr6, sock.bind_port, traffic_class)
     };
     let src_addr = if is_unspecified_addr6(src_addr) {
         loopback
@@ -14008,7 +14010,7 @@ fn udp6_send_datagram(
                 src_port,
                 src_endpoint_id: 0,
                 src_unix_name: None,
-                ipv6_tclass: 0,
+                ipv6_tclass: traffic_class,
                 src_pid,
                 src_uid,
                 src_gid,
@@ -16497,12 +16499,42 @@ pub fn sys_sendto(
 }
 
 /// Data and control metadata produced by one message-aware receive.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Ipv6ReceiveControl {
+    pub packet_info: Option<[u8; 20]>,
+    pub traffic_class: Option<[u8; 4]>,
+}
+
+fn ipv6_receive_control(
+    sock: &crate::socket::SocketInfo,
+    datagram: &crate::socket::Datagram,
+) -> Ipv6ReceiveControl {
+    use crate::socket::SocketDomain;
+    use wasm_posix_shared::socket::{IPPROTO_IPV6, IPV6_RECVPKTINFO, IPV6_RECVTCLASS};
+
+    if sock.domain != SocketDomain::Inet6 || !is_loopback_addr6(datagram.dst_addr6) {
+        return Ipv6ReceiveControl::default();
+    }
+
+    let packet_info = (sock.get_option(IPPROTO_IPV6, IPV6_RECVPKTINFO).unwrap_or(0) != 0).then(|| {
+        let mut bytes = [0; 20];
+        bytes[..16].copy_from_slice(&datagram.dst_addr6);
+        // IPv6 datagrams arrive on the guest loopback interface (index 1).
+        bytes[16..].copy_from_slice(&1u32.to_le_bytes());
+        bytes
+    });
+    let traffic_class = (sock.get_option(IPPROTO_IPV6, IPV6_RECVTCLASS).unwrap_or(0) != 0)
+        .then(|| datagram.ipv6_tclass.to_le_bytes());
+    Ipv6ReceiveControl { packet_info, traffic_class }
+}
+
 pub struct MessageReceive {
     pub return_len: usize,
     pub addr_len: usize,
     pub output_flags: u32,
     pub ancillary_fds: AncillaryFds,
     pub credentials: Option<[u32; 3]>,
+    pub(crate) ipv6: Ipv6ReceiveControl,
 }
 
 /// Receive one atomic datagram, optionally transferring its control message.
@@ -16545,6 +16577,7 @@ fn recv_datagram_message(
             output_flags: 0,
             ancillary_fds: crate::pipe::AncillaryFds::new(),
             credentials: None,
+            ipv6: Ipv6ReceiveControl::default(),
         });
     }
 
@@ -16566,6 +16599,11 @@ fn recv_datagram_message(
     let was_full = sock.dgram_queue.len() >= UDP_DATAGRAM_QUEUE_LIMIT;
     let domain = sock.domain;
 
+    let ipv6 = if receive_ancillary {
+        ipv6_receive_control(&sock, &sock.dgram_queue[datagram_idx])
+    } else {
+        Ipv6ReceiveControl::default()
+    };
     let passcred = receive_ancillary && unix_datagram_passcred(&sock);
     let (full_len, addr_len, ancillary_fds, credentials) = if peek {
         let datagram = &sock.dgram_queue[datagram_idx];
@@ -16618,6 +16656,7 @@ fn recv_datagram_message(
         output_flags,
         ancillary_fds,
         credentials,
+        ipv6,
     })
 }
 
@@ -22717,6 +22756,7 @@ pub(crate) struct RecvmsgOutputShape {
     pub name_len: usize,
     pub rights: usize,
     pub credentials: bool,
+    pub ipv6: Ipv6ReceiveControl,
 }
 
 /// Bounded potential output from the exact queued carrier. No payload copy,
@@ -22737,6 +22777,7 @@ pub(crate) fn recvmsg_output_shape(
             shape.name_len = write_datagram_address(&mut [], socket.domain, message);
             shape.rights = message.ancillary_fds.len();
             shape.credentials = unix_datagram_passcred(&socket);
+            shape.ipv6 = ipv6_receive_control(&socket, message);
         }
     } else if socket.domain == SocketDomain::Unix && flags & wasm_posix_shared::socket::MSG_OOB == 0 {
         if let Some(index) = socket.recv_buf_idx {
@@ -22789,6 +22830,7 @@ pub fn sys_recvmsg(
             output_flags: reflected_flags,
             ancillary_fds: crate::pipe::AncillaryFds::new(),
             credentials: None,
+            ipv6: Ipv6ReceiveControl::default(),
         });
     }
     if state != SocketState::Connected {
@@ -22801,6 +22843,7 @@ pub fn sys_recvmsg(
             output_flags: reflected_flags,
             ancillary_fds: crate::pipe::AncillaryFds::new(),
             credentials: None,
+            ipv6: Ipv6ReceiveControl::default(),
         });
     }
 
@@ -22829,6 +22872,7 @@ pub fn sys_recvmsg(
                 output_flags: reflected_flags,
                 ancillary_fds: received.ancillary_fds.unwrap_or_default(),
                 credentials: None,
+                ipv6: Ipv6ReceiveControl::default(),
             });
         }
         if !pipe.is_write_end_open() {
@@ -22838,6 +22882,7 @@ pub fn sys_recvmsg(
                 output_flags: reflected_flags,
                 ancillary_fds: crate::pipe::AncillaryFds::new(),
                 credentials: None,
+                ipv6: Ipv6ReceiveControl::default(),
             });
         }
         return Err(Errno::EAGAIN);
