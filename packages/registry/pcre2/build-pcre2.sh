@@ -74,7 +74,7 @@ cmake -S "$SRC_DIR" -B "$BUILD_DIR" \
     -DCMAKE_RANLIB="$(command -v wasm32posix-ranlib)" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
-    -DCMAKE_INSTALL_PREFIX="$INSTALL_DIR" \
+    -DCMAKE_INSTALL_PREFIX=/usr \
     -DCMAKE_INSTALL_LIBDIR=lib \
     -DBUILD_SHARED_LIBS=OFF \
     -DBUILD_STATIC_LIBS=ON \
@@ -91,7 +91,17 @@ echo "==> Building pcre2..."
 cmake --build "$BUILD_DIR" -j"$(sysctl -n hw.ncpu 2>/dev/null || nproc)"
 
 echo "==> Installing to $INSTALL_DIR..."
-cmake --install "$BUILD_DIR"
+cmake --install "$BUILD_DIR" --prefix "$INSTALL_DIR"
+
+# The resolver moves the install tree after building it. Make both metadata
+# interfaces read their prefix from the installation they belong to.
+sed -i.bak 's@^prefix=.*@prefix=$(CDPATH= cd -P -- "$(dirname -- "$0")/.." \&\& pwd -P) || exit 1@' \
+    "$INSTALL_DIR/bin/pcre2-config"
+rm "$INSTALL_DIR/bin/pcre2-config.bak"
+for pc in "$INSTALL_DIR/lib/pkgconfig/"*.pc; do
+    sed -i.bak 's|^prefix=.*|prefix=${pcfiledir}/../..|' "$pc"
+    rm "$pc.bak"
+done
 
 # Upstream installs 2 MB of man pages + HTML docs unconditionally.
 # Nothing consumes them; they would dominate the published archive.
