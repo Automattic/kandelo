@@ -132,21 +132,6 @@ wasm = "pax.wasm"
 fork_instrumentation = "disabled"
 
 [[outputs]]
-name = "pgrep"
-wasm = "pgrep.wasm"
-fork_instrumentation = "disabled"
-
-[[outputs]]
-name = "ps"
-wasm = "ps.wasm"
-fork_instrumentation = "disabled"
-
-[[outputs]]
-name = "renice"
-wasm = "renice.wasm"
-fork_instrumentation = "disabled"
-
-[[outputs]]
 name = "strings"
 wasm = "strings.wasm"
 fork_instrumentation = "disabled"
@@ -179,12 +164,4 @@ fork_instrumentation = "disabled"
 [[outputs]]
 name = "xgettext"
 wasm = "xgettext.wasm"
-fork_instrumentation = "disabled"
-
-
-# Normal derived output; the ordinary executable remains available.
-[[outputs]]
-name = "ps-shared"
-wasm = "ps-shared.zip"
-shared_memory_from = "ps"
 fork_instrumentation = "disabled"

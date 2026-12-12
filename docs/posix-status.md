@@ -176,7 +176,7 @@ same final-OFD lifetime rules.
 | `setuid()` / `seteuid()` | Full | The process retains real, effective, and saved IDs. Privileged `setuid()` updates all three; an unprivileged process may select its real or saved ID as effective. Transitions are atomic and return `EPERM` without mutation when disallowed. |
 | `setgid()` / `setegid()` | Full | Mirrors the complete real/effective/saved UID model and uses effective UID 0 for privileged changes. Disallowed transitions return `EPERM` without mutation. |
 | `getgroups()` / `setgroups()` | Full | Stores an ordered supplementary-group list of zero through `NGROUPS_MAX` (32) entries. A zero-size `getgroups()` query returns the count without a destination; short capacity or a negative size returns `EINVAL`, a buffer larger than `NGROUPS_MAX` entries is accepted (as POSIX and Linux require), and successful copyout touches only the returned entries. `setgroups()` is root-only and atomically replaces the complete list. Fork, vfork, and exec-state transport preserve the list independently. |
-| `getpriority()` / `setpriority()` | Partial | Stores a per-process nice value; WebAssembly has no host CPU scheduler to apply it to. Linux-compatible `/proc/<pid>/stat` exposes scheduler priority in field 18 and nice in field 19. Procfs metadata operations reject missing or reaped PID scopes. |
+| `getpriority()` / `setpriority()` | Partial | Stores a per-process nice value; WebAssembly has no host CPU scheduler to apply it to. `setpriority(PRIO_PROCESS, who, ...)` changes only the calling process: any other `who` fails with `ESRCH`, so `renice -p` works only on itself. Linux-compatible `/proc/<pid>/stat` exposes scheduler priority in field 18 and nice in field 19. Procfs metadata operations reject missing or reaped PID scopes. |
 | `getpgrp()` | Full | Returns process group ID (simulated, defaults to pid). |
 | `setpgid()` | Partial | Sets the process group of the caller or of one of its children. pid=0 means self; pgid=0 means the target's pid. Joining another group requires a process in that group in the caller's session (otherwise EPERM). A child that has called exec gives EACCES, a child in another session or a session leader EPERM, and a process that is not the caller or its child ESRCH. |
 | `getsid()` | Full | Returns session ID (simulated, defaults to pid). pid=0 means self. |
@@ -778,7 +778,7 @@ package provides yet. Several of its programs are placeholders that do not
 do what the utility is specified to do, and most still exit 0. Do not rely
 on them in builds or scripts; a real package should replace each one, as
 Berkeley yacc (`byacc`), flex and GNU patch now replace its `yacc`, `lex`
-and `patch`.
+and `patch`, and toybox its `ps`, `pgrep` and `renice`.
 
 The shell image, every image built on it, and the build image replace its
 `ar`, `nm`, `strip` and `strings` with LLVM's (`llvm-ar`, `llvm-nm`,
