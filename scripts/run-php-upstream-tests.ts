@@ -1340,7 +1340,7 @@ function makeSourceTreeWritableByGuest(sourceRoot: string): void {
 
 const PHP_TEST_VFS_ROUTE = "php-test.kandelo-disk";
 
-async function startViteServer(networkSession: boolean): Promise<ChildProcess> {
+async function startViteServer(networkSession: boolean, appCorsProxy: boolean): Promise<ChildProcess> {
   return new Promise((resolvePromise, reject) => {
     const viteBin = join(BROWSER_DIR, "node_modules", ".bin", "vite");
     const useLocalVite = existsSync(viteBin);
@@ -1365,6 +1365,7 @@ async function startViteServer(networkSession: boolean): Promise<ChildProcess> {
           KANDELO_BROWSER_TEST_NO_HMR: "1",
           VITE_PHP_TEST_VFS_URL: PHP_TEST_VFS_ROUTE,
           VITE_PHP_TEST_NETWORK_SESSION: networkSession ? "1" : "0",
+          VITE_PHP_TEST_APP_CORS_PROXY: appCorsProxy ? "1" : "0",
         },
       },
     );
@@ -1432,6 +1433,7 @@ class BrowserPhpRunner implements PhpRunner {
     private availableSharedExtensions: Set<string>,
     private ownsSourceRoot = false,
     private networkSession = false,
+    private appCorsProxy = false,
     private runUid?: number,
     private runGid?: number,
   ) {}
@@ -1487,7 +1489,7 @@ class BrowserPhpRunner implements PhpRunner {
       );
     }
     this.fixtureImage = readFileSync(PHP_TEST_VFS);
-    this.vite = await startViteServer(this.networkSession);
+    this.vite = await startViteServer(this.networkSession, this.appCorsProxy);
     await this.launchBrowser();
     await this.reloadPage();
   }
@@ -2065,6 +2067,8 @@ Options:
                         (default: PHP_TEST_HOST_RESET_INTERVAL or 50; 0 disables)
   --network-session     Host a virtual network for tests that require a
                         multicast-capable guest interface
+  --browser-app-proxy   Use the browser app's CORS proxy configuration
+                        (browser host only; respects VITE_CORS_PROXY_URL)
   --disable-tcp-network Disable Node-host outbound TCP/DNS bridging
                         (enabled by default; set PHP_TEST_ENABLE_TCP_NETWORK=0
                         for the same effect)
@@ -2107,6 +2111,7 @@ async function main() {
   );
   let enableTcpNetwork = process.env.PHP_TEST_ENABLE_TCP_NETWORK !== "0";
   let networkSession = false;
+  let appCorsProxy = false;
   let json = false;
   let report = false;
   let rebuildVfs = false;
@@ -2165,6 +2170,8 @@ async function main() {
       }
     } else if (arg === "--network-session") {
       networkSession = true;
+    } else if (arg === "--browser-app-proxy") {
+      appCorsProxy = true;
     } else if (arg === "--disable-tcp-network") {
       enableTcpNetwork = false;
     } else if (arg === "--json") {
@@ -2182,6 +2189,10 @@ async function main() {
     } else {
       selectors.push(arg);
     }
+  }
+
+  if (appCorsProxy && host !== "browser") {
+    throw new Error("--browser-app-proxy requires --host browser");
   }
 
   if (printSourceDir) {
@@ -2219,6 +2230,7 @@ async function main() {
       console.error("===== PHP PHPT runtime tests =====");
       console.error(`Host: ${host}`);
       if (networkSession) console.error("Network: guest-hosted virtual network");
+      if (appCorsProxy) console.error("Browser CORS proxy: application configuration");
       console.error(`php-src input: ${sourceInputRoot}`);
       console.error(`php-src harness copy: ${sourceRoot}`);
       console.error(`PHP wasm: ${phpPath}`);
@@ -2257,6 +2269,7 @@ async function main() {
         availableSharedExtensions,
         true,
         networkSession,
+        appCorsProxy,
         runUid,
         runGid,
       );
