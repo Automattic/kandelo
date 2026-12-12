@@ -34,6 +34,7 @@ import { resolveBinary, tryResolveBinary } from '../src/binary-resolver';
 import { NodeKernelHost } from '../src/node-kernel-host';
 import { sharedMemoryProgramPath } from '../src/shared-memory-program';
 import { makeHostScratchTempRoot } from './centralized-test-helper';
+import { packagePrefixForBinary } from './package-prefix';
 import { stampFixtureAbiContract } from './support/compile-sdk-fixture';
 
 const root = resolve(import.meta.dirname, '../..');
@@ -44,14 +45,7 @@ const instrument = join(root, 'scripts/run-wasm-fork-instrument.sh');
 const translate = join(root, 'sdk/bin/wasm32posix-shared-memory');
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
-/** libc++ is the libcxx package's, not the SDK sysroot's. */
-function libcxxPrefix(): string {
-  const host = execFileSync('rustc', ['-vV'], { encoding: 'utf8' }).match(/^host: (\S+)$/m)![1]!;
-  const prefix = execFileSync('cargo', ['run', '-p', 'xtask', '--target', host, '--quiet', '--',
-    'build-deps', '--arch', 'wasm32', 'path', 'libcxx'], { cwd: root, encoding: 'utf8' }).trim();
-  if (!existsSync(join(prefix, 'lib/libc++.a'))) throw Error(`libcxx package at ${prefix} has no libc++.a`);
-  return prefix;
-}
+const kernelPath = tryResolveBinary('kernel.wasm');
 
 const envImports = (path: string) => WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(path)))
   .filter(entry => entry.module === 'env' && entry.kind === 'function').map(entry => entry.name);
@@ -101,8 +95,10 @@ const GUEST_NO_DYLINK_VARIANT = '/usr/lib/libno-dylink-variant.so';
 let unstampedGap: { library: string; recorded: string } | undefined;
 
 beforeAll(() => {
+  if (kernelPath === null) return;
+  const libcxx = packagePrefixForBinary('libcxx', kernelPath);
+  if (!existsSync(join(libcxx, 'lib/libc++.a'))) throw new Error(`libcxx package at ${libcxx} has no libc++.a`);
   build = makeHostScratchTempRoot('grouped-side-modules-');
-  const libcxx = libcxxPrefix();
   const include = ['-I', join(libcxx, 'include/c++/v1'), '-I', fixtures];
   // The side module imports the main executable's classes. A module with a
   // catch handler links its own C++ runtime and unwinder: the Wasm unwinder's
@@ -236,7 +232,7 @@ async function run(executionBackend: 'ordinary' | 'memory-group', second = GUEST
   }
 }
 
-describe.skipIf(tryResolveBinary('kernel.wasm') === null)('grouped side modules', () => {
+describe.skipIf(kernelPath === null)('grouped side modules', () => {
   it('grouped_dlopen_loads_any_translated_side_module', async () => {
     const ordinary = await run('ordinary');
     const grouped = await run('memory-group');

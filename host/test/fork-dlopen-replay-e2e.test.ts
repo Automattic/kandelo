@@ -23,6 +23,7 @@ import {
 } from "./centralized-test-helper";
 import { NodePlatformIO } from "../src/platform/node";
 import { tryResolveBinary } from "../src/binary-resolver";
+import { packagePrefixForBinary } from "./package-prefix";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = join(__dirname, "../..");
@@ -37,7 +38,8 @@ const hasSysroot = existsSync(join(SYSROOT, "lib", "libc.a"));
 // Ask the same resolver runCentralizedProgram boots from. Checking only the
 // legacy binaries/ and local-binaries/ paths skipped this whole suite in a
 // source-only checkout, whose kernel lives under local-binaries/source-only-v1.
-const hasKernel = tryResolveBinary("kernel.wasm") !== null;
+const kernelPath = tryResolveBinary("kernel.wasm");
+const hasKernel = kernelPath !== null;
 
 // Stage built `.so`/`.wasm` under `<repoRoot>/target` (never an in-kernel
 // tmpfs scratch prefix) so the guest reaches the real host file through
@@ -46,7 +48,7 @@ const hasKernel = tryResolveBinary("kernel.wasm") !== null;
 // the path instead and the guest dlopen would fail with "cannot stat library".
 const BUILD_DIR = makeHostScratchTempRoot("wasm-fork-dlopen-replay-e2e-");
 
-function findLibcxxPrefix(): string | undefined {
+function findLibcxxPrefix(kernel: string): string | undefined {
   const explicit = process.env.KANDELO_LIBCXX_PREFIX;
   if (
     explicit
@@ -61,15 +63,7 @@ function findLibcxxPrefix(): string | undefined {
   // when that file happened to be a symlink.
   let prefix: string;
   try {
-    const hostTarget = execFileSync("rustc", ["-vV"], { encoding: "utf8" })
-      .match(/^host: (\S+)$/m)?.[1];
-    if (!hostTarget) return undefined;
-    prefix = execFileSync(
-      "cargo",
-      ["run", "-p", "xtask", "--target", hostTarget, "--quiet", "--",
-        "build-deps", "--arch", "wasm32", "path", "libcxx"],
-      { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
-    ).trim();
+    prefix = packagePrefixForBinary("libcxx", kernel);
   } catch {
     return undefined;
   }
@@ -79,7 +73,7 @@ function findLibcxxPrefix(): string | undefined {
     : undefined;
 }
 
-const libcxxPrefix = findLibcxxPrefix();
+const libcxxPrefix = kernelPath === null ? undefined : findLibcxxPrefix(kernelPath);
 const hasCppPrerequisites = hasSysroot && hasKernel && libcxxPrefix !== undefined;
 
 if (process.env.KANDELO_REQUIRE_CPP_DYLINK_FORK_E2E === "1" && !hasCppPrerequisites) {
