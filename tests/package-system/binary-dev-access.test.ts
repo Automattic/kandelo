@@ -190,7 +190,7 @@ describe("Vite browser binary capabilities", () => {
       'sourceOnlyViteAssets.resolve("kernel.wasm")',
     );
     expect(config).toContain(
-      'sourceOnlyViteAssets!.resolve(\n            "programs/wasm32/rootfs.kandelo-disk",',
+      "sourceOnlyViteAssets!.resolve(browserRootfsRequest)",
     );
     expect(config).toContain(
       "sourceOnlyViteAssets.resolve(request.relPath)",

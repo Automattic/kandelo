@@ -1,5 +1,5 @@
-import { existsSync, statSync } from "node:fs";
-import { browserRootfsCandidates } from "../host/src/browser-rootfs-candidates";
+import { statSync } from "node:fs";
+import { browserRootfsRequest, resolveDefaultBrowserRootfs } from "./browser-rootfs-artifact";
 import {
   hasBinaryCandidate,
   resolveBinary,
@@ -28,8 +28,8 @@ try {
   }
   if (relPaths[0] === "--browser-rootfs") {
     const rootfs = sourceOnlyBinaryRoot() === null
-      ? browserRootfsCandidates(process.cwd()).find(existsSync)
-      : resolveBinary("programs/wasm32/rootfs.kandelo-disk");
+      ? resolveDefaultBrowserRootfs(process.cwd())
+      : resolveBinary(browserRootfsRequest);
     if (!rootfs || !statSync(rootfs).isFile()) {
       throw new Error("Browser rootfs.kandelo-disk is missing");
     }
