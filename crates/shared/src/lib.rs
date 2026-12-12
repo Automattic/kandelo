@@ -29,9 +29,9 @@ pub use wasm_posix_program_abi::program_extensions;
 
 /// Byte width of Kandelo's Linux-compatible kernel CPU-affinity mask.
 ///
-/// The current kernel models one CPU and uses one wasm32 kernel word. Both
-/// wasm32 and wasm64 guests therefore receive the same four-byte raw mask;
-/// changing this width is an ABI change.
+/// The mask is one wasm32 kernel word, so it names at most 32 CPUs. Both
+/// wasm32 and wasm64 guests receive the same four-byte raw mask; changing
+/// this width is an ABI change.
 pub const SCHED_AFFINITY_MASK_SIZE: u32 = 4;
 
 /// Kandelo's reference instant, in whole seconds since the Unix epoch: the
@@ -2823,6 +2823,7 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_rootfs_stat_lease"),
         HostAdapterKernelExport::optional("kernel_rootfs_supports_stat_lease"),
         HostAdapterKernelExport::required("kernel_rootfs_take_compaction_request"),
+        HostAdapterKernelExport::optional("kernel_set_cpu_count"),
         HostAdapterKernelExport::required("kernel_set_current_tid"),
         HostAdapterKernelExport::required("kernel_set_cwd"),
         HostAdapterKernelExport::required("kernel_set_main_channel_addr"),

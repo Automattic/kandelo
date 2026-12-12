@@ -1021,6 +1021,7 @@ export const HOST_ADAPTER_OPTIONAL_KERNEL_EXPORTS = [
   "kernel_rootfs_stage_saved_kifs_v3",
   "kernel_rootfs_stat_lease",
   "kernel_rootfs_supports_stat_lease",
+  "kernel_set_cpu_count",
   "kernel_set_max_addr",
   "kernel_set_mmap_base",
   "kernel_wait_park_followup",

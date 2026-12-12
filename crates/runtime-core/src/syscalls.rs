@@ -21137,6 +21137,53 @@ fn uname_extension_digest<'a>(modules: impl Iterator<Item = &'a str>) -> u32 {
     hash
 }
 
+/// Most processors the machine can report: one bit for each in the raw
+/// affinity mask (`SCHED_AFFINITY_MASK_SIZE`), whose width is ABI.
+pub const MAX_ONLINE_CPUS: u32 = wasm_posix_shared::SCHED_AFFINITY_MASK_SIZE * 8;
+
+/// Processors the machine reports through `sysconf` and
+/// `sched_getaffinity`. The host sets it once at boot
+/// (`kernel_set_cpu_count`) from the processors it can run guest workers
+/// on. A host that never sets it gets one processor, as every machine did
+/// before the host could say.
+static ONLINE_CPUS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
+
+/// The processor count `set_online_cpus` stores for a host's `count`:
+/// at least one, and no more than the affinity mask can name.
+pub const fn clamp_online_cpus(count: u32) -> u32 {
+    if count == 0 {
+        1
+    } else if count > MAX_ONLINE_CPUS {
+        MAX_ONLINE_CPUS
+    } else {
+        count
+    }
+}
+
+/// Set the processor count the machine reports. Returns the count stored.
+pub fn set_online_cpus(count: u32) -> u32 {
+    let count = clamp_online_cpus(count);
+    ONLINE_CPUS.store(count, core::sync::atomic::Ordering::Relaxed);
+    count
+}
+
+/// The processor count the machine reports.
+pub fn online_cpus() -> u32 {
+    ONLINE_CPUS.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// The raw `sched_getaffinity` mask for `count` processors: bits 0 to
+/// `count - 1`, little-endian like Linux's kernel-word mask.
+pub fn online_cpu_mask(count: u32) -> [u8; wasm_posix_shared::SCHED_AFFINITY_MASK_SIZE as usize] {
+    let count = clamp_online_cpus(count);
+    let bits = if count == MAX_ONLINE_CPUS {
+        u32::MAX
+    } else {
+        (1u32 << count) - 1
+    };
+    bits.to_le_bytes()
+}
+
 /// sysconf — get configurable system variables
 pub fn sys_sysconf(name: i32) -> Result<i64, Errno> {
     match name {
@@ -21145,8 +21192,7 @@ pub fn sys_sysconf(name: i32) -> Result<i64, Errno> {
         1 => Ok(0),      // _SC_CHILD_MAX (unspecified)
         2 => Ok(100),    // _SC_CLK_TCK
         4 => Ok(1024),   // _SC_OPEN_MAX
-        6 => Ok(1),      // _SC_NPROCESSORS_ONLN
-        8 => Ok(1),      // _SC_NPROCESSORS_CONF
+        6 | 8 => Ok(online_cpus() as i64), // _SC_NPROCESSORS_ONLN, _CONF
         11 => Ok(65536), // _SC_PAGESIZE (Wasm page = 64KB)
         30 => Ok(65536), // _SC_PAGE_SIZE (alias)
         _ => Err(Errno::EINVAL),
@@ -39731,7 +39777,29 @@ pub(crate) mod tests {
 
     #[test]
     fn test_sysconf_nprocessors() {
-        assert_eq!(sys_sysconf(6), Ok(1)); // _SC_NPROCESSORS_ONLN
+        let count = online_cpus() as i64;
+        assert_eq!(sys_sysconf(6), Ok(count)); // _SC_NPROCESSORS_ONLN
+        assert_eq!(sys_sysconf(8), Ok(count)); // _SC_NPROCESSORS_CONF
+    }
+
+    #[test]
+    fn test_online_cpus_clamp_to_the_affinity_mask() {
+        assert_eq!(clamp_online_cpus(0), 1);
+        assert_eq!(clamp_online_cpus(1), 1);
+        assert_eq!(clamp_online_cpus(12), 12);
+        assert_eq!(clamp_online_cpus(32), 32);
+        assert_eq!(clamp_online_cpus(33), 32);
+        assert_eq!(clamp_online_cpus(u32::MAX), 32);
+    }
+
+    #[test]
+    fn test_online_cpu_mask_names_each_processor() {
+        assert_eq!(online_cpu_mask(0), [1, 0, 0, 0]);
+        assert_eq!(online_cpu_mask(1), [1, 0, 0, 0]);
+        assert_eq!(online_cpu_mask(3), [7, 0, 0, 0]);
+        assert_eq!(online_cpu_mask(10), [0xff, 0x03, 0, 0]);
+        assert_eq!(online_cpu_mask(32), [0xff; 4]);
+        assert_eq!(online_cpu_mask(64), [0xff; 4]);
     }
 
     #[test]
