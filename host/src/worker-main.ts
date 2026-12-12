@@ -210,6 +210,8 @@ import {
   STACK_FAULT_MODULE,
   STACK_IMPORT,
   STACK_MODULE,
+  STACK2_IMPORT,
+  STACK2_MODULE,
   STAT_CACHE_IMPORT,
   STAT_CACHE_MODULE,
   FORK_TABLES_GC_TRANSIT_GET,
@@ -1359,10 +1361,16 @@ export function buildDlopenImports(
         return -errno;
       },
     },
+    // `kandelo.stack.v1` and `kandelo.stack.v2` write the same packet
+    // layout; v2 adds a record for each inlined function.
     ...(stackProgramBytes === undefined ? {} : {
       [STACK_MODULE]: {
         [STACK_IMPORT]: createStackCaptureImport(memory, ptrWidth, stackProgramBytes,
           () => loadedLibraries.size === 0 && instantiatingModules === 0),
+      },
+      [STACK2_MODULE]: {
+        [STACK2_IMPORT]: createStackCaptureImport(memory, ptrWidth, stackProgramBytes,
+          () => loadedLibraries.size === 0 && instantiatingModules === 0, undefined, 2),
       },
     }),
   };
@@ -3578,8 +3586,8 @@ export async function centralizedWorkerMain(
     // WHY: the kernel keeps its own copy of the program bytes, and a running
     // process never reads them again. Detaching frees them at once: an idle
     // process worker waits in Atomics.wait and rarely collects garbage.
-    // The one exception is a program that imports the stack-capture
-    // extension: its import reads these bytes for debug metadata on the
+    // The one exception is a program that imports a stack-capture
+    // extension (v1 or v2): its import reads these bytes for debug metadata on the
     // first capture, so they are kept for the process's lifetime.
     let retainProgramBytes = false;
     const releaseProgramBytes = () => {
@@ -3603,7 +3611,7 @@ export async function centralizedWorkerMain(
     // cannot reflect a fork artifact's imports; answer from its bytes.
     registerWasmModuleReflection(module, programBytes);
     retainProgramBytes = wasmModuleImports(module)
-      .some((entry) => entry.module === STACK_MODULE);
+      .some((entry) => entry.module === STACK_MODULE || entry.module === STACK2_MODULE);
     grouped?.validate(module, programBytes, pid, pid);
     if (grouped && ptrWidth !== 4) throw new Error("Grouped execution requires memory32");
     // --- WASI module detection and handling ---

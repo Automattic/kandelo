@@ -2131,13 +2131,17 @@ scripts/run-wasm-fork-instrument.sh prepared.wasm --debug-location 0x1234
 The lookup takes an **absolute module byte offset**, as reported by a Wasm
 frame with a program counter. It prints JSON containing the exact input
 module's SHA-256, the offset, and a one-based source line/column, or a null
-location when unresolved. A frame without an instruction offset cannot be
+location when unresolved. `frames` lists the inlined call stack there,
+outermost first, each with its function and position; code that was not
+inlined has one frame. A frame without an instruction offset cannot be
 resolved by this command. It never opens or fetches a source file.
 
 The optional `kandelo.debug.lines` custom section is appended after Code.
 Its format is the eight bytes `KDBG\x01\0\0\0`, the Code payload's absolute
 offset as a little-endian u64, the 32-byte SHA-256 of that payload, then a
-flat source-map v3 JSON document. Generated columns are absolute Wasm byte
+flat source-map v3 JSON document. A map that carries inlined call stacks
+starts `KDBG\x02\0\0\0` instead; a map without inlined code keeps version 1,
+so older readers still read it. Generated columns are absolute Wasm byte
 offsets on generated line zero. The binding rejects a map if another pass
 changes the code or moves it. The full module hash in lookup output binds
 the observation to the actual final artifact; the map's `file` field is
@@ -2151,8 +2155,23 @@ table/segment bookkeeping remain unmapped. Overlapping conflicting DWARF
 locations remain unresolved. Optimization can remove functions. When a map is requested, the final
 Binaryen pass disables function inlining: otherwise it can replace a mapped
 source call with an unmapped generated helper body. Other optimizations still
-run, and earlier compiler inlining is unchanged. This map does not recreate
-logical inline frames, locals or variable values.
+run, and earlier compiler inlining is unchanged.
+
+**Inlined functions.** The map also records which functions the compiler
+inlined. From DWARF's inlined-subroutine entries, preparation gives each
+inlined position its call stack: every function from the one the code
+belongs to down to the innermost inlined one, each with where it called the
+next. The map carries these stacks in the ECMA-426 scopes proposal's
+`scopes` and `ranges` fields, in the 2026-11-10 shape that Binaryen 134
+reads, keeps through every pass and writes back: each frame is a generated
+range whose definition is a zero-width scope naming the function, an
+inlined frame's range records its call site, and the mapping keeps the
+innermost position and function name. Binaryen 133 drops these fields, so
+the SDK pins 134. Preparation re-encodes every map itself, including after
+Binaryen, so the embedded map has one writer; a later change in the
+proposal's shape becomes a new section version. Kandelo reads only these
+call stacks, not the proposal's scope extents, variables or bindings, so
+the map does not give locals or variable values.
 DWARF and map bytes, line rows, filenames and paths have explicit budgets;
 exceeding one fails preparation. Filenames are diagnostic metadata, never
 permission to read host files. The source-map reader covers linked DWARF 4

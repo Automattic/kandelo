@@ -1,7 +1,7 @@
 /** Synchronous capture in the executing process worker, with no trace-ID cache. */
 import * as wire from "./generated/program-extensions";
 import { checkedWasmGuestPointerOffset, type WasmGuestPointer } from "./wasm-guest-pointer";
-import { WasmDebugInfo } from "./wasm-debug-info";
+import { WasmDebugInfo, type SourceLocation } from "./wasm-debug-info";
 import { checkProcessWriteRange, writeProcessBytes, type ProcessMemorySource } from "./process-memory-views";
 
 const encoder = new TextEncoder();
@@ -55,13 +55,39 @@ export function captureWasmStackText(): string {
   }
 }
 
-/** All state, metadata, memory access and capture remain in this worker. */
+interface StackRecord { name?: string; location?: SourceLocation; inlined: boolean }
+
+/**
+ * The records one engine frame becomes. Version 1 writes the frame alone at
+ * its innermost source position. Version 2 writes each function inlined at
+ * the PC first, innermost first and flagged inlined, then the frame's own
+ * function at the call into the first of them. An inlined function's name is
+ * only its debug-map name: the engine's text names the enclosing function.
+ */
+function stackRecords(
+  version: 1 | 2,
+  frame: WasmStackFrame,
+  resolved: ReturnType<WasmDebugInfo["resolve"]>,
+): StackRecord[] {
+  const name = resolved?.name ?? frame.name;
+  if (version === 1 || !resolved?.frames) return [{ name, location: resolved?.location, inlined: false }];
+  return resolved.frames.map(entry => entry.inlined
+    ? { name: entry.name, location: entry.location, inlined: true }
+    : { name, location: entry.location, inlined: false });
+}
+
+/**
+ * All state, metadata, memory access and capture remain in this worker.
+ * `version` selects the packet: 1 for `kandelo.stack.v1`, 2 for
+ * `kandelo.stack.v2` (docs/program-extensions.md).
+ */
 export function createStackCaptureImport(
   memory: ProcessMemorySource,
   ptrWidth: 4 | 8,
   programBytes: ArrayBuffer | (() => ArrayBuffer),
   singleGuestModule: () => boolean,
   capture: () => string = captureWasmStackText,
+  version: 1 | 2 = 1,
 ): (pointer: WasmGuestPointer, capacity: number, maximumFrames: number) => number {
   let metadata: WasmDebugInfo | undefined;
   return (pointer, capacity, maximumFrames) => {
@@ -77,6 +103,7 @@ export function createStackCaptureImport(
     try {
       known = singleGuestModule();
       if (known) metadata ??= new WasmDebugInfo(typeof programBytes === "function" ? programBytes() : programBytes);
+      // Every engine frame is at least one record, so no more are needed.
       frames = parseWasmStack(capture(), maximumFrames);
     } catch { return wire.STACK_INVALID_ARGUMENT; }
 
@@ -87,37 +114,47 @@ export function createStackCaptureImport(
     let flags = frames.truncated ? wire.STACK_FLAG_TRUNCATED as number : 0;
     if (!known) flags |= wire.STACK_FLAG_MODULE_UNRESOLVED;
     else packet.set(metadata!.sha256, wire.STACK_MODULE_HASH_OFFSET);
+    const nameBuffer = new Uint8Array(wire.STACK_MAX_NAME_BYTES);
     for (const frame of frames.frames) {
       const resolved = known ? metadata!.resolve(frame.index, frame.pc) : undefined;
       if (!resolved) flags |= wire.STACK_FLAG_MODULE_UNRESOLVED;
-      const rawName = resolved?.name ?? frame.name;
-      const nameBuffer = new Uint8Array(wire.STACK_MAX_NAME_BYTES);
-      const name = rawName === undefined ? new Uint8Array() : (() => {
-        const encoded = encoder.encodeInto(rawName, nameBuffer);
-        if (encoded.read !== rawName.length) flags |= wire.STACK_FLAG_TRUNCATED;
-        return nameBuffer.subarray(0, encoded.written);
-      })();
-      const file = resolved?.location ? encoder.encode(resolved.location.file) : new Uint8Array();
-      const length = wire.STACK_FRAME_HEADER_BYTES + name.length + file.length;
+      const records = stackRecords(version, frame, resolved);
+      // An engine frame's records are written together or not at all.
+      if (count + records.length > maximumFrames) { flags |= wire.STACK_FLAG_TRUNCATED; break; }
+      let nameFlags = 0;
+      const encoded = records.map(record => {
+        const name = record.name === undefined ? new Uint8Array() : (() => {
+          const result = encoder.encodeInto(record.name, nameBuffer);
+          if (result.read !== record.name.length) nameFlags |= wire.STACK_FLAG_TRUNCATED;
+          return nameBuffer.slice(0, result.written);
+        })();
+        const file = record.location ? encoder.encode(record.location.file) : new Uint8Array();
+        return { record, name, file, length: wire.STACK_FRAME_HEADER_BYTES + name.length + file.length };
+      });
+      const length = encoded.reduce((total, entry) => total + entry.length, 0);
       if (length > capacity - used) { flags |= wire.STACK_FLAG_TRUNCATED; break; }
-      let frameFlags = resolved ? wire.STACK_FRAME_MODULE_KNOWN as number : 0;
-      if (frame.pc !== undefined) frameFlags |= wire.STACK_FRAME_HAS_PC;
-      if (name.length) frameFlags |= wire.STACK_FRAME_HAS_NAME;
-      if (resolved?.location) frameFlags |= wire.STACK_FRAME_HAS_SOURCE;
-      view.setUint32(used, frame.index, true);
-      view.setUint32(used + wire.STACK_FRAME_FLAGS_OFFSET, frameFlags, true);
-      view.setBigUint64(used + wire.STACK_FRAME_PC_OFFSET, BigInt(frame.pc ?? 0), true);
-      view.setUint32(used + wire.STACK_FRAME_LINE_OFFSET, resolved?.location?.line ?? 0, true);
-      view.setUint32(used + wire.STACK_FRAME_COLUMN_OFFSET, resolved?.location?.column ?? 0, true);
-      view.setUint32(used + wire.STACK_FRAME_NAME_LENGTH_OFFSET, name.length, true);
-      view.setUint32(used + wire.STACK_FRAME_FILE_LENGTH_OFFSET, file.length, true);
-      packet.set(name, used + wire.STACK_FRAME_HEADER_BYTES);
-      packet.set(file, used + wire.STACK_FRAME_HEADER_BYTES + name.length);
-      used += length;
-      count++;
+      flags |= nameFlags;
+      for (const { record, name, file, length } of encoded) {
+        let frameFlags = resolved ? wire.STACK_FRAME_MODULE_KNOWN as number : 0;
+        if (frame.pc !== undefined) frameFlags |= wire.STACK_FRAME_HAS_PC;
+        if (name.length) frameFlags |= wire.STACK_FRAME_HAS_NAME;
+        if (record.location) frameFlags |= wire.STACK_FRAME_HAS_SOURCE;
+        if (record.inlined) frameFlags |= wire.STACK2_FRAME_INLINED;
+        view.setUint32(used, frame.index, true);
+        view.setUint32(used + wire.STACK_FRAME_FLAGS_OFFSET, frameFlags, true);
+        view.setBigUint64(used + wire.STACK_FRAME_PC_OFFSET, BigInt(frame.pc ?? 0), true);
+        view.setUint32(used + wire.STACK_FRAME_LINE_OFFSET, record.location?.line ?? 0, true);
+        view.setUint32(used + wire.STACK_FRAME_COLUMN_OFFSET, record.location?.column ?? 0, true);
+        view.setUint32(used + wire.STACK_FRAME_NAME_LENGTH_OFFSET, name.length, true);
+        view.setUint32(used + wire.STACK_FRAME_FILE_LENGTH_OFFSET, file.length, true);
+        packet.set(name, used + wire.STACK_FRAME_HEADER_BYTES);
+        packet.set(file, used + wire.STACK_FRAME_HEADER_BYTES + name.length);
+        used += length;
+        count++;
+      }
     }
     view.setUint32(0, wire.STACK_MAGIC, true);
-    view.setUint16(wire.STACK_VERSION_OFFSET, wire.STACK_VERSION, true);
+    view.setUint16(wire.STACK_VERSION_OFFSET, version === 1 ? wire.STACK_VERSION : wire.STACK2_VERSION, true);
     view.setUint16(wire.STACK_FLAGS_OFFSET, flags, true);
     view.setUint32(wire.STACK_COUNT_OFFSET, count, true);
     view.setUint32(wire.STACK_LENGTH_OFFSET, used, true);

@@ -13,6 +13,8 @@ import {
   RESERVED_MODULE_PREFIX,
   STACK_IMPORT,
   STACK_MODULE,
+  STACK2_IMPORT,
+  STACK2_MODULE,
   STACK_FAULT_IMPORT,
   STACK_FAULT_MODULE,
   STAT_CACHE_IMPORT,
@@ -37,6 +39,7 @@ interface FunctionImport {
 /** Each implemented extension module and its single `(pointer, i32, i32) -> i32` import. */
 const EXTENSION_IMPORTS: ReadonlyMap<string, string> = new Map([
   [STACK_MODULE, STACK_IMPORT],
+  [STACK2_MODULE, STACK2_IMPORT],
   [KLOG_MODULE, KLOG_IMPORT],
   [KGPU2_MODULE, KGPU2_IMPORT],
   [LOADER_MODULE, LOADER_IMPORT],

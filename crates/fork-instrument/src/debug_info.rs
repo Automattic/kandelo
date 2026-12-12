@@ -5,14 +5,20 @@ use gimli::{ColumnType, Dwarf, EndianSlice, LittleEndian, Reader};
 use std::{collections::BTreeMap, ops::Range};
 use wasmparser::{Encoding, Parser, Payload};
 
+mod scopes;
 mod source_map;
+pub use scopes::{Context as InlineContext, Frame, Inlining};
 pub(crate) use source_map::Recorder;
 pub use source_map::SourceMap;
 
 /// Optional, additive diagnostic metadata. Appended after Code, so embedding
 /// it cannot move the instruction offsets described by the map.
 pub const SECTION: &str = "kandelo.debug.lines";
+/// Version 1 is a flat map. Version 2 adds inlined call stacks in the
+/// scopes proposal's `scopes` and `ranges` (the 2026-11-10 shape); a map
+/// without inlined code keeps version 1, so older readers still use it.
 const MAP_MAGIC: &[u8; 8] = b"KDBG\x01\0\0\0";
+const MAP_MAGIC_STACKS: &[u8; 8] = b"KDBG\x02\0\0\0";
 
 pub fn embedded_map(input: &[u8], limits: Limits) -> Result<Option<SourceMap>> {
     ensure!(
@@ -28,7 +34,7 @@ pub fn embedded_map(input: &[u8], limits: Limits) -> Result<Option<SourceMap>> {
                 use sha2::{Digest, Sha256};
                 let data = section.data();
                 ensure!(
-                    data.len() >= 48 && &data[..8] == MAP_MAGIC,
+                    data.len() >= 48 && (&data[..8] == MAP_MAGIC || &data[..8] == MAP_MAGIC_STACKS),
                     "unsupported embedded source-map format"
                 );
                 let range = code_range(input)?;
@@ -82,7 +88,11 @@ pub fn attach_map(
     spool.write_all(&header)?;
     spool.write_all(&name)?;
     let code = code_range(input.bytes())?;
-    spool.write_all(MAP_MAGIC)?;
+    spool.write_all(if parsed.inlining.is_empty() {
+        MAP_MAGIC
+    } else {
+        MAP_MAGIC_STACKS
+    })?;
     spool.write_all(&(code.start as u64).to_le_bytes())?;
     spool.write_all(&Sha256::digest(&input.bytes()[code]))?;
     spool.write_all(map.bytes())?;
@@ -112,12 +122,15 @@ impl Default for Limits {
 }
 
 /// File indices refer to `LineTable::files`; line and column are zero-based.
-/// A zero column also represents DWARF's left-edge location.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A zero column also represents DWARF's left-edge location. A nonzero
+/// `context` names the inlined call stack the location is in
+/// ([`Inlining::contexts`]); 0 is code that was not inlined.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Location {
     pub file: u32,
     pub line: u32,
     pub column: u32,
+    pub context: u32,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Span {
@@ -129,6 +142,8 @@ struct Span {
 #[derive(Debug)]
 pub struct LineTable {
     pub files: Vec<String>,
+    /// Inlined call stacks from DWARF's inlined-subroutine entries.
+    pub inlining: Inlining,
     spans: Vec<Span>,
 }
 impl LineTable {
@@ -185,6 +200,8 @@ impl LineTable {
         let mut units = dwarf.units();
         let mut files = Files::new(limits);
         let mut spans = Vec::new();
+        let mut inlining = Inlining::default();
+        let mut inlined = Vec::new();
         let mut total_rows = 0usize;
         while let Some(header) = units.next().context("reading DWARF unit header")? {
             let unit = dwarf.unit(header).context("reading DWARF unit")?;
@@ -236,19 +253,31 @@ impl LineTable {
                                 u32::try_from(column.get() - 1).context("DWARF column too large")?
                             }
                         },
+                        context: 0,
                     })
                 } else {
                     None
                 };
                 previous = Some((row.address(), location));
             }
+            read_inlined(
+                &dwarf,
+                &unit,
+                &code,
+                &mut files,
+                &mut inlining,
+                &mut inlined,
+                limits,
+            )?;
         }
         normalize(&mut spans);
+        let spans = apply_inlining(spans, inlined);
         if !spans.iter().any(|span| span.location.is_some()) {
             return Ok(None);
         }
         Ok(Some(Self {
             files: files.paths,
+            inlining,
             spans,
         }))
     }
@@ -271,7 +300,7 @@ impl LineTable {
     ) -> Result<crate::artifact_io::MappedArtifact> {
         let source_base = code_offset(original)?;
         let output_base = code_offset(output)?;
-        let mut map = source_map::Writer::new(&self.files, limit)?;
+        let mut map = source_map::Writer::new(&self.files, &self.inlining, limit)?;
         for span in &self.spans {
             if let Some(location) = span.location {
                 map.range(
@@ -325,6 +354,227 @@ fn normalize(spans: &mut Vec<Span>) {
         }
     }
     spans.truncate(count);
+}
+
+/// Code that an inlined-subroutine entry covers, absolute in the module, at
+/// its depth of inlining and with its call stack.
+struct InlinedSpan {
+    start: u64,
+    end: u64,
+    depth: usize,
+    context: u32,
+}
+
+/// One function on the entry path while walking a unit: a subprogram (a
+/// root) or an inlined subroutine with where it was called.
+struct Enclosing {
+    depth: isize,
+    root: bool,
+    name: Option<u32>,
+    call_site: Option<Location>,
+}
+
+/// Record every inlined subroutine in `unit` with the call stack from its
+/// subprogram down to it.
+fn read_inlined(
+    dwarf: &Dwarf<DwarfReader<'_>>,
+    unit: &gimli::Unit<DwarfReader<'_>>,
+    code: &Range<usize>,
+    files: &mut Files,
+    inlining: &mut Inlining,
+    inlined: &mut Vec<InlinedSpan>,
+    limits: Limits,
+) -> Result<()> {
+    let header = unit.line_program.as_ref().map(|program| program.header().clone());
+    let mut unit_files = BTreeMap::new();
+    let mut path: Vec<Enclosing> = Vec::new();
+    let mut depth = 0isize;
+    let mut entries = unit.entries();
+    while let Some((delta, entry)) = entries.next_dfs().context("reading DWARF entries")? {
+        depth += delta;
+        while path.last().is_some_and(|enclosing| enclosing.depth >= depth) {
+            path.pop();
+        }
+        let root = match entry.tag() {
+            gimli::DW_TAG_subprogram => true,
+            gimli::DW_TAG_inlined_subroutine => false,
+            _ => continue,
+        };
+        let name = function_name(dwarf, unit, entry, limits)?
+            .map(|name| inlining.name(&name, limits))
+            .transpose()?;
+        let call_site = if root {
+            None
+        } else {
+            call_site(dwarf, unit, header.as_ref(), entry, files, &mut unit_files, limits)?
+        };
+        if !root
+            && let Some(start) = path.iter().rposition(|enclosing| enclosing.root)
+        {
+            // Each function on the path called the next one at that one's
+            // call site; this entry's call site is in its parent.
+            let chain = &path[start..];
+            let sites = chain[1..]
+                .iter()
+                .map(|enclosing| enclosing.call_site)
+                .chain(std::iter::once(call_site));
+            let callers: Option<Vec<scopes::Frame>> = chain
+                .iter()
+                .zip(sites)
+                .map(|(enclosing, site)| {
+                    site.map(|location| scopes::Frame {
+                        name: enclosing.name,
+                        location,
+                    })
+                })
+                .collect();
+            if let Some(callers) = callers {
+                let context = inlining.context(scopes::Context { callers, name }, limits)?;
+                let mut ranges = dwarf.die_ranges(unit, entry).context("reading inlined ranges")?;
+                while let Some(range) = ranges.next().context("reading inlined ranges")? {
+                    if let Some(span) = code_span(code, range.begin, range.end) {
+                        ensure!(inlined.len() < limits.rows, "DWARF inlined code exceeds debug row budget");
+                        inlined.push(InlinedSpan {
+                            start: span.start,
+                            end: span.end,
+                            depth: chain.len(),
+                            context,
+                        });
+                    }
+                }
+            }
+        }
+        path.push(Enclosing {
+            depth,
+            root,
+            name,
+            call_site,
+        });
+    }
+    Ok(())
+}
+
+/// A function's linkage name, which Rust demangles, or its name, following
+/// abstract origins and specifications within the unit.
+fn function_name(
+    dwarf: &Dwarf<DwarfReader<'_>>,
+    unit: &gimli::Unit<DwarfReader<'_>>,
+    entry: &gimli::DebuggingInformationEntry<DwarfReader<'_>>,
+    limits: Limits,
+) -> Result<Option<String>> {
+    let mut current = entry.clone();
+    for _ in 0..8 {
+        for attribute in [
+            gimli::DW_AT_linkage_name,
+            gimli::DW_AT_MIPS_linkage_name,
+            gimli::DW_AT_name,
+        ] {
+            if let Some(value) = current.attr_value(attribute)? {
+                let name = reader_string(dwarf.attr_string(unit, value)?, limits.path_bytes)?;
+                return Ok(Some(name));
+            }
+        }
+        let next = match current.attr_value(gimli::DW_AT_abstract_origin)? {
+            Some(value) => Some(value),
+            None => current.attr_value(gimli::DW_AT_specification)?,
+        };
+        match next {
+            Some(gimli::AttributeValue::UnitRef(offset)) => current = unit.entry(offset)?,
+            _ => return Ok(None),
+        }
+    }
+    Ok(None)
+}
+
+/// Where an inlined subroutine was called, from its `DW_AT_call_*`.
+fn call_site(
+    dwarf: &Dwarf<DwarfReader<'_>>,
+    unit: &gimli::Unit<DwarfReader<'_>>,
+    header: Option<&gimli::LineProgramHeader<DwarfReader<'_>>>,
+    entry: &gimli::DebuggingInformationEntry<DwarfReader<'_>>,
+    files: &mut Files,
+    unit_files: &mut BTreeMap<u64, u32>,
+    limits: Limits,
+) -> Result<Option<Location>> {
+    let number = |attribute| match entry.attr_value(attribute).ok().flatten() {
+        Some(gimli::AttributeValue::Udata(value)) => Some(value),
+        Some(gimli::AttributeValue::Data1(value)) => Some(u64::from(value)),
+        Some(gimli::AttributeValue::Data2(value)) => Some(u64::from(value)),
+        Some(gimli::AttributeValue::Data4(value)) => Some(u64::from(value)),
+        Some(gimli::AttributeValue::Data8(value)) => Some(value),
+        Some(gimli::AttributeValue::FileIndex(value)) => Some(value),
+        _ => None,
+    };
+    let (Some(header), Some(index), Some(line)) = (
+        header,
+        number(gimli::DW_AT_call_file),
+        number(gimli::DW_AT_call_line),
+    ) else {
+        return Ok(None);
+    };
+    if line == 0 {
+        return Ok(None);
+    }
+    let file = if let Some(&id) = unit_files.get(&index) {
+        id
+    } else {
+        let Some(entry) = header.file(index) else {
+            return Ok(None);
+        };
+        let id = files.intern(source_path(dwarf, unit, header, entry, limits.path_bytes)?)?;
+        unit_files.insert(index, id);
+        id
+    };
+    Ok(Some(Location {
+        file,
+        line: u32::try_from(line - 1).context("DWARF call line too large")?,
+        column: u32::try_from(number(gimli::DW_AT_call_column).unwrap_or(1).saturating_sub(1))
+            .context("DWARF call column too large")?,
+        context: 0,
+    }))
+}
+
+/// Split `spans` where inlined code starts or ends, and give each piece the
+/// call stack of the innermost inlined subroutine around it.
+fn apply_inlining(spans: Vec<Span>, mut inlined: Vec<InlinedSpan>) -> Vec<Span> {
+    if inlined.is_empty() {
+        return spans;
+    }
+    inlined.sort_by_key(|span| (span.start, span.depth));
+    let mut points: Vec<u64> = inlined.iter().flat_map(|span| [span.start, span.end]).collect();
+    points.sort_unstable();
+    points.dedup();
+    let mut pieces = Vec::with_capacity(spans.len());
+    let mut point = 0;
+    for span in spans {
+        while point < points.len() && points[point] <= span.start {
+            point += 1;
+        }
+        let mut start = span.start;
+        let mut split = point;
+        while split < points.len() && points[split] < span.end {
+            pieces.push(Span { start, end: points[split], ..span });
+            start = points[split];
+            split += 1;
+        }
+        pieces.push(Span { start, ..span });
+    }
+    let mut next = 0;
+    let mut active: Vec<&InlinedSpan> = Vec::new();
+    for piece in &mut pieces {
+        while next < inlined.len() && inlined[next].start <= piece.start {
+            active.push(&inlined[next]);
+            next += 1;
+        }
+        active.retain(|span| span.start <= piece.start && piece.start < span.end);
+        if let (Some(innermost), Some(location)) = (
+            active.iter().max_by_key(|span| span.depth),
+            piece.location.as_mut(),
+        ) {
+            location.context = innermost.context;
+        }
+    }
+    pieces
 }
 
 fn reader_string(reader: DwarfReader<'_>, limit: usize) -> Result<String> {
@@ -434,6 +684,7 @@ mod tests {
             file,
             line: 2,
             column: 4,
+            context: 0,
         })
     }
     #[test]
@@ -464,6 +715,7 @@ mod tests {
     fn lookup_does_not_cross_sequence_ends_or_gaps() {
         let table = LineTable {
             files: vec![],
+            inlining: Default::default(),
             spans: vec![
                 Span {
                     start: 10,
@@ -519,8 +771,10 @@ mod tests {
             file: 0,
             line: 2,
             column: 0,
+            context: 0,
         };
-        let mut writer = source_map::Writer::new(&["source.rs".into()], 4096).unwrap();
+        let inlining = Default::default();
+        let mut writer = source_map::Writer::new(&["source.rs".into()], &inlining, 4096).unwrap();
         writer
             .range(offset as u64, offset as u64 + 1, location)
             .unwrap();

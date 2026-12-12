@@ -699,6 +699,31 @@ section, the program digest and `HOST_ADAPTER_VERSION` are unchanged. See
 [program extensions](program-extensions.md#fork-continuation-tables-version-1)
 and [fork instrumentation](fork-instrumentation.md#resume-and-transit-tables).
 
+### The `kandelo.stack.v2` extension
+
+`kandelo.stack.v2` is a new [program extension](program-extensions.md#stack-capture-version-2),
+served beside `kandelo.stack.v1`, not a change to v1: it adds a record for
+each inlined function, which v1's meanings cannot carry. v1's signature,
+wire fields and packets are unchanged. The process worker serves both
+versions itself; neither issues a kernel request, so no kernel export,
+import, request or kernel-host wire format changes, and
+`HOST_ADAPTER_VERSION` is unchanged. Every program-surface section stays
+byte-identical, so the program digest is unchanged and `ABI_VERSION` stays
+56. The kernel's `uname` extension digest changes, because it covers every
+served extension.
+
+As with `kandelo.kgpu.v2` beside v1, `__kandelo_stack_capture_v2` is kept
+out of `libc/glue/kandelo-link-imports.txt` (`linkAllowance: false`),
+because that file is a build input of every package; the Rust standard
+library names the import's module itself. What rebuilds: the admission
+lists that name v2 (`crates/program-abi`, `crates/wasm-artifact`) are
+inputs of the fork-instrumentation tool, so fork-instrumented program
+packages rebuild once; the program policy module and the standalone
+resolver bundle are derived from the same lists; and the Rust standard
+library backend now imports v2, so the Rust sysroot and every Rust
+program rebuild. A Rust program built before this change keeps importing
+v1 and runs unchanged.
+
 ### Frozen baseline records
 
 A program can depend on behavior that a frozen supported baseline never
