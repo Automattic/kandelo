@@ -41,7 +41,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BroadcastChannel, MessageChannel, type MessagePort as NodeMessagePort } from 'node:worker_threads';
-import { resolveBinary } from '../src/binary-resolver';
+import { resolveBinary, sourceOnlyBinaryRoot } from '../src/binary-resolver';
 import { NodeKernelHost } from '../src/node-kernel-host';
 import type { SyscallTraceEvent } from '../src/kernel-worker';
 import { sharedMemoryProgramPath } from '../src/shared-memory-program';
@@ -143,11 +143,11 @@ const KGPU_SUBMISSION_SUBMIT = 1, KGPU_COMPLETION_RETIRED = 1, KGPU_ACCESS_READ 
 /** A dependency's install prefix as the resolver reports it (the
  * libraries scripts/build-programs.sh links kgpu-egl-wayland with). A
  * test never builds packages, so a missing one is a provisioning error. */
-function depPrefix(name: string): string {
+function depPrefix(name: string, env: NodeJS.ProcessEnv): string {
   const configured = process.env.WASM_POSIX_XTASK_BIN;
   const host = configured ? '' : execFileSync('rustc', ['-vV'], { encoding: 'utf8' }).match(/^host: (.+)$/m)![1]!;
   const prefix = execFileSync(configured ?? 'cargo', [...(configured ? [] : ['run', '-p', 'xtask', '--target', host, '--quiet', '--']),
-    'build-deps', 'path', name], { cwd: root, encoding: 'utf8' }).trim();
+    'build-deps', 'path', name], { cwd: root, encoding: 'utf8', env }).trim();
   if (!existsSync(prefix)) throw Error(`${name} is not resolved at ${prefix}; run scripts/build-programs.sh (or cargo xtask build-deps resolve ${name})`);
   return prefix;
 }
@@ -157,8 +157,15 @@ function depPrefix(name: string): string {
  * libgbm, libdrm) with the xdg-shell glue wayland-scanner generates from
  * the resolved protocol XML, at its guest path and grouped. */
 function waylandClientFiles(): File[] {
-  const wayland = depPrefix('libwayland'), ffi = depPrefix('libffi');
-  const xml = join(depPrefix('wayland-protocols'), 'share/wayland-protocols/stable/xdg-shell/xdg-shell.xml');
+  // The default binary resolver can select a SourceOnly compositor while
+  // still allowing standalone test programs outside its projection. Resolve
+  // the client libraries with the same policy as the selected compositor.
+  const sourceOnlySway = join(root, 'local-binaries/source-only-v1/programs/wasm32/sway/sway.wasm');
+  const env = sourceOnlyBinaryRoot() !== null || resolveBinary('programs/sway/sway.wasm') === sourceOnlySway
+    ? { ...process.env, WASM_POSIX_RESOLUTION_POLICY: 'source-only-v1' }
+    : process.env;
+  const wayland = depPrefix('libwayland', env), ffi = depPrefix('libffi', env);
+  const xml = join(depPrefix('wayland-protocols', env), 'share/wayland-protocols/stable/xdg-shell/xdg-shell.xml');
   mkdirSync(join(root, '.scratch'), { recursive: true });
   const generated = mkdtempSync(join(root, '.scratch/kgpu-wayland-client-'));
   try {
