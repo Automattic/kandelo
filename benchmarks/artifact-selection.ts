@@ -6,6 +6,8 @@ import {
   type ResolvedRootfsArtifact,
 } from "../host/src/node-kernel-host.js";
 
+import { SYSCALL_IO_PROGRAMS } from "./syscall-io-programs.js";
+
 export interface BenchmarkRuntimeArtifactSelection {
   logicalPath: string;
   selectedPath: string | null;
@@ -26,18 +28,10 @@ export interface BenchmarkStaticArtifactSelection {
 }
 
 export const BENCHMARK_STATIC_ARTIFACTS: BenchmarkStaticArtifactSelection[] = [
-  {
-    path: "benchmarks/wasm/pipe-throughput.wasm",
+  ...SYSCALL_IO_PROGRAMS.map((name) => ({
+    path: `benchmarks/wasm/${name}.wasm`,
     suites: ["syscall-io"],
-  },
-  {
-    path: "benchmarks/wasm/file-throughput.wasm",
-    suites: ["syscall-io"],
-  },
-  {
-    path: "benchmarks/wasm/syscall-latency.wasm",
-    suites: ["syscall-io"],
-  },
+  })),
   {
     path: "benchmarks/wasm/stdin-throughput.wasm",
     suites: ["stdin-throughput"],
