@@ -17,6 +17,7 @@ import { notifyReadiness, readinessGeneration } from "./readiness-generation";
 import type { NetworkAddress, NetworkIO, UdpReceiveTarget } from "../types";
 import { EgressLink, SyntheticHostAddresses } from "./egress-link";
 import { NET_READINESS } from "../generated/abi";
+import { readHttpRequestHead } from "./http-request-head";
 import { EagainError } from "./fetch-backend";
 import {
   parseNumericIpv4Hostname,
@@ -117,45 +118,6 @@ function appendHttpResponse(conn: HttpConnectionState, piece: Uint8Array): void 
   conn.responseBuf = concatBuffers(unread, piece);
   if (piece.length) notifyReadiness(conn, 0);
   conn.responseOffset = 0;
-}
-
-function findHeaderEnd(buf: Uint8Array): number {
-  for (let i = 0; i <= buf.length - 4; i++) {
-    if (buf[i] === 0x0d && buf[i + 1] === 0x0a && buf[i + 2] === 0x0d && buf[i + 3] === 0x0a) {
-      return i;
-    }
-  }
-  return -1;
-}
-
-function parseContentLength(headers: string): number {
-  const match = headers.match(/content-length:\s*(\d+)/i);
-  return match ? parseInt(match[1], 10) : 0;
-}
-
-function parseHttpRequest(buf: Uint8Array, headerEnd: number): {
-  method: string;
-  path: string;
-  version: string;
-  headers: HttpHeaderOccurrence[];
-  body: Uint8Array | null;
-} {
-  const headerStr = new TextDecoder().decode(buf.subarray(0, headerEnd));
-  const lines = headerStr.split("\r\n");
-  const [method, path, version] = lines[0].split(" ");
-  const headers: HttpHeaderOccurrence[] = [];
-  for (let i = 1; i < lines.length; i++) {
-    const colon = lines[i].indexOf(":");
-    if (colon > 0) {
-      headers.push([
-        lines[i].substring(0, colon).trim(),
-        lines[i].substring(colon + 1).trim(),
-      ]);
-    }
-  }
-  const bodyStart = headerEnd + 4;
-  const body = bodyStart < buf.length ? buf.subarray(bodyStart) : null;
-  return { method, path, version, headers, body };
 }
 
 function indexOfCRLF(buf: Uint8Array, from: number): number {
@@ -304,13 +266,15 @@ const HOP_BY_HOP_HEADERS = new Set([
 ]);
 
 function formatHttpResponse(
+  requestVersion: string,
   status: number,
   statusText: string,
   headers: Headers,
   body: ArrayBuffer,
 ): Uint8Array {
   const bodyBytes = new Uint8Array(body);
-  let headerStr = `HTTP/1.1 ${status} ${statusText}\r\n`;
+  const version = requestVersion === "HTTP/1.0" ? "HTTP/1.0" : "HTTP/1.1";
+  let headerStr = `${version} ${status} ${statusText}\r\n`;
   headers.forEach((value, key) => {
     if (!HOP_BY_HOP_HEADERS.has(key.toLowerCase()) && key.toLowerCase() !== "content-length") {
       headerStr += `${key}: ${value}\r\n`;
@@ -387,6 +351,7 @@ async function* httpResponseBytes(
 ): AsyncGenerator<Uint8Array> {
   if (!responseStreams(method, version, response)) {
     yield formatHttpResponse(
+      version,
       response.status,
       response.statusText,
       response.headers,
@@ -740,13 +705,18 @@ export class TlsNetworkBackend implements NetworkIO {
   private tryProcessHttpRequest(conn: TlsConnectionState): void {
     if (conn.httpResponsePending || conn.closed) return;
 
-    const headerEnd = findHeaderEnd(conn.plaintextBuf);
-    if (headerEnd === -1) return;
-
-    const headerStr = new TextDecoder().decode(conn.plaintextBuf.subarray(0, headerEnd));
-    const contentLength = parseContentLength(headerStr);
-    const isChunked = /transfer-encoding:[^\r\n]*\bchunked\b/i.test(headerStr);
-    const bodyStart = headerEnd + 4;
+    let request;
+    try {
+      request = readHttpRequestHead(conn.plaintextBuf);
+    } catch (error) {
+      conn.error = error as Error;
+      conn.abort.abort(error);
+      markTlsClosed(conn);
+      conn.tls.close().catch(() => {});
+      return;
+    }
+    if (!request) return;
+    const { method, path, version, headers, contentLength, chunked, bodyStart } = request;
     const bodyReceived = conn.plaintextBuf.length - bodyStart;
 
     // Determine whether the full request body has arrived, and isolate exactly
@@ -754,7 +724,7 @@ export class TlsNetworkBackend implements NetworkIO {
     // connection now stays open to receive.
     let requestBody: Uint8Array | null;
     let totalRequestLen: number;
-    if (isChunked) {
+    if (chunked) {
       const parsed = parseChunkedBody(conn.plaintextBuf, bodyStart);
       if (!parsed) return; // terminating zero-chunk not here yet
       requestBody = parsed.body.length > 0 ? parsed.body : null;
@@ -770,7 +740,6 @@ export class TlsNetworkBackend implements NetworkIO {
     // Complete HTTP request — parse and fetch
     conn.httpResponsePending = true;
 
-    const { method, path, version, headers } = parseHttpRequest(conn.plaintextBuf, headerEnd);
     const keepAlive = requestKeepsConnectionAlive(version, headers);
 
     // Consume exactly this request from the plaintext buffer.
@@ -855,6 +824,7 @@ export class TlsNetworkBackend implements NetworkIO {
         // fetch leaves no reliable way to continue this connection.
         const errorBody = `Error fetching ${url}: ${err}`;
         const errorResponse = formatHttpResponse(
+          version,
           502,
           "Bad Gateway",
           new Headers({ "Content-Type": "text/plain" }),
@@ -891,18 +861,13 @@ export class TlsNetworkBackend implements NetworkIO {
     newBuf.set(data, conn.sendBuf.length);
     conn.sendBuf = newBuf;
 
-    const headerEnd = findHeaderEnd(conn.sendBuf);
-    if (headerEnd === -1) return data.length;
+    const request = readHttpRequestHead(conn.sendBuf);
+    if (!request) return data.length;
+    const { method, path, version, headers, contentLength, bodyStart } = request;
+    if (conn.sendBuf.length - bodyStart < contentLength) return data.length;
 
-    const headerStr = new TextDecoder().decode(conn.sendBuf.subarray(0, headerEnd));
-    const contentLength = parseContentLength(headerStr);
-    const bodyStart = headerEnd + 4;
-    const bodyReceived = conn.sendBuf.length - bodyStart;
-
-    if (contentLength > 0 && bodyReceived < contentLength) return data.length;
-
-    // Complete request — parse and issue fetch
-    const { method, path, version, headers, body } = parseHttpRequest(conn.sendBuf, headerEnd);
+    // Complete request — parse and issue fetch.
+    const body = conn.sendBuf.subarray(bodyStart);
     const hostHeader = lastHeaderValue(headers, "host");
     const scheme = conn.port === 443 ? "https" : "http";
     const portSuffix = (conn.port === 80 || conn.port === 443) ? "" : `:${conn.port}`;
@@ -916,7 +881,7 @@ export class TlsNetworkBackend implements NetworkIO {
     const browserHeaders = browserRepresentableHeaders(headers);
 
     const fetchBody: Uint8Array<ArrayBuffer> | undefined =
-      body && body.length > 0 ? new Uint8Array(body) as Uint8Array<ArrayBuffer> : undefined;
+      body.length > 0 ? new Uint8Array(body) as Uint8Array<ArrayBuffer> : undefined;
     const url = this.corsProxy ? this.corsProxy.urlFor(upstreamUrl) : upstreamUrl;
 
     const generation = ++conn.requestGeneration;

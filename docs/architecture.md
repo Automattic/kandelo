@@ -5829,6 +5829,10 @@ Browsers cannot create external raw TCP or UDP sockets. Local loopback and `Loca
 
 2. **TlsNetworkBackend**: Terminates the guest's TLS connection with a generated, in-VFS CA and sends the decoded HTTP request through browser `fetch()`. Service-worker-controlled apps may proxy cross-origin fetches transparently. Other embedders set `BrowserKernelOptions.corsProxyUrl`; the option crosses the main-thread/worker protocol and routes backend fetches through the application's CORS proxy.
 
+   The browser adapters accept HTTP request heads with either CRLF or
+   consistent LF line endings. HTTP/1.0 requests receive an HTTP/1.0
+   response with a known body length.
+
    The shared TLS 1.2 implementation and its upstream NOTICE live in
    `host/src/networking/tls/`, inside the host runtime's source/declaration
    boundary; the host build preserves its NOTICE in

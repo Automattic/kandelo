@@ -190,6 +190,52 @@ async function waitForReadable(
   throw new Error("timed out waiting for readable bytes");
 }
 
+it.each([
+  ["plain Fetch", () => new FetchNetworkBackend()],
+  ["TLS adapter on a cleartext port", () => new TlsNetworkBackend()],
+] as const)("waits for the full LF-delimited request body with %s", async (_name, makeBackend) => {
+  const fetchMock = vi.fn().mockResolvedValue(new Response("legacy request"));
+  vi.stubGlobal("fetch", fetchMock);
+  const backend = makeBackend();
+  backend.connect(1, backend.getaddrinfo("example.test"), 80);
+  try {
+    backend.send(
+      1,
+      encoder.encode("POST /legacy HTTP/1.0\nHost: example.test\nContent-Length: 4\n"),
+      0,
+    );
+    backend.send(1, encoder.encode("\npa"), 0);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    backend.send(1, encoder.encode("rt"), 0);
+    const response = await recvResponse(backend, 1);
+    expect(response).toMatch(/^HTTP\/1\.0 200/);
+    expect(response).toContain("legacy request");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe("http://example.test/legacy");
+    expect(decoder.decode((fetchMock.mock.calls[0][1] as RequestInit).body as Uint8Array)).toBe("part");
+  } finally {
+    backend.close(1);
+  }
+});
+
+it("rejects mixed request-head line endings before dispatching a Fetch request", () => {
+  const fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  const backend = new FetchNetworkBackend();
+  backend.connect(1, backend.getaddrinfo("example.test"), 80);
+  try {
+    expect(() => backend.send(
+      1,
+      encoder.encode("GET /legacy HTTP/1.0\nHost: example.test\r\n\n"),
+      0,
+    )).toThrow("Invalid HTTP request line ending");
+    expect(fetchMock).not.toHaveBeenCalled();
+  } finally {
+    backend.close(1);
+  }
+});
+
 describe("FetchNetworkBackend", () => {
   afterEach(() => {
     vi.restoreAllMocks();

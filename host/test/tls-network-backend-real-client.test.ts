@@ -116,7 +116,7 @@ async function requestThroughBackend(
   handle: number,
   maxVersion: "TLSv1.2" | "TLSv1.3",
   session?: Buffer,
-  requestHeaders = "",
+  request = "GET /proof HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n",
 ): Promise<{
   response: string;
   clientHelloSessionIdLength: number;
@@ -144,13 +144,7 @@ async function requestThroughBackend(
     let body = "";
     client.setEncoding("utf8");
     client.on("secureConnect", () => {
-      client.write(
-          "GET /proof HTTP/1.1\r\n" +
-          "Host: example.test\r\n" +
-          "Connection: close\r\n" +
-          requestHeaders +
-          "\r\n",
-      );
+      client.write(request);
     });
     client.on("data", (chunk) => {
       body += chunk;
@@ -185,6 +179,22 @@ it.each([
     expect(clientHelloSessionIdLength > 0).toBe(expectsCompatibilityId);
   },
 );
+
+it("forwards an LF-delimited HTTP/1.0 request through a real TLS client", async () => {
+  const fetchMock = vi.fn().mockResolvedValue(new Response("legacy TLS request"));
+  vi.stubGlobal("fetch", fetchMock);
+  const backend = new TlsNetworkBackend();
+  await backend.init();
+
+  const { response } = await requestThroughBackend(
+    backend, 1, "TLSv1.2", undefined, "GET /legacy HTTP/1.0\n\n",
+  );
+
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(fetchMock.mock.calls[0][0]).toBe("https://example.test/legacy");
+  expect(response).toMatch(/^HTTP\/1\.0 200/);
+  expect(response).toContain("legacy TLS request");
+});
 
 it("refuses resumption and gives OpenSSL a complete fresh handshake", async () => {
   const generated = await generateCertificate({
@@ -428,7 +438,8 @@ it("preserves repeated decrypted request fields through the real TLS client path
     3,
     "TLSv1.2",
     undefined,
-    "X-Repeat: first\r\nx-repeat: second\r\n",
+    "GET /proof HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n"
+      + "X-Repeat: first\r\nx-repeat: second\r\n\r\n",
   );
 
   expect(((fetchMock.mock.calls[0][1] as RequestInit).headers as Headers).get("x-repeat"))
