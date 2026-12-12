@@ -1,0 +1,4 @@
+**IPv6 loopback UDP supports per-packet addressing information and traffic
+class.** Use `sendmsg()` to set packet information and traffic class for an
+individual datagram, and `recvmsg()` to read the destination, incoming
+interface, or traffic class when the corresponding receive options are enabled.

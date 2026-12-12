@@ -12902,8 +12902,8 @@ pub fn kernel_sendmsg(
             return -(err as i32);
         }
     };
-    let (ancillary_fds, binding_template) = if let Some(ancillary) = active_ancillary {
-        (ancillary, None)
+    let (ancillary_fds, binding_template, ipv6_control) = if let Some(ancillary) = active_ancillary {
+        (ancillary, None, None)
     } else {
         // WHY the control chain is parsed HERE, and not before the retained
         // check above: a blocked `sendmsg` keeps its in-flight descriptors in
@@ -12933,6 +12933,13 @@ pub fn kernel_sendmsg(
                 return -(err as i32);
             }
         };
+        let ipv6_control = match crate::msghdr::ipv6_datagram_send_control(&control_records) {
+            Ok(control) => control,
+            Err(error) => bail!(error),
+        };
+        if ipv6_control.is_some() && !ancillary.is_empty() {
+            bail!(Errno::EINVAL);
+        }
         let template = match ancillary.try_clone_retained() {
             Ok(template) => template,
             Err(error) => {
@@ -12942,16 +12949,20 @@ pub fn kernel_sendmsg(
                 return -(error as i32);
             }
         };
-        (ancillary, Some(template))
+        (ancillary, Some(template), ipv6_control)
     };
 
     let buf = payload.as_slice();
     let addr = addr_bytes.as_deref();
-    let mut result =
-        match syscalls::sys_sendmsg(proc, &mut host, fd, buf, flags, addr, ancillary_fds) {
-            Ok(n) => n as i32,
-            Err(e) => -(e as i32),
-        };
+    let sent = if let Some(control) = ipv6_control {
+        syscalls::sys_send_ipv6_datagram_message(proc, fd, buf, flags, addr, control)
+    } else {
+        syscalls::sys_sendmsg(proc, &mut host, fd, buf, flags, addr, ancillary_fds)
+    };
+    let mut result = match sent {
+        Ok(n) => n as i32,
+        Err(e) => -(e as i32),
+    };
     let cross_process_udp = (result >= 0)
         .then(|| syscalls::cross_process_loopback_udp_route(proc, &mut host, fd, addr))
         .flatten();

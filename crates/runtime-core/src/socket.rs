@@ -155,6 +155,14 @@ pub enum SocketState {
 
 pub(crate) type UnixSocketName = IoRc<OnceCell<crate::IoBuffer<u8>>>;
 
+/// Per-message routing and traffic-class overrides for an IPv6 datagram.
+#[derive(Clone, Copy, Default)]
+pub struct Ipv6DatagramSendControl {
+    pub source: Option<[u8; 16]>,
+    pub interface: u32,
+    pub traffic_class: Option<u8>,
+}
+
 /// A received datagram.
 pub struct Datagram {
     pub data: crate::IoBuffer<u8>,
