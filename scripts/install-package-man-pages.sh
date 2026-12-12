@@ -242,17 +242,25 @@ kandelo_man_pages_capture_native_program() {
     kernel="${WASM_POSIX_DEP_KERNEL_DIR:?kernel dependency dir required}/kandelo-kernel.wasm"
     rootfs="${WASM_POSIX_DEP_ROOTFS_DIR:?rootfs dependency dir required}/rootfs.kandelo-disk"
     work="${KANDELO_PACKAGE_WORK_DIR:?package work dir required}/native-help-capture"
-    host_target="$(rustc -vV | awk '/^host: / {print $2}')"
-    [ -n "$host_target" ] || { echo "rustc did not report its host target" >&2; return 1; }
     mkdir -p "$work" "$out" || return
-    (
-        cd "$repo_root" || exit
-        unset CC CXX AR RANLIB CFLAGS CXXFLAGS CPPFLAGS LDFLAGS RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
-        export CARGO_PROFILE_INSTRUMENTER_LTO=false
-        cargo build --locked --profile instrumenter --target "$host_target" \
-            --target-dir "$work/target" -p host-native
-    ) || return
-    runner="$work/target/$host_target/instrumenter/host-native"
+    runner="${WASM_POSIX_NATIVE_HELP_RUNNER:-}"
+    if [ -z "$runner" ] || [ -z "${WASM_POSIX_XTASK_BIN:-}" ]; then
+        host_target="$(rustc -vV | awk '/^host: / {print $2}')"
+        [ -n "$host_target" ] || { echo "rustc did not report its host target" >&2; return 1; }
+    fi
+    if [ -z "$runner" ]; then
+        (
+            cd "$repo_root" || exit
+            unset CC CXX AR RANLIB CFLAGS CXXFLAGS CPPFLAGS LDFLAGS RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
+            export CARGO_PROFILE_INSTRUMENTER_LTO=false
+            cargo build --locked --profile instrumenter --target "$host_target" \
+                --target-dir "$work/target" -p host-native
+        ) || return
+        runner="$work/target/$host_target/instrumenter/host-native"
+    elif [ ! -x "$runner" ]; then
+        echo "Native help runner is not executable: $runner" >&2
+        return 1
+    fi
     local xtask
     xtask=("${WASM_POSIX_XTASK_BIN:-}")
     if [ -z "${xtask[0]}" ]; then
