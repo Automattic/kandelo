@@ -238,6 +238,34 @@ archive url=programs/ncurses/terminfo.zip base=/usr fmode_policy=preserve requir
 /usr/bin/elinks f 0755 artifact=programs/elinks.wasm lazy_url=kandelo-lazy:programs/elinks.wasm package=elinks id=elinks
 /usr/bin/dmesg f 0755 artifact=programs/toybox/dmesg.wasm lazy_url=kandelo-lazy:programs/toybox/dmesg.wasm package=toybox id=dmesg
 /usr/bin/logger f 0755 artifact=programs/toybox/logger.wasm lazy_url=kandelo-lazy:programs/toybox/logger.wasm package=toybox id=logger
+/bin/ps f 0755 artifact=programs/toybox/ps.wasm lazy_url=kandelo-lazy:programs/toybox/ps.wasm package=toybox id=ps
+/usr/bin/pgrep f 0755 artifact=programs/toybox/pgrep.wasm lazy_url=kandelo-lazy:programs/toybox/pgrep.wasm package=toybox id=pgrep
+/usr/bin/pkill f 0755 artifact=programs/toybox/pkill.wasm lazy_url=kandelo-lazy:programs/toybox/pkill.wasm package=toybox id=pkill
+/bin/kill f 0755 artifact=programs/toybox/kill.wasm lazy_url=kandelo-lazy:programs/toybox/kill.wasm package=toybox id=kill
+/usr/bin/killall f 0755 artifact=programs/toybox/killall.wasm lazy_url=kandelo-lazy:programs/toybox/killall.wasm package=toybox id=killall
+/usr/bin/pidof f 0755 artifact=programs/toybox/pidof.wasm lazy_url=kandelo-lazy:programs/toybox/pidof.wasm package=toybox id=pidof
+/usr/bin/pwdx f 0755 artifact=programs/toybox/pwdx.wasm lazy_url=kandelo-lazy:programs/toybox/pwdx.wasm package=toybox id=pwdx
+/usr/bin/renice f 0755 artifact=programs/toybox/renice.wasm lazy_url=kandelo-lazy:programs/toybox/renice.wasm package=toybox id=renice
+/usr/bin/setsid f 0755 artifact=programs/toybox/setsid.wasm lazy_url=kandelo-lazy:programs/toybox/setsid.wasm package=toybox id=setsid
+/usr/bin/watch f 0755 artifact=programs/toybox/watch.wasm lazy_url=kandelo-lazy:programs/toybox/watch.wasm package=toybox id=watch
+/usr/bin/xxd f 0755 artifact=programs/toybox/xxd.wasm lazy_url=kandelo-lazy:programs/toybox/xxd.wasm package=toybox id=xxd
+/usr/bin/getopt f 0755 artifact=programs/toybox/getopt.wasm lazy_url=kandelo-lazy:programs/toybox/getopt.wasm package=toybox id=getopt
+/usr/bin/flock f 0755 artifact=programs/toybox/flock.wasm lazy_url=kandelo-lazy:programs/toybox/flock.wasm package=toybox id=flock
+/usr/bin/cpio f 0755 artifact=programs/toybox/cpio.wasm lazy_url=kandelo-lazy:programs/toybox/cpio.wasm package=toybox id=cpio
+/usr/bin/rev f 0755 artifact=programs/toybox/rev.wasm lazy_url=kandelo-lazy:programs/toybox/rev.wasm package=toybox id=rev
+/usr/bin/uuidgen f 0755 artifact=programs/toybox/uuidgen.wasm lazy_url=kandelo-lazy:programs/toybox/uuidgen.wasm package=toybox id=uuidgen
+/usr/bin/dos2unix f 0755 artifact=programs/toybox/dos2unix.wasm lazy_url=kandelo-lazy:programs/toybox/dos2unix.wasm package=toybox id=dos2unix
+/usr/bin/unix2dos f 0755 artifact=programs/toybox/unix2dos.wasm lazy_url=kandelo-lazy:programs/toybox/unix2dos.wasm package=toybox id=unix2dos
+/bin/hostname f 0755 artifact=programs/toybox/hostname.wasm lazy_url=kandelo-lazy:programs/toybox/hostname.wasm package=toybox id=hostname
+/usr/bin/fallocate f 0755 artifact=programs/toybox/fallocate.wasm lazy_url=kandelo-lazy:programs/toybox/fallocate.wasm package=toybox id=fallocate
+/usr/bin/fsync f 0755 artifact=programs/toybox/fsync.wasm lazy_url=kandelo-lazy:programs/toybox/fsync.wasm package=toybox id=fsync
+/usr/bin/mountpoint f 0755 artifact=programs/toybox/mountpoint.wasm lazy_url=kandelo-lazy:programs/toybox/mountpoint.wasm package=toybox id=mountpoint
+/usr/bin/sha3sum f 0755 artifact=programs/toybox/sha3sum.wasm lazy_url=kandelo-lazy:programs/toybox/sha3sum.wasm package=toybox id=sha3sum
+/usr/bin/crc32 f 0755 artifact=programs/toybox/crc32.wasm lazy_url=kandelo-lazy:programs/toybox/crc32.wasm package=toybox id=crc32
+/usr/bin/ts f 0755 artifact=programs/toybox/ts.wasm lazy_url=kandelo-lazy:programs/toybox/ts.wasm package=toybox id=ts
+/usr/bin/ascii f 0755 artifact=programs/toybox/ascii.wasm lazy_url=kandelo-lazy:programs/toybox/ascii.wasm package=toybox id=ascii
+/usr/bin/count f 0755 artifact=programs/toybox/count.wasm lazy_url=kandelo-lazy:programs/toybox/count.wasm package=toybox id=count
+/usr/bin/unicode f 0755 artifact=programs/toybox/unicode.wasm lazy_url=kandelo-lazy:programs/toybox/unicode.wasm package=toybox id=unicode
 /usr/sbin/syslogd f 0755 artifact=programs/sysklogd/syslogd.wasm lazy_url=kandelo-lazy:programs/sysklogd/syslogd.wasm package=sysklogd id=syslogd
 
 # @include coreutils-aliases.kandelo-manifest#aliases
