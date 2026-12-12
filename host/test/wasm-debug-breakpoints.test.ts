@@ -71,3 +71,59 @@ describe("source breakpoint authority", () => {
     expect(() => info.breakpoints("main.rs", 4, 0)).toThrow(/column/);
   });
 });
+
+describe("inlined call stacks", () => {
+  // Binaryen 134 output (`wasm-opt --inlining`): `callee` (util.c) inlined
+  // into `caller` (main.c), with the map Binaryen wrote. The same fixtures
+  // drive crates/fork-instrument/tests/source_map_scopes.rs.
+  const fixtures = new URL("../../crates/fork-instrument/tests/fixtures/source-maps/", import.meta.url);
+  function embed(wasm: Uint8Array, map: string, version: number): ArrayBuffer {
+    let position = 8, start = 0, end = 0;
+    while (position < wasm.length) {
+      const id = wasm[position++];
+      let length = 0, shift = 0, byte;
+      do { byte = wasm[position++]; length += (byte & 127) * 2 ** shift; shift += 7; } while (byte & 128);
+      if (id === 10) { start = position; end = position + length; }
+      position += length;
+    }
+    const header = new Uint8Array(48);
+    header.set([75, 68, 66, 71, version, 0, 0, 0]);
+    new DataView(header.buffer).setBigUint64(8, BigInt(start), true);
+    header.set(sha256(wasm.subarray(start, end)), 16);
+    const name = new TextEncoder().encode("kandelo.debug.lines");
+    const json = new TextEncoder().encode(map);
+    return new Uint8Array([...wasm, ...section(0, [...leb(name.length), ...name, ...header, ...json])]).buffer;
+  }
+  it("names each inlined function with its line and the call into it", async () => {
+    const { readFileSync } = await import("node:fs");
+    const wasm = new Uint8Array(readFileSync(new URL("binaryen-134-inlined.wasm", fixtures)));
+    const map = readFileSync(new URL("binaryen-134-inlined.map", fixtures), "utf8");
+    const info = new WasmDebugInfo(embed(wasm, map, 2));
+    const resolved = info.resolvePc(62);
+    // The innermost line, as a single-location reader (stack capture v1) sees it.
+    expect(resolved?.location).toEqual({ file: "util.c", line: 2, column: 8 });
+    expect(resolved?.frames).toEqual([
+      { name: "callee", location: { file: "util.c", line: 2, column: 8 }, inlined: true },
+      { name: resolved?.name, location: { file: "main.c", line: 11, column: 11 }, inlined: false },
+    ]);
+    // Code that was not inlined has the engine frame alone.
+    expect(info.resolvePc(44)?.frames).toEqual([
+      { name: info.resolvePc(44)?.name, location: info.resolvePc(44)?.location, inlined: false },
+    ]);
+  });
+  it("reads three levels, innermost first", async () => {
+    const { readFileSync } = await import("node:fs");
+    const wasm = new Uint8Array(readFileSync(new URL("binaryen-134-three-levels.wasm", fixtures)));
+    const map = readFileSync(new URL("binaryen-134-three-levels.map", fixtures), "utf8");
+    const frames = new WasmDebugInfo(embed(wasm, map, 2)).resolvePc(48)?.frames;
+    expect(frames?.map(frame => [frame.inlined ? frame.name : "(engine frame)", `${frame.location.file}:${frame.location.line}:${frame.location.column}`]))
+      .toEqual([["c", "c.c:7:6"], ["b", "b.c:3:4"], ["(engine frame)", "a.c:5:4"]]);
+  });
+  it("accepts only the two known map versions", () => {
+    const { bytes } = fixture();
+    const view = new Uint8Array(bytes.slice(0));
+    const at = view.findIndex((byte, index) => byte === 75 && view[index + 1] === 68 && view[index + 2] === 66 && view[index + 3] === 71);
+    view[at + 4] = 3;
+    expect(() => new WasmDebugInfo(view.buffer)).toThrow(/unsupported map format/);
+  });
+});

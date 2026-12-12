@@ -75,9 +75,10 @@ remain missing; consumers must not invent substitute addresses or paths.
 
 The worker builds that metadata from the program bytes on the first capture.
 A process worker therefore keeps its program bytes for the process's
-lifetime when the main module imports `kandelo.stack.v1`; every other
-process releases them before it reports ready. Rust's standard library
-imports this module, so every Rust process keeps them.
+lifetime when the main module imports `kandelo.stack.v1` or
+[`kandelo.stack.v2`](#stack-capture-version-2); every other process releases
+them before it reports ready. Rust's standard library imports v2, so every
+Rust process keeps them.
 
 The worker captures actual VM frames, excluding JavaScript frames. Native
 stack formats and depth limits differ across engines. If an engine supplies
@@ -87,13 +88,74 @@ being instantiated or any guest side library is live; it does not assign the
 main program's source map to another module's frame. A per-frame module-known
 flag governs whether the header digest applies to that frame.
 
-The Rust backend validates the complete packet and owns each frame's metadata.
-Symbol lookup uses that owned frame, not a process-global last-capture cache;
-bare-address lookup has no owning module and remains unresolved. Formatting
-retains named frames when a native engine omits the PC. Source filenames are
-diagnostic strings only: no source file is opened or fetched by capture or
-resolution. Worker memory and guest views are neither transferred to a
-persistent browser realm nor retained across an asynchronous operation.
+Source filenames are diagnostic strings only: no source file is opened or
+fetched by capture or resolution. Worker memory and guest views are neither
+transferred to a persistent browser realm nor retained across an
+asynchronous operation.
+
+## Stack capture version 2
+
+Module `kandelo.stack.v2` supplies `__kandelo_stack_capture_v2`, with
+version 1's signature, limits, errors and packet layout. Only two things
+differ: the header's version is 2, and frame flag 16 (`FRAME_INLINED`)
+marks a record for a function that was inlined into the next record.
+
+Version 1 writes one record per engine frame, at the innermost source
+position of its PC. When the compiler inlined a function there, that
+position is inside the inlined function, while the record carries the
+engine frame's own name, so the inlined function is missing from the
+backtrace and its line is attributed to the caller. Version 1's meanings
+cannot change, so the inlined functions get a new version.
+
+Records stay innermost first. An engine frame whose PC is in inlined code is
+written as its innermost inlined function's record, then each outer inlined
+function's, then the engine frame's own record, which has no
+`FRAME_INLINED` flag:
+
+| Record | Name | Source position |
+|---|---|---|
+| Innermost inlined function | Its debug-map name | The PC's position |
+| Each outer inlined function | Its debug-map name | Its call into the next inner one |
+| The engine frame's own function | As in version 1 | Its call into the outermost inlined one |
+
+All of an engine frame's records carry the same function index and PC.
+Inlined records always have a PC, a known module and a source position, and
+so does the engine frame's own record after them. Names of inlined functions
+are the DWARF linkage names (mangled for Rust), like name-section names; an
+inlined function without one has no name, and the engine's text is never
+used for it, because that names the enclosing function. An engine frame
+without a source position, or whose module is unresolved, is one record,
+exactly as in version 1, and so is an engine frame whose PC is not in
+inlined code.
+
+`maximum_frames` and `MAX_FRAMES` (128) count records, not engine frames.
+Truncation never splits an engine frame: when all of its records do not fit
+in the frame limit or the capacity, capture stops before it and sets the
+truncated flag.
+
+The worker reads inlined call stacks from version 2 of the
+`kandelo.debug.lines` map ([fork instrumentation](fork-instrumentation.md)).
+Version 1 is still served, unchanged, to programs that import it.
+
+The Rust backend imports version 2. It validates the complete packet and
+rejects it if a `FRAME_INLINED` record is not followed by a record with the
+same function index and PC, if the last record is inlined, or if a record of
+an engine frame with inlined functions lacks a source position. It gives one
+backtrace frame per engine frame, whose symbols are that frame's functions,
+innermost first, as Rust's DWARF backend reports inlined frames on other
+targets. Each frame owns its metadata. Symbol lookup uses that owned frame,
+not a process-global last-capture cache; bare-address lookup has no owning
+module and remains unresolved. Formatting retains named frames when a native
+engine omits the PC.
+
+**Link allowance.** `__kandelo_stack_capture_v2` is not in
+`libc/glue/kandelo-link-imports.txt` (`linkAllowance: false` in
+`abi/program-extensions.json`), as `kandelo.kgpu.v2` was not while v1 was
+served beside it: that file is a build input of every package. The Rust
+backend names the module itself (`#[link(wasm_import_module =
+"kandelo.stack.v2")]`), and wasm-ld accepts an undefined function that
+names its import module without an allowance. C code declares the import
+the same way, with `import_module` and `import_name` attributes.
 
 ## Stack fault version 1
 

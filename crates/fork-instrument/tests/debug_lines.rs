@@ -577,3 +577,137 @@ fn rust_source_locations_survive_the_full_optimized_cli() {
         );
     }
 }
+
+/// The engine's offset of `outer`'s frame when `capture` runs.
+fn outer_pc(module: &std::path::Path) -> u64 {
+    let json = output(Command::new("node").args(["--input-type=module", "-e", r#"
+        import { readFileSync } from 'node:fs';
+        let stack;
+        const module = new WebAssembly.Module(readFileSync(process.argv[1]));
+        const imports = { env: { capture() { stack = new Error().stack; } } };
+        for (const entry of WebAssembly.Module.imports(module)) {
+            const namespace = imports[entry.module] ??= {};
+            if (entry.name in namespace) continue;
+            if (entry.kind === 'function') namespace[entry.name] = () => { throw new Error(`unexpected ${entry.name}`); };
+            else if (entry.kind === 'global') namespace[entry.name] = entry.name.includes('generation') ? 0n : 7;
+            else if (entry.kind === 'table') namespace[entry.name] = new WebAssembly.Table({ element: entry.name === '__wpk_fork_ref_gc_transit' ? 'anyref' : 'anyfunc', initial: 128 });
+            else if (entry.kind === 'tag') namespace[entry.name] = new WebAssembly.Tag({ parameters: [] });
+            else throw new Error(`unexpected ${entry.kind} ${entry.name}`);
+        }
+        const instance = new WebAssembly.Instance(module, imports);
+        instance.exports.wpk_fork_module_bootstrap?.();
+        instance.exports.outer();
+        const frame = /at (?:[^\s]+\.)?outer .*wasm-function\[\d+\]:0x([a-f0-9]+)/.exec(stack);
+        if (!frame) throw new Error(stack);
+        console.log(parseInt(frame[1], 16));
+    "#]).arg(module));
+    String::from_utf8(json).unwrap().trim().parse().unwrap()
+}
+
+/// Inlined C functions keep their own frames: `leaf` and `middle` are
+/// inlined into `outer`, and the map names each with its line and where its
+/// caller called it, both when the program is prepared without
+/// instrumentation and when it is instrumented and optimized by Binaryen.
+#[test]
+fn inlined_functions_keep_their_frames() {
+    let llvm = std::path::PathBuf::from(
+        std::env::var_os("LLVM_BIN").expect("run this test using scripts/dev-shell.sh"),
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let source_root = directory.path().canonicalize().unwrap();
+    fs::write(
+        directory.path().join("inlined.c"),
+        include_str!("fixtures/debug-lines/inlined.c"),
+    )
+    .unwrap();
+    let expected = [
+        ("outer", 10, 3),
+        ("middle", 7, 3),
+        ("leaf", 4, 5),
+    ];
+    for version in [4, 5] {
+        let module = directory.path().join(format!("inlined-{version}.wasm"));
+        // always_inline inlines at -O0, which keeps full DWARF.
+        output(
+            Command::new(llvm.join("clang"))
+                .current_dir(&source_root)
+                .args([
+                    "--target=wasm32-unknown-unknown",
+                    &format!("-gdwarf-{version}"),
+                    "-O0",
+                    "-nostdlib",
+                ])
+                .arg(format!("-fuse-ld={}", llvm.join("wasm-ld").display()))
+                .arg(format!(
+                    "-fdebug-prefix-map={}=/kandelo-debug-fixture",
+                    source_root.display()
+                ))
+                .args(["-Wl,--export=outer", "-Wl,--no-entry", "inlined.c", "-o"])
+                .arg(&module),
+        );
+        for (entry, optimize) in [("kernel.kernel_fork", "none"), ("env.capture", "O1")] {
+            let prepared = directory.path().join(format!("prepared-{version}-{optimize}.wasm"));
+            output(
+                Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"))
+                    .arg(&module)
+                    .arg("-o")
+                    .arg(&prepared)
+                    .args([
+                        "--entry",
+                        entry,
+                        "--no-sinks",
+                        "--keep-names",
+                        "--debug-map",
+                        "--post-optimize",
+                        optimize,
+                    ]),
+            );
+            let bytes = fs::read(&prepared).unwrap();
+            let map = fork_instrument::debug_info::embedded_map(&bytes, Default::default())
+                .unwrap()
+                .unwrap();
+            let pc = outer_pc(&prepared);
+            let location = map
+                .lookup(pc)
+                .unwrap_or_else(|| panic!("DWARF {version} {entry}: unresolved {pc:#x}"));
+            let frames: Vec<_> = map
+                .inlining
+                .frames(location)
+                .into_iter()
+                .map(|frame| {
+                    (
+                        frame.name.map(|name| map.inlining.names[name as usize].as_str()),
+                        map.files[frame.location.file as usize].as_str(),
+                        frame.location.line + 1,
+                        frame.location.column + 1,
+                    )
+                })
+                .collect();
+            let wanted: Vec<_> = expected
+                .iter()
+                .map(|&(name, line, column)| {
+                    (Some(name), "/kandelo-debug-fixture/inlined.c", line, column)
+                })
+                .collect();
+            assert_eq!(frames, wanted, "DWARF {version} {entry} {optimize}");
+            // The lookup command reports the same stack.
+            let report: serde_json::Value = serde_json::from_slice(&output(
+                Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"))
+                    .arg(&prepared)
+                    .args(["--debug-location", &pc.to_string()]),
+            ))
+            .unwrap();
+            let reported: Vec<_> = report["frames"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|frame| (frame["function"].as_str().unwrap().to_owned(), frame["line"].as_u64().unwrap()))
+                .collect();
+            assert_eq!(
+                reported,
+                [("outer".to_owned(), 10), ("middle".to_owned(), 7), ("leaf".to_owned(), 4)]
+            );
+            assert_eq!(report["location"]["line"], 4);
+        }
+    }
+}

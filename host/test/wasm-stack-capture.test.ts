@@ -7,6 +7,7 @@ import { captureWasmStackText, createStackCaptureImport, parseWasmStack } from "
 import { describeProgramExtensionFailures } from "../src/program-extensions";
 import { describeWasmArtifactPolicyFailures, readWasmFunctionImports, readWasmImportDescriptors } from "../src/constants";
 import * as wire from "../src/generated/program-extensions";
+import { sha256 } from "@noble/hashes/sha2.js";
 const repo = resolve(import.meta.dirname, "../..");
 let directory: string, bytes: ArrayBuffer;
 beforeAll(() => {
@@ -76,7 +77,16 @@ describe("versioned stack capture", () => {
     expect(describeWasmArtifactPolicyFailures(bytes)).toEqual([]);
     expect(describeProgramExtensionFailures(imports, functions, [4], new Set())).not.toEqual([]);
     expect(describeProgramExtensionFailures(imports, functions, [8])).not.toEqual([]);
-    expect(describeProgramExtensionFailures(imports.map(entry => entry.module === wire.STACK_MODULE ? { ...entry, module: "kandelo.stack.v2" } : entry), functions, [4])).not.toEqual([]);
+    expect(describeProgramExtensionFailures(imports.map(entry => entry.module === wire.STACK_MODULE ? { ...entry, module: "kandelo.stack.v3" } : entry), functions, [4])).not.toEqual([]);
+    // v2 is a separate version with its own import name.
+    const v2 = (module: string, name: string) => [
+      imports.map(entry => entry.module === wire.STACK_MODULE ? { ...entry, module, name } : entry),
+      functions.map(entry => entry.module === wire.STACK_MODULE ? { ...entry, module, name } : entry),
+    ] as const;
+    expect(describeProgramExtensionFailures(...v2(wire.STACK2_MODULE, wire.STACK2_IMPORT), [4])).toEqual([]);
+    expect(describeProgramExtensionFailures(...v2(wire.STACK2_MODULE, wire.STACK2_IMPORT), [4], new Set([wire.STACK_MODULE]))).not.toEqual([]);
+    expect(describeProgramExtensionFailures(...v2(wire.STACK2_MODULE, wire.STACK_IMPORT), [4])).not.toEqual([]);
+    expect(describeProgramExtensionFailures(...v2(wire.STACK_MODULE, wire.STACK2_IMPORT), [4])).not.toEqual([]);
     expect(describeProgramExtensionFailures([], [], [4], new Set())).toEqual([]);
   });
   it("resolves source locations from the actual prepared module", () => {
@@ -125,4 +135,145 @@ describe("versioned stack capture", () => {
     }
     expect(sourced, JSON.stringify({ capturedStack, observed })).toEqual([["/kandelo-debug-fixture/inner.c",4,5],["/kandelo-debug-fixture/outer.c",3,3]]);
   }, 300000);
+});
+
+/** One packet as the guest reads it. */
+function decode(memory: WebAssembly.Memory, at: number, length: number) {
+  const view = new DataView(memory.buffer, at, length);
+  const text = (offset: number, size: number) => new TextDecoder().decode(new Uint8Array(memory.buffer, at + offset, size));
+  const records = [];
+  let offset = wire.STACK_HEADER_BYTES as number;
+  for (let index = 0; index < view.getUint32(wire.STACK_COUNT_OFFSET, true); index++) {
+    const nameLength = view.getUint32(offset + wire.STACK_FRAME_NAME_LENGTH_OFFSET, true);
+    const fileLength = view.getUint32(offset + wire.STACK_FRAME_FILE_LENGTH_OFFSET, true);
+    const header = offset + wire.STACK_FRAME_HEADER_BYTES;
+    records.push({
+      index: view.getUint32(offset, true),
+      flags: view.getUint32(offset + wire.STACK_FRAME_FLAGS_OFFSET, true),
+      pc: Number(view.getBigUint64(offset + wire.STACK_FRAME_PC_OFFSET, true)),
+      at: `${text(header + nameLength, fileLength)}:${view.getUint32(offset + wire.STACK_FRAME_LINE_OFFSET, true)}:${view.getUint32(offset + wire.STACK_FRAME_COLUMN_OFFSET, true)}`,
+      name: text(header, nameLength),
+    });
+    offset = header + nameLength + fileLength;
+  }
+  expect(offset).toBe(length);
+  expect(view.getUint32(0, true)).toBe(wire.STACK_MAGIC);
+  expect(view.getUint32(wire.STACK_LENGTH_OFFSET, true)).toBe(length);
+  return { version: view.getUint16(wire.STACK_VERSION_OFFSET, true), flags: view.getUint16(wire.STACK_FLAGS_OFFSET, true), records };
+}
+
+describe("stack capture version 2", () => {
+  // Binaryen 134 output with `c` inlined into `b` inlined into `a`, and the
+  // map Binaryen wrote (crates/fork-instrument/tests/source_map_scopes.rs
+  // and wasm-debug-breakpoints.test.ts read the same fixture). Function 0
+  // at PC 48 is in `c`; at PC 58 it is in `a`'s own code.
+  const fixtures = resolve(repo, "crates/fork-instrument/tests/fixtures/source-maps");
+  let program: ArrayBuffer;
+  beforeAll(() => {
+    const wasm = new Uint8Array(readFileSync(join(fixtures, "binaryen-134-three-levels.wasm")));
+    const map = readFileSync(join(fixtures, "binaryen-134-three-levels.map"));
+    const leb = (value: number) => {
+      const bytes: number[] = [];
+      do { const byte = value % 128; value = Math.floor(value / 128); bytes.push(byte | (value ? 128 : 0)); } while (value);
+      return bytes;
+    };
+    let position = 8, start = 0, end = 0;
+    while (position < wasm.length) {
+      const id = wasm[position++];
+      let length = 0, shift = 0, byte;
+      do { byte = wasm[position++]; length += (byte & 127) * 2 ** shift; shift += 7; } while (byte & 128);
+      if (id === 10) { start = position; end = position + length; }
+      position += length;
+    }
+    const header = new Uint8Array(48);
+    header.set([75, 68, 66, 71, 2, 0, 0, 0]);
+    new DataView(header.buffer).setBigUint64(8, BigInt(start), true);
+    header.set(sha256(wasm.subarray(start, end)), 16);
+    const name = new TextEncoder().encode("kandelo.debug.lines");
+    const payload = [...leb(name.length), ...name, ...header, ...map];
+    program = new Uint8Array([...wasm, 0, ...leb(payload.length), ...payload]).buffer;
+  });
+  const stack = "    at a (wasm://wasm/x:wasm-function[0]:0x30)\n    at a (wasm://wasm/x:wasm-function[0]:0x3a)";
+  const SOURCED = wire.STACK_FRAME_HAS_PC | wire.STACK_FRAME_HAS_NAME | wire.STACK_FRAME_HAS_SOURCE | wire.STACK_FRAME_MODULE_KNOWN;
+  function captured(version: 1 | 2, capacity: number, maximumFrames: number, known = true) {
+    const memory = new WebAssembly.Memory({ initial: 1 });
+    const capture = createStackCaptureImport(memory, 4, program, () => known, () => stack, version);
+    const length = capture(0, capacity, maximumFrames);
+    expect(length).toBeGreaterThanOrEqual(wire.STACK_HEADER_BYTES);
+    return decode(memory, 0, length);
+  }
+
+  it("writes each inlined function before its engine frame, innermost first", () => {
+    const packet = captured(2, wire.STACK_MAX_PACKET_BYTES, 8);
+    expect(packet.version).toBe(wire.STACK2_VERSION);
+    expect(packet.flags).toBe(0);
+    expect(packet.records).toEqual([
+      { index: 0, pc: 48, flags: SOURCED | wire.STACK2_FRAME_INLINED, name: "c", at: "c.c:7:6" },
+      { index: 0, pc: 48, flags: SOURCED | wire.STACK2_FRAME_INLINED, name: "b", at: "b.c:3:4" },
+      // The engine frame's own function, at the call into `b`.
+      { index: 0, pc: 48, flags: SOURCED, name: "a", at: "a.c:5:4" },
+      { index: 0, pc: 58, flags: SOURCED, name: "a", at: "a.c:6:4" },
+    ]);
+  });
+
+  it("leaves version 1 one record per engine frame at the innermost position", () => {
+    const packet = captured(1, wire.STACK_MAX_PACKET_BYTES, 8);
+    expect(packet.version).toBe(wire.STACK_VERSION);
+    expect(packet.flags).toBe(0);
+    expect(packet.records).toEqual([
+      { index: 0, pc: 48, flags: SOURCED, name: "a", at: "c.c:7:6" },
+      { index: 0, pc: 58, flags: SOURCED, name: "a", at: "a.c:6:4" },
+    ]);
+  });
+
+  it("counts records against the frame limit and never splits an engine frame", () => {
+    const three = captured(2, wire.STACK_MAX_PACKET_BYTES, 3);
+    expect(three.records.map(record => record.name)).toEqual(["c", "b", "a"]);
+    expect(three.flags).toBe(wire.STACK_FLAG_TRUNCATED);
+    const two = captured(2, wire.STACK_MAX_PACKET_BYTES, 2);
+    expect(two.records).toEqual([]);
+    expect(two.flags).toBe(wire.STACK_FLAG_TRUNCATED);
+    // Version 1 needs only one record per engine frame.
+    expect(captured(1, wire.STACK_MAX_PACKET_BYTES, 2)).toMatchObject({ flags: 0, records: [{ pc: 48 }, { pc: 58 }] });
+  });
+
+  it("truncates at a whole engine frame when the buffer is full", () => {
+    const full = captured(2, wire.STACK_MAX_PACKET_BYTES, 8);
+    const encoder = new TextEncoder();
+    const bytes = (records: typeof full.records) => records.reduce((total, record) =>
+      total + wire.STACK_FRAME_HEADER_BYTES + encoder.encode(record.name).length + encoder.encode(record.at.replace(/:\d+:\d+$/, "")).length, 0);
+    const first = wire.STACK_HEADER_BYTES + bytes(full.records.slice(0, 3));
+    expect(captured(2, first, 8)).toEqual({ ...full, flags: wire.STACK_FLAG_TRUNCATED, records: full.records.slice(0, 3) });
+    expect(captured(2, first - 1, 8)).toEqual({ ...full, flags: wire.STACK_FLAG_TRUNCATED, records: [] });
+  });
+
+  it("writes one record per frame when the module is not known", () => {
+    const packet = captured(2, wire.STACK_MAX_PACKET_BYTES, 8, false);
+    expect(packet.flags).toBe(wire.STACK_FLAG_MODULE_UNRESOLVED);
+    const engine = wire.STACK_FRAME_HAS_PC | wire.STACK_FRAME_HAS_NAME;
+    expect(packet.records).toEqual([
+      { index: 0, pc: 48, flags: engine, name: "a", at: ":0:0" },
+      { index: 0, pc: 58, flags: engine, name: "a", at: ":0:0" },
+    ]);
+  });
+
+  it("is served to a program that imports it", async () => {
+    const source = join(directory, "stack2.wat"), output = join(directory, "stack2.wasm");
+    writeFileSync(source, `(module
+      (import "env" "memory" (memory 1))
+      (import "${wire.STACK2_MODULE}" "${wire.STACK2_IMPORT}" (func $capture (param i32 i32 i32) (result i32)))
+      (func $inner (param i32) (result i32) local.get 0 i32.const 4096 i32.const 8 call $capture)
+      (func $outer (export "run") (param i32) (result i32) local.get 0 call $inner))`);
+    execFileSync("wat2wasm", ["--debug-names", source, "-o", output]);
+    const bytes = Uint8Array.from(readFileSync(output)).buffer;
+    expect(describeWasmArtifactPolicyFailures(bytes)).toEqual([]);
+    const memory = new WebAssembly.Memory({ initial: 1 });
+    const capture = createStackCaptureImport(memory, 4, bytes, () => true, captureWasmStackText, 2);
+    const { instance } = await WebAssembly.instantiate(bytes, { env: { memory }, [wire.STACK2_MODULE]: { [wire.STACK2_IMPORT]: capture } });
+    const length = (instance.exports.run as (pointer: number) => number)(1024);
+    const packet = decode(memory, 1024, length);
+    expect(packet.version).toBe(wire.STACK2_VERSION);
+    // Without a debug map each engine frame is one record, as in v1.
+    expect(packet.records.map(record => [record.name, record.flags & wire.STACK2_FRAME_INLINED])).toEqual([["inner", 0], ["outer", 0]]);
+  });
 });

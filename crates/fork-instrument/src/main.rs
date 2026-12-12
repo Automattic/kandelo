@@ -101,12 +101,30 @@ fn main() -> Result<()> {
             .ok_or_else(|| {
                 anyhow::anyhow!("input has no embedded source map; prepare with --debug-map")
             })?;
-        let location = map.lookup(offset).map(|location| serde_json::json!({
+        let place = |location: fork_instrument::debug_info::Location| serde_json::json!({
             "file": map.files[location.file as usize], "line": u64::from(location.line) + 1, "column": u64::from(location.column) + 1
-        }));
+        });
+        let found = map.lookup(offset);
+        // `location` is the innermost position. `frames` lists the inlined
+        // call stack there, outermost first; the outermost function's name
+        // comes from the module's name section, not the map.
+        let frames = found.map(|location| {
+            map.inlining
+                .frames(location)
+                .into_iter()
+                .map(|frame| {
+                    let mut entry = place(frame.location);
+                    entry["function"] = frame
+                        .name
+                        .map(|name| map.inlining.names[name as usize].clone())
+                        .into();
+                    entry
+                })
+                .collect::<Vec<_>>()
+        });
         println!(
             "{}",
-            serde_json::json!({ "sha256": format!("{:x}", Sha256::digest(input)), "offset": offset, "location": location })
+            serde_json::json!({ "sha256": format!("{:x}", Sha256::digest(input)), "offset": offset, "location": found.map(place), "frames": frames })
         );
         return Ok(());
     }

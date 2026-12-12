@@ -468,6 +468,15 @@ and aborting panics. Node, Chromium and Firefox resolve the expected user
 source lines. The tested WebKit engine provides function names without
 instruction offsets, so its trace has names but no source lines.
 
+A function the compiler inlined appears as its own frame: its name and
+line, then the function it was inlined into, at the call's line, the way
+native Rust backtraces show inlined frames. The backend reads these from
+the program's debug map through `kandelo.stack.v2`
+([program extensions](program-extensions.md)); preparation records them
+from DWARF ([source-line maps](fork-instrumentation.md#optional-source-line-maps)).
+Like source lines, they need the engine's instruction offset, so WebKit
+traces show only the enclosing function.
+
 Build through the normal `wasm32posix-cargo` wrapper. The SDK's rustc, the
 same program on the build machine and inside Kandelo, prepares each linked
 program once, when it links: it retains function names and prepares

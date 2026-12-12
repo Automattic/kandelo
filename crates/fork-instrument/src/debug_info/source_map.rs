@@ -1,5 +1,8 @@
 //! Standard source-map v3: one generated line, with absolute Wasm byte
 //! offsets as columns. End markers keep synthetic instructions unmapped.
+//! Inlined call stacks travel in the scopes proposal's `scopes` and
+//! `ranges` (see [`super::scopes`]).
+use super::scopes::{Inlining, RangeWriter, Stacks};
 use super::{LineTable, Location};
 use crate::artifact_io::{ArtifactSpool, MappedArtifact};
 use anyhow::{Context, Result, ensure};
@@ -83,7 +86,7 @@ impl Recorder {
         ensure!(self.body.is_empty(), "unplaced debug function");
         let records = self.spool.freeze()?;
         let base = super::code_offset(module)?;
-        let mut writer = Writer::new(&self.lines.files, limit)?;
+        let mut writer = Writer::new(&self.lines.files, &self.lines.inlining, limit)?;
         for record in records.bytes().chunks_exact(24) {
             let value = |offset| u64::from_le_bytes(record[offset..offset + 8].try_into().unwrap());
             if let Some(location) = self.lines.lookup(value(16)) {
@@ -94,25 +97,31 @@ impl Recorder {
     }
 }
 
-pub(super) struct Writer {
+pub(super) struct Writer<'a> {
     spool: ArtifactSpool,
     last_column: u64,
-    last_location: [i64; 3],
+    last_location: [i64; 4],
     pending_end: Option<u64>,
     first: bool,
+    inlining: &'a Inlining,
+    ranges: RangeWriter,
 }
-impl Writer {
-    pub fn new(files: &[String], limit: u64) -> Result<Self> {
+impl<'a> Writer<'a> {
+    pub fn new(files: &[String], inlining: &'a Inlining, limit: u64) -> Result<Self> {
         let mut spool = ArtifactSpool::new(limit)?;
         spool.write_all(b"{\"version\":3,\"sources\":")?;
         serde_json::to_writer(&mut spool, files)?;
-        spool.write_all(b",\"names\":[],\"mappings\":\"")?;
+        spool.write_all(b",\"names\":")?;
+        serde_json::to_writer(&mut spool, &inlining.names)?;
+        spool.write_all(b",\"mappings\":\"")?;
         Ok(Self {
             spool,
             last_column: 0,
-            last_location: [0; 3],
+            last_location: [0; 4],
             pending_end: None,
             first: true,
+            inlining,
+            ranges: RangeWriter::new(files.len(), limit),
         })
     }
     fn segment(&mut self, column: u64, location: Option<Location>) -> Result<()> {
@@ -133,8 +142,19 @@ impl Writer {
                 vlq(&mut self.spool, value - *previous)?;
                 *previous = value;
             }
+            // The innermost inlined function names the segment.
+            let name = self
+                .inlining
+                .contexts
+                .get(location.context as usize)
+                .context("source location names an unknown inlined call stack")?
+                .name;
+            if let Some(name) = name {
+                vlq(&mut self.spool, i64::from(name) - self.last_location[3])?;
+                self.last_location[3] = i64::from(name);
+            }
         }
-        Ok(())
+        self.ranges.segment(self.inlining, column, location)
     }
     pub fn range(&mut self, start: u64, end: u64, location: Location) -> Result<()> {
         ensure!(start < end, "empty source-map span");
@@ -152,7 +172,11 @@ impl Writer {
         if let Some(end) = self.pending_end {
             self.segment(end, None)?;
         }
-        self.spool.write_all(b"\"}")?;
+        self.spool.write_all(b"\"")?;
+        if let Some(members) = self.ranges.finish(self.last_column)? {
+            self.spool.write_all(members.as_bytes())?;
+        }
+        self.spool.write_all(b"}")?;
         self.spool.freeze()
     }
 }
@@ -182,6 +206,8 @@ fn vlq(output: &mut impl Write, value: i64) -> Result<()> {
 #[derive(Debug)]
 pub struct SourceMap {
     pub files: Vec<String>,
+    /// Function names and inlined call stacks the segments' contexts name.
+    pub inlining: Inlining,
     segments: Vec<(u64, Option<Location>)>,
     code: Option<std::ops::Range<u64>>,
 }
@@ -224,6 +250,16 @@ impl SourceMap {
             );
             files.push(source.to_owned());
         }
+        let mut names = Vec::new();
+        if let Some(list) = json.get("names") {
+            let list = list.as_array().context("invalid source-map names")?;
+            ensure!(list.len() <= limits.rows, "source map exceeds name budget");
+            for name in list {
+                let name = name.as_str().context("invalid source-map name")?;
+                ensure!(name.len() <= limits.path_bytes, "source-map name exceeds budget");
+                names.push(name.to_owned());
+            }
+        }
         let mappings = json["mappings"]
             .as_str()
             .context("source map has no mappings")?;
@@ -232,6 +268,8 @@ impl SourceMap {
             "Wasm source map must have one generated line"
         );
         let mut segments = Vec::new();
+        // Each segment's own name, for the innermost inlined frame.
+        let mut segment_names = Vec::new();
         let mut values = [0i64; 5];
         for segment in mappings.split(',').filter(|segment| !segment.is_empty()) {
             ensure!(
@@ -256,6 +294,17 @@ impl SourceMap {
                 "invalid source-map fields"
             );
             let offset = u64::try_from(values[0]).context("negative source-map offset")?;
+            segment_names.push(match count {
+                1 => None,
+                4 => Some(None),
+                _ => Some(Some(
+                    usize::try_from(values[4])
+                        .ok()
+                        .and_then(|index| names.get(index))
+                        .context("source-map name out of bounds")?
+                        .clone(),
+                )),
+            });
             let location = if count == 1 {
                 None
             } else {
@@ -268,12 +317,28 @@ impl SourceMap {
                     file,
                     line: u32::try_from(values[2]).context("invalid source-map line")?,
                     column: u32::try_from(values[3]).context("invalid source-map column")?,
+                    context: 0,
                 })
             };
             segments.push((offset, location));
         }
+        let mut inlining = Inlining::default();
+        if let Some(stacks) = Stacks::read(&json, &names, files.len(), limits)? {
+            let offsets: Vec<_> = segments
+                .iter()
+                .zip(segment_names)
+                .map(|(&(offset, _), name)| (offset, name))
+                .collect();
+            let contexts = stacks.contexts(&offsets, &mut inlining, limits)?;
+            for ((_, location), context) in segments.iter_mut().zip(contexts) {
+                if let Some(location) = location {
+                    location.context = context;
+                }
+            }
+        }
         Ok(Self {
             files,
+            inlining,
             segments,
             code: None,
         })
@@ -294,7 +359,7 @@ impl SourceMap {
     /// Canonicalize the fields we actually use. Optimizer temporary paths in
     /// `file`, source contents and optional names do not become module identity.
     pub fn encode(&self, limit: u64) -> Result<MappedArtifact> {
-        let mut writer = Writer::new(&self.files, limit)?;
+        let mut writer = Writer::new(&self.files, &self.inlining, limit)?;
         for &(offset, location) in &self.segments {
             writer.segment(offset, location)?;
         }
@@ -316,7 +381,7 @@ impl SourceMap {
             }
             segments.push((offset, location));
         }
-        let mut writer = Writer::new(&self.files, limit)?;
+        let mut writer = Writer::new(&self.files, &self.inlining, limit)?;
         for (offset, location) in segments {
             writer.segment(offset, location)?;
         }
@@ -367,6 +432,7 @@ mod tests {
     fn recorder_budget_counts_useful_ranges_and_preserves_unmapped_gaps() {
         let lines = Arc::new(LineTable {
             files: vec!["user.rs".into()],
+            inlining: Default::default(),
             spans: vec![super::super::Span {
                 start: 10,
                 end: 30,
@@ -374,6 +440,7 @@ mod tests {
                     file: 0,
                     line: 1,
                     column: 2,
+                    context: 0,
                 }),
             }],
         });
@@ -405,8 +472,10 @@ mod tests {
             file: 0,
             line: 15,
             column: 7,
+            context: 0,
         };
-        let mut writer = Writer::new(&["source.rs".into()], 4096).unwrap();
+        let inlining = Default::default();
+        let mut writer = Writer::new(&["source.rs".into()], &inlining, 4096).unwrap();
         writer.range(100, 102, location).unwrap();
         writer
             .range(
@@ -473,8 +542,10 @@ mod tests {
             file: 0,
             line: 4,
             column: 2,
+            context: 0,
         };
-        let mut writer = Writer::new(&["source.rs".into()], 4096).unwrap();
+        let inlining = Default::default();
+        let mut writer = Writer::new(&["source.rs".into()], &inlining, 4096).unwrap();
         writer.range(100, 102, location).unwrap();
         writer.range(102, 104, Location { line: 9, ..location }).unwrap();
         let map = SourceMap::read(writer.finish().unwrap().bytes(), Default::default()).unwrap();

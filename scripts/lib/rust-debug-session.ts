@@ -24,7 +24,10 @@ export function createRustDebugSession(bytes: Uint8Array, breakpoint: string,
   const installed = new Set<string>();
   const urls = new Set<string>();
   let wasHit = false;
-  let stepping: { target: string; source?: SourceLocation; count: number } | undefined;
+  // `depth` is how many logical frames the step started in. Inlined code
+  // adds frames without an engine call, so deeper means inside a call to
+  // step over.
+  let stepping: { target: string; source?: SourceLocation; depth: number; count: number } | undefined;
   const terminal = commands ? undefined : createInterface({ input: process.stdin, output: process.stderr });
   const log = (text: string) => process.stderr.write(text + "\n");
   const sourceText = (source?: SourceLocation) => source ? `${JSON.stringify(source.file)}:${source.line}:${source.column}` : "<unmapped instruction>";
@@ -34,17 +37,27 @@ export function createRustDebugSession(bytes: Uint8Array, breakpoint: string,
     installed.add(key);
     for (const location of locations) await target.send("Debugger.setBreakpointByUrl", { url, lineNumber: 0, columnNumber: location.pc });
   }
-  async function prompt(target: WorkerDebugTarget, frames: any[], source?: SourceLocation): Promise<void> {
+  /** The function and source of the innermost logical frame at `pc`. */
+  const innermost = (found: ReturnType<WasmDebugInfo["resolvePc"]>, fallback: string) => {
+    const frame = found?.frames?.[0];
+    return `${JSON.stringify(frame?.name ?? found?.name ?? fallback)} ${sourceText(frame?.location ?? found?.location)}`;
+  };
+  async function prompt(target: WorkerDebugTarget, frames: any[], source?: SourceLocation, depth = 1): Promise<void> {
     for (;;) {
       const command = commands ? commands.shift() ?? "continue" : (await terminal!.question("rust-debug> ")).trim();
       if (command === "where" || command === "bt") {
         for (const frame of frames) {
           const known = modules.has(`${target.id}:${frame.location.scriptId}`);
           const found = known ? debug.resolvePc(frame.location.columnNumber) : undefined;
-          log(`  ${JSON.stringify(found?.name ?? frame.functionName)} ${sourceText(found?.location)}`);
+          // Inlined functions first, each marked; then the engine frame.
+          for (const logical of found?.frames ?? []) {
+            if (logical.inlined) log(`  ${JSON.stringify(logical.name ?? "<inlined>")} ${sourceText(logical.location)} (inlined)`);
+          }
+          const own = found?.frames?.at(-1)?.location ?? found?.location;
+          log(`  ${JSON.stringify(found?.name ?? frame.functionName)} ${sourceText(own)}`);
         }
       } else if (command === "next" || command === "n") {
-        stepping = { target: target.id, source, count: 1 };
+        stepping = { target: target.id, source, depth, count: 1 };
         await target.send("Debugger.stepOver"); return;
       } else if (command === "continue" || command === "c") {
         stepping = undefined; await target.send("Debugger.resume"); return;
@@ -82,16 +95,17 @@ export function createRustDebugSession(bytes: Uint8Array, breakpoint: string,
         const found = known ? debug.resolvePc(frame.location.columnNumber) : undefined;
         const hit = known && params.hitBreakpoints?.length > 0;
         if (hit) wasHit = true;
+        const depth = found?.frames?.length ?? 1;
         if (stepping?.target === target.id && !hit) {
           const a = stepping.source, b = found?.location;
-          if (!b || (a?.file === b.file && a.line === b.line && a.column === b.column)) {
+          if (!b || depth > stepping.depth || (a?.file === b.file && a.line === b.line && a.column === b.column)) {
             if (++stepping.count > 4096) throw new Error("source step exceeded 4096 instructions");
             await target.send("Debugger.stepOver"); return;
           }
           stepping = undefined;
         } else if (!hit) { await target.send("Debugger.resume"); return; }
-        log(`paused worker ${target.id}: ${JSON.stringify(found?.name ?? frame.functionName)} ${sourceText(found?.location)}`);
-        await prompt(target, params.callFrames, found?.location);
+        log(`paused worker ${target.id}: ${innermost(found, frame.functionName)}`);
+        await prompt(target, params.callFrames, found?.location, depth);
       }
     },
   };
