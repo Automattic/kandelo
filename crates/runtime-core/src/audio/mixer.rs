@@ -488,10 +488,11 @@ impl Voice {
     }
 
     /// Whether this voice plays out the frame its converter holds when mixed
-    /// from `position`: when draining, or when the clock's floor has
-    /// overtaken everything it can render without more data. A program that
-    /// stops writing then hears its last sample, as on a sound card, and its
-    /// delay reaches zero.
+    /// from `position`: when draining, or when the clock's floor reaches
+    /// the end of the frames it can render without more data. Flush at that
+    /// boundary while the tail can still follow the queued audio. A program
+    /// that stops writing then hears its last sample and its delay reaches
+    /// zero.
     ///
     /// Only while the device still has audio ahead of the clock
     /// (`position > consumer`), so the held tail follows the audio before it.
@@ -499,7 +500,7 @@ impl Voice {
     fn flushes_at(&self, position: u64, consumer: u64, floor: u64) -> bool {
         position > consumer
             && (self.flushing()
-                || (self.state == VoiceState::Running && position + self.available() < floor))
+                || (self.state == VoiceState::Running && position + self.available() <= floor))
     }
 
     /// Device frames the converter's tail adds once flushed: what it holds
@@ -546,7 +547,8 @@ impl Voice {
         }
     }
 
-    fn record(&mut self, dev_start: u64, frames: u64, bytes_start: u64) {
+    fn record(&mut self, consumer: u64, dev_start: u64, frames: u64, bytes_start: u64) {
+        self.retire(consumer);
         let seg = Segment {
             dev_start,
             dev_end: dev_start + frames,
@@ -555,17 +557,20 @@ impl Voice {
         };
         self.mixed_until = Some(seg.dev_end);
         if let Some(last) = self.segments.back_mut() {
-            if last.dev_end == seg.dev_start && last.bytes_end == seg.bytes_start {
+            // Extending a partly played segment changes its slope and can
+            // move the already reported byte position backward.
+            if last.dev_start >= consumer && last.dev_end == seg.dev_start && last.bytes_end == seg.bytes_start {
                 last.dev_end = seg.dev_end;
                 last.bytes_end = seg.bytes_end;
                 return;
             }
         }
         if self.segments.len() == MAX_SEGMENTS {
-            // Merge the two oldest; only position interpolation inside them
-            // becomes approximate, never the totals.
-            let first = self.segments.pop_front().unwrap();
-            let second = self.segments.front_mut().unwrap();
+            // Compact the oldest two unplayed segments. Leave a partly
+            // played head intact so compaction cannot change its position.
+            let start = usize::from(self.segments[0].dev_start < consumer);
+            let first = self.segments.remove(start).unwrap();
+            let second = &mut self.segments[start];
             second.dev_start = first.dev_start;
             second.bytes_start = first.bytes_start;
         }
@@ -741,7 +746,7 @@ impl Mixer {
                 let bytes_start = v.ring.consumer;
                 let rendered = v.conv.render(&mut v.ring, v.fmt, &mut acc[..2 * frames], flush);
                 if rendered != 0 {
-                    v.record(position, rendered as u64, bytes_start);
+                    v.record(consumer, position, rendered as u64, bytes_start);
                 } else if v.ring.consumer != bytes_start {
                     // Priming consumed a frame without emitting one yet.
                     if let Some(seg) = v.segments.back_mut() {
@@ -943,6 +948,30 @@ mod tests {
         let v = m.voice(idx).unwrap();
         assert!(v.drained(16));
         assert_eq!(v.free_bytes(16), 64);
+    }
+
+    #[test]
+    fn appending_resampled_audio_preserves_the_played_position() {
+        let mut m = Mixer::new();
+        let fmt = VoiceFormat { rate: 44_100, ..S16 };
+        let idx = m.allocate(fmt, 1024, 1).unwrap();
+        let v = m.voice_mut(idx).unwrap();
+        assert_eq!(v.write(&[0; 244 * 4]), 244 * 4);
+        let (producer, _) = mix_all(&mut m, 0, 0);
+
+        let consumer = 227;
+        m.observe_clock(consumer);
+        let v = m.voice_mut(idx).unwrap();
+        let played = v.played_bytes(consumer);
+        let free = v.free_bytes(consumer) as usize;
+        assert_eq!(free, 884);
+        assert_eq!(v.write(&vec![0; free]), free);
+        let (next_producer, _) = mix_all(&mut m, consumer, producer);
+        assert!(next_producer > producer);
+
+        let v = m.voice(idx).unwrap();
+        assert_eq!(v.played_bytes(consumer), played);
+        assert!(v.delay_bytes(consumer) <= u64::from(v.capacity() + fmt.frame_bytes()));
     }
 
     #[test]
