@@ -1,0 +1,1 @@
+Large reads and writes on Kandelo pipes now transfer the data the pipe can hold. This fixes commands that failed when writing a large file to a pipe in one call, and small writes retain their atomicity.
