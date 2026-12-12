@@ -16,6 +16,9 @@ def install(obj, output, source, patch_receipt):
     if (obj / 'dist/bin/js').exists() or (obj / 'dist/bin/js.wasm').exists():
         raise ValueError('shell executable in a shell-free engine build')
     config = json.loads((obj / 'mozinfo.json').read_text())
+    # These paths locate inputs in the build tree and have no installed meaning.
+    for key in ('mozconfig', 'topobjdir', 'topsrcdir'):
+        config.pop(key, None)
     # The producer's additional whole-file patches also affect the actual
     # engine. Record their exact inputs and post-patch source identities.
     own_patches = []
