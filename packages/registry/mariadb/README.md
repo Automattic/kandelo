@@ -17,3 +17,7 @@ compares dump output and diagnostics in a fixed order. The
 compares the actual account identities and roles before and after upgrade.
 The [statistics fixture](test/patches/0003-main-stat-tables-check-bootstrap-estimate.patch)
 checks the optimizer estimate against the actual bootstrap account count.
+
+`ANALYZE FORMAT=JSON` measures query execution with MariaDB's monotonic interval
+timer on Kandelo. The [timer patch](patches/011-query-analysis-interval-timer.patch)
+covers WebAssembly targets, which do not expose a CPU cycle counter.

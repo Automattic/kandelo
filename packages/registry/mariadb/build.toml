@@ -26,4 +26,5 @@ commit      = "UNPUBLISHED"
 # Revision 19 enables the generic epoll-based thread pool.
 # Revision 20 keeps closed client stdout out of the database connection.
 # Revision 21 supplies the upstream QA client authentication module to stock MTR.
-revision    = 21
+# Revision 23 instruments the QA client authentication module.
+revision    = 23

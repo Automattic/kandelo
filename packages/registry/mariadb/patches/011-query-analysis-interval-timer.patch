@@ -1,0 +1,129 @@
+# Purpose: Use MariaDB's interval timer for ANALYZE query and gap timing
+# when my_timer_init cannot calibrate a CPU cycle counter.
+# Reason: WebAssembly has no cycle counter. Clang lowers the builtin to zero
+# and MariaDB disables that timer. The 10.5 trackers still read it and divide
+# by its zero frequency, so regular and hashed join timings are missing.
+# Justification: This is a MariaDB portability issue, covered in newer releases
+# by MDEV-30411 (https://github.com/MariaDB/server/pull/2448). This adaptation
+# uses the 10.5 nanosecond interval timer (CLOCK_MONOTONIC in Kandelo) so measured
+# values stay meaningful across host runtimes. The stock
+# main.analyze_format_json_timings test covers both join strategies.
+# Exit: Remove when upgrading to a release with working non-cycle query timing.
+
+--- a/sql/sql_analyze_stmt.h
++++ b/sql/sql_analyze_stmt.h
+@@ -38,6 +38,25 @@
+
+ */
+
++#include "my_sys.h"  // my_interval_timer
++
++/*
++  Use the calibrated cycle counter when available. Otherwise the interval
++  timer supplies monotonic nanoseconds on platforms with clock_gettime().
++*/
++static inline ulonglong query_analysis_timer()
++{
++  return sys_timer_info.cycles.frequency ? my_timer_cycles() : my_interval_timer();
++}
++
++static inline double query_analysis_time_ms(ulonglong ticks)
++{
++  const ulonglong frequency= sys_timer_info.cycles.frequency;
++  if (!frequency)
++    return static_cast<double>(ticks) / 1000000.0;
++  return 1000.0 * static_cast<double>(ticks) / static_cast<double>(frequency);
++}
++
+ class Gap_time_tracker;
+ void attach_gap_time_tracker(THD *thd, Gap_time_tracker *gap_tracker, ulonglong timeval);
+ void process_gap_time_tracker(THD *thd, ulonglong timeval);
+@@ -49,22 +68,22 @@
+ {
+ protected:
+   ulonglong count;
+-  ulonglong cycles;
++  ulonglong ticks;
+   ulonglong last_start;
+
+-  void cycles_stop_tracking(THD *thd)
+-  {
+-    ulonglong end= my_timer_cycles();
+-    cycles += end - last_start;
++  void stop_timing(THD *thd)
++  {
++    ulonglong end= query_analysis_timer();
++    ticks += end - last_start;
+     if (unlikely(end < last_start))
+-      cycles += ULONGLONG_MAX;
++      ticks += ULONGLONG_MAX;
+
+     process_gap_time_tracker(thd, end);
+     if (my_gap_tracker)
+       attach_gap_time_tracker(thd, my_gap_tracker, end);
+   }
+ public:
+-  Exec_time_tracker() : count(0), cycles(0), my_gap_tracker(NULL) {}
++  Exec_time_tracker() : count(0), ticks(0), my_gap_tracker(NULL) {}
+
+   /*
+     The time spent between stop_tracking() call on this object and any
+@@ -75,23 +94,21 @@
+   // interface for collecting time
+   void start_tracking(THD *thd)
+   {
+-    last_start= my_timer_cycles();
++    last_start= query_analysis_timer();
+     process_gap_time_tracker(thd, last_start);
+   }
+
+   void stop_tracking(THD *thd)
+   {
+     count++;
+-    cycles_stop_tracking(thd);
++    stop_timing(thd);
+   }
+
+   // interface for getting the time
+   ulonglong get_loops() const { return count; }
+   double get_time_ms() const
+   {
+-    // convert 'cycles' to milliseconds.
+-    return 1000.0 * static_cast<double>(cycles) /
+-      static_cast<double>(sys_timer_info.cycles.frequency);
++    return query_analysis_time_ms(ticks);
+   }
+ };
+
+@@ -104,19 +121,17 @@
+ */
+ class Gap_time_tracker
+ {
+-  ulonglong cycles;
++  ulonglong ticks;
+ public:
+-  Gap_time_tracker() : cycles(0) {}
++  Gap_time_tracker() : ticks(0) {}
+
+   void log_time(ulonglong start, ulonglong end) {
+-    cycles += end - start;
++    ticks += end - start;
+   }
+
+   double get_time_ms() const
+   {
+-    // convert 'cycles' to milliseconds.
+-    return 1000.0 * static_cast<double>(cycles) /
+-      static_cast<double>(sys_timer_info.cycles.frequency);
++    return query_analysis_time_ms(ticks);
+   }
+ };
+
+@@ -143,7 +158,7 @@
+   */
+   void stop_tracking(THD *thd)
+   {
+-    cycles_stop_tracking(thd);
++    stop_timing(thd);
+   }
+ };
