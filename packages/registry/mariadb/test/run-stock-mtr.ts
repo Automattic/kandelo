@@ -6,11 +6,12 @@ import { MARIADB_STOCK_VARDIR, mariaDbStockCommand } from "./stock-command";
 import { prepareMariaDbStockImage } from "./stock-inputs";
 
 async function main(): Promise<number> {
-  const [scratchPath, ...names] = process.argv.slice(2);
+  const [scratchPath, ...args] = process.argv.slice(2);
   const imagePath = process.env.MARIADB_TEST_IMAGE;
   if (!scratchPath || !imagePath) throw new Error("Expected a private directory and MARIADB_TEST_IMAGE");
   const scratch = resolve(scratchPath);
-  const command = mariaDbStockCommand(names);
+  const listOnly = args[0] === "--list";
+  const command = mariaDbStockCommand(listOnly ? args.slice(1) : args, listOnly);
   const stockImage = prepareMariaDbStockImage(resolve(imagePath), scratch);
   const host = new NodeKernelHost({
     rootfsImage: readFileSync(stockImage),

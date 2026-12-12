@@ -8,13 +8,15 @@ type Stream = "stdout" | "stderr";
 
 declare global {
   interface Window {
-    __runMariadbStock: (names: string[]) => Promise<number>;
+    __runMariadbStock: (names: string[], listOnly?: boolean) => Promise<number>;
     __mariadbStockLog?: (stream: Stream, text: string) => Promise<void>;
   }
 }
 
-export async function runMariadbStock(kernelWasm: ArrayBuffer, response: Response, names: string[]): Promise<number> {
-  const command = mariaDbStockCommand(names);
+export async function runMariadbStock(
+  kernelWasm: ArrayBuffer, response: Response, names: string[], listOnly = false,
+): Promise<number> {
+  const command = mariaDbStockCommand(names, listOnly);
   const decoders = { stdout: new TextDecoder(), stderr: new TextDecoder() };
   let output = Promise.resolve();
   function write(stream: Stream, text: string) {

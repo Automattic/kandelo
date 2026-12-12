@@ -163,10 +163,10 @@ async function init() {
   const parameters = new URLSearchParams(location.search);
   if (parameters.has("prepared-image") && parameters.has("stock")) {
     const { runMariadbStock } = await import("./stock");
-    window.__runMariadbStock = async names => {
-      statusEl.textContent = "Running stock MariaDB suite";
+    window.__runMariadbStock = async (names, listOnly) => {
+      statusEl.textContent = listOnly ? "Listing stock MariaDB cases" : "Running stock MariaDB suite";
       const [kernelBytes, response] = await Promise.all([fetchKernel(), fetchImage()]);
-      const code = await runMariadbStock(kernelBytes, response, names);
+      const code = await runMariadbStock(kernelBytes, response, names, listOnly);
       statusEl.textContent = `Stock MariaDB suite exited with code ${code}`;
       return code;
     };

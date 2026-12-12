@@ -993,6 +993,15 @@ scripts/run-browser-mariadb-tests.sh --stock
 scripts/run-browser-mariadb-tests.sh --stock main.date_formats main.default_storage_engine
 ```
 
+Add `--list` to run the upstream dry run inside the selected host. For a
+sharded run, use the same names in the listing and test commands. The
+upstream runner can choose different combinations for a named selection.
+
+```bash
+scripts/run-mariadb-tests.sh --stock --list main.shutdown_not_windows
+scripts/run-browser-mariadb-tests.sh --stock --list main.shutdown_not_windows
+```
+
 Both runners use the storage-engine, statistics, and stored-function defaults
 from the pinned upstream mysql-test-run configuration. The packaged
 `have_stat_tables.inc` applies its companion upstream option to the current

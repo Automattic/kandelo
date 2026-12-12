@@ -166,8 +166,9 @@ async function main() {
   const stockMode = args[0] === "--stock";
   if (stockMode && !args[1]) throw new Error("The stock runner requires a private scratch directory");
   const stockScratch = stockMode ? resolve(args[1]) : undefined;
-  const testNames = stockMode ? args.slice(2) : [];
-  if (stockMode) mariaDbStockCommand(testNames);
+  const listOnly = stockMode && args[2] === "--list";
+  const testNames = stockMode ? args.slice(listOnly ? 3 : 2) : [];
+  if (stockMode) mariaDbStockCommand(testNames, listOnly);
 
   let batchSize = 0; // 0 = no batching
 
@@ -244,8 +245,8 @@ async function main() {
       });
       await waitForMariadbReady(page, true);
       process.exitCode = await page.evaluate(
-        names => window.__runMariadbStock(names),
-        testNames,
+        ({ names, listOnly }) => window.__runMariadbStock(names, listOnly),
+        { names: testNames, listOnly },
       );
       return;
     }

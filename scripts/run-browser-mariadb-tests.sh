@@ -70,17 +70,20 @@ check_prereqs() {
 
 ALL_MODE=false
 STOCK_MODE=false
+LIST_MODE=false
 TEST_ARGS=()
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --all) ALL_MODE=true; shift ;;
         --stock) STOCK_MODE=true; shift ;;
+        --list)  LIST_MODE=true; shift ;;
         --help|-h)
             echo "Usage: $0 [OPTIONS] [test1 test2 ...]"
             echo ""
             echo "  --all     Run all cases in the full direct image or supplied MARIADB_TEST_IMAGE"
             echo "  --stock   Run upstream mysql-test-run and its server supervisor in Chromium"
+            echo "  --list    With --stock, print upstream test combinations"
             echo "With --stock, case names select upstream tests and an empty selection runs the full main suite."
             echo "The default direct selection is the curated suite."
             echo ""
@@ -98,6 +101,11 @@ if $ALL_MODE && { $STOCK_MODE || [ ${#TEST_ARGS[@]} -gt 0 ]; }; then
     exit 2
 fi
 
+if $LIST_MODE && ! $STOCK_MODE; then
+    echo "Use --list with --stock." >&2
+    exit 2
+fi
+
 scratch="$(mktemp -d "${KANDELO_AGENT_SCRATCH_DIR:-${TMPDIR:-/tmp}}/mariadb-browser.XXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
 if { $ALL_MODE || $STOCK_MODE; } && [ -z "${MARIADB_TEST_IMAGE:-}" ]; then
@@ -106,6 +114,7 @@ if { $ALL_MODE || $STOCK_MODE; } && [ -z "${MARIADB_TEST_IMAGE:-}" ]; then
 fi
 check_prereqs
 if $STOCK_MODE; then
+    if $LIST_MODE; then TEST_ARGS=(--list "${TEST_ARGS[@]+"${TEST_ARGS[@]}"}"); fi
     node --import tsx/esm "$RUNNER" --stock "$scratch" "${TEST_ARGS[@]+"${TEST_ARGS[@]}"}"
     exit
 fi
