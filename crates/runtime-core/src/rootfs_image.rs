@@ -1,5 +1,5 @@
 use crate::kandelo_image_fs::BlockSource;
-use crate::persistent_image::{CacheConfig, ImageIdentity, VerifiedImage};
+use crate::persistent_image::{CacheConfig, ImageIdentity, StagedImageReadCache, VerifiedImage};
 use spin::Mutex;
 use wasm_posix_shared::Errno;
 
@@ -57,12 +57,17 @@ pub(crate) fn install(
     Ok(identity)
 }
 
-pub(crate) fn read(offset: u64, destination: &mut [u8]) -> Result<Option<()>, Errno> {
+pub(crate) fn read(
+    offset: u64,
+    destination: &mut [u8],
+    export_cache: Option<&mut Option<StagedImageReadCache>>,
+) -> Result<Option<()>, Errno> {
     let slot = IMAGE.try_lock().ok_or(Errno::EBUSY)?;
-    match slot.as_ref() {
-        Some(image) => image.read_exact_at(offset, destination).map(Some),
-        None => Ok(None),
-    }
+    let Some(image) = slot.as_ref() else { return Ok(None); };
+    match export_cache {
+        Some(cache) => image.read_exact_at_for_export(offset, destination, cache),
+        None => image.read_exact_at(offset, destination),
+    }.map(Some)
 }
 
 pub(crate) fn binding() -> Option<ImageIdentity> {

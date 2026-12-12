@@ -3678,6 +3678,8 @@ fn set_base_times(path: &[u8], mtime_sec: i64, mtime_nsec: u32) {
 // Image-authoritative base-tree load: the kernel parses its own `/` image.
 // ---------------------------------------------------------------------------
 
+type ImageExportReadCache = core::cell::RefCell<Option<crate::persistent_image::StagedImageReadCache>>;
+
 /// A [`crate::kandelo_image_fs::BlockSource`] backed by the host's raw image window.
 ///
 /// `BlockSource::read_exact_at` takes `&self` because a resident `[u8]` image
@@ -3690,12 +3692,13 @@ fn set_base_times(path: &[u8], mtime_sec: i64, mtime_nsec: u32) {
 /// No block cache. A cache here would be an unmeasured optimisation on a boot
 /// path, and `docs/agent-guidance/performance.md` governs: the cost of this
 /// shape is deliberately left visible until it is measured.
-struct HostImageSource<F> {
+struct HostImageSource<'a, F> {
     byte_source: core::cell::RefCell<F>,
     len: u64,
+    export_cache: Option<&'a ImageExportReadCache>,
 }
 
-impl<F> crate::kandelo_image_fs::BlockSource for HostImageSource<F>
+impl<F> crate::kandelo_image_fs::BlockSource for HostImageSource<'_, F>
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
@@ -3707,7 +3710,10 @@ where
         if dst.is_empty() {
             return Ok(());
         }
-        if crate::rootfs_image::read(offset, dst)?.is_some() {
+        let mut export_cache = self.export_cache
+            .map(|cache| cache.try_borrow_mut().map_err(|_| Errno::EIO))
+            .transpose()?;
+        if crate::rootfs_image::read(offset, dst, export_cache.as_deref_mut())?.is_some() {
             return Ok(());
         }
         // Two failures are possible here and they are different facts.
@@ -3793,12 +3799,13 @@ where
     ImageReadCursor::new().read(ino, offset, dst, byte_source)
 }
 
-struct ImageReadCursor {
+struct ImageReadCursor<'a> {
     position: Option<(u32, crate::kandelo_image_fs::FileReadPosition)>,
+    export_cache: Option<&'a ImageExportReadCache>,
 }
 
-impl ImageReadCursor {
-    fn new() -> Self { Self { position: None } }
+impl ImageReadCursor<'_> {
+    fn new() -> Self { Self { position: None, export_cache: None } }
 
     fn read<F>(&mut self, ino: u32, offset: u64, destination: &mut [u8], byte_source: &mut F) -> Result<usize, Errno>
     where
@@ -3808,6 +3815,7 @@ impl ImageReadCursor {
         let source = HostImageSource {
             byte_source: core::cell::RefCell::new(byte_source),
             len: geometry.image_len,
+            export_cache: self.export_cache,
         };
         let filesystem = crate::kandelo_image_fs::KandeloImageFs::from_geometry(
             SubSource { inner: &source, offset: geometry.fs_offset, len: geometry.fs_len },
@@ -3842,6 +3850,7 @@ where
     let source = HostImageSource {
         byte_source: core::cell::RefCell::new(byte_source),
         len: geometry.image_len,
+        export_cache: None,
     };
     let filesystem = crate::kandelo_image_fs::KandeloImageFs::from_geometry(
         SubSource { inner: &source, offset: geometry.fs_offset, len: geometry.fs_len },
@@ -4187,6 +4196,7 @@ where
     let source = HostImageSource {
         byte_source: core::cell::RefCell::new(byte_source),
         len: image_len,
+        export_cache: None,
     };
 
     // An image carrying a `KLZY` (kernel lazy-linkage) section is refused.
@@ -7569,6 +7579,7 @@ pub struct ExportPlan {
     image: crate::kandelo_image_write::KandeloImage,
     contents: crate::io_buffer::IoBuffer<ImageContent>,
     portable_metadata: Option<crate::IoBuffer<u8>>,
+    image_read_cache: ImageExportReadCache,
 }
 
 impl ExportPlan {
@@ -7585,7 +7596,7 @@ impl ExportPlan {
 struct ExportContentSource<'a, F> {
     contents: &'a [ImageContent],
     byte_source: core::cell::RefCell<&'a mut F>,
-    image_read: core::cell::RefCell<ImageReadCursor>,
+    image_read: core::cell::RefCell<ImageReadCursor<'a>>,
 }
 
 impl<F> crate::kandelo_image_write::ContentSource for ExportContentSource<'_, F>
@@ -7645,11 +7656,19 @@ where
     }
 }
 
-/// One directory entry still to emit.
-struct PendingExport {
+/// Progress through a directory in namespace order. Each level retains only
+/// its last emitted name, so wide directories can share the export budget
+/// with the serialized metadata they produce.
+struct ExportDirectory {
     overlay: u32,
-    parent_out: u32,
-    name: OwnedMetadata,
+    image: u32,
+    after: crate::IoBuffer<u8>,
+}
+
+impl ExportDirectory {
+    fn new(overlay: u32, image: u32) -> Self {
+        Self { overlay, image, after: crate::IoBuffer::new() }
+    }
 }
 
 /// What an overlay node becomes in the image. Snapshotted out of the store so
@@ -7779,28 +7798,23 @@ impl SparseFileBlockCounter {
     }
 }
 
-/// Collect a directory's children onto the walk stack in reverse, so popping
-/// yields the directory's own `BTreeMap` order. The emitted image is therefore
-/// deterministic for a given tree, which is what lets it be compared at all.
-fn push_export_children(
-    overlay_dir: u32,
-    parent_out: u32,
-    stack: &mut crate::io_buffer::IoBuffer<PendingExport>,
-) -> Result<(), Errno> {
-    ROOTFS.with(|state| {
-        let inode = state.get(overlay_dir).ok_or(Errno::EIO)?;
-        let InodeKind::Dir(entries) = &inode.kind else {
-            return Err(Errno::ENOTDIR);
-        };
-        for (name, &child) in entries.iter().rev() {
-            stack.try_push(PendingExport {
-                overlay: child,
-                parent_out,
-                name: own_export_metadata(name)?,
-            })?;
+fn next_export_child(stack: &mut crate::IoBuffer<ExportDirectory>) -> Result<Option<u32>, Errno> {
+    while let Some(directory) = stack.last_mut() {
+        let child = ROOTFS.with(|state| {
+            let inode = state.get(directory.overlay).ok_or(Errno::EIO)?;
+            let InodeKind::Dir(entries) = &inode.kind else { return Err(Errno::ENOTDIR); };
+            let Some((name, child)) = entries.next_after(&directory.after) else { return Ok(None); };
+            directory.after.clear();
+            directory.after.try_reserve_exact(name.len())?;
+            directory.after.extend_from_slice(name);
+            Ok(Some(*child))
+        })?;
+        if child.is_some() {
+            return Ok(child);
         }
-        Ok(())
-    })
+        stack.pop();
+    }
+    Ok(None)
 }
 
 fn own_export_metadata(bytes: &[u8]) -> Result<OwnedMetadata, Errno> {
@@ -8083,6 +8097,7 @@ fn build_export_image_with_capacity(
             .with(|state| state.export_timestamp_ms)
             .unwrap_or(wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS),
     }, Some(inode_capacity))?;
+    writer.reserve_inode_records(required_inodes)?;
     // The kernel writes its deferred files into the body, so an export with
     // none says so explicitly rather than staying silent — silence is what
     // `load_image` refuses, and an image this kernel wrote must be one it can
@@ -8090,8 +8105,7 @@ fn build_export_image_with_capacity(
     writer.declare_deferred_section()?;
 
     let mut contents = crate::io_buffer::IoBuffer::new();
-    // Overlay arena index -> the KIFS inode it became, so the second and later
-    // names for a hard-linked inode become a `link` rather than a second copy.
+    // Only multiply linked inodes need an identity after their first name.
     let mut emitted = crate::prepared_map::PreparedMap::default();
     // Archives already declared to the writer, so one is declared once however
     // many of its members the tree holds.
@@ -8101,14 +8115,20 @@ fn build_export_image_with_capacity(
     let root_idx = ROOTFS.with(|state| state.root).ok_or(Errno::EIO)?;
     let root_out = writer.root();
     apply_export_metadata(&mut writer, root_idx, root_out)?;
-    insert_export_identity(&mut emitted, root_idx, root_out)?;
 
     let mut stack = crate::io_buffer::IoBuffer::new();
-    push_export_children(root_idx, root_out, &mut stack)?;
+    stack.try_push(ExportDirectory::new(root_idx, root_out))?;
 
-    while let Some(item) = stack.pop() {
-        let (node, mode, already) = ROOTFS.with(|state| {
-            let inode = state.get(item.overlay).ok_or(Errno::EIO)?;
+    while let Some(overlay) = next_export_child(&mut stack)? {
+        let directory = stack.last().ok_or(Errno::EIO)?;
+        let parent_out = directory.image;
+        let name = &directory.after;
+        if let Some(&existing) = emitted.get(&overlay) {
+            writer.link(parent_out, name, existing)?;
+            continue;
+        }
+        let (node, mode, has_hard_links) = ROOTFS.with(|state| {
+            let inode = state.get(overlay).ok_or(Errno::EIO)?;
             let node = match &inode.kind {
                 InodeKind::Dir(_) => ExportNode::Dir,
                 InodeKind::BaseRegular {
@@ -8150,7 +8170,7 @@ fn build_export_image_with_capacity(
                     }
                 },
                 InodeKind::Regular(data) => {
-                    ExportNode::OverlayFile(item.overlay, data.len() as u64)
+                    ExportNode::OverlayFile(overlay, data.len() as u64)
                 }
                 InodeKind::PersistentRegular => {
                     ExportNode::PersistentFile {
@@ -8175,26 +8195,18 @@ fn build_export_image_with_capacity(
                     digest: inode.deferred_digest,
                 },
             };
-            Ok::<_, Errno>((node, inode.mode, emitted.get(&item.overlay).copied()))
+            let has_hard_links = inode.nlink > 1 && !matches!(node, ExportNode::Dir);
+            Ok::<_, Errno>((node, inode.mode, has_hard_links))
         })?;
 
-        if let Some(existing) = already {
-            // A second name for an inode already emitted: one hard link.
-            writer.link(item.parent_out, &item.name, existing)?;
-            continue;
-        }
-
+        let is_directory = matches!(node, ExportNode::Dir);
         let out_ino = match node {
             ExportNode::Special(type_bits) => {
-                writer.mknod_special(item.parent_out, &item.name, mode, type_bits)?
+                writer.mknod_special(parent_out, name, mode, type_bits)?
             }
-            ExportNode::Dir => {
-                let ino = writer.mkdir(item.parent_out, &item.name, mode)?;
-                push_export_children(item.overlay, ino, &mut stack)?;
-                ino
-            }
+            ExportNode::Dir => writer.mkdir(parent_out, name, mode)?,
             ExportNode::Symlink(target) => {
-                writer.symlink(item.parent_out, &item.name, &target)?
+                writer.symlink(parent_out, name, &target)?
             }
             ExportNode::LazyMember {
                 archive_id,
@@ -8242,8 +8254,8 @@ fn build_export_image_with_capacity(
                     None
                 };
                 writer.create_deferred_file(
-                    item.parent_out,
-                    &item.name,
+                    parent_out,
+                    name,
                     mode,
                     size,
                     archive_id,
@@ -8265,8 +8277,8 @@ fn build_export_image_with_capacity(
                 // payload is passed through without being read.
                 let resolved = resolve.map(|resolve| resolve(&uri)).transpose()?;
                 writer.create_deferred_file(
-                    item.parent_out,
-                    &item.name,
+                    parent_out,
+                    name,
                     mode,
                     size,
                     0,
@@ -8282,17 +8294,22 @@ fn build_export_image_with_capacity(
                 // produced in the KIFS images that predate this writer, which
                 // lands on the same bytes as a created empty file: size 0,
                 // data-sequence 1.
-                writer.create_file(item.parent_out, &item.name, mode, Content::Bytes(b""))?
+                writer.create_file(parent_out, name, mode, Content::Bytes(b""))?
+            }
+            ExportNode::ImageFile(_, 0)
+            | ExportNode::OverlayFile(_, 0)
+            | ExportNode::PersistentFile { size: 0, .. } => {
+                writer.create_file(parent_out, name, mode, Content::Bytes(b""))?
             }
             ExportNode::ImageFile(image_inode, size) => {
                 let id = contents.len() as u64;
                 contents.try_push(ImageContent::Image(image_inode))?;
-                let dense = ROOTFS.with(|state| state.get(item.overlay)
+                let dense = ROOTFS.with(|state| state.get(overlay)
                     .map(|inode| inode.base_dense).ok_or(Errno::EIO))?;
                 if dense {
-                    writer.create_file(item.parent_out, &item.name, mode, Content::Deferred { id, len: size })?
+                    writer.create_file(parent_out, name, mode, Content::Deferred { id, len: size })?
                 } else {
-                    writer.create_sparse_file_from(item.parent_out, &item.name, mode, id, size, |visit| {
+                    writer.create_sparse_file_from(parent_out, name, mode, id, size, |visit| {
                         let geometry = ROOTFS.with(|state| state.image).ok_or(Errno::EIO)?;
                         with_image_file_allocations(geometry, image_inode, 0..size.div_ceil(4096),
                             &mut byte_source, |next_base| {
@@ -8308,8 +8325,8 @@ fn build_export_image_with_capacity(
                 let id = contents.len() as u64;
                 contents.try_push(ImageContent::Overlay(overlay_idx))?;
                 writer.create_file(
-                    item.parent_out,
-                    &item.name,
+                    parent_out,
+                    name,
                     mode,
                     Content::Deferred { id, len: size },
                 )?
@@ -8317,16 +8334,16 @@ fn build_export_image_with_capacity(
             ExportNode::PersistentFile { inode, image_inode, base_size, size } => {
                 let id = contents.len() as u64;
                 contents.try_push(ImageContent::Persistent { inode, image_inode, base_size })?;
-                let dense = ROOTFS.with(|state| state.get(item.overlay)
+                let dense = ROOTFS.with(|state| state.get(overlay)
                     .map(|inode| inode.allocated_blocks == blocks_for_file(size)).ok_or(Errno::EIO))?;
                 if dense {
-                    writer.create_file(item.parent_out, &item.name, mode, Content::Deferred { id, len: size })?
+                    writer.create_file(parent_out, name, mode, Content::Deferred { id, len: size })?
                 } else {
-                    writer.create_sparse_file_from(item.parent_out, &item.name, mode, id, size, |visit| {
+                    writer.create_sparse_file_from(parent_out, name, mode, id, size, |visit| {
                         let mut mount = PERSISTENT_ROOTFS.lock();
                         let journal = &mut mount.as_mut().ok_or(Errno::EIO)?.journal;
                         ROOTFS.with(|state| visit_composed_inode_allocations(journal,
-                            state.get(item.overlay).ok_or(Errno::EIO)?, state.image, base_size, size,
+                            state.get(overlay).ok_or(Errno::EIO)?, state.image, base_size, size,
                             0..size.div_ceil(4096), &mut byte_source, |block| {
                                 visit(block)?;
                                 Ok(true)
@@ -8336,8 +8353,13 @@ fn build_export_image_with_capacity(
             }
         };
 
-        insert_export_identity(&mut emitted, item.overlay, out_ino)?;
-        apply_export_metadata(&mut writer, item.overlay, out_ino)?;
+        if has_hard_links {
+            insert_export_identity(&mut emitted, overlay, out_ino)?;
+        }
+        apply_export_metadata(&mut writer, overlay, out_ino)?;
+        if is_directory {
+            stack.try_push(ExportDirectory::new(overlay, out_ino))?;
+        }
     }
 
     drop(stack);
@@ -8362,6 +8384,7 @@ fn build_export_image_with_capacity(
         image: writer.finish()?,
         contents,
         portable_metadata: None,
+        image_read_cache: core::cell::RefCell::new(None),
     })
 }
 
@@ -8449,7 +8472,10 @@ where
         let source = ExportContentSource {
             contents: &plan.contents,
             byte_source: core::cell::RefCell::new(byte_source),
-            image_read: core::cell::RefCell::new(ImageReadCursor::new()),
+            image_read: core::cell::RefCell::new(ImageReadCursor {
+                position: None,
+                export_cache: Some(&plan.image_read_cache),
+            }),
         };
         plan.image.read_at(&source, offset, out)
     })
@@ -17294,6 +17320,7 @@ mod tests {
                 }
             }),
             len: 24 + exported_body_len + 4,
+            export_cache: None,
         };
         let (body_offset, body_len) =
             crate::kandelo_image_fs::kandelo_image_span(&exported).unwrap();

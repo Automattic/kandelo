@@ -674,8 +674,11 @@ impl KandeloImageWriter {
         }
         let block = self.blocks.get_mut(&phys).ok_or(Errno::EIO)?;
         if required > block.capacity() {
-            let capacity = block.capacity().saturating_mul(2).max(required).min(BLOCK_SIZE);
-            block.reserve_with(capacity, |bytes| bytes.try_reserve_exact(capacity).map_err(|_| Errno::ENOMEM))?;
+            let doubled = block.capacity() * 2;
+            // Once doubling would span a full page, admit only the bytes
+            // written. The unwritten tail stays implicit in the image.
+            let capacity = if doubled > BLOCK_SIZE { required } else { doubled.max(required) };
+            block.grow_via_staging(capacity)?;
         }
         if required > block.len() { block.resize(required, 0); }
         Ok(block)
@@ -756,6 +759,17 @@ impl KandeloImageWriter {
         }
         self.grow()?;
         self.block_alloc_no_grow().ok_or(Errno::ENOSPC)
+    }
+
+    /// Reserve the resident records known from a preceding namespace walk.
+    /// The logical inode capacity can include a much larger unused tail.
+    pub(crate) fn reserve_inode_records(&mut self, records: u32) -> Result<(), Errno> {
+        if records > self.total_inodes {
+            return Err(Errno::ENOSPC);
+        }
+        let bytes = usize::try_from(u64::from(records.div_ceil(INODES_PER_BLOCK)) * BLOCK_SIZE as u64)
+            .map_err(|_| Errno::ENOMEM)?;
+        self.inode_table.try_reserve_exact(bytes.saturating_sub(self.inode_table.len()))
     }
 
     fn prepare_inode_slot(&mut self, reserve_section: bool) -> Result<(), Errno> {
@@ -3448,6 +3462,30 @@ mod tests {
         assert_eq!(filesystem.read_dir(ROOT_INO).unwrap().len(), 514);
         drop(filesystem);
         drop(image);
+        assert_eq!(IO_MEMORY.usage().0, baseline);
+    }
+
+    #[test]
+    fn materialized_block_growth_uses_temporary_credit_for_the_copy() {
+        let baseline = IO_MEMORY.usage().0;
+        let mut writer = KandeloImageWriter::mkfs(KandeloImageConfig::fixed(64 * 1024)).unwrap();
+        let physical = writer.block_alloc().unwrap();
+        writer.block_mut(physical, 256).unwrap()[0] = 91;
+        let retained = IO_MEMORY.usage().0;
+        {
+            let _limit = crate::io_buffer::test_budget(retained + 511);
+            assert!(matches!(writer.block_mut(physical, 512), Err(Errno::ENOMEM)));
+            assert_eq!(writer.blocks.get(&physical).unwrap()[0], 91);
+            assert_eq!(IO_MEMORY.usage().0, retained);
+            assert_eq!(IO_MEMORY.temporary_usage(), 0);
+        }
+        {
+            let _limit = crate::io_buffer::test_budget(retained + 512);
+            assert_eq!(writer.block_mut(physical, 512).unwrap()[0], 91);
+            assert_eq!(IO_MEMORY.usage().0, retained + 512);
+            assert_eq!(IO_MEMORY.temporary_usage(), 0);
+        }
+        drop(writer);
         assert_eq!(IO_MEMORY.usage().0, baseline);
     }
 

@@ -239,6 +239,18 @@ impl<Value> IoBuffer<Value> {
         Ok(())
     }
 
+    /// Admit the backing being copied in the temporary I/O pool and publish
+    /// it only if its final capacity can replace the live backing.
+    pub(crate) fn grow_via_staging(&mut self, capacity: usize) -> Result<(), Errno> {
+        if capacity <= self.values.capacity() { return Ok(()); }
+        let StagedIoBuffer { mut values, mut reservation } = StagedIoBuffer::try_with_capacity(capacity)?;
+        IO_MEMORY.exchange(&mut [&mut reservation], &mut [&mut self.reservation])?;
+        values.append(&mut self.values);
+        self.values = values;
+        self.reservation = reservation;
+        Ok(())
+    }
+
     pub(crate) fn capacity(&self) -> usize { self.values.capacity() }
     pub fn as_slice(&self) -> &[Value] { &self.values }
     pub(crate) fn clear(&mut self) { self.values.clear(); }

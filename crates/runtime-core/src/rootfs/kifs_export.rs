@@ -121,6 +121,7 @@ pub(super) fn build(
         image: writer.finish()?,
         contents,
         portable_metadata: None,
+        image_read_cache: core::cell::RefCell::new(None),
     })
 }
 
