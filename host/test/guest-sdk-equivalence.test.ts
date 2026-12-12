@@ -7,9 +7,10 @@
  * delegation, host/test/sdk-tool-delegation.test.ts): every tool it may
  * delegate is compared here. The guest's clang has the
  * compiler-facts plugin compiled in, and the guest ships the build machine's
- * Binaryen release. So each command below must produce the same bytes in both
- * places: objects, archives, linked programs (with clang's post-link
- * wasm-opt) and fork-capable programs (facts and code hash, no wasm-opt).
+ * Binaryen release. Both toolchains must produce identical objects, archives,
+ * linked programs (with clang's post-link wasm-opt), and fork-capable
+ * programs (facts and code hash, no wasm-opt). For shared libraries, compare
+ * the PIC objects, then load each library after its normal preparation.
  * Every executable either side links carries the running kernel's
  * kandelo.abi.contract digest, so the host checks it instead of admitting
  * it as an unstamped legacy binary.
@@ -21,8 +22,9 @@
  *
  * Out of scope: -g builds. DWARF records the compiler's resource directory,
  * which is a different path on each side. Byte comparison stops before fork
- * instrumentation. The test uses the host instrumenter if an execution check
- * needs it, since the guest SDK does not ship one yet (docs/sdk-guide.md).
+ * instrumentation. The guest SDK prepares shared libraries at link time.
+ * The build machine's package installer prepares them with the standalone
+ * instrumenter (docs/sdk-guide.md).
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -110,6 +112,18 @@ int main(void) {
 }
 `,
   "lib.c": "int side_value(void) { return 42; }\n",
+  "load.c": `#include <dlfcn.h>
+#include <stdio.h>
+int main(int argc, char **argv) {
+  if (argc != 2) return 1;
+  void *module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+  if (!module) { fprintf(stderr, "%s\\n", dlerror()); return 2; }
+  int (*value)(void) = (int (*)(void))dlsym(module, "side_value");
+  if (!value) { fprintf(stderr, "%s\\n", dlerror()); return 3; }
+  printf("%d\\n", value());
+  return dlclose(module);
+}
+`,
   "io.cpp": `#include <iostream>
 #include <vector>
 struct Base { virtual int f() const { return 1; } virtual ~Base() {} };
@@ -195,7 +209,14 @@ const cases: Case[] = [
   },
   { name: "response-file", steps: [{ tool: "cc", args: ["@link.rsp"] }], outputs: ["rsp.wasm"] },
   { name: "pthread", steps: [{ tool: "cc", args: ["-O2", "-pthread", "thread.c", "-o", "thread.wasm"] }], outputs: ["thread.wasm"] },
-  { name: "shared-library", steps: [{ tool: "cc", args: ["-O2", "-shared", "-fPIC", "lib.c", "-o", "lib.so"] }], outputs: ["lib.so"] },
+  {
+    name: "shared-library",
+    steps: [
+      { tool: "cc", args: ["-O2", "-fPIC", "-c", "lib.c", "-o", "lib.o"] },
+      { tool: "cc", args: ["-O2", "-shared", "-fPIC", "lib.c", "-o", "lib.so"] },
+    ],
+    outputs: ["lib.o"],
+  },
   {
     name: "cxx",
     // c++ links the C++ library by default; naming it again changes nothing.
@@ -300,6 +321,12 @@ function guestCommand(step: Step): string {
   return step.stdout === undefined ? command : `${command} > '${step.stdout}'`;
 }
 
+function instrumentWasm(input: string, output: string): void {
+  execFileSync("bash", [join(repoRoot, "scripts/run-wasm-fork-instrument.sh"), input, "-o", output], {
+    stdio: "pipe",
+  });
+}
+
 describe.skipIf(!available)("SDK equivalence: inside Kandelo and on the build machine", () => {
   it("builds the same bytes in both places", async () => {
     const [kernel, shell, sdk, ...utilities] = artifacts as Uint8Array[];
@@ -395,16 +422,29 @@ describe.skipIf(!available)("SDK equivalence: inside Kandelo and on the build ma
               const linked = join(work, "guest-linked.wasm");
               const instrumented = join(work, "guest-instrumented.wasm");
               writeFileSync(linked, bytes!);
-              execFileSync("bash", [
-                join(repoRoot, "scripts/run-wasm-fork-instrument.sh"),
-                linked, "-o", instrumented,
-              ], { stdio: "pipe" });
+              instrumentWasm(linked, instrumented);
               await host.writeFileToVfs(guestPath, readFileSync(instrumented), 0o755);
             }
             const executed = await run(`cd ${dir} && ./${expected.program}`);
             expect(executed.exitCode, `${sample.name}: ${executed.stderr}`).toBe(0);
             expect(executed.stdout).toBe(expected.stdout);
           }
+        }
+        const sharedDir = "/tmp/equivalence/shared-library";
+        const hostLibrary = join(work, "host", "shared-library", "lib.so");
+        const preparedHostLibrary = join(work, "prepared-host-lib.so");
+        instrumentWasm(hostLibrary, preparedHostLibrary);
+        await host.writeFileToVfs(`${sharedDir}/host-lib.so`, readFileSync(preparedHostLibrary));
+        const loader = await run(`cd ${sharedDir} && wasm32posix-cc -O2 load.c -ldl -o load.wasm`);
+        expect(loader.exitCode, loader.stderr).toBe(0);
+        for (const library of ["lib.so", "host-lib.so"]) {
+          const bytes = await host.readFileFromVfs(`${sharedDir}/${library}`);
+          expect(bytes, `${library} missing inside Kandelo`).not.toBeNull();
+          const failure = contractFailure("shared library", library, bytes!, kernelContract!);
+          if (failure) contractFailures.push(failure);
+          const result = await run(`cd ${sharedDir} && ./load.wasm ./${library}`);
+          expect(result.exitCode, `${library}: ${result.stderr}`).toBe(0);
+          expect(result.stdout, library).toBe("42\n");
         }
         expect(contractFailures, "ABI-contract stamps that differ from the kernel's").toEqual([]);
         expect(mismatches, "outputs that differ between the two SDKs").toEqual([]);
