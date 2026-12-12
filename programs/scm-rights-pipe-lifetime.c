@@ -1,3 +1,5 @@
+#define _GNU_SOURCE
+
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -233,52 +235,59 @@ static int unreturnable_endpoint_is_released(void) {
     return close(data_pipe[1]) | close(carrier[0]) | close(carrier[1]);
 }
 
-static int expect_socket_right_rejected(int sender, int receiver, int fd) {
+static int expect_queued_writer_until_socket_closes(int receiver, int pipe_reader) {
+    char byte;
     errno = 0;
-    if (send_fd(sender, fd) != -1 || errno != EOPNOTSUPP) {
-        if (errno == 0)
-            errno = EIO;
-        return -1;
-    }
-
-    char byte = 0;
-    errno = 0;
-    if (recv(receiver, &byte, sizeof(byte), MSG_DONTWAIT) != -1 ||
-        (errno != EAGAIN && errno != EWOULDBLOCK)) {
+    if (read(pipe_reader, &byte, sizeof(byte)) != -1 || errno != EAGAIN) {
         errno = EIO;
         return -1;
     }
-    return 0;
+    if (close(receiver) < 0)
+        return -1;
+    if (read(pipe_reader, &byte, sizeof(byte)) != 0) {
+        errno = EIO;
+        return -1;
+    }
+    return close(pipe_reader);
 }
 
-static int socket_right_cycles_are_rejected_before_publication(void) {
+static int unreachable_socket_rights_cycles_release_pipe_writers(void) {
     for (int i = 0; i < 64; ++i) {
         int self[2];
-        char byte = 0;
+        int pipe_ends[2];
         if (socketpair(AF_UNIX, SOCK_STREAM, 0, self) < 0 ||
-            expect_socket_right_rejected(self[0], self[1], self[1]) < 0 ||
-            write(self[0], "S", 1) != 1 ||
-            read(self[1], &byte, 1) != 1 || byte != 'S' ||
-            close(self[0]) < 0 || close(self[1]) < 0) {
+            pipe2(pipe_ends, O_NONBLOCK) < 0) {
+            return -1;
+        }
+        const int rights[] = {self[1], pipe_ends[1]};
+        if (send_fds(self[0], rights, 2) < 0 ||
+            close(self[0]) < 0 || close(pipe_ends[1]) < 0 ||
+            expect_queued_writer_until_socket_closes(self[1], pipe_ends[0]) < 0) {
             return -1;
         }
     }
 
-    int a[2];
-    int b[2];
-    char byte = 0;
-    if (socketpair(AF_UNIX, SOCK_STREAM, 0, a) < 0 ||
-        socketpair(AF_UNIX, SOCK_STREAM, 0, b) < 0 ||
-        expect_socket_right_rejected(a[0], a[1], b[1]) < 0 ||
-        expect_socket_right_rejected(b[0], b[1], a[1]) < 0 ||
-        write(a[0], "A", 1) != 1 || read(a[1], &byte, 1) != 1 ||
-        byte != 'A' || write(b[0], "B", 1) != 1 ||
-        read(b[1], &byte, 1) != 1 || byte != 'B' ||
-        close(a[0]) < 0 || close(a[1]) < 0 || close(b[0]) < 0 ||
-        close(b[1]) < 0) {
-        return -1;
+    const int types[] = {SOCK_STREAM, SOCK_DGRAM};
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); ++i) {
+        int a[2];
+        int b[2];
+        int pipe_ends[2];
+        if (socketpair(AF_UNIX, types[i], 0, a) < 0 ||
+            socketpair(AF_UNIX, types[i], 0, b) < 0 ||
+            pipe2(pipe_ends, O_NONBLOCK) < 0) {
+            return -1;
+        }
+        // Each receiver's queue names the other receiver. The pipe writer
+        // belongs to b's queue and stays reachable through a[1].
+        const int rights[] = {a[1], pipe_ends[1]};
+        if (send_fd(a[0], b[1]) < 0 || send_fds(b[0], rights, 2) < 0 ||
+            close(a[0]) < 0 || close(b[0]) < 0 || close(b[1]) < 0 ||
+            close(pipe_ends[1]) < 0 ||
+            expect_queued_writer_until_socket_closes(a[1], pipe_ends[0]) < 0) {
+            return -1;
+        }
     }
-    puts("SCM_RIGHTS_SOCKET_REJECTION_PASS");
+    puts("SCM_RIGHTS_SOCKET_CYCLE_RETIREMENT_PASS");
     return 0;
 }
 
@@ -583,7 +592,7 @@ int main(void) {
         transferred_writer_survives_sender_close() < 0 ||
         abandoned_endpoint_is_released() < 0 ||
         unreturnable_endpoint_is_released() < 0 ||
-        socket_right_cycles_are_rejected_before_publication() < 0 ||
+        unreachable_socket_rights_cycles_release_pipe_writers() < 0 ||
         receiver_control_truncation_installs_prefix_and_releases_excess() < 0 ||
         receiver_emfile_partially_installs_and_releases() < 0 ||
         transferred_fifo_path_survives_sender_close_and_unlink() < 0 ||

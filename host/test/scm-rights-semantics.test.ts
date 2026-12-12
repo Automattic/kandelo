@@ -30,7 +30,7 @@ const semanticCases = [
   },
   {
     name: "representability",
-    markers: ["SCM_RIGHTS_UNREPRESENTABLE_REJECTION_PASS"],
+    markers: ["SCM_RIGHTS_UNIX_SOCKET_TRANSFER_PASS", "SCM_RIGHTS_UNREPRESENTABLE_REJECTION_PASS"],
   },
   {
     name: "zero-iov-stream",

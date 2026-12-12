@@ -32,7 +32,7 @@ const guests = [
     ),
     argv: ["scm-rights-pipe-lifetime"],
     markers: [
-      "SCM_RIGHTS_SOCKET_REJECTION_PASS",
+      "SCM_RIGHTS_SOCKET_CYCLE_RETIREMENT_PASS",
       "PASS: SCM_RIGHTS owns pipe and FIFO references in flight and after receipt",
     ],
   },
@@ -44,7 +44,7 @@ const guests = [
     ),
     argv: ["scm-rights-pipe-lifetime"],
     markers: [
-      "SCM_RIGHTS_SOCKET_REJECTION_PASS",
+      "SCM_RIGHTS_SOCKET_CYCLE_RETIREMENT_PASS",
       "PASS: SCM_RIGHTS owns pipe and FIFO references in flight and after receipt",
     ],
   },
