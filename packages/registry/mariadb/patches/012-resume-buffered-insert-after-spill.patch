@@ -1,0 +1,73 @@
+# Purpose: Keep MariaDB's record caches active while consuming a buffered INSERT SELECT.
+# Reason: A self-insert spills its materialized source to a disk table, and
+# preparing the target while the SELECT still owns the source can leave the
+# target's record cache unavailable. This causes syscall-per-row I/O in both
+# phases, demonstrated by stock main.count_distinct3.
+# Justification: Finish reading before starting the target's bulk insert, and
+# reuse the existing non-indexed temporary table cache across a spill. The
+# normal scan and statement teardown paths flush these caches.
+# Exit: Remove when upstream retains both caches across these phases.
+
+--- a/sql/sql_class.h
++++ b/sql/sql_class.h
+@@ -5999,0 +6000 @@
++  bool bulk_insert_pending;
+--- a/sql/sql_insert.cc
++++ b/sql/sql_insert.cc
+@@ -3920 +3920,2 @@
+-  insert_into_view(table_list_par && table_list_par->view != 0)
++  insert_into_view(table_list_par && table_list_par->view != 0),
++  bulk_insert_pending(false)
+@@ -4051,3 +4052,2 @@
+-  else if (!(lex->current_select->options & OPTION_BUFFER_RESULT) &&
+-           thd->locked_tables_mode <= LTM_LOCK_TABLES &&
+-           !table->s->long_unique_table)
++  if (thd->locked_tables_mode <= LTM_LOCK_TABLES &&
++      !table->s->long_unique_table)
+@@ -4059,4 +4059,2 @@
+-      is the same table (Bug #6034). Do the preparation after the select phase
+-      in select_insert::prepare2().
+-      We won't start bulk inserts at all if this statement uses functions or
+-      should invoke triggers since they may access to the same table too.
++      is the same table (Bug #6034). Prepare the target on its first
++      write after the buffered SELECT has read its sources.
+@@ -4064 +4062,4 @@
+-    table->file->ha_start_bulk_insert((ha_rows) 0);
++    if (lex->current_select->options & OPTION_BUFFER_RESULT)
++      bulk_insert_pending= true;
++    else
++      table->file->ha_start_bulk_insert((ha_rows) 0);
+@@ -4111,10 +4112 @@
+-  Finish the preparation of the result table.
+-
+-  SYNOPSIS
+-    select_insert::prepare2()
+-    void
+-
+-  DESCRIPTION
+-    If the result table is the same as one of the source tables
+-    (INSERT SELECT), the result table is not finally prepared at the
+-    join prepair phase.  Do the final preparation now.
++  Validate the result table and prepare RETURNING metadata.
+@@ -4133,5 +4124,0 @@
+-  if (thd->lex->current_select->options & OPTION_BUFFER_RESULT &&
+-      thd->locked_tables_mode <= LTM_LOCK_TABLES &&
+-      !table->s->long_unique_table)
+-    table->file->ha_start_bulk_insert((ha_rows) 0);
+-
+@@ -4194,0 +4182,5 @@
++  if (bulk_insert_pending)
++  {
++    table->file->ha_start_bulk_insert((ha_rows) 0);
++    bulk_insert_pending= false;
++  }
+--- a/sql/sql_select.cc
++++ b/sql/sql_select.cc
+@@ -22798,0 +22799,7 @@
++        /*
++          The conversion ends the bulk insert used to copy the memory table.
++          Resume caching for the remaining append-only rows. end_send()
++          closes this cache before reading the disk table.
++        */
++        if (!table->s->keys && !table->s->uniques)
++          (void) table->file->extra(HA_EXTRA_WRITE_CACHE);

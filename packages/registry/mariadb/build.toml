@@ -27,4 +27,5 @@ commit      = "UNPUBLISHED"
 # Revision 20 keeps closed client stdout out of the database connection.
 # Revision 21 supplies the upstream QA client authentication module to stock MTR.
 # Revision 23 instruments the QA client authentication module.
-revision    = 23
+# Revision 24 resumes caching during buffered inserts and temporary-table spills.
+revision    = 24
