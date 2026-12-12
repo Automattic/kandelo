@@ -1,0 +1,4 @@
+# These unified diffs retain upstream blank lines and tab indentation.
+packages/registry/libcurl/patches/0001-report-peer-verification-result.patch whitespace=-blank-at-eol
+packages/registry/php/patches/0005-read-wasm-pthread-stack-bounds.patch whitespace=-space-before-tab
+packages/registry/spidermonkey-core/patches/0026-relocate-js-config.patch whitespace=-blank-at-eol
