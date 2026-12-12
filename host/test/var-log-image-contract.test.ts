@@ -68,13 +68,36 @@ describe("/var/log is provided by the image", () => {
     );
   });
 
-  it("installs /var/log and MariaDB's writable directories through shared stages", () => {
+  it("installs the production MariaDB directories through shared stages", () => {
     const manifest = readFileSync(join(root, "images/vfs/manifests/products/mariadb.kandelo-manifest"), "utf8");
     expect(manifest).toContain("# @include dinit.kandelo-manifest#runtime");
     expect(manifest).toContain("# @include mariadb-writable.kandelo-manifest#writable");
+  });
+
+  it("installs logging and a private MariaDB test vardir", () => {
     const testBuilder = readFileSync(join(scripts, "build-mariadb-test-vfs-image.sh"), "utf8");
     expect(testBuilder).toContain("dinit.kandelo-manifest#runtime");
-    expect(testBuilder).toContain("mariadb-writable.kandelo-manifest#writable");
+    expect(testBuilder).toContain('vfs-image build "$manifest#layout"');
+    const layout = readProductManifest("mariadb-test#layout");
+    const vardir = "/var/lib/kandelo-tests/mariadb/var";
+    const writableDirectories = [
+      "/var/log/mysql",
+      "/run/mysqld",
+      vardir,
+      `${vardir}/mysqld.1/data`,
+      `${vardir}/log`,
+      `${vardir}/tmp`,
+    ];
+    for (const path of writableDirectories) {
+      expect(layout).toContainEqual(
+        expect.objectContaining({ kind: "node", type: "d", path, mode: 0o775, uid: 101, gid: 101 }),
+      );
+    }
+    expect(layout).toContainEqual(
+      expect.objectContaining({ kind: "node", type: "d", path: "/tmp", mode: 0o1777 }),
+    );
+    expect(layout.some(entry => entry.kind === "node"
+      && (entry.path === "/var/lib/mysql" || entry.path.startsWith("/var/lib/mysql/")))).toBe(false);
   });
 
   it("installs /var/log through the WordPress image's dinit layer", () => {
