@@ -2080,7 +2080,8 @@ fn namespace_lstat_raw(
     host: &mut dyn HostIO,
     path: &[u8],
 ) -> Result<WasmStat, Errno> {
-    namespace_lstat_step(proc, host, path, None).map(|(stat, _)| stat)
+    namespace_lstat_step(proc, host, path, None, &mut crate::hostdir::HostWalk::single())
+        .map(|(stat, _)| stat)
 }
 
 /// Where a path walk stands in a filesystem that can look up one name in a
@@ -2089,19 +2090,31 @@ fn namespace_lstat_raw(
 enum NamespaceCursor {
     Tmpfs(crate::tmpfs::TmpfsCursor),
     Rootfs(crate::rootfs::RootfsCursor),
+    Host(crate::hostdir::HostCursor),
+}
+
+impl NamespaceCursor {
+    fn host(cursor: Option<Self>) -> Option<crate::hostdir::HostCursor> {
+        match cursor {
+            Some(NamespaceCursor::Host(cursor)) => Some(cursor),
+            _ => None,
+        }
+    }
 }
 
 /// `namespace_lstat_raw` for a walk that visits a path's ancestors first.
 /// `parent` is the cursor the walk returned for `parent_path(path)`; with
-/// it, a tmpfs or rootfs path costs one directory lookup rather than a walk
-/// from the root, so a walk of d components costs O(d), not O(d^2). The
-/// backend that serves `path` is chosen exactly as without a cursor; a
-/// cursor from another backend or mount is ignored.
+/// it, a tmpfs, rootfs or foreign-mount path costs one directory lookup
+/// rather than a walk from the root, so a walk of d components costs O(d),
+/// not O(d^2). The backend that serves `path` is chosen exactly as without a
+/// cursor; a cursor from another backend or mount is ignored. `walk` holds
+/// the foreign-mount directories the walk opened.
 fn namespace_lstat_step(
     proc: &Process,
     host: &mut dyn HostIO,
     path: &[u8],
     parent: Option<NamespaceCursor>,
+    walk: &mut crate::hostdir::HostWalk,
 ) -> Result<(WasmStat, Option<NamespaceCursor>), Errno> {
     let name = path.rsplit(|&byte| byte == b'/').next().unwrap_or(b"");
     let parent = parent.filter(|_| !matches!(name, b"" | b"." | b".."));
@@ -2180,7 +2193,9 @@ fn namespace_lstat_step(
         let (stat, cursor) = crate::rootfs::lstat_from(path, parent)?;
         return Ok((stat, Some(NamespaceCursor::Rootfs(cursor))));
     }
-    fs_lstat(host, path).map(|stat| (stat, None))
+    let (stat, cursor) =
+        crate::hostdir::lstat_from(host, path, NamespaceCursor::host(parent), walk)?;
+    Ok((stat, cursor.map(NamespaceCursor::Host)))
 }
 
 fn namespace_readlink_raw(
@@ -2274,6 +2289,20 @@ fn resolve_namespace_path_from(
     base: &[u8],
     options: PathResolveOptions,
 ) -> Result<ResolvedNamespacePath, Errno> {
+    let mut walk = crate::hostdir::HostWalk::new();
+    let resolved = resolve_namespace_path_walk(proc, host, path, base, options, &mut walk);
+    walk.release(host);
+    resolved
+}
+
+fn resolve_namespace_path_walk(
+    proc: &Process,
+    host: &mut dyn HostIO,
+    path: &[u8],
+    base: &[u8],
+    options: PathResolveOptions,
+    walk: &mut crate::hostdir::HostWalk,
+) -> Result<ResolvedNamespacePath, Errno> {
     if path.is_empty() {
         return Err(Errno::ENOENT);
     }
@@ -2300,7 +2329,7 @@ fn resolve_namespace_path_from(
     }
     require_directory |= matches!(last, Some(b"." | b".."));
 
-    let (root_stat, root_cursor) = namespace_lstat_step(proc, host, b"/", None)?;
+    let (root_stat, root_cursor) = namespace_lstat_step(proc, host, b"/", None, walk)?;
     if root_stat.st_mode & S_IFMT != S_IFDIR {
         return Err(Errno::ENOTDIR);
     }
@@ -2341,8 +2370,9 @@ fn resolve_namespace_path_from(
         if component == b".." {
             searched_ancestors = false;
             pop_path_component(&mut resolved);
-            let (stat, parent_cursor) = namespace_lstat_step(proc, host, &resolved, None)?;
+            let (stat, parent_cursor) = namespace_lstat_step(proc, host, &resolved, None, walk)?;
             cursor = parent_cursor;
+            walk.retain(host, &[NamespaceCursor::host(root_cursor), NamespaceCursor::host(cursor)]);
             if !is_final {
                 if stat.st_mode & S_IFMT != S_IFDIR {
                     return Err(Errno::ENOTDIR);
@@ -2362,9 +2392,19 @@ fn resolve_namespace_path_from(
         let parent_len = resolved.len();
         let parent_cursor = cursor;
         append_path_component(&mut resolved, component);
-        let stat = match namespace_lstat_step(proc, host, &resolved, parent_cursor) {
+        let stat = match namespace_lstat_step(proc, host, &resolved, parent_cursor, walk) {
             Ok((stat, child_cursor)) => {
                 cursor = child_cursor;
+                // A symlink here sends the walk back to `parent_cursor` or
+                // the root; no earlier directory is needed again.
+                walk.retain(
+                    host,
+                    &[
+                        NamespaceCursor::host(root_cursor),
+                        NamespaceCursor::host(parent_cursor),
+                        NamespaceCursor::host(cursor),
+                    ],
+                );
                 stat
             }
             Err(Errno::ENOENT) if is_final && options.allow_missing_final => {
@@ -2409,7 +2449,7 @@ fn resolve_namespace_path_from(
                 Some(crate::procfs::ProcfsEntry::ThreadSelfLink)
             ) {
                 resolved = alloc::format!("/proc/{}", proc.pid).into_bytes();
-                let (stat, process_cursor) = namespace_lstat_step(proc, host, &resolved, None)?;
+                let (stat, process_cursor) = namespace_lstat_step(proc, host, &resolved, None, walk)?;
                 final_stat = Some(stat);
                 cursor = process_cursor;
                 continue;
@@ -2876,13 +2916,25 @@ fn check_search_path(proc: &Process, host: &mut dyn HostIO, path: &[u8]) -> Resu
 }
 
 fn check_search_dir_chain(proc: &Process, host: &mut dyn HostIO, dir: &[u8]) -> Result<(), Errno> {
+    let mut walk = crate::hostdir::HostWalk::new();
+    let searched = check_search_dir_chain_walk(proc, host, dir, &mut walk);
+    walk.release(host);
+    searched
+}
+
+fn check_search_dir_chain_walk(
+    proc: &Process,
+    host: &mut dyn HostIO,
+    dir: &[u8],
+    walk: &mut crate::hostdir::HostWalk,
+) -> Result<(), Errno> {
     let searchable = |st: &WasmStat| {
         if st.st_mode & S_IFMT != S_IFDIR {
             return Err(Errno::ENOTDIR);
         }
         check_access(proc, st, X_OK)
     };
-    let (root, mut cursor) = namespace_lstat_step(proc, host, b"/", None)?;
+    let (root, mut cursor) = namespace_lstat_step(proc, host, b"/", None, walk)?;
     searchable(&root)?;
     if dir == b"/" {
         return Ok(());
@@ -2893,9 +2945,10 @@ fn check_search_dir_chain(proc: &Process, host: &mut dyn HostIO, dir: &[u8]) -> 
     for component in dir.split(|&b| b == b'/').filter(|part| !part.is_empty()) {
         current.push(b'/');
         current.extend_from_slice(component);
-        let (st, next) = namespace_lstat_step(proc, host, &current, cursor)?;
+        let (st, next) = namespace_lstat_step(proc, host, &current, cursor, walk)?;
         searchable(&st)?;
         cursor = next;
+        walk.retain(host, &[NamespaceCursor::host(cursor)]);
     }
     Ok(())
 }
@@ -27285,6 +27338,32 @@ pub(crate) mod tests {
         let len = sys_getcwd(&proc, &mut host, &mut cwd).unwrap();
         let cwd = &cwd[..len];
         assert!(cwd.strip_suffix(b"\0").unwrap_or(cwd).ends_with(b"/d/d"));
+    }
+
+    #[test]
+    fn test_deep_host_path_lookup_costs_linear_host_calls() {
+        // A path on a host mount is resolved one component at a time. Each
+        // step must be one lookup in the directory the step before reached,
+        // not a walk of every ancestor from the mount root again.
+        let mut proc = Process::new(1);
+        let mut host_calls = Vec::new();
+        for depth in [50usize, 200] {
+            let mut host = MockHostIO::new();
+            let mut path = Vec::new();
+            for _ in 0..depth {
+                path.extend_from_slice(b"/dir");
+            }
+            path.extend_from_slice(b"/file");
+            sys_stat(&mut proc, &mut host, &path).unwrap();
+            host_calls.push(host.lstat_paths.len() + host.opendir_paths.len());
+            // Every directory the walks opened was closed again.
+            let mut opened = host.opendir_paths.len();
+            opened -= host.closed_dir_handles.len();
+            assert_eq!(opened, 0, "directory handles left open at depth {depth}");
+        }
+        // Four times the depth should cost about four times the host calls;
+        // quadratic growth would cost sixteen.
+        assert!(host_calls[1] <= host_calls[0] * 5, "host calls: {host_calls:?}");
     }
 
     #[test]

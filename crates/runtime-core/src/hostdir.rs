@@ -52,10 +52,17 @@
 //! Rust, where the walk is typed and shared by every host. Intermediate
 //! directory handles are opened and closed around each operation; see
 //! [`with_parent`] for the ownership rule.
+//!
+//! The kernel's pathname resolution looks up every component of a path in
+//! turn. Its walk keeps the directory each step reached open ([`HostWalk`],
+//! [`lstat_from`]), so each component costs one lookup in its parent rather
+//! than a walk from the mount root, and a path d components deep costs O(d)
+//! host calls rather than O(d^2).
 
 extern crate alloc;
 
 use alloc::vec::Vec;
+use wasm_posix_shared::mode::{S_IFDIR, S_IFMT};
 use wasm_posix_shared::{Errno, WasmStat};
 
 use crate::process::HostIO;
@@ -228,6 +235,134 @@ pub fn lstat(host: &mut dyn HostIO, path: &[u8]) -> Result<WasmStat, Errno> {
     with_parent(host, path, |host, dir, name| {
         host.host_fstatat(dir, name, wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW)
     })
+}
+
+/// Where a path walk stands on a foreign mount after it looked up a
+/// directory: the mount's root handle, and a host handle for that directory
+/// (`opened`) or, until a step needs it, for the directory that holds it.
+/// Opening it only when the walk goes on through it means a walk never opens
+/// its final directory. Valid only within the walk that produced it, which
+/// owns the handle through a [`HostWalk`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostCursor {
+    mount_root: i64,
+    dir: i64,
+    opened: bool,
+}
+
+/// The directory handles one path walk opened, closed when it ends.
+///
+/// WHY: a walk that looks up each component with [`lstat`] reopens every
+/// ancestor from the mount root, so a path d components below the root costs
+/// O(d^2) host calls. Holding the directory each step reached lets the next
+/// step look up one name in it instead. The handles are scoped to one walk,
+/// as the [`with_parent`] handles are scoped to one operation, so the walk
+/// sees the tree as a component-by-component walk would.
+pub struct HostWalk {
+    owned: Vec<i64>,
+    open_directories: bool,
+}
+
+impl HostWalk {
+    /// A walk that keeps the directories it reaches, so its cursors can
+    /// serve the next step.
+    pub fn new() -> Self {
+        HostWalk {
+            owned: Vec::new(),
+            open_directories: true,
+        }
+    }
+
+    /// A single lookup: it keeps nothing and returns no cursor, so it needs
+    /// no [`release`](Self::release).
+    pub fn single() -> Self {
+        HostWalk {
+            owned: Vec::new(),
+            open_directories: false,
+        }
+    }
+
+    /// Open `name` in `dir` as one intermediate step of a walk, with
+    /// [`WALK_FLAGS`] as [`with_parent`] does, and keep the handle.
+    fn open(&mut self, host: &mut dyn HostIO, dir: i64, name: &[u8]) -> Result<i64, Errno> {
+        let opened = host.host_openat(dir, name, WALK_FLAGS, 0)?;
+        self.owned.push(opened);
+        Ok(opened)
+    }
+
+    /// Open every component of `parents` in turn, from `root`.
+    fn open_path(&mut self, host: &mut dyn HostIO, root: i64, parents: &[&[u8]]) -> Result<i64, Errno> {
+        let mut dir = root;
+        for component in parents {
+            dir = self.open(host, dir, component)?;
+        }
+        Ok(dir)
+    }
+
+    /// Close every handle this walk opened except those `keep` names.
+    pub fn retain(&mut self, host: &mut dyn HostIO, keep: &[Option<HostCursor>]) {
+        self.owned.retain(|&handle| {
+            if keep.iter().flatten().any(|cursor| cursor.dir == handle) {
+                return true;
+            }
+            // A failed close leaves nothing the kernel can do.
+            let _ = host.host_close(handle);
+            false
+        });
+    }
+
+    /// Close every handle this walk opened.
+    pub fn release(mut self, host: &mut dyn HostIO) {
+        self.retain(host, &[]);
+    }
+}
+
+/// `lstat(2)` for a walk that visits a path's ancestors first, returning
+/// where the walk stands. With `parent`, the cursor the walk returned for
+/// the parent of `path` on the same mount, this is one lookup in that
+/// directory rather than a walk from the mount root. A cursor for another
+/// mount is ignored, and a step without one walks from the mount root, as a
+/// step after `..` must.
+pub fn lstat_from(
+    host: &mut dyn HostIO,
+    path: &[u8],
+    parent: Option<HostCursor>,
+    walk: &mut HostWalk,
+) -> Result<(WasmStat, Option<HostCursor>), Errno> {
+    if !walk.open_directories {
+        return lstat(host, path).map(|stat| (stat, None));
+    }
+    let (root, components) = locate(path)?;
+    let Some((&name, parents)) = components.split_last() else {
+        // The path is the mount root itself, already open as its own cursor.
+        let stat = host.host_fstatat(root, b".", wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW)?;
+        let cursor = (stat.st_mode & S_IFMT == S_IFDIR).then_some(HostCursor {
+            mount_root: root,
+            dir: root,
+            opened: true,
+        });
+        return Ok((stat, cursor));
+    };
+    let reached = match parent.filter(|parent| parent.mount_root == root) {
+        Some(HostCursor { dir, opened: true, .. }) => Some(dir),
+        Some(HostCursor { dir, opened: false, .. }) => parents
+            .last()
+            .and_then(|&parent_name| walk.open(host, dir, parent_name).ok()),
+        None => None,
+    };
+    // Without a usable cursor, or if the tree changed under it, walk from the
+    // mount root: that walk reports what the path now is.
+    let dir = match reached {
+        Some(dir) => dir,
+        None => walk.open_path(host, root, parents)?,
+    };
+    let stat = host.host_fstatat(dir, name, wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW)?;
+    let cursor = (stat.st_mode & S_IFMT == S_IFDIR).then_some(HostCursor {
+        mount_root: root,
+        dir,
+        opened: false,
+    });
+    Ok((stat, cursor))
 }
 
 /// `mkdir(2)`.
