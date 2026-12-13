@@ -12,5 +12,6 @@ wasmparser = "0.247"
 wasm-encoder = { version = "0.247", features = ["wasmparser"] }
 
 [dev-dependencies]
+gimli = { version = "0.32.3", default-features = false, features = ["read", "write", "std"] }
 wasmprinter = "0.247"
 wat = "1"

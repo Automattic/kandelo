@@ -2109,6 +2109,10 @@ describe in `kandelo.wpk_fork.gc_codec`.
 `--debug-map` reads linked DWARF line information before the transform
 removes it. It records the actual emitted ranges of source operations,
 then passes a standard source map through the final Binaryen optimization.
+A map rather than DWARF carries lines through preparation because Binaryen
+moves a source map through every pass, while its `wasm-opt` aborts on DWARF
+5 (version 133). The host reads only this compact map, bound to the code it
+describes.
 The flag fails if the input has no usable DWARF; `--keep-names` separately
 retains function names. `--debug-map-if-present` uses available line
 information but accepts absent or empty line tables; present malformed or
@@ -2118,8 +2122,9 @@ Preparation inserts the shadow-stack check
 map is built and moves the map with the code it inserts, so a check carries
 the location of the `__stack_pointer` assignment it guards. A module that
 will be instrumented first loses any checks the SDK link step inserted
-(`stack_check::unguard`), before pre-optimization and instrumentation; that
-removal keeps DWARF code offsets.
+(`stack_check::unguard`), before pre-optimization and instrumentation. Both
+the link-time check and its removal move DWARF code addresses with the
+code, so the map built from that DWARF names the right lines.
 Compile the linked input with debug information:
 
 ```sh
@@ -2162,8 +2167,9 @@ and 5 line tables, including separate compilation units.
 Rust before/after native instrumentation and optimization, plus failure
 before destination replacement. The shared worker consumes these maps for
 [Rust backtraces](rust-target.md#source-diagnostics-and-backtraces), using the
-[versioned stack capture interface](program-extensions.md). Source maps do
-not implement breakpoints, stepping or local-variable inspection.
+[versioned stack capture interface](program-extensions.md), and the Rust
+debugger (`scripts/debug-rust.ts`) uses them to set source-line breakpoints
+and step by line. They cannot show inlined frames or local variables.
 
 ## Dispatch schemes
 

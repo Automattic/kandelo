@@ -189,13 +189,18 @@ fn main() -> Result<()> {
     // Optimizing after instrumentation would rewrite those checks past
     // recognition, and the transform would add a second check after each.
     // Remove them first; the transform adds them back once, last.
+    // Removing them moves code, and DWARF with it, so the source map built
+    // from that DWARF below stays right.
     let unguarded = if fork_instrument::native::participates(input, &cli.entry)? {
         stack_check::unguard(input)
             .map_err(|error| anyhow::anyhow!(error))
             .with_context(|| format!("removing link-time shadow-stack checks from {input_name}"))?
-            .map(|bytes| {
+            .map(|plain| {
+                if let Some(reason) = &plain.dwarf_removed {
+                    eprintln!("wasm-fork-instrument: removed DWARF from {input_name}: {reason}");
+                }
                 fork_instrument::artifact_io::MappedArtifact::snapshot(
-                    std::io::Cursor::new(bytes),
+                    std::io::Cursor::new(plain.module),
                     cli.max_output_bytes,
                 )
             })

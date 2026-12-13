@@ -1,0 +1,1 @@
+Programs built with debug information (`-g`) now get the same inline shadow-stack check as programs without it, instead of calling a checker function on every stack adjustment. The SDK moves their DWARF line tables, scopes and variable locations with the inserted code, so debuggers and source-line backtraces still point at the right lines.
