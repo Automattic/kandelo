@@ -1941,13 +1941,16 @@ sections:
   (see [Frame format](#frame-format)).
 - **Separate ordinary dispatch for large switches.** A function with a loop,
   2,048 to 16,384 source operators, and a retained source `br_table` with at
-  least 64 entries gets an ordinary copy of its dispatch body when it has
+  least 64 explicit targets plus the default gets an ordinary copy when it has
   no source exception handlers. A check at the restart loop selects the
   ordinary copy before any source call. Its branches have only the normal
   predecessors, and the replay copy keeps the existing resume gates.
   Both paths share the frame layout, call ordinals, unwind handler, and
   exit cleanup. A live abort restart checks the new state before selecting
-  a path. Selection depends on the linked input and applies on every host.
+  a path. An activation entered through replay continues in that copy
+  until it returns, even after replay finishes. Fresh activations can use
+  the ordinary copy. Selection depends on the linked input and applies
+  on every host.
 - **One unwind catch per function.** Each function's body sits in a single
   `try_table` that catches the private unwind tag; the handler calls
   `__wpk_fork_select_unwind_frame(call_index, frame_size)` and branches to

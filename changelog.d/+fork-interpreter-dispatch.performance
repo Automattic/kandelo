@@ -1,5 +1,6 @@
 Fork-capable gawk and Ruby programs run tight interpreter loops faster on
 Node. The instrumenter gives large interpreter switches a separate ordinary
-path so the engine can compile it without replay branches.
+path so the engine can compile it without replay branches. A call resumed
+through replay uses the replay path until it returns.
 To reduce the resulting engine stack frames, it saves infrequently accessed
 scalar locals and generated temporaries in guest shadow-stack scratch space.

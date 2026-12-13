@@ -66,9 +66,18 @@ fn forked_child_resumes_a_continuation_suspended_holding_references() {
 
 #[test]
 fn local_capture_keeps_its_compiler_stack_reserved_during_frame_transport() {
+    check_capture_stack_reservation(true);
+}
+
+#[test]
+fn local_only_capture_keeps_its_compiler_stack_reserved_during_frame_transport() {
+    check_capture_stack_reservation(false);
+}
+
+fn check_capture_stack_reservation(fork: bool) {
     let params = " i64".repeat(34);
     let operands = "i32.const 0 i64.load ".repeat(34);
-    let source = fixture(true)
+    let source = fixture(fork)
         .replace("(i32.const 1) func $body", "(i32.const 1) func $entry_body")
         .replace(
             "  (func $body (type $entry)",
@@ -90,7 +99,7 @@ fn local_capture_keeps_its_compiler_stack_reserved_during_frame_transport() {
             "    global.get $__stack_pointer i32.const 0x40008 i32.load i32.eq call $require\n    \
              local.get $size i32.const 16 i32.add call $allocate local.tee $node",
         );
-    run(&instrument(&source).unwrap(), true);
+    run(&instrument(&source).unwrap(), fork);
 }
 
 #[test]
