@@ -3,6 +3,7 @@
 # whitespace checks. Kept here rather than beside the patches because a file
 # in a package directory changes that package's cache key.
 packages/registry/spidermonkey-core/patches/*.patch -whitespace
+packages/registry/dash/patches/*.patch -whitespace
 packages/registry/spidermonkey-node/patches/*.patch -whitespace
 packages/registry/node-icu/patches/*.patch -whitespace
 

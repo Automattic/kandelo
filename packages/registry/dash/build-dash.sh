@@ -55,6 +55,11 @@ if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified dash $DASH_VERSION source..."
     kandelo_package_stage_verified_source dash "$SRC_DIR" \
         "$VERIFIED_SOURCE_DIR" "$SOURCE_URL" "$SOURCE_SHA256" "$WORK_DIR"
+    # Kandelo patches (packages/registry/dash/patches): see each file's
+    # comment for why.
+    for patch in "$SCRIPT_DIR"/patches/*.patch; do
+        kandelo_package_git_apply_patch "$SRC_DIR" "$patch"
+    done
     printf '%s\n' "$expected_source_marker" >"$SOURCE_MARKER"
 fi
 

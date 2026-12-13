@@ -1,8 +1,9 @@
 script_path = "packages/registry/dash/build-dash.sh"
 inputs = [
   "packages/registry/dash/build-dash.sh",
+  "packages/registry/dash/patches",
   "scripts/package-build-roots.sh",
 ]
 repo_url    = "https://github.com/brandonpayton/kandelo.git"
 commit      = "UNPUBLISHED"
-revision    = 3
+revision    = 4
