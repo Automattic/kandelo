@@ -228,6 +228,8 @@ function writeProgramProjection(
   const indexArgs = [
     "build-deps",
     "program-index",
+    "--source-repo-root",
+    realpathSync(repoRoot),
     registryRoot,
     indexPath,
   ];
@@ -307,6 +309,15 @@ test("synthetic projections reuse an explicitly prepared checker and fail closed
   const registryRoot = join(testRoot, "registry");
   const packageName = "prepared-checker-fixture";
   const cacheKey = "b".repeat(64);
+  const indexPath = join(registryRoot, "program-packages.json");
+  const expectedArgs = [
+    "build-deps",
+    "program-index",
+    "--source-repo-root",
+    realpathSync(repoRoot),
+    registryRoot,
+    indexPath,
+  ];
 
   try {
     writeFileSync(
@@ -314,15 +325,10 @@ test("synthetic projections reuse an explicitly prepared checker and fail closed
       [
         "#!/usr/bin/env node",
         'const { writeFileSync } = require("node:fs");',
-        `const expected = ${JSON.stringify([
-          "build-deps",
-          "program-index",
-          registryRoot,
-          join(registryRoot, "program-packages.json"),
-        ])};`,
+        `const expected = ${JSON.stringify(expectedArgs)};`,
         "if (JSON.stringify(process.argv.slice(2)) !== JSON.stringify(expected)) process.exit(93);",
         `writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2)));`,
-        `writeFileSync(expected[3], ${JSON.stringify(
+        `writeFileSync(${JSON.stringify(indexPath)}, ${JSON.stringify(
           JSON.stringify({
             packages: {
               [packageName]: { cacheKeys: { wasm32: cacheKey } },
@@ -336,12 +342,7 @@ test("synthetic projections reuse an explicitly prepared checker and fail closed
     process.env.WASM_POSIX_XTASK_BIN = checker;
 
     expect(writeProgramProjection(registryRoot, packageName)).toBe(cacheKey);
-    expect(JSON.parse(readFileSync(marker, "utf8"))).toEqual([
-      "build-deps",
-      "program-index",
-      registryRoot,
-      join(registryRoot, "program-packages.json"),
-    ]);
+    expect(JSON.parse(readFileSync(marker, "utf8"))).toEqual(expectedArgs);
 
     writeFileSync(
       checker,
