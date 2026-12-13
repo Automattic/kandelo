@@ -1,0 +1,21 @@
+# @suggest-upstream
+# Purpose: preserve Zend's conservative automatic recursion budget on Wasm.
+# Reason: the pthread bounds measure the linear stack, while the engine can exhaust its separate call stack sooner.
+# Justification: retain the actual pthread bounds for reporting and explicit settings, but keep Zend's previous Wasm default for automatic checks.
+# Exit: remove when Zend accounts for the engine call stack in its automatic Wasm recursion checks.
+--- a/Zend/zend_call_stack.c
++++ b/Zend/zend_call_stack.c
+@@ -95,6 +95,13 @@ ZEND_API void zend_call_stack_init(void) {
+ 				/* base is not the actual stack base */
+ 				size -= 32 * 1024;
+ 			}
++#ifdef __wasm__
++			/* The engine's call stack can run out inside the linear stack bounds. */
++			size_t wasm_limit = zend_call_stack_default_size();
++			if (size > wasm_limit) {
++				size = wasm_limit;
++			}
++#endif
+ 			EG(stack_base) = base;
+ 			EG(stack_limit) = zend_call_stack_limit(base, size, EG(reserved_stack_size));
+ 			break;

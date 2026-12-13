@@ -15,3 +15,13 @@ budget, and Zend restores the previous depth after a bailout.
 The engine call stack is separate from the [SDK's linear-memory stack](../../../docs/sdk-guide.md#why-an-8-mib-main-thread-stack).
 The upstream `Zend/tests/gh18572.phpt` and the package's
 `Zend/tests/wasm_structural_comparison_guard.phpt` cover the guard.
+
+## Automatic recursion limit
+
+Zend reports the actual linear stack bounds returned by `pthread_getattr_np`.
+The default `zend.max_allowed_stack_size=0` caps the automatic recursion check
+at Zend's 2 MiB WebAssembly default, or the available linear stack size if it
+is smaller. That keeps the default PHP check inside the engine's separate
+WebAssembly call stack budget for the upstream property-hook recursion tests.
+An explicit `zend.max_allowed_stack_size` setting still controls the Zend
+check. WebAssembly host limits can apply before that setting is reached.
