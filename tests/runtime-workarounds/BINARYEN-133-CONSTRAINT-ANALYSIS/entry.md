@@ -1,7 +1,11 @@
 # BINARYEN-133-CONSTRAINT-ANALYSIS
 
-Status: confirmed. Fixed upstream in a commit that is in no release yet; not
-filed by Kandelo (the upstream fix already exists).
+Status: fixed upstream. Binaryen 134 (`version_134.a`, 2026-12-03) contains
+#9258, and the reproduction reports `not-reproduced` on it through the
+driver (2026-12-10). The SDK pins 134 (`kandeloBinaryen` in `flake.nix` and
+the `binaryen` package). The skip remains until the pass is re-measured;
+see "Removal criteria". Not filed by Kandelo (the upstream fix already
+existed).
 
 **Revisit this.** Kandelo skips Binaryen's `constraint-analysis` pass
 everywhere it runs `wasm-opt`. Two separate decisions hang on this entry:

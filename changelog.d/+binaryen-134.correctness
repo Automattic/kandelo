@@ -1,0 +1,1 @@
+The SDK and the in-Kandelo `wasm-opt` now use Binaryen 134. Its optimizer keeps source-map call stacks through every pass, which source-line backtraces through inlined code will build on, and it no longer aborts on some LLVM 23 output in its `constraint-analysis` pass (Kandelo still skips that pass until it is re-measured).

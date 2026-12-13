@@ -640,10 +640,11 @@ linked module:
   clang scheduled, plus `--skip-pass=constraint-analysis`.
 
 Both `wasm-opt` runs skip Binaryen's `constraint-analysis` pass, which
-Binaryen 133 schedules at `-O3`, `-O4`, `-Os` and `-Oz`. In 133 the pass
-aborts on some LLVM 23 output, and it measured no worthwhile size or speed
-win on Kandelo's programs. The skip is a decision to revisit, not a
-permanent setting: see the registry entry
+Binaryen schedules at `-O3`, `-O4`, `-Os` and `-Oz` since 133. In 133 the
+pass aborts on some LLVM 23 output; 134, which the SDK pins, fixes that.
+It measured no worthwhile size or speed win on Kandelo's programs, so it
+stays skipped until it is re-measured. The skip is a decision to revisit,
+not a permanent setting: see the registry entry
 [`BINARYEN-133-CONSTRAINT-ANALYSIS`](../tests/runtime-workarounds/BINARYEN-133-CONSTRAINT-ANALYSIS/entry.md)
 and [Revisit Binaryen's constraint-analysis pass](future-improvements.md#revisit-binaryens-constraint-analysis-pass).
 A recipe that runs `wasm-opt` itself at one of those levels must pass the

@@ -8,7 +8,7 @@ depends_on = [
   "automake-docs@1.20",
   "bash-docs@5.2.37",
   "bc-docs@1.07.1",
-  "binaryen-docs@133",
+  "binaryen-docs@134",
   "bison-docs@3.8.2",
   "byacc-docs@20241231",
   "bzip2-docs@1.0.8",

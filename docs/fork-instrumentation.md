@@ -2023,13 +2023,13 @@ the output. Test promising variants with the relevant runtime workload
 before selecting a package profile.
 
 The post-instrumentation run skips Binaryen's `constraint-analysis` pass,
-which Binaryen 133 schedules at `-O3`, `-O4`, `-Os` and `-Oz`; the CLI
+which Binaryen schedules at `-O3`, `-O4`, `-Os` and `-Oz` since 133; the CLI
 passes `--skip-pass=constraint-analysis` at every `--post-optimize` level.
 The SDK's post-link job for modules that do not fork carries the same
 flag. A recipe's own `-O2` needs none, because `-O2` does not schedule the
 pass. In 133 the pass aborts on FFmpeg's `ff_spatial_dwt` built by LLVM 23
-(instrumented or not), and it measured no worthwhile size or speed win on
-Kandelo's programs. The skip is to be revisited, not kept by default: see
+(instrumented or not); 134, which the SDK pins, fixes that. It measured no
+worthwhile size or speed win on Kandelo's programs. The skip is to be revisited, not kept by default: see
 [`BINARYEN-133-CONSTRAINT-ANALYSIS`](../tests/runtime-workarounds/BINARYEN-133-CONSTRAINT-ANALYSIS/entry.md)
 and [Revisit Binaryen's constraint-analysis pass](future-improvements.md#revisit-binaryens-constraint-analysis-pass).
 The table below was measured before Kandelo moved to Binaryen 133.

@@ -2,9 +2,9 @@
   description = "kandelo dev environment";
 
   inputs = {
-    # A locked nixpkgs-unstable revision. The clang, libcxx, binaryen,
-    # qtbase, qtdeclarative, qtshadertools and libwayland guest recipes must
-    # match versions from it, so move it (`nix flake update nixpkgs`) only
+    # A locked nixpkgs-unstable revision. The clang, libcxx, qtbase,
+    # qtdeclarative, qtshadertools and libwayland guest recipes must match
+    # versions from it (binaryen matches kandeloBinaryen below), so move it (`nix flake update nixpkgs`) only
     # with them, after checking cache.nixos.org has the new revision for
     # every system below. Update other inputs by name (`nix flake update
     # rust-overlay`), never with a bare `nix flake update`.
@@ -67,6 +67,24 @@
 
         llvmPkg = pkgs.llvmPackages_23;
         llvmVersion = llvmPkg.llvm.version;
+        # Binaryen 134 ahead of nixpkgs (which has 133): its wasm-opt carries
+        # source-map call stacks (the scopes proposal) through every pass,
+        # and fixes 133's constraint-analysis abort
+        # (tests/runtime-workarounds/BINARYEN-133-CONSTRAINT-ANALYSIS). The
+        # guest recipe packages/registry/binaryen must build the same tag.
+        # Return to pkgs.binaryen once nixpkgs ships 134 or later. Checks
+        # stay off: nixpkgs pins the spec testsuite to 133's submodule.
+        kandeloBinaryen = pkgs.binaryen.overrideAttrs (old: {
+          version = "134";
+          src = pkgs.fetchFromGitHub {
+            owner = "WebAssembly";
+            repo = "binaryen";
+            rev = "version_134.a";
+            hash = "sha256-ilO9KIoYZH95rt6CZeh2CVG7MTcseTwb29MkeuHsaQs=";
+          };
+          doCheck = false;
+        });
+
         kandeloLld = llvmPkg.lld.overrideAttrs (old: {
           # nixpkgs applies LLD's own patches from the lld/ subdirectory.
           postPatch = (old.postPatch or "") + ''
@@ -225,7 +243,7 @@
             pkgs.wget
             pkgs.zstd
             pkgs.git
-            pkgs.binaryen
+            kandeloBinaryen
             pkgs.wabt
             # wayland-scanner — host code generator for the Wayland DRI
             # port (docs/plans/2026-07-08-dri-wayland-compositor-plan.md).
