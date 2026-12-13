@@ -311,22 +311,34 @@ pub fn check_programs(programs: &[String]) -> Result<(), String> {
 /// Copy `input` to `output` a line at a time, rewriting each line. A
 /// terminal's reading end fails (EIO) where a pipe's ends, once the tool's
 /// processes have all closed it; what was read before is still relayed.
+///
+/// Lines already read are sent together, up to a frame, and whatever is
+/// pending is sent before the relay waits for more: the guest writes each
+/// frame it receives with one system call, so a frame per line made a
+/// preprocessed C++ source (`c++ -E` of `<iostream>`) cost 25,000 guest
+/// system calls, and a tool that pauses still has its output relayed.
 fn relay_lines(input: impl Read, mut output: impl Write, rewrite: impl Fn(&[u8]) -> Vec<u8>) {
-    let mut reader = BufReader::with_capacity(64 * 1024, input);
+    let mut reader = BufReader::with_capacity(OUTPUT_FRAME_BYTES, input);
     let mut line = Vec::new();
+    let mut pending = Vec::new();
     loop {
         line.clear();
         let more = matches!(reader.read_until(b'\n', &mut line), Ok(n) if n > 0);
-        if line.is_empty() {
-            break;
+        if !line.is_empty() {
+            pending.extend_from_slice(&rewrite(&line));
         }
-        if output.write_all(&rewrite(&line)).is_err() {
-            // The guest's stream is closed: stop reading, so the tool's next
-            // write finds its pipe closed, as the guest tool's would.
-            break;
+        // An empty buffer means the next read may wait for the tool.
+        let waiting = !more || line.is_empty() || reader.buffer().is_empty();
+        if !pending.is_empty() && (waiting || pending.len() >= OUTPUT_FRAME_BYTES) {
+            if output.write_all(&pending).is_err() {
+                // The guest's stream is closed: stop reading, so the tool's next
+                // write finds its pipe closed, as the guest tool's would.
+                break;
+            }
+            let _ = output.flush();
+            pending.clear();
         }
-        let _ = output.flush();
-        if !more {
+        if !more || line.is_empty() {
             break;
         }
     }
@@ -1159,6 +1171,56 @@ mod tests {
         let mut relayed = Vec::new();
         relay_lines(reader, &mut relayed, |line| line.to_vec());
         assert_eq!(relayed, b"a\nlast");
+    }
+
+    /// Records each write the relay makes.
+    struct Writes(Vec<Vec<u8>>);
+
+    impl Write for Writes {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.push(bytes.to_vec());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn lines_already_read_are_relayed_together() {
+        let text: Vec<u8> = (0..20_000).flat_map(|n| format!("# {n} \"a.h\"\n").into_bytes()).collect();
+        let mut writes = Writes(Vec::new());
+        relay_lines(&text[..], &mut writes, |line| line.to_vec());
+        assert_eq!(writes.0.concat(), text);
+        // One write for each buffer the relay reads, not one for each line.
+        assert!(writes.0.len() <= text.len().div_ceil(OUTPUT_FRAME_BYTES) + 1, "{} writes", writes.0.len());
+    }
+
+    #[test]
+    fn a_line_is_relayed_before_the_relay_waits_for_more() {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        let (sent, received) = std::sync::mpsc::channel::<Vec<u8>>();
+        struct Channel(std::sync::mpsc::Sender<Vec<u8>>);
+        impl Write for Channel {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                let _ = self.0.send(bytes.to_vec());
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let relay = std::thread::spawn(move || relay_lines(reader, Channel(sent), |line| line.to_vec()));
+        writer.write_all(b"first\n").unwrap();
+        // The tool has not written more, and has not exited.
+        let first = received.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert_eq!(first, b"first\n");
+        writer.write_all(b"second").unwrap();
+        drop(writer);
+        relay.join().unwrap();
+        assert_eq!(received.try_iter().collect::<Vec<_>>().concat(), b"second");
     }
 
     #[test]
