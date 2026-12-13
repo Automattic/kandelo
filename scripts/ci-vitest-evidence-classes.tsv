@@ -499,6 +499,7 @@ host/test/random-read.test.ts	prepared-product
 host/test/readdir-atomicity.test.ts	source-only
 host/test/readiness-deadline.test.ts	source-only
 host/test/readiness-wakeup.test.ts	source-only
+host/test/realpath.test.ts	prepared-product
 host/test/remote-segment-guest.test.ts	prepared-product
 host/test/remote-segment.test.ts	source-only
 host/test/remote-session-network.test.ts	source-only
