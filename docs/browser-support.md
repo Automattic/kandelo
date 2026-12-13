@@ -3783,7 +3783,9 @@ the next graphical application can discover its display size. The UI
 offers the live graphics surface while a process holds DRM master. When
 that ownership ends, the selected graphics pane returns to the terminal
 and releases pointer capture and held buttons. A later graphical owner
-reopens the surface. Dock replacements stop the actual display owner, even
+reopens the surface automatically while the view follows the demo. Choosing
+Terminal in a graphics-first profile keeps it open across display handoffs.
+Dock replacements stop the actual display owner, even
 when it was launched from a second terminal. Exiting an unrelated process
 leaves it unchanged; a Wayland client exiting does not close its compositor's display.
 

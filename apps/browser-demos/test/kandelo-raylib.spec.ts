@@ -28,7 +28,10 @@ const presents = async (page: Page) => Number(await kmsSurface(page).getAttribut
 async function showView(page: Page, name: "Graphics" | "Terminal") {
   await setInternalsOpen(page, false);
   const view = page.getByLabel("Computer views").getByRole("button", { name, exact: true });
-  if (await view.getAttribute("aria-current") !== "true") await view.click();
+  // Choose Terminal explicitly even when it is the automatic fallback during
+  // the display handoff. The gallery can regain its display while we read.
+  await view.click();
+  await expect(view).toHaveAttribute("aria-current", "true");
 }
 const showGraphics = (page: Page) => showView(page, "Graphics");
 

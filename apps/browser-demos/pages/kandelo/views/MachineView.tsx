@@ -95,7 +95,9 @@ export function useMachineSurfaceController(): MachineSurfaceController {
   }, [availability, presentation, status]);
 
   React.useEffect(() => {
-    if (status !== "running" || primaryMode === "following-demo" || !isSurfaceAvailable(activePrimary, availability)) {
+    const primaryUnavailable = status !== "running" || !isSurfaceAvailable(activePrimary, availability);
+    if (primaryUnavailable) setPrimaryMode("following-demo");
+    if (primaryUnavailable || primaryMode === "following-demo") {
       setActivePrimary(defaultPrimary);
     }
   }, [activePrimary, availability, defaultPrimary, primaryMode, status]);
@@ -103,7 +105,7 @@ export function useMachineSurfaceController(): MachineSurfaceController {
   React.useEffect(() => {
     const previous = previousAvailability.current;
     previousAvailability.current = availability;
-    if (status !== "running") return;
+    if (status !== "running" || primaryMode !== "following-demo") return;
     if (activePrimary !== "terminal") return;
     const preferred = !previous.framebuffer && availability.framebuffer ? "framebuffer"
       : !previous.kms && availability.kms ? "kms" : presentation.runningPrimary[0];
@@ -112,7 +114,7 @@ export function useMachineSurfaceController(): MachineSurfaceController {
 
     setActivePrimary(preferred);
     setPrimaryMode(preferred === defaultPrimary ? "following-demo" : "pinned");
-  }, [activePrimary, availability, defaultPrimary, presentation.runningPrimary, status]);
+  }, [activePrimary, availability, defaultPrimary, presentation.runningPrimary, primaryMode, status]);
 
   React.useEffect(() => {
     setPrimaryMode("following-demo");
@@ -123,8 +125,9 @@ export function useMachineSurfaceController(): MachineSurfaceController {
     if (status !== "running" && surface !== "syslog") return;
     if (!isSurfaceAvailable(surface, availability)) return;
     setActivePrimary(surface);
-    setPrimaryMode(surface === defaultPrimary ? "following-demo" : "pinned");
-  }, [availability, defaultPrimary, status]);
+    // A user can choose a fallback before the demo's preferred surface comes back.
+    setPrimaryMode(surface === presentation.runningPrimary[0] ? "following-demo" : "pinned");
+  }, [availability, presentation.runningPrimary, status]);
 
   const graphicsSurface = availability[lastGraphics] ? lastGraphics
     : availability.framebuffer ? "framebuffer" : availability.kms ? "kms" : null;

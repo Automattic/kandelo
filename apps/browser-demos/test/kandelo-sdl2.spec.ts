@@ -223,7 +223,10 @@ test("an SDL program started from the terminal reads its keys through udev", asy
   const display = page.locator(".kmachine-primary-slot:not(.is-hidden) .kmodeset-surface").first();
   const canvas = display.locator(".kmodeset-canvas").first();
   const presents = async () => Number(await display.getAttribute("data-kms-present-count"));
-  const terminalButton = page.getByLabel("Computer views").getByRole("button", { name: "Terminal", exact: true });
+  const views = page.getByLabel("Computer views");
+  const terminalButton = views.getByRole("button", { name: "Terminal", exact: true });
+  const graphicsButton = views.getByRole("button", { name: "Graphics", exact: true });
+  const launch = "kandelo-page-terminal --display=kms /usr/bin/sdl2";
   await expect(canvas).toBeVisible({ timeout: 90_000 });
   await expect.poll(presents, { timeout: 90_000 }).toBeGreaterThan(0);
   const firstOwner = await display.getAttribute("data-kms-owner-pid");
@@ -233,7 +236,7 @@ test("an SDL program started from the terminal reads its keys through udev", asy
   const terminal = page.locator(".kshell-terminal-slot:not([hidden]) .xterm-rows");
   await expect.poll(() => terminal.innerText(), { timeout: 30_000 }).toMatch(/maker@[^:\s]+:[^\r\n]*\$\s*$/);
 
-  await page.keyboard.insertText("kandelo-page-terminal --display=kms /usr/bin/sdl2");
+  await page.keyboard.insertText(launch);
   await page.keyboard.press("Enter");
   await expect(canvas).toBeVisible({ timeout: 60_000 });
   await expect.poll(() => display.getAttribute("data-kms-owner-pid"), { timeout: 60_000 }).not.toBe(firstOwner);
@@ -246,6 +249,21 @@ test("an SDL program started from the terminal reads its keys through udev", asy
   await page.keyboard.insertText('printf "TERMINAL_SDL2_EXIT=%s\\n" "$?"');
   await page.keyboard.press("Enter");
   await expect.poll(() => terminal.innerText()).toMatch(/^TERMINAL_SDL2_EXIT=0$/m);
+
+  // Select the automatic Terminal fallback before another display owner
+  // arrives. Relaunch in the existing display terminal to exercise owner
+  // discovery without asking the page to switch to Graphics.
+  await terminalButton.click();
+  await page.locator(".kshell-terminal-slot:not([hidden]) .xterm-helper-textarea").focus();
+  await page.keyboard.insertText("/usr/bin/sdl2");
+  await page.keyboard.press("Enter");
+  await expect(graphicsButton).toBeEnabled({ timeout: 60_000 });
+  await expect(terminalButton).toHaveAttribute("aria-current", "true");
+  await graphicsButton.click();
+  await expect(canvas).toBeVisible();
+  await canvas.focus();
+  await page.keyboard.press("Escape");
+  await expect(terminalButton).toHaveAttribute("aria-current", "true", { timeout: 30_000 });
 });
 
 test("KMS primary scanout stays opaque between shader page flips and vblank", async ({ page }) => {
