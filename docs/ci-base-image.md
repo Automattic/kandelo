@@ -29,6 +29,13 @@ Ruby, Perl, tar and its compressors, and the autotools, gettext, pkgconf
 and texinfo. Every file is in the image: nothing is fetched lazily when a
 job first runs a program.
 
+`/bin/sh` is dash, as on GitHub's Ubuntu runners, where Homebrew's Linux
+CI runs; Kandelo's other images keep bash. Configure scripts and make
+recipes run `/bin/sh`, and Kandelo's dash starts a simple command with
+`posix_spawn`, one process start where bash's fork and exec cost two. In
+one local ncurses build this cut configure from 200 to 159 seconds and
+the whole build from 611 to 538.
+
 ## What is in the image
 
 | Path | What it is |
