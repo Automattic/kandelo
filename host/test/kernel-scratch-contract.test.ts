@@ -1358,6 +1358,11 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.init::kernel-export-direct-use::enableDeterminism(seedLo, seedHi, epochLo, epochHi)",
   ),
+  // Boot publishes one host CPU count before any guest runs. This export
+  // receives a scalar count and borrows no kernel memory.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.init::kernel-export-direct-use::setCpuCount(Math.max(1, Math.min(Math.floor(cpuCount), 0xffff_ffff)) >>> 0)",
+  ),
 ];
 
 const auditAllowances: AuditAllowance[] = [
@@ -2437,6 +2442,17 @@ describe("kernel scratch static contract", () => {
       kernelWasmApiSource,
       "kernel_settle_wakeup_events",
     )).toEqual([]);
+  });
+
+  it("keeps the reviewed boot CPU count scalar-only", () => {
+    expect(kernelExportSignatureFromSnapshot(
+      abiSnapshotSource,
+      "kernel_set_cpu_count",
+    )).toBe("(i32) -> (i32)");
+    expect(rustKernelExportParameters(
+      kernelWasmApiSource,
+      "kernel_set_cpu_count",
+    )).toEqual([{ name: "count", type: "u32" }]);
   });
 
   it("rejects a same-Wasm-signature pointer-pair reorder", () => {
