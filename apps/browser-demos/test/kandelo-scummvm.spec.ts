@@ -94,10 +94,11 @@ async function bootScummvm(page: Page) {
   await openSurface(page, "Graphics");
   const canvas = canvasLocator(page);
   await expect(canvas).toBeVisible({ timeout: 60_000 });
-  // The pane drops the placeholder on the first flip the KMS stats SAB reports,
-  // which is the earliest point ScummVM has actually presented a frame.
-  await expect(page.getByText(/Waiting for PAGE_FLIP on CRTC/))
-    .toBeHidden({ timeout: 120_000 });
+  // The canvas can be visible before the display owner has presented a frame.
+  // Wait for the launcher before opening a probe terminal or using its controls.
+  await expect.poll(async () => isLauncher(await painted(page)), {
+    timeout: 120_000, intervals: [2_000],
+  }).toBe(true);
   return canvas;
 }
 
@@ -192,10 +193,7 @@ test("the packaged GUI data reaches the guest and the guest owns the pointer", a
   test.setTimeout(300_000);
   await armReplayCapture(page);
   const canvas = await bootScummvm(page);
-  if (recordingReplays) {
-    await expect.poll(async () => isLauncher(await painted(page)), { timeout: 120_000, intervals: [2_000] }).toBe(true);
-    await markReplayCapture(page, "scummvm-launcher");
-  }
+  if (recordingReplays) await markReplayCapture(page, "scummvm-launcher");
 
   // ScummVM draws its own cursor, so the browser must not draw a second one.
   await expect(canvas).toHaveCSS("cursor", "none");
@@ -486,21 +484,24 @@ test("Mystery House saves, loads and returns to the launcher from the global mai
     await page.keyboard.up("Control");
   };
 
-  // Each page is told apart by where it draws white text: the intro's last
-  // line ends above mode row 405, a title page's "ENTER G FOR GAME" prompt
-  // sits at row 425 to 460 with nothing between rows 390 and 415, and the
-  // game page has the room's description there and "ENTER COMMAND?" on
-  // the last line. Enter turns the intro's pages; G starts the game.
+  // The freeware release shows a timed "HI-RES #1" splash, waits for a key
+  // at its public-domain notice, then asks for G on a separate title screen.
+  // The notice's block cursor appears below the last line once it accepts input.
   const whiteIn = async (y: number, height: number) => count(await region(0, y, 640, height), white);
-  const titlePage = async () => await whiteIn(420, 45) > 200 && await whiteIn(390, 25) === 0;
-  const gamePage = async () => await whiteIn(390, 25) > 300 && await whiteIn(445, 15) > 200;
-  await expect.poll(async () => await whiteIn(0, 380) > 5_000, { timeout: 120_000 }).toBe(true);
+  const titleLogoVisible = async () => count(await region(112, 218, 70, 88),
+    (r, g, b) => g > 125 && g > r * 1.8 && g > b * 1.6) > 64;
+  const gamePage = async () =>
+    await whiteIn(390, 25) > 300 && await whiteIn(445, 15) > 200 && !(await titleLogoVisible());
+  await expect.poll(async () =>
+    count(await region(0, 403, 18, 22), white) > 120 && await whiteIn(440, 21) < 100,
+  { timeout: 120_000 }).toBe(true);
   await canvas.focus();
-  await expect.poll(async () => {
-    if (await titlePage()) return true;
-    await page.keyboard.press("Enter");
-    return false;
-  }, { timeout: 90_000, intervals: [3_000] }).toBe(true);
+  await page.keyboard.press("Enter");
+  // The splash shares the green Sierra logo, but its large footer fills the
+  // otherwise empty band above the title screen's narrow text prompt.
+  await expect.poll(async () => await titleLogoVisible()
+    && await whiteIn(378, 55) < 100 && await whiteIn(440, 21) > 600,
+  { timeout: 90_000 }).toBe(true);
   await page.keyboard.press("g");
   await page.keyboard.press("Enter");
   await expect.poll(gamePage, { timeout: 60_000 }).toBe(true);
