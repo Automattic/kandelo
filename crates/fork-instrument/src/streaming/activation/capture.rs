@@ -73,8 +73,7 @@ impl NativeActivationPlan {
                 work: limits.work,
             },
         )?;
-        let split_loop = split_dispatch_loop(body);
-        let (continuation, call_selector) = plan_continuations_with(
+        let (continuation, (split_loop, call_selector)) = plan_continuations_with(
             scan,
             body,
             source_types,
@@ -83,16 +82,18 @@ impl NativeActivationPlan {
             targets,
             limits,
             |frame, calls, _, references| {
+                let split_loop = split_dispatch_loop(body, calls);
                 if split_loop.is_some() {
                     frame.use_split_dispatch_scratch(body);
                 }
                 catches.allocate(frame, references)?;
                 legacy.allocate(frame, calls, references)?;
-                if calls.len() > 1 {
-                    Ok(Some(frame.temporary(ValType::I32)?))
+                let call_selector = if calls.len() > 1 {
+                    Some(frame.temporary(ValType::I32)?)
                 } else {
-                    Ok(None)
-                }
+                    None
+                };
+                Ok((split_loop, call_selector))
             },
         )?;
         ensure!(
@@ -129,7 +130,7 @@ impl NativeActivationPlan {
     }
 }
 
-fn split_dispatch_loop(body: &FunctionIr<'_>) -> Option<RegionId> {
+fn split_dispatch_loop(body: &FunctionIr<'_>, calls: &[CallContinuation]) -> Option<RegionId> {
     // Select a single loop around the largest source switch to bound code
     // growth. Source exception handlers keep their existing resume layout.
     if !(2_048..=16_384).contains(&body.instructions.len())
@@ -156,7 +157,12 @@ fn split_dispatch_loop(body: &FunctionIr<'_>) -> Option<RegionId> {
         if source.kind == RegionKind::Loop
             && !matches!(source.signature, wasmparser::BlockType::FuncType(_))
         {
-            return Some(region);
+            // With no landing in this loop, it has no replay gates to remove.
+            let start = source.opener?;
+            return calls
+                .iter()
+                .any(|call| start < call.instruction && call.instruction < source.end)
+                .then_some(region);
         }
         region = source.parent?;
     }

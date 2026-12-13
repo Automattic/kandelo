@@ -1941,9 +1941,10 @@ sections:
   (see [Frame format](#frame-format)).
 - **Separate ordinary dispatch for large switch loops.** In functions with
   2,048 to 16,384 source operators and no source exception handlers, the
-  instrumenter looks for a parameterless loop enclosing the largest retained
-  `br_table` with at least 64 explicit targets plus the default. It emits
-  two copies of that loop. The replay copy can reach the saved landing and
+  instrumenter looks for a loop with no parameters and at most one result
+  enclosing the largest retained `br_table` with at least 64 explicit targets
+  plus the default. If the loop contains a fork-replay landing, it emits
+  two copies of the loop. The replay copy can reach the saved landing and
   finish the resumed iteration. On the next visit to the loop header in
   ordinary mode, execution branches to the copy without replay gates.
   Ordinary entry takes the same branch before executing the first iteration.
