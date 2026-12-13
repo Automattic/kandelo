@@ -514,7 +514,9 @@ async function prepareExecTargetTestRootfs(
 
   // Built by the Rust image writer every image builder uses, so the image the
   // kernel parses here has the same shape as a shipped one.
-  let rootfs: KandeloImageFs;
+  const rootfs = KandeloImageFs.create(
+    readFileSync(resolveBinary("kandelo_image_module32.wasm")),
+  );
   if (configured === undefined) {
     let programBytes = 0;
     for (const { ordinary, grouped } of targets) {
@@ -528,7 +530,6 @@ async function prepareExecTargetTestRootfs(
     if (!Number.isSafeInteger(capacity)) {
       throw new Error("test exec target rootfs capacity overflows");
     }
-    rootfs = KandeloImageFs.create();
     rootfs.setImageCapacity(capacity);
   } else {
     const image = configured === "default"
@@ -538,7 +539,6 @@ async function prepareExecTargetTestRootfs(
         : new Uint8Array(configured);
     // `loadImage` restores the image's declared capacity ceiling, so the
     // re-saved image keeps the headroom the original declared.
-    rootfs = KandeloImageFs.create();
     rootfs.loadImage(image);
   }
 
