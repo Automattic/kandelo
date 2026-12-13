@@ -589,6 +589,7 @@ pub fn write_sysinfo(
     model: ProcessDataModel,
 ) -> Result<(), Errno> {
     require_len_mut(bytes, model.sysinfo_size())?;
+    let info = &native_sysinfo_units(info, model);
     bytes.fill(0);
     let (
         uptime,
@@ -657,6 +658,41 @@ pub fn write_sysinfo(
     }
     write_u16(bytes, procs as usize, info.procs)?;
     write_u32(bytes, mem_unit as usize, info.mem_unit)
+}
+
+/// `info` in units a `model` caller's fields can hold. A wasm32 caller's
+/// sizes are 32-bit, so when the memory or swap total does not fit, every
+/// size is counted in pages instead of bytes and `mem_unit` says so, as
+/// Linux's `compat_sysinfo` does for 32-bit callers on a 64-bit kernel.
+/// musl's `sysconf(_SC_PHYS_PAGES)` multiplies by `mem_unit`, so it reads
+/// the same total either way.
+fn native_sysinfo_units(
+    info: &crate::syscalls::KernelSysinfo,
+    model: ProcessDataModel,
+) -> crate::syscalls::KernelSysinfo {
+    let fits = |size: u64| u32::try_from(size).is_ok();
+    if model == ProcessDataModel::Wasm64 || (fits(info.totalram) && fits(info.totalswap)) {
+        return *info;
+    }
+    let mut info = *info;
+    let mut shift = 0;
+    while info.mem_unit < wasm_posix_shared::process_memory::WASM_PAGE_SIZE {
+        info.mem_unit <<= 1;
+        shift += 1;
+    }
+    for size in [
+        &mut info.totalram,
+        &mut info.freeram,
+        &mut info.sharedram,
+        &mut info.bufferram,
+        &mut info.totalswap,
+        &mut info.freeswap,
+        &mut info.totalhigh,
+        &mut info.freehigh,
+    ] {
+        *size >>= shift;
+    }
+    info
 }
 
 pub fn read_rt_sigqueueinfo(
@@ -1205,6 +1241,42 @@ mod tests {
             let mut long = alloc::vec![0; size + 1];
             assert_eq!(write_sysinfo(&mut long, &info, model), Err(Errno::EINVAL));
         }
+    }
+
+    #[test]
+    fn sysinfo_counts_wasm32_sizes_in_pages_when_bytes_do_not_fit() {
+        let page = u64::from(wasm_posix_shared::process_memory::WASM_PAGE_SIZE);
+        let info = crate::syscalls::KernelSysinfo {
+            uptime: 9,
+            loads: [65536, 0, 0],
+            totalram: 32 << 30,
+            freeram: (3 << 30) + 5,
+            sharedram: 0,
+            bufferram: 0,
+            totalswap: 0,
+            freeswap: 0,
+            procs: 4,
+            totalhigh: 0,
+            freehigh: 0,
+            mem_unit: 1,
+        };
+        let mut bytes = alloc::vec![0; ProcessDataModel::Wasm32.sysinfo_size()];
+        write_sysinfo(&mut bytes, &info, ProcessDataModel::Wasm32).unwrap();
+        let read = |offset: u32| read_u32(&bytes, offset as usize).unwrap() as u64;
+        assert_eq!(read(process_layout::sysinfo::WASM32_TOTALRAM_OFFSET), (32 << 30) / page);
+        assert_eq!(read(process_layout::sysinfo::WASM32_FREERAM_OFFSET), (3 << 30) / page);
+        assert_eq!(read(process_layout::sysinfo::WASM32_MEM_UNIT_OFFSET), page);
+        assert_eq!(read(process_layout::sysinfo::WASM32_UPTIME_OFFSET), 9);
+        assert_eq!(read(process_layout::sysinfo::WASM32_LOADS_OFFSET), 65536);
+
+        // A wasm64 caller's sizes are 64-bit: bytes, as they stand.
+        let mut bytes = alloc::vec![0; ProcessDataModel::Wasm64.sysinfo_size()];
+        write_sysinfo(&mut bytes, &info, ProcessDataModel::Wasm64).unwrap();
+        assert_eq!(
+            read_u64(&bytes, process_layout::sysinfo::WASM64_TOTALRAM_OFFSET as usize).unwrap(),
+            32 << 30,
+        );
+        assert_eq!(read_u32(&bytes, process_layout::sysinfo::WASM64_MEM_UNIT_OFFSET as usize).unwrap(), 1);
     }
 
     #[test]

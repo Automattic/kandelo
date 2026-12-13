@@ -3134,6 +3134,30 @@ export class CentralizedKernelWorker {
   }
 
   #kernelInstance: WebAssembly.Instance | null = null;
+
+  /**
+   * Give the kernel the host's current memory and load
+   * (`KernelConfig.machineUsage`), which `sysinfo` returns. A host that
+   * reports none, or a kernel without `kernel_set_machine_usage`, leaves
+   * `sysinfo` failing with ENOSYS.
+   */
+  #reportMachineUsage(instance: WebAssembly.Instance): void {
+    const usage = this.config.machineUsage?.();
+    const setUsage = instance.exports.kernel_set_machine_usage as
+      | ((totalRam: bigint, freeRam: bigint, load1: number, load5: number, load15: number) => number)
+      | undefined;
+    if (usage === undefined || typeof setUsage !== "function") return;
+    const bytes = (value: number) => BigInt.asUintN(64, BigInt(Math.max(0, Math.floor(value))));
+    // Linux's fixed point: the load times 1 << SI_LOAD_SHIFT (16).
+    const load = (value: number) => Math.max(0, Math.min(Math.round(value * 65536), 0xffff_ffff)) >>> 0;
+    setUsage(
+      bytes(usage.totalRam),
+      bytes(usage.freeRam),
+      load(usage.loads[0]),
+      load(usage.loads[1]),
+      load(usage.loads[2]),
+    );
+  }
   #kernelMemory: WebAssembly.Memory | null = null;
   #kernelPointerWidth: 4 | 8 = 4;
   /**
@@ -7428,6 +7452,9 @@ export class CentralizedKernelWorker {
         if (cpuCount !== undefined && typeof setCpuCount === "function") {
           setCpuCount(Math.max(1, Math.min(Math.floor(cpuCount), 0xffff_ffff)) >>> 0);
         }
+
+        // Report the host's memory and load before any guest can ask.
+        this.#reportMachineUsage(instance);
 
         // Hand scratch-mount ownership to the in-kernel tmpfs, and the `/`
         // tree to the in-kernel rootfs, before any guest filesystem op runs.
@@ -17757,6 +17784,10 @@ export class CentralizedKernelWorker {
       } catch (error) {
         this.#rejectScratchTransfer(channel, error, entry);
         return;
+      }
+      // sysinfo returns the host's memory and load as of now, not as of boot.
+      if (syscallNr === ABI_SYSCALLS.Sysinfo) {
+        this.#reportMachineUsage(this.#kernelInstanceForEntry(entry));
       }
       this.currentHandlePid = channel.pid;
       // DIAGNOSTIC: globalThis.__sysprof aggregates per-(pid,syscall_nr)

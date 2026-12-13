@@ -22994,13 +22994,93 @@ pub struct KernelSysinfo {
     pub mem_unit: u32,
 }
 
-/// sysinfo -- real system accounting is not implemented yet.
+/// The host machine's memory and load, as its host last reported them
+/// (`kernel_set_machine_usage`). Guest memories are allocated from the host's
+/// memory and guest tasks run on the host's processors, so these are the
+/// machine's own figures, as the processor count is (`set_online_cpus`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MachineUsage {
+    /// Bytes of memory the host has.
+    pub total_ram: u64,
+    /// Bytes of that memory not in use.
+    pub free_ram: u64,
+    /// Load averages over 1, 5 and 15 minutes, in Linux's fixed point:
+    /// the load times `1 << SI_LOAD_SHIFT` (65536).
+    pub loads: [u32; 3],
+}
+
+/// The host's last report, stored field by field as `ONLINE_CPUS` is. The
+/// kernel services one call at a time, so a reader never sees half of an
+/// update. `MACHINE_USAGE_REPORTED` stays false until the host reports.
+static MACHINE_USAGE_REPORTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static MACHINE_TOTAL_RAM: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static MACHINE_FREE_RAM: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static MACHINE_LOADS: [core::sync::atomic::AtomicU32; 3] = [
+    core::sync::atomic::AtomicU32::new(0),
+    core::sync::atomic::AtomicU32::new(0),
+    core::sync::atomic::AtomicU32::new(0),
+];
+
+/// Record the host's memory and load. A free figure above the total is
+/// clamped to the total. Returns the usage stored.
+pub fn set_machine_usage(usage: MachineUsage) -> MachineUsage {
+    use core::sync::atomic::Ordering::Relaxed;
+    let usage = MachineUsage { free_ram: usage.free_ram.min(usage.total_ram), ..usage };
+    MACHINE_TOTAL_RAM.store(usage.total_ram, Relaxed);
+    MACHINE_FREE_RAM.store(usage.free_ram, Relaxed);
+    for (slot, load) in MACHINE_LOADS.iter().zip(usage.loads) {
+        slot.store(load, Relaxed);
+    }
+    MACHINE_USAGE_REPORTED.store(true, Relaxed);
+    usage
+}
+
+/// Forget the reported usage, as a machine whose host never reported any.
+#[cfg(test)]
+pub(crate) fn clear_machine_usage() {
+    MACHINE_USAGE_REPORTED.store(false, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// The host's last report, if it made one.
+pub fn machine_usage() -> Option<MachineUsage> {
+    use core::sync::atomic::Ordering::Relaxed;
+    MACHINE_USAGE_REPORTED.load(Relaxed).then(|| MachineUsage {
+        total_ram: MACHINE_TOTAL_RAM.load(Relaxed),
+        free_ram: MACHINE_FREE_RAM.load(Relaxed),
+        loads: [0, 1, 2].map(|index| MACHINE_LOADS[index].load(Relaxed)),
+    })
+}
+
+/// sysinfo -- the machine's uptime, load, memory and task count.
 ///
-/// Returning constant RAM, load and process counts made every consumer believe
-/// a measurement succeeded. Fail at the shared OS owner instead of requiring
-/// per-library guards. No successful record is written on this path.
-pub fn sys_sysinfo() -> Result<KernelSysinfo, Errno> {
-    Err(Errno::ENOSYS)
+/// `uptime_seconds` is the time since the machine booted and `tasks` the
+/// processes and threads it is running; the caller reads both from kernel
+/// state. Memory and load come from the host (`set_machine_usage`). A host
+/// that never reports them, such as an image builder, whose figures must not
+/// depend on the building machine, gets ENOSYS: invented figures would make
+/// every consumer believe a measurement succeeded.
+///
+/// The machine has no swap or high memory, and keeps no shared-memory or
+/// buffer accounting, so those fields are zero. Sizes are in bytes
+/// (`mem_unit` 1); `process_wire::write_sysinfo` rescales them when a wasm32
+/// caller's 32-bit fields cannot hold them, as Linux does for 32-bit callers.
+pub fn sys_sysinfo(uptime_seconds: u64, tasks: usize) -> Result<KernelSysinfo, Errno> {
+    let usage = machine_usage().ok_or(Errno::ENOSYS)?;
+    Ok(KernelSysinfo {
+        uptime: uptime_seconds,
+        loads: usage.loads.map(u64::from),
+        totalram: usage.total_ram,
+        freeram: usage.free_ram,
+        sharedram: 0,
+        bufferram: 0,
+        totalswap: 0,
+        freeswap: 0,
+        // Linux's `procs` is a u16 too, and saturates the same way.
+        procs: u16::try_from(tasks).unwrap_or(u16::MAX),
+        totalhigh: 0,
+        freehigh: 0,
+        mem_unit: 1,
+    })
 }
 
 /// memfd_create — create an anonymous file backed by in-memory storage.
@@ -24313,6 +24393,8 @@ pub(crate) mod tests {
     static FIFO_REGISTRY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     static THREAD_IDENTITY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     static SCM_RIGHTS_LIFETIME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// Serializes tests that set the machine's reported usage.
+    static MACHINE_USAGE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn process_borrow_paths_centralize_ambient_tid_fallback() {
@@ -52067,8 +52149,36 @@ impl HostIO for RelSymlinkMock {
     }
 
     #[test]
-    fn test_sysinfo() {
-        assert_eq!(sys_sysinfo(), Err(Errno::ENOSYS));
+    fn sysinfo_fails_until_the_host_reports_usage() {
+        let _usage = MACHINE_USAGE_LOCK.lock().unwrap();
+        clear_machine_usage();
+        assert_eq!(sys_sysinfo(5, 2), Err(Errno::ENOSYS));
+    }
+
+    #[test]
+    fn sysinfo_reports_the_hosts_usage_and_the_kernels_uptime_and_tasks() {
+        let _usage = MACHINE_USAGE_LOCK.lock().unwrap();
+        let total = 32u64 << 30;
+        set_machine_usage(MachineUsage { total_ram: total, free_ram: 3 << 30, loads: [65536, 2 * 65536, 98304] });
+        let info = sys_sysinfo(120, 7).unwrap();
+        clear_machine_usage();
+        assert_eq!(info.uptime, 120);
+        assert_eq!(info.loads, [65536, 131072, 98304]);
+        assert_eq!((info.totalram, info.freeram, info.mem_unit), (total, 3 << 30, 1));
+        assert_eq!((info.sharedram, info.bufferram, info.totalswap, info.freeswap), (0, 0, 0, 0));
+        assert_eq!((info.totalhigh, info.freehigh), (0, 0));
+        assert_eq!(info.procs, 7);
+    }
+
+    #[test]
+    fn sysinfo_clamps_free_memory_and_saturates_tasks() {
+        let _usage = MACHINE_USAGE_LOCK.lock().unwrap();
+        let stored = set_machine_usage(MachineUsage { total_ram: 4096, free_ram: 8192, loads: [0; 3] });
+        assert_eq!(stored.free_ram, 4096);
+        let info = sys_sysinfo(0, 70_000).unwrap();
+        clear_machine_usage();
+        assert_eq!(info.freeram, 4096);
+        assert_eq!(info.procs, u16::MAX);
     }
 
     #[test]

@@ -126,7 +126,7 @@ import type {
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
 import type { HostDiagnosticMessage } from "./host-diagnostic";
 import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
-import type { ImageBuildDeterminism } from "./types";
+import type { ImageBuildDeterminism, MachineUsage } from "./types";
 import type {
   ClosedLazyAsset,
   ClosedLazyAssetSource,
@@ -174,6 +174,11 @@ export interface InitMessage {
     imageBuildDeterminism?: ImageBuildDeterminism;
     /** See `NodeKernelHostOptions.cpuCount`. */
     cpuCount?: number;
+    /**
+     * See `NodeKernelHostOptions.machineUsage`: `"host"` for the kernel
+     * worker's own `node:os` figures, fixed figures, or none.
+     */
+    machineUsage?: "host" | MachineUsage;
     /** Bytes Kandelo exchange's `work/` and `outbox/` may hold. */
     exchangeByteLimit?: number;
     exchangeActivation?: "on-demand" | "off";
