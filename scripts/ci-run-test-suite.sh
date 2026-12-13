@@ -96,9 +96,13 @@ esac
 # starts a competing Cargo build or waits on Cargo's target-directory lock.
 case "$suite" in
     vitest|browser|libc|posix|sortix)
-        prepared_xtask="$REPO_ROOT/target/$(host_target)/release/xtask"
-        if [ ! -d "$REPO_ROOT/.ci-test-binary-cache/programs" ]; then
-            cargo build --release -p xtask --target "$(host_target)" --quiet
+        prepared_xtask="${WASM_POSIX_XTASK_BIN:-}"
+        if [ -d "$REPO_ROOT/.ci-test-binary-cache/programs" ]; then
+            prepared_xtask="$REPO_ROOT/target/$(host_target)/release/xtask"
+        elif [ -z "$prepared_xtask" ]; then
+            host="$(host_target)"
+            cargo build --release -p xtask --target "$host" --quiet
+            prepared_xtask="$REPO_ROOT/target/$host/release/xtask"
         fi
         if [ ! -f "$prepared_xtask" ] || [ ! -x "$prepared_xtask" ]; then
             conformance_setup_error "missing executable prepared package checker: $prepared_xtask. Run ./run.sh setup."

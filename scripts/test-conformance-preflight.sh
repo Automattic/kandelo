@@ -194,7 +194,27 @@ SH
     grep -F 'SETUP ERROR' "$log"
 }
 
+check_prepared_stamp_tool() (
+    export WASM_POSIX_XTASK_BIN="$tmpdir/prepared-xtask"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "$STAMP_LOG"\n' > "$WASM_POSIX_XTASK_BIN"
+    chmod +x "$WASM_POSIX_XTASK_BIN"
+    export STAMP_LOG="$tmpdir/stamp-args"
+    rustc() { touch "$tmpdir/unexpected-rustc"; return 1; }
+    cargo() { touch "$tmpdir/unexpected-cargo"; return 1; }
+    source "$SOURCE_ROOT/scripts/abi-contract-stamp.sh"
+    abi_contract_stamp_prepare || return 1
+    abi_contract_stamp program.wasm || return 1
+    test "$KANDELO_ABI_STAMP_XTASK" = "$WASM_POSIX_XTASK_BIN" || return 1
+    diff -u <(printf 'stamp-abi-contract\nprogram.wasm\n') "$STAMP_LOG" || return 1
+    WASM_POSIX_XTASK_BIN="$tmpdir/absent"
+    if abi_contract_stamp_prepare; then
+        return 1
+    fi
+    test ! -e "$tmpdir/unexpected-rustc" && test ! -e "$tmpdir/unexpected-cargo"
+)
+
 failed=0
+check_prepared_stamp_tool || failed=1
 for missing in rootfs sources kernel sysroot late-rootfs; do
     for suite in libc posix sortix; do
         case "$suite" in

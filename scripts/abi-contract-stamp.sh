@@ -9,24 +9,26 @@
 # binary [that] predates the ABI-contract-digest rollout" — false for a program
 # compiled seconds earlier — and skips the ABI digest check for it.
 #
-# Call abi_contract_stamp_prepare once from the runner's main shell; it builds
-# (or no-op checks) the release xtask and exports its path, so parallel build
-# workers can call abi_contract_stamp without each paying for cargo.
+# Call abi_contract_stamp_prepare once from the runner's main shell. It reuses
+# the resolver's prepared xtask or builds the release tool for local runs.
+# Every parallel worker then uses that same tool for stamping.
 
 abi_contract_stamp_prepare() {
-    local host
-    host="$(rustc -vV | sed -n 's/^host: //p')"
-    if [ -z "$host" ]; then
-        echo "Error: could not determine the Rust host target." >&2
+    local tool="${WASM_POSIX_XTASK_BIN:-}" host
+    if [ -z "$tool" ]; then
+        host="$(rustc -vV | sed -n 's/^host: //p')"
+        if [ -z "$host" ]; then
+            echo "Error: could not determine the Rust host target." >&2
+            return 1
+        fi
+        (cd "$REPO_ROOT" && cargo build --release -p xtask --target "$host" --quiet) || return 1
+        tool="$REPO_ROOT/target/$host/release/xtask"
+    fi
+    if [ ! -f "$tool" ] || [ ! -x "$tool" ]; then
+        echo "Error: prepared xtask not found or not executable at $tool" >&2
         return 1
     fi
-    (cd "$REPO_ROOT" && cargo build --release -p xtask --target "$host" --quiet) || return 1
-    KANDELO_ABI_STAMP_XTASK="$REPO_ROOT/target/$host/release/xtask"
-    if [ ! -x "$KANDELO_ABI_STAMP_XTASK" ]; then
-        echo "Error: prepared xtask not found at $KANDELO_ABI_STAMP_XTASK" >&2
-        return 1
-    fi
-    export KANDELO_ABI_STAMP_XTASK
+    export KANDELO_ABI_STAMP_XTASK="$tool"
 }
 
 abi_contract_stamp() {

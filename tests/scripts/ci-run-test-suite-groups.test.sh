@@ -173,6 +173,9 @@ printf '%s\n' 'pub const ABI_VERSION: u32 = 42;' \
     > "$FIXTURE/crates/shared/src/lib.rs"
 printf '%s\n' '#!/bin/bash' '[ "${1:-}" = --verify-fresh ]' \
     > "$FIXTURE/crates/program-policy/build-wasm.sh"
+mkdir -p "$FIXTURE/crates/kandelo-image-module"
+printf '%s\n' '#!/bin/bash' '[ "${1:-}" = --verify-fresh ] && [ -f local-binaries/kandelo_image_module32.wasm ]' \
+    > "$FIXTURE/crates/kandelo-image-module/build-wasm.sh"
 mkdir -p "$FIXTURE/packages/registry/ruby/test"
 : > "$FIXTURE/packages/registry/ruby/test/posix-spawn.test.ts"
 
@@ -1210,34 +1213,32 @@ grep -Fq \
 chmod +x "$prepared_xtask"
 rm -rf "$FIXTURE/.ci-test-binary-cache"
 
-prepared_files=(
-    target/fixture-host/release/xtask
-    local-binaries/kernel.wasm
-    local-binaries/test-fixtures/wasm32/kms-cursor.wasm
-    local-binaries/test-fixtures/wasm32/host-tcp-service-client.wasm
-    local-binaries/test-fixtures/wasm32/fork-memory-clone.wasm
-    host/wasm/rootfs.kandelo-disk
-    examples/gencat.wasm
-    examples/pthread_channel_reuse_test.wasm
-    examples/wait_lifecycle_test.wasm
-    examples/orphan_reparent_test.wasm
-)
+# A local qualification may already have an exact tool outside Cargo's
+# target directory. Keep it selected throughout the suite.
+caller_xtask="$TMP_DIR/verified-local-xtask"
+cp "$prepared_xtask" "$caller_xtask"
+: > "$CARGO_CAPTURE"
+PATH="$FIXTURE/bin:$PATH" \
+    TEST_CAPTURE="$TMP_DIR/local-prepared-tool.args" \
+    CACHE_CAPTURE="$TMP_DIR/local-prepared-tool.cache" \
+    XTASK_CAPTURE="$TMP_DIR/local-prepared-tool.xtask" \
+    WASM_POSIX_XTASK_BIN="$caller_xtask" \
+    bash "$FIXTURE/scripts/ci-run-test-suite.sh" libc all
+grep -Fxq "$caller_xtask" "$TMP_DIR/local-prepared-tool.xtask"
+[ ! -s "$CARGO_CAPTURE" ]
+
+workspace_artifacts=scripts/ci-test-workspace-required-artifacts.txt
+cp "$REPO_ROOT/$workspace_artifacts" "$FIXTURE/$workspace_artifacts"
+prepared_files=(target/fixture-host/release/xtask)
+while IFS= read -r artifact; do
+    [ -z "$artifact" ] || prepared_files+=("$artifact")
+done < "$FIXTURE/$workspace_artifacts"
 BROWSER_MEMORY64_FIXTURES_REPO_ROOT="$FIXTURE"
 BROWSER_MEMORY64_FIXTURES_MANIFEST="$FIXTURE/scripts/browser-memory64-example-fixtures.txt"
 memory64_outputs="$(browser_memory64_fixture_outputs)"
 while IFS= read -r output; do
     prepared_files+=("$output")
 done <<< "$memory64_outputs"
-for benchmark in \
-    pipe-throughput.wasm \
-    file-throughput.wasm \
-    syscall-latency.wasm \
-    fork-bench.wasm \
-    clone-bench.wasm \
-    spawn-bench.wasm \
-    hello.wasm; do
-    prepared_files+=("benchmarks/wasm/$benchmark")
-done
 for prepared in "${prepared_files[@]}"; do
     mkdir -p "$FIXTURE/$(dirname "$prepared")"
     if [ "$prepared" != "target/fixture-host/release/xtask" ]; then
@@ -1317,7 +1318,10 @@ if PATH="$FIXTURE/bin:$PATH" \
     exit 1
 fi
 grep -Fq "program resolver link targets a noncanonical cache" \
-    "$TMP_DIR/rejected-workspace.out"
+    "$TMP_DIR/rejected-workspace.out" || {
+    cat "$TMP_DIR/rejected-workspace.out" >&2
+    exit 1
+}
 rm "$FIXTURE/binaries/programs/wasm32/outside.wasm"
 
 printf 'flattened program\n' \
