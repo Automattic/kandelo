@@ -74,6 +74,36 @@ fn configure_env_identifies_wasm64_so_config_site_selects_lp64_values() {
     assert_eq!(value(&env, "WASM_POSIX_TARGET_ARCH"), Some("wasm64"));
 }
 
+/// Set or clear an environment variable for one test.
+fn set_env(name: &str, value: Option<&str>) {
+    // SAFETY: tests in this crate run single-threaded (.cargo/config.toml).
+    unsafe {
+        match value {
+            Some(value) => std::env::set_var(name, value),
+            None => std::env::remove_var(name),
+        }
+    }
+}
+
+#[test]
+fn configure_env_leaves_compile_and_link_flags_to_the_caller() {
+    use_repository_sdk();
+    // configure inherits these, so an unset one stays unset and autoconf
+    // applies its own default, and a set one, even empty, is kept.
+    for caller in [None, Some(""), Some("-Os")] {
+        for name in ["CFLAGS", "CXXFLAGS", "LDFLAGS"] {
+            set_env(name, caller);
+        }
+        let env = configure_env(WasmArch::Wasm32).unwrap();
+        for name in ["CFLAGS", "CXXFLAGS", "LDFLAGS"] {
+            assert_eq!(value(&env, name), None, "{name} with caller value {caller:?}");
+        }
+    }
+    for name in ["CFLAGS", "CXXFLAGS", "LDFLAGS"] {
+        set_env(name, None);
+    }
+}
+
 const SYSROOT: &str = "/tmp/test-sysroot";
 
 fn pc_path(caller: &str, resolver: &str) -> String {
