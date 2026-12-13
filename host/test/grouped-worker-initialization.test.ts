@@ -212,6 +212,35 @@ describe('normal grouped Worker initialization', () => {
     expect(() => runtime.validate(new WebAssembly.Module(bytes), bytes, 100, 100)).toThrow('defer its start');
     runtime.detach(); f.close();
   });
+  it('transports the cached thread variant instead of the main program', async () => {
+    const f = fixture(), receipt = { ...f.expected.receipt, tid: 101, serial: f.expected.receipt.serial + 1n };
+    const { launch } = groupMemoryLayout({ receipt, memory: f.memory, replicaPage: 5 });
+    const bytes = artifact(), cache = new WasmModuleCache();
+    const main = await cache.programModule(bytes);
+    async function prepared(programBytes: ArrayBuffer) {
+      const message = createGroupedWorkerLaunch({
+        type: 'centralized_thread_init', pid: 100, tid: 101, programBytes, programModule: main,
+        processChannelOffset: 4096, channelOffset: 8192, secureExec: false, fnPtr: 0, argPtr: 0,
+        stackPtr: 32768, tlsPtr: 0, ctidPtr: 0, tls: { offset: 16384, byteLength: 16384 },
+      }, launch.envelope, cache);
+      const result = await receiveGroupedWorkerInitialization(createGroupedWorkerPrepare(launch.expectation), async () => message, () => {});
+      return result.grouped!;
+    }
+    try {
+      const cold = await prepared(bytes);
+      expect(cold.takePreparedProgram(bytes)).toBeUndefined();
+      cold.detach();
+      const thread = await cache.threadModule(bytes, () => artifact({ sourceSha256: '2'.repeat(64) }));
+      const warm = await prepared(bytes);
+      expect(warm.takePreparedProgram(bytes)).toBe(thread);
+      expect(warm.takePreparedProgram(bytes)).toBeUndefined();
+      warm.detach();
+      const copy = bytes.slice(0);
+      const unowned = await prepared(copy);
+      expect(unowned.takePreparedProgram(copy)).toBeUndefined();
+      unowned.detach();
+    } finally { cache.clear(); f.close(); }
+  });
   it('rejects an original thread start before constructor patching can hide it', async () => {
     const f = fixture(), task = { ...f.expected.receipt, tid: 101, serial: f.expected.receipt.serial + 1n };
     const { launch, owner } = groupMemoryLayout({ receipt: task, memory: f.memory, replicaPage: 5 });

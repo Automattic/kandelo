@@ -4,6 +4,7 @@ import type { ForkExternrefGeneration } from './fork-reference-broker';
 import type { ForkHostImportOwnerRuntime } from './fork-host-import-runtime';
 import type { CentralizedThreadInitMessage } from './worker-protocol';
 import type { WorkerAdapter } from './worker-adapter';
+import { patchWasmForThread } from './worker-main';
 
 export interface GroupedThreadWorkerOptions {
   readonly kernel: CentralizedKernelWorker;
@@ -28,6 +29,7 @@ export async function launchGroupedThreadWorker(options: GroupedThreadWorkerOpti
   const { kernel, attachment } = options;
   let ownership!: GroupedWorkerObjects, plan!: GroupedThreadLaunch;
   let init!: Omit<CentralizedThreadInitMessage, 'memory'>;
+  let threadModule: WebAssembly.Module | undefined;
   let forward = false;
   const messages: any[] = [], errors: Error[] = [], exits: number[] = [];
   await kernel.runMemoryGroupThreadLaunch(attachment, {
@@ -65,6 +67,7 @@ export async function launchGroupedThreadWorker(options: GroupedThreadWorkerOpti
       ownership.attachObserverCleanup(() => {
         ownership.worker.off('message', onMessage); ownership.worker.off('error', onError); ownership.worker.off('exit', onExit);
         messages.length = errors.length = exits.length = 0;
+        threadModule = undefined;
       });
       init = { type: 'centralized_thread_init', pid: exact.pid, tid: exact.tid, programBytes: options.programBytes,
         processChannelOffset: plan.processChannelOffset, channelOffset: plan.allocation.channelOffset,
@@ -76,7 +79,12 @@ export async function launchGroupedThreadWorker(options: GroupedThreadWorkerOpti
     },
     startWorker: () => { if (!ownership.worker.start()) throw Error('Native pthread constructor was cancelled'); },
     constructorUncertain: () => ownership.constructorUncertain,
-    waitReady: () => ownership.waitReady(),
+    waitReady: async () => {
+      await ownership.waitReady();
+      // Keep the kernel-owned module reachable while this Worker holds its
+      // instance, including when every caller uses the same large program.
+      threadModule = await kernel.wasmModules.threadModule(options.programBytes, patchWasmForThread);
+    },
     installRuntimeListeners: () => {
       forward = true;
       for (const message of messages.splice(0)) options.onMessage(message, ownership);
@@ -84,8 +92,8 @@ export async function launchGroupedThreadWorker(options: GroupedThreadWorkerOpti
       for (const code of exits.splice(0)) options.onExit(code, ownership);
     },
     deliverLaunch: () => {
-      if (!options.isCurrent(ownership)) throw Error('Native pthread delivery lost its exact Worker');
-      ownership.deliverLaunch(init);
+      if (!options.isCurrent(ownership) || !threadModule) throw Error('Native pthread delivery lost its Worker or module');
+      ownership.deliverLaunch(init, kernel.wasmModules);
     },
     cancelNativeObservers: () => {
       forward = false;

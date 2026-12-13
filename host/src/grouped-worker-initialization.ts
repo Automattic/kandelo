@@ -103,8 +103,9 @@ export function createGroupedWorkerLaunch(init: GroupedWorkerInit, envelope: Pro
   // the kernel Worker's compiler can supply the module in its launch message.
   delete data.programModule;
   delete data.cachedGroupProgram;
-  if (data.type === 'centralized_init' && data.programBytes instanceof ArrayBuffer) {
-    const compiled = cache?.cachedProgramForOwnedBytes(data.programBytes);
+  if ((data.type === 'centralized_init' || data.type === 'centralized_thread_init') && data.programBytes instanceof ArrayBuffer) {
+    const variant = data.type === 'centralized_thread_init' ? 'thread' : 'program';
+    const compiled = cache?.cachedModuleForOwnedBytes(data.programBytes, variant);
     if (compiled) data.cachedGroupProgram = compiled;
   }
   return { type: LAUNCH, init: data, envelope };
@@ -157,7 +158,7 @@ export async function receiveGroupedWorkerInitialization(
   }
   let grouped: GroupedWorkerRuntime;
   try {
-    const program = init.type === 'centralized_init' && init.cachedGroupProgram instanceof WebAssembly.Module
+    const program = init.cachedGroupProgram instanceof WebAssembly.Module
       && init.programBytes instanceof ArrayBuffer ? { bytes: init.programBytes, module: init.cachedGroupProgram } : undefined;
     delete init.cachedGroupProgram;
     grouped = new GroupedWorkerRuntime(launch.envelope, { ...expected, assertLive: () => {} }, program);

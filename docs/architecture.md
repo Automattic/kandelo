@@ -2541,7 +2541,11 @@ on both hosts:
 | `posix_spawn` final target | `programModule(bytes)` |
 | `execve`/`execveat` | `programModule(bytes)` |
 | `fork`/`vfork` | the parent's module; a fork never compiles |
-| `clone` | `threadModule(programBytes, patchWasmForThread)` |
+| `clone`, including memory-group pthreads | `threadModule(programBytes, patchWasmForThread)` |
+
+In a memory group, the authenticated launch carries the cached thread variant
+for the exact original buffer. The receiving worker still validates the
+artifact and instantiates fresh thread state against the group's memory.
 
 **Identity comes from the prepared executable.** The optional
 `kernel_exec_target_content_identity` export describes the complete read.

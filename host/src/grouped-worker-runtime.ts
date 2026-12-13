@@ -75,8 +75,8 @@ export class GroupedWorkerRuntime {
     }
     this.source = decoded.source; this.descriptor = decoded.descriptor; this.backing = decoded.memory;
   }
-  /** Consume the parent transport's compiler result only with its paired
-   * bytes. A thread must still patch its own constructor before instantiation. */
+  /** Consume the parent transport's compiled program or thread variant only
+   * with its paired original bytes. */
   takePreparedProgram(bytes: ArrayBuffer): WebAssembly.Module | undefined {
     const program = this.preparedProgram;
     this.preparedProgram = undefined;

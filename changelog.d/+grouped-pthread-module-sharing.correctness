@@ -1,0 +1,1 @@
+**Reuse compiled code when a grouped program starts several threads.** Threads keep their own state and share one compiled copy of their program's thread module.

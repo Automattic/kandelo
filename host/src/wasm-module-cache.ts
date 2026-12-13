@@ -263,12 +263,12 @@ export class WasmModuleCache {
   }
 
   /** A launch may transport the module only when this cache already bound
-   * its exact, kernel-owned immutable byte buffer to that program variant.
+   * its exact, kernel-owned immutable byte buffer to the requested variant.
    * A new buffer, a cleared cache, or an expired module uses byte compilation. */
-  cachedProgramForOwnedBytes(bytes: ArrayBuffer): WebAssembly.Module | undefined {
+  cachedModuleForOwnedBytes(bytes: ArrayBuffer, variant: WasmModuleVariant): WebAssembly.Module | undefined {
     const identity = this.#identities.get(bytes);
     if (!identity || identity.byteLength !== bytes.byteLength) return undefined;
-    return this.#entries.get(`program:${identity.id}`)?.ref.deref();
+    return this.#entries.get(`${variant}:${identity.id}`)?.ref.deref();
   }
 
   /** Copy the fork template ID for this exact, already identified program buffer. */

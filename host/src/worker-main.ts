@@ -6087,9 +6087,8 @@ export async function centralizedThreadWorkerMain(
     if (grouped || !initData.programModule) {
       programBytes = patchWasmForThread(initData.programBytes);
     }
-    const module = !grouped && initData.programModule
-      ? initData.programModule
-      : new WebAssembly.Module(programBytes!);
+    const prepared = grouped ? grouped.takePreparedProgram(initData.programBytes) : initData.programModule;
+    const module = prepared ?? new WebAssembly.Module(programBytes!);
     // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
     // cannot reflect a fork artifact's imports; answer from its bytes.
     registerWasmModuleReflection(
