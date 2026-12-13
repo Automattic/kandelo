@@ -107,11 +107,10 @@ test("raylib gallery runs an example on OpenGL ES 3.0 and returns", async ({ pag
   const gallery = await sinkPixels(canvas);
   await canvas.screenshot({ path: test.info().outputPath("gallery.png") });
 
-  // Enter runs the first example, core_2d_camera_platformer, whose
-  // picture differs from the list, on its own ES 3.0 context. The click
-  // that focuses the display lands on the title: a click on the list runs
-  // the row under it, and moving over the list selects that row.
-  await canvas.click({ position: { x: 8, y: 8 } });
+  // Home selects core_2d_camera_platformer regardless of the current row.
+  // Enter launches it in its own ES 3.0 context.
+  await canvas.focus();
+  await hold(page, "Home");
   await hold(page, "Enter");
   await expect.poll(() => logged(page, INIT, ES3_VERSION, INIT, ES3_VERSION),
     { timeout: 180_000 }).toBe(true);
