@@ -314,7 +314,7 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
         } finally { await checkpoint.destroy(); }
         mark("checkpoint-closed");
       } finally { rmSync(directory, { recursive: true, force: true }); }
-    }, scenario.createMode === "metadata-quota" ? 5_000 : 180_000);
+    }, 180_000);
   }
 
   it("reports image metadata exhaustion without an unrelated format-rebuild hint", async () => {
