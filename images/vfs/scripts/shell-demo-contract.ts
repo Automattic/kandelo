@@ -117,9 +117,12 @@ const SOURCE_ROOTFS_DEMO_COMMANDS = {
     executable: "/usr/bin/ffmpeg",
     command: "/usr/bin/ffmpeg -nostdin -re -f lavfi -i testsrc=duration=60:size=320x240:rate=10 -f lavfi -i sine=duration=60 -map 0:v -pix_fmt bgra -f fbdev /dev/fb0 -map 1:a -f oss /dev/dsp",
   },
+  // This clip only needs format conversion. FFplay rebuilds its filter
+  // graphs on every rewind, so a single filter thread avoids rebuilding
+  // two worker pools. Its codec threads remain independently configured.
   "ffmpeg-video": {
     executable: "/usr/bin/ffplay",
-    command: "/usr/bin/ffplay -loop 0 /usr/share/big-buck-bunny.mp4",
+    command: "/usr/bin/ffplay -filter_threads 1 -loop 0 /usr/share/big-buck-bunny.mp4",
   },
   ffplay: {
     executable: "/usr/bin/ffplay",

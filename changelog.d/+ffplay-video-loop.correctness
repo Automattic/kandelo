@@ -1,0 +1,2 @@
+**Big Buck Bunny keeps playing when the clip loops in Shell.** FFplay avoids
+rebuilding an unused pool of filter workers each time the clip repeats.
