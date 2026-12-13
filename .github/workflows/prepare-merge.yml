@@ -2655,14 +2655,15 @@ jobs:
             label: vitest (1/2)
             group: 1/2
             kernel_only: false
-            submodules: ""
+            # Ordinary Vitest cases also compile SDK and package fixtures.
+            submodules: libc/musl sdk/rust/libc-upstream
             needs_toolchain: true
             needs_workspace: true
           - suite: vitest
             label: vitest (2/2)
             group: 2/2
             kernel_only: false
-            submodules: ""
+            submodules: libc/musl sdk/rust/libc-upstream
             needs_toolchain: true
             needs_workspace: true
           - suite: vitest
