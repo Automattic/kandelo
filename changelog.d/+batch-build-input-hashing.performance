@@ -1,0 +1,1 @@
+**Check for stale root filesystem builds faster.** Kandelo now hashes build inputs in batches. In a local sample of the root filesystem source inputs, the check took 0.16 seconds, down from 4.51 seconds, and produced the same fingerprint.

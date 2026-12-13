@@ -18,6 +18,18 @@
 # treated as authoritative on its own, only as a fast-path skip when it
 # already agrees with the current tree.
 
+# Hash one batch of regular files with Git's normal content filters. Keep
+# each blob hash paired with its path in the stamp's existing byte stream.
+repo_input_hash_files() {
+    local -a files=("$@")
+    local hashes hash index=0
+    hashes="$(git hash-object -- "$@")" || return
+    while IFS= read -r hash; do
+        printf '%s\0%s\n' "${files[$index]}" "$hash"
+        index=$((index + 1))
+    done <<< "$hashes"
+}
+
 # repo_input_hash <repo_root> <relative_path-or-literal>...
 # Each argument is either a path relative to `repo_root`, or a literal
 # value to fold in as-is, written `literal:<value>` (e.g.
@@ -50,6 +62,7 @@ repo_input_hash() {
     local repo_root="$1"
     shift
     (
+        set -o pipefail
         cd "$repo_root" || exit 1
         local path
         for path in "$@"; do
@@ -66,22 +79,35 @@ repo_input_hash() {
             elif [ -f "$path" ]; then
                 printf '%s\n' "$path"
             fi
-        done | LC_ALL=C sort -u | while IFS= read -r relative_path; do
-            printf '%s\0' "$relative_path"
-            case "$relative_path" in
-                literal:*)
-                    printf '%s' "${relative_path#literal:}" | git hash-object --stdin
-                    ;;
-                *)
-                    if [ -L "$relative_path" ]; then
-                        printf '%s -> %s' "$relative_path" "$(readlink "$relative_path")" |
-                            git hash-object --stdin
-                    else
-                        git hash-object -- "$relative_path"
+        done | LC_ALL=C sort -u | (
+            local -a files=()
+            local relative_path
+            while IFS= read -r relative_path; do
+                if [[ "$relative_path" != literal:* && ! -L "$relative_path" ]]; then
+                    files+=("$relative_path")
+                    if ((${#files[@]} == 64)); then
+                        repo_input_hash_files "${files[@]}" || exit $?
+                        files=()
                     fi
-                    ;;
-            esac
-        done | git hash-object --stdin
+                    continue
+                fi
+
+                if ((${#files[@]})); then
+                    repo_input_hash_files "${files[@]}" || exit $?
+                    files=()
+                fi
+                printf '%s\0' "$relative_path"
+                if [[ "$relative_path" == literal:* ]]; then
+                    printf '%s' "${relative_path#literal:}" | git hash-object --stdin
+                else
+                    printf '%s -> %s' "$relative_path" "$(readlink "$relative_path")" |
+                        git hash-object --stdin
+                fi
+            done
+            if ((${#files[@]})); then
+                repo_input_hash_files "${files[@]}" || exit $?
+            fi
+        ) | git hash-object --stdin
     )
 }
 
