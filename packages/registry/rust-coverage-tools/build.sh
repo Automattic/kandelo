@@ -13,6 +13,7 @@ export WASM_POSIX_SYSROOT
 WASM_POSIX_SYSROOT="$(kandelo_package_prepare_private_sysroot rust-coverage-tools "$repo/sysroot" libcxx)"
 src="$work/llvm-source"
 kandelo_package_stage_primary_source rust-coverage-tools "$src" "$work"
+patch --fuzz=0 -p1 -d "$src" < "$here/patches/0001-use-installed-compression-config.patch"
 
 # rust-llvm supplies the exact generated configuration and merged LLVM
 # archive. Build only the upstream tool translation units, without another
@@ -51,12 +52,13 @@ Path(sys.argv[2]).write_text(source.replace(old, '#define LLVM_ENABLE_ZLIB 1'))
 PY
 flags=(
   -std=c++17 -O2 -g0 -fno-exceptions -fno-rtti -include endian.h
-  -I"$work/include" -I"$llvm/include" -I"$zlib/include"
+  -I"$llvm/include"
   "-ffile-prefix-map=$repo=/kandelo/source"
   "-ffile-prefix-map=$work=/kandelo/build/rust-coverage-tools"
 )
 mkdir -p "$work/objects/llvm-cov" "$work/objects/llvm-profdata"
-wasm32posix-c++ "${flags[@]}" -c "$src/llvm/lib/Support/Compression.cpp" -o "$work/objects/Compression.o"
+wasm32posix-c++ -I"$work/include" -I"$zlib/include" "${flags[@]}" \
+  -c "$src/llvm/lib/Support/Compression.cpp" -o "$work/objects/Compression.o"
 while IFS= read -r file; do
   wasm32posix-c++ "${flags[@]}" -c "$src/llvm/tools/$file" -o "$work/objects/$file.o"
 done < "$work/sources.txt"

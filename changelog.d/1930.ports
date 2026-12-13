@@ -1,0 +1,1 @@
+Rust coverage reporting tools build from the installed Kandelo LLVM package, including support for the compressed names in Rust profiles.

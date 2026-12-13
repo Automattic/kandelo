@@ -8,7 +8,9 @@ They link the existing `rust-llvm` library rather than rebuilding LLVM.
 Rust's raw profile names use zlib compression. The reporter therefore
 rebuilds upstream LLVM's compression translation unit with its declared
 zlib dependency and links that object before the static LLVM archive.
-The other library objects remain unchanged. Zstd formats are not enabled.
+The translation unit uses the compression feature flags in the installed
+LLVM configuration header. Only that translation unit enables zlib. Zstd
+formats are not enabled.
 These tools do not add instrumentation to a program: compile Rust with
 `-C instrument-coverage` and the matching profiler runtime first.
 

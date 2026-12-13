@@ -1,0 +1,15 @@
+Compression.cpp only needs the LLVM_ENABLE_ZLIB and LLVM_ENABLE_ZSTD
+feature flags. Use the generated public header that provides them so this
+translation unit can be compiled against an installed LLVM package.
+
+--- a/llvm/lib/Support/Compression.cpp
++++ b/llvm/lib/Support/Compression.cpp
+@@ -13,7 +13,7 @@
+ #include "llvm/Support/Compression.h"
+ #include "llvm/ADT/SmallVector.h"
+ #include "llvm/ADT/StringRef.h"
+-#include "llvm/Config/config.h"
++#include "llvm/Config/llvm-config.h"
+ #include "llvm/Support/Compiler.h"
+ #include "llvm/Support/Error.h"
+ #include "llvm/Support/ErrorHandling.h"

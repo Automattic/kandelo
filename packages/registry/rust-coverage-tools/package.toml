@@ -37,3 +37,8 @@ install_hints = { darwin = "enter scripts/dev-shell.sh", linux = "enter scripts/
 name = "clang"
 version_constraint = ">=21.0"
 install_hints = { darwin = "enter scripts/dev-shell.sh", linux = "enter scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "patch"
+version_constraint = ">=2.7"
+install_hints = { darwin = "enter scripts/dev-shell.sh", linux = "enter scripts/dev-shell.sh" }
