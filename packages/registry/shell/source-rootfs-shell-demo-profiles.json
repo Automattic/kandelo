@@ -575,7 +575,11 @@
           "kms",
           "evdev-input"
         ],
-        "executionBackend": "memory-group"
+        "memoryGroup": {
+          "name": "display",
+          "memory": "512M",
+          "gpu": true
+        }
       },
       "init": {
         "shellCommand": "/usr/bin/raylib-gallery"

@@ -371,7 +371,7 @@ describe('raylib on kandelo-gl, OpenGL ES 3.0', () => {
     const m = await machine(true, undefined, `raylib-gallery-${process.pid}`);
     try {
       const { exit } = await m.host.spawnFromVfs('/usr/bin/raylib-gallery', ['raylib-gallery'], {
-        executionBackend: 'memory-group', env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
+        memoryGroup: DISPLAY_GROUP, env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
       let exited: number | null = null;
       void exit.then(code => { exited = code; }, () => { exited = -1; });
       const detail = () => JSON.stringify({ exited, stats: [...m.stats], stdout: m.stdout().slice(-6000),
@@ -394,7 +394,7 @@ describe('raylib on kandelo-gl, OpenGL ES 3.0', () => {
       await press(m, KEY_ENTER, () => exited !== null);
       await until(() => contexts(m) >= 2 && Atomics.load(m.stats, COMMITS) >= before + 3 || exited !== null, 240_000, detail);
       expect(exited, detail()).toBeNull();
-      expect((await m.host.getMemoryGroupUsage())?.admission.processes, detail()).toBe(2);
+      expect((await m.host.getMemoryGroupUsage())[0]?.admission.processes, detail()).toBe(2);
       // Escape ends the example; the gallery reports its status and opens
       // its window again.
       await press(m, KEY_ESC, () => exited !== null);
@@ -429,7 +429,7 @@ describe('raylib on kandelo-gl, OpenGL ES 3.0', () => {
       // lighting.fs. It sets FLAG_MSAA_4X_HINT, so SDL asks eglChooseConfig
       // for EGL_SAMPLE_BUFFERS 1 and EGL_SAMPLES 4.
       const { exit } = await m.host.spawnFromVfs('/usr/bin/raylib-gallery', ['raylib-gallery', 'shaders_basic_lighting'], {
-        executionBackend: 'memory-group', env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
+        memoryGroup: DISPLAY_GROUP, env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
       let exited: number | null = null;
       void exit.then(code => { exited = code; }, () => { exited = -1; });
       const detail = () => JSON.stringify({ exited, stats: [...m.stats], stdout: m.stdout().slice(-6000),

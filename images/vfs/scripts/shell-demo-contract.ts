@@ -91,7 +91,7 @@ const SOURCE_ROOTFS_DEMO_COMMANDS = {
   raylib: {
     executable: "/usr/bin/raylib-gallery",
     command: "/usr/bin/raylib-gallery",
-    executionBackend: "memory-group",
+    memoryGroup: true,
   },
   doom: {
     executable: "/usr/bin/doom-launch",
