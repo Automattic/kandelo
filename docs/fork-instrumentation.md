@@ -1939,18 +1939,16 @@ sections:
   callees validate the next frame themselves. Indirect, reference, and
   imported boundaries use transport helpers for process resume routing
   (see [Frame format](#frame-format)).
-- **Separate ordinary dispatch for large switches.** A function with a loop,
-  2,048 to 16,384 source operators, and a retained source `br_table` with at
-  least 64 explicit targets plus the default gets an ordinary copy when it has
-  no source exception handlers. A check at the restart loop selects the
-  ordinary copy before any source call. Its branches have only the normal
-  predecessors, and the replay copy keeps the existing resume gates.
-  Both paths share the frame layout, call ordinals, unwind handler, and
-  exit cleanup. A live abort restart checks the new state before selecting
-  a path. An activation entered through replay continues in that copy
-  until it returns, even after replay finishes. Fresh activations can use
-  the ordinary copy. Selection depends on the linked input and applies
-  on every host.
+- **Separate ordinary dispatch for large switch loops.** In functions with
+  2,048 to 16,384 source operators and no source exception handlers, the
+  instrumenter looks for a parameterless loop enclosing the largest retained
+  `br_table` with at least 64 explicit targets plus the default. It emits
+  two copies of that loop. The replay copy can reach the saved landing and
+  finish the resumed iteration. On the next visit to the loop header in
+  ordinary mode, execution branches to the copy without replay gates.
+  Ordinary entry takes the same branch before executing the first iteration.
+  Both copies share the frame layout, call ordinals, unwind handler, and exit
+  cleanup. Selection depends on the linked input and applies on every host.
 - **One unwind catch per function.** Each function's body sits in a single
   `try_table` that catches the private unwind tag; the handler calls
   `__wpk_fork_select_unwind_frame(call_index, frame_size)` and branches to

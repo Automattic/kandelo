@@ -179,12 +179,20 @@ fn roundtrip(caught: bool, split: bool) {
     if split {
         let table = "$case ".repeat(65);
         let filler = "i32.const 0 drop ".repeat(1024);
-        let loop_body = format!(
-            "(block $done (loop $wide (block $case i32.const 0 br_table {table}) {filler} br $done))"
-        );
+        // Capture inside the loop, then take a backedge after replay. The
+        // second iteration must see the result computed at the resumed call.
         fixture = fixture.replace(
             "    ;; i64 carryover pushed",
-            &format!("    {loop_body}\n    ;; i64 carryover pushed"),
+            &format!(
+                "    block $done (result i64)\n    loop $wide (result i64)\n    \
+                 (block $case i32.const 0 br_table {table}) {filler}\n    \
+                 local.get $total local.get $pad0 i64.eqz i32.eqz br_if $done drop\n    \
+                 ;; i64 carryover pushed"
+            ),
+        );
+        fixture = fixture.replace(
+            "    local.get $total))",
+            "    i64.const 1 local.set $pad0 br $wide\n    end\n    end))",
         );
         fixture = fixture.replace(
             "(local $total i64)",

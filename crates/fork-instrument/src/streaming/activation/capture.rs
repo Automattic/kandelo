@@ -5,10 +5,10 @@ use super::{
 use crate::streaming::runtime::{load, ptr_const, store};
 use crate::streaming::{
     CallContinuation, CatchFrameIo, ContinuationHooks, ContinuationLimits, ContinuationPlan,
-    DispatchEnvironment, DispatchLimits, DispatchPath, FrameAddress, FrameCodecPair,
-    FrameEnvironment, FrameLayout, FunctionIr, LegacyHandlerLimits, LocalKey, NativeLegacyPlan,
-    NativeRuntimeIndices, RegionId, RegionKind, Scan, SourceInstruction, SourceTypes,
-    emit_dispatch, plan_continuations_with,
+    DispatchEnvironment, DispatchLimits, FrameAddress, FrameCodecPair, FrameEnvironment,
+    FrameLayout, FunctionIr, LegacyHandlerLimits, LocalKey, NativeLegacyPlan, NativeRuntimeIndices,
+    RegionId, RegionKind, Scan, SourceInstruction, SourceTypes, emit_dispatch,
+    plan_continuations_with,
 };
 use anyhow::{Context, Result, ensure};
 use std::{borrow::Cow, collections::BTreeSet};
@@ -18,7 +18,7 @@ use wasm_encoder::{
 };
 
 pub struct NativeActivationPlan {
-    split_dispatch: bool,
+    split_loop: Option<RegionId>,
     pub continuation: ContinuationPlan,
     pub call_selector: Option<LocalKey>,
     pub results: Vec<ValType>,
@@ -73,7 +73,7 @@ impl NativeActivationPlan {
                 work: limits.work,
             },
         )?;
-        let split_dispatch = uses_split_dispatch(body);
+        let split_loop = split_dispatch_loop(body);
         let (continuation, call_selector) = plan_continuations_with(
             scan,
             body,
@@ -83,7 +83,7 @@ impl NativeActivationPlan {
             targets,
             limits,
             |frame, calls, _, references| {
-                if split_dispatch {
+                if split_loop.is_some() {
                     frame.use_split_dispatch_scratch(body);
                 }
                 catches.allocate(frame, references)?;
@@ -100,7 +100,7 @@ impl NativeActivationPlan {
             "activation has no ordinary call landings"
         );
         Ok(Self {
-            split_dispatch,
+            split_loop,
             continuation,
             call_selector,
             results,
@@ -129,20 +129,37 @@ impl NativeActivationPlan {
     }
 }
 
-fn uses_split_dispatch(body: &FunctionIr<'_>) -> bool {
-    // A wide dispatch loop pays for the replay edges even when the Wasm
-    // engine can fold individual state checks. Limit duplication to the
-    // size range of the interpreter bodies that benefit. Source exception
-    // handlers keep the shared path and their existing resume entry logic.
-    (2_048..=16_384).contains(&body.instructions.len())
-        && body.regions.iter().any(|region| region.kind == RegionKind::Loop)
-        && body.regions.iter().all(|region| {
-            !matches!(region.kind, RegionKind::TryTable | RegionKind::LegacyTry)
+fn split_dispatch_loop(body: &FunctionIr<'_>) -> Option<RegionId> {
+    // Select a single loop around the largest source switch to bound code
+    // growth. Source exception handlers keep their existing resume layout.
+    if !(2_048..=16_384).contains(&body.instructions.len())
+        || body
+            .regions
+            .iter()
+            .any(|region| matches!(region.kind, RegionKind::TryTable | RegionKind::LegacyTry))
+    {
+        return None;
+    }
+    let (_, mut region) = body
+        .instructions
+        .iter()
+        .filter_map(|source| match &source.operation {
+            wasmparser::Operator::BrTable { targets } if source.retained && targets.len() >= 64 => {
+                Some((targets.len(), source.region))
+            }
+            _ => None,
         })
-        && body.instructions.iter().any(|source| {
-            source.retained
-                && matches!(&source.operation, wasmparser::Operator::BrTable { targets } if targets.len() >= 64)
-        })
+        .max_by_key(|&(targets, _)| targets)?;
+
+    loop {
+        let source = &body.regions[region.0];
+        if source.kind == RegionKind::Loop
+            && !matches!(source.signature, wasmparser::BlockType::FuncType(_))
+        {
+            return Some(region);
+        }
+        region = source.parent?;
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -266,47 +283,22 @@ where
         catches: &plan.catches,
         runtime,
     };
-    let split = plan.split_dispatch;
-    // A call in the normal path either returns to ordinary execution or
-    // unwinds through the private catch. A live abort retry comes back to
-    // the restart loop and selects its path from the new state.
-    if split {
-        output.instruction(&Instruction::GlobalGet(runtime.state_global));
-        output.instruction(&Instruction::I32Const(crate::runtime::STATE_REWINDING));
-        output.instruction(&Instruction::I32LtU);
-        output.instruction(&Instruction::If(BlockType::Empty));
-    }
-    let paths: &[DispatchPath] = if split {
-        &[DispatchPath::Normal, DispatchPath::Replayable]
-    } else {
-        &[DispatchPath::Replayable]
-    };
-    let enclosing_blocks = 7 + u32::from(split);
-    for &path in paths {
-        if split && path == DispatchPath::Replayable {
-            output.instruction(&Instruction::Else);
-        }
-        emit_dispatch(
-            body,
-            continuation,
-            Some((&plan.legacy, runtime.unwind_tag)),
-            &mut adapter,
-            &mut output,
-            DispatchEnvironment {
-                state_global: runtime.state_global,
-                call_index_global: runtime.call_index_global,
-                enclosing_blocks: enclosing_blocks as usize,
-                function_exit_block: Some(0),
-            },
-            limits,
-            path,
-        )?;
-        output.instruction(&Instruction::Br(enclosing_blocks - 1)); // normal exit
-    }
-    if split {
-        output.instruction(&Instruction::End);
-        output.instruction(&Instruction::Unreachable);
-    }
+    emit_dispatch(
+        body,
+        continuation,
+        Some((&plan.legacy, runtime.unwind_tag)),
+        &mut adapter,
+        &mut output,
+        DispatchEnvironment {
+            state_global: runtime.state_global,
+            call_index_global: runtime.call_index_global,
+            enclosing_blocks: 7,
+            function_exit_block: Some(0),
+        },
+        limits,
+        plan.split_loop,
+    )?;
+    output.instruction(&Instruction::Br(6)); // source fallthrough returns through cleanup
     output.instruction(&Instruction::End);
     output.instruction(&Instruction::Unreachable);
     output.instruction(&Instruction::End);
