@@ -1,0 +1,1 @@
+Path lookups on host-directory mounts are faster: the kernel looks up a run of directory names in one host call instead of two host calls per name. The kernel and host must be rebuilt together (host adapter 57).

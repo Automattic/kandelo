@@ -2392,6 +2392,13 @@ fn resolve_namespace_path_walk(
         let parent_len = resolved.len();
         let parent_cursor = cursor;
         append_path_component(&mut resolved, component);
+        // On a host mount, the names after this one let the walk look a run
+        // of them up with one host call (`hostdir::HostWalk::set_lookahead`).
+        if NamespaceCursor::host(parent_cursor).is_some() && walk.wants_lookahead() {
+            walk.set_lookahead(&resolved, component);
+            let _ = expansion.iter().all(|name| walk.add_lookahead(name))
+                && input.clone().all(|name| walk.add_lookahead(name));
+        }
         let stat = match namespace_lstat_step(proc, host, &resolved, parent_cursor, walk) {
             Ok((stat, child_cursor)) => {
                 cursor = child_cursor;
@@ -24781,12 +24788,21 @@ pub(crate) mod tests {
         if name == b"." || name.is_empty() {
             return base;
         }
-        let mut path = base;
+        mock_at_path(&base, name)
+    }
+
+    fn mock_at_path(base: &[u8], name: &[u8]) -> Vec<u8> {
+        let mut path = base.to_vec();
         if path.len() > 1 {
             path.push(b'/');
         }
         path.extend_from_slice(name);
         path
+    }
+
+    thread_local! {
+        /// How many `host_lstat_components` calls the doubles have answered.
+        static MOCK_LSTAT_COMPONENTS_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
     }
 
     /// The handle-only trait methods, delegating to a double's inherent
@@ -24821,6 +24837,46 @@ pub(crate) mod tests {
                 } else {
                     self.host_stat(&path)
                 }
+            }
+
+            fn host_lstat_components(
+                &mut self,
+                dir: i64,
+                names: &[u8],
+                stats: &mut [WasmStat],
+            ) -> Result<crate::process::HostComponentWalk, Errno> {
+                MOCK_LSTAT_COMPONENTS_CALLS.with(|calls| calls.set(calls.get() + 1));
+                let start = mock_at(dir, b".");
+                let mut directory = start.clone();
+                let mut holder = start.clone();
+                let mut count = 0;
+                let mut stopped = None;
+                for name in names.split(|&byte| byte == b'/').take(stats.len()) {
+                    assert!(!matches!(name, b"" | b"." | b".."), "host_lstat_components got {name:?}");
+                    let path = mock_at_path(&directory, name);
+                    match self.host_lstat(&path) {
+                        Ok(stat) => {
+                            stats[count] = stat;
+                            count += 1;
+                            holder = core::mem::replace(&mut directory, path);
+                            if stat.st_mode & S_IFMT != S_IFDIR {
+                                break;
+                            }
+                        }
+                        Err(error) => {
+                            stopped = Some(error);
+                            break;
+                        }
+                    }
+                }
+                let anchor = if count > 0 && holder != start {
+                    let handle = self.host_opendir(&holder)?;
+                    mock_bind_dir_anchor(handle, holder);
+                    Some(handle)
+                } else {
+                    None
+                };
+                Ok(crate::process::HostComponentWalk { count, stopped, anchor })
             }
 
             fn host_mkdirat(&mut self, dir: i64, name: &[u8], mode: u32) -> Result<(), Errno> {
@@ -27501,6 +27557,45 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_host_path_walk_looks_up_a_run_of_names_in_one_host_call() {
+        // On a host mount, the walk sends the names it is about to look up
+        // in one host_lstat_components call and answers each step from it,
+        // instead of one host_fstatat and one host_openat per name.
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let calls = || MOCK_LSTAT_COMPONENTS_CALLS.with(core::cell::Cell::get);
+        let before = calls();
+        let stat = sys_stat(&mut proc, &mut host, b"/dir/dir/dir/file").unwrap();
+        assert_eq!(stat.st_mode & S_IFMT, S_IFREG);
+        assert_eq!(calls() - before, 1, "lstat_paths {:?}", host.lstat_paths);
+        let looked_up: Vec<_> = host.lstat_paths.iter().map(|p| String::from_utf8_lossy(p).into_owned()).collect();
+        assert_eq!(looked_up, ["/", "/dir", "/dir/dir", "/dir/dir/dir", "/dir/dir/dir/file"]);
+        // Only the directory holding the file was opened, and closed again.
+        assert_eq!(host.opendir_paths, [b"/dir/dir/dir".to_vec()]);
+        assert_eq!(host.closed_dir_handles.len(), 1);
+
+        // A symlink stops the run. The walk reads it and goes on from the
+        // directory holding it, which the run left open, so nothing is
+        // looked up twice.
+        let mut host = MockHostIO::new();
+        host.set_symlink(b"/dir/dir/link", b"realdir");
+        let stat = sys_stat(&mut proc, &mut host, b"/dir/dir/link/dir/file").unwrap();
+        assert_eq!(stat.st_mode & S_IFMT, S_IFREG);
+        // (stat then searches the ancestors again because the path crossed
+        // a symlink; that second walk is not this run's.)
+        let looked_up: Vec<_> = host.lstat_paths.iter().map(|p| String::from_utf8_lossy(p).into_owned()).collect();
+        assert_eq!(
+            looked_up[..7],
+            ["/", "/dir", "/dir/dir", "/dir/dir/link", "/dir/dir/realdir", "/dir/dir/realdir/dir", "/dir/dir/realdir/dir/file"]
+        );
+
+        // A missing name stops the run with its error.
+        let mut host = MockHostIO::new();
+        host.missing_paths.insert(b"/dir/dir/gone".to_vec());
+        assert_eq!(sys_stat(&mut proc, &mut host, b"/dir/dir/gone/file").err(), Some(Errno::ENOENT));
     }
 
     #[test]

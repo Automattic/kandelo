@@ -134,6 +134,14 @@ export interface AppendOutcome {
   readonly end: HostFileOffset;
 }
 
+/** What [`PlatformIO.lstatComponents`] found. */
+export interface ComponentWalk {
+  stats: StatResult[];
+  /** The error looking up the name after the last of `stats` failed with. */
+  stopped?: unknown;
+  anchor: number;
+}
+
 export interface PlatformIO {
   /**
    * Resolve and materialize deferred backing for a path before a synchronous
@@ -238,6 +246,16 @@ export interface PlatformIO {
   openat(dirHandle: number, name: string, flags: number, mode: number): number;
   /** `AT_SYMLINK_NOFOLLOW` describes a symlink rather than its target. */
   fstatat(dirHandle: number, name: string, flags: number): StatResult;
+  /**
+   * Optional: `fstatat(..., AT_SYMLINK_NOFOLLOW)` of each plain name in
+   * turn, each in the directory the name before it named, for a run of
+   * names the kernel's path walk is about to look up one by one. Stops after
+   * a non-directory or at the first failure (`stopped`), so it follows no
+   * symlink and reaches exactly what the per-name calls would. `anchor` is a
+   * new directory handle for the directory holding the last name looked up,
+   * or -1 when that is `dirHandle`.
+   */
+  lstatComponents?(dirHandle: number, names: readonly string[]): ComponentWalk;
   mkdirat(dirHandle: number, name: string, mode: number): void;
   /** `AT_REMOVEDIR` selects `rmdir(2)` semantics. */
   unlinkat(dirHandle: number, name: string, flags: number): void;

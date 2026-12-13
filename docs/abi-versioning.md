@@ -4066,3 +4066,18 @@ the final report and any pending socket error. The reset remains associated
 with the token and leaves established connections in the accept queue. Host
 cancellation still retires pending synthetic connections through
 `kernel_reset_tcp_connection`.
+
+### Host adapter 57
+
+Host adapter 57 adds the kernel import `host_lstat_components(dir,
+names_ptr, names_len, stats_ptr, stats_len, outcome_ptr) -> i32`. It does
+`host_fstatat(..., AT_SYMLINK_NOFOLLOW)` of each `/`-joined plain name in
+the directory the name before it named, stopping after a name that is not a
+directory, so it follows no symlink. It writes as many stat records as fit
+in `stats_len` bytes and a 16-byte outcome: a new handle for the directory
+holding the last name looked up (or -1 when that is `dir`), the errno that
+stopped it (or 0), and 4 reserved bytes. It returns the number of records
+written or `-errno`; `-ENOSYS` makes the kernel look names up one call at a
+time. The kernel's path walk uses it for the names it is about to look up
+on a host mount (`crates/runtime-core/src/hostdir.rs`). Rebuild the kernel
+and host together. Programs keep ABI 56.

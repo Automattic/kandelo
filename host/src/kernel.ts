@@ -748,6 +748,8 @@ export function negErrno(err: unknown): number {
 
 /** Size of the WasmStat struct in bytes (repr(C) layout). */
 const WASM_STAT_SIZE = STRUCT_SIZE_WASM_STAT;
+/** `host_lstat_components` outcome: anchor i64, stopping errno i32, 4 reserved bytes. */
+const HOST_COMPONENT_WALK_OUTCOME_SIZE = 16;
 
 /** Size of the WasmStatfs struct in bytes (repr(C) layout). */
 const WASM_STATFS_SIZE = STRUCT_SIZE_WASM_STATFS;
@@ -2109,6 +2111,34 @@ export class WasmPosixKernel {
                 statPtr,
                 WASM_STAT_SIZE,
                 "host_fstatat destination",
+              ),
+            );
+          } catch {
+            return -14; // EFAULT
+          }
+        },
+        host_lstat_components: (
+          dir: bigint,
+          namesPtr: KernelPointer,
+          namesLen: number,
+          statsPtr: KernelPointer,
+          statsLen: number,
+          outcomePtr: KernelPointer,
+        ): number => {
+          try {
+            return this.#hostLstatComponents(
+              dir,
+              namesPtr,
+              namesLen,
+              this.#rustLentKernelDestination(
+                statsPtr,
+                statsLen,
+                "host_lstat_components stats destination",
+              ),
+              this.#rustLentKernelDestination(
+                outcomePtr,
+                HOST_COMPONENT_WALK_OUTCOME_SIZE,
+                "host_lstat_components outcome destination",
               ),
             );
           } catch {
@@ -3574,30 +3604,10 @@ export class WasmPosixKernel {
     // after the pointer and Rust-declared fixed capacity have both passed.
     const bytes = new IntrinsicUint8Array(WASM_STAT_SIZE);
     const dv = new IntrinsicDataView(typedArrayBuffer(bytes));
-
-    dataViewSetBigUint64(dv, 0, exactU64(stat.dev, "st_dev"), true);
-    dataViewSetBigUint64(dv, 8, exactU64(stat.ino, "st_ino"), true);
-    dataViewSetUint32(dv, 16, stat.mode, true);
-    dataViewSetUint32(dv, 20, stat.nlink, true);
-    dataViewSetUint32(dv, 24, stat.uid, true);
-    dataViewSetUint32(dv, 28, stat.gid, true);
-    dataViewSetBigUint64(dv, 32, BigInt(stat.size), true);
-
-    const writeTimestamp = (offset: number, milliseconds: number) => {
-      const seconds = Math.floor(milliseconds / 1000);
-      const nanoseconds = Math.floor((milliseconds - seconds * 1000) * 1_000_000);
-      dataViewSetBigInt64(dv, offset, BigInt(seconds), true);
-      dataViewSetUint32(dv, offset + 8, nanoseconds, true);
-    };
-    writeTimestamp(40, stat.atimeMs);
-    writeTimestamp(56, stat.mtimeMs);
-    writeTimestamp(72, stat.ctimeMs);
-    dataViewSetBigUint64(dv, WASM_STAT_RDEV_OFFSET, exactU64(stat.rdev ?? 0n, "st_rdev"), true);
-    dataViewSetUint32(dv, WASM_STAT_BLKSIZE_OFFSET, stat.blksize ?? WASM_STAT_BLKSIZE_UNKNOWN, true);
-    dataViewSetBigUint64(dv, WASM_STAT_BLOCKS_OFFSET,
-      exactU64(stat.blocks ?? WASM_STAT_BLOCKS_UNKNOWN, "st_blocks"), true);
+    encodeWasmStat(dv, stat);
     this.#writeKernelBytes(destination, bytes);
   }
+
 
   #writeStatfsToMemory(
     destination: RustLentKernelDestination,
@@ -3683,6 +3693,44 @@ export class WasmPosixKernel {
       const stat = this.io.fstatat(Number(dir), name, flags);
       this.#writeStatToMemory(destination, stat);
       return 0;
+    } catch (e) {
+      return negErrno(e);
+    }
+  }
+
+  #hostLstatComponents(
+    dir: bigint,
+    namesPtr: KernelPointer,
+    namesLen: number,
+    statsDestination: RustLentKernelDestination,
+    outcomeDestination: RustLentKernelDestination,
+  ): number {
+    try {
+      const statsCap = Math.floor(statsDestination.capacity / WASM_STAT_SIZE);
+      if (this.io.lstatComponents === undefined) return NEG_ERRNO_BY_NAME.ENOSYS!;
+      // The one import that takes several components: plain names joined by
+      // `/`, which `lstatComponents` checks and looks up without following
+      // any symlink. See `HostIO::host_lstat_components`.
+      const names = this.#readComponentFromMemory(namesPtr, namesLen).split("/");
+      const walk = this.io.lstatComponents(Number(dir), names.slice(0, statsCap));
+      const count = Math.min(walk.stats.length, statsCap);
+      const stats = new IntrinsicUint8Array(count * WASM_STAT_SIZE);
+      const statsView = new IntrinsicDataView(typedArrayBuffer(stats));
+      for (let i = 0; i < count; i++) {
+        encodeWasmStat(statsView, walk.stats[i]!, i * WASM_STAT_SIZE);
+      }
+      this.#writeKernelBytes(statsDestination, stats);
+      const outcome = new IntrinsicUint8Array(HOST_COMPONENT_WALK_OUTCOME_SIZE);
+      const outcomeView = new IntrinsicDataView(typedArrayBuffer(outcome));
+      dataViewSetBigInt64(outcomeView, 0, BigInt(walk.anchor), true);
+      dataViewSetInt32(
+        outcomeView,
+        8,
+        walk.stopped === undefined ? 0 : -negErrno(walk.stopped),
+        true,
+      );
+      this.#writeKernelBytes(outcomeDestination, outcome);
+      return count;
     } catch (e) {
       return negErrno(e);
     }
@@ -5026,4 +5074,29 @@ export class WasmPosixKernel {
     }
   }
 
+}
+
+/** Encode `stat` as the kernel-host stat record at `offset` in `dv`. */
+function encodeWasmStat(dv: DataView, stat: StatResult, offset = 0): void {
+  dataViewSetBigUint64(dv, offset + 0, exactU64(stat.dev, "st_dev"), true);
+  dataViewSetBigUint64(dv, offset + 8, exactU64(stat.ino, "st_ino"), true);
+  dataViewSetUint32(dv, offset + 16, stat.mode, true);
+  dataViewSetUint32(dv, offset + 20, stat.nlink, true);
+  dataViewSetUint32(dv, offset + 24, stat.uid, true);
+  dataViewSetUint32(dv, offset + 28, stat.gid, true);
+  dataViewSetBigUint64(dv, offset + 32, BigInt(stat.size), true);
+
+  const writeTimestamp = (field: number, milliseconds: number) => {
+    const seconds = Math.floor(milliseconds / 1000);
+    const nanoseconds = Math.floor((milliseconds - seconds * 1000) * 1_000_000);
+    dataViewSetBigInt64(dv, offset + field, BigInt(seconds), true);
+    dataViewSetUint32(dv, offset + field + 8, nanoseconds, true);
+  };
+  writeTimestamp(40, stat.atimeMs);
+  writeTimestamp(56, stat.mtimeMs);
+  writeTimestamp(72, stat.ctimeMs);
+  dataViewSetBigUint64(dv, offset + WASM_STAT_RDEV_OFFSET, exactU64(stat.rdev ?? 0n, "st_rdev"), true);
+  dataViewSetUint32(dv, offset + WASM_STAT_BLKSIZE_OFFSET, stat.blksize ?? WASM_STAT_BLKSIZE_UNKNOWN, true);
+  dataViewSetBigUint64(dv, offset + WASM_STAT_BLOCKS_OFFSET,
+    exactU64(stat.blocks ?? WASM_STAT_BLOCKS_UNKNOWN, "st_blocks"), true);
 }

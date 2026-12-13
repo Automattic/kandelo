@@ -40,7 +40,7 @@ use crate::channel_scratch::{
 };
 use crate::ofd::FileType;
 use crate::process::{
-    normalize_posix_timer_signo, HostAppendOutcome, HostIO, Process, ProcessState, StdioConfig,
+    normalize_posix_timer_signo, HostAppendOutcome, HostComponentWalk, HostIO, Process, ProcessState, StdioConfig,
     StdioKind,
 };
 use crate::process_snapshot_wire::{
@@ -209,6 +209,21 @@ unsafe extern "C" {
         name_len: u32,
         flags: u32,
         stat_ptr: *mut u8,
+    ) -> i32;
+    // One call for a run of the per-name lookups above:
+    // `host_fstatat(..., AT_SYMLINK_NOFOLLOW)` of each `/`-joined name in the
+    // directory the name before it named, stopping after a non-directory.
+    // Writes as many stats as fit in `stats_len` bytes and a 16-byte outcome (a new handle for
+    // the directory holding the last name looked up, or -1 when that is
+    // `dir`; the errno that stopped the walk, or 0; 4 reserved bytes) and
+    // returns the number of stats written or -errno.
+    fn host_lstat_components(
+        dir: i64,
+        names_ptr: *const u8,
+        names_len: u32,
+        stats_ptr: *mut u8,
+        stats_len: u32,
+        outcome_ptr: *mut u8,
     ) -> i32;
     fn host_mkdirat(dir: i64, name_ptr: *const u8, name_len: u32, mode: u32) -> i32;
     fn host_unlinkat(dir: i64, name_ptr: *const u8, name_len: u32, flags: u32) -> i32;
@@ -698,6 +713,44 @@ impl HostIO for WasmHostIO {
         };
         i32_to_result(result)?;
         Ok(crate::file_metadata::complete_host_stat(stat))
+    }
+
+    fn host_lstat_components(
+        &mut self,
+        dir: i64,
+        names: &[u8],
+        stats: &mut [WasmStat],
+    ) -> Result<HostComponentWalk, Errno> {
+        for stat in stats.iter_mut() {
+            *stat = host_stat_buffer();
+        }
+        let names_len = checked_host_buffer_len(names.len())?;
+        let stats_len = checked_host_buffer_len(core::mem::size_of_val(stats))?;
+        let mut outcome = [0u8; 16];
+        let result = unsafe {
+            host_lstat_components(
+                dir,
+                names.as_ptr(),
+                names_len,
+                stats.as_mut_ptr() as *mut u8,
+                stats_len,
+                outcome.as_mut_ptr(),
+            )
+        };
+        let count = checked_host_transfer_result(result, stats.len())?;
+        for stat in &mut stats[..count] {
+            *stat = crate::file_metadata::complete_host_stat(*stat);
+        }
+        let anchor = i64::from_le_bytes(outcome[0..8].try_into().unwrap());
+        let stopped = i32::from_le_bytes(outcome[8..12].try_into().unwrap());
+        Ok(HostComponentWalk {
+            count,
+            stopped: match stopped {
+                0 => None,
+                errno => Some(Errno::from_u32(errno.unsigned_abs()).unwrap_or(Errno::EIO)),
+            },
+            anchor: (anchor >= 0).then_some(anchor),
+        })
     }
 
     fn host_mkdirat(&mut self, dir: i64, name: &[u8], mode: u32) -> Result<(), Errno> {

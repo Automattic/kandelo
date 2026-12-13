@@ -1,5 +1,6 @@
 import type {
   AppendOutcome,
+  ComponentWalk,
   HostFileOffset,
   NetworkIO,
   PathconfValue,
@@ -10,6 +11,7 @@ import type {
 import {
   ST_NOSUID,
   type FileSystemBackend,
+  type LstatChain,
   type MountConfig,
   type TimeProvider,
 } from "./types";
@@ -631,6 +633,51 @@ export class VirtualPlatformIO implements PlatformIO {
       statfs: this.mountStatfs(dir.backend, statfsPath, dir.nosuid),
     });
     return globalHandle;
+  }
+
+  lstatComponents(dirHandle: number, names: readonly string[]): ComponentWalk {
+    const dir = this.getDirHandle(dirHandle);
+    for (const name of names) {
+      if (name === "" || name === "." || name === ".." || name.includes("/")) {
+        throw new Error(`EINVAL: not a plain name: ${name}`);
+      }
+    }
+    let chain: LstatChain;
+    if (dir.backend.lstatChain !== undefined) {
+      chain = dir.backend.lstatChain(dir.path, names);
+    } else {
+      chain = { stats: [] };
+      let path = dir.path;
+      for (const name of names) {
+        path = joinComponent(path, name);
+        let stat: StatResult;
+        try {
+          stat = dir.backend.lstat(path);
+        } catch (error) {
+          chain.stopped = error;
+          break;
+        }
+        chain.stats.push(stat);
+        if ((stat.mode & FILE_MODES.S_IFMT) !== FILE_MODES.S_IFDIR) break;
+      }
+    }
+    const stats = chain.stats.map((stat) => this.qualifyStat(dir.backend, stat));
+    let anchor = -1;
+    if (stats.length >= 2) {
+      let holder = dir.path;
+      for (const name of names.slice(0, stats.length - 1)) {
+        holder = joinComponent(holder, name);
+      }
+      anchor = this.nextHandle++;
+      this.dirHandles.set(anchor, {
+        backend: dir.backend,
+        backendId: dir.backendId,
+        path: holder,
+        nosuid: dir.nosuid,
+        iterator: null,
+      });
+    }
+    return { stats, stopped: chain.stopped, anchor };
   }
 
   fstatat(dirHandle: number, name: string, flags: number): StatResult {

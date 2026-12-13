@@ -15,7 +15,7 @@ import { VirtualPlatformIO } from "../src/vfs/vfs";
 import { HostFileSystem } from "../src/vfs/host-fs";
 import { NodePlatformIO } from "../src/platform/node";
 // The open flags from the generated ABI.
-import { OPEN_FLAGS } from "../src/generated/abi";
+import { FILE_MODES, OPEN_FLAGS } from "../src/generated/abi";
 
 const { O_CREAT, O_RDONLY, O_RDWR } = OPEN_FLAGS;
 
@@ -760,6 +760,43 @@ describe("Nested mounts over separate backends", () => {
     );
     vfs.close(vfs.openat(root, "real", O_DIRECTORY | O_NOFOLLOW, 0));
     vfs.close(vfs.openat(root, "link", O_DIRECTORY, 0));
+  });
+
+  it("looks up a run of names in one call, stopping as per-name lookups would", () => {
+    mkdirSync(join(tmpDir, "a/b/real"), { recursive: true });
+    writeFileSync(join(tmpDir, "a/b/real/file"), "x");
+    symlinkSync("real", join(tmpDir, "a/b/link"));
+    const vfs = new VirtualPlatformIO(
+      [{ mountPoint: "/", backend: new HostFileSystem(tmpDir) }],
+      new NodeTimeProvider(),
+    );
+    const root = vfs.foreignMountRoots().find((r) => r.prefix === "/")!.handle;
+    const { S_IFMT, S_IFDIR, S_IFREG, S_IFLNK } = FILE_MODES;
+    const kinds = (walk: { stats: { mode: number }[] }) =>
+      walk.stats.map((s) => s.mode & S_IFMT);
+
+    // Every name, ending at a file; the anchor holds the file.
+    const full = vfs.lstatComponents(root, ["a", "b", "real", "file"]);
+    expect(kinds(full)).toEqual([S_IFDIR, S_IFDIR, S_IFDIR, S_IFREG]);
+    expect(full.stopped).toBeUndefined();
+    expect(vfs.fstatat(full.anchor, "file", 0).size).toBe(1);
+    vfs.close(full.anchor);
+
+    // A symlink ends the run without being followed.
+    const link = vfs.lstatComponents(root, ["a", "b", "link", "file"]);
+    expect(kinds(link)).toEqual([S_IFDIR, S_IFDIR, S_IFLNK]);
+    vfs.close(link.anchor);
+
+    // A missing name ends it with its error.
+    const missing = vfs.lstatComponents(root, ["a", "gone", "file"]);
+    expect(kinds(missing)).toEqual([S_IFDIR]);
+    expect(String(missing.stopped)).toContain("ENOENT");
+    expect(missing.anchor).toBe(-1);
+
+    // The host never takes a path step that is not a plain name.
+    for (const name of ["..", ".", "", "a/b"]) {
+      expect(() => vfs.lstatComponents(root, ["a", name])).toThrow("EINVAL");
+    }
   });
 
   it("refuses a symlink for a NodePlatformIO directory anchor opened with O_NOFOLLOW", () => {
