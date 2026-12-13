@@ -1,7 +1,5 @@
-import { execFileSync } from "node:child_process";
 import {
   copyFileSync,
-  existsSync,
   mkdirSync,
   readFileSync,
   rmSync,
@@ -11,6 +9,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { resolveBinary } from "../../../../host/src/binary-resolver";
 
 import {
   makeHostScratchTempRoot,
@@ -32,39 +31,12 @@ const SVG = `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40">
 </svg>
 `;
 
-// Building needs the dev shell (SDK, cargo).
-function hasToolchain(): boolean {
-  for (const tool of ["wasm32posix-cc", "cargo"]) {
-    try {
-      execFileSync(tool, ["--version"], { stdio: "ignore" });
-    } catch {
-      return false;
-    }
-  }
-  return true;
-}
-
-const canBuild = hasToolchain();
 let workDir: string | null = null;
 let programPath = "";
 let confPath = "";
 
 beforeAll(() => {
-  if (!canBuild) return;
-  const host = execFileSync("rustc", ["-vV"], { encoding: "utf8" })
-    .split("\n")
-    .find((l) => l.startsWith("host: "))!
-    .slice(6);
-  // The first resolve builds the program (Rust sysroot and crates) and any
-  // missing dependency.
-  const resolved = execFileSync(
-    "cargo",
-    ["run", "-q", "-p", "xtask", "--target", host, "--", "build-deps", "resolve", "rsvg-convert"],
-    { cwd: REPO_ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
-  );
-  // resolve prints the package's cache directory.
-  programPath = join(resolved.trim().split("\n").pop()!, "rsvg-convert.wasm");
-  expect(existsSync(programPath), programPath).toBe(true);
+  programPath = resolveBinary("programs/rsvg-convert.wasm");
 
   workDir = makeHostScratchTempRoot("rsvg-convert-");
   const fontDir = join(workDir, "fonts");
@@ -83,7 +55,7 @@ beforeAll(() => {
 `,
   );
   writeFileSync(join(workDir, "in.svg"), SVG);
-}, 2_400_000);
+});
 
 afterAll(() => {
   if (workDir) rmSync(workDir, { recursive: true, force: true });
@@ -104,7 +76,7 @@ async function rsvgConvert(args: string[]) {
   };
 }
 
-describe.skipIf(!canBuild)("rsvg-convert on the kernel", () => {
+describe("rsvg-convert on the kernel", () => {
   it("reports its version", async () => {
     const { result, dump } = await rsvgConvert(["--version"]);
     expect(result.exitCode, dump).toBe(0);
