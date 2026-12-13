@@ -128,6 +128,11 @@ retire the old image through the same generation ledger as exit, termination,
 and destroy, including failure cleanup. Direct lease release is for allocations
 that were never published, not an old image another teardown may also own.
 
+If a deferred Worker factory throws before returning its backing handle,
+the host has no listener that can receive an ownership fence. Proceed with
+forced retirement and keep that backing ineligible for reuse. A constructed
+Worker canceled during initialization still has to acknowledge retirement.
+
 Result-bearing kernel operations must refuse a busy gate before retaining
 their callback, token, or output buffer. Queueing and then reporting refusal
 lets a retry repeat work that the caller believes never ran. An asynchronous

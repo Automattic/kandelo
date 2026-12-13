@@ -8,10 +8,13 @@ import {
   createProcessWorkerStartupPermit,
   createWorkerQuiescence,
   isProcessWorkerStartupCanceled,
+  prepareProcessWorkerAbsence,
+  processWorkerRetirementProven,
   createThreadWorkerReadiness,
   retireWorkerBatch,
   runWithProcessWorkerQuiescence,
   waitForExecRetirement,
+  waitForProcessWorkerRetirement,
   waitForWorkerQuiescence,
 } from "../src/worker-quiescence";
 
@@ -37,6 +40,26 @@ describe("exec replacement startup permit", () => {
 });
 
 describe("exact process Worker quiescence fences", () => {
+  it("skips a fence wait when the factory threw before attaching listeners", async () => {
+    vi.useFakeTimers();
+    const generation = {
+      worker: new DeferredWorkerHandle(() => { throw new Error("factory failed"); }),
+      workerQuiescence: createWorkerQuiescence(),
+      execRetirement: createWorkerQuiescence(),
+    };
+    const reportAbsent = vi.fn();
+    prepareProcessWorkerAbsence(generation, reportAbsent);
+    expect(() => generation.worker.start()).toThrow("factory failed");
+
+    const retirement = waitForProcessWorkerRetirement(generation, 5_000, true);
+    expect(vi.getTimerCount()).toBe(0);
+    await expect(retirement).resolves.toBe(false);
+    expect(generation.workerQuiescence.settled).toBe(false);
+    expect(generation.execRetirement.settled).toBe(false);
+    expect(reportAbsent).not.toHaveBeenCalled();
+    expect(processWorkerRetirementProven(generation)).toBe(false);
+  });
+
   it("publishes the exact terminal identity before closing the realm", async () => {
     const events: unknown[] = [];
     await runWithProcessWorkerQuiescence(

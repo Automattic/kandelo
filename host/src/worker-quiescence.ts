@@ -1,5 +1,5 @@
 import type { MemoryGroupTaskReceipt } from "./memory-group-protocol";
-import { createWorkerAbsence, type WorkerAbsence } from "./deferred-worker-handle";
+import { createWorkerAbsence, DeferredWorkerHandle, type WorkerAbsence } from "./deferred-worker-handle";
 import type { WorkerHandle } from "./worker-adapter";
 
 /**
@@ -207,8 +207,9 @@ export async function waitForProcessWorkerRetirement(
   requireExecRetirement = false,
 ): Promise<boolean> {
   if (sealProcessWorkerAbsence(generation)) return true;
-  // Constructor failure, unknown handles and a missing message remain
-  // unproven. Absence never settles either message fence or fabricates an ACK.
+  // A throwing factory never attached the fence listeners. Go straight to
+  // forced retirement, which cannot authorize reuse of the backing.
+  if (DeferredWorkerHandle.factoryThrew(generation.worker)) return false;
   return requireExecRetirement
     ? waitForExecRetirement(generation.execRetirement, generation.workerQuiescence, timeoutMs)
     : waitForWorkerQuiescence(generation.workerQuiescence, timeoutMs);

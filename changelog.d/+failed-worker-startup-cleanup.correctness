@@ -1,0 +1,3 @@
+**Failed guest launches release process resources promptly.** Cleanup
+begins as soon as Node.js or the browser reports that it could not create
+the Worker.

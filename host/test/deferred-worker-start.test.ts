@@ -15,6 +15,8 @@ import {
   isProcessWorkerStartupCanceled,
   processWorkerRetirementProven,
   retireWorkerBatch,
+  waitForProcessWorkerRetirement,
+  type ProcessWorkerRetirement,
   type WorkerQuiescence,
 } from "../src/worker-quiescence";
 import { removeThreadWorkerRegistryEntry } from "../src/thread-worker-disposition";
@@ -854,8 +856,13 @@ function actualCloneRetirementControl(
   observations.enable(); observations.admit(pid, info, 1);
   const createWorker = vi.fn(factory ?? (() => new MockWorkerAdapter().createWorker({})));
   const settleRetiredChannelListeners = vi.fn(async () => {});
-  const waitForWorkerQuiescence = vi.fn(async (fence: WorkerQuiescence, _timeoutMs: number) => fence.settled);
-  const waitForExecRetirement = vi.fn(async (exec: WorkerQuiescence, memory: WorkerQuiescence) => exec.settled && memory.settled);
+  // Exercise the shared fence decision with a short clock in this extracted
+  // host fixture. The call records the timeout chosen by the real adapter.
+  const waitForWorkerRetirement = vi.fn((
+    generation: ProcessWorkerRetirement,
+    _timeoutMs: number,
+    requireExec: boolean,
+  ) => waitForProcessWorkerRetirement(generation, 0, requireExec));
   let observeLaunch!: () => void;
   const launched = new Promise<void>(resolve => { observeLaunch = resolve; });
   let start!: () => void, cancel!: () => void, admitted!: CloneThreadRetirementControl;
@@ -901,7 +908,7 @@ function actualCloneRetirementControl(
     kernelWorker, patchWasmForThread,
     isCurrentProcessGeneration, retryKernelEntryResult, retryKernelEntryResultForGeneration,
     DeferredWorkerHandle, createWorkerAbsence, createWorkerQuiescence, createThreadWorkerReadiness, removeThreadWorkerRegistryEntry,
-    retireWorkerBatch, processWorkerRetirementProven, waitForWorkerQuiescence, waitForExecRetirement,
+    retireWorkerBatch, processWorkerRetirementProven, waitForProcessWorkerRetirement: waitForWorkerRetirement,
     createProcessWorkerStartupPermit, cancelProcessWorkerStartup,
     terminateExitedThreadWorkers: async () => {},
     PROCESS_WORKER_QUIESCENCE_WAIT_MS: 100, EXEC_WORKER_RETIREMENT_WAIT_MS: 5000,
@@ -921,7 +928,7 @@ function actualCloneRetirementControl(
     (generation, result) => observations.retired(generation, result),
   );
   return { pending, launched, info, slots, threadWorkers, observations, events, createWorker, settleRetiredChannelListeners,
-    waitForWorkerQuiescence, waitForExecRetirement, retirementNotices,
+    waitForWorkerRetirement, retirementNotices,
     retireBatch: (exec = false): Promise<boolean> => actual.batch(pid, exec),
     get admitted() { return admitted; }, start: () => start(), cancel: () => cancel(),
     async retire(memorySafe = info.memoryRetirementSafe) {
@@ -1039,8 +1046,6 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     await r.pending;
     expect(safe).toBe(true);
     expect(r.createWorker).not.toHaveBeenCalled();
-    expect(r.waitForWorkerQuiescence).not.toHaveBeenCalled();
-    expect(r.waitForExecRetirement).not.toHaveBeenCalled();
     expect(r.admitted.workerAbsence.proven).toBe(true);
     expect(r.admitted.workerQuiescence.settled).toBe(false);
     expect(r.admitted.execRetirement.settled).toBe(false);
@@ -1055,19 +1060,15 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     const r = actualCloneRetirementControl(host, ptrWidth, "started");
     await r.launched;
     r.info.workerQuiescence.settle();
-    r.waitForWorkerQuiescence.mockImplementationOnce(async (fence) => {
-      expect(isProcessWorkerStartupCanceled(r.admitted.startupPermit)).toBe(true);
-      expect(fence.settled).toBe(false);
-      expect(r.admitted.workerAbsence.proven).toBe(false);
-      r.createWorker.mock.results[0].value.simulateMessage({ type: "memory_quiescent", pid: 41, tid: 73 });
-      await fence.promise;
-      return true;
-    });
-    const safe = await r.retireBatch();
+    const retirement = r.retireBatch();
+    expect(isProcessWorkerStartupCanceled(r.admitted.startupPermit)).toBe(true);
+    expect(r.admitted.workerQuiescence.settled).toBe(false);
+    expect(r.admitted.workerAbsence.proven).toBe(false);
+    expect(r.waitForWorkerRetirement).toHaveBeenCalledExactlyOnceWith(r.admitted, 5000, false);
+    r.createWorker.mock.results[0].value.simulateMessage({ type: "memory_quiescent", pid: 41, tid: 73 });
+    const safe = await retirement;
     await r.pending;
     expect(safe).toBe(true);
-    expect(r.waitForWorkerQuiescence).toHaveBeenCalledExactlyOnceWith(r.admitted.workerQuiescence, 5000);
-    expect(r.waitForExecRetirement).not.toHaveBeenCalled();
     expect(r.admitted.execRetirement.settled).toBe(false);
     await r.retire(safe);
     expect(r.events.at(-1)).toMatchObject({ acknowledgedThreads: 1, absentThreads: 0,
@@ -1082,7 +1083,7 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     r.info.workerQuiescence.settle();
     const safe = await r.retireBatch(true);
     expect(safe).toBe(false);
-    expect(r.waitForExecRetirement).toHaveBeenCalledOnce();
+    expect(r.waitForWorkerRetirement).toHaveBeenCalledExactlyOnceWith(r.admitted, 5000, true);
     expect(r.admitted.workerAbsence.proven).toBe(false);
     expect(r.admitted.workerQuiescence.settled).toBe(false);
     expect(r.admitted.execRetirement.settled).toBe(false);

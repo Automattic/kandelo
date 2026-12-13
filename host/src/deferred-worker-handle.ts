@@ -12,6 +12,7 @@ export class DeferredWorkerHandle implements WorkerHandle {
   private worker: WorkerHandle | null = null;
   private retiredWorker?: WeakRef<WorkerHandle>;
   #constructionAttempted = false;
+  #factoryThrew = false;
   #absenceSealed = false;
   #backingTerminationCompleted = false;
   private terminated = false;
@@ -44,6 +45,7 @@ export class DeferredWorkerHandle implements WorkerHandle {
     try {
       worker = create();
     } catch (error) {
+      this.#factoryThrew = true;
       this.terminated = true;
       this.pendingMessages.splice(0);
       // Construction is part of fork/spawn/exec/clone setup. Propagate a
@@ -80,6 +82,13 @@ export class DeferredWorkerHandle implements WorkerHandle {
     worker.pendingMessages.splice(0);
     worker.handlers.clear();
     return true;
+  }
+
+  /** No backing handle was returned to receive a fence. Ownership is still uncertain. */
+  static factoryThrew(worker: WorkerHandle): boolean {
+    return #factoryThrew in worker
+      && Object.getPrototypeOf(worker) === DeferredWorkerHandle.prototype
+      && worker.#factoryThrew;
   }
 
   /** Fulfillment of a returned backing's terminate promise, never an ACK.

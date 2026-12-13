@@ -143,8 +143,6 @@ import {
   waitForProcessWorkerRetirement,
   retireWorkerBatch,
   type WorkerQuiescence,
-  waitForExecRetirement,
-  waitForWorkerQuiescence,
   cancelProcessWorkerStartup,
   createProcessWorkerStartupPermit,
 } from "./worker-quiescence";
@@ -532,22 +530,15 @@ async function terminateThreadWorkers(
   threadWorkers.delete(pid);
   // Stop pending clone admissions without manufacturing a Worker/memory fence.
   for (const thread of threads) thread.readiness.retire();
-  await Promise.all(threads.map(async (thread) => {
-    if (thread.workerAbsence.seal()) return;
-    if (requireExecRetirement) {
-      await waitForExecRetirement(
-        thread.execRetirement,
-        thread.workerQuiescence,
-        EXEC_WORKER_RETIREMENT_WAIT_MS,
-      );
-      return;
-    }
+  await Promise.all(threads.map((thread) => {
     // A Worker still loading its entry or building its instance has no
     // blocked syscall to wake. It must return and publish its own fence.
-    const timeoutMs = cancelProcessWorkerStartup(thread.startupPermit)
+    const canceledStartup = !requireExecRetirement
+      && cancelProcessWorkerStartup(thread.startupPermit);
+    const timeoutMs = requireExecRetirement || canceledStartup
       ? EXEC_WORKER_RETIREMENT_WAIT_MS
       : PROCESS_WORKER_QUIESCENCE_WAIT_MS;
-    await waitForWorkerQuiescence(thread.workerQuiescence, timeoutMs);
+    return waitForProcessWorkerRetirement(thread, timeoutMs, requireExecRetirement);
   }));
   for (const thread of threads) {
     intentionallyTerminated.add(thread.worker as object);
