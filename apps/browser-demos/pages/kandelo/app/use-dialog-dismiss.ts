@@ -22,6 +22,8 @@ export function useDialogDismiss(dialog: React.RefObject<HTMLDialogElement | nul
   return {
     close,
     onCancel(event: React.SyntheticEvent<HTMLDialogElement>) {
+      // A file input can emit its own bubbling cancel event.
+      if (event.target !== event.currentTarget) return;
       event.preventDefault();
       close();
     },
