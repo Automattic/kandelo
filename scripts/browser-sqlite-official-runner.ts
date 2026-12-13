@@ -2,7 +2,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium, type BrowserContext } from "playwright";
 
@@ -54,7 +53,7 @@ async function findVitePort(): Promise<number> {
   throw new Error(`No available Vite port found starting at ${VITE_BASE_PORT}`);
 }
 
-async function startViteServer(port: number): Promise<ChildProcess> {
+async function startViteServer(port: number, cacheDir: string): Promise<ChildProcess> {
   return new Promise((resolvePromise, reject) => {
     const proc = spawn(
       "npx",
@@ -72,6 +71,7 @@ async function startViteServer(port: number): Promise<ChildProcess> {
           ...process.env,
           KANDELO_BROWSER_DEMO_INPUTS: "",
           KANDELO_BROWSER_TEST_NO_HMR: "1",
+          KANDELO_BROWSER_TEST_VITE_CACHE_DIR: cacheDir,
         },
       },
     );
@@ -176,15 +176,19 @@ async function main() {
   }
 
   const fixtureImage = readFileSync(VFS_IMAGE);
-  const profile = mkdtempSync(join(tmpdir(), "kandelo-sqlite-browser-"));
+  // SQLite cohorts can run concurrently and can share an installed node_modules.
+  // Vite replaces its optimized dependency directory. Give each run its own.
+  const scratchRoot = resolve(REPO_ROOT, ".scratch");
+  mkdirSync(scratchRoot, { recursive: true });
+  const runDirectory = mkdtempSync(join(scratchRoot, "sqlite-browser-"));
   let vite: ChildProcess | null = null;
   let context: BrowserContext | null = null;
   let latestArtifacts: BrowserArtifact[] | undefined;
   try {
     const vitePort = await findVitePort();
-    vite = await startViteServer(vitePort);
+    vite = await startViteServer(vitePort, join(runDirectory, "vite-cache"));
     // Use a disposable on-disk profile so large SQLite sorts have disk-backed OPFS.
-    context = await chromium.launchPersistentContext(profile, { args: ["--enable-features=SharedArrayBuffer"] });
+    context = await chromium.launchPersistentContext(join(runDirectory, "profile"), { args: ["--enable-features=SharedArrayBuffer"] });
     const page = context.pages()[0] ?? await context.newPage();
     // The VFS builder supplies this product, outside Vite's production
     // public snapshot. Serve the exact product bytes for this test run.
@@ -248,7 +252,7 @@ async function main() {
         setTimeout(resolveDone, 2000);
       });
     }
-    rmSync(profile, { recursive: true, force: true });
+    rmSync(runDirectory, { recursive: true, force: true });
   }
 }
 

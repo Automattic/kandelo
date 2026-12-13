@@ -92,14 +92,15 @@ test("binary URL imports are external during the dependency scan", async () => {
   assert.deepEqual(resolved, { id: source, external: true });
 });
 
-test("browser test servers disable the dev socket and hot updates", async () => {
+test("browser test servers use the selected cache and disable hot updates", async () => {
   const savedNoHmr = process.env.KANDELO_BROWSER_TEST_NO_HMR;
+  const savedCacheDir = process.env.KANDELO_BROWSER_TEST_VITE_CACHE_DIR;
   const cacheDir = mkdtempSync(join(tmpdir(), "kandelo-vite-test-deps-"));
   try {
     process.env.KANDELO_BROWSER_TEST_NO_HMR = "1";
+    process.env.KANDELO_BROWSER_TEST_VITE_CACHE_DIR = cacheDir;
     const server = await createServer({
       configFile,
-      cacheDir,
       logLevel: "silent",
       server: { middlewareMode: true, watch: null },
     });
@@ -107,6 +108,7 @@ test("browser test servers disable the dev socket and hot updates", async () => 
       assert.equal(server.config.server.hmr, false);
       assert.equal(server.config.server.ws, false);
       assert.equal(server.config.optimizeDeps.noDiscovery, true);
+      assert.equal(server.config.cacheDir, cacheDir);
       const client = await server.transformRequest("/@vite/client");
       assert.ok(client);
       assert.doesNotMatch(client.code, /transport\.connect\(createHMRHandler\(handleMessage\)\)/);
@@ -118,6 +120,8 @@ test("browser test servers disable the dev socket and hot updates", async () => 
     rmSync(cacheDir, { recursive: true, force: true });
     if (savedNoHmr === undefined) delete process.env.KANDELO_BROWSER_TEST_NO_HMR;
     else process.env.KANDELO_BROWSER_TEST_NO_HMR = savedNoHmr;
+    if (savedCacheDir === undefined) delete process.env.KANDELO_BROWSER_TEST_VITE_CACHE_DIR;
+    else process.env.KANDELO_BROWSER_TEST_VITE_CACHE_DIR = savedCacheDir;
   }
 });
 

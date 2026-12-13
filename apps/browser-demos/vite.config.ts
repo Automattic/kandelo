@@ -950,6 +950,9 @@ export default defineConfig(() => {
 
   return {
     base,
+    cacheDir: disableBrowserTestHmr
+      ? process.env.KANDELO_BROWSER_TEST_VITE_CACHE_DIR
+      : undefined,
     publicDir: sourceOnlyPublicSnapshot?.path ?? "public",
     resolve: {
       alias: browserRepositoryAliases(repoRoot),
