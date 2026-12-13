@@ -2351,7 +2351,7 @@ fn resolve_namespace_path_walk(
     // Ordinary path components borrow their input. Only symlink expansions
     // own components and are consumed before the remaining original input.
     let mut expansion: VecDeque<Vec<u8>> = VecDeque::new();
-    let mut final_stat = Some(root_stat);
+    let mut final_stat = root_stat;
     let mut symlink_count = 0u32;
     let mut searched_ancestors = true;
     // Where the walk stands in the filesystem serving `resolved`, so each
@@ -2385,7 +2385,7 @@ fn resolve_namespace_path_walk(
                     X_OK,
                 )?;
             }
-            final_stat = Some(stat);
+            final_stat = stat;
             continue;
         }
 
@@ -2450,7 +2450,7 @@ fn resolve_namespace_path_walk(
             ) {
                 resolved = alloc::format!("/proc/{}", proc.pid).into_bytes();
                 let (stat, process_cursor) = namespace_lstat_step(proc, host, &resolved, None, walk)?;
-                final_stat = Some(stat);
+                final_stat = stat;
                 cursor = process_cursor;
                 continue;
             }
@@ -2473,7 +2473,7 @@ fn resolve_namespace_path_walk(
                 if !is_final || require_directory {
                     return Err(Errno::ENOTDIR);
                 }
-                final_stat = Some(stat);
+                final_stat = stat;
                 continue;
             }
             let target = namespace_readlink_raw(proc, host, &resolved)?;
@@ -2492,7 +2492,7 @@ fn resolve_namespace_path_walk(
             if target.first() == Some(&b'/') {
                 resolved.clear();
                 resolved.push(b'/');
-                final_stat = Some(root_stat);
+                final_stat = root_stat;
                 cursor = root_cursor;
             } else {
                 resolved.truncate(parent_len);
@@ -2527,13 +2527,17 @@ fn resolve_namespace_path_walk(
                 X_OK,
             )?;
         }
-        final_stat = Some(stat);
+        final_stat = stat;
     }
 
-    let stat = match final_stat {
-        Some(stat) if resolved == b"/" => stat,
-        _ => namespace_lstat_raw(proc, host, &resolved)?,
-    };
+    // `final_stat` is the record of `resolved` this walk looked up: each step
+    // sets it for the component it appends, `..` and an absolute symlink for
+    // where they lead, and a relative symlink leaves the parent's in place as
+    // it truncates `resolved` back to the parent. Each step chooses the
+    // backend as a fresh lookup would, so looking the path up again only
+    // walked a host mount once more from its root, and every path syscall on
+    // a host mount paid for its final lookup twice.
+    let stat = final_stat;
     if require_directory && stat.st_mode & S_IFMT != S_IFDIR {
         return Err(Errno::ENOTDIR);
     }
@@ -8839,11 +8843,18 @@ pub fn sys_stat(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Resul
     }
     // VFS is the source of truth for ownership: host_stat already returns the
     // file's real uid/gid, so just propagate.
-    // All virtual final-name handlers have run. The ordinary rootfs is
-    // owned by this kernel, so its record and checked ancestry are still live.
-    if searched_ancestors && crate::rootfs::claims_path(&resolved) {
+    // All virtual final-name handlers have run. The walk that resolved the
+    // path searched every canonical ancestor and looked up the final name in
+    // this same kernel entry, so its record is the answer on any filesystem.
+    // Looking the path up again, as a host mount once did, walked it twice
+    // more: once to check the ancestors and once from the mount root. Only
+    // the rootfs, which this kernel owns, may remember the record: a host
+    // mount can change outside the kernel.
+    if searched_ancestors {
         let metadata = stat.ok_or(Errno::ENOENT)?;
-        if request.is_some_and(|request| request.remember(&resolved, metadata)) {
+        if crate::rootfs::claims_path(&resolved)
+            && request.is_some_and(|request| request.remember(&resolved, metadata))
+        {
             stat_lease::record(proc, path, wasm_posix_shared::Syscall::Stat as u32, 0, metadata);
         }
         return Ok(metadata);
@@ -8902,11 +8913,18 @@ pub fn sys_lstat(
     }
     // VFS is the source of truth for ownership: host_lstat already returns the
     // link's real uid/gid, so just propagate.
-    // All virtual final-name handlers have run. The ordinary rootfs is
-    // owned by this kernel, so its record and checked ancestry are still live.
-    if searched_ancestors && crate::rootfs::claims_path(&resolved) {
+    // All virtual final-name handlers have run. The walk that resolved the
+    // path searched every canonical ancestor and looked up the final name in
+    // this same kernel entry, so its record is the answer on any filesystem.
+    // Looking the path up again, as a host mount once did, walked it twice
+    // more: once to check the ancestors and once from the mount root. Only
+    // the rootfs, which this kernel owns, may remember the record: a host
+    // mount can change outside the kernel.
+    if searched_ancestors {
         let metadata = stat.ok_or(Errno::ENOENT)?;
-        if request.is_some_and(|request| request.remember(&resolved, metadata)) {
+        if crate::rootfs::claims_path(&resolved)
+            && request.is_some_and(|request| request.remember(&resolved, metadata))
+        {
             stat_lease::record(proc, path, wasm_posix_shared::Syscall::Lstat as u32, 0, metadata);
         }
         return Ok(metadata);
@@ -17758,11 +17776,18 @@ pub fn sys_fstatat(
     }
     // VFS is the source of truth for ownership: host_stat / host_lstat
     // already return the real uid/gid, so just propagate.
-    // All virtual final-name handlers have run. The ordinary rootfs is
-    // owned by this kernel, so its record and checked ancestry are still live.
-    if searched_ancestors && crate::rootfs::claims_path(&resolved) {
+    // All virtual final-name handlers have run. The walk that resolved the
+    // path searched every canonical ancestor and looked up the final name in
+    // this same kernel entry, so its record is the answer on any filesystem.
+    // Looking the path up again, as a host mount once did, walked it twice
+    // more: once to check the ancestors and once from the mount root. Only
+    // the rootfs, which this kernel owns, may remember the record: a host
+    // mount can change outside the kernel.
+    if searched_ancestors {
         let metadata = stat.ok_or(Errno::ENOENT)?;
-        if request.is_some_and(|request| request.remember(&resolved, metadata)) {
+        if crate::rootfs::claims_path(&resolved)
+            && request.is_some_and(|request| request.remember(&resolved, metadata))
+        {
             stat_lease::record(proc, path, wasm_posix_shared::Syscall::Fstatat as u32, flags, metadata);
         }
         return Ok(metadata);
@@ -27420,6 +27445,37 @@ pub(crate) mod tests {
         let len = sys_getcwd(&proc, &mut host, &mut cwd).unwrap();
         let cwd = &cwd[..len];
         assert!(cwd.strip_suffix(b"\0").unwrap_or(cwd).ends_with(b"/d/d"));
+    }
+
+    #[test]
+    fn test_host_path_stat_answers_from_the_walk() {
+        // stat, lstat and fstatat of a host path return what the walk that
+        // resolved it found. Each component is looked up once and each
+        // directory opened once: no second walk checks the ancestors and no
+        // third walk from the mount root looks the file up again.
+        let mut proc = Process::new(1);
+        for call in ["stat", "lstat", "fstatat"] {
+            let mut host = MockHostIO::new();
+            let path = b"/dir/dir/dir/file";
+            let stat = match call {
+                "stat" => sys_stat(&mut proc, &mut host, path),
+                "lstat" => sys_lstat(&mut proc, &mut host, path),
+                _ => sys_fstatat(&mut proc, &mut host, AT_FDCWD, path, 0),
+            }
+            .unwrap();
+            assert_eq!(stat.st_mode & S_IFMT, S_IFREG, "{call}");
+            for (what, paths) in [("looked up", &host.lstat_paths), ("opened", &host.opendir_paths)] {
+                let mut seen = std::collections::HashSet::new();
+                for path in paths {
+                    assert!(
+                        seen.insert(path.clone()),
+                        "{call} {what} {} twice: {:?}",
+                        String::from_utf8_lossy(path),
+                        paths.iter().map(|p| String::from_utf8_lossy(p).into_owned()).collect::<Vec<_>>()
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -44303,7 +44359,7 @@ impl HostIO for TrackingHostIO {
         let dirfd = open_dir_fd(&mut proc, &mut host, b"/var/dir");
         let result = sys_fstatat(&mut proc, &mut host, dirfd, b"subdir", 0);
         assert!(result.is_ok());
-        assert_eq!(host.last_stat_path, b"/var/dir/subdir");
+        assert_eq!(host.last_lstat_path, b"/var/dir/subdir");
     }
 
     #[test]
@@ -44431,7 +44487,7 @@ impl HostIO for TrackingHostIO {
         // Absolute path should ignore dirfd
         let result = sys_fstatat(&mut proc, &mut host, dirfd, b"/absolute/path", 0);
         assert!(result.is_ok());
-        assert_eq!(host.last_stat_path, b"/absolute/path");
+        assert_eq!(host.last_lstat_path, b"/absolute/path");
     }
 
     #[test]
@@ -45625,7 +45681,7 @@ impl HostIO for NetMock {
         let mut host = TrackingHostIO::new();
         let result = sys_statx(&mut proc, &mut host, -100, b"/test/file", 0, 0);
         assert!(result.is_ok());
-        assert_eq!(host.last_stat_path, b"/test/file");
+        assert_eq!(host.last_lstat_path, b"/test/file");
     }
 
     // ---- virtual device tests ----
