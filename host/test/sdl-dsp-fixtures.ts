@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { tryResolveBinarySet } from "../src/binary-resolver";
 
 const testDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(testDir, "../..");
@@ -9,8 +10,8 @@ const resolveBinaryScript = join(repoRoot, "scripts/resolve-binary.sh");
 const SDL_DSP_FIXTURES = [
   "programs/sdl-dsp-test/sdl2-dsp-test.wasm",
   "programs/sdl-dsp-test/sdl3-dsp-test.wasm",
-  "programs/playwave.wasm",
 ] as const;
+const PLAYWAVE_FIXTURES = ["programs/playwave.wasm"] as const;
 
 const SDL_DSP_PACKAGES = [
   "sdl-dsp-test",
@@ -31,10 +32,15 @@ function binaryResolves(relativePath: string): boolean {
 
 /**
  * Materialize the upstream-SDL integration fixtures through the normal
- * package resolver. This helper is imported only by audio-integration.test.ts
- * so unrelated focused Vitest runs do not build SDL.
+ * package resolver. Audio suites call it in their SDL-specific setup.
  */
 export function ensureSdlDspFixtures(): void {
+  // The resolver can authenticate the already installed package closures.
+  // Resolve them by owner so SDL2 and SDL3 cannot come from different builds.
+  if (tryResolveBinarySet(SDL_DSP_FIXTURES) && tryResolveBinarySet(PLAYWAVE_FIXTURES)) {
+    return;
+  }
+
   const rustcVersion = execFileSync("rustc", ["-vV"], {
     cwd: repoRoot,
     encoding: "utf8",
@@ -46,8 +52,9 @@ export function ensureSdlDspFixtures(): void {
     );
   }
 
-  // Always enter through the resolver. It owns dependency and source/cache
-  // invalidation; merely accepting an old output symlink could run stale SDL
+  // A checkout without the closures needs the normal package resolver. It
+  // owns dependency and source/cache invalidation, and simply finding a file
+  // under a legacy output path could run stale SDL
   // fixtures after package metadata, patches, or the cache key changes.
   console.log("[audio-integration] Resolving SDL2/SDL3 /dev/dsp fixtures...");
   for (const packageName of SDL_DSP_PACKAGES) {
@@ -73,7 +80,7 @@ export function ensureSdlDspFixtures(): void {
     );
   }
 
-  for (const fixture of SDL_DSP_FIXTURES) {
+  for (const fixture of [...SDL_DSP_FIXTURES, ...PLAYWAVE_FIXTURES]) {
     if (!binaryResolves(fixture)) {
       throw new Error(
         `[audio-integration] package resolver did not materialize ${fixture}`,

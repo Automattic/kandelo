@@ -6,7 +6,7 @@
  * The tone writers use constant sample levels whose sums decompose uniquely,
  * so every consumed device frame says exactly which streams it contains.
  */
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { NodePcmDriver } from "../src/audio/node-pcm-driver";
 import {
   pcmControlWords,
@@ -221,36 +221,39 @@ describe("OSS virtual channels on Node", () => {
     expect(last2 - first2 + 1).toBeGreaterThan(48_000 + 48_000 * 0.25);
   }, 90_000);
 
-  it("runs the upstream SDL2 and SDL3 dsp backends at the same time", async () => {
-    ensureSdlDspFixtures();
-    // This host serves the host filesystem to the guest, so each child
-    // execs the fixture by its host path.
-    const run = await runMix([
-      resolveBinary("programs/sdl-dsp-test/sdl2-dsp-test.wasm"),
-      resolveBinary("programs/sdl-dsp-test/sdl3-dsp-test.wasm"),
-    ]);
-    expect(run.exitCode, `${run.stdout}\n${run.stderr}`).toBe(0);
-    const reports = run.stdout
-      .split("\n")
-      .filter((line) => line.startsWith("SDL_DSP_RESULT "))
-      .map((line) => JSON.parse(line.slice("SDL_DSP_RESULT ".length)) as { sdl_major: number; paced: boolean; elapsed_ms: number });
-    expect(reports.map((r) => r.sdl_major).sort()).toEqual([2, 3]);
-    for (const report of reports) {
-      expect(report.paced).toBe(true);
-      expect(report.elapsed_ms).toBeGreaterThanOrEqual(750);
-      expect(report.elapsed_ms).toBeLessThan(2_500);
-    }
-    // Concurrent, not serialized behind one another's device ownership.
-    expect(run.elapsedMs).toBeLessThan(4_000);
-    // Both streams reached the device: frames carrying the SDL3 triangle
-    // (stereo-antisymmetric before mixing) were summed with the SDL2 U8
-    // pattern (identical on both channels).
-    let mixed = 0;
-    for (let f = 0; f < run.device.length / 2; f++) {
-      const l = run.device[2 * f]!;
-      const r = run.device[2 * f + 1]!;
-      if (l !== -r && l !== r) mixed++;
-    }
-    expect(mixed).toBeGreaterThan(24_000);
-  }, 120_000);
+  describe("upstream SDL OSS backends", () => {
+    beforeAll(() => ensureSdlDspFixtures(), 20 * 60_000);
+
+    it("runs the upstream SDL2 and SDL3 dsp backends at the same time", async () => {
+      // This host serves the host filesystem to the guest, so each child
+      // execs the fixture by its host path.
+      const run = await runMix([
+        resolveBinary("programs/sdl-dsp-test/sdl2-dsp-test.wasm"),
+        resolveBinary("programs/sdl-dsp-test/sdl3-dsp-test.wasm"),
+      ]);
+      expect(run.exitCode, `${run.stdout}\n${run.stderr}`).toBe(0);
+      const reports = run.stdout
+        .split("\n")
+        .filter((line) => line.startsWith("SDL_DSP_RESULT "))
+        .map((line) => JSON.parse(line.slice("SDL_DSP_RESULT ".length)) as { sdl_major: number; paced: boolean; elapsed_ms: number });
+      expect(reports.map((r) => r.sdl_major).sort()).toEqual([2, 3]);
+      for (const report of reports) {
+        expect(report.paced).toBe(true);
+        expect(report.elapsed_ms).toBeGreaterThanOrEqual(750);
+        expect(report.elapsed_ms).toBeLessThan(2_500);
+      }
+      // Concurrent, not serialized behind one another's device ownership.
+      expect(run.elapsedMs).toBeLessThan(4_000);
+      // Both streams reached the device: frames carrying the SDL3 triangle
+      // (stereo-antisymmetric before mixing) were summed with the SDL2 U8
+      // pattern (identical on both channels).
+      let mixed = 0;
+      for (let f = 0; f < run.device.length / 2; f++) {
+        const l = run.device[2 * f]!;
+        const r = run.device[2 * f + 1]!;
+        if (l !== -r && l !== r) mixed++;
+      }
+      expect(mixed).toBeGreaterThan(24_000);
+    }, 120_000);
+  });
 });
