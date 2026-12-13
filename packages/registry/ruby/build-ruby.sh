@@ -855,9 +855,91 @@ wasm32posix-ar rcs "$SQLITE_EXT_DIR/sqlite3.a" \
 wasm32posix-ranlib "$SQLITE_EXT_DIR/sqlite3.a"
 echo "==> sqlite3 ext archive ready"
 
+# ---------------------------------------------------------------------------
+# bootsnap and msgpack gems as built-in static extensions, as Homebrew's
+# Portable Ruby ships them (homebrew-core's portable-ruby formula: its
+# bootsnap and msgpack resources, built with --with-static-linked-ext).
+#
+# Homebrew loads bootsnap at startup when HOMEBREW_BOOTSNAP_GEM_PATH names it.
+# bootsnap caches each Ruby file's compiled instruction sequence and the load
+# path's directory listings, so a brew command neither recompiles Homebrew's
+# Ruby nor searches the load path file by file; a Kandelo guest pays dearly
+# for both. bootsnap's compile cache stores its keys with msgpack.
+#
+# Homebrew runs a system Ruby with --disable=gems, so the gems' Ruby libraries
+# go into the standard library directory below, where `require "msgpack"`
+# finds them without RubyGems. The versions are the portable-ruby formula's.
+#
+# The extinit names follow the feature names, as for sqlite3 above:
+# "msgpack/msgpack" and "bootsnap/bootsnap" want Init_msgpack_msgpack and
+# Init_bootsnap_bootsnap, while the gems define Init_msgpack and Init_bootsnap.
+# The defines are what each gem's extconf.rb finds for CRuby 4.0 on Kandelo.
+# ---------------------------------------------------------------------------
+stage_static_gem() {
+    local package="$1" dir="$2"
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    kandelo_package_stage_source_dependency "$package" "$dir/gem" "$WORK_DIR"
+    mkdir -p "$dir/data"
+    tar -xzf "$dir/gem/data.tar.gz" -C "$dir/data"
+}
+
+MSGPACK_WORK="$WORK_DIR/msgpack-ext-src"
+MSGPACK_EXT_DIR="$CROSS_BUILD_DIR/ext/msgpack"
+stage_static_gem msgpack-ruby-source "$MSGPACK_WORK"
+mkdir -p "$MSGPACK_EXT_DIR"
+echo "==> Compiling built-in msgpack extension..."
+MSGPACK_GEMEXT="$MSGPACK_WORK/data/ext/msgpack"
+MSGPACK_DEFS="-DHAVE_RB_ENC_INTERNED_STR -DHAVE_RB_HASH_NEW_CAPA \
+-DHAVE_RB_PROC_CALL_WITH_BLOCK -DHAVE_RB_GC_MARK_LOCATIONS \
+-DHASH_ASET_DEDUPE=1 -DSTR_UMINUS_DEDUPE_FROZEN=1"
+MSGPACK_OBJS=""
+for src in "$MSGPACK_GEMEXT"/*.c; do
+    obj="$MSGPACK_EXT_DIR/$(basename "$src" .c).o"
+    wasm32posix-cc -O2 -std=gnu99 -fvisibility=hidden \
+        -I"$SRC_DIR/include" -I".ext/include/$RUBY_ARCH" -I"$MSGPACK_GEMEXT" \
+        $MSGPACK_DEFS -c "$src" -o "$obj"
+    MSGPACK_OBJS="$MSGPACK_OBJS $obj"
+done
+cat > "$MSGPACK_EXT_DIR/shim.c" <<'MSGPACK_SHIM'
+/* extinit calls Init_msgpack_msgpack for feature "msgpack/msgpack";
+ * the gem defines Init_msgpack. Bridge the two. */
+void Init_msgpack(void);
+void Init_msgpack_msgpack(void) { Init_msgpack(); }
+MSGPACK_SHIM
+wasm32posix-cc -O2 -c "$MSGPACK_EXT_DIR/shim.c" -o "$MSGPACK_EXT_DIR/shim.o"
+rm -f "$MSGPACK_EXT_DIR/msgpack.a"
+# shellcheck disable=SC2086 # MSGPACK_OBJS is a list of paths without spaces.
+wasm32posix-ar rcs "$MSGPACK_EXT_DIR/msgpack.a" $MSGPACK_OBJS "$MSGPACK_EXT_DIR/shim.o"
+wasm32posix-ranlib "$MSGPACK_EXT_DIR/msgpack.a"
+
+BOOTSNAP_WORK="$WORK_DIR/bootsnap-ext-src"
+BOOTSNAP_EXT_DIR="$CROSS_BUILD_DIR/ext/bootsnap"
+stage_static_gem bootsnap-ruby-source "$BOOTSNAP_WORK"
+echo "==> Patching bootsnap: enabling its caches on Kandelo..."
+patch -d "$BOOTSNAP_WORK/data" -p1 < "$SCRIPT_DIR/patches/bootsnap-kandelo-platform.patch"
+mkdir -p "$BOOTSNAP_EXT_DIR"
+echo "==> Compiling built-in bootsnap extension..."
+wasm32posix-cc -O3 -std=c99 -D_GNU_SOURCE \
+    -DHAVE_FDATASYNC -DHAVE_FSTATAT -DHAVE_STRUCT_DIRENT_D_TYPE \
+    -I"$SRC_DIR/include" -I".ext/include/$RUBY_ARCH" \
+    -c "$BOOTSNAP_WORK/data/ext/bootsnap/bootsnap.c" -o "$BOOTSNAP_EXT_DIR/bootsnap.o"
+cat > "$BOOTSNAP_EXT_DIR/shim.c" <<'BOOTSNAP_SHIM'
+/* extinit calls Init_bootsnap_bootsnap for feature "bootsnap/bootsnap";
+ * the gem defines Init_bootsnap. Bridge the two. */
+void Init_bootsnap(void);
+void Init_bootsnap_bootsnap(void) { Init_bootsnap(); }
+BOOTSNAP_SHIM
+wasm32posix-cc -O2 -c "$BOOTSNAP_EXT_DIR/shim.c" -o "$BOOTSNAP_EXT_DIR/shim.o"
+rm -f "$BOOTSNAP_EXT_DIR/bootsnap.a"
+wasm32posix-ar rcs "$BOOTSNAP_EXT_DIR/bootsnap.a" \
+    "$BOOTSNAP_EXT_DIR/bootsnap.o" "$BOOTSNAP_EXT_DIR/shim.o"
+wasm32posix-ranlib "$BOOTSNAP_EXT_DIR/bootsnap.a"
+echo "==> msgpack and bootsnap ext archives ready"
+
 # openssl/ssl.rb requires the native io/nonblock extension at load time.
-STATIC_EXTINITS="continuation date_core digest digest/md5 digest/sha1 digest/sha2 etc fcntl io/console io/nonblock io/wait json/ext/generator json/ext/parser monitor openssl psych pty ripper socket stringio strscan zlib sqlite3/sqlite3_native"
-STATIC_EXTOBJS="ext/extinit.o ext/continuation/continuation.a ext/date/date_core.a ext/digest/digest.a ext/digest/md5/md5.a ext/digest/sha1/sha1.a ext/digest/sha2/sha2.a ext/etc/etc.a ext/fcntl/fcntl.a ext/io/console/console.a ext/io/nonblock/nonblock.a ext/io/wait/wait.a ext/json/generator/generator.a ext/json/parser/parser.a ext/monitor/monitor.a ext/openssl/openssl.a ext/psych/psych.a ext/pty/pty.a ext/ripper/ripper.a ext/socket/socket.a ext/stringio/stringio.a ext/strscan/strscan.a ext/zlib/zlib.a ext/sqlite3/sqlite3.a"
+STATIC_EXTINITS="continuation date_core digest digest/md5 digest/sha1 digest/sha2 etc fcntl io/console io/nonblock io/wait json/ext/generator json/ext/parser monitor openssl psych pty ripper socket stringio strscan zlib sqlite3/sqlite3_native msgpack/msgpack bootsnap/bootsnap"
+STATIC_EXTOBJS="ext/extinit.o ext/continuation/continuation.a ext/date/date_core.a ext/digest/digest.a ext/digest/md5/md5.a ext/digest/sha1/sha1.a ext/digest/sha2/sha2.a ext/etc/etc.a ext/fcntl/fcntl.a ext/io/console/console.a ext/io/nonblock/nonblock.a ext/io/wait/wait.a ext/json/generator/generator.a ext/json/parser/parser.a ext/monitor/monitor.a ext/openssl/openssl.a ext/psych/psych.a ext/pty/pty.a ext/ripper/ripper.a ext/socket/socket.a ext/stringio/stringio.a ext/strscan/strscan.a ext/zlib/zlib.a ext/sqlite3/sqlite3.a ext/msgpack/msgpack.a ext/bootsnap/bootsnap.a"
 STATIC_ENCOBJS="enc/encinit.o enc/libenc.a enc/libtrans.a"
 STATIC_EXTLIBS="-lyaml -lz -lssl -lcrypto"
 STATIC_LINK_PATHS="-L. -L$SYSROOT/lib -L$ZLIB_PREFIX/lib -L$OPENSSL_PREFIX/lib -L$KANDELO_CONTINUATION_DIR/lib"
@@ -941,6 +1023,11 @@ if [ -d "$SQLITE_WORK/gem/lib" ]; then
     cp "$SQLITE_WORK/gem/lib/sqlite3.rb" "$RUBY_LIB_DIR/"
     cp -R "$SQLITE_WORK/gem/lib/sqlite3" "$RUBY_LIB_DIR/"
 fi
+# Install the msgpack and bootsnap gems' Ruby libraries (their C extensions
+# are linked in above).
+echo "==> Installing msgpack and bootsnap Ruby libraries..."
+cp -R "$MSGPACK_WORK/data/lib/." "$RUBY_LIB_DIR/"
+cp -R "$BOOTSNAP_WORK/data/lib/." "$RUBY_LIB_DIR/"
 # Reproducibility: rbconfig.rb records the exact configure flags, which embed
 # absolute build-scratch dependency paths — e.g. `-L<cache-root>/source-only-v1/
 # compiled/libs/zlib-<key>/lib` in configure_args/CPPFLAGS/LDFLAGS/DLDFLAGS.
