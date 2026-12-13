@@ -24,6 +24,7 @@ fn main() {
             // The creating thread and its worker have exited before lookup.
             println!("THREAD_BACKTRACE\n{trace}");
         }
+        Some("inlined") => println!("INLINED_BACKTRACE\n{}", user_inlining()),
         Some("subprocess") => {
             let result = std::process::Command::new(std::env::args().next().unwrap())
                 .arg("capture")
@@ -50,4 +51,20 @@ fn main() {
             println!("CAPTURED_BACKTRACE\n{saved}\nDEBUG_BACKTRACE={saved:?}");
         }
     }
+}
+
+// Defined after main so the lines other tests name stay put. The compiler
+// inlines user_inlined even in a debug build; the backtrace still shows it,
+// then user_inlining at the call. The marker keeps user_inlining's code
+// different from user_inner's, so preparation's optimizer cannot fold the
+// two functions into one.
+#[inline(always)]
+fn user_inlined(marker: u32) -> Backtrace {
+    std::hint::black_box(marker);
+    Backtrace::force_capture()
+}
+
+#[inline(never)]
+fn user_inlining() -> Backtrace {
+    user_inlined(std::hint::black_box(7))
 }

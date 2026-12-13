@@ -51,7 +51,7 @@ test.afterAll(async () => {
   if (directory && !process.env.KANDELO_AGENT_SCRATCH_DIR) rmSync(directory, { recursive: true, force: true });
 });
 
-for (const mode of ["capture", "thread", "subprocess", "panic"]) {
+for (const mode of ["capture", "thread", "subprocess", "panic", "inlined"]) {
   test(`ordinary Rust ${mode} has an owned symbolized backtrace`, async ({ page, baseURL, browserName }) => {
     test.setTimeout(120_000);
     const errors: string[] = [];
@@ -87,6 +87,15 @@ for (const mode of ["capture", "thread", "subprocess", "panic"]) {
     const dump = JSON.stringify(result);
     expect(result.exitCode, dump).toBe(mode === "panic" ? 134 : 0);
     const trace = mode === "panic" ? result.stderr : result.stdout;
+    if (mode === "inlined") {
+      // user_inlined runs inside user_inlining's engine frame. Showing it
+      // needs the frame's instruction offset, which WebKit omits.
+      if (browserName === "webkit") expect(trace, dump).toMatch(/^\s+\d+: kandelo_backtrace::user_inlining$/m);
+      else expect(trace, dump).toMatch(/^\s+\d+: kandelo_backtrace::user_inlined\n\s+at .*programs\/rust\/backtrace\/src\/main\.rs:64:5\n\s+(?:\d+: )?kandelo_backtrace::user_inlining\n\s+at .*main\.rs:69:5$/m);
+      expect(result.stderr, dump).toBe("");
+      expect(errors).toEqual([]);
+      return;
+    }
     const name = mode === "panic" ? "user_panic" : "user_inner";
     expect(trace, dump).toMatch(new RegExp(`^\\s+\\d+: kandelo_backtrace::${name}$`, "m"));
     // WebKit's native Wasm stack format can omit instruction offsets.

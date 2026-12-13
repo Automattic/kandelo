@@ -84,7 +84,7 @@ fn main() {
     );
 
     // Kandelo has no unwinder, but captures the VM's frames through the
-    // kandelo.stack.v1 extension (docs/program-extensions.md).
+    // kandelo.stack.v2 extension (docs/program-extensions.md).
     check(
         Backtrace::force_capture().status() == BacktraceStatus::Captured,
         "Backtrace is Captured",

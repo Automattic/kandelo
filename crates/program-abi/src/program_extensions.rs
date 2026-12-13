@@ -30,8 +30,8 @@ pub mod stack_v1 {
     pub const INVALID_ADDRESS: i32 = -14;
     pub const BUFFER_TOO_SMALL: i32 = -105;
 
-    /// All unsigned wire constants, also rendered into the host and std
-    /// backend. Offsets are fixed-width little-endian byte positions.
+    /// All unsigned wire constants, also rendered into the host. Offsets are
+    /// fixed-width little-endian byte positions.
     pub const WIRE: &[(&str, u32)] = &[
         ("MAX_PACKET_BYTES", MAX_PACKET_BYTES),
         ("MAX_FRAMES", MAX_FRAMES),
@@ -65,6 +65,95 @@ pub mod stack_v1 {
         ("INVALID_ADDRESS", INVALID_ADDRESS),
         ("BUFFER_TOO_SMALL", BUFFER_TOO_SMALL),
     ];
+}
+
+/// Stack capture with inlined functions.
+///
+/// v2 has v1's signature, limits, errors and packet layout; only the header
+/// version and one frame flag differ. A record with `FRAME_INLINED` is a
+/// function that was inlined into the next record: the two describe the same
+/// engine frame (same function index and PC). Records stay innermost first,
+/// so an engine frame with inlined code is its innermost inlined function's
+/// record, the outer inlined ones, then the engine frame's own record.
+/// `maximum_frames` and `MAX_FRAMES` count records, and an engine frame's
+/// records are never split by truncation.
+///
+/// WHY a new version: v1's meanings are immutable, and a v1 reader treats
+/// every record as its own engine frame. v1 stays served unchanged beside v2.
+pub mod stack_v2 {
+    pub use super::stack_v1::{
+        BUFFER_TOO_SMALL, ERRORS, FLAG_MODULE_UNRESOLVED, FLAG_TRUNCATED, FRAME_HAS_NAME,
+        FRAME_HAS_PC, FRAME_HAS_SOURCE, FRAME_HEADER_BYTES, FRAME_MODULE_KNOWN, HEADER_BYTES,
+        INVALID_ADDRESS, INVALID_ARGUMENT, MAGIC, MAX_FILE_BYTES, MAX_FRAMES, MAX_NAME_BYTES,
+        MAX_PACKET_BYTES, UNKNOWN_FUNCTION,
+    };
+    pub const MODULE: &str = "kandelo.stack.v2";
+    pub const IMPORT: &str = "__kandelo_stack_capture_v2";
+    pub const VERSION: u16 = 2;
+    pub const FRAME_INLINED: u32 = 16;
+
+    /// All unsigned wire constants, also rendered into the host and the Rust
+    /// std backend: v1's, with this version and `FRAME_INLINED`.
+    pub const WIRE: &[(&str, u32)] = &[
+        ("MAX_PACKET_BYTES", MAX_PACKET_BYTES),
+        ("MAX_FRAMES", MAX_FRAMES),
+        ("MAX_NAME_BYTES", MAX_NAME_BYTES),
+        ("MAX_FILE_BYTES", MAX_FILE_BYTES),
+        ("MAGIC", MAGIC),
+        ("VERSION", VERSION as u32),
+        ("HEADER_BYTES", HEADER_BYTES),
+        ("FRAME_HEADER_BYTES", FRAME_HEADER_BYTES),
+        ("FLAG_TRUNCATED", FLAG_TRUNCATED as u32),
+        ("FLAG_MODULE_UNRESOLVED", FLAG_MODULE_UNRESOLVED as u32),
+        ("FRAME_HAS_PC", FRAME_HAS_PC),
+        ("FRAME_HAS_NAME", FRAME_HAS_NAME),
+        ("FRAME_HAS_SOURCE", FRAME_HAS_SOURCE),
+        ("FRAME_MODULE_KNOWN", FRAME_MODULE_KNOWN),
+        ("FRAME_INLINED", FRAME_INLINED),
+        ("UNKNOWN_FUNCTION", UNKNOWN_FUNCTION),
+        ("VERSION_OFFSET", 4),
+        ("FLAGS_OFFSET", 6),
+        ("COUNT_OFFSET", 8),
+        ("LENGTH_OFFSET", 12),
+        ("MODULE_HASH_OFFSET", 16),
+        ("FRAME_FLAGS_OFFSET", 4),
+        ("FRAME_PC_OFFSET", 8),
+        ("FRAME_LINE_OFFSET", 16),
+        ("FRAME_COLUMN_OFFSET", 20),
+        ("FRAME_NAME_LENGTH_OFFSET", 24),
+        ("FRAME_FILE_LENGTH_OFFSET", 28),
+    ];
+
+    #[cfg(test)]
+    mod tests {
+        /// v2 differs from v1 only in its version and the added flag.
+        #[test]
+        fn v2_wire_is_v1_with_its_version_and_the_inlined_flag() {
+            let (v1, v2) = (super::super::stack_v1::WIRE, super::WIRE);
+            let value = |wire: &[(&str, u32)], key: &str| {
+                wire.iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, value)| *value)
+            };
+            assert_eq!(
+                (value(v1, "VERSION"), value(v2, "VERSION")),
+                (Some(1), Some(2))
+            );
+            assert_eq!(
+                (value(v1, "FRAME_INLINED"), value(v2, "FRAME_INLINED")),
+                (None, Some(16))
+            );
+            let shared = |(name, _): &&(&str, u32)| *name != "VERSION" && *name != "FRAME_INLINED";
+            assert!(v1.iter().filter(shared).eq(v2.iter().filter(shared)));
+            // The new flag is a bit no v1 frame flag uses.
+            let flags = super::FRAME_HAS_PC
+                | super::FRAME_HAS_NAME
+                | super::FRAME_HAS_SOURCE
+                | super::FRAME_MODULE_KNOWN;
+            assert_eq!(flags & super::FRAME_INLINED, 0);
+            assert!(super::FRAME_INLINED.is_power_of_two());
+        }
+    }
 }
 
 /// The kernel message ring, read the way `klogctl(type, buf, len)` reads it.
@@ -492,6 +581,7 @@ pub mod fork_tables_v1 {
 /// Each has the signature `(pointer, i32, i32) -> i32`.
 pub const EXTENSIONS: &[(&str, &str)] = &[
     (stack_v1::MODULE, stack_v1::IMPORT),
+    (stack_v2::MODULE, stack_v2::IMPORT),
     (klog_v1::MODULE, klog_v1::IMPORT),
     (kgpu_v2::MODULE, kgpu_v2::IMPORT),
     (loader_v1::MODULE, loader_v1::IMPORT),

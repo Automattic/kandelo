@@ -4,7 +4,7 @@ use alloc::{format, string::String, vec::Vec};
 use wasmparser::{Parser, Payload, TypeRef};
 use wasm_posix_program_abi::program_extensions::{
     extension_import, is_extension_import_name, kgpu_v2 as kgpu2, klog_v1 as klog,
-    stack_v1 as stack,
+    stack_v1 as stack, stack_v2 as stack2,
     memory_group_growth_v1 as growth, stat_cache_v1 as stat_cache,
     loader_v1 as loader, psync_v1 as psync, stack_fault_v1 as stack_fault,
     fork_tables_v1 as fork_tables,
@@ -20,6 +20,7 @@ pub fn uses_abi56_loader(facts: &ArtifactFacts) -> bool {
 
 pub const IMPLEMENTED: &[&str] = &[
     stack::MODULE,
+    stack2::MODULE,
     klog::MODULE,
     kgpu2::MODULE,
     loader::MODULE,
@@ -297,10 +298,15 @@ mod tests {
     fn unknown_versions_names_kinds_and_signatures_are_refused() {
         for (module, name, kind) in [
             (
-                "kandelo.stack.v2",
-                stack::IMPORT,
+                "kandelo.stack.v3",
+                stack2::IMPORT,
                 "func (param i32 i32 i32) (result i32)",
             ),
+            // Each version supplies only its own import.
+            (stack2::MODULE, stack::IMPORT, "func (param i32 i32 i32) (result i32)"),
+            (stack::MODULE, stack2::IMPORT, "func (param i32 i32 i32) (result i32)"),
+            ("env", stack2::IMPORT, "func (param i32 i32 i32) (result i32)"),
+            (stack2::MODULE, stack2::IMPORT, "func (param i64 i32 i32) (result i32)"),
             (
                 "env",
                 stack::IMPORT,

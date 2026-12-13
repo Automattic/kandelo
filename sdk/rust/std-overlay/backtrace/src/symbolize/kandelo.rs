@@ -7,15 +7,19 @@ pub unsafe fn resolve(what: ResolveWhat<'_>, cb: &mut dyn FnMut(&super::Symbol))
     let ResolveWhat::Frame(frame) = what else {
         return;
     };
-    cb(&super::Symbol {
-        inner: Symbol {
-            inner: frame.inner.clone(),
-            _lifetime: PhantomData,
-        },
-    });
+    // One symbol per function, innermost first: inlined ones, then the
+    // engine frame's own, like the gimli backend's inlined frames.
+    for symbol in frame.inner.symbols.iter() {
+        cb(&super::Symbol {
+            inner: Symbol {
+                inner: symbol.clone(),
+                _lifetime: PhantomData,
+            },
+        });
+    }
 }
 pub struct Symbol<'a> {
-    inner: super::super::backtrace::kandelo::Frame,
+    inner: super::super::backtrace::kandelo::FrameSymbol,
     _lifetime: PhantomData<&'a ()>,
 }
 impl Symbol<'_> {
