@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { expect } from "../playwright-test";
+import { resolveBinary } from "../../../host/src/binary-resolver";
 import { persistentBaseFixture } from "../../../host/test/fixtures/persistent-base-image";
 import { opfsTest as test } from "./support/opfs-page";
 
@@ -14,8 +15,8 @@ for (const variant of ["directory", "resources"] as const) {
       const imageUrl = new URL("/inspection-base.img", baseURL).href;
       const kernelUrl = new URL("/inspection-kernel.wasm", baseURL).href;
       await page.route(imageUrl, route => route.fulfill({ body: readFileSync(fixture.path) }));
-      await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(join(repository,
-        "target/wasm32-unknown-unknown/release/kandelo_kernel.wasm")) }));
+      const kernel = readFileSync(resolveBinary("kernel.wasm"));
+      await page.route(kernelUrl, route => route.fulfill({ body: kernel }));
       await page.goto(new URL("/trap-signal-test.html", baseURL).href);
       const results = await page.evaluate(async parameters => {
         const root = await navigator.storage.getDirectory();

@@ -2,13 +2,13 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect } from "../playwright-test";
+import { resolveBinary } from "../../../host/src/binary-resolver";
 import { persistentBaseFixture, persistentNearlyFullBaseFixture, preparePersistentBaseFixtures,
   PERSISTENT_BOOTSTRAP_CERTIFICATE_URL } from "../../../host/test/fixtures/persistent-base-image";
 import { BROWSER_MITM_CA_BUNDLE_PATH } from "../../../host/src/networking/browser-mitm-ca-env";
 import { opfsTest as test } from "./support/opfs-page";
 
 const repository = resolve(import.meta.dirname, "../../..");
-const kernelPath = join(repository, "target/wasm32-unknown-unknown/release/kandelo_kernel.wasm");
 
 test.beforeAll(() => preparePersistentBaseFixtures());
 
@@ -20,7 +20,8 @@ test(`host-staged quota failure rejects boot, releases storage and preserves gue
     const imageUrl = new URL("/bootstrap-quota.img", baseURL).href;
     const kernelUrl = new URL("/bootstrap-quota-kernel.wasm", baseURL).href;
     await page.route(imageUrl, route => route.fulfill({ body: readFileSync(fixture.path) }));
-    await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(kernelPath) }));
+    const kernel = readFileSync(resolveBinary("kernel.wasm"));
+    await page.route(kernelUrl, route => route.fulfill({ body: kernel }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async parameters => {
       const { BrowserKernel } = await import(parameters.moduleUrl) as typeof import("../../../host/src/browser-kernel-host");
@@ -117,7 +118,8 @@ for (const bootstrapSource of ["resident", "deferred"] as const) {
       const imageUrl = new URL("/bootstrap-files.img", baseURL).href;
       const kernelUrl = new URL("/bootstrap-files-kernel.wasm", baseURL).href;
       await page.route(imageUrl, route => route.fulfill({ body: readFileSync(fixture.path) }));
-      await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(kernelPath) }));
+      const kernel = readFileSync(resolveBinary("kernel.wasm"));
+      await page.route(kernelUrl, route => route.fulfill({ body: kernel }));
       await page.goto(new URL("/trap-signal-test.html", baseURL).href);
       const result = await page.evaluate(async parameters => {
         const { BrowserKernel } = await import(parameters.moduleUrl) as typeof import("../../../host/src/browser-kernel-host");
@@ -188,7 +190,8 @@ test(`host-staged TLS resource refusal does not strand a full logical filesystem
     const imageUrl = new URL("/bootstrap-full.img", baseURL).href;
     const kernelUrl = new URL("/bootstrap-full-kernel.wasm", baseURL).href;
     await page.route(imageUrl, route => route.fulfill({ body: readFileSync(fixture.path) }));
-    await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(kernelPath) }));
+    const kernel = readFileSync(resolveBinary("kernel.wasm"));
+    await page.route(kernelUrl, route => route.fulfill({ body: kernel }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async parameters => {
       const { BrowserKernel } = await import(parameters.moduleUrl) as typeof import("../../../host/src/browser-kernel-host");
@@ -271,7 +274,8 @@ test(`Rust-verified base and journal survive real OPFS worker restart`, async ({
     const imageUrl = new URL("/verified-persistent-image.img", baseURL).href;
     const kernelUrl = new URL("/verified-persistent-kernel.wasm", baseURL).href;
     await page.route(imageUrl, route => route.fulfill({ body: readFileSync(fixture.path) }));
-    await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(kernelPath) }));
+    const kernel = readFileSync(resolveBinary("kernel.wasm"));
+    await page.route(kernelUrl, route => route.fulfill({ body: kernel }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const result = await page.evaluate(async ({ moduleUrl, imageUrl, kernelUrl, binding }) => {
       const { BrowserKernel } = await import(moduleUrl);

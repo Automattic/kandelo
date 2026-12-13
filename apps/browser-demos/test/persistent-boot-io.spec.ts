@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect } from "../playwright-test";
+import { resolveBinary } from "../../../host/src/binary-resolver";
 import { persistentBaseFixture, persistentColdPayloadRange, persistentReplacementBaseFixture } from "../../../host/test/fixtures/persistent-base-image";
 import { opfsTest as test } from "./support/opfs-page";
 
@@ -16,7 +17,8 @@ for (const budget of [768 * 1024, 896 * 1024]) {
       const imageUrl = new URL("/recovery-slots.img", baseURL).href;
       const kernelUrl = new URL("/recovery-slots-kernel.wasm", baseURL).href;
       await page.route(imageUrl, route => route.fulfill({ body: readFileSync(fixture.path) }));
-      await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(resolve(repository, "target/wasm32-unknown-unknown/release/kandelo_kernel.wasm")) }));
+      const kernel = readFileSync(resolveBinary("kernel.wasm"));
+      await page.route(kernelUrl, route => route.fulfill({ body: kernel }));
       await page.goto(new URL("/trap-signal-test.html", baseURL).href);
       const result = await page.evaluate(async parameters => {
         const { BrowserKernel } = await import(parameters.browserKernelUrl) as typeof import("../../../host/src/browser-kernel-host");
@@ -93,7 +95,8 @@ test(`normal OPFS double-indirect file reads stay within the positioned I/O boun
     const imageUrl = new URL("/file-read-io.img", baseURL).href;
     const kernelUrl = new URL("/file-read-io-kernel.wasm", baseURL).href;
     await page.route(imageUrl, route => route.fulfill({ body: readFileSync(fixture.path) }));
-    await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(resolve(repository, "target/wasm32-unknown-unknown/release/kandelo_kernel.wasm")) }));
+    const kernel = readFileSync(resolveBinary("kernel.wasm"));
+    await page.route(kernelUrl, route => route.fulfill({ body: kernel }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const measurement = await page.evaluate(async parameters => {
       const NativeWorker = globalThis.Worker;
@@ -184,7 +187,8 @@ test(`normal OPFS reopen reads metadata rather than untouched image payload`, as
       fixtures.push({ url, binding: fixture.binding, contentBytes, guard: persistentColdPayloadRange(fixture.path, fixture.content) });
     }
     const kernelUrl = new URL("/boot-io-kernel.wasm", baseURL).href;
-    await page.route(kernelUrl, route => route.fulfill({ body: readFileSync(resolve(repository, "target/wasm32-unknown-unknown/release/kandelo_kernel.wasm")) }));
+    const kernel = readFileSync(resolveBinary("kernel.wasm"));
+    await page.route(kernelUrl, route => route.fulfill({ body: kernel }));
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const measurements = await page.evaluate(async ({ browserKernelUrl, measuredWorkerUrl, kernelUrl, fixtures }) => {
       const NativeWorker = globalThis.Worker;

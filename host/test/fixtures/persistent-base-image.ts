@@ -1,18 +1,17 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import type { PersistentImageReadBinding } from "../../src/vfs/image-integrity";
+import { resolveBinary } from "../../src/binary-resolver";
 import { HostFileSystem } from "../../src/vfs/host-fs";
 import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
 import { BROWSER_MITM_CA_BUNDLE_PATH } from "../../src/networking/browser-mitm-ca-env";
 
-const repository = resolve(import.meta.dirname, "../../..");
-const imageModule = join(repository, "local-binaries/kandelo_image_module_positioned32.wasm");
 export const PERSISTENT_BOOTSTRAP_CERTIFICATE_URL = "https://example.invalid/old-platform-ca";
 
 export function preparePersistentBaseFixtures(): void {
-  if (!existsSync(imageModule)) throw new Error("Build the positioned image module with crates/kandelo-image-module/build-wasm.sh");
+  resolveBinary("kandelo_image_module_positioned32.wasm");
 }
 
 export function persistentColdPayloadRange(path: string, content: Uint8Array): { start: number; end: number } {
@@ -26,7 +25,7 @@ export async function persistentBaseFixture(directory: string, contentBytes = 51
   bootstrapSource?: "resident" | "deferred", capacityBytes?: number): Promise<{
   path: string; binding: PersistentImageReadBinding; content: Uint8Array;
 }> {
-  const filesystem = KandeloImageFs.createPositioned(new Uint8Array(readFileSync(imageModule)));
+  const filesystem = KandeloImageFs.createPositioned(new Uint8Array(readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm"))));
   if (capacityBytes !== undefined) filesystem.setImageCapacity(capacityBytes);
   filesystem.mkdir("/home", 0o755);
   filesystem.mkdirWithOwner("/home/maker", 0o755, 1000, 1000);
@@ -53,7 +52,7 @@ export async function persistentBaseFixture(directory: string, contentBytes = 51
 }
 
 export async function persistentReplacementBaseFixture(directory: string) {
-  const filesystem = KandeloImageFs.createPositioned(new Uint8Array(readFileSync(imageModule)));
+  const filesystem = KandeloImageFs.createPositioned(new Uint8Array(readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm"))));
   filesystem.setImageCapacity(512 * 1024 * 1024);
   const runtimeDirectories = ["/run", "/run/kandelo", "/run/kandelo/exchange"];
   for (const path of runtimeDirectories) filesystem.mkdir(path, 0o755);
@@ -70,7 +69,7 @@ export async function persistentReplacementBaseFixture(directory: string) {
 }
 
 export async function persistentNearlyFullBaseFixture(directory: string) {
-  const filesystem = KandeloImageFs.createPositioned(new Uint8Array(readFileSync(imageModule)));
+  const filesystem = KandeloImageFs.createPositioned(new Uint8Array(readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm"))));
   filesystem.setImageCapacity(1024 * 1024);
   filesystem.writeFile("/full", new Uint8Array(), 0o600);
   const free = filesystem.checkHeadroom(0, 0).freeBytes;
