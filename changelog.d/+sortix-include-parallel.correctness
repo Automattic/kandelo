@@ -1,0 +1,1 @@
+The Node.js Sortix test runner applies the requested job limit to header checks as well as runtime checks. Use `scripts/run-sortix-tests.sh include --parallel=4` to cap header compilation at four workers.

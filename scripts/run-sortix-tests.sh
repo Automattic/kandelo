@@ -16,7 +16,7 @@ set -euo pipefail
 #
 # Usage:
 #   scripts/run-sortix-tests.sh                       # run default suites (include limits basic malloc stdio)
-#   scripts/run-sortix-tests.sh include               # run one suite
+#   scripts/run-sortix-tests.sh include --parallel=4  # run one suite with four compile jobs
 #   scripts/run-sortix-tests.sh basic stdio/printf     # run suite or specific test
 #   scripts/run-sortix-tests.sh --all                 # run all suites
 #   scripts/run-sortix-tests.sh --report              # run all + write report
@@ -487,7 +487,7 @@ run_include_suite() {
         note_empty_suite include
         return
     fi
-    echo "  Compiling in parallel ($(nproc 2>/dev/null || sysctl -n hw.logicalcpu) jobs)..."
+    echo "  Compiling include tests (job limit $PARALLEL)..."
 
     # Export variables needed by build_include_one
     export OS_TEST WASM32_CC BUILD_DIR
@@ -546,9 +546,7 @@ run_include_suite() {
     export -f _build_include_wrapper
 
     # Run compilations in parallel
-    local JOBS
-    JOBS=$(nproc 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null || echo 4)
-    printf '%s\n' "${tests[@]}" | xargs -P "$JOBS" -I{} bash -c '_build_include_wrapper "$@"' _ {}
+    printf '%s\n' "${tests[@]}" | xargs -P "$PARALLEL" -I{} bash -c '_build_include_wrapper "$@"' _ {}
 
     # Analyze results
     for test_name in "${tests[@]}"; do
@@ -1089,6 +1087,16 @@ while [ $# -gt 0 ]; do
         *) echo "Unknown argument: $1"; exit 1 ;;
     esac
 done
+
+if ! [[ "$PARALLEL" =~ ^[0-9]+$ ]]; then
+    printf 'Invalid Sortix parallel job count: %s\n' "$PARALLEL" >&2
+    exit 1
+fi
+if [ "$PARALLEL" -eq 0 ]; then
+    # The runtime suites already treat zero as sequential. xargs uses zero
+    # for unlimited concurrency, so normalize before the include suite too.
+    PARALLEL=1
+fi
 
 if [ ${#SUITES[@]} -eq 0 ]; then
     if $ALL_MODE; then
