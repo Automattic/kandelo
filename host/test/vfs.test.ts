@@ -4,6 +4,7 @@ import {
   mkdtempSync,
   writeFileSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -12,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { VirtualPlatformIO } from "../src/vfs/vfs";
 import { HostFileSystem } from "../src/vfs/host-fs";
+import { NodePlatformIO } from "../src/platform/node";
 // The open flags from the generated ABI.
 import { OPEN_FLAGS } from "../src/generated/abi";
 
@@ -739,6 +741,39 @@ describe("Nested mounts over separate backends", () => {
 
     expect(names).toContain("a.txt");
     expect(names).toContain("b.txt");
+  });
+
+  it("refuses a symlink for a directory anchor opened with O_NOFOLLOW", () => {
+    mkdirSync(join(tmpDir, "real"));
+    symlinkSync("real", join(tmpDir, "link"));
+    const vfs = new VirtualPlatformIO(
+      [{ mountPoint: "/", backend: new HostFileSystem(tmpDir) }],
+      new NodeTimeProvider(),
+    );
+    const root = vfs.foreignMountRoots().find((r) => r.prefix === "/")!.handle;
+    const { O_DIRECTORY, O_NOFOLLOW } = OPEN_FLAGS;
+
+    // The kernel walks with O_NOFOLLOW once it has resolved every symlink
+    // itself, so a symlink here means the tree changed under its walk.
+    expect(() => vfs.openat(root, "link", O_DIRECTORY | O_NOFOLLOW, 0)).toThrow(
+      "ELOOP",
+    );
+    vfs.close(vfs.openat(root, "real", O_DIRECTORY | O_NOFOLLOW, 0));
+    vfs.close(vfs.openat(root, "link", O_DIRECTORY, 0));
+  });
+
+  it("refuses a symlink for a NodePlatformIO directory anchor opened with O_NOFOLLOW", () => {
+    mkdirSync(join(tmpDir, "real"));
+    symlinkSync("real", join(tmpDir, "link"));
+    const io = new NodePlatformIO();
+    const [{ handle: root }] = io.foreignMountRoots();
+    const { O_DIRECTORY, O_NOFOLLOW } = OPEN_FLAGS;
+    const dir = io.openat(root, realpathSync(tmpDir).slice(1), O_DIRECTORY, 0);
+
+    expect(() => io.openat(dir, "link", O_DIRECTORY | O_NOFOLLOW, 0)).toThrow("ELOOP");
+    io.close(io.openat(dir, "real", O_DIRECTORY | O_NOFOLLOW, 0));
+    io.close(io.openat(dir, "link", O_DIRECTORY, 0));
+    io.close(dir);
   });
 
   it("routes statfs to the mounted backend", () => {

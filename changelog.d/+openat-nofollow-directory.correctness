@@ -1,0 +1,1 @@
+On host-directory mounts, a path lookup that races with another writer now fails with `ELOOP` when a directory it has checked is replaced by a symlink, instead of silently following the new link.
