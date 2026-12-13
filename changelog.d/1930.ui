@@ -1,1 +1,3 @@
 The disk-image import dialog stays open when you dismiss its file picker, so you can choose another file or paste an image URL.
+
+Kandelo reports a selected file's size mismatch before opening a network connection to join a shared activity. The activity checks the file you selected against the host's invitation.

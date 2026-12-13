@@ -505,6 +505,7 @@ for (const dependencyMode of ["known hint", "uploaded hint", "uploaded peer"] as
         await join.getByLabel("File for Game WAD", { exact: true }).setInputFiles({ name: "wrong.wad", mimeType: "application/octet-stream", buffer: Buffer.from("wrong") });
         await action.click();
         await expect(guest.getByRole("alert").filter({ hasText: "different size" })).toBeVisible();
+        await expect(guest.locator(".knetwork-status")).toHaveAttribute("data-phase", "offline");
         await join.getByLabel("File for Game WAD", { exact: true }).setInputFiles({ name: "my-doom.wad", mimeType: "application/octet-stream", buffer: file! });
       } else {
         await expect(join).toContainText("Receive from host");

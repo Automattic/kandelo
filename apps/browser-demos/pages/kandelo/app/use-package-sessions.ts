@@ -211,6 +211,10 @@ export function usePackageSessions(
     validateSessionValues(invitation.join.fields, values);
     const command = invitation.join.launch.surface === "web" ? "" : sessionCommand(invitation.type, invitation.join, invited.values, values, invited.dependencies);
     const dependencies = resolveDependencies(invitation.manifest.dependencies ?? [], invited.dependencies ?? []);
+    for (const { dependency, content } of dependencies) {
+      const file = selections[dependency.id]?.file;
+      if (file && file.size !== content.size) throw new Error("The selected file has a different size from the host's file");
+    }
     if (invitation.join.launch.surface !== "web") for (const path of [invitation.join.launch.executable, ...invitation.join.launch.requires.filter(path => !dependencies.some(d => d.dependency.path === path))]) {
       if (!(await host.stat(path))) throw new Error(`This activity requires an installed file: ${path}`);
     }
@@ -233,12 +237,8 @@ export function usePackageSessions(
     assertSessionCurrent();
     for (const { dependency, content, source } of dependencies) {
       setProgress(`Preparing ${dependency.title}…`);
-      const selection = selections[dependency.id];
-      let bytes = await localDependency(host, dependency.path, content);
-      if (!bytes && selection?.file) {
-        if (selection.file.size !== content.size) throw new Error("The selected file has a different size from the host's file");
-        bytes = new Uint8Array(await selection.file.arrayBuffer());
-      }
+      const file = selections[dependency.id]?.file;
+      let bytes = file ? new Uint8Array(await file.arrayBuffer()) : await localDependency(host, dependency.path, content);
       if (!bytes && source?.installedPath) bytes = await localDependency(host, source.installedPath, content);
       if (!bytes && content.delivery === "peer") {
         setProgress(`Receiving ${dependency.title}…`);
