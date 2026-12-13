@@ -663,6 +663,11 @@ describe("canonical source-rootfs shell", () => {
         error: "missing: nano",
       },
       {
+        label: "missing-demo-dependency",
+        source: source.replace('  "ffmpeg@9.0",\n', ""),
+        error: "missing: ffmpeg",
+      },
+      {
         label: "duplicate",
         source: source.replace(
           '  "nano@8.0",\n',

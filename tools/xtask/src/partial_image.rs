@@ -494,10 +494,16 @@ pub(crate) fn run(args: Vec<String>) -> Result<(), String> {
 
     let mut selection: BTreeSet<String> = base.clone();
     selection.extend(request.packages.iter().cloned());
-    if selection.contains("rustc") {
-        // Keep the installed compiler and its companion tools in a partial
-        // Rust image. The browser bundle wraps the same source-built tools.
-        selection.insert("rustc-browser-bundle".to_string());
+    // The shell references compressed downloads for these packages. Keep
+    // their ordinary outputs in the same partial image selection as well.
+    for (package, bundle) in [
+        ("rustc", "rustc-browser-bundle"),
+        ("raylib", "raylib-browser-bundle"),
+        ("ffmpeg", "ffmpeg-browser-bundle"),
+    ] {
+        if selection.contains(package) {
+            selection.insert(bundle.to_string());
+        }
     }
     for name in request.packages.iter().filter(|name| base.contains(*name)) {
         eprintln!("partial-image: {name} is already in the base; nothing to add");

@@ -1,0 +1,46 @@
+kind = "program"
+name = "ffmpeg-browser-bundle"
+version = "9.0"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = ["ffmpeg@9.0"]
+
+[source]
+provider = "repository"
+url = "https://github.com/Automattic/kandelo"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[license]
+spdx = "LGPL-2.1-or-later"
+url = "https://git.ffmpeg.org/gitweb/ffmpeg.git/blob/refs/tags/n9.0:/LICENSE.md"
+
+[build]
+toolchain = "none"
+script_path = "packages/registry/ffmpeg-browser-bundle/build.sh"
+
+[[host_tools]]
+name = "zstd"
+version_constraint = ">=1.5.0"
+probe = { args = ["--version"], version_regex = "v?([0-9]+[.][0-9]+[.][0-9]+)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "node"
+version_constraint = ">=24.0"
+probe = { args = ["--version"], version_regex = "v([0-9]+[.][0-9]+[.][0-9]+)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[outputs]]
+name = "ffmpeg"
+wasm = "ffmpeg.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "ffprobe"
+wasm = "ffprobe.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "ffplay"
+wasm = "ffplay.wasm.zst"
+fork_instrumentation = "disabled"

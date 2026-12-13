@@ -455,6 +455,10 @@ name = "ffmpeg"
 class = "user-software"
 
 [[packages]]
+name = "ffmpeg-browser-bundle"
+class = "browser-product"
+
+[[packages]]
 name = "ffmpeg-docs"
 class = "browser-product"
 
@@ -1337,6 +1341,10 @@ class = "browser-product"
 [[packages]]
 name = "raylib"
 class = "user-software"
+
+[[packages]]
+name = "raylib-browser-bundle"
+class = "browser-product"
 
 [[packages]]
 name = "lua"

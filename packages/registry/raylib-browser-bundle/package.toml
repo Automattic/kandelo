@@ -1,0 +1,151 @@
+kind = "program"
+name = "raylib-browser-bundle"
+version = "6.2"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = ["raylib@6.2"]
+
+[source]
+provider = "repository"
+url = "https://github.com/Automattic/kandelo"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[license]
+spdx = "Zlib"
+url = "https://github.com/raysan5/raylib/blob/6.2/LICENSE"
+
+[build]
+toolchain = "none"
+script_path = "packages/registry/raylib-browser-bundle/build.sh"
+
+[[host_tools]]
+name = "zstd"
+version_constraint = ">=1.5.0"
+probe = { args = ["--version"], version_regex = "v?([0-9]+[.][0-9]+[.][0-9]+)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[host_tools]]
+name = "node"
+version_constraint = ">=24.0"
+probe = { args = ["--version"], version_regex = "v([0-9]+[.][0-9]+[.][0-9]+)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+[[outputs]]
+name = "raylib-gallery"
+wasm = "raylib-gallery.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "core_2d_camera_platformer"
+wasm = "core_2d_camera_platformer.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "core_3d_camera_first_person"
+wasm = "core_3d_camera_first_person.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "core_3d_picking"
+wasm = "core_3d_picking.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "shapes_basic_shapes"
+wasm = "shapes_basic_shapes.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "shapes_bouncing_ball"
+wasm = "shapes_bouncing_ball.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "shapes_logo_raylib_anim"
+wasm = "shapes_logo_raylib_anim.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "textures_bunnymark"
+wasm = "textures_bunnymark.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "textures_particles_blending"
+wasm = "textures_particles_blending.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "text_rectangle_bounds"
+wasm = "text_rectangle_bounds.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "models_animation_gpu_skinning"
+wasm = "models_animation_gpu_skinning.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "models_first_person_maze"
+wasm = "models_first_person_maze.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "models_heightmap_rendering"
+wasm = "models_heightmap_rendering.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "models_loading"
+wasm = "models_loading.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "models_loading_gltf"
+wasm = "models_loading_gltf.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "models_mesh_generation"
+wasm = "models_mesh_generation.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "models_skybox_rendering"
+wasm = "models_skybox_rendering.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "models_waving_cubes"
+wasm = "models_waving_cubes.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "shaders_basic_lighting"
+wasm = "shaders_basic_lighting.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "shaders_fog_rendering"
+wasm = "shaders_fog_rendering.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "shaders_mesh_instancing"
+wasm = "shaders_mesh_instancing.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "shaders_rounded_rectangle"
+wasm = "shaders_rounded_rectangle.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "shaders_shadowmap_rendering"
+wasm = "shaders_shadowmap_rendering.wasm.zst"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "shaders_vertex_displacement"
+wasm = "shaders_vertex_displacement.wasm.zst"
+fork_instrumentation = "disabled"

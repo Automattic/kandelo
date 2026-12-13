@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadManifestFiles } from "../../../tools/mkrootfs/src/manifest-files.ts";
 import { readShellContents } from "../../../images/vfs/lib/init/shell-manifest-files.ts";
 import { validateManifestEntries } from "../../../tools/mkrootfs/src/validate.ts";
+import { parseKandeloDemoConfig } from "../../../web-libs/kandelo-session/src/demo-config.ts";
 
 const packageNamePattern = /^[a-z0-9][a-z0-9._-]*$/;
 const packageVersionPattern = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
@@ -80,8 +81,9 @@ export function readLockedPackageManifestDependencies(path) {
 
 export const shellPackageManifest = fileURLToPath(new URL("./package.toml", import.meta.url));
 const rootfsContents = fileURLToPath(new URL("../../../images/rootfs/packages.kandelo-manifest", import.meta.url));
+const shellDemoFiles = ["source-rootfs-shell-demo.json", "source-rootfs-shell-demo-profiles.json"];
 
-/** Check that every package used by the image comes from its locked build graph. */
+/** Check that the image contents and its runnable profiles use locked packages. */
 export function readShellDependencies(path = shellPackageManifest) {
   const entries = readShellContents();
   validateManifestEntries(entries);
@@ -89,6 +91,16 @@ export function readShellDependencies(path = shellPackageManifest) {
     entry.kind === "node" ? [[entry.path, entry]] : []));
   const required = new Set(["rootfs"]);
   const inherited = new Set();
+  // A profile can need a producer's runtime variants even when a separate
+  // transport package owns the installed command.
+  for (const filename of shellDemoFiles) {
+    const profileUrl = new URL(filename, import.meta.url);
+    const config = parseKandeloDemoConfig(readFileSync(profileUrl, "utf8"));
+    if (config === null) throw new Error(`unsupported shell demo config: ${filename}`);
+    for (const profile of Object.values(config.profiles)) {
+      for (const name of profile.requires ?? []) required.add(name);
+    }
+  }
   for (const entry of entries) {
     if (entry.kind === "node") for (const name of entry.requires ?? []) required.add(name);
     if (!entry.package || entry.package === "shell") continue;
