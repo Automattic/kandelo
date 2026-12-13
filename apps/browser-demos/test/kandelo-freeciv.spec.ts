@@ -2284,20 +2284,19 @@ for (const density of [1, 2]) {
         await waitForPanel(page, display!.width / 2 - 220,
           display!.height / 2 - 146, to.x === title.x);
       }
-      // A cancelled/capture-lost gesture or leaving the browser must end a
-      // native drag even though no DOM pointerup reaches the canvas.
-      const content = { x: display!.x + display!.width / 2 - 100,
-        y: display!.y + display!.height / 2 - 50, width: 100, height: 60 };
+      // A cancelled drag must leave the window in place. Its contents can
+      // still repaint as the mouse hovers another control, so observe a
+      // strip of the titlebar that the pointer and tooltips do not cover.
+      const titlebarX = -120;
+      const titlebarY = -131;
       for (const release of ["pointercancel", "lostpointercapture", "blur"] as const) {
-        const original = await page.screenshot({ clip: content, scale: "css" });
         await page.mouse.move(title.x, title.y);
         await page.mouse.down();
         if (release === "blur") await page.evaluate(() => window.dispatchEvent(new Event("blur")));
         else await canvas(page).dispatchEvent(release, { pointerId: 1, pointerType: "mouse" });
         await nativeAction(page, () => page.mouse.move(title.x + 130, title.y + 75, { steps: 4 }));
-        await expect.poll(async () => Buffer.compare(original,
-          await page.screenshot({ clip: content, scale: "css" }))).toBe(0);
         await page.mouse.up();
+        await waitForTitlebar(page, titlebarX, titlebarY);
       }
       const fieldX = display!.width / 2 + 150;
       await nativeAction(page, () => clickMode(page, { position: {
