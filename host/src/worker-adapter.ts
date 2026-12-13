@@ -307,7 +307,18 @@ export class NodeWorkerAdapter implements WorkerAdapter {
         throw error;
       }
     }
-    return new NodeWorkerHandle(worker);
+    // WHY: only the built-in entry waits for another init message after a
+    // process ends idle (worker-entry.ts), so only its Workers return to
+    // the spare pool.
+    return new NodeWorkerHandle(
+      worker,
+      initialization.transport === "message"
+        ? (idle) => this.spares.give(idle, (failed) => {
+          idle.once("error", failed);
+          idle.once("exit", failed);
+        })
+        : undefined,
+    );
   }
 
   /**
@@ -471,9 +482,35 @@ export class NodeWorkerAdapter implements WorkerAdapter {
 }
 
 export class NodeWorkerHandle implements WorkerHandle {
-  constructor(private worker: Worker) {}
+  /** The Worker's process ended idle and its realm waits for another. */
+  private idle = false;
+  /** The Worker went back to the spare pool; this handle no longer owns it. */
+  private released = false;
+  private readonly exitHandlers = new Set<(code: number) => void>();
+
+  constructor(
+    private worker: Worker,
+    private readonly recycle?: (worker: Worker) => boolean,
+  ) {
+    if (recycle) {
+      // worker-entry.ts marks memory_quiescent reusable when the process's
+      // activation returned and left no timer, handle or port listener: the
+      // realm then waits for its next init message instead of closing.
+      // Installed before any owner's listener; owners still receive the
+      // message unchanged.
+      worker.on("message", (message: { type?: string; reusable?: boolean }) => {
+        if (message?.type === "memory_quiescent" && message.reusable === true) {
+          this.idle = true;
+          // An idle realm, like an unused spare, must not keep the embedding
+          // Node process alive.
+          worker.unref();
+        }
+      });
+    }
+  }
 
   postMessage(message: unknown, transfer?: Transferable[]): void {
+    if (this.released) return;
     if (transfer) {
       // WHY: WorkerHandle exposes the browser transfer vocabulary so shared
       // callers use one host-neutral contract. Narrow it only at the Node
@@ -492,15 +529,40 @@ export class NodeWorkerHandle implements WorkerHandle {
   on(event: "exit", handler: (code: number) => void): void;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   on(event: string, handler: (...args: any[]) => void): void {
+    if (this.released) {
+      if (event === "exit") this.exitHandlers.add(handler);
+      return;
+    }
+    if (event === "exit") this.exitHandlers.add(handler);
     this.worker.on(event, handler);
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   off(event: string, handler: (...args: any[]) => void): void {
-    this.worker.off(event, handler);
+    if (event === "exit") this.exitHandlers.delete(handler);
+    if (!this.released) this.worker.off(event, handler);
   }
 
   async terminate(): Promise<number> {
+    if (this.released) return 1;
+    if (this.idle && this.recycle) {
+      // WHY: the kernel terminates a process's Worker when it retires the
+      // process. Starting a Worker realm and evaluating the entry costs a
+      // fork, exec or spawn more than its init, so an idle realm goes back
+      // to the spare pool instead. It holds no process state: its Memory,
+      // instance and channel are unreachable once its activation returned.
+      // Detach this owner's listeners, then report the exit that terminate
+      // would have caused, with terminate's code.
+      this.released = true;
+      const worker = this.worker;
+      for (const event of ["message", "messageerror", "error", "exit", "online"]) {
+        worker.removeAllListeners(event);
+      }
+      if (!this.recycle(worker)) void worker.terminate();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      for (const handler of [...this.exitHandlers]) handler(1);
+      return 1;
+    }
     return this.worker.terminate();
   }
 }

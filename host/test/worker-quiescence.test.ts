@@ -103,6 +103,73 @@ describe("exact process Worker quiescence fences", () => {
     ]);
   });
 
+  it("keeps an idle realm's port open and says it can be reused", async () => {
+    const events: unknown[] = [];
+    const reused = await runWithProcessWorkerQuiescence(
+      {
+        postMessage: (message) => events.push(message),
+        close: () => events.push("close"),
+      },
+      { pid: 41 },
+      async () => {
+        events.push("worker-main returned");
+      },
+      (error) => events.push(error),
+      () => true,
+    );
+
+    expect(reused).toBe(true);
+    expect(events).toEqual([
+      "worker-main returned",
+      { type: "memory_quiescent", pid: 41, reusable: true },
+    ]);
+  });
+
+  it("closes a realm that is busy, failed, or could not post its fence", async () => {
+    const run = async (options: {
+      reusable: () => boolean;
+      fail?: boolean;
+      postFails?: boolean;
+    }) => {
+      const events: unknown[] = [];
+      const reused = await runWithProcessWorkerQuiescence(
+        {
+          postMessage: (message) => {
+            if (options.postFails) throw new Error("closed port");
+            events.push(message);
+          },
+          close: () => events.push("close"),
+        },
+        { pid: 41 },
+        async () => {
+          if (options.fail) throw new Error("trap");
+        },
+        () => {},
+        options.reusable,
+      ).catch(() => "rejected" as const);
+      return { reused, events };
+    };
+
+    await expect(run({ reusable: () => false })).resolves.toEqual({
+      reused: false,
+      events: [{ type: "memory_quiescent", pid: 41 }, "close"],
+    });
+    await expect(run({ reusable: () => { throw new Error("probe"); } })).resolves.toEqual({
+      reused: false,
+      events: [{ type: "memory_quiescent", pid: 41 }, "close"],
+    });
+    const asked = vi.fn(() => true);
+    await expect(run({ reusable: asked, fail: true })).resolves.toEqual({
+      reused: false,
+      events: [{ type: "memory_quiescent", pid: 41 }, "close"],
+    });
+    expect(asked).not.toHaveBeenCalled();
+    await expect(run({ reusable: () => true, postFails: true })).resolves.toEqual({
+      reused: "rejected",
+      events: ["close"],
+    });
+  });
+
   it("settles one terminal ownership fence idempotently", async () => {
     const quiescence = createWorkerQuiescence();
     expect(quiescence.settled).toBe(false);
