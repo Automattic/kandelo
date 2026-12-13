@@ -43,6 +43,7 @@ import type { WasmModuleCacheStats } from "./wasm-module-cache";
 import type { GpuDeviceState, KgpuHostStatus } from "./kgpu/kgpu-host";
 import type { KmsDisplayGrid, KmsDisplayReportResult } from "./kernel";
 import { existsSync, readFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join, dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import { pathToFileURL } from "node:url";
@@ -200,6 +201,15 @@ export interface NodeKernelHostOptions {
    * boot. See `crates/runtime-core/src/image_build_determinism.rs`.
    */
   imageBuildDeterminism?: ImageBuildDeterminism;
+  /**
+   * Processors the machine reports to its programs (`nproc`,
+   * `sysconf(_SC_NPROCESSORS_ONLN)`, `sched_getaffinity`). Defaults to
+   * `os.availableParallelism()`, the processors this Node process may run
+   * worker threads on, so `make -j$(nproc)` runs one job per processor. An
+   * image builder (`imageBuildDeterminism`) defaults to one: like its clock
+   * and entropy, what it reports must not depend on the building machine.
+   */
+  cpuCount?: number;
   /** Called when a process writes to stdout */
   onStdout?: (pid: number, data: Uint8Array) => void;
   /** Called when a process writes to stderr */
@@ -636,6 +646,8 @@ export class NodeKernelHost {
             imageBuildDeterminism: validImageBuildDeterminism(
               this.options.imageBuildDeterminism,
             ),
+            cpuCount: this.options.cpuCount
+              ?? (this.options.imageBuildDeterminism === undefined ? availableParallelism() : 1),
             exchangeByteLimit: exchangeByteLimit(DEFAULT_KERNEL_MAX_PAGES),
             exchangeActivation: this.options.exchange?.activation ?? "on-demand",
           },

@@ -2,8 +2,9 @@
 //!
 //! Ownership: the config tables are fixed. Each entry describes what the
 //! kgpu executor really allocates for a surface: a color buffer, a 24-bit
-//! depth buffer or none, an 8-bit stencil buffer or none, and no
-//! multisample buffer, for OpenGL ES 2.0 only.
+//! depth buffer or none, an 8-bit stencil buffer or none, and for a
+//! multisampled window config a multisample buffer of 4 samples per pixel
+//! (`limits::MAX_SAMPLES`) holding the color, depth and stencil samples.
 //!
 //! - The surfaceless display has three, IDs 1-3 (depth and stencil 0/0,
 //!   24/0, 24/8), RGBA8, pbuffers only, each with
@@ -21,9 +22,20 @@
 //!   A chooser asking for alpha in a window therefore gets no config,
 //!   truthfully, and one that scores configs (GLFW) falls back to an
 //!   alpha-less one (Task 10 review M1).
+//! - Each window config has a multisampled twin, `EGL_SAMPLE_BUFFERS` 1 and
+//!   `EGL_SAMPLES` 4, after the single-sampled ones so their IDs stay: a
+//!   GBM display's IDs 7-12 twin IDs 1-6, and a Wayland display's IDs 7-9
+//!   twin its window configs, IDs 4-6. A twin makes windows only: the
+//!   executor keeps a window's samples beside its frames, keyed by its
+//!   anchor, and resolves them into the frame before a read, a copy or a
+//!   swap (`window`), but a pbuffer's storage has no samples. None has the
+//!   preserved bit either: a window's frames never had it. The
+//!   §3.4.1.2 sort puts a twin after its single-sampled config wherever
+//!   buffer size and the requested color sizes tie, so a chooser that asks
+//!   for no samples gets a single-sampled config first among equals.
 //!
 //! A config's handle carries its key, unique across the tables (1-3
-//! surfaceless, 101-106 GBM, 201-206 Wayland), so a handle names one
+//! surfaceless, 101-112 GBM, 201-209 Wayland), so a handle names one
 //! display's config;
 //! `EGL_CONFIG_ID` is the attribute. Matching and sorting follow Table 3.4
 //! for every attribute, so a request the configs cannot satisfy gets zero
@@ -67,6 +79,13 @@ impl Config {
         self.attribs.iter().find(|&&(a, _)| a == attribute).map(|&(_, v)| v)
     }
 
+    /// `get` on a display whose contexts can be made for the client APIs
+    /// `apis` (`Driver::apis`) only: `EGL_RENDERABLE_TYPE` names no other.
+    pub fn get_for(&self, attribute: EGLint, apis: EGLint) -> Option<EGLint> {
+        let v = self.get(attribute)?;
+        Some(if attribute == EGL_RENDERABLE_TYPE { v & apis } else { v })
+    }
+
     fn value(&self, attribute: EGLint) -> EGLint {
         self.get(attribute).expect("every config defines every Table 3.1 attribute")
     }
@@ -99,6 +118,12 @@ impl Config {
         (self.value(EGL_DEPTH_SIZE) as u8, self.value(EGL_STENCIL_SIZE) as u8)
     }
 
+    /// The samples per pixel of its windows' multisample buffer
+    /// (`EGL_SAMPLES`), 0 for a single-sampled config.
+    pub fn samples(&self) -> u8 {
+        self.value(EGL_SAMPLES) as u8
+    }
+
     /// The color storage its pbuffers have (`SurfaceCreate`'s format,
     /// stream version 18): RGB8 for a config without alpha.
     pub fn surface_format(&self) -> u8 {
@@ -114,6 +139,20 @@ impl Config {
 /// config is the same, except that frames are XBGR8888, so an RGBA8 one
 /// makes pbuffers only and has no visual.
 const fn config(key: EGLint, id: EGLint, platform: Platform, alpha: bool, depth: EGLint, stencil: EGLint) -> Config {
+    config_samples(key, id, platform, alpha, depth, stencil, 0)
+}
+
+/// `config` with `samples` samples per pixel (`EGL_SAMPLES`): a window
+/// config's multisampled twin when nonzero, which makes windows only.
+const fn config_samples(
+    key: EGLint,
+    id: EGLint,
+    platform: Platform,
+    alpha: bool,
+    depth: EGLint,
+    stencil: EGLint,
+    samples: EGLint,
+) -> Config {
     let alpha_bits = if alpha { 8 } else { 0 };
     let (visual, surface_type) = match (platform, alpha) {
         (Platform::Surfaceless, _) => (0, EGL_PBUFFER_BIT | EGL_SWAP_BEHAVIOR_PRESERVED_BIT),
@@ -122,6 +161,8 @@ const fn config(key: EGLint, id: EGLint, platform: Platform, alpha: bool, depth:
         (Platform::Wayland, true) => (0, EGL_PBUFFER_BIT),
         (Platform::Wayland, false) => (DRM_FORMAT_XBGR8888, EGL_WINDOW_BIT | EGL_PBUFFER_BIT),
     };
+    // A pbuffer's executor storage has no samples (module docs).
+    let surface_type = if samples > 0 { surface_type & !EGL_PBUFFER_BIT } else { surface_type };
     Config {
         key,
         attribs: [
@@ -135,9 +176,21 @@ const fn config(key: EGLint, id: EGLint, platform: Platform, alpha: bool, depth:
             (EGL_BIND_TO_TEXTURE_RGB, EGL_FALSE),
             (EGL_BIND_TO_TEXTURE_RGBA, EGL_FALSE),
             (EGL_COLOR_BUFFER_TYPE, EGL_RGB_BUFFER),
+            // EGL 1.3 made the non-conformant caveat obsolete: the
+            // conformance answer is `EGL_CONFORMANT`'s, per API. The
+            // configs are not slow either, so none has a caveat, and a
+            // program that asks for caveat-free configs (SDL does,
+            // first) finds them.
             (EGL_CONFIG_CAVEAT, EGL_NONE),
             (EGL_CONFIG_ID, id),
-            (EGL_CONFORMANT, EGL_OPENGL_ES2_BIT),
+            // ES 2.0 and ES 3.0 contexts are offered (ES 3.0 where the
+            // renderer meets its limits, `get_for`), but neither passes
+            // its required conformance tests, which is what this bit
+            // claims (EGL 1.5 §3.4): WebGL 2 refuses or computes
+            // differently cases both dEQP suites require on every engine
+            // (docs/graphics/kgpu-conformance.md), so no config claims
+            // either API.
+            (EGL_CONFORMANT, 0),
             (EGL_DEPTH_SIZE, depth),
             (EGL_LEVEL, 0),
             (EGL_MAX_PBUFFER_WIDTH, MAX_PBUFFER_DIM),
@@ -152,9 +205,9 @@ const fn config(key: EGLint, id: EGLint, platform: Platform, alpha: bool, depth:
             // frames are; none surfaceless.
             (EGL_NATIVE_VISUAL_ID, visual),
             (EGL_NATIVE_VISUAL_TYPE, EGL_NONE),
-            (EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT),
-            (EGL_SAMPLE_BUFFERS, 0),
-            (EGL_SAMPLES, 0),
+            (EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT | EGL_OPENGL_ES3_BIT),
+            (EGL_SAMPLE_BUFFERS, if samples > 0 { 1 } else { 0 }),
+            (EGL_SAMPLES, samples),
             (EGL_STENCIL_SIZE, stencil),
             (EGL_SURFACE_TYPE, surface_type),
             (EGL_TRANSPARENT_TYPE, EGL_NONE),
@@ -173,24 +226,40 @@ pub static CONFIGS: [Config; 3] = [
     config(3, 3, Platform::Surfaceless, true, 24, 8),
 ];
 
-/// A GBM display's configs (slice 5 Task 9), keys 101-106.
-pub static WINDOW_CONFIGS: [Config; 6] = [
+/// The samples per pixel of a multisampled window config.
+const WINDOW_SAMPLES: EGLint = kgpu_stream::limits::MAX_SAMPLES;
+
+/// A GBM display's configs, keys 101-106, then their
+/// multisampled twins, keys 107-112.
+pub static WINDOW_CONFIGS: [Config; 12] = [
     config(101, 1, Platform::Gbm, true, 0, 0),
     config(102, 2, Platform::Gbm, true, 24, 0),
     config(103, 3, Platform::Gbm, true, 24, 8),
     config(104, 4, Platform::Gbm, false, 0, 0),
     config(105, 5, Platform::Gbm, false, 24, 0),
     config(106, 6, Platform::Gbm, false, 24, 8),
+    config_samples(107, 7, Platform::Gbm, true, 0, 0, WINDOW_SAMPLES),
+    config_samples(108, 8, Platform::Gbm, true, 24, 0, WINDOW_SAMPLES),
+    config_samples(109, 9, Platform::Gbm, true, 24, 8, WINDOW_SAMPLES),
+    config_samples(110, 10, Platform::Gbm, false, 0, 0, WINDOW_SAMPLES),
+    config_samples(111, 11, Platform::Gbm, false, 24, 0, WINDOW_SAMPLES),
+    config_samples(112, 12, Platform::Gbm, false, 24, 8, WINDOW_SAMPLES),
 ];
 
-/// A Wayland display's configs (Task 10, review M1), keys 201-206.
-pub static WAYLAND_CONFIGS: [Config; 6] = [
+/// A Wayland display's configs, keys 201-206, then
+/// the multisampled twins of its window configs, keys 207-209. An RGBA8
+/// twin would make no surface at all: a Wayland window has no alpha, and
+/// a twin no pbuffer.
+pub static WAYLAND_CONFIGS: [Config; 9] = [
     config(201, 1, Platform::Wayland, true, 0, 0),
     config(202, 2, Platform::Wayland, true, 24, 0),
     config(203, 3, Platform::Wayland, true, 24, 8),
     config(204, 4, Platform::Wayland, false, 0, 0),
     config(205, 5, Platform::Wayland, false, 24, 0),
     config(206, 6, Platform::Wayland, false, 24, 8),
+    config_samples(207, 7, Platform::Wayland, false, 0, 0, WINDOW_SAMPLES),
+    config_samples(208, 8, Platform::Wayland, false, 24, 0, WINDOW_SAMPLES),
+    config_samples(209, 9, Platform::Wayland, false, 24, 8, WINDOW_SAMPLES),
 ];
 
 /// The configs of a display of `platform`.
@@ -356,7 +425,7 @@ impl Request {
         self.values[RULES.iter().position(|r| r.attribute == attribute).expect("a Table 3.4 attribute")]
     }
 
-    fn matches(&self, config: &Config) -> bool {
+    fn matches(&self, config: &Config, apis: EGLint) -> bool {
         let id = self.get(EGL_CONFIG_ID);
         if id != EGL_DONT_CARE {
             // §3.4.1.1: EGL_CONFIG_ID overrides every other attribute.
@@ -380,7 +449,7 @@ impl Request {
                 EGL_MATCH_NATIVE_PIXMAP => return true,
                 _ => {}
             }
-            let have = config.value(rule.attribute);
+            let have = config.get_for(rule.attribute, apis).expect("every config defines every Table 3.1 attribute");
             match rule.criterion {
                 Criterion::AtLeast => have >= wanted,
                 Criterion::Exact => have == wanted,
@@ -468,8 +537,9 @@ impl Driver {
     ) -> EGLBoolean {
         let result = self.initialized_display(dpy).and_then(|()| {
             let request = Request::parse(attribs)?;
+            let apis = self.apis();
             let mut chosen: alloc::vec::Vec<&Config> =
-                table(self.platform(dpy)).iter().filter(|c| request.matches(c)).collect();
+                table(self.platform(dpy)).iter().filter(|c| request.matches(c, apis)).collect();
             chosen.sort_unstable_by(|a, b| request.order(a, b));
             deliver(chosen.into_iter(), configs, num)
         });
@@ -486,7 +556,7 @@ impl Driver {
     ) -> EGLBoolean {
         let result = self.initialized_display(dpy).and_then(|()| {
             let config = self.config_on(dpy, config)?;
-            let v = config.get(attribute).ok_or(EGL_BAD_ATTRIBUTE)?;
+            let v = config.get_for(attribute, self.apis()).ok_or(EGL_BAD_ATTRIBUTE)?;
             *value.ok_or(EGL_BAD_PARAMETER)? = v;
             Ok(EGL_TRUE as EGLBoolean)
         });

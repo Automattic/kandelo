@@ -7,9 +7,10 @@
 #
 # The build machine's sysroot is a shared, mutable directory. Its declared
 # content is what scripts/build-musl.sh produces (musl, Kandelo's overlay
-# headers and startup objects, and on wasm32 the Rust GL driver as
-# libEGL.a and libGLESv2.a, all listed in its output receipt) plus the
-# platform DRI libraries that scripts/build-dri-stubs.sh adds. Other
+# headers and startup objects, listed in its output receipt) plus the
+# platform graphics libraries: the GL driver that scripts/build-gl-driver.sh
+# installs as libEGL.a and libGLESv2.a, and the DRI libraries that
+# scripts/build-dri-stubs.sh adds. Other
 # tools stage more into the same directory: scripts/build-programs.sh
 # copies resolved library archives and headers (glib, GTK, SDL2, Wayland
 # and others) there for its test fixtures. Copying the whole directory made
@@ -69,13 +70,17 @@ MUSL_LIBRARY_FILES=(
     lib/wasm_setjmp_rt.o
 )
 # The sysroot graphics contract (docs/sdk-guide.md, "Sysroot platform
-# libraries"): scripts/build-dri-stubs.sh's libraries. The GL driver's
-# libEGL.a, libGLESv2.a, egl.pc and glesv2.pc are core outputs that the
-# receipt lists (scripts/musl-output-state.mjs).
+# libraries"): scripts/build-gl-driver.sh's and scripts/build-dri-stubs.sh's
+# libraries. Each layer keeps its own freshness stamp, not a receipt, so
+# these files are checked for presence only.
 GRAPHICS_FILES=(
+    lib/libEGL.a
+    lib/libGLESv2.a
     lib/libdrm.a
     lib/libgbm.a
+    lib/pkgconfig/egl.pc
     lib/pkgconfig/gbm.pc
+    lib/pkgconfig/glesv2.pc
     lib/pkgconfig/libdrm.pc
 )
 GRAPHICS_TREES=(

@@ -142,6 +142,20 @@ fn each_target_and_error() {
 }
 
 #[test]
+fn a_multisampled_renderbuffer_is_no_image_source() {
+    // EGL_KHR_gl_renderbuffer_image: EGL_BAD_PARAMETER.
+    let (mut g, _) = Gl::current_es3(4, 4);
+    let (ctx, _) = current(&mut g);
+    let rb = renderbuffer(&mut g, GL_RGBA8_OES);
+    super::framebuffer::renderbuffer_storage_multisample(&mut g, GL_RENDERBUFFER, 2, GL_RGBA8_OES, 64, 64);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    refused(&mut g, ctx, EGL_GL_RENDERBUFFER, rb, &[], egl::EGL_BAD_PARAMETER);
+    // Single-sampled again, it is one.
+    renderbuffer_storage(&mut g, GL_RENDERBUFFER, GL_RGBA8_OES, 64, 64);
+    assert_ne!(create(&mut g, ctx, EGL_GL_RENDERBUFFER, rb, &[]), NO_HANDLE);
+}
+
+#[test]
 fn levels_follow_the_completeness_rule() {
     let (mut g, _) = Gl::current_pbuffer(4, 4);
     let (ctx, _) = current(&mut g);
@@ -716,4 +730,182 @@ fn feedback_through_a_dma_buf_is_caught() {
         framebuffer_renderbuffer(&mut g, GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
         assert!(draws(&mut g).0, "{sampler}: another BO");
     }
+}
+
+#[test]
+fn es3_sized_images_share_as_the_pair_webgl_2_stores() {
+    // A sized image WebGL 2 stores as a GLES 2.0 pair makes an image of
+    // that pair; a texture holding a sized image with none makes no image
+    // (EGL_BAD_MATCH, one diagnostic), and while a texture is a source it
+    // takes no such image.
+    let sized = |g: &mut Gl, level, internalformat: GLenum, format, type_, size| unsafe {
+        tex_image_2d(g, GL_TEXTURE_2D, level, internalformat as GLint, size, size, 0, format, type_, core::ptr::null())
+    };
+    let (mut g, _) = Gl::current_es3(4, 4);
+    let (ctx, kgpu) = current(&mut g);
+    let rgba4 = texture(&mut g, GL_TEXTURE_2D, GL_LINEAR);
+    sized(&mut g, 0, kgpu_stream::tex::RGBA4, GL_RGBA, GL_UNSIGNED_BYTE, 64);
+    assert_ne!(create(&mut g, ctx, EGL_GL_TEXTURE_2D, rgba4, &[]), NO_HANDLE);
+    flush(&mut g);
+    let desc = ImageDesc { type_: GL_UNSIGNED_SHORT_4_4_4_4, ..RGBA_64 };
+    let commands = commands_of(&g, kgpu);
+    let made = |c: &Command| matches!(c, Command::ImageCreate(ImageCreate { desc: d, .. }) if *d == desc);
+    assert!(commands.iter().any(made), "{commands:?}");
+    // A cube map whose other face is R32F: that face would be kept.
+    let float = texture(&mut g, GL_TEXTURE_CUBE_MAP, GL_LINEAR);
+    unsafe {
+        let (r32f, red) = (kgpu_stream::tex::R32F as GLint, kgpu_stream::tex::RED);
+        tex_image_2d(&mut g, GL_TEXTURE_CUBE_MAP_POSITIVE_Y, 0, r32f, 64, 64, 0, red, GL_FLOAT, core::ptr::null())
+    };
+    refused(&mut g, ctx, CUBE_PX, float, &[], egl::EGL_BAD_MATCH);
+    assert_eq!(diags().len(), 1);
+    let source = texture(&mut g, GL_TEXTURE_2D, GL_LINEAR);
+    assert_ne!(create(&mut g, ctx, EGL_GL_TEXTURE_2D, source, &[]), NO_HANDLE);
+    let shared = std::sync::Mutex::new(g);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
+        sized(&mut g, 1, kgpu_stream::tex::R32F, kgpu_stream::tex::RED, GL_FLOAT, 32);
+    }));
+    assert!(r.is_err());
+    assert_eq!(diags(), [String::from(
+        "kandelo-gl: glTexImage2D: an EGLImage source's image of this OpenGL ES 3.0 sized format not implemented\n"
+    )]);
+    // Re-specifying the source's own image orphans it first, so any
+    // format will do.
+    let (mut g, _) = Gl::current_es3(4, 4);
+    let (ctx, _) = current(&mut g);
+    let source = texture(&mut g, GL_TEXTURE_2D, GL_LINEAR);
+    assert_ne!(create(&mut g, ctx, EGL_GL_TEXTURE_2D, source, &[]), NO_HANDLE);
+    sized(&mut g, 0, kgpu_stream::tex::R32F, kgpu_stream::tex::RED, GL_FLOAT, 64);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let level = state(&mut g, |s| s.bound_texture(GL_TEXTURE_2D).level(0, 0)).unwrap().unwrap();
+    assert_eq!(level.internalformat, kgpu_stream::tex::R32F);
+    assert!(diags().is_empty());
+}
+
+#[test]
+fn compressed_images_are_not_image_sources() {
+    // The executor holds an ETC2 or EAC image decoded, with no GLES 2.0
+    // pair to share it by: a texture holding one makes no image
+    // (EGL_BAD_MATCH, one diagnostic), and while a texture is a source
+    // it takes none.
+    let (mut g, _) = Gl::current_es3(4, 4);
+    let (ctx, _) = current(&mut g);
+    let rgb8 = es3::GL_COMPRESSED_RGB8_ETC2;
+    let compressed = texture(&mut g, GL_TEXTURE_2D, GL_LINEAR);
+    unsafe { compressed_tex_image_2d(&mut g, GL_TEXTURE_2D, 0, rgb8, 4, 4, 0, 8, [0u8; 8].as_ptr()) };
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    refused(&mut g, ctx, EGL_GL_TEXTURE_2D, compressed, &[], egl::EGL_BAD_MATCH);
+    assert_eq!(diags().len(), 1);
+    let source = texture(&mut g, GL_TEXTURE_2D, GL_LINEAR);
+    assert_ne!(create(&mut g, ctx, EGL_GL_TEXTURE_2D, source, &[]), NO_HANDLE);
+    let shared = std::sync::Mutex::new(g);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut g = shared.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe { compressed_tex_image_2d(&mut *g, GL_TEXTURE_2D, 1, rgb8, 4, 4, 0, 8, [0u8; 8].as_ptr()) };
+    }));
+    assert!(r.is_err());
+    assert_eq!(diags(), [String::from(
+        "kandelo-gl: glCompressedTexImage2D: an EGLImage source's image of a compressed format not implemented\n"
+    )]);
+    // Re-specifying the source's own image orphans it first.
+    let (mut g, _) = Gl::current_es3(4, 4);
+    let (ctx, _) = current(&mut g);
+    let source = texture(&mut g, GL_TEXTURE_2D, GL_LINEAR);
+    assert_ne!(create(&mut g, ctx, EGL_GL_TEXTURE_2D, source, &[]), NO_HANDLE);
+    unsafe { compressed_tex_image_2d(&mut g, GL_TEXTURE_2D, 0, rgb8, 4, 4, 0, 8, [0u8; 8].as_ptr()) };
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    let level = state(&mut g, |s| s.bound_texture(GL_TEXTURE_2D).level(0, 0)).unwrap().unwrap();
+    assert_eq!(level.internalformat, rgb8);
+    assert!(diags().is_empty());
+}
+
+#[test]
+fn volume_textures_are_not_image_sources() {
+    // EGL_KHR_gl_texture_3D_image is not offered, so EGL_GL_TEXTURE_3D
+    // is not a target (EGL 1.5 §3.9.1: EGL_BAD_PARAMETER), and a 3D or
+    // array texture named as a 2D one is the wrong kind of object for
+    // its target, also EGL_BAD_PARAMETER.
+    const EGL_GL_TEXTURE_3D: EGLint = 0x30B2;
+    let (mut g, _) = Gl::current_es3(4, 4);
+    let (ctx, _) = current(&mut g);
+    for target in [es3::GL_TEXTURE_3D, es3::GL_TEXTURE_2D_ARRAY] {
+        let mut name = 0;
+        unsafe { gen_textures(&mut g, 1, &mut name) };
+        state(&mut g, |s| s.bind_texture(target, name)).unwrap();
+        let null = core::ptr::null();
+        unsafe { tex_image_3d(&mut g, target, 0, GL_RGBA as GLint, 4, 4, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, null) };
+        assert_eq!(get_error(&mut g), GL_NO_ERROR);
+        refused(&mut g, ctx, EGL_GL_TEXTURE_2D, name, &[], egl::EGL_BAD_PARAMETER);
+        refused(&mut g, ctx, EGL_GL_TEXTURE_3D, name, &[], egl::EGL_BAD_PARAMETER);
+        let zoffset = [EGL_GL_TEXTURE_ZOFFSET as EGLAttrib, 1];
+        refused(&mut g, ctx, EGL_GL_TEXTURE_3D, name, &zoffset, egl::EGL_BAD_PARAMETER);
+    }
+    assert!(diags().is_empty(), "{:?}", diags());
+}
+
+#[test]
+fn level_ranges_and_immutable_storage_meet_images() {
+    // An image's source and siblings share one WebGL texture, whose base
+    // and maximum level would be every holder's, and a sibling samples
+    // through a sampler object, which has neither: a texture with a level
+    // range makes no image (EGL_BAD_MATCH, one diagnostic).
+    let (mut g, _) = Gl::current_es3(4, 4);
+    let (ctx, _) = current(&mut g);
+    let ranged = texture(&mut g, GL_TEXTURE_2D, GL_LINEAR);
+    tex_parameter_i(&mut g, GL_TEXTURE_2D, es3::GL_TEXTURE_MAX_LEVEL, 3);
+    refused(&mut g, ctx, EGL_GL_TEXTURE_2D, ranged, &[], egl::EGL_BAD_MATCH);
+    assert_eq!(diags().len(), 1);
+    // ES 3.0.6 §3.8.4: an immutable texture's images are never specified
+    // again, so it becomes no sibling.
+    let source = texture(&mut g, GL_TEXTURE_2D, GL_LINEAR);
+    let image = create(&mut g, ctx, EGL_GL_TEXTURE_2D, source, &[]);
+    assert_ne!(image, NO_HANDLE);
+    let mut names = [0; 2];
+    unsafe { gen_textures(&mut g, 2, names.as_mut_ptr()) };
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, names[0])).unwrap();
+    tex_storage_2d(&mut g, GL_TEXTURE_2D, 1, es3::GL_RGBA8, 4, 4);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    egl_image_target(&mut g, GL_TEXTURE_2D, image, false);
+    assert_eq!(get_error(&mut g), GL_INVALID_OPERATION);
+    // A sibling's sampler keeps its maximum level of detail at 0, so the
+    // sibling samples the image's level alone: a range of its own is not
+    // modeled.
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, names[1])).unwrap();
+    egl_image_target(&mut g, GL_TEXTURE_2D, image, false);
+    assert_eq!(get_error(&mut g), GL_NO_ERROR);
+    assert!(diags().is_empty());
+    let shared = std::sync::Mutex::new(g);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        tex_parameter_f(&mut &shared, GL_TEXTURE_2D, es3::GL_TEXTURE_MAX_LOD, 2.0)
+    }));
+    assert!(r.is_err());
+    assert_eq!(diags(), [String::from(
+        "kandelo-gl: glTexParameter: GL_TEXTURE_MIN_LOD or GL_TEXTURE_MAX_LOD of a GL-object EGLImage's sibling not \
+         implemented\n"
+    )]);
+}
+
+#[test]
+fn a_texture_with_a_level_range_becoming_a_sibling_ends_the_process() {
+    // Its sampler object could hold no base or maximum level.
+    let (mut g, _) = Gl::current_es3(4, 4);
+    let (ctx, _) = current(&mut g);
+    let source = texture(&mut g, GL_TEXTURE_2D, GL_LINEAR);
+    let image = create(&mut g, ctx, EGL_GL_TEXTURE_2D, source, &[]);
+    assert_ne!(image, NO_HANDLE);
+    let mut name = 0;
+    unsafe { gen_textures(&mut g, 1, &mut name) };
+    state(&mut g, |s| s.bind_texture(GL_TEXTURE_2D, name)).unwrap();
+    tex_parameter_i(&mut g, GL_TEXTURE_2D, es3::GL_TEXTURE_BASE_LEVEL, 1);
+    assert!(diags().is_empty());
+    let shared = std::sync::Mutex::new(g);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        egl_image_target(&mut &shared, GL_TEXTURE_2D, image, false)
+    }));
+    assert!(r.is_err());
+    assert_eq!(diags(), [String::from(
+        "kandelo-gl: glEGLImageTargetTexture2DOES: an EGLImage sibling with GL_TEXTURE_BASE_LEVEL or \
+         GL_TEXTURE_MAX_LEVEL not implemented\n"
+    )]);
 }

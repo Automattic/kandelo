@@ -23,46 +23,36 @@ function dynamicLoadingSiteFacts(overrides: Record<string, string> = {}): string
   return output.trimEnd().split('\n');
 }
 
-function fmtcheckSiteFact(overrides: Record<string, string> = {}): string {
-  const output = execFileSync(
-    'bash',
-    ['-c', '. "$1"; printf "%s\\n" "$ac_cv_func_fmtcheck"', 'bash', CONFIG_SITE],
-    { encoding: 'utf8', env: { ...process.env, ...overrides } },
-  );
-  return output.trimEnd();
-}
-
-const absentFunctionFacts = [
-  'ac_cv_func___argz_count',
-  'ac_cv_func___argz_next',
-  'ac_cv_func___argz_stringify',
-  'ac_cv_func___setostype',
-  'ac_cv_func__doprnt',
-  'ac_cv_func_GetSystemTimeAsFileTime',
-  'ac_cv_func_argz_count',
-  'ac_cv_func_argz_next',
-  'ac_cv_func_argz_stringify',
-  'ac_cv_func_cap_rights_limit',
-  'ac_cv_func_feenableexcept',
-  'ac_cv_func_getwd',
-  'ac_cv_func_mbscasecmp',
+// Functions and headers musl and the SDK lack are configure's to find: a
+// package can supply them through a dependency (ncurses' termcap.h and
+// tgetent for bash, zlib's zlib.h), an opt-in SDK library
+// (-lkandelo-mprotect, -lkandelo-ucontext-unsupported) or a declared fiction,
+// and a preset "no" would override that.
+const leftToConfigure = [
+  'ac_cv_func_arc4random',
+  'ac_cv_func_close_range',
+  'ac_cv_func_fmtcheck',
+  'ac_cv_func_getcontext',
+  'ac_cv_func_getprogname',
   'ac_cv_func_mbschr',
-  'ac_cv_func_mbscmp',
-  'ac_cv_func_obstack_printf',
-  'ac_cv_func_setdtablesize',
+  'ac_cv_func_mprotect',
+  'ac_cv_func_setcontext',
+  'ac_cv_header_error_h',
+  'ac_cv_header_stropts_h',
+  'ac_cv_header_sys_event_h',
+  'ac_cv_header_termcap_h',
+  'ac_cv_header_zlib_h',
 ] as const;
 
-function absentSiteFacts(overrides: Record<string, string> = {}): string[] {
+function leftToConfigureSiteFacts(overrides: Record<string, string> = {}): string[] {
   const printFacts = [
     '. "$1";',
     'printf "%s\\n"',
-    ...absentFunctionFacts.map((name) => `"$${name}"`),
+    ...leftToConfigure.map((name) => '"${' + name + '-unset}"'),
   ].join(' ');
-  const output = execFileSync(
-    'bash',
-    ['-c', printFacts, 'bash', CONFIG_SITE],
-    { encoding: 'utf8', env: { ...process.env, ...overrides } },
-  );
+  const env: Record<string, string | undefined> = { ...process.env, ...overrides };
+  for (const name of leftToConfigure) if (!(name in overrides)) delete env[name];
+  const output = execFileSync('bash', ['-c', printFacts, 'bash', CONFIG_SITE], { encoding: 'utf8', env });
   return output.trimEnd().split('\n');
 }
 
@@ -136,22 +126,14 @@ describe('config.site dynamic loading facts', () => {
   });
 });
 
-describe('config.site absent function facts', () => {
-  it('reports the BSD fmtcheck function as absent from musl', () => {
-    expect(fmtcheckSiteFact()).toBe('no');
+describe('config.site absent headers and functions', () => {
+  it('leaves absences to configure', () => {
+    expect(leftToConfigureSiteFacts()).toEqual(leftToConfigure.map(() => 'unset'));
   });
 
-  it('preserves a caller-provided fmtcheck result', () => {
-    expect(fmtcheckSiteFact({ ac_cv_func_fmtcheck: 'yes' })).toBe('yes');
-  });
-
-  it('reports target functions absent from musl', () => {
-    expect(absentSiteFacts()).toEqual(absentFunctionFacts.map(() => 'no'));
-  });
-
-  it('preserves caller overrides for absent target functions', () => {
-    const facts = absentSiteFacts({ ac_cv_func_mbschr: 'yes' });
-    expect(facts[absentFunctionFacts.indexOf('ac_cv_func_mbschr')]).toBe('yes');
+  it('preserves caller answers', () => {
+    const facts = leftToConfigureSiteFacts({ ac_cv_func_mbschr: 'no' });
+    expect(facts[leftToConfigure.indexOf('ac_cv_func_mbschr')]).toBe('no');
   });
 });
 
@@ -222,11 +204,10 @@ describe('config.site answers that agree with the sysroot and kernel', () => {
     expect(siteFacts(['ac_cv_func_clock_nanosleep', 'ac_cv_func_pthread_create'])).toEqual(['yes', 'yes']);
   });
 
-  // close_range is not in musl's libc.a; mprotect is not in libc.a either (it
-  // is opt-in through -lkandelo-mprotect, because Wasm cannot enforce page
-  // protection), so both stay absent for configure.
-  it('keeps close_range and mprotect absent', () => {
-    expect(siteFacts(['ac_cv_func_close_range', 'ac_cv_func_mprotect'])).toEqual(['no', 'no']);
+  // process_vm_readv links, so configure's link check would find it, but the
+  // kernel returns ENOSYS: the one "no" config.site gives for a function.
+  it('reports process_vm_readv absent', () => {
+    expect(siteFacts(['ac_cv_func_process_vm_readv'])).toEqual(['no']);
   });
 
   it('preserves caller overrides', () => {

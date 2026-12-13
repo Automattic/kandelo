@@ -1,0 +1,69 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>sRGB image uploaded from a pixel unpack buffer</title>
+<pre id="result">Running</pre>
+<script>
+// Standalone WebGL2. No Kandelo imports, protocol, Wasm or guest memory.
+// An SRGB8_ALPHA8 cube map whose faces hold texel 128 everywhere is
+// sampled at face +X; sampling decodes sRGB, so the read is about 55.
+// The faces are specified with texImage2D(null) and then filled by
+// texSubImage2D, from a PIXEL_UNPACK_BUFFER or (control) from memory.
+// A 2D texture and a 2D array texture of SRGB8_ALPHA8 are tested the
+// same way (the array through texImage3D and texSubImage3D); every
+// memory upload is a control.
+try {
+ const canvas=document.createElement('canvas');canvas.width=canvas.height=4;
+ const gl=canvas.getContext('webgl2',{antialias:false,premultipliedAlpha:false,preserveDrawingBuffer:true});
+ if(!gl)throw Error('WebGL2 unavailable');
+ const N=Number(new URLSearchParams(location.search).get("n")||4),texels=new Uint8Array(N*N*4).fill(128);
+ const vs=`#version 300 es
+void main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*2.0-1.0,0.0,1.0);}`;
+ const KINDS={cube:['samplerCube','vec3(1.0,0.0,0.0)'],flat:['sampler2D','vec2(0.5)'],array:['sampler2DArray','vec3(0.5,0.5,0.0)']};
+ const fs=(kind)=>`#version 300 es
+precision highp float;uniform highp ${KINDS[kind][0]} s;out vec4 o;
+void main(){o=texture(s,${KINDS[kind][1]});}`;
+ function program(kind){
+  const p=gl.createProgram();
+  for(const [type,src] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs(kind)]]){
+   const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);gl.attachShader(p,s);}
+  gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));
+  return p;
+ }
+ function run(kind,fromBuffer){
+  const target={cube:gl.TEXTURE_CUBE_MAP,flat:gl.TEXTURE_2D,array:gl.TEXTURE_2D_ARRAY}[kind];
+  const t=gl.createTexture();gl.bindTexture(target,t);
+  const images=kind==='cube'?[0,1,2,3,4,5].map(i=>gl.TEXTURE_CUBE_MAP_POSITIVE_X+i):[target];
+  while(gl.getError()){}
+  for(const image of images){
+   if(kind==='array')gl.texImage3D(image,0,gl.SRGB8_ALPHA8,N,N,1,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+   else gl.texImage2D(image,0,gl.SRGB8_ALPHA8,N,N,0,gl.RGBA,gl.UNSIGNED_BYTE,null);
+  }
+  let buffer=null;
+  if(fromBuffer){buffer=gl.createBuffer();gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER,buffer);
+   gl.bufferData(gl.PIXEL_UNPACK_BUFFER,texels,gl.STATIC_DRAW);}
+  for(const image of images){
+   const src=fromBuffer?0:texels;
+   if(kind==='array')gl.texSubImage3D(image,0,0,0,0,N,N,1,gl.RGBA,gl.UNSIGNED_BYTE,src);
+   else gl.texSubImage2D(image,0,0,0,N,N,gl.RGBA,gl.UNSIGNED_BYTE,src);
+  }
+  if(buffer){gl.bindBuffer(gl.PIXEL_UNPACK_BUFFER,null);gl.deleteBuffer(buffer);}
+  gl.texParameteri(target,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(target,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+  const p=program(kind);gl.useProgram(p);gl.viewport(0,0,4,4);gl.drawArrays(gl.TRIANGLES,0,3);
+  const px=new Uint8Array(4);gl.readPixels(1,1,1,1,gl.RGBA,gl.UNSIGNED_BYTE,px);
+  const error=gl.getError();gl.deleteTexture(t);gl.deleteProgram(p);
+  return {pixel:[...px],error};
+ }
+ const results={};
+ for(const kind of Object.keys(KINDS))results[kind]={buffer:run(kind,true),memory:run(kind,false)};
+ const decoded=(r)=>Math.abs(r.pixel[0]-55)<=3,raw=(r)=>Math.abs(r.pixel[0]-128)<=3;
+ const all=Object.values(results);
+ // The memory uploads are the controls: they must decode. The defect is
+ // a buffer upload that reads back raw.
+ const verdict=all.some(r=>r.buffer.error||r.memory.error||!decoded(r.memory))?'inconclusive'
+  :all.some(r=>raw(r.buffer))?'reproduced'
+  :all.every(r=>decoded(r.buffer))?'not-reproduced':'inconclusive';
+ const details={n:N,results,renderer:gl.getParameter(gl.RENDERER),expected:55};
+ window.__reproVerdict={verdict,details:JSON.stringify(details)};
+ document.querySelector('#result').textContent=JSON.stringify(window.__reproVerdict,null,2);
+} catch(error){window.__reproVerdict={verdict:'inconclusive',details:{error:String(error)}};}
+</script>

@@ -6056,6 +6056,7 @@ fn render_kgpu_stream_header() -> String {
     );
     for (name, value) in [
         ("KGPU_STREAM_VERSION", KGPU_STREAM_VERSION as u32),
+        ("KGPU_STREAM_MIN_VERSION", KGPU_STREAM_MIN_VERSION as u32),
         ("KGPU_STREAM_MAGIC", KGPU_STREAM_MAGIC),
         ("KGPU_STREAM_MAX_RECORDS", MAX_RECORDS),
     ] {
@@ -6113,6 +6114,42 @@ fn render_kgpu_stream_header() -> String {
         ("KGPU_OP_RENDERBUFFER_FROM_IMAGE", Op::RenderbufferFromImage as u32),
         ("KGPU_OP_TEXTURE_ORPHAN", Op::TextureOrphan as u32),
         ("KGPU_OP_TEXTURE_KEEP", Op::TextureKeep as u32),
+        ("KGPU_OP_REQUIRE_ES3_LIMITS", Op::RequireEs3Limits as u32),
+        ("KGPU_OP_ATTRIB_I_POINTER", Op::AttribIPointer as u32),
+        ("KGPU_OP_ATTRIB_CURRENT_I", Op::AttribCurrentI as u32),
+        ("KGPU_OP_ATTRIB_DIVISOR", Op::AttribDivisor as u32),
+        ("KGPU_OP_DRAW_INSTANCED", Op::DrawInstanced as u32),
+        ("KGPU_OP_DRAW_INDEXED_INSTANCED", Op::DrawIndexedInstanced as u32),
+        ("KGPU_OP_PROGRAM_CREATE_ES3", Op::ProgramCreateEs3 as u32),
+        ("KGPU_OP_BUFFER_COPY", Op::BufferCopy as u32),
+        ("KGPU_OP_READ_PIXELS_TO_BUFFER", Op::ReadPixelsToBuffer as u32),
+        ("KGPU_OP_TEX_IMAGE", Op::TexImage as u32),
+        ("KGPU_OP_TEX_SUB_IMAGE", Op::TexSubImage as u32),
+        ("KGPU_OP_TEXTURE_BIND_BLACK", Op::TextureBindBlack as u32),
+        ("KGPU_OP_TEX_COPY_SUB", Op::TexCopySub as u32),
+        ("KGPU_OP_TEX_SUB_IMAGE_FROM_BUFFER", Op::TexSubImageFromBuffer as u32),
+        ("KGPU_OP_TEX_STORAGE", Op::TexStorage as u32),
+        ("KGPU_OP_SAMPLER_CREATE", Op::SamplerCreate as u32),
+        ("KGPU_OP_SAMPLER_DESTROY", Op::SamplerDestroy as u32),
+        ("KGPU_OP_SAMPLER_PARAM", Op::SamplerParam as u32),
+        ("KGPU_OP_SAMPLER_BIND", Op::SamplerBind as u32),
+        ("KGPU_OP_FRAMEBUFFER_ATTACH_LAYER", Op::FramebufferAttachLayer as u32),
+        ("KGPU_OP_FRAMEBUFFER_BUFFERS", Op::FramebufferBuffers as u32),
+        ("KGPU_OP_CLEAR_BUFFER", Op::ClearBuffer as u32),
+        ("KGPU_OP_BLIT_FRAMEBUFFER", Op::BlitFramebuffer as u32),
+        ("KGPU_OP_INVALIDATE_FRAMEBUFFER", Op::InvalidateFramebuffer as u32),
+        ("KGPU_OP_RENDERBUFFER_STORAGE_MULTISAMPLE", Op::RenderbufferStorageMultisample as u32),
+        ("KGPU_OP_UNIFORM_BUFFER_BIND", Op::UniformBufferBind as u32),
+        ("KGPU_OP_ATTRIB_DETACH", Op::AttribDetach as u32),
+        ("KGPU_OP_FEEDBACK_DRAW", Op::FeedbackDraw as u32),
+        ("KGPU_OP_QUERY_BEGIN", Op::QueryBegin as u32),
+        ("KGPU_OP_QUERY_END", Op::QueryEnd as u32),
+        ("KGPU_OP_SURFACE_BO_MULTISAMPLE", Op::SurfaceBoMultisample as u32),
+        ("KGPU_OP_SURFACE_RESOLVE", Op::SurfaceResolve as u32),
+        ("KGPU_QUERY_ANY_SAMPLES_PASSED", kgpu_stream::query::ANY_SAMPLES_PASSED),
+        ("KGPU_QUERY_ANY_SAMPLES_PASSED_CONSERVATIVE", kgpu_stream::query::ANY_SAMPLES_PASSED_CONSERVATIVE),
+        ("KGPU_QUERY_NO_RESULT", kgpu_stream::query::NO_RESULT),
+        ("KGPU_QUERY_RESULT_BYTES", kgpu_stream::query::RESULT_BYTES),
         ("KGPU_IMAGE_TEXTURE", kgpu_stream::img::TEXTURE),
         ("KGPU_IMAGE_RENDERBUFFER", kgpu_stream::img::RENDERBUFFER),
         ("KGPU_DRAW_FLAG_BLEND", kgpu_stream::draw::FLAG_BLEND),
@@ -6124,6 +6161,9 @@ fn render_kgpu_stream_header() -> String {
         ("KGPU_DRAW_FLAG_SAMPLE_COVERAGE", kgpu_stream::draw::FLAG_SAMPLE_COVERAGE),
         ("KGPU_DRAW_FLAG_SAMPLE_COVERAGE_INVERT", kgpu_stream::draw::FLAG_SAMPLE_COVERAGE_INVERT),
         ("KGPU_MAX_PROGRAMS", kgpu_stream::prog::MAX_PROGRAMS as u32),
+        ("KGPU_FEEDBACK_INTERLEAVED", kgpu_stream::prog::INTERLEAVED_ATTRIBS),
+        ("KGPU_FEEDBACK_SEPARATE", kgpu_stream::prog::SEPARATE_ATTRIBS),
+        ("KGPU_MAX_FEEDBACK_VARYINGS", kgpu_stream::prog::MAX_FEEDBACK_VARYINGS as u32),
         ("KGPU_UNIFORM_INLINE", kgpu_stream::uni::INLINE),
         ("KGPU_UNIFORM_MAX_INLINE", kgpu_stream::uni::MAX_INLINE),
         ("KGPU_MAX_VERTEX_STRIDE", kgpu_stream::vtx::MAX_STRIDE as u32),
@@ -6316,6 +6356,114 @@ fn render_kgpu_stream_header() -> String {
          struct __attribute__((packed)) kgpu_texture_bind { uint32_t unit, target, texture; };\n\
          struct __attribute__((packed)) kgpu_draw { uint32_t mode, first, count; };\n\
          struct __attribute__((packed)) kgpu_draw_indexed { uint32_t mode, count, type, buffer, offset; };\n\
+         /* OpenGL ES 3.0 (stream version 24): integer arrays, read as integers\n\
+         \x20* (no normalized word), and integer current values, `is_unsigned` 0 or 1;\n\
+         \x20* an array's instance divisor (0: once a vertex); instanced draws. */\n\
+         struct __attribute__((packed)) kgpu_attrib_i_pointer { uint32_t index, buffer; int32_t size; uint32_t type; int32_t stride; uint32_t offset; };\n\
+         struct __attribute__((packed)) kgpu_attrib_current_i { uint32_t index, is_unsigned, value[4]; };\n\
+         struct __attribute__((packed)) kgpu_attrib_divisor { uint32_t index, divisor; };\n\
+         struct __attribute__((packed)) kgpu_draw_instanced { uint32_t mode, first, count, instances; };\n\
+         struct __attribute__((packed)) kgpu_draw_indexed_instanced { uint32_t mode, count, type, buffer, offset, instances; };\n\
+         /* A program whose link captures `varyings` (1 to KGPU_MAX_FEEDBACK_VARYINGS)\n\
+         \x20* vertex outputs into transform feedback buffers, `mode`\n\
+         \x20* KGPU_FEEDBACK_INTERLEAVED or KGPU_FEEDBACK_SEPARATE (both 0: none), and\n\
+         \x20* reads `blocks` uniform blocks, block i from uniform buffer point i (stream\n\
+         \x20* version 24); their emitted names follow the uniforms in `interface` as name\n\
+         \x20* offsets, varyings then blocks. */\n\
+         struct __attribute__((packed)) kgpu_program_create_es3 { uint32_t program, vertex, fragment, interface, attributes, uniforms, varyings, mode, blocks; };\n\
+         /* OpenGL ES 3.0 (stream version 24): a copy between buffer stores; a read of\n\
+         \x20* the bound target into a store, row j at offset + j * stride (with flip 1,\n\
+         \x20* offset + (h - 1 - j) * stride), type as kgpu_read_pixels'. BufferData may\n\
+         \x20* name the READ and COPY usages. */\n\
+         struct __attribute__((packed)) kgpu_buffer_copy { uint32_t read, write, read_offset, write_offset, size; };\n\
+         struct __attribute__((packed)) kgpu_read_pixels_to_buffer { int32_t x, y, w, h; uint32_t type, buffer, offset, stride, flip; };\n\
+         /* OpenGL ES 3.0 (stream version 24): image specifications of any ES 3.0\n\
+         \x20* internal format, sized or unsized, with format and type a row of ES 3.0.6\n\
+         \x20* Table 3.2 or 3.3 for it; data is depth images of tight rows (a 2D image or\n\
+         \x20* a cube face: depth 1, z 0). */\n\
+         struct __attribute__((packed)) kgpu_tex_image { uint32_t texture, target; int32_t level; uint32_t internalformat; int32_t width, height, depth; uint32_t format, type, buffer, buffer_offset; };\n\
+         struct __attribute__((packed)) kgpu_tex_sub_image { uint32_t texture, target; int32_t level, x, y, z, width, height, depth; uint32_t format, type, buffer, buffer_offset; };\n\
+         /* OpenGL ES 3.0 (stream version 24): a unit's (0, 0, 0, 1) texture of an\n\
+         \x20* integer (kind 1), unsigned integer (2) or shadow (3) sampler. */\n\
+         struct __attribute__((packed)) kgpu_texture_bind_black { uint32_t unit, target, kind; };\n\
+         /* OpenGL ES 3.0 (stream version 24): a copy of the bound color buffer into\n\
+         \x20* layer zoffset of a 3D or 2D array image, and an upload from a buffer\n\
+         \x20* object's store laid out by the unpack parameters (skips in offset). */\n\
+         struct __attribute__((packed)) kgpu_tex_copy_sub { uint32_t texture, target; int32_t level, xoffset, yoffset, zoffset, x, y, width, height; uint32_t format, type, source_format, source_type; };\n\
+         struct __attribute__((packed)) kgpu_tex_sub_image_from_buffer { uint32_t texture, target; int32_t level, x, y, z, width, height, depth; uint32_t format, type, buffer, offset; int32_t row_length, image_height; uint32_t alignment; };\n\
+         /* OpenGL ES 3.0 (stream version 24): every level of an immutable texture\n\
+         \x20* at once, of one sized internal format. */\n\
+         struct __attribute__((packed)) kgpu_tex_storage { uint32_t texture, target; int32_t levels; uint32_t internalformat; int32_t width, height, depth; };\n\
+         /* OpenGL ES 3.0 (stream version 24): sampler objects. A parameter's value\n\
+         \x20* is a float's bits for MIN_LOD and MAX_LOD; sampler 0 in a bind makes the\n\
+         \x20* unit sample with its texture's own parameters. */\n\
+         struct __attribute__((packed)) kgpu_sampler_create { uint32_t sampler; };\n\
+         struct __attribute__((packed)) kgpu_sampler_destroy { uint32_t sampler; };\n\
+         struct __attribute__((packed)) kgpu_sampler_param { uint32_t sampler, pname, value; };\n\
+         struct __attribute__((packed)) kgpu_sampler_bind { uint32_t unit, sampler; };\n\
+         /* Version 24: a layer of a 3D or 2D array texture's level at one point. */\n\
+         struct __attribute__((packed)) kgpu_framebuffer_attach_layer {\n\
+         \tuint32_t framebuffer, attachment, texture;\n\
+         \tint32_t level, layer;\n\
+         };\n\
+         /* Version 24: draw is a mask of color attachments, read one or 0. */\n\
+         struct __attribute__((packed)) kgpu_framebuffer_buffers { uint32_t framebuffer, draw, read; };\n\
+         /* Version 24: glClearBuffer*; value is a color's words, depth a float. */\n\
+         struct __attribute__((packed)) kgpu_clear_buffer {\n\
+         \tuint32_t buffer;\n\
+         \tint32_t drawbuffer;\n\
+         \tuint32_t kind, value[4];\n\
+         \tfloat depth;\n\
+         \tint32_t stencil;\n\
+         };\n\
+         /* Version 24: glBlitFramebuffer; 0 names the bound surface, rectangles x0 y0 x1 y1. */\n\
+         /* A blit WebGL 2 refuses directly (a multisampled read stored the other way up, */\n\
+         /* or one image read and drawn) copies the read framebuffer from its origin first */\n\
+         /* into images of the nonzero resolve formats, resolve_width by resolve_height; */\n\
+         /* all zero otherwise. */\n\
+         struct __attribute__((packed)) kgpu_blit_framebuffer {\n\
+         \tuint32_t read, draw;\n\
+         \tint32_t src[4], dst[4];\n\
+         \tuint32_t mask, filter;\n\
+         \tint32_t resolve_width, resolve_height;\n\
+         \tuint32_t resolve_color, resolve_depth, resolve_stencil;\n\
+         };\n\
+         /* Version 24: attachments is a mask of attachment point indices. */\n\
+         struct __attribute__((packed)) kgpu_invalidate_framebuffer {\n\
+         \tuint32_t framebuffer, attachments;\n\
+         \tint32_t x, y, w, h;\n\
+         };\n\
+         /* Version 24: samples is 1 to the fixed maximum. */\n\
+         struct __attribute__((packed)) kgpu_renderbuffer_storage_multisample {\n\
+         \tuint32_t renderbuffer;\n\
+         \tint32_t samples;\n\
+         \tuint32_t internalformat;\n\
+         \tint32_t width, height;\n\
+         };\n\
+         /* Version 24: point index reads size bytes at offset of buffer for the next draw. */\n\
+         struct __attribute__((packed)) kgpu_uniform_buffer_bind { uint32_t index, buffer, offset, size; };\n\
+         /* Version 24: a transform feedback capture range, unused with buffer 0. */\n\
+         struct __attribute__((packed)) kgpu_feedback_range { uint32_t buffer, offset, size; };\n\
+         /* Version 24: a draw that captures into ranges[0..points); discard is 0 or 1. */\n\
+         struct __attribute__((packed)) kgpu_feedback_draw {\n\
+         \tuint32_t mode, first, count, instances, discard;\n\
+         \tstruct kgpu_feedback_range ranges[4];\n\
+         };\n\
+         /* Version 24: the array of `index` reads no buffer. */\n\
+         struct __attribute__((packed)) kgpu_attrib_detach { uint32_t index; };\n\
+         /* Version 24: make the occlusion query of `target` active. */\n\
+         struct __attribute__((packed)) kgpu_query_begin { uint32_t target; };\n\
+         /* Version 24: end it; its 0 or 1 lands at the start of WRITE entry\n\
+         \x20* `dst` (KGPU_QUERY_RESULT_BYTES), or nowhere for KGPU_QUERY_NO_RESULT. */\n\
+         struct __attribute__((packed)) kgpu_query_end { uint32_t target, dst; };\n\
+         /* Version 24: kgpu_surface_bo of a multisampled window, samples nonzero;\n\
+         \x20* reserved zero. Draws and clears go to its multisampled storage. */\n\
+         struct __attribute__((packed)) kgpu_surface_bo_multisample {\n\
+         \tuint32_t surface, anchor;\n\
+         \tuint8_t depth_bits, stencil_bits, samples, reserved;\n\
+         };\n\
+         /* Version 24: resolve the multisampled window's samples into its color BO. */\n\
+         struct __attribute__((packed)) kgpu_surface_resolve { uint32_t surface; };\n\
          \n\
          #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n",
     );
@@ -6373,6 +6521,37 @@ fn render_kgpu_stream_header() -> String {
         ("kgpu_texture_bind", kgpu_stream::TEXTURE_BIND_PAYLOAD_SIZE),
         ("kgpu_draw", kgpu_stream::DRAW_PAYLOAD_SIZE),
         ("kgpu_draw_indexed", kgpu_stream::DRAW_INDEXED_PAYLOAD_SIZE),
+        ("kgpu_attrib_i_pointer", kgpu_stream::ATTRIB_I_POINTER_PAYLOAD_SIZE),
+        ("kgpu_attrib_current_i", kgpu_stream::ATTRIB_CURRENT_I_PAYLOAD_SIZE),
+        ("kgpu_attrib_divisor", kgpu_stream::ATTRIB_DIVISOR_PAYLOAD_SIZE),
+        ("kgpu_draw_instanced", kgpu_stream::DRAW_INSTANCED_PAYLOAD_SIZE),
+        ("kgpu_draw_indexed_instanced", kgpu_stream::DRAW_INDEXED_INSTANCED_PAYLOAD_SIZE),
+        ("kgpu_program_create_es3", kgpu_stream::PROGRAM_CREATE_ES3_PAYLOAD_SIZE),
+        ("kgpu_buffer_copy", kgpu_stream::BUFFER_COPY_PAYLOAD_SIZE),
+        ("kgpu_read_pixels_to_buffer", kgpu_stream::READ_PIXELS_TO_BUFFER_PAYLOAD_SIZE),
+        ("kgpu_tex_image", kgpu_stream::TEX_IMAGE_PAYLOAD_SIZE),
+        ("kgpu_tex_sub_image", kgpu_stream::TEX_SUB_IMAGE_PAYLOAD_SIZE),
+        ("kgpu_texture_bind_black", kgpu_stream::TEXTURE_BIND_BLACK_PAYLOAD_SIZE),
+        ("kgpu_tex_copy_sub", kgpu_stream::TEX_COPY_SUB_PAYLOAD_SIZE),
+        ("kgpu_tex_sub_image_from_buffer", kgpu_stream::TEX_SUB_IMAGE_FROM_BUFFER_PAYLOAD_SIZE),
+        ("kgpu_tex_storage", kgpu_stream::TEX_STORAGE_PAYLOAD_SIZE),
+        ("kgpu_sampler_create", kgpu_stream::SAMPLER_CREATE_PAYLOAD_SIZE),
+        ("kgpu_sampler_destroy", kgpu_stream::SAMPLER_DESTROY_PAYLOAD_SIZE),
+        ("kgpu_sampler_param", kgpu_stream::SAMPLER_PARAM_PAYLOAD_SIZE),
+        ("kgpu_sampler_bind", kgpu_stream::SAMPLER_BIND_PAYLOAD_SIZE),
+        ("kgpu_framebuffer_attach_layer", kgpu_stream::FRAMEBUFFER_ATTACH_LAYER_PAYLOAD_SIZE),
+        ("kgpu_framebuffer_buffers", kgpu_stream::FRAMEBUFFER_BUFFERS_PAYLOAD_SIZE),
+        ("kgpu_clear_buffer", kgpu_stream::CLEAR_BUFFER_PAYLOAD_SIZE),
+        ("kgpu_blit_framebuffer", kgpu_stream::BLIT_FRAMEBUFFER_PAYLOAD_SIZE),
+        ("kgpu_invalidate_framebuffer", kgpu_stream::INVALIDATE_FRAMEBUFFER_PAYLOAD_SIZE),
+        ("kgpu_renderbuffer_storage_multisample", kgpu_stream::RENDERBUFFER_STORAGE_MULTISAMPLE_PAYLOAD_SIZE),
+        ("kgpu_uniform_buffer_bind", kgpu_stream::UNIFORM_BUFFER_BIND_PAYLOAD_SIZE),
+        ("kgpu_attrib_detach", kgpu_stream::ATTRIB_DETACH_PAYLOAD_SIZE),
+        ("kgpu_feedback_draw", kgpu_stream::FEEDBACK_DRAW_PAYLOAD_SIZE),
+        ("kgpu_query_begin", kgpu_stream::QUERY_BEGIN_PAYLOAD_SIZE),
+        ("kgpu_query_end", kgpu_stream::QUERY_END_PAYLOAD_SIZE),
+        ("kgpu_surface_bo_multisample", kgpu_stream::SURFACE_BO_MULTISAMPLE_PAYLOAD_SIZE),
+        ("kgpu_surface_resolve", kgpu_stream::SURFACE_RESOLVE_PAYLOAD_SIZE),
     ] {
         out.push_str(&format!(
             "_Static_assert(sizeof(struct {ty}) == {size}, \"{ty} ABI size\");\n"
@@ -10011,6 +10190,21 @@ where
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn kgpu_stream_header_is_current() {
+        // The committed header is what `dump-abi` derives from
+        // crates/kgpu-stream; `--check` needs a built kernel, so this
+        // catches a stale header without one.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/kgpu-stream/include/kandelo/kgpu_stream.h");
+        let committed = std::fs::read_to_string(&path).expect("the committed header");
+        assert!(
+            committed == super::render_kgpu_stream_header(),
+            "{} is stale: run cargo xtask dump-abi",
+            path.display()
+        );
+    }
 
     #[test]
     fn host_env_imports_generate_one_link_allowance() {

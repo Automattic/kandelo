@@ -26,7 +26,7 @@ import { join, resolve } from 'node:path';
 import { MessageChannel, type MessagePort as NodeMessagePort } from 'node:worker_threads';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
 import { ensureDirRecursive } from '../../images/vfs/scripts/vfs-image-helpers';
-import { resolveBinary } from '../src/binary-resolver';
+import { resolveBinary, tryResolveBinaries } from '../src/binary-resolver';
 import { NodeKernelHost } from '../src/node-kernel-host';
 import { sharedMemoryProgramPath } from '../src/shared-memory-program';
 import { extractZipEntry, parseZipCentralDirectory } from '../src/vfs/zip';
@@ -40,14 +40,21 @@ const EV_SYN = 0, EV_KEY = 1, SYN_REPORT = 0, KEY_ESC = 1;
  * `#afterDisplayVblank`): KMS commits and whether the CRTC scans out. */
 const COMMITS = 5, SCANNING = 9;
 
+/** The raylib examples the image carries here: one with no data and
+ * one that asks for 4x multisampling and opens GLSL ES 1.00 shaders from
+ * its category's resources. The gallery lists them sorted, so Enter runs
+ * the first. */
+const RAYLIB_EXAMPLES = ['core_3d_camera_first_person', 'shaders_basic_lighting'] as const;
+const KEY_ENTER = 28, KEY_Q = 16;
+
 let directory: string, rootfsImage: Uint8Array;
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
 /** A package's ordinary output and its grouped output (the `-shared.zip`
  * the resolver derives with the SDK translator, holding `program.wasm`). */
 function packageProgram(ordinaryPath: string, sharedPath: string): { ordinary: Uint8Array; grouped: Uint8Array } {
-  const ordinary = new Uint8Array(readFileSync(resolveBinary(ordinaryPath)));
-  const archive = new Uint8Array(readFileSync(resolveBinary(sharedPath)));
+  const ordinary = new Uint8Array(readFileSync(ordinaryPath));
+  const archive = new Uint8Array(readFileSync(sharedPath));
   const entries = parseZipCentralDirectory(archive);
   expect(entries.map(entry => entry.fileName)).toEqual(['program.wasm']);
   return { ordinary, grouped: extractZipEntry(archive, entries[0]!) };
@@ -60,13 +67,29 @@ beforeAll(async () => {
   const fs = KandeloImageFs.create();
   try {
     for (const path of ['/tmp', '/usr', '/usr/bin']) fs.mkdir(path, path === '/tmp' ? 0o1777 : 0o755);
-    for (const [guest, ordinaryPath, sharedPath] of [
+    const programs = [
       ['/usr/bin/modeset', 'programs/modeset/modeset.wasm', 'programs/modeset/modeset-shared.zip'],
       ['/usr/bin/sdl2', 'programs/sdl2-demo/sdl2.wasm', 'programs/sdl2-demo/sdl2-shared.zip'],
       ['/usr/bin/love', 'programs/love/love.wasm', 'programs/love/love-shared.zip'],
       ['/usr/bin/ffplay', 'programs/ffmpeg/ffplay.wasm', 'programs/ffmpeg/ffplay-shared.zip'],
-    ] as const) {
-      const { ordinary, grouped } = packageProgram(ordinaryPath, sharedPath);
+      ['/usr/bin/raylib-gallery', 'programs/raylib/raylib-gallery.wasm', 'programs/raylib/raylib-gallery-shared.zip'],
+      ...RAYLIB_EXAMPLES.map(name => [`/usr/libexec/raylib/examples/${name}`,
+        `programs/raylib/${name}.wasm`, `programs/raylib/${name}-shared.zip`] as const),
+    ] as const;
+    // One batch: resolving a package-owned path checks its package's whole
+    // output closure, and raylib's holds every example, so resolving each
+    // path alone repeats that check per path.
+    const RAYLIB_RESOURCES = 'programs/raylib/share/raylib-examples.zip';
+    const relPaths = [...programs.flatMap(([, ordinary, shared]) => [ordinary, shared]), RAYLIB_RESOURCES];
+    const resolved = tryResolveBinaries(relPaths);
+    const located = (relPath: string) => {
+      const path = resolved[relPaths.indexOf(relPath)];
+      if (!path) throw Error(`${relPath} is not built`);
+      return path;
+    };
+    for (const [guest, ordinaryPath, sharedPath] of programs) {
+      const { ordinary, grouped } = packageProgram(located(ordinaryPath), located(sharedPath));
+      ensureDirRecursive(fs, guest.slice(0, guest.lastIndexOf('/')));
       fs.writeFile(guest, ordinary, 0o755);
       const variant = sharedMemoryProgramPath(sha256(ordinary));
       ensureDirRecursive(fs, variant.slice(0, variant.lastIndexOf('/')));
@@ -83,6 +106,15 @@ beforeAll(async () => {
     const udevVariant = sharedMemoryProgramPath(sha256(library));
     ensureDirRecursive(fs, udevVariant.slice(0, udevVariant.lastIndexOf('/')));
     fs.writeFile(udevVariant, new Uint8Array(readFileSync(join(udev, 'libudev-shared.wasm'))), 0o755);
+    // The raylib examples' resources, from the package's own archive, at
+    // the base the shell mounts it (/usr).
+    const resources = new Uint8Array(readFileSync(located(RAYLIB_RESOURCES)));
+    for (const entry of parseZipCentralDirectory(resources)) {
+      if (entry.fileName.endsWith('/')) continue;
+      const guest = `/usr/${entry.fileName}`;
+      ensureDirRecursive(fs, guest.slice(0, guest.lastIndexOf('/')));
+      fs.writeFile(guest, extractZipEntry(resources, entry), 0o644);
+    }
     // A LÖVE game that names its third drawn frame and each key it reads,
     // and quits on Escape (slice 7 Task 7).
     ensureDirRecursive(fs, '/usr/share/love-keygame');
@@ -295,6 +327,140 @@ describe('LÖVE on kandelo-gl (slice 7 Task 7)', () => {
       await m.host.destroy();
     }
   }, 300_000);
+});
+
+// raylib 6.2 on its SDL platform with GRAPHICS_API_OPENGL_ES3: rlgl asks
+// SDL for an OpenGL ES 3.0 context and compiles GLSL ES 3.00 shaders.
+// raylib logs the context's own GL_VERSION and GL_SHADING_LANGUAGE_VERSION
+// at InitWindow (rlgl.h rlLoadExtensions' device information), so an
+// OpenGL ES 2.0 context, which kandelo-gl reports as "OpenGL ES 2.0
+// kandelo-gl", fails these checks.
+const RAYLIB_ES3_VERSION = /^INFO: {5}> Version: {2}OpenGL ES 3\.0 kandelo-gl$/gm;
+const RAYLIB_ES3_GLSL = /^INFO: {5}> GLSL: {5}OpenGL ES GLSL ES 3\.00$/gm;
+describe('raylib on kandelo-gl, OpenGL ES 3.0', () => {
+  /** A key press on the evdev keyboard, held for a few frames as a person
+   * holds one. raylib samples key state once per frame (IsKeyPressed
+   * compares it with the previous frame's), so a press released within
+   * the frame it began in is never seen. Frames stop when the key ends
+   * the program, so `ended` also releases it. */
+  async function press(m: Machine, code: number, ended: () => boolean) {
+    m.host.injectInputEventBatch([
+      { device: 0, ev_type: EV_KEY, code, value: 1 }, { device: 0, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
+    const held = Atomics.load(m.stats, COMMITS);
+    await until(() => Atomics.load(m.stats, COMMITS) >= held + 3 || ended(), 60_000, () => `key ${code} held for no frames`);
+    m.host.injectInputEventBatch([
+      { device: 0, ev_type: EV_KEY, code, value: 0 }, { device: 0, ev_type: EV_SYN, code: SYN_REPORT, value: 0 }]);
+  }
+  const contexts = (m: Machine) => [...m.stdout().matchAll(RAYLIB_ES3_VERSION)].length;
+  /** What the WebGL 2 double traces of window storage: each multisampled
+   * renderbuffer's sample count, and how many blits ran (a multisampled
+   * window resolves into its frame by a blit at each swap). */
+  function storageTrace(name: string) {
+    const samples: number[] = [];
+    let blits = 0;
+    const channel = new BroadcastChannel(name);
+    channel.onmessage = (event: MessageEvent) => {
+      const data = event.data as { call?: string; samples?: number };
+      if (data.call === 'renderbufferStorageMultisample') samples.push(data.samples!);
+      if (data.call === 'blitFramebuffer') blits++;
+    };
+    return { samples, blits: () => blits, close: () => channel.close() };
+  }
+
+  it('raylib_gallery_runs_an_example_and_returns', async () => {
+    const trace = storageTrace(`raylib-gallery-${process.pid}`);
+    const m = await machine(true, undefined, `raylib-gallery-${process.pid}`);
+    try {
+      const { exit } = await m.host.spawnFromVfs('/usr/bin/raylib-gallery', ['raylib-gallery'], {
+        executionBackend: 'memory-group', env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
+      let exited: number | null = null;
+      void exit.then(code => { exited = code; }, () => { exited = -1; });
+      const detail = () => JSON.stringify({ exited, stats: [...m.stats], stdout: m.stdout().slice(-6000),
+        stderr: m.stderr().slice(-4000), diagnostics: m.diagnostics });
+      // The gallery's own OpenGL ES 3.0 context, and its frames scanned out.
+      await until(() => (contexts(m) >= 1 && Atomics.load(m.stats, COMMITS) >= 3) || exited !== null, 240_000, detail);
+      expect(exited, detail()).toBeNull();
+      expect(Atomics.load(m.stats, SCANNING), detail()).toBe(1);
+      expect(m.stdout(), detail()).toMatch(RAYLIB_ES3_GLSL);
+      expect(m.stdout(), detail()).toContain('INFO: DISPLAY: Device initialized successfully');
+      // The list stays open a while first: a gallery whose frame timer
+      // outlived its window (raylib 6.2 before its patch) froze on return
+      // for as long as the list had been open.
+      await sleep(8000);
+      expect(exited, detail()).toBeNull();
+      // Enter runs the selected (first) example in its own process, in
+      // the group, on its own OpenGL ES 3.0 context; its commits follow
+      // the gallery's.
+      const before = Atomics.load(m.stats, COMMITS);
+      await press(m, KEY_ENTER, () => exited !== null);
+      await until(() => contexts(m) >= 2 && Atomics.load(m.stats, COMMITS) >= before + 3 || exited !== null, 240_000, detail);
+      expect(exited, detail()).toBeNull();
+      expect((await m.host.getMemoryGroupUsage())?.admission.processes, detail()).toBe(2);
+      // Escape ends the example; the gallery reports its status and opens
+      // its window again.
+      await press(m, KEY_ESC, () => exited !== null);
+      await until(() => contexts(m) >= 3 || exited !== null, 120_000, detail);
+      expect(m.stderr(), detail()).toContain('raylib-gallery: core_3d_camera_first_person exited with status 0\n');
+      // The reopened list keeps drawing: three frames in half the time the
+      // list was open before the launch, which a stale frame timer would
+      // spend waiting after the first.
+      const reopened = Atomics.load(m.stats, COMMITS);
+      await until(() => Atomics.load(m.stats, COMMITS) >= reopened + 3 || exited !== null, 4000, detail);
+      expect(exited, detail()).toBeNull();
+      // Q quits the gallery.
+      await press(m, KEY_Q, () => exited !== null);
+      expect(await within(exit, 60_000, 'raylib-gallery exit after Q'), detail()).toBe(0);
+      // Neither asked for multisampling, so neither window has samples.
+      expect(trace.samples.filter(n => n > 0), detail()).toEqual([]);
+      expect(await m.host.getGpuStatus()).toMatchObject({ state: 'running', resets: 0 });
+      expect(m.stdout() + m.stderr(), detail()).not.toMatch(/kandelo-gl: |WARNING: (SHADER|GL|DISPLAY|FBO)/);
+      expect(m.diagnostics).toEqual([]);
+    } finally {
+      await m.host.destroy();
+      trace.close();
+    }
+  }, 600_000);
+
+  it('raylib_multisampled_example_by_name_loads_its_shaders', async () => {
+    const trace = storageTrace(`raylib-msaa-${process.pid}`);
+    const m = await machine(true, undefined, `raylib-msaa-${process.pid}`);
+    try {
+      // `raylib-gallery NAME` runs the example in its category's directory,
+      // where it opens resources/shaders/glsl100/lighting.vs and
+      // lighting.fs. It sets FLAG_MSAA_4X_HINT, so SDL asks eglChooseConfig
+      // for EGL_SAMPLE_BUFFERS 1 and EGL_SAMPLES 4.
+      const { exit } = await m.host.spawnFromVfs('/usr/bin/raylib-gallery', ['raylib-gallery', 'shaders_basic_lighting'], {
+        executionBackend: 'memory-group', env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
+      let exited: number | null = null;
+      void exit.then(code => { exited = code; }, () => { exited = -1; });
+      const detail = () => JSON.stringify({ exited, stats: [...m.stats], stdout: m.stdout().slice(-6000),
+        stderr: m.stderr().slice(-4000), diagnostics: m.diagnostics });
+      await until(() => (contexts(m) >= 1 && Atomics.load(m.stats, COMMITS) >= 3) || exited !== null, 240_000, detail);
+      expect(exited, detail()).toBeNull();
+      expect(Atomics.load(m.stats, SCANNING), detail()).toBe(1);
+      expect(m.stdout(), detail()).toMatch(RAYLIB_ES3_GLSL);
+      // Both files read from the example's directory and linked: raylib
+      // names the program it loaded, and warns on a failed compile or link.
+      expect(m.stdout(), detail()).toContain('INFO: FILEIO: [resources/shaders/glsl100/lighting.vs] Text file loaded successfully');
+      expect(m.stdout(), detail()).toContain('INFO: FILEIO: [resources/shaders/glsl100/lighting.fs] Text file loaded successfully');
+      expect(m.stdout(), detail()).toMatch(/^INFO: SHADER: \[ID \d+\] Program shader loaded successfully$/m);
+      // A four-sample config was chosen: the window's color, depth and
+      // stencil are four-sample renderbuffers, resolved into the frame by
+      // blits. The double keeps one value per pixel, so this shows the
+      // storage and resolve, not antialiased pixels; a browser shows those.
+      // The trace arrives after the calls, so wait for it.
+      await until(() => trace.samples.length > 0 && trace.blits() >= 3, 60_000,
+        () => `samples ${JSON.stringify(trace.samples)}, blits ${trace.blits()}: ${detail()}`);
+      expect(trace.samples.every(n => n === 4), JSON.stringify(trace.samples)).toBe(true);
+      await press(m, KEY_ESC, () => exited !== null);
+      expect(await within(exit, 60_000, 'shaders_basic_lighting exit after Escape'), detail()).toBe(0);
+      expect(m.stdout() + m.stderr(), detail()).not.toMatch(/kandelo-gl: |WARNING: (SHADER|GL|DISPLAY|FBO)/);
+      expect(m.diagnostics).toEqual([]);
+    } finally {
+      await m.host.destroy();
+      trace.close();
+    }
+  }, 600_000);
 });
 
 describe('ffplay on kandelo-gl (slice 7 Task 8)', () => {

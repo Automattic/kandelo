@@ -681,9 +681,8 @@ if ls "$REPO_ROOT"/programs/libinput_smoke.c >/dev/null 2>&1; then
 fi
 
 # The Rust EGL/GLES driver (crates/kandelo-gl) is the SDK sysroot's
-# libEGL.a and libGLESv2.a (scripts/build-musl.sh step 9b; Rust GPU slice 8,
-# ruling F16). A GL program names both archives, as any program's
-# -lEGL -lGLESv2 would.
+# libEGL.a and libGLESv2.a (scripts/build-gl-driver.sh). A GL program names
+# both archives, as any program's -lEGL -lGLESv2 would.
 GL_ARCHIVES=("$SYSROOT/lib/libEGL.a" "$SYSROOT/lib/libGLESv2.a")
 
 echo "Building user programs..."

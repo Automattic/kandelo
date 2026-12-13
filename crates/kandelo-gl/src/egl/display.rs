@@ -24,7 +24,11 @@
 //! diagnostic naming which, and the kernel reports that loss to the wait
 //! as `-EIO`, so
 //! eglInitialize fails with one diagnostic rather than every later context
-//! being lost at its first wait.
+//! being lost at its first wait. The probe's submission also asks for
+//! OpenGL ES 3.0's limits (`kgpu_stream::REQUIRED_LIMITS_ES3`); a renderer
+//! below them loses that probe the same way, and a second probe that does
+//! not ask learns whether it serves ES 2.0, in which case configs offer
+//! ES 2.0 only and an ES 3.0 context is `EGL_BAD_MATCH`.
 
 use super::*;
 use crate::kgpu::Device;
@@ -38,6 +42,9 @@ pub const VENDOR: &CStr = c"Kandelo";
 /// Display and client version alike: `<major>.<minor> <vendor info>`.
 pub const VERSION: &CStr = c"1.5 kandelo-gl";
 pub const CLIENT_APIS: &CStr = c"OpenGL_ES";
+/// `EGL_KHR_create_context`: its attributes are EGL 1.5's version
+/// attributes plus a flag word (`context`), and clients ask for an ES 3.0
+/// context only where the string lists it, whatever the EGL version.
 /// `EGL_EXT_create_context_robustness` (ruling G6): robust buffer access,
 /// which WebGL 2 guarantees, and a reset notification strategy, which
 /// `GL_EXT_robustness` reports. The three sync extensions (slice 5 Task
@@ -45,8 +52,9 @@ pub const CLIENT_APIS: &CStr = c"OpenGL_ES";
 /// image extensions (Task 12) are core in EGL 1.5 and listed for clients
 /// that check the string; ES 2.0 has no 3D textures, so
 /// `EGL_KHR_gl_texture_3D_image` is not offered.
-pub const DISPLAY_EXTENSIONS: &CStr = c"EGL_KHR_surfaceless_context EGL_KHR_no_config_context \
-    EGL_EXT_create_context_robustness EGL_KHR_fence_sync EGL_KHR_wait_sync EGL_ANDROID_native_fence_sync \
+pub const DISPLAY_EXTENSIONS: &CStr = c"EGL_KHR_create_context EGL_KHR_surfaceless_context \
+    EGL_KHR_no_config_context EGL_EXT_create_context_robustness \
+    EGL_KHR_fence_sync EGL_KHR_wait_sync EGL_ANDROID_native_fence_sync \
     EGL_KHR_image_base EGL_EXT_image_dma_buf_import EGL_EXT_image_dma_buf_import_modifiers \
     EGL_KHR_gl_texture_2D_image EGL_KHR_gl_texture_cubemap_image EGL_KHR_gl_renderbuffer_image";
 /// The client extensions. `EGL_EXT_platform_base` names the EXT forms of
@@ -161,7 +169,7 @@ impl Driver {
         let result = (|| {
             let initialized = self.display_initialized(dpy).ok_or(EGL_BAD_DISPLAY)?;
             if !initialized {
-                probe(dev)?;
+                self.es3 = probe(dev)?;
                 if let Some(d) = self.native_display(dpy)
                     && d.kind == NativeKind::Gbm
                     && d.alias.is_none()
@@ -251,10 +259,28 @@ impl Driver {
     }
 }
 
-/// Creates a kgpu context, waits for an empty submission on it and
-/// destroys it, to learn whether the machine can render at all and whether
-/// its renderer accepts contexts.
-fn probe(dev: &mut impl Device) -> Result<()> {
+/// Learns whether the machine can render at all, whether its renderer
+/// accepts contexts, and whether it meets OpenGL ES 3.0's limits: whether
+/// a probe context asking for them (`Op::RequireEs3Limits`) survives. A
+/// renderer below them refuses that context, as one below ES 2.0's
+/// refuses every context, so a refused probe is retried without asking:
+/// if that one is accepted, the renderer serves ES 2.0 only.
+fn probe(dev: &mut impl Device) -> Result<bool> {
+    if probe_context(dev, true, false)? {
+        return Ok(true);
+    }
+    probe_context(dev, false, true)?;
+    crate::diag(format_args!(
+        "eglInitialize: the renderer is below OpenGL ES 3.0's limits, so it offers OpenGL ES 2.0 only"
+    ));
+    Ok(false)
+}
+
+/// Creates a kgpu context, waits for a submission on it, asking for
+/// ES 3.0's limits if `es3`, and destroys it. `Ok(false)`: the renderer
+/// refused the context, which `report` says is not yet worth a
+/// diagnostic.
+fn probe_context(dev: &mut impl Device, es3: bool, report: bool) -> Result<bool> {
     // One diagnostic for each refusal, naming the boundary (Rust GPU slice
     // 6, ruling H2): a program linked to this driver draws only as a
     // memory-group member on a machine with a renderer, and anywhere else
@@ -281,21 +307,33 @@ fn probe(dev: &mut impl Device) -> Result<()> {
         }
         EGL_NOT_INITIALIZED
     })?;
-    let mut header = [0u8; kgpu_stream::STREAM_HEADER_SIZE];
-    let len = kgpu_stream::Encoder::new(&mut header, context).finish().expect("a header fits its size");
+    let mut stream = [0u8; kgpu_stream::STREAM_HEADER_SIZE + kgpu_stream::RECORD_HEADER_SIZE];
+    let mut e = kgpu_stream::Encoder::new(&mut stream, context);
+    if es3 {
+        e.command(&kgpu_stream::Command::RequireEs3Limits).expect("the record fits");
+    }
+    let len = e.finish().expect("the stream fits its size");
+    let mut refused = false;
     let accepted = dev
-        .submit(context, &header[..len], &[])
+        .submit(context, &stream[..len], &[])
         .and_then(|seqno| dev.wait(context, seqno, -1))
-        .map_err(|errno| {
+        .or_else(|errno| {
+            // The executor's refusal: the context is lost with ENOTSUP.
+            if errno == -EIO && !report && matches!(dev.status(context), Ok((s, _)) if s == -EOPNOTSUPP) {
+                refused = true;
+                return Ok(());
+            }
             // A loss names the executor's errno, as a context's does (G6).
             if errno == -EIO {
                 super::context::report_context_lost(dev, "eglInitialize", context);
             } else {
                 super::context::report_kgpu_failure("eglInitialize", "probe", errno);
             }
+            Err(())
         });
     let destroyed = dev.context_destroy(context).map_err(|errno| {
         crate::diag(format_args!("eglInitialize: kgpu context destroy failed: {}", crate::Errno(errno)));
     });
-    accepted.and(destroyed).map_err(|()| EGL_NOT_INITIALIZED)
+    accepted.and(destroyed).map_err(|()| EGL_NOT_INITIALIZED)?;
+    Ok(!refused)
 }

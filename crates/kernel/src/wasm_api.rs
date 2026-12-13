@@ -2882,6 +2882,18 @@ pub extern "C" fn kernel_set_rootfs_nosuid(nosuid: i32) -> i32 {
     crate::rootfs::set_nosuid(nosuid != 0) as i32
 }
 
+/// Set how many processors the machine reports through `sysconf` and
+/// `sched_getaffinity`: the processors the host can run guest workers on.
+/// The host calls this once at boot, before any guest runs, so programs
+/// that size their work by the processor count, such as `make -j$(nproc)`,
+/// see one number for their whole life. The count is clamped to between 1
+/// and the 32 processors the affinity mask can name. Returns the count
+/// stored. Without the call the machine has one processor.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_set_cpu_count(count: u32) -> u32 {
+    syscalls::set_online_cpus(count)
+}
+
 /// Register the set of *foreign* mount prefixes still mounted under `/` after
 /// the host hands `/` ownership to the overlay (for example `/var/lib/kandelo-tests/runner`
 /// session-seed host mounts and extra `HostFileSystem` mounts). `ptr..len` is a NUL-separated list of canonical absolute mount
@@ -12168,7 +12180,8 @@ fn sched_affinity_target_process(
         .ok_or(Errno::ESRCH)
 }
 
-/// Linux sched_getaffinity compatibility for Kandelo's one-CPU kernel.
+/// Linux sched_getaffinity compatibility. Every task may run on each of the
+/// machine's processors (`kernel_set_cpu_count`).
 ///
 /// Linux validates the unsigned byte length against one kernel-word mask,
 /// requires kernel-word alignment, and returns the number of bytes copied by
@@ -12190,8 +12203,7 @@ fn kernel_sched_getaffinity(pid: i32, cpusetsize: u32, mask_ptr: *mut u8) -> i32
     }
 
     let mask = unsafe { slice::from_raw_parts_mut(mask_ptr, MASK_SIZE as usize) };
-    mask.fill(0);
-    mask[0] = 1;
+    mask.copy_from_slice(&syscalls::online_cpu_mask(syscalls::online_cpus()));
     MASK_SIZE as i32
 }
 

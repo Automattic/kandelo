@@ -65,6 +65,10 @@ import { VblankClock, vblankFrameScheduler, type VblankFrameScope } from "../dri
 import { EFAULT, EINVAL, ENOMEM, decodeDrawState, type KgpuBackend } from "./backend.ts";
 import { createNullBackend } from "./null-backend.ts";
 
+/** The bytes one pixel of each glReadPixels type takes in a read the
+ * executor hands over (see `KgpuBackend.readPixels`). */
+const READ_PIXEL_BYTES = new Map([[0x1401, 4], [0x1406, 16], [0x1404, 16], [0x1405, 16], [0x8368, 4]]);
+
 /** Program sources and names are UTF-8 (the executor checked the names). */
 const DECODER = new TextDecoder();
 import {
@@ -112,7 +116,7 @@ const DEVICE_FAULT = "kgpu device work refused a WebGL call";
 
 /** The executor interface this shell speaks (crates/gpu-executor
  * `GE_INTERFACE_VERSION`; `build-wasm.sh` checks the two agree). */
-const GE_INTERFACE_VERSION = 14;
+const GE_INTERFACE_VERSION = 15;
 /** The same, for code that instantiates an executor without a shell (the
  * crossing bench), so it refuses a stale one too (Task 3 review M8). */
 export const SHELL_INTERFACE_VERSION = GE_INTERFACE_VERSION;
@@ -394,6 +398,18 @@ export class GpuShell {
         return b.extension(new TextDecoder().decode(name.slice())) ? 1 : 0;
       },
       clear: (context: number, mask: number) => b.clear(context >>> 0, mask >>> 0),
+      clear_buffer: (context: number, buffer: number, drawbuffer: number, kind: number, v0: number, v1: number,
+        v2: number, v3: number, depth: number, stencil: number) =>
+        b.clearBuffer(context >>> 0, buffer >>> 0, drawbuffer, kind >>> 0, [v0 >>> 0, v1 >>> 0, v2 >>> 0, v3 >>> 0], depth,
+          stencil),
+      blit_framebuffer: (context: number, read: number, draw: number, sx0: number, sy0: number, sx1: number, sy1: number,
+        dx0: number, dy0: number, dx1: number, dy1: number, mask: number, filter: number, width: number, height: number,
+        color: number, depth: number, stencil: number) =>
+        b.blitFramebuffer(context >>> 0, read >>> 0, draw >>> 0, [sx0, sy0, sx1, sy1], [dx0, dy0, dx1, dy1], mask >>> 0,
+          filter >>> 0, [width, height, color >>> 0, depth >>> 0, stencil >>> 0]),
+      invalidate_framebuffer: (context: number, framebuffer: number, attachments: number, x: number, y: number,
+        w: number, h: number) =>
+        b.invalidateFramebuffer(context >>> 0, framebuffer >>> 0, attachments >>> 0, x, y, w, h),
       read_pixels: (context: number, x: number, y: number, w: number, h: number, type: number, seqno: bigint,
         buffer: number, offset: number, len: number) =>
         this.#readPixels(context >>> 0, x, y, w, h, type >>> 0, BigInt.asUintN(64, seqno), buffer >>> 0, offset >>> 0,
@@ -440,8 +456,63 @@ export class GpuShell {
         return b.textureSubImage(context >>> 0, texture >>> 0, face >>> 0, level, x, y, width, height, format >>> 0,
           type >>> 0, src.slice());
       },
+      tex_image_3d: (context: number, texture: number, target: number, level: number, internalformat: number,
+        width: number, height: number, depth: number, format: number, type: number, hasSrc: number, extents: number,
+        count: number) => {
+        let pixels: Uint8Array | null = null;
+        if (hasSrc !== 0) {
+          const src = this.#gather(extents >>> 0, count >>> 0);
+          if (typeof src === "number") return src;
+          pixels = src;
+        }
+        return b.texImage3D(context >>> 0, texture >>> 0, target >>> 0, level, internalformat >>> 0, width, height,
+          depth, format >>> 0, type >>> 0, pixels);
+      },
+      tex_sub_image_3d: (context: number, texture: number, target: number, level: number, x: number, y: number,
+        z: number, width: number, height: number, depth: number, format: number, type: number, extents: number,
+        count: number) => {
+        const src = this.#gather(extents >>> 0, count >>> 0);
+        if (typeof src === "number") return src;
+        return b.texSubImage3D(context >>> 0, texture >>> 0, target >>> 0, level, x, y, z, width, height, depth,
+          format >>> 0, type >>> 0, src);
+      },
+      tex_sub_image_3d_bytes: (context: number, texture: number, target: number, level: number, x: number,
+        y: number, z: number, width: number, height: number, depth: number, format: number, type: number,
+        ptr: number, len: number) => {
+        const src = this.#executorBytes(ptr >>> 0, len >>> 0);
+        if (typeof src === "number") return src;
+        // A copy of its own, as for `texture_sub_image_bytes`.
+        return b.texSubImage3D(context >>> 0, texture >>> 0, target >>> 0, level, x, y, z, width, height, depth,
+          format >>> 0, type >>> 0, src.slice());
+      },
+      depth_stencil_sub_image: (context: number, texture: number, target: number, level: number, x: number,
+        y: number, layer: number, width: number, height: number, depthPtr: number, stencilPtr: number,
+        count: number) => {
+        const depth = this.#executorBytes(depthPtr >>> 0, (count >>> 0) * 4);
+        if (typeof depth === "number") return depth;
+        const stencil = this.#executorBytes(stencilPtr >>> 0, count >>> 0);
+        if (typeof stencil === "number") return stencil;
+        // Copies of their own, at offset 0, as for the other uploads from
+        // executor memory: the depths are then a Float32Array.
+        return b.depthStencilSubImage(context >>> 0, texture >>> 0, target >>> 0, level, x, y, layer, width, height,
+          new Float32Array(depth.slice().buffer), stencil.slice());
+      },
+      tex_copy_sub_3d: (context: number, texture: number, target: number, level: number, xoffset: number,
+        yoffset: number, zoffset: number, x: number, y: number, width: number, height: number) =>
+        b.textureCopySub3D(context >>> 0, texture >>> 0, target >>> 0, level, xoffset, yoffset, zoffset, x, y,
+          width, height),
+      tex_sub_image_from_buffer: (context: number, texture: number, target: number, level: number, x: number,
+        y: number, z: number, width: number, height: number, depth: number, format: number, type: number,
+        buffer: number, offset: number, rowLength: number, imageHeight: number, alignment: number) =>
+        b.textureSubImageFromBuffer(context >>> 0, texture >>> 0, target >>> 0, level, x, y, z, width, height,
+          depth, format >>> 0, type >>> 0, buffer >>> 0, offset >>> 0, rowLength, imageHeight, alignment >>> 0),
       texture_param: (context: number, texture: number, pname: number, value: number) =>
         b.textureParam(context >>> 0, texture >>> 0, pname >>> 0, value >>> 0),
+      texture_param_f: (context: number, texture: number, pname: number, value: number) =>
+        b.textureParamF(context >>> 0, texture >>> 0, pname >>> 0, value),
+      tex_storage: (context: number, texture: number, target: number, levels: number, internalformat: number,
+        width: number, height: number, depth: number) =>
+        b.texStorage(context >>> 0, texture >>> 0, target >>> 0, levels, internalformat >>> 0, width, height, depth),
       generate_mipmap: (context: number, texture: number) => b.generateMipmap(context >>> 0, texture >>> 0),
       create_buffer: (context: number, buffer: number, twin: number) => b.createBuffer(context >>> 0, buffer >>> 0, twin >>> 0),
       destroy_buffer: (context: number, buffer: number, twin: number) =>
@@ -468,7 +539,13 @@ export class GpuShell {
       create_program: (context: number, program: number, vertexPtr: number, vertexCount: number, fragmentPtr: number,
         fragmentCount: number, namesPtr: number, attributes: number, uniforms: number) =>
         this.#createProgram(context >>> 0, program >>> 0, vertexPtr >>> 0, vertexCount >>> 0, fragmentPtr >>> 0,
-          fragmentCount >>> 0, namesPtr >>> 0, attributes >>> 0, uniforms >>> 0),
+          fragmentCount >>> 0, namesPtr >>> 0, attributes >>> 0, uniforms >>> 0, 0, 0, 0),
+      create_program_es3: (context: number, program: number, vertexPtr: number, vertexCount: number,
+        fragmentPtr: number, fragmentCount: number, namesPtr: number, attributes: number, uniforms: number,
+        varyings: number, mode: number, blocks: number) =>
+        this.#createProgram(context >>> 0, program >>> 0, vertexPtr >>> 0, vertexCount >>> 0, fragmentPtr >>> 0,
+          fragmentCount >>> 0, namesPtr >>> 0, attributes >>> 0, uniforms >>> 0, varyings >>> 0, mode >>> 0,
+          blocks >>> 0),
       destroy_program: (context: number, program: number) => b.destroyProgram(context >>> 0, program >>> 0),
       use_program: (context: number, program: number) => b.useProgram(context >>> 0, program >>> 0),
       uniform: (context: number, program: number, location: number, type: number, count: number, ptr: number,
@@ -484,6 +561,14 @@ export class GpuShell {
         at: number, len: number) =>
         this.#readBuffer(context >>> 0, buffer >>> 0, twin >>> 0, offset >>> 0, BigInt.asUintN(64, seqno), entry >>> 0,
           at >>> 0, len >>> 0),
+      copy_buffer: (context: number, twin: number, read: number, write: number, readOffset: number,
+        writeOffset: number, size: number) =>
+        b.copyBuffer(context >>> 0, twin >>> 0, read >>> 0, write >>> 0, readOffset >>> 0, writeOffset >>> 0, size >>> 0),
+      read_pixels_to_buffer: (context: number, x: number, y: number, w: number, h: number, type: number,
+        buffer: number, offset: number) =>
+        b.readPixelsToBuffer(context >>> 0, x, y, w, h, type >>> 0, buffer >>> 0, offset >>> 0),
+      uniform_buffer: (context: number, index: number, buffer: number, offset: number, size: number) =>
+        b.uniformBuffer(context >>> 0, index >>> 0, buffer >>> 0, offset >>> 0, size >>> 0),
       attrib_pointer: (context: number, index: number, buffer: number, size: number, type: number, normalized: number,
         stride: number, offset: number) =>
         b.attribPointer(context >>> 0, index >>> 0, buffer >>> 0, size, type >>> 0, normalized >>> 0, stride, offset >>> 0),
@@ -498,19 +583,63 @@ export class GpuShell {
       },
       texture_bind: (context: number, unit: number, target: number, texture: number) =>
         b.textureBind(context >>> 0, unit >>> 0, target >>> 0, texture >>> 0),
+      texture_bind_black: (context: number, unit: number, target: number, kind: number) =>
+        b.textureBindBlack(context >>> 0, unit >>> 0, target >>> 0, kind >>> 0),
+      create_sampler: (context: number, sampler: number) => b.createSampler(context >>> 0, sampler >>> 0),
+      destroy_sampler: (context: number, sampler: number) => b.destroySampler(context >>> 0, sampler >>> 0),
+      sampler_param: (context: number, sampler: number, pname: number, value: number) =>
+        b.samplerParam(context >>> 0, sampler >>> 0, pname >>> 0, value >>> 0),
+      sampler_param_f: (context: number, sampler: number, pname: number, value: number) =>
+        b.samplerParamF(context >>> 0, sampler >>> 0, pname >>> 0, value),
+      sampler_bind: (context: number, unit: number, sampler: number) =>
+        b.samplerBind(context >>> 0, unit >>> 0, sampler >>> 0),
       draw: (context: number, mode: number, first: number, count: number) =>
         b.draw(context >>> 0, mode >>> 0, first >>> 0, count >>> 0),
       draw_indexed: (context: number, mode: number, count: number, type: number, buffer: number, offset: number) =>
         b.drawIndexed(context >>> 0, mode >>> 0, count >>> 0, type >>> 0, buffer >>> 0, offset >>> 0),
+      attrib_i_pointer: (context: number, index: number, buffer: number, size: number, type: number, stride: number,
+        offset: number) =>
+        b.attribIPointer(context >>> 0, index >>> 0, buffer >>> 0, size, type >>> 0, stride, offset >>> 0),
+      attrib_current_i: (context: number, index: number, unsigned: number, x: number, y: number, z: number,
+        w: number) => b.attribCurrentI(context >>> 0, index >>> 0, unsigned >>> 0, x >>> 0, y >>> 0, z >>> 0, w >>> 0),
+      attrib_divisor: (context: number, index: number, divisor: number) =>
+        b.attribDivisor(context >>> 0, index >>> 0, divisor >>> 0),
+      draw_instanced: (context: number, mode: number, first: number, count: number, instances: number) =>
+        b.drawInstanced(context >>> 0, mode >>> 0, first >>> 0, count >>> 0, instances >>> 0),
+      draw_indexed_instanced: (context: number, mode: number, count: number, type: number, buffer: number,
+        offset: number, instances: number) =>
+        b.drawIndexedInstanced(context >>> 0, mode >>> 0, count >>> 0, type >>> 0, buffer >>> 0, offset >>> 0,
+          instances >>> 0),
+      feedback_range: (context: number, index: number, buffer: number, offset: number, size: number) =>
+        b.feedbackRange(context >>> 0, index >>> 0, buffer >>> 0, offset >>> 0, size >>> 0),
+      feedback_draw: (context: number, mode: number, first: number, count: number, instances: number,
+        discard: number) =>
+        b.feedbackDraw(context >>> 0, mode >>> 0, first >>> 0, count >>> 0, instances >>> 0, discard >>> 0),
+      attrib_detach: (context: number, index: number) => b.attribDetach(context >>> 0, index >>> 0),
+      query_begin: (context: number, segment: number, target: number) =>
+        b.queryBegin(context >>> 0, segment >>> 0, target >>> 0),
+      query_end: (context: number, target: number) => b.queryEnd(context >>> 0, target >>> 0),
+      query_result: (context: number, segment: number) => b.queryResult(context >>> 0, segment >>> 0),
+      query_delete: (context: number, segment: number) => b.queryDelete(context >>> 0, segment >>> 0),
+      post_readback: (context: number, seqno: bigint, entry: number, at: number, ptr: number, len: number) =>
+        this.#postReadback(context >>> 0, seqno, entry >>> 0, at >>> 0, ptr >>> 0, len >>> 0),
       create_renderbuffer: (context: number, renderbuffer: number) => b.createRenderbuffer(context >>> 0, renderbuffer >>> 0),
       destroy_renderbuffer: (context: number, renderbuffer: number) => b.destroyRenderbuffer(context >>> 0, renderbuffer >>> 0),
       renderbuffer_storage: (context: number, renderbuffer: number, internalformat: number, width: number, height: number) =>
         b.renderbufferStorage(context >>> 0, renderbuffer >>> 0, internalformat >>> 0, width, height),
+      renderbuffer_storage_multisample: (context: number, renderbuffer: number, samples: number, internalformat: number,
+        width: number, height: number) =>
+        b.renderbufferStorageMultisample(context >>> 0, renderbuffer >>> 0, samples, internalformat >>> 0, width, height),
       create_framebuffer: (context: number, framebuffer: number) => b.createFramebuffer(context >>> 0, framebuffer >>> 0),
       destroy_framebuffer: (context: number, framebuffer: number) => b.destroyFramebuffer(context >>> 0, framebuffer >>> 0),
       framebuffer_attach: (context: number, framebuffer: number, attachment: number, kind: number, name: number,
         target: number, level: number) =>
         b.framebufferAttach(context >>> 0, framebuffer >>> 0, attachment >>> 0, kind >>> 0, name >>> 0, target >>> 0, level),
+      framebuffer_attach_layer: (context: number, framebuffer: number, attachment: number, name: number, level: number,
+        layer: number) =>
+        b.framebufferAttachLayer(context >>> 0, framebuffer >>> 0, attachment >>> 0, name >>> 0, level, layer),
+      framebuffer_buffers: (context: number, framebuffer: number, draw: number, read: number) =>
+        b.framebufferBuffers(context >>> 0, framebuffer >>> 0, draw >>> 0, read >>> 0),
       bind_framebuffer: (context: number, framebuffer: number) => b.bindFramebuffer(context >>> 0, framebuffer >>> 0),
       is_lost: () => (b.isLost() ? 1 : 0),
       fence_insert: () => b.fenceInsert(),
@@ -523,10 +652,11 @@ export class GpuShell {
         b.boCreate(bo >>> 0, width >>> 0, height >>> 0, rgbOnly !== 0),
       bo_destroy: (bo: number) => b.boDestroy(bo >>> 0),
       surface_bo: (context: number, surface: number, anchor: number, width: number, height: number, rgbOnly: number,
-        depthBits: number, stencilBits: number) =>
+        depthBits: number, stencilBits: number, samples: number) =>
         b.surfaceBo(context >>> 0, surface >>> 0, anchor >>> 0, width >>> 0, height >>> 0, rgbOnly !== 0, depthBits >>> 0,
-          stencilBits >>> 0),
+          stencilBits >>> 0, samples >>> 0),
       surface_color: (context: number, surface: number, bo: number) => b.surfaceColor(context >>> 0, surface >>> 0, bo >>> 0),
+      surface_resolve: (context: number, surface: number) => b.surfaceResolve(context >>> 0, surface >>> 0),
       zero_bo: (bo: number) => b.zeroBo(bo >>> 0),
       texture_from_bo: (context: number, texture: number, bo: number) =>
         b.textureFromBo(context >>> 0, texture >>> 0, bo >>> 0),
@@ -764,9 +894,12 @@ export class GpuShell {
     buffer: number, offset: number, len: number): number {
     if (w < 0 || h < 0) return -EINVAL;
     // The executor hands exactly the bytes the read writes: RGBA bytes,
-    // or RGBA floats (FLOAT, stream version 21).
-    if (type !== 0x1401 && type !== 0x1406) return -EINVAL;
-    if (len !== w * h * (type === 0x1406 ? 16 : 4)) return -EINVAL;
+    // or RGBA floats (FLOAT, stream version 21); from stream version 24
+    // RGBA ints or unsigned ints (INT, UNSIGNED_INT), or one packed word
+    // a pixel (UNSIGNED_INT_2_10_10_10_REV).
+    const pixel = READ_PIXEL_BYTES.get(type);
+    if (pixel === undefined) return -EINVAL;
+    if (len !== w * h * pixel) return -EINVAL;
     if (len > MAX_READBACK_BYTES) return -ENOMEM;
     const bytes = new Uint8Array(len);
     const status = this.backend.readPixels(context, x, y, w, h, bytes, type);
@@ -789,14 +922,16 @@ export class GpuShell {
 
   /** Gather a program's sources from the group backing and its names from
    * executor memory, where the executor checked them, and hand them to the
-   * renderer. */
+   * renderer: the attributes', the uniforms', then the captured varyings'
+   * (`varyings` of them, in buffer `mode`; none from `create_program`). */
   #createProgram(context: number, program: number, vertexPtr: number, vertexCount: number, fragmentPtr: number,
-    fragmentCount: number, namesPtr: number, attributes: number, uniforms: number): number {
+    fragmentCount: number, namesPtr: number, attributes: number, uniforms: number, varyings: number,
+    mode: number, blocks: number): number {
     const vertex = this.#gather(vertexPtr, vertexCount);
     if (typeof vertex === "number") return vertex;
     const fragment = this.#gather(fragmentPtr, fragmentCount);
     if (typeof fragment === "number") return fragment;
-    const count = attributes + uniforms;
+    const count = attributes + uniforms + varyings + blocks;
     if (namesPtr + count * 12 > this.memory.buffer.byteLength) return -EFAULT;
     const triples = new DataView(this.memory.buffer, namesPtr, count * 12);
     const names: [number, string][] = [];
@@ -806,7 +941,9 @@ export class GpuShell {
       names.push([triples.getUint32(i * 12, true), DECODER.decode(name.slice())]);
     }
     return this.backend.createProgram(context, program, DECODER.decode(vertex), DECODER.decode(fragment),
-      names.slice(0, attributes), names.slice(attributes));
+      names.slice(0, attributes), names.slice(attributes, attributes + uniforms),
+      names.slice(attributes + uniforms, attributes + uniforms + varyings).map(([, name]) => name), mode,
+      names.slice(attributes + uniforms + varyings).map(([, name]) => name));
   }
 
   /** Read a region of a buffer's store into a fresh buffer and stage it as
@@ -848,6 +985,21 @@ export class GpuShell {
       this.init.port.postMessage(readback, [readback.bytes.buffer]);
       this.#readbacks = (this.#readbacks + 1) >>> 0;
     }
+  }
+
+  /** Post bytes the executor computed (an occlusion query's result) as a
+   * readback for entry `entry` of submission `seqno` at byte `at`, at
+   * once: the executor posts one only outside any context run, and before
+   * the completion that covers its submission, so that completion's `aux`
+   * counts it as it counts a run's readbacks. */
+  #postReadback(context: number, seqno: bigint, entry: number, at: number, ptr: number, len: number): number {
+    const view = this.#executorBytes(ptr, len);
+    if (typeof view === "number") return view;
+    const bytes = view.slice();
+    const readback = { type: KGPU_READBACK, context, seqno, buffer: entry, offset: at, bytes, ordinal: this.#readbacks };
+    this.init.port.postMessage(readback, [bytes.buffer]);
+    this.#readbacks = (this.#readbacks + 1) >>> 0;
+    return 0;
   }
 
   /** `[ptr, ptr+len)` of executor memory, which the executor passes for a

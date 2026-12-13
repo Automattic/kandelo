@@ -172,6 +172,8 @@ export interface InitMessage {
     useSharedMemory?: boolean;
     /** See `NodeKernelHostOptions.imageBuildDeterminism`. */
     imageBuildDeterminism?: ImageBuildDeterminism;
+    /** See `NodeKernelHostOptions.cpuCount`. */
+    cpuCount?: number;
     /** Bytes Kandelo exchange's `work/` and `outbox/` may hold. */
     exchangeByteLimit?: number;
     exchangeActivation?: "on-demand" | "off";

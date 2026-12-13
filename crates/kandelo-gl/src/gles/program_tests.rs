@@ -629,12 +629,13 @@ fn precision_format_values() {
     let (mut g, _) = Gl::current_pbuffer(4, 4);
     let g = &mut g;
     // The GLSL ES 3.00 minimums WebGL 2 guarantees on every engine
-    // (highp float as IEEE single precision), for both stages.
+    // (highp float as IEEE single precision), but low ints at the 16 bits
+    // of the smallest engine, for both stages.
     let expected = [
         (GL_LOW_FLOAT, [1, 1], 8),
         (GL_MEDIUM_FLOAT, [14, 14], 10),
         (GL_HIGH_FLOAT, [127, 127], 23),
-        (GL_LOW_INT, [8, 7], 0),
+        (GL_LOW_INT, [15, 14], 0),
         (GL_MEDIUM_INT, [15, 14], 0),
         (GL_HIGH_INT, [31, 30], 0),
     ];
@@ -786,4 +787,26 @@ fn explicit_length_source_keeps_an_embedded_nul() {
     assert_eq!(siv(g, s, GL_SHADER_SOURCE_LENGTH), 8, "7 bytes and the terminator");
     let (buf, len) = string_query(16, |n, l, b| unsafe { get_shader_source(g, s, n, l, b) });
     assert_eq!((&buf[..8], len), (&b"ab\0cdef\0"[..], 7));
+}
+
+#[test]
+fn glsl_es_300_compiles_only_in_an_es3_context() {
+    const VS300: &str = "#version 300 es\nvoid main() { gl_Position = vec4(0.0); }\n";
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    let g = &mut g;
+    let s = shader(g, GL_VERTEX_SHADER, VS300);
+    assert_eq!(siv(g, s, GL_COMPILE_STATUS), GL_FALSE as GLint);
+    let log = shader_log(g, s);
+    assert!(log.contains("need an OpenGL ES 3.0 context"), "{log}");
+    // GLSL ES 1.00 compiles in both.
+    let s = shader(g, GL_VERTEX_SHADER, VS);
+    assert_eq!(siv(g, s, GL_COMPILE_STATUS), GL_TRUE as GLint);
+    let (mut g, _) = Gl::current_es3(4, 4);
+    let g = &mut g;
+    let s = shader(g, GL_VERTEX_SHADER, VS);
+    assert_eq!(siv(g, s, GL_COMPILE_STATUS), GL_TRUE as GLint);
+    let s = shader(g, GL_VERTEX_SHADER, VS300);
+    let log = shader_log(g, s);
+    assert!(!log.contains("need an OpenGL ES 3.0 context"), "{log}");
+    assert_eq!(error(g), GL_NO_ERROR);
 }

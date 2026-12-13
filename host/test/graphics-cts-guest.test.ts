@@ -33,7 +33,8 @@ vi.mock('node:child_process', async original => {
   };
 });
 
-const { assertCtsGroupParticipant, buildCtsGuest, ctsArguments, ctsKgpuSurface, CtsInfrastructureError } = await import('../../tests/graphics/cts-guest');
+const { assertCtsGroupParticipant, buildCtsGuest, ctsArguments, ctsCaselistArguments, ctsCaselistExportPath,
+  ctsKgpuSurface, CtsInfrastructureError } = await import('../../tests/graphics/cts-guest');
 
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
@@ -47,7 +48,7 @@ const BUILD_COMMAND = 'needs xtask bootstrap graphics-cts (developer-local; CI d
 
 describe('dEQP from its packaged grouped executables (slice 6 Task 6)', () => {
   it.skipIf(!packageBuilt())(`guest_image_has_packaged_alternative${packageBuilt() ? '' : ` (${BUILD_COMMAND})`}`, async () => {
-    for (const suite of ['egl', 'gles2'] as const) {
+    for (const suite of ['egl', 'gles2', 'gles3'] as const) {
       const guest = await buildCtsGuest(suite);
       const ordinary = new Uint8Array(readFileSync(resolveBinary(CTS_SUITES[suite].program)));
       const archive = new Uint8Array(readFileSync(resolveBinary(CTS_SUITES[suite].grouped)));
@@ -116,5 +117,28 @@ describe('dEQP from its packaged grouped executables (slice 6 Task 6)', () => {
     }
     // EGL takes no surface switch.
     expect(ctsArguments('egl', 'pbuffer')).toEqual(ctsArguments('egl', 'window'));
+    // GLES3 renders as GLES2 does, under its own name.
+    for (const surface of ['window', 'pbuffer'] as const) {
+      expect(ctsArguments('gles3', surface)).toEqual(['deqp-gles3', ...ctsArguments('gles2', surface).slice(1)]);
+    }
+    // --caselist takes no --strict.
+    for (const argv of [['gles3', 'chromium', '--caselist', '--strict']]) {
+      const run = spawnSync('bash', [join(root, 'scripts/run-graphics-cts.sh'), ...argv], { encoding: 'utf8' });
+      expect(run.status, `${argv.join(' ')}: ${run.stderr}`).toBe(2);
+      expect(run.stderr).toMatch(/usage:/);
+    }
+  });
+
+  it('caselist_run_enumerates_on_the_run_machine', () => {
+    // The case-list run creates the package's render context on the
+    // machine and config a run uses, and writes upstream's default name
+    // under /tmp.
+    const args = ctsCaselistArguments('gles3', 'window');
+    expect(args[0]).toBe('deqp-gles3');
+    expect(args).toEqual(expect.arrayContaining(['--deqp-runmode=txt-caselist', '--deqp-archive-dir=/cts',
+      '--deqp-caselist-export-file=/tmp/${packageName}-cases.${typeExtension}',
+      ...ctsArguments('gles3', 'window').filter(arg => !/caselist-file|log-filename|archive-dir/.test(arg))]));
+    expect(args.some(arg => arg.startsWith('--deqp-caselist-file='))).toBe(false);
+    expect(ctsCaselistExportPath('gles3')).toBe('/tmp/dEQP-GLES3-cases.txt');
   });
 });

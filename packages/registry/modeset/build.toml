@@ -1,9 +1,7 @@
 script_path = "packages/registry/modeset/build-modeset.sh"
-# The GL driver is the SDK sysroot's libEGL.a and libGLESv2.a, the Rust
-# driver (crates/kandelo-gl), so a driver edit re-keys every SDK package
-# through the sysroot inputs (Rust GPU slice 8, ruling F16). libgbm and
-# libdrm are the SDK sysroot's too, built from the sources below. The
-# import check reads the program-extension registry.
+# libgbm and libdrm are the SDK sysroot's, built from the sources below.
+# The GL driver inputs are declared below. The import check reads the
+# program-extension registry.
 inputs = [
   "packages/registry/modeset/build-modeset.sh",
   "programs/modeset.c",
@@ -18,6 +16,13 @@ inputs = [
   "scripts/package-build-roots.sh",
   "scripts/check-kgpu-gl-imports.py",
   "abi/program-extensions.json",
+  # The GL driver, the SDK sysroot's libEGL.a and libGLESv2.a
+  # (scripts/build-gl-driver.sh). It is not a global toolchain input:
+  # this package links it, so it declares it.
+  "cargo:kandelo-gl",
+  "crates/kandelo-gl/build-archive.sh",
+  "sdk/rust/wasm32-unknown-kandelo.json",
+  "scripts/build-gl-driver.sh",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"

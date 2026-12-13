@@ -3,11 +3,10 @@ repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"
 revision    = 7
 
-# The GL driver is the SDK sysroot's libEGL.a and libGLESv2.a, the Rust
-# driver (crates/kandelo-gl), so a driver edit re-keys every SDK package
-# through the sysroot inputs (Rust GPU slice 8, ruling F16). libgbm and
-# libdrm are the SDK sysroot's too, built from the sources below. The
-# import check reads the program-extension registry.
+# The GL driver (the SDK sysroot's libEGL.a and libGLESv2.a) reaches this
+# key through wlroots, which declares its inputs. libgbm and libdrm are the
+# SDK sysroot's, built from the sources below. The import check reads the
+# program-extension registry.
 inputs = [
   "packages/registry/cage/build-cage.sh",
   "packages/registry/cage/patches/0001-initial-scale-from-connector-density.patch",

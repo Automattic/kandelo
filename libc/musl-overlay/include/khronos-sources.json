@@ -1,0 +1,34 @@
+{
+  "sources": {
+    "opengl": {
+      "repository": "https://github.com/KhronosGroup/OpenGL-Registry",
+      "revision": "9cb90ca4902d588bef3c830fbb1da484893bd5fb"
+    },
+    "egl": {
+      "repository": "https://github.com/KhronosGroup/EGL-Registry",
+      "revision": "e80a2e0050f02ae349e822f964671e364e05e711"
+    }
+  },
+  "files": [
+    { "path": "GLES2/gl2.h", "source": "opengl", "upstream": "api/GLES2/gl2.h", "derivation": "copy", "spdx": "MIT",
+      "sha256": "822ced52b4cb67bb36446c82b3ca049dc1df5b3f7a011c7d77085a05efb9194e" },
+    { "path": "GLES2/gl2ext.h", "source": "opengl", "upstream": "api/GLES2/gl2ext.h", "derivation": "copy", "spdx": "MIT",
+      "sha256": "dfdf409b4d7c55a63e1c8bb45a2695337c65e0ef05f07e73d1b40963e7ea8fc4" },
+    { "path": "GLES2/gl2platform.h", "source": "opengl", "upstream": "api/GLES2/gl2platform.h", "derivation": "copy", "spdx": "Apache-2.0",
+      "sha256": "f5da0747540a50be5f44aad264aae45bdf157a192c40f17487dd9a2f99c71b6c" },
+    { "path": "GLES3/gl3.h", "source": "opengl", "upstream": "api/GLES3/gl3.h", "derivation": "copy", "spdx": "MIT",
+      "sha256": "b56feb7c5a1de8ed0be161fa5205900f24d15d16fe72005ef68d236c3c39982d" },
+    { "path": "GLES3/gl3platform.h", "source": "opengl", "upstream": "api/GLES3/gl3platform.h", "derivation": "copy", "spdx": "Apache-2.0",
+      "sha256": "a9e060dae5a2b11c5a889b679692b7089a10a7e03ebfbb6cf28217f6e322fb08" },
+    { "path": "EGL/egl.h", "source": "egl", "upstream": "api/EGL/egl.h", "derivation": "generated", "spdx": "Apache-2.0",
+      "sha256": "a7c24c828bf2e1a4dfe6511b4f4812b948a285eb54787074015896976d4da076" },
+    { "path": "EGL/eglext.h", "source": "egl", "upstream": "api/EGL/eglext.h", "derivation": "generated", "spdx": "Apache-2.0",
+      "sha256": "a5f574a0074001400c6c50232235ee00e9a67b2168bfd1c364ba0f6f52e5a75c" },
+    { "path": "EGL/eglplatform.h", "source": "egl", "upstream": "api/EGL/eglplatform.h", "derivation": "patched", "spdx": "Apache-2.0",
+      "patch": "EGL/eglplatform.h.patch",
+      "upstream_sha256": "25b5391655effcf363a38fa00c3154f356a3eab3d35dc067847875513cf1e441",
+      "sha256": "a644610fbd078d0905d537a649d55aec684791d34978f12998cd55af870220d2" },
+    { "path": "KHR/khrplatform.h", "source": "egl", "upstream": "api/KHR/khrplatform.h", "derivation": "copy", "spdx": "MIT",
+      "sha256": "7b1e01aaa7ad8f6fc34b5c7bdf79ebf5189bb09e2c4d2e79fc5d350623d11e83" }
+  ]
+}

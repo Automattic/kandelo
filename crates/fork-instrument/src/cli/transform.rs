@@ -94,10 +94,10 @@ pub(super) fn run(
     // those checks and leaves such a module unchanged.
     match stack_check::guard(artifact.bytes(), false) {
         Ok(Some(guarded)) => {
-            if guarded.removed_dwarf_lines {
+            if let Some(reason) = &guarded.dwarf_removed {
                 eprintln!(
-                    "wasm-fork-instrument: removed DWARF: the shadow-stack check could not keep \
-                     its code offsets (an optimizer compacted the code)"
+                    "wasm-fork-instrument: removed DWARF, which could not be moved with the \
+                     shadow-stack check: {reason}"
                 );
             }
             // The checks move every later instruction; the map must move too.

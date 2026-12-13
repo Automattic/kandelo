@@ -1189,6 +1189,8 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       maxVfsFileReadBytes: msg.config.maxVfsFileReadBytes,
       enableSyscallLog: msg.config.enableSyscallLog,
       syscallLogPtrWidth: msg.config.syscallLogPtrWidth,
+      // The logical processors the browser may run workers on.
+      cpuCount: navigator.hardwareConcurrency || undefined,
       // The kgpu GPU worker: every machine is a kgpu display machine, with a
       // renderer only with an executor URL and OffscreenCanvas
       // (kgpu-browser.ts).

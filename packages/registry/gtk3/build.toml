@@ -16,4 +16,13 @@ inputs = [
   "packages/registry/gtk3/src/wasm-a11y-signal-contracts.patch",
   "packages/registry/gtk3/src/gtklabel-queue-resize-widget.patch",
   "scripts/package-build-roots.sh",
+  # The GL driver, the SDK sysroot's libEGL.a and libGLESv2.a
+  # (scripts/build-gl-driver.sh). It is not a global toolchain input.
+  # GTK links it, and its consumers inherit these inputs through gtk3's
+  # key.
+  "cargo:kandelo-gl",
+  "crates/kandelo-gl/build-archive.sh",
+  "sdk/rust/wasm32-unknown-kandelo.json",
+  "scripts/build-gl-driver.sh",
+  "scripts/write-graphics-pkgconfig.sh",
 ]

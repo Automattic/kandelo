@@ -1,0 +1,51 @@
+# dEQP GLES3 programs whose expected link failure the linker decides
+# (GLSL ES 3.00.6 §4.3.4 to §4.3.9 and the OpenGL ES 3.0 program
+# rules), grouped by the rule that refuses them; the section each
+# message cites is the rule. Each line is `<case> | <fragment>`: the
+# fragment occurs in the program's first error message.
+
+# the fragment shader uses the varying X, which is not declared by the vertex shader (§4.3.5, L0007)
+linkage.varying.rules.illegal_usage_1 | the fragment shader uses the varying 'var', which is not declared by the vertex shader (§4.3.5, L0007)
+
+# the uniform X has a different precision in the vertex and fragment shaders (for a structure, in a field): uniforms of one name have one precision (§4.2.4, §4.3.4, L0001)
+linkage.uniform.basic.precision_conflict_1 | the uniform 'u_val' has a different precision in the vertex and fragment shaders (for a structure, in a field): uniforms of one name have one precision (§4.2.4, §4.3.4, L0001)
+linkage.uniform.basic.precision_conflict_2 | the uniform 'u_val' has a different precision in the vertex and fragment shaders (for a structure, in a field): uniforms of one name have one precision (§4.2.4, §4.3.4, L0001)
+linkage.uniform.basic.precision_conflict_3 | the uniform 'u_val' has a different precision in the vertex and fragment shaders (for a structure, in a field): uniforms of one name have one precision (§4.2.4, §4.3.4, L0001)
+linkage.uniform.basic.precision_conflict_4 | the uniform 'u_val' has a different precision in the vertex and fragment shaders (for a structure, in a field): uniforms of one name have one precision (§4.2.4, §4.3.4, L0001)
+linkage.uniform.struct.precision_conflict_1 | the uniform 'val' has a different precision in the vertex and fragment shaders (for a structure, in a field): uniforms of one name have one precision (§4.2.4, §4.3.4, L0001)
+linkage.uniform.struct.precision_conflict_2 | the uniform 'val' has a different precision in the vertex and fragment shaders (for a structure, in a field): uniforms of one name have one precision (§4.2.4, §4.3.4, L0001)
+linkage.uniform.struct.precision_conflict_3 | the uniform 'val' has a different precision in the vertex and fragment shaders (for a structure, in a field): uniforms of one name have one precision (§4.2.4, §4.3.4, L0001)
+linkage.uniform.struct.precision_conflict_4 | the uniform 'val' has a different precision in the vertex and fragment shaders (for a structure, in a field): uniforms of one name have one precision (§4.2.4, §4.3.4, L0001)
+
+# the uniform X has type struct Struct in both shaders, but the structures differ in their fields: uniforms of one name have one type (§4.2.4, §4.3.4, L0001)
+linkage.uniform.struct.type_conflict_1 | the uniform 'val' has type struct Struct in both shaders, but the structures differ in their fields: uniforms of one name have one type (§4.2.4, §4.3.4, L0001)
+linkage.uniform.struct.type_conflict_2 | the uniform 'val' has type struct Struct in both shaders, but the structures differ in their fields: uniforms of one name have one type (§4.2.4, §4.3.4, L0001)
+linkage.uniform.struct.type_conflict_3 | the uniform 'val' has type struct Struct in both shaders, but the structures differ in their fields: uniforms of one name have one type (§4.2.4, §4.3.4, L0001)
+
+# the uniform block X differs between the vertex and fragment shaders in their layout qualifiers: blocks of one name must match (§4.3.7)
+linkage.uniform.block.layout_qualifier_mismatch_1 | the uniform block 'Block' differs between the vertex and fragment shaders in their layout qualifiers: blocks of one name must match (§4.3.7)
+linkage.uniform.block.layout_qualifier_mismatch_2 | the uniform block 'Block' differs between the vertex and fragment shaders in their layout qualifiers: blocks of one name must match (§4.3.7)
+linkage.uniform.block.layout_qualifier_mismatch_3 | the uniform block 'Block' differs between the vertex and fragment shaders in their layout qualifiers: blocks of one name must match (§4.3.7)
+linkage.uniform.block.layout_qualifier_mismatch_4 | the uniform block 'Block' differs between the vertex and fragment shaders in their layout qualifiers: blocks of one name must match (§4.3.7)
+
+# the uniform block X differs between the vertex and fragment shaders in their members' layout qualifiers: blocks of one name must match (§4.3.7)
+linkage.uniform.block.layout_qualifier_mismatch_5 | the uniform block 'Block' differs between the vertex and fragment shaders in their members' layout qualifiers: blocks of one name must match (§4.3.7)
+
+# the uniform block X differs between the vertex and fragment shaders in their members' names or types: blocks of one name must match (§4.3.7)
+linkage.uniform.block.members_mismatch | the uniform block 'Block' differs between the vertex and fragment shaders in their members' names or types: blocks of one name must match (§4.3.7)
+linkage.uniform.block.type_mismatch | the uniform block 'Block' differs between the vertex and fragment shaders in their members' names or types: blocks of one name must match (§4.3.7)
+
+# the varying X has type float in the vertex shader and vec2 in the fragment shader (§4.3.5, L0008)
+linkage.varying.rules.type_mismatch_1 | the varying 'var' has type float in the vertex shader and vec2 in the fragment shader (§4.3.5, L0008)
+linkage.varying.rules.type_mismatch_2 | the varying 'var' has type float in the vertex shader and vec2 in the fragment shader (§4.3.5, L0008)
+
+# the varying X has type int in the vertex shader and uint in the fragment shader (§4.3.5, L0008)
+linkage.varying.rules.type_mismatch_3 | the varying 'var' has type int in the vertex shader and uint in the fragment shader (§4.3.5, L0008)
+
+# the varying X has type struct S in both shaders, but the structures differ (§4.3.5, L0008)
+linkage.varying.rules.struct_type_mismatch_1 | the varying 'var' has type struct S in both shaders, but the structures differ (§4.3.5, L0008)
+linkage.varying.rules.struct_type_mismatch_2 | the varying 'var' has type struct S in both shaders, but the structures differ (§4.3.5, L0008)
+linkage.varying.rules.struct_type_mismatch_3 | the varying 'var' has type struct S in both shaders, but the structures differ (§4.3.5, L0008)
+
+# the varying X is flat in the vertex shader and smooth in the fragment shader: their interpolation qualifiers must match (§4.3.9)
+linkage.varying.rules.interpolation_mismatch_1 | the varying 'var' is flat in the vertex shader and smooth in the fragment shader: their interpolation qualifiers must match (§4.3.9)

@@ -22,7 +22,7 @@
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
-use crate::ast::{ParameterDirection, Precision, VarId};
+use crate::ast::{Interpolation, ParameterDirection, Precision, VarId};
 use crate::fold::Values;
 use crate::source::SourceLoc;
 use crate::symbol::Symbol;
@@ -35,9 +35,14 @@ pub enum Storage {
     Temporary,
     /// `const` (a compile-time constant), or a `const in` parameter.
     Const,
+    /// A vertex input: 1.00's `attribute`, 3.00's vertex `in`.
     Attribute,
     Uniform,
+    /// A vertex output or fragment input: 1.00's `varying`, 3.00's
+    /// vertex `out` and fragment `in`.
     Varying,
+    /// A GLSL ES 3.00 fragment `out`.
+    Output,
     Parameter(ParameterDirection),
     /// A built-in special variable (§7.1, §7.2).
     Special,
@@ -59,6 +64,17 @@ pub struct Variable {
     pub value: Option<Values>,
     /// `invariant` (§4.6.1), declared or by `#pragma STDGL invariant(all)`.
     pub invariant: bool,
+    /// GLSL ES 3.00: the interpolation qualifier of an input or output
+    /// (`smooth` when it has none, §4.3.9).
+    pub interpolation: Option<Interpolation>,
+    /// GLSL ES 3.00: `centroid in` or `centroid out`.
+    pub centroid: bool,
+    /// GLSL ES 3.00: `layout(location = n)` of a vertex input or fragment
+    /// output.
+    pub location: Option<u32>,
+    /// GLSL ES 3.00: the uniform block ([`crate::check::Checked::blocks`])
+    /// the variable is a member, or the instance, of.
+    pub block: Option<u32>,
     pub global: bool,
     pub builtin: bool,
     /// The shader refers to the variable after preprocessing (static use,
@@ -80,6 +96,10 @@ impl Variable {
             read_only: false,
             value: None,
             invariant: false,
+            interpolation: None,
+            centroid: false,
+            location: None,
+            block: None,
             global: false,
             builtin: false,
             used: false,
@@ -124,12 +144,16 @@ pub enum Entry {
     /// User function overloads (global scope only); the checker keeps
     /// them by name.
     Functions,
+    /// GLSL ES 3.00: a uniform block's name (an index into
+    /// `crate::check::Checked::blocks`), which names nothing an
+    /// expression or declaration can use (§4.3.7).
+    Block(u32),
 }
 
 #[derive(Clone, Debug, Default)]
 struct Scope {
     names: BTreeMap<Symbol, Entry>,
-    precision: [Option<Precision>; 5],
+    precision: [Option<Precision>; PrecisionClass::COUNT],
 }
 
 /// The stack of open scopes.

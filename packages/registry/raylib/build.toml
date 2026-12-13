@@ -1,0 +1,35 @@
+script_path = "packages/registry/raylib/build-raylib.sh"
+# libgbm and libdrm are the SDK sysroot's. The GL driver inputs are
+# declared below; the import check reads the program-extension registry.
+inputs = [
+  "packages/registry/raylib/build-raylib.sh",
+  "packages/registry/raylib/raylib-gallery.c",
+  "packages/registry/raylib/patches/0001-reset-frame-timer-on-window-reinit.patch",
+  "sdk/cmake/kandelo-toolchain.cmake",
+  "sdk/cmake/kandelo-toolchain-common.cmake",
+  "sdk/cmake/Platform/Kandelo.cmake",
+  "sdk/activate.sh",
+  "images/vfs/scripts/create-deterministic-zip.sh",
+  "libc/glue/libgbm_stub.c",
+  "libc/glue/drm_format_info.h",
+  "scripts/build-musl.sh",
+  "scripts/build-dri-stubs.sh",
+  "scripts/install-local-binary.sh",
+  "scripts/package-build-roots.sh",
+  "scripts/run-wasm-fork-instrument.sh",
+  "scripts/wasm-artifact-guards.sh",
+  "scripts/check-kgpu-gl-imports.py",
+  "abi/program-extensions.json",
+  # The GL driver, the SDK sysroot's libEGL.a and libGLESv2.a
+  # (scripts/build-gl-driver.sh). It is not a global toolchain input:
+  # this package links it, so it declares it.
+  "cargo:kandelo-gl",
+  "crates/kandelo-gl/build-archive.sh",
+  "sdk/rust/wasm32-unknown-kandelo.json",
+  "scripts/build-gl-driver.sh",
+  "scripts/write-graphics-pkgconfig.sh",
+]
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1
+publication_state = "pending"

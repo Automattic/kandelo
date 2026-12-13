@@ -1,0 +1,199 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Inverted sample coverage</title>
+<pre id="result">Running</pre>
+<script>
+// OpenGL ES 3.0.6 §4.1.3: with SAMPLE_COVERAGE enabled the fragment coverage
+// is ANDed with a temporary coverage generated from SAMPLE_COVERAGE_VALUE,
+// and "if SAMPLE_COVERAGE_INVERT is TRUE, the temporary coverage is inverted
+// (all bit values are inverted) before it is ANDed". For a given value and
+// pixel the mask is fixed (the invariance requirement in the same section),
+// so the masks for (v, FALSE) and (v, TRUE) are complements: together they
+// cover every sample of the pixel exactly once. The number of 1s must also
+// grow with the value (proportionality): value 0 gives no samples, 1 gives
+// all samples.
+//
+// This mirrors dEQP-GLES3.functional.multisample.fbo_{4,max}_samples.
+// sample_coverage_invert and .proportionality_sample_coverage_inverted
+// (es3fMultisampleTests.cpp): render into an RGBA8 multisample renderbuffer
+// twice the viewport size, resolve with blitFramebuffer, read the viewport,
+// which dEQP places at a position derived from the case name.
+//  - sample_coverage_invert: additive blending; 25 triangles in a fan drawn
+//    with no coverage mask, then with SAMPLE_COVERAGE on, drawn with values
+//    i/24 and again with the same values inverted. The two images must be
+//    identical.
+//  - proportionality_sample_coverage_inverted: 5·samples iterations of a red
+//    full-viewport quad with value 1 - k/(n-1) inverted; summed red must
+//    never decrease, the first image must be black, the last all red.
+// A direct check follows: for each value, red with (v, FALSE) and green with
+// (v, TRUE) into black; after resolve every pixel must have R + G = 255.
+// It also reports the fraction of samples (v, FALSE) and (v, TRUE) cover on
+// their own, which must sum to 1.
+try {
+  const canvas = document.createElement('canvas');
+  const gl = canvas.getContext('webgl2', {antialias: false});
+  if (!gl) throw new Error('no WebGL 2');
+  const maxSamples = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA8, gl.SAMPLES)[0];
+
+  const shader = (type, text) => {
+    const s = gl.createShader(type); gl.shaderSource(s, text); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, shader(gl.VERTEX_SHADER, '#version 300 es\nin highp vec4 a_position;\nin mediump vec4 a_color;\nout mediump vec4 v_color;\nvoid main()\n{\n    gl_Position = a_position;\n    v_color = a_color;\n}\n'));
+  gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, '#version 300 es\nin mediump vec4 v_color;\nlayout(location = 0) out mediump vec4 o_color;\nvoid main()\n{\n    o_color = v_color;\n}\n'));
+  gl.bindAttribLocation(prog, 0, 'a_position'); gl.bindAttribLocation(prog, 1, 'a_color');
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  gl.useProgram(prog);
+  const posBuf = gl.createBuffer(), colBuf = gl.createBuffer();
+  const tri = (p0, p1, p2, c) => {
+    gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([...p0, 0, 1, ...p1, 0, 1, ...p2, 0, 1]), gl.STREAM_DRAW);
+    gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, colBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([...c, ...c, ...c]), gl.STREAM_DRAW);
+    gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  };
+  const quad = c => { tri([-1, -1], [1, -1], [-1, 1], c); tri([-1, 1], [1, -1], [1, 1], c); };
+
+  // dEQP's de::Random (deRandom.c) seeded with deStringHash(case name).
+  function Rnd(seed) {
+    let x = (-(seed | 0) ^ 123456789) >>> 0, y = Math.imul(362436069, seed) >>> 0;
+    let z = (521288629 ^ (seed >>> 7)) >>> 0, w = (88675123 ^ (seed << 3)) >>> 0;
+    this.u32 = () => { const t = (x ^ (x << 11)) >>> 0; x = y; y = z; z = w; w = ((w ^ (w >>> 19)) ^ (t ^ (t >>> 8))) >>> 0; return w; };
+    this.getInt = (lo, hi) => lo + (this.u32() % ((hi - lo + 1) >>> 0));
+  }
+  const stringHash = s => { let h = 5381; for (const ch of s) h = (Math.imul(h, 33) + ch.charCodeAt(0)) >>> 0; return h; };
+
+  function makeTarget(samples, vp) {
+    const size = 2 * vp;
+    const rb = (n) => { const r = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, r); gl.renderbufferStorageMultisample(gl.RENDERBUFFER, n, gl.RGBA8, size, size); return r; };
+    const fb = r => { const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, r); if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('incomplete'); return f; };
+    const ms = fb(rb(samples)), resolve = fb(rb(0));
+    gl.bindFramebuffer(gl.FRAMEBUFFER, ms);
+    return {ms, resolve, size, vp};
+  }
+  function readImage(T, vx, vy) {
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, T.ms);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, T.resolve);
+    gl.blitFramebuffer(0, 0, T.size, T.size, 0, 0, T.size, T.size, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, T.resolve);
+    const px = new Uint8Array(T.vp * T.vp * 4);
+    gl.readPixels(vx, vy, T.vp, T.vp, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, T.ms);
+    return px;
+  }
+  const resetState = () => { gl.disable(gl.BLEND); gl.disable(gl.SAMPLE_COVERAGE); gl.sampleCoverage(1, false); gl.colorMask(true, true, true, true); };
+
+  function coverageInvert(samples, name) {
+    const T = makeTarget(samples, 256), rnd = new Rnd(stringHash(name));
+    const vx = rnd.getInt(0, T.size - T.vp), vy = rnd.getInt(0, T.size - T.vp);
+    gl.viewport(vx, vy, T.vp, T.vp);
+    const pattern = invert => {
+      for (let i = 0; i < 25; i++) {
+        gl.sampleCoverage(i / 24, invert);
+        const a0 = 2 * Math.PI * i / 25, a1 = 2 * Math.PI * (i + 0.5) / 25;
+        tri([0, 0], [Math.cos(a0) * 0.95, Math.sin(a0) * 0.95], [Math.cos(a1) * 0.95, Math.sin(a1) * 0.95],
+          [0.4 + i / 25 * 0.6, 0.5 + i / 25 * 0.3, 0.6 - i / 25 * 0.5, 0.7 - i / 25 * 0.7]);
+      }
+    };
+    gl.enable(gl.BLEND); gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.ONE, gl.ONE);
+    gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+    pattern(false);
+    const plain = readImage(T, vx, vy);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.SAMPLE_COVERAGE);
+    pattern(false);
+    pattern(true);
+    const cov = readImage(T, vx, vy);
+    resetState();
+    let diff = 0, first = null;
+    for (let i = 0; i < plain.length; i += 4)
+      if ([0, 1, 2, 3].some(k => plain[i + k] !== cov[i + k])) { diff++; first ??= {x: (i / 4) % T.vp, y: Math.floor(i / 4 / T.vp), plain: Array.from(plain.slice(i, i + 4)), coverage: Array.from(cov.slice(i, i + 4))}; }
+    return {viewport: [vx, vy], differingPixels: diff, first};
+  }
+
+  function proportionalityInverted(samples, name) {
+    const T = makeTarget(samples, 32), rnd = new Rnd(stringHash(name));
+    const vx = rnd.getInt(0, T.size - T.vp), vy = rnd.getInt(0, T.size - T.vp);
+    gl.viewport(vx, vy, T.vp, T.vp);
+    gl.enable(gl.SAMPLE_COVERAGE);
+    const n = Math.max(2, samples * 5), sums = [];
+    let failure = null;
+    for (let k = 0; k < n; k++) {
+      gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.sampleCoverage(1 - k / (n - 1), true);
+      quad([1, 0, 0, 1]);
+      const px = readImage(T, vx, vy);
+      let sum = 0; for (let i = 0; i < px.length; i += 4) sum += px[i];
+      sums.push(sum);
+      if (!failure && k > 0 && sum < sums[k - 1]) failure = `red sum fell at iteration ${k} (${sums[k - 1]} -> ${sum})`;
+      if (!failure && k === 0 && sum !== 0) failure = `iteration 0 (value 1.0 inverted) not black: red sum ${sum}`;
+      if (!failure && k === n - 1 && sum !== 255 * T.vp * T.vp) failure = `last iteration (value 0.0 inverted) not all red: red sum ${sum}`;
+    }
+    resetState();
+    return {viewport: [vx, vy], iterations: n, redSums: sums, failure};
+  }
+
+  // Direct spec check: mask(v) and its inverse partition each pixel's samples.
+  function complement(samples) {
+    const T = makeTarget(samples, 32);
+    gl.viewport(0, 0, T.size, T.size);
+    gl.enable(gl.SAMPLE_COVERAGE);
+    const out = {};
+    const steps = Array.from({length: 4 * samples + 1}, (_, i) => i / (4 * samples));
+    for (const v of steps) {
+      gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.sampleCoverage(v, false); quad([1, 0, 0, 1]);
+      gl.sampleCoverage(v, true); quad([0, 1, 0, 1]);
+      const px = readImage(T, 0, 0);
+      const hist = {};
+      let bad = 0;
+      for (let i = 0; i < px.length; i += 4) {
+        const k = `${px[i]},${px[i + 1]}`;
+        hist[k] = (hist[k] || 0) + 1;
+        if (Math.abs(px[i] + px[i + 1] - 255) > 2) bad++;
+      }
+      // Fraction of samples each mask covers on its own.
+      const alone = invert => {
+        gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.sampleCoverage(v, invert); quad([1, 0, 0, 1]);
+        const p = readImage(T, 0, 0);
+        let sum = 0; for (let i = 0; i < p.length; i += 4) sum += p[i];
+        return +(sum / 255 / (p.length / 4)).toFixed(4);
+      };
+      out[v.toFixed(4)] = {badPixels: bad, rg: hist, coveredPlain: alone(false), coveredInverted: alone(true)};
+    }
+    resetState();
+    return out;
+  }
+
+  const results = {};
+  for (const [group, samples] of [['fbo_4_samples', 4], ['fbo_max_samples', maxSamples]]) {
+    results[group] = {
+      samples,
+      sample_coverage_invert: coverageInvert(samples, 'sample_coverage_invert'),
+      proportionality_sample_coverage_inverted: proportionalityInverted(samples, 'proportionality_sample_coverage_inverted'),
+      complement: complement(samples),
+    };
+  }
+  const failed = [];
+  for (const [g, r] of Object.entries(results)) {
+    if (r.sample_coverage_invert.differingPixels) failed.push(`${g}.sample_coverage_invert`);
+    if (r.proportionality_sample_coverage_inverted.failure) failed.push(`${g}.proportionality_sample_coverage_inverted`);
+    const badValues = Object.entries(r.complement).filter(([, c]) => c.badPixels).map(([v]) => v);
+    if (badValues.length) failed.push(`${g}.complement@${badValues.join('/')}`);
+  }
+  const error = gl.getError();
+  const verdict = error !== gl.NO_ERROR ? 'inconclusive' : failed.length ? 'reproduced' : 'not-reproduced';
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const details = {failed, error, maxSamples, renderer: gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : gl.RENDERER), results};
+  window.__reproVerdict = {verdict, details: JSON.stringify(details)};
+  document.querySelector('#result').textContent = JSON.stringify({verdict, details}, null, 2);
+} catch (error) {
+  window.__reproVerdict = {verdict: 'inconclusive', details: JSON.stringify({error: String(error && error.stack || error)})};
+}
+</script>

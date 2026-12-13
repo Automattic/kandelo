@@ -5,6 +5,7 @@
 #include <sched.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -15,6 +16,9 @@ enum {
 };
 
 static unsigned char large_mask[LARGE_MASK_SIZE];
+/* The machine's processors, from argv[1], and the raw mask naming them. */
+static long expected_cpus = 1;
+static unsigned char expected_mask[KERNEL_MASK_SIZE];
 static pthread_mutex_t worker_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t worker_cond = PTHREAD_COND_INITIALIZER;
 static pid_t worker_tid;
@@ -55,7 +59,7 @@ static int expect_raw_mask(pid_t pid, long size, unsigned char *mask,
         fprintf(stderr, "%s returned %ld errno %d\n", label, result, errno);
         return -1;
     }
-    if (mask[0] != 1 || mask[1] != 0 || mask[2] != 0 || mask[3] != 0) {
+    if (memcmp(mask, expected_mask, KERNEL_MASK_SIZE) != 0) {
         fprintf(stderr, "%s returned mask %02x %02x %02x %02x\n",
                 label, mask[0], mask[1], mask[2], mask[3]);
         return -1;
@@ -89,9 +93,16 @@ static void *affinity_worker(void *unused) {
     return NULL;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
     cpu_set_t set;
     unsigned char *bytes = (unsigned char *)&set;
+
+    if (argc > 1) {
+        expected_cpus = strtol(argv[1], NULL, 10);
+    }
+    for (long cpu = 0; cpu < expected_cpus; ++cpu) {
+        expected_mask[cpu / 8] |= (unsigned char)(1u << (cpu % 8));
+    }
 
     const long invalid_sizes[] = {
         0, 1, 3, 5, -1, (long)9007199254740997LL,
@@ -196,17 +207,18 @@ int main(void) {
         perror("sched_getaffinity");
         return 18;
     }
-    if (!CPU_ISSET(0, &set)) {
-        fputs("CPU 0 missing\n", stderr);
-        return 19;
-    }
-    for (int cpu = 1; cpu < CPU_SETSIZE; ++cpu) {
-        if (CPU_ISSET(cpu, &set)) {
-            fprintf(stderr, "unexpected CPU %d\n", cpu);
-            return 20;
+    for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+        if (!!CPU_ISSET(cpu, &set) != (cpu < expected_cpus)) {
+            fprintf(stderr, "CPU %d %s\n", cpu,
+                    cpu < expected_cpus ? "missing" : "unexpected");
+            return cpu < expected_cpus ? 19 : 20;
         }
     }
-    for (size_t i = 1; i < sizeof(set); ++i) {
+    if (CPU_COUNT(&set) != expected_cpus) {
+        fprintf(stderr, "CPU_COUNT %d\n", CPU_COUNT(&set));
+        return 23;
+    }
+    for (size_t i = KERNEL_MASK_SIZE; i < sizeof(set); ++i) {
         if (bytes[i] != 0) {
             fprintf(stderr, "libc left byte %zu as 0x%02x\n", i, bytes[i]);
             return 21;
@@ -215,7 +227,7 @@ int main(void) {
 
     long online = sysconf(_SC_NPROCESSORS_ONLN);
     long configured = sysconf(_SC_NPROCESSORS_CONF);
-    if (online != 1 || configured != 1) {
+    if (online != expected_cpus || configured != expected_cpus) {
         fprintf(stderr, "unexpected CPU counts: online=%ld configured=%ld\n",
                 online, configured);
         return 22;

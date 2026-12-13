@@ -15,7 +15,8 @@
 //!   includes the driver's depth uniform (`DEPTH_UNIFORM`, ruling F11),
 //!   blend uniform (`BLEND_UNIFORM`, ruling F12) and flip uniform
 //!   (`FLIP_UNIFORM`, slice 5 ruling G9), which every emitted program
-//!   reads. The names
+//!   reads, and the swizzle uniform (`SWIZZLE_UNIFORMS`) of each stage
+//!   an OpenGL ES 3.0 context compiled with texture lookups. The names
 //!   the driver counts active by static use but the emitted program
 //!   never reads are listed, exactly, in [`INACTIVE`];
 //! - keep WebGL 2's identifier rules: no `webgl_` or `_webgl_` prefix,
@@ -46,7 +47,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 
-use kandelo_glsl::{BLEND_UNIFORM, CompiledShader, DEPTH_UNIFORM, FLIP_UNIFORM, LinkInput, Stage, compile, emit, link};
+use kandelo_glsl::{
+    BLEND_UNIFORM, CompiledShader, DEPTH_UNIFORM, Emitted, FLIP_UNIFORM, LinkInput, SWIZZLE_UNIFORMS,
+    SWIZZLE_VECTORS, Stage, Version, compile, emit, link,
+};
 use shader_library::Expect;
 
 /// glslang's configuration: its defaults, with these replaced by the
@@ -369,6 +373,125 @@ const INACTIVE: &[(&str, &[&str], &str)] = &[
     ),
 ];
 
+/// [`INACTIVE`] for the GLES 3 corpus and the GLSL ES 3.00 programs.
+const INACTIVE_GLES3: &[(&str, &[&str], &str)] = &[
+    (
+        "texture swizzle through sampler parameters",
+        &["_kw[0]._ka"],
+        "a field of a used structure uniform that no stage reads: w[0] is read only through its \
+         b and x fields",
+    ),
+    (
+        "an unsigned integer fragment output",
+        &["_gBlendSrc"],
+        "GL neither clamps nor blends an integer output, so a shader with no float output \
+         declares no blend uniform",
+    ),
+    (
+        "linkage.uniform.struct.light_struct_highp",
+        &[
+            "_kval._kcolor",
+            "_kval._kdirection",
+            "_kval._klinearAttenuation",
+            "_kval._kposition",
+        ],
+        "fields of a used structure uniform that no stage reads",
+    ),
+    (
+        "linkage.uniform.struct.light_struct_mediump",
+        &[
+            "_kval._kcolor",
+            "_kval._kdirection",
+            "_kval._klinearAttenuation",
+            "_kval._kposition",
+        ],
+        "fields of a used structure uniform that no stage reads",
+    ),
+];
+
+/// Programs of GLSL ES 3.00's own constructs, for what the GLES 3
+/// corpus's expected-to-build cases leave out: (name, vertex shader,
+/// fragment shader).
+const TARGETED_300: &[(&str, &str, &str)] = &[
+    (
+        "fragment outputs and interpolation qualifiers",
+        "#version 300 es\nin highp vec4 p;\nflat out highp ivec2 i;\ncentroid out mediump vec4 c;\n\
+         smooth out mediump float s;\nflat centroid out highp uint u;\n\
+         void main() { i = ivec2(p.xy); c = p; s = p.z; u = uint(p.w); gl_Position = p; }\n",
+        "#version 300 es\nprecision mediump float;\nflat in highp ivec2 i;\ncentroid in vec4 c;\n\
+         smooth in float s;\nflat centroid in highp uint u;\n\
+         layout(location = 0) out vec4 color;\nlayout(location = 1) out vec2 pair[2];\n\
+         layout(location = 3) out highp ivec2 whole;\ninvariant color;\n\
+         void main() { color = c * s; whole = i + int(u); pair[0] = c.xy; pair[1] = c.zw; }\n",
+    ),
+    (
+        "one fragment output without a location",
+        "#version 300 es\nin highp vec4 p;\nvoid main() { gl_Position = p; }\n",
+        "#version 300 es\nprecision mediump float;\nout vec3 rgb;\n\
+         void main() { rgb = vec3(0.5); }\n",
+    ),
+    (
+        "an unsigned integer fragment output",
+        "#version 300 es\nin highp vec4 p;\nvoid main() { gl_Position = p; }\n",
+        "#version 300 es\nout highp uint n;\nvoid main() { n = 3u; }\n",
+    ),
+    (
+        "uniform blocks",
+        "#version 300 es\nlayout(std140, row_major) uniform A { mat2x3 m; vec4 v[2]; } a[2];\n\
+         uniform B { layout(column_major) mat3 n; float x; };\n\
+         layout(packed) uniform Unused { float y; };\nlayout(std140) uniform Kept { float z; };\n\
+         in highp vec4 p;\n\
+         void main() { gl_Position = p + vec4(a[1].m * vec2(x), 1.0) + a[0].v[1]; }\n",
+        "#version 300 es\nprecision mediump float;\n\
+         layout(std140, row_major) uniform A { highp mat2x3 m; highp vec4 v[2]; } a[2];\n\
+         struct S { mat2 q; float r[2]; };\nuniform C { S s; } c;\nout vec4 o;\n\
+         void main() { o = a[1].v[0] + vec4(c.s.q[1], c.s.r[1], 0.0); }\n",
+    ),
+    (
+        "constants of GLSL ES 3.00's types",
+        "#version 300 es\nin highp vec4 p;\nconst uint u = 7u;\n\
+         const mat2x3 m = mat2x3(1.0, 2.0, 3.0, 4.0, 5.0, 6.0);\n\
+         const float f[3] = float[3](1.0, 2.0, 3.0);\nstruct S { int a[2]; uvec2 b; };\n\
+         const S s = S(int[2](1, -2), uvec2(3u, 4u));\n\
+         void main() { gl_Position = p + vec4(m * vec2(float(u)), f[2]) \
+         + vec4(float(s.a[1]), float(s.b.y), 0.0, 0.0); }\n",
+        "#version 300 es\nprecision mediump float;\nconst ivec2 v[2] = ivec2[2](ivec2(1), ivec2(2));\n\
+         out vec4 o;\nvoid main() { o = vec4(v[1], v[0]); }\n",
+    ),
+    (
+        "texture swizzle of every lookup result type",
+        "#version 300 es\nin highp vec4 p;\nuniform sampler2D vt;\nout vec4 q;\n\
+         void main() { q = textureLod(vt, p.xy, 0.0); gl_Position = p; }\n",
+        "#version 300 es\nprecision mediump float;\nuniform sampler2D s;\nuniform highp isampler2D i;\n\
+         uniform highp usampler3D u;\nuniform mediump sampler2DShadow d;\nuniform samplerCube c;\n\
+         in vec4 q;\nout vec4 o;\nvoid main() { o = q + texture(s, vec2(0.5)) + vec4(texelFetch(i, ivec2(0), 0)) \
+         + vec4(textureGrad(u, vec3(0.0), vec3(0.0), vec3(0.0))) + vec4(texture(d, vec3(0.5))) \
+         + vec4(textureProj(d, vec4(0.5))) + textureProjOffset(s, vec3(0.5), ivec2(1)) \
+         + texture(c, vec3(1.0)) + vec4(vec2(textureSize(s, 0)), 0.0, 0.0); }\n",
+    ),
+    (
+        "texture swizzle through sampler parameters",
+        "#version 300 es\nin highp vec4 p;\nvoid main() { gl_Position = p; }\n",
+        "#version 300 es\nprecision mediump float;\n\
+         struct S { sampler2D a; float x; sampler2D b[2]; };\n\
+         uniform sampler2D s0;\nuniform S u;\nuniform S w[2];\nout vec4 o;\nvec4 one(sampler2D);\n\
+         vec4 field(S p) { return texture(p.b[1], vec2(0.5)) + one(p.a); }\n\
+         vec4 arr(sampler2D t[2]) { return texture(t[1], vec2(0.5)) + one(t[0]); }\n\
+         vec4 one(sampler2D t) { return texture(t, vec2(0.5)); }\n\
+         void main() { o = one(s0) + one(u.b[1]) + field(u) + field(w[1]) + arr(w[0].b) \
+         + texture(w[1].b[0], vec2(0.5)) + u.x * w[0].x; }\n",
+    ),
+    (
+        "texture swizzle of GLSL ES 1.00 loop-indexed samplers",
+        "attribute vec4 p;\nvarying vec4 o;\nvoid main() { o = p; gl_Position = p; }\n",
+        "precision mediump float;\nuniform sampler2D s[3];\nvarying vec4 o;\nfloat k;\n\
+         vec4 f(sampler2D t) { return texture2D(t, o.xy); }\n\
+         void g(sampler2D t) { k = texture2D(t, o.xy).x; }\n\
+         void main() { vec4 c = vec4(0.0); float z = (g(s[1]), 1.0); \
+         for (int i = 0; i < 3; i++) { c += texture2D(s[i], o.xy) + f(s[i]); } gl_FragColor = c * z; }\n",
+    ),
+];
+
 /// Files per compile-only glslangValidator run.
 const BATCH: usize = 400;
 
@@ -426,6 +549,8 @@ struct Program {
     /// `Emitted::uniforms` and `Emitted::attributes`.
     uniforms: Vec<(i32, String)>,
     attributes: Vec<(u32, String)>,
+    /// The emitted names of `Emitted::blocks`.
+    blocks: Vec<String>,
 }
 
 /// glslang's output for each file, compiled with `flags` (`-i` adds the
@@ -611,7 +736,11 @@ fn glslang_link(tool: &str, conf: &Path, p: &Program) -> Result<String, String> 
 /// locations the vertex shader declares for its inputs.
 #[derive(Default)]
 struct Reflection {
+    /// Default-block uniforms; uniform block members are not the
+    /// driver's to locate.
     uniforms: BTreeSet<String>,
+    /// Active uniform blocks, an array's elements each by its own name.
+    blocks: BTreeSet<String>,
     inputs: BTreeSet<String>,
     locations: BTreeSet<(String, u32)>,
 }
@@ -639,6 +768,12 @@ fn reflection(output: &str) -> Reflection {
             continue;
         };
         match section {
+            // A block member has its block's index; a default-block
+            // uniform has index -1.
+            "Uniform reflection:" if !fields.contains(", index -1,") => {}
+            "Uniform block reflection:" => {
+                r.blocks.insert(name.to_string());
+            }
             "Uniform reflection:" => {
                 let size: u32 = fields
                     .split(", ")
@@ -695,6 +830,7 @@ fn reflection_errors(p: &Program, r: &Reflection) -> Vec<String> {
     }
     let listed: BTreeSet<&str> = INACTIVE
         .iter()
+        .chain(INACTIVE_GLES3)
         .filter(|(case, ..)| *case == p.case)
         .flat_map(|(_, names, _)| names.iter().copied())
         .collect();
@@ -706,6 +842,16 @@ fn reflection_errors(p: &Program, r: &Reflection) -> Vec<String> {
     for i in &r.inputs {
         if !i.starts_with("gl_") && !names.contains(i.as_str()) {
             errors.push(format!("active input {i} has no driver location"));
+        }
+    }
+    // glslang counts a block active by use, where GL also counts every
+    // shared and std140 block (OpenGL ES 3.0.6 §2.12.6), so an emitted
+    // block may be missing from its list but not the reverse.
+    for b in &r.blocks {
+        if !p.blocks.contains(b) {
+            errors.push(format!(
+                "active uniform block {b} is not in the driver's list"
+            ));
         }
     }
     errors
@@ -731,9 +877,31 @@ fn add_program(
     programs: &mut Vec<Program>,
     failures: &mut String,
 ) {
+    add_program_as(
+        Version::V100,
+        dir,
+        name,
+        shaders,
+        bindings,
+        programs,
+        failures,
+    );
+}
+
+/// [`add_program`] in a context that accepts `max`: an OpenGL ES 3.0
+/// context compiles GLSL ES 3.00 as well as 1.00.
+fn add_program_as(
+    max: Version,
+    dir: &Path,
+    name: &str,
+    shaders: &[(Stage, &str)],
+    bindings: &[(&str, u32)],
+    programs: &mut Vec<Program>,
+    failures: &mut String,
+) {
     let compiled: Vec<CompiledShader> = shaders
         .iter()
-        .map(|(stage, source)| compile(*stage, &[source]))
+        .map(|(stage, source)| compile(*stage, max, &[source]))
         .collect();
     for c in compiled.iter().filter(|c| !c.ok()) {
         let _ = writeln!(
@@ -760,6 +928,7 @@ fn add_program(
         vertex,
         fragment,
         attrib_bindings: &bindings,
+        feedback: Default::default(),
     });
     if !program.ok() {
         let _ = writeln!(failures, "  {name} does not link:\n{}", program.log());
@@ -783,8 +952,9 @@ fn add_program(
         case: String::from(name),
         vertex: dir.join(format!("p{n}.vert")),
         fragment: dir.join(format!("p{n}.frag")),
-        uniforms: driver_map(&e.uniforms),
+        uniforms: driver_map(&e),
         attributes: e.attributes.clone(),
+        blocks: e.blocks.iter().map(|(_, n)| n.clone()).collect(),
     };
     std::fs::write(&p.vertex, &e.vertex).unwrap();
     std::fs::write(&p.fragment, &e.fragment).unwrap();
@@ -795,14 +965,20 @@ fn add_program(
 /// program's own, the driver's depth uniform (ruling F11,
 /// [`DEPTH_UNIFORM`]), its blend uniform (ruling F12, [`BLEND_UNIFORM`])
 /// and its flip uniform (slice 5 ruling G9, [`FLIP_UNIFORM`]), which
-/// every emitted program must read. Their
-/// locations are the driver's choice; the reflection check compares only
-/// paths.
-fn driver_map(uniforms: &[(i32, String)]) -> Vec<(i32, String)> {
-    let mut map = uniforms.to_vec();
+/// every emitted program must read, and the elements of each stage's
+/// swizzle uniform ([`SWIZZLE_UNIFORMS`]) where the stage declares one.
+/// Their locations are the driver's choice; the reflection check
+/// compares only paths.
+fn driver_map(e: &Emitted) -> Vec<(i32, String)> {
+    let mut map = e.uniforms.clone();
     map.push((-1, String::from(DEPTH_UNIFORM)));
     map.push((-1, String::from(BLEND_UNIFORM)));
     map.push((-1, String::from(FLIP_UNIFORM)));
+    for (stage, name) in SWIZZLE_UNIFORMS.iter().enumerate() {
+        if !e.swizzle[stage].is_empty() {
+            map.extend((0..SWIZZLE_VECTORS).map(|i| (-1, format!("{name}[{i}]"))));
+        }
+    }
     map
 }
 
@@ -864,6 +1040,7 @@ fn oracle_reports_failures() {
         fragment: fragment.to_path_buf(),
         uniforms: Vec::new(),
         attributes: Vec::new(),
+        blocks: Vec::new(),
     };
     assert!(
         glslang_link(&tool, &conf, &pair(&other)).is_err(),
@@ -896,6 +1073,7 @@ fn oracle_reports_failures() {
             (2, String::from("v[1]")),
         ],
         attributes: vec![(2, String::from("a"))],
+        blocks: Vec::new(),
     };
     let r = reflection(&glslang_link(&tool, &conf, &p).expect("the control links"));
     assert_eq!(reflection_errors(&p, &r), Vec::<String>::new());
@@ -942,7 +1120,7 @@ fn emitted_corpus_programs_validate_and_link_as_glsl_es_300() {
             corpus.len(),
             corpus.iter().map(|(_, cases)| cases.len()).sum::<usize>()
         ),
-        (staged_corpus::CORPUS_FILES, staged_corpus::CORPUS_CASES),
+        staged_corpus::Corpus::Gles2.size(),
         "the staged corpus is not the pinned one. Restage: {}",
         staged_corpus::stage_command()
     );
@@ -994,6 +1172,30 @@ fn emitted_corpus_programs_validate_and_link_as_glsl_es_300() {
         "{failures}"
     );
 
+    check_programs(&tool, &conf, &programs, &mut failures);
+    for (case, ..) in INACTIVE {
+        if !programs.iter().any(|p| p.case == *case) {
+            let _ = writeln!(failures, "  INACTIVE lists {case}, which is not emitted");
+        }
+    }
+    println!(
+        "glslang validated and linked {} emitted programs: {corpus_programs} from the corpus \
+         ({} pass, {} build_successful) and {} targeted",
+        programs.len(),
+        counts.0,
+        counts.1,
+        programs.len() - corpus_programs
+    );
+    assert!(
+        failures.is_empty(),
+        "emitted programs glslang refuses:\n{failures}"
+    );
+}
+
+/// Compiles each emitted shader with glslang, lints it for the operators
+/// WebGL 2 refuses, links each program's pair, and compares the
+/// reflection with the driver's map, appending what fails to `failures`.
+fn check_programs(tool: &str, conf: &Path, programs: &[Program], failures: &mut String) {
     // Each stage on its own.
     let files: Vec<PathBuf> = programs
         .iter()
@@ -1001,7 +1203,7 @@ fn emitted_corpus_programs_validate_and_link_as_glsl_es_300() {
         .collect();
     let mut compile_failed = BTreeSet::new();
     let (mut linted, mut refused_files) = (0, 0);
-    for (file, messages) in glslang_outputs(&tool, &conf, &dir, &files, &["-i"]) {
+    for (file, messages) in glslang_outputs(tool, conf, &dir_of(programs), &files, &["-i"]) {
         let p = programs
             .iter()
             .find(|p| p.vertex == file || p.fragment == file)
@@ -1054,7 +1256,7 @@ fn emitted_corpus_programs_validate_and_link_as_glsl_es_300() {
                     if compile_failed.contains(&p.case) {
                         continue;
                     }
-                    match glslang_link(&tool, &conf, p) {
+                    match glslang_link(tool, conf, p) {
                         Ok(text) => {
                             let errors = reflection_errors(p, &reflection(&text));
                             reflected.lock().unwrap().push((i, errors));
@@ -1081,15 +1283,9 @@ fn emitted_corpus_programs_validate_and_link_as_glsl_es_300() {
             p.vertex.display()
         );
     }
-    for (case, ..) in INACTIVE {
-        if !programs.iter().any(|p| p.case == *case) {
-            let _ = writeln!(failures, "  INACTIVE lists {case}, which is not emitted");
-        }
-    }
     println!(
-        "reflection: {} programs checked, {reflection_failures} differ, {} listed inactive",
-        reflected.len(),
-        INACTIVE.len()
+        "reflection: {} programs checked, {reflection_failures} differ",
+        reflected.len()
     );
     let mut link_failures = link_failures.into_inner().unwrap();
     link_failures.sort();
@@ -1103,13 +1299,98 @@ fn emitted_corpus_programs_validate_and_link_as_glsl_es_300() {
             p.case
         );
     }
+}
+
+/// The directory the programs' files are in.
+fn dir_of(programs: &[Program]) -> PathBuf {
+    programs
+        .first()
+        .and_then(|p| p.vertex.parent())
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+}
+
+/// The GLES 3 corpus's programs expected to build, compiled as an OpenGL
+/// ES 3.0 context compiles them, under the same checks.
+#[test]
+fn emitted_gles3_corpus_programs_validate_and_link_as_glsl_es_300() {
+    let tool = glslang();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("emit-oracle-gles3");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let conf = config(&tool, &dir);
+
+    let which = staged_corpus::Corpus::Gles3;
+    let corpus = staged_corpus::corpus_of(which);
+    assert_eq!(
+        (
+            corpus.len(),
+            corpus.iter().map(|(_, cases)| cases.len()).sum::<usize>()
+        ),
+        which.size(),
+        "the staged corpus is not the pinned one. Restage: {}",
+        staged_corpus::stage_command()
+    );
+    let mut failures = String::new();
+    let mut programs = Vec::new();
+    let mut counts = (0, 0);
+    for (_, cases) in corpus {
+        for case in cases {
+            match case.expect {
+                Expect::Pass => counts.0 += 1,
+                Expect::BuildSuccessful => counts.1 += 1,
+                _ => continue,
+            }
+            let shaders: Vec<(Stage, &str)> = case
+                .shaders
+                .iter()
+                .map(|(st, src)| (*st, src.as_str()))
+                .collect();
+            add_program_as(
+                Version::V300,
+                &dir,
+                &case.name,
+                &shaders,
+                &[],
+                &mut programs,
+                &mut failures,
+            );
+        }
+    }
+    assert_eq!(counts, (3387, 74), "pass and build_successful cases");
+    let corpus_programs = programs.len();
+    for (name, vs, fs) in TARGETED_300 {
+        let shaders = [(Stage::Vertex, *vs), (Stage::Fragment, *fs)];
+        add_program_as(
+            Version::V300,
+            &dir,
+            name,
+            &shaders,
+            &[],
+            &mut programs,
+            &mut failures,
+        );
+    }
+    assert_eq!(
+        programs.len() - corpus_programs,
+        TARGETED_300.len(),
+        "{failures}"
+    );
+    check_programs(&tool, &conf, &programs, &mut failures);
+    for (case, ..) in INACTIVE_GLES3 {
+        if !programs.iter().any(|p| p.case == *case) {
+            let _ = writeln!(
+                failures,
+                "  INACTIVE_GLES3 lists {case}, which is not emitted"
+            );
+        }
+    }
     println!(
-        "glslang validated and linked {} emitted programs: {corpus_programs} from the corpus \
-         ({} pass, {} build_successful) and {} targeted",
+        "glslang validated and linked {} emitted programs: {corpus_programs} of the GLES 3 \
+         corpus ({} pass, {} build_successful) and {} targeted",
         programs.len(),
         counts.0,
         counts.1,
-        programs.len() - corpus_programs
+        TARGETED_300.len()
     );
     assert!(
         failures.is_empty(),

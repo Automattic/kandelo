@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Select complete upstream EGL/GLES2 build graphs without changing tests."""
+"""Select complete upstream EGL/GLES2/GLES3 build graphs without changing tests."""
 import hashlib
 import json
 from pathlib import Path

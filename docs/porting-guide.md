@@ -265,8 +265,14 @@ ioctl sequence, complete drain, and zero discarded data.
 The SDK sysroot's `libEGL.a` and `libGLESv2.a` are the Rust driver
 (`crates/kandelo-gl`; see the SDK guide, "Sysroot platform libraries"). A
 GL package links `-lEGL -lGLESv2` (or `pkg-config egl glesv2`) like any
-other library and needs no dependency for the driver: a driver edit
-re-keys every SDK package through the sysroot inputs. Run
+other library and needs no dependency for the driver. The driver is not a
+global package input, so a package that links it declares its inputs in
+`build.toml` (`cargo:kandelo-gl`, `crates/kandelo-gl/build-archive.sh`,
+`sdk/rust/wasm32-unknown-kandelo.json`, `scripts/build-gl-driver.sh`,
+`scripts/write-graphics-pkgconfig.sh`) unless it reaches GL through a
+dependency that already declares them, such as `sdl2` or `wlroots`. The
+resolver refuses a program that imports `kandelo.kgpu.v2` without that
+declaration, so a driver edit always re-keys the packages that link it. Run
 `scripts/check-kgpu-gl-imports.py` on each linked GL program, and declare
 the check and `abi/program-extensions.json` (which it reads) as build
 inputs, so a change to either re-keys the package. EGL and GLES are

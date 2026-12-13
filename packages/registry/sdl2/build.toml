@@ -18,6 +18,15 @@ inputs = [
   "libc/glue/libgbm_stub.c",
   "libc/glue/drm_format_info.h",
   "scripts/build-dri-stubs.sh",
+  # The GL driver, the SDK sysroot's libEGL.a and libGLESv2.a
+  # (scripts/build-gl-driver.sh). It is not a global toolchain input.
+  # sdl2.pc adds -lEGL -lGLESv2 to every consumer's link, and consumers
+  # inherit these inputs through sdl2's key.
+  "cargo:kandelo-gl",
+  "crates/kandelo-gl/build-archive.sh",
+  "sdk/rust/wasm32-unknown-kandelo.json",
+  "scripts/build-gl-driver.sh",
+  "scripts/write-graphics-pkgconfig.sh",
 ]
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "UNPUBLISHED"

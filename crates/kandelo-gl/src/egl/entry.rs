@@ -16,7 +16,7 @@ use crate::gles::{
     glBlendEquation, glBlendEquationSeparate, glBlendFunc, glBlendFuncSeparate, glClear, glClearColor,
     glClearDepthf, glClearStencil, glColorMask, glCullFace, glDepthFunc, glDepthMask, glDepthRangef, glDisable,
     glDisableVertexAttribArray, glEnable, glEnableVertexAttribArray, glFinish, glFlush, glFrontFace,
-    glGetBooleanv, glGetError, glGetFloatv, glGetIntegerv, glGetString, glGetVertexAttribPointerv,
+    glGetBooleanv, glGetError, glGetFloatv, glGetIntegerv, glGetString, glGetStringi, glGetVertexAttribPointerv,
     glGetVertexAttribfv, glGetVertexAttribiv, glHint, glIsEnabled, glLineWidth, glPixelStorei, glPolygonOffset,
     glReadPixels, glSampleCoverage, glScissor, glStencilFunc, glStencilFuncSeparate, glStencilMask,
     glStencilMaskSeparate, glStencilOp, glStencilOpSeparate, glUseProgram, glVertexAttrib1f, glVertexAttrib1fv,
@@ -33,8 +33,8 @@ use crate::gles::{
     glAttachShader, glBindAttribLocation, glCompileShader, glCreateProgram, glCreateShader, glDeleteProgram,
     glDeleteShader, glDetachShader, glGetActiveAttrib, glGetActiveUniform, glGetAttachedShaders, glGetAttribLocation,
     glGetProgramInfoLog, glGetProgramiv, glGetShaderInfoLog, glGetShaderPrecisionFormat, glGetShaderSource,
-    glGetShaderiv, glGetUniformLocation, glIsProgram, glIsShader, glLinkProgram, glReleaseShaderCompiler,
-    glShaderBinary, glShaderSource, glValidateProgram,
+    glGetFragDataLocation, glGetShaderiv, glGetUniformLocation, glIsProgram, glIsShader, glLinkProgram,
+    glReleaseShaderCompiler, glShaderBinary, glShaderSource, glValidateProgram,
 };
 use crate::gles::{
     glDeleteRenderbuffers, glFramebufferRenderbuffer, glFramebufferTexture2D, glGenRenderbuffers,
@@ -47,6 +47,37 @@ use crate::gles::{
     glUniform4i, glUniform4iv, glUniformMatrix2fv, glUniformMatrix3fv, glUniformMatrix4fv, glDrawArrays,
     glDrawElements,
 };
+use crate::gles::{
+    glGetUniformuiv, glUniform1ui, glUniform1uiv, glUniform2ui, glUniform2uiv, glUniform3ui, glUniform3uiv,
+    glUniform4ui, glUniform4uiv, glUniformMatrix2x3fv, glUniformMatrix2x4fv, glUniformMatrix3x2fv,
+    glUniformMatrix3x4fv, glUniformMatrix4x2fv, glUniformMatrix4x3fv,
+};
+use crate::gles::{glBindVertexArray, glDeleteVertexArrays, glGenVertexArrays, glIsVertexArray};
+use crate::gles::{glGetTransformFeedbackVarying, glTransformFeedbackVaryings};
+use crate::gles::{
+    glGetActiveUniformBlockName, glGetActiveUniformBlockiv, glGetActiveUniformsiv, glGetUniformBlockIndex,
+    glGetUniformIndices, glUniformBlockBinding,
+};
+use crate::gles::{
+    glDrawArraysInstanced, glDrawElementsInstanced, glGetVertexAttribIiv, glGetVertexAttribIuiv, glVertexAttribDivisor,
+    glVertexAttribI4i, glVertexAttribI4iv, glVertexAttribI4ui, glVertexAttribI4uiv, glVertexAttribIPointer,
+};
+use crate::gles::{glCopyBufferSubData, glDrawRangeElements, glGetInteger64v};
+use crate::gles::{glBindBufferBase, glBindBufferRange, glBindSampler, glBindTransformFeedback, glDrawBuffers};
+use crate::gles::{glGetInteger64i_v, glGetIntegeri_v, glGetQueryiv, glIsTransformFeedback, glReadBuffer};
+use crate::gles::{glBeginQuery, glDeleteQueries, glEndQuery, glGenQueries, glGetQueryObjectuiv, glIsQuery};
+use crate::gles::{glBeginTransformFeedback, glDeleteTransformFeedbacks, glEndTransformFeedback};
+use crate::gles::{glGenTransformFeedbacks, glPauseTransformFeedback, glResumeTransformFeedback};
+use crate::gles::{glClearBufferfi, glClearBufferfv, glClearBufferiv, glClearBufferuiv, glFramebufferTextureLayer};
+use crate::gles::{glCopyTexSubImage3D, glTexImage3D, glTexStorage2D, glTexStorage3D, glTexSubImage3D};
+use crate::gles::{glCompressedTexImage3D, glCompressedTexSubImage3D};
+use crate::gles::{glBlitFramebuffer, glGetInternalformativ, glRenderbufferStorageMultisample};
+use crate::gles::{glInvalidateFramebuffer, glInvalidateSubFramebuffer};
+use crate::gles::{glDeleteSamplers, glGenSamplers, glGetSamplerParameterfv, glGetSamplerParameteriv, glIsSampler};
+use crate::gles::{glSamplerParameterf, glSamplerParameterfv, glSamplerParameteri, glSamplerParameteriv};
+use crate::gles::{glFlushMappedBufferRange, glGetBufferParameteri64v, glGetBufferPointerv, glMapBufferRange, glUnmapBuffer};
+use crate::gles::{glClientWaitSync, glDeleteSync, glFenceSync, glGetSynciv, glIsSync, glWaitSync};
+use crate::gles::{glGetProgramBinary, glProgramBinary, glProgramParameteri};
 use crate::gles::{glGetGraphicsResetStatusEXT, glGetnUniformfvEXT, glGetnUniformivEXT, glReadnPixelsEXT};
 use crate::gles::{glGetGraphicsResetStatusKHR, glGetnUniformfvKHR, glGetnUniformivKHR, glReadnPixelsKHR};
 use crate::kgpu::KgpuDevice;
@@ -720,7 +751,7 @@ procs! {
     eglDupNativeFenceFDANDROID, eglCreateImage, eglCreateImageKHR, eglDestroyImage, eglDestroyImageKHR,
     eglQueryDmaBufFormatsEXT, eglQueryDmaBufModifiersEXT, glEGLImageTargetTexture2DOES,
     glEGLImageTargetRenderbufferStorageOES,
-    glGetError, glGetString, glGetBooleanv, glGetIntegerv, glGetFloatv, glViewport, glClearColor,
+    glGetError, glGetString, glGetStringi, glGetBooleanv, glGetIntegerv, glGetFloatv, glViewport, glClearColor,
     glClear, glReadPixels, glFlush, glFinish, glActiveTexture, glBindBuffer, glBindFramebuffer,
     glBindRenderbuffer, glBindTexture, glBlendColor, glBlendEquation, glBlendEquationSeparate, glBlendFunc,
     glBlendFuncSeparate, glClearDepthf, glClearStencil, glColorMask, glCullFace, glDepthFunc, glDepthMask,
@@ -741,10 +772,35 @@ procs! {
     glReleaseShaderCompiler, glShaderBinary, glCreateProgram, glDeleteProgram, glIsProgram, glAttachShader,
     glDetachShader, glGetAttachedShaders, glLinkProgram, glValidateProgram, glGetProgramiv,
     glGetProgramInfoLog, glBindAttribLocation, glGetActiveAttrib, glGetActiveUniform, glGetAttribLocation,
-    glGetUniformLocation, glGetUniformfv, glGetUniformiv, glUniform1f, glUniform1fv, glUniform1i,
+    glGetUniformLocation, glGetFragDataLocation, glGetUniformfv, glGetUniformiv, glUniform1f, glUniform1fv, glUniform1i,
     glUniform1iv, glUniform2f, glUniform2fv, glUniform2i, glUniform2iv, glUniform3f, glUniform3fv,
     glUniform3i, glUniform3iv, glUniform4f, glUniform4fv, glUniform4i, glUniform4iv, glUniformMatrix2fv,
     glUniformMatrix3fv, glUniformMatrix4fv, glDrawArrays, glDrawElements,
+    glGetUniformuiv, glUniform1ui, glUniform2ui, glUniform3ui, glUniform4ui, glUniform1uiv, glUniform2uiv,
+    glUniform3uiv, glUniform4uiv, glUniformMatrix2x3fv, glUniformMatrix3x2fv, glUniformMatrix2x4fv,
+    glUniformMatrix4x2fv, glUniformMatrix3x4fv, glUniformMatrix4x3fv,
+    glGenVertexArrays, glDeleteVertexArrays, glBindVertexArray, glIsVertexArray,
+    glVertexAttribIPointer, glVertexAttribI4i, glVertexAttribI4ui, glVertexAttribI4iv, glVertexAttribI4uiv,
+    glGetVertexAttribIiv, glGetVertexAttribIuiv, glVertexAttribDivisor, glDrawArraysInstanced, glDrawElementsInstanced,
+    glTransformFeedbackVaryings, glGetTransformFeedbackVarying,
+    glGetUniformIndices, glGetActiveUniformsiv, glGetUniformBlockIndex, glGetActiveUniformBlockiv,
+    glGetActiveUniformBlockName, glUniformBlockBinding,
+    glDrawRangeElements, glGetInteger64v, glCopyBufferSubData, glMapBufferRange, glFlushMappedBufferRange,
+    glUnmapBuffer, glGetBufferPointerv, glGetBufferParameteri64v,
+    glBindTransformFeedback, glIsTransformFeedback, glBindBufferBase, glBindBufferRange, glGetIntegeri_v,
+    glGenTransformFeedbacks, glDeleteTransformFeedbacks, glBeginTransformFeedback, glEndTransformFeedback,
+    glPauseTransformFeedback, glResumeTransformFeedback,
+    glGetInteger64i_v, glDrawBuffers, glReadBuffer, glBindSampler, glGetQueryiv,
+    glGenQueries, glDeleteQueries, glIsQuery, glBeginQuery, glEndQuery, glGetQueryObjectuiv,
+    glFramebufferTextureLayer, glClearBufferiv, glClearBufferuiv, glClearBufferfv, glClearBufferfi,
+    glTexImage3D, glTexSubImage3D, glCopyTexSubImage3D, glCompressedTexImage3D, glCompressedTexSubImage3D,
+    glTexStorage2D, glTexStorage3D,
+    glBlitFramebuffer, glRenderbufferStorageMultisample, glInvalidateFramebuffer, glInvalidateSubFramebuffer,
+    glGetInternalformativ,
+    glGenSamplers, glDeleteSamplers, glIsSampler, glSamplerParameteri, glSamplerParameteriv, glSamplerParameterf,
+    glSamplerParameterfv, glGetSamplerParameteriv, glGetSamplerParameterfv,
+    glFenceSync, glIsSync, glDeleteSync, glClientWaitSync, glWaitSync, glGetSynciv,
+    glGetProgramBinary, glProgramBinary, glProgramParameteri,
     glGetGraphicsResetStatusEXT, glReadnPixelsEXT, glGetnUniformfvEXT, glGetnUniformivEXT,
     glGetGraphicsResetStatusKHR, glReadnPixelsKHR, glGetnUniformfvKHR, glGetnUniformivKHR,
 }

@@ -22,7 +22,11 @@
 //!
 //! Upload staging copies (`record_upload`, the tight rows of a texture
 //! upload in the driver's heap) follow the same rule: they travel with
-//! their stream into `in_flight` and are released only with it.
+//! their stream into `in_flight` and are released only with it. So do the
+//! words occlusion query results are written to (`record_result`): the GPU
+//! worker writes one before its submission retires, so the word must
+//! outlive the query object, which the program may delete, and the
+//! context, which it may destroy, until then.
 //!
 //! A submission packs its staging copies into a staging arena (slice
 //! review S1): chunks of at most `ARENA_CHUNK` bytes, each one READ entry
@@ -72,8 +76,10 @@
 
 use crate::kgpu::{Buffer, Device, KGPU_MAX_BUFFERS, KGPU_MAX_STREAM};
 use alloc::collections::VecDeque;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
-use crate::kgpu::KGPU_ACCESS_READ;
+use core::sync::atomic::AtomicU32;
+use crate::kgpu::{KGPU_ACCESS_READ, KGPU_ACCESS_WRITE};
 use wasm_posix_shared::kgpu::KGPU_ACCESS_BO;
 use kgpu_stream::{Command, Encoder, RECORD_HEADER_SIZE, STREAM_HEADER_SIZE, prog};
 
@@ -109,12 +115,17 @@ pub(crate) const ARENA_CHUNK: usize = 64 << 10;
 /// One submission the GPU may not have read yet.
 struct InFlight {
     seqno: u64,
+    /// Its index among the context's successful submissions.
+    ordinal: u64,
     stream: Vec<u8>,
     /// Held only so the memory stays allocated; dropped at retirement.
     #[allow(dead_code)]
     staging: Vec<(u32, Vec<u8>)>,
     /// The staging copies' total length.
     staging_bytes: usize,
+    /// The query result words it writes; held, as `staging` is.
+    #[allow(dead_code)]
+    results: Vec<Arc<AtomicU32>>,
 }
 
 pub struct CommandBuffer {
@@ -134,6 +145,8 @@ pub struct CommandBuffer {
     staging: Vec<(u32, Vec<u8>)>,
     /// The chunk of `staging` later uploads are packed into, if any.
     open: Option<usize>,
+    /// The query result words the queued records write (`record_result`).
+    results: Vec<Arc<AtomicU32>>,
     /// Submitted streams not yet known to be retired, oldest first, with
     /// their sequence numbers and staging copies. Their bytes must not
     /// change (module docs).
@@ -166,6 +179,7 @@ impl CommandBuffer {
             buffers: Vec::new(),
             staging: Vec::new(),
             open: None,
+            results: Vec::new(),
             last_seqno: None,
             in_flight: VecDeque::new(),
             spare: Vec::new(),
@@ -182,9 +196,17 @@ impl CommandBuffer {
         self.kgpu
     }
 
-    /// How many submissions have succeeded.
+    /// How many submissions have succeeded: also the ordinal the queued
+    /// submission will have.
     pub fn submissions(&self) -> u64 {
         self.submissions
+    }
+
+    /// The sequence number of submission `ordinal` while it is held, or
+    /// `None` once it is known to have retired (or for the queued one,
+    /// which has none yet).
+    pub fn seqno_of(&self, ordinal: u64) -> Option<u64> {
+        self.in_flight.iter().find(|f| f.ordinal == ordinal).map(|f| f.seqno)
     }
 
     /// Records that every submission up to `seqno` has retired (a wait on
@@ -198,6 +220,14 @@ impl CommandBuffer {
                 self.spare = stream;
             }
         }
+    }
+
+    /// Whether submission `seqno` is known to have retired: a wait on it or
+    /// a later submission succeeded, which released every stream up to it.
+    /// A submission not yet seen retired answers `false` even if the GPU
+    /// has finished it; only a kgpu wait or poll tells.
+    pub fn retired(&self, seqno: u64) -> bool {
+        self.in_flight.front().is_none_or(|f| f.seqno > seqno)
     }
 
     /// The newest held submission whose retirement leaves fewer than
@@ -422,6 +452,22 @@ impl CommandBuffer {
         Ok(())
     }
 
+    /// Queues the readback record `command` builds from its buffer table
+    /// index, writing one query result into `word`, which the submission
+    /// holds until it retires (module docs). The record is in submission
+    /// `submissions()` once this returns.
+    pub fn record_result(
+        &mut self,
+        dev: &mut impl Device,
+        command: impl Fn(u32) -> Command,
+        word: Arc<AtomicU32>,
+    ) -> Result<(), i32> {
+        let address = word.as_ptr() as usize as u64;
+        self.record_readback(dev, command, Buffer::memory(address, kgpu_stream::query::RESULT_BYTES, KGPU_ACCESS_WRITE))?;
+        self.results.push(word);
+        Ok(())
+    }
+
     /// Queues the upload record `command` builds from the buffer table
     /// index and byte offset of `staging` (an upload's tight bytes, not
     /// empty) in the submission's staging arena (module docs). `staging`
@@ -561,7 +607,9 @@ impl CommandBuffer {
         let staging = core::mem::take(&mut self.staging);
         let staging_bytes = staging.iter().map(|(_, chunk)| chunk.len()).sum();
         self.held_bytes += staging_bytes;
-        self.in_flight.push_back(InFlight { seqno, stream, staging, staging_bytes });
+        let results = core::mem::take(&mut self.results);
+        let ordinal = self.submissions;
+        self.in_flight.push_back(InFlight { seqno, ordinal, stream, staging, staging_bytes, results });
         // Several flushes under one lock wait once, for the newest target:
         // retiring it retires every earlier one.
         self.throttle = self.throttle.max(throttle);
@@ -580,6 +628,7 @@ impl CommandBuffer {
         self.bytes = Vec::new();
         self.buffers = Vec::new();
         self.staging = Vec::new();
+        self.results = Vec::new();
         self.open = None;
         self.spare = Vec::new();
     }
@@ -591,6 +640,7 @@ impl CommandBuffer {
         self.bytes.clear();
         self.buffers.clear();
         self.staging.clear();
+        self.results.clear();
         self.open = None;
     }
 

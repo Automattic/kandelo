@@ -1,0 +1,15 @@
+--- a/EGL/eglplatform.h
++++ b/EGL/eglplatform.h
+@@ -76,6 +76,12 @@
+ typedef int EGLNativePixmapType;
+ typedef int EGLNativeWindowType;
+ 
++#elif defined(__wasm__)
++
++typedef void *EGLNativeDisplayType;
++typedef void *EGLNativePixmapType;
++typedef void *EGLNativeWindowType;
++
+ #elif defined(__WINSCW__) || defined(__SYMBIAN32__)  /* Symbian */
+ 
+ typedef int   EGLNativeDisplayType;

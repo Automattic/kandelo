@@ -47,15 +47,45 @@ export interface KgpuBackend {
    * the bound framebuffer object, else the bound surface. A refusal (a
    * framebuffer object WebGL 2 finds incomplete) answers a negative errno. */
   clear(context: number, mask: number): number;
+  /** Clear one buffer of the bound target under the context's clear
+   * state, as glClearBuffer: COLOR 0x1800 draw buffer `drawbuffer` with
+   * `value`'s words as floats (`kind` 0), ints (1) or unsigned ints (2);
+   * DEPTH 0x1801 to `depth`; STENCIL 0x1802 to `stencil`; or
+   * DEPTH_STENCIL 0x84f9 to both (stream version 24). */
+  clearBuffer(context: number, buffer: number, drawbuffer: number, kind: number, value: number[], depth: number,
+    stencil: number): number;
+  /** Copy rectangle `src` (x0, y0, x1, y1) of framebuffer object `read`'s
+   * read buffer, depth or stencil onto rectangle `dst` of framebuffer
+   * object `draw`'s draw buffers, depth or stencil, under the context's
+   * scissor alone (glBlitFramebuffer, stream version 24). Framebuffer 0 is
+   * the bound surface. The executor checked the record, the names and the
+   * mask and filter; the guest driver decided every other rule. `resolve`
+   * is the record's `BlitResolve`: width, height and the color, depth and
+   * stencil formats, all 0 for a direct blit. Otherwise `read` is
+   * multisampled and `src` and `dst` mirror each other: `src` is resolved,
+   * unscissored, into single-sampled images of those formats and that size
+   * over the same rectangle, and that copy blitted onto `dst`. */
+  blitFramebuffer(context: number, read: number, draw: number, src: number[], dst: number[], mask: number,
+    filter: number, resolve: number[]): number;
+  /** Make the attachments of framebuffer object `framebuffer` (0: the bound
+   * surface) that `attachments` names undefined in a rectangle
+   * (glInvalidateSubFramebuffer, stream version 24): bit i names
+   * COLOR_ATTACHMENT0, DEPTH_ATTACHMENT, STENCIL_ATTACHMENT, then
+   * COLOR_ATTACHMENT1 to 3. */
+  invalidateFramebuffer(context: number, framebuffer: number, attachments: number, x: number, y: number, w: number,
+    h: number): number;
   /** Read `w`x`h` pixels of the context's bound target into `out`, rows
    * bottom to top as GL reads them: RGBA bytes (`type` UNSIGNED_BYTE
    * 0x1401, the default; `w*h*4` bytes) from a fixed-point color buffer,
    * or RGBA floats (FLOAT 0x1406; `w*h*16` bytes) from a floating-point
-   * one (stream version 21). */
+   * one (stream version 21); or, from stream version 24, RGBA_INTEGER
+   * ints (INT 0x1404) or unsigned ints (UNSIGNED_INT 0x1405) from an
+   * integer one, or packed RGBA words (UNSIGNED_INT_2_10_10_10_REV
+   * 0x8368; `w*h*4` bytes) from an RGB10_A2 one. */
   readPixels(context: number, x: number, y: number, w: number, h: number, out: Uint8Array, type?: number): number;
-  /** Create texture `texture` of `target` (TEXTURE_2D 0x0de1 or
-   * TEXTURE_CUBE_MAP 0x8513) in the context, with no images and GL's
-   * initial parameters. */
+  /** Create texture `texture` of `target` (TEXTURE_2D 0x0de1,
+   * TEXTURE_CUBE_MAP 0x8513, TEXTURE_3D 0x806f or TEXTURE_2D_ARRAY 0x8c1a)
+   * in the context, with no images and GL's initial parameters. */
   createTexture(context: number, texture: number, target: number): number;
   destroyTexture(context: number, texture: number): void;
   /** Specify an image of `face` (TEXTURE_2D or a cube face) from tight-row
@@ -66,6 +96,43 @@ export interface KgpuBackend {
   /** Replace a region of an image from tight-row `pixels`. */
   textureSubImage(context: number, texture: number, face: number, level: number, x: number, y: number,
     width: number, height: number, format: number, type: number, pixels: Uint8Array): number;
+  /** Specify image `level` of a 3D or 2D array texture (`target` is its
+   * target), `depth` images or layers of `width`x`height`, from `pixels`:
+   * every image in turn, each in tight rows bottom row first, or with
+   * unspecified contents for null. The executor has checked every
+   * argument against ES 3.0 and WebGL 2. */
+  texImage3D(context: number, texture: number, target: number, level: number, internalformat: number,
+    width: number, height: number, depth: number, format: number, type: number, pixels: Uint8Array | null): number;
+  /** Replace a region of a 3D or 2D array image from `pixels`, laid out
+   * as `texImage3D`'s. */
+  texSubImage3D(context: number, texture: number, target: number, level: number, x: number, y: number, z: number,
+    width: number, height: number, depth: number, format: number, type: number, pixels: Uint8Array): number;
+  /** Write `depth` and `stencil` (one value each per texel, rows bottom
+   * first) into the `width` x `height` rectangle at (`x`, `y`) of image
+   * `level` of `target` (a 2D target, a cube face, or a 2D array target,
+   * whose layer `layer` it is) of a DEPTH32F_STENCIL8 texture, as an
+   * upload of FLOAT_32_UNSIGNED_INT_24_8_REV texels would. WebGL 2 takes
+   * no such data, so the backend draws them (`depthStencilByDraw`). The
+   * executor split the texels, clamped each depth to [0, 1] and checked the
+   * region (`depth_stencil.rs`). -ENOTSUP if the image cannot be attached;
+   * nothing is written then. */
+  depthStencilSubImage(context: number, texture: number, target: number, level: number, x: number, y: number,
+    layer: number, width: number, height: number, depth: Float32Array, stencil: Uint8Array): number;
+  /** Replace a region of layer `zoffset` of a 3D or 2D array image from the
+   * bound target's color buffer. The executor calls it only when no
+   * component changes size and no row reverses, which WebGL 2 copies as
+   * one. */
+  textureCopySub3D(context: number, texture: number, target: number, level: number, xoffset: number,
+    yoffset: number, zoffset: number, x: number, y: number, width: number, height: number): number;
+  /** Replace a region of any image (`target` a 2D image, a cube face, or a
+   * 3D or 2D array target) from the other-data twin of `buffer`, starting
+   * `offset` bytes into its store, laid out with the given row length,
+   * image height and alignment (OpenGL ES 3.0's unpack state; 0 means the
+   * region's own width or height). The executor has made the twin and
+   * checked that the bytes lie inside its store. */
+  textureSubImageFromBuffer(context: number, texture: number, target: number, level: number, x: number, y: number,
+    z: number, width: number, height: number, depth: number, format: number, type: number, buffer: number,
+    offset: number, rowLength: number, imageHeight: number, alignment: number): number;
   /** Specify an image from the bound target's color buffer. */
   textureCopy(context: number, texture: number, face: number, level: number, internalformat: number,
     x: number, y: number, width: number, height: number): number;
@@ -81,8 +148,19 @@ export interface KgpuBackend {
    * copies through its own memory (`readPixels`, `textureSubImage`). */
   textureBlitSub(context: number, texture: number, face: number, level: number, xoffset: number, yoffset: number,
     x: number, y: number, width: number, height: number, flipY: boolean): number;
-  /** Set MIN_FILTER, MAG_FILTER, WRAP_S or WRAP_T to a legal value. */
+  /** Set an integer or enum texture parameter (the executor's
+   * `tex::PARAMS`, WRAP_R, or OpenGL ES 3.0's BASE_LEVEL, MAX_LEVEL,
+   * COMPARE_MODE and COMPARE_FUNC) to a legal value. */
   textureParam(context: number, texture: number, pname: number, value: number): number;
+  /** Set a floating-point texture parameter (MIN_LOD or MAX_LOD). */
+  textureParamF(context: number, texture: number, pname: number, value: number): number;
+  /** Give texture `texture` of `target` (its own target) `levels` levels
+   * of sized `internalformat` at once, level 0 `width`x`height` (and
+   * `depth` images or layers for a 3D or 2D array texture; 1 otherwise),
+   * and make it immutable: WebGL 2's texStorage2D or texStorage3D. The
+   * executor has checked the record against ES 3.0.6 §3.8.4. */
+  texStorage(context: number, texture: number, target: number, levels: number, internalformat: number,
+    width: number, height: number, depth: number): number;
   generateMipmap(context: number, texture: number): number;
   /** Create buffer `buffer`'s `twin` (0: other data, 1: element data;
    * crates/gpu-executor `Twin`, Ruling S15) in the context with an empty
@@ -92,27 +170,50 @@ export interface KgpuBackend {
   createBuffer(context: number, buffer: number, twin: number): number;
   destroyBuffer(context: number, buffer: number, twin: number): void;
   /** Replace a twin's store with `size` bytes of `data`, or zero-filled for
-   * null, and `usage` (STREAM_DRAW, STATIC_DRAW or DYNAMIC_DRAW). */
+   * null, and `usage` (one of ES 3.0's nine, which WebGL 2 shares). */
   bufferData(context: number, buffer: number, twin: number, size: number, usage: number, data: Uint8Array | null): number;
   /** Replace the bytes at `offset` of a twin's store with `data`. */
   bufferSubData(context: number, buffer: number, twin: number, offset: number, data: Uint8Array): number;
   /** Fill the twin opposite `from` with `size` bytes read from `from`'s
    * store (`getBufferSubData`, since WebGL 2 copies nothing between the
-   * two types) and `usage`. */
+   * two types) and `usage`: a twin just made, or one whose store `from`'s
+   * has overtaken (`readPixelsToBuffer`). */
   seedBuffer(context: number, buffer: number, from: number, size: number, usage: number): number;
   /** Fill `out` with the store bytes at `offset` of a twin (the executor
    * checked the region lies inside the store). The worker writes `out`
    * across the guest's destination afterwards. */
   readBuffer(context: number, buffer: number, twin: number, offset: number, out: Uint8Array): number;
+  /** Copy `size` bytes at `readOffset` of buffer `read`'s `twin` to
+   * `writeOffset` of buffer `write`'s (`copyBufferSubData`, stream version
+   * 24). Both twins exist and are of one type; the executor checked the
+   * regions. */
+  copyBuffer(context: number, twin: number, read: number, write: number, readOffset: number, writeOffset: number,
+    size: number): number;
+  /** Read `w`x`h` pixels of the bound target at (`x`, `y`) as `readPixels`
+   * does (`type` UNSIGNED_BYTE or FLOAT), in tight rows, into buffer
+   * `buffer`'s other-data twin at `offset` (`readPixels` with the twin bound
+   * to PIXEL_PACK_BUFFER, stream version 24). The executor made the twin
+   * and checked the rows lie inside its store. */
+  readPixelsToBuffer(context: number, x: number, y: number, w: number, h: number, type: number, buffer: number,
+    offset: number): number;
   /** Compile `vertex` and `fragment` (GLSL ES 3.00) and link them as
    * program `program` of the context, binding each attribute's
    * [location, name] before the link and resolving each uniform's
    * [location, name] once afterwards (an inactive name resolves to
    * nothing). A refusal returns a negative errno after writing the info
    * log and both sources to the console, for the developer: the guest
-   * learns only that its context faulted. */
+   * learns only that its context faulted. `varyings`, when given and not
+   * empty, are the vertex outputs the program captures in transform
+   * feedback, by emitted name in capture order, in buffer `mode`
+   * (INTERLEAVED_ATTRIBS or SEPARATE_ATTRIBS), which WebGL 2 must be given
+   * before the link; the executor checked both. `blocks`, when given, are
+   * the program's uniform blocks by emitted name in the guest driver's
+   * block order: block i reads uniform buffer binding point i
+   * (`uniformBlockBinding`), and a name WebGL finds no active block for is
+   * a refusal. */
   createProgram(context: number, program: number, vertex: string, fragment: string,
-    attributes: [number, string][], uniforms: [number, string][]): number;
+    attributes: [number, string][], uniforms: [number, string][], varyings?: string[], mode?: number,
+    blocks?: string[]): number;
   /** Release a program the context holds and does not use. */
   destroyProgram(context: number, program: number): void;
   /** Make `program` the one the context's draws run; 0: none. */
@@ -127,6 +228,13 @@ export interface KgpuBackend {
    * if WebGL refused the call, so no error is left pending for another
    * context's call in the GL context all of them share. */
   uniform(context: number, program: number, location: number, type: number, count: number, values: Uint32Array): number;
+  /** Make uniform buffer binding point `index` read `size` bytes at
+   * `offset` of buffer `buffer`'s other-data twin for the context's next
+   * draw (`bindBufferRange`); buffer 0: bind nothing there. The executor
+   * checked the range and unbinds every point after the draw, so no
+   * uniform buffer stays bound where transform feedback could need it.
+   * Answers 0, or `-ENOENT` for an unknown context or buffer. */
+  uniformBuffer(context: number, index: number, buffer: number, offset: number, size: number): number;
   /** Make generic attribute `index`'s array in the context's vertex array
    * object read buffer `buffer`'s other-data twin: `size` components of
    * `type`, `normalized` 0 or 1, every `stride` bytes from `offset`. The
@@ -146,6 +254,30 @@ export interface KgpuBackend {
    * (0, 0, 0, 1) texture of that target, which an incomplete texture
    * samples as (GLES 2.0.25 §3.8.2). */
   textureBind(context: number, unit: number, target: number, texture: number): void;
+  /** Make texture unit `unit` sample a 1x1 texture of `target` of sampler
+   * kind `kind` (kgpu_stream::uni::SampleKind: 1 int, 2 uint, 3 shadow) in
+   * the context's later draws, as an incomplete texture samples for such a
+   * sampler: (0, 0, 0, 1), or 0 for a shadow sampler (ES 3.0.6 §3.9.2.1).
+   * WebGL 2 draws a sampler only from a texture of its own kind. The
+   * executor chose the kind; the backend only binds it. */
+  textureBindBlack(context: number, unit: number, target: number, kind: number): void;
+  /** Create sampler object `sampler` in the context with the initial
+   * parameters (ES 3.0.6 Table 6.10): WebGL 2's createSampler. The
+   * executor has checked the name is nonzero and free. */
+  createSampler(context: number, sampler: number): number;
+  /** Delete a sampler; a unit that sampled with it samples with its
+   * texture's own parameters again. */
+  destroySampler(context: number, sampler: number): void;
+  /** Set an integer or enum parameter of a sampler (one a sampler object
+   * has: the filters, wraps and depth comparison) to a legal value. */
+  samplerParam(context: number, sampler: number, pname: number, value: number): number;
+  /** Set a floating-point parameter of a sampler (MIN_LOD or MAX_LOD). */
+  samplerParamF(context: number, sampler: number, pname: number, value: number): number;
+  /** Make texture unit `unit` sample with the context's sampler `sampler`
+   * in its later draws, whatever texture it holds; 0: with the texture's
+   * own parameters (ES 3.0.6 §3.8.2). The guest driver chose, unit by
+   * unit; the backend only binds what it is told. */
+  samplerBind(context: number, unit: number, sampler: number): void;
   /** Draw `count` vertices from `first` as `mode` primitives with the
    * context's program, vertex arrays, current values, textures and state
    * into its bound target, applying whatever of that another context's
@@ -155,6 +287,55 @@ export interface KgpuBackend {
   /** As `draw`, of `count` indices of `type` at `offset` of buffer
    * `buffer`'s element twin, which the executor made. */
   drawIndexed(context: number, mode: number, count: number, type: number, buffer: number, offset: number): number;
+  /** As `attribPointer`, of integer components the context's draws read
+   * as integers (`vertexAttribIPointer`, stream version 24): `type` is a
+   * byte, short or int type, signed or unsigned. */
+  attribIPointer(context: number, index: number, buffer: number, size: number, type: number, stride: number,
+    offset: number): number;
+  /** Set one generic attribute's current value to four integers, signed,
+   * or unsigned if `unsigned` is 1; `x` to `w` are the 32-bit words'
+   * bits as unsigned numbers. */
+  attribCurrentI(context: number, index: number, unsigned: number, x: number, y: number, z: number, w: number): void;
+  /** Make one array of the context's vertex array object advance once
+   * every `divisor` instances (0: once a vertex). */
+  attribDivisor(context: number, index: number, divisor: number): void;
+  /** As `draw`, `instances` times (`drawArraysInstanced`). */
+  drawInstanced(context: number, mode: number, first: number, count: number, instances: number): number;
+  /** As `drawIndexed`, `instances` times (`drawElementsInstanced`). */
+  drawIndexedInstanced(context: number, mode: number, count: number, type: number, buffer: number, offset: number,
+    instances: number): number;
+  /** Make transform feedback binding point `index` write `size` bytes at
+   * `offset` of buffer `buffer`'s other-data twin (`bindBufferRange`), or
+   * with buffer 0 unbind it (`bindBufferBase` of null). The executor binds
+   * a draw's points just before `feedbackDraw` and unbinds them after. */
+  feedbackRange(context: number, index: number, buffer: number, offset: number, size: number): number;
+  /** As `drawInstanced`, capturing the program's transform feedback
+   * varyings into the bound points in primitive mode `mode`, under
+   * `RASTERIZER_DISCARD` if `discard` is 1: the draw's state is applied,
+   * the backend's own scratch buffer bindings are released (WebGL 2 refuses
+   * a capture into a buffer bound elsewhere), and the capture begins and
+   * ends around the one draw. */
+  feedbackDraw(context: number, mode: number, first: number, count: number, instances: number,
+    discard: number): number;
+  /** Make one array of the context's vertex array object read no buffer
+   * and disable it. */
+  attribDetach(context: number, index: number): void;
+  /** Begin one segment of an occlusion query (stream version 24): a new
+   * platform query, named `segment` (unique among the context's live
+   * segments), active for `target` (ANY_SAMPLES_PASSED or its
+   * _CONSERVATIVE form) until `queryEnd`. The executor begins one only
+   * around a context's own draws, never with another of `target` active. */
+  queryBegin(context: number, segment: number, target: number): number;
+  /** End the active segment of `target`. */
+  queryEnd(context: number, target: number): void;
+  /** An ended segment's answer: 0 while the platform has none yet (WebGL 2
+   * gives one only between tasks, WebGL 2.0 §5.14.12), 1 if no sample
+   * passed, 2 if any did, or a negative errno only if the renderer is
+   * lost. A segment the backend does not hold is a worker defect and
+   * throws. */
+  queryResult(context: number, segment: number): number;
+  /** Release an ended segment. */
+  queryDelete(context: number, segment: number): void;
   /** Create renderbuffer `renderbuffer` in the context with no storage. */
   createRenderbuffer(context: number, renderbuffer: number): number;
   /** Release one renderbuffer; the executor detached it from every
@@ -163,6 +344,10 @@ export interface KgpuBackend {
   /** Give a renderbuffer `width`x`height` storage of `internalformat`:
    * RGBA4, RGB5_A1, RGB565, DEPTH_COMPONENT16, STENCIL_INDEX8, RGB8 or RGBA8. */
   renderbufferStorage(context: number, renderbuffer: number, internalformat: number, width: number, height: number): number;
+  /** `renderbufferStorage` with `samples` (1 to 4) samples (stream version
+   * 24): a format that is not integer, which the executor checked. */
+  renderbufferStorageMultisample(context: number, renderbuffer: number, samples: number, internalformat: number,
+    width: number, height: number): number;
   /** Create framebuffer object `framebuffer` with nothing attached. */
   createFramebuffer(context: number, framebuffer: number): number;
   /** Release one framebuffer object; if it is bound, the bound surface is
@@ -174,6 +359,15 @@ export interface KgpuBackend {
    * of a framebuffer object. */
   framebufferAttach(context: number, framebuffer: number, attachment: number, kind: number, name: number,
     target: number, level: number): number;
+  /** Attach layer `layer` of level `level` of 3D or 2D-array texture
+   * `name`, or nothing (`name` 0), to `attachment` of a framebuffer object
+   * (stream version 24). */
+  framebufferAttachLayer(context: number, framebuffer: number, attachment: number, name: number, level: number,
+    layer: number): number;
+  /** Set a framebuffer object's draw buffers (bit i of `draw` draws color
+   * attachment i, the rest NONE) and read buffer (`read` a color
+   * attachment, or NONE 0) (stream version 24). */
+  framebufferBuffers(context: number, framebuffer: number, draw: number, read: number): number;
   /** Make a framebuffer object the target of clears, reads and copies; 0
    * makes the bound surface the target again. */
   bindFramebuffer(context: number, framebuffer: number): void;
@@ -221,15 +415,24 @@ export interface KgpuBackend {
   boDestroy(bo: number): void;
   /** Make `surface` of `context` a window surface (stream version 17): a
    * framebuffer with no color buffer until `surfaceColor`, and the
-   * device's depth and stencil storage for (`anchor`, the bits), of the
-   * anchor's size, made at first use and shared by every surface with
-   * that key. */
+   * device's depth and stencil storage for (`anchor`, the bits,
+   * `samples`), of the anchor's size, made at first use and shared by
+   * every surface with that key. With `samples` above 0 (stream version
+   * 24) that storage is multisampled and holds the window's color too
+   * (RGB8 when `rgbOnly`, else RGBA8), which `surfaceResolve` resolves
+   * into the frame. */
   surfaceBo(context: number, surface: number, anchor: number, width: number, height: number, rgbOnly: boolean,
-    depthBits: number, stencilBits: number): number;
+    depthBits: number, stencilBits: number, samples: number): number;
   /** The window surface's color buffer becomes BO `bo`'s texture, or
    * nothing for `bo` = `SURFACE_COLOR_NONE` (stream version 18: after a
-   * swap, the window holds no BO the display shows). */
+   * swap, the window holds no BO the display shows). A multisampled
+   * window draws into its samples, and the BO is what it resolves into
+   * and what reads and copies of it read. */
   surfaceColor(context: number, surface: number, bo: number): number;
+  /** Resolve multisampled window surface `surface`'s color samples into
+   * its frame BO (stream version 24): the whole window, rectangle for
+   * rectangle, under no scissor or mask. */
+  surfaceResolve(context: number, surface: number): number;
   /** Zero BO `bo` (zero on fault, ruling G4): every channel, with every
    * write mask on and no scissor, restoring what GL held after. */
   zeroBo(bo: number): number;

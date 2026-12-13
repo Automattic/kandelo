@@ -5,14 +5,22 @@
  *   node tests/graphics/cts-run.mjs plan --suite gles2 --selector all --host chromium|firefox|webkit
  *     [--chunk-size N] [--chunks ID,ID] --out DIR
  *   node tests/graphics/cts-run.mjs summarize --out DIR [--strict]
+ *   node tests/graphics/cts-run.mjs caselist --suite gles3 --host chromium [--subtree GROUP] --out DIR
+ *   node tests/graphics/cts-run.mjs inventory --suite gles3 --from FILE --out FILE.txt.gz
  *
  * `plan` writes DIR/plan.json. Runners write DIR/<engine>/<chunk>.json.
  * `summarize` writes DIR/summary.json and DIR/cases.tsv and, with --strict,
  * exits 1 on any Fail/Crash/Timeout/Missing or other non-passing status.
+ * `caselist` writes a DIR/plan.json that makes the runner ask the
+ * executable for its case list (DIR/<engine>/caselist.txt) instead of
+ * running cases. `inventory` turns that list into a gzipped inventory and
+ * prints the case count and SHA256 to record in cts-plan.mjs and
+ * docs/graphics/cts-coverage-v1.md.
  */
 import { mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { buildPlan, checkHost, filterChunks } from "./cts-plan.mjs";
+import { dirname, join, resolve } from "node:path";
+import { gzipSync } from "node:zlib";
+import { buildPlan, checkHost, filterChunks, inventoryFromCaselist, suiteSpec } from "./cts-plan.mjs";
 import { strictVerdict, summarize } from "./cts-accounting.mjs";
 
 function options(argv) {
@@ -36,6 +44,26 @@ export function planCommand(opts) {
   mkdirSync(resolve(opts.out), { recursive: true });
   writeFileSync(join(resolve(opts.out), "plan.json"), JSON.stringify(plan) + "\n");
   return plan;
+}
+
+export function caselistCommand(opts) {
+  if (!opts.out) throw new Error("--out is required");
+  checkHost(opts.host);
+  suiteSpec(opts.suite);
+  const plan = { version: 2, mode: "caselist", suite: opts.suite, subtree: opts.subtree, caseCount: 0, chunks: [] };
+  mkdirSync(resolve(opts.out), { recursive: true });
+  writeFileSync(join(resolve(opts.out), "plan.json"), JSON.stringify(plan) + "\n");
+  return plan;
+}
+
+export function inventoryCommand(opts) {
+  if (!opts.from || !opts.out) throw new Error("--from and --out are required");
+  const result = inventoryFromCaselist(opts.suite, readFileSync(resolve(opts.from), "utf8"));
+  mkdirSync(dirname(resolve(opts.out)), { recursive: true });
+  // Node's gzip header carries no name and a zero mtime, so the bytes are
+  // a function of the list alone.
+  writeFileSync(resolve(opts.out), gzipSync(result.inventory, { level: 9 }));
+  return result;
 }
 
 export function readResults(out) {
@@ -81,7 +109,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         for (const reason of verdict.reasons) console.error(`strict: ${reason}`);
         process.exit(1);
       }
-    } else throw new Error("usage: cts-run.mjs plan|summarize [options]");
+    } else if (command === "caselist") {
+      caselistCommand(opts);
+      console.log(`planned a ${opts.suite} case-list run`);
+    } else if (command === "inventory") {
+      const { cases, sha256 } = inventoryCommand(opts);
+      console.log(`${opts.suite} inventory: ${cases} cases, sha256 ${sha256}`);
+    } else throw new Error("usage: cts-run.mjs plan|summarize|caselist|inventory [options]");
   } catch (error) {
     console.error(String(error?.message ?? error));
     process.exit(2);

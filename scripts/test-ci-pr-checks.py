@@ -22,6 +22,15 @@ class SelectionTests(unittest.TestCase):
             "package-inputs": [], "rust": ["wasm-posix-shared"],
         })
 
+    def test_khronos_headers_run_their_provenance_check(self):
+        for path in (
+            "libc/musl-overlay/include/GLES3/gl3.h",
+            "libc/musl-overlay/include/EGL/eglplatform.h.patch",
+            "libc/musl-overlay/include/khronos-sources.json",
+        ):
+            self.assertEqual(checks(path)[0].get("rust"), ["xtask"], path)
+        self.assertNotIn("rust", checks("libc/musl-overlay/include/stdlib.h")[0])
+
     def test_package_input_and_unknown_path(self):
         selected, unmatched = checks("scripts/package-build-roots.sh", "unknown.txt")
         self.assertEqual(selected, {"package-inputs": []})

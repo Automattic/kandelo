@@ -164,4 +164,4 @@ reason = "musl's <setjmp.h> defines sigsetjmp as a macro over the SDK's setjmp s
 
 [[hand_answer]]
 name = "ac_cv_func_process_vm_readv"
-reason = "It links, but the kernel returns ENOSYS (docs/posix-status.md). An availability answer must agree with the kernel; \"no\" keeps packages on their fallback."
+reason = "It links, but the kernel returns ENOSYS (docs/posix-status.md). An availability answer must agree with the kernel; \"no\" keeps packages on their fallback. This is the only kind of \"no\" config.site gives for a function: one configure's link check would wrongly find."

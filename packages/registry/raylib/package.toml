@@ -1,0 +1,299 @@
+# raylib on Kandelo: the library on its SDL platform (PLATFORM_DESKTOP_SDL)
+# and OpenGL ES 3.0 (GRAPHICS_API_OPENGL_ES3), a curated set of upstream
+# examples, and raylib-gallery, a launcher written with raylib. SDL2
+# presents through KMSDRM on a computer's display or Wayland inside a
+# compositor; EGL and GLES are the SDK sysroot's Rust GL driver.
+kind = "program"
+name = "raylib"
+version = "6.2"
+kernel_abi = 56
+# The programs' -lEGL -lGLESv2 reach the SDK sysroot's Rust GL driver.
+# libcxx serves CMake's C++ compiler check only (build-raylib.sh).
+depends_on = ["libcxx@23.1.3", "sdl2@2.32.10", "libwayland@1.26.0", "libxkbcommon@1.13.2", "libffi@0.1.0"]
+arches = ["wasm32"]
+
+# raylib publishes no source archive as a release asset; the pin is the
+# release tag's archive.
+[source]
+url = "https://github.com/raysan5/raylib/archive/refs/tags/6.2.tar.gz"
+sha256 = "df7a13129b1bec9e73a6962efff170beba310ee6eab8f94cd000b7316b4db5ee"
+provider = "archive"
+
+[license]
+spdx = "Zlib"
+url = "https://github.com/raysan5/raylib/blob/6.2/LICENSE"
+
+[build]
+script_path = "packages/registry/raylib/build-raylib.sh"
+
+[[host_tools]]
+name = "cmake"
+version_constraint = ">=3.22"
+probe = { args = ["--version"], version_regex = "cmake version (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+# patches/ carries a backported upstream fix.
+[[host_tools]]
+name = "patch"
+version_constraint = ">=2.7"
+probe = { args = ["--version"], version_regex = "patch (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+# scripts/check-kgpu-gl-imports.py checks each linked program, and
+# images/vfs/scripts/create-deterministic-zip.sh writes the resources ZIP.
+[[host_tools]]
+name = "python3"
+version_constraint = ">=3.11"
+probe = { args = ["--version"], version_regex = "Python (\\d+\\.\\d+(?:\\.\\d+)?)" }
+install_hints = { darwin = "run through scripts/dev-shell.sh", linux = "run through scripts/dev-shell.sh" }
+
+# Every program below has a grouped output, the one a kgpu display machine
+# launches: its GL answers only a memory-group member. The ordinary output
+# stays at its path; outside a group its EGL initialization fails.
+[[outputs]]
+name = "raylib-gallery"
+wasm = "raylib-gallery.wasm"
+
+[[outputs]]
+name = "raylib-gallery-shared"
+wasm = "raylib-gallery-shared.zip"
+shared_memory_from = "raylib-gallery"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "core_2d_camera_platformer"
+wasm = "core_2d_camera_platformer.wasm"
+
+[[outputs]]
+name = "core_2d_camera_platformer-shared"
+wasm = "core_2d_camera_platformer-shared.zip"
+shared_memory_from = "core_2d_camera_platformer"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "core_3d_camera_first_person"
+wasm = "core_3d_camera_first_person.wasm"
+
+[[outputs]]
+name = "core_3d_camera_first_person-shared"
+wasm = "core_3d_camera_first_person-shared.zip"
+shared_memory_from = "core_3d_camera_first_person"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "core_3d_picking"
+wasm = "core_3d_picking.wasm"
+
+[[outputs]]
+name = "core_3d_picking-shared"
+wasm = "core_3d_picking-shared.zip"
+shared_memory_from = "core_3d_picking"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "shapes_basic_shapes"
+wasm = "shapes_basic_shapes.wasm"
+
+[[outputs]]
+name = "shapes_basic_shapes-shared"
+wasm = "shapes_basic_shapes-shared.zip"
+shared_memory_from = "shapes_basic_shapes"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "shapes_bouncing_ball"
+wasm = "shapes_bouncing_ball.wasm"
+
+[[outputs]]
+name = "shapes_bouncing_ball-shared"
+wasm = "shapes_bouncing_ball-shared.zip"
+shared_memory_from = "shapes_bouncing_ball"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "shapes_logo_raylib_anim"
+wasm = "shapes_logo_raylib_anim.wasm"
+
+[[outputs]]
+name = "shapes_logo_raylib_anim-shared"
+wasm = "shapes_logo_raylib_anim-shared.zip"
+shared_memory_from = "shapes_logo_raylib_anim"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "textures_bunnymark"
+wasm = "textures_bunnymark.wasm"
+
+[[outputs]]
+name = "textures_bunnymark-shared"
+wasm = "textures_bunnymark-shared.zip"
+shared_memory_from = "textures_bunnymark"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "textures_particles_blending"
+wasm = "textures_particles_blending.wasm"
+
+[[outputs]]
+name = "textures_particles_blending-shared"
+wasm = "textures_particles_blending-shared.zip"
+shared_memory_from = "textures_particles_blending"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "text_rectangle_bounds"
+wasm = "text_rectangle_bounds.wasm"
+
+[[outputs]]
+name = "text_rectangle_bounds-shared"
+wasm = "text_rectangle_bounds-shared.zip"
+shared_memory_from = "text_rectangle_bounds"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "models_animation_gpu_skinning"
+wasm = "models_animation_gpu_skinning.wasm"
+
+[[outputs]]
+name = "models_animation_gpu_skinning-shared"
+wasm = "models_animation_gpu_skinning-shared.zip"
+shared_memory_from = "models_animation_gpu_skinning"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "models_first_person_maze"
+wasm = "models_first_person_maze.wasm"
+
+[[outputs]]
+name = "models_first_person_maze-shared"
+wasm = "models_first_person_maze-shared.zip"
+shared_memory_from = "models_first_person_maze"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "models_heightmap_rendering"
+wasm = "models_heightmap_rendering.wasm"
+
+[[outputs]]
+name = "models_heightmap_rendering-shared"
+wasm = "models_heightmap_rendering-shared.zip"
+shared_memory_from = "models_heightmap_rendering"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "models_loading"
+wasm = "models_loading.wasm"
+
+[[outputs]]
+name = "models_loading-shared"
+wasm = "models_loading-shared.zip"
+shared_memory_from = "models_loading"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "models_loading_gltf"
+wasm = "models_loading_gltf.wasm"
+
+[[outputs]]
+name = "models_loading_gltf-shared"
+wasm = "models_loading_gltf-shared.zip"
+shared_memory_from = "models_loading_gltf"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "models_mesh_generation"
+wasm = "models_mesh_generation.wasm"
+
+[[outputs]]
+name = "models_mesh_generation-shared"
+wasm = "models_mesh_generation-shared.zip"
+shared_memory_from = "models_mesh_generation"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "models_skybox_rendering"
+wasm = "models_skybox_rendering.wasm"
+
+[[outputs]]
+name = "models_skybox_rendering-shared"
+wasm = "models_skybox_rendering-shared.zip"
+shared_memory_from = "models_skybox_rendering"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "models_waving_cubes"
+wasm = "models_waving_cubes.wasm"
+
+[[outputs]]
+name = "models_waving_cubes-shared"
+wasm = "models_waving_cubes-shared.zip"
+shared_memory_from = "models_waving_cubes"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "shaders_basic_lighting"
+wasm = "shaders_basic_lighting.wasm"
+
+[[outputs]]
+name = "shaders_basic_lighting-shared"
+wasm = "shaders_basic_lighting-shared.zip"
+shared_memory_from = "shaders_basic_lighting"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "shaders_fog_rendering"
+wasm = "shaders_fog_rendering.wasm"
+
+[[outputs]]
+name = "shaders_fog_rendering-shared"
+wasm = "shaders_fog_rendering-shared.zip"
+shared_memory_from = "shaders_fog_rendering"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "shaders_mesh_instancing"
+wasm = "shaders_mesh_instancing.wasm"
+
+[[outputs]]
+name = "shaders_mesh_instancing-shared"
+wasm = "shaders_mesh_instancing-shared.zip"
+shared_memory_from = "shaders_mesh_instancing"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "shaders_rounded_rectangle"
+wasm = "shaders_rounded_rectangle.wasm"
+
+[[outputs]]
+name = "shaders_rounded_rectangle-shared"
+wasm = "shaders_rounded_rectangle-shared.zip"
+shared_memory_from = "shaders_rounded_rectangle"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "shaders_shadowmap_rendering"
+wasm = "shaders_shadowmap_rendering.wasm"
+
+[[outputs]]
+name = "shaders_shadowmap_rendering-shared"
+wasm = "shaders_shadowmap_rendering-shared.zip"
+shared_memory_from = "shaders_shadowmap_rendering"
+fork_instrumentation = "disabled"
+
+[[outputs]]
+name = "shaders_vertex_displacement"
+wasm = "shaders_vertex_displacement.wasm"
+
+[[outputs]]
+name = "shaders_vertex_displacement-shared"
+wasm = "shaders_vertex_displacement-shared.zip"
+shared_memory_from = "shaders_vertex_displacement"
+fork_instrumentation = "disabled"
+
+# The examples' resources (models, textures, fonts and GLSL ES 1.00
+# shaders), only the files the packaged examples open, by category:
+# share/raylib/examples/<category>/resources. raylib-gallery runs each
+# example in its category's directory, as upstream's examples expect.
+[[runtime_files]]
+artifact = "share/raylib-examples.zip"
+guest_path = "/usr/share/raylib-examples.zip"

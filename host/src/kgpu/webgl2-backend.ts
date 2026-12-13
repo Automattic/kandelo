@@ -9,7 +9,8 @@
  * DEPTH24_STENCIL8 renderbuffer; binding a surface makes it the target of
  * that context's clears and reads. Each kgpu texture, keyed by `(context,
  * texture)`, is a WebGL texture of its target; uploads arrive in tight rows
- * and are made with UNPACK_ALIGNMENT 1. Each kgpu renderbuffer and
+ * and are made with UNPACK_ALIGNMENT 1, except an upload from a buffer,
+ * made with the record's own layout for that call. Each kgpu renderbuffer and
  * framebuffer object is a WebGL one; with a framebuffer object bound it is
  * the target of the context's clears, reads and copies, and otherwise the
  * bound surface is. The 1x1 canvas is never drawn to. A copy between
@@ -21,10 +22,12 @@
  * copies nothing between element and other data, while a GLES 2.0 buffer may
  * hold both. The executor decides which twins exist and when one is seeded
  * from the other; here an other-data twin is bound only to COPY_WRITE_BUFFER,
- * ARRAY_BUFFER and COPY_READ_BUFFER, and an element twin to
- * ELEMENT_ARRAY_BUFFER with this backend's upload vertex array object bound,
- * since that binding is vertex array state, and to COPY_READ_BUFFER. Each
- * kgpu context has one vertex array object, which holds its arrays.
+ * ARRAY_BUFFER, COPY_READ_BUFFER and, for one read or upload,
+ * PIXEL_PACK_BUFFER or PIXEL_UNPACK_BUFFER, and
+ * an element twin to ELEMENT_ARRAY_BUFFER with this backend's upload vertex
+ * array object bound, since that binding is vertex array state, and to
+ * COPY_READ_BUFFER. A copy goes between twins of one type. Each kgpu
+ * context has one vertex array object, which holds its arrays.
  *
  * Each kgpu program, keyed by `(context, program)`, is a WebGL program the
  * guest driver emitted as GLSL ES 3.00: compiled, bound to its attribute
@@ -73,6 +76,8 @@ import {
 // WebGL 2 enumerants (the WebGL 2 specification's values), named here so the
 // backend does not depend on the context object exposing them.
 const GL = {
+  UNIFORM_BUFFER: 0x8a11,
+  INVALID_INDEX: 0xffffffff,
   RGBA4: 0x8056,
   RGB5_A1: 0x8057,
   RGB565: 0x8d62,
@@ -92,6 +97,12 @@ const GL = {
   RGB: 0x1907,
   LINEAR: 0x2601,
   COLOR_ATTACHMENT0: 0x8ce0,
+  NONE: 0,
+  /** glClearBuffer's buffers (ES 3.0.6 §4.2.3). */
+  COLOR: 0x1800,
+  DEPTH: 0x1801,
+  STENCIL: 0x1802,
+  DEPTH_STENCIL: 0x84f9,
   FRAMEBUFFER_COMPLETE: 0x8cd5,
   RGBA: 0x1908,
   UNSIGNED_BYTE: 0x1401,
@@ -103,19 +114,37 @@ const GL = {
   DEPTH24_STENCIL8: 0x88f0,
   DEPTH_ATTACHMENT: 0x8d00,
   DEPTH_STENCIL_ATTACHMENT: 0x821a,
+  STENCIL_ATTACHMENT: 0x8d20,
   PACK_ALIGNMENT: 0x0d05,
   UNPACK_ALIGNMENT: 0x0cf5,
   TEXTURE_2D: 0x0de1,
   TEXTURE_CUBE_MAP: 0x8513,
+  TEXTURE_3D: 0x806f,
+  TEXTURE_2D_ARRAY: 0x8c1a,
+  UNPACK_ROW_LENGTH: 0x0cf2,
+  UNPACK_IMAGE_HEIGHT: 0x806e,
+  PIXEL_UNPACK_BUFFER: 0x88ec,
   UNSIGNED_SHORT_5_6_5: 0x8363,
   UNSIGNED_SHORT_4_4_4_4: 0x8033,
   UNSIGNED_SHORT_5_5_5_1: 0x8034,
   /** WebGL 2's HALF_FLOAT, as the executor lowers HALF_FLOAT_OES. */
   HALF_FLOAT: 0x140b,
   FLOAT: 0x1406,
+  /** OpenGL ES 3.0's other pixel types (ES 3.0.6 Table 3.4). */
+  BYTE: 0x1400,
+  SHORT: 0x1402,
+  INT: 0x1404,
+  UNSIGNED_INT: 0x1405,
+  UNSIGNED_INT_2_10_10_10_REV: 0x8368,
+  UNSIGNED_INT_24_8: 0x84fa,
+  UNSIGNED_INT_10F_11F_11F_REV: 0x8c3b,
+  UNSIGNED_INT_5_9_9_9_REV: 0x8c3e,
   COPY_WRITE_BUFFER: 0x8f37,
   COPY_READ_BUFFER: 0x8f36,
+  PIXEL_PACK_BUFFER: 0x88eb,
   ARRAY_BUFFER: 0x8892,
+  TRANSFORM_FEEDBACK_BUFFER: 0x8c8e,
+  RASTERIZER_DISCARD: 0x8c89,
   ELEMENT_ARRAY_BUFFER: 0x8893,
   TEXTURE: 0x1702,
   NO_ERROR: 0,
@@ -138,7 +167,16 @@ const GL = {
   SYNC_GPU_COMMANDS_COMPLETE: 0x9117,
   SYNC_STATUS: 0x9114,
   SIGNALED: 0x9119,
+  QUERY_RESULT: 0x8866,
+  QUERY_RESULT_AVAILABLE: 0x8867,
   RGBA8UI: 0x8d7c,
+  RGBA8I: 0x8d8e,
+  DEPTH_COMPONENT: 0x1902,
+  DEPTH_COMPONENT16: 0x81a5,
+  TEXTURE_COMPARE_MODE: 0x884c,
+  TEXTURE_COMPARE_FUNC: 0x884d,
+  COMPARE_REF_TO_TEXTURE: 0x884e,
+  NEVER: 0x0200,
   RGBA_INTEGER: 0x8d99,
   RED_INTEGER: 0x8d94,
   R16UI: 0x8234,
@@ -160,6 +198,11 @@ const GL = {
   TEXTURE_WRAP_T: 0x2803,
   CLAMP_TO_EDGE: 0x812f,
   TRIANGLES: 0x0004,
+  R32F: 0x822e,
+  R8UI: 0x8232,
+  ALWAYS: 0x0207,
+  KEEP: 0x1e00,
+  REPLACE: 0x1e01,
 } as const;
 
 /** `ImageCreate`'s kinds (`kgpu_stream::img`). */
@@ -218,6 +261,31 @@ void main() {
 }
 `;
 
+/** The depth-stencil upload's fragment shader (`depthStencilByDraw`),
+ * drawn with the level copy's full-screen triangle over the viewport of
+ * the rectangle: each fragment reads its texel, at its window position
+ * less `uOrigin`, of the R32F depths and the R8UI stencil indices. It
+ * writes the depth as its own; with `uBit` 0 to 7 it is also discarded
+ * where that bit of the stencil index is clear, so a stencil REPLACE of
+ * 0xFF through the bit's writemask sets exactly the bits that are set. */
+const DEPTH_STENCIL_FRAGMENT = `#version 300 es
+precision highp float;
+precision highp int;
+uniform highp sampler2D uDepth;
+uniform highp usampler2D uStencil;
+uniform ivec2 uOrigin;
+uniform int uBit;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy) - uOrigin;
+  gl_FragDepth = texelFetch(uDepth, p, 0).r;
+  if (uBit >= 0 && (texelFetch(uStencil, p, 0).r & (1u << uint(uBit))) == 0u) discard;
+}
+`;
+
+/** The attachment points an invalidation's mask names, bit by bit: the
+ * executor's attachment table order (`fb::ATTACHMENTS`). */
+const INVALIDATE_POINTS = [0x8ce0, 0x8d00, 0x8d20, 0x8ce1, 0x8ce2, 0x8ce3];
+
 /** The subset of `WebGL2RenderingContext` the backend uses. */
 export interface KgpuGl {
   createFramebuffer(): unknown;
@@ -227,8 +295,18 @@ export interface KgpuGl {
   bindFramebuffer(target: number, framebuffer: unknown): void;
   bindRenderbuffer(target: number, renderbuffer: unknown): void;
   renderbufferStorage(target: number, format: number, width: number, height: number): void;
+  renderbufferStorageMultisample(target: number, samples: number, format: number, width: number, height: number): void;
+  invalidateSubFramebuffer(target: number, attachments: number[], x: number, y: number, width: number,
+    height: number): void;
   framebufferRenderbuffer(target: number, attachment: number, renderbufferTarget: number, renderbuffer: unknown): void;
   framebufferTexture2D(target: number, attachment: number, textarget: number, texture: unknown, level: number): void;
+  framebufferTextureLayer(target: number, attachment: number, texture: unknown, level: number, layer: number): void;
+  drawBuffers(buffers: number[]): void;
+  readBuffer(source: number): void;
+  clearBufferfv(buffer: number, drawbuffer: number, values: Float32Array): void;
+  clearBufferiv(buffer: number, drawbuffer: number, values: Int32Array): void;
+  clearBufferuiv(buffer: number, drawbuffer: number, values: Uint32Array): void;
+  clearBufferfi(buffer: number, drawbuffer: number, depth: number, stencil: number): void;
   checkFramebufferStatus(target: number): number;
   blitFramebuffer(srcX0: number, srcY0: number, srcX1: number, srcY1: number, dstX0: number, dstY0: number,
     dstX1: number, dstY1: number, mask: number, filter: number): void;
@@ -246,26 +324,47 @@ export interface KgpuGl {
   clear(mask: number): void;
   getParameter(name: number): unknown;
   getExtension(name: string): unknown;
-  readPixels(x: number, y: number, w: number, h: number, format: number, type: number, out: ArrayBufferView): void;
+  /** `out` is client memory, or with a buffer bound to PIXEL_PACK_BUFFER an
+   * offset into it. */
+  readPixels(x: number, y: number, w: number, h: number, format: number, type: number,
+    out: ArrayBufferView | number): void;
   getError(): number;
   isContextLost(): boolean;
   fenceSync(condition: number, flags: number): unknown;
   flush(): void;
   getSyncParameter(sync: unknown, pname: number): unknown;
   deleteSync(sync: unknown): void;
+  createQuery(): unknown;
+  deleteQuery(query: unknown): void;
+  beginQuery(target: number, query: unknown): void;
+  endQuery(target: number): void;
+  getQueryParameter(query: unknown, pname: number): unknown;
   createTexture(): unknown;
   deleteTexture(texture: unknown): void;
   bindTexture(target: number, texture: unknown): void;
   activeTexture(texture: number): void;
   texImage2D(target: number, level: number, internalformat: number, width: number, height: number, border: number,
     format: number, type: number, pixels: ArrayBufferView | null): void;
+  /** `pixels` is client memory, or with a buffer bound to
+   * PIXEL_UNPACK_BUFFER an offset into it. */
   texSubImage2D(target: number, level: number, x: number, y: number, width: number, height: number,
-    format: number, type: number, pixels: ArrayBufferView): void;
+    format: number, type: number, pixels: ArrayBufferView | number): void;
+  texImage3D(target: number, level: number, internalformat: number, width: number, height: number, depth: number,
+    border: number, format: number, type: number, pixels: ArrayBufferView | null): void;
+  /** `pixels` as `texSubImage2D`'s. */
+  texSubImage3D(target: number, level: number, x: number, y: number, z: number, width: number, height: number,
+    depth: number, format: number, type: number, pixels: ArrayBufferView | number): void;
+  copyTexSubImage3D(target: number, level: number, xoffset: number, yoffset: number, zoffset: number, x: number,
+    y: number, width: number, height: number): void;
   copyTexImage2D(target: number, level: number, internalformat: number, x: number, y: number, width: number,
     height: number, border: number): void;
   copyTexSubImage2D(target: number, level: number, xoffset: number, yoffset: number, x: number, y: number,
     width: number, height: number): void;
   texParameteri(target: number, pname: number, value: number): void;
+  texParameterf(target: number, pname: number, value: number): void;
+  texStorage2D(target: number, levels: number, internalformat: number, width: number, height: number): void;
+  texStorage3D(target: number, levels: number, internalformat: number, width: number, height: number,
+    depth: number): void;
   generateMipmap(target: number): void;
   createBuffer(): unknown;
   deleteBuffer(buffer: unknown): void;
@@ -273,6 +372,7 @@ export interface KgpuGl {
   bufferData(target: number, sizeOrData: number | ArrayBufferView, usage: number): void;
   bufferSubData(target: number, offset: number, data: ArrayBufferView): void;
   getBufferSubData(target: number, srcByteOffset: number, dst: ArrayBufferView): void;
+  copyBufferSubData(readTarget: number, writeTarget: number, readOffset: number, writeOffset: number, size: number): void;
   createVertexArray(): unknown;
   deleteVertexArray(vertexArray: unknown): void;
   bindVertexArray(vertexArray: unknown): void;
@@ -280,6 +380,10 @@ export interface KgpuGl {
   enableVertexAttribArray(index: number): void;
   disableVertexAttribArray(index: number): void;
   vertexAttrib4f(index: number, x: number, y: number, z: number, w: number): void;
+  vertexAttribIPointer(index: number, size: number, type: number, stride: number, offset: number): void;
+  vertexAttribI4i(index: number, x: number, y: number, z: number, w: number): void;
+  vertexAttribI4ui(index: number, x: number, y: number, z: number, w: number): void;
+  vertexAttribDivisor(index: number, divisor: number): void;
   createShader(type: number): unknown;
   shaderSource(shader: unknown, source: string): void;
   compileShader(shader: unknown): void;
@@ -290,11 +394,16 @@ export interface KgpuGl {
   attachShader(program: unknown, shader: unknown): void;
   detachShader(program: unknown, shader: unknown): void;
   bindAttribLocation(program: unknown, index: number, name: string): void;
+  transformFeedbackVaryings(program: unknown, varyings: string[], bufferMode: number): void;
   linkProgram(program: unknown): void;
   getProgramParameter(program: unknown, pname: number): unknown;
   getProgramInfoLog(program: unknown): string | null;
   deleteProgram(program: unknown): void;
   getUniformLocation(program: unknown, name: string): unknown;
+  getUniformBlockIndex(program: unknown, name: string): number;
+  uniformBlockBinding(program: unknown, index: number, binding: number): void;
+  bindBufferBase(target: number, index: number, buffer: unknown): void;
+  bindBufferRange(target: number, index: number, buffer: unknown, offset: number, size: number): void;
   useProgram(program: unknown): void;
   uniform1fv(location: unknown, data: Float32Array): void;
   uniform2fv(location: unknown, data: Float32Array): void;
@@ -307,6 +416,16 @@ export interface KgpuGl {
   uniformMatrix2fv(location: unknown, transpose: boolean, data: Float32Array): void;
   uniformMatrix3fv(location: unknown, transpose: boolean, data: Float32Array): void;
   uniformMatrix4fv(location: unknown, transpose: boolean, data: Float32Array): void;
+  uniform1uiv(location: unknown, data: Uint32Array): void;
+  uniform2uiv(location: unknown, data: Uint32Array): void;
+  uniform3uiv(location: unknown, data: Uint32Array): void;
+  uniform4uiv(location: unknown, data: Uint32Array): void;
+  uniformMatrix2x3fv(location: unknown, transpose: boolean, data: Float32Array): void;
+  uniformMatrix3x2fv(location: unknown, transpose: boolean, data: Float32Array): void;
+  uniformMatrix2x4fv(location: unknown, transpose: boolean, data: Float32Array): void;
+  uniformMatrix4x2fv(location: unknown, transpose: boolean, data: Float32Array): void;
+  uniformMatrix3x4fv(location: unknown, transpose: boolean, data: Float32Array): void;
+  uniformMatrix4x3fv(location: unknown, transpose: boolean, data: Float32Array): void;
   blendEquationSeparate(rgb: number, alpha: number): void;
   blendFuncSeparate(srcRgb: number, dstRgb: number, srcAlpha: number, dstAlpha: number): void;
   blendColor(r: number, g: number, b: number, a: number): void;
@@ -322,6 +441,12 @@ export interface KgpuGl {
   lineWidth(width: number): void;
   drawArrays(mode: number, first: number, count: number): void;
   drawElements(mode: number, count: number, type: number, offset: number): void;
+  drawArraysInstanced(mode: number, first: number, count: number, instances: number): void;
+  bindBufferBase(target: number, index: number, buffer: unknown): void;
+  bindBufferRange(target: number, index: number, buffer: unknown, offset: number, size: number): void;
+  beginTransformFeedback(primitiveMode: number): void;
+  endTransformFeedback(): void;
+  drawElementsInstanced(mode: number, count: number, type: number, offset: number, instances: number): void;
   createSampler(): unknown;
   deleteSampler(sampler: unknown): void;
   bindSampler(unit: number, sampler: unknown): void;
@@ -329,16 +454,40 @@ export interface KgpuGl {
   samplerParameterf(sampler: unknown, pname: number, value: number): void;
 }
 
-/** Each GLES 2.0 uniform type (kgpu_stream::uni::TYPES): the WebGL 2 call
- * that sets it, by its components (n, or n x n for a matrix) and kind. */
-const UNIFORM_CALLS: Record<number, ["f" | "i" | "m", number]> = {
-  0x1406: ["f", 1], 0x8b50: ["f", 2], 0x8b51: ["f", 3], 0x8b52: ["f", 4],
-  0x1404: ["i", 1], 0x8b53: ["i", 2], 0x8b54: ["i", 3], 0x8b55: ["i", 4],
+type UniformCall =
+  | "uniform1fv" | "uniform2fv" | "uniform3fv" | "uniform4fv"
+  | "uniform1iv" | "uniform2iv" | "uniform3iv" | "uniform4iv"
+  | "uniform1uiv" | "uniform2uiv" | "uniform3uiv" | "uniform4uiv"
+  | "uniformMatrix2fv" | "uniformMatrix3fv" | "uniformMatrix4fv"
+  | "uniformMatrix2x3fv" | "uniformMatrix3x2fv" | "uniformMatrix2x4fv"
+  | "uniformMatrix4x2fv" | "uniformMatrix3x4fv" | "uniformMatrix4x3fv";
+
+/** Each uniform type the stream carries (kgpu_stream::uni::TYPES): the
+ * WebGL 2 call that sets it, and the kind of its values' words ("f"
+ * floats, "i" integers, "u" unsigned integers, "m" a matrix's floats,
+ * column by column). */
+const UNIFORM_CALLS: Record<number, ["f" | "i" | "u" | "m", UniformCall]> = {
+  0x1406: ["f", "uniform1fv"], 0x8b50: ["f", "uniform2fv"], 0x8b51: ["f", "uniform3fv"], 0x8b52: ["f", "uniform4fv"],
+  0x1404: ["i", "uniform1iv"], 0x8b53: ["i", "uniform2iv"], 0x8b54: ["i", "uniform3iv"], 0x8b55: ["i", "uniform4iv"],
   // Booleans and samplers take the integer calls in WebGL 2 as in GLES.
-  0x8b56: ["i", 1], 0x8b57: ["i", 2], 0x8b58: ["i", 3], 0x8b59: ["i", 4],
-  0x8b5a: ["m", 2], 0x8b5b: ["m", 3], 0x8b5c: ["m", 4],
-  0x8b5e: ["i", 1], 0x8b60: ["i", 1],
+  0x8b56: ["i", "uniform1iv"], 0x8b57: ["i", "uniform2iv"], 0x8b58: ["i", "uniform3iv"], 0x8b59: ["i", "uniform4iv"],
+  0x8b5a: ["m", "uniformMatrix2fv"], 0x8b5b: ["m", "uniformMatrix3fv"], 0x8b5c: ["m", "uniformMatrix4fv"],
+  0x8b5e: ["i", "uniform1iv"], 0x8b60: ["i", "uniform1iv"],
+  // OpenGL ES 3.0's (stream version 24).
+  0x1405: ["u", "uniform1uiv"], 0x8dc6: ["u", "uniform2uiv"],
+  0x8dc7: ["u", "uniform3uiv"], 0x8dc8: ["u", "uniform4uiv"],
+  0x8b65: ["m", "uniformMatrix2x3fv"], 0x8b66: ["m", "uniformMatrix2x4fv"], 0x8b67: ["m", "uniformMatrix3x2fv"],
+  0x8b68: ["m", "uniformMatrix3x4fv"], 0x8b69: ["m", "uniformMatrix4x2fv"], 0x8b6a: ["m", "uniformMatrix4x3fv"],
+  // Its samplers: sampler3D, the shadow samplers, sampler2DArray, and the
+  // integer and unsigned integer samplers of each target.
+  0x8b5f: ["i", "uniform1iv"], 0x8b62: ["i", "uniform1iv"], 0x8dc1: ["i", "uniform1iv"],
+  0x8dc4: ["i", "uniform1iv"], 0x8dc5: ["i", "uniform1iv"],
+  0x8dca: ["i", "uniform1iv"], 0x8dcb: ["i", "uniform1iv"], 0x8dcc: ["i", "uniform1iv"], 0x8dcf: ["i", "uniform1iv"],
+  0x8dd2: ["i", "uniform1iv"], 0x8dd3: ["i", "uniform1iv"], 0x8dd4: ["i", "uniform1iv"], 0x8dd7: ["i", "uniform1iv"],
 };
+/** The texture targets a unit binds, in the order of `held.textures`'s
+ * keys. */
+const TEXTURE_TARGETS: readonly number[] = [GL.TEXTURE_2D, GL.TEXTURE_CUBE_MAP, GL.TEXTURE_3D, GL.TEXTURE_2D_ARRAY];
 
 /** A kgpu buffer's twins, by the executor's `Twin` index: other data, then
  * element data. */
@@ -346,16 +495,39 @@ type Twins = [unknown, unknown];
 const OTHER = 0, ELEMENT = 1;
 /** GL_MAX_VERTEX_ATTRIBS as the guest driver reports it. */
 const ATTRIBS = 16;
+/** How a current value was set, which picks the call that sets it again:
+ * vertexAttrib4f, vertexAttribI4i or vertexAttribI4ui. WebGL 2 refuses a
+ * draw whose current value's kind differs from the shader input's; the
+ * guest driver skips such draws, so the kind only needs carrying. */
+const FLOAT_VALUE = 0, INT_VALUE = 1, UINT_VALUE = 2;
+/** `held.currentKind` for a value not known to be what GL holds. */
+const UNKNOWN_VALUE = 0xff;
+/** GL's initial current value, (0, 0, 0, 1) as float words. */
+function initialCurrent(): { current: Uint32Array; currentKind: Uint8Array } {
+  const current = new Uint32Array(ATTRIBS * 4);
+  for (let i = 3; i < current.length; i += 4) current[i] = 0x3f800000;
+  return { current, currentKind: new Uint8Array(ATTRIBS).fill(FLOAT_VALUE) };
+}
 /** The error flags one executor check drains (crates/gpu-executor
  * `MAX_ERROR_FLAGS`); a 17th faults the device. */
 const MAX_CHECK_FLAGS = 16;
+
+/** A texture parameter's value as the executor set it, and whether by the
+ * float call (`textureParamF`), which sets it again. */
+interface ParamValue { value: number; float: boolean }
+
+/** The parameters WebGL 2 keeps in the texture object alone (WebGL 2.0
+ * §3.7.15: a sampler object has no level range). A sibling's own texture
+ * object is let go when it becomes one, and the guest driver refuses a
+ * level range on a sibling, so its sampler takes the rest. */
+const TEXTURE_OBJECT_PARAMS: readonly number[] = [GL.TEXTURE_BASE_LEVEL, GL.TEXTURE_MAX_LEVEL];
 
 interface Texture {
   texture: unknown;
   target: number;
   /** The parameters the executor set, so a sibling's sampler, or the fresh
    * texture an orphaned sibling gets, starts with them. */
-  params: Map<number, number>;
+  params: Map<number, ParamValue>;
   /** An EGLImage sibling (stream version 17): `texture` is then the BO's
    * shared storage, sampled through `sampler`, which holds this texture's
    * own parameters (ruling G9). */
@@ -391,8 +563,11 @@ interface Surface {
   depthStencil: unknown;
   /** A window surface's anchor BO and current color BO (stream version
    * 17): its color is the BO's texture, its depth and stencil the device's
-   * storage for the anchor, neither owned by the surface. */
-  window: { anchor: number; color: number | null } | null;
+   * storage for the anchor, neither owned by the surface. A multisampled
+   * window (stream version 24) draws into the device's color samples for
+   * the anchor instead, and `resolved` is its framebuffer of the BO's
+   * texture alone, which a resolve writes and reads and copies read. */
+  window: { anchor: number; color: number | null; width: number; height: number; resolved: unknown } | null;
 }
 
 /** A kgpu program: its WebGL program, and each uniform the guest driver
@@ -417,8 +592,11 @@ interface Context {
   buffers: Map<number, Twins>;
   /** The context's vertex array object. */
   vertexArray: unknown;
-  /** Each generic attribute's current value, four floats per index. */
-  current: Float32Array;
+  /** Each generic attribute's current value, four 32-bit words per
+   * index, of the kind in `currentKind` (FLOAT_VALUE, INT_VALUE,
+   * UINT_VALUE). */
+  current: Uint32Array;
+  currentKind: Uint8Array;
   /** Each kgpu renderbuffer's WebGL renderbuffer, or null while it is an
    * EGLImage sibling, whose storage is elsewhere (Task 12 review M4): its
    * own object is let go then, and made again when it is re-specified. */
@@ -453,22 +631,30 @@ interface Context {
   /** The draw-time state its draws apply. */
   draw: KgpuDrawState;
   /** What each texture unit its draws sample holds: a texture name of a
-   * target, 0 for the black texture of that target. */
-  units: Map<number, { target: number; texture: number }>;
+   * target, or 0 for the black texture of that target and sampler kind
+   * `black` (0 float, else `textureBindBlack`'s kind). */
+  units: Map<number, { target: number; texture: number; black: number }>;
+  /** Its sampler objects (stream version 24) by kgpu name. */
+  samplers: Map<number, unknown>;
+  /** The sampler each unit samples with, where the guest driver bound
+   * one; a unit not here samples with its texture's own parameters. */
+  unitSamplers: Map<number, number>;
   /** The arrays its vertex array object has enabled, by bit. */
   enabled: number;
+  /** Its occlusion query segments' WebGL queries, by the executor's
+   * segment name. */
+  queries: Map<number, unknown>;
 }
 
 function newContext(vertexArray: unknown): Context {
-  const current = new Float32Array(ATTRIBS * 4);
-  for (let i = 3; i < current.length; i += 4) current[i] = 1;
   return {
-    surfaces: new Map(), textures: new Map(), buffers: new Map(), vertexArray, current,
+    surfaces: new Map(), textures: new Map(), buffers: new Map(), vertexArray, ...initialCurrent(),
     renderbuffers: new Map(), renderbufferSiblings: new Map(), renderbufferShared: new Map(), framebuffers: new Map(), programs: new Map(), program: 0,
     bound: null, boundFramebuffer: null, viewport: [0, 0, 0, 0], clearColor: [0, 0, 0, 0],
     scissor: [0, 0, 0, 0], scissorTest: false, dither: true, colorMask: [true, true, true, true],
     depthMask: true, stencilMask: [0xffffffff, 0xffffffff], clearDepth: 1, clearStencil: 0,
-    draw: INITIAL_DRAW_STATE, units: new Map(), enabled: 0,
+    draw: INITIAL_DRAW_STATE, units: new Map(), samplers: new Map(), unitSamplers: new Map(), enabled: 0,
+    queries: new Map(),
   };
 }
 
@@ -513,6 +699,10 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
   /** The framebuffer a blit draws into: one per GL context, holding the
    * destination image only for the length of a `textureBlitSub`. */
   let blitTarget: unknown = null;
+  /** The framebuffer a blit copies its read framebuffer into first
+   * (`blitFramebuffer`'s resolve), holding its single-sampled images only
+   * for the length of that call. */
+  let resolveTarget: unknown = null;
   /** The vertex array object bound while an element twin is bound or
    * filled, so no context's vertex array state changes. */
   let uploadVertexArray: unknown = null;
@@ -554,9 +744,11 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
    * and its size. */
   const bos = new Map<number, { texture: unknown; width: number; height: number }>();
   /** Window depth and stencil storage (stream version 17), keyed
-   * `anchor:depthBits:stencilBits`: one per window, beside whichever frame
-   * BO is its color, freed with its anchor. */
-  const windowDepth = new Map<string, unknown>();
+   * `anchor:depthBits:stencilBits:samples`: one per window, beside
+   * whichever frame BO is its color, freed with its anchor. A
+   * multisampled window's (stream version 24) holds its color samples
+   * too, which every frame BO is resolved from. */
+  const windowStorage = new Map<string, { color: unknown; depthStencil: unknown }>();
   /** The framebuffer `zeroBo` clears a BO through. */
   let zeroTarget: unknown = null;
   /** EGLImages of GL objects by the executor's device key (stream version
@@ -564,7 +756,10 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
    * storage, which the `textureKeep`s after it copy from until the run
    * ends (`releaseBindings`). */
   const images = new Map<number, ImageStorage>();
-  let pendingOrphan: { shared: Shared; target: number } | null = null;
+  /** The old storage `textureOrphan` gave a source up, which the run's
+   * `textureKeep` calls copy from: its target, and the parameters its
+   * texture object holds. */
+  let pendingOrphan: { shared: Shared; target: number; params: Map<number, ParamValue> } | null = null;
   /** The framebuffers an image's pixels are copied through. */
   let copyRead: unknown = null;
   let copyDraw: unknown = null;
@@ -572,6 +767,11 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
    * alpha) through an RGBA8 texture, and that texture. */
   let levelCopy: { program: unknown; vertexArray: unknown; sampler: unknown; uniforms: Map<string, unknown> } | null =
     null;
+  /** The program that draws FLOAT_32_UNSIGNED_INT_24_8_REV texels into a
+   * depth-stencil image (`depthStencilByDraw`), and the framebuffer the
+   * image is attached to for the draw. */
+  let depthStencilDraw: { program: unknown; vertexArray: unknown; uniforms: Map<string, unknown> } | null = null;
+  let depthStencilTarget: unknown = null;
   let nextFence = 1;
   /** What the one GL context holds now, for the bindings and the program
    * GL keeps context-wide. Every kgpu context shares the GL context, so a
@@ -592,21 +792,23 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     /** Each vertex array object's ELEMENT_ARRAY_BUFFER binding. */
     elements: new Map<unknown, unknown>(),
     activeUnit: 0,
-    /** Each unit's bindings, keyed `unit * 2 + (cube ? 1 : 0)`. */
+    /** Each unit's bindings, keyed `unit * 4` plus the target's index in
+     * `TEXTURE_TARGETS`. */
     textures: new Map<number, unknown>(),
-    /** Each unit's sampler object (a sibling's), where one is bound. */
+    /** Each unit's sampler object (the guest's or a sibling's), where one is
+     * bound. */
     samplers: new Map<number, unknown>(),
+    /** The uniform buffer binding points a buffer is bound at, which the
+     * executor unbinds after each draw (`uniformBuffer`). */
+    uniformPoints: new Set<number>(),
     /** The fixed-function state the last draw applied, as its exact words
      * (`fixedWords`); null once a clear or blit has changed part of it. */
     fixed: null as Uint32Array | null,
-    /** Each generic attribute's current value, as GL holds it (NaN where
-     * a draw read the attribute's array: it is then treated as unknown and
-     * set again before it is next read, whatever the platform keeps). */
-    current: (() => {
-      const current = new Float32Array(ATTRIBS * 4);
-      for (let i = 3; i < current.length; i += 4) current[i] = 1;
-      return current;
-    })(),
+    /** Each generic attribute's current value as GL holds it, words and
+     * kind as `Context` keeps them. The kind is UNKNOWN_VALUE where a draw
+     * read the attribute's array: the value is then set again before it is
+     * next read, whatever the platform keeps. */
+    ...initialCurrent(),
   };
   const useProgram = (program: unknown) => {
     if (held.program === program) return;
@@ -665,18 +867,25 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
   };
   /** Bind `texture` to `target` of the active unit. */
   const bindTextureObject = (target: number, texture: unknown) => {
-    const key = held.activeUnit * 2 + (target === GL.TEXTURE_CUBE_MAP ? 1 : 0);
+    const key = held.activeUnit * 4 + TEXTURE_TARGETS.indexOf(target);
     if (held.textures.get(key) === texture) return;
     gl.bindTexture(target, texture);
     held.textures.set(key, texture);
   };
-  const vertexAttrib = (index: number, x: number, y: number, z: number, w: number) => {
-    const at = index * 4, c = held.current;
-    // Bitwise, so -0 and NaN are set again rather than taken as equal.
-    const same = (i: number, v: number) => Object.is(c[at + i], Math.fround(v)) && !Number.isNaN(c[at + i]);
-    if (same(0, x) && same(1, y) && same(2, z) && same(3, w)) return;
-    gl.vertexAttrib4f(index, x, y, z, w);
-    c.set([x, y, z, w], at);
+  /** Views of one value's four words, to pass them to GL as their kind. */
+  const words = new Uint32Array(4), floats = new Float32Array(words.buffer), ints = new Int32Array(words.buffer);
+  /** Make GL's current value `index` the value of `kind` at `at` of
+   * `values`, unless it already holds those bits as that kind. */
+  const vertexAttrib = (index: number, kind: number, values: Uint32Array, at: number) => {
+    const c = held.current, i = index * 4;
+    if (held.currentKind[index] === kind && c[i] === values[at] && c[i + 1] === values[at + 1]
+      && c[i + 2] === values[at + 2] && c[i + 3] === values[at + 3]) return;
+    words.set(values.subarray(at, at + 4));
+    if (kind === INT_VALUE) gl.vertexAttribI4i(index, ints[0]!, ints[1]!, ints[2]!, ints[3]!);
+    else if (kind === UINT_VALUE) gl.vertexAttribI4ui(index, words[0]!, words[1]!, words[2]!, words[3]!);
+    else gl.vertexAttrib4f(index, floats[0]!, floats[1]!, floats[2]!, floats[3]!);
+    c.set(words, i);
+    held.currentKind[index] = kind;
   };
   /** What deleting each kind of object unbinds from what GL holds. */
   const deleteBuffer = (buffer: unknown) => {
@@ -697,6 +906,11 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     gl.bindFramebuffer(GL.FRAMEBUFFER, sentinel);
     held.drawFramebuffer = held.readFramebuffer = sentinel;
   };
+  /** Deleting a sampler unbinds it from every unit (ES 3.0.6 §3.8.2). */
+  const deleteSampler = (sampler: unknown) => {
+    gl.deleteSampler(sampler);
+    for (const [unit, s] of held.samplers) if (s === sampler) held.samplers.delete(unit);
+  };
   const deleteRenderbuffer = (renderbuffer: unknown) => {
     gl.deleteRenderbuffer(renderbuffer);
     if (held.renderbuffer === renderbuffer) held.renderbuffer = null;
@@ -709,8 +923,11 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
   const release = (surface: Surface) => {
     deleteFramebuffer(surface.framebuffer);
     // A window surface's buffers belong to the device (its BO and the
-    // anchor's depth), not to it.
-    if (surface.window) return;
+    // anchor's storage), not to it.
+    if (surface.window) {
+      if (surface.window.resolved) deleteFramebuffer(surface.window.resolved);
+      return;
+    }
     deleteRenderbuffer(surface.renderbuffer);
     if (surface.depthStencil) deleteRenderbuffer(surface.depthStencil);
   };
@@ -718,6 +935,21 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     if ((held.samplers.get(unit) ?? null) === sampler) return;
     gl.bindSampler(unit, sampler);
     held.samplers.set(unit, sampler);
+  };
+  /** Set `params` on the texture object bound to `target`. */
+  const applyTextureParams = (target: number, params: Map<number, ParamValue>) => {
+    for (const [pname, { value, float }] of params) {
+      if (float) gl.texParameterf(target, pname, value);
+      else gl.texParameteri(target, pname, value);
+    }
+  };
+  /** Set on `sampler` those of `params` a sampler object holds. */
+  const applySamplerParams = (sampler: unknown, params: Map<number, ParamValue>) => {
+    for (const [pname, { value, float }] of params) {
+      if (TEXTURE_OBJECT_PARAMS.includes(pname)) continue;
+      if (float) gl.samplerParameterf(sampler, pname, value);
+      else gl.samplerParameteri(sampler, pname, value);
+    }
   };
   /** Release what a kgpu texture owns: its own WebGL texture, or, for a
    * sibling, only its sampler (the BO's storage is the device's). */
@@ -792,8 +1024,8 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
    * alpha, which the draw took exactly from the 8-bit texels). The draw
    * owns the GL context for its length, as the presenter does: what `held`
    * names is released first, and everything is unbound after. */
-  const keepByDraw = (from: unknown, target: number, face: number, level: number, width: number, height: number,
-    to: Texture): number => {
+  const keepByDraw = (from: unknown, target: number, params: Map<number, ParamValue>, face: number, level: number,
+    width: number, height: number, to: Texture): number => {
     if (!levelCopy) {
       const vertex = gl.createShader(GL.VERTEX_SHADER), fragment = gl.createShader(GL.FRAGMENT_SHADER);
       const program = gl.createProgram();
@@ -841,11 +1073,14 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     gl.bindVertexArray(levelCopy.vertexArray);
     // The 2D sampler on unit 0 and the cube one on unit 1, so the two
     // types never share a unit. Only `level` is sampled: the base and
-    // maximum levels are set to it for the draw and put back after.
+    // maximum levels are set to it for the draw, and afterwards to what
+    // the texture object held, which siblings still sampling the old
+    // storage read. The sampler goes through `bindSampler`, so `held`
+    // names what GL holds.
     const unit = target === GL.TEXTURE_CUBE_MAP ? 1 : 0;
     gl.activeTexture(GL.TEXTURE0 + unit);
     gl.bindTexture(target, from);
-    gl.bindSampler(unit, levelCopy.sampler);
+    bindSampler(unit, levelCopy.sampler);
     gl.texParameteri(target, GL.TEXTURE_BASE_LEVEL, level);
     gl.texParameteri(target, GL.TEXTURE_MAX_LEVEL, level);
     gl.uniform1iv(levelCopy.uniforms.get("uFlat"), Int32Array.of(0));
@@ -854,9 +1089,9 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     gl.uniform1iv(levelCopy.uniforms.get("uFace"), Int32Array.of(faceIndex));
     gl.uniform2fv(levelCopy.uniforms.get("uSize"), Float32Array.of(width, height));
     gl.drawArrays(GL.TRIANGLES, 0, 3);
-    gl.texParameteri(target, GL.TEXTURE_BASE_LEVEL, 0);
-    gl.texParameteri(target, GL.TEXTURE_MAX_LEVEL, 1000);
-    gl.bindSampler(unit, null);
+    gl.texParameteri(target, GL.TEXTURE_BASE_LEVEL, params.get(GL.TEXTURE_BASE_LEVEL)?.value ?? 0);
+    gl.texParameteri(target, GL.TEXTURE_MAX_LEVEL, params.get(GL.TEXTURE_MAX_LEVEL)?.value ?? 1000);
+    bindSampler(unit, null);
     gl.bindTexture(target, null);
     gl.activeTexture(GL.TEXTURE0);
     // The scratch framebuffer is the read framebuffer of the copy.
@@ -869,6 +1104,133 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     gl.bindVertexArray(null);
     gl.deleteTexture(scratch);
     return 0;
+  };
+  /** Write `depth` and `stencil` into the `width` x `height` rectangle at
+   * (`x`, `y`) of image (`face`, `level`), or layer `layer` of a 2D array
+   * image `level`, of the DEPTH32F_STENCIL8 texture `own`, as an upload of
+   * FLOAT_32_UNSIGNED_INT_24_8_REV texels would: WebGL 2 takes no data of
+   * that type (WebGL 2.0, "Differences Between WebGL and OpenGL ES 3.0"),
+   * so the texels are drawn. The depths and stencil indices go into R32F
+   * and R8UI scratch textures; the image is attached as the depth and
+   * stencil of a framebuffer of its own, with its texture's base and
+   * maximum levels set to `level` for the draw, since WebGL 2 attaches a
+   * level past the base of a texture that is not mipmap complete as an
+   * incomplete attachment (ES 3.0.6 §4.4.4.1); then one draw writes each
+   * depth through the depth test with ALWAYS, and after a clear of the
+   * rectangle's stencil to 0, one draw per bit sets the bits that are set.
+   * The scissor box is the rectangle. The draw owns the GL context for its
+   * length, as `keepByDraw`'s does: what `held` names is released first,
+   * everything is unbound after, and the fixed-function state is left for
+   * the next draw or clear to apply again (`held.fixed`). -ENOTSUP, with
+   * nothing written, if the image cannot be attached. */
+  const depthStencilByDraw = (own: Texture, face: number, level: number, x: number, y: number, layer: number,
+    width: number, height: number, depth: Float32Array, stencil: Uint8Array): number => {
+    if (!depthStencilDraw) {
+      const vertex = gl.createShader(GL.VERTEX_SHADER), fragment = gl.createShader(GL.FRAGMENT_SHADER);
+      const program = gl.createProgram();
+      const vertexArray = gl.createVertexArray();
+      if (!vertex || !fragment || !program || !vertexArray) return -ENOMEM;
+      for (const [shader, source] of [[vertex, LEVEL_COPY_VERTEX], [fragment, DEPTH_STENCIL_FRAGMENT]] as const) {
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        gl.attachShader(program, shader);
+      }
+      gl.linkProgram(program);
+      gl.deleteShader(vertex);
+      gl.deleteShader(fragment);
+      if (!gl.getProgramParameter(program, GL.LINK_STATUS)) {
+        console.error(`kgpu: the depth-stencil upload program did not link: ${gl.getProgramInfoLog(program)}`);
+        return -EIO;
+      }
+      const uniforms = new Map<string, unknown>();
+      for (const name of ["uDepth", "uStencil", "uOrigin", "uBit"]) {
+        uniforms.set(name, gl.getUniformLocation(program, name));
+      }
+      depthStencilDraw = { program, vertexArray, uniforms };
+    }
+    const depthTexture = gl.createTexture(), stencilTexture = gl.createTexture();
+    depthStencilTarget ??= gl.createFramebuffer();
+    if (!depthTexture || !stencilTexture || !depthStencilTarget) {
+      if (depthTexture) gl.deleteTexture(depthTexture);
+      if (stencilTexture) gl.deleteTexture(stencilTexture);
+      return -ENOMEM;
+    }
+    unbindAll();
+    held.fixed = null;
+    const levelRange = (base: number, max: number) => {
+      gl.bindTexture(own.target, own.texture);
+      gl.texParameteri(own.target, GL.TEXTURE_BASE_LEVEL, base);
+      gl.texParameteri(own.target, GL.TEXTURE_MAX_LEVEL, max);
+      gl.bindTexture(own.target, null);
+    };
+    levelRange(level, level);
+    // The depths on unit 0 and the stencil indices on unit 1, read with
+    // texelFetch, which needs no filter but a complete texture: NEAREST,
+    // as R32F and integer textures are complete only without filtering.
+    gl.pixelStorei(GL.UNPACK_ALIGNMENT, 1);
+    for (const [unit, texture, internalformat, format, type, pixels] of [
+      [0, depthTexture, GL.R32F, GL.RED, GL.FLOAT, depth],
+      [1, stencilTexture, GL.R8UI, GL.RED_INTEGER, GL.UNSIGNED_BYTE, stencil],
+    ] as const) {
+      gl.activeTexture(GL.TEXTURE0 + unit);
+      gl.bindTexture(GL.TEXTURE_2D, texture);
+      gl.texImage2D(GL.TEXTURE_2D, 0, internalformat, width, height, 0, format, type, pixels);
+      gl.texParameteri(GL.TEXTURE_2D, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
+      gl.texParameteri(GL.TEXTURE_2D, GL.TEXTURE_MAG_FILTER, GL.NEAREST);
+    }
+    gl.bindFramebuffer(GL.FRAMEBUFFER, depthStencilTarget);
+    if (own.target === GL.TEXTURE_2D_ARRAY) {
+      gl.framebufferTextureLayer(GL.FRAMEBUFFER, GL.DEPTH_STENCIL_ATTACHMENT, own.texture, level, layer);
+    } else {
+      gl.framebufferTexture2D(GL.FRAMEBUFFER, GL.DEPTH_STENCIL_ATTACHMENT, face, own.texture, level);
+    }
+    let result = -ENOTSUP;
+    if (gl.checkFramebufferStatus(GL.FRAMEBUFFER) === GL.FRAMEBUFFER_COMPLETE) {
+      const uniforms = depthStencilDraw.uniforms;
+      gl.viewport(x, y, width, height);
+      gl.enable(GL.SCISSOR_TEST);
+      gl.scissor(x, y, width, height);
+      for (const cap of [GL.BLEND, GL.CULL_FACE, GL.DITHER, GL.SAMPLE_ALPHA_TO_COVERAGE, GL.SAMPLE_COVERAGE,
+        GL.POLYGON_OFFSET_FILL, GL.STENCIL_TEST]) gl.disable(cap);
+      gl.colorMask(false, false, false, false);
+      gl.useProgram(depthStencilDraw.program);
+      gl.bindVertexArray(depthStencilDraw.vertexArray);
+      gl.uniform1iv(uniforms.get("uDepth"), Int32Array.of(0));
+      gl.uniform1iv(uniforms.get("uStencil"), Int32Array.of(1));
+      gl.uniform2iv(uniforms.get("uOrigin"), Int32Array.of(x, y));
+      // Depth: written only with the depth test on.
+      gl.enable(GL.DEPTH_TEST);
+      gl.depthFunc(GL.ALWAYS);
+      gl.depthMask(true);
+      gl.uniform1iv(uniforms.get("uBit"), Int32Array.of(-1));
+      gl.drawArrays(GL.TRIANGLES, 0, 3);
+      // Stencil: cleared, then each bit plane through its writemask.
+      gl.disable(GL.DEPTH_TEST);
+      gl.depthMask(false);
+      gl.stencilMask(0xff);
+      gl.clearBufferiv(GL.STENCIL, 0, Int32Array.of(0));
+      gl.enable(GL.STENCIL_TEST);
+      gl.stencilFuncSeparate(GL.FRONT_AND_BACK, GL.ALWAYS, 0xff, 0xff);
+      gl.stencilOpSeparate(GL.FRONT_AND_BACK, GL.KEEP, GL.KEEP, GL.REPLACE);
+      for (let bit = 0; bit < 8; bit++) {
+        gl.stencilMask(1 << bit);
+        gl.uniform1iv(uniforms.get("uBit"), Int32Array.of(bit));
+        gl.drawArrays(GL.TRIANGLES, 0, 3);
+      }
+      result = 0;
+    }
+    gl.framebufferTexture2D(GL.FRAMEBUFFER, GL.DEPTH_STENCIL_ATTACHMENT, GL.TEXTURE_2D, null, 0);
+    gl.bindFramebuffer(GL.FRAMEBUFFER, sentinel);
+    gl.useProgram(null);
+    gl.bindVertexArray(null);
+    gl.bindTexture(GL.TEXTURE_2D, null);
+    gl.activeTexture(GL.TEXTURE0);
+    gl.bindTexture(GL.TEXTURE_2D, null);
+    // The level range the texture object held, which `textureParam` set.
+    levelRange(own.params.get(GL.TEXTURE_BASE_LEVEL)?.value ?? 0, own.params.get(GL.TEXTURE_MAX_LEVEL)?.value ?? 1000);
+    gl.deleteTexture(depthTexture);
+    gl.deleteTexture(stencilTexture);
+    return result;
   };
   /** Copy `width` x `height` pixels of `from` into `to`, both color images
    * WebGL 2 can attach, with a blit: no fragment operation but the
@@ -896,8 +1258,36 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     if (!fresh) return false;
     texture.texture = fresh;
     bindTextureObject(texture.target, fresh);
-    for (const [pname, value] of texture.params) gl.texParameteri(texture.target, pname, value);
+    applyTextureParams(texture.target, texture.params);
     return true;
+  };
+  /** Give kgpu renderbuffer `name` storage of `samples` samples (0: single
+   * sampled). */
+  const storeRenderbuffer = (context: number, name: number, samples: number, internalformat: number, width: number,
+    height: number): number => {
+    const state = contexts.get(context);
+    let renderbuffer = state?.renderbuffers.get(name);
+    if (!state || renderbuffer === undefined) return -ENOENT;
+    // Re-specifying a sibling orphans it: it has its own storage again,
+    // in a fresh object, since a sibling let go of its own.
+    const sibling = state.renderbufferSiblings.get(name);
+    if (typeof sibling === "object") unref(sibling.shared);
+    state.renderbufferSiblings.delete(name);
+    // An image's source keeps its storage for the image; the
+    // renderbuffer gets a fresh object (OES_EGL_image's orphaning).
+    const shared = state.renderbufferShared.get(name);
+    if (shared || renderbuffer === null) {
+      const fresh = gl.createRenderbuffer();
+      if (!fresh) return -ENOMEM;
+      state.renderbufferShared.delete(name);
+      if (shared) unref(shared);
+      state.renderbuffers.set(name, fresh);
+      renderbuffer = fresh;
+    }
+    bindRenderbuffer(renderbuffer);
+    if (samples > 0) gl.renderbufferStorageMultisample(GL.RENDERBUFFER, samples, internalformat, width, height);
+    else gl.renderbufferStorage(GL.RENDERBUFFER, internalformat, width, height);
+    return 0;
   };
   /** Bind the context's target for GL work: its bound framebuffer object,
    * else its bound surface's framebuffer. */
@@ -908,6 +1298,34 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     bindFramebuffer(GL.FRAMEBUFFER, framebuffer);
     return state;
   };
+  /** Bind the context's target for a read or copy of its color: as
+   * `target`, but a multisampled window's resolved frame in place of its
+   * samples, which WebGL 2 never reads or copies from. The guest driver
+   * resolves the samples into the frame first (EGL 1.5 §3.4). */
+  const readTarget = (context: number): Context | null => {
+    const state = contexts.get(context);
+    const resolved = state?.boundFramebuffer ? null : state?.bound?.window?.resolved;
+    if (!state || !resolved) return target(context);
+    bindFramebuffer(GL.FRAMEBUFFER, resolved);
+    return state;
+  };
+  /** Bind the context's target for a clear, under the state every clear
+   * obeys: the scissor, the write masks and dither, but not the viewport.
+   * Every one of the context's values is applied. */
+  const clearTarget = (context: number): Context | null => {
+    const state = target(context);
+    if (!state) return null;
+    held.fixed = null;
+    (state.scissorTest ? gl.enable : gl.disable).call(gl, GL.SCISSOR_TEST);
+    gl.scissor(...state.scissor);
+    (state.dither ? gl.enable : gl.disable).call(gl, GL.DITHER);
+    gl.colorMask(...state.colorMask);
+    gl.depthMask(state.depthMask);
+    gl.stencilMaskSeparate(GL.FRONT, state.stencilMask[0]);
+    gl.stencilMaskSeparate(GL.BACK, state.stencilMask[1]);
+    gl.viewport(...state.viewport);
+    return state;
+  };
   /** Bind the context's texture `name` to its target for GL work. */
   const bindTexture = (context: number, name: number): Texture | null => {
     const texture = contexts.get(context)?.textures.get(name);
@@ -915,14 +1333,47 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     bindTextureObject(texture.target, texture.texture);
     return texture;
   };
-  /** WebGL 2 takes 16-bit packed pixels only as a Uint16Array. */
+  /** Set one of a kgpu texture's parameters: on its own sampler for a
+   * sibling (never on the BO's or image's shared texture object, which
+   * other holders sample too), else on its texture object, with the call
+   * `param.float` names. */
+  const setTextureParam = (context: number, name: number, pname: number, param: ParamValue): number => {
+    const own = contexts.get(context)?.textures.get(name);
+    if (!own) return -ENOENT;
+    own.params.set(pname, param);
+    if (own.sibling) {
+      if (param.float) gl.samplerParameterf(own.sibling.sampler, pname, param.value);
+      else gl.samplerParameteri(own.sibling.sampler, pname, param.value);
+      return 0;
+    }
+    const texture = bindTexture(context, name);
+    if (!texture) return -ENOENT;
+    if (param.float) gl.texParameterf(texture.target, pname, param.value);
+    else gl.texParameteri(texture.target, pname, param.value);
+    return 0;
+  };
+  /** The upload's bytes as the array view WebGL 2 takes for `type` (WebGL
+   * 2.0 texImage2D's table): it refuses any other view. The executor has
+   * checked the type, and that no FLOAT_32_UNSIGNED_INT_24_8_REV data
+   * reaches here, which no view carries. */
   const typed = (pixels: Uint8Array, type: number): ArrayBufferView => {
-    // Half floats are 16-bit elements too (stream version 21).
-    const packed = type === GL.UNSIGNED_SHORT_5_6_5 || type === GL.UNSIGNED_SHORT_4_4_4_4
-      || type === GL.UNSIGNED_SHORT_5_5_5_1 || type === GL.HALF_FLOAT;
-    if (!packed) return pixels;
-    // The shell hands each upload in a buffer of its own, at offset 0.
-    return new Uint16Array(pixels.buffer, pixels.byteOffset, pixels.byteLength >> 1);
+    // The shell hands each upload in a buffer of its own, at offset 0, so
+    // every element size is aligned.
+    const view = <T>(make: new (b: ArrayBufferLike, o: number, n: number) => T, size: number): T =>
+      new make(pixels.buffer, pixels.byteOffset, pixels.byteLength / size);
+    switch (type) {
+      case GL.BYTE: return view(Int8Array, 1);
+      case GL.SHORT: return view(Int16Array, 2);
+      case GL.UNSIGNED_SHORT: case GL.UNSIGNED_SHORT_5_6_5: case GL.UNSIGNED_SHORT_4_4_4_4:
+      case GL.UNSIGNED_SHORT_5_5_5_1: case GL.HALF_FLOAT:
+        return view(Uint16Array, 2);
+      case GL.INT: return view(Int32Array, 4);
+      case GL.UNSIGNED_INT: case GL.UNSIGNED_INT_2_10_10_10_REV: case GL.UNSIGNED_INT_10F_11F_11F_REV:
+      case GL.UNSIGNED_INT_5_9_9_9_REV: case GL.UNSIGNED_INT_24_8:
+        return view(Uint32Array, 4);
+      case GL.FLOAT: return view(Float32Array, 4);
+      default: return pixels;
+    }
   };
   /** Bind the upload vertex array object, creating it the first time;
    * false if it cannot be created. */
@@ -947,21 +1398,46 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     bindBuffer(GL.ELEMENT_ARRAY_BUFFER, buffer);
     return GL.ELEMENT_ARRAY_BUFFER;
   };
-  /** The 1x1 (0, 0, 0, 1) textures a unit samples in place of an
-   * incomplete texture, one per target, shared by every context. */
-  const black = new Map<number, unknown>();
-  const blackTexture = (target: number): unknown => {
-    let texture = black.get(target);
+  /** The 1x1 textures a unit samples in place of an incomplete texture,
+   * one per target and sampler kind (kgpu_stream::uni::SampleKind), shared
+   * by every context: (0, 0, 0, 1) of normalized, signed or unsigned
+   * integer components, or a depth of 0 compared with NEVER, which a
+   * shadow sampler reads as 0. The executor chose which. */
+  const BLACK_IMAGES: Record<number, [internalformat: number, format: number, type: number, pixel: ArrayBufferView]> = {
+    0: [GL.RGBA, GL.RGBA, GL.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255])],
+    1: [GL.RGBA8I, GL.RGBA_INTEGER, GL.BYTE, new Int8Array([0, 0, 0, 1])],
+    2: [GL.RGBA8UI, GL.RGBA_INTEGER, GL.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 1])],
+    3: [GL.DEPTH_COMPONENT16, GL.DEPTH_COMPONENT, GL.UNSIGNED_SHORT, new Uint16Array([0])],
+  };
+  const black = new Map<string, unknown>();
+  const blackTexture = (target: number, kind: number): unknown => {
+    const key = `${target}:${kind}`;
+    let texture = black.get(key);
     if (texture) return texture;
+    const image = BLACK_IMAGES[kind];
+    if (!image) return null;
     texture = gl.createTexture();
     if (!texture) return null;
     bindTextureObject(target, texture);
     gl.pixelStorei(GL.UNPACK_ALIGNMENT, 1);
-    const pixel = new Uint8Array([0, 0, 0, 255]);
-    const faces = target === GL.TEXTURE_CUBE_MAP ? [0, 1, 2, 3, 4, 5].map(i => GL.TEXTURE_CUBE_MAP_POSITIVE_X + i) : [target];
-    for (const face of faces) gl.texImage2D(face, 0, GL.RGBA, 1, 1, 0, GL.RGBA, GL.UNSIGNED_BYTE, pixel);
+    const [internalformat, format, type, pixel] = image;
+    if (target === GL.TEXTURE_3D || target === GL.TEXTURE_2D_ARRAY) {
+      gl.texImage3D(target, 0, internalformat, 1, 1, 1, 0, format, type, pixel);
+    } else {
+      const faces = target === GL.TEXTURE_CUBE_MAP
+        ? [0, 1, 2, 3, 4, 5].map(i => GL.TEXTURE_CUBE_MAP_POSITIVE_X + i)
+        : [target];
+      for (const face of faces) gl.texImage2D(face, 0, internalformat, 1, 1, 0, format, type, pixel);
+    }
+    // Integer and depth images are complete only with NEAREST filters
+    // (ES 3.0.6 §3.8.13).
     gl.texParameteri(target, GL.TEXTURE_MIN_FILTER, GL.NEAREST);
-    black.set(target, texture);
+    gl.texParameteri(target, GL.TEXTURE_MAG_FILTER, GL.NEAREST);
+    if (format === GL.DEPTH_COMPONENT) {
+      gl.texParameteri(target, GL.TEXTURE_COMPARE_MODE, GL.COMPARE_REF_TO_TEXTURE);
+      gl.texParameteri(target, GL.TEXTURE_COMPARE_FUNC, GL.NEVER);
+    }
+    black.set(key, texture);
     return texture;
   };
   /** The fixed-function state a draw of `state` applies, as words: the
@@ -1035,17 +1511,19 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
     }
     useProgram(state.programs.get(state.program)?.program ?? null);
     bindVertexArray(state.vertexArray);
-    for (let i = 0; i < ATTRIBS; i++) {
-      const c = state.current;
-      vertexAttrib(i, c[i * 4]!, c[i * 4 + 1]!, c[i * 4 + 2]!, c[i * 4 + 3]!);
-    }
-    for (const [unit, { target: unitTarget, texture }] of state.units) {
+    for (let i = 0; i < ATTRIBS; i++) vertexAttrib(i, state.currentKind[i]!, state.current, i * 4);
+    for (const [unit, { target: unitTarget, texture, black: kind }] of state.units) {
       activeTexture(unit);
       const bound = texture === 0 ? undefined : state.textures.get(texture);
-      bindTextureObject(unitTarget, texture === 0 ? blackTexture(unitTarget) : bound?.texture ?? null);
-      // A sibling samples with its own parameters; any other texture with
-      // the texture object's, so no sampler is left bound for it.
-      if (unitTarget === GL.TEXTURE_2D) bindSampler(unit, bound?.sibling?.sampler ?? null);
+      bindTextureObject(unitTarget, texture === 0 ? blackTexture(unitTarget, kind) : bound?.texture ?? null);
+      // The guest driver chose the unit's sampling parameters: a sampler
+      // object of its own, or the texture's. A texture keeps its own on its
+      // texture object, so no sampler is bound for it, except a sibling,
+      // whose texture object is shared storage: its own are on its
+      // sampler. Every unit binds, since another context's draw may have
+      // left a sampler on it.
+      const guest = state.unitSamplers.get(unit);
+      bindSampler(unit, guest === undefined ? bound?.sibling?.sampler ?? null : state.samplers.get(guest) ?? null);
     }
     return state;
   };
@@ -1053,7 +1531,7 @@ export function createWebgl2Backend({ gl, canvas }: KgpuWebgl2Context, onLost?: 
    * as unknown, so they are set again before they are next read. A
    * refusal stays pending for the executor's run check. */
   const drawn = (state: Context): number => {
-    for (let i = 0; i < ATTRIBS; i++) if (state.enabled & (1 << i)) held.current[i * 4] = NaN;
+    for (let i = 0; i < ATTRIBS; i++) if (state.enabled & (1 << i)) held.currentKind[i] = UNKNOWN_VALUE;
     return 0;
   };
   /** GL error flags `checkEachCall` read after a call, oldest first, which
@@ -1265,12 +1743,17 @@ void main() {
       gl.bindVertexArray(null);
     }
     if ((held.elements.get(null) ?? null) !== null) gl.bindBuffer(GL.ELEMENT_ARRAY_BUFFER, null);
+    // Binding nothing at an indexed point also binds nothing at the
+    // generic UNIFORM_BUFFER target.
+    for (const point of held.uniformPoints) gl.bindBufferBase(GL.UNIFORM_BUFFER, point, null);
+    if (held.uniformPoints.size > 0) held.buffers.set(GL.UNIFORM_BUFFER, null);
+    held.uniformPoints.clear();
     for (const [bufferTarget, buffer] of held.buffers) if (buffer !== null) gl.bindBuffer(bufferTarget, null);
     let units = false;
     for (const [key, texture] of held.textures) {
       if (texture === null) continue;
-      gl.activeTexture(GL.TEXTURE0 + (key >> 1));
-      gl.bindTexture(key & 1 ? GL.TEXTURE_CUBE_MAP : GL.TEXTURE_2D, null);
+      gl.activeTexture(GL.TEXTURE0 + (key >> 2));
+      gl.bindTexture(TEXTURE_TARGETS[key & 3]!, null);
       units = true;
     }
     if (units || held.activeUnit !== 0) gl.activeTexture(GL.TEXTURE0);
@@ -1302,7 +1785,7 @@ void main() {
       // call or current-value set leaves the cache naming state GL never
       // took, so the next draw applies all of it again.
       held.fixed = null;
-      held.current.fill(NaN);
+      held.currentKind.fill(UNKNOWN_VALUE);
       // A fresh sentinel (Task 8b review I1): whatever a refused call of
       // the run attached to the old one goes with it, so the sentinel the
       // next run meets is incomplete. The new one is bound before the old
@@ -1341,6 +1824,10 @@ void main() {
       deleteVertexArray(state.vertexArray);
       for (const fbo of state.framebuffers.values()) deleteFramebuffer(fbo.framebuffer);
       for (const name of state.renderbuffers.keys()) releaseRenderbuffer(state, name);
+      for (const sampler of state.samplers.values()) deleteSampler(sampler);
+      // The executor ended and deleted every segment first; any left is
+      // released all the same.
+      if (!isLost()) for (const query of state.queries.values()) gl.deleteQuery(query);
       for (const { program } of state.programs.values()) {
         // A program GL holds stays installed until another is; none is.
         if (held.program === program) useProgram(null);
@@ -1433,19 +1920,8 @@ void main() {
       if (state) state.clearStencil = stencil;
     },
     clear(context, mask) {
-      const state = target(context);
+      const state = clearTarget(context);
       if (!state) return -ENOENT;
-      // Clears ignore the viewport but obey the scissor, the write masks
-      // and dither, so every one of the context's values is applied.
-      held.fixed = null;
-      (state.scissorTest ? gl.enable : gl.disable).call(gl, GL.SCISSOR_TEST);
-      gl.scissor(...state.scissor);
-      (state.dither ? gl.enable : gl.disable).call(gl, GL.DITHER);
-      gl.colorMask(...state.colorMask);
-      gl.depthMask(state.depthMask);
-      gl.stencilMaskSeparate(GL.FRONT, state.stencilMask[0]);
-      gl.stencilMaskSeparate(GL.BACK, state.stencilMask[1]);
-      gl.viewport(...state.viewport);
       gl.clearColor(...state.clearColor);
       gl.clearDepth(state.clearDepth);
       gl.clearStencil(state.clearStencil);
@@ -1455,13 +1931,120 @@ void main() {
       // that disagrees refuses the clear, which the run check reports.
       return 0;
     },
+    clearBuffer(context, buffer, drawbuffer, kind, value, depth, stencil) {
+      if (!clearTarget(context)) return -ENOENT;
+      // The executor checked the record: one call per buffer, the value
+      // words taken as the type the guest named.
+      const words = new Uint32Array(value);
+      if (buffer === GL.COLOR && kind === 0) gl.clearBufferfv(GL.COLOR, drawbuffer, new Float32Array(words.buffer));
+      else if (buffer === GL.COLOR && kind === 1) gl.clearBufferiv(GL.COLOR, drawbuffer, new Int32Array(words.buffer));
+      else if (buffer === GL.COLOR) gl.clearBufferuiv(GL.COLOR, drawbuffer, words);
+      else if (buffer === GL.DEPTH) gl.clearBufferfv(GL.DEPTH, 0, new Float32Array([depth, 0, 0, 0]));
+      else if (buffer === GL.STENCIL) gl.clearBufferiv(GL.STENCIL, 0, new Int32Array([stencil, 0, 0, 0]));
+      else gl.clearBufferfi(GL.DEPTH_STENCIL, 0, depth, stencil);
+      return 0;
+    },
+    blitFramebuffer(context, read, draw, src, dst, mask, filter, resolve) {
+      const state = contexts.get(context);
+      if (!state) return -ENOENT;
+      const of = (name: number) => name === 0 ? state.bound?.framebuffer : state.framebuffers.get(name)?.framebuffer;
+      const from = of(read), to = of(draw);
+      if (!from || !to) return -ENOENT;
+      // Of the fragment operations only the scissor test affects a blit
+      // (ES 3.0.6 §4.3.3): the context's own, which its later draws and
+      // clears apply again too.
+      held.fixed = null;
+      const blit = () => {
+        (state.scissorTest ? gl.enable : gl.disable).call(gl, GL.SCISSOR_TEST);
+        gl.scissor(...state.scissor);
+        gl.blitFramebuffer(src[0]!, src[1]!, src[2]!, src[3]!, dst[0]!, dst[1]!, dst[2]!, dst[3]!, mask, filter);
+      };
+      // A refused bind leaves the sentinel at that target, so the blit
+      // fails with INVALID_FRAMEBUFFER_OPERATION, which the run's check
+      // reports, and touches nothing.
+      const [width, height, color, depth, stencil] = resolve;
+      if (!width) {
+        bindFramebuffer(GL.READ_FRAMEBUFFER, from);
+        bindFramebuffer(GL.DRAW_FRAMEBUFFER, to);
+        blit();
+        return 0;
+      }
+      // WebGL 2 resolves a multisampled read only rectangle for rectangle,
+      // and these mirror each other (a window is stored top row first);
+      // nor does it blit within one image. Copy the read framebuffer's
+      // first `width` by `height` into single-sampled images of the read
+      // buffers' formats, unscissored, then blit that copy onto `dst`.
+      if (isLost()) return -EIO;
+      resolveTarget ??= gl.createFramebuffer();
+      if (!resolveTarget) return -ENOMEM;
+      if (!bindFramebuffer(GL.DRAW_FRAMEBUFFER, resolveTarget)) return 0;
+      // One depth-stencil image holds both when the executor names one
+      // format for both points.
+      const points: [number, number][] = [];
+      if (color) points.push([GL.COLOR_ATTACHMENT0, color]);
+      if (depth && depth === stencil) points.push([GL.DEPTH_STENCIL_ATTACHMENT, depth]);
+      else {
+        if (depth) points.push([GL.DEPTH_ATTACHMENT, depth]);
+        if (stencil) points.push([GL.STENCIL_ATTACHMENT, stencil]);
+      }
+      const images: unknown[] = [];
+      for (const [attachment, format] of points) {
+        const image = gl.createRenderbuffer();
+        if (!image) break;
+        images.push(image);
+        bindRenderbuffer(image);
+        gl.renderbufferStorage(GL.RENDERBUFFER, format, width, height);
+        gl.framebufferRenderbuffer(GL.DRAW_FRAMEBUFFER, attachment, GL.RENDERBUFFER, image);
+      }
+      const result = images.length === points.length ? 0 : -ENOMEM;
+      if (result === 0) {
+        // The draw buffers of a new framebuffer are COLOR_ATTACHMENT0, and
+        // the read buffer too: the scratch images are written, then read.
+        bindFramebuffer(GL.READ_FRAMEBUFFER, from);
+        gl.disable(GL.SCISSOR_TEST);
+        gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, mask, GL.NEAREST);
+        bindFramebuffer(GL.READ_FRAMEBUFFER, resolveTarget);
+        bindFramebuffer(GL.DRAW_FRAMEBUFFER, to);
+        blit();
+      }
+      // Detached before deletion: WebGL detaches a deleted renderbuffer
+      // only from the bound framebuffer.
+      if (bindFramebuffer(GL.DRAW_FRAMEBUFFER, resolveTarget)) {
+        for (const [attachment] of points) {
+          gl.framebufferRenderbuffer(GL.DRAW_FRAMEBUFFER, attachment, GL.RENDERBUFFER, null);
+        }
+      }
+      for (const image of images) deleteRenderbuffer(image);
+      bindFramebuffer(GL.FRAMEBUFFER, sentinel);
+      return result;
+    },
+    invalidateFramebuffer(context, framebuffer, attachments, x, y, w, h) {
+      const state = contexts.get(context);
+      const target = framebuffer === 0 ? state?.bound?.framebuffer : state?.framebuffers.get(framebuffer)?.framebuffer;
+      if (!state || !target) return -ENOENT;
+      if (!bindFramebuffer(GL.FRAMEBUFFER, target)) return 0;
+      // A surface is a framebuffer object of WebGL's too, so its color,
+      // depth and stencil are attachment points like any object's.
+      const points = INVALIDATE_POINTS.filter((_, i) => attachments & (1 << i));
+      gl.invalidateSubFramebuffer(GL.FRAMEBUFFER, points, x, y, w, h);
+      return 0;
+    },
     readPixels(context, x, y, w, h, out, type = GL.UNSIGNED_BYTE) {
-      if (!target(context)) return -ENOENT;
+      if (!readTarget(context)) return -ENOENT;
       gl.pixelStorei(GL.PACK_ALIGNMENT, 4);
       // A floating-point color buffer reads as RGBA floats (WebGL 2 with
       // EXT_color_buffer_float), into the same fresh buffer seen as floats.
+      // OpenGL ES 3.0's other pairs (stream version 24): RGBA_INTEGER INT
+      // or UNSIGNED_INT from an integer buffer, and RGBA
+      // UNSIGNED_INT_2_10_10_10_REV from an RGB10_A2 one. WebGL takes each
+      // only into a view of its own element type.
       if (type === GL.FLOAT) {
         gl.readPixels(x, y, w, h, GL.RGBA, GL.FLOAT, new Float32Array(out.buffer, out.byteOffset, out.byteLength >> 2));
+      } else if (type === GL.INT) {
+        gl.readPixels(x, y, w, h, GL.RGBA_INTEGER, GL.INT, new Int32Array(out.buffer, out.byteOffset, out.byteLength >> 2));
+      } else if (type === GL.UNSIGNED_INT || type === GL.UNSIGNED_INT_2_10_10_10_REV) {
+        gl.readPixels(x, y, w, h, type === GL.UNSIGNED_INT ? GL.RGBA_INTEGER : GL.RGBA, type,
+          new Uint32Array(out.buffer, out.byteOffset, out.byteLength >> 2));
       } else {
         gl.readPixels(x, y, w, h, GL.RGBA, GL.UNSIGNED_BYTE, out);
       }
@@ -1472,7 +2055,7 @@ void main() {
       const state = contexts.get(context);
       if (!state) return -ENOENT;
       if (state.textures.has(name)) return -EEXIST;
-      if (target !== GL.TEXTURE_2D && target !== GL.TEXTURE_CUBE_MAP) return -EINVAL;
+      if (!TEXTURE_TARGETS.includes(target)) return -EINVAL;
       if (isLost()) return -EIO;
       const texture = gl.createTexture();
       if (!texture) return -ENOMEM;
@@ -1485,7 +2068,10 @@ void main() {
       if (!state || !texture) return;
       state.textures.delete(name);
       releaseTexture(texture);
-      for (const binding of state.units.values()) if (binding.texture === name) binding.texture = 0;
+      // Its units sample float black, which the guest driver knows.
+      for (const binding of state.units.values()) {
+        if (binding.texture === name) [binding.texture, binding.black] = [0, 0];
+      }
     },
     textureImage(context, name, face, level, internalformat, width, height, format, type, pixels) {
       const own = contexts.get(context)?.textures.get(name);
@@ -1503,23 +2089,77 @@ void main() {
       gl.texSubImage2D(face, level, x, y, width, height, format, type, typed(pixels, type));
       return 0;
     },
+    texImage3D(context, name, textarget, level, internalformat, width, height, depth, format, type, pixels) {
+      const texture = bindTexture(context, name);
+      if (!texture) return -ENOENT;
+      gl.pixelStorei(GL.UNPACK_ALIGNMENT, 1);
+      gl.texImage3D(textarget, level, internalformat, width, height, depth, 0, format, type,
+        pixels && typed(pixels, type));
+      return 0;
+    },
+    texSubImage3D(context, name, textarget, level, x, y, z, width, height, depth, format, type, pixels) {
+      const texture = bindTexture(context, name);
+      if (!texture) return -ENOENT;
+      gl.pixelStorei(GL.UNPACK_ALIGNMENT, 1);
+      gl.texSubImage3D(textarget, level, x, y, z, width, height, depth, format, type, typed(pixels, type));
+      return 0;
+    },
+    depthStencilSubImage(context, name, textarget, level, x, y, layer, width, height, depth, stencil) {
+      const own = contexts.get(context)?.textures.get(name);
+      if (!own) return -ENOENT;
+      // A depth-stencil image is never an EGLImage sibling, whose level
+      // range is not its own.
+      if (own.sibling || depth.length !== width * height || stencil.length !== width * height) return -EINVAL;
+      if (isLost()) return -EIO;
+      return depthStencilByDraw(own, textarget, level, x, y, layer, width, height, depth, stencil);
+    },
+    textureCopySub3D(context, name, textarget, level, xoffset, yoffset, zoffset, x, y, width, height) {
+      const texture = bindTexture(context, name);
+      if (!texture || !readTarget(context)) return -ENOENT;
+      gl.copyTexSubImage3D(textarget, level, xoffset, yoffset, zoffset, x, y, width, height);
+      return 0;
+    },
+    textureSubImageFromBuffer(context, name, textarget, level, x, y, z, width, height, depth, format, type, buffer,
+      offset, rowLength, imageHeight, alignment) {
+      const unpack = contexts.get(context)?.buffers.get(buffer)?.[OTHER];
+      if (!unpack) return -ENOENT;
+      const texture = bindTexture(context, name);
+      if (!texture) return -ENOENT;
+      bindBuffer(GL.PIXEL_UNPACK_BUFFER, unpack);
+      gl.pixelStorei(GL.UNPACK_ALIGNMENT, alignment);
+      gl.pixelStorei(GL.UNPACK_ROW_LENGTH, rowLength);
+      gl.pixelStorei(GL.UNPACK_IMAGE_HEIGHT, imageHeight);
+      if (textarget === GL.TEXTURE_3D || textarget === GL.TEXTURE_2D_ARRAY) {
+        gl.texSubImage3D(textarget, level, x, y, z, width, height, depth, format, type, offset);
+      } else {
+        gl.texSubImage2D(textarget, level, x, y, width, height, format, type, offset);
+      }
+      // With an unpack buffer bound WebGL refuses every upload from
+      // memory, and every other upload here is tight rows: both are
+      // restored at once.
+      gl.pixelStorei(GL.UNPACK_ALIGNMENT, 1);
+      gl.pixelStorei(GL.UNPACK_ROW_LENGTH, 0);
+      gl.pixelStorei(GL.UNPACK_IMAGE_HEIGHT, 0);
+      bindBuffer(GL.PIXEL_UNPACK_BUFFER, null);
+      return 0;
+    },
     textureCopy(context, name, face, level, internalformat, x, y, width, height) {
       const own = contexts.get(context)?.textures.get(name);
       if (own && !orphan(own)) return -ENOMEM;
       const texture = bindTexture(context, name);
-      if (!texture || !target(context)) return -ENOENT;
+      if (!texture || !readTarget(context)) return -ENOENT;
       gl.copyTexImage2D(face, level, internalformat, x, y, width, height, 0);
       return 0;
     },
     textureCopySub(context, name, face, level, xoffset, yoffset, x, y, width, height) {
       const texture = bindTexture(context, name);
-      if (!texture || !target(context)) return -ENOENT;
+      if (!texture || !readTarget(context)) return -ENOENT;
       gl.copyTexSubImage2D(face, level, xoffset, yoffset, x, y, width, height);
       return 0;
     },
     textureBlitSub(context, name, face, level, xoffset, yoffset, x, y, width, height, flipY) {
       const texture = contexts.get(context)?.textures.get(name);
-      if (!texture || !target(context)) return -ENOENT;
+      if (!texture || !readTarget(context)) return -ENOENT;
       blitTarget ??= gl.createFramebuffer();
       if (!blitTarget) return -ENOMEM;
       if (!bindFramebuffer(GL.DRAW_FRAMEBUFFER, blitTarget)) return 0;
@@ -1549,18 +2189,21 @@ void main() {
       return result;
     },
     textureParam(context, name, pname, value) {
+      return setTextureParam(context, name, pname, { value, float: false });
+    },
+    textureParamF(context, name, pname, value) {
+      return setTextureParam(context, name, pname, { value, float: true });
+    },
+    texStorage(context, name, textarget, levels, internalformat, width, height, depth) {
       const own = contexts.get(context)?.textures.get(name);
-      if (!own) return -ENOENT;
-      own.params.set(pname, value);
-      // A sibling's parameters are its own sampler's, never the BO's
-      // shared texture's (ruling G9).
-      if (own.sibling) {
-        gl.samplerParameteri(own.sibling.sampler, pname, value);
-        return 0;
-      }
+      if (own && !orphan(own)) return -ENOMEM;
       const texture = bindTexture(context, name);
       if (!texture) return -ENOENT;
-      gl.texParameteri(texture.target, pname, value);
+      if (textarget === GL.TEXTURE_3D || textarget === GL.TEXTURE_2D_ARRAY) {
+        gl.texStorage3D(textarget, levels, internalformat, width, height, depth);
+      } else {
+        gl.texStorage2D(textarget, levels, internalformat, width, height);
+      }
       return 0;
     },
     generateMipmap(context, name) {
@@ -1646,7 +2289,37 @@ void main() {
       gl.getBufferSubData(GL.COPY_READ_BUFFER, offset, out);
       return 0;
     },
-    createProgram(context, name, vertex, fragment, attributes, uniforms) {
+    copyBuffer(context, twin, read, write, readOffset, writeOffset, size) {
+      const buffers = contexts.get(context)?.buffers;
+      const source = buffers?.get(read)?.[twin];
+      if (!source || !buffers?.get(write)?.[twin]) return -ENOENT;
+      // The executor names twins of one type: WebGL 2 refuses a copy
+      // between element and other data. Either type is read at
+      // COPY_READ_BUFFER; the destination is bound as its writes are.
+      bindBuffer(GL.COPY_READ_BUFFER, source);
+      const target = bindTwin(context, write, twin);
+      if (target < 0) return target;
+      gl.copyBufferSubData(GL.COPY_READ_BUFFER, target, readOffset, writeOffset, size);
+      return 0;
+    },
+    readPixelsToBuffer(context, x, y, w, h, type, name, offset) {
+      if (!readTarget(context)) return -ENOENT;
+      const buffer = contexts.get(context)?.buffers.get(name)?.[OTHER];
+      if (!buffer) return -ENOENT;
+      // RGBA rows are whole words, so the default alignment packs them
+      // tight, as the executor placed them.
+      gl.pixelStorei(GL.PACK_ALIGNMENT, 4);
+      bindBuffer(GL.PIXEL_PACK_BUFFER, buffer);
+      // The executor checked `type` against the stream version: each is
+      // read in the format GL pairs it with (ES 3.0.6 §4.3.2).
+      const format = type === GL.INT || type === GL.UNSIGNED_INT ? GL.RGBA_INTEGER : GL.RGBA;
+      gl.readPixels(x, y, w, h, format, type, offset);
+      // With a pack buffer bound WebGL refuses every read into memory
+      // (`readPixels` above), so it is unbound at once.
+      bindBuffer(GL.PIXEL_PACK_BUFFER, null);
+      return 0;
+    },
+    createProgram(context, name, vertex, fragment, attributes, uniforms, varyings = [], mode = 0, blocks = []) {
       const state = contexts.get(context);
       if (!state) return -ENOENT;
       if (state.programs.has(name)) return -EEXIST;
@@ -1691,6 +2364,9 @@ ${fragment}`);
         gl.attachShader(program, made[i]);
       }
       for (const [location, attribute] of attributes) gl.bindAttribLocation(program, location, attribute);
+      // Transform feedback's varyings are program state the link reads
+      // (OpenGL ES 3.0.6 §2.15.2), so they are set first.
+      if (varyings.length > 0) gl.transformFeedbackVaryings(program, varyings, mode);
       gl.linkProgram(program);
       if (!gl.getProgramParameter(program, GL.LINK_STATUS)) return refuse("link", gl.getProgramInfoLog(program));
       // The linked program keeps its executable; the shader objects are
@@ -1704,6 +2380,14 @@ ${fragment}`);
       // A refusal here stays for the executor's check, which follows
       // program creation at once (ruling G4).
       for (const [location, uniform] of uniforms) resolved.set(location, gl.getUniformLocation(program, uniform));
+      // Block i reads binding point i, where the executor binds the range
+      // the guest driver chose for it before each draw: the platform's own
+      // block indices need not follow the driver's.
+      for (let i = 0; i < blocks.length; i++) {
+        const index = gl.getUniformBlockIndex(program, blocks[i]!);
+        if (index === GL.INVALID_INDEX) return refuse("uniform blocks", `no active uniform block ${blocks[i]}`);
+        gl.uniformBlockBinding(program, index, i);
+      }
       state.programs.set(name, { program, uniforms: resolved });
       return 0;
     },
@@ -1738,21 +2422,39 @@ ${fragment}`);
       // GL held before it (each context's draws install their own).
       const installed = held.program;
       useProgram(program.program);
-      const [kind, n] = call;
-      const floats = new Float32Array(values.buffer, values.byteOffset, values.length);
-      const ints = new Int32Array(values.buffer, values.byteOffset, values.length);
+      const [kind, method] = call;
+      // The record's words, read as the call's element type.
+      const { buffer, byteOffset, length } = values;
       if (kind === "m") {
-        if (n === 2) gl.uniformMatrix2fv(where, false, floats);
-        else if (n === 3) gl.uniformMatrix3fv(where, false, floats);
-        else gl.uniformMatrix4fv(where, false, floats);
+        (gl[method] as (l: unknown, t: boolean, d: Float32Array) => void)
+          .call(gl, where, false, new Float32Array(buffer, byteOffset, length));
       } else if (kind === "f") {
-        [gl.uniform1fv, gl.uniform2fv, gl.uniform3fv, gl.uniform4fv][n - 1]!.call(gl, where, floats);
+        (gl[method] as (l: unknown, d: Float32Array) => void).call(gl, where, new Float32Array(buffer, byteOffset, length));
+      } else if (kind === "u") {
+        (gl[method] as (l: unknown, d: Uint32Array) => void).call(gl, where, new Uint32Array(buffer, byteOffset, length));
       } else {
-        [gl.uniform1iv, gl.uniform2iv, gl.uniform3iv, gl.uniform4iv][n - 1]!.call(gl, where, ints);
+        (gl[method] as (l: unknown, d: Int32Array) => void).call(gl, where, new Int32Array(buffer, byteOffset, length));
       }
       useProgram(installed);
       // A refusal stays pending for the run check, which comes before any
       // other context's call (ruling G4).
+      return 0;
+    },
+    uniformBuffer(context, index, name, offset, size) {
+      const state = contexts.get(context);
+      if (!state) return -ENOENT;
+      if (name === 0) {
+        if (!held.uniformPoints.delete(index)) return 0;
+        gl.bindBufferBase(GL.UNIFORM_BUFFER, index, null);
+        held.buffers.set(GL.UNIFORM_BUFFER, null);
+        return 0;
+      }
+      const buffer = state.buffers.get(name)?.[OTHER];
+      if (!buffer) return -ENOENT;
+      gl.bindBufferRange(GL.UNIFORM_BUFFER, index, buffer, offset, size);
+      // The range bind binds the generic target too.
+      held.buffers.set(GL.UNIFORM_BUFFER, buffer);
+      held.uniformPoints.add(index);
       return 0;
     },
     attribPointer(context, index, name, size, type, normalized, stride, offset) {
@@ -1775,15 +2477,78 @@ ${fragment}`);
     attribCurrent(context, index, x, y, z, w) {
       const state = contexts.get(context);
       if (!state || index >= ATTRIBS) return;
+      floats.set([x, y, z, w]);
+      state.current.set(words, index * 4);
+      state.currentKind[index] = FLOAT_VALUE;
+      vertexAttrib(index, FLOAT_VALUE, state.current, index * 4);
+    },
+    attribIPointer(context, index, name, size, type, stride, offset) {
+      const state = contexts.get(context);
+      const buffer = state?.buffers.get(name)?.[OTHER];
+      if (!state || !buffer) return -ENOENT;
+      bindVertexArray(state.vertexArray);
+      bindBuffer(GL.ARRAY_BUFFER, buffer);
+      gl.vertexAttribIPointer(index, size, type, stride, offset);
+      return 0;
+    },
+    attribCurrentI(context, index, unsigned, x, y, z, w) {
+      const state = contexts.get(context);
+      if (!state || index >= ATTRIBS) return;
       state.current.set([x, y, z, w], index * 4);
-      vertexAttrib(index, x, y, z, w);
+      state.currentKind[index] = unsigned !== 0 ? UINT_VALUE : INT_VALUE;
+      vertexAttrib(index, state.currentKind[index]!, state.current, index * 4);
+    },
+    attribDivisor(context, index, divisor) {
+      const state = contexts.get(context);
+      if (!state) return;
+      bindVertexArray(state.vertexArray);
+      gl.vertexAttribDivisor(index, divisor);
     },
     drawState(context, drawState) {
       const state = contexts.get(context);
       if (state) state.draw = drawState;
     },
     textureBind(context, unit, target, texture) {
-      contexts.get(context)?.units.set(unit, { target, texture });
+      contexts.get(context)?.units.set(unit, { target, texture, black: 0 });
+    },
+    textureBindBlack(context, unit, target, kind) {
+      contexts.get(context)?.units.set(unit, { target, texture: 0, black: kind });
+    },
+    createSampler(context, name) {
+      const state = contexts.get(context);
+      if (!state) return -ENOENT;
+      if (state.samplers.has(name)) return -EEXIST;
+      if (isLost()) return -EIO;
+      const sampler = gl.createSampler();
+      if (!sampler) return -ENOMEM;
+      state.samplers.set(name, sampler);
+      return 0;
+    },
+    destroySampler(context, name) {
+      const state = contexts.get(context);
+      const sampler = state?.samplers.get(name);
+      if (!state || sampler === undefined) return;
+      state.samplers.delete(name);
+      for (const [unit, s] of state.unitSamplers) if (s === name) state.unitSamplers.delete(unit);
+      deleteSampler(sampler);
+    },
+    samplerParam(context, name, pname, value) {
+      const sampler = contexts.get(context)?.samplers.get(name);
+      if (sampler === undefined) return -ENOENT;
+      gl.samplerParameteri(sampler, pname, value);
+      return 0;
+    },
+    samplerParamF(context, name, pname, value) {
+      const sampler = contexts.get(context)?.samplers.get(name);
+      if (sampler === undefined) return -ENOENT;
+      gl.samplerParameterf(sampler, pname, value);
+      return 0;
+    },
+    samplerBind(context, unit, name) {
+      const state = contexts.get(context);
+      if (!state) return;
+      if (name === 0) state.unitSamplers.delete(unit);
+      else state.unitSamplers.set(unit, name);
     },
     draw(context, mode, first, count) {
       const state = prepareDraw(context);
@@ -1799,6 +2564,61 @@ ${fragment}`);
       // own holds its indices (never the upload one).
       bindBuffer(GL.ELEMENT_ARRAY_BUFFER, element);
       gl.drawElements(mode, count, type, offset);
+      return drawn(state!);
+    },
+    drawInstanced(context, mode, first, count, instances) {
+      const state = prepareDraw(context);
+      if (!state) return -ENOENT;
+      gl.drawArraysInstanced(mode, first, count, instances);
+      return drawn(state);
+    },
+    feedbackRange(context, index, name, offset, size) {
+      // Unbinding names no buffer and is never refused.
+      if (name === 0) {
+        gl.bindBufferBase(GL.TRANSFORM_FEEDBACK_BUFFER, index, null);
+        return 0;
+      }
+      const buffer = contexts.get(context)?.buffers.get(name)?.[OTHER];
+      if (!buffer) return -ENOENT;
+      // Also binds the generic TRANSFORM_FEEDBACK_BUFFER point, which the
+      // unbind clears again; `held` never names it.
+      gl.bindBufferRange(GL.TRANSFORM_FEEDBACK_BUFFER, index, buffer, offset, size);
+      return 0;
+    },
+    feedbackDraw(context, mode, first, count, instances, discard) {
+      // The program and arrays go in first: WebGL 2 refuses a program
+      // change while a capture is active.
+      const state = prepareDraw(context);
+      if (!state) return -ENOENT;
+      // WebGL 2 refuses a capture into a buffer bound at any other point;
+      // these are scratch bindings of earlier calls, which each call makes
+      // again as it needs them.
+      for (const [bufferTarget, buffer] of held.buffers) {
+        if (buffer !== null) bindBuffer(bufferTarget, null);
+      }
+      if (discard !== 0) gl.enable(GL.RASTERIZER_DISCARD);
+      gl.beginTransformFeedback(mode);
+      gl.drawArraysInstanced(mode, first, count, instances);
+      gl.endTransformFeedback();
+      if (discard !== 0) gl.disable(GL.RASTERIZER_DISCARD);
+      return drawn(state);
+    },
+    attribDetach(context, index) {
+      const state = contexts.get(context);
+      if (!state) return;
+      bindVertexArray(state.vertexArray);
+      // WebGL 2 takes a null array buffer for an offset of 0.
+      bindBuffer(GL.ARRAY_BUFFER, null);
+      gl.vertexAttribPointer(index, 4, GL.FLOAT, false, 0, 0);
+      gl.disableVertexAttribArray(index);
+      state.enabled &= ~(1 << index);
+    },
+    drawIndexedInstanced(context, mode, count, type, name, offset, instances) {
+      const state = contexts.get(context);
+      const element = state?.buffers.get(name)?.[ELEMENT];
+      if (!element || !prepareDraw(context)) return -ENOENT;
+      bindBuffer(GL.ELEMENT_ARRAY_BUFFER, element);
+      gl.drawElementsInstanced(mode, count, type, offset, instances);
       return drawn(state!);
     },
     createRenderbuffer(context, name) {
@@ -1819,28 +2639,10 @@ ${fragment}`);
       state.renderbuffers.delete(name);
     },
     renderbufferStorage(context, name, internalformat, width, height) {
-      const state = contexts.get(context);
-      let renderbuffer = state?.renderbuffers.get(name);
-      if (!state || renderbuffer === undefined) return -ENOENT;
-      // Re-specifying a sibling orphans it: it has its own storage again,
-      // in a fresh object, since a sibling let go of its own.
-      const sibling = state.renderbufferSiblings.get(name);
-      if (typeof sibling === "object") unref(sibling.shared);
-      state.renderbufferSiblings.delete(name);
-      // An image's source keeps its storage for the image; the
-      // renderbuffer gets a fresh object (OES_EGL_image's orphaning).
-      const shared = state.renderbufferShared.get(name);
-      if (shared || renderbuffer === null) {
-        const fresh = gl.createRenderbuffer();
-        if (!fresh) return -ENOMEM;
-        state.renderbufferShared.delete(name);
-        if (shared) unref(shared);
-        state.renderbuffers.set(name, fresh);
-        renderbuffer = fresh;
-      }
-      bindRenderbuffer(renderbuffer);
-      gl.renderbufferStorage(GL.RENDERBUFFER, internalformat, width, height);
-      return 0;
+      return storeRenderbuffer(context, name, 0, internalformat, width, height);
+    },
+    renderbufferStorageMultisample(context, name, samples, internalformat, width, height) {
+      return storeRenderbuffer(context, name, samples, internalformat, width, height);
     },
     createFramebuffer(context, name) {
       const state = contexts.get(context);
@@ -1896,6 +2698,30 @@ ${fragment}`);
       }
       return 0;
     },
+    framebufferAttachLayer(context, name, attachment, object, level, layer) {
+      const state = contexts.get(context);
+      const fbo = state?.framebuffers.get(name);
+      if (!state || !fbo) return -ENOENT;
+      // As `framebufferAttach`: a refused bind faults the run.
+      if (!bindFramebuffer(GL.FRAMEBUFFER, fbo.framebuffer)) return 0;
+      // A null texture detaches whatever is attached.
+      const texture = object === 0 ? null : state.textures.get(object);
+      if (texture === undefined) return -ENOENT;
+      gl.framebufferTextureLayer(GL.FRAMEBUFFER, attachment, texture?.texture ?? null, level, layer);
+      return 0;
+    },
+    framebufferBuffers(context, name, draw, read) {
+      const fbo = contexts.get(context)?.framebuffers.get(name);
+      if (!fbo) return -ENOENT;
+      if (!bindFramebuffer(GL.FRAMEBUFFER, fbo.framebuffer)) return 0;
+      // Draw buffer i is COLOR_ATTACHMENTi or NONE (ES 3.0.6 §4.2.1); the
+      // list ends at the last one drawn, which WebGL takes as the rest NONE.
+      const buffers: number[] = [];
+      for (let i = 0; draw >> i; i++) buffers.push(draw & (1 << i) ? GL.COLOR_ATTACHMENT0 + i : GL.NONE);
+      gl.drawBuffers(buffers.length ? buffers : [GL.NONE]);
+      gl.readBuffer(read);
+      return 0;
+    },
     bindFramebuffer(context, name) {
       const state = contexts.get(context);
       if (state) state.boundFramebuffer = name === 0 ? null : state.framebuffers.get(name) ?? null;
@@ -1927,6 +2753,37 @@ ${fragment}`);
       if (isLost()) return -EIO;
       return status === GL.SIGNALED ? 1 : 0;
     },
+    queryBegin(context, segment, target) {
+      const state = contexts.get(context);
+      if (!state) return -ENOENT;
+      if (state.queries.has(segment)) throw new Error(`kgpu query segment ${segment} exists: a GPU worker defect`);
+      if (isLost()) return -EIO;
+      const query = gl.createQuery();
+      if (!query) return -ENOMEM;
+      // A refusal (a target WebGL 2 lacks) surfaces at the run's check.
+      gl.beginQuery(target, query);
+      state.queries.set(segment, query);
+      return 0;
+    },
+    queryEnd(_context, target) {
+      if (!isLost()) gl.endQuery(target);
+    },
+    queryResult(context, segment) {
+      const query = contexts.get(context)?.queries.get(segment);
+      if (query === undefined) throw new Error(`unknown kgpu query segment ${segment}: a GPU worker defect`);
+      if (isLost()) return -EIO;
+      if (gl.getQueryParameter(query, GL.QUERY_RESULT_AVAILABLE) !== true) return isLost() ? -EIO : 0;
+      // ANY_SAMPLES_PASSED answers 1 or 0 (ES 3.0.6 §4.1.6), as a GLuint
+      // or, in WebGL 2, a boolean-like number.
+      return gl.getQueryParameter(query, GL.QUERY_RESULT) ? 2 : 1;
+    },
+    queryDelete(context, segment) {
+      const state = contexts.get(context);
+      const query = state?.queries.get(segment);
+      if (query === undefined) return;
+      state!.queries.delete(segment);
+      if (!isLost()) gl.deleteQuery(query);
+    },
     fenceDelete(fence) {
       const sync = fences.get(fence);
       if (sync === undefined) return;
@@ -1955,40 +2812,62 @@ ${fragment}`);
       const storage = bos.get(bo);
       if (storage === undefined) return;
       bos.delete(bo);
-      for (const [key, depth] of windowDepth) {
+      for (const [key, window] of windowStorage) {
         if (key.startsWith(`${bo}:`)) {
-          windowDepth.delete(key);
-          if (!isLost()) deleteRenderbuffer(depth);
+          windowStorage.delete(key);
+          if (isLost()) continue;
+          if (window.color) deleteRenderbuffer(window.color);
+          if (window.depthStencil) deleteRenderbuffer(window.depthStencil);
         }
       }
       if (!isLost()) deleteTexture(storage.texture);
     },
-    surfaceBo(context, name, anchor, width, height, _rgbOnly, depthBits, stencilBits) {
+    surfaceBo(context, name, anchor, width, height, rgbOnly, depthBits, stencilBits, samples) {
       const state = contexts.get(context);
       if (!state) return -ENOENT;
       if (state.surfaces.has(name)) return -EEXIST;
       const depth = depthStencilFormat(depthBits, stencilBits);
       if (depth === undefined) return -EINVAL;
       if (isLost()) return -EIO;
-      let depthStencil: unknown = null;
-      if (depth) {
-        const key = `${anchor}:${depthBits}:${stencilBits}`;
-        depthStencil = windowDepth.get(key) ?? null;
-        if (!depthStencil) {
-          depthStencil = gl.createRenderbuffer();
-          if (!depthStencil) return -ENOMEM;
-          bindRenderbuffer(depthStencil);
-          gl.renderbufferStorage(GL.RENDERBUFFER, depth[0], width, height);
-          windowDepth.set(key, depthStencil);
+      /** Renderbuffer storage of `format`, of the window's samples. */
+      const image = (format: number): unknown => {
+        const renderbuffer = gl.createRenderbuffer();
+        if (!renderbuffer) return null;
+        bindRenderbuffer(renderbuffer);
+        if (samples > 0) gl.renderbufferStorageMultisample(GL.RENDERBUFFER, samples, format, width, height);
+        else gl.renderbufferStorage(GL.RENDERBUFFER, format, width, height);
+        return renderbuffer;
+      };
+      const key = `${anchor}:${depthBits}:${stencilBits}:${samples}`;
+      let storage = windowStorage.get(key) ?? null;
+      if (!storage && (depth || samples > 0)) {
+        // The samples' color format is the frame BO's, which WebGL 2
+        // resolves into only from the same format.
+        const color = samples > 0 ? image(rgbOnly ? GL.RGB8 : GL.RGBA8) : null;
+        if (samples > 0 && !color) return -ENOMEM;
+        const depthStencil = depth ? image(depth[0]) : null;
+        if (depth && !depthStencil) {
+          if (color) deleteRenderbuffer(color);
+          return -ENOMEM;
         }
+        storage = { color, depthStencil };
+        windowStorage.set(key, storage);
       }
       const framebuffer = gl.createFramebuffer();
       if (!framebuffer) return -ENOMEM;
-      if (depth) {
-        bindFramebuffer(GL.FRAMEBUFFER, framebuffer);
-        gl.framebufferRenderbuffer(GL.FRAMEBUFFER, depth[1], GL.RENDERBUFFER, depthStencil);
+      const resolved = samples > 0 ? gl.createFramebuffer() : null;
+      if (samples > 0 && !resolved) {
+        deleteFramebuffer(framebuffer);
+        return -ENOMEM;
       }
-      state.surfaces.set(name, { framebuffer, renderbuffer: null, depthStencil, window: { anchor, color: null } });
+      if (storage && bindFramebuffer(GL.FRAMEBUFFER, framebuffer)) {
+        if (storage.color) gl.framebufferRenderbuffer(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.RENDERBUFFER, storage.color);
+        if (depth) gl.framebufferRenderbuffer(GL.FRAMEBUFFER, depth[1], GL.RENDERBUFFER, storage.depthStencil);
+      }
+      state.surfaces.set(name, {
+        framebuffer, renderbuffer: null, depthStencil: storage?.depthStencil ?? null,
+        window: { anchor, color: null, width, height, resolved },
+      });
       return 0;
     },
     surfaceColor(context, name, bo) {
@@ -2000,10 +2879,33 @@ ${fragment}`);
       const storage = detach ? undefined : bos.get(bo);
       if (!surface?.window || (!detach && !storage)) return -ENOENT;
       // Never attach to the sentinel after a refused bind (review I1).
-      if (!bindFramebuffer(GL.FRAMEBUFFER, surface.framebuffer)) return 0;
-      // Rendering goes straight into the frame's BO (ruling G9): no copy.
+      // Rendering goes straight into the frame's BO, with no
+      // copy, unless the window is multisampled: then it is what the
+      // samples resolve into.
+      if (!bindFramebuffer(GL.FRAMEBUFFER, surface.window.resolved ?? surface.framebuffer)) return 0;
       gl.framebufferTexture2D(GL.FRAMEBUFFER, GL.COLOR_ATTACHMENT0, GL.TEXTURE_2D, storage?.texture ?? null, 0);
       surface.window.color = detach ? null : bo;
+      return 0;
+    },
+    surfaceResolve(context, name) {
+      const surface = contexts.get(context)?.surfaces.get(name);
+      const window = surface?.window;
+      // The executor refuses a resolve but of a multisampled window with
+      // a frame.
+      if (!surface || !window?.resolved || window.color === null) return -ENOENT;
+      if (isLost()) return -EIO;
+      // A refused bind leaves the sentinel, so the blit fails with
+      // INVALID_FRAMEBUFFER_OPERATION, which the run's check reports.
+      bindFramebuffer(GL.READ_FRAMEBUFFER, surface.framebuffer);
+      bindFramebuffer(GL.DRAW_FRAMEBUFFER, window.resolved);
+      // A blit obeys only the scissor of the fragment operations (ES
+      // 3.0.6 §4.3.3), and the resolve is of the whole window; the
+      // context's draws and clears apply its own scissor again.
+      held.fixed = null;
+      gl.disable(GL.SCISSOR_TEST);
+      gl.blitFramebuffer(0, 0, window.width, window.height, 0, 0, window.width, window.height, GL.COLOR_BUFFER_BIT,
+        GL.NEAREST);
+      bindFramebuffer(GL.FRAMEBUFFER, sentinel);
       return 0;
     },
     zeroBo(bo) {
@@ -2034,7 +2936,7 @@ ${fragment}`);
       if (!sampler) return -ENOMEM;
       // Its parameters so far carry over: they are the texture object's
       // state, which OES_EGL_image keeps.
-      for (const [pname, value] of texture.params) gl.samplerParameteri(sampler, pname, value);
+      applySamplerParams(sampler, texture.params);
       releaseTexture(texture);
       texture.texture = storage.texture;
       texture.sibling = { bo, sampler };
@@ -2117,7 +3019,7 @@ ${fragment}`);
       const sampler = gl.createSampler();
       if (!sampler) return -ENOMEM;
       // Its parameters so far carry over, as for a BO's sibling (G9).
-      for (const [pname, value] of texture.params) gl.samplerParameteri(sampler, pname, value);
+      applySamplerParams(sampler, texture.params);
       // The sibling's texture is the image's level 0 alone; the shared
       // texture may have other levels (the source's mipmaps). A level of
       // detail clamped to 0 keeps a mipmapping filter on level 0 (Task 12
@@ -2153,12 +3055,13 @@ ${fragment}`);
       const fresh = gl.createTexture();
       if (!fresh) return -ENOMEM;
       if (pendingOrphan) unref(pendingOrphan.shared);
-      // The texture's reference passes to the pending copy source.
-      pendingOrphan = { shared: texture.shared, target: texture.target };
+      // The texture's reference passes to the pending copy source, whose
+      // object keeps the parameters it had.
+      pendingOrphan = { shared: texture.shared, target: texture.target, params: new Map(texture.params) };
       texture.shared = null;
       texture.texture = fresh;
       bindTextureObject(texture.target, fresh);
-      for (const [pname, value] of texture.params) gl.texParameteri(texture.target, pname, value);
+      applyTextureParams(texture.target, texture.params);
       return 0;
     },
     textureKeep(context, name, face, level, width, height, internalFormat, format, type) {
@@ -2175,7 +3078,8 @@ ${fragment}`);
       // RGBA16F, R16F and RG16F (`EXT_color_buffer_float`, which the
       // executor requires). One blit copies each, float to float.
       if (format === GL.LUMINANCE || format === GL.ALPHA || format === GL.LUMINANCE_ALPHA) {
-        return keepByDraw(pendingOrphan.shared.object, pendingOrphan.target, face, level, width, height, texture);
+        return keepByDraw(pendingOrphan.shared.object, pendingOrphan.target, pendingOrphan.params, face, level, width,
+          height, texture);
       }
       return blitImage({ shared: pendingOrphan.shared, face, level }, to, width, height);
     },

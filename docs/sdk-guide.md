@@ -746,8 +746,9 @@ uses `mprotect()` only to make memory readable and writable, such as committing
 pages of a `PROT_NONE` reservation. A program that relies on `mprotect()` to
 make memory read-only or inaccessible (guard pages, write barriers, W^X JITs)
 gets `ENOTSUP` from it and must handle that or use another strategy.
-`config.site` reports `mprotect` absent, and build systems that probe by linking
-(Meson, CMake) find it absent too unless the library is added to their link.
+Configure, Meson and CMake probe by linking, so they find `mprotect` absent
+unless the library is added to their link; `config.site` leaves the check to
+them.
 
 A static library that calls `mprotect()` fails the link of every program that
 pulls in the calling archive member, including programs that never reach the
@@ -796,17 +797,16 @@ Rust binary the SDK's rustc links, has one check per assignment.
 Preparation also instruments some programs the link step guarded: one that
 maps side modules (rustc and the clang tools do) and a side module itself.
 It removes their checks before instrumenting, because its optimizer would
-rewrite them past recognition, and inserts them once afterwards. A
-program that keeps DWARF (`-g` without a post-link optimizer) gets the check
-as a call of one appended checker function, written in the same bytes as the
-assignment it replaces, so its DWARF still points at the right instructions.
-Otherwise the check is inline, which avoids the call. Preparation moves its
-embedded source map (`--debug-map`) with the inserted code. If a program's
-DWARF line tables map code but the call cannot fit, because an optimizer
-compacted the code after linking, the check is inserted inline and the DWARF
-is removed with a warning. clang's own post-link `wasm-opt` runs without
-`-g` and already leaves DWARF with no code addresses, so `-g -O2` loses no
-line information here.
+rewrite them past recognition, and inserts them once afterwards. The check
+is always inline, with or without debug information. Inserting or removing
+it moves the code after it, so both steps move every DWARF code address
+(line tables, entries, and range and location lists, in DWARF 4 and 5) with
+the code. That keeps `-g` programs' DWARF right for tools that read it, and
+keeps the source map that preparation builds from it (`--debug-map`) right
+for Rust backtraces and the Rust debugger; preparation also moves that map
+with any check it inserts. DWARF that cannot be moved exactly (split or
+64-bit DWARF, or compressed or unrecognised `.debug_*` sections) is removed
+with a warning that gives the reason.
 
 Code that runs on a stack it allocated itself must move the window with the
 pointer. Before it assigns `__stack_pointer` into the new stack, it sets
@@ -981,8 +981,8 @@ records the syscall counts behind it.
 ### No STREAMS headers
 
 The sysroot leaves out musl's `<stropts.h>` and `<sys/stropts.h>`, and
-`isastream()` with them, and `sdk/config.site` reports both headers
-absent. They declare System V STREAMS, which Kandelo does not implement.
+`isastream()` with them, so configure finds both headers absent. They
+declare System V STREAMS, which Kandelo does not implement.
 STREAMS was always optional in POSIX, which marked it obsolescent in
 POSIX.1-2008 and removed it in POSIX.1-2024; glibc dropped the header in
 2.30, and Linux, macOS and the BSDs never had it. Code that finds the
@@ -995,13 +995,14 @@ from `posix_openpt`, and descriptors pass over Unix sockets with
 
 ### Sysroot platform libraries
 
-`scripts/build-musl.sh` also builds Kandelo's platform graphics libraries
-into the selected sysroot: `sysroot` for wasm32posix and `sysroot64` for
-wasm64posix. Pass `--arch wasm64posix` to select the latter; the default
-remains wasm32posix. Both widths provision libdrm through its normal
-architecture-specific package recipe. `--core-only` skips libdrm and
-libgbm when the resolver needs to check libc without recursively
-resolving libdrm. The paths below use the default sysroot:
+`scripts/build-musl.sh` also installs Kandelo's platform graphics
+libraries into the selected sysroot: `sysroot` for wasm32posix and
+`sysroot64` for wasm64posix. Pass `--arch wasm64posix` to select the
+latter; the default remains wasm32posix. Both widths provision libdrm
+through its normal architecture-specific package recipe. `--core-only`
+skips libdrm and libgbm when the resolver needs to check libc without
+recursively resolving libdrm; it still installs the GL driver. The paths
+below use the default sysroot:
 
 | Library | pkg-config name | Purpose |
 |---------|-----------------|---------|
@@ -1010,21 +1011,49 @@ resolving libdrm. The paths below use the default sysroot:
 | `sysroot/lib/libEGL.a` | `egl` | The Rust EGL 1.5 and OpenGL ES 2.0 driver (`crates/kandelo-gl`) |
 | `sysroot/lib/libGLESv2.a` | `glesv2` | The same archive as `libEGL.a` |
 
-The GL libraries are part of the core wasm32 sysroot, `--core-only` and
-`--ensure` included, so a fresh worktree's sysroot links GL programs with
-no further step (since the Rust GPU switch, ruling F16). `build-musl.sh` builds
-the driver once with `crates/kandelo-gl/build-archive.sh` and installs it
-under both names: a program's ordinary `-lEGL -lGLESv2` (from `egl.pc`
-and `glesv2.pc`) takes every member from one copy, because wasm-ld keeps
-the first archive that names a symbol. The core sysroot's freshness key
-(`scripts/musl-input-hash.mjs`) covers the driver's Cargo closure through
-`cargo xtask workspace-closure-sha --crates kandelo-gl --recipe
-crates/kandelo-gl/build-archive.sh`, and its output receipt records both
-archives and both `.pc` files. Package cache keys cover the same closure
-through the `cargo:kandelo-gl` global toolchain input
-(`tools/xtask/src/build_deps.rs`). The driver is wasm32 only: `sysroot64`
-has no GL archive, and a wasm64 `-lEGL` fails to link ("unable to find
-library -lEGL"). `scripts/test-sysroot-gl.sh` checks these properties.
+The GL libraries are installed with every wasm32 sysroot, `--core-only`
+and `--ensure` included, so a fresh worktree's sysroot links GL programs
+with no further step and a program needs no package dependency for them.
+`scripts/build-gl-driver.sh` builds the driver with
+`crates/kandelo-gl/build-archive.sh` and installs it under both names: a
+program's ordinary `-lEGL -lGLESv2` (from `egl.pc` and `glesv2.pc`) takes
+every member from one copy, because wasm-ld keeps the first archive that
+names a symbol.
+
+The driver is a sysroot layer of its own, not part of the musl core. Its
+freshness stamp, `sysroot/.kandelo-gl.input-hash`, covers the driver's
+Cargo closure through `cargo xtask workspace-closure-sha --crates
+kandelo-gl --recipe crates/kandelo-gl/build-archive.sh`, the installer,
+the target spec, the pkg-config writer and the Khronos headers the recipe
+checks the archive against. A driver edit therefore rebuilds only this
+layer, never libc, and the driver is not a global package toolchain input.
+A package that links the driver, or whose library adds `-lEGL -lGLESv2` to
+its consumers' links, declares the driver's inputs in its `build.toml`:
+
+```toml
+inputs = [
+  # ...
+  "cargo:kandelo-gl",
+  "crates/kandelo-gl/build-archive.sh",
+  "sdk/rust/wasm32-unknown-kandelo.json",
+  "scripts/build-gl-driver.sh",
+  "scripts/write-graphics-pkgconfig.sh",
+]
+```
+
+Package keys fold their dependencies' keys, so a consumer of `sdl2` or
+`wlroots`, which declare these inputs, is re-keyed through that dependency
+and need not repeat them. The packages that ship the sysroot,
+`kandelo-sdk` and `kandelo-sdk-browser-bundle`, declare them too. A driver
+edit re-keys these packages and their dependents and no others. The
+resolver refuses a program output that imports `kandelo.kgpu.v2`, the
+driver's one host import, unless its package or a package it depends on
+declares `cargo:kandelo-gl`: without the declaration a driver change would
+leave the program's cached build current with the old driver linked in.
+
+The driver is wasm32 only: `sysroot64` has no GL archive, and a wasm64
+`-lEGL` fails to link ("unable to find library -lEGL").
+`scripts/test-sysroot-gl.sh` checks these properties.
 
 The driver is the only GL in the SDK: the Rust GPU switch deleted the C
 `libEGL` and `libGLESv2` stubs. It serves only memory-group processes, so
@@ -1148,9 +1177,9 @@ sources. The `wasm64` spellings work the same way for `wasm64posix-cc`.
 
 The wrapper also loads `sdk/config.site`. That file is authoritative for
 shared target facts that cross-compilation cannot discover reliably, including
-functions present in the Kandelo musl sysroot and extension functions that are
-absent from it. Add reusable sysroot availability facts to `config.site`
-instead of duplicating them across packages. An explicitly exported
+functions present in the Kandelo musl sysroot. It says a header or function is
+absent only when Kandelo refuses it (below). Add reusable sysroot availability
+facts to `config.site` instead of duplicating them across packages. An explicitly exported
 `CONFIG_SITE` overrides the SDK default.
 
 The developer SDK image installs the same file at
@@ -1170,6 +1199,19 @@ or the user's environment stay out: `ac_cv_path_*`, `ac_cv_prog_*`,
 `ac_cv_lib_*`, `ac_cv_search_*`, declarations that feature macros select, and
 compiler identity. A library's presence (`ac_cv_lib_crypto_*`) is a fact about
 one build, and a recipe that needs it sets it itself.
+
+`config.site` never answers "no" for a header or function the bare SDK lacks.
+Configure finds that absence itself, and its link or header check is cheap in
+a cross build. A preset "no" would override whatever the package supplies: a
+dependency (`termcap.h` and `tgetent` come from ncurses for bash, `zlib.h`
+from zlib), an opt-in SDK library (`-lkandelo-mprotect`,
+`-lkandelo-ucontext-unsupported`), or a declared fiction. The only "no" left
+is for a function configure's check would wrongly find: `process_vm_readv`
+links, but the kernel returns ENOSYS. It is listed under `hand_answer` in
+`sdk/autoconf-probes.toml` with that reason, and `check-sdk` rejects any "no"
+the bare SDK gives anyway. Inside Kandelo each such check starts a guest
+process, so a package that asks for many absent functions configures more
+slowly there; that cost does not justify a wrong answer.
 
 Run-test answers are measured, not written by hand. A run-test compiles a
 small program and runs it to learn how the target behaves, which a cross build
@@ -1203,6 +1245,17 @@ checks and are not recorded as facts. Facts that `config.site` does not answer
 by hand go into the generated block after the run-test answers; a hand-written
 fact is compared with what the runs measured instead.
 
+The generated block records a digest of what it was measured on: the package
+toolchain inputs (SDK, libc, build environment), the kernel's Cargo closure,
+the Node host, the probe harness, the hand-written answers in `config.site`
+that the measurement keeps (not the SDK facts it drops, comments or the block
+itself), and the manifest's packages and lists other than `hand_answer`. A measured
+"no" (`gl_cv_func_getcwd_succeeds_beyond_4k=no`) is true of that Kandelo and
+may stop being true when the kernel or libc improves, so
+`scripts/autoconf-probes.sh check-sdk` fails once the digest no longer
+matches, until the block is measured again. The canonical rootfs the probes
+run in is not part of the digest.
+
 Run `scripts/autoconf-probes.sh check` after changing the kernel, libc or SDK.
 It measures again (both targets, two hours or more, so run it under
 `scripts/agent-job`) and fails when the block no longer matches, or when a
@@ -1210,7 +1263,9 @@ hand-written answer disagrees with what Kandelo measures: either a regression,
 or a fix whose new answer should be reviewed and committed with
 `scripts/autoconf-probes.sh update`. `scripts/autoconf-probes.sh check-sdk`
 checks every header and function answer in the file, generated or hand-written,
-against the bare SDK in a few minutes; it needs only the SDK and both sysroots.
+against the bare SDK in a few minutes, rejects a "no" the bare SDK gives
+anyway, and compares the block's measured inputs with the current ones; it
+needs only the SDK and both sysroots.
 A hand-written answer that deliberately differs is listed under `hand_answer`
 in `sdk/autoconf-probes.toml` with its reason (`sigsetjmp` is a macro, so it
 never links by that name; `process_vm_readv` links but the kernel returns

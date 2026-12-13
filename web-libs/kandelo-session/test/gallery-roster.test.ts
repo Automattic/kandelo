@@ -136,6 +136,7 @@ describe("parseGalleryRoster", () => {
       "sdl2",
       "scummvm",
       "love",
+      "raylib",
       "cage",
       "sway",
       "sway-sfwbar",

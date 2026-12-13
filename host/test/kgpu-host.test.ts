@@ -48,7 +48,7 @@ const root = resolve(import.meta.dirname, '../..');
 const STREAM_VERSION = kgpuStreamConstant('KGPU_STREAM_VERSION');
 const ENODEV = 19, EIO = 5, EINTR = 4;
 /** The Rust GL driver: the SDK sysroot's libEGL.a, which is the same
- * archive as its libGLESv2.a (scripts/build-musl.sh step 9b). */
+ * archive as its libGLESv2.a (scripts/build-gl-driver.sh). */
 const glArchive = join(root, 'sysroot/lib/libEGL.a');
 /** <kandelo/kgpu_stream.h> is not a sysroot header (tools/xtask/src/dump_abi.rs). */
 const streamInclude = `-I${join(root, 'crates/kgpu-stream/include')}`;
@@ -822,6 +822,30 @@ describe('GPU worker uploads', () => {
     w.close();
   }, 120_000);
 
+  it('posts an occlusion query result from the poll, before the batch retires', async () => {
+    // Stream version 24: a query's result is the executor's, written at
+    // the poll once the batch's fence has signaled, and posted like a
+    // readback so the completion's aux counts it. A query with no draw has
+    // no segment: no sample passed.
+    const OP_QUERY_BEGIN = 92, OP_QUERY_END = 93, ANY_SAMPLES_PASSED = 0x8c2f;
+    const w = await worker();
+    expect(await w.create(7)).toEqual([KGPU_COMPLETION_CONTEXT_READY, 7, 0]);
+    w.group.fill(0xee, 0x400, 0x404);
+    expect(await w.submit(7, [[OP_QUERY_BEGIN, [ANY_SAMPLES_PASSED]], [OP_QUERY_END, [ANY_SAMPLES_PASSED, 0]]],
+      KGPU_ACCESS_WRITE, [[0x400, 4]])).toEqual([KGPU_COMPLETION_RETIRED, 7, 0]);
+    const [result] = await w.postedCount(1);
+    expect({ ...result, bytes: [...result.bytes] }).toEqual({
+      type: 'readback', context: 7, seqno: BigInt(w.seqno()), buffer: 0, offset: 0, bytes: [0, 0, 0, 0], ordinal: 0,
+    });
+    expect(w.aux()).toBe(1);
+    // The shell never writes guest memory itself (ruling G5).
+    expect([...w.group.subarray(0x400, 0x404)]).toEqual([0xee, 0xee, 0xee, 0xee]);
+    // A result entry too small faults the context before anything runs.
+    expect(await w.submit(7, [[OP_QUERY_BEGIN, [ANY_SAMPLES_PASSED]], [OP_QUERY_END, [ANY_SAMPLES_PASSED, 0]]],
+      KGPU_ACCESS_WRITE, [[0x400, 3]])).toEqual([KGPU_COMPLETION_CONTEXT_LOST, 7, -EINVAL]);
+    w.close();
+  }, 120_000);
+
   it('renderer_loss_in_poll_reported_after_return', async () => {
     // Review M4. The shell runs here over the double, whose second sync
     // status query (the poll timer's; the first follows the pump's run)
@@ -918,8 +942,9 @@ describe('kgpu run checks', () => {
   /** A shell over its own double, and record helpers. Group memory holds
    * the shared entries from 0x1000, each context's texel at 0x3000 +
    * 16 * context and its readback at 0x4000 + 64 * context, and streams
-   * from 0x10000. */
-  async function shellOverDouble() {
+   * from 0x10000. `extra` entries follow the readback, from entry 6
+   * (then the BO entries). */
+  async function shellOverDouble(extra: Uint8Array[] = []) {
     const double = createWebGL2Context() as unknown as KgpuWebgl2Context & {
       gl: { refuseNext(name: string): void; callLog(): string[]; draws(): any[]; bindings(): any; buffers(): any[] };
     };
@@ -940,9 +965,11 @@ describe('kgpu run checks', () => {
       { env: { memory }, kgpu_backend: shell.imports() });
     shell.attach(instance.exports as never);
     const entries = [vertices, vertex, fragment, iface];
-    const at: number[] = [];
+    const at: number[] = [], extraAt: number[] = [];
     let free = 0x1000;
     for (const e of entries) { at.push(free); group.set(e, free); free += (e.byteLength + 15) & ~15; }
+    for (const e of extra) { extraAt.push(free); group.set(e, free); free += (e.byteLength + 15) & ~15; }
+    if (free > 0x3000) throw Error('entries overlap the texels');
     let streamAt = 0x10000, seqno = 0;
     /** A submit of `records` for `context` with the shared entries, its
      * texel (entry 4, READ), its readback (entry 5, WRITE), and then one
@@ -959,7 +986,8 @@ describe('kgpu run checks', () => {
         w += 8 + 4 * words.length;
       }
       const buffers: [number, number, number][] = [...entries.map((e, i) => [KGPU_ACCESS_READ, at[i]!, e.byteLength] as [number, number, number]),
-        [KGPU_ACCESS_READ, 0x3000 + 16 * context, 4], [KGPU_ACCESS_WRITE, 0x4000 + 64 * context, 64]];
+        [KGPU_ACCESS_READ, 0x3000 + 16 * context, 4], [KGPU_ACCESS_WRITE, 0x4000 + 64 * context, 64],
+        ...extra.map((e, i) => [KGPU_ACCESS_READ, extraAt[i]!, e.byteLength] as [number, number, number])];
       const record = new Uint8Array(KGPU_SUBMISSION_HEADER_SIZE + KGPU_EXTENT_SIZE
         + buffers.length * (KGPU_BUFFER_HEADER_SIZE + KGPU_EXTENT_SIZE) + bos.length * KGPU_BUFFER_HEADER_SIZE);
       const view = new DataView(record.buffer);
@@ -1080,6 +1108,54 @@ describe('kgpu run checks', () => {
     w.close();
   }, 120_000);
 
+  it('black_textures_match_each_sampler_kind', async () => {
+    // Stream version 24: an incomplete texture read by an integer,
+    // unsigned integer or shadow sampler samples the backend's black
+    // texture of that kind, which WebGL 2 draws from. The double refuses a
+    // sampler reading a texture of another kind, as WebGL 2 does, so float
+    // black on the integer sampler's unit loses the context.
+    const samplers: [number, string, number][] = [[0, 'u_i', 0x8dca], [1, 'u_u', 0x8dd2], [2, 'u_s', 0x8b62]];
+    const kinds = enc('#version 300 es\nprecision mediump float;\nuniform highp isampler2D u_i;\n'
+      + 'uniform highp usampler2D u_u;\nuniform highp sampler2DShadow u_s;\nout mediump vec4 _gFragColor;\n'
+      + 'void main() { (_gFragColor = ((vec4(texture(u_i, vec2(0.5))) + vec4(texture(u_u, vec2(0.5))))'
+      + ' + vec4(texture(u_s, vec3(0.5))))); }\n');
+    const head = 8 + 12 * samplers.length;
+    const names = enc(['a_pos', ...samplers.map(([, name]) => name)].map(n => `${n}\0`).join(''));
+    const table = new Uint8Array(head + names.byteLength), view = new DataView(table.buffer);
+    let name = head;
+    view.setUint32(4, name, true); name += 'a_pos'.length + 1;
+    samplers.forEach(([location, text, type], i) => {
+      view.setUint32(8 + 12 * i, location, true); view.setUint32(12 + 12 * i, name, true);
+      view.setUint32(16 + 12 * i, type, true); name += text.length + 1;
+    });
+    table.set(names, head);
+    const w = await shellOverDouble([kinds, table]);
+    const A = 1, INLINE = 0xffff_ffff, OP_TEXTURE_BIND_BLACK = 72;
+    w.create(A);
+    const unitOf = (location: number) => location + 1;
+    w.submit(A, [
+      ...w.setup(A, 0x11),
+      [32, [2, 1, 6, 7, 1, samplers.length]],
+      ...samplers.map(([location, , type]): [number, number[]] =>
+        [35, [2, location, 1, type, INLINE, unitOf(location), ...new Array(16).fill(0)]]),
+      [34, [2]],
+    ]);
+    await w.pump();
+    const seq = w.submit(A, [
+      ...samplers.map(([location], kind): [number, number[]] => [OP_TEXTURE_BIND_BLACK, [unitOf(location), TEXTURE_2D, kind + 1]]),
+      [38, [TRIANGLES, 0, 3]],
+    ]);
+    expect(await w.pump()).toEqual([[KGPU_COMPLETION_RETIRED, A, seq, 0, 0]]);
+    const sampled = w.double.gl.draws().at(-1)!.textures;
+    const base = (sampler: string) => sampled.get(sampler)?.images.get(`${TEXTURE_2D}:0`);
+    expect([base('u_i')?.format, base('u_i')?.type]).toEqual([0x8d99, 0x1400]);
+    expect([base('u_u')?.format, base('u_u')?.type]).toEqual([0x8d99, UNSIGNED_BYTE]);
+    expect([base('u_s')?.format, sampled.get('u_s')?.params.get(0x884c)]).toEqual([0x1902, 0x884e]);
+    const lost = w.submit(A, [[37, [unitOf(0), TEXTURE_2D, 0]], [38, [TRIANGLES, 0, 3]]]);
+    expect(await w.pump()).toEqual([[KGPU_COMPLETION_CONTEXT_LOST, A, lost, -EPROTO, 0]]);
+    w.close();
+  }, 120_000);
+
   const OP_SURFACE_BO = 40, OP_SURFACE_COLOR = 41, OP_TEXTURE_FROM_BO = 42;
   const OP_FRAMEBUFFER_CREATE = 24, OP_FRAMEBUFFER_ATTACH = 26, OP_FRAMEBUFFER_BIND = 27, OP_CLEAR_COLOR = 2, OP_CLEAR = 3;
   const COLOR_ATTACHMENT0 = 0x8ce0, TEXTURE = 0x1702, COLOR_BIT = 0x4000, MIN_FILTER = 0x2801, NEAREST = 0x2600;
@@ -1152,6 +1228,42 @@ describe('kgpu run checks', () => {
     expect(a.samplers.get('u_tex')).not.toBe(b.samplers.get('u_tex'));
     expect(a.textures.get('u_tex')).toBe(b.textures.get('u_tex'));
     expect(a.textures.get('u_tex').params.get(MIN_FILTER)).toBe(LINEAR);
+    w.close();
+  }, 120_000);
+
+  it('guest_samplers_replace_a_units_texture_parameters', async () => {
+    // Stream version 24 (ES 3.0.6 §3.8.2): a unit the guest driver binds a
+    // sampler object to samples with that sampler, over a texture of the
+    // context's own and over a sibling, whose own parameters are on a
+    // sampler of its own. Binding 0, or destroying the sampler, gives the
+    // unit its texture's own parameters back.
+    const w = await shellOverDouble();
+    const A = 1, S = 9, SAMPLER = 3, WRAP_S = 0x2802, CLAMP_TO_EDGE = 0x812f, MAX_LOD = 0x813b;
+    const OP_SAMPLER_CREATE = 76, OP_SAMPLER_DESTROY = 77, OP_SAMPLER_PARAM = 78, OP_SAMPLER_BIND = 79;
+    w.boCreate(5, 4, 4);
+    w.create(A);
+    w.submit(A, w.setup(A, 0x11));
+    await w.pump();
+    const draw: [number, number[]] = [38, [TRIANGLES, 0, 3]];
+    w.submit(A, [
+      [OP_SAMPLER_CREATE, [SAMPLER]], [OP_SAMPLER_PARAM, [SAMPLER, WRAP_S, CLAMP_TO_EDGE]],
+      [OP_SAMPLER_PARAM, [SAMPLER, MAX_LOD, f32(2.5)]],
+      // The setup's own texture on unit 0: with the guest's sampler, then
+      // with its own parameters (no sampler).
+      [OP_SAMPLER_BIND, [0, SAMPLER]], draw, [OP_SAMPLER_BIND, [0, 0]], draw,
+      // A sibling on unit 0: the guest's sampler, then its own sampler.
+      [9, [S, TEXTURE_2D]], [OP_TEXTURE_FROM_BO, [S, 6]], [15, [S, MIN_FILTER, NEAREST]], [37, [0, TEXTURE_2D, S]],
+      [OP_SAMPLER_BIND, [0, SAMPLER]], draw, [OP_SAMPLER_DESTROY, [SAMPLER]], draw,
+    ], [[KGPU_ACCESS_READ, 5]]);
+    expect((await w.pump()).filter(c => c[0] === KGPU_COMPLETION_CONTEXT_LOST)).toEqual([]);
+    const [guest, own, siblingGuest, siblingOwn] = w.double.gl.draws().slice(-4).map(d => d.samplers.get('u_tex'));
+    expect(guest?.params.get(WRAP_S)).toBe(CLAMP_TO_EDGE);
+    expect(guest?.params.get(MAX_LOD)).toBe(2.5);
+    expect(own).toBe(null);
+    expect(siblingGuest).toBe(guest);
+    expect(siblingOwn?.params.get(MIN_FILTER)).toBe(NEAREST);
+    expect(siblingOwn).not.toBe(guest);
+    expect(guest?.deleted).toBe(true);
     w.close();
   }, 120_000);
 
@@ -1231,6 +1343,37 @@ describe('kgpu run checks', () => {
     const bSeq = w.submit(B, [[17, [2]], [19, [2, 4, STATIC_DRAW, 4, ELEMENT_ARRAY_BUFFER, 0]]]);
     expect(await w.pump()).toEqual([[KGPU_COMPLETION_CONTEXT_LOST, B, bSeq, -EPROTO, 0]]);
     expect([...aElements[0].data]).toEqual([0, 0, 0, 0, 0, 0]);
+    w.close();
+  }, 120_000);
+
+  it('es3_copies_and_pack_reads_stay_within_one_buffer_type', async () => {
+    // Stream version 24: a copy from an index buffer into an array buffer
+    // goes through the source's other-data twin (WebGL 2 copies nothing
+    // between the types), and a read into a pixel pack buffer lands in its
+    // other-data twin and leaves PIXEL_PACK_BUFFER unbound, so a later
+    // read into memory still works.
+    const w = await shellOverDouble();
+    const A = 1, STATIC_COPY = 0x88e6, OP_BUFFER_COPY = 60, OP_READ_PIXELS_TO_BUFFER = 61;
+    w.create(A);
+    w.group.fill(0x5a, 0x3000 + 16 * A, 0x3000 + 16 * A + 4);
+    const red = new Uint32Array(new Float32Array([1, 0, 0, 1]).buffer);
+    const seq = w.submit(A, [
+      [5, [1, 4, 4, 0]], [7, [1]], [2, [...red]], [3, [0x4000]],
+      [17, [2]], [19, [2, 4, STATIC_DRAW, 4, ELEMENT_ARRAY_BUFFER, 0]],
+      [17, [3]], [19, [3, 8, STATIC_COPY, NO_SOURCE, ARRAY_BUFFER, 0]],
+      [OP_BUFFER_COPY, [2, 3, 0, 4, 4]],
+      [OP_READ_PIXELS_TO_BUFFER, [1, 2, 1, 1, UNSIGNED_BYTE, 3, 0, 4, 0]],
+      [4, [0, 0, 1, 1, UNSIGNED_BYTE, 5]],
+    ]);
+    // The trailing read into memory ran: the run retired unrefused.
+    expect((await w.pump()).filter(c => c[0] !== KGPU_COMPLETION_CONTEXT_READY).map(c => c.slice(0, 4)))
+      .toEqual([[KGPU_COMPLETION_RETIRED, A, seq, 0]]);
+    const stores = w.double.gl.buffers().map(b => [b.type, [...b.data]]);
+    expect(stores).toEqual([
+      ['element', [0x5a, 0x5a, 0x5a, 0x5a]],
+      ['other', [255, 0, 0, 255, 0x5a, 0x5a, 0x5a, 0x5a]],
+      ['other', [0x5a, 0x5a, 0x5a, 0x5a]],
+    ]);
     w.close();
   }, 120_000);
 

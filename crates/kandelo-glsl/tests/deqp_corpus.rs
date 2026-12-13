@@ -1,7 +1,9 @@
-//! dEQP's GLES 2 shader corpus as a native test (plan decision E3).
+//! dEQP's GLES 2 and GLES 3 shader corpora as native tests (plan decision
+//! E3).
 //!
-//! The corpus is `data/gles2/shaders/*.test` from the VK-GL-CTS revision
-//! pinned in `packages/registry/graphics-cts/package.toml`, staged by
+//! The corpora are `data/gles2/shaders/*.test` and
+//! `data/gles3/shaders/*.test` from the VK-GL-CTS revision pinned in
+//! `packages/registry/graphics-cts/package.toml`, staged by
 //!
 //! ```text
 //! scripts/dev-shell.sh cargo run -q -p xtask --target <host> -- \
@@ -14,11 +16,15 @@
 //!
 //! Every case's shaders run through `kandelo_glsl::compile`, and, when
 //! they all compile, its vertex and fragment shader through
-//! `kandelo_glsl::link`. A case is
+//! `kandelo_glsl::link`. GLES 2 cases compile as an OpenGL ES 2.0 context
+//! would (`Version::V100`), GLES 3 cases as a 3.0 context
+//! (`Version::V300`). Each corpus has its allowlists:
+//! `tests/deqp-allowlist/` for GLES 2, `tests/deqp-allowlist-gles3/` for
+//! GLES 3. A case is
 //!
 //! - **agree** when the implemented phases decide its expectation and match
 //!   it: a failing case fails in the phase whose allowlist
-//!   (`tests/deqp-allowlist/<phase>.txt`) names it, with the message the
+//!   (`<phase>.txt` in the corpus's directory) names it, with the message the
 //!   entry expects, or, once every phase exists, a passing case passes;
 //! - **disagree** when they contradict it: a case expected to build fails,
 //!   a listed case does not fail where listed or fails for another reason
@@ -47,9 +53,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::path::Path;
 
-use kandelo_glsl::{CompiledShader, LinkInput, Phase, Severity, Stage, compile, link};
+use kandelo_glsl::{CompiledShader, LinkInput, Phase, Severity, Stage, Version, compile, link};
 use shader_library::{Case, Expect, Requirement};
-use staged_corpus::{CORPUS_CASES, CORPUS_FILES, corpus, stage_command};
+use staged_corpus::{Corpus, corpus, corpus_of, stage_command};
 
 const PHASES: [Phase; 4] = [
     Phase::Preprocess,
@@ -65,46 +71,71 @@ struct Listed {
     fragment: String,
 }
 
-/// `tests/deqp-allowlist/<phase>.txt`: `<case name> | <message fragment>`,
+/// The allowlist directory of a corpus.
+fn allowlist_dir(which: Corpus) -> std::path::PathBuf {
+    let name = match which {
+        Corpus::Gles2 => "tests/deqp-allowlist",
+        Corpus::Gles3 => "tests/deqp-allowlist-gles3",
+    };
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(name)
+}
+
+/// The newest GLSL ES version a corpus's context accepts.
+fn max_version(which: Corpus) -> Version {
+    match which {
+        Corpus::Gles2 => Version::V100,
+        Corpus::Gles3 => Version::V300,
+    }
+}
+
+/// `<case name> | <text>` lines of a list file; lines starting with `#`
+/// are comments. A missing file is an empty list.
+fn list_entries(path: &Path) -> Vec<(String, String)> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut entries = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let entry = line.trim();
+        if entry.is_empty() || entry.starts_with('#') {
+            continue;
+        }
+        let Some((name, rest)) = entry.split_once('|') else {
+            panic!(
+                "{}:{}: expected '<case name> | <text>'",
+                path.display(),
+                n + 1
+            );
+        };
+        let (name, rest) = (name.trim(), rest.trim());
+        assert!(
+            !rest.is_empty(),
+            "{}:{}: {name} has empty text after '|'",
+            path.display(),
+            n + 1
+        );
+        entries.push((name.to_string(), rest.to_string()));
+    }
+    entries
+}
+
+/// `<allowlist dir>/<phase>.txt`: `<case name> | <message fragment>`,
 /// one per line; lines starting with `#` are comments.
-fn allowlists() -> BTreeMap<String, Listed> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/deqp-allowlist");
+fn allowlists(which: Corpus) -> BTreeMap<String, Listed> {
+    let dir = allowlist_dir(which);
     let mut listed = BTreeMap::new();
     for phase in PHASES {
         let path = dir.join(format!("{}.txt", phase.name()));
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
+        let entries = list_entries(&path);
         assert!(
-            phase <= Phase::IMPLEMENTED,
+            entries.is_empty() || phase <= Phase::IMPLEMENTED,
             "{} lists failures for the {} phase, which is not implemented yet",
             path.display(),
             phase.name()
         );
-        for (n, line) in text.lines().enumerate() {
-            let entry = line.trim();
-            if entry.is_empty() || entry.starts_with('#') {
-                continue;
-            }
-            let Some((name, fragment)) = entry.split_once('|') else {
-                panic!(
-                    "{}:{}: expected '<case name> | <message fragment>'",
-                    path.display(),
-                    n + 1
-                );
-            };
-            let (name, fragment) = (name.trim(), fragment.trim());
-            assert!(
-                !fragment.is_empty(),
-                "{}:{}: {name} has an empty message fragment",
-                path.display(),
-                n + 1
-            );
-            let entry = Listed {
-                phase,
-                fragment: fragment.to_string(),
-            };
-            if let Some(previous) = listed.insert(name.to_string(), entry) {
+        for (name, fragment) in entries {
+            let entry = Listed { phase, fragment };
+            if let Some(previous) = listed.insert(name.clone(), entry) {
                 panic!(
                     "{name} is listed for both {} and {}",
                     previous.phase.name(),
@@ -163,15 +194,16 @@ fn link_case(compiled: &[CompiledShader]) -> Result<kandelo_glsl::LinkedProgram,
         vertex: of(Stage::Vertex)?,
         fragment: of(Stage::Fragment)?,
         attrib_bindings: &[],
+        feedback: Default::default(),
     }))
 }
 
-fn judge(case: &Case, listed: Option<&Listed>) -> (Verdict, String) {
+fn judge(case: &Case, max: Version, listed: Option<&Listed>) -> (Verdict, String) {
     let mut failed: Option<Phase> = None;
     let mut first_error = String::new();
     let mut compiled = Vec::new();
     for (stage, source) in &case.shaders {
-        let check = compile(*stage, &[source.as_str()]);
+        let check = compile(*stage, max, &[source.as_str()]);
         let log = check.diagnostics.log();
         if !log_is_well_formed(&log) {
             return (
@@ -274,8 +306,7 @@ fn judge(case: &Case, listed: Option<&Listed>) -> (Verdict, String) {
                 (None, Some(f)) => (
                     Verdict::Disagree,
                     format!(
-                        "fails at {} but is not in tests/deqp-allowlist/{}.txt ({first_error})",
-                        f.name(),
+                        "fails at {} but is not in its allowlist ({first_error})",
                         f.name()
                     ),
                 ),
@@ -310,7 +341,7 @@ fn every_corpus_case_expected_to_build_links() {
             }
             let mut compiled = Vec::new();
             for (stage, source) in &case.shaders {
-                let shader = compile(*stage, &[source.as_str()]);
+                let shader = compile(*stage, Version::V100, &[source.as_str()]);
                 if let Some(phase) = shader.failed {
                     let _ = writeln!(
                         failures,
@@ -348,8 +379,18 @@ fn every_corpus_case_expected_to_build_links() {
 
 #[test]
 fn deqp_gles2_shader_corpus() {
-    let listed = allowlists();
-    let files = corpus();
+    run_corpus(Corpus::Gles2);
+}
+
+#[test]
+fn deqp_gles3_shader_corpus() {
+    run_corpus(Corpus::Gles3);
+}
+
+fn run_corpus(which: Corpus) {
+    let listed = allowlists(which);
+    let max = max_version(which);
+    let files = corpus_of(which);
 
     let mut seen = BTreeSet::new();
     let mut per_file = BTreeMap::new();
@@ -363,7 +404,7 @@ fn deqp_gles2_shader_corpus() {
                 "duplicate case name {}",
                 case.name
             );
-            let (verdict, why) = judge(case, listed.get(&case.name));
+            let (verdict, why) = judge(case, max, listed.get(&case.name));
             match verdict {
                 Verdict::Agree => counts.agree += 1,
                 Verdict::Disagree => {
@@ -391,7 +432,8 @@ fn deqp_gles2_shader_corpus() {
     );
 
     let mut table = format!(
-        "dEQP GLES2 shader corpus through the {} phase:\n{:<32} {:>6} {:>6} {:>9} {:>15}\n",
+        "dEQP {} shader corpus through the {} phase:\n{:<32} {:>6} {:>6} {:>9} {:>15}\n",
+        which.dir_name(),
         Phase::IMPLEMENTED.name(),
         "file",
         "cases",
@@ -417,18 +459,22 @@ fn deqp_gles2_shader_corpus() {
     );
     println!("{table}");
 
+    let (n_files, n_cases) = which.size();
     assert_eq!(
         (files.len(), seen.len()),
-        (CORPUS_FILES, CORPUS_CASES),
-        "the staged corpus holds {CORPUS_FILES} files and {CORPUS_CASES} cases at the pinned \
+        (n_files, n_cases),
+        "the staged {} corpus holds {n_files} files and {n_cases} cases at the pinned \
          revision. Restage: {}",
+        which.dir_name(),
         stage_command()
     );
-    assert_eq!(
-        per_file.get("preprocessor").map(|(n, _)| *n),
-        Some(532),
-        "preprocessor.test holds 532 cases at the pinned revision"
-    );
+    if which == Corpus::Gles2 {
+        assert_eq!(
+            per_file.get("preprocessor").map(|(n, _)| *n),
+            Some(532),
+            "preprocessor.test holds 532 cases at the pinned revision"
+        );
+    }
     assert!(
         disagreements.is_empty(),
         "{table}\n{} disagreement(s):\n{disagreements}",

@@ -130,6 +130,10 @@ pub(crate) struct Window {
     /// The idle back frame's handle (G9).
     pub(crate) anchor: u32,
     pub(crate) depth_stencil: (u8, u8),
+    /// Its config's samples per pixel: nonzero, the executor keeps them
+    /// beside the frames and resolves them into a frame on request
+    /// (`SurfaceResolve`).
+    pub(crate) samples: u8,
     /// The current frame's handle, once reserved.
     pub(crate) frame: Option<u32>,
     /// The contexts whose executor has `frame` attached as this window's
@@ -154,6 +158,42 @@ impl Context {
             return true;
         }
         self.reserve_frame(dev, self.call)
+    }
+
+    /// `color_ready` for a read, copy or blit of the read framebuffer's
+    /// color buffer, which is the window's while the default framebuffer
+    /// is bound for reading, whatever is bound for drawing.
+    pub(crate) fn read_color_ready(&mut self, dev: &mut impl Device) -> bool {
+        if self.gl.read_flip_height().is_none() {
+            return true;
+        }
+        self.reserve_frame(dev, self.call)
+    }
+
+    /// `read_color_ready` for a read or copy, which reads the window's
+    /// frame: a multisampled window's samples are first resolved into it
+    /// (EGL 1.5 §3.4: reading the color buffer resolves the multisample
+    /// buffer). A blit reads the samples themselves, so it needs no
+    /// resolve.
+    pub(crate) fn read_color_resolved(&mut self, dev: &mut impl Device) -> bool {
+        if !self.read_color_ready(dev) {
+            return false;
+        }
+        if self.gl.read_default_multisampled() {
+            self.resolve_window(dev, self.call);
+        }
+        true
+    }
+
+    /// Resolves the current window's samples into its frame, if it is
+    /// multisampled and has a frame attached in this context.
+    pub(crate) fn resolve_window(&mut self, dev: &mut impl Device, call: &'static str) {
+        let handle = self.handle;
+        let Some(w) = self.window.as_ref() else { return };
+        if w.samples > 0 && w.color_in.contains(&handle) {
+            let name = w.name;
+            self.push(dev, call, Command::SurfaceResolve { surface: name });
+        }
     }
 
     /// Reserves the current window's frame, if it has none, and attaches
@@ -316,6 +356,7 @@ impl Driver {
             alias,
             anchor: anchor.handle,
             depth_stencil,
+            samples: config.samples(),
             frame: None,
             color_in: Vec::new(),
             registered: Vec::new(),
@@ -394,6 +435,7 @@ impl Driver {
             alias: back.fd,
             anchor: back.handle,
             depth_stencil,
+            samples: config.samples(),
             frame: None,
             color_in: Vec::new(),
             registered: Vec::new(),
@@ -434,11 +476,11 @@ impl Driver {
         if !w.registered.contains(&context) {
             w.registered.push(context);
             c.storage_count += 1;
-            let (name, (depth_bits, stencil_bits)) = (w.name, w.depth_stencil);
+            let (name, (depth_bits, stencil_bits), samples) = (w.name, w.depth_stencil, w.samples);
             c.push_bo(
                 dev,
                 "eglMakeCurrent",
-                |anchor| Command::SurfaceBo { surface: name, anchor, depth_bits, stencil_bits },
+                |anchor| Command::SurfaceBo { surface: name, anchor, depth_bits, stencil_bits, samples },
                 (w.alias, w.anchor),
                 KGPU_ACCESS_READ,
             );
@@ -556,6 +598,9 @@ impl Driver {
         let w = c.window.as_ref().expect("a window context");
         let (name, lease) = (w.name, w.lease);
         let others: Vec<usize> = w.color_in.iter().copied().filter(|&o| o != context).collect();
+        // A multisampled window's frame holds what it shows only once its
+        // samples are resolved into it (EGL 1.5 §3.4).
+        c.resolve_window(dev, CALL);
         // Ruling F19: the frame is detached before it is handed over.
         c.push(dev, CALL, Command::SurfaceColor { surface: name, buffer: SURFACE_COLOR_NONE });
         let flushed = c.flush(dev, CALL);
@@ -653,7 +698,10 @@ impl Driver {
             return None;
         }
         let c = self.context_mut(r)?;
-        if c.is_lost() || (swap.is_none() && c.gl.flip_height().is_none()) {
+        // A read, copy or blit from the window needs its frame as a draw
+        // to it does.
+        let window_bound = c.gl.flip_height().is_some() || c.gl.read_flip_height().is_some();
+        if c.is_lost() || (swap.is_none() && !window_bound) {
             return None;
         }
         let w = c.window.as_ref()?;
@@ -730,22 +778,13 @@ impl Driver {
                 s.height = height as EGLint;
             }
             self.unregister_window(dev, &mut w, Some(context), call);
-            let info = self.surfaces.get(&surface).map(|s| {
-                let (depth, stencil) = s.depth_stencil();
-                gles::state::SurfaceInfo {
-                    width: s.width,
-                    height: s.height,
-                    alpha_bits: s.alpha_bits(),
-                    depth_bits: i32::from(depth),
-                    stencil_bits: i32::from(stencil),
-                }
-            });
+            let info = self.surfaces.get(&surface).map(super::Surface::info);
             let c = self.contexts.get_mut(&context).expect("live");
-            let (name, (depth_bits, stencil_bits)) = (w.name, w.depth_stencil);
+            let (name, (depth_bits, stencil_bits), samples) = (w.name, w.depth_stencil, w.samples);
             c.push_bo(
                 dev,
                 call,
-                |anchor| Command::SurfaceBo { surface: name, anchor, depth_bits, stencil_bits },
+                |anchor| Command::SurfaceBo { surface: name, anchor, depth_bits, stencil_bits, samples },
                 (w.alias, w.anchor),
                 KGPU_ACCESS_READ,
             );

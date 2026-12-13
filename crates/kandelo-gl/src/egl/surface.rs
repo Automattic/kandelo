@@ -119,6 +119,24 @@ impl Surface {
         config::by_key(self.config_id).expect("a surface's config exists").color_bits()[3]
     }
 
+    /// Its config's samples per pixel (0 single-sampled).
+    pub(crate) fn samples(&self) -> u8 {
+        config::by_key(self.config_id).expect("a surface's config exists").samples()
+    }
+
+    /// What the GL state of a context it is current with knows of it.
+    pub(crate) fn info(&self) -> crate::gles::state::SurfaceInfo {
+        let (depth, stencil) = self.depth_stencil();
+        crate::gles::state::SurfaceInfo {
+            width: self.width,
+            height: self.height,
+            alpha_bits: self.alpha_bits(),
+            depth_bits: i32::from(depth),
+            stencil_bits: i32::from(stencil),
+            samples: i32::from(self.samples()),
+        }
+    }
+
     /// The value of `attribute`, or `None` for a pbuffer-only attribute of
     /// a window, whose `value` §3.5.6 leaves unmodified: "Querying
     /// EGL_TEXTURE_FORMAT, EGL_TEXTURE_TARGET, EGL_MIPMAP_TEXTURE, or

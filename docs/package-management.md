@@ -1709,7 +1709,17 @@ environment and sysroot recipe: the Nix flake, Rust toolchain file,
 submodule gitlink, and SDK compiler-driver inputs. It is deliberately
 separate from the guest ABI number: a guest ABI bump invalidates
 ABI-bound archives through `abi_version`, while a toolchain or sysroot
-change invalidates them through this fingerprint.
+change invalidates them through this fingerprint. The sysroot's GL driver
+(`libEGL.a`, `libGLESv2.a`) is not in it: packages that link the driver
+declare its inputs themselves (see "Sysroot platform libraries" in the
+[SDK guide](sdk-guide.md#sysroot-platform-libraries)).
+
+A `cargo:<crate>` build input, in `build.toml` or in the global
+fingerprint, expands to the crate's workspace dependency closure as
+`cargo metadata` reports it, with the workspace manifest, lock file,
+`.cargo/config.toml` and toolchain pin. Dev-dependencies are not
+followed: they build only the crate's own tests, so a crate used only by
+another crate's tests does not re-key what that crate builds.
 
 Recipes with `build.toolchain = "none"` use a versioned cache-key marker
 and retain the common packaging fingerprint: pinned host environment,
@@ -2161,8 +2171,9 @@ cache identities, matching the prerequisite ordering of bootstrap builds.
 
 Some APIs are part of the Kandelo sysroot rather than the package graph.
 `libgbm.a` and the Rust GL driver, installed as `libEGL.a` and
-`libGLESv2.a` (wasm32 only), are built by `scripts/build-musl.sh` and
-exposed through `wasm32posix-pkg-config`; they are not outputs of the
+`libGLESv2.a` (wasm32 only) by `scripts/build-gl-driver.sh`, are built when
+`scripts/build-musl.sh` provisions a sysroot and exposed through
+`wasm32posix-pkg-config`; they are not outputs of the
 `kernel` package and should not be modeled as standalone package
 dependencies. `libdrm.a` sits beside them in the sysroot and is reached the
 same way, but it *is* a package — `scripts/build-dri-stubs.sh` resolves
@@ -2177,9 +2188,12 @@ archives indefinitely: declaring the sources in `build.toml.inputs` moves
 the *cache key*, but the link still consumes whatever `sysroot/lib` happens
 to hold, and `-Wl,--allow-undefined` turns each missing entry point into an
 `env.*` import that traps at call time instead of failing the link. The GL
-driver is part of the core sysroot instead: the core's freshness key covers
-the driver's Cargo closure, and every package key covers it through the
-`cargo:kandelo-gl` global toolchain input.
+driver is a layer of the same kind: `scripts/build-gl-driver.sh` records
+its inputs, the driver's Cargo closure among them, in
+`sysroot/.kandelo-gl.input-hash` and runs whenever `build-musl.sh` checks
+or builds a sysroot, `--core-only` included. Its inputs are in neither the
+libc key nor the global toolchain inputs, so a driver edit rebuilds the GL
+layer alone and re-keys only the packages that declare the driver.
 
 A package that depends on those libraries should:
 
@@ -2190,9 +2204,15 @@ A package that depends on those libraries should:
 3. Declare only the consumer artifact in `[[outputs]]`.
 4. Add the relevant DRI inputs (`libc/glue/libgbm_stub.c`,
    `packages/registry/libdrm/*`, `scripts/build-dri-stubs.sh`) to
-   `build.toml.inputs` so cache keys move when those libraries change. The
-   GL driver (`libEGL.a`, `libGLESv2.a`) is part of the core sysroot, whose
-   inputs already key every SDK package.
+   `build.toml.inputs` so cache keys move when those libraries change. A
+   package that links the GL driver (`libEGL.a`, `libGLESv2.a`) declares
+   its inputs too (`cargo:kandelo-gl`,
+   `crates/kandelo-gl/build-archive.sh`,
+   `sdk/rust/wasm32-unknown-kandelo.json`, `scripts/build-gl-driver.sh`,
+   `scripts/write-graphics-pkgconfig.sh`), unless a dependency it links the
+   driver through, such as `sdl2` or `wlroots`, already does. The resolver
+   refuses a program that imports `kandelo.kgpu.v2` without that
+   declaration on the package or a dependency.
 
 ### Building inside Kandelo
 

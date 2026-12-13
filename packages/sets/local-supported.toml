@@ -1310,6 +1310,10 @@ name = "love-docs"
 class = "browser-product"
 
 [[packages]]
+name = "raylib"
+class = "user-software"
+
+[[packages]]
 name = "lua"
 class = "platform"
 

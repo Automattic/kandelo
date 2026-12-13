@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# dEQP-GLES2 and dEQP-EGL on the Rust GL driver: the pinned VK-GL-CTS
+# dEQP-GLES2, dEQP-GLES3 and dEQP-EGL on the Rust GL driver: the pinned VK-GL-CTS
 # source, its pin check and patches, a surfaceless/pbuffer and a GBM
 # platform, linked
 # against the SDK sysroot's libEGL.a and libGLESv2.a (the Rust driver), with
@@ -60,38 +60,51 @@ cmake -S "$src" -B "$build" \
     -DPNG_PNG_INCLUDE_DIR="$WASM_POSIX_DEP_LIBPNG_DIR/include/libpng16" \
     -DJSONCPP_LIBRARY="$WASM_POSIX_DEP_JSONCPP_DIR/lib/libjsoncpp.a" \
     -DJSONCPP_INCLUDE_DIR="$WASM_POSIX_DEP_JSONCPP_DIR/include"
-cmake --build "$build" --target deqp-gles2 deqp-egl --parallel "$build_jobs"
+cmake --build "$build" --target deqp-gles2 deqp-gles3 deqp-egl --parallel "$build_jobs"
 # Each linked program reaches the GPU only through the Rust driver: its one
 # kgpu import is kandelo.kgpu.v2's entry point, no import names GL or EGL,
 # and any other module is a registered program extension that is not a
 # kgpu version (scripts/check-kgpu-gl-imports.py, ruling H1).
-for program in "$build/modules/gles2/deqp-gles2.wasm" "$build/modules/egl/deqp-egl.wasm"; do
+for program in "$build/modules/gles2/deqp-gles2.wasm" "$build/modules/gles3/deqp-gles3.wasm" \
+    "$build/modules/egl/deqp-egl.wasm"; do
     python3 "$repo_root/scripts/check-kgpu-gl-imports.py" "$program"
 done
 export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
 source "$repo_root/scripts/install-local-binary.sh"
-# GLES2 exhausts the optional sink analysis work budget, so use the full
-# fork-reachable closure.
-"$repo_root/scripts/run-wasm-fork-instrument.sh" \
-    "$build/modules/gles2/deqp-gles2.wasm" --no-sinks -o "$work/deqp-gles2.wasm"
-WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
-    install_local_binary graphics-cts "$work/deqp-gles2.wasm" deqp-gles2.wasm
+# GLES2 exhausts the optional sink analysis work budget, and GLES3 is the
+# same framework with more cases, so both use the full fork-reachable
+# closure.
+for module in gles2 gles3; do
+    "$repo_root/scripts/run-wasm-fork-instrument.sh" \
+        "$build/modules/$module/deqp-$module.wasm" --no-sinks -o "$work/deqp-$module.wasm"
+    WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
+        install_local_binary graphics-cts "$work/deqp-$module.wasm" "deqp-$module.wasm"
+done
 # EGL takes the installer's ordinary fork preparation.
 WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=auto \
     install_local_binary graphics-cts "$build/modules/egl/deqp-egl.wasm" deqp-egl.wasm
 
-# Every upstream GLES2 asset, rooted at gles2/ for --deqp-archive-dir.
-python3 - "$src/data/gles2" "$work/deqp-data.zip" <<'PY'
+# Every upstream GLES2 and GLES3 asset, at the archive paths each module's
+# add_data_dir gives it, for --deqp-archive-dir. GLES3 also reads the
+# GraphicsFuzz shaders upstream keeps outside data/.
+python3 - "$work/deqp-data.zip" \
+    "$src/data/gles2" gles2 \
+    "$src/data/gles3/data" gles3/data \
+    "$src/data/gles3/shaders" gles3/shaders \
+    "$src/external/graphicsfuzz/data/gles3/graphicsfuzz" gles3/graphicsfuzz <<'PY'
 from pathlib import Path
 import sys
 import zipfile
-root = Path(sys.argv[1])
-with zipfile.ZipFile(sys.argv[2], "x", compression=zipfile.ZIP_DEFLATED) as archive:
-    for path in sorted(root.rglob("*")):
-        if path.is_symlink():
-            raise SystemExit(f"unexpected upstream data symlink: {path}")
-        if path.is_file():
-            info = zipfile.ZipInfo("gles2/" + path.relative_to(root).as_posix(), (1980, 1, 1, 0, 0, 0))
+trees = list(zip(sys.argv[2::2], sys.argv[3::2]))
+with zipfile.ZipFile(sys.argv[1], "x", compression=zipfile.ZIP_DEFLATED) as archive:
+    for tree, prefix in trees:
+        root = Path(tree)
+        for path in sorted(root.rglob("*")):
+            if path.is_symlink():
+                raise SystemExit(f"unexpected upstream data symlink: {path}")
+            if not path.is_file():
+                continue
+            info = zipfile.ZipInfo(prefix + "/" + path.relative_to(root).as_posix(), (1980, 1, 1, 0, 0, 0))
             info.external_attr = 0o100644 << 16
             info.compress_type = zipfile.ZIP_DEFLATED
             archive.writestr(info, path.read_bytes())

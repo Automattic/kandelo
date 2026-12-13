@@ -901,6 +901,25 @@ started from a shell on that computer runs through
 image with `glTexImage2D`, NPOT ones included, which ES 2.0 alone
 refuses. Firefox runs of the LÖVE spec on the rebuilt driver are owed.
 
+**raylib (OpenGL ES 3.0).** The raylib examples computer is a kgpu
+display machine whose programs are OpenGL ES 3.0 programs: raylib 6.2 is
+built with `GRAPHICS_API_OPENGL_ES3`, so SDL creates an ES 3.0 context on
+kandelo-gl and rlgl compiles GLSL ES 3.00 shaders. It boots
+`raylib-gallery`, which starts each upstream example as its own grouped
+process on the same display and returns when it exits
+([package README](../packages/registry/raylib/README.md)). The examples
+that ship their own shaders load upstream's GLSL ES 1.00 vertex and
+fragment shaders, which an ES 3.0 context runs. Examples that ship only a
+GLSL ES 1.00 fragment shader cannot link it with rlgl's GLSL ES 3.00
+vertex shader and are left out. Examples that set `FLAG_MSAA_4X_HINT`
+get a window config with `EGL_SAMPLES` 4. The Node test
+(`host/test/kgpu-demos.test.ts`) checks the gallery's and two examples'
+context versions on the WebGL 2 double, and that the multisampled
+example's window is four-sample storage resolved by blits; the double
+keeps one value per pixel, so only a browser shows antialiased edges. The
+browser spec (`apps/browser-demos/test/kandelo-raylib.spec.ts`) has not
+yet run on any engine.
+
 **SNKRX's arena simulation rate on Firefox has a thin margin.**
 `apps/browser-demos/test/kandelo-love-snkrx.spec.ts` requires 48 fixed
 updates/s (80% of the game's fixed 60/s). After the LÖVE audio-module fix,
@@ -5089,19 +5108,102 @@ reproduction and its history.
 
 ### Firefox invariant gl_Position
 
-On Playwright Firefox 155.0 on macOS (WebGL renderer "Apple M1, or
-similar"), two vertex shaders that both declare `invariant gl_Position` and
+On Playwright Firefox 155.0 and 159.0 on macOS (WebGL renderer "Apple M1,
+or similar"), two vertex shaders that both declare `invariant gl_Position` and
 compute it with the same expression can still give different window z when
 one of them also writes another output from the same subexpressions (GLSL
 ES 3.00.6 §4.6.1 requires identical values). A standalone, self-judging
 reproduction is recorded as
 [`FIREFOX-INVARIANT-POSITION-IGNORED`](../tests/runtime-workarounds/FIREFOX-INVARIANT-POSITION-IGNORED/entry.md);
 Chromium and WebKit are correct. Guest OpenGL ES programs on the kgpu stack
-meet it: dEQP-GLES2's `functional.shaders.invariance` fails 12 cases on
-Firefox only ([kgpu conformance](graphics/kgpu-conformance.md)). Multi-pass
-rendering that relies on invariance (a depth pre-pass then `GL_EQUAL`) can
-show gaps. There is no workaround. A released Firefox, Linux, Windows and
+meet it: dEQP-GLES2's and dEQP-GLES3's `functional.shaders.invariance`
+each fail 12 cases on Firefox only
+([kgpu conformance](graphics/kgpu-conformance.md)). Multi-pass rendering
+that relies on invariance (a depth pre-pass then `GL_EQUAL`) can show
+gaps. There is no workaround. A released Firefox, Linux, Windows and
 other GPUs have not been checked.
+
+### Firefox projected mipmap level of detail
+
+On Playwright Firefox 159.0 on macOS (WebGL renderer "Apple M1, or
+similar"), a quad drawn as two triangles under strong perspective samples
+too detailed a mipmap level on the pixels along the triangles' shared
+edge: the level of detail is up to 0.66 below the lower bound OpenGL ES
+3.0.6 §3.8.10.1 places on it. 2D, 3D and cube textures are affected. A
+standalone, self-judging reproduction is recorded as
+[`FIREFOX-PROJECTED-MIPMAP-EDGE-LOD`](../tests/runtime-workarounds/FIREFOX-PROJECTED-MIPMAP-EDGE-LOD/entry.md);
+Chromium and WebKit are correct. Guest OpenGL ES programs on the kgpu
+stack meet it: `texture.mipmap.*.projected` fails 19 dEQP-GLES3 and 9
+dEQP-GLES2 cases on Firefox only
+([kgpu conformance](graphics/kgpu-conformance.md)). Perspective-projected
+mipmapped surfaces can show aliased texels along each quad's diagonal.
+There is no workaround. A released Firefox, Linux, Windows and other GPUs
+have not been checked.
+
+### Firefox SAMPLE_COVERAGE_INVERT
+
+On Playwright Firefox 159.0 on macOS (WebGL renderer "Apple M1, or
+similar"), `sampleCoverage(value, true)` covers the same samples as
+`sampleCoverage(value, false)` for every value above 0, where OpenGL ES
+3.0.6 §4.1.3 requires the complement. A standalone, self-judging
+reproduction is recorded as
+[`FIREFOX-SAMPLE-COVERAGE-INVERT-IGNORED`](../tests/runtime-workarounds/FIREFOX-SAMPLE-COVERAGE-INVERT-IGNORED/entry.md);
+Chromium and WebKit are correct. Guest OpenGL ES programs on the kgpu
+stack meet it: four dEQP-GLES3 `multisample.fbo_{4,max}_samples`
+coverage-invert cases fail on Firefox only
+([kgpu conformance](graphics/kgpu-conformance.md)). Rendering that splits
+a pixel's samples between two draws with inverted coverage draws the same
+samples twice. There is no workaround. A released Firefox, Linux, Windows
+and other GPUs have not been checked.
+
+### Firefox cube-map textureGrad
+
+On Playwright Firefox 159.0 on macOS (WebGL renderer "Apple M1, or
+similar"), `textureGrad` on a cube sampler ignores one of the two
+tangential gradient components on each face (y on ±X, z on ±Y, x on ±Z),
+so a gradient along only that axis samples the base level (GLSL ES
+3.00.6 §8.8 and OpenGL ES 3.0.6 §3.8.10 fix the level). A standalone,
+self-judging reproduction is recorded as
+[`FIREFOX-CUBE-GRAD-COMPONENT-DROPPED`](../tests/runtime-workarounds/FIREFOX-CUBE-GRAD-COMPONENT-DROPPED/entry.md);
+WebKit is correct on every face and Chromium on the faces dEQP tests.
+Guest OpenGL ES programs on the kgpu stack meet it: four dEQP-GLES3
+`shaders.texture_functions.texturegrad` cube cases fail on Firefox only
+([kgpu conformance](graphics/kgpu-conformance.md)). There is no
+workaround. A released Firefox, Linux, Windows and other GPUs have not
+been checked.
+
+### Firefox minifying NEAREST blits
+
+On Playwright Firefox 159.0 on macOS (WebGL renderer "Apple M1, or
+similar"), a minifying `blitFramebuffer` with `NEAREST` can copy the
+wrong source column into part of a destination column (from the
+destination rectangle's diagonal to its edge), so a blitted grid of
+uniform cells is no longer a grid (OpenGL ES 3.0.6 §4.3.3 scales x and y
+independently). A standalone, self-judging reproduction is recorded as
+[`FIREFOX-BLIT-NEAREST-MIN-INCONSISTENT`](../tests/runtime-workarounds/FIREFOX-BLIT-NEAREST-MIN-INCONSISTENT/entry.md);
+Chromium and WebKit are correct. Guest OpenGL ES programs on the kgpu
+stack meet it: three dEQP-GLES3 `fbo.blit.rect.nearest_consistency_min*`
+cases fail on Firefox only. Firefox also fails 11 other `fbo.blit` cases
+that no standalone page reproduces yet; they remain suspected
+([kgpu conformance](graphics/kgpu-conformance.md)). There is no
+workaround. A released Firefox, Linux, Windows and other GPUs have not
+been checked.
+
+### Chromium and WebKit sRGB uploads from a pixel unpack buffer
+
+On Playwright Chromium 159 and WebKit 27.2 on macOS, a WebGL 2
+`texSubImage2D` or `texSubImage3D` that reads its texels from a buffer
+bound to `PIXEL_UNPACK_BUFFER` into an `SRGB8_ALPHA8` image leaves an
+image that samples without sRGB decoding (OpenGL ES 3.0.6 §3.8.16
+requires the decode); the same upload from memory decodes. Firefox 159
+is correct. A standalone, self-judging reproduction is recorded as
+[`WEBGL-SRGB-UNPACK-BUFFER-UNDECODED`](../tests/runtime-workarounds/WEBGL-SRGB-UNPACK-BUFFER-UNDECODED/entry.md).
+The GL driver works around it on every engine: an upload into a
+`GL_SRGB8` or `GL_SRGB8_ALPHA8` image from a pixel unpack buffer is
+copied from the driver's own copy of the store and uploaded as from
+client memory, after one read-back of the store when the driver holds
+no copy. Uploads into other formats still read the store in place on
+the GPU.
 
 ### Firefox WebGL query and compiler defects seen by guest OpenGL ES
 

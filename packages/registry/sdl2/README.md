@@ -14,6 +14,12 @@ A Wayland window whose GL renderer cannot start (for example, kandelo-gl's
 fix, which SDL2 has not released yet, so the program reports the failure
 instead of aborting in libwayland. [SDL2 Wayland window patch](patches/0014-wayland-destroy-window-without-window-data.patch)
 
+The joystick and game-controller subsystems are built with SDL's dummy
+joystick driver, so `SDL_Init(SDL_INIT_GAMECONTROLLER)` succeeds and
+reports no joysticks: Kandelo has no joystick devices yet. Without the
+subsystem, SDL fails the whole `SDL_Init` call, which stopped raylib's
+window from opening.
+
 SDL finds its keyboard and pointer through libudev, as on a Linux desktop:
 the package is built with `--enable-libudev` against
 [libudev-zero](../libudev-zero/package.toml), which reads the kernel's

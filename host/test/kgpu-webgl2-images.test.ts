@@ -6,7 +6,7 @@
 // show one (Task 12 review I3).
 import { describe, expect, it } from 'vitest';
 import { createWebgl2Backend, type KgpuWebgl2Context } from '../src/kgpu/webgl2-backend';
-import { createWebGL2Context } from './support/kgpu-webgl2-double';
+import { SIZED_PAIRS, createWebGL2Context } from './support/kgpu-webgl2-double';
 
 const TEXTURE_2D = 0x0de1, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, RGBA4 = 0x8056, DEPTH_COMPONENT16 = 0x81a5;
 /** WebGL 2's half-float spelling: the sized format and its type. */
@@ -100,6 +100,29 @@ describe('kgpu WebGL 2 backend: EGLImage storage', () => {
     expect((lods[0]![0] as { params: Map<number, number> }).params.get(TEXTURE_MAX_LOD)).toBe(0);
   });
 
+  it('a_level_kept_by_draw_leaves_the_old_storage_its_level_range', () => {
+    // A luminance level is kept by a draw that samples that level alone:
+    // the old storage's base and maximum levels are set to it for the draw
+    // and then to what the source's texture object held, which its
+    // siblings still sample. The draw's sampler binding goes through the
+    // binding cache, so the next draw binds the unit's own again.
+    const t = counted(), b = t.backend, gl = t.gl;
+    const LUMINANCE = 0x1909, BASE_LEVEL = 0x813c, MAX_LEVEL = 0x813d;
+    b.createContext(1);
+    const [object] = t.during(() => b.createTexture(1, 4, TEXTURE_2D));
+    expect(b.textureImage(1, 4, TEXTURE_2D, 0, LUMINANCE, 2, 2, LUMINANCE, UNSIGNED_BYTE, null)).toBe(0);
+    expect(b.textureImage(1, 4, TEXTURE_2D, 1, LUMINANCE, 1, 1, LUMINANCE, UNSIGNED_BYTE, null)).toBe(0);
+    expect(b.textureParam(1, 4, MAX_LEVEL, 1)).toBe(0);
+    expect(b.imageCreate(1, 103, TEXTURE, 4, TEXTURE_2D, 0, 2, 2, LUMINANCE, UNSIGNED_BYTE)).toBe(0);
+    expect(b.textureOrphan(1, 4)).toBe(0);
+    expect(b.textureKeep(1, 4, TEXTURE_2D, 1, 1, 1, LUMINANCE, LUMINANCE, UNSIGNED_BYTE)).toBe(0);
+    const params = (object as { params: Map<number, number> }).params;
+    expect([params.get(BASE_LEVEL), params.get(MAX_LEVEL)]).toEqual([0, 1]);
+    expect(gl.getError!()).toBe(0);
+    b.releaseBindings();
+    b.imageDestroy(103);
+  });
+
   it('half_float_images_move_and_keep_by_blit', () => {
     // Stream version 23: an RGBA16F renderbuffer's image moves into an
     // RGBA16F texture, and a half-float source's kept level is given its
@@ -190,5 +213,34 @@ describe('kgpu WebGL 2 backend: EGLImage storage', () => {
     expect(t.deleted(moved)).toBe(1);
     // Every texture and renderbuffer made, once each.
     for (const object of t.created) expect(t.deleted(object)).toBe(1);
+  });
+});
+
+describe('kgpu WebGL 2 backend: OpenGL ES 3.0 sized images', () => {
+  it('every_table_3_2_row_uploads_in_the_view_its_type_needs', () => {
+    // The executor hands each TexImage and TexSubImage record to the
+    // backend as it is; WebGL 2 refuses data of any array view but its
+    // type's, so the backend must pick the view from the type.
+    const double = createWebGL2Context() as unknown as KgpuWebgl2Context;
+    const gl = double.gl as unknown as { getError(): number };
+    const b = createWebgl2Backend(double, () => {});
+    expect(b.createContext(1)).toBe(0);
+    const FLOAT_32_UNSIGNED_INT_24_8_REV = 0x8dad;
+    let name = 10;
+    for (const [internalformat, format, type, bpp] of SIZED_PAIRS) {
+      const label = `${internalformat.toString(16)}/${format.toString(16)}/${type.toString(16)}`;
+      expect(b.createTexture(1, ++name, TEXTURE_2D)).toBe(0);
+      if (type === FLOAT_32_UNSIGNED_INT_24_8_REV) {
+        // WebGL 2 takes no data of it: the executor refuses such records.
+        expect(b.textureImage(1, name, TEXTURE_2D, 0, internalformat, 2, 2, format, type, null)).toBe(0);
+        expect(gl.getError(), label).toBe(0);
+        continue;
+      }
+      const pixels = new Uint8Array(4 * bpp).map((_, i) => i);
+      expect(b.textureImage(1, name, TEXTURE_2D, 0, internalformat, 2, 2, format, type, pixels)).toBe(0);
+      expect(gl.getError(), label).toBe(0);
+      expect(b.textureSubImage(1, name, TEXTURE_2D, 0, 1, 1, 1, 1, format, type, pixels.slice(0, bpp))).toBe(0);
+      expect(gl.getError(), label).toBe(0);
+    }
   });
 });

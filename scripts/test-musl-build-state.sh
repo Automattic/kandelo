@@ -56,26 +56,25 @@ fingerprint() {
     kandelo_musl_input_hash "$input_repo" "$1" \
         "$LLVM_BIN/clang" "$test_root/plugin"
 }
-# wasm64: the wasm32 fingerprint also folds in the GL driver's Cargo closure
-# key (xtask), which needs a real workspace; it is checked below.
-initial="$(fingerprint wasm64posix)"
+initial="$(fingerprint wasm32posix)"
 touch "$input_repo/libc/glue/fixture"
-[ "$initial" = "$(fingerprint wasm64posix)" ] || fail 'mtime invalidated source fingerprint'
+[ "$initial" = "$(fingerprint wasm32posix)" ] || fail 'mtime invalidated source fingerprint'
 mkdir -p "$input_repo/libc/musl/obj"
 printf 'unrelated build output\n' > "$input_repo/libc/musl/obj/fixture.o"
-[ "$initial" = "$(fingerprint wasm64posix)" ] || fail 'build output invalidated source fingerprint'
+[ "$initial" = "$(fingerprint wasm32posix)" ] || fail 'build output invalidated source fingerprint'
+[ "$initial" != "$(fingerprint wasm64posix)" ] || fail 'architectures share a fingerprint'
+# The GL driver is its own sysroot layer (scripts/build-gl-driver.sh), so
+# its inputs must not move the libc key: a driver edit would rebuild libc.
+for path in crates/kandelo-gl/build-archive.sh crates/kandelo-glsl/src/lib.rs \
+    sdk/rust/wasm32-unknown-kandelo.json scripts/write-graphics-pkgconfig.sh \
+    scripts/build-gl-driver.sh; do
+    mkdir -p "$input_repo/$(dirname "$path")"
+    printf 'GL input %s\n' "$path" > "$input_repo/$path"
+    [ "$initial" = "$(fingerprint wasm32posix)" ] || fail "GL driver input $path moved the libc fingerprint"
+done
 printf 'changed glue\n' > "$input_repo/libc/glue/fixture"
-changed="$(fingerprint wasm64posix)"
+changed="$(fingerprint wasm32posix)"
 [ "$initial" != "$changed" ] || fail 'changed source bytes retained the fingerprint'
 printf 'changed plugin bytes\n' > "$test_root/plugin"
-[ "$changed" != "$(fingerprint wasm64posix)" ] || fail 'changed compiler plugin retained the fingerprint'
-# The wasm32 core carries the GL driver, so its fingerprint covers the
-# driver's closure key (Rust GPU slice 8, ruling F16). Over this checkout:
-# deterministic, and distinct from wasm64's.
-real_fingerprint() {
-    kandelo_musl_input_hash "$REPO_ROOT" "$1" "$LLVM_BIN/clang" "$test_root/plugin"
-}
-real32="$(real_fingerprint wasm32posix)"
-[ "$real32" = "$(real_fingerprint wasm32posix)" ] || fail 'the wasm32 fingerprint is not deterministic'
-[ "$real32" != "$(real_fingerprint wasm64posix)" ] || fail 'architectures share a fingerprint'
+[ "$changed" != "$(fingerprint wasm32posix)" ] || fail 'changed compiler plugin retained the fingerprint'
 echo 'test-musl-build-state: ok'

@@ -10,13 +10,13 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::Stage;
 use crate::ast::*;
 use crate::builtins::{self, Lookup};
 use crate::scope::{Entry, Storage};
 use crate::source::SourceLoc;
 use crate::symbol::Symbol;
 use crate::types::{Base, Scalar, StructId, Type};
+use crate::{Stage, Version};
 
 /// The component sets of a swizzle (§5.5).
 const SWIZZLE_SETS: [&[u8; 4]; 3] = [b"xyzw", b"rgba", b"stpq"];
@@ -49,6 +49,12 @@ fn op_text(op: BinaryOp) -> &'static str {
     match op {
         BinaryOp::Multiply => "*",
         BinaryOp::Divide => "/",
+        BinaryOp::Modulo => "%",
+        BinaryOp::ShiftLeft => "<<",
+        BinaryOp::ShiftRight => ">>",
+        BinaryOp::BitAnd => "&",
+        BinaryOp::BitXor => "^",
+        BinaryOp::BitOr => "|",
         BinaryOp::Add => "+",
         BinaryOp::Subtract => "-",
         BinaryOp::Less => "<",
@@ -70,6 +76,12 @@ fn assign_binary(op: AssignOp) -> Option<BinaryOp> {
         AssignOp::Divide => Some(BinaryOp::Divide),
         AssignOp::Add => Some(BinaryOp::Add),
         AssignOp::Subtract => Some(BinaryOp::Subtract),
+        AssignOp::Modulo => Some(BinaryOp::Modulo),
+        AssignOp::ShiftLeft => Some(BinaryOp::ShiftLeft),
+        AssignOp::ShiftRight => Some(BinaryOp::ShiftRight),
+        AssignOp::BitAnd => Some(BinaryOp::BitAnd),
+        AssignOp::BitXor => Some(BinaryOp::BitXor),
+        AssignOp::BitOr => Some(BinaryOp::BitOr),
     }
 }
 
@@ -84,6 +96,7 @@ impl Checker<'_> {
                 ty
             }
             ExprKind::IntConstant(_) => Type::INT,
+            ExprKind::UintConstant(_) => Type::UINT,
             ExprKind::FloatConstant(_) => Type::FLOAT,
             ExprKind::BoolConstant(_) => Type::BOOL,
             ExprKind::Index(base, index, kind) => self.index(base, index, kind),
@@ -102,6 +115,23 @@ impl Checker<'_> {
                 self.assign(op, lhs, rhs, loc)
             }
             ExprKind::Conditional(c, a, b) => self.conditional(c, a, b),
+            ExprKind::Length(base) => {
+                // §5.9: `length()` is a method of arrays only, and its
+                // value is a constant int (the size is always known).
+                let ty = self.expr(base);
+                if ty.is_error() {
+                    Type::ERROR
+                } else if ty.is_array() {
+                    Type::INT
+                } else {
+                    let message = format!(
+                        "length() is a method of arrays only, not of {} (§5.9)",
+                        self.type_name(ty)
+                    );
+                    self.error(loc, message);
+                    Type::ERROR
+                }
+            }
             ExprKind::Comma(list) => {
                 let mut ty = Type::ERROR;
                 let mut refused = false;
@@ -149,6 +179,15 @@ impl Checker<'_> {
                 self.error(loc, message);
                 (Type::ERROR, VarId::NONE)
             }
+            Some((Entry::Block(_), _)) => {
+                let message = format!(
+                    "{} is a uniform block name: its members are named through its instance \
+                     name, or directly when it has none (§4.3.7)",
+                    self.quote(sym)
+                );
+                self.error(loc, message);
+                (Type::ERROR, VarId::NONE)
+            }
             None => {
                 let message = format!("undeclared identifier {}", self.quote(sym));
                 self.error(loc, message);
@@ -165,7 +204,9 @@ impl Checker<'_> {
         if base_ty.is_error() || index_ty.is_error() {
             return Type::ERROR;
         }
-        if index_ty != Type::INT {
+        let integer =
+            index_ty == Type::INT || (self.version == Version::V300 && index_ty == Type::UINT);
+        if !integer {
             let message = format!(
                 "an index must be an integer expression, not {} (§5.2)",
                 self.type_name(index_ty)
@@ -175,8 +216,9 @@ impl Checker<'_> {
         }
         let (element, len) = match (base_ty.array, base_ty.base) {
             (Some(n), _) => (base_ty.element(), n),
-            (None, Base::Vector(s, n)) => (Type::scalar(s), u32::from(n)),
-            (None, Base::Matrix(n)) => (Type::vector(Scalar::Float, n), u32::from(n)),
+            (None, Base::Vector(..) | Base::Matrix(..)) => {
+                base_ty.indexed().expect("a vector or matrix")
+            }
             _ => {
                 let message = format!(
                     "{} cannot be indexed: only arrays, vectors and matrices can (§5.2)",
@@ -193,9 +235,11 @@ impl Checker<'_> {
             self.dynamic_index(base, index);
         }
         if let Some([v]) = value.as_deref() {
-            if let Some(i) = v.as_int() {
-                *kind = IndexKind::Constant(i);
-                if i < 0 || i as u32 >= len {
+            if let Some(i) = v.as_integer() {
+                // A uint index too large for an int is out of range of
+                // any array, so it keeps -1.
+                *kind = IndexKind::Constant(i32::try_from(i).unwrap_or(-1));
+                if i < 0 || i >= i64::from(len) {
                     let message = format!(
                         "index {i} is out of range for {} (§4.1.9, §5.5, §5.6)",
                         self.type_name(base_ty)
@@ -278,6 +322,17 @@ impl Checker<'_> {
             return Type::ERROR;
         }
         match op {
+            UnaryOp::BitNot => {
+                if ty.is_integer() && !ty.is_matrix() {
+                    return ty;
+                }
+                let message = format!(
+                    "'~' operates only on int and uint scalars and vectors, not {} (§5.9)",
+                    self.type_name(ty)
+                );
+                self.error(loc, message);
+                Type::ERROR
+            }
             UnaryOp::Not => {
                 if ty == Type::BOOL {
                     return Type::BOOL;
@@ -343,10 +398,33 @@ impl Checker<'_> {
                 if !lhs.is_numeric() || !rhs.is_numeric() {
                     return mismatch(self, "it operates on int and float types, §5.9");
                 }
+                let (ls, rs) = (lhs.scalar_type(), rhs.scalar_type());
+                if op == BinaryOp::Multiply && ls == rs {
+                    // §5.10: a vector times a matrix is a row vector
+                    // times it, a matrix times a vector multiplies the
+                    // column vector, and matrices multiply linearly.
+                    let product = match (lhs.base, rhs.base) {
+                        (Base::Vector(_, n), Base::Matrix(c, r)) => {
+                            Some((n == r).then(|| Type::vector(Scalar::Float, c)))
+                        }
+                        (Base::Matrix(c, r), Base::Vector(_, n)) => {
+                            Some((n == c).then(|| Type::vector(Scalar::Float, r)))
+                        }
+                        (Base::Matrix(c, r), Base::Matrix(k, inner)) => {
+                            Some((c == inner).then(|| Type::matrix_of(k, r)))
+                        }
+                        _ => None,
+                    };
+                    if let Some(product) = product {
+                        return match product {
+                            Some(t) => t,
+                            None => mismatch(self, "no implicit conversions, §5.9"),
+                        };
+                    }
+                }
                 if lhs == rhs {
                     return lhs;
                 }
-                let (ls, rs) = (lhs.scalar_type(), rhs.scalar_type());
                 if ls == rs {
                     if lhs.is_scalar() {
                         return rhs;
@@ -354,22 +432,55 @@ impl Checker<'_> {
                     if rhs.is_scalar() {
                         return lhs;
                     }
-                    if op == BinaryOp::Multiply {
-                        match (lhs.base, rhs.base) {
-                            (Base::Vector(_, n), Base::Matrix(m))
-                            | (Base::Matrix(m), Base::Vector(_, n))
-                                if n == m =>
-                            {
-                                return Type::vector(Scalar::Float, n);
-                            }
-                            _ => {}
-                        }
+                }
+                mismatch(self, "no implicit conversions, §5.9")
+            }
+            BinaryOp::Modulo | BinaryOp::BitAnd | BinaryOp::BitXor | BinaryOp::BitOr => {
+                if !lhs.is_integer() || !rhs.is_integer() {
+                    return mismatch(
+                        self,
+                        "it operates on int and uint scalars and vectors, §5.9",
+                    );
+                }
+                if lhs == rhs {
+                    return lhs;
+                }
+                if lhs.scalar_type() == rhs.scalar_type() {
+                    if lhs.is_scalar() {
+                        return rhs;
+                    }
+                    if rhs.is_scalar() {
+                        return lhs;
                     }
                 }
                 mismatch(self, "no implicit conversions, §5.9")
             }
+            BinaryOp::ShiftLeft | BinaryOp::ShiftRight => {
+                // §5.9: the operands may differ in signedness; a vector
+                // shifts by a scalar or by a vector of its size, and the
+                // result has the left operand's type.
+                if !lhs.is_integer() || !rhs.is_integer() {
+                    return mismatch(
+                        self,
+                        "it operates on int and uint scalars and vectors, §5.9",
+                    );
+                }
+                let fits = match (lhs.base, rhs.base) {
+                    (_, Base::Scalar(_)) => true,
+                    (Base::Vector(_, n), Base::Vector(_, m)) => n == m,
+                    _ => false,
+                };
+                if fits {
+                    return lhs;
+                }
+                mismatch(
+                    self,
+                    "a scalar shifts only by a scalar, and a vector by a scalar or a vector of \
+                     its size, §5.9",
+                )
+            }
             BinaryOp::Less | BinaryOp::Greater | BinaryOp::LessEqual | BinaryOp::GreaterEqual => {
-                let scalar = |t: Type| t == Type::INT || t == Type::FLOAT;
+                let scalar = |t: Type| t == Type::INT || t == Type::UINT || t == Type::FLOAT;
                 if scalar(lhs) && scalar(rhs) {
                     if lhs == rhs {
                         return Type::BOOL;
@@ -385,7 +496,11 @@ impl Checker<'_> {
                 if lhs == Type::VOID || rhs == Type::VOID {
                     return mismatch(self, "it is not defined for void, §5.9");
                 }
-                if self.types.contains_array(lhs) || self.types.contains_array(rhs) {
+                // GLSL ES 3.00 compares arrays and structures holding
+                // them (§5.7); 1.00 does not.
+                if self.version == Version::V100
+                    && (self.types.contains_array(lhs) || self.types.contains_array(rhs))
+                {
                     return mismatch(self, "it is not defined for arrays, §5.9");
                 }
                 if self.types.contains_sampler(lhs) || self.types.contains_sampler(rhs) {
@@ -429,7 +544,7 @@ impl Checker<'_> {
             self.error(b.loc, message);
             return Type::ERROR;
         }
-        if aty.is_array() {
+        if aty.is_array() && self.version == Version::V100 {
             self.error(a.loc, "the branches of '?:' cannot be arrays (§5.9)");
             return Type::ERROR;
         }
@@ -461,7 +576,9 @@ impl Checker<'_> {
                 return Type::ERROR;
             }
         };
-        if self.types.contains_array(lty) {
+        // GLSL ES 3.00 assigns arrays and structures holding them
+        // (§5.8); 1.00 does not.
+        if self.version == Version::V100 && self.types.contains_array(lty) {
             let message = if lty.is_array() {
                 "an array cannot be assigned (§5.8)"
             } else {
@@ -587,6 +704,9 @@ impl Checker<'_> {
         for a in &mut call.args {
             args.push(self.expr(a));
         }
+        if call.array_size.is_some() {
+            return self.array_constructor(call, &args, loc);
+        }
         match call.callee {
             Callee::Constructor(b) => {
                 call.target = Target::Constructor;
@@ -610,7 +730,9 @@ impl Checker<'_> {
                         call.target = Target::Constructor;
                         self.struct_constructor(id, &call.args, &args, name)
                     }
-                    Some((Entry::Functions, _)) | None => self.function_call(call, &args, name),
+                    Some((Entry::Functions | Entry::Block(_), _)) | None => {
+                        self.function_call(call, &args, name)
+                    }
                 }
             }
         }
@@ -642,10 +764,17 @@ impl Checker<'_> {
             return self.funcs[index as usize].ret;
         }
         let text = &self.symbols[name.sym];
-        match builtins::resolve_with(self.stage, self.derivatives.is_some(), text, args) {
+        match builtins::resolve_with(
+            self.version,
+            self.stage,
+            self.derivatives.is_some(),
+            text,
+            args,
+        ) {
             Lookup::Found(id) => {
                 call.target = Target::Builtin(id.0);
                 self.builtins_used.insert(id.0);
+                self.builtin_arguments(id, call);
                 if id.template().derivatives && self.derivatives == Some(true) {
                     let message = format!(
                         "{} is a function of {} (#extension {} : warn)",
@@ -685,6 +814,49 @@ impl Checker<'_> {
         }
     }
 
+    /// The rules a built-in's arguments follow beyond their types: an
+    /// `out` argument is an l-value (§6.1.1), and a texel offset is a
+    /// constant expression in the range `gl_MinProgramTexelOffset` to
+    /// `gl_MaxProgramTexelOffset` (§8.8).
+    fn builtin_arguments(&mut self, id: builtins::BuiltinId, call: &Call) {
+        let t = id.template();
+        for (i, arg) in call.args.iter().enumerate() {
+            if t.is_out(i) {
+                if let Err(message) = self.lvalue(arg) {
+                    let message = format!("an out argument must be an l-value: {message} (§6.1.1)");
+                    self.error(arg.loc, message);
+                }
+            }
+        }
+        let Some(i) = t.offset else {
+            return;
+        };
+        let arg = &call.args[usize::from(i)];
+        let Some(values) = self.constant(arg) else {
+            let message = format!(
+                "the offset argument of {} must be a constant expression (§8.8)",
+                t.name
+            );
+            self.error(arg.loc, message);
+            return;
+        };
+        let (min, max) = (
+            crate::check::MIN_PROGRAM_TEXEL_OFFSET,
+            crate::check::MAX_PROGRAM_TEXEL_OFFSET,
+        );
+        if values
+            .iter()
+            .any(|v| v.as_int().is_none_or(|o| o < min || o > max))
+        {
+            let message = format!(
+                "a texel offset of {} is out of range: each component must be in \
+                 {min}..={max} (gl_MinProgramTexelOffset, gl_MaxProgramTexelOffset, §8.8)",
+                t.name
+            );
+            self.error(arg.loc, message);
+        }
+    }
+
     fn no_overload(&mut self, name: Name, args: &[Type]) -> Type {
         let list: Vec<String> = args
             .iter()
@@ -700,15 +872,33 @@ impl Checker<'_> {
     }
 
     /// Whether a user declaration of `name` with these parameter types
-    /// redeclares or redefines a built-in function, which §4.2.6, §8 and
-    /// issue 10.10 forbid (overloading one is allowed).
+    /// redeclares or redefines a built-in function, which GLSL ES 1.00's
+    /// §4.2.6, §8 and issue 10.10 forbid (overloading one is allowed), or,
+    /// in GLSL ES 3.00, declares any function of a built-in's name: "a
+    /// shader cannot redefine or overload built-in functions" (§6.1).
     pub(crate) fn redeclares_builtin(&mut self, name: Name, params: &[Type]) -> bool {
         let text = &self.symbols[name.sym];
-        let clash =
-            match builtins::resolve_with(self.stage, self.derivatives.is_some(), text, params) {
-                Lookup::Found(_) => true,
-                Lookup::WrongStage(..) | Lookup::NoMatch | Lookup::NoName => false,
-            };
+        if self.version == Version::V300
+            && builtins::is_builtin_name(self.version, self.stage, text)
+        {
+            let message = format!(
+                "{} is a built-in function: a shader cannot redefine or overload built-in \
+                 functions (§6.1)",
+                self.quote(name.sym)
+            );
+            self.error(name.loc, message);
+            return true;
+        }
+        let clash = match builtins::resolve_with(
+            self.version,
+            self.stage,
+            self.derivatives.is_some(),
+            text,
+            params,
+        ) {
+            Lookup::Found(_) => true,
+            Lookup::WrongStage(..) | Lookup::NoMatch | Lookup::NoName => false,
+        };
         if clash {
             let message = format!(
                 "{} redeclares a built-in function: built-in functions can be overloaded \
@@ -720,10 +910,63 @@ impl Checker<'_> {
         clash
     }
 
+    /// GLSL ES 3.00's array constructor `T[n](...)` or `T[](...)`
+    /// (§5.4.4): one argument of type `T` per element, as many as `n`
+    /// says or, without it, as there are.
+    fn array_constructor(&mut self, call: &mut Call, args: &[Type], loc: SourceLoc) -> Type {
+        call.target = Target::Constructor;
+        let element = match call.callee {
+            Callee::Constructor(b) => Type::basic(b),
+            Callee::Name(name) => match self.scopes.lookup(name.sym) {
+                Some((Entry::Struct(id), _)) => Type::of(Base::Struct(id)),
+                _ => {
+                    let message = format!("{} is not a type", self.quote(name.sym));
+                    self.error(name.loc, message);
+                    return Type::ERROR;
+                }
+            },
+        };
+        let size = match call.array_size.as_mut() {
+            Some(ArraySize::Sized(e)) => Some(self.array_size(e)),
+            _ => None,
+        };
+        if args.iter().any(|t| t.is_error()) {
+            return Type::ERROR;
+        }
+        let n = size.unwrap_or(args.len() as u32);
+        if args.is_empty() || args.len() as u32 != n {
+            let message = format!(
+                "the constructor of {} takes {n} arguments, one per element, not {} (§5.4.4)",
+                self.type_name(element.array_of(n)),
+                args.len()
+            );
+            self.error(loc, message);
+            return Type::ERROR;
+        }
+        for (e, t) in call.args.iter().zip(args) {
+            if self.types.contains_sampler(*t) {
+                self.error(e.loc, "a sampler cannot be a constructor argument (§4.1.7)");
+                return Type::ERROR;
+            }
+            if *t != element {
+                let message = format!(
+                    "an element of {} cannot be initialized with {} (no implicit conversions, \
+                     §5.4.4)",
+                    self.type_name(element.array_of(n)),
+                    self.type_name(*t)
+                );
+                self.error(e.loc, message);
+                return Type::ERROR;
+            }
+        }
+        element.array_of(n)
+    }
+
     /// A constructor argument's fitness, common to every constructor
-    /// (§5.4): no arrays, structures containing arrays, or samplers.
+    /// (§5.4): no samplers, and in GLSL ES 1.00 no arrays or structures
+    /// containing arrays.
     fn constructor_argument(&mut self, arg: &Expr, ty: Type) -> bool {
-        if self.types.contains_array(ty) {
+        if self.version == Version::V100 && self.types.contains_array(ty) {
             self.error(
                 arg.loc,
                 "an array, or a structure containing one, cannot be a constructor argument \
@@ -759,6 +1002,15 @@ impl Checker<'_> {
                 return Type::ERROR;
             }
             if t.components().is_none() {
+                if t.is_array() {
+                    let message = format!(
+                        "the {name} constructor takes scalars, vectors and matrices, not the \
+                         array {} (§5.4)",
+                        self.type_name(*t)
+                    );
+                    self.error(e.loc, message);
+                    return Type::ERROR;
+                }
                 let message = format!(
                     "the {name} constructor takes scalars, vectors and matrices, not {} (§5.4)",
                     self.type_name(*t)

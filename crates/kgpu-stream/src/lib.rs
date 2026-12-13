@@ -18,6 +18,93 @@
 //! `record_bytes` counts every record byte after the stream header, so a
 //! reader can bound its single copy of the stream before interpreting it.
 //!
+//! Version 24 begins OpenGL ES 3.0. Decoders accept every version from
+//! `KGPU_STREAM_MIN_VERSION` to `KGPU_STREAM_VERSION`: a GL program links
+//! the driver statically, so programs already linked keep writing version
+//! 23 streams, and they must keep running. A version never changes the
+//! encoding of a record an earlier accepted version defined; it only adds
+//! records, which a stream of an earlier version must not contain.
+//! Version 24 also adds OpenGL ES 3.0's unsigned and non-square matrix
+//! uniform types to `uni::TYPES` (`uni::since`): a program's interface
+//! table may name one only in a version 24 stream
+//! (`prog::Interface::since`), and an upload must match its table.
+//! Records version 24 adds report it in `Op::since`, and the decoder
+//! refuses one in an older stream (`StreamError::RecordTooNew`). They are
+//! `RequireEs3Limits`; the integer arrays and current values
+//! (`AttribIPointer`, `AttribCurrentI`, of `vtx::INTEGER_TYPES`); the
+//! instance divisor (`AttribDivisor`); the instanced draws
+//! (`DrawInstanced`, `DrawIndexedInstanced`); `ProgramCreateEs3`, a
+//! program whose interface table also names the vertex outputs it captures
+//! in transform feedback, which WebGL 2 must learn before its link, and
+//! its uniform blocks (`prog::Interface`); `UniformBufferBind`, the range
+//! of a buffer a uniform block reads in the next draw; copies between buffer stores (`BufferCopy`); and
+//! reads of the bound target into a buffer's store (`ReadPixelsToBuffer`, a
+//! pixel pack buffer); and OpenGL ES 3.0's image specifications
+//! (`TexImage`, `TexSubImage`), which take its sized internal formats
+//! (`tex::SIZED`, `tex::SIZED_PAIRS`) and a depth; and `TextureBindBlack`,
+//! the (0, 0, 0, 1) texture of an integer or shadow sampler's kind
+//! (`uni::SampleKind`). Version 24 also lets `BufferData` name OpenGL ES
+//! 3.0's READ and COPY usages (`buf::USAGES`, `buf::usage_since`), and
+//! adds its sampler types to `uni::TYPES`. Its 3D and 2D array textures
+//! are version 24's too: `TextureCreate` names their targets only there
+//! (`tex::target_since`), `TexImage` and `TexSubImage` carry their images
+//! of any depth (`tex::max_depth`), `TexCopySub` copies the bound color
+//! buffer into one of their layers, `TextureCopy` may name a sized color
+//! format, `TextureCopySub` and `TexCopySub` may name an
+//! `tex::ES3_COPY_PAIRS` pair on both sides, and `TextureParam` names
+//! `tex::TEXTURE_WRAP_R` and OpenGL ES 3.0's base and maximum levels,
+//! levels of detail (the value word then a float's bits,
+//! `tex::param_is_float`) and depth comparison (`tex::param_since`).
+//! `TexStorage` gives a texture all its levels at once and makes it
+//! immutable. OpenGL ES 3.0's sampler objects are version 24's too:
+//! `SamplerCreate`, `SamplerDestroy`, `SamplerParam` (each parameter a
+//! sampler object has, `tex::sampler_param`) and `SamplerBind`, which
+//! makes a unit sample with one in later draws. `TexSubImageFromBuffer`
+//! replaces a region of any image from a buffer object's store (a pixel
+//! unpack buffer) laid out by OpenGL ES 3.0's unpack parameters
+//! (`tex::unpack_end`).
+//! OpenGL ES 3.0's framebuffers are version 24's too: `FramebufferAttach`
+//! names color attachments 1 to 3 (`fb::attachment_since`) and any level
+//! of its target, `FramebufferAttachLayer` attaches a layer of a 3D or 2D
+//! array texture's level, `FramebufferBuffers` sets a framebuffer
+//! object's draw buffers and read buffer, `ClearBuffer` clears one buffer
+//! (`glClearBuffer*`), `RenderbufferStorage` takes
+//! `fb::ES3_RENDERBUFFER_FORMATS` (`fb::renderbuffer_format_since`), and
+//! `ReadPixels` and `ReadPixelsToBuffer` read OpenGL ES 3.0's integer and
+//! `RGB10_A2` pairs (`fb::read_type_since`). Reads, copies and clears
+//! still name the one bound target: the guest driver binds its read
+//! framebuffer before a read or copy and its draw framebuffer before a
+//! draw or clear. `BlitFramebuffer` names both of its framebuffers
+//! instead (0 for the bound surface), so a blit leaves the bound target
+//! as it was, and a resolve onto a framebuffer stored the other way up
+//! names the single-sampled images it resolves into first
+//! (`BlitResolve`); `InvalidateFramebuffer` names its framebuffer the
+//! same way;
+//! and `RenderbufferStorageMultisample` gives a renderbuffer multisampled
+//! storage of `limits::MAX_SAMPLES` or fewer samples, never of an integer
+//! format (`fb::is_integer`).
+//! OpenGL ES 3.0's transform feedback is version 24's too: `FeedbackDraw`
+//! draws while capturing the program's varyings into buffer ranges the
+//! guest driver computes from its model of the session, and
+//! `AttribDetach` leaves an array reading no buffer, since WebGL 2 refuses
+//! a capture into a buffer bound anywhere else.
+//! OpenGL ES 3.0's occlusion queries are version 24's too: `QueryBegin`
+//! makes a query of a `query::TARGETS` target active, and `QueryEnd` ends
+//! it and names where its result goes, a WRITE entry shaped like
+//! `BufferRead`'s (`query::RESULT_BYTES`), or nowhere (`query::NO_RESULT`).
+//! Only rendering can answer an occlusion query, so the executor writes
+//! the result once the GPU has run the query's draws, before the
+//! submission that ended it retires. Transform feedback's primitive count
+//! needs no record: the guest driver knows it at each draw.
+//! Multisampled windows are version 24's too: `SurfaceBoMultisample` is
+//! `SurfaceBo` with a sample count, which gives the window multisampled
+//! color, depth and stencil storage keyed by its anchor, the target of
+//! every draw and clear while the window is bound; and `SurfaceResolve`
+//! resolves that storage into the window's color BO, which reads and
+//! copies of the window then read and a swap hands over. `SurfaceBo`
+//! keeps its encoding, and the `Command::SurfaceBo` of a sample count
+//! other than 0 encodes as `SurfaceBoMultisample`.
+//!
 //! Version 23 makes red, red-green and half-float images EGLImages (Rust
 //! GPU slice 6 Task 8): `ImageCreate`, `ImageImport` and `TextureKeep`
 //! take every texture pair and renderbuffer format the executor stores,
@@ -199,14 +286,17 @@
 //! malformed input yields a `StreamError`, never a panic.
 #![cfg_attr(not(test), no_std)]
 
-pub const KGPU_STREAM_VERSION: u16 = 23;
+/// The version this crate's encoder writes.
+pub const KGPU_STREAM_VERSION: u16 = 24;
+/// The oldest version decoders accept (see the version 24 note above).
+pub const KGPU_STREAM_MIN_VERSION: u16 = 23;
 
 /// `SurfaceCreate`'s color formats (stream version 18).
 pub const SURFACE_RGBA8: u8 = 0;
 pub const SURFACE_RGB8: u8 = 1;
-/// `TextureCopy`'s and `TextureCopySub`'s record flag: copy the rows of
-/// the source rectangle reversed (a window surface's, stored top row
-/// first; stream version 18).
+/// `TextureCopy`'s, `TextureCopySub`'s and `TexCopySub`'s record flag:
+/// copy the rows of the source rectangle reversed (a window surface's,
+/// stored top row first; stream version 18).
 pub const COPY_FLIP_Y: u16 = 1;
 /// `SurfaceColor`'s buffer index that detaches the window's color buffer
 /// (stream version 18).
@@ -262,6 +352,10 @@ pub const TEXTURE_BIND_PAYLOAD_SIZE: u32 = 12;
 pub const DRAW_PAYLOAD_SIZE: u32 = 12;
 pub const DRAW_INDEXED_PAYLOAD_SIZE: u32 = 20;
 pub const SURFACE_BO_PAYLOAD_SIZE: u32 = 12;
+/// `SurfaceBo`'s two words and bit counts, then the sample count and one
+/// zero byte (version 24).
+pub const SURFACE_BO_MULTISAMPLE_PAYLOAD_SIZE: u32 = 12;
+pub const SURFACE_RESOLVE_PAYLOAD_SIZE: u32 = 4;
 pub const SURFACE_COLOR_PAYLOAD_SIZE: u32 = 8;
 pub const TEXTURE_FROM_BO_PAYLOAD_SIZE: u32 = 8;
 pub const RENDERBUFFER_FROM_BO_PAYLOAD_SIZE: u32 = 8;
@@ -273,6 +367,37 @@ pub const TEXTURE_FROM_IMAGE_PAYLOAD_SIZE: u32 = 8;
 pub const RENDERBUFFER_FROM_IMAGE_PAYLOAD_SIZE: u32 = 8;
 pub const TEXTURE_ORPHAN_PAYLOAD_SIZE: u32 = 4;
 pub const TEXTURE_KEEP_PAYLOAD_SIZE: u32 = 28;
+pub const ATTRIB_I_POINTER_PAYLOAD_SIZE: u32 = 24;
+pub const ATTRIB_CURRENT_I_PAYLOAD_SIZE: u32 = 24;
+pub const ATTRIB_DIVISOR_PAYLOAD_SIZE: u32 = 8;
+pub const DRAW_INSTANCED_PAYLOAD_SIZE: u32 = 16;
+pub const DRAW_INDEXED_INSTANCED_PAYLOAD_SIZE: u32 = 24;
+/// `ProgramCreate`'s six words, then `varyings`, `mode` and `blocks`.
+pub const PROGRAM_CREATE_ES3_PAYLOAD_SIZE: u32 = 36;
+pub const UNIFORM_BUFFER_BIND_PAYLOAD_SIZE: u32 = 16;
+pub const BUFFER_COPY_PAYLOAD_SIZE: u32 = 20;
+pub const READ_PIXELS_TO_BUFFER_PAYLOAD_SIZE: u32 = 36;
+pub const TEX_IMAGE_PAYLOAD_SIZE: u32 = 44;
+pub const TEX_SUB_IMAGE_PAYLOAD_SIZE: u32 = 52;
+pub const TEXTURE_BIND_BLACK_PAYLOAD_SIZE: u32 = 12;
+pub const TEX_COPY_SUB_PAYLOAD_SIZE: u32 = 56;
+pub const TEX_SUB_IMAGE_FROM_BUFFER_PAYLOAD_SIZE: u32 = 64;
+pub const TEX_STORAGE_PAYLOAD_SIZE: u32 = 28;
+pub const SAMPLER_CREATE_PAYLOAD_SIZE: u32 = 4;
+pub const SAMPLER_DESTROY_PAYLOAD_SIZE: u32 = 4;
+pub const SAMPLER_PARAM_PAYLOAD_SIZE: u32 = 12;
+pub const SAMPLER_BIND_PAYLOAD_SIZE: u32 = 8;
+pub const FRAMEBUFFER_ATTACH_LAYER_PAYLOAD_SIZE: u32 = 20;
+pub const FRAMEBUFFER_BUFFERS_PAYLOAD_SIZE: u32 = 12;
+pub const CLEAR_BUFFER_PAYLOAD_SIZE: u32 = 36;
+pub const BLIT_FRAMEBUFFER_PAYLOAD_SIZE: u32 = 68;
+pub const INVALIDATE_FRAMEBUFFER_PAYLOAD_SIZE: u32 = 24;
+pub const RENDERBUFFER_STORAGE_MULTISAMPLE_PAYLOAD_SIZE: u32 = 20;
+pub const ATTRIB_DETACH_PAYLOAD_SIZE: u32 = 4;
+/// Five words, then `draw::FEEDBACK_POINTS` ranges of three.
+pub const FEEDBACK_DRAW_PAYLOAD_SIZE: u32 = 4 * (5 + 3 * draw::FEEDBACK_POINTS as u32);
+pub const QUERY_BEGIN_PAYLOAD_SIZE: u32 = 4;
+pub const QUERY_END_PAYLOAD_SIZE: u32 = 8;
 /// The largest payload of any op (`DrawState`).
 pub const MAX_PAYLOAD_SIZE: u32 = DRAW_STATE_PAYLOAD_SIZE;
 
@@ -285,8 +410,10 @@ pub const MAX_PAYLOAD_SIZE: u32 = DRAW_STATE_PAYLOAD_SIZE;
 /// (`EPROTO`); the guest driver submits before queuing one more.
 pub const MAX_RECORDS: u32 = 16384;
 const _: () = assert!(UNIFORM_DATA_PAYLOAD_SIZE <= MAX_PAYLOAD_SIZE);
+const _: () = assert!(TEX_SUB_IMAGE_FROM_BUFFER_PAYLOAD_SIZE <= MAX_PAYLOAD_SIZE);
 const _: () = assert!(SET_STATE_PAYLOAD_SIZE <= MAX_PAYLOAD_SIZE);
 const _: () = assert!(TEXTURE_COPY_SUB_PAYLOAD_SIZE <= MAX_PAYLOAD_SIZE);
+const _: () = assert!(FEEDBACK_DRAW_PAYLOAD_SIZE <= MAX_PAYLOAD_SIZE);
 
 /// `SetState` presence bits: which fields of the block the record sets.
 pub const STATE_SCISSOR_BOX: u32 = 1 << 0;
@@ -483,6 +610,21 @@ pub mod limits {
     pub const GL_MAX_TEXTURE_IMAGE_UNITS: u32 = 0x8872;
     pub const GL_MAX_FRAGMENT_UNIFORM_VECTORS: u32 = 0x8DFD;
     pub const GL_MAX_RENDERBUFFER_SIZE: u32 = 0x84E8;
+    pub const GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS: u32 = 0x8C80;
+    pub const GL_MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS: u32 = 0x8C8A;
+    pub const GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS: u32 = 0x8C8B;
+    pub const GL_MAX_UNIFORM_BUFFER_BINDINGS: u32 = 0x8A2F;
+    pub const GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT: u32 = 0x8A34;
+    pub const GL_MAX_DRAW_BUFFERS: u32 = 0x8824;
+    pub const GL_MAX_COLOR_ATTACHMENTS: u32 = 0x8CDF;
+    pub const GL_MAX_SAMPLES: u32 = 0x8D57;
+    pub const GL_MAX_VERTEX_UNIFORM_BLOCKS: u32 = 0x8A2B;
+    pub const GL_MAX_FRAGMENT_UNIFORM_BLOCKS: u32 = 0x8A2D;
+    pub const GL_MAX_COMBINED_UNIFORM_BLOCKS: u32 = 0x8A2E;
+    pub const GL_MAX_UNIFORM_BLOCK_SIZE: u32 = 0x8A30;
+    pub const GL_MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS: u32 = 0x8A31;
+    pub const GL_MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS: u32 = 0x8A33;
+    pub const GL_MAX_TEXTURE_LOD_BIAS: u32 = 0x84FD;
 
     pub const SUBPIXEL_BITS: i32 = 4;
     pub const MAX_TEXTURE_SIZE: i32 = 4096;
@@ -512,7 +654,83 @@ pub mod limits {
     /// uniform, where a fragment shader reads `gl_DepthRange`, counts
     /// against the program's own as one vector, as the linker packs it.
     pub const RESERVED_FRAGMENT_UNIFORM_VECTORS: i32 = 2;
+    /// The uniform vectors a stage's swizzle uniform takes in a shader an
+    /// OpenGL ES 3.0 context compiled (`kandelo_glsl::SWIZZLE_UNIFORMS`,
+    /// `SWIZZLE_VECTORS`): 16 swizzle codes, one per sampler element the
+    /// stage may use, since WebGL 2 has no texture swizzle and the emitted
+    /// shader applies it. ES 2.0 contexts have no swizzle and no such
+    /// uniform.
+    pub const SWIZZLE_UNIFORM_VECTORS: i32 = 2;
+    /// What an OpenGL ES 3.0 context reports: ES 3.0's minimums (ES 3.0.6
+    /// Tables 6.32, 6.33), which GLSL ES 3.00 programs may assume. The
+    /// renderer must offer the reserved vectors and the swizzle uniform's
+    /// beyond them (`REQUIRED_LIMITS_ES3`), which WebGL 2 alone does not
+    /// promise.
+    pub const MAX_VERTEX_UNIFORM_VECTORS_ES3: i32 = 256;
+    pub const MAX_FRAGMENT_UNIFORM_VECTORS_ES3: i32 = 224;
     pub const MAX_VARYING_VECTORS: i32 = 15;
+    /// What an OpenGL ES 3.0 context reports for transform feedback: ES
+    /// 3.0's minimums (ES 3.0.6 Table 6.36), which WebGL 2 also sets as its
+    /// own, so a renderer the executor serves meets them
+    /// (`REQUIRED_LIMITS_ES3` checks it). The guest driver's link refuses a
+    /// program that would capture more (`kandelo_glsl`'s linker).
+    pub const MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS: i32 = 64;
+    pub const MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS: i32 = 4;
+    pub const MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS: i32 = 4;
+    /// What an OpenGL ES 3.0 context reports for its indexed uniform
+    /// buffer bindings: ES 3.0's minimum (ES 3.0.6 Table 6.33), which WebGL
+    /// 2 shares (`REQUIRED_LIMITS_ES3` checks it).
+    pub const MAX_UNIFORM_BUFFER_BINDINGS: i32 = 24;
+    /// The uniform buffer offset alignment an OpenGL ES 3.0 context
+    /// reports: the largest ES 3.0 allows (ES 3.0.6 Table 6.33's value is
+    /// a maximum). Alignments are powers of two, so an offset aligned to
+    /// it is aligned to any renderer's smaller one, which
+    /// `REQUIRED_LIMITS_ES3` checks.
+    pub const UNIFORM_BUFFER_OFFSET_ALIGNMENT: i32 = 256;
+    /// The uniform blocks an OpenGL ES 3.0 context's shaders may use, and
+    /// the largest block, in bytes: ES 3.0's minimums (ES 3.0.6 Tables
+    /// 6.32, 6.33), which WebGL 2 shares (`REQUIRED_LIMITS_ES3` checks
+    /// them). The guest driver's link refuses a program past them
+    /// (`kandelo_glsl::check`, whose values these equal). No emitted
+    /// shader declares a block of the driver's own.
+    pub const MAX_VERTEX_UNIFORM_BLOCKS: i32 = 12;
+    pub const MAX_FRAGMENT_UNIFORM_BLOCKS: i32 = 12;
+    pub const MAX_COMBINED_UNIFORM_BLOCKS: i32 = 24;
+    pub const MAX_UNIFORM_BLOCK_SIZE: i32 = 16384;
+    /// The words of uniforms a stage may read, in its blocks and its
+    /// default block, by ES 3.0.6 Table 6.32's formula over the values
+    /// above: `MAX_*_UNIFORM_BLOCKS * MAX_UNIFORM_BLOCK_SIZE / 4` plus the
+    /// stage's default-block components (4 per uniform vector).
+    pub const MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS: i32 =
+        MAX_VERTEX_UNIFORM_BLOCKS * MAX_UNIFORM_BLOCK_SIZE / 4 + 4 * MAX_VERTEX_UNIFORM_VECTORS_ES3;
+    pub const MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS: i32 =
+        MAX_FRAGMENT_UNIFORM_BLOCKS * MAX_UNIFORM_BLOCK_SIZE / 4 + 4 * MAX_FRAGMENT_UNIFORM_VECTORS_ES3;
+    /// The draw buffers and color attachment points an OpenGL ES 3.0
+    /// context reports: ES 3.0's minimums (ES 3.0.6 Table 6.28), which
+    /// WebGL 2 shares and GLSL ES 3.00's `gl_MaxDrawBuffers` assumes.
+    pub const MAX_DRAW_BUFFERS: i32 = 4;
+    pub const MAX_COLOR_ATTACHMENTS: i32 = 4;
+    /// The most samples a multisampled renderbuffer has, which an OpenGL
+    /// ES 3.0 context reports: ES 3.0's minimum (ES 3.0.6 Table 6.35),
+    /// fixed on every engine so a program sees one value. The renderer
+    /// must offer it (`REQUIRED_LIMITS_ES3`). The guest driver allocates
+    /// exactly this many for any request of 1 to `MAX_SAMPLES` (ES 3.0.6
+    /// §4.4.2.1 lets an implementation round a count up), and reports it as
+    /// the only count of each format (`glGetInternalformativ`).
+    pub const MAX_SAMPLES: i32 = 4;
+    /// The largest 3D texture and the most 2D array texture layers an
+    /// OpenGL ES 3.0 context reports: ES 3.0's minimums (ES 3.0.6 Table
+    /// 6.30), which WebGL 2 promises as its own minimums, so no renderer
+    /// check backs them. They bound `glTexImage3D` in the guest driver and
+    /// every 3D and array image record in the executor (`tex::max_depth`).
+    pub const MAX_3D_TEXTURE_SIZE: i32 = 256;
+    /// The level-of-detail bias an OpenGL ES 3.0 context reports and its
+    /// emitted shaders clamp each lookup's bias to
+    /// (`kandelo_glsl::check::MAX_TEXTURE_LOD_BIAS`). The renderer must
+    /// clamp no sooner (`REQUIRED_LIMITS_ES3`): WebKit in the iOS
+    /// Simulator reports 14, the smallest of the engines.
+    pub const MAX_TEXTURE_LOD_BIAS: i32 = 14;
+    pub const MAX_ARRAY_TEXTURE_LAYERS: i32 = 256;
     /// The aliased point size range. Its top is the lowest the three
     /// engines report (Firefox 155 on Apple GPUs: 1..64; WebKit: 1..511;
     /// Chromium's SwiftShader: 1..1023). GLES 2.0 requires only 1.
@@ -522,7 +740,8 @@ pub mod limits {
 
 /// Texture objects as the stream carries them: targets, faces, the pixel
 /// formats and types an upload may use, and the parameters a texture has.
-/// Every value is the OpenGL ES 2.0 enumerant, which WebGL 2 shares.
+/// Every value is the OpenGL ES 2.0 enumerant, or OpenGL ES 3.0's for what
+/// it adds (stream version 24), which WebGL 2 shares.
 ///
 /// WHY here: the guest driver validates every GL call against GLES 2.0 and
 /// the executor checks every record against the same tables before a
@@ -530,6 +749,13 @@ pub mod limits {
 pub mod tex {
     pub const TEXTURE_2D: u32 = 0x0DE1;
     pub const TEXTURE_CUBE_MAP: u32 = 0x8513;
+    /// OpenGL ES 3.0's 3D and 2D array targets (ES 3.0.6 §3.8.1), which
+    /// its samplers name (`uni::sampler`) and a version 24 `TextureCreate`
+    /// may name (`target_since`). Each has one image per level, of
+    /// `width`x`height`x`depth` texels: a 3D image's depth is its third
+    /// dimension, an array image's its layer count.
+    pub const TEXTURE_3D: u32 = 0x806F;
+    pub const TEXTURE_2D_ARRAY: u32 = 0x8C1A;
     /// The six cube faces are consecutive: +X, -X, +Y, -Y, +Z, -Z.
     pub const CUBE_MAP_POSITIVE_X: u32 = 0x8515;
     pub const CUBE_MAP_NEGATIVE_Z: u32 = 0x851A;
@@ -737,13 +963,33 @@ pub mod tex {
     /// and WebGL 2 holds every GLES 2.0 image at its sized effective
     /// format. The executor then copies in steps WebGL 2 accepts. A
     /// component the destination lacks is not compared; invalid pairs
-    /// compare as converting.
+    /// compare as converting, except that an `ES3_COPY_PAIRS` pair named on
+    /// both sides is one copy that converts nothing.
     pub fn copy_converts(source: (u32, u32), dest: (u32, u32)) -> bool {
+        if source == dest && ES3_COPY_PAIRS.contains(&dest) {
+            return false;
+        }
         let (Some(from), Some(to)) = (component_bits(source.0, source.1), component_bits(dest.0, dest.1)) else {
             return true;
         };
         from.iter().zip(&to).any(|(&f, &t)| t != 0 && f != t)
     }
+
+    /// The pairs a copy into an OpenGL ES 3.0 sized image names for
+    /// itself and its color buffer when the two hold other than unsigned
+    /// normalized values of a GLES 2.0 pair: ES 3.0.6 Table 3.15's
+    /// `ReadPixels` pairs for 10-bit normalized fixed point and for signed
+    /// and unsigned integers, and `GL_EXT_color_buffer_float`'s RGBA FLOAT
+    /// for floating point. A pair says nothing of component sizes, which
+    /// the guest driver matches exactly before it sends a copy (ES 3.0.6
+    /// §3.8.5), so a copy names the same pair on both sides and WebGL 2
+    /// makes it as one copy, refusing any mismatch itself.
+    pub const ES3_COPY_PAIRS: [(u32, u32); 4] =
+        [(RGBA, UNSIGNED_INT_2_10_10_10_REV), (RGBA_INTEGER, INT), (RGBA_INTEGER, UNSIGNED_INT), (RGBA, FLOAT)];
+
+    /// The first stream version whose copies may name a sized format or an
+    /// `ES3_COPY_PAIRS` pair.
+    pub const SIZED_COPIES_SINCE: u16 = 24;
 
     /// Writes one RGBA8 pixel into `out` as one pixel of a valid pair: each
     /// component converted to the type's bits by round to nearest (ES 2.0
@@ -791,6 +1037,392 @@ pub mod tex {
         Some(u64::from(bytes_per_pixel(format, type_)?) * width as u64 * height as u64)
     }
 
+    // OpenGL ES 3.0's pixel types (ES 3.0.6 Table 3.4) and formats (Table
+    // 3.5) beyond GLES 2.0's, which WebGL 2 shares.
+    pub const BYTE: u32 = 0x1400;
+    pub const SHORT: u32 = 0x1402;
+    pub const UNSIGNED_SHORT: u32 = 0x1403;
+    pub const INT: u32 = 0x1404;
+    pub const UNSIGNED_INT: u32 = 0x1405;
+    pub const UNSIGNED_INT_2_10_10_10_REV: u32 = 0x8368;
+    pub const UNSIGNED_INT_24_8: u32 = 0x84FA;
+    pub const UNSIGNED_INT_10F_11F_11F_REV: u32 = 0x8C3B;
+    pub const UNSIGNED_INT_5_9_9_9_REV: u32 = 0x8C3E;
+    /// A 32-bit float depth and 8 stencil bits in 24 more: 8 bytes, with
+    /// no GL data type of its own (Table 3.4).
+    pub const FLOAT_32_UNSIGNED_INT_24_8_REV: u32 = 0x8DAD;
+    pub const RED_INTEGER: u32 = 0x8D94;
+    pub const RG_INTEGER: u32 = 0x8228;
+    pub const RGB_INTEGER: u32 = 0x8D98;
+    pub const RGBA_INTEGER: u32 = 0x8D99;
+    pub const DEPTH_COMPONENT: u32 = 0x1902;
+    pub const DEPTH_STENCIL: u32 = 0x84F9;
+
+    /// ES 3.0.6 Table 3.4: every pixel type an OpenGL ES 3.0 upload names.
+    pub const ES3_TYPES: [u32; 16] = [
+        UNSIGNED_BYTE,
+        BYTE,
+        UNSIGNED_SHORT,
+        SHORT,
+        UNSIGNED_INT,
+        INT,
+        HALF_FLOAT,
+        FLOAT,
+        UNSIGNED_SHORT_5_6_5,
+        UNSIGNED_SHORT_4_4_4_4,
+        UNSIGNED_SHORT_5_5_5_1,
+        UNSIGNED_INT_2_10_10_10_REV,
+        UNSIGNED_INT_24_8,
+        UNSIGNED_INT_10F_11F_11F_REV,
+        UNSIGNED_INT_5_9_9_9_REV,
+        FLOAT_32_UNSIGNED_INT_24_8_REV,
+    ];
+    /// ES 3.0.6 Table 3.5: every pixel format an OpenGL ES 3.0 upload names.
+    pub const ES3_FORMATS: [u32; 13] = [
+        DEPTH_COMPONENT,
+        DEPTH_STENCIL,
+        RED,
+        RG,
+        RGB,
+        RGBA,
+        LUMINANCE,
+        ALPHA,
+        LUMINANCE_ALPHA,
+        RED_INTEGER,
+        RG_INTEGER,
+        RGB_INTEGER,
+        RGBA_INTEGER,
+    ];
+
+    /// What a sized internal format's texels hold: the component
+    /// resolution prefixes of ES 3.0.6 Tables 3.13 and 3.14 (none: unsigned
+    /// normalized; `s`, `f`, `i`, `ui`), and depth or depth and stencil.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Kind {
+        Unorm,
+        Snorm,
+        Float,
+        Int,
+        Uint,
+        Depth,
+        DepthStencil,
+    }
+
+    /// One sized internal format (ES 3.0.6 Tables 3.13 and 3.14).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Sized {
+        pub internalformat: u32,
+        /// Its base internal format: `RED`, `RG`, `RGB`, `RGBA`,
+        /// `DEPTH_COMPONENT` or `DEPTH_STENCIL`.
+        pub base: u32,
+        pub kind: Kind,
+        /// Table 3.13's texture-filterable column. Depth formats have no
+        /// such column: §3.8.13 lets them filter only while they compare.
+        pub filterable: bool,
+        /// Table 3.13's color-renderable column: OpenGL ES 3.0 itself,
+        /// without `EXT_color_buffer_float`.
+        pub color_renderable: bool,
+        /// Red, green, blue and alpha bits (Table 3.13's minimums, which
+        /// are the formats' own sizes; `RGB9_E5`'s shared exponent is not
+        /// counted).
+        pub bits: [u8; 4],
+        pub depth_bits: u8,
+        pub stencil_bits: u8,
+        /// Its colors are sRGB-encoded (§3.8.16).
+        pub srgb: bool,
+    }
+
+    const fn color(
+        internalformat: u32,
+        base: u32,
+        kind: Kind,
+        filterable: bool,
+        color_renderable: bool,
+        bits: [u8; 4],
+    ) -> Sized {
+        Sized {
+            internalformat, base, kind, filterable, color_renderable, bits, depth_bits: 0, stencil_bits: 0,
+            srgb: false,
+        }
+    }
+
+    const fn depth(internalformat: u32, base: u32, depth_bits: u8, stencil_bits: u8) -> Sized {
+        let kind = if stencil_bits == 0 { Kind::Depth } else { Kind::DepthStencil };
+        Sized {
+            internalformat, base, kind, filterable: false, color_renderable: false, bits: [0; 4], depth_bits,
+            stencil_bits, srgb: false,
+        }
+    }
+
+    const fn srgb(s: Sized) -> Sized {
+        Sized { srgb: true, ..s }
+    }
+
+    pub const R8: u32 = 0x8229;
+    pub const R8_SNORM: u32 = 0x8F94;
+    pub const RG8: u32 = 0x822B;
+    pub const RG8_SNORM: u32 = 0x8F95;
+    pub const RGB8: u32 = 0x8051;
+    pub const RGB8_SNORM: u32 = 0x8F96;
+    pub const RGB565: u32 = 0x8D62;
+    pub const RGBA4: u32 = 0x8056;
+    pub const RGB5_A1: u32 = 0x8057;
+    pub const RGBA8: u32 = 0x8058;
+    pub const RGBA8_SNORM: u32 = 0x8F97;
+    pub const RGB10_A2: u32 = 0x8059;
+    pub const RGB10_A2UI: u32 = 0x906F;
+    pub const SRGB8: u32 = 0x8C41;
+    pub const SRGB8_ALPHA8: u32 = 0x8C43;
+    pub const R16F: u32 = 0x822D;
+    pub const RG16F: u32 = 0x822F;
+    pub const RGB16F: u32 = 0x881B;
+    pub const RGBA16F: u32 = 0x881A;
+    pub const R32F: u32 = 0x822E;
+    pub const RG32F: u32 = 0x8230;
+    pub const RGB32F: u32 = 0x8815;
+    pub const RGBA32F: u32 = 0x8814;
+    pub const R11F_G11F_B10F: u32 = 0x8C3A;
+    pub const RGB9_E5: u32 = 0x8C3D;
+    pub const R8I: u32 = 0x8231;
+    pub const R8UI: u32 = 0x8232;
+    pub const R16I: u32 = 0x8233;
+    pub const R16UI: u32 = 0x8234;
+    pub const R32I: u32 = 0x8235;
+    pub const R32UI: u32 = 0x8236;
+    pub const RG8I: u32 = 0x8237;
+    pub const RG8UI: u32 = 0x8238;
+    pub const RG16I: u32 = 0x8239;
+    pub const RG16UI: u32 = 0x823A;
+    pub const RG32I: u32 = 0x823B;
+    pub const RG32UI: u32 = 0x823C;
+    pub const RGB8I: u32 = 0x8D8F;
+    pub const RGB8UI: u32 = 0x8D7D;
+    pub const RGB16I: u32 = 0x8D89;
+    pub const RGB16UI: u32 = 0x8D77;
+    pub const RGB32I: u32 = 0x8D83;
+    pub const RGB32UI: u32 = 0x8D71;
+    pub const RGBA8I: u32 = 0x8D8E;
+    pub const RGBA8UI: u32 = 0x8D7C;
+    pub const RGBA16I: u32 = 0x8D88;
+    pub const RGBA16UI: u32 = 0x8D76;
+    pub const RGBA32I: u32 = 0x8D82;
+    pub const RGBA32UI: u32 = 0x8D70;
+    pub const DEPTH_COMPONENT16: u32 = 0x81A5;
+    pub const DEPTH_COMPONENT24: u32 = 0x81A6;
+    pub const DEPTH_COMPONENT32F: u32 = 0x8CAC;
+    pub const DEPTH24_STENCIL8: u32 = 0x88F0;
+    pub const DEPTH32F_STENCIL8: u32 = 0x8CAD;
+
+    /// Every sized internal format of OpenGL ES 3.0 (ES 3.0.6 Tables 3.13
+    /// and 3.14), the one definition the guest driver's errors and the
+    /// executor's checks read. WebGL 2 takes each of them with the same
+    /// pairs (`SIZED_PAIRS`).
+    pub const SIZED: [Sized; 54] = {
+        use Kind::{Float as F, Int as I, Snorm as S, Uint as U, Unorm as N};
+        [
+            color(R8, RED, N, true, true, [8, 0, 0, 0]),
+            color(R8_SNORM, RED, S, true, false, [8, 0, 0, 0]),
+            color(RG8, RG, N, true, true, [8, 8, 0, 0]),
+            color(RG8_SNORM, RG, S, true, false, [8, 8, 0, 0]),
+            color(RGB8, RGB, N, true, true, [8, 8, 8, 0]),
+            color(RGB8_SNORM, RGB, S, true, false, [8, 8, 8, 0]),
+            color(RGB565, RGB, N, true, true, [5, 6, 5, 0]),
+            color(RGBA4, RGBA, N, true, true, [4, 4, 4, 4]),
+            color(RGB5_A1, RGBA, N, true, true, [5, 5, 5, 1]),
+            color(RGBA8, RGBA, N, true, true, [8, 8, 8, 8]),
+            color(RGBA8_SNORM, RGBA, S, true, false, [8, 8, 8, 8]),
+            color(RGB10_A2, RGBA, N, true, true, [10, 10, 10, 2]),
+            color(RGB10_A2UI, RGBA, U, false, true, [10, 10, 10, 2]),
+            srgb(color(SRGB8, RGB, N, true, false, [8, 8, 8, 0])),
+            srgb(color(SRGB8_ALPHA8, RGBA, N, true, true, [8, 8, 8, 8])),
+            color(R16F, RED, F, true, false, [16, 0, 0, 0]),
+            color(RG16F, RG, F, true, false, [16, 16, 0, 0]),
+            color(RGB16F, RGB, F, true, false, [16, 16, 16, 0]),
+            color(RGBA16F, RGBA, F, true, false, [16, 16, 16, 16]),
+            color(R32F, RED, F, false, false, [32, 0, 0, 0]),
+            color(RG32F, RG, F, false, false, [32, 32, 0, 0]),
+            color(RGB32F, RGB, F, false, false, [32, 32, 32, 0]),
+            color(RGBA32F, RGBA, F, false, false, [32, 32, 32, 32]),
+            color(R11F_G11F_B10F, RGB, F, true, false, [11, 11, 10, 0]),
+            color(RGB9_E5, RGB, F, true, false, [9, 9, 9, 0]),
+            color(R8I, RED, I, false, true, [8, 0, 0, 0]),
+            color(R8UI, RED, U, false, true, [8, 0, 0, 0]),
+            color(R16I, RED, I, false, true, [16, 0, 0, 0]),
+            color(R16UI, RED, U, false, true, [16, 0, 0, 0]),
+            color(R32I, RED, I, false, true, [32, 0, 0, 0]),
+            color(R32UI, RED, U, false, true, [32, 0, 0, 0]),
+            color(RG8I, RG, I, false, true, [8, 8, 0, 0]),
+            color(RG8UI, RG, U, false, true, [8, 8, 0, 0]),
+            color(RG16I, RG, I, false, true, [16, 16, 0, 0]),
+            color(RG16UI, RG, U, false, true, [16, 16, 0, 0]),
+            color(RG32I, RG, I, false, true, [32, 32, 0, 0]),
+            color(RG32UI, RG, U, false, true, [32, 32, 0, 0]),
+            color(RGB8I, RGB, I, false, false, [8, 8, 8, 0]),
+            color(RGB8UI, RGB, U, false, false, [8, 8, 8, 0]),
+            color(RGB16I, RGB, I, false, false, [16, 16, 16, 0]),
+            color(RGB16UI, RGB, U, false, false, [16, 16, 16, 0]),
+            color(RGB32I, RGB, I, false, false, [32, 32, 32, 0]),
+            color(RGB32UI, RGB, U, false, false, [32, 32, 32, 0]),
+            color(RGBA8I, RGBA, I, false, true, [8, 8, 8, 8]),
+            color(RGBA8UI, RGBA, U, false, true, [8, 8, 8, 8]),
+            color(RGBA16I, RGBA, I, false, true, [16, 16, 16, 16]),
+            color(RGBA16UI, RGBA, U, false, true, [16, 16, 16, 16]),
+            color(RGBA32I, RGBA, I, false, true, [32, 32, 32, 32]),
+            color(RGBA32UI, RGBA, U, false, true, [32, 32, 32, 32]),
+            depth(DEPTH_COMPONENT16, DEPTH_COMPONENT, 16, 0),
+            depth(DEPTH_COMPONENT24, DEPTH_COMPONENT, 24, 0),
+            depth(DEPTH_COMPONENT32F, DEPTH_COMPONENT, 32, 0),
+            depth(DEPTH24_STENCIL8, DEPTH_STENCIL, 24, 8),
+            depth(DEPTH32F_STENCIL8, DEPTH_STENCIL, 32, 8),
+        ]
+    };
+
+    /// The sized internal format `internalformat`, `None` for any other
+    /// value.
+    pub fn sized(internalformat: u32) -> Option<&'static Sized> {
+        SIZED.iter().find(|s| s.internalformat == internalformat)
+    }
+
+    /// ES 3.0.6 Table 3.2: every valid (sized internal format, format,
+    /// type) of an upload, with the bytes per pixel of the pair.
+    pub const SIZED_PAIRS: [(u32, u32, u32, u32); 67] = [
+        (RGBA8, RGBA, UNSIGNED_BYTE, 4),
+        (RGB5_A1, RGBA, UNSIGNED_BYTE, 4),
+        (RGBA4, RGBA, UNSIGNED_BYTE, 4),
+        (SRGB8_ALPHA8, RGBA, UNSIGNED_BYTE, 4),
+        (RGBA8_SNORM, RGBA, BYTE, 4),
+        (RGBA4, RGBA, UNSIGNED_SHORT_4_4_4_4, 2),
+        (RGB5_A1, RGBA, UNSIGNED_SHORT_5_5_5_1, 2),
+        (RGB10_A2, RGBA, UNSIGNED_INT_2_10_10_10_REV, 4),
+        (RGB5_A1, RGBA, UNSIGNED_INT_2_10_10_10_REV, 4),
+        (RGBA16F, RGBA, HALF_FLOAT, 8),
+        (RGBA32F, RGBA, FLOAT, 16),
+        (RGBA16F, RGBA, FLOAT, 16),
+        (RGBA8UI, RGBA_INTEGER, UNSIGNED_BYTE, 4),
+        (RGBA8I, RGBA_INTEGER, BYTE, 4),
+        (RGBA16UI, RGBA_INTEGER, UNSIGNED_SHORT, 8),
+        (RGBA16I, RGBA_INTEGER, SHORT, 8),
+        (RGBA32UI, RGBA_INTEGER, UNSIGNED_INT, 16),
+        (RGBA32I, RGBA_INTEGER, INT, 16),
+        (RGB10_A2UI, RGBA_INTEGER, UNSIGNED_INT_2_10_10_10_REV, 4),
+        (RGB8, RGB, UNSIGNED_BYTE, 3),
+        (RGB565, RGB, UNSIGNED_BYTE, 3),
+        (SRGB8, RGB, UNSIGNED_BYTE, 3),
+        (RGB8_SNORM, RGB, BYTE, 3),
+        (RGB565, RGB, UNSIGNED_SHORT_5_6_5, 2),
+        (R11F_G11F_B10F, RGB, UNSIGNED_INT_10F_11F_11F_REV, 4),
+        (RGB9_E5, RGB, UNSIGNED_INT_5_9_9_9_REV, 4),
+        (RGB16F, RGB, HALF_FLOAT, 6),
+        (R11F_G11F_B10F, RGB, HALF_FLOAT, 6),
+        (RGB9_E5, RGB, HALF_FLOAT, 6),
+        (RGB32F, RGB, FLOAT, 12),
+        (RGB16F, RGB, FLOAT, 12),
+        (R11F_G11F_B10F, RGB, FLOAT, 12),
+        (RGB9_E5, RGB, FLOAT, 12),
+        (RGB8UI, RGB_INTEGER, UNSIGNED_BYTE, 3),
+        (RGB8I, RGB_INTEGER, BYTE, 3),
+        (RGB16UI, RGB_INTEGER, UNSIGNED_SHORT, 6),
+        (RGB16I, RGB_INTEGER, SHORT, 6),
+        (RGB32UI, RGB_INTEGER, UNSIGNED_INT, 12),
+        (RGB32I, RGB_INTEGER, INT, 12),
+        (RG8, RG, UNSIGNED_BYTE, 2),
+        (RG8_SNORM, RG, BYTE, 2),
+        (RG16F, RG, HALF_FLOAT, 4),
+        (RG32F, RG, FLOAT, 8),
+        (RG16F, RG, FLOAT, 8),
+        (RG8UI, RG_INTEGER, UNSIGNED_BYTE, 2),
+        (RG8I, RG_INTEGER, BYTE, 2),
+        (RG16UI, RG_INTEGER, UNSIGNED_SHORT, 4),
+        (RG16I, RG_INTEGER, SHORT, 4),
+        (RG32UI, RG_INTEGER, UNSIGNED_INT, 8),
+        (RG32I, RG_INTEGER, INT, 8),
+        (R8, RED, UNSIGNED_BYTE, 1),
+        (R8_SNORM, RED, BYTE, 1),
+        (R16F, RED, HALF_FLOAT, 2),
+        (R32F, RED, FLOAT, 4),
+        (R16F, RED, FLOAT, 4),
+        (R8UI, RED_INTEGER, UNSIGNED_BYTE, 1),
+        (R8I, RED_INTEGER, BYTE, 1),
+        (R16UI, RED_INTEGER, UNSIGNED_SHORT, 2),
+        (R16I, RED_INTEGER, SHORT, 2),
+        (R32UI, RED_INTEGER, UNSIGNED_INT, 4),
+        (R32I, RED_INTEGER, INT, 4),
+        (DEPTH_COMPONENT16, DEPTH_COMPONENT, UNSIGNED_SHORT, 2),
+        (DEPTH_COMPONENT24, DEPTH_COMPONENT, UNSIGNED_INT, 4),
+        (DEPTH_COMPONENT16, DEPTH_COMPONENT, UNSIGNED_INT, 4),
+        (DEPTH_COMPONENT32F, DEPTH_COMPONENT, FLOAT, 4),
+        (DEPTH24_STENCIL8, DEPTH_STENCIL, UNSIGNED_INT_24_8, 4),
+        (DEPTH32F_STENCIL8, DEPTH_STENCIL, FLOAT_32_UNSIGNED_INT_24_8_REV, 8),
+    ];
+
+    /// How many of `PIXEL_FORMATS`, from the first, are ES 3.0.6 Table
+    /// 3.3's unsized rows: GLES 2.0's eight pairs, with the internal
+    /// format equal to the format.
+    pub const UNSIZED_PAIRS: usize = 8;
+
+    /// The bytes per pixel of an OpenGL ES 3.0 upload of `format` and
+    /// `type_` into an image of `internalformat`: a row of Table 3.2, or
+    /// of Table 3.3 with `internalformat` equal to `format`. `None` for any
+    /// other combination.
+    pub fn es3_pixel_bytes(internalformat: u32, format: u32, type_: u32) -> Option<u32> {
+        if let Some(&(_, _, _, bytes)) =
+            SIZED_PAIRS.iter().find(|&&(i, f, t, _)| (i, f, t) == (internalformat, format, type_))
+        {
+            return Some(bytes);
+        }
+        PIXEL_FORMATS[..UNSIZED_PAIRS]
+            .iter()
+            .find(|&&(f, t, _)| internalformat == f && (f, t) == (format, type_))
+            .map(|&(_, _, bytes)| bytes)
+    }
+
+    /// The bytes per pixel of `format` and `type_` when some image takes
+    /// the pair in OpenGL ES 3.0 (`es3_pixel_bytes`), `None` otherwise.
+    pub fn es3_pair_bytes(format: u32, type_: u32) -> Option<u32> {
+        let unsized_pair = || PIXEL_FORMATS[..UNSIZED_PAIRS].iter().find(|&&(f, t, _)| (f, t) == (format, type_));
+        SIZED_PAIRS
+            .iter()
+            .find(|&&(_, f, t, _)| (f, t) == (format, type_))
+            .map(|&(_, _, _, bytes)| bytes)
+            .or_else(|| unsized_pair().map(|&(_, _, bytes)| bytes))
+    }
+
+    /// The bytes of a `width`x`height`x`depth` image of an OpenGL ES 3.0
+    /// pair in tight rows and images, as the stream carries uploads.
+    /// `None` for a negative size or a pair no image takes.
+    pub fn es3_tight_bytes(width: i32, height: i32, depth: i32, format: u32, type_: u32) -> Option<u64> {
+        if width < 0 || height < 0 || depth < 0 {
+            return None;
+        }
+        Some(u64::from(es3_pair_bytes(format, type_)?) * width as u64 * height as u64 * depth as u64)
+    }
+
+    /// ES 3.0.6 Table 3.12: the sized internal format an unsized image of
+    /// `format` and `type_` is held at, where the table names a GL
+    /// constant (its luminance and alpha rows do not). Completeness and
+    /// copies compare images by it.
+    pub const fn effective_internal_format(format: u32, type_: u32) -> Option<u32> {
+        Some(match (format, type_) {
+            (RGBA, UNSIGNED_BYTE) => RGBA8,
+            (RGBA, UNSIGNED_SHORT_4_4_4_4) => RGBA4,
+            (RGBA, UNSIGNED_SHORT_5_5_5_1) => RGB5_A1,
+            (RGB, UNSIGNED_BYTE) => RGB8,
+            (RGB, UNSIGNED_SHORT_5_6_5) => RGB565,
+            _ => return None,
+        })
+    }
+
+    /// Whether WebGL 2 takes pixel data of `type_` at all. It has no
+    /// array view for `FLOAT_32_UNSIGNED_INT_24_8_REV` (WebGL 2.0,
+    /// "Differences Between WebGL and OpenGL ES 3.0": texImage2D's data
+    /// must be null and texSubImage2D refuses the type), so the executor
+    /// draws a `TexImage`'s or `TexSubImage`'s texels of that type into
+    /// the image instead of uploading them, and no `TexSubImageFromBuffer`
+    /// carries it: WebGL 2 reads none from a buffer either.
+    pub const fn webgl_takes_data(type_: u32) -> bool {
+        type_ != FLOAT_32_UNSIGNED_INT_24_8_REV
+    }
+
     pub const TEXTURE_MAG_FILTER: u32 = 0x2800;
     pub const TEXTURE_MIN_FILTER: u32 = 0x2801;
     pub const TEXTURE_WRAP_S: u32 = 0x2802;
@@ -815,7 +1447,72 @@ pub mod tex {
         (TEXTURE_WRAP_T, REPEAT),
     ];
 
-    /// Whether `value` is a legal value of parameter `pname` (Table 3.10).
+    /// `GL_TEXTURE_WRAP_R` (ES 3.0.6 Table 3.16), the wrap of a 3D
+    /// texture's r coordinate, with the wrap values of `TEXTURE_WRAP_S`. A
+    /// `TextureParam` names it from stream version 24 (`param_since`); its
+    /// initial value is `REPEAT`, a new WebGL 2 texture's too.
+    pub const TEXTURE_WRAP_R: u32 = 0x8072;
+
+    /// OpenGL ES 3.0's level range, level of detail range and depth
+    /// comparison parameters (ES 3.0.6 §3.8.7, Table 3.16), with their
+    /// values. A `TextureParam` names each from stream version 24
+    /// (`param_since`); their initial values, base level 0, maximum level
+    /// 1000, levels of detail -1000 to 1000, comparison `NONE` and
+    /// function `LEQUAL`, are a new WebGL 2 texture's too.
+    pub const TEXTURE_MIN_LOD: u32 = 0x813A;
+    pub const TEXTURE_MAX_LOD: u32 = 0x813B;
+    pub const TEXTURE_BASE_LEVEL: u32 = 0x813C;
+    pub const TEXTURE_MAX_LEVEL: u32 = 0x813D;
+    pub const TEXTURE_COMPARE_MODE: u32 = 0x884C;
+    pub const TEXTURE_COMPARE_FUNC: u32 = 0x884D;
+    pub const COMPARE_REF_TO_TEXTURE: u32 = 0x884E;
+    pub const NONE: u32 = 0;
+
+    /// The stream version a `TextureParam` of `pname` needs: 23 for
+    /// `PARAMS`, 24 for `TEXTURE_WRAP_R` and OpenGL ES 3.0's level,
+    /// level of detail and comparison parameters, `None` for any other
+    /// parameter.
+    pub fn param_since(pname: u32) -> Option<u16> {
+        if PARAMS.iter().any(|&(p, _)| p == pname) {
+            Some(23)
+        } else if matches!(
+            pname,
+            TEXTURE_WRAP_R
+                | TEXTURE_BASE_LEVEL
+                | TEXTURE_MAX_LEVEL
+                | TEXTURE_MIN_LOD
+                | TEXTURE_MAX_LOD
+                | TEXTURE_COMPARE_MODE
+                | TEXTURE_COMPARE_FUNC
+        ) {
+            Some(24)
+        } else {
+            None
+        }
+    }
+
+    /// Whether a sampler object has parameter `pname` (ES 3.0.6 §3.8.2,
+    /// Table 3.16): each one a `TextureParam` of version 24 may name but
+    /// the base and maximum level, which only a texture object has (so
+    /// does WebGL 2.0 §3.7.15's sampler object). A `SamplerParam` names
+    /// one of these, with a value `param_valid` accepts.
+    pub fn sampler_param(pname: u32) -> bool {
+        param_since(pname).is_some() && !matches!(pname, TEXTURE_BASE_LEVEL | TEXTURE_MAX_LEVEL)
+    }
+
+    /// Whether a `TextureParam` of `pname` carries a float: its value word
+    /// is then the `f32`'s bits. `TEXTURE_MIN_LOD` and `TEXTURE_MAX_LOD`
+    /// are the floating-point parameters (Table 3.16), which WebGL 2 sets
+    /// with `texParameterf`.
+    pub fn param_is_float(pname: u32) -> bool {
+        matches!(pname, TEXTURE_MIN_LOD | TEXTURE_MAX_LOD)
+    }
+
+    /// Whether `value` is a legal value of parameter `pname` (Table 3.10,
+    /// and ES 3.0.6 Table 3.16): a base or maximum level is a
+    /// non-negative integer (§3.8.7), a level of detail any float (ES
+    /// limits none, and WebGL 2 takes every one), and the comparison mode
+    /// and function one of their enums.
     pub fn param_valid(pname: u32, value: u32) -> bool {
         match pname {
             TEXTURE_MIN_FILTER => matches!(
@@ -823,27 +1520,124 @@ pub mod tex {
                 NEAREST | LINEAR | NEAREST_MIPMAP_NEAREST | LINEAR_MIPMAP_NEAREST | NEAREST_MIPMAP_LINEAR | LINEAR_MIPMAP_LINEAR
             ),
             TEXTURE_MAG_FILTER => matches!(value, NEAREST | LINEAR),
-            TEXTURE_WRAP_S | TEXTURE_WRAP_T => matches!(value, REPEAT | CLAMP_TO_EDGE | MIRRORED_REPEAT),
+            TEXTURE_WRAP_S | TEXTURE_WRAP_T | TEXTURE_WRAP_R => {
+                matches!(value, REPEAT | CLAMP_TO_EDGE | MIRRORED_REPEAT)
+            }
+            TEXTURE_BASE_LEVEL | TEXTURE_MAX_LEVEL => value <= i32::MAX as u32,
+            TEXTURE_MIN_LOD | TEXTURE_MAX_LOD => true,
+            TEXTURE_COMPARE_MODE => matches!(value, NONE | COMPARE_REF_TO_TEXTURE),
+            TEXTURE_COMPARE_FUNC => super::draw::COMPARE_FUNCS.contains(&value),
             _ => false,
         }
+    }
+
+    /// The most levels `TexStorage` may give a texture of `target` whose
+    /// level 0 is `width` x `height` x `depth` (ES 3.0.6 §3.8.4): one more
+    /// than log2 of the largest size, of width and height for a 2D, cube
+    /// map or 2D array texture (an array's layers never shrink) and of all
+    /// three for a 3D texture. 0 for a size that is not positive.
+    pub fn storage_max_levels(target: u32, width: i32, height: i32, depth: i32) -> i32 {
+        let largest = if target == TEXTURE_3D { width.max(height).max(depth) } else { width.max(height) };
+        if largest <= 0 { 0 } else { (largest as u32).ilog2() as i32 + 1 }
     }
 
     /// The largest level a 2D texture may have: log2 of `MAX_TEXTURE_SIZE`.
     pub const MAX_LEVEL_2D: i32 = super::limits::MAX_TEXTURE_SIZE.trailing_zeros() as i32;
     /// The largest level a cube map may have.
     pub const MAX_LEVEL_CUBE: i32 = super::limits::MAX_CUBE_MAP_TEXTURE_SIZE.trailing_zeros() as i32;
+    /// The largest level a 3D texture may have: log2 of
+    /// `MAX_3D_TEXTURE_SIZE`. A 2D array texture's levels are a 2D
+    /// texture's (ES 3.0.6 §3.8.3).
+    pub const MAX_LEVEL_3D: i32 = super::limits::MAX_3D_TEXTURE_SIZE.trailing_zeros() as i32;
     const _: () = assert!((super::limits::MAX_TEXTURE_SIZE as u32).is_power_of_two());
     const _: () = assert!((super::limits::MAX_CUBE_MAP_TEXTURE_SIZE as u32).is_power_of_two());
+    const _: () = assert!((super::limits::MAX_3D_TEXTURE_SIZE as u32).is_power_of_two());
 
     /// The largest width and height an image of `target`'s level `level`
-    /// may have, `None` past the last level (§3.7.1).
+    /// may have, `None` past the last level (§3.7.1; ES 3.0.6 §3.8.3 for
+    /// the 3D and 2D array targets).
     pub fn max_size(target: u32, level: i32) -> Option<i32> {
-        let (max, last) = if target == TEXTURE_CUBE_MAP {
-            (super::limits::MAX_CUBE_MAP_TEXTURE_SIZE, MAX_LEVEL_CUBE)
-        } else {
-            (super::limits::MAX_TEXTURE_SIZE, MAX_LEVEL_2D)
+        let (max, last) = match target {
+            TEXTURE_CUBE_MAP => (super::limits::MAX_CUBE_MAP_TEXTURE_SIZE, MAX_LEVEL_CUBE),
+            TEXTURE_3D => (super::limits::MAX_3D_TEXTURE_SIZE, MAX_LEVEL_3D),
+            _ => (super::limits::MAX_TEXTURE_SIZE, MAX_LEVEL_2D),
         };
         (0..=last).contains(&level).then(|| max >> level)
+    }
+
+    /// The largest depth an image of `target`'s level `level` may have,
+    /// `None` past the last level: a 3D image's shrinks with its level as
+    /// its width and height do, a 2D array image may have
+    /// `MAX_ARRAY_TEXTURE_LAYERS` layers at every level (ES 3.0.6 §3.8.3),
+    /// and a 2D image or a cube face has depth 1.
+    pub fn max_depth(target: u32, level: i32) -> Option<i32> {
+        let max = max_size(target, level)?;
+        Some(match target {
+            TEXTURE_3D => max,
+            TEXTURE_2D_ARRAY => super::limits::MAX_ARRAY_TEXTURE_LAYERS,
+            _ => 1,
+        })
+    }
+
+    /// The stream version a `TextureCreate` of `target` needs: 23 for the
+    /// 2D and cube map targets, 24 for the 3D and 2D array ones, `None`
+    /// for any other target.
+    pub fn target_since(target: u32) -> Option<u16> {
+        match target {
+            TEXTURE_2D | TEXTURE_CUBE_MAP => Some(23),
+            TEXTURE_3D | TEXTURE_2D_ARRAY => Some(24),
+            _ => None,
+        }
+    }
+
+    /// The texture target an OpenGL ES 3.0 image record's `target` belongs
+    /// to: `face_target`'s, or a 3D or 2D array texture's own target,
+    /// which names its one image of a level.
+    pub fn es3_image_target(target: u32) -> Option<u32> {
+        match target {
+            TEXTURE_3D | TEXTURE_2D_ARRAY => Some(target),
+            _ => face_target(target),
+        }
+    }
+
+    /// The bytes of one element of an OpenGL ES 3.0 pixel type (Table
+    /// 3.4): a packed type's whole word, `FLOAT_32_UNSIGNED_INT_24_8_REV`'s
+    /// two words. An offset into a pixel unpack buffer must be a multiple
+    /// of it (ES 3.0.6 §3.7.1, as WebGL 2 also requires). `None` for any
+    /// other type.
+    pub const fn type_unit(type_: u32) -> Option<u32> {
+        Some(match type_ {
+            UNSIGNED_BYTE | BYTE => 1,
+            UNSIGNED_SHORT | SHORT | HALF_FLOAT | HALF_FLOAT_OES | UNSIGNED_SHORT_5_6_5 | UNSIGNED_SHORT_4_4_4_4
+            | UNSIGNED_SHORT_5_5_5_1 => 2,
+            UNSIGNED_INT | INT | FLOAT | UNSIGNED_INT_2_10_10_10_REV | UNSIGNED_INT_24_8
+            | UNSIGNED_INT_10F_11F_11F_REV | UNSIGNED_INT_5_9_9_9_REV => 4,
+            FLOAT_32_UNSIGNED_INT_24_8_REV => 8,
+            _ => return None,
+        })
+    }
+
+    /// The end of the store bytes a `TexSubImageFromBuffer` reads, its
+    /// offset when it reads none (ES 3.0.6 §3.7.1): `depth` images of
+    /// `height` rows from `offset`, each row `row_length` pixels (the width
+    /// for 0) padded to `alignment`, each image `image_height` rows (the
+    /// height for 0), the last row of the last image `width` pixels. `None`
+    /// for a negative size or parameter, an alignment other than 1, 2, 4
+    /// or 8, or a pair no image takes.
+    pub fn unpack_end(t: &super::TexSubImageFromBuffer) -> Option<u64> {
+        let bpp = u64::from(es3_pair_bytes(t.format, t.type_)?);
+        let sizes = [t.width, t.height, t.depth, t.row_length, t.image_height];
+        if sizes.iter().any(|&v| v < 0) || !matches!(t.alignment, 1 | 2 | 4 | 8) {
+            return None;
+        }
+        if t.width == 0 || t.height == 0 || t.depth == 0 {
+            return Some(u64::from(t.offset));
+        }
+        let pixels = if t.row_length > 0 { t.row_length } else { t.width } as u64;
+        let stride = (pixels * bpp).next_multiple_of(u64::from(t.alignment));
+        let rows = if t.image_height > 0 { t.image_height } else { t.height } as u64;
+        let last = (t.depth as u64 - 1) * rows * stride + (t.height as u64 - 1) * stride + t.width as u64 * bpp;
+        Some(u64::from(t.offset) + last)
     }
 
     /// The texture target a face names: `TEXTURE_2D` for itself, the cube
@@ -865,6 +1659,12 @@ pub mod tex {
     /// context can make the backend create. The executor faults a stream
     /// that exceeds it; the guest driver answers `GL_OUT_OF_MEMORY` first.
     pub const MAX_TEXTURES: usize = 16384;
+
+    /// The most sampler objects one context may hold in the executor at
+    /// once (stream version 24), as for textures: the executor faults a
+    /// stream that exceeds it, and the guest driver answers
+    /// `GL_OUT_OF_MEMORY` first.
+    pub const MAX_SAMPLERS: usize = 4096;
 }
 
 /// Buffer objects as the stream carries them (GLES 2.0.25 §2.9). Every
@@ -879,9 +1679,25 @@ pub mod buf {
     pub const STREAM_DRAW: u32 = 0x88E0;
     pub const STATIC_DRAW: u32 = 0x88E4;
     pub const DYNAMIC_DRAW: u32 = 0x88E8;
-    /// The usages GLES 2.0 defines (§2.9); the READ and COPY usages are ES
-    /// 3.0's.
-    pub const USAGES: [u32; 3] = [STREAM_DRAW, STATIC_DRAW, DYNAMIC_DRAW];
+    pub const STREAM_READ: u32 = 0x88E1;
+    pub const STREAM_COPY: u32 = 0x88E2;
+    pub const STATIC_READ: u32 = 0x88E5;
+    pub const STATIC_COPY: u32 = 0x88E6;
+    pub const DYNAMIC_READ: u32 = 0x88E9;
+    pub const DYNAMIC_COPY: u32 = 0x88EA;
+    /// The usages GLES 2.0 defines (§2.9), then the READ and COPY usages
+    /// OpenGL ES 3.0 adds (ES 3.0.6 §2.10.2, stream version 24), which
+    /// WebGL 2 takes as well. Usage is a hint and changes no behavior.
+    pub const USAGES: [u32; 9] =
+        [STREAM_DRAW, STATIC_DRAW, DYNAMIC_DRAW, STREAM_READ, STREAM_COPY, STATIC_READ, STATIC_COPY, DYNAMIC_READ, DYNAMIC_COPY];
+    /// How many of `USAGES` GLES 2.0 defines.
+    pub const ES2_USAGES: usize = 3;
+
+    /// The stream version that added usage `usage`, `None` for no usage.
+    pub fn usage_since(usage: u32) -> Option<u16> {
+        let index = USAGES.iter().position(|&u| u == usage)?;
+        Some(if index < ES2_USAGES { 23 } else { 24 })
+    }
 
     /// The largest store, in bytes. A store with data is one upload, and
     /// the GPU worker stages at most 64 MiB per upload (as for a 4096x4096
@@ -946,21 +1762,167 @@ pub mod fb {
     pub const RENDERBUFFER_FORMATS: [u32; 12] =
         [RGBA4, RGB5_A1, RGB565, DEPTH_COMPONENT16, STENCIL_INDEX8, RGB8, RGBA8, RGBA16F, R8, RG8, R16F, RG16F];
 
+    /// The renderbuffer formats stream version 24 adds: every other
+    /// color-renderable sized format of OpenGL ES 3.0.6 Table 3.13, its
+    /// depth and depth-stencil formats (Table 3.14), and the
+    /// floating-point formats `GL_EXT_color_buffer_float` makes
+    /// color-renderable, which WebGL 2 renders to with
+    /// `EXT_color_buffer_float`, one of `REQUIRED_EXTENSIONS`.
+    pub const ES3_RENDERBUFFER_FORMATS: [u32; 29] = {
+        use super::tex::*;
+        [
+            RGB10_A2, RGB10_A2UI, SRGB8_ALPHA8, R8I, R8UI, R16I, R16UI, R32I, R32UI, RG8I, RG8UI, RG16I, RG16UI,
+            RG32I, RG32UI, RGBA8I, RGBA8UI, RGBA16I, RGBA16UI, RGBA32I, RGBA32UI, DEPTH_COMPONENT24,
+            DEPTH_COMPONENT32F, DEPTH24_STENCIL8, DEPTH32F_STENCIL8, R32F, RG32F, RGBA32F, R11F_G11F_B10F,
+        ]
+    };
+
+    /// The stream version a `RenderbufferStorage` of `format` needs: 23
+    /// for `RENDERBUFFER_FORMATS`, 24 for `ES3_RENDERBUFFER_FORMATS`.
+    pub fn renderbuffer_format_since(format: u32) -> Option<u16> {
+        if RENDERBUFFER_FORMATS.contains(&format) {
+            Some(23)
+        } else if ES3_RENDERBUFFER_FORMATS.contains(&format) {
+            Some(24)
+        } else {
+            None
+        }
+    }
+
+    /// Whether a renderbuffer format holds signed or unsigned integers,
+    /// which ES 3.0.6 §4.4.2.1 never stores multisampled (WebGL 2 refuses
+    /// it too).
+    pub fn is_integer(format: u32) -> bool {
+        super::tex::sized(format).is_some_and(|s| matches!(s.kind, super::tex::Kind::Int | super::tex::Kind::Uint))
+    }
+
+    /// Whether a format is a renderbuffer format of version 24 a renderer
+    /// stores multisampled: any that is not integer.
+    pub fn multisampled(format: u32) -> bool {
+        renderbuffer_format_since(format).is_some() && !is_integer(format)
+    }
+
+    /// Whether a renderbuffer format has depth: a depth or depth-stencil
+    /// format.
+    pub fn has_depth(format: u32) -> bool {
+        use super::tex::Kind;
+        super::tex::sized(format).is_some_and(|s| matches!(s.kind, Kind::Depth | Kind::DepthStencil))
+    }
+
+    /// Whether a renderbuffer format has stencil: `STENCIL_INDEX8` or a
+    /// depth-stencil format.
+    pub fn has_stencil(format: u32) -> bool {
+        format == STENCIL_INDEX8 || super::tex::sized(format).is_some_and(|s| s.kind == super::tex::Kind::DepthStencil)
+    }
+
+    /// `BlitFramebuffer.mask`'s bits: `CLEAR_COLOR_BIT`, `CLEAR_DEPTH_BIT`
+    /// and `CLEAR_STENCIL_BIT`, GL's buffer bits.
+    pub const BLIT_MASK: u32 = super::CLEAR_COLOR_BIT | super::CLEAR_DEPTH_BIT | super::CLEAR_STENCIL_BIT;
+
+    /// `InvalidateFramebuffer.attachments`' bits: bit `i` names point
+    /// `ATTACHMENTS[i]`. The bound surface (framebuffer 0) has color 0,
+    /// depth and stencil only (`SURFACE_ATTACHMENTS`).
+    pub const ATTACHMENT_MASK: u32 = (1 << ATTACHMENTS.len()) - 1;
+    pub const SURFACE_ATTACHMENTS: u32 = 0b111;
+
     /// Whether a renderbuffer format is floating point.
     pub const fn is_float(format: u32) -> bool {
         matches!(format, RGBA16F | R16F | RG16F)
     }
 
     pub const COLOR_ATTACHMENT0: u32 = 0x8CE0;
+    pub const COLOR_ATTACHMENT1: u32 = 0x8CE1;
+    pub const COLOR_ATTACHMENT2: u32 = 0x8CE2;
+    pub const COLOR_ATTACHMENT3: u32 = 0x8CE3;
     pub const DEPTH_ATTACHMENT: u32 = 0x8D00;
     pub const STENCIL_ATTACHMENT: u32 = 0x8D20;
-    /// The three attachment points of a GLES 2.0 framebuffer object, in the
-    /// order the executor's attachment table keeps them.
-    pub const ATTACHMENTS: [u32; 3] = [COLOR_ATTACHMENT0, DEPTH_ATTACHMENT, STENCIL_ATTACHMENT];
+    /// The color attachments a framebuffer object has: OpenGL ES 3.0's
+    /// `MAX_COLOR_ATTACHMENTS` (`limits::MAX_COLOR_ATTACHMENTS`, a
+    /// renderer requirement of an OpenGL ES 3.0 context).
+    pub const COLOR_ATTACHMENTS: usize = 4;
+    /// The attachment points of a framebuffer object, in the order the
+    /// executor's attachment table keeps them: GLES 2.0's three, then
+    /// OpenGL ES 3.0's further color attachments (stream version 24,
+    /// `attachment_since`). `DEPTH_STENCIL_ATTACHMENT` is the guest
+    /// driver's alone: it attaches one image at both of its points.
+    pub const ATTACHMENTS: [u32; 6] =
+        [COLOR_ATTACHMENT0, DEPTH_ATTACHMENT, STENCIL_ATTACHMENT, COLOR_ATTACHMENT1, COLOR_ATTACHMENT2, COLOR_ATTACHMENT3];
 
     /// The index of `attachment` in `ATTACHMENTS`.
     pub fn attachment_index(attachment: u32) -> Option<usize> {
         ATTACHMENTS.iter().position(|&a| a == attachment)
+    }
+
+    /// The stream version that added attachment point `attachment`: 23
+    /// for GLES 2.0's three, 24 for color attachments 1 to 3.
+    pub fn attachment_since(attachment: u32) -> Option<u16> {
+        attachment_index(attachment).map(|i| if i < 3 { 23 } else { 24 })
+    }
+
+    /// The index in `ATTACHMENTS` of color attachment `i`, for `i` below
+    /// `COLOR_ATTACHMENTS`.
+    pub const fn color_point(i: usize) -> usize {
+        if i == 0 { 0 } else { 2 + i }
+    }
+
+    /// `FramebufferBuffers.read` for no read buffer.
+    pub const READ_NONE: u32 = 0;
+    /// `FramebufferBuffers.draw`'s known bits: bit `i` draws fragment
+    /// color `i` into color attachment `i` (ES 3.0.6 §4.2.1 allows no
+    /// other pairing for a framebuffer object).
+    pub const DRAW_MASK: u32 = (1 << COLOR_ATTACHMENTS) - 1;
+
+    /// `ClearBuffer.buffer` (ES 3.0.6 §4.2.3): `GL_COLOR`, `GL_DEPTH`,
+    /// `GL_STENCIL` and `GL_DEPTH_STENCIL`.
+    pub const CLEAR_COLOR: u32 = 0x1800;
+    pub const CLEAR_DEPTH: u32 = 0x1801;
+    pub const CLEAR_STENCIL: u32 = 0x1802;
+    pub const CLEAR_DEPTH_STENCIL: u32 = 0x84F9;
+    /// `ClearBuffer.kind` of a color clear: the values are floats,
+    /// signed integers or unsigned integers (`glClearBufferfv`, `iv`,
+    /// `uiv`), which WebGL 2 matches against the buffer's format.
+    pub const CLEAR_FLOAT: u32 = 0;
+    pub const CLEAR_INT: u32 = 1;
+    pub const CLEAR_UINT: u32 = 2;
+
+    /// The types a `ReadPixels` or `ReadPixelsToBuffer` reads as: RGBA
+    /// bytes (a fixed-point color buffer) and RGBA floats (a
+    /// floating-point one) from stream version 21, and from version 24
+    /// OpenGL ES 3.0's further pairs (ES 3.0.6 §4.3.2): RGBA_INTEGER as
+    /// `INT` or `UNSIGNED_INT` (a signed or unsigned integer buffer), and
+    /// RGBA as `UNSIGNED_INT_2_10_10_10_REV` (an `RGB10_A2` buffer).
+    pub fn read_type_since(type_: u32) -> Option<u16> {
+        match type_ {
+            super::tex::UNSIGNED_BYTE | super::tex::FLOAT => Some(23),
+            super::tex::INT | super::tex::UNSIGNED_INT | super::tex::UNSIGNED_INT_2_10_10_10_REV => Some(24),
+            _ => None,
+        }
+    }
+
+    /// The bytes one pixel of a read of `type_` takes (`read_type_since`).
+    pub fn read_pixel_bytes(type_: u32) -> Option<u32> {
+        match read_type_since(type_)? {
+            _ if matches!(type_, super::tex::UNSIGNED_BYTE | super::tex::UNSIGNED_INT_2_10_10_10_REV) => Some(4),
+            _ => Some(16),
+        }
+    }
+
+    /// The format a read of `type_` names (`read_type_since`).
+    pub fn read_format(type_: u32) -> u32 {
+        match type_ {
+            super::tex::INT | super::tex::UNSIGNED_INT => super::tex::RGBA_INTEGER,
+            _ => super::tex::RGBA,
+        }
+    }
+
+    /// The size of the unit a read of `type_` writes, which a pack
+    /// buffer's offset and row stride are multiples of: a byte, or a
+    /// 32-bit component or packed pixel.
+    pub fn read_unit(type_: u32) -> Option<u32> {
+        match read_type_since(type_)? {
+            _ if type_ == super::tex::UNSIGNED_BYTE => Some(1),
+            _ => Some(4),
+        }
     }
 
     /// The most renderbuffers one context may hold in the executor at once,
@@ -983,24 +1945,69 @@ pub mod vtx {
     pub const UNSIGNED_BYTE: u32 = 0x1401;
     pub const SHORT: u32 = 0x1402;
     pub const UNSIGNED_SHORT: u32 = 0x1403;
+    pub const INT: u32 = 0x1404;
+    pub const UNSIGNED_INT: u32 = 0x1405;
     pub const FLOAT: u32 = 0x1406;
     /// GLES 2.0's 16.16 fixed-point type, which WebGL does not support
     /// (WebGL 1.0, "Fixed point support"): never on the wire.
     pub const FIXED: u32 = 0x140C;
+    /// OpenGL ES 3.0's half float and packed types (ES 3.0.6 §2.9),
+    /// which WebGL 2 shares.
+    pub const HALF_FLOAT: u32 = 0x140B;
+    pub const INT_2_10_10_10_REV: u32 = 0x8D9F;
+    pub const UNSIGNED_INT_2_10_10_10_REV: u32 = 0x8368;
     /// The types an `AttribPointer` may name: §2.8's, without `FIXED`.
     pub const TYPES: [u32; 5] = [BYTE, UNSIGNED_BYTE, SHORT, UNSIGNED_SHORT, FLOAT];
+    /// The types ES 3.0.6 §2.9 adds to `VertexAttribPointer`, which an
+    /// `AttribPointer` may name from stream version 24 (`type_since`).
+    pub const ES3_TYPES: [u32; 5] = [INT, UNSIGNED_INT, HALF_FLOAT, INT_2_10_10_10_REV, UNSIGNED_INT_2_10_10_10_REV];
+
+    /// The stream version an `AttribPointer` of `type_` needs: 23 for
+    /// `TYPES`, 24 for `ES3_TYPES`, `None` for any other type.
+    pub fn type_since(type_: u32) -> Option<u16> {
+        if TYPES.contains(&type_) {
+            Some(23)
+        } else if ES3_TYPES.contains(&type_) {
+            Some(24)
+        } else {
+            None
+        }
+    }
+
+    /// Whether `type_` packs a vertex's four components into one 32-bit
+    /// word, which ES 3.0.6 §2.9 allows only with a size of 4.
+    pub fn is_packed(type_: u32) -> bool {
+        matches!(type_, INT_2_10_10_10_REV | UNSIGNED_INT_2_10_10_10_REV)
+    }
+    /// The types an `AttribIPointer` may name (version 24): OpenGL ES
+    /// 3.0.6 §2.9's for `VertexAttribIPointer`, which WebGL 2's
+    /// `vertexAttribIPointer` shares. The values stay integers.
+    pub const INTEGER_TYPES: [u32; 6] = [BYTE, UNSIGNED_BYTE, SHORT, UNSIGNED_SHORT, INT, UNSIGNED_INT];
     /// WebGL's largest stride (WebGL 1.0, "Vertex Attribute Data Stride");
     /// GLES 2.0 has no limit.
     pub const MAX_STRIDE: i32 = 255;
     /// The generic attributes, `GL_MAX_VERTEX_ATTRIBS`.
     pub const MAX_ATTRIBS: u32 = super::limits::MAX_VERTEX_ATTRIBS as u32;
 
-    /// Bytes per component of one of `TYPES`, `None` for any other type.
+    /// Bytes per component of one of `TYPES` or `ES3_TYPES`, `None` for
+    /// any other type. A packed type's unit is its whole 4-byte word, the
+    /// size WebGL 2 requires its offset and stride to be multiples of.
     pub fn type_size(type_: u32) -> Option<u32> {
         match type_ {
             BYTE | UNSIGNED_BYTE => Some(1),
+            SHORT | UNSIGNED_SHORT | HALF_FLOAT => Some(2),
+            FLOAT | INT | UNSIGNED_INT | INT_2_10_10_10_REV | UNSIGNED_INT_2_10_10_10_REV => Some(4),
+            _ => None,
+        }
+    }
+
+    /// Bytes per component of one of `INTEGER_TYPES`, `None` for any
+    /// other type.
+    pub fn integer_type_size(type_: u32) -> Option<u32> {
+        match type_ {
+            BYTE | UNSIGNED_BYTE => Some(1),
             SHORT | UNSIGNED_SHORT => Some(2),
-            FLOAT => Some(4),
+            INT | UNSIGNED_INT => Some(4),
             _ => None,
         }
     }
@@ -1038,19 +2045,122 @@ pub mod uni {
     pub const FLOAT_MAT4: u32 = 0x8B5C;
     pub const SAMPLER_2D: u32 = 0x8B5E;
     pub const SAMPLER_CUBE: u32 = 0x8B60;
+    // OpenGL ES 3.0's (Table 2.10), version 24. A non-square matrix is
+    // `FLOAT_MAT<columns>x<rows>`, as `gl3.h` spells it.
+    pub const UNSIGNED_INT: u32 = 0x1405;
+    pub const UNSIGNED_INT_VEC2: u32 = 0x8DC6;
+    pub const UNSIGNED_INT_VEC3: u32 = 0x8DC7;
+    pub const UNSIGNED_INT_VEC4: u32 = 0x8DC8;
+    #[allow(non_upper_case_globals)]
+    pub const FLOAT_MAT2x3: u32 = 0x8B65;
+    #[allow(non_upper_case_globals)]
+    pub const FLOAT_MAT2x4: u32 = 0x8B66;
+    #[allow(non_upper_case_globals)]
+    pub const FLOAT_MAT3x2: u32 = 0x8B67;
+    #[allow(non_upper_case_globals)]
+    pub const FLOAT_MAT3x4: u32 = 0x8B68;
+    #[allow(non_upper_case_globals)]
+    pub const FLOAT_MAT4x2: u32 = 0x8B69;
+    #[allow(non_upper_case_globals)]
+    pub const FLOAT_MAT4x3: u32 = 0x8B6A;
+    pub const SAMPLER_3D: u32 = 0x8B5F;
+    pub const SAMPLER_2D_SHADOW: u32 = 0x8B62;
+    pub const SAMPLER_2D_ARRAY: u32 = 0x8DC1;
+    pub const SAMPLER_2D_ARRAY_SHADOW: u32 = 0x8DC4;
+    pub const SAMPLER_CUBE_SHADOW: u32 = 0x8DC5;
+    pub const INT_SAMPLER_2D: u32 = 0x8DCA;
+    pub const INT_SAMPLER_3D: u32 = 0x8DCB;
+    pub const INT_SAMPLER_CUBE: u32 = 0x8DCC;
+    pub const INT_SAMPLER_2D_ARRAY: u32 = 0x8DCF;
+    pub const UNSIGNED_INT_SAMPLER_2D: u32 = 0x8DD2;
+    pub const UNSIGNED_INT_SAMPLER_3D: u32 = 0x8DD3;
+    pub const UNSIGNED_INT_SAMPLER_CUBE: u32 = 0x8DD4;
+    pub const UNSIGNED_INT_SAMPLER_2D_ARRAY: u32 = 0x8DD7;
 
-    /// Every type a GLES 2.0 uniform has, with its value words per element.
-    pub const TYPES: [(u32, u32); 17] = [
+    /// Every uniform type the stream carries, with its value words per
+    /// element: GLES 2.0's (the first 17), then those version 24 adds.
+    /// A matrix's words are its columns, each `rows` words; a sampler's
+    /// one word is its texture unit.
+    pub const TYPES: [(u32, u32); 40] = [
         (FLOAT, 1), (FLOAT_VEC2, 2), (FLOAT_VEC3, 3), (FLOAT_VEC4, 4),
         (INT, 1), (INT_VEC2, 2), (INT_VEC3, 3), (INT_VEC4, 4),
         (BOOL, 1), (BOOL_VEC2, 2), (BOOL_VEC3, 3), (BOOL_VEC4, 4),
         (FLOAT_MAT2, 4), (FLOAT_MAT3, 9), (FLOAT_MAT4, 16),
         (SAMPLER_2D, 1), (SAMPLER_CUBE, 1),
+        (UNSIGNED_INT, 1), (UNSIGNED_INT_VEC2, 2), (UNSIGNED_INT_VEC3, 3), (UNSIGNED_INT_VEC4, 4),
+        (FLOAT_MAT2x3, 6), (FLOAT_MAT2x4, 8), (FLOAT_MAT3x2, 6),
+        (FLOAT_MAT3x4, 12), (FLOAT_MAT4x2, 8), (FLOAT_MAT4x3, 12),
+        (SAMPLER_3D, 1), (SAMPLER_2D_SHADOW, 1), (SAMPLER_2D_ARRAY, 1),
+        (SAMPLER_2D_ARRAY_SHADOW, 1), (SAMPLER_CUBE_SHADOW, 1),
+        (INT_SAMPLER_2D, 1), (INT_SAMPLER_3D, 1), (INT_SAMPLER_CUBE, 1), (INT_SAMPLER_2D_ARRAY, 1),
+        (UNSIGNED_INT_SAMPLER_2D, 1), (UNSIGNED_INT_SAMPLER_3D, 1),
+        (UNSIGNED_INT_SAMPLER_CUBE, 1), (UNSIGNED_INT_SAMPLER_2D_ARRAY, 1),
     ];
+
+    /// What a sampler returns (GLSL ES 3.00 §8.8): floating-point
+    /// components, signed or unsigned integer ones, or a depth comparison's
+    /// result. WebGL 2 draws a sampler only from a texture of a matching
+    /// format, and an incomplete texture samples as a (0, 0, 0, 1) texture
+    /// of the sampler's kind (`TextureBindBlack`).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum SampleKind {
+        Float = 0,
+        Int = 1,
+        Uint = 2,
+        Shadow = 3,
+    }
+
+    impl SampleKind {
+        /// The kind a `TextureBindBlack` names by `v`: any but `Float`,
+        /// which `TextureBind`'s texture 0 already is.
+        pub const fn of_black(v: u32) -> Option<SampleKind> {
+            match v {
+                1 => Some(SampleKind::Int),
+                2 => Some(SampleKind::Uint),
+                3 => Some(SampleKind::Shadow),
+                _ => None,
+            }
+        }
+    }
+
+    /// The texture target and kind a sampler of type `ty` reads (ES 3.0.6
+    /// Table 2.10), `None` for a type that is no sampler.
+    pub const fn sampler(ty: u32) -> Option<(u32, SampleKind)> {
+        use super::tex::{TEXTURE_2D, TEXTURE_2D_ARRAY, TEXTURE_3D, TEXTURE_CUBE_MAP};
+        use SampleKind::{Float, Int, Shadow, Uint};
+        Some(match ty {
+            SAMPLER_2D => (TEXTURE_2D, Float),
+            SAMPLER_3D => (TEXTURE_3D, Float),
+            SAMPLER_CUBE => (TEXTURE_CUBE_MAP, Float),
+            SAMPLER_2D_ARRAY => (TEXTURE_2D_ARRAY, Float),
+            SAMPLER_2D_SHADOW => (TEXTURE_2D, Shadow),
+            SAMPLER_CUBE_SHADOW => (TEXTURE_CUBE_MAP, Shadow),
+            SAMPLER_2D_ARRAY_SHADOW => (TEXTURE_2D_ARRAY, Shadow),
+            INT_SAMPLER_2D => (TEXTURE_2D, Int),
+            INT_SAMPLER_3D => (TEXTURE_3D, Int),
+            INT_SAMPLER_CUBE => (TEXTURE_CUBE_MAP, Int),
+            INT_SAMPLER_2D_ARRAY => (TEXTURE_2D_ARRAY, Int),
+            UNSIGNED_INT_SAMPLER_2D => (TEXTURE_2D, Uint),
+            UNSIGNED_INT_SAMPLER_3D => (TEXTURE_3D, Uint),
+            UNSIGNED_INT_SAMPLER_CUBE => (TEXTURE_CUBE_MAP, Uint),
+            UNSIGNED_INT_SAMPLER_2D_ARRAY => (TEXTURE_2D_ARRAY, Uint),
+            _ => return None,
+        })
+    }
+
+    /// The GLES 2.0 types: `TYPES[..ES2_TYPES]`.
+    const ES2_TYPES: usize = 17;
 
     /// The value words of one element of `ty`, `None` for no uniform type.
     pub fn components(ty: u32) -> Option<u32> {
         TYPES.iter().find(|&&(t, _)| t == ty).map(|&(_, n)| n)
+    }
+
+    /// The stream version that added uniform type `ty`, `None` for no
+    /// uniform type.
+    pub fn since(ty: u32) -> Option<u16> {
+        let index = TYPES.iter().position(|&(t, _)| t == ty)?;
+        Some(if index < ES2_TYPES { 23 } else { 24 })
     }
 
     /// The value words of `count` elements of `ty`: `None` for no uniform
@@ -1075,6 +2185,33 @@ pub mod uni {
 /// definition of the GLES 2.0 blend factors WebGL 2 refuses
 /// (`constant_blend_conflict`, version 16), which the executor refuses and
 /// the guest driver lowers (slice 4b ruling F12).
+/// OpenGL ES 3.0's occlusion queries (`QueryBegin`, `QueryEnd`, stream
+/// version 24; OpenGL ES 3.0.6 §2.14, §4.1.6).
+pub mod query {
+    /// `GL_ANY_SAMPLES_PASSED`.
+    pub const ANY_SAMPLES_PASSED: u32 = 0x8C2F;
+    /// `GL_ANY_SAMPLES_PASSED_CONSERVATIVE`: the implementation may answer
+    /// 1 when no sample passed; the executor answers it exactly, as WebGL
+    /// 2 lets the platform do.
+    pub const ANY_SAMPLES_PASSED_CONSERVATIVE: u32 = 0x8D6A;
+    /// The targets a `QueryBegin` or `QueryEnd` names. A query of each
+    /// may be active at once (§2.14); a `QueryEnd` names the target whose
+    /// query it ends. `GL_TRANSFORM_FEEDBACK_PRIMITIVES_WRITTEN` is not
+    /// one: the guest driver counts the primitives every capturing draw
+    /// writes, which only its model decides.
+    pub const TARGETS: [u32; 2] = [ANY_SAMPLES_PASSED, ANY_SAMPLES_PASSED_CONSERVATIVE];
+    /// `QueryEnd.dst` for an end whose result nothing reads.
+    pub const NO_RESULT: u32 = u32::MAX;
+    /// The bytes of a result: a little-endian `u32`, 0 or 1, the type
+    /// `glGetQueryObjectuiv` answers.
+    pub const RESULT_BYTES: u32 = 4;
+
+    /// `target`'s index in `TARGETS`, if it is one.
+    pub fn index(target: u32) -> Option<usize> {
+        TARGETS.iter().position(|&t| t == target)
+    }
+}
+
 pub mod draw {
     /// The words of `DrawState`.
     pub const STATE_WORDS: usize = 31;
@@ -1104,7 +2241,8 @@ pub mod draw {
     pub const ONE_MINUS_CONSTANT_COLOR: u32 = 0x8002;
     pub const CONSTANT_ALPHA: u32 = 0x8003;
     pub const ONE_MINUS_CONSTANT_ALPHA: u32 = 0x8004;
-    /// GLES 2.0.25 Table 4.2; `SRC_ALPHA_SATURATE` is a source factor only.
+    /// GLES 2.0.25 Table 4.2, where `SRC_ALPHA_SATURATE` is a source
+    /// factor only; ES 3.0.6 Table 4.2 makes it a destination factor too.
     pub const BLEND_FACTORS: [u32; 14] = [
         ZERO, ONE, SRC_COLOR, ONE_MINUS_SRC_COLOR, DST_COLOR, ONE_MINUS_DST_COLOR, SRC_ALPHA,
         ONE_MINUS_SRC_ALPHA, DST_ALPHA, ONE_MINUS_DST_ALPHA, CONSTANT_COLOR, ONE_MINUS_CONSTANT_COLOR,
@@ -1113,7 +2251,11 @@ pub mod draw {
     pub const FUNC_ADD: u32 = 0x8006;
     pub const FUNC_SUBTRACT: u32 = 0x800A;
     pub const FUNC_REVERSE_SUBTRACT: u32 = 0x800B;
-    pub const BLEND_EQUATIONS: [u32; 3] = [FUNC_ADD, FUNC_SUBTRACT, FUNC_REVERSE_SUBTRACT];
+    /// ES 3.0's two blend equations past GLES 2.0's (ES 3.0.6 §4.1.7).
+    pub const MIN: u32 = 0x8007;
+    pub const MAX: u32 = 0x8008;
+    /// ES 3.0.6 §4.1.7's blend equations; GLES 2.0 has the first three.
+    pub const BLEND_EQUATIONS: [u32; 5] = [FUNC_ADD, FUNC_SUBTRACT, FUNC_REVERSE_SUBTRACT, MIN, MAX];
     pub const NEVER: u32 = 0x0200;
     pub const LESS: u32 = 0x0201;
     pub const ALWAYS: u32 = 0x0207;
@@ -1140,6 +2282,20 @@ pub mod draw {
     /// The largest `first + count` of a draw, and `count` of an indexed
     /// one: WebGL takes them as `GLint` and `GLsizei`.
     pub const MAX_VERTICES: u32 = i32::MAX as u32;
+    /// The most instances of an instanced draw (version 24): WebGL 2 takes
+    /// `instanceCount` as `GLsizei`.
+    pub const MAX_INSTANCES: u32 = i32::MAX as u32;
+    /// The transform feedback buffer binding points a `FeedbackDraw`
+    /// names (`GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS`, version 24).
+    pub const FEEDBACK_POINTS: usize = super::limits::MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS as usize;
+
+    /// Whether `mode` is a primitive mode transform feedback captures:
+    /// POINTS, LINES or TRIANGLES (OpenGL ES 3.0.6 §2.15.2). OpenGL ES 3.0
+    /// draws only that mode while it captures, so a `FeedbackDraw`'s mode
+    /// is both.
+    pub const fn feedback_mode_ok(mode: u32) -> bool {
+        matches!(mode, 0 | 1 | TRIANGLES)
+    }
 
     /// The bytes of one index of `type_`, a type a `DrawIndexed` may
     /// carry: `INDEX_TYPES`, and `UNSIGNED_INT`, which the driver sends
@@ -1208,6 +2364,32 @@ pub mod prog {
     /// guest driver submits what is queued before a `ProgramCreate` that
     /// would pass it; the executor faults a stream that does (`EINVAL`).
     pub const MAX_STREAM_INTERFACE_BYTES: usize = MAX_INTERFACE_BYTES;
+    /// `ProgramCreateEs3`'s buffer modes (OpenGL ES 3.0.6 §2.15.2):
+    /// GL's `INTERLEAVED_ATTRIBS` and `SEPARATE_ATTRIBS`, which WebGL 2
+    /// shares.
+    pub const INTERLEAVED_ATTRIBS: u32 = 0x8C8C;
+    pub const SEPARATE_ATTRIBS: u32 = 0x8C8D;
+    /// The most varyings one program captures: each takes at least one of
+    /// the interleaved mode's `limits::MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS`
+    /// components, and the separate mode takes fewer.
+    pub const MAX_FEEDBACK_VARYINGS: u32 = super::limits::MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS as u32;
+    /// The most uniform blocks one program reads: its block `i` reads
+    /// uniform buffer binding point `i` (`UniformBufferBind`), and there
+    /// are `limits::MAX_UNIFORM_BUFFER_BINDINGS` of them, as many as
+    /// `limits::MAX_COMBINED_UNIFORM_BLOCKS` lets a program use.
+    pub const MAX_BLOCKS: u32 = super::limits::MAX_UNIFORM_BUFFER_BINDINGS as u32;
+
+    /// Whether a program may capture `varyings` varyings in buffer mode
+    /// `mode`: one to `MAX_FEEDBACK_VARYINGS` interleaved, or one to
+    /// `limits::MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS` separate.
+    pub fn feedback_ok(varyings: u32, mode: u32) -> bool {
+        let most = match mode {
+            INTERLEAVED_ATTRIBS => MAX_FEEDBACK_VARYINGS,
+            SEPARATE_ATTRIBS => super::limits::MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS as u32,
+            _ => return false,
+        };
+        (1..=most).contains(&varyings)
+    }
 
     /// A program's interface table, `ProgramCreate.interface`: what the
     /// executor binds and looks up by name. Layout, all little-endian:
@@ -1215,6 +2397,8 @@ pub mod prog {
     /// ```text
     /// attributes x { location: u32, name: u32 }              by increasing location
     /// uniforms   x { location: u32, name: u32, type_: u32 }  by increasing location
+    /// varyings   x { name: u32 }                             in capture order
+    /// blocks     x { name: u32 }                             by block index
     /// names: NUL-terminated strings
     /// ```
     ///
@@ -1227,11 +2411,25 @@ pub mod prog {
     /// binds before linking; a uniform location is the guest driver's
     /// (below `MAX_UNIFORM_LOCATIONS`), which the executor resolves once.
     /// A table with no pairs is one NUL byte, so its entry is not empty.
+    ///
+    /// Version 24's `ProgramCreateEs3` adds the varyings the program
+    /// captures in transform feedback (OpenGL ES 3.0.6 §2.15.2), at most
+    /// `MAX_FEEDBACK_VARYINGS`, each named as the emitted vertex shader
+    /// names it (a built-in such as `gl_Position` as GLSL does), which the
+    /// executor gives WebGL before the link. It adds the program's
+    /// uniform blocks too (OpenGL ES 3.0.6 §2.12.6), at most `MAX_BLOCKS`,
+    /// each named as the emitted program names it (`_kB`, `_kA[1]`) in
+    /// the guest driver's block index order: after the link the executor
+    /// makes block `i` read uniform buffer binding point `i`, which a
+    /// `UniformBufferBind` fills for each draw. A `ProgramCreate` table
+    /// has neither, so its layout is version 23's.
     #[derive(Clone, Copy, Debug)]
     pub struct Interface<'a> {
         bytes: &'a [u8],
         attributes: u32,
         uniforms: u32,
+        varyings: u32,
+        blocks: u32,
     }
 
     fn name_ok(b: u8) -> bool {
@@ -1240,9 +2438,19 @@ pub mod prog {
 
     /// The bytes a table of these entries takes, `None` if a name is
     /// empty, too long or holds a byte a table refuses.
-    pub fn interface_len(attributes: &[(u32, &str)], uniforms: &[(u32, &str, u32)]) -> Option<usize> {
-        let mut len = 8 * attributes.len() + 12 * uniforms.len();
-        let names = attributes.iter().map(|&(_, n)| n).chain(uniforms.iter().map(|&(_, n, _)| n));
+    pub fn interface_len(
+        attributes: &[(u32, &str)],
+        uniforms: &[(u32, &str, u32)],
+        varyings: &[&str],
+        blocks: &[&str],
+    ) -> Option<usize> {
+        let mut len = entries_len(attributes.len(), uniforms.len(), varyings.len() + blocks.len());
+        let names = attributes
+            .iter()
+            .map(|&(_, n)| n)
+            .chain(uniforms.iter().map(|&(_, n, _)| n))
+            .chain(varyings.iter().copied())
+            .chain(blocks.iter().copied());
         for name in names {
             if name.is_empty() || name.len() > MAX_NAME || !name.bytes().all(name_ok) {
                 return None;
@@ -1252,24 +2460,41 @@ pub mod prog {
         Some(len.max(1))
     }
 
+    /// The bytes of a table's entries, before its names: a varying's or a
+    /// block's entry is one word, so `names` counts both.
+    fn entries_len(attributes: usize, uniforms: usize, names: usize) -> usize {
+        8 * attributes + 12 * uniforms + 4 * names
+    }
+
     /// Writes the table of these entries into `out`, which holds exactly
     /// `interface_len` bytes.
-    pub fn write_interface(out: &mut [u8], attributes: &[(u32, &str)], uniforms: &[(u32, &str, u32)]) {
-        let mut at = 8 * attributes.len() + 12 * uniforms.len();
-        let mut name = |out: &mut [u8], entry: usize, location: u32, text: &str| {
-            out[entry..entry + 4].copy_from_slice(&location.to_le_bytes());
-            out[entry + 4..entry + 8].copy_from_slice(&(at as u32).to_le_bytes());
+    pub fn write_interface(
+        out: &mut [u8],
+        attributes: &[(u32, &str)],
+        uniforms: &[(u32, &str, u32)],
+        varyings: &[&str],
+        blocks: &[&str],
+    ) {
+        let mut at = entries_len(attributes.len(), uniforms.len(), varyings.len() + blocks.len());
+        // Writes a name and its offset at `entry`.
+        let mut name = |out: &mut [u8], entry: usize, text: &str| {
+            out[entry..entry + 4].copy_from_slice(&(at as u32).to_le_bytes());
             out[at..at + text.len()].copy_from_slice(text.as_bytes());
             out[at + text.len()] = 0;
             at += text.len() + 1;
         };
         for (i, &(location, text)) in attributes.iter().enumerate() {
-            name(out, 8 * i, location, text);
+            out[8 * i..8 * i + 4].copy_from_slice(&location.to_le_bytes());
+            name(out, 8 * i + 4, text);
         }
         for (i, &(location, text, type_)) in uniforms.iter().enumerate() {
             let entry = 8 * attributes.len() + 12 * i;
-            name(out, entry, location, text);
+            out[entry..entry + 4].copy_from_slice(&location.to_le_bytes());
+            name(out, entry + 4, text);
             out[entry + 8..entry + 12].copy_from_slice(&type_.to_le_bytes());
+        }
+        for (i, text) in varyings.iter().chain(blocks).enumerate() {
+            name(out, 8 * attributes.len() + 12 * uniforms.len() + 4 * i, text);
         }
         if at == 0 {
             out[0] = 0;
@@ -1277,17 +2502,34 @@ pub mod prog {
     }
 
     impl<'a> Interface<'a> {
-        /// The table in `bytes` with `attributes` and `uniforms` pairs, or
-        /// `None` unless every pair and name follows the layout.
-        pub fn parse(bytes: &'a [u8], attributes: u32, uniforms: u32) -> Option<Interface<'a>> {
-            if attributes > vtx::MAX_ATTRIBS || uniforms > MAX_UNIFORM_LOCATIONS || bytes.len() > MAX_INTERFACE_BYTES {
+        /// The table in `bytes` with `attributes` and `uniforms` pairs,
+        /// `varyings` captured varyings and `blocks` uniform blocks, or
+        /// `None` unless every entry and name follows the layout.
+        pub fn parse(
+            bytes: &'a [u8],
+            attributes: u32,
+            uniforms: u32,
+            varyings: u32,
+            blocks: u32,
+        ) -> Option<Interface<'a>> {
+            if attributes > vtx::MAX_ATTRIBS
+                || uniforms > MAX_UNIFORM_LOCATIONS
+                || varyings > MAX_FEEDBACK_VARYINGS
+                || blocks > MAX_BLOCKS
+                || bytes.len() > MAX_INTERFACE_BYTES
+            {
                 return None;
             }
-            let entries = 8 * attributes as usize + 12 * uniforms as usize;
+            let entries = entries_len(attributes as usize, uniforms as usize, (varyings + blocks) as usize);
             if bytes.len() < entries.max(1) {
                 return None;
             }
-            let table = Interface { bytes, attributes, uniforms };
+            let table = Interface { bytes, attributes, uniforms, varyings, blocks };
+            let name_ok_at = |at: usize| {
+                let rest = bytes.get(at..).filter(|_| at >= entries)?;
+                let len = rest.iter().position(|&b| b == 0)?;
+                (len > 0 && len <= MAX_NAME && rest[..len].iter().all(|&b| name_ok(b))).then_some(())
+            };
             for (uniform, count, limit) in [(false, attributes, vtx::MAX_ATTRIBS), (true, uniforms, MAX_UNIFORM_LOCATIONS)] {
                 let mut previous = None;
                 for i in 0..count {
@@ -1300,13 +2542,11 @@ pub mod prog {
                         return None;
                     }
                     previous = Some(location);
-                    let at = u32_at(bytes, entry + 4) as usize;
-                    let rest = bytes.get(at..).filter(|_| at >= entries)?;
-                    let len = rest.iter().position(|&b| b == 0)?;
-                    if len == 0 || len > MAX_NAME || !rest[..len].iter().all(|&b| name_ok(b)) {
-                        return None;
-                    }
+                    name_ok_at(u32_at(bytes, entry + 4) as usize)?;
                 }
+            }
+            for i in 0..varyings + blocks {
+                name_ok_at(u32_at(bytes, table.varying_entry(i)) as usize)?;
             }
             Some(table)
         }
@@ -1316,11 +2556,21 @@ pub mod prog {
             if uniform { 8 * self.attributes as usize + 12 * i as usize } else { 8 * i as usize }
         }
 
-        fn name(&self, entry: usize) -> (u32, &'a str) {
-            let location = u32_at(self.bytes, entry);
-            let rest = &self.bytes[u32_at(self.bytes, entry + 4) as usize..];
+        /// The byte offset of varying entry `i`; block entry `i` is varying
+        /// entry `varyings + i`.
+        fn varying_entry(&self, i: u32) -> usize {
+            entries_len(self.attributes as usize, self.uniforms as usize, i as usize)
+        }
+
+        /// The name whose offset is the word at `at`.
+        fn text(&self, at: usize) -> &'a str {
+            let rest = &self.bytes[u32_at(self.bytes, at) as usize..];
             let len = rest.iter().position(|&b| b == 0).expect("parse found the NUL");
-            (location, core::str::from_utf8(&rest[..len]).expect("parse checked the bytes are ASCII"))
+            core::str::from_utf8(&rest[..len]).expect("parse checked the bytes are ASCII")
+        }
+
+        fn name(&self, entry: usize) -> (u32, &'a str) {
+            (u32_at(self.bytes, entry), self.text(entry + 4))
         }
 
         /// The attributes' (location, name) pairs, in table order.
@@ -1335,6 +2585,24 @@ pub mod prog {
                 let (location, name) = self.name(entry);
                 (location, name, u32_at(self.bytes, entry + 8))
             })
+        }
+
+        /// The captured varyings' emitted names, in capture order.
+        pub fn varyings(&self) -> impl Iterator<Item = &'a str> + '_ {
+            (0..self.varyings).map(|i| self.text(self.varying_entry(i)))
+        }
+
+        /// The uniform blocks' emitted names, by block index.
+        pub fn blocks(&self) -> impl Iterator<Item = &'a str> + '_ {
+            (self.varyings..self.varyings + self.blocks).map(|i| self.text(self.varying_entry(i)))
+        }
+
+        /// The stream version a table needs: 24 if it names a uniform type
+        /// version 24 added (`uni::since`), captures varyings or names
+        /// blocks, else 23. A reader refuses the table in an older stream.
+        pub fn since(&self) -> u16 {
+            let types = self.uniforms().filter_map(|(_, _, ty)| uni::since(ty)).max().unwrap_or(23);
+            if self.varyings > 0 || self.blocks > 0 { 24 } else { types }
         }
     }
 }
@@ -1396,6 +2664,58 @@ pub const REQUIRED_LIMITS: &[Limit] = {
     ]
 };
 
+/// The renderer limits behind an OpenGL ES 3.0 context's fixed values
+/// beyond `REQUIRED_LIMITS`. A renderer that meets `REQUIRED_LIMITS` but
+/// not these still serves OpenGL ES 2.0: the driver asks for them with
+/// `Op::RequireEs3Limits`, at its display probe, and offers ES 3.0 only
+/// where they are met.
+pub const REQUIRED_LIMITS_ES3: &[Limit] = {
+    use limits::*;
+    &[
+        at_least(
+            GL_MAX_VERTEX_UNIFORM_VECTORS,
+            0,
+            MAX_VERTEX_UNIFORM_VECTORS_ES3 + RESERVED_VERTEX_UNIFORM_VECTORS + SWIZZLE_UNIFORM_VECTORS,
+        ),
+        at_least(
+            GL_MAX_FRAGMENT_UNIFORM_VECTORS,
+            0,
+            MAX_FRAGMENT_UNIFORM_VECTORS_ES3 + RESERVED_FRAGMENT_UNIFORM_VECTORS + SWIZZLE_UNIFORM_VECTORS,
+        ),
+        at_least(GL_MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS, 0, MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS),
+        at_least(GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS, 0, MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS),
+        at_least(GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS, 0, MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS),
+        at_least(GL_MAX_UNIFORM_BUFFER_BINDINGS, 0, MAX_UNIFORM_BUFFER_BINDINGS),
+        Limit {
+            pname: GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT,
+            index: 0,
+            bound: Bound::AtMost,
+            value: UNIFORM_BUFFER_OFFSET_ALIGNMENT,
+        },
+        at_least(GL_MAX_DRAW_BUFFERS, 0, MAX_DRAW_BUFFERS),
+        at_least(GL_MAX_COLOR_ATTACHMENTS, 0, MAX_COLOR_ATTACHMENTS),
+        at_least(GL_MAX_SAMPLES, 0, MAX_SAMPLES),
+        at_least(GL_MAX_VERTEX_UNIFORM_BLOCKS, 0, MAX_VERTEX_UNIFORM_BLOCKS),
+        at_least(GL_MAX_FRAGMENT_UNIFORM_BLOCKS, 0, MAX_FRAGMENT_UNIFORM_BLOCKS),
+        at_least(GL_MAX_COMBINED_UNIFORM_BLOCKS, 0, MAX_COMBINED_UNIFORM_BLOCKS),
+        at_least(GL_MAX_UNIFORM_BLOCK_SIZE, 0, MAX_UNIFORM_BLOCK_SIZE),
+        at_least(GL_MAX_TEXTURE_LOD_BIAS, 0, MAX_TEXTURE_LOD_BIAS),
+        // A shader's own uniforms beside the vectors every emitted shader
+        // of an ES 3.0 context declares (as for the vectors above).
+        at_least(
+            GL_MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS,
+            0,
+            MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS + 4 * (RESERVED_VERTEX_UNIFORM_VECTORS + SWIZZLE_UNIFORM_VECTORS),
+        ),
+        at_least(
+            GL_MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS,
+            0,
+            MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS
+                + 4 * (RESERVED_FRAGMENT_UNIFORM_VECTORS + SWIZZLE_UNIFORM_VECTORS),
+        ),
+    ]
+};
+
 /// The WebGL 2 extensions a renderer must expose, as it must meet
 /// `REQUIRED_LIMITS`, so the guest driver can advertise fixed extensions
 /// (stream version 21): `EXT_color_buffer_float` makes RGBA16F
@@ -1423,7 +2743,9 @@ pub enum Op {
     /// Set the context's clear-time rasterization state (`StateBlock`).
     SetState = 8,
     /// Create texture `texture` of `target` (`tex::TEXTURE_2D` or
-    /// `tex::TEXTURE_CUBE_MAP`), with no images and the initial parameters.
+    /// `tex::TEXTURE_CUBE_MAP`, and from version 24 `tex::TEXTURE_3D` or
+    /// `tex::TEXTURE_2D_ARRAY`: `tex::target_since`), with no images and
+    /// the initial parameters.
     TextureCreate = 9,
     TextureDestroy = 10,
     /// Specify image `level` of `face` with `internalformat` (= `format`),
@@ -1437,7 +2759,8 @@ pub enum Op {
     TextureCopy = 13,
     /// Replace a region of an image from the bound surface's color buffer.
     TextureCopySub = 14,
-    /// Set one of `tex::PARAMS`.
+    /// Set one of `tex::PARAMS`, or from version 24 `tex::TEXTURE_WRAP_R`
+    /// (`tex::param_since`).
     TextureParam = 15,
     /// Derive levels 1.. of a texture from level 0.
     GenerateMipmap = 16,
@@ -1539,6 +2862,148 @@ pub enum Op {
     /// Copy one image of the texture `TextureOrphan` just gave fresh
     /// storage from its old storage.
     TextureKeep = 51,
+    /// The context needs the renderer to meet `REQUIRED_LIMITS_ES3`;
+    /// otherwise it is lost with `ENOTSUP` (version 24, no payload).
+    RequireEs3Limits = 52,
+    /// Make generic attribute `index`'s array read `size` integer
+    /// components of `type_` (one of `vtx::INTEGER_TYPES`) from buffer
+    /// `buffer`, as `AttribPointer` places them; a draw reads them as
+    /// integers (version 24).
+    AttribIPointer = 53,
+    /// Set generic attribute `index`'s current value to four signed or
+    /// unsigned integers (version 24).
+    AttribCurrentI = 54,
+    /// Make generic attribute `index`'s array advance once every
+    /// `divisor` instances instead of once a vertex; 0: once a vertex
+    /// (version 24).
+    AttribDivisor = 55,
+    /// `Draw` repeated for `instances` instances (version 24).
+    DrawInstanced = 56,
+    /// `DrawIndexed` repeated for `instances` instances (version 24).
+    DrawIndexedInstanced = 57,
+    /// `ProgramCreate` of a program that captures `varyings` vertex
+    /// outputs in transform feedback, in buffer mode `mode`
+    /// (`prog::feedback_ok`), or none (both 0), and reads `blocks` uniform
+    /// blocks, named by its interface table (version 24).
+    ProgramCreateEs3 = 58,
+    /// Copy `size` bytes at `read_offset` of buffer `read`'s store to
+    /// `write_offset` of buffer `write`'s; the two regions lie inside their
+    /// stores and, in one buffer, do not overlap (version 24).
+    BufferCopy = 60,
+    /// Read a rectangle of the bound target as `ReadPixels` does, into
+    /// buffer `buffer`'s store instead of the buffer table
+    /// (`ReadPixelsToBuffer`, version 24).
+    ReadPixelsToBuffer = 61,
+    /// Specify an image as `TextureImage` does, of any OpenGL ES 3.0
+    /// internal format, sized or unsized, and with a depth: of a 2D or cube
+    /// map texture's face, or a 3D or 2D array texture's level (version
+    /// 24). Texels of `tex::FLOAT_32_UNSIGNED_INT_24_8_REV`, which WebGL 2
+    /// takes no data of, are drawn into the image (`tex::webgl_takes_data`).
+    TexImage = 70,
+    /// Replace a region of an image as `TextureSubImage` does, with any
+    /// OpenGL ES 3.0 pair and a z range (version 24), drawing texels of
+    /// `tex::FLOAT_32_UNSIGNED_INT_24_8_REV` as `TexImage` does.
+    TexSubImage = 71,
+    /// Make texture unit `unit` sample a (0, 0, 0, 1) texture of `target`
+    /// of `kind` (a `uni::SampleKind` other than `Float`) in later draws,
+    /// as `TextureBind`'s texture 0 does for a floating-point sampler: an
+    /// incomplete texture's, read by an integer or shadow sampler
+    /// (version 24).
+    TextureBindBlack = 72,
+    /// Replace a `width`x`height` region at (`xoffset`, `yoffset`) of
+    /// layer `zoffset` of a 3D or 2D array image from the bound target's
+    /// color buffer, as `TextureCopySub` does for a 2D image or a cube
+    /// face (`TexCopySub`, version 24).
+    TexCopySub = 73,
+    /// Replace a region of an image as `TexSubImage` does, from the store
+    /// of buffer `buffer` laid out by OpenGL ES 3.0's unpack parameters
+    /// (`TexSubImageFromBuffer`, `tex::unpack_end`; a pixel unpack buffer,
+    /// version 24).
+    TexSubImageFromBuffer = 74,
+    /// Give a texture all `levels` of its images at once, of one sized
+    /// internal format, and make it immutable (`TexStorage`, ES 3.0.6
+    /// §3.8.4, version 24).
+    TexStorage = 75,
+    /// Create sampler object `sampler` (nonzero, not live) with the
+    /// initial parameters of ES 3.0.6 Table 6.10, which are also a new
+    /// WebGL 2 sampler's (version 24).
+    SamplerCreate = 76,
+    /// Destroy sampler `sampler`; every unit that samples with it samples
+    /// with its texture's own parameters again (§3.8.2, version 24).
+    SamplerDestroy = 77,
+    /// Set parameter `pname` of sampler `sampler` (`tex::sampler_param`)
+    /// to `value`, a float's bits for a level of detail
+    /// (`tex::param_is_float`), as `TextureParam` does (version 24).
+    SamplerParam = 78,
+    /// Make unit `unit` sample with sampler `sampler` in later draws,
+    /// whatever texture it holds; sampler 0 makes it sample with that
+    /// texture's own parameters (§3.8.2, version 24).
+    SamplerBind = 79,
+    /// Attach layer `layer` of level `level` of 3D or 2D array texture
+    /// `texture` to one attachment point of a framebuffer object
+    /// (`FramebufferAttachLayer`, ES 3.0.6 §4.4.2.4, version 24).
+    FramebufferAttachLayer = 80,
+    /// Set which color attachments a framebuffer object's fragment colors
+    /// are drawn into and which one reads come from
+    /// (`FramebufferBuffers`, ES 3.0.6 §4.2.1, §4.3.1, version 24).
+    FramebufferBuffers = 81,
+    /// Clear one buffer of the bound target to the values given, as
+    /// `Clear` does under the clear state (`ClearBuffer`, ES 3.0.6
+    /// §4.2.3, version 24).
+    ClearBuffer = 82,
+    /// Copy a rectangle of one framebuffer's read buffer, depth or
+    /// stencil into a rectangle of another's draw buffers, depth or
+    /// stencil (`BlitFramebuffer`, ES 3.0.6 §4.3.3, version 24).
+    BlitFramebuffer = 83,
+    /// Make the contents of attachments of a framebuffer undefined in a
+    /// rectangle (`InvalidateFramebuffer`, ES 3.0.6 §4.5, version 24).
+    InvalidateFramebuffer = 84,
+    /// Give a renderbuffer multisampled storage
+    /// (`RenderbufferStorageMultisample`, ES 3.0.6 §4.4.2.1, version 24).
+    RenderbufferStorageMultisample = 85,
+    /// Make uniform buffer binding point `index` (below
+    /// `limits::MAX_UNIFORM_BUFFER_BINDINGS`) read `size` bytes at `offset`
+    /// (a multiple of `limits::UNIFORM_BUFFER_OFFSET_ALIGNMENT`) of buffer
+    /// `buffer`'s store, a range inside it, for the next draw record only:
+    /// the draw releases every point it bound. The program in use reads
+    /// its uniform block `i` from point `i` (`prog::Interface`), so the
+    /// guest driver sends one for each block the program reads before each
+    /// draw record (version 24).
+    UniformBufferBind = 86,
+    /// Make generic attribute `index`'s array read no buffer (version 24),
+    /// so the array holds no binding to a buffer a `FeedbackDraw` writes:
+    /// WebGL 2 refuses a capture into a buffer bound anywhere else. The
+    /// array is disabled; a later draw that reads it sends its array
+    /// again.
+    AttribDetach = 90,
+    /// `Draw` (`instances` 1) or `DrawInstanced` of `mode` while capturing
+    /// the program's transform feedback varyings into the ranges of
+    /// `FeedbackDraw` (OpenGL ES 3.0.6 §2.15.2, version 24).
+    FeedbackDraw = 91,
+    /// Make an occlusion query of `target` (`query::TARGETS`) active: the
+    /// draws until the matching `QueryEnd` count toward its result
+    /// (OpenGL ES 3.0.6 §2.14, §4.1.6, version 24). At most one query of
+    /// each target is active.
+    QueryBegin = 92,
+    /// End the active query of `target` and write its result, 1 if any
+    /// sample of its draws passed the depth test (§4.1.6) and else 0,
+    /// as `query::RESULT_BYTES` little-endian bytes at the start of WRITE
+    /// entry `dst`, before the submission retires; `query::NO_RESULT`
+    /// writes it nowhere (a query deleted while active, version 24).
+    QueryEnd = 93,
+    /// `SurfaceBo` of a multisampled window (OpenGL ES 3.0.6 §3.3, EGL
+    /// 1.5 §3.4's `EGL_SAMPLE_BUFFERS`, version 24): its color, depth and
+    /// stencil are `samples` (1 to `limits::MAX_SAMPLES`) samples per
+    /// pixel, device storage keyed by (the anchor's BO, the bits, the
+    /// count) at the anchor's size, color of the anchor's format. Draws and
+    /// clears with the window bound go to that storage; its color BO holds
+    /// what the last `SurfaceResolve` left.
+    SurfaceBoMultisample = 94,
+    /// Resolve multisampled window `surface`'s samples into its color BO,
+    /// rectangle for rectangle (version 24). Reads and copies of the
+    /// window read the color BO, so the guest driver resolves before
+    /// them, and before a swap hands the BO over.
+    SurfaceResolve = 95,
 }
 
 impl Op {
@@ -1595,7 +3060,78 @@ impl Op {
             49 => Some(Op::RenderbufferFromImage),
             50 => Some(Op::TextureOrphan),
             51 => Some(Op::TextureKeep),
+            52 => Some(Op::RequireEs3Limits),
+            53 => Some(Op::AttribIPointer),
+            54 => Some(Op::AttribCurrentI),
+            55 => Some(Op::AttribDivisor),
+            56 => Some(Op::DrawInstanced),
+            57 => Some(Op::DrawIndexedInstanced),
+            58 => Some(Op::ProgramCreateEs3),
+            60 => Some(Op::BufferCopy),
+            61 => Some(Op::ReadPixelsToBuffer),
+            70 => Some(Op::TexImage),
+            71 => Some(Op::TexSubImage),
+            72 => Some(Op::TextureBindBlack),
+            73 => Some(Op::TexCopySub),
+            74 => Some(Op::TexSubImageFromBuffer),
+            75 => Some(Op::TexStorage),
+            76 => Some(Op::SamplerCreate),
+            77 => Some(Op::SamplerDestroy),
+            78 => Some(Op::SamplerParam),
+            79 => Some(Op::SamplerBind),
+            80 => Some(Op::FramebufferAttachLayer),
+            81 => Some(Op::FramebufferBuffers),
+            82 => Some(Op::ClearBuffer),
+            83 => Some(Op::BlitFramebuffer),
+            84 => Some(Op::InvalidateFramebuffer),
+            85 => Some(Op::RenderbufferStorageMultisample),
+            86 => Some(Op::UniformBufferBind),
+            90 => Some(Op::AttribDetach),
+            91 => Some(Op::FeedbackDraw),
+            92 => Some(Op::QueryBegin),
+            93 => Some(Op::QueryEnd),
+            94 => Some(Op::SurfaceBoMultisample),
+            95 => Some(Op::SurfaceResolve),
             _ => None,
+        }
+    }
+
+    /// The first stream version with this record.
+    pub fn since(self) -> u16 {
+        match self {
+            Op::RequireEs3Limits
+            | Op::AttribIPointer
+            | Op::AttribCurrentI
+            | Op::AttribDivisor
+            | Op::DrawInstanced
+            | Op::DrawIndexedInstanced
+            | Op::ProgramCreateEs3
+            | Op::BufferCopy
+            | Op::ReadPixelsToBuffer
+            | Op::TexImage
+            | Op::TexSubImage
+            | Op::TextureBindBlack
+            | Op::TexCopySub
+            | Op::TexSubImageFromBuffer
+            | Op::TexStorage
+            | Op::SamplerCreate
+            | Op::SamplerDestroy
+            | Op::SamplerParam
+            | Op::SamplerBind
+            | Op::FramebufferAttachLayer
+            | Op::FramebufferBuffers
+            | Op::ClearBuffer
+            | Op::BlitFramebuffer
+            | Op::InvalidateFramebuffer
+            | Op::RenderbufferStorageMultisample
+            | Op::AttribDetach
+            | Op::FeedbackDraw
+            | Op::UniformBufferBind
+            | Op::QueryBegin
+            | Op::QueryEnd
+            | Op::SurfaceBoMultisample
+            | Op::SurfaceResolve => 24,
+            _ => 23,
         }
     }
 
@@ -1652,6 +3188,38 @@ impl Op {
             Op::RenderbufferFromImage => RENDERBUFFER_FROM_IMAGE_PAYLOAD_SIZE,
             Op::TextureOrphan => TEXTURE_ORPHAN_PAYLOAD_SIZE,
             Op::TextureKeep => TEXTURE_KEEP_PAYLOAD_SIZE,
+            Op::RequireEs3Limits => 0,
+            Op::AttribIPointer => ATTRIB_I_POINTER_PAYLOAD_SIZE,
+            Op::AttribCurrentI => ATTRIB_CURRENT_I_PAYLOAD_SIZE,
+            Op::AttribDivisor => ATTRIB_DIVISOR_PAYLOAD_SIZE,
+            Op::DrawInstanced => DRAW_INSTANCED_PAYLOAD_SIZE,
+            Op::DrawIndexedInstanced => DRAW_INDEXED_INSTANCED_PAYLOAD_SIZE,
+            Op::ProgramCreateEs3 => PROGRAM_CREATE_ES3_PAYLOAD_SIZE,
+            Op::BufferCopy => BUFFER_COPY_PAYLOAD_SIZE,
+            Op::ReadPixelsToBuffer => READ_PIXELS_TO_BUFFER_PAYLOAD_SIZE,
+            Op::TexImage => TEX_IMAGE_PAYLOAD_SIZE,
+            Op::TexSubImage => TEX_SUB_IMAGE_PAYLOAD_SIZE,
+            Op::TextureBindBlack => TEXTURE_BIND_BLACK_PAYLOAD_SIZE,
+            Op::TexCopySub => TEX_COPY_SUB_PAYLOAD_SIZE,
+            Op::TexSubImageFromBuffer => TEX_SUB_IMAGE_FROM_BUFFER_PAYLOAD_SIZE,
+            Op::TexStorage => TEX_STORAGE_PAYLOAD_SIZE,
+            Op::SamplerCreate => SAMPLER_CREATE_PAYLOAD_SIZE,
+            Op::SamplerDestroy => SAMPLER_DESTROY_PAYLOAD_SIZE,
+            Op::SamplerParam => SAMPLER_PARAM_PAYLOAD_SIZE,
+            Op::SamplerBind => SAMPLER_BIND_PAYLOAD_SIZE,
+            Op::FramebufferAttachLayer => FRAMEBUFFER_ATTACH_LAYER_PAYLOAD_SIZE,
+            Op::FramebufferBuffers => FRAMEBUFFER_BUFFERS_PAYLOAD_SIZE,
+            Op::ClearBuffer => CLEAR_BUFFER_PAYLOAD_SIZE,
+            Op::BlitFramebuffer => BLIT_FRAMEBUFFER_PAYLOAD_SIZE,
+            Op::InvalidateFramebuffer => INVALIDATE_FRAMEBUFFER_PAYLOAD_SIZE,
+            Op::RenderbufferStorageMultisample => RENDERBUFFER_STORAGE_MULTISAMPLE_PAYLOAD_SIZE,
+            Op::UniformBufferBind => UNIFORM_BUFFER_BIND_PAYLOAD_SIZE,
+            Op::AttribDetach => ATTRIB_DETACH_PAYLOAD_SIZE,
+            Op::FeedbackDraw => FEEDBACK_DRAW_PAYLOAD_SIZE,
+            Op::QueryBegin => QUERY_BEGIN_PAYLOAD_SIZE,
+            Op::QueryEnd => QUERY_END_PAYLOAD_SIZE,
+            Op::SurfaceBoMultisample => SURFACE_BO_MULTISAMPLE_PAYLOAD_SIZE,
+            Op::SurfaceResolve => SURFACE_RESOLVE_PAYLOAD_SIZE,
         }
     }
 }
@@ -1663,7 +3231,8 @@ pub enum Command {
     Clear { mask: u32 },
     /// `type_` is `tex::UNSIGNED_BYTE` (RGBA bytes, 4 per pixel, from a
     /// fixed-point color buffer) or `tex::FLOAT` (RGBA floats, 16 per
-    /// pixel, from a floating-point one).
+    /// pixel, from a floating-point one), or from version 24 another of
+    /// `fb::read_type_since` (`fb::read_pixel_bytes` per pixel).
     ReadPixels { x: i32, y: i32, w: i32, h: i32, type_: u32, buffer: u32 },
     /// `format` is `SURFACE_RGBA8` or `SURFACE_RGB8` (byte 14).
     SurfaceCreate { surface: u32, width: u32, height: u32, depth_bits: u8, stencil_bits: u8, format: u8 },
@@ -1710,8 +3279,12 @@ pub enum Command {
     Draw { mode: u32, first: u32, count: u32 },
     /// Five words in this order.
     DrawIndexed { mode: u32, count: u32, type_: u32, buffer: u32, offset: u32 },
-    /// Two words, then the two bit counts as bytes and two zero bytes.
-    SurfaceBo { surface: u32, anchor: u32, depth_bits: u8, stencil_bits: u8 },
+    /// Two words, then the two bit counts as bytes and two zero bytes; a
+    /// `samples` other than 0 (version 24) is `Op::SurfaceBoMultisample`,
+    /// whose byte 10 is the count.
+    SurfaceBo { surface: u32, anchor: u32, depth_bits: u8, stencil_bits: u8, samples: u8 },
+    /// One word (version 24).
+    SurfaceResolve { surface: u32 },
     /// Two words in this order.
     SurfaceColor { surface: u32, buffer: u32 },
     /// Two words in this order.
@@ -1734,6 +3307,50 @@ pub enum Command {
     TextureOrphan { texture: u32 },
     /// Seven words in field order.
     TextureKeep(TextureKeep),
+    /// No payload.
+    RequireEs3Limits,
+    AttribIPointer(AttribIPointer),
+    /// `index`, `unsigned` as 0 or 1, then the four components' words.
+    AttribCurrentI { index: u32, unsigned: bool, value: [u32; 4] },
+    /// Two words in this order.
+    AttribDivisor { index: u32, divisor: u32 },
+    /// Four words in this order.
+    DrawInstanced { mode: u32, first: u32, count: u32, instances: u32 },
+    /// Six words in this order.
+    DrawIndexedInstanced { mode: u32, count: u32, type_: u32, buffer: u32, offset: u32, instances: u32 },
+    /// Five words in this order.
+    BufferCopy { read: u32, write: u32, read_offset: u32, write_offset: u32, size: u32 },
+    ReadPixelsToBuffer(ReadPixelsToBuffer),
+    TexImage(TexImage),
+    TexSubImage(TexSubImage),
+    /// Three words in this order.
+    TextureBindBlack { unit: u32, target: u32, kind: u32 },
+    TexCopySub(TexCopySub),
+    TexSubImageFromBuffer(TexSubImageFromBuffer),
+    TexStorage(TexStorage),
+    SamplerCreate { sampler: u32 },
+    SamplerDestroy { sampler: u32 },
+    /// Three words in this order.
+    SamplerParam { sampler: u32, pname: u32, value: u32 },
+    /// Two words in this order.
+    SamplerBind { unit: u32, sampler: u32 },
+    FramebufferAttachLayer(FramebufferAttachLayer),
+    /// Three words in this order: `draw` is a mask of `fb::DRAW_MASK`
+    /// bits, `read` `fb::READ_NONE` or a color attachment point.
+    FramebufferBuffers { framebuffer: u32, draw: u32, read: u32 },
+    ClearBuffer(ClearBuffer),
+    BlitFramebuffer(BlitFramebuffer),
+    InvalidateFramebuffer(InvalidateFramebuffer),
+    RenderbufferStorageMultisample(RenderbufferStorageMultisample),
+    /// Four words in this order.
+    UniformBufferBind { index: u32, buffer: u32, offset: u32, size: u32 },
+    /// One word.
+    AttribDetach { index: u32 },
+    FeedbackDraw(FeedbackDraw),
+    /// One word.
+    QueryBegin { target: u32 },
+    /// Two words in this order.
+    QueryEnd { target: u32, dst: u32 },
 }
 
 /// An image's storage as `ImageCreate` and `ImageImport` describe it: a
@@ -1952,6 +3569,12 @@ pub struct UniformData {
 /// `ProgramCreate`'s payload: six words in this order. `vertex`,
 /// `fragment` and `interface` are buffer table indices; `attributes` and
 /// `uniforms` count the interface table's pairs.
+///
+/// `varyings`, `mode` and `blocks` are `ProgramCreateEs3`'s three further
+/// words: the interface table's captured varyings, the transform feedback
+/// buffer mode (0 with no varyings) and the table's uniform blocks. A
+/// program with none of them has 0 for all three and is a `ProgramCreate`
+/// record, so the encoder writes the record its fields describe.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProgramCreate {
     pub program: u32,
@@ -1960,6 +3583,9 @@ pub struct ProgramCreate {
     pub interface: u32,
     pub attributes: u32,
     pub uniforms: u32,
+    pub varyings: u32,
+    pub mode: u32,
+    pub blocks: u32,
 }
 
 /// `AttribPointer`'s payload: seven words in this order, `normalized` as 0
@@ -1975,6 +3601,85 @@ pub struct AttribPointer {
     pub offset: u32,
 }
 
+/// `AttribIPointer`'s payload: six words in this order. As
+/// `AttribPointer` without `normalized`: integer components are never
+/// normalized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AttribIPointer {
+    pub index: u32,
+    pub buffer: u32,
+    pub size: i32,
+    pub type_: u32,
+    pub stride: i32,
+    pub offset: u32,
+}
+
+/// `FeedbackDraw`'s payload: `mode`, `first`, `count`, `instances`,
+/// `discard` as 0 or 1, then each range's `buffer`, `offset` and `size`.
+///
+/// The draw is `Draw`'s (`instances` 1) or `DrawInstanced`'s, of a mode
+/// `draw::feedback_mode_ok` takes, while the program in use captures its
+/// transform feedback varyings: binding point `i` writes `ranges[i]`, the
+/// `size` bytes at `offset` of buffer `buffer`'s store, from its start.
+/// The points used are a prefix of `ranges`, one for each buffer the
+/// program's buffer mode writes; an unused point has buffer 0 and offset
+/// and size 0. `discard` draws with `GL_RASTERIZER_DISCARD`: the
+/// primitives are captured and never rasterized.
+///
+/// The guest driver models the session OpenGL ES 3.0 keeps open across
+/// draws (`glBeginTransformFeedback` to `glEndTransformFeedback`, with
+/// pauses): each capturing draw is a record of its own whose ranges start
+/// where the session's writes reached, so no WebGL transform feedback
+/// state lives between records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FeedbackDraw {
+    pub mode: u32,
+    pub first: u32,
+    pub count: u32,
+    pub instances: u32,
+    pub discard: bool,
+    pub ranges: [FeedbackRange; draw::FEEDBACK_POINTS],
+}
+
+/// One binding point of a `FeedbackDraw`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FeedbackRange {
+    pub buffer: u32,
+    pub offset: u32,
+    pub size: u32,
+}
+
+impl FeedbackDraw {
+    /// The binding points the draw writes: those before the first with
+    /// buffer 0.
+    pub fn points(&self) -> usize {
+        self.ranges.iter().position(|r| r.buffer == 0).unwrap_or(self.ranges.len())
+    }
+}
+
+/// `ReadPixelsToBuffer`'s payload: nine words in this order, `flip` 0 or
+/// 1. The rectangle is `ReadPixels`'s (`w`x`h` at (`x`, `y`) of the bound
+/// target, as the target stores it) and so is `type_`, `tex::UNSIGNED_BYTE`
+/// (RGBA bytes) or `tex::FLOAT` (RGBA floats, of a floating-point color
+/// buffer). Row `j` of the rectangle, from its bottom, lands at
+/// `offset + j * stride` of buffer `buffer`'s store, or with `flip` at
+/// `offset + (h - 1 - j) * stride`: a window surface is stored top row
+/// first, and GL's rows run bottom up. Bytes between rows keep their
+/// values, so the rows may follow the caller's `GL_PACK_ALIGNMENT` or a
+/// clipped rectangle may land inside a larger one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadPixelsToBuffer {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub type_: u32,
+    pub buffer: u32,
+    pub offset: u32,
+    pub stride: u32,
+    pub flip: bool,
+}
+
 /// `FramebufferAttach`'s payload: six words in this order. `kind` is
 /// `fb::RENDERBUFFER` (`name` a renderbuffer, `target` `fb::RENDERBUFFER`),
 /// `fb::TEXTURE` (`name` a texture, `target` `tex::TEXTURE_2D` or a cube
@@ -1988,6 +3693,176 @@ pub struct FramebufferAttach {
     pub name: u32,
     pub target: u32,
     pub level: i32,
+}
+
+/// `FramebufferAttachLayer`'s payload (stream version 24): five words in
+/// this order. `texture` is a 3D or 2D array texture, `level` one of its
+/// target's levels (`tex::max_size`) and `layer` a slice or layer within
+/// that level's largest depth (`tex::max_depth`), or `texture` is 0 with
+/// `level` and `layer` 0, which detaches the point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FramebufferAttachLayer {
+    pub framebuffer: u32,
+    pub attachment: u32,
+    pub texture: u32,
+    pub level: i32,
+    pub layer: i32,
+}
+
+/// `ClearBuffer`'s payload (stream version 24): nine words in this order,
+/// `value` as a color's four words (a float's bits for `fb::CLEAR_FLOAT`)
+/// and `depth` as a float's bits. `buffer` is one of `fb::CLEAR_COLOR`
+/// (`drawbuffer` below `fb::COLOR_ATTACHMENTS`, with `kind` and `value`),
+/// `fb::CLEAR_DEPTH` (`depth`), `fb::CLEAR_STENCIL` (`stencil`) or
+/// `fb::CLEAR_DEPTH_STENCIL` (both); a word the buffer does not read is
+/// 0, as `drawbuffer` is for all but a color clear (`valid`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClearBuffer {
+    pub buffer: u32,
+    pub drawbuffer: i32,
+    pub kind: u32,
+    pub value: [u32; 4],
+    pub depth: f32,
+    pub stencil: i32,
+}
+
+impl ClearBuffer {
+    /// Whether the record is one a renderer can be given: the words its
+    /// buffer reads are in range (a depth in [0, 1], which ES 3.0.6 §4.2.3
+    /// clamps it to and the guest driver sends clamped), and the others 0.
+    pub fn valid(&self) -> bool {
+        let depth_ok = self.depth.is_finite() && (0.0..=1.0).contains(&self.depth);
+        let no_color = self.kind == 0 && self.value == [0; 4];
+        match self.buffer {
+            fb::CLEAR_COLOR => {
+                (0..fb::COLOR_ATTACHMENTS as i32).contains(&self.drawbuffer)
+                    && self.kind <= fb::CLEAR_UINT
+                    && self.depth.to_bits() == 0
+                    && self.stencil == 0
+            }
+            fb::CLEAR_DEPTH => self.drawbuffer == 0 && no_color && depth_ok && self.stencil == 0,
+            fb::CLEAR_STENCIL => self.drawbuffer == 0 && no_color && self.depth.to_bits() == 0,
+            fb::CLEAR_DEPTH_STENCIL => self.drawbuffer == 0 && no_color && depth_ok,
+            _ => false,
+        }
+    }
+}
+
+/// `BlitFramebuffer`'s payload (stream version 24): seventeen words in
+/// this order. `read` and `draw` are framebuffer objects, or 0 for the
+/// bound surface; `src` and `dst` are each rectangle's x0, y0, x1 and y1
+/// in the framebuffers' storage (the guest driver has flipped a window
+/// surface's y); `mask` is a nonzero set of `fb::BLIT_MASK` bits and
+/// `filter` `tex::NEAREST`, or `tex::LINEAR` for color alone; `resolve`'s
+/// five words follow (`valid`). The read framebuffer's read buffer is
+/// read, and the draw framebuffer's draw buffers written, as
+/// `FramebufferBuffers` set them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlitFramebuffer {
+    pub read: u32,
+    pub draw: u32,
+    pub src: [i32; 4],
+    pub dst: [i32; 4],
+    pub mask: u32,
+    pub filter: u32,
+    pub resolve: BlitResolve,
+}
+
+/// How a blit reaches its destination through a copy: all zero for a
+/// direct blit. Two blits WebGL 2 refuses go through one. A window
+/// surface is stored top row first, so a resolve onto it whose
+/// rectangles are the same in GL coordinates (ES 3.0.6 §4.3.3) is
+/// mirrored in storage, which a multisampled read refuses; and WebGL 2
+/// refuses a blit whose read and draw buffers are one image, which ES 3.0
+/// allows. The part of the read framebuffer from its origin, `width` by
+/// `height`, is copied first into single-sampled images of these formats
+/// (a resolve, from a multisampled one), and that copy is blitted `src`
+/// onto `dst`. `color` is the read buffer's renderbuffer format, `depth`
+/// and `stencil` the read framebuffer's at those points, each nonzero
+/// exactly when `mask` has its bit; a depth and a stencil format both
+/// given are one depth-stencil format, one image at both points.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BlitResolve {
+    pub width: i32,
+    pub height: i32,
+    pub color: u32,
+    pub depth: u32,
+    pub stencil: u32,
+}
+
+impl BlitFramebuffer {
+    /// Whether the record is one a renderer can be given (ES 3.0.6
+    /// §4.3.3's mask and filter rules, and a copy whose images are
+    /// renderbuffer formats). Whether the two framebuffers'
+    /// buffers and sample counts fit each other the guest driver decides.
+    pub fn valid(&self) -> bool {
+        let mask_ok = self.mask != 0 && self.mask & !fb::BLIT_MASK == 0;
+        let filter_ok = self.filter == tex::NEAREST || (self.filter == tex::LINEAR && self.mask == CLEAR_COLOR_BIT);
+        mask_ok && filter_ok && (self.resolve == BlitResolve::default() || self.resolve_valid())
+    }
+
+    fn resolve_valid(&self) -> bool {
+        let r = &self.resolve;
+        let size = 1..=limits::MAX_RENDERBUFFER_SIZE;
+        // The format given for each bit `mask` has, and none for the others.
+        let named = |bit: u32, format: u32, fits: fn(u32) -> bool| {
+            if self.mask & bit != 0 { fits(format) && fb::renderbuffer_format_since(format).is_some() } else { format == 0 }
+        };
+        let color = |f: u32| !fb::has_depth(f) && !fb::has_stencil(f);
+        let one_image = r.depth == 0 || r.stencil == 0 || r.depth == r.stencil;
+        size.contains(&r.width)
+            && size.contains(&r.height)
+            && named(CLEAR_COLOR_BIT, r.color, color)
+            && named(CLEAR_DEPTH_BIT, r.depth, fb::has_depth)
+            && named(CLEAR_STENCIL_BIT, r.stencil, fb::has_stencil)
+            && one_image
+    }
+}
+
+/// `InvalidateFramebuffer`'s payload (stream version 24): six words in this
+/// order. `framebuffer` is a framebuffer object, or 0 for the bound
+/// surface; `attachments` a nonzero set of `fb::ATTACHMENT_MASK` bits
+/// (`fb::SURFACE_ATTACHMENTS` of the surface); `x`, `y`, `w` and `h` the
+/// rectangle in the framebuffer's storage, with `w` and `h` non-negative.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvalidateFramebuffer {
+    pub framebuffer: u32,
+    pub attachments: u32,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl InvalidateFramebuffer {
+    /// Whether the record is one a renderer can be given.
+    pub fn valid(&self) -> bool {
+        let points = if self.framebuffer == 0 { fb::SURFACE_ATTACHMENTS } else { fb::ATTACHMENT_MASK };
+        self.attachments != 0 && self.attachments & !points == 0 && self.w >= 0 && self.h >= 0
+    }
+}
+
+/// `RenderbufferStorageMultisample`'s payload (stream version 24): five
+/// words in this order. `samples` is 1 to `limits::MAX_SAMPLES`, and
+/// `internalformat` a renderbuffer format of version 24 that is not an
+/// integer one (`valid`); the executor checks the size as for
+/// `RenderbufferStorage`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RenderbufferStorageMultisample {
+    pub renderbuffer: u32,
+    pub samples: i32,
+    pub internalformat: u32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl RenderbufferStorageMultisample {
+    /// Whether the sample count and format are ones a renderer stores.
+    pub fn valid(&self) -> bool {
+        (1..=limits::MAX_SAMPLES).contains(&self.samples)
+            && fb::renderbuffer_format_since(self.internalformat).is_some()
+            && !fb::is_integer(self.internalformat)
+    }
 }
 
 /// `TextureImage`'s payload: ten little-endian words in this order.
@@ -2026,8 +3901,163 @@ pub struct TextureSubImage {
     pub buffer_offset: u32,
 }
 
+/// `TexImage`'s payload (stream version 24): eleven words in this order.
+/// The OpenGL ES 3.0 form of `TextureImage`: `internalformat` is a sized
+/// internal format with (`format`, `type_`) a row of ES 3.0.6 Table 3.2
+/// for it, or an unsized one with a row of Table 3.3
+/// (`tex::es3_pixel_bytes`); the data is `depth` images of tight rows.
+/// A 2D image or a cube face has `depth` 1; a 3D or 2D array image's
+/// depth is at most `tex::max_depth`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TexImage {
+    pub texture: u32,
+    /// `tex::TEXTURE_2D`, a cube face, `tex::TEXTURE_3D` or
+    /// `tex::TEXTURE_2D_ARRAY` (`tex::es3_image_target`).
+    pub target: u32,
+    pub level: i32,
+    pub internalformat: u32,
+    pub width: i32,
+    pub height: i32,
+    pub depth: i32,
+    pub format: u32,
+    pub type_: u32,
+    /// A buffer table index, or `tex::NO_BUFFER`.
+    pub buffer: u32,
+    /// Where the tight rows start in entry `buffer` (0 with
+    /// `tex::NO_BUFFER`).
+    pub buffer_offset: u32,
+}
+
+/// `TexSubImage`'s payload (stream version 24): thirteen words in this
+/// order. The OpenGL ES 3.0 form of `TextureSubImage`: (`format`,
+/// `type_`) is a row of ES 3.0.6 Table 3.2 or 3.3 for the image's internal
+/// format, and the region is `width`x`height`x`depth` at (`x`, `y`, `z`);
+/// a 2D image or a cube face has `z` 0 and `depth` 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TexSubImage {
+    pub texture: u32,
+    pub target: u32,
+    pub level: i32,
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub width: i32,
+    pub height: i32,
+    pub depth: i32,
+    pub format: u32,
+    pub type_: u32,
+    pub buffer: u32,
+    pub buffer_offset: u32,
+}
+
+/// `TexCopySub`'s payload (stream version 24): fourteen words in this
+/// order. `TextureCopySub`'s for one layer of a 3D or 2D array image:
+/// `target` is `tex::TEXTURE_3D` or `tex::TEXTURE_2D_ARRAY`, the image's,
+/// and `zoffset` the layer the rectangle lands in. The pairs and the
+/// rectangle obey `TextureCopySub`'s rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TexCopySub {
+    pub texture: u32,
+    pub target: u32,
+    pub level: i32,
+    pub xoffset: i32,
+    pub yoffset: i32,
+    pub zoffset: i32,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub format: u32,
+    pub type_: u32,
+    pub source_format: u32,
+    pub source_type: u32,
+    /// The record flag `COPY_FLIP_Y`, not a payload word.
+    pub flip_y: bool,
+}
+
+/// `TexSubImageFromBuffer`'s payload (stream version 24): sixteen words in
+/// this order. A `TexSubImage` whose pixels come from buffer `buffer`'s
+/// store (a buffer name, not a buffer table entry) instead of a READ
+/// entry: `depth` images from byte `offset`, each `image_height` rows (0:
+/// `height`) of `row_length` pixels (0: `width`), each row padded to
+/// `alignment` (`tex::unpack_end`). The unpack skips are part of
+/// `offset`, as OpenGL ES 3.0 applies them before the first pixel (ES
+/// 3.0.6 §3.7.1). `offset` is a multiple of the type's element
+/// (`tex::type_unit`), and the bytes lie inside the store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TexSubImageFromBuffer {
+    pub texture: u32,
+    pub target: u32,
+    pub level: i32,
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub width: i32,
+    pub height: i32,
+    pub depth: i32,
+    pub format: u32,
+    pub type_: u32,
+    pub buffer: u32,
+    pub offset: u32,
+    pub row_length: i32,
+    pub image_height: i32,
+    pub alignment: u32,
+}
+
+/// `TexStorage`'s payload (stream version 24): seven words in this order.
+/// Texture `texture` of `target`, its own target, gets images 0 through
+/// `levels - 1` of sized internal format `internalformat` (`tex::sized`),
+/// each half the size of the one before and at least 1 (a 2D array's
+/// layer count, `depth`, at every level), with unspecified contents; it
+/// is then immutable (ES 3.0.6 §3.8.4). A 2D or cube map texture's
+/// `depth` is 1, and a cube map's level 0 is square. `levels` is at least
+/// 1 and at most `tex::storage_max_levels`; every size is positive and
+/// within level 0's `tex::max_size` and `tex::max_depth`; a 3D texture is
+/// of no depth or depth-stencil format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TexStorage {
+    pub texture: u32,
+    pub target: u32,
+    pub levels: i32,
+    pub internalformat: u32,
+    pub width: i32,
+    pub height: i32,
+    pub depth: i32,
+}
+
+impl TexStorage {
+    /// Whether the record's sizes, levels and format are ones the
+    /// payload's rules allow, for a texture of its `target`.
+    pub fn valid(&self) -> bool {
+        let Some(sized) = tex::sized(self.internalformat) else { return false };
+        let (Some(max), Some(max_depth)) = (tex::max_size(self.target, 0), tex::max_depth(self.target, 0)) else {
+            return false;
+        };
+        let target_ok = tex::target_since(self.target).is_some();
+        let square = self.target != tex::TEXTURE_CUBE_MAP || self.width == self.height;
+        let depth_ok = if matches!(self.target, tex::TEXTURE_3D | tex::TEXTURE_2D_ARRAY) {
+            (1..=max_depth).contains(&self.depth)
+        } else {
+            self.depth == 1
+        };
+        let max_levels = tex::storage_max_levels(self.target, self.width, self.height, self.depth);
+        target_ok
+            && (1..=max).contains(&self.width)
+            && (1..=max).contains(&self.height)
+            && depth_ok
+            && square
+            && (1..=max_levels).contains(&self.levels)
+            && !(self.target == tex::TEXTURE_3D && sized.depth_bits + sized.stencil_bits > 0)
+    }
+}
+
 /// `TextureCopy`'s payload: eight words in this order. `x, y, width,
-/// height` is the source rectangle in the bound surface.
+/// height` is the source rectangle in the bound surface. `internalformat`
+/// is one of `tex::FORMATS`, or (stream version 24) a sized color format
+/// (`tex::sized`) whose component sizes the guest driver has matched to
+/// the color buffer's (ES 3.0.6 §3.8.5); with `COPY_FLIP_Y`, whose
+/// source is an RGBA8 window surface, only `tex::R8`, `tex::RG8`,
+/// `tex::RGB8` or `tex::RGBA8`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextureCopy {
     pub texture: u32,
@@ -2046,8 +4076,10 @@ pub struct TextureCopy {
 /// `type_` are the destination image's pair; `source_format` and
 /// `source_type` the bound color buffer's, as the guest driver models them
 /// (an RGBA8 surface is RGBA/UNSIGNED_BYTE). Both are `tex::PIXEL_FORMATS`
-/// pairs, the source's of RGB or RGBA. The rectangle lies inside the
-/// bound color buffer.
+/// pairs, the source's of RGB or RGBA; or (stream version 24), for a copy
+/// into a sized image without `COPY_FLIP_Y`, both are the same
+/// `tex::ES3_COPY_PAIRS` pair. The rectangle lies inside the bound color
+/// buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextureCopySub {
     pub texture: u32,
@@ -2077,6 +4109,8 @@ pub enum StreamError {
     BadLength { op: u16, len: u32 },
     /// A payload sets a bit or byte its layout reserves.
     BadField { op: u16 },
+    /// A record newer than the stream's version (`Op::since`).
+    RecordTooNew { op: u16 },
     Overflow,
 }
 
@@ -2291,6 +4325,51 @@ impl<'a> Encoder<'a> {
                 &[a.framebuffer, a.attachment, a.kind, a.name, a.target, a.level as u32],
             ),
             Command::FramebufferBind { framebuffer } => self.words(Op::FramebufferBind, &[framebuffer]),
+            Command::FramebufferAttachLayer(a) => self.words(
+                Op::FramebufferAttachLayer,
+                &[a.framebuffer, a.attachment, a.texture, a.level as u32, a.layer as u32],
+            ),
+            Command::FramebufferBuffers { framebuffer, draw, read } => {
+                self.words(Op::FramebufferBuffers, &[framebuffer, draw, read])
+            }
+            Command::ClearBuffer(c) => self.words(
+                Op::ClearBuffer,
+                &[
+                    c.buffer, c.drawbuffer as u32, c.kind, c.value[0], c.value[1], c.value[2], c.value[3],
+                    c.depth.to_bits(), c.stencil as u32,
+                ],
+            ),
+            Command::BlitFramebuffer(b) => {
+                let [s0, s1, s2, s3] = b.src.map(|v| v as u32);
+                let [d0, d1, d2, d3] = b.dst.map(|v| v as u32);
+                let r = &b.resolve;
+                self.words(
+                    Op::BlitFramebuffer,
+                    &[
+                        b.read, b.draw, s0, s1, s2, s3, d0, d1, d2, d3, b.mask, b.filter, r.width as u32,
+                        r.height as u32, r.color, r.depth, r.stencil,
+                    ],
+                )
+            }
+            Command::InvalidateFramebuffer(i) => self.words(
+                Op::InvalidateFramebuffer,
+                &[i.framebuffer, i.attachments, i.x as u32, i.y as u32, i.w as u32, i.h as u32],
+            ),
+            Command::RenderbufferStorageMultisample(r) => self.words(
+                Op::RenderbufferStorageMultisample,
+                &[r.renderbuffer, r.samples as u32, r.internalformat, r.width as u32, r.height as u32],
+            ),
+            Command::AttribDetach { index } => self.words(Op::AttribDetach, &[index]),
+            Command::QueryBegin { target } => self.words(Op::QueryBegin, &[target]),
+            Command::QueryEnd { target, dst } => self.words(Op::QueryEnd, &[target, dst]),
+            Command::FeedbackDraw(f) => {
+                let mut words = [0u32; FEEDBACK_DRAW_PAYLOAD_SIZE as usize / 4];
+                words[..5].copy_from_slice(&[f.mode, f.first, f.count, f.instances, u32::from(f.discard)]);
+                for (i, r) in f.ranges.iter().enumerate() {
+                    words[5 + 3 * i..8 + 3 * i].copy_from_slice(&[r.buffer, r.offset, r.size]);
+                }
+                self.words(Op::FeedbackDraw, &words)
+            }
             Command::AttribPointer(a) => self.words(
                 Op::AttribPointer,
                 &[a.index, a.buffer, a.size as u32, a.type_, u32::from(a.normalized), a.stride as u32, a.offset],
@@ -2302,10 +4381,17 @@ impl<'a> Encoder<'a> {
             Command::BufferRead { buffer, offset, size, dst } => {
                 self.words(Op::BufferRead, &[buffer, offset, size, dst])
             }
-            Command::ProgramCreate(p) => self.words(
+            Command::ProgramCreate(p) if (p.varyings, p.mode, p.blocks) == (0, 0, 0) => self.words(
                 Op::ProgramCreate,
                 &[p.program, p.vertex, p.fragment, p.interface, p.attributes, p.uniforms],
             ),
+            Command::ProgramCreate(p) => self.words(
+                Op::ProgramCreateEs3,
+                &[p.program, p.vertex, p.fragment, p.interface, p.attributes, p.uniforms, p.varyings, p.mode, p.blocks],
+            ),
+            Command::UniformBufferBind { index, buffer, offset, size } => {
+                self.words(Op::UniformBufferBind, &[index, buffer, offset, size])
+            }
             Command::ProgramDestroy { program } => self.words(Op::ProgramDestroy, &[program]),
             Command::ProgramUse { program } => self.words(Op::ProgramUse, &[program]),
             Command::DrawState(d) => self.words(Op::DrawState, &d.to_words()),
@@ -2314,9 +4400,12 @@ impl<'a> Encoder<'a> {
             Command::DrawIndexed { mode, count, type_, buffer, offset } => {
                 self.words(Op::DrawIndexed, &[mode, count, type_, buffer, offset])
             }
-            Command::SurfaceBo { surface, anchor, depth_bits, stencil_bits } => {
-                self.words(Op::SurfaceBo, &[surface, anchor, u32::from(depth_bits) | u32::from(stencil_bits) << 8])
+            Command::SurfaceBo { surface, anchor, depth_bits, stencil_bits, samples } => {
+                let bits = u32::from(depth_bits) | u32::from(stencil_bits) << 8 | u32::from(samples) << 16;
+                let op = if samples == 0 { Op::SurfaceBo } else { Op::SurfaceBoMultisample };
+                self.words(op, &[surface, anchor, bits])
             }
+            Command::SurfaceResolve { surface } => self.words(Op::SurfaceResolve, &[surface]),
             Command::SurfaceColor { surface, buffer } => self.words(Op::SurfaceColor, &[surface, buffer]),
             Command::TextureFromBo { texture, buffer } => self.words(Op::TextureFromBo, &[texture, buffer]),
             Command::ImageCreate(c) => self.words(
@@ -2339,6 +4428,73 @@ impl<'a> Encoder<'a> {
                 Op::TextureKeep,
                 &[k.texture, k.face, k.level as u32, k.desc.width as u32, k.desc.height as u32, k.desc.format,
                   k.desc.type_],
+            ),
+            Command::RequireEs3Limits => self.words(Op::RequireEs3Limits, &[]),
+            Command::AttribIPointer(a) => self.words(
+                Op::AttribIPointer,
+                &[a.index, a.buffer, a.size as u32, a.type_, a.stride as u32, a.offset],
+            ),
+            Command::AttribCurrentI { index, unsigned, value: [x, y, z, w] } => {
+                self.words(Op::AttribCurrentI, &[index, u32::from(unsigned), x, y, z, w])
+            }
+            Command::AttribDivisor { index, divisor } => self.words(Op::AttribDivisor, &[index, divisor]),
+            Command::DrawInstanced { mode, first, count, instances } => {
+                self.words(Op::DrawInstanced, &[mode, first, count, instances])
+            }
+            Command::DrawIndexedInstanced { mode, count, type_, buffer, offset, instances } => {
+                self.words(Op::DrawIndexedInstanced, &[mode, count, type_, buffer, offset, instances])
+            }
+            Command::BufferCopy { read, write, read_offset, write_offset, size } => {
+                self.words(Op::BufferCopy, &[read, write, read_offset, write_offset, size])
+            }
+            Command::TexImage(t) => self.words(
+                Op::TexImage,
+                &[
+                    t.texture, t.target, t.level as u32, t.internalformat, t.width as u32, t.height as u32,
+                    t.depth as u32, t.format, t.type_, t.buffer, t.buffer_offset,
+                ],
+            ),
+            Command::TexSubImage(t) => self.words(
+                Op::TexSubImage,
+                &[
+                    t.texture, t.target, t.level as u32, t.x as u32, t.y as u32, t.z as u32, t.width as u32,
+                    t.height as u32, t.depth as u32, t.format, t.type_, t.buffer, t.buffer_offset,
+                ],
+            ),
+            Command::TextureBindBlack { unit, target, kind } => {
+                self.words(Op::TextureBindBlack, &[unit, target, kind])
+            }
+            Command::TexCopySub(t) => self.words_flags(
+                Op::TexCopySub,
+                if t.flip_y { COPY_FLIP_Y } else { 0 },
+                &[
+                    t.texture, t.target, t.level as u32, t.xoffset as u32, t.yoffset as u32, t.zoffset as u32,
+                    t.x as u32, t.y as u32, t.width as u32, t.height as u32, t.format, t.type_, t.source_format,
+                    t.source_type,
+                ],
+            ),
+            Command::TexStorage(t) => self.words(
+                Op::TexStorage,
+                &[
+                    t.texture, t.target, t.levels as u32, t.internalformat, t.width as u32, t.height as u32,
+                    t.depth as u32,
+                ],
+            ),
+            Command::SamplerCreate { sampler } => self.words(Op::SamplerCreate, &[sampler]),
+            Command::SamplerDestroy { sampler } => self.words(Op::SamplerDestroy, &[sampler]),
+            Command::SamplerParam { sampler, pname, value } => self.words(Op::SamplerParam, &[sampler, pname, value]),
+            Command::SamplerBind { unit, sampler } => self.words(Op::SamplerBind, &[unit, sampler]),
+            Command::TexSubImageFromBuffer(t) => self.words(
+                Op::TexSubImageFromBuffer,
+                &[
+                    t.texture, t.target, t.level as u32, t.x as u32, t.y as u32, t.z as u32, t.width as u32,
+                    t.height as u32, t.depth as u32, t.format, t.type_, t.buffer, t.offset, t.row_length as u32,
+                    t.image_height as u32, t.alignment,
+                ],
+            ),
+            Command::ReadPixelsToBuffer(r) => self.words(
+                Op::ReadPixelsToBuffer,
+                &[r.x as u32, r.y as u32, r.w as u32, r.h as u32, r.type_, r.buffer, r.offset, r.stride, u32::from(r.flip)],
             ),
             Command::RenderbufferFromBo { renderbuffer, buffer } => {
                 self.words(Op::RenderbufferFromBo, &[renderbuffer, buffer])
@@ -2379,12 +4535,15 @@ impl<'a> Encoder<'a> {
 
 pub struct Decoded<'a> {
     pub context: u32,
+    /// The header's version, within the accepted range.
+    pub version: u16,
     pub records: RecordIter<'a>,
 }
 
 #[derive(Clone)]
 pub struct RecordIter<'a> {
     rest: &'a [u8],
+    version: u16,
 }
 
 fn u32_at(b: &[u8], i: usize) -> u32 {
@@ -2418,7 +4577,8 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded<'_>, StreamError> {
     if u32_at(bytes, 0) != KGPU_STREAM_MAGIC {
         return Err(StreamError::BadMagic);
     }
-    if u16::from_le_bytes([bytes[4], bytes[5]]) != KGPU_STREAM_VERSION {
+    let version = u16::from_le_bytes([bytes[4], bytes[5]]);
+    if !(KGPU_STREAM_MIN_VERSION..=KGPU_STREAM_VERSION).contains(&version) {
         return Err(StreamError::BadVersion);
     }
     let context = u32_at(bytes, 8);
@@ -2429,7 +4589,7 @@ pub fn decode(bytes: &[u8]) -> Result<Decoded<'_>, StreamError> {
     if end > bytes.len() {
         return Err(StreamError::Truncated);
     }
-    Ok(Decoded { context, records: RecordIter { rest: &bytes[STREAM_HEADER_SIZE..end] } })
+    Ok(Decoded { context, version, records: RecordIter { rest: &bytes[STREAM_HEADER_SIZE..end], version } })
 }
 
 impl<'a> Iterator for RecordIter<'a> {
@@ -2467,12 +4627,18 @@ impl<'a> RecordIter<'a> {
             return Err(StreamError::Truncated);
         }
         let known = Op::from_u16(op).ok_or(StreamError::UnknownOp(op))?;
+        // A program linked before a record existed never writes it, so one
+        // in an older stream is malformed, not a request to honour.
+        if known.since() > self.version {
+            return Err(StreamError::RecordTooNew { op });
+        }
         if known.payload_size() != len {
             return Err(StreamError::BadLength { op, len });
         }
         let p = &b[RECORD_HEADER_SIZE..total];
         // Version 18: only the copies take a flag, and only COPY_FLIP_Y.
-        let allowed = if matches!(known, Op::TextureCopy | Op::TextureCopySub) { COPY_FLIP_Y } else { 0 };
+        let allowed =
+            if matches!(known, Op::TextureCopy | Op::TextureCopySub | Op::TexCopySub) { COPY_FLIP_Y } else { 0 };
         if flags & !allowed != 0 {
             return Err(StreamError::BadField { op });
         }
@@ -2493,7 +4659,7 @@ impl<'a> RecordIter<'a> {
             Op::Clear => Command::Clear { mask: u32_at(p, 0) },
             Op::ReadPixels => {
                 let type_ = u32_at(p, 16);
-                if type_ != tex::UNSIGNED_BYTE && type_ != tex::FLOAT {
+                if !fb::read_type_since(type_).is_some_and(|since| since <= self.version) {
                     return Err(StreamError::BadField { op });
                 }
                 Command::ReadPixels { x: i32_at(p, 0), y: i32_at(p, 4), w: i32_at(p, 8), h: i32_at(p, 12), type_, buffer: u32_at(p, 20) }
@@ -2609,6 +4775,72 @@ impl<'a> RecordIter<'a> {
                 level: i32_at(p, 20),
             }),
             Op::FramebufferBind => Command::FramebufferBind { framebuffer: u32_at(p, 0) },
+            Op::FramebufferAttachLayer => Command::FramebufferAttachLayer(FramebufferAttachLayer {
+                framebuffer: u32_at(p, 0),
+                attachment: u32_at(p, 4),
+                texture: u32_at(p, 8),
+                level: i32_at(p, 12),
+                layer: i32_at(p, 16),
+            }),
+            Op::FramebufferBuffers => {
+                Command::FramebufferBuffers { framebuffer: u32_at(p, 0), draw: u32_at(p, 4), read: u32_at(p, 8) }
+            }
+            Op::ClearBuffer => Command::ClearBuffer(ClearBuffer {
+                buffer: u32_at(p, 0),
+                drawbuffer: i32_at(p, 4),
+                kind: u32_at(p, 8),
+                value: [u32_at(p, 12), u32_at(p, 16), u32_at(p, 20), u32_at(p, 24)],
+                depth: f32_at(p, 28),
+                stencil: i32_at(p, 32),
+            }),
+            Op::BlitFramebuffer => Command::BlitFramebuffer(BlitFramebuffer {
+                read: u32_at(p, 0),
+                draw: u32_at(p, 4),
+                src: [i32_at(p, 8), i32_at(p, 12), i32_at(p, 16), i32_at(p, 20)],
+                dst: [i32_at(p, 24), i32_at(p, 28), i32_at(p, 32), i32_at(p, 36)],
+                mask: u32_at(p, 40),
+                filter: u32_at(p, 44),
+                resolve: BlitResolve {
+                    width: i32_at(p, 48),
+                    height: i32_at(p, 52),
+                    color: u32_at(p, 56),
+                    depth: u32_at(p, 60),
+                    stencil: u32_at(p, 64),
+                },
+            }),
+            Op::InvalidateFramebuffer => Command::InvalidateFramebuffer(InvalidateFramebuffer {
+                framebuffer: u32_at(p, 0),
+                attachments: u32_at(p, 4),
+                x: i32_at(p, 8),
+                y: i32_at(p, 12),
+                w: i32_at(p, 16),
+                h: i32_at(p, 20),
+            }),
+            Op::RenderbufferStorageMultisample => {
+                Command::RenderbufferStorageMultisample(RenderbufferStorageMultisample {
+                    renderbuffer: u32_at(p, 0),
+                    samples: i32_at(p, 4),
+                    internalformat: u32_at(p, 8),
+                    width: i32_at(p, 12),
+                    height: i32_at(p, 16),
+                })
+            }
+            Op::AttribDetach => Command::AttribDetach { index: u32_at(p, 0) },
+            Op::FeedbackDraw => {
+                let range = |i: usize| FeedbackRange {
+                    buffer: u32_at(p, 20 + 12 * i),
+                    offset: u32_at(p, 24 + 12 * i),
+                    size: u32_at(p, 28 + 12 * i),
+                };
+                Command::FeedbackDraw(FeedbackDraw {
+                    mode: u32_at(p, 0),
+                    first: u32_at(p, 4),
+                    count: u32_at(p, 8),
+                    instances: u32_at(p, 12),
+                    discard: flag_at(p, 16).ok_or(StreamError::BadField { op })?,
+                    ranges: core::array::from_fn(range),
+                })
+            }
             Op::AttribPointer => Command::AttribPointer(AttribPointer {
                 index: u32_at(p, 0),
                 buffer: u32_at(p, 4),
@@ -2632,14 +4864,42 @@ impl<'a> RecordIter<'a> {
                 size: u32_at(p, 8),
                 dst: u32_at(p, 12),
             },
-            Op::ProgramCreate => Command::ProgramCreate(ProgramCreate {
-                program: u32_at(p, 0),
-                vertex: u32_at(p, 4),
-                fragment: u32_at(p, 8),
-                interface: u32_at(p, 12),
-                attributes: u32_at(p, 16),
-                uniforms: u32_at(p, 20),
-            }),
+            Op::ProgramCreate | Op::ProgramCreateEs3 => {
+                let es3 = known == Op::ProgramCreateEs3;
+                let (varyings, mode, blocks) =
+                    if es3 { (u32_at(p, 24), u32_at(p, 28), u32_at(p, 32)) } else { (0, 0, 0) };
+                // An ES 3.0 record captures something in a GL buffer mode
+                // or nothing in none, and has something to capture or
+                // read, which keeps it apart from a `ProgramCreate`. The
+                // counts' bounds are the executor's (`EINVAL`).
+                let captures = match (varyings, mode) {
+                    (0, 0) => false,
+                    (1.., prog::INTERLEAVED_ATTRIBS | prog::SEPARATE_ATTRIBS) => true,
+                    _ => return Err(StreamError::BadField { op }),
+                };
+                if es3 && !captures && blocks == 0 {
+                    return Err(StreamError::BadField { op });
+                }
+                Command::ProgramCreate(ProgramCreate {
+                    program: u32_at(p, 0),
+                    vertex: u32_at(p, 4),
+                    fragment: u32_at(p, 8),
+                    interface: u32_at(p, 12),
+                    attributes: u32_at(p, 16),
+                    uniforms: u32_at(p, 20),
+                    varyings,
+                    mode,
+                    blocks,
+                })
+            }
+            Op::QueryBegin => Command::QueryBegin { target: u32_at(p, 0) },
+            Op::QueryEnd => Command::QueryEnd { target: u32_at(p, 0), dst: u32_at(p, 4) },
+            Op::UniformBufferBind => Command::UniformBufferBind {
+                index: u32_at(p, 0),
+                buffer: u32_at(p, 4),
+                offset: u32_at(p, 8),
+                size: u32_at(p, 12),
+            },
             Op::ProgramDestroy => Command::ProgramDestroy { program: u32_at(p, 0) },
             Op::ProgramUse => Command::ProgramUse { program: u32_at(p, 0) },
             Op::UniformData => Command::UniformData(UniformData {
@@ -2673,8 +4933,28 @@ impl<'a> RecordIter<'a> {
                 if p[10] != 0 || p[11] != 0 {
                     return Err(StreamError::BadField { op });
                 }
-                Command::SurfaceBo { surface: u32_at(p, 0), anchor: u32_at(p, 4), depth_bits: p[8], stencil_bits: p[9] }
+                Command::SurfaceBo {
+                    surface: u32_at(p, 0),
+                    anchor: u32_at(p, 4),
+                    depth_bits: p[8],
+                    stencil_bits: p[9],
+                    samples: 0,
+                }
             }
+            // A count of 0 is `SurfaceBo`'s encoding, never this one's.
+            Op::SurfaceBoMultisample => {
+                if p[10] == 0 || p[11] != 0 {
+                    return Err(StreamError::BadField { op });
+                }
+                Command::SurfaceBo {
+                    surface: u32_at(p, 0),
+                    anchor: u32_at(p, 4),
+                    depth_bits: p[8],
+                    stencil_bits: p[9],
+                    samples: p[10],
+                }
+            }
+            Op::SurfaceResolve => Command::SurfaceResolve { surface: u32_at(p, 0) },
             Op::SurfaceColor => Command::SurfaceColor { surface: u32_at(p, 0), buffer: u32_at(p, 4) },
             Op::TextureFromBo => Command::TextureFromBo { texture: u32_at(p, 0), buffer: u32_at(p, 4) },
             Op::RenderbufferFromBo => Command::RenderbufferFromBo { renderbuffer: u32_at(p, 0), buffer: u32_at(p, 4) },
@@ -2704,6 +4984,134 @@ impl<'a> RecordIter<'a> {
                 face: u32_at(p, 4),
                 level: u32_at(p, 8) as i32,
                 desc: desc_at(p, 12),
+            }),
+            Op::RequireEs3Limits => Command::RequireEs3Limits,
+            Op::AttribIPointer => Command::AttribIPointer(AttribIPointer {
+                index: u32_at(p, 0),
+                buffer: u32_at(p, 4),
+                size: i32_at(p, 8),
+                type_: u32_at(p, 12),
+                stride: i32_at(p, 16),
+                offset: u32_at(p, 20),
+            }),
+            Op::AttribCurrentI => Command::AttribCurrentI {
+                index: u32_at(p, 0),
+                unsigned: flag_at(p, 4).ok_or(StreamError::BadField { op })?,
+                value: [u32_at(p, 8), u32_at(p, 12), u32_at(p, 16), u32_at(p, 20)],
+            },
+            Op::AttribDivisor => Command::AttribDivisor { index: u32_at(p, 0), divisor: u32_at(p, 4) },
+            Op::DrawInstanced => Command::DrawInstanced {
+                mode: u32_at(p, 0),
+                first: u32_at(p, 4),
+                count: u32_at(p, 8),
+                instances: u32_at(p, 12),
+            },
+            Op::DrawIndexedInstanced => Command::DrawIndexedInstanced {
+                mode: u32_at(p, 0),
+                count: u32_at(p, 4),
+                type_: u32_at(p, 8),
+                buffer: u32_at(p, 12),
+                offset: u32_at(p, 16),
+                instances: u32_at(p, 20),
+            },
+            Op::BufferCopy => Command::BufferCopy {
+                read: u32_at(p, 0),
+                write: u32_at(p, 4),
+                read_offset: u32_at(p, 8),
+                write_offset: u32_at(p, 12),
+                size: u32_at(p, 16),
+            },
+            Op::TexImage => Command::TexImage(TexImage {
+                texture: u32_at(p, 0),
+                target: u32_at(p, 4),
+                level: i32_at(p, 8),
+                internalformat: u32_at(p, 12),
+                width: i32_at(p, 16),
+                height: i32_at(p, 20),
+                depth: i32_at(p, 24),
+                format: u32_at(p, 28),
+                type_: u32_at(p, 32),
+                buffer: u32_at(p, 36),
+                buffer_offset: u32_at(p, 40),
+            }),
+            Op::TexSubImage => Command::TexSubImage(TexSubImage {
+                texture: u32_at(p, 0),
+                target: u32_at(p, 4),
+                level: i32_at(p, 8),
+                x: i32_at(p, 12),
+                y: i32_at(p, 16),
+                z: i32_at(p, 20),
+                width: i32_at(p, 24),
+                height: i32_at(p, 28),
+                depth: i32_at(p, 32),
+                format: u32_at(p, 36),
+                type_: u32_at(p, 40),
+                buffer: u32_at(p, 44),
+                buffer_offset: u32_at(p, 48),
+            }),
+            Op::TextureBindBlack => {
+                Command::TextureBindBlack { unit: u32_at(p, 0), target: u32_at(p, 4), kind: u32_at(p, 8) }
+            }
+            Op::TexCopySub => Command::TexCopySub(TexCopySub {
+                texture: u32_at(p, 0),
+                target: u32_at(p, 4),
+                level: i32_at(p, 8),
+                xoffset: i32_at(p, 12),
+                yoffset: i32_at(p, 16),
+                zoffset: i32_at(p, 20),
+                x: i32_at(p, 24),
+                y: i32_at(p, 28),
+                width: i32_at(p, 32),
+                height: i32_at(p, 36),
+                format: u32_at(p, 40),
+                type_: u32_at(p, 44),
+                source_format: u32_at(p, 48),
+                source_type: u32_at(p, 52),
+                flip_y,
+            }),
+            Op::TexStorage => Command::TexStorage(TexStorage {
+                texture: u32_at(p, 0),
+                target: u32_at(p, 4),
+                levels: i32_at(p, 8),
+                internalformat: u32_at(p, 12),
+                width: i32_at(p, 16),
+                height: i32_at(p, 20),
+                depth: i32_at(p, 24),
+            }),
+            Op::SamplerCreate => Command::SamplerCreate { sampler: u32_at(p, 0) },
+            Op::SamplerDestroy => Command::SamplerDestroy { sampler: u32_at(p, 0) },
+            Op::SamplerParam => {
+                Command::SamplerParam { sampler: u32_at(p, 0), pname: u32_at(p, 4), value: u32_at(p, 8) }
+            }
+            Op::SamplerBind => Command::SamplerBind { unit: u32_at(p, 0), sampler: u32_at(p, 4) },
+            Op::TexSubImageFromBuffer => Command::TexSubImageFromBuffer(TexSubImageFromBuffer {
+                texture: u32_at(p, 0),
+                target: u32_at(p, 4),
+                level: i32_at(p, 8),
+                x: i32_at(p, 12),
+                y: i32_at(p, 16),
+                z: i32_at(p, 20),
+                width: i32_at(p, 24),
+                height: i32_at(p, 28),
+                depth: i32_at(p, 32),
+                format: u32_at(p, 36),
+                type_: u32_at(p, 40),
+                buffer: u32_at(p, 44),
+                offset: u32_at(p, 48),
+                row_length: i32_at(p, 52),
+                image_height: i32_at(p, 56),
+                alignment: u32_at(p, 60),
+            }),
+            Op::ReadPixelsToBuffer => Command::ReadPixelsToBuffer(ReadPixelsToBuffer {
+                x: i32_at(p, 0),
+                y: i32_at(p, 4),
+                w: i32_at(p, 8),
+                h: i32_at(p, 12),
+                type_: u32_at(p, 16),
+                buffer: u32_at(p, 20),
+                offset: u32_at(p, 24),
+                stride: u32_at(p, 28),
+                flip: flag_at(p, 32).ok_or(StreamError::BadField { op })?,
             }),
         };
         self.rest = &b[total..];
@@ -2933,6 +5341,49 @@ mod tests {
     }
 
     #[test]
+    fn es3_limits_add_the_reserved_uniform_vectors() {
+        // An ES 3.0 context reports ES 3.0's minimums, and the emitted
+        // shaders' driver uniforms need four vectors beyond each: two
+        // reserved in both APIs and two for the swizzle uniform, which
+        // only ES 3.0 has; the ES 2.0 requirement stays WebGL 2's own
+        // minimums. Transform feedback's
+        // limits are ES 3.0's minimums as reported, which WebGL 2 shares.
+        let need: Vec<_> = REQUIRED_LIMITS_ES3.iter().map(|l| (l.pname, l.bound, l.value)).collect();
+        assert_eq!(
+            need,
+            [
+                (limits::GL_MAX_VERTEX_UNIFORM_VECTORS, Bound::AtLeast, 260),
+                (limits::GL_MAX_FRAGMENT_UNIFORM_VECTORS, Bound::AtLeast, 228),
+                (limits::GL_MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS, Bound::AtLeast, 64),
+                (limits::GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS, Bound::AtLeast, 4),
+                (limits::GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS, Bound::AtLeast, 4),
+                (limits::GL_MAX_UNIFORM_BUFFER_BINDINGS, Bound::AtLeast, 24),
+                (limits::GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, Bound::AtMost, 256),
+                (limits::GL_MAX_DRAW_BUFFERS, Bound::AtLeast, 4),
+                (limits::GL_MAX_COLOR_ATTACHMENTS, Bound::AtLeast, 4),
+                (limits::GL_MAX_SAMPLES, Bound::AtLeast, 4),
+                (limits::GL_MAX_VERTEX_UNIFORM_BLOCKS, Bound::AtLeast, 12),
+                (limits::GL_MAX_FRAGMENT_UNIFORM_BLOCKS, Bound::AtLeast, 12),
+                (limits::GL_MAX_COMBINED_UNIFORM_BLOCKS, Bound::AtLeast, 24),
+                (limits::GL_MAX_UNIFORM_BLOCK_SIZE, Bound::AtLeast, 16384),
+                // The bias the emitted shaders clamp to, which the
+                // renderer must not clamp below.
+                (limits::GL_MAX_TEXTURE_LOD_BIAS, Bound::AtLeast, 14),
+                // Table 6.32's formula, and the four vectors as above.
+                (limits::GL_MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS, Bound::AtLeast, 50176 + 16),
+                (limits::GL_MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS, Bound::AtLeast, 50048 + 16),
+            ]
+        );
+        for es3 in &REQUIRED_LIMITS_ES3[..2] {
+            let es2 = REQUIRED_LIMITS.iter().find(|l| (l.pname, l.index) == (es3.pname, es3.index)).unwrap();
+            assert_eq!(es3.value - es2.value, 2 + limits::SWIZZLE_UNIFORM_VECTORS);
+        }
+        for es3 in &REQUIRED_LIMITS_ES3[2..] {
+            assert!(!REQUIRED_LIMITS.iter().any(|l| l.pname == es3.pname));
+        }
+    }
+
+    #[test]
     fn texture_ops_round_trip() {
         let image = TextureImage {
             texture: 3,
@@ -3049,7 +5500,7 @@ mod tests {
 
     #[test]
     fn buffer_tables_follow_gles2() {
-        assert_eq!(buf::USAGES, [buf::STREAM_DRAW, buf::STATIC_DRAW, buf::DYNAMIC_DRAW]);
+        assert_eq!(buf::USAGES[..buf::ES2_USAGES], [buf::STREAM_DRAW, buf::STATIC_DRAW, buf::DYNAMIC_DRAW]);
         assert_eq!((buf::STREAM_DRAW, buf::STATIC_DRAW, buf::DYNAMIC_DRAW), (0x88E0, 0x88E4, 0x88E8));
         // A buffer's whole store fits one upload the GPU worker stages.
         assert_eq!(buf::MAX_SIZE, 64 << 20);
@@ -3103,11 +5554,12 @@ mod tests {
     #[test]
     fn framebuffer_tables_follow_gles2() {
         // Table 4.5 and GL_OES_rgb8_rgba8, and the three attachment points
-        // (§4.4.2).
+        // (§4.4.2), then OpenGL ES 3.0's further color attachments.
         assert_eq!(fb::RENDERBUFFER_FORMATS, [0x8056, 0x8057, 0x8D62, 0x81A5, 0x8D48, 0x8051, 0x8058, 0x881A, 0x8229, 0x822B, 0x822D, 0x822F]);
-        assert_eq!(fb::ATTACHMENTS, [0x8CE0, 0x8D00, 0x8D20]);
+        assert_eq!(fb::ATTACHMENTS, [0x8CE0, 0x8D00, 0x8D20, 0x8CE1, 0x8CE2, 0x8CE3]);
         assert_eq!(fb::attachment_index(fb::STENCIL_ATTACHMENT), Some(2));
-        assert_eq!(fb::attachment_index(0x8CE1), None);
+        assert_eq!(fb::attachment_index(0x8CE1), Some(3));
+        assert_eq!(fb::attachment_index(0x8CE4), None);
         assert_eq!((fb::RENDERBUFFER, fb::TEXTURE, fb::NONE), (0x8D41, 0x1702, 0));
     }
 
@@ -3141,6 +5593,14 @@ mod tests {
         assert!(copy_converts((RGBA, UNSIGNED_SHORT_5_5_5_1), (RGB, UNSIGNED_SHORT_5_6_5)));
         assert!(copy_converts((RGBA, UNSIGNED_SHORT_5_5_5_1), (ALPHA, UNSIGNED_BYTE)));
         assert!(copy_converts(surface, (RGBA, 0x1234)));
+        // An OpenGL ES 3.0 copy pair is one copy only when both sides name
+        // it: it says nothing of sizes, which the driver has matched.
+        for pair in ES3_COPY_PAIRS {
+            assert!(!copy_converts(pair, pair));
+            assert!(copy_converts(surface, pair));
+            assert!(copy_converts(pair, surface));
+        }
+        assert!(copy_converts((RGBA_INTEGER, INT), (RGBA_INTEGER, UNSIGNED_INT)));
     }
 
     #[test]
@@ -3236,6 +5696,12 @@ mod tests {
         assert_eq!(vtx::TYPES, [0x1400, 0x1401, 0x1402, 0x1403, 0x1406]);
         assert_eq!(vtx::TYPES.map(|t| vtx::type_size(t).unwrap()), [1, 1, 2, 2, 4]);
         assert_eq!((vtx::FIXED, vtx::type_size(vtx::FIXED)), (0x140C, None));
+        assert_eq!(vtx::ES3_TYPES, [0x1404, 0x1405, 0x140B, 0x8D9F, 0x8368]);
+        assert_eq!(vtx::ES3_TYPES.map(|t| vtx::type_size(t).unwrap()), [4, 4, 2, 4, 4]);
+        assert_eq!(vtx::TYPES.map(vtx::type_since), [Some(23); 5]);
+        assert_eq!(vtx::ES3_TYPES.map(vtx::type_since), [Some(24); 5]);
+        assert_eq!(vtx::type_since(vtx::FIXED), None);
+        assert_eq!(vtx::ES3_TYPES.map(vtx::is_packed), [false, false, false, true, true]);
         assert_eq!(vtx::MAX_STRIDE, 255);
         assert_eq!(vtx::MAX_ATTRIBS, limits::MAX_VERTEX_ATTRIBS as u32);
     }
@@ -3251,7 +5717,17 @@ mod tests {
 
     #[test]
     fn program_ops_round_trip() {
-        let create = ProgramCreate { program: 3, vertex: 0, fragment: 1, interface: 2, attributes: 2, uniforms: 1 };
+        let create = ProgramCreate {
+            program: 3,
+            vertex: 0,
+            fragment: 1,
+            interface: 2,
+            attributes: 2,
+            uniforms: 1,
+            varyings: 0,
+            mode: 0,
+            blocks: 0,
+        };
         let commands = [
             Command::ProgramCreate(create),
             Command::ProgramUse { program: 3 },
@@ -3274,22 +5750,29 @@ mod tests {
     fn program_interfaces_round_trip_and_refuse_malformed_tables() {
         let attributes = [(0, "_kpos"), (3, "_ga3")];
         let uniforms = [(0, "_ku", uni::FLOAT_VEC4), (1, "_kl[1]._kk[0]", uni::SAMPLER_2D)];
-        let len = prog::interface_len(&attributes, &uniforms).unwrap();
+        let len = prog::interface_len(&attributes, &uniforms, &[], &[]).unwrap();
         let mut bytes = vec![0u8; len];
-        prog::write_interface(&mut bytes, &attributes, &uniforms);
-        let table = prog::Interface::parse(&bytes, 2, 2).unwrap();
+        prog::write_interface(&mut bytes, &attributes, &uniforms, &[], &[]);
+        let table = prog::Interface::parse(&bytes, 2, 2, 0, 0).unwrap();
         assert_eq!(table.attributes().collect::<Vec<_>>(), attributes);
         assert_eq!(table.uniforms().collect::<Vec<_>>(), uniforms);
+        assert_eq!(table.varyings().count(), 0);
+        assert_eq!(table.since(), 23);
+        // A table naming an OpenGL ES 3.0 type needs a version 24 stream.
+        let es3 = [(0, "_ku", uni::UNSIGNED_INT_VEC2), (1, "_km", uni::FLOAT_MAT4x3)];
+        let mut es3_bytes = vec![0u8; prog::interface_len(&[], &es3, &[], &[]).unwrap()];
+        prog::write_interface(&mut es3_bytes, &[], &es3, &[], &[]);
+        assert_eq!(prog::Interface::parse(&es3_bytes, 0, 2, 0, 0).unwrap().since(), 24);
         // An empty table still has a byte, so its buffer entry is not empty.
-        assert_eq!(prog::interface_len(&[], &[]), Some(1));
-        assert!(prog::Interface::parse(&[0], 0, 0).is_some());
+        assert_eq!(prog::interface_len(&[], &[], &[], &[]), Some(1));
+        assert!(prog::Interface::parse(&[0], 0, 0, 0, 0).is_some());
         // Too short for its pairs; an offset into the pairs or past the
         // end; a name without its NUL, empty, or of a byte no GLSL path
         // has; locations out of order or out of range.
         let refused = |edit: &dyn Fn(&mut Vec<u8>), attributes: u32, uniforms: u32| {
             let mut b = bytes.clone();
             edit(&mut b);
-            prog::Interface::parse(&b, attributes, uniforms).is_none()
+            prog::Interface::parse(&b, attributes, uniforms, 0, 0).is_none()
         };
         let word = |b: &mut Vec<u8>, at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
         assert!(refused(&|_| {}, 3, 2));
@@ -3308,12 +5791,185 @@ mod tests {
         assert!(refused(&|b| word(b, 24, 0), 2, 2));
         // A name of WebGL's longest length is taken; a longer one is not.
         let long = "_".repeat(prog::MAX_NAME);
-        let len = prog::interface_len(&[(0, &long)], &[]).unwrap();
+        let len = prog::interface_len(&[(0, &long)], &[], &[], &[]).unwrap();
         let mut b = vec![0u8; len];
-        prog::write_interface(&mut b, &[(0, &long)], &[]);
-        assert!(prog::Interface::parse(&b, 1, 0).is_some());
+        prog::write_interface(&mut b, &[(0, &long)], &[], &[], &[]);
+        assert!(prog::Interface::parse(&b, 1, 0, 0, 0).is_some());
         let longer = "_".repeat(prog::MAX_NAME + 1);
-        assert_eq!(prog::interface_len(&[(0, &longer)], &[]), None);
+        assert_eq!(prog::interface_len(&[(0, &longer)], &[], &[], &[]), None);
+        assert_eq!(prog::interface_len(&[], &[], &[&longer], &[]), None);
+        assert_eq!(prog::interface_len(&[], &[], &[""], &[]), None);
+    }
+
+    #[test]
+    fn interfaces_carry_captured_varyings_after_the_uniforms() {
+        // The captured varyings follow the uniform entries, one name word
+        // each, in capture order; a table with any needs version 24.
+        let attributes = [(0, "_kpos")];
+        let uniforms = [(0, "_ku", uni::FLOAT_VEC4)];
+        let varyings = ["gl_Position", "_kv[1]", "_l0"];
+        let len = prog::interface_len(&attributes, &uniforms, &varyings, &[]).unwrap();
+        assert_eq!(len, 8 + 12 + 3 * 4 + "_kpos _ku gl_Position _kv[1] _l0 ".len());
+        let mut bytes = vec![0u8; len];
+        prog::write_interface(&mut bytes, &attributes, &uniforms, &varyings, &[]);
+        let table = prog::Interface::parse(&bytes, 1, 1, 3, 0).unwrap();
+        assert_eq!(table.attributes().collect::<Vec<_>>(), attributes);
+        assert_eq!(table.uniforms().collect::<Vec<_>>(), uniforms);
+        assert_eq!(table.varyings().collect::<Vec<_>>(), varyings);
+        assert_eq!(table.since(), 24);
+        // Read with fewer varyings, the table is still well formed (the
+        // record's count bounds what is read); with more, a name word
+        // falls in the names, or past the end.
+        assert_eq!(prog::Interface::parse(&bytes, 1, 1, 2, 0).unwrap().varyings().count(), 2);
+        assert!(prog::Interface::parse(&bytes, 1, 1, 4, 0).is_none());
+        // A varying's name word into the entries, or to a byte no name
+        // has, is refused.
+        let mut b = bytes.clone();
+        b[20..24].copy_from_slice(&4u32.to_le_bytes());
+        assert!(prog::Interface::parse(&b, 1, 1, 3, 0).is_none());
+        let mut b = bytes.clone();
+        let at = u32::from_le_bytes([b[24], b[25], b[26], b[27]]) as usize;
+        b[at] = b'-';
+        assert!(prog::Interface::parse(&b, 1, 1, 3, 0).is_none());
+        // At most MAX_FEEDBACK_VARYINGS.
+        let names: Vec<String> = (0..=prog::MAX_FEEDBACK_VARYINGS).map(|i| format!("_kv{i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut b = vec![0u8; prog::interface_len(&[], &[], &names, &[]).unwrap()];
+        prog::write_interface(&mut b, &[], &[], &names, &[]);
+        assert!(prog::Interface::parse(&b, 0, 0, prog::MAX_FEEDBACK_VARYINGS, 0).is_some());
+        assert!(prog::Interface::parse(&b, 0, 0, prog::MAX_FEEDBACK_VARYINGS + 1, 0).is_none());
+        // The modes' counts (ES 3.0.6 §2.15.2).
+        assert_eq!(prog::MAX_FEEDBACK_VARYINGS, 64);
+        assert!(prog::feedback_ok(1, prog::INTERLEAVED_ATTRIBS) && prog::feedback_ok(64, prog::INTERLEAVED_ATTRIBS));
+        assert!(!prog::feedback_ok(65, prog::INTERLEAVED_ATTRIBS) && !prog::feedback_ok(0, prog::INTERLEAVED_ATTRIBS));
+        assert!(prog::feedback_ok(4, prog::SEPARATE_ATTRIBS) && !prog::feedback_ok(5, prog::SEPARATE_ATTRIBS));
+        assert!(!prog::feedback_ok(1, 0) && !prog::feedback_ok(1, 0x8C8E));
+    }
+
+    #[test]
+    fn program_create_feedback_round_trips_in_version_24_only() {
+        // A program that captures varyings is a ProgramCreateEs3 record:
+        // ProgramCreate's words, then the count, the mode and the blocks.
+        let create = ProgramCreate {
+            program: 3,
+            vertex: 0,
+            fragment: 1,
+            interface: 2,
+            attributes: 1,
+            uniforms: 4,
+            varyings: 2,
+            mode: prog::SEPARATE_ATTRIBS,
+            blocks: 0,
+        };
+        let op = Op::ProgramCreateEs3;
+        assert_eq!((op as u16, op.since(), op.payload_size()), (58, 24, 36));
+        let mut buf = [0u8; 64];
+        let mut e = Encoder::new(&mut buf, 3);
+        e.command(&Command::ProgramCreate(create)).unwrap();
+        let n = e.finish().unwrap();
+        assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + 36);
+        assert_eq!(u16::from_le_bytes([buf[STREAM_HEADER_SIZE], buf[STREAM_HEADER_SIZE + 1]]), 58);
+        let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+        assert_eq!(got, [Ok(Command::ProgramCreate(create))]);
+        // A version 23 stream predates it.
+        let mut v23 = buf[..n].to_vec();
+        v23[4..6].copy_from_slice(&23u16.to_le_bytes());
+        let got: Vec<_> = decode(&v23).unwrap().records.collect();
+        assert_eq!(got, [Err(StreamError::RecordTooNew { op: 58 })]);
+        // A count of 0 with a mode, a mode that is no buffer mode, or no
+        // mode with a count, is malformed.
+        let payload = STREAM_HEADER_SIZE + RECORD_HEADER_SIZE;
+        for (at, value) in [(24, 0), (28, 0), (28, 0x8C8E)] {
+            let mut bad = buf[..n].to_vec();
+            bad[payload + at..payload + at + 4].copy_from_slice(&(value as u32).to_le_bytes());
+            let got: Vec<_> = decode(&bad).unwrap().records.collect();
+            assert_eq!(got, [Err(StreamError::BadField { op: 58 })], "{at}");
+        }
+        // One that captures nothing and reads blocks is one too; one that
+        // does neither is malformed.
+        let blocks = ProgramCreate { varyings: 0, mode: 0, blocks: 3, ..create };
+        let mut buf = [0u8; 64];
+        let mut e = Encoder::new(&mut buf, 3);
+        e.command(&Command::ProgramCreate(blocks)).unwrap();
+        let n = e.finish().unwrap();
+        let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+        assert_eq!(got, [Ok(Command::ProgramCreate(blocks))]);
+        buf[payload + 32..payload + 36].copy_from_slice(&0u32.to_le_bytes());
+        let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+        assert_eq!(got, [Err(StreamError::BadField { op: 58 })]);
+        // One that does neither is a ProgramCreate, valid in version 23.
+        let plain = ProgramCreate { varyings: 0, mode: 0, blocks: 0, ..create };
+        let mut buf = [0u8; 64];
+        let mut e = Encoder::new(&mut buf, 3);
+        e.command(&Command::ProgramCreate(plain)).unwrap();
+        let n = e.finish().unwrap();
+        assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + PROGRAM_CREATE_PAYLOAD_SIZE as usize);
+        buf[4..6].copy_from_slice(&23u16.to_le_bytes());
+        let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+        assert_eq!(got, [Ok(Command::ProgramCreate(plain))]);
+    }
+
+    #[test]
+    fn interface_tables_name_uniform_blocks_after_varyings() {
+        // Version 24's blocks follow the varyings, one name word each, by
+        // block index; a table with any needs version 24.
+        let uniforms = [(0, "_ku", uni::FLOAT)];
+        let (varyings, blocks) = (["gl_Position"], ["_kB", "_kA[1]"]);
+        let len = prog::interface_len(&[], &uniforms, &varyings, &blocks).unwrap();
+        assert_eq!(len, 12 + 3 * 4 + "_ku gl_Position _kB _kA[1] ".len());
+        let mut bytes = vec![0u8; len];
+        prog::write_interface(&mut bytes, &[], &uniforms, &varyings, &blocks);
+        let table = prog::Interface::parse(&bytes, 0, 1, 1, 2).unwrap();
+        assert_eq!(table.varyings().collect::<Vec<_>>(), varyings);
+        assert_eq!(table.blocks().collect::<Vec<_>>(), blocks);
+        assert_eq!(table.since(), 24);
+        let only_blocks = ["_kB"];
+        let mut b = vec![0u8; prog::interface_len(&[], &[], &[], &only_blocks).unwrap()];
+        prog::write_interface(&mut b, &[], &[], &[], &only_blocks);
+        let table = prog::Interface::parse(&b, 0, 0, 0, 1).unwrap();
+        assert_eq!((table.blocks().collect::<Vec<_>>(), table.since()), (vec!["_kB"], 24));
+        // More blocks than the table holds, or than MAX_BLOCKS, is refused.
+        assert!(prog::Interface::parse(&b, 0, 0, 0, 2).is_none());
+        let names: Vec<String> = (0..=prog::MAX_BLOCKS).map(|i| format!("_kB{i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut b = vec![0u8; prog::interface_len(&[], &[], &[], &names).unwrap()];
+        prog::write_interface(&mut b, &[], &[], &[], &names);
+        assert!(prog::Interface::parse(&b, 0, 0, 0, prog::MAX_BLOCKS).is_some());
+        assert!(prog::Interface::parse(&b, 0, 0, 0, prog::MAX_BLOCKS + 1).is_none());
+        assert_eq!(prog::MAX_BLOCKS as i32, limits::MAX_COMBINED_UNIFORM_BLOCKS);
+    }
+
+    #[test]
+    fn uniform_buffer_bind_round_trips_in_version_24_only() {
+        let bind = Command::UniformBufferBind { index: 3, buffer: 7, offset: 256, size: 64 };
+        let op = Op::UniformBufferBind;
+        assert_eq!((op as u16, op.since(), op.payload_size()), (86, 24, 16));
+        let mut buf = [0u8; 64];
+        let mut e = Encoder::new(&mut buf, 3);
+        e.command(&bind).unwrap();
+        let n = e.finish().unwrap();
+        let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+        assert_eq!(got, [Ok(bind)]);
+        buf[4..6].copy_from_slice(&23u16.to_le_bytes());
+        let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+        assert_eq!(got, [Err(StreamError::RecordTooNew { op: 86 })]);
+    }
+
+    #[test]
+    fn es3_uniform_block_limits_follow_table_6_32() {
+        use limits::*;
+        assert_eq!(MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS, 12 * 16384 / 4 + 1024);
+        assert_eq!(MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS, 12 * 16384 / 4 + 896);
+        for (pname, value) in [
+            (GL_MAX_VERTEX_UNIFORM_BLOCKS, 12),
+            (GL_MAX_FRAGMENT_UNIFORM_BLOCKS, 12),
+            (GL_MAX_COMBINED_UNIFORM_BLOCKS, 24),
+            (GL_MAX_UNIFORM_BLOCK_SIZE, 16384),
+            (GL_MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS, 50176 + 16),
+            (GL_MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS, 50048 + 16),
+        ] {
+            assert!(REQUIRED_LIMITS_ES3.iter().any(|l| l.pname == pname && l.value == value), "{pname:#x}");
+        }
     }
 
     #[test]
@@ -3343,8 +5999,44 @@ mod tests {
         ] {
             assert_eq!(uni::components(ty), Some(n), "{ty:#x}");
         }
-        assert_eq!(uni::TYPES.len(), 17);
-        assert_eq!(uni::components(0x1405), None);
+        assert_eq!(uni::TYPES.len(), 40);
+        assert_eq!(uni::components(0x1406 + 1), None);
+        // OpenGL ES 3.0's types, from version 24: a matrix is its columns.
+        for (ty, n) in [
+            (uni::UNSIGNED_INT, 1), (uni::UNSIGNED_INT_VEC4, 4),
+            (uni::FLOAT_MAT2x3, 6), (uni::FLOAT_MAT3x2, 6), (uni::FLOAT_MAT2x4, 8),
+            (uni::FLOAT_MAT4x2, 8), (uni::FLOAT_MAT3x4, 12), (uni::FLOAT_MAT4x3, 12),
+        ] {
+            assert_eq!((uni::components(ty), uni::since(ty)), (Some(n), Some(24)), "{ty:#x}");
+        }
+        assert_eq!(uni::since(uni::SAMPLER_CUBE), Some(23));
+        // Its sampler types, one texture unit each, from version 24, with
+        // the target and kind each reads (ES 3.0.6 Table 2.10).
+        use tex::{TEXTURE_2D, TEXTURE_2D_ARRAY, TEXTURE_3D, TEXTURE_CUBE_MAP};
+        use uni::SampleKind::{Float, Int, Shadow, Uint};
+        for (ty, target, kind) in [
+            (uni::SAMPLER_3D, TEXTURE_3D, Float),
+            (uni::SAMPLER_2D_SHADOW, TEXTURE_2D, Shadow),
+            (uni::SAMPLER_2D_ARRAY, TEXTURE_2D_ARRAY, Float),
+            (uni::SAMPLER_2D_ARRAY_SHADOW, TEXTURE_2D_ARRAY, Shadow),
+            (uni::SAMPLER_CUBE_SHADOW, TEXTURE_CUBE_MAP, Shadow),
+            (uni::INT_SAMPLER_2D, TEXTURE_2D, Int),
+            (uni::INT_SAMPLER_3D, TEXTURE_3D, Int),
+            (uni::INT_SAMPLER_CUBE, TEXTURE_CUBE_MAP, Int),
+            (uni::INT_SAMPLER_2D_ARRAY, TEXTURE_2D_ARRAY, Int),
+            (uni::UNSIGNED_INT_SAMPLER_2D, TEXTURE_2D, Uint),
+            (uni::UNSIGNED_INT_SAMPLER_3D, TEXTURE_3D, Uint),
+            (uni::UNSIGNED_INT_SAMPLER_CUBE, TEXTURE_CUBE_MAP, Uint),
+            (uni::UNSIGNED_INT_SAMPLER_2D_ARRAY, TEXTURE_2D_ARRAY, Uint),
+        ] {
+            assert_eq!((uni::components(ty), uni::since(ty)), (Some(1), Some(24)), "{ty:#x}");
+            assert_eq!(uni::sampler(ty), Some((target, kind)), "{ty:#x}");
+        }
+        assert_eq!(uni::sampler(uni::SAMPLER_2D), Some((TEXTURE_2D, Float)));
+        assert_eq!(uni::sampler(uni::SAMPLER_CUBE), Some((TEXTURE_CUBE_MAP, Float)));
+        assert_eq!(uni::sampler(uni::INT), None);
+        assert_eq!(uni::TYPES.iter().filter(|&&(ty, _)| uni::sampler(ty).is_some()).count(), 15);
+        assert_eq!(uni::since(0x1407), None);
         // Inline exactly when the values fit the record.
         assert_eq!(uni::values(uni::FLOAT_MAT4, 1), Some(16));
         assert_eq!(uni::values(uni::FLOAT_VEC4, 8), Some(32));
@@ -3477,7 +6169,7 @@ mod tests {
     #[test]
     fn bo_ops_round_trip() {
         let cmds = [
-            Command::SurfaceBo { surface: 3, anchor: 0, depth_bits: 24, stencil_bits: 8 },
+            Command::SurfaceBo { surface: 3, anchor: 0, depth_bits: 24, stencil_bits: 8, samples: 0 },
             Command::SurfaceColor { surface: 3, buffer: 1 },
             Command::TextureFromBo { texture: 9, buffer: 2 },
             Command::RenderbufferFromBo { renderbuffer: 4, buffer: 2 },
@@ -3585,7 +6277,969 @@ mod tests {
         let mut v22 = buf[..n].to_vec();
         v22[4..6].copy_from_slice(&22u16.to_le_bytes());
         assert_eq!(decode(&v22).err(), Some(StreamError::BadVersion));
-        assert_eq!(KGPU_STREAM_VERSION, 23);
+        assert_eq!((KGPU_STREAM_MIN_VERSION, KGPU_STREAM_VERSION), (23, 24));
+    }
+
+    #[test]
+    fn decodes_every_accepted_version() {
+        // Programs linked before version 24 keep writing version 23.
+        let mut buf = [0u8; 256];
+        let n = sample(&mut buf);
+        assert_eq!(decode(&buf[..n]).unwrap().version, KGPU_STREAM_VERSION);
+        for version in KGPU_STREAM_MIN_VERSION..=KGPU_STREAM_VERSION {
+            let mut v = buf[..n].to_vec();
+            v[4..6].copy_from_slice(&version.to_le_bytes());
+            let d = decode(&v).unwrap();
+            assert_eq!(d.version, version);
+            let fresh: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+            assert_eq!(d.records.collect::<Vec<_>>(), fresh);
+        }
+        for version in [0, KGPU_STREAM_MIN_VERSION - 1, KGPU_STREAM_VERSION + 1, u16::MAX] {
+            let mut v = buf[..n].to_vec();
+            v[4..6].copy_from_slice(&version.to_le_bytes());
+            assert_eq!(decode(&v).err(), Some(StreamError::BadVersion), "{version}");
+        }
+    }
+
+    #[test]
+    fn records_carry_their_first_version() {
+        // Every record before OpenGL ES 3.0 is from version 23; a version 24
+        // record in a version 23 stream is malformed and ends the decode.
+        for op in 1..=51 {
+            assert_eq!(Op::from_u16(op).unwrap().since(), 23, "{op}");
+        }
+        assert_eq!(Op::RequireEs3Limits.since(), 24);
+        let mut buf = [0u8; 64];
+        let mut e = Encoder::new(&mut buf, 3);
+        e.command(&Command::RequireEs3Limits).unwrap();
+        e.clear(CLEAR_COLOR_BIT).unwrap();
+        let n = e.finish().unwrap();
+        assert_eq!(n, STREAM_HEADER_SIZE + 2 * RECORD_HEADER_SIZE + CLEAR_PAYLOAD_SIZE as usize);
+        let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+        assert_eq!(got, [Ok(Command::RequireEs3Limits), Ok(Command::Clear { mask: CLEAR_COLOR_BIT })]);
+        let mut v23 = buf[..n].to_vec();
+        v23[4..6].copy_from_slice(&23u16.to_le_bytes());
+        let got: Vec<_> = decode(&v23).unwrap().records.collect();
+        assert_eq!(got, [Err(StreamError::RecordTooNew { op: Op::RequireEs3Limits as u16 })]);
+    }
+
+    #[test]
+    fn instancing_records_round_trip_in_version_24_only() {
+        // OpenGL ES 3.0's integer arrays and current values, divisors and
+        // instanced draws: each round-trips at its payload size, and each
+        // in a version 23 stream ends the decode.
+        let pointer = AttribIPointer { index: 15, buffer: 9, size: 3, type_: vtx::UNSIGNED_INT, stride: 12, offset: 8 };
+        let commands = [
+            (Command::AttribIPointer(pointer), Op::AttribIPointer, 24),
+            (
+                Command::AttribCurrentI { index: 2, unsigned: false, value: [u32::MAX, 0, 7, 1 << 31] },
+                Op::AttribCurrentI,
+                24,
+            ),
+            (Command::AttribCurrentI { index: 3, unsigned: true, value: [1, 2, 3, 4] }, Op::AttribCurrentI, 24),
+            (Command::AttribDivisor { index: 4, divisor: u32::MAX }, Op::AttribDivisor, 8),
+            (
+                Command::DrawInstanced { mode: draw::TRIANGLES, first: 3, count: 6, instances: 100 },
+                Op::DrawInstanced,
+                16,
+            ),
+            (
+                Command::DrawIndexedInstanced {
+                    mode: 5,
+                    count: 9,
+                    type_: draw::UNSIGNED_SHORT,
+                    buffer: 4,
+                    offset: 2,
+                    instances: 7,
+                },
+                Op::DrawIndexedInstanced,
+                24,
+            ),
+        ];
+        for (command, op, payload) in commands {
+            assert_eq!((op.since(), op.payload_size()), (24, payload), "{op:?}");
+            let mut buf = [0u8; 64];
+            let mut e = Encoder::new(&mut buf, 3);
+            e.command(&command).unwrap();
+            let n = e.finish().unwrap();
+            assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + payload as usize);
+            let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+            assert_eq!(got, [Ok(command)]);
+            let mut v23 = buf[..n].to_vec();
+            v23[4..6].copy_from_slice(&23u16.to_le_bytes());
+            let got: Vec<_> = decode(&v23).unwrap().records.collect();
+            assert_eq!(got, [Err(StreamError::RecordTooNew { op: op as u16 })]);
+        }
+
+        // `unsigned` is a boolean word, 0 or 1.
+        let mut buf = [0u8; 64];
+        let mut e = Encoder::new(&mut buf, 3);
+        e.command(&Command::AttribCurrentI { index: 0, unsigned: true, value: [0; 4] }).unwrap();
+        let n = e.finish().unwrap();
+        buf[STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + 4] = 2;
+        let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+        assert_eq!(got, [Err(StreamError::BadField { op: Op::AttribCurrentI as u16 })]);
+    }
+
+    #[test]
+    fn query_records_round_trip_in_version_24_only() {
+        // An occlusion query's begin and end each round-trip at their
+        // payload size, and each in a version 23 stream ends the decode.
+        let commands = [
+            (Command::QueryBegin { target: query::ANY_SAMPLES_PASSED }, Op::QueryBegin, 4),
+            (Command::QueryEnd { target: query::ANY_SAMPLES_PASSED_CONSERVATIVE, dst: 5 }, Op::QueryEnd, 8),
+            (Command::QueryEnd { target: query::ANY_SAMPLES_PASSED, dst: query::NO_RESULT }, Op::QueryEnd, 8),
+        ];
+        for (command, op, payload) in commands {
+            assert_eq!((op.since(), op.payload_size()), (24, payload), "{op:?}");
+            let mut buf = [0u8; 64];
+            let mut e = Encoder::new(&mut buf, 3);
+            e.command(&command).unwrap();
+            let n = e.finish().unwrap();
+            assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + payload as usize);
+            let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+            assert_eq!(got, [Ok(command)]);
+            let mut v23 = buf[..n].to_vec();
+            v23[4..6].copy_from_slice(&23u16.to_le_bytes());
+            let got: Vec<_> = decode(&v23).unwrap().records.collect();
+            assert_eq!(got, [Err(StreamError::RecordTooNew { op: op as u16 })]);
+        }
+        assert_eq!((Op::QueryBegin as u16, Op::QueryEnd as u16), (92, 93));
+        assert_eq!(query::TARGETS.map(query::index), [Some(0), Some(1)]);
+        // The transform feedback query is the guest driver's alone.
+        assert_eq!(query::index(0x8C88), None);
+    }
+
+    #[test]
+    fn multisampled_window_records_round_trip_in_version_24_only() {
+        // A window with a sample count encodes as `SurfaceBoMultisample`,
+        // its resolve as `SurfaceResolve`; each round-trips at its payload
+        // size, and each in a version 23 stream ends the decode.
+        let commands = [
+            (
+                Command::SurfaceBo { surface: 3, anchor: 1, depth_bits: 24, stencil_bits: 8, samples: 4 },
+                Op::SurfaceBoMultisample,
+                12,
+            ),
+            (Command::SurfaceResolve { surface: 3 }, Op::SurfaceResolve, 4),
+        ];
+        for (command, op, payload) in commands {
+            assert_eq!((op.since(), op.payload_size()), (24, payload), "{op:?}");
+            let mut buf = [0u8; 64];
+            let mut e = Encoder::new(&mut buf, 3);
+            e.command(&command).unwrap();
+            let n = e.finish().unwrap();
+            assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + payload as usize);
+            assert_eq!(u16::from_le_bytes([buf[STREAM_HEADER_SIZE], buf[STREAM_HEADER_SIZE + 1]]), op as u16);
+            let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+            assert_eq!(got, [Ok(command)]);
+            let mut v23 = buf[..n].to_vec();
+            v23[4..6].copy_from_slice(&23u16.to_le_bytes());
+            let got: Vec<_> = decode(&v23).unwrap().records.collect();
+            assert_eq!(got, [Err(StreamError::RecordTooNew { op: op as u16 })]);
+        }
+        assert_eq!((Op::SurfaceBoMultisample as u16, Op::SurfaceResolve as u16), (94, 95));
+        // A single-sampled window keeps `SurfaceBo`'s encoding.
+        let mut buf = [0u8; 64];
+        let mut e = Encoder::new(&mut buf, 3);
+        e.command(&Command::SurfaceBo { surface: 3, anchor: 1, depth_bits: 0, stencil_bits: 0, samples: 0 }).unwrap();
+        e.finish().unwrap();
+        assert_eq!(u16::from_le_bytes([buf[STREAM_HEADER_SIZE], buf[STREAM_HEADER_SIZE + 1]]), Op::SurfaceBo as u16);
+        // A count of 0, or a nonzero last byte, is malformed.
+        let mut buf = [0u8; 64];
+        let mut e = Encoder::new(&mut buf, 3);
+        e.command(&Command::SurfaceBo { surface: 3, anchor: 1, depth_bits: 0, stencil_bits: 0, samples: 4 }).unwrap();
+        let n = e.finish().unwrap();
+        for (byte, value) in [(10, 0), (11, 1)] {
+            let mut bad = buf[..n].to_vec();
+            bad[STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + byte] = value;
+            let got: Vec<_> = decode(&bad).unwrap().records.collect();
+            assert_eq!(got, [Err(StreamError::BadField { op: Op::SurfaceBoMultisample as u16 })], "byte {byte}");
+        }
+    }
+
+    #[test]
+    fn feedback_records_round_trip_in_version_24_only() {
+        // A capturing draw and an array detach: each round-trips at its
+        // payload size, and each in a version 23 stream ends the decode.
+        let mut ranges = [FeedbackRange::default(); draw::FEEDBACK_POINTS];
+        ranges[0] = FeedbackRange { buffer: 3, offset: 16, size: 48 };
+        ranges[1] = FeedbackRange { buffer: 9, offset: 0, size: u32::MAX };
+        let feedback =
+            FeedbackDraw { mode: draw::TRIANGLES, first: 2, count: 6, instances: 5, discard: true, ranges };
+        assert_eq!(feedback.points(), 2);
+        let commands = [
+            (Command::FeedbackDraw(feedback), Op::FeedbackDraw, 68),
+            (Command::FeedbackDraw(FeedbackDraw { discard: false, ..feedback }), Op::FeedbackDraw, 68),
+            (Command::AttribDetach { index: 15 }, Op::AttribDetach, 4),
+        ];
+        for (command, op, payload) in commands {
+            assert_eq!((op.since(), op.payload_size()), (24, payload), "{op:?}");
+            let mut buf = [0u8; 128];
+            let mut e = Encoder::new(&mut buf, 3);
+            e.command(&command).unwrap();
+            let n = e.finish().unwrap();
+            assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + payload as usize);
+            let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+            assert_eq!(got, [Ok(command)]);
+            let mut v23 = buf[..n].to_vec();
+            v23[4..6].copy_from_slice(&23u16.to_le_bytes());
+            let got: Vec<_> = decode(&v23).unwrap().records.collect();
+            assert_eq!(got, [Err(StreamError::RecordTooNew { op: op as u16 })]);
+        }
+        assert_eq!((Op::AttribDetach as u16, Op::FeedbackDraw as u16), (90, 91));
+        assert!([0, 1, 4].into_iter().all(draw::feedback_mode_ok));
+        assert!(![2, 3, 5, 6, 7].into_iter().any(draw::feedback_mode_ok));
+
+        // `discard` is a boolean word, 0 or 1.
+        let mut buf = [0u8; 128];
+        let mut e = Encoder::new(&mut buf, 3);
+        e.command(&Command::FeedbackDraw(feedback)).unwrap();
+        let n = e.finish().unwrap();
+        buf[STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + 16] = 2;
+        let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+        assert_eq!(got, [Err(StreamError::BadField { op: Op::FeedbackDraw as u16 })]);
+    }
+
+    #[test]
+    fn buffer_copy_and_pack_reads_round_trip_in_version_24_only() {
+        // OpenGL ES 3.0's buffer copies and reads into a pixel pack buffer:
+        // each round-trips at its payload size, and each in a version 23
+        // stream ends the decode.
+        let read = ReadPixelsToBuffer {
+            x: -3,
+            y: 7,
+            w: 640,
+            h: 480,
+            type_: tex::FLOAT,
+            buffer: 12,
+            offset: 1 << 20,
+            stride: 640 * 16,
+            flip: true,
+        };
+        let commands = [
+            (
+                Command::BufferCopy { read: 1, write: 2, read_offset: 3, write_offset: 4, size: u32::MAX },
+                Op::BufferCopy,
+                20,
+            ),
+            (Command::ReadPixelsToBuffer(read), Op::ReadPixelsToBuffer, 36),
+            (Command::ReadPixelsToBuffer(ReadPixelsToBuffer { flip: false, ..read }), Op::ReadPixelsToBuffer, 36),
+        ];
+        for (command, op, payload) in commands {
+            assert_eq!((op.since(), op.payload_size()), (24, payload), "{op:?}");
+            let mut buf = [0u8; 64];
+            let mut e = Encoder::new(&mut buf, 3);
+            e.command(&command).unwrap();
+            let n = e.finish().unwrap();
+            assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + payload as usize);
+            let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+            assert_eq!(got, [Ok(command)]);
+            let mut v23 = buf[..n].to_vec();
+            v23[4..6].copy_from_slice(&23u16.to_le_bytes());
+            let got: Vec<_> = decode(&v23).unwrap().records.collect();
+            assert_eq!(got, [Err(StreamError::RecordTooNew { op: op as u16 })]);
+        }
+        assert_eq!((Op::BufferCopy as u16, Op::ReadPixelsToBuffer as u16), (60, 61));
+
+        // `flip` is a boolean word, 0 or 1.
+        let mut buf = [0u8; 64];
+        let mut e = Encoder::new(&mut buf, 3);
+        e.command(&Command::ReadPixelsToBuffer(read)).unwrap();
+        let n = e.finish().unwrap();
+        buf[STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + 32] = 2;
+        let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+        assert_eq!(got, [Err(StreamError::BadField { op: Op::ReadPixelsToBuffer as u16 })]);
+    }
+
+    #[test]
+    fn es3_images_round_trip_in_version_24_only() {
+        // OpenGL ES 3.0's image specifications: each round-trips at its
+        // payload size, and each in a version 23 stream ends the decode.
+        let image = TexImage {
+            texture: 3,
+            target: tex::CUBE_MAP_NEGATIVE_Z,
+            level: 2,
+            internalformat: tex::RGBA32F,
+            width: 4,
+            height: 4,
+            depth: 1,
+            format: tex::RGBA,
+            type_: tex::FLOAT,
+            buffer: 1,
+            buffer_offset: 64,
+        };
+        let sub = TexSubImage {
+            texture: 3,
+            target: tex::TEXTURE_2D,
+            level: 1,
+            x: -1,
+            y: 2,
+            z: 0,
+            width: 5,
+            height: 6,
+            depth: 1,
+            format: tex::RGBA_INTEGER,
+            type_: tex::UNSIGNED_INT,
+            buffer: 2,
+            buffer_offset: 8,
+        };
+        let commands =
+            [(Command::TexImage(image), Op::TexImage, 44), (Command::TexSubImage(sub), Op::TexSubImage, 52)];
+        for (command, op, payload) in commands {
+            assert_eq!((op.since(), op.payload_size()), (24, payload), "{op:?}");
+            let mut buf = [0u8; 96];
+            let mut e = Encoder::new(&mut buf, 3);
+            e.command(&command).unwrap();
+            let n = e.finish().unwrap();
+            assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + payload as usize);
+            let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+            assert_eq!(got, [Ok(command)]);
+            let mut v23 = buf[..n].to_vec();
+            v23[4..6].copy_from_slice(&23u16.to_le_bytes());
+            let got: Vec<_> = decode(&v23).unwrap().records.collect();
+            assert_eq!(got, [Err(StreamError::RecordTooNew { op: op as u16 })]);
+        }
+        assert_eq!((Op::TexImage as u16, Op::TexSubImage as u16), (70, 71));
+    }
+
+    #[test]
+    fn texture_bind_black_round_trips_in_version_24_only() {
+        // An integer or shadow sampler's black texture: three words.
+        let command = Command::TextureBindBlack { unit: 31, target: tex::TEXTURE_CUBE_MAP, kind: 3 };
+        let op = Op::TextureBindBlack;
+        assert_eq!((op as u16, op.since(), op.payload_size()), (72, 24, 12));
+        let mut buf = [0u8; 64];
+        let mut e = Encoder::new(&mut buf, 3);
+        e.command(&command).unwrap();
+        let n = e.finish().unwrap();
+        assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + 12);
+        let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+        assert_eq!(got, [Ok(command)]);
+        let mut v23 = buf[..n].to_vec();
+        v23[4..6].copy_from_slice(&23u16.to_le_bytes());
+        let got: Vec<_> = decode(&v23).unwrap().records.collect();
+        assert_eq!(got, [Err(StreamError::RecordTooNew { op: op as u16 })]);
+        // Its kinds are every one but Float, which TextureBind's texture 0
+        // already names.
+        use uni::SampleKind;
+        assert_eq!(SampleKind::of_black(0), None);
+        for kind in [SampleKind::Int, SampleKind::Uint, SampleKind::Shadow] {
+            assert_eq!(SampleKind::of_black(kind as u32), Some(kind));
+        }
+        assert_eq!(SampleKind::of_black(4), None);
+    }
+
+    #[test]
+    fn sampler_records_round_trip_in_version_24_only() {
+        let commands = [
+            (Command::SamplerCreate { sampler: 7 }, Op::SamplerCreate, 76, 4),
+            (Command::SamplerDestroy { sampler: 7 }, Op::SamplerDestroy, 77, 4),
+            (
+                Command::SamplerParam { sampler: 7, pname: tex::TEXTURE_MAX_LOD, value: 2.5f32.to_bits() },
+                Op::SamplerParam,
+                78,
+                12,
+            ),
+            (Command::SamplerBind { unit: 31, sampler: 7 }, Op::SamplerBind, 79, 8),
+        ];
+        for (command, op, number, size) in commands {
+            assert_eq!((op as u16, op.since(), op.payload_size()), (number, 24, size));
+            let mut buf = [0u8; 64];
+            let mut e = Encoder::new(&mut buf, 3);
+            e.command(&command).unwrap();
+            let n = e.finish().unwrap();
+            assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + size as usize);
+            let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+            assert_eq!(got, [Ok(command)]);
+            let mut v23 = buf[..n].to_vec();
+            v23[4..6].copy_from_slice(&23u16.to_le_bytes());
+            let got: Vec<_> = decode(&v23).unwrap().records.collect();
+            assert_eq!(got, [Err(StreamError::RecordTooNew { op: op as u16 })]);
+        }
+        // A sampler has every ES 3.0 parameter but the level range.
+        for &(pname, _) in &tex::PARAMS {
+            assert!(tex::sampler_param(pname), "{pname:#x}");
+        }
+        for pname in [
+            tex::TEXTURE_WRAP_R,
+            tex::TEXTURE_MIN_LOD,
+            tex::TEXTURE_MAX_LOD,
+            tex::TEXTURE_COMPARE_MODE,
+            tex::TEXTURE_COMPARE_FUNC,
+        ] {
+            assert!(tex::sampler_param(pname), "{pname:#x}");
+        }
+        assert!(!tex::sampler_param(tex::TEXTURE_BASE_LEVEL));
+        assert!(!tex::sampler_param(tex::TEXTURE_MAX_LEVEL));
+        assert!(!tex::sampler_param(0x8E42));
+    }
+
+    #[test]
+    fn framebuffer_records_round_trip_in_version_24_only() {
+        let clear = ClearBuffer {
+            buffer: fb::CLEAR_COLOR,
+            drawbuffer: 3,
+            kind: fb::CLEAR_INT,
+            value: [1, (-2i32) as u32, 3, 4],
+            depth: 0.0,
+            stencil: 0,
+        };
+        let commands = [
+            (
+                Command::FramebufferAttachLayer(FramebufferAttachLayer {
+                    framebuffer: 2,
+                    attachment: fb::COLOR_ATTACHMENT3,
+                    texture: 5,
+                    level: 1,
+                    layer: 7,
+                }),
+                Op::FramebufferAttachLayer,
+                80,
+                20,
+            ),
+            (Command::FramebufferBuffers { framebuffer: 2, draw: 0b1010, read: fb::COLOR_ATTACHMENT1 }, Op::FramebufferBuffers, 81, 12),
+            (Command::ClearBuffer(clear), Op::ClearBuffer, 82, 36),
+        ];
+        for (command, op, number, size) in commands {
+            assert_eq!((op as u16, op.since(), op.payload_size()), (number, 24, size));
+            let mut buf = [0u8; 128];
+            let mut e = Encoder::new(&mut buf, 3);
+            e.command(&command).unwrap();
+            let n = e.finish().unwrap();
+            assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + size as usize);
+            let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+            assert_eq!(got, [Ok(command)]);
+            let mut v23 = buf[..n].to_vec();
+            v23[4..6].copy_from_slice(&23u16.to_le_bytes());
+            let got: Vec<_> = decode(&v23).unwrap().records.collect();
+            assert_eq!(got, [Err(StreamError::RecordTooNew { op: op as u16 })]);
+        }
+        // The attachment table keeps GLES 2.0's three points first.
+        assert_eq!(fb::attachment_index(fb::COLOR_ATTACHMENT0), Some(0));
+        assert_eq!(fb::attachment_since(fb::STENCIL_ATTACHMENT), Some(23));
+        assert_eq!(fb::attachment_since(fb::COLOR_ATTACHMENT2), Some(24));
+        assert_eq!(fb::attachment_since(0x8CE4), None);
+        assert_eq!((0..4).map(fb::color_point).map(|i| fb::ATTACHMENTS[i]).collect::<Vec<_>>(),
+            [fb::COLOR_ATTACHMENT0, fb::COLOR_ATTACHMENT1, fb::COLOR_ATTACHMENT2, fb::COLOR_ATTACHMENT3]);
+        assert_eq!(fb::renderbuffer_format_since(fb::RGBA8), Some(23));
+        assert_eq!(fb::renderbuffer_format_since(tex::RGBA32UI), Some(24));
+        assert_eq!(fb::renderbuffer_format_since(tex::RGB32F), None);
+        for f in fb::ES3_RENDERBUFFER_FORMATS {
+            assert!(!fb::RENDERBUFFER_FORMATS.contains(&f), "{f:#x}");
+        }
+    }
+
+    #[test]
+    fn clear_buffer_validity() {
+        let color = ClearBuffer { buffer: fb::CLEAR_COLOR, drawbuffer: 0, kind: fb::CLEAR_FLOAT, value: [1; 4], depth: 0.0, stencil: 0 };
+        assert!(color.valid());
+        assert!(!ClearBuffer { drawbuffer: 4, ..color }.valid());
+        assert!(!ClearBuffer { drawbuffer: -1, ..color }.valid());
+        assert!(!ClearBuffer { kind: 3, ..color }.valid());
+        assert!(!ClearBuffer { stencil: 1, ..color }.valid());
+        let depth = ClearBuffer { buffer: fb::CLEAR_DEPTH, drawbuffer: 0, kind: 0, value: [0; 4], depth: 0.5, stencil: 0 };
+        assert!(depth.valid());
+        assert!(!ClearBuffer { depth: 1.5, ..depth }.valid());
+        assert!(!ClearBuffer { depth: f32::NAN, ..depth }.valid());
+        assert!(!ClearBuffer { drawbuffer: 1, ..depth }.valid());
+        assert!(!ClearBuffer { value: [1, 0, 0, 0], ..depth }.valid());
+        let stencil = ClearBuffer { buffer: fb::CLEAR_STENCIL, stencil: 7, depth: 0.0, ..depth };
+        assert!(stencil.valid());
+        assert!(!ClearBuffer { depth: 0.5, ..stencil }.valid());
+        let both = ClearBuffer { buffer: fb::CLEAR_DEPTH_STENCIL, depth: 1.0, stencil: -1, ..depth };
+        assert!(both.valid());
+        assert!(!ClearBuffer { buffer: 0x1803, ..both }.valid());
+    }
+
+    #[test]
+    fn blit_invalidate_and_multisample_records_round_trip_in_version_24_only() {
+        let blit = BlitFramebuffer {
+            read: 2,
+            draw: 0,
+            src: [0, 0, 16, -16],
+            dst: [i32::MIN, 3, i32::MAX, 9],
+            mask: CLEAR_COLOR_BIT | CLEAR_STENCIL_BIT,
+            filter: tex::NEAREST,
+            resolve: BlitResolve { width: 16, height: 2, color: fb::RGBA8, depth: 0, stencil: tex::DEPTH24_STENCIL8 },
+        };
+        let invalidate = InvalidateFramebuffer { framebuffer: 4, attachments: 0b101001, x: -1, y: 2, w: 3, h: 0 };
+        let storage =
+            RenderbufferStorageMultisample { renderbuffer: 7, samples: 4, internalformat: fb::RGBA8, width: 9, height: 1 };
+        let commands = [
+            (Command::BlitFramebuffer(blit), Op::BlitFramebuffer, 83, 68),
+            (Command::InvalidateFramebuffer(invalidate), Op::InvalidateFramebuffer, 84, 24),
+            (Command::RenderbufferStorageMultisample(storage), Op::RenderbufferStorageMultisample, 85, 20),
+        ];
+        for (command, op, number, size) in commands {
+            assert_eq!((op as u16, op.since(), op.payload_size()), (number, 24, size));
+            let mut buf = [0u8; 96];
+            let mut e = Encoder::new(&mut buf, 3);
+            e.command(&command).unwrap();
+            let n = e.finish().unwrap();
+            assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + size as usize);
+            let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+            assert_eq!(got, [Ok(command)]);
+            let mut v23 = buf[..n].to_vec();
+            v23[4..6].copy_from_slice(&23u16.to_le_bytes());
+            let got: Vec<_> = decode(&v23).unwrap().records.collect();
+            assert_eq!(got, [Err(StreamError::RecordTooNew { op: op as u16 })]);
+        }
+    }
+
+    #[test]
+    fn blit_invalidate_and_multisample_validity() {
+        // ES 3.0.6 §4.3.3: a nonzero mask of the three buffer bits, and
+        // LINEAR only for color.
+        let blit = BlitFramebuffer {
+            read: 1,
+            draw: 2,
+            src: [0; 4],
+            dst: [0; 4],
+            mask: fb::BLIT_MASK,
+            filter: tex::NEAREST,
+            resolve: BlitResolve::default(),
+        };
+        assert!(blit.valid());
+        assert!(!BlitFramebuffer { mask: 0, ..blit }.valid());
+        assert!(!BlitFramebuffer { mask: 0x8000, ..blit }.valid());
+        assert!(!BlitFramebuffer { filter: tex::LINEAR, ..blit }.valid());
+        assert!(BlitFramebuffer { filter: tex::LINEAR, mask: CLEAR_COLOR_BIT, ..blit }.valid());
+        assert!(!BlitFramebuffer { filter: tex::NEAREST_MIPMAP_NEAREST, mask: CLEAR_COLOR_BIT, ..blit }.valid());
+        // A copy names a renderbuffer format for each bit of the mask,
+        // one depth-stencil image for both depth and stencil, and a size
+        // a renderbuffer can have.
+        let r = BlitResolve {
+            width: 4,
+            height: 4,
+            color: fb::RGBA8,
+            depth: tex::DEPTH24_STENCIL8,
+            stencil: tex::DEPTH24_STENCIL8,
+        };
+        assert!(BlitFramebuffer { resolve: r, ..blit }.valid());
+        let only_color = BlitResolve { depth: 0, stencil: 0, ..r };
+        assert!(BlitFramebuffer { resolve: only_color, mask: CLEAR_COLOR_BIT, ..blit }.valid());
+        assert!(!BlitFramebuffer { resolve: only_color, ..blit }.valid());
+        assert!(!BlitFramebuffer { resolve: r, mask: CLEAR_COLOR_BIT, ..blit }.valid());
+        let separate = BlitResolve { depth: tex::DEPTH_COMPONENT24, stencil: fb::STENCIL_INDEX8, ..r };
+        assert!(!BlitFramebuffer { resolve: separate, ..blit }.valid());
+        let depth_only = BlitResolve { color: 0, depth: tex::DEPTH_COMPONENT24, stencil: 0, ..r };
+        assert!(BlitFramebuffer { resolve: depth_only, mask: CLEAR_DEPTH_BIT, ..blit }.valid());
+        let stencil = BlitResolve { color: 0, depth: 0, stencil: fb::STENCIL_INDEX8, ..r };
+        assert!(BlitFramebuffer { resolve: stencil, mask: CLEAR_STENCIL_BIT, ..blit }.valid());
+        assert!(!BlitFramebuffer { resolve: BlitResolve { color: fb::DEPTH_COMPONENT16, ..r }, ..blit }.valid());
+        // An integer image is copied within one image too.
+        assert!(BlitFramebuffer { resolve: BlitResolve { color: tex::RGBA8UI, ..r }, ..blit }.valid());
+        assert!(!BlitFramebuffer { resolve: BlitResolve { color: tex::RGB9_E5, ..r }, ..blit }.valid());
+        assert!(!BlitFramebuffer { resolve: BlitResolve { depth: fb::STENCIL_INDEX8, ..r }, ..blit }.valid());
+        assert!(!BlitFramebuffer { resolve: BlitResolve { width: 0, ..r }, ..blit }.valid());
+        let big = limits::MAX_RENDERBUFFER_SIZE + 1;
+        assert!(!BlitFramebuffer { resolve: BlitResolve { height: big, ..r }, ..blit }.valid());
+        // A framebuffer object has six points; the surface three.
+        let inv = InvalidateFramebuffer { framebuffer: 3, attachments: fb::ATTACHMENT_MASK, x: 0, y: 0, w: 1, h: 1 };
+        assert!(inv.valid());
+        assert!(!InvalidateFramebuffer { attachments: 0, ..inv }.valid());
+        assert!(!InvalidateFramebuffer { attachments: 1 << 6, ..inv }.valid());
+        assert!(!InvalidateFramebuffer { w: -1, ..inv }.valid());
+        assert!(!InvalidateFramebuffer { h: -1, ..inv }.valid());
+        assert!(!InvalidateFramebuffer { framebuffer: 0, ..inv }.valid());
+        assert!(InvalidateFramebuffer { framebuffer: 0, attachments: fb::SURFACE_ATTACHMENTS, ..inv }.valid());
+        // 1 to MAX_SAMPLES samples of a format that is not integer.
+        let ms = RenderbufferStorageMultisample { renderbuffer: 1, samples: 4, internalformat: tex::DEPTH24_STENCIL8, width: 1, height: 1 };
+        assert!(ms.valid());
+        assert!(RenderbufferStorageMultisample { samples: 1, internalformat: fb::RGBA16F, ..ms }.valid());
+        assert!(!RenderbufferStorageMultisample { samples: 0, ..ms }.valid());
+        assert!(!RenderbufferStorageMultisample { samples: 5, ..ms }.valid());
+        assert!(!RenderbufferStorageMultisample { internalformat: tex::RGBA8UI, ..ms }.valid());
+        assert!(!RenderbufferStorageMultisample { internalformat: tex::RGB10_A2UI, ..ms }.valid());
+        assert!(!RenderbufferStorageMultisample { internalformat: tex::RGB32F, ..ms }.valid());
+        assert!(fb::is_integer(tex::R8I) && !fb::is_integer(tex::SRGB8_ALPHA8) && !fb::is_integer(fb::RGBA4));
+    }
+
+    #[test]
+    fn es3_read_types_need_version_24() {
+        for (type_, bytes) in [(tex::INT, 16), (tex::UNSIGNED_INT, 16), (tex::UNSIGNED_INT_2_10_10_10_REV, 4)] {
+            assert_eq!(fb::read_pixel_bytes(type_), Some(bytes));
+            let command = Command::ReadPixels { x: 0, y: 0, w: 2, h: 2, type_, buffer: 0 };
+            let mut buf = [0u8; 64];
+            let mut e = Encoder::new(&mut buf, 3);
+            e.command(&command).unwrap();
+            let n = e.finish().unwrap();
+            let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+            assert_eq!(got, [Ok(command)]);
+            let mut v23 = buf[..n].to_vec();
+            v23[4..6].copy_from_slice(&23u16.to_le_bytes());
+            let got: Vec<_> = decode(&v23).unwrap().records.collect();
+            assert_eq!(got, [Err(StreamError::BadField { op: Op::ReadPixels as u16 })]);
+        }
+        assert_eq!(fb::read_format(tex::UNSIGNED_INT), tex::RGBA_INTEGER);
+        assert_eq!(fb::read_format(tex::UNSIGNED_INT_2_10_10_10_REV), tex::RGBA);
+        assert_eq!(fb::read_type_since(tex::UNSIGNED_SHORT), None);
+    }
+
+    #[test]
+    fn volume_texture_records_round_trip_in_version_24_only() {
+        // A copy into a layer, flipped, and an upload from a buffer object:
+        // each round-trips at its payload size, and each in a version 23
+        // stream ends the decode.
+        let copy = TexCopySub {
+            texture: 4,
+            target: tex::TEXTURE_2D_ARRAY,
+            level: 1,
+            xoffset: 1,
+            yoffset: 2,
+            zoffset: 3,
+            x: -4,
+            y: 5,
+            width: 6,
+            height: 7,
+            format: tex::RGBA,
+            type_: tex::UNSIGNED_BYTE,
+            source_format: tex::RGB,
+            source_type: tex::UNSIGNED_SHORT_5_6_5,
+            flip_y: true,
+        };
+        let upload = TexSubImageFromBuffer {
+            texture: 4,
+            target: tex::TEXTURE_3D,
+            level: 2,
+            x: 1,
+            y: 2,
+            z: 3,
+            width: 4,
+            height: 5,
+            depth: 6,
+            format: tex::RGB,
+            type_: tex::UNSIGNED_BYTE,
+            buffer: 9,
+            offset: 67,
+            row_length: 27,
+            image_height: 26,
+            alignment: 4,
+        };
+        let commands = [
+            (Command::TexCopySub(copy), Op::TexCopySub, 56),
+            (Command::TexCopySub(TexCopySub { flip_y: false, ..copy }), Op::TexCopySub, 56),
+            (Command::TexSubImageFromBuffer(upload), Op::TexSubImageFromBuffer, 64),
+        ];
+        for (command, op, payload) in commands {
+            assert_eq!((op.since(), op.payload_size()), (24, payload), "{op:?}");
+            let mut buf = [0u8; 96];
+            let mut e = Encoder::new(&mut buf, 3);
+            e.command(&command).unwrap();
+            let n = e.finish().unwrap();
+            assert_eq!(n, STREAM_HEADER_SIZE + RECORD_HEADER_SIZE + payload as usize);
+            let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+            assert_eq!(got, [Ok(command)]);
+            let mut v23 = buf[..n].to_vec();
+            v23[4..6].copy_from_slice(&23u16.to_le_bytes());
+            let got: Vec<_> = decode(&v23).unwrap().records.collect();
+            assert_eq!(got, [Err(StreamError::RecordTooNew { op: op as u16 })]);
+        }
+        assert_eq!((Op::TexCopySub as u16, Op::TexSubImageFromBuffer as u16), (73, 74));
+        // Only the copy takes the flip flag.
+        let mut buf = [0u8; 96];
+        let mut e = Encoder::new(&mut buf, 3);
+        e.command(&Command::TexSubImageFromBuffer(upload)).unwrap();
+        let n = e.finish().unwrap();
+        buf[STREAM_HEADER_SIZE + 2..STREAM_HEADER_SIZE + 4].copy_from_slice(&COPY_FLIP_Y.to_le_bytes());
+        let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+        assert_eq!(got, [Err(StreamError::BadField { op: Op::TexSubImageFromBuffer as u16 })]);
+    }
+
+    #[test]
+    fn volume_targets_follow_es3_limits() {
+        use limits::{MAX_3D_TEXTURE_SIZE, MAX_ARRAY_TEXTURE_LAYERS, MAX_TEXTURE_SIZE};
+        // A 3D texture's levels halve all three sizes from 256; a 2D array's
+        // are a 2D texture's, with 256 layers at every level (ES 3.0.6
+        // §3.8.3, Table 6.30).
+        assert_eq!((MAX_3D_TEXTURE_SIZE, MAX_ARRAY_TEXTURE_LAYERS), (256, 256));
+        assert_eq!(tex::MAX_LEVEL_3D, 8);
+        assert_eq!(tex::max_size(tex::TEXTURE_3D, 0), Some(256));
+        assert_eq!(tex::max_size(tex::TEXTURE_3D, 8), Some(1));
+        assert_eq!(tex::max_size(tex::TEXTURE_3D, 9), None);
+        assert_eq!(tex::max_depth(tex::TEXTURE_3D, 3), Some(32));
+        assert_eq!(tex::max_size(tex::TEXTURE_2D_ARRAY, 0), Some(MAX_TEXTURE_SIZE));
+        assert_eq!(tex::max_size(tex::TEXTURE_2D_ARRAY, tex::MAX_LEVEL_2D), Some(1));
+        assert_eq!(tex::max_depth(tex::TEXTURE_2D_ARRAY, tex::MAX_LEVEL_2D), Some(256));
+        assert_eq!(tex::max_depth(tex::TEXTURE_2D_ARRAY, tex::MAX_LEVEL_2D + 1), None);
+        assert_eq!(tex::max_depth(tex::TEXTURE_2D, 0), Some(1));
+        assert_eq!(tex::max_depth(tex::CUBE_MAP_POSITIVE_X, 0), Some(1));
+        // Their targets are version 24's; an image record names them as
+        // they are, and a 2D one as its face.
+        for (target, since) in [
+            (tex::TEXTURE_2D, Some(23)),
+            (tex::TEXTURE_CUBE_MAP, Some(23)),
+            (tex::TEXTURE_3D, Some(24)),
+            (tex::TEXTURE_2D_ARRAY, Some(24)),
+            (tex::CUBE_MAP_POSITIVE_X, None),
+        ] {
+            assert_eq!(tex::target_since(target), since, "{target:#x}");
+        }
+        assert_eq!(tex::es3_image_target(tex::TEXTURE_3D), Some(tex::TEXTURE_3D));
+        assert_eq!(tex::es3_image_target(tex::TEXTURE_2D_ARRAY), Some(tex::TEXTURE_2D_ARRAY));
+        assert_eq!(tex::es3_image_target(tex::CUBE_MAP_NEGATIVE_Z), Some(tex::TEXTURE_CUBE_MAP));
+        assert_eq!(tex::es3_image_target(tex::TEXTURE_CUBE_MAP), None);
+        assert_eq!(tex::face_target(tex::TEXTURE_3D), None);
+        // TEXTURE_WRAP_R is version 24's parameter, with the wrap values.
+        assert_eq!(tex::param_since(tex::TEXTURE_WRAP_R), Some(24));
+        assert_eq!(tex::param_since(tex::PARAMS[3].0), Some(23));
+        assert_eq!(tex::param_since(0x8E42), None);
+        assert!(tex::param_valid(tex::TEXTURE_WRAP_R, tex::MIRRORED_REPEAT));
+        assert!(!tex::param_valid(tex::TEXTURE_WRAP_R, tex::LINEAR));
+    }
+
+    #[test]
+    fn es3_texture_params_are_version_24s_with_their_values() {
+        for pname in [
+            tex::TEXTURE_BASE_LEVEL,
+            tex::TEXTURE_MAX_LEVEL,
+            tex::TEXTURE_MIN_LOD,
+            tex::TEXTURE_MAX_LOD,
+            tex::TEXTURE_COMPARE_MODE,
+            tex::TEXTURE_COMPARE_FUNC,
+        ] {
+            assert_eq!(tex::param_since(pname), Some(24), "{pname:#x}");
+        }
+        // Levels are non-negative GLints.
+        assert!(tex::param_valid(tex::TEXTURE_BASE_LEVEL, 0));
+        assert!(tex::param_valid(tex::TEXTURE_MAX_LEVEL, i32::MAX as u32));
+        assert!(!tex::param_valid(tex::TEXTURE_MAX_LEVEL, -1i32 as u32));
+        // Levels of detail are any float's bits, and only they are floats.
+        for lod in [-1000.0f32, 0.5, f32::INFINITY, f32::NAN] {
+            assert!(tex::param_valid(tex::TEXTURE_MIN_LOD, lod.to_bits()));
+        }
+        assert!(tex::param_is_float(tex::TEXTURE_MAX_LOD));
+        assert!(!tex::param_is_float(tex::TEXTURE_BASE_LEVEL));
+        assert!(tex::param_valid(tex::TEXTURE_COMPARE_MODE, tex::COMPARE_REF_TO_TEXTURE));
+        assert!(tex::param_valid(tex::TEXTURE_COMPARE_MODE, tex::NONE));
+        assert!(!tex::param_valid(tex::TEXTURE_COMPARE_MODE, tex::LINEAR));
+        assert!(tex::param_valid(tex::TEXTURE_COMPARE_FUNC, draw::ALWAYS));
+        assert!(!tex::param_valid(tex::TEXTURE_COMPARE_FUNC, draw::ALWAYS + 1));
+    }
+
+    #[test]
+    fn tex_storage_round_trips_in_version_24_only_and_checks_its_shape() {
+        let storage = TexStorage {
+            texture: 3,
+            target: tex::TEXTURE_2D_ARRAY,
+            levels: 4,
+            internalformat: tex::RGBA8,
+            width: 8,
+            height: 16,
+            depth: 256,
+        };
+        assert_eq!((Op::TexStorage as u16, Op::TexStorage.since(), Op::TexStorage.payload_size()), (75, 24, 28));
+        let mut buf = [0u8; 64];
+        let mut e = Encoder::new(&mut buf, 3);
+        e.command(&Command::TexStorage(storage)).unwrap();
+        let n = e.finish().unwrap();
+        let got: Vec<_> = decode(&buf[..n]).unwrap().records.collect();
+        assert_eq!(got, [Ok(Command::TexStorage(storage))]);
+        let mut v23 = buf[..n].to_vec();
+        v23[4..6].copy_from_slice(&23u16.to_le_bytes());
+        let got: Vec<_> = decode(&v23).unwrap().records.collect();
+        assert_eq!(got, [Err(StreamError::RecordTooNew { op: Op::TexStorage as u16 })]);
+        // ES 3.0.6 §3.8.4: at most log2 of the largest size plus one
+        // levels, an array's layers not counted and a 3D texture's depth
+        // counted.
+        assert!(storage.valid());
+        assert_eq!(tex::storage_max_levels(tex::TEXTURE_2D_ARRAY, 8, 16, 256), 5);
+        assert_eq!(tex::storage_max_levels(tex::TEXTURE_3D, 8, 16, 64), 7);
+        assert_eq!(tex::storage_max_levels(tex::TEXTURE_2D, 1, 1, 1), 1);
+        assert!(!TexStorage { levels: 6, ..storage }.valid());
+        assert!(!TexStorage { levels: 0, ..storage }.valid());
+        assert!(!TexStorage { depth: 257, ..storage }.valid());
+        assert!(!TexStorage { internalformat: tex::RGBA, ..storage }.valid());
+        let cube = TexStorage { target: tex::TEXTURE_CUBE_MAP, depth: 1, ..storage };
+        assert!(!cube.valid());
+        assert!(TexStorage { width: 16, ..cube }.valid());
+        assert!(!TexStorage { depth: 2, width: 16, ..cube }.valid());
+        // A 3D texture holds no depth format; a 2D array may.
+        let depth = TexStorage { internalformat: tex::DEPTH_COMPONENT16, ..storage };
+        assert!(depth.valid());
+        assert!(!TexStorage { target: tex::TEXTURE_3D, depth: 4, ..depth }.valid());
+        assert!(TexStorage { target: tex::TEXTURE_3D, depth: 4, ..storage }.valid());
+        assert!(!TexStorage { target: tex::CUBE_MAP_POSITIVE_X, ..storage }.valid());
+    }
+
+    #[test]
+    fn unpack_end_follows_es3_unpack_layout() {
+        // dEQP's rgb8 cases: 23x19x8 RGB8 with UNPACK_ALIGNMENT 4.
+        let t = TexSubImageFromBuffer {
+            texture: 1,
+            target: tex::TEXTURE_3D,
+            level: 0,
+            x: 0,
+            y: 0,
+            z: 0,
+            width: 23,
+            height: 19,
+            depth: 8,
+            format: tex::RGB,
+            type_: tex::UNSIGNED_BYTE,
+            buffer: 1,
+            offset: 0,
+            row_length: 0,
+            image_height: 0,
+            alignment: 4,
+        };
+        // A row is 69 bytes padded to 72; the last row of the last image
+        // is only its pixels.
+        assert_eq!(tex::unpack_end(&t), Some(7 * 19 * 72 + 18 * 72 + 69));
+        // Longer rows and taller images move the rows apart.
+        let long = TexSubImageFromBuffer { row_length: 27, image_height: 26, offset: 67, ..t };
+        assert_eq!(tex::unpack_end(&long), Some(67 + 7 * 26 * 84 + 18 * 84 + 69));
+        // An empty region reads nothing past its offset.
+        assert_eq!(tex::unpack_end(&TexSubImageFromBuffer { depth: 0, offset: 5, ..t }), Some(5));
+        // RGB floats are 12 bytes, whose rows need no padding.
+        let float = TexSubImageFromBuffer { type_: tex::FLOAT, ..t };
+        assert_eq!(tex::unpack_end(&float), Some(7 * 19 * 276 + 18 * 276 + 276));
+        // Negative sizes, a bad alignment and an unknown pair name no layout.
+        assert_eq!(tex::unpack_end(&TexSubImageFromBuffer { row_length: -1, ..t }), None);
+        assert_eq!(tex::unpack_end(&TexSubImageFromBuffer { alignment: 3, ..t }), None);
+        assert_eq!(tex::unpack_end(&TexSubImageFromBuffer { format: tex::DEPTH_STENCIL, ..t }), None);
+        // An offset is a multiple of the type's element.
+        assert_eq!(tex::type_unit(tex::UNSIGNED_BYTE), Some(1));
+        assert_eq!(tex::type_unit(tex::UNSIGNED_SHORT_5_6_5), Some(2));
+        assert_eq!(tex::type_unit(tex::UNSIGNED_INT_5_9_9_9_REV), Some(4));
+        assert_eq!(tex::type_unit(tex::FLOAT_32_UNSIGNED_INT_24_8_REV), Some(8));
+        assert_eq!(tex::type_unit(tex::RGBA), None);
+    }
+
+    #[test]
+    fn sized_formats_follow_es3_tables_3_2_3_13_and_3_14() {
+        // Every sized internal format once, each Table 3.2 row naming one,
+        // and every row's bytes the pair's: components times the type's
+        // size, or the packed type's.
+        for (i, s) in tex::SIZED.iter().enumerate() {
+            assert!(tex::SIZED[..i].iter().all(|t| t.internalformat != s.internalformat), "{s:?}");
+            assert_eq!(tex::sized(s.internalformat), Some(s));
+            assert!(tex::SIZED_PAIRS.iter().any(|p| p.0 == s.internalformat), "{s:?} has no pair");
+        }
+        let components = |f: u32| match f {
+            tex::RED | tex::RED_INTEGER | tex::DEPTH_COMPONENT => 1,
+            tex::RG | tex::RG_INTEGER => 2,
+            tex::RGB | tex::RGB_INTEGER => 3,
+            _ => 4,
+        };
+        for (i, &(internalformat, format, type_, bytes)) in tex::SIZED_PAIRS.iter().enumerate() {
+            assert!(!tex::SIZED_PAIRS[..i].iter().any(|p| (p.0, p.1, p.2) == (internalformat, format, type_)));
+            let s = tex::sized(internalformat).unwrap();
+            // A row's format is its internal format's base format, or the
+            // integer form of it for integer formats.
+            let base = match format {
+                tex::RED_INTEGER => tex::RED,
+                tex::RG_INTEGER => tex::RG,
+                tex::RGB_INTEGER => tex::RGB,
+                tex::RGBA_INTEGER => tex::RGBA,
+                f => f,
+            };
+            assert_eq!(base, s.base, "{internalformat:#x}");
+            assert_eq!(base != format, matches!(s.kind, tex::Kind::Int | tex::Kind::Uint), "{internalformat:#x}");
+            let size = match type_ {
+                tex::UNSIGNED_BYTE | tex::BYTE => components(format),
+                tex::UNSIGNED_SHORT | tex::SHORT | tex::HALF_FLOAT => 2 * components(format),
+                tex::UNSIGNED_INT | tex::INT | tex::FLOAT => 4 * components(format),
+                tex::FLOAT_32_UNSIGNED_INT_24_8_REV => 8,
+                tex::UNSIGNED_SHORT_5_6_5 | tex::UNSIGNED_SHORT_4_4_4_4 | tex::UNSIGNED_SHORT_5_5_5_1 => 2,
+                _ => 4,
+            };
+            assert_eq!(bytes, size, "{internalformat:#x} {format:#x} {type_:#x}");
+            assert!(tex::ES3_FORMATS.contains(&format) && tex::ES3_TYPES.contains(&type_));
+            assert_eq!(tex::es3_pixel_bytes(internalformat, format, type_), Some(bytes));
+            assert_eq!(tex::es3_pair_bytes(format, type_), Some(bytes));
+        }
+        // Table 3.3: GLES 2.0's eight unsized pairs, internal format equal
+        // to format.
+        assert_eq!(&tex::PIXEL_FORMATS[..tex::UNSIZED_PAIRS], &tex::PIXEL_FORMATS[..8]);
+        for &(format, type_, bytes) in &tex::PIXEL_FORMATS[..tex::UNSIZED_PAIRS] {
+            assert_ne!(type_, tex::HALF_FLOAT_OES);
+            assert_eq!(tex::es3_pixel_bytes(format, format, type_), Some(bytes));
+        }
+        // Neither table pairs an unsized format with a sized type, nor a
+        // sized format with another's row.
+        assert_eq!(tex::es3_pixel_bytes(tex::RGBA, tex::RGBA, tex::FLOAT), None);
+        assert_eq!(tex::es3_pixel_bytes(tex::RGBA8, tex::RGBA, tex::FLOAT), None);
+        assert_eq!(tex::es3_pixel_bytes(tex::LUMINANCE, tex::LUMINANCE, tex::HALF_FLOAT_OES), None);
+        assert_eq!(tex::es3_pair_bytes(tex::RGB_INTEGER, tex::UNSIGNED_INT_2_10_10_10_REV), None);
+        assert_eq!(tex::es3_tight_bytes(3, 2, 1, tex::DEPTH_STENCIL, tex::FLOAT_32_UNSIGNED_INT_24_8_REV), Some(48));
+        assert_eq!(tex::es3_tight_bytes(-1, 2, 1, tex::RGBA, tex::UNSIGNED_BYTE), None);
+
+        // Table 3.13's columns, read row by row.
+        let renderable: Vec<u32> =
+            tex::SIZED.iter().filter(|s| s.color_renderable).map(|s| s.internalformat).collect();
+        use tex::*;
+        assert_eq!(
+            renderable,
+            [
+                R8, RG8, RGB8, RGB565, RGBA4, RGB5_A1, RGBA8, RGB10_A2, RGB10_A2UI, SRGB8_ALPHA8, R8I, R8UI, R16I,
+                R16UI, R32I, R32UI, RG8I, RG8UI, RG16I, RG16UI, RG32I, RG32UI, RGBA8I, RGBA8UI, RGBA16I, RGBA16UI,
+                RGBA32I, RGBA32UI
+            ]
+        );
+        let unfilterable: Vec<u32> = tex::SIZED
+            .iter()
+            .filter(|s| !s.filterable && !matches!(s.kind, Kind::Depth | Kind::DepthStencil))
+            .map(|s| s.internalformat)
+            .collect();
+        let integer: Vec<u32> =
+            tex::SIZED.iter().filter(|s| matches!(s.kind, Kind::Int | Kind::Uint)).map(|s| s.internalformat).collect();
+        assert_eq!(unfilterable[..5], [RGB10_A2UI, R32F, RG32F, RGB32F, RGBA32F]);
+        assert_eq!(unfilterable[5..], integer[1..]);
+        let srgb: Vec<u32> = tex::SIZED.iter().filter(|s| s.srgb).map(|s| s.internalformat).collect();
+        assert_eq!(srgb, [SRGB8, SRGB8_ALPHA8]);
+        let depth: Vec<(u32, u8, u8)> = tex::SIZED
+            .iter()
+            .filter(|s| s.depth_bits > 0)
+            .map(|s| (s.internalformat, s.depth_bits, s.stencil_bits))
+            .collect();
+        assert_eq!(
+            depth,
+            [
+                (DEPTH_COMPONENT16, 16, 0),
+                (DEPTH_COMPONENT24, 24, 0),
+                (DEPTH_COMPONENT32F, 32, 0),
+                (DEPTH24_STENCIL8, 24, 8),
+                (DEPTH32F_STENCIL8, 32, 8)
+            ]
+        );
+        // The executor's earlier sized spellings of GLES 2.0 images are
+        // these formats.
+        assert_eq!(
+            [(RGBA, HALF_FLOAT_OES), (RED, UNSIGNED_BYTE), (RG, UNSIGNED_BYTE), (RED, HALF_FLOAT_OES)]
+                .map(|(f, t)| internal_format(f, t)),
+            [RGBA16F, R8, RG8, R16F]
+        );
+        assert_eq!(internal_format(RG, HALF_FLOAT_OES), RG16F);
+        // Table 3.12.
+        assert_eq!(effective_internal_format(RGBA, UNSIGNED_SHORT_4_4_4_4), Some(RGBA4));
+        assert_eq!(effective_internal_format(RGB, UNSIGNED_SHORT_5_6_5), Some(RGB565));
+        assert_eq!(effective_internal_format(LUMINANCE, UNSIGNED_BYTE), None);
+        assert!(!webgl_takes_data(FLOAT_32_UNSIGNED_INT_24_8_REV) && webgl_takes_data(UNSIGNED_INT_24_8));
+    }
+
+    #[test]
+    fn es3_usages_are_version_24() {
+        // ES 3.0.6 §2.10.2's nine usages, which WebGL 2 shares: GLES 2.0's
+        // three from version 23, the READ and COPY ones from version 24.
+        assert_eq!(buf::USAGES, [0x88E0, 0x88E4, 0x88E8, 0x88E1, 0x88E2, 0x88E5, 0x88E6, 0x88E9, 0x88EA]);
+        for (i, &usage) in buf::USAGES.iter().enumerate() {
+            assert_eq!(buf::usage_since(usage), Some(if i < buf::ES2_USAGES { 23 } else { 24 }), "{usage:#x}");
+        }
+        assert_eq!(buf::usage_since(0x88E3), None);
+    }
+
+    #[test]
+    fn integer_vertex_types_follow_webgl_2() {
+        // vertexAttribIPointer's types (OpenGL ES 3.0.6 §2.9, WebGL 2.0
+        // §3.7.8): no FLOAT, FIXED or HALF_FLOAT.
+        assert_eq!(vtx::INTEGER_TYPES, [0x1400, 0x1401, 0x1402, 0x1403, 0x1404, 0x1405]);
+        assert_eq!(vtx::INTEGER_TYPES.map(|t| vtx::integer_type_size(t).unwrap()), [1, 1, 2, 2, 4, 4]);
+        assert_eq!(vtx::integer_type_size(vtx::FLOAT), None);
+        assert_eq!(vtx::type_size(vtx::HALF_FLOAT), Some(2));
+        assert_eq!(vtx::integer_type_size(vtx::HALF_FLOAT), None);
+        assert_eq!(draw::MAX_INSTANCES, i32::MAX as u32);
     }
 
     #[test]

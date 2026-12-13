@@ -8,7 +8,7 @@ use crate::pp::preprocess;
 /// Preprocesses and parses one source string.
 fn compile(stage: Stage, src: &str) -> Result<TranslationUnit, String> {
     let mut diags = Diagnostics::new();
-    let result = preprocess(stage, &[src], &mut diags)
+    let result = preprocess(stage, Version::V100, &[src], &mut diags)
         .and_then(|pp| parse(stage, pp.tokens, pp.symbols, &mut diags));
     assert_eq!(
         result.is_none(),
@@ -687,8 +687,8 @@ fn grammar_productions() {
             assert!(!f.body.new_scope);
             assert_eq!(f.prototype.params.len(), 4);
             assert_eq!(
-                f.prototype.params[0].qualifier.map(|q| q.kind),
-                Some(StorageQualifier::Const)
+                f.prototype.params[0].qualifier.as_ref().map(|q| q.kind),
+                Some(Some(StorageQualifier::Const))
             );
             assert_eq!(
                 f.prototype.params[2].direction,
@@ -701,45 +701,49 @@ fn grammar_productions() {
     }
 }
 
+/// An expression's tree, spelled with explicit parentheses.
+fn shape(tu: &TranslationUnit, e: &Expr) -> String {
+    let sub = |e: &Expr| shape(tu, e);
+    match &e.kind {
+        ExprKind::Identifier(s, _) => String::from(&tu.symbols[*s]),
+        ExprKind::IntConstant(v) => format!("{v}"),
+        ExprKind::UintConstant(v) => format!("{v}u"),
+        ExprKind::Length(a) => format!("{}.length()", sub(a)),
+        ExprKind::FloatConstant(v) => format!("{v:?}"),
+        ExprKind::BoolConstant(v) => format!("{v}"),
+        ExprKind::Index(a, i, _) => format!("{}[{}]", sub(a), sub(i)),
+        ExprKind::Field(a, n) => format!("{}.{}", sub(a), &tu.symbols[n.sym]),
+        ExprKind::Call(c) => {
+            let name = match c.callee {
+                Callee::Name(n) => String::from(&tu.symbols[n.sym]),
+                Callee::Constructor(t) => format!("{t:?}"),
+            };
+            let args: Vec<String> = c.args.iter().map(sub).collect();
+            format!("{name}({})", args.join(", "))
+        }
+        ExprKind::Unary(op, a) => format!("({op:?} {})", sub(a)),
+        ExprKind::Binary(chain) => {
+            let mut out = sub(&chain.first);
+            for link in &chain.rest {
+                out = format!("({out} {:?} {})", link.op, sub(&link.operand));
+            }
+            out
+        }
+        ExprKind::Assign(op, a, b) => format!("({} {op:?}= {})", sub(a), sub(b)),
+        ExprKind::Conditional(c, a, b) => format!("({} ? {} : {})", sub(c), sub(a), sub(b)),
+        ExprKind::Comma(list) => {
+            let mut out = sub(&list[0]);
+            for e in &list[1..] {
+                out = format!("({out}, {})", sub(e));
+            }
+            out
+        }
+    }
+}
+
 #[test]
 fn expression_precedence_and_associativity() {
     // §5.1's table: the tree's shape, spelled with explicit parentheses.
-    fn shape(tu: &TranslationUnit, e: &Expr) -> String {
-        let sub = |e: &Expr| shape(tu, e);
-        match &e.kind {
-            ExprKind::Identifier(s, _) => String::from(&tu.symbols[*s]),
-            ExprKind::IntConstant(v) => format!("{v}"),
-            ExprKind::FloatConstant(v) => format!("{v:?}"),
-            ExprKind::BoolConstant(v) => format!("{v}"),
-            ExprKind::Index(a, i, _) => format!("{}[{}]", sub(a), sub(i)),
-            ExprKind::Field(a, n) => format!("{}.{}", sub(a), &tu.symbols[n.sym]),
-            ExprKind::Call(c) => {
-                let name = match c.callee {
-                    Callee::Name(n) => String::from(&tu.symbols[n.sym]),
-                    Callee::Constructor(t) => format!("{t:?}"),
-                };
-                let args: Vec<String> = c.args.iter().map(sub).collect();
-                format!("{name}({})", args.join(", "))
-            }
-            ExprKind::Unary(op, a) => format!("({op:?} {})", sub(a)),
-            ExprKind::Binary(chain) => {
-                let mut out = sub(&chain.first);
-                for link in &chain.rest {
-                    out = format!("({out} {:?} {})", link.op, sub(&link.operand));
-                }
-                out
-            }
-            ExprKind::Assign(op, a, b) => format!("({} {op:?}= {})", sub(a), sub(b)),
-            ExprKind::Conditional(c, a, b) => format!("({} ? {} : {})", sub(c), sub(a), sub(b)),
-            ExprKind::Comma(list) => {
-                let mut out = sub(&list[0]);
-                for e in &list[1..] {
-                    out = format!("({out}, {})", sub(e));
-                }
-                out
-            }
-        }
-    }
     let check = |src: &str, expected: &str| {
         let tu = ok(&format!("void main() {{ {src}; }}"));
         match &main_body(&tu)[0].kind {
@@ -764,7 +768,10 @@ fn expression_precedence_and_associativity() {
     check("!-+a", "(Not (Minus (Plus a)))");
     check("++a--", "(PreIncrement (PostDecrement a))");
     check("f(a, b = c)[0].xy", "f(a, (b Assign= c))[0].xy");
-    check("vec2(1.0).x + float(i)", "(Vec2(1.0).x Add Float(i))");
+    check(
+        "vec2(1.0).x + float(i)",
+        "(Vector(Float, 2)(1.0).x Add Vector(Float, 1)(i))",
+    );
     check("f() + g(void)", "(f() Add g())");
     check("(a + b) * c", "((a Add b) Multiply c)");
     // A parenthesized expression is a unary expression, so it may be
@@ -1057,9 +1064,12 @@ fn ast_keeps_positions_and_names() {
     let DeclarationHead::Type(t) = &v.head else {
         panic!()
     };
-    assert_eq!(t.qualifier.map(|q| q.kind), Some(StorageQualifier::Uniform));
+    assert_eq!(
+        t.qualifier.as_ref().map(|q| q.kind),
+        Some(Some(StorageQualifier::Uniform))
+    );
     assert_eq!(t.ty.precision, Some(Precision::High));
-    assert_eq!(t.ty.kind, TypeKind::Basic(BasicType::Vec4));
+    assert_eq!(t.ty.kind, TypeKind::Basic(BasicType::VEC4));
     assert_eq!(&tu.symbols[v.declarators[0].name.sym], "u_color");
     let stmt = &main_body(&tu)[0];
     assert_eq!(stmt.loc.line, 6);
@@ -1071,4 +1081,262 @@ fn ast_keeps_positions_and_names() {
     };
     assert!(matches!(lhs.kind, ExprKind::Identifier(s, _) if &tu.symbols[s] == "gl_FragColor"));
     assert_eq!(tu.stage, Stage::Fragment);
+}
+
+// ---- GLSL ES 3.00 -------------------------------------------------------
+
+/// Preprocesses and parses one GLSL ES 3.00 source string (the
+/// `#version 300 es` line is added).
+fn compile_300(stage: Stage, src: &str) -> Result<TranslationUnit, String> {
+    let src = format!("#version 300 es\n{src}");
+    let mut diags = Diagnostics::new();
+    let result = preprocess(stage, Version::V300, &[src.as_str()], &mut diags).and_then(|pp| {
+        assert_eq!(pp.version, Version::V300);
+        parse_with(stage, pp.version, pp.tokens, pp.symbols, false, &mut diags)
+    });
+    assert_eq!(result.is_none(), diags.has_errors(), "{}", diags.log());
+    result.ok_or_else(|| diags.log())
+}
+
+#[track_caller]
+fn ok_300(src: &str) -> TranslationUnit {
+    match compile_300(Stage::Fragment, src) {
+        Ok(tu) => tu,
+        Err(log) => panic!("expected {src:?} to parse, got:\n{log}"),
+    }
+}
+
+#[track_caller]
+fn fails_300(src: &str) -> String {
+    match compile_300(Stage::Fragment, src) {
+        Ok(_) => panic!("expected {src:?} to fail to parse"),
+        Err(log) => log,
+    }
+}
+
+/// The qualifier of the `i`th global declaration of variables.
+fn global_qualifier(tu: &TranslationUnit, i: usize) -> &Qualifier {
+    match &tu.decls[i] {
+        ExternalDeclaration::Declaration(Declaration {
+            kind: DeclarationKind::Variables(v),
+            ..
+        }) => match &v.head {
+            DeclarationHead::Type(t) => t.qualifier.as_ref().expect("a qualifier"),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn operators_of_3_00() {
+    let check = |src: &str, expected: &str| {
+        let tu = ok_300(&format!("void main() {{ {src}; }}"));
+        match &main_body(&tu)[0].kind {
+            StmtKind::Expr(e) => assert_eq!(shape(&tu, e), expected, "{src}"),
+            other => panic!("{src}: {other:?}"),
+        }
+    };
+    // §5.1: multiplicative, additive, shift, relational, equality, &, ^, |,
+    // then the logical operators.
+    check("a % b * c", "((a Modulo b) Multiply c)");
+    check("a << b + c", "(a ShiftLeft (b Add c))");
+    check("a < b >> c", "(a Less (b ShiftRight c))");
+    check("a & b == c", "(a BitAnd (b Equal c))");
+    check("a | b ^ c & d", "(a BitOr (b BitXor (c BitAnd d)))");
+    check("a && b | c", "(a LogicalAnd (b BitOr c))");
+    check("~a + 1u", "((BitNot a) Add 1u)");
+    check("a %= b", "(a Modulo= b)");
+    check("a <<= b >>= c", "(a ShiftLeft= (b ShiftRight= c))");
+    check("a &= b ^= c |= d", "(a BitAnd= (b BitXor= (c BitOr= d)))");
+    check("a.length() + 1", "(a.length() Add 1)");
+    check("a.length", "a.length");
+    // The same operators stay reserved in GLSL ES 1.00.
+    assert!(fails("void main() { a % b; }").contains("operator '%' is reserved"));
+    assert!(fails("void main() { ~a; }").contains("operator '~' is reserved"));
+}
+
+#[test]
+fn qualifiers_of_3_00_and_their_order() {
+    let tu = ok_300(
+        "layout(location = 2) in vec4 a;\n\
+         invariant smooth centroid out lowp float b;\n\
+         flat in mediump int c;\n\
+         layout(std140, row_major) uniform;\n\
+         uniform float u;\n",
+    );
+    let q = global_qualifier(&tu, 0);
+    assert_eq!(q.kind, Some(StorageQualifier::In));
+    assert_eq!(q.layout.len(), 1);
+    assert_eq!(&tu.symbols[q.layout[0].name.sym], "location");
+    assert_eq!(q.layout[0].value, Some(2));
+    let q = global_qualifier(&tu, 1);
+    assert_eq!(q.kind, Some(StorageQualifier::Out));
+    assert!(q.invariant && q.centroid);
+    assert_eq!(q.interpolation, Some(Interpolation::Smooth));
+    assert_eq!(
+        global_qualifier(&tu, 2).interpolation,
+        Some(Interpolation::Flat)
+    );
+    match &tu.decls[3] {
+        ExternalDeclaration::Declaration(Declaration {
+            kind: DeclarationKind::Default(q),
+            ..
+        }) => {
+            assert_eq!(q.kind, Some(StorageQualifier::Uniform));
+            assert_eq!(q.layout.len(), 2);
+            assert_eq!(q.layout[1].value, None);
+        }
+        other => panic!("{other:?}"),
+    }
+    // §4.7: layout, invariant, interpolation, storage, then precision.
+    for (src, message) in [
+        (
+            "smooth invariant out float x;",
+            "'invariant' must come before 'smooth'",
+        ),
+        ("out smooth float x;", "'smooth' must come before 'out'"),
+        (
+            "invariant lowp out float x;",
+            "precision qualifier must come after",
+        ),
+        ("lowp in float x;", "precision qualifier must come after"),
+        ("in centroid float x;", "at most one storage qualifier"),
+        (
+            "flat smooth in float x;",
+            "at most one interpolation qualifier",
+        ),
+        (
+            "centroid float x;",
+            "expected 'in' or 'out' after 'centroid'",
+        ),
+        ("flat float x;", "must be followed by a storage qualifier"),
+        ("layout() uniform;", "expected a layout qualifier name"),
+        (
+            "layout(location = 1u) out vec4 x;",
+            "must be a signed integer constant",
+        ),
+        (
+            "layout(location = x) out vec4 x;",
+            "expected an integer constant",
+        ),
+    ] {
+        let log = fails_300(src);
+        assert!(log.contains(message), "{src}: {log}");
+    }
+    // 1.00's qualifiers are reserved words in 3.00.
+    assert!(fails_300("attribute vec4 a;").contains("reserved"));
+}
+
+#[test]
+fn uniform_blocks() {
+    let tu = ok_300(
+        "uniform B { layout(row_major) mat4 m; uniform vec4 v[2], w; } b[3];\n\
+         layout(std140) uniform C { float f; };\n",
+    );
+    let block = |i: usize| match &tu.decls[i] {
+        ExternalDeclaration::Declaration(Declaration {
+            kind: DeclarationKind::Block(b),
+            ..
+        }) => b,
+        other => panic!("{other:?}"),
+    };
+    let b = block(0);
+    assert_eq!(&tu.symbols[b.name.sym], "B");
+    assert_eq!(b.members.len(), 2);
+    assert_eq!(b.members[0].qualifier.as_ref().unwrap().kind, None);
+    assert_eq!(b.members[1].declarators.len(), 2);
+    assert!(b.members[1].declarators[0].array_size.is_some());
+    assert_eq!(b.instance.map(|n| &tu.symbols[n.sym]), Some("b"));
+    assert!(b.array_size.is_some());
+    let c = block(1);
+    assert!(c.instance.is_none() && c.qualifier.layout.len() == 1);
+    for (src, message) in [
+        ("uniform B { };", "expected a type"),
+        ("in B { float f; };", "only uniform blocks"),
+        (
+            "uniform B { in float f; };",
+            "only by layout qualifiers and 'uniform'",
+        ),
+        (
+            "uniform B { struct S { float f; } s; };",
+            "cannot declare a structure",
+        ),
+        (
+            "uniform B { float f; } b",
+            "expected an instance name or ';'",
+        ),
+    ] {
+        let log = fails_300(src);
+        assert!(log.contains(message), "{src}: {log}");
+    }
+}
+
+#[test]
+fn arrays_of_3_00() {
+    let tu = ok_300(
+        "float[3] a;\n\
+         float b[] = float[](1.0, 2.0);\n\
+         float[2] c = float[2](1.0, 2.0), d[2];\n\
+         struct S { float[2] f; };\n\
+         float[2] g(float[2] x) { return x; }\n\
+         void main() { S[2] s = S[2](S(float[2](0.0, 1.0)), S(float[](2.0, 3.0))); \
+         float e[2] = c; s[1].f[0] = e.length() > 0 ? 1.0 : 0.0; }\n",
+    );
+    let ExternalDeclaration::Declaration(Declaration {
+        kind: DeclarationKind::Variables(v),
+        ..
+    }) = &tu.decls[1]
+    else {
+        panic!()
+    };
+    assert!(matches!(
+        v.declarators[0].array_size,
+        Some(ArraySize::Unsized(_))
+    ));
+    let init = v.declarators[0].initializer.as_deref().unwrap();
+    let ExprKind::Call(call) = &init.kind else {
+        panic!("{init:?}")
+    };
+    assert!(matches!(call.array_size, Some(ArraySize::Unsized(_))));
+    let body = main_body(&tu);
+    assert!(matches!(body[0].kind, StmtKind::Declaration(_)));
+    assert!(matches!(body[2].kind, StmtKind::Expr(_)));
+    // GLSL ES 1.00 has neither unsized arrays nor array initializers.
+    assert!(fails("float a[] ;").contains("expected an expression"));
+    assert!(fails("float a[2] = b;").contains("expected ',' or ';'"));
+}
+
+#[test]
+fn switch_statements() {
+    let tu = ok_300(
+        "void main() { int x = 1; switch (x) { case 0: case 1 + 1: x++; break; \
+         default: { x = 0; } } }",
+    );
+    let StmtKind::Switch { body, .. } = &main_body(&tu)[1].kind else {
+        panic!()
+    };
+    assert!(body.new_scope);
+    assert!(matches!(body.stmts[0].kind, StmtKind::Case(_)));
+    assert!(matches!(body.stmts[1].kind, StmtKind::Case(_)));
+    assert!(matches!(body.stmts[4].kind, StmtKind::Default));
+    assert!(fails_300("void main() { switch (x) case 0: ; }").contains("expected '{'"));
+    assert!(fails_300("void main() { switch (x) { case 0 } }").contains("expected ':'"));
+}
+
+#[test]
+fn parameters_of_3_00() {
+    let tu = ok_300("void f(const in highp float a, out vec2 b, inout int c[2]) {}");
+    let ExternalDeclaration::Function(f) = &tu.decls[0] else {
+        panic!()
+    };
+    let p = &f.prototype.params;
+    assert_eq!(
+        p[0].qualifier.as_ref().map(|q| q.kind),
+        Some(Some(StorageQualifier::Const))
+    );
+    assert_eq!(p[0].direction, Some(ParameterDirection::In));
+    assert_eq!(p[1].direction, Some(ParameterDirection::Out));
+    assert!(p[2].array_size.is_some());
+    assert!(fails_300("void f(uniform float a) {}").contains("expected a type"));
 }

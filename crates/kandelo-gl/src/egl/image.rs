@@ -29,7 +29,10 @@
 //! Every texture pair and renderbuffer format makes an image, red,
 //! red-green (`GL_EXT_texture_rg`) and half-float ones included (stream
 //! version 23), except a `GL_RGB16F_EXT` renderbuffer, which WebGL 2
-//! cannot render to (`EGL_BAD_MATCH` and one diagnostic).
+//! cannot render to (`EGL_BAD_MATCH` and one diagnostic). An OpenGL ES
+//! 3.0 sized image makes one as the GLES 2.0 pair WebGL 2 stores alike;
+//! a texture holding a sized image with no such pair makes none
+//! (`EGL_BAD_MATCH` and one diagnostic).
 //!
 //! What WebGL 2 cannot alias is refused with `GL_INVALID_OPERATION` (as
 //! OES_EGL_image allows) and one diagnostic: a texture sibling of a cube
@@ -282,7 +285,8 @@ impl Driver {
         }
         let (desc, texture_ok, kind, object, face, level) = if renderbuffer {
             let rb = c.gl.renderbuffer_mut(name).ok_or(EGL_BAD_PARAMETER)?;
-            if rb.sizes() == [0; 6] || rb.width <= 0 || rb.height <= 0 {
+            // EGL_KHR_gl_renderbuffer_image: nor of a multisampled one.
+            if rb.sizes() == [0; 6] || rb.width <= 0 || rb.height <= 0 || rb.samples > 0 {
                 return Err(EGL_BAD_PARAMETER);
             }
             if rb.is_sibling() || rb.source_of.is_some() {
@@ -310,10 +314,36 @@ impl Driver {
                 return Err(EGL_BAD_ACCESS);
             }
             let exec = texture.exec().ok_or(EGL_BAD_PARAMETER)?;
+            // The executor names an image, and keeps a copy of each of its
+            // source's images when the source is orphaned, by a GLES 2.0
+            // pair; an OpenGL ES 3.0 sized image without one, or a
+            // compressed image, which the executor holds decoded, cannot
+            // be shared that way, and EGL_KHR_gl_image lets an
+            // implementation refuse a resource it cannot share
+            // (EGL_BAD_MATCH).
+            if !texture.keeps_every_image() {
+                crate::diag(format_args!(
+                    "eglCreateImage: a texture with a compressed image or an OpenGL ES 3.0 sized image of a \
+                     format without a GLES 2.0 pair is no EGLImage source"
+                ));
+                return Err(EGL_BAD_MATCH);
+            }
+            // The image's siblings would share the source's WebGL texture
+            // object and with it its base and maximum levels, which each
+            // GL object has its own of (ES 3.0.6 §3.8.7); a sampler object
+            // has none to set apart (WebGL 2.0 §3.7.15).
+            if texture.has_level_range() {
+                crate::diag(format_args!(
+                    "eglCreateImage: a texture with GL_TEXTURE_BASE_LEVEL or GL_TEXTURE_MAX_LEVEL set is no \
+                     EGLImage source"
+                ));
+                return Err(EGL_BAD_MATCH);
+            }
+            let (format, type_) = l.es2_pair().expect("every image keeps");
             // A BGRA image is RGBA8 storage in the executor, and the image is
             // of that storage (`gles::format::desc_format`).
-            let format = crate::gles::format::desc_format(l.format);
-            let desc = kgpu_stream::ImageDesc { width: l.width, height: l.height, format, type_: l.type_ };
+            let format = crate::gles::format::desc_format(format);
+            let desc = kgpu_stream::ImageDesc { width: l.width, height: l.height, format, type_ };
             let face_target =
                 if face == 0 && object_target == GL_TEXTURE_2D { GL_TEXTURE_2D } else { GL_TEXTURE_CUBE_MAP_POSITIVE_X + face as u32 };
             let texture_ok = object_target == GL_TEXTURE_2D && level == 0;

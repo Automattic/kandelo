@@ -1,5 +1,5 @@
-# Package-owned composition of the complete pinned upstream GLES2 and EGL
-# modules on the Rust GL driver. No test source lists, registration,
+# Package-owned composition of the complete pinned upstream GLES2, GLES3
+# and EGL modules on the Rust GL driver. No test source lists, registration,
 # assertions, result policies or filters are replaced; only the root
 # composition, the platform port and the EGL/GLES libraries are Kandelo's.
 cmake_minimum_required(VERSION 3.20)
@@ -24,19 +24,24 @@ foreach(archive KANDELO_GBM_ARCHIVE KANDELO_DRM_ARCHIVE)
 endforeach()
 # EGL and GLESv2 are linked by name, as any program links them. Both names
 # are the SDK sysroot's Rust driver archive (crates/kandelo-gl), which
-# defines every GLES 2.0 entry point
-# and every EGL entry point the driver serves; the first one named keeps
+# defines every GLES 2.0 and 3.0 entry point and every EGL entry point the
+# driver serves; the first one named keeps
 # every member, so the two names link one copy. libgbm and libdrm follow
 # them: the platform's GBM display and windows call libgbm, and the
 # driver's weak GBM window hooks resolve against the same libgbm object.
 set(DEQP_PLATFORM_LIBRARIES EGL GLESv2 "${KANDELO_GBM_ARCHIVE}" "${KANDELO_DRM_ARCHIVE}" c++ c++abi)
 set(DEQP_EGL_LIBRARIES EGL)
 set(DEQP_GLES2_LIBRARIES GLESv2)
+set(DEQP_GLES3_LIBRARIES GLESv2)
 set(DETHREAD_STANDALONE_TEST OFF CACHE BOOL "Separate library self-test, not a CTS module")
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/framework/delibs/cmake")
 include(framework/delibs/cmake/Defs.cmake NO_POLICY_SCOPE)
 include(framework/delibs/cmake/CFlags.cmake)
-add_compile_definitions(DEQP_TARGET_NAME="${DEQP_TARGET_NAME}" DE_ASSERT_FAILURE_CALLBACK DEQP_GLES2_DIRECT_LINK=1)
+# Direct link: the GL wrappers take each entry point's address from the
+# linked driver. Without it, upstream loads GLES 3.0 from a shared library
+# path, which a statically linked program has no use for.
+add_compile_definitions(DEQP_TARGET_NAME="${DEQP_TARGET_NAME}" DE_ASSERT_FAILURE_CALLBACK
+  DEQP_GLES2_DIRECT_LINK=1 DEQP_GLES3_DIRECT_LINK=1)
 include(upstream-module-macros.cmake)
 set(MODULE_LIB_TARGET_POSTFIX "-package")
 set(MODULE_DATA_TARGET_POSTFIX "-data")
@@ -69,4 +74,5 @@ add_library(tcutil-platform STATIC framework/platform/tcuKandeloSurfacelessPlatf
 target_link_libraries(tcutil-platform tcutil glutil eglutil ${DEQP_PLATFORM_LIBRARIES})
 add_subdirectory(modules/glshared)
 add_subdirectory(modules/gles2)
+add_subdirectory(modules/gles3)
 add_subdirectory(modules/egl)

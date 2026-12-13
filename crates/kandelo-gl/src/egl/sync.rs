@@ -108,6 +108,15 @@ impl Sync {
 }
 
 impl Driver {
+    /// A handle for an OpenGL ES sync object (`gles::sync`). It comes from
+    /// the counter EGL syncs and EGLImages take theirs from, so no handle
+    /// names both a GL and an EGL object: a `GLsync` given to an EGL call
+    /// is `EGL_BAD_PARAMETER`, and an EGL sync given to a GL call is no
+    /// sync object. `None` once the counter is spent.
+    pub(crate) fn gl_sync_handle(&mut self) -> Option<usize> {
+        next_handle(&mut self.next_sync, TAG_SYNC).ok()
+    }
+
     /// `dpy` is initialized and `sync` names one of its live syncs
     /// (`EGL_BAD_PARAMETER` otherwise, EGL 1.5 §3.8.1).
     fn live_sync(&mut self, dpy: usize, sync: usize) -> Result<&mut Sync> {

@@ -1,0 +1,34 @@
+# Purpose: reset the frame timer's previous timestamp when the SDL
+# platform initializes a window (src/platforms/rcore_desktop_sdl.c,
+# InitPlatform). This is upstream raylib commit c757c7435a, "[rcore][SDL]
+# Fix application freeze after window re-initialization" (raysan5/raylib
+# PR #6279), merged the day after the 6.2 release.
+#
+# Reason: on the SDL platform InitPlatform restarts GetTime() from the new
+# window's base time but keeps CORE.Time.previous from the last window.
+# A program that calls CloseWindow and then InitWindow again therefore
+# computes a negative update time on its first frame, and EndDrawing
+# waits for as long as the earlier window was open. raylib-gallery closes
+# its window while an example runs and opens it again afterwards. Each
+# return froze its first frame for as long as the list had been open
+# before the launch: 0.8 s in the Node test, 3-5 s in the browsers'
+# Playwright runs, and longer after browsing the list.
+#
+# Justification: an upstream defect, fixed upstream by this same line and
+# not specific to Kandelo; it freezes on Linux as well. Kandelo keeps the
+# 6.2 release and backports the fix rather than reshaping the gallery
+# around it. host/test/kgpu-demos.test.ts
+# (raylib_gallery_runs_an_example_and_returns) covers the return.
+#
+# Exit: drop when the pinned raylib release contains c757c7435a (any
+# release after 6.2).
+--- a/src/platforms/rcore_desktop_sdl.c
++++ b/src/platforms/rcore_desktop_sdl.c
+@@ -2198,6 +2198,7 @@
+ 
+     // NOTE: No need to call InitTimer(), let SDL manage it internally
+     //----------------------------------------------------------------------------
++    CORE.Time.previous = 0.0;
+ 
+     // Initialize storage system
+     //----------------------------------------------------------------------------

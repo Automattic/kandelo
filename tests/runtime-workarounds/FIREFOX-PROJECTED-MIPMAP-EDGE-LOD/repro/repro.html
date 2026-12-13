@@ -1,0 +1,307 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Projected mipmap level of detail</title>
+<pre id="result">Running</pre>
+<script>
+// OpenGL ES 3.0.6 §3.8.10.1 defines the level of detail λ = log2 ρ from the
+// window-space derivatives of the perspective-correct texture coordinates
+// (§3.6.1); an implementation may approximate ρ but never below the largest
+// scaled partial derivative, max{|∂u/∂x|, |∂v/∂x|, |∂u/∂y|, |∂v/∂y|}.
+// §3.8.10.3/4 then pick or blend mipmap levels from λ.
+//
+// This mirrors dEQP-GLES3.functional.texture.mipmap.{2d,3d,cube}.projected.*
+// (and GLES2 texture.mipmap.{2d,cube}.projected): every mipmap level is one
+// solid color; a grid of cells each draws one quad whose four vertices have
+// different clip w (es3fTextureMipmapTests.cpp s_projections), MAG_FILTER
+// NEAREST. The verifier is a port of dEQP's (gluTextureTestUtil
+// computeTextureLookupDiff and tcuTexLookupVerifier, VK-GL-CTS a119e62de3):
+// exact projected derivatives at the pixel and its neighbours give LOD
+// bounds, widened by derivateBits 10 and lodBits (6 for 2D/3D, 3 for cube),
+// with ρ allowed anywhere in [max |d|, √2 · Σ |d|]; any color the min filter
+// can produce for a λ inside the bounds passes.
+//
+// Because each level is one color, a pixel's color also gives the λ the
+// implementation used (exactly for *_MIPMAP_LINEAR, to the nearest level
+// otherwise). Each failure reports that implied λ, dEQP's bounds, the exact
+// λ, and the pixel's distance from the quad's diagonal (the shared edge of
+// its two triangles).
+//
+// Simplification, recorded in ../entry.md: cube pixels whose filter footprint could
+// reach a face edge are skipped (seamless filtering there blends faces) and
+// counted in `skipped` (for NEAREST_MIPMAP_* only pixels within 1% of a face
+// boundary are skipped).
+try {
+  const PAD = 2;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 256 + PAD;
+  document.body.append(canvas);
+  const gl = canvas.getContext('webgl2', {antialias: false, depth: false, stencil: false, preserveDrawingBuffer: true});
+  if (!gl) throw new Error('no WebGL 2');
+  if (gl.getParameter(gl.SAMPLES) !== 0) throw new Error('multisampled default framebuffer');
+  const f32 = Math.fround;
+
+  const shader = (type, text) => {
+    const s = gl.createShader(type); gl.shaderSource(s, text); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  };
+  // dEQP's TextureRenderer programs (glsTextureTestUtil.cpp), highp texcoords.
+  const makeProgram = (tcType, samplerType) => {
+    const p = gl.createProgram();
+    gl.attachShader(p, shader(gl.VERTEX_SHADER, `#version 300 es\nin highp vec4 a_position;\nin highp ${tcType} a_texCoord;\nout highp ${tcType} v_texCoord;\n\nvoid main (void)\n{\n    gl_Position = a_position;\n    v_texCoord = a_texCoord;\n}\n`));
+    gl.attachShader(p, shader(gl.FRAGMENT_SHADER, `#version 300 es\nlayout(location = 0) out mediump vec4 dEQP_FragColor;\nin highp ${tcType} v_texCoord;\nuniform highp float u_bias;\nuniform highp float u_ref;\nuniform highp vec4 u_colorScale;\nuniform highp vec4 u_colorBias;\nuniform highp ${samplerType} u_sampler;\n\nvoid main (void)\n{\n    dEQP_FragColor = texture(u_sampler, v_texCoord) * u_colorScale + u_colorBias;\n}\n`));
+    gl.bindAttribLocation(p, 0, 'a_position'); gl.bindAttribLocation(p, 1, 'a_texCoord');
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+    gl.useProgram(p);
+    gl.uniform1i(gl.getUniformLocation(p, 'u_sampler'), 0);
+    gl.uniform4fv(gl.getUniformLocation(p, 'u_colorScale'), [1, 1, 1, 1]);
+    gl.uniform4fv(gl.getUniformLocation(p, 'u_colorBias'), [0, 0, 0, 0]);
+    return p;
+  };
+  const posBuf = gl.createBuffer(), tcBuf = gl.createBuffer(), idxBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0, 1, 2, 2, 1, 3]), gl.STATIC_DRAW);
+
+  // --- dEQP verifier pieces (tcuTexVerifierUtil.cpp, tcuTexLookupVerifier.cpp) ---
+  const fpErr = (value, bits) => Math.pow(2, Math.floor(Math.log2(Math.abs(value)))) * ((Math.pow(2, 23 - bits) - 1) / Math.pow(2, 23));
+  const fixedErr = bits => fpErr(1, bits);
+  const lodBoundsFromDerivates = (dx, dy, prec) => {
+    const ax = dx.map(Math.abs), ay = dy.map(Math.abs), sum = a => a.reduce((s, v) => s + v, 0);
+    const pMin = Math.max(...ax, ...ay), pMax = Math.max(Math.SQRT2 * sum(ax), Math.SQRT2 * sum(ay));
+    const lodErr = fixedErr(prec.lodBits);
+    return [Math.log2(pMin - fpErr(pMin, prec.derivateBits)) - lodErr, Math.log2(pMax + fpErr(pMax, prec.derivateBits)) + lodErr];
+  };
+  // tcu::selectCubeFace, faces in tcu order: -X +X -Y +Y -Z +Z.
+  const selectCubeFace = ([x, y, z]) => {
+    const ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
+    if (ax >= ay && ax >= az) return x >= 0 ? 1 : 0;
+    if (ay >= ax && ay >= az) return y >= 0 ? 3 : 2;
+    return z >= 0 ? 5 : 4;
+  };
+  const CUBE_AXES = [[0, 2, 1], [0, 2, 1], [1, 0, 2], [1, 0, 2], [2, 0, 1], [2, 0, 1]]; // [ma, s, t]
+  const cubeLodBounds = (coord, dx, dy, faceSize, prec) => {
+    const [m, s, t] = CUBE_AXES[selectCubeFace(coord)];
+    const sc = coord[s], tc = coord[t], ma = Math.abs(coord[m]);
+    const dudx = faceSize * 0.5 * (dx[s] * ma - sc * Math.abs(dx[m])) / (ma * ma);
+    const dvdx = faceSize * 0.5 * (dx[t] * ma - tc * Math.abs(dx[m])) / (ma * ma);
+    const dudy = faceSize * 0.5 * (dy[s] * ma - sc * Math.abs(dy[m])) / (ma * ma);
+    const dvdy = faceSize * 0.5 * (dy[t] * ma - tc * Math.abs(dy[m])) / (ma * ma);
+    return lodBoundsFromDerivates([dudx, dvdx], [dudy, dvdy], prec);
+  };
+  const triInterp = (s, w, nx, ny) => (s[0] * (1 - nx - ny) / w[0] + s[1] * ny / w[1] + s[2] * nx / w[2]) / ((1 - nx - ny) / w[0] + ny / w[1] + nx / w[2]);
+  const triDx = (s, w, wx, width, ny) => {
+    const d = w[1] * w[2] * (width * (ny - 1) + wx) - w[0] * (w[2] * width * ny + w[1] * wx);
+    return (w[0] * w[1] * w[2] * width * (w[1] * (s[0] - s[2]) * (ny - 1) + ny * (w[2] * (s[1] - s[0]) + w[0] * (s[2] - s[1])))) / (d * d);
+  };
+  const triDy = (s, w, wy, height, nx) => {
+    const d = w[1] * w[2] * (height * (nx - 1) + wy) - w[0] * (w[1] * height * nx + w[2] * wy);
+    return (w[0] * w[1] * w[2] * height * (w[2] * (s[0] - s[1]) * (nx - 1) + nx * (w[0] * (s[1] - s[2]) + w[1] * (s[2] - s[0])))) / (d * d);
+  };
+  const within = (res, ref, thr) => [0, 1, 2].every(i => Math.abs(res[i] - ref[i]) <= thr);
+  const linearRangeValid = (c0, c1, [f0, f1], res, thr) => [0, 1, 2].every(i => {
+    const i0 = c0[i] * (1 - f0) + c1[i] * f0, i1 = c0[i] * (1 - f1) + c1[i] * f1;
+    const sMin0 = i0 >= res[i] - thr, sMin1 = i1 >= res[i] - thr, sMax0 = i0 > res[i] + thr, sMax1 = i1 > res[i] + thr;
+    return !(sMin0 === sMin1 && sMin1 === sMax0 && sMax0 === sMax1);
+  });
+  const isTrilinear = f => f === gl.NEAREST_MIPMAP_LINEAR || f === gl.LINEAR_MIPMAP_LINEAR;
+  // tcu::isLookupResultValid restricted to one-color levels (wrap and the
+  // within-level filter cannot change a one-color level's value).
+  const lookupValid = (LV, minFilter, [minLod, maxLod], res, thr) => {
+    const maxL = LV.length - 1;
+    if (minLod <= 0 && within(res, LV[0], thr)) return true;
+    if (maxLod <= 0) return false;
+    if (isTrilinear(minFilter)) {
+      const a = Math.min(Math.max(Math.floor(minLod), 0), maxL - 1), b = Math.min(Math.max(Math.floor(maxLod), 0), maxL - 1);
+      for (let l = a; l <= b; l++)
+        if (linearRangeValid(LV[l], LV[l + 1], [Math.min(Math.max(minLod - l, 0), 1), Math.min(Math.max(maxLod - l, 0), 1)], res, thr)) return true;
+    } else {
+      const a = Math.min(Math.max(Math.ceil(minLod + 0.5) - 1, 0), maxL), b = Math.min(Math.max(Math.floor(maxLod + 0.5), 0), maxL);
+      for (let l = a; l <= b; l++) if (within(res, LV[l], thr)) return true;
+    }
+    return false;
+  };
+
+  // --- Targets: dEQP's textures, texcoords and precisions per case family ---
+  const levelRamp = (levels, make) => Array.from({length: levels}, (_, l) => {
+    const step = Math.floor(255 / (levels - 1)), inc = Math.min(255, step * l);
+    return make(inc, 255 - inc);
+  });
+  const BASIC2D = [[-0.1, 0.1, 0.8, 1.0], [-0.3, -0.6, 0.7, 0.4], [-0.3, 0.6, 0.7, -0.9], [-0.8, 0.6, 0.7, -0.9],
+    [-0.5, -0.5, 1.5, 1.5], [1.0, -1.0, -1.3, 1.0], [1.2, -1.0, -1.3, 1.6], [2.2, -1.1, -1.3, 0.8],
+    [-1.5, 1.6, 1.7, -1.4], [2.0, 1.6, 2.3, -1.4], [1.3, -2.6, -2.7, 2.9], [-0.8, -6.6, 6.0, -0.9],
+    [-8.0, 9.0, 8.3, -7.0], [-16.0, 10.0, 18.3, 24.0], [30.2, 55.0, -24.3, -1.6], [-33.2, 64.1, 32.1, -64.1]];
+  const BASIC3D = [[0.9, -0.1, 0.7, 0.3, 0.8, 0.9], [1.2, -0.1, 1.1, 0.3, 1.0, 0.9], [1.5, 0.7, 0.9, -0.3, 1.1, 0.1], [1.2, 0.7, -2.3, -0.3, 1.1, 0.2],
+    [1.1, 0.8, -1.3, -0.3, 2.9, 0.9], [3.4, 0.8, 4.0, 0.0, -3.3, -1.0], [-3.4, -0.1, -4.0, 0.0, -5.1, 1.0], [-4.0, -0.1, 3.4, 0.1, 5.7, 0.0],
+    [-5.6, 0.0, 0.5, 1.2, 3.9, 4.0], [5.0, -2.0, 3.1, 1.2, 5.1, 0.2], [2.5, -2.0, 6.3, 3.0, 5.1, 0.2], [-8.3, 0.0, 7.1, 3.0, 2.0, 0.2],
+    [3.8, 0.0, 9.7, 1.0, 7.0, 0.7], [13.3, 0.0, 7.1, 3.0, 2.0, 0.2], [16.0, 8.0, 12.7, 1.0, 17.1, 0.7], [15.3, 0.0, 20.1, 3.0, 33.0, 3.2]];
+  const CUBE_TC = [
+    [-1, 1, -1, -1, -1, -1, -1, 1, 1, -1, -1, 1], [1, 1, 1, 1, -1, 1, 1, 1, -1, 1, -1, -1],
+    [-1, -1, 1, -1, -1, -1, 1, -1, 1, 1, -1, -1], [-1, 1, -1, -1, 1, 1, 1, 1, -1, 1, 1, 1],
+    [1, 1, -1, 1, -1, -1, -1, 1, -1, -1, -1, -1], [-1, 1, 1, -1, -1, 1, 1, 1, 1, 1, -1, 1]];
+  const PROJ_2D3D = [[1.2, 1.0, 0.7, 1.0], [1.3, 0.8, 0.6, 2.0], [0.8, 1.0, 1.7, 0.6], [1.2, 1.0, 1.7, 1.5]];
+  const PROJ_CUBE = [[1.2, 1.0, 0.7, 1.0], [1.3, 0.8, 0.6, 1.1], [0.8, 1.0, 1.2, 0.8], [1.2, 1.0, 1.3, 0.9]];
+  // de::Random (deRandom.c) and es3fTextureMipmapTests.cpp randomPartition,
+  // which lays out the cube cells.
+  function Rnd(seed) {
+    let x = (-(seed | 0) ^ 123456789) >>> 0, y = Math.imul(362436069, seed) >>> 0;
+    let z = (521288629 ^ (seed >>> 7)) >>> 0, w = (88675123 ^ (seed << 3)) >>> 0;
+    this.u32 = () => { const t = (x ^ (x << 11)) >>> 0; x = y; y = z; z = w; w = ((w ^ (w >>> 19)) ^ (t ^ (t >>> 8))) >>> 0; return w; };
+    this.getFloat = () => f32((this.u32() & 0xFFFFFFF) / 0x10000000);
+    this.getBool = () => (this.u32() & 0xFFFFFF) < 0x800000;
+    this.getInt = (lo, hi) => lo + (this.u32() % ((hi - lo + 1) >>> 0));
+  }
+  const randomPartition = (dst, rnd, x, y, width, height) => {
+    const partition = rnd.getFloat() > f32(0.4);
+    const partitionX = partition && width > 8 && rnd.getBool();
+    const partitionY = partition && height > 8 && !partitionX;
+    if (partitionX) {
+      const split = Math.trunc(width / 2) + rnd.getInt(-Math.trunc(width / 4), Math.trunc(width / 4));
+      randomPartition(dst, rnd, x, y, split, height);
+      randomPartition(dst, rnd, x + split, y, width - split, height);
+    } else if (partitionY) {
+      const split = Math.trunc(height / 2) + rnd.getInt(-Math.trunc(height / 4), Math.trunc(height / 4));
+      randomPartition(dst, rnd, x, y, width, split);
+      randomPartition(dst, rnd, x, y + split, width, height - split);
+    } else dst.push({x, y, w: width, h: height});
+    return dst;
+  };
+  const grid = (vp, make) => Array.from({length: 16}, (_, i) => ({x: (i % 4) * vp / 4, y: Math.floor(i / 4) * vp / 4, w: vp / 4, h: vp / 4, ...make(i)}));
+
+  const TARGETS = {
+    '2d': {
+      bind: gl.TEXTURE_2D, comps: 2, size: [64, 64], prog: makeProgram('vec2', 'sampler2D'), lodBits: 6, colorBitsLoss: f => isTrilinear(f) ? 2 : 1,
+      faces: [levelRamp(7, (inc, dec) => [inc, dec, 255])], impliedChannel: [0],
+      upload(LV) { const s0 = 64; LV[0].forEach((c, l) => { const s = s0 >> l, d = new Uint8Array(s * s * 4); for (let i = 0; i < s * s; i++) d.set([...c, 255], i * 4); gl.texImage2D(gl.TEXTURE_2D, l, gl.RGBA8, s, s, 0, gl.RGBA, gl.UNSIGNED_BYTE, d); }); },
+      cells: grid(256, i => { const [blx, bly, trx, ty] = BASIC2D[i]; return {tc: [blx, bly, blx, ty, trx, bly, trx, ty], proj: PROJ_2D3D[i % 4]}; }),
+    },
+    '3d': {
+      bind: gl.TEXTURE_3D, comps: 3, size: [32, 32, 32], prog: makeProgram('vec3', 'sampler3D'), lodBits: 6, colorBitsLoss: f => isTrilinear(f) ? 2 : 1,
+      faces: [levelRamp(6, (inc, dec) => [255, dec, inc])], impliedChannel: [2],
+      upload(LV) { LV[0].forEach((c, l) => { const s = 32 >> l, d = new Uint8Array(s * s * s * 4); for (let i = 0; i < s * s * s; i++) d.set([...c, 255], i * 4); gl.texImage3D(gl.TEXTURE_3D, l, gl.RGBA8, s, s, s, 0, gl.RGBA, gl.UNSIGNED_BYTE, d); }); },
+      cells: grid(128, i => { const [ss, sb, ts, tb, rs, rb] = BASIC3D[i]; return {tc: [sb, tb, rb, sb, tb + ts, rb + rs * 0.5, sb + ss, tb, rb + rs * 0.5, sb + ss, tb + ts, rb + rs], proj: PROJ_2D3D[i % 4]}; }),
+    },
+    cube: {
+      bind: gl.TEXTURE_CUBE_MAP, comps: 3, size: [64], cube: true, prog: makeProgram('vec3', 'samplerCube'), lodBits: 3, colorBitsLoss: () => 3,
+      faces: [(i, d) => [i, d, 255], (i, d) => [255, i, d], (i, d) => [d, 255, i], (i, d) => [d, i, 255], (i, d) => [255, d, i], (i, d) => [i, 255, d]].map(f => levelRamp(7, f)),
+      impliedChannel: [0, 1, 2, 1, 2, 0],
+      upload(LV) {
+        const GLFACE = [gl.TEXTURE_CUBE_MAP_NEGATIVE_X, gl.TEXTURE_CUBE_MAP_POSITIVE_X, gl.TEXTURE_CUBE_MAP_NEGATIVE_Y, gl.TEXTURE_CUBE_MAP_POSITIVE_Y, gl.TEXTURE_CUBE_MAP_NEGATIVE_Z, gl.TEXTURE_CUBE_MAP_POSITIVE_Z];
+        LV.forEach((levels, f) => levels.forEach((c, l) => { const s = 64 >> l, d = new Uint8Array(s * s * 4); for (let i = 0; i < s * s; i++) d.set([...c, 255], i * 4); gl.texImage2D(GLFACE[f], l, gl.RGBA8, s, s, 0, gl.RGBA, gl.UNSIGNED_BYTE, d); }));
+      },
+      cells: randomPartition([], new Rnd(7), 0, 0, 128, 128).map((c, i) => ({...c, tc: CUBE_TC[i % 6], proj: PROJ_CUBE[i % 4]})),
+    },
+  };
+
+  const POS_EPS = 1 / 16;
+  const OFFS4 = [[-1, 0], [1, 0], [0, -1], [0, 1]], OFFS8 = [...OFFS4, [-1, -1], [-1, 1], [1, -1], [1, 1]];
+  function verifyCell(T, px, stride, ox, oy, cell, minFilter) {
+    const LV = T.faces.map(levels => levels.map(c => c.map(v => v / 255)));
+    const thr = fixedErr(8 - T.colorBitsLoss(minFilter));
+    const prec = {derivateBits: 10, lodBits: T.lodBits};
+    const C = T.comps, cw = cell.w, ch = cell.h, w = cell.proj.map(f32);
+    const comp = c => [0, 1, 2, 3].map(v => f32(cell.tc[v * C + c]));
+    const q = Array.from({length: C}, (_, c) => comp(c));
+    const tri = [q.map(a => [a[0], a[1], a[2]]), q.map(a => [a[3], a[2], a[1]])], triW = [[w[0], w[1], w[2]], [w[3], w[2], w[1]]];
+    const bounds = (coord, dx, dy) => T.cube ? cubeLodBounds(coord, dx, dy, T.size[0], prec) : lodBoundsFromDerivates(dx.map((v, c) => v * T.size[c]), dy.map((v, c) => v * T.size[c]), prec);
+    let failed = 0, skipped = 0, onDiagonal = 0, worst = null;
+    for (let y = 0; y < ch; y++) for (let x = 0; x < cw; x++) {
+      const o = ((oy + y) * stride + ox + x) * 4;
+      const res = [px[o] / 255, px[o + 1] / 255, px[o + 2] / 255];
+      const wx = x + 0.5, wy = y + 0.5, nx = wx / cw, ny = wy / ch;
+      const tri0 = (wx - POS_EPS) / cw + (wy - POS_EPS) / ch <= 1, tri1 = (wx + POS_EPS) / cw + (wy + POS_EPS) / ch >= 1;
+      let ok = false, skip = false, lb = null, exact = null, face = 0;
+      for (let t = tri0 ? 0 : 1; t <= (tri1 ? 1 : 0) && !ok; t++) {
+        const S = tri[t], W = triW[t];
+        const twx = t ? cw - wx : wx, twy = t ? ch - wy : wy, tnx = t ? 1 - nx : nx, tny = t ? 1 - ny : ny;
+        const coord = S.map(s => triInterp(s, W, tnx, tny));
+        // dEQP evaluates the centre derivatives at wx/wy (not twx/twy); kept.
+        lb = bounds(coord, S.map(s => triDx(s, W, wx, cw, tny)), S.map(s => triDy(s, W, wy, ch, tnx)));
+        for (const [dx, dy] of T.cube ? OFFS8 : OFFS4) {
+          const wxo = twx + dx, wyo = twy + dy, nxo = wxo / cw, nyo = wyo / ch;
+          const lo = bounds(T.cube ? S.map(s => triInterp(s, W, nxo, nyo)) : coord, S.map(s => triDx(s, W, wxo, cw, nyo)), S.map(s => triDy(s, W, wyo, ch, nxo)));
+          lb = [Math.min(lb[0], lo[0]), Math.max(lb[1], lo[1])];
+        }
+        const ex = bounds(coord, S.map(s => triDx(s, W, twx, cw, tny)), S.map(s => triDy(s, W, twy, ch, tnx)));
+        exact = ex; // [min, max] of the exact centre ρ range, before neighbours
+        if (T.cube) {
+          face = selectCubeFace(coord);
+          const [m, s, tt] = CUBE_AXES[face];
+          const edge = 1 - Math.max(Math.abs(coord[s]), Math.abs(coord[tt])) / Math.abs(coord[m]);
+          // A NEAREST texel lies in the selected face; only a face boundary
+          // tie could pick another face. A LINEAR footprint can reach the
+          // next face within one texel of the edge at the coarsest level used.
+          const topLevel = Math.min(Math.max(Math.ceil(lb[1]) + 1, 0), LV[face].length - 1);
+          const linearLevel = minFilter === gl.LINEAR_MIPMAP_NEAREST || minFilter === gl.LINEAR_MIPMAP_LINEAR;
+          if (linearLevel ? edge * 0.5 * (64 >> topLevel) < 1 : edge < 0.02) { skip = true; break; }
+        }
+        ok = lookupValid(LV[face], minFilter, lb, res, thr);
+      }
+      if (skip) { skipped++; continue; }
+      if (ok) continue;
+      failed++;
+      const diag = Math.abs(nx + ny - 1) * cw;
+      if (diag <= 1.5) onDiagonal++;
+      const step = Math.floor(255 / (LV[face].length - 1));
+      const implied = px[o + T.impliedChannel[face]] / step;
+      const outside = implied < lb[0] ? lb[0] - implied : implied - lb[1];
+      if (!worst || outside > worst.outside)
+        worst = {x, y, rgb: [px[o], px[o + 1], px[o + 2]], impliedLod: +implied.toFixed(3), bounds: lb.map(v => +v.toFixed(3)),
+          centreBounds: exact.map(v => +v.toFixed(3)), outside: +outside.toFixed(3), diagonalDistance: +diag.toFixed(2)};
+    }
+    return {failed, skipped, onDiagonal, worst};
+  }
+
+  const FILTERS = {nearest_nearest: gl.NEAREST_MIPMAP_NEAREST, linear_nearest: gl.LINEAR_MIPMAP_NEAREST,
+    nearest_linear: gl.NEAREST_MIPMAP_LINEAR, linear_linear: gl.LINEAR_MIPMAP_LINEAR};
+  const STRIDE = 256 + PAD;
+  const px = new Uint8Array(STRIDE * STRIDE * 4);
+  const results = {};
+  for (const [tname, T] of Object.entries(TARGETS)) {
+    const tex = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(T.bind, tex);
+    T.upload(T.faces);
+    gl.texParameteri(T.bind, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.useProgram(T.prog);
+    // The viewport origin decides how each quad falls on 2x2 pixel quads,
+    // so every filter runs at the four parities of the origin.
+    for (const [fname, minFilter] of Object.entries(FILTERS)) for (const [vx, vy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+      gl.texParameteri(T.bind, gl.TEXTURE_MIN_FILTER, minFilter);
+      gl.viewport(0, 0, STRIDE, STRIDE);
+      gl.clearColor(0, 0, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      for (const cell of T.cells) {
+        const w = cell.proj.map(f32);
+        gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-w[0], -w[0], 0, w[0], -w[1], w[1], 0, w[1], w[2], -w[2], 0, w[2], w[3], w[3], 0, w[3]]), gl.STREAM_DRAW);
+        gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+        gl.bindBuffer(gl.ARRAY_BUFFER, tcBuf);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(cell.tc), gl.STREAM_DRAW);
+        gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, T.comps, gl.FLOAT, false, 0, 0);
+        gl.viewport(vx + cell.x, vy + cell.y, cell.w, cell.h);
+        gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
+      }
+      gl.readPixels(0, 0, STRIDE, STRIDE, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      const cells = {};
+      let total = 0, diag = 0, skipped = 0;
+      T.cells.forEach((cell, i) => {
+        const r = verifyCell(T, px, STRIDE, vx + cell.x, vy + cell.y, cell, minFilter);
+        skipped += r.skipped;
+        if (r.failed) { cells[i] = r; total += r.failed; diag += r.onDiagonal; }
+      });
+      results[`${tname}.${fname}@${vx},${vy}`] = {failedPixels: total, onDiagonal: diag, skipped, cells};
+    }
+    gl.deleteTexture(tex);
+  }
+  const failed = Object.entries(results).filter(([, r]) => r.failedPixels).map(([k, r]) => `${k}:${r.failedPixels}(diag ${r.onDiagonal})`);
+  const error = gl.getError();
+  const verdict = error !== gl.NO_ERROR ? 'inconclusive' : failed.length ? 'reproduced' : 'not-reproduced';
+  const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+  const details = {failed, error, renderer: gl.getParameter(dbg ? dbg.UNMASKED_RENDERER_WEBGL : gl.RENDERER), results};
+  window.__reproVerdict = {verdict, details: JSON.stringify(details)};
+  document.querySelector('#result').textContent = JSON.stringify({verdict, details}, null, 2);
+} catch (error) {
+  window.__reproVerdict = {verdict: 'inconclusive', details: JSON.stringify({error: String(error && error.stack || error)})};
+}
+</script>

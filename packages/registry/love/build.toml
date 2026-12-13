@@ -7,10 +7,17 @@ inputs = [
   "packages/registry/love/patches",
   "packages/registry/love/game-demos",
   "packages/registry/love/generate-demo-audio.py",
-  # The GL import check and the registry it reads (Rust GPU slice 7,
-  # ruling J6). The driver reaches the key through the SDK sysroot.
+  # The GL import check and the registry it reads.
   "scripts/check-kgpu-gl-imports.py",
   "abi/program-extensions.json",
+  # The GL driver, the SDK sysroot's libEGL.a and libGLESv2.a
+  # (scripts/build-gl-driver.sh). It is not a global toolchain input:
+  # this package links it, so it declares it.
+  "cargo:kandelo-gl",
+  "crates/kandelo-gl/build-archive.sh",
+  "sdk/rust/wasm32-unknown-kandelo.json",
+  "scripts/build-gl-driver.sh",
+  "scripts/write-graphics-pkgconfig.sh",
 ]
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "UNPUBLISHED"

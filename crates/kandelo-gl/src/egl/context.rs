@@ -12,7 +12,7 @@
 use super::config;
 use super::surface::Storage;
 use super::*;
-use crate::gles::{self, CommandBuffer};
+use crate::gles::{self, CommandBuffer, state::Api};
 use crate::kgpu::Device;
 use alloc::vec::Vec;
 use kgpu_stream::Command;
@@ -231,6 +231,17 @@ impl Context {
         self.cmds.flush(dev).map_err(|errno| self.fail(dev, call, "submit", errno))
     }
 
+    /// A wait or poll on submission `seqno` succeeded: the streams of every
+    /// submission up to it are released, and once the last one retired
+    /// every program it sent is known to have been taken by the GPU.
+    pub(crate) fn note_retired(&mut self, seqno: u64) {
+        self.cmds.retire(seqno);
+        if self.cmds.last_seqno() == Some(seqno) {
+            let submissions = self.cmds.submissions();
+            self.gl.programs().confirm_sent(submissions);
+        }
+    }
+
     pub(crate) fn bind_name(&mut self, dev: &mut impl Device, call: &'static str, name: u32) {
         if self.bound_name != name {
             self.push(dev, call, Command::SurfaceBind { surface: name });
@@ -301,8 +312,9 @@ pub(crate) struct Robustness {
     pub lose_context_on_reset: bool,
 }
 
-/// The `eglCreateContext` attributes, validated for an OpenGL ES context.
-fn parse_context_attribs(list: &[EGLint]) -> Result<Robustness> {
+/// The `eglCreateContext` attributes, validated for an OpenGL ES context:
+/// the API version asked for and the robustness choices.
+fn parse_context_attribs(list: &[EGLint]) -> Result<(Api, Robustness)> {
     let (mut major, mut minor) = (1, 0);
     let mut robustness = Robustness { robust_access: false, lose_context_on_reset: false };
     for pair in attrib_pairs(list) {
@@ -314,6 +326,21 @@ fn parse_context_attribs(list: &[EGLint]) -> Result<Robustness> {
                 // §3.7.1.3: no extra debug functionality; not a failure.
                 if value != EGL_TRUE && value != EGL_FALSE {
                     return Err(EGL_BAD_ATTRIBUTE);
+                }
+            }
+            // EGL_KHR_create_context's flags, which EGL 1.5 split into the
+            // attributes above. For an OpenGL ES context the extension
+            // supports the debug bit, which asks for nothing this driver
+            // lacks, and the robust access bit, with
+            // EGL_EXT_create_context_robustness; forward compatibility is
+            // OpenGL's only, and any other bit is undefined.
+            EGL_CONTEXT_FLAGS_KHR => {
+                let known = EGL_CONTEXT_OPENGL_DEBUG_BIT_KHR | EGL_CONTEXT_OPENGL_ROBUST_ACCESS_BIT_KHR;
+                if value & !known != 0 {
+                    return Err(EGL_BAD_ATTRIBUTE);
+                }
+                if value & EGL_CONTEXT_OPENGL_ROBUST_ACCESS_BIT_KHR != 0 {
+                    robustness.robust_access = true;
                 }
             }
             // EGL 1.5 §3.7.1.5 and EGL_EXT_create_context_robustness:
@@ -344,12 +371,15 @@ fn parse_context_attribs(list: &[EGLint]) -> Result<Robustness> {
             _ => return Err(EGL_BAD_ATTRIBUTE),
         }
     }
-    // ES 1.x is unsupported (and the default, 1.0), ES 3.x needs a config
-    // with EGL_OPENGL_ES3_BIT, and 2.0 is the only defined 2.x version.
-    if (major, minor) != (2, 0) {
-        return Err(EGL_BAD_MATCH);
-    }
-    Ok(robustness)
+    // ES 1.x is unsupported (and the default, 1.0); 2.0 and 3.0 are the
+    // only defined 2.x and 3.x versions this driver implements (ES 3.1's
+    // compute and later features have no WebGL 2 counterpart).
+    let api = match (major, minor) {
+        (2, 0) => Api::Es2,
+        (3, 0) => Api::Es3,
+        _ => return Err(EGL_BAD_MATCH),
+    };
+    Ok((api, robustness))
 }
 
 impl Driver {
@@ -384,10 +414,15 @@ impl Driver {
                 // Plan scope S5: share groups arrive in slice 3.
                 return Err(EGL_BAD_MATCH);
             }
-            let robustness = parse_context_attribs(attribs)?;
-            if let Some(config) = config
-                && config.get(EGL_RENDERABLE_TYPE).unwrap_or(0) & EGL_OPENGL_ES2_BIT == 0
-            {
+            let (api, robustness) = parse_context_attribs(attribs)?;
+            let needed = match api {
+                Api::Es2 => EGL_OPENGL_ES2_BIT,
+                Api::Es3 => EGL_OPENGL_ES3_BIT,
+            };
+            // A renderer below ES 3.0's limits makes ES 2.0 contexts only,
+            // with a config or without one (EGL 1.5 §3.7.1.1).
+            let apis = config.map_or(self.apis(), |c| c.get_for(EGL_RENDERABLE_TYPE, self.apis()).unwrap_or(0));
+            if apis & needed == 0 {
                 return Err(EGL_BAD_MATCH);
             }
             let handle = next_handle(&mut self.next_context, TAG_CONTEXT)?;
@@ -419,7 +454,7 @@ impl Driver {
                 window: None,
                 cmds: CommandBuffer::new(kgpu),
                 image_names: gles::state::ExecNames::new(kgpu_stream::img::MAX_IMAGES),
-                gl: gles::State::with_robustness(robustness.robust_access, robustness.lose_context_on_reset),
+                gl: gles::State::with_robustness(api, robustness.robust_access, robustness.lose_context_on_reset),
                 call: "eglCreateContext",
             });
             Ok(handle)
@@ -447,7 +482,10 @@ impl Driver {
                 // EGL_KHR_no_config_context: such a context reports 0.
                 EGL_CONFIG_ID => c.config_id.and_then(config::by_key).map_or(0, |c| c.id()),
                 EGL_CONTEXT_CLIENT_TYPE => EGL_OPENGL_ES_API,
-                EGL_CONTEXT_CLIENT_VERSION => 2,
+                EGL_CONTEXT_CLIENT_VERSION => match c.gl.api() {
+                    Api::Es2 => 2,
+                    Api::Es3 => 3,
+                },
                 // §3.7.4: EGL_BACK_BUFFER bound to a pbuffer, else EGL_NONE.
                 EGL_RENDER_BUFFER if c.thread.is_some() && c.surface != NO_HANDLE => EGL_BACK_BUFFER,
                 EGL_RENDER_BUFFER => EGL_NONE,
@@ -582,17 +620,7 @@ impl Driver {
                 .window
                 .as_ref()
                 .is_some_and(|w| matches!(w.kind, super::window::WindowKind::Wayland(_)));
-        let info = (draw != NO_HANDLE).then(|| {
-            let s = &self.surfaces[&draw];
-            let (depth, stencil) = s.depth_stencil();
-            gles::state::SurfaceInfo {
-                width: s.width,
-                height: s.height,
-                alpha_bits: s.alpha_bits(),
-                depth_bits: i32::from(depth),
-                stencil_bits: i32::from(stencil),
-            }
-        });
+        let info = (draw != NO_HANDLE).then(|| self.surfaces[&draw].info());
         let name = if draw == NO_HANDLE { 0 } else { self.surfaces[&draw].name() };
         let window = is_window.then(|| self.surfaces[&draw].height);
         let c = self.contexts.get_mut(&context).expect("live");

@@ -1,0 +1,597 @@
+# dEQP GLES3 shader cases whose expected failure the parser decides (the
+# keywords, reserved words and constants of GLSL ES 3.00.6, and its
+# grammar), checked by tests/deqp_corpus.rs.
+#
+# Each line is `<case name> | <message fragment>`; the case's first error
+# message must contain the fragment.
+
+constants.float_int_f_suffix_0_vertex | '1f': not a valid integer or floating-point constant
+constants.float_int_f_suffix_1_vertex | '1F': not a valid integer or floating-point constant
+constants.int_l_suffix_vertex | '1l': not a valid integer or floating-point constant
+constants.invalid_hexadecimal_0_vertex | '0x2g7': invalid hexadecimal integer constant
+constants.invalid_hexadecimal_1_vertex | '0X1h7u': invalid hexadecimal integer constant
+constants.invalid_octal_0_vertex | '018': invalid digit in octal integer constant
+constants.invalid_octal_1_vertex | '09U': invalid digit in octal integer constant
+constants.uint_ul_suffix_vertex | '1ul': not a valid integer or floating-point constant
+keywords.invalid_identifiers.digit_begin_vertex | '0invalid': not a valid integer or floating-point constant
+keywords.reserved_keywords.active_vertex | 'active' is a keyword reserved for future use
+keywords.reserved_keywords.asm_vertex | 'asm' is a keyword reserved for future use
+keywords.reserved_keywords.atomic_uint_vertex | 'atomic_uint' is a keyword reserved for future use
+keywords.reserved_keywords.attribute_vertex | 'attribute' is a keyword reserved for future use
+keywords.reserved_keywords.cast_vertex | 'cast' is a keyword reserved for future use
+keywords.reserved_keywords.class_vertex | 'class' is a keyword reserved for future use
+keywords.reserved_keywords.coherent_vertex | 'coherent' is a keyword reserved for future use
+keywords.reserved_keywords.common_vertex | 'common' is a keyword reserved for future use
+keywords.reserved_keywords.double_vertex | 'double' is a keyword reserved for future use
+keywords.reserved_keywords.dvec2_vertex | 'dvec2' is a keyword reserved for future use
+keywords.reserved_keywords.dvec3_vertex | 'dvec3' is a keyword reserved for future use
+keywords.reserved_keywords.dvec4_vertex | 'dvec4' is a keyword reserved for future use
+keywords.reserved_keywords.enum_vertex | 'enum' is a keyword reserved for future use
+keywords.reserved_keywords.extern_vertex | 'extern' is a keyword reserved for future use
+keywords.reserved_keywords.external_vertex | 'external' is a keyword reserved for future use
+keywords.reserved_keywords.filter_vertex | 'filter' is a keyword reserved for future use
+keywords.reserved_keywords.fixed_vertex | 'fixed' is a keyword reserved for future use
+keywords.reserved_keywords.fvec2_vertex | 'fvec2' is a keyword reserved for future use
+keywords.reserved_keywords.fvec3_vertex | 'fvec3' is a keyword reserved for future use
+keywords.reserved_keywords.fvec4_vertex | 'fvec4' is a keyword reserved for future use
+keywords.reserved_keywords.goto_vertex | 'goto' is a keyword reserved for future use
+keywords.reserved_keywords.half_vertex | 'half' is a keyword reserved for future use
+keywords.reserved_keywords.hvec2_vertex | 'hvec2' is a keyword reserved for future use
+keywords.reserved_keywords.hvec3_vertex | 'hvec3' is a keyword reserved for future use
+keywords.reserved_keywords.hvec4_vertex | 'hvec4' is a keyword reserved for future use
+keywords.reserved_keywords.iimage1DArray_vertex | 'iimage1DArray' is a keyword reserved for future use
+keywords.reserved_keywords.iimage1D_vertex | 'iimage1D' is a keyword reserved for future use
+keywords.reserved_keywords.iimage2DArray_vertex | 'iimage2DArray' is a keyword reserved for future use
+keywords.reserved_keywords.iimage2D_vertex | 'iimage2D' is a keyword reserved for future use
+keywords.reserved_keywords.iimage3D_vertex | 'iimage3D' is a keyword reserved for future use
+keywords.reserved_keywords.iimageBuffer_vertex | 'iimageBuffer' is a keyword reserved for future use
+keywords.reserved_keywords.iimageCube_vertex | 'iimageCube' is a keyword reserved for future use
+keywords.reserved_keywords.image1DArray_vertex | 'image1DArray' is a keyword reserved for future use
+keywords.reserved_keywords.image1D_vertex | 'image1D' is a keyword reserved for future use
+keywords.reserved_keywords.image2DArray_vertex | 'image2DArray' is a keyword reserved for future use
+keywords.reserved_keywords.image2D_vertex | 'image2D' is a keyword reserved for future use
+keywords.reserved_keywords.image3D_vertex | 'image3D' is a keyword reserved for future use
+keywords.reserved_keywords.imageBuffer_vertex | 'imageBuffer' is a keyword reserved for future use
+keywords.reserved_keywords.imageCube_vertex | 'imageCube' is a keyword reserved for future use
+keywords.reserved_keywords.inline_vertex | 'inline' is a keyword reserved for future use
+keywords.reserved_keywords.input_vertex | 'input' is a keyword reserved for future use
+keywords.reserved_keywords.interface_vertex | 'interface' is a keyword reserved for future use
+keywords.reserved_keywords.isampler1DArray_vertex | 'isampler1DArray' is a keyword reserved for future use
+keywords.reserved_keywords.isampler1D_vertex | 'isampler1D' is a keyword reserved for future use
+keywords.reserved_keywords.isampler2DMSArray_vertex | 'isampler2DMSArray' is a keyword reserved for future use
+keywords.reserved_keywords.isampler2DMS_vertex | 'isampler2DMS' is a keyword reserved for future use
+keywords.reserved_keywords.isampler2DRect_vertex | 'isampler2DRect' is a keyword reserved for future use
+keywords.reserved_keywords.isamplerBuffer_vertex | 'isamplerBuffer' is a keyword reserved for future use
+keywords.reserved_keywords.long_vertex | 'long' is a keyword reserved for future use
+keywords.reserved_keywords.namespace_vertex | 'namespace' is a keyword reserved for future use
+keywords.reserved_keywords.noinline_vertex | 'noinline' is a keyword reserved for future use
+keywords.reserved_keywords.noperspective_vertex | 'noperspective' is a keyword reserved for future use
+keywords.reserved_keywords.output_vertex | 'output' is a keyword reserved for future use
+keywords.reserved_keywords.partition_vertex | 'partition' is a keyword reserved for future use
+keywords.reserved_keywords.patch_vertex | 'patch' is a keyword reserved for future use
+keywords.reserved_keywords.public_vertex | 'public' is a keyword reserved for future use
+keywords.reserved_keywords.readonly_vertex | 'readonly' is a keyword reserved for future use
+keywords.reserved_keywords.resource_vertex | 'resource' is a keyword reserved for future use
+keywords.reserved_keywords.restrict_vertex | 'restrict' is a keyword reserved for future use
+keywords.reserved_keywords.sample_vertex | 'sample' is a keyword reserved for future use
+keywords.reserved_keywords.sampler1DArrayShadow_vertex | 'sampler1DArrayShadow' is a keyword reserved for future use
+keywords.reserved_keywords.sampler1DArray_vertex | 'sampler1DArray' is a keyword reserved for future use
+keywords.reserved_keywords.sampler1DShadow_vertex | 'sampler1DShadow' is a keyword reserved for future use
+keywords.reserved_keywords.sampler1D_vertex | 'sampler1D' is a keyword reserved for future use
+keywords.reserved_keywords.sampler2DMSArray_vertex | 'sampler2DMSArray' is a keyword reserved for future use
+keywords.reserved_keywords.sampler2DMS_vertex | 'sampler2DMS' is a keyword reserved for future use
+keywords.reserved_keywords.sampler2DRectShadow_vertex | 'sampler2DRectShadow' is a keyword reserved for future use
+keywords.reserved_keywords.sampler2DRect_vertex | 'sampler2DRect' is a keyword reserved for future use
+keywords.reserved_keywords.sampler3DRect_vertex | 'sampler3DRect' is a keyword reserved for future use
+keywords.reserved_keywords.samplerBuffer_vertex | 'samplerBuffer' is a keyword reserved for future use
+keywords.reserved_keywords.short_vertex | 'short' is a keyword reserved for future use
+keywords.reserved_keywords.sizeof_vertex | 'sizeof' is a keyword reserved for future use
+keywords.reserved_keywords.static_vertex | 'static' is a keyword reserved for future use
+keywords.reserved_keywords.subroutine_vertex | 'subroutine' is a keyword reserved for future use
+keywords.reserved_keywords.superp_vertex | 'superp' is a keyword reserved for future use
+keywords.reserved_keywords.template_vertex | 'template' is a keyword reserved for future use
+keywords.reserved_keywords.this_vertex | 'this' is a keyword reserved for future use
+keywords.reserved_keywords.typedef_vertex | 'typedef' is a keyword reserved for future use
+keywords.reserved_keywords.uimage1DArray_vertex | 'uimage1DArray' is a keyword reserved for future use
+keywords.reserved_keywords.uimage1D_vertex | 'uimage1D' is a keyword reserved for future use
+keywords.reserved_keywords.uimage2DArray_vertex | 'uimage2DArray' is a keyword reserved for future use
+keywords.reserved_keywords.uimage2D_vertex | 'uimage2D' is a keyword reserved for future use
+keywords.reserved_keywords.uimage3D_vertex | 'uimage3D' is a keyword reserved for future use
+keywords.reserved_keywords.uimageBuffer_vertex | 'uimageBuffer' is a keyword reserved for future use
+keywords.reserved_keywords.uimageCube_vertex | 'uimageCube' is a keyword reserved for future use
+keywords.reserved_keywords.union_vertex | 'union' is a keyword reserved for future use
+keywords.reserved_keywords.unsigned_vertex | 'unsigned' is a keyword reserved for future use
+keywords.reserved_keywords.usampler1DArray_vertex | 'usampler1DArray' is a keyword reserved for future use
+keywords.reserved_keywords.usampler1D_vertex | 'usampler1D' is a keyword reserved for future use
+keywords.reserved_keywords.usampler2DMSArray_vertex | 'usampler2DMSArray' is a keyword reserved for future use
+keywords.reserved_keywords.usampler2DMS_vertex | 'usampler2DMS' is a keyword reserved for future use
+keywords.reserved_keywords.usampler2DRect_vertex | 'usampler2DRect' is a keyword reserved for future use
+keywords.reserved_keywords.usamplerBuffer_vertex | 'usamplerBuffer' is a keyword reserved for future use
+keywords.reserved_keywords.using_vertex | 'using' is a keyword reserved for future use
+keywords.reserved_keywords.varying_vertex | 'varying' is a keyword reserved for future use
+keywords.reserved_keywords.volatile_vertex | 'volatile' is a keyword reserved for future use
+keywords.reserved_keywords.writeonly_vertex | 'writeonly' is a keyword reserved for future use
+preprocessor.basic.correct_phases_vertex | '1e': not a valid integer or floating-point constant
+preprocessor.basic.invalid_identifier_vertex | '1xyz': not a valid integer or floating-point constant
+uniform_block.invalid.invalid_number_block_name_vertex | '0UniformBlock': not a valid integer or floating-point constant
+uniform_block.invalid.invalid_number_instance_name_vertex | '0uniformBlock': not a valid integer or floating-point constant
+uniform_block.invalid.member_attribute_interface_qualifier_vertex | 'attribute' is a keyword reserved for future use
+uniform_block.invalid.member_varying_interface_qualifier_vertex | 'varying' is a keyword reserved for future use
+
+# X is a keyword reserved for future use
+keywords.reserved_keywords.active_fragment | 'active' is a keyword reserved for future use
+keywords.reserved_keywords.asm_fragment | 'asm' is a keyword reserved for future use
+keywords.reserved_keywords.atomic_uint_fragment | 'atomic_uint' is a keyword reserved for future use
+keywords.reserved_keywords.attribute_fragment | 'attribute' is a keyword reserved for future use
+keywords.reserved_keywords.cast_fragment | 'cast' is a keyword reserved for future use
+keywords.reserved_keywords.class_fragment | 'class' is a keyword reserved for future use
+keywords.reserved_keywords.coherent_fragment | 'coherent' is a keyword reserved for future use
+keywords.reserved_keywords.common_fragment | 'common' is a keyword reserved for future use
+keywords.reserved_keywords.double_fragment | 'double' is a keyword reserved for future use
+keywords.reserved_keywords.dvec2_fragment | 'dvec2' is a keyword reserved for future use
+keywords.reserved_keywords.dvec3_fragment | 'dvec3' is a keyword reserved for future use
+keywords.reserved_keywords.dvec4_fragment | 'dvec4' is a keyword reserved for future use
+keywords.reserved_keywords.enum_fragment | 'enum' is a keyword reserved for future use
+keywords.reserved_keywords.extern_fragment | 'extern' is a keyword reserved for future use
+keywords.reserved_keywords.external_fragment | 'external' is a keyword reserved for future use
+keywords.reserved_keywords.filter_fragment | 'filter' is a keyword reserved for future use
+keywords.reserved_keywords.fixed_fragment | 'fixed' is a keyword reserved for future use
+keywords.reserved_keywords.fvec2_fragment | 'fvec2' is a keyword reserved for future use
+keywords.reserved_keywords.fvec3_fragment | 'fvec3' is a keyword reserved for future use
+keywords.reserved_keywords.fvec4_fragment | 'fvec4' is a keyword reserved for future use
+keywords.reserved_keywords.goto_fragment | 'goto' is a keyword reserved for future use
+keywords.reserved_keywords.half_fragment | 'half' is a keyword reserved for future use
+keywords.reserved_keywords.hvec2_fragment | 'hvec2' is a keyword reserved for future use
+keywords.reserved_keywords.hvec3_fragment | 'hvec3' is a keyword reserved for future use
+keywords.reserved_keywords.hvec4_fragment | 'hvec4' is a keyword reserved for future use
+keywords.reserved_keywords.iimage1DArray_fragment | 'iimage1DArray' is a keyword reserved for future use
+keywords.reserved_keywords.iimage1D_fragment | 'iimage1D' is a keyword reserved for future use
+keywords.reserved_keywords.iimage2DArray_fragment | 'iimage2DArray' is a keyword reserved for future use
+keywords.reserved_keywords.iimage2D_fragment | 'iimage2D' is a keyword reserved for future use
+keywords.reserved_keywords.iimage3D_fragment | 'iimage3D' is a keyword reserved for future use
+keywords.reserved_keywords.iimageBuffer_fragment | 'iimageBuffer' is a keyword reserved for future use
+keywords.reserved_keywords.iimageCube_fragment | 'iimageCube' is a keyword reserved for future use
+keywords.reserved_keywords.image1DArray_fragment | 'image1DArray' is a keyword reserved for future use
+keywords.reserved_keywords.image1D_fragment | 'image1D' is a keyword reserved for future use
+keywords.reserved_keywords.image2DArray_fragment | 'image2DArray' is a keyword reserved for future use
+keywords.reserved_keywords.image2D_fragment | 'image2D' is a keyword reserved for future use
+keywords.reserved_keywords.image3D_fragment | 'image3D' is a keyword reserved for future use
+keywords.reserved_keywords.imageBuffer_fragment | 'imageBuffer' is a keyword reserved for future use
+keywords.reserved_keywords.imageCube_fragment | 'imageCube' is a keyword reserved for future use
+keywords.reserved_keywords.inline_fragment | 'inline' is a keyword reserved for future use
+keywords.reserved_keywords.input_fragment | 'input' is a keyword reserved for future use
+keywords.reserved_keywords.interface_fragment | 'interface' is a keyword reserved for future use
+keywords.reserved_keywords.isampler1DArray_fragment | 'isampler1DArray' is a keyword reserved for future use
+keywords.reserved_keywords.isampler1D_fragment | 'isampler1D' is a keyword reserved for future use
+keywords.reserved_keywords.isampler2DMSArray_fragment | 'isampler2DMSArray' is a keyword reserved for future use
+keywords.reserved_keywords.isampler2DMS_fragment | 'isampler2DMS' is a keyword reserved for future use
+keywords.reserved_keywords.isampler2DRect_fragment | 'isampler2DRect' is a keyword reserved for future use
+keywords.reserved_keywords.isamplerBuffer_fragment | 'isamplerBuffer' is a keyword reserved for future use
+keywords.reserved_keywords.long_fragment | 'long' is a keyword reserved for future use
+keywords.reserved_keywords.namespace_fragment | 'namespace' is a keyword reserved for future use
+keywords.reserved_keywords.noinline_fragment | 'noinline' is a keyword reserved for future use
+keywords.reserved_keywords.noperspective_fragment | 'noperspective' is a keyword reserved for future use
+keywords.reserved_keywords.output_fragment | 'output' is a keyword reserved for future use
+keywords.reserved_keywords.partition_fragment | 'partition' is a keyword reserved for future use
+keywords.reserved_keywords.patch_fragment | 'patch' is a keyword reserved for future use
+keywords.reserved_keywords.public_fragment | 'public' is a keyword reserved for future use
+keywords.reserved_keywords.readonly_fragment | 'readonly' is a keyword reserved for future use
+keywords.reserved_keywords.resource_fragment | 'resource' is a keyword reserved for future use
+keywords.reserved_keywords.restrict_fragment | 'restrict' is a keyword reserved for future use
+keywords.reserved_keywords.sample_fragment | 'sample' is a keyword reserved for future use
+keywords.reserved_keywords.sampler1DArrayShadow_fragment | 'sampler1DArrayShadow' is a keyword reserved for future use
+keywords.reserved_keywords.sampler1DArray_fragment | 'sampler1DArray' is a keyword reserved for future use
+keywords.reserved_keywords.sampler1DShadow_fragment | 'sampler1DShadow' is a keyword reserved for future use
+keywords.reserved_keywords.sampler1D_fragment | 'sampler1D' is a keyword reserved for future use
+keywords.reserved_keywords.sampler2DMSArray_fragment | 'sampler2DMSArray' is a keyword reserved for future use
+keywords.reserved_keywords.sampler2DMS_fragment | 'sampler2DMS' is a keyword reserved for future use
+keywords.reserved_keywords.sampler2DRectShadow_fragment | 'sampler2DRectShadow' is a keyword reserved for future use
+keywords.reserved_keywords.sampler2DRect_fragment | 'sampler2DRect' is a keyword reserved for future use
+keywords.reserved_keywords.sampler3DRect_fragment | 'sampler3DRect' is a keyword reserved for future use
+keywords.reserved_keywords.samplerBuffer_fragment | 'samplerBuffer' is a keyword reserved for future use
+keywords.reserved_keywords.short_fragment | 'short' is a keyword reserved for future use
+keywords.reserved_keywords.sizeof_fragment | 'sizeof' is a keyword reserved for future use
+keywords.reserved_keywords.static_fragment | 'static' is a keyword reserved for future use
+keywords.reserved_keywords.subroutine_fragment | 'subroutine' is a keyword reserved for future use
+keywords.reserved_keywords.superp_fragment | 'superp' is a keyword reserved for future use
+keywords.reserved_keywords.template_fragment | 'template' is a keyword reserved for future use
+keywords.reserved_keywords.this_fragment | 'this' is a keyword reserved for future use
+keywords.reserved_keywords.typedef_fragment | 'typedef' is a keyword reserved for future use
+keywords.reserved_keywords.uimage1DArray_fragment | 'uimage1DArray' is a keyword reserved for future use
+keywords.reserved_keywords.uimage1D_fragment | 'uimage1D' is a keyword reserved for future use
+keywords.reserved_keywords.uimage2DArray_fragment | 'uimage2DArray' is a keyword reserved for future use
+keywords.reserved_keywords.uimage2D_fragment | 'uimage2D' is a keyword reserved for future use
+keywords.reserved_keywords.uimage3D_fragment | 'uimage3D' is a keyword reserved for future use
+keywords.reserved_keywords.uimageBuffer_fragment | 'uimageBuffer' is a keyword reserved for future use
+keywords.reserved_keywords.uimageCube_fragment | 'uimageCube' is a keyword reserved for future use
+keywords.reserved_keywords.union_fragment | 'union' is a keyword reserved for future use
+keywords.reserved_keywords.unsigned_fragment | 'unsigned' is a keyword reserved for future use
+keywords.reserved_keywords.usampler1DArray_fragment | 'usampler1DArray' is a keyword reserved for future use
+keywords.reserved_keywords.usampler1D_fragment | 'usampler1D' is a keyword reserved for future use
+keywords.reserved_keywords.usampler2DMSArray_fragment | 'usampler2DMSArray' is a keyword reserved for future use
+keywords.reserved_keywords.usampler2DMS_fragment | 'usampler2DMS' is a keyword reserved for future use
+keywords.reserved_keywords.usampler2DRect_fragment | 'usampler2DRect' is a keyword reserved for future use
+keywords.reserved_keywords.usamplerBuffer_fragment | 'usamplerBuffer' is a keyword reserved for future use
+keywords.reserved_keywords.using_fragment | 'using' is a keyword reserved for future use
+keywords.reserved_keywords.varying_fragment | 'varying' is a keyword reserved for future use
+keywords.reserved_keywords.volatile_fragment | 'volatile' is a keyword reserved for future use
+keywords.reserved_keywords.writeonly_fragment | 'writeonly' is a keyword reserved for future use
+uniform_block.invalid.member_attribute_interface_qualifier_fragment | 'attribute' is a keyword reserved for future use
+uniform_block.invalid.member_varying_interface_qualifier_fragment | 'varying' is a keyword reserved for future use
+
+# X is reserved: no user-defined identifier may begin with X (§3.8)
+keywords.invalid_identifiers.gl_begin_fragment | 'gl_Invalid' is reserved: no user-defined identifier may begin with 'gl_' (§3.8)
+keywords.invalid_identifiers.gl_begin_vertex | 'gl_Invalid' is reserved: no user-defined identifier may begin with 'gl_' (§3.8)
+uniform_block.invalid.invalid_identifier_block_name_fragment | 'gl_UniformBlock' is reserved: no user-defined identifier may begin with 'gl_' (§3.8)
+uniform_block.invalid.invalid_identifier_block_name_vertex | 'gl_UniformBlock' is reserved: no user-defined identifier may begin with 'gl_' (§3.8)
+uniform_block.invalid.invalid_identifier_instance_name_fragment | 'gl_uniformBlock' is reserved: no user-defined identifier may begin with 'gl_' (§3.8)
+uniform_block.invalid.invalid_identifier_instance_name_vertex | 'gl_uniformBlock' is reserved: no user-defined identifier may begin with 'gl_' (§3.8)
+
+# X must be followed by a storage qualifier (X, X or X) (§4.7)
+declarations.invalid_declarations.invariant_uniform_block_2_fragment | 'invariant' must be followed by a storage qualifier ('in', 'out' or 'uniform') (§4.7)
+declarations.invalid_declarations.invariant_uniform_block_2_vertex | 'invariant' must be followed by a storage qualifier ('in', 'out' or 'uniform') (§4.7)
+
+# X must come before X: qualifiers are ordered layout, invariant, interpolation, storage, precision (§4.7)
+qualification_order.variables.invalid.interp_invariant_precision_storage | 'invariant' must come before 'smooth': qualifiers are ordered layout, invariant, interpolation, storage, precision (§4.7)
+qualification_order.variables.invalid.interp_invariant_storage | 'invariant' must come before 'smooth': qualifiers are ordered layout, invariant, interpolation, storage, precision (§4.7)
+qualification_order.variables.invalid.interp_invariant_storage_precision | 'invariant' must come before 'smooth': qualifiers are ordered layout, invariant, interpolation, storage, precision (§4.7)
+qualification_order.variables.invalid.interp_storage_invariant | 'invariant' must come before 'centroid': qualifiers are ordered layout, invariant, interpolation, storage, precision (§4.7)
+qualification_order.variables.invalid.interp_storage_invariant_precision | 'invariant' must come before 'centroid': qualifiers are ordered layout, invariant, interpolation, storage, precision (§4.7)
+qualification_order.variables.invalid.invariant_storage_interp | 'smooth' must come before 'centroid': qualifiers are ordered layout, invariant, interpolation, storage, precision (§4.7)
+qualification_order.variables.invalid.invariant_storage_interp_precision | 'smooth' must come before 'centroid': qualifiers are ordered layout, invariant, interpolation, storage, precision (§4.7)
+qualification_order.variables.invalid.storage_interp | 'smooth' must come before 'centroid': qualifiers are ordered layout, invariant, interpolation, storage, precision (§4.7)
+qualification_order.variables.invalid.storage_interp_invariant | 'smooth' must come before 'centroid': qualifiers are ordered layout, invariant, interpolation, storage, precision (§4.7)
+qualification_order.variables.invalid.storage_interp_invariant_precision | 'smooth' must come before 'centroid': qualifiers are ordered layout, invariant, interpolation, storage, precision (§4.7)
+qualification_order.variables.invalid.storage_interp_precision | 'smooth' must come before 'centroid': qualifiers are ordered layout, invariant, interpolation, storage, precision (§4.7)
+qualification_order.variables.invalid.storage_interp_precision_invariant | 'smooth' must come before 'centroid': qualifiers are ordered layout, invariant, interpolation, storage, precision (§4.7)
+qualification_order.variables.invalid.storage_invariant | 'invariant' must come before 'centroid': qualifiers are ordered layout, invariant, interpolation, storage, precision (§4.7)
+qualification_order.variables.invalid.storage_invariant_interp | 'invariant' must come before 'centroid': qualifiers are ordered layout, invariant, interpolation, storage, precision (§4.7)
+qualification_order.variables.invalid.storage_invariant_interp_precision | 'invariant' must come before 'centroid': qualifiers are ordered layout, invariant, interpolation, storage, precision (§4.7)
+qualification_order.variables.invalid.storage_invariant_precision | 'invariant' must come before 'centroid': qualifiers are ordered layout, invariant, interpolation, storage, precision (§4.7)
+qualification_order.variables.invalid.storage_invariant_precision_interp | 'invariant' must come before 'centroid': qualifiers are ordered layout, invariant, interpolation, storage, precision (§4.7)
+
+# X: invalid digit in octal integer constant
+constants.invalid_octal_0_fragment | '018': invalid digit in octal integer constant
+constants.invalid_octal_1_fragment | '09U': invalid digit in octal integer constant
+
+# X: invalid hexadecimal integer constant
+constants.invalid_hexadecimal_0_fragment | '0x2g7': invalid hexadecimal integer constant
+constants.invalid_hexadecimal_1_fragment | '0X1h7u': invalid hexadecimal integer constant
+
+# X: not a valid integer or floating-point constant
+constants.float_int_f_suffix_0_fragment | '1f': not a valid integer or floating-point constant
+constants.float_int_f_suffix_1_fragment | '1F': not a valid integer or floating-point constant
+constants.int_l_suffix_fragment | '1l': not a valid integer or floating-point constant
+constants.uint_ul_suffix_fragment | '1ul': not a valid integer or floating-point constant
+keywords.invalid_identifiers.digit_begin_fragment | '0invalid': not a valid integer or floating-point constant
+preprocessor.basic.correct_phases_fragment | '1e': not a valid integer or floating-point constant
+preprocessor.basic.invalid_identifier_fragment | '1xyz': not a valid integer or floating-point constant
+uniform_block.invalid.invalid_number_block_name_fragment | '0UniformBlock': not a valid integer or floating-point constant
+uniform_block.invalid.invalid_number_instance_name_fragment | '0uniformBlock': not a valid integer or floating-point constant
+
+# a block member cannot declare a structure: declare it before the block (§4.3.7)
+declarations.invalid_declarations.uniform_block_nested_struct_definition_fragment | a block member cannot declare a structure: declare it before the block (§4.3.7)
+declarations.invalid_declarations.uniform_block_nested_struct_definition_vertex | a block member cannot declare a structure: declare it before the block (§4.3.7)
+uniform_block.invalid.structure_definition_fragment | a block member cannot declare a structure: declare it before the block (§4.3.7)
+uniform_block.invalid.structure_definition_vertex | a block member cannot declare a structure: declare it before the block (§4.3.7)
+
+# a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.parameters.invalid.parameter_precision_storage_fragment | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.parameters.invalid.parameter_precision_storage_vertex | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.parameters.invalid.precision_parameter_fragment | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.parameters.invalid.precision_parameter_storage_fragment | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.parameters.invalid.precision_parameter_storage_vertex | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.parameters.invalid.precision_parameter_vertex | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.parameters.invalid.precision_storage_fragment | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.parameters.invalid.precision_storage_parameter_fragment | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.parameters.invalid.precision_storage_parameter_vertex | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.parameters.invalid.precision_storage_vertex | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.parameters.invalid.storage_precision_parameter_fragment | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.parameters.invalid.storage_precision_parameter_vertex | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.variables.invalid.interp_precision_invariant_storage | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.variables.invalid.interp_precision_storage | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.variables.invalid.interp_precision_storage_invariant | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.variables.invalid.interp_storage_precision_invariant | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.variables.invalid.invariant_interp_precision_storage | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.variables.invalid.invariant_precision_interp_storage | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.variables.invalid.invariant_precision_storage | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.variables.invalid.invariant_precision_storage_interp | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.variables.invalid.invariant_storage_precision_interp | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.variables.invalid.precision_interp_invariant_storage | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.variables.invalid.precision_interp_storage | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.variables.invalid.precision_interp_storage_invariant | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.variables.invalid.precision_invariant_interp_storage | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.variables.invalid.precision_invariant_storage | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.variables.invalid.precision_invariant_storage_interp | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.variables.invalid.precision_storage | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.variables.invalid.precision_storage_interp | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.variables.invalid.precision_storage_interp_invariant | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.variables.invalid.precision_storage_invariant | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.variables.invalid.precision_storage_invariant_interp | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.variables.invalid.storage_precision_interp | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.variables.invalid.storage_precision_interp_invariant | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.variables.invalid.storage_precision_invariant | a precision qualifier must come after every other qualifier (§4.7)
+qualification_order.variables.invalid.storage_precision_invariant_interp | a precision qualifier must come after every other qualifier (§4.7)
+
+# a uniform block member can be qualified only by layout qualifiers and X (§4.3.7)
+declarations.invalid_declarations.uniform_block_const_fragment | a uniform block member can be qualified only by layout qualifiers and 'uniform' (§4.3.7)
+declarations.invalid_declarations.uniform_block_const_vertex | a uniform block member can be qualified only by layout qualifiers and 'uniform' (§4.3.7)
+declarations.invalid_declarations.uniform_block_in_fragment | a uniform block member can be qualified only by layout qualifiers and 'uniform' (§4.3.7)
+declarations.invalid_declarations.uniform_block_in_vertex | a uniform block member can be qualified only by layout qualifiers and 'uniform' (§4.3.7)
+declarations.invalid_declarations.uniform_block_out_fragment | a uniform block member can be qualified only by layout qualifiers and 'uniform' (§4.3.7)
+declarations.invalid_declarations.uniform_block_out_vertex | a uniform block member can be qualified only by layout qualifiers and 'uniform' (§4.3.7)
+uniform_block.invalid.member_in_interface_qualifier_fragment | a uniform block member can be qualified only by layout qualifiers and 'uniform' (§4.3.7)
+uniform_block.invalid.member_in_interface_qualifier_vertex | a uniform block member can be qualified only by layout qualifiers and 'uniform' (§4.3.7)
+uniform_block.invalid.member_out_interface_qualifier_fragment | a uniform block member can be qualified only by layout qualifiers and 'uniform' (§4.3.7)
+uniform_block.invalid.member_out_interface_qualifier_vertex | a uniform block member can be qualified only by layout qualifiers and 'uniform' (§4.3.7)
+
+# an identifier of 1025 characters is too long: GLSL ES 3.00 allows at most 1024 (§3.8)
+keywords.invalid_identifiers.max_length_fragment | an identifier of 1025 characters is too long: GLSL ES 3.00 allows at most 1024 (§3.8)
+keywords.invalid_identifiers.max_length_vertex | an identifier of 1025 characters is too long: GLSL ES 3.00 allows at most 1024 (§3.8)
+uniform_block.invalid.too_long_block_name_fragment | an identifier of 1025 characters is too long: GLSL ES 3.00 allows at most 1024 (§3.8)
+uniform_block.invalid.too_long_block_name_vertex | an identifier of 1025 characters is too long: GLSL ES 3.00 allows at most 1024 (§3.8)
+
+# an interface block is qualified X and optionally by layout qualifiers: GLSL ES 3.00 has only uniform blocks (§4.3.7)
+declarations.invalid_declarations.invariant_uniform_block_1_fragment | an interface block is qualified 'uniform' and optionally by layout qualifiers: GLSL ES 3.00 has only uniform blocks (§4.3.7)
+declarations.invalid_declarations.invariant_uniform_block_1_vertex | an interface block is qualified 'uniform' and optionally by layout qualifiers: GLSL ES 3.00 has only uniform blocks (§4.3.7)
+
+# syntax error: unexpected X, expected X
+conditionals.invalid_if.missing_parenthesis_fragment | syntax error: unexpected 'true', expected '('
+conditionals.invalid_if.missing_parenthesis_vertex | syntax error: unexpected 'true', expected '('
+conditionals.invalid_if.unclosed_parenthesis_fragment | syntax error: unexpected 'dEQP_FragColor', expected ')'
+conditionals.invalid_if.unclosed_parenthesis_vertex | syntax error: unexpected 'gl_Position', expected ')'
+functions.invalid.local_function_definition_fragment | syntax error: unexpected '{', expected ';'
+functions.invalid.local_function_definition_vertex | syntax error: unexpected '{', expected ';'
+preprocessor.invalid_function_definitions.arguments_4_fragment | syntax error: unexpected ')', expected ';'
+preprocessor.invalid_function_definitions.arguments_4_vertex | syntax error: unexpected ')', expected ';'
+preprocessor.invalid_function_definitions.arguments_6_fragment | syntax error: unexpected ';', expected ')'
+preprocessor.invalid_function_definitions.arguments_6_vertex | syntax error: unexpected ';', expected ')'
+switch.double_default_2_fragment | syntax error: unexpected 'default', expected ':'
+switch.double_default_2_vertex | syntax error: unexpected 'default', expected ':'
+switch.missing_colon_fragment | syntax error: unexpected 'dEQP_FragColor', expected ':'
+switch.missing_colon_vertex | syntax error: unexpected 'gl_Position', expected ':'
+
+# syntax error: unexpected X, expected X after X
+switch.missing_opening_brace_fragment | syntax error: unexpected 'case', expected '{' after 'switch (...)'
+switch.missing_opening_brace_vertex | syntax error: unexpected 'case', expected '{' after 'switch (...)'
+
+# syntax error: unexpected X, expected X after a constructor's type
+arrays.invalid.constructor_c_style1_fragment | syntax error: unexpected '{', expected '(' after a constructor's type
+arrays.invalid.constructor_c_style1_vertex | syntax error: unexpected '{', expected '(' after a constructor's type
+arrays.invalid.constructor_c_style3_fragment | syntax error: unexpected '{', expected '(' after a constructor's type
+arrays.invalid.constructor_c_style3_vertex | syntax error: unexpected '{', expected '(' after a constructor's type
+negative.c_cast.bool_fragment | syntax error: unexpected ')', expected '(' after a constructor's type
+negative.c_cast.bool_vertex | syntax error: unexpected ')', expected '(' after a constructor's type
+negative.c_cast.float_0_fragment | syntax error: unexpected ')', expected '(' after a constructor's type
+negative.c_cast.float_0_vertex | syntax error: unexpected ')', expected '(' after a constructor's type
+negative.c_cast.float_1_fragment | syntax error: unexpected ')', expected '(' after a constructor's type
+negative.c_cast.float_1_vertex | syntax error: unexpected ')', expected '(' after a constructor's type
+negative.c_cast.int_fragment | syntax error: unexpected ')', expected '(' after a constructor's type
+negative.c_cast.int_vertex | syntax error: unexpected ')', expected '(' after a constructor's type
+negative.c_cast.uint_fragment | syntax error: unexpected ')', expected '(' after a constructor's type
+negative.c_cast.uint_vertex | syntax error: unexpected ')', expected '(' after a constructor's type
+
+# syntax error: unexpected X, expected X or X
+arrays.invalid.multidimensional_array1_fragment | syntax error: unexpected '[', expected ',' or ';'
+arrays.invalid.multidimensional_array1_vertex | syntax error: unexpected '[', expected ',' or ';'
+arrays.invalid.multidimensional_array_in_uniform_block_fragment | syntax error: unexpected '[', expected ',' or ';'
+arrays.invalid.multidimensional_array_in_uniform_block_vertex | syntax error: unexpected '[', expected ',' or ';'
+arrays.invalid.multidimensional_uniform_array_fragment | syntax error: unexpected '[', expected ',' or ';'
+arrays.invalid.multidimensional_uniform_array_vertex | syntax error: unexpected '[', expected ',' or ';'
+declarations.invalid_declarations.uniform_block_missing_member_semicolon_fragment | syntax error: unexpected '}', expected ',' or ';'
+declarations.invalid_declarations.uniform_block_missing_member_semicolon_vertex | syntax error: unexpected '}', expected ',' or ';'
+linkage.varying.rules.invalid_type_array_array | syntax error: unexpected '[', expected ',' or ';'
+
+# syntax error: unexpected X, expected a field name
+declarations.invalid_declarations.nested_uniform_block_fragment | syntax error: unexpected '{', expected a field name
+declarations.invalid_declarations.nested_uniform_block_vertex | syntax error: unexpected '{', expected a field name
+uniform_block.invalid.member_buffer_interface_qualifier_fragment | syntax error: unexpected 'vec4', expected a field name
+uniform_block.invalid.member_buffer_interface_qualifier_vertex | syntax error: unexpected 'vec4', expected a field name
+
+# syntax error: unexpected X, expected a layout qualifier name
+uniform_block.invalid.empty_global_layout_fragment | syntax error: unexpected ')', expected a layout qualifier name
+uniform_block.invalid.empty_global_layout_vertex | syntax error: unexpected ')', expected a layout qualifier name
+uniform_block.invalid.empty_layout_fragment | syntax error: unexpected ')', expected a layout qualifier name
+uniform_block.invalid.empty_layout_vertex | syntax error: unexpected ')', expected a layout qualifier name
+uniform_block.invalid.empty_member_layout_fragment | syntax error: unexpected ')', expected a layout qualifier name
+uniform_block.invalid.empty_member_layout_vertex | syntax error: unexpected ')', expected a layout qualifier name
+
+# syntax error: unexpected X, expected a type
+functions.invalid.inout_return_type_fragment | syntax error: unexpected 'inout', expected a type
+functions.invalid.inout_return_type_vertex | syntax error: unexpected 'inout', expected a type
+functions.invalid.uniform_argument_fragment | syntax error: unexpected 'uniform', expected a type
+functions.invalid.uniform_argument_vertex | syntax error: unexpected 'uniform', expected a type
+qualification_order.parameters.invalid.parameter_storage_fragment | syntax error: unexpected 'const', expected a type
+qualification_order.parameters.invalid.parameter_storage_precision_fragment | syntax error: unexpected 'const', expected a type
+qualification_order.parameters.invalid.parameter_storage_precision_vertex | syntax error: unexpected 'const', expected a type
+qualification_order.parameters.invalid.parameter_storage_vertex | syntax error: unexpected 'const', expected a type
+uniform_block.invalid.empty_block_fragment | syntax error: unexpected '}', expected a type
+uniform_block.invalid.empty_block_vertex | syntax error: unexpected '}', expected a type
+uniform_block.invalid.missing_block_name_fragment | syntax error: unexpected '{', expected a type
+uniform_block.invalid.missing_block_name_vertex | syntax error: unexpected '{', expected a type
+
+# syntax error: unexpected X, expected an expression
+arrays.invalid.constructor_c_style2_fragment | syntax error: unexpected '{', expected an expression
+arrays.invalid.constructor_c_style2_vertex | syntax error: unexpected '{', expected an expression
+arrays.invalid.constructor_c_style4_fragment | syntax error: unexpected '{', expected an expression
+arrays.invalid.constructor_c_style4_vertex | syntax error: unexpected '{', expected an expression
+functions.invalid.inout_local_fragment | syntax error: unexpected 'inout', expected an expression
+functions.invalid.inout_local_vertex | syntax error: unexpected 'inout', expected an expression
+negative.c_cast.float_2_fragment | syntax error: unexpected 'mediump', expected an expression
+negative.c_cast.float_2_vertex | syntax error: unexpected 'mediump', expected an expression
+preprocessor.comments.invalid_comment_fragment | syntax error: unexpected '*', expected an expression
+preprocessor.comments.invalid_comment_vertex | syntax error: unexpected '*', expected an expression
+preprocessor.invalid_function_definitions.arguments_7_fragment | syntax error: unexpected ')', expected an expression
+preprocessor.invalid_function_definitions.arguments_7_vertex | syntax error: unexpected ')', expected an expression
+switch.double_case_fragment | syntax error: unexpected 'case', expected an expression
+switch.double_case_vertex | syntax error: unexpected 'case', expected an expression
+switch.empty_condition_fragment | syntax error: unexpected ')', expected an expression
+switch.empty_condition_vertex | syntax error: unexpected ')', expected an expression
+
+# syntax error: unexpected X, expected an identifier or X
+declarations.invalid_declarations.uniform_block_array_without_instance_name_1_fragment | syntax error: unexpected '{', expected an identifier or ';'
+declarations.invalid_declarations.uniform_block_array_without_instance_name_1_vertex | syntax error: unexpected '{', expected an identifier or ';'
+functions.invalid.main_missing_return_type_fragment | syntax error: unexpected '(', expected an identifier or ';'
+functions.invalid.main_missing_return_type_vertex | syntax error: unexpected '(', expected an identifier or ';'
+functions.invalid.missing_return_type_fragment | syntax error: unexpected '(', expected an identifier or ';'
+functions.invalid.missing_return_type_vertex | syntax error: unexpected '(', expected an identifier or ';'
+functions.invalid.name_type_conflict_fragment | syntax error: unexpected 'float', expected an identifier or ';'
+functions.invalid.name_type_conflict_vertex | syntax error: unexpected 'float', expected an identifier or ';'
+keywords.invalid_identifiers.digit_fragment | syntax error: unexpected '0123', expected an identifier or ';'
+keywords.invalid_identifiers.digit_vertex | syntax error: unexpected '0123', expected an identifier or ';'
+keywords.keywords.bool_fragment | syntax error: unexpected 'bool', expected an identifier or ';'
+keywords.keywords.bool_vertex | syntax error: unexpected 'bool', expected an identifier or ';'
+keywords.keywords.break_fragment | syntax error: unexpected 'break', expected an identifier or ';'
+keywords.keywords.break_vertex | syntax error: unexpected 'break', expected an identifier or ';'
+keywords.keywords.bvec2_fragment | syntax error: unexpected 'bvec2', expected an identifier or ';'
+keywords.keywords.bvec2_vertex | syntax error: unexpected 'bvec2', expected an identifier or ';'
+keywords.keywords.bvec3_fragment | syntax error: unexpected 'bvec3', expected an identifier or ';'
+keywords.keywords.bvec3_vertex | syntax error: unexpected 'bvec3', expected an identifier or ';'
+keywords.keywords.bvec4_fragment | syntax error: unexpected 'bvec4', expected an identifier or ';'
+keywords.keywords.bvec4_vertex | syntax error: unexpected 'bvec4', expected an identifier or ';'
+keywords.keywords.case_fragment | syntax error: unexpected 'case', expected an identifier or ';'
+keywords.keywords.case_vertex | syntax error: unexpected 'case', expected an identifier or ';'
+keywords.keywords.centroid_fragment | syntax error: unexpected 'centroid', expected an identifier or ';'
+keywords.keywords.centroid_vertex | syntax error: unexpected 'centroid', expected an identifier or ';'
+keywords.keywords.const_fragment | syntax error: unexpected 'const', expected an identifier or ';'
+keywords.keywords.const_vertex | syntax error: unexpected 'const', expected an identifier or ';'
+keywords.keywords.continue_fragment | syntax error: unexpected 'continue', expected an identifier or ';'
+keywords.keywords.continue_vertex | syntax error: unexpected 'continue', expected an identifier or ';'
+keywords.keywords.default_fragment | syntax error: unexpected 'default', expected an identifier or ';'
+keywords.keywords.default_vertex | syntax error: unexpected 'default', expected an identifier or ';'
+keywords.keywords.discard_fragment | syntax error: unexpected 'discard', expected an identifier or ';'
+keywords.keywords.discard_vertex | syntax error: unexpected 'discard', expected an identifier or ';'
+keywords.keywords.do_fragment | syntax error: unexpected 'do', expected an identifier or ';'
+keywords.keywords.do_vertex | syntax error: unexpected 'do', expected an identifier or ';'
+keywords.keywords.else_fragment | syntax error: unexpected 'else', expected an identifier or ';'
+keywords.keywords.else_vertex | syntax error: unexpected 'else', expected an identifier or ';'
+keywords.keywords.false_fragment | syntax error: unexpected 'false', expected an identifier or ';'
+keywords.keywords.false_vertex | syntax error: unexpected 'false', expected an identifier or ';'
+keywords.keywords.flat_fragment | syntax error: unexpected 'flat', expected an identifier or ';'
+keywords.keywords.flat_vertex | syntax error: unexpected 'flat', expected an identifier or ';'
+keywords.keywords.float_fragment | syntax error: unexpected 'float', expected an identifier or ';'
+keywords.keywords.float_vertex | syntax error: unexpected 'float', expected an identifier or ';'
+keywords.keywords.for_fragment | syntax error: unexpected 'for', expected an identifier or ';'
+keywords.keywords.for_vertex | syntax error: unexpected 'for', expected an identifier or ';'
+keywords.keywords.highp_fragment | syntax error: unexpected 'highp', expected an identifier or ';'
+keywords.keywords.highp_vertex | syntax error: unexpected 'highp', expected an identifier or ';'
+keywords.keywords.if_fragment | syntax error: unexpected 'if', expected an identifier or ';'
+keywords.keywords.if_vertex | syntax error: unexpected 'if', expected an identifier or ';'
+keywords.keywords.in_fragment | syntax error: unexpected 'in', expected an identifier or ';'
+keywords.keywords.in_vertex | syntax error: unexpected 'in', expected an identifier or ';'
+keywords.keywords.inout_fragment | syntax error: unexpected 'inout', expected an identifier or ';'
+keywords.keywords.inout_vertex | syntax error: unexpected 'inout', expected an identifier or ';'
+keywords.keywords.int_fragment | syntax error: unexpected 'int', expected an identifier or ';'
+keywords.keywords.int_vertex | syntax error: unexpected 'int', expected an identifier or ';'
+keywords.keywords.invariant_fragment | syntax error: unexpected 'invariant', expected an identifier or ';'
+keywords.keywords.invariant_vertex | syntax error: unexpected 'invariant', expected an identifier or ';'
+keywords.keywords.isampler2DArray_fragment | syntax error: unexpected 'isampler2DArray', expected an identifier or ';'
+keywords.keywords.isampler2DArray_vertex | syntax error: unexpected 'isampler2DArray', expected an identifier or ';'
+keywords.keywords.isampler2D_fragment | syntax error: unexpected 'isampler2D', expected an identifier or ';'
+keywords.keywords.isampler2D_vertex | syntax error: unexpected 'isampler2D', expected an identifier or ';'
+keywords.keywords.isampler3D_fragment | syntax error: unexpected 'isampler3D', expected an identifier or ';'
+keywords.keywords.isampler3D_vertex | syntax error: unexpected 'isampler3D', expected an identifier or ';'
+keywords.keywords.isamplerCube_fragment | syntax error: unexpected 'isamplerCube', expected an identifier or ';'
+keywords.keywords.isamplerCube_vertex | syntax error: unexpected 'isamplerCube', expected an identifier or ';'
+keywords.keywords.ivec2_fragment | syntax error: unexpected 'ivec2', expected an identifier or ';'
+keywords.keywords.ivec2_vertex | syntax error: unexpected 'ivec2', expected an identifier or ';'
+keywords.keywords.ivec3_fragment | syntax error: unexpected 'ivec3', expected an identifier or ';'
+keywords.keywords.ivec3_vertex | syntax error: unexpected 'ivec3', expected an identifier or ';'
+keywords.keywords.ivec4_fragment | syntax error: unexpected 'ivec4', expected an identifier or ';'
+keywords.keywords.ivec4_vertex | syntax error: unexpected 'ivec4', expected an identifier or ';'
+keywords.keywords.layout_fragment | syntax error: unexpected 'layout', expected an identifier or ';'
+keywords.keywords.layout_vertex | syntax error: unexpected 'layout', expected an identifier or ';'
+keywords.keywords.lowp_fragment | syntax error: unexpected 'lowp', expected an identifier or ';'
+keywords.keywords.lowp_vertex | syntax error: unexpected 'lowp', expected an identifier or ';'
+keywords.keywords.mat2_fragment | syntax error: unexpected 'mat2', expected an identifier or ';'
+keywords.keywords.mat2_vertex | syntax error: unexpected 'mat2', expected an identifier or ';'
+keywords.keywords.mat2x2_fragment | syntax error: unexpected 'mat2x2', expected an identifier or ';'
+keywords.keywords.mat2x2_vertex | syntax error: unexpected 'mat2x2', expected an identifier or ';'
+keywords.keywords.mat2x3_fragment | syntax error: unexpected 'mat2x3', expected an identifier or ';'
+keywords.keywords.mat2x3_vertex | syntax error: unexpected 'mat2x3', expected an identifier or ';'
+keywords.keywords.mat2x4_fragment | syntax error: unexpected 'mat2x4', expected an identifier or ';'
+keywords.keywords.mat2x4_vertex | syntax error: unexpected 'mat2x4', expected an identifier or ';'
+keywords.keywords.mat3_fragment | syntax error: unexpected 'mat3', expected an identifier or ';'
+keywords.keywords.mat3_vertex | syntax error: unexpected 'mat3', expected an identifier or ';'
+keywords.keywords.mat3x2_fragment | syntax error: unexpected 'mat3x2', expected an identifier or ';'
+keywords.keywords.mat3x2_vertex | syntax error: unexpected 'mat3x2', expected an identifier or ';'
+keywords.keywords.mat3x3_fragment | syntax error: unexpected 'mat3x3', expected an identifier or ';'
+keywords.keywords.mat3x3_vertex | syntax error: unexpected 'mat3x3', expected an identifier or ';'
+keywords.keywords.mat3x4_fragment | syntax error: unexpected 'mat3x4', expected an identifier or ';'
+keywords.keywords.mat3x4_vertex | syntax error: unexpected 'mat3x4', expected an identifier or ';'
+keywords.keywords.mat4_fragment | syntax error: unexpected 'mat4', expected an identifier or ';'
+keywords.keywords.mat4_vertex | syntax error: unexpected 'mat4', expected an identifier or ';'
+keywords.keywords.mat4x2_fragment | syntax error: unexpected 'mat4x2', expected an identifier or ';'
+keywords.keywords.mat4x2_vertex | syntax error: unexpected 'mat4x2', expected an identifier or ';'
+keywords.keywords.mat4x3_fragment | syntax error: unexpected 'mat4x3', expected an identifier or ';'
+keywords.keywords.mat4x3_vertex | syntax error: unexpected 'mat4x3', expected an identifier or ';'
+keywords.keywords.mat4x4_fragment | syntax error: unexpected 'mat4x4', expected an identifier or ';'
+keywords.keywords.mat4x4_vertex | syntax error: unexpected 'mat4x4', expected an identifier or ';'
+keywords.keywords.mediump_fragment | syntax error: unexpected 'mediump', expected an identifier or ';'
+keywords.keywords.mediump_vertex | syntax error: unexpected 'mediump', expected an identifier or ';'
+keywords.keywords.out_fragment | syntax error: unexpected 'out', expected an identifier or ';'
+keywords.keywords.out_vertex | syntax error: unexpected 'out', expected an identifier or ';'
+keywords.keywords.precision_fragment | syntax error: unexpected 'precision', expected an identifier or ';'
+keywords.keywords.precision_vertex | syntax error: unexpected 'precision', expected an identifier or ';'
+keywords.keywords.return_fragment | syntax error: unexpected 'return', expected an identifier or ';'
+keywords.keywords.return_vertex | syntax error: unexpected 'return', expected an identifier or ';'
+keywords.keywords.sampler2DArrayShadow_fragment | syntax error: unexpected 'sampler2DArrayShadow', expected an identifier or ';'
+keywords.keywords.sampler2DArrayShadow_vertex | syntax error: unexpected 'sampler2DArrayShadow', expected an identifier or ';'
+keywords.keywords.sampler2DArray_fragment | syntax error: unexpected 'sampler2DArray', expected an identifier or ';'
+keywords.keywords.sampler2DArray_vertex | syntax error: unexpected 'sampler2DArray', expected an identifier or ';'
+keywords.keywords.sampler2DShadow_fragment | syntax error: unexpected 'sampler2DShadow', expected an identifier or ';'
+keywords.keywords.sampler2DShadow_vertex | syntax error: unexpected 'sampler2DShadow', expected an identifier or ';'
+keywords.keywords.sampler2D_fragment | syntax error: unexpected 'sampler2D', expected an identifier or ';'
+keywords.keywords.sampler2D_vertex | syntax error: unexpected 'sampler2D', expected an identifier or ';'
+keywords.keywords.sampler3D_fragment | syntax error: unexpected 'sampler3D', expected an identifier or ';'
+keywords.keywords.sampler3D_vertex | syntax error: unexpected 'sampler3D', expected an identifier or ';'
+keywords.keywords.samplerCubeShadow_fragment | syntax error: unexpected 'samplerCubeShadow', expected an identifier or ';'
+keywords.keywords.samplerCubeShadow_vertex | syntax error: unexpected 'samplerCubeShadow', expected an identifier or ';'
+keywords.keywords.samplerCube_fragment | syntax error: unexpected 'samplerCube', expected an identifier or ';'
+keywords.keywords.samplerCube_vertex | syntax error: unexpected 'samplerCube', expected an identifier or ';'
+keywords.keywords.smooth_fragment | syntax error: unexpected 'smooth', expected an identifier or ';'
+keywords.keywords.smooth_vertex | syntax error: unexpected 'smooth', expected an identifier or ';'
+keywords.keywords.struct_fragment | syntax error: unexpected 'struct', expected an identifier or ';'
+keywords.keywords.struct_vertex | syntax error: unexpected 'struct', expected an identifier or ';'
+keywords.keywords.switch_fragment | syntax error: unexpected 'switch', expected an identifier or ';'
+keywords.keywords.switch_vertex | syntax error: unexpected 'switch', expected an identifier or ';'
+keywords.keywords.true_fragment | syntax error: unexpected 'true', expected an identifier or ';'
+keywords.keywords.true_vertex | syntax error: unexpected 'true', expected an identifier or ';'
+keywords.keywords.uint_fragment | syntax error: unexpected 'uint', expected an identifier or ';'
+keywords.keywords.uint_vertex | syntax error: unexpected 'uint', expected an identifier or ';'
+keywords.keywords.uniform_fragment | syntax error: unexpected 'uniform', expected an identifier or ';'
+keywords.keywords.uniform_vertex | syntax error: unexpected 'uniform', expected an identifier or ';'
+keywords.keywords.usampler2DArray_fragment | syntax error: unexpected 'usampler2DArray', expected an identifier or ';'
+keywords.keywords.usampler2DArray_vertex | syntax error: unexpected 'usampler2DArray', expected an identifier or ';'
+keywords.keywords.usampler2D_fragment | syntax error: unexpected 'usampler2D', expected an identifier or ';'
+keywords.keywords.usampler2D_vertex | syntax error: unexpected 'usampler2D', expected an identifier or ';'
+keywords.keywords.usampler3D_fragment | syntax error: unexpected 'usampler3D', expected an identifier or ';'
+keywords.keywords.usampler3D_vertex | syntax error: unexpected 'usampler3D', expected an identifier or ';'
+keywords.keywords.usamplerCube_fragment | syntax error: unexpected 'usamplerCube', expected an identifier or ';'
+keywords.keywords.usamplerCube_vertex | syntax error: unexpected 'usamplerCube', expected an identifier or ';'
+keywords.keywords.uvec2_fragment | syntax error: unexpected 'uvec2', expected an identifier or ';'
+keywords.keywords.uvec2_vertex | syntax error: unexpected 'uvec2', expected an identifier or ';'
+keywords.keywords.uvec3_fragment | syntax error: unexpected 'uvec3', expected an identifier or ';'
+keywords.keywords.uvec3_vertex | syntax error: unexpected 'uvec3', expected an identifier or ';'
+keywords.keywords.uvec4_fragment | syntax error: unexpected 'uvec4', expected an identifier or ';'
+keywords.keywords.uvec4_vertex | syntax error: unexpected 'uvec4', expected an identifier or ';'
+keywords.keywords.vec2_fragment | syntax error: unexpected 'vec2', expected an identifier or ';'
+keywords.keywords.vec2_vertex | syntax error: unexpected 'vec2', expected an identifier or ';'
+keywords.keywords.vec3_fragment | syntax error: unexpected 'vec3', expected an identifier or ';'
+keywords.keywords.vec3_vertex | syntax error: unexpected 'vec3', expected an identifier or ';'
+keywords.keywords.vec4_fragment | syntax error: unexpected 'vec4', expected an identifier or ';'
+keywords.keywords.vec4_vertex | syntax error: unexpected 'vec4', expected an identifier or ';'
+keywords.keywords.void_fragment | syntax error: unexpected 'void', expected an identifier or ';'
+keywords.keywords.void_vertex | syntax error: unexpected 'void', expected an identifier or ';'
+keywords.keywords.while_fragment | syntax error: unexpected 'while', expected an identifier or ';'
+keywords.keywords.while_vertex | syntax error: unexpected 'while', expected an identifier or ';'
+
+# syntax error: unexpected X, expected an instance name or X
+declarations.invalid_declarations.uniform_block_array_without_instance_name_2_fragment | syntax error: unexpected '[', expected an instance name or ';'
+declarations.invalid_declarations.uniform_block_array_without_instance_name_2_vertex | syntax error: unexpected '[', expected an instance name or ';'
+declarations.invalid_declarations.uniform_block_missing_end_semicolon_fragment | syntax error: unexpected 'void', expected an instance name or ';'
+declarations.invalid_declarations.uniform_block_missing_end_semicolon_vertex | syntax error: unexpected 'void', expected an instance name or ';'
+
+# syntax error: unexpected end of input, expected X
+switch.missing_closing_brace_fragment | syntax error: unexpected end of input, expected '}'
+switch.missing_closing_brace_vertex | syntax error: unexpected end of input, expected '}'

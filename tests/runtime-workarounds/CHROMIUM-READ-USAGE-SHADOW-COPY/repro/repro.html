@@ -1,0 +1,78 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WebGL2 READ-usage buffers and fences</title>
+<pre id="result">Running</pre>
+<script>
+// Standalone WebGL2. No Kandelo imports, protocol, Wasm or guest memory.
+// ES 3.0.6 §2.10.2: usage is a performance hint. Neither case below may
+// raise a GL error or lose the context, whatever a buffer's usage.
+(async () => {
+ try {
+  const fence = gl => { const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush(); return sync; };
+  const settle = async (gl, sync) => {
+   for (let i = 0; i < 200 && !gl.isContextLost(); i++) {
+    if (gl.getSyncParameter(sync, gl.SYNC_STATUS) === gl.SIGNALED) return;
+    await new Promise(resolve => setTimeout(resolve, 2));
+   }
+  };
+  // Case 1: an element-array buffer of `usage`, then a fence, for up to 30
+  // rounds: the first GL error read before the fence or after its flush.
+  // The flag a fence leaves can appear at either read, depending on when
+  // the GPU process does the work.
+  async function elementFence(usage) {
+   const gl = new OffscreenCanvas(4, 4).getContext('webgl2');
+   let round = 0, beforeFence = 0, afterFlush = 0;
+   for (; round < 30 && beforeFence === 0 && afterFlush === 0; round++) {
+    const buffer = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint8Array(64), usage);
+    beforeFence = gl.getError();
+    const sync = fence(gl);
+    afterFlush = gl.getError();
+    await settle(gl, sync);
+    gl.deleteSync(sync); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null); gl.deleteBuffer(buffer);
+   }
+   return { beforeFence, afterFlush, rounds: round };
+  }
+  // Case 2: an array buffer of `usage` is fenced, written, fenced, and
+  // stored smaller, for up to 30 rounds: whether that loses the context.
+  // The loss comes from work the GPU process does after a fence, so one
+  // round can miss it.
+  async function shrink(usage) {
+   const canvas = new OffscreenCanvas(4, 4);
+   const gl = canvas.getContext('webgl2');
+   let lost = false;
+   canvas.addEventListener('webglcontextlost', () => { lost = true; });
+   let round = 0;
+   for (; round < 30 && !lost && !gl.isContextLost(); round++) {
+    const buffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(8192).fill(1), usage);
+    await settle(gl, fence(gl));
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Uint8Array(16));
+    fence(gl);
+    gl.bufferData(gl.ARRAY_BUFFER, new Uint8Array(64), gl.STATIC_DRAW);
+    await settle(gl, fence(gl));
+    gl.deleteBuffer(buffer);
+   }
+   await new Promise(resolve => setTimeout(resolve, 200));
+   return { lost: lost || gl.isContextLost(), rounds: round };
+  }
+  const gl = new OffscreenCanvas(4, 4).getContext('webgl2');
+  if (!gl) throw Error('WebGL2 unavailable');
+  const elementControl = await elementFence(gl.STATIC_DRAW);
+  const element = await elementFence(gl.STATIC_READ);
+  // The control runs first: the defect case can take the GPU process down.
+  const shrinkControl = await shrink(gl.STATIC_DRAW);
+  const shrinkRead = await shrink(gl.STATIC_READ);
+  const raised = r => r.beforeFence !== 0 || r.afterFlush !== 0;
+  const sane = !raised(elementControl) && !shrinkControl.lost;
+  const reproduced = element.beforeFence === gl.INVALID_OPERATION || element.afterFlush === gl.INVALID_OPERATION
+   || shrinkRead.lost;
+  const clean = !raised(element) && !shrinkRead.lost;
+  const verdict = !sane ? 'inconclusive' : reproduced ? 'reproduced' : clean ? 'not-reproduced' : 'inconclusive';
+  window.__reproVerdict = { verdict, details: JSON.stringify({ element, elementControl, shrinkControl, shrinkRead }) };
+  document.querySelector('#result').textContent = JSON.stringify(window.__reproVerdict, null, 2);
+ } catch (error) { window.__reproVerdict = { verdict: 'inconclusive', details: String(error) }; }
+})();
+</script>

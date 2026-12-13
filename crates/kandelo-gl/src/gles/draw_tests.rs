@@ -18,7 +18,7 @@ const FS: &str = "precision mediump float; void main() { gl_FragColor = vec4(1.0
 
 /// A current program whose attributes `a_pos`, `a_uv` and `a_w` are at
 /// locations 0, 1 and 2; location 3 and up are consumed by nothing.
-fn program(g: &mut Gl) {
+pub(super) fn program(g: &mut Gl) {
     let shader = |g: &mut Gl, kind, text: &str| {
         let s = create_shader(g, kind);
         let text = CString::new(text).unwrap();
@@ -51,7 +51,7 @@ fn enable(g: &mut Gl, index: GLuint, on: bool) {
 }
 
 /// A buffer bound to `GL_ARRAY_BUFFER` holding `bytes`.
-fn array_buffer(g: &mut Gl, bytes: &[u8]) -> GLuint {
+pub(super) fn array_buffer(g: &mut Gl, bytes: &[u8]) -> GLuint {
     let mut name = 0;
     unsafe { gen_buffers(g, 1, &mut name) };
     state(g, |s| s.bind_buffer(GL_ARRAY_BUFFER, name)).unwrap();
@@ -63,11 +63,11 @@ fn array_buffer(g: &mut Gl, bytes: &[u8]) -> GLuint {
 /// What a draw of `count` vertices from `first` does before its draw
 /// record: stage the arrays WebGL 2 cannot read, then encode what changed.
 fn prepare(g: &mut Gl, first: u32, count: u32) -> Result<(), GLenum> {
-    super::draw::prepare_arrays(g, "glDrawArrays", first, count).unwrap()
+    super::draw::prepare_arrays(g, "glDrawArrays", first, count, 1).unwrap()
 }
 
 /// The commands submitted since `from` log entries, flushing first.
-fn sent_since(g: &mut Gl, from: usize) -> Vec<Command> {
+pub(super) fn sent_since(g: &mut Gl, from: usize) -> Vec<Command> {
     flush(g);
     g.dev.log()[from..]
         .iter()
@@ -78,11 +78,11 @@ fn sent_since(g: &mut Gl, from: usize) -> Vec<Command> {
         .collect()
 }
 
-fn floats(v: &[f32]) -> Vec<u8> {
+pub(super) fn floats(v: &[f32]) -> Vec<u8> {
     v.iter().flat_map(|f| f.to_le_bytes()).collect()
 }
 
-fn attrib(index: u32, buffer: u32, size: i32, type_: u32, stride: i32, offset: u32) -> Command {
+pub(super) fn attrib(index: u32, buffer: u32, size: i32, type_: u32, stride: i32, offset: u32) -> Command {
     Command::AttribPointer(AttribPointer { index, buffer, size, type_, normalized: false, stride, offset })
 }
 
@@ -369,15 +369,21 @@ fn staging_past_what_a_store_holds_is_out_of_memory() {
 fn index_ranges_scan_the_indices() {
     // F7: the vertex range of an indexed draw comes from its indices.
     let bytes: Vec<u8> = [7u16, 2, 300, 2].iter().flat_map(|i| i.to_le_bytes()).collect();
-    assert_eq!(index_range(GL_UNSIGNED_SHORT, &bytes, 4), Some((2, 300)));
+    assert_eq!(index_range(GL_UNSIGNED_SHORT, &bytes, 4, false), Some((2, 300)));
     assert_eq!(max_index(GL_UNSIGNED_SHORT, &bytes, 2), Some(7));
-    assert_eq!(index_range(GL_UNSIGNED_BYTE, &[9, 4, 255], 3), Some((4, 255)));
+    assert_eq!(index_range(GL_UNSIGNED_BYTE, &[9, 4, 255], 3, false), Some((4, 255)));
+    // With restart on, the type's largest value names no vertex.
+    assert_eq!(index_range(GL_UNSIGNED_BYTE, &[9, 4, 255], 3, true), Some((4, 9)));
+    assert_eq!(index_range(GL_UNSIGNED_BYTE, &[255, 255], 2, true), None);
+    let wide: Vec<u8> = [7u32, u32::MAX, 70_000].iter().flat_map(|i| i.to_le_bytes()).collect();
+    assert_eq!(index_range(0x1405, &wide, 3, false), Some((7, u32::MAX)));
+    assert_eq!(index_range(0x1405, &wide, 3, true), Some((7, 70_000)));
     assert_eq!(max_index(GL_UNSIGNED_BYTE, &[9, 4, 255], 2), Some(9));
     // No index; fewer indices than the count; a type GLES 2.0 lacks.
-    assert_eq!(index_range(GL_UNSIGNED_BYTE, &[1], 0), None);
-    assert_eq!(index_range(GL_UNSIGNED_SHORT, &bytes, 5), None);
-    assert_eq!(index_range(GL_UNSIGNED_SHORT, &bytes[..7], 4), None);
-    assert_eq!(index_range(0x1405, &bytes, 1), None);
+    assert_eq!(index_range(GL_UNSIGNED_BYTE, &[1], 0, false), None);
+    assert_eq!(index_range(GL_UNSIGNED_SHORT, &bytes, 5, false), None);
+    assert_eq!(index_range(GL_UNSIGNED_SHORT, &bytes[..7], 4, false), None);
+    assert_eq!(index_range(GL_FLOAT, &bytes, 1, false), None);
 }
 
 /// How many `BufferRead` records and waits the log holds since `from`.
@@ -490,7 +496,7 @@ fn draw_records(commands: &[Command]) -> Vec<Command> {
         .collect()
 }
 
-fn element_buffer(g: &mut Gl, bytes: &[u8]) -> GLuint {
+pub(super) fn element_buffer(g: &mut Gl, bytes: &[u8]) -> GLuint {
     let mut name = 0;
     unsafe { gen_buffers(g, 1, &mut name) };
     state(g, |s| s.bind_buffer(GL_ELEMENT_ARRAY_BUFFER, name)).unwrap();
@@ -546,8 +552,36 @@ fn draw_validation_errors() {
     assert!(diags().is_empty());
 }
 
+#[test]
+fn incomplete_primitives_send_no_draw() {
+    // §2.6.1: too few vertices for one primitive draw nothing, with no
+    // error, and nothing is sent; one primitive's worth is sent.
+    // [RUNTIME-WORKAROUND: FIREFOX-SHORT-UBYTE-DRAW-RESTART] The indexed
+    // half pins what keeps such a draw away from Firefox.
+    let (mut g, _) = Gl::current_pbuffer(4, 4);
+    triangle(&mut g);
+    element_buffer(&mut g, &[0u8, 1, 2]);
+    let from = g.dev.log().len();
+    // GL_LINES, GL_LINE_LOOP, GL_LINE_STRIP, GL_TRIANGLES, GL_TRIANGLE_STRIP
+    // and GL_TRIANGLE_FAN short of one primitive.
+    for (mode, count) in [(1, 1), (2, 1), (3, 1), (4, 2), (5, 1), (6, 2)] {
+        draw_arrays(&mut g, mode, 0, count);
+        unsafe { draw_elements(&mut g, mode, count, GL_UNSIGNED_BYTE, core::ptr::null()) };
+        assert_eq!(get_error(&mut g), GL_NO_ERROR, "mode {mode}");
+    }
+    assert!(draw_records(&sent_since(&mut g, from)).iter().all(|c| !matches!(c, Command::Draw { .. } | Command::DrawIndexed { .. })));
+    let from = g.dev.log().len();
+    for (mode, count) in [(0, 1), (2, 2), (5, 3)] {
+        draw_arrays(&mut g, mode, 0, count);
+        unsafe { draw_elements(&mut g, mode, count, GL_UNSIGNED_BYTE, core::ptr::null()) };
+    }
+    let sent = draw_records(&sent_since(&mut g, from));
+    assert_eq!(sent.iter().filter(|c| matches!(c, Command::Draw { .. } | Command::DrawIndexed { .. })).count(), 6);
+    assert!(diags().is_empty());
+}
+
 /// GL_TRIANGLES (§2.6.1).
-const GL_TRIANGLES_MODE: GLenum = 4;
+pub(super) const GL_TRIANGLES_MODE: GLenum = 4;
 
 #[test]
 fn a_triangle_draw_sends_program_state_and_record() {
@@ -678,6 +712,38 @@ fn constant_blend_conflicts_fold_the_source_factor_into_the_shader() {
 }
 
 #[test]
+fn min_and_max_blending_folds_no_factor() {
+    // ES 3.0.6 §4.1.7: the MIN and MAX equations take no factors, so a
+    // conflicting RGB pair folds nothing into the shader: the uniform
+    // stays 1s, and WebGL is still sent GL_ONE for the source factor.
+    let (mut g, _) = Gl::current_es3(4, 4);
+    triangle(&mut g);
+    for equation in [es3::GL_MIN, es3::GL_MAX] {
+        state(&mut g, |s| {
+            s.enable(GL_BLEND, true);
+            s.blend_equation_separate(equation, GL_FUNC_ADD);
+            s.blend_func_separate(GL_CONSTANT_COLOR, GL_CONSTANT_ALPHA, GL_ONE, GL_ZERO);
+            s.blend_color(0.25, 0.5, 0.75, 0.125);
+        })
+        .unwrap();
+        let from = g.dev.log().len();
+        draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+        assert_eq!(get_error(&mut g), GL_NO_ERROR);
+        let sent = sent_since(&mut g, from);
+        assert!(blend_uploads(&sent).iter().all(|u| *u == [1.0; 4]), "{equation:#x}");
+        let records = draw_records(&sent);
+        let Some(Command::DrawState(d)) = records.first() else { panic!("{records:?}") };
+        assert_eq!(d.blend_func, [GL_ONE, GL_CONSTANT_ALPHA, GL_ONE, GL_ZERO], "{equation:#x}");
+    }
+    // Back to an additive equation, the factor is folded again.
+    state(&mut g, |s| s.blend_equation_separate(GL_FUNC_ADD, GL_FUNC_ADD)).unwrap();
+    let from = g.dev.log().len();
+    draw_arrays(&mut g, GL_TRIANGLES_MODE, 0, 3);
+    assert_eq!(blend_uploads(&sent_since(&mut g, from)), [[0.25, 0.5, 0.75, 1.0]]);
+    assert!(diags().is_empty(), "{:?}", diags());
+}
+
+#[test]
 fn blend_color_clamps_only_for_fixed_point_targets() {
     // GL_EXT_color_buffer_half_float §4.1.6 (half-float review I3): the
     // constant color is stored unclamped, and clamped to [0, 1] when a
@@ -718,7 +784,7 @@ fn blend_color_clamps_only_for_fixed_point_targets() {
     // sends none; the folded factor keeps 2 on the floating-point target.
     assert_eq!(draw_into(rbs[0]), (Some([1.0, 0.0, 0.5, 1.0]), vec![[2.0, -0.5, 0.5, 1.0]]));
     assert_eq!(draw_into(rbs[1]), (None, vec![[1.0, 0.0, 0.5, 1.0]]));
-    assert_eq!(get(&mut g, GL_BLEND_COLOR).unwrap().floats().0, [2.0, -0.5, 0.5, 3.0]);
+    assert_eq!(get(&mut g, GL_BLEND_COLOR).unwrap().floats().0[..4], [2.0, -0.5, 0.5, 3.0]);
 }
 
 #[test]
@@ -929,9 +995,10 @@ fn out_of_range_indexed_draw_skipped_with_diag() {
     let d = diags();
     assert_eq!(d.len(), 1, "{d:?}");
     assert!(d[0].contains("attribute 0 reads past the end of buffer"), "{d:?}");
-    // In range, from the buffer at an aligned offset: read in place.
+    // In range, from the buffer at an aligned offset: read in place (as
+    // points: two vertices make no triangle, so would send nothing).
     let from = g.dev.log().len();
-    unsafe { draw_elements(&mut g, GL_TRIANGLES_MODE, 2, GL_UNSIGNED_SHORT, core::ptr::null()) };
+    unsafe { draw_elements(&mut g, 0, 2, GL_UNSIGNED_SHORT, core::ptr::null()) };
     assert_eq!(get_error(&mut g), GL_NO_ERROR);
     let records = draw_records(&sent_since(&mut g, from));
     assert!(matches!(records.last(), Some(Command::DrawIndexed { count: 2, type_: GL_UNSIGNED_SHORT, offset: 0, .. })));
@@ -1097,7 +1164,7 @@ fn sampler_type_conflict_at_draw_is_invalid_operation() {
 
 /// A stencil state whose faces differ in reference, value mask and
 /// writemask (and op), on a config with 8 stencil bits.
-fn differing_stencil_faces(g: &mut Gl) {
+pub(super) fn differing_stencil_faces(g: &mut Gl) {
     state(g, |s| {
         s.enable(GL_STENCIL_TEST, true);
         s.stencil_func_separate(GL_FRONT, GL_EQUAL, 1, 0x0f);
@@ -2153,7 +2220,8 @@ fn external_texture_samples_as_a_2d_texture() {
         .collect();
     let [create] = created[..] else { panic!("one ProgramCreate: {created:?}") };
     let uploaded = g.dev.reads()[reads..].to_vec();
-    let table = kgpu_stream::prog::Interface::parse(&uploaded[create.interface as usize], create.attributes, create.uniforms)
+    let table = &uploaded[create.interface as usize];
+    let table = kgpu_stream::prog::Interface::parse(table, create.attributes, create.uniforms, 0, 0)
         .expect("a well-formed interface table");
     let types: Vec<(String, u32)> = table.uniforms().map(|(_, n, t)| (n.to_string(), t)).collect();
     let driver = [kandelo_glsl::FLIP_UNIFORM, kandelo_glsl::BLEND_UNIFORM, kandelo_glsl::DEPTH_UNIFORM];

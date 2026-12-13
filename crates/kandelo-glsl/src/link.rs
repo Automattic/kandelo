@@ -30,6 +30,19 @@
 //!    theirs; bindings first, then the rest, largest first, at the lowest
 //!    free locations with room for a matrix's columns. Aliased bindings
 //!    are allowed and recorded.
+//! 7. Transform feedback (OpenGL ES 3.0.6 §2.12.3, §2.15.2): each name
+//!    `glTransformFeedbackVaryings` gave ([`Feedback`]) is a vertex output
+//!    the vertex shader statically uses, `gl_Position` or `gl_PointSize`
+//!    likewise; no varying is named twice; and the captured components
+//!    fit the buffer mode's limits (`MAX_TRANSFORM_FEEDBACK_*`). An array
+//!    output, or an element `name[i]` of one, fails the link: OpenGL ES
+//!    3.0 leaves the capture of arrays undefined, and WebGL 2 refuses it
+//!    at link, so the model refuses what the backend would rather than
+//!    lose the context at the draw. A built-in must be statically used too,
+//!    which GLES does not say: WebGL 2's link refuses a built-in the
+//!    shader never writes, and the model refuses what the backend would.
+//!    A structure output cannot be captured whole, and GLES gives no name
+//!    for its members, so naming one fails the link.
 //!
 //! "Active" is static use (§2.10.4 lets the linker be conservative). A
 //! uniform array is reported with its declared size; a structure uniform
@@ -57,15 +70,24 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::ast::Precision;
+use crate::Version;
+use crate::ast::{Interpolation, Precision};
 use crate::check::{
-    Checked, MAX_COMBINED_TEXTURE_IMAGE_UNITS, MAX_FRAGMENT_UNIFORM_VECTORS,
-    MAX_TEXTURE_IMAGE_UNITS, MAX_VARYING_VECTORS, MAX_VERTEX_ATTRIBS,
-    MAX_VERTEX_TEXTURE_IMAGE_UNITS, MAX_VERTEX_UNIFORM_VECTORS,
+    Checked, MAX_COMBINED_TEXTURE_IMAGE_UNITS, MAX_COMBINED_UNIFORM_BLOCKS,
+    MAX_FRAGMENT_INPUT_VECTORS, MAX_FRAGMENT_UNIFORM_BLOCKS, MAX_FRAGMENT_UNIFORM_VECTORS,
+    MAX_FRAGMENT_UNIFORM_VECTORS_300, MAX_TEXTURE_IMAGE_UNITS,
+    MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS, MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS,
+    MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS, MAX_UNIFORM_BLOCK_SIZE, MAX_VARYING_VECTORS,
+    MAX_VERTEX_ATTRIBS, MAX_VERTEX_TEXTURE_IMAGE_UNITS, MAX_VERTEX_UNIFORM_BLOCKS,
+    MAX_VERTEX_UNIFORM_VECTORS, MAX_VERTEX_UNIFORM_VECTORS_300,
 };
+use crate::layout::{Std140, Step};
 use crate::log::{Diagnostics, Quoted};
 use crate::pack::{Item, Shape, pack};
-use crate::reflect::{ActiveAttrib, ActiveUniform, AttribAlias, UniformNames, gl_type};
+use crate::reflect::{
+    ActiveAttrib, ActiveBlock, ActiveUniform, AttribAlias, BlockPlace, UniformNames, gl_type, is_sampler,
+};
+use crate::storage::BlockMember;
 use crate::scope::Variable;
 use crate::source::SourceLoc;
 use crate::symbol::Symbols;
@@ -84,6 +106,31 @@ pub struct LinkInput<'a> {
     /// `glBindAttribLocation` bindings in the order they were made; a
     /// later binding of a name replaces an earlier one.
     pub attrib_bindings: &'a [(String, u32)],
+    /// What `glTransformFeedbackVaryings` last set on the program; the
+    /// default captures nothing.
+    pub feedback: Feedback<'a>,
+}
+
+/// The varyings a program captures in transform feedback (OpenGL ES 3.0.6
+/// §2.15.2), as `glTransformFeedbackVaryings` named them, and the buffer
+/// mode: each to its own buffer (`GL_SEPARATE_ATTRIBS`) or all to one
+/// (`GL_INTERLEAVED_ATTRIBS`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Feedback<'a> {
+    pub varyings: &'a [String],
+    pub separate: bool,
+}
+
+/// A varying a linked program captures in transform feedback, as
+/// `glGetTransformFeedbackVarying` reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeedbackVarying {
+    /// The name as `glTransformFeedbackVaryings` gave it.
+    pub name: String,
+    /// The GL type enum.
+    pub ty: u32,
+    /// Always 1: the link refuses an array (rule 7).
+    pub size: i32,
 }
 
 /// A varying of the program: declared by either stage.
@@ -119,16 +166,41 @@ pub struct SpecialUses {
     pub depth_range: bool,
 }
 
+/// An active fragment output of a GLSL ES 3.00 program (OpenGL ES 3.0.6
+/// §3.9.2.3): a user `out` the fragment shader statically uses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FragOutput {
+    pub name: String,
+    /// The GL type enum of the element type.
+    pub ty: u32,
+    /// The array size, if it is an array.
+    pub array: Option<u32>,
+    /// The location of the output, or of element 0 of an array: each
+    /// further element takes the next.
+    pub location: i32,
+}
+
 /// A link's result: `GL_LINK_STATUS`, the info log, and the reflection.
 #[derive(Clone, Debug, Default)]
 pub struct LinkedProgram {
     pub diagnostics: Diagnostics,
     pub attributes: Vec<ActiveAttrib>,
     pub aliases: Vec<AttribAlias>,
+    /// The active uniforms: the default block's, then the uniform block
+    /// members (`blocks`), which have no location.
     pub uniforms: Vec<ActiveUniform>,
+    /// GLSL ES 3.00's active uniform blocks, in the order the emitted
+    /// program names them (`Emitted::blocks`).
+    pub blocks: Vec<ActiveBlock>,
     /// Locations the uniforms take: `0..uniform_locations`.
     pub uniform_locations: u32,
     pub varyings: Vec<LinkedVarying>,
+    /// GLSL ES 3.00's active fragment outputs, in declaration order.
+    pub outputs: Vec<FragOutput>,
+    /// The varyings captured in transform feedback, in capture order.
+    pub feedback: Vec<FeedbackVarying>,
+    /// Whether they are captured `GL_SEPARATE_ATTRIBS`.
+    pub feedback_separate: bool,
     pub uses: SpecialUses,
     names: UniformNames,
     /// The program as GLSL ES 3.00 ([`crate::emit`]), made at link.
@@ -146,10 +218,62 @@ impl LinkedProgram {
         self.diagnostics.log()
     }
 
+    /// [`crate::Emitted::swizzle`], without copying the emitted text: the
+    /// uniform location of each sampler element a stage's swizzle codes
+    /// cover, the vertex shader's then the fragment shader's.
+    pub fn swizzle_locations(&self) -> &[Vec<i32>; 2] {
+        &self.emitted.swizzle
+    }
+
+    /// How many uniform block bindings the program reads: its active
+    /// uniform blocks, each element of a block array counted (OpenGL ES
+    /// 3.0.6 §2.12.6). 0 after a failed link.
+    pub fn active_uniform_blocks(&self) -> usize {
+        self.blocks.len()
+    }
+
+    /// The emitted program's name of each active uniform block, by block
+    /// index: what WebGL's `getUniformBlockIndex` finds it by.
+    pub fn emitted_block_names(&self) -> impl Iterator<Item = &str> {
+        self.emitted.blocks.iter().map(|(_, emitted)| emitted.as_str())
+    }
+
+    /// `glGetUniformIndices` (OpenGL ES 3.0.6 §2.12.6): the index of the
+    /// active uniform `name`, as `glGetActiveUniform` names it, an array
+    /// also by its name without the final `[0]`.
+    pub fn uniform_index(&self, name: &str) -> Option<u32> {
+        let named = |u: &ActiveUniform| u.name == name || (u.is_array && u.name.strip_suffix("[0]") == Some(name));
+        self.uniforms.iter().position(named).map(|i| i as u32)
+    }
+
+    /// `glGetUniformBlockIndex` (OpenGL ES 3.0.6 §2.12.6): the index of the
+    /// active block `name`, an element of a block array as `B[i]`.
+    pub fn block_index(&self, name: &str) -> Option<u32> {
+        self.blocks.iter().position(|b| b.name == name).map(|i| i as u32)
+    }
+
     /// `glGetUniformLocation` (§2.10.4): `name`, `name[0]` or `name[i]`
     /// for an array, and `.` paths into structures; -1 otherwise.
     pub fn uniform_location(&self, name: &str) -> i32 {
         self.names.location(&self.uniforms, name)
+    }
+
+    /// `glGetFragDataLocation` (OpenGL ES 3.0.6 §3.9.2.3): the location of
+    /// active fragment output `name`, or of element `i` of an array as
+    /// `name[i]` (`name` and `name[0]` naming element 0); -1 otherwise,
+    /// which every GLSL ES 1.00 program answers.
+    pub fn frag_data_location(&self, name: &str) -> i32 {
+        let Some((base, index)) = element_name(name) else {
+            return -1;
+        };
+        let Some(o) = self.outputs.iter().find(|o| o.name == base) else {
+            return -1;
+        };
+        match (o.array, index) {
+            (_, None) => o.location,
+            (Some(n), Some(i)) if i < n => o.location + i as i32,
+            _ => -1,
+        }
     }
 
     /// `glGetAttribLocation`: the location of an active attribute, or -1.
@@ -159,6 +283,87 @@ impl LinkedProgram {
             .find(|a| a.name == name)
             .map_or(-1, |a| a.location)
     }
+}
+
+/// `name`, or `name[i]` as its base name and element: `None` for an index
+/// that is not decimal digits without a sign or a leading zero.
+pub(crate) fn element_name(name: &str) -> Option<(&str, Option<u32>)> {
+    match name.strip_suffix(']').and_then(|n| n.split_once('[')) {
+        Some((base, digits)) => {
+            let canonical = !digits.is_empty()
+                && digits.bytes().all(|b| b.is_ascii_digit())
+                && (digits == "0" || !digits.starts_with('0'));
+            match digits.parse::<u32>() {
+                Ok(i) if canonical => Some((base, Some(i))),
+                _ => None,
+            }
+        }
+        None => Some((name, None)),
+    }
+}
+
+/// The active uniforms uniform block member `m` at `offset` contributes,
+/// its basic-typed leaves as `Std140::leaves` finds them, named after
+/// `prefix` and the member, into `out`, each placed in block `block`.
+/// False when the names would pass `MAX_REFLECTED_NAME_BYTES` in all,
+/// counted in `bytes`.
+#[allow(clippy::too_many_arguments)]
+fn member_leaves(
+    u: &Unit,
+    layout: &Std140,
+    prefix: &str,
+    m: &BlockMember,
+    offset: u64,
+    block: u32,
+    out: &mut Vec<ActiveUniform>,
+    bytes: &mut usize,
+) -> bool {
+    let types = u.types();
+    layout.leaves(m.ty, offset, m.row_major, &mut |path, ty, place| {
+        let mut name = format!("{prefix}{}", &u.symbols[m.name]);
+        let (mut at, mut precision) = (m.ty, m.precision);
+        for step in path {
+            match *step {
+                Step::Field(i) => {
+                    let Base::Struct(id) = at.base else { unreachable!("a field step is into a structure") };
+                    let field = &types.get_struct(id).fields[i];
+                    name.push('.');
+                    name.push_str(&u.symbols[field.name]);
+                    (at, precision) = (field.ty, field.precision);
+                }
+                Step::Element(i) => {
+                    let _ = core::fmt::Write::write_fmt(&mut name, format_args!("[{i}]"));
+                    at = at.element();
+                }
+            }
+        }
+        let is_array = ty.array.is_some();
+        if is_array {
+            name.push_str("[0]");
+        }
+        *bytes = bytes.saturating_add(name.len());
+        if *bytes > MAX_REFLECTED_NAME_BYTES {
+            return false;
+        }
+        // Offsets and strides lie within a block of at most
+        // MAX_UNIFORM_BLOCK_SIZE bytes, which the linker checked.
+        out.push(ActiveUniform {
+            name,
+            ty: gl_type(ty),
+            size: ty.array.unwrap_or(1) as i32,
+            location_base: -1,
+            precision,
+            is_array,
+            block: Some(BlockPlace {
+                block,
+                offset: place.offset as u32,
+                array_stride: place.array_stride as u32,
+                matrix_stride: place.matrix_stride as u32,
+                row_major: place.row_major,
+            }),
+        });
+        true
+    })
 }
 
 /// Links a program (`glLinkProgram`).
@@ -173,11 +378,28 @@ pub fn link(input: LinkInput) -> LinkedProgram {
     ) else {
         return l.finish();
     };
+    if v.version() != f.version() {
+        let name = |u: &Unit| match u.version() {
+            Version::V100 => "1.00",
+            Version::V300 => "3.00",
+        };
+        let message = format!(
+            "the vertex shader is GLSL ES {} and the fragment shader GLSL ES {}: a program's \
+             shaders must have one language version",
+            name(&v),
+            name(&f)
+        );
+        l.error(SourceLoc::default(), message);
+        return l.finish();
+    }
     l.defined_functions(&v);
     l.defined_functions(&f);
     l.varyings(&v, &f);
     l.uniforms(&v, &f);
+    l.blocks(&v, &f);
     l.attributes(&v, input.attrib_bindings);
+    l.outputs(&f);
+    l.feedback(&v, input.feedback);
     l.program.uses = SpecialUses {
         position: v.used("gl_Position"),
         point_size: v.used("gl_PointSize"),
@@ -237,6 +459,16 @@ impl<'a> Unit<'a> {
 
     fn types(&self) -> &'a TypeTable {
         &self.checked.types
+    }
+
+    fn version(&self) -> Version {
+        self.checked.version
+    }
+
+    /// The uniforms of the default block: not uniform block members.
+    fn default_uniforms(&self) -> impl Iterator<Item = &'a Variable> {
+        self.globals(crate::scope::Storage::Uniform)
+            .filter(|u| u.block.is_none())
     }
 
     fn globals(&self, storage: crate::scope::Storage) -> impl Iterator<Item = &'a Variable> {
@@ -370,6 +602,8 @@ impl Linker {
         let vertex_types: BTreeMap<&str, &Variable> =
             v.globals(Varying).map(|vv| (v.name(vv), vv)).collect();
         let mut items = Vec::new();
+        let mut matcher = StructMatch::new(v, f);
+        let v300 = v.version() == Version::V300;
         for fv in f.globals(Varying) {
             let name = f.name(fv);
             match vertex_types.get(name) {
@@ -382,17 +616,39 @@ impl Linker {
                     self.error(fv.loc, message);
                 }
                 None => {}
-                Some(vv) if vv.ty != fv.ty => {
+                // Precision may differ, in structure fields too (§4.3.5;
+                // 3.00 §4.3.4).
+                Some(vv) if matcher.types(vv.ty, fv.ty) == Verdict::Type => {
+                    let (vt, ft) = (v.type_name(vv.ty), f.type_name(fv.ty));
+                    let types = if vt == ft {
+                        format!("type {vt} in both shaders, but the structures differ")
+                    } else {
+                        format!("type {vt} in the vertex shader and {ft} in the fragment shader")
+                    };
+                    let message =
+                        format!("the varying '{}' has {types} (§4.3.5, L0008)", Quoted(name));
+                    self.error(fv.loc, message);
+                }
+                Some(vv)
+                    if vv.interpolation.unwrap_or(Interpolation::Smooth)
+                        != fv.interpolation.unwrap_or(Interpolation::Smooth) =>
+                {
+                    let word = |i: Option<Interpolation>| match i {
+                        Some(Interpolation::Flat) => "flat",
+                        _ => "smooth",
+                    };
                     let message = format!(
-                        "the varying '{}' has type {} in the vertex shader and {} in the \
-                         fragment shader (§4.3.5, L0008)",
+                        "the varying '{}' is {} in the vertex shader and {} in the fragment \
+                         shader: their interpolation qualifiers must match (§4.3.9)",
                         Quoted(name),
-                        v.type_name(vv.ty),
-                        f.type_name(fv.ty)
+                        word(vv.interpolation),
+                        word(fv.interpolation)
                     );
                     self.error(fv.loc, message);
                 }
-                Some(vv) if vv.invariant != fv.invariant => {
+                // In GLSL ES 3.00 an input cannot be invariant (§4.6.1),
+                // so only 1.00's varyings match in invariance.
+                Some(vv) if !v300 && vv.invariant != fv.invariant => {
                     let (yes, no) = if vv.invariant {
                         ("vertex", "fragment")
                     } else {
@@ -407,7 +663,7 @@ impl Linker {
                 }
                 Some(vv) => {
                     if vv.used && fv.used {
-                        items.push(shape_of(fv.ty));
+                        varying_items(f, fv.ty, &mut items);
                     }
                 }
             }
@@ -447,24 +703,34 @@ impl Linker {
                 self.error(SourceLoc::default(), message);
             }
         }
-        // §A.7: the built-in inputs the fragment shader uses take varying
-        // space too.
-        for (name, shape) in [
-            ("gl_FragCoord", Shape::Vec4),
-            ("gl_FrontFacing", Shape::Float),
-            ("gl_PointCoord", Shape::Vec2),
-        ] {
-            if f.used(name) {
-                items.push(Some(Item { shape, count: 1 }));
+        // §A.7 of 1.00: the built-in inputs the fragment shader uses take
+        // varying space too. GLSL ES 3.00 counts only the user's inputs
+        // against MAX_FRAGMENT_INPUT_VECTORS (3.00 §A.7).
+        let max = if v300 {
+            MAX_FRAGMENT_INPUT_VECTORS
+        } else {
+            for (name, shape) in [
+                ("gl_FragCoord", Shape::Vec4),
+                ("gl_FrontFacing", Shape::Float),
+                ("gl_PointCoord", Shape::Vec2),
+            ] {
+                if f.used(name) {
+                    items.push(Item { shape, count: 1 });
+                }
             }
-        }
-        let items: Vec<Item> = items.into_iter().flatten().collect();
-        if pack(MAX_VARYING_VECTORS as u32, &items).is_err() {
+            MAX_VARYING_VECTORS
+        };
+        if pack(max as u32, &items).is_err() {
+            let what = if v300 {
+                "inputs and outputs"
+            } else {
+                "varyings"
+            };
             self.error(
                 SourceLoc::default(),
                 format!(
-                    "the varyings both shaders use do not fit in {MAX_VARYING_VECTORS} varying \
-                     vectors (Appendix A §7, L0006)"
+                    "the {what} both shaders use do not fit in {max} vectors (Appendix A §7, \
+                     L0006)"
                 ),
             );
         }
@@ -474,15 +740,16 @@ impl Linker {
     /// Rules 4 and 5 for uniforms, and their reflection.
     fn uniforms(&mut self, v: &Unit, f: &Unit) {
         use crate::scope::Storage::Uniform;
-        // Rule 4: every uniform of one name, used or not.
+        // Rule 4: every uniform of one name, used or not. Uniform block
+        // members are matched by their blocks (`blocks`).
         let fragment: BTreeMap<&str, &Variable> = f
-            .globals(Uniform)
+            .default_uniforms()
             .filter(|u| !u.builtin)
             .map(|u| (f.name(u), u))
             .collect();
         let mut matcher = StructMatch::new(v, f);
         let mut shared: BTreeMap<&str, &Variable> = BTreeMap::new();
-        for vu in v.globals(Uniform).filter(|u| !u.builtin) {
+        for vu in v.default_uniforms().filter(|u| !u.builtin) {
             let name = v.name(vu);
             let Some(fu) = fragment.get(name) else {
                 continue;
@@ -525,20 +792,23 @@ impl Linker {
         // Rule 5, first on counts alone: a stage whose active uniforms
         // have more leaves than its grid has cells, beside its sampler
         // units, cannot pack, and is not enumerated.
-        let limits = [
-            (
-                v,
-                MAX_VERTEX_UNIFORM_VECTORS,
-                MAX_VERTEX_TEXTURE_IMAGE_UNITS,
+        let (vertex_vectors, fragment_vectors) = match v.version() {
+            Version::V100 => (MAX_VERTEX_UNIFORM_VECTORS, MAX_FRAGMENT_UNIFORM_VECTORS),
+            Version::V300 => (
+                MAX_VERTEX_UNIFORM_VECTORS_300,
+                MAX_FRAGMENT_UNIFORM_VECTORS_300,
             ),
-            (f, MAX_FRAGMENT_UNIFORM_VECTORS, MAX_TEXTURE_IMAGE_UNITS),
+        };
+        let limits = [
+            (v, vertex_vectors, MAX_VERTEX_TEXTURE_IMAGE_UNITS),
+            (f, fragment_vectors, MAX_TEXTURE_IMAGE_UNITS),
         ];
         // A vertex shader's gl_DepthRange takes no cell: it reads the
         // driver's depth uniform, which the vertex limit already leaves
         // out (ruling F11).
         for (stage, (u, vectors, units)) in limits.into_iter().enumerate() {
             let leaves = u
-                .globals(Uniform)
+                .default_uniforms()
                 .filter(|x| x.used && !(x.builtin && stage == 0))
                 .fold(0u64, |n, x| n.saturating_add(u.types().leaves(x.ty)));
             let room = 4 * vectors as u64 + units as u64;
@@ -558,13 +828,13 @@ impl Linker {
         // The active uniforms in report order, each with the unit that
         // declares it and the stages that use it.
         let mut roots: Vec<(&Unit, &Variable, bool, bool)> = Vec::new();
-        for vu in v.globals(Uniform).filter(|u| !u.builtin) {
+        for vu in v.default_uniforms().filter(|u| !u.builtin) {
             let fused = shared.get(v.name(vu)).is_some_and(|fu| fu.used);
             if vu.used || fused {
                 roots.push((v, vu, vu.used, fused));
             }
         }
-        for fu in f.globals(Uniform).filter(|u| !u.builtin) {
+        for fu in f.default_uniforms().filter(|u| !u.builtin) {
             if fu.used && !shared.contains_key(f.name(fu)) {
                 roots.push((f, fu, false, true));
             }
@@ -614,9 +884,7 @@ impl Linker {
                     leaf.location_base = location;
                     location += leaf.size;
                 }
-                let sampler = leaf.ty == crate::reflect::gl::SAMPLER_2D
-                    || leaf.ty == crate::reflect::gl::SAMPLER_CUBE
-                    || leaf.ty == crate::reflect::gl::SAMPLER_EXTERNAL_OES;
+                let sampler = is_sampler(leaf.ty);
                 for (stage, used) in [in_vertex, in_fragment].into_iter().enumerate() {
                     if !used || var.builtin {
                         continue;
@@ -661,22 +929,326 @@ impl Linker {
         self.program.uniform_locations = location as u32;
     }
 
+    /// GLSL ES 3.00's uniform blocks: blocks of one name in both shaders
+    /// match (§4.3.7), and the active ones fit the block limits
+    /// (OpenGL ES 3.0.6, "Uniform Blocks"; Tables 6.32 to 6.34).
+    fn blocks(&mut self, v: &Unit, f: &Unit) {
+        if self.diags.has_errors() {
+            return;
+        }
+        let mut matcher = StructMatch::new(v, f);
+        for fb in &f.checked.blocks {
+            let name = &f.symbols[fb.name];
+            let Some(vb) = v.checked.blocks.iter().find(|b| &v.symbols[b.name] == name) else {
+                continue;
+            };
+            let differ = if vb.array != fb.array {
+                Some("their array sizes")
+            } else if vb.packing != fb.packing || vb.row_major != fb.row_major {
+                Some("their layout qualifiers")
+            } else if vb.members.len() != fb.members.len()
+                || vb.members.iter().zip(&fb.members).any(|(a, b)| {
+                    v.symbols[a.name] != f.symbols[b.name]
+                        || matcher.types(a.ty, b.ty) == Verdict::Type
+                })
+            {
+                Some("their members' names or types")
+            } else if vb.members.iter().zip(&fb.members).any(|(a, b)| {
+                a.precision != b.precision || matcher.types(a.ty, b.ty) != Verdict::Same
+            }) {
+                Some("their members' precisions")
+            } else if vb
+                .members
+                .iter()
+                .zip(&fb.members)
+                .any(|(a, b)| a.row_major != b.row_major)
+            {
+                Some("their members' layout qualifiers")
+            } else {
+                None
+            };
+            if let Some(what) = differ {
+                let message = format!(
+                    "the uniform block '{}' differs between the vertex and fragment shaders in \
+                     {what}: blocks of one name must match (§4.3.7)",
+                    Quoted(name)
+                );
+                self.error(fb.loc, message);
+            }
+        }
+        if self.diags.has_errors() {
+            return;
+        }
+        // The active blocks of each stage, an array counting each
+        // element, and their sizes.
+        let mut counts = [0u64; 2];
+        for (stage, u) in [v, f].into_iter().enumerate() {
+            let layout = Std140::new(u.types());
+            for (index, b) in u.checked.blocks.iter().enumerate() {
+                if !u.checked.block_active(index) {
+                    continue;
+                }
+                counts[stage] += u64::from(b.array.unwrap_or(1));
+                let (_, size) = layout.block(b.members.iter().map(|m| (m.ty, m.row_major)));
+                if size > MAX_UNIFORM_BLOCK_SIZE as u64 {
+                    let message = format!(
+                        "the uniform block '{}' takes {size} bytes, more than \
+                         MAX_UNIFORM_BLOCK_SIZE ({MAX_UNIFORM_BLOCK_SIZE})",
+                        Quoted(&u.symbols[b.name])
+                    );
+                    self.error(b.loc, message);
+                }
+            }
+        }
+        for (stage, max) in [MAX_VERTEX_UNIFORM_BLOCKS, MAX_FRAGMENT_UNIFORM_BLOCKS]
+            .into_iter()
+            .enumerate()
+        {
+            if counts[stage] > max as u64 {
+                let what = if stage == 0 { "vertex" } else { "fragment" };
+                let message = format!(
+                    "the {what} shader uses {} uniform blocks, more than its {max}",
+                    counts[stage]
+                );
+                self.error(SourceLoc::default(), message);
+            }
+        }
+        let combined = counts[0] + counts[1];
+        if combined > MAX_COMBINED_UNIFORM_BLOCKS as u64 {
+            let message = format!(
+                "the program uses {combined} uniform blocks across its shaders, more than \
+                 MAX_COMBINED_UNIFORM_BLOCKS ({MAX_COMBINED_UNIFORM_BLOCKS})"
+            );
+            self.error(SourceLoc::default(), message);
+        }
+        if !self.diags.has_errors() {
+            self.reflect_blocks(v, f);
+        }
+    }
+
+    /// The active blocks' reflection (OpenGL ES 3.0.6 §2.12.6): each block
+    /// active in either shader, in the order the emitter names them
+    /// (`emit::block_names`: the vertex shader's in declaration order,
+    /// then the fragment shader's others), each element of a block array
+    /// a block `B[i]` of its own; and their members, appended to the
+    /// active uniforms with no location, each array element's block
+    /// listing the same ones. Every member of an active block is active:
+    /// a `shared` or `std140` block's must be, and a `packed` block, laid
+    /// out `std140` too (`crate::layout`), keeps the members it does not
+    /// use, which §2.12.6 allows. Members are named as GLSL ES 3.00's API
+    /// names them: by the block name and `.` when the block has an
+    /// instance name (`B.m`), alone when it has none.
+    fn reflect_blocks(&mut self, v: &Unit, f: &Unit) {
+        let mut blocks: Vec<ActiveBlock> = Vec::new();
+        let mut bytes = 0usize;
+        for (stage, u) in [v, f].into_iter().enumerate() {
+            let layout = Std140::new(u.types());
+            for (index, b) in u.checked.blocks.iter().enumerate() {
+                if !u.checked.block_active(index) {
+                    continue;
+                }
+                let name = &u.symbols[b.name];
+                let element = |i: Option<u32>| match i {
+                    Some(i) => format!("{name}[{i}]"),
+                    None => String::from(name),
+                };
+                let elements = b.array.unwrap_or(1) as usize;
+                if let Some(at) = blocks.iter().position(|x| x.name == element(b.array.map(|_| 0))) {
+                    // The vertex shader's block of this name, which the
+                    // linker matched with this one.
+                    for x in &mut blocks[at..at + elements] {
+                        x.fragment = true;
+                    }
+                    continue;
+                }
+                let (offsets, size) = layout.block(b.members.iter().map(|m| (m.ty, m.row_major)));
+                let first = self.program.uniforms.len();
+                let prefix = if b.instance.is_some() { format!("{name}.") } else { String::new() };
+                let place = blocks.len() as u32;
+                for (m, &offset) in b.members.iter().zip(&offsets) {
+                    if !member_leaves(u, &layout, &prefix, m, offset, place, &mut self.program.uniforms, &mut bytes) {
+                        self.error(
+                            SourceLoc::default(),
+                            format!(
+                                "the uniform block members' names take more than \
+                                 {MAX_REFLECTED_NAME_BYTES} bytes (implementation limit)"
+                            ),
+                        );
+                        return;
+                    }
+                }
+                let uniforms: Vec<u32> = (first as u32..self.program.uniforms.len() as u32).collect();
+                for i in 0..elements as u32 {
+                    blocks.push(ActiveBlock {
+                        name: element(b.array.map(|_| i)),
+                        // The linker refused a block past
+                        // MAX_UNIFORM_BLOCK_SIZE, so the size fits.
+                        data_size: size as u32,
+                        uniforms: uniforms.clone(),
+                        vertex: stage == 0,
+                        fragment: stage == 1,
+                    });
+                }
+            }
+        }
+        self.program.blocks = blocks;
+    }
+
+    /// Rule 7: transform feedback's varyings.
+    fn feedback(&mut self, v: &Unit, input: Feedback) {
+        use crate::scope::Storage::Varying;
+        let components = |ty: Type| match ty.base {
+            Base::Scalar(_) => 1,
+            Base::Vector(_, n) => u32::from(n),
+            Base::Matrix(c, r) => u32::from(c) * u32::from(r),
+            _ => 0,
+        };
+        let mut captured: Vec<FeedbackVarying> = Vec::new();
+        // Each captured varying's output, for the rule against naming one twice.
+        let mut taken: Vec<&str> = Vec::new();
+        let mut total = 0u32;
+        for name in input.varyings {
+            let quoted = Quoted(name);
+            let output = element_name(name).and_then(|(base, index)| {
+                let o = v.globals(Varying).find(|o| v.name(o) == base).or_else(|| {
+                    // The built-in outputs a vertex shader writes.
+                    ["gl_Position", "gl_PointSize"]
+                        .contains(&base)
+                        .then(|| v.special(base))
+                        .flatten()
+                })?;
+                Some((base, index, o))
+            });
+            let Some((base, index, o)) = output else {
+                let message = format!(
+                    "the transform feedback varying '{quoted}' is not an output of the vertex \
+                     shader (OpenGL ES 3.0.6 §2.12.3)"
+                );
+                self.error(SourceLoc::default(), message);
+                continue;
+            };
+            if !o.used {
+                let message = format!(
+                    "the transform feedback varying '{quoted}' is an output the vertex shader \
+                     never uses (OpenGL ES 3.0.6 §2.12.3)"
+                );
+                self.error(SourceLoc::default(), message);
+                continue;
+            }
+            let element = o.ty.element();
+            let ty = gl_type(element);
+            if ty == 0 {
+                let message = format!(
+                    "the transform feedback varying '{quoted}' is a structure, which cannot be \
+                     captured whole (OpenGL ES 3.0.6 §2.15.2)"
+                );
+                self.error(SourceLoc::default(), message);
+                continue;
+            }
+            match (index, o.ty.array) {
+                (None, None) => {}
+                (Some(i), None) => {
+                    let message = format!(
+                        "the transform feedback varying '{quoted}' names element {i}, but '{}' is \
+                         not an array (OpenGL ES 3.0.6 §2.12.3)",
+                        Quoted(base)
+                    );
+                    self.error(SourceLoc::default(), message);
+                    continue;
+                }
+                (index, Some(_)) => {
+                    let what = if index.is_some() { "an element of an array" } else { "an array" };
+                    let message = format!(
+                        "the transform feedback varying '{quoted}' is {what}, whose capture OpenGL \
+                         ES 3.0 leaves undefined and WebGL 2 refuses"
+                    );
+                    self.error(SourceLoc::default(), message);
+                    continue;
+                }
+            }
+            if taken.contains(&base) {
+                let message = format!(
+                    "the transform feedback varyings capture '{quoted}' twice (OpenGL ES 3.0.6 §2.12.3)"
+                );
+                self.error(SourceLoc::default(), message);
+                continue;
+            }
+            taken.push(base);
+            let n = components(element);
+            if input.separate && n > MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS as u32 {
+                let message = format!(
+                    "the transform feedback varying '{quoted}' has {n} components, more than \
+                     MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS ({MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS}) \
+                     (OpenGL ES 3.0.6 §2.12.3)"
+                );
+                self.error(SourceLoc::default(), message);
+                continue;
+            }
+            total = total.saturating_add(n);
+            captured.push(FeedbackVarying {
+                name: name.clone(),
+                ty,
+                size: 1,
+            });
+        }
+        if input.separate && input.varyings.len() > MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS as usize
+        {
+            // glTransformFeedbackVaryings refuses this; a backstop.
+            let message = format!(
+                "the program captures {} transform feedback varyings in separate buffers, more \
+                 than MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS ({MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS}) \
+                 (OpenGL ES 3.0.6 §2.15.2)",
+                input.varyings.len()
+            );
+            self.error(SourceLoc::default(), message);
+        }
+        if !input.separate && total > MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS as u32 {
+            let message = format!(
+                "the transform feedback varyings have {total} components, more than \
+                 MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS ({MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS}) \
+                 (OpenGL ES 3.0.6 §2.12.3)"
+            );
+            self.error(SourceLoc::default(), message);
+        }
+        self.program.feedback = captured;
+        self.program.feedback_separate = input.separate;
+    }
+
+    /// The fragment shader's active outputs: each statically used `out`, at
+    /// its location (a single output without one takes location 0, which
+    /// the checker allows only alone; GLSL ES 3.00.6 §4.3.8.2).
+    fn outputs(&mut self, f: &Unit) {
+        use crate::scope::Storage::Output;
+        for o in f.globals(Output).filter(|o| o.used && !o.builtin) {
+            self.program.outputs.push(FragOutput {
+                name: String::from(f.name(o)),
+                ty: gl_type(o.ty.element()),
+                array: o.ty.array,
+                location: o.location.unwrap_or(0) as i32,
+            });
+        }
+    }
+
     /// Rule 6 and the attribute reflection.
     fn attributes(&mut self, v: &Unit, bindings: &[(String, u32)]) {
         use crate::scope::Storage::Attribute;
         let active: Vec<&Variable> = v.globals(Attribute).filter(|a| a.used).collect();
         let max = MAX_VERTEX_ATTRIBS as u32;
         let slots = |a: &Variable| match a.ty.base {
-            Base::Matrix(n) => u32::from(n),
+            Base::Matrix(cols, _) => u32::from(cols),
             _ => 1,
         };
+        // A GLSL ES 3.00 `layout(location)` overrides any binding
+        // (OpenGL ES 3.0, "Vertex Attributes").
         let bound = |a: &Variable| {
             let name = v.name(a);
-            bindings
-                .iter()
-                .rev()
-                .find(|(n, _)| n == name)
-                .map(|(_, at)| *at)
+            a.location.or_else(|| {
+                bindings
+                    .iter()
+                    .rev()
+                    .find(|(n, _)| n == name)
+                    .map(|(_, at)| *at)
+            })
         };
         // §2.10.4's limit on active attributes is a limit on the generic
         // attributes they take: aliased bindings share theirs (ES 2.0
@@ -753,6 +1325,20 @@ impl Linker {
                 users[s as usize].push(i);
             }
         }
+        // OpenGL ES 3.0 forbids aliasing with GLSL ES 3.00 vertex
+        // shaders: two active attributes at one location fail the link.
+        if v.version() == Version::V300 {
+            if let Some((s, u)) = users.iter().enumerate().find(|(_, u)| u.len() > 1) {
+                let message = format!(
+                    "the attributes '{}' and '{}' share location {s}: a GLSL ES 3.00 vertex \
+                     shader's attributes cannot alias (OpenGL ES 3.0, \"Vertex Attributes\")",
+                    Quoted(v.name(active[u[0]])),
+                    Quoted(v.name(active[u[1]]))
+                );
+                self.error(active[u[1]].loc, message);
+                return;
+            }
+        }
         self.program.attributes = active
             .iter()
             .zip(&location)
@@ -789,19 +1375,54 @@ fn shape_of(ty: Type) -> Option<Item> {
 fn leaf_shape(ty: u32, size: i32) -> Option<Item> {
     use crate::reflect::gl;
     let shape = match ty {
-        gl::FLOAT | gl::INT | gl::BOOL => Shape::Float,
-        gl::FLOAT_VEC2 | gl::INT_VEC2 | gl::BOOL_VEC2 => Shape::Vec2,
-        gl::FLOAT_VEC3 | gl::INT_VEC3 | gl::BOOL_VEC3 => Shape::Vec3,
-        gl::FLOAT_VEC4 | gl::INT_VEC4 | gl::BOOL_VEC4 => Shape::Vec4,
+        gl::FLOAT | gl::INT | gl::UNSIGNED_INT | gl::BOOL => Shape::Float,
+        gl::FLOAT_VEC2 | gl::INT_VEC2 | gl::UNSIGNED_INT_VEC2 | gl::BOOL_VEC2 => Shape::Vec2,
+        gl::FLOAT_VEC3 | gl::INT_VEC3 | gl::UNSIGNED_INT_VEC3 | gl::BOOL_VEC3 => Shape::Vec3,
+        gl::FLOAT_VEC4 | gl::INT_VEC4 | gl::UNSIGNED_INT_VEC4 | gl::BOOL_VEC4 => Shape::Vec4,
         gl::FLOAT_MAT2 => Shape::Mat2,
         gl::FLOAT_MAT3 => Shape::Mat3,
         gl::FLOAT_MAT4 => Shape::Mat4,
+        // A non-square matrix packs as an array of its columns.
+        gl::FLOAT_MAT3X2 | gl::FLOAT_MAT4X2 => return columns(Shape::Vec2, ty, size),
+        gl::FLOAT_MAT2X3 | gl::FLOAT_MAT4X3 => return columns(Shape::Vec3, ty, size),
+        gl::FLOAT_MAT2X4 | gl::FLOAT_MAT3X4 => return columns(Shape::Vec4, ty, size),
         _ => return None,
     };
     Some(Item {
         shape,
         count: size as u32,
     })
+}
+
+/// A non-square matrix (array) as an array of its column vectors.
+fn columns(shape: Shape, ty: u32, size: i32) -> Option<Item> {
+    use crate::reflect::gl;
+    let cols = match ty {
+        gl::FLOAT_MAT2X3 | gl::FLOAT_MAT2X4 => 2,
+        gl::FLOAT_MAT3X2 | gl::FLOAT_MAT3X4 => 3,
+        _ => 4,
+    };
+    Some(Item {
+        shape,
+        count: size as u32 * cols,
+    })
+}
+
+/// Appends the packing items of a varying (or GLSL ES 3.00 input or
+/// output) of type `ty`: a structure's fields one by one, an array of
+/// structures element by element. Varyings hold no nested structures,
+/// so this is one level deep.
+fn varying_items(u: &Unit, ty: Type, out: &mut Vec<Item>) {
+    match ty.base {
+        Base::Struct(id) => {
+            for _ in 0..ty.array.unwrap_or(1) {
+                for field in &u.types().get_struct(id).fields {
+                    out.extend(shape_of(field.ty));
+                }
+            }
+        }
+        _ => out.extend(shape_of(ty)),
+    }
 }
 
 /// Appends the basic-typed leaves of uniform `var` to `out`, depth first
@@ -862,6 +1483,7 @@ fn leaves(u: &Unit, var: &Variable, out: &mut Vec<ActiveUniform>, bytes: &mut us
                     location_base: -1,
                     precision,
                     is_array,
+                    block: None,
                 });
             }
         }
@@ -967,3 +1589,11 @@ impl<'a> StructMatch<'a> {
 #[cfg(test)]
 #[path = "link_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "link_feedback_tests.rs"]
+mod feedback_tests;
+
+#[cfg(test)]
+#[path = "link_block_tests.rs"]
+mod block_tests;

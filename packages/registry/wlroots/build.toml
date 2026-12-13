@@ -11,4 +11,12 @@ inputs = [
   "scripts/write-graphics-pkgconfig.sh",
   "sdk/meson/wasm32posix.ini",
   "scripts/package-build-roots.sh",
+  # The GL driver, the SDK sysroot's libEGL.a and libGLESv2.a
+  # (scripts/build-gl-driver.sh). It is not a global toolchain input.
+  # The GLES2 renderer links it, and cage, sway and labwc inherit these
+  # inputs through wlroots' key.
+  "cargo:kandelo-gl",
+  "crates/kandelo-gl/build-archive.sh",
+  "sdk/rust/wasm32-unknown-kandelo.json",
+  "scripts/build-gl-driver.sh",
 ]

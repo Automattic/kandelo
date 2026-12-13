@@ -1,14 +1,16 @@
-//! `xtask deqp-glsl-corpus <out-dir>`: stage dEQP's GLES 2 shader corpus
-//! for `crates/kandelo-glsl/tests/deqp_corpus.rs`.
+//! `xtask deqp-glsl-corpus <out-dir>`: stage dEQP's GLES 2 and GLES 3
+//! shader corpora for `crates/kandelo-glsl/tests/deqp_corpus.rs`.
 //!
-//! The corpus is `data/gles2/shaders/*.test` from the VK-GL-CTS archive
+//! The corpora are `data/gles2/shaders/*.test` and
+//! `data/gles3/shaders/*.test` from the VK-GL-CTS archive
 //! `packages/registry/graphics-cts/package.toml` pins, acquired through the
 //! verified source-archive cache local builds use (sha256-checked, shared
 //! across worktrees), so it is the exact revision the graphics-cts package
 //! builds dEQP from. Only those files are extracted; the corpus is derived
 //! at test time and never committed (slice 4a plan decision E3).
 //!
-//! `<out-dir>` receives the `.test` files and a `SOURCE` stamp naming the
+//! `<out-dir>` receives the `.test` files in `gles2/` and `gles3/`, and a
+//! `SOURCE` stamp naming the
 //! archive URL and sha256; the test compares the stamp with the manifest,
 //! so a manifest bump makes a stale corpus fail loudly. An existing
 //! `<out-dir>` is replaced only if it holds a stamp (it was made here).
@@ -66,8 +68,12 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     Ok(())
 }
 
-/// The file name of a corpus member: `<top>/data/gles2/shaders/<name>.test`
-/// with a plain name, or `None` for every other archive path.
+/// The corpora, by the directory name the archive and the output share.
+const CORPORA: [&str; 2] = ["gles2", "gles3"];
+
+/// Where a corpus member lands under the output directory:
+/// `<top>/data/<corpus>/shaders/<name>.test` with a plain name becomes
+/// `<corpus>/<name>.test`; every other archive path is `None`.
 fn corpus_member_name(path: &Path) -> Option<String> {
     let parts: Vec<_> = path.components().collect();
     let [
@@ -80,19 +86,23 @@ fn corpus_member_name(path: &Path) -> Option<String> {
     else {
         return None;
     };
-    if (*d, *g, *s) != ("data".as_ref(), "gles2".as_ref(), "shaders".as_ref()) {
+    let corpus = CORPORA.into_iter().find(|c| *g == std::ffi::OsStr::new(c))?;
+    if (*d, *s) != ("data".as_ref(), "shaders".as_ref()) {
         return None;
     }
     let file = file.to_str()?;
     let stem = file.strip_suffix(".test")?;
     (!stem.is_empty() && stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
-        .then(|| file.to_string())
+        .then(|| format!("{corpus}/{file}"))
 }
 
 fn extract_corpus(archive: &Path, dest: &Path) -> Result<usize, String> {
     let file = fs::File::open(archive).map_err(|e| format!("open {}: {e}", archive.display()))?;
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(file));
-    let mut count = 0;
+    for corpus in CORPORA {
+        fs::create_dir(dest.join(corpus)).map_err(|e| format!("create {corpus}: {e}"))?;
+    }
+    let mut counts = [0usize; CORPORA.len()];
     for entry in tar
         .entries()
         .map_err(|e| format!("read {}: {e}", archive.display()))?
@@ -116,15 +126,18 @@ fn extract_corpus(archive: &Path, dest: &Path) -> Result<usize, String> {
             .read_to_end(&mut bytes)
             .map_err(|e| format!("read {}: {e}", path.display()))?;
         fs::write(dest.join(&name), bytes).map_err(|e| format!("write {name}: {e}"))?;
-        count += 1;
+        let corpus = CORPORA.iter().position(|c| name.starts_with(c)).unwrap_or(0);
+        counts[corpus] += 1;
     }
-    if count == 0 {
-        return Err(format!(
-            "{} holds no data/gles2/shaders/*.test files",
-            archive.display()
-        ));
+    for (corpus, count) in CORPORA.iter().zip(counts) {
+        if count == 0 {
+            return Err(format!(
+                "{} holds no data/{corpus}/shaders/*.test files",
+                archive.display()
+            ));
+        }
     }
-    Ok(count)
+    Ok(counts.iter().sum())
 }
 
 fn replace_output(staging: &Path, out: &Path) -> Result<(), String> {
@@ -150,15 +163,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn selects_only_gles2_shader_tests() {
+    fn selects_only_gles2_and_gles3_shader_tests() {
         let name = |p: &str| corpus_member_name(Path::new(p));
         assert_eq!(
             name("VK-GL-CTS-x/data/gles2/shaders/preprocessor.test").as_deref(),
-            Some("preprocessor.test")
+            Some("gles2/preprocessor.test")
+        );
+        assert_eq!(
+            name("VK-GL-CTS-x/data/gles3/shaders/switch.test").as_deref(),
+            Some("gles3/switch.test")
         );
         for other in [
             "VK-GL-CTS-x/data/gles2/shaders/",
-            "VK-GL-CTS-x/data/gles3/shaders/preprocessor.test",
+            "VK-GL-CTS-x/data/gles31/shaders/preprocessor.test",
+            "VK-GL-CTS-x/data/gles3/shaders/../a.test",
             "VK-GL-CTS-x/data/gles2/shaders/sub/a.test",
             "VK-GL-CTS-x/data/gles2/shaders/a.txt",
             "VK-GL-CTS-x/data/gles2/shaders/.test",

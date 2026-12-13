@@ -25,8 +25,36 @@
 
 pub mod buffer;
 #[cfg(test)]
+mod buffer_es3_tests;
+#[cfg(test)]
+mod buffer_map_tests;
+#[cfg(test)]
 mod buffer_tests;
 pub mod cmdbuf;
+#[cfg(test)]
+mod compressed_texture_tests;
+pub mod es3;
+pub mod es3_state;
+pub mod etc;
+pub mod feedback;
+#[cfg(test)]
+mod feedback_tests;
+#[cfg(test)]
+mod es3_state_tests;
+#[cfg(test)]
+mod draw_buffers_tests;
+#[cfg(test)]
+mod attachment_tests;
+#[cfg(test)]
+mod blit_tests;
+#[cfg(test)]
+mod reset_tests;
+#[cfg(test)]
+mod es3_texture_tests;
+#[cfg(test)]
+mod depth_stencil_upload_tests;
+#[cfg(test)]
+mod sized_copy_tests;
 pub mod listing;
 #[cfg(test)]
 mod listing_tests;
@@ -34,25 +62,48 @@ mod entry;
 pub mod draw;
 #[cfg(test)]
 mod draw_tests;
+#[cfg(test)]
+mod instancing_tests;
+#[cfg(test)]
+mod restart_tests;
+#[cfg(test)]
+mod pack_buffer_tests;
 pub mod format;
 pub mod framebuffer;
 pub mod program;
+pub mod query;
+#[cfg(test)]
+mod query_tests;
 #[cfg(test)]
 mod program_exec_tests;
 #[cfg(test)]
 mod program_tests;
 #[cfg(test)]
 mod framebuffer_tests;
+pub mod sampler;
+#[cfg(test)]
+mod sampler_tests;
 pub mod state;
 pub mod stubs;
+pub mod sync;
+#[cfg(test)]
+mod sync_tests;
 pub mod texture;
 #[cfg(test)]
 mod tests;
 pub mod uniform;
+pub mod uniform_block;
+#[cfg(test)]
+mod uniform_block_tests;
 #[cfg(test)]
 mod uniform_tests;
+pub mod vertex_array;
+#[cfg(test)]
+mod vertex_array_tests;
 #[cfg(test)]
 mod texture_tests;
+#[cfg(test)]
+mod transform_feedback_tests;
 #[cfg(test)]
 mod image_tests;
 #[cfg(test)]
@@ -63,35 +114,49 @@ pub use entry::*;
 pub use state::State;
 pub use stubs::*;
 pub use buffer::{
-    buffer_data, buffer_sub_data, delete_buffers, gen_buffers, get_buffer_parameter,
-    is_buffer,
+    buffer_data, buffer_sub_data, copy_buffer_sub_data, delete_buffers, flush_mapped_buffer_range, gen_buffers,
+    get_buffer_parameter, get_buffer_parameter64, get_buffer_pointer, is_buffer, map_buffer_range, unmap_buffer,
 };
 pub use framebuffer::{
     check_framebuffer_status, delete_framebuffers, delete_renderbuffers, framebuffer_renderbuffer,
-    framebuffer_texture_2d, gen_framebuffers, gen_renderbuffers, get_framebuffer_attachment_parameter,
-    get_renderbuffer_parameter, is_framebuffer, is_renderbuffer, renderbuffer_storage,
+    framebuffer_texture_2d, framebuffer_texture_layer, gen_framebuffers, gen_renderbuffers,
+    get_framebuffer_attachment_parameter,
+    get_internalformativ, get_renderbuffer_parameter, is_framebuffer, is_renderbuffer, renderbuffer_storage,
+    renderbuffer_storage_multisample,
 };
 pub use program::{
     attach_shader, bind_attrib_location, compile_shader, create_program, create_shader, delete_program,
     delete_shader, detach_shader, get_active_attrib, get_active_uniform, get_attached_shaders, get_attrib_location,
+    get_frag_data_location,
     get_program, get_program_info_log, get_shader, get_shader_info_log, get_shader_source, get_uniform_location,
     is_program, is_shader, link_program, release_shader_compiler, shader_binary, shader_precision_format,
     shader_source, use_program, validate_program,
 };
+pub use program::{get_transform_feedback_varying, transform_feedback_varyings};
+pub use uniform_block::{
+    get_active_uniform_block_name, get_active_uniform_blockiv, get_active_uniformsiv, get_uniform_block_index,
+    get_uniform_indices, uniform_block_binding,
+};
 pub use uniform::{
-    get_uniform_fv, get_uniform_iv, uniform_f, uniform_fv, uniform_i, uniform_iv, uniform_matrix_fv,
+    get_uniform_fv, get_uniform_iv, get_uniform_uiv, uniform_f, uniform_fv, uniform_i, uniform_iv, uniform_matrix_fv,
+    uniform_matrix_nm_fv, uniform_ui, uniform_uiv,
+};
+pub use vertex_array::{
+    bind_buffer, bind_vertex_array, delete_vertex_arrays, gen_vertex_arrays, get_vertex_attrib_i, is_vertex_array,
+    vertex_attrib_divisor, vertex_attrib_i, vertex_attrib_i_pointer, vertex_attrib_i_v, vertex_attrib_pointer,
 };
 pub use texture::{
-    compressed_tex_image_2d, compressed_tex_sub_image_2d, copy_tex_image_2d, copy_tex_sub_image_2d, delete_textures,
-    gen_textures, generate_mipmap_target, get_tex_parameter, is_texture, tex_image_2d, tex_parameter_f,
-    tex_parameter_i, tex_sub_image_2d,
+    compressed_tex_image_2d, compressed_tex_image_3d, compressed_tex_sub_image_2d, compressed_tex_sub_image_3d,
+    copy_tex_image_2d, copy_tex_sub_image_2d, copy_tex_sub_image_3d, delete_textures, gen_textures,
+    generate_mipmap_target, get_tex_parameter, is_texture, tex_image_2d, tex_image_3d, tex_parameter_f, tex_parameter_i,
+    tex_storage_2d, tex_storage_3d, tex_sub_image_2d, tex_sub_image_3d,
 };
 
 use crate::egl::{self, Context, Driver};
 use crate::kgpu::{Buffer, Device, KGPU_ACCESS_WRITE, KgpuDevice};
 use alloc::vec::Vec;
-use core::ffi::CStr;
-use kgpu_stream::Command;
+use core::ffi::{CStr, c_void};
+use kgpu_stream::{ClearBuffer, Command, fb};
 
 pub type GLenum = u32;
 pub type GLbitfield = u32;
@@ -107,6 +172,11 @@ pub type GLchar = core::ffi::c_char;
 pub type GLsizeiptr = isize;
 /// `khronos_intptr_t` (`intptr_t`).
 pub type GLintptr = isize;
+/// `khronos_int64_t` and `khronos_uint64_t` (GLES 3.0).
+pub type GLint64 = i64;
+pub type GLuint64 = u64;
+/// `struct __GLsync *` (GLES 3.0): an opaque handle the driver names.
+pub type GLsync = *mut c_void;
 
 pub const GL_TRUE: GLboolean = 1;
 pub const GL_FALSE: GLboolean = 0;
@@ -434,6 +504,9 @@ pub const RENDERER: &CStr = c"kandelo-gl (WebGL 2)";
 pub const VERSION: &CStr = c"OpenGL ES 2.0 kandelo-gl";
 /// §6.1.5: `OpenGL ES GLSL ES N.M <vendor-specific information>`.
 pub const SHADING_LANGUAGE_VERSION: &CStr = c"OpenGL ES GLSL ES 1.00";
+/// ES 3.0.6 §6.1.6: the same forms, for an ES 3.0 context.
+pub const VERSION_ES3: &CStr = c"OpenGL ES 3.0 kandelo-gl";
+pub const SHADING_LANGUAGE_VERSION_ES3: &CStr = c"OpenGL ES GLSL ES 3.00";
 /// §6.1.5: the extensions, separated by spaces. `GL_OES_rgb8_rgba8`
 /// makes RGB8 and RGBA8 renderbuffers, and RGB and RGBA textures of
 /// bytes, color-renderable: WebGL 2 renders to both, and GLES 2 programs
@@ -508,10 +581,72 @@ pub const SHADING_LANGUAGE_VERSION: &CStr = c"OpenGL ES GLSL ES 1.00";
 /// generates every size, so nothing is lowered. LÖVE needs it: it allocates
 /// a mipmapped image's levels with `glTexImage2D` even for an NPOT image,
 /// which ES 2.0 alone refuses, and BYTEPATH's assets are NPOT.
+/// The same extensions one by one, for `glGetStringi` (ES 3.0 §6.1.6).
+/// `EXTENSIONS` is kept as one literal because a `CStr` cannot be joined at
+/// compile time; `extension_list_is_the_extension_string` keeps the two
+/// equal.
+pub const EXTENSION_LIST: &[&CStr] = &[
+    c"GL_OES_rgb8_rgba8",
+    c"GL_OES_standard_derivatives",
+    c"GL_EXT_robustness",
+    c"GL_OES_EGL_image",
+    c"GL_OES_EGL_sync",
+    c"GL_OES_texture_half_float",
+    c"GL_OES_texture_half_float_linear",
+    c"GL_EXT_color_buffer_half_float",
+    c"GL_EXT_texture_rg",
+    c"GL_EXT_texture_format_BGRA8888",
+    c"GL_EXT_unpack_subimage",
+    c"GL_EXT_read_format_bgra",
+    c"GL_KHR_robustness",
+    c"GL_OES_EGL_image_external",
+    c"GL_OES_texture_npot",
+];
 pub const EXTENSIONS: &CStr = c"GL_OES_rgb8_rgba8 GL_OES_standard_derivatives GL_EXT_robustness GL_OES_EGL_image \
 GL_OES_EGL_sync GL_OES_texture_half_float GL_OES_texture_half_float_linear GL_EXT_color_buffer_half_float \
 GL_EXT_texture_rg GL_EXT_texture_format_BGRA8888 GL_EXT_unpack_subimage GL_EXT_read_format_bgra GL_KHR_robustness \
 GL_OES_EGL_image_external GL_OES_texture_npot";
+
+/// An OpenGL ES 3.0 context's extensions: `EXTENSION_LIST` without
+/// `GL_EXT_color_buffer_half_float`, then `GL_EXT_color_buffer_float`,
+/// which is an ES 3.0 extension (it needs ES 3.0's sized float formats).
+/// In ES 3.0 the half-float extension would add only RGB16F rendering to
+/// what the float one gives, and WebGL 2 cannot render to RGB16F; ES 3.0
+/// conformance holds a context that lists it to rendering RGB16F, so an
+/// ES 3.0 context does not list it and RGB16F is renderable at no
+/// attachment point there. An ES 2.0 context keeps it, for RGBA16F
+/// rendering, and answers an RGB16F framebuffer
+/// `GL_FRAMEBUFFER_UNSUPPORTED` (`framebuffer` module docs). The float
+/// extension makes the R16F, RG16F, RGBA16F,
+/// R32F, RG32F, RGBA32F and R11F_G11F_B10F formats color-renderable, as
+/// textures and as renderbuffers (`framebuffer::sized_renderable`).
+/// WebGL 2 renders to each with its own `EXT_color_buffer_float`, which
+/// the executor requires (`kgpu_stream::REQUIRED_EXTENSIONS`). Blending
+/// into a 32-bit float buffer needs `GL_EXT_float_blend`, which is not
+/// exposed: such a draw's result is undefined, WebGL 2 refuses it, and
+/// the driver skips it (`draw::check_draw`). `EXTENSIONS_ES3` is the
+/// same list as one string.
+pub const EXTENSION_LIST_ES3: &[&CStr] = &[
+    c"GL_OES_rgb8_rgba8",
+    c"GL_OES_standard_derivatives",
+    c"GL_EXT_robustness",
+    c"GL_OES_EGL_image",
+    c"GL_OES_EGL_sync",
+    c"GL_OES_texture_half_float",
+    c"GL_OES_texture_half_float_linear",
+    c"GL_EXT_texture_rg",
+    c"GL_EXT_texture_format_BGRA8888",
+    c"GL_EXT_unpack_subimage",
+    c"GL_EXT_read_format_bgra",
+    c"GL_KHR_robustness",
+    c"GL_OES_EGL_image_external",
+    c"GL_OES_texture_npot",
+    c"GL_EXT_color_buffer_float",
+];
+pub const EXTENSIONS_ES3: &CStr = c"GL_OES_rgb8_rgba8 GL_OES_standard_derivatives GL_EXT_robustness GL_OES_EGL_image \
+GL_OES_EGL_sync GL_OES_texture_half_float GL_OES_texture_half_float_linear \
+GL_EXT_texture_rg GL_EXT_texture_format_BGRA8888 GL_EXT_unpack_subimage GL_EXT_read_format_bgra GL_KHR_robustness \
+GL_OES_EGL_image_external GL_OES_texture_npot GL_EXT_color_buffer_float";
 
 const CLEAR_BITS: GLbitfield = GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
 
@@ -571,19 +706,23 @@ impl Gpu for Global {
 /// (`egl::native::release_requested`, Task 9 review M4). A GL entry does
 /// not retry a release left pending; `call_egl` does (Task 10 review M3).
 pub fn call<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Driver, &mut G::Dev) -> R) -> R {
-    call_at(g, f, false)
+    call_at(g, f, false, true)
 }
 
 /// `call` for an EGL entry, which also retries pending releases.
 pub fn call_egl<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Driver, &mut G::Dev) -> R) -> R {
-    call_at(g, f, true)
+    call_at(g, f, true, true)
 }
 
-fn call_at<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Driver, &mut G::Dev) -> R, egl: bool) -> R {
+/// `call`, waiting on the submission throttle only if `throttle`. A call
+/// that must never block (a zero-timeout `glClientWaitSync`) leaves an
+/// armed throttle on its context, whose next call on this thread waits
+/// for it, as a zero-timeout `eglClientWaitSync` does.
+fn call_at<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Driver, &mut G::Dev) -> R, egl: bool, throttle: bool) -> R {
     let (out, armed) = g.locked(|drv, dev| {
         let before = drv.current_handle();
         let out = f(drv, dev);
-        (out, drv.take_throttles(before))
+        (out, if throttle { drv.take_throttles(before) } else { Vec::new() })
     });
     for (kgpu, seqno) in armed {
         if g.wait(kgpu, seqno).is_ok() {
@@ -599,8 +738,20 @@ fn call_at<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Driver, &mut G::Dev) -> R, 
 /// destroyed contexts still retiring (`egl::Driver::poll_retiring`); one
 /// that did not, such as every query, makes no kgpu call for them.
 fn with_context<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Context, &mut G::Dev) -> R) -> Option<R> {
+    with_driver_context(g, true, |drv, r, dev| f(drv.context_mut(r).expect("checked live"), dev))
+}
+
+/// `with_context` for a call that also needs the driver beside its
+/// context: `f` gets the driver and the reference of the live current
+/// context. Without `throttle` the call never waits on the submission
+/// throttle (`call_at`).
+pub(crate) fn with_driver_context<G: Gpu, R>(
+    g: &mut G,
+    throttle: bool,
+    f: impl FnOnce(&mut Driver, egl::ContextRef, &mut G::Dev) -> R,
+) -> Option<R> {
     let (_, r) = egl::current()?;
-    call(g, |drv, dev| {
+    let locked = |drv: &mut Driver, dev: &mut G::Dev| {
         let c = drv.context_mut(r)?;
         if c.is_lost() {
             // GL_KHR_robustness: the call is GL_CONTEXT_LOST_KHR.
@@ -608,13 +759,22 @@ fn with_context<G: Gpu, R>(g: &mut G, f: impl FnOnce(&mut Context, &mut G::Dev) 
             return None;
         }
         let before = c.cmds.submissions();
-        let out = f(c, dev);
+        let out = f(drv, r, dev);
+        let c = drv.context_mut(r).expect("a call keeps its current context");
+        let unmodeled = (c.gl.take_unmodeled_enum(), c.gl.take_unmodeled_case());
         drv.settle_siblings(dev, r);
         if let Some(call) = drv.context_mut(r).filter(|c| c.cmds.submissions() != before).map(|c| c.call) {
             drv.poll_retiring(dev, call);
         }
-        Some(out)
-    })
+        Some((out, unmodeled))
+    };
+    let (out, unmodeled) = call_at(g, locked, false, throttle)?;
+    // After the lock is released, as for an unmodeled function.
+    match unmodeled {
+        (Some(value), _) => crate::sys::es3_enum_not_implemented(value),
+        (None, Some(what)) => crate::not_implemented(&what),
+        (None, None) => Some(out),
+    }
 }
 
 /// `glGetGraphicsResetStatusEXT` (EXT_robustness) and
@@ -640,9 +800,18 @@ pub fn get_string(g: &mut impl Gpu, name: GLenum) -> Option<&'static CStr> {
     with_context(g, |c, _| match name {
         GL_VENDOR => Some(VENDOR),
         GL_RENDERER => Some(RENDERER),
-        GL_VERSION => Some(VERSION),
-        GL_SHADING_LANGUAGE_VERSION => Some(SHADING_LANGUAGE_VERSION),
-        GL_EXTENSIONS => Some(EXTENSIONS),
+        GL_VERSION => Some(match c.gl.api() {
+            state::Api::Es2 => VERSION,
+            state::Api::Es3 => VERSION_ES3,
+        }),
+        GL_SHADING_LANGUAGE_VERSION => Some(match c.gl.api() {
+            state::Api::Es2 => SHADING_LANGUAGE_VERSION,
+            state::Api::Es3 => SHADING_LANGUAGE_VERSION_ES3,
+        }),
+        GL_EXTENSIONS => Some(match c.gl.api() {
+            state::Api::Es2 => EXTENSIONS,
+            state::Api::Es3 => EXTENSIONS_ES3,
+        }),
         _ => {
             c.gl.set_error(GL_INVALID_ENUM);
             None
@@ -651,15 +820,68 @@ pub fn get_string(g: &mut impl Gpu, name: GLenum) -> Option<&'static CStr> {
     .flatten()
 }
 
+/// `glGetStringi` (ES 3.0 §6.1.6): extension `index`, the only indexed
+/// string. Out of range is `GL_INVALID_VALUE`.
+pub fn get_string_i(g: &mut impl Gpu, name: GLenum, index: GLuint) -> Option<&'static CStr> {
+    with_context(g, |c, _| {
+        if !require_es3(c) {
+            return None;
+        }
+        if name != GL_EXTENSIONS {
+            c.gl.set_error(GL_INVALID_ENUM);
+            return None;
+        }
+        let found = EXTENSION_LIST_ES3.get(index as usize).copied();
+        if found.is_none() {
+            c.gl.set_error(GL_INVALID_VALUE);
+        }
+        found
+    })
+    .flatten()
+}
+
+/// Whether context `c` runs OpenGL ES 3.0. An ES 3.0 entry point called
+/// on an ES 2.0 context records `GL_INVALID_OPERATION` and does nothing:
+/// ES 2.0 does not define the call, and this is what an ES 2.0 program
+/// observes from the libraries that serve both versions (Mesa's choice).
+pub fn require_es3(c: &mut Context) -> bool {
+    match c.gl.api() {
+        state::Api::Es3 => true,
+        state::Api::Es2 => {
+            c.gl.set_error(GL_INVALID_OPERATION);
+            false
+        }
+    }
+}
+
 /// `glGetBooleanv`, `glGetIntegerv` and `glGetFloatv` before conversion:
 /// the value of `pname`, or `None` after recording `GL_INVALID_ENUM`.
 pub fn get(g: &mut impl Gpu, pname: GLenum) -> Option<state::Value> {
+    with_context(g, |c, _| query(&mut c.gl, pname)).flatten()
+}
+
+/// `pname`'s value, or `None` after recording the error.
+fn query(gl: &mut State, pname: GLenum) -> Option<state::Value> {
+    if let Some(error) = gl.query_error(pname) {
+        gl.set_error(error);
+        return None;
+    }
+    let value = gl.query(pname);
+    if value.is_none() {
+        gl.unknown_enum(pname);
+    }
+    value
+}
+
+/// `glGetInteger64v` (ES 3.0.6 §6.1.2) before conversion: `get` in an
+/// ES 3.0 context; an ES 2.0 context, which has no such call, records
+/// `GL_INVALID_OPERATION`.
+pub fn get_es3(g: &mut impl Gpu, pname: GLenum) -> Option<state::Value> {
     with_context(g, |c, _| {
-        let value = c.gl.query(pname);
-        if value.is_none() {
-            c.gl.set_error(GL_INVALID_ENUM);
+        if !require_es3(c) {
+            return None;
         }
-        value
+        query(&mut c.gl, pname)
     })
     .flatten()
 }
@@ -711,7 +933,7 @@ pub fn clear_color(g: &mut impl Gpu, r: GLfloat, gr: GLfloat, b: GLfloat, a: GLf
 /// `glClear` (§4.2.3).
 pub fn clear(g: &mut impl Gpu, mask: GLbitfield) {
     // A Wayland window's frame is reserved first, without the driver
-    // lock (slice 5 Task 10, `egl::window::reserve_present`).
+    // lock (`egl::window::reserve_present`).
     crate::egl::window::reserve_present(g);
     with_context(g, |c, dev| {
         if mask & !CLEAR_BITS != 0 {
@@ -723,6 +945,18 @@ pub fn clear(g: &mut impl Gpu, mask: GLbitfield) {
         if !c.gl.framebuffer_complete() {
             return c.gl.set_error(GL_INVALID_FRAMEBUFFER_OPERATION);
         }
+        // ES 3.0.6 §3.1: GL_RASTERIZER_DISCARD makes Clear do nothing.
+        if c.gl.rasterizer_discard() {
+            return;
+        }
+        // ES 3.0.6 §4.2.3: Clear leaves an integer color buffer undefined,
+        // and WebGL 2 refuses a clear with one drawn. Each other drawn
+        // color buffer is cleared alone (`ClearBuffer`), and the integer
+        // ones keep what they hold.
+        let colors = c.gl.draw_colors();
+        use framebuffer::ColorClass;
+        let integer = |c: &framebuffer::Color| matches!(c.class, ColorClass::Int | ColorClass::Uint);
+        let split = mask & GL_COLOR_BUFFER_BIT != 0 && colors.iter().flatten().any(integer);
         // A window's frame is reserved at its first color use; with no
         // free slot the clear is skipped (slice 5 ruling G9).
         if !c.color_ready(dev) {
@@ -739,7 +973,372 @@ pub fn clear(g: &mut impl Gpu, mask: GLbitfield) {
         for command in target {
             c.push(dev, "glClear", command);
         }
-        c.push(dev, "glClear", Command::Clear { mask });
+        if !split {
+            c.push(dev, "glClear", Command::Clear { mask });
+            return;
+        }
+        let value = c.gl.clear_color().map(f32::to_bits);
+        for (i, color) in colors.iter().enumerate() {
+            if color.is_some_and(|color| !integer(&color)) {
+                let clear = color_clear(i as i32, fb::CLEAR_FLOAT, value);
+                c.push(dev, "glClear", Command::ClearBuffer(clear));
+            }
+        }
+        if mask & !GL_COLOR_BUFFER_BIT != 0 {
+            c.push(dev, "glClear", Command::Clear { mask: mask & !GL_COLOR_BUFFER_BIT });
+        }
+    });
+}
+
+/// A `glClearBuffer*` value (ES 3.0.6 §4.2.3).
+#[derive(Clone, Copy, Debug)]
+pub enum ClearValue {
+    Float([f32; 4]),
+    Int([i32; 4]),
+    Uint([u32; 4]),
+    Depth(f32),
+    Stencil(i32),
+    DepthStencil(f32, i32),
+}
+
+/// `glClearBuffer{iv,uiv,fv,fi}` (ES 3.0.6 §4.2.3) in an ES 3.0 context:
+/// one buffer of the draw framebuffer. `value` is `None` for a `buffer`
+/// the call does not take (`GL_INVALID_ENUM`, before `drawbuffer` is
+/// checked, as dEQP's negative API tests order them). Color draw buffer
+/// `drawbuffer` is cleared under the scissor, the color mask and dither,
+/// as Clear clears it; depth and stencil under their write masks.
+///
+/// What ES 3.0 leaves undefined and WebGL 2 refuses is not sent: a value
+/// whose kind is not the color buffer's (float for fixed- and
+/// floating-point buffers, ints and unsigned ints for integer ones). The
+/// buffer keeps what it holds.
+pub fn clear_buffer(g: &mut impl Gpu, call: &'static str, drawbuffer: GLint, value: Option<ClearValue>) {
+    crate::egl::window::reserve_present(g);
+    with_context(g, |c, dev| {
+        if !require_es3(c) {
+            return;
+        }
+        let Some(value) = value else { return c.gl.set_error(GL_INVALID_ENUM) };
+        let color = matches!(value, ClearValue::Float(_) | ClearValue::Int(_) | ClearValue::Uint(_));
+        // Color names a draw buffer; depth, stencil and depth-stencil
+        // name draw buffer 0 only.
+        let draws = if color { state::DRAW_BUFFERS as GLint } else { 1 };
+        if !(0..draws).contains(&drawbuffer) {
+            return c.gl.set_error(GL_INVALID_VALUE);
+        }
+        if !c.gl.framebuffer_complete() {
+            return c.gl.set_error(GL_INVALID_FRAMEBUFFER_OPERATION);
+        }
+        // ES 3.0.6 §3.1: GL_RASTERIZER_DISCARD discards ClearBuffer too.
+        if c.gl.rasterizer_discard() {
+            return;
+        }
+        let clear = match value {
+            ClearValue::Float(_) | ClearValue::Int(_) | ClearValue::Uint(_) if color => {
+                use framebuffer::ColorClass;
+                // GL_NONE, or a point with no image: nothing to clear.
+                let Some(target) = c.gl.draw_colors()[drawbuffer as usize] else { return };
+                let (kind, words) = match (value, target.class) {
+                    (ClearValue::Float(v), ColorClass::Fixed | ColorClass::Float) => {
+                        (fb::CLEAR_FLOAT, v.map(f32::to_bits))
+                    }
+                    (ClearValue::Int(v), ColorClass::Int) => (fb::CLEAR_INT, v.map(|x| x as u32)),
+                    (ClearValue::Uint(v), ColorClass::Uint) => (fb::CLEAR_UINT, v),
+                    _ => {
+                        if c.gl.first_report(state::REPORT_CLEAR_KIND) {
+                            crate::diag(format_args!(
+                                "{call}: draw buffer {drawbuffer}'s color buffer holds another kind of value; \
+                                 the clear, undefined in OpenGL ES 3.0, is skipped"
+                            ));
+                        }
+                        return;
+                    }
+                };
+                color_clear(drawbuffer, kind, words)
+            }
+            ClearValue::Float(_) | ClearValue::Int(_) | ClearValue::Uint(_) => unreachable!("a color value"),
+            // §4.2.3: the depth value is clamped to [0, 1]; NaN is taken as
+            // 0, as glClearDepthf's is (a Kandelo choice GLES leaves open).
+            ClearValue::Depth(d) => depth_stencil_clear(fb::CLEAR_DEPTH, clamp_depth(d), 0),
+            ClearValue::Stencil(s) => depth_stencil_clear(fb::CLEAR_STENCIL, 0.0, s),
+            ClearValue::DepthStencil(d, s) => depth_stencil_clear(fb::CLEAR_DEPTH_STENCIL, clamp_depth(d), s),
+        };
+        if !c.color_ready(dev) {
+            return;
+        }
+        let target = match c.gl.sync_target() {
+            Ok(target) => target,
+            Err(error) => return c.gl.set_error(error),
+        };
+        c.sync_gl(dev, call);
+        if let Some(set_state) = c.gl.sync_clear_state() {
+            c.push(dev, call, set_state);
+        }
+        for command in target {
+            c.push(dev, call, command);
+        }
+        c.push(dev, call, Command::ClearBuffer(clear));
+    });
+}
+
+/// A depth clear value in [0, 1], NaN as 0.
+fn clamp_depth(d: f32) -> f32 {
+    if d.is_nan() { 0.0 } else { d.clamp(0.0, 1.0) }
+}
+
+/// The `ClearBuffer` record that clears color draw buffer `drawbuffer` to
+/// `value`, of kind `kind` (`fb::CLEAR_FLOAT`, `_INT` or `_UINT`).
+fn color_clear(drawbuffer: i32, kind: u32, value: [u32; 4]) -> ClearBuffer {
+    ClearBuffer { buffer: fb::CLEAR_COLOR, drawbuffer, kind, value, depth: 0.0, stencil: 0 }
+}
+
+/// The `ClearBuffer` record that clears `buffer` (`fb::CLEAR_DEPTH`,
+/// `_STENCIL` or `_DEPTH_STENCIL`) to `depth` and `stencil`.
+fn depth_stencil_clear(buffer: u32, depth: f32, stencil: i32) -> ClearBuffer {
+    ClearBuffer { buffer, drawbuffer: 0, kind: fb::CLEAR_FLOAT, value: [0; 4], depth, stencil }
+}
+
+/// `glBlitFramebuffer` (ES 3.0.6 §4.3.3) in an ES 3.0 context: the read
+/// framebuffer's read buffer and its depth and stencil buffers to the
+/// draw framebuffer's draw buffers, depth and stencil, under the scissor
+/// test. The driver decides every §4.3.3 error; the executor gets one
+/// `BlitFramebuffer` naming both framebuffers, with each rectangle at
+/// storage y in a window. A buffer missing on either side is ignored.
+///
+/// WebGL 2 refuses a blit whose read and draw buffers are one image,
+/// which ES 3.0 allows with the rectangles apart and leaves undefined
+/// where they overlap: the executor copies the read framebuffer into
+/// scratch images first and blits that copy, so either way the blit
+/// reads the image as it was before it.
+pub fn blit_framebuffer(g: &mut impl Gpu, src: [GLint; 4], dst: [GLint; 4], mask: GLbitfield, filter: GLenum) {
+    crate::egl::window::reserve_present(g);
+    with_context(g, |c, dev| {
+        if !require_es3(c) {
+            return;
+        }
+        if let Err(error) = blit(c, dev, src, dst, mask, filter) {
+            c.gl.set_error(error);
+        }
+    });
+}
+
+fn blit(
+    c: &mut Context,
+    dev: &mut impl Device,
+    src: [GLint; 4],
+    dst: [GLint; 4],
+    mask: GLbitfield,
+    filter: GLenum,
+) -> Result<(), GLenum> {
+    use framebuffer::{ColorClass, DEPTH_POINT, Renderable, STENCIL_POINT};
+    const CALL: &str = "glBlitFramebuffer";
+    if mask & !CLEAR_BITS != 0 {
+        return Err(GL_INVALID_VALUE);
+    }
+    if filter != GL_NEAREST && filter != GL_LINEAR {
+        return Err(GL_INVALID_ENUM);
+    }
+    if mask & (GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT) != 0 && filter == GL_LINEAR {
+        return Err(GL_INVALID_OPERATION);
+    }
+    let gl = &c.gl;
+    if !gl.read_framebuffer_complete() || !gl.framebuffer_complete() {
+        return Err(GL_INVALID_FRAMEBUFFER_OPERATION);
+    }
+    let (read_fb, draw_fb) = (gl.read_framebuffer_binding(), gl.framebuffer_binding());
+    // Each buffer `mask` names that both sides have: its bit, the buffer
+    // read and the buffers written.
+    let mut pairs = Vec::new();
+    if mask & GL_COLOR_BUFFER_BIT != 0
+        && let Some(read) = gl.blit_read_color()
+    {
+        let draws = gl.blit_draw_colors();
+        if !draws.is_empty() {
+            pairs.push((GL_COLOR_BUFFER_BIT, read, draws));
+        }
+    }
+    for (bit, point) in [(GL_DEPTH_BUFFER_BIT, DEPTH_POINT), (GL_STENCIL_BUFFER_BIT, STENCIL_POINT)] {
+        if mask & bit != 0
+            && let (Some(read), Some(draw)) = (gl.blit_buffer(read_fb, point), gl.blit_buffer(draw_fb, point))
+        {
+            pairs.push((bit, read, alloc::vec![draw]));
+        }
+    }
+    let color = |b: &state::BlitBuffer| match b.renderable {
+        Renderable::Color(c) => Some(c),
+        _ => None,
+    };
+    // Fixed point and floating point go together; signed and unsigned
+    // integers each only with themselves.
+    let group = |class| match class {
+        ColorClass::Fixed | ColorClass::Float => 0,
+        ColorClass::Int => 1,
+        ColorClass::Uint => 2,
+    };
+    for (bit, read, draws) in &pairs {
+        if *bit == GL_COLOR_BUFFER_BIT {
+            let class = color(read).expect("a color buffer").class;
+            if draws.iter().filter_map(color).any(|d| group(d.class) != group(class)) {
+                return Err(GL_INVALID_OPERATION);
+            }
+            if filter == GL_LINEAR && group(class) != 0 {
+                return Err(GL_INVALID_OPERATION);
+            }
+        } else if draws.iter().any(|d| d.renderable != read.renderable) {
+            return Err(GL_INVALID_OPERATION);
+        }
+    }
+    // Multisampled framebuffers: only resolving into a single-sampled
+    // one of the same format, rectangle for rectangle.
+    if gl.samples_of(draw_fb).unwrap_or(0) > 0 {
+        return Err(GL_INVALID_OPERATION);
+    }
+    let resolving = gl.samples_of(read_fb).unwrap_or(0) > 0;
+    if resolving {
+        let format = |b: &state::BlitBuffer| match b.renderable {
+            Renderable::Color(c) => Renderable::Color(framebuffer::Color { format: 0, type_: 0, es2: false, ..c }),
+            r => r,
+        };
+        if src != dst || pairs.iter().any(|(_, read, draws)| draws.iter().any(|d| format(d) != format(read))) {
+            return Err(GL_INVALID_OPERATION);
+        }
+    }
+    let within_one_image = pairs.iter().any(|(_, read, draws)| draws.iter().any(|d| d.image.same(&read.image)));
+    let mask = pairs.iter().fold(0, |m, (bit, _, _)| m | bit);
+    if mask == 0 {
+        return Ok(());
+    }
+    // A window's frame is reserved at its first color use, read or
+    // written; with no free slot the blit is skipped.
+    if !c.color_ready(dev) || !c.read_color_ready(dev) {
+        return Ok(());
+    }
+    let mut commands = Vec::new();
+    let read = c.gl.sync_named(read_fb, &mut commands)?;
+    let draw = c.gl.sync_named(draw_fb, &mut commands)?;
+    // A window is stored top row first: its rectangle's edges are at
+    // storage y.
+    let storage = |flip: Option<i32>, r: [i32; 4]| match flip {
+        Some(h) => [r[0], h.saturating_sub(r[1]), r[2], h.saturating_sub(r[3])],
+        None => r,
+    };
+    let src = storage(c.gl.read_flip_height(), src);
+    let dst = storage(c.gl.flip_height(), dst);
+    // A resolve's rectangles are the same in GL coordinates, and a window
+    // is never a resolve's destination (it would be multisampled or the
+    // source), so a resolve whose source or destination is a window
+    // stores one rectangle the other way up. The mirror is a second step:
+    // the executor resolves into single-sampled images first and flips
+    // that copy.
+    // Within one image the copy is the whole read framebuffer, so a
+    // LINEAR blit samples beyond its rectangle's edges what it would have.
+    let (w, h) = c.gl.size_of(read_fb).expect("a complete framebuffer has a size");
+    let resolve = if within_one_image {
+        c.gl.blit_copy(mask, w, h)
+    } else if resolving && src != dst {
+        // A rectangle wholly outside reads nothing either way, so at least
+        // one pixel is kept.
+        c.gl.blit_copy(mask, src[0].max(src[2]).clamp(1, w), src[1].max(src[3]).clamp(1, h))
+    } else {
+        kgpu_stream::BlitResolve::default()
+    };
+    let named = |bit: GLbitfield, format: GLenum| mask & bit == 0 || format != 0;
+    if resolve != kgpu_stream::BlitResolve::default()
+        && !(named(GL_COLOR_BUFFER_BIT, resolve.color)
+            && named(GL_DEPTH_BUFFER_BIT, resolve.depth)
+            && named(GL_STENCIL_BUFFER_BIT, resolve.stencil))
+    {
+        return Err(c.gl.not_implemented(CALL, "a blit within one image of a format no renderbuffer holds"));
+    }
+    // The scissor applies to a blit (§4.3.3).
+    if let Some(set_state) = c.gl.sync_clear_state() {
+        c.push(dev, CALL, set_state);
+    }
+    for command in commands {
+        c.push(dev, CALL, command);
+    }
+    let blit = kgpu_stream::BlitFramebuffer { read, draw, src, dst, mask, filter, resolve };
+    c.push(dev, CALL, Command::BlitFramebuffer(blit));
+    Ok(())
+}
+
+/// `glInvalidateFramebuffer` and `glInvalidateSubFramebuffer` (ES 3.0.6
+/// §4.5) in an ES 3.0 context: `rect` is the sub-rectangle, `None` for
+/// the whole framebuffer. Invalidation of a complete framebuffer goes to
+/// the executor, which passes it on to WebGL 2 as the hint it is; an
+/// incomplete one has nothing to invalidate.
+///
+/// # Safety
+/// `attachments` is readable for `n` values, or NULL with `n` 0.
+pub unsafe fn invalidate_framebuffer(
+    g: &mut impl Gpu,
+    target: GLenum,
+    n: GLsizei,
+    attachments: *const GLenum,
+    rect: Option<[GLint; 4]>,
+) {
+    use es3::{GL_COLOR, GL_DEPTH, GL_DRAW_FRAMEBUFFER, GL_READ_FRAMEBUFFER, GL_STENCIL};
+    const CALL: &str = "glInvalidateFramebuffer";
+    with_context(g, |c, dev| {
+        if !require_es3(c) {
+            return;
+        }
+        let result = (|| {
+            let name = match target {
+                GL_FRAMEBUFFER | GL_DRAW_FRAMEBUFFER => c.gl.framebuffer_binding(),
+                GL_READ_FRAMEBUFFER => c.gl.read_framebuffer_binding(),
+                _ => return Err(GL_INVALID_ENUM),
+            };
+            // A NULL array is undefined in ES 3.0; the driver never reads
+            // through one (a Kandelo choice, as glGenFramebuffers').
+            if n < 0 || (attachments.is_null() && n > 0) {
+                return Err(GL_INVALID_VALUE);
+            }
+            // The points as `InvalidateFramebuffer` numbers them: the
+            // surface's color, depth and stencil, or `fb::ATTACHMENTS`.
+            let mut points = 0u32;
+            for i in 0..n as usize {
+                // SAFETY: the caller's array holds n values.
+                let a = unsafe { attachments.add(i).read_unaligned() };
+                let color = a.wrapping_sub(GL_COLOR_ATTACHMENT0);
+                points |= match (name, a) {
+                    (0, GL_COLOR) => 1,
+                    (0, GL_DEPTH) => 2,
+                    (0, GL_STENCIL) => 4,
+                    (0, _) => return Err(GL_INVALID_ENUM),
+                    (_, GL_DEPTH_ATTACHMENT) => 1 << framebuffer::DEPTH_POINT,
+                    (_, GL_STENCIL_ATTACHMENT) => 1 << framebuffer::STENCIL_POINT,
+                    (_, es3::GL_DEPTH_STENCIL_ATTACHMENT) => {
+                        1 << framebuffer::DEPTH_POINT | 1 << framebuffer::STENCIL_POINT
+                    }
+                    // Table 4.3's names reach GL_COLOR_ATTACHMENT31.
+                    _ if (color as usize) < state::COLOR_ATTACHMENTS => 1 << framebuffer::color_point(color as usize),
+                    _ if color < 32 => return Err(GL_INVALID_OPERATION),
+                    _ => return Err(GL_INVALID_ENUM),
+                };
+            }
+            if rect.is_some_and(|[_, _, w, h]| w < 0 || h < 0) {
+                return Err(GL_INVALID_VALUE);
+            }
+            if points == 0 || c.gl.framebuffer_status_of(name) != GL_FRAMEBUFFER_COMPLETE {
+                return Ok(());
+            }
+            let (w, h) = c.gl.framebuffer_size(name).expect("a complete framebuffer has a size");
+            let [x, y, w, h] = rect.unwrap_or([0, 0, w, h]);
+            let flip = if name == 0 { c.gl.window_height() } else { None };
+            let y = state::flip_y(flip, y, h);
+            let mut commands = Vec::new();
+            let framebuffer = c.gl.sync_named(name, &mut commands)?;
+            for command in commands {
+                c.push(dev, CALL, command);
+            }
+            let invalidate = kgpu_stream::InvalidateFramebuffer { framebuffer, attachments: points, x, y, w, h };
+            c.push(dev, CALL, Command::InvalidateFramebuffer(invalidate));
+            Ok(())
+        })();
+        if let Err(error) = result {
+            c.gl.set_error(error);
+        }
     });
 }
 
@@ -776,13 +1375,7 @@ pub fn finish(g: &mut impl Gpu) {
 fn apply_wait(g: &mut impl Gpu, call: &'static str, seqno: u64, result: Result<(), i32>) -> bool {
     match result {
         Ok(()) => {
-            with_context(g, |c, _| {
-                c.cmds.retire(seqno);
-                if c.cmds.last_seqno() == Some(seqno) {
-                    let submissions = c.cmds.submissions();
-                    c.gl.programs().confirm_sent(submissions);
-                }
-            });
+            with_context(g, |c, _| c.note_retired(seqno));
             true
         }
         Err(errno) => {
@@ -800,7 +1393,10 @@ struct PendingRead {
     /// another pixel pair: the clipped rectangle is read as RGBA8 into this
     /// staging buffer and packed into place after the wait.
     staging: Option<(Vec<u8>, Clip)>,
-    /// The caller's row stride, `GL_PACK_ALIGNMENT`-aligned.
+    /// Where the requested rectangle's first pixel lies past `pixels`, and
+    /// the caller's row stride (`format::client_layout` under the pack
+    /// state).
+    start: usize,
     stride: usize,
     /// The requested pair and its bytes per pixel.
     format: GLenum,
@@ -808,9 +1404,14 @@ struct PendingRead {
     bpp: usize,
     /// The target was a window surface: the staged rows are reversed.
     flipped: bool,
-    /// The color buffer is floating point: the staging holds RGBA floats
-    /// (16 bytes a pixel), not RGBA8 (`GL_EXT_color_buffer_half_float`).
-    float: bool,
+    /// The executor's read type (`kgpu_stream::fb::read_pixel_bytes`):
+    /// RGBA8 bytes, RGBA floats from a floating-point buffer
+    /// (`GL_EXT_color_buffer_half_float`), or (ES 3.0) RGBA ints or
+    /// unsigned ints, or packed RGB10_A2 words, read as they are requested.
+    read_type: u32,
+    /// The pixel pack buffer the packed rows go to, by name, with `pixels`
+    /// its byte offset, or `None` for client memory at `pixels`.
+    pack: Option<GLuint>,
 }
 
 /// The part of a read that lies inside the surface.
@@ -837,6 +1438,15 @@ pub(crate) const MAX_READ_BYTES: u64 = if (u32::MAX as u64) < (isize::MAX as u64
 /// reads RGBA8 in tight rows, which WebGL 2 takes from every color buffer;
 /// a read that needs another pair, row padding (`GL_PACK_ALIGNMENT`) or
 /// clipping is read into a staging buffer and packed into place.
+///
+/// With a pixel pack buffer bound in an ES 3.0 context (ES 3.0.6 §4.3.2),
+/// `pixels` is an offset into its store, and the read pair, RGBA bytes
+/// or, from a floating-point buffer, RGBA floats, goes there on the GPU
+/// with no wait (`ReadPixelsToBuffer`, rows placed and flipped by the
+/// executor). Any other pair is read and packed as above, after a wait,
+/// and its clipped rows are uploaded as `glBufferSubData` would: only the
+/// driver can pack them. Either way the store changed where the driver's
+/// shadow cannot see it, so the shadow is dropped (`buffer::Buffer`).
 ///
 /// # Safety
 /// `pixels` is NULL or writable for `height` rows of `width` pixels of
@@ -889,7 +1499,7 @@ unsafe fn read_pixels_bounded(
     pixels: *mut u8,
 ) {
     // A Wayland window's frame is reserved first, without the driver
-    // lock (slice 5 Task 10, `egl::window::reserve_present`).
+    // lock (`egl::window::reserve_present`).
     crate::egl::window::reserve_present(g);
     let pending = with_context(g, |c, dev| -> Option<PendingRead> {
         let gl = &mut c.gl;
@@ -902,31 +1512,71 @@ unsafe fn read_pixels_bounded(
         // S14), and so is FLOAT (`GL_EXT_color_buffer_half_float` §4.3.1),
         // and GL_EXT_read_format_bgra's BGRA_EXT and two REV types; any
         // other is GL_INVALID_ENUM.
-        if !(kgpu_stream::tex::FORMATS.contains(&format) || format == GL_BGRA_EXT)
-            || !(kgpu_stream::tex::TYPES.contains(&type_) || type_ == GL_FLOAT || format::is_bgra_read_type(type_))
+        // An ES 3.0 context takes the formats and types of ES 3.0.6 Tables
+        // 3.4 and 3.5 too.
+        let is_es3 = gl.api() == state::Api::Es3;
+        if !(kgpu_stream::tex::FORMATS.contains(&format)
+            || format == GL_BGRA_EXT
+            || (is_es3 && kgpu_stream::tex::ES3_FORMATS.contains(&format)))
+            || !(kgpu_stream::tex::TYPES.contains(&type_)
+                || type_ == GL_FLOAT
+                || format::is_bgra_read_type(type_)
+                || (is_es3 && kgpu_stream::tex::ES3_TYPES.contains(&type_)))
         {
             gl.set_error(GL_INVALID_ENUM);
             return None;
         }
         // §4.4.5: reading an incomplete framebuffer (surfaceless, or an
-        // incomplete object).
-        let Some((target_w, target_h)) = gl.target_size().filter(|_| gl.framebuffer_complete()) else {
+        // incomplete object); ES 3.0 reads the read framebuffer.
+        let Some((target_w, target_h)) = gl.read_target_size().filter(|_| gl.read_framebuffer_complete()) else {
             gl.set_error(GL_INVALID_FRAMEBUFFER_OPERATION);
             return None;
         };
+        // ES 3.0.6 §4.3.2: a multisampled framebuffer is resolved by a
+        // blit, never read.
+        if gl.read_multisampled() {
+            gl.set_error(GL_INVALID_OPERATION);
+            return None;
+        }
         // A complete framebuffer object without a color buffer has nothing
-        // to read: WebGL 2 refuses it, and ES 3.0 says GL_INVALID_OPERATION.
+        // to read: WebGL 2 refuses it, and ES 3.0 says GL_INVALID_OPERATION,
+        // as for a read buffer that selects no image (ES 3.0.6 §4.3.2.1).
         // §4.3.1: an allowable pair other than the two is unsupported.
+        if !gl.read_buffer_has_image() {
+            gl.set_error(GL_INVALID_OPERATION);
+            return None;
+        }
         let Some(color) = gl.read_color() else {
             gl.set_error(GL_INVALID_OPERATION);
             return None;
         };
-        // GL_EXT_color_buffer_half_float §4.3.1: the first pair is RGBA
-        // bytes for a fixed-point buffer and RGBA floats for a
-        // floating-point one; the second is the buffer's own (for a
-        // floating-point buffer, RGBA half floats).
-        let float = color.1 == GL_HALF_FLOAT_OES;
-        let first = if float { (GL_RGBA, GL_FLOAT) } else { (GL_RGBA, GL_UNSIGNED_BYTE) };
+        // GL_EXT_color_buffer_half_float §4.3.1 and ES 3.0.6 §4.3.2: the
+        // first pair is RGBA bytes for a fixed-point buffer, RGBA floats
+        // for a floating-point one, and RGBA_INTEGER ints or unsigned ints
+        // for a signed or unsigned integer one; the second is the
+        // buffer's own (`framebuffer::Color`: for a half-float buffer RGBA
+        // half floats, for RGB10_A2 its packed words).
+        use framebuffer::ColorClass;
+        let float = color.class == ColorClass::Float;
+        let first = match color.class {
+            ColorClass::Fixed => (GL_RGBA, GL_UNSIGNED_BYTE),
+            ColorClass::Float => (GL_RGBA, GL_FLOAT),
+            ColorClass::Int => (es3::GL_RGBA_INTEGER, GL_INT),
+            ColorClass::Uint => (es3::GL_RGBA_INTEGER, GL_UNSIGNED_INT),
+        };
+        let own = (color.format, color.type_);
+        // The executor reads RGBA bytes from any fixed-point buffer, RGBA
+        // floats from a floating-point one, and the integer and packed
+        // pairs as they are (`fb::read_pixel_bytes`).
+        let read_type = match color.class {
+            ColorClass::Int => GL_INT,
+            ColorClass::Uint => GL_UNSIGNED_INT,
+            ColorClass::Float => GL_FLOAT,
+            ColorClass::Fixed if (format, type_) == own && type_ == es3::GL_UNSIGNED_INT_2_10_10_10_REV => type_,
+            ColorClass::Fixed => GL_UNSIGNED_BYTE,
+        };
+        // The requested pair is the one the executor reads: no packing.
+        let direct = (format, type_) == (kgpu_stream::fb::read_format(read_type), read_type);
         // GL_EXT_read_format_bgra: its three pairs read any fixed-point
         // color buffer, converted here from the RGBA8 the executor reads
         // (slice 7 ruling J3). The extension names them as pairs an
@@ -934,26 +1584,38 @@ unsafe fn read_pixels_bounded(
         // whatever it chose, since reading them never needs the GPU's
         // help and wlroots reads XRGB8888 output as BGRA bytes.
         let bgra = !float && format == GL_BGRA_EXT && (type_ == GL_UNSIGNED_BYTE || format::is_bgra_read_type(type_));
-        if (format, type_) != first && (format, type_) != color && !bgra {
+        if (format, type_) != first && (format, type_) != own && !bgra {
             gl.set_error(GL_INVALID_OPERATION);
             return None;
         }
         if width == 0 || height == 0 {
             return None;
         }
-        let bpp = if type_ == GL_FLOAT {
-            16
+        let bpp = if direct || type_ == GL_FLOAT {
+            kgpu_stream::fb::read_pixel_bytes(type_).expect("a read type") as usize
         } else if bgra {
             if type_ == GL_UNSIGNED_BYTE { 4 } else { 2 }
         } else {
             kgpu_stream::tex::bytes_per_pixel(format, type_).expect("an accepted pair") as usize
         };
-        // Kandelo choices, since GLES leaves both undefined: the driver
-        // never hands the kernel address 0, nor a range no wasm32 buffer
-        // can have.
-        let row = width as u64 * bpp as u64;
-        let stride = row.next_multiple_of(gl.pack_alignment() as u64);
-        let len = stride * (height as u64 - 1) + row;
+        let pack = match gl.api() {
+            state::Api::Es3 => gl.buffer_binding(es3::GL_PIXEL_PACK_BUFFER).filter(|&b| b != 0),
+            state::Api::Es2 => None,
+        };
+        // ES 3.0.6 §4.3.2 places the rows as §3.7.1 reads an upload's,
+        // under the pack state: rows of GL_PACK_ROW_LENGTH pixels (the
+        // width when 0) padded to the alignment, the first one
+        // GL_PACK_SKIP_ROWS rows and GL_PACK_SKIP_PIXELS pixels in. For a
+        // pack buffer `pixels` is an offset, not an address.
+        let base = if pack.is_some() { 0 } else { pixels as usize };
+        let Some(layout) = format::client_layout(width as usize, height as usize, bpp, gl.pack(), base) else {
+            // No buffer can hold the range: a pack buffer's store is too
+            // small (§4.3.2), and client memory takes the error below.
+            gl.set_error(if pack.is_some() { GL_INVALID_OPERATION } else { GL_INVALID_VALUE });
+            return None;
+        };
+        let (start, stride, row) = (layout.start as u64, layout.stride as u64, layout.row as u64);
+        let len = start + stride * (height as u64 - 1) + row;
         // EXT_robustness: a read past the caller's buffer writes nothing.
         if let Some(size) = buf_size
             && (size < 0 || (size as u64) < len)
@@ -961,7 +1623,25 @@ unsafe fn read_pixels_bounded(
             gl.set_error(if size < 0 { GL_INVALID_VALUE } else { GL_INVALID_OPERATION });
             return None;
         }
-        if pixels.is_null() || len > MAX_READ_BYTES {
+        if let Some(name) = pack {
+            // ES 3.0.6 §4.3.2: the offset is a whole number of the type's
+            // units (the accepted types are bytes, floats and 16-bit
+            // packings), and the rows fit the store, which is not mapped.
+            let unit = match type_ {
+                GL_UNSIGNED_BYTE => 1,
+                GL_FLOAT | GL_INT | GL_UNSIGNED_INT | es3::GL_UNSIGNED_INT_2_10_10_10_REV => 4,
+                _ => 2,
+            };
+            let buffer = gl.buffer(name);
+            let offset = pixels as usize as u64;
+            if buffer.mapped() || offset % unit != 0 || offset + len > u64::from(buffer.size) {
+                gl.set_error(GL_INVALID_OPERATION);
+                return None;
+            }
+        } else if pixels.is_null() {
+            // Kandelo's choice, since GLES leaves it undefined: the driver
+            // never hands the kernel address 0. `client_layout` refused a
+            // range no wasm32 buffer can have.
             gl.set_error(GL_INVALID_VALUE);
             return None;
         }
@@ -977,15 +1657,57 @@ unsafe fn read_pixels_bounded(
             return None;
         }
         let clip = Clip { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
-        let bytes = (format, type_) == (GL_RGBA, GL_UNSIGNED_BYTE) && !float;
-        let src_bpp = if float { 16 } else { 4 };
+        let src_bpp = kgpu_stream::fb::read_pixel_bytes(read_type).expect("a read type") as usize;
         // A window surface is stored top row first (slice 5 ruling G9): its
         // rectangle is read at storage y and always staged, and the rows
         // are reversed as they are packed.
-        let flipped = gl.flip_height().is_some();
-        let storage_y = gl.storage_y(clip.y, clip.h);
-        let (target, staging) = if bytes && !flipped && (clip.x, clip.y, clip.w, clip.h) == (x, y, width, height) && stride == row {
-            (Buffer::memory(pixels as usize as u64, len as u32, KGPU_ACCESS_WRITE), None)
+        let flipped = gl.read_flip_height().is_some();
+        let storage_y = gl.read_storage_y(clip.y, clip.h);
+        // The read pair needs no packing: the executor writes it into a
+        // pack buffer as it reads it, rows at least a row apart (rows
+        // GL_PACK_ROW_LENGTH makes overlap are packed by the driver).
+        if let Some(name) = pack
+            && direct
+            && stride >= clip.w as u64 * bpp as u64
+        {
+            let start =
+                pixels as usize as u64 + start + (clip.y - y) as u64 * stride + (clip.x - x) as u64 * bpp as u64;
+            let exec = gl.buffer(name).exec().expect("a store with a size has an executor buffer");
+            let command = kgpu_stream::ReadPixelsToBuffer {
+                x: clip.x,
+                y: storage_y,
+                w: clip.w,
+                h: clip.h,
+                type_: read_type,
+                buffer: exec,
+                offset: start as u32,
+                stride: stride as u32,
+                flip: flipped,
+            };
+            if !c.read_color_resolved(dev) {
+                return None;
+            }
+            let sync = match c.gl.sync_read_target() {
+                Ok(sync) => sync,
+                Err(error) => {
+                    c.gl.set_error(error);
+                    return None;
+                }
+            };
+            for command in sync {
+                c.push(dev, "glReadPixels", command);
+            }
+            c.push(dev, "glReadPixels", Command::ReadPixelsToBuffer(command));
+            c.gl.buffer_and_names(name).0.gpu_wrote();
+            return None;
+        }
+        let (target, staging) = if pack.is_none()
+            && direct
+            && !flipped
+            && (clip.x, clip.y, clip.w, clip.h) == (x, y, width, height)
+            && stride == row
+        {
+            (Buffer::memory(pixels as usize as u64 + start, (len - start) as u32, KGPU_ACCESS_WRITE), None)
         } else {
             let mut staging = Vec::new();
             let staging_len = clip.w as usize * clip.h as usize * src_bpp;
@@ -1000,12 +1722,12 @@ unsafe fn read_pixels_bounded(
         };
         // A window's frame is reserved at its first color use; with no
         // free slot the read is skipped (slice 5 ruling G9).
-        if !c.color_ready(dev) {
+        if !c.read_color_resolved(dev) {
             return None;
         }
         let gl = &mut c.gl;
         // Last, since it records what it returns as sent.
-        let sync = match gl.sync_target() {
+        let sync = match gl.sync_read_target() {
             Ok(sync) => sync,
             Err(error) => {
                 gl.set_error(error);
@@ -1016,7 +1738,6 @@ unsafe fn read_pixels_bounded(
             c.push(dev, "glReadPixels", command);
         }
         c.call = "glReadPixels";
-        let read_type = if float { GL_FLOAT } else { GL_UNSIGNED_BYTE };
         if let Err(errno) = c.cmds.record_read_pixels(dev, (clip.x, storage_y, clip.w, clip.h), read_type, target) {
             c.fail(dev, "glReadPixels", "submit", errno);
             return None;
@@ -1025,7 +1746,20 @@ unsafe fn read_pixels_bounded(
         // The read waits for `seqno`, which retires the throttled
         // submission too (as `finish`).
         let _ = c.cmds.take_throttle();
-        Some(PendingRead { kgpu: c.kgpu_context(), seqno, staging, stride: stride as usize, format, type_, bpp, flipped, float })
+        let (start, stride) = (start as usize, stride as usize);
+        Some(PendingRead {
+            kgpu: c.kgpu_context(),
+            seqno,
+            staging,
+            start,
+            stride,
+            format,
+            type_,
+            bpp,
+            flipped,
+            read_type,
+            pack,
+        })
     })
     .flatten();
     let Some(read) = pending else { return };
@@ -1043,19 +1777,43 @@ unsafe fn read_pixels_bounded(
         return;
     }
     if let Some((staging, clip)) = read.staging {
-        let src_bpp = if read.float { 16 } else { 4 };
+        let src_bpp = kgpu_stream::fb::read_pixel_bytes(read.read_type).expect("a read type") as usize;
         let row = clip.w as usize * src_bpp;
+        let out_row = clip.w as usize * read.bpp;
+        // For a pack buffer, the clipped rows packed tight, in GL order,
+        // to upload once packed.
+        let mut packed = Vec::new();
+        if read.pack.is_some() {
+            let Some(mut bytes) = format::staging(clip.h as usize * out_row) else {
+                with_context(g, |c, _| c.gl.set_error(GL_OUT_OF_MEMORY));
+                return;
+            };
+            bytes.resize(clip.h as usize * out_row, 0);
+            packed = bytes;
+        }
         for j in 0..clip.h as usize {
             // Flipped, staging row j is GL row clip.y + clip.h - 1 - j.
             let gl_row = if read.flipped { clip.h as usize - 1 - j } else { j };
             let dst_row = (clip.y - y) as usize + gl_row;
-            let offset = dst_row * read.stride + (clip.x - x) as usize * read.bpp;
-            // SAFETY: the caller's buffer holds height rows of `stride`
-            // bytes (the last one width * bpp), and the clipped rectangle
-            // lies inside the requested one.
-            let dst = unsafe { core::slice::from_raw_parts_mut(pixels.add(offset), clip.w as usize * read.bpp) };
+            let offset = read.start + dst_row * read.stride + (clip.x - x) as usize * read.bpp;
+            let dst = if read.pack.is_some() {
+                &mut packed[gl_row * out_row..(gl_row + 1) * out_row]
+            } else {
+                // SAFETY: the caller's buffer holds height rows of `stride`
+                // bytes (the last one width * bpp) from `start`, and the
+                // clipped rectangle lies inside the requested one. Each
+                // row's slice ends before the next is made, so rows that
+                // GL_PACK_ROW_LENGTH makes overlap never alias.
+                unsafe { core::slice::from_raw_parts_mut(pixels.add(offset), out_row) }
+            };
             let src = &staging[j * row..(j + 1) * row];
-            if read.float {
+            // The requested pair as read (integers and packed words among
+            // them): copied as it is.
+            if (read.format, read.type_) == (kgpu_stream::fb::read_format(read.read_type), read.read_type) {
+                dst.copy_from_slice(src);
+                continue;
+            }
+            if read.read_type == GL_FLOAT {
                 // Floating point is not modified (§4.3.1): RGBA floats as
                 // they are, or rounded to the nearest half.
                 for (px, out) in src.chunks_exact(16).zip(dst.chunks_exact_mut(read.bpp)) {
@@ -1078,5 +1836,35 @@ unsafe fn read_pixels_bounded(
                 }
             }
         }
+        if let Some(name) = read.pack {
+            let start =
+                pixels as usize + read.start + (clip.y - y) as usize * read.stride + (clip.x - x) as usize * read.bpp;
+            upload_packed_rows(g, name, start, read.stride, out_row, packed);
+        }
     }
+}
+
+/// The packed rows of a `glReadPixels` into pack buffer `name`, `row`
+/// bytes each in GL order, uploaded to its store with the first at byte
+/// `start` and each next one `stride` bytes on: as one upload when the
+/// rows are contiguous, else one per row, so the bytes between rows keep
+/// what they hold. The driver's copies follow (`buffer::write_store`).
+fn upload_packed_rows(g: &mut impl Gpu, name: GLuint, start: usize, stride: usize, row: usize, packed: Vec<u8>) {
+    with_context(g, |c, dev| {
+        if stride == row {
+            buffer::write_store(c, dev, "glReadPixels", name, start as u32, packed);
+            return;
+        }
+        for (j, bytes) in packed.chunks_exact(row).enumerate() {
+            let copy = c.stage(dev, || {
+                let mut out = format::staging(row)?;
+                out.extend_from_slice(bytes);
+                Some(out)
+            });
+            match copy {
+                Ok(copy) => buffer::write_store(c, dev, "glReadPixels", name, (start + j * stride) as u32, copy),
+                Err(error) => return c.gl.set_error(error),
+            }
+        }
+    });
 }

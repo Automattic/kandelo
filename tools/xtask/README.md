@@ -73,8 +73,9 @@ it routes work through these commands. Key subcommands:
   archive has validated.
 - `compute-cache-key-sha` — print one package's cache-key sha to stdout.
 - `set-build-commit` — stamp `[build].commit` in a `package.toml`.
-- `deqp-glsl-corpus <out-dir>` — stage dEQP's GLES 2 shader corpus
-  (`data/gles2/shaders/*.test` from the graphics-cts package's pinned
+- `deqp-glsl-corpus <out-dir>` — stage dEQP's GLES 2 and GLES 3 shader corpora
+  (`data/gles2/shaders/*.test` and `data/gles3/shaders/*.test`, into
+  `gles2/` and `gles3/`, from the graphics-cts package's pinned
   source, through the verified source-archive cache) for
   `crates/kandelo-glsl/tests/deqp_corpus.rs`.
 - `stamp-abi-contract` — stamp locally built programs with the current ABI

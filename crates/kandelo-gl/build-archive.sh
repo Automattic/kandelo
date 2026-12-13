@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds the kandelo-gl guest driver (crates/kandelo-gl) as the wasm32 static
-# library SDK-built C programs link. scripts/build-musl.sh installs it in the
-# SDK sysroot as lib/libEGL.a and lib/libGLESv2.a (Rust GPU slice 8, ruling
-# F16), so a program's ordinary -lEGL -lGLESv2 reach it.
+# library SDK-built C programs link. scripts/build-gl-driver.sh installs it
+# in the SDK sysroot as lib/libEGL.a and lib/libGLESv2.a, so a program's
+# ordinary -lEGL -lGLESv2 reach it.
 #
 # The archive carries its own core, alloc and compiler_builtins, built for
 # the Kandelo no_std target (sdk/rust/wasm32-unknown-kandelo.json) so its
@@ -20,11 +20,13 @@
 # Cargo's target directory must be named, and source and target paths are
 # remapped, so the bytes do not depend on where the checkout or the target
 # directory is: the sysroot's copy embeds no checkout path, and any --out
-# build equals it byte for byte (scripts/test-sysroot-gl.sh). The archive's
-# freshness is the sysroot's: scripts/musl-input-hash.mjs folds in
-# `xtask workspace-closure-sha --crates kandelo-gl --recipe
-# crates/kandelo-gl/build-archive.sh`, the driver's Cargo closure and this
-# recipe.
+# build equals it byte for byte (scripts/test-sysroot-gl.sh). The sysroot
+# copy's freshness stamp (.kandelo-gl.input-hash, written by
+# scripts/build-gl-driver.sh) folds in `xtask workspace-closure-sha --crates
+# kandelo-gl --recipe crates/kandelo-gl/build-archive.sh`, the driver's Cargo
+# closure and this recipe. Packages that link the driver declare
+# `cargo:kandelo-gl` and this recipe in their build.toml inputs instead of
+# every package keying on it.
 set -euo pipefail
 : "${KANDELO_DEV_SHELL_TOOL_PATH:?run through scripts/dev-shell.sh}"
 
@@ -50,7 +52,7 @@ cargo rustc --release -p kandelo-gl --lib --crate-type staticlib \
 SOURCE="${CARGO_TARGET_DIR:-target}/wasm32-unknown-kandelo/release/libkandelo_gl.a"
 
 # The archive must define exactly the entry points of the Khronos headers
-# (plan decision D3): every GLES 2.0 function in gl2.h, every EGL 1.0-1.4
+# (plan decision D3): every GLES 2.0 and 3.0 function in gl3.h, every EGL 1.0-1.4
 # function in egl.h, and EGL 1.5's eglGetPlatformDisplay, which the
 # surfaceless platform needs. An entry point that is only declared would
 # become an unresolved symbol at the program's link instead; a stray one
@@ -61,16 +63,16 @@ SOURCE="${CARGO_TARGET_DIR:-target}/wasm32-unknown-kandelo/release/libkandelo_gl
 # (slice 7 Task 1) but for glGetnUniformuivKHR, which the extension removes
 # without ES 3.0. EGL 1.5's sync functions and the EGL sync extensions'
 # follow (slice 5 Task 5).
-GL2_H=libc/musl-overlay/include/GLES2/gl2.h
+GL3_H=libc/musl-overlay/include/GLES3/gl3.h
 GL2EXT_H=libc/musl-overlay/include/GLES2/gl2ext.h
 EGL_H=libc/musl-overlay/include/EGL/egl.h
-EXPECTED_GL="$(sed -n 's/^GL_APICALL .*GL_APIENTRY \([A-Za-z0-9_]*\) (.*/\1/p' "$GL2_H")"
+EXPECTED_GL="$(sed -n 's/^GL_APICALL .*GL_APIENTRY \([A-Za-z0-9_]*\) (.*/\1/p' "$GL3_H")"
 EXPECTED_EGL="$(awk '
     /^#ifndef EGL_VERSION_/ { v = $2 }
     v ~ /^EGL_VERSION_1_[0-4]$/ && /^EGLAPI / {
         sub(/ \(.*/, ""); sub(/.*EGLAPIENTRY /, ""); print
     }' "$EGL_H")"
-test "$(wc -l <<<"$EXPECTED_GL")" -eq 142 || { echo "error: expected 142 GLES 2.0 functions in $GL2_H" >&2; exit 1; }
+test "$(wc -l <<<"$EXPECTED_GL")" -eq 246 || { echo "error: expected 246 GLES 2.0 and 3.0 functions in $GL3_H" >&2; exit 1; }
 EXPECTED_GLEXT="$(for extension in GL_EXT_robustness GL_OES_EGL_image GL_KHR_robustness; do
     awk -v x="$extension" '
         $0 == "#ifndef " x { f = 1 }
@@ -80,11 +82,10 @@ done | grep -vx glGetnUniformuivKHR)"
 test "$(wc -l <<<"$EXPECTED_GLEXT")" -eq 10 || { echo "error: expected 10 GL_EXT_robustness, GL_OES_EGL_image and GL_KHR_robustness functions in $GL2EXT_H" >&2; exit 1; }
 test "$(wc -l <<<"$EXPECTED_EGL")" -eq 34 || { echo "error: expected 34 EGL 1.4 functions in $EGL_H" >&2; exit 1; }
 # EGL 1.5's sync functions, each checked to be declared in egl.h's 1.5
-# block, and the entry points of the sync extensions the display lists
-# (slice 5 Task 5), read from eglext.h's block for each. EGL_KHR_wait_sync
-# appears there twice, so the names are deduplicated.
+# block, and the entry points of the sync extensions the display lists,
+# read from eglext.h's block for each.
 EGLEXT_H=libc/musl-overlay/include/EGL/eglext.h
-# Slice 5 Task 9 adds eglCreatePlatformWindowSurface (GBM windows).
+# eglCreatePlatformWindowSurface makes GBM windows.
 EXPECTED_EGL15="eglCreateSync eglDestroySync eglClientWaitSync eglGetSyncAttrib eglWaitSync eglGetPlatformDisplay \
 eglCreateImage eglDestroyImage eglCreatePlatformWindowSurface"
 DECLARED_EGL15="$(awk '
@@ -109,7 +110,7 @@ EXPECTED="$(printf '%s\n%s\n%s\n%s\n' "$EXPECTED_GL" "$EXPECTED_GLEXT" "$EXPECTE
 DEFINED="$(llvm-nm --defined-only "$SOURCE" 2>/dev/null \
     | sed -nE 's/^[0-9a-f]+ T ((gl|egl)[A-Za-z0-9_]*)$/\1/p' | sort -u)"
 if [ "$DEFINED" != "$EXPECTED" ]; then
-    echo "error: $SOURCE does not define exactly the GLES 2.0, GL extension, EGL 1.4 and EGL extension entry points:" >&2
+    echo "error: $SOURCE does not define exactly the GLES 3.0, GL extension, EGL 1.4 and EGL extension entry points:" >&2
     { diff <(echo "$EXPECTED") <(echo "$DEFINED") || true; } | sed -n 's/^</  missing:/p; s/^>/  extra:/p' >&2
     exit 1
 fi

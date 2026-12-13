@@ -7,7 +7,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define KGPU_STREAM_VERSION (0x17u)
+#define KGPU_STREAM_VERSION (0x18u)
+#define KGPU_STREAM_MIN_VERSION (0x17u)
 #define KGPU_STREAM_MAGIC (0x55474b4bu)
 #define KGPU_STREAM_MAX_RECORDS (0x4000u)
 #define KGPU_OP_VIEWPORT (1u)
@@ -61,6 +62,42 @@
 #define KGPU_OP_RENDERBUFFER_FROM_IMAGE (49u)
 #define KGPU_OP_TEXTURE_ORPHAN (50u)
 #define KGPU_OP_TEXTURE_KEEP (51u)
+#define KGPU_OP_REQUIRE_ES3_LIMITS (52u)
+#define KGPU_OP_ATTRIB_I_POINTER (53u)
+#define KGPU_OP_ATTRIB_CURRENT_I (54u)
+#define KGPU_OP_ATTRIB_DIVISOR (55u)
+#define KGPU_OP_DRAW_INSTANCED (56u)
+#define KGPU_OP_DRAW_INDEXED_INSTANCED (57u)
+#define KGPU_OP_PROGRAM_CREATE_ES3 (58u)
+#define KGPU_OP_BUFFER_COPY (60u)
+#define KGPU_OP_READ_PIXELS_TO_BUFFER (61u)
+#define KGPU_OP_TEX_IMAGE (70u)
+#define KGPU_OP_TEX_SUB_IMAGE (71u)
+#define KGPU_OP_TEXTURE_BIND_BLACK (72u)
+#define KGPU_OP_TEX_COPY_SUB (73u)
+#define KGPU_OP_TEX_SUB_IMAGE_FROM_BUFFER (74u)
+#define KGPU_OP_TEX_STORAGE (75u)
+#define KGPU_OP_SAMPLER_CREATE (76u)
+#define KGPU_OP_SAMPLER_DESTROY (77u)
+#define KGPU_OP_SAMPLER_PARAM (78u)
+#define KGPU_OP_SAMPLER_BIND (79u)
+#define KGPU_OP_FRAMEBUFFER_ATTACH_LAYER (80u)
+#define KGPU_OP_FRAMEBUFFER_BUFFERS (81u)
+#define KGPU_OP_CLEAR_BUFFER (82u)
+#define KGPU_OP_BLIT_FRAMEBUFFER (83u)
+#define KGPU_OP_INVALIDATE_FRAMEBUFFER (84u)
+#define KGPU_OP_RENDERBUFFER_STORAGE_MULTISAMPLE (85u)
+#define KGPU_OP_UNIFORM_BUFFER_BIND (86u)
+#define KGPU_OP_ATTRIB_DETACH (90u)
+#define KGPU_OP_FEEDBACK_DRAW (91u)
+#define KGPU_OP_QUERY_BEGIN (92u)
+#define KGPU_OP_QUERY_END (93u)
+#define KGPU_OP_SURFACE_BO_MULTISAMPLE (94u)
+#define KGPU_OP_SURFACE_RESOLVE (95u)
+#define KGPU_QUERY_ANY_SAMPLES_PASSED (35887u)
+#define KGPU_QUERY_ANY_SAMPLES_PASSED_CONSERVATIVE (36202u)
+#define KGPU_QUERY_NO_RESULT (4294967295u)
+#define KGPU_QUERY_RESULT_BYTES (4u)
 #define KGPU_IMAGE_TEXTURE (1u)
 #define KGPU_IMAGE_RENDERBUFFER (2u)
 #define KGPU_DRAW_FLAG_BLEND (1u)
@@ -72,6 +109,9 @@
 #define KGPU_DRAW_FLAG_SAMPLE_COVERAGE (64u)
 #define KGPU_DRAW_FLAG_SAMPLE_COVERAGE_INVERT (128u)
 #define KGPU_MAX_PROGRAMS (4096u)
+#define KGPU_FEEDBACK_INTERLEAVED (35980u)
+#define KGPU_FEEDBACK_SEPARATE (35981u)
+#define KGPU_MAX_FEEDBACK_VARYINGS (64u)
 #define KGPU_UNIFORM_INLINE (4294967295u)
 #define KGPU_UNIFORM_MAX_INLINE (16u)
 #define KGPU_MAX_VERTEX_STRIDE (255u)
@@ -254,6 +294,114 @@ struct __attribute__((packed)) kgpu_draw_state { uint32_t flags, blend_equation[
 struct __attribute__((packed)) kgpu_texture_bind { uint32_t unit, target, texture; };
 struct __attribute__((packed)) kgpu_draw { uint32_t mode, first, count; };
 struct __attribute__((packed)) kgpu_draw_indexed { uint32_t mode, count, type, buffer, offset; };
+/* OpenGL ES 3.0 (stream version 24): integer arrays, read as integers
+ * (no normalized word), and integer current values, `is_unsigned` 0 or 1;
+ * an array's instance divisor (0: once a vertex); instanced draws. */
+struct __attribute__((packed)) kgpu_attrib_i_pointer { uint32_t index, buffer; int32_t size; uint32_t type; int32_t stride; uint32_t offset; };
+struct __attribute__((packed)) kgpu_attrib_current_i { uint32_t index, is_unsigned, value[4]; };
+struct __attribute__((packed)) kgpu_attrib_divisor { uint32_t index, divisor; };
+struct __attribute__((packed)) kgpu_draw_instanced { uint32_t mode, first, count, instances; };
+struct __attribute__((packed)) kgpu_draw_indexed_instanced { uint32_t mode, count, type, buffer, offset, instances; };
+/* A program whose link captures `varyings` (1 to KGPU_MAX_FEEDBACK_VARYINGS)
+ * vertex outputs into transform feedback buffers, `mode`
+ * KGPU_FEEDBACK_INTERLEAVED or KGPU_FEEDBACK_SEPARATE (both 0: none), and
+ * reads `blocks` uniform blocks, block i from uniform buffer point i (stream
+ * version 24); their emitted names follow the uniforms in `interface` as name
+ * offsets, varyings then blocks. */
+struct __attribute__((packed)) kgpu_program_create_es3 { uint32_t program, vertex, fragment, interface, attributes, uniforms, varyings, mode, blocks; };
+/* OpenGL ES 3.0 (stream version 24): a copy between buffer stores; a read of
+ * the bound target into a store, row j at offset + j * stride (with flip 1,
+ * offset + (h - 1 - j) * stride), type as kgpu_read_pixels'. BufferData may
+ * name the READ and COPY usages. */
+struct __attribute__((packed)) kgpu_buffer_copy { uint32_t read, write, read_offset, write_offset, size; };
+struct __attribute__((packed)) kgpu_read_pixels_to_buffer { int32_t x, y, w, h; uint32_t type, buffer, offset, stride, flip; };
+/* OpenGL ES 3.0 (stream version 24): image specifications of any ES 3.0
+ * internal format, sized or unsized, with format and type a row of ES 3.0.6
+ * Table 3.2 or 3.3 for it; data is depth images of tight rows (a 2D image or
+ * a cube face: depth 1, z 0). */
+struct __attribute__((packed)) kgpu_tex_image { uint32_t texture, target; int32_t level; uint32_t internalformat; int32_t width, height, depth; uint32_t format, type, buffer, buffer_offset; };
+struct __attribute__((packed)) kgpu_tex_sub_image { uint32_t texture, target; int32_t level, x, y, z, width, height, depth; uint32_t format, type, buffer, buffer_offset; };
+/* OpenGL ES 3.0 (stream version 24): a unit's (0, 0, 0, 1) texture of an
+ * integer (kind 1), unsigned integer (2) or shadow (3) sampler. */
+struct __attribute__((packed)) kgpu_texture_bind_black { uint32_t unit, target, kind; };
+/* OpenGL ES 3.0 (stream version 24): a copy of the bound color buffer into
+ * layer zoffset of a 3D or 2D array image, and an upload from a buffer
+ * object's store laid out by the unpack parameters (skips in offset). */
+struct __attribute__((packed)) kgpu_tex_copy_sub { uint32_t texture, target; int32_t level, xoffset, yoffset, zoffset, x, y, width, height; uint32_t format, type, source_format, source_type; };
+struct __attribute__((packed)) kgpu_tex_sub_image_from_buffer { uint32_t texture, target; int32_t level, x, y, z, width, height, depth; uint32_t format, type, buffer, offset; int32_t row_length, image_height; uint32_t alignment; };
+/* OpenGL ES 3.0 (stream version 24): every level of an immutable texture
+ * at once, of one sized internal format. */
+struct __attribute__((packed)) kgpu_tex_storage { uint32_t texture, target; int32_t levels; uint32_t internalformat; int32_t width, height, depth; };
+/* OpenGL ES 3.0 (stream version 24): sampler objects. A parameter's value
+ * is a float's bits for MIN_LOD and MAX_LOD; sampler 0 in a bind makes the
+ * unit sample with its texture's own parameters. */
+struct __attribute__((packed)) kgpu_sampler_create { uint32_t sampler; };
+struct __attribute__((packed)) kgpu_sampler_destroy { uint32_t sampler; };
+struct __attribute__((packed)) kgpu_sampler_param { uint32_t sampler, pname, value; };
+struct __attribute__((packed)) kgpu_sampler_bind { uint32_t unit, sampler; };
+/* Version 24: a layer of a 3D or 2D array texture's level at one point. */
+struct __attribute__((packed)) kgpu_framebuffer_attach_layer {
+	uint32_t framebuffer, attachment, texture;
+	int32_t level, layer;
+};
+/* Version 24: draw is a mask of color attachments, read one or 0. */
+struct __attribute__((packed)) kgpu_framebuffer_buffers { uint32_t framebuffer, draw, read; };
+/* Version 24: glClearBuffer*; value is a color's words, depth a float. */
+struct __attribute__((packed)) kgpu_clear_buffer {
+	uint32_t buffer;
+	int32_t drawbuffer;
+	uint32_t kind, value[4];
+	float depth;
+	int32_t stencil;
+};
+/* Version 24: glBlitFramebuffer; 0 names the bound surface, rectangles x0 y0 x1 y1. */
+/* A blit WebGL 2 refuses directly (a multisampled read stored the other way up, */
+/* or one image read and drawn) copies the read framebuffer from its origin first */
+/* into images of the nonzero resolve formats, resolve_width by resolve_height; */
+/* all zero otherwise. */
+struct __attribute__((packed)) kgpu_blit_framebuffer {
+	uint32_t read, draw;
+	int32_t src[4], dst[4];
+	uint32_t mask, filter;
+	int32_t resolve_width, resolve_height;
+	uint32_t resolve_color, resolve_depth, resolve_stencil;
+};
+/* Version 24: attachments is a mask of attachment point indices. */
+struct __attribute__((packed)) kgpu_invalidate_framebuffer {
+	uint32_t framebuffer, attachments;
+	int32_t x, y, w, h;
+};
+/* Version 24: samples is 1 to the fixed maximum. */
+struct __attribute__((packed)) kgpu_renderbuffer_storage_multisample {
+	uint32_t renderbuffer;
+	int32_t samples;
+	uint32_t internalformat;
+	int32_t width, height;
+};
+/* Version 24: point index reads size bytes at offset of buffer for the next draw. */
+struct __attribute__((packed)) kgpu_uniform_buffer_bind { uint32_t index, buffer, offset, size; };
+/* Version 24: a transform feedback capture range, unused with buffer 0. */
+struct __attribute__((packed)) kgpu_feedback_range { uint32_t buffer, offset, size; };
+/* Version 24: a draw that captures into ranges[0..points); discard is 0 or 1. */
+struct __attribute__((packed)) kgpu_feedback_draw {
+	uint32_t mode, first, count, instances, discard;
+	struct kgpu_feedback_range ranges[4];
+};
+/* Version 24: the array of `index` reads no buffer. */
+struct __attribute__((packed)) kgpu_attrib_detach { uint32_t index; };
+/* Version 24: make the occlusion query of `target` active. */
+struct __attribute__((packed)) kgpu_query_begin { uint32_t target; };
+/* Version 24: end it; its 0 or 1 lands at the start of WRITE entry
+ * `dst` (KGPU_QUERY_RESULT_BYTES), or nowhere for KGPU_QUERY_NO_RESULT. */
+struct __attribute__((packed)) kgpu_query_end { uint32_t target, dst; };
+/* Version 24: kgpu_surface_bo of a multisampled window, samples nonzero;
+ * reserved zero. Draws and clears go to its multisampled storage. */
+struct __attribute__((packed)) kgpu_surface_bo_multisample {
+	uint32_t surface, anchor;
+	uint8_t depth_bits, stencil_bits, samples, reserved;
+};
+/* Version 24: resolve the multisampled window's samples into its color BO. */
+struct __attribute__((packed)) kgpu_surface_resolve { uint32_t surface; };
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(struct kgpu_stream_header) == 16, "kgpu_stream_header ABI size");
@@ -309,6 +457,37 @@ _Static_assert(sizeof(struct kgpu_draw_state) == 124, "kgpu_draw_state ABI size"
 _Static_assert(sizeof(struct kgpu_texture_bind) == 12, "kgpu_texture_bind ABI size");
 _Static_assert(sizeof(struct kgpu_draw) == 12, "kgpu_draw ABI size");
 _Static_assert(sizeof(struct kgpu_draw_indexed) == 20, "kgpu_draw_indexed ABI size");
+_Static_assert(sizeof(struct kgpu_attrib_i_pointer) == 24, "kgpu_attrib_i_pointer ABI size");
+_Static_assert(sizeof(struct kgpu_attrib_current_i) == 24, "kgpu_attrib_current_i ABI size");
+_Static_assert(sizeof(struct kgpu_attrib_divisor) == 8, "kgpu_attrib_divisor ABI size");
+_Static_assert(sizeof(struct kgpu_draw_instanced) == 16, "kgpu_draw_instanced ABI size");
+_Static_assert(sizeof(struct kgpu_draw_indexed_instanced) == 24, "kgpu_draw_indexed_instanced ABI size");
+_Static_assert(sizeof(struct kgpu_program_create_es3) == 36, "kgpu_program_create_es3 ABI size");
+_Static_assert(sizeof(struct kgpu_buffer_copy) == 20, "kgpu_buffer_copy ABI size");
+_Static_assert(sizeof(struct kgpu_read_pixels_to_buffer) == 36, "kgpu_read_pixels_to_buffer ABI size");
+_Static_assert(sizeof(struct kgpu_tex_image) == 44, "kgpu_tex_image ABI size");
+_Static_assert(sizeof(struct kgpu_tex_sub_image) == 52, "kgpu_tex_sub_image ABI size");
+_Static_assert(sizeof(struct kgpu_texture_bind_black) == 12, "kgpu_texture_bind_black ABI size");
+_Static_assert(sizeof(struct kgpu_tex_copy_sub) == 56, "kgpu_tex_copy_sub ABI size");
+_Static_assert(sizeof(struct kgpu_tex_sub_image_from_buffer) == 64, "kgpu_tex_sub_image_from_buffer ABI size");
+_Static_assert(sizeof(struct kgpu_tex_storage) == 28, "kgpu_tex_storage ABI size");
+_Static_assert(sizeof(struct kgpu_sampler_create) == 4, "kgpu_sampler_create ABI size");
+_Static_assert(sizeof(struct kgpu_sampler_destroy) == 4, "kgpu_sampler_destroy ABI size");
+_Static_assert(sizeof(struct kgpu_sampler_param) == 12, "kgpu_sampler_param ABI size");
+_Static_assert(sizeof(struct kgpu_sampler_bind) == 8, "kgpu_sampler_bind ABI size");
+_Static_assert(sizeof(struct kgpu_framebuffer_attach_layer) == 20, "kgpu_framebuffer_attach_layer ABI size");
+_Static_assert(sizeof(struct kgpu_framebuffer_buffers) == 12, "kgpu_framebuffer_buffers ABI size");
+_Static_assert(sizeof(struct kgpu_clear_buffer) == 36, "kgpu_clear_buffer ABI size");
+_Static_assert(sizeof(struct kgpu_blit_framebuffer) == 68, "kgpu_blit_framebuffer ABI size");
+_Static_assert(sizeof(struct kgpu_invalidate_framebuffer) == 24, "kgpu_invalidate_framebuffer ABI size");
+_Static_assert(sizeof(struct kgpu_renderbuffer_storage_multisample) == 20, "kgpu_renderbuffer_storage_multisample ABI size");
+_Static_assert(sizeof(struct kgpu_uniform_buffer_bind) == 16, "kgpu_uniform_buffer_bind ABI size");
+_Static_assert(sizeof(struct kgpu_attrib_detach) == 4, "kgpu_attrib_detach ABI size");
+_Static_assert(sizeof(struct kgpu_feedback_draw) == 68, "kgpu_feedback_draw ABI size");
+_Static_assert(sizeof(struct kgpu_query_begin) == 4, "kgpu_query_begin ABI size");
+_Static_assert(sizeof(struct kgpu_query_end) == 8, "kgpu_query_end ABI size");
+_Static_assert(sizeof(struct kgpu_surface_bo_multisample) == 12, "kgpu_surface_bo_multisample ABI size");
+_Static_assert(sizeof(struct kgpu_surface_resolve) == 4, "kgpu_surface_resolve ABI size");
 #endif
 
 #endif /* KANDELO_KGPU_STREAM_H */

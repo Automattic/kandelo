@@ -1,0 +1,115 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>NEAREST blitFramebuffer grid consistency</title>
+<pre id="result">Running</pre>
+<script>
+// A WebGL 2 blitFramebuffer with NEAREST filtering between two RGBA8
+// renderbuffers must map each destination pixel to one source texel, and
+// the rounding at a texel edge must not depend on the other coordinate
+// (OpenGL ES 3.0.6 §4.3.3). Blitting a grid of uniform cells must give a
+// grid: every destination pixel one of the two cell colors, and each
+// pixel's color decided by its column's and its row's sign alone. This
+// mirrors dEQP-GLES3.functional.fbo.blit.rect.nearest_consistency_*.
+try {
+  const canvas = document.createElement('canvas');
+  const gl = canvas.getContext('webgl2', {antialias: false});
+  if (!gl) throw new Error('no WebGL 2');
+  const SRC = [127, 119], DST = [132, 128], CELL = 8;
+  const A = [0.2, 0.7, 0.1, 1.0].map(v => Math.round(v * 255));
+  const B = [0.7, 0.1, 0.5, 0.8].map(v => Math.round(v * 255));
+  const fbo = ([w, h]) => {
+    const rb = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, w, h);
+    const f = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, f);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb);
+    if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('incomplete');
+    return f;
+  };
+  // The grid, drawn into the source through a NEAREST texture as dEQP does.
+  const grid = new Uint8Array(SRC[0] * SRC[1] * 4);
+  for (let y = 0; y < SRC[1]; y++) for (let x = 0; x < SRC[0]; x++) {
+    const c = ((Math.floor(x / CELL) + Math.floor(y / CELL)) % 2) ? B : A;
+    grid.set(c, (y * SRC[0] + x) * 4);
+  }
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  for (const p of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, p, gl.NEAREST);
+  for (const p of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, p, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, SRC[0], SRC[1], 0, gl.RGBA, gl.UNSIGNED_BYTE, grid);
+  const shader = (type, text) => {
+    const s = gl.createShader(type); gl.shaderSource(s, text); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+    return s;
+  };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, shader(gl.VERTEX_SHADER, `#version 300 es
+    in vec2 p; out vec2 uv;
+    void main() { uv = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }`));
+  gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, `#version 300 es
+    precision highp float; uniform sampler2D t; in vec2 uv; out vec4 o;
+    void main() { o = texture(t, uv); }`));
+  gl.bindAttribLocation(prog, 0, 'p');
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
+  const vb = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, vb);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+  const near = (c, k) => c.every((v, i) => Math.abs(v - k[i]) <= 8);
+  const rects = {mag: [[20, 10, 74, 88], [10, 10, 91, 101]], min: [[10, 20, 78, 100], [20, 20, 71, 80]]};
+  const swizzles = {
+    '': [[0, 1, 2, 3], [0, 1, 2, 3]],
+    reverse_src_x: [[2, 1, 0, 3], [0, 1, 2, 3]], reverse_src_y: [[0, 3, 2, 1], [0, 1, 2, 3]],
+    reverse_dst_x: [[0, 1, 2, 3], [2, 1, 0, 3]], reverse_dst_y: [[0, 1, 2, 3], [0, 3, 2, 1]],
+    reverse_src_dst_x: [[2, 1, 0, 3], [2, 1, 0, 3]], reverse_src_dst_y: [[0, 3, 2, 1], [0, 3, 2, 1]],
+  };
+  const results = {};
+  for (const [rname, [srcRect, dstRect]] of Object.entries(rects)) {
+    for (const [sname, [ss, ds]] of Object.entries(swizzles)) {
+      const s = ss.map(i => srcRect[i]), d = ds.map(i => dstRect[i]);
+      const src = fbo(SRC), dst = fbo(DST);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, dst);
+      gl.viewport(0, 0, DST[0], DST[1]);
+      gl.clearColor(0, 0, 1, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, src);
+      gl.viewport(0, 0, SRC[0], SRC[1]);
+      gl.useProgram(prog);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, src);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, dst);
+      gl.blitFramebuffer(...s, ...d, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, dst);
+      const px = new Uint8Array(DST[0] * DST[1] * 4);
+      gl.readPixels(0, 0, DST[0], DST[1], gl.RGBA, gl.UNSIGNED_BYTE, px);
+      const at = (x, y) => Array.from(px.subarray((y * DST[0] + x) * 4, (y * DST[0] + x) * 4 + 4));
+      const x0 = Math.min(d[0], d[2]), x1 = Math.max(d[0], d[2]);
+      const y0 = Math.min(d[1], d[3]), y1 = Math.max(d[1], d[3]);
+      let invalid = 0, inconsistent = 0, firstBad = null;
+      const isA = c => near(c, A);
+      const signConfig = isA(at(x0, y0));
+      const hs = [], vs = [];
+      for (let x = x0; x < x1; x++) hs.push(isA(at(x, y0)));
+      for (let y = y0; y < y1; y++) vs.push(isA(at(x0, y)));
+      for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+        const c = at(x, y);
+        if (!near(c, A) && !near(c, B)) { invalid++; firstBad ??= {x, y, c}; continue; }
+        const want = (hs[x - x0] === vs[y - y0]) === signConfig;
+        if (isA(c) !== want) { inconsistent++; firstBad ??= {x, y, c, want: want ? 'A' : 'B'}; }
+      }
+      results[`${rname}${sname ? '_' + sname : ''}`] = {src: s, dst: d, invalid, inconsistent, firstBad};
+    }
+  }
+  const failed = Object.entries(results).filter(([, r]) => r.invalid || r.inconsistent).map(([k]) => k);
+  const error = gl.getError();
+  const verdict = error !== gl.NO_ERROR ? 'inconclusive' : failed.length ? 'reproduced' : 'not-reproduced';
+  const details = {failed, error, renderer: gl.getParameter(gl.RENDERER), results};
+  window.__reproVerdict = {verdict, details: JSON.stringify(details)};
+  document.querySelector('#result').textContent = JSON.stringify({verdict, details}, null, 2);
+} catch (error) {
+  window.__reproVerdict = {verdict: 'inconclusive', details: JSON.stringify({error: String(error)})};
+}
+</script>

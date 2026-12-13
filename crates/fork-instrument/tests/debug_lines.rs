@@ -332,11 +332,13 @@ fn source_locations_survive_the_shadow_stack_guard() {
             .current_dir(&source_root)
             .args(["--target=wasm32-unknown-unknown", "-c", "stack-guard.s", "-o", "stack-guard.o"]),
     );
-    let module = directory.path().join("linked.wasm");
+    // DWARF 5 moves through re-encoded range lists and `.debug_addr`.
+    for debug in ["-g", "-gdwarf-5"] {
+    let module = directory.path().join(format!("linked{debug}.wasm"));
     output(
         Command::new(llvm.join("clang"))
             .current_dir(&source_root)
-            .args(["--target=wasm32-unknown-unknown", "-g", "-O0", "-nostdlib"])
+            .args(["--target=wasm32-unknown-unknown", debug, "-O0", "-nostdlib"])
             .arg(format!("-fuse-ld={}", llvm.join("wasm-ld").display()))
             .arg(format!(
                 "-fdebug-prefix-map={}=/kandelo-debug-fixture",
@@ -362,13 +364,13 @@ fn source_locations_survive_the_shadow_stack_guard() {
     assert!(sets > 0, "the -O0 fixture must move its stack pointer");
     assert_eq!(calls, 0);
     // The SDK link step guards a program it does not expect to be
-    // instrumented; with DWARF, as here, each assignment calls one checker.
-    let sdk_linked = directory.path().join("sdk-linked.wasm");
-    fs::write(
-        &sdk_linked,
-        stack_check::guard_stack_pointer(&input, true).unwrap().unwrap(),
-    )
-    .unwrap();
+    // instrumented, moving its DWARF with the inline checks. Preparation
+    // builds the source map from that DWARF.
+    let sdk_linked = directory.path().join(format!("sdk-linked{debug}.wasm"));
+    let guarded = stack_check::guard(&input, true).unwrap().unwrap();
+    assert_eq!(guarded.dwarf_removed, None);
+    assert_eq!(stack_checks(&guarded.module), (sets, sets));
+    fs::write(&sdk_linked, &guarded.module).unwrap();
     // A program that cannot fork is copied, then guarded; a fork-capable one
     // is instrumented and optimized first. Both must keep their lines and
     // end with one check per assignment, whether or not the link guarded it.
@@ -419,6 +421,7 @@ fn source_locations_survive_the_shadow_stack_guard() {
             );
             assert_eq!(stack_checks(&fs::read(&again).unwrap()), (sets, calls));
         }
+    }
     }
     }
 }

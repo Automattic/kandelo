@@ -1,4 +1,9 @@
-//! The GLSL ES 1.00 preprocessor (GLSL ES 1.00.17 §3.4).
+//! The GLSL ES preprocessor (GLSL ES 1.00.17 §3.4, and GLSL ES 3.00.6's
+//! preprocessor, which adds line continuation and `#version 300 es`).
+//!
+//! The `#version` line, which must come first, decides the unit's
+//! language version ([`Version`]); the caller says the newest version its
+//! context accepts.
 //!
 //! It runs as three pulled stages:
 //!
@@ -42,10 +47,10 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::Stage;
 use crate::log::{Diagnostics, Quoted};
 use crate::source::SourceLoc;
 use crate::symbol::{Symbol, Symbols};
+use crate::{Stage, Version};
 
 mod expr;
 mod lexer;
@@ -65,9 +70,6 @@ pub const MAX_EXPANDED_TOKENS: usize = 1_000_000;
 /// `#if`/`#ifdef`/`#ifndef` nested deeper than this is a compile error.
 pub const MAX_CONDITIONAL_NESTING: usize = 64;
 
-/// The only language version (§3.4 `#version`).
-const VERSION: i32 = 100;
-
 /// `GL_OES_standard_derivatives`, the shader extension this front end
 /// supports (plan ruling F4): `dFdx`, `dFdy` and `fwidth` in fragment
 /// shaders.
@@ -78,12 +80,24 @@ pub const STANDARD_DERIVATIVES: &str = "GL_OES_standard_derivatives";
 /// `sampler2D` (`emit::stage`).
 pub const EGL_IMAGE_EXTERNAL: &str = "GL_OES_EGL_image_external";
 
-/// The extensions `#extension` accepts by name.
+/// The extensions `#extension` accepts by name in a GLSL ES 1.00 shader.
+/// Both are GLSL ES 1.00 extensions: derivatives are core in 3.00, and
+/// external images there are GL_OES_EGL_image_external_essl3, which the
+/// driver does not expose, so a 3.00 shader supports no extension.
 const SUPPORTED_EXTENSIONS: &[&str] = &[STANDARD_DERIVATIVES, EGL_IMAGE_EXTERNAL];
+
+fn supported_extensions(version: Version) -> &'static [&'static str] {
+    match version {
+        Version::V100 => SUPPORTED_EXTENSIONS,
+        Version::V300 => &[],
+    }
+}
 
 /// What preprocessing one compilation unit produced.
 #[derive(Clone, Debug)]
 pub struct Preprocessed {
+    /// The language version the `#version` line chose.
+    pub version: Version,
     /// The tokens for the parser: identifiers, pp-numbers and
     /// punctuators, fully macro-replaced.
     pub tokens: Vec<Token>,
@@ -166,10 +180,11 @@ pub fn extension_behavior(
 /// whose `samplerExternalOES` exists in both.
 pub fn preprocess(
     _stage: Stage,
+    max: Version,
     sources: &[&str],
     diags: &mut Diagnostics,
 ) -> Option<Preprocessed> {
-    let mut pp = Preprocessor::new(sources, diags);
+    let mut pp = Preprocessor::new(sources, max, diags);
     while let Some(t) = pp.next_expanded(false) {
         match t.kind {
             TokenKind::Invalid => {
@@ -195,6 +210,7 @@ pub fn preprocess(
     // stay alive through parsing, so return the slack first.
     pp.out.shrink_to_fit();
     Some(Preprocessed {
+        version: pp.version,
         tokens: pp.out,
         symbols: pp.symbols,
         pragmas: pp.pragmas,
@@ -269,6 +285,10 @@ struct Cond {
 
 struct Preprocessor<'a, 'd> {
     lexer: Lexer<'a>,
+    /// The newest version the caller accepts.
+    max: Version,
+    /// The unit's version: 1.00 until a `#version` line says otherwise.
+    version: Version,
     diags: &'d mut Diagnostics,
     symbols: Symbols,
     /// The output so far.
@@ -357,7 +377,7 @@ impl Directive {
 }
 
 impl<'a, 'd> Preprocessor<'a, 'd> {
-    fn new(sources: &'a [&'a str], diags: &'d mut Diagnostics) -> Self {
+    fn new(sources: &'a [&'a str], max: Version, diags: &'d mut Diagnostics) -> Self {
         let mut symbols = Symbols::new();
         let mut macros = BTreeMap::new();
         let loc = SourceLoc::default();
@@ -386,6 +406,8 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
         predefine(EGL_IMAGE_EXTERNAL, vec![one], None);
         Self {
             lexer: Lexer::new(sources),
+            max,
+            version: Version::V100,
             diags,
             symbols,
             out: Vec::new(),
@@ -669,11 +691,11 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
             self.error(t.loc, message);
             return false;
         }
+        // `defined` may name a macro: neither GLSL ES version reserves it,
+        // and dEQP's conditional_inclusion.define_defined cases expect
+        // it to compile. In an #if expression the operator still wins
+        // (see `next_expanded`), so the macro applies only outside one.
         let name = self.text(t);
-        if name == "defined" {
-            self.error(t.loc, "'defined' cannot be used as a macro name");
-            return false;
-        }
         if self.macros.get(&t.sym).is_some_and(|m| m.predefined) {
             let message = format!("#{directive} of the predefined macro '{}'", self.quoted(t));
             self.error(t.loc, message);
@@ -869,7 +891,7 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
             return;
         }
         let is_all = self.text(name) == "all";
-        let supported = SUPPORTED_EXTENSIONS.contains(&self.text(name));
+        let supported = supported_extensions(self.version).contains(&self.text(name));
         if is_all {
             if matches!(b, ExtensionBehavior::Require | ExtensionBehavior::Enable) {
                 let message = format!("#extension all : {} is not allowed", self.text(behavior));
@@ -892,8 +914,12 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
         });
     }
 
-    /// `#version 100`, first in the compilation unit and not macro
-    /// expanded (§3.4).
+    /// `#version 100` or `#version 300 es`, first in the compilation unit
+    /// and not macro expanded (§3.4).
+    ///
+    /// GLSL ES 3.00 asks for the directive on the first line; like Mesa
+    /// and ANGLE, this accepts it after comments and white space in both
+    /// versions, so the rule is 1.00's, and no conforming shader is refused.
     fn directive_version(
         &mut self,
         hash_loc: SourceLoc,
@@ -915,25 +941,72 @@ impl<'a, 'd> Preprocessor<'a, 'd> {
         let value = (v.kind == TokenKind::Number)
             .then(|| parse_integer(self.text(v)))
             .flatten();
-        match value {
+        let supported = match self.max {
+            Version::V100 => "only 100",
+            Version::V300 => "only 100 and 300 es",
+        };
+        let (version, rest) = match value {
             None => {
                 let message = format!("invalid version number '{}'", self.quoted(v));
                 self.error(v.loc, message);
+                return;
             }
-            Some(VERSION) => {
-                if let Some(extra) = args.get(1) {
-                    let message = format!(
-                        "unexpected '{}' after #version {VERSION}",
-                        self.quoted(extra)
+            Some(100) => (Version::V100, &args[1..]),
+            Some(300) => {
+                if self.max < Version::V300 {
+                    self.error(
+                        v.loc,
+                        "GLSL ES 3.00 shaders need an OpenGL ES 3.0 context (this one accepts only version 100)",
                     );
-                    self.error(extra.loc, message);
+                    return;
                 }
+                match args.get(1) {
+                    Some(es) if es.is_identifier() && self.text(es) == "es" => {}
+                    _ => {
+                        self.error(v.loc, "#version 300 requires 'es' (#version 300 es)");
+                        return;
+                    }
+                }
+                (Version::V300, &args[2..])
             }
             Some(n) => {
-                let message = format!("GLSL ES version {n} is not supported (only {VERSION})");
+                let message = format!("GLSL ES version {n} is not supported ({supported})");
                 self.error(v.loc, message);
+                return;
             }
+        };
+        if let Some(extra) = rest.first() {
+            let written = match version {
+                Version::V100 => "100",
+                Version::V300 => "300 es",
+            };
+            let message = format!(
+                "unexpected '{}' after #version {written}",
+                self.quoted(extra)
+            );
+            self.error(extra.loc, message);
+            return;
         }
+        if version == Version::V300 {
+            self.enter_version_300(loc);
+        }
+    }
+
+    /// Switches the unit to GLSL ES 3.00: `__VERSION__` is 300, the
+    /// 1.00 extensions' macros are gone (no extension is supported), and
+    /// the lines after the directive may continue with `\` (3.00 §3.1).
+    fn enter_version_300(&mut self, loc: SourceLoc) {
+        self.version = Version::V300;
+        let v300 = number(&mut self.symbols, "300", loc);
+        let name = self.symbols.intern("__VERSION__");
+        if let Some(m) = self.macros.get_mut(&name) {
+            m.body = Rc::from([v300]);
+        }
+        for ext in SUPPORTED_EXTENSIONS {
+            let name = self.symbols.intern(ext);
+            self.macros.remove(&name);
+        }
+        self.lexer.reader_mut().enable_line_continuation();
     }
 
     /// `#line line [source-string-number]`, after macro replacement (§3.4).

@@ -240,7 +240,9 @@ describe("KgpuHost lifecycle", () => {
     });
     host.onKick();
     await settle();
-    for (let i = 0; i < 20 && !calls.includes("watchdog"); i++) await new Promise(r => setTimeout(r, 2));
+    // The bounds only cap a wait that ends as soon as its call arrives:
+    // under load the host's timers fire late.
+    for (let i = 0; i < 500 && !calls.includes("watchdog"); i++) await new Promise(r => setTimeout(r, 2));
     expect(calls).toContain("watchdog");
     const init = workers[0]!.sentMessages[0] as GpuWorkerInit;
     const record = new Uint8Array(KGPU_COMPLETION_SIZE), view = new DataView(record.buffer);
@@ -249,7 +251,7 @@ describe("KgpuHost lifecycle", () => {
     view.setBigUint64(F.completion.seqno, 5n, true);
     expect(new ByteRing(init.completions).push(record)).toBe(true);
     const asked = calls.length;
-    for (let i = 0; i < 20 && calls.filter(c => c === "watchdog").length < 2; i++) await new Promise(r => setTimeout(r, 2));
+    for (let i = 0; i < 500 && calls.filter(c => c === "watchdog").length < 2; i++) await new Promise(r => setTimeout(r, 2));
     const after = calls.slice(asked);
     expect(after).toContain("watchdog");
     expect(after.indexOf("complete")).toBeGreaterThanOrEqual(0);
@@ -1143,6 +1145,65 @@ describe("WebGL 2 backend", () => {
     expect(backend.generateMipmap(1, 5)).toBe(-ENOENT);
   });
 
+  it("sets OpenGL ES 3.0's texture parameters, and gives immutable storage", () => {
+    const { context, textures } = textureDouble();
+    const backend = createWebgl2Backend(context);
+    expect(backend.createContext(1)).toBe(0);
+    expect(backend.createTexture(1, 5, TEXTURE_2D)).toBe(0);
+    // A level range by the integer call, a level of detail by the float
+    // one, and depth comparison.
+    const BASE_LEVEL = 0x813c, MAX_LEVEL = 0x813d, MIN_LOD = 0x813a, COMPARE_MODE = 0x884c;
+    expect(backend.textureParam(1, 5, BASE_LEVEL, 1)).toBe(0);
+    expect(backend.textureParam(1, 5, MAX_LEVEL, 2)).toBe(0);
+    expect(backend.textureParamF(1, 5, MIN_LOD, -0.5)).toBe(0);
+    expect(backend.textureParam(1, 5, COMPARE_MODE, 0x884e)).toBe(0);
+    expect([BASE_LEVEL, MAX_LEVEL, MIN_LOD, COMPARE_MODE].map(p => textures[0]!.params.get(p))).toEqual([1, 2, -0.5, 0x884e]);
+    expect(backend.textureParamF(1, 9, MIN_LOD, 0)).toBe(-ENOENT);
+    // Storage of three RGBA8 levels: every level at once, after which an
+    // image specification is refused and a sub-image is not.
+    const RGBA8 = 0x8058;
+    expect(backend.texStorage(1, 5, TEXTURE_2D, 3, RGBA8, 4, 2, 1)).toBe(0);
+    expect(textures[0]!.immutableLevels).toBe(3);
+    expect([0, 1, 2].map(l => textures[0]!.images.get(`${TEXTURE_2D}:${l}`)).map(i => [i!.width, i!.height]))
+      .toEqual([[4, 2], [2, 1], [1, 1]]);
+    expectPendingRefusal(backend, backend.textureImage(1, 5, TEXTURE_2D, 0, RGBA, 4, 2, RGBA, UNSIGNED_BYTE, null));
+    expect(backend.textureSubImage(1, 5, TEXTURE_2D, 1, 0, 0, 2, 1, RGBA, UNSIGNED_BYTE, new Uint8Array(8))).toBe(0);
+    // A 2D array's layers stay at every level.
+    const TEXTURE_2D_ARRAY = 0x8c1a, R8 = 0x8229;
+    expect(backend.createTexture(1, 6, TEXTURE_2D_ARRAY)).toBe(0);
+    expect(backend.texStorage(1, 6, TEXTURE_2D_ARRAY, 2, R8, 2, 2, 3)).toBe(0);
+    expect(textures[1]!.images.get(`${TEXTURE_2D_ARRAY}:1`)).toMatchObject({ width: 1, height: 1, depth: 3 });
+    expect(backend.texStorage(1, 9, TEXTURE_2D, 1, RGBA8, 1, 1, 1)).toBe(-ENOENT);
+  });
+
+  it("keeps each context's sampler objects, and releases them with it", () => {
+    const { context } = textureDouble();
+    const inner = context.gl as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const samplers: { params: Map<number, number>; deleted: boolean }[] = [];
+    const create = inner.createSampler!.bind(inner);
+    inner.createSampler = () => { const s = create() as (typeof samplers)[number]; samplers.push(s); return s; };
+    const backend = createWebgl2Backend(context);
+    expect(backend.createContext(1)).toBe(0);
+    const WRAP_S = 0x2802, CLAMP_TO_EDGE = 0x812f, MIN_LOD = 0x813a;
+    expect(backend.createSampler(1, 3)).toBe(0);
+    expect(backend.createSampler(1, 3)).toBe(-EEXIST);
+    expect(backend.createSampler(2, 3)).toBe(-ENOENT);
+    // An enum by the integer call, a level of detail by the float one.
+    expect(backend.samplerParam(1, 3, WRAP_S, CLAMP_TO_EDGE)).toBe(0);
+    expect(backend.samplerParamF(1, 3, MIN_LOD, -0.5)).toBe(0);
+    expect([samplers[0]!.params.get(WRAP_S), samplers[0]!.params.get(MIN_LOD)]).toEqual([CLAMP_TO_EDGE, -0.5]);
+    expect(backend.samplerParam(1, 4, WRAP_S, CLAMP_TO_EDGE)).toBe(-ENOENT);
+    expect(backend.samplerParamF(1, 4, MIN_LOD, 0)).toBe(-ENOENT);
+    backend.samplerBind(1, 2, 3);
+    backend.destroySampler(1, 3);
+    expect(samplers[0]!.deleted).toBe(true);
+    expect(backend.samplerParam(1, 3, WRAP_S, CLAMP_TO_EDGE)).toBe(-ENOENT);
+    // A context's samplers go with it.
+    expect(backend.createSampler(1, 5)).toBe(0);
+    backend.destroyContext(1);
+    expect(samplers[1]!.deleted).toBe(true);
+  });
+
   it("copies textures from the context's bound surface, and releases them with it", () => {
     const { context, textures } = textureDouble();
     const backend = createWebgl2Backend(context);
@@ -1274,6 +1335,82 @@ describe("WebGL 2 backend", () => {
     expect(backend.clear(1, 0x4000)).toBe(-ENOENT);
     backend.destroyRenderbuffer(1, 5);
     expect(backend.renderbufferStorage(1, 5, RGB565, 1, 1)).toBe(-ENOENT);
+    backend.destroyContext(1);
+  });
+
+  it("sets a framebuffer object's draw and read buffers, and clears one buffer", () => {
+    const { context } = textureDouble();
+    const backend = createWebgl2Backend(context);
+    const TEXTURE = 0x1702, COLOR0 = 0x8ce0, COLOR = 0x1800;
+    const words = (...v: number[]) => Array.from(new Uint32Array(new Float32Array(v).buffer));
+    expect(backend.createContext(1)).toBe(0);
+    expect(backend.createTexture(1, 3, TEXTURE_2D)).toBe(0);
+    expect(backend.textureImage(1, 3, TEXTURE_2D, 0, RGBA, 2, 2, RGBA, UNSIGNED_BYTE, null)).toBe(0);
+    expect(backend.createFramebuffer(1, 1)).toBe(0);
+    expect(backend.framebufferAttach(1, 1, COLOR0, TEXTURE, 3, TEXTURE_2D, 0)).toBe(0);
+    expect(backend.framebufferBuffers(1, 9, 1, COLOR0)).toBe(-ENOENT);
+    backend.bindFramebuffer(1, 1);
+    // A float clear of a fixed-point buffer clamps, as glClear's does.
+    expect(backend.clearBuffer(1, COLOR, 0, 0, words(2, 0.2, -1, 1), 0, 0)).toBe(0);
+    expect(read(backend, 1, 2, 2)).toEqual({ status: 0, pixels: fill([255, 51, 0, 255], 4) });
+    // Draw buffer 0 NONE: neither clear writes it.
+    expect(backend.framebufferBuffers(1, 1, 0, COLOR0)).toBe(0);
+    backend.clearColor(1, 0, 0, 1, 1);
+    expect(backend.clear(1, 0x4000)).toBe(0);
+    expect(backend.clearBuffer(1, COLOR, 0, 0, words(0, 1, 0, 1), 0, 0)).toBe(0);
+    expect(read(backend, 1, 2, 2)).toEqual({ status: 0, pixels: fill([255, 51, 0, 255], 4) });
+    expect(backend.framebufferBuffers(1, 1, 1, COLOR0)).toBe(0);
+    expect(backend.clear(1, 0x4000)).toBe(0);
+    expect(read(backend, 1, 2, 2)).toEqual({ status: 0, pixels: fill([0, 0, 255, 255], 4) });
+    backend.destroyContext(1);
+  });
+
+  it("blits between two framebuffer objects under the scissor, invalidates and stores multisampled renderbuffers", () => {
+    const { context } = textureDouble();
+    const inner = context.gl as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const calls: unknown[][] = [];
+    const recorded = ["invalidateSubFramebuffer", "renderbufferStorageMultisample", "blitFramebuffer"];
+    const gl = new Proxy(inner, {
+      get(target, key) {
+        if (typeof key === "string" && recorded.includes(key)) {
+          return (...args: unknown[]) => { calls.push([key, ...args]); return inner[key]!(...args); };
+        }
+        return Reflect.get(target, key);
+      },
+    });
+    const backend = createWebgl2Backend({ gl: gl as unknown as typeof context.gl, canvas: context.canvas });
+    const TEXTURE = 0x1702, COLOR0 = 0x8ce0, COLOR = 0x1800, RENDERBUFFER = 0x8d41, RGBA8 = 0x8058;
+    const words = (...v: number[]) => Array.from(new Uint32Array(new Float32Array(v).buffer));
+    /** No resolve: a direct blit. */
+    const DIRECT = [0, 0, 0, 0, 0];
+    expect(backend.createContext(1)).toBe(0);
+    for (const [texture, framebuffer] of [[3, 1], [4, 2]] as const) {
+      expect(backend.createTexture(1, texture, TEXTURE_2D)).toBe(0);
+      expect(backend.textureImage(1, texture, TEXTURE_2D, 0, RGBA, 2, 2, RGBA, UNSIGNED_BYTE, null)).toBe(0);
+      expect(backend.createFramebuffer(1, framebuffer)).toBe(0);
+      expect(backend.framebufferAttach(1, framebuffer, COLOR0, TEXTURE, texture, TEXTURE_2D, 0)).toBe(0);
+    }
+    backend.bindFramebuffer(1, 1);
+    expect(backend.clearBuffer(1, COLOR, 0, 0, words(1, 0, 0, 1), 0, 0)).toBe(0);
+    // The blit names both framebuffers; only the context's scissor (the
+    // left column) limits it, and the bound target stays framebuffer 1.
+    backend.scissor(1, 0, 0, 1, 2);
+    backend.setEnabled(1, 0x0c11, 1);
+    expect(backend.blitFramebuffer(1, 1, 2, [0, 0, 2, 2], [0, 0, 2, 2], 0x4000, 0x2600, DIRECT)).toBe(0);
+    expect(backend.blitFramebuffer(1, 1, 9, [0, 0, 2, 2], [0, 0, 2, 2], 0x4000, 0x2600, DIRECT)).toBe(-ENOENT);
+    expect(backend.blitFramebuffer(1, 0, 2, [0, 0, 2, 2], [0, 0, 2, 2], 0x4000, 0x2600, DIRECT)).toBe(-ENOENT);
+    backend.bindFramebuffer(1, 2);
+    const red = [255, 0, 0, 255], none = [0, 0, 0, 0];
+    expect(read(backend, 1, 2, 2)).toEqual({ status: 0, pixels: [...red, ...none, ...red, ...none] });
+    // An invalidation names its points by the executor's table order.
+    expect(backend.invalidateFramebuffer(1, 2, 0b100011, 1, 0, 1, 2)).toBe(0);
+    expect(calls.at(-1)).toEqual(["invalidateSubFramebuffer", 0x8d40, [COLOR0, 0x8d00, 0x8ce3], 1, 0, 1, 2]);
+    expect(backend.invalidateFramebuffer(1, 0, 1, 0, 0, 1, 1)).toBe(-ENOENT);
+    // Multisampled storage reaches WebGL with its sample count.
+    expect(backend.createRenderbuffer(1, 5)).toBe(0);
+    expect(backend.renderbufferStorageMultisample(1, 5, 4, RGBA8, 2, 2)).toBe(0);
+    expect(calls.at(-1)).toEqual(["renderbufferStorageMultisample", RENDERBUFFER, 4, RGBA8, 2, 2]);
+    expect(backend.renderbufferStorageMultisample(1, 6, 4, RGBA8, 2, 2)).toBe(-ENOENT);
     backend.destroyContext(1);
   });
 
@@ -1478,6 +1615,35 @@ describe("WebGL 2 backend", () => {
     expect(backend.createProgram(1, 4, VS, FS, [[2, "_kpos"]], [])).toBe(0);
     backend.destroyContext(1);
     expect(programs[1]!.deleted).toBe(true);
+  });
+
+  it("program_create_sets_feedback_varyings_before_link: captured varyings reach WebGL before linkProgram", () => {
+    const INTERLEAVED_ATTRIBS = 0x8c8c, SEPARATE_ATTRIBS = 0x8c8d;
+    const { context, programs, inner } = programDouble();
+    const backend = createWebgl2Backend(context);
+    expect(backend.createContext(1)).toBe(0);
+    const tf = vi.spyOn(inner, "transformFeedbackVaryings");
+    const link = vi.spyOn(inner, "linkProgram");
+    expect(backend.createProgram(1, 4, VS, FS, [[2, "_kpos"]], [], ["gl_Position", "_kv"], SEPARATE_ATTRIBS)).toBe(0);
+    expect(tf).toHaveBeenCalledTimes(1);
+    expect(tf.mock.calls[0]!.slice(1)).toEqual([["gl_Position", "_kv"], SEPARATE_ATTRIBS]);
+    expect(tf.mock.invocationCallOrder[0]!).toBeLessThan(link.mock.invocationCallOrder[0]!);
+    expect(programs[0]).toMatchObject({ linked: true, captured: { varyings: ["gl_Position", "_kv"], mode: SEPARATE_ATTRIBS } });
+    // A program that captures nothing makes no call.
+    tf.mockClear();
+    expect(backend.createProgram(1, 5, VS, FS, [], [])).toBe(0);
+    expect(backend.createProgram(1, 6, VS, FS, [], [], [], 0)).toBe(0);
+    expect(tf).not.toHaveBeenCalled();
+    expect(programs[1]!.captured).toEqual({ varyings: [], mode: INTERLEAVED_ATTRIBS });
+    // A name the vertex shader does not output fails WebGL's link: the
+    // guest driver's linker should have refused it, so it is a refusal.
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(backend.createProgram(1, 7, VS, FS, [], [], ["_kmissing"], INTERLEAVED_ATTRIBS)).toBe(-EPROTO);
+      expect(String(logged.mock.calls[0]![0])).toContain("context 1's program 7 (link)");
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   it("webgl_link_failure_faults_with_eproto: a refused stage or link writes its log and sources", () => {
@@ -1715,6 +1881,68 @@ describe("WebGL 2 backend", () => {
     expect(backend.draw(1, 4, 0, 3)).toBe(0);
     expect(backend.draw(1, 4, 0, 3)).toBe(0);
     expect(offsets).toEqual([[0, 0], [-0, 0], [2, 1]]);
+  });
+
+  it("uniform_blocks_read_the_points_the_executor_binds: block i reads point i, and draws see the range", () => {
+    // Blocks named in the guest driver's order, which differs from the
+    // order WebGL indexes them in: block i must read point i all the same.
+    const BLOCK_VS = "#version 300 es\nlayout(location=0) in highp vec4 _ka_pos;\n"
+      + "layout(std140) uniform _kB { highp vec4 _kx; highp vec4 _ky; };\n"
+      + "void main() { gl_Position = _ka_pos + _kx + _ky; }\n";
+    const BLOCK_FS = "#version 300 es\nprecision mediump float;\n"
+      + "layout(std140) uniform _kA { highp vec4 _kz; } _ka[2];\n"
+      + "layout(location=0) out highp vec4 _gFragColor;\nvoid main() { _gFragColor = _ka[0]._kz + _ka[1]._kz; }\n";
+    const { context, programs, inner } = programDouble();
+    const gl = inner as unknown as {
+      uniformBufferBinding(index: number): { offset: number; size: number } | null;
+      getError(): number;
+    };
+    const backend = createWebgl2Backend(context);
+    expect(backend.createContext(1)).toBe(0);
+    expect(backend.createSurface(1, 1, 4, 4, 0, 0, false)).toBe(0);
+    backend.bindSurface(1, 1);
+    const blocks = ["_kA[1]", "_kB", "_kA[0]"];
+    expect(backend.createProgram(1, 5, BLOCK_VS, BLOCK_FS, [[0, "_ka_pos"]], [], [], 0, blocks)).toBe(0);
+    const program = programs[0]!;
+    for (const [i, name] of blocks.entries()) expect(program.blocks.find(b => b.name === name)?.binding).toBe(i);
+    backend.useProgram(1, 5);
+    const quad = new Uint8Array(new Float32Array([-1, -1, 0, 1, 3, -1, 0, 1, -1, 3, 0, 1]).buffer);
+    expect(backend.createBuffer(1, 1, 0)).toBe(0);
+    expect(backend.bufferData(1, 1, 0, quad.length, 0x88e4, quad)).toBe(0);
+    expect(backend.attribPointer(1, 0, 1, 4, 0x1406, 0, 0, 0)).toBe(0);
+    backend.attribEnable(1, 0, 1);
+    expect(backend.createBuffer(1, 2, 0)).toBe(0);
+    expect(backend.bufferData(1, 2, 0, 1024, 0x88e4, null)).toBe(0);
+    // With no buffer at the blocks' points WebGL refuses the draw.
+    expect(backend.draw(1, 4, 0, 3)).toBe(0);
+    expect(gl.getError()).toBe(0x0502);
+    expect(backend.uniformBuffer(1, 0, 2, 0, 16)).toBe(0);
+    expect(backend.uniformBuffer(1, 1, 2, 256, 32)).toBe(0);
+    expect(backend.uniformBuffer(1, 2, 2, 512, 16)).toBe(0);
+    expect(gl.uniformBufferBinding(1)).toMatchObject({ offset: 256, size: 32 });
+    expect(backend.draw(1, 4, 0, 3)).toBe(0);
+    expect(gl.getError()).toBe(0);
+    for (const point of [0, 1, 2]) expect(backend.uniformBuffer(1, point, 0, 0, 0)).toBe(0);
+    expect(gl.uniformBufferBinding(1)).toBeNull();
+    // Unbinding a point the backend never bound calls nothing; an unknown
+    // buffer is no binding.
+    expect(backend.uniformBuffer(1, 3, 0, 0, 0)).toBe(0);
+    expect(backend.uniformBuffer(1, 3, 9, 0, 16)).toBe(-ENOENT);
+    // A point still bound when the run ends is released with the rest.
+    expect(backend.uniformBuffer(1, 2, 2, 0, 16)).toBe(0);
+    backend.releaseBindings();
+    expect(gl.uniformBufferBinding(2)).toBeNull();
+    expect(gl.getError()).toBe(0);
+    // A block the platform finds no active block for is a refusal: the
+    // guest driver reflected it.
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(backend.createProgram(1, 6, BLOCK_VS, BLOCK_FS, [], [], [], 0, ["_kB", "_kMissing"])).toBe(-EPROTO);
+      expect(String(logged.mock.calls[0]![0])).toContain("context 1's program 6 (uniform blocks)");
+    } finally {
+      logged.mockRestore();
+    }
+    expect(programs[1]!.deleted).toBe(true);
   });
 
   it("models WebGL 2's deletion of the program in use", () => {

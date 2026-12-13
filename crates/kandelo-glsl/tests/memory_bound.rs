@@ -15,7 +15,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use kandelo_glsl::{Stage, check_shader};
+use kandelo_glsl::{Stage, Version, check_shader};
 
 const HARD_CAP: usize = 512 << 20;
 
@@ -49,7 +49,7 @@ static ALLOCATOR: Counting = Counting;
 fn peak_during(src: &str) -> (usize, bool) {
     let base = LIVE.load(Ordering::Relaxed);
     PEAK.store(base, Ordering::Relaxed);
-    let check = check_shader(Stage::Fragment, &[src]);
+    let check = check_shader(Stage::Fragment, Version::V100, &[src]);
     let failed = check.failed.is_some();
     drop(check);
     (PEAK.load(Ordering::Relaxed) - base, failed)

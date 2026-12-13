@@ -1,12 +1,12 @@
 use alloc::format;
 use alloc::string::String;
 
-use crate::{Phase, Stage, compile};
+use crate::{Phase, Stage, Version, compile};
 
 /// The shader must compile; returns its log.
 #[track_caller]
 pub(crate) fn ok_in(stage: Stage, src: &str) -> String {
-    let c = compile(stage, &[src]);
+    let c = compile(stage, Version::V100, &[src]);
     assert!(c.ok(), "expected {src:?} to compile, got:\n{}", c.log());
     c.log()
 }
@@ -20,7 +20,7 @@ pub(crate) fn ok(src: &str) -> String {
 /// error.
 #[track_caller]
 pub(crate) fn fails_in(stage: Stage, src: &str, fragment: &str) {
-    let c = compile(stage, &[src]);
+    let c = compile(stage, Version::V100, &[src]);
     let log = c.log();
     assert_eq!(
         c.failed,
@@ -99,7 +99,7 @@ fn qualifier_order() {
         ("void f(in const float x); void main() {}", Phase::Parse),
         ("void f(lowp in float x); void main() {}", Phase::Parse),
     ] {
-        let c = compile(Stage::Vertex, &[src]);
+        let c = compile(Stage::Vertex, Version::V100, &[src]);
         assert_eq!(c.failed, Some(phase), "{src}\n{}", c.log());
     }
     // The storage qualifiers each declaration allows (§4.3, §6.1.1).
@@ -234,16 +234,14 @@ fn invariant_rules() {
         "varying vec4 c; void f() { c = vec4(1.0); } invariant c; void main() {}",
         "before it is used",
     );
-    let c = compile(
-        v,
+    let c = compile(v, Version::V100,
         &["#pragma STDGL invariant(all)\nvarying vec4 c; void main() {}"],
     );
     assert!(c.ok(), "{}", c.log());
     assert!(c.varyings().all(|v| v.invariant));
     assert!(c.special_variables().all(|v| v.invariant));
     assert!(c.checked.as_ref().unwrap().invariant_all);
-    let c = compile(
-        v,
+    let c = compile(v, Version::V100,
         &["varying vec4 c;\n#pragma STDGL invariant(all)\nvoid main() {}"],
     );
     assert!(c.ok() && c.log().contains("undefined"), "{}", c.log());
@@ -384,8 +382,7 @@ fn function_declarations() {
 
 #[test]
 fn checked_ir_exposes_declarations() {
-    let c = compile(
-        Stage::Vertex,
+    let c = compile(Stage::Vertex, Version::V100,
         &["attribute vec4 pos; attribute vec2 unused;\n\
            uniform mediump mat4 mvp; uniform lowp vec4 tint[2];\n\
            varying lowp vec2 uv;\n\
@@ -702,8 +699,18 @@ fn builtin_stage_restrictions() {
 
 /// The folded value of the const `name` in a fragment shader.
 fn const_value(decls: &str, name: &str) -> alloc::vec::Vec<crate::fold::Value> {
-    let src = format!("precision highp float;\n{decls}\nvoid main() {{}}\n");
-    let c = compile(Stage::Fragment, &[&src]);
+    const_value_at(Version::V100, decls, name)
+}
+
+#[track_caller]
+fn const_value_at(
+    version: Version,
+    decls: &str,
+    name: &str,
+) -> alloc::vec::Vec<crate::fold::Value> {
+    let directive = if version == Version::V300 { "#version 300 es\n" } else { "" };
+    let src = format!("{directive}precision highp float;\n{decls}\nvoid main() {{}}\n");
+    let c = compile(Stage::Fragment, version, &[&src]);
     assert!(c.ok(), "{src}\n{}", c.log());
     let v = c
         .checked
@@ -820,6 +827,16 @@ fn const_folding_matches_spec_examples() {
     assert_eq!(
         const_value("const bool b = any(bvec2(false, true));", "b"),
         [B(true)]
+    );
+    // The derivatives too: a constant does not vary across the
+    // primitive, so its derivative is zero.
+    assert_eq!(
+        const_value_at(
+            Version::V300,
+            "const vec2 d = dFdx(vec2(123.0)) + dFdy(vec2(4.0)) + fwidth(vec2(5.0));",
+            "d"
+        ),
+        [F(0.0), F(0.0)]
     );
     // Structures, fields, conditionals and relational operators.
     assert_eq!(
@@ -1066,7 +1083,7 @@ fn long_chains_compile_in_bounded_stack() {
         ),
     );
     crate::parse::tests::with_stack(STACK, move || {
-        let c = compile(Stage::Fragment, &[&sum]);
+        let c = compile(Stage::Fragment, Version::V100, &[&sum]);
         assert!(c.ok(), "{}", c.log());
         let k = c
             .checked
@@ -1117,7 +1134,7 @@ fn nesting_limit_compiles_in_bounded_stack() {
     // in 256 KiB; this unoptimized build needs more than 512 KiB.
     crate::parse::tests::with_stack(1 << 20, move || {
         for src in &srcs {
-            let c = compile(Stage::Fragment, &[src]);
+            let c = compile(Stage::Fragment, Version::V100, &[src]);
             assert!(c.ok(), "{}", c.log());
         }
     });
@@ -1159,8 +1176,7 @@ fn sampler_lvalues_and_static_assignment() {
     );
     // The first assignment fails to type-check, so it does not count as
     // a static assignment of gl_FragColor (§7.2).
-    let c = compile(
-        Stage::Fragment,
+    let c = compile(Stage::Fragment, Version::V100,
         &[&main_with(
             "",
             "gl_FragColor = 1.0; gl_FragData[0] = vec4(1.0);",

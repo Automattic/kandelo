@@ -1257,6 +1257,7 @@ async function handleInit(msg: InitMessage) {
       // Node has no WebGL renderer (D-6), so the audit has no context to
       // instrument here; the option is still parsed for host parity.
       imageBuildDeterminism: msg.config.imageBuildDeterminism,
+      cpuCount: msg.config.cpuCount,
       // The kgpu GPU worker: renderer "null" unless the embedder supplied a
       // WebGL 2 factory (kgpu-node.ts).
       kgpu: nodeKgpuConfig(msg.config.kgpuWebGL2Factory, msg.config.displayPort),

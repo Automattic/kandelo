@@ -90,6 +90,9 @@ INPUT_HASH="$(kandelo_musl_input_hash "$REPO_ROOT" "$ARCH" "$CC" "$CALLTYPES_PLU
 if [ "$ENSURE" = 1 ] && [ "${KANDELO_BOOTSTRAP_FORCE_REBUILD:-0}" != 1 ] && \
     kandelo_musl_is_current "$SYSROOT" "$INPUT_HASH"; then
     echo "==> $ARCH musl sysroot is current ($INPUT_HASH)"
+    # The GL driver is a separately stamped layer that every sysroot user
+    # needs for -lEGL -lGLESv2, so --core-only installs it too.
+    bash "$REPO_ROOT/scripts/build-gl-driver.sh" --arch "$ARCH"
     if [ "$CORE_ONLY" = 0 ]; then
         bash "$REPO_ROOT/scripts/build-dri-stubs.sh" --arch "$ARCH"
     fi
@@ -563,33 +566,6 @@ rm -f "$SYSROOT/lib/drm_owned.o"
 echo "==> Installing override headers..."
 bash "$REPO_ROOT/scripts/install-overlay-headers.sh" "$SYSROOT"
 
-# ---------------------------------------------------------------
-# 9b. The GL driver: libEGL.a and libGLESv2.a (wasm32 only)
-# ---------------------------------------------------------------
-# The SDK's EGL and OpenGL ES 2.0 libraries are the Rust driver
-# (crates/kandelo-gl), built once by its own recipe and installed under both
-# names, so a program's ordinary `-lEGL -lGLESv2` link (from egl.pc and
-# glesv2.pc) reaches it (Rust GPU slice 8, ruling F16). wasm-ld keeps the
-# first archive that names a symbol, so linking both names takes every
-# member from one copy. The archive is part of the core SDK: a fresh
-# worktree's sysroot links GL programs with no further step, and
-# musl-input-hash.mjs keys the sysroot on the driver's Cargo closure.
-#
-# --out remaps the checkout and target paths, so the bytes do not depend on
-# where the worktree is (the check below) and equal any other --out build.
-# The target directory persists across sysroot builds for incremental
-# rebuilds; it holds only Cargo's build products.
-#
-# wasm64 gets no GL archive: the driver is wasm32 only (slice 2 ruling S3),
-# so a wasm64 `-lEGL` fails to link (docs/architecture.md, Known gaps).
-if [ "$ARCH" = wasm32posix ]; then
-    echo "==> Building the GL driver (crates/kandelo-gl) into libEGL.a and libGLESv2.a..."
-    CARGO_TARGET_DIR="$REPO_ROOT/target/sysroot-kandelo-gl" \
-        bash "$REPO_ROOT/crates/kandelo-gl/build-archive.sh" --out "$SYSROOT/lib/libEGL.a"
-    cp "$SYSROOT/lib/libEGL.a" "$SYSROOT/lib/libGLESv2.a"
-    bash "$REPO_ROOT/scripts/write-graphics-pkgconfig.sh" gles "$SYSROOT/lib/pkgconfig"
-fi
-
 # A sysroot object that names this checkout makes every program linking it
 # depend on where the checkout lives (see step 6). Fail here rather than as
 # a cache-winner mismatch between two worktrees hours later.
@@ -618,8 +594,15 @@ mv "$SYSROOT" "$FINAL_SYSROOT"
 SYSROOT="$FINAL_SYSROOT"
 
 # ---------------------------------------------------------------
-# 10. Build platform DRI stub libraries (libdrm, libgbm)
+# 10. Install the GL driver and the platform DRI libraries
 # ---------------------------------------------------------------
+# The GL driver (libEGL.a, libGLESv2.a) is its own stamped layer, so a
+# driver edit rebuilds it without rebuilding libc. Every sysroot user needs
+# it for -lEGL -lGLESv2, so it is installed with --core-only too. A
+# replaced core has none of its files, and the driver's persistent Cargo
+# target directory makes reinstalling it cheap.
+bash "$REPO_ROOT/scripts/build-gl-driver.sh" --arch "$ARCH"
+
 if [ "$CORE_ONLY" = 0 ]; then
     echo "==> Building platform graphics stubs..."
     bash "$REPO_ROOT/scripts/build-dri-stubs.sh" --arch "$ARCH"

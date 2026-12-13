@@ -1,8 +1,9 @@
 # FIREFOX-INVARIANT-POSITION-IGNORED
 
-Status: confirmed on Playwright Firefox 155.0, macOS 27.2.1 on arm64
-(WebGL renderer string "Apple M1, or similar"). Not tested on a released
-Firefox, on Linux or Windows, or on other GPUs.
+Status: confirmed on Playwright Firefox 155.0 and 159.0, macOS 27.2.1 on
+arm64 (WebGL renderer string "Apple M1, or similar"; the 159.0 run was on
+an Apple M5 Max). Not tested on a released Firefox, on Linux or Windows,
+or on GPUs other than Apple silicon.
 
 ## Defect
 
@@ -36,7 +37,14 @@ common_subexpression_3, loop_1}` (see
 `common_subexpression_1` shape is reproduced standalone. The other 11 are
 attributed to this defect because they fail the same way, on Firefox only,
 from the same emitted declaration, and pass on Chromium and WebKit with the
-same `deqp-gles2.wasm`. A guest program that relies on invariance for
+same `deqp-gles2.wasm`. dEQP-GLES3 fails the same 12 cases of
+`shaders.invariance`, on Firefox 159.0 only, in the OpenGL ES 3.0
+conformance run of 2026-12-10. `kandelo-glsl` emits every shader as
+`#version 300 es`, so a guest's GLSL ES 1.00 shader also reaches Firefox
+as ES 3.00. A standalone port of all of dEQP's invariance shader pairs
+(not kept in this directory) fails exactly these 12 as ES 3.00 shaders on
+Firefox 159.0, and passes all of them written as ES 1.00. A guest
+program that relies on invariance for
 multi-pass rendering (a depth pre-pass followed by `GL_EQUAL`, decals)
 sees z-fighting gaps on Firefox.
 
@@ -70,7 +78,19 @@ macOS 27.2.1 arm64):
 | chromium (`chromium` channel) | 153.0.8010.12 | not-reproduced 2 of 2 | 0 | 0 |
 | webkit | 26.6 | not-reproduced 2 of 2 | 0 | 0 |
 
-The first run, on 2026-11-28, gave the same counts. "Red" is the number of
+The first run, on 2026-11-28, gave the same counts.
+
+On 2026-12-10, `runtime-workarounds run --id
+FIREFOX-INVARIANT-POSITION-IGNORED` on Firefox 159.0 and the driver on
+the controls, 2 attempts each, macOS 27.2.1 on an Apple M5 Max:
+
+| Target | Version | Verdict | Control red | Test red |
+|---|---|---|---:|---:|
+| firefox (renderer "Apple M1, or similar") | 159.0 | reproduced 2 of 2 | 0 | 4,646 |
+| chromium (`chromium` channel) | 159.0.8154.6 | not-reproduced 2 of 2 | 0 | 0 |
+| webkit | 27.2 | not-reproduced 2 of 2 | 0 | 0 |
+
+"Red" is the number of
 pixels of the 256x256 canvas where the first shader's red was not covered
 by the second shader's green; the control draws shader B twice from two
 programs of identical text.
@@ -111,6 +131,6 @@ Not filed. The maintainer is holding this draft for now (2026-11-29).
 There is no workaround to remove. When a Firefox build no longer
 reproduces, record the observation. If it is a released Firefox
 (`firefox-stable`), set the status to `fixed-upstream`, rerun
-`scripts/run-graphics-cts.sh gles2 firefox functional.shaders.invariance`,
-and remove the Firefox invariance known gap from
+`scripts/run-graphics-cts.sh gles2 firefox functional.shaders.invariance`
+and the same for `gles3`, and remove the Firefox invariance known gap from
 `docs/graphics/kgpu-conformance.md` and `docs/browser-support.md`.

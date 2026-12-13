@@ -380,6 +380,8 @@ pub(crate) fn apply_image(
         // renderbuffer, source or sibling, gets fresh storage. A destroyed
         // object has no role.
         Command::TextureImage(TextureImage { texture, .. })
+        | Command::TexImage(kgpu_stream::TexImage { texture, .. })
+        | Command::TexStorage(kgpu_stream::TexStorage { texture, .. })
         | Command::TextureCopy(kgpu_stream::TextureCopy { texture, .. }) => {
             if matches!(plan.role((fb::TEXTURE, texture)), Some(Role::Sibling(_))) {
                 plan.set_role((fb::TEXTURE, texture), None);
@@ -395,6 +397,7 @@ pub(crate) fn apply_image(
             plan.set_role((fb::TEXTURE, texture), None);
         }
         Command::RenderbufferStorage { renderbuffer, .. }
+        | Command::RenderbufferStorageMultisample(kgpu_stream::RenderbufferStorageMultisample { renderbuffer, .. })
         | Command::RenderbufferFromBo { renderbuffer, .. }
         | Command::RenderbufferDestroy { renderbuffer } => {
             plan.set_role((fb::RENDERBUFFER, renderbuffer), None);

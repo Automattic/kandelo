@@ -86,6 +86,13 @@ const SOURCE_ROOTFS_DEMO_COMMANDS = {
     executable: "/usr/bin/love",
     command: "/usr/bin/love /usr/share/love/examples/pong",
   },
+  // raylib-gallery and the examples it starts are OpenGL ES 3.0 programs
+  // on kandelo-gl.
+  raylib: {
+    executable: "/usr/bin/raylib-gallery",
+    command: "/usr/bin/raylib-gallery",
+    executionBackend: "memory-group",
+  },
   doom: {
     executable: "/usr/bin/doom-launch",
     command: "/usr/bin/doom-launch",
@@ -246,7 +253,7 @@ export function composeSourceRootfsDemoConfig(
  * ordinary machine.
  */
 export const SOURCE_ROOTFS_KMS_PROFILES = [
-  "freeciv", "modeset", "scummvm", "sdl2", "love", "ffplay", "ffmpeg-video", "cage", "sway", "sway-sfwbar",
+  "freeciv", "modeset", "scummvm", "sdl2", "love", "raylib", "ffplay", "ffmpeg-video", "cage", "sway", "sway-sfwbar",
 ] as const;
 
 /**

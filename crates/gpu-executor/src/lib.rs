@@ -71,7 +71,8 @@
 //!   for `COPY_FLIP_Y` on the two copies (stream version 18), so an
 //!   executor never silently misreads a future flag.
 //! - Dimensions are non-negative and clear masks name only known bits.
-//! - `ReadPixels.buffer` indexes a WRITE buffer of at least `w*h*4` bytes.
+//! - `ReadPixels.buffer` indexes a WRITE buffer of at least the bytes the
+//!   read writes (`w*h*4`, or `w*h*16` for floats and integers).
 //! - Surface commands keep the context's surface table consistent, checked
 //!   in stream order against the table as earlier commands leave it: a
 //!   context starts with no surface; `SurfaceCreate` names a free nonzero
@@ -88,7 +89,8 @@
 //!   [0, 1] (the driver clamps it, as GLES requires), else `EINVAL`.
 //! - Texture commands keep the context's texture table consistent, in
 //!   stream order as for surfaces: `TextureCreate` names a free nonzero
-//!   name (`EEXIST`, `EINVAL` for 0) of a 2D or cube target, with room in
+//!   name (`EEXIST`, `EINVAL` for 0) of a 2D or cube target (or from
+//!   stream version 24 a 3D or 2D array one, `tex::target_since`), with room in
 //!   the table (`MAX_TEXTURES_PER_CONTEXT`, else `ENOSPC`); every other
 //!   texture command names a live texture (`ENOENT`). A face must belong
 //!   to the texture's target; a level and size must fit
@@ -96,30 +98,75 @@
 //!   a `tex::PIXEL_FORMATS` pair with the internal format equal to the
 //!   format; offsets and sizes are non-negative; a parameter value must be
 //!   legal (`tex::param_valid`); upload data must be a READ buffer holding
-//!   at least the image's tight bytes; a copy needs a bound surface; and a
-//!   sub-copy names its destination image's pair and a color buffer's
-//!   (RGB or RGBA) as `tex::PIXEL_FORMATS` pairs. Each violation is
-//!   `EINVAL`. Whether a region fits an image the
-//!   executor does not track: the guest driver models image sizes, and a
-//!   platform refusal faults the context at its run's check (`EPROTO`).
+//!   at least the image's tight bytes; a copy needs a bound surface and
+//!   names an unsized format or (stream version 24,
+//!   `tex::SIZED_COPIES_SINCE`) a sized color one (`copy_format_ok`); and
+//!   a sub-copy names its destination image's pair and a color buffer's
+//!   (RGB or RGBA) as `tex::PIXEL_FORMATS` pairs, or (version 24) one
+//!   unflipped `tex::ES3_COPY_PAIRS` pair for both. A `TexImage` (stream
+//!   version 24) obeys `TextureImage`'s rules with an internal format,
+//!   format and type of ES 3.0.6 Table 3.2 or 3.3 (`tex::es3_pixel_bytes`)
+//!   and depth 1; a `TexSubImage` obeys `TextureSubImage`'s with a pair
+//!   some image takes (`tex::es3_pair_bytes`), z 0 and depth 1. Of a 3D
+//!   or 2D array texture, either names the texture's own target, and its
+//!   depth, or its z range, lies within the level's `tex::max_depth`. A
+//!   `TexCopySub` names a 3D or 2D array texture's target, a layer of the
+//!   level and `TextureCopySub`'s pairs. A `TexSubImageFromBuffer` obeys
+//!   `TexSubImage`'s rules, with an unpack layout `tex::unpack_end` takes
+//!   and an offset that is a multiple of its type's element
+//!   (`tex::type_unit`), and its bytes lie inside the named buffer's
+//!   store. A `TextureParam` of `tex::TEXTURE_WRAP_R` or of OpenGL ES
+//!   3.0's level, level of detail and comparison parameters needs stream
+//!   version 24 (`tex::param_since`); a level of detail reaches the
+//!   backend as a float (`tex::param_is_float`). A `TexStorage` names its
+//!   texture's own target and obeys `TexStorage::valid`. None of these
+//!   carries data of a type WebGL 2 takes none of
+//!   (`tex::webgl_takes_data`). Each violation is `EINVAL`. Whether a
+//!   region fits an image, a sub-image's pair its image's internal
+//!   format, or a texture is immutable, the executor does not track: the
+//!   guest driver models images, and a platform refusal faults the
+//!   context at its run's check (`EPROTO`).
+//! - Sampler commands (stream version 24) keep the context's sampler
+//!   table consistent the same way: `SamplerCreate` names a free nonzero
+//!   name (`EEXIST`, `EINVAL` for 0) with room
+//!   (`MAX_SAMPLERS_PER_CONTEXT`, else `ENOSPC`); `SamplerDestroy` and
+//!   `SamplerParam` name a live sampler, and `SamplerBind` one or 0
+//!   (`ENOENT`). A `SamplerParam` names a parameter a sampler object has
+//!   (`tex::sampler_param`) with a legal value (`tex::param_valid`), and a
+//!   level of detail reaches the backend as a float; a `SamplerBind`
+//!   names a unit below `draw::UNITS`. Each violation is `EINVAL`. Which
+//!   unit samples with which sampler, or with its texture's own
+//!   parameters, is the guest driver's decision (ES 3.0.6 §3.8.2); the
+//!   executor does not re-derive it.
 //! - Buffer commands keep the context's buffer table (name -> store size)
 //!   consistent the same way: `BufferCreate` names a free nonzero name
 //!   (`EEXIST`, `EINVAL` for 0) with room (`MAX_BUFFERS_PER_CONTEXT`, else
 //!   `ENOSPC`); every other buffer command names a live buffer (`ENOENT`).
-//!   `BufferData` has a GLES 2.0 usage, a size of at most
+//!   `BufferData` has a usage of `buf::USAGES` the stream's version has
+//!   (`buf::usage_since`), a size of at most
 //!   `kgpu_stream::buf::MAX_SIZE` and a target hint of `buf::TARGETS`;
 //!   `BufferSubData`'s and `BufferRead`'s regions lie inside the store the
 //!   latest `BufferData` gave; a source is a READ buffer holding at least
 //!   the size, and a `BufferRead` destination a WRITE buffer holding at
-//!   least the size. Each violation is `EINVAL`. The executor tracks
+//!   least the size. A `BufferCopy` (stream version 24) names two live
+//!   buffers whose regions lie inside their stores and, in one buffer, do
+//!   not overlap (ES 3.0.6 §2.10.5, which WebGL 2 enforces). A
+//!   `ReadPixelsToBuffer` (stream version 24) needs a bound target as
+//!   `ReadPixels` does, reads `tex::UNSIGNED_BYTE` or `tex::FLOAT` with an
+//!   offset and a stride that are multiples of the type's size and a
+//!   stride of at least a row, and its rows lie inside the store. Each
+//!   violation is `EINVAL`. The executor tracks
 //!   store sizes because a region outside one is not a platform refusal it
 //!   could report truthfully afterwards.
 //! - Vertex attribute records name an index below `vtx::MAX_ATTRIBS`; an
 //!   `AttribPointer` names a live buffer (`ENOENT`) and a layout WebGL 2
-//!   accepts: a size of 1 to 4, a type of `vtx::TYPES`, a stride of at most
+//!   accepts: a size of 1 to 4, a type of `vtx::TYPES` (or `vtx::ES3_TYPES`
+//!   from stream version 24, a packed one of size 4), a stride of at most
 //!   `vtx::MAX_STRIDE`, and a stride and offset that are multiples of the
 //!   type's size. Each other violation is `EINVAL`. The guest driver
 //!   lowers every GLES 2.0 array outside these rules before encoding it.
+//!   An `AttribIPointer` (stream version 24) obeys the same rules with a
+//!   type of `vtx::INTEGER_TYPES`; an `AttribDivisor` takes any divisor.
 //! - Renderbuffer and framebuffer commands keep the context's renderbuffer
 //!   table and framebuffer table (name -> what each of the three attachment
 //!   points holds, and which framebuffer is bound) consistent the same way:
@@ -127,11 +174,36 @@
 //!   (`MAX_RENDERBUFFERS_PER_CONTEXT`, `MAX_FRAMEBUFFERS_PER_CONTEXT`, else
 //!   `ENOSPC`); every other command names live objects (`ENOENT`), a
 //!   nonzero `FramebufferBind` included. Storage has a format of
-//!   `kgpu_stream::fb::RENDERBUFFER_FORMATS` and dimensions in
-//!   `0..=MAX_RENDERBUFFER_SIZE`; an attachment is one of the three points,
-//!   with a renderbuffer (target `fb::RENDERBUFFER`), a texture (a face of
-//!   its target) or nothing (name and target 0), at level 0. Each violation
-//!   is `EINVAL`. Destroying a renderbuffer or texture first detaches it
+//!   `kgpu_stream::fb::RENDERBUFFER_FORMATS` (or from stream version 24
+//!   `fb::ES3_RENDERBUFFER_FORMATS`) and dimensions in
+//!   `0..=MAX_RENDERBUFFER_SIZE`; an attachment is one of the three points
+//!   (from version 24 also color attachments 1 to 3), with a renderbuffer
+//!   (target `fb::RENDERBUFFER`), a texture (a face of its target) or
+//!   nothing (name and target 0), at level 0 (from version 24 a level of
+//!   the target, and level 0 for an EGLImage sibling, which has no other).
+//!   A `FramebufferAttachLayer` names a layer of a 3D or 2D array
+//!   texture's level within its largest depth, or texture 0 to detach; a
+//!   `FramebufferBuffers` a draw mask of `fb::DRAW_MASK` and a read buffer
+//!   of `fb::READ_NONE` or a color attachment; a `ClearBuffer` obeys
+//!   `ClearBuffer::valid` and needs a bound target, as `Clear` does. A
+//!   `RenderbufferStorageMultisample` names a live renderbuffer and obeys
+//!   `RenderbufferStorageMultisample::valid` (1 to `limits::MAX_SAMPLES`
+//!   samples, no integer format) and the storage size rule. A
+//!   `BlitFramebuffer` obeys `BlitFramebuffer::valid` (with its
+//!   `BlitResolve`, if any, a multisample format for each buffer the mask
+//!   names and a renderbuffer's size) and an
+//!   `InvalidateFramebuffer` `InvalidateFramebuffer::valid`; each names
+//!   live framebuffer objects, or 0 for the bound surface, which must
+//!   then exist. A blit reads every color BO of its read framebuffer and
+//!   writes every one of its draw framebuffer; an invalidation writes its
+//!   framebuffer's. Whether a blit's buffers, sample counts and
+//!   rectangles fit each other (ES 3.0.6 §4.3.3) the guest driver
+//!   decides, as it decides completeness. A
+//!   `ReadPixels` or `ReadPixelsToBuffer` of OpenGL ES 3.0's integer or
+//!   `RGB10_A2` types (`fb::read_type_since`) needs version 24, and its
+//!   sizes follow `fb::read_pixel_bytes`. Each violation is `EINVAL`. The
+//!   BO rules count every sibling at any color point of a bound
+//!   framebuffer, whatever its draw and read buffers select. Destroying a renderbuffer or texture first detaches it
 //!   from every framebuffer that holds it (the planned stream gains those
 //!   detaches), since the executor's objects die at once; destroying the
 //!   bound framebuffer makes the surface the target again. With a
@@ -153,7 +225,11 @@
 //!   live program (`ENOENT`). Before anything runs, each interface table
 //!   is copied into executor memory (`Backend::read_guest`) and parsed
 //!   (`prog::Interface`), its counts as the record gives them; a table it
-//!   refuses is `EINVAL`. The sources are the platform's to judge: a
+//!   refuses is `EINVAL`, as is one naming a uniform type newer than the
+//!   stream's version (`prog::Interface::since`). A `ProgramCreateEs3`
+//!   table names the program's uniform blocks (at most `prog::MAX_BLOCKS`)
+//!   after its captured varyings, and the backend makes block `i` read
+//!   uniform buffer binding point `i` once the program links. The sources are the platform's to judge: a
 //!   program it refuses to compile or link is a guest driver defect (the
 //!   driver emitted the GLSL ES 3.00 and decided the GLES link), so the
 //!   context faults with `EPROTO` (`EIO` if the renderer was lost), and
@@ -177,19 +253,72 @@
 //!   constant-alpha one in the RGB pair (`draw::constant_blend_conflict`,
 //!   stream version 16; the guest driver folds such a source factor into
 //!   the fragment shader, slice 4b ruling F12);
-//!   a `TextureBind` names a unit below `draw::UNITS`, a 2D or cube target
+//!   a `TextureBind` names a unit below `draw::UNITS`, a target the
+//!   stream's version can create (`tex::target_since`)
 //!   and texture 0 (the unit samples (0, 0, 0, 1)) or a live texture of
-//!   that target (`ENOENT`, `EINVAL`). A `Draw` or `DrawIndexed` has a
+//!   that target (`ENOENT`, `EINVAL`), and a `TextureBindBlack` (stream
+//!   version 24) such a unit and target and an integer, unsigned integer
+//!   or shadow kind (`uni::SampleKind::of_black`). A `Draw` or `DrawIndexed` has a
 //!   mode of `draw::MODES`, at most `draw::MAX_VERTICES` vertices, a bound
 //!   target and a program in use; an indexed draw's type is one
 //!   `draw::index_size` knows (`draw::INDEX_TYPES`, or `UNSIGNED_INT` for
 //!   indices the driver widened), its offset a multiple of the index size and its
 //!   indices inside its buffer's store, and the draw makes the buffer's
-//!   element twin. Each violation is `EINVAL`. Whether each enabled array
-//!   covers the vertices the draw reads the executor does not decide: the
+//!   element twin. A `DrawInstanced` or `DrawIndexedInstanced` (stream
+//!   version 24) obeys its uninstanced form's rules and has at most
+//!   `draw::MAX_INSTANCES` instances. A `UniformBufferBind` (stream
+//!   version 24) names a point below `limits::MAX_UNIFORM_BUFFER_BINDINGS`,
+//!   an offset that is a multiple of `limits::UNIFORM_BUFFER_OFFSET_ALIGNMENT`
+//!   and a nonempty range inside a live buffer's store (`ENOENT` for an
+//!   unknown buffer); the range binds the buffer's other-data twin, made
+//!   first if need be, for the next draw record only, after which the
+//!   executor binds nothing at every point it bound (and at the end of the
+//!   stream): no uniform buffer stays bound where WebGL 2 forbids a buffer
+//!   bound for transform feedback to be bound elsewhere, and the guest
+//!   driver sends each draw's bindings with it. Each violation is `EINVAL`. Whether
+//!   each enabled array covers the vertices (or, for an array with a
+//!   divisor, the instances) the draw reads the executor does not decide: the
 //!   guest driver checks it from its model, and a draw the platform
 //!   refuses is a guest driver defect (`EPROTO`, the backend writing what
-//!   failed to the console).
+//!   failed to the console). A `FeedbackDraw` (stream version 24) obeys
+//!   `DrawInstanced`'s rules with a mode of `draw::feedback_mode_ok`, and
+//!   the program in use captures into exactly as many points as the record
+//!   has ranges: a prefix of `draw::FEEDBACK_POINTS`, the rest all zero,
+//!   each of a distinct live buffer (`ENOENT`), non-empty, word aligned
+//!   and inside the buffer's store. The guest driver decides the ranges,
+//!   starting where its session's writes reached, and refuses a draw that
+//!   would overflow one, so the executor keeps no capture state between
+//!   records. An `AttribDetach` (stream version 24) names an attribute
+//!   below `vtx::MAX_ATTRIBS`.
+//! - Query records (stream version 24): a `QueryBegin` or `QueryEnd`
+//!   names a target of `query::TARGETS`; a `QueryBegin` names a target
+//!   with no active query and a `QueryEnd` one with an active query, in
+//!   stream order from the context's active queries; and a `QueryEnd`'s
+//!   `dst` is `query::NO_RESULT` or a WRITE entry holding at least
+//!   `query::RESULT_BYTES`. Each violation is `EINVAL`. Which query
+//!   object is active, and the §2.14 errors around it, the guest driver
+//!   decides.
+//!
+//! Occlusion queries are segmented. Every kgpu context shares one platform
+//! context, which has one active query per target, and the executor also
+//! draws for itself (keeping a surface's contents, splitting depth and
+//! stencil texels), so a platform query cannot stay open from a guest's
+//! `QueryBegin` to its `QueryEnd`. Instead, the first draw of the context
+//! after its begin opens a platform query (a segment), and the segment
+//! stays open only across the commands `keeps_segments` lists, which draw
+//! nothing of the executor's own; any other command, another context's
+//! run, the end of the batch and the `QueryEnd` close it, and the next
+//! draw opens another. A query with no segment had no draw, so no sample
+//! passed. The result is the OR of the segments' answers (§4.1.6): a
+//! `QueryEnd` with a destination queues it with its batch, and `poll`
+//! writes it (`Backend::post_readback`) once the batch's fence has
+//! signaled and the platform has answered its segments, before the batch's
+//! `Retired`, so a guest that waits for the seqno reads the result. A
+//! batch holding one is fenced even if it ends in a read. A query still
+//! active across batches folds each answered segment into itself at the
+//! poll, so its segments stay bounded. A fault or destroy of the context
+//! ends its segments and deletes them with its queued results; nothing is
+//! written.
 //!
 //! Each kgpu buffer has up to two platform buffers (Ruling S15, `Twin`):
 //! WebGL 2 fixes a buffer's type at its first bind and never copies data
@@ -207,6 +336,20 @@
 //! store table, which follows execution, so a seed copies the store as the
 //! stream has left it at that point.
 //!
+//! OpenGL ES 3.0's buffer targets need no third type: WebGL 2 makes every
+//! one but `ELEMENT_ARRAY_BUFFER` other data, and binds either type to the
+//! copy targets, so `BufferData.target` stays a two-valued hint. A
+//! `BufferCopy` (stream version 24) copies into each twin the destination
+//! has from the source's twin of the same type, which is made (and seeded)
+//! first if the source lacks it: WebGL 2 refuses a copy between the types
+//! (`copyBufferSubData`), and a twin, once made, stays. A
+//! `ReadPixelsToBuffer` reads into the other-data twin, the only type
+//! WebGL 2 binds to `PIXEL_PACK_BUFFER`; an element twin is then seeded
+//! from it again, so both still hold one store. A `FeedbackDraw` captures
+//! into the other-data twins, the only type WebGL 2 binds to
+//! `TRANSFORM_FEEDBACK_BUFFER`, made before any range binds, and seeds
+//! element twins from them after the draw in the same way.
+//!
 //! A sub-copy whose source and destination component sizes differ
 //! (`tex::copy_converts`) is legal GLES 2.0 that WebGL 2 refuses as one
 //! CopyTexSubImage2D (ES 3.0.6 §3.8.5), so the executor makes it in steps
@@ -221,12 +364,22 @@
 //!   (`tex::pack_rgba8`) and uploaded, `COPY_CHUNK_BYTES` of RGBA8 at a
 //!   time so a 4096-wide copy holds 16 rows, not the whole image.
 //!
+//! An upload of `FLOAT_32_UNSIGNED_INT_24_8_REV` texels into a
+//! `DEPTH32F_STENCIL8` image is legal OpenGL ES 3.0 that WebGL 2 refuses
+//! (it takes the type only without data), so the executor splits the
+//! texels into depth and stencil in executor memory, `COPY_CHUNK_BYTES` at
+//! a time, and has the backend draw them into the image
+//! (`depth_stencil`, `Backend::depth_stencil_sub_image`).
+//!
 //! A context is accepted only if the renderer meets every limit behind the
 //! guest driver's fixed implementation values
 //! (`kgpu_stream::REQUIRED_LIMITS`): otherwise the driver would report a
 //! limit the renderer cannot honour, so the context answers `ContextLost`
 //! with `ENOTSUP`. The renderer is checked once, at the first context it
-//! accepts.
+//! accepts. OpenGL ES 3.0's fixed values need more of the renderer
+//! (`kgpu_stream::REQUIRED_LIMITS_ES3`), which WebGL 2 does not promise:
+//! a context asks for them with `RequireEs3Limits`, and one the renderer
+//! falls short of faults with `ENOTSUP`, while it keeps serving the rest.
 //!
 //! A violation faults the submitting context: the backend releases it and
 //! every surface it holds, it answers `ContextLost` with a negative errno,
@@ -240,6 +393,7 @@
 extern crate alloc;
 
 pub mod backend;
+mod depth_stencil;
 mod images;
 mod presenter;
 pub mod replay;
@@ -253,9 +407,10 @@ use alloc::vec::Vec;
 
 use backend::{Backend, ReadTarget, Twin};
 use kgpu_stream::{
-    CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Command, MAX_SURFACE_DIM, REQUIRED_EXTENSIONS,
-    REQUIRED_LIMITS, STREAM_HEADER_SIZE, SURFACE_DEPTH_STENCIL, StateBlock, TextureCopySub, TextureImage,
-    TextureSubImage, buf, draw, fb, prog, tex, uni, vtx,
+    AttribIPointer, AttribPointer, CLEAR_COLOR_BIT, CLEAR_DEPTH_BIT, CLEAR_STENCIL_BIT, Command, Limit,
+    MAX_SURFACE_DIM, REQUIRED_EXTENSIONS, REQUIRED_LIMITS, REQUIRED_LIMITS_ES3, STREAM_HEADER_SIZE,
+    SURFACE_DEPTH_STENCIL, StateBlock, TexCopySub, TexImage, TexSubImage, TextureCopySub, TextureImage,
+    TextureSubImage, buf, draw, fb, prog, query, tex, uni, vtx,
 };
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::{
@@ -272,6 +427,10 @@ pub const MAX_SURFACES_PER_CONTEXT: usize = 64;
 /// The most textures one context may hold at once
 /// (`kgpu_stream::tex::MAX_TEXTURES`, which the guest driver mirrors).
 pub const MAX_TEXTURES_PER_CONTEXT: usize = tex::MAX_TEXTURES;
+
+/// The most sampler objects one context may hold at once
+/// (`kgpu_stream::tex::MAX_SAMPLERS`, which the guest driver mirrors).
+pub const MAX_SAMPLERS_PER_CONTEXT: usize = tex::MAX_SAMPLERS;
 
 /// The most buffers one context may hold at once
 /// (`kgpu_stream::buf::MAX_BUFFERS`, which the guest driver mirrors).
@@ -361,8 +520,11 @@ impl Surfaces {
                 self.names[self.len] = surface;
                 self.len += 1;
             }
-            Command::SurfaceBo { surface, depth_bits, stencil_bits, .. } => {
-                if surface == 0 || !SURFACE_DEPTH_STENCIL.contains(&(depth_bits, stencil_bits)) {
+            Command::SurfaceBo { surface, depth_bits, stencil_bits, samples, .. } => {
+                if surface == 0
+                    || !SURFACE_DEPTH_STENCIL.contains(&(depth_bits, stencil_bits))
+                    || i32::from(samples) > kgpu_stream::limits::MAX_SAMPLES
+                {
                     return Err(EINVAL);
                 }
                 if self.position(surface).is_some() {
@@ -374,7 +536,7 @@ impl Surfaces {
                 self.names[self.len] = surface;
                 self.len += 1;
             }
-            Command::SurfaceColor { surface, .. } => {
+            Command::SurfaceColor { surface, .. } | Command::SurfaceResolve { surface } => {
                 self.position(surface).ok_or(ENOENT)?;
             }
             Command::SurfaceDestroy { surface } => {
@@ -393,12 +555,30 @@ impl Surfaces {
                 }
                 self.bound = surface;
             }
+            // A blit or invalidation names its framebuffers itself; 0 is
+            // the bound surface.
+            Command::BlitFramebuffer(b) => {
+                if (b.read == 0 || b.draw == 0) && self.bound == 0 {
+                    return Err(EINVAL);
+                }
+            }
+            Command::InvalidateFramebuffer(i) => {
+                if i.framebuffer == 0 && self.bound == 0 {
+                    return Err(EINVAL);
+                }
+            }
             Command::Clear { .. }
+            | Command::ClearBuffer(_)
             | Command::ReadPixels { .. }
+            | Command::ReadPixelsToBuffer(_)
             | Command::TextureCopy(_)
             | Command::TextureCopySub(_)
+            | Command::TexCopySub(_)
             | Command::Draw { .. }
-            | Command::DrawIndexed { .. } => {
+            | Command::DrawIndexed { .. }
+            | Command::DrawInstanced { .. }
+            | Command::DrawIndexedInstanced { .. }
+            | Command::FeedbackDraw(_) => {
                 if self.bound == 0 && !framebuffer_bound {
                     return Err(EINVAL);
                 }
@@ -410,6 +590,11 @@ impl Surfaces {
             | Command::TextureDestroy { .. }
             | Command::TextureImage(_)
             | Command::TextureSubImage(_)
+            | Command::TexImage(_)
+            | Command::TexSubImage(_)
+            | Command::TexSubImageFromBuffer(_)
+            | Command::TexStorage(_)
+            | Command::TextureBindBlack { .. }
             | Command::TextureParam { .. }
             | Command::GenerateMipmap { .. }
             | Command::BufferCreate { .. }
@@ -419,9 +604,12 @@ impl Surfaces {
             | Command::RenderbufferCreate { .. }
             | Command::RenderbufferDestroy { .. }
             | Command::RenderbufferStorage { .. }
+            | Command::RenderbufferStorageMultisample(_)
             | Command::FramebufferCreate { .. }
             | Command::FramebufferDestroy { .. }
             | Command::FramebufferAttach(_)
+            | Command::FramebufferAttachLayer(_)
+            | Command::FramebufferBuffers { .. }
             | Command::FramebufferBind { .. }
             | Command::AttribPointer(_)
             | Command::AttribEnable { .. }
@@ -442,23 +630,53 @@ impl Surfaces {
             | Command::TextureFromImage { .. }
             | Command::RenderbufferFromImage { .. }
             | Command::TextureOrphan { .. }
-            | Command::TextureKeep(_) => {}
+            | Command::TextureKeep(_)
+            | Command::RequireEs3Limits
+            | Command::AttribIPointer(_)
+            | Command::AttribCurrentI { .. }
+            | Command::AttribDivisor { .. }
+            | Command::BufferCopy { .. }
+            | Command::SamplerCreate { .. }
+            | Command::SamplerDestroy { .. }
+            | Command::SamplerParam { .. }
+            | Command::SamplerBind { .. }
+            | Command::AttribDetach { .. }
+            | Command::UniformBufferBind { .. }
+            | Command::QueryBegin { .. }
+            | Command::QueryEnd { .. } => {}
         }
         Ok(())
     }
 }
 
 /// A window surface (stream version 17, ruling G9): the BO that keys its
-/// depth and stencil (the window's idle back, never written), and the BO
-/// its color buffer is now (none until the first `SurfaceColor`).
+/// depth and stencil (the window's idle back, never written), the BO its
+/// color buffer is now (none until the first `SurfaceColor`), and its
+/// samples per pixel (0 single-sampled, stream version 24).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BoSurface {
     anchor: u32,
     color: Option<u32>,
+    samples: u8,
 }
 
 /// A context's window surfaces by surface name.
 type BoSurfaces = BTreeMap<u32, BoSurface>;
+
+/// A window's device storage beside its frames (`Backend::surface_bo`):
+/// (anchor BO, depth bits, stencil bits, samples), one store per key, made
+/// at its first use and freed with its anchor.
+type WindowStorageKey = (u32, u32, u32, u32);
+
+/// The device storage, at `kgpu_accounted_bytes` per plane and sample, of
+/// a window storage key at its anchor's size: a depth and stencil plane
+/// if it has either, and for a multisampled window a color plane, each of
+/// `samples` samples.
+fn window_storage_bytes(key: WindowStorageKey, width: u32, height: u32) -> u64 {
+    let (_, depth, stencil, samples) = key;
+    let planes = u64::from(depth | stencil != 0) + u64::from(samples != 0);
+    planes * u64::from(samples.max(1)) * kgpu_accounted_bytes(width, height)
+}
 
 /// A context's EGLImage siblings (`GL_OES_EGL_image`): object name -> BO.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -486,9 +704,9 @@ struct BoPlan<'a> {
     siblings: Cow<'a, Siblings>,
     units: Units,
     writes: Vec<u32>,
-    /// The windows' depth and stencil storage the stream makes: (anchor
-    /// BO, depth bits, stencil bits), each once (Task 7 review M5).
-    depth: Vec<(u32, u32, u32)>,
+    /// The windows' depth, stencil and multisampled storage the stream
+    /// makes: (anchor BO, depth bits, stencil bits, samples), each once.
+    depth: Vec<WindowStorageKey>,
 }
 
 impl BoPlan<'_> {
@@ -534,14 +752,29 @@ fn target_bos(
     surfaces: &Surfaces,
     framebuffers: &Framebuffers,
     plan: &BoPlan<'_>,
-) -> Result<(Option<u32>, Option<u32>), i32> {
-    if framebuffers.bound != 0 {
-        return Ok((framebuffer_color_bo(framebuffers, plan, framebuffers.bound), None));
+) -> Result<(ColorBos, Option<u32>), i32> {
+    named_target_bos(surfaces, framebuffers, plan, framebuffers.bound)
+}
+
+/// `target_bos` of framebuffer object `framebuffer`, or of the bound
+/// surface for 0, whatever is bound.
+fn named_target_bos(
+    surfaces: &Surfaces,
+    framebuffers: &Framebuffers,
+    plan: &BoPlan<'_>,
+    framebuffer: u32,
+) -> Result<(ColorBos, Option<u32>), i32> {
+    if framebuffer != 0 {
+        return Ok((framebuffer_color_bos(framebuffers, plan, framebuffer), None));
     }
+    let mut colors = [None; fb::COLOR_ATTACHMENTS];
     match plan.bo_surfaces.get(&surfaces.bound) {
         Some(BoSurface { color: None, .. }) => Err(EINVAL),
-        Some(&BoSurface { anchor, color }) => Ok((color, Some(anchor))),
-        None => Ok((None, None)),
+        Some(&BoSurface { anchor, color, .. }) => {
+            colors[0] = color;
+            Ok((colors, Some(anchor)))
+        }
+        None => Ok((colors, None)),
     }
 }
 
@@ -561,27 +794,36 @@ fn apply_bo(
 ) -> Result<(), i32> {
     let texture_sibling = |plan: &BoPlan<'_>, texture: u32| plan.siblings.textures.get(&texture).copied();
     match *command {
-        Command::SurfaceBo { surface, anchor, .. } => {
+        Command::SurfaceBo { surface, anchor, depth_bits, stencil_bits, samples } => {
             let (bo, access) = entry_bo(view, anchor)?;
             if access & KGPU_ACCESS_READ == 0 {
                 return Err(EACCES);
             }
-            plan.bo_surfaces.to_mut().insert(surface, BoSurface { anchor: bo, color: None });
-            if let Command::SurfaceBo { depth_bits, stencil_bits, .. } = *command {
-                let key = (bo, u32::from(depth_bits), u32::from(stencil_bits));
-                if (key.1 | key.2) != 0 && !plan.depth.contains(&key) {
-                    plan.depth.try_reserve(1).map_err(|_| ENOMEM)?;
-                    plan.depth.push(key);
-                }
+            plan.bo_surfaces.to_mut().insert(surface, BoSurface { anchor: bo, color: None, samples });
+            let key = (bo, u32::from(depth_bits), u32::from(stencil_bits), u32::from(samples));
+            if (key.1 | key.2 | key.3) != 0 && !plan.depth.contains(&key) {
+                plan.depth.try_reserve(1).map_err(|_| ENOMEM)?;
+                plan.depth.push(key);
             }
         }
+        // Stream version 24: the resolve writes the window's color BO, so
+        // the window must have one, listed WRITE, and be multisampled.
+        Command::SurfaceResolve { surface } => {
+            let Some(&BoSurface { color: Some(color), samples: 1.., .. }) = plan.bo_surfaces.get(&surface) else {
+                return Err(EINVAL);
+            };
+            listed(view, color, true)?;
+            plan.wrote(color)?;
+        }
         Command::SurfaceColor { surface, buffer } => {
-            let Some(&BoSurface { anchor, .. }) = plan.bo_surfaces.get(&surface) else { return Err(EINVAL) };
+            let Some(&BoSurface { anchor, samples, .. }) = plan.bo_surfaces.get(&surface) else {
+                return Err(EINVAL);
+            };
             // Stream version 18: the detach a swap ends with (ruling F19).
             // The window then names no BO, so no later bind of it writes
             // the frame the display shows.
             if buffer == kgpu_stream::SURFACE_COLOR_NONE {
-                plan.bo_surfaces.to_mut().insert(surface, BoSurface { anchor, color: None });
+                plan.bo_surfaces.to_mut().insert(surface, BoSurface { anchor, color: None, samples });
                 return Ok(());
             }
             let (bo, access) = entry_bo(view, buffer)?;
@@ -593,7 +835,7 @@ fn apply_bo(
             if bo == anchor || size(bo).is_none() || size(bo) != size(anchor) {
                 return Err(EINVAL);
             }
-            plan.bo_surfaces.to_mut().insert(surface, BoSurface { anchor, color: Some(bo) });
+            plan.bo_surfaces.to_mut().insert(surface, BoSurface { anchor, color: Some(bo), samples });
             // The window renders into it from now on.
             plan.wrote(bo)?;
         }
@@ -607,7 +849,7 @@ fn apply_bo(
         // 7 review I3: a refused bind leaves it bound), so the bind is a
         // write of the run and needs WRITE.
         Command::SurfaceBind { surface } => {
-            if let Some(&BoSurface { anchor, color }) = plan.bo_surfaces.get(&surface) {
+            if let Some(&BoSurface { anchor, color, .. }) = plan.bo_surfaces.get(&surface) {
                 listed(view, anchor, false)?;
                 if let Some(color) = color {
                     listed(view, color, true)?;
@@ -616,15 +858,15 @@ fn apply_bo(
             }
         }
         Command::FramebufferBind { framebuffer } => {
-            let (color, anchor) = if framebuffer == 0 {
-                target_bos(surfaces, framebuffers, plan).unwrap_or((None, None))
+            let (colors, anchor) = if framebuffer == 0 {
+                target_bos(surfaces, framebuffers, plan).unwrap_or(([None; fb::COLOR_ATTACHMENTS], None))
             } else {
-                (framebuffer_color_bo(framebuffers, plan, framebuffer), None)
+                (framebuffer_color_bos(framebuffers, plan, framebuffer), None)
             };
             if let Some(anchor) = anchor {
                 listed(view, anchor, false)?;
             }
-            if let Some(color) = color {
+            for color in colors.into_iter().flatten() {
                 listed(view, color, true)?;
                 plan.wrote(color)?;
             }
@@ -646,12 +888,14 @@ fn apply_bo(
         // Re-specifying a sibling, or destroying it, ends the relation: a
         // re-specified sibling is a fresh object (OES_EGL_image's orphaning).
         Command::TextureImage(TextureImage { texture, .. })
+        | Command::TexImage(TexImage { texture, .. })
+        | Command::TexStorage(kgpu_stream::TexStorage { texture, .. })
         | Command::TextureCopy(kgpu_stream::TextureCopy { texture, .. })
         | Command::TextureFromImage { texture, .. }
         | Command::TextureDestroy { texture } => {
             if let Command::TextureCopy(_) = command {
-                let (color, anchor) = target_bos(surfaces, framebuffers, plan)?;
-                for bo in color.into_iter().chain(anchor) {
+                let (colors, anchor) = target_bos(surfaces, framebuffers, plan)?;
+                for bo in colors.into_iter().flatten().chain(anchor) {
                     listed(view, bo, false)?;
                 }
             }
@@ -665,21 +909,31 @@ fn apply_bo(
             }
         }
         Command::RenderbufferStorage { renderbuffer, .. }
+        | Command::RenderbufferStorageMultisample(kgpu_stream::RenderbufferStorageMultisample { renderbuffer, .. })
         | Command::RenderbufferFromImage { renderbuffer, .. }
         | Command::RenderbufferDestroy { renderbuffer } => {
             if plan.siblings.renderbuffers.contains_key(&renderbuffer) {
                 plan.siblings.to_mut().renderbuffers.remove(&renderbuffer);
             }
         }
-        Command::TextureSubImage(TextureSubImage { texture, .. }) => {
+        Command::TextureSubImage(TextureSubImage { texture, .. })
+        | Command::TexSubImage(TexSubImage { texture, .. })
+        | Command::TexSubImageFromBuffer(kgpu_stream::TexSubImageFromBuffer { texture, .. }) => {
             if let Some(bo) = texture_sibling(plan, texture) {
                 listed(view, bo, true)?;
                 plan.wrote(bo)?;
             }
         }
+        // A 3D or 2D array texture is never a sibling: it only reads.
+        Command::TexCopySub(_) => {
+            let (colors, anchor) = target_bos(surfaces, framebuffers, plan)?;
+            for bo in colors.into_iter().flatten().chain(anchor) {
+                listed(view, bo, false)?;
+            }
+        }
         Command::TextureCopySub(t) => {
-            let (color, anchor) = target_bos(surfaces, framebuffers, plan)?;
-            for bo in color.into_iter().chain(anchor) {
+            let (colors, anchor) = target_bos(surfaces, framebuffers, plan)?;
+            for bo in colors.into_iter().flatten().chain(anchor) {
                 listed(view, bo, false)?;
             }
             if let Some(bo) = texture_sibling(plan, t.texture) {
@@ -699,12 +953,21 @@ fn apply_bo(
                 listed(view, bo, false)?;
             }
         }
+        // Only a 2D texture is ever a sibling, so the units track the 2D
+        // target alone: a unit's 3D, 2D array or cube texture samples no
+        // BO.
         Command::TextureBind { unit, target, texture } => {
             if target == tex::TEXTURE_2D {
                 plan.units[unit as usize] = texture;
                 if let Some(bo) = texture_sibling(plan, texture) {
                     listed(view, bo, false)?;
                 }
+            }
+        }
+        // A black texture is no sibling: the unit samples no BO.
+        Command::TextureBindBlack { unit, target, .. } => {
+            if target == tex::TEXTURE_2D {
+                plan.units[unit as usize] = 0;
             }
         }
         // Attaching binds the framebuffer in GL (the backend attaches
@@ -716,21 +979,40 @@ fn apply_bo(
                 fb::RENDERBUFFER => plan.siblings.renderbuffers.get(&a.name).copied(),
                 _ => None,
             };
-            for bo in sibling.into_iter().chain(framebuffer_color_bo(framebuffers, plan, a.framebuffer)) {
+            // A sibling has one level, its BO's (a texture's level 0).
+            if sibling.is_some() && a.level != 0 {
+                return Err(EINVAL);
+            }
+            for bo in sibling.into_iter().chain(framebuffer_color_bos(framebuffers, plan, a.framebuffer).into_iter().flatten()) {
                 listed(view, bo, true)?;
                 plan.wrote(bo)?;
             }
         }
-        Command::Clear { .. } | Command::Draw { .. } | Command::DrawIndexed { .. } => {
-            let (color, anchor) = target_bos(surfaces, framebuffers, plan)?;
+        // A 3D or 2D array texture is never a sibling, but the bind the
+        // attach makes holds the framebuffer's other color points.
+        Command::FramebufferAttachLayer(kgpu_stream::FramebufferAttachLayer { framebuffer, .. })
+        | Command::FramebufferBuffers { framebuffer, .. } => {
+            for bo in framebuffer_color_bos(framebuffers, plan, framebuffer).into_iter().flatten() {
+                listed(view, bo, true)?;
+                plan.wrote(bo)?;
+            }
+        }
+        Command::Clear { .. }
+        | Command::ClearBuffer(_)
+        | Command::Draw { .. }
+        | Command::DrawIndexed { .. }
+        | Command::DrawInstanced { .. }
+        | Command::DrawIndexedInstanced { .. }
+        | Command::FeedbackDraw(_) => {
+            let (colors, anchor) = target_bos(surfaces, framebuffers, plan)?;
             if let Some(anchor) = anchor {
                 listed(view, anchor, false)?;
             }
-            if let Some(color) = color {
+            for color in colors.into_iter().flatten() {
                 listed(view, color, true)?;
                 plan.wrote(color)?;
             }
-            if !matches!(command, Command::Clear { .. }) && !plan.siblings.textures.is_empty() {
+            if !matches!(command, Command::Clear { .. } | Command::ClearBuffer(_)) && !plan.siblings.textures.is_empty() {
                 for i in 0..plan.units.len() {
                     if let Some(bo) = texture_sibling(plan, plan.units[i]) {
                         listed(view, bo, false)?;
@@ -738,10 +1020,38 @@ fn apply_bo(
                 }
             }
         }
-        Command::ReadPixels { .. } => {
-            let (color, anchor) = target_bos(surfaces, framebuffers, plan)?;
-            for bo in color.into_iter().chain(anchor) {
+        Command::ReadPixels { .. } | Command::ReadPixelsToBuffer(_) => {
+            let (colors, anchor) = target_bos(surfaces, framebuffers, plan)?;
+            for bo in colors.into_iter().flatten().chain(anchor) {
                 listed(view, bo, false)?;
+            }
+        }
+        // A blit reads every color BO of its read framebuffer and writes
+        // every one of its draw framebuffer, whatever the read and draw
+        // buffers select, as a bind would. The same BO on both sides is
+        // listed for writing.
+        Command::BlitFramebuffer(b) => {
+            let (reads, read_anchor) = named_target_bos(surfaces, framebuffers, plan, b.read)?;
+            let (writes, draw_anchor) = named_target_bos(surfaces, framebuffers, plan, b.draw)?;
+            for bo in reads.into_iter().flatten().chain(read_anchor).chain(draw_anchor) {
+                if !writes.contains(&Some(bo)) {
+                    listed(view, bo, false)?;
+                }
+            }
+            for bo in writes.into_iter().flatten() {
+                listed(view, bo, true)?;
+                plan.wrote(bo)?;
+            }
+        }
+        // Invalidating makes the contents undefined: a write.
+        Command::InvalidateFramebuffer(i) => {
+            let (colors, anchor) = named_target_bos(surfaces, framebuffers, plan, i.framebuffer)?;
+            if let Some(anchor) = anchor {
+                listed(view, anchor, false)?;
+            }
+            for color in colors.into_iter().flatten() {
+                listed(view, color, true)?;
+                plan.wrote(color)?;
             }
         }
         _ => {}
@@ -755,6 +1065,40 @@ type Textures = BTreeMap<u32, u32>;
 /// The target of live texture `texture`.
 fn texture_target(textures: &Textures, texture: u32) -> Result<u32, i32> {
     textures.get(&texture).copied().ok_or(ENOENT)
+}
+
+/// An OpenGL ES 3.0 image record's `target` names an image of
+/// `texture`'s (`tex::es3_image_target`), and `level` exists for it: the
+/// level's largest width and height, and its largest depth.
+fn check_es3_image(textures: &Textures, texture: u32, target: u32, level: i32) -> Result<(i32, i32), i32> {
+    let of = texture_target(textures, texture)?;
+    if tex::es3_image_target(target) != Some(of) {
+        return Err(EINVAL);
+    }
+    Ok((tex::max_size(of, level).ok_or(EINVAL)?, tex::max_depth(of, level).ok_or(EINVAL)?))
+}
+
+/// The `TextureImage` a `TexImage` of a 2D texture's or a cube face's
+/// image is to the backend's 2D calls.
+fn texture_image(t: &TexImage) -> TextureImage {
+    TextureImage {
+        texture: t.texture,
+        face: t.target,
+        level: t.level,
+        internalformat: t.internalformat,
+        width: t.width,
+        height: t.height,
+        format: t.format,
+        type_: t.type_,
+        buffer: t.buffer,
+        buffer_offset: t.buffer_offset,
+    }
+}
+
+/// Whether `target` names a 3D or 2D array texture's image, which has a
+/// depth.
+fn is_volume(target: u32) -> bool {
+    matches!(target, tex::TEXTURE_3D | tex::TEXTURE_2D_ARRAY)
 }
 
 /// `face` belongs to `texture`'s target, and `level` exists for it.
@@ -771,8 +1115,9 @@ fn check_face(textures: &Textures, texture: u32, face: u32, level: i32) -> Resul
 fn apply_texture(textures: &mut Cow<'_, Textures>, command: &Command) -> Result<(), i32> {
     let non_negative = |values: &[i32]| values.iter().all(|&v| v >= 0);
     match *command {
+        // `check` has matched the target against the stream's version.
         Command::TextureCreate { texture, target } => {
-            if texture == 0 || (target != tex::TEXTURE_2D && target != tex::TEXTURE_CUBE_MAP) {
+            if texture == 0 || tex::target_since(target).is_none() {
                 return Err(EINVAL);
             }
             if textures.contains_key(&texture) {
@@ -811,13 +1156,57 @@ fn apply_texture(textures: &mut Cow<'_, Textures>, command: &Command) -> Result<
                 return Err(EINVAL);
             }
         }
+        // OpenGL ES 3.0's images (stream version 24): a 2D texture's or a
+        // cube face's has depth 1, a 3D or 2D array texture's a depth
+        // within the level's, and a combination of Table 3.2 or 3.3.
+        // Data of `FLOAT_32_UNSIGNED_INT_24_8_REV` is drawn into the image
+        // (`depth_stencil`), which a 3D texture's never is: depth and
+        // stencil images are 2D, array and cube map images only (§3.8.3).
+        Command::TexImage(t) => {
+            let (max, max_depth) = check_es3_image(textures, t.texture, t.target, t.level)?;
+            let square = tex::face_target(t.target) != Some(tex::TEXTURE_CUBE_MAP) || t.width == t.height;
+            let depth = if is_volume(t.target) { (0..=max_depth).contains(&t.depth) } else { t.depth == 1 };
+            if !(0..=max).contains(&t.width)
+                || !(0..=max).contains(&t.height)
+                || !depth
+                || !square
+                || tex::es3_pixel_bytes(t.internalformat, t.format, t.type_).is_none()
+                || (t.target == tex::TEXTURE_3D && depth_stencil::drawn(t.type_))
+            {
+                return Err(EINVAL);
+            }
+        }
+        Command::TexSubImage(t) => {
+            check_es3_region(textures, t.texture, t.target, t.level, [t.x, t.y, t.z], [t.width, t.height, t.depth])?;
+            if tex::es3_pair_bytes(t.format, t.type_).is_none()
+                || (t.target == tex::TEXTURE_3D && depth_stencil::drawn(t.type_))
+            {
+                return Err(EINVAL);
+            }
+        }
+        // Its layout and store are `check`'s and `apply_buffer`'s.
+        Command::TexSubImageFromBuffer(t) => {
+            check_es3_region(textures, t.texture, t.target, t.level, [t.x, t.y, t.z], [t.width, t.height, t.depth])?;
+        }
+        // One layer of a 3D or 2D array image, with `TextureCopySub`'s
+        // pairs.
+        Command::TexCopySub(t) => {
+            if !is_volume(t.target) {
+                return Err(EINVAL);
+            }
+            let region = [t.xoffset, t.yoffset, t.zoffset];
+            check_es3_region(textures, t.texture, t.target, t.level, region, [t.width, t.height, 1])?;
+            if !copy_pairs_ok((t.format, t.type_), (t.source_format, t.source_type), t.flip_y) {
+                return Err(EINVAL);
+            }
+        }
         Command::TextureCopy(t) => {
             let max = check_face(textures, t.texture, t.face, t.level)?;
             let square = t.face == tex::TEXTURE_2D || t.width == t.height;
             if !(0..=max).contains(&t.width)
                 || !(0..=max).contains(&t.height)
                 || !square
-                || !tex::FORMATS.contains(&t.internalformat)
+                || !copy_format_ok(t.internalformat, t.flip_y)
             {
                 return Err(EINVAL);
             }
@@ -827,20 +1216,21 @@ fn apply_texture(textures: &mut Cow<'_, Textures>, command: &Command) -> Result<
             if !non_negative(&[t.xoffset, t.yoffset, t.width, t.height])
                 || i64::from(t.xoffset) + i64::from(t.width) > i64::from(max)
                 || i64::from(t.yoffset) + i64::from(t.height) > i64::from(max)
-                || tex::bytes_per_pixel(t.format, t.type_).is_none()
-                || tex::bytes_per_pixel(t.source_format, t.source_type).is_none()
-                || !matches!(t.source_format, tex::RGB | tex::RGBA | tex::RED | tex::RG)
-                // The driver copies no half floats (Known gaps), and the
-                // copy steps would hand WebGL the unlowered type.
-                || t.type_ == tex::HALF_FLOAT_OES
-                || t.source_type == tex::HALF_FLOAT_OES
+                || !copy_pairs_ok((t.format, t.type_), (t.source_format, t.source_type), t.flip_y)
             {
                 return Err(EINVAL);
             }
         }
-        Command::TextureParam { texture, pname, value } => {
+        // `check` has matched the parameter and value to the version.
+        Command::TextureParam { texture, .. } => {
             texture_target(textures, texture)?;
-            if !tex::param_valid(pname, value) {
+        }
+        // `check` has matched the record's shape to its target, which must
+        // be the texture's. Whether the texture is immutable already the
+        // executor does not track: WebGL 2 refuses a second storage, or an
+        // image specification after one, and the run's check reports it.
+        Command::TexStorage(t) => {
+            if texture_target(textures, t.texture)? != t.target {
                 return Err(EINVAL);
             }
         }
@@ -858,12 +1248,103 @@ fn apply_texture(textures: &mut Cow<'_, Textures>, command: &Command) -> Result<
     Ok(())
 }
 
+/// A sub-copy's destination image pair and source color buffer pair: both
+/// `tex::PIXEL_FORMATS` pairs, the source's of a color buffer's formats.
+/// The driver copies no half floats (Known gaps), and the copy steps
+/// would hand WebGL the unlowered type. A copy into a sized image may
+/// instead name one `tex::ES3_COPY_PAIRS` pair on both sides, which is
+/// one platform copy (`tex::copy_converts`): never a flipped one, which
+/// goes in steps those pairs have no pixels for.
+fn copy_pairs_ok(dest: (u32, u32), source: (u32, u32), flip_y: bool) -> bool {
+    if dest == source && tex::ES3_COPY_PAIRS.contains(&dest) {
+        return !flip_y;
+    }
+    tex::bytes_per_pixel(dest.0, dest.1).is_some()
+        && tex::bytes_per_pixel(source.0, source.1).is_some()
+        && matches!(source.0, tex::RGB | tex::RGBA | tex::RED | tex::RG)
+        && dest.1 != tex::HALF_FLOAT_OES
+        && source.1 != tex::HALF_FLOAT_OES
+}
+
+/// A `TextureCopy`'s internal format: an unsized one, or a sized color
+/// one. A flipped copy's source is an RGBA8 window surface, whose
+/// component sizes only the 8-bit unsigned normalized linear formats
+/// match (ES 3.0.6 §3.8.5), and `copy_flipped` specifies those as their
+/// unsigned byte pairs.
+fn copy_format_ok(internalformat: u32, flip_y: bool) -> bool {
+    if tex::FORMATS.contains(&internalformat) {
+        return true;
+    }
+    if flip_y {
+        return matches!(internalformat, tex::R8 | tex::RG8 | tex::RGB8 | tex::RGBA8);
+    }
+    tex::sized(internalformat).is_some_and(|s| matches!(s.base, tex::RED | tex::RG | tex::RGB | tex::RGBA))
+}
+
+/// An OpenGL ES 3.0 region record's image exists (`check_es3_image`) and
+/// the region, at `at` of `size`, is non-negative and lies within the
+/// level's largest image: x and y within its width and height, z within
+/// its depth. A 2D image or a cube face's region has z 0 and depth 1.
+fn check_es3_region(textures: &Textures, texture: u32, target: u32, level: i32, at: [i32; 3], size: [i32; 3])
+    -> Result<(), i32> {
+    let (max, max_depth) = check_es3_image(textures, texture, target, level)?;
+    let within =
+        |at: i32, size: i32, max: i32| at >= 0 && size >= 0 && i64::from(at) + i64::from(size) <= i64::from(max);
+    let z_ok = if is_volume(target) { within(at[2], size[2], max_depth) } else { (at[2], size[2]) == (0, 1) };
+    if !within(at[0], size[0], max) || !within(at[1], size[1], max) || !z_ok {
+        return Err(EINVAL);
+    }
+    Ok(())
+}
+
+/// A context's sampler objects by name (stream version 24).
+type Samplers = BTreeSet<u32>;
+
+/// Check one sampler command against the table and apply its effect on
+/// it; the table is copied only when a command changes it. `check` has
+/// matched a parameter and its value, and a unit, to the record.
+fn apply_sampler(samplers: &mut Cow<'_, Samplers>, command: &Command) -> Result<(), i32> {
+    match *command {
+        Command::SamplerCreate { sampler } => {
+            if sampler == 0 {
+                return Err(EINVAL);
+            }
+            if samplers.contains(&sampler) {
+                return Err(EEXIST);
+            }
+            if samplers.len() == MAX_SAMPLERS_PER_CONTEXT {
+                return Err(ENOSPC);
+            }
+            samplers.to_mut().insert(sampler);
+        }
+        Command::SamplerDestroy { sampler } => {
+            if !samplers.contains(&sampler) {
+                return Err(ENOENT);
+            }
+            samplers.to_mut().remove(&sampler);
+        }
+        Command::SamplerParam { sampler, .. } => {
+            if !samplers.contains(&sampler) {
+                return Err(ENOENT);
+            }
+        }
+        Command::SamplerBind { sampler, .. } => {
+            if sampler != 0 && !samplers.contains(&sampler) {
+                return Err(ENOENT);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// A context's buffers: name -> store size in bytes.
 type Buffers = BTreeMap<u32, u32>;
 
-/// Check one buffer command against the table and apply its effect on it;
-/// the table is copied only when a command changes it.
-fn apply_buffer(buffers: &mut Cow<'_, Buffers>, command: &Command) -> Result<(), i32> {
+/// Check one buffer command of a stream of `version` against the table and
+/// apply its effect on it; the table is copied only when a command changes
+/// it.
+fn apply_buffer(buffers: &mut Cow<'_, Buffers>, command: &Command, version: u16) -> Result<(), i32> {
     let size_of = |buffer: u32| buffers.get(&buffer).copied().ok_or(ENOENT);
     match *command {
         Command::BufferCreate { buffer } => {
@@ -884,7 +1365,8 @@ fn apply_buffer(buffers: &mut Cow<'_, Buffers>, command: &Command) -> Result<(),
         }
         Command::BufferData { buffer, size, usage, target, .. } => {
             size_of(buffer)?;
-            if !buf::USAGES.contains(&usage) || size > buf::MAX_SIZE || !buf::TARGETS.contains(&target) {
+            let usage_known = buf::usage_since(usage).is_some_and(|since| since <= version);
+            if !usage_known || size > buf::MAX_SIZE || !buf::TARGETS.contains(&target) {
                 return Err(EINVAL);
             }
             buffers.to_mut().insert(buffer, size);
@@ -895,15 +1377,59 @@ fn apply_buffer(buffers: &mut Cow<'_, Buffers>, command: &Command) -> Result<(),
                 return Err(EINVAL);
             }
         }
+        Command::BufferCopy { read, write, read_offset, write_offset, size } => {
+            let inside = |offset: u32, store: u32| u64::from(offset) + u64::from(size) <= u64::from(store);
+            if !inside(read_offset, size_of(read)?) || !inside(write_offset, size_of(write)?) {
+                return Err(EINVAL);
+            }
+            let disjoint = u64::from(read_offset) + u64::from(size) <= u64::from(write_offset)
+                || u64::from(write_offset) + u64::from(size) <= u64::from(read_offset);
+            if read == write && size != 0 && !disjoint {
+                return Err(EINVAL);
+            }
+        }
+        Command::ReadPixelsToBuffer(r) => {
+            let store = size_of(r.buffer)?;
+            if pack_end(&r)? > u64::from(store) {
+                return Err(EINVAL);
+            }
+        }
+        // ES 3.0.6 §3.7.1: an upload from a pixel unpack buffer reads only
+        // its store, as WebGL 2 also requires.
+        Command::TexSubImageFromBuffer(t) => {
+            let store = size_of(t.buffer)?;
+            if tex::unpack_end(&t).ok_or(EINVAL)? > u64::from(store) {
+                return Err(EINVAL);
+            }
+        }
+        // Each capture range lies inside its store: WebGL 2 refuses a
+        // draw that would write past it, and the guest driver checks
+        // first (OpenGL ES 3.0.6 §2.15.2).
+        Command::FeedbackDraw(f) => {
+            for r in &f.ranges[..f.points()] {
+                if u64::from(r.offset) + u64::from(r.size) > u64::from(size_of(r.buffer)?) {
+                    return Err(EINVAL);
+                }
+            }
+        }
+        // A uniform block reads only the range, which WebGL 2 requires to
+        // lie inside the store at the draw.
+        Command::UniformBufferBind { buffer, offset, size, .. } => {
+            if u64::from(offset) + u64::from(size) > u64::from(size_of(buffer)?) {
+                return Err(EINVAL);
+            }
+        }
         // An array may name a buffer of any size: a draw reads it, and
         // the guest driver checks its range first.
-        Command::AttribPointer(p) => {
-            size_of(p.buffer)?;
+        Command::AttribPointer(AttribPointer { buffer, .. })
+        | Command::AttribIPointer(AttribIPointer { buffer, .. }) => {
+            size_of(buffer)?;
         }
         // The indices lie inside the store: WebGL refuses a draw that
         // reads past it, and the guest driver checks first (§2.8 as
-        // WebGL requires; slice 4b review focus 5).
-        Command::DrawIndexed { count, type_, buffer, offset, .. } => {
+        // WebGL requires).
+        Command::DrawIndexed { count, type_, buffer, offset, .. }
+        | Command::DrawIndexedInstanced { count, type_, buffer, offset, .. } => {
             let store = size_of(buffer)?;
             let size = draw::index_size(type_).ok_or(EINVAL)?;
             if u64::from(offset) + u64::from(count) * u64::from(size) > u64::from(store) {
@@ -927,6 +1453,26 @@ struct Store {
 /// A context's stores by buffer name.
 type Stores = BTreeMap<u32, Store>;
 
+/// The usage hint a twin's WebGL storage is given for a store of `usage`.
+/// ES 3.0.6 §2.10.2 makes usage a performance hint that changes no
+/// behavior, and the driver answers `BUFFER_USAGE` from its own state, so
+/// the hint WebGL gets is the executor's choice.
+///
+/// [RUNTIME-WORKAROUND: CHROMIUM-READ-USAGE-SHADOW-COPY] Chromium's
+/// readback copies of `*_READ` buffers fail a fence's flush on an element
+/// array and crash the GPU process when such a buffer is fenced, written
+/// and stored smaller, losing every context, so WebGL gets the drawing
+/// usage of the same frequency. Readback (`getBufferSubData`) is correct
+/// with any usage; only Chromium's acceleration of it is given up.
+fn webgl_usage(usage: u32) -> u32 {
+    match usage {
+        buf::STREAM_READ => buf::STREAM_DRAW,
+        buf::STATIC_READ => buf::STATIC_DRAW,
+        buf::DYNAMIC_READ => buf::DYNAMIC_DRAW,
+        _ => usage,
+    }
+}
+
 /// Makes buffer `buffer`'s `twin` exist: created, and seeded from the
 /// opposite twin if that one holds a store (module docs).
 fn ensure_twin(backend: &mut impl Backend, stores: &mut Stores, context: u32, buffer: u32, twin: Twin) -> Result<(), i32> {
@@ -938,7 +1484,7 @@ fn ensure_twin(backend: &mut impl Backend, stores: &mut Stores, context: u32, bu
     store.twins[twin as usize] = true;
     let from = twin.opposite();
     if store.twins[from as usize] && store.size != 0 {
-        backend.seed_buffer(context, buffer, from, store.size, store.usage).map_err(errno)?;
+        backend.seed_buffer(context, buffer, from, store.size, webgl_usage(store.usage)).map_err(errno)?;
     }
     Ok(())
 }
@@ -952,18 +1498,41 @@ fn twins_of(stores: &Stores, buffer: u32) -> Result<impl Iterator<Item = Twin>, 
 /// A context's renderbuffer names.
 type Renderbuffers = alloc::collections::BTreeSet<u32>;
 
-/// What one attachment point of a framebuffer object holds: (kind, name),
-/// `fb::RENDERBUFFER` or `fb::TEXTURE`.
-/// What one attachment point holds: (`fb::TEXTURE` or `fb::RENDERBUFFER`,
-/// name, attach target), the target a texture's face (2D or a cube face)
-/// so the point can be attached again after its storage changes.
-type Attached = Option<(u32, u32, u32)>;
+/// What one attachment point holds: `fb::TEXTURE` or `fb::RENDERBUFFER`,
+/// the name, and the attach target (a texture's face: 2D or a cube face;
+/// a 3D or 2D array texture's own target), level and layer (`None` but
+/// for a layer of a 3D or 2D array texture), so the point can be attached
+/// again after its storage changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Point {
+    kind: u32,
+    name: u32,
+    target: u32,
+    level: i32,
+    layer: Option<i32>,
+}
+
+impl Point {
+    /// The record that attaches this point of `framebuffer` again.
+    fn attach(&self, framebuffer: u32, attachment: u32) -> Command {
+        match self.layer {
+            Some(layer) => Command::FramebufferAttachLayer(kgpu_stream::FramebufferAttachLayer {
+                framebuffer, attachment, texture: self.name, level: self.level, layer,
+            }),
+            None => Command::FramebufferAttach(kgpu_stream::FramebufferAttach {
+                framebuffer, attachment, kind: self.kind, name: self.name, target: self.target, level: self.level,
+            }),
+        }
+    }
+}
+
+type Attached = Option<Point>;
 
 /// A context's framebuffer objects (name -> each of `fb::ATTACHMENTS`), and
 /// the bound one (0: the bound surface is the target).
 #[derive(Clone, Debug, Default)]
 struct Framebuffers {
-    objects: BTreeMap<u32, [Attached; 3]>,
+    objects: BTreeMap<u32, [Attached; fb::ATTACHMENTS.len()]>,
     bound: u32,
 }
 
@@ -973,7 +1542,13 @@ fn detach_everywhere(framebuffers: &mut Cow<'_, Framebuffers>, kind: u32, name: 
     let holders: Vec<(u32, usize)> = framebuffers
         .objects
         .iter()
-        .flat_map(|(&f, points)| points.iter().enumerate().filter(|(_, a)| matches!(a, Some((k, n, _)) if (*k, *n) == (kind, name))).map(move |(i, _)| (f, i)))
+        .flat_map(|(&f, points)| {
+            points
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| a.is_some_and(|p| (p.kind, p.name) == (kind, name)))
+                .map(move |(i, _)| (f, i))
+        })
         .collect();
     for (framebuffer, i) in holders {
         framebuffers.to_mut().objects.get_mut(&framebuffer).expect("listed")[i] = None;
@@ -997,11 +1572,14 @@ fn detach_everywhere(framebuffers: &mut Cow<'_, Framebuffers>, kind: u32, name: 
 fn storage_object(command: &Command) -> Option<(u32, u32)> {
     match *command {
         Command::TextureImage(TextureImage { texture, .. })
+        | Command::TexImage(TexImage { texture, .. })
+        | Command::TexStorage(kgpu_stream::TexStorage { texture, .. })
         | Command::TextureCopy(kgpu_stream::TextureCopy { texture, .. })
         | Command::TextureFromBo { texture, .. }
         | Command::TextureFromImage { texture, .. }
         | Command::TextureOrphan { texture } => Some((fb::TEXTURE, texture)),
         Command::RenderbufferStorage { renderbuffer, .. }
+        | Command::RenderbufferStorageMultisample(kgpu_stream::RenderbufferStorageMultisample { renderbuffer, .. })
         | Command::RenderbufferFromBo { renderbuffer, .. }
         | Command::RenderbufferFromImage { renderbuffer, .. } => Some((fb::RENDERBUFFER, renderbuffer)),
         // A color renderbuffer's storage moves into a texture (Task 12).
@@ -1037,8 +1615,8 @@ fn reattach_everywhere(
 ) -> Result<(), i32> {
     for (&framebuffer, points) in &framebuffers.objects {
         for (i, attached) in points.iter().enumerate() {
-            let Some((k, n, target)) = *attached else { continue };
-            if (k, n) != (kind, name) {
+            let Some(point) = *attached else { continue };
+            if (point.kind, point.name) != (kind, name) {
                 continue;
             }
             if let Some(bo) = bo {
@@ -1046,28 +1624,32 @@ fn reattach_everywhere(
                 plan.wrote(bo)?;
             }
             out.try_reserve(1).map_err(|_| ENOMEM)?;
-            out.push(Command::FramebufferAttach(kgpu_stream::FramebufferAttach {
-                framebuffer,
-                attachment: fb::ATTACHMENTS[i],
-                kind,
-                name,
-                target,
-                level: 0,
-            }));
+            out.push(point.attach(framebuffer, fb::ATTACHMENTS[i]));
         }
     }
     Ok(())
 }
 
-/// The color BO of framebuffer object `framebuffer`, if a sibling is
-/// attached at its color point.
-fn framebuffer_color_bo(framebuffers: &Framebuffers, plan: &BoPlan<'_>, framebuffer: u32) -> Option<u32> {
-    match framebuffers.objects.get(&framebuffer).and_then(|points| points[0]) {
-        Some((fb::TEXTURE, name, _)) => plan.siblings.textures.get(&name).copied(),
-        Some((fb::RENDERBUFFER, name, _)) => plan.siblings.renderbuffers.get(&name).copied(),
-        _ => None,
+/// The BOs of framebuffer object `framebuffer`'s color attachments that
+/// are siblings, one per color point. Every one counts, whatever the
+/// object's draw and read buffers select: the BO rules need only bound
+/// what a run may touch, and a bind makes GL hold them all.
+fn framebuffer_color_bos(framebuffers: &Framebuffers, plan: &BoPlan<'_>, framebuffer: u32) -> ColorBos {
+    let mut out = [None; fb::COLOR_ATTACHMENTS];
+    let Some(points) = framebuffers.objects.get(&framebuffer) else { return out };
+    for (i, bo) in out.iter_mut().enumerate() {
+        *bo = match points[fb::color_point(i)] {
+            Some(Point { kind: fb::TEXTURE, name, .. }) => plan.siblings.textures.get(&name).copied(),
+            Some(Point { kind: fb::RENDERBUFFER, name, .. }) => plan.siblings.renderbuffers.get(&name).copied(),
+            _ => None,
+        };
     }
+    out
 }
+
+/// The color BOs of a target, one per color point a framebuffer object
+/// has (a window surface's is the first).
+type ColorBos = [Option<u32>; fb::COLOR_ATTACHMENTS];
 
 /// Check one renderbuffer or framebuffer command against the tables and
 /// apply its effect on them; a destroy of an attached renderbuffer or
@@ -1078,8 +1660,14 @@ fn apply_framebuffer(
     framebuffers: &mut Cow<'_, Framebuffers>,
     textures: &Textures,
     command: &Command,
+    version: u16,
     out: &mut Vec<Command>,
 ) -> Result<(), i32> {
+    // An attachment point the stream's version has.
+    let point = |attachment: u32| match fb::attachment_since(attachment) {
+        Some(since) if since <= version => fb::attachment_index(attachment).ok_or(EINVAL),
+        _ => Err(EINVAL),
+    };
     let live_framebuffer = |framebuffers: &Framebuffers, f: u32| {
         if framebuffers.objects.contains_key(&f) { Ok(()) } else { Err(ENOENT) }
     };
@@ -1108,8 +1696,34 @@ fn apply_framebuffer(
                 return Err(ENOENT);
             }
             let dim = 0..=kgpu_stream::limits::MAX_RENDERBUFFER_SIZE;
-            if !fb::RENDERBUFFER_FORMATS.contains(&internalformat) || !dim.contains(&width) || !dim.contains(&height) {
+            let known = fb::renderbuffer_format_since(internalformat).is_some_and(|since| since <= version);
+            if !known || !dim.contains(&width) || !dim.contains(&height) {
                 return Err(EINVAL);
+            }
+        }
+        // Stream version 24: 1 to MAX_SAMPLES samples of a format that is
+        // not integer (`RenderbufferStorageMultisample::valid`).
+        Command::RenderbufferStorageMultisample(r) => {
+            if !renderbuffers.contains(&r.renderbuffer) {
+                return Err(ENOENT);
+            }
+            let dim = 0..=kgpu_stream::limits::MAX_RENDERBUFFER_SIZE;
+            if !r.valid() || !dim.contains(&r.width) || !dim.contains(&r.height) {
+                return Err(EINVAL);
+            }
+        }
+        // A blit and an invalidation name live framebuffer objects, or 0
+        // for the bound surface (checked with the surface table).
+        Command::BlitFramebuffer(b) => {
+            for f in [b.read, b.draw] {
+                if f != 0 {
+                    live_framebuffer(framebuffers, f)?;
+                }
+            }
+        }
+        Command::InvalidateFramebuffer(i) => {
+            if i.framebuffer != 0 {
+                live_framebuffer(framebuffers, i.framebuffer)?;
             }
         }
         Command::TextureDestroy { texture } => detach_everywhere(framebuffers, fb::TEXTURE, texture, out)?,
@@ -1123,7 +1737,7 @@ fn apply_framebuffer(
             if framebuffers.objects.len() == MAX_FRAMEBUFFERS_PER_CONTEXT {
                 return Err(ENOSPC);
             }
-            framebuffers.to_mut().objects.insert(framebuffer, [None; 3]);
+            framebuffers.to_mut().objects.insert(framebuffer, [None; fb::ATTACHMENTS.len()]);
         }
         Command::FramebufferDestroy { framebuffer } => {
             live_framebuffer(framebuffers, framebuffer)?;
@@ -1143,28 +1757,62 @@ fn apply_framebuffer(
         }
         Command::FramebufferAttach(a) => {
             live_framebuffer(framebuffers, a.framebuffer)?;
-            let i = fb::attachment_index(a.attachment).ok_or(EINVAL)?;
-            if a.level != 0 {
-                return Err(EINVAL);
-            }
+            let i = point(a.attachment)?;
+            // GLES 2.0 attaches level 0 only (§4.4.3); stream version 24
+            // any level of the texture's target (ES 3.0.6 §4.4.2.4).
+            let level_ok = |target: u32| match version {
+                ..=23 => a.level == 0,
+                _ => tex::max_size(target, a.level).is_some(),
+            };
             let attached = match a.kind {
-                fb::NONE if a.name == 0 && a.target == 0 => None,
-                fb::RENDERBUFFER if a.target == fb::RENDERBUFFER => {
+                fb::NONE if a.name == 0 && a.target == 0 && a.level == 0 => None,
+                fb::RENDERBUFFER if a.target == fb::RENDERBUFFER && a.level == 0 => {
                     if !renderbuffers.contains(&a.name) {
                         return Err(ENOENT);
                     }
-                    Some((fb::RENDERBUFFER, a.name, fb::RENDERBUFFER))
+                    Some(Point { kind: fb::RENDERBUFFER, name: a.name, target: fb::RENDERBUFFER, level: 0, layer: None })
                 }
                 fb::TEXTURE => {
                     let target = texture_target(textures, a.name)?;
-                    if tex::face_target(a.target) != Some(target) {
+                    if tex::face_target(a.target) != Some(target) || !level_ok(target) {
                         return Err(EINVAL);
                     }
-                    Some((fb::TEXTURE, a.name, a.target))
+                    Some(Point { kind: fb::TEXTURE, name: a.name, target: a.target, level: a.level, layer: None })
                 }
                 _ => return Err(EINVAL),
             };
             framebuffers.to_mut().objects.get_mut(&a.framebuffer).expect("checked above")[i] = attached;
+        }
+        // Stream version 24: a layer of a 3D or 2D array texture's level,
+        // within the level's largest depth, or 0 to detach.
+        Command::FramebufferAttachLayer(a) => {
+            live_framebuffer(framebuffers, a.framebuffer)?;
+            let i = point(a.attachment)?;
+            let attached = if a.texture == 0 {
+                if (a.level, a.layer) != (0, 0) {
+                    return Err(EINVAL);
+                }
+                None
+            } else {
+                let target = texture_target(textures, a.texture)?;
+                let depth = if is_volume(target) { tex::max_depth(target, a.level) } else { None };
+                if !depth.is_some_and(|depth| (0..depth).contains(&a.layer)) {
+                    return Err(EINVAL);
+                }
+                Some(Point { kind: fb::TEXTURE, name: a.texture, target, level: a.level, layer: Some(a.layer) })
+            };
+            framebuffers.to_mut().objects.get_mut(&a.framebuffer).expect("checked above")[i] = attached;
+        }
+        // Stream version 24: draw buffers select color attachments only in
+        // their own place (ES 3.0.6 §4.2.1), so they are a mask; the read
+        // buffer is a color attachment or none.
+        Command::FramebufferBuffers { framebuffer, draw, read } => {
+            live_framebuffer(framebuffers, framebuffer)?;
+            let read_ok = read == fb::READ_NONE
+                || (fb::COLOR_ATTACHMENT0..fb::COLOR_ATTACHMENT0 + fb::COLOR_ATTACHMENTS as u32).contains(&read);
+            if draw & !fb::DRAW_MASK != 0 || !read_ok {
+                return Err(EINVAL);
+            }
         }
         _ => {}
     }
@@ -1176,6 +1824,9 @@ fn apply_framebuffer(
 struct Programs {
     names: alloc::collections::BTreeSet<u32>,
     current: u32,
+    /// The binding points each live program that captures transform
+    /// feedback writes: 1 interleaved, else one a varying.
+    captures: BTreeMap<u32, u32>,
 }
 
 /// Check one program command against the table and apply its effect on
@@ -1197,7 +1848,11 @@ fn apply_program(
             }
             let table = entry_len(view, p.interface)?;
             *interface_bytes = interface_bytes.saturating_add(table);
+            // A program that captures varyings captures what its mode
+            // allows (the decoder took only GL buffer modes).
+            let captures = (p.varyings, p.mode) != (0, 0);
             if p.program == 0
+                || (captures && !prog::feedback_ok(p.varyings, p.mode))
                 || table > prog::MAX_INTERFACE_BYTES as u64
                 || *interface_bytes > prog::MAX_STREAM_INTERFACE_BYTES as u64
             {
@@ -1210,6 +1865,10 @@ fn apply_program(
                 return Err(ENOSPC);
             }
             programs.to_mut().names.insert(p.program);
+            if captures {
+                let points = if p.mode == prog::SEPARATE_ATTRIBS { p.varyings } else { 1 };
+                programs.to_mut().captures.insert(p.program, points);
+            }
         }
         Command::ProgramDestroy { program } => {
             if !programs.names.contains(&program) {
@@ -1219,6 +1878,7 @@ fn apply_program(
                 return Err(EBUSY);
             }
             programs.to_mut().names.remove(&program);
+            programs.to_mut().captures.remove(&program);
         }
         Command::UniformData(u) => {
             if !programs.names.contains(&u.program) {
@@ -1227,8 +1887,18 @@ fn apply_program(
         }
         // WebGL refuses a draw with no program in use; the guest driver
         // draws nothing then (GLES 2.0.25 §2.10.3: undefined, no error).
-        Command::Draw { .. } | Command::DrawIndexed { .. } => {
+        Command::Draw { .. }
+        | Command::DrawIndexed { .. }
+        | Command::DrawInstanced { .. }
+        | Command::DrawIndexedInstanced { .. } => {
             if programs.current == 0 {
+                return Err(EINVAL);
+            }
+        }
+        // A capture names a range for each binding point the program in
+        // use writes, which WebGL 2 requires before it begins.
+        Command::FeedbackDraw(f) => {
+            if programs.captures.get(&programs.current) != Some(&(f.points() as u32)) {
                 return Err(EINVAL);
             }
         }
@@ -1256,6 +1926,7 @@ struct Live {
     renderbuffers: Renderbuffers,
     framebuffers: Framebuffers,
     programs: Programs,
+    samplers: Samplers,
     /// Each live program's uniform locations and their types, from its
     /// interface table: what a `UniformData` may name.
     locations: Locations,
@@ -1267,8 +1938,101 @@ struct Live {
     /// Its image table and what its objects are to images (stream
     /// version 19, `images`).
     images: images::ContextImages,
+    /// Its active occlusion queries, by `query::TARGETS` index (stream
+    /// version 24), which execution (not planning) maintains.
+    queries: ActiveQueries,
     /// The persistent bytes these tables are accounted at (Ruling F9).
     footprint: usize,
+}
+
+/// One occlusion query a context has active, from its `QueryBegin` to its
+/// `QueryEnd` (module docs): whether a segment already answered that a
+/// sample passed, the ended segments not yet answered, oldest first, and
+/// the segment the platform has active now, if any.
+#[derive(Clone, Debug, Default)]
+struct ActiveQuery {
+    passed: bool,
+    segments: Vec<u32>,
+    open: Option<u32>,
+}
+
+/// A context's active occlusion queries, by `query::TARGETS` index.
+type ActiveQueries = [Option<ActiveQuery>; query::TARGETS.len()];
+
+/// An ended occlusion query whose result goes to guest memory at `dst`:
+/// the OR of its segments' results (module docs), written before the
+/// `Retired` of the batch whose submit ended it.
+#[derive(Debug)]
+struct PendingResult {
+    context: u32,
+    dst: ReadTarget,
+    passed: bool,
+    segments: Vec<u32>,
+}
+
+/// Which commands leave a context's open query segments open: those whose
+/// backend work is a draw the queries count, or state no backend call
+/// draws for. Every other command ends them first, since a backend may
+/// draw internally (an image copy through a draw, depth and stencil texels
+/// drawn into an image), and such a draw must count toward no query.
+fn keeps_segments(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Draw { .. }
+            | Command::DrawIndexed { .. }
+            | Command::DrawInstanced { .. }
+            | Command::DrawIndexedInstanced { .. }
+            | Command::FeedbackDraw(_)
+            | Command::Viewport { .. }
+            | Command::ClearColor { .. }
+            | Command::Clear { .. }
+            | Command::ClearBuffer(_)
+            | Command::SetState(_)
+            | Command::DrawState(_)
+            | Command::TextureBind { .. }
+            | Command::TextureBindBlack { .. }
+            | Command::SamplerBind { .. }
+            | Command::UniformData(_)
+            | Command::UniformBufferBind { .. }
+            | Command::AttribPointer(_)
+            | Command::AttribIPointer(_)
+            | Command::AttribEnable { .. }
+            | Command::AttribCurrent { .. }
+            | Command::AttribCurrentI { .. }
+            | Command::AttribDivisor { .. }
+            | Command::AttribDetach { .. }
+            | Command::ProgramUse { .. }
+            | Command::BufferCreate { .. }
+            | Command::BufferData { .. }
+            | Command::BufferSubData { .. }
+            | Command::BufferCopy { .. }
+            | Command::QueryBegin { .. }
+            | Command::QueryEnd { .. }
+    )
+}
+
+/// Check one query command against the context's active targets, as the
+/// stream leaves them, and apply it: a `QueryBegin` names a target with no
+/// active query, a `QueryEnd` one with an active query (`EINVAL`). The
+/// guest driver raises OpenGL ES 3.0's errors for both (§2.14) and sends
+/// neither then.
+fn apply_query(active: &mut [bool; query::TARGETS.len()], command: &Command) -> Result<(), i32> {
+    match *command {
+        Command::QueryBegin { target } => {
+            let i = query::index(target).ok_or(EINVAL)?;
+            if core::mem::replace(&mut active[i], true) {
+                return Err(EINVAL);
+            }
+        }
+        Command::QueryEnd { target, .. } => {
+            let i = query::index(target).ok_or(EINVAL)?;
+            if !core::mem::replace(&mut active[i], false) {
+                return Err(EINVAL);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// A program's uniform locations by program name (`Live::locations`).
@@ -1338,9 +2102,9 @@ pub const PERSISTENT_CEILING: usize = 8 << 20;
 
 /// The accounted bytes of one table entry (a B-tree map entry, with the
 /// node overhead amortized), and of a framebuffer object's, which holds
-/// three attachment points.
+/// six attachment points.
 const TABLE_ENTRY_BYTES: usize = 48;
-const FRAMEBUFFER_ENTRY_BYTES: usize = 96;
+const FRAMEBUFFER_ENTRY_BYTES: usize = 48 + 24 * fb::ATTACHMENTS.len();
 
 /// The accounted bytes of a live context holding these tables: its entry,
 /// each table entry (a buffer's twice: its size and its store record),
@@ -1351,11 +2115,14 @@ fn footprint(
     renderbuffers: &Renderbuffers,
     framebuffers: &Framebuffers,
     programs: &Programs,
+    samplers: &Samplers,
     locations: &Locations,
 ) -> usize {
     core::mem::size_of::<State>()
         + TABLE_ENTRY_BYTES
-        + TABLE_ENTRY_BYTES * (textures.len() + 2 * buffers.len() + renderbuffers.len() + programs.names.len())
+        + TABLE_ENTRY_BYTES
+            * (textures.len() + 2 * buffers.len() + renderbuffers.len() + programs.names.len() + samplers.len()
+                + programs.captures.len())
         + FRAMEBUFFER_ENTRY_BYTES * framebuffers.objects.len()
         + locations.values().map(ProgramLocations::bytes).sum::<usize>()
 }
@@ -1372,7 +2139,8 @@ fn check_uniforms(commands: &[Command], tables: &[Vec<u8>], live: &Locations) ->
         match *command {
             Command::ProgramCreate(p) => {
                 let table = tables.next().ok_or(EPROTO)?;
-                let table = prog::Interface::parse(table, p.attributes, p.uniforms).ok_or(EINVAL)?;
+                let table =
+                    prog::Interface::parse(table, p.attributes, p.uniforms, p.varyings, p.blocks).ok_or(EINVAL)?;
                 let locations = ProgramLocations::from_table(&table, p.uniforms)?;
                 changes.try_reserve(1).map_err(|_| ENOMEM)?;
                 changes.push((p.program, Some(locations)));
@@ -1478,7 +2246,12 @@ struct Run {
 /// 14: regression replays (slice 7 Task 11, ruling J8): `ge_capture`,
 /// `ge_replay_feed`, `ge_replay_finish` and `ge_replay_message`; imports `capture_write`,
 /// `capture_copy`, `replay_backing` and `replay_poke` (`replay.rs`).
-pub const GE_INTERFACE_VERSION: u32 = 14;
+/// 15: stream version 24, OpenGL ES 3.0: `create_program_es3`,
+/// `uniform_buffer`, 3D and array texture uploads and copies, immutable
+/// storage, sampler objects, framebuffer layers, draw buffers, blits,
+/// multisampled renderbuffers, transform feedback and occlusion queries
+/// (`build-wasm.sh` lists every import).
+pub const GE_INTERFACE_VERSION: u32 = 15;
 
 /// A texture image description (a pair, `type_` nonzero) in WebGL 2's
 /// spelling: the internal format to give it, and the format and type it is
@@ -1515,6 +2288,9 @@ pub const GE_DEVICE_FAULT: u32 = u32::MAX;
 struct Fenced {
     fence: u32,
     retire: Vec<(u32, u64)>,
+    /// The occlusion query results the batch's submits ended, posted
+    /// before its `Retired` answers.
+    results: Vec<PendingResult>,
 }
 
 /// A kgpu BO's device storage, as the executor's device table holds it
@@ -1614,6 +2390,10 @@ pub struct Executor<B: Backend> {
     limits_met: bool,
     /// The renderer's shortfall has been said once (`check_limits`).
     limits_reported: bool,
+    /// The renderer has been found to meet `REQUIRED_LIMITS_ES3`, and
+    /// its shortfall has been said once (`check_es3_limits`).
+    es3_limits_met: bool,
+    es3_limits_reported: bool,
     /// The bytes every live context's tables are accounted at (Ruling F9).
     persistent: usize,
     /// `PERSISTENT_CEILING`, lower in tests.
@@ -1633,7 +2413,7 @@ pub struct Executor<B: Backend> {
     /// The windows' depth and stencil storage the backend holds, by (anchor
     /// BO, depth bits, stencil bits), each at its accounted bytes; freed
     /// with the anchor.
-    window_depth: BTreeMap<(u32, u32, u32), u64>,
+    window_depth: BTreeMap<WindowStorageKey, u64>,
     /// The BOs the current run's submissions list WRITE (ruling G4): what
     /// zero on fault clears (slice 5 Task 7) before another reader can see
     /// what a faulted run wrote. Cleared when a run ends.
@@ -1652,6 +2432,16 @@ pub struct Executor<B: Backend> {
     /// Capturing for a regression replay (slice 7 J8, `replay.rs`):
     /// test-only, off unless the shell starts it.
     capturing: bool,
+    /// The context whose occlusion query segments the platform may have
+    /// active: only the current run's context, since every run ends them
+    /// (module docs).
+    segments_open: Option<u32>,
+    /// The occlusion query results the submits run since the last `flush`
+    /// ended; a flush hands them to its batch.
+    results: Vec<PendingResult>,
+    /// Every segment id named and not yet deleted, and the next to try.
+    segment_ids: BTreeSet<u32>,
+    next_segment: u32,
     /// Each context fault's `run_write_bos`, for tests.
     #[cfg(test)]
     pub(crate) faulted_write_bos: Vec<(u32, Vec<u32>)>,
@@ -1671,6 +2461,8 @@ impl<B: Backend> Executor<B> {
             device_fault: false,
             limits_met: false,
             limits_reported: false,
+            es3_limits_met: false,
+            es3_limits_reported: false,
             persistent: 0,
             ceiling: PERSISTENT_CEILING,
             bos: BTreeMap::new(),
@@ -1687,6 +2479,10 @@ impl<B: Backend> Executor<B> {
             offers: Vec::new(),
             next_image_key: 1,
             capturing: false,
+            segments_open: None,
+            results: Vec::new(),
+            segment_ids: BTreeSet::new(),
+            next_segment: 1,
             #[cfg(test)]
             faulted_write_bos: Vec::new(),
         }
@@ -1903,6 +2699,9 @@ impl<B: Backend> Executor<B> {
     /// run that fails faults the device (review I1).
     fn end_run(&mut self) {
         let Some(run) = self.run else { return };
+        // The run's query segments end inside it, so a refusal of the end
+        // is the run's, and no other owner's draw is counted.
+        self.close_segments();
         let status = self.check();
         // What the run wrote may be on screen (Task 8b); a faulted run's
         // writes are zeroed, which changes them too.
@@ -2017,6 +2816,7 @@ impl<B: Backend> Executor<B> {
             self.end_run();
             return self.fault(context, seqno, status);
         };
+        self.close_segments();
         let check = self.check();
         if check != 0 {
             self.refusal_diag(check);
@@ -2122,8 +2922,11 @@ impl<B: Backend> Executor<B> {
                         self.device_bytes -= kgpu_accounted_bytes(bo.width, bo.height);
                     }
                     // A window's depth and stencil go with its anchor.
-                    let freed: Vec<(u32, u32, u32)> =
-                        self.window_depth.range((p.bo, 0, 0)..=(p.bo, u32::MAX, u32::MAX)).map(|(k, _)| *k).collect();
+                    let freed: Vec<WindowStorageKey> = self
+                        .window_depth
+                        .range((p.bo, 0, 0, 0)..=(p.bo, u32::MAX, u32::MAX, u32::MAX))
+                        .map(|(k, _)| *k)
+                        .collect();
                     for key in freed {
                         self.device_bytes -= self.window_depth.remove(&key).expect("listed");
                         self.persistent -= BO_ENTRY_BYTES;
@@ -2305,7 +3108,11 @@ impl<B: Backend> Executor<B> {
             return;
         }
         let retire = core::mem::take(&mut self.open);
-        if self.ends_in_read {
+        let results = core::mem::take(&mut self.results);
+        // A query result needs the GPU's answer, which no read hands back,
+        // so a batch with one, or behind one, waits for its fence.
+        let unanswered = !results.is_empty() || self.fenced.iter().any(|b| !b.results.is_empty());
+        if self.ends_in_read && !unanswered {
             // The read has returned. Earlier batches may still be running
             // on the GPU, but nothing their retirement releases is still
             // read, and every consumer of their results is ordered behind
@@ -2321,9 +3128,10 @@ impl<B: Backend> Executor<B> {
         }
         let inserted = self.device_run(|exec| exec.backend.fence_insert());
         match inserted {
-            Ok(fence) => self.fenced.push_back(Fenced { fence, retire }),
+            Ok(fence) => self.fenced.push_back(Fenced { fence, retire, results }),
             Err(status) => {
                 let status = if self.backend.is_lost() { EIO } else { errno(status) };
+                self.delete_results(results);
                 self.lose_all(status, &retire);
             }
         }
@@ -2348,12 +3156,28 @@ impl<B: Backend> Executor<B> {
                                 exec.lose_all(EIO, &[]);
                                 break;
                             }
-                            _ => {
-                                let batch = exec.fenced.pop_front().expect("front exists");
-                                exec.backend.fence_delete(batch.fence);
-                                exec.queue_retired(&batch.retire);
-                            }
+                            // The batch's query results go first, each once
+                            // the GPU has answered every segment of it.
+                            _ => match exec.post_results() {
+                                Ok(true) => {
+                                    let batch = exec.fenced.pop_front().expect("front exists");
+                                    exec.backend.fence_delete(batch.fence);
+                                    exec.queue_retired(&batch.retire);
+                                }
+                                Ok(false) => break,
+                                Err(status) => {
+                                    exec.query_failed(status);
+                                    break;
+                                }
+                            },
                         }
+                    }
+                });
+            }
+            if !self.device_fault && self.unfolded() {
+                self.device_run(|exec| {
+                    if let Err(status) = exec.fold_active() {
+                        exec.query_failed(status);
                     }
                 });
             }
@@ -2399,6 +3223,7 @@ impl<B: Backend> Executor<B> {
         for batch in core::mem::take(&mut self.fenced) {
             self.backend.fence_delete(batch.fence);
             lost.extend(batch.retire.iter().map(|&(context, _)| context));
+            self.delete_results(batch.results);
         }
         lost.extend(also.iter().chain(&self.open).map(|&(context, _)| context));
         self.open.clear();
@@ -2431,6 +3256,7 @@ impl<B: Backend> Executor<B> {
             &Renderbuffers::new(),
             &Framebuffers::default(),
             &Programs::default(),
+            &Samplers::new(),
             &Locations::new(),
         );
         let result = if self.persistent + bytes > self.ceiling {
@@ -2456,11 +3282,13 @@ impl<B: Backend> Executor<B> {
                         renderbuffers: Renderbuffers::new(),
                         framebuffers: Framebuffers::default(),
                         programs: Programs::default(),
+                        samplers: Samplers::new(),
                         locations: Locations::new(),
                         bo_surfaces: BoSurfaces::new(),
                         siblings: Siblings::default(),
                         units: [0; draw::UNITS as usize],
                         images: images::ContextImages::default(),
+                        queries: Default::default(),
                         footprint: bytes,
                     }),
                 );
@@ -2484,10 +3312,7 @@ impl<B: Backend> Executor<B> {
         // it is asked for, before the context's first work. What is
         // missing is said once, by name (half-float review m2): a limit
         // and an extension are different remedies.
-        let below = REQUIRED_LIMITS.iter().find_map(|limit| {
-            let have = self.backend.parameter(limit.pname, limit.index);
-            (!limit.met_by(have)).then_some((limit.pname, limit.index, have))
-        });
+        let below = self.below(REQUIRED_LIMITS);
         let missing = if below.is_none() {
             REQUIRED_EXTENSIONS.iter().find(|name| !self.backend.extension(name)).copied()
         } else {
@@ -2514,6 +3339,37 @@ impl<B: Backend> Executor<B> {
         Ok(())
     }
 
+    /// The first of `limits` the renderer misses: its pname, index and the
+    /// renderer's value.
+    fn below(&mut self, limits: &[Limit]) -> Option<(u32, u32, f64)> {
+        limits.iter().find_map(|limit| {
+            let have = self.backend.parameter(limit.pname, limit.index);
+            (!limit.met_by(have)).then_some((limit.pname, limit.index, have))
+        })
+    }
+
+    /// `RequireEs3Limits`: the context faults with `ENOTSUP` unless the
+    /// renderer meets `REQUIRED_LIMITS_ES3`, and the first shortfall is
+    /// named once. As with `check_limits`, a renderer that meets them once
+    /// always does.
+    fn check_es3_limits(&mut self) -> Result<(), i32> {
+        if self.es3_limits_met {
+            return Ok(());
+        }
+        let Some((pname, index, have)) = self.below(REQUIRED_LIMITS_ES3) else {
+            self.es3_limits_met = true;
+            return Ok(());
+        };
+        if !self.es3_limits_reported {
+            self.es3_limits_reported = true;
+            self.backend.diag(&alloc::format!(
+                "kgpu: the renderer is below OpenGL ES 3.0 limit {pname:#x}[{index}] (has {have}); \
+                 it serves OpenGL ES 2.0 only"
+            ));
+        }
+        Err(ENOTSUP)
+    }
+
     /// Backend work other than a read is about to be issued: the batch no
     /// longer ends in a read (`ends_in_read`).
     fn issued(&mut self) {
@@ -2530,6 +3386,9 @@ impl<B: Backend> Executor<B> {
     /// the device's (`device_checked`).
     fn destroy(&mut self, h: SubmissionHeader) -> Completion {
         self.end_run();
+        // Nothing reads a destroyed context's query results: the guest
+        // driver's memory for them outlives the submissions, unwritten.
+        self.forget_queries(h.context);
         match self.contexts.remove(&h.context) {
             Some(State::Live(live)) => {
                 self.persistent -= live.footprint;
@@ -2581,8 +3440,8 @@ impl<B: Backend> Executor<B> {
             }
         };
         let Planned {
-            commands, surfaces, textures, buffers, renderbuffers, framebuffers, programs, bo_surfaces, siblings, units,
-            writes, depth, images, image_effects,
+            commands, version, surfaces, textures, buffers, renderbuffers, framebuffers, programs, samplers,
+            bo_surfaces, siblings, units, writes, depth, images, image_effects,
         } = match planned {
             Ok(planned) => planned,
             Err(status) => {
@@ -2599,7 +3458,7 @@ impl<B: Backend> Executor<B> {
                 return self.fail_with(h.context, h.seqno, status, line);
             }
         };
-        let interfaces = match self.read_interfaces(view, &commands) {
+        let interfaces = match self.read_interfaces(view, &commands, version) {
             Ok(interfaces) => interfaces,
             Err(status) => return self.fail(h.context, h.seqno, status),
         };
@@ -2637,6 +3496,7 @@ impl<B: Backend> Executor<B> {
                     renderbuffers.as_ref().unwrap_or(&live.renderbuffers),
                     framebuffers.as_ref().unwrap_or(&live.framebuffers),
                     programs.as_ref().unwrap_or(&live.programs),
+                    samplers.as_ref().unwrap_or(&live.samplers),
                     &Locations::new(),
                 );
                 let bo_tables = TABLE_ENTRY_BYTES
@@ -2647,20 +3507,21 @@ impl<B: Backend> Executor<B> {
             }
             _ => (0, 0),
         };
-        // A window's depth and stencil storage, made once per (anchor,
-        // bits), is device storage like a BO's (Task 7 review M5): it counts
-        // against the device storage budget at the same rate, and its
-        // device-table entry against the persistent ceiling, and a stream
-        // that would pass either faults ENOMEM before it runs. It is freed
-        // with its anchor.
-        let mut depth_new: Vec<((u32, u32, u32), u64)> = Vec::new();
+        // A window's depth and stencil storage, and a multisampled
+        // window's color samples, made once per (anchor, bits, samples),
+        // are device storage like a BO's: they count against the device
+        // storage budget at the same rate, each sample as a plane, and
+        // their device-table entry against the persistent ceiling, and a
+        // stream that would pass either faults ENOMEM before it runs. They
+        // are freed with their anchor.
+        let mut depth_new: Vec<(WindowStorageKey, u64)> = Vec::new();
         for key in depth {
             if !self.window_depth.contains_key(&key) {
                 let Some(info) = self.bos.get(&key.0) else { return self.fail(h.context, h.seqno, EPROTO) };
                 if depth_new.try_reserve(1).is_err() {
                     return self.fail(h.context, h.seqno, ENOMEM);
                 }
-                depth_new.push((key, kgpu_accounted_bytes(info.width, info.height)));
+                depth_new.push((key, window_storage_bytes(key, info.width, info.height)));
             }
         }
         let depth_bytes: u64 = depth_new.iter().map(|(_, bytes)| bytes).sum();
@@ -2735,6 +3596,9 @@ impl<B: Backend> Executor<B> {
             }
             if let Some(programs) = programs {
                 live.programs = programs;
+            }
+            if let Some(samplers) = samplers {
+                live.samplers = samplers;
             }
             if let Some(bo_surfaces) = bo_surfaces {
                 live.bo_surfaces = bo_surfaces;
@@ -2814,7 +3678,12 @@ impl<B: Backend> Executor<B> {
     /// Copies each `ProgramCreate`'s interface table into executor memory
     /// and checks it (module docs), in command order, before anything
     /// runs: reading guest memory has no effect a fault must undo.
-    fn read_interfaces(&mut self, view: &SubmissionView<'_>, commands: &[Command]) -> Result<Vec<Vec<u8>>, i32> {
+    fn read_interfaces(
+        &mut self,
+        view: &SubmissionView<'_>,
+        commands: &[Command],
+        version: u16,
+    ) -> Result<Vec<Vec<u8>>, i32> {
         let mut tables = Vec::new();
         let mut src = Vec::new();
         for command in commands {
@@ -2827,7 +3696,13 @@ impl<B: Backend> Executor<B> {
             bytes.try_reserve_exact(len).map_err(|_| ENOMEM)?;
             bytes.resize(len, 0);
             self.backend.read_guest(&src, &mut bytes).map_err(errno)?;
-            prog::Interface::parse(&bytes, p.attributes, p.uniforms).ok_or(EINVAL)?;
+            let table = prog::Interface::parse(&bytes, p.attributes, p.uniforms, p.varyings, p.blocks).ok_or(EINVAL)?;
+            // A uniform type newer than the stream (OpenGL ES 3.0's, from
+            // version 24) is one its driver could not have written; so is a
+            // captured varying, which only version 24's record names.
+            if table.since() > version {
+                return Err(EINVAL);
+            }
             tables.try_reserve(1).map_err(|_| ENOMEM)?;
             tables.push(bytes);
         }
@@ -2864,10 +3739,29 @@ impl<B: Backend> Executor<B> {
         };
         let mut dst: Vec<Extent> = Vec::new();
         let mut interfaces = interfaces.iter();
+        // The uniform buffer binding points bound for the next draw, by
+        // bit (`UniformBufferBind`).
+        let mut uniform_points: u32 = 0;
         for (index, command) in commands.iter().enumerate() {
             self.at_command(index);
             // Only a read that returned leaves nothing queued behind it.
             self.issued();
+            let draws = matches!(
+                command,
+                Command::Draw { .. }
+                    | Command::DrawIndexed { .. }
+                    | Command::DrawInstanced { .. }
+                    | Command::DrawIndexedInstanced { .. }
+                    | Command::FeedbackDraw(_)
+            );
+            // A draw counts toward each active query, in a segment of
+            // its own (module docs); any other backend work may draw
+            // for itself, and ends them first.
+            if draws {
+                self.open_segments(context)?;
+            } else if !keeps_segments(command) {
+                self.close_segments();
+            }
             match *command {
                 Command::Viewport { x, y, w, h } => self.backend.viewport(context, x, y, w, h),
                 Command::ClearColor { r, g, b, a } => {
@@ -2934,6 +3828,84 @@ impl<B: Backend> Executor<B> {
                         .texture_sub_image(context, &t, &dst)
                         .map_err(errno)?;
                 }
+                // WebGL 2 takes no data of `FLOAT_32_UNSIGNED_INT_24_8_REV`:
+                // the image is specified with unspecified contents, then its
+                // texels are drawn into it (`depth_stencil`).
+                Command::TexImage(t) if t.buffer != tex::NO_BUFFER && depth_stencil::drawn(t.type_) => {
+                    let empty = TexImage { buffer: tex::NO_BUFFER, buffer_offset: 0, ..t };
+                    if is_volume(t.target) {
+                        self.backend.tex_image_3d(context, &empty, None).map_err(errno)?;
+                    } else {
+                        self.backend.texture_image(context, &texture_image(&empty), None).map_err(errno)?;
+                    }
+                    let all = TexSubImage {
+                        texture: t.texture, target: t.target, level: t.level, x: 0, y: 0, z: 0, width: t.width,
+                        height: t.height, depth: t.depth, format: t.format, type_: t.type_, buffer: t.buffer,
+                        buffer_offset: t.buffer_offset,
+                    };
+                    self.depth_stencil_upload(view, &all)?;
+                }
+                Command::TexSubImage(t) if depth_stencil::drawn(t.type_) => self.depth_stencil_upload(view, &t)?,
+                // WebGL 2 takes OpenGL ES 3.0's internal formats, pairs and
+                // types as they are, so the records reach the backend's
+                // image calls unchanged: its 3D calls for a 3D or 2D array
+                // image, its 2D calls otherwise.
+                Command::TexImage(t) if is_volume(t.target) => {
+                    let src = if t.buffer == tex::NO_BUFFER {
+                        None
+                    } else {
+                        let need = tex::es3_tight_bytes(t.width, t.height, t.depth, t.format, t.type_)
+                            .ok_or(EINVAL)?;
+                        covering_at(view, t.buffer, t.buffer_offset, need, &mut dst)?;
+                        Some(&dst[..])
+                    };
+                    self.backend.tex_image_3d(context, &t, src).map_err(errno)?;
+                }
+                Command::TexSubImage(t) if is_volume(t.target) => {
+                    let need = tex::es3_tight_bytes(t.width, t.height, t.depth, t.format, t.type_)
+                        .ok_or(EINVAL)?;
+                    covering_at(view, t.buffer, t.buffer_offset, need, &mut dst)?;
+                    self.backend.tex_sub_image_3d(context, &t, &dst).map_err(errno)?;
+                }
+                Command::TexSubImageFromBuffer(t) => {
+                    ensure_twin(&mut self.backend, stores, context, t.buffer, Twin::Other)?;
+                    self.backend.tex_sub_image_from_buffer(context, &t).map_err(errno)?;
+                }
+                Command::TexCopySub(t) => self.copy_sub_layer(context, &t)?,
+                Command::TexImage(t) => {
+                    let src = if t.buffer == tex::NO_BUFFER {
+                        None
+                    } else {
+                        let need = tex::es3_tight_bytes(t.width, t.height, t.depth, t.format, t.type_)
+                            .ok_or(EINVAL)?;
+                        covering_at(view, t.buffer, t.buffer_offset, need, &mut dst)?;
+                        Some(&dst[..])
+                    };
+                    self.backend
+                        .texture_image(context, &texture_image(&t), src)
+                        .map_err(errno)?;
+                }
+                Command::TexSubImage(t) => {
+                    let need = tex::es3_tight_bytes(t.width, t.height, t.depth, t.format, t.type_)
+                        .ok_or(EINVAL)?;
+                    covering_at(view, t.buffer, t.buffer_offset, need, &mut dst)?;
+                    let sub = TextureSubImage {
+                        texture: t.texture,
+                        face: t.target,
+                        level: t.level,
+                        x: t.x,
+                        y: t.y,
+                        width: t.width,
+                        height: t.height,
+                        format: t.format,
+                        type_: t.type_,
+                        buffer: t.buffer,
+                        buffer_offset: t.buffer_offset,
+                    };
+                    self.backend
+                        .texture_sub_image(context, &sub, &dst)
+                        .map_err(errno)?;
+                }
                 Command::TextureCopy(t) if t.flip_y => self.copy_flipped(context, &t)?,
                 // WebGL 2 copies into no unsized RED or RG image, and a
                 // sized one only from a buffer of the same component
@@ -2945,6 +3917,12 @@ impl<B: Backend> Executor<B> {
                     self.backend.texture_copy(context, &t).map_err(errno)?
                 }
                 Command::TextureCopySub(t) => self.copy_sub(context, &t)?,
+                // A level of detail is a float, its bits in the value
+                // word; WebGL 2 sets it with its float call.
+                Command::TextureParam { texture, pname, value } if tex::param_is_float(pname) => self
+                    .backend
+                    .texture_param_f(context, texture, pname, f32::from_bits(value))
+                    .map_err(errno)?,
                 Command::TextureParam {
                     texture,
                     pname,
@@ -2953,6 +3931,11 @@ impl<B: Backend> Executor<B> {
                     .backend
                     .texture_param(context, texture, pname, value)
                     .map_err(errno)?,
+                // WebGL 2's own immutable storage: it then refuses an image
+                // specification of the texture and checks every sub-image
+                // against the storage's format, as ES 3.0 does, and it
+                // clamps the base and maximum levels to the storage's.
+                Command::TexStorage(t) => self.backend.tex_storage(context, &t).map_err(errno)?,
                 Command::GenerateMipmap { texture } => self
                     .backend
                     .generate_mipmap(context, texture)
@@ -2988,7 +3971,7 @@ impl<B: Backend> Executor<B> {
                     };
                     for twin in twins_of(stores, buffer)? {
                         self.backend
-                            .buffer_data(context, buffer, twin, size, usage, src)
+                            .buffer_data(context, buffer, twin, size, webgl_usage(usage), src)
                             .map_err(errno)?;
                     }
                     let store = stores.get_mut(&buffer).ok_or(ENOENT)?;
@@ -3008,6 +3991,16 @@ impl<B: Backend> Executor<B> {
                             .map_err(errno)?;
                     }
                 }
+                Command::BufferCopy { read, write, read_offset, write_offset, size } => {
+                    let twins = stores.get(&write).ok_or(ENOENT)?.twins;
+                    for twin in [Twin::Other, Twin::Element].into_iter().filter(|&t| twins[t as usize] && size != 0) {
+                        ensure_twin(&mut self.backend, stores, context, read, twin)?;
+                        self.backend
+                            .copy_buffer(context, twin, read, write, read_offset, write_offset, size)
+                            .map_err(errno)?;
+                    }
+                }
+                Command::ReadPixelsToBuffer(r) => self.read_to_buffer(context, stores, &r)?,
                 Command::BufferRead { buffer, offset, size, dst: entry } => {
                     // Every twin holds the store; one with no twin has none
                     // and the region is empty.
@@ -3028,6 +4021,28 @@ impl<B: Backend> Executor<B> {
                 Command::UniformData(u) => self.upload_uniform(view, &u)?,
                 Command::DrawState(d) => self.backend.draw_state(context, &d),
                 Command::TextureBind { unit, target, texture } => self.backend.texture_bind(context, unit, target, texture),
+                Command::TextureBindBlack { unit, target, kind } => {
+                    self.backend.texture_bind_black(context, unit, target, kind)
+                }
+                Command::SamplerCreate { sampler } => self.backend.create_sampler(context, sampler).map_err(errno)?,
+                Command::SamplerDestroy { sampler } => self.backend.destroy_sampler(context, sampler),
+                // A level of detail is a float, its bits in the value word,
+                // as for `TextureParam`.
+                Command::SamplerParam { sampler, pname, value } if tex::param_is_float(pname) => self
+                    .backend
+                    .sampler_param_f(context, sampler, pname, f32::from_bits(value))
+                    .map_err(errno)?,
+                Command::SamplerParam { sampler, pname, value } => {
+                    self.backend.sampler_param(context, sampler, pname, value).map_err(errno)?
+                }
+                Command::SamplerBind { unit, sampler } => self.backend.sampler_bind(context, unit, sampler),
+                // A uniform block reads the other-data twin, the only type
+                // WebGL 2 binds to UNIFORM_BUFFER.
+                Command::UniformBufferBind { index, buffer, offset, size } => {
+                    ensure_twin(&mut self.backend, stores, context, buffer, Twin::Other)?;
+                    self.backend.uniform_buffer(context, index, buffer, offset, size).map_err(errno)?;
+                    uniform_points |= 1 << index;
+                }
                 Command::Draw { mode, first, count } => {
                     let result = self.backend.draw(context, mode, first, count);
                     self.refused(result)?;
@@ -3044,6 +4059,28 @@ impl<B: Backend> Executor<B> {
                 }
                 Command::AttribEnable { index, enabled } => self.backend.attrib_enable(context, index, enabled),
                 Command::AttribCurrent { index, value } => self.backend.attrib_current(context, index, value),
+                Command::AttribIPointer(p) => {
+                    ensure_twin(&mut self.backend, stores, context, p.buffer, Twin::Other)?;
+                    self.backend.attrib_i_pointer(context, &p).map_err(errno)?;
+                }
+                Command::AttribCurrentI { index, unsigned, value } => {
+                    self.backend.attrib_current_i(context, index, unsigned, value)
+                }
+                Command::AttribDivisor { index, divisor } => self.backend.attrib_divisor(context, index, divisor),
+                Command::DrawInstanced { mode, first, count, instances } => {
+                    let result = self.backend.draw_instanced(context, mode, first, count, instances);
+                    self.refused(result)?;
+                }
+                Command::DrawIndexedInstanced { mode, count, type_, buffer, offset, instances } => {
+                    ensure_twin(&mut self.backend, stores, context, buffer, Twin::Element)?;
+                    let result =
+                        self.backend.draw_indexed_instanced(context, mode, count, type_, buffer, offset, instances);
+                    self.refused(result)?;
+                }
+                Command::FeedbackDraw(f) => self.feedback_draw(context, stores, &f)?,
+                Command::AttribDetach { index } => self.backend.attrib_detach(context, index),
+                Command::QueryBegin { target } => self.begin_query(context, target)?,
+                Command::QueryEnd { target, dst } => self.end_query(view, context, target, dst)?,
                 Command::RenderbufferCreate { renderbuffer } => self
                     .backend
                     .create_renderbuffer(context, renderbuffer)
@@ -3070,16 +4107,32 @@ impl<B: Backend> Executor<B> {
                 Command::FramebufferAttach(a) => {
                     self.backend.framebuffer_attach(context, &a).map_err(errno)?
                 }
+                Command::FramebufferAttachLayer(a) => {
+                    self.backend.framebuffer_attach_layer(context, &a).map_err(errno)?
+                }
+                Command::FramebufferBuffers { framebuffer, draw, read } => {
+                    self.backend.framebuffer_buffers(context, framebuffer, draw, read).map_err(errno)?
+                }
+                Command::ClearBuffer(c) => self.backend.clear_buffer(context, &c).map_err(errno)?,
+                Command::BlitFramebuffer(b) => self.backend.blit_framebuffer(context, &b).map_err(errno)?,
+                Command::InvalidateFramebuffer(i) => {
+                    self.backend.invalidate_framebuffer(context, &i).map_err(errno)?
+                }
+                Command::RenderbufferStorageMultisample(r) => {
+                    self.backend.renderbuffer_storage_multisample(context, &r).map_err(errno)?
+                }
                 Command::FramebufferBind { framebuffer } => {
                     self.backend.bind_framebuffer(context, framebuffer)
                 }
-                Command::SurfaceBo { surface, anchor, depth_bits, stencil_bits } => {
+                Command::SurfaceBo { surface, anchor, depth_bits, stencil_bits, samples } => {
                     let bo = view.buffer(anchor).ok_or(EPROTO)?.bo;
                     let info = *self.bos.get(&bo).ok_or(EPROTO)?;
+                    let (width, height, rgb_only) = (info.width, info.height, info.rgb_only);
                     self.backend
-                        .surface_bo(context, surface, bo, info.width, info.height, info.rgb_only, depth_bits, stencil_bits)
+                        .surface_bo(context, surface, bo, width, height, rgb_only, depth_bits, stencil_bits, samples)
                         .map_err(errno)?;
                 }
+                Command::SurfaceResolve { surface } => self.backend.surface_resolve(context, surface).map_err(errno)?,
                 Command::SurfaceColor { surface, buffer } => {
                     let bo = if buffer == kgpu_stream::SURFACE_COLOR_NONE {
                         self.handed_over = true;
@@ -3163,6 +4216,7 @@ impl<B: Backend> Executor<B> {
                     }
                 }
                 Command::TextureOrphan { texture } => self.backend.texture_orphan(context, texture).map_err(errno)?,
+                Command::RequireEs3Limits => self.check_es3_limits()?,
                 // The kept image in WebGL 2's spelling, as for a
                 // `TextureImage` (stream version 23: a half-float RGB,
                 // luminance or alpha image is stored RGBA, and a red,
@@ -3187,8 +4241,240 @@ impl<B: Backend> Executor<B> {
                     }
                 }
             }
+            // A binding serves the next draw only (`UniformBufferBind`):
+            // a buffer WebGL 2 holds at a uniform buffer point may not be
+            // bound for transform feedback at the same time, and the guest
+            // driver sends each draw's bindings with it.
+            if draws {
+                self.unbind_uniform_buffers(context, &mut uniform_points);
+            }
+        }
+        self.unbind_uniform_buffers(context, &mut uniform_points);
+        Ok(())
+    }
+
+    /// A segment id no segment of any context has (module docs).
+    fn new_segment(&mut self) -> u32 {
+        let mut id = self.next_segment;
+        while id == 0 || self.segment_ids.contains(&id) {
+            id = id.wrapping_add(1);
+        }
+        self.next_segment = id.wrapping_add(1);
+        self.segment_ids.insert(id);
+        id
+    }
+
+    /// Deletes ended segment `segment` of `context` on the platform.
+    fn delete_segment(&mut self, context: u32, segment: u32) {
+        self.backend.query_delete(context, segment);
+        self.segment_ids.remove(&segment);
+    }
+
+    /// `QueryBegin`: the query of `target` is active from here, with no
+    /// segment until the context's next draw (`open_segments`).
+    fn begin_query(&mut self, context: u32, target: u32) -> Result<(), i32> {
+        let i = query::index(target).ok_or(EPROTO)?;
+        let Some(State::Live(live)) = self.contexts.get_mut(&context) else { return Err(EPROTO) };
+        // `apply_query` found the target free, as the stream leaves it.
+        if live.queries[i].replace(ActiveQuery::default()).is_some() {
+            return Err(EPROTO);
         }
         Ok(())
+    }
+
+    /// `QueryEnd`: the query of `target` ends with its open segment, if
+    /// any; its result joins the batch's (`results`), or with no
+    /// destination its segments go.
+    fn end_query(&mut self, view: &SubmissionView<'_>, context: u32, target: u32, dst: u32) -> Result<(), i32> {
+        let i = query::index(target).ok_or(EPROTO)?;
+        let dst = match dst {
+            query::NO_RESULT => None,
+            dst => Some(read_target(view, dst, u64::from(query::RESULT_BYTES))?),
+        };
+        self.results.try_reserve(1).map_err(|_| ENOMEM)?;
+        let Some(State::Live(live)) = self.contexts.get_mut(&context) else { return Err(EPROTO) };
+        let mut q = live.queries[i].take().ok_or(EPROTO)?;
+        if let Some(segment) = q.open.take() {
+            self.backend.query_end(context, target);
+            q.segments.push(segment);
+        }
+        match dst {
+            Some(dst) => self.results.push(PendingResult { context, dst, passed: q.passed, segments: q.segments }),
+            None => {
+                for segment in q.segments {
+                    self.delete_segment(context, segment);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Before a draw of `context`: each of its active queries with no
+    /// open segment gets one, begun on the platform (module docs). A
+    /// refusal is the context's (`EPROTO`, `EIO` if the renderer was lost).
+    fn open_segments(&mut self, context: u32) -> Result<(), i32> {
+        if self.segments_open.is_some_and(|c| c != context) {
+            self.close_segments();
+        }
+        for (i, &target) in query::TARGETS.iter().enumerate() {
+            let Some(State::Live(live)) = self.contexts.get(&context) else { return Err(EPROTO) };
+            if !live.queries[i].as_ref().is_some_and(|q| q.open.is_none()) {
+                continue;
+            }
+            let segment = self.new_segment();
+            if let Err(status) = self.backend.query_begin(context, segment, target) {
+                self.segment_ids.remove(&segment);
+                return self.refused(Err(status));
+            }
+            if let Some(State::Live(live)) = self.contexts.get_mut(&context) {
+                if let Some(q) = live.queries[i].as_mut() {
+                    q.open = Some(segment);
+                }
+            }
+            self.segments_open = Some(context);
+        }
+        Ok(())
+    }
+
+    /// Ends every segment the platform has active: each belongs to an
+    /// active query of `segments_open`'s context, and joins its ended
+    /// segments.
+    fn close_segments(&mut self) {
+        let Some(context) = self.segments_open.take() else { return };
+        let Some(State::Live(live)) = self.contexts.get_mut(&context) else { return };
+        for (i, q) in live.queries.iter_mut().enumerate() {
+            if let Some(segment) = q.as_mut().and_then(|q| q.open.take()) {
+                self.backend.query_end(context, query::TARGETS[i]);
+                q.as_mut().expect("open above").segments.push(segment);
+            }
+        }
+    }
+
+    /// `context` faulted or was destroyed: its active queries end, and
+    /// they and every result of it not yet posted go, with their segments.
+    /// Nothing will read them (a faulted context's guest learns only of
+    /// the loss).
+    fn forget_queries(&mut self, context: u32) {
+        if self.segments_open == Some(context) {
+            self.close_segments();
+        }
+        let mut segments = Vec::new();
+        if let Some(State::Live(live)) = self.contexts.get_mut(&context) {
+            for q in live.queries.iter_mut().filter_map(Option::take) {
+                segments.extend(q.segments);
+            }
+        }
+        let mut dropped = Vec::new();
+        let ours = |r: &PendingResult| r.context == context;
+        for results in core::iter::once(&mut self.results).chain(self.fenced.iter_mut().map(|b| &mut b.results)) {
+            if results.iter().any(ours) {
+                let (gone, kept) = core::mem::take(results).into_iter().partition(ours);
+                *results = kept;
+                dropped.extend::<Vec<PendingResult>>(gone);
+            }
+        }
+        segments.extend(dropped.into_iter().flat_map(|r| r.segments));
+        for segment in segments {
+            self.delete_segment(context, segment);
+        }
+    }
+
+    /// Deletes the segments of results nothing will post.
+    fn delete_results(&mut self, results: Vec<PendingResult>) {
+        for r in results {
+            for segment in r.segments {
+                self.delete_segment(r.context, segment);
+            }
+        }
+    }
+
+    /// Posts the front fenced batch's query results, in order, each once
+    /// the platform has answered every segment it still needs (the first
+    /// that passed answers the rest). `Ok(true)` when none is left, so the
+    /// batch may retire; `Ok(false)` while a segment is unanswered; `Err`
+    /// when the platform cannot answer (`query_failed`).
+    fn post_results(&mut self) -> Result<bool, i32> {
+        self.issued();
+        loop {
+            let Some(result) = self.fenced.front_mut().and_then(|b| b.results.first_mut()) else { return Ok(true) };
+            let context = result.context;
+            while let Some(&segment) = result.segments.first() {
+                if !result.passed {
+                    match self.backend.query_result(context, segment) {
+                        backend::QUERY_PENDING => return Ok(false),
+                        backend::QUERY_NONE => {}
+                        backend::QUERY_PASSED => result.passed = true,
+                        status if status < 0 => return Err(status),
+                        _ => return Err(EPROTO),
+                    }
+                }
+                self.backend.query_delete(context, segment);
+                self.segment_ids.remove(&segment);
+                result.segments.remove(0);
+            }
+            let (dst, bytes) = (result.dst, u32::from(result.passed).to_le_bytes());
+            self.backend.post_readback(context, dst, &bytes)?;
+            self.fenced.front_mut().expect("the result's batch").results.remove(0);
+        }
+    }
+
+    /// Whether an active query holds ended segments `fold_active` may
+    /// answer.
+    fn unfolded(&self) -> bool {
+        self.contexts.values().any(|state| match state {
+            State::Live(live) => live.queries.iter().flatten().any(|q| !q.segments.is_empty()),
+            State::Lost => false,
+        })
+    }
+
+    /// Folds the answered ended segments of every active query into it,
+    /// oldest first, deleting them: a query active across many runs keeps
+    /// only the segments the GPU has not answered yet.
+    fn fold_active(&mut self) -> Result<(), i32> {
+        self.issued();
+        for (&context, state) in self.contexts.iter_mut() {
+            let State::Live(live) = state else { continue };
+            for q in live.queries.iter_mut().flatten() {
+                while let Some(&segment) = q.segments.first() {
+                    if !q.passed {
+                        match self.backend.query_result(context, segment) {
+                            backend::QUERY_PENDING => break,
+                            backend::QUERY_NONE => {}
+                            backend::QUERY_PASSED => q.passed = true,
+                            status if status < 0 => return Err(status),
+                            _ => return Err(EPROTO),
+                        }
+                    }
+                    self.backend.query_delete(context, segment);
+                    self.segment_ids.remove(&segment);
+                    q.segments.remove(0);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The platform could not answer a query segment or take a result:
+    /// a lost renderer loses every context, as a lost fence does; anything
+    /// else is a shell or executor defect, which faults the device.
+    fn query_failed(&mut self, status: i32) {
+        if self.backend.is_lost() {
+            self.lose_all(EIO, &[]);
+            return;
+        }
+        self.backend.diag(&alloc::format!("kgpu: an occlusion query result failed: {}", errno_name(status)));
+        self.device_fault = true;
+    }
+
+    /// Binds nothing at each uniform buffer binding point in `points` (by
+    /// bit), and empties it.
+    fn unbind_uniform_buffers(&mut self, context: u32, points: &mut u32) {
+        while *points != 0 {
+            let index = points.trailing_zeros();
+            *points &= *points - 1;
+            // Binding nothing is no refusal the platform can make.
+            let _ = self.backend.uniform_buffer(context, index, 0, 0, 0);
+        }
     }
 
     /// One uniform upload (module docs): its values, inline or read once
@@ -3228,20 +4514,97 @@ impl<B: Backend> Executor<B> {
         }
     }
 
+    /// Runs a `ReadPixelsToBuffer` (module docs): into the buffer's
+    /// other-data twin, in one platform read when its rows are tight and
+    /// bottom up, else one read a row, then into its element twin, if it
+    /// has one, by a seed.
+    fn read_to_buffer(&mut self, context: u32, stores: &mut Stores, r: &kgpu_stream::ReadPixelsToBuffer) -> Result<(), i32> {
+        let (row, _) = pack_row(r)?;
+        if row == 0 || r.h == 0 {
+            return Ok(());
+        }
+        ensure_twin(&mut self.backend, stores, context, r.buffer, Twin::Other)?;
+        if !r.flip && u64::from(r.stride) == row {
+            self.backend
+                .read_pixels_to_buffer(context, r.x, r.y, r.w, r.h, r.type_, r.buffer, r.offset)
+                .map_err(errno)?;
+        } else {
+            // Validation bounded every row's offset by the store's size.
+            for j in 0..r.h {
+                let at = if r.flip { r.h - 1 - j } else { j };
+                let offset = r.offset + at as u32 * r.stride;
+                self.backend
+                    .read_pixels_to_buffer(context, r.x, r.y + j, r.w, 1, r.type_, r.buffer, offset)
+                    .map_err(errno)?;
+            }
+        }
+        let store = *stores.get(&r.buffer).ok_or(ENOENT)?;
+        if store.twins[Twin::Element as usize] {
+            self.backend.seed_buffer(context, r.buffer, Twin::Other, store.size, webgl_usage(store.usage)).map_err(errno)?;
+        }
+        Ok(())
+    }
+
+    /// Runs a `FeedbackDraw` (module docs): binds each range of the
+    /// buffers' other-data twins, the only type WebGL 2 binds to
+    /// `TRANSFORM_FEEDBACK_BUFFER`, draws while capturing, unbinds them
+    /// whether the platform drew or not, then seeds each element twin
+    /// from the store the capture wrote, so both still hold one store.
+    fn feedback_draw(&mut self, context: u32, stores: &mut Stores, f: &kgpu_stream::FeedbackDraw) -> Result<(), i32> {
+        let ranges = &f.ranges[..f.points()];
+        // Every twin is made and seeded before any range binds, since
+        // seeding binds the buffer to a copy target, which WebGL 2 refuses
+        // for a buffer bound for capture.
+        for r in ranges {
+            ensure_twin(&mut self.backend, stores, context, r.buffer, Twin::Other)?;
+        }
+        for (index, r) in ranges.iter().enumerate() {
+            self.backend.feedback_range(context, index as u32, r.buffer, r.offset, r.size).map_err(errno)?;
+        }
+        let drawn = self.backend.feedback_draw(context, f.mode, f.first, f.count, f.instances, f.discard);
+        for index in 0..ranges.len() {
+            self.backend.feedback_range(context, index as u32, 0, 0, 0).map_err(errno)?;
+        }
+        self.refused(drawn)?;
+        for r in ranges {
+            let store = *stores.get(&r.buffer).ok_or(ENOENT)?;
+            if store.twins[Twin::Element as usize] {
+                self.backend
+                    .seed_buffer(context, r.buffer, Twin::Other, store.size, webgl_usage(store.usage))
+                    .map_err(errno)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Compiles and links one program on the platform (module docs): a
     /// refusal is `EPROTO`, or `EIO` if the renderer was lost meanwhile.
     fn create_program(&mut self, view: &SubmissionView<'_>, p: &kgpu_stream::ProgramCreate, table: &[u8]) -> Result<(), i32> {
         let (mut vertex, mut fragment) = (Vec::new(), Vec::new());
         covering(view, p.vertex, entry_len(view, p.vertex)?, &mut vertex)?;
         covering(view, p.fragment, entry_len(view, p.fragment)?, &mut fragment)?;
-        let table = prog::Interface::parse(table, p.attributes, p.uniforms).ok_or(EINVAL)?;
+        let table = prog::Interface::parse(table, p.attributes, p.uniforms, p.varyings, p.blocks).ok_or(EINVAL)?;
         let mut attributes = Vec::new();
         let mut uniforms = Vec::new();
+        let mut varyings = Vec::new();
+        let mut blocks = Vec::new();
         attributes.try_reserve_exact(p.attributes as usize).map_err(|_| ENOMEM)?;
         uniforms.try_reserve_exact(p.uniforms as usize).map_err(|_| ENOMEM)?;
+        varyings.try_reserve_exact(p.varyings as usize).map_err(|_| ENOMEM)?;
+        blocks.try_reserve_exact(p.blocks as usize).map_err(|_| ENOMEM)?;
         attributes.extend(table.attributes());
         uniforms.extend(table.uniforms().map(|(location, name, _)| (location, name)));
-        let program = backend::ProgramSource { vertex: &vertex, fragment: &fragment, attributes: &attributes, uniforms: &uniforms };
+        varyings.extend(table.varyings());
+        blocks.extend(table.blocks());
+        let program = backend::ProgramSource {
+            vertex: &vertex,
+            fragment: &fragment,
+            attributes: &attributes,
+            uniforms: &uniforms,
+            varyings: &varyings,
+            mode: p.mode,
+            blocks: &blocks,
+        };
         let result = self.backend.create_program(view.header.context, p.program, &program);
         self.branch_check()?;
         match result {
@@ -3272,25 +4635,45 @@ impl<B: Backend> Executor<B> {
                 Err(status) => return Err(errno(status)),
             }
         }
-        self.copy_sub_through_memory(context, t)
+        self.copy_sub_through_memory(context, t, None)
+    }
+
+    /// `glCopyTexSubImage3D` into one layer of a 3D or 2D array image: one
+    /// platform copy when no component changes size and no row reverses,
+    /// else through executor memory (WebGL 2 blits into no layer of these
+    /// targets without a framebuffer of their own).
+    fn copy_sub_layer(&mut self, context: u32, t: &TexCopySub) -> Result<(), i32> {
+        if !t.flip_y && !tex::copy_converts((t.source_format, t.source_type), (t.format, t.type_)) {
+            return self.backend.tex_copy_sub_3d(context, t).map_err(errno);
+        }
+        let copy = TextureCopySub {
+            texture: t.texture, face: t.target, level: t.level, xoffset: t.xoffset, yoffset: t.yoffset, x: t.x,
+            y: t.y, width: t.width, height: t.height, format: t.format, type_: t.type_,
+            source_format: t.source_format, source_type: t.source_type, flip_y: t.flip_y,
+        };
+        self.copy_sub_through_memory(context, &copy, Some(t.zoffset))
     }
 
     /// `glCopyTexImage2D` from a window surface (`COPY_FLIP_Y`, stream
     /// version 18, ruling G9): the image is specified empty, then filled by
     /// a flipped sub-copy of the whole rectangle. The source is read as
-    /// RGBA8 in either path, so its pair is given as RGBA.
+    /// RGBA8 in either path, so its pair is given as RGBA. A sized image
+    /// (`copy_format_ok`) is its base format's unsigned bytes.
     fn copy_flipped(&mut self, context: u32, t: &kgpu_stream::TextureCopy) -> Result<(), i32> {
+        let (internalformat, format) = match tex::sized(t.internalformat) {
+            Some(s) => (s.internalformat, s.base),
+            None => (tex::internal_format(t.internalformat, tex::UNSIGNED_BYTE), t.internalformat),
+        };
         let image = TextureImage {
-            texture: t.texture, face: t.face, level: t.level,
-            internalformat: tex::internal_format(t.internalformat, tex::UNSIGNED_BYTE),
-            width: t.width, height: t.height, format: t.internalformat, type_: tex::UNSIGNED_BYTE,
+            texture: t.texture, face: t.face, level: t.level, internalformat,
+            width: t.width, height: t.height, format, type_: tex::UNSIGNED_BYTE,
             buffer: tex::NO_BUFFER,
             buffer_offset: 0,
         };
         self.backend.texture_image(context, &image, None).map_err(errno)?;
         self.copy_sub(context, &TextureCopySub {
             texture: t.texture, face: t.face, level: t.level, xoffset: 0, yoffset: 0, x: t.x, y: t.y,
-            width: t.width, height: t.height, format: t.internalformat, type_: tex::UNSIGNED_BYTE,
+            width: t.width, height: t.height, format, type_: tex::UNSIGNED_BYTE,
             source_format: tex::RGBA, source_type: tex::UNSIGNED_BYTE, flip_y: true,
         })
     }
@@ -3311,7 +4694,7 @@ impl<B: Backend> Executor<B> {
             texture: t.texture, face: t.face, level: t.level, xoffset: 0, yoffset: 0, x: t.x, y: t.y,
             width: t.width, height: t.height, format: t.internalformat, type_: tex::UNSIGNED_BYTE,
             source_format: tex::RGBA, source_type: tex::UNSIGNED_BYTE, flip_y: false,
-        })
+        }, None)
     }
 
     /// Reads the copy's source rows as RGBA8 into executor memory, converts
@@ -3319,7 +4702,9 @@ impl<B: Backend> Executor<B> {
     /// RGBA8 at a time. Rows run bottom to top, as GL reads and uploads;
     /// a flipped copy's chunk of source rows `[row, row + n)` lands at
     /// destination rows `[height - row - n, height - row)` in reverse.
-    fn copy_sub_through_memory(&mut self, context: u32, t: &TextureCopySub) -> Result<(), i32> {
+    /// With `layer`, `t.face` is a 3D or 2D array target and the rows land
+    /// in that layer of its image.
+    fn copy_sub_through_memory(&mut self, context: u32, t: &TextureCopySub, layer: Option<i32>) -> Result<(), i32> {
         let bpp = tex::bytes_per_pixel(t.format, t.type_).ok_or(EINVAL)? as usize;
         let (width, height) = (t.width as usize, t.height as usize);
         if width == 0 || height == 0 {
@@ -3357,20 +4742,29 @@ impl<B: Backend> Executor<B> {
             } else {
                 yoffset
             };
-            let sub = TextureSubImage {
-                texture: t.texture,
-                face: t.face,
-                level: t.level,
-                x: t.xoffset,
-                y: yoffset,
-                width: t.width,
-                height: n,
-                format: t.format,
-                type_: t.type_,
-                buffer: 0,
-                buffer_offset: 0,
-            };
-            self.backend.texture_sub_image_bytes(context, &sub, dst).map_err(errno)?;
+            if let Some(z) = layer {
+                let sub = TexSubImage {
+                    texture: t.texture, target: t.face, level: t.level, x: t.xoffset, y: yoffset, z,
+                    width: t.width, height: n, depth: 1, format: t.format, type_: t.type_, buffer: 0,
+                    buffer_offset: 0,
+                };
+                self.backend.tex_sub_image_3d_bytes(context, &sub, dst).map_err(errno)?;
+            } else {
+                let sub = TextureSubImage {
+                    texture: t.texture,
+                    face: t.face,
+                    level: t.level,
+                    x: t.xoffset,
+                    y: yoffset,
+                    width: t.width,
+                    height: n,
+                    format: t.format,
+                    type_: t.type_,
+                    buffer: 0,
+                    buffer_offset: 0,
+                };
+                self.backend.texture_sub_image_bytes(context, &sub, dst).map_err(errno)?;
+            }
             row += rows;
         }
         Ok(())
@@ -3409,6 +4803,7 @@ impl<B: Backend> Executor<B> {
     /// covers its submits still waiting for a fence: their `Retired`
     /// answers are dropped.
     fn fault(&mut self, context: u32, seqno: u64, status: i32) -> Completion {
+        self.forget_queries(context);
         if let Some(state) = self.contexts.get_mut(&context) {
             let live = matches!(state, State::Live(_));
             let mut table = images::ContextImages::default();
@@ -3502,29 +4897,53 @@ fn pixel_bytes(w: i32, h: i32) -> Result<u64, i32> {
     Ok(w as u64 * h as u64 * 4)
 }
 
-/// The bytes a `ReadPixels` of `type_` writes: RGBA bytes, or RGBA floats
-/// (stream version 21) at four times the size.
+/// The bytes a `ReadPixels` of `type_` writes: RGBA bytes, RGBA floats
+/// (stream version 21) at four times the size, or one of OpenGL ES 3.0's
+/// pairs (version 24, `fb::read_pixel_bytes`).
 fn read_bytes(w: i32, h: i32, type_: u32) -> Result<u64, i32> {
-    Ok(pixel_bytes(w, h)? * if type_ == tex::FLOAT { 4 } else { 1 })
+    let bytes = fb::read_pixel_bytes(type_).ok_or(EINVAL)?;
+    Ok(pixel_bytes(w, h)? / 4 * u64::from(bytes))
+}
+
+/// The bytes of one row of a `ReadPixelsToBuffer` and its unit's size
+/// (`fb::read_unit`): a byte, or a 32-bit component or packed pixel.
+fn pack_row(r: &kgpu_stream::ReadPixelsToBuffer) -> Result<(u64, u32), i32> {
+    let unit = fb::read_unit(r.type_).ok_or(EINVAL)?;
+    let bytes = fb::read_pixel_bytes(r.type_).ok_or(EINVAL)?;
+    Ok((pixel_bytes(r.w, 1)? / 4 * u64::from(bytes), unit))
+}
+
+/// The end of the store bytes a `ReadPixelsToBuffer` writes: its offset
+/// when it reads nothing.
+fn pack_end(r: &kgpu_stream::ReadPixelsToBuffer) -> Result<u64, i32> {
+    let (row, _) = pack_row(r)?;
+    pixel_bytes(1, r.h)?;
+    if row == 0 || r.h == 0 {
+        return Ok(u64::from(r.offset));
+    }
+    Ok(u64::from(r.offset) + (r.h as u64 - 1) * u64::from(r.stride) + row)
 }
 
 /// The planned commands, the surface table they leave, and each other
 /// table if they change it.
 struct Planned {
     commands: Vec<Command>,
+    /// The stream's version (`kgpu_stream::Decoded::version`).
+    version: u16,
     surfaces: Surfaces,
     textures: Option<Textures>,
     buffers: Option<Buffers>,
     renderbuffers: Option<Renderbuffers>,
     framebuffers: Option<Framebuffers>,
     programs: Option<Programs>,
+    samplers: Option<Samplers>,
     bo_surfaces: Option<BoSurfaces>,
     siblings: Option<Siblings>,
     units: Units,
     /// The BOs the stream's commands write (zero on fault, ruling G4).
     writes: Vec<u32>,
-    /// The window depth and stencil storage it makes (`BoPlan::depth`).
-    depth: Vec<(u32, u32, u32)>,
+    /// The window depth, stencil and multisampled storage it makes (`BoPlan::depth`).
+    depth: Vec<WindowStorageKey>,
     /// The image table it leaves, if changed, and its device effects.
     images: Option<images::ContextImages>,
     image_effects: ImageEffects,
@@ -3637,6 +5056,8 @@ fn plan(
     let mut renderbuffers = Cow::Borrowed(&live.renderbuffers);
     let mut framebuffers = Cow::Borrowed(&live.framebuffers);
     let mut programs = Cow::Borrowed(&live.programs);
+    let mut samplers = Cow::Borrowed(&live.samplers);
+    let mut active = live.queries.each_ref().map(Option::is_some);
     let mut interface_bytes = 0;
     *cause = PlanCause::Length;
     if stream.len() > KGPU_MAX_STREAM as usize {
@@ -3682,12 +5103,14 @@ fn plan(
             *cause = PlanCause::Record { index: records - 1, error: Some(error) };
             EPROTO
         })?;
-        check(view, &command)?;
+        check(view, &command, decoded.version)?;
         surfaces.apply(&command, framebuffers.bound != 0)?;
         apply_texture(&mut textures, &command)?;
-        apply_buffer(&mut buffers, &command)?;
-        apply_framebuffer(&mut renderbuffers, &mut framebuffers, &textures, &command, &mut commands)?;
+        apply_buffer(&mut buffers, &command, decoded.version)?;
+        apply_framebuffer(&mut renderbuffers, &mut framebuffers, &textures, &command, decoded.version, &mut commands)?;
         apply_program(&mut programs, view, &command, &mut interface_bytes)?;
+        apply_sampler(&mut samplers, &command)?;
+        apply_query(&mut active, &command)?;
         let storage = storage_object(&command);
         let identity = |bo_plan: &BoPlan<'_>, image_plan: &images::ImagePlan<'_>, object| {
             (sibling_bo(bo_plan, object), image_plan.role(object))
@@ -3710,12 +5133,14 @@ fn plan(
     }
     Ok(Planned {
         commands,
+        version: decoded.version,
         surfaces,
         textures: changed(textures),
         buffers: changed(buffers),
         renderbuffers: changed(renderbuffers),
         framebuffers: changed(framebuffers),
         programs: changed(programs),
+        samplers: changed(samplers),
         bo_surfaces: changed(bo_plan.bo_surfaces),
         siblings: changed(bo_plan.siblings),
         units: bo_plan.units,
@@ -3734,7 +5159,7 @@ fn plan(
     })
 }
 
-fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
+fn check(view: &SubmissionView<'_>, command: &Command, version: u16) -> Result<(), i32> {
     match *command {
         Command::Viewport { w, h, .. } => {
             pixel_bytes(w, h)?;
@@ -3743,26 +5168,27 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
         | Command::SurfaceCreate { .. }
         | Command::SurfaceDestroy { .. }
         | Command::SurfaceBind { .. }
-        | Command::TextureCreate { .. }
         | Command::TextureDestroy { .. }
-        | Command::TextureCopy(_)
-        | Command::TextureCopySub(_)
-        | Command::TextureParam { .. }
+        | Command::TexCopySub(_)
         | Command::GenerateMipmap { .. }
         | Command::BufferCreate { .. }
         | Command::BufferDestroy { .. }
         | Command::RenderbufferCreate { .. }
         | Command::RenderbufferDestroy { .. }
         | Command::RenderbufferStorage { .. }
+        | Command::RenderbufferStorageMultisample(_)
         | Command::FramebufferCreate { .. }
         | Command::FramebufferDestroy { .. }
         | Command::FramebufferAttach(_)
+        | Command::FramebufferAttachLayer(_)
+        | Command::FramebufferBuffers { .. }
         | Command::FramebufferBind { .. }
         | Command::ProgramCreate(_)
         | Command::ProgramDestroy { .. }
         | Command::ProgramUse { .. }
         | Command::SurfaceBo { .. }
         | Command::SurfaceColor { .. }
+        | Command::SurfaceResolve { .. }
         | Command::TextureFromBo { .. }
         | Command::RenderbufferFromBo { .. }
         | Command::ImageCreate(_)
@@ -3772,7 +5198,20 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
         | Command::TextureFromImage { .. }
         | Command::RenderbufferFromImage { .. }
         | Command::TextureOrphan { .. }
-        | Command::TextureKeep(_) => {}
+        | Command::TextureKeep(_)
+        | Command::RequireEs3Limits
+        | Command::BufferCopy { .. } => {}
+        // WebGL 2 binds a range only at its renderer's offset alignment,
+        // which REQUIRED_LIMITS_ES3 holds at most the driver's, and never
+        // an empty one.
+        Command::UniformBufferBind { index, offset, size, .. } => {
+            if index >= kgpu_stream::limits::MAX_UNIFORM_BUFFER_BINDINGS as u32
+                || offset % kgpu_stream::limits::UNIFORM_BUFFER_OFFSET_ALIGNMENT as u32 != 0
+                || size == 0
+            {
+                return Err(EINVAL);
+            }
+        }
         // Stream version 20: a source is the bytes at its offset into the
         // entry; a record with no source has offset 0.
         Command::BufferData { size, src, src_offset, .. } => {
@@ -3785,8 +5224,25 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
         Command::BufferSubData { size, src, src_offset, .. } => {
             source_holds(view, src, src_offset, u64::from(size))?;
         }
+        // Stream version 24 adds ES 3.0's types; a packed one has size 4.
         Command::AttribPointer(p) => {
             let unit = vtx::type_size(p.type_).ok_or(EINVAL)?;
+            let stride = u32::try_from(p.stride).map_err(|_| EINVAL)?;
+            if p.index >= vtx::MAX_ATTRIBS
+                || !vtx::type_since(p.type_).is_some_and(|since| since <= version)
+                || (vtx::is_packed(p.type_) && p.size != 4)
+                || !(1..=4).contains(&p.size)
+                || p.stride > vtx::MAX_STRIDE
+                || stride % unit != 0
+                || p.offset % unit != 0
+            {
+                return Err(EINVAL);
+            }
+        }
+        // WebGL 2 applies WebGL 1.0's stride limit and its offset and
+        // stride requirements to vertexAttribIPointer as well.
+        Command::AttribIPointer(p) => {
+            let unit = vtx::integer_type_size(p.type_).ok_or(EINVAL)?;
             let stride = u32::try_from(p.stride).map_err(|_| EINVAL)?;
             if p.index >= vtx::MAX_ATTRIBS
                 || !(1..=4).contains(&p.size)
@@ -3797,7 +5253,10 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
                 return Err(EINVAL);
             }
         }
-        Command::AttribEnable { index, .. } | Command::AttribCurrent { index, .. } => {
+        Command::AttribEnable { index, .. }
+        | Command::AttribCurrent { index, .. }
+        | Command::AttribCurrentI { index, .. }
+        | Command::AttribDivisor { index, .. } => {
             if index >= vtx::MAX_ATTRIBS {
                 return Err(EINVAL);
             }
@@ -3814,8 +5273,72 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
             let need = tex::tight_bytes(t.width, t.height, t.format, t.type_).ok_or(EINVAL)?;
             source_holds(view, t.buffer, t.buffer_offset, need)?;
         }
+        Command::TexImage(t) => {
+            if t.buffer != tex::NO_BUFFER {
+                let need = tex::es3_tight_bytes(t.width, t.height, t.depth, t.format, t.type_).ok_or(EINVAL)?;
+                source_holds(view, t.buffer, t.buffer_offset, need)?;
+            } else if t.buffer_offset != 0 {
+                return Err(EINVAL);
+            }
+        }
+        Command::TexSubImage(t) => {
+            let need = tex::es3_tight_bytes(t.width, t.height, t.depth, t.format, t.type_).ok_or(EINVAL)?;
+            source_holds(view, t.buffer, t.buffer_offset, need)?;
+        }
+        // WebGL 2 takes an unpack buffer offset only as a multiple of the
+        // type's element, and no `FLOAT_32_UNSIGNED_INT_24_8_REV` data,
+        // which the executor draws only from the buffer table: the guest
+        // driver stages such an upload from its copy of the store.
+        Command::TexSubImageFromBuffer(t) => {
+            let unit = tex::type_unit(t.type_).ok_or(EINVAL)?;
+            if t.offset % unit != 0 || tex::unpack_end(&t).is_none() || !tex::webgl_takes_data(t.type_) {
+                return Err(EINVAL);
+            }
+        }
+        Command::TextureCreate { target, .. } => {
+            if !tex::target_since(target).is_some_and(|since| since <= version) {
+                return Err(EINVAL);
+            }
+        }
+        // Copies into sized images are OpenGL ES 3.0's (a `TexCopySub` is
+        // version 24's whatever it copies).
+        Command::TextureCopy(t) => {
+            if !tex::FORMATS.contains(&t.internalformat) && version < tex::SIZED_COPIES_SINCE {
+                return Err(EINVAL);
+            }
+        }
+        Command::TextureCopySub(t) => {
+            if tex::ES3_COPY_PAIRS.contains(&(t.format, t.type_)) && version < tex::SIZED_COPIES_SINCE {
+                return Err(EINVAL);
+            }
+        }
+        Command::TextureParam { pname, value, .. } => {
+            if !tex::param_since(pname).is_some_and(|since| since <= version) || !tex::param_valid(pname, value) {
+                return Err(EINVAL);
+            }
+        }
+        Command::TexStorage(t) => {
+            if !t.valid() {
+                return Err(EINVAL);
+            }
+        }
         Command::Clear { mask } => {
             if mask & !(CLEAR_COLOR_BIT | CLEAR_DEPTH_BIT | CLEAR_STENCIL_BIT) != 0 {
+                return Err(EINVAL);
+            }
+        }
+        Command::ClearBuffer(c) => {
+            if !c.valid() {
+                return Err(EINVAL);
+            }
+        }
+        Command::BlitFramebuffer(b) => {
+            if !b.valid() {
+                return Err(EINVAL);
+            }
+        }
+        Command::InvalidateFramebuffer(i) => {
+            if !i.valid() {
                 return Err(EINVAL);
             }
         }
@@ -3828,9 +5351,41 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
             }
         }
         Command::ReadPixels { w, h, type_, buffer, .. } => destination_holds(view, buffer, read_bytes(w, h, type_)?)?,
+        // WebGL 2 reads into a pack buffer at an offset that is a multiple
+        // of the type's size; the driver keeps each row there too.
+        Command::ReadPixelsToBuffer(r) => {
+            if !fb::read_type_since(r.type_).is_some_and(|since| since <= version) {
+                return Err(EINVAL);
+            }
+            let (row, unit) = pack_row(&r)?;
+            if r.offset % unit != 0 || r.stride % unit != 0 || (r.h > 1 && u64::from(r.stride) < row) {
+                return Err(EINVAL);
+            }
+        }
         Command::DrawState(d) => check_draw_state(&d)?,
+        // A unit samples a target the stream's version can create.
         Command::TextureBind { unit, target, .. } => {
-            if unit >= draw::UNITS || (target != tex::TEXTURE_2D && target != tex::TEXTURE_CUBE_MAP) {
+            if unit >= draw::UNITS || !tex::target_since(target).is_some_and(|since| since <= version) {
+                return Err(EINVAL);
+            }
+        }
+        // A parameter a sampler object has, with a legal value.
+        Command::SamplerParam { pname, value, .. } => {
+            if !tex::sampler_param(pname) || !tex::param_valid(pname, value) {
+                return Err(EINVAL);
+            }
+        }
+        Command::SamplerBind { unit, .. } => {
+            if unit >= draw::UNITS {
+                return Err(EINVAL);
+            }
+        }
+        Command::SamplerCreate { .. } | Command::SamplerDestroy { .. } => {}
+        Command::TextureBindBlack { unit, target, kind } => {
+            if unit >= draw::UNITS
+                || !tex::target_since(target).is_some_and(|since| since <= version)
+                || uni::SampleKind::of_black(kind).is_none()
+            {
                 return Err(EINVAL);
             }
         }
@@ -3844,6 +5399,56 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
             let size = draw::index_size(type_).ok_or(EINVAL)?;
             if !draw::MODES.contains(&mode) || count > draw::MAX_VERTICES || offset % size != 0 {
                 return Err(EINVAL);
+            }
+        }
+        Command::DrawInstanced { mode, first, count, instances } => {
+            if !draw::MODES.contains(&mode)
+                || u64::from(first) + u64::from(count) > u64::from(draw::MAX_VERTICES)
+                || instances > draw::MAX_INSTANCES
+            {
+                return Err(EINVAL);
+            }
+        }
+        Command::DrawIndexedInstanced { mode, count, type_, offset, instances, .. } => {
+            let size = draw::index_size(type_).ok_or(EINVAL)?;
+            if !draw::MODES.contains(&mode)
+                || count > draw::MAX_VERTICES
+                || offset % size != 0
+                || instances > draw::MAX_INSTANCES
+            {
+                return Err(EINVAL);
+            }
+        }
+        // A capture writes whole components, so WebGL 2 takes ranges of
+        // multiples of 4 (OpenGL ES 3.0.6 §2.15.2); the points used are a
+        // prefix, each a distinct buffer (WebGL 2 refuses one bound at two
+        // points), and the rest are empty.
+        Command::FeedbackDraw(f) => {
+            let used = f.points();
+            let (ranges, unused) = f.ranges.split_at(used);
+            if !draw::feedback_mode_ok(f.mode)
+                || u64::from(f.first) + u64::from(f.count) > u64::from(draw::MAX_VERTICES)
+                || !(1..=draw::MAX_INSTANCES).contains(&f.instances)
+                || used == 0
+                || unused.iter().any(|r| *r != kgpu_stream::FeedbackRange::default())
+                || ranges.iter().any(|r| r.size == 0 || r.offset % 4 != 0 || r.size % 4 != 0)
+                || (1..used).any(|i| ranges[..i].iter().any(|r| r.buffer == ranges[i].buffer))
+            {
+                return Err(EINVAL);
+            }
+        }
+        Command::AttribDetach { index } => {
+            if index >= vtx::MAX_ATTRIBS {
+                return Err(EINVAL);
+            }
+        }
+        Command::QueryBegin { target } => {
+            query::index(target).ok_or(EINVAL)?;
+        }
+        Command::QueryEnd { target, dst } => {
+            query::index(target).ok_or(EINVAL)?;
+            if dst != query::NO_RESULT {
+                destination_holds(view, dst, u64::from(query::RESULT_BYTES))?;
             }
         }
         Command::BufferRead { size, dst, .. } => destination_holds(view, dst, u64::from(size))?,
@@ -3868,7 +5473,7 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
             // or past MAX_COMBINED_TEXTURE_IMAGE_UNITS. A sampler run has at
             // most 16 elements (a stage links at most 16 samplers), so it
             // is always inline and checked here, before anything runs.
-            if u.type_ == uni::SAMPLER_2D || u.type_ == uni::SAMPLER_CUBE {
+            if uni::sampler(u.type_).is_some() {
                 let units = kgpu_stream::limits::MAX_COMBINED_TEXTURE_IMAGE_UNITS as u32;
                 if u.src != uni::INLINE || u.data[..used].iter().any(|&unit| unit >= units) {
                     return Err(EINVAL);
@@ -3887,12 +5492,11 @@ fn check(view: &SubmissionView<'_>, command: &Command) -> Result<(), i32> {
 fn check_draw_state(d: &kgpu_stream::DrawState) -> Result<(), i32> {
     let unit = |v: f32| (0.0..=1.0).contains(&v);
     let [src, dst, src_a, dst_a] = d.blend_func;
-    let src_ok = |f: u32| draw::BLEND_FACTORS.contains(&f) || f == draw::SRC_ALPHA_SATURATE;
+    // ES 3.0, which WebGL 2 follows, takes `SRC_ALPHA_SATURATE` as either
+    // factor; the driver keeps a GLES 2.0 context to sources.
+    let factor = |f: u32| draw::BLEND_FACTORS.contains(&f) || f == draw::SRC_ALPHA_SATURATE;
     let ok = d.blend_equation.iter().all(|e| draw::BLEND_EQUATIONS.contains(e))
-        && src_ok(src)
-        && src_ok(src_a)
-        && draw::BLEND_FACTORS.contains(&dst)
-        && draw::BLEND_FACTORS.contains(&dst_a)
+        && [src, dst, src_a, dst_a].into_iter().all(factor)
         && d.blend_color.iter().all(|&c| unit(c))
         && !draw::constant_blend_conflict(d.blend_func)
         && draw::COMPARE_FUNCS.contains(&d.depth_func)

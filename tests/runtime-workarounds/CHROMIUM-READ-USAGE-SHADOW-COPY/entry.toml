@@ -1,0 +1,22 @@
+id = "CHROMIUM-READ-USAGE-SHADOW-COPY"
+kind = "bug"
+status = "confirmed"
+runtimes = ["chromium"]
+summary = "READ-usage buffers raise a stray INVALID_OPERATION at fences or crash the GPU process"
+reports = "human-only"
+
+[[repro]]
+kind = "browser-page"
+entry = "repro.html"
+targets = ["chromium", "firefox", "webkit"]
+self_judging = true
+timeout_seconds = 60
+
+[[observed]]
+runtime = "chromium"
+version = "159.0.8154.6"
+os = "macos"
+reproduced = true
+date = 2026-12-08
+source = "suite"
+released = false
