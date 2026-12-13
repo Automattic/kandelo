@@ -53,23 +53,28 @@ test("sched_getaffinity preserves raw and libc semantics in Chromium", async ({
   await page.goto(new URL("/pages/test-runner/", baseURL).href);
   await page.waitForFunction(() => (window as any).__testRunnerReady === true);
 
+  // The browser host reports its concurrency, limited to the processors
+  // named by the four-byte raw affinity mask.
+  const expectedCpus = await page.evaluate(() =>
+    Math.min(navigator.hardwareConcurrency || 1, 32),
+  );
   const result = await page.evaluate(
-    async ({ programUrl }) => {
+    async ({ programUrl, expectedCpus }) => {
       const response = await fetch(programUrl);
       if (!response.ok) {
         throw new Error(`program fetch failed: ${response.status}`);
       }
       return (window as any).__runTest(
         await response.arrayBuffer(),
-        ["sched-getaffinity"],
+        ["sched-getaffinity", String(expectedCpus)],
         15_000,
       );
     },
-    { programUrl },
+    { programUrl, expectedCpus },
   );
 
   expect(result.exitCode, result.stderr).toBe(0);
-  expect(result.stdout).toBe("sched-getaffinity-ok raw=4 cpus=1\n");
+  expect(result.stdout).toBe(`sched-getaffinity-ok raw=4 cpus=${expectedCpus}\n`);
   expect(result.stderr).toBe("");
   expect(runtimeErrors).toEqual([]);
 });
