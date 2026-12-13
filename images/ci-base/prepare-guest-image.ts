@@ -49,11 +49,20 @@ const GUEST_GID = 1000;
  * s leaves that test 2.6 times its measured time. Lower it as process start
  * and delegation get faster. Upstream's test.rb reads it as private API, so
  * the image that installs Homebrew checks that it still does.
+ *
+ * HOMEBREW_BOOTSNAP_GEM_PATH: Homebrew loads bootsnap, which keeps its Ruby
+ * files compiled and its load path listed between commands, only when this
+ * names bootsnap's library. Homebrew sets it for its Portable Ruby, which
+ * ships bootsnap, and leaves it to the environment for a system Ruby.
+ * Kandelo's Ruby ships bootsnap as Portable Ruby does
+ * (packages/registry/ruby/README.md, "Homebrew's bootsnap").
  */
+const BOOTSNAP_GEM_PATH = "/usr/lib/ruby/4.0.0/bootsnap";
 const BREW_ENV = `HOMEBREW_NO_INSTALL_FROM_API=1
 HOMEBREW_BREW_GIT_REMOTE=https://github.com/kandelo-dev/brew
 HOMEBREW_CORE_GIT_REMOTE=https://github.com/kandelo-dev/homebrew-core
 HOMEBREW_TEST_TIMEOUT_SECS=1800
+HOMEBREW_BOOTSNAP_GEM_PATH=${BOOTSNAP_GEM_PATH}
 `;
 
 const ROOT_SETUP = `set -eu
@@ -61,6 +70,8 @@ install -d -m 0755 /etc/homebrew
 cat > /etc/homebrew/brew.env <<'EOF'
 ${BREW_ENV}EOF
 chmod 0644 /etc/homebrew/brew.env
+# Homebrew requires this path; a Ruby that moved it would turn bootsnap off.
+test -f ${BOOTSNAP_GEM_PATH}.rb
 # setup-homebrew and Homebrew take a machine with /.dockerenv for a container.
 : > /.dockerenv
 # The runner's OS check reads ID from /etc/*release; it must not be alpine.
