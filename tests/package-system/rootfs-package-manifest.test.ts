@@ -1,5 +1,5 @@
 import { parseManifest } from "../../tools/mkrootfs/src/manifest.ts";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -14,7 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 // Read through the module that writes the image: it is the reader that sees
 // the deferred files an image describes in its in-body `SDEF` section.
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
@@ -193,62 +193,6 @@ describe("rootfs retained original programs", () => {
     expect(result.stderr).toContain("ENOEXEC");
     expect(() => readFileSync(value.out)).toThrow();
   }, 30_000);
-
-  it("carries original bindings through real image export", () => {
-    const value = makeOriginalRootfsFixture();
-    const out = join(value.scratch, "rootfs.vfs");
-    const result = spawnSync("bash", [join(repoRoot, "scripts/build-rootfs.sh")], {
-      cwd: repoRoot, encoding: "utf8", env: { ...process.env, ...value.env,
-        ROOTFS_PACKAGES_CONFIG: value.packages, ROOTFS_BINARIES_DIR: value.selectedRoot,
-        ROOTFS_ORIGINAL_INPUTS: value.inputs, ROOTFS_PACKAGE_MANIFEST: value.out, ROOTFS_OUT: out,
-        ROOTFS_SKIP_PACKAGE_RESOLVE: "1", ROOTFS_SEALED_BUILD: "1" },
-    });
-    expect(result.status, result.stderr).toBe(0);
-    const filesystem = KandeloImageFs.create();
-    filesystem.loadImage(new Uint8Array(readFileSync(out)));
-    const path = `/usr/lib/kandelo/originals/${value.digest}.wasm`;
-    expect(filesystem.lstat(path)).toMatchObject({ deferred: true, size: value.original.length, uid: 0, gid: 0 });
-    expect(filesystem.lstat(path).mode & 0o7777).toBe(0o444);
-    const entry = filesystem.lazyEntries().files.find(entry => entry.path === path)!;
-    expect(entry.uri).toBe(`kandelo-lazy:${value.originalRel}`);
-    expect(Buffer.from(entry.digest).toString("hex")).toBe(value.digest);
-  }, 60_000);
-
-  it.each(["lazy", "eager"])("builds a sealed flat package fragment and disk with native tools in %s mode", (install) => {
-    const value = makeOriginalRootfsFixture();
-    const packages = join(value.scratch, "packages.kandelo-manifest");
-    const artifact = "programs/wasm32/fixture.wasm";
-    writeFileSync(packages, `/usr/bin/fixture f 0755 artifact=${artifact} package=fixture lazy_url=binaries/${artifact}\n/usr/bin/fixture-alias l 0777 package=fixture target=/usr/bin/fixture\n`);
-    const build = (native: boolean) => {
-      const variant = native ? "native" : "legacy";
-      const disk = join(value.scratch, variant + ".vfs");
-      const result = spawnSync("bash", [join(repoRoot, "scripts/build-rootfs.sh"), "--default-install", install], {
-        cwd: repoRoot, encoding: "utf8", env: {
-          ...process.env, ...value.env,
-          ROOTFS_PACKAGES_CONFIG: packages,
-          ROOTFS_BINARIES_DIR: native ? join(value.scratch, "staged") : value.selectedRoot,
-          ROOTFS_ORIGINAL_INPUTS: value.inputs,
-          ROOTFS_PACKAGE_MANIFEST: join(value.scratch, variant + ".kandelo-manifest"),
-          ROOTFS_STAGE_RESOLVER_BINARIES: native ? "1" : "0",
-          WASM_POSIX_DEP_FIXTURE_DIR: dirname(value.executable),
-          ROOTFS_OUT: disk, ROOTFS_SKIP_PACKAGE_RESOLVE: "1", ROOTFS_SEALED_BUILD: "1",
-        },
-      });
-      expect(result.status, result.stderr).toBe(0);
-      if (native) {
-        expect(result.stdout).toContain("Prepared rootfs package fragment with xtask vfs-image prepare-rootfs");
-        expect(result.stdout).toContain("Assembling rootfs with xtask vfs-image build");
-      }
-      const contents = readFileSync(disk);
-      const filesystem = KandeloImageFs.create();
-      filesystem.loadImage(contents);
-      expect(filesystem.lstat("/usr/bin/fixture").deferred).toBe(install === "lazy");
-      expect(filesystem.readlink("/usr/bin/fixture-alias")).toBe("/usr/bin/fixture");
-      expect(filesystem.lstat(`/usr/lib/kandelo/originals/${value.digest}.wasm`).deferred).toBe(true);
-      return sha256(contents);
-    };
-    expect(build(true)).toBe(build(false));
-  }, 60_000);
 
   it("carries exact dependency bindings through private resolver staging", () => {
     const value = makeOriginalRootfsFixture();
@@ -904,67 +848,6 @@ describe("generate-rootfs-package-manifest artifact provenance", () => {
     expect(() => readFileSync(out, "utf8")).toThrow();
   });
 
-  it("keeps no-argument package builds canonical despite ambient release mode", () => {
-    const { scratch, binaryRel, commonEnv } = makeRootfsBuildFixture();
-    const canonicalManifest = join(scratch, "canonical.kandelo-manifest");
-    const canonicalImage = join(scratch, "canonical.vfs");
-
-    const canonical = spawnSync(
-      "bash",
-      [join(repoRoot, "scripts/build-rootfs.sh")],
-      {
-        cwd: repoRoot,
-        encoding: "utf8",
-        env: {
-          ...commonEnv,
-          ROOTFS_DEFAULT_INSTALL: "eager",
-          ROOTFS_PACKAGE_MANIFEST: canonicalManifest,
-          ROOTFS_OUT: canonicalImage,
-        },
-      },
-    );
-
-    expect(canonical.status, canonical.stderr).toBe(0);
-    expect(readFileSync(canonicalManifest, "utf8")).toContain(
-      `/usr/bin/fixture f 0755 0 0 lazy_url=binaries/${binaryRel} lazy_size=13`,
-    );
-    expect(
-      deferredInImage(canonicalImage, "/usr/bin/fixture"),
-    ).toBe(true);
-  });
-
-  it("makes only an explicit direct build eager despite ambient package mode", () => {
-    const { scratch, binary, commonEnv } = makeRootfsBuildFixture();
-    const eagerManifest = join(scratch, "eager.kandelo-manifest");
-    const eagerImage = join(scratch, "eager.vfs");
-    const eager = spawnSync(
-      "bash",
-      [
-        join(repoRoot, "scripts/build-rootfs.sh"),
-        "--default-install",
-        "eager",
-      ],
-      {
-        cwd: repoRoot,
-        encoding: "utf8",
-        env: {
-          ...commonEnv,
-          ROOTFS_DEFAULT_INSTALL: "lazy",
-          ROOTFS_PACKAGE_MANIFEST: eagerManifest,
-          ROOTFS_OUT: eagerImage,
-        },
-      },
-    );
-
-    expect(eager.status, eager.stderr).toBe(0);
-    expect(readFileSync(eagerManifest, "utf8")).toContain(
-      `/usr/bin/fixture f 0755 0 0 src=${relative(repoRoot, binary)}`,
-    );
-    expect(
-      deferredInImage(eagerImage, "/usr/bin/fixture"),
-    ).toBe(false);
-  });
-
   it("rejects an invalid build argument before package generation", () => {
     const result = spawnSync(
       "bash",
@@ -1325,6 +1208,135 @@ describe("generate-rootfs-package-manifest without an explicit input asks the bi
     expect(result.stderr).toContain("Binary not found: share/fixture/missing.dat");
     expect(result.stderr).toContain("./run.sh setup");
     expect(() => readFileSync(out, "utf8")).toThrow();
+  });
+});
+
+describe("rootfs image builds", () => {
+  beforeAll(() => {
+    // On a clean checkout, compiling the Wasm image builder can outlast the
+    // rootfs tests. Prepare the real builder once, before timing those tests.
+    const script = join(repoRoot, "crates/kandelo-image-module/build-wasm.sh");
+    const options = { cwd: repoRoot, encoding: "utf8" as const, timeout: 300_000 };
+    const freshness = spawnSync("bash", [script, "--verify-fresh"], options);
+    if (freshness.error) throw freshness.error;
+    if (freshness.status !== 0) execFileSync("bash", [script], options);
+  }, 600_000);
+
+  it("carries original bindings through real image export", () => {
+    const value = makeOriginalRootfsFixture();
+    const out = join(value.scratch, "rootfs.vfs");
+    const result = spawnSync("bash", [join(repoRoot, "scripts/build-rootfs.sh")], {
+      cwd: repoRoot, encoding: "utf8", env: { ...process.env, ...value.env,
+        ROOTFS_PACKAGES_CONFIG: value.packages, ROOTFS_BINARIES_DIR: value.selectedRoot,
+        ROOTFS_ORIGINAL_INPUTS: value.inputs, ROOTFS_PACKAGE_MANIFEST: value.out, ROOTFS_OUT: out,
+        ROOTFS_SKIP_PACKAGE_RESOLVE: "1", ROOTFS_SEALED_BUILD: "1" },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const filesystem = KandeloImageFs.create();
+    filesystem.loadImage(new Uint8Array(readFileSync(out)));
+    const path = `/usr/lib/kandelo/originals/${value.digest}.wasm`;
+    expect(filesystem.lstat(path)).toMatchObject({ deferred: true, size: value.original.length, uid: 0, gid: 0 });
+    expect(filesystem.lstat(path).mode & 0o7777).toBe(0o444);
+    const entry = filesystem.lazyEntries().files.find(entry => entry.path === path)!;
+    expect(entry.uri).toBe(`kandelo-lazy:${value.originalRel}`);
+    expect(Buffer.from(entry.digest).toString("hex")).toBe(value.digest);
+  }, 60_000);
+
+  it.each(["lazy", "eager"])("builds a sealed flat package fragment and disk with native tools in %s mode", (install) => {
+    const value = makeOriginalRootfsFixture();
+    const packages = join(value.scratch, "packages.kandelo-manifest");
+    const artifact = "programs/wasm32/fixture.wasm";
+    writeFileSync(packages, `/usr/bin/fixture f 0755 artifact=${artifact} package=fixture lazy_url=binaries/${artifact}\n/usr/bin/fixture-alias l 0777 package=fixture target=/usr/bin/fixture\n`);
+    const build = (native: boolean) => {
+      const variant = native ? "native" : "legacy";
+      const disk = join(value.scratch, variant + ".vfs");
+      const result = spawnSync("bash", [join(repoRoot, "scripts/build-rootfs.sh"), "--default-install", install], {
+        cwd: repoRoot, encoding: "utf8", env: {
+          ...process.env, ...value.env,
+          ROOTFS_PACKAGES_CONFIG: packages,
+          ROOTFS_BINARIES_DIR: native ? join(value.scratch, "staged") : value.selectedRoot,
+          ROOTFS_ORIGINAL_INPUTS: value.inputs,
+          ROOTFS_PACKAGE_MANIFEST: join(value.scratch, variant + ".kandelo-manifest"),
+          ROOTFS_STAGE_RESOLVER_BINARIES: native ? "1" : "0",
+          WASM_POSIX_DEP_FIXTURE_DIR: dirname(value.executable),
+          ROOTFS_OUT: disk, ROOTFS_SKIP_PACKAGE_RESOLVE: "1", ROOTFS_SEALED_BUILD: "1",
+        },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      if (native) {
+        expect(result.stdout).toContain("Prepared rootfs package fragment with xtask vfs-image prepare-rootfs");
+        expect(result.stdout).toContain("Assembling rootfs with xtask vfs-image build");
+      }
+      const contents = readFileSync(disk);
+      const filesystem = KandeloImageFs.create();
+      filesystem.loadImage(contents);
+      expect(filesystem.lstat("/usr/bin/fixture").deferred).toBe(install === "lazy");
+      expect(filesystem.readlink("/usr/bin/fixture-alias")).toBe("/usr/bin/fixture");
+      expect(filesystem.lstat(`/usr/lib/kandelo/originals/${value.digest}.wasm`).deferred).toBe(true);
+      return sha256(contents);
+    };
+    expect(build(true)).toBe(build(false));
+  }, 60_000);
+
+  it("keeps no-argument package builds canonical despite ambient release mode", () => {
+    const { scratch, binaryRel, commonEnv } = makeRootfsBuildFixture();
+    const canonicalManifest = join(scratch, "canonical.kandelo-manifest");
+    const canonicalImage = join(scratch, "canonical.vfs");
+
+    const canonical = spawnSync(
+      "bash",
+      [join(repoRoot, "scripts/build-rootfs.sh")],
+      {
+        cwd: repoRoot,
+        encoding: "utf8",
+        env: {
+          ...commonEnv,
+          ROOTFS_DEFAULT_INSTALL: "eager",
+          ROOTFS_PACKAGE_MANIFEST: canonicalManifest,
+          ROOTFS_OUT: canonicalImage,
+        },
+      },
+    );
+
+    expect(canonical.status, canonical.stderr).toBe(0);
+    expect(readFileSync(canonicalManifest, "utf8")).toContain(
+      `/usr/bin/fixture f 0755 0 0 lazy_url=binaries/${binaryRel} lazy_size=13`,
+    );
+    expect(
+      deferredInImage(canonicalImage, "/usr/bin/fixture"),
+    ).toBe(true);
+  });
+
+  it("makes only an explicit direct build eager despite ambient package mode", () => {
+    const { scratch, binary, commonEnv } = makeRootfsBuildFixture();
+    const eagerManifest = join(scratch, "eager.kandelo-manifest");
+    const eagerImage = join(scratch, "eager.vfs");
+    const eager = spawnSync(
+      "bash",
+      [
+        join(repoRoot, "scripts/build-rootfs.sh"),
+        "--default-install",
+        "eager",
+      ],
+      {
+        cwd: repoRoot,
+        encoding: "utf8",
+        env: {
+          ...commonEnv,
+          ROOTFS_DEFAULT_INSTALL: "lazy",
+          ROOTFS_PACKAGE_MANIFEST: eagerManifest,
+          ROOTFS_OUT: eagerImage,
+        },
+      },
+    );
+
+    expect(eager.status, eager.stderr).toBe(0);
+    expect(readFileSync(eagerManifest, "utf8")).toContain(
+      `/usr/bin/fixture f 0755 0 0 src=${relative(repoRoot, binary)}`,
+    );
+    expect(
+      deferredInImage(eagerImage, "/usr/bin/fixture"),
+    ).toBe(false);
   });
 
   // The rootfs build's up-to-date check hashes the generated fragment, which
