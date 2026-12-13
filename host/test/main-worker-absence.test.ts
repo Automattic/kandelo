@@ -5,7 +5,7 @@ import { once } from "node:events";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { DeferredWorkerHandle, createWorkerAbsence } from "../src/deferred-worker-handle";
-import { createWorkerQuiescence, prepareProcessWorkerAbsence, sealProcessWorkerAbsence,
+import { cancelProcessWorkerStartup, createWorkerQuiescence, prepareProcessWorkerAbsence, sealProcessWorkerAbsence,
   processWorkerRetirementProven, waitForProcessWorkerRetirement } from "../src/worker-quiescence";
 import { MockWorkerHandle, type WorkerHandle } from "../src/worker-adapter";
 import { ProcessMemoryAllocator, acquireForkMemoryClone, FORK_SAVE_BUFFER_SIZE } from "../src/process-memory";
@@ -17,7 +17,8 @@ import { VforkLifetimeCoordinator, VforkAddressSpaceBusyError } from "../src/vfo
 import { ExactProcessGenerationDetachLedger } from "../src/process-generation-detach";
 import { signalExitStatus } from "../src/trap-signals";
 import { signalFromExitStatus } from "../src/process-lifecycle";
-import { CH_TOTAL_SIZE } from "../src/generated/abi";
+import { ABI_VERSION, CH_TOTAL_SIZE } from "../src/generated/abi";
+import type { CentralizedKernelWorker } from "../src/kernel-worker";
 
 const PAGE = 65536, PARENT = 41, CHILD = 73;
 type Host = "node" | "browser";
@@ -48,12 +49,12 @@ function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boolean, mo
   };
   const processes = new Map<number, any>([[PARENT, parent]]);
   const lifetime = new VforkLifetimeCoordinator<any>();
-  const admitted = Promise.withResolvers<any>();
   const preflight = Promise.withResolvers<void>();
   let generation: any;
   const actualAdmit = observations.admit.bind(observations);
   observations.admit = (pid, info, id) => {
-    generation = info; const result = actualAdmit(pid, info, id); admitted.resolve(info); return result;
+    generation = info;
+    return actualAdmit(pid, info, id);
   };
   let start!: () => void, cancel!: () => void;
   let backing: WorkerHandle | undefined;
@@ -83,30 +84,51 @@ function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boolean, mo
       absent: generation.workerAbsence?.proven ?? false};
     await retireActual();
   });
+  const kernelWorker = {
+    wasmModules: new WasmModuleCache(),
+    shouldLaunchPendingChild: () => true,
+    registerProcess() {},
+    inheritProcessSharedMappings() {},
+    reserveHostRegionAt: (_pid, address) => address,
+    processSecureExec: () => false,
+    getKernelAbiVersion: () => ABI_VERSION,
+    getKernelAbiContractDigest: () => null,
+    // The fixture has no platform clock transport.
+    getWorkerRealtimeClock: () => undefined,
+    finalizePendingChildTermination: () => 0,
+    killBlockedProcessForTeardown: async () => new Set<number>(),
+    notifyHostProcessCrashed() {},
+    reapHostOwnedExitedProcess: () => "guest-owned",
+    startProcessWorkerWhenRunnable(_pid, _memory, launch, stop) {
+      start = launch;
+      cancel = stop;
+      preflight.resolve();
+      if (mode === "dead" || mode === "stale") {
+        stop();
+        return mode;
+      }
+      if (mode === "deferred") return mode;
+      launch();
+      if (backing instanceof MockWorkerHandle) backing.simulateMessage({type: "fork_replay_ready", pid: CHILD});
+      return mode === "started-stale" ? "stale" : "started";
+    },
+  } satisfies Pick<CentralizedKernelWorker,
+    "wasmModules" | "shouldLaunchPendingChild" | "registerProcess" | "inheritProcessSharedMappings" |
+    "reserveHostRegionAt" | "processSecureExec" | "getKernelAbiVersion" | "getKernelAbiContractDigest" |
+    "getWorkerRealtimeClock" | "finalizePendingChildTermination" | "killBlockedProcessForTeardown" |
+    "notifyHostProcessCrashed" | "reapHostOwnedExitedProcess" | "startProcessWorkerWhenRunnable"
+  >;
   const deps = {
     processes, processMemoryAllocator: allocator, sampleProcessMemoryStats: () => undefined, vforkMechanismTraceEnabled: false,
-    prepareProcessWorkerAbsence, sealProcessWorkerAbsence, processWorkerRetirementProven, waitForProcessWorkerRetirement,
+    cancelProcessWorkerStartup, prepareProcessWorkerAbsence, sealProcessWorkerAbsence,
+    processWorkerRetirementProven, waitForProcessWorkerRetirement,
     traceVforkMechanism() {}, injectVforkWorkerStartFailure: false, injectedVforkWorkerStartFailure: false, acquireForkMemoryClone, DeferredWorkerHandle, createWorkerAbsence, createWorkerQuiescence,
     ForkReplayGateCoordinator, retireForkReplayWorker, waitForForkReplayRetirement, VforkAddressSpaceBusyError, observeForkReplayWorker: (gate: ForkReplayGateCoordinator, ...rest: any[]) => {
       replay = gate; (observeForkReplayWorker as any)(gate, ...rest);
     },
     retryKernelEntryResult: async (operation: () => unknown) => operation(), waitForProcessTeardowns: async () => {},
     CH_TOTAL_SIZE, FORK_SAVE_BUFFER_SIZE, WASM_PAGE_SIZE: PAGE, PAGE_SIZE: PAGE, PAGES_PER_THREAD: 1, PROCESS_FORK_MODE_VFORK: 1, SIGSEGV: 11,
-    kernelWorker: {
-      wasmModules: new WasmModuleCache(),
-      shouldLaunchPendingChild: () => true, registerProcess() {}, inheritProcessSharedMappings() {}, reserveHostRegionAt() {},
-      processSecureExec: () => false, getKernelAbiVersion: () => 56, getKernelAbiContractDigest: () => "source-control",
-      finalizePendingChildTermination: () => 0, killBlockedProcessForTeardown: async () => {},
-      notifyHostProcessCrashed() {}, reapHostOwnedExitedProcess() {},
-      startProcessWorkerWhenRunnable(_pid: number, _memory: WebAssembly.Memory, launch: () => void, stop: () => void) {
-        start = launch; cancel = stop; preflight.resolve();
-        if (mode === "dead" || mode === "stale") { stop(); return mode; }
-        if (mode === "deferred") return mode;
-        launch();
-        if (backing instanceof MockWorkerHandle) backing.simulateMessage({type: "fork_replay_ready", pid: CHILD});
-        return mode === "started-stale" ? "stale" : "started";
-      },
-    },
+    kernelWorker,
     externrefProcessOwner: {generationId: (value: {id: number}) => value.id, forkGenerationFromContinuation: () => ({generation: {id: 2}}), releaseGeneration: vi.fn()},
     forkHostImportOwnerRuntime: {createWorker: () => ({init: {}, close() {}})}, bindForkHostImports() {},
     workerAdapter: {createWorker}, allocateProcessGeneration: () => 2, threadAllocatorForLayout: () => parent.threadAllocator,
@@ -133,10 +155,14 @@ function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boolean, mo
   const pending: Promise<number[]> = vfork
     ? actual.vfork(PARENT, CHILD, memory, continuation, {prefixBytes: 32, scratchBytes: 0}, () => {})
     : actual.fork(PARENT, CHILD, 0, memory, continuation);
-  // Some controls first inspect admission; observe expected eventual rejection
-  // immediately so that test sequencing cannot create an unowned rejection.
-  void pending.catch(() => {});
-  return {pending, admitted: admitted.promise, preflight: preflight.promise, get generation() {return generation;}, get backing() {return backing;}, get replay() {return replay;},
+  // Surface an early launch error to tests that wait for the preflight gate.
+  const preflightReached = Promise.race([
+    preflight.promise,
+    pending.then(() => { throw new Error("Worker launch completed before its preflight"); }),
+  ]);
+  // Some cases only await the launch itself.
+  void preflightReached.catch(() => {});
+  return {pending, preflight: preflightReached, get generation() {return generation;}, get backing() {return backing;}, get replay() {return replay;},
     get teardownSnapshot() {return teardownSnapshot;}, events, observations, lifetime, processes, createWorker, detach,
     start: () => start(), cancel: () => cancel(), terminate: () => actual.terminate(generation.worker), retire: retireActual,
     async cleanup() {
