@@ -5,10 +5,10 @@ use super::{
 use crate::streaming::runtime::{load, ptr_const, store};
 use crate::streaming::{
     CallContinuation, CatchFrameIo, ContinuationHooks, ContinuationLimits, ContinuationPlan,
-    DispatchEnvironment, DispatchLimits, FrameAddress, FrameCodecPair, FrameEnvironment,
-    FrameLayout, FunctionIr, LegacyHandlerLimits, LocalKey, NativeLegacyPlan, NativeRuntimeIndices,
-    RegionId, RegionKind, Scan, SourceInstruction, SourceTypes, emit_dispatch,
-    plan_continuations_with,
+    DispatchEnvironment, DispatchLimits, DispatchPath, FrameAddress, FrameCodecPair,
+    FrameEnvironment, FrameLayout, FunctionIr, LegacyHandlerLimits, LocalKey, NativeLegacyPlan,
+    NativeRuntimeIndices, RegionId, RegionKind, Scan, SourceInstruction, SourceTypes,
+    emit_dispatch, plan_continuations_with,
 };
 use anyhow::{Context, Result, ensure};
 use std::{borrow::Cow, collections::BTreeSet};
@@ -18,6 +18,7 @@ use wasm_encoder::{
 };
 
 pub struct NativeActivationPlan {
+    split_dispatch: bool,
     pub continuation: ContinuationPlan,
     pub call_selector: Option<LocalKey>,
     pub results: Vec<ValType>,
@@ -72,6 +73,7 @@ impl NativeActivationPlan {
                 work: limits.work,
             },
         )?;
+        let split_dispatch = uses_split_dispatch(body);
         let (continuation, call_selector) = plan_continuations_with(
             scan,
             body,
@@ -81,6 +83,9 @@ impl NativeActivationPlan {
             targets,
             limits,
             |frame, calls, _, references| {
+                if split_dispatch {
+                    frame.use_split_dispatch_scratch(body);
+                }
                 catches.allocate(frame, references)?;
                 legacy.allocate(frame, calls, references)?;
                 if calls.len() > 1 {
@@ -95,6 +100,7 @@ impl NativeActivationPlan {
             "activation has no ordinary call landings"
         );
         Ok(Self {
+            split_dispatch,
             continuation,
             call_selector,
             results,
@@ -121,6 +127,22 @@ impl NativeActivationPlan {
         )?);
         Ok(())
     }
+}
+
+fn uses_split_dispatch(body: &FunctionIr<'_>) -> bool {
+    // A wide dispatch loop pays for the replay edges even when the Wasm
+    // engine can fold individual state checks. Limit duplication to the
+    // size range of the interpreter bodies that benefit. Source exception
+    // handlers keep the shared path and their existing resume entry logic.
+    (2_048..=16_384).contains(&body.instructions.len())
+        && body.regions.iter().any(|region| region.kind == RegionKind::Loop)
+        && body.regions.iter().all(|region| {
+            !matches!(region.kind, RegionKind::TryTable | RegionKind::LegacyTry)
+        })
+        && body.instructions.iter().any(|source| {
+            source.retained
+                && matches!(&source.operation, wasmparser::Operator::BrTable { targets } if targets.len() >= 64)
+        })
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -244,25 +266,53 @@ where
         catches: &plan.catches,
         runtime,
     };
-    emit_dispatch(
-        body,
-        continuation,
-        Some((&plan.legacy, runtime.unwind_tag)),
-        &mut adapter,
-        &mut output,
-        DispatchEnvironment {
-            state_global: runtime.state_global,
-            call_index_global: runtime.call_index_global,
-            enclosing_blocks: 7,
-            function_exit_block: Some(0),
-        },
-        limits,
-    )?;
-    output.instruction(&Instruction::Br(6)); // source fallthrough returns through cleanup
+    let split = plan.split_dispatch;
+    // A call in the normal path either returns to ordinary execution or
+    // unwinds through the private catch. A live abort retry comes back to
+    // the restart loop and selects its path from the new state.
+    if split {
+        output.instruction(&Instruction::GlobalGet(runtime.state_global));
+        output.instruction(&Instruction::I32Const(crate::runtime::STATE_REWINDING));
+        output.instruction(&Instruction::I32LtU);
+        output.instruction(&Instruction::If(BlockType::Empty));
+    }
+    let paths: &[DispatchPath] = if split {
+        &[DispatchPath::Normal, DispatchPath::Replayable]
+    } else {
+        &[DispatchPath::Replayable]
+    };
+    let enclosing_blocks = 7 + u32::from(split);
+    for &path in paths {
+        if split && path == DispatchPath::Replayable {
+            output.instruction(&Instruction::Else);
+        }
+        emit_dispatch(
+            body,
+            continuation,
+            Some((&plan.legacy, runtime.unwind_tag)),
+            &mut adapter,
+            &mut output,
+            DispatchEnvironment {
+                state_global: runtime.state_global,
+                call_index_global: runtime.call_index_global,
+                enclosing_blocks: enclosing_blocks as usize,
+                function_exit_block: Some(0),
+            },
+            limits,
+            path,
+        )?;
+        output.instruction(&Instruction::Br(enclosing_blocks - 1)); // normal exit
+    }
+    if split {
+        output.instruction(&Instruction::End);
+        output.instruction(&Instruction::Unreachable);
+    }
     output.instruction(&Instruction::End);
     output.instruction(&Instruction::Unreachable);
     output.instruction(&Instruction::End);
-    layout.emit_scratch_reseed(runtime.state_global, &mut output, limits.output_bytes)?;
+    emit_scratch_cleanup_outside_local_capture(layout, runtime, &mut output, |output| {
+        layout.emit_scratch_reseed(runtime.state_global, output, limits.output_bytes)
+    })?;
     if let Some(selector) = plan.call_selector {
         layout.emit_get(selector, &mut output, limits.output_bytes)?;
     } else {
@@ -297,7 +347,9 @@ where
     output.instruction(&Instruction::End);
     output.instruction(&Instruction::Unreachable);
     output.instruction(&Instruction::End);
-    layout.emit_scratch_release(&mut output, limits.output_bytes)?;
+    emit_scratch_cleanup_outside_local_capture(layout, runtime, &mut output, |output| {
+        layout.emit_scratch_release(output, limits.output_bytes)
+    })?;
     output.instruction(&Instruction::ThrowRef);
     output.instruction(&Instruction::End);
     layout.emit_scratch_release(&mut output, limits.output_bytes)?;
@@ -307,6 +359,30 @@ where
         "native activation exceeds output budget"
     );
     Ok(output)
+}
+
+fn emit_scratch_cleanup_outside_local_capture(
+    layout: &FrameLayout,
+    runtime: NativeRuntimeIndices,
+    output: &mut Function,
+    emit_cleanup: impl FnOnce(&mut Function) -> Result<()>,
+) -> Result<()> {
+    if layout.scratch.is_none() {
+        return Ok(());
+    }
+    // The SDK's local frame transport runs guest code on the suspended
+    // stack. Keep its pointer below all live source frames until the
+    // continuation dispatcher switches back to the caller's stack.
+    if let Some(combined) = runtime.combined {
+        output.instruction(&Instruction::GlobalGet(combined.kind_global));
+        output.instruction(&Instruction::I32Eqz);
+        output.instruction(&Instruction::If(BlockType::Empty));
+    }
+    emit_cleanup(output)?;
+    if runtime.combined.is_some() {
+        output.instruction(&Instruction::End);
+    }
+    Ok(())
 }
 
 fn frame_field(plan: &NativeActivationPlan, ty: ValType, offset: u32) -> MemArg {

@@ -26,8 +26,41 @@ const MULTI_RESULT_REFERENCE_ABORT: &str = r#"
 
 #[test]
 fn synchronous_frame_reserve_failure_restarts_live_activation_without_selector_local() {
-    let input = wat::parse_str(MULTI_RESULT_REFERENCE_ABORT).expect("parse abort fixture");
+    check_live_restart(MULTI_RESULT_REFERENCE_ABORT, false);
+}
+
+#[test]
+fn synchronous_frame_reserve_failure_restarts_split_dispatch() {
+    let targets = "$case ".repeat(65);
+    let padding = "i32.const 0 drop ".repeat(1024);
+    let dispatch_loop = format!(
+        "(block $done (loop (block $case i32.const 0 br_table {targets}) {padding} br $done))"
+    );
+    let fixture = MULTI_RESULT_REFERENCE_ABORT.replace(
+        "i32.const 100",
+        &format!("{dispatch_loop}\n        i32.const 100"),
+    );
+    check_live_restart(&fixture, true);
+}
+
+fn check_live_restart(fixture: &str, split: bool) {
+    let input = wat::parse_str(fixture).expect("parse abort fixture");
     let output = instrument(&input, &Options::default()).expect("instrument abort fixture");
+
+    if split {
+        let mut source_tables = 0;
+        for payload in wasmparser::Parser::new(0).parse_all(&output) {
+            if let wasmparser::Payload::CodeSectionEntry(body) = payload.unwrap() {
+                for operator in body.get_operators_reader().unwrap() {
+                    if matches!(operator.unwrap(), wasmparser::Operator::BrTable { targets } if targets.len() == 64)
+                    {
+                        source_tables += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(source_tables, 2, "expected ordinary and replay dispatch");
+    }
 
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
