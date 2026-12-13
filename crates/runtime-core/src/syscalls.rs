@@ -3061,10 +3061,7 @@ fn check_open_permissions(
 
     match fs_stat(host, resolved) {
         Ok(st) => {
-            if oflags & O_CREAT != 0 && st.st_mode & S_IFMT == S_IFDIR {
-                return Err(Errno::EISDIR);
-            }
-            check_access(proc, &st, open_access_mask(oflags, &st))?;
+            check_open_existing(proc, &st, oflags)?;
             Ok(false)
         }
         Err(Errno::ENOENT) if oflags & O_CREAT != 0 => {
@@ -3076,21 +3073,45 @@ fn check_open_permissions(
     }
 }
 
-fn check_resolved_rootfs_open(
+/// The checks `open(2)` makes of a file that exists: `O_CREAT` cannot name a
+/// directory, and the caller needs the access its flags ask for.
+fn check_open_existing(proc: &Process, st: &WasmStat, oflags: u32) -> Result<(), Errno> {
+    if oflags & O_CREAT != 0 && st.st_mode & S_IFMT == S_IFDIR {
+        return Err(Errno::EISDIR);
+    }
+    check_access(proc, st, open_access_mask(oflags, st))
+}
+
+/// [`check_open_permissions`] for a path this kernel entry has just resolved.
+///
+/// A walk that searched every canonical ancestor checked search permission
+/// on each with the credentials this open uses, and looked the final name up
+/// or proved it absent, so only the checks on the final name remain. Running
+/// all of them again walked a host mount twice more: once to search the
+/// ancestors and once from the mount root to look the final name up.
+/// Returns whether the open creates the file.
+fn check_resolved_open(
     proc: &Process,
     host: &mut dyn HostIO,
     path: &[u8],
-    flags: u32,
-    searched_for_creation: bool,
-) -> Result<(), Errno> {
-    if searched_for_creation {
-        // The current resolution proved the name absent and searched every
-        // ancestor with the effective credentials used for this open.
-        let parent = parent_path(path);
-        let parent_stat = namespace_lstat_raw(proc, host, &parent)?;
-        check_access(proc, &parent_stat, W_OK | X_OK)
-    } else {
-        check_open_permissions(proc, host, path, flags).map(|_| ())
+    stat: Option<WasmStat>,
+    searched_ancestors: bool,
+    oflags: u32,
+) -> Result<bool, Errno> {
+    if !searched_ancestors {
+        return check_open_permissions(proc, host, path, oflags);
+    }
+    match stat {
+        Some(st) => {
+            check_open_existing(proc, &st, oflags)?;
+            Ok(false)
+        }
+        None if oflags & O_CREAT != 0 => {
+            let parent_stat = namespace_lstat_raw(proc, host, &parent_path(path))?;
+            check_access(proc, &parent_stat, W_OK | X_OK)?;
+            Ok(true)
+        }
+        None => Err(Errno::ENOENT),
     }
 }
 
@@ -3607,7 +3628,9 @@ pub fn sys_open(
             return Err(Errno::ELOOP);
         }
     }
-    let searched_for_missing_name = resolved_entry.searched_ancestors && resolved_entry.stat.is_none();
+    let searched_ancestors = resolved_entry.searched_ancestors;
+    let resolved_stat = resolved_entry.stat;
+    let searched_for_missing_name = searched_ancestors && resolved_stat.is_none();
     let resolved = resolved_entry.path;
 
     // /dev/fd/N and /dev/stdin|stdout|stderr — dup an existing fd
@@ -3758,7 +3781,7 @@ pub fn sys_open(
     if crate::tmpfs::claims_path(&resolved) {
         // Enforce search/access/parent-write permissions exactly as the host
         // path does; this is host-free for tmpfs paths (fs_stat is tmpfs-aware).
-        check_open_permissions(proc, host, &resolved, oflags)?;
+        check_resolved_open(proc, host, &resolved, resolved_stat, searched_ancestors, oflags)?;
         if oflags & O_CREAT != 0 {
             tmpfs_stamp_now(host)?;
         }
@@ -3781,7 +3804,7 @@ pub fn sys_open(
     // (fs_stat is rootfs-aware and rootfs owns every parent of a `/` path).
     if crate::rootfs::claims_path(&resolved) {
         let creating = oflags & O_CREAT != 0 && searched_for_missing_name;
-        check_resolved_rootfs_open(proc, host, &resolved, oflags, creating)?;
+        check_resolved_open(proc, host, &resolved, resolved_stat, searched_ancestors, oflags)?;
         if oflags & O_CREAT != 0 {
             tmpfs_stamp_now(host)?;
         }
@@ -3794,7 +3817,7 @@ pub fn sys_open(
         return open_rootfs(proc, resolved, oflags, effective_mode);
     }
 
-    let created = check_open_permissions(proc, host, &resolved, oflags)?;
+    let created = check_resolved_open(proc, host, &resolved, resolved_stat, searched_ancestors, oflags)?;
 
     open_host_file(proc, host, resolved, oflags, effective_mode, created)
 }
@@ -17497,7 +17520,9 @@ pub fn sys_openat(
             return Err(Errno::ELOOP);
         }
     }
-    let searched_for_missing_name = resolved_entry.searched_ancestors && resolved_entry.stat.is_none();
+    let searched_ancestors = resolved_entry.searched_ancestors;
+    let resolved_stat = resolved_entry.stat;
+    let searched_for_missing_name = searched_ancestors && resolved_stat.is_none();
     let resolved = resolved_entry.path;
 
     // /dev/fd/N and /dev/stdin|stdout|stderr — dup an existing fd
@@ -17652,7 +17677,7 @@ pub fn sys_openat(
     if crate::tmpfs::claims_path(&resolved) {
         // Enforce search/access/parent-write permissions exactly as the host
         // path does; this is host-free for tmpfs paths (fs_stat is tmpfs-aware).
-        check_open_permissions(proc, host, &resolved, oflags)?;
+        check_resolved_open(proc, host, &resolved, resolved_stat, searched_ancestors, oflags)?;
         if oflags & O_CREAT != 0 {
             tmpfs_stamp_now(host)?;
         }
@@ -17675,7 +17700,7 @@ pub fn sys_openat(
     // (fs_stat is rootfs-aware and rootfs owns every parent of a `/` path).
     if crate::rootfs::claims_path(&resolved) {
         let creating = oflags & O_CREAT != 0 && searched_for_missing_name;
-        check_resolved_rootfs_open(proc, host, &resolved, oflags, creating)?;
+        check_resolved_open(proc, host, &resolved, resolved_stat, searched_ancestors, oflags)?;
         if oflags & O_CREAT != 0 {
             tmpfs_stamp_now(host)?;
         }
@@ -17688,7 +17713,7 @@ pub fn sys_openat(
         return open_rootfs(proc, resolved, oflags, effective_mode);
     }
 
-    let created = check_open_permissions(proc, host, &resolved, oflags)?;
+    let created = check_resolved_open(proc, host, &resolved, resolved_stat, searched_ancestors, oflags)?;
 
     open_host_file(proc, host, resolved, oflags, effective_mode, created)
 }
@@ -27474,6 +27499,33 @@ pub(crate) mod tests {
                         paths.iter().map(|p| String::from_utf8_lossy(p).into_owned()).collect::<Vec<_>>()
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn test_host_path_open_checks_permissions_from_the_walk() {
+        // open and openat of a host path check permissions against what the
+        // walk that resolved it found: no second walk searches the ancestors
+        // again, so each component is looked up once.
+        let mut proc = Process::new(1);
+        for call in ["open", "openat"] {
+            let mut host = MockHostIO::new();
+            let path = b"/dir/dir/dir/file";
+            let fd = match call {
+                "open" => sys_open(&mut proc, &mut host, path, O_RDONLY, 0),
+                _ => sys_openat(&mut proc, &mut host, AT_FDCWD, path, O_RDONLY, 0),
+            }
+            .unwrap();
+            sys_close(&mut proc, &mut host, fd).unwrap();
+            let mut seen = std::collections::HashSet::new();
+            for looked_up in &host.lstat_paths {
+                assert!(
+                    seen.insert(looked_up.clone()),
+                    "{call} looked up {} twice: {:?}",
+                    String::from_utf8_lossy(looked_up),
+                    host.lstat_paths.iter().map(|p| String::from_utf8_lossy(p).into_owned()).collect::<Vec<_>>()
+                );
             }
         }
     }
