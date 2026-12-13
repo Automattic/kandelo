@@ -8,6 +8,13 @@ async function terminalText(page: Page): Promise<string> {
   return page.locator(".xterm-rows").first().evaluate((node) => node.textContent ?? "");
 }
 
+async function openCompilerShell(page: Page): Promise<void> {
+  await gotoMachineOrSkip(page, "shell");
+  // The machine reports running before the terminal finishes logging in.
+  await expect(page.locator(".kshell-host:visible .xterm-rows").first())
+    .toContainText(/maker@[^:\s]+:[^\r\n]*\$\s*$/, { timeout: 180_000 });
+}
+
 async function runScript(page: Page, script: string, expected: string): Promise<void> {
   await runTerminalCommand(page, script, expected, 600_000);
 }
@@ -32,8 +39,7 @@ test("base shell lazily fetches one SDK, compiles C/C++, and reports engine limi
         url.pathname.endsWith(".zip")) requests.push(request.url());
   });
   try {
-    await gotoMachineOrSkip(page, "shell");
-    await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
+    await openCompilerShell(page);
     await runScript(page, "printf '%s %s\\n' 'compiler baseline' 'ready'", "compiler baseline ready");
     expect(requests).toEqual([]);
 
@@ -100,8 +106,7 @@ test("Firefox compiles template-heavy C++ in a fresh base shell", async ({ page,
   test.skip(browserName !== "firefox", "Firefox executable-code boundary companion");
   test.setTimeout(360_000);
   const sample = guestCompilerCases.find(sample => sample.name === "cpp-entropy")!;
-  await gotoMachineOrSkip(page, "shell");
-  await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180_000 });
+  await openCompilerShell(page);
   const script = `set -e\n${guestCompileCommand(sample)}\n` +
     `actual=$(/tmp/${sample.name})\n` +
     `if [ "$actual" = "${sample.output}" ]; then\n` +
