@@ -367,7 +367,9 @@ function fixturePaths(root: string) {
     writeFileSync(
       artifact,
       spec.resolverPath.endsWith(".zst")
-        ? zstdCompressSync(Buffer.from(`${spec.id} executable`))
+        ? zstdCompressSync(spec.resolverPath.endsWith(".wasm.zst")
+          ? sdkFixture.ordinary
+          : Buffer.from(`${spec.id} executable`))
         : zipSync({
             ...(spec.id === "harper" ? {
               "bin/harper-cli": [new TextEncoder().encode("harper-cli executable"), { os: 3, attrs: 0o100755 << 16 }] as [Uint8Array, { os: number; attrs: number }],
@@ -955,14 +957,32 @@ describe("canonical source-rootfs shell", () => {
     expect(() => fs.lstat("/bin/php")).toThrow(/ENOENT/);
     expect(fs.isPathDeferred("/usr/bin/composer")).toBe(true);
     expect(() => fs.lstat("/bin/composer")).toThrow(/ENOENT/);
-    // FFmpeg's three programs are lazy files provided by the ffmpeg package.
+    // Each FFmpeg command keeps its guest path and executable mode. Its
+    // deferred entry binds to the corresponding sealed Zstandard download.
     for (const id of ["ffmpeg", "ffprobe", "ffplay"]) {
-      const spec = SHELL_LAZY_BINARY_SPECS.find((candidate) => candidate.id === id);
-      expect(spec, id).toBeDefined();
-      expect(spec!.vfsPath).toBe(`/usr/bin/${id}`);
-      expect(spec!.resolverPath).toBe(`programs/ffmpeg/${id}.wasm`);
-      expect(shellLazySpecDependency(spec!)).toBe("ffmpeg");
-      expect(fs.getLazyEntry(`/usr/bin/${id}`), id).not.toBeNull();
+      const producer = "ffmpeg-browser-bundle";
+      const resolverPath = `programs/wasm32/${producer}/${id}.wasm.zst`;
+      const member = `bin/${id}`;
+      const guestPath = `/usr/${member}`;
+      const uri = `kandelo-lazy:${resolverPath}`;
+      expect(SHELL_LAZY_ARCHIVE_SPECS.find(spec => spec.id === id), id).toMatchObject({
+        dependency: producer,
+        resolverPath,
+        requiredMember: member,
+        manifest: { format: "zstd" },
+      });
+      const archive = composed.archives.find(entry => entry.uri === uri);
+      expect(archive, id).toBeDefined();
+      expect(Buffer.from(archive!.digest).toString("hex")).toBe(
+        fixtureDigest(readFileSync(paths.resolveArtifact(resolverPath, producer))),
+      );
+      expect(composed.files.find(file => file.path === guestPath)).toMatchObject({
+        archiveId: archive!.archiveId,
+        sourcePath: guestPath.slice(1),
+        size: sdkFixture.ordinary.length,
+      });
+      expect(fs.stat(guestPath)).toMatchObject({ deferred: true });
+      expect(fs.stat(guestPath).mode & 0o777).toBe(0o755);
     }
     for (const spec of SHELL_LAZY_ARCHIVE_SPECS) {
       expect(
@@ -1819,6 +1839,7 @@ describe("canonical source-rootfs shell", () => {
     const overlay = JSON.parse(
       readFileSync(paths.demoProfileOverlayPath, "utf8"),
     );
+    const imageOwnedProfiles = Object.keys(overlay.profiles).sort().join(", ");
     overlay.profiles.unowned = {};
     writeFileSync(demoProfileOverlayPath, JSON.stringify(overlay));
 
@@ -1830,7 +1851,7 @@ describe("canonical source-rootfs shell", () => {
         sourceDateEpoch: "0",
       }),
     ).rejects.toThrow(
-      "source-rootfs demo profile overlay must contain exactly the image-owned profiles: cage, doom, dos-games, ffmpeg-fbdev, ffmpeg-video, ffplay, freeciv, love, modeset, quake, scummvm, sway, sway-sfwbar",
+      `source-rootfs demo profile overlay must contain exactly the image-owned profiles: ${imageOwnedProfiles}`,
     );
   });
 
