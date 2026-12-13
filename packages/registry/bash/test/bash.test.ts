@@ -242,3 +242,58 @@ describe.skipIf(!hasBash)("bash shell", () => {
     expect(result.exitCode).toBe(11);
   });
 });
+
+const coreutilsBinary = tryResolveBinary("programs/coreutils/coreutils.wasm");
+
+describe.skipIf(!hasBash || !coreutilsBinary)("bash + coreutils exec", () => {
+  function bashExec(cmd: string, captureForkCount = false) {
+    const execPrograms = new Map<string, string>();
+    for (const name of ["cat", "chmod", "echo", "true", "false", "ls", "sed"]) {
+      execPrograms.set(`/bin/${name}`, coreutilsBinary!);
+      execPrograms.set(`/usr/bin/${name}`, coreutilsBinary!);
+    }
+    return runCentralizedProgram({
+      programPath: bashBinary,
+      argv: ["bash", "-c", cmd],
+      env: bashEnv,
+      execPrograms,
+      timeout: 20_000,
+      captureForkCount,
+    });
+  }
+
+  // WHY: on Kandelo a forked child replays the shell's call stack in a new
+  // instance before it can exec; the bash patch starts external commands
+  // outside pipelines, with their file redirections, with the non-forking
+  // posix_spawn instead (patches/0001-spawn-external-commands.patch).
+  it("starts external commands without forking", async () => {
+    const result = await bashExec(
+      "/bin/true; /bin/echo spawned 2>/dev/null; cat </dev/null >/tmp/out 2>&1; true",
+      true,
+    );
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe("spawned");
+    expect(result.forkCountSamples?.length).toBeGreaterThan(0);
+    expect(result.forkCountSamples?.every((count) => count === 0n)).toBe(true);
+  });
+
+  it("still reports what the fork path reports", async () => {
+    const result = await bashExec([
+      "/bin/nonexistent; echo status=$?",
+      "printf 'echo no-shebang\\n' >/tmp/ns; chmod +x /tmp/ns; /tmp/ns; echo status=$?",
+      "echo x >/tmp/clobber; set -C; echo y >/tmp/clobber; echo status=$?; set +C",
+      "/bin/echo bad 2>&9; echo status=$?",
+    ].join("\n"));
+    expect(result.stdout).toBe([
+      "status=127",
+      "no-shebang",
+      "status=0",
+      "status=1",
+      "status=1",
+      "",
+    ].join("\n"));
+    expect(result.stderr).toContain("No such file or directory");
+    expect(result.stderr).toContain("cannot overwrite existing file");
+    expect(result.stderr).toContain("Bad file descriptor");
+  });
+});
