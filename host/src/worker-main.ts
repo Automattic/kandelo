@@ -3632,11 +3632,14 @@ export async function centralizedWorkerMain(
       if (!retainProgramBytes) programBytes.transfer(0);
     };
     const ptrWidth = initData.ptrWidth ?? 4;
-    const artifactPolicy = inspectWasmArtifactPolicy(programBytes, {
-      expectedAbi: initData.kernelAbiVersion,
-      expectedAbiContractDigest: initData.kernelAbiContractDigest,
-      supportedProgramExtensions: grouped ? GROUPED_WORKER_EXTENSIONS : undefined,
-    });
+    // The kernel host's check covers ordinary launch; a grouped Worker
+    // admits extensions that launch refuses, so it checks for itself.
+    const artifactPolicy = (!grouped ? initData.programArtifactPolicy : undefined)
+      ?? inspectWasmArtifactPolicy(programBytes, {
+        expectedAbi: initData.kernelAbiVersion,
+        expectedAbiContractDigest: initData.kernelAbiContractDigest,
+        supportedProgramExtensions: grouped ? GROUPED_WORKER_EXTENSIONS : undefined,
+      });
     if (artifactPolicy.failures.length > 0) {
       throw new Error(
         `pid=${pid}: refusing unsafe program artifact before execution: ` +

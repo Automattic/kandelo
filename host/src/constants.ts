@@ -2575,14 +2575,17 @@ export function describeWasmArtifactPolicyFailures(
 
 /** Return facts from the policy check so the Worker can use them for the
  * same bytes it inspected during admission. */
-export function inspectWasmArtifactPolicy(
-  programBytes: ArrayBuffer,
-  options: WasmArtifactPolicyOptions = {},
-): {
+/** What `inspectWasmArtifactPolicy` found; plain data a Worker message can carry. */
+export interface WasmArtifactPolicyInspection {
   failures: string[];
   functionImports?: readonly WasmFunctionImportType[];
   abiMarkerMissing: boolean;
-} {
+}
+
+export function inspectWasmArtifactPolicy(
+  programBytes: ArrayBuffer,
+  options: WasmArtifactPolicyOptions = {},
+): WasmArtifactPolicyInspection {
   const failures: string[] = [];
   let declaredAbi: number | null = null;
   const exportNames = readWasmExportNames(programBytes);

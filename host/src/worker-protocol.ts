@@ -1,3 +1,4 @@
+import type { WasmArtifactPolicyInspection } from "./constants";
 import type { ProcessMetadataEntry } from "./process-metadata-entry";
 import type { StatLeaseBinding } from "./stat-lease";
 import type { RealtimeClockBinding } from "./vfs/time";
@@ -138,6 +139,13 @@ export interface CentralizedWorkerInitMessage {
    * Absent when the kernel build predates the stamp.
    */
   kernelAbiContractDigest?: Uint8Array;
+  /**
+   * The kernel host's policy check of `programBytes`, made with this
+   * message's `kernelAbiVersion` and `kernelAbiContractDigest`, which the
+   * Worker uses instead of checking the same bytes again. Absent when the
+   * message carries no `programModule` the check is cached for.
+   */
+  programArtifactPolicy?: WasmArtifactPolicyInspection;
 }
 
 /**

@@ -1739,6 +1739,7 @@ async function handleSpawn(msg: SpawnMessage) {
         ptrWidth,
         kernelAbiVersion: kernelWorker.getKernelAbiVersion(),
         kernelAbiContractDigest: kernelWorker.getKernelAbiContractDigest() ?? undefined,
+        programArtifactPolicy: kernelWorker.programArtifactPolicy(programModule, programBytes),
       };
 
       // A constructor may expose Memory to a partially created Worker before it
@@ -2133,6 +2134,7 @@ async function handleVfork(
       ptrWidth,
       kernelAbiVersion: kernelWorker.getKernelAbiVersion(),
       kernelAbiContractDigest: kernelWorker.getKernelAbiContractDigest() ?? undefined,
+      programArtifactPolicy: kernelWorker.programArtifactPolicy(parentInfo.programModule, parentProgram),
     };
 
     childWorker = new DeferredWorkerHandle(
@@ -2516,6 +2518,7 @@ async function handleOrdinaryFork(
       ptrWidth,
       kernelAbiVersion: kernelWorker.getKernelAbiVersion(),
       kernelAbiContractDigest: kernelWorker.getKernelAbiContractDigest() ?? undefined,
+      programArtifactPolicy: kernelWorker.programArtifactPolicy(parentInfo.programModule, parentProgram),
     };
 
     childWorker = new DeferredWorkerHandle(
@@ -2895,6 +2898,7 @@ async function handleExec(
         ptrWidth: newPtrWidth,
         kernelAbiVersion: kernelWorker.getKernelAbiVersion(),
         kernelAbiContractDigest: kernelWorker.getKernelAbiContractDigest() ?? undefined,
+        programArtifactPolicy: kernelWorker.programArtifactPolicy(programModule, programBytes),
       };
 
       replacementWorker = new DeferredWorkerHandle(() => {
@@ -3226,6 +3230,7 @@ async function handlePosixSpawn(
       ptrWidth,
       kernelAbiVersion: kernelWorker.getKernelAbiVersion(),
       kernelAbiContractDigest: kernelWorker.getKernelAbiContractDigest() ?? undefined,
+      programArtifactPolicy: kernelWorker.programArtifactPolicy(programModule, programBytes),
     };
 
     newWorker = new DeferredWorkerHandle(
