@@ -26,7 +26,7 @@ require_real_directory WASM_POSIX_DEP_WORK_DIR "${WASM_POSIX_DEP_WORK_DIR:-}"
 require_real_directory WASM_POSIX_DEP_SWIFT_DIR "${WASM_POSIX_DEP_SWIFT_DIR:-}"
 swift_dir="$WASM_POSIX_DEP_SWIFT_DIR"
 for member in swift-frontend.wasm share/swift/swiftc-target.args \
-    share/licenses/swift/LICENSE.txt share/licenses/llvm/LICENSE.TXT \
+    share/licenses/swift/LICENSE.txt share/licenses/swift/LLVM-LICENSE.TXT \
     share/licenses/cmark/COPYING; do
     [ -f "$swift_dir/$member" ] && [ ! -L "$swift_dir/$member" ] || fail "missing regular swift output: $member"
 done

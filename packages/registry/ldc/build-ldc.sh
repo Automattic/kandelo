@@ -83,10 +83,14 @@ mkdir -p "$usr/share/man/man1"
 install -m 0644 "$work/dub-man/"*.1 "$usr/share/man/man1/"
 
 licenses="$usr/share/licenses"
-mkdir -p "$licenses"/{ldc,phobos,llvm,dub}
+# LLVM's license goes under ldc/, the package that links LLVM, not under a
+# shared llvm/ directory: the SDK image's clang owns that path, and another
+# optional compiler built on LLVM (Swift) would collide with it in a shell
+# that adds both.
+mkdir -p "$licenses"/{ldc,phobos,dub}
 install -m 0644 "$work/ldc-pristine/LICENSE" "$licenses/ldc/LICENSE"
 install -m 0644 "$work/ldc-pristine/runtime/phobos/LICENSE_1_0.txt" "$licenses/phobos/LICENSE_1_0.txt"
-install -m 0644 "$work/llvm-LICENSE.TXT" "$licenses/llvm/LICENSE.TXT"
+install -m 0644 "$work/llvm-LICENSE.TXT" "$licenses/ldc/LLVM-LICENSE.TXT"
 install -m 0644 "$work/dub-pristine/LICENSE" "$licenses/dub/LICENSE"
 
 # The three guest programs are the package's declared outputs; everything
