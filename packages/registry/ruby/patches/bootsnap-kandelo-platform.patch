@@ -1,0 +1,41 @@
+Enable bootsnap's caches on Kandelo.
+
+bootsnap turns its compile cache and load path cache on only where
+RUBY_PLATFORM names a platform it knows to be POSIX (darwin, linux, *bsd)
+or Windows. Ruby on Kandelo is wasm32-kandelo, a POSIX platform whose libc
+provides everything bootsnap's extension uses (open, fstatat, readdir with
+d_type, mkstemp, rename, fdatasync), so name it alongside the others.
+
+--- a/lib/bootsnap/compile_cache.rb
++++ b/lib/bootsnap/compile_cache.rb
+@@ -40,7 +40,7 @@
+     def self.supported?
+       # only enable on 'ruby' (MRI) and TruffleRuby for POSIX (darwin, linux, *bsd), Windows (RubyInstaller2)
+       %w[ruby truffleruby].include?(RUBY_ENGINE) &&
+-        RUBY_PLATFORM.match?(/darwin|linux|bsd|mswin|mingw|cygwin/)
++        RUBY_PLATFORM.match?(/darwin|linux|bsd|kandelo|mswin|mingw|cygwin/)
+     end
+   end
+ end
+--- a/lib/bootsnap/load_path_cache/path_scanner.rb
++++ b/lib/bootsnap/load_path_cache/path_scanner.rb
+@@ -33,7 +33,7 @@
+           requirables
+         end
+ 
+-        if RUBY_ENGINE == "ruby" && RUBY_PLATFORM.match?(/darwin|linux|bsd|mswin|mingw|cygwin/)
++        if RUBY_ENGINE == "ruby" && RUBY_PLATFORM.match?(/darwin|linux|bsd|kandelo|mswin|mingw|cygwin/)
+           require "bootsnap/bootsnap"
+         end
+ 
+--- a/lib/bootsnap/load_path_cache.rb
++++ b/lib/bootsnap/load_path_cache.rb
+@@ -54,7 +54,7 @@
+       end
+ 
+       def supported?
+-        if RUBY_PLATFORM.match?(/darwin|linux|bsd|mswin|mingw|cygwin/)
++        if RUBY_PLATFORM.match?(/darwin|linux|bsd|kandelo|mswin|mingw|cygwin/)
+           case RUBY_ENGINE
+           when "truffleruby"
+             # https://github.com/oracle/truffleruby/issues/3131

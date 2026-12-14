@@ -3,6 +3,7 @@ policy = "source-only-v1"
 dependency_only = [
   "node-core-source",
   "node-amaro-serde-source",
+  "bootsnap-ruby-source",
   "bytepath-source",
   "dub-source",
   "genesis-plus-gx-source",
@@ -13,6 +14,7 @@ dependency_only = [
   "ldc-bootstrap-osx-arm64",
   "libyaml-source",
   "llvm-project-source",
+  "msgpack-ruby-source",
   "netsurf-buildsystem-source",
   "pcaudiolib-source",
   "pcre2-source",

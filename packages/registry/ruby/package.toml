@@ -8,6 +8,9 @@ depends_on = [
     "libyaml-source@0.2.5",
     "sqlite-amalgamation-source@3.49.1",
     "sqlite3-ruby-source@2.9.6",
+    # Homebrew loads bootsnap at startup; both are linked into ruby.wasm.
+    "msgpack-ruby-source@1.8.7",
+    "bootsnap-ruby-source@1.26.1",
     # miniruby runs inside a Kandelo machine to compile the builtin Ruby
     # sources to wasm32 instruction sequences (build-ruby.sh).
     "kernel@0.1.0",

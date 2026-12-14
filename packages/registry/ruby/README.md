@@ -44,6 +44,21 @@ ruby -e 'require "prism"; p Prism.parse("1+1").success?'
 Extensions must use APIs exported by this interpreter and libraries available
 in the guest. Runtime extension loading uses ordinary Wasm process memory.
 
+## Homebrew's bootsnap
+
+Ruby links the C extensions of the bootsnap and msgpack gems and installs
+their libraries in the standard library, as Homebrew's Portable Ruby
+(homebrew-core's `portable-ruby` formula) ships them, at the versions it
+pins. Homebrew loads bootsnap at startup when `HOMEBREW_BOOTSNAP_GEM_PATH`
+names its library, `/usr/lib/ruby/4.0.0/bootsnap` in a direct package image,
+and then reuses compiled instruction sequences and load path listings
+instead of compiling and searching again. Homebrew sets that variable only
+for Portable Ruby, so a Kandelo machine sets it in `/etc/homebrew/brew.env`.
+
+bootsnap enables its caches only on platforms it names; a patch
+(`patches/bootsnap-kandelo-platform.patch`) adds Kandelo, whose libc has
+everything bootsnap's extension uses.
+
 ## OpenSSL
 
 `require "openssl"` loads the Ruby OpenSSL library from the runtime archive

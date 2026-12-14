@@ -746,6 +746,7 @@ packages/registry/posix-utils-lite/test/gencat.test.ts	prepared-product
 packages/registry/posix-utils-lite/test/getconf.test.ts	prepared-product
 packages/registry/posix-utils-lite/test/process-tools.test.ts	prepared-product
 packages/registry/rsvg-convert/test/rsvg-convert.test.ts	prepared-product
+packages/registry/ruby/test/bootsnap.test.ts	prepared-product
 packages/registry/ruby/test/fibers.test.ts	prepared-product
 packages/registry/ruby/test/posix-spawn.test.ts	prepared-product
 packages/registry/sdl2/test/runtime.test.ts	prepared-product
