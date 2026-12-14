@@ -1,0 +1,196 @@
+{
+  "host": "firefox",
+  "wasmSha256": "930832c252c83868a7009469317e4c65447d9c990c90be05613ddc38662f2464",
+  "coreSha256": "6607a33609fe5dbaf8078b679ca3046038b55fb94d018500087af997346bfee4",
+  "arch": "arm64",
+  "platform": "darwin",
+  "osRelease": "27.2.0",
+  "cpu": "Apple M3 Max",
+  "engine": {
+    "browser": "firefox",
+    "playwright": "1.65.2",
+    "version": "159.0",
+    "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:159.0) Gecko/20100101 Firefox/159.0",
+    "context": "dedicated Worker (Blob URL), headless"
+  },
+  "result": {
+    "cfg": {
+      "probeCap": 33554432,
+      "budget": 256,
+      "depths": [
+        100000,
+        1000000,
+        10000000
+      ],
+      "benchDepth": 100,
+      "benchIters": 500000,
+      "benchTrials": 9
+    },
+    "env": {
+      "wasmFnv1a": "a971867d",
+      "wasmBytes": 780,
+      "crossOriginIsolated": true
+    },
+    "baseline": {
+      "maxOk": 80896,
+      "firstFail": 81408,
+      "failure": "InternalError: too much recursion"
+    },
+    "probes": [
+      {
+        "depth": 1024,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 2048,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 4096,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 8192,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 16384,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 32768,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 65536,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 131072,
+        "ok": false,
+        "err": "InternalError: too much recursion"
+      },
+      {
+        "depth": 98304,
+        "ok": false,
+        "err": "InternalError: too much recursion"
+      },
+      {
+        "depth": 81920,
+        "ok": false,
+        "err": "InternalError: too much recursion"
+      },
+      {
+        "depth": 73728,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 77824,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 79872,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 80896,
+        "ok": true,
+        "correct": true
+      },
+      {
+        "depth": 81408,
+        "ok": false,
+        "err": "InternalError: too much recursion"
+      }
+    ],
+    "deep": {
+      "env": {
+        "wasmFnv1a": "a971867d",
+        "wasmBytes": 780,
+        "crossOriginIsolated": true
+      },
+      "runs": [
+        {
+          "depth": 100000,
+          "ok": true,
+          "ms": 0.9000000000000004,
+          "correct": true,
+          "got": 185191760,
+          "want": 185191760,
+          "segments": 390,
+          "rewinds": 390,
+          "maxSavedBytes": 400920,
+          "drained": true
+        },
+        {
+          "depth": 1000000,
+          "ok": true,
+          "ms": 6.880000000000001,
+          "correct": true,
+          "got": -1530002144,
+          "want": -1530002144,
+          "segments": 3906,
+          "rewinds": 3906,
+          "maxSavedBytes": 4015368,
+          "drained": true
+        },
+        {
+          "depth": 10000000,
+          "ok": true,
+          "ms": 70.14,
+          "correct": true,
+          "got": -230935744,
+          "want": -230935744,
+          "segments": 39062,
+          "rewinds": 39062,
+          "maxSavedBytes": 40155736,
+          "drained": true
+        }
+      ]
+    },
+    "bench": {
+      "env": {
+        "wasmFnv1a": "a971867d",
+        "wasmBytes": 780,
+        "crossOriginIsolated": true
+      },
+      "plainNs": [
+        1.5128,
+        1.4415999999999984,
+        1.4479999999999995,
+        1.4688000000000012,
+        1.4496000000000002,
+        1.4148000000000003,
+        1.4332000000000016,
+        1.4588000000000012,
+        1.4519999999999982
+      ],
+      "segNs": [
+        3.9412000000000007,
+        3.894000000000001,
+        4.1328,
+        3.833200000000002,
+        3.9019999999999984,
+        3.8292000000000006,
+        3.812800000000002,
+        3.821199999999999,
+        3.8403999999999994
+      ],
+      "resultsMatch": true,
+      "plainMedianNs": 1.4496000000000002,
+      "segMedianNs": 3.8403999999999994,
+      "overheadPct": 164.9282560706401
+    }
+  },
+  "wallSeconds": 5.806
+}
