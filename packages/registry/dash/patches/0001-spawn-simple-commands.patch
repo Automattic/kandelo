@@ -1,0 +1,354 @@
+Start simple commands with posix_spawn on Kandelo.
+
+dash runs a foreground simple command by vfork, and a pipeline element
+or command substitution in a forked subshell that then execs. On
+Kandelo a forked or vforked child is a new WebAssembly instance that
+replays the parent's call stack before it can exec, and the exec starts
+another one. Kandelo's posix_spawn starts the command directly.
+
+- vforkexec: a non-interactive shell without job control spawns, after
+  shellexec's PATH search, hash index and /bin/sh retry.
+- evalpipe and evalbackcmd: when the element or substitution is a lone
+  external command whose expansion has no observable effect (see
+  spawnable()), the shell expands it and spawns it with its pipe ends
+  as file actions.
+
+Any spawn failure falls back to the existing path, so errors are
+reported as before.
+
+--- a/src/eval.c
++++ b/src/eval.c
+@@ -582,6 +582,13 @@
+ 				sh_error("Pipe call failed");
+ 			}
+ 		}
++#ifdef __wasm__
++		/* Kandelo: start a lone external command without a subshell. */
++		if (!n->npipe.backgnd &&
++		    spawnshell(jp, lp->n, FORK_FG, prevfd, pip[1],
++			       pip[1] >= 0 ? pip[0] : -1) > 0)
++			goto spawned;
++#endif
+ 		if (forkshell(jp, lp->n, n->npipe.backgnd) == 0) {
+ 			INTON;
+ 			if (pip[1] >= 0) {
+@@ -598,6 +605,9 @@
+ 			evaltreenr(lp->n, flags);
+ 			/* never returns */
+ 		}
++#ifdef __wasm__
++spawned:
++#endif
+ 		if (prevfd >= 0)
+ 			close(prevfd);
+ 		prevfd = pip[0];
+@@ -638,6 +648,11 @@
+ 	if (pipe(pip) < 0)
+ 		sh_error("Pipe call failed");
+ 	jp = makejob(n, 1);
++#ifdef __wasm__
++	/* Kandelo: start a lone external command without a subshell. */
++	if (spawnshell(jp, n, FORK_NOJOB, -1, pip[1], pip[0]) > 0)
++		goto spawned;
++#endif
+ 	if (forkshell(jp, n, FORK_NOJOB) == 0) {
+ 		FORCEINTON;
+ 		close(pip[0]);
+@@ -649,6 +664,9 @@
+ 		evaltreenr(n, EV_EXIT);
+ 		/* NOTREACHED */
+ 	}
++#ifdef __wasm__
++spawned:
++#endif
+ 	close(pip[1]);
+ 	result->fd = pip[0];
+ 	result->jp = jp;
+--- a/src/expand.c
++++ b/src/expand.c
+@@ -1126,7 +1126,37 @@
+ 	sp->text = start;
+ 	*arglist->lastp = sp;
+ 	arglist->lastp = &sp->next;
++}
++
++#ifdef __wasm__
++/*
++ * Expand a simple command's words for spawnshell, which may run in the
++ * middle of another expansion (a command substitution). expandarg keeps
++ * its progress in this file's globals, so detach the outer expansion's
++ * state, including its IFS regions, which the inner ifsfree would
++ * otherwise free, and restore it afterwards.
++ */
++void spawnexpand(union node *args, struct arglist *arglist)
++{
++	char *saveexpdest = expdest;
++	struct nodelist *saveargbackq = argbackq;
++	struct ifsregion saveifsfirst = ifsfirst;
++	struct ifsregion *saveifslastp = ifslastp;
++	struct arglist saveexparg = exparg;
++
++	ifsfirst.next = NULL;
++	ifslastp = NULL;
++	for (; args; args = args->narg.next)
++		expandarg(args, arglist, EXP_FULL | EXP_TILDE);
++	*arglist->lastp = NULL;
++
++	expdest = saveexpdest;
++	argbackq = saveargbackq;
++	ifsfirst = saveifsfirst;
++	ifslastp = saveifslastp;
++	exparg = saveexparg;
+ }
++#endif
+ 
+ void ifsfree(void)
+ {
+--- a/src/expand.h
++++ b/src/expand.h
+@@ -73,6 +73,9 @@
+ void removerecordregions(int); 
+ void ifsbreakup(char *, int, struct arglist *);
+ void ifsfree(void);
++#ifdef __wasm__
++void spawnexpand(union node *, struct arglist *);
++#endif
+ void restore_handler_expandarg(struct jmploc *savehandler, int err);
+ 
+ /* From arith.y */
+--- a/src/jobs.c
++++ b/src/jobs.c
+@@ -71,6 +71,13 @@
+ #include "error.h"
+ #include "mystring.h"
+ #include "system.h"
++#ifdef __wasm__
++#include <errno.h>
++#include <spawn.h>
++#include <string.h>
++#include "expand.h"
++#include "var.h"
++#endif
+ 
+ /* mode flags for set_curjob */
+ #define CUR_DELETE 2
+@@ -954,10 +961,189 @@
+ 		forkchild(jp, n, mode);
+ 	else
+ 		forkparent(jp, n, mode, pid);
++
++	return pid;
++}
++
++#ifdef __wasm__
++/*
++ * Start a simple command with posix_spawn instead of vfork.
++ *
++ * WHY: on Kandelo every process runs in its own WebAssembly instance.
++ * vfork must start a child instance that replays the parent's call stack
++ * just to reach execve, and execve then starts another one; posix_spawn
++ * starts the command's instance directly. Here the vfork child would only
++ * clear its signal mask and exec, which a spawn request expresses
++ * exactly: caught signals become default on exec, ignored ones stay
++ * ignored, and redirections were already applied by the parent.
++ *
++ * This follows shellexec's search: the hashed PATH index, %options, and
++ * the retry with /bin/sh for a file without a #! line. Returns the child's
++ * pid, or -1 so the caller takes the vfork path, which repeats the search
++ * and reports any error exactly as before.
++ */
++static pid_t spawnexec(char **argv, const char *path, int idx,
++			const posix_spawn_file_actions_t *fa)
++{
++	char *const path_bshell = _PATH_BSHELL;
++	struct stackmark smark;
++	posix_spawnattr_t attr;
++	sigset_t empty;
++	char **envp;
++	char *cmd;
++	pid_t pid = -1;
++	int err;
++
++	if (posix_spawnattr_init(&attr))
++		return -1;
++	sigemptyset(&empty);
++	if (posix_spawnattr_setsigmask(&attr, &empty) ||
++	    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGMASK)) {
++		posix_spawnattr_destroy(&attr);
++		return -1;
++	}
++
++	setstackmark(&smark);
++	envp = environment();
++	if (strchr(argv[0], '/') != NULL) {
++		cmd = argv[0];
++		goto spawn;
++	}
++	while (padvance(&path, argv[0]) >= 0) {
++		cmd = stackblock();
++		if (--idx >= 0 || pathopt != NULL)
++			continue;
++spawn:
++		err = posix_spawn(&pid, cmd, fa, &attr, argv, envp);
++		if (err == ENOEXEC && cmd != path_bshell) {
++			/* evalcommand reserves argv[-1] for this. */
++			char *name = argv[0];
+ 
++			argv[-1] = path_bshell;
++			argv[0] = cmd;
++			err = posix_spawn(&pid, path_bshell, fa, &attr,
++					  argv - 1, envp);
++			argv[0] = name;
++		}
++		if (!err)
++			break;
++		pid = -1;
++		if ((err != ENOENT && err != ENOTDIR) ||
++		    strchr(argv[0], '/') != NULL)
++			break;
++	}
++	popstackmark(&smark);
++	posix_spawnattr_destroy(&attr);
+ 	return pid;
+ }
+ 
++/*
++ * Whether a subshell would only expand n's words and exec an external
++ * command, with no effect the shell itself can observe: a simple command
++ * whose name is a plain word, with no assignments or redirections, and
++ * whose words hold no command or arithmetic substitution, ${x=...} or
++ * ${x?...}. With set -u or set -x the subshell would also report on the
++ * expansion, so those keep the fork.
++ */
++static int spawnable(union node *n)
++{
++	union node *argp;
++	const char *p;
++
++	if (n->type != NCMD || n->ncmd.assign || n->ncmd.redirect ||
++	    !n->ncmd.args || iflag || uflag || xflag)
++		return 0;
++	for (p = n->ncmd.args->narg.text; *p; p++) {
++		if ((signed char)*p >= CTL_FIRST && (signed char)*p <= CTL_LAST)
++			return 0;
++		if (strchr("*?[~\\", *p))
++			return 0;
++	}
++	for (argp = n->ncmd.args; argp; argp = argp->narg.next) {
++		if (argp->narg.backquote)
++			return 0;
++		for (p = argp->narg.text; *p; p++) {
++			switch ((signed char)*p) {
++			case CTLESC:
++				if (p[1])
++					p++;
++				break;
++			case CTLBACKQ:
++			case CTLARI:
++				return 0;
++			case CTLVAR:
++				switch (p[1] & VSTYPE) {
++				case VSQUESTION:
++				case VSASSIGN:
++					return 0;
++				}
++				break;
++			}
++		}
++	}
++	return 1;
++}
++
++/*
++ * Start n, a pipeline element or command substitution, with posix_spawn
++ * when spawnable() says a subshell would only exec it. infd and outfd
++ * become its standard input and output, and closefd is closed in it, as
++ * evalpipe and evalbackcmd do in the forked child. Returns the pid, or -1
++ * if the caller must fork; the words are expanded again in that subshell,
++ * which spawnable() makes harmless.
++ */
++int spawnshell(struct job *jp, union node *n, int mode, int infd, int outfd,
++	       int closefd)
++{
++	posix_spawn_file_actions_t fa;
++	struct stackmark smark;
++	struct cmdentry entry;
++	struct arglist arglist;
++	struct strlist *sp;
++	const char *path;
++	char **argv;
++	int argc;
++	pid_t pid;
++
++	if (jp->jobctl || !spawnable(n))
++		return -1;
++	path = pathval();
++	find_command(n->ncmd.args->narg.text, &entry, 0, path);
++	if (entry.cmdtype != CMDNORMAL)
++		return -1;
++
++	setstackmark(&smark);
++	arglist.lastp = &arglist.list;
++	spawnexpand(n->ncmd.args, &arglist);
++	argc = 0;
++	for (sp = arglist.list; sp; sp = sp->next)
++		argc++;
++	pid = -1;
++	if (argc == 0 || posix_spawn_file_actions_init(&fa))
++		goto out;
++	/* Reserve argv[-1] for spawnexec's /bin/sh retry. */
++	argv = (char **)stalloc(sizeof(char *) * (argc + 2)) + 1;
++	argc = 0;
++	for (sp = arglist.list; sp; sp = sp->next)
++		argv[argc++] = sp->text;
++	argv[argc] = NULL;
++	if ((closefd < 0 || !posix_spawn_file_actions_addclose(&fa, closefd)) &&
++	    (infd <= 0 ||
++	     (!posix_spawn_file_actions_adddup2(&fa, infd, 0) &&
++	      !posix_spawn_file_actions_addclose(&fa, infd))) &&
++	    (outfd <= 1 ||
++	     (!posix_spawn_file_actions_adddup2(&fa, outfd, 1) &&
++	      !posix_spawn_file_actions_addclose(&fa, outfd))))
++		pid = spawnexec(argv, path, entry.u.index, &fa);
++	posix_spawn_file_actions_destroy(&fa);
++out:
++	popstackmark(&smark);
++	if (pid > 0)
++		forkparent(jp, n, mode, pid);
++	return pid;
++}
++#endif
++
+ struct job *vforkexec(union node *n, char **argv, const char *path, int idx)
+ {
+ 	struct job *jp;
+@@ -966,6 +1152,17 @@
+ 	jp = makejob(n, 1);
+ 
+ 	sigblockall(NULL);
++#ifdef __wasm__
++	/* Job control and interactive signal setup need the child's code. */
++	if (!jp->jobctl && !iflag) {
++		pid = spawnexec(argv, path, idx, NULL);
++		if (pid > 0) {
++			sigclearmask();
++			forkparent(jp, n, FORK_FG, pid);
++			return jp;
++		}
++	}
++#endif
+ 	vforked++;
+ 
+ 	pid = vfork();
+--- a/src/jobs.h
++++ b/src/jobs.h
+@@ -105,6 +105,9 @@
+ struct job *makejob(union node *, int);
+ int forkshell(struct job *, union node *, int);
+ struct job *vforkexec(union node *n, char **argv, const char *path, int idx);
++#ifdef __wasm__
++int spawnshell(struct job *, union node *, int, int, int, int);
++#endif
+ int waitforjob(struct job *);
+ int stoppedjobs(void);
+ 

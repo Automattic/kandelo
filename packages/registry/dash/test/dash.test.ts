@@ -116,7 +116,7 @@ const coreutilsBinary = tryResolveBinary("programs/coreutils/coreutils.wasm");
 const hasCoreutils = !!coreutilsBinary;
 
 describe.skipIf(!hasDash || !hasCoreutils)("dash + coreutils exec", () => {
-  function dashExec(cmd: string, timeout = 15_000) {
+  function dashExec(cmd: string, timeout = 15_000, captureForkCount = false) {
     // Build exec program map: register coreutils under /bin/*
     const coreutilsPath = coreutilsBinary!;
     const execPrograms = new Map<string, string>();
@@ -137,8 +137,30 @@ describe.skipIf(!hasDash || !hasCoreutils)("dash + coreutils exec", () => {
       env: ["PATH=/bin:/usr/bin", "HOME=/tmp"],
       execPrograms,
       timeout,
+      captureForkCount,
     });
   }
+
+  // WHY: on Kandelo a vfork child replays the shell's call stack in a new
+  // instance before it can exec; the dash patch starts simple commands with
+  // the non-forking posix_spawn instead.
+  it("starts simple commands without forking", async () => {
+    const result = await dashExec(
+      "/bin/true; /bin/echo spawned; cat </dev/null; true", 15_000, true,
+    );
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim()).toBe("spawned");
+    expect(result.forkCountSamples?.length).toBeGreaterThan(0);
+    expect(result.forkCountSamples?.every((count) => count === 0n)).toBe(true);
+  }, DASH_TEST_TIMEOUT);
+
+  it("still reports a missing or unrunnable command", async () => {
+    const result = await dashExec(
+      "/bin/nonexistent; echo status=$?; nonexistent_cmd; echo status=$?",
+    );
+    expect(result.stdout).toContain("status=127");
+    expect(result.stderr).toContain("not found");
+  }, DASH_TEST_TIMEOUT);
 
   it("execs /bin/echo via dash", async () => {
     const result = await dashExec("/bin/echo hello from exec");
