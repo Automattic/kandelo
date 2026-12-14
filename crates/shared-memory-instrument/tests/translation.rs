@@ -287,6 +287,141 @@ fn inline_single_page_path_keeps_every_helper_check() {
     assert_eq!(result["passed"], true);
     assert_eq!(result["checks"].as_array().unwrap().len(), 31);
 }
+/// The function-local page cache at each of its rules: cached accesses at
+/// and across page ends (with offsets and widths 1, 4 and 8), each fill
+/// check, region re-entry after an import remaps (returning and throwing),
+/// a loop that calls, and a peer replica paused and remapped inside a
+/// cached loop. Each case fails under a translator perturbation that breaks
+/// its rule (checked when the cache was introduced):
+/// hit bound one byte larger -> page-end cases; fill without its extent,
+/// rights, frame, wrap or single-page check -> the matching fill case;
+/// slots emptied at function entry instead of region heads, or calls not
+/// treated as barriers -> the re-entry case; poll result ignored -> the
+/// peer case.
+/// The fill's root check cannot be reached from a region (the function's
+/// entry poll traps on an unbound root first); it mirrors the wrapper.
+#[test]
+fn page_cache_keeps_every_translation_rule() {
+    let directory = tempfile::tempdir().unwrap();
+    let helper = helpers(directory.path());
+    let loop_sum = |name: &str, load: &str, acc: &str, add: &str| {
+        format!(
+            r#"(func(export "{name}")(param $p i32)(param $n i32)(param $s i32)(result i32)(local $acc {acc})
+            block $done loop $next
+              local.get $n i32.eqz br_if $done
+              local.get $acc local.get $p {load} {add} local.set $acc
+              local.get $p local.get $s i32.add local.set $p
+              local.get $n i32.const 1 i32.sub local.set $n
+              br $next
+            end end
+            local.get $acc{wrap})"#,
+            wrap = if acc == "i64" { " i32.wrap_i64" } else { "" }
+        )
+    };
+    let body = [
+        loop_sum("sum", "i32.load", "i32", "i32.add"),
+        loop_sum("sumOffset", "i32.load offset=12", "i32", "i32.add"),
+        loop_sum("sum8", "i32.load8_u", "i32", "i32.add"),
+        loop_sum("sum64", "i64.load", "i64", "i64.add"),
+        r#"(func(export "fill")(param $p i32)(param $n i32)(param $s i32)(param $v i32)
+            block $done loop $next
+              local.get $n i32.eqz br_if $done
+              local.get $p local.get $v i32.store
+              local.get $p local.get $s i32.add local.set $p
+              local.get $n i32.const 1 i32.sub local.set $n
+              br $next
+            end end)
+        (func $sumWords (param $p i32)(param $n i32)(result i32)(local $acc i32)
+            block $done loop $next
+              local.get $n i32.eqz br_if $done
+              local.get $acc local.get $p i32.load i32.add local.set $acc
+              local.get $p i32.const 4 i32.add local.set $p
+              local.get $n i32.const 1 i32.sub local.set $n
+              br $next
+            end end
+            local.get $acc)
+        (func(export "rounds")(param $p i32)(param $n i32)(param $r i32)(result i32)(local $acc i32)(local $q i32)(local $k i32)
+            loop $round
+              local.get $p local.set $q local.get $n local.set $k
+              block $done loop $next
+                local.get $k i32.eqz br_if $done
+                local.get $acc local.get $q i32.load i32.add local.set $acc
+                local.get $q i32.const 4 i32.add local.set $q
+                local.get $k i32.const 1 i32.sub local.set $k
+                br $next
+              end end
+              local.get $r call $hook
+              local.get $r i32.const 1 i32.sub local.tee $r
+              br_if $round
+            end
+            local.get $acc)
+        (func(export "roundsCatch")(param $p i32)(param $n i32)(param $r i32)(result i32)(local $acc i32)(local $q i32)(local $k i32)
+            loop $round
+              local.get $p local.set $q local.get $n local.set $k
+              block $done loop $next
+                local.get $k i32.eqz br_if $done
+                local.get $acc local.get $q i32.load i32.add local.set $acc
+                local.get $q i32.const 4 i32.add local.set $q
+                local.get $k i32.const 1 i32.sub local.set $k
+                br $next
+              end end
+              block $caught try_table (catch_all $caught) local.get $r call $hook end end
+              local.get $r i32.const 1 i32.sub local.tee $r
+              br_if $round
+            end
+            local.get $acc)
+        (func(export "callEach")(param $p i32)(param $n i32)(result i32)(local $acc i32)
+            loop $next
+              local.get $acc local.get $p i32.load i32.add local.set $acc
+              local.get $n call $hook
+              local.get $n i32.const 1 i32.sub local.tee $n
+              br_if $next
+            end
+            local.get $acc)
+        (func(export "watch")(param $p i32)(param $progress i32)(param $limit i32)(result i32)(local $v i32)(local $i i32)
+            block $done loop $next
+              local.get $progress local.get $i i32.const 1 i32.add local.tee $i i32.store
+              local.get $p i32.load local.tee $v br_if $done
+              local.get $limit i32.const 1 i32.sub local.tee $limit br_if $next
+            end end
+            local.get $v)"#
+            .to_owned(),
+    ]
+    .join("\n");
+    let source = stamp(
+        wat::parse_str(format!(
+            r#"(module(import "env" "hook" (func $hook (param i32)))(import "env" "memory" (memory 2 32 shared))
+      (func(export "__abi_version")(result i32)i32.const {}) {body})"#,
+            wasm_posix_program_abi::ABI_VERSION
+        ))
+        .unwrap(),
+        &DIGEST,
+    );
+    let (bytes, report) = translate(&source, &helper, &digest()).unwrap();
+    let output = directory.path().join("page-cache.wasm");
+    fs::write(&output, &bytes).unwrap();
+    let worker = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/page-cache-node.mjs")
+        .canonicalize()
+        .unwrap();
+    let result = Command::new("node").args(["--input-type=module", "-e", r#"
+        import {Worker} from 'node:worker_threads';
+        const worker=new Worker(process.argv[1],{workerData:process.argv[2],execArgv:['--import','tsx']});
+        const timer=setTimeout(()=>{worker.terminate();process.exitCode=1;console.error('page-cache worker timed out');},30000);
+        worker.on('message',result=>{clearTimeout(timer);console.log(JSON.stringify(result));});
+        worker.on('error',error=>{clearTimeout(timer);console.error(error);process.exitCode=1;});
+    "#]).arg(worker).arg(output).output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(result["passed"], true);
+    assert_eq!(result["checks"].as_array().unwrap().len(), 19);
+    // Every plain access in a call-free loop is cached; callEach's is not.
+    assert_eq!(report["pageCacheSites"], 10);
+}
 #[test]
 fn bounded_copy_matches_snapshot_oracle_for_all_small_alias_mappings() {
     let directory = tempfile::tempdir().unwrap();
