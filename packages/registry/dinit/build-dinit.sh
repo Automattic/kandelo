@@ -88,6 +88,13 @@ cd "$SRC_DIR"
 #          landing pad can consume the longjmp. Remove only that noexcept.
 #   0002 — posix_spawn fast path for simple service launches, so dinit does not
 #          pay the fork continuation-replay per service (see the patch header).
+#   0003 — Backport of upstream 5433c9e: a service required again while its
+#          stop only waits for its dependents returns to started with the
+#          process it has, instead of launching a second copy.
+#   0004 — Upstream bug fix: a service required again while its stop cannot be
+#          interrupted re-acquires the dependencies it released, so they start
+#          again instead of leaving it STARTING forever. Needs 0003 (see the
+#          patch headers).
 #
 # Apply with patch(1), not `git apply`: the staged source lives inside this
 # (gitignored) repo subtree, where `git apply` resolves against the parent

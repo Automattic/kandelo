@@ -719,6 +719,7 @@ packages/registry/curl/test/curl.test.ts	prepared-product
 packages/registry/dash/test/dash-signal-regression.test.ts	prepared-product
 packages/registry/dash/test/dash.test.ts	prepared-product
 packages/registry/dinit/test/dinit-scripted-service.test.ts	prepared-product
+packages/registry/dinit/test/dinit-service-switch.test.ts	prepared-product
 packages/registry/dinit/test/dinitctl.test.ts	prepared-product
 packages/registry/dosbox-pure/test/launcher.test.ts	prepared-product
 packages/registry/dosbox-pure/test/runtime.test.ts	prepared-product
