@@ -88,6 +88,8 @@ struct Resource {
     stored: u64,
     /// The next resolution must bypass host caches.
     reload: bool,
+    /// The current resolution was asked to bypass host caches.
+    reloading: bool,
     state: State,
     /// The check of the stored bytes.
     check: Check,
@@ -95,7 +97,16 @@ struct Resource {
 
 impl Resource {
     fn new(size: u64, check: Check) -> Self {
-        Resource { size, offset: 0, capacity: 0, stored: 0, reload: false, state: State::Idle, check }
+        Resource {
+            size,
+            offset: 0,
+            capacity: 0,
+            stored: 0,
+            reload: false,
+            reloading: false,
+            state: State::Idle,
+            check,
+        }
     }
 
     fn stored(&self) -> Stored {
@@ -146,6 +157,7 @@ impl Resolver {
         let resource = self.resources.get_mut(uri).ok_or(Errno::EIO)?;
         let (size, reload) = (resource.size, resource.reload);
         resource.reload = false;
+        resource.reloading = reload;
         resource.rewrite();
         resource.state = State::Resolving { request };
         self.requests.insert(request, owned(uri)?);
@@ -262,6 +274,13 @@ pub fn arrival(uri: &[u8]) -> Option<Arrival> {
     RESOLVER.lock().resources.get(uri)?.checked()?.ok()
 }
 
+/// Whether `uri`'s last resolution bypassed host caches, so that a result
+/// refused now is the source's own answer rather than a stale cached copy.
+/// A resource this module does not track has nothing to resolve again.
+pub fn reloaded(uri: &[u8]) -> bool {
+    RESOLVER.lock().resources.get(uri).is_none_or(|resource| resource.reloading)
+}
+
 /// `uri`'s bytes were refused: forget them, keep the extent for reuse, and
 /// resolve again (bypassing host caches) on the next read. Returns the
 /// resolution it stopped, if one was in flight.
@@ -316,9 +335,23 @@ pub fn data(ports: &mut impl ResolutionPorts, request: u32, bytes: &[u8]) -> Res
 }
 
 /// `uri`'s resolution failed with `error`: drop its bytes and wake readers.
+///
+/// A result larger than the declared size is refused once, like a result
+/// whose digest is wrong ([`discard`]): readers stay parked and the next
+/// resolution bypasses host caches. WHY: a host cache can still hold an
+/// earlier build of the resource under the same URI (a deployment that
+/// serves unversioned URIs with a long cache lifetime does this), and its
+/// length differs from what this image declares. If the resolution that
+/// bypassed caches is too large as well, the source itself disagrees with
+/// the image and the resource fails with `EFBIG`.
 fn fail(ports: &mut impl ResolutionPorts, resolver: &mut Resolver, uri: &[u8], error: Errno) {
     if let Some(resource) = resolver.resources.get_mut(uri) {
-        resource.state = State::Failed(error);
+        if error == Errno::EFBIG && !resource.reloading {
+            resource.state = State::Idle;
+            resource.reload = true;
+        } else {
+            resource.state = State::Failed(error);
+        }
         resource.rewrite();
     }
     ports.wake(STEP_SETTLED);
@@ -394,6 +427,9 @@ pub(crate) fn record_digest_for_test(uri: &[u8], arrival: Arrival) {
     let mut resolver = RESOLVER.lock();
     let mut resource = Resource::new(arrival.length, resolver.checker.check());
     resource.stored = arrival.length;
+    // Fixture hosts serve bytes themselves, from no cache: what they served
+    // is the source's answer.
+    resource.reloading = true;
     resource.state = State::Complete;
     resource.check.record_for_test(arrival);
     resolver.resources.insert(uri.to_vec(), resource);
@@ -631,16 +667,52 @@ mod tests {
         assert_eq!(read(&mut host, &big, 2, 0, &mut [0]), Err(Errno::EAGAIN));
         let request = host.resolves[0].0;
         assert_eq!(data(&mut host, request, b"abc"), Err(Errno::EFBIG));
-        assert_eq!(host.wakes, [STEP_SETTLED], "readers learn the resource failed");
+        assert_eq!(host.wakes, [STEP_SETTLED], "readers retry the refused resource");
+        assert_eq!(read(&mut host, &big, 2, 0, &mut [0]), Err(Errno::EAGAIN));
+        let (request, _, _, reload) = host.resolves[1].clone();
+        assert!(reload, "an oversized result is resolved again bypassing caches");
+        assert_eq!(data(&mut host, request, b"abc"), Err(Errno::EFBIG));
+        assert_eq!(host.wakes, [STEP_SETTLED, STEP_SETTLED], "readers learn the resource failed");
         assert_eq!(read(&mut host, &big, 2, 0, &mut [0]), Err(Errno::EFBIG));
         assert_eq!(read(&mut host, &failed, 2, 0, &mut [0]), Err(Errno::EAGAIN));
-        let request = host.resolves[1].0;
+        let request = host.resolves[2].0;
         assert_eq!(end(&mut host, request, -(Errno::ETIMEDOUT as i32)), Ok(()));
-        assert_eq!(host.wakes, [STEP_SETTLED, STEP_SETTLED]);
+        assert_eq!(host.wakes, [STEP_SETTLED; 3]);
         assert_eq!(read(&mut host, &failed, 2, 0, &mut [0]), Err(Errno::ETIMEDOUT), "a failure is retained");
-        assert_eq!(host.resolves.len(), 2, "and does not start an unbounded new resolution");
+        assert_eq!(host.resolves.len(), 3, "and does not start an unbounded new resolution");
         host.refuse = Some(Errno::EIO);
         assert_eq!(read(&mut host, &refused, 2, 0, &mut [0]), Err(Errno::EIO));
+    }
+
+    #[test]
+    fn a_host_reported_oversize_is_resolved_again_once_bypassing_caches() {
+        let _serial = TEST_LOCK.lock();
+        reset();
+        let mut host = FakeHost::default();
+        let (stale, wrong) = (uri("stale"), uri("wrong"));
+        let efbig = -(Errno::EFBIG as i32);
+        assert_eq!(read(&mut host, &stale, 3, 0, &mut [0]), Err(Errno::EAGAIN));
+        let (request, _, _, reload) = host.resolves[0].clone();
+        assert!(!reload);
+        assert_eq!(end(&mut host, request, efbig), Ok(()), "a cached earlier build was too large");
+        assert_eq!(read(&mut host, &stale, 3, 0, &mut [0]), Err(Errno::EAGAIN));
+        let (request, _, _, reload) = host.resolves[1].clone();
+        assert!(reload, "the next resolution bypasses host caches");
+        data(&mut host, request, b"abc").unwrap();
+        end(&mut host, request, 0).unwrap();
+        drain(&mut host);
+        let mut out = [0u8; 3];
+        assert_eq!(read(&mut host, &stale, 3, 0, &mut out), Ok(3));
+        assert_eq!(&out, b"abc");
+        assert_eq!(read(&mut host, &wrong, 3, 0, &mut [0]), Err(Errno::EAGAIN));
+        let request = host.resolves[2].0;
+        assert_eq!(end(&mut host, request, efbig), Ok(()));
+        assert_eq!(read(&mut host, &wrong, 3, 0, &mut [0]), Err(Errno::EAGAIN));
+        let request = host.resolves[3].0;
+        assert_eq!(end(&mut host, request, efbig), Ok(()), "the source itself is too large");
+        assert_eq!(read(&mut host, &wrong, 3, 0, &mut [0]), Err(Errno::EFBIG));
+        assert_eq!(host.resolves.len(), 4, "only one reload is attempted");
+        assert_eq!(host.rejections, 0, "the host reported its own bound failure");
     }
 
     #[test]

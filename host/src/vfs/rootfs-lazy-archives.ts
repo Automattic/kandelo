@@ -80,6 +80,7 @@ function deferredErrno(error: unknown): number {
   if (failure?.name === "QuotaExceededError" || failure?.code === "ENOSPC") return -28;
   if (failure?.code === "ENOMEM") return -12;
   if (failure?.code === "EROFS") return -30;
+  if (failure?.code === "EFBIG") return -27;
   if (failure?.name === "TimeoutError" || failure?.code === "ETIMEDOUT") return -110;
   return EIO;
 }

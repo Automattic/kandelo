@@ -376,7 +376,10 @@ test("Browser reports digest failure without mutation and retries cleanly", asyn
   await routeBytes(page, imageUrl, image, "application/octet-stream");
   await page.route(archiveUrl, async (route) => {
     fetches++;
-    const bytes = fetches === 1 ? bad : archive;
+    // The kernel resolves a refused archive once more bypassing caches, so
+    // the origin stays corrupt for that reload too; only the read after the
+    // failure sees it repaired.
+    const bytes = fetches <= 2 ? bad : archive;
     await route.fulfill({
       status: 200,
       body: Buffer.from(bytes),
@@ -400,7 +403,7 @@ test("Browser reports digest failure without mutation and retries cleanly", asyn
 
   expect(result.firstReadError).toContain("rootfs read failed");
   expect(result.readText).toBe("verified-after-retry");
-  expect(fetches).toBe(2);
+  expect(fetches).toBe(3);
 });
 
 // These tests drive `/pages/lazy-archive-vfs-test/`, which this tree does not

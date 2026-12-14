@@ -146,9 +146,15 @@ function timeoutError(message: string): Error {
   return Object.assign(new Error(message), { name: "TimeoutError", code: "ETIMEDOUT" });
 }
 
+function boundError(maxBytes: number | undefined): Error {
+  return Object.assign(new Error(`Lazy response exceeds native byte bound ${maxBytes}`), { code: "EFBIG" });
+}
+
 /** Read with the native image's declared transfer bound before retaining chunks.
  * This protects the worker's memory; Rust still verifies size and digest before
- * materializing a file. A stream bound failure is permanent, never retryable.
+ * materializing a file. This transfer does not retry a bound failure: it ends
+ * with `EFBIG`, and the kernel decides whether to resolve the resource again
+ * bypassing caches (`crate::resolved` in runtime-core).
  */
 async function readBoundedResponse(
   response: Response,
@@ -163,7 +169,7 @@ async function readBoundedResponse(
   const header = response.headers.get("content-length");
   const advertised = header !== null && /^\d+$/.test(header.trim()) ? Number(header) : undefined;
   if (maxBytes !== undefined && advertised !== undefined && advertised > maxBytes) {
-    throw new Error(`Lazy response exceeds native byte bound ${maxBytes}`);
+    throw boundError(maxBytes);
   }
   const total = advertised !== undefined && Number.isSafeInteger(advertised) ? advertised : maxBytes;
   let length = 0;
@@ -186,7 +192,7 @@ async function readBoundedResponse(
       }
       length += value.byteLength;
       if (!Number.isSafeInteger(length) || (maxBytes !== undefined && length > maxBytes)) {
-        throw new Error(`Lazy response exceeds native byte bound ${maxBytes}`);
+        throw boundError(maxBytes);
       }
       // A sink may yield while it hands bytes over; see `buildRootfsResolution`.
       await sink.write(value);
