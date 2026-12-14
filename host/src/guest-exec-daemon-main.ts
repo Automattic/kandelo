@@ -16,6 +16,7 @@
  */
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import { setFlagsFromString } from "node:v8";
 
 import { GuestExecDaemon } from "./guest-exec-daemon";
 import { NodeKernelHost } from "./node-kernel-host";
@@ -84,6 +85,16 @@ function log(line: string): void {
 }
 
 async function main(): Promise<void> {
+  // WHY: every guest process and thread runs in its own Worker, a fresh V8
+  // isolate, and V8 compiles a function only when it is first called. A
+  // fork child or exec replacement then compiled the host code it needed
+  // after it was given its process, about half of each Worker's startup;
+  // a configure script or `make install` starts thousands. Compiling
+  // eagerly moves that work into Workers kept spare before they are
+  // needed. V8 flags are per process, so this is the daemon's choice, not
+  // the host library's, and it must come before the host creates a Worker.
+  // The shebang that starts the daemon can pass only one argument to node.
+  setFlagsFromString("--no-lazy");
   const seedOnly = process.argv.includes("--seed");
   const configPath = process.env.KANDELO_GUEST_CONFIG || "/opt/kandelo/etc/guest-daemon.json";
   const socketPath = process.env.KANDELO_GUEST_SOCKET || "/run/kandelo/guest.sock";
