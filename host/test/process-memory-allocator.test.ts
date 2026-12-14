@@ -360,6 +360,73 @@ describe("ProcessMemoryAllocator", () => {
     allocator.clear();
   });
 
+  it("clones a fork whose backlog slot is taken again before it runs", async () => {
+    const allocator = new ProcessMemoryAllocator({
+      maxMemories: 4,
+      maxTotalBytes: 16 * WASM_PAGE_SIZE,
+      retirementAdmissionMemoryThreshold: 1,
+      retirementAdmissionByteThreshold: 8 * WASM_PAGE_SIZE,
+      retirementBackpressureMs: 20,
+      maxRetirementTelemetryRecords: 0,
+    });
+    const parent = allocator.acquire(request(4));
+    new Uint8Array(parent.memory.buffer).fill(0x5a);
+    allocator.acquire(request(1)).release();
+
+    let attempts = 0;
+    const child = await allocator.admitWhenAvailable(
+      parent.memory.buffer.byteLength,
+      () => {
+        attempts += 1;
+        // Another process exits between the wake and the fork, as a
+        // sibling woken by the same slot can.
+        if (attempts === 1) allocator.acquire(request(1)).release();
+        return acquireForkMemoryClone(allocator, parent.memory, 4, 32);
+      },
+    );
+
+    expect(attempts).toBe(2);
+    expect(new Uint8Array(child.memory.buffer)[17]).toBe(0x5a);
+    child.release();
+    parent.release();
+    allocator.clear();
+  });
+
+  it("still reports EAGAIN when the backlog stays full past the deadline", async () => {
+    const allocator = new ProcessMemoryAllocator({
+      maxMemories: 2,
+      maxTotalBytes: 8 * WASM_PAGE_SIZE,
+      retirementAdmissionMemoryThreshold: 1,
+      retirementAdmissionByteThreshold: 4 * WASM_PAGE_SIZE,
+      retirementBackpressureMs: 1_000,
+    });
+    allocator.acquire(request(4)).release();
+    const admit = vi.fn(() => allocator.acquire(request(1)));
+
+    await expect(
+      allocator.admitWhenAvailable(WASM_PAGE_SIZE, admit, 0),
+    ).rejects.toBeInstanceOf(ProcessMemoryRetirementBacklogError);
+    expect(admit).not.toHaveBeenCalled();
+    allocator.clear();
+  });
+
+  it("does not retry a fork admission that fails for another reason", async () => {
+    const allocator = new ProcessMemoryAllocator({
+      maxMemories: 2,
+      maxTotalBytes: 8 * WASM_PAGE_SIZE,
+    });
+    const failure = new Error("Unknown parent generation for pid 7");
+    const admit = vi.fn(() => {
+      throw failure;
+    });
+
+    await expect(
+      allocator.admitWhenAvailable(WASM_PAGE_SIZE, admit),
+    ).rejects.toBe(failure);
+    expect(admit).toHaveBeenCalledTimes(1);
+    allocator.clear();
+  });
+
   it("accounts guest growth independently from pending retirements", async () => {
     const allocator = new ProcessMemoryAllocator({
       maxMemories: 4,

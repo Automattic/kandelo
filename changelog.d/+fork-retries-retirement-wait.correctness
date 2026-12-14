@@ -1,0 +1,1 @@
+A burst of short-lived processes no longer makes `fork` fail with `EAGAIN`. Fork waited once for the host to retire exited processes' memory, but another exit could take the freed slot before the fork ran, so a parallel build's shell reported "Cannot fork". Fork now keeps waiting, within the same bound as exec.

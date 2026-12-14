@@ -1084,6 +1084,41 @@ export class ProcessMemoryAllocator {
     }
   }
 
+  /**
+   * Run `admit` once the retirement backlog has room, and again whenever
+   * the backlog refuses it, until the same deadline exec waits for.
+   *
+   * WHY: fork admits and copies its clone in one synchronous step, so it
+   * waits for room first. One wait is not enough: every waiter wakes when
+   * a slot frees, and another exit can fill that slot before the fork runs,
+   * so its admission throws and a build's shell reports "Cannot fork".
+   * `admit` runs with no yield after each wait, and runs whole again on a
+   * retry, so a fork re-checks its parent generation each time.
+   */
+  async admitWhenAvailable<T>(
+    requestedBytes: number,
+    admit: () => T | Promise<T>,
+    timeoutMs = Math.max(250, this.retirementBackpressureMs * 4),
+  ): Promise<T> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      await this.waitForRetirementBacklogCapacity(
+        requestedBytes,
+        Math.max(0, deadline - Date.now()),
+      );
+      try {
+        return await admit();
+      } catch (error) {
+        if (
+          !(error instanceof ProcessMemoryRetirementBacklogError)
+          || Date.now() >= deadline
+        ) {
+          throw error;
+        }
+      }
+    }
+  }
+
   private admitAllocation(
     request: ProcessMemoryAllocationRequest,
     snapshotBytes = 0,

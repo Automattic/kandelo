@@ -287,14 +287,15 @@ describe("spawn host parity", () => {
     for (const entry of [nodeEntry, browserEntry]) {
       const handler = ordinaryForkHandlerSource(readFileSync(entry, "utf8"));
       const admission = handler.indexOf(
-        "await processMemoryAllocator.waitForRetirementBacklogCapacity(",
+        "await processMemoryAllocator.admitWhenAvailable(",
       );
       const parentCheck = handler.indexOf("parentInfo.memory !== parentMemory");
       const clone = handler.indexOf("acquireForkMemoryClone(");
       const firstAwait = handler.indexOf("await ");
       const nextAwait = handler.indexOf("await ", admission + "await ".length);
       // WHY: retired-memory admission is the one yield before the snapshot.
-      // It delays healthy fork churn instead of failing it with EAGAIN.
+      // It delays healthy fork churn instead of failing it with EAGAIN, and
+      // reruns the parent check and clone after each wait.
       expect(admission, `${entry} must wait for retirement capacity`).toBe(firstAwait);
       expect(parentCheck, `${entry} must check the parent after admission`).toBeGreaterThan(admission);
       expect(clone, `${entry} must acquire the fork clone`).toBeGreaterThan(parentCheck);
