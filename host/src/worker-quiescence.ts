@@ -55,15 +55,24 @@ export interface ProcessWorkerTerminalPort {
  * worker-main returns on success, cooperative exit, exec retirement, or
  * failure. Keeping the finally path shared prevents one host from closing its
  * realm without acknowledging that it can no longer access process Memory.
+ *
+ * `reusable`, when given, says after a returned activation whether the realm
+ * can run another process. The fence then says so, the port stays open for
+ * the next init message, and this resolves true; the caller waits for that
+ * message. A rejected activation never reuses its realm.
  */
 export async function runWithProcessWorkerQuiescence(
   port: ProcessWorkerTerminalPort,
   identity: ProcessWorkerIdentity,
   run: () => Promise<void>,
   reportError: (error: unknown) => void,
-): Promise<void> {
+  reusable?: () => boolean,
+): Promise<boolean> {
+  let returned = false;
+  let reuse = false;
   try {
     await run();
+    returned = true;
   } catch (error) {
     try {
       reportError(error);
@@ -72,17 +81,28 @@ export async function runWithProcessWorkerQuiescence(
     }
   } finally {
     try {
+      reuse = returned && (reusable?.() ?? false);
+    } catch {
+      reuse = false;
+    }
+    let posted = false;
+    try {
       port.postMessage({
         type: "memory_quiescent",
         pid: identity.pid,
         ...(identity.tid === undefined ? {} : { tid: identity.tid }),
         ...(identity.memoryGroup === undefined ? {} : { memoryGroup: identity.memoryGroup }),
+        ...(reuse ? { reusable: true } : {}),
       });
+      posted = true;
     } finally {
       // The message listener/port is otherwise a permanent event-loop root.
-      port.close();
+      // A reusable realm keeps it open to receive its next init message.
+      reuse &&= posted;
+      if (!reuse) port.close();
     }
   }
+  return reuse;
 }
 
 export function createWorkerQuiescence(): WorkerQuiescence {

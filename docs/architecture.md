@@ -384,6 +384,20 @@ built-in entry, which reads its init as a message; an unused spare is
 start before a launch takes it is terminated, and the launch takes the next
 spare or constructs its own Worker.
 
+On Node, a process Worker whose process ends idle becomes a spare again.
+When worker-main returns, after the process exits or execs, the built-in
+entry checks that the realm holds nothing but its parent port: no timer,
+handle, request or other port, and no listener on the parent port. Its
+`memory_quiescent` fence then says `reusable`, the realm keeps the port open
+and waits for another init message, and the handle `unref()`s it. When the
+kernel retires the process, `NodeWorkerHandle.terminate()` detaches the
+owner's listeners, gives the Worker to the pool (first in line, at most
+twice the pool's size), and reports the exit `terminate()` would have
+caused. An exec replacement therefore usually starts on the Worker its
+process just left. A failed activation, a grouped-memory realm, or a Worker
+from a custom entry is terminated as before; the browser adapter does not
+reuse Workers.
+
 When the parent's `process.execArgv` loads `tsx` (the `tsx` CLI, or `node
 --import tsx`), the kernel worker and the process workers that start from a
 compiled or bundled entry receive an empty `execArgv`, so they do not load

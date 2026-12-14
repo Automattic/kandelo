@@ -25,12 +25,27 @@ export function receiveNodeWorkerInit(
   return Promise.resolve(workerDataValue);
 }
 
+/**
+ * Whether the realm holds nothing but the parent port after a process's
+ * activation returned: no timer, handle, request or other message port that
+ * guest-serving code started, and no listener left on the parent port. Such
+ * a realm can wait for another init message and run another process.
+ * Anything else may still call into the finished process, so its realm
+ * closes. Node lists the parent port as one "MessagePort" once a listener
+ * has been attached to it, and keeps listing it after the listener is gone.
+ */
+function realmIsIdle(port: { listenerCount(event: string): number }): boolean {
+  if (port.listenerCount("message") !== 0) return false;
+  const resources = process.getActiveResourcesInfo();
+  return resources.length <= 1 && resources.every((kind) => kind === "MessagePort");
+}
+
 if (parentPort) {
   // Capture the narrowed port for the asynchronous closure. The top-level
   // import remains nullable because this module can be evaluated outside a
   // worker during tooling, but this activation cannot change realms.
   const port = parentPort;
-  const run = async (): Promise<void> => {
+  const activate = async (): Promise<boolean> => {
     // WHY: default process init carries Shared WebAssembly.Memory through one
     // ordinary message, so its listener is gone before guest execution. The
     // public entry also accepts workerData from existing direct callers.
@@ -40,30 +55,42 @@ if (parentPort) {
     if (stopped) {
       await runWithProcessWorkerQuiescence(port, { pid: stopped.pid,
         ...(stopped.tid === stopped.pid ? {} : { tid: stopped.tid }), memoryGroup: stopped }, async () => {}, () => {});
-      return;
+      return false;
     }
+    // WHY: only an init sent by message can be followed by another one, and
+    // a grouped-memory realm stays attached to its group.
+    const reusable = !grouped && isNodeWorkerInitByMessage(workerData)
+      ? () => realmIsIdle(port)
+      : undefined;
     const data = initData as { type: string };
     if (data.type === "centralized_init") {
       const init = initData as CentralizedWorkerInitMessage;
-      await runWithProcessWorkerQuiescence(
+      return runWithProcessWorkerQuiescence(
         port,
         { pid: init.pid, ...(grouped ? { memoryGroup: grouped.descriptor.receipt } : {}) },
         async () => { try { await centralizedWorkerMain(port, init, grouped); } finally { grouped?.detach(); } },
         (error) =>
           console.error(`[worker-entry] worker main error: ${error}`),
+        reusable,
       );
     } else if (data.type === "centralized_thread_init") {
       const init = initData as CentralizedThreadInitMessage;
-      await runWithProcessWorkerQuiescence(
+      return runWithProcessWorkerQuiescence(
         port,
         { pid: init.pid, tid: init.tid, ...(grouped ? { memoryGroup: grouped.descriptor.receipt } : {}) },
         async () => { try { await centralizedThreadWorkerMain(port, init, grouped); } finally { grouped?.detach(); } },
         (error) =>
           console.error(`[worker-entry] thread worker main error: ${error}`),
+        reusable,
       );
     } else {
       throw new Error(`Unknown worker init type: ${data.type}`);
     }
+  };
+  const run = async (): Promise<void> => {
+    // An idle realm waits for the adapter's next init message
+    // (NodeWorkerHandle.terminate returns its Worker to the spare pool).
+    while (await activate()) { /* next process */ }
   };
   void run();
 }
