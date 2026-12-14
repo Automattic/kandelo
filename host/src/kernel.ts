@@ -1903,7 +1903,12 @@ export class WasmPosixKernel {
           // WHY: libraries may recover from EIO with missing fonts or data.
           // Native integrity rejection must still be visible to the operator,
           // not remain a successful download followed by silent degradation.
-          const message = `Lazy VFS asset rejected: size or SHA-256 mismatch for ${uri.split(/[?#]/, 1)[0]}; the read fails with EIO`;
+          // The kernel decides what follows (`crate::resolved` in
+          // runtime-core): a download that may have come from a host cache is
+          // resolved once more bypassing caches, and a refused download that
+          // already bypassed them fails the read with EIO.
+          const message = `Lazy VFS asset rejected: size or SHA-256 mismatch for ${uri.split(/[?#]/, 1)[0]}; `
+            + "a cached download is fetched again bypassing caches, otherwise the read fails with EIO";
           console.error(message);
           try { this.callbacks.onHostDiagnostic?.({ pid: 0, source: "vfs-integrity", message }); }
           catch (error) { console.error("VFS integrity diagnostic reporter failed", error); }

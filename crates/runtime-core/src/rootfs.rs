@@ -5041,16 +5041,14 @@ where
         // — they are bytes we were not supposed to receive — so caching them
         // would make one bad fetch permanent for the life of the kernel, and
         // every later member of this archive would be extracted from it.
-        // Dropping them restarts the fetch from scratch on the next touch,
-        // which is the same idempotent restart a short read already gets.
+        // Dropping them restarts the fetch from scratch (`refuse_arrival`).
         //
         // A short read lands here too: a truncated fetch cannot match the
-        // length the image declared, so it becomes EIO rather than a silently
-        // truncated archive. The digest was computed as the bytes arrived.
+        // length the image declared, so it is refused rather than becoming a
+        // silently truncated archive. The digest was computed as the bytes
+        // arrived.
         if filled as u64 != size || !arrival_matches(&uri, size, &expected) {
-            ROOTFS.with(|state| state.invalidate_verified_uri(&uri));
-            let _ = byte_source(ByteReq::DiscardDeferred { uri }, &mut []);
-            return Err(Errno::EIO);
+            return Err(refuse_arrival(uri, size, byte_source));
         }
         ROOTFS.with(|state| {
             if let Some(entry) = state.archives.get_mut(&archive_id) {
@@ -5183,9 +5181,7 @@ where
             // archive's are: accepting them stores them, and a stored wrong
             // answer is indistinguishable from a right one afterwards.
             if filled as u64 != size || !arrival_matches(&uri, size, &expected) {
-                ROOTFS.with(|state| state.invalidate_verified_uri(&uri));
-                let _ = byte_source(ByteReq::DiscardDeferred { uri }, &mut []);
-                return Err(Errno::EIO);
+                return Err(refuse_arrival(uri, size, byte_source));
             }
             ROOTFS.with(|state| {
                 state.persistent_allocated_blocks = None;
@@ -5996,10 +5992,38 @@ where
         read_verified_source(plan, 0, &mut [0; 1], byte_source)?;
     }
     if !arrival_matches(uri, plan.size, &plan.digest) {
+        let reloaded = crate::resolved::reloaded(uri);
         invalidate_verified_read(plan, byte_source);
+        if !reloaded {
+            // See `refuse_arrival`: wait for the resolution that bypasses
+            // host caches.
+            read_verified_source(plan, 0, &mut [0; 1], byte_source)?;
+        }
         return Err(Errno::EIO);
     }
     Ok(())
+}
+
+/// Refuse the bytes `uri` delivered: drop them everywhere they were kept and
+/// tell the resolver, then return the error for the reader.
+///
+/// WHY: a host cache can still hold an earlier build of the resource under
+/// the same URI (a deployment that serves unversioned URIs with a long cache
+/// lifetime does this). A result that may have come from such a cache is
+/// resolved again bypassing host caches (`crate::resolved::forget`), and the
+/// reader waits for that resolution (`EAGAIN`) instead of failing. A refused
+/// result that already bypassed them is the source's own answer: `EIO`.
+fn refuse_arrival<F>(uri: Vec<u8>, size: u64, byte_source: &mut F) -> Errno
+where
+    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+{
+    let reloaded = crate::resolved::reloaded(&uri);
+    ROOTFS.with(|state| state.invalidate_verified_uri(&uri));
+    let _ = byte_source(ByteReq::DiscardDeferred { uri: uri.clone() }, &mut []);
+    if reloaded {
+        return Errno::EIO;
+    }
+    fetch_at(byte_source, &uri, size, 0, &mut [0; 1]).err().unwrap_or(Errno::EIO)
 }
 
 fn read_verified_file<F>(

@@ -5106,16 +5106,21 @@ kernel ceiling and an 8 MiB logical disk, preserving both free space and
 deferred descriptions through reboot and checkpoint. Host transport and
 closed-asset buffers are not covered by that kernel ceiling.
 
-If native length or digest validation rejects a deferred body, the read fails
-with `EIO` without materializing it. The kernel forgets those bytes and tells
-the host (`host_resolution_rejected`), which changes the download's progress
-from complete to error and emits a `vfs-integrity` host diagnostic (also visible on the console). This
-remains visible even if the guest library handles `EIO` by omitting a font
-or other data. No automatic retry follows an integrity failure. A later
-explicit read requests `cache: "reload"`; the browser service worker evicts
-that exact entry from its own scoped lazy cache and replaces it from the
-origin. Node carries the same request through its transport. Content
-admission still belongs to Rust's size/digest checks, not the service worker.
+If native length or digest validation rejects a deferred body, the kernel
+does not materialize it. It forgets those bytes and tells the host
+(`host_resolution_rejected`), which changes the download's progress from
+complete to error and emits a `vfs-integrity` host diagnostic (also visible
+on the console). A rejected body that may have come from a host cache is
+resolved once more with `cache: "reload"`, and the reader waits for that
+result, so a stale cached body costs one extra download instead of a failed
+read. If
+the reload is rejected too, the read fails with `EIO`, and that stays visible
+even if the guest library handles `EIO` by omitting a font or other data.
+Nothing retries further on its own; a later explicit read requests
+`cache: "reload"` again. For a reload, the browser service worker evicts that
+exact entry from its own scoped lazy cache and replaces it from the origin.
+Node carries the same request through its transport. Content admission still
+belongs to Rust's size/digest checks, not the service worker.
 
 Transfer failures preserve their underlying transport cause in the shared
 Node/browser progress event rather than flattening HTTP, native size-bound
@@ -5306,7 +5311,7 @@ and aborted transfers stay failed. Rust verifies content sizes and
 digests after transport and never retries invalid content as a network
 failure. The native resource inventory supplies transfer byte bounds: both
 hosts reject oversized response headers and stop a stream before retaining
-excess chunks. The isolated example runner reads standalone transport sizes
+excess chunks, and end the transfer with `EFBIG`. The isolated example runner reads standalone transport sizes
 through the zero-import Rust image module without allocating a shared
 filesystem buffer.
 
@@ -5314,11 +5319,19 @@ Lazy progress events identify the resolved transport URL on both hosts,
 including deployment mappings and relative URL bases. Their stable transfer
 ID retains the image URI; neither progress nor URL mapping mutates the image.
 
-When native length or digest validation rejects a completed download, the
-kernel forgets only those bytes. The failed read returns `EIO` without
-changing the inode or automatically fetching again; a later explicit read
-resolves a fresh response, bypassing host caches. Stream progress remains
-a host transfer observation, independent of native materialization.
+When a download exceeds its declared size, or native length or digest
+validation rejects a completed one, the kernel forgets only those bytes.
+If that download may have come from a host cache, the kernel resolves the
+resource once more, bypassing host caches, and the reader waits for that
+result. A host HTTP cache can hold an earlier build of a resource under the
+same URI: a deployment that serves unversioned lazy URLs with a long cache
+lifetime does this, so every redeploy would otherwise fail reads for
+returning visitors. If the download that bypassed caches is refused too,
+the source disagrees with the image: the read fails with `EFBIG` for an
+oversized download and `EIO` otherwise, without changing the inode. A
+rejected digest is forgotten again, so a later explicit read resolves once
+more; an oversized download stays failed. Stream progress remains a host
+transfer observation, independent of native materialization.
 
 ### Default mount layout
 

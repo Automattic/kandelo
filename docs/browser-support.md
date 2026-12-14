@@ -4376,11 +4376,13 @@ own lazy cache, and restarting/updating `/a/` left `/candidate-b/` usable and
 unchanged. This is evidence for that scenario, not a claim that every browser,
 host configuration, or arbitrary prefix pair was exercised.
 
-A lazy body rejected by native size or SHA-256 validation is an explicit
-`EIO`, a failed download entry and a `vfs-integrity` host diagnostic. A later
-explicit read reloads that body through the service worker, evicting only
-its exact entry in the current scope's lazy cache. It does not require
-clearing the browser profile or deleting another deployment's caches.
+A lazy body rejected by native size or SHA-256 validation is a failed
+download entry and a `vfs-integrity` host diagnostic. If the rejected body may
+have come from a cache, the kernel reloads it once through the service worker,
+evicting only its exact entry in the current scope's lazy cache, and the read
+waits for the reloaded body. If that body is rejected too, the read fails with
+an explicit `EIO`, and a later explicit read reloads it again. None of this
+requires clearing the browser profile or deleting another deployment's caches.
 
 An unresolved failed download remains visible ahead of active transfers until
 it is dismissed or a new attempt updates its state. Switching/remounting the
@@ -4388,8 +4390,11 @@ UI restores failures from the authoritative summary; it does not acknowledge
 them. Dismissing one failure does not suppress a later rejection of the same
 asset. Replacing the machine clears the previous machine's failure state.
 Transport failures retain their actual HTTP or native byte-bound
-cause. Size-bound failures remain terminal for that machine's transport slot;
-no oversized bytes reach the kernel and no automatic retry is introduced.
+cause, and a byte-bound failure ends the transfer with `EFBIG`. No oversized
+bytes reach the kernel. Because an oversized response may be an earlier build
+held in the browser's HTTP cache (lazy URLs carry no version), the kernel
+resolves it once more with `cache: "reload"`; if that response is oversized
+too, the failure is terminal for that machine's transport slot.
 
 If one prefix retains a stale worker, unregister only that exact registration
 from a page on the same origin, then reload that prefix:

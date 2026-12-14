@@ -136,7 +136,7 @@ it("carries an explicit reload through the native byte transport", async () => {
 });
 
 
-it.each(["advertised", "streamed"])("preserves the %s native-bound rejection cause through the shared EIO pipe", async (kind) => {
+it.each(["advertised", "streamed"])("ends the %s native-bound rejection as EFBIG with its cause", async (kind) => {
   const events: Array<{ status: string; error?: string }> = [];
   let cancelled = false;
   const fetcher = vi.fn(async () => new Response(new ReadableStream({
@@ -146,8 +146,9 @@ it.each(["advertised", "streamed"])("preserves the %s native-bound rejection cau
   const { resolution, ends, done } = resolveThrough(fetcher, 3, event => events.push(event));
   expect(resolution.resolve(1, "font.bin", 3, false)).toBe(0);
   await done;
-  // A bound failure is permanent: one attempt, ended as EIO for the kernel.
-  expect(ends).toEqual([-5]);
+  // One attempt, ended as EFBIG: the kernel decides whether to resolve the
+  // resource again bypassing caches.
+  expect(ends).toEqual([-27]);
   expect(fetcher).toHaveBeenCalledTimes(1);
   expect(cancelled).toBe(true);
   expect(events.at(-1)).toMatchObject({ status: "error", error: expect.stringContaining("native byte bound 3") });

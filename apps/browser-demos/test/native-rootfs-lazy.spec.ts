@@ -91,7 +91,7 @@ for (const format of ["zip", "zst"]) {
   });
 }
 
-test("native lazy file rejects an oversized response without retrying or changing file metadata", async ({ page, baseURL }) => {
+test("native lazy file rejects an oversized response after one reload without changing file metadata", async ({ page, baseURL }) => {
   test.setTimeout(120_000);
   const url = new URL("/__native_lazy_oversized.bin", baseURL).href;
   const bytes = new Uint8Array([1, 2, 3]);
@@ -101,7 +101,10 @@ test("native lazy file rejects an oversized response without retrying or changin
   await page.route(url, route => { fetches++; return route.fulfill({ body: Buffer.from([1, 2, 3, 4]) }); });
   const result = await readNativeImage(page, baseURL!, await fs.saveImage(), "/data");
   expect(result.reads.every(read => read.error !== undefined)).toBe(true);
-  expect(fetches).toBe(1);
+  // The first response may have come from a host cache, so the kernel
+  // resolves once more bypassing caches; the oversized source then fails for
+  // good, and the second read fetches nothing.
+  expect(fetches).toBe(2);
   expect(result.before).toEqual(result.after);
   expect(result.after?.size).toBe(3);
 });
@@ -129,7 +132,7 @@ test("native lazy archive launches a guest that forks and re-execs with real env
   expect(fetches).toBe(1);
 });
 
-test("native lazy integrity rejection is loud and a deliberate later read reloads verified bytes", async ({ page, baseURL }) => {
+test("native lazy integrity rejection is loud, reloads once, and a deliberate later read reloads verified bytes", async ({ page, baseURL }) => {
   test.setTimeout(120_000);
   const url = new URL("/__native_lazy_rejected_font.bin", baseURL).href;
   const good = new TextEncoder().encode("verified font data"), bad = good.slice();
@@ -137,14 +140,16 @@ test("native lazy integrity rejection is loud and a deliberate later read reload
   const fs = KandeloImageFs.create();
   fs.registerLazyFile("/font", url, good.length, 0o644, digest(good));
   let fetches = 0;
-  await page.route(url, route => route.fulfill({ body: Buffer.from(++fetches === 1 ? bad : good) }));
+  // The source is corrupt for the first fetch and the kernel's one automatic
+  // reload, then repaired.
+  await page.route(url, route => route.fulfill({ body: Buffer.from(++fetches <= 2 ? bad : good) }));
   const result = await readNativeImage(page, baseURL!, await fs.saveImage(), "/font");
   expect(result.reads[0].error).toBeDefined();
   expect(result.reads[1]).toEqual({ text: "verified font data" });
   expect(result.before).toEqual(result.after);
-  expect(fetches).toBe(2);
+  expect(fetches).toBe(3);
   expect(result.diagnostics).toContainEqual({ pid: 0, source: "vfs-integrity",
-    message: expect.stringMatching(/size or SHA-256 mismatch.*read fails with EIO/) });
+    message: expect.stringMatching(/size or SHA-256 mismatch.*otherwise the read fails with EIO/) });
   expect(result.downloads.map(event => event.status).filter(status => status !== "progress"))
-    .toEqual(["started", "complete", "error", "started", "complete"]);
+    .toEqual(["started", "complete", "error", "started", "complete", "error", "started", "complete"]);
 });

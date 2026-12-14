@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer as createViteServer, type ViteDevServer } from "vite";
-import { expect, test } from "../playwright-test";
+import { expect, test, type Page } from "../playwright-test";
 import type { HostDiagnostic } from "../../../host/src/host-diagnostic";
 import type { LazyDownloadEvent } from "../../../host/src/vfs/lazy-download-event";
 import { resolveBinary } from "../../../host/src/binary-resolver";
@@ -71,8 +71,10 @@ test.afterAll(async () => {
   if (cacheDir) rmSync(cacheDir, { recursive: true, force: true });
 });
 
-test("a stale SW-cached lazy body is refused by native VFS and stays visibly failed until a verified reload", async ({ page, browser }, testInfo) => {
-  test.setTimeout(120_000);
+/** Register the service worker and seed its lazy cache with the bad body.
+ * Leaves the origin serving `origin`, and proves an ordinary fetch is still
+ * answered from the cache. */
+async function seedStaleBody(page: Page, originBody: Buffer) {
   requests = 0; served = bad;
   await page.goto(`${origin}/terminate-atomics-test.html`);
   await page.evaluate(async () => {
@@ -84,12 +86,14 @@ test("a stale SW-cached lazy body is refused by native VFS and stays visibly fai
   const seeded = await page.evaluate(async path => Array.from(new Uint8Array(await (await fetch(path)).arrayBuffer())), assetPath);
   expect(seeded).toEqual(Array.from(bad));
   expect(requests).toBe(1);
-  // The origin is repaired, but an ordinary fetch must still prove that the
-  // worker really cached the old body before the kernel rejects that body.
-  served = good;
+  served = originBody;
   const cached = await page.evaluate(async path => Array.from(new Uint8Array(await (await fetch(path)).arrayBuffer())), assetPath);
-  expect(cached).toEqual(Array.from(bad));
+  expect(cached, "the worker really cached the old body").toEqual(Array.from(bad));
   expect(requests).toBe(1);
+}
+
+/** Boot a kernel on the fixture image and read /font once. */
+async function readFont(page: Page) {
   await page.evaluate(async (moduleUrl) => {
     const [{ BrowserKernel }, { LiveKernelHost, mountLazyDownloadToasts }] = await Promise.all([
       import(moduleUrl),
@@ -106,25 +110,54 @@ test("a stale SW-cached lazy body is refused by native VFS and stays visibly fai
     await kernel.initFromImage({ kernelWasm: await (await fetch("/fixture-kernel.wasm")).arrayBuffer(),
       vfsImage: new Uint8Array(await (await fetch("/fixture-image.vfs")).arrayBuffer()) });
     fixture.before = await kernel.statVfsPath("/font");
-    try { await kernel.readFileFromVfs("/font"); fixture.accepted = true; }
+    try { fixture.read = Array.from(await kernel.readFileFromVfs("/font")); fixture.accepted = true; }
     catch (error) { fixture.failure = String(error); }
     fixture.after = await kernel.statVfsPath("/font");
   }, `/@fs/${join(repoRoot, "host/src/browser-kernel-host.ts")}`);
+  return page.evaluate(() => {
+    const f = (window as any).__nativeLazy;
+    return { accepted: f.accepted ?? false, read: f.read as number[] | undefined, failure: f.failure,
+      before: f.before, after: f.after, diagnostics: f.diagnostics, downloads: f.host.lazyDownloadSummaries() };
+  });
+}
+
+const rejection = { pid: 0, source: "vfs-integrity",
+  message: expect.stringMatching(/size or SHA-256 mismatch.*otherwise the read fails with EIO/) };
+
+test("a stale SW-cached lazy body is refused by native VFS and replaced by one reload that bypasses the cache", async ({ page, browser }, testInfo) => {
+  test.setTimeout(120_000);
+  await seedStaleBody(page, good);
   try {
+    const evidence = await readFont(page);
+    Object.assign(evidence, { runtime: { engine: testInfo.project.name, version: browser.version() } });
+    expect(evidence.accepted, evidence.failure).toBe(true);
+    expect(evidence.read).toEqual(Array.from(good));
+    expect(evidence.after).toEqual(evidence.before);
+    expect(evidence.diagnostics, "the refusal stays visible to the operator").toContainEqual(rejection);
+    expect(requests, "one reload reached the origin past the stale cache entry").toBe(2);
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    const finalBody = await page.evaluate(async path => Array.from(new Uint8Array(await (await fetch(path)).arrayBuffer())), assetPath);
+    expect(finalBody).toEqual(Array.from(good));
+    expect(requests, "the exact scoped cache entry now holds the verified replacement").toBe(2);
+    await testInfo.attach("native-lazy-stale-cache.json", { body: JSON.stringify(evidence, null, 2), contentType: "application/json" });
+  } finally {
+    await page.evaluate(async () => { const f = (window as any).__nativeLazy; f.unmount(); await f.kernel.destroy(); });
+  }
+});
+
+test("a corrupt lazy origin stays visibly failed after its one reload until a deliberate later read", async ({ page, browser }, testInfo) => {
+  test.setTimeout(120_000);
+  await seedStaleBody(page, bad);
+  try {
+    const evidence = await readFont(page);
     await expect(page.getByRole("alert")).toContainText("Native VFS rejected");
-    const evidence = await page.evaluate(() => {
-      const f = (window as any).__nativeLazy;
-      return { accepted: f.accepted ?? false, failure: f.failure, before: f.before, after: f.after,
-        diagnostics: f.diagnostics, downloads: f.host.lazyDownloadSummaries() };
-    });
     Object.assign(evidence, { runtime: { engine: testInfo.project.name, version: browser.version() } });
     expect(evidence.accepted).toBe(false);
     expect(evidence.failure).toBeTruthy();
     expect(evidence.after).toEqual(evidence.before);
-    expect(evidence.diagnostics).toContainEqual({ pid: 0, source: "vfs-integrity",
-      message: expect.stringMatching(/size or SHA-256 mismatch.*read fails with EIO/) });
+    expect(evidence.diagnostics).toContainEqual(rejection);
     expect(evidence.downloads).toContainEqual(expect.objectContaining({ status: "error", url: `${origin}${assetPath}` }));
-    expect(requests, "native rejection must not trigger an automatic fetch retry").toBe(1);
+    expect(requests, "native rejection reloads once and no more").toBe(2);
     await page.evaluate(async () => {
       const { mountLazyDownloadToasts } = await import("/test/lazy-download-summary-browser.ts");
       const f = (window as any).__nativeLazy;
@@ -137,13 +170,14 @@ test("a stale SW-cached lazy body is refused by native VFS and stays visibly fai
     await expect(page.getByRole("alert")).toHaveCSS("animation-name", "none");
     await expect(page.getByRole("alert")).toHaveCSS("opacity", "1");
     await testInfo.attach("unresolved-native-asset.png", { body: await page.screenshot(), contentType: "image/png" });
+    served = good;
     const recovered = await page.evaluate(async () => Array.from(await (window as any).__nativeLazy.kernel.readFileFromVfs("/font")));
     expect(recovered).toEqual(Array.from(good));
-    expect(requests).toBe(2);
+    expect(requests).toBe(3);
     await expect(page.getByRole("alert")).toHaveCount(0);
     const finalBody = await page.evaluate(async path => Array.from(new Uint8Array(await (await fetch(path)).arrayBuffer())), assetPath);
     expect(finalBody).toEqual(Array.from(good));
-    expect(requests, "the exact scoped cache entry must now contain the verified replacement").toBe(2);
+    expect(requests, "the exact scoped cache entry must now contain the verified replacement").toBe(3);
     await testInfo.attach("native-lazy-integrity.json", { body: JSON.stringify(evidence, null, 2), contentType: "application/json" });
   } finally {
     await page.evaluate(async () => { const f = (window as any).__nativeLazy; f.unmount(); await f.kernel.destroy(); });
