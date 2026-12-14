@@ -93,6 +93,9 @@ function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boolean, mo
     processSecureExec: () => false,
     getKernelAbiVersion: () => ABI_VERSION,
     getKernelAbiContractDigest: () => null,
+    // The fixture launches no compiled program module, so there is no
+    // checked artifact policy to send.
+    programArtifactPolicy: () => undefined,
     // The fixture has no platform clock transport.
     getWorkerRealtimeClock: () => undefined,
     finalizePendingChildTermination: () => 0,
