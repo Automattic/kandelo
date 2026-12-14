@@ -10001,23 +10001,6 @@ export class CentralizedKernelWorker {
     return sealed;
   }
 
-  /** Request stop only for the exact observed realm. A sealed deferred handle
-   * proves absence; a constructed realm still owes its own terminal fence. */
-  requestMemoryGroupReplicaWorkerStop(handle: PreparedGroupReplica, worker: WorkerHandle): boolean {
-    let drained = false;
-    this.#runImmediateKernelEntry('stop exact grouped launch Worker', entry => {
-      const store = this.#memoryGroupReplicas.get(handle);
-      if (!store) throw Error('Grouped launch stop lost its image');
-      if (store.replicaExecutionStopped(handle, entry)) { drained = true; return undefined; }
-      const binding = this.#memoryGroupWorkerBindings.get(handle);
-      if (binding?.worker !== worker) throw Error('Grouped launch stop names another realm');
-      if (DeferredWorkerHandle.sealNeverStarted(worker)) { binding.reportAbsent(); drained = true; }
-      else drained = store.requestImageStop(handle, entry);
-      return undefined;
-    });
-    return drained;
-  }
-
   cancelUnexposedMemoryGroupReplica(handle: PreparedGroupReplica): number {
     let result = -ERRNO.EOPNOTSUPP;
     this.#runImmediateKernelEntry("cancel unexposed memory-group replica", entry => {

@@ -647,7 +647,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
             'runMemoryGroupForkLaunch', 'observeMemoryGroupReplicaWorker', 'sealMemoryGroupReplicaWorkerAbsence', 'registerMemoryGroupProcess',
             'processSecureExec', 'getKernelAbiVersion', 'getKernelAbiContractDigest',
             'shouldLaunchPendingChild',
-            'requestMemoryGroupReplicaWorkerStop', 'waitForMemoryGroupReplicaQuiescence', 'deactivateMemoryGroupProcess', 'releaseMemoryGroupWorkerReferences',
+            'waitForMemoryGroupReplicaQuiescence', 'deactivateMemoryGroupProcess', 'releaseMemoryGroupWorkerReferences',
           ].map(name => [name, (...args: any[]) => {
             const stage = options.rejectForkStage;
             if (name === 'runMemoryGroupForkLaunch' && (stage === 'ready' || stage === 'replay')) {
