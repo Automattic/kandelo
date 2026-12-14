@@ -5106,6 +5106,30 @@ reproduction and its history. The kgpu GPU worker does not rely on `finish()`: a
 when a WebGL fence placed after it signals
 ([architecture](architecture.md#retirement-on-gpu-completion)).
 
+### Chromium before 160 keeps a terminated kernel Worker
+
+Chrome stable 158.0.8127.108 and Playwright's Chromium 159.0.8154.6 can
+leave a dedicated Worker alive after `terminate()` when that Worker ended
+one of its own nested Workers shortly before, within about 300 ms in
+measurements on macOS. The leaked Worker runs no more JavaScript and does
+not answer DevTools, but its thread and memory stay until the page
+closes. A standalone page with no Kandelo code reproduces it: an outer
+module Worker starts short-lived nested module Workers, terminates them,
+and is then terminated by the page. It leaked 8 to 17 of 40 outer Workers
+on those builds, and none on Playwright's Chromium 160.0.8195.19, Chrome
+Canary 161.0.8205.0, WebKit 27.2 or (beyond rare listing noise) Firefox.
+
+Kandelo meets it when a computer is switched away: the kernel Worker's
+destroy ends the machine's process Workers, and the page then terminates
+the kernel Worker. Sway's bar starts `date` and `sleep` every second, so a
+Sway computer usually has process Workers ending at that moment, and the
+old kernel Worker sometimes survives the switch on affected Chrome
+versions. Kandelo does not work around it: no web API reports when a
+nested Worker's termination has finished, so a workaround could only wait
+a guessed time. The Chromium 160 and 161 development builds above do not
+reproduce it; a released Chrome 160 has not been checked yet. The test
+suite runs on Playwright's Chromium 160.
+
 ### GLSL ES100 preprocessing and function-body scopes
 
 The old WebGL bridge worked around this engine defect. The Rust GPU switch
