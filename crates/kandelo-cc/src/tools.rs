@@ -36,7 +36,6 @@ pub fn configure_env(arch: WasmArch) -> Result<Vec<(String, String)>> {
         Ok(site) if !site.is_empty() => Some(site),
         _ => sdk_config_site()?,
     };
-    let inherited = |name: &str| std::env::var(name).unwrap_or_default();
     let mut env = vec![
         ("CC".into(), format!("{prefix}-cc")),
         ("CXX".into(), format!("{prefix}-c++")),
@@ -46,9 +45,11 @@ pub fn configure_env(arch: WasmArch) -> Result<Vec<(String, String)>> {
         ("STRIP".into(), format!("{prefix}-strip")),
         ("PKG_CONFIG".into(), format!("{prefix}-pkg-config")),
         ("WASM_POSIX_TARGET_ARCH".into(), arch.as_str().to_string()),
-        ("CFLAGS".into(), inherited("CFLAGS")),
-        ("CXXFLAGS".into(), inherited("CXXFLAGS")),
-        ("LDFLAGS".into(), inherited("LDFLAGS")),
+        // WHY: no CFLAGS, CXXFLAGS or LDFLAGS here. configure inherits the
+        // caller's, set or unset. configure treats a set CFLAGS, even an
+        // empty one, as the caller's choice, and applies autoconf's `-g -O2`
+        // default only when it is unset, so exporting "" for an unset
+        // variable built such packages with no optimization.
     ];
     if let Some(site) = config_site {
         env.push(("CONFIG_SITE".into(), site));

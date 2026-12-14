@@ -1145,6 +1145,14 @@ This sets:
 - `--host=wasm32-unknown-kandelo`
 - `--build` (auto-detected from host system)
 
+It leaves `CFLAGS`, `CXXFLAGS` and `LDFLAGS` as you set them. As in any
+autoconf build, configure applies its default `-g -O2` only when `CFLAGS`
+is unset; an exported empty `CFLAGS` means no optimization. Build with
+optimization, since a program built at `-O0` runs noticeably slower. For a
+project that doesn't use autoconf, set the level yourself, for example
+`-DCMAKE_BUILD_TYPE=Release` for CMake, `--buildtype=release` for Meson,
+or `-O2` in `CFLAGS` for a plain Makefile.
+
 The wasm64 wrapper selects `wasm64-unknown-kandelo`. For a project that
 invokes `configure` directly, `wasm32posix-configure --print-host` reports
 the same host name without running configure. Bash's normal `host_os`
