@@ -1,3 +1,4 @@
+import type { PrivateNetworkConfig } from "./networking/private-network-protocol";
 import { deliverProcessGenerationEvent, type ProcessGenerationEvent } from "./process-generation-observation";
 export type { ProcessGenerationEvent } from "./process-generation-observation";
 import { DEFAULT_KERNEL_MAX_PAGES } from "./constants";
@@ -98,6 +99,8 @@ const DEFAULT_SSL_ENV = [
 export interface NodeKernelHostOptions {
   /** Worker-owned remote UDP segment; a joiner transfers its native peer port. */
   remoteNetwork?: RemoteSegmentInit;
+  /** Opt-in private IPv4 gateway for this computer. Exclusive with Kandelo rooms. */
+  privateNetwork?: PrivateNetworkConfig;
   /** Opt-in fixed-size image-file overwrites journaled at this absolute path. */
   experimentalFixedPersistencePath?: string;
   /** Opt-in resizable image-file persistence at this absolute journal path. */
@@ -536,6 +539,7 @@ export class NodeKernelHost {
           type: "init",
           observeProcessGenerations: typeof this.options.onProcessGenerationEvent === "function",
           remoteNetwork: this.options.remoteNetwork,
+          privateNetwork: this.options.privateNetwork,
           kernelWasmBytes: wasmBytes,
           config: {
             maxWorkers,

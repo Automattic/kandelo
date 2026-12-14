@@ -1091,6 +1091,9 @@ async function handleInit(msg: InitMessage) {
     )
     : new NodePlatformIO();
   vfsExecIO = hasRootfsImage ? io : null;
+  if (msg.privateNetwork && (msg.enableTcpNetwork || msg.offlineEgressLink)) {
+    throw new Error("A private network gateway replaces the Node egress backend");
+  }
   if (msg.enableTcpNetwork && msg.offlineEgressLink) {
     throw new Error("enableTcpNetwork and offlineEgressLink are exclusive: a machine has one egress link");
   }
@@ -1101,9 +1104,14 @@ async function handleInit(msg: InitMessage) {
   }
   // The session network wraps the configured backend (or none) for the
   // machine's life, so a session can start or end under running programs.
-  io.network = msg.remoteNetwork
-    ? await remoteSegmentRuntime.initialize(msg.remoteNetwork, io.network)
-    : remoteSegmentRuntime.install(io.network);
+  if (msg.privateNetwork) {
+    if (msg.remoteNetwork) throw new Error("A private network gateway and a Kandelo room are mutually exclusive");
+    io.network = await remoteSegmentRuntime.installPrivate(msg.privateNetwork);
+  } else {
+    io.network = msg.remoteNetwork
+      ? await remoteSegmentRuntime.initialize(msg.remoteNetwork, io.network)
+      : remoteSegmentRuntime.install(io.network);
+  }
 
   kernelWorker = new CentralizedKernelWorker(
     {

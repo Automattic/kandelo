@@ -1046,9 +1046,14 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   await tlsBackend.init();
   // The session network wraps the browser backend for the machine's life, so
   // a network session can start or end while guest programs are running.
-  io.network = msg.remoteNetwork
-    ? await remoteSegmentRuntime.initialize(msg.remoteNetwork, tlsBackend)
-    : remoteSegmentRuntime.install(tlsBackend);
+  if (msg.privateNetwork) {
+    if (msg.remoteNetwork) throw new Error("A private network gateway and a Kandelo room are mutually exclusive");
+    io.network = await remoteSegmentRuntime.installPrivate(msg.privateNetwork);
+  } else {
+    io.network = msg.remoteNetwork
+      ? await remoteSegmentRuntime.initialize(msg.remoteNetwork, tlsBackend)
+      : remoteSegmentRuntime.install(tlsBackend);
+  }
 
   // The MITM CA certificate is installed after `init`, below: it is
   // per-session runtime data that can never be in an image, and `/` is the

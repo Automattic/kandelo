@@ -99,3 +99,5 @@ export type {
 } from "./node-kernel-protocol";
 
 export type { ProcessGenerationEvent } from "./process-generation-observation";
+
+export type { PrivateNetworkConfig } from "./networking/private-network-protocol";

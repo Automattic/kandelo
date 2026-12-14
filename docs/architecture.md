@@ -5309,6 +5309,23 @@ restores the wildcard observation. Hosts without a routed interface return
 ENETUNREACH. Programs and images from earlier ABI epochs must be rebuilt; there
 is no stale-artifact compatibility shim.
 
+### Private network gateway
+
+A browser or Node embedder can opt a computer into the
+[private network gateway](../apps/private-network-gateway/README.md) at boot.
+In the browser app the setting belongs to a saved computer and requires a
+restart. The worker implements IPv4 TCP and unicast UDP through an
+authenticated WebSocket to the gateway. The gateway binds its OS sockets to
+the configured interface address. The initial deployment uses the native
+Tailscale client's address and identity, and the same protocol can use an OS
+interface configured for WireGuard. The gateway allows explicit outbound
+endpoints and publishes only configured inbound ports. TCP applies bounded
+flow control. UDP keeps datagram boundaries, with reliable ordering over
+the browser-to-gateway hop.
+
+Private mode is a distinct egress backend. A computer selects it or a
+Kandelo room, with loopback still handled by the guest kernel.
+
 ## Framebuffer (`/dev/fb0`)
 
 The kernel exposes a Linux fbdev surface so unmodified fbdev software (fbDOOM, mplayer-fbdev, etc.) runs without source-level changes.

@@ -1,3 +1,4 @@
+import type { PrivateNetworkConfig } from "./networking/private-network-protocol";
 import { deliverProcessGenerationEvent, type ProcessGenerationEvent } from "./process-generation-observation";
 export type { ProcessGenerationEvent } from "./process-generation-observation";
 import { ExchangeController, exchangeByteLimit } from "./exchange-controller";
@@ -110,6 +111,8 @@ export interface BrowserKernelOptions {
   exchange?: { activation?: "on-demand" | "off" };
   /** Worker-owned remote UDP segment; a joiner transfers its native peer port. */
   remoteNetwork?: RemoteSegmentInit;
+  /** Opt-in private IPv4 gateway for this computer. Exclusive with Kandelo rooms. */
+  privateNetwork?: PrivateNetworkConfig;
   /** Maximum concurrent workers (default: 4) */
   maxWorkers?: number;
   /**
@@ -872,6 +875,7 @@ export class BrowserKernel {
           type: "init",
           observeProcessGenerations: typeof this.options.onProcessGenerationEvent === "function",
           remoteNetwork: this.options.remoteNetwork,
+          privateNetwork: this.options.privateNetwork,
           kernelWasmBytes: transferBuf,
           vfsImage: opts.vfsImage,
           opfsImage: opts.opfsImage,

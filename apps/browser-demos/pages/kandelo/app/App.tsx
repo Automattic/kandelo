@@ -645,7 +645,8 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
 
         {shareOpen && <ShareDialog onClose={() => setShareOpen(false)} />}
 
-        {networkSession.open && <NetworkPanel session={networkSession} initialSelection={networkInitialActivity} onActivityStarted={closeDockPane} activity={packageSessions} running={surface.status === "running"} failed={surface.status === "error"} />}
+        {networkSession.open && <NetworkPanel session={networkSession} computerId={library.current?.id}
+          privateNetworkBusy={surface.status === "booting"} reboot={() => host.reboot()} initialSelection={networkInitialActivity} onActivityStarted={closeDockPane} activity={packageSessions} running={surface.status === "running"} failed={surface.status === "error"} />}
 
         <Dock
           onSendFiles={surface.status === "running" && exchangeConsumer && exchangeConsumer.state !== "unavailable"

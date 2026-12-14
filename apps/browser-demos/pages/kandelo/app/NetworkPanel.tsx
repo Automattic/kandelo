@@ -1,5 +1,7 @@
 // Setup and active-session dialogs share only the controller's real room state.
 import * as React from "react";
+import { PrivateNetworkSettings } from "./PrivateNetworkSettings";
+import { readPrivateNetwork } from "../private-network-settings";
 import { NetworkDialog } from "./NetworkDialog";
 import type { NetworkSession } from "./use-network-session";
 import { NETWORK_PHASE_LABEL } from "./Dock";
@@ -10,7 +12,7 @@ import { SessionNotice } from "./SessionNotice";
 import { randomSessionName } from "./session-name";
 import { networkJoinReadiness } from "./network-join-readiness";
 
-export const NetworkPanel: React.FC<{ session: NetworkSession; activity: PackageSessionControls; running: boolean; failed?: boolean; initialSelection?: { activity: string; imageId?: string }; onActivityStarted?: () => void }> = ({ session, activity, running, failed, initialSelection, onActivityStarted }) => {
+export const NetworkPanel: React.FC<{ session: NetworkSession; activity: PackageSessionControls; running: boolean; failed?: boolean; computerId?: string; privateNetworkBusy: boolean; reboot: () => Promise<void>; initialSelection?: { activity: string; imageId?: string }; onActivityStarted?: () => void }> = ({ session, activity, running, failed, computerId, privateNetworkBusy, reboot, initialSelection, onActivityStarted }) => {
   const { state, invitation } = session;
   const [name, setName] = React.useState(() => state.name ?? randomSessionName());
   const [editing, setEditing] = React.useState<{ mode: "activity" | "new"; selection?: string; imageId?: string } | null>(() =>
@@ -20,7 +22,8 @@ export const NetworkPanel: React.FC<{ session: NetworkSession; activity: Package
 
   const inSession = state.phase === "hosting" || state.phase === "joining" || state.phase === "connected";
   const busy = state.phase === "hosting" || state.phase === "joining" || activity.busy;
-  const blocked = !running || !session.available || busy;
+  const privateNetwork = !!readPrivateNetwork(computerId);
+  const blocked = !running || !session.available || busy || privateNetwork;
   const self = state.snapshot?.address ?? null;
   const members = state.snapshot?.members ?? [];
   const errorHint = networkErrorHint(state.error);
@@ -44,8 +47,8 @@ export const NetworkPanel: React.FC<{ session: NetworkSession; activity: Package
 
   return <NetworkDialog title={title} close={close} summary={<div className="knetwork-status" data-phase={state.phase} role="status">
             <span className="knetwork-dot" aria-hidden="true" />
-            <strong>{invitation?.name ?? state.name ?? "No session"}</strong>
-            <span>{NETWORK_PHASE_LABEL[state.phase]}{self ? ` · this computer is ${self}` : ""}</span>
+            <strong>{invitation?.name ?? state.name ?? (privateNetwork ? "Private network" : "No session")}</strong>
+            <span>{privateNetwork ? "Gateway configured" : NETWORK_PHASE_LABEL[state.phase]}{self ? ` · this computer is ${self}` : ""}</span>
           </div>} notice={notice} actions={<>
           <div style={{ flex: 1 }} />
           {activity.busy && !inSession && !state.room && <button className="kshare-btn" onClick={activity.cancel}>Cancel preparation</button>}
@@ -64,8 +67,11 @@ export const NetworkPanel: React.FC<{ session: NetworkSession; activity: Package
             {errorHint && <div className="knetwork-hint">{errorHint}</div>}
           </div>}
           {joined && state.activityError && <p className="knetwork-error" role="alert">{state.activityError}</p>}
-          {!session.available && <p className="knetwork-note">No signalling server is configured for this deployment, so computers cannot find each other.</p>}
-          {!running && !invitation && <p className="knetwork-note">Start a computer to create or join a session.</p>}
+          {computerId && !invitation && !inSession && !state.room && <PrivateNetworkSettings key={computerId}
+            computerId={computerId} busy={privateNetworkBusy} reboot={reboot} />}
+          {privateNetwork && <p className="knetwork-note">Turn off the private network to create or join a Kandelo session.</p>}
+          {!privateNetwork && !session.available && <p className="knetwork-note">No signalling server is configured for this deployment, so computers cannot find each other.</p>}
+          {!privateNetwork && !running && !invitation && <p className="knetwork-note">Start a computer to create or join a session.</p>}
 
           {activity.error && <div className="knetwork-error" role="alert">{activity.error}</div>}
 
@@ -94,7 +100,7 @@ export const NetworkPanel: React.FC<{ session: NetworkSession; activity: Package
                 </li>)}
               </ul>
             </div>
-          </> : <>
+          </> : privateNetwork ? null : <>
             {state.phase === "connected" && joined && editing?.mode !== "new" && editing?.selection === undefined
               ? <ActivityClientForm activity={activity} blocked={blocked} session={session} onComplete={() => setEditing(null)} />
               : <ActivityOfferForm key={editing?.mode} initialSelection={editing?.selection} imageId={editing?.imageId} replaceSession={editing?.mode === "new"} activity={activity} blocked={blocked} name={name} setName={setName} session={session} onComplete={started => { setEditing(null); if (started) onActivityStarted?.(); }} />}

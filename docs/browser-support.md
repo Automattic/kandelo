@@ -266,6 +266,7 @@ pipe pair.
 - Partial AF_INET6 streams and datagrams for `::`/`::1`; loopback streams have a cross-process path, while datagrams remain process-local, and neither provides external or virtual-network IPv6
 - IPv4 loopback unicast and multicast route between processes; IPv6 loopback and AF_UNIX datagrams remain process-local
 - `LocalVirtualNetwork` attaches multiple browser Kandelo machines to virtual IPv4 addresses in one browser session
+- Saved computers can opt into an authenticated [private network gateway](../apps/private-network-gateway/README.md) for IPv4 TCP and unicast UDP. A computer can use a gateway or a Kandelo room.
 - Browser networking backends preserve valid decimal one-, two-, three-, and four-component IPv4 forms, reject malformed/overflowing numeric forms, enforce ASCII host-label syntax and DNS length limits, and synthesize IPv4 addresses only for acceptable hostnames; they do not provide AF_INET6 DNS/transport
 - The network lab at `/pages/network/` is intended to run GNU Netcat (`nc`)
   and `curl` against those virtual sockets. Its current browser verification is

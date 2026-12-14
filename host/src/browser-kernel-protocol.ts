@@ -1,3 +1,4 @@
+import type { PrivateNetworkConfig } from "./networking/private-network-protocol";
 import type { ProcessGenerationEventMessage } from "./kernel-protocol-shared";
 import type {
   ExchangeNotificationsMessage,
@@ -169,6 +170,8 @@ export interface InitMessage {
   observeProcessGenerations?: boolean;
   /** Native port ownership passes to this kernel worker during init. */
   remoteNetwork?: RemoteSegmentInit;
+  /** Opt-in private IPv4 gateway for this computer. Exclusive with Kandelo rooms. */
+  privateNetwork?: PrivateNetworkConfig;
   kernelWasmBytes: ArrayBuffer;
   /**
    * Decoded VFS image bytes (a `KandeloImageFs.saveImage()` result, or a

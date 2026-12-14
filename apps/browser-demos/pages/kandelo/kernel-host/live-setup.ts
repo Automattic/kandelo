@@ -1,3 +1,5 @@
+import { readPrivateNetwork } from "../private-network-settings";
+import type { PrivateNetworkConfig } from "../../../../../host/src/browser";
 import { waitForHttpPreview } from "../../../lib/init/http-preview-readiness";
 import { WebPreviewConnection } from "./web-preview-connection";
 import { BrowserComputerStore } from "../../../../../web-libs/kandelo-session/src/browser-computer-store";
@@ -1118,6 +1120,7 @@ async function createLiveHostWithLease(
           persistenceName, persistenceMode, persistenceLease ?? undefined, preferred, opts.experimentalPersistenceIntegrity, deferActivityLaunch,
           requireExistingFilesystem, managedComputerId === undefined ? undefined : () => computerStore!.markFilesystemInitialized(managedComputerId),
           computer === null ? undefined : filesystemProfileId(computer),
+          readPrivateNetwork(managedComputerId),
         );
         let booted: Awaited<ReturnType<typeof boot>>;
         try {
@@ -1610,6 +1613,7 @@ async function bootProfile(
   requireExistingFilesystem = false,
   markFilesystemInitialized?: () => Promise<void>,
   storageProfileId?: string | null,
+  privateNetwork?: PrivateNetworkConfig,
 ): Promise<{
   kernel: BrowserKernel;
   persistenceIdentity: string | null;
@@ -1963,6 +1967,7 @@ async function bootProfile(
       // transports. The live shell must explicitly give its kernel the same
       // deployment proxy or release-hosted lazy bottles bypass it under COEP.
       corsProxy: BROWSER_CORS_PROXY,
+      privateNetwork,
       // The image REQUESTS; the host clamps. An untrusted `?vfs=` image
       // cannot hand itself a worker flood or a gigabyte ceiling.
       maxWorkers: clampRequest(

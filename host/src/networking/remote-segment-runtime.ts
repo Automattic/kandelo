@@ -1,3 +1,5 @@
+import { PrivateNetworkBackend } from "./private-network";
+import type { PrivateNetworkConfig } from "./private-network-protocol";
 import { SessionHttpClient } from "./session-http";
 import type { HttpRequest, HttpResponse, SendHttpRequestOptions } from "./in-kernel-http";
 import type {
@@ -277,6 +279,7 @@ export class SessionNetwork implements NetworkIO {
  */
 export class RemoteSegmentRuntime {
   private session?: SessionNetwork;
+  private privateNetwork?: PrivateNetworkBackend;
   private http = new SessionHttpClient();
 
   /** HTTP over this computer’s actual Kandelo network, never the physical host network. */
@@ -300,6 +303,12 @@ export class RemoteSegmentRuntime {
     return this.session;
   }
 
+  async installPrivate(config: PrivateNetworkConfig): Promise<NetworkIO> {
+    if (this.session || this.privateNetwork) throw new Error("the machine network is already installed");
+    this.privateNetwork = await PrivateNetworkBackend.open(config);
+    return this.privateNetwork;
+  }
+
   /** Boot-time shorthand for `install` followed by `host` or `join`. */
   async initialize(config: RemoteSegmentInit, fallback?: NetworkIO): Promise<NetworkIO> {
     if (!config || (config.role !== "host" && config.role !== "joiner")) throw new Error("invalid remote segment role");
@@ -310,6 +319,7 @@ export class RemoteSegmentRuntime {
   }
 
   private requireSession(): SessionNetwork {
+    if (this.privateNetwork) throw new Error("This computer uses a private network gateway. Kandelo rooms are unavailable.");
     if (!this.session) throw new Error("the session network is not installed");
     return this.session;
   }
@@ -329,6 +339,10 @@ export class RemoteSegmentRuntime {
    * Resolves with the address the host assigned once the directory arrives.
    */
   async join(peer: RemoteSegmentPeer): Promise<string> {
+    if (this.privateNetwork) {
+      peer.port.close();
+      throw new Error("This computer uses a private network gateway. Kandelo rooms are unavailable.");
+    }
     const session = this.requireSession();
     if (session.attached || this.state === "joining") {
       peer.port.close();
@@ -396,7 +410,13 @@ export class RemoteSegmentRuntime {
   }
 
   /** Destroy: leave any session and forget the installed network. */
-  close(): void { this.leave(); this.session = undefined; this.lastDisconnect = null; }
+  close(): void {
+    this.leave();
+    this.privateNetwork?.dispose();
+    this.privateNetwork = undefined;
+    this.session = undefined;
+    this.lastDisconnect = null;
+  }
 }
 
 /** Main-thread requests the runtime answers. Shared by both worker protocols. */

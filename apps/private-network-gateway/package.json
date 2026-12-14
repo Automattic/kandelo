@@ -1,0 +1,17 @@
+{
+  "name": "kandelo-private-network-gateway",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "tsx gateway.ts",
+    "test": "tsx --test gateway.test.ts"
+  },
+  "dependencies": {
+    "tsx": "^4.23.15",
+    "ws": "^8.19.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.3.0",
+    "@types/ws": "^8.18.1"
+  }
+}
