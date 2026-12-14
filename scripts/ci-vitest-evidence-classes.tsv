@@ -643,6 +643,7 @@ host/test/vfs-prepared-listing.test.ts	prepared-product
 host/test/vfs.test.ts	source-only
 host/test/vfs/default-mounts.test.ts	source-only
 host/test/vfs/directory-fsync.test.ts	source-only
+host/test/vfs/host-fs-lookup-cost.test.ts	source-only
 host/test/vfs/host-fs-path-resolution.test.ts	source-only
 host/test/vfs/host-fs-uid-gid.test.ts	source-only
 host/test/vfs/image-helpers.test.ts	source-only
