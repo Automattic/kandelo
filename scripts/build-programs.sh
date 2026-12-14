@@ -1489,7 +1489,9 @@ if [ -f "$SYSROOT64/lib/libc.a" ]; then
         "$REPO_ROOT/programs/"clipboard-device.c \
         "$REPO_ROOT/programs/"scm-rights-pipe-lifetime.c \
         "$REPO_ROOT/programs/"scm-rights-semantics.c \
-        "$REPO_ROOT/programs/"sched-getaffinity.c; do
+        "$REPO_ROOT/programs/"sched-getaffinity.c \
+        "$REPO_ROOT/programs/"sysinfo.c \
+        "$REPO_ROOT/programs/"realpath.c; do
         [ -f "$src" ] || continue
         local_name=$(basename "$src" .c)
         echo "  Compiling $local_name (wasm64)..."
