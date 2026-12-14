@@ -45,6 +45,54 @@ pub fn run_without_env(
     }
 }
 
+/// A program started by `start`, running while the caller does other work.
+/// Dropping it unfinished stops the program: its output is no longer wanted.
+pub struct Started(Option<std::process::Child>);
+
+/// Start `cmd` with its output captured, like `run`, without waiting for it.
+///
+/// Programs started together run concurrently. Finish them in any order:
+/// one that fills its output pipe waits until it is finished, so a large
+/// output costs time, not correctness.
+pub fn start(cmd: &str, args: &[String]) -> Started {
+    Started(
+        Command::new(cmd)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .ok(),
+    )
+}
+
+impl Started {
+    /// Wait for the program; what `run` would have returned.
+    pub fn finish(mut self) -> RunResult {
+        match self.0.take().map(std::process::Child::wait_with_output) {
+            Some(Ok(output)) => RunResult {
+                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+                exit_code: output.status.code().unwrap_or(1),
+            },
+            _ => RunResult {
+                stdout: String::new(),
+                stderr: String::new(),
+                exit_code: 1,
+            },
+        }
+    }
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 /// Run `cmd` with this process's stdin and stdout, copying its standard
 /// error through to ours as it arrives and also returning it, so a caller can
 /// add guidance after a failure without delaying or hiding the program's own
@@ -84,5 +132,55 @@ pub fn run_passthrough(cmd: &str, args: &[String]) -> i32 {
     match Command::new(cmd).args(args).status() {
         Ok(status) => status.code().unwrap_or(1),
         Err(_) => 127,
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn sh(script: &str) -> Started {
+        start("/bin/sh", &["-c".to_string(), script.to_string()])
+    }
+
+    #[test]
+    fn started_programs_run_together_and_finish_in_any_order() {
+        let began = Instant::now();
+        let first = sh("sleep 0.3; echo first; echo oops >&2; exit 3");
+        let second = sh("sleep 0.3; echo second");
+        let second = second.finish();
+        let first = first.finish();
+        assert!(began.elapsed() < Duration::from_millis(550));
+        assert_eq!((second.stdout.as_str(), second.exit_code), ("second\n", 0));
+        assert_eq!(
+            (
+                first.stdout.as_str(),
+                first.stderr.as_str(),
+                first.exit_code
+            ),
+            ("first\n", "oops\n", 3)
+        );
+    }
+
+    #[test]
+    fn a_program_whose_output_fills_its_pipe_finishes_after_another() {
+        let large = sh("head -c 1000000 /dev/zero");
+        let small = sh("echo small").finish();
+        assert_eq!(small.stdout, "small\n");
+        assert_eq!(large.finish().stdout.len(), 1_000_000);
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_finishes_as_a_failure() {
+        let result = start("/nonexistent/program", &[]).finish();
+        assert_eq!((result.stdout.as_str(), result.exit_code), ("", 1));
+    }
+
+    #[test]
+    fn dropping_an_unfinished_program_stops_it() {
+        let began = Instant::now();
+        drop(sh("sleep 10"));
+        assert!(began.elapsed() < Duration::from_secs(5));
     }
 }

@@ -5,7 +5,8 @@
 use crate::Result;
 use crate::arch::{Language, WasmArch, target_triple};
 use crate::exec::{
-    RunResult, run, run_passthrough, run_passthrough_capturing_stderr, run_without_env,
+    RunResult, Started, run, run_passthrough, run_passthrough_capturing_stderr, run_without_env,
+    start,
 };
 use crate::flags::{
     MAX_EXECUTABLE_MEMORY_SIZE, ParsedArgs, ResponseFileContents, THREAD_SLOT_USE_HOST_DEFAULT,
@@ -921,9 +922,26 @@ fn compiler_command_args(args: &[String]) -> Result<(Vec<String>, Option<TempDir
     Ok((vec![format!("@{}", path.display())], Some(directory)))
 }
 
-fn run_compiler(compiler: &str, args: &[String]) -> Result<RunResult> {
-    let (args, _directory) = compiler_command_args(args)?;
-    Ok(run(compiler, &args, None))
+/// A compiler started by `start_compiler`, with the response file its
+/// command line may need.
+struct StartedCompiler {
+    started: Started,
+    _directory: Option<TempDir>,
+}
+
+impl StartedCompiler {
+    fn finish(self) -> RunResult {
+        self.started.finish()
+    }
+}
+
+/// `run_compiler`, started without waiting for it.
+fn start_compiler(compiler: &str, args: &[String]) -> Result<StartedCompiler> {
+    let (args, directory) = compiler_command_args(args)?;
+    Ok(StartedCompiler {
+        started: start(compiler, &args),
+        _directory: directory,
+    })
 }
 
 fn run_compiler_passthrough(compiler: &str, args: &[String]) -> Result<i32> {
@@ -1128,7 +1146,35 @@ pub fn prepare_executable_linker(
     let classification_args = build_clang_args_internal(
         user_args, toolchain, arch, language, None, false, true, None,
     )?;
-    let classification = run_compiler(compiler, &with_trace_flag(&classification_args))?;
+    // WHY concurrent: a link runs these probes before it can start, and
+    // each is a whole clang or wasm-ld process (tens of milliseconds, most
+    // of it process startup). Only the classification decides whether the
+    // others matter, so they start alongside it, and their results and
+    // errors count only for a confirmed executable link, as when they ran
+    // after it. A configure script links most of its tests.
+    let classifying = start_compiler(compiler, &with_trace_flag(&classification_args))?;
+    let lld_major = resolve_lld_major(&toolchain.llvm_dir);
+    // `MeasureOnly`, not a real executable link: this trace exists only to
+    // discover what the caller actually asked for (with the same crt1.o/glue
+    // shape as the real build, so a cc1 job — and with it a working
+    // directory for response-file resolution — is guaranteed even for an
+    // object-only link). It carries no SDK-injected stack-size flag.
+    let provisional = lld_major.as_ref().ok().map(|&major| {
+        let mut measuring = toolchain.clone();
+        measuring.lld_major = Some(major);
+        let provisional = build_clang_args_internal(
+            user_args,
+            &measuring,
+            arch,
+            language,
+            Some(Preparation::MeasureOnly),
+            false,
+            false,
+            None,
+        )?;
+        start_compiler(compiler, &with_trace_flag(&provisional))
+    });
+    let classification = classifying.finish();
     if classification.exit_code != 0 {
         return Err(format!(
             "clang -### failed while classifying the requested jobs:\n{}",
@@ -1140,23 +1186,10 @@ pub fn prepare_executable_linker(
         return Ok(Some(LinkerPreparation::NoLink));
     }
 
-    toolchain.lld_major = Some(resolve_lld_major(&toolchain.llvm_dir)?);
-    // `MeasureOnly`, not a real executable link: this trace exists only to
-    // discover what the caller actually asked for (with the same crt1.o/glue
-    // shape as the real build, so a cc1 job — and with it a working
-    // directory for response-file resolution — is guaranteed even for an
-    // object-only link). It carries no SDK-injected stack-size flag.
-    let provisional = build_clang_args_internal(
-        user_args,
-        toolchain,
-        arch,
-        language,
-        Some(Preparation::MeasureOnly),
-        false,
-        false,
-        None,
-    )?;
-    let trace = run_compiler(compiler, &with_trace_flag(&provisional))?;
+    toolchain.lld_major = Some(lld_major?);
+    let trace = provisional
+        .expect("the provisional trace starts once wasm-ld's version is known")?
+        .finish();
     if trace.exit_code != 0 {
         return Err(format!(
             "clang -### failed while preparing the executable link:\n{}",
@@ -1317,9 +1350,23 @@ fn run_compiler_link(
     if !linking || args.iter().any(|a| a == "-###") {
         return run_compiler_passthrough(compiler, args);
     }
-    let trace = run_compiler(compiler, &with_trace_flag(args))?;
+    // `--no-wasm-opt` also drops the target_features section clang keeps for
+    // wasm-opt to read; keep it explicitly so the link itself is unchanged.
+    // Prove that against clang's own trace rather than assume it.
+    let mut held_back_args = args.to_vec();
+    held_back_args.push("--no-wasm-opt".into());
+    held_back_args.push(format!("-Wl,{KEEP_TARGET_FEATURES}"));
+    // WHY concurrent: both traces are whole clang processes the link waits
+    // for. The held-back one is wanted only when clang schedules a
+    // post-link wasm-opt, which it does for every optimized link once it
+    // finds wasm-opt, so it starts with the first and is stopped unread when
+    // not wanted.
+    let tracing = start_compiler(compiler, &with_trace_flag(args))?;
+    let held_back_tracing = start_compiler(compiler, &with_trace_flag(&held_back_args))?;
+    let trace = tracing.finish();
     // A failing trace is a failing command: let the real run report it.
     if trace.exit_code != 0 {
+        drop(held_back_tracing);
         return run_compiler_passthrough(compiler, args);
     }
     let jobs = traced_jobs(&trace.stderr)?;
@@ -1347,14 +1394,8 @@ fn run_compiler_link(
         working_directory_from_clang_trace(&trace.stderr, &cwd()).unwrap_or_else(|_| cwd());
     let output = resolve(&working_directory, output_arg);
 
-    // `--no-wasm-opt` also drops the target_features section clang keeps for
-    // wasm-opt to read; keep it explicitly so the link itself is unchanged.
-    // Prove that against clang's own trace rather than assume it.
-    let mut link_args = args.to_vec();
-    if wasm_opt.len() == 1 {
-        link_args.push("--no-wasm-opt".into());
-        link_args.push(format!("-Wl,{KEEP_TARGET_FEATURES}"));
-        let held_back = run_compiler(compiler, &with_trace_flag(&link_args))?;
+    let link_args = if wasm_opt.len() == 1 {
+        let held_back = held_back_tracing.finish();
         let held_back_jobs = if held_back.exit_code == 0 {
             traced_jobs(&held_back.stderr)?
         } else {
@@ -1374,7 +1415,11 @@ fn run_compiler_link(
                     .into(),
             );
         }
-    }
+        held_back_args
+    } else {
+        drop(held_back_tracing);
+        args.to_vec()
+    };
     let (exit_code, link_stderr) = run_compiler_passthrough_capturing_stderr(compiler, &link_args)?;
     if exit_code != 0 {
         if let Some(hint) = link_failure_hint(&link_stderr) {
