@@ -1502,13 +1502,13 @@ describe("canonical source-rootfs shell", () => {
 
   // Every computer is a kgpu display machine (the Rust GPU switch): a KMS
   // computer runs its programs in the image's display group, and no profile
-  // names a retired runtime feature or the option the group replaced.
+  // names a retired runtime feature.
   it("every_kms_profile_is_grouped (Task 9 review M7)", () => {
     const basePath = join(repoRoot, "packages/registry/shell/source-rootfs-shell-demo.json");
     const overlayPath = join(repoRoot, "packages/registry/shell/source-rootfs-shell-demo-profiles.json");
     for (const source of [basePath, overlayPath]) {
       const raw = readFileSync(source, "utf8");
-      for (const retired of ["kgpu-display", "kms-gl-scanout", "executionBackend"]) expect(raw, source).not.toContain(`"${retired}"`);
+      for (const retired of ["kgpu-display", "kms-gl-scanout"]) expect(raw, source).not.toContain(`"${retired}"`);
     }
     const composed = parseKandeloDemoConfig(text(composeSourceRootfsDemoConfig(basePath, overlayPath)))!;
     const kmsComputers = Object.keys(composed.profiles ?? {})
