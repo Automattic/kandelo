@@ -876,6 +876,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
         };
         const attachListeners = () => {
         const initialWorker = processWorker!;
+        let retiredIdle = false;
         initialWorker.on("message", (message: any) => {
           if (processWorker !== initialWorker || execHandoff) return;
           if (message.type === "fork_host_import") {
@@ -891,13 +892,19 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
               }
             }
             quiescent = true;
+            // WHY: an ordinary realm whose process ended idle waits for
+            // another init instead of exiting (host/src/worker-entry.ts).
+            // Retire it as the kernel retires a process's Worker; the handle
+            // then reports the exit terminate causes, with terminate's code.
+            if (message.reusable === true) { retiredIdle = true; void initialWorker.terminate(); }
           }
           maybeComplete();
         });
         initialWorker.on("error", reject);
         initialWorker.on("exit", code => {
           if (processWorker !== initialWorker || execHandoff) return;
-          if (code !== 0) reject(new Error(`process Worker exit ${code}`)); else { rootJoined = options.joinOnExit; maybeComplete(); }
+          if (code !== 0 && !(retiredIdle && code === 1)) reject(new Error(`process Worker exit ${code}`));
+          else { rootJoined = options.joinOnExit; maybeComplete(); }
         });
         };
         if (grouped) {
