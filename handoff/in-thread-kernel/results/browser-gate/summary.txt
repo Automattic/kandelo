@@ -1,0 +1,13 @@
+median microseconds per call (3 rounds x 5 samples), ordinary process
+chromium getpid  develop   23.52  #2030   21.10  -10.3%
+chromium pread   develop   26.53  #2030   24.03   -9.4%
+firefox  getpid  develop   30.84  #2030   24.20  -21.6%
+firefox  pread   develop   37.00  #2030   28.34  -23.4%
+webkit   getpid  develop   29.27  #2030   33.10  +13.1%
+webkit   pread   develop   30.21  #2030   36.30  +20.2%
+
+WebKit repeat (2 more alternating rounds), median µs per call, ordinary process
+round 2 base getpid  33.56  pread  37.29
+round 2 gate getpid  30.29  pread  33.05
+round 3 base getpid  31.80  pread  33.92
+round 3 gate getpid  30.93  pread  33.56

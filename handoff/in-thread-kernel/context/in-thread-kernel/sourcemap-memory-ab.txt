@@ -1,0 +1,6 @@
+base 1 {"procs":30,"status":0,"idleRssMiB":472.4,"liveRssMiB":1601.6,"perProcessMiB":36.43}
+pr 1 {"procs":30,"status":0,"idleRssMiB":472.5,"liveRssMiB":1229.6,"perProcessMiB":24.42}
+base 2 {"procs":30,"status":0,"idleRssMiB":472.2,"liveRssMiB":1660.9,"perProcessMiB":38.34}
+pr 2 {"procs":30,"status":0,"idleRssMiB":470.6,"liveRssMiB":1217.8,"perProcessMiB":24.1}
+base 3 {"procs":30,"status":0,"idleRssMiB":483,"liveRssMiB":1619.7,"perProcessMiB":36.67}
+pr 3 {"procs":30,"status":0,"idleRssMiB":477.5,"liveRssMiB":1239.8,"perProcessMiB":24.59}

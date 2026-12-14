@@ -1,0 +1,12 @@
+== stock-kernel+direct-glue (load 7.40 9.18 13.08)
+  grouped=False getpid=18 pread=17.554 load=7.0
+  grouped=True  getpid=38.723 pread=42.974 load=7.0
+  1 passed (34.3s)
+== direct-kernel+stock-glue (load 6.67 8.80 12.76)
+  grouped=False getpid=18.709 pread=23.99 load=6.1
+  grouped=True  getpid=33.423 pread=39.703 load=6.1
+  1 passed (10.7s)
+== direct-kernel+direct-glue (load 5.85 8.52 12.59)
+  grouped=False getpid=0.278 pread=0.525 load=5.8
+  grouped=True  getpid=35.999 pread=41.084 load=5.8
+  1 passed (8.4s)

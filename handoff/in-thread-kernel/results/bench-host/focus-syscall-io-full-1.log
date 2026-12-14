@@ -1,0 +1,44 @@
+
+Artifact fingerprints:
+  git HEAD: 89068a4dec80de059b3479cd5d6e22c70ed4da20 (remotes/origin/t3/worker-bundle-linked-source-map~2)
+  benchmarks/wasm/pipe-throughput.wasm: 48785 bytes sha256=9f676538e7088376f57a6f2e3cbeded42f5124f059e8625fbc5c4b556453b2d7 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/pipe-throughput.wasm
+  benchmarks/wasm/file-throughput.wasm: 45720 bytes sha256=9c1d40e561ff731c480efd352f94572d8b27e6cf6de5776905976c826e0bce93 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/file-throughput.wasm
+  benchmarks/wasm/syscall-latency.wasm: 40094 bytes sha256=be7ab1134eda8aa4bb741cac9534ec7bea462961b0617082cfcc3a50089b2919 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/syscall-latency.wasm
+  benchmarks/wasm/blocking-wait.wasm: 42636 bytes sha256=76f651f05ab5f9f9d1d9bb658336e00e9a6f4b76fb07f25492e0c47ba1001871 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/blocking-wait.wasm
+  benchmarks/wasm/stdin-throughput.wasm: 41632 bytes sha256=1215e14a87f973e72afaecd67b2f44c8bd04d6df6a23d283547a968f464caadb used=false selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/stdin-throughput.wasm
+  benchmarks/wasm/hello.wasm: 20668 bytes sha256=af558a15edb9524d142c9b9992f6a0e5eb0a9b246d16b5997de1f170227047fc used=false selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/hello.wasm
+  benchmarks/wasm/fork-bench.wasm: 48456 bytes sha256=c71e75991dca667d616987432ba0d232980aabacda88a407ff9bb33c977d3fe7 used=false selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/fork-bench.wasm
+  benchmarks/wasm/exec-bench.wasm: 23336 bytes sha256=cfd7668593710002972eaaaebf60ae9fed9606730938a6445aee3c677ee17940 used=false selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/exec-bench.wasm
+  benchmarks/wasm/clone-bench.wasm: 44479 bytes sha256=abaa86a7b9a4b6d3896160aad52a1e0de397bb7e0428cd3337b98ef14746ccd1 used=false selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/clone-bench.wasm
+  benchmarks/wasm/spawn-bench.wasm: 52223 bytes sha256=69fe82c7272cbe67bd0e2b25c7cf730fcf433016451e3e764f9df127cbf64035 used=false selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/spawn-bench.wasm
+  runtime.nodeWorkerBundle (host/dist/node-kernel-worker-entry.js): 2794102 bytes sha256=e4cd3ba9110f5ba5950d21fc695fc346b6eb3b9253f7d2dc8446603d59059345 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/host/dist/node-kernel-worker-entry.js
+  runtime.kernel (kernel.wasm): 4271515 bytes sha256=91e50d945ace4b5580cf3c42b71b00ee6c4b64fb2c45fbfae4954c3ff50f1d40 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/local-binaries/source-only-v1/kernel.wasm resolver-selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/local-binaries/source-only-v1/kernel.wasm
+  runtime.rootfs (rootfs.kandelo-disk): 175933 bytes sha256=4780884254216a83af920838577b999f10d00981c9ae0e30a79bd0bcb2d41bc0 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/local-binaries/source-only-v1/programs/wasm32/rootfs.kandelo-disk resolver-selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/local-binaries/source-only-v1/programs/wasm32/rootfs.kandelo-disk
+  runtime.hostSources (host/src): 327 files 6514821 bytes sha256=59f24a2fcf863877cc8f73b5c9623a60590c897f440f806041d47782e6cc720b selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/host/src
+  fork-bench symbols: expected=wpk_fork_without_legacy wpk_fork=true legacy_fork=false passed=true
+Running 1 suite(s), 5 round(s) each (Node.js)
+
+--- syscall-io ---
+  round 1/5...
+  round 2/5...
+  round 3/5...
+  round 4/5...
+  round 5/5...
+  pipe_mbps: 37.25
+  file_write_mbps: 57.45
+  file_read_mbps: 80.89
+  lock_many_files_acquire_us_per_op: 33.91
+  lock_many_files_conflict_us_per_op: 29.34
+  lock_many_files_replace_us_per_op: 33.59
+  lock_many_files_unlock_us_per_op: 32.89
+  lock_dense_file_acquire_us_per_op: 30.82
+  lock_dense_file_conflict_us_per_op: 38.29
+  lock_dense_file_replace_us_per_op: 31.32
+  lock_dense_file_unlock_us_per_op: 31.32
+  syscall_latency_us: 35.14
+  poll_ready_us_per_op: 33.58
+  poll_timeout_us_per_op: 1329.65
+  select_timeout_us_per_op: 1615.32
+  epoll_ready_us_per_op: 33.18
+
+Results saved to /Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/results/benchmark-node-1797267912220.json

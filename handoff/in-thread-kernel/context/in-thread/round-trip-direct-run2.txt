@@ -1,0 +1,19 @@
+chromium  159.0.8154.6   round=0 grouped=False load=5.7 getpid_us=0.237 pread_us=0.477
+chromium  159.0.8154.6   round=0 grouped=True  load=5.7 getpid_us=26.725 pread_us=31.939
+chromium  159.0.8154.6   round=1 grouped=True  load=5.7 getpid_us=27.183 pread_us=30.919
+chromium  159.0.8154.6   round=1 grouped=False load=5.7 getpid_us=0.241 pread_us=0.457
+chromium  159.0.8154.6   round=2 grouped=False load=5.7 getpid_us=0.242 pread_us=0.456
+chromium  159.0.8154.6   round=2 grouped=True  load=5.7 getpid_us=28.038 pread_us=32.534
+firefox   159.0          round=0 grouped=False load=7.2 getpid_us=0.37 pread_us=0.588
+firefox   159.0          round=0 grouped=True  load=7.2 getpid_us=51.938 pread_us=58.64
+firefox   159.0          round=1 grouped=True  load=6.8 getpid_us=50.146 pread_us=60.804
+firefox   159.0          round=1 grouped=False load=6.4 getpid_us=0.372 pread_us=0.614
+firefox   159.0          round=2 grouped=False load=6.4 getpid_us=0.368 pread_us=0.588
+firefox   159.0          round=2 grouped=True  load=6.4 getpid_us=51.376 pread_us=59.584
+webkit    27.2           round=0 grouped=False load=6.0 getpid_us=0.264 pread_us=0.424
+webkit    27.2           round=0 grouped=True  load=6.0 getpid_us=28.334 pread_us=33.616
+webkit    27.2           round=1 grouped=True  load=5.8 getpid_us=28.132 pread_us=33.514
+webkit    27.2           round=1 grouped=False load=5.8 getpid_us=0.264 pread_us=0.44
+webkit    27.2           round=2 grouped=False load=5.8 getpid_us=0.274 pread_us=0.426
+webkit    27.2           round=2 grouped=True  load=5.8 getpid_us=27.556 pread_us=33.364
+3 passed (55.8s)

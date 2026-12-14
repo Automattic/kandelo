@@ -1,0 +1,80 @@
+diff --git a/docs/profiling.md b/docs/profiling.md
+index 3665e57cc0..f7189e3e42 100644
+--- a/docs/profiling.md
++++ b/docs/profiling.md
+@@ -191,6 +191,23 @@ The syscall trace subscription is independent of the timing profiler. Call
+ events. The returned function removes the subscription. Host shutdown or
+ worker failure clears subscriptions and stops trace polling automatically.
+ 
++## Kernel Worker allocation profile
++
++On Node, `KANDELO_HEAP_PROFILE=<file>` makes the kernel Worker run V8's
++sampling heap profiler and write the profile to `<file>` when the host shuts
++down. The profile counts objects that were already collected, so it shows
++the garbage each syscall leaves behind, not only what is still live. Open the
++file in Chrome DevTools (Memory panel, load profile) to see bytes allocated
++per call site.
++
++```bash
++KANDELO_HEAP_PROFILE=$PWD/kernel.heapprofile npx tsx examples/run-example.ts <program.wasm>
++```
++
++Divide a call site's bytes by the number of syscalls the program made for a
++per-syscall figure, and count the program's syscalls exactly: a benchmark
++that warms up and repeats rounds makes more calls than its iteration count.
++
+ ## Benchmark Suite
+ 
+ The benchmark suite runs reproducible workloads on both Node.js and browser hosts, producing JSON results that can be compared across runs.
+diff --git a/host/src/node-kernel-worker-entry.ts b/host/src/node-kernel-worker-entry.ts
+index 3f41b5f480..5e848314ff 100644
+--- a/host/src/node-kernel-worker-entry.ts
++++ b/host/src/node-kernel-worker-entry.ts
+@@ -1,3 +1,4 @@
++import { Session as InspectorSession } from "node:inspector";
+ import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
+ import { verifyStagedRootfsImageAsync, type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
+ import { ConnectedNamesFile } from "./networking/connected-names-file";
+@@ -38,6 +39,7 @@ import {
+   rmSync,
+   statSync,
+   unlinkSync,
++  writeFileSync,
+   writeSync,
+ } from "node:fs";
+ import { Readable } from "node:stream";
+@@ -4469,7 +4471,34 @@ async function performDestroy() {
+   return kernelRealmDestroyResult(gracefulDetachComplete, persistenceSyncFailure);
+ }
+ 
++// Diagnostics: KANDELO_HEAP_PROFILE=<file> writes a sampled allocation
++// profile of this Worker at shutdown (V8's sampling heap profiler, counting
++// objects already collected too, so it shows per-request garbage). Chrome
++// DevTools opens the file in its Memory panel.
++let heapProfileSession: InspectorSession | undefined;
++if (process.env.KANDELO_HEAP_PROFILE) {
++  heapProfileSession = new InspectorSession();
++  heapProfileSession.connect();
++  heapProfileSession.post("HeapProfiler.enable");
++  heapProfileSession.post("HeapProfiler.startSampling", {
++    samplingInterval: 16384,
++    includeObjectsCollectedByMajorGC: true,
++    includeObjectsCollectedByMinorGC: true,
++  });
++}
++
++async function writeHeapProfile(): Promise<void> {
++  const session = heapProfileSession;
++  if (!session) return;
++  heapProfileSession = undefined;
++  const profile = await new Promise<unknown>((resolve) =>
++    session.post("HeapProfiler.stopSampling", (error, result) =>
++      resolve(error ? null : result.profile)));
++  if (profile) writeFileSync(process.env.KANDELO_HEAP_PROFILE!, JSON.stringify(profile));
++}
++
+ async function handleDestroy(msg: { requestId: number }) {
++  await writeHeapProfile();
+   try {
+     initReady = false;
+     connectedNamesFile?.close(); connectedNamesFile = undefined;

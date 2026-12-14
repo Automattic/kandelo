@@ -1,0 +1,127 @@
+
+Artifact fingerprints:
+  git HEAD: 89068a4dec80de059b3479cd5d6e22c70ed4da20 (remotes/origin/t3/worker-bundle-linked-source-map~2)
+  benchmarks/wasm/pipe-throughput.wasm: 48785 bytes sha256=9f676538e7088376f57a6f2e3cbeded42f5124f059e8625fbc5c4b556453b2d7 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/pipe-throughput.wasm
+  benchmarks/wasm/file-throughput.wasm: 45720 bytes sha256=9c1d40e561ff731c480efd352f94572d8b27e6cf6de5776905976c826e0bce93 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/file-throughput.wasm
+  benchmarks/wasm/syscall-latency.wasm: 40094 bytes sha256=be7ab1134eda8aa4bb741cac9534ec7bea462961b0617082cfcc3a50089b2919 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/syscall-latency.wasm
+  benchmarks/wasm/blocking-wait.wasm: 42636 bytes sha256=76f651f05ab5f9f9d1d9bb658336e00e9a6f4b76fb07f25492e0c47ba1001871 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/blocking-wait.wasm
+  benchmarks/wasm/stdin-throughput.wasm: 41632 bytes sha256=1215e14a87f973e72afaecd67b2f44c8bd04d6df6a23d283547a968f464caadb selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/stdin-throughput.wasm
+  benchmarks/wasm/hello.wasm: 20668 bytes sha256=af558a15edb9524d142c9b9992f6a0e5eb0a9b246d16b5997de1f170227047fc selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/hello.wasm
+  benchmarks/wasm/fork-bench.wasm: 48456 bytes sha256=c71e75991dca667d616987432ba0d232980aabacda88a407ff9bb33c977d3fe7 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/fork-bench.wasm
+  benchmarks/wasm/exec-bench.wasm: 23336 bytes sha256=cfd7668593710002972eaaaebf60ae9fed9606730938a6445aee3c677ee17940 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/exec-bench.wasm
+  benchmarks/wasm/clone-bench.wasm: 44479 bytes sha256=abaa86a7b9a4b6d3896160aad52a1e0de397bb7e0428cd3337b98ef14746ccd1 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/clone-bench.wasm
+  benchmarks/wasm/spawn-bench.wasm: 52223 bytes sha256=69fe82c7272cbe67bd0e2b25c7cf730fcf433016451e3e764f9df127cbf64035 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/spawn-bench.wasm
+  runtime.nodeWorkerBundle (host/dist/node-kernel-worker-entry.js): 2775335 bytes sha256=135cc2ff8f11e6921369218144eee31db247101f2e7cab2af6410955d24f3f89 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/host/dist/node-kernel-worker-entry.js
+  runtime.kernel (kernel.wasm): 4271515 bytes sha256=91e50d945ace4b5580cf3c42b71b00ee6c4b64fb2c45fbfae4954c3ff50f1d40 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/local-binaries/source-only-v1/kernel.wasm resolver-selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/local-binaries/source-only-v1/kernel.wasm
+  runtime.rootfs (rootfs.kandelo-disk): 175933 bytes sha256=4780884254216a83af920838577b999f10d00981c9ae0e30a79bd0bcb2d41bc0 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/local-binaries/source-only-v1/programs/wasm32/rootfs.kandelo-disk resolver-selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/local-binaries/source-only-v1/programs/wasm32/rootfs.kandelo-disk
+  node.wordpress.php (programs/php/php.wasm): 37526786 bytes sha256=7615854c989e457a78c3c44b4d08eba7b194876e512010c9fba4684aecd63e1a selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/local-binaries/source-only-v1/programs/wasm32/php/php.wasm resolver-selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/local-binaries/source-only-v1/programs/wasm32/php/php.wasm
+  node.wordpress.config (packages/registry/wordpress/wordpress/wp-config.php): 1257 bytes sha256=bb5a455216bb368b53508e5b21a71756ca8685fa5a2507070c5ac07bfdffba7e selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/packages/registry/wordpress/wordpress/wp-config.php
+  node.wordpress.router (packages/registry/wordpress/demo/router.php): 536 bytes sha256=d11a898dbd3af98b1642a8c24c120f3ef75deb2c10458847eab4ccdf3a00c3b8 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/packages/registry/wordpress/demo/router.php
+  node.mariadb.wasm32.server (programs/mariadb/mariadbd.wasm): 29697362 bytes sha256=0d6daa1f9f942a31dfcf985d60312ff4951e78abf72265ad4680bdd7c386eb61 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/local-binaries/source-only-v1/programs/wasm32/mariadb/mariadbd.wasm resolver-selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/local-binaries/source-only-v1/programs/wasm32/mariadb/mariadbd.wasm
+  node.mariadb.wasm32.client (programs/mariadb/mysqltest.wasm): 9484190 bytes sha256=8a71d1643e2578d9cb9825ce81335fb61274f203b32dffe455fb31209ca5a244 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/local-binaries/source-only-v1/programs/wasm32/mariadb/mysqltest.wasm resolver-selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/local-binaries/source-only-v1/programs/wasm32/mariadb/mysqltest.wasm
+  node.mariadb.wasm32.bootstrap.systemTables (/Users/brandon/.cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables.sql): 30145 bytes sha256=b9f5f114020b2a11fb09028fb5d79448fe2bee2b2dcbd24dec21c769dee08948 selected=/Users/brandon/.cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables.sql
+  node.mariadb.wasm32.bootstrap.systemData (/Users/brandon/.cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables_data.sql): 3328 bytes sha256=3c6ae21bd9ace0c2621f5de9a81962a9e59bacb7582b8e78f9b2e31ddafa2d79 selected=/Users/brandon/.cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables_data.sql
+  node.mariadb.wasm64.server (programs/wasm64/mariadb/mariadbd.wasm): 31583550 bytes sha256=44240dffa461818e354c91d295024beed0f198c5e48ce123d615ef1884b0a9e9 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/local-binaries/source-only-v1/programs/wasm64/mariadb/mariadbd.wasm resolver-selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/local-binaries/source-only-v1/programs/wasm64/mariadb/mariadbd.wasm
+  node.mariadb.wasm64.client (programs/wasm64/mariadb/mysqltest.wasm): 9984221 bytes sha256=4dee7620150872cb24da50022e24eb0e87ab3adec3778338c30dec62e4f0755e selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/local-binaries/source-only-v1/programs/wasm64/mariadb/mysqltest.wasm resolver-selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/local-binaries/source-only-v1/programs/wasm64/mariadb/mysqltest.wasm
+  node.mariadb.wasm64.bootstrap.systemTables (/Users/brandon/.cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables.sql): 30145 bytes sha256=b9f5f114020b2a11fb09028fb5d79448fe2bee2b2dcbd24dec21c769dee08948 selected=/Users/brandon/.cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables.sql
+  node.mariadb.wasm64.bootstrap.systemData (/Users/brandon/.cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables_data.sql): 3328 bytes sha256=3c6ae21bd9ace0c2621f5de9a81962a9e59bacb7582b8e78f9b2e31ddafa2d79 selected=/Users/brandon/.cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables_data.sql
+  runtime.hostSources (host/src): 323 files 6465605 bytes sha256=5f5dbee9b58486ce2d468c42c310948ad06bc2400178e8d87635f5b531ae0841 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/host/src
+  node.wordpress.sourceTree (packages/registry/wordpress/wordpress): 3972 files 86397207 bytes sha256=ba981f10172b7df6e0844b2744bcaf222c5193c53e6b900cc0e92b446d833c55 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/packages/registry/wordpress/wordpress
+    excluded runtime state: wp-content/database, wp-content/debug.log
+  fork-bench symbols: expected=wpk_fork_without_legacy wpk_fork=true legacy_fork=false passed=true
+Running 9 suite(s), 3 round(s) each (Node.js)
+
+--- syscall-io ---
+  round 1/3...
+  round 2/3...
+  round 3/3...
+  pipe_mbps: 37.47
+  file_write_mbps: 56.42
+  file_read_mbps: 76.21
+  lock_many_files_acquire_us_per_op: 34.86
+  lock_many_files_conflict_us_per_op: 28.85
+  lock_many_files_replace_us_per_op: 36.5
+  lock_many_files_unlock_us_per_op: 33.35
+  lock_dense_file_acquire_us_per_op: 31.3
+  lock_dense_file_conflict_us_per_op: 29.53
+  lock_dense_file_replace_us_per_op: 33.28
+  lock_dense_file_unlock_us_per_op: 40.11
+  syscall_latency_us: 36.16
+  poll_ready_us_per_op: 34.09
+  poll_timeout_us_per_op: 1468.79
+  select_timeout_us_per_op: 1685.43
+  epoll_ready_us_per_op: 37.21
+
+--- stdin-throughput ---
+  round 1/3...
+  round 2/3...
+  round 3/3...
+  stdin_mbps: 647.51
+
+--- process-lifecycle ---
+  round 1/3...
+  round 2/3...
+  round 3/3...
+  hello_start_ms: 1685.66
+  fork_ms: 25.87
+  exec_ms: 1718.87
+  clone_ms: 9.24
+
+--- spawn-scratch ---
+  round 1/3...
+  round 2/3...
+  round 3/3...
+  spawn_ms: 16.84
+  spawn_large_wire_bytes: 84386
+  spawn_large_first_ms: 4.88
+  spawn_large_repeat_ms: 4.17
+  spawn_scratch_kernel_bytes: 10485760
+
+--- wordpress ---
+  round 1/3...
+  round 2/3...
+  round 3/3...
+  cli_require_ms: 515.63
+  http_first_response_ms: 1602.71
+
+--- mariadb-aria ---
+  round 1/3...
+  round 2/3...
+  round 3/3...
+  bootstrap_ms: 3179.98
+  query_create_ms: 269.74
+  query_insert_ms: 1108.31
+  query_select_ms: 79.23
+  query_join_ms: 69.6
+
+--- mariadb-aria-64 ---
+  round 1/3...
+  round 2/3...
+  round 3/3...
+  bootstrap_ms: 3339.25
+  query_create_ms: 252.08
+  query_insert_ms: 1102.04
+  query_select_ms: 83.67
+  query_join_ms: 69.07
+
+--- mariadb-innodb ---
+  round 1/3...
+  round 2/3...
+  round 3/3...
+  bootstrap_ms: 3129.61
+  query_create_ms: 240.21
+  query_insert_ms: 443.35
+  query_select_ms: 76.16
+  query_join_ms: 65.29
+
+--- mariadb-innodb-64 ---
+  round 1/3...
+  round 2/3...
+  round 3/3...
+  bootstrap_ms: 3210.42
+  query_create_ms: 250.2
+  query_insert_ms: 440.29
+  query_select_ms: 85.94
+  query_join_ms: 70.08
+
+Results saved to /Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/results/benchmark-node-1797260301836.json

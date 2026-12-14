@@ -1,0 +1,1746 @@
+warning: unused import: `alloc::format`
+   --> crates/runtime-core/src/procfs.rs:739:9
+    |
+739 |     use alloc::format;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `channel`
+   --> crates/runtime-core/src/group_operation/layout.rs:138:13
+    |
+138 |         let channel = self.group_task_channel(caller)?;
+    |             ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_channel`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> crates/runtime-core/src/group_completion.rs:248:13
+    |
+248 |         let mut memory = HostMemory {
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: associated function `from_vec` is never used
+   --> crates/runtime-core/src/metadata_budget.rs:206:19
+    |
+191 | impl<'a> MetadataBytes<'a> {
+    | -------------------------- associated function in this implementation
+...
+206 |     pub(crate) fn from_vec(budget: &'a MetadataBudget, bytes: Vec<u8>) -> Result<Self, Errno> {
+    |                   ^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `DEFAULT_IO_BYTES` is never used
+ --> crates/runtime-core/src/io_buffer.rs:9:18
+  |
+9 | pub(crate) const DEFAULT_IO_BYTES: usize = LIVE_IO_BUDGET_BYTES + WRITEBACK_BYTES;
+  |                  ^^^^^^^^^^^^^^^^
+
+warning: method `try_clone_with_headroom` is never used
+   --> crates/runtime-core/src/io_buffer.rs:433:19
+    |
+427 | impl<Value: Copy> IoDeque<Value> {
+    | -------------------------------- method in this implementation
+...
+433 |     pub(crate) fn try_clone_with_headroom(&self, additional: usize) -> Result<Self, Errno> {
+    |                   ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `strong_count` is never used
+  --> crates/runtime-core/src/io_owner.rs:17:19
+   |
+15 | impl<Value> IoRc<Value> {
+   | ----------------------- method in this implementation
+16 |     pub(crate) fn identity(&self) -> usize { &self.0.value as *const Value as usize }
+17 |     pub(crate) fn strong_count(&self) -> usize { Rc::strong_count(&self.0) }
+   |                   ^^^^^^^^^^^^
+
+warning: method `try_clone_io` is never used
+   --> crates/runtime-core/src/prepared_map.rs:419:19
+    |
+359 | impl<Key: Ord, Value> PreparedMap<Key, Value> {
+    | --------------------------------------------- method in this implementation
+...
+419 |     pub(crate) fn try_clone_io(&self) -> Result<Self, Errno>
+    |                   ^^^^^^^^^^^^
+
+warning: method `retain` is never used
+   --> crates/runtime-core/src/retained_dirents.rs:183:19
+    |
+132 | impl<'a> RetainedDirents<'a> {
+    | ---------------------------- method in this implementation
+...
+183 |     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&OverlayKey) -> bool) {
+    |                   ^^^^^^
+
+warning: function `bind_prepared_image` is never used
+ --> crates/runtime-core/src/exec_target/prepared_image.rs:6:15
+  |
+6 | pub(crate) fn bind_prepared_image(
+  |               ^^^^^^^^^^^^^^^^^^^
+
+warning: function `bind_prepared_image_inspected` is never used
+  --> crates/runtime-core/src/exec_target/prepared_image.rs:19:15
+   |
+19 | pub(crate) fn bind_prepared_image_inspected(
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `bind_with_inspection` is never used
+  --> crates/runtime-core/src/exec_target/prepared_image.rs:27:4
+   |
+27 | fn bind_with_inspection(
+   |    ^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `MAX_DIRECTED_SIGNAL_QUEUE` is never used
+  --> crates/runtime-core/src/fork.rs:93:7
+   |
+93 | const MAX_DIRECTED_SIGNAL_QUEUE: u32 = 65536;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `write_directed_signal_state` is never used
+   --> crates/runtime-core/src/fork.rs:279:4
+    |
+279 | fn write_directed_signal_state(
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `read_directed_signal_state` is never used
+   --> crates/runtime-core/src/fork.rs:300:4
+    |
+300 | fn read_directed_signal_state(r: &mut Reader<'_>) -> Result<PerThreadSignalState, Errno> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `PCM_DIR_PLAYBACK` is never used
+   --> crates/runtime-core/src/fork.rs:744:7
+    |
+744 | const PCM_DIR_PLAYBACK: u8 = 0;
+    |       ^^^^^^^^^^^^^^^^
+
+warning: constant `PCM_DIR_CAPTURE` is never used
+   --> crates/runtime-core/src/fork.rs:745:7
+    |
+745 | const PCM_DIR_CAPTURE: u8 = 1;
+    |       ^^^^^^^^^^^^^^^
+
+warning: associated function `capture` is never used
+  --> crates/runtime-core/src/private_mapping.rs:99:19
+   |
+78 | impl Source {
+   | ----------- associated function in this implementation
+...
+99 |     pub(crate) fn capture(proc: &Process, fd: i32, host: &mut dyn HostIO) -> Result<(Self, WasmStat), Errno> {
+   |                   ^^^^^^^
+
+warning: constant `SYSLOG_ACTION_CONSOLE_OFF` is never used
+  --> crates/runtime-core/src/klogctl.rs:46:7
+   |
+46 | const SYSLOG_ACTION_CONSOLE_OFF: i32 = 6;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `SYSLOG_ACTION_CONSOLE_ON` is never used
+  --> crates/runtime-core/src/klogctl.rs:48:7
+   |
+48 | const SYSLOG_ACTION_CONSOLE_ON: i32 = 7;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `SYSLOG_ACTION_CONSOLE_LEVEL` is never used
+  --> crates/runtime-core/src/klogctl.rs:50:7
+   |
+50 | const SYSLOG_ACTION_CONSOLE_LEVEL: i32 = 8;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `reserve_unmap_split` and `prepare_mremap_move` are never used
+   --> crates/runtime-core/src/memory.rs:417:19
+    |
+282 | impl MemoryManager {
+    | ------------------ methods in this implementation
+...
+417 |     pub(crate) fn reserve_unmap_split(&mut self, addr: usize, len: usize) -> Result<(), Errno> {
+    |                   ^^^^^^^^^^^^^^^^^^^
+...
+464 |     pub(crate) fn prepare_mremap_move(&mut self, addr: usize, len: usize) -> Result<(), Errno> {
+    |                   ^^^^^^^^^^^^^^^^^^^
+
+warning: methods `resource`, `allocate`, and `retire` are never used
+   --> crates/runtime-core/src/memory_group/object.rs:73:19
+    |
+ 40 | impl SharedPages {
+    | ---------------- methods in this implementation
+...
+ 73 |     pub(crate) fn resource(&self) -> u64 {
+    |                   ^^^^^^^^
+...
+ 89 |     pub(crate) fn allocate(&self, pool: &mut PagePool, host: &mut dyn HostIO) -> Result<(), Errno> {
+    |                   ^^^^^^^^
+...
+216 |     pub(crate) fn retire(
+    |                   ^^^^^^
+
+warning: method `publication_locked` is never used
+  --> crates/runtime-core/src/memory_group/storage/mapping.rs:30:19
+   |
+23 | impl Mapping {
+   | ------------ method in this implementation
+...
+30 |     pub(super) fn publication_locked(&self) -> bool {
+   |                   ^^^^^^^^^^^^^^^^^^
+
+warning: struct `AddressSpacePages` is never constructed
+  --> crates/runtime-core/src/memory_group/storage/resident.rs:15:19
+   |
+15 | pub(crate) struct AddressSpacePages {
+   |                   ^^^^^^^^^^^^^^^^^
+
+warning: method `resident_address_bytes` is never used
+  --> crates/runtime-core/src/memory_group/storage/resident.rs:24:19
+   |
+20 | impl Storage {
+   | ------------ method in this implementation
+...
+24 |     pub(crate) fn resident_address_bytes(
+   |                   ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `charge` is never used
+   --> crates/runtime-core/src/memory_group/storage/resident.rs:114:4
+    |
+114 | fn charge(custody: &mut [bool], frame: u32) -> Result<(), Errno> {
+    |    ^^^^^^
+
+warning: method `completion_count` is never used
+  --> crates/runtime-core/src/memory_group/storage/completion.rs:40:19
+   |
+12 | impl Storage {
+   | ------------ method in this implementation
+...
+40 |     pub(crate) fn completion_count(&self, admission: GroupAdmission) -> Result<u32, Errno> {
+   |                   ^^^^^^^^^^^^^^^^
+
+warning: method `target` is never used
+   --> crates/runtime-core/src/owned_resource.rs:182:12
+    |
+169 | impl State {
+    | ---------- method in this implementation
+...
+182 |     pub fn target(&self, token: u32, pid: u32, generation: u64) -> Result<Target, Errno> {
+    |            ^^^^^^
+
+warning: function `encode_transaction` is never used
+    --> crates/runtime-core/src/persistent_overlay.rs:3421:4
+     |
+3421 | fn encode_transaction(sequence: u64, mutations: &[Mutation]) -> Result<IoBuffer<u8>, Errno> {
+     |    ^^^^^^^^^^^^^^^^^^
+
+warning: method `memory_groups_ref` is never used
+   --> crates/runtime-core/src/process_table.rs:761:19
+    |
+699 | impl ProcessTable {
+    | ----------------- method in this implementation
+...
+761 |     pub(crate) fn memory_groups_ref(&self) -> &crate::memory_group::MemoryGroups {
+    |                   ^^^^^^^^^^^^^^^^^
+
+warning: variant `Measured` is never constructed
+   --> crates/runtime-core/src/procfs.rs:415:5
+    |
+412 | enum ResidentReport {
+    |      -------------- variant in this enum
+...
+415 |     Measured { virtual_pages: u32, resident_pages: u32 },
+    |     ^^^^^^^^
+
+warning: struct `LeafReplacement` is never constructed
+ --> crates/runtime-core/src/rootfs/namespace_activation.rs:4:19
+  |
+4 | pub(super) struct LeafReplacement<'a> {
+  |                   ^^^^^^^^^^^^^^^
+
+warning: function `commit` is never used
+  --> crates/runtime-core/src/rootfs/namespace_activation.rs:11:15
+   |
+11 | pub(super) fn commit(
+   |               ^^^^^^
+
+warning: function `check_search_dir` is never used
+    --> crates/runtime-core/src/syscalls.rs:2836:4
+     |
+2836 | fn check_search_dir(proc: &Process, host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
+     |    ^^^^^^^^^^^^^^^^
+
+warning: function `poll_check` is never used
+     --> crates/runtime-core/src/syscalls.rs:17026:4
+      |
+17026 | fn poll_check(proc: &mut Process, host: &mut dyn HostIO, fds: &mut [WasmPollFd]) -> i32 {
+      |    ^^^^^^^^^^
+
+warning: method `contains_key` is never used
+   --> crates/runtime-core/src/tmpfs.rs:242:8
+    |
+212 | impl DirEntries {
+    | --------------- method in this implementation
+...
+242 |     fn contains_key(&self, name: &[u8]) -> bool {
+    |        ^^^^^^^^^^^^
+
+warning: unused import: `std::path::Path`
+  --> tools/xtask/src/remote_fetch.rs:21:5
+   |
+21 | use std::path::Path;
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> tools/xtask/src/determinism_check.rs:268:13
+    |
+268 |         let mut take = || {
+    |             ----^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: type `PlannedGraphV1` is more private than the item `clean_removal_set`
+    --> tools/xtask/src/local_build.rs:1553:1
+     |
+1553 | / pub(crate) fn clean_removal_set(
+1554 | |     graph: &PlannedGraphV1,
+1555 | |     node: &PlanNodeV1,
+1556 | | ) -> BTreeSet<PlanNodeV1> {
+     | |_________________________^ function `clean_removal_set` is reachable at visibility `pub(crate)`
+     |
+note: but type `PlannedGraphV1` is only usable at visibility `pub(self)`
+    --> tools/xtask/src/local_build.rs:126:1
+     |
+ 126 | struct PlannedGraphV1 {
+     | ^^^^^^^^^^^^^^^^^^^^^
+     = note: `#[warn(private_interfaces)]` on by default
+
+warning: function `validate_repository_identity` is never used
+   --> tools/xtask/src/vfs_products/product_manifest.rs:657:4
+    |
+657 | fn validate_repository_identity(value: &str, field: &str) -> Result<(), String> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `remove_anchored_child_tree` is never used
+    --> tools/xtask/src/build_deps.rs:1353:4
+     |
+1353 | fn remove_anchored_child_tree(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `remove_anchored_child_tree_with_after_snapshot` is never used
+    --> tools/xtask/src/build_deps.rs:1369:4
+     |
+1369 | fn remove_anchored_child_tree_with_after_snapshot<F>(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: associated function `reserve` is never used
+    --> tools/xtask/src/build_deps.rs:1559:8
+     |
+1558 | impl OwnedPrivateDirectory {
+     | -------------------------- associated function in this implementation
+1559 |     fn reserve(parent: &Path, prefix: &str, label: &str) -> Result<Self, String> {
+     |        ^^^^^^^
+
+warning: function `materialize_source_only_program_target` is never used
+    --> tools/xtask/src/build_deps.rs:3627:15
+     |
+3627 | pub(crate) fn materialize_source_only_program_target(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `materialize_source_only_program_target_with` is never used
+    --> tools/xtask/src/build_deps.rs:3644:4
+     |
+3644 | fn materialize_source_only_program_target_with<AfterCopy, BeforePublish>(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `reserve_source_only_projection_transaction` is never used
+    --> tools/xtask/src/build_deps.rs:4459:4
+     |
+4459 | fn reserve_source_only_projection_transaction(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `validate_source_only_projection_transaction` is never used
+    --> tools/xtask/src/build_deps.rs:4515:4
+     |
+4515 | fn validate_source_only_projection_transaction(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `inspect_regular_projection_tree` is never used
+    --> tools/xtask/src/build_deps.rs:4688:4
+     |
+4688 | fn inspect_regular_projection_tree(path: &Path) -> Result<RegularProjectionTreeSnapshot, String> {
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `inspect_projection_child` is never used
+    --> tools/xtask/src/build_deps.rs:4783:4
+     |
+4783 | fn inspect_projection_child(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `inspect_projection_like` is never used
+    --> tools/xtask/src/build_deps.rs:4924:4
+     |
+4924 | fn inspect_projection_like(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `ensure_projection_descendant_parents` is never used
+    --> tools/xtask/src/build_deps.rs:4954:4
+     |
+4954 | fn ensure_projection_descendant_parents(root: &Path, descendant: &Path) -> Result<(), String> {
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `package_context_cache_keys_with_global_toolchain_inputs` is never used
+    --> tools/xtask/src/build_deps.rs:5575:4
+     |
+5575 | fn package_context_cache_keys_with_global_toolchain_inputs(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `compute_sha` is never used
+    --> tools/xtask/src/build_deps.rs:7126:8
+     |
+7126 | pub fn compute_sha(
+     |        ^^^^^^^^^^^
+
+warning: function `compute_sha_with_global_toolchain_inputs` is never used
+    --> tools/xtask/src/build_deps.rs:7166:4
+     |
+7166 | fn compute_sha_with_global_toolchain_inputs(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `resolve_local_build_package_node` is never used
+     --> tools/xtask/src/build_deps.rs:10256:15
+      |
+10256 | pub(crate) fn resolve_local_build_package_node(
+      |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `capture_cache_entry_snapshot` is never used
+     --> tools/xtask/src/build_deps.rs:13881:4
+      |
+13881 | fn capture_cache_entry_snapshot(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `capture_cache_entry_generation` is never used
+     --> tools/xtask/src/build_deps.rs:13900:4
+      |
+13900 | fn capture_cache_entry_generation(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `capture_cache_entry_snapshot_with_after_validate` is never used
+     --> tools/xtask/src/build_deps.rs:13963:4
+      |
+13963 | fn capture_cache_entry_snapshot_with_after_validate<F>(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `validate_cache_entry_snapshot` is never used
+     --> tools/xtask/src/build_deps.rs:14000:4
+      |
+14000 | fn validate_cache_entry_snapshot(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `publish_source_only_no_replace` and `preserve` are never used
+     --> tools/xtask/src/build_deps.rs:14216:8
+      |
+14048 | impl OwnedPackageBuildStage {
+      | --------------------------- methods in this implementation
+...
+14216 |     fn publish_source_only_no_replace(
+      |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+14268 |     fn preserve(&mut self) {
+      |        ^^^^^^^^
+
+warning: function `read_exact_regular_nofollow_bounded` is never used
+     --> tools/xtask/src/build_deps.rs:14395:4
+      |
+14395 | fn read_exact_regular_nofollow_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `sync_directory` is never used
+     --> tools/xtask/src/build_deps.rs:14451:4
+      |
+14451 | fn sync_directory(path: &Path) -> Result<(), String> {
+      |    ^^^^^^^^^^^^^^
+
+warning: function `inspect_local_mirror_entry_with_after_hash` is never used
+     --> tools/xtask/src/build_deps.rs:21551:4
+      |
+21551 | fn inspect_local_mirror_entry_with_after_hash<F>(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `NESTED_IOVEC` is never used
+   --> tools/xtask/src/dump_abi.rs:372:11
+    |
+372 |     const NESTED_IOVEC: u8 = 1;
+    |           ^^^^^^^^^^^^
+
+warning: constant `NESTED_MSGHDR` is never used
+   --> tools/xtask/src/dump_abi.rs:373:11
+    |
+373 |     const NESTED_MSGHDR: u8 = 2;
+    |           ^^^^^^^^^^^^^
+
+warning: variant `Queued` is never constructed
+   --> tools/xtask/src/local_build.rs:251:5
+    |
+249 | pub(crate) enum LifecycleTokenV1 {
+    |                 ---------------- variant in this enum
+250 |     Ready,
+251 |     Queued,
+    |     ^^^^^^
+    |
+    = note: `LifecycleTokenV1` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: function `parse_supported_set` is never used
+    --> tools/xtask/src/local_build.rs:4872:4
+     |
+4872 | fn parse_supported_set(path: &Path) -> Result<LocalSupportedSetV1, String> {
+     |    ^^^^^^^^^^^^^^^^^^^
+
+warning: function `execute_graph` is never used
+   --> tools/xtask/src/local_build_executor.rs:156:15
+    |
+156 | pub(crate) fn execute_graph<F>(
+    |               ^^^^^^^^^^^^^
+
+
+added 150 packages in 1s
+npm warn install-scripts 6 packages have install scripts not yet covered by allowScripts:
+npm warn install-scripts   esbuild@0.28.2 (postinstall: node install.js)
+npm warn install-scripts   fsevents@2.3.2 (install: (install scripts present))
+npm warn install-scripts   fsevents@2.3.3 (install: (install scripts present))
+npm warn install-scripts   fsevents@2.3.3 (install: (install scripts present))
+npm warn install-scripts   esbuild@0.21.5 (postinstall: node install.js)
+npm warn install-scripts   fsevents@2.3.3 (install: (install scripts present))
+npm warn install-scripts
+npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pkg>` to allow.
+
+added 115 packages in 1s
+npm warn install-scripts 5 packages have install scripts not yet covered by allowScripts:
+npm warn install-scripts   esbuild@0.28.2 (postinstall: node install.js)
+npm warn install-scripts   fsevents@2.3.2 (install: (install scripts present))
+npm warn install-scripts   esbuild@0.27.7 (postinstall: node install.js)
+npm warn install-scripts   fsevents@2.3.3 (install: (install scripts present))
+npm warn install-scripts   fsevents@2.3.3 (install: (install scripts present))
+npm warn install-scripts
+npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pkg>` to allow.
+warning: unused import: `alloc::format`
+   --> crates/runtime-core/src/procfs.rs:739:9
+    |
+739 |     use alloc::format;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `channel`
+   --> crates/runtime-core/src/group_operation/layout.rs:138:13
+    |
+138 |         let channel = self.group_task_channel(caller)?;
+    |             ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_channel`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> crates/runtime-core/src/group_completion.rs:248:13
+    |
+248 |         let mut memory = HostMemory {
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: associated function `from_vec` is never used
+   --> crates/runtime-core/src/metadata_budget.rs:206:19
+    |
+191 | impl<'a> MetadataBytes<'a> {
+    | -------------------------- associated function in this implementation
+...
+206 |     pub(crate) fn from_vec(budget: &'a MetadataBudget, bytes: Vec<u8>) -> Result<Self, Errno> {
+    |                   ^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `DEFAULT_IO_BYTES` is never used
+ --> crates/runtime-core/src/io_buffer.rs:9:18
+  |
+9 | pub(crate) const DEFAULT_IO_BYTES: usize = LIVE_IO_BUDGET_BYTES + WRITEBACK_BYTES;
+  |                  ^^^^^^^^^^^^^^^^
+
+warning: method `try_clone_with_headroom` is never used
+   --> crates/runtime-core/src/io_buffer.rs:433:19
+    |
+427 | impl<Value: Copy> IoDeque<Value> {
+    | -------------------------------- method in this implementation
+...
+433 |     pub(crate) fn try_clone_with_headroom(&self, additional: usize) -> Result<Self, Errno> {
+    |                   ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `strong_count` is never used
+  --> crates/runtime-core/src/io_owner.rs:17:19
+   |
+15 | impl<Value> IoRc<Value> {
+   | ----------------------- method in this implementation
+16 |     pub(crate) fn identity(&self) -> usize { &self.0.value as *const Value as usize }
+17 |     pub(crate) fn strong_count(&self) -> usize { Rc::strong_count(&self.0) }
+   |                   ^^^^^^^^^^^^
+
+warning: method `try_clone_io` is never used
+   --> crates/runtime-core/src/prepared_map.rs:419:19
+    |
+359 | impl<Key: Ord, Value> PreparedMap<Key, Value> {
+    | --------------------------------------------- method in this implementation
+...
+419 |     pub(crate) fn try_clone_io(&self) -> Result<Self, Errno>
+    |                   ^^^^^^^^^^^^
+
+warning: method `retain` is never used
+   --> crates/runtime-core/src/retained_dirents.rs:183:19
+    |
+132 | impl<'a> RetainedDirents<'a> {
+    | ---------------------------- method in this implementation
+...
+183 |     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&OverlayKey) -> bool) {
+    |                   ^^^^^^
+
+warning: function `bind_prepared_image` is never used
+ --> crates/runtime-core/src/exec_target/prepared_image.rs:6:15
+  |
+6 | pub(crate) fn bind_prepared_image(
+  |               ^^^^^^^^^^^^^^^^^^^
+
+warning: function `bind_prepared_image_inspected` is never used
+  --> crates/runtime-core/src/exec_target/prepared_image.rs:19:15
+   |
+19 | pub(crate) fn bind_prepared_image_inspected(
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `bind_with_inspection` is never used
+  --> crates/runtime-core/src/exec_target/prepared_image.rs:27:4
+   |
+27 | fn bind_with_inspection(
+   |    ^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `MAX_DIRECTED_SIGNAL_QUEUE` is never used
+  --> crates/runtime-core/src/fork.rs:93:7
+   |
+93 | const MAX_DIRECTED_SIGNAL_QUEUE: u32 = 65536;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `write_directed_signal_state` is never used
+   --> crates/runtime-core/src/fork.rs:279:4
+    |
+279 | fn write_directed_signal_state(
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `read_directed_signal_state` is never used
+   --> crates/runtime-core/src/fork.rs:300:4
+    |
+300 | fn read_directed_signal_state(r: &mut Reader<'_>) -> Result<PerThreadSignalState, Errno> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `PCM_DIR_PLAYBACK` is never used
+   --> crates/runtime-core/src/fork.rs:744:7
+    |
+744 | const PCM_DIR_PLAYBACK: u8 = 0;
+    |       ^^^^^^^^^^^^^^^^
+
+warning: constant `PCM_DIR_CAPTURE` is never used
+   --> crates/runtime-core/src/fork.rs:745:7
+    |
+745 | const PCM_DIR_CAPTURE: u8 = 1;
+    |       ^^^^^^^^^^^^^^^
+
+warning: associated function `capture` is never used
+  --> crates/runtime-core/src/private_mapping.rs:99:19
+   |
+78 | impl Source {
+   | ----------- associated function in this implementation
+...
+99 |     pub(crate) fn capture(proc: &Process, fd: i32, host: &mut dyn HostIO) -> Result<(Self, WasmStat), Errno> {
+   |                   ^^^^^^^
+
+warning: constant `SYSLOG_ACTION_CONSOLE_OFF` is never used
+  --> crates/runtime-core/src/klogctl.rs:46:7
+   |
+46 | const SYSLOG_ACTION_CONSOLE_OFF: i32 = 6;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `SYSLOG_ACTION_CONSOLE_ON` is never used
+  --> crates/runtime-core/src/klogctl.rs:48:7
+   |
+48 | const SYSLOG_ACTION_CONSOLE_ON: i32 = 7;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `SYSLOG_ACTION_CONSOLE_LEVEL` is never used
+  --> crates/runtime-core/src/klogctl.rs:50:7
+   |
+50 | const SYSLOG_ACTION_CONSOLE_LEVEL: i32 = 8;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `reserve_unmap_split` and `prepare_mremap_move` are never used
+   --> crates/runtime-core/src/memory.rs:417:19
+    |
+282 | impl MemoryManager {
+    | ------------------ methods in this implementation
+...
+417 |     pub(crate) fn reserve_unmap_split(&mut self, addr: usize, len: usize) -> Result<(), Errno> {
+    |                   ^^^^^^^^^^^^^^^^^^^
+...
+464 |     pub(crate) fn prepare_mremap_move(&mut self, addr: usize, len: usize) -> Result<(), Errno> {
+    |                   ^^^^^^^^^^^^^^^^^^^
+
+warning: methods `resource`, `allocate`, and `retire` are never used
+   --> crates/runtime-core/src/memory_group/object.rs:73:19
+    |
+ 40 | impl SharedPages {
+    | ---------------- methods in this implementation
+...
+ 73 |     pub(crate) fn resource(&self) -> u64 {
+    |                   ^^^^^^^^
+...
+ 89 |     pub(crate) fn allocate(&self, pool: &mut PagePool, host: &mut dyn HostIO) -> Result<(), Errno> {
+    |                   ^^^^^^^^
+...
+216 |     pub(crate) fn retire(
+    |                   ^^^^^^
+
+warning: method `publication_locked` is never used
+  --> crates/runtime-core/src/memory_group/storage/mapping.rs:30:19
+   |
+23 | impl Mapping {
+   | ------------ method in this implementation
+...
+30 |     pub(super) fn publication_locked(&self) -> bool {
+   |                   ^^^^^^^^^^^^^^^^^^
+
+warning: struct `AddressSpacePages` is never constructed
+  --> crates/runtime-core/src/memory_group/storage/resident.rs:15:19
+   |
+15 | pub(crate) struct AddressSpacePages {
+   |                   ^^^^^^^^^^^^^^^^^
+
+warning: method `resident_address_bytes` is never used
+  --> crates/runtime-core/src/memory_group/storage/resident.rs:24:19
+   |
+20 | impl Storage {
+   | ------------ method in this implementation
+...
+24 |     pub(crate) fn resident_address_bytes(
+   |                   ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `charge` is never used
+   --> crates/runtime-core/src/memory_group/storage/resident.rs:114:4
+    |
+114 | fn charge(custody: &mut [bool], frame: u32) -> Result<(), Errno> {
+    |    ^^^^^^
+
+warning: method `completion_count` is never used
+  --> crates/runtime-core/src/memory_group/storage/completion.rs:40:19
+   |
+12 | impl Storage {
+   | ------------ method in this implementation
+...
+40 |     pub(crate) fn completion_count(&self, admission: GroupAdmission) -> Result<u32, Errno> {
+   |                   ^^^^^^^^^^^^^^^^
+
+warning: method `target` is never used
+   --> crates/runtime-core/src/owned_resource.rs:182:12
+    |
+169 | impl State {
+    | ---------- method in this implementation
+...
+182 |     pub fn target(&self, token: u32, pid: u32, generation: u64) -> Result<Target, Errno> {
+    |            ^^^^^^
+
+warning: function `encode_transaction` is never used
+    --> crates/runtime-core/src/persistent_overlay.rs:3421:4
+     |
+3421 | fn encode_transaction(sequence: u64, mutations: &[Mutation]) -> Result<IoBuffer<u8>, Errno> {
+     |    ^^^^^^^^^^^^^^^^^^
+
+warning: method `memory_groups_ref` is never used
+   --> crates/runtime-core/src/process_table.rs:761:19
+    |
+699 | impl ProcessTable {
+    | ----------------- method in this implementation
+...
+761 |     pub(crate) fn memory_groups_ref(&self) -> &crate::memory_group::MemoryGroups {
+    |                   ^^^^^^^^^^^^^^^^^
+
+warning: variant `Measured` is never constructed
+   --> crates/runtime-core/src/procfs.rs:415:5
+    |
+412 | enum ResidentReport {
+    |      -------------- variant in this enum
+...
+415 |     Measured { virtual_pages: u32, resident_pages: u32 },
+    |     ^^^^^^^^
+
+warning: struct `LeafReplacement` is never constructed
+ --> crates/runtime-core/src/rootfs/namespace_activation.rs:4:19
+  |
+4 | pub(super) struct LeafReplacement<'a> {
+  |                   ^^^^^^^^^^^^^^^
+
+warning: function `commit` is never used
+  --> crates/runtime-core/src/rootfs/namespace_activation.rs:11:15
+   |
+11 | pub(super) fn commit(
+   |               ^^^^^^
+
+warning: function `check_search_dir` is never used
+    --> crates/runtime-core/src/syscalls.rs:2836:4
+     |
+2836 | fn check_search_dir(proc: &Process, host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
+     |    ^^^^^^^^^^^^^^^^
+
+warning: function `poll_check` is never used
+     --> crates/runtime-core/src/syscalls.rs:17026:4
+      |
+17026 | fn poll_check(proc: &mut Process, host: &mut dyn HostIO, fds: &mut [WasmPollFd]) -> i32 {
+      |    ^^^^^^^^^^
+
+warning: method `contains_key` is never used
+   --> crates/runtime-core/src/tmpfs.rs:242:8
+    |
+212 | impl DirEntries {
+    | --------------- method in this implementation
+...
+242 |     fn contains_key(&self, name: &[u8]) -> bool {
+    |        ^^^^^^^^^^^^
+
+warning: unused import: `std::path::Path`
+  --> tools/xtask/src/remote_fetch.rs:21:5
+   |
+21 | use std::path::Path;
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> tools/xtask/src/determinism_check.rs:268:13
+    |
+268 |         let mut take = || {
+    |             ----^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: type `PlannedGraphV1` is more private than the item `clean_removal_set`
+    --> tools/xtask/src/local_build.rs:1553:1
+     |
+1553 | / pub(crate) fn clean_removal_set(
+1554 | |     graph: &PlannedGraphV1,
+1555 | |     node: &PlanNodeV1,
+1556 | | ) -> BTreeSet<PlanNodeV1> {
+     | |_________________________^ function `clean_removal_set` is reachable at visibility `pub(crate)`
+     |
+note: but type `PlannedGraphV1` is only usable at visibility `pub(self)`
+    --> tools/xtask/src/local_build.rs:126:1
+     |
+ 126 | struct PlannedGraphV1 {
+     | ^^^^^^^^^^^^^^^^^^^^^
+     = note: `#[warn(private_interfaces)]` on by default
+
+warning: function `validate_repository_identity` is never used
+   --> tools/xtask/src/vfs_products/product_manifest.rs:657:4
+    |
+657 | fn validate_repository_identity(value: &str, field: &str) -> Result<(), String> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `remove_anchored_child_tree` is never used
+    --> tools/xtask/src/build_deps.rs:1353:4
+     |
+1353 | fn remove_anchored_child_tree(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `remove_anchored_child_tree_with_after_snapshot` is never used
+    --> tools/xtask/src/build_deps.rs:1369:4
+     |
+1369 | fn remove_anchored_child_tree_with_after_snapshot<F>(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: associated function `reserve` is never used
+    --> tools/xtask/src/build_deps.rs:1559:8
+     |
+1558 | impl OwnedPrivateDirectory {
+     | -------------------------- associated function in this implementation
+1559 |     fn reserve(parent: &Path, prefix: &str, label: &str) -> Result<Self, String> {
+     |        ^^^^^^^
+
+warning: function `materialize_source_only_program_target` is never used
+    --> tools/xtask/src/build_deps.rs:3627:15
+     |
+3627 | pub(crate) fn materialize_source_only_program_target(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `materialize_source_only_program_target_with` is never used
+    --> tools/xtask/src/build_deps.rs:3644:4
+     |
+3644 | fn materialize_source_only_program_target_with<AfterCopy, BeforePublish>(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `reserve_source_only_projection_transaction` is never used
+    --> tools/xtask/src/build_deps.rs:4459:4
+     |
+4459 | fn reserve_source_only_projection_transaction(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `validate_source_only_projection_transaction` is never used
+    --> tools/xtask/src/build_deps.rs:4515:4
+     |
+4515 | fn validate_source_only_projection_transaction(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `inspect_regular_projection_tree` is never used
+    --> tools/xtask/src/build_deps.rs:4688:4
+     |
+4688 | fn inspect_regular_projection_tree(path: &Path) -> Result<RegularProjectionTreeSnapshot, String> {
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `inspect_projection_child` is never used
+    --> tools/xtask/src/build_deps.rs:4783:4
+     |
+4783 | fn inspect_projection_child(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `inspect_projection_like` is never used
+    --> tools/xtask/src/build_deps.rs:4924:4
+     |
+4924 | fn inspect_projection_like(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `ensure_projection_descendant_parents` is never used
+    --> tools/xtask/src/build_deps.rs:4954:4
+     |
+4954 | fn ensure_projection_descendant_parents(root: &Path, descendant: &Path) -> Result<(), String> {
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `package_context_cache_keys_with_global_toolchain_inputs` is never used
+    --> tools/xtask/src/build_deps.rs:5575:4
+     |
+5575 | fn package_context_cache_keys_with_global_toolchain_inputs(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `compute_sha` is never used
+    --> tools/xtask/src/build_deps.rs:7126:8
+     |
+7126 | pub fn compute_sha(
+     |        ^^^^^^^^^^^
+
+warning: function `compute_sha_with_global_toolchain_inputs` is never used
+    --> tools/xtask/src/build_deps.rs:7166:4
+     |
+7166 | fn compute_sha_with_global_toolchain_inputs(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `resolve_local_build_package_node` is never used
+     --> tools/xtask/src/build_deps.rs:10256:15
+      |
+10256 | pub(crate) fn resolve_local_build_package_node(
+      |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `capture_cache_entry_snapshot` is never used
+     --> tools/xtask/src/build_deps.rs:13881:4
+      |
+13881 | fn capture_cache_entry_snapshot(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `capture_cache_entry_generation` is never used
+     --> tools/xtask/src/build_deps.rs:13900:4
+      |
+13900 | fn capture_cache_entry_generation(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `capture_cache_entry_snapshot_with_after_validate` is never used
+     --> tools/xtask/src/build_deps.rs:13963:4
+      |
+13963 | fn capture_cache_entry_snapshot_with_after_validate<F>(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `validate_cache_entry_snapshot` is never used
+     --> tools/xtask/src/build_deps.rs:14000:4
+      |
+14000 | fn validate_cache_entry_snapshot(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `publish_source_only_no_replace` and `preserve` are never used
+     --> tools/xtask/src/build_deps.rs:14216:8
+      |
+14048 | impl OwnedPackageBuildStage {
+      | --------------------------- methods in this implementation
+...
+14216 |     fn publish_source_only_no_replace(
+      |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+14268 |     fn preserve(&mut self) {
+      |        ^^^^^^^^
+
+warning: function `read_exact_regular_nofollow_bounded` is never used
+     --> tools/xtask/src/build_deps.rs:14395:4
+      |
+14395 | fn read_exact_regular_nofollow_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `sync_directory` is never used
+     --> tools/xtask/src/build_deps.rs:14451:4
+      |
+14451 | fn sync_directory(path: &Path) -> Result<(), String> {
+      |    ^^^^^^^^^^^^^^
+
+warning: function `inspect_local_mirror_entry_with_after_hash` is never used
+     --> tools/xtask/src/build_deps.rs:21551:4
+      |
+21551 | fn inspect_local_mirror_entry_with_after_hash<F>(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `NESTED_IOVEC` is never used
+   --> tools/xtask/src/dump_abi.rs:372:11
+    |
+372 |     const NESTED_IOVEC: u8 = 1;
+    |           ^^^^^^^^^^^^
+
+warning: constant `NESTED_MSGHDR` is never used
+   --> tools/xtask/src/dump_abi.rs:373:11
+    |
+373 |     const NESTED_MSGHDR: u8 = 2;
+    |           ^^^^^^^^^^^^^
+
+warning: variant `Queued` is never constructed
+   --> tools/xtask/src/local_build.rs:251:5
+    |
+249 | pub(crate) enum LifecycleTokenV1 {
+    |                 ---------------- variant in this enum
+250 |     Ready,
+251 |     Queued,
+    |     ^^^^^^
+    |
+    = note: `LifecycleTokenV1` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: function `parse_supported_set` is never used
+    --> tools/xtask/src/local_build.rs:4872:4
+     |
+4872 | fn parse_supported_set(path: &Path) -> Result<LocalSupportedSetV1, String> {
+     |    ^^^^^^^^^^^^^^^^^^^
+
+warning: function `execute_graph` is never used
+   --> tools/xtask/src/local_build_executor.rs:156:15
+    |
+156 | pub(crate) fn execute_graph<F>(
+    |               ^^^^^^^^^^^^^
+
+
+===== asctime =====
+
+PASS  asctime/1-1
+
+===== clock =====
+
+PASS  clock/1-1
+PASS  clock/2-1
+
+===== ctime =====
+
+PASS  ctime/1-1
+
+===== difftime =====
+
+PASS  difftime/1-1
+
+===== fsync =====
+
+PASS  fsync/4-1
+PASS  fsync/5-1
+PASS  fsync/7-1
+
+===== gmtime =====
+
+PASS  gmtime/1-1
+PASS  gmtime/2-1
+
+===== kill =====
+
+PASS  kill/1-1
+PASS  kill/1-2
+PASS  kill/2-1
+PASS  kill/2-2
+PASS  kill/3-1
+
+===== killpg =====
+
+PASS  killpg/1-1
+PASS  killpg/1-2
+PASS  killpg/2-1
+PASS  killpg/4-1
+PASS  killpg/5-1
+PASS  killpg/6-1
+PASS  killpg/8-1
+
+===== localtime =====
+
+PASS  localtime/1-1
+
+===== mktime =====
+
+PASS  mktime/1-1
+
+===== mlock =====
+
+PASS  mlock/10-1
+XFAIL mlock/12-1 (expected)
+PASS  mlock/5-1
+PASS  mlock/8-1
+
+===== munlock =====
+
+PASS  munlock/10-1
+PASS  munlock/11-1
+PASS  munlock/7-1
+
+===== munlockall =====
+
+PASS  munlockall/5-1
+
+===== munmap =====
+
+XFAIL munmap/1-1 (expected)
+XFAIL munmap/1-2 (expected)
+PASS  munmap/2-1
+PASS  munmap/3-1
+PASS  munmap/4-1
+PASS  munmap/8-1
+PASS  munmap/9-1
+
+===== pthread_barrierattr_setpshared =====
+
+PASS  pthread_barrierattr_setpshared/1-1
+PASS  pthread_barrierattr_setpshared/2-1
+
+===== pthread_condattr_setpshared =====
+
+PASS  pthread_condattr_setpshared/1-1
+PASS  pthread_condattr_setpshared/1-2
+PASS  pthread_condattr_setpshared/2-1
+
+===== pthread_mutexattr_setpshared =====
+
+PASS  pthread_mutexattr_setpshared/1-1
+PASS  pthread_mutexattr_setpshared/1-2
+PASS  pthread_mutexattr_setpshared/2-1
+PASS  pthread_mutexattr_setpshared/2-2
+PASS  pthread_mutexattr_setpshared/3-1
+PASS  pthread_mutexattr_setpshared/3-2
+
+===== pthread_rwlockattr_setpshared =====
+
+PASS  pthread_rwlockattr_setpshared/1-1
+
+===== raise =====
+
+PASS  raise/1-1
+PASS  raise/1-2
+PASS  raise/10000-1
+PASS  raise/2-1
+PASS  raise/4-1
+PASS  raise/6-1
+PASS  raise/7-1
+
+===== sched_get_priority_max =====
+
+PASS  sched_get_priority_max/1-1
+PASS  sched_get_priority_max/1-2
+SKIP  sched_get_priority_max/1-3 (unsupported)
+PASS  sched_get_priority_max/1-4
+PASS  sched_get_priority_max/2-1
+
+===== sched_get_priority_min =====
+
+PASS  sched_get_priority_min/1-1
+PASS  sched_get_priority_min/1-2
+SKIP  sched_get_priority_min/1-3 (unsupported)
+PASS  sched_get_priority_min/1-4
+PASS  sched_get_priority_min/2-1
+
+===== sched_getparam =====
+
+PASS  sched_getparam/1-1
+PASS  sched_getparam/2-1
+PASS  sched_getparam/3-1
+PASS  sched_getparam/4-1
+PASS  sched_getparam/6-1
+
+===== sched_getscheduler =====
+
+PASS  sched_getscheduler/1-1
+PASS  sched_getscheduler/3-1
+PASS  sched_getscheduler/4-1
+PASS  sched_getscheduler/5-1
+PASS  sched_getscheduler/7-1
+
+===== sched_rr_get_interval =====
+
+PASS  sched_rr_get_interval/1-1
+PASS  sched_rr_get_interval/2-1
+PASS  sched_rr_get_interval/3-1
+
+===== sem_close =====
+
+PASS  sem_close/1-1
+PASS  sem_close/2-1
+PASS  sem_close/3-1
+PASS  sem_close/3-2
+
+===== sem_destroy =====
+
+PASS  sem_destroy/3-1
+PASS  sem_destroy/4-1
+
+===== sem_getvalue =====
+
+PASS  sem_getvalue/1-1
+PASS  sem_getvalue/2-1
+PASS  sem_getvalue/2-2
+PASS  sem_getvalue/4-1
+PASS  sem_getvalue/5-1
+
+===== sem_init =====
+
+PASS  sem_init/1-1
+PASS  sem_init/2-1
+PASS  sem_init/2-2
+PASS  sem_init/3-1
+PASS  sem_init/3-2
+PASS  sem_init/3-3
+PASS  sem_init/5-1
+PASS  sem_init/5-2
+PASS  sem_init/6-1
+XFAIL sem_init/7-1 (expected)
+
+===== sem_open =====
+
+PASS  sem_open/1-1
+PASS  sem_open/1-2
+PASS  sem_open/1-3
+PASS  sem_open/1-4
+PASS  sem_open/10-1
+PASS  sem_open/15-1
+PASS  sem_open/2-1
+PASS  sem_open/2-2
+PASS  sem_open/3-1
+PASS  sem_open/4-1
+PASS  sem_open/5-1
+PASS  sem_open/6-1
+
+===== sem_post =====
+
+PASS  sem_post/1-1
+PASS  sem_post/1-2
+PASS  sem_post/2-1
+PASS  sem_post/4-1
+PASS  sem_post/5-1
+PASS  sem_post/6-1
+SKIP  sem_post/8-1 (unsupported)
+
+===== sem_timedwait =====
+
+PASS  sem_timedwait/1-1
+PASS  sem_timedwait/10-1
+PASS  sem_timedwait/11-1
+PASS  sem_timedwait/2-1
+PASS  sem_timedwait/2-2
+PASS  sem_timedwait/3-1
+PASS  sem_timedwait/4-1
+PASS  sem_timedwait/6-1
+PASS  sem_timedwait/6-2
+PASS  sem_timedwait/7-1
+PASS  sem_timedwait/9-1
+
+===== sem_unlink =====
+
+PASS  sem_unlink/1-1
+PASS  sem_unlink/2-1
+PASS  sem_unlink/2-2
+PASS  sem_unlink/3-1
+PASS  sem_unlink/4-1
+PASS  sem_unlink/4-2
+XFAIL sem_unlink/5-1 (expected)
+PASS  sem_unlink/6-1
+PASS  sem_unlink/7-1
+PASS  sem_unlink/9-1
+
+===== sem_wait =====
+
+PASS  sem_wait/1-1
+PASS  sem_wait/1-2
+PASS  sem_wait/11-1
+PASS  sem_wait/12-1
+PASS  sem_wait/13-1
+PASS  sem_wait/3-1
+PASS  sem_wait/5-1
+PASS  sem_wait/7-1
+
+===== sigaddset =====
+
+PASS  sigaddset/1-1
+PASS  sigaddset/1-2
+PASS  sigaddset/1-3
+PASS  sigaddset/2-1
+PASS  sigaddset/4-1
+
+===== sigaltstack =====
+
+PASS  sigaltstack/1-1
+PASS  sigaltstack/10-1
+PASS  sigaltstack/11-1
+PASS  sigaltstack/12-1
+PASS  sigaltstack/2-1
+PASS  sigaltstack/3-1
+PASS  sigaltstack/5-1
+PASS  sigaltstack/6-1
+PASS  sigaltstack/7-1
+PASS  sigaltstack/8-1
+PASS  sigaltstack/9-1
+
+===== sigdelset =====
+
+PASS  sigdelset/1-1
+PASS  sigdelset/1-2
+PASS  sigdelset/1-3
+PASS  sigdelset/1-4
+PASS  sigdelset/4-1
+
+===== sigemptyset =====
+
+PASS  sigemptyset/1-1
+PASS  sigemptyset/2-1
+
+===== sigfillset =====
+
+PASS  sigfillset/1-1
+PASS  sigfillset/2-1
+
+===== sighold =====
+
+PASS  sighold/1-1
+PASS  sighold/2-1
+PASS  sighold/3-1
+
+===== sigignore =====
+
+PASS  sigignore/1-1
+PASS  sigignore/4-1
+PASS  sigignore/5-1
+PASS  sigignore/6-1
+PASS  sigignore/6-2
+
+===== sigismember =====
+
+PASS  sigismember/3-1
+PASS  sigismember/4-1
+PASS  sigismember/5-1
+
+===== signal =====
+
+PASS  signal/1-1
+PASS  signal/2-1
+PASS  signal/3-1
+PASS  signal/5-1
+PASS  signal/6-1
+PASS  signal/7-1
+
+===== sigpending =====
+
+PASS  sigpending/1-1
+PASS  sigpending/1-2
+PASS  sigpending/1-3
+PASS  sigpending/2-1
+
+===== sigprocmask =====
+
+PASS  sigprocmask/10-1
+PASS  sigprocmask/12-1
+PASS  sigprocmask/15-1
+PASS  sigprocmask/17-1
+PASS  sigprocmask/4-1
+PASS  sigprocmask/5-1
+PASS  sigprocmask/6-1
+PASS  sigprocmask/7-1
+PASS  sigprocmask/8-1
+PASS  sigprocmask/8-2
+PASS  sigprocmask/8-3
+PASS  sigprocmask/9-1
+
+===== sigqueue =====
+
+PASS  sigqueue/1-1
+PASS  sigqueue/10-1
+PASS  sigqueue/11-1
+PASS  sigqueue/12-1
+PASS  sigqueue/2-1
+PASS  sigqueue/2-2
+PASS  sigqueue/3-1
+PASS  sigqueue/4-1
+PASS  sigqueue/5-1
+PASS  sigqueue/6-1
+PASS  sigqueue/7-1
+PASS  sigqueue/8-1
+PASS  sigqueue/9-1
+
+===== sigrelse =====
+
+PASS  sigrelse/1-1
+PASS  sigrelse/2-1
+PASS  sigrelse/3-1
+
+===== sigset =====
+
+PASS  sigset/1-1
+PASS  sigset/10-1
+PASS  sigset/2-1
+PASS  sigset/3-1
+PASS  sigset/4-1
+PASS  sigset/5-1
+PASS  sigset/6-1
+PASS  sigset/7-1
+PASS  sigset/8-1
+PASS  sigset/9-1
+
+===== sigsuspend =====
+
+PASS  sigsuspend/1-1
+PASS  sigsuspend/3-1
+PASS  sigsuspend/4-1
+PASS  sigsuspend/6-1
+
+===== sigtimedwait =====
+
+PASS  sigtimedwait/1-1
+PASS  sigtimedwait/2-1
+PASS  sigtimedwait/4-1
+PASS  sigtimedwait/5-1
+PASS  sigtimedwait/6-1
+
+===== sigwaitinfo =====
+
+PASS  sigwaitinfo/1-1
+PASS  sigwaitinfo/2-1
+PASS  sigwaitinfo/3-1
+PASS  sigwaitinfo/5-1
+PASS  sigwaitinfo/6-1
+PASS  sigwaitinfo/7-1
+PASS  sigwaitinfo/8-1
+PASS  sigwaitinfo/9-1
+
+===== strchr =====
+
+PASS  strchr/1-1
+
+===== strcpy =====
+
+PASS  strcpy/1-1
+
+===== strftime =====
+
+PASS  strftime/1-1
+PASS  strftime/2-1
+PASS  strftime/3-1
+
+===== strlen =====
+
+PASS  strlen/1-1
+
+===== strncpy =====
+
+PASS  strncpy/1-1
+PASS  strncpy/2-1
+
+===== time =====
+
+PASS  time/1-1
+
+===== Open POSIX Test Suite Results =====
+PASS:       252
+FAIL:       0
+XFAIL:      5
+XPASS:      0
+SKIP:       3
+BUILD:      0
+UNRESOLVED: 0
+TIMEOUT:    0
+SETUP:   0
+TOTAL:      260
+
+-- PASS (252) --
+  PASS  asctime/1-1
+  PASS  clock/1-1
+  PASS  clock/2-1
+  PASS  ctime/1-1
+  PASS  difftime/1-1
+  PASS  fsync/4-1
+  PASS  fsync/5-1
+  PASS  fsync/7-1
+  PASS  gmtime/1-1
+  PASS  gmtime/2-1
+  PASS  kill/1-1
+  PASS  kill/1-2
+  PASS  kill/2-1
+  PASS  kill/2-2
+  PASS  kill/3-1
+  PASS  killpg/1-1
+  PASS  killpg/1-2
+  PASS  killpg/2-1
+  PASS  killpg/4-1
+  PASS  killpg/5-1
+  PASS  killpg/6-1
+  PASS  killpg/8-1
+  PASS  localtime/1-1
+  PASS  mktime/1-1
+  PASS  mlock/10-1
+  PASS  mlock/5-1
+  PASS  mlock/8-1
+  PASS  munlock/10-1
+  PASS  munlock/11-1
+  PASS  munlock/7-1
+  PASS  munlockall/5-1
+  PASS  munmap/2-1
+  PASS  munmap/3-1
+  PASS  munmap/4-1
+  PASS  munmap/8-1
+  PASS  munmap/9-1
+  PASS  pthread_barrierattr_setpshared/1-1
+  PASS  pthread_barrierattr_setpshared/2-1
+  PASS  pthread_condattr_setpshared/1-1
+  PASS  pthread_condattr_setpshared/1-2
+  PASS  pthread_condattr_setpshared/2-1
+  PASS  pthread_mutexattr_setpshared/1-1
+  PASS  pthread_mutexattr_setpshared/1-2
+  PASS  pthread_mutexattr_setpshared/2-1
+  PASS  pthread_mutexattr_setpshared/2-2
+  PASS  pthread_mutexattr_setpshared/3-1
+  PASS  pthread_mutexattr_setpshared/3-2
+  PASS  pthread_rwlockattr_setpshared/1-1
+  PASS  raise/1-1
+  PASS  raise/1-2
+  PASS  raise/10000-1
+  PASS  raise/2-1
+  PASS  raise/4-1
+  PASS  raise/6-1
+  PASS  raise/7-1
+  PASS  sched_get_priority_max/1-1
+  PASS  sched_get_priority_max/1-2
+  PASS  sched_get_priority_max/1-4
+  PASS  sched_get_priority_max/2-1
+  PASS  sched_get_priority_min/1-1
+  PASS  sched_get_priority_min/1-2
+  PASS  sched_get_priority_min/1-4
+  PASS  sched_get_priority_min/2-1
+  PASS  sched_getparam/1-1
+  PASS  sched_getparam/2-1
+  PASS  sched_getparam/3-1
+  PASS  sched_getparam/4-1
+  PASS  sched_getparam/6-1
+  PASS  sched_getscheduler/1-1
+  PASS  sched_getscheduler/3-1
+  PASS  sched_getscheduler/4-1
+  PASS  sched_getscheduler/5-1
+  PASS  sched_getscheduler/7-1
+  PASS  sched_rr_get_interval/1-1
+  PASS  sched_rr_get_interval/2-1
+  PASS  sched_rr_get_interval/3-1
+  PASS  sem_close/1-1
+  PASS  sem_close/2-1
+  PASS  sem_close/3-1
+  PASS  sem_close/3-2
+  PASS  sem_destroy/3-1
+  PASS  sem_destroy/4-1
+  PASS  sem_getvalue/1-1
+  PASS  sem_getvalue/2-1
+  PASS  sem_getvalue/2-2
+  PASS  sem_getvalue/4-1
+  PASS  sem_getvalue/5-1
+  PASS  sem_init/1-1
+  PASS  sem_init/2-1
+  PASS  sem_init/2-2
+  PASS  sem_init/3-1
+  PASS  sem_init/3-2
+  PASS  sem_init/3-3
+  PASS  sem_init/5-1
+  PASS  sem_init/5-2
+  PASS  sem_init/6-1
+  PASS  sem_open/1-1
+  PASS  sem_open/1-2
+  PASS  sem_open/1-3
+  PASS  sem_open/1-4
+  PASS  sem_open/10-1
+  PASS  sem_open/15-1
+  PASS  sem_open/2-1
+  PASS  sem_open/2-2
+  PASS  sem_open/3-1
+  PASS  sem_open/4-1
+  PASS  sem_open/5-1
+  PASS  sem_open/6-1
+  PASS  sem_post/1-1
+  PASS  sem_post/1-2
+  PASS  sem_post/2-1
+  PASS  sem_post/4-1
+  PASS  sem_post/5-1
+  PASS  sem_post/6-1
+  PASS  sem_timedwait/1-1
+  PASS  sem_timedwait/10-1
+  PASS  sem_timedwait/11-1
+  PASS  sem_timedwait/2-1
+  PASS  sem_timedwait/2-2
+  PASS  sem_timedwait/3-1
+  PASS  sem_timedwait/4-1
+  PASS  sem_timedwait/6-1
+  PASS  sem_timedwait/6-2
+  PASS  sem_timedwait/7-1
+  PASS  sem_timedwait/9-1
+  PASS  sem_unlink/1-1
+  PASS  sem_unlink/2-1
+  PASS  sem_unlink/2-2
+  PASS  sem_unlink/3-1
+  PASS  sem_unlink/4-1
+  PASS  sem_unlink/4-2
+  PASS  sem_unlink/6-1
+  PASS  sem_unlink/7-1
+  PASS  sem_unlink/9-1
+  PASS  sem_wait/1-1
+  PASS  sem_wait/1-2
+  PASS  sem_wait/11-1
+  PASS  sem_wait/12-1
+  PASS  sem_wait/13-1
+  PASS  sem_wait/3-1
+  PASS  sem_wait/5-1
+  PASS  sem_wait/7-1
+  PASS  sigaddset/1-1
+  PASS  sigaddset/1-2
+  PASS  sigaddset/1-3
+  PASS  sigaddset/2-1
+  PASS  sigaddset/4-1
+  PASS  sigaltstack/1-1
+  PASS  sigaltstack/10-1
+  PASS  sigaltstack/11-1
+  PASS  sigaltstack/12-1
+  PASS  sigaltstack/2-1
+  PASS  sigaltstack/3-1
+  PASS  sigaltstack/5-1
+  PASS  sigaltstack/6-1
+  PASS  sigaltstack/7-1
+  PASS  sigaltstack/8-1
+  PASS  sigaltstack/9-1
+  PASS  sigdelset/1-1
+  PASS  sigdelset/1-2
+  PASS  sigdelset/1-3
+  PASS  sigdelset/1-4
+  PASS  sigdelset/4-1
+  PASS  sigemptyset/1-1
+  PASS  sigemptyset/2-1
+  PASS  sigfillset/1-1
+  PASS  sigfillset/2-1
+  PASS  sighold/1-1
+  PASS  sighold/2-1
+  PASS  sighold/3-1
+  PASS  sigignore/1-1
+  PASS  sigignore/4-1
+  PASS  sigignore/5-1
+  PASS  sigignore/6-1
+  PASS  sigignore/6-2
+  PASS  sigismember/3-1
+  PASS  sigismember/4-1
+  PASS  sigismember/5-1
+  PASS  signal/1-1
+  PASS  signal/2-1
+  PASS  signal/3-1
+  PASS  signal/5-1
+  PASS  signal/6-1
+  PASS  signal/7-1
+  PASS  sigpending/1-1
+  PASS  sigpending/1-2
+  PASS  sigpending/1-3
+  PASS  sigpending/2-1
+  PASS  sigprocmask/10-1
+  PASS  sigprocmask/12-1
+  PASS  sigprocmask/15-1
+  PASS  sigprocmask/17-1
+  PASS  sigprocmask/4-1
+  PASS  sigprocmask/5-1
+  PASS  sigprocmask/6-1
+  PASS  sigprocmask/7-1
+  PASS  sigprocmask/8-1
+  PASS  sigprocmask/8-2
+  PASS  sigprocmask/8-3
+  PASS  sigprocmask/9-1
+  PASS  sigqueue/1-1
+  PASS  sigqueue/10-1
+  PASS  sigqueue/11-1
+  PASS  sigqueue/12-1
+  PASS  sigqueue/2-1
+  PASS  sigqueue/2-2
+  PASS  sigqueue/3-1
+  PASS  sigqueue/4-1
+  PASS  sigqueue/5-1
+  PASS  sigqueue/6-1
+  PASS  sigqueue/7-1
+  PASS  sigqueue/8-1
+  PASS  sigqueue/9-1
+  PASS  sigrelse/1-1
+  PASS  sigrelse/2-1
+  PASS  sigrelse/3-1
+  PASS  sigset/1-1
+  PASS  sigset/10-1
+  PASS  sigset/2-1
+  PASS  sigset/3-1
+  PASS  sigset/4-1
+  PASS  sigset/5-1
+  PASS  sigset/6-1
+  PASS  sigset/7-1
+  PASS  sigset/8-1
+  PASS  sigset/9-1
+  PASS  sigsuspend/1-1
+  PASS  sigsuspend/3-1
+  PASS  sigsuspend/4-1
+  PASS  sigsuspend/6-1
+  PASS  sigtimedwait/1-1
+  PASS  sigtimedwait/2-1
+  PASS  sigtimedwait/4-1
+  PASS  sigtimedwait/5-1
+  PASS  sigtimedwait/6-1
+  PASS  sigwaitinfo/1-1
+  PASS  sigwaitinfo/2-1
+  PASS  sigwaitinfo/3-1
+  PASS  sigwaitinfo/5-1
+  PASS  sigwaitinfo/6-1
+  PASS  sigwaitinfo/7-1
+  PASS  sigwaitinfo/8-1
+  PASS  sigwaitinfo/9-1
+  PASS  strchr/1-1
+  PASS  strcpy/1-1
+  PASS  strftime/1-1
+  PASS  strftime/2-1
+  PASS  strftime/3-1
+  PASS  strlen/1-1
+  PASS  strncpy/1-1
+  PASS  strncpy/2-1
+  PASS  time/1-1
+
+-- XFAIL (5) --
+  XFAIL mlock/12-1
+  XFAIL munmap/1-1
+  XFAIL munmap/1-2
+  XFAIL sem_init/7-1
+  XFAIL sem_unlink/5-1
+
+-- SKIP (3) --
+  SKIP  sched_get_priority_max/1-3
+  SKIP  sched_get_priority_min/1-3
+  SKIP  sem_post/8-1
+

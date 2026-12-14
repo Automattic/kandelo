@@ -1,0 +1,12 @@
+kernel local-binaries/source-only-v1/kernel.wasm size=4.04 MiB memory import initial=22 max=16384 shared=true
+compile: 40.9 ms
+in-isolate: 100 instances, 1.921 ms/instance, RSS +39.77 MiB total, 0.398 MiB/instance
+shared memory byteLength=1.38 MiB (not duplicated per instance)
+workers: bare 6.10 MiB/worker, with kernel instance 3.39 MiB/worker, kernel instance adds -2.71 MiB/worker
+worker instantiate median 0.374 ms (min 0.285, max 5.303)
+{"mode":"bare","W":20,"perWorkerMiB":9.546875}
+{"mode":"kernel","W":20,"perWorkerMiB":9.85234375}
+{"mode":"bare","W":20,"perWorkerMiB":9.18515625}
+{"mode":"kernel","W":20,"perWorkerMiB":9.91171875}
+{"mode":"bare","W":20,"perWorkerMiB":9.2}
+{"mode":"kernel","W":20,"perWorkerMiB":9.95390625}

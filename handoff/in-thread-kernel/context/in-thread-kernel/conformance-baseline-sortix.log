@@ -1,0 +1,2495 @@
+warning: unused import: `alloc::format`
+   --> crates/runtime-core/src/procfs.rs:739:9
+    |
+739 |     use alloc::format;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `channel`
+   --> crates/runtime-core/src/group_operation/layout.rs:138:13
+    |
+138 |         let channel = self.group_task_channel(caller)?;
+    |             ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_channel`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> crates/runtime-core/src/group_completion.rs:248:13
+    |
+248 |         let mut memory = HostMemory {
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: associated function `from_vec` is never used
+   --> crates/runtime-core/src/metadata_budget.rs:206:19
+    |
+191 | impl<'a> MetadataBytes<'a> {
+    | -------------------------- associated function in this implementation
+...
+206 |     pub(crate) fn from_vec(budget: &'a MetadataBudget, bytes: Vec<u8>) -> Result<Self, Errno> {
+    |                   ^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `DEFAULT_IO_BYTES` is never used
+ --> crates/runtime-core/src/io_buffer.rs:9:18
+  |
+9 | pub(crate) const DEFAULT_IO_BYTES: usize = LIVE_IO_BUDGET_BYTES + WRITEBACK_BYTES;
+  |                  ^^^^^^^^^^^^^^^^
+
+warning: method `try_clone_with_headroom` is never used
+   --> crates/runtime-core/src/io_buffer.rs:433:19
+    |
+427 | impl<Value: Copy> IoDeque<Value> {
+    | -------------------------------- method in this implementation
+...
+433 |     pub(crate) fn try_clone_with_headroom(&self, additional: usize) -> Result<Self, Errno> {
+    |                   ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `strong_count` is never used
+  --> crates/runtime-core/src/io_owner.rs:17:19
+   |
+15 | impl<Value> IoRc<Value> {
+   | ----------------------- method in this implementation
+16 |     pub(crate) fn identity(&self) -> usize { &self.0.value as *const Value as usize }
+17 |     pub(crate) fn strong_count(&self) -> usize { Rc::strong_count(&self.0) }
+   |                   ^^^^^^^^^^^^
+
+warning: method `try_clone_io` is never used
+   --> crates/runtime-core/src/prepared_map.rs:419:19
+    |
+359 | impl<Key: Ord, Value> PreparedMap<Key, Value> {
+    | --------------------------------------------- method in this implementation
+...
+419 |     pub(crate) fn try_clone_io(&self) -> Result<Self, Errno>
+    |                   ^^^^^^^^^^^^
+
+warning: method `retain` is never used
+   --> crates/runtime-core/src/retained_dirents.rs:183:19
+    |
+132 | impl<'a> RetainedDirents<'a> {
+    | ---------------------------- method in this implementation
+...
+183 |     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&OverlayKey) -> bool) {
+    |                   ^^^^^^
+
+warning: function `bind_prepared_image` is never used
+ --> crates/runtime-core/src/exec_target/prepared_image.rs:6:15
+  |
+6 | pub(crate) fn bind_prepared_image(
+  |               ^^^^^^^^^^^^^^^^^^^
+
+warning: function `bind_prepared_image_inspected` is never used
+  --> crates/runtime-core/src/exec_target/prepared_image.rs:19:15
+   |
+19 | pub(crate) fn bind_prepared_image_inspected(
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `bind_with_inspection` is never used
+  --> crates/runtime-core/src/exec_target/prepared_image.rs:27:4
+   |
+27 | fn bind_with_inspection(
+   |    ^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `MAX_DIRECTED_SIGNAL_QUEUE` is never used
+  --> crates/runtime-core/src/fork.rs:93:7
+   |
+93 | const MAX_DIRECTED_SIGNAL_QUEUE: u32 = 65536;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `write_directed_signal_state` is never used
+   --> crates/runtime-core/src/fork.rs:279:4
+    |
+279 | fn write_directed_signal_state(
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `read_directed_signal_state` is never used
+   --> crates/runtime-core/src/fork.rs:300:4
+    |
+300 | fn read_directed_signal_state(r: &mut Reader<'_>) -> Result<PerThreadSignalState, Errno> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `PCM_DIR_PLAYBACK` is never used
+   --> crates/runtime-core/src/fork.rs:744:7
+    |
+744 | const PCM_DIR_PLAYBACK: u8 = 0;
+    |       ^^^^^^^^^^^^^^^^
+
+warning: constant `PCM_DIR_CAPTURE` is never used
+   --> crates/runtime-core/src/fork.rs:745:7
+    |
+745 | const PCM_DIR_CAPTURE: u8 = 1;
+    |       ^^^^^^^^^^^^^^^
+
+warning: associated function `capture` is never used
+  --> crates/runtime-core/src/private_mapping.rs:99:19
+   |
+78 | impl Source {
+   | ----------- associated function in this implementation
+...
+99 |     pub(crate) fn capture(proc: &Process, fd: i32, host: &mut dyn HostIO) -> Result<(Self, WasmStat), Errno> {
+   |                   ^^^^^^^
+
+warning: constant `SYSLOG_ACTION_CONSOLE_OFF` is never used
+  --> crates/runtime-core/src/klogctl.rs:46:7
+   |
+46 | const SYSLOG_ACTION_CONSOLE_OFF: i32 = 6;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `SYSLOG_ACTION_CONSOLE_ON` is never used
+  --> crates/runtime-core/src/klogctl.rs:48:7
+   |
+48 | const SYSLOG_ACTION_CONSOLE_ON: i32 = 7;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `SYSLOG_ACTION_CONSOLE_LEVEL` is never used
+  --> crates/runtime-core/src/klogctl.rs:50:7
+   |
+50 | const SYSLOG_ACTION_CONSOLE_LEVEL: i32 = 8;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `reserve_unmap_split` and `prepare_mremap_move` are never used
+   --> crates/runtime-core/src/memory.rs:417:19
+    |
+282 | impl MemoryManager {
+    | ------------------ methods in this implementation
+...
+417 |     pub(crate) fn reserve_unmap_split(&mut self, addr: usize, len: usize) -> Result<(), Errno> {
+    |                   ^^^^^^^^^^^^^^^^^^^
+...
+464 |     pub(crate) fn prepare_mremap_move(&mut self, addr: usize, len: usize) -> Result<(), Errno> {
+    |                   ^^^^^^^^^^^^^^^^^^^
+
+warning: methods `resource`, `allocate`, and `retire` are never used
+   --> crates/runtime-core/src/memory_group/object.rs:73:19
+    |
+ 40 | impl SharedPages {
+    | ---------------- methods in this implementation
+...
+ 73 |     pub(crate) fn resource(&self) -> u64 {
+    |                   ^^^^^^^^
+...
+ 89 |     pub(crate) fn allocate(&self, pool: &mut PagePool, host: &mut dyn HostIO) -> Result<(), Errno> {
+    |                   ^^^^^^^^
+...
+216 |     pub(crate) fn retire(
+    |                   ^^^^^^
+
+warning: method `publication_locked` is never used
+  --> crates/runtime-core/src/memory_group/storage/mapping.rs:30:19
+   |
+23 | impl Mapping {
+   | ------------ method in this implementation
+...
+30 |     pub(super) fn publication_locked(&self) -> bool {
+   |                   ^^^^^^^^^^^^^^^^^^
+
+warning: struct `AddressSpacePages` is never constructed
+  --> crates/runtime-core/src/memory_group/storage/resident.rs:15:19
+   |
+15 | pub(crate) struct AddressSpacePages {
+   |                   ^^^^^^^^^^^^^^^^^
+
+warning: method `resident_address_bytes` is never used
+  --> crates/runtime-core/src/memory_group/storage/resident.rs:24:19
+   |
+20 | impl Storage {
+   | ------------ method in this implementation
+...
+24 |     pub(crate) fn resident_address_bytes(
+   |                   ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `charge` is never used
+   --> crates/runtime-core/src/memory_group/storage/resident.rs:114:4
+    |
+114 | fn charge(custody: &mut [bool], frame: u32) -> Result<(), Errno> {
+    |    ^^^^^^
+
+warning: method `completion_count` is never used
+  --> crates/runtime-core/src/memory_group/storage/completion.rs:40:19
+   |
+12 | impl Storage {
+   | ------------ method in this implementation
+...
+40 |     pub(crate) fn completion_count(&self, admission: GroupAdmission) -> Result<u32, Errno> {
+   |                   ^^^^^^^^^^^^^^^^
+
+warning: method `target` is never used
+   --> crates/runtime-core/src/owned_resource.rs:182:12
+    |
+169 | impl State {
+    | ---------- method in this implementation
+...
+182 |     pub fn target(&self, token: u32, pid: u32, generation: u64) -> Result<Target, Errno> {
+    |            ^^^^^^
+
+warning: function `encode_transaction` is never used
+    --> crates/runtime-core/src/persistent_overlay.rs:3421:4
+     |
+3421 | fn encode_transaction(sequence: u64, mutations: &[Mutation]) -> Result<IoBuffer<u8>, Errno> {
+     |    ^^^^^^^^^^^^^^^^^^
+
+warning: method `memory_groups_ref` is never used
+   --> crates/runtime-core/src/process_table.rs:761:19
+    |
+699 | impl ProcessTable {
+    | ----------------- method in this implementation
+...
+761 |     pub(crate) fn memory_groups_ref(&self) -> &crate::memory_group::MemoryGroups {
+    |                   ^^^^^^^^^^^^^^^^^
+
+warning: variant `Measured` is never constructed
+   --> crates/runtime-core/src/procfs.rs:415:5
+    |
+412 | enum ResidentReport {
+    |      -------------- variant in this enum
+...
+415 |     Measured { virtual_pages: u32, resident_pages: u32 },
+    |     ^^^^^^^^
+
+warning: struct `LeafReplacement` is never constructed
+ --> crates/runtime-core/src/rootfs/namespace_activation.rs:4:19
+  |
+4 | pub(super) struct LeafReplacement<'a> {
+  |                   ^^^^^^^^^^^^^^^
+
+warning: function `commit` is never used
+  --> crates/runtime-core/src/rootfs/namespace_activation.rs:11:15
+   |
+11 | pub(super) fn commit(
+   |               ^^^^^^
+
+warning: function `check_search_dir` is never used
+    --> crates/runtime-core/src/syscalls.rs:2836:4
+     |
+2836 | fn check_search_dir(proc: &Process, host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
+     |    ^^^^^^^^^^^^^^^^
+
+warning: function `poll_check` is never used
+     --> crates/runtime-core/src/syscalls.rs:17026:4
+      |
+17026 | fn poll_check(proc: &mut Process, host: &mut dyn HostIO, fds: &mut [WasmPollFd]) -> i32 {
+      |    ^^^^^^^^^^
+
+warning: method `contains_key` is never used
+   --> crates/runtime-core/src/tmpfs.rs:242:8
+    |
+212 | impl DirEntries {
+    | --------------- method in this implementation
+...
+242 |     fn contains_key(&self, name: &[u8]) -> bool {
+    |        ^^^^^^^^^^^^
+
+warning: unused import: `std::path::Path`
+  --> tools/xtask/src/remote_fetch.rs:21:5
+   |
+21 | use std::path::Path;
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> tools/xtask/src/determinism_check.rs:268:13
+    |
+268 |         let mut take = || {
+    |             ----^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: type `PlannedGraphV1` is more private than the item `clean_removal_set`
+    --> tools/xtask/src/local_build.rs:1553:1
+     |
+1553 | / pub(crate) fn clean_removal_set(
+1554 | |     graph: &PlannedGraphV1,
+1555 | |     node: &PlanNodeV1,
+1556 | | ) -> BTreeSet<PlanNodeV1> {
+     | |_________________________^ function `clean_removal_set` is reachable at visibility `pub(crate)`
+     |
+note: but type `PlannedGraphV1` is only usable at visibility `pub(self)`
+    --> tools/xtask/src/local_build.rs:126:1
+     |
+ 126 | struct PlannedGraphV1 {
+     | ^^^^^^^^^^^^^^^^^^^^^
+     = note: `#[warn(private_interfaces)]` on by default
+
+warning: function `validate_repository_identity` is never used
+   --> tools/xtask/src/vfs_products/product_manifest.rs:657:4
+    |
+657 | fn validate_repository_identity(value: &str, field: &str) -> Result<(), String> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `remove_anchored_child_tree` is never used
+    --> tools/xtask/src/build_deps.rs:1353:4
+     |
+1353 | fn remove_anchored_child_tree(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `remove_anchored_child_tree_with_after_snapshot` is never used
+    --> tools/xtask/src/build_deps.rs:1369:4
+     |
+1369 | fn remove_anchored_child_tree_with_after_snapshot<F>(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: associated function `reserve` is never used
+    --> tools/xtask/src/build_deps.rs:1559:8
+     |
+1558 | impl OwnedPrivateDirectory {
+     | -------------------------- associated function in this implementation
+1559 |     fn reserve(parent: &Path, prefix: &str, label: &str) -> Result<Self, String> {
+     |        ^^^^^^^
+
+warning: function `materialize_source_only_program_target` is never used
+    --> tools/xtask/src/build_deps.rs:3627:15
+     |
+3627 | pub(crate) fn materialize_source_only_program_target(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `materialize_source_only_program_target_with` is never used
+    --> tools/xtask/src/build_deps.rs:3644:4
+     |
+3644 | fn materialize_source_only_program_target_with<AfterCopy, BeforePublish>(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `reserve_source_only_projection_transaction` is never used
+    --> tools/xtask/src/build_deps.rs:4459:4
+     |
+4459 | fn reserve_source_only_projection_transaction(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `validate_source_only_projection_transaction` is never used
+    --> tools/xtask/src/build_deps.rs:4515:4
+     |
+4515 | fn validate_source_only_projection_transaction(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `inspect_regular_projection_tree` is never used
+    --> tools/xtask/src/build_deps.rs:4688:4
+     |
+4688 | fn inspect_regular_projection_tree(path: &Path) -> Result<RegularProjectionTreeSnapshot, String> {
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `inspect_projection_child` is never used
+    --> tools/xtask/src/build_deps.rs:4783:4
+     |
+4783 | fn inspect_projection_child(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `inspect_projection_like` is never used
+    --> tools/xtask/src/build_deps.rs:4924:4
+     |
+4924 | fn inspect_projection_like(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `ensure_projection_descendant_parents` is never used
+    --> tools/xtask/src/build_deps.rs:4954:4
+     |
+4954 | fn ensure_projection_descendant_parents(root: &Path, descendant: &Path) -> Result<(), String> {
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `package_context_cache_keys_with_global_toolchain_inputs` is never used
+    --> tools/xtask/src/build_deps.rs:5575:4
+     |
+5575 | fn package_context_cache_keys_with_global_toolchain_inputs(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `compute_sha` is never used
+    --> tools/xtask/src/build_deps.rs:7126:8
+     |
+7126 | pub fn compute_sha(
+     |        ^^^^^^^^^^^
+
+warning: function `compute_sha_with_global_toolchain_inputs` is never used
+    --> tools/xtask/src/build_deps.rs:7166:4
+     |
+7166 | fn compute_sha_with_global_toolchain_inputs(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `resolve_local_build_package_node` is never used
+     --> tools/xtask/src/build_deps.rs:10256:15
+      |
+10256 | pub(crate) fn resolve_local_build_package_node(
+      |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `capture_cache_entry_snapshot` is never used
+     --> tools/xtask/src/build_deps.rs:13881:4
+      |
+13881 | fn capture_cache_entry_snapshot(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `capture_cache_entry_generation` is never used
+     --> tools/xtask/src/build_deps.rs:13900:4
+      |
+13900 | fn capture_cache_entry_generation(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `capture_cache_entry_snapshot_with_after_validate` is never used
+     --> tools/xtask/src/build_deps.rs:13963:4
+      |
+13963 | fn capture_cache_entry_snapshot_with_after_validate<F>(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `validate_cache_entry_snapshot` is never used
+     --> tools/xtask/src/build_deps.rs:14000:4
+      |
+14000 | fn validate_cache_entry_snapshot(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `publish_source_only_no_replace` and `preserve` are never used
+     --> tools/xtask/src/build_deps.rs:14216:8
+      |
+14048 | impl OwnedPackageBuildStage {
+      | --------------------------- methods in this implementation
+...
+14216 |     fn publish_source_only_no_replace(
+      |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+14268 |     fn preserve(&mut self) {
+      |        ^^^^^^^^
+
+warning: function `read_exact_regular_nofollow_bounded` is never used
+     --> tools/xtask/src/build_deps.rs:14395:4
+      |
+14395 | fn read_exact_regular_nofollow_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `sync_directory` is never used
+     --> tools/xtask/src/build_deps.rs:14451:4
+      |
+14451 | fn sync_directory(path: &Path) -> Result<(), String> {
+      |    ^^^^^^^^^^^^^^
+
+warning: function `inspect_local_mirror_entry_with_after_hash` is never used
+     --> tools/xtask/src/build_deps.rs:21551:4
+      |
+21551 | fn inspect_local_mirror_entry_with_after_hash<F>(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `NESTED_IOVEC` is never used
+   --> tools/xtask/src/dump_abi.rs:372:11
+    |
+372 |     const NESTED_IOVEC: u8 = 1;
+    |           ^^^^^^^^^^^^
+
+warning: constant `NESTED_MSGHDR` is never used
+   --> tools/xtask/src/dump_abi.rs:373:11
+    |
+373 |     const NESTED_MSGHDR: u8 = 2;
+    |           ^^^^^^^^^^^^^
+
+warning: variant `Queued` is never constructed
+   --> tools/xtask/src/local_build.rs:251:5
+    |
+249 | pub(crate) enum LifecycleTokenV1 {
+    |                 ---------------- variant in this enum
+250 |     Ready,
+251 |     Queued,
+    |     ^^^^^^
+    |
+    = note: `LifecycleTokenV1` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: function `parse_supported_set` is never used
+    --> tools/xtask/src/local_build.rs:4872:4
+     |
+4872 | fn parse_supported_set(path: &Path) -> Result<LocalSupportedSetV1, String> {
+     |    ^^^^^^^^^^^^^^^^^^^
+
+warning: function `execute_graph` is never used
+   --> tools/xtask/src/local_build_executor.rs:156:15
+    |
+156 | pub(crate) fn execute_graph<F>(
+    |               ^^^^^^^^^^^^^
+
+
+added 150 packages in 1s
+npm warn install-scripts 6 packages have install scripts not yet covered by allowScripts:
+npm warn install-scripts   esbuild@0.28.2 (postinstall: node install.js)
+npm warn install-scripts   fsevents@2.3.2 (install: (install scripts present))
+npm warn install-scripts   fsevents@2.3.3 (install: (install scripts present))
+npm warn install-scripts   fsevents@2.3.3 (install: (install scripts present))
+npm warn install-scripts   esbuild@0.21.5 (postinstall: node install.js)
+npm warn install-scripts   fsevents@2.3.3 (install: (install scripts present))
+npm warn install-scripts
+npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pkg>` to allow.
+
+added 115 packages in 1s
+npm warn install-scripts 5 packages have install scripts not yet covered by allowScripts:
+npm warn install-scripts   esbuild@0.28.2 (postinstall: node install.js)
+npm warn install-scripts   fsevents@2.3.2 (install: (install scripts present))
+npm warn install-scripts   esbuild@0.27.7 (postinstall: node install.js)
+npm warn install-scripts   fsevents@2.3.3 (install: (install scripts present))
+npm warn install-scripts   fsevents@2.3.3 (install: (install scripts present))
+npm warn install-scripts
+npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pkg>` to allow.
+warning: unused import: `alloc::format`
+   --> crates/runtime-core/src/procfs.rs:739:9
+    |
+739 |     use alloc::format;
+    |         ^^^^^^^^^^^^^
+    |
+    = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `channel`
+   --> crates/runtime-core/src/group_operation/layout.rs:138:13
+    |
+138 |         let channel = self.group_task_channel(caller)?;
+    |             ^^^^^^^ help: if this is intentional, prefix it with an underscore: `_channel`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> crates/runtime-core/src/group_completion.rs:248:13
+    |
+248 |         let mut memory = HostMemory {
+    |             ----^^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: associated function `from_vec` is never used
+   --> crates/runtime-core/src/metadata_budget.rs:206:19
+    |
+191 | impl<'a> MetadataBytes<'a> {
+    | -------------------------- associated function in this implementation
+...
+206 |     pub(crate) fn from_vec(budget: &'a MetadataBudget, bytes: Vec<u8>) -> Result<Self, Errno> {
+    |                   ^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: constant `DEFAULT_IO_BYTES` is never used
+ --> crates/runtime-core/src/io_buffer.rs:9:18
+  |
+9 | pub(crate) const DEFAULT_IO_BYTES: usize = LIVE_IO_BUDGET_BYTES + WRITEBACK_BYTES;
+  |                  ^^^^^^^^^^^^^^^^
+
+warning: method `try_clone_with_headroom` is never used
+   --> crates/runtime-core/src/io_buffer.rs:433:19
+    |
+427 | impl<Value: Copy> IoDeque<Value> {
+    | -------------------------------- method in this implementation
+...
+433 |     pub(crate) fn try_clone_with_headroom(&self, additional: usize) -> Result<Self, Errno> {
+    |                   ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: method `strong_count` is never used
+  --> crates/runtime-core/src/io_owner.rs:17:19
+   |
+15 | impl<Value> IoRc<Value> {
+   | ----------------------- method in this implementation
+16 |     pub(crate) fn identity(&self) -> usize { &self.0.value as *const Value as usize }
+17 |     pub(crate) fn strong_count(&self) -> usize { Rc::strong_count(&self.0) }
+   |                   ^^^^^^^^^^^^
+
+warning: method `try_clone_io` is never used
+   --> crates/runtime-core/src/prepared_map.rs:419:19
+    |
+359 | impl<Key: Ord, Value> PreparedMap<Key, Value> {
+    | --------------------------------------------- method in this implementation
+...
+419 |     pub(crate) fn try_clone_io(&self) -> Result<Self, Errno>
+    |                   ^^^^^^^^^^^^
+
+warning: method `retain` is never used
+   --> crates/runtime-core/src/retained_dirents.rs:183:19
+    |
+132 | impl<'a> RetainedDirents<'a> {
+    | ---------------------------- method in this implementation
+...
+183 |     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&OverlayKey) -> bool) {
+    |                   ^^^^^^
+
+warning: function `bind_prepared_image` is never used
+ --> crates/runtime-core/src/exec_target/prepared_image.rs:6:15
+  |
+6 | pub(crate) fn bind_prepared_image(
+  |               ^^^^^^^^^^^^^^^^^^^
+
+warning: function `bind_prepared_image_inspected` is never used
+  --> crates/runtime-core/src/exec_target/prepared_image.rs:19:15
+   |
+19 | pub(crate) fn bind_prepared_image_inspected(
+   |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `bind_with_inspection` is never used
+  --> crates/runtime-core/src/exec_target/prepared_image.rs:27:4
+   |
+27 | fn bind_with_inspection(
+   |    ^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `MAX_DIRECTED_SIGNAL_QUEUE` is never used
+  --> crates/runtime-core/src/fork.rs:93:7
+   |
+93 | const MAX_DIRECTED_SIGNAL_QUEUE: u32 = 65536;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `write_directed_signal_state` is never used
+   --> crates/runtime-core/src/fork.rs:279:4
+    |
+279 | fn write_directed_signal_state(
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `read_directed_signal_state` is never used
+   --> crates/runtime-core/src/fork.rs:300:4
+    |
+300 | fn read_directed_signal_state(r: &mut Reader<'_>) -> Result<PerThreadSignalState, Errno> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `PCM_DIR_PLAYBACK` is never used
+   --> crates/runtime-core/src/fork.rs:744:7
+    |
+744 | const PCM_DIR_PLAYBACK: u8 = 0;
+    |       ^^^^^^^^^^^^^^^^
+
+warning: constant `PCM_DIR_CAPTURE` is never used
+   --> crates/runtime-core/src/fork.rs:745:7
+    |
+745 | const PCM_DIR_CAPTURE: u8 = 1;
+    |       ^^^^^^^^^^^^^^^
+
+warning: associated function `capture` is never used
+  --> crates/runtime-core/src/private_mapping.rs:99:19
+   |
+78 | impl Source {
+   | ----------- associated function in this implementation
+...
+99 |     pub(crate) fn capture(proc: &Process, fd: i32, host: &mut dyn HostIO) -> Result<(Self, WasmStat), Errno> {
+   |                   ^^^^^^^
+
+warning: constant `SYSLOG_ACTION_CONSOLE_OFF` is never used
+  --> crates/runtime-core/src/klogctl.rs:46:7
+   |
+46 | const SYSLOG_ACTION_CONSOLE_OFF: i32 = 6;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `SYSLOG_ACTION_CONSOLE_ON` is never used
+  --> crates/runtime-core/src/klogctl.rs:48:7
+   |
+48 | const SYSLOG_ACTION_CONSOLE_ON: i32 = 7;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `SYSLOG_ACTION_CONSOLE_LEVEL` is never used
+  --> crates/runtime-core/src/klogctl.rs:50:7
+   |
+50 | const SYSLOG_ACTION_CONSOLE_LEVEL: i32 = 8;
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `reserve_unmap_split` and `prepare_mremap_move` are never used
+   --> crates/runtime-core/src/memory.rs:417:19
+    |
+282 | impl MemoryManager {
+    | ------------------ methods in this implementation
+...
+417 |     pub(crate) fn reserve_unmap_split(&mut self, addr: usize, len: usize) -> Result<(), Errno> {
+    |                   ^^^^^^^^^^^^^^^^^^^
+...
+464 |     pub(crate) fn prepare_mremap_move(&mut self, addr: usize, len: usize) -> Result<(), Errno> {
+    |                   ^^^^^^^^^^^^^^^^^^^
+
+warning: methods `resource`, `allocate`, and `retire` are never used
+   --> crates/runtime-core/src/memory_group/object.rs:73:19
+    |
+ 40 | impl SharedPages {
+    | ---------------- methods in this implementation
+...
+ 73 |     pub(crate) fn resource(&self) -> u64 {
+    |                   ^^^^^^^^
+...
+ 89 |     pub(crate) fn allocate(&self, pool: &mut PagePool, host: &mut dyn HostIO) -> Result<(), Errno> {
+    |                   ^^^^^^^^
+...
+216 |     pub(crate) fn retire(
+    |                   ^^^^^^
+
+warning: method `publication_locked` is never used
+  --> crates/runtime-core/src/memory_group/storage/mapping.rs:30:19
+   |
+23 | impl Mapping {
+   | ------------ method in this implementation
+...
+30 |     pub(super) fn publication_locked(&self) -> bool {
+   |                   ^^^^^^^^^^^^^^^^^^
+
+warning: struct `AddressSpacePages` is never constructed
+  --> crates/runtime-core/src/memory_group/storage/resident.rs:15:19
+   |
+15 | pub(crate) struct AddressSpacePages {
+   |                   ^^^^^^^^^^^^^^^^^
+
+warning: method `resident_address_bytes` is never used
+  --> crates/runtime-core/src/memory_group/storage/resident.rs:24:19
+   |
+20 | impl Storage {
+   | ------------ method in this implementation
+...
+24 |     pub(crate) fn resident_address_bytes(
+   |                   ^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `charge` is never used
+   --> crates/runtime-core/src/memory_group/storage/resident.rs:114:4
+    |
+114 | fn charge(custody: &mut [bool], frame: u32) -> Result<(), Errno> {
+    |    ^^^^^^
+
+warning: method `completion_count` is never used
+  --> crates/runtime-core/src/memory_group/storage/completion.rs:40:19
+   |
+12 | impl Storage {
+   | ------------ method in this implementation
+...
+40 |     pub(crate) fn completion_count(&self, admission: GroupAdmission) -> Result<u32, Errno> {
+   |                   ^^^^^^^^^^^^^^^^
+
+warning: method `target` is never used
+   --> crates/runtime-core/src/owned_resource.rs:182:12
+    |
+169 | impl State {
+    | ---------- method in this implementation
+...
+182 |     pub fn target(&self, token: u32, pid: u32, generation: u64) -> Result<Target, Errno> {
+    |            ^^^^^^
+
+warning: function `encode_transaction` is never used
+    --> crates/runtime-core/src/persistent_overlay.rs:3421:4
+     |
+3421 | fn encode_transaction(sequence: u64, mutations: &[Mutation]) -> Result<IoBuffer<u8>, Errno> {
+     |    ^^^^^^^^^^^^^^^^^^
+
+warning: method `memory_groups_ref` is never used
+   --> crates/runtime-core/src/process_table.rs:761:19
+    |
+699 | impl ProcessTable {
+    | ----------------- method in this implementation
+...
+761 |     pub(crate) fn memory_groups_ref(&self) -> &crate::memory_group::MemoryGroups {
+    |                   ^^^^^^^^^^^^^^^^^
+
+warning: variant `Measured` is never constructed
+   --> crates/runtime-core/src/procfs.rs:415:5
+    |
+412 | enum ResidentReport {
+    |      -------------- variant in this enum
+...
+415 |     Measured { virtual_pages: u32, resident_pages: u32 },
+    |     ^^^^^^^^
+
+warning: struct `LeafReplacement` is never constructed
+ --> crates/runtime-core/src/rootfs/namespace_activation.rs:4:19
+  |
+4 | pub(super) struct LeafReplacement<'a> {
+  |                   ^^^^^^^^^^^^^^^
+
+warning: function `commit` is never used
+  --> crates/runtime-core/src/rootfs/namespace_activation.rs:11:15
+   |
+11 | pub(super) fn commit(
+   |               ^^^^^^
+
+warning: function `check_search_dir` is never used
+    --> crates/runtime-core/src/syscalls.rs:2836:4
+     |
+2836 | fn check_search_dir(proc: &Process, host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
+     |    ^^^^^^^^^^^^^^^^
+
+warning: function `poll_check` is never used
+     --> crates/runtime-core/src/syscalls.rs:17026:4
+      |
+17026 | fn poll_check(proc: &mut Process, host: &mut dyn HostIO, fds: &mut [WasmPollFd]) -> i32 {
+      |    ^^^^^^^^^^
+
+warning: method `contains_key` is never used
+   --> crates/runtime-core/src/tmpfs.rs:242:8
+    |
+212 | impl DirEntries {
+    | --------------- method in this implementation
+...
+242 |     fn contains_key(&self, name: &[u8]) -> bool {
+    |        ^^^^^^^^^^^^
+
+warning: unused import: `std::path::Path`
+  --> tools/xtask/src/remote_fetch.rs:21:5
+   |
+21 | use std::path::Path;
+   |     ^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> tools/xtask/src/determinism_check.rs:268:13
+    |
+268 |         let mut take = || {
+    |             ----^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: type `PlannedGraphV1` is more private than the item `clean_removal_set`
+    --> tools/xtask/src/local_build.rs:1553:1
+     |
+1553 | / pub(crate) fn clean_removal_set(
+1554 | |     graph: &PlannedGraphV1,
+1555 | |     node: &PlanNodeV1,
+1556 | | ) -> BTreeSet<PlanNodeV1> {
+     | |_________________________^ function `clean_removal_set` is reachable at visibility `pub(crate)`
+     |
+note: but type `PlannedGraphV1` is only usable at visibility `pub(self)`
+    --> tools/xtask/src/local_build.rs:126:1
+     |
+ 126 | struct PlannedGraphV1 {
+     | ^^^^^^^^^^^^^^^^^^^^^
+     = note: `#[warn(private_interfaces)]` on by default
+
+warning: function `validate_repository_identity` is never used
+   --> tools/xtask/src/vfs_products/product_manifest.rs:657:4
+    |
+657 | fn validate_repository_identity(value: &str, field: &str) -> Result<(), String> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `remove_anchored_child_tree` is never used
+    --> tools/xtask/src/build_deps.rs:1353:4
+     |
+1353 | fn remove_anchored_child_tree(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `remove_anchored_child_tree_with_after_snapshot` is never used
+    --> tools/xtask/src/build_deps.rs:1369:4
+     |
+1369 | fn remove_anchored_child_tree_with_after_snapshot<F>(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: associated function `reserve` is never used
+    --> tools/xtask/src/build_deps.rs:1559:8
+     |
+1558 | impl OwnedPrivateDirectory {
+     | -------------------------- associated function in this implementation
+1559 |     fn reserve(parent: &Path, prefix: &str, label: &str) -> Result<Self, String> {
+     |        ^^^^^^^
+
+warning: function `materialize_source_only_program_target` is never used
+    --> tools/xtask/src/build_deps.rs:3627:15
+     |
+3627 | pub(crate) fn materialize_source_only_program_target(
+     |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `materialize_source_only_program_target_with` is never used
+    --> tools/xtask/src/build_deps.rs:3644:4
+     |
+3644 | fn materialize_source_only_program_target_with<AfterCopy, BeforePublish>(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `reserve_source_only_projection_transaction` is never used
+    --> tools/xtask/src/build_deps.rs:4459:4
+     |
+4459 | fn reserve_source_only_projection_transaction(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `validate_source_only_projection_transaction` is never used
+    --> tools/xtask/src/build_deps.rs:4515:4
+     |
+4515 | fn validate_source_only_projection_transaction(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `inspect_regular_projection_tree` is never used
+    --> tools/xtask/src/build_deps.rs:4688:4
+     |
+4688 | fn inspect_regular_projection_tree(path: &Path) -> Result<RegularProjectionTreeSnapshot, String> {
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `inspect_projection_child` is never used
+    --> tools/xtask/src/build_deps.rs:4783:4
+     |
+4783 | fn inspect_projection_child(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `inspect_projection_like` is never used
+    --> tools/xtask/src/build_deps.rs:4924:4
+     |
+4924 | fn inspect_projection_like(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `ensure_projection_descendant_parents` is never used
+    --> tools/xtask/src/build_deps.rs:4954:4
+     |
+4954 | fn ensure_projection_descendant_parents(root: &Path, descendant: &Path) -> Result<(), String> {
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `package_context_cache_keys_with_global_toolchain_inputs` is never used
+    --> tools/xtask/src/build_deps.rs:5575:4
+     |
+5575 | fn package_context_cache_keys_with_global_toolchain_inputs(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `compute_sha` is never used
+    --> tools/xtask/src/build_deps.rs:7126:8
+     |
+7126 | pub fn compute_sha(
+     |        ^^^^^^^^^^^
+
+warning: function `compute_sha_with_global_toolchain_inputs` is never used
+    --> tools/xtask/src/build_deps.rs:7166:4
+     |
+7166 | fn compute_sha_with_global_toolchain_inputs(
+     |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `resolve_local_build_package_node` is never used
+     --> tools/xtask/src/build_deps.rs:10256:15
+      |
+10256 | pub(crate) fn resolve_local_build_package_node(
+      |               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `capture_cache_entry_snapshot` is never used
+     --> tools/xtask/src/build_deps.rs:13881:4
+      |
+13881 | fn capture_cache_entry_snapshot(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `capture_cache_entry_generation` is never used
+     --> tools/xtask/src/build_deps.rs:13900:4
+      |
+13900 | fn capture_cache_entry_generation(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `capture_cache_entry_snapshot_with_after_validate` is never used
+     --> tools/xtask/src/build_deps.rs:13963:4
+      |
+13963 | fn capture_cache_entry_snapshot_with_after_validate<F>(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `validate_cache_entry_snapshot` is never used
+     --> tools/xtask/src/build_deps.rs:14000:4
+      |
+14000 | fn validate_cache_entry_snapshot(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: methods `publish_source_only_no_replace` and `preserve` are never used
+     --> tools/xtask/src/build_deps.rs:14216:8
+      |
+14048 | impl OwnedPackageBuildStage {
+      | --------------------------- methods in this implementation
+...
+14216 |     fn publish_source_only_no_replace(
+      |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+14268 |     fn preserve(&mut self) {
+      |        ^^^^^^^^
+
+warning: function `read_exact_regular_nofollow_bounded` is never used
+     --> tools/xtask/src/build_deps.rs:14395:4
+      |
+14395 | fn read_exact_regular_nofollow_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: function `sync_directory` is never used
+     --> tools/xtask/src/build_deps.rs:14451:4
+      |
+14451 | fn sync_directory(path: &Path) -> Result<(), String> {
+      |    ^^^^^^^^^^^^^^
+
+warning: function `inspect_local_mirror_entry_with_after_hash` is never used
+     --> tools/xtask/src/build_deps.rs:21551:4
+      |
+21551 | fn inspect_local_mirror_entry_with_after_hash<F>(
+      |    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `NESTED_IOVEC` is never used
+   --> tools/xtask/src/dump_abi.rs:372:11
+    |
+372 |     const NESTED_IOVEC: u8 = 1;
+    |           ^^^^^^^^^^^^
+
+warning: constant `NESTED_MSGHDR` is never used
+   --> tools/xtask/src/dump_abi.rs:373:11
+    |
+373 |     const NESTED_MSGHDR: u8 = 2;
+    |           ^^^^^^^^^^^^^
+
+warning: variant `Queued` is never constructed
+   --> tools/xtask/src/local_build.rs:251:5
+    |
+249 | pub(crate) enum LifecycleTokenV1 {
+    |                 ---------------- variant in this enum
+250 |     Ready,
+251 |     Queued,
+    |     ^^^^^^
+    |
+    = note: `LifecycleTokenV1` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: function `parse_supported_set` is never used
+    --> tools/xtask/src/local_build.rs:4872:4
+     |
+4872 | fn parse_supported_set(path: &Path) -> Result<LocalSupportedSetV1, String> {
+     |    ^^^^^^^^^^^^^^^^^^^
+
+warning: function `execute_graph` is never used
+   --> tools/xtask/src/local_build_executor.rs:156:15
+    |
+156 | pub(crate) fn execute_graph<F>(
+    |               ^^^^^^^^^^^^^
+
+
+===== include tests =====
+
+  Discovered 3741 tests
+  Compiling in parallel (14 jobs)...
+  include: 3691 pass, 0 fail, 2 xfail, 48 skip
+
+===== limits tests =====
+
+  Discovered 46 tests
+  Building 46 tests (14 parallel)...
+  Running 46 tests (14 parallel)...
+PASS  limits/_POSIX2_BC_BASE_MAX
+PASS  limits/_POSIX2_BC_DIM_MAX
+PASS  limits/_POSIX2_BC_SCALE_MAX
+PASS  limits/_POSIX2_BC_STRING_MAX
+PASS  limits/_POSIX2_CHARCLASS_NAME_MAX
+PASS  limits/_POSIX2_COLL_WEIGHTS_MAX
+PASS  limits/_POSIX2_EXPR_NEST_MAX
+PASS  limits/_POSIX2_LINE_MAX
+PASS  limits/_POSIX2_RE_DUP_MAX
+PASS  limits/_POSIX_AIO_LISTIO_MAX
+PASS  limits/_POSIX_AIO_MAX
+PASS  limits/_POSIX_ARG_MAX
+PASS  limits/_POSIX_CHILD_MAX
+PASS  limits/_POSIX_CLOCKRES_MIN
+PASS  limits/_POSIX_DELAYTIMER_MAX
+PASS  limits/_POSIX_HOST_NAME_MAX
+PASS  limits/_POSIX_LINK_MAX
+PASS  limits/_POSIX_LOGIN_NAME_MAX
+PASS  limits/_POSIX_MAX_CANON
+PASS  limits/_POSIX_MAX_INPUT
+PASS  limits/_POSIX_MQ_OPEN_MAX
+PASS  limits/_POSIX_MQ_PRIO_MAX
+PASS  limits/_POSIX_NAME_MAX
+PASS  limits/_POSIX_NGROUPS_MAX
+PASS  limits/_POSIX_OPEN_MAX
+PASS  limits/_POSIX_PATH_MAX
+PASS  limits/_POSIX_PIPE_BUF
+PASS  limits/_POSIX_RE_DUP_MAX
+PASS  limits/_POSIX_RTSIG_MAX
+PASS  limits/_POSIX_SEM_NSEMS_MAX
+PASS  limits/_POSIX_SEM_VALUE_MAX
+PASS  limits/_POSIX_SIGQUEUE_MAX
+PASS  limits/_POSIX_SSIZE_MAX
+PASS  limits/_POSIX_SS_REPL_MAX
+PASS  limits/_POSIX_STREAM_MAX
+PASS  limits/_POSIX_SYMLINK_MAX
+PASS  limits/_POSIX_SYMLOOP_MAX
+PASS  limits/_POSIX_THREAD_DESTRUCTOR_ITERATIONS
+PASS  limits/_POSIX_THREAD_KEYS_MAX
+PASS  limits/_POSIX_THREAD_THREADS_MAX
+PASS  limits/_POSIX_TIMER_MAX
+PASS  limits/_POSIX_TTY_NAME_MAX
+PASS  limits/_POSIX_TZNAME_MAX
+PASS  limits/_XOPEN_IOV_MAX
+PASS  limits/_XOPEN_NAME_MAX
+PASS  limits/_XOPEN_PATH_MAX
+
+===== basic tests =====
+
+  Discovered 956 tests
+  Building 956 tests (14 parallel)...
+  Running 956 tests (14 parallel)...
+PASS  basic/aio/aio_cancel
+PASS  basic/aio/aio_error
+PASS  basic/aio/aio_fsync
+PASS  basic/aio/aio_read
+PASS  basic/aio/aio_return
+PASS  basic/aio/aio_suspend
+PASS  basic/aio/aio_write
+PASS  basic/aio/lio_listio
+PASS  basic/arpa_inet/htonl
+PASS  basic/arpa_inet/htons
+PASS  basic/arpa_inet/inet_addr
+PASS  basic/arpa_inet/inet_ntoa
+PASS  basic/arpa_inet/inet_ntop
+PASS  basic/arpa_inet/inet_pton
+PASS  basic/arpa_inet/ntohl
+PASS  basic/arpa_inet/ntohs
+PASS  basic/ctype/isalnum
+PASS  basic/ctype/isalnum_l
+PASS  basic/ctype/isalpha
+PASS  basic/ctype/isalpha_l
+PASS  basic/ctype/isblank
+PASS  basic/ctype/isblank_l
+PASS  basic/ctype/iscntrl
+PASS  basic/ctype/iscntrl_l
+PASS  basic/ctype/isdigit
+PASS  basic/ctype/isdigit_l
+PASS  basic/ctype/isgraph
+PASS  basic/ctype/isgraph_l
+PASS  basic/ctype/islower
+PASS  basic/ctype/islower_l
+PASS  basic/ctype/isprint
+PASS  basic/ctype/isprint_l
+PASS  basic/ctype/ispunct
+PASS  basic/ctype/ispunct_l
+PASS  basic/ctype/isspace
+PASS  basic/ctype/isspace_l
+PASS  basic/ctype/isupper
+PASS  basic/ctype/isupper_l
+PASS  basic/ctype/isxdigit
+PASS  basic/ctype/isxdigit_l
+PASS  basic/ctype/tolower
+PASS  basic/ctype/tolower_l
+PASS  basic/ctype/toupper
+PASS  basic/ctype/toupper_l
+PASS  basic/dirent/alphasort
+PASS  basic/dirent/closedir
+PASS  basic/dirent/dirfd
+PASS  basic/dirent/fdopendir
+PASS  basic/dirent/opendir
+PASS  basic/dirent/posix_getdents
+PASS  basic/dirent/readdir
+PASS  basic/dirent/readdir_r
+PASS  basic/dirent/rewinddir
+PASS  basic/dirent/scandir
+PASS  basic/dirent/seekdir
+PASS  basic/dirent/telldir
+PASS  basic/dlfcn/dladdr
+PASS  basic/dlfcn/dlclose
+PASS  basic/dlfcn/dlerror
+PASS  basic/dlfcn/dlopen
+PASS  basic/dlfcn/dlsym
+PASS  basic/endian/be16toh
+PASS  basic/endian/be32toh
+PASS  basic/endian/be64toh
+PASS  basic/endian/htobe16
+PASS  basic/endian/htobe32
+PASS  basic/endian/htobe64
+PASS  basic/endian/htole16
+PASS  basic/endian/htole32
+PASS  basic/endian/htole64
+PASS  basic/endian/le16toh
+PASS  basic/endian/le32toh
+PASS  basic/endian/le64toh
+PASS  basic/fcntl/creat
+PASS  basic/fcntl/fcntl
+PASS  basic/fcntl/open
+PASS  basic/fcntl/openat
+PASS  basic/fcntl/posix_fadvise
+PASS  basic/fcntl/posix_fallocate
+PASS  basic/fmtmsg/fmtmsg
+PASS  basic/fnmatch/fnmatch
+PASS  basic/ftw/nftw
+PASS  basic/glob/glob
+PASS  basic/glob/globfree
+PASS  basic/grp/endgrent
+PASS  basic/grp/getgrent
+PASS  basic/grp/getgrgid
+PASS  basic/grp/getgrgid_r
+PASS  basic/grp/getgrnam
+PASS  basic/grp/getgrnam_r
+PASS  basic/grp/setgrent
+PASS  basic/iconv/iconv
+PASS  basic/iconv/iconv_close
+PASS  basic/iconv/iconv_open
+PASS  basic/inttypes/imaxabs
+PASS  basic/inttypes/imaxdiv
+PASS  basic/inttypes/strtoimax
+PASS  basic/inttypes/strtoumax
+PASS  basic/inttypes/wcstoimax
+PASS  basic/inttypes/wcstoumax
+PASS  basic/langinfo/nl_langinfo
+PASS  basic/langinfo/nl_langinfo_l
+PASS  basic/libgen/basename
+PASS  basic/libgen/dirname
+PASS  basic/libintl/bind_textdomain_codeset
+PASS  basic/libintl/bindtextdomain
+PASS  basic/libintl/dcgettext
+PASS  basic/libintl/dcgettext_l
+PASS  basic/libintl/dcngettext
+PASS  basic/libintl/dcngettext_l
+PASS  basic/libintl/dgettext
+PASS  basic/libintl/dgettext_l
+PASS  basic/libintl/dngettext
+PASS  basic/libintl/dngettext_l
+PASS  basic/libintl/gettext
+PASS  basic/libintl/gettext_l
+PASS  basic/libintl/ngettext
+PASS  basic/libintl/ngettext_l
+PASS  basic/libintl/textdomain
+PASS  basic/locale/duplocale
+PASS  basic/locale/freelocale
+PASS  basic/locale/getlocalename_l
+PASS  basic/locale/localeconv
+PASS  basic/locale/newlocale
+PASS  basic/locale/setlocale
+PASS  basic/locale/uselocale
+PASS  basic/math/binary128
+PASS  basic/math/binary128-transcendental
+PASS  basic/math/float16
+PASS  basic/monetary/strfmon
+PASS  basic/monetary/strfmon_l
+PASS  basic/mqueue/mq_close
+PASS  basic/mqueue/mq_getattr
+PASS  basic/mqueue/mq_notify
+PASS  basic/mqueue/mq_open
+PASS  basic/mqueue/mq_receive
+PASS  basic/mqueue/mq_send
+PASS  basic/mqueue/mq_setattr
+PASS  basic/mqueue/mq_timedreceive
+PASS  basic/mqueue/mq_timedsend
+PASS  basic/mqueue/mq_unlink
+PASS  basic/ndbm/dbm_clearerr
+PASS  basic/ndbm/dbm_close
+PASS  basic/ndbm/dbm_delete
+PASS  basic/ndbm/dbm_error
+PASS  basic/ndbm/dbm_fetch
+PASS  basic/ndbm/dbm_firstkey
+PASS  basic/ndbm/dbm_nextkey
+PASS  basic/ndbm/dbm_open
+PASS  basic/ndbm/dbm_store
+PASS  basic/net_if/if_freenameindex
+PASS  basic/net_if/if_indextoname
+PASS  basic/net_if/if_nameindex
+PASS  basic/net_if/if_nametoindex
+PASS  basic/netdb/endhostent
+PASS  basic/netdb/endnetent
+PASS  basic/netdb/endprotoent
+PASS  basic/netdb/endservent
+PASS  basic/netdb/freeaddrinfo
+PASS  basic/netdb/gai_strerror
+PASS  basic/netdb/getaddrinfo
+PASS  basic/netdb/gethostent
+PASS  basic/netdb/getnameinfo
+PASS  basic/netdb/getnetbyaddr
+PASS  basic/netdb/getnetbyname
+PASS  basic/netdb/getnetent
+PASS  basic/netdb/getprotobyname
+PASS  basic/netdb/getprotobynumber
+PASS  basic/netdb/getprotoent
+PASS  basic/netdb/getservbyname
+PASS  basic/netdb/getservbyport
+PASS  basic/netdb/getservent
+PASS  basic/netdb/sethostent
+PASS  basic/netdb/setnetent
+PASS  basic/netdb/setprotoent
+PASS  basic/netdb/setservent
+PASS  basic/netinet_in/htonl
+PASS  basic/netinet_in/htons
+PASS  basic/netinet_in/ntohl
+PASS  basic/netinet_in/ntohs
+PASS  basic/nl_types/catclose
+PASS  basic/nl_types/catgets
+PASS  basic/nl_types/catopen
+PASS  basic/poll/poll
+PASS  basic/poll/ppoll
+PASS  basic/pthread/atomic_wide
+PASS  basic/pthread/pthread_atfork
+PASS  basic/pthread/pthread_attr_destroy
+PASS  basic/pthread/pthread_attr_getdetachstate
+PASS  basic/pthread/pthread_attr_getguardsize
+PASS  basic/pthread/pthread_attr_getinheritsched
+PASS  basic/pthread/pthread_attr_getschedparam
+PASS  basic/pthread/pthread_attr_getschedpolicy
+PASS  basic/pthread/pthread_attr_getscope
+PASS  basic/pthread/pthread_attr_getstack
+PASS  basic/pthread/pthread_attr_getstacksize
+PASS  basic/pthread/pthread_attr_init
+PASS  basic/pthread/pthread_attr_setdetachstate
+PASS  basic/pthread/pthread_attr_setguardsize
+PASS  basic/pthread/pthread_attr_setinheritsched
+PASS  basic/pthread/pthread_attr_setschedparam
+PASS  basic/pthread/pthread_attr_setschedpolicy
+PASS  basic/pthread/pthread_attr_setscope
+PASS  basic/pthread/pthread_attr_setstack
+PASS  basic/pthread/pthread_attr_setstacksize
+PASS  basic/pthread/pthread_barrier_destroy
+PASS  basic/pthread/pthread_barrier_init
+PASS  basic/pthread/pthread_barrier_wait
+PASS  basic/pthread/pthread_barrierattr_destroy
+PASS  basic/pthread/pthread_barrierattr_getpshared
+PASS  basic/pthread/pthread_barrierattr_init
+PASS  basic/pthread/pthread_barrierattr_setpshared
+PASS  basic/pthread/pthread_cancel
+PASS  basic/pthread/pthread_cleanup_pop
+PASS  basic/pthread/pthread_cleanup_push
+PASS  basic/pthread/pthread_cond_broadcast
+PASS  basic/pthread/pthread_cond_clockwait
+PASS  basic/pthread/pthread_cond_destroy
+PASS  basic/pthread/pthread_cond_init
+PASS  basic/pthread/pthread_cond_signal
+PASS  basic/pthread/pthread_cond_timedwait
+PASS  basic/pthread/pthread_cond_wait
+PASS  basic/pthread/pthread_condattr_destroy
+PASS  basic/pthread/pthread_condattr_getclock
+PASS  basic/pthread/pthread_condattr_getpshared
+PASS  basic/pthread/pthread_condattr_init
+PASS  basic/pthread/pthread_condattr_setclock
+PASS  basic/pthread/pthread_condattr_setpshared
+PASS  basic/pthread/pthread_create
+PASS  basic/pthread/pthread_detach
+PASS  basic/pthread/pthread_equal
+PASS  basic/pthread/pthread_exit
+PASS  basic/pthread/pthread_getcpuclockid
+PASS  basic/pthread/pthread_getschedparam
+PASS  basic/pthread/pthread_getspecific
+PASS  basic/pthread/pthread_join
+PASS  basic/pthread/pthread_key_create
+PASS  basic/pthread/pthread_key_delete
+PASS  basic/pthread/pthread_mutex_clocklock
+PASS  basic/pthread/pthread_mutex_consistent
+PASS  basic/pthread/pthread_mutex_destroy
+PASS  basic/pthread/pthread_mutex_getprioceiling
+PASS  basic/pthread/pthread_mutex_init
+PASS  basic/pthread/pthread_mutex_lock
+PASS  basic/pthread/pthread_mutex_setprioceiling
+PASS  basic/pthread/pthread_mutex_timedlock
+PASS  basic/pthread/pthread_mutex_trylock
+PASS  basic/pthread/pthread_mutex_unlock
+PASS  basic/pthread/pthread_mutexattr_destroy
+PASS  basic/pthread/pthread_mutexattr_getprioceiling
+PASS  basic/pthread/pthread_mutexattr_getprotocol
+PASS  basic/pthread/pthread_mutexattr_getpshared
+PASS  basic/pthread/pthread_mutexattr_getrobust
+PASS  basic/pthread/pthread_mutexattr_gettype
+PASS  basic/pthread/pthread_mutexattr_init
+PASS  basic/pthread/pthread_mutexattr_setprioceiling
+PASS  basic/pthread/pthread_mutexattr_setprotocol
+PASS  basic/pthread/pthread_mutexattr_setpshared
+PASS  basic/pthread/pthread_mutexattr_setrobust
+PASS  basic/pthread/pthread_mutexattr_settype
+PASS  basic/pthread/pthread_once
+PASS  basic/pthread/pthread_rwlock_clockrdlock
+PASS  basic/pthread/pthread_rwlock_clockwrlock
+PASS  basic/pthread/pthread_rwlock_destroy
+PASS  basic/pthread/pthread_rwlock_init
+PASS  basic/pthread/pthread_rwlock_rdlock
+PASS  basic/pthread/pthread_rwlock_timedrdlock
+PASS  basic/pthread/pthread_rwlock_timedwrlock
+PASS  basic/pthread/pthread_rwlock_tryrdlock
+PASS  basic/pthread/pthread_rwlock_trywrlock
+PASS  basic/pthread/pthread_rwlock_unlock
+PASS  basic/pthread/pthread_rwlock_wrlock
+PASS  basic/pthread/pthread_rwlockattr_destroy
+PASS  basic/pthread/pthread_rwlockattr_getpshared
+PASS  basic/pthread/pthread_rwlockattr_init
+PASS  basic/pthread/pthread_rwlockattr_setpshared
+PASS  basic/pthread/pthread_self
+PASS  basic/pthread/pthread_setcancelstate
+PASS  basic/pthread/pthread_setschedparam
+PASS  basic/pthread/pthread_setschedprio
+PASS  basic/pthread/pthread_setspecific
+PASS  basic/pthread/pthread_spin_destroy
+PASS  basic/pthread/pthread_spin_init
+PASS  basic/pthread/pthread_spin_lock
+PASS  basic/pthread/pthread_spin_trylock
+PASS  basic/pthread/pthread_spin_unlock
+PASS  basic/pthread/pthread_stack_snprintf_varargs
+PASS  basic/pthread/pthread_testcancel
+PASS  basic/pwd/endpwent
+PASS  basic/pwd/getpwent
+PASS  basic/pwd/getpwnam
+PASS  basic/pwd/getpwnam_r
+PASS  basic/pwd/getpwuid
+PASS  basic/pwd/getpwuid_r
+PASS  basic/pwd/setpwent
+PASS  basic/regex/regcomp
+PASS  basic/regex/regerror
+PASS  basic/regex/regexec
+PASS  basic/regex/regfree
+PASS  basic/sched/sched_get_priority_max
+PASS  basic/sched/sched_get_priority_min
+PASS  basic/sched/sched_getparam
+PASS  basic/sched/sched_getscheduler
+PASS  basic/sched/sched_rr_get_interval
+PASS  basic/sched/sched_setparam
+PASS  basic/sched/sched_setscheduler
+PASS  basic/sched/sched_yield
+PASS  basic/search/hcreate
+PASS  basic/search/hdestroy
+PASS  basic/search/hsearch
+PASS  basic/search/insque
+PASS  basic/search/lfind
+PASS  basic/search/lsearch
+PASS  basic/search/remque
+PASS  basic/search/tdelete
+PASS  basic/search/tfind
+PASS  basic/search/tsearch
+PASS  basic/search/twalk
+PASS  basic/semaphore/sem_clockwait
+PASS  basic/semaphore/sem_close
+PASS  basic/semaphore/sem_destroy
+PASS  basic/semaphore/sem_getvalue
+PASS  basic/semaphore/sem_init
+PASS  basic/semaphore/sem_open
+PASS  basic/semaphore/sem_post
+PASS  basic/semaphore/sem_timedwait
+PASS  basic/semaphore/sem_trywait
+PASS  basic/semaphore/sem_unlink
+PASS  basic/semaphore/sem_wait
+PASS  basic/setjmp/longjmp
+PASS  basic/setjmp/setjmp
+PASS  basic/setjmp/siglongjmp
+PASS  basic/setjmp/sigsetjmp
+PASS  basic/signal/kill
+PASS  basic/signal/killpg
+PASS  basic/signal/psiginfo
+PASS  basic/signal/psignal
+PASS  basic/signal/pthread_kill
+PASS  basic/signal/pthread_sigmask
+PASS  basic/signal/raise
+PASS  basic/signal/sig2str
+PASS  basic/signal/sigaction
+PASS  basic/signal/sigaddset
+PASS  basic/signal/sigaltstack
+PASS  basic/signal/sigdelset
+PASS  basic/signal/sigemptyset
+PASS  basic/signal/sigfillset
+PASS  basic/signal/sigismember
+PASS  basic/signal/signal
+PASS  basic/signal/sigpending
+PASS  basic/signal/sigprocmask
+PASS  basic/signal/sigqueue
+PASS  basic/signal/sigsuspend
+PASS  basic/signal/sigtimedwait
+PASS  basic/signal/sigwait
+PASS  basic/signal/sigwaitinfo
+PASS  basic/signal/str2sig
+PASS  basic/spawn/posix_spawn
+PASS  basic/spawn/posix_spawn_file_actions_addchdir
+PASS  basic/spawn/posix_spawn_file_actions_addclose
+PASS  basic/spawn/posix_spawn_file_actions_adddup2
+PASS  basic/spawn/posix_spawn_file_actions_addfchdir
+PASS  basic/spawn/posix_spawn_file_actions_addopen
+PASS  basic/spawn/posix_spawn_file_actions_destroy
+PASS  basic/spawn/posix_spawn_file_actions_init
+PASS  basic/spawn/posix_spawn_large_environment
+PASS  basic/spawn/posix_spawnattr_destroy
+PASS  basic/spawn/posix_spawnattr_getflags
+PASS  basic/spawn/posix_spawnattr_getpgroup
+PASS  basic/spawn/posix_spawnattr_getschedparam
+PASS  basic/spawn/posix_spawnattr_getschedpolicy
+PASS  basic/spawn/posix_spawnattr_getsigdefault
+PASS  basic/spawn/posix_spawnattr_getsigmask
+PASS  basic/spawn/posix_spawnattr_init
+PASS  basic/spawn/posix_spawnattr_setflags
+PASS  basic/spawn/posix_spawnattr_setpgroup
+PASS  basic/spawn/posix_spawnattr_setschedparam
+PASS  basic/spawn/posix_spawnattr_setschedpolicy
+PASS  basic/spawn/posix_spawnattr_setsigdefault
+PASS  basic/spawn/posix_spawnattr_setsigmask
+PASS  basic/spawn/posix_spawnp
+PASS  basic/stdatomic/atomic_flag_clear
+PASS  basic/stdatomic/atomic_flag_clear_explicit
+PASS  basic/stdatomic/atomic_flag_test_and_set
+PASS  basic/stdatomic/atomic_flag_test_and_set_explicit
+PASS  basic/stdatomic/atomic_signal_fence
+PASS  basic/stdatomic/atomic_thread_fence
+PASS  basic/stdio/asprintf
+PASS  basic/stdio/clearerr
+PASS  basic/stdio/ctermid
+PASS  basic/stdio/dprintf
+PASS  basic/stdio/fclose
+PASS  basic/stdio/fdopen
+PASS  basic/stdio/feof
+PASS  basic/stdio/ferror
+PASS  basic/stdio/fflush
+PASS  basic/stdio/fgetc
+PASS  basic/stdio/fgetpos
+PASS  basic/stdio/fgets
+PASS  basic/stdio/fileno
+PASS  basic/stdio/flockfile
+PASS  basic/stdio/fmemopen
+PASS  basic/stdio/fopen
+PASS  basic/stdio/fprintf
+PASS  basic/stdio/fputc
+PASS  basic/stdio/fputs
+PASS  basic/stdio/fread
+PASS  basic/stdio/freopen
+PASS  basic/stdio/fscanf
+PASS  basic/stdio/fseek
+PASS  basic/stdio/fseeko
+PASS  basic/stdio/fsetpos
+PASS  basic/stdio/ftell
+PASS  basic/stdio/ftello
+PASS  basic/stdio/ftrylockfile
+PASS  basic/stdio/funlockfile
+PASS  basic/stdio/fwrite
+PASS  basic/stdio/getc
+PASS  basic/stdio/getc_unlocked
+PASS  basic/stdio/getchar
+PASS  basic/stdio/getchar_unlocked
+PASS  basic/stdio/getdelim
+PASS  basic/stdio/getline
+PASS  basic/stdio/open_memstream
+PASS  basic/stdio/pclose
+PASS  basic/stdio/perror
+PASS  basic/stdio/popen
+PASS  basic/stdio/printf
+PASS  basic/stdio/putc
+PASS  basic/stdio/putc_unlocked
+PASS  basic/stdio/putchar
+PASS  basic/stdio/putchar_unlocked
+PASS  basic/stdio/puts
+PASS  basic/stdio/remove
+PASS  basic/stdio/rename
+PASS  basic/stdio/renameat
+PASS  basic/stdio/rewind
+PASS  basic/stdio/scanf
+PASS  basic/stdio/setbuf
+PASS  basic/stdio/setvbuf
+PASS  basic/stdio/snprintf
+PASS  basic/stdio/sprintf
+PASS  basic/stdio/sscanf
+PASS  basic/stdio/tmpfile
+PASS  basic/stdio/tmpnam
+PASS  basic/stdio/ungetc
+PASS  basic/stdio/vasprintf
+PASS  basic/stdio/vdprintf
+PASS  basic/stdio/vfprintf
+PASS  basic/stdio/vfscanf
+PASS  basic/stdio/vprintf
+PASS  basic/stdio/vscanf
+PASS  basic/stdio/vsnprintf
+PASS  basic/stdio/vsprintf
+PASS  basic/stdio/vsscanf
+PASS  basic/stdlib/_Exit
+PASS  basic/stdlib/a64l
+PASS  basic/stdlib/abort
+PASS  basic/stdlib/abs
+PASS  basic/stdlib/aligned_alloc
+PASS  basic/stdlib/at_quick_exit
+PASS  basic/stdlib/atexit
+PASS  basic/stdlib/atof
+PASS  basic/stdlib/atoi
+PASS  basic/stdlib/atol
+PASS  basic/stdlib/atoll
+PASS  basic/stdlib/bsearch
+PASS  basic/stdlib/calloc
+PASS  basic/stdlib/div
+PASS  basic/stdlib/drand48
+PASS  basic/stdlib/erand48
+PASS  basic/stdlib/exit
+PASS  basic/stdlib/free
+PASS  basic/stdlib/getenv
+PASS  basic/stdlib/getsubopt
+PASS  basic/stdlib/grantpt
+PASS  basic/stdlib/initstate
+PASS  basic/stdlib/jrand48
+PASS  basic/stdlib/l64a
+PASS  basic/stdlib/labs
+PASS  basic/stdlib/lcong48
+PASS  basic/stdlib/ldiv
+PASS  basic/stdlib/llabs
+PASS  basic/stdlib/lldiv
+PASS  basic/stdlib/lrand48
+PASS  basic/stdlib/malloc
+PASS  basic/stdlib/mblen
+PASS  basic/stdlib/mbstowcs
+PASS  basic/stdlib/mbtowc
+PASS  basic/stdlib/mkdtemp
+PASS  basic/stdlib/mkostemp
+PASS  basic/stdlib/mkstemp
+PASS  basic/stdlib/mrand48
+PASS  basic/stdlib/nrand48
+PASS  basic/stdlib/posix_memalign
+PASS  basic/stdlib/posix_openpt
+PASS  basic/stdlib/ptsname
+PASS  basic/stdlib/ptsname_r
+PASS  basic/stdlib/putenv
+PASS  basic/stdlib/qsort
+PASS  basic/stdlib/qsort_r
+PASS  basic/stdlib/quick_exit
+PASS  basic/stdlib/rand
+PASS  basic/stdlib/random
+PASS  basic/stdlib/realloc
+PASS  basic/stdlib/reallocarray
+PASS  basic/stdlib/realpath
+PASS  basic/stdlib/secure_getenv
+PASS  basic/stdlib/seed48
+PASS  basic/stdlib/setenv
+PASS  basic/stdlib/setkey
+PASS  basic/stdlib/setstate
+PASS  basic/stdlib/srand
+PASS  basic/stdlib/srand48
+PASS  basic/stdlib/srandom
+PASS  basic/stdlib/strtod
+PASS  basic/stdlib/strtof
+PASS  basic/stdlib/strtol
+PASS  basic/stdlib/strtold
+PASS  basic/stdlib/strtoll
+PASS  basic/stdlib/strtoul
+PASS  basic/stdlib/strtoull
+PASS  basic/stdlib/system
+PASS  basic/stdlib/unlockpt
+PASS  basic/stdlib/unsetenv
+PASS  basic/stdlib/wcstombs
+PASS  basic/stdlib/wctomb
+PASS  basic/string/memccpy
+PASS  basic/string/memchr
+PASS  basic/string/memcmp
+PASS  basic/string/memcpy
+PASS  basic/string/memmem
+PASS  basic/string/memmove
+PASS  basic/string/memset
+PASS  basic/string/stpcpy
+PASS  basic/string/stpncpy
+PASS  basic/string/strcat
+PASS  basic/string/strchr
+PASS  basic/string/strcmp
+PASS  basic/string/strcoll
+PASS  basic/string/strcoll_l
+PASS  basic/string/strcpy
+PASS  basic/string/strcspn
+PASS  basic/string/strdup
+PASS  basic/string/strerror
+PASS  basic/string/strerror_l
+PASS  basic/string/strerror_r
+PASS  basic/string/strlcat
+PASS  basic/string/strlcpy
+PASS  basic/string/strlen
+PASS  basic/string/strncat
+PASS  basic/string/strncmp
+PASS  basic/string/strncpy
+PASS  basic/string/strndup
+PASS  basic/string/strnlen
+PASS  basic/string/strpbrk
+PASS  basic/string/strrchr
+PASS  basic/string/strsignal
+PASS  basic/string/strspn
+PASS  basic/string/strstr
+PASS  basic/string/strtok
+PASS  basic/string/strtok_r
+PASS  basic/string/strxfrm
+PASS  basic/string/strxfrm_l
+PASS  basic/strings/ffs
+PASS  basic/strings/ffsl
+PASS  basic/strings/strcasecmp
+PASS  basic/strings/strcasecmp_l
+PASS  basic/strings/strncasecmp
+PASS  basic/strings/strncasecmp_l
+PASS  basic/sys_auxv/getauxval
+PASS  basic/sys_ioctl/ioctl-reaches-the-kernel
+PASS  basic/sys_ipc/ftok
+PASS  basic/sys_mman/mlock
+PASS  basic/sys_mman/mlockall
+PASS  basic/sys_mman/mmap
+PASS  basic/sys_mman/msync
+PASS  basic/sys_mman/munlock
+PASS  basic/sys_mman/munlockall
+PASS  basic/sys_mman/munmap
+PASS  basic/sys_mman/posix_madvise
+PASS  basic/sys_mman/posix_mem_offset
+PASS  basic/sys_mman/posix_typed_mem_get_info
+PASS  basic/sys_mman/posix_typed_mem_open
+PASS  basic/sys_mman/shm_open
+PASS  basic/sys_mman/shm_unlink
+PASS  basic/sys_msg/msgctl
+PASS  basic/sys_msg/msgget
+PASS  basic/sys_msg/msgrcv
+PASS  basic/sys_msg/msgsnd
+PASS  basic/sys_resource/getpriority
+PASS  basic/sys_resource/getrlimit
+PASS  basic/sys_resource/getrusage
+PASS  basic/sys_resource/setpriority
+PASS  basic/sys_resource/setrlimit
+PASS  basic/sys_select/FD_CLR
+PASS  basic/sys_select/FD_ISSET
+PASS  basic/sys_select/FD_SET
+PASS  basic/sys_select/FD_ZERO
+PASS  basic/sys_select/pselect
+TIME  basic/sys_select/select (timeout)
+  exit: 124
+PASS  basic/sys_sem/semctl
+PASS  basic/sys_sem/semget
+PASS  basic/sys_sem/semop
+PASS  basic/sys_shm/shmat
+PASS  basic/sys_shm/shmctl
+PASS  basic/sys_shm/shmdt
+PASS  basic/sys_shm/shmget
+PASS  basic/sys_socket/accept
+PASS  basic/sys_socket/accept4
+PASS  basic/sys_socket/bind
+PASS  basic/sys_socket/connect
+PASS  basic/sys_socket/getpeername
+PASS  basic/sys_socket/getsockname
+PASS  basic/sys_socket/getsockopt
+PASS  basic/sys_socket/listen
+PASS  basic/sys_socket/recv
+PASS  basic/sys_socket/recvfrom
+PASS  basic/sys_socket/recvmsg
+PASS  basic/sys_socket/select-wide
+PASS  basic/sys_socket/send
+PASS  basic/sys_socket/sendmsg
+PASS  basic/sys_socket/sendto
+PASS  basic/sys_socket/setsockopt
+PASS  basic/sys_socket/setsockopt-reaches-the-kernel
+PASS  basic/sys_socket/shutdown
+PASS  basic/sys_socket/sockatmark
+PASS  basic/sys_socket/socket
+PASS  basic/sys_socket/socketpair
+PASS  basic/sys_socket/tcp-accept-send-recv
+PASS  basic/sys_socket/tcp-bind-listen-conflicts
+PASS  basic/sys_socket/tcp-nonblock-connect-refused-so-error
+PASS  basic/sys_socket/tcp-nonblock-connect-so-error
+PASS  basic/sys_socket/tcp-peer-close-eof-epipe
+PASS  basic/sys_socket/tcp-poll-readiness
+PASS  basic/sys_socket/tcp-shutdown-half-close
+PASS  basic/sys_socket/tcp-shutdown-matrix
+PASS  basic/sys_socket/unix-peercred
+PASS  basic/sys_socket/unix-stream-capacity
+PASS  basic/sys_stat/chmod
+PASS  basic/sys_stat/fchmod
+PASS  basic/sys_stat/fchmodat
+PASS  basic/sys_stat/fstat
+PASS  basic/sys_stat/fstatat
+PASS  basic/sys_stat/futimens
+PASS  basic/sys_stat/lstat
+PASS  basic/sys_stat/mkdir
+PASS  basic/sys_stat/mkdirat
+PASS  basic/sys_stat/mkfifo
+PASS  basic/sys_stat/mkfifoat
+PASS  basic/sys_stat/mknod
+PASS  basic/sys_stat/mknodat
+PASS  basic/sys_stat/stat
+FAIL  basic/sys_stat/stat-unreported-fields
+  fstat: st_blksize was 4096, expected 0
+PASS  basic/sys_stat/umask
+PASS  basic/sys_stat/utimensat
+PASS  basic/sys_statvfs/fstatvfs
+PASS  basic/sys_statvfs/statvfs
+TIME  basic/sys_time/select (timeout)
+  exit: 124
+PASS  basic/sys_time/utimes
+PASS  basic/sys_times/times
+PASS  basic/sys_uio/readv
+PASS  basic/sys_uio/writev
+PASS  basic/sys_utsname/uname
+PASS  basic/sys_wait/wait
+PASS  basic/sys_wait/waitid
+PASS  basic/sys_wait/waitpid
+PASS  basic/syslog/openlog
+PASS  basic/syslog/setlogmask
+PASS  basic/termios/cfgetispeed
+PASS  basic/termios/cfgetospeed
+PASS  basic/termios/cfsetispeed
+PASS  basic/termios/cfsetospeed
+PASS  basic/termios/tcdrain
+PASS  basic/termios/tcflow
+PASS  basic/termios/tcflush
+PASS  basic/termios/tcgetattr
+PASS  basic/termios/tcgetsid
+PASS  basic/termios/tcgetwinsize
+PASS  basic/termios/tcsendbreak
+PASS  basic/termios/tcsetattr
+PASS  basic/termios/tcsetwinsize
+PASS  basic/threads/call_once
+PASS  basic/threads/cnd_broadcast
+PASS  basic/threads/cnd_destroy
+PASS  basic/threads/cnd_init
+PASS  basic/threads/cnd_signal
+PASS  basic/threads/cnd_timedwait
+PASS  basic/threads/cnd_wait
+PASS  basic/threads/mtx_destroy
+PASS  basic/threads/mtx_init
+PASS  basic/threads/mtx_lock
+PASS  basic/threads/mtx_timedlock
+PASS  basic/threads/mtx_trylock
+PASS  basic/threads/mtx_unlock
+PASS  basic/threads/thrd_create
+PASS  basic/threads/thrd_current
+PASS  basic/threads/thrd_detach
+PASS  basic/threads/thrd_equal
+PASS  basic/threads/thrd_exit
+PASS  basic/threads/thrd_join
+PASS  basic/threads/thrd_sleep
+PASS  basic/threads/thrd_yield
+PASS  basic/threads/tss_create
+PASS  basic/threads/tss_delete
+PASS  basic/threads/tss_get
+PASS  basic/threads/tss_set
+PASS  basic/time/asctime
+PASS  basic/time/clock
+PASS  basic/time/clock_getcpuclockid
+PASS  basic/time/clock_getres
+PASS  basic/time/clock_gettime
+PASS  basic/time/clock_nanosleep
+PASS  basic/time/clock_settime
+PASS  basic/time/ctime
+PASS  basic/time/difftime
+PASS  basic/time/getdate
+PASS  basic/time/gmtime
+PASS  basic/time/gmtime_r
+PASS  basic/time/localtime
+PASS  basic/time/localtime_r
+PASS  basic/time/mktime
+PASS  basic/time/nanosleep
+PASS  basic/time/strftime
+PASS  basic/time/strftime_l
+PASS  basic/time/strptime
+PASS  basic/time/time
+PASS  basic/time/timer_create
+PASS  basic/time/timer_delete
+PASS  basic/time/timer_getoverrun
+PASS  basic/time/timer_gettime
+PASS  basic/time/timer_settime
+PASS  basic/time/timespec_get
+PASS  basic/time/tzset
+PASS  basic/uchar/c16rtomb
+PASS  basic/uchar/c32rtomb
+PASS  basic/uchar/mbrtoc16
+PASS  basic/uchar/mbrtoc32
+PASS  basic/unistd/_Fork
+PASS  basic/unistd/_exit
+PASS  basic/unistd/access
+PASS  basic/unistd/alarm
+PASS  basic/unistd/chdir
+PASS  basic/unistd/chown
+PASS  basic/unistd/close
+PASS  basic/unistd/confstr
+PASS  basic/unistd/crypt
+PASS  basic/unistd/dup
+PASS  basic/unistd/dup2
+PASS  basic/unistd/dup3
+PASS  basic/unistd/encrypt
+PASS  basic/unistd/execl
+PASS  basic/unistd/execle
+PASS  basic/unistd/execlp
+PASS  basic/unistd/execv
+PASS  basic/unistd/execve
+PASS  basic/unistd/execvp
+PASS  basic/unistd/faccessat
+PASS  basic/unistd/fchdir
+PASS  basic/unistd/fchown
+PASS  basic/unistd/fchownat
+PASS  basic/unistd/fdatasync
+PASS  basic/unistd/fexecve
+PASS  basic/unistd/fork
+PASS  basic/unistd/fsync
+PASS  basic/unistd/fsync-directory
+PASS  basic/unistd/ftruncate
+PASS  basic/unistd/getcwd
+PASS  basic/unistd/getegid
+PASS  basic/unistd/getentropy
+PASS  basic/unistd/geteuid
+PASS  basic/unistd/getgid
+PASS  basic/unistd/getgroups
+PASS  basic/unistd/gethostid
+PASS  basic/unistd/gethostname
+PASS  basic/unistd/getlogin
+PASS  basic/unistd/getlogin_r
+PASS  basic/unistd/getopt
+PASS  basic/unistd/getpgid
+PASS  basic/unistd/getpgrp
+PASS  basic/unistd/getpid
+PASS  basic/unistd/getppid
+PASS  basic/unistd/getresgid
+PASS  basic/unistd/getresuid
+PASS  basic/unistd/getsid
+PASS  basic/unistd/getuid
+PASS  basic/unistd/isatty
+PASS  basic/unistd/lchown
+PASS  basic/unistd/link
+PASS  basic/unistd/linkat
+PASS  basic/unistd/lockf
+PASS  basic/unistd/lseek
+PASS  basic/unistd/nice
+PASS  basic/unistd/pause
+PASS  basic/unistd/pipe
+PASS  basic/unistd/pipe2
+PASS  basic/unistd/posix_close
+PASS  basic/unistd/pread
+PASS  basic/unistd/pwrite
+PASS  basic/unistd/read
+PASS  basic/unistd/readlink
+PASS  basic/unistd/readlinkat
+PASS  basic/unistd/rmdir
+PASS  basic/unistd/setegid
+PASS  basic/unistd/seteuid
+PASS  basic/unistd/setgid
+PASS  basic/unistd/setpgid
+PASS  basic/unistd/setregid
+PASS  basic/unistd/setresgid
+PASS  basic/unistd/setresuid
+PASS  basic/unistd/setreuid
+PASS  basic/unistd/setsid
+PASS  basic/unistd/setuid
+PASS  basic/unistd/sleep
+PASS  basic/unistd/swab
+PASS  basic/unistd/symlink
+PASS  basic/unistd/symlinkat
+PASS  basic/unistd/sync
+PASS  basic/unistd/sysconf
+PASS  basic/unistd/tcgetpgrp
+PASS  basic/unistd/tcsetpgrp
+PASS  basic/unistd/truncate
+PASS  basic/unistd/ttyname
+PASS  basic/unistd/ttyname_r
+PASS  basic/unistd/unlink
+PASS  basic/unistd/unlinkat
+PASS  basic/unistd/unlinkat-kernel-filesystems
+PASS  basic/unistd/write
+PASS  basic/utmpx/endutxent
+PASS  basic/utmpx/getutxent
+PASS  basic/utmpx/getutxid
+PASS  basic/utmpx/getutxline
+PASS  basic/utmpx/pututxline
+PASS  basic/utmpx/setutxent
+PASS  basic/wchar/btowc
+PASS  basic/wchar/fgetwc
+PASS  basic/wchar/fgetws
+PASS  basic/wchar/fputwc
+PASS  basic/wchar/fputws
+PASS  basic/wchar/fwide
+PASS  basic/wchar/fwprintf
+PASS  basic/wchar/fwscanf
+PASS  basic/wchar/getwc
+PASS  basic/wchar/getwchar
+PASS  basic/wchar/mbrlen
+PASS  basic/wchar/mbrtowc
+PASS  basic/wchar/mbsinit
+PASS  basic/wchar/mbsnrtowcs
+PASS  basic/wchar/mbsrtowcs
+PASS  basic/wchar/open_wmemstream
+PASS  basic/wchar/putwc
+PASS  basic/wchar/putwchar
+PASS  basic/wchar/swprintf
+PASS  basic/wchar/swscanf
+PASS  basic/wchar/ungetwc
+PASS  basic/wchar/vfwprintf
+PASS  basic/wchar/vfwscanf
+PASS  basic/wchar/vswprintf
+PASS  basic/wchar/vswscanf
+PASS  basic/wchar/vwprintf
+PASS  basic/wchar/vwscanf
+PASS  basic/wchar/wcpcpy
+PASS  basic/wchar/wcpncpy
+PASS  basic/wchar/wcrtomb
+PASS  basic/wchar/wcscasecmp
+PASS  basic/wchar/wcscasecmp_l
+PASS  basic/wchar/wcscat
+PASS  basic/wchar/wcschr
+PASS  basic/wchar/wcscmp
+PASS  basic/wchar/wcscoll
+PASS  basic/wchar/wcscoll_l
+PASS  basic/wchar/wcscpy
+PASS  basic/wchar/wcscspn
+PASS  basic/wchar/wcsdup
+PASS  basic/wchar/wcsftime
+PASS  basic/wchar/wcslcat
+PASS  basic/wchar/wcslcpy
+PASS  basic/wchar/wcslen
+PASS  basic/wchar/wcsncasecmp
+PASS  basic/wchar/wcsncasecmp_l
+PASS  basic/wchar/wcsncat
+PASS  basic/wchar/wcsncmp
+PASS  basic/wchar/wcsncpy
+PASS  basic/wchar/wcsnlen
+PASS  basic/wchar/wcsnrtombs
+PASS  basic/wchar/wcspbrk
+PASS  basic/wchar/wcsrchr
+PASS  basic/wchar/wcsrtombs
+PASS  basic/wchar/wcsspn
+PASS  basic/wchar/wcsstr
+PASS  basic/wchar/wcstod
+PASS  basic/wchar/wcstof
+PASS  basic/wchar/wcstok
+PASS  basic/wchar/wcstol
+PASS  basic/wchar/wcstold
+PASS  basic/wchar/wcstoll
+PASS  basic/wchar/wcstoul
+PASS  basic/wchar/wcstoull
+PASS  basic/wchar/wcswidth
+PASS  basic/wchar/wcsxfrm
+PASS  basic/wchar/wcsxfrm_l
+PASS  basic/wchar/wctob
+PASS  basic/wchar/wcwidth
+PASS  basic/wchar/wmemchr
+PASS  basic/wchar/wmemcmp
+PASS  basic/wchar/wmemcpy
+PASS  basic/wchar/wmemmove
+PASS  basic/wchar/wmemset
+PASS  basic/wchar/wprintf
+PASS  basic/wchar/wscanf
+PASS  basic/wctype/iswalnum
+PASS  basic/wctype/iswalnum_l
+PASS  basic/wctype/iswalpha
+PASS  basic/wctype/iswalpha_l
+PASS  basic/wctype/iswblank
+PASS  basic/wctype/iswblank_l
+PASS  basic/wctype/iswcntrl
+PASS  basic/wctype/iswcntrl_l
+PASS  basic/wctype/iswctype
+PASS  basic/wctype/iswctype_l
+PASS  basic/wctype/iswdigit
+PASS  basic/wctype/iswdigit_l
+PASS  basic/wctype/iswgraph
+PASS  basic/wctype/iswgraph_l
+PASS  basic/wctype/iswlower
+PASS  basic/wctype/iswlower_l
+PASS  basic/wctype/iswprint
+PASS  basic/wctype/iswprint_l
+PASS  basic/wctype/iswpunct
+PASS  basic/wctype/iswpunct_l
+PASS  basic/wctype/iswspace
+PASS  basic/wctype/iswspace_l
+PASS  basic/wctype/iswupper
+PASS  basic/wctype/iswupper_l
+PASS  basic/wctype/iswxdigit
+PASS  basic/wctype/iswxdigit_l
+PASS  basic/wctype/towctrans
+PASS  basic/wctype/towctrans_l
+PASS  basic/wctype/towlower
+PASS  basic/wctype/towlower_l
+PASS  basic/wctype/towupper
+PASS  basic/wctype/towupper_l
+PASS  basic/wctype/wctrans
+PASS  basic/wctype/wctrans_l
+PASS  basic/wctype/wctype
+PASS  basic/wctype/wctype_l
+PASS  basic/wordexp/wordexp
+PASS  basic/wordexp/wordfree
+
+===== malloc tests =====
+
+  Discovered 3 tests
+  Building 3 tests (14 parallel)...
+  Running 3 tests (14 parallel)...
+PASS  malloc/malloc-0
+PASS  malloc/realloc-0
+PASS  malloc/realloc-null-0
+
+===== stdio tests =====
+
+  Discovered 7 tests
+  Building 7 tests (14 parallel)...
+  Running 7 tests (14 parallel)...
+PASS  stdio/printf-F-uppercase-pad-inf
+PASS  stdio/printf-Lf-width-precision-pos-args
+PASS  stdio/printf-c-pos-args
+PASS  stdio/printf-f-pad-inf
+PASS  stdio/printf-g-hash
+PASS  stdio/printf-g-negative-precision
+PASS  stdio/printf-g-negative-width
+
+===== io tests =====
+
+  Discovered 55 tests
+  Building 55 tests (14 parallel)...
+  Running 55 tests (14 parallel)...
+PASS  io/dup3-clofork-fork
+PASS  io/ofd-getlk-rd
+PASS  io/ofd-getlk-un
+PASS  io/ofd-getlk-wr
+PASS  io/ofd-setlk-rd
+PASS  io/ofd-setlk-rd-dup
+PASS  io/ofd-setlk-rd-dup-rd
+PASS  io/ofd-setlk-rd-dup-wr
+PASS  io/ofd-setlk-rd-reopen
+PASS  io/ofd-setlk-rd-reopen-rd
+PASS  io/ofd-setlk-rd-reopen-wr
+PASS  io/ofd-setlk-rd-un
+PASS  io/ofd-setlk-rd-un-dup
+PASS  io/ofd-setlk-rd-un-dup-rd
+PASS  io/ofd-setlk-rd-un-dup-wr
+PASS  io/ofd-setlk-rd-un-reopen
+PASS  io/ofd-setlk-rd-un-reopen-rd
+PASS  io/ofd-setlk-rd-un-reopen-wr
+PASS  io/ofd-setlk-un
+PASS  io/ofd-setlk-wr
+PASS  io/ofd-setlk-wr-dup
+PASS  io/ofd-setlk-wr-dup-rd
+PASS  io/ofd-setlk-wr-dup-wr
+PASS  io/ofd-setlk-wr-reopen
+PASS  io/ofd-setlk-wr-reopen-rd
+PASS  io/ofd-setlk-wr-reopen-wr
+PASS  io/ofd-setlk-wr-un
+PASS  io/ofd-setlk-wr-un-dup
+PASS  io/ofd-setlk-wr-un-dup-rd
+PASS  io/ofd-setlk-wr-un-dup-wr
+PASS  io/ofd-setlk-wr-un-reopen
+PASS  io/ofd-setlk-wr-un-reopen-rd
+PASS  io/ofd-setlk-wr-un-reopen-wr
+PASS  io/open-clofork-fork
+PASS  io/open-mkstemp-rdonly
+PASS  io/open-mkstemp-rdonly-directory
+PASS  io/open-mkstemp-rdonly-trunc
+PASS  io/open-mkstemp-rdonly-trunc-directory
+PASS  io/open-mkstemp-wronly-directory
+PASS  io/open-mkstemp-wronly-trunc-directory
+PASS  io/open-tmpdir-rdonly
+PASS  io/open-tmpdir-rdonly-append
+PASS  io/open-tmpdir-rdonly-creat
+PASS  io/open-tmpdir-rdonly-directory
+PASS  io/open-tmpdir-rdonly-trunc
+PASS  io/open-tmpdir-rdwr
+PASS  io/open-tmpdir-rdwr-append
+PASS  io/open-tmpdir-rdwr-creat
+PASS  io/open-tmpdir-rdwr-directory
+PASS  io/open-tmpdir-rdwr-trunc
+PASS  io/open-tmpdir-wronly
+PASS  io/open-tmpdir-wronly-append
+PASS  io/open-tmpdir-wronly-creat
+PASS  io/open-tmpdir-wronly-directory
+PASS  io/open-tmpdir-wronly-trunc
+
+===== signal tests =====
+
+  Discovered 36 tests
+  Building 36 tests (14 parallel)...
+  Running 36 tests (14 parallel)...
+PASS  signal/block-chld-default-rehandle-unblock
+PASS  signal/block-chld-default-unblock
+PASS  signal/block-chld-unblock
+PASS  signal/block-ignore-raise-ignore-unignore-unblock
+PASS  signal/block-ignore-raise-unblock
+PASS  signal/block-ignore-raise-unignore-unblock
+PASS  signal/block-raise
+PASS  signal/block-raise-handle-unblock
+PASS  signal/block-raise-ignore-unignore-unblock
+PASS  signal/block-raise-unblock
+PASS  signal/default-chld-exec
+PASS  signal/default-usr1-exec
+PASS  signal/handle-chld-exec
+PASS  signal/handle-usr1-exec
+PASS  signal/ignore-block-raise
+PASS  signal/ignore-block-raise-unignore-unblock
+PASS  signal/ignore-chld-exec
+PASS  signal/ignore-raise
+PASS  signal/ignore-raise-unignore
+PASS  signal/ignore-usr1-exec
+PASS  signal/ppoll-block-close
+PASS  signal/ppoll-block-close-raise
+SKIP  signal/ppoll-block-raise (relies on signal()'s implementation-defined SA_RESTART; see os-test-local/signal/ppoll-{sarestart,norestart}-*)
+PASS  signal/ppoll-block-raise-write
+SKIP  signal/ppoll-block-sleep-raise (relies on signal()'s implementation-defined SA_RESTART; see os-test-local/signal/ppoll-{sarestart,norestart}-*)
+PASS  signal/ppoll-block-sleep-raise-write
+PASS  signal/ppoll-block-sleep-write-raise
+PASS  signal/ppoll-norestart-block-raise
+PASS  signal/ppoll-norestart-block-sleep-raise
+PASS  signal/ppoll-sarestart-block-raise-close
+PASS  signal/ppoll-sarestart-block-sleep-raise-close
+PASS  signal/raise
+PASS  signal/sigaction-exec-flags
+PASS  signal/sigaltstack-exec
+PASS  signal/sigaltstack-raise
+PASS  signal/sigaltstack-raise-exec
+
+===== process tests =====
+
+  Discovered 24 tests
+  Building 24 tests (14 parallel)...
+  Running 24 tests (14 parallel)...
+PASS  process/fork-exec-setpgid-in-child
+PASS  process/fork-exec-setpgid-in-parent
+PASS  process/fork-setpgid
+PASS  process/fork-setpgid-another-undo-redo
+PASS  process/fork-setpgid-another-undo-undo
+PASS  process/fork-setpgid-invalid
+PASS  process/fork-setpgid-on-parent
+PASS  process/fork-setpgid-on-parent-move
+PASS  process/fork-setpgid-undo
+PASS  process/fork-setpgid-undo-redo
+PASS  process/fork-setsid-setpgid
+PASS  process/fork-setsid-setpgid-in-parent
+PASS  process/fork-setsid-setpgid-in-parent-move
+PASS  process/fork-setsid-setpgid-move
+PASS  process/limbo-getpgid
+PASS  process/limbo-setpgid
+PASS  process/waitpid-pgid
+PASS  process/waitpid-pgid-empty-on-setpgid
+PASS  process/waitpid-pgid-empty-on-setpgid-rejoin
+PASS  process/waitpid-pgid-empty-on-setsid
+PASS  process/zombie-getpgid
+PASS  process/zombie-setpgid
+PASS  process/zombie-setpgid-leader
+PASS  process/zombie-setpgid-move
+
+===== paths tests =====
+
+  Discovered 48 tests
+  Building 48 tests (14 parallel)...
+  Running 48 tests (14 parallel)...
+PASS  paths/bin
+PASS  paths/bin-sh
+PASS  paths/boot
+PASS  paths/dev
+PASS  paths/dev-console
+PASS  paths/dev-fd
+PASS  paths/dev-full
+PASS  paths/dev-null
+PASS  paths/dev-ptc
+PASS  paths/dev-ptm
+PASS  paths/dev-ptmx
+PASS  paths/dev-pts
+PASS  paths/dev-random
+PASS  paths/dev-stderr
+PASS  paths/dev-stdin
+PASS  paths/dev-stdout
+PASS  paths/dev-tty
+PASS  paths/dev-urandom
+PASS  paths/dev-zero
+PASS  paths/etc
+PASS  paths/lib
+PASS  paths/proc
+PASS  paths/root
+PASS  paths/run
+PASS  paths/sbin
+PASS  paths/srv
+PASS  paths/sys
+PASS  paths/tmp
+PASS  paths/usr
+PASS  paths/usr-bin
+PASS  paths/usr-bin-env
+PASS  paths/usr-games
+PASS  paths/usr-include
+PASS  paths/usr-lib
+PASS  paths/usr-libexec
+PASS  paths/usr-man
+PASS  paths/usr-sbin
+PASS  paths/usr-share
+PASS  paths/usr-share-man
+PASS  paths/var
+PASS  paths/var-cache
+PASS  paths/var-empty
+PASS  paths/var-lib
+PASS  paths/var-lock
+PASS  paths/var-log
+PASS  paths/var-run
+PASS  paths/var-spool
+PASS  paths/var-tmp
+
+===== udp tests =====
+
+  Discovered 212 tests
+  Building 212 tests (14 parallel)...
+  Running 212 tests (14 parallel)...
+PASS  udp/accept
+PASS  udp/accept-nonblock
+PASS  udp/bind-any-0
+PASS  udp/bind-any-0-getpeername
+PASS  udp/bind-any-0-getsockname
+PASS  udp/bind-any-0-unbind
+PASS  udp/bind-broadcast-0-getpeername
+PASS  udp/bind-broadcast-0-getsockname
+PASS  udp/bind-conflict-any-any
+PASS  udp/bind-conflict-any-any-so-reuseaddr
+PASS  udp/bind-conflict-any-any-so-reuseaddr-both
+PASS  udp/bind-conflict-any-broadcast
+PASS  udp/bind-conflict-any-broadcast-so-reuseaddr
+PASS  udp/bind-conflict-any-broadcast-so-reuseaddr-both
+PASS  udp/bind-conflict-any-loopback
+PASS  udp/bind-conflict-any-loopback-so-reuseaddr
+PASS  udp/bind-conflict-any-loopback-so-reuseaddr-both
+PASS  udp/bind-conflict-broadcast-any
+PASS  udp/bind-conflict-broadcast-any-so-reuseaddr
+PASS  udp/bind-conflict-broadcast-any-so-reuseaddr-both
+PASS  udp/bind-conflict-broadcast-broadcast
+PASS  udp/bind-conflict-broadcast-broadcast-so-reuseaddr
+PASS  udp/bind-conflict-broadcast-broadcast-so-reuseaddr-both
+PASS  udp/bind-conflict-broadcast-loopback
+PASS  udp/bind-conflict-broadcast-loopback-so-reuseaddr
+PASS  udp/bind-conflict-broadcast-loopback-so-reuseaddr-both
+PASS  udp/bind-conflict-loopback-any
+PASS  udp/bind-conflict-loopback-any-so-reuseaddr
+PASS  udp/bind-conflict-loopback-any-so-reuseaddr-both
+PASS  udp/bind-conflict-loopback-broadcast
+PASS  udp/bind-conflict-loopback-broadcast-so-reuseaddr
+PASS  udp/bind-conflict-loopback-broadcast-so-reuseaddr-both
+PASS  udp/bind-conflict-loopback-loopback
+PASS  udp/bind-conflict-loopback-loopback-so-reuseaddr
+PASS  udp/bind-conflict-loopback-loopback-so-reuseaddr-both
+PASS  udp/bind-connect-self
+PASS  udp/bind-connect-self-send
+PASS  udp/bind-connect-self-send-poll
+PASS  udp/bind-connect-self-send-recv
+PASS  udp/bind-connect-self-send-shutdown-r-poll
+PASS  udp/bind-connect-self-send-shutdown-r-recv
+PASS  udp/bind-connect-self-send-shutdown-r-recv-recv
+PASS  udp/bind-connect-self-send-shutdown-rw-poll
+PASS  udp/bind-connect-self-send-shutdown-rw-recv
+PASS  udp/bind-connect-self-send-shutdown-rw-recv-recv
+PASS  udp/bind-connect-self-shutdown-r-send-poll
+PASS  udp/bind-connect-self-shutdown-r-send-recv
+PASS  udp/bind-lan-subnet-first
+PASS  udp/bind-lan-subnet-wrong
+PASS  udp/bind-loopback-0-getpeername
+PASS  udp/bind-loopback-0-getsockname
+PASS  udp/bind-loopback-broadcast
+PASS  udp/bind-loopback-other
+PASS  udp/bind-rebind
+PASS  udp/bind-sendto-self
+PASS  udp/bind-sendto-self-recv
+PASS  udp/bind-socket-sendto-first-poll
+PASS  udp/bind-socket-sendto-first-recv
+PASS  udp/bind-socket-sendto-first-shutdown-r-poll
+PASS  udp/bind-socket-sendto-first-shutdown-r-recv
+PASS  udp/bind-socket-sendto-first-shutdown-rw-poll
+PASS  udp/bind-socket-sendto-first-shutdown-rw-recv
+PASS  udp/bind-socket-sendto-first-shutdown-w-poll
+PASS  udp/bind-socket-sendto-first-shutdown-w-recv
+PASS  udp/bind-socket-shutdown-r-sendto-first-poll
+PASS  udp/bind-socket-shutdown-r-sendto-first-recv
+PASS  udp/bind-socket-shutdown-rw-sendto-first-poll
+PASS  udp/bind-socket-shutdown-rw-sendto-first-recv
+PASS  udp/bind-socket-shutdown-w-sendto-first-poll
+PASS  udp/bind-socket-shutdown-w-sendto-first-recv
+PASS  udp/connect-any-0-getpeername
+PASS  udp/connect-any-0-getsockname
+PASS  udp/connect-any-getpeername
+PASS  udp/connect-any-getsockname
+PASS  udp/connect-broadcast-getpeername
+PASS  udp/connect-broadcast-getpeername-so-broadcast
+PASS  udp/connect-broadcast-getsockname
+PASS  udp/connect-broadcast-getsockname-so-broadcast
+PASS  udp/connect-getpeername
+PASS  udp/connect-loopback-0-getpeername
+PASS  udp/connect-loopback-0-getsockname
+PASS  udp/connect-loopback-get-so-bindtodevice
+PASS  udp/connect-loopback-getpeername
+PASS  udp/connect-loopback-getsockname
+PASS  udp/connect-loopback-reconnect-loopback-getsockname
+PASS  udp/connect-loopback-unconnect-rebind-any-getsockname
+PASS  udp/connect-loopback-unconnect-rebind-loopback-getsockname
+PASS  udp/connect-poll
+PASS  udp/connect-reconnect
+PASS  udp/connect-reconnect-any-getpeername
+PASS  udp/connect-reconnect-getpeername
+PASS  udp/connect-reconnect-same
+PASS  udp/connect-recv
+PASS  udp/connect-send-error-accept
+PASS  udp/connect-send-error-getpeername
+PASS  udp/connect-send-error-getsockname
+PASS  udp/connect-send-error-listen
+PASS  udp/connect-send-error-poll
+PASS  udp/connect-send-error-poll-poll
+PASS  udp/connect-send-error-poll-so-error-poll
+PASS  udp/connect-send-error-reconnect
+PASS  udp/connect-send-error-recv
+PASS  udp/connect-send-error-send
+PASS  udp/connect-send-error-send-send
+PASS  udp/connect-send-error-shutdown-r-recv
+PASS  udp/connect-send-error-shutdown-r-send
+PASS  udp/connect-send-error-shutdown-rw-recv
+PASS  udp/connect-send-error-shutdown-rw-send
+PASS  udp/connect-send-error-shutdown-rw-so-error
+PASS  udp/connect-send-error-shutdown-w-recv
+PASS  udp/connect-send-error-shutdown-w-send
+PASS  udp/connect-send-error-so-error-send-send
+PASS  udp/connect-sendto-null
+PASS  udp/connect-sendto-other
+PASS  udp/connect-sendto-same
+PASS  udp/connect-shutdown
+PASS  udp/connect-shutdown-r-recv
+PASS  udp/connect-shutdown-r-send
+PASS  udp/connect-shutdown-r-unconnect-recv
+PASS  udp/connect-shutdown-r-unconnect-send
+PASS  udp/connect-shutdown-reconnect
+PASS  udp/connect-shutdown-rw-reconnect-send
+PASS  udp/connect-shutdown-rw-recv
+PASS  udp/connect-shutdown-rw-send
+PASS  udp/connect-shutdown-rw-unconnect-recv
+PASS  udp/connect-shutdown-rw-unconnect-send
+PASS  udp/connect-shutdown-w-recv
+PASS  udp/connect-shutdown-w-send
+PASS  udp/connect-shutdown-w-unconnect-recv
+PASS  udp/connect-shutdown-w-unconnect-send
+PASS  udp/connect-unconnect
+PASS  udp/connect-unconnect-getpeername
+PASS  udp/connect-unconnect-getsockname
+PASS  udp/connect-unconnect-sa-family
+PASS  udp/connect-unconnect-shutdown-r-recv
+PASS  udp/connect-unconnect-shutdown-r-send
+PASS  udp/connect-unconnect-shutdown-rw-recv
+PASS  udp/connect-unconnect-shutdown-rw-send
+PASS  udp/connect-unconnect-shutdown-w-recv
+PASS  udp/connect-unconnect-shutdown-w-send
+PASS  udp/connect-unconnect-sockaddr
+PASS  udp/connect-unconnect-sockaddr-in
+PASS  udp/connect-unconnect-sockaddr-storage
+PASS  udp/connect-unconnect-unconnect
+PASS  udp/connect-wan-get-so-bindtodevice
+PASS  udp/connect-wan-getsockname
+PASS  udp/connect-wan-unconnect-rebind-any-getsockname
+PASS  udp/connect-wan-unconnect-rebind-same-getsockname
+PASS  udp/cross-netif-lan-send-loopback-recv
+PASS  udp/datagram-flags
+PASS  udp/get-so-bindtodevice
+PASS  udp/getpeername
+PASS  udp/getsockname
+PASS  udp/listen
+PASS  udp/pair-poll
+PASS  udp/pair-send-poll
+PASS  udp/pair-send-recv
+PASS  udp/pair-send-shutdown-r-poll
+PASS  udp/pair-send-shutdown-r-recv
+PASS  udp/pair-send-shutdown-rw-poll
+PASS  udp/pair-send-shutdown-rw-recv
+PASS  udp/pair-send-shutdown-w-poll
+PASS  udp/pair-send-shutdown-w-recv
+PASS  udp/pair-shutdown-r-poll
+PASS  udp/pair-shutdown-r-send-poll
+PASS  udp/pair-shutdown-r-send-recv
+PASS  udp/pair-shutdown-rw-poll
+PASS  udp/pair-shutdown-rw-send-poll
+PASS  udp/pair-shutdown-rw-send-recv
+PASS  udp/pair-shutdown-w-poll
+PASS  udp/pair-shutdown-w-send-poll
+PASS  udp/pair-shutdown-w-send-recv
+PASS  udp/pair-write-read
+PASS  udp/pair-write-recv
+PASS  udp/poll
+PASS  udp/queue-overflow-tail-drop
+PASS  udp/recvfrom-getsockname
+PASS  udp/send
+PASS  udp/sendto-any-so-error
+PASS  udp/sendto-getsockname
+PASS  udp/sendto-loopback-0-so-error
+PASS  udp/sendto-null
+PASS  udp/shutdown
+PASS  udp/shutdown-r-recv
+PASS  udp/shutdown-rw-recv
+PASS  udp/shutdown-rw-send
+PASS  udp/shutdown-w-recv
+PASS  udp/shutdown-w-send
+PASS  udp/so-error
+PASS  udp/trio-connect-send-right-x-poll
+PASS  udp/trio-connect-send-right-x-recv
+PASS  udp/trio-connect-send-wrong-y-poll
+PASS  udp/trio-connect-send-wrong-y-recv
+PASS  udp/trio-connect-send-wrong-y-send-right-x-poll
+PASS  udp/trio-connect-send-wrong-y-send-right-x-recv
+PASS  udp/trio-send-right-x-poll
+PASS  udp/trio-send-right-x-recv
+PASS  udp/trio-send-right-x-send-wrong-y-poll
+PASS  udp/trio-send-right-x-send-wrong-y-recv
+PASS  udp/trio-send-wrong-y-connect-poll
+PASS  udp/trio-send-wrong-y-connect-recv
+PASS  udp/trio-send-wrong-y-connect-send-right-x-poll
+PASS  udp/trio-send-wrong-y-connect-send-right-x-recv
+PASS  udp/unconnect
+PASS  udp/unconnect-getpeername
+PASS  udp/unconnect-getsockname
+PASS  udp/unix-dgram-queue-backpressure
+
+===== Results =====
+PASS:    5060
+FAIL:    1
+XFAIL:   15
+XPASS:   0
+BUILD:   0
+SKIP:    50
+TIMEOUT: 2
+SETUP:   0
+TOTAL:   5128
+
+── FAIL (1) ──
+  FAIL  basic/sys_stat/stat-unreported-fields
+
+── TIME (2) ──
+  TIME  basic/sys_select/select
+  TIME  basic/sys_time/select
+

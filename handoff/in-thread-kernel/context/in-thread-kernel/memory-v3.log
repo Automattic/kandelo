@@ -1,0 +1,60 @@
+## node CALLS=1
+| Processes | Path | Idle RSS | Live RSS | Per process | Kernel memory | Kernel Worker heap peak |
+|---:|---|---:|---:|---:|---:|---:|
+| 1 | channel | 233.2 MiB | 334.7 MiB | 39.67 MiB | 9.6 MiB | 105.9 MiB |
+| 1 | direct | 235.9 MiB | 327.8 MiB | 45.95 MiB | 10.6 MiB | 105.6 MiB |
+| 18 | channel | 233.1 MiB | 682.5 MiB | 23.7 MiB | 9.6 MiB | 106.4 MiB |
+| 18 | direct | 236.2 MiB | 611.7 MiB | 19.79 MiB | 10.8 MiB | 107.1 MiB |
+| 100 | channel | 232.7 MiB | 2290.7 MiB | 20.34 MiB | 10.2 MiB | 110.3 MiB |
+| 100 | direct | 236.3 MiB | 1918.1 MiB | 16.65 MiB | 12.3 MiB | 106.9 MiB |
+## node CALLS=2000
+| Processes | Path | Idle RSS | Live RSS | Per process | Kernel memory | Kernel Worker heap peak |
+|---:|---|---:|---:|---:|---:|---:|
+| 1 | channel | 235.3 MiB | 384.2 MiB | 74.02 MiB | 9.6 MiB | 179.3 MiB |
+| 1 | direct | 235.5 MiB | 344.4 MiB | 54.35 MiB | 10.6 MiB | 106.4 MiB |
+| 18 | channel | 231.8 MiB | 896.1 MiB | 35.03 MiB | 9.6 MiB | 292.1 MiB |
+| 18 | direct | 235.5 MiB | 633.8 MiB | 20.78 MiB | 10.8 MiB | 106.4 MiB |
+| 100 | channel | 231.9 MiB | 2543.8 MiB | 22.9 MiB | 10.1 MiB | 296.6 MiB |
+| 100 | direct | 235.5 MiB | 2009.3 MiB | 17.56 MiB | 12.3 MiB | 106.9 MiB |
+## browser CALLS=2000
+| Engine | Processes | Path | Idle tree RSS | Live tree RSS | Per process |
+|---|---:|---|---:|---:|---:|
+| chromium | 1 | channel | 354.6 MiB | 446.6 MiB | 46 MiB |
+| chromium | 1 | direct | 351.4 MiB | 403.2 MiB | 25.9 MiB |
+| chromium | 18 | channel | 354.9 MiB | 824.5 MiB | 24.72 MiB |
+| chromium | 18 | direct | 351.3 MiB | 600 MiB | 13.09 MiB |
+| chromium | 100 | channel | 355.5 MiB | 2374.7 MiB | 20 MiB |
+| chromium | 100 | direct | 352.5 MiB | 1519.1 MiB | 11.56 MiB |
+| firefox | 1 | channel | 1124.5 MiB | 1197.8 MiB | 41.4 MiB |
+| firefox | 1 | direct | 1128.5 MiB | 1150.1 MiB | 11.5 MiB |
+| firefox | 18 | channel | 1126 MiB | 1658.6 MiB | 28.49 MiB |
+| firefox | 18 | direct | 1127.3 MiB | 1464.8 MiB | 17.76 MiB |
+| firefox | 100 | channel | 1119 MiB | 2904.4 MiB | 17.68 MiB |
+| firefox | 100 | direct | 1122.4 MiB | 2831.6 MiB | 16.92 MiB |
+| webkit | 1 | channel | 494.7 MiB | 650.4 MiB | 79.6 MiB |
+| webkit | 1 | direct | 499 MiB | 562.2 MiB | 31.6 MiB |
+| webkit | 18 | channel | 492.4 MiB | 1241.3 MiB | 39.48 MiB |
+| webkit | 18 | direct | 499.1 MiB | 980.2 MiB | 25.61 MiB |
+| webkit | 100 | channel | failed | | |
+| webkit | 100 | direct | failed | | |
+## browser CALLS=1
+| Engine | Processes | Path | Idle tree RSS | Live tree RSS | Per process |
+|---|---:|---|---:|---:|---:|
+| chromium | 1 | channel | 354.1 MiB | 410 MiB | 28 MiB |
+| chromium | 1 | direct | 352.3 MiB | 392.4 MiB | 20.05 MiB |
+| chromium | 18 | channel | 355.5 MiB | 741.5 MiB | 20.32 MiB |
+| chromium | 18 | direct | 352.2 MiB | 591.5 MiB | 12.59 MiB |
+| chromium | 100 | channel | 354.7 MiB | 2259.5 MiB | 18.86 MiB |
+| chromium | 100 | direct | 352.5 MiB | 1481.6 MiB | 11.2 MiB |
+| firefox | 1 | channel | 1123.6 MiB | 1184.8 MiB | 30.95 MiB |
+| firefox | 1 | direct | 1120.5 MiB | 1143.9 MiB | 11.7 MiB |
+| firefox | 18 | channel | 1121.9 MiB | 1539.1 MiB | 21.96 MiB |
+| firefox | 18 | direct | 1125.4 MiB | 1454.3 MiB | 17.31 MiB |
+| firefox | 100 | channel | 1120.9 MiB | 3210.7 MiB | 20.76 MiB |
+| firefox | 100 | direct | 1124.5 MiB | 2784.1 MiB | 16.49 MiB |
+| webkit | 1 | channel | 496.6 MiB | 560.8 MiB | 32.55 MiB |
+| webkit | 1 | direct | 500.7 MiB | 547.8 MiB | 23.95 MiB |
+| webkit | 18 | channel | 491 MiB | 1006.5 MiB | 27.13 MiB |
+| webkit | 18 | direct | 499 MiB | 948.8 MiB | 23.78 MiB |
+| webkit | 100 | channel | failed | | |
+| webkit | 100 | direct | failed | | |

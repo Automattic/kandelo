@@ -1,0 +1,27 @@
+--- direct pipe-pingpong 2000 8
+      1 pipe-pingpong[par8] 265522.2
+      1 pipe-pingpong[par8] 265401.6
+      1 pipe-pingpong[par8] 264803.9
+      1 pipe-pingpong[par8] 263206.5
+--- direct create-files 300 18
+     17 create-files[par18] -1.0
+      1 exit=1
+      1 create-files[par18] 1435126.5
+--- direct open-read-close 2000 18
+      1 open-read-close[par18] 95399.7
+      1 open-read-close[par18] 83557.1
+      1 open-read-close[par18] 64972.7
+      1 open-read-close[par18] 163827.6
+--- direct sigrestart-read 2 6
+      1 sigrestart-read[par6] 110879979.0
+      1 sigrestart-read[par6] 110745291.5
+      1 sigrestart-read[par6] 105612417.0
+      1 sigrestart-read[par6] 105595750.0
+--- channel create-files 300 18
+      1 exit=0 
+      1 create-files[par18] 1857939.7
+      1 create-files[par18] 1808956.4
+--- direct create-files 300 18
+      1 exit=0 
+      1 create-files[par18] 744509.2
+      1 create-files[par18] 734784.9

@@ -1,0 +1,1157 @@
+diff --git a/host/src/kernel-entry-gate.ts b/host/src/kernel-entry-gate.ts
+index 46da8b4644..4f4a8de7f4 100644
+--- a/host/src/kernel-entry-gate.ts
++++ b/host/src/kernel-entry-gate.ts
+@@ -16,9 +16,8 @@ type DeferredKernelEntry = {
+   readonly dedupeKey?: object;
+ };
+ 
+-const kernelVoidIngressScopeBrand: unique symbol = Symbol(
+-  "KernelVoidIngressScope",
+-);
++// Type-level brand only: scopes are authenticated by their private fields.
++declare const kernelVoidIngressScopeBrand: unique symbol;
+ 
+ /** Opaque, gate-bound authority for one synchronous void ingress. */
+ export interface KernelVoidIngressScope {
+@@ -50,11 +49,6 @@ type GatedInstanceRecord = {
+   readonly gate: KernelEntryGate;
+ };
+ 
+-type VoidIngressScopeRecord = {
+-  readonly gate: KernelEntryGate;
+-  readonly invoke: <T>(operation: () => T) => T;
+-  readonly invokeSerializedHostOperation: <T>(operation: () => T) => T;
+-};
+ 
+ type RawInstanceGateRecord = {
+   readonly gate: KernelEntryGate;
+@@ -101,8 +95,6 @@ const rawInstanceGates =
+   new WeakMap<WebAssembly.Instance, RawInstanceGateRecord>();
+ const scopedInstances =
+   new WeakMap<WebAssembly.Instance, GatedInstanceRecord>();
+-const voidIngressScopes =
+-  new WeakMap<KernelVoidIngressScope, VoidIngressScopeRecord>();
+ const exactKernelEntryGates = new WeakSet<KernelEntryGate>();
+ // WHY: a public property, exported class, or global symbol would let ordinary
+ // host/backend failures impersonate a poisoned Wasm generation. Identity in
+@@ -136,12 +128,8 @@ export function invokeKernelEntryScopedOperation<T>(
+   operation: () => T,
+   beforeInvoke?: () => void,
+ ): T {
+-  const scopeRecord = intrinsicApply(
+-    intrinsicWeakMapGet,
+-    voidIngressScopes,
+-    [scope],
+-  ) as VoidIngressScopeRecord | undefined;
+-  if (scopeRecord === undefined) {
++  const scopeGate = voidIngressScopeGate(scope);
++  if (scopeGate === undefined) {
+     throw new IntrinsicError("unknown kernel void-ingress scope");
+   }
+   const instanceRecord = intrinsicApply(
+@@ -151,16 +139,16 @@ export function invokeKernelEntryScopedOperation<T>(
+   ) as GatedInstanceRecord | undefined;
+   if (
+     instanceRecord === undefined
+-    || scopeRecord.gate !== instanceRecord.gate
++    || scopeGate !== instanceRecord.gate
+   ) {
+     throw new IntrinsicError(
+       "kernel void-ingress scope does not own the supplied operation",
+     );
+   }
+   if (beforeInvoke !== undefined) {
+-    scopeRecord.invokeSerializedHostOperation(beforeInvoke);
++    invokeVoidIngressHostOperation(scope, beforeInvoke);
+   }
+-  return scopeRecord.invoke(operation);
++  return invokeInVoidIngressScope(scope, operation);
+ }
+ 
+ /**
+@@ -177,12 +165,7 @@ export function invokeKernelEntrySerializedHostOperation<T>(
+   scope: KernelVoidIngressScope,
+   operation: () => T,
+ ): T {
+-  const scopeRecord = intrinsicApply(
+-    intrinsicWeakMapGet,
+-    voidIngressScopes,
+-    [scope],
+-  ) as VoidIngressScopeRecord | undefined;
+-  if (scopeRecord === undefined) {
++  if (voidIngressScopeGate(scope) === undefined) {
+     throw new IntrinsicError("unknown kernel void-ingress scope");
+   }
+   if (typeof operation !== "function") {
+@@ -190,7 +173,7 @@ export function invokeKernelEntrySerializedHostOperation<T>(
+       "serialized kernel host operation must be callable",
+     );
+   }
+-  return scopeRecord.invokeSerializedHostOperation(operation);
++  return invokeVoidIngressHostOperation(scope, operation);
+ }
+ 
+ function normalizeCaughtFailure(message: string, cause: unknown): Error {
+@@ -250,7 +233,206 @@ export class KernelReentrantEntryError extends IntrinsicError {
+  * told a truthful result before the active Rust operation finishes. Every
+  * queued operation uses `runOrDeferVoidIngress` and an explicit scope token.
+  */
++// WHY: façade wrappers call this per export. A direct call with the argument
++// array avoids allocating an operation closure plus a Reflect.apply argument
++// list on every Wasm call. It is assigned once from the class's static block,
++// so it reaches the private entry method without a replaceable property.
++let invokeKernelExportWithArguments: <T>(
++  gate: KernelEntryGate,
++  name: string,
++  target: (...args: never[]) => T,
++  args: readonly unknown[],
++) => T;
++
++// WHY: one frozen object per void ingress is both its token and the scope
++// handed to the operation. Its state lives in private fields, which only the
++// functions below (assigned from KernelEntryGate's static block) can read or
++// change: a holder of the scope cannot forge, inspect or alter it, and no
++// replaceable prototype method sits on the authority path. This replaces a
++// separate token, scope, WeakMap record and two closures per ingress.
++let voidIngressScopeGate: (value: unknown) => KernelEntryGate | undefined;
++let invokeInVoidIngressScope: <T>(
++  scope: KernelVoidIngressScope,
++  operation: (...args: never[]) => T,
++  args?: readonly unknown[],
++) => T;
++let invokeVoidIngressHostOperation: <T>(
++  scope: KernelVoidIngressScope,
++  operation: () => T,
++) => T;
++let registerVoidIngressEffect: (
++  scope: KernelVoidIngressScope,
++  kind: KernelDetachedEffect["kind"],
++  operation: () => undefined,
++) => undefined;
++let closeVoidIngressScope: (scope: KernelVoidIngressScope) => void;
++let createVoidIngressScope: (
++  gate: KernelEntryGate,
++  label: string,
++  effects: KernelDetachedEffect[],
++) => KernelVoidIngressScope;
++
+ export class KernelEntryGate {
++  static {
++    invokeKernelExportWithArguments = (gate, name, target, args) =>
++      gate.#invokeKernelExport(name, target, args);
++
++    const constructionKey = intrinsicObjectCreate(null) as object;
++    class VoidIngressScopeObject {
++      readonly #gate: KernelEntryGate;
++      readonly #label: string;
++      readonly #effects: KernelDetachedEffect[];
++      #acceptingEffects = true;
++      #runningSerializedHostOperation = false;
++
++      constructor(
++        key: object,
++        gate: KernelEntryGate,
++        label: string,
++        effects: KernelDetachedEffect[],
++      ) {
++        if (key !== constructionKey) {
++          throw new IntrinsicError("kernel void-ingress scopes are gate-issued");
++        }
++        this.#gate = gate;
++        this.#label = label;
++        this.#effects = effects;
++        intrinsicObjectFreeze(this);
++      }
++
++      static {
++        voidIngressScopeGate = (value) =>
++          typeof value === "object" && value !== null && #gate in value
++            ? (value as VoidIngressScopeObject).#gate
++            : undefined;
++
++        invokeInVoidIngressScope = <T>(
++          scopeValue: KernelVoidIngressScope,
++          operation: (...args: never[]) => T,
++          args?: readonly unknown[],
++        ): T => {
++          const scope = scopeValue as unknown as VoidIngressScopeObject;
++          const gate = scope.#gate;
++          const label = scope.#label;
++          if (
++            gate.#activeVoidIngressToken !== scope
++            || gate.#activeVoidIngressLabel === null
++          ) {
++            throw new IntrinsicError(
++              `void kernel ingress ${label} scope is no longer active`,
++            );
++          }
++          if (
++            gate.#activeExportName !== null
++            || gate.#scopedExportPermit !== null
++            || scope.#runningSerializedHostOperation
++          ) {
++            throw new KernelReentrantEntryError(
++              label,
++              gate.#activeExportName ?? "another scoped export",
++            );
++          }
++          gate.#scopedExportPermit = scope;
++          try {
++            const result = args === undefined
++              ? (operation as () => T)()
++              : intrinsicApply(operation, undefined, args) as T;
++            if (gate.#scopedExportPermit === scope) {
++              throw new IntrinsicError(
++                `void kernel ingress ${label} scope did not invoke an export`,
++              );
++            }
++            return result;
++          } finally {
++            gate.#scopedExportPermit = null;
++          }
++        };
++
++        invokeVoidIngressHostOperation = <T>(
++          scopeValue: KernelVoidIngressScope,
++          hostOperation: () => T,
++        ): T => {
++          const scope = scopeValue as unknown as VoidIngressScopeObject;
++          const gate = scope.#gate;
++          const label = scope.#label;
++          if (
++            gate.#activeVoidIngressToken !== scope
++            || gate.#activeVoidIngressLabel === null
++          ) {
++            throw new IntrinsicError(
++              `void kernel ingress ${label} scope is no longer active`,
++            );
++          }
++          if (
++            gate.#activeExportName !== null
++            || gate.#scopedExportPermit !== null
++            || scope.#runningSerializedHostOperation
++          ) {
++            throw new KernelReentrantEntryError(
++              "serialized host operation",
++              gate.#activeExportName
++                ?? (
++                  scope.#runningSerializedHostOperation
++                    ? "another serialized host operation"
++                    : "another scoped export"
++                ),
++            );
++          }
++          scope.#runningSerializedHostOperation = true;
++          try {
++            return gate.#acceptSynchronousHostOperationResult(
++              label,
++              hostOperation(),
++            );
++          } finally {
++            scope.#runningSerializedHostOperation = false;
++          }
++        };
++
++        registerVoidIngressEffect = (scopeValue, kind, effectOperation) => {
++          const scope = scopeValue as unknown as VoidIngressScopeObject;
++          const gate = scope.#gate;
++          const label = scope.#label;
++          if (
++            !scope.#acceptingEffects
++            || gate.#activeVoidIngressToken !== scope
++            || gate.#activeVoidIngressLabel === null
++            || scope.#runningSerializedHostOperation
++          ) {
++            throw new IntrinsicError(
++              `void kernel ingress ${label} effect registration is no longer active`,
++            );
++          }
++          if (typeof effectOperation !== "function") {
++            throw new IntrinsicError(
++              `void kernel ingress ${label} effect must be callable`,
++            );
++          }
++          intrinsicApply(
++            intrinsicArrayPush,
++            scope.#effects,
++            [intrinsicObjectFreeze({ kind, operation: effectOperation })],
++          );
++          return undefined;
++        };
++
++        closeVoidIngressScope = (scopeValue) => {
++          (scopeValue as unknown as VoidIngressScopeObject).#acceptingEffects = false;
++        };
++
++        createVoidIngressScope = (gate, label, effects) =>
++          new VoidIngressScopeObject(
++            constructionKey,
++            gate,
++            label,
++            effects,
++          ) as unknown as KernelVoidIngressScope;
++      }
++    }
++    intrinsicObjectFreeze(VoidIngressScopeObject.prototype);
++    intrinsicObjectFreeze(VoidIngressScopeObject);
++  }
++
+   #activeExportName: string | null = null;
+   #statLeaseFence?: () => void;
+   setStatLeaseFence(fence: () => void): void {
+@@ -373,6 +555,14 @@ export class KernelEntryGate {
+   }
+ 
+   invokeKernelExport<T>(name: string, operation: () => T): T {
++    return this.#invokeKernelExport(name, operation, undefined);
++  }
++
++  #invokeKernelExport<T>(
++    name: string,
++    operation: (...args: never[]) => T,
++    args: readonly unknown[] | undefined,
++  ): T {
+     if (this.#fatalError !== null) throw this.#fatalError;
+     if (
+       this.#activeExportName !== null
+@@ -424,7 +614,9 @@ export class KernelEntryGate {
+     const kernelLock = this.#kernelLock;
+     kernelLock?.enter();
+     try {
+-      return operation();
++      return args === undefined
++        ? (operation as () => T)()
++        : intrinsicApply(operation, undefined, args) as T;
+     } catch (cause) {
+       const error = normalizeCaughtFailure(
+         `kernel export ${name} failed`,
+@@ -731,140 +923,28 @@ export class KernelEntryGate {
+           ?? "kernel cleanup",
+       );
+     }
+-    const token = intrinsicObjectCreate(null) as object;
+-    const scope = intrinsicObjectCreate(null) as KernelVoidIngressScope;
+     const detachedEffects = intrinsicObjectSetPrototypeOf(
+       [],
+       null,
+     ) as KernelDetachedEffect[];
+-    let acceptingEffects = true;
+-    let runningSerializedHostOperation = false;
+-    intrinsicObjectDefineProperty(scope, kernelVoidIngressScopeBrand, {
+-      configurable: false,
+-      enumerable: false,
+-      writable: false,
+-      value: true,
+-    });
+-    const invoke = <T>(invokeOperation: () => T): T => {
+-        if (
+-          this.#activeVoidIngressToken !== token
+-          || this.#activeVoidIngressLabel === null
+-        ) {
+-          throw new IntrinsicError(
+-            `void kernel ingress ${label} scope is no longer active`,
+-          );
+-        }
+-        if (
+-          this.#activeExportName !== null
+-          || this.#scopedExportPermit !== null
+-          || runningSerializedHostOperation
+-        ) {
+-          throw new KernelReentrantEntryError(
+-            label,
+-            this.#activeExportName ?? "another scoped export",
+-          );
+-        }
+-        this.#scopedExportPermit = token;
+-        try {
+-          const result = invokeOperation();
+-          if (this.#scopedExportPermit === token) {
+-            throw new IntrinsicError(
+-              `void kernel ingress ${label} scope did not invoke an export`,
+-            );
+-          }
+-          return result;
+-        } finally {
+-          this.#scopedExportPermit = null;
+-        }
+-      };
+-    const invokeSerializedHostOperation = <T>(
+-      hostOperation: () => T,
+-    ): T => {
+-      if (
+-        this.#activeVoidIngressToken !== token
+-        || this.#activeVoidIngressLabel === null
+-      ) {
+-        throw new IntrinsicError(
+-          `void kernel ingress ${label} scope is no longer active`,
+-        );
+-      }
+-      if (
+-        this.#activeExportName !== null
+-        || this.#scopedExportPermit !== null
+-        || runningSerializedHostOperation
+-      ) {
+-        throw new KernelReentrantEntryError(
+-          "serialized host operation",
+-          this.#activeExportName
+-            ?? (
+-              runningSerializedHostOperation
+-                ? "another serialized host operation"
+-                : "another scoped export"
+-            ),
+-        );
+-      }
+-      runningSerializedHostOperation = true;
+-      try {
+-        return this.#acceptSynchronousHostOperationResult(
+-          label,
+-          hostOperation(),
+-        );
+-      } finally {
+-        runningSerializedHostOperation = false;
+-      }
+-    };
+-    intrinsicApply(
+-      intrinsicWeakMapSet,
+-      voidIngressScopes,
+-      [
+-        scope,
+-        {
+-          gate: this,
+-          invoke,
+-          invokeSerializedHostOperation,
+-        },
+-      ],
+-    );
+-    intrinsicObjectFreeze(scope);
+-    const registerEffect = (
+-      kind: KernelDetachedEffect["kind"],
+-      effectOperation: () => undefined,
+-    ): undefined => {
+-      if (
+-        !acceptingEffects
+-        || this.#activeVoidIngressToken !== token
+-        || this.#activeVoidIngressLabel === null
+-        || runningSerializedHostOperation
+-      ) {
+-        throw new IntrinsicError(
+-          `void kernel ingress ${label} effect registration is no longer active`,
+-        );
+-      }
+-      if (typeof effectOperation !== "function") {
+-        throw new IntrinsicError(
+-          `void kernel ingress ${label} effect must be callable`,
+-        );
+-      }
+-      intrinsicApply(
+-        intrinsicArrayPush,
+-        detachedEffects,
+-        [intrinsicObjectFreeze({ kind, operation: effectOperation })],
+-      );
+-      return undefined;
+-    };
++    const scope = createVoidIngressScope(this, label, detachedEffects);
+     const effectRegistrar = intrinsicObjectFreeze({
+       deferProtocolEffect: (effectOperation: () => undefined): undefined =>
+-        registerEffect("protocol", effectOperation),
++        registerVoidIngressEffect(scope, "protocol", effectOperation),
+       deferProtocolTransactionStart: (
+         effectOperation: () => undefined,
+       ): undefined =>
+-        registerEffect("protocol-transaction-start", effectOperation),
++        registerVoidIngressEffect(
++          scope,
++          "protocol-transaction-start",
++          effectOperation,
++        ),
+       deferObserverEffect: (effectOperation: () => undefined): undefined =>
+-        registerEffect("observer", effectOperation),
++        registerVoidIngressEffect(scope, "observer", effectOperation),
+     });
+     this.#statLeaseFence?.();
+     this.#activeVoidIngressLabel = label;
+-    this.#activeVoidIngressToken = token;
++    this.#activeVoidIngressToken = scope;
+     const kernelLock = this.#kernelLock;
+     kernelLock?.enter();
+     try {
+@@ -891,7 +971,7 @@ export class KernelEntryGate {
+       throw error;
+     } finally {
+       kernelLock?.exit();
+-      acceptingEffects = false;
++      closeVoidIngressScope(scope);
+       this.#scopedExportPermit = null;
+       this.#activeVoidIngressToken = null;
+       this.#activeVoidIngressLabel = null;
+@@ -1045,8 +1125,6 @@ export class KernelEntryGate {
+   }
+ }
+ 
+-const intrinsicKernelEntryGateInvoke =
+-  KernelEntryGate.prototype.invokeKernelExport;
+ // WHY: every façade dispatches through this prototype. Freeze it before any
+ // caller can construct a gate so an observer cannot replace an entry-taking
+ // method for a later call.
+@@ -1117,12 +1195,6 @@ export function createKernelEntryGatedInstance(
+   }
+ 
+   const safeExports = intrinsicObjectCreate(null) as Record<string, Function>;
+-  const invoke = <T>(name: string, operation: () => T): T =>
+-    intrinsicApply(
+-      intrinsicKernelEntryGateInvoke,
+-      gate,
+-      [name, operation],
+-    ) as T;
+   const exportEntries = intrinsicObjectEntries(rawExports);
+   for (let index = 0; index < exportEntries.length; index++) {
+     const entry = exportEntries[index]!;
+@@ -1130,9 +1202,11 @@ export function createKernelEntryGatedInstance(
+     const value = entry[1];
+     if (typeof value !== "function") continue;
+     const wrapped = (...args: unknown[]): unknown =>
+-      invoke(
++      invokeKernelExportWithArguments(
++        gate,
+         name,
+-        () => intrinsicApply(value, undefined, args),
++        value as (...args: never[]) => unknown,
++        args,
+       );
+     intrinsicObjectDefineProperty(safeExports, name, {
+       enumerable: true,
+@@ -1289,32 +1363,22 @@ export function hasValidatedKernelEntryExport(
+       "kernel entry export name must be a primitive string",
+     );
+   }
+-  if (
+-    intrinsicApply(
+-      intrinsicWeakMapGet,
+-      scopedInstances,
+-      [instance],
+-    ) !== undefined
+-  ) {
+-    const descriptor = intrinsicObjectGetOwnPropertyDescriptor(
+-      instance,
+-      "exports",
+-    );
+-    if (
+-      descriptor === undefined
+-      || descriptor.get !== undefined
+-      || descriptor.value === undefined
+-    ) {
+-      throw new IntrinsicError(
+-        "registered scoped kernel instance lost its exports façade",
+-      );
+-    }
+-    const exports = descriptor.value as WebAssembly.Exports;
+-    return typeof intrinsicReflectGet(
+-      exports,
+-      exportName,
+-      exports,
+-    ) === "function";
++  const scopedRecord = intrinsicApply(
++    intrinsicWeakMapGet,
++    scopedInstances,
++    [instance],
++  ) as GatedInstanceRecord | undefined;
++  if (scopedRecord !== undefined) {
++    // WHY: a scoped façade exposes a wrapper exactly for each callable raw
++    // export. Asking the façade would build and cache this ingress's wrapper
++    // just to answer a presence question; the raw namespace answers it and
++    // only a boolean leaves this module.
++    const rawExports = intrinsicApply(
++      intrinsicInstanceExports,
++      scopedRecord.rawInstance,
++      [],
++    ) as WebAssembly.Exports;
++    return typeof rawExports[exportName] === "function";
+   }
+   return typeof validatedKernelEntryExports(instance)[exportName]
+     === "function";
+@@ -1340,17 +1404,13 @@ export function createKernelEntryScopedInstance(
+       "scoped kernel entry requires a registered gated instance",
+     );
+   }
+-  const scopeRecord = intrinsicApply(
+-    intrinsicWeakMapGet,
+-    voidIngressScopes,
+-    [scope],
+-  ) as VoidIngressScopeRecord | undefined;
+-  if (scopeRecord === undefined) {
++  const scopeGate = voidIngressScopeGate(scope);
++  if (scopeGate === undefined) {
+     throw new IntrinsicError(
+       "scoped kernel entry requires a registered void-ingress scope",
+     );
+   }
+-  if (scopeRecord.gate !== record.gate) {
++  if (scopeGate !== record.gate) {
+     throw new IntrinsicError(
+       "scoped kernel entry gate does not own the supplied scope",
+     );
+@@ -1360,14 +1420,13 @@ export function createKernelEntryScopedInstance(
+     "exports",
+     instance,
+   ) as WebAssembly.Exports;
+-  const scopedExportCache = intrinsicObjectCreate(null) as Record<
+-    string,
+-    Function
+-  >;
++  // Parallel arrays without a prototype: an ingress touches a handful of
++  // exports, and a linear scan avoids a per-ingress dictionary object.
++  const cachedNames = intrinsicObjectSetPrototypeOf([], null) as string[];
++  const cachedWrappers = intrinsicObjectSetPrototypeOf([], null) as Function[];
+   const scopedExportsTarget = intrinsicObjectFreeze(
+     intrinsicObjectCreate(null) as object,
+   );
+-  const invoke = scopeRecord.invoke;
+   // WHY: the kernel currently has hundreds of callable exports. Materializing
+   // a wrapper for every one on every syscall would turn an authority check
+   // into hundreds of hot-path allocations. Lazily cache only the handful this
+@@ -1376,11 +1435,10 @@ export function createKernelEntryScopedInstance(
+   const scopedExports = new IntrinsicProxy(scopedExportsTarget, {
+     get(_target, property) {
+       if (typeof property !== "string") return undefined;
+-      const cached = intrinsicObjectGetOwnPropertyDescriptor(
+-        scopedExportCache,
+-        property,
+-      )?.value as Function | undefined;
+-      if (cached !== undefined) return cached;
++      const count = cachedNames.length;
++      for (let index = 0; index < count; index++) {
++        if (cachedNames[index] === property) return cachedWrappers[index];
++      }
+       const gatedValue = intrinsicReflectGet(
+         gatedExports,
+         property,
+@@ -1388,17 +1446,13 @@ export function createKernelEntryScopedInstance(
+       );
+       if (typeof gatedValue !== "function") return undefined;
+       const wrapped = (...args: unknown[]): unknown =>
+-        intrinsicApply(
+-          invoke,
+-          undefined,
+-          [() => intrinsicApply(gatedValue, undefined, args)],
++        invokeInVoidIngressScope(
++          scope,
++          gatedValue as (...args: never[]) => unknown,
++          args,
+         );
+-      intrinsicObjectDefineProperty(scopedExportCache, property, {
+-        enumerable: true,
+-        configurable: false,
+-        writable: false,
+-        value: wrapped,
+-      });
++      cachedNames[count] = property;
++      cachedWrappers[count] = wrapped;
+       return wrapped;
+     },
+   }) as WebAssembly.Exports;
+diff --git a/host/src/kernel-worker.ts b/host/src/kernel-worker.ts
+index f4483044d7..897a2dae6c 100644
+--- a/host/src/kernel-worker.ts
++++ b/host/src/kernel-worker.ts
+@@ -89,6 +89,7 @@ import { VblankClock } from "./dri/vblank-clock";
+ import { ABSOLUTE_POINTER_EXTENT, type MouseInputPacket } from "./input/input-source.js";
+ import {
+   createKernelEntryScopedInstance,
++  hasValidatedKernelEntryExport,
+   invokeKernelEntrySerializedHostOperation,
+   isKernelExportFailure,
+   KernelEntryGate,
+@@ -7822,18 +7823,46 @@ export class CentralizedKernelWorker {
+     }
+   }
+ 
+-  private checkHandwrittenProcessAddressArguments(
+-    channel: ChannelInfo,
+-    syscallNr: number,
++  // WHY: methods rather than per-call closures: this check runs for every
++  // syscall, and closures over the argument arrays were allocated even for
++  // syscalls (the common case) that carry no process address.
++  #checkProcessPointerArgument(
+     args: number[],
+     stagedArgs: ChannelScalarValue[],
+     rawArgs: readonly bigint[],
++    pointerWidth: 4 | 8,
++    index: number,
++    field: string,
+   ): void {
+-    const pointerWidth = this.getPtrWidth(channel.pid);
+-    const pointer = (index: number, field: string): void => {
+-      const raw = rawArgs[index] ?? 0n;
+-      const physical = canonicalGuestUnsignedScalar(
+-        raw,
++    const raw = rawArgs[index] ?? 0n;
++    const physical = canonicalGuestUnsignedScalar(
++      raw,
++      pointerWidth,
++      field,
++    );
++    args[index] = checkedWasmPointer(
++      physical,
++      pointerWidth,
++      field,
++    );
++    // WHY: args is only the JavaScript host-control projection. The kernel
++    // reads stagedArgs, so publish the same already-validated physical bits
++    // there or a wasm64 address above 4 GiB would still alias its low i32.
++    stagedArgs[index] = physical;
++  }
++
++  #checkProcessSizeArgument(
++    args: number[],
++    stagedArgs: ChannelScalarValue[],
++    rawArgs: readonly bigint[],
++    pointerWidth: 4 | 8,
++    index: number,
++    field: string,
++  ): void {
++    let physical: bigint;
++    try {
++      physical = canonicalGuestUnsignedScalar(
++        rawArgs[index] ?? 0n,
+         pointerWidth,
+         field,
+       );
+@@ -7842,69 +7871,61 @@ export class CentralizedKernelWorker {
+         pointerWidth,
+         field,
+       );
+-      // WHY: args is only the JavaScript host-control projection. The kernel
+-      // reads stagedArgs, so publish the same already-validated physical bits
+-      // there or a wasm64 address above 4 GiB would still alias its low i32.
+-      stagedArgs[index] = physical;
+-    };
+-    const size = (index: number, field: string): void => {
+-      let physical: bigint;
+-      try {
+-        physical = canonicalGuestUnsignedScalar(
+-          rawArgs[index] ?? 0n,
+-          pointerWidth,
+-          field,
+-        );
+-        args[index] = checkedWasmPointer(
+-          physical,
+-          pointerWidth,
+-          field,
+-        );
+-      } catch (error) {
+-        throw new KernelScratchError(
+-          error instanceof Error ? error.message : `${field} is invalid`,
+-          EINVAL,
+-        );
+-      }
+-      stagedArgs[index] = physical;
+-    };
+-    const rangeEnd = (
+-      pointerIndex: number,
+-      lengthIndex: number,
+-      field: string,
+-    ): void => {
+-      const end = args[pointerIndex] + args[lengthIndex];
+-      if (
+-        !Number.isSafeInteger(end)
+-        || end < args[pointerIndex]
+-      ) {
+-        throw new KernelScratchError(`${field} overflows`, EINVAL);
+-      }
+-      const alignedLength =
+-        Math.ceil(args[lengthIndex] / WASM_PAGE_SIZE) * WASM_PAGE_SIZE;
+-      if (!Number.isSafeInteger(alignedLength)) {
+-        throw new KernelScratchError(
+-          `${field} page alignment overflows`,
+-          EINVAL,
+-        );
+-      }
+-      const alignedEnd = args[pointerIndex] + alignedLength;
+-      if (
+-        !Number.isSafeInteger(alignedEnd)
+-        || alignedEnd < args[pointerIndex]
+-      ) {
+-        throw new KernelScratchError(
+-          `${field} page-aligned end overflows`,
+-          EINVAL,
+-        );
+-      }
+-    };
++    } catch (error) {
++      throw new KernelScratchError(
++        error instanceof Error ? error.message : `${field} is invalid`,
++        EINVAL,
++      );
++    }
++    stagedArgs[index] = physical;
++  }
++
++  #checkProcessRangeEnd(
++    args: number[],
++    pointerIndex: number,
++    lengthIndex: number,
++    field: string,
++  ): void {
++    const end = args[pointerIndex] + args[lengthIndex];
++    if (
++      !Number.isSafeInteger(end)
++      || end < args[pointerIndex]
++    ) {
++      throw new KernelScratchError(`${field} overflows`, EINVAL);
++    }
++    const alignedLength =
++      Math.ceil(args[lengthIndex] / WASM_PAGE_SIZE) * WASM_PAGE_SIZE;
++    if (!Number.isSafeInteger(alignedLength)) {
++      throw new KernelScratchError(
++        `${field} page alignment overflows`,
++        EINVAL,
++      );
++    }
++    const alignedEnd = args[pointerIndex] + alignedLength;
++    if (
++      !Number.isSafeInteger(alignedEnd)
++      || alignedEnd < args[pointerIndex]
++    ) {
++      throw new KernelScratchError(
++        `${field} page-aligned end overflows`,
++        EINVAL,
++      );
++    }
++  }
+ 
++  private checkHandwrittenProcessAddressArguments(
++    channel: ChannelInfo,
++    syscallNr: number,
++    args: number[],
++    stagedArgs: ChannelScalarValue[],
++    rawArgs: readonly bigint[],
++  ): void {
++    const pointerWidth = this.getPtrWidth(channel.pid);
+     switch (syscallNr) {
+       case SYS_MMAP:
+-        pointer(0, "mmap address");
+-        size(1, "mmap length");
+-        rangeEnd(0, 1, "mmap range");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "mmap address");
++        this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "mmap length");
++        this.#checkProcessRangeEnd(args, 0, 1, "mmap range");
+         return;
+       case SYS_MUNMAP:
+       case SYS_MPROTECT:
+@@ -7913,81 +7934,81 @@ export class CentralizedKernelWorker {
+       case SYS_MLOCK:
+       case SYS_MLOCK2:
+       case SYS_MUNLOCK:
+-        pointer(0, `syscall ${syscallNr} address`);
+-        size(1, `syscall ${syscallNr} length`);
+-        rangeEnd(0, 1, `syscall ${syscallNr} range`);
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, `syscall ${syscallNr} address`);
++        this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 1, `syscall ${syscallNr} length`);
++        this.#checkProcessRangeEnd(args, 0, 1, `syscall ${syscallNr} range`);
+         return;
+       case SYS_MREMAP: {
+-        pointer(0, "mremap old address");
+-        size(1, "mremap old length");
+-        size(2, "mremap new length");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "mremap old address");
++        this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "mremap old length");
++        this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "mremap new length");
+         const flags = Number(BigInt.asUintN(32, rawArgs[3] ?? 0n));
+         args[3] = flags;
+         if ((flags & MREMAP_FIXED) !== 0) {
+-          pointer(4, "mremap fixed address");
+-          rangeEnd(4, 2, "mremap fixed range");
++          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "mremap fixed address");
++          this.#checkProcessRangeEnd(args, 4, 2, "mremap fixed range");
+         }
+-        rangeEnd(0, 1, "mremap old range");
++        this.#checkProcessRangeEnd(args, 0, 1, "mremap old range");
+         return;
+       }
+       case SYS_BRK:
+-        pointer(0, "brk address");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "brk address");
+         return;
+       case SYS_SPAWN:
+-        pointer(0, "spawn path pointer");
+-        size(1, "spawn path length");
+-        pointer(2, "spawn blob pointer");
+-        size(3, "spawn blob length");
+-        pointer(4, "spawn pid output pointer");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "spawn path pointer");
++        this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "spawn path length");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "spawn blob pointer");
++        this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "spawn blob length");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "spawn pid output pointer");
+         return;
+       case SYS_EXECVE:
+-        pointer(0, "execve path pointer");
+-        pointer(1, "execve argv pointer");
+-        pointer(2, "execve environment pointer");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "execve path pointer");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "execve argv pointer");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "execve environment pointer");
+         return;
+       case SYS_EXECVEAT:
+-        pointer(1, "execveat path pointer");
+-        pointer(2, "execveat argv pointer");
+-        pointer(3, "execveat environment pointer");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "execveat path pointer");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "execveat argv pointer");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "execveat environment pointer");
+         return;
+       case SYS_CLONE: {
+         const flags = Number(BigInt.asUintN(32, rawArgs[0] ?? 0n));
+         args[0] = flags;
+-        pointer(1, "clone stack pointer");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "clone stack pointer");
+         // The attachment handed to the new Worker carries this slot even
+         // when a future clone variant omits CLONE_SETTLS.
+-        pointer(3, "clone TLS pointer");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "clone TLS pointer");
+         if ((flags & CLONE_PARENT_SETTID) !== 0) {
+-          pointer(2, "clone parent tid pointer");
++          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "clone parent tid pointer");
+         }
+         if ((flags & (CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID)) !== 0) {
+-          pointer(4, "clone child tid pointer");
++          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "clone child tid pointer");
+         }
+         return;
+       }
+       case SYS_WAIT4:
+-        pointer(1, "wait4 status pointer");
+-        pointer(3, "wait4 rusage pointer");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "wait4 status pointer");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "wait4 rusage pointer");
+         return;
+       case SYS_WAITID:
+-        pointer(2, "waitid siginfo pointer");
+-        pointer(4, "waitid rusage pointer");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "waitid siginfo pointer");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "waitid rusage pointer");
+         return;
+       case SYS_FUTEX: {
+-        pointer(0, "futex uaddr");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "futex uaddr");
+         const op = Number(BigInt.asUintN(32, rawArgs[1] ?? 0n));
+         args[1] = op;
+         const command =
+           op & ~(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME);
+         if (command === FUTEX_WAIT || command === FUTEX_WAIT_BITSET) {
+-          pointer(3, "futex timeout pointer");
++          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "futex timeout pointer");
+         }
+         if (
+           command === FUTEX_REQUEUE
+           || command === FUTEX_CMP_REQUEUE
+           || command === FUTEX_WAKE_OP
+         ) {
+-          pointer(4, "futex uaddr2");
++          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "futex uaddr2");
+         }
+         return;
+       }
+@@ -7997,20 +8018,20 @@ export class CentralizedKernelWorker {
+       // to bound because it owns the table walk.
+       case SYS_SENDMSG:
+       case SYS_RECVMSG:
+-        pointer(1, "message header pointer");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "message header pointer");
+         return;
+       case SYS_PSELECT6:
+-        pointer(1, "pselect6 read fd_set pointer");
+-        pointer(2, "pselect6 write fd_set pointer");
+-        pointer(3, "pselect6 except fd_set pointer");
+-        pointer(4, "pselect6 timeout pointer");
+-        pointer(5, "pselect6 mask descriptor pointer");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "pselect6 read fd_set pointer");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "pselect6 write fd_set pointer");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "pselect6 except fd_set pointer");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "pselect6 timeout pointer");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 5, "pselect6 mask descriptor pointer");
+         return;
+       case SYS_SELECT:
+-        pointer(1, "select read fd_set pointer");
+-        pointer(2, "select write fd_set pointer");
+-        pointer(3, "select except fd_set pointer");
+-        pointer(4, "select timeout pointer");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "select read fd_set pointer");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "select write fd_set pointer");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "select except fd_set pointer");
++        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "select timeout pointer");
+         return;
+       case SYS_FCNTL: {
+         const command = args[1];
+@@ -8025,7 +8046,7 @@ export class CentralizedKernelWorker {
+           || command === F_OFD_SETLK
+           || command === F_OFD_SETLKW
+         ) {
+-          pointer(2, "fcntl flock pointer");
++          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "fcntl flock pointer");
+         }
+         return;
+       }
+@@ -8034,8 +8055,8 @@ export class CentralizedKernelWorker {
+       case SYS_READ:
+       case SYS_PREAD:
+         if ((rawArgs[2] ?? 0n) > BigInt(CH_DATA_SIZE)) {
+-          pointer(1, "large I/O buffer pointer");
+-          size(2, "large I/O byte count");
++          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "large I/O buffer pointer");
++          this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "large I/O byte count");
+         }
+         return;
+     }
+@@ -18764,15 +18785,9 @@ export class CentralizedKernelWorker {
+       preparedSignals.delete(channel);
+     }
+ 
+-    const exports = this.#kernelInstanceForEntry(entry).exports;
+-    const dequeueSignal = exports.kernel_dequeue_signal as
+-      ((
+-        pid: number,
+-        tid: number,
+-        outPtr: KernelPointer,
+-        outCapacity: number,
+-      ) => number) | undefined;
+-    if (!dequeueSignal) return 0;
++    const instance = this.#kernelInstanceForEntry(entry);
++    const exports = instance.exports;
++    if (!hasValidatedKernelEntryExport(instance, "kernel_dequeue_signal")) return 0;
+ 
+     const tid = this.guestTidForChannel(channel);
+     // Almost every syscall completes with no signal waiting. Rust answers
+@@ -20827,11 +20842,9 @@ export class CentralizedKernelWorker {
+         .kernel_exchange_take_pending as (() => number) | undefined;
+       if (takePending?.() === 1) this.#drainExchangeNotificationsWithinKernelEntry(entry);
+     }
+-    const exports = this.#kernelInstanceForEntry(entry).exports;
+-    const drainFn = exports.kernel_drain_wakeup_events as
+-      | ((outPtr: KernelPointer, outLen: number, maxEvents: number) => number)
+-      | undefined;
+-    if (!drainFn) return;
++    const instance = this.#kernelInstanceForEntry(entry);
++    if (!hasValidatedKernelEntryExport(instance, "kernel_drain_wakeup_events")) return;
++    const exports = instance.exports;
+     // Rust settles parked waits and reports whether any record is queued.
+     // Lease scratch for the drain only when it is, which is rare: most
+     // syscalls change no wait and queue nothing.
+diff --git a/host/src/node-kernel-worker-entry.ts b/host/src/node-kernel-worker-entry.ts
+index 73e4bb1979..9b23542dbc 100644
+--- a/host/src/node-kernel-worker-entry.ts
++++ b/host/src/node-kernel-worker-entry.ts
+@@ -38,6 +38,7 @@ import {
+   rmSync,
+   statSync,
+   unlinkSync,
++  writeFileSync,
+   writeSync,
+ } from "node:fs";
+ import { Readable } from "node:stream";
+@@ -4022,7 +4023,33 @@ if (process.env.KANDELO_MEMORY_REPORT === "1") {
+   }, 50).unref();
+ }
+ 
++// Diagnostics: KANDELO_HEAP_PROFILE=<file> writes a sampled allocation
++// profile of this Worker (V8 sampling heap profiler, including objects that
++// were already collected) at shutdown.
++let heapProfileSession: import("node:inspector").Session | undefined;
++if (process.env.KANDELO_HEAP_PROFILE) {
++  const inspector = await import("node:inspector");
++  heapProfileSession = new inspector.Session();
++  heapProfileSession.connect();
++  heapProfileSession.post("HeapProfiler.enable");
++  heapProfileSession.post("HeapProfiler.startSampling", {
++    samplingInterval: 16384,
++    includeObjectsCollectedByMajorGC: true,
++    includeObjectsCollectedByMinorGC: true,
++  });
++}
++
++async function writeHeapProfile(): Promise<void> {
++  const session = heapProfileSession;
++  if (!session) return;
++  heapProfileSession = undefined;
++  const profile = await new Promise<unknown>((resolve) =>
++    session.post("HeapProfiler.stopSampling", (error, result) => resolve(error ? null : result.profile)));
++  if (profile) writeFileSync(process.env.KANDELO_HEAP_PROFILE!, JSON.stringify(profile));
++}
++
+ async function handleDestroy(msg: { requestId: number }) {
++  await writeHeapProfile();
+   // Diagnostics for memory measurements: kernel linear memory never shrinks,
+   // so its size at shutdown is the run's high-water mark.
+   if (process.env.KANDELO_MEMORY_REPORT === "1" && kernelWorker) {
+diff --git a/host/test/kernel-entry-gate.test.ts b/host/test/kernel-entry-gate.test.ts
+index 4d2e4ace98..d585d3e2f7 100644
+--- a/host/test/kernel-entry-gate.test.ts
++++ b/host/test/kernel-entry-gate.test.ts
+@@ -1268,6 +1268,66 @@ describe("KernelEntryGate", () => {
+     expect(marker).not.toHaveBeenCalled();
+   });
+ 
++  it("accepts only gate-issued scopes, which expose no forgeable state", () => {
++    type Scope = Parameters<typeof invokeKernelEntryScopedOperation>[0];
++    const gate = new KernelEntryGate();
++    const implementation = vi.fn(() => 7);
++    const { gated } = testInstance(4, gate, { kernel_transfer_scratch_cancel: implementation });
++    gate.runImmediateVoidIngress("forgery", (scope) => {
++      expect(Object.isFrozen(scope)).toBe(true);
++      expect(Reflect.ownKeys(scope)).toEqual([]);
++      const prototype = Object.getPrototypeOf(scope) as {
++        constructor: new (...args: unknown[]) => unknown;
++      };
++      expect(Object.isFrozen(prototype)).toBe(true);
++      expect(() => new prototype.constructor({}, gate, "forged", []))
++        .toThrow(/gate-issued/);
++      for (const forged of [Object.create(prototype), Object.freeze({}), Object.create(null)]) {
++        const lookalike = forged as Scope;
++        expect(() => invokeKernelEntryScopedOperation(lookalike, gated, () => 0))
++          .toThrow(/unknown kernel void-ingress scope/);
++        expect(() => invokeKernelEntrySerializedHostOperation(lookalike, () => 0))
++          .toThrow(/unknown kernel void-ingress scope/);
++        expect(() => createKernelEntryScopedInstance(gated, lookalike))
++          .toThrow(/requires a registered void-ingress scope/);
++      }
++      const scoped = createKernelEntryScopedInstance(gated, scope);
++      expect((scoped.exports.kernel_transfer_scratch_cancel as (token: bigint) => number)(1n))
++        .toBe(7);
++      return undefined;
++    });
++    expect(implementation).toHaveBeenCalledOnce();
++  });
++
++  it("rejects one ingress's scope, façade and registrar inside the next ingress", () => {
++    type Scope = Parameters<typeof invokeKernelEntryScopedOperation>[0];
++    const gate = new KernelEntryGate();
++    const implementation = vi.fn(() => 0);
++    const { gated } = testInstance(4, gate, { kernel_transfer_scratch_cancel: implementation });
++    let firstScope!: Scope;
++    let firstCall!: (token: bigint) => number;
++    let firstDefer!: (operation: () => undefined) => undefined;
++    gate.runImmediateVoidIngress("first", (scope, effects) => {
++      firstScope = scope;
++      firstCall = createKernelEntryScopedInstance(gated, scope)
++        .exports.kernel_transfer_scratch_cancel as (token: bigint) => number;
++      firstDefer = effects.deferObserverEffect;
++      return undefined;
++    });
++    const stale = vi.fn(() => undefined);
++    gate.runImmediateVoidIngress("second", () => {
++      expect(() => firstCall(1n)).toThrow(/scope is no longer active/);
++      expect(() => invokeKernelEntryScopedOperation(firstScope, gated, () => 0))
++        .toThrow(/scope is no longer active/);
++      expect(() => invokeKernelEntrySerializedHostOperation(firstScope, () => 0))
++        .toThrow(/scope is no longer active/);
++      expect(() => firstDefer(stale)).toThrow(/effect registration is no longer active/);
++      return undefined;
++    });
++    expect(implementation).not.toHaveBeenCalled();
++    expect(stale).not.toHaveBeenCalled();
++  });
++
+   it("binds scoped exports only to a registered gated instance", () => {
+     const gate = new KernelEntryGate();
+     const rawCancel = vi.fn(() => 0);

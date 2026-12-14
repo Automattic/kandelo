@@ -1,0 +1,15 @@
+node v24.15.0 load 12.7 15.7 20.7
+kernel worker: tls_base=1048576 tls_size=4 tls_align=4 stack_pointer=1048576 pids=100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,115,116,117
+direct getpid (1 proc): median 245.7 ns/call, rounds 245.3 247.4 247.0 244.4 243.2 246.8 245.7 pid=100 unexpected=[] stats={"calls":7050001,"fallbacks":0,"lockSleeps":0}
+contended K= 1: median 244.1 ns/call per process, max 244.1, kernel-lock sleeps 0
+contended K= 2: median 655.4 ns/call per process, max 655.4, kernel-lock sleeps 15793
+contended K= 4: median 1531.8 ns/call per process, max 1542.8, kernel-lock sleeps 74125
+contended K= 8: median 4317.9 ns/call per process, max 4333.5, kernel-lock sleeps 267299
+contended K=14: median 9182.4 ns/call per process, max 9199.8, kernel-lock sleeps 641135
+contended K=18: median 11891.8 ns/call per process, max 11941.2, kernel-lock sleeps 1120356
+node v24.15.0 load 11.7 15.1 20.2
+kernel worker: tls_base=1048576 tls_size=4 tls_align=4 stack_pointer=1048576 pids=100,101,102,103
+direct getpid (1 proc): median 233.8 ns/call, rounds 239.3 236.9 230.6 233.8 236.3 230.4 231.5 pid=100 refused-call 8.3 ns, JS lock enter+exit 10.4 ns, unexpected=[] stats={"calls":8100001,"fallbacks":1050000,"lockSleeps":0}
+contended K= 1: median 226.3 ns/call per process, max 226.3, kernel-lock sleeps 0
+contended K= 2: median 673.1 ns/call per process, max 673.1, kernel-lock sleeps 16700
+contended K= 4: median 1610.0 ns/call per process, max 1698.5, kernel-lock sleeps 77934

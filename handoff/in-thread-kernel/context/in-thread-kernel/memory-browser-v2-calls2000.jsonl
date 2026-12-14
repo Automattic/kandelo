@@ -1,0 +1,40 @@
+{"engine":"chromium","path":"channel","procs":1,"idle":354.5,"live":447.7,"perProcess":46.6,"ua":"SecurityError: Failed to execute 'measureUserAgentSpecificMemory' on 'Performance': performance.measureUserAgentSpecificMemory is not available.","load":2.0029296875}
+{"engine":"chromium","path":"direct","procs":1,"idle":352.1,"live":403.3,"perProcess":25.6,"ua":"SecurityError: Failed to execute 'measureUserAgentSpecificMemory' on 'Performance': performance.measureUserAgentSpecificMemory is not available.","load":2.0029296875}
+{"engine":"chromium","path":"channel","procs":18,"idle":354.9,"live":862.1,"perProcess":26.69,"ua":"SecurityError: Failed to execute 'measureUserAgentSpecificMemory' on 'Performance': performance.measureUserAgentSpecificMemory is not available.","load":1.92236328125}
+{"engine":"chromium","path":"direct","procs":18,"idle":351.2,"live":601.6,"perProcess":13.18,"ua":"SecurityError: Failed to execute 'measureUserAgentSpecificMemory' on 'Performance': performance.measureUserAgentSpecificMemory is not available.","load":1.92236328125}
+{"engine":"chromium","path":"channel","procs":100,"idle":354,"live":2371.2,"perProcess":19.97,"ua":"SecurityError: Failed to execute 'measureUserAgentSpecificMemory' on 'Performance': performance.measureUserAgentSpecificMemory is not available.","load":1.93359375}
+{"engine":"chromium","path":"direct","procs":100,"idle":352.8,"live":1539.5,"perProcess":11.75,"ua":"SecurityError: Failed to execute 'measureUserAgentSpecificMemory' on 'Performance': performance.measureUserAgentSpecificMemory is not available.","load":1.9384765625}
+{"engine":"firefox","path":"channel","procs":1,"idle":1115.2,"live":1211,"perProcess":47.9,"ua":null,"load":1.9384765625}
+{"engine":"firefox","path":"direct","procs":1,"idle":1121.2,"live":1141.6,"perProcess":10.2,"ua":null,"load":2.0234375}
+{"engine":"firefox","path":"channel","procs":18,"idle":1117.5,"live":1641.1,"perProcess":27.56,"ua":null,"load":1.94140625}
+{"engine":"firefox","path":"direct","procs":18,"idle":1118.8,"live":1452.1,"perProcess":17.54,"ua":null,"load":1.78564453125}
+{"engine":"firefox","path":"channel","procs":100,"idle":1114.5,"live":2840.9,"perProcess":17.09,"ua":null,"load":1.97216796875}
+{"engine":"firefox","path":"direct","procs":100,"idle":1121.2,"live":2902.8,"perProcess":17.64,"ua":null,"load":1.98876953125}
+{"engine":"webkit","path":"channel","procs":1,"idle":492.9,"live":655.3,"perProcess":81.2,"ua":null,"load":1.98876953125}
+{"engine":"webkit","path":"direct","procs":1,"idle":494.1,"live":567.9,"perProcess":36.9,"ua":null,"load":1.9091796875}
+{"engine":"webkit","path":"channel","procs":18,"idle":489.7,"live":1409.1,"perProcess":48.39,"ua":null,"load":1.9091796875}
+{"engine":"webkit","path":"direct","procs":18,"idle":500.1,"live":1008.8,"perProcess":26.77,"ua":null,"load":1.755859375}
+webkit channel n=100 FAILED: page.evaluate: Error: exited 1: fork: Out of memory
+ 
+webkit direct n=100 FAILED: page.evaluate: Error: exited 1: fork: Out of memory
+ 
+{"engine":"chromium","path":"direct","procs":1,"idle":352.4,"live":403.7,"perProcess":25.65,"ua":"SecurityError: Failed to execute 'measureUserAgentSpecificMemory' on 'Performance': performance.measureUserAgentSpecificMemory is not available.","load":7.63232421875}
+{"engine":"chromium","path":"channel","procs":1,"idle":356.4,"live":447.7,"perProcess":45.65,"ua":"SecurityError: Failed to execute 'measureUserAgentSpecificMemory' on 'Performance': performance.measureUserAgentSpecificMemory is not available.","load":7.63232421875}
+{"engine":"chromium","path":"direct","procs":18,"idle":351.3,"live":601.1,"perProcess":13.15,"ua":"SecurityError: Failed to execute 'measureUserAgentSpecificMemory' on 'Performance': performance.measureUserAgentSpecificMemory is not available.","load":7.18115234375}
+{"engine":"chromium","path":"channel","procs":18,"idle":354,"live":861,"perProcess":26.68,"ua":"SecurityError: Failed to execute 'measureUserAgentSpecificMemory' on 'Performance': performance.measureUserAgentSpecificMemory is not available.","load":7.18115234375}
+{"engine":"chromium","path":"direct","procs":100,"idle":352.3,"live":1537.4,"perProcess":11.73,"ua":"SecurityError: Failed to execute 'measureUserAgentSpecificMemory' on 'Performance': performance.measureUserAgentSpecificMemory is not available.","load":6.68603515625}
+{"engine":"chromium","path":"channel","procs":100,"idle":355.4,"live":2373.1,"perProcess":19.98,"ua":"SecurityError: Failed to execute 'measureUserAgentSpecificMemory' on 'Performance': performance.measureUserAgentSpecificMemory is not available.","load":6.1123046875}
+{"engine":"firefox","path":"direct","procs":1,"idle":1120.7,"live":1142.4,"perProcess":10.85,"ua":null,"load":6.1123046875}
+{"engine":"firefox","path":"channel","procs":1,"idle":1113.8,"live":1211.9,"perProcess":49.05,"ua":null,"load":5.78271484375}
+{"engine":"firefox","path":"direct","procs":18,"idle":1117.5,"live":1448.6,"perProcess":17.43,"ua":null,"load":5.6396484375}
+{"engine":"firefox","path":"channel","procs":18,"idle":1117.6,"live":1658,"perProcess":28.44,"ua":null,"load":5.34814453125}
+{"engine":"firefox","path":"direct","procs":100,"idle":1123.1,"live":2845.1,"perProcess":17.05,"ua":null,"load":5.23974609375}
+{"engine":"firefox","path":"channel","procs":100,"idle":1115.2,"live":2825,"perProcess":16.93,"ua":null,"load":5.35595703125}
+{"engine":"webkit","path":"direct","procs":1,"idle":492.1,"live":555,"perProcess":31.45,"ua":null,"load":5.0869140625}
+{"engine":"webkit","path":"channel","procs":1,"idle":495.8,"live":654.1,"perProcess":79.15,"ua":null,"load":5.0869140625}
+{"engine":"webkit","path":"direct","procs":18,"idle":499.4,"live":991.3,"perProcess":25.89,"ua":null,"load":4.83935546875}
+{"engine":"webkit","path":"channel","procs":18,"idle":492.8,"live":1415.9,"perProcess":48.58,"ua":null,"load":4.77197265625}
+webkit direct n=100 FAILED: page.evaluate: Error: exited 1: fork: Out of memory
+ 
+webkit channel n=100 FAILED: page.evaluate: Error: exited 1: fork: Out of memory
+ 

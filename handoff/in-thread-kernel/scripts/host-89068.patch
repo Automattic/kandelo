@@ -1,0 +1,1479 @@
+diff --git a/host/src/browser-kernel-worker-entry.ts b/host/src/browser-kernel-worker-entry.ts
+index 5029d0218b..1c43d12b12 100644
+--- a/host/src/browser-kernel-worker-entry.ts
++++ b/host/src/browser-kernel-worker-entry.ts
+@@ -501,6 +501,14 @@ async function terminateTrackedWorker(
+ ): Promise<void> {
+   intentionallyTerminated.add(worker as object);
+   forkHostImportsByWorker.get(worker as object)?.close();
++  // Experimental in-thread kernel: never stop a Worker inside kernel code.
++  // Wait for its threads to leave the kernel lock first (bounded).
++  for (const [pid, info] of processes) {
++    if (info.worker === worker) {
++      await kernelWorker?.waitForDirectLockRelease(pid);
++      break;
++    }
++  }
+   const teardown = (async () => {
+     await worker.terminate().catch((error) => {
+       console.warn(`[kernel-worker] Worker termination failed: ${String(error)}`);
+@@ -577,7 +585,13 @@ const processGenerationDetaches =
+       threadedProcessPids.delete(pid);
+       ptyByPid.delete(pid);
+     },
+-    (generation, result) => generationObservations.retired(generation, result),
++    (generation, result, pid) => {
++      // Every exact generation ends here once its Worker is retired,
++      // including an exec's superseded image, which never reaches a kernel
++      // detach: free its in-thread kernel descriptors.
++      kernelWorker.releaseDirectGeneration(pid, generation.memory);
++      generationObservations.retired(generation, result);
++    },
+   );
+ 
+ async function detachExactProcessGeneration(options: {
+@@ -1693,6 +1707,7 @@ async function handleSpawn(msg: Extract<MainToKernelMessage, { type: "spawn" }>)
+       const initData: CentralizedWorkerInitMessage = {
+         type: "centralized_init",
+         realtimeClock: kernelWorker.getWorkerRealtimeClock(),
++        direct: kernelWorker.directAttachment(pid, pid, memory),
+         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, memory, ptrWidth, programModule),
+         pid,
+         programBytes,
+@@ -2224,6 +2239,7 @@ async function handleVfork(
+     const childInitData: CentralizedWorkerInitMessage = {
+       type: "centralized_init",
+       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
++      direct: kernelWorker.directAttachment(childPid, childPid, parentMemory),
+       pid: childPid,
+       programBytes: parentInfo.programBytes,
+       programTemplateId: kernelWorker.wasmModules.programTemplateId(parentInfo.programBytes),
+@@ -2628,6 +2644,7 @@ async function handleOrdinaryFork(
+     const childInitData: CentralizedWorkerInitMessage = {
+       type: "centralized_init",
+       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
++      direct: kernelWorker.directAttachment(childPid, childPid, childMemory),
+       pid: childPid,
+       programBytes: parentInfo.programBytes,
+       programTemplateId: kernelWorker.wasmModules.programTemplateId(parentInfo.programBytes),
+@@ -3048,6 +3065,7 @@ async function handleExec(
+       const execInitData: CentralizedWorkerInitMessage = {
+         type: "centralized_init",
+         realtimeClock: kernelWorker.getWorkerRealtimeClock(),
++        direct: kernelWorker.directAttachment(pid, pid, newMemory),
+         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, newMemory, ptrWidth, programModule),
+         pid,
+         startupPermit,
+@@ -3415,6 +3433,7 @@ async function handlePosixSpawn(
+     const initData: CentralizedWorkerInitMessage = {
+       type: "centralized_init",
+       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
++      direct: kernelWorker.directAttachment(childPid, childPid, newMemory),
+       pid: childPid,
+       programBytes,
+       programTemplateId: kernelWorker.wasmModules.programTemplateId(programBytes),
+diff --git a/host/src/direct/bridge32.wat b/host/src/direct/bridge32.wat
+new file mode 100644
+index 0000000000..6d064fa158
+--- /dev/null
++++ b/host/src/direct/bridge32.wat
+@@ -0,0 +1,29 @@
++;; WHY WebAssembly text: this must be a Wasm module that imports two
++;; memories (multi-memory), which neither Rust nor C can express. It is the
++;; whole guest-memory access path for an in-thread kernel instance; the host
++;; embeds its assembled bytes in direct-kernel-instance.ts.
++;; Per-process bridge: gives one kernel instance access to ONE wasm32
++;; process memory with memory.copy, so the kernel's host_proc_* imports run
++;; without JavaScript. Any other pid gets -EFAULT (14).
++(module
++  (import "k" "memory" (memory $k 1 16384 shared))
++  (import "p" "memory" (memory $p 0 65536 shared))
++  (import "b" "pid" (global $self i32))
++  (func $inrange (param $addr i64) (param $len i32) (result i32)
++    (i64.le_u
++      (i64.add (local.get $addr) (i64.extend_i32_u (local.get $len)))
++      (i64.shl (i64.extend_i32_u (memory.size $p)) (i64.const 16))))
++  (func (export "host_proc_read_bytes") (param $pid i32) (param $addr i64) (param $dst i32) (param $len i32) (result i32)
++    (if (i32.ne (local.get $pid) (global.get $self)) (then (return (i32.const -14))))
++    (if (i32.eqz (call $inrange (local.get $addr) (local.get $len))) (then (return (i32.const -14))))
++    (memory.copy $k $p (local.get $dst) (i32.wrap_i64 (local.get $addr)) (local.get $len))
++    (i32.const 0))
++  (func (export "host_proc_write_bytes") (param $pid i32) (param $addr i64) (param $src i32) (param $len i32) (result i32)
++    (if (i32.ne (local.get $pid) (global.get $self)) (then (return (i32.const -14))))
++    (if (i32.eqz (call $inrange (local.get $addr) (local.get $len))) (then (return (i32.const -14))))
++    (memory.copy $p $k (i32.wrap_i64 (local.get $addr)) (local.get $src) (local.get $len))
++    (i32.const 0))
++  (func (export "host_proc_validate_range") (param $pid i32) (param $addr i64) (param $len i32) (param $access i32) (result i32)
++    (if (i32.ne (local.get $pid) (global.get $self)) (then (return (i32.const -14))))
++    (if (i32.eqz (call $inrange (local.get $addr) (local.get $len))) (then (return (i32.const -14))))
++    (i32.const 0)))
+diff --git a/host/src/direct/direct-kernel-instance.ts b/host/src/direct/direct-kernel-instance.ts
+new file mode 100644
+index 0000000000..8b8b19453e
+--- /dev/null
++++ b/host/src/direct/direct-kernel-instance.ts
+@@ -0,0 +1,323 @@
++// Experimental in-thread kernel: the process-Worker side.
++//
++// A process Worker instantiates the kernel module itself, on the kernel's
++// shared memory, installs the stack and TLS block the kernel Worker
++// allocated for it, and hands the program the kernel's
++// `kernel_direct_syscall` export as a plain Wasm import. Eligible syscalls
++// then run in this thread with no JavaScript and no cross-Worker wakeup.
++// See docs/plans/2026-12-13-in-thread-kernel-design.md.
++//
++// WHY JavaScript: this is host glue that instantiates Wasm modules in a
++// Worker, which only the JavaScript host can do (Implementation Language
++// Contract). Kernel policy stays in Rust (crates/kernel/src/wasm_api/direct.rs).
++//
++// The guest never receives the kernel memory or any kernel export other than
++// the syscall entry. The kernel reaches this process's memory only through
++// the bridge module below, which is bound to this one pid.
++
++import type { DirectKernelAttachment } from "../kernel-worker";
++
++/**
++ * bridge32.wat in this directory, assembled. It imports the kernel memory
++ * and one wasm32 process memory (multi-memory) and implements the kernel's
++ * host_proc_read_bytes / host_proc_write_bytes / host_proc_validate_range
++ * imports with bounds-checked memory.copy for that pid only.
++ * Regenerate: wasm-tools parse host/src/direct/bridge32.wat | base64
++ */
++const BRIDGE32_BASE64 =
++  "AGFzbQEAAAABDwJgAn5/AX9gBH9+f38BfwIoAwFrBm1lbW9yeQIDAYCAAQFwBm1lbW9yeQIDAICABAFiA3BpZAN/AAMFBAABAQEHSwMUaG9zdF9wcm9jX3JlYWRfYnl0ZXMAARVob3N0X3Byb2Nfd3JpdGVfYnl0ZXMAAhhob3N0X3Byb2NfdmFsaWRhdGVfcmFuZ2UAAwp+BA8AIAAgAa18PwGtQhCGWAsnACAAIwBHBEBBcg8LIAEgAxAARQRAQXIPCyACIAGnIAP8CgABQQALJwAgACMARwRAQXIPCyABIAMQAEUEQEFyDwsgAacgAiAD/AoBAEEACxwAIAAjAEcEQEFyDwsgASACEABFBEBBcg8LQQALAHsEbmFtZQEKAQAHaW5yYW5nZQJWBAACAARhZGRyAQNsZW4BBAADcGlkAQRhZGRyAgNkc3QDA2xlbgIEAANwaWQBBGFkZHICA3NyYwMDbGVuAwQAA3BpZAEEYWRkcgIDbGVuAwZhY2Nlc3MGBwIAAWsBAXAHBwEABHNlbGY=";
++
++let bridgeModule: WebAssembly.Module | null = null;
++
++function bridge32(): WebAssembly.Module {
++  if (bridgeModule === null) {
++    const bytes = Uint8Array.from(atob(BRIDGE32_BASE64), (c) => c.charCodeAt(0));
++    bridgeModule = new WebAssembly.Module(bytes);
++  }
++  return bridgeModule;
++}
++
++/** `kernel_direct_syscall` answer meaning "use the channel". */
++export const DIRECT_FALLBACK = 1;
++
++/** A placeholder for a program whose Worker has no direct kernel. */
++export const directSyscallUnavailable = (_chan: bigint): number => DIRECT_FALLBACK;
++
++export interface DirectKernel {
++  syscall: (chan: bigint) => number;
++  /** Host imports the instance reached that this Worker cannot serve. */
++  unsupportedImports: Map<string, number>;
++  stat(which: number): number;
++  /**
++   * After a trap in this Worker: poison the kernel lock if a thread here
++   * still holds it (it died inside kernel code). Returns whether it did.
++   */
++  poisonIfHeld(): boolean;
++}
++
++const ENOSYS = 38;
++const EFAULT = 14;
++const EIO = 5;
++/** Largest getrandom fill per call, as in the kernel Worker; Rust loops for the rest. */
++const GETRANDOM_MAX_BYTES = 65_536;
++
++/**
++ * Prove that `[pointer, pointer + length)` lies inside the kernel memory's
++ * current buffer, or return -1. A shared Memory only grows, so the proof
++ * stays valid for the synchronous write that follows.
++ *
++ * WHY local: kernel-scratch.ts holds the kernel Worker's range checks, but it
++ * is not in the process-Worker bundle, and every byte of that bundle costs
++ * memory in every process. This is the same arithmetic for a wasm32 kernel.
++ */
++function checkedKernelRange(memory: WebAssembly.Memory, pointer: number, length: number): number {
++  const start = pointer >>> 0;
++  if (!Number.isInteger(length) || length < 0) return -1;
++  return start + length <= memory.buffer.byteLength ? start : -1;
++}
++const isNode = typeof process !== "undefined" && !!process.versions?.node;
++
++/**
++ * trampoline.wat in this directory, assembled. The program imports its
++ * `call`; slot 0 of its table starts as a JavaScript attach function and is
++ * replaced by the kernel's export once this Worker attaches.
++ */
++const TRAMPOLINE_BASE64 =
++  "AGFzbQEAAAABBgFgAX4BfwILAQFoBWZpcnN0AAADAgEABAUBcAEBAQcQAgV0YWJsZQEABGNhbGwAAQkJAQIAQQALAAEACgsBCQAgAEEAEQAACwAdBG5hbWUBCAEABWZpcnN0BAYBAANzeXMFBAEAAXQ=";
++let trampolineModule: WebAssembly.Module | null = null;
++function trampoline(): WebAssembly.Module {
++  if (trampolineModule === null) {
++    trampolineModule = new WebAssembly.Module(Uint8Array.from(atob(TRAMPOLINE_BASE64), (c) => c.charCodeAt(0)));
++  }
++  return trampolineModule;
++}
++
++/**
++ * The boot area's layout (`DirectBoot` in crates/kernel/src/wasm_api/direct.rs,
++ * repr(C, align(16))): the lock word, padding, a 256-byte TLS block, then a
++ * 32 KiB stack. Host code reaches it before the instance has a stack, so it
++ * cannot ask kernel code for these offsets.
++ */
++const BOOT_LOCK_OFFSET = 0;
++const BOOT_TLS_OFFSET = 16;
++const BOOT_STACK_TOP_OFFSET = 16 + 256 + 32 * 1024;
++const env = (name: string): string | undefined => (isNode ? process.env[name] : undefined);
++
++/**
++ * The program's `kernel.kernel_direct_syscall` import for a Worker that may
++ * run direct syscalls. Returns null (the program keeps the channel path) for
++ * configurations the prototype does not serve: wasm64 processes and grouped
++ * address spaces.
++ *
++ * Nothing is instantiated until the process makes its Nth eligible syscall
++ * (KANDELO_DIRECT_ATTACH_AFTER on Node, default 1): a process that never
++ * makes one pays for neither a kernel instance nor kernel-memory stack and
++ * scratch. Attach builds the guest-memory bridge and the kernel instance,
++ * borrows the kernel's boot stack to create this thread's descriptor, moves
++ * the instance to its own stack and TLS, and points the trampoline at the
++ * kernel's export.
++ */
++export function attachDirectKernel(
++  attachment: DirectKernelAttachment | undefined,
++  processMemory: WebAssembly.Memory | unknown,
++  ptrWidth: 4 | 8,
++): DirectKernel | null {
++  if (!attachment || ptrWidth !== 4 || !(processMemory instanceof WebAssembly.Memory)) return null;
++  const attachAfter = Math.max(1, Number(env("KANDELO_DIRECT_ATTACH_AFTER") ?? 1));
++  const unsupportedImports = new Map<string, number>();
++  let kernel: Record<string, unknown> | null = null;
++  let failed = false;
++  let firstCalls = 0;
++  let table!: WebAssembly.Table;
++  let debug: ((chan: bigint) => number) | null = null;
++  const first = (chan: bigint): number => {
++    // Debug mode keeps this JavaScript entry installed and forwards (a
++    // table holds only Wasm functions); otherwise this runs until attach.
++    if (debug) return debug(chan);
++    if (failed || ++firstCalls < attachAfter) return DIRECT_FALLBACK;
++    try {
++      kernel = instantiateAndAttach(attachment, processMemory, unsupportedImports);
++    } catch (error) {
++      failed = true;
++      console.error(`direct kernel attach failed for pid ${attachment.pid}; using the channel`, error);
++      return DIRECT_FALLBACK;
++    }
++    const syscall = kernel.kernel_direct_syscall as (chan: bigint) => number;
++    if (env("KANDELO_DIRECT_DEBUG") === "1") {
++      debug = debugSyscall(syscall, processMemory, attachment.pid, unsupportedImports);
++      return debug(chan);
++    }
++    table.set(0, syscall as unknown as WebAssembly.ExportValue);
++    return syscall(chan);
++  };
++  const exports = new WebAssembly.Instance(trampoline(), { h: { first } }).exports as Record<string, unknown>;
++  table = exports.table as WebAssembly.Table;
++  return {
++    syscall: exports.call as (chan: bigint) => number,
++    unsupportedImports,
++    stat: (which: number) => (kernel ? (kernel.kernel_direct_stat as (w: number) => number)(which) : 0),
++    poisonIfHeld: () =>
++      kernel !== null && (kernel.kernel_direct_poison_if_held as (booting: number) => number)(0) === 1,
++  };
++}
++
++function instantiateAndAttach(
++  attachment: DirectKernelAttachment,
++  processMemory: WebAssembly.Memory,
++  unsupportedImports: Map<string, number>,
++): Record<string, unknown> {
++  const { module, memory, pid, tid, owner, imports, clock } = attachment;
++  const bridge = new WebAssembly.Instance(bridge32(), {
++    k: { memory },
++    p: { memory: processMemory },
++    b: { pid: new WebAssembly.Global({ value: "i32", mutable: false }, pid) },
++  }).exports as Record<string, WebAssembly.ExportValue>;
++
++  const realMinusMono = BigInt(clock.realtimeMinusMonotonicNs);
++  const monotonicNs = isNode
++    ? (): bigint => process.hrtime.bigint()
++    : (): bigint => BigInt(Math.round((performance.timeOrigin + performance.now() - clock.timeOrigin) * 1e6));
++  const served: Record<string, WebAssembly.ExportValue | ((...args: never[]) => unknown)> = {
++    host_proc_read_bytes: bridge.host_proc_read_bytes,
++    host_proc_write_bytes: bridge.host_proc_write_bytes,
++    host_proc_validate_range: bridge.host_proc_validate_range,
++    host_is_thread_worker: () => 0,
++    // A process Worker is never provably quiescent while it runs syscalls
++    // itself, so shared-mapping proofs fall back to the conservative path.
++    host_proc_quiescent_epoch: () => -1n,
++    host_clock_gettime: (clockId: number, secPtr: number, nsecPtr: number): number => {
++      let ns: bigint;
++      if (clockId === 1 || clockId === 7) ns = monotonicNs();
++      else if (clockId === 0) ns = monotonicNs() + realMinusMono;
++      else return -ENOSYS; // CPU clocks are host-accounted; eligibility refuses them
++      // Prove both destinations before writing either, as the kernel Worker
++      // does: a bad pointer is EFAULT, never a throw with the lock held.
++      const sec = checkedKernelRange(memory, secPtr, 8);
++      const nsec = checkedKernelRange(memory, nsecPtr, 8);
++      if (sec < 0 || nsec < 0) return -EFAULT;
++      const view = new DataView(memory.buffer);
++      view.setBigInt64(sec, ns / 1_000_000_000n, true);
++      view.setBigInt64(nsec, ns % 1_000_000_000n, true);
++      return 0;
++    },
++    host_getrandom: (ptr: number, len: number): number => {
++      const count = Math.min(len >>> 0, GETRANDOM_MAX_BYTES);
++      if (count === 0) return 0;
++      const start = checkedKernelRange(memory, ptr, count);
++      if (start < 0) return -EFAULT;
++      const provider = globalThis.crypto;
++      if (!provider || typeof provider.getRandomValues !== "function") return -ENOSYS;
++      // Fill a private buffer first (getRandomValues refuses shared views in
++      // some engines), and publish only after the fill succeeds, so a failed
++      // provider never leaves partial bytes in kernel memory.
++      const bytes = new Uint8Array(count);
++      try {
++        provider.getRandomValues(bytes);
++      } catch {
++        return -EIO; // as the kernel Worker maps a provider failure
++      }
++      new Uint8Array(memory.buffer, start, count).set(bytes);
++      return count;
++    },
++    host_kernel_wake: () => {
++      unsupportedImports.set("host_kernel_wake", (unsupportedImports.get("host_kernel_wake") ?? 0) + 1);
++    },
++  };
++  const envImports: Record<string, WebAssembly.ImportValue> = {};
++  for (const imp of imports) {
++    if (imp.module !== "env") continue;
++    if (imp.kind === "memory") { envImports[imp.name] = memory; continue; }
++    if (imp.kind !== "function") continue;
++    const own = served[imp.name];
++    if (own !== undefined) { envImports[imp.name] = own as WebAssembly.ImportValue; continue; }
++    // Everything else belongs to the kernel Worker (host files, sockets,
++    // timers, framebuffer...). The direct entry's eligibility keeps calls
++    // away from these; reaching one is a prototype gap, so record it and
++    // answer ENOSYS rather than trap while the kernel lock is held.
++    const name = imp.name;
++    const i64 = imp.result === 0x7e;
++    envImports[name] = () => {
++      unsupportedImports.set(name, (unsupportedImports.get(name) ?? 0) + 1);
++      return imp.result === 0 ? undefined : i64 ? BigInt(-ENOSYS) : -ENOSYS;
++    };
++  }
++  const kernel = new WebAssembly.Instance(module, { env: envImports }).exports as Record<string, unknown>;
++  const stackPointer = kernel.__stack_pointer as WebAssembly.Global;
++  const initTls = kernel.__wasm_init_tls as (p: number) => void;
++  const tlsSize = Number((kernel.__tls_size as WebAssembly.Global | undefined)?.value ?? 0);
++  const tlsAlign = Number((kernel.__tls_align as WebAssembly.Global | undefined)?.value ?? 1);
++  const boot = Number((kernel.KANDELO_DIRECT_BOOT as WebAssembly.Global).value);
++  const lockAddress = checkedKernelRange(memory, boot + BOOT_LOCK_OFFSET, 4);
++  if (lockAddress < 0 || lockAddress % 4 !== 0) throw new Error("kernel direct boot area is outside kernel memory");
++  const words = new Int32Array(memory.buffer);
++  const lock = lockAddress >>> 2;
++  // Until the instance has a stack of its own it must not run kernel code
++  // on its linker-assigned stack, which belongs to the kernel Worker. Take
++  // the boot area, which only one booting instance uses at a time.
++  while (Atomics.compareExchange(words, lock, 0, 1) !== 0) Atomics.wait(words, lock, 1, 1);
++  let desc = 0;
++  let attached = false;
++  try {
++    stackPointer.value = boot + BOOT_STACK_TOP_OFFSET;
++    if (tlsSize !== 0) initTls(boot + BOOT_TLS_OFFSET);
++    desc = (kernel.kernel_direct_self_attach as
++      (s: number, ts: number, ta: number, pid: number, tid: number, owner: number) => number)(
++      directStackBytes(), tlsSize, tlsAlign, pid, tid, owner);
++    if (desc === 0) throw new Error(`kernel refused a direct thread for pid ${pid} tid ${tid}`);
++    stackPointer.value = (kernel.kernel_direct_thread_stack_top as (d: number) => number)(desc);
++    const tls = (kernel.kernel_direct_thread_tls_block as (d: number) => number)(desc);
++    if (tls !== 0) initTls(tls);
++    attached = true;
++  } finally {
++    // A trap while attaching may leave the kernel lock held by the boot
++    // owner; poison it rather than let every other entry wait forever.
++    if (!attached) (kernel.kernel_direct_poison_if_held as (booting: number) => number)(1);
++    Atomics.store(words, lock, 0);
++    Atomics.notify(words, lock, 1);
++  }
++  (kernel.kernel_direct_attach as (d: number) => number)(desc);
++  return kernel;
++}
++
++/**
++ * Each in-thread kernel instance's own shadow stack (KANDELO_DIRECT_STACK_KIB).
++ * It carries only the kernel lock, the sleep and the guest copies; everything
++ * that runs with the lock held uses the kernel's shared 1 MiB stack.
++ * Measured high-water: 152 bytes.
++ */
++function directStackBytes(): number {
++  return Math.max(4, Number(env("KANDELO_DIRECT_STACK_KIB") ?? 4)) * 1024;
++}
++
++function debugSyscall(
++  direct: (chan: bigint) => number,
++  processMemory: WebAssembly.Memory,
++  pid: number,
++  unsupportedImports: Map<string, number>,
++): (chan: bigint) => number {
++  // Diagnostics: report which syscalls the direct entry refuses, and which
++  // Worker-only host imports it reached. Adds a JS hop per call.
++  const seen = new Map<number, number>();
++  let calls = 0;
++  return (chan: bigint): number => {
++    const view = new DataView(processMemory.buffer);
++    const nr = view.getInt32(Number(chan) + 4, true);
++    const before = [...unsupportedImports.values()].reduce((a, b) => a + b, 0);
++    const result = direct(chan);
++    calls++;
++    const after = [...unsupportedImports.values()].reduce((a, b) => a + b, 0);
++    if (after !== before) {
++      console.error(`[direct pid=${pid}] syscall ${nr} reached Worker-only host imports: ${JSON.stringify([...unsupportedImports])}`);
++    }
++    const key = result === 0 ? -1000 - nr : nr;
++    const count = (seen.get(key) ?? 0) + 1;
++    seen.set(key, count);
++    if (result === 0 && count <= 2) {
++      const v = new DataView(processMemory.buffer);
++      console.error(`[direct pid=${pid}] syscall ${nr} ok: ret=${v.getBigInt64(Number(chan) + 56, true)} errno=${v.getInt32(Number(chan) + 64, true)}`);
++    } else if (result !== 0 && (count === 1 || count % 1000 === 0)) {
++      console.error(`[direct pid=${pid}] syscall ${nr} -> ${result} (x${count}); calls=${calls}`);
++    }
++    return result;
++  };
++}
+diff --git a/host/src/direct/trampoline.wat b/host/src/direct/trampoline.wat
+new file mode 100644
+index 0000000000..9662f6b19c
+--- /dev/null
++++ b/host/src/direct/trampoline.wat
+@@ -0,0 +1,17 @@
++;; WHY WebAssembly text: the program's kernel_direct_syscall import must be a
++;; Wasm function whose target the host can change after the program is
++;; instantiated (lazy attach), with no JavaScript on the fast path. A one-slot
++;; funcref table does that; neither Rust nor C can build this module.
++;;
++;; Slot 0 starts as the host's JavaScript attach function (imported as
++;; h.first). After the process Worker attaches its kernel instance it stores
++;; the kernel's kernel_direct_syscall export in slot 0, and every later call
++;; is Wasm to Wasm. This module lives outside the program, so fork
++;; instrumentation never sees the indirect call.
++(module
++  (type $sys (func (param i64) (result i32)))
++  (import "h" "first" (func $first (type $sys)))
++  (table $t (export "table") 1 1 funcref)
++  (elem (table $t) (i32.const 0) func $first)
++  (func (export "call") (type $sys)
++    (call_indirect $t (type $sys) (local.get 0) (i32.const 0))))
+diff --git a/host/src/direct/wasm-import-signatures.ts b/host/src/direct/wasm-import-signatures.ts
+new file mode 100644
+index 0000000000..7e2f7cb6d4
+--- /dev/null
++++ b/host/src/direct/wasm-import-signatures.ts
+@@ -0,0 +1,95 @@
++// Reads a Wasm module's function-import result types, so a host can build
++// placeholder imports that return a value of the right JavaScript type
++// (BigInt for i64). The JS API exposes no import signatures.
++
++export interface ImportSignature {
++  module: string;
++  name: string;
++  kind: "function" | "memory" | "global" | "table" | "tag";
++  /** First result's value type byte (0x7f i32, 0x7e i64), or 0 for none. */
++  result: number;
++}
++
++function leb(buf: Uint8Array, pos: number): [number, number] {
++  let result = 0;
++  let shift = 0;
++  let byte: number;
++  do {
++    byte = buf[pos++]!;
++    result += (byte & 0x7f) * 2 ** shift;
++    shift += 7;
++  } while (byte & 0x80);
++  return [result, pos];
++}
++
++function skipLimits(buf: Uint8Array, pos: number): number {
++  const flags = buf[pos++]!;
++  [, pos] = leb(buf, pos);
++  if (flags & 1) [, pos] = leb(buf, pos);
++  return pos;
++}
++
++export function readImportSignatures(bytes: ArrayBuffer | Uint8Array): ImportSignature[] {
++  const buf = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
++  const typeResults: number[] = [];
++  const imports: ImportSignature[] = [];
++  const decoder = new TextDecoder();
++  let pos = 8;
++  while (pos < buf.length) {
++    const id = buf[pos++]!;
++    let size: number;
++    [size, pos] = leb(buf, pos);
++    const end = pos + size;
++    if (id === 1) {
++      let count: number;
++      [count, pos] = leb(buf, pos);
++      for (let i = 0; i < count; i++) {
++        if (buf[pos++] !== 0x60) throw new Error("unsupported type form in kernel module");
++        let params: number;
++        [params, pos] = leb(buf, pos);
++        pos += params;
++        let results: number;
++        [results, pos] = leb(buf, pos);
++        typeResults.push(results > 0 ? buf[pos]! : 0);
++        pos += results;
++      }
++    } else if (id === 2) {
++      let count: number;
++      [count, pos] = leb(buf, pos);
++      for (let i = 0; i < count; i++) {
++        let length: number;
++        [length, pos] = leb(buf, pos);
++        const module = decoder.decode(buf.subarray(pos, pos + length));
++        pos += length;
++        [length, pos] = leb(buf, pos);
++        const name = decoder.decode(buf.subarray(pos, pos + length));
++        pos += length;
++        const kind = buf[pos++]!;
++        if (kind === 0) {
++          let type: number;
++          [type, pos] = leb(buf, pos);
++          imports.push({ module, name, kind: "function", result: typeResults[type] ?? 0 });
++        } else if (kind === 1) {
++          pos++;
++          pos = skipLimits(buf, pos);
++          imports.push({ module, name, kind: "table", result: 0 });
++        } else if (kind === 2) {
++          pos = skipLimits(buf, pos);
++          imports.push({ module, name, kind: "memory", result: 0 });
++        } else if (kind === 3) {
++          pos += 2;
++          imports.push({ module, name, kind: "global", result: 0 });
++        } else if (kind === 4) {
++          pos++;
++          [, pos] = leb(buf, pos);
++          imports.push({ module, name, kind: "tag", result: 0 });
++        } else {
++          throw new Error(`unknown import kind ${kind}`);
++        }
++      }
++      return imports;
++    }
++    pos = end;
++  }
++  return imports;
++}
+diff --git a/host/src/kernel-entry-gate.ts b/host/src/kernel-entry-gate.ts
+index 6802398735..3d3b5d59a6 100644
+--- a/host/src/kernel-entry-gate.ts
++++ b/host/src/kernel-entry-gate.ts
+@@ -72,6 +72,8 @@ const intrinsicApply = Reflect.apply;
+ const intrinsicReflectGet = Reflect.get;
+ const intrinsicArrayPush = Array.prototype.push;
+ const intrinsicArrayShift = Array.prototype.shift;
++const intrinsicArrayUnshift = Array.prototype.unshift;
++const intrinsicPromiseThen = Promise.prototype.then;
+ const intrinsicConsoleError = console.error;
+ const intrinsicObjectCreate = Object.create;
+ const intrinsicObjectDefineProperty = Object.defineProperty;
+@@ -250,12 +252,44 @@ export class KernelReentrantEntryError extends IntrinsicError {
+  * told a truthful result before the active Rust operation finishes. Every
+  * queued operation uses `runOrDeferVoidIngress` and an explicit scope token.
+  */
++/**
++ * The in-thread kernel's big lock as the gate takes it (experimental
++ * `direct-entry` kernels; see docs/plans/2026-12-13-in-thread-kernel-design.md).
++ */
++export interface KernelEntryLock {
++  enter(): void;
++  exit(): void;
++  /** Take the lock without sleeping; false while a process Worker holds it. */
++  tryEnter?(): boolean;
++  /** Settles when the lock may have been released. */
++  waitForRelease?(): Promise<void>;
++}
++
++/** Returned by a deferrable void ingress that found the kernel lock busy. */
++const KERNEL_LOCK_BUSY: unique symbol = Symbol("kernel lock busy");
++
+ export class KernelEntryGate {
+   #activeExportName: string | null = null;
+   #statLeaseFence?: () => void;
+   setStatLeaseFence(fence: () => void): void {
+     this.#statLeaseFence = fence;
+   }
++  /**
++   * The in-thread kernel's big kernel lock (experimental `direct-entry`
++   * kernels). Process Workers run some syscalls in their own kernel
++   * instances on the shared kernel memory; every entry this Worker makes
++   * must hold the same lock. A whole void ingress holds it, because its
++   * exports share ambient state (the bound task) between calls. The lock
++   * is recursive for this Worker. See
++   * docs/plans/2026-12-13-in-thread-kernel-design.md.
++   */
++  #kernelLock: KernelEntryLock | null = null;
++  #kernelLockWaitArmed = false;
++  /** @internal */
++  setKernelLock(lock: KernelEntryLock): void {
++    if (this.#kernelLock !== null) throw new IntrinsicError("kernel lock already installed");
++    this.#kernelLock = lock;
++  }
+   #fatalError: Error | null = null;
+   #deferred = intrinsicObjectSetPrototypeOf(
+     [],
+@@ -406,6 +440,8 @@ export class KernelEntryGate {
+     }
+     this.#statLeaseFence?.();
+     this.#activeExportName = name;
++    const kernelLock = this.#kernelLock;
++    kernelLock?.enter();
+     try {
+       return operation();
+     } catch (cause) {
+@@ -422,6 +458,7 @@ export class KernelEntryGate {
+       }
+       throw error;
+     } finally {
++      kernelLock?.exit();
+       this.#activeExportName = null;
+       // WHY: the fatal observer may attempt ordinary worker teardown or a
+       // fresh ingress. Report only after the exact export authority is gone;
+@@ -523,7 +560,8 @@ export class KernelEntryGate {
+           ),
+       );
+     }
+-    const effects = this.#runVoidIngress(label, operation);
++    // An immediate ingress must run now, so it takes the lock blocking.
++    const effects = this.#runVoidIngress(label, operation) as KernelDetachedEffect[];
+     this.#runDetachedEffects(label, effects);
+   }
+ 
+@@ -574,11 +612,35 @@ export class KernelEntryGate {
+       );
+       return true;
+     }
+-    const effects = this.#runVoidIngress(label, operation);
++    const effects = this.#runVoidIngress(label, operation, true);
++    if (effects === KERNEL_LOCK_BUSY) {
++      if (dedupeKey !== undefined) {
++        intrinsicApply(intrinsicSetAdd, this.#deferredKeys, [dedupeKey]);
++      }
++      intrinsicApply(
++        intrinsicArrayPush,
++        this.#deferred,
++        [{ kind: "void-ingress", label, operation, dedupeKey }],
++      );
++      this.#waitForKernelLock();
++      return true;
++    }
+     this.#runDetachedEffects(label, effects);
+     return false;
+   }
+ 
++  /** Retry deferred ingress once the kernel lock may be free. */
++  #waitForKernelLock(): void {
++    const wait = this.#kernelLock?.waitForRelease;
++    if (this.#kernelLockWaitArmed || wait === undefined) return;
++    this.#kernelLockWaitArmed = true;
++    const resume = (): void => {
++      this.#kernelLockWaitArmed = false;
++      this.#scheduleDrain();
++    };
++    intrinsicApply(intrinsicPromiseThen, wait(), [resume, resume]);
++  }
++
+   #runDetachedEffects(
+     label: string,
+     effects: KernelDetachedEffect[],
+@@ -698,7 +760,8 @@ export class KernelEntryGate {
+       scope: KernelVoidIngressScope,
+       effects: KernelEntryEffectRegistrar,
+     ) => undefined,
+-  ): KernelDetachedEffect[] {
++    mayDefer = false,
++  ): KernelDetachedEffect[] | typeof KERNEL_LOCK_BUSY {
+     if (this.#fatalError !== null) throw this.#fatalError;
+     if (
+       this.#activeExportName !== null
+@@ -713,6 +776,17 @@ export class KernelEntryGate {
+           ?? "kernel cleanup",
+       );
+     }
++    // WHY: blocking on a lock a process Worker holds would also block this
++    // Worker's event loop, so it could never learn that the holder's Worker
++    // went away (releaseDirectGeneration poisons a dead holder's lock). A
++    // deferrable ingress takes the lock before touching any gate state and
++    // otherwise goes back to the FIFO until the lock may be free.
++    const kernelLock = this.#kernelLock;
++    let lockHeld = false;
++    if (mayDefer && kernelLock?.tryEnter !== undefined) {
++      if (!kernelLock.tryEnter()) return KERNEL_LOCK_BUSY;
++      lockHeld = true;
++    }
+     const token = intrinsicObjectCreate(null) as object;
+     const scope = intrinsicObjectCreate(null) as KernelVoidIngressScope;
+     const detachedEffects = intrinsicObjectSetPrototypeOf(
+@@ -847,6 +921,7 @@ export class KernelEntryGate {
+     this.#statLeaseFence?.();
+     this.#activeVoidIngressLabel = label;
+     this.#activeVoidIngressToken = token;
++    if (!lockHeld) kernelLock?.enter();
+     try {
+       const result: unknown = operation(scope, effectRegistrar);
+       // WHY: a Promise would extend this authority beyond the synchronous
+@@ -870,6 +945,7 @@ export class KernelEntryGate {
+       }
+       throw error;
+     } finally {
++      kernelLock?.exit();
+       acceptingEffects = false;
+       this.#scopedExportPermit = null;
+       this.#activeVoidIngressToken = null;
+@@ -947,7 +1023,17 @@ export class KernelEntryGate {
+             const effects = this.#runVoidIngress(
+               next.label,
+               next.operation,
++              true,
+             );
++            if (effects === KERNEL_LOCK_BUSY) {
++              // Back to the head of the FIFO, so ingress order is unchanged.
++              intrinsicApply(intrinsicArrayUnshift, this.#deferred, [next]);
++              if (next.dedupeKey !== undefined) {
++                intrinsicApply(intrinsicSetAdd, this.#deferredKeys, [next.dedupeKey]);
++              }
++              this.#waitForKernelLock();
++              break;
++            }
+             this.#runDetachedEffects(next.label, effects);
+           } catch (cause) {
+             if (this.#fatalError !== null) continue;
+diff --git a/host/src/kernel-worker.ts b/host/src/kernel-worker.ts
+index 3c5f630744..26ec9bbfed 100644
+--- a/host/src/kernel-worker.ts
++++ b/host/src/kernel-worker.ts
+@@ -1,5 +1,6 @@
+ import { copyProcessMetadataEntry, processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
+ import { CERT_BYTES, importsStatCache, StatLeasePublisher, type StatLeaseBinding } from "./stat-lease";
++import type { ImportSignature } from "./direct/wasm-import-signatures";
+ import { RECORD_COMPLETION_EXIT } from "./generated/abi";
+ import { createGroupedWorkerCancellation } from './grouped-worker-initialization';
+ import { assertInitialExecutionBackend, type ExecutionBackend } from './execution-backend';
+@@ -3119,6 +3120,10 @@ export class CentralizedKernelWorker {
+   ): StatLeaseBinding | undefined {
+     if (!this.#statLeaseSupported || ptrWidth !== 4 || !module || !importsStatCache(module)
+         || this.#statLeaseToken >= (1n << 64n) - 1n) return;
++    // In-thread kernel: direct syscalls change files without this Worker
++    // seeing them, so it cannot close a published lease in time.
++    if (CentralizedKernelWorker.directSyscallsEnabled
++        && getWasmPosixKernelRuntimeAccess(this.#kernel).directTls() !== null) return;
+     if (!this.#statLeasePublisher) {
+       try {
+         this.#statLeasePublisher = new StatLeasePublisher();
+@@ -7388,6 +7393,19 @@ export class CentralizedKernelWorker {
+     const runtimeAccess = getWasmPosixKernelRuntimeAccess(this.#kernel);
+     this.#kernelInstance = runtimeAccess.instance();
+     this.#kernelMemory = runtimeAccess.memory();
++    // In-thread kernels: direct syscalls ring this Worker only while it
++    // holds requests their wake records could settle.
++    // Interest covers parked channel requests and host stdin pipes the
++    // pump still has bytes (or a pending close) for: the pump resumes only
++    // on a pipe-writable record, so a direct read that drains such a pipe
++    // must not have that record discarded.
++    runtimeAccess.setDirectHostInterest(() => {
++      if (this.activeChannelRequests.size > 0) return true;
++      for (const state of this.#hostStdinPipes.values()) {
++        if (state.pending.length > 0 || state.closeWhenDrained) return true;
++      }
++      return false;
++    });
+     if (this.#kernelInstance === null || this.#kernelMemory === null) {
+       throw new Error("kernel initialization did not publish its runtime");
+     }
+@@ -7537,6 +7555,8 @@ export class CentralizedKernelWorker {
+     // GL context.
+     if (this.config.kgpu !== undefined) this.setKgpuDisplay();
+     if (this.#kgpuHost?.rendererAvailable) this.setKgpuRenderer(true);
++    // In-thread kernels: have descriptors ready for the first process.
++    if (CentralizedKernelWorker.directSyscallsEnabled) this.#armDirectDoorbellAtInit();
+   }
+ 
+   #requireMainScratchRegion(): KernelScratchRegion {
+@@ -11848,6 +11868,7 @@ export class CentralizedKernelWorker {
+     if (!registration) return true;
+     if (expectedMemory && registration.memory !== expectedMemory) return false;
+     this.#revokeStatLeaseBinding(pid, registration.memory);
++    this.#releaseDirectDescriptorsWithinKernelEntry(pid, registration.memory, entry);
+ 
+     this.#retireProcessHostTimersWithinKernelEntry(pid, entry, true);
+     this.retireAsyncChannelsForProcess(pid, entry);
+@@ -12379,6 +12400,7 @@ export class CentralizedKernelWorker {
+         MEMORY_GROUP_PROTOCOL.retirement_control.commands.prepareDeactivation, entry);
+       if (reply.effect !== MEMORY_GROUP_PROTOCOL.driver.effects.complete) return false;
+     }
++    this.#releaseDirectDescriptorsWithinKernelEntry(pid, registration.memory, entry);
+     this.#retireProcessHostTimersWithinKernelEntry(pid, entry, true);
+     this.retireAsyncChannelsForProcess(pid, entry);
+     this.discardStoppedChannelStateForProcess(pid);
+@@ -14940,6 +14962,19 @@ export class CentralizedKernelWorker {
+       return;
+     }
+ 
++    // Control arm (a) of the in-thread kernel measurements: spin briefly for
++    // the next request before arming waitAsync, as FlexSC/SQPOLL-style
++    // pollers do. Diagnostic only (KANDELO_CHANNEL_SPIN_NS); off by default.
++    if (CHANNEL_SPIN_NS > 0 && !(channel.source instanceof GroupProcessAddressSpace)) {
++      const deadline = performance.now() + CHANNEL_SPIN_NS / 1e6;
++      while (performance.now() < deadline) {
++        if (this.loadChannelStatus(channel) === CH_PENDING) {
++          this.handleSyscall(channel);
++          return;
++        }
++      }
++    }
++
+     // Wait for status to change from its current value.
+     // After a syscall completes, the process resets status COMPLETE→IDLE,
+     // then on its next syscall sets IDLE→PENDING. We need to handle all
+@@ -32066,6 +32101,240 @@ export class CentralizedKernelWorker {
+   }
+ 
+   /** Kernel-owned sticky secure-execution state for one exact image. */
++  // -------------------------------------------------------------------------
++  // Experimental in-thread kernel (`direct-entry` kernels only).
++  //
++  // A process Worker instantiates the kernel module itself, on this kernel's
++  // shared memory, and runs eligible syscalls in its own thread under the big
++  // kernel lock (docs/plans/2026-12-13-in-thread-kernel-design.md). This
++  // Worker allocates each instance's thread descriptor (stack, TLS, scratch)
++  // and settles what direct syscalls leave behind when they ring the
++  // doorbell. Kernels without the exports never take this path.
++  // -------------------------------------------------------------------------
++
++  /**
++   * Diagnostics for in-thread kernels: the deepest use of any direct
++   * thread's own stack and of the shared kernel stack, and the live
++   * direct-thread count.
++   */
++  directStats(): { maxStackBytes: number; sharedStackBytes: number; liveThreads: number } | undefined {
++    let result: { maxStackBytes: number; sharedStackBytes: number; liveThreads: number } | undefined;
++    const deferred = this.#runOrDeferKernelEntry("direct stats", (entry) => {
++      const stat = this.#kernelInstanceForEntry(entry).exports.kernel_direct_stat as
++        ((which: number) => number) | undefined;
++      if (typeof stat === "function") {
++        result = { maxStackBytes: stat(4) >>> 0, sharedStackBytes: stat(6) >>> 0, liveThreads: stat(5) >>> 0 };
++      }
++      return undefined;
++    });
++    return deferred ? undefined : result;
++  }
++
++  /**
++   * Per syscall number, how many calls the in-thread kernel served directly
++   * and how many it sent back to the channel (diagnostics; only syscalls
++   * with at least one call). Undefined without direct entries, or when the
++   * kernel is busy and the read had to be deferred.
++   */
++  directSyscallCounts(): { nr: number; direct: number; fallback: number }[] | undefined {
++    let result: { nr: number; direct: number; fallback: number }[] | undefined;
++    const deferred = this.#runOrDeferKernelEntry("direct syscall counts", (entry) => {
++      const counts = this.#kernelInstanceForEntry(entry).exports.kernel_direct_syscall_counts as
++        ((nr: number) => bigint) | undefined;
++      if (typeof counts !== "function") return undefined;
++      result = [];
++      for (let nr = 0; nr < 512; nr++) {
++        const packed = counts(nr);
++        const direct = Number(packed & 0xffff_ffffn);
++        const fallback = Number(packed >> 32n);
++        if (direct !== 0 || fallback !== 0) result.push({ nr, direct, fallback });
++      }
++      return undefined;
++    });
++    return deferred ? undefined : result;
++  }
++
++  /** Current size of the kernel's linear memory (it never shrinks). */
++  get kernelMemoryBytes(): number {
++    return this.#kernelMemory?.buffer.byteLength ?? 0;
++  }
++
++  /** Set false to measure the channel path with a direct-entry kernel. */
++  static directSyscallsEnabled =
++    (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
++      ?.KANDELO_DIRECT_SYSCALLS !== "0";
++  #directDoorbellArmed = false;
++
++  /**
++   * Owners of in-thread kernel descriptors: one per process Worker
++   * generation, named in its attachment. Process Workers create their own
++   * descriptors (stack, TLS, scratch in kernel memory) when they attach, so
++   * the kernel keeps the registry; this Worker only says when a generation
++   * is gone. Keyed by owner id; the generation is its pid and process Memory
++   * (a vfork child shares its parent's Memory under its own pid).
++   */
++  #directOwners = new Map<number, { pid: number; memory: WebAssembly.Memory }>();
++  #nextDirectOwner = 0;
++
++  /**
++   * Free the in-thread kernel descriptors of the retired generation (`pid`,
++   * `memory`). The host's generation ledger calls this once that exact
++   * generation's Worker is retired, including an exec's superseded image,
++   * which never reaches a kernel detach.
++   */
++  /**
++   * Resolve once no thread of process `pid`'s Worker holds the kernel lock,
++   * so terminating that Worker cannot stop it inside kernel code. A running
++   * direct syscall releases the lock within microseconds and a sleeping one
++   * has already released it. After `limitMs` the caller terminates anyway;
++   * releasing the generation then poisons a lock it still holds.
++   */
++  async waitForDirectLockRelease(pid: number, limitMs = 2000): Promise<void> {
++    const owners = new Set<number>();
++    for (const [owner, generation] of this.#directOwners) {
++      if (generation.pid === pid) owners.add(owner);
++    }
++    if (owners.size === 0) return;
++    const access = getWasmPosixKernelRuntimeAccess(this.#kernel);
++    const deadline = performance.now() + limitMs;
++    while (owners.has(access.directLockHolder()) && performance.now() < deadline) {
++      await access.waitForDirectLock();
++    }
++  }
++
++  releaseDirectGeneration(pid: number, memory: WebAssembly.Memory): void {
++    let owned = false;
++    const access = getWasmPosixKernelRuntimeAccess(this.#kernel);
++    for (const [owner, generation] of this.#directOwners) {
++      if (generation.pid !== pid || generation.memory !== memory) continue;
++      owned = true;
++      // The Worker is gone. If it held the kernel lock it died inside kernel
++      // code, and the kernel state it was changing is unknown: fail the
++      // kernel instance truthfully instead of letting every entry wait on a
++      // lock nobody will release. Checked before any locked entry below.
++      if (access.directPoisonIfHolder(owner)) {
++        this.#failKernelInstance(new Error(
++          `process ${pid}'s Worker ended while holding the kernel lock inside a direct syscall; `
++          + "the kernel state it was changing is unknown",
++        ));
++        return;
++      }
++    }
++    if (!owned) return;
++    this.#runOrDeferKernelEntry(`direct descriptor release pid=${pid}`, (entry) => {
++      this.#releaseDirectDescriptorsWithinKernelEntry(pid, memory, entry);
++      return undefined;
++    });
++  }
++
++  /**
++   * Free the descriptors of the generation (`pid`, `memory`). Called while
++   * detaching that exact generation, after its Worker has been terminated,
++   * and from `releaseDirectGeneration`.
++   */
++  #releaseDirectDescriptorsWithinKernelEntry(
++    pid: number,
++    memory: WebAssembly.Memory,
++    entry: KernelWorkerEntryContext,
++  ): void {
++    const release = this.#kernelInstanceForEntry(entry).exports.kernel_direct_release_owner as
++      ((owner: number) => number) | undefined;
++    for (const [owner, generation] of this.#directOwners) {
++      if (generation.pid !== pid || generation.memory !== memory) continue;
++      this.#directOwners.delete(owner);
++      release?.(owner);
++    }
++  }
++
++  /**
++   * What a process Worker needs to run direct syscalls, or undefined when
++   * this kernel or host does not run them. Nothing is allocated here: the
++   * Worker attaches lazily, creating its own descriptor in kernel memory on
++   * its first eligible syscall (see host/src/direct/direct-kernel-instance.ts).
++   */
++  directAttachment(
++    pid: number,
++    tid: number,
++    processMemory: WebAssembly.Memory,
++  ): DirectKernelAttachment | undefined {
++    if (!CentralizedKernelWorker.directSyscallsEnabled) return undefined;
++    const access = getWasmPosixKernelRuntimeAccess(this.#kernel);
++    const module = access.module();
++    const memory = this.#kernelMemory;
++    if (module === null || access.directTls() === null || memory === null) return undefined;
++    // Owner 0 is never issued; ids wrap long before u32 matters in practice,
++    // and a live id is never reissued.
++    let owner = this.#nextDirectOwner;
++    do owner = (owner % 0xffff_fffe) + 1; while (this.#directOwners.has(owner));
++    this.#nextDirectOwner = owner;
++    this.#directOwners.set(owner, { pid, memory: processMemory });
++    // The process Worker computes CLOCK_MONOTONIC and CLOCK_REALTIME itself,
++    // on this Worker's time base, so a direct clock_gettime agrees with one
++    // the channel answers.
++    const toNs = (t: { sec: number; nsec: number }): bigint => BigInt(t.sec) * 1_000_000_000n + BigInt(t.nsec);
++    const mono = toNs(this.io.clockGettime(1));
++    const real = toNs(this.io.clockGettime(0));
++    return {
++      module, memory, pid, tid, owner,
++      imports: access.directImports() ?? [],
++      clock: { timeOrigin: performance.timeOrigin, realtimeMinusMonotonicNs: real - mono },
++    };
++  }
++
++  /** Arm the doorbell direct syscalls ring (in-thread kernels only). */
++  #armDirectDoorbellAtInit(): void {
++    if (getWasmPosixKernelRuntimeAccess(this.#kernel).directTls() === null) return;
++    this.#runOrDeferKernelEntry("direct syscall doorbell setup", (entry) => {
++      const address = this.#kernelInstanceForEntry(entry).exports.kernel_direct_doorbell_addr as
++        (() => number) | undefined;
++      if (typeof address === "function") this.#armDirectDoorbell(address());
++      return undefined;
++    });
++  }
++
++  #armDirectDoorbell(address: number): void {
++    if (this.#directDoorbellArmed || address === 0 || this.#kernelMemory === null) return;
++    // Diagnostic only: measure direct syscalls without the doorbell drain.
++    if ((globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
++      ?.KANDELO_DIRECT_NO_DOORBELL === "1") return;
++    // The doorbell is a static in low kernel memory, so a view of the current
++    // buffer stays valid when the memory grows. The kernel reported its
++    // address; a misaligned or out-of-range one is a broken kernel artifact.
++    if (address % 4 !== 0 || address + 4 > this.#kernelMemory.buffer.byteLength) {
++      throw new Error(`kernel direct doorbell address ${address} is outside kernel memory`);
++    }
++    this.#directDoorbellArmed = true;
++    const words = new Int32Array(this.#kernelMemory.buffer);
++    const index = address >>> 2;
++    const listen = (): void => {
++      if (this.#kernelFatalError !== null) return;
++      const seen = Atomics.load(words, index);
++      const waited = Atomics.waitAsync(words, index, seen);
++      const next = waited.async ? waited.value : Promise.resolve("not-equal");
++      void next.then(() => {
++        this.#runOrDeferKernelEntry("direct syscall doorbell", (entry) => {
++          // A direct syscall that ended its process (SIGPIPE, SIGXFSZ, a
++          // default action applied at signal handoff) left the pid here; run
++          // the same termination the channel path runs after such a call.
++          const takeExited = this.#kernelInstanceForEntry(entry).exports
++            .kernel_direct_take_exited as (() => number) | undefined;
++          for (let pid = takeExited?.() ?? 0; pid !== 0; pid = takeExited?.() ?? 0) {
++            const channel = this.processes.get(pid)?.channels[0];
++            if ((globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
++              ?.KANDELO_DIRECT_DEBUG === "1") {
++              console.error(`[direct] pid ${pid} exited in a direct syscall; terminating`);
++            }
++            if (channel) this.#handleProcessTerminatedWithinKernelEntry(channel, entry);
++          }
++          this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
++          return undefined;
++        });
++        listen();
++      });
++    };
++    listen();
++  }
++
+   processSecureExec(pid: number): boolean {
+     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
+     if (this.#kernelInstance === null) {
+@@ -35789,3 +36058,21 @@ export class CentralizedKernelWorker {
+ // instances prevents either prototype replacement or own-property shadowing
+ // from redirecting a later entry-taking call and stealing its live context.
+ kernelEntryIntrinsicObjectFreeze(CentralizedKernelWorker.prototype);
++
++/** What a process Worker needs to run its own kernel instance. */
++export interface DirectKernelAttachment {
++  module: WebAssembly.Module;
++  memory: WebAssembly.Memory;
++  pid: number;
++  tid: number;
++  /** The Worker generation that owns the descriptors this attach creates. */
++  owner: number;
++  imports: ImportSignature[];
++  clock: { timeOrigin: number; realtimeMinusMonotonicNs: bigint };
++}
++
++/** Control-arm spin budget before arming waitAsync (0 = off). */
++const CHANNEL_SPIN_NS = Number(
++  (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
++    ?.KANDELO_CHANNEL_SPIN_NS ?? 0,
++);
+diff --git a/host/src/kernel.ts b/host/src/kernel.ts
+index 0d0999af51..e4b146c57c 100644
+--- a/host/src/kernel.ts
++++ b/host/src/kernel.ts
+@@ -1,4 +1,5 @@
+ import { GroupMemoryResources, GroupMemoryResourceError } from "./group-memory-resources";
++import { readImportSignatures, type ImportSignature } from "./direct/wasm-import-signatures";
+ import type { HostDiagnostic } from "./host-diagnostic.js";
+ import { recordComparisonMemoryShape, lookupComparisonMemoryShape, getSnapshotComparatorModule } from "./process-snapshot-comparator";
+ import { GroupProcessAddressSpace, processAddressFromWasm, type ProcessAddressSpace } from "./process-address-space";
+@@ -96,6 +97,24 @@ interface WasmPosixKernelRuntimeAccess {
+   readonly memory: () => WebAssembly.Memory | null;
+   readonly groupMemory: (resource: bigint) => WebAssembly.Memory;
+   readonly soleGroupMemory: () => WebAssembly.Memory | null;
++  /** Compiled kernel module (experimental in-thread kernel instances). */
++  readonly module: () => WebAssembly.Module | null;
++  /** TLS block size and alignment for in-thread instances, or null. */
++  readonly directTls: () => { size: number; align: number } | null;
++  /** The kernel module's import signatures (in-thread kernels only). */
++  readonly directImports: () => ImportSignature[] | null;
++  /** Install the probe for "this Worker holds parked channel requests". */
++  readonly setDirectHostInterest: (probe: () => boolean) => void;
++  /**
++   * Without taking the kernel lock: if Worker generation `owner` holds it,
++   * poison it (the Worker died inside kernel code). Returns whether it did;
++   * always false for kernels without direct entries.
++   */
++  readonly directPoisonIfHolder: (owner: number) => boolean;
++  /** Without the lock: the Worker generation holding it, or 0. */
++  readonly directLockHolder: () => number;
++  /** Settles when the kernel lock may have changed hands. */
++  readonly waitForDirectLock: () => Promise<void>;
+ }
+ 
+ // Package-private authority used by kernel-worker.ts. It is intentionally not
+@@ -852,6 +871,13 @@ export class WasmPosixKernel {
+   private io: PlatformIO;
+   private callbacks: KernelCallbacks;
+   #instance: WebAssembly.Instance | null = null;
++  #module: WebAssembly.Module | null = null;
++  #directTls: { size: number; align: number } | null = null;
++  #directPoisonIfHolder: ((owner: number) => number) | null = null;
++  #directLockHolder: (() => number) | null = null;
++  #waitForDirectLock: (() => Promise<void>) | null = null;
++  #directImports: ImportSignature[] | null = null;
++  #directHostInterest: (() => boolean) | null = null;
+   #memory: WebAssembly.Memory | null = null;
+   #memoryGeneration: object = intrinsicObjectFreeze({});
+   readonly #kernelEntryGate = new KernelEntryGate();
+@@ -1163,6 +1189,13 @@ export class WasmPosixKernel {
+           memory: () => this.#memory,
+           groupMemory: (resource: bigint) => this.#groupMemoryResources.memory(resource),
+           soleGroupMemory: () => this.#groupMemoryResources.sole(),
++          module: () => this.#module,
++          directTls: () => this.#directTls,
++          directImports: () => this.#directImports,
++          setDirectHostInterest: (probe: () => boolean) => { this.#directHostInterest = probe; },
++          directPoisonIfHolder: (owner: number) => this.#directPoisonIfHolder?.(owner) === 1,
++          directLockHolder: () => this.#directLockHolder?.() ?? 0,
++          waitForDirectLock: () => this.#waitForDirectLock?.() ?? Promise.resolve(),
+         },
+       ],
+     );
+@@ -1604,6 +1637,77 @@ export class WasmPosixKernel {
+         rawInstance,
+         this.#kernelEntryGate,
+       );
++      this.#module = module;
++      // Experimental in-thread kernel (`direct-entry` kernels only): every
++      // entry from this Worker takes the big kernel lock that process
++      // Workers take in their own kernel instances. Recursive for this
++      // Worker, so nested export calls inside one ingress are free of
++      // self-deadlock. Kernels without the export keep today's behavior.
++      const rawExports = rawInstance.exports as Record<string, unknown>;
++      if (
++        typeof rawExports.kernel_direct_bkl_enter === "function"
++        && typeof rawExports.kernel_direct_bkl_exit === "function"
++      ) {
++        const enter = rawExports.kernel_direct_bkl_enter as () => void;
++        const exit = rawExports.kernel_direct_bkl_exit as () => void;
++        const setInterest = rawExports.kernel_direct_set_host_interest as ((v: number) => void) | undefined;
++        const tryEnter = rawExports.kernel_direct_bkl_try_enter as (() => number) | undefined;
++        const lockAddress = rawExports.kernel_direct_bkl_addr as (() => number) | undefined;
++        // Resolves when the lock word changes, or after 2 ms: an unlock that
++        // had no sleeping waiter does not notify, so the timeout is the
++        // retry tick while a process Worker holds the lock.
++        const waitForRelease = lockAddress
++          ? (): Promise<void> => {
++            const memory = this.#memory;
++            if (memory === null) return Promise.resolve();
++            const address = lockAddress();
++            if (address % 4 !== 0 || address + 4 > memory.buffer.byteLength) {
++              throw new Error(`kernel lock address ${address} is outside kernel memory`);
++            }
++            const word = new Int32Array(memory.buffer, address, 1);
++            const waited = Atomics.waitAsync(word, 0, Atomics.load(word, 0), 2);
++            return waited.async ? waited.value.then(() => undefined) : Promise.resolve();
++          }
++          : undefined;
++        this.#waitForDirectLock = waitForRelease ?? null;
++        const lockHolder = rawExports.kernel_direct_lock_holder;
++        if (typeof lockHolder === "function") this.#directLockHolder = lockHolder as () => number;
++        let depth = 0;
++        this.#kernelEntryGate.setKernelLock({
++          enter: () => { enter(); depth++; },
++          tryEnter: tryEnter && lockAddress
++            ? () => {
++              if (tryEnter() !== 1) return false;
++              depth++;
++              return true;
++            }
++            : undefined,
++          waitForRelease,
++          exit: () => {
++            // Last act of an outermost entry, still under the lock: tell
++            // direct entries whether this Worker holds parked requests.
++            if (depth === 1 && setInterest && this.#directHostInterest) {
++              setInterest(this.#directHostInterest() ? 1 : 0);
++            }
++            depth--;
++            exit();
++          },
++        });
++        // Raw, like the lock's enter and exit: it must run while a dead
++        // Worker holds the lock, so it cannot go through a locked entry.
++        // It touches only the lock's atomics.
++        const poisonIfHolder = rawExports.kernel_direct_poison_if_holder;
++        if (typeof poisonIfHolder === "function") {
++          this.#directPoisonIfHolder = poisonIfHolder as (owner: number) => number;
++        }
++        const size = rawExports.__tls_size as WebAssembly.Global | undefined;
++        const align = rawExports.__tls_align as WebAssembly.Global | undefined;
++        this.#directTls = {
++          size: Number(size?.value ?? 0),
++          align: Number(align?.value ?? 1),
++        };
++        this.#directImports = readImportSignatures(bufferSourceToArrayBuffer(wasmBytes));
++      }
+       this.#initializationState = "initialized";
+       this.#publishHostDirectoryRoots();
+     } catch (error) {
+diff --git a/host/src/node-kernel-worker-entry.ts b/host/src/node-kernel-worker-entry.ts
+index d7f860a79c..b75c57e8eb 100644
+--- a/host/src/node-kernel-worker-entry.ts
++++ b/host/src/node-kernel-worker-entry.ts
+@@ -1,5 +1,6 @@
+ import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
+ import { verifyStagedRootfsImageAsync, type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
++import { getHeapStatistics } from "node:v8";
+ import { ConnectedNamesFile } from "./networking/connected-names-file";
+ import { assertInitialExecutionBackend } from './execution-backend';
+ import { MEMORY_GROUP_SECTION as INITIAL_GROUP_SECTION } from './generated/program-extensions';
+@@ -518,6 +519,14 @@ async function terminateTrackedWorker(
+ ): Promise<void> {
+   intentionallyTerminated.add(worker as object);
+   forkHostImportsByWorker.get(worker as object)?.close();
++  // Experimental in-thread kernel: never stop a Worker inside kernel code.
++  // Wait for its threads to leave the kernel lock first (bounded).
++  for (const [pid, info] of processes) {
++    if (info.worker === worker) {
++      await kernelWorker?.waitForDirectLockRelease(pid);
++      break;
++    }
++  }
+   await worker.terminate().catch((error) => {
+       console.warn(`[kernel-worker] Worker termination failed: ${String(error)}`);
+     });
+@@ -588,7 +597,13 @@ const processGenerationDetaches =
+       threadModuleCache.delete(pid);
+       ptyByPid.delete(pid);
+     },
+-    (generation, result) => generationObservations.retired(generation, result),
++    (generation, result, pid) => {
++      // Every exact generation ends here once its Worker is retired,
++      // including an exec's superseded image, which never reaches a kernel
++      // detach: free its in-thread kernel descriptors.
++      kernelWorker.releaseDirectGeneration(pid, generation.memory);
++      generationObservations.retired(generation, result);
++    },
+   );
+ 
+ async function detachExactProcessGeneration(options: {
+@@ -1728,6 +1743,7 @@ async function handleSpawn(msg: SpawnMessage) {
+       const initData: CentralizedWorkerInitMessage = {
+         type: "centralized_init",
+         realtimeClock: kernelWorker.getWorkerRealtimeClock(),
++        direct: kernelWorker.directAttachment(pid, pid, memory),
+         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, memory, ptrWidth, programModule),
+         pid,
+         programBytes,
+@@ -2112,6 +2128,7 @@ async function handleVfork(
+     const childInitData: CentralizedWorkerInitMessage = {
+       type: "centralized_init",
+       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
++      direct: kernelWorker.directAttachment(childPid, childPid, parentMemory),
+       pid: childPid,
+       programBytes: parentProgram,
+       programTemplateId: kernelWorker.wasmModules.programTemplateId(parentProgram),
+@@ -2501,6 +2518,7 @@ async function handleOrdinaryFork(
+     const childInitData: CentralizedWorkerInitMessage = {
+       type: "centralized_init",
+       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
++      direct: kernelWorker.directAttachment(childPid, childPid, childMemory),
+       pid: childPid,
+       programBytes: parentProgram,
+       programTemplateId: kernelWorker.wasmModules.programTemplateId(parentProgram),
+@@ -2886,6 +2904,7 @@ async function handleExec(
+       const initData: CentralizedWorkerInitMessage = {
+         type: "centralized_init",
+         realtimeClock: kernelWorker.getWorkerRealtimeClock(),
++        direct: kernelWorker.directAttachment(pid, pid, newMemory),
+         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, newMemory, newPtrWidth, programModule),
+         pid,
+         startupPermit,
+@@ -3220,6 +3239,7 @@ async function handlePosixSpawn(
+     const initData: CentralizedWorkerInitMessage = {
+       type: "centralized_init",
+       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
++      direct: kernelWorker.directAttachment(childPid, childPid, memory),
+       pid: childPid,
+       programBytes,
+       programTemplateId: kernelWorker.wasmModules.programTemplateId(programBytes),
+@@ -4048,7 +4068,26 @@ async function performDestroy() {
+   return kernelRealmDestroyResult(gracefulDetachComplete, persistenceSyncFailure);
+ }
+ 
++// Diagnostics for memory measurements: this Worker's peak JavaScript heap,
++// sampled while the host runs.
++let kernelWorkerHeapPeak = 0;
++if (process.env.KANDELO_MEMORY_REPORT === "1") {
++  setInterval(() => {
++    kernelWorkerHeapPeak = Math.max(kernelWorkerHeapPeak, getHeapStatistics().total_heap_size);
++  }, 50).unref();
++}
++
+ async function handleDestroy(msg: { requestId: number }) {
++  // Diagnostics for memory measurements: kernel linear memory never shrinks,
++  // so its size at shutdown is the run's high-water mark.
++  if (process.env.KANDELO_MEMORY_REPORT === "1" && kernelWorker) {
++    console.error(`[memory] kernel-linear-bytes=${kernelWorker.kernelMemoryBytes} kernel-worker-heap-peak-bytes=${kernelWorkerHeapPeak}`);
++    const direct = kernelWorker.directStats();
++    for (const { nr, direct: served, fallback } of kernelWorker.directSyscallCounts() ?? []) {
++      console.error(`[direct] syscall=${nr} direct=${served} fallback=${fallback}`);
++    }
++    if (direct) console.error(`[memory] direct-max-stack-bytes=${direct.maxStackBytes} direct-shared-stack-bytes=${direct.sharedStackBytes} direct-live-threads=${direct.liveThreads}`);
++  }
+   try {
+     initReady = false;
+     connectedNamesFile?.close(); connectedNamesFile = undefined;
+diff --git a/host/src/process-generation-detach.ts b/host/src/process-generation-detach.ts
+index ae5b143bb2..956d09ca1a 100644
+--- a/host/src/process-generation-detach.ts
++++ b/host/src/process-generation-detach.ts
+@@ -98,7 +98,7 @@ export class ExactProcessGenerationDetachLedger<T extends object> {
+     private readonly current: (pid: number) => T | undefined,
+     private readonly removeCurrent: (pid: number, generation: T) => void,
+     private readonly onReleased?: (
+-      generation: T, observation: ProcessGenerationDetachObservation,
++      generation: T, observation: ProcessGenerationDetachObservation, pid: number,
+     ) => void,
+   ) {}
+ 
+@@ -265,7 +265,7 @@ export class ExactProcessGenerationDetachLedger<T extends object> {
+           leaseDisposition: pending.leaseDisposition,
+           postCommitFailed: pending.postCommitFailed,
+           detachDisposition: result.detachDisposition,
+-        });
++        }, transaction.pid);
+       } catch { /* observation cannot roll back committed ownership */ }
+       return result;
+     } catch (error) {
+diff --git a/host/src/worker-main.ts b/host/src/worker-main.ts
+index 641b84c705..74d60e3b99 100644
+--- a/host/src/worker-main.ts
++++ b/host/src/worker-main.ts
+@@ -1,6 +1,7 @@
+ import { processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
+ import { ProcessImportFailures } from "./process-import-failure";
+ import { beginProcessWorkerExecution, isProcessWorkerStartupCanceled } from "./worker-quiescence";
++import { attachDirectKernel, directSyscallUnavailable, type DirectKernel } from "./direct/direct-kernel-instance";
+ import { GROUPED_WORKER_EXTENSIONS } from './program-extensions';
+ /**
+  * Kernel worker entry points.
+@@ -599,6 +600,11 @@ function buildKernelImports(
+   };
+ 
+   return {
++    // Experimental in-thread kernel entry. A Worker with a direct kernel
++    // replaces this with the kernel instance's export; everywhere else
++    // (threads, grouped processes, stock kernels) it means "use the channel".
++    kernel_direct_syscall: directSyscallUnavailable,
++
+     // CRT argv support
+     kernel_get_argc: (): number => metadata.argv.length,
+     kernel_argv_read: (index: number, bufPtr: number | bigint, bufMax: number): number => {
+@@ -3199,7 +3205,12 @@ function buildImportObject(
+     env: importFailures.wrapModule(envImports, isForkExceptionReraiseImport),
+   };
+   if (Object.keys(kernelImports).length > 0) {
+-    importObject.kernel = importFailures.wrapModule(kernelImports);
++    importObject.kernel = importFailures.wrapModule(
++      kernelImports,
++      // The direct syscall entry is a kernel Wasm export: keep the call
++      // Wasm-to-Wasm. Its failures are kernel failures, not import faults.
++      (name) => name === "kernel_direct_syscall",
++    );
+   }
+   return importObject;
+ }
+@@ -3613,6 +3624,9 @@ export async function centralizedWorkerMain(
+ ): Promise<void> {
+   let processHostImportRuntime: ForkHostImportWorkerRuntime | null = null;
+   let kernelExitStatus: number | null = null;
++  // Experimental in-thread kernel: kept here so the failure path below can
++  // tell a trap inside kernel code from a guest trap.
++  let directKernelForFaults: DirectKernel | null = null;
+   const importFailures = processImportFailures(
+     grouped?.source ?? initData.memory, initData.channelOffset, grouped,
+     () => kernelExitStatus !== null,
+@@ -3765,6 +3779,15 @@ export async function centralizedWorkerMain(
+       },
+       grouped?.wait32,
+     );
++    // Experimental in-thread kernel: libc built with direct syscalls imports
++    // kernel.kernel_direct_syscall. It is the kernel instance's own export,
++    // so the call stays inside Wasm. Without a direct kernel the import
++    // always answers "use the channel".
++    const directKernel = grouped ? null : attachDirectKernel(initData.direct, memory, ptrWidth);
++    if (directKernel) {
++      (kernelImports as Record<string, unknown>).kernel_direct_syscall = directKernel.syscall;
++      directKernelForFaults = directKernel;
++    }
+ 
+     // Check if the module has complete wpk_fork_* instrumentation exports,
+     // and reject stale legacy fork artifacts before they can run.
+@@ -5082,7 +5105,22 @@ export async function centralizedWorkerMain(
+       } satisfies WorkerToHostMessage);
+     }
+   } catch (err) {
++    // First, before any cleanup: a thread that trapped while holding the
++    // kernel lock died inside kernel code. Poisoning the lock makes every
++    // other entry, the kernel Worker's included, fail truthfully instead of
++    // waiting forever; the kernel Worker then fails the generation.
++    const kernelFault = directKernelForFaults?.poisonIfHeld() === true;
+     try {
++      if (kernelFault) {
++        port.postMessage({
++          type: "error",
++          pid: initData.pid,
++          message: `Kernel fault: a direct syscall trapped inside kernel code; the kernel lock is poisoned: ${
++            err instanceof Error ? `${err.message}\n${err.stack}` : String(err)
++          }`,
++        } satisfies WorkerToHostMessage);
++        return;
++      }
+       processHostImportRuntime?.clear();
+       const failure = importFailures.diagnostic;
+       if (failure) {
+diff --git a/host/src/worker-protocol.ts b/host/src/worker-protocol.ts
+index 8131bd6690..f647165508 100644
+--- a/host/src/worker-protocol.ts
++++ b/host/src/worker-protocol.ts
+@@ -2,6 +2,7 @@ import type { WasmArtifactPolicyInspection } from "./constants";
+ import type { ProcessMetadataEntry } from "./process-metadata-entry";
+ import type { StatLeaseBinding } from "./stat-lease";
+ import type { RealtimeClockBinding } from "./vfs/time";
++import type { DirectKernelAttachment } from "./kernel-worker";
+ import type { MemoryGroupTaskReceipt } from "./memory-group-protocol";
+ import type { ThreadTlsAllocation } from "./thread-allocator";
+ import type { WasmIndirectCallTrap } from "./trap-signals";
+@@ -42,6 +43,12 @@ export type HostToWorkerMessage =
+  */
+ export interface CentralizedWorkerInitMessage {
+   statLeaseBinding?: StatLeaseBinding;
++  /**
++   * Experimental in-thread kernel: the kernel module, its shared memory and
++   * this Worker's thread descriptor. Present only with a `direct-entry`
++   * kernel (docs/plans/2026-12-13-in-thread-kernel-design.md).
++   */
++  direct?: DirectKernelAttachment;
+   type: "centralized_init";
+   realtimeClock?: RealtimeClockBinding;
+   pid: number;

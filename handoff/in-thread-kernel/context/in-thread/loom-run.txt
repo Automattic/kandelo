@@ -1,0 +1,77 @@
+   Compiling kernel-sync v0.1.0 (/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/crates/kernel-sync)
+    Finished `release` profile [optimized] target(s) in 8.38s
+     Running tests/loom.rs (.scratch/in-thread/loom-target/aarch64-apple-darwin/release/deps/loom-407a714350ab92c7)
+
+running 4 tests
+test contended_lock_wakes_sleepers ... ok
+test lock_is_mutually_exclusive ... ok
+test sleep_on_never_loses_a_wakeup ... ok
+test sleep_preserves_recursion_depth ... 
+thread 'sleep_preserves_recursion_depth' (81352235) panicked at /Users/brandon/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/loom-0.7.3/src/rt/execution.rs:215:13:
+deadlock; threads = [(Id(0), Blocked(Location(None))), (Id(1), Blocked(Location(None))), (Id(2), Terminated)]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+thread 'sleep_preserves_recursion_depth' (81352235) panicked at /Users/brandon/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/loom-0.7.3/src/rt/thread.rs:276:39:
+called `Option::unwrap()` on a `None` value
+stack backtrace:
+   0:        0x102dbdebc - __mh_execute_header
+   1:        0x102d526fc - __mh_execute_header
+   2:        0x102dbcf54 - __mh_execute_header
+   3:        0x102dbcb38 - __mh_execute_header
+   4:        0x102dbc694 - __mh_execute_header
+   5:        0x102d5c568 - __mh_execute_header
+   6:        0x102dbc1a4 - __mh_execute_header
+   7:        0x102dd9594 - __mh_execute_header
+   8:        0x102dd9524 - __mh_execute_header
+   9:        0x102dd9a88 - __mh_execute_header
+  10:        0x102e1d82c - __mh_execute_header
+  11:        0x102e1d98c - __mh_execute_header
+  12:        0x102e1d978 - __mh_execute_header
+  13:        0x102d6880c - __mh_execute_header
+  14:        0x102d66d4c - __mh_execute_header
+  15:        0x102d6aa40 - __mh_execute_header
+  16:        0x102d517f8 - __mh_execute_header
+  17:        0x102d4d32c - __mh_execute_header
+  18:        0x102d4d4ec - __mh_execute_header
+  19:        0x102d7004c - __mh_execute_header
+  20:        0x102d6a57c - __mh_execute_header
+  21:        0x102e1dd2c - __mh_execute_header
+  22:        0x102e1dce0 - __mh_execute_header
+
+thread 'sleep_preserves_recursion_depth' (81352235) panicked at /Users/brandon/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/loom-0.7.3/src/rt/thread.rs:276:39:
+called `Option::unwrap()` on a `None` value
+stack backtrace:
+   0:        0x102dbdebc - __mh_execute_header
+   1:        0x102d526fc - __mh_execute_header
+   2:        0x102dbcf54 - __mh_execute_header
+   3:        0x102dbcb38 - __mh_execute_header
+   4:        0x102dbc694 - __mh_execute_header
+   5:        0x102d5c568 - __mh_execute_header
+   6:        0x102dbc1a4 - __mh_execute_header
+   7:        0x102dd9594 - __mh_execute_header
+   8:        0x102dd9524 - __mh_execute_header
+   9:        0x102dd9a88 - __mh_execute_header
+  10:        0x102e1d82c - __mh_execute_header
+  11:        0x102e1d98c - __mh_execute_header
+  12:        0x102e1d978 - __mh_execute_header
+  13:        0x102d6880c - __mh_execute_header
+  14:        0x102d66d4c - __mh_execute_header
+  15:        0x102d6aa40 - __mh_execute_header
+  16:        0x102d517f8 - __mh_execute_header
+  17:        0x102d4d32c - __mh_execute_header
+  18:        0x102d4d508 - __mh_execute_header
+  19:        0x102d7004c - __mh_execute_header
+  20:        0x102d6a57c - __mh_execute_header
+  21:        0x102e1dd2c - __mh_execute_header
+  22:        0x102e1dce0 - __mh_execute_header
+
+thread 'sleep_preserves_recursion_depth' (81352235) panicked at /rustc/ca9a134e0985765ded9cfdde4030a5df4db7e2bd/library/core/src/panicking.rs:233:5:
+panic in a destructor during cleanup
+thread caused non-unwinding panic. aborting.
+error: test failed, to rerun pass `-p kernel-sync --test loom`
+
+Caused by:
+  process didn't exit successfully: `/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/in-thread/loom-target/aarch64-apple-darwin/release/deps/loom-407a714350ab92c7` (signal: 6, SIGABRT: process abort signal)
+exit 101
+test sleep_preserves_recursion_depth ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.24s

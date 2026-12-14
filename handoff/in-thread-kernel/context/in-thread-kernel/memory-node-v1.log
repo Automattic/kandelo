@@ -1,0 +1,35 @@
+warning: Git tree '/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083' has uncommitted changes
+evaluation warning: stdenv.isLinux is deprecated, use stdenv.hostPlatform.isLinux instead
+evaluation warning: stdenv.isDarwin is deprecated, use stdenv.hostPlatform.isDarwin instead
+kandelo dev shell — LLVM 23.1.3, Rust (pinned via rust-toolchain.toml), Node 24, Erlang 28 (minimal), SDK on PATH
+warning: Git tree '/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083' has uncommitted changes
+evaluation warning: stdenv.isLinux is deprecated, use stdenv.hostPlatform.isLinux instead
+evaluation warning: stdenv.isDarwin is deprecated, use stdenv.hostPlatform.isDarwin instead
+kandelo dev shell — LLVM 23.1.3, Rust (pinned via rust-toolchain.toml), Node 24, Erlang 28 (minimal), SDK on PATH
+0 n=1 channel: {"procs":1,"status":0,"idleRssMiB":542.6,"liveRssMiB":654.2,"perProcessMiB":55.84,"kernelMiB":null,"load":2.1982421875}
+0 n=1 direct: {"procs":1,"status":0,"idleRssMiB":244.7,"liveRssMiB":392.4,"perProcessMiB":73.84,"kernelMiB":null,"load":2.10205078125}
+0 n=18 channel: {"procs":18,"status":0,"idleRssMiB":230.5,"liveRssMiB":1079.9,"perProcessMiB":44.71,"kernelMiB":null,"load":2.005859375}
+0 n=18 direct: {"procs":18,"status":0,"idleRssMiB":246.5,"liveRssMiB":843.5,"perProcessMiB":31.42,"kernelMiB":null,"load":2.08544921875}
+0 n=100 channel: {"procs":100,"status":0,"idleRssMiB":231.8,"liveRssMiB":3546.5,"perProcessMiB":32.82,"kernelMiB":null,"load":2.2998046875}
+0 n=100 direct: {"procs":100,"status":0,"idleRssMiB":244.8,"liveRssMiB":2931.8,"perProcessMiB":26.6,"kernelMiB":null,"load":2.4296875}
+1 n=1 direct: {"procs":1,"status":0,"idleRssMiB":245.2,"liveRssMiB":385.6,"perProcessMiB":70.21,"kernelMiB":null,"load":2.55517578125}
+1 n=1 channel: {"procs":1,"status":0,"idleRssMiB":232.1,"liveRssMiB":410.6,"perProcessMiB":89.25,"kernelMiB":null,"load":2.38916015625}
+1 n=18 direct: {"procs":18,"status":0,"idleRssMiB":244.9,"liveRssMiB":824.5,"perProcessMiB":30.5,"kernelMiB":null,"load":2.35791015625}
+1 n=18 channel: {"procs":18,"status":0,"idleRssMiB":231.5,"liveRssMiB":1070.4,"perProcessMiB":44.15,"kernelMiB":null,"load":3.423828125}
+1 n=100 direct: {"procs":100,"status":0,"idleRssMiB":244.1,"liveRssMiB":2917.3,"perProcessMiB":26.47,"kernelMiB":null,"load":3.44482421875}
+1 n=100 channel: {"procs":100,"status":0,"idleRssMiB":232.2,"liveRssMiB":3544.3,"perProcessMiB":32.79,"kernelMiB":null,"load":3.8740234375}
+2 n=1 channel: {"procs":1,"status":0,"idleRssMiB":232.2,"liveRssMiB":408.8,"perProcessMiB":88.27,"kernelMiB":null,"load":3.81298828125}
+2 n=1 direct: {"procs":1,"status":0,"idleRssMiB":245.9,"liveRssMiB":385.3,"perProcessMiB":69.73,"kernelMiB":null,"load":3.82763671875}
+2 n=18 channel: {"procs":18,"status":0,"idleRssMiB":231.1,"liveRssMiB":1065.2,"perProcessMiB":43.9,"kernelMiB":null,"load":3.68701171875}
+2 n=18 direct: {"procs":18,"status":0,"idleRssMiB":245.6,"liveRssMiB":830.8,"perProcessMiB":30.8,"kernelMiB":null,"load":3.5517578125}
+2 n=100 channel: {"procs":100,"status":0,"idleRssMiB":231.4,"liveRssMiB":3653.8,"perProcessMiB":33.89,"kernelMiB":null,"load":3.421875}
+2 n=100 direct: {"procs":100,"status":0,"idleRssMiB":256.3,"liveRssMiB":2926.6,"perProcessMiB":26.44,"kernelMiB":null,"load":3.47509765625}
+| Processes | Path | Idle RSS | Live RSS | Per process | Kernel memory |
+|---:|---|---:|---:|---:|---:|
+| 1 | channel | 232.2 MiB | 410.6 MiB | 88.27 MiB | NaN MiB |
+| 1 | direct | 245.2 MiB | 385.6 MiB | 70.21 MiB | NaN MiB |
+| 18 | channel | 231.1 MiB | 1070.4 MiB | 44.15 MiB | NaN MiB |
+| 18 | direct | 245.6 MiB | 830.8 MiB | 30.8 MiB | NaN MiB |
+| 100 | channel | 231.8 MiB | 3546.5 MiB | 32.82 MiB | NaN MiB |
+| 100 | direct | 244.8 MiB | 2926.6 MiB | 26.47 MiB | NaN MiB |
+

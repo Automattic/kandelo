@@ -1,0 +1,41 @@
+total 18154 B/syscall
+  2115 B/syscall   11.6%  (anonymous) kernel-worker.ts
+  2079 B/syscall   11.5%  #runVoidIngress kernel-entry-gate.ts
+  1871 B/syscall   10.3%  get kernel-entry-gate.ts
+  1508 B/syscall    8.3%  #invokeKernelExport kernel-scratch.ts
+  1243 B/syscall    6.8%  #handleSyscallInner kernel-worker.ts
+  1012 B/syscall    5.6%  #armChannelObservation kernel-worker.ts
+   774 B/syscall    4.3%  listenOnChannel kernel-worker.ts
+   677 B/syscall    3.7%  withLease kernel-scratch.ts
+   669 B/syscall    3.7%  checkedMemoryRange kernel-scratch.ts
+   565 B/syscall    3.1%  delete 
+   562 B/syscall    3.1%  createKernelEntryScopedInstance kernel-entry-gate.ts
+   498 B/syscall    2.7%  completeChannel kernel-worker.ts
+   434 B/syscall    2.4%  (anonymous) kernel-entry-gate.ts
+   390 B/syscall    2.1%  formatSyscallEntry kernel-worker.ts
+   341 B/syscall    1.9%  #dequeueSignalForDelivery kernel-worker.ts
+   272 B/syscall    1.5%  publishPreparedChannelCompletion kernel-worker.ts
+   261 B/syscall    1.4%  relistenChannel kernel-worker.ts
+   254 B/syscall    1.4%  #executeCapacityOwnedChannel kernel-worker.ts
+   221 B/syscall    1.2%  #executePlannedBlockingChannelDispatch kernel-worker.ts
+   198 B/syscall    1.1%  #invokeKernelExport kernel-entry-gate.ts
+   181 B/syscall    1.0%  then 
+   173 B/syscall    1.0%  ActiveKernelScratchDataView kernel-scratch.ts
+   150 B/syscall    0.8%  Set 
+   149 B/syscall    0.8%  #captureChannelRequest kernel-worker.ts
+   142 B/syscall    0.8%  #prepareChannelObservation kernel-worker.ts
+   122 B/syscall    0.7%  #drainAndProcessWakeupEventsWithinKernelEntry kernel-worker.ts
+   112 B/syscall    0.6%  (EXTERNAL) 
+   102 B/syscall    0.6%  (V8 API) 
+    95 B/syscall    0.5%  normalizeChannelScalar channel-scalar-contract.ts
+    74 B/syscall    0.4%  dataView process-memory-views.ts
+    73 B/syscall    0.4%  normalizeKernelSyscallResult kernel-worker.ts
+    68 B/syscall    0.4%  join 
+    54 B/syscall    0.3%  map 
+    46 B/syscall    0.3%  (anonymous) kernel-scratch.ts
+    41 B/syscall    0.2%  getBigInt64 
+    41 B/syscall    0.2%  #runDetachedEffects kernel-entry-gate.ts
+    40 B/syscall    0.2%  materializePreparedChannelCompletion kernel-worker.ts
+    36 B/syscall    0.2%  queueMicrotask task_queues
+    36 B/syscall    0.2%  exportPointer kernel-scratch.ts
+    35 B/syscall    0.2%  create 

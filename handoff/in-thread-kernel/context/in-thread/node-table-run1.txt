@@ -1,0 +1,135 @@
+0 getpid channel: 25654.0
+0 getpid direct-off: 22303.3
+0 getpid direct: 307.4
+0 getpid spin (a): 30082.5
+0 getppid channel: 28544.6
+0 getppid direct-off: 95595.6
+0 getppid direct: 331.1
+0 getppid spin (a): 19346.9
+0 clock channel: 25876.1
+0 clock direct-off: 32269.3
+0 clock direct: 979.7
+0 clock spin (a): 22370.1
+0 stat channel: 28844.1
+0 stat direct-off: 29913.9
+0 stat direct: 2310.1
+0 stat spin (a): 23674.6
+0 fstat channel: 27924.6
+0 fstat direct-off: 27687.1
+0 fstat direct: 990.1
+0 fstat spin (a): 21301.6
+0 open-read-close channel: 82635.1
+0 open-read-close direct-off: 98096.2
+0 open-read-close direct: 3446.9
+0 open-read-close spin (a): 84397.9
+0 pipe-pingpong channel: 123878.7
+0 pipe-pingpong direct-off: 122382.1
+0 pipe-pingpong direct: 33447.8
+0 pipe-pingpong spin (a): 127138.0
+0 create-files channel: 129919.5
+0 create-files direct-off: 160946.2
+0 create-files direct: 45042.0
+0 create-files spin (a): 107415.3
+0 fork-exit channel: 47031591.6
+0 fork-exit direct-off: 47290233.4
+0 fork-exit direct: 50563958.4
+0 fork-exit spin (a): 48275114.5
+0 fork-exec channel: 92859012.5
+0 fork-exec direct-off: 92486758.3
+0 fork-exec direct: 93912850.0
+0 fork-exec spin (a): 93398391.6
+1 getpid spin (a): 21429.0
+1 getpid direct: 330.5
+1 getpid direct-off: 23250.2
+1 getpid channel: 25477.8
+1 getppid spin (a): 21307.8
+1 getppid direct: 310.0
+1 getppid direct-off: 24373.2
+1 getppid channel: 60495.1
+1 clock spin (a): 24205.4
+1 clock direct: 990.1
+1 clock direct-off: 64376.8
+1 clock channel: 63949.4
+1 stat spin (a): 25894.8
+1 stat direct: 2234.1
+1 stat direct-off: 64515.8
+1 stat channel: 66740.9
+1 fstat spin (a): 23419.7
+1 fstat direct: 992.1
+1 fstat direct-off: 64902.5
+1 fstat channel: 63787.9
+1 open-read-close spin (a): 76261.0
+1 open-read-close direct: 3480.9
+1 open-read-close direct-off: 295897.2
+1 open-read-close channel: 208117.9
+1 pipe-pingpong spin (a): 147601.5
+1 pipe-pingpong direct: 54649.0
+1 pipe-pingpong direct-off: 152806.2
+1 pipe-pingpong channel: 155798.1
+1 create-files spin (a): 125245.7
+1 create-files direct: 76271.8
+1 create-files direct-off: 313334.7
+1 create-files channel: 357799.7
+1 fork-exit spin (a): 49805935.4
+1 fork-exit direct: 49542856.2
+1 fork-exit direct-off: 49411954.1
+1 fork-exit channel: 49222687.5
+1 fork-exec spin (a): 96064970.9
+1 fork-exec direct: 96559975.0
+1 fork-exec direct-off: 95417333.3
+1 fork-exec channel: 95240120.8
+2 getpid channel: 59140.2
+2 getpid direct-off: 60916.7
+2 getpid direct: 328.6
+2 getpid spin (a): 22172.5
+2 getppid channel: 58623.1
+2 getppid direct-off: 25165.9
+2 getppid direct: 337.1
+2 getppid spin (a): 20164.2
+2 clock channel: 25928.9
+2 clock direct-off: 25852.0
+2 clock direct: 951.4
+2 clock spin (a): 19080.8
+2 stat channel: 26895.7
+2 stat direct-off: 30073.4
+2 stat direct: 2221.0
+2 stat spin (a): 25210.3
+2 fstat channel: 22724.7
+2 fstat direct-off: 22224.4
+2 fstat direct: 943.7
+2 fstat spin (a): 19946.3
+2 open-read-close channel: 83257.0
+2 open-read-close direct-off: 90000.6
+2 open-read-close direct: 4261.7
+2 open-read-close spin (a): 78217.0
+2 pipe-pingpong channel: 124065.1
+2 pipe-pingpong direct-off: 124771.6
+2 pipe-pingpong direct: 34881.5
+2 pipe-pingpong spin (a): 127620.0
+2 create-files channel: 132309.1
+2 create-files direct-off: 138409.8
+2 create-files direct: 38795.6
+2 create-files spin (a): 111558.6
+2 fork-exit channel: 48467200.0
+2 fork-exit direct-off: 48383916.7
+2 fork-exit direct: 48744214.6
+2 fork-exit spin (a): 49371637.5
+2 fork-exec channel: 93953387.5
+2 fork-exec direct-off: 93038433.3
+2 fork-exec direct: 94271262.5
+2 fork-exec spin (a): 107606895.8
+| Test | channel | direct-off | direct | spin (a) | channel ÷ direct |
+|---|---:|---:|---:|---:|---:|
+| getpid | 25.7 µs | 23.3 µs | 329 ns | 22.2 µs | 78.1× |
+| getppid | 58.6 µs | 25.2 µs | 331 ns | 20.2 µs | 177.1× |
+| clock | 25.9 µs | 32.3 µs | 980 ns | 22.4 µs | 26.5× |
+| stat | 28.8 µs | 30.1 µs | 2.2 µs | 25.2 µs | 12.9× |
+| fstat | 27.9 µs | 27.7 µs | 990 ns | 21.3 µs | 28.2× |
+| open-read-close | 83.3 µs | 98.1 µs | 3.5 µs | 78.2 µs | 23.9× |
+| pipe-pingpong | 124.1 µs | 124.8 µs | 34.9 µs | 127.6 µs | 3.6× |
+| create-files | 132.3 µs | 160.9 µs | 45.0 µs | 111.6 µs | 2.9× |
+| fork-exit | 48.47 ms | 48.38 ms | 49.54 ms | 49.37 ms | 1.0× |
+| fork-exec | 93.95 ms | 93.04 ms | 94.27 ms | 96.06 ms | 1.0× |
+
+One-minute load during the runs: 4.7–18.7. 3 repetitions, median of per-run medians.
+

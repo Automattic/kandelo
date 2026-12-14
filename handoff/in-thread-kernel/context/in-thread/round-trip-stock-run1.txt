@@ -1,0 +1,9 @@
+chromium  159.0.8154.6   round=0 grouped=False load=5.5 getpid_us=19.547 pread_us=19.523
+chromium  159.0.8154.6   round=0 grouped=True  load=5.5 getpid_us=27.133 pread_us=31.608
+node      v24.22.1       round=0 grouped=False load=5.4 getpid_us=21.909 pread_us=24.147
+node      v24.22.1       round=0 grouped=True  load=5.4 getpid_us=35.373 pread_us=42.252
+firefox   159.0          round=0 grouped=False load=5.4 getpid_us=26.144 pread_us=31.646
+firefox   159.0          round=0 grouped=True  load=5.2 getpid_us=51.45 pread_us=60.394
+webkit    27.2           round=0 grouped=False load=4.9 getpid_us=22.596 pread_us=26.81
+webkit    27.2           round=0 grouped=True  load=4.8 getpid_us=28.928 pread_us=33.768
+4 passed (42.0s)

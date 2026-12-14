@@ -1,0 +1,296 @@
+diff --git a/crates/kernel/src/wasm_api/direct.rs b/crates/kernel/src/wasm_api/direct.rs
+index a4498a0757..60bf7ff728 100644
+--- a/crates/kernel/src/wasm_api/direct.rs
++++ b/crates/kernel/src/wasm_api/direct.rs
+@@ -443,6 +443,27 @@ pub extern "C" fn kernel_direct_bkl_enter() {
+     }
+ }
+ 
++/// Try to take the kernel lock for a kernel-Worker entry without sleeping:
++/// spin as an acquisition would, then give up. Returns 1 when taken (release
++/// with [`kernel_direct_bkl_exit`]), 0 when busy. The kernel Worker defers the
++/// entry instead of blocking, so it keeps processing Worker exits while a
++/// process Worker holds the lock. Traps on a poisoned lock, like an entry.
++#[unsafe(no_mangle)]
++pub extern "C" fn kernel_direct_bkl_try_enter() -> u32 {
++    let id = me();
++    for _ in 0..DEFAULT_SPINS {
++        if BKL.is_poisoned() {
++            core::arch::wasm32::unreachable();
++        }
++        if BKL.try_acquire(id) {
++            lock_order::acquire(lock_order::BKL_CLASS);
++            return 1;
++        }
++        core::hint::spin_loop();
++    }
++    0
++}
++
+ /// Release one level taken by [`kernel_direct_bkl_enter`].
+ #[unsafe(no_mangle)]
+ pub extern "C" fn kernel_direct_bkl_exit() {
+diff --git a/host/src/kernel-entry-gate.ts b/host/src/kernel-entry-gate.ts
+index 46da8b4644..3d3b5d59a6 100644
+--- a/host/src/kernel-entry-gate.ts
++++ b/host/src/kernel-entry-gate.ts
+@@ -72,6 +72,8 @@ const intrinsicApply = Reflect.apply;
+ const intrinsicReflectGet = Reflect.get;
+ const intrinsicArrayPush = Array.prototype.push;
+ const intrinsicArrayShift = Array.prototype.shift;
++const intrinsicArrayUnshift = Array.prototype.unshift;
++const intrinsicPromiseThen = Promise.prototype.then;
+ const intrinsicConsoleError = console.error;
+ const intrinsicObjectCreate = Object.create;
+ const intrinsicObjectDefineProperty = Object.defineProperty;
+@@ -250,6 +252,22 @@ export class KernelReentrantEntryError extends IntrinsicError {
+  * told a truthful result before the active Rust operation finishes. Every
+  * queued operation uses `runOrDeferVoidIngress` and an explicit scope token.
+  */
++/**
++ * The in-thread kernel's big lock as the gate takes it (experimental
++ * `direct-entry` kernels; see docs/plans/2026-12-13-in-thread-kernel-design.md).
++ */
++export interface KernelEntryLock {
++  enter(): void;
++  exit(): void;
++  /** Take the lock without sleeping; false while a process Worker holds it. */
++  tryEnter?(): boolean;
++  /** Settles when the lock may have been released. */
++  waitForRelease?(): Promise<void>;
++}
++
++/** Returned by a deferrable void ingress that found the kernel lock busy. */
++const KERNEL_LOCK_BUSY: unique symbol = Symbol("kernel lock busy");
++
+ export class KernelEntryGate {
+   #activeExportName: string | null = null;
+   #statLeaseFence?: () => void;
+@@ -265,9 +283,10 @@ export class KernelEntryGate {
+    * is recursive for this Worker. See
+    * docs/plans/2026-12-13-in-thread-kernel-design.md.
+    */
+-  #kernelLock: { enter(): void; exit(): void } | null = null;
++  #kernelLock: KernelEntryLock | null = null;
++  #kernelLockWaitArmed = false;
+   /** @internal */
+-  setKernelLock(lock: { enter(): void; exit(): void }): void {
++  setKernelLock(lock: KernelEntryLock): void {
+     if (this.#kernelLock !== null) throw new IntrinsicError("kernel lock already installed");
+     this.#kernelLock = lock;
+   }
+@@ -541,7 +560,8 @@ export class KernelEntryGate {
+           ),
+       );
+     }
+-    const effects = this.#runVoidIngress(label, operation);
++    // An immediate ingress must run now, so it takes the lock blocking.
++    const effects = this.#runVoidIngress(label, operation) as KernelDetachedEffect[];
+     this.#runDetachedEffects(label, effects);
+   }
+ 
+@@ -592,11 +612,35 @@ export class KernelEntryGate {
+       );
+       return true;
+     }
+-    const effects = this.#runVoidIngress(label, operation);
++    const effects = this.#runVoidIngress(label, operation, true);
++    if (effects === KERNEL_LOCK_BUSY) {
++      if (dedupeKey !== undefined) {
++        intrinsicApply(intrinsicSetAdd, this.#deferredKeys, [dedupeKey]);
++      }
++      intrinsicApply(
++        intrinsicArrayPush,
++        this.#deferred,
++        [{ kind: "void-ingress", label, operation, dedupeKey }],
++      );
++      this.#waitForKernelLock();
++      return true;
++    }
+     this.#runDetachedEffects(label, effects);
+     return false;
+   }
+ 
++  /** Retry deferred ingress once the kernel lock may be free. */
++  #waitForKernelLock(): void {
++    const wait = this.#kernelLock?.waitForRelease;
++    if (this.#kernelLockWaitArmed || wait === undefined) return;
++    this.#kernelLockWaitArmed = true;
++    const resume = (): void => {
++      this.#kernelLockWaitArmed = false;
++      this.#scheduleDrain();
++    };
++    intrinsicApply(intrinsicPromiseThen, wait(), [resume, resume]);
++  }
++
+   #runDetachedEffects(
+     label: string,
+     effects: KernelDetachedEffect[],
+@@ -716,7 +760,8 @@ export class KernelEntryGate {
+       scope: KernelVoidIngressScope,
+       effects: KernelEntryEffectRegistrar,
+     ) => undefined,
+-  ): KernelDetachedEffect[] {
++    mayDefer = false,
++  ): KernelDetachedEffect[] | typeof KERNEL_LOCK_BUSY {
+     if (this.#fatalError !== null) throw this.#fatalError;
+     if (
+       this.#activeExportName !== null
+@@ -731,6 +776,17 @@ export class KernelEntryGate {
+           ?? "kernel cleanup",
+       );
+     }
++    // WHY: blocking on a lock a process Worker holds would also block this
++    // Worker's event loop, so it could never learn that the holder's Worker
++    // went away (releaseDirectGeneration poisons a dead holder's lock). A
++    // deferrable ingress takes the lock before touching any gate state and
++    // otherwise goes back to the FIFO until the lock may be free.
++    const kernelLock = this.#kernelLock;
++    let lockHeld = false;
++    if (mayDefer && kernelLock?.tryEnter !== undefined) {
++      if (!kernelLock.tryEnter()) return KERNEL_LOCK_BUSY;
++      lockHeld = true;
++    }
+     const token = intrinsicObjectCreate(null) as object;
+     const scope = intrinsicObjectCreate(null) as KernelVoidIngressScope;
+     const detachedEffects = intrinsicObjectSetPrototypeOf(
+@@ -865,8 +921,7 @@ export class KernelEntryGate {
+     this.#statLeaseFence?.();
+     this.#activeVoidIngressLabel = label;
+     this.#activeVoidIngressToken = token;
+-    const kernelLock = this.#kernelLock;
+-    kernelLock?.enter();
++    if (!lockHeld) kernelLock?.enter();
+     try {
+       const result: unknown = operation(scope, effectRegistrar);
+       // WHY: a Promise would extend this authority beyond the synchronous
+@@ -968,7 +1023,17 @@ export class KernelEntryGate {
+             const effects = this.#runVoidIngress(
+               next.label,
+               next.operation,
++              true,
+             );
++            if (effects === KERNEL_LOCK_BUSY) {
++              // Back to the head of the FIFO, so ingress order is unchanged.
++              intrinsicApply(intrinsicArrayUnshift, this.#deferred, [next]);
++              if (next.dedupeKey !== undefined) {
++                intrinsicApply(intrinsicSetAdd, this.#deferredKeys, [next.dedupeKey]);
++              }
++              this.#waitForKernelLock();
++              break;
++            }
+             this.#runDetachedEffects(next.label, effects);
+           } catch (cause) {
+             if (this.#fatalError !== null) continue;
+diff --git a/host/src/kernel.ts b/host/src/kernel.ts
+index fa6124ac7c..3e0323dcb1 100644
+--- a/host/src/kernel.ts
++++ b/host/src/kernel.ts
+@@ -1643,9 +1643,34 @@ export class WasmPosixKernel {
+         const enter = rawExports.kernel_direct_bkl_enter as () => void;
+         const exit = rawExports.kernel_direct_bkl_exit as () => void;
+         const setInterest = rawExports.kernel_direct_set_host_interest as ((v: number) => void) | undefined;
++        const tryEnter = rawExports.kernel_direct_bkl_try_enter as (() => number) | undefined;
++        const lockAddress = rawExports.kernel_direct_bkl_addr as (() => number) | undefined;
+         let depth = 0;
+         this.#kernelEntryGate.setKernelLock({
+           enter: () => { enter(); depth++; },
++          tryEnter: tryEnter && lockAddress
++            ? () => {
++              if (tryEnter() !== 1) return false;
++              depth++;
++              return true;
++            }
++            : undefined,
++          // Resolves when the lock word changes, or after 2 ms: an unlock that
++          // had no sleeping waiter does not notify, so the timeout is the
++          // retry tick while a process Worker holds the lock.
++          waitForRelease: lockAddress
++            ? () => {
++              const memory = this.#memory;
++              if (memory === null) return Promise.resolve();
++              const address = lockAddress();
++              if (address % 4 !== 0 || address + 4 > memory.buffer.byteLength) {
++                throw new Error(`kernel lock address ${address} is outside kernel memory`);
++              }
++              const word = new Int32Array(memory.buffer, address, 1);
++              const waited = Atomics.waitAsync(word, 0, Atomics.load(word, 0), 2);
++              return waited.async ? waited.value.then(() => undefined) : Promise.resolve();
++            }
++            : undefined,
+           exit: () => {
+             // Last act of an outermost entry, still under the lock: tell
+             // direct entries whether this Worker holds parked requests.
+diff --git a/host/test/kernel-entry-gate.test.ts b/host/test/kernel-entry-gate.test.ts
+index 4d2e4ace98..afab9ab590 100644
+--- a/host/test/kernel-entry-gate.test.ts
++++ b/host/test/kernel-entry-gate.test.ts
+@@ -1268,6 +1268,47 @@ describe("KernelEntryGate", () => {
+     expect(marker).not.toHaveBeenCalled();
+   });
+ 
++  it("defers a void ingress while a process Worker holds the kernel lock", async () => {
++    const gate = new KernelEntryGate();
++    let free = false;
++    let release!: () => void;
++    const events: string[] = [];
++    gate.setKernelLock({
++      enter: () => { events.push("enter"); },
++      exit: () => { events.push("exit"); },
++      tryEnter: () => { events.push(free ? "try:taken" : "try:busy"); return free; },
++      waitForRelease: () => new Promise<void>((resolve) => { release = resolve; }),
++    });
++    const order: string[] = [];
++    expect(gate.runOrDeferVoidIngress("first", () => { order.push("first"); return undefined; })).toBe(true);
++    expect(gate.runOrDeferVoidIngress("second", () => { order.push("second"); return undefined; })).toBe(true);
++    expect(order).toEqual([]);
++    expect(events).toEqual(["try:busy"]);
++    // Still busy at the first retry: the head goes back, order is kept.
++    release();
++    await new Promise((resolve) => setTimeout(resolve, 0));
++    expect(order).toEqual([]);
++    free = true;
++    release();
++    await new Promise((resolve) => setTimeout(resolve, 0));
++    expect(order).toEqual(["first", "second"]);
++    expect(events.filter((e) => e === "enter")).toEqual([]);
++    expect(events.filter((e) => e === "exit").length).toBe(2);
++  });
++
++  it("takes the kernel lock blocking for an immediate void ingress", () => {
++    const gate = new KernelEntryGate();
++    const events: string[] = [];
++    gate.setKernelLock({
++      enter: () => { events.push("enter"); },
++      exit: () => { events.push("exit"); },
++      tryEnter: () => { events.push("try"); return false; },
++      waitForRelease: () => new Promise<void>(() => {}),
++    });
++    gate.runImmediateVoidIngress("now", () => undefined);
++    expect(events).toEqual(["enter", "exit"]);
++  });
++
+   it("binds scoped exports only to a registered gated instance", () => {
+     const gate = new KernelEntryGate();
+     const rawCancel = vi.fn(() => 0);
+diff --git a/host/test/kernel-scratch-contract.test.ts b/host/test/kernel-scratch-contract.test.ts
+index 5d0b53af57..bcfde8d4c3 100644
+--- a/host/test/kernel-scratch-contract.test.ts
++++ b/host/test/kernel-scratch-contract.test.ts
+@@ -1381,6 +1381,16 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
+ const auditAllowances: AuditAllowance[] = [
+   ...nodeNativeSourceMemoryAllowances,
+   // In-thread kernel prototype (docs/plans/2026-12-13-in-thread-kernel-design.md).
++  {
++    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-view::new Int32Array(memory.buffer, address, 1)",
++    disposition: "kernel-read",
++    why: "With a direct-entry kernel, the kernel Worker waits for the in-thread kernel's lock to change hands instead of blocking its event loop on it. The view covers the one lock state word reported by kernel_direct_bkl_addr, alignment- and range-checked against the current buffer; it is only loaded and waited on (Atomics.waitAsync, 2 ms timeout), never written or retained past the call.",
++  },
++  {
++    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-view-escape::Atomics.waitAsync(word, 0, Atomics.load(word, 0), 2)",
++    disposition: "kernel-read",
++    why: "With a direct-entry kernel, the kernel Worker waits for the in-thread kernel's lock to change hands instead of blocking its event loop on it. The view covers the one lock state word reported by kernel_direct_bkl_addr, alignment- and range-checked against the current buffer; it is only loaded and waited on (Atomics.waitAsync, 2 ms timeout), never written or retained past the call.",
++  },
+   {
+     key: "benchmarks/in-thread-kernel/poison-check.mjs::<module>::kernel-export-direct-use::kernel2.kernel_create_process()",
+     disposition: "kernel-control",

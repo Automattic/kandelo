@@ -1,0 +1,42 @@
+## browser CALLS=1
+| Engine | Processes | Path | Idle tree RSS | Live tree RSS | Per process |
+|---|---:|---|---:|---:|---:|
+| chromium | 1 | channel | 356.4 MiB | 412.5 MiB | 28.05 MiB |
+| chromium | 1 | direct | 362 MiB | 400.9 MiB | 19.55 MiB |
+| chromium | 18 | channel | 357.4 MiB | 742.2 MiB | 20.29 MiB |
+| chromium | 18 | direct | 360.9 MiB | 603 MiB | 12.76 MiB |
+| chromium | 100 | channel | 356 MiB | 2258.6 MiB | 18.84 MiB |
+| chromium | 100 | direct | 362.5 MiB | 1508.1 MiB | 11.34 MiB |
+| firefox | 1 | channel | 1119.8 MiB | 1182.5 MiB | 31.35 MiB |
+| firefox | 1 | direct | 1132.6 MiB | 1153.8 MiB | 11.4 MiB |
+| firefox | 18 | channel | 1121.7 MiB | 1525.5 MiB | 21.32 MiB |
+| firefox | 18 | direct | 1132 MiB | 1457.1 MiB | 17.11 MiB |
+| firefox | 100 | channel | 1118.5 MiB | 3203.3 MiB | 20.7 MiB |
+| firefox | 100 | direct | 1131.9 MiB | 2734.7 MiB | 15.89 MiB |
+| webkit | 1 | channel | 495.9 MiB | 558 MiB | 32.3 MiB |
+| webkit | 1 | direct | 507.2 MiB | 555.9 MiB | 24.35 MiB |
+| webkit | 18 | channel | 494.3 MiB | 1014.8 MiB | 27.42 MiB |
+| webkit | 18 | direct | 509.5 MiB | 941.7 MiB | 22.88 MiB |
+| webkit | 100 | channel | failed | | |
+| webkit | 100 | direct | failed | | |
+## browser CALLS=2000
+| Engine | Processes | Path | Idle tree RSS | Live tree RSS | Per process |
+|---|---:|---|---:|---:|---:|
+| chromium | 1 | channel | 356 MiB | 446.8 MiB | 45.45 MiB |
+| chromium | 1 | direct | 362.3 MiB | 413.2 MiB | 25.45 MiB |
+| chromium | 18 | channel | 355.8 MiB | 861.8 MiB | 26.63 MiB |
+| chromium | 18 | direct | 360.4 MiB | 610.2 MiB | 13.15 MiB |
+| chromium | 100 | channel | 356 MiB | 2374.6 MiB | 19.99 MiB |
+| chromium | 100 | direct | 362.2 MiB | 1543.7 MiB | 11.7 MiB |
+| firefox | 1 | channel | 1116 MiB | 1214.5 MiB | 49.3 MiB |
+| firefox | 1 | direct | 1132.3 MiB | 1154.3 MiB | 11 MiB |
+| firefox | 18 | channel | 1115.2 MiB | 1646.3 MiB | 28.13 MiB |
+| firefox | 18 | direct | 1129.7 MiB | 1459.8 MiB | 17.4 MiB |
+| firefox | 100 | channel | 1118.7 MiB | 3033.3 MiB | 18.96 MiB |
+| firefox | 100 | direct | 1129.5 MiB | 2779.7 MiB | 16.34 MiB |
+| webkit | 1 | channel | 489.6 MiB | 651 MiB | 81.85 MiB |
+| webkit | 1 | direct | 508.6 MiB | 573.9 MiB | 33.35 MiB |
+| webkit | 18 | channel | 494.1 MiB | 1389.5 MiB | 47.13 MiB |
+| webkit | 18 | direct | 507.7 MiB | 980.5 MiB | 24.88 MiB |
+| webkit | 100 | channel | failed | | |
+| webkit | 100 | direct | failed | | |

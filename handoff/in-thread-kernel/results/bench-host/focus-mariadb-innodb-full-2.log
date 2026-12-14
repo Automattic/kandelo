@@ -1,0 +1,36 @@
+
+Artifact fingerprints:
+  git HEAD: 89068a4dec80de059b3479cd5d6e22c70ed4da20 (remotes/origin/t3/worker-bundle-linked-source-map~2)
+  benchmarks/wasm/pipe-throughput.wasm: 48785 bytes sha256=9f676538e7088376f57a6f2e3cbeded42f5124f059e8625fbc5c4b556453b2d7 used=false selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/pipe-throughput.wasm
+  benchmarks/wasm/file-throughput.wasm: 45720 bytes sha256=9c1d40e561ff731c480efd352f94572d8b27e6cf6de5776905976c826e0bce93 used=false selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/file-throughput.wasm
+  benchmarks/wasm/syscall-latency.wasm: 40094 bytes sha256=be7ab1134eda8aa4bb741cac9534ec7bea462961b0617082cfcc3a50089b2919 used=false selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/syscall-latency.wasm
+  benchmarks/wasm/blocking-wait.wasm: 42636 bytes sha256=76f651f05ab5f9f9d1d9bb658336e00e9a6f4b76fb07f25492e0c47ba1001871 used=false selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/blocking-wait.wasm
+  benchmarks/wasm/stdin-throughput.wasm: 41632 bytes sha256=1215e14a87f973e72afaecd67b2f44c8bd04d6df6a23d283547a968f464caadb used=false selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/stdin-throughput.wasm
+  benchmarks/wasm/hello.wasm: 20668 bytes sha256=af558a15edb9524d142c9b9992f6a0e5eb0a9b246d16b5997de1f170227047fc used=false selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/hello.wasm
+  benchmarks/wasm/fork-bench.wasm: 48456 bytes sha256=c71e75991dca667d616987432ba0d232980aabacda88a407ff9bb33c977d3fe7 used=false selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/fork-bench.wasm
+  benchmarks/wasm/exec-bench.wasm: 23336 bytes sha256=cfd7668593710002972eaaaebf60ae9fed9606730938a6445aee3c677ee17940 used=false selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/exec-bench.wasm
+  benchmarks/wasm/clone-bench.wasm: 44479 bytes sha256=abaa86a7b9a4b6d3896160aad52a1e0de397bb7e0428cd3337b98ef14746ccd1 used=false selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/clone-bench.wasm
+  benchmarks/wasm/spawn-bench.wasm: 52223 bytes sha256=69fe82c7272cbe67bd0e2b25c7cf730fcf433016451e3e764f9df127cbf64035 used=false selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/wasm/spawn-bench.wasm
+  runtime.nodeWorkerBundle (host/dist/node-kernel-worker-entry.js): 2794102 bytes sha256=e4cd3ba9110f5ba5950d21fc695fc346b6eb3b9253f7d2dc8446603d59059345 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/host/dist/node-kernel-worker-entry.js
+  runtime.kernel (kernel.wasm): 4271515 bytes sha256=91e50d945ace4b5580cf3c42b71b00ee6c4b64fb2c45fbfae4954c3ff50f1d40 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/local-binaries/source-only-v1/kernel.wasm resolver-selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/local-binaries/source-only-v1/kernel.wasm
+  node.mariadb.wasm32.server (programs/mariadb/mariadbd.wasm): 29697362 bytes sha256=0d6daa1f9f942a31dfcf985d60312ff4951e78abf72265ad4680bdd7c386eb61 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/local-binaries/source-only-v1/programs/wasm32/mariadb/mariadbd.wasm resolver-selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/local-binaries/source-only-v1/programs/wasm32/mariadb/mariadbd.wasm
+  node.mariadb.wasm32.client (programs/mariadb/mysqltest.wasm): 9484190 bytes sha256=8a71d1643e2578d9cb9825ce81335fb61274f203b32dffe455fb31209ca5a244 selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/local-binaries/source-only-v1/programs/wasm32/mariadb/mysqltest.wasm resolver-selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/local-binaries/source-only-v1/programs/wasm32/mariadb/mysqltest.wasm
+  node.mariadb.wasm32.bootstrap.systemTables (/Users/brandon/.cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables.sql): 30145 bytes sha256=b9f5f114020b2a11fb09028fb5d79448fe2bee2b2dcbd24dec21c769dee08948 selected=/Users/brandon/.cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables.sql
+  node.mariadb.wasm32.bootstrap.systemData (/Users/brandon/.cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables_data.sql): 3328 bytes sha256=3c6ae21bd9ace0c2621f5de9a81962a9e59bacb7582b8e78f9b2e31ddafa2d79 selected=/Users/brandon/.cache/kandelo/vfs-build-sources/mariadb-0b507020/scripts/mysql_system_tables_data.sql
+  runtime.hostSources (host/src): 327 files 6514821 bytes sha256=59f24a2fcf863877cc8f73b5c9623a60590c897f440f806041d47782e6cc720b selected=/Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/host/src
+  fork-bench symbols: expected=wpk_fork_without_legacy wpk_fork=true legacy_fork=false passed=true
+Running 1 suite(s), 5 round(s) each (Node.js)
+
+--- mariadb-innodb ---
+  round 1/5...
+  round 2/5...
+  round 3/5...
+  round 4/5...
+  round 5/5...
+  bootstrap_ms: 3410.6
+  query_create_ms: 241.72
+  query_insert_ms: 382.51
+  query_select_ms: 79.15
+  query_join_ms: 65.33
+
+Results saved to /Users/brandon/.t3/worktrees/wasm-posix-kernel/t3-0139ae12-b7ab61ff4c211083/.scratch/dev-wt/benchmarks/results/benchmark-node-1797268231849.json
