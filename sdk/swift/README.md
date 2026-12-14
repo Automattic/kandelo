@@ -23,8 +23,9 @@ and change no code generation or runtime behavior:
    overlay. Swift's static Linux SDK map requires a split musl header tree;
    the Kandelo map imports the SDK's ordinary public musl headers. On Wasm
    the umbrella header omits the Linux register and process inspection
-   headers and includes the BSD `fts.h` extension only when the SDK
-   supplies it.
+   headers, and includes the BSD `fts.h` extension and the STREAMS
+   `stropts.h` and `sys/stropts.h` headers only when the SDK supplies them.
+   Kandelo's SDK ships no STREAMS headers, since it implements no STREAMS.
 3. `swift-6.4.2-kandelo-sdk.patch` adds the `KANDELO` CMake SDK: static Wasm
    libraries, POSIX threads and the Kandelo module map. CMake's `Kandelo`
    system name, set by `sdk/cmake/kandelo-toolchain.cmake`, selects it as the
