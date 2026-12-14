@@ -64,6 +64,16 @@ interface HostFileSystemOptions {
   nativePermissions?: boolean;
 }
 
+/**
+ * Append names to a canonical directory: one name, or a walked key of
+ * names joined by `/`, none empty, `.` or `..`. `path.join` would give the
+ * same path after normalizing it again, which costs more per component
+ * than the lookup's own bookkeeping.
+ */
+function joinNative(directory: string, names: string): string {
+  return directory.endsWith(nodePath.sep) ? directory + names : directory + nodePath.sep + names;
+}
+
 function makeHostFsError(code: string, message: string): Error & { code: string } {
   const error = new Error(`${code}: ${message}`) as Error & { code: string };
   error.code = code;
@@ -246,10 +256,15 @@ export class HostFileSystem implements FileSystemBackend {
     let finalStat: fs.BigIntStats | undefined;
     // The mount-relative path of `current` while it is still one the walk
     // may record: every component a directory, none `..` or a symlink.
-    let walked: string | null = this.reuseWalkedPrefix(pending);
-    if (walked !== null && walked !== "") {
-      current = nodePath.join(this.rootPath, walked);
-      pending = pending.slice(walked.split("/").length);
+    let walked: string | null = "";
+    const reused = this.reuseWalkedPrefix(pending);
+    if (reused !== null) {
+      walked = reused.key;
+      current = joinNative(this.rootPath, reused.key);
+      pending = pending.slice(reused.length);
+      // The whole path is a walked directory, and its identity check just
+      // read its lstat, which for a directory is also its stat.
+      if (pending.length === 0) finalStat = reused.stat;
     }
 
     while (pending.length > 0) {
@@ -264,7 +279,7 @@ export class HostFileSystem implements FileSystemBackend {
         continue;
       }
 
-      const candidate = nodePath.join(current, part);
+      const candidate = joinNative(current, part);
       const isFinal = pending.length === 0;
       const shouldFollow = !isFinal || followFinal;
 
@@ -338,10 +353,14 @@ export class HostFileSystem implements FileSystemBackend {
 
   /**
    * The longest walked prefix of `parts` that is still the directory it
-   * was, or `""` to walk from the root. A directory is not a symlink, so
-   * reusing a final component is the same whether the caller follows it.
+   * was, with its number of names and its `lstat` from that check, or
+   * `null` to walk from the root. A directory is not a symlink, so reusing
+   * a final component is the same whether the caller follows it, and its
+   * `lstat` is also its `stat`.
    */
-  private reuseWalkedPrefix(parts: readonly string[]): string {
+  private reuseWalkedPrefix(
+    parts: readonly string[],
+  ): { key: string; length: number; stat: fs.BigIntStats } | null {
     for (let length = parts.length; length > 0; length--) {
       const prefix = parts.slice(0, length);
       if (prefix.includes("..")) continue;
@@ -350,14 +369,14 @@ export class HostFileSystem implements FileSystemBackend {
       if (identity === undefined) continue;
       let now: fs.BigIntStats | undefined;
       try {
-        now = fs.lstatSync(nodePath.join(this.rootPath, key), { bigint: true, throwIfNoEntry: false });
+        now = fs.lstatSync(joinNative(this.rootPath, key), { bigint: true, throwIfNoEntry: false });
       } catch { /* treated as changed */ }
       if (now !== undefined && now.isDirectory() && now.dev === identity.dev && now.ino === identity.ino) {
-        return key;
+        return { key, length, stat: now };
       }
       this.walkedDirectories.delete(key);
     }
-    return "";
+    return null;
   }
 
   private recordWalkedDirectory(key: string, stat: fs.BigIntStats): void {
