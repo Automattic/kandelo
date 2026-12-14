@@ -1,0 +1,7 @@
+Fork-capable gawk and Ruby programs run tight interpreter loops faster on
+Node. The instrumenter gives large interpreter loops a separate ordinary
+path. After a fork resumes, the interpreter can return to that path at the
+next iteration.
+To reduce the resulting engine stack frames, it saves infrequently accessed
+scalar locals and selected call operands and carryover values in guest
+shadow-stack scratch space.

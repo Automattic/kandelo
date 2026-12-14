@@ -144,6 +144,7 @@ pub struct NativeRuntimeIndices {
     pub state: u32,
     pub codecs: NativeReferenceCodecs,
     pub combined: Option<super::combined::CombinedIndices>,
+    pub sdk_local_only: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -579,6 +580,10 @@ impl NativeRuntime {
             state: helper + 6,
             codecs: reference_codecs,
             combined: None,
+            sdk_local_only: matches!(
+                local.map(|transport| transport.entities),
+                Some(LocalContinuationEntities::Generated { .. })
+            ),
         };
         let mut indices = indices;
         let mut excluded = std::collections::BTreeSet::new();

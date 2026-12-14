@@ -26,8 +26,64 @@ const MULTI_RESULT_REFERENCE_ABORT: &str = r#"
 
 #[test]
 fn synchronous_frame_reserve_failure_restarts_live_activation_without_selector_local() {
-    let input = wat::parse_str(MULTI_RESULT_REFERENCE_ABORT).expect("parse abort fixture");
+    check_live_restart(MULTI_RESULT_REFERENCE_ABORT, 0, 0);
+}
+
+#[test]
+fn switch_loop_without_a_replay_landing_stays_single() {
+    let switch = wide_switch();
+    let fixture = MULTI_RESULT_REFERENCE_ABORT.replace(
+        "i32.const 100",
+        &format!("(block $done (loop {switch} br $done))\n        i32.const 100"),
+    );
+    check_live_restart(&fixture, 1, 0);
+}
+
+#[test]
+fn synchronous_frame_reserve_failure_restarts_split_loop() {
+    let switch = wide_switch();
+    let fixture = MULTI_RESULT_REFERENCE_ABORT.replace(
+        "i32.const 100\n        call $fork\n        i32.add",
+        &format!("(loop (result i32) {switch} i32.const 100 call $fork i32.add)"),
+    );
+    check_live_restart(&fixture, 2, 0);
+}
+
+#[test]
+fn synchronous_frame_reserve_failure_restarts_split_loop_with_a_committed_callee() {
+    let switch = wide_switch();
+    let fixture = MULTI_RESULT_REFERENCE_ABORT.replace(
+        "call $callee",
+        &format!("(loop {switch} call $callee return) unreachable"),
+    );
+    check_live_restart(&fixture, 2, 1);
+}
+
+fn wide_switch() -> String {
+    let targets = "$case ".repeat(65);
+    let padding = "i32.const 0 drop ".repeat(1024);
+    format!("(block $case i32.const 0 br_table {targets}) {padding}")
+}
+
+fn check_live_restart(fixture: &str, expected_source_tables: usize, frames_before_failure: usize) {
+    let input = wat::parse_str(fixture).expect("parse abort fixture");
     let output = instrument(&input, &Options::default()).expect("instrument abort fixture");
+
+    let mut source_tables = 0;
+    for payload in wasmparser::Parser::new(0).parse_all(&output) {
+        if let wasmparser::Payload::CodeSectionEntry(body) = payload.unwrap() {
+            for operator in body.get_operators_reader().unwrap() {
+                if matches!(operator.unwrap(), wasmparser::Operator::BrTable { targets } if targets.len() == 64)
+                {
+                    source_tables += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        source_tables, expected_source_tables,
+        "source switch copies"
+    );
 
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -53,7 +109,9 @@ let reserveCalls = 0;
 let frameNextCalls = 0;
 let frameCommitCalls = 0;
 let forkCalls = 0;
+const framesBeforeFailure = Number(process.argv[2]);
 const root = 0x10000;
+const calleeFrame = 0x20000;
 
 function hostCall(descriptor, args) {
   if (descriptor.name === "__wpk_fork_frame_reserve") {
@@ -61,6 +119,7 @@ function hostCall(descriptor, args) {
     if (instance.exports.wpk_fork_state() !== 1) {
       throw new Error("frame reserve did not run during unwind");
     }
+    if (reserveCalls <= framesBeforeFailure) return calleeFrame;
     // This models the host's synchronous allocation-failure contract: replay
     // cursors and ABORT_UNWINDING state are ready before zero is returned.
     instance.exports.wpk_fork_abort_begin(root);
@@ -71,11 +130,17 @@ function hostCall(descriptor, args) {
   }
   if (descriptor.name === "__wpk_fork_frame_next") {
     frameNextCalls += 1;
-    throw new Error("live abort restart must not consume a replay frame");
+    if (frameNextCalls > frameCommitCalls) {
+      throw new Error("live abort restart requested an uncommitted frame");
+    }
+    return calleeFrame;
   }
   if (descriptor.name === "__wpk_fork_frame_commit") {
     frameCommitCalls += 1;
-    throw new Error("failed reservation must not commit a continuation frame");
+    if (frameCommitCalls > framesBeforeFailure) {
+      throw new Error("failed reservation must not commit a continuation frame");
+    }
+    return 0;
   }
   if (descriptor.name === "__kandelo_fork_resume_peek_v1") {
     return 0;
@@ -138,14 +203,14 @@ if (!Array.isArray(result) || result[0] !== 107 || result[1] !== null) {
 if (instance.exports.wpk_fork_state() !== 0) {
   throw new Error("abort restart did not return the module to NORMAL");
 }
-if (reserveCalls !== 1 || forkCalls !== 2) {
+if (reserveCalls !== framesBeforeFailure + 1 || forkCalls !== 2) {
   throw new Error(
-    `expected one failed reserve and two fork entries; got ${reserveCalls}/${forkCalls}`,
+    `expected ${framesBeforeFailure} successful reserves, one failure, and two fork entries; got ${reserveCalls}/${forkCalls}`,
   );
 }
-if (frameNextCalls !== 0 || frameCommitCalls !== 0) {
+if (frameNextCalls !== framesBeforeFailure || frameCommitCalls !== framesBeforeFailure) {
   throw new Error(
-    `failed reserve touched committed frames: next=${frameNextCalls}, commit=${frameCommitCalls}`,
+    `expected ${framesBeforeFailure} committed and consumed frames: next=${frameNextCalls}, commit=${frameCommitCalls}`,
   );
 }
 
@@ -163,6 +228,7 @@ if (callIndex !== 0) {
     let result = Command::new("node")
         .arg("--experimental-wasm-exnref")
         .arg(directory.join("test.mjs"))
+        .arg(frames_before_failure.to_string())
         .output()
         .expect("run Node abort test");
     let _ = fs::remove_dir_all(&directory);

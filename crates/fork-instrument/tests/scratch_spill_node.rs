@@ -42,7 +42,9 @@ const CALLEE_FRAME: usize = 64;
 
 /// `caught` places the scratch-heavy call after a modern catch landing, so
 /// replay enters it through the catch capture tail instead of directly.
-fn scratch_fixture(caught: bool) -> String {
+fn scratch_fixture(caught: bool, memory64: bool) -> String {
+    let ptr = if memory64 { "i64" } else { "i32" };
+    let memory_index = if memory64 { "i64 " } else { "" };
     let mut params = String::new();
     let mut gets = String::new();
     let mut adds = String::new();
@@ -53,42 +55,37 @@ fn scratch_fixture(caught: bool) -> String {
         if i > 0 {
             writeln!(adds, "    i64.add").unwrap();
         }
-        writeln!(
-            args,
-            "    (i64.load (i32.const {}))",
-            INPUT_BASE + 8 * i
-        )
-        .unwrap();
+        writeln!(args, "    (i64.load ({ptr}.const {}))", INPUT_BASE + 8 * i).unwrap();
     }
     format!(
         r#"
 (module
   (import "kernel" "kernel_fork" (func $fork (result i32)))
-  (memory (export "memory") 8)
-  (global $sp (export "__stack_pointer") (mut i32) (i32.const 32768))
+  (memory (export "memory") {memory_index}8)
+  (global $sp (export "__stack_pointer") (mut {ptr}) ({ptr}.const 32768))
   (tag $caught (param i32))
 
   ;; Below-threshold fork-path callee: stays in the local-based shape. Its
   ;; prologue and epilogue move the stack pointer like compiled C.
-  (func $work{params} (result i64) (local $fp i32) (local $sum i64)
+  (func $work{params} (result i64) (local $fp {ptr}) (local $sum i64)
     (global.set $sp
-      (local.tee $fp (i32.sub (global.get $sp) (i32.const {callee_frame}))))
+      (local.tee $fp ({ptr}.sub (global.get $sp) ({ptr}.const {callee_frame}))))
 {gets}{adds}
     call $fork
     i64.extend_i32_s
     i64.add
     local.set $sum
-    (global.set $sp (i32.add (local.get $fp) (i32.const {callee_frame})))
+    (global.set $sp ({ptr}.add (local.get $fp) ({ptr}.const {callee_frame})))
     local.get $sum)
 
   (func (export "run") (result i64)
 {landing}
     ;; i64 carryover pushed before the call and consumed after it.
-    (i64.load (i32.const {carry_addr}))
+    (i64.load ({ptr}.const {carry_addr}))
 {args}    call $work
     i64.add
     local.set $total
-    (i64.store (i32.const {result_addr}) (local.get $total))
+    (i64.store ({ptr}.const {result_addr}) (local.get $total))
     local.get $total))
 "#,
         carry_addr = INPUT_BASE + 8 * N_ARGS,
@@ -132,9 +129,7 @@ fn declared_locals_of_run(bytes: &[u8]) -> u32 {
             Payload::ExportSection(reader) => {
                 for export in reader {
                     let export = export.expect("export entry");
-                    if export.name == "run"
-                        && export.kind == wasmparser::ExternalKind::Func
-                    {
+                    if export.name == "run" && export.kind == wasmparser::ExternalKind::Func {
                         run_index = Some(export.index);
                     }
                 }
@@ -159,19 +154,86 @@ fn declared_locals_of_run(bytes: &[u8]) -> u32 {
 
 #[test]
 fn scratch_spill_caller_roundtrips_capture_and_replay() {
-    roundtrip(false);
+    roundtrip(false, false, false);
 }
 
 /// Replay rethrows the caught exception through the catch capture tail,
 /// whose scratch reseed must not move the restored fork-time stack pointer.
 #[test]
 fn scratch_spill_caller_after_catch_landing_roundtrips_capture_and_replay() {
-    roundtrip(true);
+    roundtrip(true, false, false);
 }
 
-fn roundtrip(caught: bool) {
-    let input = wat::parse_str(scratch_fixture(caught)).expect("parse scratch fixture");
+#[test]
+fn split_dispatch_scratch_caller_roundtrips_capture_and_replay() {
+    roundtrip(false, true, false);
+}
+
+#[test]
+fn memory64_split_dispatch_scratch_caller_roundtrips_capture_and_replay() {
+    roundtrip(false, true, true);
+}
+
+fn roundtrip(caught: bool, split: bool, memory64: bool) {
+    let mut fixture = scratch_fixture(caught, memory64);
+    if split {
+        let table = "$case ".repeat(65);
+        let filler = "i32.const 0 drop ".repeat(1024);
+        // Capture inside the loop, then take a backedge after replay. The
+        // second iteration must see the result computed at the resumed call.
+        fixture = fixture.replace(
+            "    ;; i64 carryover pushed",
+            &format!(
+                "    block $done (result i64)\n    loop $wide (result i64)\n    \
+                 (block $case i32.const 0 br_table {table}) {filler}\n    \
+                 local.get $total local.get $pad0 i64.eqz i32.eqz br_if $done drop\n    \
+                 ;; i64 carryover pushed"
+            ),
+        );
+        fixture = fixture.replace(
+            "    local.get $total))",
+            "    i64.const 1 local.set $pad0 br $wide\n    end\n    end))",
+        );
+        fixture = fixture.replace(
+            "(local $total i64)",
+            "(local $saved i64) (local $zero i64) (local $pad0 i64) \
+             (local $pad1 i64) (local $pad2 i64) (local $total i64)",
+        );
+        let keep_locals =
+            "local.get $pad0 drop local.get $pad1 drop local.get $pad2 drop ".repeat(3);
+        fixture = fixture.replace(
+            "    ;; i64 carryover pushed",
+            &format!(
+                "    {keep_locals} i64.const 123 local.set $saved\n    ;; i64 carryover pushed"
+            ),
+        );
+        fixture = fixture.replace(
+            "    local.set $total",
+            "    local.get $saved i64.const 123 i64.sub i64.add\n    \
+             local.get $zero i64.add\n    i64.const 456 local.set $zero\n    local.set $total",
+        );
+    }
+    let input = wat::parse_str(fixture).expect("parse scratch fixture");
     let output = instrument(&input, &Options::default()).expect("instrument scratch fixture");
+
+    if split {
+        use wasmparser::{Operator, Parser, Payload};
+        let mut source_tables = 0;
+        let mut clears_scratch = false;
+        for payload in Parser::new(0).parse_all(&output) {
+            if let Payload::CodeSectionEntry(body) = payload.unwrap() {
+                for operator in body.get_operators_reader().unwrap() {
+                    match operator.unwrap() {
+                        Operator::BrTable { targets } if targets.len() == 64 => source_tables += 1,
+                        Operator::MemoryFill { .. } => clears_scratch = true,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert_eq!(source_tables, 2, "expected ordinary and rewind copies");
+        assert!(clears_scratch, "spilled source locals must start at zero");
+    }
 
     // The lever itself: without scratch storage the caller redeclares one
     // local per argument/carryover spill (≥ 34 on top of its own local).
@@ -204,8 +266,11 @@ const N_ARGS = {N_ARGS};
 const INPUT_BASE = {INPUT_BASE};
 const RESULT_ADDR = {RESULT_ADDR};
 const CAUGHT = {caught};
-const ROOT = 0x10000;
+const SPLIT = {split};
+const MEMORY64 = {memory64};
 const SP_INIT = 32768n;
+const ptr = (value) => MEMORY64 ? BigInt(value) : value;
+const ROOT = ptr(0x10000);
 
 const module = new WebAssembly.Module(
   readFileSync(new URL("./fixture.wasm", import.meta.url)),
@@ -224,16 +289,14 @@ function importsFor(role) {{
           initial: 1024,
         }});
         break;
-      case "global":
+      case "global": {{
+        const wide = descriptor.name === "__wpk_fork_module_state_table_generation_addr";
         namespace[descriptor.name] = new WebAssembly.Global(
-          descriptor.name === "__wpk_fork_module_state_table_generation_addr"
-            ? {{ value: "i64", mutable: false }}
-            : {{ value: "i32", mutable: false }},
-          descriptor.name === "__wpk_fork_module_state_table_generation_addr"
-            ? 0n
-            : 0,
+          {{ value: wide ? "i64" : "i32", mutable: false }},
+          wide ? 0n : 0,
         );
         break;
+      }}
       case "tag":
         namespace[descriptor.name] = new WebAssembly.Tag({{ parameters: [] }});
         break;
@@ -287,6 +350,11 @@ function spValue(instance) {{
   instance = new WebAssembly.Instance(module, importsFor(role));
   const expectedSum = seedInputs(instance.exports.memory);
   for (let round = 0; round < 2; round++) {{
+    if (SPLIT) {{
+      // Scratch source locals must start at zero even when the shadow stack
+      // contains bytes from earlier calls.
+      new Uint8Array(instance.exports.memory.buffer, Number(SP_INIT) - 1024, 1024).fill(255);
+    }}
     const result = instance.exports.run();
     const expected = BigInt.asIntN(64, expectedSum + 42n);
     if (result !== expected) {{
@@ -314,7 +382,7 @@ const parentRole = {{
       const payload = nextPayload;
       nextPayload += (Number(args[0]) + 15) & ~15;
       frames.push({{ payload, size: Number(args[0]) }});
-      return payload;
+      return ptr(payload);
     }}
     if (descriptor.name === "__wpk_fork_frame_commit") return 0;
     if (descriptor.name === "__wpk_fork_frame_next") {{
@@ -344,11 +412,21 @@ if (frames.length !== 2) {{
 // frames[0] is the callee (leaf commits first); frames[1] is the caller.
 const callerFrame = frames[1];
 const view = new DataView(parent.exports.memory.buffer);
-// Caller payload: 16-byte header, one 8-byte user scalar ($total), the
-// 4-byte scratch base, then the arg spills in call order, then the
-// carryover.
+// Caller payload: 16-byte header, retained i64 locals, then the scratch
+// base pointer. In the split fixture, the two spilled source locals come
+// first in scratch. The arg spills in call order and carryover follow.
+const scratchBaseOffset = 16 + (SPLIT ? 4 : 1) * 8;
+const scratchOffset = scratchBaseOffset + (MEMORY64 ? 8 : 4);
+if (SPLIT) {{
+  const saved = view.getBigUint64(callerFrame.payload + scratchOffset, true);
+  const zero = view.getBigUint64(callerFrame.payload + scratchOffset + 8, true);
+  if (saved !== 123n || zero !== 0n) {{
+    throw new Error(`unexpected saved source locals: ${{saved}}, ${{zero}}`);
+  }}
+}}
+const argStart = scratchOffset + (SPLIT ? 16 : 0);
 for (let i = 0; !CAUGHT && i <= N_ARGS; i++) {{
-  const got = view.getBigUint64(callerFrame.payload + 28 + 8 * i, true);
+  const got = view.getBigUint64(callerFrame.payload + argStart + 8 * i, true);
   const want = view.getBigUint64(INPUT_BASE + 8 * i, true);
   if (got !== want) {{
     throw new Error(
@@ -370,7 +448,7 @@ const childRole = {{
       // The committed chain replays outermost-first: caller, then callee.
       const frame = frames[frames.length - 1 - served++];
       if (!frame) throw new Error("child requested an unexpected frame");
-      return frame.payload;
+      return ptr(frame.payload);
     }}
     if (descriptor.name === "__wpk_fork_frame_reserve") {{
       throw new Error("child replay must not reserve a continuation frame");
@@ -396,6 +474,13 @@ const childRole = {{
 child = new WebAssembly.Instance(module, importsFor(childRole));
 new Uint8Array(child.exports.memory.buffer)
   .set(new Uint8Array(parent.exports.memory.buffer));
+if (SPLIT) {{
+  const address = callerFrame.payload + scratchBaseOffset;
+  const scratch = MEMORY64 ? Number(view.getBigUint64(address, true)) : view.getUint32(address, true);
+  // Require replay to restore source scalars from the committed frame,
+  // independently of the shadow-stack bytes inherited at fork.
+  new Uint8Array(child.exports.memory.buffer, scratch, 16).fill(255);
+}}
 child.exports.wpk_fork_rewind_begin(ROOT);
 const replayResult = child.exports.run();
 if (served !== frames.length) {{

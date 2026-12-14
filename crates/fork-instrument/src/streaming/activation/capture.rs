@@ -18,6 +18,7 @@ use wasm_encoder::{
 };
 
 pub struct NativeActivationPlan {
+    split_loop: Option<RegionId>,
     pub continuation: ContinuationPlan,
     pub call_selector: Option<LocalKey>,
     pub results: Vec<ValType>,
@@ -72,7 +73,7 @@ impl NativeActivationPlan {
                 work: limits.work,
             },
         )?;
-        let (continuation, call_selector) = plan_continuations_with(
+        let (continuation, (split_loop, call_selector)) = plan_continuations_with(
             scan,
             body,
             source_types,
@@ -81,13 +82,18 @@ impl NativeActivationPlan {
             targets,
             limits,
             |frame, calls, _, references| {
+                let split_loop = split_dispatch_loop(body, calls);
+                if split_loop.is_some() {
+                    frame.use_split_dispatch_scratch(body);
+                }
                 catches.allocate(frame, references)?;
                 legacy.allocate(frame, calls, references)?;
-                if calls.len() > 1 {
-                    Ok(Some(frame.temporary(ValType::I32)?))
+                let call_selector = if calls.len() > 1 {
+                    Some(frame.temporary(ValType::I32)?)
                 } else {
-                    Ok(None)
-                }
+                    None
+                };
+                Ok((split_loop, call_selector))
             },
         )?;
         ensure!(
@@ -95,6 +101,7 @@ impl NativeActivationPlan {
             "activation has no ordinary call landings"
         );
         Ok(Self {
+            split_loop,
             continuation,
             call_selector,
             results,
@@ -120,6 +127,44 @@ impl NativeActivationPlan {
             budget,
         )?);
         Ok(())
+    }
+}
+
+fn split_dispatch_loop(body: &FunctionIr<'_>, calls: &[CallContinuation]) -> Option<RegionId> {
+    // Select a single loop around the largest source switch to bound code
+    // growth. Source exception handlers keep their existing resume layout.
+    if !(2_048..=16_384).contains(&body.instructions.len())
+        || body
+            .regions
+            .iter()
+            .any(|region| matches!(region.kind, RegionKind::TryTable | RegionKind::LegacyTry))
+    {
+        return None;
+    }
+    let (_, mut region) = body
+        .instructions
+        .iter()
+        .filter_map(|source| match &source.operation {
+            wasmparser::Operator::BrTable { targets } if source.retained && targets.len() >= 64 => {
+                Some((targets.len(), source.region))
+            }
+            _ => None,
+        })
+        .max_by_key(|&(targets, _)| targets)?;
+
+    loop {
+        let source = &body.regions[region.0];
+        if source.kind == RegionKind::Loop
+            && !matches!(source.signature, wasmparser::BlockType::FuncType(_))
+        {
+            // With no landing in this loop, it has no replay gates to remove.
+            let start = source.opener?;
+            return calls
+                .iter()
+                .any(|call| start < call.instruction && call.instruction < source.end)
+                .then_some(region);
+        }
+        region = source.parent?;
     }
 }
 
@@ -257,12 +302,15 @@ where
             function_exit_block: Some(0),
         },
         limits,
+        plan.split_loop,
     )?;
     output.instruction(&Instruction::Br(6)); // source fallthrough returns through cleanup
     output.instruction(&Instruction::End);
     output.instruction(&Instruction::Unreachable);
     output.instruction(&Instruction::End);
-    layout.emit_scratch_reseed(runtime.state_global, &mut output, limits.output_bytes)?;
+    emit_scratch_cleanup_outside_local_capture(layout, runtime, &mut output, |output| {
+        layout.emit_scratch_reseed(runtime.state_global, output, limits.output_bytes)
+    })?;
     if let Some(selector) = plan.call_selector {
         layout.emit_get(selector, &mut output, limits.output_bytes)?;
     } else {
@@ -297,7 +345,9 @@ where
     output.instruction(&Instruction::End);
     output.instruction(&Instruction::Unreachable);
     output.instruction(&Instruction::End);
-    layout.emit_scratch_release(&mut output, limits.output_bytes)?;
+    emit_scratch_cleanup_outside_local_capture(layout, runtime, &mut output, |output| {
+        layout.emit_scratch_release(output, limits.output_bytes)
+    })?;
     output.instruction(&Instruction::ThrowRef);
     output.instruction(&Instruction::End);
     layout.emit_scratch_release(&mut output, limits.output_bytes)?;
@@ -307,6 +357,34 @@ where
         "native activation exceeds output budget"
     );
     Ok(output)
+}
+
+fn emit_scratch_cleanup_outside_local_capture(
+    layout: &FrameLayout,
+    runtime: NativeRuntimeIndices,
+    output: &mut Function,
+    emit_cleanup: impl FnOnce(&mut Function) -> Result<()>,
+) -> Result<()> {
+    if layout.scratch.is_none() {
+        return Ok(());
+    }
+    // The SDK's local frame transport runs guest code on the suspended
+    // stack. Keep its pointer below all live source frames until the
+    // continuation dispatcher switches back to the caller's stack.
+    if let Some(combined) = runtime.combined {
+        output.instruction(&Instruction::GlobalGet(combined.kind_global));
+        output.instruction(&Instruction::I32Eqz);
+    } else if runtime.sdk_local_only {
+        output.instruction(&Instruction::GlobalGet(runtime.state_global));
+        output.instruction(&Instruction::I32Const(crate::runtime::STATE_UNWINDING));
+        output.instruction(&Instruction::I32Ne);
+    } else {
+        return emit_cleanup(output);
+    }
+    output.instruction(&Instruction::If(BlockType::Empty));
+    emit_cleanup(output)?;
+    output.instruction(&Instruction::End);
+    Ok(())
 }
 
 fn frame_field(plan: &NativeActivationPlan, ty: ValType, offset: u32) -> MemArg {

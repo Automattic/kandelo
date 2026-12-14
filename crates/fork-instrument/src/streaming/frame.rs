@@ -22,6 +22,8 @@ pub const FRAME_CALL_OFFSET: u64 = 4;
 pub const FRAME_CATCH_OFFSET: u64 = 8;
 pub const FRAME_REFERENCE_OFFSET: u64 = 12;
 pub const SCRATCH_SPILL_THRESHOLD: u32 = 256;
+const SPLIT_DISPATCH_SCRATCH_THRESHOLD: u32 = 32;
+const SPLIT_DISPATCH_MAX_LOCAL_ACCESSES: usize = 8;
 
 #[derive(Clone, Copy, Debug)]
 pub struct FrameLimits {
@@ -154,6 +156,8 @@ pub struct FrameBuilder {
     values: Vec<FrameLocal>,
     by_key: BTreeMap<LocalKey, usize>,
     parameters: usize,
+    scratch_spill_threshold: u32,
+    scratch_source_locals: BTreeSet<LocalKey>,
     next_key: u32,
     environment: FrameEnvironment,
     limits: FrameLimits,
@@ -214,6 +218,8 @@ impl FrameBuilder {
             values: Vec::new(),
             by_key: BTreeMap::new(),
             parameters,
+            scratch_spill_threshold: SCRATCH_SPILL_THRESHOLD,
+            scratch_source_locals: BTreeSet::new(),
             next_key: u32::try_from(body.locals.len())?,
             environment,
             limits,
@@ -382,6 +388,51 @@ impl FrameBuilder {
         });
         Ok(())
     }
+    /// Reduce native frame pressure where ordinary and replay dispatch are
+    /// both compiled into this activation. Keep frequently accessed source
+    /// locals in Wasm locals to limit linear-memory traffic on the hot path.
+    pub(crate) fn use_split_dispatch_scratch(&mut self, body: &FunctionIr<'_>) {
+        if self.environment.memory.is_none() || self.environment.stack_pointer.is_none() {
+            return;
+        }
+        self.scratch_spill_threshold = SPLIT_DISPATCH_SCRATCH_THRESHOLD;
+        let mut accesses = BTreeMap::new();
+        for instruction in body
+            .instructions
+            .iter()
+            .filter(|instruction| instruction.retained)
+        {
+            if let Operator::LocalGet { local_index }
+            | Operator::LocalSet { local_index }
+            | Operator::LocalTee { local_index } = instruction.operation
+            {
+                *accesses.entry(LocalKey(local_index)).or_insert(0usize) += 1;
+            }
+        }
+        let mut candidates: Vec<_> = self
+            .values
+            .iter()
+            .filter(|value| {
+                value
+                    .source
+                    .is_some_and(|index| index as usize >= self.parameters)
+                    && !matches!(value.ty, ValType::Ref(_))
+            })
+            .map(|value| (accesses.get(&value.key).copied().unwrap_or(0), value.key))
+            .collect();
+        candidates.sort_unstable();
+        // Cap the number of spills even when most source locals have few
+        // references. Static counts only approximate their run-time use.
+        let spill_limit = candidates.len() / 3;
+        self.scratch_source_locals.extend(
+            candidates
+                .into_iter()
+                .take(spill_limit)
+                .take_while(|(count, _)| *count <= SPLIT_DISPATCH_MAX_LOCAL_ACCESSES)
+                .map(|(_, key)| key),
+        );
+    }
+
     pub fn finish(mut self) -> Result<FrameLayout> {
         let mut scalars: Vec<_> = self
             .values
@@ -389,15 +440,22 @@ impl FrameBuilder {
             .filter(|v| v.role != Role::Temporary && !matches!(v.ty, ValType::Ref(_)))
             .map(|v| (v.key, v.ty))
             .collect();
+        let has_source_spills = !self.scratch_source_locals.is_empty();
+        let uses_scratch = |key| {
+            self.scratch_source_locals.contains(&key) || self.local(key).unwrap().role != Role::User
+        };
+        if has_source_spills {
+            scalars.sort_by_key(|(key, _)| uses_scratch(*key));
+        }
         let mut user_count = scalars
             .iter()
-            .take_while(|(k, _)| self.local(*k).unwrap().role == Role::User)
+            .take_while(|(key, _)| !uses_scratch(*key))
             .count();
         let spill_bytes = scalars[user_count..]
             .iter()
             .try_fold(0u32, |n, (_, ty)| n.checked_add(scalar_size(*ty)))
             .context("frame spill size overflow")?;
-        let scratch = spill_bytes >= SCRATCH_SPILL_THRESHOLD
+        let scratch = (has_source_spills || spill_bytes >= self.scratch_spill_threshold)
             && self.environment.memory.is_some()
             && self.environment.stack_pointer.is_some();
         // WHY the scratch base is saved: replay must give the activation back
@@ -447,6 +505,7 @@ impl FrameBuilder {
                 size,
                 node_spill_start,
                 spill_bytes,
+                zero_on_entry: has_source_spills,
                 offsets,
                 temporaries,
             })

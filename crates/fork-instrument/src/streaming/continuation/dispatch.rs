@@ -145,6 +145,12 @@ enum Task {
     Capture(SequenceId, usize),
     Close(usize),
     RegionEnd(RegionId),
+    OrdinaryLoop {
+        region: RegionId,
+        entry: usize,
+        exit: usize,
+    },
+    EndOrdinaryLoop,
     Legacy(LegacyTask),
 }
 impl Task {
@@ -174,6 +180,8 @@ struct Emitter<'a, 'b, T> {
     source_wrappers: Vec<usize>,
     work: usize,
     queued_bytes: usize,
+    split_loop: Option<RegionId>,
+    in_ordinary_loop: bool,
     legacy: Option<&'a NativeLegacyPlan>,
     legacy_unwind: Option<u32>,
 }
@@ -192,9 +200,10 @@ pub fn emit_continuation_dispatch<T: ContinuationHooks>(
 where
     T::Error: std::error::Error + Send + Sync + 'static,
 {
-    emit_dispatch(body, plan, None, hooks, output, environment, limits)
+    emit_dispatch(body, plan, None, hooks, output, environment, limits, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_dispatch<T: ContinuationHooks>(
     body: &FunctionIr<'_>,
     plan: &ContinuationPlan,
@@ -203,6 +212,7 @@ pub(crate) fn emit_dispatch<T: ContinuationHooks>(
     output: &mut Function,
     environment: DispatchEnvironment,
     limits: DispatchLimits,
+    split_loop: Option<RegionId>,
 ) -> Result<()>
 where
     T::Error: std::error::Error + Send + Sync + 'static,
@@ -256,6 +266,8 @@ where
         source_wrappers: vec![0; body.regions.len()],
         work: limits.work,
         queued_bytes: 128,
+        split_loop,
+        in_ordinary_loop: false,
         legacy: legacy.map(|(plan, _)| plan),
         legacy_unwind: legacy.map(|(_, tag)| tag),
     };
@@ -364,6 +376,23 @@ where
                 Task::RegionEnd(region) => {
                     self.source_instruction(self.body.regions[region.0].end)?
                 }
+                Task::OrdinaryLoop {
+                    region,
+                    entry,
+                    exit,
+                } => {
+                    self.instruction(Instruction::Br(self.depth(Label::Synthetic(exit))?))?;
+                    ensure!(
+                        self.labels.pop() == Some(Label::Synthetic(entry)),
+                        "unbalanced ordinary loop entry"
+                    );
+                    self.instruction(Instruction::End)?;
+                    self.in_ordinary_loop = true;
+                    self.push(Task::Close(exit))?;
+                    self.push(Task::EndOrdinaryLoop)?;
+                    self.emit_region(region)?;
+                }
+                Task::EndOrdinaryLoop => self.in_ordinary_loop = false,
                 Task::Legacy(task) => self.legacy_task(task)?,
             }
             self.check()?;
@@ -424,6 +453,9 @@ where
         self.push(Task::Gate(targets))
     }
     fn gate(&mut self, targets: Vec<(Range<u32>, usize)>) -> Result<()> {
+        if self.in_ordinary_loop {
+            return Ok(());
+        }
         let normal = self.next_label;
         self.next_label += 1;
         self.instruction(Instruction::Block(BlockType::Empty))?;
@@ -551,7 +583,7 @@ where
                     self.output,
                     self.limits.output_bytes,
                 )?;
-                if self.body.regions[region.0].kind == RegionKind::If {
+                if !self.in_ordinary_loop && self.body.regions[region.0].kind == RegionKind::If {
                     let local = self
                         .plan
                         .condition
@@ -616,6 +648,36 @@ where
         {
             return self.enter_legacy_region(region);
         }
+        if self.split_loop == Some(region) {
+            // Replay can enter an arbitrary landing. Once it reaches this
+            // loop header in ordinary mode, it can leave the replay loop
+            // before executing any source instructions or replay gates.
+            let exit = self.next_label;
+            let entry = exit + 1;
+            self.next_label += 2;
+            let signature = self
+                .hooks
+                .block_type(self.body.regions[region.0].signature)?;
+            self.instruction(Instruction::Block(signature))?;
+            self.labels.push(Label::Synthetic(exit));
+            self.instruction(Instruction::Block(BlockType::Empty))?;
+            self.labels.push(Label::Synthetic(entry));
+            self.push(Task::OrdinaryLoop {
+                region,
+                entry,
+                exit,
+            })?;
+            self.emit_region(region)?;
+            self.instruction(Instruction::GlobalGet(self.environment.state_global))?;
+            self.instruction(Instruction::I32Const(crate::runtime::STATE_REWINDING))?;
+            self.instruction(Instruction::I32LtU)?;
+            self.instruction(Instruction::BrIf(self.depth(Label::Synthetic(entry))?))?;
+            return Ok(());
+        }
+        self.emit_region(region)
+    }
+
+    fn emit_region(&mut self, region: RegionId) -> Result<()> {
         self.source_instruction(self.body.regions[region.0].opener.unwrap())?;
         self.push(Task::RegionEnd(region))?;
         let arms = self.sequence_by_region[region.0].clone();

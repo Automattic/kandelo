@@ -65,6 +65,44 @@ fn forked_child_resumes_a_continuation_suspended_holding_references() {
 }
 
 #[test]
+fn local_capture_keeps_its_compiler_stack_reserved_during_frame_transport() {
+    check_capture_stack_reservation(true);
+}
+
+#[test]
+fn local_only_capture_keeps_its_compiler_stack_reserved_during_frame_transport() {
+    check_capture_stack_reservation(false);
+}
+
+fn check_capture_stack_reservation(fork: bool) {
+    let params = " i64".repeat(34);
+    let operands = "i32.const 0 i64.load ".repeat(34);
+    let source = fixture(fork)
+        .replace("(i32.const 1) func $body", "(i32.const 1) func $entry_body")
+        .replace(
+            "  (func $body (type $entry)",
+            &format!(
+                "  (func $entry_body (type $entry) local.get 0 call $body)\n  \
+                 (func $suspend_with_args (param{params}) call $suspend)\n  \
+                 (func $body (type $entry)"
+            ),
+        )
+        .replace(
+            "    call $suspend\n    local.get $object call $same",
+            &format!(
+                "    global.get $__stack_pointer i32.const 64 i32.sub global.set $__stack_pointer\n    \
+                 {operands} call $suspend_with_args\n    local.get $object call $same"
+            ),
+        )
+        .replace(
+            "    local.get $size i32.const 16 i32.add call $allocate local.tee $node",
+            "    global.get $__stack_pointer i32.const 0x40008 i32.load i32.eq call $require\n    \
+             local.get $size i32.const 16 i32.add call $allocate local.tee $node",
+        );
+    run(&instrument(&source).unwrap(), fork);
+}
+
+#[test]
 fn program_without_fork_keeps_references_and_exceptions_across_suspends() {
     run(&instrument(&fixture(false)).unwrap(), false);
 }

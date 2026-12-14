@@ -1851,10 +1851,14 @@ locals and a ~21.6 KB Liftoff frame; its ~26-deep import recursion needed
 remain either way). That measurement predates shared call-operand locals,
 which leave fewer functions above the threshold below.
 
-A function whose scalar spill region is at least
-`SCRATCH_SPILL_THRESHOLD_BYTES` (256) therefore stores those spills in a
-per-activation scratch region carved from the guest shadow stack instead
-of declaring locals:
+An activation with at least 256 bytes of synthetic scalar spills stores those
+spills in scratch space on the guest shadow stack. Functions with separate
+ordinary and replay dispatch use a 32-byte threshold. They can also place up
+to one-third of their non-parameter scalar locals in scratch, starting with
+those accessed least often in the Wasm body and skipping any with more than
+eight accesses. This keeps frequently used locals available to the engine's
+register allocator. Putting a source local in scratch also enables scratch
+mode for the activation.
 
 - Entry: `SP -= scratch_size; base = SP` (one added pointer-width local),
   the same discipline as `crates/wasm-local-root-spill`. `SP = base +
@@ -1862,6 +1866,8 @@ of declaring locals:
   calls, br-to-entry, and uncaught throws including the postamble's
   private unwind throw — and `SP = base` is reseeded at catch landings to
   reclaim scratch leaked by exception propagation.
+  When scratch holds source locals, ordinary entry clears the region to
+  preserve Wasm's zero initialization for those locals.
 - Spill sites store through one reused temporary local per value width
   (`local.set tmp; local.get base; local.get tmp; T.store base+off`);
   reload sites are `local.get base; T.load base+off`.
@@ -1876,9 +1882,8 @@ of declaring locals:
   payload stays private to the module (the host reads only the header and
   the node size), so the save-buffer format, exports, imports and host
   contract are unchanged.
-- Below-threshold functions keep the historical local-based shape;
-  reference-typed spills always remain locals (recipe-vector path); the
-  per-seq body-input-param locals are unaffected (re-set on every entry).
+- Reference-typed spills remain locals for reference recipes. The per-seq
+  body-input-param locals are re-set on every entry.
 
 `__stack_pointer` is a mutable scalar global, so the existing
 `wpk_fork_unwind_begin`/`wpk_fork_rewind_begin` global snapshot already
@@ -1892,6 +1897,12 @@ reseeds the stack pointer (reseeding runs only while the state is below
 child therefore replays into the parked parent's own scratch regions, as
 its ordinary loads and stores already address the parent's stack; the
 parent's later replay refills every region from its unchanged node.
+
+During SDK guest-local capture, the private unwind handler leaves the stack
+pointer below the suspended source frames. The SDK's frame transport runs
+guest code on that stack, and resetting the pointer to a scratch base before
+it finishes could overwrite a suspended frame. The continuation dispatcher
+restores the caller's stack pointer when it switches back.
 
 An earlier version re-reserved a fresh region below the restored fork-time
 stack pointer on every replayed entry, in the parent as well as in the
@@ -1923,11 +1934,22 @@ therefore keeps each rewritten function small with these encodings; none
 changes the save-buffer layout, frame header, imports, exports, or custom
 sections:
 
-- **One lexical call per call site.** A call whose replay re-executes the
-  same operation is emitted once, not as identical `if`/`else` arms. Direct
-  activation callees validate the next frame themselves; indirect, reference,
-  and imported boundaries go through transport helpers that perform the
-  process resume routing (see [Frame format](#frame-format)).
+- **Shared calls within each dispatch path.** A call whose replay re-executes
+  the same operation is emitted once within that path. Direct activation
+  callees validate the next frame themselves. Indirect, reference, and
+  imported boundaries use transport helpers for process resume routing
+  (see [Frame format](#frame-format)).
+- **Separate ordinary dispatch for large switch loops.** In functions with
+  2,048 to 16,384 source operators and no source exception handlers, the
+  instrumenter looks for a loop with no parameters and at most one result
+  enclosing the largest retained `br_table` with at least 64 explicit targets
+  plus the default. If the loop contains a fork-replay landing, it emits
+  two copies of the loop. The replay copy can reach the saved landing and
+  finish the resumed iteration. On the next visit to the loop header in
+  ordinary mode, execution branches to the copy without replay gates.
+  Ordinary entry takes the same branch before executing the first iteration.
+  Both copies share the frame layout, call ordinals, unwind handler, and exit
+  cleanup. Selection depends on the linked input and applies on every host.
 - **One unwind catch per function.** Each function's body sits in a single
   `try_table` that catches the private unwind tag; the handler calls
   `__wpk_fork_select_unwind_frame(call_index, frame_size)` and branches to

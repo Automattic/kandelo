@@ -11,6 +11,7 @@ pub struct ScratchStorage {
     pub size: u32,
     pub node_spill_start: u32,
     pub spill_bytes: u32,
+    pub zero_on_entry: bool,
     pub offsets: BTreeMap<LocalKey, (ValType, u32)>,
     pub temporaries: BTreeMap<ValType, LocalKey>,
 }
@@ -104,6 +105,17 @@ impl FrameLayout {
             });
             body.instruction(&Instruction::LocalTee(self.local_index(scratch.base)?));
             body.instruction(&Instruction::GlobalSet(scratch.stack_pointer));
+            if scratch.zero_on_entry {
+                // Source Wasm locals start at zero. Replay restores their
+                // saved values instead of reserving and clearing a new area.
+                body.instruction(&Instruction::LocalGet(self.local_index(scratch.base)?));
+                body.instruction(&Instruction::I32Const(0));
+                body.instruction(&ptr_const(
+                    self.environment.pointer,
+                    i64::from(scratch.size),
+                ));
+                body.instruction(&Instruction::MemoryFill(self.environment.memory.unwrap()));
+            }
         }
         bounded(body, limit)
     }
