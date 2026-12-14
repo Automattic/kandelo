@@ -413,6 +413,7 @@ mod tests {
                 maximum_tasks: 8,
             })
             .unwrap();
+        table.join_memory_group_for_test(group, pid);
         (table, pid, group)
     }
     fn prepared() -> (ProcessTable, impl HostIO, ReceiptRecord) {

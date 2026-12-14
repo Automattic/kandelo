@@ -32,14 +32,11 @@ function signatures(
   const i32 = "i32" as const;
   const i64 = "i64" as const;
   return {
-    kernel_memory_group_storage_create: { parameters: [i32, i32], result: i32 },
-    kernel_memory_group_storage_drop: { parameters: [i32], result: i32 },
     kernel_memory_group_storage_prepare: { parameters: [pointer, i32, i32, i32, i32, pointer, i32], result: i32 },
     kernel_memory_group_storage_action: { parameters: [pointer, i32, i32, i64, i32, pointer, i32], result: i32 },
     kernel_memory_group_storage_fork: { parameters: [pointer, i32, pointer, i32, i32, pointer, i32], result: i32 },
     kernel_memory_group_storage_mapping: { parameters: [pointer, i32, i32, i64, i32, i64, i32], result: i32 },
     kernel_memory_group_storage_snapshot: { parameters: [i32, pointer, i32], result: i32 },
-    kernel_memory_group_storage_sweep: { parameters: [i32], result: i32 },
     kernel_alloc_scratch: {
       parameters: [i32],
       result: pointer,
@@ -86,10 +83,6 @@ function signatures(
     },
     kernel_exec_target_admit: {
       parameters: [i32, i32, i32, pointer, pointer],
-      result: i32,
-    },
-    kernel_initial_group_exec_target_admit: {
-      parameters: [i32, i32, i32, pointer, pointer, i32],
       result: i32,
     },
     kernel_exec_target_cancel: {
@@ -276,10 +269,10 @@ function signatures(
     kernel_group_memory_change_cancel: { parameters: [i32, i32, i32, i32], result: i32 },
     kernel_memory_group_protocol_version: { parameters: [], result: i32 },
     kernel_memory_group_capabilities: { parameters: [], result: i32 },
-    kernel_memory_group_configure: { parameters: [i32, i32], result: i32 },
-    kernel_memory_group_create: { parameters: [i32, i32, i32], result: i32 },
-    kernel_memory_group_seal: { parameters: [i32], result: i32 },
-    kernel_memory_group_remove: { parameters: [i32], result: i32 },
+    kernel_memory_group_configure_machine: { parameters: [i64, i32, i32], result: i32 },
+    kernel_memory_group_launch_target: { parameters: [i32], result: i64 },
+    kernel_exec_target_backend: { parameters: [i32, i32], result: i32 },
+    kernel_memory_group_launch_create: { parameters: [i32, pointer, i32], result: i32 },
     kernel_memory_group_prepare_process: { parameters: [i32, i32, i32, i32], result: i32 },
     kernel_memory_group_retire_image: { parameters: [i32, i32, i32], result: i32 },
     kernel_memory_group_snapshot: {

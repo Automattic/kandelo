@@ -136,7 +136,11 @@
           "kms",
           "evdev-input"
         ],
-        "executionBackend": "memory-group"
+        "memoryGroup": {
+          "name": "display",
+          "memory": "512M",
+          "gpu": true
+        }
       },
       "display": {
         "minWidth": 1920,

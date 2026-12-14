@@ -3,10 +3,11 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { resolveBinary } from "../src/binary-resolver";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { PTHREAD_LIBRARY, PTHREAD_PROGRAM, pthreadProcessImage } from "./support/pthread-process-image";
+import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from "./support/memory-group";
 
 async function run(
   rootfsImage: Uint8Array,
-  executionBackend: "ordinary" | "memory-group",
+  backend: "ordinary" | "memory-group",
   argument: string,
   pty = false,
 ) {
@@ -16,7 +17,7 @@ async function run(
   const host = new NodeKernelHost({
     rootfsImage,
     maxPages: 2048,
-    experimentalMemoryGroup: { maximumPages: 2048 },
+    memoryGroups: TEST_MEMORY_GROUPS,
     onStdout: (_pid, bytes) => { if (!pty) stdout += decoder.decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += decoder.decode(bytes); },
     onPtyOutput: (_pid, bytes) => { if (pty) stdout += decoder.decode(bytes); },
@@ -26,7 +27,7 @@ async function run(
   try {
     await host.init(Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer);
     const { exit } = await host.spawnFromVfs(PTHREAD_PROGRAM, [PTHREAD_PROGRAM, argument], {
-      executionBackend, pty,
+      ...(backend === "memory-group" ? { memoryGroup: memoryGroupOfPages(2048) } : {}), pty,
     });
     const status = await Promise.race([
       exit,

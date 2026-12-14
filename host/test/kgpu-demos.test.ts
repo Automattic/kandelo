@@ -6,7 +6,7 @@
 // The machine is built the way the app builds one: the ordinary package
 // output at its guest path, the package's grouped output where the shell
 // composer installs it (sharedMemoryProgramPath(sha256(ordinary))), and
-// the launch by path with executionBackend "memory-group". The programs
+// the launch by path into a GPU memory group. The programs
 // are the packages' own outputs, never converted in the test, so a recipe
 // that did not move a program to kandelo-gl fails here.
 //
@@ -32,6 +32,7 @@ import { sharedMemoryProgramPath } from '../src/shared-memory-program';
 import { extractZipEntry, parseZipCentralDirectory } from '../src/vfs/zip';
 import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';
 import { resolvePackagePrefix } from './package-prefix';
+import { DISPLAY_GROUP, TEST_MEMORY_GROUPS } from './support/memory-group';
 
 const root = resolve(import.meta.dirname, '../..');
 const SIGTERM = 15;
@@ -169,7 +170,7 @@ async function machine(display: boolean, options: { kernelMaxPages?: number } = 
   }
   const host = new NodeKernelHost({
     rootfsImage, maxPages: 16384, ...options,
-    experimentalMemoryGroup: { maximumPages: 16384 },
+    memoryGroups: TEST_MEMORY_GROUPS,
     kgpuWebGL2Factory: new URL(`./support/kgpu-webgl2-double.ts${trace ? `?trace=${trace}` : ''}`, import.meta.url).href,
     ...(port ? { displayPort: port as unknown as MessagePort } : {}),
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
@@ -198,10 +199,10 @@ describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () =
   it('modeset_presents_on_kgpu_display', async () => {
     const m = await machine(true);
     try {
-      const { pid, exit } = await m.host.spawnFromVfs('/usr/bin/modeset', ['modeset'], { executionBackend: 'memory-group' });
+      const { pid, exit } = await m.host.spawnFromVfs('/usr/bin/modeset', ['modeset'], { memoryGroup: DISPLAY_GROUP });
       const detail = () => JSON.stringify({ stats: [...m.stats], frames: m.sinkFrames.length, stderr: m.stderr(), diagnostics: m.diagnostics });
       // A group member: the launch is the grouped output, not a fallback.
-      expect((await m.host.getMemoryGroupUsage())?.admission.processes, detail()).toBe(1);
+      expect((await m.host.getMemoryGroupUsage())[0]?.admission.processes, detail()).toBe(1);
       // 30 KMS commits: a modeset, then page flips, each a frame
       // kandelo-gl rendered into the GBM surface's kgpu BO, and each flip
       // completed at a GPU worker vblank (the program waits for its event
@@ -214,11 +215,9 @@ describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () =
       // It runs until it is killed.
       expect(await m.host.signalProcess(pid, SIGTERM)).toBe(true);
       await within(exit, 30_000, 'modeset exit after SIGTERM');
-      // Retirement follows the exit's publication: the group empties.
-      await expect.poll(async () => {
-        const usage = await m.host.getMemoryGroupUsage();
-        return [usage?.admission.processes, usage?.admission.tasks, usage?.admission.images];
-      }, { timeout: 10_000, interval: 50 }).toEqual([0, 0, 0]);
+      // Retirement follows the exit's publication: the group ends with its
+      // last member, and the machine lists none.
+      await expect.poll(() => m.host.getMemoryGroupUsage(), { timeout: 10_000, interval: 50 }).toEqual([]);
       expect(m.diagnostics).toEqual([]);
     } finally {
       await m.host.destroy();
@@ -231,7 +230,7 @@ describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () =
   it('sdl2_first_swap_and_escape', async () => {
     const m = await machine(true);
     try {
-      const { exit } = await m.host.spawnFromVfs('/usr/bin/sdl2', ['sdl2'], { executionBackend: 'memory-group' });
+      const { exit } = await m.host.spawnFromVfs('/usr/bin/sdl2', ['sdl2'], { memoryGroup: DISPLAY_GROUP });
       const detail = () => JSON.stringify({ stats: [...m.stats], stdout: m.stdout(), stderr: m.stderr(), diagnostics: m.diagnostics });
       // SDL's KMSDRM video driver, its EGL window on kandelo-gl, and its
       // swaps: SDL commits each swapped frame to KMS (the first with a
@@ -261,14 +260,14 @@ describe('modeset and the SDL2 playground on kandelo-gl (slice 6 Task 2a)', () =
     // no frame.
     const m = await machine(true);
     try {
-      const { exit } = await m.host.spawnFromVfs('/usr/bin/modeset', ['modeset'], { executionBackend: 'ordinary' });
+      const { exit } = await m.host.spawnFromVfs('/usr/bin/modeset', ['modeset']);
       const code = await within(exit, 60_000, 'ordinary modeset exit');
       expect(code, m.stderr()).not.toBe(0);
       // One diagnostic from the driver naming the boundary, then the
       // program's own report.
-      expect(m.stderr()).toContain('kandelo-gl: eglInitialize: the GPU serves only memory-group programs, '
-        + 'and this process is not one (EOPNOTSUPP); on a kgpu display computer, start it from the dock or with '
-        + '`kandelo-page-terminal --display=kms COMMAND`\n');
+      expect(m.stderr()).toContain('kandelo-gl: eglInitialize: the GPU serves only programs in the memory group that has it, '
+        + 'and this process is not in that group (EOPNOTSUPP); on a kgpu display computer, start it from the dock, with '
+        + '`kandelo-page-terminal --display=kms COMMAND`, or with `kandelo-memgroup` in that group\n');
       expect(m.stderr().match(/^kandelo-gl: /gm)).toHaveLength(1);
       expect(m.stderr()).toContain('fluid: eglInitialize failed (EGL error 0x3001)');
       expect(m.stderr()).not.toContain('fluid: simulation ready');
@@ -306,11 +305,11 @@ describe('LÖVE on kandelo-gl (slice 7 Task 7)', () => {
     const m = await machine(true);
     try {
       const { exit } = await m.host.spawnFromVfs('/usr/bin/love', ['love', '/usr/share/love-keygame'], {
-        executionBackend: 'memory-group', env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
+        memoryGroup: DISPLAY_GROUP, env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
       const detail = () => JSON.stringify({ stats: [...m.stats], stdout: m.stdout(), stderr: m.stderr(), diagnostics: m.diagnostics });
       // A group member, drawing through SDL's KMSDRM EGL window on
       // kandelo-gl: three drawn frames and their commits, scanned out.
-      expect((await m.host.getMemoryGroupUsage())?.admission.processes, detail()).toBe(1);
+      expect((await m.host.getMemoryGroupUsage())[0]?.admission.processes, detail()).toBe(1);
       await until(() => Atomics.load(m.stats, COMMITS) >= 3 && m.stdout().includes('LOVE_KEYGAME_DRAWN'), 180_000, detail);
       expect(Atomics.load(m.stats, SCANNING), detail()).toBe(1);
       expect(await m.host.getGpuStatus()).toMatchObject({ state: 'running', resets: 0 });
@@ -372,7 +371,7 @@ describe('raylib on kandelo-gl, OpenGL ES 3.0', () => {
     const m = await machine(true, undefined, `raylib-gallery-${process.pid}`);
     try {
       const { exit } = await m.host.spawnFromVfs('/usr/bin/raylib-gallery', ['raylib-gallery'], {
-        executionBackend: 'memory-group', env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
+        memoryGroup: DISPLAY_GROUP, env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
       let exited: number | null = null;
       void exit.then(code => { exited = code; }, () => { exited = -1; });
       const detail = () => JSON.stringify({ exited, stats: [...m.stats], stdout: m.stdout().slice(-6000),
@@ -395,7 +394,7 @@ describe('raylib on kandelo-gl, OpenGL ES 3.0', () => {
       await press(m, KEY_ENTER, () => exited !== null);
       await until(() => contexts(m) >= 2 && Atomics.load(m.stats, COMMITS) >= before + 3 || exited !== null, 240_000, detail);
       expect(exited, detail()).toBeNull();
-      expect((await m.host.getMemoryGroupUsage())?.admission.processes, detail()).toBe(2);
+      expect((await m.host.getMemoryGroupUsage())[0]?.admission.processes, detail()).toBe(2);
       // Escape ends the example; the gallery reports its status and opens
       // its window again.
       await press(m, KEY_ESC, () => exited !== null);
@@ -407,12 +406,19 @@ describe('raylib on kandelo-gl, OpenGL ES 3.0', () => {
       const reopened = Atomics.load(m.stats, COMMITS);
       await until(() => Atomics.load(m.stats, COMMITS) >= reopened + 3 || exited !== null, 4000, detail);
       expect(exited, detail()).toBeNull();
+      expect(await m.host.getGpuStatus()).toMatchObject({ state: 'running', resets: 0 });
       // Q quits the gallery.
       await press(m, KEY_Q, () => exited !== null);
       expect(await within(exit, 60_000, 'raylib-gallery exit after Q'), detail()).toBe(0);
       // Neither asked for multisampling, so neither window has samples.
       expect(trace.samples.filter(n => n > 0), detail()).toEqual([]);
-      expect(await m.host.getGpuStatus()).toMatchObject({ state: 'running', resets: 0 });
+      // The gallery was the display group's last member, so the group ends
+      // with it and the GPU worker hands off: it parks, and no fault counts.
+      for (const deadline = Date.now() + 30_000; (await m.host.getGpuStatus()).state !== 'parked';) {
+        if (Date.now() > deadline) throw Error(`GPU did not park: ${JSON.stringify(await m.host.getGpuStatus())}`);
+        await sleep(20);
+      }
+      expect(await m.host.getGpuStatus()).toMatchObject({ state: 'parked', resets: 0 });
       expect(m.stdout() + m.stderr(), detail()).not.toMatch(/kandelo-gl: |WARNING: (SHADER|GL|DISPLAY|FBO)/);
       expect(m.diagnostics).toEqual([]);
     } finally {
@@ -430,7 +436,7 @@ describe('raylib on kandelo-gl, OpenGL ES 3.0', () => {
       // lighting.fs. It sets FLAG_MSAA_4X_HINT, so SDL asks eglChooseConfig
       // for EGL_SAMPLE_BUFFERS 1 and EGL_SAMPLES 4.
       const { exit } = await m.host.spawnFromVfs('/usr/bin/raylib-gallery', ['raylib-gallery', 'shaders_basic_lighting'], {
-        executionBackend: 'memory-group', env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
+        memoryGroup: DISPLAY_GROUP, env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
       let exited: number | null = null;
       void exit.then(code => { exited = code; }, () => { exited = -1; });
       const detail = () => JSON.stringify({ exited, stats: [...m.stats], stdout: m.stdout().slice(-6000),
@@ -492,9 +498,9 @@ describe('ffplay on kandelo-gl (slice 7 Task 8)', () => {
     try {
       const { exit } = await m.host.spawnFromVfs('/usr/bin/ffplay',
         ['ffplay', '-loglevel', 'verbose', '-autoexit', '-f', 'lavfi', 'testsrc=duration=3:size=320x240:rate=10,format=yuv420p'],
-        { executionBackend: 'memory-group', env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
+        { memoryGroup: DISPLAY_GROUP, env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp'] });
       const detail = () => JSON.stringify({ stats: [...m.stats], stdout: m.stdout().slice(-3000), stderr: m.stderr().slice(-3000), diagnostics: m.diagnostics });
-      expect((await m.host.getMemoryGroupUsage())?.admission.processes, detail()).toBe(1);
+      expect((await m.host.getMemoryGroupUsage())[0]?.admission.processes, detail()).toBe(1);
       await until(() => Atomics.load(m.stats, COMMITS) >= 10, 180_000, detail);
       expect(Atomics.load(m.stats, SCANNING), detail()).toBe(1);
       expect(await m.host.getGpuStatus()).toMatchObject({ state: 'running', resets: 0 });
@@ -540,9 +546,9 @@ describe('ffplay keys through libudev (slice 7 rounds 5 and 5b)', () => {
       try {
         const { exit } = await m.host.spawnFromVfs('/usr/bin/ffplay',
           ['ffplay', '-loglevel', 'verbose', '-f', 'lavfi', 'testsrc=duration=60:size=320x240:rate=10,format=yuv420p'],
-          { executionBackend: 'memory-group', env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp', ...extra] });
+          { memoryGroup: DISPLAY_GROUP, env: ['HOME=/tmp', 'XDG_RUNTIME_DIR=/tmp', ...extra] });
         const detail = () => JSON.stringify({ stats: [...m.stats], stdout: m.stdout().slice(-3000), stderr: m.stderr().slice(-3000), diagnostics: m.diagnostics });
-        expect((await m.host.getMemoryGroupUsage())?.admission.processes, detail()).toBe(1);
+        expect((await m.host.getMemoryGroupUsage())[0]?.admission.processes, detail()).toBe(1);
         await until(() => Atomics.load(m.stats, COMMITS) >= 10, 180_000, detail);
         const KEY_Q = 16;
         m.host.injectInputEventBatch([
@@ -563,7 +569,7 @@ describe('Freeciv and ScummVM to their first swap (slice 6 Task 2b; plugin Scumm
     const diagnostics: string[] = [];
     const host = new NodeKernelHost({
       rootfsImage: new Uint8Array(readFileSync(join(partialDir, partial!.file))), maxWorkers: 16,
-      experimentalMemoryGroup: { maximumPages: 16384 },
+      memoryGroups: TEST_MEMORY_GROUPS,
       kgpuWebGL2Factory: new URL('./support/kgpu-webgl2-double.ts', import.meta.url).href,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
@@ -577,7 +583,7 @@ describe('Freeciv and ScummVM to their first swap (slice 6 Task 2b; plugin Scumm
       host.kmsAttachStats(1, sab);
       // The image's ordinary account (Freeciv refuses to run as root).
       const { exit } = await host.spawnFromVfs('/bin/bash', ['bash', '-c', `exec ${command}`], {
-        executionBackend: 'memory-group', uid: 1000, gid: 1000, env: ['HOME=/tmp', 'PATH=/usr/bin:/bin'],
+        memoryGroup: DISPLAY_GROUP, uid: 1000, gid: 1000, env: ['HOME=/tmp', 'PATH=/usr/bin:/bin'],
         stdin: new Uint8Array() });
       let exited: number | null = null;
       void exit.then(code => { exited = code; }, () => { exited = -1; });
@@ -592,7 +598,7 @@ describe('Freeciv and ScummVM to their first swap (slice 6 Task 2b; plugin Scumm
       const status = await host.getGpuStatus();
       expect(status, detail()).toMatchObject({ state: 'running', resets: 0 });
       expect(status!.completions, detail()).toBeGreaterThan(0);
-      expect((await host.getMemoryGroupUsage())?.admission.processes, detail()).toBeGreaterThanOrEqual(1);
+      expect((await host.getMemoryGroupUsage())[0]?.admission.processes, detail()).toBeGreaterThanOrEqual(1);
       expect(stderr, detail()).not.toMatch(/kandelo-gl: .*(lost|failed)/);
       return { stdout, stderr };
     } finally {
@@ -626,7 +632,7 @@ describe('an SDL2 Wayland client without a renderer (slice 7 Task 3c)', () => {
     let stderr = '';
     const host = new NodeKernelHost({
       rootfsImage: new Uint8Array(readFileSync(join(partialDir, partial!.file))), maxWorkers: 16,
-      experimentalMemoryGroup: { maximumPages: 16384 },
+      memoryGroups: TEST_MEMORY_GROUPS,
       // No kgpuWebGL2Factory: the GPU worker runs the null backend.
       onStdout: () => {},
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
@@ -638,12 +644,13 @@ describe('an SDL2 Wayland client without a renderer (slice 7 Task 3c)', () => {
       host.kmsAttachStats(1, sab);
       const swayEnv = ['LIBSEAT_BACKEND=noop', 'XDG_RUNTIME_DIR=/tmp', 'HOME=/home/maker', 'PATH=/usr/bin:/bin',
         'XDG_CONFIG_HOME=/usr/share/kandelo', 'FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf', 'WLR_RENDERER=pixman'];
+      // The compositor creates the display group and its client joins it.
       await host.spawnFromVfs('/bin/bash', ['bash', '-c', 'exec /usr/bin/sway -c /usr/share/kandelo/sway/config'],
-        { executionBackend: 'memory-group', uid: 1000, gid: 1000, env: swayEnv, stdin: new Uint8Array() });
+        { memoryGroup: DISPLAY_GROUP, uid: 1000, gid: 1000, env: swayEnv, stdin: new Uint8Array() });
       // Foot's start-up line: Sway's socket is up and serving clients.
       await until(() => /dead keys will not work/.test(stderr), 180_000, () => stderr.slice(-4000));
       const { exit } = await host.spawnFromVfs('/bin/bash', ['bash', '-c', 'exec /usr/bin/freeciv'], {
-        executionBackend: 'memory-group', uid: 1000, gid: 1000,
+        memoryGroup: DISPLAY_GROUP, uid: 1000, gid: 1000,
         env: ['HOME=/tmp', 'PATH=/usr/bin:/bin', 'XDG_RUNTIME_DIR=/tmp', 'WAYLAND_DISPLAY=wayland-1'],
         stdin: new Uint8Array() });
       const code = await within(exit, 240_000, 'freeciv exit');
@@ -683,7 +690,7 @@ describe('a grouped exec that outgrows the kernel heap (slice 6 D6-1, D6-2)', ()
       expect(sha256(image), 'partial image digest').toBe(partial!.sha256);
       const host = new NodeKernelHost({
         rootfsImage: image, maxWorkers: 16, kernelMaxPages,
-        experimentalMemoryGroup: { maximumPages: 16384 },
+        memoryGroups: TEST_MEMORY_GROUPS,
         onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
         onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
         onHostDiagnostic: event => diagnostics.push(event.message),
@@ -691,7 +698,9 @@ describe('a grouped exec that outgrows the kernel heap (slice 6 D6-1, D6-2)', ()
       try {
         await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
         const spawn = (command: string) => host.spawnFromVfs('/bin/bash', ['bash', '-c', command], {
-          executionBackend: 'memory-group', uid: 1000, gid: 1000, env: ['HOME=/tmp', 'PATH=/usr/bin:/bin'],
+          // Each launch gets a group of its own: the first one's ends when
+          // its program does.
+          memoryGroup: DISPLAY_GROUP, uid: 1000, gid: 1000, env: ['HOME=/tmp', 'PATH=/usr/bin:/bin'],
           stdin: new Uint8Array() });
         const detail = () => JSON.stringify({ stdout, stderr, diagnostics });
         const code = await within((await spawn('exec /usr/bin/scummvm')).exit, 120_000, 'the exec failure');

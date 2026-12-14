@@ -22,10 +22,12 @@ it('waits for a deferred root reap when destroy starts after execution retiremen
     },
     reapHostOwnedExitedProcess: reaper,
     signalProcess: () => 0,
+    // Destroy stops every group the kernel lists; this machine has none.
+    listMemoryGroups: () => [],
   } as unknown as CentralizedKernelWorker;
   const onExit = vi.fn(), report = vi.fn();
   const session = new GroupedSessionRuntime(kernel, {} as WorkerAdapter,
-    {maximumPages: 8, maximumProcesses: 1, maximumTasks: 1}, false, onExit, report);
+    false, onExit, report);
   // An already-stopped fixture owner: this test checks final publication
   // ownership, not Worker, memory or kernel execution semantics.
   const process: any = {owner: {pid: 123, handle: {}, generation: {id: 7}}};
@@ -53,7 +55,7 @@ it('routes natural pthread exit to exact retirement after its stop fence during 
   const kernel = { waitForMemoryGroupReplicaQuiescence, retireMemoryGroupThread } as unknown as CentralizedKernelWorker;
   const report = vi.fn();
   const session = new GroupedSessionRuntime(kernel, {} as WorkerAdapter,
-    {maximumPages: 8}, false, vi.fn(), report);
+    false, vi.fn(), report);
   const state = session as any;
   state.processes.set(123, {owner: {pid: 123}});
   for (let tid = 200; tid < 264; tid++) {
@@ -84,7 +86,7 @@ it('reports a failed retirement while preserving the exact thread for containmen
   } as unknown as CentralizedKernelWorker;
   const report = vi.fn();
   const session = new GroupedSessionRuntime(kernel, {} as WorkerAdapter,
-    {maximumPages: 8}, false, vi.fn(), report);
+    false, vi.fn(), report);
   const state = session as any, thread = {pid: 123, tid: 200, handle: {}, referencesDisposed: false};
   state.processes.set(123, {owner: {pid: 123}}); state.threads.set(200, thread);
   expect(session.threadExit(123, 200)).toBe(true);
@@ -97,7 +99,7 @@ it('reports an indirect-call trap only for the process that owns the Worker', ()
   const kernel = {recordMemoryGroupCrash} as unknown as CentralizedKernelWorker;
   const report = vi.fn();
   const session = new GroupedSessionRuntime(kernel, {} as WorkerAdapter,
-    {maximumPages: 8}, false, vi.fn(), report);
+    false, vi.fn(), report);
   const handle = {};
   const process = {owner: {pid: 123, handle}};
   const trap = WASM_INDIRECT_CALL_TRAPS.signatureMismatch;

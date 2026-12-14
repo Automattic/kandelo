@@ -13,8 +13,9 @@ which the switch deleted. The records below use the current package name.
 Since Rust GPU slice 6 Task 6 (ruling H8) the runner takes the package's
 own grouped outputs: the guest image holds each ordinary executable at
 `/bin` and its `shared_memory_from` output where the shell composer
-installs one, and the runner launches the ordinary path with
-`executionBackend: "memory-group"` on a kgpu display machine. A launch
+installs one, and the runner launches the ordinary path with a
+`memoryGroup` launch attribute into a group that has the GPU, on a kgpu
+display machine. A launch
 whose process is not a group participant fails the run. Both suites run
 on the GBM display of that machine: EGL since slice 5 Task 11, GLES2 in
 hidden GBM windows since slice 6 (before, on the surfaceless/pbuffer

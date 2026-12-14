@@ -38,7 +38,6 @@ test("cursor buffers retain their pixels across browser guest exec", async ({ pa
     let stdout = "", stderr = "";
     const kernel = new BrowserKernel({
       kernelOwnedFs: true,
-      experimentalMemoryGroup: { maximumPages: 2048 },
       onStdout: (bytes: Uint8Array) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
     });
@@ -48,7 +47,7 @@ test("cursor buffers retain their pixels across browser guest exec", async ({ pa
         vfsImage: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
       });
       const child = await kernel.spawnFromVfs("/bin/kms-cursor", ["kms-cursor", "exec"],
-        { uid: 1000, gid: 1000, executionBackend: "memory-group" });
+        { uid: 1000, gid: 1000, memoryGroup: { create: { memoryBytes: 2048 * 65536, gpu: true } } });
       return { exitCode: await child.exit, stdout, stderr };
     } finally { await kernel.destroy(); }
   }, { moduleUrl: new URL(`/@fs/${modulePath}`, baseURL).href, kernelUrl, imageUrl });

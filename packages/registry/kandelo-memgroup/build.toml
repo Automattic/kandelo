@@ -1,0 +1,21 @@
+script_path = "packages/registry/kandelo-memgroup/build-kandelo-memgroup.sh"
+inputs = [
+  "packages/registry/kandelo-memgroup/build-kandelo-memgroup.sh",
+  "crates/kandelo-memgroup/Cargo.toml",
+  "crates/kandelo-memgroup/src",
+  "crates/shared/Cargo.toml",
+  "crates/shared/src",
+  "crates/program-abi/Cargo.toml",
+  "crates/program-abi/src",
+  "Cargo.lock",
+  "Cargo.toml",
+  "scripts/package-build-roots.sh",
+  "scripts/install-local-binary.sh",
+  "scripts/build-rust-sysroot.sh",
+  "scripts/package-rust-build-env.sh",
+  "sdk/rust",
+]
+repo_url    = "https://github.com/Automattic/kandelo.git"
+commit      = "UNPUBLISHED"
+revision    = 1
+publication_state = "pending"

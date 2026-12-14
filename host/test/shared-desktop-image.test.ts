@@ -7,6 +7,7 @@ import { readWasmCustomSectionPayload } from '../src/constants';
 import * as G from '../src/generated/program-extensions';
 import { parseKandeloDemoConfig } from '../../web-libs/kandelo-session/src/demo-config';
 import { sharedMemoryProgramPath } from '../src/shared-memory-program';
+import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from './support/memory-group';
 
 // This is a prepared-product check: absent canonical output must fail. It
 // proves real VFS/SDK shell startup; rendered desktop behavior belongs to the
@@ -16,7 +17,7 @@ it('shared-desktop-node-startup: runs ordinary and grouped commands from the can
   const diagnostics: unknown[] = [];
   const host = new NodeKernelHost({
     rootfsImage: readFileSync(resolveBinary('programs/shell.kandelo-disk')),
-    experimentalMemoryGroup: { maximumPages: 8192 },
+    memoryGroups: TEST_MEMORY_GROUPS,
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     onHostDiagnostic: event => diagnostics.push(event),
@@ -38,10 +39,10 @@ it('shared-desktop-node-startup: runs ordinary and grouped commands from the can
     const payload = readWasmCustomSectionPayload(Uint8Array.from(variant!).buffer, G.MEMORY_GROUP_SECTION)!;
     expect(JSON.parse(new TextDecoder().decode(payload))).toMatchObject({ version: G.MEMORY_GROUP_VERSION,
       layout: G.MEMORY_GROUP_LAYOUT, sourceSha256 });
-    // Inspecting or reading a lazy program must not allocate an execution group.
-    expect(await host.getMemoryGroupUsage()).toBeNull();
+    // Inspecting or reading a lazy program must not create a group.
+    expect(await host.getMemoryGroupUsage()).toEqual([]);
 
-    for (const executionBackend of ['ordinary', 'memory-group'] as const) {
+    for (const backend of ['ordinary', 'memory-group'] as const) {
     stdout = ''; stderr = '';
     const child = await host.spawnFromVfs('/bin/sh', ['sh', '-c', [
       'for p in /usr/bin/cage /usr/bin/foot /usr/bin/sway /usr/bin/sfwbar /usr/bin/freeciv /usr/bin/scummvm; do',
@@ -51,12 +52,12 @@ it('shared-desktop-node-startup: runs ordinary and grouped commands from the can
       '/bin/ps -A -o pid,comm > /tmp/desktop-process-proof || exit 18;',
       '/bin/grep -q ps /tmp/desktop-process-proof || exit 19;',
       '/bin/cat /tmp/desktop-startup-proof',
-    ].join('\n')], { executionBackend, uid: 1000, gid: 1000, cwd: '/home/maker',
+    ].join('\n')], { ...(backend === 'memory-group' ? { memoryGroup: memoryGroupOfPages(8192) } : {}), uid: 1000, gid: 1000, cwd: '/home/maker',
       env: ['PATH=/usr/bin:/bin', 'HOME=/home/maker', 'USER=maker'], stdin: new Uint8Array() });
     expect(await child.exit, stderr).toBe(0);
     expect(stdout).toBe('shared-desktop-node-startup PASS\n');
     expect({ stderr, diagnostics }).toEqual({ stderr: '', diagnostics: [] });
-    if (executionBackend === 'ordinary') {
+    if (backend === 'ordinary') {
       // Ordinary exit promises publish the guest status before asynchronous
       // Worker retirement and host-owned reaping. Observe that completion.
       await expect.poll(() => host.readFileFromVfs(`/proc/${child.pid}/stat`),
@@ -66,9 +67,9 @@ it('shared-desktop-node-startup: runs ordinary and grouped commands from the can
       expect(await host.readFileFromVfs(`/proc/${child.pid}/stat`)).toBeNull();
     }
     }
-    const retired = await host.getMemoryGroupUsage();
-    expect(retired?.admission).toMatchObject({ processes: 0, tasks: 0, quarantinedTasks: 0 });
-    expect(retired?.backing).toMatchObject({ images: 0, replicas: 0, sharedObjects: 0,
-      allocatedPages: 1, nativeObservers: 0 });
+    // The grouped command's group ended with its last member: once every
+    // image, replica and shared object is retired the kernel drops the
+    // backing and returns the reservation, and the machine lists no group.
+    await expect.poll(() => host.getMemoryGroupUsage(), { timeout: 10_000 }).toEqual([]);
   } finally { await host.destroy(); }
 }, 120_000);

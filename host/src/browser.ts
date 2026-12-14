@@ -1,4 +1,4 @@
-export type { MemoryGroupUsage, MemoryGroupBackingUsage } from './memory-group-usage';
+export type { MemoryGroupUsage, MemoryGroupAdmissionUsage, MemoryGroupBackingUsage } from './memory-group-usage';
 export type { MemoryGroupSnapshot } from './memory-group-protocol';
 // Browser-compatible exports (zero Node.js dependencies)
 export { WasmPosixKernel } from "./kernel";

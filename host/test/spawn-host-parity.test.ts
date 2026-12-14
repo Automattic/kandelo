@@ -157,8 +157,11 @@ describe("spawn host parity", () => {
       expect(source, `${entry} must accept a target-shaped request`).toMatch(
         /onExec:\s*prepareExecLaunch,/,
       );
+      // The kernel's decision travels in the request: a member's exec stays
+      // in its group or leaves it, and an ordinary process's exec stays
+      // ordinary or joins a group. Each launcher gets that same request.
       expect(source, `${entry} must pass that same request to the ordinary and grouped launchers`).toMatch(
-        /const prepareExecLaunch = async \(request: PreparedExecLaunchRequest\) =>[\s\S]*groupedSession\.exec\(request\) : handleExec\(request\)/,
+        /const prepareExecLaunch = async \(request: PreparedExecLaunchRequest\) =>[\s\S]*groupedSession\.exec\(request\) : handleLeaveExec\(request\)\)\s*: request\.memoryGroup !== undefined \? handleJoinExec\(request\)\s*: handleExec\(request\)/,
       );
       expect(source).toMatch(/onExec: prepareExecLaunch,\s*onGroupedExec: prepareExecLaunch,/);
       expect(source, `${entry} must remove the Task 10 staging gate`).not.toContain(

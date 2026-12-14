@@ -277,7 +277,8 @@ mod tests {
         use crate::{process_table::ProcessTable, memory_group::MemoryGroupLimits};
         let mut table = ProcessTable::new(); table.memory_groups().configure(128, 1).unwrap();
         let group = table.memory_groups().create(MemoryGroupLimits { maximum_pages: 64, maximum_processes: 4, maximum_tasks: 4 }).unwrap();
-        let pid = table.create_process().unwrap(); let admission = table.prepare_process_memory_group(group, pid).unwrap();
+        let pid = table.create_process().unwrap(); table.join_memory_group_for_test(group, pid);
+        let admission = table.prepare_process_memory_group(group, pid).unwrap();
         let parent = &mut table.get_mut(pid).unwrap().memory; parent.install_group_linear_layout(layout()).unwrap();
         apply(parent, MemoryChange::Protect { addr: 0, len: PAGE, prot: 1 });
         apply(parent, MemoryChange::Unmap { addr: PAGE, len: PAGE });

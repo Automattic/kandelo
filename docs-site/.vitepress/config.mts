@@ -30,6 +30,7 @@ export default defineConfig({
           { text: "Overview", link: "/" },
           { text: "Current Kandelo UI", link: "/guide/current-ui" },
           { text: "Move Files In and Out", link: "/guide/moving-files" },
+          { text: "Shared Memory Groups", link: "/guide/memory-groups" },
           { text: "Your Own Browser App", link: "/guide/browser-apps" },
         ],
       },
