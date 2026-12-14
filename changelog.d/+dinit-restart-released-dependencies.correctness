@@ -1,0 +1,1 @@
+Switching between services that share a dependency no longer hangs. dinit could leave a shared service starting forever when another service required it while it was still stopping, so switching between the two WordPress sites could stop responding.

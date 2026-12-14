@@ -1,0 +1,83 @@
+Subject: [PATCH] dinit: Re-acquire released dependencies when a stopping service is required again
+
+PURPOSE
+========
+Fix an upstream dinit defect that leaves a service STARTING forever. This
+is an ordinary bug fix in dinit's service state machine. It is not specific
+to Kandelo and does not change dinit's service contract.
+
+REASON
+======
+When a service loses its last dependent, release() queues the release of its
+own dependencies, and they begin to stop. If another dependent then requires
+the service while its stop is still in progress and cannot be interrupted
+(its process is exiting, or its stop-command is running), do_start() only
+records that the service should start again and returns. Nothing acquires
+the released dependencies again. When the stop finishes, stopped() calls
+initiate_start(), which waits for those dependencies; they stopped because
+nothing requires them, so the service stays STARTING and `dinitctl start`
+never returns.
+
+In Kandelo images this hangs `kandelo-service start` when switching between
+two WordPress sites that share php-fpm: stopping one site releases php-fpm,
+php-fpm takes a moment to exit, and starting the other site requires it
+again during that moment.
+
+JUSTIFICATION
+=============
+A standalone reproduction with no Kandelo code shows the hang on stock dinit
+built for macOS: v0.19.4, v0.23.0 and master at 69db2d70 (2026-12-10). The
+graph is an internal service, a scripted service that depends on it and has
+`stop-command = /bin/sleep 1`, and two internal services that depend on the
+scripted one. Start the first, `dinitctl stop` it, then immediately
+`dinitctl start` the second: the second never starts. With this patch it
+does. An upstream-style unit test (test_required_while_stopping in
+src/tests/tests.cc) fails on stock dinit and passes with this patch, and
+dinit's own unit and integration tests still pass.
+
+This patch needs patch 0003 (upstream 5433c9e). Re-acquiring the
+dependencies interrupts their stop when they are only waiting for this
+service; without 0003, dinit 0.19.4 then launches a second copy of each
+such dependency's process.
+
+The fix mirrors what do_start() already does for a STOPPED service: set
+prop_require unless a release is still queued, which it cancels. Because a
+service being restarted still holds its dependencies, do_propagation() now
+acquires only dependencies it does not already hold, so no dependency is
+counted twice.
+
+EXIT CONDITION
+==============
+Drop this patch when Kandelo moves to a dinit release that starts the
+dependencies in this sequence, as the reproduction above shows.
+---
+diff --git a/src/service.cc b/src/service.cc
+index e98382a..a9449b5 100644
+--- a/src/service.cc
++++ b/src/service.cc
+@@ -252,7 +252,7 @@ void service_record::do_propagation() noexcept
+     if (prop_require) {
+         // Need to require all our dependencies
+         for (auto & dep : depends_on) {
+-            if (!dep.is_only_ordering()) {
++            if (!dep.is_only_ordering() && !dep.holding_acq) {
+                 dep.get_to()->require();
+                 dep.holding_acq = true;
+             }
+@@ -366,6 +366,16 @@ void service_record::do_start() noexcept
+             return;
+         }
+ 
++        // If we were released, our dependencies were released too (or will be, if the
++        // release is still queued). Acquire them again so that they start when we do;
++        // otherwise they stop, and once we restart we wait for them forever. Dependencies we
++        // still hold (during a restart, for example) are skipped by do_propagation().
++        prop_require = !prop_release;
++        prop_release = false;
++        if (prop_require) {
++            services->add_prop_queue(this);
++        }
++
+         if (! can_interrupt_stop()) {
+             return;
+         }

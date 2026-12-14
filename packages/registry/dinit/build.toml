@@ -3,6 +3,8 @@ inputs = [
   "packages/registry/dinit/build-dinit.sh",
   "packages/registry/dinit/patches/0001-wasm-sjlj-pselect-noexcept.patch",
   "packages/registry/dinit/patches/0002-posix-spawn-simple-service-launch.patch",
+  "packages/registry/dinit/patches/0003-backport-no-relaunch-interrupted-stop.patch",
+  "packages/registry/dinit/patches/0004-restart-released-dependencies.patch",
   "sdk/activate.sh",
   "scripts/install-local-binary.sh",
   "scripts/package-build-roots.sh",
@@ -11,4 +13,4 @@ inputs = [
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"
-revision    = 6
+revision    = 7

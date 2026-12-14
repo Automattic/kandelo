@@ -8,6 +8,7 @@ packages/registry/dash/patches/*.patch -whitespace
 packages/registry/spidermonkey-node/patches/*.patch -whitespace
 packages/registry/node-icu/patches/*.patch -whitespace
 packages/registry/ruby/patches/*.patch -whitespace
+packages/registry/dinit/patches/*.patch -whitespace
 
 # These unified diffs retain upstream blank lines and tab indentation.
 packages/registry/libcurl/patches/0001-report-peer-verification-result.patch whitespace=-blank-at-eol

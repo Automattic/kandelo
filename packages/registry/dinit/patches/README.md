@@ -3,9 +3,10 @@
 `build-dinit.sh` applies every `*.patch` here, in lexical order, to the
 verified upstream dinit source before cross-compiling it for wasm32-posix.
 
-Both patches below are **platform-level adaptations/optimizations for Kandelo**,
-not package-specific hacks or workarounds for a single demo. They keep dinit's
-semantics and its service contract intact.
+Patches 0001 and 0002 are **platform-level adaptations/optimizations for
+Kandelo**, not package-specific hacks or workarounds for a single demo. They
+keep dinit's semantics and its service contract intact. Patches 0003 and
+0004 fix upstream dinit defects that also occur outside Kandelo.
 
 ## 0001 — `wasm-sjlj-pselect-noexcept`
 
@@ -45,3 +46,35 @@ low-risk platform optimization, independent of any single demo's boot time.
 See the header comment in `0002-posix-spawn-simple-service-launch.patch` and the
 extensive in-code comments the patch adds to `src/baseproc-service.cc` for the
 full rationale and the parent-side state-machine details.
+
+## 0003 — `backport-no-relaunch-interrupted-stop`
+
+A **backport** of upstream dinit commit 5433c9e (2026-12-10), not yet in a
+release; only its `src/service.cc` change. A service that loses its last
+dependent first waits for its own dependents to stop, with its process still
+running. If it is required again during that wait, dinit 0.19.4 starts it
+again and launches a second copy of the process. Upstream now returns it to
+started with the process it has. Patch 0004 puts dependencies in exactly this
+state, so it needs this patch. Drop it when a dinit release includes 5433c9e.
+
+## 0004 — `restart-released-dependencies`
+
+An **upstream bug fix**. When a service loses its last dependent, dinit
+releases the service's own dependencies and they begin to stop. If another
+dependent requires the service again while its stop cannot be interrupted (its
+process is still exiting, or its `stop-command` is running), dinit records
+that the service should restart but never acquires those dependencies again.
+They stop, and the restarted service waits for them forever: it stays
+STARTING and `dinitctl start` does not return. In Kandelo images this hung
+switching between two WordPress sites that share php-fpm.
+
+The patch makes `do_start()` re-acquire the dependencies in that case, as it
+already does for a stopped service, and makes `do_propagation()` skip any
+dependency the service still holds, so a restart does not count one twice.
+
+Stock dinit built for macOS shows the same hang on v0.19.4, v0.23.0 and master
+(69db2d70, 2026-12-10, which includes 5433c9e), so the defect is dinit's, not
+Kandelo's. The patch header gives the standalone reproduction and the
+upstream-style unit test. `test/dinit-service-switch.test.ts` checks the same
+sequence in a Kandelo guest, including that a dependency's process is not
+launched twice. Drop the patch when a dinit release fixes the sequence.
