@@ -344,7 +344,7 @@ export class NodeWorkerAdapter implements WorkerAdapter {
       const require = createRequire(currentModuleUrl());
       const esbuild = require("esbuild") as {
         buildSync: (options: Record<string, unknown>) => {
-          outputFiles?: { contents: Uint8Array }[];
+          outputFiles?: { path: string; contents: Uint8Array }[];
         };
       };
       const result = esbuild.buildSync({
@@ -353,16 +353,22 @@ export class NodeWorkerAdapter implements WorkerAdapter {
         platform: "node",
         format: "esm",
         target: "es2022",
-        // Nothing is written here. The name only anchors the inline source
-        // map's relative paths, and it sits at the same depth under tmpdir()
-        // as the directory the bundle is installed in below.
+        // Nothing is written here. The name only anchors the source map's
+        // relative paths, and it sits at the same depth under tmpdir() as
+        // the directory the bundle is installed in below.
         outfile: join(tmpdir(), "kandelo-worker-entry", "worker-entry.mjs"),
         write: false,
-        sourcemap: "inline",
+        // WHY linked, not inline: every guest process Worker parses the
+        // bundle. An inline map (about 3.5 MB of base64) stays in each
+        // Worker's source string and cost about 14 MiB per process; a linked
+        // map is read only when source maps are enabled and a stack is mapped.
+        sourcemap: "linked",
         logLevel: "silent",
       });
-      const contents = result.outputFiles?.[0]?.contents;
-      if (!contents) throw new Error("esbuild produced no worker entry");
+      const outputs = result.outputFiles ?? [];
+      const contents = outputs.find((file) => file.path.endsWith(".mjs"))?.contents;
+      const map = outputs.find((file) => file.path.endsWith(".mjs.map"))?.contents;
+      if (!contents || !map) throw new Error("esbuild produced no worker entry");
       // WHY a content-addressed path: every adapter (each kernel session,
       // test host and tool run) bundles the same source. A fresh temporary
       // directory per adapter was never removed, because a Worker may start
@@ -371,7 +377,7 @@ export class NodeWorkerAdapter implements WorkerAdapter {
       // hundreds of 4 MB copies. Identical bundles now share one directory,
       // so a checkout leaves one copy per distinct source state, and nothing
       // a running host may still start a Worker from is ever deleted.
-      const digest = createHash("sha256").update(contents).digest("hex").slice(0, 32);
+      const digest = createHash("sha256").update(contents).update(map).digest("hex").slice(0, 32);
       const outdir = join(tmpdir(), `kandelo-worker-entry-${digest}`);
       const outfile = join(outdir, "worker-entry.mjs");
       // The path is predictable and the temporary directory may be shared
@@ -385,20 +391,22 @@ export class NodeWorkerAdapter implements WorkerAdapter {
         // file after the check below. Use the tsx fallback instead.
         throw new Error("worker entry bundle directory is not private");
       }
-      let installed = false;
-      try {
-        installed = Buffer.from(contents).equals(readFileSync(outfile));
-      } catch {
-        // Missing or unreadable: install it below.
-      }
-      if (!installed) {
+      // The map first, so a Worker that starts from the bundle finds it.
+      for (const [file, bytes] of [[`${outfile}.map`, map], [outfile, contents]] as const) {
+        let installed = false;
+        try {
+          installed = Buffer.from(bytes).equals(readFileSync(file));
+        } catch {
+          // Missing or unreadable: install it below.
+        }
+        if (installed) continue;
         // Concurrent hosts may write the same bundle. Each writes its own
         // file and renames it into place, so no Worker reads a partial file
         // and every rename installs identical bytes.
-        const partial = join(outdir, `worker-entry.${process.pid}.${Date.now()}.tmp`);
+        const partial = `${file}.${process.pid}.${Date.now()}.tmp`;
         try {
-          writeFileSync(partial, contents);
-          renameSync(partial, outfile);
+          writeFileSync(partial, bytes);
+          renameSync(partial, file);
         } finally {
           rmSync(partial, { force: true });
         }
