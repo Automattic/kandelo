@@ -586,14 +586,27 @@ static int test_statfs_layout(void)
 	return 0;
 }
 
-static int test_sysinfo_does_not_write_unsupported_result(void)
+/*
+ * A host that reports machine usage (the Node host) answers with a whole
+ * record; one that reports none (the browser host, image builders) keeps
+ * ENOSYS and must leave the caller's record untouched.
+ */
+static int test_sysinfo_layout(void)
 {
 	struct sysinfo info;
 
 	memset(&info, 0xa5, sizeof(info));
 	errno = 0;
-	if (sysinfo(&info) != -1 || errno != ENOSYS) {
-		fprintf(stderr, "sysinfo did not report unsupported accounting\n");
+	if (sysinfo(&info) == 0) {
+		if (info.mem_unit == 0 || info.totalram == 0 ||
+		    info.freeram > info.totalram || info.procs == 0) {
+			fprintf(stderr, "sysinfo native output has invalid fields\n");
+			return 1;
+		}
+		return 0;
+	}
+	if (errno != ENOSYS) {
+		perror("sysinfo");
 		return 1;
 	}
 	const unsigned char *bytes = (const unsigned char *)&info;
@@ -616,7 +629,7 @@ int main(void)
 	    test_mqueue_layouts() ||
 	    test_mqueue_sigval_layout() ||
 	    test_statfs_layout() ||
-	    test_sysinfo_does_not_write_unsupported_result())
+	    test_sysinfo_layout())
 		return 1;
 
 	puts("PROCESS NATIVE LAYOUTS PASSED");
