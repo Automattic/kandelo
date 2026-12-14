@@ -252,7 +252,7 @@ export const SOURCE_ROOTFS_DISPLAY_MEMORY_GROUP = { name: "display", memory: "51
  * J2 and J6): their programs link the kgpu driver, which serves only the
  * members of the memory group the GPU serves, so composition refuses a
  * profile here that does not draw on the KMS display or does not declare
- * the image's display group (Task 4 review m6). Every computer is a kgpu display machine (the Rust GPU switch). sdl2's
+ * the image's display group. Every computer is a kgpu display machine (the Rust GPU switch). sdl2's
  * profile is in the package-owned base, the others in the image overlay;
  * both are checked.
  *
