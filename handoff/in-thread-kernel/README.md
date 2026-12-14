@@ -38,15 +38,14 @@ All are based on `develop` cb894dfcf0.
    `benchmarks/in-thread-kernel/build.sh` builds it plus the glue variants
    and `sysbench`.
 
-## In flight when the machine was cleared
+## Conformance with #2033's host layer
 
-- Conformance with #2033's host layer (stock kernel) on `develop`
-  89068a4dec artifacts (`scripts/conformance-host.sh`): Open POSIX 252
-  PASS, 0 FAIL, 5 XFAIL, 0 UNRESOLVED; libc-test 306 PASS, 0 FAIL,
-  17 XFAIL, 0 XPASS, 0 TIMEOUT. A second POSIX run and sortix `--all`
-  were still running; rerun sortix if `results/conformance-host/` has
-  no `sortix.log` summary. (`SKIP_POSIX` does not pass through
-  `scripts/dev-shell.sh`; export it inside the script instead.)
+Stock kernel, `develop` 89068a4dec artifacts (`scripts/conformance-host.sh`):
+Open POSIX 252 PASS, 0 FAIL, 5 XFAIL; libc-test 306 PASS, 0 FAIL, 17 XFAIL;
+sortix `--all` 5,060 PASS, 0 FAIL, 15 XFAIL, 3 TIMEOUT (poll, select x2).
+Those three pass alone on both sides (`scripts/sortix-time.sh`) and time
+out in earlier full `develop` runs too: load, not this change.
+(`SKIP_POSIX` does not pass through `scripts/dev-shell.sh`.)
 
 ## Results
 

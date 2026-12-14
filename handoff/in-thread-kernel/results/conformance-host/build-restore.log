@@ -93,77 +93,77 @@ DTS Build start
 
 
 
-ESM dist/node-lazy-asset-resolver-entry.js     194.29 KB
-ESM dist/program-policy-node-worker.js         3.06 KB
 ESM dist/program-policy-browser-worker.js      2.96 KB
 ESM dist/guest-exec-daemon-main.js             423.48 KB
+ESM dist/node-lazy-asset-resolver-entry.js     194.29 KB
+ESM dist/program-policy-node-worker.js         3.06 KB
 ESM dist/node-linux-worker-entry.js            208.99 KB
 ESM dist/framebuffer/index.js                  17.49 KB
-ESM dist/networking/index.js                   128.25 KB
 ESM dist/kgpu/gpu-worker-node.js               180.20 KB
 ESM dist/kgpu/gpu-worker.js                    180.02 KB
 ESM dist/vfs/opfs-worker.js                    33.83 KB
+ESM dist/networking/index.js                   128.25 KB
 ESM dist/vfs/index.js                          131.24 KB
+ESM dist/worker-main.js                        1.10 MB
 ESM dist/worker-entry.js                       1.13 MB
 ESM dist/worker-entry-browser.js               1.13 MB
-ESM dist/worker-main.js                        1.10 MB
-ESM dist/program-policy-browser-worker.js.map  5.90 KB
 ESM dist/program-policy-node-worker.js.map     5.96 KB
+ESM dist/program-policy-browser-worker.js.map  5.90 KB
 ESM dist/framebuffer/index.js.map              42.65 KB
-ESM dist/networking/index.js.map               399.54 KB
-ESM dist/browser.js                            2.82 MB
 ESM dist/node-kernel-worker-entry.js           2.65 MB
+ESM dist/browser.js                            2.82 MB
+ESM dist/networking/index.js.map               399.54 KB
 ESM dist/vfs/opfs-worker.js.map                76.33 KB
+ESM dist/node-lazy-asset-resolver-entry.js.map 551.95 KB
 ESM dist/vfs/index.js.map                      428.59 KB
 ESM dist/node-linux-worker-entry.js.map        623.11 KB
-ESM dist/node-lazy-asset-resolver-entry.js.map 551.95 KB
-ESM dist/kgpu/gpu-worker.js.map                586.49 KB
-ESM dist/kgpu/gpu-worker-node.js.map           587.34 KB
 ESM dist/index.js                              3.27 MB
+ESM dist/kgpu/gpu-worker-node.js.map           587.34 KB
+ESM dist/kgpu/gpu-worker.js.map                586.49 KB
 ESM dist/guest-exec-daemon-main.js.map         1.23 MB
-ESM dist/worker-entry.js.map                   2.48 MB
 ESM dist/worker-main.js.map                    2.43 MB
 ESM dist/worker-entry-browser.js.map           2.50 MB
-ESM dist/node-kernel-worker-entry.js.map       5.83 MB
+ESM dist/worker-entry.js.map                   2.48 MB
 ESM dist/browser.js.map                        5.75 MB
+ESM dist/node-kernel-worker-entry.js.map       5.83 MB
 ESM dist/index.js.map                          6.76 MB
-ESM ⚡️ Build success in 721ms
+ESM ⚡️ Build success in 544ms
+CJS dist/program-policy-browser-worker.cjs      2.98 KB
 CJS dist/guest-exec-daemon-main.cjs             428.70 KB
 CJS dist/node-lazy-asset-resolver-entry.cjs     197.35 KB
 CJS dist/program-policy-node-worker.cjs         3.17 KB
-CJS dist/node-linux-worker-entry.cjs            210.25 KB
-CJS dist/program-policy-browser-worker.cjs      2.98 KB
 CJS dist/framebuffer/index.cjs                  19.17 KB
-CJS dist/vfs/opfs-worker.cjs                    33.85 KB
+CJS dist/node-linux-worker-entry.cjs            210.25 KB
 CJS dist/kgpu/gpu-worker.cjs                    181.20 KB
-CJS dist/vfs/index.cjs                          134.59 KB
-CJS dist/kgpu/gpu-worker-node.cjs               180.31 KB
 CJS dist/networking/index.cjs                   130.74 KB
+CJS dist/vfs/opfs-worker.cjs                    33.85 KB
+CJS dist/kgpu/gpu-worker-node.cjs               180.31 KB
+CJS dist/vfs/index.cjs                          134.59 KB
+CJS dist/worker-entry-browser.cjs               1.13 MB
 CJS dist/worker-entry.cjs                       1.13 MB
 CJS dist/worker-main.cjs                        1.11 MB
-CJS dist/worker-entry-browser.cjs               1.13 MB
 CJS dist/program-policy-browser-worker.cjs.map  5.92 KB
-CJS dist/program-policy-node-worker.cjs.map     5.98 KB
 CJS dist/framebuffer/index.cjs.map              43.74 KB
+CJS dist/program-policy-node-worker.cjs.map     5.98 KB
 CJS dist/vfs/opfs-worker.cjs.map                76.33 KB
-CJS dist/vfs/index.cjs.map                      430.77 KB
 CJS dist/browser.cjs                            2.82 MB
-CJS dist/node-kernel-worker-entry.cjs           2.65 MB
-CJS dist/node-lazy-asset-resolver-entry.cjs.map 551.67 KB
-CJS dist/node-linux-worker-entry.cjs.map        623.15 KB
-CJS dist/kgpu/gpu-worker.cjs.map                586.58 KB
 CJS dist/networking/index.cjs.map               401.17 KB
-CJS dist/kgpu/gpu-worker-node.cjs.map           587.37 KB
+CJS dist/node-kernel-worker-entry.cjs           2.65 MB
+CJS dist/vfs/index.cjs.map                      430.77 KB
+CJS dist/node-lazy-asset-resolver-entry.cjs.map 551.67 KB
+CJS dist/kgpu/gpu-worker.cjs.map                586.58 KB
+CJS dist/node-linux-worker-entry.cjs.map        623.15 KB
 CJS dist/index.cjs                              3.28 MB
+CJS dist/kgpu/gpu-worker-node.cjs.map           587.37 KB
 CJS dist/guest-exec-daemon-main.cjs.map         1.23 MB
-CJS dist/worker-entry.cjs.map                   2.48 MB
 CJS dist/worker-main.cjs.map                    2.43 MB
+CJS dist/worker-entry.cjs.map                   2.48 MB
 CJS dist/worker-entry-browser.cjs.map           2.50 MB
 CJS dist/browser.cjs.map                        5.75 MB
 CJS dist/node-kernel-worker-entry.cjs.map       5.82 MB
 CJS dist/index.cjs.map                          6.76 MB
-CJS ⚡️ Build success in 721ms
-DTS ⚡️ Build success in 10498ms
+CJS ⚡️ Build success in 545ms
+DTS ⚡️ Build success in 7498ms
 DTS dist/kgpu/gpu-worker-node.d.ts            13.00 B
 DTS dist/browser.d.ts                         2.04 KB
 DTS dist/guest-exec-daemon-main.d.ts          1.90 KB

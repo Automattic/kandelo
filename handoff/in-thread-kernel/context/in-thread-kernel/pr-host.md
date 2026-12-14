@@ -25,6 +25,8 @@ WHY JavaScript: this is host glue that instantiates Wasm modules inside Workers,
 - Browsers: the syscall round-trip harness passed in Chromium 159, Firefox 159 and WebKit 27.2 with and without this change, with medians within −0.3% to −5.4%.
 - With a `direct-entry` kernel (rebuilt from #2031): direct `getpid`, `fork`/`exit`, pipe ping-pong, 8-way contended `stat`, `SIGPIPE`, `SIGINT` and `SA_RESTART` runs complete on Node; kernel-lock poisoning is checked on the real kernel in Node (10/10) and in Chromium, Firefox and WebKit (8/8 each) by standalone check scripts that are not part of this PR.
 
+- Conformance with a stock kernel, on the same `develop` 89068a4dec artifacts with this layer applied: Open POSIX 252 PASS, 0 FAIL, 5 XFAIL; libc-test 306 PASS, 0 FAIL, 17 XFAIL, 0 XPASS; sortix `--all` 5,060 PASS, 0 FAIL, 15 XFAIL, 3 TIMEOUT (`basic/poll/poll`, `basic/sys_select/select`, `basic/sys_time/select`). Run alone three times each, those three pass on both `develop` and this change, and earlier full runs on `develop` timed out on the same tests, so they time out under full-suite load regardless of this change.
+
 Not run: the full host Vitest suite and the conformance suites on this exact branch (an earlier run of the full suite on the same code found no failures caused by it), and the browser application benchmark suites, whose images need a large package rebuild.
 
 Changelog: none (inert without a `direct-entry` kernel, which no shipped build uses).

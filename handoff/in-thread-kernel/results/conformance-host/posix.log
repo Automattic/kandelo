@@ -630,3 +630,599 @@ PASS  pthread_rwlockattr_setpshared/1-1
 PASS  raise/1-1
 PASS  raise/1-2
 PASS  raise/10000-1
+PASS  raise/2-1
+PASS  raise/4-1
+PASS  raise/6-1
+PASS  raise/7-1
+
+===== sched_get_priority_max =====
+
+PASS  sched_get_priority_max/1-1
+PASS  sched_get_priority_max/1-2
+SKIP  sched_get_priority_max/1-3 (unsupported)
+PASS  sched_get_priority_max/1-4
+PASS  sched_get_priority_max/2-1
+
+===== sched_get_priority_min =====
+
+PASS  sched_get_priority_min/1-1
+PASS  sched_get_priority_min/1-2
+SKIP  sched_get_priority_min/1-3 (unsupported)
+PASS  sched_get_priority_min/1-4
+PASS  sched_get_priority_min/2-1
+
+===== sched_getparam =====
+
+PASS  sched_getparam/1-1
+PASS  sched_getparam/2-1
+PASS  sched_getparam/3-1
+PASS  sched_getparam/4-1
+PASS  sched_getparam/6-1
+
+===== sched_getscheduler =====
+
+PASS  sched_getscheduler/1-1
+PASS  sched_getscheduler/3-1
+PASS  sched_getscheduler/4-1
+PASS  sched_getscheduler/5-1
+PASS  sched_getscheduler/7-1
+
+===== sched_rr_get_interval =====
+
+PASS  sched_rr_get_interval/1-1
+PASS  sched_rr_get_interval/2-1
+PASS  sched_rr_get_interval/3-1
+
+===== sem_close =====
+
+PASS  sem_close/1-1
+PASS  sem_close/2-1
+PASS  sem_close/3-1
+PASS  sem_close/3-2
+
+===== sem_destroy =====
+
+PASS  sem_destroy/3-1
+PASS  sem_destroy/4-1
+
+===== sem_getvalue =====
+
+PASS  sem_getvalue/1-1
+PASS  sem_getvalue/2-1
+PASS  sem_getvalue/2-2
+PASS  sem_getvalue/4-1
+PASS  sem_getvalue/5-1
+
+===== sem_init =====
+
+PASS  sem_init/1-1
+PASS  sem_init/2-1
+PASS  sem_init/2-2
+PASS  sem_init/3-1
+PASS  sem_init/3-2
+PASS  sem_init/3-3
+PASS  sem_init/5-1
+PASS  sem_init/5-2
+PASS  sem_init/6-1
+XFAIL sem_init/7-1 (expected)
+
+===== sem_open =====
+
+PASS  sem_open/1-1
+PASS  sem_open/1-2
+PASS  sem_open/1-3
+PASS  sem_open/1-4
+PASS  sem_open/10-1
+PASS  sem_open/15-1
+PASS  sem_open/2-1
+PASS  sem_open/2-2
+PASS  sem_open/3-1
+PASS  sem_open/4-1
+PASS  sem_open/5-1
+PASS  sem_open/6-1
+
+===== sem_post =====
+
+PASS  sem_post/1-1
+PASS  sem_post/1-2
+PASS  sem_post/2-1
+PASS  sem_post/4-1
+PASS  sem_post/5-1
+PASS  sem_post/6-1
+SKIP  sem_post/8-1 (unsupported)
+
+===== sem_timedwait =====
+
+PASS  sem_timedwait/1-1
+PASS  sem_timedwait/10-1
+PASS  sem_timedwait/11-1
+PASS  sem_timedwait/2-1
+PASS  sem_timedwait/2-2
+PASS  sem_timedwait/3-1
+PASS  sem_timedwait/4-1
+PASS  sem_timedwait/6-1
+PASS  sem_timedwait/6-2
+PASS  sem_timedwait/7-1
+PASS  sem_timedwait/9-1
+
+===== sem_unlink =====
+
+PASS  sem_unlink/1-1
+PASS  sem_unlink/2-1
+PASS  sem_unlink/2-2
+PASS  sem_unlink/3-1
+PASS  sem_unlink/4-1
+PASS  sem_unlink/4-2
+XFAIL sem_unlink/5-1 (expected)
+PASS  sem_unlink/6-1
+PASS  sem_unlink/7-1
+PASS  sem_unlink/9-1
+
+===== sem_wait =====
+
+PASS  sem_wait/1-1
+PASS  sem_wait/1-2
+PASS  sem_wait/11-1
+PASS  sem_wait/12-1
+PASS  sem_wait/13-1
+PASS  sem_wait/3-1
+PASS  sem_wait/5-1
+PASS  sem_wait/7-1
+
+===== sigaddset =====
+
+PASS  sigaddset/1-1
+PASS  sigaddset/1-2
+PASS  sigaddset/1-3
+PASS  sigaddset/2-1
+PASS  sigaddset/4-1
+
+===== sigaltstack =====
+
+PASS  sigaltstack/1-1
+PASS  sigaltstack/10-1
+PASS  sigaltstack/11-1
+PASS  sigaltstack/12-1
+PASS  sigaltstack/2-1
+PASS  sigaltstack/3-1
+PASS  sigaltstack/5-1
+PASS  sigaltstack/6-1
+PASS  sigaltstack/7-1
+PASS  sigaltstack/8-1
+PASS  sigaltstack/9-1
+
+===== sigdelset =====
+
+PASS  sigdelset/1-1
+PASS  sigdelset/1-2
+PASS  sigdelset/1-3
+PASS  sigdelset/1-4
+PASS  sigdelset/4-1
+
+===== sigemptyset =====
+
+PASS  sigemptyset/1-1
+PASS  sigemptyset/2-1
+
+===== sigfillset =====
+
+PASS  sigfillset/1-1
+PASS  sigfillset/2-1
+
+===== sighold =====
+
+PASS  sighold/1-1
+PASS  sighold/2-1
+PASS  sighold/3-1
+
+===== sigignore =====
+
+PASS  sigignore/1-1
+PASS  sigignore/4-1
+PASS  sigignore/5-1
+PASS  sigignore/6-1
+PASS  sigignore/6-2
+
+===== sigismember =====
+
+PASS  sigismember/3-1
+PASS  sigismember/4-1
+PASS  sigismember/5-1
+
+===== signal =====
+
+PASS  signal/1-1
+PASS  signal/2-1
+PASS  signal/3-1
+PASS  signal/5-1
+PASS  signal/6-1
+PASS  signal/7-1
+
+===== sigpending =====
+
+PASS  sigpending/1-1
+PASS  sigpending/1-2
+PASS  sigpending/1-3
+PASS  sigpending/2-1
+
+===== sigprocmask =====
+
+PASS  sigprocmask/10-1
+PASS  sigprocmask/12-1
+PASS  sigprocmask/15-1
+PASS  sigprocmask/17-1
+PASS  sigprocmask/4-1
+PASS  sigprocmask/5-1
+PASS  sigprocmask/6-1
+PASS  sigprocmask/7-1
+PASS  sigprocmask/8-1
+PASS  sigprocmask/8-2
+PASS  sigprocmask/8-3
+PASS  sigprocmask/9-1
+
+===== sigqueue =====
+
+PASS  sigqueue/1-1
+PASS  sigqueue/10-1
+PASS  sigqueue/11-1
+PASS  sigqueue/12-1
+PASS  sigqueue/2-1
+PASS  sigqueue/2-2
+PASS  sigqueue/3-1
+PASS  sigqueue/4-1
+PASS  sigqueue/5-1
+PASS  sigqueue/6-1
+PASS  sigqueue/7-1
+PASS  sigqueue/8-1
+PASS  sigqueue/9-1
+
+===== sigrelse =====
+
+PASS  sigrelse/1-1
+PASS  sigrelse/2-1
+PASS  sigrelse/3-1
+
+===== sigset =====
+
+PASS  sigset/1-1
+PASS  sigset/10-1
+PASS  sigset/2-1
+PASS  sigset/3-1
+PASS  sigset/4-1
+PASS  sigset/5-1
+PASS  sigset/6-1
+PASS  sigset/7-1
+PASS  sigset/8-1
+PASS  sigset/9-1
+
+===== sigsuspend =====
+
+PASS  sigsuspend/1-1
+PASS  sigsuspend/3-1
+PASS  sigsuspend/4-1
+PASS  sigsuspend/6-1
+
+===== sigtimedwait =====
+
+PASS  sigtimedwait/1-1
+PASS  sigtimedwait/2-1
+PASS  sigtimedwait/4-1
+PASS  sigtimedwait/5-1
+PASS  sigtimedwait/6-1
+
+===== sigwaitinfo =====
+
+PASS  sigwaitinfo/1-1
+PASS  sigwaitinfo/2-1
+PASS  sigwaitinfo/3-1
+PASS  sigwaitinfo/5-1
+PASS  sigwaitinfo/6-1
+PASS  sigwaitinfo/7-1
+PASS  sigwaitinfo/8-1
+PASS  sigwaitinfo/9-1
+
+===== strchr =====
+
+PASS  strchr/1-1
+
+===== strcpy =====
+
+PASS  strcpy/1-1
+
+===== strftime =====
+
+PASS  strftime/1-1
+PASS  strftime/2-1
+PASS  strftime/3-1
+
+===== strlen =====
+
+PASS  strlen/1-1
+
+===== strncpy =====
+
+PASS  strncpy/1-1
+PASS  strncpy/2-1
+
+===== time =====
+
+PASS  time/1-1
+
+===== Open POSIX Test Suite Results =====
+PASS:       252
+FAIL:       0
+XFAIL:      5
+XPASS:      0
+SKIP:       3
+BUILD:      0
+UNRESOLVED: 0
+TIMEOUT:    0
+SETUP:   0
+TOTAL:      260
+
+-- PASS (252) --
+  PASS  asctime/1-1
+  PASS  clock/1-1
+  PASS  clock/2-1
+  PASS  ctime/1-1
+  PASS  difftime/1-1
+  PASS  fsync/4-1
+  PASS  fsync/5-1
+  PASS  fsync/7-1
+  PASS  gmtime/1-1
+  PASS  gmtime/2-1
+  PASS  kill/1-1
+  PASS  kill/1-2
+  PASS  kill/2-1
+  PASS  kill/2-2
+  PASS  kill/3-1
+  PASS  killpg/1-1
+  PASS  killpg/1-2
+  PASS  killpg/2-1
+  PASS  killpg/4-1
+  PASS  killpg/5-1
+  PASS  killpg/6-1
+  PASS  killpg/8-1
+  PASS  localtime/1-1
+  PASS  mktime/1-1
+  PASS  mlock/10-1
+  PASS  mlock/5-1
+  PASS  mlock/8-1
+  PASS  munlock/10-1
+  PASS  munlock/11-1
+  PASS  munlock/7-1
+  PASS  munlockall/5-1
+  PASS  munmap/2-1
+  PASS  munmap/3-1
+  PASS  munmap/4-1
+  PASS  munmap/8-1
+  PASS  munmap/9-1
+  PASS  pthread_barrierattr_setpshared/1-1
+  PASS  pthread_barrierattr_setpshared/2-1
+  PASS  pthread_condattr_setpshared/1-1
+  PASS  pthread_condattr_setpshared/1-2
+  PASS  pthread_condattr_setpshared/2-1
+  PASS  pthread_mutexattr_setpshared/1-1
+  PASS  pthread_mutexattr_setpshared/1-2
+  PASS  pthread_mutexattr_setpshared/2-1
+  PASS  pthread_mutexattr_setpshared/2-2
+  PASS  pthread_mutexattr_setpshared/3-1
+  PASS  pthread_mutexattr_setpshared/3-2
+  PASS  pthread_rwlockattr_setpshared/1-1
+  PASS  raise/1-1
+  PASS  raise/1-2
+  PASS  raise/10000-1
+  PASS  raise/2-1
+  PASS  raise/4-1
+  PASS  raise/6-1
+  PASS  raise/7-1
+  PASS  sched_get_priority_max/1-1
+  PASS  sched_get_priority_max/1-2
+  PASS  sched_get_priority_max/1-4
+  PASS  sched_get_priority_max/2-1
+  PASS  sched_get_priority_min/1-1
+  PASS  sched_get_priority_min/1-2
+  PASS  sched_get_priority_min/1-4
+  PASS  sched_get_priority_min/2-1
+  PASS  sched_getparam/1-1
+  PASS  sched_getparam/2-1
+  PASS  sched_getparam/3-1
+  PASS  sched_getparam/4-1
+  PASS  sched_getparam/6-1
+  PASS  sched_getscheduler/1-1
+  PASS  sched_getscheduler/3-1
+  PASS  sched_getscheduler/4-1
+  PASS  sched_getscheduler/5-1
+  PASS  sched_getscheduler/7-1
+  PASS  sched_rr_get_interval/1-1
+  PASS  sched_rr_get_interval/2-1
+  PASS  sched_rr_get_interval/3-1
+  PASS  sem_close/1-1
+  PASS  sem_close/2-1
+  PASS  sem_close/3-1
+  PASS  sem_close/3-2
+  PASS  sem_destroy/3-1
+  PASS  sem_destroy/4-1
+  PASS  sem_getvalue/1-1
+  PASS  sem_getvalue/2-1
+  PASS  sem_getvalue/2-2
+  PASS  sem_getvalue/4-1
+  PASS  sem_getvalue/5-1
+  PASS  sem_init/1-1
+  PASS  sem_init/2-1
+  PASS  sem_init/2-2
+  PASS  sem_init/3-1
+  PASS  sem_init/3-2
+  PASS  sem_init/3-3
+  PASS  sem_init/5-1
+  PASS  sem_init/5-2
+  PASS  sem_init/6-1
+  PASS  sem_open/1-1
+  PASS  sem_open/1-2
+  PASS  sem_open/1-3
+  PASS  sem_open/1-4
+  PASS  sem_open/10-1
+  PASS  sem_open/15-1
+  PASS  sem_open/2-1
+  PASS  sem_open/2-2
+  PASS  sem_open/3-1
+  PASS  sem_open/4-1
+  PASS  sem_open/5-1
+  PASS  sem_open/6-1
+  PASS  sem_post/1-1
+  PASS  sem_post/1-2
+  PASS  sem_post/2-1
+  PASS  sem_post/4-1
+  PASS  sem_post/5-1
+  PASS  sem_post/6-1
+  PASS  sem_timedwait/1-1
+  PASS  sem_timedwait/10-1
+  PASS  sem_timedwait/11-1
+  PASS  sem_timedwait/2-1
+  PASS  sem_timedwait/2-2
+  PASS  sem_timedwait/3-1
+  PASS  sem_timedwait/4-1
+  PASS  sem_timedwait/6-1
+  PASS  sem_timedwait/6-2
+  PASS  sem_timedwait/7-1
+  PASS  sem_timedwait/9-1
+  PASS  sem_unlink/1-1
+  PASS  sem_unlink/2-1
+  PASS  sem_unlink/2-2
+  PASS  sem_unlink/3-1
+  PASS  sem_unlink/4-1
+  PASS  sem_unlink/4-2
+  PASS  sem_unlink/6-1
+  PASS  sem_unlink/7-1
+  PASS  sem_unlink/9-1
+  PASS  sem_wait/1-1
+  PASS  sem_wait/1-2
+  PASS  sem_wait/11-1
+  PASS  sem_wait/12-1
+  PASS  sem_wait/13-1
+  PASS  sem_wait/3-1
+  PASS  sem_wait/5-1
+  PASS  sem_wait/7-1
+  PASS  sigaddset/1-1
+  PASS  sigaddset/1-2
+  PASS  sigaddset/1-3
+  PASS  sigaddset/2-1
+  PASS  sigaddset/4-1
+  PASS  sigaltstack/1-1
+  PASS  sigaltstack/10-1
+  PASS  sigaltstack/11-1
+  PASS  sigaltstack/12-1
+  PASS  sigaltstack/2-1
+  PASS  sigaltstack/3-1
+  PASS  sigaltstack/5-1
+  PASS  sigaltstack/6-1
+  PASS  sigaltstack/7-1
+  PASS  sigaltstack/8-1
+  PASS  sigaltstack/9-1
+  PASS  sigdelset/1-1
+  PASS  sigdelset/1-2
+  PASS  sigdelset/1-3
+  PASS  sigdelset/1-4
+  PASS  sigdelset/4-1
+  PASS  sigemptyset/1-1
+  PASS  sigemptyset/2-1
+  PASS  sigfillset/1-1
+  PASS  sigfillset/2-1
+  PASS  sighold/1-1
+  PASS  sighold/2-1
+  PASS  sighold/3-1
+  PASS  sigignore/1-1
+  PASS  sigignore/4-1
+  PASS  sigignore/5-1
+  PASS  sigignore/6-1
+  PASS  sigignore/6-2
+  PASS  sigismember/3-1
+  PASS  sigismember/4-1
+  PASS  sigismember/5-1
+  PASS  signal/1-1
+  PASS  signal/2-1
+  PASS  signal/3-1
+  PASS  signal/5-1
+  PASS  signal/6-1
+  PASS  signal/7-1
+  PASS  sigpending/1-1
+  PASS  sigpending/1-2
+  PASS  sigpending/1-3
+  PASS  sigpending/2-1
+  PASS  sigprocmask/10-1
+  PASS  sigprocmask/12-1
+  PASS  sigprocmask/15-1
+  PASS  sigprocmask/17-1
+  PASS  sigprocmask/4-1
+  PASS  sigprocmask/5-1
+  PASS  sigprocmask/6-1
+  PASS  sigprocmask/7-1
+  PASS  sigprocmask/8-1
+  PASS  sigprocmask/8-2
+  PASS  sigprocmask/8-3
+  PASS  sigprocmask/9-1
+  PASS  sigqueue/1-1
+  PASS  sigqueue/10-1
+  PASS  sigqueue/11-1
+  PASS  sigqueue/12-1
+  PASS  sigqueue/2-1
+  PASS  sigqueue/2-2
+  PASS  sigqueue/3-1
+  PASS  sigqueue/4-1
+  PASS  sigqueue/5-1
+  PASS  sigqueue/6-1
+  PASS  sigqueue/7-1
+  PASS  sigqueue/8-1
+  PASS  sigqueue/9-1
+  PASS  sigrelse/1-1
+  PASS  sigrelse/2-1
+  PASS  sigrelse/3-1
+  PASS  sigset/1-1
+  PASS  sigset/10-1
+  PASS  sigset/2-1
+  PASS  sigset/3-1
+  PASS  sigset/4-1
+  PASS  sigset/5-1
+  PASS  sigset/6-1
+  PASS  sigset/7-1
+  PASS  sigset/8-1
+  PASS  sigset/9-1
+  PASS  sigsuspend/1-1
+  PASS  sigsuspend/3-1
+  PASS  sigsuspend/4-1
+  PASS  sigsuspend/6-1
+  PASS  sigtimedwait/1-1
+  PASS  sigtimedwait/2-1
+  PASS  sigtimedwait/4-1
+  PASS  sigtimedwait/5-1
+  PASS  sigtimedwait/6-1
+  PASS  sigwaitinfo/1-1
+  PASS  sigwaitinfo/2-1
+  PASS  sigwaitinfo/3-1
+  PASS  sigwaitinfo/5-1
+  PASS  sigwaitinfo/6-1
+  PASS  sigwaitinfo/7-1
+  PASS  sigwaitinfo/8-1
+  PASS  sigwaitinfo/9-1
+  PASS  strchr/1-1
+  PASS  strcpy/1-1
+  PASS  strftime/1-1
+  PASS  strftime/2-1
+  PASS  strftime/3-1
+  PASS  strlen/1-1
+  PASS  strncpy/1-1
+  PASS  strncpy/2-1
+  PASS  time/1-1
+
+-- XFAIL (5) --
+  XFAIL mlock/12-1
+  XFAIL munmap/1-1
+  XFAIL munmap/1-2
+  XFAIL sem_init/7-1
+  XFAIL sem_unlink/5-1
+
+-- SKIP (3) --
+  SKIP  sched_get_priority_max/1-3
+  SKIP  sched_get_priority_min/1-3
+  SKIP  sem_post/8-1
+
