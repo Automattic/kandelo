@@ -56,6 +56,7 @@ HOMEBREW_NO_INSTALL_FROM_API=1
 HOMEBREW_BREW_GIT_REMOTE=https://github.com/kandelo-dev/brew
 HOMEBREW_CORE_GIT_REMOTE=https://github.com/kandelo-dev/homebrew-core
 HOMEBREW_TEST_TIMEOUT_SECS=1800
+HOMEBREW_BOOTSNAP_GEM_PATH=/usr/lib/ruby/4.0.0/bootsnap
 ```
 
 `HOMEBREW_TEST_TIMEOUT_SECS` comes from one measurement: ncurses' `brew
@@ -63,6 +64,12 @@ test` took 11m24s in the guest and 1m03s natively on the same machine.
 1800 s leaves 2.6 times that. Upstream calls the variable private API, so
 an image that installs Homebrew checks that `test.rb` still reads it.
 Lower it as Kandelo gets faster.
+
+`HOMEBREW_BOOTSNAP_GEM_PATH` turns on Homebrew's bootsnap, which keeps
+Homebrew's Ruby files compiled and its load path listed between `brew`
+commands. Homebrew sets it only for its Portable Ruby; Kandelo's Ruby ships
+bootsnap the same way (`packages/registry/ruby/README.md`), so the image
+names it, and checks that the file is there.
 
 ## How a program runs
 
