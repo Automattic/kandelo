@@ -269,10 +269,12 @@ host_proc_write_bytes(pid, guest_addr_u64, src, len) → 0 | -errno
 host_getaddrinfo(host, port, buf, len) → count
 ```
 
-The filesystem imports are handle-only: each `*at` call resolves one path
-component relative to a directory handle the host issued, and the kernel uses
-them only for host directories mounted beneath its own `/`
-(`crates/runtime-core/src/hostdir.rs`). The listing above is abridged;
+The filesystem imports are handle-only: the host looks up plain names
+relative to a directory handle it issued and never resolves a path, and the
+kernel uses them only for host directories mounted beneath its own `/`
+(`crates/runtime-core/src/hostdir.rs`). Each `*at` call names one component;
+`host_lstat_components` names a run of them that the kernel's own walk is
+about to look up, and follows no symlink. The listing above is abridged;
 `crates/shared/src/lib.rs` and `abi/snapshot.json` hold the full import set.
 
 The shared Node/browser `host_getrandom` adapter allocates an independent

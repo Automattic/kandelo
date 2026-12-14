@@ -2221,6 +2221,16 @@ const auditAllowances: AuditAllowance[] = [
     why: "The host_fstatat import binds its exact pointer formal to the generated fixed stat capacity before any directory-handle or name resolution runs.",
   },
   {
+    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( statsPtr, statsLen, "host_lstat_components stats destination", )',
+    disposition: "rust-lent",
+    why: "The host_lstat_components import binds its exact pointer and byte-length formals before any directory-handle or name resolution runs; the host writes only whole stat records that fit.",
+  },
+  {
+    key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( outcomePtr, HOST_COMPONENT_WALK_OUTCOME_SIZE, "host_lstat_components outcome destination", )',
+    disposition: "rust-lent",
+    why: "The host_lstat_components import binds its exact outcome pointer formal to the fixed 16-byte outcome capacity before any directory-handle or name resolution runs.",
+  },
+  {
     key: 'host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-destination-factory-call::this.#rustLentKernelDestination( statfsPtr, WASM_STATFS_SIZE, "host_fstatfs destination", )',
     disposition: "rust-lent",
     why: "The exact-handle host_fstatfs import binds its pointer formal to the generated fixed filesystem-stat capacity before retained-route policy lookup.",

@@ -36,6 +36,20 @@ pub struct HostAppendOutcome {
     pub end: u64,
 }
 
+/// How far [`HostIO::host_lstat_components`] got.
+///
+/// `count` names were looked up, their metadata written in order. The walk
+/// stopped after a name that is not a directory, at the end of the names,
+/// or because looking up the next name failed with `stopped`. `anchor` is a
+/// new directory handle for the directory holding the last name looked up,
+/// which the caller owns and must close; `None` when that is `dir` itself.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HostComponentWalk {
+    pub count: usize,
+    pub stopped: Option<Errno>,
+    pub anchor: Option<i64>,
+}
+
 /// Trait for host I/O operations that the kernel delegates to the runtime.
 pub trait HostIO {
     /// Open `name` — exactly one path component — relative to a directory
@@ -195,6 +209,24 @@ pub trait HostIO {
         _name: &[u8],
         _flags: u32,
     ) -> Result<WasmStat, Errno> {
+        Err(Errno::ENOSYS)
+    }
+    /// `host_fstatat(dir, name, AT_SYMLINK_NOFOLLOW)` for each name of
+    /// `names` in turn, each looked up in the directory the one before it
+    /// named: one host call for a run of components the kernel's path walk
+    /// is about to look up one by one.
+    ///
+    /// `names` holds plain names joined by `/`: never empty, `.` or `..`.
+    /// The walk follows no symlink and stops after the first name that is
+    /// not a directory, so it reaches exactly what the per-name calls would
+    /// and the host still never resolves a path. At most `stats.len()` names
+    /// are looked up.
+    fn host_lstat_components(
+        &mut self,
+        _dir: i64,
+        _names: &[u8],
+        _stats: &mut [WasmStat],
+    ) -> Result<HostComponentWalk, Errno> {
         Err(Errno::ENOSYS)
     }
     /// Query filesystem policy through an already-open exact host object.

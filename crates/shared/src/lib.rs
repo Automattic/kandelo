@@ -2545,7 +2545,11 @@ pub mod abi {
     ///     (`host_task_cpu_time`).
     /// 54: host stat and inspection records carry preferred I/O size and allocated blocks.
     /// 55: Rust classifies ordinary fork launch failures reported by the host.
-    pub const HOST_ADAPTER_VERSION: u32 = 56;
+    /// 56: the host reports a transport-observed TCP reset
+    ///     (`kernel_report_tcp_peer_reset`).
+    /// 57: the kernel looks up a run of names on a host mount in one call
+    ///     (`host_lstat_components`).
+    pub const HOST_ADAPTER_VERSION: u32 = 57;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

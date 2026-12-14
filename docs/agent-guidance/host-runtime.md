@@ -195,9 +195,14 @@ that operation. See [the migration reflection](../architecture-reflections.md#mo
 
 ## The host filesystem contract is handle-only
 
-**A host resolves at most one path component, relative to a directory handle
-it previously issued. It never receives a guest path, a mount prefix, a `..`,
-or a symlink chain.**
+**The host never resolves a path. It looks up plain names relative to a
+directory handle it previously issued, and never receives a guest path, a
+mount prefix, a `..`, or a symlink chain.** Each `*at` import names one
+component. `host_lstat_components` names several, chosen by the kernel's own
+walk: the host looks each up in the directory the one before it named,
+follows no symlink, and stops at the first name that is not a directory. It
+reaches exactly what the same no-follow `fstatat` calls would reach one at a
+time, so how the path resolves stays the kernel's decision.
 
 The kernel owns the POSIX namespace. It serves `/` and the scratch mounts
 itself (`crates/runtime-core/src/rootfs.rs`, `tmpfs.rs`), and the host is only
@@ -212,7 +217,11 @@ operation a single component.
 What this means when you touch host code:
 
 - **Do not add a path-taking host import.** Anything shaped like "resolve the
-  rest of this path for me" is the defect this contract removed.
+  rest of this path for me" is the defect this contract removed. A list of
+  plain names is not a path when the kernel picks every name, decides from
+  its own mount table that one mount serves them all, and uses an answer only
+  where it would have asked the host that exact question
+  (`crates/runtime-core/src/hostdir.rs`, `Prefetch`).
 - **A directory is an ordinary handle.** `host_openat(..., O_DIRECTORY)` issues
   it, `host_readdir` iterates it, `host_close` releases it; there is no
   `closedir`. A host must issue distinct handles for distinct directories (the

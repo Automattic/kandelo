@@ -37,7 +37,7 @@ import {
   OPEN_FLAGS,
   SEEK_WHENCE,
 } from "../generated/abi";
-import { ST_NOSUID, type FileSystemBackend, type DirEntry } from "./types";
+import { ST_NOSUID, type FileSystemBackend, type DirEntry, type LstatChain } from "./types";
 import { DEFAULT_STATFS_BLOCK_SIZE, DEFAULT_STATFS_NAMELEN } from "../statfs";
 
 const MAX_SIGNED_I64 = (1n << 63n) - 1n;
@@ -720,6 +720,37 @@ export class HostFileSystem implements FileSystemBackend {
 
   lstat(path: string): StatResult {
     return this.toStatResult(this.safePath(path, false, true));
+  }
+
+  /**
+   * One native `lstat` per name: `path` is checked once, and every name
+   * after it is a plain name looked up in a directory this walk just saw
+   * was not a symlink, so the joined path cannot leave the mount.
+   */
+  lstatChain(path: string, names: readonly string[]): LstatChain {
+    let current = this.safePath(path);
+    let key = this.pathParts(path).join("/");
+    const root = key === "" ? this.rootPath : nodePath.join(this.rootPath, key);
+    // Record directories as walked only along a path with no symlink in it.
+    let record = current === root;
+    const stats: StatResult[] = [];
+    for (const name of names) {
+      const candidate = current.endsWith(nodePath.sep)
+        ? current + name
+        : current + nodePath.sep + name;
+      let lst: fs.BigIntStats;
+      try {
+        lst = fs.lstatSync(candidate, { bigint: true });
+      } catch (error) {
+        return { stats, stopped: error };
+      }
+      stats.push(this.toStatResult(lst));
+      if (!lst.isDirectory()) break;
+      current = candidate;
+      key = key === "" ? name : `${key}/${name}`;
+      if (record) this.recordWalkedDirectory(key, lst);
+    }
+    return { stats };
   }
 
   statfs(path: string): StatfsResult {

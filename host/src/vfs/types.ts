@@ -73,6 +73,13 @@ export interface FileSystemBackend {
   // Path operations (paths are mount-relative, already resolved)
   stat(path: string): StatResult;
   lstat(path: string): StatResult;
+  /**
+   * Optional: `lstat` of each plain name in turn below the directory `path`,
+   * each in the directory the name before it named, stopping after a
+   * non-directory or at the first failure (`stopped`). A backend offers it
+   * when it can do this with less work than one `lstat` per joined path.
+   */
+  lstatChain?(path: string, names: readonly string[]): LstatChain;
   statfs(path: string): StatfsResult;
   pathconf(path: string, name: number): PathconfValue;
   mkdir(path: string, mode: number): void;
@@ -125,4 +132,11 @@ export interface MountConfig {
   nosuid?: boolean;
   /** @deprecated Private product authority is not used by the VFS router. */
   setIdCapability?: MountSetIdCapability;
+}
+
+/** What [`FileSystemBackend.lstatChain`] found. */
+export interface LstatChain {
+  stats: StatResult[];
+  /** The error looking up the name after the last of `stats` failed with. */
+  stopped?: unknown;
 }

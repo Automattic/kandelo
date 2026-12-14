@@ -261,6 +261,41 @@ pub struct HostCursor {
 pub struct HostWalk {
     owned: Vec<i64>,
     open_directories: bool,
+    /// The path the walk looks up next, and that path's last name followed
+    /// by the names the walk will look up after it, joined by `/`
+    /// ([`set_lookahead`](Self::set_lookahead)).
+    lookahead_path: Vec<u8>,
+    lookahead: Vec<u8>,
+    lookahead_count: usize,
+    /// What one [`HostIO::host_lstat_components`] call found for names the
+    /// walk has not reached yet.
+    prefetch: Option<Prefetch>,
+    /// The host answered `ENOSYS`: look names up one call at a time.
+    batch_unsupported: bool,
+}
+
+/// The most names one [`HostIO::host_lstat_components`] call looks up.
+const LOOKAHEAD_NAMES: usize = 32;
+
+/// Answers a [`HostIO::host_lstat_components`] call gave ahead of the walk.
+///
+/// WHY an entry is used only for its exact path on its own mount: the
+/// kernel decides from its own state alone (mount table, tmpfs and rootfs
+/// claims, devfs, procfs, FIFOs) which filesystem serves a path, and only a
+/// lookup that reaches the host branch of the walk takes an entry. A name
+/// something else serves leaves its entry unused and drops the rest, so a
+/// prefetched answer is only ever the answer to the question the walk would
+/// have asked the host next. A wasted entry cost the host one `lstat`.
+struct Prefetch {
+    mount_root: i64,
+    entries: Vec<PrefetchEntry>,
+    next: usize,
+}
+
+struct PrefetchEntry {
+    path: Vec<u8>,
+    result: Result<WasmStat, Errno>,
+    cursor: Option<HostCursor>,
 }
 
 impl HostWalk {
@@ -270,6 +305,11 @@ impl HostWalk {
         HostWalk {
             owned: Vec::new(),
             open_directories: true,
+            lookahead_path: Vec::new(),
+            lookahead: Vec::new(),
+            lookahead_count: 0,
+            prefetch: None,
+            batch_unsupported: false,
         }
     }
 
@@ -279,6 +319,11 @@ impl HostWalk {
         HostWalk {
             owned: Vec::new(),
             open_directories: false,
+            lookahead_path: Vec::new(),
+            lookahead: Vec::new(),
+            lookahead_count: 0,
+            prefetch: None,
+            batch_unsupported: true,
         }
     }
 
@@ -301,8 +346,18 @@ impl HostWalk {
 
     /// Close every handle this walk opened except those `keep` names.
     pub fn retain(&mut self, host: &mut dyn HostIO, keep: &[Option<HostCursor>]) {
+        let prefetch = &self.prefetch;
         self.owned.retain(|&handle| {
             if keep.iter().flatten().any(|cursor| cursor.dir == handle) {
+                return true;
+            }
+            // A prefetched answer the walk has not reached yet still holds
+            // its directory.
+            if prefetch.as_ref().is_some_and(|prefetch| {
+                prefetch.entries[prefetch.next..]
+                    .iter()
+                    .any(|entry| entry.cursor.is_some_and(|cursor| cursor.dir == handle))
+            }) {
                 return true;
             }
             // A failed close leaves nothing the kernel can do.
@@ -313,8 +368,223 @@ impl HostWalk {
 
     /// Close every handle this walk opened.
     pub fn release(mut self, host: &mut dyn HostIO) {
+        self.prefetch = None;
         self.retain(host, &[]);
     }
+
+    /// Whether the walk should tell this walk which names come next: it
+    /// looks names up on a host and holds no prefetched answers.
+    pub fn wants_lookahead(&self) -> bool {
+        self.open_directories && !self.batch_unsupported && self.prefetch.is_none()
+    }
+
+    /// Tell the walk that its next lookup is `path`, whose last name is
+    /// `name`. [`add_lookahead`](Self::add_lookahead) then names the lookups
+    /// that follow it.
+    pub fn set_lookahead(&mut self, path: &[u8], name: &[u8]) {
+        self.lookahead_path.clear();
+        self.lookahead_path.extend_from_slice(path);
+        self.lookahead.clear();
+        self.lookahead.extend_from_slice(name);
+        self.lookahead_count = 1;
+    }
+
+    /// Add the next name the walk will look up, returning whether it wants
+    /// more. Names stop at the first `.` or `..`, which a host never
+    /// receives.
+    pub fn add_lookahead(&mut self, name: &[u8]) -> bool {
+        if self.lookahead_count == 0
+            || self.lookahead_count == LOOKAHEAD_NAMES
+            || matches!(name, b"" | b"." | b"..")
+        {
+            return false;
+        }
+        self.lookahead.push(b'/');
+        self.lookahead.extend_from_slice(name);
+        self.lookahead_count += 1;
+        true
+    }
+
+    /// The prefetched answer for `path` on the mount `root`, if it is the
+    /// next one. Any other lookup drops the rest: the walk has left the run
+    /// of names it prefetched.
+    fn take_prefetched(
+        &mut self,
+        root: i64,
+        path: &[u8],
+    ) -> Option<Result<(WasmStat, Option<HostCursor>), Errno>> {
+        let prefetch = self.prefetch.as_mut()?;
+        let answer = match prefetch.entries.get(prefetch.next) {
+            Some(entry) if prefetch.mount_root == root && entry.path == path => {
+                prefetch.next += 1;
+                Some(entry.result.map(|stat| (stat, entry.cursor)))
+            }
+            _ => None,
+        };
+        if answer.is_none() || prefetch.next == prefetch.entries.len() {
+            self.prefetch = None;
+        }
+        answer
+    }
+
+    /// Look up `path` and the lookahead names after it with one host call,
+    /// keep the answers for the steps that follow, and return `path`'s.
+    /// `None` leaves the lookup to the one-name-at-a-time walk: there is no
+    /// lookahead for `path`, the host cannot batch, or the host stopped
+    /// before `path` because an ancestor changed.
+    fn prefetch_run(
+        &mut self,
+        host: &mut dyn HostIO,
+        root: i64,
+        path: &[u8],
+        components: &[&[u8]],
+        parent: Option<HostCursor>,
+    ) -> Option<Result<(WasmStat, Option<HostCursor>), Errno>> {
+        let count = core::mem::take(&mut self.lookahead_count);
+        // One name is one lookup either way.
+        if self.batch_unsupported || count < 2 || self.lookahead_path.as_slice() != path {
+            return None;
+        }
+        self.lookahead_path.clear();
+        let lookahead = core::mem::take(&mut self.lookahead);
+        // Start from the directory the walk holds: `path`'s parent, its
+        // grandparent (the host then looks the parent up again on the way),
+        // or the mount root.
+        let last = components.len() - 1;
+        let (dir, first) = match parent.filter(|parent| parent.mount_root == root) {
+            Some(HostCursor { dir, opened: true, .. }) => (dir, last),
+            Some(HostCursor { dir, opened: false, .. }) if last > 0 => (dir, last - 1),
+            _ => (root, 0),
+        };
+        let ancestors = last - first;
+        if ancestors >= LOOKAHEAD_NAMES {
+            return None;
+        }
+        let mut names = Vec::with_capacity(path.len() + lookahead.len());
+        for name in &components[first..last] {
+            names.extend_from_slice(name);
+            names.push(b'/');
+        }
+        // Each entry's path, and the names the host is sent, end before the
+        // first name this mount does not serve.
+        let mut paths: Vec<Vec<u8>> = Vec::new();
+        for name in lookahead.split(|&byte| byte == b'/') {
+            let candidate = match paths.last() {
+                None => path.to_vec(),
+                Some(previous) => {
+                    let mut candidate = previous.clone();
+                    candidate.push(b'/');
+                    candidate.extend_from_slice(name);
+                    if !served_by_mount(&candidate, root) {
+                        break;
+                    }
+                    candidate
+                }
+            };
+            if ancestors + paths.len() == LOOKAHEAD_NAMES {
+                break;
+            }
+            if !paths.is_empty() {
+                names.push(b'/');
+            }
+            names.extend_from_slice(name);
+            paths.push(candidate);
+        }
+        let mut stats = alloc::vec![zero_stat(); ancestors + paths.len()];
+        let walked = match host.host_lstat_components(dir, &names, &mut stats) {
+            Ok(walked) => walked,
+            Err(Errno::ENOSYS) => {
+                self.batch_unsupported = true;
+                return None;
+            }
+            Err(_) => return None,
+        };
+        if let Some(anchor) = walked.anchor {
+            self.owned.push(anchor);
+        }
+        let count = walked.count.min(stats.len());
+        // The anchor holds the last name looked up, so it is that name's
+        // cursor as a lookup one name at a time leaves it (`opened: false`)
+        // and the cursor of the directory before it (`opened: true`).
+        let cursor_at = |at: usize| {
+            let anchor = walked.anchor?;
+            let opened = if at + 1 == count {
+                false
+            } else if at + 2 == count {
+                true
+            } else {
+                return None;
+            };
+            Some(HostCursor { mount_root: root, dir: anchor, opened })
+        };
+        let mut entries = Vec::with_capacity(paths.len() + 1);
+        for (index, entry_path) in paths.into_iter().enumerate() {
+            let at = ancestors + index;
+            let result = if at < count {
+                Ok(stats[at])
+            } else if at == count {
+                match walked.stopped {
+                    Some(error) => Err(error),
+                    None => break,
+                }
+            } else {
+                break;
+            };
+            let cursor = match &result {
+                Ok(stat) if is_directory(stat) => cursor_at(at),
+                _ => None,
+            };
+            entries.push(PrefetchEntry {
+                path: entry_path,
+                result,
+                cursor,
+            });
+        }
+        if entries.is_empty() {
+            return None;
+        }
+        self.prefetch = Some(Prefetch {
+            mount_root: root,
+            entries,
+            next: 0,
+        });
+        self.take_prefetched(root, path)
+    }
+}
+
+fn is_directory(stat: &WasmStat) -> bool {
+    stat.st_mode & S_IFMT == S_IFDIR
+}
+
+fn zero_stat() -> WasmStat {
+    WasmStat {
+        st_dev: 0,
+        st_ino: 0,
+        st_mode: 0,
+        st_nlink: 0,
+        st_uid: 0,
+        st_gid: 0,
+        st_size: 0,
+        st_atime_sec: 0,
+        st_atime_nsec: 0,
+        st_mtime_sec: 0,
+        st_mtime_nsec: 0,
+        st_ctime_sec: 0,
+        st_ctime_nsec: 0,
+        _pad: 0,
+        st_rdev: 0,
+        st_blksize: 0,
+        st_blocks: 0,
+    }
+}
+
+/// Whether the walk would ask the host mount `root` about `path`: no
+/// nearer foreign mount, tmpfs or rootfs claims it. A name this misjudges
+/// costs one wasted host `lstat`, never a wrong answer (see [`Prefetch`]).
+fn served_by_mount(path: &[u8], root: i64) -> bool {
+    !crate::tmpfs::claims_path(path)
+        && !crate::rootfs::claims_path(path)
+        && locate(path).is_ok_and(|(owner, _)| owner == root)
 }
 
 /// `lstat(2)` for a walk that visits a path's ancestors first, returning
@@ -333,6 +603,14 @@ pub fn lstat_from(
         return lstat(host, path).map(|stat| (stat, None));
     }
     let (root, components) = locate(path)?;
+    if let Some(answer) = walk.take_prefetched(root, path) {
+        return answer;
+    }
+    if !components.is_empty() {
+        if let Some(answer) = walk.prefetch_run(host, root, path, &components, parent) {
+            return answer;
+        }
+    }
     let Some((&name, parents)) = components.split_last() else {
         // The path is the mount root itself, already open as its own cursor.
         let stat = host.host_fstatat(root, b".", wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW)?;
