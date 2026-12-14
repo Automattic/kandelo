@@ -34,7 +34,7 @@ The output is laid out as the `/usr` tree the compiler runs from:
 | `lib/swift/` | Swift modules for `kandelo/wasm32`, SwiftShims and Clang's builtin headers |
 | `lib/swift_static/kandelo/` | The static runtime and standard library, `swiftrt.o` and `static-executable-args.lnk` |
 | `share/swift/swiftc-target.args` | The C SDK target flags every Swift compile for Kandelo passes |
-| `share/licenses/{swift,llvm,cmark}/` | Upstream licenses |
+| `share/licenses/{swift,cmark}/` | Upstream licenses; Swift's LLVM license is `swift/LLVM-LICENSE.TXT` |
 
 The output carries no driver (`swiftc`): compiles run `swift-frontend
 -frontend -c` and links run the guest `wasm32posix-cc`, as

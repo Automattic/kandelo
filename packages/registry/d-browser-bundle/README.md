@@ -12,7 +12,7 @@ one archive rooted for a lazy mount at `/usr`:
 | `include/d/{druntime,phobos,ldc}` | D imports |
 | `lib/d/` | `libdruntime-ldc.a` and `libphobos2-ldc.a`, built inside Kandelo; `libkandelo-continuation.a` and `kandelo-abi.o` |
 | `share/man/man1/dub*.1` | DUB's pages; LDC ships none |
-| `share/licenses/{ldc,phobos,llvm,dub}/` | Upstream licenses |
+| `share/licenses/{ldc,phobos,dub}/` | Upstream licenses; LLVM's license is `ldc/LLVM-LICENSE.TXT` |
 
 `ldc2.conf` and `kandelo-d-link` use `/usr` paths, so the archive works only
 at that mount point. A guest also needs the Kandelo C/C++ SDK

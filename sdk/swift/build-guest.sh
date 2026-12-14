@@ -199,9 +199,12 @@ done
 mkdir -p "$stage/usr/bin" "$stage/usr/share/swift"
 cp "$repo/sdk/swift/swiftc-target.args" "$stage/usr/share/swift/"
 licenses="$stage/usr/share/licenses"
-mkdir -p "$licenses/swift" "$licenses/llvm" "$licenses/cmark"
+# The license of Swift's LLVM goes under swift/, not a shared llvm/
+# directory: the SDK image's clang owns that path, and another optional
+# compiler built on LLVM (LDC) would collide with it in a shell that adds both.
+mkdir -p "$licenses/swift" "$licenses/cmark"
 install -m 0644 "$checkout/swift/LICENSE.txt" "$licenses/swift/LICENSE.txt"
-install -m 0644 "$checkout/llvm-project/llvm/LICENSE.TXT" "$licenses/llvm/LICENSE.TXT"
+install -m 0644 "$checkout/llvm-project/llvm/LICENSE.TXT" "$licenses/swift/LLVM-LICENSE.TXT"
 install -m 0644 "$checkout/cmark/COPYING" "$licenses/cmark/COPYING"
 scripts/run-wasm-fork-instrument.sh "$swift_build/bin/swift-frontend.wasm" \
     -o "$stage/usr/bin/swift-frontend"
