@@ -599,7 +599,14 @@ export class VirtualPlatformIO implements PlatformIO {
     if ((flags & OPEN_FLAGS.O_DIRECTORY) !== 0) {
       // Confirm it is a directory before handing back an anchor, so a
       // non-directory component fails here rather than at first use.
-      const st = dir.backend.stat(path);
+      // O_NOFOLLOW refuses a final symlink, as open(2) does: the kernel
+      // walks with it after resolving every symlink itself, so a symlink
+      // here means the tree changed under its walk.
+      const noFollow = (flags & OPEN_FLAGS.O_NOFOLLOW) !== 0;
+      const st = noFollow ? dir.backend.lstat(path) : dir.backend.stat(path);
+      if (noFollow && (st.mode & FILE_MODES.S_IFMT) === FILE_MODES.S_IFLNK) {
+        throw new Error(`ELOOP: too many symbolic links: ${path}`);
+      }
       if ((st.mode & FILE_MODES.S_IFMT) !== FILE_MODES.S_IFDIR) {
         throw new Error(`ENOTDIR: not a directory: ${path}`);
       }

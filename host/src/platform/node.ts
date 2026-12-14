@@ -442,7 +442,15 @@ export class NodePlatformIO implements PlatformIO {
     if ((flags & OPEN_FLAGS.O_DIRECTORY) !== 0) {
       // Confirm it is a directory before issuing an anchor, so a
       // non-directory component fails here rather than at first use.
-      const st = fs.statSync(this.rewritePath(path), { bigint: true });
+      // O_NOFOLLOW refuses a final symlink, as open(2) does: the kernel
+      // walks with it after resolving every symlink itself.
+      const native = this.rewritePath(path);
+      const st = (flags & OPEN_FLAGS.O_NOFOLLOW) !== 0
+        ? fs.lstatSync(native, { bigint: true })
+        : fs.statSync(native, { bigint: true });
+      if (st.isSymbolicLink()) {
+        throw makeFsError("ELOOP", `too many symbolic links: ${path}`);
+      }
       if (!st.isDirectory()) {
         throw makeFsError("ENOTDIR", `not a directory: ${path}`);
       }
