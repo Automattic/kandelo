@@ -2141,8 +2141,7 @@ from the image, where 7 did (`--version` and similar).
 ### Building in /tmp
 
 The kernel serves `/tmp` from its own tmpfs, which the host cannot see, so
-a build in `/tmp` (Homebrew builds in `HOMEBREW_TEMP`, which is `/tmp`)
-stays in the guest. Mount a host directory at exactly `/tmp` and the
+a build in `/tmp` stays in the guest. Mount a host directory at exactly `/tmp` and the
 kernel gives `/tmp` to it instead:
 
 ```ts
