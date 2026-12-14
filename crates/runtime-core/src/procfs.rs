@@ -972,13 +972,13 @@ fn entry_ids(entry: &ProcfsEntry) -> (u32, u8) {
         ProcfsEntry::KandeloFilesystemMemory => (0, 24),
         ProcfsEntry::KandeloSharedMappingFailures => (0, 25),
         ProcfsEntry::Comm(pid) => (*pid, 26),
-        ProcfsEntry::KandeloMemgroupsDir => (0, 27),
-        ProcfsEntry::KandeloMemgroupsMachine => (0, 28),
+        ProcfsEntry::KandeloMemgroupsDir => (0, 28),
+        ProcfsEntry::KandeloMemgroupsMachine => (0, 29),
         // A group id, not a pid: the type id keeps the two apart.
-        ProcfsEntry::KandeloMemgroupDir(group) => (*group, 29),
-        ProcfsEntry::KandeloMemgroupStatus(group) => (*group, 30),
-        ProcfsEntry::KandeloMemgroupProcs(group) => (*group, 31),
-        ProcfsEntry::MemGroup(pid) => (*pid, 32),
+        ProcfsEntry::KandeloMemgroupDir(group) => (*group, 30),
+        ProcfsEntry::KandeloMemgroupStatus(group) => (*group, 31),
+        ProcfsEntry::KandeloMemgroupProcs(group) => (*group, 32),
+        ProcfsEntry::MemGroup(pid) => (*pid, 33),
     }
 }
 
@@ -1481,22 +1481,22 @@ pub(crate) fn dir_entries(
             entries.try_push((crate::IoBuffer::copy_from(b"writeback_losses")?, DT_REG, procfs_ino(0, 23)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"fs_memory")?, DT_REG, procfs_ino(0, 24)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"shared_mapping_failures")?, DT_REG, procfs_ino(0, 25)))?;
-            entries.try_push((crate::IoBuffer::copy_from(b"memgroups")?, DT_DIR, procfs_ino(0, 27)))?;
+            entries.try_push((crate::IoBuffer::copy_from(b"memgroups")?, DT_DIR, procfs_ino(0, 28)))?;
         }
         ProcfsEntry::KandeloMemgroupsDir => {
-            entries.try_push((crate::IoBuffer::copy_from(b"machine")?, DT_REG, procfs_ino(0, 28)))?;
+            entries.try_push((crate::IoBuffer::copy_from(b"machine")?, DT_REG, procfs_ino(0, 29)))?;
             let groups = crate::process_table::global_memory_groups();
             let mut cursor = 0;
             while let Some(group) = groups.next_group(cursor) {
                 cursor = group.as_raw();
                 let name = crate::IoBuffer::formatted(format_args!("{}", cursor))?;
-                entries.try_push((name, DT_DIR, procfs_ino(cursor, 29)))?;
+                entries.try_push((name, DT_DIR, procfs_ino(cursor, 30)))?;
             }
         }
         ProcfsEntry::KandeloMemgroupDir(group) => {
             crate::process_table::global_memory_groups().resolve_group(group)?;
-            entries.try_push((crate::IoBuffer::copy_from(b"status")?, DT_REG, procfs_ino(group, 30)))?;
-            entries.try_push((crate::IoBuffer::copy_from(b"procs")?, DT_REG, procfs_ino(group, 31)))?;
+            entries.try_push((crate::IoBuffer::copy_from(b"status")?, DT_REG, procfs_ino(group, 31)))?;
+            entries.try_push((crate::IoBuffer::copy_from(b"procs")?, DT_REG, procfs_ino(group, 32)))?;
         }
         ProcfsEntry::PidDir(pid) => {
             // /proc/<pid>/: fd, fdinfo (dirs), status files, mount tables, cwd/exe/root symlinks
@@ -1508,7 +1508,7 @@ pub(crate) fn dir_entries(
             entries.try_push((crate::IoBuffer::copy_from(b"comm")?, DT_REG, procfs_ino(pid, 26)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"environ")?, DT_REG, procfs_ino(pid, 14)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"maps")?, DT_REG, procfs_ino(pid, 15)))?;
-            entries.try_push((crate::IoBuffer::copy_from(b"memgroup")?, DT_REG, procfs_ino(pid, 32)))?;
+            entries.try_push((crate::IoBuffer::copy_from(b"memgroup")?, DT_REG, procfs_ino(pid, 33)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"mounts")?, DT_REG, procfs_ino(pid, 5)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"mountinfo")?, DT_REG, procfs_ino(pid, 6)))?;
             entries.try_push((crate::IoBuffer::copy_from(b"cwd")?, DT_LNK, procfs_ino(pid, 16)))?;
