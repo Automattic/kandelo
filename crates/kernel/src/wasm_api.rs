@@ -2894,6 +2894,29 @@ pub extern "C" fn kernel_set_cpu_count(count: u32) -> u32 {
     syscalls::set_online_cpus(count)
 }
 
+/// Report the host machine's memory and load, which `sysinfo` returns:
+/// `total_ram` and `free_ram` in bytes, and the 1-, 5- and 15-minute load
+/// averages in Linux's fixed point (the load times 65536). The host calls
+/// this at boot and again just before the kernel services each `sysinfo`,
+/// so programs read current figures. A free figure above the total is
+/// clamped to it. Returns 0. Without the call, `sysinfo` fails with ENOSYS
+/// rather than report figures nobody measured.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_set_machine_usage(
+    total_ram: u64,
+    free_ram: u64,
+    load_1: u32,
+    load_5: u32,
+    load_15: u32,
+) -> i32 {
+    syscalls::set_machine_usage(syscalls::MachineUsage {
+        total_ram,
+        free_ram,
+        loads: [load_1, load_5, load_15],
+    });
+    0
+}
+
 /// Register the set of *foreign* mount prefixes still mounted under `/` after
 /// the host hands `/` ownership to the overlay (for example `/var/lib/kandelo-tests/runner`
 /// session-seed host mounts and extra `HostFileSystem` mounts). `ptr..len` is a NUL-separated list of canonical absolute mount
@@ -8654,7 +8677,12 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
             if output_pointer.is_null() {
                 return -(Errno::EFAULT as i32);
             }
-            let info = match syscalls::sys_sysinfo() {
+            let mut host = WasmHostIO;
+            let uptime_seconds = crate::kmsg::machine_uptime_nsec(&mut host).unwrap_or(0) / 1_000_000_000;
+            let table = unsafe { &*PROCESS_TABLE.0.get() };
+            // Linux counts tasks: each process's main thread and its others.
+            let tasks = table.iter().map(|process| 1 + process.threads.len()).sum();
+            let info = match syscalls::sys_sysinfo(uptime_seconds, tasks) {
                 Ok(info) => info,
                 Err(error) => return -(error as i32),
             };

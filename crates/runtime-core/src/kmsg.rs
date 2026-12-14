@@ -699,6 +699,16 @@ fn monotonic_nsec<H: HostIO + ?Sized>(host: &mut H) -> Option<u64> {
     u64::try_from(sec).ok()?.checked_mul(1_000_000_000)?.checked_add(u64::try_from(nsec).ok()?)
 }
 
+/// Nanoseconds since the machine booted, on the clock `/dev/kmsg`
+/// timestamps use: the host's `CLOCK_MONOTONIC` rebased to the ring's first
+/// reading, which boot's identity record takes. `sysinfo` reports it as the
+/// machine's uptime, so it agrees with `dmesg`. `None` when the host cannot
+/// read the clock.
+pub fn machine_uptime_nsec<H: HostIO + ?Sized>(host: &mut H) -> Option<u64> {
+    let raw = monotonic_nsec(host)?;
+    Some(with_ring(|ring| ring.rebase(raw)))
+}
+
 fn format_event(args: core::fmt::Arguments<'_>) -> EventText {
     use core::fmt::Write;
     let mut text = EventText { bytes: [0; KMSG_MAX_TEXT_BYTES + 1], len: 0 };
@@ -1477,6 +1487,16 @@ mod tests {
         reset_test_ring();
         klog(&mut ClockHost::at(777, 0), KlogSite::BootIdentity, format_args!("again"));
         assert_eq!(logged()[0].1, 0);
+    }
+
+    #[test]
+    fn machine_uptime_counts_from_the_boot_record_on_the_kmsg_clock() {
+        reset_test_ring();
+        klog(&mut ClockHost::at(90, 0), KlogSite::BootIdentity, format_args!("boot"));
+        assert_eq!(machine_uptime_nsec(&mut ClockHost::at(125, 7)), Some(35_000_000_007));
+        // A later record lands at the same instant `sysinfo` would report.
+        klog(&mut ClockHost::at(125, 7), KlogSite::BootIdentity, format_args!("later"));
+        assert_eq!(logged().last().unwrap().1, 35_000_000_007);
     }
 
     #[test]

@@ -37,7 +37,7 @@ import type { OpfsImageIntegrity } from "./vfs/opfs-image-reader";
  *   const exitCode = await host.spawn(programBytes, ["hello"], { env: [...] });
  *   await host.destroy();
  */
-import type { ImageBuildDeterminism } from "./types";
+import type { ImageBuildDeterminism, MachineUsage } from "./types";
 import { snapshotPersistentImageReadBinding, type PersistentImageReadBinding } from "./vfs/image-integrity";
 import type { WasmModuleCacheStats } from "./wasm-module-cache";
 import type { GpuDeviceState, KgpuHostStatus } from "./kgpu/kgpu-host";
@@ -216,6 +216,15 @@ export interface NodeKernelHostOptions {
    * and entropy, what it reports must not depend on the building machine.
    */
   cpuCount?: number;
+  /**
+   * Memory and load the machine reports through `sysinfo` (and so
+   * `sysconf(_SC_PHYS_PAGES)`), in place of this host's current figures
+   * from `os.totalmem()`, `os.freemem()` and `os.loadavg()`, which it
+   * reports by default. An image builder (`imageBuildDeterminism`) reports
+   * none, so its `sysinfo` fails with ENOSYS: what it reports must not
+   * depend on the building machine.
+   */
+  machineUsage?: MachineUsage;
   /** Called when a process writes to stdout */
   onStdout?: (pid: number, data: Uint8Array) => void;
   /** Called when a process writes to stderr */
@@ -654,6 +663,8 @@ export class NodeKernelHost {
             ),
             cpuCount: this.options.cpuCount
               ?? (this.options.imageBuildDeterminism === undefined ? availableParallelism() : 1),
+            machineUsage: this.options.machineUsage
+              ?? (this.options.imageBuildDeterminism === undefined ? "host" : undefined),
             exchangeByteLimit: exchangeByteLimit(DEFAULT_KERNEL_MAX_PAGES),
             exchangeActivation: this.options.exchange?.activation ?? "on-demand",
           },

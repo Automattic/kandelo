@@ -2673,6 +2673,7 @@
       "kernel_rootfs_stat_lease",
       "kernel_rootfs_supports_stat_lease",
       "kernel_set_cpu_count",
+      "kernel_set_machine_usage",
       "kernel_set_max_addr",
       "kernel_set_mmap_base",
       "kernel_settle_wakeup_events",
@@ -5578,6 +5579,11 @@
       "kind": "func",
       "name": "kernel_set_input_canvas_dims",
       "signature": "(i32,i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_set_machine_usage",
+      "signature": "(i64,i64,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",

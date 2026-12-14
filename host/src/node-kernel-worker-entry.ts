@@ -42,7 +42,7 @@ import {
   writeSync,
 } from "node:fs";
 import { Readable } from "node:stream";
-import { tmpdir } from "node:os";
+import { freemem, loadavg, tmpdir, totalmem } from "node:os";
 import type { ResolvedStore } from "./vfs/resolved-store";
 import { openNodeDeferredByteStorage } from "./vfs/node-deferred-byte-storage";
 import { basename, dirname, isAbsolute, join } from "node:path";
@@ -186,7 +186,7 @@ import {
 } from "./process-generation-detach";
 import { ProcessMemoryCreatorGate } from "./process-memory-creator-gate";
 import { sampleProcessMemoryStats } from "./fork-mechanism-trace";
-import type { PlatformIO } from "./types";
+import type { MachineUsage, PlatformIO } from "./types";
 import type {
   CentralizedWorkerInitMessage,
   CentralizedThreadInitMessage,
@@ -1086,6 +1086,22 @@ async function acquireRootfsStorageLock(path: string): Promise<import("node:sqli
   }
 }
 
+/**
+ * The `KernelConfig.machineUsage` source for an init message's
+ * `machineUsage`: this host's current figures for `"host"`, fixed figures,
+ * or none.
+ */
+function nodeMachineUsage(
+  setting: InitMessage["config"]["machineUsage"],
+): (() => MachineUsage) | undefined {
+  if (setting === undefined) return undefined;
+  if (setting !== "host") return () => setting;
+  return () => {
+    const [load1, load5, load15] = loadavg();
+    return { totalRam: totalmem(), freeRam: freemem(), loads: [load1, load5, load15] };
+  };
+}
+
 async function handleInit(msg: InitMessage) {
   observeProcessGenerations = msg.observeProcessGenerations === true;
   if (observeProcessGenerations) generationObservations.enable();
@@ -1257,6 +1273,7 @@ async function handleInit(msg: InitMessage) {
       // instrument here; the option is still parsed for host parity.
       imageBuildDeterminism: msg.config.imageBuildDeterminism,
       cpuCount: msg.config.cpuCount,
+      machineUsage: nodeMachineUsage(msg.config.machineUsage),
       // The kgpu GPU worker: renderer "null" unless the embedder supplied a
       // WebGL 2 factory (kgpu-node.ts).
       kgpu: nodeKgpuConfig(msg.config.kgpuWebGL2Factory, msg.config.displayPort),

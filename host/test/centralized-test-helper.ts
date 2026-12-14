@@ -46,7 +46,7 @@ import {
 import type { ForkExternrefGeneration } from "../src/fork-reference-broker";
 import type { HostDiagnostic } from "../src/host-diagnostic";
 import type { CentralizedWorkerInitMessage, CentralizedThreadInitMessage, WorkerToHostMessage } from "../src/worker-protocol";
-import type { PlatformIO } from "../src/types";
+import type { MachineUsage, PlatformIO } from "../src/types";
 import { nodeKgpuConfig } from "../src/kgpu-node";
 import type { KgpuHostStatus } from "../src/kgpu/kgpu-host";
 import { groupedFixture, writeGroupedFixtureVariant } from "./support/grouped-fixture";
@@ -183,6 +183,8 @@ export interface RunProgramOptions {
   forkCopy?: ForkAddressSpaceCopy;
   /** Processors the machine reports (NodeKernelHost default when omitted). */
   cpuCount?: number;
+  /** Memory and load the machine reports (the Node host's own when omitted). */
+  machineUsage?: MachineUsage;
   /** Custom PlatformIO (defaults to NodePlatformIO).
    *  When provided, forces main-thread mode (PlatformIO can't be serialized). */
   io?: PlatformIO;
@@ -353,6 +355,7 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     maxProcessMemoryBytes: options.maxProcessMemoryBytes,
     forkCopy: options.forkCopy,
     cpuCount: options.cpuCount,
+    machineUsage: options.machineUsage,
     rootfsImage,
     rootfsMountSpec: options.rootfsNosuid === undefined
       ? undefined

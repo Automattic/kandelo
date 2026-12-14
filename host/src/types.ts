@@ -49,6 +49,24 @@ export interface KernelConfig {
    * the machine has one processor.
    */
   cpuCount?: number;
+  /**
+   * The host machine's memory and load as of now, which `sysinfo` returns
+   * and musl's `sysconf(_SC_PHYS_PAGES)` reads. Called at boot and before
+   * each `sysinfo`. Absent, `sysinfo` fails with ENOSYS rather than report
+   * figures nobody measured; image builders leave it absent, since what
+   * they report must not depend on the building machine.
+   */
+  machineUsage?: () => MachineUsage | undefined;
+}
+
+/** The host machine's memory and load. See {@link KernelConfig.machineUsage}. */
+export interface MachineUsage {
+  /** Bytes of memory the host has. */
+  totalRam: number;
+  /** Bytes of that memory not in use. */
+  freeRam: number;
+  /** Load averages over 1, 5 and 15 minutes, as `os.loadavg()` gives them. */
+  loads: readonly [number, number, number];
 }
 
 /** See {@link KernelConfig.imageBuildDeterminism}. */
