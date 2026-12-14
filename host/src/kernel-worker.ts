@@ -89,6 +89,7 @@ import { VblankClock } from "./dri/vblank-clock";
 import { ABSOLUTE_POINTER_EXTENT, type MouseInputPacket } from "./input/input-source.js";
 import {
   createKernelEntryScopedInstance,
+  hasValidatedKernelEntryExport,
   invokeKernelEntrySerializedHostOperation,
   isKernelExportFailure,
   KernelEntryGate,
@@ -7841,18 +7842,46 @@ export class CentralizedKernelWorker {
     }
   }
 
-  private checkHandwrittenProcessAddressArguments(
-    channel: ChannelInfo,
-    syscallNr: number,
+  // WHY: methods rather than per-call closures: this check runs for every
+  // syscall, and closures over the argument arrays were allocated even for
+  // syscalls (the common case) that carry no process address.
+  #checkProcessPointerArgument(
     args: number[],
     stagedArgs: ChannelScalarValue[],
     rawArgs: readonly bigint[],
+    pointerWidth: 4 | 8,
+    index: number,
+    field: string,
   ): void {
-    const pointerWidth = this.getPtrWidth(channel.pid);
-    const pointer = (index: number, field: string): void => {
-      const raw = rawArgs[index] ?? 0n;
-      const physical = canonicalGuestUnsignedScalar(
-        raw,
+    const raw = rawArgs[index] ?? 0n;
+    const physical = canonicalGuestUnsignedScalar(
+      raw,
+      pointerWidth,
+      field,
+    );
+    args[index] = checkedWasmPointer(
+      physical,
+      pointerWidth,
+      field,
+    );
+    // WHY: args is only the JavaScript host-control projection. The kernel
+    // reads stagedArgs, so publish the same already-validated physical bits
+    // there or a wasm64 address above 4 GiB would still alias its low i32.
+    stagedArgs[index] = physical;
+  }
+
+  #checkProcessSizeArgument(
+    args: number[],
+    stagedArgs: ChannelScalarValue[],
+    rawArgs: readonly bigint[],
+    pointerWidth: 4 | 8,
+    index: number,
+    field: string,
+  ): void {
+    let physical: bigint;
+    try {
+      physical = canonicalGuestUnsignedScalar(
+        rawArgs[index] ?? 0n,
         pointerWidth,
         field,
       );
@@ -7861,69 +7890,61 @@ export class CentralizedKernelWorker {
         pointerWidth,
         field,
       );
-      // WHY: args is only the JavaScript host-control projection. The kernel
-      // reads stagedArgs, so publish the same already-validated physical bits
-      // there or a wasm64 address above 4 GiB would still alias its low i32.
-      stagedArgs[index] = physical;
-    };
-    const size = (index: number, field: string): void => {
-      let physical: bigint;
-      try {
-        physical = canonicalGuestUnsignedScalar(
-          rawArgs[index] ?? 0n,
-          pointerWidth,
-          field,
-        );
-        args[index] = checkedWasmPointer(
-          physical,
-          pointerWidth,
-          field,
-        );
-      } catch (error) {
-        throw new KernelScratchError(
-          error instanceof Error ? error.message : `${field} is invalid`,
-          EINVAL,
-        );
-      }
-      stagedArgs[index] = physical;
-    };
-    const rangeEnd = (
-      pointerIndex: number,
-      lengthIndex: number,
-      field: string,
-    ): void => {
-      const end = args[pointerIndex] + args[lengthIndex];
-      if (
-        !Number.isSafeInteger(end)
-        || end < args[pointerIndex]
-      ) {
-        throw new KernelScratchError(`${field} overflows`, EINVAL);
-      }
-      const alignedLength =
-        Math.ceil(args[lengthIndex] / WASM_PAGE_SIZE) * WASM_PAGE_SIZE;
-      if (!Number.isSafeInteger(alignedLength)) {
-        throw new KernelScratchError(
-          `${field} page alignment overflows`,
-          EINVAL,
-        );
-      }
-      const alignedEnd = args[pointerIndex] + alignedLength;
-      if (
-        !Number.isSafeInteger(alignedEnd)
-        || alignedEnd < args[pointerIndex]
-      ) {
-        throw new KernelScratchError(
-          `${field} page-aligned end overflows`,
-          EINVAL,
-        );
-      }
-    };
+    } catch (error) {
+      throw new KernelScratchError(
+        error instanceof Error ? error.message : `${field} is invalid`,
+        EINVAL,
+      );
+    }
+    stagedArgs[index] = physical;
+  }
 
+  #checkProcessRangeEnd(
+    args: number[],
+    pointerIndex: number,
+    lengthIndex: number,
+    field: string,
+  ): void {
+    const end = args[pointerIndex] + args[lengthIndex];
+    if (
+      !Number.isSafeInteger(end)
+      || end < args[pointerIndex]
+    ) {
+      throw new KernelScratchError(`${field} overflows`, EINVAL);
+    }
+    const alignedLength =
+      Math.ceil(args[lengthIndex] / WASM_PAGE_SIZE) * WASM_PAGE_SIZE;
+    if (!Number.isSafeInteger(alignedLength)) {
+      throw new KernelScratchError(
+        `${field} page alignment overflows`,
+        EINVAL,
+      );
+    }
+    const alignedEnd = args[pointerIndex] + alignedLength;
+    if (
+      !Number.isSafeInteger(alignedEnd)
+      || alignedEnd < args[pointerIndex]
+    ) {
+      throw new KernelScratchError(
+        `${field} page-aligned end overflows`,
+        EINVAL,
+      );
+    }
+  }
+
+  private checkHandwrittenProcessAddressArguments(
+    channel: ChannelInfo,
+    syscallNr: number,
+    args: number[],
+    stagedArgs: ChannelScalarValue[],
+    rawArgs: readonly bigint[],
+  ): void {
+    const pointerWidth = this.getPtrWidth(channel.pid);
     switch (syscallNr) {
       case SYS_MMAP:
-        pointer(0, "mmap address");
-        size(1, "mmap length");
-        rangeEnd(0, 1, "mmap range");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "mmap address");
+        this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "mmap length");
+        this.#checkProcessRangeEnd(args, 0, 1, "mmap range");
         return;
       case SYS_MUNMAP:
       case SYS_MPROTECT:
@@ -7932,81 +7953,81 @@ export class CentralizedKernelWorker {
       case SYS_MLOCK:
       case SYS_MLOCK2:
       case SYS_MUNLOCK:
-        pointer(0, `syscall ${syscallNr} address`);
-        size(1, `syscall ${syscallNr} length`);
-        rangeEnd(0, 1, `syscall ${syscallNr} range`);
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, `syscall ${syscallNr} address`);
+        this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 1, `syscall ${syscallNr} length`);
+        this.#checkProcessRangeEnd(args, 0, 1, `syscall ${syscallNr} range`);
         return;
       case SYS_MREMAP: {
-        pointer(0, "mremap old address");
-        size(1, "mremap old length");
-        size(2, "mremap new length");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "mremap old address");
+        this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "mremap old length");
+        this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "mremap new length");
         const flags = Number(BigInt.asUintN(32, rawArgs[3] ?? 0n));
         args[3] = flags;
         if ((flags & MREMAP_FIXED) !== 0) {
-          pointer(4, "mremap fixed address");
-          rangeEnd(4, 2, "mremap fixed range");
+          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "mremap fixed address");
+          this.#checkProcessRangeEnd(args, 4, 2, "mremap fixed range");
         }
-        rangeEnd(0, 1, "mremap old range");
+        this.#checkProcessRangeEnd(args, 0, 1, "mremap old range");
         return;
       }
       case SYS_BRK:
-        pointer(0, "brk address");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "brk address");
         return;
       case SYS_SPAWN:
-        pointer(0, "spawn path pointer");
-        size(1, "spawn path length");
-        pointer(2, "spawn blob pointer");
-        size(3, "spawn blob length");
-        pointer(4, "spawn pid output pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "spawn path pointer");
+        this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "spawn path length");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "spawn blob pointer");
+        this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "spawn blob length");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "spawn pid output pointer");
         return;
       case SYS_EXECVE:
-        pointer(0, "execve path pointer");
-        pointer(1, "execve argv pointer");
-        pointer(2, "execve environment pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "execve path pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "execve argv pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "execve environment pointer");
         return;
       case SYS_EXECVEAT:
-        pointer(1, "execveat path pointer");
-        pointer(2, "execveat argv pointer");
-        pointer(3, "execveat environment pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "execveat path pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "execveat argv pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "execveat environment pointer");
         return;
       case SYS_CLONE: {
         const flags = Number(BigInt.asUintN(32, rawArgs[0] ?? 0n));
         args[0] = flags;
-        pointer(1, "clone stack pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "clone stack pointer");
         // The attachment handed to the new Worker carries this slot even
         // when a future clone variant omits CLONE_SETTLS.
-        pointer(3, "clone TLS pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "clone TLS pointer");
         if ((flags & CLONE_PARENT_SETTID) !== 0) {
-          pointer(2, "clone parent tid pointer");
+          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "clone parent tid pointer");
         }
         if ((flags & (CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID)) !== 0) {
-          pointer(4, "clone child tid pointer");
+          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "clone child tid pointer");
         }
         return;
       }
       case SYS_WAIT4:
-        pointer(1, "wait4 status pointer");
-        pointer(3, "wait4 rusage pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "wait4 status pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "wait4 rusage pointer");
         return;
       case SYS_WAITID:
-        pointer(2, "waitid siginfo pointer");
-        pointer(4, "waitid rusage pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "waitid siginfo pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "waitid rusage pointer");
         return;
       case SYS_FUTEX: {
-        pointer(0, "futex uaddr");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "futex uaddr");
         const op = Number(BigInt.asUintN(32, rawArgs[1] ?? 0n));
         args[1] = op;
         const command =
           op & ~(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME);
         if (command === FUTEX_WAIT || command === FUTEX_WAIT_BITSET) {
-          pointer(3, "futex timeout pointer");
+          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "futex timeout pointer");
         }
         if (
           command === FUTEX_REQUEUE
           || command === FUTEX_CMP_REQUEUE
           || command === FUTEX_WAKE_OP
         ) {
-          pointer(4, "futex uaddr2");
+          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "futex uaddr2");
         }
         return;
       }
@@ -8016,20 +8037,20 @@ export class CentralizedKernelWorker {
       // to bound because it owns the table walk.
       case SYS_SENDMSG:
       case SYS_RECVMSG:
-        pointer(1, "message header pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "message header pointer");
         return;
       case SYS_PSELECT6:
-        pointer(1, "pselect6 read fd_set pointer");
-        pointer(2, "pselect6 write fd_set pointer");
-        pointer(3, "pselect6 except fd_set pointer");
-        pointer(4, "pselect6 timeout pointer");
-        pointer(5, "pselect6 mask descriptor pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "pselect6 read fd_set pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "pselect6 write fd_set pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "pselect6 except fd_set pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "pselect6 timeout pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 5, "pselect6 mask descriptor pointer");
         return;
       case SYS_SELECT:
-        pointer(1, "select read fd_set pointer");
-        pointer(2, "select write fd_set pointer");
-        pointer(3, "select except fd_set pointer");
-        pointer(4, "select timeout pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "select read fd_set pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "select write fd_set pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "select except fd_set pointer");
+        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "select timeout pointer");
         return;
       case SYS_FCNTL: {
         const command = args[1];
@@ -8044,7 +8065,7 @@ export class CentralizedKernelWorker {
           || command === F_OFD_SETLK
           || command === F_OFD_SETLKW
         ) {
-          pointer(2, "fcntl flock pointer");
+          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "fcntl flock pointer");
         }
         return;
       }
@@ -8053,8 +8074,8 @@ export class CentralizedKernelWorker {
       case SYS_READ:
       case SYS_PREAD:
         if ((rawArgs[2] ?? 0n) > BigInt(CH_DATA_SIZE)) {
-          pointer(1, "large I/O buffer pointer");
-          size(2, "large I/O byte count");
+          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "large I/O buffer pointer");
+          this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "large I/O byte count");
         }
         return;
     }
@@ -18878,15 +18899,9 @@ export class CentralizedKernelWorker {
       preparedSignals.delete(channel);
     }
 
-    const exports = this.#kernelInstanceForEntry(entry).exports;
-    const dequeueSignal = exports.kernel_dequeue_signal as
-      ((
-        pid: number,
-        tid: number,
-        outPtr: KernelPointer,
-        outCapacity: number,
-      ) => number) | undefined;
-    if (!dequeueSignal) return 0;
+    const instance = this.#kernelInstanceForEntry(entry);
+    const exports = instance.exports;
+    if (!hasValidatedKernelEntryExport(instance, "kernel_dequeue_signal")) return 0;
 
     const tid = this.guestTidForChannel(channel);
     // Almost every syscall completes with no signal waiting. Rust answers
@@ -20951,11 +20966,9 @@ export class CentralizedKernelWorker {
         .kernel_exchange_take_pending as (() => number) | undefined;
       if (takePending?.() === 1) this.#drainExchangeNotificationsWithinKernelEntry(entry);
     }
-    const exports = this.#kernelInstanceForEntry(entry).exports;
-    const drainFn = exports.kernel_drain_wakeup_events as
-      | ((outPtr: KernelPointer, outLen: number, maxEvents: number) => number)
-      | undefined;
-    if (!drainFn) return;
+    const instance = this.#kernelInstanceForEntry(entry);
+    if (!hasValidatedKernelEntryExport(instance, "kernel_drain_wakeup_events")) return;
+    const exports = instance.exports;
     // Rust settles parked waits and reports whether any record is queued.
     // Lease scratch for the drain only when it is, which is rare: most
     // syscalls change no wait and queue nothing.
