@@ -615,3 +615,18 @@ PASS  pthread_condattr_setpshared/2-1
 ===== pthread_mutexattr_setpshared =====
 
 PASS  pthread_mutexattr_setpshared/1-1
+PASS  pthread_mutexattr_setpshared/1-2
+PASS  pthread_mutexattr_setpshared/2-1
+PASS  pthread_mutexattr_setpshared/2-2
+PASS  pthread_mutexattr_setpshared/3-1
+PASS  pthread_mutexattr_setpshared/3-2
+
+===== pthread_rwlockattr_setpshared =====
+
+PASS  pthread_rwlockattr_setpshared/1-1
+
+===== raise =====
+
+PASS  raise/1-1
+PASS  raise/1-2
+PASS  raise/10000-1

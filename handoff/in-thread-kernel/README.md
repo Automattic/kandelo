@@ -40,10 +40,13 @@ All are based on `develop` cb894dfcf0.
 
 ## In flight when the machine was cleared
 
-- libc-test and sortix `--all` with #2033's host layer on `develop`
-  89068a4dec artifacts (`scripts/conformance-host.sh`, `SKIP_POSIX=1`).
-  Open POSIX had finished: 252 PASS, 0 FAIL, 5 XFAIL. Whatever libc/sortix
-  output exists is in `results/conformance-host/`; rerun if incomplete.
+- Conformance with #2033's host layer (stock kernel) on `develop`
+  89068a4dec artifacts (`scripts/conformance-host.sh`): Open POSIX 252
+  PASS, 0 FAIL, 5 XFAIL, 0 UNRESOLVED; libc-test 306 PASS, 0 FAIL,
+  17 XFAIL, 0 XPASS, 0 TIMEOUT. A second POSIX run and sortix `--all`
+  were still running; rerun sortix if `results/conformance-host/` has
+  no `sortix.log` summary. (`SKIP_POSIX` does not pass through
+  `scripts/dev-shell.sh`; export it inside the script instead.)
 
 ## Results
 
