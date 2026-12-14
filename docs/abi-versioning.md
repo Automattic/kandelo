@@ -16,7 +16,7 @@ this, the project maintains:
 without bumping `ABI_VERSION`.** The check is structural, not a
 convention — CI enforces it.
 
-## Host adapter 56: kernel-owned memory groups
+## Host adapter 57: kernel-owned memory groups
 
 The kernel creates memory groups and decides which one a launch runs in
 ([reference](shared-memory-groups.md#creating-joining-and-ending-groups)).
@@ -391,7 +391,7 @@ leave the program baseline unchanged.
 
 ## Descriptor-backed SDK group variants
 
-(Host adapter 56 replaced this export with
+(Host adapter 57 replaced this export with
 `kernel_launch_exec_target_bind_image(pid, target, image)`, which takes the
 group from the kernel's own launch decision. The binding rules below are
 unchanged.)
@@ -400,7 +400,7 @@ Host-adapter 26 adds optional `kernel_group_exec_target_bind_image(pid, target, 
 
 ## Optional initial grouped path validation
 
-(Removed by host adapter 56: the kernel now decides the group of an initial
+(Removed by host adapter 57: the kernel now decides the group of an initial
 launch itself. This section records the capability as it was.)
 
 `kernel_initial_group_exec_target_admit(pid, target, expectedAbi, out, capacity,
