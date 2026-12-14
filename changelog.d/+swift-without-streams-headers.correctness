@@ -1,0 +1,1 @@
+**The optional Swift compiler builds again.** Its standard library's `Musl` module included the STREAMS headers `<stropts.h>` and `<sys/stropts.h>`, which Kandelo's SDK stopped shipping because Kandelo implements no STREAMS. The module now includes them only when the SDK supplies them. [Swift SDK notes](https://github.com/Automattic/kandelo/blob/main/sdk/swift/README.md)
