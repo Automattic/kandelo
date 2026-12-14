@@ -237,7 +237,12 @@ describe("NodeWorkerAdapter", () => {
       expect(resolve()?.href).toBe(first!.href);
       expect(readFileSync(fileURLToPath(first!), "utf8")).toContain("version = 1");
       expect(readdirSync(root).filter(name => name.startsWith("kandelo-worker-entry-"))).toHaveLength(1);
-      expect(readdirSync(dirname(fileURLToPath(first!)))).toEqual(["worker-entry.mjs"]);
+      expect(readdirSync(dirname(fileURLToPath(first!))).sort()).toEqual(["worker-entry.mjs", "worker-entry.mjs.map"]);
+      // Every guest process Worker parses the bundle, so the source map is
+      // linked, not inlined into it.
+      const bundle = readFileSync(fileURLToPath(first!), "utf8");
+      expect(bundle).toContain("//# sourceMappingURL=worker-entry.mjs.map");
+      expect(bundle).not.toContain("sourceMappingURL=data:");
 
       // A file someone else left at the predictable path is replaced, not run.
       writeFileSync(fileURLToPath(first!), "throw new Error('planted');\n");
