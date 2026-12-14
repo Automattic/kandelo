@@ -505,6 +505,8 @@ interface ThreadWorkerInfo {
   workerAbsence: WorkerAbsence;
   workerQuiescence: WorkerQuiescence;
   execRetirement: WorkerQuiescence;
+  /** Settled when worker-main reports the thread left the guest by exiting. */
+  threadExit: WorkerQuiescence;
   termination?: Promise<void>;
   readiness: ReturnType<typeof createThreadWorkerReadiness>;
 }
@@ -555,7 +557,9 @@ async function terminateThreadWorkers(
       && processWorkerRetirementProven(processes.get(pid)!),
     retirementProven: (thread) => thread.workerAbsence.proven
       || (thread.workerQuiescence.settled
-        && (!requireExecRetirement || thread.execRetirement.settled)),
+        && (!requireExecRetirement
+          || thread.execRetirement.settled
+          || thread.threadExit.settled)),
     terminate: (thread) => thread.termination ?? terminateTrackedWorker(thread.worker),
     release: (thread) => threadExits.release(pid, thread.channelOffset),
   });
@@ -3470,6 +3474,7 @@ async function handleClone(
       generationObservations.threadAbsent(processInfo, threadEntry)),
     workerQuiescence: createWorkerQuiescence(),
     execRetirement: createWorkerQuiescence(),
+    threadExit: createWorkerQuiescence(),
   };
   threadWorkers.get(pid)!.push(threadEntry);
   generationObservations.threadAdmitted(processInfo, threadEntry);
@@ -3560,6 +3565,7 @@ async function handleClone(
     } else if (m.type === "exec_retired" && m.tid === tid) {
       threadEntry.execRetirement.settle();
     } else if (m.type === "thread_exit") {
+      threadEntry.threadExit.settle();
       if (!isCurrentThreadGeneration()) {
         void terminateThreadEntry();
         return;
