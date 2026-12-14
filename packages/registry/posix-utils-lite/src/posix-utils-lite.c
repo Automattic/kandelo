@@ -334,6 +334,13 @@ static int util_getconf(int argc, char **argv) {
         { "PAGE_SIZE", _SC_PAGESIZE, 65536 },
         { "_POSIX_VERSION", _SC_VERSION, 200809L },
         { "POSIX_VERSION", _SC_VERSION, 200809L },
+        /* glibc's and macOS's getconf answer these, and build tools ask:
+         * Homebrew sizes `make -j` from `getconf _NPROCESSORS_ONLN` and
+         * builds one job at a time when it fails. */
+        { "_NPROCESSORS_CONF", _SC_NPROCESSORS_CONF, 1 },
+        { "NPROCESSORS_CONF", _SC_NPROCESSORS_CONF, 1 },
+        { "_NPROCESSORS_ONLN", _SC_NPROCESSORS_ONLN, 1 },
+        { "NPROCESSORS_ONLN", _SC_NPROCESSORS_ONLN, 1 },
     };
     if (argc < 2) {
         fprintf(stderr, "getconf: usage: getconf name [path]\n");
