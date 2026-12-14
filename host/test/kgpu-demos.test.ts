@@ -406,12 +406,19 @@ describe('raylib on kandelo-gl, OpenGL ES 3.0', () => {
       const reopened = Atomics.load(m.stats, COMMITS);
       await until(() => Atomics.load(m.stats, COMMITS) >= reopened + 3 || exited !== null, 4000, detail);
       expect(exited, detail()).toBeNull();
+      expect(await m.host.getGpuStatus()).toMatchObject({ state: 'running', resets: 0 });
       // Q quits the gallery.
       await press(m, KEY_Q, () => exited !== null);
       expect(await within(exit, 60_000, 'raylib-gallery exit after Q'), detail()).toBe(0);
       // Neither asked for multisampling, so neither window has samples.
       expect(trace.samples.filter(n => n > 0), detail()).toEqual([]);
-      expect(await m.host.getGpuStatus()).toMatchObject({ state: 'running', resets: 0 });
+      // The gallery was the display group's last member, so the group ends
+      // with it and the GPU worker hands off: it parks, and no fault counts.
+      for (const deadline = Date.now() + 30_000; (await m.host.getGpuStatus()).state !== 'parked';) {
+        if (Date.now() > deadline) throw Error(`GPU did not park: ${JSON.stringify(await m.host.getGpuStatus())}`);
+        await sleep(20);
+      }
+      expect(await m.host.getGpuStatus()).toMatchObject({ state: 'parked', resets: 0 });
       expect(m.stdout() + m.stderr(), detail()).not.toMatch(/kandelo-gl: |WARNING: (SHADER|GL|DISPLAY|FBO)/);
       expect(m.diagnostics).toEqual([]);
     } finally {
