@@ -2134,7 +2134,7 @@ removes it. It records the actual emitted ranges of source operations,
 then passes a standard source map through the final Binaryen optimization.
 A map rather than DWARF carries lines through preparation because Binaryen
 moves a source map through every pass, while its `wasm-opt` aborts on DWARF
-5 (version 133). The host reads only this compact map, bound to the code it
+5 (versions 133 and 134). The host reads only this compact map, bound to the code it
 describes.
 The flag fails if the input has no usable DWARF; `--keep-names` separately
 retains function names. `--debug-map-if-present` uses available line
