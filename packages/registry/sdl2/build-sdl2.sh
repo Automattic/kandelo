@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build upstream SDL 2 for Kandelo with its unmodified OSS dsp audio
 # backend, its KMSDRM and Wayland video backends, and its direct evdev
-# input path. The Wayland backend (step 12) runs GL clients against
+# input path, including its evdev joystick/game-controller driver for the
+# gamepads a host connects as /dev/input/event2 and up. The Wayland backend (step 12) runs GL clients against
 # wlcompositor through libwayland-client + the wl_egl_window shim
 # (libwayland-egl.a) + libxkbcommon.
 
@@ -84,6 +85,8 @@ patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0006-kmsdrm-cursor-hotspots.patch
 # Device maxima must land on the last pixel, preserving mouse focus.
 patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0007-scale-inclusive-absolute-axes.patch"
 patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0008-prepare-kms-drawable-before-rendering.patch"
+# The evdev joystick driver; configure only offered it to Linux and FreeBSD.
+patch -d "$SRC_DIR" -p1 < "$SCRIPT_DIR/patches/0009-evdev-joystick-on-kandelo.patch"
 
 # --- Wayland pkg-config wiring (step 12b) ------------------------------
 # SDL2's configure gates the Wayland backend on a hard pkg-config probe
@@ -147,6 +150,13 @@ echo "==> Configuring SDL2 with the OSS, KMSDRM, Wayland and evdev backends..."
 # symbols are linked in, not dlopened" — the same path the Vita and WinRT
 # builds take.
 #
+# --enable-joystick builds the evdev joystick driver (SDL_JOYSTICK_LINUX) and
+# the game-controller layer above it. Without udev or inotify (Kandelo has
+# neither), SDL finds devices by rescanning /dev/input whenever its mtime
+# changes. Haptics stay off: the kernel's evdev devices have no EV_FF. HIDAPI
+# stays off: there is no USB HID access, only the evdev devices the host
+# describes.
+#
 # SDL_LoadObject itself is real (--enable-loadso, backed by dlopen):
 # programs such as ScummVM load their own plugins through it. A program
 # that links -ldl gets Kandelo's dynamic loader; one that does not gets
@@ -193,7 +203,7 @@ echo "==> Configuring SDL2 with the OSS, KMSDRM, Wayland and evdev backends..."
         --enable-events \
         --enable-input-events \
         --enable-render \
-        --disable-joystick \
+        --enable-joystick \
         --disable-haptic \
         --disable-hidapi \
         --disable-sensor \
@@ -305,7 +315,7 @@ test -f "$INSTALL_DIR/lib/pkgconfig/sdl2.pc"
 # library that links but cannot open a window. Fail the build instead.
 for feature in SDL_VIDEO_DRIVER_KMSDRM SDL_VIDEO_DRIVER_WAYLAND \
     SDL_VIDEO_OPENGL_ES2 SDL_VIDEO_OPENGL_EGL SDL_INPUT_LINUXEV \
-    SDL_AUDIO_DRIVER_OSS SDL_VIDEO_RENDER_OGL_ES2; do
+    SDL_AUDIO_DRIVER_OSS SDL_VIDEO_RENDER_OGL_ES2 SDL_JOYSTICK_LINUX; do
     grep -q "^#define $feature 1" "$INSTALL_DIR/include/SDL2/SDL_config.h" || {
         echo "ERROR: configure did not enable $feature" >&2
         exit 1
@@ -317,4 +327,4 @@ if grep -q "^#define SDL_RENDER_DISABLED 1" "$INSTALL_DIR/include/SDL2/SDL_confi
     echo "ERROR: SDL's render subsystem is disabled" >&2
     exit 1
 fi
-echo "==> SDL2 static package complete (KMSDRM + Wayland video, evdev input, OSS audio)"
+echo "==> SDL2 static package complete (KMSDRM + Wayland video, evdev input and joysticks, OSS audio)"

@@ -8,8 +8,9 @@
  *
  * The kernel only *implements* a subset of the evdev surface at runtime
  * (keyboard + pointer, the EVIOCG* queries below); ioctls it does not
- * support return ENOTTY. Force-feedback, MT-slot, and keymap structs are
- * not marshalled here.
+ * support return ENOTTY. The force-feedback structs below are defined so
+ * consumers compile; no Kandelo device advertises EV_FF, and EVIOCSFF
+ * returns ENOTTY. MT-slot and keymap structs are not marshalled here.
  *
  * Any change to the struct/ioctl marshalling here is part of the kernel
  * ABI — bump ABI_VERSION.
@@ -121,8 +122,8 @@ struct input_absinfo {
  * against the full ioctl vocabulary. Values are Linux UAPI verbatim. The
  * kernel does not implement these yet and returns ENOTTY at runtime; a
  * portable consumer treats ENOTTY as "unsupported" and degrades. (The
- * keymap-v2, force-feedback, and event-mask ioctls that require extra
- * structs are omitted until they are marshalled.) */
+ * keymap-v2 and event-mask ioctls that require extra structs are omitted
+ * until they are marshalled.) */
 #define EVIOCGREP           _IOR('E', 0x03, unsigned int[2])
 #define EVIOCSREP           _IOW('E', 0x03, unsigned int[2])
 #define EVIOCGKEYCODE       _IOR('E', 0x04, unsigned int[2])
@@ -136,10 +137,121 @@ struct input_absinfo {
 #define EVIOCGSND(len)      _IOC(_IOC_READ, 'E', 0x1a, len)
 #define EVIOCGSW(len)       _IOC(_IOC_READ, 'E', 0x1b, len)
 #define EVIOCSABS(abs)      _IOW('E', 0xc0 + (abs), struct input_absinfo)
+#define EVIOCSFF            _IOW('E', 0x80, struct ff_effect)
 #define EVIOCRMFF           _IOW('E', 0x81, int)
 #define EVIOCGEFFECTS       _IOR('E', 0x84, int)
 #define EVIOCGRAB           _IOW('E', 0x90, int)
 #define EVIOCREVOKE         _IOW('E', 0x91, int)
 #define EVIOCSCLOCKID       _IOW('E', 0xa0, int)
+
+/* --- Force feedback (Linux UAPI verbatim) ---------------------------
+ *
+ * No Kandelo input device advertises EV_FF, so a consumer that checks
+ * EVIOCGBIT(EV_FF) never uploads an effect; EVIOCSFF returns ENOTTY. */
+
+#define FF_STATUS_STOPPED	0x00
+#define FF_STATUS_PLAYING	0x01
+#define FF_STATUS_MAX		0x01
+
+struct ff_replay {
+	__u16 length;
+	__u16 delay;
+};
+
+struct ff_trigger {
+	__u16 button;
+	__u16 interval;
+};
+
+struct ff_envelope {
+	__u16 attack_length;
+	__u16 attack_level;
+	__u16 fade_length;
+	__u16 fade_level;
+};
+
+struct ff_constant_effect {
+	__s16 level;
+	struct ff_envelope envelope;
+};
+
+struct ff_ramp_effect {
+	__s16 start_level;
+	__s16 end_level;
+	struct ff_envelope envelope;
+};
+
+struct ff_condition_effect {
+	__u16 right_saturation;
+	__u16 left_saturation;
+	__s16 right_coeff;
+	__s16 left_coeff;
+	__u16 deadband;
+	__s16 center;
+};
+
+struct ff_periodic_effect {
+	__u16 waveform;
+	__u16 period;
+	__s16 magnitude;
+	__s16 offset;
+	__u16 phase;
+	struct ff_envelope envelope;
+	__u32 custom_len;
+	__s16 *custom_data;
+};
+
+struct ff_rumble_effect {
+	__u16 strong_magnitude;
+	__u16 weak_magnitude;
+};
+
+struct ff_effect {
+	__u16 type;
+	__s16 id;
+	__u16 direction;
+	struct ff_trigger trigger;
+	struct ff_replay replay;
+	union {
+		struct ff_constant_effect constant;
+		struct ff_ramp_effect ramp;
+		struct ff_periodic_effect periodic;
+		struct ff_condition_effect condition[2]; /* One for each axis */
+		struct ff_rumble_effect rumble;
+	} u;
+};
+
+/* Force feedback effect types */
+#define FF_RUMBLE	0x50
+#define FF_PERIODIC	0x51
+#define FF_CONSTANT	0x52
+#define FF_SPRING	0x53
+#define FF_FRICTION	0x54
+#define FF_DAMPER	0x55
+#define FF_INERTIA	0x56
+#define FF_RAMP		0x57
+
+#define FF_EFFECT_MIN	FF_RUMBLE
+#define FF_EFFECT_MAX	FF_RAMP
+
+/* Force feedback periodic effect types */
+#define FF_SQUARE	0x58
+#define FF_TRIANGLE	0x59
+#define FF_SINE		0x5a
+#define FF_SAW_UP	0x5b
+#define FF_SAW_DOWN	0x5c
+#define FF_CUSTOM	0x5d
+
+#define FF_WAVEFORM_MIN	FF_SQUARE
+#define FF_WAVEFORM_MAX	FF_CUSTOM
+
+/* Set ff device properties */
+#define FF_GAIN		0x60
+#define FF_AUTOCENTER	0x61
+
+#define FF_MAX_EFFECTS	FF_GAIN
+
+#define FF_MAX		0x7f
+#define FF_CNT		(FF_MAX+1)
 
 #endif /* _LINUX_INPUT_H */

@@ -1,8 +1,10 @@
 # Gamepad input: hot-pluggable evdev devices
 
-Status: initial goal implemented (2026-11-07). Next goals: enable SDL2/SDL3
-joystick support, then gamepad input in the DOSBox Pure and retro-emulator
-frontends.
+Status: initial goal implemented (2026-11-07). On 2026-11-08 the `sdl2`
+package gained SDL's evdev joystick driver (ScummVM uses the pad through
+it) and the DOSBox Pure frontend reads the pad. Next goals: the LÖVE
+runtime's `love.joystick`, the retro-emulator frontends, `sdl3`, and
+`inotify` on `/dev/input`.
 
 ## Goal
 

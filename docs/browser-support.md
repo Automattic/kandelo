@@ -731,12 +731,24 @@ dmesg logs the connection.
   `0x1209`, product `0x0003`, named after the browser's `Gamepad.id`. It does
   not claim the physical pad's USB vendor and product, because its layout is
   the browser's mapping, not that pad's own report.
+- **SDL programs.** The `sdl2` package builds SDL's evdev joystick driver,
+  so an unmodified SDL program sees the pad through SDL's joystick and game
+  controller APIs. SDL derives the controller mapping from the evdev codes,
+  so every standard control has its game-controller name. With no udev and
+  no `inotify`, SDL rescans `/dev/input` when its `st_mtime` changes, which
+  it checks every three seconds: a pad can take that long to appear.
 - **Not yet.** No rumble (`EV_FF`), no `/dev/input/js*` joystick interface,
-  and no `inotify` on `/dev/input`. Without `inotify`, a scanner such as SDL's
-  Linux joystick backend notices a new node only when `/dev/input`'s
-  `st_mtime` changes, at one-second granularity. The SDL packages are still
-  built without joystick support, and the DOSBox Pure and retro-emulator
-  frontends do not read gamepads yet.
+  and no `inotify` on `/dev/input`. Because SDL compares that mtime in whole
+  seconds, a pad that connects within the same second as SDL's previous
+  scan is missed until the next change. The `sdl3` package is still built
+  without joystick support. LÖVE's runtime and the retro-emulator frontends
+  do not read gamepads yet.
+- **DOSBox Pure.** Its frontend opens the first gamepad it finds and looks
+  again whenever `/dev/input` changes (comparing the full nanosecond mtime,
+  so it does not share SDL's one-second limit). The core then applies its
+  own mapping: a known game's controls, or by default its generic keyboard
+  preset, where the d-pad and left stick are the arrow keys, Start is
+  Enter, and the shoulders are 1 and 2.
 
 The Node host has no Gamepad API, so no pad is ever connected there; tests
 connect devices through the same `connectInputDevice` API the browser source
@@ -1779,14 +1791,16 @@ reports.
 The `dosbox-pure` registry package runs DOS x86 programs inside an
 ordinary Kandelo Wasm process, using the core's interpreter. Its small
 libretro frontend uses `/dev/fb0`, `/dev/dsp`, terminal or evdev keyboard
-input, `/dev/input/mice`, and ordinary VFS files on both hosts. It is
+input, `/dev/input/mice`, a hot-plugged evdev gamepad, and ordinary VFS
+files on both hosts. It is
 included lazily in the browser shell image, with `/usr/bin/dos-play`.
 Run `dos-play --list`, then `dos-play dosdefender`, `dos-play vitetris`
 or `dos-play anarch`. These freely licensed demos download on demand;
 the launcher verifies exact sizes and SHA-256 hashes before unpacking,
 preserves upstream notices, and reuses the installed copy on later runs.
-DOS Defender is pinned to 1.0.1, which retains mouse input; 1.1 requires
-gamepad support that this frontend does not provide. There is no separate
+DOS Defender is pinned to 1.0.1, which retains mouse input; 1.1 replaced
+it with gamepad input, which has not been tried with this frontend's
+gamepad support. There is no separate
 DOS gallery profile. The base shell's **Activities → Apps & Tools → DOS games**
 starts `dos-play keen1`: Commander Keen 1's complete Apogee shareware episode.
 The **Choose game** dock menu switches among Keen and the three freely licensed
