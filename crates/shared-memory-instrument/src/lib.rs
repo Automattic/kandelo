@@ -9,6 +9,8 @@ use wasmparser::{self as p, Operator as O, Parser, Payload};
 
 use sha2::{Digest, Sha256};
 
+mod page_cache;
+
 use wasm_posix_program_abi::program_extensions::{
     memory_group_growth_v1 as growth, memory_group_v3 as layout,
 };
@@ -298,6 +300,14 @@ macro_rules! accesses {
 }
 p::for_each_operator!(accesses);
 
+/// Page-cache fills: read (rights 1) or write (rights 2), widths 1 to 16.
+const FILLS: u32 = 10;
+fn fill_index(rights: u32, width: u64) -> u32 {
+    (rights - 1) * 5 + width.trailing_zeros()
+}
+/// An empty page-cache slot's tag: no zero-extended i32 address a has
+/// a - tag <= PAGE as unsigned 64-bit values.
+const CACHE_EMPTY: i64 = 1 << 32;
 struct ZeroOffset;
 impl Reencode for ZeroOffset {
     type Error = anyhow::Error;
@@ -375,6 +385,16 @@ impl Reencode for Helper<'_> {
         ))
     }
 }
+/// Local indices of a function's page-cache state (see `cached_access`).
+struct Cache<F: Fn(V) -> u32> {
+    /// The temporary holding an access's value operand, by type.
+    value: F,
+    base: u32,
+    filled: u32,
+    /// First tag (i64) and first delta (i32) local, one per slot.
+    tag: u32,
+    delta: u32,
+}
 struct Rewrite<'a> {
     source: Shape,
     helper: Helper<'a>,
@@ -388,8 +408,13 @@ struct Rewrite<'a> {
     wrapper_indices: BTreeMap<Vec<u8>, u32>,
     stop_polls: usize,
     side_module: bool,
+    /// Defined source functions rewritten so far.
+    code_index: u32,
+    cached_sites: u64,
 }
 impl Rewrite<'_> {
+    /// Leaves the poll's result on the stack: 1 when it entered
+    /// vm_checkpoint (page entries may have changed), else 0.
     fn stop_poll(&mut self, function: &mut enc::Function) {
         // Only source-function entries and source loop headers call this.
         // Appended address/queue helpers finish before a source safe point;
@@ -458,6 +483,10 @@ impl Rewrite<'_> {
     fn outlined_access(&self, wrapper: usize) -> u32 {
         self.poll() + 1 + wrapper as u32
     }
+    /// Page-cache fills follow the outlined paths, one per rights and width.
+    fn fill(&self, fill: u32) -> u32 {
+        self.outlined_access(self.wrappers.len()) + fill
+    }
     fn wrapper_type(&self, wrapper: usize) -> u32 {
         self.helper.type_base + self.helper.shape.types.len() as u32 + 2 + wrapper as u32
     }
@@ -485,7 +514,10 @@ impl Rewrite<'_> {
         if self.side_module {
             ts.ty().function([], []);
         }
-        ts.ty().function([], []);
+        // The safe-point poll returns 1 when it entered vm_checkpoint.
+        ts.ty().function([], [V::I32]);
+        // A page-cache fill: (base, offset) -> delta << 32 | page base, or 0.
+        ts.ty().function([V::I32, V::I32], [V::I64]);
         self.types_done = true;
     }
     fn add_functions(&mut self, fs: &mut enc::FunctionSection) {
@@ -511,6 +543,9 @@ impl Rewrite<'_> {
         fs.function(self.poll_type());
         for i in 0..self.wrappers.len() {
             fs.function(self.wrapper_type(i));
+        }
+        for _ in 0..FILLS {
+            fs.function(self.poll_type() + 1);
         }
         self.functions_done = true;
     }
@@ -704,6 +739,164 @@ impl Rewrite<'_> {
             }
         }
     }
+    /// A plain access through page-cache slot `slot`, with the base and the
+    /// access's values on the stack. Hit: base - tag <= PAGE - width -
+    /// offset (unsigned, 64-bit), i.e. [base + offset, + width) lies in the
+    /// slot's page; then the original instruction runs at base + delta.
+    /// Miss: fill the slot, or, when the fill refuses, take the access
+    /// wrapper (which traps where it must).
+    #[allow(clippy::too_many_arguments)]
+    fn cached_access(
+        &self,
+        f: &mut enc::Function,
+        a: &Access,
+        cache: &Cache<impl Fn(V) -> u32>,
+        slot: u32,
+        offset: u32,
+        wrapper: u32,
+        instruction: I<'_>,
+    ) {
+        let width = 1u64 << a.memarg.max_align;
+        let (tag, delta) = (cache.tag + slot, cache.delta + slot);
+        let value = a.values.first().copied();
+        let result = a
+            .result
+            .map_or(enc::BlockType::Empty, enc::BlockType::Result);
+        if let Some(t) = value {
+            f.instruction(&I::LocalSet((cache.value)(t)));
+        }
+        f.instruction(&I::LocalSet(cache.base));
+        f.instruction(&I::Block(result));
+        f.instruction(&I::LocalGet(cache.base));
+        f.instruction(&I::I64ExtendI32U);
+        f.instruction(&I::LocalGet(tag));
+        f.instruction(&I::I64Sub);
+        f.instruction(&I::I64Const(
+            (u64::from(layout::PAGE_BYTES) - width - u64::from(offset)) as i64,
+        ));
+        f.instruction(&I::I64LeU);
+        f.instruction(&I::If(enc::BlockType::Result(V::I32)));
+        f.instruction(&I::LocalGet(cache.base));
+        f.instruction(&I::LocalGet(delta));
+        f.instruction(&I::I32Add);
+        f.instruction(&I::Else);
+        f.instruction(&I::LocalGet(cache.base));
+        f.instruction(&I::I32Const(offset as i32));
+        f.instruction(&I::Call(
+            self.fill(fill_index(if a.write { 2 } else { 1 }, width)),
+        ));
+        f.instruction(&I::LocalTee(cache.filled));
+        f.instruction(&I::I64Eqz);
+        f.instruction(&I::If(enc::BlockType::Empty));
+        f.instruction(&I::LocalGet(cache.base));
+        if let Some(t) = value {
+            f.instruction(&I::LocalGet((cache.value)(t)));
+        }
+        f.instruction(&I::I32Const(offset as i32));
+        f.instruction(&I::Call(wrapper));
+        f.instruction(&I::Br(2)); // out of the outer block, with its result
+        f.instruction(&I::End);
+        // tag = page (low half), delta = frame - page (high half).
+        f.instruction(&I::LocalGet(cache.filled));
+        f.instruction(&I::I64Const(0xffff_ffff));
+        f.instruction(&I::I64And);
+        f.instruction(&I::LocalSet(tag));
+        f.instruction(&I::LocalGet(cache.filled));
+        f.instruction(&I::I64Const(32));
+        f.instruction(&I::I64ShrU);
+        f.instruction(&I::I32WrapI64);
+        f.instruction(&I::LocalTee(delta));
+        f.instruction(&I::LocalGet(cache.base));
+        f.instruction(&I::I32Add);
+        f.instruction(&I::End);
+        if let Some(t) = value {
+            f.instruction(&I::LocalGet((cache.value)(t)));
+        }
+        f.instruction(&instruction);
+        f.instruction(&I::End);
+    }
+    /// A page-cache fill for a plain access of `width` bytes needing
+    /// `rights`: (base, offset) -> (frame - page) << 32 | page, where page
+    /// is the virtual page base of base + offset, or 0 when the access
+    /// wrapper's inline path would not take the access. It makes exactly
+    /// that path's checks (bound root; no unsigned wrap; one page; page
+    /// index below the extent copy; the entry's rights and a nonzero
+    /// frame), so a slot only ever holds a translation the wrapper would
+    /// have used. A nonzero frame makes every success nonzero.
+    fn fill_function(&self, fill: u32) -> enc::Function {
+        let rights = fill / 5 + 1;
+        let width = 1u32 << (fill % 5);
+        let page_mask = layout::PAGE_BYTES as i32 - 1;
+        let mut f = enc::Function::new([(3, V::I32)]);
+        let (root, p, entry) = (2, 3, 4);
+        f.instruction(&I::Block(enc::BlockType::Empty));
+        f.instruction(&I::GlobalGet(self.root()));
+        f.instruction(&I::LocalTee(root));
+        f.instruction(&I::I32Eqz);
+        f.instruction(&I::BrIf(0));
+        f.instruction(&I::LocalGet(0));
+        f.instruction(&I::LocalGet(1));
+        f.instruction(&I::I32Add);
+        f.instruction(&I::LocalTee(p));
+        f.instruction(&I::LocalGet(0));
+        f.instruction(&I::I32LtU);
+        f.instruction(&I::BrIf(0));
+        if width > 1 {
+            f.instruction(&I::LocalGet(p));
+            f.instruction(&I::I32Const(page_mask));
+            f.instruction(&I::I32And);
+            f.instruction(&I::I32Const((layout::PAGE_BYTES - width) as i32));
+            f.instruction(&I::I32GtU);
+            f.instruction(&I::BrIf(0));
+        }
+        f.instruction(&I::LocalGet(p));
+        f.instruction(&I::I32Const(layout::PAGE_BYTES.trailing_zeros() as i32));
+        f.instruction(&I::I32ShrU);
+        f.instruction(&I::LocalTee(entry));
+        f.instruction(&I::GlobalGet(self.extent()));
+        f.instruction(&I::I32GeU);
+        f.instruction(&I::BrIf(0));
+        f.instruction(&I::LocalGet(root));
+        f.instruction(&I::LocalGet(entry));
+        f.instruction(&I::I32Const(2));
+        f.instruction(&I::I32Shl);
+        f.instruction(&I::I32Add);
+        f.instruction(&I::I32Load(enc::MemArg {
+            offset: layout::ROOT_HEADER_BYTES.into(),
+            align: 2,
+            memory_index: 0,
+        }));
+        f.instruction(&I::LocalTee(entry));
+        f.instruction(&I::I32Const(rights as i32));
+        f.instruction(&I::I32And);
+        f.instruction(&I::I32Const(rights as i32));
+        f.instruction(&I::I32Ne);
+        f.instruction(&I::BrIf(0));
+        f.instruction(&I::LocalGet(entry));
+        f.instruction(&I::I32Const(layout::PAGE_BYTES as i32));
+        f.instruction(&I::I32LtU);
+        f.instruction(&I::BrIf(0));
+        // (frame - page) << 32 | page
+        f.instruction(&I::LocalGet(entry));
+        f.instruction(&I::I32Const(!page_mask));
+        f.instruction(&I::I32And);
+        f.instruction(&I::LocalGet(p));
+        f.instruction(&I::I32Const(!page_mask));
+        f.instruction(&I::I32And);
+        f.instruction(&I::LocalTee(p));
+        f.instruction(&I::I32Sub);
+        f.instruction(&I::I64ExtendI32U);
+        f.instruction(&I::I64Const(32));
+        f.instruction(&I::I64Shl);
+        f.instruction(&I::LocalGet(p));
+        f.instruction(&I::I64ExtendI32U);
+        f.instruction(&I::I64Or);
+        f.instruction(&I::Return);
+        f.instruction(&I::End);
+        f.instruction(&I::I64Const(0));
+        f.instruction(&I::End);
+        f
+    }
     /// The safe-point poll at every source function entry and loop header.
     /// It reads what vm_checkpoint reads, in the same order (the group's
     /// run word, the replica's run word, its stop request: acquire loads)
@@ -742,6 +935,7 @@ impl Rewrite<'_> {
         f.instruction(&I::BrIf(0));
         load(&mut f, replica, layout::REPLICA_REQUEST);
         f.instruction(&I::BrIf(0));
+        f.instruction(&I::I32Const(0));
         f.instruction(&I::Return);
         f.instruction(&I::End);
         f.instruction(&I::LocalGet(root));
@@ -751,6 +945,9 @@ impl Rewrite<'_> {
         self.refresh_extent(&mut f, |f| {
             f.instruction(&I::LocalGet(root));
         });
+        // vm_checkpoint may have acknowledged a pause, after which page
+        // entries may have changed: the caller drops its cached pages.
+        f.instruction(&I::I32Const(1));
         f.instruction(&I::End);
         f
     }
@@ -1123,6 +1320,9 @@ impl Reencode for Rewrite<'_> {
         for wrapper in &self.wrappers {
             cs.function(&self.outlined_access_path(wrapper));
         }
+        for fill in 0..FILLS {
+            cs.function(&self.fill_function(fill));
+        }
         Ok(())
     }
     fn parse_function_body(
@@ -1135,27 +1335,129 @@ impl Reencode for Rewrite<'_> {
             .into_iter()
             .map(|r| r.map(|(n, t)| (n, val(t))))
             .collect::<std::result::Result<Vec<_>, _>>()?;
+        let plan = page_cache::plan(&body).map_err(E::UserError)?;
+        let function = self.source.imported_functions + self.code_index;
+        self.code_index += 1;
+        let params = self.source.types[self.source.functions[function as usize] as usize]
+            .params()
+            .len() as u32;
+        // Page-cache locals after the source's: one temporary per value type
+        // an access may carry, the base, the fill result, then tags and deltas.
+        let first = params + locals.iter().map(|(n, _)| *n).sum::<u32>();
+        let cache = Cache {
+            value: |t: V| {
+                first
+                    + match t {
+                        V::I32 => 0,
+                        V::I64 => 1,
+                        V::F32 => 2,
+                        V::F64 => 3,
+                        _ => 4,
+                    }
+            },
+            base: first + 5,
+            filled: first + 6,
+            tag: first + 7,
+            delta: first + 7 + plan.slots,
+        };
+        let mut locals = locals;
+        if plan.slots > 0 {
+            locals.extend([
+                (1, V::I32),
+                (1, V::I64),
+                (1, V::F32),
+                (1, V::F64),
+                (1, V::V128),
+            ]);
+            locals.extend([
+                (1, V::I32),
+                (1, V::I64),
+                (plan.slots, V::I64),
+                (plan.slots, V::I32),
+            ]);
+        }
+        let empty = |f: &mut enc::Function| {
+            for slot in 0..plan.slots {
+                f.instruction(&I::I64Const(CACHE_EMPTY));
+                f.instruction(&I::LocalSet(cache.tag + slot));
+            }
+        };
         let mut f = enc::Function::new(locals);
         self.stop_poll(&mut f);
+        f.instruction(&I::Drop);
+        // Whether each open block lies in a cache region.
+        let mut region = vec![false];
+        let mut ordinal = 0u32;
+        let mut site = 0usize;
         let mut ops = body.get_operators_reader()?;
         while !ops.eof() {
             let op = ops.read()?;
+            if matches!(
+                op,
+                O::Block { .. }
+                    | O::If { .. }
+                    | O::Loop { .. }
+                    | O::Try { .. }
+                    | O::TryTable { .. }
+            ) {
+                let head = plan.heads.contains(&ordinal);
+                ordinal += 1;
+                if head {
+                    // The only way into a region from outside it.
+                    empty(&mut f);
+                }
+                region.push(head || region.last() == Some(&true));
+            } else if matches!(op, O::End | O::Delegate { .. }) && region.len() > 1 {
+                region.pop();
+            }
             if matches!(op, O::Loop { .. }) {
                 f.instruction(&self.instruction(op)?);
                 self.stop_poll(&mut f);
+                if region.last() == Some(&true) {
+                    // A checkpoint may have let page entries change.
+                    f.instruction(&I::If(enc::BlockType::Empty));
+                    empty(&mut f);
+                    f.instruction(&I::End);
+                } else {
+                    f.instruction(&I::Drop);
+                }
                 continue;
             }
             if let Some(a) = access(&op) {
                 let a = a.map_err(E::UserError)?;
                 *self.counts.entry(a.name.into()).or_default() += 1;
-                let key = operation_key(op).map_err(E::UserError)?;
+                let key = operation_key(op.clone()).map_err(E::UserError)?;
                 // A memory32 memarg offset fits in 32 bits (validated). Pass
                 // its bit pattern; the wrapper adds it unsigned and the
                 // outlined path zero-extends it for the 64-bit helper sum.
                 let memarg_offset = u32::try_from(a.memarg.offset)
                     .map_err(|_| error("memory32 offset wider than 32 bits"))?;
-                f.instruction(&I::I32Const(memarg_offset as i32));
-                f.instruction(&I::Call(self.init() + 1 + self.wrapper_indices[&key]));
+                let wrapper = self.init() + 1 + self.wrapper_indices[&key];
+                let slot = if a.atomic {
+                    None
+                } else {
+                    site += 1;
+                    plan.sites[site - 1]
+                };
+                match slot {
+                    Some(slot) => {
+                        self.cached_sites += 1;
+                        let instruction = self.instruction(op)?;
+                        self.cached_access(
+                            &mut f,
+                            &a,
+                            &cache,
+                            slot,
+                            memarg_offset,
+                            wrapper,
+                            instruction,
+                        );
+                    }
+                    None => {
+                        f.instruction(&I::I32Const(memarg_offset as i32));
+                        f.instruction(&I::Call(wrapper));
+                    }
+                }
                 continue;
             }
             match op {
@@ -1352,6 +1654,8 @@ fn translate_kind(
         wrapper_indices,
         stop_polls: 0,
         side_module,
+        code_index: 0,
+        cached_sites: 0,
     };
     let mut module = enc::Module::new();
     rewrite
@@ -1359,7 +1663,7 @@ fn translate_kind(
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     let report = serde_json::json!({"version":layout::VERSION,"layout":layout::LAYOUT,"threadAttach":2,"cooperativeStop":3,"executionBarrier":1,"orderedWaitQueue":2,"kernelGrowth":growth::VERSION,
         "initialPages":initial,"maximumPages":maximum,"accessProfile":"outlined","accessWrappers":rewrite.wrappers.len(),
-        "rewritten":rewrite.counts,"stopPolls":rewrite.stop_polls,
+        "rewritten":rewrite.counts,"stopPolls":rewrite.stop_polls,"pageCacheSites":rewrite.cached_sites,
         "sourceSha256":format!("{:x}",Sha256::digest(source)),"helpersSha256":format!("{:x}",Sha256::digest(helpers))});
     module.section(&enc::CustomSection {
         name: Cow::Borrowed(ARTIFACT_SECTION),

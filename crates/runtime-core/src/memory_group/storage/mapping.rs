@@ -340,6 +340,10 @@ impl Storage {
         Ok(())
     }
 
+    // Translated code keeps page-table translations in locals between
+    // safe points (the shared-memory translator's page cache). That is sound
+    // only because this changes live entries after every replica acknowledged
+    // the pause. See crates/shared-memory-instrument/README.md.
     pub(crate) fn publish_mapping(
         &mut self,
         memory: &mut impl PhysicalMemory,
@@ -439,6 +443,10 @@ impl Storage {
             .transpose()
     }
 
+    // Translated code keeps page-table translations in locals between
+    // safe points (the shared-memory translator's page cache). That is sound
+    // only because this restores live entries after every replica acknowledged
+    // the pause. See crates/shared-memory-instrument/README.md.
     pub(crate) fn rollback_mapping(
         &mut self,
         memory: &mut impl PhysicalMemory,
