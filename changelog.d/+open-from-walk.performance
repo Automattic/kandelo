@@ -1,0 +1,1 @@
+**`open` checks permissions against the path walk.** After resolving a path, `open` and `openat` searched every directory above it again and looked the file up once more before checking access, although the walk had just done both. On a host-directory mount that walked the path twice more: opening a file six names deep under `/usr/local` cost 31 host lookups and now costs 18.
