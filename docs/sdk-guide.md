@@ -501,6 +501,10 @@ that needs a libc function the program does not link.
 -fmacro-prefix-map=<glue>=/usr/src/kandelo-sdk/libc/glue
 # The same three maps use /usr/src/kandelo-sdk/sysroot for the wasm32
 # <sysroot>, or /usr/src/kandelo-sdk/sysroot64 for the wasm64 <sysroot>.
+# A build-machine compile with a -g option (or a response file) also maps
+# clang's resource directory, as reported by `clang -print-resource-dir`,
+# the same three ways to /usr/lib/llvm/lib/clang/<major>, where Kandelo
+# installs it.
 ```
 
 The generic LLVM Wasm triple does not imply an operating system. The SDK
@@ -511,7 +515,12 @@ interfaces such as OSS without misrepresenting the kernel it will run on.
 
 The file, debug, and macro prefix maps cover paths owned and injected by the
 SDK. Linked Wasm debug information and `__FILE__` strings therefore do not
-depend on the checkout containing `libc/glue` or the target sysroot. Build
+depend on the checkout containing `libc/glue` or the target sysroot. DWARF
+also names clang's builtin headers (`__stddef_size_t.h`,
+`__stdarg_va_list.h`, ...), which on the build machine live in a host path
+such as a Nix store directory, so the driver maps clang's resource directory
+to the guest's path too. Finding it runs clang once more, so the driver does
+that only for a compile that may emit debug information. Build
 systems remain responsible for mapping their own source trees and explicit
 dependency prefixes when those paths must also be reproducible.
 
@@ -1712,10 +1721,10 @@ digest; the host still accepts it with a warning during the digest
 rollout.
 
 DWARF from `-g` builds records clang's resource directory, which is
-`/usr/lib/llvm/lib/clang/23` here and a different path on the build
-machine, so `-g` outputs are not byte-identical between the two SDKs.
-[Running SDK tools natively](#running-sdk-tools-natively) maps the
-directory and so produces the guest's `-g` bytes.
+`/usr/lib/llvm/lib/clang/23` here. The build machine's driver maps its own
+resource directory to that path, and so does
+[running SDK tools natively](#running-sdk-tools-natively), so `-g` debug
+information names the same clang header paths on both systems.
 
 Running the build machine's jobs costs time inside Kandelo: a link runs
 several clang processes (job traces and the link itself), and the first

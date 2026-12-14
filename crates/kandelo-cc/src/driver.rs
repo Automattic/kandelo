@@ -51,6 +51,65 @@ fn sdk_source_prefix_map_flags(toolchain: &Toolchain, arch: WasmArch) -> Vec<Str
     flags
 }
 
+/// Where Kandelo installs clang's resource directory (its builtin headers),
+/// followed by the clang major version, as `/usr/lib/llvm/lib/clang/23`.
+const GUEST_CLANG_RESOURCE_PARENT: &str = "/usr/lib/llvm/lib/clang";
+
+/// Map clang's resource directory to the guest's, for a compile that may
+/// emit debug information.
+///
+/// WHY: DWARF names every header a compile included, and clang's builtin
+/// headers (`stddef.h`, `stdarg.h`, ...) live in its resource directory,
+/// which on the build machine is a host path such as
+/// `/nix/store/<hash>-clang-23.1.3-lib/lib/clang/23`. Unmapped, it puts a
+/// build-machine path in every `-g` program, which differs between hosts
+/// and differs from the same program compiled inside Kandelo. The guest's
+/// clang already uses the guest path, and a delegated run maps it the same
+/// way (`crate::delegate`), so `-g` objects are the same on both systems.
+///
+/// Finding the directory runs `clang -print-resource-dir` (about 30 ms), so
+/// only a compile whose arguments might ask for debug information pays for
+/// it: one with any `-g` option, or a response file that might hold one.
+/// Without debug information no output records the resource directory.
+#[cfg(not(target_os = "kandelo"))]
+fn clang_resource_prefix_map_flags(toolchain: &Toolchain, args: &[String]) -> Vec<String> {
+    if !args.iter().any(|arg| arg.starts_with("-g") || arg.starts_with('@')) {
+        return Vec::new();
+    }
+    // One driver run may build several argument lists; probe each compiler
+    // once.
+    static RESOURCE_DIRS: std::sync::Mutex<Vec<(String, Option<String>)>> =
+        std::sync::Mutex::new(Vec::new());
+    let mut known = RESOURCE_DIRS.lock().unwrap_or_else(|poison| poison.into_inner());
+    let resource_dir = match known.iter().find(|(cc, _)| *cc == toolchain.cc) {
+        Some((_, dir)) => dir.clone(),
+        None => {
+            let probe = run(&toolchain.cc, &["-print-resource-dir".to_string()], None);
+            let dir = probe.stdout.trim();
+            let dir = (probe.exit_code == 0 && is_absolute(dir)).then(|| dir.to_string());
+            known.push((toolchain.cc.clone(), dir.clone()));
+            dir
+        }
+    };
+    drop(known);
+    let Some(dir) = resource_dir else {
+        return Vec::new();
+    };
+    let Some(major) = Path::new(&dir).file_name().and_then(|name| name.to_str()) else {
+        return Vec::new();
+    };
+    let destination = format!("{GUEST_CLANG_RESOURCE_PARENT}/{major}");
+    if dir == destination {
+        return Vec::new();
+    }
+    source_prefix_map_flags(&dir, &destination)
+}
+
+#[cfg(target_os = "kandelo")]
+fn clang_resource_prefix_map_flags(_: &Toolchain, _: &[String]) -> Vec<String> {
+    Vec::new()
+}
+
 const STABLE_BUILD_SOURCE_ROOT: &str = "/usr/src/kandelo-build";
 
 fn absolute_env(name: &str) -> Option<String> {
@@ -691,6 +750,7 @@ fn build_clang_args_internal(
     // caller-owned mapping cannot retain a less-specific host path in DWARF.
     let mut sdk_compile_args = if may_run_compile {
         let mut maps = sdk_source_prefix_map_flags(toolchain, arch);
+        maps.extend(clang_resource_prefix_map_flags(toolchain, &filtered));
         maps.extend(recipe_work_prefix_map_flags());
         maps.extend(delegated_prefix_map_flags());
         maps

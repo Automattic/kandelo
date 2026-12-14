@@ -617,6 +617,77 @@ fn maps_sdk_owned_glue_and_sysroot_paths_to_stable_debug_identities() {
     );
 }
 
+/// A toolchain whose clang reports `resource_dir` as its resource directory.
+fn toolchain_with_resource_dir(
+    name: &str,
+    resource_dir: &str,
+) -> (Toolchain, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!(
+        "kandelo-cc-resource-{name}-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let clang = dir.join("clang");
+    std::fs::write(&clang, format!("#!/bin/sh\necho '{resource_dir}'\n")).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&clang, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut toolchain = toolchain();
+    toolchain.cc = clang.to_string_lossy().into_owned();
+    (toolchain, dir)
+}
+
+#[test]
+fn maps_the_build_machine_clang_resource_directory_to_the_guest_one_for_debug_info() {
+    let (toolchain, dir) =
+        toolchain_with_resource_dir("debug", "/nix/store/h-clang-23.1.3-lib/lib/clang/23");
+    let args = build_clang_args(
+        &strings(&["-g", "-O2", "-c", "foo.c", "-o", "foo.o"]),
+        &toolchain,
+        WasmArch::Wasm32,
+        Language::C,
+        None,
+        None,
+    )
+    .unwrap();
+    for kind in ["file", "debug", "macro"] {
+        assert!(has(
+            &args,
+            &format!(
+                "-f{kind}-prefix-map=/nix/store/h-clang-23.1.3-lib/lib/clang/23=/usr/lib/llvm/lib/clang/23"
+            )
+        ));
+    }
+    // A compile without debug information records no header paths, so it
+    // does not pay for the probe.
+    let args = build_clang_args(
+        &strings(&["-O2", "-c", "foo.c", "-o", "foo.o"]),
+        &toolchain,
+        WasmArch::Wasm32,
+        Language::C,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(!args.iter().any(|arg| arg.contains("/nix/store/h-clang")));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn leaves_a_clang_resource_directory_that_is_already_the_guest_one_unmapped() {
+    let (toolchain, dir) = toolchain_with_resource_dir("guest", "/usr/lib/llvm/lib/clang/23");
+    let args = build_clang_args(
+        &strings(&["-g", "-c", "foo.c", "-o", "foo.o"]),
+        &toolchain,
+        WasmArch::Wasm32,
+        Language::C,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(!args.iter().any(|arg| arg.contains("=/usr/lib/llvm/lib/clang/23")));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn uses_an_architecture_specific_stable_identity_for_the_wasm64_sysroot() {
     let args = build_clang_args(
