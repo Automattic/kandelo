@@ -160,16 +160,31 @@ fn check_contained(host: &str, root: &Root, access: Access) -> Result<(), String
         if std::fs::symlink_metadata(existing).is_ok() {
             break;
         }
-        match (existing.parent(), existing.file_name()) {
-            (Some(parent), Some(name)) => {
-                missing.push(name);
-                existing = parent;
-            }
+        // `Path::file_name` is `None` for a final `..`, so read the component.
+        let name = match existing.components().next_back() {
+            Some(std::path::Component::Normal(name)) => name,
+            Some(std::path::Component::ParentDir) => std::ffi::OsStr::new(".."),
             _ => return Err(format!("{host} has no existing directory")),
-        }
+        };
+        let Some(parent) = existing.parent() else {
+            return Err(format!("{host} has no existing directory"));
+        };
+        missing.push(name);
+        existing = parent;
     }
     if missing.iter().any(|name| *name == "..") {
-        return Err(format!("{host} climbs out of a directory that does not exist"));
+        // WHY: a `..` after a directory that does not exist names no file
+        // when the system resolves it, on the guest and the host alike, so
+        // the tool sees the same missing path on both. A tool that drops the
+        // `..` textually instead (as clang does with an include directory)
+        // reaches the path without it, which could leave the mount. Delegate
+        // only when that path is contained too. Configure scripts pass such
+        // paths: ncurses' C++ checks use a literal `-I${srcdir}/../include`.
+        let lexical = normalize(host).ok_or_else(|| format!("{host} climbs above /"))?;
+        if !is_under(&lexical, &root.host) {
+            return Err(format!("{host} climbs out of a directory that does not exist"));
+        }
+        return check_contained(&lexical, root, access);
     }
     let canonical = std::fs::canonicalize(existing)
         .map_err(|error| format!("{} cannot be resolved on the host: {error}", existing.display()))?;
@@ -863,6 +878,29 @@ mod tests {
         let f = fixture("inner");
         let plan = plan(Tool::Cc, &strings(&["-c", "inner/a.c"]), "/build", &f.map).unwrap();
         assert_eq!(plan.args, ["-c", "inner/a.c"]);
+    }
+
+    #[test]
+    fn maps_include_directories_that_step_out_of_a_missing_directory() {
+        // ncurses' configure passes a literal `-I${srcdir}/../include`.
+        let f = fixture("missing-parent");
+        let mapped = plan(
+            Tool::Cc,
+            &strings(&["-c", "src/a.c", "-I${srcdir}/../src", "-I/build/${srcdir}/..", "-Imissing/.."]),
+            "/build",
+            &f.map,
+        )
+        .unwrap();
+        assert_eq!(mapped.args, [
+            "-c".to_string(), "src/a.c".into(), "-I${srcdir}/../src".into(),
+            format!("-I{}", host(&f, "ws/${srcdir}/..")), "-Imissing/..".into(),
+        ]);
+
+        // Without the `..` the path would leave the mount through a symbolic
+        // link, or land outside the working directory's mount.
+        for args in [["-c", "src/a.c", "-Iescape/missing/.."], ["-c", "src/a.c", "-Imissing/../../deps/include"]] {
+            assert!(plan(Tool::Cc, &strings(&args), "/build", &f.map).is_err(), "{args:?}");
+        }
     }
 
     #[test]
