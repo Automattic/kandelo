@@ -60,15 +60,26 @@ same check that selects JSC's process-memory budget):
   termination, destroy, or a fatal kernel failure
   (`host/src/browser-kernel-worker-entry.ts`).
 
-The opt-in memory-group backend has a wider lifetime: another process in the
-same group can allocate after one participant exits. Its browser launch owner
-therefore provisions the complete admitted physical extent before binding the
-first participant (`host/src/browser-kernel-worker-entry.ts`). The group page
-allocator still charges and zeroes individual payload allocations and never
-raises the admitted maximum. This avoids shared `memory.grow` during participant
-teardown without retaining every retired process Worker until group destruction.
-An 8192-page group has a 512 MiB backing buffer immediately; this is not proof
-of resident usage or a memory saving. Browser memory and resource checks remain
+A memory group has a wider lifetime: another process in the same group can
+allocate after one participant exits. The browser kernel worker entry
+therefore reports `MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION` on
+JavaScriptCore (`host/src/browser-kernel-worker-entry.ts`), and the kernel
+creates each group's backing with its whole extent before any participant
+binds. Test fixtures that drive a kernel worker directly report the same flag
+(`host/test/support/fixture-memory-group.ts`). The group page allocator still
+charges and zeroes individual payload allocations and never raises the
+admitted maximum. This avoids shared `memory.grow` during participant teardown
+without retaining every retired process Worker until the group ends. An
+8192-page group has a 512 MiB backing buffer immediately; this is not proof of
+resident usage or a memory saving.
+
+On WebKit, Sway and LÖVE computers booted from a partial shell image created
+their group's backing at its 8192-page maximum and made no group-memory grow
+while their clients forked and exited; on Chromium the same computers grew the
+backing 32 and 37 times. Before fixtures reported the flag, the grouped
+`dri-mapping-fork` probe grew its fixture's backing 13 times and crashed the
+web content process with this defect's signature in one of six WebKit runs
+(2026-12-13). Browser memory and resource checks remain
 necessary. This policy has not yet established a fix for desktop IPC stalls.
 
 Workers are never reused. Chromium, Firefox and the Node.js host keep

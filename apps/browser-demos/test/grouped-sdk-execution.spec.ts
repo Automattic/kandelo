@@ -181,8 +181,17 @@ for (const probe of probes) for (const grouped of [false, true]) {
         expect((result.children as any[]).every(child => child.kernelExit === 0 && child.processExit === 0 && child.ready && child.quiescent)).toBe(true);
         // Four images plus a fixed 4 MiB allowance for controls and mapping
         // work. More cycles must reuse frames within this workload budget.
-        expect((result.retirement as any).after.backing.physicalExtentPages)
-          .toBeLessThanOrEqual(4 * (result.memory as any).initialVirtualPages + 64);
+        const backing = (result.retirement as any).after.backing;
+        const budget = 4 * (result.memory as any).initialVirtualPages + 64;
+        if (info.project.name === 'webkit') {
+          // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
+          // WebKit's backing holds its whole extent from construction, so
+          // reuse shows in the allocation high-water mark instead.
+          expect(backing.physicalExtentPages).toBe(backing.maximumPages);
+          expect(backing.highWaterPages).toBeLessThanOrEqual(budget);
+        } else {
+          expect(backing.physicalExtentPages).toBeLessThanOrEqual(budget);
+        }
       }
       if (probe.name === 'exec-pool-rollback') {
       const locks = (result.lifecycleEvidence as any[]).filter(row => row.kind === 'exec-pool-lock-released');
