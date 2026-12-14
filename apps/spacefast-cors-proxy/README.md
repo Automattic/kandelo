@@ -411,6 +411,9 @@ command instead of rebuilding. `--publish` updates the selected live Space;
 installs tools, signs in, creates a Space or changes access. No saved CLI
 selection supplies the target. Additional approved app origins can be passed
 with repeated `--allow-referer` arguments; the target is approved automatically.
+To include [optional shell packages](../../docs/package-management.md#optional-shell-packages)
+such as the extra compilers, pass `--with-package-group compilers-extra` or
+`--with-package NAME`; both are forwarded to `./run.sh build-browser`.
 Build and package steps use the declared development shell; the CLI uses
 its existing host authentication. Run `--help` for the current interface.
 

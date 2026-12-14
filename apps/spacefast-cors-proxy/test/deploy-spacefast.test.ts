@@ -78,7 +78,10 @@ test("deployment help and invalid targets never build or contact the CLI", async
     ["--space", "https://app.example", "--allow-referer", "https://alias.example/path"],
     ["--space", "https://app.example", "--allow-referer", "https://*.example"],
     ["--space", "https://app.example", "--space", "https://other.example"],
-    ["--space", "https://app.example", "--publish", "--dry-run"]]) {
+    ["--space", "https://app.example", "--publish", "--dry-run"],
+    ["--space", "https://app.example", "--with-package"],
+    ["--space", "https://app.example", "--with-package", "--publish"],
+    ["--space", "https://app.example", "--with-package-group=Bad Name"]]) {
     await assert.rejects(f.run(args), error => {
       assert.ok(!error.stderr.includes("do-not-print"));
       assert.ok(!error.stderr.includes("password"));
@@ -126,6 +129,17 @@ test("--usage-stats builds with the Spacefast collector route", async t => {
   const site = build.args[build.args.indexOf("--out") + 1];
   assert.deepEqual(build.args, ["build-browser", "--base", "/", "--out", site,
     "--cors-proxy", "/cors-proxy?url=", "--signalling-url", "/signalling", "--usage-stats-url", "/usage-stats"]);
+});
+
+test("optional shell packages and groups are forwarded to the build in order", async t => {
+  const f = await fixture(t);
+  await f.run(["--space", "https://app.example", "--with-package-group", "compilers-extra",
+    "--with-package=zig-browser-bundle"]);
+  const [build] = await f.trace();
+  const site = build.args[build.args.indexOf("--out") + 1];
+  assert.deepEqual(build.args, ["build-browser", "--base", "/", "--out", site,
+    "--cors-proxy", "/cors-proxy?url=", "--signalling-url", "/signalling",
+    "--with-package-group", "compilers-extra", "--with-package", "zig-browser-bundle"]);
 });
 
 for (const mode of ["--dry-run", "--publish"]) {

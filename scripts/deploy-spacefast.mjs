@@ -18,6 +18,11 @@ existing Space. Requires Node 24 and Kandelo's normal build prerequisites.
   --dry-run               Build, package and inspect the CLI plan; no upload
   --usage-stats           Count anonymous usage events in the Space's database
                           (see apps/usage-stats/README.md); off by default
+  --with-package NAME     Add an optional package to the shell (repeatable;
+                          see packages/registry/shell/optional-packages.json)
+  --with-package-group GROUP
+                          Add an optional package group, such as
+                          compilers-extra, to the shell (repeatable)
   --help                  Show this help
 
 Without --publish or --dry-run, only prepare the bundle and print its path
@@ -42,6 +47,7 @@ function options(args) {
   let mode = "prepare";
   let usageStats = false;
   const approved = [];
+  const optional = [];
   for (let i = 0; i < args.length; i++) {
     const argument = args[i];
     const flag = argument.split("=", 1)[0];
@@ -53,6 +59,12 @@ function options(args) {
         if (space) throw new Error("Specify --space exactly once");
         space = validated;
       } else approved.push(validated);
+    } else if (flag === "--with-package" || flag === "--with-package-group") {
+      // build-browser validates the name against the optional package list;
+      // this check only keeps option-shaped or malformed values out of argv.
+      const value = argument.includes("=") ? argument.slice(flag.length + 1) : args[++i];
+      if (!value || !/^[a-z0-9][a-z0-9._-]*$/.test(value)) throw new Error(`${flag} requires a package or group name`);
+      optional.push(flag, value);
     } else if (argument === "--usage-stats") {
       usageStats = true;
     } else if (argument === "--publish" || argument === "--dry-run") {
@@ -61,7 +73,7 @@ function options(args) {
     } else throw new Error("Unknown deployment option; use --help");
   }
   if (!space) throw new Error("--space is required; saved Space selections are not used");
-  return { space, mode, usageStats, approved: [...new Set([space, ...approved])] };
+  return { space, mode, usageStats, optional, approved: [...new Set([space, ...approved])] };
 }
 
 function run(command, args, { capture = false } = {}) {
@@ -81,7 +93,7 @@ function quote(value) { return "'" + value.replaceAll("'", "'\\''") + "'"; }
 
 async function main(args) {
   if (args.includes("--help")) { process.stdout.write(help); return; }
-  const { space, mode, usageStats, approved } = options(args);
+  const { space, mode, usageStats, optional, approved } = options(args);
   // Check the external publishing tool before an expensive build. Keep it
   // outside the pure build shell so its existing host authentication works.
   if (mode !== "prepare") await run("sf", ["--version"]);
@@ -92,7 +104,7 @@ async function main(args) {
   await run("bash", [join(root, "run.sh"), "build-browser", "--base", "/", "--out", site,
     "--cors-proxy", "/cors-proxy?url=", "--signalling-url", "/signalling",
     // The packager replaces the portable collector with the /usage-stats Function.
-    ...(usageStats ? ["--usage-stats-url", "/usage-stats"] : [])]);
+    ...(usageStats ? ["--usage-stats-url", "/usage-stats"] : []), ...optional]);
   const output = await run("bash", [join(root, "scripts/dev-shell.sh"), "node",
     join(root, "apps/spacefast-cors-proxy/build-site.mjs"), site,
     ...approved.flatMap(value => ["--allow-referer", value])], { capture: true });
