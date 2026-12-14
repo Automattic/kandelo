@@ -60,8 +60,9 @@ export CPPFLAGS="-I$NCURSES_PREFIX/include"
 export LDFLAGS_NCURSES="-L$NCURSES_PREFIX/lib"
 
 # --- Stage verified bash source ---
-expected_source_marker="$(printf '%s\n%s\n%s\n%s' \
-    "$BASH_VERSION_PKG" "$SOURCE_URL" "$SOURCE_SHA256" "$(shasum -a 256 < "$REPO_ROOT/sdk/src/refresh-gnu-config.py")")"
+expected_source_marker="$(printf '%s\n%s\n%s\n%s\n%s' \
+    "$BASH_VERSION_PKG" "$SOURCE_URL" "$SOURCE_SHA256" "$(shasum -a 256 < "$REPO_ROOT/sdk/src/refresh-gnu-config.py")" \
+    "$(cat "$SCRIPT_DIR"/patches/*.patch | shasum -a 256)")"
 if [ -d "$SRC_DIR" ] && \
    [ "$(cat "$SOURCE_MARKER" 2>/dev/null || true)" != "$expected_source_marker" ]; then
     rm -rf "$SRC_DIR" "$BIN_DIR"
@@ -70,6 +71,11 @@ if [ ! -d "$SRC_DIR" ]; then
     echo "==> Staging verified bash $BASH_VERSION_PKG source..."
     kandelo_package_stage_verified_source bash "$SRC_DIR" \
         "$VERIFIED_SOURCE_DIR" "$SOURCE_URL" "$SOURCE_SHA256" "$WORK_DIR"
+    # Kandelo patches (packages/registry/bash/patches): see each file's
+    # comment for why.
+    for patch in "$SCRIPT_DIR"/patches/*.patch; do
+        kandelo_package_git_apply_patch "$SRC_DIR" "$patch"
+    done
     printf '%s\n' "$expected_source_marker" >"$SOURCE_MARKER"
 fi
 

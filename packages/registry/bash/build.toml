@@ -1,6 +1,7 @@
 script_path = "packages/registry/bash/build-bash.sh"
 inputs = [
   "packages/registry/bash/build-bash.sh",
+  "packages/registry/bash/patches",
   "scripts/package-build-roots.sh",
 ]
 repo_url    = "https://github.com/brandonpayton/kandelo.git"

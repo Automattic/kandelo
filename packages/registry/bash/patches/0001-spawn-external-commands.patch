@@ -1,0 +1,300 @@
+Start bash's external commands with posix_spawn on Kandelo.
+
+bash forks a child for each external command, which sets up its
+descriptors and execs the command. On Kandelo a forked child is a new
+WebAssembly instance that replays the shell's call stack before it can
+exec, and the exec then starts another instance. Kandelo's posix_spawn
+starts the command's instance directly.
+
+When the shell is neither interactive nor using job control, and the
+command is synchronous, found on PATH and not part of a pipeline,
+execute_disk_command spawns it. (execute_simple_command forks a
+pipeline element before expanding its words, so pipelines keep
+forking.) The file actions do what the forked child does before exec:
+close the descriptors it must not inherit, then perform the command's
+redirections. Only redirections that open a file or duplicate a
+descriptor 0-9 are spawned, and only when expanding the file name in
+the shell has no effect it could observe: no command, process or
+arithmetic substitution, no ${...} beyond ${name}, no parameter under
+set -u, no set -C clobbering, and no special /dev name other than
+/dev/null. spawn_child records the child as make_child records the one
+it forks. A failed spawn falls back to the fork path, which reports
+errors and runs scripts without #! as before.
+
+--- a/jobs.h
++++ b/jobs.h
+@@ -271,6 +271,10 @@
+ extern void list_running_jobs PARAMS((int));
+ 
+ extern pid_t make_child PARAMS((char *, int));
++#if defined (__wasm__)
++#include <spawn.h>
++extern pid_t spawn_child PARAMS((char *, char *, char **, char **, posix_spawn_file_actions_t *));
++#endif
+ 
+ extern int get_tty_state PARAMS((void));
+ extern int set_tty_state PARAMS((void));
+--- a/jobs.c
++++ b/jobs.c
+@@ -2353,6 +2353,77 @@
+   return (pid);
+ }
+ 
++#if defined (__wasm__)
++/* Kandelo: start PATH as a synchronous child with posix_spawn, and record
++   it as make_child records the child it forks.  A forked child on Kandelo
++   is a new WebAssembly instance that replays the shell's call stack before
++   it can exec, and the exec starts another instance; Kandelo's posix_spawn
++   starts PATH's instance directly.  Only execute_disk_command calls this,
++   for a non-interactive shell without job control, where make_child's
++   child sets no process group and changes no signal disposition that exec
++   would not: caught signals revert to SIG_DFL and ignored ones stay
++   ignored.  The child starts with the top-level signal mask, as
++   make_child's child restores it.  COMMAND is kept as make_child keeps it.
++   Returns the child's pid, or -1 with errno set and nothing recorded. */
++extern sigset_t top_level_mask;	/* sig.c */
++
++pid_t
++spawn_child (command, path, argv, envp, actions)
++     char *command, *path;
++     char **argv, **envp;
++     posix_spawn_file_actions_t *actions;
++{
++  sigset_t set, oset;
++  posix_spawnattr_t attr;
++  pid_t pid;
++  int r;
++
++  sigemptyset (&set);
++  sigaddset (&set, SIGCHLD);
++  sigaddset (&set, SIGINT);
++  sigaddset (&set, SIGTERM);
++  sigemptyset (&oset);
++  sigprocmask (SIG_BLOCK, &set, &oset);
++
++  making_children ();
++
++#if defined (BUFFERED_INPUT)
++  /* As make_child does: leave the script's file offset where the child,
++     which may read the same file as its stdin, expects it. */
++  if (default_buffered_input != -1)
++    sync_buffered_stream (default_buffered_input);
++#endif
++
++  posix_spawnattr_init (&attr);
++  posix_spawnattr_setflags (&attr, POSIX_SPAWN_SETSIGMASK);
++  posix_spawnattr_setsigmask (&attr, &top_level_mask);
++  r = posix_spawn (&pid, path, actions, &attr, argv, envp);
++  posix_spawnattr_destroy (&attr);
++  if (r != 0)
++    {
++      sigprocmask (SIG_SETMASK, &oset, (sigset_t *)NULL);
++      errno = r;
++      return -1;
++    }
++
++  if (pipeline_pgrp == 0)
++    pipeline_pgrp = shell_pgrp;
++  add_process (command, pid);
++#if defined (RECYCLES_PIDS)
++  if (last_asynchronous_pid == pid)
++    last_asynchronous_pid = 1;
++#endif
++  delete_old_job (pid);
++  bgp_delete (pid);
++  last_made_pid = pid;
++  js.c_totforked++;
++  js.c_living++;
++
++  sigprocmask (SIG_SETMASK, &oset, (sigset_t *)NULL);
++  return (pid);
++}
++#endif /* __wasm__ */
++
+ /* These two functions are called only in child processes. */
+ void
+ ignore_tty_job_signals ()
+--- a/execute_cmd.c
++++ b/execute_cmd.c
+@@ -5583,9 +5583,166 @@
+ /* Name of a shell function to call when a command name is not found. */
+ #ifndef NOTFOUND_HOOK
+ #  define NOTFOUND_HOOK "command_not_found_handle"
++#endif
++
++#if defined (__wasm__)
++#if defined (RESTRICTED_SHELL)
++#  define SPAWN_RESTRICTED restricted
++#else
++#  define SPAWN_RESTRICTED 0
+ #endif
++
++/* Kandelo: whether expanding redirection word WORD in the shell, instead of
++   in a forked child, has no effect the shell could observe: no command,
++   process or arithmetic substitution, no ${...} beyond ${name}, and no
++   parameter at all under set -u, whose error would exit the shell. */
++static int
++spawn_word_is_quiet (word)
++     char *word;
++{
++  char *p;
+ 
++  for (p = word; *p; p++)
++    {
++      if (*p == '`' || ((*p == '<' || *p == '>') && p[1] == '('))
++	return 0;
++      if (*p != '$')
++	continue;
++      if (unbound_vars_is_error || p[1] == '(' || p[1] == '[')
++	return 0;
++      if (p[1] == '{')
++	{
++	  char *q = p + 2;
++	  if (legal_variable_starter (*q) == 0)
++	    return 0;
++	  while (legal_variable_char (*q))
++	    q++;
++	  if (*q != '}')
++	    return 0;
++	  p = q;
++	}
++    }
++  return 1;
++}
++
++/* Kandelo: add the file actions for REDIRECTS, which the forked child
++   performs with do_redirections.  Returns 0, or -1
++   for a redirection the fork path must perform: a here-document, a
++   {var} or high-numbered descriptor, a word naming the descriptor to
++   duplicate, closing or moving a descriptor, a clobbering redirection
++   under set -C, or a target that does not expand quietly to one name
++   outside /dev (apart from /dev/null).  NAMES collects the expanded
++   names for the caller to free. */
+ static int
++spawn_redirect_actions (redirects, actions, names)
++     REDIRECT *redirects;
++     posix_spawn_file_actions_t *actions;
++     WORD_LIST **names;
++{
++  REDIRECT *r;
++  WORD_DESC *w;
++  char *name;
++  int fd, oflags;
++
++  for (r = redirects; r; r = r->next)
++    {
++      fd = r->redirector.dest;
++      if ((r->rflags & REDIR_VARASSIGN) || fd < 0 || fd > 9)
++	return -1;
++      switch (r->instruction)
++	{
++	case r_duplicating_input:
++	case r_duplicating_output:
++	  if (r->redirectee.dest < 0 || r->redirectee.dest > 9)
++	    return -1;
++	  if (r->redirectee.dest != fd)
++	    posix_spawn_file_actions_adddup2 (actions, r->redirectee.dest, fd);
++	  break;
++	case r_output_direction:
++	case r_err_and_out:
++	  if (noclobber)
++	    return -1;
++	  /* FALLTHROUGH */
++	case r_output_force:
++	case r_appending_to:
++	case r_append_err_and_out:
++	case r_input_direction:
++	case r_input_output:
++	  w = r->redirectee.filename;
++	  if (spawn_word_is_quiet (w->word) == 0)
++	    return -1;
++	  oflags = w->flags;
++	  if (posixly_correct)
++	    w->flags |= W_NOGLOB;	/* as do_redirection_internal does */
++	  name = redirection_expand (w);
++	  w->flags = oflags;
++	  if (name == 0)
++	    return -1;
++	  *names = make_word_list (make_bare_word (name), *names);
++	  free (name);
++	  name = (*names)->word->word;
++	  if (STREQN (name, "/dev/", 5) && STREQ (name, "/dev/null") == 0)
++	    return -1;
++	  posix_spawn_file_actions_addopen (actions, fd, name, r->flags, 0666);
++	  if (r->instruction == r_err_and_out || r->instruction == r_append_err_and_out)
++	    posix_spawn_file_actions_adddup2 (actions, 1, 2);
++	  break;
++	default:
++	  return -1;
++	}
++    }
++  return 0;
++}
++
++/* Kandelo: start COMMAND with posix_spawn (jobs.c:spawn_child) where
++   forking would only set up the child's descriptors and exec it: a
++   synchronous command found on PATH, outside a pipeline, in a shell that
++   is neither interactive nor using job control.  (execute_simple_command
++   forks a pipeline element before expanding its words, so it reaches
++   here already in the child.)  The file actions do what the forked child
++   does before shell_execve: close FDS_TO_CLOSE, then do_redirections.
++   Returns the child's pid, or -1 when the command must take the fork
++   path, which reports any error as before: a script without #!, a
++   missing or unrunnable file, a redirection that fails. */
++static pid_t
++spawn_disk_command (command, words, redirects, command_line, fds_to_close)
++     char *command;
++     WORD_LIST *words;
++     REDIRECT *redirects;
++     char *command_line;
++     struct fd_bitmap *fds_to_close;
++{
++  posix_spawn_file_actions_t actions;
++  WORD_LIST *names;
++  char **args, *name;
++  pid_t pid;
++  int i;
++
++  pid = -1;
++  names = (WORD_LIST *)NULL;
++  posix_spawn_file_actions_init (&actions);
++  if (fds_to_close)
++    for (i = 0; i < fds_to_close->size; i++)
++      if (fds_to_close->bitmap[i] && fcntl (i, F_GETFD) != -1)
++	posix_spawn_file_actions_addclose (&actions, i);
++
++  if (spawn_redirect_actions (redirects, &actions, &names) == 0)
++    {
++      /* strvec_from_word_list without copying: the strings stay WORDS'. */
++      args = strvec_from_word_list (words, 0, 0, (int *)NULL);
++      name = savestring (command_line);
++      pid = spawn_child (name, command, args, export_env, &actions);
++      if (pid < 0)
++	free (name);
++      free (args);
++    }
++  dispose_words (names);
++  posix_spawn_file_actions_destroy (&actions);
++  return pid;
++}
++#endif /* __wasm__ */
++
++static int
+ execute_disk_command (words, redirects, command_line, pipe_in, pipe_out,
+ 		      async, fds_to_close, cmdflags)
+      WORD_LIST *words;
+@@ -5643,6 +5800,14 @@
+       put_command_name_into_env (command);
+     }
+ 
++#if defined (__wasm__)
++  if (command && nofork == 0 && pipe_in == NO_PIPE && pipe_out == NO_PIPE &&
++      async == 0 && interactive_shell == 0 && job_control == 0 &&
++      SPAWN_RESTRICTED == 0 &&
++      spawn_disk_command (command, words, redirects, command_line, fds_to_close) > 0)
++    goto parent_return;
++#endif
++
+   /* We have to make the child before we check for the non-existence
+      of COMMAND, since we want the error messages to be redirected. */
+   /* If we can get away without forking and there are no pipes to deal with,
