@@ -42,7 +42,6 @@ test(grouped
       const { BrowserKernel } = await import(/* @vite-ignore */ url);
       const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
       const kernel = new BrowserKernel({ kernelOwnedFs: true,
-        ...(grouped ? { experimentalMemoryGroup: { maximumPages: 2048 } } : {}),
         onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
         onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
         onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
@@ -54,7 +53,7 @@ test(grouped
       });
       const argv = grouped ? ["probe"] : ["probe", "--require-dumb-refusal"];
       const child = await kernel.spawnFromVfs("/bin/probe", argv, {
-        uid: 1000, gid: 1000, executionBackend: grouped ? "memory-group" : "ordinary",
+        uid: 1000, gid: 1000, ...(grouped ? { memoryGroup: { create: { memoryBytes: 2048 * 65536, gpu: true } } } : {}),
       });
       const status = await child.exit;
       await kernel.terminateProcess(child.pid, 0);

@@ -38,7 +38,6 @@ for (const mode of ["namespace", "prime"]) {
       const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
       const kernel = new BrowserKernel({
         kernelOwnedFs: true,
-        experimentalMemoryGroup: { maximumPages: 2048 },
         onStdout: (data: Uint8Array) => { state.stdout += new TextDecoder().decode(data); },
         onStderr: (data: Uint8Array) => { state.stderr += new TextDecoder().decode(data); },
         onHostDiagnostic: (diagnostic: unknown) => state.diagnostics.push(diagnostic),
@@ -49,7 +48,7 @@ for (const mode of ["namespace", "prime"]) {
           vfsImage: new Uint8Array(await (await fetch("/__gem_image")).arrayBuffer()),
         });
         const child = await kernel.spawnFromVfs("/bin/probe", ["probe", mode], {
-          uid: 1000, gid: 1000, executionBackend: "memory-group",
+          uid: 1000, gid: 1000, memoryGroup: { create: { memoryBytes: 2048 * 65536, gpu: true } },
         });
         const exitCode = await child.exit;
         return { ...state, exitCode };
