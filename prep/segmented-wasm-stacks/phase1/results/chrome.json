@@ -1,0 +1,380 @@
+{
+  "host": "chrome",
+  "wasmSha256": "0e4a2bbf9bd2a7b4cc2c6edbba3543a26522deb9aad16da9e18b803e144a0f3d",
+  "coreSha256": "56de20ccde2d37a5bfacabc530334eef5b41a26e05830359af0e40cbefec1863",
+  "arch": "arm64",
+  "platform": "darwin",
+  "osRelease": "27.3.0",
+  "cpu": "Apple M3 Max",
+  "engine": {
+    "browser": "chrome",
+    "playwright": "1.65.2",
+    "version": "158.0.8127.108",
+    "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.0.0 Safari/537.36",
+    "context": "dedicated Worker (Blob URL), headless"
+  },
+  "result": {
+    "cfg": {
+      "sweepN": 24,
+      "sweepBudgets": [
+        1,
+        2,
+        3,
+        7,
+        1000
+      ],
+      "bigN": 3000000,
+      "bigBudget": 256,
+      "bigCases": [
+        {
+          "name": "fork at leaf",
+          "F": 0,
+          "C": -1,
+          "mode": 0
+        },
+        {
+          "name": "fork mid-segment on return path",
+          "F": 1234567,
+          "C": -1,
+          "mode": 0
+        },
+        {
+          "name": "fork at innermost frame of a saved segment",
+          "F": 2974145,
+          "C": -1,
+          "mode": 0
+        },
+        {
+          "name": "fork at outermost frame of a saved segment",
+          "F": 2974400,
+          "C": -1,
+          "mode": 0
+        },
+        {
+          "name": "NEGATIVE CONTROL: child without trampoline state",
+          "F": 1234567,
+          "C": -1,
+          "mode": 0,
+          "lost": true
+        },
+        {
+          "name": "tag caught mid-segment far away",
+          "F": -1,
+          "C": 1234567,
+          "mode": 1
+        },
+        {
+          "name": "tag caught at innermost frame of a saved segment",
+          "F": -1,
+          "C": 2974145,
+          "mode": 1
+        },
+        {
+          "name": "tag caught at outermost frame of a saved segment",
+          "F": -1,
+          "C": 2974400,
+          "mode": 1
+        },
+        {
+          "name": "tag uncaught",
+          "F": -1,
+          "C": -1,
+          "mode": 1
+        },
+        {
+          "name": "JS exception uncaught (identity)",
+          "F": -1,
+          "C": -1,
+          "mode": 2
+        },
+        {
+          "name": "tag caught, then fork on return path",
+          "F": 2000000,
+          "C": 1000000,
+          "mode": 1
+        }
+      ]
+    },
+    "sweep": {
+      "env": {
+        "wasmFnv1a": "8309e3e8",
+        "wasmBytes": 1644
+      },
+      "modelChecks": 2028,
+      "cases": 10140,
+      "fails": [],
+      "failCount": 0
+    },
+    "env": {
+      "wasmFnv1a": "8309e3e8",
+      "wasmBytes": 1644
+    },
+    "plainProbe": {
+      "env": {
+        "wasmFnv1a": "8309e3e8",
+        "wasmBytes": 1644
+      },
+      "warm": "ok",
+      "got": {
+        "error": "RangeError: Maximum call stack size exceeded"
+      }
+    },
+    "big": [
+      {
+        "name": "fork at leaf",
+        "F": 0,
+        "C": -1,
+        "mode": 0,
+        "fails": [],
+        "info": {
+          "parentMs": 39.17500000447035,
+          "segments": 11719,
+          "rewinds": 11719,
+          "maxSavedBytes": 36046888,
+          "got": {
+            "value": 305228578
+          },
+          "want": {
+            "value": 305228578
+          },
+          "childMs": 25.08500000089407,
+          "childGot": {
+            "value": -1724248224
+          },
+          "childWant": {
+            "value": -1724248224
+          }
+        }
+      },
+      {
+        "name": "fork mid-segment on return path",
+        "F": 1234567,
+        "C": -1,
+        "mode": 0,
+        "fails": [],
+        "info": {
+          "parentMs": 37.07999999821186,
+          "segments": 11719,
+          "rewinds": 11719,
+          "maxSavedBytes": 36044568,
+          "got": {
+            "value": -1341003298
+          },
+          "want": {
+            "value": -1341003298
+          },
+          "childMs": 15.040000006556511,
+          "childGot": {
+            "value": -1724248224
+          },
+          "childWant": {
+            "value": -1724248224
+          }
+        }
+      },
+      {
+        "name": "fork at innermost frame of a saved segment",
+        "F": 2974145,
+        "C": -1,
+        "mode": 0,
+        "fails": [],
+        "info": {
+          "parentMs": 39.89000000059605,
+          "segments": 11719,
+          "rewinds": 11719,
+          "maxSavedBytes": 36044568,
+          "got": {
+            "value": 359121758
+          },
+          "want": {
+            "value": 359121758
+          },
+          "childMs": 0.26500000059604645,
+          "childGot": {
+            "value": -1724248224
+          },
+          "childWant": {
+            "value": -1724248224
+          }
+        }
+      },
+      {
+        "name": "fork at outermost frame of a saved segment",
+        "F": 2974400,
+        "C": -1,
+        "mode": 0,
+        "fails": [],
+        "info": {
+          "parentMs": 39.67999999970198,
+          "segments": 11719,
+          "rewinds": 11719,
+          "maxSavedBytes": 36044568,
+          "got": {
+            "value": -1430316254
+          },
+          "want": {
+            "value": -1430316254
+          },
+          "childMs": 0.26500000059604645,
+          "childGot": {
+            "value": -1724248224
+          },
+          "childWant": {
+            "value": -1724248224
+          }
+        }
+      },
+      {
+        "name": "NEGATIVE CONTROL: child without trampoline state",
+        "F": 1234567,
+        "C": -1,
+        "mode": 0,
+        "lost": true,
+        "fails": [
+          "N=3000000 B=256 F=1234567 C=-1 mode=0 child: got {\"value\":-2037541024} want {\"value\":-1724248224}"
+        ],
+        "info": {
+          "parentMs": 37.50500000268221,
+          "segments": 11719,
+          "rewinds": 11719,
+          "maxSavedBytes": 36044568,
+          "got": {
+            "value": -1341003298
+          },
+          "want": {
+            "value": -1341003298
+          },
+          "childMs": 0.04500000178813934,
+          "childGot": {
+            "value": -2037541024
+          },
+          "childWant": {
+            "value": -1724248224
+          }
+        }
+      },
+      {
+        "name": "tag caught mid-segment far away",
+        "F": -1,
+        "C": 1234567,
+        "mode": 1,
+        "fails": [],
+        "info": {
+          "parentMs": 47.74499999731779,
+          "segments": 11718,
+          "rewinds": 11718,
+          "maxSavedBytes": 36044568,
+          "got": {
+            "value": -1661932437
+          },
+          "want": {
+            "value": -1661932437
+          }
+        }
+      },
+      {
+        "name": "tag caught at innermost frame of a saved segment",
+        "F": -1,
+        "C": 2974145,
+        "mode": 1,
+        "fails": [],
+        "info": {
+          "parentMs": 66.97500000149012,
+          "segments": 11718,
+          "rewinds": 11718,
+          "maxSavedBytes": 36044568,
+          "got": {
+            "value": 1327434478
+          },
+          "want": {
+            "value": 1327434478
+          }
+        }
+      },
+      {
+        "name": "tag caught at outermost frame of a saved segment",
+        "F": -1,
+        "C": 2974400,
+        "mode": 1,
+        "fails": [],
+        "info": {
+          "parentMs": 66.43999999761581,
+          "segments": 11718,
+          "rewinds": 11718,
+          "maxSavedBytes": 36044568,
+          "got": {
+            "value": -228615662
+          },
+          "want": {
+            "value": -228615662
+          }
+        }
+      },
+      {
+        "name": "tag uncaught",
+        "F": -1,
+        "C": -1,
+        "mode": 1,
+        "fails": [],
+        "info": {
+          "parentMs": 67.35999999940395,
+          "segments": 11718,
+          "rewinds": 11718,
+          "maxSavedBytes": 36044568,
+          "got": {
+            "throws": "E"
+          },
+          "want": {
+            "throws": "E"
+          }
+        }
+      },
+      {
+        "name": "JS exception uncaught (identity)",
+        "F": -1,
+        "C": -1,
+        "mode": 2,
+        "fails": [],
+        "info": {
+          "parentMs": 66.14499999582767,
+          "segments": 11718,
+          "rewinds": 11718,
+          "maxSavedBytes": 36044568,
+          "got": {
+            "throws": "JS"
+          },
+          "want": {
+            "throws": "JS"
+          }
+        }
+      },
+      {
+        "name": "tag caught, then fork on return path",
+        "F": 2000000,
+        "C": 1000000,
+        "mode": 1,
+        "fails": [],
+        "info": {
+          "parentMs": 49.439999997615814,
+          "segments": 11719,
+          "rewinds": 11719,
+          "maxSavedBytes": 36044568,
+          "got": {
+            "value": -1165464172
+          },
+          "want": {
+            "value": -1165464172
+          },
+          "childMs": 8.054999999701977,
+          "childGot": {
+            "value": -1878920750
+          },
+          "childWant": {
+            "value": -1878920750
+          }
+        }
+      }
+    ]
+  },
+  "wallSeconds": 7.295
+}
