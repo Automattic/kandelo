@@ -1,0 +1,21 @@
+# Purpose: vendor/github.com/vbauerster/cupwriter (v0.0.5): add
+#   util_kandelo.go with the termios ioctl number, as util_linux.go
+#   provides on Linux.
+# Reason: writer_posix.go builds for every system but Windows, js and
+#   wasip1 and needs ioctlReadTermios: "undefined: ioctlReadTermios".
+# Justification: the request is OS-specific, so the OS must be named.
+#   Kandelo's request is TCGETS, the golang.org/x/sys constant generated
+#   from the sysroot headers.
+# Exit: drop when cupwriter defines ioctlReadTermios for kandelo.
+diff --git a/vendor/github.com/vbauerster/cupwriter/util_kandelo.go b/vendor/github.com/vbauerster/cupwriter/util_kandelo.go
+new file mode 100644
+index 0000000..9c58b97
+--- /dev/null
++++ b/vendor/github.com/vbauerster/cupwriter/util_kandelo.go
+@@ -0,0 +1,6 @@
++package cupwriter
++
++import "golang.org/x/sys/unix"
++
++// Kandelo reads termios with TCGETS.
++const ioctlReadTermios = unix.TCGETS

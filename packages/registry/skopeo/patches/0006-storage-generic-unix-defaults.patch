@@ -1,0 +1,67 @@
+# Purpose: vendor/go.podman.io/storage (v1.65.1): give Unix systems
+#   without their own file the portable implementations.
+#   - pkg/archive/archive_unix_other.go: handleLChmod, the Linux
+#     implementation, which chmods everything but symbolic links.
+#   - types/options_unix_other.go: the default run and graph roots
+#     (/run/containers/storage and /var/lib/containers/storage).
+# Reason: both are defined only for Linux, Darwin, FreeBSD, NetBSD and
+#   Windows: "undefined: handleLChmod", "undefined: defaultGraphRoot".
+# Justification: the code is plain Go over package os. The BSD
+#   handleLChmod uses fchmodat(AT_SYMLINK_NOFOLLOW), which POSIX lets a
+#   system refuse for symbolic links; Kandelo's kernel does
+#   (EOPNOTSUPP, as on Linux), so the Linux behavior is the portable
+#   one. The constraints name no Kandelo-specific behavior.
+# Exit: drop when storage provides defaults for other Unix systems.
+diff --git a/vendor/go.podman.io/storage/pkg/archive/archive_unix_other.go b/vendor/go.podman.io/storage/pkg/archive/archive_unix_other.go
+new file mode 100644
+index 0000000..39e1e0e
+--- /dev/null
++++ b/vendor/go.podman.io/storage/pkg/archive/archive_unix_other.go
+@@ -0,0 +1,31 @@
++//go:build unix && !linux && !netbsd && !freebsd && !darwin
++
++package archive
++
++import (
++	"archive/tar"
++	"os"
++)
++
++// handleLChmod applies the header's permissions without following
++// symbolic links, as on Linux: chmod(2) changes the target of a link, and
++// POSIX lets fchmodat(AT_SYMLINK_NOFOLLOW) refuse symbolic links.
++func handleLChmod(hdr *tar.Header, path string, hardlinkTargetPath string, hdrInfo os.FileInfo, forceMask *os.FileMode) error {
++	permissionsMask := hdrInfo.Mode()
++	if forceMask != nil {
++		permissionsMask = *forceMask
++	}
++
++	if hdr.Typeflag == tar.TypeLink {
++		if fi, err := os.Lstat(hardlinkTargetPath); err == nil && (fi.Mode()&os.ModeSymlink == 0) {
++			if err := os.Chmod(path, permissionsMask); err != nil {
++				return err
++			}
++		}
++	} else if hdr.Typeflag != tar.TypeSymlink {
++		if err := os.Chmod(path, permissionsMask); err != nil {
++			return err
++		}
++	}
++	return nil
++}
+diff --git a/vendor/go.podman.io/storage/types/options_unix_other.go b/vendor/go.podman.io/storage/types/options_unix_other.go
+new file mode 100644
+index 0000000..4694dd8
+--- /dev/null
++++ b/vendor/go.podman.io/storage/types/options_unix_other.go
+@@ -0,0 +1,10 @@
++//go:build unix && !linux && !darwin && !freebsd && !netbsd
++
++package types
++
++const (
++	// these are default path for run and graph root for rootful users
++	// for rootless path is constructed via getRootlessStorageOpts
++	defaultRunRoot   string = "/run/containers/storage"
++	defaultGraphRoot string = "/var/lib/containers/storage"
++)
