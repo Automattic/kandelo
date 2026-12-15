@@ -2399,34 +2399,40 @@ async function handleOrdinaryFork(
   continuation: ForkContinuationContext,
 ): Promise<number[]> {
   // WHY: the clone below admits and copies in one synchronous step, so it
-  // cannot wait inside the retirement throttle. Wait before it, while the
-  // calling thread stays parked in fork: healthy fork churn then delays the
-  // fork instead of failing it with EAGAIN, as exec already waits. The
-  // generation check and the clone both run after this last yield.
-  await processMemoryAllocator.waitForRetirementBacklogCapacity(
-    parentMemory.buffer.byteLength,
-  );
-  const parentInfo = processes.get(parentPid);
-  const parentProgram = parentInfo?.programBytes;
-  if (!parentProgram || parentInfo.memory !== parentMemory) {
-    throw new Error(`Unknown parent generation for pid ${parentPid}`);
-  }
-
+  // cannot wait inside the retirement throttle. admitWhenAvailable waits
+  // for room first, while the calling thread stays parked in fork, and
+  // runs the check and clone again if the backlog refills before them:
+  // healthy fork churn then delays the fork instead of failing it with
+  // EAGAIN, as exec already waits. The generation check and the clone
+  // both run after the last yield.
+  //
+  // The launch below yields too. A sibling exec may then retire the
+  // parent's exact generation, so the committed fork must pass
+  // retired-memory admission and own its clone before that first await.
+  const { parentInfo, parentProgram, memoryStatsBeforeClone, childMemoryLease } =
+    await processMemoryAllocator.admitWhenAvailable(
+      parentMemory.buffer.byteLength,
+      () => {
+        const parentInfo = processes.get(parentPid);
+        const parentProgram = parentInfo?.programBytes;
+        if (!parentProgram || parentInfo.memory !== parentMemory) {
+          throw new Error(`Unknown parent generation for pid ${parentPid}`);
+        }
+        const memoryStatsBeforeClone = sampleProcessMemoryStats(
+          vforkMechanismTraceEnabled,
+          processMemoryAllocator,
+        );
+        const childMemoryLease = acquireForkMemoryClone(
+          processMemoryAllocator,
+          parentMemory,
+          parentInfo.ptrWidth,
+          parentInfo.layout.maximumPages,
+        );
+        return { parentInfo, parentProgram, memoryStatsBeforeClone, childMemoryLease };
+      },
+    );
   const ptrWidth = parentInfo.ptrWidth;
   const childLayout = parentInfo.layout;
-  // WHY: the launch below yields. A sibling exec may then retire the parent's
-  // exact generation, so the committed fork must pass retired-memory
-  // admission and own its clone before the first await.
-  const memoryStatsBeforeClone = sampleProcessMemoryStats(
-    vforkMechanismTraceEnabled,
-    processMemoryAllocator,
-  );
-  const childMemoryLease = acquireForkMemoryClone(
-    processMemoryAllocator,
-    parentMemory,
-    ptrWidth,
-    childLayout.maximumPages,
-  );
   const childMemory = childMemoryLease.memory;
   const memoryStatsAfterClone = sampleProcessMemoryStats(
     vforkMechanismTraceEnabled,
