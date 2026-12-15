@@ -25,6 +25,15 @@ import type { Page, Worker } from "../../playwright-test";
 // where the GPU worker is not listed, the worker's own end is inferred from
 // its terminate() and its parent realm's termination (HTML, "terminate a
 // worker"), not observed.
+//
+// Known failure: on Playwright 1.66's Firefox 162, worker.evaluate() sent
+// to a Worker that has not yet returned to its event loop (still running
+// its first script, blocked in Atomics.wait, or loading imports) crashes
+// the page's content process. The kernel worker is in that state when it
+// appears, so specs using this probe crash on that Firefox. Firefox 159
+// (Playwright 1.65.2), Chromium and WebKit answer. This is a Playwright
+// test-tooling defect, outside the runtime-workarounds registry; drop this
+// note when a Playwright release's Firefox answers.
 
 const GPU_WORKER = /gpu-worker/;
 const KERNEL_WORKER = /kernel-worker/;
