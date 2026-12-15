@@ -1,9 +1,16 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"os"
 	"os/exec"
@@ -206,10 +213,96 @@ func checkShutdown() {
 	}
 }
 
+// Kandelo syscall numbers from crates/shared/src/lib.rs. Package syscall
+// does not export them, as on js/wasm and wasip1.
+const (
+	sysClose  = 2
+	sysGetpid = 28
+)
+
+func checkSyscalls() {
+	r1, _, errno := syscall.Syscall(sysGetpid, 0, 0, 0)
+	if errno != 0 || int(r1) != os.Getpid() {
+		panic(fmt.Sprintf("Syscall(getpid) = %d, %v; want %d", r1, errno, os.Getpid()))
+	}
+	if _, _, errno := syscall.RawSyscall(sysClose, ^uintptr(0), 0, 0); errno != syscall.EBADF {
+		panic(fmt.Sprintf("RawSyscall(close, -1) errno = %v, want EBADF", errno))
+	}
+	if got := syscall.EHOSTDOWN.Error(); got != "host is down" {
+		panic(fmt.Sprintf("EHOSTDOWN text = %q", got))
+	}
+
+	var limit syscall.Rlimit
+	must(syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit))
+	lowered := limit
+	lowered.Cur = 64
+	must(syscall.Setrlimit(syscall.RLIMIT_NOFILE, &lowered))
+	var got syscall.Rlimit
+	must(syscall.Getrlimit(syscall.RLIMIT_NOFILE, &got))
+	must(syscall.Setrlimit(syscall.RLIMIT_NOFILE, &limit))
+	if got.Cur != 64 || got.Max != limit.Max {
+		panic(fmt.Sprintf("RLIMIT_NOFILE after Setrlimit = %+v, want {64 %d}", got, limit.Max))
+	}
+
+	messages, err := syscall.ParseSocketControlMessage(syscall.UnixRights(3, 7))
+	must(err)
+	if len(messages) != 1 {
+		panic(fmt.Sprintf("parsed %d control messages, want 1", len(messages)))
+	}
+	fds, err := syscall.ParseUnixRights(&messages[0])
+	must(err)
+	if len(fds) != 2 || fds[0] != 3 || fds[1] != 7 {
+		panic(fmt.Sprintf("SCM_RIGHTS round trip = %v", fds))
+	}
+}
+
+// checkExec replaces a child with a second image of this program, which
+// exits as the --child mode does.
+func checkExec() {
+	self, err := os.Executable()
+	must(err)
+	out, err := exec.Command(self, "--exec").Output()
+	var status *exec.ExitError
+	if !errors.As(err, &status) || status.ExitCode() != 23 || string(out) != "child\n" {
+		panic(fmt.Sprintf("exec output %q, status %v", out, err))
+	}
+}
+
+// checkSystemRoots installs a CA at the path Kandelo's ca-certificates
+// package uses and verifies a certificate against the system pool.
+func checkSystemRoots() {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	must(err)
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Kandelo Go probe CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	must(err)
+	must(os.MkdirAll("/etc/ssl/certs", 0755))
+	bundle := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	must(os.WriteFile("/etc/ssl/certs/ca-certificates.crt", bundle, 0644))
+	cert, err := x509.ParseCertificate(der)
+	must(err)
+	if _, err := cert.Verify(x509.VerifyOptions{}); err != nil {
+		panic(fmt.Sprintf("system roots did not include the installed CA: %v", err))
+	}
+}
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--child" {
 		fmt.Println("child")
 		os.Exit(23)
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--exec" {
+		self, err := os.Executable()
+		must(err)
+		must(syscall.Exec(self, []string{self, "--child"}, os.Environ()))
 	}
 	procs := 1
 	if len(os.Args) > 1 {
@@ -227,6 +320,12 @@ func main() {
 	fmt.Println("Go loopback TCP OK")
 	checkSubprocess()
 	fmt.Println("Go subprocess OK")
+	checkExec()
+	fmt.Println("Go exec OK")
+	checkSyscalls()
+	fmt.Println("Go syscall package OK")
+	checkSystemRoots()
+	fmt.Println("Go system certificate roots OK")
 	checkShutdown()
 	fmt.Println("Go shutdown OK")
 	checkLoopPreemption()

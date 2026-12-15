@@ -1,0 +1,94 @@
+syscall: Add Exec and Setrlimit for Kandelo
+
+Package syscall on every other Unix system provides Exec and
+Setrlimit, and golang.org/x/sys/unix calls both from its shared Unix
+code. Kandelo's kernel implements setrlimit (84), and its host
+handles execve (211) from the syscall channel as it does for C
+programs, so both can be issued directly.
+
+diff --git a/src/syscall/channel_kandelo.go b/src/syscall/channel_kandelo.go
+index 368e9825..24418bfc 100644
+--- a/src/syscall/channel_kandelo.go
++++ b/src/syscall/channel_kandelo.go
+@@ -84,6 +84,7 @@ const (
+ 	kSysFtruncate   int32 = 79
+ 	kSysFsync       int32 = 80
+ 	kSysGetrlimit   int32 = 83
++	kSysSetrlimit   int32 = 84
+ 	kSysTruncate    int32 = 85
+ 	kSysFchmod      int32 = 87
+ 	kSysFchown      int32 = 88
+@@ -109,6 +110,7 @@ const (
+ 	kSysGetgroups   int32 = 135
+ 	kSysSetgroups   int32 = 136
+ 	kSysWait4       int32 = 139
++	kSysExecve      int32 = 211
+ 	kSysGetpgid     int32 = 214
+ 	kSysMsync       int32 = 278
+ 	kSysMlock       int32 = 279
+diff --git a/src/syscall/exec_kandelo.go b/src/syscall/exec_kandelo.go
+index 080fcff9..f4f34aa3 100644
+--- a/src/syscall/exec_kandelo.go
++++ b/src/syscall/exec_kandelo.go
+@@ -155,3 +155,44 @@ func StartProcess(argv0 string, argv []string, attr *ProcAttr) (pid int, handle
+ 	}
+ 	return int(childPid), 0, nil
+ }
++
++// Exec replaces the calling program with argv0 through execve(2). The
++// Kandelo host intercepts SYS_EXECVE on the syscall channel, as it does
++// for C programs, and reads the NUL-terminated strings and the
++// pointer arrays from this process's memory.
++func Exec(argv0 string, argv []string, envv []string) error {
++	argv0p, err := BytePtrFromString(argv0)
++	if err != nil {
++		return err
++	}
++	argvp, err := execPtrArray(argv)
++	if err != nil {
++		return err
++	}
++	envvp, err := execPtrArray(envv)
++	if err != nil {
++		return err
++	}
++	_, errno := kandeloSyscall6(kSysExecve,
++		int64(uintptr(unsafe.Pointer(argv0p))),
++		int64(uintptr(unsafe.Pointer(&argvp[0]))),
++		int64(uintptr(unsafe.Pointer(&envvp[0]))), 0, 0, 0)
++	runtime.KeepAlive(argv0p)
++	runtime.KeepAlive(argvp)
++	runtime.KeepAlive(envvp)
++	return errnoErr(kandeloErrno(errno))
++}
++
++// execPtrArray returns a nil-terminated array of pointers to
++// NUL-terminated copies of ss.
++func execPtrArray(ss []string) ([]*byte, error) {
++	ptrs := make([]*byte, len(ss)+1)
++	for i, s := range ss {
++		p, err := BytePtrFromString(s)
++		if err != nil {
++			return nil, err
++		}
++		ptrs[i] = p
++	}
++	return ptrs, nil
++}
+diff --git a/src/syscall/syscall_kandelo.go b/src/syscall/syscall_kandelo.go
+index f5864344..46bf10d9 100644
+--- a/src/syscall/syscall_kandelo.go
++++ b/src/syscall/syscall_kandelo.go
+@@ -661,3 +661,12 @@ func Getrlimit(which int, lim *Rlimit) error {
+ 	runtime.KeepAlive(lim)
+ 	return errnoErr(kandeloErrno(errno))
+ }
++
++func Setrlimit(which int, lim *Rlimit) error {
++	if lim == nil {
++		return EINVAL
++	}
++	_, errno := kandeloSyscall6(kSysSetrlimit, int64(which), int64(uintptr(unsafe.Pointer(lim))), 0, 0, 0, 0)
++	runtime.KeepAlive(lim)
++	return errnoErr(kandeloErrno(errno))
++}
