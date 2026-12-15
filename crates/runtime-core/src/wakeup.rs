@@ -135,6 +135,11 @@ pub fn push(idx: u32, wake_type: u8) {
     // for the waits it continues to own.
     if wake_type == WAKE_READABLE || wake_type == WAKE_WRITABLE {
         crate::wait_park::note_pipe_ready(idx);
+        // In-thread kernel: threads sleeping inside a direct syscall on this
+        // pipe re-run it. Same event, same producers, so no path that changes
+        // pipe readiness can miss them.
+        #[cfg(feature = "direct-entry")]
+        crate::sleepq::wake_pipe(idx);
     }
     let (source, events) = match wake_type {
         WAKE_READABLE => (
@@ -314,6 +319,17 @@ pub fn push_advisory_lock() {
 }
 
 /// Number of queued wake records, without draining them.
+/// In-thread kernel: drop queued pipe readiness records when no host-owned
+/// wait can consume them (the host reported none). Their in-kernel effects
+/// (direct sleepers, kernel parks, epoll candidates) happened at push time;
+/// the records only drive the host's parked-channel retries. Other records
+/// stay queued for the host.
+#[cfg(all(feature = "direct-entry", not(test)))]
+pub fn discard_pipe_events() {
+    let events = unsafe { &mut *WAKEUP_BUFFER.events.get() };
+    events.retain(|e| e.wake_type != WAKE_READABLE && e.wake_type != WAKE_WRITABLE);
+}
+
 pub fn pending() -> u32 {
     #[cfg(test)]
     {

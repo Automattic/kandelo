@@ -1,0 +1,27 @@
+# Standalone checks for runtime-core's kernel_sync module (the in-thread
+# kernel's lock and wake words): unit tests, loom models, and a WAT
+# assembler for the benchmark modules. Its own workspace and lock file, so
+# the experiment leaves the repository workspace (and every package cache
+# key that hashes it) untouched.
+[workspace]
+
+[package]
+name = "kernel-sync-check"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+lock-order = []
+
+[dependencies]
+wat = "1"
+
+[target.'cfg(loom)'.dependencies]
+loom = "0.7"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(loom)"] }

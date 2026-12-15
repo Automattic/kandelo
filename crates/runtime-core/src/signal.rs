@@ -795,6 +795,12 @@ impl PerThreadSignalState {
             return false;
         }
         self.readiness_generation = self.readiness_generation.wrapping_add(1);
+        // In-thread kernel: a thread sleeping inside a direct syscall must
+        // observe a new signal (EINTR, default action). Signals are rare, so
+        // waking every sleeper and letting each re-check is simpler than
+        // mapping this signal state back to its task.
+        #[cfg(feature = "direct-entry")]
+        crate::sleepq::wake_all();
         if signum >= SIGRTMIN {
             // RT signals: always queue (multiple instances allowed)
             self.rt_queue.push_back(RtSigEntry {
@@ -842,6 +848,12 @@ impl PerThreadSignalState {
             return false;
         }
         self.readiness_generation = self.readiness_generation.wrapping_add(1);
+        // In-thread kernel: a thread sleeping inside a direct syscall must
+        // observe a new signal (EINTR, default action). Signals are rare, so
+        // waking every sleeper and letting each re-check is simpler than
+        // mapping this signal state back to its task.
+        #[cfg(feature = "direct-entry")]
+        crate::sleepq::wake_all();
         if signum < SIGRTMIN
             && (self.pending & sig_bit(signum)) != 0
             && !self.rt_queue.iter().any(|entry| entry.signum == signum)
@@ -1075,6 +1087,12 @@ impl SignalState {
             return true;
         }
         self.readiness_generation = self.readiness_generation.wrapping_add(1);
+        // In-thread kernel: a thread sleeping inside a direct syscall must
+        // observe a new signal (EINTR, default action). Signals are rare, so
+        // waking every sleeper and letting each re-check is simpler than
+        // mapping this signal state back to its task.
+        #[cfg(feature = "direct-entry")]
+        crate::sleepq::wake_all();
         if signum >= SIGRTMIN {
             // RT signals: always queue (multiple instances allowed)
             self.rt_queue.push_back(RtSigEntry {
@@ -1122,6 +1140,12 @@ impl SignalState {
             return false;
         }
         self.readiness_generation = self.readiness_generation.wrapping_add(1);
+        // In-thread kernel: a thread sleeping inside a direct syscall must
+        // observe a new signal (EINTR, default action). Signals are rare, so
+        // waking every sleeper and letting each re-check is simpler than
+        // mapping this signal state back to its task.
+        #[cfg(feature = "direct-entry")]
+        crate::sleepq::wake_all();
         if signum < SIGRTMIN
             && (self.pending & sig_bit(signum)) != 0
             && !self.rt_queue.iter().any(|entry| entry.signum == signum)
