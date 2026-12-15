@@ -757,6 +757,7 @@ packages/registry/ruby/test/fibers.test.ts	prepared-product
 packages/registry/ruby/test/posix-spawn.test.ts	prepared-product
 packages/registry/sdl2/test/runtime.test.ts	prepared-product
 packages/registry/sed/test/sed.test.ts	prepared-product
+packages/registry/skopeo/test/skopeo.test.ts	prepared-product
 packages/registry/spidermonkey/test/spidermonkey-node-compat.test.ts	prepared-product
 packages/registry/spidermonkey/test/spidermonkey-node-parity.test.ts	prepared-product
 packages/registry/spidermonkey/test/spidermonkey-tls-source.test.ts	source-only

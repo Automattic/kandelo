@@ -1057,6 +1057,10 @@ name = "scummvm-docs"
 class = "browser-product"
 
 [[packages]]
+name = "skopeo"
+class = "user-software"
+
+[[packages]]
 name = "freeciv"
 class = "user-software"
 

@@ -1,0 +1,35 @@
+# Purpose: vendor/go.podman.io/storage (v1.65.1): add
+#   internal/stat/stat_kandelo.go, converting Kandelo's syscall.Stat_t
+#   to storage's StatT.
+# Reason: FromStatT is defined per OS and reads the Linux field names
+#   (Mtim, a Timespec). Kandelo's package syscall reports times as
+#   nanosecond counts (Mtime uint64) and the mode as an int, so the
+#   Linux file does not apply: "undefined: FromStatT".
+# Justification: the layout of syscall.Stat_t is the Go SDK's, so the
+#   conversion must name Kandelo. It copies the same fields as the
+#   Linux file.
+# Exit: drop when the Go SDK's syscall.Stat_t uses the Unix field
+#   layout, or when storage carries a kandelo file.
+diff --git a/vendor/go.podman.io/storage/internal/stat/stat_kandelo.go b/vendor/go.podman.io/storage/internal/stat/stat_kandelo.go
+new file mode 100644
+index 0000000..bb212c8
+--- /dev/null
++++ b/vendor/go.podman.io/storage/internal/stat/stat_kandelo.go
+@@ -0,0 +1,17 @@
++package stat
++
++import "syscall"
++
++// FromStatT converts a syscall.Stat_t type to a StatT type. Kandelo's
++// syscall.Stat_t records times as nanoseconds since the epoch.
++func FromStatT(s *syscall.Stat_t) *StatT {
++	return &StatT{
++		size: int64(s.Size),
++		mode: uint32(s.Mode),
++		uid:  s.Uid,
++		gid:  s.Gid,
++		rdev: s.Rdev,
++		mtim: syscall.NsecToTimespec(int64(s.Mtime)),
++		dev:  s.Dev,
++	}
++}
