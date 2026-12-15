@@ -137,7 +137,7 @@ function actualMainLaunchControl(host: Host, ptrWidth: 4 | 8, vfork: boolean, mo
     workerAdapter: {createWorker}, allocateProcessGeneration: () => 2, threadAllocatorForLayout: () => parent.threadAllocator,
     observeProcessGenerations: true,
     vforkLifetimes: lifetime, generationObservations: observations, intentionallyTerminated: new WeakSet(), forkHostImportsByWorker: new WeakMap(),
-    workerTeardowns: new Set(), handleExit() {},
+    workerTeardowns: new Set(), handleExit() {}, unlaunchedChildren: new Set<number>(),
     processTeardowns: new Map(), vmInterruptTimers: {clear() {}}, threadedProcessPids: new Set(),
     processWorkerTerminationSettleMs: () => 0, THREADED_WORKER_TERMINATION_SETTLE_MS: 250,
     PROCESS_WORKER_QUIESCENCE_WAIT_MS: 100, EXEC_WORKER_RETIREMENT_WAIT_MS: 5000,

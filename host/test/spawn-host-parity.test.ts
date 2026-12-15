@@ -334,6 +334,33 @@ describe("spawn host parity", () => {
     }
   });
 
+  it("both hosts publish the exit of a child that ended before its Worker registered", () => {
+    // A host signal can end a fork or spawn child while its launch waits for
+    // memory (WebKit's allocation yields to the event loop). The kernel then
+    // reports the exit with no Worker generation to tear down; the host must
+    // still publish it, or the main thread waits for an exit that never comes.
+    for (const entry of [nodeEntry, browserEntry]) {
+      const src = readFileSync(entry, "utf8");
+      for (const [name, handler] of [
+        ["fork", ordinaryForkHandlerSource(src)],
+        ["spawn", posixSpawnHandlerSource(src)],
+      ] as const) {
+        const marked = handler.indexOf("unlaunchedChildren.add(childPid)");
+        expect(marked, `${entry} ${name} must mark its child unlaunched`).toBeGreaterThanOrEqual(0);
+        expect(marked, `${entry} ${name} must mark its child before its first yield`)
+          .toBeLessThan(handler.indexOf("await "));
+      }
+      const register = src.slice(src.indexOf("function registerObservedProcess("));
+      expect(register.slice(0, register.indexOf("\n}\n")), `${entry} registration must end the unlaunched state`)
+        .toContain("unlaunchedChildren.delete(pid)");
+      const finish = src.slice(src.indexOf("async function finishProcessExit("));
+      const noWorker = finish.slice(finish.indexOf("if (!expectedWorker) {"), finish.indexOf("const info = processes.get(pid);"));
+      expect(noWorker, `${entry} must publish an unlaunched child's exit`).toMatch(
+        /unlaunchedChildren\.delete\(pid\)[\s\S]*(?:post\(\{ type: "exit"|reportProcessExit\(pid, exitStatus\))[\s\S]*ownedJobs\.detached\(pid\)/,
+      );
+    }
+  });
+
   it("Node kernel-worker-entry wires onSpawn and no spawn preflight", () => {
     const src = readFileSync(nodeEntry, "utf8");
     expect(src, `${nodeEntry} must define handlePosixSpawn`).toMatch(
