@@ -146,8 +146,10 @@ Rebuild programs with the matching SDK after a program ABI change.
 
 `tests/go/hello` is a minimal module for checking a normal `go build`.
 `tests/go/sdk-probe` is a standalone module that exercises goroutines, GC,
-thread startup and retirement, file I/O, loopback TCP, subprocess execution
-and SIGTERM delivery. The matrix checks `GOMAXPROCS` values of `1`, `2`, and
+thread startup and retirement, file I/O, loopback TCP, subprocess execution,
+`syscall.Exec`, raw `syscall.Syscall` calls, errno text, resource limits,
+`SCM_RIGHTS` message encoding, system certificate roots and SIGTERM
+delivery. The matrix checks `GOMAXPROCS` values of `1`, `2`, and
 `4`, a budgeted host default, and scheduler and GC progress during a
 call-free loop at `1`.
 From the repository root in the SDK shell, prepare the browser products

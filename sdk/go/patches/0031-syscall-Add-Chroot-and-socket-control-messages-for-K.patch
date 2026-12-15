@@ -1,0 +1,98 @@
+syscall: Add Chroot and socket control messages for Kandelo
+
+Code shared across Unix systems calls syscall.Chroot and builds
+SCM_RIGHTS messages with UnixRights. Issue chroot (265) to the
+kernel, which decides whether it is permitted, and compile the
+shared control-message helpers with musl's wasm32 cmsghdr layout.
+
+Sendmsg and Recvmsg still return ENOSYS on Kandelo, so building a
+message does not yet mean it can be sent.
+
+diff --git a/src/syscall/channel_kandelo.go b/src/syscall/channel_kandelo.go
+index 24418bfc..410a4544 100644
+--- a/src/syscall/channel_kandelo.go
++++ b/src/syscall/channel_kandelo.go
+@@ -115,6 +115,7 @@ const (
+ 	kSysMsync       int32 = 278
+ 	kSysMlock       int32 = 279
+ 	kSysMunlock     int32 = 281
++	kSysChroot      int32 = 265
+ 	kSysSpawn       int32 = 500
+ 	kSysFaccessat2  int32 = 382
+ )
+diff --git a/src/syscall/fs_kandelo.go b/src/syscall/fs_kandelo.go
+index 5374f4d5..976d6820 100644
+--- a/src/syscall/fs_kandelo.go
++++ b/src/syscall/fs_kandelo.go
+@@ -988,6 +988,18 @@ func Getwd() (string, error) {
+ 	return "", ERANGE
+ }
+ 
++// Chroot changes the root directory through chroot(2). The Kandelo
++// kernel decides whether the call is permitted.
++func Chroot(path string) error {
++	p, ptr, err := pathArg(path)
++	if err != nil {
++		return err
++	}
++	_, errno := kandeloSyscall6(kSysChroot, ptr, 0, 0, 0, 0, 0)
++	runtime.KeepAlive(p)
++	return errnoErr(kandeloErrno(errno))
++}
++
+ func Chdir(path string) error {
+ 	if path == "" {
+ 		return ENOENT
+diff --git a/src/syscall/net_types_kandelo.go b/src/syscall/net_types_kandelo.go
+index a844ba34..ae4e00cf 100644
+--- a/src/syscall/net_types_kandelo.go
++++ b/src/syscall/net_types_kandelo.go
+@@ -107,3 +107,22 @@ const (
+ 	SizeofSockaddrAny   = 0x70
+ 	SizeofSockaddrUnix  = 0x6e
+ )
++
++// Socket control messages, laid out as musl declares them on wasm32.
++
++const (
++	SCM_RIGHTS = 0x1
++	sizeofPtr  = 0x4
++)
++
++type Cmsghdr struct {
++	Len   uint32
++	Level int32
++	Type  int32
++}
++
++const SizeofCmsghdr = 0xc
++
++func (cmsg *Cmsghdr) SetLen(length int) {
++	cmsg.Len = uint32(length)
++}
+diff --git a/src/syscall/sockcmsg_unix.go b/src/syscall/sockcmsg_unix.go
+index dbe019c8..a4b45739 100644
+--- a/src/syscall/sockcmsg_unix.go
++++ b/src/syscall/sockcmsg_unix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build unix && !kandelo
++//go:build unix
+ 
+ // Socket control messages
+ 
+diff --git a/src/syscall/sockcmsg_unix_other.go b/src/syscall/sockcmsg_unix_other.go
+index 845bd9df..c00fd882 100644
+--- a/src/syscall/sockcmsg_unix_other.go
++++ b/src/syscall/sockcmsg_unix_other.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || darwin || freebsd || linux || netbsd || openbsd || solaris
++//go:build aix || darwin || freebsd || kandelo || linux || netbsd || openbsd || solaris
+ 
+ package syscall
+ 
