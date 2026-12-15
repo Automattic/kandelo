@@ -99,11 +99,7 @@ test -f ${BOOTSNAP_GEM_PATH}.rb
 grep -qx 'ID=kandelo' /etc/os-release
 install -d -m 0755 /usr/local /usr/local/bin /usr/local/sbin
 chown -R ${GUEST_UID}:${GUEST_GID} /usr/local
-# /bin/sh is dash, as on the Ubuntu runners Homebrew's Linux CI uses.
-# Configure scripts and make recipes run /bin/sh, and dash starts each
-# simple command with posix_spawn, one process start where bash's fork
-# and exec cost two. Kandelo's other images keep bash as /bin/sh.
-ln -sf "$(command -v dash)" /bin/sh
+# ci-base.kandelo-manifest makes /bin/sh dash; check it is.
 /bin/sh -c 'test -z "$BASH_VERSION"'
 `;
 

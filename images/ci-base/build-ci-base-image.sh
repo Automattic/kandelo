@@ -15,7 +15,8 @@
 # platform:
 #   1. Compose the guest image through the normal resolver: the shell with
 #      the developer SDK, git, curl, Ruby and what Homebrew needs to build
-#      formulae (`./run.sh partial shell ...`).
+#      formulae (`./run.sh partial shell ...`), with ci-base.kandelo-manifest
+#      laid over it for the files the shell doesn't carry: dash as /bin/sh.
 #   2. Prepare it (prepare-guest-image.ts): every lazy file fetched into the
 #      image, Homebrew's /etc/homebrew/brew.env, /.dockerenv, /usr/local
 #      owned by the guest user, and the list of guest programs.
@@ -38,7 +39,6 @@ GUEST_PACKAGES=(
   git curl ruby-browser-bundle perl-browser-bundle       # Homebrew itself
   tar gzip bzip2 xz                                      # bottles and sources
   autoconf autoconf-archive automake libtool gettext pkgconf texinfo  # formula builds
-  dash                                                   # /bin/sh, as on Ubuntu
   which                                                  # setup-homebrew
 )
 
@@ -61,9 +61,19 @@ fi
 if [ -z "$guest" ]; then
   guest="$REPO_ROOT/local-binaries/ci-base/guest"
   bash run.sh partial shell "${GUEST_PACKAGES[@]}"
+  composed="$REPO_ROOT/local-binaries/ci-base/composed.kandelo-disk"
+  mkdir -p "$(dirname "$composed")"
   rm -rf "$guest"
-  bash scripts/dev-shell.sh npx tsx images/ci-base/prepare-guest-image.ts \
-    "$REPO_ROOT/local-binaries/partial/shell-partial.kandelo-disk" "$guest"
+  # shellcheck disable=SC2016 # expanded by the dev shell's bash
+  bash scripts/dev-shell.sh bash -c '
+    set -euo pipefail
+    xtask=(cargo run --locked --quiet -p xtask --target "$(rustc -vV | sed -n "s/^host: //p")" --)
+    dash="$("${xtask[@]}" build-deps resolve dash)"
+    "${xtask[@]}" vfs-image build "images/ci-base/ci-base.kandelo-manifest#*" images/rootfs \
+      --base local-binaries/partial/shell-partial.kandelo-disk --compress \
+      --artifact "dash=$dash/dash.wasm" -o "$1"
+    npx tsx images/ci-base/prepare-guest-image.ts "$1" "$2"
+  ' compose "$composed" "$guest"
 fi
 for file in rootfs.kandelo-disk kernel.wasm guest-programs.txt; do
   [ -s "$guest/$file" ] || { echo "build-ci-base-image: $guest/$file is missing" >&2; exit 1; }

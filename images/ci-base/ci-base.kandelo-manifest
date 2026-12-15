@@ -1,0 +1,11 @@
+# Files the CI base image adds to the partial shell it is built on
+# (build-ci-base-image.sh lays this over it with `xtask vfs-image build
+# --base`). A package the canonical shell does not carry is placed here.
+
+# @section dash
+# /bin/sh is dash, as on the Ubuntu runners Homebrew's Linux CI uses.
+# Configure scripts and make recipes run /bin/sh, and dash starts each
+# simple command with posix_spawn, one process start where bash's fork and
+# exec cost two. Kandelo's other images keep bash as /bin/sh.
+/usr/bin/dash f 0755 artifact=dash package=dash
+/bin/sh l 0777 0 0 target=/usr/bin/dash package=dash replaces=/bin/sh
