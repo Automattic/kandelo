@@ -1,6 +1,7 @@
 import { Session as InspectorSession } from "node:inspector";
 import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
 import { verifyStagedRootfsImageAsync, type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
+import { getHeapStatistics } from "node:v8";
 import { ConnectedNamesFile } from "./networking/connected-names-file";
 import { byteLaunchMemoryGroup, relayMemoryGroupLaunch, type MemoryGroupRootKernel } from './memory-group-root-launch';
 import { GroupedSessionRuntime } from './grouped-session-runtime';
@@ -526,6 +527,14 @@ async function terminateTrackedWorker(
 ): Promise<void> {
   intentionallyTerminated.add(worker as object);
   forkHostImportsByWorker.get(worker as object)?.close();
+  // Experimental in-thread kernel: never stop a Worker inside kernel code.
+  // Wait for its threads to leave the kernel lock first (bounded).
+  for (const [pid, info] of processes) {
+    if (info.worker === worker) {
+      await kernelWorker?.waitForDirectLockRelease(pid);
+      break;
+    }
+  }
   await worker.terminate().catch((error) => {
       console.warn(`[kernel-worker] Worker termination failed: ${String(error)}`);
     });
@@ -596,7 +605,13 @@ const processGenerationDetaches =
       threadModuleCache.delete(pid);
       ptyByPid.delete(pid);
     },
-    (generation, result) => generationObservations.retired(generation, result),
+    (generation, result, pid) => {
+      // Every exact generation ends here once its Worker is retired,
+      // including an exec's superseded image, which never reaches a kernel
+      // detach: free its in-thread kernel descriptors.
+      kernelWorker.releaseDirectGeneration(pid, generation.memory);
+      generationObservations.retired(generation, result);
+    },
   );
 
 async function detachExactProcessGeneration(options: {
@@ -1754,6 +1769,7 @@ async function handleSpawn(msg: SpawnMessage) {
       const initData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
         realtimeClock: kernelWorker.getWorkerRealtimeClock(),
+        direct: kernelWorker.directAttachment(pid, pid, memory),
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, memory, ptrWidth, programModule),
         pid,
         programBytes,
@@ -2142,6 +2158,7 @@ async function handleVfork(
     const childInitData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
+      direct: kernelWorker.directAttachment(childPid, childPid, parentMemory),
       pid: childPid,
       programBytes: parentProgram,
       programTemplateId: kernelWorker.wasmModules.programTemplateId(parentProgram),
@@ -2537,6 +2554,7 @@ async function handleOrdinaryFork(
     const childInitData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
+      direct: kernelWorker.directAttachment(childPid, childPid, childMemory),
       pid: childPid,
       programBytes: parentProgram,
       programTemplateId: kernelWorker.wasmModules.programTemplateId(parentProgram),
@@ -2922,6 +2940,7 @@ async function handleExec(
       const initData: CentralizedWorkerInitMessage = {
         type: "centralized_init",
         realtimeClock: kernelWorker.getWorkerRealtimeClock(),
+        direct: kernelWorker.directAttachment(pid, pid, newMemory),
         statLeaseBinding: kernelWorker.createStatLeaseBinding(pid, newMemory, newPtrWidth, programModule),
         pid,
         startupPermit,
@@ -3649,6 +3668,7 @@ async function handlePosixSpawn(
     const initData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
       realtimeClock: kernelWorker.getWorkerRealtimeClock(),
+      direct: kernelWorker.directAttachment(childPid, childPid, memory),
       pid: childPid,
       programBytes,
       programTemplateId: kernelWorker.wasmModules.programTemplateId(programBytes),
@@ -4477,6 +4497,15 @@ async function performDestroy() {
   return kernelRealmDestroyResult(gracefulDetachComplete, persistenceSyncFailure);
 }
 
+// Diagnostics for memory measurements: this Worker's peak JavaScript heap,
+// sampled while the host runs.
+let kernelWorkerHeapPeak = 0;
+if (process.env.KANDELO_MEMORY_REPORT === "1") {
+  setInterval(() => {
+    kernelWorkerHeapPeak = Math.max(kernelWorkerHeapPeak, getHeapStatistics().total_heap_size);
+  }, 50).unref();
+}
+
 // Diagnostics: KANDELO_HEAP_PROFILE=<file> writes a sampled allocation
 // profile of this Worker at shutdown (V8's sampling heap profiler, counting
 // objects already collected too, so it shows per-request garbage). Chrome
@@ -4504,6 +4533,16 @@ async function writeHeapProfile(): Promise<void> {
 }
 
 async function handleDestroy(msg: { requestId: number }) {
+  // Diagnostics for memory measurements: kernel linear memory never shrinks,
+  // so its size at shutdown is the run's high-water mark.
+  if (process.env.KANDELO_MEMORY_REPORT === "1" && kernelWorker) {
+    console.error(`[memory] kernel-linear-bytes=${kernelWorker.kernelMemoryBytes} kernel-worker-heap-peak-bytes=${kernelWorkerHeapPeak}`);
+    const direct = kernelWorker.directStats();
+    for (const { nr, direct: served, fallback } of kernelWorker.directSyscallCounts() ?? []) {
+      console.error(`[direct] syscall=${nr} direct=${served} fallback=${fallback}`);
+    }
+    if (direct) console.error(`[memory] direct-max-stack-bytes=${direct.maxStackBytes} direct-shared-stack-bytes=${direct.sharedStackBytes} direct-live-threads=${direct.liveThreads}`);
+  }
   await writeHeapProfile();
   try {
     initReady = false;

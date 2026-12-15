@@ -836,6 +836,7 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
         status(await retryKernelEntryResult(() => kernel.attachProgram(pid, { bytes: new Uint8Array(programBytes), name: argv[0] })), "attach executable");
         const registration = () => ({ ...layout, ptrWidth: 4 as const, argv, env });
         let launch: GroupReplicaLaunch | undefined;
+        let ordinaryMemory: WebAssembly.Memory | undefined;
         if (grouped) {
           // The kernel creates the group; a machine of several cycles keeps
           // it, and each cycle's root joins it by name.
@@ -855,7 +856,8 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
         } else {
           layout = computeProcessMemoryLayout({ ptrWidth: 4, maxPages: options.maximumVirtualPages ?? 2048,
             programBytes: ordinary, heapBase: extractHeapBase(ordinary) });
-          kernel.registerProcess(pid, createProcessMemory(4, layout), [layout.channelOffset], registration());
+          ordinaryMemory = createProcessMemory(4, layout);
+          kernel.registerProcess(pid, ordinaryMemory, [layout.channelOffset], registration());
         }
         processLayout = layout;
         const secureExec = await retryKernelEntryResult(() => kernel.processSecureExec(pid));
@@ -871,6 +873,11 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
               if (!processWorker || generation !== currentGeneration) throw new Error("stale fixture sender");
             }, onDiagnostic: error => diagnostics.push(String(error)) });
           init = { type: "centralized_init", pid, programBytes, channelOffset: layout.channelOffset,
+            // In-thread kernel experiments: a direct-entry kernel gives the
+            // ordinary process its own kernel instance; others get none.
+            direct: grouped || ordinaryMemory === undefined
+              ? undefined
+              : kernel.directAttachment(pid, pid, ordinaryMemory),
             secureExec, argv, env, ptrWidth: 4, externrefGenerationId: generation.id, forkHostImports: importWorker.init,
             kernelAbiVersion: kernel.getKernelAbiVersion(), kernelAbiContractDigest: kernel.getKernelAbiContractDigest() ?? undefined };
         };
