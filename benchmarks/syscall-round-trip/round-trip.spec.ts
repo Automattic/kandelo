@@ -31,7 +31,12 @@ let nodeProcessEntry: string;
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const projection = process.env.WASM_POSIX_SOURCE_ONLY_BINARY_ROOT
   ?? resolve(repo, "local-binaries/source-only-v1");
-const kernelPath = resolve(projection, "kernel.wasm");
+// KANDELO_SYSCALL_KERNEL selects another kernel (for example a `direct-entry`
+// build for the in-thread kernel measurements); WASM_POSIX_GLUE_DIR, which the
+// SDK reads, selects the matching libc glue for the guest.
+const kernelPath = process.env.KANDELO_SYSCALL_KERNEL
+  ? resolve(process.env.KANDELO_SYSCALL_KERNEL)
+  : resolve(projection, "kernel.wasm");
 const imageModulePath = resolve(projection, "kandelo_image_module32.wasm");
 let directory: string;
 let program: string;

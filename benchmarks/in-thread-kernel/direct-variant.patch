@@ -1,0 +1,30 @@
+diff --git a/packages/registry/kernel/build-kernel.sh b/packages/registry/kernel/build-kernel.sh
+index 32ef608ce9..cc6b097dfc 100755
+--- a/packages/registry/kernel/build-kernel.sh
++++ b/packages/registry/kernel/build-kernel.sh
+@@ -29,7 +29,7 @@ fi
+ # --locked: never rewrite the checkout's Cargo.lock from a package build.
+ # KIFS authenticates every data block and index page. Optimize the compression
+ # rounds for throughput within the otherwise size-optimized kernel.
+-cargo --config 'profile.release.package.sha2.opt-level=3' build --locked --release -p kandelo -Z build-std=core,alloc
++cargo --config 'profile.release.package.sha2.opt-level=3' build --locked --release -p kandelo -Z build-std=core,alloc --features direct-entry
+ 
+ if [ ! -f "$OUT" ]; then
+     echo "build-kernel: expected output not found: $OUT" >&2
+diff --git a/tools/xtask/src/package_imports.rs b/tools/xtask/src/package_imports.rs
+index 1b7d208b26..6df7ae7f42 100644
+--- a/tools/xtask/src/package_imports.rs
++++ b/tools/xtask/src/package_imports.rs
+@@ -182,6 +182,12 @@ fn sdk_kernel_contract(sysroot: &Path) -> Result<KernelContract, String> {
+         safepoint.params.iter().map(value).collect(),
+         safepoint.results.iter().map(value).collect(),
+     ));
++    // In-thread kernel variant (benchmarks/in-thread-kernel): the glue built
++    // with KANDELO_DIRECT_SYSCALLS imports the kernel's direct syscall entry.
++    contract.entry("kernel_direct_syscall".into()).or_default().insert((
++        vec![wasmparser::ValType::I64],
++        vec![wasmparser::ValType::I32],
++    ));
+     Ok(contract)
+ }
+ 

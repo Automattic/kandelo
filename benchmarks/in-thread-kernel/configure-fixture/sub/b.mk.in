@@ -1,0 +1,8 @@
+SED = @SED@
+AWK = @AWK@
+GREP = @GREP@
+INSTALL = @INSTALL@
+MKDIR = @MKDIR@
+prefix = @prefix@
+TAR = @TAR@
+EXTRA = @KBENCH_EXTRA@
