@@ -1,0 +1,54 @@
+# Purpose: build golang.org/x/term's Unix implementation for
+#   GOOS=kandelo.
+#   - term_unix.go: add kandelo to the Unix systems.
+#   - term_unix_other.go: read and write termios with TCGETS and TCSETS,
+#     as on Linux, AIX, Solaris and z/OS.
+#   - term_unsupported.go: exclude kandelo.
+# Reason: without it, term.IsTerminal and term.ReadPassword fall back to
+#   the unsupported stubs on Kandelo, and skopeo's password prompt
+#   (go.podman.io/common/pkg/password) cannot read from a terminal.
+# Justification: Kandelo's termios requests are TCGETS and TCSETS (the
+#   x/sys constants generated from the sysroot headers, matching
+#   crates/shared/src/ioctl_contract.rs), not the BSD TIOCGETA family,
+#   so term_unix_other.go is the file whose requests exist. x/term names
+#   each OS explicitly, so kandelo must be named.
+# Exit: drop when upstream x/term supports GOOS=kandelo.
+diff --git a/term_unix.go b/term_unix.go
+index 1ad0ddf..c72f2c3 100644
+--- a/term_unix.go
++++ b/term_unix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos
++//go:build aix || darwin || dragonfly || freebsd || kandelo || linux || netbsd || openbsd || solaris || zos
+ 
+ package term
+ 
+diff --git a/term_unix_other.go b/term_unix_other.go
+index 1b36de7..bb77aa5 100644
+--- a/term_unix_other.go
++++ b/term_unix_other.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || linux || solaris || zos
++//go:build aix || kandelo || linux || solaris || zos
+ 
+ package term
+ 
+diff --git a/term_unsupported.go b/term_unsupported.go
+index 3c409e5..294b902 100644
+--- a/term_unsupported.go
++++ b/term_unsupported.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build !aix && !darwin && !dragonfly && !freebsd && !linux && !netbsd && !openbsd && !zos && !windows && !solaris && !plan9
++//go:build !aix && !darwin && !dragonfly && !freebsd && !kandelo && !linux && !netbsd && !openbsd && !zos && !windows && !solaris && !plan9
+ 
+ package term
+ 

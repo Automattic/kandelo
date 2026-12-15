@@ -112,6 +112,59 @@ OS-specific code can require a Kandelo port. The guest package covers
 in-guest `go build` for `kandelo/wasm32`. Additional Go tools and automatic
 toolchain switching are outside this iteration.
 
+Package `syscall` issues Kandelo syscalls through `Syscall` and
+`RawSyscall`, so modules can call the kernel directly. Each argument fills
+one 64-bit word of the syscall channel. A syscall that splits a 64-bit
+value into two words needs a wrapper, as `golang.org/x/sys/unix` provides.
+`net` resolves host names through the kernel's resolver, as Kandelo's C
+library does. `crypto/x509` reads the system roots from
+`/etc/ssl/certs/ca-certificates.crt` or `/etc/ssl/cert.pem`, which the
+`ca-certificates` package installs.
+
+### Port Go dependencies
+
+The SDK carries ports of two modules that most Unix programs need:
+`golang.org/x/sys` (`sdk/go/x-sys`) and `golang.org/x/term`
+(`sdk/go/x-term`). Each is a patch series for one upstream release, named
+in its `upstream.env`.
+
+The `x/sys` port is generated as upstream generates its other ports.
+`mkall.sh` runs `mkerrors.sh`, `mksysnum_kandelo.sh`, `mksyscall.go
+-kandelo` and `cgo -godefs` against the Kandelo sysroot. `mkerrors.sh`
+builds a small C program for its error and signal strings, and the program
+runs in a Kandelo kernel. The generated files are not checked in.
+
+A Go package recipe sources `scripts/kandelo-go-package.sh`:
+
+- `kandelo_go_prepare_toolchain` builds the patched Go toolchain from the
+  recipe's `upstream_go` Git input.
+- `kandelo_go_port_x_sys <src>` generates the port from the `x_sys` Git
+  input and substitutes it for the module the package vendors.
+- `kandelo_go_port_x_term <src>` does the same for `x/term`.
+
+The recipe depends on `kernel@0.1.0` and lists `cargo:host-native` among
+its inputs. Each substitution is a `go.mod` replacement under
+`_kandelo/`, so the binary's build information names the port.
+`packages/registry/skopeo` is the reference recipe.
+
+A package that vendors a different release of either module fails the
+build. Port that release in `sdk/go` rather than mixing releases. Other
+dependencies that name operating systems explicitly need package patches.
+Prefer the `unix` build constraint where the code is plain POSIX. Name
+`kandelo` only where an OS-specific value forces it, such as the termios
+ioctl request (`TCGETS` on Kandelo). See `packages/registry/skopeo/patches` for examples.
+
+Some `syscall` interfaces still differ from other Unix ports. `Stat_t`
+reports times as nanosecond counts, as on `wasip1`, rather than as
+`Timespec` fields. `Sendmsg`, `Recvmsg`, `Sendto` and `Recvfrom` return
+`ENOSYS`, so Go code cannot yet pass descriptors over Unix sockets or use
+datagram sockets. `go version -m` cannot read the build information of a
+Wasm executable. `syscall.Exec` replaces the process image but takes about
+five seconds: the Go runtime parks idle threads in Wasm atomic waits the
+kernel cannot interrupt, so exec waits out the host's retirement timeout
+before it stops them. C threads block through the kernel's `futex` and
+stop at once.
+
 The Go scheduler defaults to `GOMAXPROCS=1`. Set `GOMAXPROCS` in the guest
 environment or call `runtime.GOMAXPROCS` to adjust how many threads can run
 Go code at once. The compiler inserts scheduler checks in user loops so a
