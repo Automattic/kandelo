@@ -641,6 +641,10 @@ name = "kandelo-sdk-browser-bundle"
 class = "browser-product"
 
 [[packages]]
+name = "gcc-aliases"
+class = "browser-product"
+
+[[packages]]
 name = "go-toolchain"
 class = "browser-product"
 

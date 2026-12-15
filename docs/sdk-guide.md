@@ -1632,6 +1632,8 @@ under every SDK tool name (`wasm32posix-cc`, `wasm32posix-c++`,
 `wasm32posix-ar`, ..., `wasm32posix-configure`) and as `cc`, `c89`, `c99`,
 `c++`, `clang` and `clang++`. Build tools that look for the platform compiler
 as `clang` or `clang++` get the same driver as `cc` or `c++`, respectively.
+The separate `gcc-aliases` package links `gcc` and `g++` to `clang` and
+`clang++`, as on macOS, for Makefiles that run GCC by name.
 The `ld` command runs `wasm-ld` (see [GNU build tools](#gnu-build-tools)).
 This delivery uses the base shell's existing lazy archive mechanism and
 requires no separate compiler image.
@@ -2009,7 +2011,7 @@ const host = new NodeKernelHost({
 Its environment, by default the host process's, chooses the native LLVM
 (`WASM_POSIX_LLVM_DIR`, `LLVM_BIN` or `PATH`), as for the build machine's
 SDK. `programs` may name only programs that select a delegable tool:
-`cc`, `c89`, `c99`, `clang`, `c++`, `clang++` and
+`cc`, `c89`, `c99`, `clang`, `gcc`, `c++`, `clang++`, `g++` and
 `wasm32posix-{cc,c++,ar,ranlib,nm}`. The host asks the native driver to
 check the list when the machine boots, and refuses to boot otherwise. Shells, `uname`, interpreters, `git`,
 build drivers and every other program always run in the guest, and so do

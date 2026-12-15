@@ -102,8 +102,8 @@ impl Tool {
     /// wasm32 names: the guest SDK ships no wasm64 sysroot.
     pub fn from_driver_name(name: &str) -> Option<Tool> {
         match name {
-            "cc" | "c89" | "c99" | "clang" | "wasm32posix-cc" => Some(Tool::Cc),
-            "c++" | "clang++" | "wasm32posix-c++" => Some(Tool::Cxx),
+            "cc" | "c89" | "c99" | "clang" | "gcc" | "wasm32posix-cc" => Some(Tool::Cc),
+            "c++" | "clang++" | "g++" | "wasm32posix-c++" => Some(Tool::Cxx),
             "wasm32posix-ar" => Some(Tool::Ar),
             "wasm32posix-ranlib" => Some(Tool::Ranlib),
             "wasm32posix-nm" => Some(Tool::Nm),
@@ -215,6 +215,8 @@ mod tests {
     fn only_wasm32_compile_and_archive_tools_are_delegable() {
         assert_eq!(Tool::from_driver_name("clang"), Some(Tool::Cc));
         assert_eq!(Tool::from_driver_name("clang++"), Some(Tool::Cxx));
+        assert_eq!(Tool::from_driver_name("gcc"), Some(Tool::Cc));
+        assert_eq!(Tool::from_driver_name("g++"), Some(Tool::Cxx));
         assert_eq!(Tool::from_driver_name("wasm32posix-ar"), Some(Tool::Ar));
         for name in [
             "wasm32posix-configure",

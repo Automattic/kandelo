@@ -47,7 +47,7 @@ export const SDK_TOOL_DELEGATION_PORT = 7024;
  * select a delegable tool. Programs missing from an image are skipped.
  */
 export const SDK_DRIVER_PROGRAMS: readonly string[] = [
-  "cc", "c89", "c99", "c++", "clang", "clang++",
+  "cc", "c89", "c99", "c++", "clang", "clang++", "gcc", "g++",
   "wasm32posix-cc", "wasm32posix-c++", "wasm32posix-ar", "wasm32posix-ranlib", "wasm32posix-nm",
 ].map((name) => `/usr/bin/${name}`);
 
@@ -64,8 +64,8 @@ export interface SdkToolDelegationOptions {
   /**
    * Guest paths of the SDK driver programs whose runs may be delegated, for
    * example `/usr/bin/cc`. Each name must select an SDK compile, link,
-   * archive or symbol tool (`cc`, `c89`, `c99`, `clang`, `c++`, `clang++`,
-   * `wasm32posix-{cc,c++,ar,ranlib,nm}`); the native driver checks the list
+   * archive or symbol tool (`cc`, `c89`, `c99`, `clang`, `gcc`, `c++`,
+   * `clang++`, `g++`, `wasm32posix-{cc,c++,ar,ranlib,nm}`); the native driver checks the list
    * when the service starts.
    */
   programs: readonly string[];
