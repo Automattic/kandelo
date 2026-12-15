@@ -13,7 +13,7 @@ depends_on = [
     "dinit@0.19.4",
     "msmtpd@1.8.32",
     "kernel@0.1.0",
-    "wordpress-sqlite-integration-source@2.1.16",
+    "wordpress-sqlite-integration-source@2.2.23",
 ]
 
 [source]

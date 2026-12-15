@@ -12,7 +12,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WP_VERSION="${WP_VERSION:-7.2}"
-SQLITE_PLUGIN_VERSION="${SQLITE_PLUGIN_VERSION:-2.1.16}"
+SQLITE_PLUGIN_VERSION="${SQLITE_PLUGIN_VERSION:-2.2.23}"
 
 WP_DIR="$SCRIPT_DIR/wordpress"
 SQLITE_DIR="$SCRIPT_DIR/sqlite-database-integration"

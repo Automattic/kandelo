@@ -51,8 +51,8 @@ materialization = "embedded"
 
 [[software.archive]]
 id = "wordpress-sqlite-integration"
-url = "https://downloads.wordpress.org/plugin/sqlite-database-integration.2.1.16.zip"
-sha256 = "ccc69cada05983e6c2dac8c0962b548c437b4c96c00ea41b0e130fc128671391"
+url = "https://downloads.wordpress.org/plugin/sqlite-database-integration.2.2.23.zip"
+sha256 = "44be096a14ebcea424b5e4bf764436ec85fb067f74ab47822c4c5346df21591e"
 role = "runtime"
 materialization = "embedded"
 
