@@ -44,8 +44,8 @@ role = "build"
 
 [[software.archive]]
 id = "wordpress-core"
-url = "https://wordpress.org/wordpress-7.0.tar.gz"
-sha256 = "530c8fdeb16fb0affdb53eb727b6a04bb8d166621c20029e389cabb01a0fa921"
+url = "https://wordpress.org/wordpress-7.2.tar.gz"
+sha256 = "acacf7a3a824549863e0815ad0f6b2733af8e57483957d44144bf1ba0fa8fc40"
 role = "runtime"
 materialization = "embedded"
 
