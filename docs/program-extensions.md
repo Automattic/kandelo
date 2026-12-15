@@ -972,6 +972,35 @@ imports an unknown name or signature, or imports the peek without the
 exported table. A host without the interface refuses the module before
 instantiation.
 
+## Experimental syscall version 1
+
+Module `kandelo.syscall.v1` supplies `__kandelo_syscall_v1`:
+
+```text
+(packet: pointer, capacity: i32, flags: i32) -> i32
+```
+
+This interface is an experimental prototype. Its signature and packet may
+change without a new module version until it leaves the prototype.
+
+The 64-byte packet holds the syscall number at offset 0, six 64-bit
+arguments at offset 8, and the 64-bit result at offset 56. `flags` must be 0.
+The import returns 1 when the syscall ran; the result, or a negative errno,
+is in the packet. It returns 0 when the caller must use the ordinary channel
+path; the packet is then unchanged.
+
+With the Node host option `experimentalSubkernel`, a process main-thread
+Worker instantiates the kernel module over the shared kernel memory and runs
+the syscall itself, under one lock that every kernel entry takes. It runs
+`getpid`, `read` and `write` of at most one channel data buffer, and
+process-shared semaphore post and try-wait. It returns 0 for every other
+call and for a `read` or `write` that would block. Without the option, and
+in thread Workers, the import always returns 0. The browser host does not
+supply the module.
+
+The prototype does not yet deliver pending signals after a direct call,
+synchronize shared mappings, or handle stopped and exiting processes.
+
 ## Shared-memory execution and private growth
 
 A grouped executable requires the shared memory import

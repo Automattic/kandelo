@@ -190,6 +190,7 @@ export interface RunProgramOptions {
   cpuCount?: number;
   /** Memory and load the machine reports (the Node host's own when omitted). */
   machineUsage?: MachineUsage;
+  experimentalSubkernel?: boolean;
   /** Custom PlatformIO (defaults to NodePlatformIO).
    *  When provided, forces main-thread mode (PlatformIO can't be serialized). */
   io?: PlatformIO;
@@ -361,6 +362,7 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     forkCopy: options.forkCopy,
     cpuCount: options.cpuCount,
     machineUsage: options.machineUsage,
+    experimentalSubkernel: options.experimentalSubkernel,
     rootfsImage,
     rootfsMountSpec: options.rootfsNosuid === undefined
       ? undefined

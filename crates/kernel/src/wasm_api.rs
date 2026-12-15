@@ -6428,7 +6428,7 @@ fn finish_channel_dispatch(has_task_binding: bool) {
 /// area. The ordinary public export keeps its exact fixed-capacity ABI below;
 /// the tokenized large-channel export can call this same implementation with a
 /// larger Rust-owned allocation without weakening that public boundary.
-fn handle_owned_channel_allocation<const GUEST_IO: bool>(
+fn handle_owned_channel_allocation<const GUEST_IO: bool, const RETRY: bool>(
     offset: usize,
     allocation_capacity: usize,
     pid: u32,
@@ -6583,7 +6583,8 @@ fn handle_owned_channel_allocation<const GUEST_IO: bool>(
     // A blocking transfer on a kernel pipe that would block parks here, after
     // the first attempt ran on the host-staged buffer (the hot path is
     // unchanged); see `park_blocked_transfer`.
-    if has_task_binding
+    if RETRY
+        && has_task_binding
         && !GUEST_IO
         && retry_token == 0
         && outcome.channel_errno == Errno::EAGAIN as u32
@@ -6608,7 +6609,10 @@ fn handle_owned_channel_allocation<const GUEST_IO: bool>(
     // A non-blocking call's EAGAIN is its answer, not a park the host
     // retries (`wait_park::note_eagain_final`); consumed every entry, as
     // the park generation is.
-    if crate::wait_park::take_eagain_final() && outcome.channel_errno == Errno::EAGAIN as u32 {
+    if crate::wait_park::take_eagain_final()
+        && RETRY
+        && outcome.channel_errno == Errno::EAGAIN as u32
+    {
         outcome.channel_errno = wasm_posix_shared::wait_completion_wire::FINAL_EAGAIN_ERRNO;
     }
     if outcome.channel_errno == wasm_posix_shared::wait_completion_wire::PARKED_ERRNO {
@@ -6617,7 +6621,7 @@ fn handle_owned_channel_allocation<const GUEST_IO: bool>(
             None => outcome = ChannelDispatchOutcome::narrow(-(Errno::EIO as i32)),
         }
     }
-    if crate::blocked_retry::result_needs_target(syscall_nr, outcome.channel_errno) {
+    if RETRY && crate::blocked_retry::result_needs_target(syscall_nr, outcome.channel_errno) {
         // connect(2) exposes EINPROGRESS/EALREADY while a host TCP handshake
         // is pending instead of leaking HostIO's internal EAGAIN sentinel.
         // Pin before returning to JavaScript anyway: the host may sleep and
@@ -6667,13 +6671,28 @@ pub extern "C" fn kernel_handle_channel(
         unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
         return -(Errno::EINVAL as i32);
     }
-    handle_owned_channel_allocation::<false>(
+    handle_owned_channel_allocation::<false, true>(
         scratch_ptr,
         capacity as usize,
         pid,
         retry_token,
         ChannelTransport::Raw,
     )
+}
+
+/// Experimental subkernel entry: dispatch one raw request for a process
+/// Worker that calls the kernel itself. That Worker never retries, so a
+/// request that would block answers a plain `EAGAIN`: it does not park, mark
+/// the answer final, or pin a retry target. The Worker then takes the channel
+/// path, and the kernel parks the retry there.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_handle_channel_direct(scratch_ptr: usize, capacity: u32, pid: u32) -> i32 {
+    if capacity as usize != wasm_posix_shared::channel::MIN_CHANNEL_SIZE {
+        unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
+        return -(Errno::EINVAL as i32);
+    }
+    handle_owned_channel_allocation::<false, false>(scratch_ptr, capacity as usize, pid, 0,
+        ChannelTransport::Raw)
 }
 
 /// Dispatch large scalar I/O using the original guest address and length.
@@ -6686,7 +6705,7 @@ pub extern "C" fn kernel_handle_guest_io(scratch_ptr: usize, capacity: u32,
         unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
         return -(Errno::EINVAL as i32);
     }
-    handle_owned_channel_allocation::<true>(scratch_ptr, capacity as usize, pid,
+    handle_owned_channel_allocation::<true, true>(scratch_ptr, capacity as usize, pid,
         retry_token, ChannelTransport::Raw)
 }
 
@@ -6737,7 +6756,7 @@ pub extern "C" fn kernel_handle_channel_record(
         unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
         return -(Errno::EINVAL as i32);
     }
-    handle_owned_channel_allocation::<false>(
+    handle_owned_channel_allocation::<false, true>(
         scratch_ptr,
         capacity as usize,
         pid,
@@ -11111,7 +11130,7 @@ pub extern "C" fn kernel_transfer_channel_execute(
 
         // handle_owned_channel_allocation consumes the exact binding and runs
         // the same SCM_RIGHTS cleanup boundary as the ordinary channel.
-        let _syscall_mirror = handle_owned_channel_allocation::<false>(
+        let _syscall_mirror = handle_owned_channel_allocation::<false, true>(
             bytes.as_mut_ptr() as usize,
             bytes.len(),
             pid,
@@ -18795,6 +18814,16 @@ fn settle_wakeup_sources() {
     if settle_parks() {
         crate::wakeup::push(0, wasm_posix_shared::wakeup_event_wire::TYPE_WAIT_COMPLETE);
     }
+}
+
+/// Whether the host must run `kernel_drain_wakeup_events` and
+/// `kernel_drain_wait_completions`. Reads state only; it settles nothing.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_host_drain_pending() -> u32 {
+    let pending = crate::wakeup::host_work_pending()
+        || crate::process_table::has_pending_exits()
+        || crate::wait_park::with(|parks| parks.pending_completions() != 0);
+    pending as u32
 }
 
 /// Recheck retained epoll descriptions before expiring guest deadlines.

@@ -2,6 +2,7 @@ import type { WasmArtifactPolicyInspection } from "./constants";
 import type { ProcessMetadataEntry } from "./process-metadata-entry";
 import type { StatLeaseBinding } from "./stat-lease";
 import type { RealtimeClockBinding } from "./vfs/time";
+import type { SubkernelShare } from "./subkernel";
 import type { MemoryGroupTaskReceipt } from "./memory-group-protocol";
 import type { ThreadTlsAllocation } from "./thread-allocator";
 import type { WasmIndirectCallTrap } from "./trap-signals";
@@ -55,6 +56,8 @@ export interface CentralizedWorkerInitMessage {
   programModule?: WebAssembly.Module;
   /** Shared Memory for this process (also shared with CentralizedKernelWorker) */
   memory: WebAssembly.Memory;
+  /** Experimental subkernel share; present only with `experimentalSubkernel`. */
+  subkernel?: SubkernelShare;
   /** Channel offset within the shared Memory for this thread's syscall channel */
   channelOffset: number;
   /** Kernel-owned sticky secure-execution state for this exact image. */

@@ -11,6 +11,7 @@ import {
   KernelReentrantEntryError,
   validatedKernelEntryCallable,
 } from "../src/kernel-entry-gate";
+import { SubkernelLock } from "../src/subkernel";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 
 function testInstance(
@@ -105,6 +106,30 @@ describe("KernelEntryGate", () => {
       (token: bigint) => number;
     expect(cancel(1n)).toBe(0);
     expect(inner).toHaveBeenCalledOnce();
+  });
+
+  it("holds the subkernel lock for every entry until the turn's microtasks run", async () => {
+    const shared = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+    const word = new Int32Array(shared.buffer);
+    const gate = new KernelEntryGate();
+    gate.setSubkernelLock(new SubkernelLock(shared, 0));
+    const held: number[] = [];
+    const { gated } = testInstance(4, gate, {
+      kernel_transfer_scratch_cancel: vi.fn(() => {
+        held.push(Atomics.load(word, 0));
+        return 0;
+      }),
+    });
+    const cancel = gated.exports.kernel_transfer_scratch_cancel as
+      (token: bigint) => number;
+
+    expect(word[0]).toBe(0);
+    cancel(1n);
+    cancel(2n);
+    expect(held).toEqual([1, 1]);
+    expect(word[0]).toBe(1);
+    await Promise.resolve();
+    expect(word[0]).toBe(0);
   });
 
   it("rejects gate subclass and mutation-based dispatch overrides", () => {

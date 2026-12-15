@@ -6,6 +6,8 @@
  * export until the outer call has returned to the event loop.
  */
 
+import type { SubkernelLock } from "./subkernel";
+
 type DeferredKernelEntry = {
   readonly kind: "void-ingress";
   readonly label: string;
@@ -252,6 +254,21 @@ export class KernelReentrantEntryError extends IntrinsicError {
  */
 export class KernelEntryGate {
   #activeExportName: string | null = null;
+  #subkernelLock: SubkernelLock | null = null;
+  #subkernelLockHeld = false;
+  setSubkernelLock(lock: SubkernelLock): void {
+    this.#subkernelLock = lock;
+  }
+  #holdSubkernelLock(): void {
+    const lock = this.#subkernelLock;
+    if (lock === null || this.#subkernelLockHeld) return;
+    lock.acquire();
+    this.#subkernelLockHeld = true;
+    queueMicrotask(() => {
+      this.#subkernelLockHeld = false;
+      lock.release();
+    });
+  }
   #statLeaseFence?: () => void;
   setStatLeaseFence(fence: () => void): void {
     this.#statLeaseFence = fence;
@@ -404,6 +421,7 @@ export class KernelEntryGate {
           : "queued kernel ingress",
       );
     }
+    this.#holdSubkernelLock();
     this.#statLeaseFence?.();
     this.#activeExportName = name;
     try {
@@ -465,6 +483,7 @@ export class KernelEntryGate {
           ?? "active or queued kernel entry",
       );
     }
+    this.#holdSubkernelLock();
     this.#statLeaseFence?.();
     this.#activeHostOperationLabel = label;
     try {
@@ -786,6 +805,7 @@ export class KernelEntryGate {
         );
       }
       runningSerializedHostOperation = true;
+      this.#holdSubkernelLock();
       try {
         return this.#acceptSynchronousHostOperationResult(
           label,

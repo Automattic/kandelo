@@ -617,6 +617,26 @@
     },
     {
       "kind": "function",
+      "module": "kandelo.syscall.v1",
+      "name": "__kandelo_syscall_v1",
+      "params": [
+        "pointer",
+        "i32",
+        "i32"
+      ],
+      "results": [
+        "i32"
+      ],
+      "status": "experimental subkernel prototype",
+      "wire": {
+        "PACKET_ARGS_OFFSET": 8,
+        "PACKET_BYTES": 64,
+        "PACKET_NUMBER_OFFSET": 0,
+        "PACKET_RETURN_OFFSET": 56
+      }
+    },
+    {
+      "kind": "function",
       "module": "kandelo.memory-group-growth.v1",
       "name": "__kandelo_memory_group_grow_v1",
       "params": [

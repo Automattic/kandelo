@@ -2554,7 +2554,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 58,
+      "required_host_adapter_version": 59,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2639,7 +2639,9 @@
       "kernel_group_owned_mapping_validate",
       "kernel_group_retirement_control",
       "kernel_group_root_control",
+      "kernel_handle_channel_direct",
       "kernel_handle_channel_record_complete",
+      "kernel_host_drain_pending",
       "kernel_memory_group_capabilities",
       "kernel_memory_group_prepare_process",
       "kernel_memory_group_protocol_version",
@@ -2813,7 +2815,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 58,
+    "version": 59,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4694,6 +4696,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_handle_channel_direct",
+      "signature": "(i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_handle_channel_record",
       "signature": "(i32,i32,i32) -> (i32)"
     },
@@ -4720,6 +4727,11 @@
     {
       "kind": "func",
       "name": "kernel_host_adapter_manifest_ptr",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_host_drain_pending",
       "signature": "() -> (i32)"
     },
     {

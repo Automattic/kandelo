@@ -626,6 +626,27 @@ pub mod clock_v1 {
     ];
 }
 
+/// Experimental subkernel entry: try one syscall on the calling Worker.
+///
+/// `(packet: pointer, capacity: u32, flags: u32) -> i32`. The packet holds the
+/// syscall number and six 64-bit arguments. One means the syscall ran and its
+/// result (a negative errno on failure) is in the packet; zero means take the
+/// ordinary channel path and the packet is untouched.
+pub mod syscall_v1 {
+    pub const MODULE: &str = "kandelo.syscall.v1";
+    pub const IMPORT: &str = "__kandelo_syscall_v1";
+    pub const PACKET_NUMBER_OFFSET: u32 = 0;
+    pub const PACKET_ARGS_OFFSET: u32 = 8;
+    pub const PACKET_RETURN_OFFSET: u32 = 56;
+    pub const PACKET_BYTES: u32 = 64;
+    pub const WIRE: &[(&str, u32)] = &[
+        ("PACKET_NUMBER_OFFSET", PACKET_NUMBER_OFFSET),
+        ("PACKET_ARGS_OFFSET", PACKET_ARGS_OFFSET),
+        ("PACKET_RETURN_OFFSET", PACKET_RETURN_OFFSET),
+        ("PACKET_BYTES", PACKET_BYTES),
+    ];
+}
+
 /// Every implemented extension, by module and its single function import.
 /// Each has the signature `(pointer, i32, i32) -> i32`.
 pub const EXTENSIONS: &[(&str, &str)] = &[
@@ -639,6 +660,7 @@ pub const EXTENSIONS: &[(&str, &str)] = &[
     (stack_fault_v1::MODULE, stack_fault_v1::IMPORT),
     (clock_v1::MODULE, clock_v1::IMPORT),
     (memgroup_v1::MODULE, memgroup_v1::IMPORT),
+    (syscall_v1::MODULE, syscall_v1::IMPORT),
 ];
 
 /// The function import a known extension module supplies.

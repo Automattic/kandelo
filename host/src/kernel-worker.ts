@@ -84,6 +84,7 @@ import {
   type KmsDisplayReportResult,
   type KmsDisplaySize,
 } from "./kernel";
+import type { SubkernelShare } from "./subkernel";
 import { resolveIoctlContract } from "./ioctl-contract";
 import { VblankClock } from "./dri/vblank-clock";
 import { ABSOLUTE_POINTER_EXTENT, type MouseInputPacket } from "./input/input-source.js";
@@ -11763,6 +11764,24 @@ export class CentralizedKernelWorker {
   disableSyscallTrace(): void {
     this.syscallTraceEnabled = false;
     this.syscallTraceRing.length = 0;
+  }
+
+  /** Experimental: share the kernel with process Workers; see `subkernel.ts`. */
+  enableSubkernel(): SubkernelShare {
+    return this.#kernel.createSubkernelShare();
+  }
+
+  /**
+   * Run the host drain a subkernel call asked for. Returns false when the
+   * gate is busy, so the caller retries on a later turn.
+   */
+  drainSubkernelDoorbell(): boolean {
+    if (this.#kernelEntryGate.shouldDeferVoidIngress) return false;
+    this.#runImmediateKernelEntry("subkernel doorbell drain", (entry) => {
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      return undefined;
+    });
+    return true;
   }
 
   drainSyscallTrace(): SyscallTraceEvent[] {

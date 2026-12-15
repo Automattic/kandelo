@@ -179,6 +179,12 @@ export interface NodeKernelHostOptions {
    * give the child identical bytes. See `ForkAddressSpaceCopy`.
    */
   forkCopy?: ForkAddressSpaceCopy;
+  /**
+   * Experimental: let process main threads run selected syscalls on their own
+   * Worker through `kandelo.syscall.v1`, against the shared kernel memory.
+   * Node only. See `host/src/subkernel.ts`.
+   */
+  experimentalSubkernel?: boolean;
   /** Host default pthread slots when a wasm binary declares -1 (default: 16). */
   defaultThreadSlots?: number;
   /** Size of the data buffer for syscall data transfer (default: 65536).
@@ -670,6 +676,7 @@ export class NodeKernelHost {
             }),
             maxProcessMemoryBytes,
             forkCopy: this.options.forkCopy,
+            experimentalSubkernel: this.options.experimentalSubkernel === true,
             defaultThreadSlots: this.options.defaultThreadSlots,
             dataBufferSize: this.options.dataBufferSize ?? 65536,
             useSharedMemory: true,

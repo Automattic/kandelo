@@ -217,6 +217,7 @@ Some suites require additional binaries:
 | Suite | Requires |
 |-------|----------|
 | `syscall-io` | Base sysroot + benchmark programs |
+| `subkernel` | Benchmark programs; Node only; compares the channel path with the experimental `kandelo.syscall.v1` entry |
 | `process-lifecycle` | Base sysroot + benchmark programs |
 | `spawn-scratch` | Benchmark programs; supplies both executables and uses an empty VFS |
 | `erlang-ring` | Pre-built Erlang binary |

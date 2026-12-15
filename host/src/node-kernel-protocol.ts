@@ -167,6 +167,7 @@ export interface InitMessage {
     maxProcessMemoryBytes: number;
     /** Fork address-space copy mode; the allocator defaults to `"sparse"`. */
     forkCopy?: ForkAddressSpaceCopy;
+    experimentalSubkernel?: boolean;
     /** Host default pthread slots for process-wasm declarations of -1. */
     defaultThreadSlots?: number;
     dataBufferSize?: number;

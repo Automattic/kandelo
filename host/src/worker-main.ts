@@ -2,6 +2,7 @@ import { processMetadataBytes, type ProcessMetadataEntry } from "./process-metad
 import { ProcessImportFailures } from "./process-import-failure";
 import { beginProcessWorkerExecution, isProcessWorkerStartupCanceled } from "./worker-quiescence";
 import { GROUPED_WORKER_EXTENSIONS } from './program-extensions';
+import { createSubkernelSyscallImport, type SubkernelShare } from "./subkernel";
 /**
  * Kernel worker entry points.
  *
@@ -229,6 +230,8 @@ import {
   FORK_TABLES_GC_TRANSIT_GET,
   FORK_TABLES_GC_TRANSIT_SET,
   FORK_TABLES_MODULE,
+  SYSCALL_IMPORT,
+  SYSCALL_MODULE,
 } from "./generated/program-extensions";
 import { GroupedWorkerRuntime, assertDeferredGroupedStart } from "./grouped-worker-runtime";
 import { sharedMemoryProgramPath } from "./shared-memory-program";
@@ -1420,6 +1423,7 @@ export function buildDlopenImports(
         return -errno;
       },
     },
+    [SYSCALL_MODULE]: { [SYSCALL_IMPORT]: () => 0 },
     // `kandelo.stack.v1` and `kandelo.stack.v2` write the same packet
     // layout; v2 adds a record for each inlined function.
     ...(stackProgramBytes === undefined ? {} : {
@@ -3031,6 +3035,16 @@ export function assertSupportedKernelFunctionImports(
   }
 }
 
+function bindSubkernel(
+  extensionImports: WebAssembly.Imports,
+  share: SubkernelShare | undefined,
+  memory: unknown,
+  pid: number,
+): void {
+  if (share === undefined || !(memory instanceof WebAssembly.Memory)) return;
+  extensionImports[SYSCALL_MODULE]![SYSCALL_IMPORT] = createSubkernelSyscallImport(share, memory, pid);
+}
+
 /**
  * Build the exact import object for a channel-mode Wasm module.
  */
@@ -4444,6 +4458,7 @@ export async function centralizedWorkerMain(
         initData.realtimeClock,
       );
       processDlopenSupport = dlopenSupport;
+      bindSubkernel(dlopenSupport.extensionImports, initData.subkernel, memory, pid);
       processTableReplication = createProcessTableReplicationOwner({
         generationAddress: tableGenerationAddress,
         registry: activationRegistry,
@@ -5033,6 +5048,7 @@ export async function centralizedWorkerMain(
         dylinkRefusesMapping(module, false),
         initData.realtimeClock,
       );
+      bindSubkernel(dlopenSupport.extensionImports, initData.subkernel, memory, pid);
       const importObject = buildImportObject(
         importFailures,
         module,

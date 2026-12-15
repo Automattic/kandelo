@@ -33,6 +33,11 @@ export const BENCHMARK_STATIC_ARTIFACTS: BenchmarkStaticArtifactSelection[] = [
     suites: ["syscall-io"],
   })),
   {
+    path: "benchmarks/wasm/subkernel-latency.wasm",
+    suites: ["subkernel"],
+    hosts: ["node"],
+  },
+  {
     path: "benchmarks/wasm/stdin-throughput.wasm",
     suites: ["stdin-throughput"],
   },
@@ -61,6 +66,7 @@ export const BENCHMARK_STATIC_ARTIFACTS: BenchmarkStaticArtifactSelection[] = [
 
 export const RUNNABLE_BENCHMARK_SUITES = [
   "syscall-io",
+  "subkernel",
   "stdin-throughput",
   "process-lifecycle",
   "spawn-scratch",
@@ -116,7 +122,7 @@ export function benchmarkRuntimeArtifactEvidenceFlags(options: {
     // of the default rootfs. The established process-lifecycle metrics retain
     // their normal default-rootfs prerequisite and timing semantics.
     suites: isRootfs
-      ? ["syscall-io", "process-lifecycle"]
+      ? ["syscall-io", "subkernel", "process-lifecycle"]
       : RUNNABLE_BENCHMARK_SUITES,
     ...(isRootfs ? { hosts: ["node" as const] } : {}),
   });

@@ -165,6 +165,9 @@ test("static Wasm evidence follows the selected suite and host", () => {
     "benchmarks/wasm/hello.wasm",
     "benchmarks/wasm/spawn-bench.wasm",
   ]);
+  assert.deepEqual(usedPaths("node", "subkernel"), [
+    "benchmarks/wasm/subkernel-latency.wasm",
+  ]);
   assert.deepEqual(usedPaths("browser", "process-lifecycle"), [
     "benchmarks/wasm/pipe-throughput.wasm",
     "benchmarks/wasm/file-throughput.wasm",

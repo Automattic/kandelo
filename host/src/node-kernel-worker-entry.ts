@@ -62,6 +62,7 @@ import type {
   ResolvedSpawnProgram,
   ThreadChannelAttachment,
 } from "./kernel-worker";
+import type { SubkernelShare } from "./subkernel";
 import { NodePlatformIO } from "./platform/node";
 import { openNodeOverlayStorage } from "./vfs/node-overlay-storage";
 import { parseSealedGenerationSlot } from "./vfs/overlay-generation-seal";
@@ -238,6 +239,27 @@ const memoryGroupRootKernel: MemoryGroupRootKernel = {
   launchJoinMemoryGroup: (pid, name) => kernelWorker.launchJoinMemoryGroup(pid, name),
   memoryGroupLaunchTarget: pid => kernelWorker.memoryGroupLaunchTarget(pid),
 };
+
+let subkernelShare: SubkernelShare | null = null;
+
+function listenForSubkernelDoorbell(share: SubkernelShare): void {
+  const word = new Int32Array(share.memory.buffer, share.doorbellAddress, 1);
+  let seen = Atomics.load(word, 0);
+  const drain = (): void => {
+    if (!kernelWorker.drainSubkernelDoorbell()) setImmediate(drain);
+  };
+  const listen = (): void => {
+    const waiting = Atomics.waitAsync(word, 0, seen);
+    const ring = (): void => {
+      seen = Atomics.load(word, 0);
+      drain();
+      listen();
+    };
+    if (waiting.async) void waiting.value.then(ring);
+    else ring();
+  };
+  listen();
+}
 let groupedSession: GroupedSessionRuntime | undefined;
 let persistentOverlay: PersistentOverlayStorage | null = null;
 let persistentOverlayIndex: PersistentOverlayStorage | null = null;
@@ -1158,6 +1180,12 @@ async function handleInit(msg: InitMessage) {
     forkCopy: msg.config.forkCopy,
   });
   workerAdapter = new NodeWorkerAdapter();
+  const createWorker = workerAdapter.createWorker.bind(workerAdapter);
+  workerAdapter.createWorker = (init: unknown) => createWorker(
+    subkernelShare !== null && (init as { type?: string } | null)?.type === "centralized_init"
+      ? { ...(init as object), subkernel: subkernelShare }
+      : init,
+  );
   if (!hasRootfsImage && (msg.sessionSeedTrees?.length ?? 0) > 0) {
     throw new Error("sessionSeedTrees requires rootfsImage");
   }
@@ -1450,6 +1478,8 @@ async function handleInit(msg: InitMessage) {
     kernelWorker.setExchangeByteLimit(msg.config.exchangeByteLimit);
   }
   await kernelWorker.init(msg.kernelWasmBytes, msg.experimentalResizablePersistencePath !== undefined);
+  subkernelShare = msg.config.experimentalSubkernel === true ? kernelWorker.enableSubkernel() : null;
+  if (subkernelShare !== null) listenForSubkernelDoorbell(subkernelShare);
   // The embedder provisions one machine budget; the kernel creates every
   // group and charges it against that total. Node grows a backing on demand,
   // so it reports no platform fact.

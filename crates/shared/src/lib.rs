@@ -2578,7 +2578,10 @@ pub mod abi {
     ///     exports with which a host made and ended a group itself:
     ///     `kernel_memory_group_configure`, `_create`, `_seal`, `_remove`,
     ///     `_storage_create`, `_storage_drop` and `_storage_sweep`.
-    pub const HOST_ADAPTER_VERSION: u32 = 58;
+    /// 59: report pending host drain work to an experimental subkernel, and
+    ///     dispatch its requests without parking them
+    ///     (`kernel_host_drain_pending`, `kernel_handle_channel_direct`).
+    pub const HOST_ADAPTER_VERSION: u32 = 59;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -2768,12 +2771,14 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_group_retirement_control"),
         HostAdapterKernelExport::optional("kernel_group_root_control"),
         HostAdapterKernelExport::required("kernel_handle_channel"),
+        HostAdapterKernelExport::optional("kernel_handle_channel_direct"),
         HostAdapterKernelExport::required("kernel_handle_channel_record"),
         HostAdapterKernelExport::optional("kernel_handle_channel_record_complete"),
         HostAdapterKernelExport::required("kernel_handle_guest_io"),
         HostAdapterKernelExport::required("kernel_has_sa_nocldstop"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_len"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_ptr"),
+        HostAdapterKernelExport::optional("kernel_host_drain_pending"),
         HostAdapterKernelExport::required("kernel_initial_exec_commit"),
         HostAdapterKernelExport::required("kernel_install_host_stdin_pipe"),
         HostAdapterKernelExport::required("kernel_ipc_shm_lookup_mapping_for_task"),

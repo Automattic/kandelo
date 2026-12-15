@@ -324,6 +324,23 @@ pub fn pending() -> u32 {
     return unsafe { &*WAKEUP_BUFFER.events.get() }.len() as u32;
 }
 
+/// Whether a host drain has wake records, PTY readiness or exchange work to take.
+pub fn host_work_pending() -> bool {
+    #[cfg(test)]
+    {
+        return TEST_WAKEUP_EVENTS.with(|events| !events.borrow().is_empty())
+            || TEST_PTY_READINESS_CHANGED.with(|changed| changed.get())
+            || TEST_EXCHANGE_PENDING.with(|pending| pending.get());
+    }
+
+    #[cfg(not(test))]
+    unsafe {
+        !(*WAKEUP_BUFFER.events.get()).is_empty()
+            || *WAKEUP_BUFFER.pty_readiness_changed.get()
+            || *WAKEUP_BUFFER.exchange_pending.get()
+    }
+}
+
 /// Drain all pending wakeup events, writing them to the output buffer.
 /// Returns the number of events written.
 ///
@@ -417,6 +434,28 @@ mod tests {
         // Buffer should be empty now
         let count2 = drain(&mut buf, 10);
         assert_eq!(count2, 0);
+    }
+
+    #[test]
+    fn test_host_work_pending_reports_work_until_the_host_takes_it() {
+        reset();
+        assert!(!host_work_pending());
+
+        push(3, WAKE_READABLE);
+        assert!(host_work_pending());
+        let mut buf = [0u8; 5];
+        assert_eq!(drain(&mut buf, 1), 1);
+        assert!(!host_work_pending());
+
+        push_pty_readiness();
+        assert!(host_work_pending());
+        assert!(take_pty_readiness_changed());
+        assert!(!host_work_pending());
+
+        push_exchange_pending();
+        assert!(host_work_pending());
+        assert!(take_exchange_pending());
+        assert!(!host_work_pending());
     }
 
     #[test]

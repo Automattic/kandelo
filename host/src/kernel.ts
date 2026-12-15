@@ -87,6 +87,7 @@ import {
   createKernelEntryScopedInstance,
   KernelEntryGate,
 } from "./kernel-entry-gate";
+import { SUBKERNEL_SCRATCH_BYTES, SubkernelLock, type SubkernelShare } from "./subkernel";
 
 export type KernelPointer = number | bigint;
 
@@ -856,6 +857,7 @@ export class WasmPosixKernel {
   private callbacks: KernelCallbacks;
   #instance: WebAssembly.Instance | null = null;
   #memory: WebAssembly.Memory | null = null;
+  #module: WebAssembly.Module | null = null;
   #memoryGeneration: object = intrinsicObjectFreeze({});
   readonly #kernelEntryGate = new KernelEntryGate();
   #kernelPtrWidth: 4 | 8 = 4;
@@ -1582,6 +1584,26 @@ export class WasmPosixKernel {
   }
 
   /**
+   * Publish the kernel module and memory to process Workers that call the
+   * kernel directly, and make every entry through this kernel's gate take the
+   * shared lock. Experimental; see `host/src/subkernel.ts`.
+   */
+  createSubkernelShare(): SubkernelShare {
+    const module = this.#module;
+    const memory = this.#memory;
+    const instance = this.#instance;
+    if (module === null || memory === null || instance === null) {
+      throw new Error("subkernel share requires an initialized kernel");
+    }
+    const allocate = instance.exports.kernel_alloc_scratch as (size: number) => number | bigint;
+    const control = Number(allocate(8));
+    const scratch = Number(allocate(SUBKERNEL_SCRATCH_BYTES));
+    if (control === 0 || scratch === 0) throw new Error("subkernel share allocation failed");
+    this.#kernelEntryGate.setSubkernelLock(new SubkernelLock(memory, control));
+    return { module, memory, lockAddress: control, doorbellAddress: control + 4, scratchAddress: scratch };
+  }
+
+  /**
    * Load and instantiate the kernel Wasm module exactly once.
    *
    * @param wasmBytes - The compiled kernel Wasm binary
@@ -1595,6 +1617,7 @@ export class WasmPosixKernel {
       const memory = this.#createKernelMemory(pointerWidth);
       this.#memoryGeneration = intrinsicObjectFreeze({});
       this.#memory = memory;
+      this.#module = module;
       const importObject = this.#buildImportObject(memory);
       const rawInstance =
         this.#testEngine === undefined
