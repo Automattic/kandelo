@@ -451,6 +451,7 @@ lazy-archive url=kandelo-lazy:programs/wasm32/zigcli-docs.zip base=/usr required
 lazy-archive url=kandelo-lazy:programs/wasm32/zip-docs.zip base=/usr required=share/man/man1/zip.1 package=zip-docs id=zip-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/zstd-docs.zip base=/usr required=share/man/man1/zstd.1 package=zstd-docs id=zstd-docs
 lazy-archive url=kandelo-lazy:programs/wasm32/kandelo-sdk.zip base=/usr required=bin/kandelo-cc package=kandelo-sdk-browser-bundle id=kandelo-sdk
+lazy-archive url=kandelo-lazy:programs/wasm32/gcc-aliases.zip base=/usr required=bin/gcc package=gcc-aliases id=gcc-aliases
 lazy-archive url=kandelo-lazy:programs/wasm32/go.zip base=/usr required=lib/go/bin/go package=go-toolchain id=go
 
 # @section dev-archives

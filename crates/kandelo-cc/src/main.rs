@@ -2,9 +2,9 @@
 //!
 //! `wasm32posix-<tool>` and `wasm64posix-<tool>`, for the tools `cc`, `c++`,
 //! `ar`, `ranlib`, `nm`, `strip`, `configure` and `pkg-config`; inside
-//! Kandelo also `cc`, `c89`, `c99`, `c++`, `clang` and `clang++`. The SDK's
-//! wrapper scripts pass the name in `WASM_POSIX_INVOKED_AS`; otherwise the
-//! program's own name decides. Run as `kandelo-cc`, it offers:
+//! Kandelo also `cc`, `c89`, `c99`, `c++`, `clang`, `clang++`, `gcc` and
+//! `g++`. The SDK's wrapper scripts pass the name in `WASM_POSIX_INVOKED_AS`;
+//! otherwise the program's own name decides. Run as `kandelo-cc`, it offers:
 //!
 //!   kandelo-cc calltypes-plugin <clang>   print the compiler plugin for <clang>,
 //!                                         building it if needed (used by
@@ -30,8 +30,8 @@ fn tool_name(name: &str) -> &str {
         return tool;
     }
     match name {
-        "c89" | "c99" | "clang" => "cc",
-        "clang++" => "c++",
+        "c89" | "c99" | "clang" | "gcc" => "cc",
+        "clang++" | "g++" => "c++",
         other => other,
     }
 }
@@ -54,7 +54,7 @@ fn run_tool(tool: &str, arch: WasmArch, args: &[String]) -> Option<Result<i32>> 
 /// `kandelo-cc --help`. The page `man kandelo-cc` shows is laid out from it.
 const HELP: &str = "\
 Usage: kandelo-cc calltypes-plugin CLANG
-  or:  cc|c89|c99|c++|clang|clang++ [CLANG-OPTION]... FILE...
+  or:  cc|c89|c99|c++|clang|clang++|gcc|g++ [CLANG-OPTION]... FILE...
   or:  wasm32posix-TOOL [ARG]...
 
 Compile and build programs for Kandelo: the Kandelo SDK driver.
@@ -64,11 +64,13 @@ The SDK's wrapper scripts name it in WASM_POSIX_INVOKED_AS, which overrides
 the program's own name. Each wasm32posix-TOOL also exists as
 wasm64posix-TOOL, which targets wasm64.
 
-  cc, c89, c99, clang, wasm32posix-cc
+  cc, c89, c99, clang, gcc, wasm32posix-cc
          compile and link C with clang for Kandelo: the Kandelo sysroot,
          its libc and link flags, and the post-link steps a Kandelo
          program needs. Options are clang's; `cc --help` lists them.
-  c++, clang++, wasm32posix-c++
+         The gcc-aliases package links gcc and g++ to clang and
+         clang++, as on macOS, for builds that run GCC by name.
+  c++, clang++, g++, wasm32posix-c++
          the same for C++.
   wasm32posix-ar, wasm32posix-ranlib, wasm32posix-nm
          run LLVM's llvm-ar, llvm-ranlib or llvm-nm with the arguments.

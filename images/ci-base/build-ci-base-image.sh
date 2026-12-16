@@ -34,6 +34,7 @@ cd "$REPO_ROOT"
 # Each is resolved into the image when it is built; none stays lazy.
 GUEST_PACKAGES=(
   kandelo-sdk-browser-bundle clang wasm-fork-instrument  # the developer SDK
+  gcc-aliases                                            # gcc as clang, as on macOS
   git curl ruby-browser-bundle perl-browser-bundle       # Homebrew itself
   tar gzip bzip2 xz                                      # bottles and sources
   autoconf autoconf-archive automake libtool gettext pkgconf texinfo  # formula builds
