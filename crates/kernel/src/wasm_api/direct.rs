@@ -26,7 +26,7 @@ use core::cell::Cell;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use crate::kernel_sync::{KernelLock, WakeWord, WasmFutex, DEFAULT_SPINS};
 use runtime_core::sleepq::{self, WaitChannel};
-use wasm_posix_shared::channel;
+use wasm_posix_shared::{channel, Syscall};
 
 /// The big kernel lock. Lives in kernel memory, so every instance shares it.
 pub(super) static BKL: KernelLock = KernelLock::new();
@@ -585,24 +585,26 @@ pub extern "C" fn kernel_direct_wake_process(pid: u32) {
 // The guest-callable entry.
 // ---------------------------------------------------------------------------
 
-const SYS_READ: u32 = 3;
-const SYS_WRITE: u32 = 4;
-const SYS_OPEN: u32 = 1;
-const SYS_CLOSE: u32 = 2;
-const SYS_FSTAT: u32 = 6;
-const SYS_STAT: u32 = 11;
-const SYS_LSTAT: u32 = 12;
-const SYS_GETPID: u32 = 28;
-const SYS_GETPPID: u32 = 29;
-const SYS_CLOCK_GETTIME: u32 = 40;
-const SYS_OPENAT: u32 = 69;
-const SYS_FSTATAT: u32 = 93;
-const SYS_LSEEK: u32 = 5;
-const SYS_PREAD: u32 = 64;
-const SYS_PWRITE: u32 = 65;
+// Syscall numbers and clock ids from the shared ABI definitions, so this
+// list cannot drift from the channel protocol.
+const SYS_READ: u32 = Syscall::Read as u32;
+const SYS_WRITE: u32 = Syscall::Write as u32;
+const SYS_OPEN: u32 = Syscall::Open as u32;
+const SYS_CLOSE: u32 = Syscall::Close as u32;
+const SYS_FSTAT: u32 = Syscall::Fstat as u32;
+const SYS_STAT: u32 = Syscall::Stat as u32;
+const SYS_LSTAT: u32 = Syscall::Lstat as u32;
+const SYS_GETPID: u32 = Syscall::Getpid as u32;
+const SYS_GETPPID: u32 = Syscall::Getppid as u32;
+const SYS_CLOCK_GETTIME: u32 = Syscall::ClockGettime as u32;
+const SYS_OPENAT: u32 = Syscall::Openat as u32;
+const SYS_FSTATAT: u32 = Syscall::Fstatat as u32;
+const SYS_LSEEK: u32 = Syscall::Seek as u32;
+const SYS_PREAD: u32 = Syscall::Pread as u32;
+const SYS_PWRITE: u32 = Syscall::Pwrite as u32;
 
-const CLOCK_REALTIME: i64 = 0;
-const CLOCK_MONOTONIC: i64 = 1;
+const CLOCK_REALTIME: i64 = wasm_posix_shared::clock::CLOCK_REALTIME as i64;
+const CLOCK_MONOTONIC: i64 = wasm_posix_shared::clock::CLOCK_MONOTONIC as i64;
 
 /// The syscalls this entry may run, before any per-call check. Everything
 /// else falls back. This list is the prototype's `MPSAFE` column.
