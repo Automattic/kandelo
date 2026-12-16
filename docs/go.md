@@ -159,11 +159,17 @@ reports times as nanosecond counts, as on `wasip1`, rather than as
 `Timespec` fields. `Sendmsg`, `Recvmsg`, `Sendto` and `Recvfrom` return
 `ENOSYS`, so Go code cannot yet pass descriptors over Unix sockets or use
 datagram sockets. `go version -m` cannot read the build information of a
-Wasm executable. `syscall.Exec` replaces the process image but takes about
-five seconds: the Go runtime parks idle threads in Wasm atomic waits the
-kernel cannot interrupt, so exec waits out the host's retirement timeout
-before it stops them. C threads block through the kernel's `futex` and
-stop at once.
+Wasm executable.
+
+Idle Go threads, and a thread waiting for a thread it created to start, park
+in the kernel's `futex`, as on Linux, so exec, exit and signals reach them as
+they reach blocked C threads. Each futex call is a
+syscall to the kernel, so a thread waking an idle thread issues the wake only
+when that thread has already parked; Linux wakes unconditionally because a
+wake with no waiter costs it almost nothing. A goroutine that enters a
+syscall keeps its thread's P, as on Linux; if the call blocks, the runtime's
+`sysmon` thread hands the P to another thread so other goroutines keep
+running.
 
 The Go scheduler defaults to `GOMAXPROCS=1`. Set `GOMAXPROCS` in the guest
 environment or call `runtime.GOMAXPROCS` to adjust how many threads can run
