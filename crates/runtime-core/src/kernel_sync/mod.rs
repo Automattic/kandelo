@@ -240,7 +240,14 @@ impl KernelLock {
 
     fn unlock_word<F: Futex>(&self) {
         if self.state.swap(UNLOCKED, Ordering::Release) == CONTENDED {
-            F::wake(&self.state, 1);
+            // Wake every sleeper, not one. The host also waits on this word
+            // without taking part in the protocol (the kernel Worker watches
+            // it before retrying deferred entries or terminating a Worker).
+            // A single wake can land on such an observer, which does not mark
+            // the word contended again, and the real sleepers then sleep on a
+            // free lock forever. Each woken contender re-marks the word, so
+            // one takes the lock and the rest sleep again.
+            F::wake(&self.state, u32::MAX);
         }
     }
 
@@ -381,30 +388,66 @@ impl Futex for YieldFutex {
     }
 }
 
-/// loom model of a futex: one mutex and condition variable for every word.
-/// The waiter checks the word under the mutex and wakers notify under it,
-/// which is exactly the atomicity `memory.atomic.wait32` provides.
+/// loom model of a futex. A waiter checks the word and enqueues under one
+/// mutex, and a waker marks up to `count` of the oldest waiters on that word
+/// under the same mutex: the atomicity and the wake count
+/// `memory.atomic.wait32`/`notify` provide. Honoring the count matters: a
+/// model that woke every waiter could not find a lost single wake.
 #[cfg(loom)]
 pub mod loom_futex {
     use super::{AtomicU32, Futex, Ordering};
     use loom::sync::{Condvar, Mutex};
 
+    struct Waiter {
+        word: usize,
+        id: usize,
+        woken: bool,
+    }
+
+    struct Queue {
+        waiters: std::vec::Vec<Waiter>,
+        next_id: usize,
+    }
+
     loom::lazy_static! {
-        static ref TABLE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+        static ref TABLE: (Mutex<Queue>, Condvar) =
+            (Mutex::new(Queue { waiters: std::vec::Vec::new(), next_id: 0 }), Condvar::new());
     }
 
     pub struct LoomFutex;
 
     impl Futex for LoomFutex {
         fn wait(word: &AtomicU32, expected: u32) {
-            let guard = TABLE.0.lock().unwrap();
-            if word.load(Ordering::SeqCst) == expected {
-                drop(TABLE.1.wait(guard).unwrap());
+            let address = word as *const AtomicU32 as usize;
+            let mut queue = TABLE.0.lock().unwrap();
+            if word.load(Ordering::SeqCst) != expected {
+                return;
+            }
+            let id = queue.next_id;
+            queue.next_id += 1;
+            queue.waiters.push(Waiter { word: address, id, woken: false });
+            loop {
+                queue = TABLE.1.wait(queue).unwrap();
+                if let Some(at) = queue.waiters.iter().position(|w| w.id == id && w.woken) {
+                    queue.waiters.remove(at);
+                    return;
+                }
             }
         }
-        fn wake(_word: &AtomicU32, _count: u32) {
-            let _guard = TABLE.0.lock().unwrap();
-            TABLE.1.notify_all();
+        fn wake(word: &AtomicU32, count: u32) {
+            let address = word as *const AtomicU32 as usize;
+            let mut queue = TABLE.0.lock().unwrap();
+            let mut woken = 0u32;
+            for waiter in queue.waiters.iter_mut().filter(|w| w.word == address && !w.woken) {
+                if woken == count {
+                    break;
+                }
+                waiter.woken = true;
+                woken += 1;
+            }
+            if woken > 0 {
+                TABLE.1.notify_all();
+            }
         }
         fn relax() {
             loom::thread::yield_now();

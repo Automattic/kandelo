@@ -4,7 +4,7 @@
 #![cfg(loom)]
 
 use kernel_sync_check::kernel_sync::loom_futex::LoomFutex;
-use kernel_sync_check::kernel_sync::{KernelLock, WakeWord};
+use kernel_sync_check::kernel_sync::{Futex, KernelLock, WakeWord};
 use loom::cell::UnsafeCell;
 use loom::sync::Arc;
 use loom::thread;
@@ -151,5 +151,42 @@ fn sleep_preserves_recursion_depth() {
         };
         sleeper.join().unwrap();
         waker.join().unwrap();
+    });
+}
+
+/// The host also waits on the lock word without taking part in the lock
+/// protocol: the kernel Worker watches it before retrying a deferred entry or
+/// terminating a Worker. When the holder releases a contended lock, its wake
+/// must still reach the sleeping contender. With a single wake, loom finds the
+/// order in which the observer takes it and the contender sleeps on a free
+/// lock forever (a deadlock): 100 forked processes hit exactly this.
+#[test]
+fn observer_cannot_strand_a_contender() {
+    bounded(3).check(|| {
+        let lock = Arc::new(KernelLock::new());
+        lock.acquire::<LoomFutex>(1, 0);
+        let contender = {
+            let lock = lock.clone();
+            thread::spawn(move || {
+                lock.acquire::<LoomFutex>(2, 0);
+                lock.release::<LoomFutex>(2);
+            })
+        };
+        let observer = {
+            let lock = lock.clone();
+            thread::spawn(move || {
+                let word = lock.state_word();
+                let seen = word.load(loom::sync::atomic::Ordering::SeqCst);
+                if seen != 0 {
+                    LoomFutex::wait(word, seen);
+                }
+            })
+        };
+        lock.release::<LoomFutex>(1);
+        contender.join().unwrap();
+        // The real observer waits with a timeout; end its wait only after the
+        // contender finished, so the contender cannot depend on it.
+        LoomFutex::wake(lock.state_word(), u32::MAX);
+        observer.join().unwrap();
     });
 }
