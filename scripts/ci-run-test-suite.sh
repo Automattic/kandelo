@@ -863,6 +863,7 @@ case "$suite" in
                     test/boot-current-boundary.spec.ts \
                     test/coi.spec.ts \
                     test/machine-audio-activation.spec.ts \
+                    test/playwright-worker-evaluate.spec.ts \
                     test/vfs-import-seal-boundary.spec.ts \
                     test/wasm-gc-reference-transport.spec.ts \
                     test/wasm-trap-signal.spec.ts \

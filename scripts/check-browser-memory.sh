@@ -49,6 +49,7 @@ trap 'rm -f -- "$report"' EXIT
         test/machine-audio-activation.spec.ts \
         test/machine-audio-gesture.spec.ts \
         test/kandelo-memory-switch.spec.ts \
+        test/playwright-worker-evaluate.spec.ts \
         test/worker-exit-trap.spec.ts \
         --project=chromium --project=firefox --project=webkit --workers=1 \
         --reporter=list,json

@@ -38,8 +38,9 @@ import type { Page, Worker } from "../../playwright-test";
 // ran is not checked. Firefox 159 (Playwright 1.65.2), Chromium and WebKit
 // answer. This is a Playwright test-tooling defect, outside the
 // runtime-workarounds registry. `playwright-worker-evaluate.spec.ts`, in
-// CI's browser smoke tests, checks each engine against `realmsInstrumented`
-// and fails when a Playwright release's Firefox answers.
+// the browser-memory gate and the cross-browser smoke specs, checks each
+// engine against `realmsInstrumented` and fails when a Playwright release's
+// Firefox answers.
 
 const GPU_WORKER = /gpu-worker/;
 const KERNEL_WORKER = /kernel-worker/;
