@@ -32,12 +32,72 @@ struct Sleeper {
     word: *const WakeWord,
 }
 
-struct Table(UnsafeCell<Vec<Sleeper>>);
+/// The registered sleepers. One global instance serves the kernel; tests use
+/// their own.
+pub struct SleepQueue {
+    sleepers: Vec<Sleeper>,
+}
+
+impl SleepQueue {
+    pub const fn new() -> Self {
+        Self { sleepers: Vec::new() }
+    }
+
+    /// See [`register`].
+    ///
+    /// # Safety
+    /// `word` must stay valid until [`SleepQueue::unregister`] removes it.
+    pub unsafe fn register(&mut self, pid: u32, tid: u32, chan: WaitChannel, word: &WakeWord) {
+        word.arm();
+        self.sleepers.push(Sleeper { pid, tid, chan, word });
+    }
+
+    pub fn unregister(&mut self, word: &WakeWord) {
+        let ptr = word as *const WakeWord;
+        self.sleepers.retain(|s| s.word != ptr);
+    }
+
+    fn wake_where(&self, mut pred: impl FnMut(&Sleeper) -> bool) {
+        for s in self.sleepers.iter().filter(|s| pred(s)) {
+            // SAFETY: registered words stay valid until unregistered, and
+            // only the sleeper itself unregisters, under the kernel lock.
+            unsafe { &*s.word }.wake::<PlatformFutex>();
+        }
+    }
+
+    pub fn wake_pipe(&self, idx: u32) {
+        self.wake_where(|s| s.chan == WaitChannel::Pipe(idx));
+    }
+
+    pub fn wake_process(&self, pid: u32) {
+        self.wake_where(|s| s.pid == pid);
+    }
+
+    pub fn wake_all(&self) {
+        self.wake_where(|_| true);
+    }
+
+    pub fn len(&self) -> usize {
+        self.sleepers.len()
+    }
+
+    pub fn is_sleeping(&self, pid: u32, tid: u32) -> bool {
+        self.sleepers.iter().any(|s| s.pid == pid && s.tid == tid)
+    }
+}
+
+impl Default for SleepQueue {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+struct Table(UnsafeCell<SleepQueue>);
 
 // SAFETY: every access happens with the big kernel lock held.
 unsafe impl Sync for Table {}
 
-static SLEEPERS: Table = Table(UnsafeCell::new(Vec::new()));
+static SLEEPERS: Table = Table(UnsafeCell::new(SleepQueue::new()));
 
 #[cfg(all(target_arch = "wasm32", target_feature = "atomics"))]
 type PlatformFutex = crate::kernel_sync::WasmFutex;
@@ -56,7 +116,7 @@ impl Futex for NoFutex {
     fn relax() {}
 }
 
-fn table() -> &'static mut Vec<Sleeper> {
+fn table() -> &'static mut SleepQueue {
     // SAFETY: the big kernel lock serializes every caller; no reference
     // escapes a call.
     unsafe { &mut *SLEEPERS.0.get() }
@@ -69,41 +129,27 @@ fn table() -> &'static mut Vec<Sleeper> {
 /// # Safety
 /// `word` must stay valid until [`unregister`] removes it.
 pub unsafe fn register(pid: u32, tid: u32, chan: WaitChannel, word: &WakeWord) {
-    word.arm();
-    table().push(Sleeper { pid, tid, chan, word });
+    unsafe { table().register(pid, tid, chan, word) }
 }
 
 /// Remove `word` from the table (after waking, with the lock held).
 pub fn unregister(word: &WakeWord) {
-    let ptr = word as *const WakeWord;
-    table().retain(|s| s.word != ptr);
-}
-
-fn wake_where(mut pred: impl FnMut(&Sleeper) -> bool) {
-    let sleepers = table();
-    if sleepers.is_empty() {
-        return;
-    }
-    for s in sleepers.iter().filter(|s| pred(s)) {
-        // SAFETY: registered words stay valid until unregistered, and only
-        // the sleeper itself unregisters, under the lock we hold.
-        unsafe { &*s.word }.wake::<PlatformFutex>();
-    }
+    table().unregister(word);
 }
 
 /// Wake every sleeper on pipe `idx`.
 pub fn wake_pipe(idx: u32) {
-    wake_where(|s| s.chan == WaitChannel::Pipe(idx));
+    table().wake_pipe(idx);
 }
 
 /// Wake every sleeper of process `pid`.
 pub fn wake_process(pid: u32) {
-    wake_where(|s| s.pid == pid);
+    table().wake_process(pid);
 }
 
 /// Wake every sleeper (signal generation; host teardown).
 pub fn wake_all() {
-    wake_where(|_| true);
+    table().wake_all();
 }
 
 /// Number of registered sleepers (diagnostics and tests).
@@ -113,5 +159,51 @@ pub fn sleeper_count() -> usize {
 
 /// Whether task `pid`/`tid` is registered.
 pub fn is_sleeping(pid: u32, tid: u32) -> bool {
-    table().iter().any(|s| s.pid == pid && s.tid == tid)
+    table().is_sleeping(pid, tid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wakes_only_the_matching_sleepers() {
+        let mut queue = SleepQueue::new();
+        let (a, b, c) = (WakeWord::new(), WakeWord::new(), WakeWord::new());
+        unsafe {
+            queue.register(10, 10, WaitChannel::Pipe(1), &a);
+            queue.register(11, 11, WaitChannel::Pipe(2), &b);
+            queue.register(11, 12, WaitChannel::Pipe(1), &c);
+        }
+        assert!(a.is_armed() && b.is_armed() && c.is_armed(), "registering arms the word");
+        assert!(queue.is_sleeping(11, 12) && !queue.is_sleeping(10, 11));
+
+        queue.wake_pipe(1);
+        assert!(!a.is_armed() && b.is_armed() && !c.is_armed(), "a pipe wakes only its sleepers");
+
+        unsafe {
+            queue.register(10, 10, WaitChannel::Pipe(1), &a);
+        }
+        queue.wake_process(11);
+        assert!(a.is_armed() && !b.is_armed(), "a process wake reaches only that process");
+
+        queue.wake_all();
+        assert!(!a.is_armed(), "wake_all reaches every sleeper");
+    }
+
+    #[test]
+    fn unregister_removes_only_that_word() {
+        let mut queue = SleepQueue::new();
+        let (a, b) = (WakeWord::new(), WakeWord::new());
+        unsafe {
+            queue.register(1, 1, WaitChannel::Pipe(7), &a);
+            queue.register(2, 2, WaitChannel::Pipe(7), &b);
+        }
+        queue.unregister(&a);
+        assert_eq!(queue.len(), 1);
+        assert!(!queue.is_sleeping(1, 1) && queue.is_sleeping(2, 2));
+        queue.wake_pipe(7);
+        assert!(a.is_armed(), "an unregistered word is not woken");
+        assert!(!b.is_armed());
+    }
 }
