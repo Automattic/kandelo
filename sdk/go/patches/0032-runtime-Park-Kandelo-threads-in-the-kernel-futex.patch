@@ -1,0 +1,280 @@
+runtime: Park Kandelo threads in the kernel futex
+
+Kandelo's lock_kandelo.go parked an M with memory.atomic.wait32 on a
+word in guest memory, where the kernel cannot reach it. When another
+thread called syscall.Exec, the kernel had nothing to interrupt, so
+the host waited 5 s for each parked thread's Worker and then
+terminated it. Every Go exec took about 5.2 s.
+
+Park through futex(2) instead, as Linux does. lock_futex.go and the
+spinbit mutex now build for Kandelo, and futexsleep and futexwakeup
+issue the kernel's FUTEX_WAIT_PRIVATE and FUTEX_WAKE_PRIVATE. A thread
+parked there is blocked in a syscall, so exec, exit and signals reach
+it as they reach a C thread in pthread_cond_wait. A Go self-exec now
+takes about 0.2 s.
+
+The spinbit mutex keeps flags in the low bits of an M's address and
+checks that M's size class leaves them free (lockVerifyMSize), so M is
+padded to 2048 bytes on wasm32 again, as upstream pads it everywhere
+except GOARCH=wasm.
+
+Three waits stay in guest memory: usleep waits a bounded time, a new
+thread's start-up handshake ends once the thread runs, and the syscall
+channel wait ends when the kernel answers.
+
+This belongs to the Kandelo port of the runtime and goes upstream
+with it.
+
+diff --git a/src/runtime/lock_futex.go b/src/runtime/lock_futex.go
+index 1cf146b4..51002402 100644
+--- a/src/runtime/lock_futex.go
++++ b/src/runtime/lock_futex.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build dragonfly || freebsd || linux
++//go:build dragonfly || freebsd || kandelo || linux
+ 
+ package runtime
+ 
+diff --git a/src/runtime/lock_kandelo.go b/src/runtime/lock_kandelo.go
+deleted file mode 100644
+index a4d88022..00000000
+--- a/src/runtime/lock_kandelo.go
++++ /dev/null
+@@ -1,143 +0,0 @@
+-// Copyright 2025 The Go Authors. All rights reserved.
+-// Use of this source code is governed by a BSD-style
+-// license that can be found in the LICENSE file.
+-
+-//go:build kandelo
+-
+-package runtime
+-
+-import (
+-	"internal/runtime/atomic"
+-	"unsafe"
+-)
+-
+-const (
+-	mutex_unlocked = 0
+-	mutex_locked   = 1
+-
+-	active_spin     = 4
+-	active_spin_cnt = 30
+-
+-	mutexMLocksDelta = 16
+-)
+-
+-type mWaitList struct{}
+-
+-func lockVerifyMSize() {}
+-
+-func mutexContended(l *mutex) bool {
+-	return atomic.Load(kandeloKey32(&l.key)) != mutex_unlocked
+-}
+-
+-//go:nosplit
+-func kandeloKey32(p *uintptr) *uint32 {
+-	return (*uint32)(unsafe.Pointer(p))
+-}
+-
+-func lock(l *mutex) {
+-	lockWithRank(l, getLockRank(l))
+-}
+-
+-func lock2(l *mutex) {
+-	gp := getg()
+-	if gp.m.locks < 0 {
+-		throw("lock count")
+-	}
+-	gp.m.locks += mutexMLocksDelta
+-	key := kandeloKey32(&l.key)
+-	for !atomic.Cas(key, mutex_unlocked, mutex_locked) {
+-		kandeloWait32Step(key, mutex_locked, -1)
+-	}
+-}
+-
+-func unlock(l *mutex) {
+-	unlockWithRank(l)
+-}
+-
+-func unlock2(l *mutex) {
+-	key := kandeloKey32(&l.key)
+-	if atomic.Xchg(key, mutex_unlocked) == mutex_unlocked {
+-		throw("unlock of unlocked lock")
+-	}
+-	gp := getg()
+-	gp.m.locks -= mutexMLocksDelta
+-	if gp.m.locks < 0 {
+-		throw("lock count")
+-	}
+-	atomicNotify(key, 1)
+-}
+-
+-// One-time notifications.
+-func noteclear(n *note) {
+-	atomic.Store(kandeloKey32(&n.key), 0)
+-}
+-
+-func notewakeup(n *note) {
+-	key := kandeloKey32(&n.key)
+-	if old := atomic.Xchg(key, 1); old != 0 {
+-		print("notewakeup - double wakeup (", old, ")\n")
+-		throw("notewakeup - double wakeup")
+-	}
+-	atomicNotify(key, 1)
+-}
+-
+-func notesleep(n *note) {
+-	gp := getg()
+-	if gp != gp.m.g0 {
+-		throw("notesleep not on g0")
+-	}
+-	kandeloNoteSleep(n, -1)
+-}
+-
+-func notetsleep(n *note, ns int64) bool {
+-	gp := getg()
+-	if gp != gp.m.g0 && gp.m.preemptoff != "" {
+-		throw("notetsleep not on g0")
+-	}
+-	return kandeloNoteSleep(n, ns)
+-}
+-
+-//go:nosplit
+-//go:nowritebarrier
+-func kandeloNoteSleep(n *note, ns int64) bool {
+-	key := kandeloKey32(&n.key)
+-	if atomic.Load(key) != 0 {
+-		return true
+-	}
+-	deadline := int64(0)
+-	if ns >= 0 {
+-		deadline = nanotime() + ns
+-	}
+-	for atomic.Load(key) == 0 {
+-		remaining := int64(-1)
+-		if ns >= 0 {
+-			remaining = deadline - nanotime()
+-			if remaining <= 0 {
+-				return atomic.Load(key) != 0
+-			}
+-		}
+-		getg().m.blocked = true
+-		kandeloWait32Step(key, 0, remaining)
+-		getg().m.blocked = false
+-	}
+-	return true
+-}
+-
+-// same as runtime·notetsleep, but called on user g (not g0)
+-func notetsleepg(n *note, ns int64) bool {
+-	gp := getg()
+-	if gp == gp.m.g0 {
+-		throw("notetsleepg on g0")
+-	}
+-
+-	entersyscallblock()
+-	ok := kandeloNoteSleep(n, ns)
+-	exitsyscall()
+-	return ok
+-}
+-
+-func beforeIdle(int64, int64) (*g, bool) {
+-	return nil, false
+-}
+-
+-func checkTimeouts() {}
+diff --git a/src/runtime/lock_spinbit.go b/src/runtime/lock_spinbit.go
+index 46062fff..2c21cb77 100644
+--- a/src/runtime/lock_spinbit.go
++++ b/src/runtime/lock_spinbit.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build !wasm && !wasm32
++//go:build !wasm && !wasip1
+ 
+ package runtime
+ 
+diff --git a/src/runtime/os_kandelo.go b/src/runtime/os_kandelo.go
+index cc52fa1e..1755e9f1 100644
+--- a/src/runtime/os_kandelo.go
++++ b/src/runtime/os_kandelo.go
+@@ -44,6 +44,54 @@ func write1(fd uintptr, p unsafe.Pointer, n int32) int32 {
+ 	return int32(ret)
+ }
+ 
++// Kandelo's futex(2) keeps its wait queue in the kernel, as Linux's does. A
++// thread parked there is blocked in a syscall, so exec, exit and signals
++// reach it through its syscall channel exactly as they reach a C thread in
++// pthread_cond_wait. A raw memory.atomic.wait32 would park it where the
++// kernel cannot wake it.
++const (
++	sysFutex            int32 = 200
++	_FUTEX_PRIVATE_FLAG       = 128
++	_FUTEX_WAIT_PRIVATE       = 0 | _FUTEX_PRIVATE_FLAG
++	_FUTEX_WAKE_PRIVATE       = 1 | _FUTEX_PRIVATE_FLAG
++)
++
++// Atomically,
++//
++//	if(*addr == val) sleep
++//
++// Might be woken up spuriously; that's allowed.
++// Don't sleep longer than ns; ns < 0 means forever.
++//
++//go:nosplit
++func futexsleep(addr *uint32, val uint32, ns int64) {
++	var ts [2]int64
++	timeout := int64(0)
++	if ns >= 0 {
++		ts[0] = ns / 1000000000
++		ts[1] = ns % 1000000000
++		timeout = int64(uintptr(unsafe.Pointer(&ts)))
++	}
++	doSyscall6(sysFutex, int64(uintptr(unsafe.Pointer(addr))), _FUTEX_WAIT_PRIVATE, int64(val), timeout, 0, 0)
++}
++
++// If any procs are sleeping on addr, wake up at most cnt.
++//
++//go:nosplit
++func futexwakeup(addr *uint32, cnt uint32) {
++	_, errno := doSyscall6(sysFutex, int64(uintptr(unsafe.Pointer(addr))), _FUTEX_WAKE_PRIVATE, int64(cnt), 0, 0, 0)
++	if errno == 0 {
++		return
++	}
++
++	// Linux faults at a fixed address here; Wasm address 0x1006 is ordinary
++	// linear memory, so report the failure through throw instead.
++	systemstack(func() {
++		print("futexwakeup addr=", addr, " returned ", -errno, "\n")
++	})
++	throw("futexwakeup failed")
++}
++
+ var kandeloSleepWord uint32
+ 
+ //go:nosplit
+@@ -196,4 +244,5 @@ type mOS struct {
+ 	foreignCStackActive     uintptr
+ 	clockTimespec           [2]int64
+ 	signalDeliveryActive    bool
++	waitsema                uint32 // semaphore for parking on locks
+ }
+diff --git a/src/runtime/runtime2.go b/src/runtime/runtime2.go
+index c180d495..e27162e6 100644
+--- a/src/runtime/runtime2.go
++++ b/src/runtime/runtime2.go
+@@ -743,7 +743,7 @@ type mPadded struct {
+ 	// not in the next-smallest (1792-byte) size class. That leaves the 11 low
+ 	// bits of muintptr values available for flags, as required by
+ 	// lock_spinbit.go.
+-	_ [(1 - (goarch.IsWasm | goarch.IsWasm32)) * (2048 - mallocHeaderSize - mRedZoneSize - unsafe.Sizeof(m{}))]byte
++	_ [(1 - goarch.IsWasm) * (2048 - mallocHeaderSize - mRedZoneSize - unsafe.Sizeof(m{}))]byte
+ }
+ 
+ // mWeakPointer is a "weak" pointer to an M. A weak pointer for each M is
