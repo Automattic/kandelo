@@ -1610,6 +1610,14 @@ nesting rule), so successive expiries of a periodic timerfd shorter than
 4 ms are delivered about 4 ms apart in a browser; the expiration count read
 from the descriptor stays exact.
 
+### In-thread kernel (experimental)
+
+Kernels built with the `direct-entry` cargo feature (no shipped kernel is)
+let a process Worker run some system calls itself, in its own instance of
+the kernel module on the shared kernel memory, under one kernel lock. A call
+it cannot run there uses the channel above unchanged. See
+[In-thread kernel](in-thread-kernel.md).
+
 ## Multi-Process Model
 
 ### Task identity allocation
