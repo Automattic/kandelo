@@ -10,6 +10,7 @@
       "export_deny",
       "extension_requests",
       "host_adapter",
+      "image_request_wire",
       "kernel_exports",
       "kernel_final_retry_results",
       "kernel_imports",
@@ -2554,7 +2555,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 58,
+      "required_host_adapter_version": 59,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2744,6 +2745,7 @@
       "kernel_has_sa_nocldstop",
       "kernel_host_adapter_manifest_len",
       "kernel_host_adapter_manifest_ptr",
+      "kernel_image_request",
       "kernel_initial_exec_commit",
       "kernel_install_host_stdin_pipe",
       "kernel_ipc_shm_lookup_mapping_for_task",
@@ -2813,7 +2815,7 @@
       "kernel_wait_next_timeout_ns"
     ],
     "required_worker_features": 7,
-    "version": 58,
+    "version": 59,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -2922,6 +2924,11 @@
       "number": 386
     }
   ],
+  "image_request_wire": {
+    "current": 0,
+    "exec_retired": 1,
+    "missing_image": "negative errno (ESRCH)"
+  },
   "io_multiplexing": {
     "epoll_events": [
       {
@@ -4721,6 +4728,11 @@
       "kind": "func",
       "name": "kernel_host_adapter_manifest_ptr",
       "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_image_request",
+      "signature": "(i32,i64) -> (i32)"
     },
     {
       "kind": "func",
