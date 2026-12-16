@@ -9,6 +9,7 @@ import {
   type ResolvedSpawnProgram,
 } from "../src/kernel-worker";
 import { WASM_PAGE_SIZE } from "../src/constants";
+import { ProcessMemoryCreatorGate } from "../src/process-memory-creator-gate";
 import {
   type ProcessMetadataEntry,
   processMetadataBytes,
@@ -509,6 +510,63 @@ describe("posix_spawn credential/action/target order", () => {
       -1,
       10,
     );
+  });
+
+  // A machine switch closes the old kernel Worker's process-creator admission
+  // while its guests may still call posix_spawn. That refusal is expected
+  // teardown, as for fork and clone; any other launch failure, including one
+  // that copies its message, must still be reported.
+  it.each([
+    ["admission closed by destroy", true],
+    ["error copying the refusal message", false],
+  ] as const)("rolls back a spawn refused by %s, logging only real failures", async (_name, closedByGate) => {
+    const kernelMemory = new WebAssembly.Memory({ initial: 4, maximum: 4 });
+    const gate = new ProcessMemoryCreatorGate();
+    await gate.closeAndWait();
+    const onSpawn = vi.fn((): Promise<number> => closedByGate
+      ? gate.run("a posix_spawn process Worker", async () => 0)
+      : Promise.reject(new Error("kernel worker is being destroyed; cannot start a posix_spawn process Worker")));
+    const removeProcess = vi.fn(() => 0);
+    const exports = preparedSpawnExports({
+      kernelMemory,
+      targetBytes: authoritativeB,
+      spawnProcess: vi.fn(() => 100),
+      prepareTarget: vi.fn(() => 31),
+      commitTarget: vi.fn(() => 0),
+    });
+    exports.kernel_remove_process = removeProcess;
+    const harness = createSpawnHarness({
+      kernelMemory,
+      callbacks: { onSpawn },
+      kernelExports: exports,
+    });
+    const diagnostic = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      harness.dispatch("relative-child");
+      await harness.completed;
+
+      expect(onSpawn).toHaveBeenCalledOnce();
+      expect(removeProcess).toHaveBeenCalledExactlyOnceWith(100);
+      expect(exports.kernel_publish_spawn_child).not.toHaveBeenCalled();
+      expect(harness.completeChannel).toHaveBeenCalledWith(
+        harness.channel,
+        HOST_INTERCEPTED_SYSCALLS.SYS_SPAWN,
+        harness.origArgs,
+        undefined,
+        -1,
+        5,
+      );
+      if (closedByGate) {
+        expect(diagnostic).not.toHaveBeenCalled();
+      } else {
+        expect(diagnostic).toHaveBeenCalledExactlyOnceWith(
+          "[kernel] spawn error for parent 7:",
+          expect.objectContaining({ message: expect.stringContaining("being destroyed") }),
+        );
+      }
+    } finally {
+      diagnostic.mockRestore();
+    }
   });
 });
 
