@@ -297,6 +297,10 @@ builds the host, and runs:
   WordPress must serve Hello world. Reloads,
   runtime errors, forced teardown, unreviewed shared worker messages, and main-thread
   shared Wasm allocations fail the test.
+- A check that each engine's answer to Playwright's `worker.evaluate()` in a
+  Worker that has not yet yielded still matches the GPU-worker probe's
+  `realmsInstrumented`. It fails when a Playwright upgrade's Firefox stops
+  crashing there, so the probe can instrument Firefox again.
 
 This gate owns its browser server on an automatically selected free port;
 `KANDELO_PLAYWRIGHT_PORT` can pin one explicitly. Missing products or the

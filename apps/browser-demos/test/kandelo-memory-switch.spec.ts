@@ -8,7 +8,7 @@ import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures, memoryBounda
 import { QUAKE_ZIP_URL } from "../../../web-libs/kandelo-session/src/demo-guides";
 import { expectRunningMachineAudio } from "./support/machine-audio";
 import { configureNewComputer, currentComputerMetadata } from "./support/computer-library";
-import { gpuWorkerSnapshot, installGpuWorkerProbe, nestedListed, realmGpuWorkers } from "./support/gpu-worker-probe";
+import { displayRealms, gpuWorkerSnapshot, installGpuWorkerProbe, nestedListed, realmGpuWorkers, remains, retired, retirementEvidence } from "./support/gpu-worker-probe";
 
 async function launch(page: Page, title: string, profile: string): Promise<void> {
   // Why: mouse-tested compositors retain pointer capture. Release it through
@@ -88,7 +88,7 @@ test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress s
   test.skip(!archive?.ok, "Quake shareware mirror unavailable");
 
   await installBrowserMemoryBoundaryProbe(page);
-  await installGpuWorkerProbe(page);
+  await installGpuWorkerProbe(page, info.project.name);
   const runtimeFailures: string[] = [];
   page.on("pageerror", error => runtimeFailures.push(error.message));
   page.on("console", message => {
@@ -125,33 +125,27 @@ test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress s
     await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
       .then(text => text.join(" ")), { timeout: 180_000 }).toMatch(/·\s*kgpu\b/i);
     // Its kernel realm made one GPU worker and has not terminated it, as
-    // the probe sees on every engine; the checks after the switch below
-    // could therefore fail.
+    // the realm reports where instrumented and the list shows where nested
+    // workers are listed; the checks after the switch below could
+    // therefore fail.
     const during = await gpuWorkerSnapshot(page);
-    const freecivRealms = during.liveRealms.filter(id => (during.realms[id]?.created ?? 0) > 0);
+    const freecivRealms = displayRealms(during);
     expect(freecivRealms.length, JSON.stringify(during)).toBe(1);
-    expect(realmGpuWorkers(during), JSON.stringify(during)).toBe(1);
+    if (during.instrumented) expect(realmGpuWorkers(during), JSON.stringify(during)).toBe(1);
     const listing = nestedListed(info.project.name);
-    if (listing) expect(during.listed, JSON.stringify(during)).toBe(1);
+    if (listing) expect(during.listed.length, JSON.stringify(during)).toBe(1);
     const freecivPresents = Number(await page.locator(".kmodeset-surface").getAttribute("data-kms-present-count"));
     await launch(page, "LÖVE games", "love");
     // ruling H12, Review focus 3: the switch retired Freeciv's GPU worker
     // and so its WebGL 2 context. The host terminated it (its realm
-    // reported created == terminated), then the realm itself ended; where
-    // the engine lists nested workers (Chromium, Firefox) the GPU worker is
-    // gone from the list as well. On WebKit the worker's own end is
-    // inferred from those two facts (gpu-worker-probe.ts).
-    await expect.poll(async () => {
-      const after = await gpuWorkerSnapshot(page);
-      return {
-        reports: freecivRealms.map(id => after.realms[id]),
-        realmLive: freecivRealms.some(id => after.liveRealms.includes(id)),
-        listed: listing ? after.listed : 0,
-      };
-    }, { timeout: 60_000 }).toEqual({ reports: [{ created: 1, terminated: 1 }], realmLive: false, listed: 0 });
-    const evidence = listing
-      ? `listed 1 -> 0; realm created 1, terminated 1, then ended`
-      : `nested workers not listed on this engine; realm created 1, terminated 1, then ended; the worker's end is inferred`;
+    // reported created == terminated, on Chromium and WebKit), then the
+    // realm itself ended; where the engine lists nested workers (Chromium,
+    // Firefox) that GPU worker is gone from the list as well. On WebKit the
+    // worker's own end is inferred from the first two facts
+    // (gpu-worker-probe.ts).
+    await expect.poll(async () => remains(during, freecivRealms, await gpuWorkerSnapshot(page)), { timeout: 60_000 })
+      .toEqual(retired(during, freecivRealms));
+    const evidence = retirementEvidence(during, listing);
     const record = `cycle ${cycle}: Freeciv presents ${freecivPresents}; GPU worker retired at the switch (${evidence})`;
     info.annotations.push({ type: "kgpu-retirement", description: record });
     console.log(`[memory-switch] ${info.project.name} ${record}`);
@@ -169,18 +163,16 @@ test("@slow games, Freeciv, LÖVE, cage, sway, SFWBar, DOS, tmux and WordPress s
     await expect.poll(() => page.locator(".kdemo-surface-controls").allTextContents()
       .then(text => text.join(" ")), { timeout: 180_000 }).toMatch(/·\s*kgpu\b/i);
     const loveDuring = await gpuWorkerSnapshot(page);
-    const loveRealms = loveDuring.liveRealms.filter(id => (loveDuring.realms[id]?.created ?? 0) > 0);
+    const loveRealms = displayRealms(loveDuring);
     expect(loveRealms.length, JSON.stringify(loveDuring)).toBe(1);
-    expect(loveDuring.realms[loveRealms[0]!], JSON.stringify(loveDuring)).toEqual({ created: 1, terminated: 0 });
+    if (loveDuring.instrumented) expect(loveDuring.realms[loveRealms[0]!], JSON.stringify(loveDuring)).toEqual({ created: 1, terminated: 0 });
+    if (listing) expect(loveDuring.listed.length, JSON.stringify(loveDuring)).toBe(1);
     await launch(page, "Cage kiosk", "cage");
     // The switch retired LÖVE's GPU worker, as it did Freeciv's above.
-    await expect.poll(async () => {
-      const after = await gpuWorkerSnapshot(page);
-      return {
-        reports: loveRealms.map(id => after.realms[id]),
-        realmLive: loveRealms.some(id => after.liveRealms.includes(id)),
-      };
-    }, { timeout: 60_000 }).toEqual({ reports: [{ created: 1, terminated: 1 }], realmLive: false });
+    // Cage is a kgpu display machine too; its own GPU worker is not one
+    // seen during LÖVE, so it does not count as left.
+    await expect.poll(async () => remains(loveDuring, loveRealms, await gpuWorkerSnapshot(page)), { timeout: 60_000 })
+      .toEqual(retired(loveDuring, loveRealms));
     const cageCanvas = page.locator(".kmachine-primary-slot:not(.is-hidden) canvas").first();
     await expect(cageCanvas).toBeVisible({ timeout: 180_000 });
     // J12 (slice 7 Task 3): the renderer label is kgpu, the GPU worker's presenter, where it was webgl2-gl, the kernel worker's.

@@ -10985,7 +10985,14 @@ The results per family and engine, and what each crash is, are in
   Chromium and Firefox list the nested GPU worker going away; WebKit
   lists no nested workers, so there the worker's end, and on every
   engine its WebGL context's release, is inferred from the host's
-  `terminate()` and the parent realm's end. In the browser, pins are
+  `terminate()` and the parent realm's end. Since the move to Playwright
+  1.66 the probe does not instrument kernel realms on Firefox, whose
+  Playwright build crashes when it evaluates in a Worker that has not
+  yet yielded (`gpu-worker-probe.ts`). There the evidence is the listed
+  GPU worker going away and its realm ending, without the `terminate()`
+  count. `playwright-worker-evaluate.spec.ts`, in the browser-memory
+  gate and the cross-browser smoke specs, fails once a Playwright
+  release's Firefox answers, so the count can return. In the browser, pins are
   checked only after each exit, not while work is held; Node covers the
   held case. Native Safari and iOS are unverified.
 - **CPU-tier dma-buf EGLImages are `EGL_BAD_MATCH` (ruling G10).**
