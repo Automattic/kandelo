@@ -22,9 +22,9 @@
 //!
 //! Lives in runtime-core behind `direct-entry` so the experiment adds no
 //! workspace crate (every SDK package's cache key hashes the workspace
-//! manifest and lock file). The loom models and a standalone copy of the
-//! unit tests run from `benchmarks/in-thread-kernel/sync-check`, which
-//! includes this module by path.
+//! manifest and lock file). Its unit tests run in runtime-core with the
+//! feature on, and again with the loom models in `tests/kernel-sync`, which
+//! includes this module by path so loom stays out of the workspace.
 #![allow(unexpected_cfgs)]
 
 #[cfg(any(feature = "lock-order", test))]

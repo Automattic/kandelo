@@ -1,8 +1,7 @@
 # Standalone checks for runtime-core's kernel_sync module (the in-thread
-# kernel's lock and wake words): unit tests, loom models, and a WAT
-# assembler for the benchmark modules. Its own workspace and lock file, so
-# the experiment leaves the repository workspace (and every package cache
-# key that hashes it) untouched.
+# kernel's lock and wake words): its unit tests and loom models. Its own
+# workspace and lock file keep loom out of the repository workspace, whose
+# manifest and lock file every SDK package's cache key hashes.
 [workspace]
 
 [package]
@@ -16,9 +15,6 @@ path = "src/lib.rs"
 
 [features]
 lock-order = []
-
-[dependencies]
-wat = "1"
 
 [target.'cfg(loom)'.dependencies]
 loom = "0.7"

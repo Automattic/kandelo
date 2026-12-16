@@ -1,5 +1,5 @@
 //! Model checks for the kernel lock and the sleep/wake handoff.
-//! Run from benchmarks/in-thread-kernel/sync-check with:
+//! Run from tests/kernel-sync with:
 //! RUSTFLAGS="--cfg loom" cargo test --target <host> --test loom --release
 #![cfg(loom)]
 
