@@ -10977,7 +10977,8 @@ The results per family and engine, and what each crash is, are in
   Playwright build crashes when it evaluates in a Worker that has not
   yet yielded (`gpu-worker-probe.ts`). There the evidence is the listed
   GPU worker going away and its realm ending, without the `terminate()`
-  count. In the browser, pins are
+  count. `playwright-worker-evaluate.spec.ts` fails in CI once a
+  Playwright release's Firefox answers, so the count can return. In the browser, pins are
   checked only after each exit, not while work is held; Node covers the
   held case. Native Safari and iOS are unverified.
 - **CPU-tier dma-buf EGLImages are `EGL_BAD_MATCH` (ruling G10).**

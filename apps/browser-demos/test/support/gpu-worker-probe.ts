@@ -37,8 +37,9 @@ import type { Page, Worker } from "../../playwright-test";
 // worker leaves the list and its realm ends; that the host's terminate()
 // ran is not checked. Firefox 159 (Playwright 1.65.2), Chromium and WebKit
 // answer. This is a Playwright test-tooling defect, outside the
-// runtime-workarounds registry; instrument Firefox again when a Playwright
-// release's Firefox answers.
+// runtime-workarounds registry. `playwright-worker-evaluate.spec.ts`, in
+// CI's browser smoke tests, checks each engine against `realmsInstrumented`
+// and fails when a Playwright release's Firefox answers.
 
 const GPU_WORKER = /gpu-worker/;
 const KERNEL_WORKER = /kernel-worker/;
