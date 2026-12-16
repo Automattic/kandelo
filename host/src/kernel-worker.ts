@@ -25547,7 +25547,11 @@ export class CentralizedKernelWorker {
     cause: unknown,
     entry: KernelWorkerEntryContext,
   ): void {
-    if (cause !== undefined) {
+    // Destroy closing process-creator admission is an expected terminal
+    // refusal, as for fork and clone: the rollback below still runs and the
+    // parent still gets its error. Only the gate's private brand qualifies;
+    // copied message text and every other launch failure stay loud.
+    if (cause !== undefined && !isProcessMemoryCreatorAdmissionClosed(cause)) {
       entry.deferObserverEffect(() => {
         console.error(`[kernel] spawn error for parent ${parentPid}:`, cause);
         return undefined;

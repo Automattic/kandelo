@@ -1,0 +1,1 @@
+Switching machines no longer logs a false spawn error. When the old machine is shutting down, a program that starts another program is refused as before, but Kandelo now treats that refusal as expected teardown, as it already did for fork and threads, instead of reporting it as a failure.
