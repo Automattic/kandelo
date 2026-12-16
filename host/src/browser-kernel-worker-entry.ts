@@ -287,11 +287,21 @@ interface ProcessInfo extends ProcessGenerationOwnership {
   vforkWorkspace?: VforkWorkspaceOwnership;
 }
 const processes = new Map<number, ProcessInfo>();
+/**
+ * Ordinary fork and spawn children the kernel has created whose Worker
+ * generation is not registered yet. A signal can end such a child while its
+ * launch waits (on WebKit the memory allocation yields to the event loop), and
+ * the kernel then reports its exit with no Worker generation to tear down.
+ * finishProcessExit publishes that exit, or the main thread never learns the
+ * pid ended and anything waiting for it waits until it gives up.
+ */
+const unlaunchedChildren = new Set<number>();
 let observeProcessGenerations = false;
 const generationObservations = new ProcessGenerationObservations(event =>
   post({ type: "process_generation_event", event }));
 
 function registerObservedProcess(pid: number, info: ProcessInfo): void {
+  unlaunchedChildren.delete(pid);
   // Prepare before publication/start. Only this exact handle may later prove
   // no main realm ever existed; observers record absence separately from ACK.
   prepareProcessWorkerAbsence(info, () => generationObservations.mainAbsent(info));
@@ -1258,6 +1268,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
         );
       },
       onChildLaunchRolledBack: childPid => {
+        unlaunchedChildren.delete(childPid);
         // Rust has removed the failed child; a retained Worker still blocks
         // completion until its exact generation has detached.
         if (processes.has(childPid)) return;
@@ -2525,6 +2536,7 @@ async function handleOrdinaryFork(
   parentMemory: WebAssembly.Memory,
   continuation: ForkContinuationContext,
 ): Promise<number[]> {
+  unlaunchedChildren.add(childPid);
   // WHY: the clone below admits and copies in one synchronous step, so it
   // cannot wait inside the retirement throttle. admitWhenAvailable waits
   // for room first, while the calling thread stays parked in fork, and
@@ -3757,6 +3769,7 @@ async function handlePosixSpawn(
   program: ResolvedSpawnProgram,
   envp: ProcessMetadataEntry[],
 ): Promise<number> {
+  unlaunchedChildren.add(childPid);
   const secureExec = kernelWorker.takeCommittedExecSecureExec(childPid);
   await waitForProcessTeardowns();
 
@@ -3769,6 +3782,8 @@ async function handlePosixSpawn(
   const { programBytes, programModule, argv } = program;
   // The kernel decided the child's backend at its commit.
   if (program.memoryGroup !== undefined && groupedSession) {
+    // The grouped session owns this child's launch and its exit.
+    unlaunchedChildren.delete(childPid);
     await groupedSession.launch(childPid, program.memoryGroup, programBytes, programModule, argv, envp, maxPages, defaultThreadSlots, secureExec, true);
     return 0;
   }
@@ -4309,7 +4324,14 @@ async function finishProcessExit(
     signalFromExitStatus(exitStatus) === null ? "exit" : "signal",
   trap?: WasmIndirectCallTrap,
 ): Promise<void> {
-  if (!expectedWorker) return;
+  if (!expectedWorker) {
+    if (unlaunchedChildren.delete(pid)) {
+      // Nothing of the child's own was attached, so it is detached as it ends.
+      post({ type: "exit", pid, generation: allocateProcessGeneration(), status: exitStatus });
+      ownedJobs.detached(pid);
+    }
+    return;
+  }
   const info = processes.get(pid);
   if (!info || info.worker !== expectedWorker) return;
   generationObservations.exited(info, exitStatus);

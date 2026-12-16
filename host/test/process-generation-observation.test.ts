@@ -380,7 +380,7 @@ for (const peer of ["node", "browser"] as const) {
     const code = ts.transpileModule(declaration!.getText(source), {
       compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
     }).outputText;
-    const build = new Function("processes", "observeProcessGenerations", "externrefProcessOwner", "generationObservations", "prepareProcessWorkerAbsence", `${code}\nreturn registerObservedProcess;`);
+    const build = new Function("processes", "observeProcessGenerations", "externrefProcessOwner", "generationObservations", "prepareProcessWorkerAbsence", "unlaunchedChildren", `${code}\nreturn registerObservedProcess;`);
     for (const enabled of [false, true]) {
       const owner = new ForkExternrefProcessOwner(), token = owner.startGeneration(41);
       const authenticate = vi.spyOn(owner, "generationId");
@@ -389,9 +389,12 @@ for (const peer of ["node", "browser"] as const) {
       const info = { externrefGeneration: token,
         worker: new DeferredWorkerHandle(() => {throw Error("sealed main must never start");}),
         workerQuiescence: createWorkerQuiescence(), execRetirement: createWorkerQuiescence() }, current = new Map();
-      const register = build(current, enabled, owner, observations, prepareProcessWorkerAbsence);
+      // Registration ends a fork/spawn child's unlaunched state.
+      const unlaunched = new Set([41]);
+      const register = build(current, enabled, owner, observations, prepareProcessWorkerAbsence, unlaunched);
       register(41, info);
       expect(current.get(41)).toBe(info);
+      expect(unlaunched.has(41)).toBe(false);
       expect(sealProcessWorkerAbsence(info)).toBe(true);
       expect(info.workerQuiescence.settled).toBe(false);
       expect(authenticate).toHaveBeenCalledTimes(enabled ? 1 : 0);
