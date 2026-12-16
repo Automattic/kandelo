@@ -74,8 +74,8 @@ RUN nix develop path:/flake#ci-base-build --command bash -euo pipefail -c '\
       printf "%s\n" "#!/opt/kandelo/bin/node --experimental-wasm-exnref" "import(\"/opt/kandelo/host/dist/guest-exec-daemon-main.js\");" \
         > /opt/kandelo/bin/kandelo-guest-daemon; \
       chmod 0755 /opt/kandelo/bin/kandelo-guest-daemon; \
-      mkdir -p /opt/kandelo/etc; \
-      sed "s|@NATIVE@|$native|g" /build/guest-daemon.json.in > /opt/kandelo/etc/guest-daemon.json; \
+      mkdir -p /etc/opt/kandelo; \
+      sed "s|@NATIVE@|$native|g" /build/guest-daemon.json.in > /etc/opt/kandelo/guest-daemon.json; \
       roots="$native"; \
       for program in /opt/kandelo/bin/kandelo-cc /opt/kandelo/lib/KandeloCallTypes.so; do \
         for path in $(patchelf --print-interpreter "$program" 2>/dev/null || true) \
@@ -107,6 +107,7 @@ RUN set -eu; \
 FROM ${DEBIAN_IMAGE}
 COPY --from=build /closure/nix /nix
 COPY --from=build /opt/kandelo /opt/kandelo
+COPY --from=build /etc/opt/kandelo /etc/opt/kandelo
 COPY --from=guest rootfs.kandelo-disk kernel.wasm /opt/kandelo/guest/
 # Debian's programs give way to the shims. This is the last RUN with a
 # native shell: after it, a shell-form RUN starts /bin/sh, a shim, and runs

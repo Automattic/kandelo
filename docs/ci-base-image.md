@@ -46,7 +46,7 @@ that manifest over the partial shell with `xtask vfs-image build --base`.
 | `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin` | One link to the shim per guest program. `/usr/bin/tail` is Debian's, for the runner's `tail -f /dev/null` |
 | `/usr/local` | Shared: the container's own directory, created from the guest image's and owned by 1000:1000. Homebrew's prefix |
 | `/opt/kandelo/bin` | The shim, the daemon, `kandelo-cc` and the native Node |
-| `/opt/kandelo/etc/guest-daemon.json` | The daemon's configuration: guest image, user, shared paths, delegation |
+| `/etc/opt/kandelo/guest-daemon.json` | Daemon configuration for the guest image, user, shared paths and delegation |
 | `/opt/kandelo/guest` | The prepared guest image and kernel |
 | `/nix/store` | The native closure: Node 24, LLVM 23.1.3 with Kandelo's lld, Binaryen |
 | `/run/kandelo` | The daemon's socket, lock and log (`guest.sock.log`) |

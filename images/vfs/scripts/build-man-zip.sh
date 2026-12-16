@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 #
-# Build man.zip for the browser shell demo: a root-relative archive of
-# bin/mandoc (the interpreter), bin/man (a symlink to mandoc), and
-# etc/man.conf. The shell overlay mounts it at /usr/, so entries become
-# /usr/bin/mandoc, /usr/bin/man, and /usr/etc/man.conf.
+# Build the mandoc command archive that the browser shell mounts at /usr.
+# The shell installs its machine configuration separately at /etc/man.conf.
 #
 #   build-man-zip.sh <mandoc-dependency-dir> <output.zip>
 #
@@ -19,7 +17,7 @@ OUTPUT_FILE="$2"
 
 STAGING="$(mktemp -d "${WASM_POSIX_DEP_WORK_DIR:-/tmp}/man-zip.XXXXXX")"
 trap 'rm -rf "$STAGING"' EXIT
-mkdir -p "$STAGING/bin" "$STAGING/etc"
+mkdir -p "$STAGING/bin"
 
 echo "==> Staging man.zip tree..."
 # The interpreter as bin/mandoc (no .wasm extension).
@@ -31,7 +29,6 @@ ln -s mandoc "$STAGING/bin/man"
 for name in apropos whatis makewhatis; do
     ln -s mandoc "$STAGING/bin/$name"
 done
-printf 'manpath /usr/share/man\n' > "$STAGING/etc/man.conf"
 
 # Exactly one regular executable named bin/mandoc is required by the loader.
 [ -f "$STAGING/bin/mandoc" ] && [ ! -L "$STAGING/bin/mandoc" ] || {

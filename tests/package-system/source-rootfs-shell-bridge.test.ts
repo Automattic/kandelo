@@ -20,6 +20,7 @@ import { beforeAll, afterEach, describe, expect, it } from "vitest";
 import { ABI_VERSION } from "../../host/src/generated/abi";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { manifestEntries } from "../../images/vfs/lib/manifest-entries";
+import { installManifestNodes } from "../../images/vfs/scripts/install-manifest-nodes";
 import {
   ensureDirRecursive,
   writeVfsBinary,
@@ -181,6 +182,8 @@ async function writeRootfs(
   // The producer that writes the source images this bridge composes from.
   const fs = KandeloImageFs.create();
   fs.setImageCapacity(maxByteLength);
+  installManifestNodes(fs, manifestEntries(join(repoRoot, "rootfs.kandelo-manifest"))
+    .filter(entry => entry.kind === "node" && (entry.type === "d" || entry.type === "l")));
   fs.registerLazyFile(
     "/bin/bash",
     "binaries/programs/wasm32/bash/bash.wasm",
@@ -188,12 +191,6 @@ async function writeRootfs(
     0o755,
     fixtureDigest(sdkFixture.ordinary),
   );
-  ensureDirRecursive(fs, "/bin");
-  ensureDirRecursive(fs, "/etc/kandelo");
-  // The base rootfs's exchange rule directory, where the shell composer
-  // adds the game machines' rules.
-  ensureDirRecursive(fs, "/etc/kandelo/exchange-handlers.d");
-  ensureDirRecursive(fs, "/etc/ssl/certs");
   for (const path of SHELL_CA_BUNDLE.guestPaths) {
     writeVfsBinary(fs, path, CA_FIXTURE, 0o644);
   }
@@ -214,18 +211,15 @@ async function writeRootfs(
     sdkFixture.ordinary,
     0o4755,
   );
-  // The real rootfs ships toybox's ps as a lazy file
-  // (images/rootfs/packages.kandelo-manifest). The shell declares the same
-  // program, and the composer keeps the base's entry because its size and
-  // digest match the shell's artifact (the SDK fixture, like every lazy
-  // program here).
-  fs.registerLazyFile(
-    "/bin/ps",
-    "binaries/programs/wasm32/toybox/ps.wasm",
-    sdkFixture.ordinary.length,
-    0o755,
-    fixtureDigest(sdkFixture.ordinary),
-  );
+  const programs = manifestEntries(join(repoRoot, "images/rootfs/packages.kandelo-manifest"));
+  // Keep the base's essential commands even when a test narrows the shell
+  // selection. Shared shell entries use the same fixture bytes and digest.
+  for (const entry of programs) {
+    if (entry.kind !== "node" || !entry.path.startsWith("/bin/") || !entry.lazyUrl ||
+        (entry.package !== "toybox" && entry.package !== "posix-utils-lite")) continue;
+    fs.registerLazyFile(entry.path, entry.lazyUrl, sdkFixture.ordinary.length, entry.mode,
+      fixtureDigest(sdkFixture.ordinary));
+  }
   writeVfsBinary(
     fs,
     EXPERIMENTAL_TERMINAL_SESSION_PATH,
@@ -257,7 +251,7 @@ async function writeRootfs(
       fixtureDigest(sdkFixture.ordinary),
     );
   }
-  for (const entry of manifestEntries(join(repoRoot, "images/rootfs/packages.kandelo-manifest"))) {
+  for (const entry of programs) {
     if (entry.kind !== "node" || entry.type !== "l" || !ROOTFS_LAZY_IDS.has(entry.package ?? "")) continue;
     ensureDirRecursive(fs, dirname(entry.path));
     fs.symlink(entry.target!, entry.path);

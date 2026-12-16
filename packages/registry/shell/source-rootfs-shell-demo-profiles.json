@@ -677,7 +677,7 @@
         }
       },
       "init": {
-        "shellCommand": "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/cage -- /usr/bin/foot --config=/usr/share/kandelo/sway/foot.ini"
+        "shellCommand": "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/run/user/1000 FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/cage -- /usr/bin/foot --config=/usr/share/kandelo/sway/foot.ini"
       },
       "presentation": {
         "bootPrimary": "syslog",
@@ -728,7 +728,7 @@
         }
       },
       "init": {
-        "shellCommand": "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp XDG_CONFIG_HOME=/usr/share/kandelo FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/sway -c /usr/share/kandelo/sway/config"
+        "shellCommand": "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/run/user/1000 XDG_CONFIG_HOME=/usr/share/kandelo FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/sway -c /usr/share/kandelo/sway/config"
       },
       "presentation": {
         "bootPrimary": "syslog",
@@ -780,7 +780,7 @@
         }
       },
       "init": {
-        "shellCommand": "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/tmp XDG_CONFIG_HOME=/usr/share/kandelo FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/sway -c /etc/xdg/sfwbar/sway.config"
+        "shellCommand": "LIBSEAT_BACKEND=noop XDG_RUNTIME_DIR=/run/user/1000 XDG_CONFIG_HOME=/usr/share/kandelo FONTCONFIG_FILE=/usr/share/kandelo/fonts/fonts.conf /usr/bin/sway -c /etc/xdg/sfwbar/sway.config"
       },
       "presentation": {
         "bootPrimary": "syslog",

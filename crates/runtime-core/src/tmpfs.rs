@@ -180,10 +180,12 @@ fn replaced_by_host(mount: &ScratchMount, is_foreign_mount_point: impl Fn(&[u8])
     mount.host_may_replace && is_foreign_mount_point(mount.prefix)
 }
 
-// Protected boot-lifetime state for the OS's connected-name publisher. Use the
-// existing tmpfs layout owner so image-less boots also have this directory.
 const RUN_LAYOUT: &[LayoutNode] = &[
+    // Protected boot-lifetime state for the OS's connected-name publisher.
     LayoutNode { path: b"kandelo", type_bits: S_IFDIR, mode: 0o755, uid: 0, gid: 0 },
+    // Boot launchers use this socket directory with previously saved service
+    // images that predate the matching Dinit manifest entry.
+    LayoutNode { path: b"kandelo-services", type_bits: S_IFDIR, mode: 0o700, uid: 0, gid: 0 },
 ];
 
 const EXCHANGE_LAYOUT: &[LayoutNode] = {
@@ -2861,6 +2863,14 @@ mod tests {
         let nested = |path: &[u8]| path == b"/tmp/data" || path == b"/tmpdata";
         assert!(claims_path_with(b"/tmp/data/x", nested));
         assert!(claims_path_with(b"/tmp/x", nested));
+    }
+
+    #[test]
+    fn fresh_run_mount_supplies_private_service_socket_directory() {
+        let stat = lstat(b"/run/kandelo-services").unwrap();
+        assert_eq!(stat.st_mode, S_IFDIR | 0o700);
+        assert_eq!((stat.st_uid, stat.st_gid), (0, 0));
+        assert!(matches!(lstat(b"/run/kandelo-services/dinitctl"), Err(Errno::ENOENT)));
     }
 
     #[test]

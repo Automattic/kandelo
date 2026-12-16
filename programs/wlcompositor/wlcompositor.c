@@ -3,7 +3,7 @@
  * wasm32 POSIX kernel (DRI plan §5 PR6, extended to a floating-window
  * desktop). It is a genuine libwayland *server*: it runs libwayland's
  * wl_event_loop on the kernel's epoll, listens on an AF_UNIX socket at
- * $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY (by default /tmp/wayland-0), holds DRM
+ * $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY, holds DRM
  * master on card0, and drives real input from the ported libinput 1.25.0
  * path backend. Nothing here is mocked —
  * clients speak the real wire protocol.
@@ -78,6 +78,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdarg.h>
@@ -131,30 +132,21 @@
 #include <wpkdraw/wpkdraw.h>
 #include <wpkdraw/wpkfont.h>
 
-/* The Wayland runtime dir when XDG_RUNTIME_DIR is unset: Kandelo has no
- * login manager to create one, / is a read-only rootfs and /var/run is a
- * root-owned 0755 scratch mount, so the only dir writable by any uid is /tmp
- * (mode 1777) — it plays the XDG_RUNTIME_DIR role here. With WAYLAND_DISPLAY
- * also unset, the socket is /tmp/wayland-0, where every desktop launcher
- * waits for it. */
-#define WL_RUNTIME_DIR "/tmp"
-/* The hyprctl analog: a control + event socket alongside the wayland one.
- * kwlctl (programs/wlcompositor/kwlctl.c) and the Tier-1 bar speak to it. */
-#define KWLCTL_SOCKET_PATH "/tmp/kwlctl-0"
+#include "runtime-path.h"
+
 /* CPU path: one bo on screen, one in flight, one being painted. */
 #define CPU_SCANOUT_BOS 3
 #define MAX_KWLCTL_CONNS 16
 /* The Hyprland IPC socket pair, where Waybar's hyprland modules expect it:
  * $XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket.sock (request/
- * reply) + .socket2.sock (event stream). XDG_RUNTIME_DIR is /tmp here (see
- * WL_RUNTIME_DIR above); main() exports the signature so spawned clients
- * find the dir. Requests answer in hyprctl -j shapes; both sockets share
- * kwlctl's command table and event broadcast. */
+ * reply) + .socket2.sock (event stream). main() exports the signature so
+ * spawned clients find the directory. Both sockets share the control
+ * command table and event broadcast. */
 #define HYPR_INSTANCE_SIG  "wlcompositor"
-#define HYPR_DIR           "/tmp/hypr/" HYPR_INSTANCE_SIG
+#define HYPR_DIR           "hypr/" HYPR_INSTANCE_SIG
 #define HYPR_SOCKET1_PATH  HYPR_DIR "/.socket.sock"
 #define HYPR_SOCKET2_PATH  HYPR_DIR "/.socket2.sock"
-#define WL_KEYMAP_PATH "/tmp/wlcompositor-keymap.xkb"
+#define WL_KEYMAP_FILENAME "wlcompositor-keymap.xkb"
 #define MAX_FRAME_CB   32     /* pending frame callbacks per surface */
 #define FOCUS_COLOR    0xff4f8fdfu  /* default accent ring; themes override */
 #define N_WORKSPACES   9      /* SUPER+1..9, Hyprland's 1-based workspaces */
@@ -2538,7 +2530,11 @@ static void pointer_resource_destroy(struct wl_resource *r) {
  * that read through the same shared handle), so it rides the keyboard
  * resource's user data and is closed in keyboard_resource_destroy. */
 static void send_keymap(struct wl_resource *kbd) {
-    int fd = open(WL_KEYMAP_PATH, O_RDONLY);
+    char path[PATH_MAX];
+    if (desktop_runtime_path(path, sizeof(path), WL_KEYMAP_FILENAME) < 0) {
+        perror("keymap path"); return;
+    }
+    int fd = open(path, O_RDONLY);
     if (fd < 0) { perror("open keymap"); return; }
     wl_keyboard_send_keymap(kbd, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1,
                             fd, g.xkb_keymap_size);
@@ -5727,6 +5723,10 @@ static void client_created(struct wl_listener *listener, void *data) {
  * mappable fd (see send_keymap). The compositor keeps its own xkb_state on
  * the same keymap to drive wl_keyboard.modifiers. */
 static int setup_keymap(void) {
+    char path[PATH_MAX];
+    if (desktop_runtime_path(path, sizeof(path), WL_KEYMAP_FILENAME) < 0) {
+        perror("keymap path"); return -1;
+    }
     /* A self-contained US-QWERTY map. Keycodes are evdev codes + 8 (the fixed
      * xkb offset), so an evdev KEY_* the compositor receives from libinput
      * lands on the matching xkb key here. Enough of a real keyboard for a
@@ -5901,7 +5901,7 @@ static int setup_keymap(void) {
     if (!str) { xkb_keymap_unref(keymap); xkb_context_unref(ctx); return -1; }
 
     size_t len = strlen(str) + 1;   /* clients expect a NUL-terminated map */
-    int fd = open(WL_KEYMAP_PATH, O_RDWR | O_CREAT | O_TRUNC, 0600);
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
     if (fd < 0) {
         perror("open keymap");
         free(str); xkb_keymap_unref(keymap); xkb_context_unref(ctx);
@@ -6519,15 +6519,16 @@ static int hypr_socket2_readable(int fd, uint32_t mask, void *data) {
     return 0;
 }
 
-static int bind_control_socket(const char *path,
+static int bind_control_socket(const char *name,
                                wl_event_loop_fd_func_t on_readable) {
-    unlink(path);
+    struct sockaddr_un addr = {0};
+    addr.sun_family = AF_UNIX;
+    if (desktop_runtime_path(addr.sun_path, sizeof(addr.sun_path), name) < 0) {
+        perror("control socket path"); return -1;
+    }
+    unlink(addr.sun_path);
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) { perror("socket ctl"); return -1; }
-    struct sockaddr_un addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sun_family = AF_UNIX;
-    strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
     if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
         perror("bind ctl"); close(fd); return -1;
     }
@@ -6537,10 +6538,15 @@ static int bind_control_socket(const char *path,
 }
 
 static int setup_kwlctl(void) {
-    if (bind_control_socket(KWLCTL_SOCKET_PATH, kwlctl_listen_readable) < 0)
-        return -1;
-    mkdir("/tmp/hypr", 0777);
-    mkdir(HYPR_DIR, 0777);
+    char path[PATH_MAX];
+    const char *directories[] = {"hypr", HYPR_DIR};
+    for (size_t i = 0; i < sizeof(directories) / sizeof(directories[0]); i++) {
+        if (desktop_runtime_path(path, sizeof(path), directories[i]) < 0 ||
+            (mkdir(path, 0700) < 0 && errno != EEXIST)) {
+            perror("Hyprland IPC directory"); return -1;
+        }
+    }
+    if (bind_control_socket("kwlctl-0", kwlctl_listen_readable) < 0) return -1;
     if (bind_control_socket(HYPR_SOCKET1_PATH, kwlctl_listen_readable) < 0)
         return -1;
     return bind_control_socket(HYPR_SOCKET2_PATH, hypr_socket2_readable);
@@ -6552,8 +6558,7 @@ static int setup_kwlctl(void) {
  * does on the client side. It also holds <socket>.lock, so a stale socket
  * left by a compositor that died is replaced but a live compositor's is
  * not, and it removes the socket on a clean exit. main() has already
- * defaulted XDG_RUNTIME_DIR to WL_RUNTIME_DIR, so with neither variable set
- * the socket is /tmp/wayland-0. */
+ * supplied XDG_RUNTIME_DIR for standalone invocations. */
 static int setup_socket(void) {
     if (wl_display_add_socket(g.display, NULL) < 0) {
         const char *name = getenv("WAYLAND_DISPLAY");
@@ -6575,19 +6580,18 @@ static const char help_text[] =
     "libinput, and composites client windows with OpenGL ES 2 when an EGL\n"
     "renderer is available, otherwise on the CPU. Clients connect to the\n"
     "socket named by WAYLAND_DISPLAY, by default wayland-0, in the directory\n"
-    "XDG_RUNTIME_DIR, by default " WL_RUNTIME_DIR "; an absolute WAYLAND_DISPLAY is\n"
+    "XDG_RUNTIME_DIR; an absolute WAYLAND_DISPLAY is\n"
     "the socket's path. Its globals include xdg-shell, wlr layer shell,\n"
     "linux-dmabuf, wl_data_device_manager, the wlr and ext data-control\n"
     "protocols, ext-session-lock, ext-idle-notify and Hyprland global\n"
     "shortcuts.\n"
     "\n"
-    "Control commands and an event stream are served on " KWLCTL_SOCKET_PATH "\n"
-    "and, in the formats of Hyprland's IPC, on\n"
+    "Control commands and an event stream are served under XDG_RUNTIME_DIR\n"
+    "on kwlctl-0 and, in the formats of Hyprland's IPC, on\n"
     HYPR_SOCKET1_PATH " and\n"
     HYPR_SOCKET2_PATH ". Commands started by key\n"
     "bindings or by \"dispatch exec\" inherit\n"
-    "HYPRLAND_INSTANCE_SIGNATURE=" HYPR_INSTANCE_SIG " and, if it was unset,\n"
-    "XDG_RUNTIME_DIR=" WL_RUNTIME_DIR ".\n"
+    "HYPRLAND_INSTANCE_SIGNATURE=" HYPR_INSTANCE_SIG " and XDG_RUNTIME_DIR.\n"
     "\n"
     "Key bindings, window rules, the starting theme and a theme-change\n"
     "notifier are read from " WLC_CONFIG_PATH ", a subset of\n"
@@ -6737,10 +6741,11 @@ int main(int argc, char **argv) {
     new_client.notify = client_created;
     wl_display_add_client_created_listener(g.display, &new_client);
 
-    /* Kandelo's runtime dir stands in for an unset XDG_RUNTIME_DIR before
-     * the socket is placed in it, so the socket and every client spawned
-     * through dispatch exec agree on the directory. */
-    setenv("XDG_RUNTIME_DIR", WL_RUNTIME_DIR, 0);
+    const char *runtime = getenv("XDG_RUNTIME_DIR");
+    if ((!runtime || !*runtime) &&
+        setenv("XDG_RUNTIME_DIR", KANDELO_DESKTOP_RUNTIME_FALLBACK, 1) < 0) {
+        perror("XDG_RUNTIME_DIR"); return 1;
+    }
     if (setup_socket() != 0) return 1;
 
     /* Auto-reap `dispatch exec` children so they don't linger as zombies. */

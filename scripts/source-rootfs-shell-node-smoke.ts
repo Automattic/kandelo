@@ -75,7 +75,7 @@ if (metadata?.kernelAbi !== ABI_VERSION) {
 // artifact says.
 const fs = KandeloImageFs.create();
 fs.loadImage(imageBytes);
-assertKandeloFilesystemLayout(fs);
+assertKandeloFilesystemLayout(fs, "general-purpose");
 const terminalSessionConfigBytes = readVfsFile(
   fs,
   EXPERIMENTAL_TERMINAL_SESSION_PATH,
@@ -117,6 +117,14 @@ if (
 }
 if (!fs.isPathDeferred("/bin/grep")) {
   throw new Error("source-rootfs shell unexpectedly materialized unrelated grep bytes");
+}
+for (const path of ["/bin/dmesg", "/bin/kill", "/usr/bin/man"]) {
+  if (!fs.isPathDeferred(path)) {
+    throw new Error(`source-rootfs shell unexpectedly materialized ${path}`);
+  }
+}
+if (!readVfsFile(fs, "/etc/man.conf").length) {
+  throw new Error("source-rootfs shell has no manual search configuration");
 }
 
 const shellBytes = readVfsFile(fs, "/bin/bash");

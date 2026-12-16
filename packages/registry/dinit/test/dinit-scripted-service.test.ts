@@ -101,7 +101,7 @@ describe.skipIf(!hasArtifacts)("dinit supervisor", () => {
         ) as ArrayBuffer;
         dinitExit = host.spawn(
           program,
-          ["/sbin/dinit", "--container", "-p", "/tmp/dinitctl", "boot"],
+          ["/sbin/dinit", "--container", "-p", "/run/kandelo-services/dinitctl", "boot"],
           {
             cwd: "/",
             stdin: new Uint8Array(),
@@ -115,6 +115,8 @@ describe.skipIf(!hasArtifacts)("dinit supervisor", () => {
           () => stdout,
           { timeout: 10_000, interval: 50 },
         ).toContain("[  OK  ] one-shot");
+        const socket = await host.statVfsPath("/run/kandelo-services/dinitctl");
+        expect((socket?.mode ?? 0) & 0o170000).toBe(0o140000);
 
         // A successful scripted service means dinit launched the helper, reaped
         // its zero exit status, and stayed alive as supervisor.
@@ -155,7 +157,7 @@ describe.skipIf(!hasArtifacts)("dinit supervisor", () => {
       );
       const result = await runCentralizedProgram({
         programPath: dinitBinary!,
-        argv: ["/sbin/dinit", "--container", "-p", "/tmp/dinitctl", "boot"],
+        argv: ["/sbin/dinit", "--container", "-p", "/run/kandelo-services/dinitctl", "boot"],
         rootfsImage: image,
         timeout: 10_000,
       });
