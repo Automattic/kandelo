@@ -7426,7 +7426,7 @@ export class CentralizedKernelWorker {
       readonly mainScratch: KernelScratchRegion;
       readonly tcpScratch: KernelScratchRegion;
     } | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "kernel initialization completion",
       (entry) => {
         const instance = this.#kernelInstanceForEntry(entry);
@@ -8752,7 +8752,7 @@ export class CentralizedKernelWorker {
     }
     let createdPid: number | undefined;
     let creationError: Error | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "kernel process creation",
       (entry) => {
         const createProcess = this.#kernelInstanceForEntry(entry).exports
@@ -10708,7 +10708,7 @@ export class CentralizedKernelWorker {
       );
     }
     let registrationPreconditionError: Error | null = null;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `kernel process registration pid=${pid}`,
       (entry) => {
         if (grouped && !this.#validateForkNativeScope(grouped.handle, [MEMORY_GROUP_PROTOCOL.driver.effects.forkRegister], entry)) {
@@ -11404,7 +11404,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("PTY setup");
     }
     let result: number | null | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `PTY setup pid=${pid}`,
       (entry) => {
         result = this.#setupPtyWithinKernelEntry(pid, entry);
@@ -11516,7 +11516,7 @@ export class CentralizedKernelWorker {
     }
     let completed = false;
     let result: Uint8Array | null = null;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `PTY master read index=${ptyIdx}`,
       (entry) => {
         result = this.#readPtyMasterWithinKernelEntry(ptyIdx, entry);
@@ -11674,7 +11674,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("initial cwd setup");
     }
     let result: number | null | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `initial cwd setup pid=${pid}`,
       (entry) => {
         result = this.#setCwdWithinKernelEntry(pid, encoded, entry);
@@ -11735,7 +11735,7 @@ export class CentralizedKernelWorker {
 
     const unchanged = 0xffffffff;
     let result: number | null | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `initial credential setup pid=${pid}`,
       (entry) => {
         result = this.#setCredentialsWithinKernelEntry(
@@ -11821,7 +11821,7 @@ export class CentralizedKernelWorker {
     }
     let completed = false;
     let owned: Uint8Array | null = null;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "process enumeration",
       (entry) => {
         owned = this.#enumProcsWithinKernelEntry(entry);
@@ -11885,7 +11885,7 @@ export class CentralizedKernelWorker {
     }
     let completed = false;
     let owned: Uint8Array | null = null;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `process maps read pid=${pid}`,
       (entry) => {
         owned = this.#readProcMapsWithinKernelEntry(pid, entry);
@@ -11945,7 +11945,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError(`process unregister pid=${pid}`);
     }
     let result = true;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `process unregister pid=${pid}`,
       (entry) => {
         result = this.#unregisterProcessWithinKernelEntry(
@@ -12472,7 +12472,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError(`process deactivation pid=${pid}`);
     }
     let result = true;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `process deactivation pid=${pid}`,
       (entry) => {
         result = this.#deactivateProcessWithinKernelEntry(
@@ -12681,7 +12681,7 @@ export class CentralizedKernelWorker {
       : this.#kernel.registerProgramImage(program.bytes);
     let result = -EIO;
     let completed = false;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `kernel attach program pid=${pid}`,
       (entry) => {
         result = region.withLease((lease) => {
@@ -13039,7 +13039,7 @@ export class CentralizedKernelWorker {
     } | undefined;
     let completed = false;
     let missingExportError: Error | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `kernel exec commit pid=${pid} target=${target}`,
       (entry) => {
         const commit = this.#kernelInstanceForEntry(entry).exports
@@ -13258,7 +13258,7 @@ export class CentralizedKernelWorker {
     let secureExec: boolean | undefined;
     let completed = false;
     let missingExportError: Error | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `kernel spawn exec commit child=${childPid} target=${target}`,
       (entry) => {
         const commit = this.#kernelInstanceForEntry(entry).exports
@@ -13765,7 +13765,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("exec address-space preflight");
     }
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `exec address-space preflight pid=${pid}`,
       (entry) => {
         result = this.#prepareAddressSpaceForExecWithinKernelEntry(pid, entry);
@@ -13840,7 +13840,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("exec address-space finalization");
     }
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `exec address-space finalization pid=${pid}`,
       (entry) => {
         result = this.#finalizeAddressSpaceForExecWithinKernelEntry(pid, entry);
@@ -14064,7 +14064,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("thread channel attachment");
     }
     let attachmentError: Error | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "thread channel attachment",
       (entry) => {
         attachmentError = this.#attachThreadChannelWithinKernelEntry(
@@ -14587,7 +14587,7 @@ export class CentralizedKernelWorker {
       );
     }
     let active: boolean | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `async channel liveness pid=${channel.pid}`,
       (entry) => {
         active = this.#isAsyncChannelProcessActiveWithinKernelEntry(
@@ -14615,7 +14615,7 @@ export class CentralizedKernelWorker {
       );
     }
     let active: boolean | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `process liveness query pid=${pid}`,
       (entry) => {
         active = this.#isProcessExecutionActiveWithinKernelEntry(pid, entry);
@@ -14679,7 +14679,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("process Worker start preflight");
     }
     let disposition: ProcessWorkerStartDisposition | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `process Worker start preflight pid=${pid}`,
       (entry) => {
         disposition = this.#startProcessWorkerWhenRunnableWithinKernelEntry(
@@ -15853,6 +15853,31 @@ export class CentralizedKernelWorker {
         return this.#runKernelEntryOperation(scope, effects, operation);
       },
       dedupeKey,
+    );
+  }
+
+  /**
+   * Run one kernel entry now, or return true without retaining it when the
+   * gate is owned or a direct syscall holds the kernel lock. For callers that
+   * treat true as "did not run" and retry on a later host turn: a queued
+   * entry would also run later, so the operation would run twice.
+   */
+  #runKernelEntryNowOrReject(
+    label: string,
+    operation: (entry: KernelWorkerEntryContext) => undefined,
+  ): boolean {
+    return this.#kernelEntryGate.runOrDeferVoidIngress(
+      label,
+      (scope, effects) => {
+        if (this.#vfsChangeListeners.size && !this.#nativeFsDrainPending) {
+          return this.#runKernelEntryOperation(scope, effects, (entry) =>
+            this.#runNativeFsObservedOperation(entry, operation),
+          );
+        }
+        return this.#runKernelEntryOperation(scope, effects, operation);
+      },
+      undefined,
+      "reject",
     );
   }
 
@@ -20191,7 +20216,7 @@ export class CentralizedKernelWorker {
       throw new Error(`Exec retirement generation changed for pid ${pid}`);
     }
     let result: Set<number> | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `exec generation retirement pid=${pid}`,
       (entry) => {
         result = this.#wakeProcessWorkersForExecRetirementWithinKernelEntry(
@@ -27648,7 +27673,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("exec handoff finalization");
     }
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `exec handoff finalization pid=${pid}`,
       (entry) => {
         result = this.#finalizeExecHandoffTerminationWithinKernelEntry(
@@ -28069,7 +28094,7 @@ export class CentralizedKernelWorker {
     }
 
     let accepted: boolean | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `host signal delivery pid=${pid}`,
       (entry) => {
         accepted = this.#generateHostSignalWithinKernelEntry(
@@ -30725,7 +30750,7 @@ export class CentralizedKernelWorker {
       let inheritanceError: Error | null = null;
       let preparationFailed = false;
       let preparationFailure: unknown;
-      const deferred = this.#runOrDeferKernelEntry(
+      const deferred = this.#runKernelEntryNowOrReject(
         `shared mapping inheritance child pid=${childPid}`,
         (entry) => {
           try {
@@ -31747,7 +31772,7 @@ export class CentralizedKernelWorker {
       );
     }
     let completed = false;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `process max-address update pid=${pid}`,
       (entry) => {
         this.#setMaxAddrWithinKernelEntry(pid, maxAddr, entry);
@@ -31789,7 +31814,7 @@ export class CentralizedKernelWorker {
       );
     }
     let updated: boolean | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `process brk-limit update pid=${pid}`,
       (entry) => {
         updated = this.#setBrkLimitWithinKernelEntry(
@@ -31835,7 +31860,7 @@ export class CentralizedKernelWorker {
       );
     }
     let updated: boolean | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `process mmap-base update pid=${pid}`,
       (entry) => {
         updated = this.#setMmapBaseWithinKernelEntry(
@@ -31893,7 +31918,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("dynamic host-region reservation");
     }
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `dynamic host-region reservation pid=${pid}`,
       (entry) => {
         result = this.#reserveHostRegionWithinKernelEntry(
@@ -31985,7 +32010,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("fixed host-region reservation");
     }
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `fixed host-region reservation pid=${pid}`,
       (entry) => {
         result = this.#reserveHostRegionAtWithinKernelEntry(
@@ -32088,7 +32113,7 @@ export class CentralizedKernelWorker {
       );
     }
     let updated: boolean | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `process brk-base update pid=${pid}`,
       (entry) => {
         updated = this.#setBrkBaseWithinKernelEntry(pid, addr, entry);
@@ -32169,7 +32194,7 @@ export class CentralizedKernelWorker {
     }
     let port: number | null = null;
     let completed = false;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "first TCP listener query",
       () => {
         const next = this.tcpListenerTargets.keys().next();
@@ -32205,7 +32230,7 @@ export class CentralizedKernelWorker {
     }
     let count = 0n;
     let completed = false;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `fork-count query pid=${pid}`,
       (entry) => {
         const fn = this.#kernelInstanceForEntry(entry).exports
@@ -32243,7 +32268,7 @@ export class CentralizedKernelWorker {
    */
   directStats(): { maxStackBytes: number; sharedStackBytes: number; liveThreads: number } | undefined {
     let result: { maxStackBytes: number; sharedStackBytes: number; liveThreads: number } | undefined;
-    const deferred = this.#runOrDeferKernelEntry("direct stats", (entry) => {
+    const deferred = this.#runKernelEntryNowOrReject("direct stats", (entry) => {
       const stat = this.#kernelInstanceForEntry(entry).exports.kernel_direct_stat as
         ((which: number) => number) | undefined;
       if (typeof stat === "function") {
@@ -32262,7 +32287,7 @@ export class CentralizedKernelWorker {
    */
   directSyscallCounts(): { nr: number; direct: number; fallback: number }[] | undefined {
     let result: { nr: number; direct: number; fallback: number }[] | undefined;
-    const deferred = this.#runOrDeferKernelEntry("direct syscall counts", (entry) => {
+    const deferred = this.#runKernelEntryNowOrReject("direct syscall counts", (entry) => {
       const counts = this.#kernelInstanceForEntry(entry).exports.kernel_direct_syscall_counts as
         ((nr: number) => bigint) | undefined;
       if (typeof counts !== "function") return undefined;
@@ -32470,7 +32495,7 @@ export class CentralizedKernelWorker {
       );
     }
     let marker: boolean | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `secure-exec query pid=${pid}`,
       (entry) => {
         marker = this.#processSecureExecWithinKernelEntry(pid, entry);
@@ -32521,7 +32546,7 @@ export class CentralizedKernelWorker {
     let pages = 0;
     let exportMissing = false;
     let completed = false;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "kernel memory-page query",
       (entry) => {
         const fn = this.#kernelInstanceForEntry(entry).exports
@@ -34047,7 +34072,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("listener target selection");
     }
     let result: TcpListenerTarget | null | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `listener target selection port=${port}`,
       (entry) => {
         result = this.#pickListenerTargetWithinKernelEntry(port, entry);
@@ -34363,7 +34388,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("host pipe read");
     }
     let result: Uint8Array | null | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "host pipe read",
       (entry) => {
         const chunks: Uint8Array[] = [];
@@ -34389,7 +34414,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("host pipe write");
     }
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "host pipe write",
       (entry) => {
         result = this.writePipeChunked(pid, pipeIdx, exactData, entry);
@@ -34407,7 +34432,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("host pipe read close");
     }
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "host pipe read close",
       (entry) => {
         result = (
@@ -34428,7 +34453,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("host pipe write close");
     }
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "host pipe write close",
       (entry) => {
         result = (
@@ -34449,7 +34474,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("host pipe writer query");
     }
     let result: boolean | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "host pipe writer query",
       (entry) => {
         const rawResult = (
@@ -34499,7 +34524,7 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("host connection injection");
     }
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `host connection injection pid=${pid} fd=${fd}`,
       (entry) => {
         const inject = entry.instance.exports.kernel_inject_connection as
@@ -35080,7 +35105,7 @@ export class CentralizedKernelWorker {
     if (this.#kernelEntryGate.shouldDeferVoidIngress) return EIO;
 
     let result: number | undefined;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       `virtual TCP accept pid=${pid} fd=${listenerFd}`,
       (entry) => {
         const recvPipeIdx = this.#injectIncomingVirtualTcpConnection(
@@ -35458,7 +35483,7 @@ export class CentralizedKernelWorker {
     let synchronous = true;
     let immediateErrno = 0;
     let deliveryErrno = 0;
-    const deferred = this.#runOrDeferKernelEntry(
+    const deferred = this.#runKernelEntryNowOrReject(
       "virtual UDP datagram",
       (entry) => {
         deliveryErrno = this.#injectUdpDatagramWithinKernelEntry(

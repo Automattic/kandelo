@@ -767,6 +767,12 @@ export class KernelEntryGate {
    * after scope revocation. The return value is true when the operation was
    * queued or discarded after a fatal latch, and false when it completed
    * synchronously.
+   *
+   * `whenBusy: "reject"` is for callers that treat `true` as "did not run"
+   * and retry on a later host turn. Such an operation is never queued: when
+   * the gate is owned or a process Worker holds the kernel lock it returns
+   * true without retaining the operation. Queueing it would run it later as
+   * well as on the caller's retry.
    */
   runOrDeferVoidIngress(
     label: string,
@@ -775,9 +781,11 @@ export class KernelEntryGate {
       effects: KernelEntryEffectRegistrar,
     ) => undefined,
     dedupeKey?: object,
+    whenBusy: "defer" | "reject" = "defer",
   ): boolean {
     if (this.#fatalError !== null) return true;
     if (this.#shouldDeferVoidIngress()) {
+      if (whenBusy === "reject") return true;
       if (
         dedupeKey !== undefined
         && intrinsicApply(
@@ -805,6 +813,7 @@ export class KernelEntryGate {
     }
     const effects = this.#runVoidIngress(label, operation, true);
     if (effects === KERNEL_LOCK_BUSY) {
+      if (whenBusy === "reject") return true;
       if (dedupeKey !== undefined) {
         intrinsicApply(intrinsicSetAdd, this.#deferredKeys, [dedupeKey]);
       }
@@ -971,7 +980,8 @@ export class KernelEntryGate {
     // Worker's event loop, so it could never learn that the holder's Worker
     // went away (releaseDirectGeneration poisons a dead holder's lock). A
     // deferrable ingress takes the lock before touching any gate state and
-    // otherwise goes back to the FIFO until the lock may be free.
+    // otherwise goes back to the FIFO until the lock may be free (or, for a
+    // run-or-reject caller, reports busy without being retained).
     const kernelLock = this.#kernelLock;
     let lockHeld = false;
     if (mayDefer && kernelLock?.tryEnter !== undefined) {
