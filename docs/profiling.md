@@ -191,6 +191,23 @@ The syscall trace subscription is independent of the timing profiler. Call
 events. The returned function removes the subscription. Host shutdown or
 worker failure clears subscriptions and stops trace polling automatically.
 
+## Kernel Worker allocation profile
+
+On Node, `KANDELO_HEAP_PROFILE=<file>` makes the kernel Worker run V8's
+sampling heap profiler and write the profile to `<file>` when the host shuts
+down. The profile counts objects that were already collected, so it shows
+the garbage each syscall leaves behind, not only what is still live. Open the
+file in Chrome DevTools (Memory panel, load profile) to see bytes allocated
+per call site.
+
+```bash
+KANDELO_HEAP_PROFILE=$PWD/kernel.heapprofile npx tsx examples/run-example.ts <program.wasm>
+```
+
+Divide a call site's bytes by the number of syscalls the program made for a
+per-syscall figure, and count the program's syscalls exactly: a benchmark
+that warms up and repeats rounds makes more calls than its iteration count.
+
 ## Benchmark Suite
 
 The benchmark suite runs reproducible workloads on both Node.js and browser hosts, producing JSON results that can be compared across runs.

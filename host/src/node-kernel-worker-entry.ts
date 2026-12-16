@@ -1,3 +1,4 @@
+import { Session as InspectorSession } from "node:inspector";
 import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
 import { verifyStagedRootfsImageAsync, type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
 import { ConnectedNamesFile } from "./networking/connected-names-file";
@@ -38,6 +39,7 @@ import {
   rmSync,
   statSync,
   unlinkSync,
+  writeFileSync,
   writeSync,
 } from "node:fs";
 import { Readable } from "node:stream";
@@ -4475,7 +4477,34 @@ async function performDestroy() {
   return kernelRealmDestroyResult(gracefulDetachComplete, persistenceSyncFailure);
 }
 
+// Diagnostics: KANDELO_HEAP_PROFILE=<file> writes a sampled allocation
+// profile of this Worker at shutdown (V8's sampling heap profiler, counting
+// objects already collected too, so it shows per-request garbage). Chrome
+// DevTools opens the file in its Memory panel.
+let heapProfileSession: InspectorSession | undefined;
+if (process.env.KANDELO_HEAP_PROFILE) {
+  heapProfileSession = new InspectorSession();
+  heapProfileSession.connect();
+  heapProfileSession.post("HeapProfiler.enable");
+  heapProfileSession.post("HeapProfiler.startSampling", {
+    samplingInterval: 16384,
+    includeObjectsCollectedByMajorGC: true,
+    includeObjectsCollectedByMinorGC: true,
+  });
+}
+
+async function writeHeapProfile(): Promise<void> {
+  const session = heapProfileSession;
+  if (!session) return;
+  heapProfileSession = undefined;
+  const profile = await new Promise<unknown>((resolve) =>
+    session.post("HeapProfiler.stopSampling", (error, result) =>
+      resolve(error ? null : result.profile)));
+  if (profile) writeFileSync(process.env.KANDELO_HEAP_PROFILE!, JSON.stringify(profile));
+}
+
 async function handleDestroy(msg: { requestId: number }) {
+  await writeHeapProfile();
   try {
     initReady = false;
     connectedNamesFile?.close(); connectedNamesFile = undefined;

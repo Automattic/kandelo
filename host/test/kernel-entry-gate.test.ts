@@ -1268,6 +1268,66 @@ describe("KernelEntryGate", () => {
     expect(marker).not.toHaveBeenCalled();
   });
 
+  it("accepts only gate-issued scopes, which expose no forgeable state", () => {
+    type Scope = Parameters<typeof invokeKernelEntryScopedOperation>[0];
+    const gate = new KernelEntryGate();
+    const implementation = vi.fn(() => 7);
+    const { gated } = testInstance(4, gate, { kernel_transfer_scratch_cancel: implementation });
+    gate.runImmediateVoidIngress("forgery", (scope) => {
+      expect(Object.isFrozen(scope)).toBe(true);
+      expect(Reflect.ownKeys(scope)).toEqual([]);
+      const prototype = Object.getPrototypeOf(scope) as {
+        constructor: new (...args: unknown[]) => unknown;
+      };
+      expect(Object.isFrozen(prototype)).toBe(true);
+      expect(() => new prototype.constructor({}, gate, "forged", []))
+        .toThrow(/gate-issued/);
+      for (const forged of [Object.create(prototype), Object.freeze({}), Object.create(null)]) {
+        const lookalike = forged as Scope;
+        expect(() => invokeKernelEntryScopedOperation(lookalike, gated, () => 0))
+          .toThrow(/unknown kernel void-ingress scope/);
+        expect(() => invokeKernelEntrySerializedHostOperation(lookalike, () => 0))
+          .toThrow(/unknown kernel void-ingress scope/);
+        expect(() => createKernelEntryScopedInstance(gated, lookalike))
+          .toThrow(/requires a registered void-ingress scope/);
+      }
+      const scoped = createKernelEntryScopedInstance(gated, scope);
+      expect((scoped.exports.kernel_transfer_scratch_cancel as (token: bigint) => number)(1n))
+        .toBe(7);
+      return undefined;
+    });
+    expect(implementation).toHaveBeenCalledOnce();
+  });
+
+  it("rejects one ingress's scope, façade and registrar inside the next ingress", () => {
+    type Scope = Parameters<typeof invokeKernelEntryScopedOperation>[0];
+    const gate = new KernelEntryGate();
+    const implementation = vi.fn(() => 0);
+    const { gated } = testInstance(4, gate, { kernel_transfer_scratch_cancel: implementation });
+    let firstScope!: Scope;
+    let firstCall!: (token: bigint) => number;
+    let firstDefer!: (operation: () => undefined) => undefined;
+    gate.runImmediateVoidIngress("first", (scope, effects) => {
+      firstScope = scope;
+      firstCall = createKernelEntryScopedInstance(gated, scope)
+        .exports.kernel_transfer_scratch_cancel as (token: bigint) => number;
+      firstDefer = effects.deferObserverEffect;
+      return undefined;
+    });
+    const stale = vi.fn(() => undefined);
+    gate.runImmediateVoidIngress("second", () => {
+      expect(() => firstCall(1n)).toThrow(/scope is no longer active/);
+      expect(() => invokeKernelEntryScopedOperation(firstScope, gated, () => 0))
+        .toThrow(/scope is no longer active/);
+      expect(() => invokeKernelEntrySerializedHostOperation(firstScope, () => 0))
+        .toThrow(/scope is no longer active/);
+      expect(() => firstDefer(stale)).toThrow(/effect registration is no longer active/);
+      return undefined;
+    });
+    expect(implementation).not.toHaveBeenCalled();
+    expect(stale).not.toHaveBeenCalled();
+  });
+
   it("binds scoped exports only to a registered gated instance", () => {
     const gate = new KernelEntryGate();
     const rawCancel = vi.fn(() => 0);
