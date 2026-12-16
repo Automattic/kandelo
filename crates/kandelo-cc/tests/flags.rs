@@ -6,10 +6,10 @@ use kandelo_cc::Result;
 use kandelo_cc::arch::{Language, WasmArch};
 use kandelo_cc::flags::{
     DEFAULT_MAIN_THREAD_STACK_SIZE, MAX_EXECUTABLE_MEMORY_SIZE, MAX_RESPONSE_FILE_EXPANSIONS,
-    MIN_FUNCTION_TABLE_BASE, ResponseFileContents, THREAD_SLOT_NONE, THREAD_SLOT_USE_HOST_DEFAULT,
-    compile_flags, compiles_cxx, default_visibility_flags, filter_args, function_table_base,
-    infer_thread_slot_declaration, link_flags, main_thread_stack_size, needs_linking, parse_args,
-    shared_link_flags,
+    MIN_FUNCTION_TABLE_BASE, ResponseFileContents, STACK_SIZE_REQUESTED_SYMBOL, THREAD_SLOT_NONE,
+    THREAD_SLOT_USE_HOST_DEFAULT, compile_flags, compiles_cxx, default_visibility_flags,
+    filter_args, function_table_base, infer_thread_slot_declaration, link_flags,
+    main_thread_stack_size, needs_linking, parse_args, requested_stack_size, shared_link_flags,
 };
 use std::collections::HashMap;
 
@@ -334,6 +334,7 @@ fn default_link_flags() -> Vec<String> {
         WasmArch::Wasm32,
         "/glue/kandelo-host-imports.txt",
         Some(DEFAULT_MAIN_THREAD_STACK_SIZE),
+        false,
         Some(MIN_FUNCTION_TABLE_BASE),
     )
 }
@@ -405,10 +406,32 @@ fn link_flags_omit_the_stack_size_flag_entirely_for_a_null_request() {
         WasmArch::Wasm32,
         "/glue/kandelo-host-imports.txt",
         None,
+        false,
         None,
     );
     assert!(!flags.iter().any(|f| f.starts_with("-Wl,-z,stack-size=")));
     assert!(!flags.iter().any(|f| f.starts_with("-Wl,--table-base")));
+}
+
+#[test]
+fn link_flags_mark_a_requested_stack_size_for_libc() {
+    let marker = format!("-Wl,-u,{STACK_SIZE_REQUESTED_SYMBOL}");
+    assert!(!default_link_flags().contains(&marker));
+    let requested = link_flags(
+        WasmArch::Wasm32,
+        "/glue/kandelo-host-imports.txt",
+        Some(DEFAULT_MAIN_THREAD_STACK_SIZE),
+        true,
+        Some(MIN_FUNCTION_TABLE_BASE),
+    );
+    assert!(requested.contains(&marker));
+}
+
+#[test]
+fn requested_stack_size_is_absent_without_a_request() {
+    assert_eq!(requested_stack_size(&[], None).unwrap(), None);
+    let args = strings(&["-z", "stack-size=16777216", "-zstack-size=8388608"]);
+    assert_eq!(requested_stack_size(&args, None).unwrap(), Some(8388608));
 }
 
 #[test]
@@ -422,6 +445,7 @@ fn link_flags_keep_the_signal_constants_out_of_the_function_table() {
         WasmArch::Wasm32,
         "/glue/kandelo-host-imports.txt",
         Some(DEFAULT_MAIN_THREAD_STACK_SIZE),
+        false,
         Some(4096),
     );
     assert!(raised.iter().any(|f| f == "-Wl,--table-base=4096"));

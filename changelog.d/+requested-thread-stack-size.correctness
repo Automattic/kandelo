@@ -1,0 +1,1 @@
+A program linked with `-z stack-size=` gives new threads that stack size too, up to 8 MiB, as musl does on Linux. `wasm-opt` inside Kandelo requests 8 MiB, so `-O2` links of large programs no longer crash on its worker threads.

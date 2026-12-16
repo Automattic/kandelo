@@ -54,7 +54,14 @@ COMMON_FLAGS=(
   "-ffile-prefix-map=$WORK_DIR=/kandelo-build/binaryen"
   -O2 -g0 -fwasm-exceptions
 )
-LINK_FLAGS=(-fwasm-exceptions "$LIBCXX_DIR/lib/libc++.a" "$LIBCXX_DIR/lib/libc++abi.a")
+# wasm-opt optimizes functions on worker threads, which recurse deeply on
+# large functions; musl's 128 KiB default thread stack overflows on them.
+# Request a stack size so threads get it too, as Alpine's musl build does
+# (with 1 MiB). 8 MiB keeps the main thread at the SDK's default.
+LINK_FLAGS=(
+  -fwasm-exceptions -Wl,-z,stack-size=8388608
+  "$LIBCXX_DIR/lib/libc++.a" "$LIBCXX_DIR/lib/libc++abi.a"
+)
 
 cmake -G "Unix Makefiles" -S "$SRC_DIR" -B "$BUILD_DIR" \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=Kandelo \

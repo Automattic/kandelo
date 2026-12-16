@@ -193,6 +193,11 @@ pub fn requests_cfi(args: &[String]) -> bool {
 }
 
 pub const DEFAULT_MAIN_THREAD_STACK_SIZE: u64 = 8 * 1024 * 1024;
+/// libc links the member defining this symbol only when an executable's link
+/// requested its stack size. musl then makes that size the default for new
+/// threads, as it does on Linux with the `PT_GNU_STACK` size
+/// `-z stack-size=` writes (libc/musl-overlay/src/env/__libc_start_main.c).
+pub const STACK_SIZE_REQUESTED_SYMBOL: &str = "__kandelo_stack_size_requested";
 pub const MAX_EXECUTABLE_MEMORY_SIZE: u64 = 1024 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -438,16 +443,25 @@ pub fn expand_response_files(
 
 /// Apply the SDK's stack-size floor when no explicit request is present, and
 /// otherwise honour the caller's explicit request verbatim — even below the
-/// floor — the same way repeated `-z stack-size=` operands resolve in
-/// wasm-ld itself: last one wins. Callers pass the exact argv emitted for
-/// wasm-ld by Clang's `-###` trace. That keeps Clang's option classification
-/// and ordering in Clang itself instead of duplicating its driver option
-/// table here.
+/// floor (see `requested_stack_size`).
 pub fn main_thread_stack_size(
     linker_args: &[String],
     read_response_file: Option<&mut ResponseFileReader<'_>>,
 ) -> Result<u64> {
-    let mut result = DEFAULT_MAIN_THREAD_STACK_SIZE;
+    Ok(requested_stack_size(linker_args, read_response_file)?
+        .unwrap_or(DEFAULT_MAIN_THREAD_STACK_SIZE))
+}
+
+/// The caller's own `-z stack-size=` request, if it made one, resolved the
+/// same way repeated operands resolve in wasm-ld itself: last one wins.
+/// Callers pass the exact argv emitted for wasm-ld by Clang's `-###` trace.
+/// That keeps Clang's option classification and ordering in Clang itself
+/// instead of duplicating its driver option table here.
+pub fn requested_stack_size(
+    linker_args: &[String],
+    read_response_file: Option<&mut ResponseFileReader<'_>>,
+) -> Result<Option<u64>> {
+    let mut result = None;
 
     let mut consider = |value: &str| -> Result<()> {
         match parse_lld_stack_size(value) {
@@ -468,7 +482,7 @@ pub fn main_thread_stack_size(
                          stack raises SIGSEGV; the stack does not grow."
                     );
                 }
-                result = requested;
+                result = Some(requested);
                 Ok(())
             }
         }
@@ -576,6 +590,7 @@ pub fn link_flags(
     _arch: WasmArch,
     host_imports_file: &str,
     main_thread_stack_size_bytes: Option<u64>,
+    stack_size_requested: bool,
     function_table_base: Option<u64>,
 ) -> Vec<String> {
     let mut flags: Vec<String> = [
@@ -603,6 +618,11 @@ pub fn link_flags(
     // ~64 KiB. Overflow is caught by the shadow-stack check, not a guard page.
     if let Some(size) = main_thread_stack_size_bytes {
         flags.push(format!("-Wl,-z,stack-size={size}"));
+    }
+    // A requested size is also new threads' default, as on Linux; the SDK's
+    // floor is not (see STACK_SIZE_REQUESTED_SYMBOL).
+    if stack_size_requested {
+        flags.push(format!("-Wl,-u,{STACK_SIZE_REQUESTED_SYMBOL}"));
     }
     if let Some(base) = function_table_base {
         flags.push(format!("-Wl,--table-base={base}"));
