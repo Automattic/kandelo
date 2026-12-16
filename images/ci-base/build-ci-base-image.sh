@@ -38,6 +38,7 @@ GUEST_PACKAGES=(
   tar gzip bzip2 xz                                      # bottles and sources
   autoconf autoconf-archive automake libtool gettext pkgconf texinfo  # formula builds
   dash                                                   # /bin/sh, as on Ubuntu
+  which                                                  # setup-homebrew
 )
 
 platform=""
