@@ -9,7 +9,9 @@ use kandelo_cc::driver::{
     linker_args_from_clang_trace, post_link_wasm_opt_job, run_compiler_driver,
     working_directory_from_clang_trace,
 };
-use kandelo_cc::flags::{MAX_EXECUTABLE_MEMORY_SIZE, MIN_FUNCTION_TABLE_BASE};
+use kandelo_cc::flags::{
+    MAX_EXECUTABLE_MEMORY_SIZE, MIN_FUNCTION_TABLE_BASE, STACK_SIZE_REQUESTED_SYMBOL,
+};
 use kandelo_cc::toolchain::Toolchain;
 
 const MIB: u64 = 1024 * 1024;
@@ -34,6 +36,7 @@ fn toolchain() -> Toolchain {
 fn executable_link(stack: u64) -> Option<LinkerPreparation> {
     Some(LinkerPreparation::ExecutableLink {
         main_thread_stack_size_bytes: stack,
+        stack_size_requested: false,
         function_table_base: MIN_FUNCTION_TABLE_BASE,
     })
 }
@@ -846,6 +849,31 @@ fn honours_a_prepared_stack_size_below_the_8_mib_default_floor() {
     // that decided on a smaller value gets exactly that value linked in.
     let args = try_build_with(&["foo.c", "-o", "foo.wasm"], &toolchain(), 1024).unwrap();
     assert!(has(&args, "-Wl,-z,stack-size=1024"));
+}
+
+#[test]
+fn only_a_requested_stack_size_becomes_the_thread_default() {
+    let requested_symbol = format!("-Wl,-u,{STACK_SIZE_REQUESTED_SYMBOL}");
+    // The SDK's floor sizes the main thread only.
+    assert!(!has(
+        &build(&["foo.c", "-o", "foo.wasm"]),
+        &requested_symbol
+    ));
+    // A request, even one equal to the floor, also sizes new threads.
+    let args = build_clang_args(
+        &strings(&["foo.c", "-Wl,-z,stack-size=8388608", "-o", "foo.wasm"]),
+        &toolchain(),
+        WasmArch::Wasm32,
+        Language::C,
+        Some(LinkerPreparation::ExecutableLink {
+            main_thread_stack_size_bytes: 8 * MIB,
+            stack_size_requested: true,
+            function_table_base: MIN_FUNCTION_TABLE_BASE,
+        }),
+        None,
+    )
+    .unwrap();
+    assert!(has(&args, &requested_symbol));
 }
 
 #[test]

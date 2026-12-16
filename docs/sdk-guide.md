@@ -846,10 +846,16 @@ within those bounds. Because a WebAssembly shadow stack cannot grow at runtime,
 the reservation is fixed at link time.
 
 Scope and cost:
-- **Main thread only.** This flag sizes the process's initial shadow stack.
-  Threads created via `pthread_create` get their own stacks from musl's
-  `__default_stacksize` (128 KiB by default), independent of this flag — an
-  8 MiB main stack does **not** multiply per thread.
+- **Main thread only.** This default sizes the process's initial shadow
+  stack. Threads created via `pthread_create` get their own stacks from
+  musl's `__default_stacksize` (128 KiB by default), so the 8 MiB default
+  does **not** multiply per thread. A link that requests a size with
+  `-z stack-size=` sizes new threads too, up to 8 MiB, as musl does on Linux
+  from the `PT_GNU_STACK` header that option writes. Kandelo programs have
+  no program headers, so the SDK links `__kandelo_stack_size_requested`
+  from libc for such a link, and libc's startup then raises
+  `__default_stacksize` to the main thread's size. A thread created with an
+  explicit `pthread_attr_setstacksize` keeps that size.
 - **At least ~8 MiB of initial linear memory per process.** A larger stack raises
   `__heap_base` 1:1, so each process instance reserves the extra space up front.
   This is per-process; a `fork()`ed child is a separate address space with the

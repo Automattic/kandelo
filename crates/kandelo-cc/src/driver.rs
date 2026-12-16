@@ -9,11 +9,11 @@ use crate::exec::{
     start,
 };
 use crate::flags::{
-    MAX_EXECUTABLE_MEMORY_SIZE, ParsedArgs, ResponseFileContents, THREAD_SLOT_USE_HOST_DEFAULT,
-    calltypes_plugin_flags, compile_flags, compiles_cxx, cxx_compile_flags,
-    default_visibility_flags, expand_response_files, filter_args, function_table_base,
-    host_imports_allowance, infer_thread_slot_declaration, join, link_flags,
-    main_thread_stack_size, needs_linking, parse_args, read_text_file, requests_cfi,
+    DEFAULT_MAIN_THREAD_STACK_SIZE, MAX_EXECUTABLE_MEMORY_SIZE, ParsedArgs, ResponseFileContents,
+    THREAD_SLOT_USE_HOST_DEFAULT, calltypes_plugin_flags, compile_flags, compiles_cxx,
+    cxx_compile_flags, default_visibility_flags, expand_response_files, filter_args,
+    function_table_base, host_imports_allowance, infer_thread_slot_declaration, join, link_flags,
+    needs_linking, parse_args, read_text_file, requested_stack_size, requests_cfi,
     shared_link_flags, thread_slot_declaration_define, tokenize_gnu_response_file,
 };
 use crate::node_path::{self, basename, cwd, is_absolute, resolve};
@@ -222,6 +222,9 @@ pub enum LinkerPreparation {
     NoLink,
     ExecutableLink {
         main_thread_stack_size_bytes: u64,
+        /// The caller chose the stack size, rather than getting the SDK's
+        /// default.
+        stack_size_requested: bool,
         function_table_base: u64,
     },
 }
@@ -799,21 +802,24 @@ fn build_clang_args_internal(
                             executable link arguments"
                     .into());
             };
-            let (prepared_stack_size, prepared_table_base) = match executable_linker {
-                Some(Preparation::Prepared(LinkerPreparation::ExecutableLink {
-                    main_thread_stack_size_bytes,
-                    function_table_base,
-                })) => (
-                    Some(main_thread_stack_size_bytes),
-                    Some(function_table_base),
-                ),
-                Some(Preparation::MeasureOnly) => (None, None),
-                _ => {
-                    return Err("executable linker arguments are unprepared; call prepare_executable_linker() \
+            let (prepared_stack_size, stack_size_requested, prepared_table_base) =
+                match executable_linker {
+                    Some(Preparation::Prepared(LinkerPreparation::ExecutableLink {
+                        main_thread_stack_size_bytes,
+                        stack_size_requested,
+                        function_table_base,
+                    })) => (
+                        Some(main_thread_stack_size_bytes),
+                        stack_size_requested,
+                        Some(function_table_base),
+                    ),
+                    Some(Preparation::MeasureOnly) => (None, false, None),
+                    _ => {
+                        return Err("executable linker arguments are unprepared; call prepare_executable_linker() \
                                 and pass its result to build_clang_args()"
                         .into());
-                }
-            };
+                    }
+                };
             if prepared_stack_size.is_some_and(|size| size > MAX_EXECUTABLE_MEMORY_SIZE) {
                 return Err(format!(
                     "prepared main-thread stack size must be a non-negative integer no greater than \
@@ -892,6 +898,7 @@ fn build_clang_args_internal(
                 arch,
                 &host_imports_allowance(&toolchain.glue_dir),
                 prepared_stack_size,
+                stack_size_requested,
                 prepared_table_base,
             ));
         }
@@ -1274,10 +1281,11 @@ pub fn prepare_executable_linker(
         Ok(read_llvm_response_file(path, &directory))
     };
     let lld_args = expand_response_files(&linker_args, &mut reader)?;
-    let size = main_thread_stack_size(&lld_args, None)?;
+    let requested = requested_stack_size(&lld_args, None)?;
     let table_base = function_table_base(&lld_args)?;
     Ok(Some(LinkerPreparation::ExecutableLink {
-        main_thread_stack_size_bytes: size,
+        main_thread_stack_size_bytes: requested.unwrap_or(DEFAULT_MAIN_THREAD_STACK_SIZE),
+        stack_size_requested: requested.is_some(),
         function_table_base: table_base,
     }))
 }
