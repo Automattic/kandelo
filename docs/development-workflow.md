@@ -87,14 +87,19 @@ Daily develop validation runs from the workflow definition on `main` at
 in one fetch, skips a candidate that main already contains, and rejects
 divergent branches. The build checks out the exact captured develop commit.
 
-The candidate runs the declared dev-shell build of all supported packages
-and the standard Rust, xtask, host Vitest, ABI, Node and browser conformance,
-browser smoke and slow, browser memory, runtime workaround, SDK, docs and
-service contract checks. The release bundles the normal production browser
-build and its VFS assets after the shell lazy-data check against those bytes.
-The separate clean Rust compiler and double-build determinism workflows
-are outside this daily inventory. The run retains the suite results and
-logs, and a successful run uploads the bundle, checksums and build metadata.
+Each required suite reports separately in GitHub Actions. Rust, ABI, host
+types, docs, browser memory, runtime workaround, and service checks can start
+as soon as the candidate is captured. A shared build produces the supported
+packages, sysroots, and fixtures for host Vitest, Node and browser
+conformance, browser smoke, extended and unit tests, and SDK tests. Suites in
+each group keep running when a sibling fails. A failed fixture build blocks
+only the jobs that need its outputs. Both the suite logs and any test reports
+are retained. GitHub keeps the prepared workspace for seven days for retries.
+
+A separate job builds the production browser app and its VFS assets,
+runs the shell lazy-data smoke test against those bytes, and uploads the
+bundle, checksums, and build metadata. The separate clean Rust compiler
+and double-build determinism workflows are outside this daily inventory.
 
 Publishing and promotion are opt-in. With the repository variable
 `KANDELO_DAILY_PROMOTE=true`, scheduled runs publish and promote after a
@@ -129,9 +134,13 @@ Serve the output at `/` using the hosting contract in
 ## Bootstrap and enablement
 
 1. Merge the reviewed workflow into develop. Its own PR runs lint and Git
-   promotion tests when Actions are enabled. Full validation can be run
-   locally on the exact candidate with initialized submodules, using
-   `scripts/dev-shell.sh bash scripts/ci-daily-validation.sh MAIN_SHA CANDIDATE_SHA EVIDENCE_DIR`.
+   promotion tests when Actions are enabled. To reproduce a daily job
+   locally, check out the candidate, initialize the submodules listed for
+   the job, and run
+   `scripts/dev-shell.sh bash scripts/ci-daily-validation.sh SUITE MAIN_SHA CANDIDATE_SHA EVIDENCE_DIR`.
+   For a suite that uses the shared fixtures, first run the same command
+   with `prepare` as the suite and an absolute `.tar.zst` output path as
+   the final argument. The preparation also leaves the fixtures in place.
 2. Bootstrap the scheduler on main by manually fast-forwarding the first
    validated batch. GitHub schedules and the manual dispatch entry point
    require the workflow file on the default branch. Keep the individually
