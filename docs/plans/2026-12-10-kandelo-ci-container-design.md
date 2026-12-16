@@ -233,7 +233,9 @@ A multi-stage Dockerfile in Automattic/kandelo:
 2. **Shim stage.** Builds the shim with the Rust toolchain.
 3. **Guest image stage.** Prepares the guest root: the developer SDK
    product, user 1000, and `/etc/homebrew/brew.env` with Kandelo's upstream
-   settings, plus `HOMEBREW_TEST_TIMEOUT_SECS` (see "Test time" below).
+   settings, plus `HOMEBREW_TEST_TIMEOUT_SECS` (see "Test time" below)
+   and, for now, `HOMEBREW_NO_VERIFY_ATTESTATIONS` (see "Bottle
+   attestations" below).
 4. **Final stage.** Debian slim, the Nix closure, the prepared guest image,
    the shim installed at every guest executable path, and `ENV PATH` set as
    upstream's image sets it.
@@ -272,6 +274,19 @@ build checks that `test.rb` still reads it. It hides slowness, so the
 setting names the measurement it was chosen from, and is lowered as
 process start and delegation get faster.
 
+### Bottle attestations
+
+`brew test-bot --only-formulae` sets `HOMEBREW_VERIFY_ATTESTATIONS` for
+homebrew/core, which on Kandelo is kandelo-dev/homebrew-core. Homebrew
+then installs `gh` from homebrew/core to check each bottle it pours
+against Homebrew's own build attestations. Kandelo's homebrew/core has no
+`gh` formula and Kandelo's bottles have no attestations, so test-bot
+failed installing ncurses' dependencies. Until Kandelo attests its
+bottles, the base image's `brew.env` sets upstream's
+`HOMEBREW_NO_VERIFY_ATTESTATIONS`. This is temporary and must be
+revisited: see "Verify Kandelo bottles' build attestations" in
+[Future improvements](../future-improvements.md).
+
 ## Boundaries
 
 - **Native programs cannot run guest programs by path except through a
@@ -297,6 +312,8 @@ Decided with the maintainer:
   `ghcr.io/homebrew/brew`.
 - **Pinning.** The tap names `:main`, as upstream's workflows do.
 - **Test time.** `HOMEBREW_TEST_TIMEOUT_SECS` in the image, as above.
+- **Bottle attestations.** `HOMEBREW_NO_VERIFY_ATTESTATIONS` in the
+  image for now, as above, to be revisited.
 - **Bundler platform.** A lockfile records RubyGems' platform names, and
   RubyGems names any operating system outside its fixed list `unknown`, so
   Kandelo (`RUBY_PLATFORM` `wasm32-kandelo`) is `wasm32-unknown` to every
