@@ -100,7 +100,7 @@ pub(super) fn fork_published(
     let epoch = acknowledged_pause(storage, memory, parent);
     let child = groups.prepare_image(parent.group(), pid, 1).unwrap();
     storage
-        .prepare_private_fork(memory, parent, epoch, child, &[(parent.record(), 16)])
+        .prepare_private_fork(memory, parent, epoch, child, &[(parent.record(), 16)], true)
         .unwrap();
     groups.start(child).unwrap();
     storage.publish(child).unwrap();

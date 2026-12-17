@@ -617,7 +617,7 @@ not set the caller's `errno`.
 
 | Op | Record | Result |
 |---|---|---|
-| `MEMGROUP_OP_CREATE` | `struct memgroup_create`: memory budget in bytes, process and task quotas, `MEMGROUP_GPU`, mode, optional name, `MEMGROUP_CLOEXEC`, and the option `MEMGROUP_JOIN_EXISTING` | A group descriptor carrying every right, or for a group joined with `MEMGROUP_JOIN_EXISTING` the rights its mode grants the caller |
+| `MEMGROUP_OP_CREATE` | `struct memgroup_create`: memory budget in bytes, process and task quotas, the attributes `MEMGROUP_GPU` and `MEMGROUP_COPY_ON_WRITE`, mode, optional name, `MEMGROUP_CLOEXEC`, and the option `MEMGROUP_JOIN_EXISTING` | A group descriptor carrying every right, or for a group joined with `MEMGROUP_JOIN_EXISTING` the rights its mode grants the caller |
 | `MEMGROUP_OP_OPEN` | `struct memgroup_open`: a name, or an id when the name is empty; the rights wanted; `MEMGROUP_CLOEXEC` | A group descriptor carrying those rights |
 | `MEMGROUP_OP_SET_EXEC` | `struct memgroup_set_exec`: a descriptor with the join right, or `MEMGROUP_NO_FD` to clear | 0 |
 | `MEMGROUP_OP_STAT` | `struct memgroup_stat`: a descriptor with the read right, or `MEMGROUP_NO_FD` for the caller's own group | 0, and the record filled in |

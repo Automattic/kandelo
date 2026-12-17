@@ -64,8 +64,10 @@ kandelo-memgroup --kill desktop
 **Attributes.** The creator chooses them and they are fixed for the group's
 life: a memory budget in bytes (`--memory`, with `K`, `M` or `G` for powers
 of 1024; the utility asks for 64 MiB when none is given), optional process
-and task quotas, an optional name, permission bits, and whether the machine's
-GPU serves the group. The kernel rounds the budget up to its 64 KiB granule
+and task quotas, an optional name, permission bits, whether the machine's
+GPU serves the group (`--gpu`), and whether `fork` shares private pages
+copy-on-write (`--copy-on-write`; see
+[copy-on-write fork](#copy-on-write-fork)). The kernel rounds the budget up to its 64 KiB granule
 and reserves all of it against the machine's total, so a request that does
 not fit fails with `ENOMEM` at creation, and a count quota that is exceeded
 later refuses the new member with `EAGAIN`. A group reports the size it
@@ -379,8 +381,9 @@ separate compatibility decision that requires explicit implementation and tests;
 the desktop preview does not promise it implicitly.
 
 Fork within a group preserves virtual pointer values. Private pages become
-independent child state: parent and child share each untouched private frame
-copy-on-write, and each side gets its own frame at its first store (see
+independent child state: fork copies them, or, in a group created with the
+copy-on-write attribute, parent and child share each untouched private frame
+and each side gets its own frame at its first store (see
 [copy-on-write fork](#copy-on-write-fork)). Shared mappings keep their backing
 identity and live visibility. Each task has a 64-byte control record and its
 own translation scratch and initialization state. Threads share their
@@ -417,12 +420,24 @@ physical capacity monotonically when the released pages are reusable.
 
 ## Copy-on-write fork
 
-A grouped fork shares the parent's untouched private memory with the child
-instead of copying it. Fork used to copy every private frame of the paused
-parent into new child frames. A forking server whose workers touch little
-of their private memory, such as a grouped `php-fpm` master, paid for that
-whole copy on every fork. Now a page is copied only when one side first
-stores to it. The saving and the cost of each break are not yet measured.
+In a group created with the copy-on-write attribute
+(`kandelo-memgroup --copy-on-write`, `copyOnWrite: true` from a host, or
+`MEMGROUP_COPY_ON_WRITE` through the extension), a fork shares the parent's
+untouched private memory with the child instead of copying it. Without the
+attribute, which is the default, fork copies every private frame of the
+paused parent into new child frames, as an ordinary fork does. A forking
+server whose workers touch little of their private memory, such as a
+grouped `php-fpm` master, pays for that whole copy on every fork; with the
+attribute a page is copied only when one side first stores to it. The
+saving and the cost of each break are not yet measured.
+
+The attribute is off by default because copying fails where POSIX expects:
+a group short of memory refuses `fork` with `ENOMEM`. With sharing, the
+same shortage surfaces later, at a write, and a syscall that has already
+consumed its input can lose it (see the boundaries below). Programs see the
+same memory either way, and they are translated the same way, so one build
+runs in both kinds of group. The rest of this section applies to groups
+with the attribute.
 
 Only fork creates this sharing. `vfork` borrows the parent's memory until
 exec and stays outside the grouped preview. Ordinary fork outside a group

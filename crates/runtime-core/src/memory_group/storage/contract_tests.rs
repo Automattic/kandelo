@@ -263,7 +263,7 @@ fn fork_refuses_malformed_and_tail_ptes_before_reserving_child_storage() {
             let before = storage.snapshot(&mut memory).unwrap()[5];
             memory.atomic_store(at, invalid).unwrap();
             assert_eq!(
-                storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)]),
+                storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true),
                 Err(Errno::EIO)
             );
             assert_eq!(storage.snapshot(&mut memory).unwrap()[5], before);
@@ -276,7 +276,7 @@ fn fork_refuses_malformed_and_tail_ptes_before_reserving_child_storage() {
             );
             memory.atomic_store(at, saved).unwrap();
             storage
-                .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)])
+                .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true)
                 .unwrap();
             storage.cancel_unpublished(&mut memory, child).unwrap();
             assert_eq!(storage.snapshot(&mut memory).unwrap()[5], before);
@@ -295,7 +295,7 @@ fn fork_contention_and_growth_refusal_preserve_the_parent_and_retryable_child() 
     let before = storage.snapshot(&mut memory).unwrap()[5];
     let unforked = super::lifecycle_tests::custody(&storage, &memory, parent);
     assert_eq!(
-        storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)]),
+        storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true),
         Err(Errno::EAGAIN)
     );
     memory
@@ -304,7 +304,7 @@ fn fork_contention_and_growth_refusal_preserve_the_parent_and_retryable_child() 
     for lock in [root.root + layout::ROOT_GROW_LOCK, layout::CONTROL] {
         memory.atomic_store(lock, 1).unwrap();
         assert_eq!(
-            storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)]),
+            storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true),
             Err(Errno::EAGAIN)
         );
         assert_eq!(memory.atomic_load(lock).unwrap(), 1);
@@ -315,7 +315,7 @@ fn fork_contention_and_growth_refusal_preserve_the_parent_and_retryable_child() 
     }
     memory.refuse_growth = true;
     assert_eq!(
-        storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)]),
+        storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true),
         Err(Errno::ENOMEM)
     );
     assert_eq!(storage.snapshot(&mut memory).unwrap()[5], before);
@@ -323,7 +323,7 @@ fn fork_contention_and_growth_refusal_preserve_the_parent_and_retryable_child() 
     assert_eq!(storage.descriptor(child), Err(Errno::ESRCH));
     memory.refuse_growth = false;
     storage
-        .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)])
+        .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true)
         .unwrap();
     storage.cancel_unpublished(&mut memory, child).unwrap();
     assert_eq!(storage.snapshot(&mut memory).unwrap()[5], before);
@@ -361,7 +361,7 @@ fn fork_requires_a_current_parent_barrier_without_an_unpublished_mapping() {
         .unwrap();
     let staged = storage.snapshot(&mut memory).unwrap()[5];
     assert_eq!(
-        storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)]),
+        storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true),
         Err(Errno::EBUSY)
     );
     assert_eq!(storage.snapshot(&mut memory).unwrap()[5], staged);
@@ -369,12 +369,12 @@ fn fork_requires_a_current_parent_barrier_without_an_unpublished_mapping() {
     storage.cancel_mapping(&mut memory, parent, 77).unwrap();
     let before = storage.snapshot(&mut memory).unwrap()[5];
     assert_eq!(
-        storage.prepare_private_fork(&mut memory, parent, epoch, thread, &[(parent.record(), 16)]),
+        storage.prepare_private_fork(&mut memory, parent, epoch, thread, &[(parent.record(), 16)], true),
         Err(Errno::EINVAL)
     );
     storage.resume_image(&mut memory, parent, epoch).unwrap();
     assert_eq!(
-        storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)]),
+        storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true),
         Err(Errno::EAGAIN)
     );
     let next = storage.begin_image_pause(&mut memory, parent).unwrap();
@@ -383,12 +383,12 @@ fn fork_requires_a_current_parent_barrier_without_an_unpublished_mapping() {
         .atomic_store(root.replica + layout::REPLICA_ACK, next)
         .unwrap();
     assert_eq!(
-        storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)]),
+        storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true),
         Err(Errno::EAGAIN)
     );
     assert_eq!(storage.snapshot(&mut memory).unwrap()[5], before);
     storage
-        .prepare_private_fork(&mut memory, parent, next, child, &[(parent.record(), 16)])
+        .prepare_private_fork(&mut memory, parent, next, child, &[(parent.record(), 16)], true)
         .unwrap();
     storage.cancel_unpublished(&mut memory, child).unwrap();
     assert_eq!(storage.snapshot(&mut memory).unwrap()[5], before);

@@ -70,7 +70,7 @@ describe('exec into a memory group', () => {
       expect(pid).toBeDefined();
       expect(output.stdout).toContain(`member pid=${pid}\n`);
       expect(output.stdout).toContain('proc image=desktop\n');
-      expect(output.stdout).toContain(`parent group name=desktop bytes=${32 * MiB} processes=1 gpu=0 allocated=1\n`);
+      expect(output.stdout).toContain(`parent group name=desktop bytes=${32 * MiB} processes=1 gpu=0 cow=0 allocated=1\n`);
       expect({ stderr: output.stderr, diagnostics: output.diagnostics }).toEqual({ stderr: '', diagnostics: [] });
       // The group ends with its only member and its reservation returns.
       // The kernel does that in a background step after the member's last
@@ -82,7 +82,7 @@ describe('exec into a memory group', () => {
   it('keeps the joined program\'s fork child in the group', async () => {
     await machine(async (host, output) => {
       expect(await launch(host, 'new', 'desktop', '/bin/member', 'fork'), output.stderr).toBe(0);
-      expect(output.stdout).toContain(`child group name=desktop bytes=${32 * MiB} processes=2 gpu=0 allocated=1\n`);
+      expect(output.stdout).toContain(`child group name=desktop bytes=${32 * MiB} processes=2 gpu=0 cow=0 allocated=1\n`);
       expect(output.stdout).toContain('child exit 0\n');
       expect(output.diagnostics).toEqual([]);
     });
@@ -101,7 +101,7 @@ describe('exec into a memory group', () => {
     await machine(async (host, output) => {
       expect(await launch(host, 'spawn', 'desktop', '/bin/member'), output.stderr).toBe(0);
       expect(output.stdout).toContain('proc image=desktop\n');
-      expect(output.stdout).toContain(`parent group name=desktop bytes=${32 * MiB} processes=1 gpu=0 allocated=1\n`);
+      expect(output.stdout).toContain(`parent group name=desktop bytes=${32 * MiB} processes=1 gpu=0 cow=0 allocated=1\n`);
       expect(output.stdout).toContain('spawned exit=0 same-pid=0\n');
       // The launcher's own image never moved.
       expect(output.stdout).toContain('launcher own-group=-2\n');
@@ -117,7 +117,7 @@ describe('exec into a memory group', () => {
       expect(output.stdout).toContain('proc image=none\n');
       expect(output.stdout).toContain('parent group none (-2)\n');
       expect(output.stdout).toContain('spawned exit 0\n');
-      expect(output.stdout).toContain(`after-spawn group name=desktop bytes=${32 * MiB} processes=1 gpu=0 allocated=1\n`);
+      expect(output.stdout).toContain(`after-spawn group name=desktop bytes=${32 * MiB} processes=1 gpu=0 cow=0 allocated=1\n`);
       expect(output.diagnostics).toEqual([]);
     });
     await machine(async (host, output) => {

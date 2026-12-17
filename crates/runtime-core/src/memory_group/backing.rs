@@ -400,9 +400,10 @@ impl MemoryGroups {
         if parent.group != child.group { return Err(Errno::EACCES); }
         let child = self.resolve_receipt(child)?;
         if self.task(child)?.phase != Phase::Prepared { return Err(Errno::EBUSY); }
+        let share = self.copies_on_write(child.group)?;
         let store = self.storage_mut(child.group)?;
         let parent = store.resolve(parent)?;
-        store.prepare_private_fork(&mut HostMemory { resource: store.resource(), host }, parent, epoch, child, channels)?;
+        store.prepare_private_fork(&mut HostMemory { resource: store.resource(), host }, parent, epoch, child, channels, share)?;
         store.descriptor(child)
     }
 

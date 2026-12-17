@@ -514,19 +514,25 @@ mod tests {
         resource: u64,
         child_control: u32,
     }
-    /// A started, published grouped process that has not forked.
+    /// A started, published grouped process that has not forked, in a group
+    /// created with the copy-on-write attribute.
     fn unforked() -> (ProcessFixture, impl HostIO, crate::memory_group::GroupAdmission,
+        crate::memory_group::ReplicaDescriptor, Layout) {
+        unforked_with(wasm_posix_shared::memgroup::MEMGROUP_COPY_ON_WRITE)
+    }
+    /// `unforked`, in a group created with these attribute bits.
+    fn unforked_with(flags: u32) -> (ProcessFixture, impl HostIO, crate::memory_group::GroupAdmission,
         crate::memory_group::ReplicaDescriptor, Layout) {
         let mut process = ProcessFixture::new();
         let table = &mut process.table;
         table.memory_groups().configure(2048, 1).unwrap();
         let group = table
             .memory_groups()
-            .create(MemoryGroupLimits {
+            .create_with_flags(MemoryGroupLimits {
                 maximum_pages: 2048,
                 maximum_processes: 4,
                 maximum_tasks: 8,
-            })
+            }, flags)
             .unwrap();
         let mut host = crate::exec_control::tests::storage_host();
         table
@@ -560,7 +566,10 @@ mod tests {
         (process, host, parent, descriptor, layout)
     }
     fn fixture() -> Fixture<impl HostIO> {
-        let (mut process, mut host, parent, descriptor, layout) = unforked();
+        fixture_with(wasm_posix_shared::memgroup::MEMGROUP_COPY_ON_WRITE)
+    }
+    fn fixture_with(flags: u32) -> Fixture<impl HostIO> {
+        let (mut process, mut host, parent, descriptor, layout) = unforked_with(flags);
         let table = &mut process.table;
         // A real caller is blocked in its mailbox while the kernel copies it.
         // Seed both channel pages so the operation tests catch stale requests.
@@ -659,7 +668,10 @@ mod tests {
         }
     }
     fn clone_fixture() -> Fixture<impl HostIO> {
-        let mut f = fixture();
+        clone_fixture_with(wasm_posix_shared::memgroup::MEMGROUP_COPY_ON_WRITE)
+    }
+    fn clone_fixture_with(flags: u32) -> Fixture<impl HostIO> {
+        let mut f = fixture_with(flags);
         let runtime = f.until(E::FORK_RUNTIME);
         f.step(runtime);
         f.process
@@ -817,6 +829,30 @@ mod tests {
         assert_eq!(refused, [u32::MAX, u32::MAX, Errno::ENOMEM as u32]);
         assert_eq!(entry(&f, root, second), held);
         assert_eq!(held & COPY_ON_WRITE, COPY_ON_WRITE);
+    }
+
+    /// A group created without the copy-on-write attribute copies every
+    /// private page at fork, as an ordinary fork does: neither table marks an
+    /// entry, nothing enters custody, and no frame is named by both images.
+    #[test]
+    fn fork_copies_every_private_page_without_the_copy_on_write_attribute() {
+        use wasm_posix_shared::program_extensions::memory_group_v3 as G;
+        const COPY_ON_WRITE: u32 = 4;
+        let mut f = clone_fixture_with(0);
+        let entries = [f.parent, f.child].map(|task| {
+            let (store, admission) = f.process.table.memory_groups().storage_owner(task).unwrap();
+            let root = store.descriptor(admission).unwrap().root;
+            let extent = f.host.group_memory_atomic_load(f.resource, root).unwrap();
+            (0..extent)
+                .map(|page| f.host.group_memory_atomic_load(f.resource, root + G::ROOT_HEADER_BYTES + page * 4).unwrap())
+                .filter(|entry| *entry != 0)
+                .collect::<Vec<_>>()
+        });
+        assert!(!entries[1].is_empty());
+        assert!(entries.iter().flatten().all(|entry| entry & COPY_ON_WRITE == 0));
+        assert!(entries[1].iter().all(|child| entries[0].iter().all(|parent| parent >> 16 != child >> 16)));
+        let (store, _) = f.process.table.memory_groups().storage_owner(f.parent).unwrap();
+        assert!(store.copy_outs_need_no_break());
     }
 
     /// A kernel copy-out into a forked grouped process breaks every aliased

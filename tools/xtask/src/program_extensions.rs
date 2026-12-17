@@ -429,6 +429,7 @@ fn memgroup_wire() -> std::collections::BTreeMap<String, u64> {
     layout!(MemgroupKill { fd, reserved });
     put("NAME_MAX", m::MEMGROUP_NAME_MAX as u64);
     put("GPU", u64::from(m::MEMGROUP_GPU));
+    put("COPY_ON_WRITE", u64::from(m::MEMGROUP_COPY_ON_WRITE));
     put("CLOEXEC", u64::from(m::MEMGROUP_CLOEXEC));
     put("JOIN_EXISTING", u64::from(m::MEMGROUP_JOIN_EXISTING));
     put("RIGHT_JOIN", u64::from(m::MEMGROUP_RIGHT_JOIN));
@@ -466,6 +467,7 @@ fn render_memgroup_header() -> String {
     out.push('\n');
     for (name, value) in [
         ("MEMGROUP_GPU", MEMGROUP_GPU),
+        ("MEMGROUP_COPY_ON_WRITE", MEMGROUP_COPY_ON_WRITE),
         ("MEMGROUP_CLOEXEC", MEMGROUP_CLOEXEC),
         ("MEMGROUP_JOIN_EXISTING", MEMGROUP_JOIN_EXISTING),
         ("MEMGROUP_RIGHT_JOIN", MEMGROUP_RIGHT_JOIN),
@@ -501,7 +503,7 @@ fn render_memgroup_header() -> String {
          \tuint64_t memory_bytes; /* budget in bytes, rounded up by the kernel; not 0 */\n\
          \tuint32_t maximum_processes; /* 0: no quota of its own */\n\
          \tuint32_t maximum_tasks; /* 0: no quota of its own */\n\
-         \tuint32_t flags; /* MEMGROUP_GPU */\n\
+         \tuint32_t flags; /* MEMGROUP_GPU, MEMGROUP_COPY_ON_WRITE */\n\
          \tuint32_t mode; /* permission bits, 0700 style */\n\
          \tuint32_t fd_flags; /* MEMGROUP_CLOEXEC */\n\
          \tuint32_t options; /* MEMGROUP_JOIN_EXISTING: open a live group of this name instead of EEXIST */\n\
@@ -530,7 +532,7 @@ fn render_memgroup_header() -> String {
          \tint32_t fd; /* needs MEMGROUP_RIGHT_READ; MEMGROUP_NO_FD: the caller's own group */\n\
          \tuint32_t id;\n\
          \tuint32_t state; /* MEMGROUP_STATE_* */\n\
-         \tuint32_t flags; /* MEMGROUP_GPU */\n\
+         \tuint32_t flags; /* MEMGROUP_GPU, MEMGROUP_COPY_ON_WRITE */\n\
          \tuint32_t mode;\n\
          \tuint32_t uid;\n\
          \tuint32_t gid;\n\

@@ -6660,6 +6660,7 @@ fn render_ts_memgroup() -> String {
          }});\n\
          export const MEMGROUP_NAME_MAX = {MEMGROUP_NAME_MAX} as const;\n\
          export const MEMGROUP_GPU = {MEMGROUP_GPU} as const;\n\
+         export const MEMGROUP_COPY_ON_WRITE = {MEMGROUP_COPY_ON_WRITE} as const;\n\
          export const MEMGROUP_JOIN_EXISTING = {MEMGROUP_JOIN_EXISTING} as const;\n\
          /* runtime_core::memory_group::PLATFORM_PROVISION_AT_CONSTRUCTION: the\n\
          * engine commits a backing's declared maximum when it is constructed. */\n\

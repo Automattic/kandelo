@@ -324,7 +324,7 @@ mod tests {
         memory.atomic_store(descriptor.replica + layout::REPLICA_ACK, epoch).unwrap();
         let child = groups.prepare_image(root.group(), 102, 1).unwrap();
         storage
-            .prepare_private_fork(&mut memory, root, epoch, child, &[(root.record(), 16)])
+            .prepare_private_fork(&mut memory, root, epoch, child, &[(root.record(), 16)], true)
             .unwrap();
         groups.start(child).unwrap();
         storage.publish(child).unwrap();
@@ -618,7 +618,7 @@ mod tests {
         let child = groups.prepare_image(root.group(), 102, 1).unwrap();
         storage
             .prepare_private_fork(&mut memory, root, epoch, child,
-                &[(root.record(), 16), (thread.record(), channel)])
+                &[(root.record(), 16), (thread.record(), channel)], true)
             .unwrap();
         groups.start(child).unwrap();
         storage.publish(child).unwrap();

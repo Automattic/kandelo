@@ -71,8 +71,9 @@ native or graphics lookup. Kernel process-byte imports, extent validation,
 syscall planning and completion use that source. The native snapshot comparator
 remains on its direct path; grouped comparisons request an owned read.
 
-A grouped fork leaves untouched private pages shared and marked
-copy-on-write. Every writer breaks such a page through the kernel before it
+In a group created with the copy-on-write attribute, a grouped fork leaves
+untouched private pages shared and marked copy-on-write; without it, fork
+copies them. Every writer breaks such a page through the kernel before it
 stores. Host writes, atomic stores, read-modify-writes and notifies through a
 grouped source call the Rust access helper's `private` first, which breaks
 each copy-on-write page of the range and translates it again; reads and

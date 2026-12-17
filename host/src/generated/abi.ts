@@ -2472,6 +2472,7 @@ export const MEMGROUP_CREATE_FIELDS = Object.freeze({
 });
 export const MEMGROUP_NAME_MAX = 31 as const;
 export const MEMGROUP_GPU = 1 as const;
+export const MEMGROUP_COPY_ON_WRITE = 2 as const;
 export const MEMGROUP_JOIN_EXISTING = 1 as const;
 /* runtime_core::memory_group::PLATFORM_PROVISION_AT_CONSTRUCTION: the
 * engine commits a backing's declared maximum when it is constructed. */

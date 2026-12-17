@@ -556,6 +556,7 @@
       ],
       "wire": {
         "CLOEXEC": 1,
+        "COPY_ON_WRITE": 2,
         "DEFAULT_MEMORY_BYTES": 67108864,
         "GPU": 1,
         "JOIN_EXISTING": 1,

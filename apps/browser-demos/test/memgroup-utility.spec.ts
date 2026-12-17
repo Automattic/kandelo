@@ -140,14 +140,14 @@ test('creates and joins memory groups and starts programs in them', async ({ pag
         // Each run's group ended with its last member.
         expect(run.groupsAfter, JSON.stringify(run)).toBe(0);
     }
-    const first = `parent group name=desktop bytes=${32 * MiB} processes=1 gpu=0 allocated=1\n`;
+    const first = `parent group name=desktop bytes=${32 * MiB} processes=1 gpu=0 cow=0 allocated=1\n`;
     expect(created.stdout).toContain('proc image=desktop\n');
     expect(created.stdout).toContain(first);
     expect(joined.stdout).toContain(first);
     // The joined group kept the attributes it was created with.
-    expect(joined.stdout).toContain(`parent group name=desktop bytes=${32 * MiB} processes=2 gpu=0 allocated=1\n`);
+    expect(joined.stdout).toContain(`parent group name=desktop bytes=${32 * MiB} processes=2 gpu=0 cow=0 allocated=1\n`);
     expect(joined.stdout).toContain('spawned exit 0\n');
-    expect(forked.stdout).toContain(`child group name=desktop bytes=${32 * MiB} processes=2 gpu=0 allocated=1\n`);
+    expect(forked.stdout).toContain(`child group name=desktop bytes=${32 * MiB} processes=2 gpu=0 cow=0 allocated=1\n`);
     expect(forked.stdout).toContain('child exit 0\n');
     expect(listed.stdout).toContain('machine: 32M of 128M reserved, 1 of 3 groups\n');
     expect(listed.stdout).toMatch(/^ +\d+  build +open +32M /m);
@@ -173,7 +173,7 @@ test('runs a member\'s program that has no grouped build outside the group, and 
     for (const run of [spawned, execed]) {
         expect(run.code, JSON.stringify(run)).toBe(0);
         expect(run.stderr, JSON.stringify(run)).toBe('');
-        expect(run.stdout).toContain(`parent group name=desktop bytes=${32 * MiB} processes=1 gpu=0 allocated=1\n`);
+        expect(run.stdout).toContain(`parent group name=desktop bytes=${32 * MiB} processes=1 gpu=0 cow=0 allocated=1\n`);
         // The program with no grouped build reports that it is in no group.
         expect(run.stdout).toContain('proc image=none\n');
         expect(run.stdout).toMatch(/parent group none \(-\d+\)\n/);

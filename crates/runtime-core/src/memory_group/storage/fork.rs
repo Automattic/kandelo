@@ -509,6 +509,10 @@ impl Storage {
     ///
     /// `channels` names every member of the parent image exactly once, with
     /// the virtual address of its completion channel.
+    ///
+    /// `share` is the group's copy-on-write attribute. Without it every
+    /// private frame is copied, as an observed one is, and nothing enters
+    /// custody.
     pub(crate) fn prepare_private_fork(
         &mut self,
         memory: &mut impl PhysicalMemory,
@@ -516,6 +520,7 @@ impl Storage {
         epoch: u32,
         child: GroupAdmission,
         channels: &[(ReceiptRecord, u32)],
+        share: bool,
     ) -> Result<u64, Errno> {
         self.check_new(child)?;
         let receipt = child.record();
@@ -676,7 +681,7 @@ impl Storage {
                 if !held || sharers == u32::MAX {
                     return Err(Errno::EIO);
                 }
-                if *flags & OBSERVED != 0 {
+                if *flags & OBSERVED != 0 || !share {
                     copies[frame] = private_count;
                     private_count += 1;
                 } else {
@@ -1218,7 +1223,7 @@ mod tests {
             .unwrap();
         let child = groups.prepare_image(parent.group(), 101, 1).unwrap();
         storage
-            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)])
+            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true)
             .unwrap();
         let copied = storage.descriptor(child).unwrap();
         let channel = 16;
@@ -1273,7 +1278,7 @@ mod tests {
             .unwrap();
         let child = groups.prepare_image(parent.group(), 101, 1).unwrap();
         storage
-            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)])
+            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true)
             .unwrap();
         (storage, memory, parent, child, from, values)
     }
@@ -1326,7 +1331,7 @@ mod tests {
         let epoch = acknowledged_pause(&mut storage, &mut memory, parent);
         let child = groups.prepare_image(parent.group(), 101, 1).unwrap();
         storage
-            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), channel)])
+            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), channel)], true)
             .unwrap();
         let table = storage.descriptor(child).unwrap().root;
         assert_ne!(pte(&memory, table, 0) & COPY_ON_WRITE, 0);
@@ -1359,7 +1364,7 @@ mod tests {
         let epoch = acknowledged_pause(&mut storage, &mut memory, parent);
         let child = groups.prepare_image(parent.group(), 101, 1).unwrap();
         storage
-            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 3 * PAGE)])
+            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 3 * PAGE)], true)
             .unwrap();
         let image = storage.owned(child).unwrap().image;
         let table = storage.descriptor(child).unwrap().root;
@@ -1423,7 +1428,7 @@ mod tests {
             .unwrap();
         let child = groups.prepare_image(parent.group(), 101, 1).unwrap();
         storage
-            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)])
+            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true)
             .unwrap();
         let copied = storage.descriptor(child).unwrap();
         let first = pte(&memory, copied.root, 0) & 0xffff0000;
@@ -1457,7 +1462,7 @@ mod tests {
         memory.atomic_store(root.replica + layout::REPLICA_ACK, epoch).unwrap();
         let child = groups.prepare_image(parent.group(), 101, 1).unwrap();
         let before = storage.pool().unwrap().snapshot(&mut memory).unwrap().allocated_pages;
-        assert_eq!(storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)]), Err(Errno::EIO));
+        assert_eq!(storage.prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true), Err(Errno::EIO));
         assert_eq!(storage.pool().unwrap().snapshot(&mut memory).unwrap().allocated_pages, before);
         assert_eq!(storage.descriptor(child), Err(Errno::ESRCH));
         assert_eq!(memory.atomic_load(root.root + layout::ROOT_GROW_LOCK).unwrap(), 0);
@@ -1497,7 +1502,7 @@ mod tests {
         let unforked = custody(&storage, &memory, parent);
         let before = allocated(&mut storage, &mut memory);
         assert_eq!(
-            storage.prepare_private_fork(&mut memory, parent, epoch, child, &channels),
+            storage.prepare_private_fork(&mut memory, parent, epoch, child, &channels, true),
             Err(Errno::EAGAIN)
         );
         assert_eq!(allocated(&mut storage, &mut memory), before);
@@ -1506,7 +1511,7 @@ mod tests {
             .atomic_store(root.replica + layout::REPLICA_ACK, epoch)
             .unwrap();
         storage
-            .prepare_private_fork(&mut memory, parent, epoch, child, &channels)
+            .prepare_private_fork(&mut memory, parent, epoch, child, &channels, true)
             .unwrap();
         let descriptor = storage.descriptor(child).unwrap();
         // Both images name the one frame, marked, with their original rights.
@@ -1575,7 +1580,7 @@ mod tests {
                 parent,
                 epoch,
                 child,
-                &[(parent.record(), 16), (thread.record(), 2 * PAGE)],
+                &[(parent.record(), 16), (thread.record(), 2 * PAGE)], true,
             )
             .unwrap();
         let copied = storage.descriptor(child).unwrap().root;
@@ -1635,7 +1640,7 @@ mod tests {
                 parent,
                 epoch,
                 child,
-                &[(parent.record(), 2 * PAGE), (thread.record(), 5 * PAGE)],
+                &[(parent.record(), 2 * PAGE), (thread.record(), 5 * PAGE)], true,
             )
             .unwrap();
         let copied = storage.descriptor(child).unwrap().root;
@@ -1674,7 +1679,7 @@ mod tests {
             &[(parent.record(), 16), (child.record(), 16)],
         ] {
             assert_eq!(
-                storage.prepare_private_fork(&mut memory, parent, epoch, child, channels),
+                storage.prepare_private_fork(&mut memory, parent, epoch, child, channels, true),
                 Err(Errno::EINVAL)
             );
             assert_eq!(allocated(&mut storage, &mut memory), before);
@@ -1695,7 +1700,7 @@ mod tests {
         for (child, pid) in children.iter_mut().zip([101, 102]) {
             *child = groups.prepare_image(parent.group(), pid, 1).unwrap();
             storage
-                .prepare_private_fork(&mut memory, parent, epoch, *child, &channels)
+                .prepare_private_fork(&mut memory, parent, epoch, *child, &channels, true)
                 .unwrap();
         }
         assert_eq!(storage.cow_shares[frame as usize], 3);
@@ -1726,7 +1731,7 @@ mod tests {
         let before = allocated(&mut storage, &mut memory);
         let child = groups.prepare_image(parent.group(), 101, 1).unwrap();
         storage
-            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)])
+            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true)
             .unwrap();
         let frame = pte(&memory, root, 2) >> 16;
         assert_eq!(storage.cow_shares[frame as usize], 2);
@@ -1826,7 +1831,7 @@ mod tests {
         storage.finish_mapping(&mut memory, parent, 900).unwrap();
         let child = groups.prepare_image(parent.group(), 101, 1).unwrap();
         storage
-            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)])
+            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true)
             .unwrap();
         let child_root = storage.descriptor(child).unwrap().root;
         assert_eq!(pte(&memory, child_root, 4), pte(&memory, root.root, 4));
@@ -1876,7 +1881,7 @@ mod tests {
         let before = allocated(&mut storage, &mut memory);
         let child = groups.prepare_image(parent.group(), 101, 1).unwrap();
         storage
-            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)])
+            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true)
             .unwrap();
         let child_root = storage.descriptor(child).unwrap().root;
         let entry = pte(&memory, root, 4);
@@ -1911,7 +1916,7 @@ mod tests {
         let epoch = acknowledged_pause(storage, memory, parent);
         let child = groups.prepare_image(parent.group(), pid, 1).unwrap();
         storage
-            .prepare_private_fork(memory, parent, epoch, child, &[(parent.record(), 16)])
+            .prepare_private_fork(memory, parent, epoch, child, &[(parent.record(), 16)], true)
             .unwrap();
         groups.start(child).unwrap();
         storage.publish(child).unwrap();
@@ -2160,7 +2165,7 @@ mod tests {
         let epoch = acknowledged_pause(&mut storage, &mut memory, parent);
         let unpublished = groups.prepare_image(parent.group(), 103, 1).unwrap();
         storage
-            .prepare_private_fork(&mut memory, parent, epoch, unpublished, &[(parent.record(), 16)])
+            .prepare_private_fork(&mut memory, parent, epoch, unpublished, &[(parent.record(), 16)], true)
             .unwrap();
         assert_eq!(custody_frames(&storage), 2);
         storage.cancel_unpublished(&mut memory, unpublished).unwrap();
@@ -2312,7 +2317,7 @@ mod tests {
         let epoch = acknowledged_pause(&mut storage, &mut memory, parent);
         let child = groups.prepare_image(parent.group(), 101, 1).unwrap();
         storage
-            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)])
+            .prepare_private_fork(&mut memory, parent, epoch, child, &[(parent.record(), 16)], true)
             .unwrap();
         let frame = pte(&memory, root, 2) >> 16;
         // The parent runs again before the unpublished child is cancelled,
@@ -2345,7 +2350,7 @@ mod tests {
         let epoch = acknowledged_pause(&mut storage, &mut memory, parent);
         let second = groups.prepare_image(parent.group(), 102, 1).unwrap();
         storage
-            .prepare_private_fork(&mut memory, parent, epoch, second, &[(parent.record(), 2 * PAGE + 16)])
+            .prepare_private_fork(&mut memory, parent, epoch, second, &[(parent.record(), 2 * PAGE + 16)], true)
             .unwrap();
         let theirs = table(&storage, second);
         for (page, frame) in [2, 3].into_iter().zip(frames) {
