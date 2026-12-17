@@ -9,7 +9,9 @@ unchanged.
 It is off everywhere by default. The kernel side exists only in kernels built
 with the `direct-entry` cargo feature (`crates/kernel`, which enables the
 `runtime-core` feature of the same name). Shipped kernels are built without it.
-`lock-order` adds the lock-order checker described below.
+`lock-order` adds the lock-order checker described below. Programs use it only
+when compiled with `kandelo-cc --kandelo-direct-syscalls`, which no package
+does yet (see [libc's direct glue](#libcs-direct-glue)).
 
 The kernel side is `crates/kernel/src/wasm_api/direct.rs`,
 `crates/runtime-core/src/kernel_sync/` and `crates/runtime-core/src/sleepq.rs`;
@@ -38,6 +40,31 @@ instance:
 
 The program then unmarshals the result and delivers a signal as it does after
 a channel call.
+
+## libc's direct glue
+
+`libc/glue/channel_syscall.c` offers a syscall to the direct entry only when it
+is compiled with `-DKANDELO_DIRECT_SYSCALLS`, which
+`kandelo-cc --kandelo-direct-syscalls` passes when it compiles the glue into a
+program (a user's own `-D` does not reach the glue, which the SDK compiles with
+fixed flags). Such a program imports `kernel.kernel_direct_syscall`; any other
+program has no such import and always uses the channel.
+
+The glue writes the request into the channel as usual, then calls the import
+for the syscalls the direct entry may run and handles its answer:
+
+| Answer | Meaning |
+|---|---|
+| `WASM_POSIX_DIRECT_DONE` | The result is in the channel; skip the channel round trip. |
+| `WASM_POSIX_DIRECT_FALLBACK` | Not run, no side effect: send the request on the channel. |
+| `WASM_POSIX_DIRECT_EXITED` | The call ended the process; park until the Worker is retired. |
+
+The offered syscalls and the answers are defined once, in
+`wasm_posix_shared::direct_entry`; `cargo xtask dump-abi` projects them into
+`libc/glue/abi_constants.h` and `host/src/generated/abi.ts`, and the kernel's
+own list is the same constant. A host without a direct-entry kernel answers
+`WASM_POSIX_DIRECT_FALLBACK` to every call, so the same program runs on any
+kernel.
 
 ## Which calls run in the process Worker
 
@@ -180,7 +207,9 @@ memory grew from 10.1 to 12.3 MiB.
 The host uses the direct path only when the kernel has the `direct-entry`
 exports and the program imports `kernel_direct_syscall`, which only programs
 linked with libc's direct glue do. No package ships that glue yet. On Node,
-`KANDELO_DIRECT_SYSCALLS=0` turns the path off.
+`KANDELO_DIRECT_SYSCALLS=0` turns the path off. `getDirectSyscallCounts()` on
+`NodeKernelHost` and `BrowserKernel` reports, per syscall, how many calls ran
+directly and how many fell back.
 
 ### Attaching a process Worker
 
@@ -255,15 +284,24 @@ sent back to the channel; the Node kernel Worker prints them at shutdown with
   `direct-entry` kernel on one memory in Node, checking the failure rules and
   the observer case on the real lock.
 
-The `cargo-workspace` CI suite runs all three and builds both `direct-entry`
-kernel variants; the PR check type-checks `runtime-core` with the features.
+- `host/test/direct-syscall-glue.test.ts`: a C program compiled with and
+  without `--kandelo-direct-syscalls`, run on a `direct-entry` kernel and on an
+  ordinary one through the Node host. It checks the import, the program's
+  results and the kernel's per-syscall counters.
+  `apps/browser-demos/test/direct-syscall-glue.spec.ts` runs the same probe
+  in Chromium, Firefox and WebKit.
+
+The `cargo-workspace` CI suite runs the first three and builds both
+`direct-entry` kernel variants; the PR check type-checks `runtime-core` with
+the features. The `vitest` suite runs the glue test, which builds the
+`direct-entry` kernel into the same `target/direct-entry` directory.
 
 ## Limits
 
 - wasm64 processes and processes in shared-memory groups always use the
   channel.
 - Only process Workers attach. pthread Workers always use the channel.
-- No package links libc's direct glue yet, so nothing uses the path outside
-  experiments.
+- No package is built with `--kandelo-direct-syscalls` yet, so nothing uses
+  the path outside tests and experiments.
 - Rootfs file contents, host-backed mounts and host-backed descriptors
   (sockets, devices, host files) use the channel.

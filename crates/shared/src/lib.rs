@@ -294,6 +294,60 @@ pub mod fork_contract {
     pub const MODE_VFORK: u32 = Mode::Vfork as u32;
 }
 
+/// The in-thread kernel's `kernel.kernel_direct_syscall` import: which
+/// syscalls libc offers it and what it answers. The kernel decides each call's
+/// eligibility; libc skips the import for any syscall not listed here, since
+/// the kernel would refuse it. Projected into `abi_constants.h` and the host's
+/// generated ABI module so libc, the kernel and both hosts share one list.
+pub mod direct_entry {
+    use super::Syscall;
+
+    /// The result is in the caller's channel.
+    pub const DONE: i32 = 0;
+    /// Not run, with no side effect: libc sends the request on the channel.
+    /// Distinct from every negated errno.
+    pub const FALLBACK: i32 = 1;
+    /// The call ended the process (a default signal action). The kernel
+    /// Worker completes termination; libc parks the thread until its Worker
+    /// is retired.
+    pub const EXITED: i32 = 2;
+
+    /// The syscall numbers the direct entry may run, before any per-call
+    /// check.
+    pub const SYSCALLS: [u32; 16] = [
+        Syscall::Getpid as u32,
+        Syscall::Getppid as u32,
+        Syscall::ClockGettime as u32,
+        Syscall::Fstat as u32,
+        Syscall::Stat as u32,
+        Syscall::Lstat as u32,
+        Syscall::Fstatat as u32,
+        Syscall::Open as u32,
+        Syscall::Openat as u32,
+        Syscall::Close as u32,
+        Syscall::Read as u32,
+        Syscall::Write as u32,
+        Syscall::Pread as u32,
+        Syscall::Pwrite as u32,
+        Syscall::Seek as u32,
+        // musl's lseek uses _llseek wherever the arch defines it, as both
+        // Kandelo arches do.
+        crate::abi::extended_syscalls::SYS_LLSEEK,
+    ];
+
+    /// Whether `nr` is one of [`SYSCALLS`].
+    pub const fn offered(nr: u32) -> bool {
+        let mut i = 0;
+        while i < SYSCALLS.len() {
+            if SYSCALLS[i] == nr {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+}
+
 /// Packed host/kernel wire layout for one process-table snapshot record.
 ///
 /// This record is not a native Rust or C structure: the `u64` field is

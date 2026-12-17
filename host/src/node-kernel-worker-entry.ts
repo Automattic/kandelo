@@ -5194,6 +5194,9 @@ port.on("message", (msg: MainToKernelMessage) => {
     case "get_gpu_status":
       post({ type: "response", requestId: msg.requestId, result: kernelWorker.kgpuStatus() });
       break;
+    case "get_direct_syscall_counts":
+      post({ type: "response", requestId: msg.requestId, result: kernelWorker.directSyscallCounts() ?? null });
+      break;
     case "restart_gpu":
       void kernelWorker.restartKgpu().then(
         () => post({ type: "response", requestId: msg.requestId, result: undefined }),

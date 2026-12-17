@@ -24,6 +24,7 @@ export type {
   GetWasmModuleCacheStatsRequestMessage,
   RestartGpuRequestMessage,
   GetGpuStatusRequestMessage,
+  GetDirectSyscallCountsRequestMessage,
   GpuDeviceStateMessage,
   EnumProcsRequestMessage,
   ReadProcMapsRequestMessage,
@@ -73,6 +74,7 @@ import type {
   GetWasmModuleCacheStatsRequestMessage,
   RestartGpuRequestMessage,
   GetGpuStatusRequestMessage,
+  GetDirectSyscallCountsRequestMessage,
   GpuDeviceStateMessage,
   EnumProcsRequestMessage,
   ReadProcMapsRequestMessage,
@@ -522,6 +524,7 @@ export type MainToKernelMessage =
   | GetWasmModuleCacheStatsRequestMessage
   | RestartGpuRequestMessage
   | GetGpuStatusRequestMessage
+  | GetDirectSyscallCountsRequestMessage
   | MouseInjectMessage
   | InputEventInjectMessage
   | InputEventBatchInjectMessage

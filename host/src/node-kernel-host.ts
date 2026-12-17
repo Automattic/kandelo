@@ -41,6 +41,7 @@ import type { ImageBuildDeterminism, MachineUsage } from "./types";
 import { snapshotPersistentImageReadBinding, type PersistentImageReadBinding } from "./vfs/image-integrity";
 import type { WasmModuleCacheStats } from "./wasm-module-cache";
 import type { GpuDeviceState, KgpuHostStatus } from "./kgpu/kgpu-host";
+import type { DirectSyscallCount } from "./kernel-protocol-shared";
 import type { KmsDisplayGrid, KmsDisplayReportResult } from "./kernel";
 import { existsSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
@@ -1172,6 +1173,17 @@ export class NodeKernelHost {
   async getGpuStatus(): Promise<KgpuHostStatus | null> {
     const requestId = this._nextRequestId++;
     return await this.request(requestId, { type: "get_gpu_status", requestId }) as KgpuHostStatus | null;
+  }
+
+  /**
+   * The in-thread kernel's per-syscall counters: for each syscall offered to
+   * it, calls served directly and calls sent back to the channel. `null`
+   * without a direct-entry kernel, or while the kernel is busy. Inspection
+   * only. Mirrors `BrowserKernel.getDirectSyscallCounts`.
+   */
+  async getDirectSyscallCounts(): Promise<DirectSyscallCount[] | null> {
+    const requestId = this._nextRequestId++;
+    return await this.request(requestId, { type: "get_direct_syscall_counts", requestId }) as DirectSyscallCount[] | null;
   }
 
   /**

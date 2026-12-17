@@ -15,6 +15,7 @@
 // the bridge module below, which is bound to this one pid.
 
 import type { DirectKernelAttachment } from "../kernel-worker";
+import { DIRECT_DONE, DIRECT_FALLBACK } from "../generated/abi";
 
 /**
  * bridge32.wat in this directory, assembled. It imports the kernel memory
@@ -35,9 +36,6 @@ function bridge32(): WebAssembly.Module {
   }
   return bridgeModule;
 }
-
-/** `kernel_direct_syscall` answer meaning "use the channel". */
-export const DIRECT_FALLBACK = 1;
 
 /** A placeholder for a program whose Worker has no direct kernel. */
 export const directSyscallUnavailable = (_chan: bigint): number => DIRECT_FALLBACK;
@@ -308,13 +306,13 @@ function debugSyscall(
     if (after !== before) {
       console.error(`[direct pid=${pid}] syscall ${nr} reached Worker-only host imports: ${JSON.stringify([...unsupportedImports])}`);
     }
-    const key = result === 0 ? -1000 - nr : nr;
+    const key = result === DIRECT_DONE ? -1000 - nr : nr;
     const count = (seen.get(key) ?? 0) + 1;
     seen.set(key, count);
-    if (result === 0 && count <= 2) {
+    if (result === DIRECT_DONE && count <= 2) {
       const v = new DataView(processMemory.buffer);
       console.error(`[direct pid=${pid}] syscall ${nr} ok: ret=${v.getBigInt64(Number(chan) + 56, true)} errno=${v.getInt32(Number(chan) + 64, true)}`);
-    } else if (result !== 0 && (count === 1 || count % 1000 === 0)) {
+    } else if (result !== DIRECT_DONE && (count === 1 || count % 1000 === 0)) {
       console.error(`[direct pid=${pid}] syscall ${nr} -> ${result} (x${count}); calls=${calls}`);
     }
     return result;

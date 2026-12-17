@@ -542,12 +542,10 @@ pub fn build_glue_compile_args(
     sources: &[String],
     toolchain: &Toolchain,
     arch: WasmArch,
-    thread_slot_define: Option<&str>,
+    defines: &[String],
 ) -> Vec<String> {
     let mut args = glue_compile_base(toolchain, arch);
-    if let Some(define) = thread_slot_define {
-        args.push(define.to_string());
-    }
+    args.extend(defines.iter().cloned());
     args.extend(["-O2", "-x", "c", "-c"].map(String::from));
     args.extend(sources.iter().cloned());
     args
@@ -833,6 +831,9 @@ fn build_clang_args_internal(
             if thread_slots != THREAD_SLOT_USE_HOST_DEFAULT {
                 args.push(thread_slot_declaration_define(thread_slots));
             }
+            if parsed.direct_syscalls {
+                args.push(crate::flags::DIRECT_SYSCALLS_DEFINE.into());
+            }
             let glue = match glue_objects {
                 Some(objects) => objects.clone(),
                 None => glue_sources(toolchain, links_cxx_runtime(language, &filtered)),
@@ -1067,7 +1068,12 @@ pub fn compile_executable_glue(
     if parsed.shared {
         return Ok(None);
     }
-    let define = executable_thread_slot_define(user_args, arch)?;
+    let mut defines: Vec<String> = executable_thread_slot_define(user_args, arch)?
+        .into_iter()
+        .collect();
+    if parsed.direct_syscalls {
+        defines.push(crate::flags::DIRECT_SYSCALLS_DEFINE.to_string());
+    }
     let dir = TempDir::new("kandelo-glue-")?;
     let sources = glue_sources(toolchain, links_cxx_runtime(language, &filtered));
     let (cxx_sources, c_sources): (Vec<String>, Vec<String>) = sources
@@ -1081,7 +1087,7 @@ pub fn compile_executable_glue(
     // writes <basename>.o files into the working directory. The C glue must
     // not get the C++ exception flags, so C++ glue has its own process.
     let mut compiles = vec![(
-        build_glue_compile_args(&c_sources, toolchain, arch, define.as_deref()),
+        build_glue_compile_args(&c_sources, toolchain, arch, &defines),
         c_sources,
     )];
     if !cxx_sources.is_empty() {

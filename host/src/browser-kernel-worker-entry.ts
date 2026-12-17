@@ -5602,6 +5602,9 @@ sw.onmessage = (e: MessageEvent) => {
     case "get_gpu_status":
       respond(msg.requestId, kernelWorker.kgpuStatus());
       break;
+    case "get_direct_syscall_counts":
+      respond(msg.requestId, kernelWorker.directSyscallCounts() ?? null);
+      break;
     case "restart_gpu":
       void kernelWorker.restartKgpu().then(
         () => respond(msg.requestId, undefined),

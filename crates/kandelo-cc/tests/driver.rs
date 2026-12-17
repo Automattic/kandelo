@@ -462,7 +462,7 @@ fn compiles_glue_as_optimized_c_regardless_of_the_link_command() {
         ]),
         &toolchain,
         WasmArch::Wasm32,
-        Some("-DSLOTS=4"),
+        &strings(&["-DSLOTS=4"]),
     );
     assert!(has(&args, "-O2"));
     assert!(has(&args, "-DSLOTS=4"));
@@ -784,6 +784,15 @@ fn emits_explicit_process_thread_slot_declarations_into_the_glue_compile() {
     let args = build(&["--kandelo-thread-slots=2", "foo.c", "-o", "foo.wasm"]);
     assert!(has(&args, "-DWASM_POSIX_THREAD_SLOT_DECL=2"));
     assert!(!has(&args, "--kandelo-thread-slots=2"));
+}
+
+#[test]
+fn links_the_glue_direct_syscall_path_only_when_asked() {
+    let args = build(&["--kandelo-direct-syscalls", "foo.c", "-o", "foo.wasm"]);
+    assert!(has(&args, "-DKANDELO_DIRECT_SYSCALLS"));
+    assert!(!has(&args, "--kandelo-direct-syscalls"));
+    let args = build(&["foo.c", "-o", "foo.wasm"]);
+    assert!(!has(&args, "-DKANDELO_DIRECT_SYSCALLS"));
 }
 
 #[test]
@@ -1242,7 +1251,7 @@ fn glue_compiles_stay_c() {
         &strings(&["/tmp/glue/channel_syscall.c"]),
         &toolchain(),
         WasmArch::Wasm32,
-        None,
+        &[],
     );
     assert!(!has(&args, "-fwasm-exceptions"));
 }

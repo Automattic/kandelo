@@ -1123,6 +1123,10 @@ Executable builds also declare the process's pthread concurrency limit through t
 
 The count is a resource limit, not a static memory slab reservation. The host dynamically reserves each four-page pthread control slot when `pthread_create()` succeeds and reuses exited slots within the same process.
 
+### In-thread kernel syscalls (experimental)
+
+`--kandelo-direct-syscalls` compiles the SDK's syscall glue with `-DKANDELO_DIRECT_SYSCALLS`. The program then imports `kernel.kernel_direct_syscall` and offers eligible syscalls to an in-thread kernel before the channel. On a kernel without the `direct-entry` feature every call falls back to the channel, so the program runs on any host. Shipped kernels do not have the feature yet. See [in-thread kernel](in-thread-kernel.md).
+
 ### Flags silently ignored
 
 These flags are common in build systems but irrelevant for Wasm:

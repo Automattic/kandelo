@@ -103,12 +103,11 @@ pub extern "C" fn kernel_direct_take_exited() -> u32 {
 const KERNEL_WORKER_THREAD: u32 = 1;
 
 /// Returned by [`kernel_direct_syscall`] when libc must use the channel.
-/// Distinct from every negated errno.
-pub const DIRECT_FALLBACK: i32 = 1;
+pub const DIRECT_FALLBACK: i32 = wasm_posix_shared::direct_entry::FALLBACK;
 /// The process exited during the syscall (a default signal action). The
 /// kernel Worker completes termination (doorbell, `kernel_direct_take_exited`);
 /// libc parks the thread until its Worker is retired.
-pub const DIRECT_EXITED: i32 = 2;
+pub const DIRECT_EXITED: i32 = wasm_posix_shared::direct_entry::EXITED;
 
 /// Bytes of kernel scratch each direct thread owns: the 72-byte channel
 /// header plus room for a staged path or an opaque record. Larger requests
@@ -600,6 +599,7 @@ const SYS_CLOCK_GETTIME: u32 = Syscall::ClockGettime as u32;
 const SYS_OPENAT: u32 = Syscall::Openat as u32;
 const SYS_FSTATAT: u32 = Syscall::Fstatat as u32;
 const SYS_LSEEK: u32 = Syscall::Seek as u32;
+const SYS_LLSEEK: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_LLSEEK;
 const SYS_PREAD: u32 = Syscall::Pread as u32;
 const SYS_PWRITE: u32 = Syscall::Pwrite as u32;
 
@@ -607,26 +607,9 @@ const CLOCK_REALTIME: i64 = wasm_posix_shared::clock::CLOCK_REALTIME as i64;
 const CLOCK_MONOTONIC: i64 = wasm_posix_shared::clock::CLOCK_MONOTONIC as i64;
 
 /// The syscalls this entry may run, before any per-call check. Everything
-/// else falls back. This list is the prototype's `MPSAFE` column.
+/// else falls back. libc offers only these (`wasm_posix_direct_entry_offered`).
 fn direct_syscall(nr: u32) -> bool {
-    matches!(
-        nr,
-        SYS_GETPID
-            | SYS_GETPPID
-            | SYS_CLOCK_GETTIME
-            | SYS_FSTAT
-            | SYS_STAT
-            | SYS_LSTAT
-            | SYS_FSTATAT
-            | SYS_OPEN
-            | SYS_OPENAT
-            | SYS_CLOSE
-            | SYS_READ
-            | SYS_WRITE
-            | SYS_PREAD
-            | SYS_PWRITE
-            | SYS_LSEEK
-    )
+    wasm_posix_shared::direct_entry::offered(nr)
 }
 
 /// What a descriptor refers to, for eligibility.
@@ -694,7 +677,7 @@ fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32) -> Option<bool> {
         },
         SYS_CLOSE => (fd_kind(proc, args[0] as i32) != FdKind::Other).then_some(false),
         SYS_PREAD | SYS_PWRITE => (fd_kind(proc, args[0] as i32) == FdKind::KernelFile).then_some(true),
-        SYS_LSEEK | SYS_FSTAT => {
+        SYS_LSEEK | SYS_LLSEEK | SYS_FSTAT => {
             matches!(fd_kind(proc, args[0] as i32), FdKind::KernelFile | FdKind::RootfsFile).then_some(false)
         }
         _ => Some(false),
