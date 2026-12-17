@@ -7,7 +7,7 @@ import { ENOENT } from "../../../host/src/vfs/vfs-errors";
 import { extractZipEntry, parseZipCentralDirectory, type ZipEntry } from "../../../host/src/vfs/zip";
 import { planLazyArchiveEntries } from "../../../host/src/vfs/lazy-archive-paths";
 import type { ManifestArchive } from "./manifest.ts";
-import { requireArchiveMembers, type ArchiveBundle } from "./validate.ts";
+import { requireArchiveContent, type ArchiveBundle } from "./validate.ts";
 
 export type ArtifactResolver = (artifact: string, owner?: string) => string;
 
@@ -29,12 +29,11 @@ export function lazyArchiveArtifact(archive: ManifestArchive): string {
 export function loadLazyArchive(archive: ManifestArchive, sourcePath: string): LoadedLazyArchive {
   const bytes = readFileSync(sourcePath);
   const integrity = { sha256: createHash("sha256").update(bytes).digest("hex"), bytes: bytes.length };
-  const required = archive.requiredMembers ?? [];
   const context = `${archive.package ?? archive.url} output ${sourcePath}`;
   let zipEntries: ZipEntry[];
   if (archive.format === "zstd") {
     const decoded = zstdDecompressSync(bytes, { maxOutputLength: 1024 * 1024 * 1024 });
-    const fileName = required[0];
+    const fileName = archive.member!;
     zipEntries = [{
       fileName,
       fileNameBytes: Buffer.from(fileName),
@@ -70,7 +69,7 @@ export function loadLazyArchive(archive: ManifestArchive, sourcePath: string): L
       throw new Error(`${context} symlink ${entry.fileName} target is not valid UTF-8`, { cause: error });
     }
   }
-  requireArchiveMembers(archive, zipEntries, context);
+  requireArchiveContent(zipEntries, context);
   planLazyArchiveEntries(archive.url, zipEntries, archive.base, symlinkTargets);
   return { archive, bytes, zipEntries, symlinkTargets, integrity };
 }
@@ -149,8 +148,9 @@ export function registerManifestLazyArchive(
       }),
     });
   }
-  for (const member of archive.requiredMembers ?? []) {
-    const path = archiveMemberPath(archive.base, member);
+  for (const entry of zipEntries) {
+    if (entry.isDirectory || entry.isSymlink) continue;
+    const path = archiveMemberPath(archive.base, entry.fileName);
     if (!fs.isPathDeferred(path)) throw new Error(`${archive.url}: ${path} must be deferred`);
   }
 }

@@ -645,25 +645,19 @@ function requireCompleteProductShellContract(
       );
     }
   }
-  // Asked of the TREE rather than of a list of URLs. The contract being checked
-  // is that the shipped shell can actually run each of these -- which is that
-  // the member is present and still deferred, not that some table mentions a
-  // URL. A URL is the archive's transport and lives in the fetch description
-  // the kernel carries without reading; a rebuild that changed one would fail
-  // this check while shipping exactly the right contents.
+  // The image's archive table names each lazy archive by the address its
+  // manifest line gives it, the same line each spec is read from. Every member
+  // of an archive defers to that entry, so its presence is the archive's.
+  const carried = new Set(fs.lazyEntries().archives.map(archive => archive.uri));
   for (const spec of [...SHELL_LAZY_ARCHIVE_SPECS, ...SHELL_OPTIONAL_LAZY_ARCHIVE_SPECS]) {
-    const member = `${spec.mountPrefix}${spec.requiredMember}`;
     if (!selectionIncludes(selection, spec.dependency)) {
-      if (imagePathExists(fs, member)) {
-        throw new Error(`partial shell carries ${member} from unselected ${spec.dependency}`);
+      if (carried.has(spec.archiveUrl)) {
+        throw new Error(`partial shell carries ${spec.archiveUrl} from unselected ${spec.dependency}`);
       }
       continue;
     }
-    if (!fs.isPathDeferred(member)) {
-      throw new Error(
-        `source-rootfs shell omitted production lazy archive ${spec.archiveUrl}` +
-          ` (${member} is not a deferred member of it)`,
-      );
+    if (!carried.has(spec.archiveUrl)) {
+      throw new Error(`source-rootfs shell omitted production lazy archive ${spec.archiveUrl}`);
     }
   }
   for (const path of ["/etc/gitconfig", "/etc/profile", "/home/projects"]) {
@@ -727,11 +721,11 @@ function requireLazyShellData(fs: KandeloImageFs, selection: ShellSelection): vo
       throw new Error(`source-rootfs shell must defer CA data ${path}`);
     }
   }
+  const carried = new Set(fs.lazyEntries().archives.map(archive => archive.uri));
   for (const spec of SHELL_LAZY_DATA_ARCHIVE_SPECS) {
     if (!selectionIncludes(selection, spec.dependency)) continue;
-    const path = `${spec.mountPrefix}${spec.requiredMember}`;
-    if (!fs.isPathDeferred(path)) {
-      throw new Error(`source-rootfs shell must defer optional data ${path}`);
+    if (!carried.has(spec.archiveUrl)) {
+      throw new Error(`source-rootfs shell must defer optional data ${spec.archiveUrl}`);
     }
   }
 }

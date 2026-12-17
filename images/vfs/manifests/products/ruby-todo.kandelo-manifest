@@ -16,7 +16,7 @@
 /var/log d 0755
 
 # @section runtime
-archive url=programs/ruby/ruby-runtime.zip base=/ required=usr/lib/ruby/4.0.0/bundler.rb package=ruby
+archive url=programs/ruby/ruby-runtime.zip base=/ package=ruby
 
 # @include dinit.kandelo-manifest#accounts
 # @include dinit.kandelo-manifest#services

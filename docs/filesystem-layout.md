@@ -202,7 +202,7 @@ and excludes its contents. An exact path excludes that entry and its subtree.
 /usr/bin/tool f 0755 artifact=programs/wasm32/tool.wasm lazy_url=kandelo-lazy:programs/wasm32/tool.wasm package=tool
 /usr/bin/tool-alias l 0777 target=/usr/bin/tool package=tool
 archive url=programs/tool-data.zip base=/usr fmode=0644 dmode=0755 package=tool
-lazy-archive url=kandelo-lazy:programs/wasm32/tool.zip base=/usr required=bin/tool,share/tool/help.txt package=tool
+lazy-archive url=kandelo-lazy:programs/wasm32/tool.zip base=/usr package=tool
 ```
 
 `lazy_url=` records the address fetched at runtime. With `artifact=`, the
@@ -219,12 +219,12 @@ and SHA-256 for verified first-use loading on Node.js and in the browser.
 ZIP modes are preserved by default for deferred archives. Use `fmode=`,
 `dmode=`, `uid=`, or `gid=` to override the defaults for newly installed
 members. Both forms accept `base=` as the mount prefix, which defaults to
-`/`. The comma-separated `required=` list is mandatory for a lazy archive.
-Each name must identify a regular file or symlink member; it proves the
-archive is installed. Symlink members are written into the image, so
-following one opens its target, which loads lazily if deferred.
-`format=zstd` declares a standalone compressed file with one required member
-and a `.zst` address. The builder looks up a lazy archive by `src=` when
+`/`. Every archive must contain at least one file or symlink. In a lazy
+archive, each regular file is deferred: opening any of them fetches and
+verifies the whole archive. Directories and symlinks are written into the
+image, so following a symlink opens its target, which loads lazily if
+deferred. `format=zstd` declares a standalone compressed file with a `.zst`
+address; `member=` names the file it decompresses to, relative to `base=`. The builder looks up a lazy archive by `src=` when
 specified, or by its address with the `kandelo-lazy:` prefix removed.
 
 The mkrootfs CLI accepts repeatable `--manifest-fragment` arguments in

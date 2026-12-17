@@ -143,16 +143,19 @@ function runResolverBundleFixture(fixture: ResolverBundleFixture): void {
   );
 }
 
+/** The fixture file each archive carries: a standalone file's own name. */
+function primaryMember(spec: ShellLazyArchiveSpec): string {
+  return spec.manifest?.member ?? `share/${spec.id}/primary`;
+}
+
 function archiveFor(
   spec: ShellLazyArchiveSpec,
   files: Record<string, Uint8Array> = {},
 ): Uint8Array {
   return zipSync({
-    ...Object.fromEntries((spec.manifest?.requiredMembers ?? [spec.requiredMember])
-      .map(member => [member, new TextEncoder().encode(`${spec.id} executable`)])),
+    [primaryMember(spec)]: new TextEncoder().encode(`${spec.id} executable`),
     ...Object.fromEntries((spec.manifest?.replaces ?? [])
       .map(path => path.slice(spec.mountPrefix.length))
-      .filter(member => !spec.manifest?.requiredMembers?.includes(member))
       .map(member => [member, new Uint8Array([0])])),
     [`share/${spec.id}/runtime.dat`]: new TextEncoder().encode(
       `${spec.id} runtime`,
@@ -600,9 +603,9 @@ describe("declared shell lazy-archive inputs", () => {
         expect(archive.zstdFileSize).toBe(executable.byteLength);
         expect(archive.entries).toEqual([]);
         expect(fs.lazyEntries().archives.map(({ uri }) => uri)).toEqual([spec.archiveUrl]);
-        expect(fs.stat(`${spec.mountPrefix}${spec.requiredMember}`).mode & 0o777).toBe(0o755);
+        expect(fs.stat(`${spec.mountPrefix}${primaryMember(spec)}`).mode & 0o777).toBe(0o755);
       } else {
-        expect(archive.entries.map((entry) => entry.fileName)).toContain(spec.requiredMember);
+        expect(archive.entries.map((entry) => entry.fileName)).toContain(primaryMember(spec));
         expect(recordedArchives(fs)).toEqual([
           { url: spec.archiveUrl, mountPrefix: spec.mountPrefix === "/"
             ? "/" : spec.mountPrefix.replace(/\/$/, "") },
@@ -610,50 +613,43 @@ describe("declared shell lazy-archive inputs", () => {
       }
       expect(archive.symlinkTargets).toEqual(new Map());
       expect(
-        fs.stat(`${spec.mountPrefix}${spec.requiredMember}`).size,
+        fs.stat(`${spec.mountPrefix}${primaryMember(spec)}`).size,
       ).toBe(`${spec.id} executable`.length);
     },
   );
 
-  it("indexes a docs archive whose requiredMember is a man page with no executable", () => {
+  it("indexes a docs archive that holds only a man page", () => {
     const spec = SHELL_LAZY_ARCHIVE_SPECS.find((candidate) =>
       candidate.id === "lsof-docs"
     )!;
+    const page = "share/man/man8/lsof.8";
     const bytes = zipSync({
-      [spec.requiredMember]: new TextEncoder().encode(".TH LSOF 8\n"),
+      [page]: new TextEncoder().encode(".TH LSOF 8\n"),
     });
     const path = writeArchive(basename(spec.resolverPath), bytes);
     const fs = KandeloImageFs.create();
 
     const archive = registerDeclaredShellLazyArchive(fs, spec, () => path);
 
-    expect(archive.entries.map((entry) => entry.fileName)).toEqual([
-      spec.requiredMember,
-    ]);
+    expect(archive.entries.map((entry) => entry.fileName)).toEqual([page]);
     expect(archive.symlinkTargets).toEqual(new Map());
-    expect(
-      fs.stat(`${spec.mountPrefix}${spec.requiredMember}`).size,
-    ).toBeGreaterThan(0);
+    expect(fs.stat(`${spec.mountPrefix}${page}`).size).toBeGreaterThan(0);
     expect(
       recordedArchives(fs).filter((entry) => entry.url === spec.archiveUrl),
     ).toHaveLength(1);
   });
 
-  it("fails when a docs archive is missing its declared requiredMember man page", () => {
+  it("fails when an archive holds only directories", () => {
     const spec = SHELL_LAZY_ARCHIVE_SPECS.find((candidate) =>
       candidate.id === "lsof-docs"
     )!;
-    const bytes = zipSync({
-      "share/man/man8/other.8": new TextEncoder().encode(".TH OTHER 8\n"),
-    });
+    const bytes = zipSync({ "share/man/man8/": new Uint8Array() });
     const path = writeArchive(basename(spec.resolverPath), bytes);
     const fs = KandeloImageFs.create();
 
     expect(() =>
       registerDeclaredShellLazyArchive(fs, spec, () => path)
-    ).toThrow(
-      /lsof-docs output .* must contain exactly one regular member share\/man\/man8\/lsof\.8; found 0/,
-    );
+    ).toThrow(/lsof-docs output .* contains no files or symlinks/);
     expect(recordedArchives(fs)).toEqual([]);
   });
 
@@ -668,21 +664,6 @@ describe("declared shell lazy-archive inputs", () => {
     ).toThrow(
       "direct dependency vim-browser-bundle is available, but vim.zip was not found",
     );
-  });
-
-  it("rejects a valid ZIP from the wrong bundle before changing the VFS", () => {
-    const vim = SHELL_LAZY_ARCHIVE_SPECS.find(spec => spec.dependency === "vim-browser-bundle")!;
-    const nethack = SHELL_LAZY_ARCHIVE_SPECS.find(spec => spec.dependency === "nethack-browser-bundle")!;
-    const wrongPath = writeArchive(basename(nethack.resolverPath), archiveFor(nethack));
-    const fs = KandeloImageFs.create();
-
-    expect(() =>
-      registerDeclaredShellLazyArchive(fs, vim, () => wrongPath),
-    ).toThrow(
-      /vim-browser-bundle output .* must contain exactly one regular member bin\/vim; found 0/,
-    );
-    expect(() => fs.stat("/usr/bin/vim")).toThrow();
-    expect(recordedArchives(fs)).toEqual([]);
   });
 
   it("reports a corrupt declared output as an invalid lazy ZIP", () => {

@@ -7,7 +7,6 @@
       "id": "flang",
       "resolverPath": "programs/wasm32/flang.zip",
       "mountPrefix": "/usr/",
-      "requiredMember": "bin/flang",
       "requires": [
         "kandelo-sdk-browser-bundle"
       ]
@@ -18,7 +17,6 @@
       "id": "zig",
       "resolverPath": "programs/wasm32/zig.zip",
       "mountPrefix": "/usr/",
-      "requiredMember": "bin/zig",
       "requires": [
         "kandelo-sdk-browser-bundle",
         "wasm-fork-instrument"
@@ -30,7 +28,6 @@
       "id": "swift",
       "resolverPath": "programs/wasm32/swift.zip",
       "mountPrefix": "/usr/",
-      "requiredMember": "bin/swift-frontend",
       "requires": [
         "kandelo-sdk-browser-bundle",
         "wasm-fork-instrument"
@@ -42,7 +39,6 @@
       "id": "d",
       "resolverPath": "programs/wasm32/d.zip",
       "mountPrefix": "/usr/",
-      "requiredMember": "bin/ldc2",
       "requires": [
         "kandelo-sdk-browser-bundle",
         "wasm-fork-instrument"

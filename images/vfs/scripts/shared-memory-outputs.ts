@@ -53,7 +53,6 @@ export function installSharedMemoryOutputs(fs: KandeloImageFs, outputs: readonly
       url: `kandelo-lazy:${archive.resolverPath}`,
       base: path.slice(0, -"/program.wasm".length),
       package: output.packageName,
-      requiredMembers: ["program.wasm"],
       fmodePolicy: "fixed",
       uid: 0,
       gid: 0,
@@ -62,7 +61,9 @@ export function installSharedMemoryOutputs(fs: KandeloImageFs, outputs: readonly
     const loaded = loadLazyArchive(declaration, archive.path);
     if (loaded.integrity.bytes !== archive.bytes || loaded.integrity.sha256 !== archive.sha256)
       throw Error('Shared-memory package output changed');
-    if (loaded.zipEntries.length !== 1) throw Error('Invalid shared-memory package archive');
+    const [only] = loaded.zipEntries;
+    if (loaded.zipEntries.length !== 1 || only.fileName !== 'program.wasm' || only.isDirectory || only.isSymlink)
+      throw Error('Invalid shared-memory package archive');
     registerManifestLazyArchive(fs, loaded);
     fs.chmod(path, 0o755);
     installed.set(sourceSha256, archive.sha256);

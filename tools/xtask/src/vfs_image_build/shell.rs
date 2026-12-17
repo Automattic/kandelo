@@ -114,7 +114,11 @@ fn stage_generated(entries: &mut [Entry], artifact: &str, bytes: Vec<u8>) -> Res
 #[derive(Default)]
 struct ShellPlan {
     stages: Vec<Vec<Entry>>,
+    /// Lazy files of unselected packages, by path, with their manifest location.
     omitted: BTreeMap<String, String>,
+    /// Lazy archives of unselected packages, by address, with their manifest
+    /// location.
+    omitted_archives: BTreeMap<String, String>,
 }
 
 /// The lazy archives of the optional packages this shell carries: those a
@@ -172,8 +176,8 @@ fn optional_archives(
         let base = spec.mount_prefix.strip_suffix('/').unwrap_or(&spec.mount_prefix);
         let base = if base.is_empty() { "/" } else { base };
         let line = format!(
-            "lazy-archive url=kandelo-lazy:{} base={base} required={} package={} id={}",
-            spec.resolver_path, spec.required_member, spec.name, spec.id,
+            "lazy-archive url=kandelo-lazy:{} base={base} package={} id={}",
+            spec.resolver_path, spec.name, spec.id,
         );
         let location = format!("optional-packages.json: {}", spec.name);
         entries.push(parse_entry(&line, location)?.expect("archive declaration"));
@@ -228,20 +232,23 @@ fn prepare_stages(
                     || (matches!(section.as_str(), "demo" | "rust-sdk")
                         && entry.package.as_deref() == Some("shell"));
                 if !include {
-                    let paths = match &entry.content {
-                        Content::Archive(archive) => archive.required_deferred_paths().collect(),
+                    match &entry.content {
+                        Content::Archive(archive) => {
+                            if let Some(url) = archive.lazy_url() {
+                                plan.omitted_archives
+                                    .insert(url.to_owned(), entry.location.clone());
+                            }
+                        }
                         Content::Artifact {
                             lazy_url: Some(_), ..
                         }
-                        | Content::Lazy { .. } => {
-                            vec![entry.path.clone()]
+                        | Content::Lazy { .. }
+                            if !entry.replaces.contains(&entry.path) =>
+                        {
+                            plan.omitted
+                                .insert(entry.path.clone(), entry.location.clone());
                         }
-                        _ => Vec::new(),
-                    };
-                    for path in paths {
-                        if !entry.replaces.contains(&path) {
-                            plan.omitted.insert(path, entry.location.clone());
-                        }
+                        _ => {}
                     }
                 }
                 include
@@ -283,7 +290,11 @@ fn prepare_stages(
     Ok(plan)
 }
 
-fn check_image(image: &[u8], omitted: &BTreeMap<String, String>) -> Result<(), String> {
+fn check_image(
+    image: &[u8],
+    omitted: &BTreeMap<String, String>,
+    omitted_archives: &BTreeMap<String, String>,
+) -> Result<(), String> {
     let (offset, length) = kandelo_image_span(&image)
         .map_err(|error| format!("inspect shell image container: {error:?}"))?;
     let body = image
@@ -309,6 +320,22 @@ fn check_image(image: &[u8], omitted: &BTreeMap<String, String>) -> Result<(), S
                 ));
             }
             Err(error) => return Err(format!("{location}: inspect omitted {path}: {error:?}")),
+        }
+    }
+    if !omitted_archives.is_empty() {
+        let deferred = fs
+            .deferred_section()
+            .map_err(|error| format!("read shell image archives: {error:?}"))?;
+        for archive in deferred.iter().flat_map(|section| &section.archives) {
+            if let Some(location) = std::str::from_utf8(&archive.uri)
+                .ok()
+                .and_then(|uri| omitted_archives.get(uri))
+            {
+                return Err(format!(
+                    "{location}: partial shell contains unselected archive {}",
+                    String::from_utf8_lossy(&archive.uri)
+                ));
+            }
         }
     }
     Ok(())
@@ -365,7 +392,11 @@ fn build_shell(
     if epoch > MAX_TIMESTAMP_SECONDS {
         return Err("SOURCE_DATE_EPOCH exceeds the supported range".into());
     }
-    let ShellPlan { stages, omitted } = prepare_stages(repo, selection, optional)?;
+    let ShellPlan {
+        stages,
+        omitted,
+        omitted_archives,
+    } = prepare_stages(repo, selection, optional)?;
     if !optional.is_empty() {
         println!(
             "Adding optional packages to the standard shell: {}",
@@ -391,7 +422,7 @@ fn build_shell(
             timestamp: epoch * 1000,
         },
     )?;
-    check_image(&image, &omitted)?;
+    check_image(&image, &omitted, &omitted_archives)?;
     let bytes = compress_image(&image).map_err(|error| format!("compress shell image: {error}"))?;
     let eager = eager.expect("measured shell content");
     if let Some(report) = check_budget(&budget, &budget_path, &eager, bytes.len() as u64, optional)? {
@@ -467,7 +498,10 @@ mod tests {
         assert_eq!(entries[0].path, "/bin/bash");
         assert!(entries[0].materialize);
         assert!(entries.iter().any(|entry| entry.path == "/usr/bin/less"));
-        assert!(plan.omitted.contains_key("/usr/bin/vim"));
+        assert!(
+            plan.omitted_archives
+                .contains_key("kandelo-lazy:programs/wasm32/vim.zip")
+        );
         assert!(!plan.omitted.contains_key("/usr/bin/less"));
         assert!(!plan.omitted.contains_key("/usr/bin/gettext"));
         assert!(
@@ -487,11 +521,11 @@ mod tests {
         ));
     }
 
-    fn has_archive(plan: &ShellPlan, owner: &str, path: &str) -> bool {
+    fn has_archive(plan: &ShellPlan, owner: &str, url: &str) -> bool {
         plan.stages.iter().flatten().any(|entry| {
             entry.package.as_deref() == Some(owner)
                 && matches!(&entry.content, Content::Archive(archive)
-                    if archive.required_deferred_paths().any(|member| member == path))
+                    if archive.lazy_url() == Some(url))
         })
     }
 
@@ -508,12 +542,12 @@ mod tests {
 
         selection.packages.insert("kandelo-sdk-browser-bundle".into());
         let partial = prepare_stages(&repo, Some(&selection), &BTreeSet::new()).unwrap();
-        assert!(has_archive(&partial, "flang-browser-bundle", "/usr/bin/flang"));
-        assert!(!has_archive(&partial, "zig-browser-bundle", "/usr/bin/zig"));
+        assert!(has_archive(&partial, "flang-browser-bundle", "kandelo-lazy:programs/wasm32/flang.zip"));
+        assert!(!has_archive(&partial, "zig-browser-bundle", "kandelo-lazy:programs/wasm32/zig.zip"));
 
         selection.packages.extend(["zig-browser-bundle".into(), "wasm-fork-instrument".into()]);
         let partial = prepare_stages(&repo, Some(&selection), &BTreeSet::new()).unwrap();
-        assert!(has_archive(&partial, "zig-browser-bundle", "/usr/bin/zig"));
+        assert!(has_archive(&partial, "zig-browser-bundle", "kandelo-lazy:programs/wasm32/zig.zip"));
     }
 
     #[test]
@@ -563,7 +597,7 @@ mod tests {
                 .map(|entry| match entry.content {
                     Content::Archive(archive) => (
                         entry.package.unwrap(),
-                        archive.required_deferred_paths().collect::<Vec<_>>(),
+                        archive.lazy_url().unwrap().to_owned(),
                     ),
                     _ => panic!("optional package is not an archive"),
                 })
@@ -573,8 +607,8 @@ mod tests {
         assert_eq!(
             paths(archives(&["zig-browser-bundle", "flang-browser-bundle"]).unwrap()),
             [
-                ("flang-browser-bundle".to_string(), vec!["/usr/bin/flang".to_string()]),
-                ("zig-browser-bundle".to_string(), vec!["/usr/bin/zig".to_string()]),
+                ("flang-browser-bundle".to_string(), "kandelo-lazy:programs/wasm32/flang.zip".to_string()),
+                ("zig-browser-bundle".to_string(), "kandelo-lazy:programs/wasm32/zig.zip".to_string()),
             ]
         );
         let error = archives(&["ffmpeg"]).err().unwrap();
