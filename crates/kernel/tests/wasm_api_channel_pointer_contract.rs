@@ -74,7 +74,7 @@ fn message_exports_never_borrow_a_guest_address_as_kernel_memory() {
                 .map(|offset| receive + offset)
                 .expect("recvmsg must end its active retry before publication");
             let publish = body
-                .find("received.publish(proc, &mut host, advisory_locks)")
+                .find("received.publish(proc, &mut *host, advisory_locks)")
                 .expect("recvmsg must publish through the shared receiver");
             assert!(receive < end_retry && end_retry < publish);
             let receiver = include_str!("../../runtime-core/src/guest_recvmsg.rs");
