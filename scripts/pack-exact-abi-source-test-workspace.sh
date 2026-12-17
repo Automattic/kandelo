@@ -178,7 +178,9 @@ prepare_source_test_rootfs() {
         [ -f "$source_root/scripts/build-rootfs.sh" ] &&
         [ ! -L "$source_root/scripts/build-rootfs.sh" ] ||
         fail "source checkout lacks the exact rootfs builder"
-    printf '%s\n' 'default_install = "eager"' > "$packages_config"
+    # A package-free rootfs: an empty package list, and any output a later
+    # list adds installs eagerly.
+    : > "$packages_config"
     (
         cd "$source_root"
         bash scripts/dev-shell.sh bash -euo pipefail -c '
@@ -188,7 +190,7 @@ prepare_source_test_rootfs() {
               ROOTFS_PACKAGES_CONFIG="$2" \
               ROOTFS_PACKAGE_MANIFEST="$3" \
               ROOTFS_OUT="$1" \
-              bash scripts/build-rootfs.sh
+              bash scripts/build-rootfs.sh --default-install eager
         ' -- "$output" "$packages_config" "$package_manifest"
     )
     validate_regular_artifact "$output" \
@@ -258,7 +260,7 @@ pack_workspace() {
     prepare_source_test_rootfs \
         "$source_root" \
         "$prepared_rootfs" \
-        "$private/rootfs-packages.toml" \
+        "$private/rootfs-package-list.kandelo-manifest" \
         "$private/rootfs-packages.kandelo-manifest"
     [ "$(validate_source_checkout "$source_root")" = "$source_identity" ] ||
         fail "source identity changed while preparing the test rootfs"

@@ -3935,9 +3935,8 @@ export const LAZY_BINARIES_URL_PREFIX = "binaries/";
 
 /**
  * The resolver relPath a lazy asset URL names, or `null` when the URL is not
- * resolver-eligible. The image builder percent-encodes each path segment
- * (`encodeBinaryUrlPath` in `scripts/generate-rootfs-package-manifest.mjs`),
- * so segments decode before the portable-path check. A URL whose decoded
+ * resolver-eligible. A manifest's `lazy_url=` may percent-encode path
+ * segments, so segments decode before the portable-path check. A URL whose decoded
  * remainder is not a portable resolver path (aliases such as `..`, `.`, empty
  * segments, malformed encoding) never reaches the resolver.
  */
