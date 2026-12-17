@@ -28,8 +28,7 @@ The maintainer approved an independent merge gate for asynchronous delivery,
 job control, `alarm()` and `ITIMER_REAL`. CPU-time timers require actual CPU
 accounting. Stock PHP timeout validation remains the gate for removing its
 runtime interrupt hook.
-[Capture and sink prototype](../measurements/2026-12-06-signal-safepoint-fork-prototype.md) ·
-[Split-poll prototype](../measurements/2026-12-06-signal-safepoint-cold-poll.md) ·
+
 [SDK fixture](../../host/test/fixtures/signal-checkpoint.c)
 
 ## Current delivery path
