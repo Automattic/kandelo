@@ -1,0 +1,1 @@
+**The CI base image carries skopeo.** `ghcr.io/kandelo-dev/brew/kandelo-ci-base` now installs `skopeo`, so `brew pr-pull` can upload bottles to GitHub Packages from inside the Kandelo container, as Homebrew publishes from its own image.
