@@ -1778,7 +1778,7 @@ rollout.
 ### Default search directories
 
 Inside Kandelo, `cc` and `c++` search `/usr/local/include` and
-`/usr/local/lib` without being asked, as a Unix compiler does, so a
+`/usr/local/lib` without being asked, as compilers on Linux and macOS do, so a
 program builds against what `make install` or Homebrew put under
 `/usr/local` with no `-I` or `-L`. On Linux, clang and GCC search
 `/usr/local/include` before `/usr/include`, and Homebrew relies on that:
@@ -1802,6 +1802,20 @@ first. The SDK names them itself, after `-nostdinc++`, because clang would
 otherwise search them after every `-isystem` directory. A link passes
 `-L/usr/local/lib` after the caller's `-L` directories, so wasm-ld searches
 it before the sysroot's `lib`.
+
+That library order differs from Linux and macOS, which search
+`/usr/local/lib` after the system's libraries though they search
+`/usr/local/include` first. A library installed in both places then
+compiles against the `/usr/local` header and links the system's library.
+There, the dynamic loader, which picks the library a program runs with, or
+Homebrew's keg-only formulae, which keep such libraries out of
+`/usr/local`, keep that from mattering. Kandelo links statically, so the
+library linked is the one the program runs, and Homebrew applies its
+macOS keg-only reasons only on macOS. Homebrew's libxcrypt, for one,
+installs `crypt.h` and `libcrypt.a` into `/usr/local` beside the sysroot's
+own, and the two declare different `struct crypt_data` layouts. Kandelo
+searches both `/usr/local` directories first, so a program's header and
+library come from the same install.
 
 `-nostdinc` and `-nostdlibinc` leave out `/usr/local/include`, as they
 leave out clang's own directories. `-nostdlib` and `-nodefaultlibs` keep

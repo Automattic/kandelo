@@ -40,9 +40,20 @@ pub const GUEST_LOCAL_INCLUDE_DIR: &str = "/usr/local/include";
 pub const GUEST_LOCAL_LIB_DIR: &str = "/usr/local/lib";
 
 /// Where a build for a Kandelo guest finds the guest's `/usr/local/include`
-/// and `/usr/local/lib`, which it searches as a Unix compiler does: after
-/// the caller's `-I`, `-isystem` and `-L` directories and before the
-/// sysroot's, the headers as system headers.
+/// and `/usr/local/lib`: after the caller's `-I`, `-isystem` and `-L`
+/// directories and before the sysroot's, the headers as system headers.
+///
+/// WHY the libraries before the sysroot's: Linux and macOS search
+/// `/usr/local/lib` after the system's libraries, though they search
+/// `/usr/local/include` before the system's headers. A library in both
+/// places then compiles against the `/usr/local` header and links the
+/// system's library. There, the dynamic loader or keg-only formulae keep
+/// that from mattering. Kandelo links statically, so the library linked is
+/// the one the program runs, and Homebrew's macOS-only keg-only reasons
+/// don't apply here, so libxcrypt installs `crypt.h` and `libcrypt.a` into
+/// `/usr/local` beside the sysroot's own. Searching both `/usr/local`
+/// directories first keeps a program's header and library from the same
+/// install.
 ///
 /// WHY only for the guest: the directories belong to the system the
 /// compiler runs on. Inside Kandelo that is the guest, as on Linux, where

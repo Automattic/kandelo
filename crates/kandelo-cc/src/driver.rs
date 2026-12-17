@@ -956,7 +956,9 @@ fn build_clang_args_internal(
         }
         // The guest's local libraries (`toolchain::LocalDirs`), after every
         // `-L` the caller gave, so clang passes it to wasm-ld after them and
-        // before the sysroot's `lib`. Like clang's own directory, it stays
+        // before the sysroot's `lib`, as its headers come before the
+        // sysroot's (see `toolchain::LocalDirs` for why this differs from
+        // Linux and macOS). Like clang's own directory, it stays
         // with `-nostdlib`, which leaves out libraries, not directories.
         if let Some(lib) = &toolchain.local_dirs.lib {
             args.push(format!("-L{lib}"));
