@@ -9,3 +9,14 @@
 # exec cost two. Kandelo's other images keep bash as /bin/sh.
 /usr/bin/dash f 0755 artifact=dash package=dash
 /bin/sh l 0777 0 0 target=/usr/bin/dash package=dash replaces=/bin/sh
+
+# @section skopeo
+# Homebrew uploads bottles to GitHub Packages with skopeo (`brew pr-pull`),
+# so publishing runs in this image, as homebrew-core publishes in Homebrew's
+# own. skopeo reads its signature policy and registry settings from
+# /etc/containers; the package installs upstream's defaults.
+/usr/bin/skopeo f 0755 artifact=skopeo package=skopeo
+/etc/containers d 0755 0 0
+/etc/containers/policy.json f 0644 artifact=skopeo-policy package=skopeo
+/etc/containers/registries.d d 0755 0 0
+/etc/containers/registries.d/default.yaml f 0644 artifact=skopeo-registries package=skopeo
