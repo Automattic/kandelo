@@ -77,6 +77,7 @@ kernel.
 | `pread`, `pwrite` | the descriptor is a tmpfs file |
 | `fstat`, `lseek` | the descriptor is a tmpfs or rootfs file |
 | `close` | the descriptor is a tmpfs or rootfs file or a kernel pipe |
+| `futex` | `FUTEX_WAKE` or `FUTEX_WAKE_BITSET`; a wait uses the channel |
 
 A call from a thread of a process image that `exec` replaced always falls
 back: the channel path answers it with the exec retirement marker, which ends
@@ -180,7 +181,9 @@ The doorbell is also rung when a direct call produced wake records that a
 request the kernel Worker parked on the channel path may be waiting for. The
 kernel Worker publishes whether it holds such requests
 (`kernel_direct_set_host_interest`) as the last step of each of its entries,
-under the lock.
+under the lock. A direct `FUTEX_WAKE` that ends waits the kernel parked
+(`wait_park`) also rings it, so the kernel Worker publishes each waiter's
+result to its channel.
 
 ## Failure rules
 

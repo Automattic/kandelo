@@ -123,6 +123,9 @@ describe("libc's direct syscall glue", () => {
     for (const nr of [ABI_SYSCALLS.Read, ABI_SYSCALLS.Write]) {
       expect(counted(counts, nr).direct, `syscall ${nr}`).toBeGreaterThanOrEqual(400);
     }
+    // The condition-variable handoff wakes a futex waiter at least once per
+    // round; the wakes run directly, the waits through the channel.
+    expect(counted(counts, ABI_SYSCALLS.Futex).direct, JSON.stringify(counts)).toBeGreaterThanOrEqual(200);
   });
 
   it("runs the threaded program unchanged on an ordinary kernel", async () => {

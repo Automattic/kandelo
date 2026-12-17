@@ -89,6 +89,8 @@ for (const kind of ["direct-entry", "ordinary"] as const) {
           for (const nr of [ABI_SYSCALLS.Read, ABI_SYSCALLS.Write]) {
             expect(counted(counts, nr).direct, `syscall ${nr}: ${JSON.stringify(counts)}`).toBeGreaterThanOrEqual(400);
           }
+          // The condition-variable handoff's futex wakes run directly.
+          expect(counted(counts, ABI_SYSCALLS.Futex).direct, JSON.stringify(counts)).toBeGreaterThanOrEqual(200);
         } else {
           expect(counted(counts, ABI_SYSCALLS.Getpid).direct).toBeGreaterThanOrEqual(101);
           for (const nr of [ABI_SYSCALLS.Read, ABI_SYSCALLS.Write]) {

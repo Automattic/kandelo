@@ -457,7 +457,14 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
   const timeoutPromise = new Promise<never>((_, reject) => {
     timeoutId = setTimeout(
-      () => reject(new Error(`Program timed out after ${timeout}ms`)),
+      // Carry what the program said before it stopped: a hang is otherwise
+      // indistinguishable from slowness.
+      () => reject(new Error(
+        `Program timed out after ${timeout}ms\n`
+        + `stdout (tail): ${JSON.stringify(stdout.slice(-2000))}\n`
+        + `stderr (tail): ${JSON.stringify(stderr.slice(-2000))}\n`
+        + `host diagnostics: ${JSON.stringify(hostDiagnostics.slice(-20))}`,
+      )),
       timeout,
     );
   });
