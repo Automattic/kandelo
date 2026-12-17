@@ -48,11 +48,24 @@ WebKit/JavaScriptCore — Safari on every device, and Bun — a shared
 `maxByteLength` are charged against one process-wide reservation pool the
 moment the object is constructed, whether or not a single page is ever
 touched. When the pool is exhausted the constructor throws `Out of memory`
-with resident memory still low, and there is no recovery except declaring
-smaller ceilings. V8 and SpiderMonkey reserve address space lazily, so a
-ceiling that is invisible on Chrome, Firefox, and Node can still make Safari
-fail. Before adding or raising any ceiling, ask what it costs on the engine
-that charges it, and check whether the ceiling can even be reached. The
+with resident memory still low. Retired memories keep their charge until the
+collector runs, so a refusal caused by them clears after collection, and the
+allocator retries it (see "Process memory reclamation" in
+`docs/browser-support.md`). Live ceilings do not clear: only smaller
+declarations make room for them. V8 charges no ceiling, but it reserves a
+fixed 8 GiB of address space for every wasm32 memory, so a Chromium renderer
+holds about 125 live plus uncollected memories whatever their maximum.
+SpiderMonkey reserves lazily. A ceiling that is invisible on Chrome, Firefox,
+and Node can still make Safari fail. Before adding or raising any ceiling,
+ask what it costs on the engine that charges it, and check whether the
+ceiling can even be reached.
+
+Garbage-collection timing is a platform boundary here, not a mechanism to
+lean on. No JavaScript API frees a `WebAssembly.Memory`, so the allocator's
+retirement pace, its collection-pressure hook and its refusal retry all
+compensate with timers and deadlines. Keep ownership and correctness
+independent of collection; let timing decide only when a waiting allocation
+proceeds, and point each timing-based site's WHY comment at that section. The
 machine's filesystem metadata and caches live in the kernel's linear memory
 (see `docs/architecture.md`, "Filesystem"). Ephemeral rootfs/tmpfs content
 also remains resident, but experimental persistent image data uses positioned

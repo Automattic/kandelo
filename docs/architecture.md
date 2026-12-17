@@ -3443,12 +3443,15 @@ dated Node, Chromium, Firefox, and WebKit measurements and their limitations
 are recorded in
 [`docs/measurements/2026-07-28-process-memory-retirement-rss.md`](measurements/2026-07-28-process-memory-retirement-rss.md).
 
-Fork first checks live-memory capacity and the retired-generation count and
-byte thresholds synchronously. If retired debt is already saturated, fork
-returns `EAGAIN` before constructing or copying another address space. It
-cannot wait asynchronously at that point: a sibling thread could mutate the
-parent memory while the caller yielded, changing the purported syscall-time
-snapshot.
+Fork checks live-memory capacity and the retired-generation count and byte
+thresholds before it constructs or copies another address space. If retired
+generations fill those thresholds, or the engine refuses the new memory while
+retired ones await collection, the calling thread stays parked in `fork` and
+the host waits. It then checks the parent's generation again and copies with
+no yield in between: a sibling thread could otherwise change the parent
+between the check and the copy. Fork returns `EAGAIN` only when the wait
+reaches its deadline; see
+[Process memory reclamation](browser-support.md#process-memory-reclamation).
 
 Once admitted, the host captures the parent's current memory length before the
 first asynchronous host operation. The current source candidate acquires and
@@ -3458,7 +3461,8 @@ collection realm reproduces native reservation refusal in controlled tests.
 The optional asynchronous allocator boundary still charges its temporary
 snapshot and pending child backing, including concurrent pending allocations,
 and rechecks guest growth before publishing a constructed memory. Native
-constructor exhaustion maps to `ENOMEM` without changing unrelated errors.
+constructor exhaustion maps to `ENOMEM` when no retired memory awaits
+collection, without changing unrelated errors.
 Machine shutdown closes creator admission before draining admitted work.
 If Rust exits a fork child while replay readiness is pending, the exact
 process-exit owner cancels that replay with its already-published teardown.
