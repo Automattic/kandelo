@@ -11457,7 +11457,7 @@ order:
 3. `sysroot64` — provisions the wasm64 musl sysroot the same way
 4. `sdk` — verifies the `wasm32posix-cc` toolchain wrappers resolve against `sysroot`
 5. `engine` — builds every package in the local-build graph, including the kernel: `cargo build` with `-Z build-std=core,alloc` targeting `wasm32-unknown-unknown`, then copies `kandelo-kernel.wasm` to `host/wasm/`
-6. `rootfs` — builds the canonical rootfs image via `scripts/build-rootfs.sh`, which invokes the `mkrootfs` CLI (`tools/mkrootfs/`) against the top-level `rootfs.kandelo-manifest` + `images/rootfs/` source tree, stamps the current `ABI_VERSION` into image metadata, and writes `host/wasm/rootfs.kandelo-disk`
+6. `rootfs` — builds the canonical rootfs image via `scripts/build-rootfs.sh`, which writes the package fragment with `xtask vfs-image prepare-rootfs` and assembles the top-level `rootfs.kandelo-manifest` + `images/rootfs/` source tree with `xtask vfs-image build`, stamps the current `ABI_VERSION` into image metadata, and writes `host/wasm/rootfs.kandelo-disk`
 7. `host-dist` — builds the TypeScript host via `npm run build` (tsup → ESM + CJS)
 
 ```bash
@@ -11471,7 +11471,7 @@ step that `./run.sh setup` does not run: use `./run.sh build programs`
 (`scripts/build-programs.sh`) when you need them, e.g. for the wasm64
 Vitest cases or benchmark suites.
 
-`host/wasm/` is gitignored — `rootfs.kandelo-disk`, `kernel.wasm`, and the rest are built artifacts. `tools/mkrootfs/` is the source of the image-builder CLI; the canonical owners/modes/sticky-bits live in `rootfs.kandelo-manifest`, the file content under `images/rootfs/`.
+`host/wasm/` is gitignored — `rootfs.kandelo-disk`, `kernel.wasm`, and the rest are built artifacts. `cargo xtask vfs-image` builds the image; the canonical owners/modes/sticky-bits live in `rootfs.kandelo-manifest`, the file content under `images/rootfs/`.
 
 Manifest node paths and archive mount points use canonical absolute POSIX
 paths. ZIP archives ingested by `mkrootfs` require byte-exact UTF-8 canonical

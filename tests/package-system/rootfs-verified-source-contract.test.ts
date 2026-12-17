@@ -240,7 +240,8 @@ describe("source-rootfs verified archive contract", () => {
     );
     expect(wrapper).toContain("ROOTFS_STAGE_RESOLVER_BINARIES=1");
     expect(wrapper).toContain("ROOTFS_SEALED_BUILD=1");
-    expect(builder).toContain("--stage-resolver-binaries");
+    expect(builder).toContain("vfs-image prepare-rootfs");
+    expect(builder).toContain('--stage "$ROOTFS_BINARIES_DIR"');
     expect(builder).toContain("node_modules/tsx/dist/cli.mjs");
     expect(buildToml).toContain('"package-lock.json"');
     // Revision 12 invalidates images created before default rootfs builds

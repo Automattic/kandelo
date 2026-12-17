@@ -336,7 +336,11 @@ The base rootfs composes the repository's `rootfs.kandelo-manifest` and
 record lazy addresses, sizes, digests, and original-program companions in a
 build-local fragment. It passes the base manifest and that fragment to
 `xtask vfs-image build`. Both commands run in the resolver's own executable.
-Standalone `mkrootfs` builds can use custom manifests. The shell recipe
+A direct `scripts/build-rootfs.sh` run uses the same two commands, but asks
+the repository's binary resolver which file serves each output
+(`scripts/resolve-rootfs-package-sources.mjs`) and passes those paths to
+`prepare-rootfs --sources`. The package list is always a manifest fragment;
+the earlier TOML package configuration is no longer read. The shell recipe
 uses `xtask vfs-image build-shell` to extend the resolved rootfs artifact
 and preserve its kernel ABI. The same command accepts the package selection
 for a partial shell.
@@ -1931,13 +1935,15 @@ immutable originals before executable links, retaining scalar/package layouts
 and revalidating originals before each executable mutation. Default asset
 collection binds original paths to the same selected executable generation;
 missing executables cannot bypass that binding through literal-path fallback.
-The rootfs manifest generator also consumes these dependency bindings, either
+`xtask vfs-image prepare-rootfs` also consumes these dependency bindings, either
 through the inherited variable or explicit `--original-inputs` argument
-(`ROOTFS_ORIGINAL_INPUTS` for `build-rootfs.sh`). Both eager and lazy programs
-retain readonly lazy originals; unrelated data files remain ordinary data.
-Standalone selected SourceOnly trees consult their recorded declarations even
-if a program's original reference was stripped. An opaque resolved-output map
-without local prepared bytes cannot be combined with original bindings yet.
+(`ROOTFS_ORIGINAL_INPUTS` for `build-rootfs.sh`). Without either, a direct
+rootfs build asks the binary resolver for each output's original and passes
+what it finds in the same format; Rust checks every binding against the
+program's own reference. Both eager and lazy programs retain readonly lazy
+originals; unrelated data files remain ordinary data. Standalone selected
+SourceOnly trees consult their recorded declarations even if a program's
+original reference was stripped.
 Generated references must round-trip through the image-owned lazy grammar;
 unsupported original names are refused before registration, including literal
 percent escapes that would otherwise name a different file after decoding.
