@@ -192,6 +192,16 @@ fn request(name: &str, args: &[String]) -> Option<Vec<u8>> {
             fields.push((key, size));
         }
     }
+    // The local directories this driver searches without being asked
+    // (`toolchain::LocalDirs`) that hold files: the supervisor delegates
+    // only when the native tool can search them too.
+    if super::Tool::from_driver_name(name).is_some_and(|tool| matches!(tool, super::Tool::Cc | super::Tool::Cxx)) {
+        for dir in [crate::toolchain::GUEST_LOCAL_INCLUDE_DIR, crate::toolchain::GUEST_LOCAL_LIB_DIR] {
+            if std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some()) {
+                fields.push(("searched-dir", dir));
+            }
+        }
+    }
     fields.extend(args.iter().map(|arg| ("arg", arg.as_str())));
     fields.extend(env.iter().map(|entry| ("env", entry.as_str())));
     if fields.iter().any(|(_, value)| value.contains('\0')) {

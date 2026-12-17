@@ -24,6 +24,66 @@ pub struct Toolchain {
     /// compile without it. The compiler driver sets it; argument builders
     /// only read it.
     pub calltypes_plugin: Option<CallTypesPlugin>,
+    /// The system's local header and library directories, searched after
+    /// the caller's own and before the sysroot's (`LocalDirs`). Set only for
+    /// a build for a Kandelo guest.
+    pub local_dirs: LocalDirs,
+}
+
+/// The guest's local header directory, which a Unix compiler searches by
+/// default: what the administrator, `make install` and Homebrew install
+/// under `/usr/local` (docs/filesystem-layout.md).
+pub const GUEST_LOCAL_INCLUDE_DIR: &str = "/usr/local/include";
+
+/// The guest's local library directory, searched by default as
+/// `GUEST_LOCAL_INCLUDE_DIR` is.
+pub const GUEST_LOCAL_LIB_DIR: &str = "/usr/local/lib";
+
+/// Where a build for a Kandelo guest finds the guest's `/usr/local/include`
+/// and `/usr/local/lib`, which it searches as a Unix compiler does: after
+/// the caller's `-I`, `-isystem` and `-L` directories and before the
+/// sysroot's, the headers as system headers.
+///
+/// WHY only for the guest: the directories belong to the system the
+/// compiler runs on. Inside Kandelo that is the guest, as on Linux, where
+/// clang and GCC search `/usr/local/include` before `/usr/include`. A cross
+/// build on the build machine builds for another system, so it must not
+/// search the build machine's `/usr/local`; it searches neither. The build
+/// machine's driver serving a delegated guest call (`crate::delegate`)
+/// builds for the guest, so it searches the guest's directories at the host
+/// paths its supervisor gives (`delegate::supervisor::LOCAL_DIRS_ENV`), and
+/// omits one the guest holds nothing in and the host cannot reach.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocalDirs {
+    /// The guest's `/usr/local/include`, as this process reaches it.
+    pub include: Option<String>,
+    /// The guest's `/usr/local/lib`, as this process reaches it.
+    pub lib: Option<String>,
+}
+
+impl LocalDirs {
+    /// The guest's own directories, by their guest paths.
+    pub fn guest() -> LocalDirs {
+        LocalDirs {
+            include: Some(GUEST_LOCAL_INCLUDE_DIR.into()),
+            lib: Some(GUEST_LOCAL_LIB_DIR.into()),
+        }
+    }
+
+    /// The directories a delegated call reaches, from the supervisor's
+    /// `host=guest` lines (`delegate::supervisor::LOCAL_DIRS_ENV`).
+    pub fn from_delegated_maps(maps: &str) -> LocalDirs {
+        let host = |guest: &str| {
+            maps.lines()
+                .filter_map(|line| line.split_once('='))
+                .find(|(_, g)| *g == guest)
+                .map(|(host, _)| host.to_string())
+        };
+        LocalDirs {
+            include: host(GUEST_LOCAL_INCLUDE_DIR),
+            lib: host(GUEST_LOCAL_LIB_DIR),
+        }
+    }
 }
 
 const REQUIRED_LLVM_TOOLS: &[&str] = &[
@@ -205,6 +265,23 @@ mod discovery {
             "glue",
         ]))
     }
+
+    /// Does this driver build for a Kandelo guest? Only when the delegation
+    /// supervisor started it to serve a guest's call; otherwise it is a
+    /// cross build.
+    pub fn builds_for_guest() -> bool {
+        std::env::var_os(crate::delegate::supervisor::DELEGATED_ENV).is_some()
+    }
+
+    /// The guest's local directories (`LocalDirs`): those the supervisor
+    /// names for a delegated call, and none for a cross build.
+    pub fn find_local_dirs() -> LocalDirs {
+        if !builds_for_guest() {
+            return LocalDirs::default();
+        }
+        let maps = std::env::var(crate::delegate::supervisor::LOCAL_DIRS_ENV).unwrap_or_default();
+        LocalDirs::from_delegated_maps(&maps)
+    }
 }
 
 #[cfg(target_os = "kandelo")]
@@ -238,6 +315,16 @@ mod discovery {
 
     pub fn find_glue_dir() -> Result<String> {
         Ok(env_nonempty("WASM_POSIX_GLUE_DIR").unwrap_or_else(|| join(SDK_DIR, "glue")))
+    }
+
+    /// The driver inside Kandelo always builds for the guest it runs in.
+    pub fn builds_for_guest() -> bool {
+        true
+    }
+
+    /// The guest's local directories (`LocalDirs`), by their own paths.
+    pub fn find_local_dirs() -> LocalDirs {
+        LocalDirs::guest()
     }
 }
 
@@ -345,12 +432,38 @@ pub fn resolve_toolchain(arch: WasmArch) -> Result<Toolchain> {
         sysroot,
         glue_dir,
         calltypes_plugin: None,
+        local_dirs: find_local_dirs(),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_delegated_call_reaches_only_the_local_dirs_its_supervisor_names() {
+        let both = "/host/prefix/include=/usr/local/include\n/host/prefix/lib=/usr/local/lib";
+        assert_eq!(
+            LocalDirs::from_delegated_maps(both),
+            LocalDirs {
+                include: Some("/host/prefix/include".into()),
+                lib: Some("/host/prefix/lib".into()),
+            }
+        );
+        assert_eq!(
+            LocalDirs::from_delegated_maps("/host/prefix/lib=/usr/local/lib"),
+            LocalDirs {
+                include: None,
+                lib: Some("/host/prefix/lib".into())
+            }
+        );
+        // Only the guest's local directories: no other line names one.
+        assert_eq!(
+            LocalDirs::from_delegated_maps("/host/usr/include=/usr/include\n/host=/usr/local"),
+            LocalDirs::default()
+        );
+        assert_eq!(LocalDirs::from_delegated_maps(""), LocalDirs::default());
+    }
 
     #[test]
     fn lld_version() {

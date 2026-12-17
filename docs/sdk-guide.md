@@ -505,6 +505,11 @@ that needs a libc function the program does not link.
 # clang's resource directory, as reported by `clang -print-resource-dir`,
 # the same three ways to /usr/lib/llvm/lib/clang/<major>, where Kandelo
 # installs it.
+
+# Builds for a Kandelo guest only (see "Default search directories"):
+-isystem /usr/local/include        # After the caller's -I and -isystem
+-nostdinc++                        # C++ only: the SDK names libc++'s
+-isystem <sysroot>/include/c++/v1  # headers itself, ahead of /usr/local
 ```
 
 The generic LLVM Wasm triple does not imply an operating system. The SDK
@@ -698,6 +703,9 @@ directly bypasses the SDK driver.
 -Wl,--export=__kandelo_stack_overflow
 -Wl,--export=__tls_base            # Required for TLS
 -Wl,--export=__wasm_init_tls       # TLS initialization
+-L/usr/local/lib                   # Builds for a Kandelo guest only, after
+                                   # the caller's -L (see "Default search
+                                   # directories")
 ```
 
 Function pointers are function-table indices. Musl's `SIG_DFL`, `SIG_IGN`
@@ -1714,8 +1722,9 @@ link layout, the compiler facts, and clang's post-link `wasm-opt` for
 modules that do not fork, which skips the same Binaryen pass (see
 **Links** above). Only toolchain discovery differs: inside
 Kandelo the driver uses the fixed `/usr` layout above (overridable with
-the same `WASM_POSIX_*` variables), and clang has the facts plugin
-compiled in (see [Compiler facts for fork instrumentation](#compiler-facts-for-fork-instrumentation)).
+the same `WASM_POSIX_*` variables), clang has the facts plugin
+compiled in (see [Compiler facts for fork instrumentation](#compiler-facts-for-fork-instrumentation)),
+and the driver searches the guest's `/usr/local` (below).
 `host/test/guest-sdk-equivalence.test.ts` builds one set of commands with
 both SDKs and requires identical bytes. The LLVM tools receive the normal
 host-side continuation instrumentation before packaging: their linked
@@ -1765,6 +1774,49 @@ host refuses a program whose digest differs from the running kernel's.
 A program built by an SDK that predates link-time stamping lacks the
 digest; the host still accepts it with a warning during the digest
 rollout.
+
+### Default search directories
+
+Inside Kandelo, `cc` and `c++` search `/usr/local/include` and
+`/usr/local/lib` without being asked, as a Unix compiler does, so a
+program builds against what `make install` or Homebrew put under
+`/usr/local` with no `-I` or `-L`. On Linux, clang and GCC search
+`/usr/local/include` before `/usr/include`, and Homebrew relies on that:
+it passes no `-I` or `-L` for its `/usr/local` prefix. The headers are
+system headers,
+as with `-isystem`, so warnings in them stay quiet. `cc -v -E -x c
+/dev/null` shows the order:
+
+```
+#include <...> search starts here:
+ /usr/local/include
+ /usr/lib/llvm/lib/clang/23/include
+ /usr/lib/kandelo/wasm32posix/sysroot/include
+End of search list.
+```
+
+The caller's `-I` and `-isystem` directories come first, and `-idirafter`
+directories last. For C++, libc++'s headers
+(`/usr/lib/kandelo/wasm32posix/sysroot/include/c++/v1`) come before
+`/usr/local/include`, as a Unix C++ compiler puts its library's headers
+first. The SDK names them itself, after `-nostdinc++`, because clang would
+otherwise search them after every `-isystem` directory. A link passes
+`-L/usr/local/lib` after the caller's `-L` directories, so wasm-ld searches
+it before the sysroot's `lib`.
+
+`-nostdinc` and `-nostdlibinc` leave out `/usr/local/include`, as they
+leave out clang's own directories. `-nostdlib` and `-nodefaultlibs` keep
+`/usr/local/lib`, as clang keeps the sysroot's `lib` with them: they leave
+out libraries, not directories. A caller who chooses the C++ headers
+(`-nostdinc++`, another `-stdlib=`, or `-stdlib++-isystem`) keeps clang's
+own handling of them. `cc -print-search-dirs` lists clang's directories
+only, as on Linux, so it shows neither `/usr/local` directory.
+
+Only a build for Kandelo searches them: the driver inside Kandelo, and the
+build machine's driver when it [runs a guest's tool
+natively](#running-sdk-tools-natively), which searches the guest's
+`/usr/local`. A cross build on the build machine searches neither, and
+never the build machine's own `/usr/local`.
 
 DWARF from `-g` builds records clang's resource directory, which is
 `/usr/lib/llvm/lib/clang/23` here. The build machine's driver maps its own
@@ -2137,6 +2189,12 @@ delegation, when any of these is true:
 - The guest environment sets a toolchain location or search path
   (`WASM_POSIX_LLVM_DIR`, `WASM_POSIX_SYSROOT`, `CPATH`, `LIBRARY_PATH`,
   `COMPILER_PATH`, `CCC_*` and similar).
+- A compile or link would search the guest's `/usr/local/include` or
+  `/usr/local/lib` (see [Default search
+  directories](#default-search-directories)), which holds files, and
+  `/usr/local` is not on a host-backed mount. The guest's driver reports
+  which of the two hold files; an empty or missing one changes nothing a
+  compile finds, so the native tool leaves it out.
 
 Otherwise the native driver runs the tool with every guest path replaced by
 its host path, and the guest process becomes its proxy.
@@ -2146,8 +2204,10 @@ its host path, and the guest process becomes its proxy.
 A build that compiles against software installed in the guest's own disk
 names paths there: `-I/usr/local/include`, `-L/usr/local/lib`, or
 Homebrew's `/usr/local/Cellar/<formula>/<version>/include`. Those paths are
-not on a host-backed mount, so every such run stays in the guest. Serve the
-tree from the host instead, with `seedFromImage`:
+not on a host-backed mount, so every such run stays in the guest. Once
+`/usr/local/include` or `/usr/local/lib` holds files, so does every compile
+and link, since `cc` searches them unasked. Serve the tree from the host
+instead, with `seedFromImage`:
 
 ```ts
 extraMounts: [

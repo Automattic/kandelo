@@ -50,7 +50,9 @@ pub const SERVICE_PORT: u16 = 7024;
 
 /// Protocol version the client announces in its OPEN request. A guest
 /// driver speaking another version is refused and runs its tool itself.
-pub const PROTOCOL_VERSION: &str = "2";
+/// Version 3 added `searched-dir`: a guest driver that searches its local
+/// directories says which of them hold files.
+pub const PROTOCOL_VERSION: &str = "3";
 
 /// Frame types. Every frame is a type byte, a little-endian u32 payload
 /// length, and the payload.
