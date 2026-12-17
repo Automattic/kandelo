@@ -4,9 +4,9 @@ Status: confirmed on Playwright WebKit 26.5 (`webkit-2336`) in a page and
 on macOS 27.2.1's system JavaScriptCore 22625.2.8.11.9 (the framework
 Safari 27.2 loads) in its `jsc` shell. Playwright WebKit 26.6 and 27.2, and
 macOS 27.3's system JavaScriptCore 22626.1.17.11.6 (Safari 27.3), do not
-reproduce it. The probe has not been run in a Safari page, but a user's
-Safari reported this exact TypeError on 2026-12-17 when starting `sh` on
-kandelo.space.fast; their Safari version was not recorded.
+reproduce it. The probe has not been run in a Safari page. On 2026-12-17,
+a user's Safari 27.2 (22625.2.8.11.9) on macOS 27.2.1 (26B131) reported
+this exact TypeError when starting `sh` on kandelo.space.fast.
 
 ## Defect
 
