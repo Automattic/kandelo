@@ -76,6 +76,8 @@ describe("validateGuestBuildRequest", () => {
         "LC_ALL=C",
         "TZ=UTC0",
         "SOURCE_DATE_EPOCH=1704067200",
+        // Programs stay as wasm-ld wrote them, for install_local_binary.
+        "KANDELO_CC_DEFER_FORK_INSTRUMENTATION=1",
         "CC=cc",
       ]);
   });

@@ -1312,7 +1312,7 @@ const KEEP_TARGET_FEATURES: &str = "--keep-section=target_features";
 /// tests/runtime-workarounds/BINARYEN-133-CONSTRAINT-ANALYSIS/entry.md and
 /// "Revisit Binaryen's constraint-analysis pass" in
 /// docs/future-improvements.md. fork-instrument's post-instrumentation
-/// wasm-opt carries the same flag (crates/fork-instrument/src/cli/optimize.rs).
+/// wasm-opt carries the same flag (crates/fork-instrument/src/pipeline/optimize.rs).
 ///
 /// wasm-opt accepts `--skip-pass` with a pass name it does not know, so the
 /// flag is harmless with a Binaryen that lacks the pass and at levels that
@@ -1362,14 +1362,15 @@ fn comparable_linker(jobs: &[Vec<String>], linker: &[String]) -> Vec<String> {
 /// Does the linked module import the fork entry? Such a link skips clang's
 /// scheduled post-link wasm-opt and keeps its facts.
 ///
-/// WHY: a fork-capable module is instrumented next, and the instrumenter
-/// analyses it with the per-function facts in its `kandelo.calltypes`
-/// section. Binaryen's inlining would move call sites between functions and
-/// make those facts describe the wrong functions, so the module must reach
-/// the instrumenter as wasm-ld wrote it. The instrumenter runs wasm-opt
-/// itself after instrumenting. Any other module needs no facts: it loses the
-/// section and gets the optimization clang scheduled, with one Binaryen pass
-/// skipped (`SKIP_CONSTRAINT_ANALYSIS`).
+/// WHY: a fork-capable module is instrumented next, by this link for a
+/// Kandelo guest (`LinkTarget::Guest`) or by the package installer, and the
+/// instrumenter analyses it with the per-function facts in its
+/// `kandelo.calltypes` section. Binaryen's inlining would move call sites
+/// between functions and make those facts describe the wrong functions, so
+/// the module must reach the instrumenter as wasm-ld wrote it. The
+/// instrumenter runs wasm-opt itself after instrumenting. Any other module
+/// needs no facts: it loses the section and gets the optimization clang
+/// scheduled, with one Binaryen pass skipped (`SKIP_CONSTRAINT_ANALYSIS`).
 pub fn is_fork_capable(module: &[u8]) -> Result<bool> {
     imports_function(module, FORK_ENTRY_IMPORT.0, FORK_ENTRY_IMPORT.1)
 }
@@ -1394,18 +1395,86 @@ fn is_linker_job(job: &[String]) -> bool {
     executable_name(job.first().map_or("", String::as_str)) == "wasm-ld"
 }
 
+/// Environment variable that keeps a guest link's fork-capable executable
+/// as wasm-ld wrote it, for the package installer to instrument: `1` defers,
+/// unset or empty does not. See `LinkTarget`.
+pub const DEFER_FORK_INSTRUMENTATION_ENV: &str = "KANDELO_CC_DEFER_FORK_INSTRUMENTATION";
+
+const DEFER_FORK_INSTRUMENTATION_VALUES: &str =
+    "KANDELO_CC_DEFER_FORK_INSTRUMENTATION must be 1 or unset";
+
+/// Who prepares a linked program for fork: the link itself, or a later step.
+///
+/// The kernel refuses to run a program that imports `kernel.kernel_fork`
+/// until the fork instrumenter has rewritten it (docs/fork-instrumentation.md).
+/// A package recipe on the build machine runs passes before instrumenting
+/// (local-root spill, shared-memory derivation, fork profiles), so it gets
+/// the program as wasm-ld wrote it and `install_local_binary` instruments it.
+/// A link for a Kandelo guest has no such later step: a program `make`
+/// builds and runs there must be runnable as linked, so the link prepares it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkTarget {
+    /// The build machine's SDK in a cross build: fork preparation is left to
+    /// the package installer.
+    Cross,
+    /// A link for a Kandelo guest: the guest's own driver, or the build
+    /// machine's driver serving a delegated guest call (`crate::delegate`),
+    /// which must write the same bytes. Shared modules and plugin hosts are
+    /// prepared as before (`prepare_dynamic_link`). A fork-capable executable
+    /// is instrumented as `wasm-fork-instrument <in> -o <out>` would
+    /// instrument it, unless `defer_fork_executables`
+    /// (`KANDELO_CC_DEFER_FORK_INSTRUMENTATION=1`) leaves it to the package
+    /// installer, as a package build inside Kandelo does.
+    Guest { defer_fork_executables: bool },
+}
+
+impl LinkTarget {
+    /// The target this process links for: the guest's driver always links
+    /// for the guest; the build machine's does when the delegation
+    /// supervisor started it (`delegate::supervisor::DELEGATED_ENV`).
+    pub fn from_environment() -> Result<LinkTarget> {
+        #[cfg(target_os = "kandelo")]
+        let guest = true;
+        #[cfg(not(target_os = "kandelo"))]
+        let guest = std::env::var_os(crate::delegate::supervisor::DELEGATED_ENV).is_some();
+        if !guest {
+            return Ok(LinkTarget::Cross);
+        }
+        match std::env::var(DEFER_FORK_INSTRUMENTATION_ENV) {
+            Err(std::env::VarError::NotPresent) => guest_link_target(None),
+            Ok(value) => guest_link_target(Some(&value)),
+            Err(std::env::VarError::NotUnicode(_)) => Err(DEFER_FORK_INSTRUMENTATION_VALUES.into()),
+        }
+    }
+}
+
+/// The guest link target for a `KANDELO_CC_DEFER_FORK_INSTRUMENTATION`
+/// value: `1` defers, unset or empty does not, and anything else is an
+/// error rather than a guess.
+pub fn guest_link_target(defer: Option<&str>) -> Result<LinkTarget> {
+    let defer_fork_executables = match defer {
+        None | Some("") => false,
+        Some("1") => true,
+        Some(_) => return Err(DEFER_FORK_INSTRUMENTATION_VALUES.into()),
+    };
+    Ok(LinkTarget::Guest {
+        defer_fork_executables,
+    })
+}
+
 /// Run the compiler driver. Compile-only invocations pass straight through.
 /// A link is run with clang's post-link wasm-opt (if clang schedules one)
-/// held back, then finished per `is_fork_capable`. An executable link passes
-/// its SDK's program ABI-contract digest as `abi_contract`, which the
-/// finished program carries (`stamp_abi_contract`).
+/// held back, then finished per `is_fork_capable` and `target`. An
+/// executable link passes its SDK's program ABI-contract digest as
+/// `abi_contract`, which the finished program carries (`stamp_abi_contract`).
 pub fn run_compiler_driver(
     compiler: &str,
     args: &[String],
     linking: bool,
     abi_contract: Option<&[u8; 32]>,
+    target: LinkTarget,
 ) -> Result<i32> {
-    run_compiler_link(compiler, args, linking, abi_contract, false)
+    run_compiler_link(compiler, args, linking, abi_contract, false, target)
 }
 
 fn run_compiler_link(
@@ -1414,6 +1483,7 @@ fn run_compiler_link(
     linking: bool,
     abi_contract: Option<&[u8; 32]>,
     spill_roots: bool,
+    target: LinkTarget,
 ) -> Result<i32> {
     if !linking || args.iter().any(|a| a == "-###") {
         return run_compiler_passthrough(compiler, args);
@@ -1511,7 +1581,7 @@ fn run_compiler_link(
             return Err(failures.join("; "));
         }
         if let Some(prepared) =
-            prepare_dynamic_link(module, &facts, spill_roots).map_err(|error| {
+            prepare_dynamic_link(module, &facts, spill_roots, target).map_err(|error| {
                 let _ = std::fs::remove_file(&output);
                 error
             })?
@@ -1525,6 +1595,30 @@ fn run_compiler_link(
                 write_output(&output, &hashed)?;
             }
             stamp_abi_contract(&output, abi_contract)?;
+            // The executables the package installer would instrument
+            // (scripts/install-local-binary.sh, "applying
+            // wasm-fork-instrument"): fork-capable, linked, not a side
+            // module. Executables that map modules were prepared above. A
+            // link's output is wasm-ld's, so it is never instrumented
+            // already; the instrumenter refuses one that is.
+            let fork_executable = facts.imports_kernel_fork
+                && !facts.is_relocatable
+                && !facts.is_relocatable_object;
+            if fork_executable
+                && target
+                    == (LinkTarget::Guest {
+                        defer_fork_executables: false,
+                    })
+            {
+                let wasm_opt = match wasm_opt.first() {
+                    Some(job) => job[0].clone(),
+                    None => clang_wasm_opt(compiler, args)?,
+                };
+                prepare_fork_executable(&output, &wasm_opt).map_err(|error| {
+                    let _ = std::fs::remove_file(&output);
+                    error
+                })?;
+            }
             return Ok(0);
         }
         if let Some(stripped) = without_custom_section(module, CALLTYPES_SECTION)? {
@@ -1539,20 +1633,23 @@ fn run_compiler_link(
             return Ok(exit_code);
         }
     }
-    // Fork-capable and continuation modules return above, still unoptimized:
-    // fork-instrument inserts this same check after its own wasm-opt. Doing
-    // it here would shift indices the instrumenter records.
+    // Fork-capable and continuation modules return above, instrumented or
+    // still unoptimized: fork-instrument inserts this same check after its
+    // own wasm-opt. Doing it here would shift indices the instrumenter
+    // records.
     apply_stack_guard(&output)?;
     stamp_abi_contract(&output, abi_contract)?;
     Ok(0)
 }
 
-/// Prepare guest-built plugins and their hosts at link time. The cross SDK
-/// leaves fork preparation to the package installer as usual.
+/// Prepare plugins and their hosts at link time when linking for a Kandelo
+/// guest (`LinkTarget::Guest`). The cross SDK leaves fork preparation to the
+/// package installer as usual.
 fn prepare_dynamic_link(
     module: &[u8],
     facts: &wasm_artifact::ArtifactFacts,
     spill_roots: bool,
+    target: LinkTarget,
 ) -> Result<Option<Vec<u8>>> {
     if spill_roots && !facts.is_relocatable {
         return Err("-fkandelo-conservative-roots requires a shared module link".into());
@@ -1562,10 +1659,16 @@ fn prepare_dynamic_link(
         .transpose()
         .map_err(|error| format!("cannot spill shared-module GC roots: {error:#}"))?;
 
-    #[cfg(target_os = "kandelo")]
-    {
-        use fork_instrument::{Options, SideModules, artifact_io::MemfdSpoolStorage, native};
+    if matches!(target, LinkTarget::Guest { .. }) {
+        use fork_instrument::{Options, SideModules, native};
         use wasm_posix_program_abi::program_extensions::loader_v1;
+        // Private spool files for the instrumenter: memfd in the guest, an
+        // unlinked temporary file on the build machine. The bytes are the
+        // same either way.
+        #[cfg(target_os = "kandelo")]
+        let storage = fork_instrument::artifact_io::MemfdSpoolStorage;
+        #[cfg(not(target_os = "kandelo"))]
+        let storage = fork_instrument::artifact_io::TemporarySpoolStorage;
 
         if facts.is_relocatable {
             // Add any missing guard imports before the fork pass records
@@ -1575,7 +1678,7 @@ fn prepare_dynamic_link(
             let prepared = native::instrument_side_module_with_storage(
                 guarded.as_deref().unwrap_or(input),
                 Default::default(),
-                &MemfdSpoolStorage,
+                &storage,
             )
             .map_err(|error| format!("cannot prepare shared module: {error:#}"))?;
             return Ok(Some(prepared.bytes.bytes().to_vec()));
@@ -1630,6 +1733,35 @@ fn apply_stack_guard(output: &str) -> Result<()> {
         write_output(output, &guarded.module)?;
     }
     Ok(())
+}
+
+/// The `wasm-opt` clang finds for this link (`-print-prog-name`): the one it
+/// schedules after an optimized link. An unoptimized link schedules none,
+/// but its fork-capable program still needs the instrumenter's `wasm-opt`.
+fn clang_wasm_opt(compiler: &str, args: &[String]) -> Result<String> {
+    let mut probe = args.to_vec();
+    probe.push("-print-prog-name=wasm-opt".into());
+    let result = start_compiler(compiler, &probe)?.finish();
+    let path = result.stdout.trim_end_matches(['\n', '\r']);
+    if result.exit_code != 0 || path.is_empty() {
+        return Err(format!(
+            "cannot find wasm-opt for fork instrumentation: {compiler} -print-prog-name=wasm-opt failed: {}",
+            result.stderr.trim()
+        ));
+    }
+    Ok(path.to_string())
+}
+
+/// Instrument the fork-capable executable at `output` in place, as
+/// `wasm-fork-instrument <output> -o <output>` does with its default options
+/// (`fork_instrument::pipeline::prepare_executable`), running `wasm_opt`.
+fn prepare_fork_executable(output: &str, wasm_opt: &str) -> Result<()> {
+    let module =
+        std::fs::read(output).map_err(|error| format!("cannot read {output}: {error}"))?;
+    let prepared =
+        fork_instrument::pipeline::prepare_executable(&module, std::ffi::OsStr::new(wasm_opt))
+            .map_err(|error| format!("cannot prepare {output} for fork: {error:#}"))?;
+    write_output(output, &prepared)
 }
 
 /// Guidance for a link that failed on a symbol Kandelo deliberately leaves
@@ -1809,6 +1941,7 @@ pub fn compiler_main(arch: WasmArch, language: Language, user_args: &[String]) -
         linking,
         abi_contract.as_ref(),
         spill_roots,
+        LinkTarget::from_environment()?,
     );
     drop(glue);
     result

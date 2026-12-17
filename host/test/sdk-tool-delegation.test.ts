@@ -7,7 +7,8 @@
  * delegation and one without, and everything they produce must be the same
  * bytes: objects (with and without debug info), programs, archives, symbol
  * listings, dependency files, preprocessor output, diagnostics and exit
- * statuses. Programs built either way run in the guest. Delegated links
+ * statuses. Programs built either way run in the guest, one that forks
+ * included: each SDK instruments it as it links it. Delegated links
  * reuse the glue an earlier link of the same service compiled. Then: a command that
  * names a file off the host-backed mounts runs in the guest; commands the
  * mapping cannot translate are refused and never reach a host path outside
@@ -79,6 +80,20 @@ int main(void) { printf("%d\\n", util_value(4)); return 0; }
   "dep.h": "#define DEP_VALUE 5\n",
   "dep.c": "#include \"dep.h\"\n#include <stdio.h>\nint dep(void) { return DEP_VALUE; }\n",
   "bad.c": "int main(void) { return undeclared_name; }\n",
+  // A program that forks: either SDK instruments it when it links it, so it
+  // runs as linked (docs/sdk-guide.md, "Where instrumentation runs").
+  "fork.c": `#include <stdio.h>
+#include <sys/wait.h>
+#include <unistd.h>
+int main(void) {
+  pid_t pid = fork();
+  if (pid == 0) { write(1, "child\\n", 6); _exit(3); }
+  int status = 0;
+  waitpid(pid, &status, 0);
+  printf("parent %d\\n", WEXITSTATUS(status));
+  return 0;
+}
+`,
   "io.cpp": `#include <iostream>
 #include <vector>
 int main() { std::vector<int> v{1, 2, 3}; std::cout << v.size() << std::endl; return 0; }
@@ -113,10 +128,12 @@ run cc -MMD -MP -c dep.c -o dep.o
 cc -M dep.c > dep.M; echo "status $?: cc -M" >> transcript
 cc -E hello.c > hello.i; echo "status $?: cc -E" >> transcript
 run cc @link.rsp
+run cc -O2 fork.c -o fork.wasm
+run cc fork.c -o fork-O0.wasm
 cc -c bad.c 2> bad.err; echo "status $?: cc -c bad.c" >> transcript
 (ulimit -f 1; cc -O0 -c big.c -o big.o 2> /dev/null; echo "status $?: fsize" >> transcript)
 cc -E wide.c 2> wide.err | head -c 64 > wide.head; echo "status $PIPESTATUS: cc -E | head" >> transcript
-for p in hello.wasm io.wasm archive.wasm abs.wasm rsp.wasm; do ./$p >> runs.txt; echo "status $?: run $p" >> transcript; done
+for p in hello.wasm io.wasm archive.wasm abs.wasm rsp.wasm fork.wasm fork-O0.wasm; do ./$p >> runs.txt; echo "status $?: run $p" >> transcript; done
 `;
 
 const decisions: SdkToolDecision[] = [];
@@ -342,7 +359,7 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
           // Every SDK tool ran natively: no command here needs the guest.
           expect(decisions.filter((d) => !d.delegated)).toEqual([]);
           // One per SDK command in comparisonScript.
-          expect(decisions).toHaveLength(18);
+          expect(decisions).toHaveLength(20);
         }
         // Natively created files look to the guest as guest-created ones do.
         const modes = await machine.run("stat -c '%a %u %g %n' hello.o hello.wasm libsum.a dep.d", { cwd: "/work/c" });
@@ -368,7 +385,7 @@ describe.skipIf(!available)("SDK tool delegation (Node host)", () => {
     expect(transcripts.off).not.toMatch(/status 0: cc -E \| head/);
     expect(transcripts["on-modes"]).toBe(transcripts["off-modes"]);
     expect(readFileSync(join(work.on, "c/runs.txt"), "utf8"))
-      .toBe("hello 3 hello.c\n3\n12\n12\n12\n");
+      .toBe("hello 3 hello.c\n3\n12\n12\n12\nchild\nparent 3\nchild\nparent 3\n");
     // The listings the native tools print name guest files only.
     for (const name of ["dep.d", "dep.M", "hello.i", "bad.err"]) {
       const text = readFileSync(join(work.on, "c", name), "utf8");

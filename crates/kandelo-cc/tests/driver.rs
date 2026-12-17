@@ -1076,6 +1076,7 @@ printf '%s\n' "$@" > "$(dirname "$0")/wasm-opt.args"
         &strings(&["main.o", "-o", &output]),
         true,
         None,
+        kandelo_cc::driver::LinkTarget::Cross,
     )
     .unwrap();
     assert_eq!(status, 0);

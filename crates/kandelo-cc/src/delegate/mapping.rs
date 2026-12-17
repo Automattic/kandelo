@@ -766,7 +766,8 @@ pub fn passthrough_environment(env: &[(String, String)]) -> Vec<(String, String)
             matches!(
                 key.as_str(),
                 "SOURCE_DATE_EPOCH" | "TZ" | "LANG" | "TERM" | "KANDELO_FICTIONS" | "WASM_POSIX_DEP_NAME"
-            ) || key.starts_with("LC_")
+            ) || key == crate::driver::DEFER_FORK_INSTRUMENTATION_ENV
+                || key.starts_with("LC_")
         })
         .cloned()
         .collect()
@@ -964,7 +965,8 @@ mod tests {
             ("SOURCE_DATE_EPOCH".into(), "1".into()),
             ("PATH".into(), "/usr/bin".into()),
             ("LC_ALL".into(), "C".into()),
+            (crate::driver::DEFER_FORK_INSTRUMENTATION_ENV.into(), "1".into()),
         ]);
-        assert_eq!(passed.len(), 2);
+        assert_eq!(passed.len(), 3);
     }
 }

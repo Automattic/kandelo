@@ -45,6 +45,13 @@ use std::sync::{Arc, Mutex};
 /// so a guest cannot set it.
 pub const PREFIX_MAPS_ENV: &str = "KANDELO_CC_DELEGATED_PREFIX_MAPS";
 
+/// Environment variable that tells the tool it serves a delegated guest
+/// call, so it links for the guest (`crate::driver::LinkTarget::Guest`): a
+/// link prepares its program for fork as the guest's own driver would. Only
+/// the build machine's driver reads it, and the supervisor builds the tool's
+/// environment itself, so neither a guest nor the operator can set it.
+pub const DELEGATED_ENV: &str = "KANDELO_CC_DELEGATED";
+
 /// Environment variable through which the supervisor hands the tool the
 /// service's SDK glue cache (`crate::glue_cache`). Only the build machine's
 /// driver reads it, and the supervisor builds the tool's environment itself,
@@ -457,8 +464,10 @@ fn tool_environment(config: &Config, request: &Request, plan: &Plan, map: &PathM
                 && !guest_keys.contains(&key.as_str())
                 && !matches!(key.as_str(), "KANDELO_FICTIONS" | "SOURCE_DATE_EPOCH" | "TZ" | "LANG" | "TERM" | "TMPDIR" | "PWD" | "WASM_POSIX_INVOKED_AS")
                 && !key.starts_with("LC_")
+                && key != crate::driver::DEFER_FORK_INSTRUMENTATION_ENV
                 && key != PREFIX_MAPS_ENV
                 && key != GLUE_CACHE_ENV
+                && key != DELEGATED_ENV
         })
         .cloned()
         .collect();
@@ -489,6 +498,7 @@ fn tool_environment(config: &Config, request: &Request, plan: &Plan, map: &PathM
     }
     env.push(("WASM_POSIX_INVOKED_AS".into(), request.name.clone()));
     env.push(("PWD".into(), plan.host_cwd.clone()));
+    env.push((DELEGATED_ENV.into(), "1".into()));
     // Debug info and `__FILE__` for files on the mounts, and clang's own
     // headers. Not the SDK sysroot and glue: the driver already maps those
     // to the same stable paths on both systems.
@@ -1304,6 +1314,42 @@ mod tests {
         let config = Config { glue_cache: None, ..dirs.config(&[&operator_cache]) };
         let env = tool_environment(&config, &request, &plan, &map);
         assert!(!env.iter().any(|(key, _)| key == GLUE_CACHE_ENV), "{env:?}");
+    }
+
+    #[test]
+    fn the_tool_links_for_the_guest_with_the_guests_fork_choice() {
+        use crate::driver::DEFER_FORK_INSTRUMENTATION_ENV as DEFER;
+        let dirs = ServiceDirs::new("delegated-env");
+        let operator = [format!("{DELEGATED_ENV}=0"), format!("{DEFER}=1")];
+        let config = dirs.config(&["PATH=/usr/bin", &operator[0], &operator[1]]);
+        let map = PathMap::new(config.roots.clone()).unwrap();
+        let plan = Plan {
+            args: Vec::new(),
+            host_cwd: dirs.path("mount"),
+            reads_stdin: false,
+            stdout: StdoutMode::Raw,
+            rewrite_dependencies: Vec::new(),
+            rewrite_line_markers: Vec::new(),
+        };
+        let values = |env: &[(String, String)], name: &str| -> Vec<String> {
+            env.iter().filter(|(key, _)| key == name).map(|(_, value)| value.clone()).collect()
+        };
+        // The guest cannot name the delegation mark, and the operator's
+        // choices do not reach the tool: the guest's driver would not see them.
+        let request = Request {
+            name: "cc".into(),
+            cwd: "/work".into(),
+            env: fields(&[(DELEGATED_ENV, "0"), ("PATH", "/usr/bin")]),
+            ..Request::default()
+        };
+        let env = tool_environment(&config, &request, &plan, &map);
+        assert_eq!(values(&env, DELEGATED_ENV), ["1"]);
+        assert!(values(&env, DEFER).is_empty(), "{env:?}");
+        // The guest's own choice to defer fork instrumentation does.
+        let request = Request { env: fields(&[(DEFER, "1")]), ..request };
+        let env = tool_environment(&config, &request, &plan, &map);
+        assert_eq!(values(&env, DELEGATED_ENV), ["1"]);
+        assert_eq!(values(&env, DEFER), ["1"]);
     }
 
     #[test]

@@ -2290,7 +2290,12 @@ The contract:
   runner refuses them.
 - The command runs as root with an exact environment: `PATH=/usr/bin:/bin`,
   `HOME=/build/.home`, `TMPDIR=/build/.tmp`, `LC_ALL=C`, `TZ=UTC0`,
-  `SOURCE_DATE_EPOCH`, and any `--env` additions. `--env` cannot replace those.
+  `SOURCE_DATE_EPOCH`, `KANDELO_CC_DEFER_FORK_INSTRUMENTATION=1`, and any
+  `--env` additions. `--env` cannot replace those. The last keeps every
+  fork-capable program the build links as wasm-ld wrote it, as the cross SDK
+  does, so `install_local_binary` instruments it with the recipe's fork
+  settings. A program the build links and runs during the build therefore
+  cannot fork (see [Where instrumentation runs](sdk-guide.md#where-instrumentation-runs)).
 - Files the guest creates reach the host as mode `0600`; the guest's `chmod`
   is not persisted to the host. Set output modes on the host while installing.
   A program the build links can still be run in the same command, because the
