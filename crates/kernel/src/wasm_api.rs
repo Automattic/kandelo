@@ -18852,7 +18852,7 @@ pub extern "C" fn kernel_syscall_trace_drain(out_ptr: *mut u8, out_len: u32) -> 
 /// much as fits); returns the full length in bytes.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_syscall_history(pid: u32, out_ptr: *mut u8, out_len: u32) -> u32 {
-    let text = crate::syscall_trace::history(pid);
+    let text = crate::syscall_trace::history(&mut WasmHostIO, pid);
     let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
     let copied = text.len().min(out.len());
     out[..copied].copy_from_slice(&text.as_bytes()[..copied]);

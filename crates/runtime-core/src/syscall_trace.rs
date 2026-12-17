@@ -3,16 +3,19 @@
 //! Every syscall a task makes is noted here, whichever path ran it: the
 //! kernel Worker's channel dispatch (the host passes the arguments as the
 //! program wrote them) and the in-thread kernel's direct entry (feature
-//! `direct-entry`). Each note is decoded at once, reading strings and buffer
-//! previews from guest memory while they still hold what the call saw, and
-//! kept in two bounded places:
+//! `direct-entry`). Notes are kept in two bounded places:
 //!
 //! - a per-process history of the last [`HISTORY_LEN`] calls, for failure
 //!   reports, kept until the host says that process's registration is gone
-//!   ([`forget_process`]);
+//!   ([`forget_process`]). It holds only the raw call (thread, number,
+//!   arguments) so noting costs no clock read, allocation or guest-memory
+//!   read on the syscall path; [`history`] decodes it when a report asks, so
+//!   a string or buffer argument shows what guest memory holds then;
 //! - a live trace ring of up to [`RING_LEN`] calls, kept only while a
 //!   subscriber has turned it on ([`set_enabled`]) and drained by the host
-//!   ([`drain`]) in the `syscall_trace_wire` record format.
+//!   ([`drain`]) in the `syscall_trace_wire` record format. These are
+//!   timestamped and decoded at the call, while guest memory holds what the
+//!   call saw.
 //!
 //! The names are the ones `dump-abi` projects into the host
 //! ([`syscall_log_name`]).
@@ -55,11 +58,39 @@ pub struct Entry {
     pub text: String,
 }
 
+/// One call as the history keeps it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Call {
+    pub tid: u32,
+    pub nr: u32,
+    pub args: [i64; 6],
+}
+
+/// A process's last [`HISTORY_LEN`] calls, in a fixed ring.
+struct History {
+    calls: [Call; HISTORY_LEN],
+    next: usize,
+    len: usize,
+}
+
+impl History {
+    fn push(&mut self, call: Call) {
+        self.calls[self.next] = call;
+        self.next = (self.next + 1) % HISTORY_LEN;
+        self.len = (self.len + 1).min(HISTORY_LEN);
+    }
+
+    fn oldest_first(&self) -> impl Iterator<Item = Call> + '_ {
+        let start = (self.next + HISTORY_LEN - self.len) % HISTORY_LEN;
+        (0..self.len).map(move |i| self.calls[(start + i) % HISTORY_LEN])
+    }
+}
+
 /// The trace and the per-process histories.
 pub struct SyscallTrace {
     enabled: bool,
     ring: VecDeque<Entry>,
-    history: BTreeMap<u32, VecDeque<String>>,
+    history: BTreeMap<u32, alloc::boxed::Box<History>>,
 }
 
 impl Default for SyscallTrace {
@@ -73,13 +104,16 @@ impl SyscallTrace {
         Self { enabled: false, ring: VecDeque::new(), history: BTreeMap::new() }
     }
 
-    /// Record a call already decoded.
+    /// Add a call to `pid`'s history.
+    pub fn remember(&mut self, pid: u32, call: Call) {
+        self.history
+            .entry(pid)
+            .or_insert_with(|| alloc::boxed::Box::new(History { calls: [Call::default(); HISTORY_LEN], next: 0, len: 0 }))
+            .push(call);
+    }
+
+    /// Add a decoded call to the live trace, if it is on.
     pub fn record(&mut self, entry: Entry) {
-        let history = self.history.entry(entry.pid).or_default();
-        if history.len() == HISTORY_LEN {
-            history.pop_front();
-        }
-        history.push_back(entry.text.clone());
         if self.enabled {
             if self.ring.len() == RING_LEN {
                 self.ring.pop_front();
@@ -100,17 +134,9 @@ impl SyscallTrace {
         self.enabled
     }
 
-    /// `pid`'s recent calls, oldest first, one indented line each.
-    pub fn history(&self, pid: u32) -> String {
-        let mut out = String::new();
-        for (i, line) in self.history.get(&pid).into_iter().flatten().enumerate() {
-            if i > 0 {
-                out.push('\n');
-            }
-            out.push_str("  ");
-            out.push_str(line);
-        }
-        out
+    /// `pid`'s recent calls, oldest first.
+    pub fn history_calls(&self, pid: u32) -> alloc::vec::Vec<Call> {
+        self.history.get(&pid).map_or_else(alloc::vec::Vec::new, |h| h.oldest_first().collect())
     }
 
     /// The host retired `pid`'s registration: drop its history.
@@ -176,9 +202,18 @@ pub fn with<R>(f: impl FnOnce(&mut SyscallTrace) -> R) -> R {
     }
 }
 
-/// Note one syscall of `pid`/`tid` with the arguments the program passed:
-/// decode it now, while guest memory holds what the call saw, and record it.
+/// Note one syscall of `pid`/`tid` with the arguments the program passed.
+/// It always enters the process's history as a raw call; only while the live
+/// trace is on is it also timestamped and decoded, now, while guest memory
+/// holds what the call saw.
 pub fn note(host: &mut dyn HostIO, pid: u32, tid: u32, nr: u32, args: [i64; 6]) {
+    let enabled = with(|trace| {
+        trace.remember(pid, Call { tid, nr, args });
+        trace.enabled()
+    });
+    if !enabled {
+        return;
+    }
     let t_ns = crate::wait_park::now_ns(host).map_or(0, |ns| ns.max(0) as u64);
     let text = describe(host, pid, tid, nr, &args);
     with(|trace| trace.record(Entry { t_ns, pid, tid, nr, args, text }));
@@ -188,8 +223,19 @@ pub fn set_enabled(enabled: bool) {
     with(|trace| trace.set_enabled(enabled));
 }
 
-pub fn history(pid: u32) -> String {
-    with(|trace| trace.history(pid))
+/// `pid`'s recent calls, oldest first, one indented line each, decoded now:
+/// string and buffer arguments show what guest memory holds at this point.
+pub fn history(host: &mut dyn HostIO, pid: u32) -> String {
+    let calls = with(|trace| trace.history_calls(pid));
+    let mut out = String::new();
+    for (i, call) in calls.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str("  ");
+        out.push_str(&describe(host, pid, call.tid, call.nr, &call.args));
+    }
+    out
 }
 
 pub fn forget_process(pid: u32) {
@@ -503,25 +549,54 @@ mod tests {
 
     #[test]
     fn keeps_the_last_calls_per_process_until_forgotten() {
-        let mut trace = SyscallTrace::new();
-        for i in 0..35 {
-            trace.record(entry(4, 1, &format!("call {i}")));
+        let close = Syscall::Close as u32;
+        for fd in 0..35 {
+            with(|trace| trace.remember(4, Call { tid: 4, nr: close, args: [fd, 0, 0, 0, 0, 0] }));
         }
-        trace.record(entry(5, 1, "other"));
-        let history = trace.history(4);
+        with(|trace| trace.remember(5, Call { tid: 6, nr: close, args: [9, 0, 0, 0, 0, 0] }));
+        let mut host = MockHostIO::new();
+        let history = history(&mut host, 4);
         let lines: alloc::vec::Vec<&str> = history.lines().collect();
         assert_eq!(lines.len(), HISTORY_LEN);
-        assert_eq!(lines[0], "  call 5");
-        assert_eq!(lines[HISTORY_LEN - 1], "  call 34");
-        trace.forget_process(4);
-        assert_eq!(trace.history(4), "");
-        assert_eq!(trace.history(5), "  other");
+        assert_eq!(lines[0], "  [4] close(5)");
+        assert_eq!(lines[HISTORY_LEN - 1], "  [4] close(34)");
+        forget_process(4);
+        assert_eq!(super::history(&mut host, 4), "");
+        assert_eq!(super::history(&mut host, 5), "  [5:t6] close(9)");
+    }
+
+    #[test]
+    fn history_decodes_guest_memory_when_read() {
+        let mut host = host_with(0x100, b"/tmp/a\0");
+        note(&mut host, 3, 3, Syscall::Open as u32, [0x100, 0, 0, 0, 0, 0]);
+        host.proc_memory[0x100..0x107].copy_from_slice(b"/tmp/b\0");
+        assert_eq!(history(&mut host, 3), "  [3] open(\"/tmp/b\", 0x0, 0o0)");
+        forget_process(3);
+    }
+
+    #[test]
+    fn noting_reads_no_clock_or_memory_while_the_live_trace_is_off() {
+        let mut host = host_with(0x100, b"/tmp/a\0");
+        let before = host.clock_gettime_calls;
+        note(&mut host, 8, 8, Syscall::Open as u32, [0x100, 0, 0, 0, 0, 0]);
+        assert_eq!(host.clock_gettime_calls, before);
+        set_enabled(true);
+        note(&mut host, 8, 8, Syscall::Open as u32, [0x100, 0, 0, 0, 0, 0]);
+        assert_eq!(host.clock_gettime_calls, before + 1);
+        let mut out = [0u8; 1024];
+        let (count, _) = drain(&mut out);
+        assert_eq!(count, 1);
+        let text_len = u32::from_le_bytes(out[wire::TEXT_LEN_OFFSET..wire::TEXT_LEN_OFFSET + 4].try_into().unwrap()) as usize;
+        assert_eq!(&out[wire::HEADER_BYTES..wire::HEADER_BYTES + text_len], b"[8] open(\"/tmp/a\", 0x0, 0o0)");
+        set_enabled(false);
+        forget_process(8);
     }
 
     #[test]
     fn the_live_trace_fills_only_while_on_and_drains_whole_records() {
         let mut trace = SyscallTrace::new();
         trace.record(entry(1, 2, "before"));
+        assert!(trace.history_calls(1).is_empty(), "the live trace is not the history");
         let mut out = [0u8; 4096];
         assert_eq!(trace.drain(&mut out), (0, 0), "off by default");
 

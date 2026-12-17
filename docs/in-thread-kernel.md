@@ -305,7 +305,9 @@ sent back to the channel; the Node kernel Worker prints them at shutdown with
 
 The kernel records the syscall trace and each process's recent-syscall
 history itself (`crates/runtime-core/src/syscall_trace.rs`), so direct calls
-appear beside channel calls. A direct call is noted once it passes the
+appear beside channel calls. Without a trace subscription, noting a call only
+stores its raw number and arguments in the process's history (see
+[profiling](profiling.md)). A direct call is noted once it passes the
 eligibility check; a call the entry refuses is noted when the channel runs it.
 A call that sleeps in the process Worker and is then taken over by the channel
 (the process stopped, or gained a shared mapping, while it slept) is noted
