@@ -3061,7 +3061,7 @@ async function handleExec(
                 error,
               );
             }
-            const message = error instanceof Error ? error.message : String(error);
+            const message = formatHostErrorDiagnostic(error);
             reportHostDiagnostic({
               pid,
               status: signalExitStatus(SIGSEGV),
@@ -3178,7 +3178,7 @@ async function handleExec(
         );
       }
 
-      const message = err instanceof Error ? err.message : String(err);
+      const message = formatHostErrorDiagnostic(err);
       try {
         reportHostDiagnostic({
           pid,
@@ -3345,7 +3345,7 @@ async function handleJoinExec(
         // Continue with best-effort process death below.
       }
       try { await retireInitiatingGeneration(); } catch { /* the death below still reports */ }
-      const message = err instanceof Error ? err.message : String(err);
+      const message = formatHostErrorDiagnostic(err);
       try {
         reportHostDiagnostic({
           pid,
@@ -3570,7 +3570,7 @@ async function handleLeaveExec(
         }
       }
       if (session.has(pid)) superseded?.restore();
-      const message = err instanceof Error ? err.message : String(err);
+      const message = formatHostErrorDiagnostic(err);
       try {
         reportHostDiagnostic({
           pid,
@@ -3851,7 +3851,7 @@ async function handleClone(
     }
     alloc = allocationState.value;
   } catch (e) {
-    const message = e instanceof Error ? e.message : String(e);
+    const message = formatHostErrorDiagnostic(e);
     reportHostDiagnostic({
       pid,
       source: "clone allocation",
@@ -4220,7 +4220,7 @@ async function finishProcessExit(
         source: "host-owned process reap",
         message:
           `[node-kernel-worker] failed to reap completed host-owned pid ${pid}: ` +
-          (error instanceof Error ? error.message : String(error)),
+          formatHostErrorDiagnostic(error),
       });
     }
     // Exit was published earlier; completion also requires exact detachment.
@@ -4447,7 +4447,7 @@ async function performDestroy() {
     if (result.status !== "released") {
       console.warn(
         "[node-kernel-worker] destroy retained an exact process generation: " +
-        (result.error instanceof Error ? result.error.message : String(result.error)),
+        formatHostErrorDiagnostic(result.error),
       );
     }
   }
@@ -4995,7 +4995,7 @@ port.on("message", (msg: MainToKernelMessage) => {
         initReady = false;
         post({
           type: "init_error",
-          error: error instanceof Error ? error.message : String(error),
+          error: formatHostErrorDiagnostic(error),
           ...(error instanceof NoValidOverlayGenerationError
             ? { recovery: "no-valid-overlay-generation" as const }
             : {}),

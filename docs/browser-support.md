@@ -2750,6 +2750,15 @@ Boot links carrying inputs/scripts retain their existing
 memory-backed boot path: the disk-backed initializer does not yet accept those
 inputs. Protected candidate/evidence boots also remain outside Library.
 
+A failed boot reports the error's name, its causes and, where the browser
+provides one, its stack in the boot log. Progress and teardown lines keep the
+name and causes on one line. Names matter because WebKit reports most OPFS
+backend failures as `UnknownError` with a generic "unknown transient reason"
+message and an empty stack, while a quota denial is `QuotaExceededError`.
+Because that error has no stack, journal initialization and the scratch-spool
+create and remove steps also name the storage step a `DOMException`
+interrupted.
+
 
 The Kandelo app at `/pages/kandelo/` keeps the running machine as the primary
 browser canvas and exposes related tools through a bottom dock. Dock controls

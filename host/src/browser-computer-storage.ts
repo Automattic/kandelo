@@ -1,3 +1,5 @@
+import { formatErrorSummary } from "./host-diagnostic";
+
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const COMPUTER_ID = new RegExp(`^${UUID}$`);
 const STORAGE_NAME = new RegExp(`^computer-(${UUID})(?:_j-${UUID})?$`);
@@ -22,9 +24,7 @@ export async function browserComputersDirectory(create = true): Promise<FileSyst
     // Why: this runs before a guest exists. Preserve the native error while
     // identifying storage bootstrap, so a generic UnknownError isn't reported
     // as a compositor crash or interpreted as proof of memory exhaustion.
-    const detail = cause instanceof Error || cause instanceof DOMException
-      ? `${cause.name}: ${cause.message}` : String(cause);
-    throw new Error(`Opening browser computer storage (navigator.storage.getDirectory) failed: ${detail}`, { cause });
+    throw new Error(`Opening browser computer storage (navigator.storage.getDirectory) failed: ${formatErrorSummary(cause)}`, { cause });
   }
   const kandelo = await root.getDirectoryHandle("kandelo", { create });
   return kandelo.getDirectoryHandle("computers", { create });
@@ -46,4 +46,19 @@ export function browserJournalBelongsToComputer(name: string, journal: string): 
   return browserComputerIdForStorageName(name) === null
     ? new RegExp(`^j-${UUID}$`).test(journal)
     : new RegExp(`^${name}_j-${UUID}$`).test(journal);
+}
+
+/**
+ * Names the storage step a browser storage DOMException interrupted.
+ *
+ * WHY: WebKit reports most OPFS backend failures as an `UnknownError` with a
+ * generic message and an empty stack, so a report cannot say which call
+ * failed. Only DOMExceptions are wrapped: Kandelo's own errors already say
+ * what failed. Use it only where no caller classifies the error by name or
+ * type, because the wrapper is a plain Error that keeps the original as
+ * `cause`.
+ */
+export function browserStorageStepFailure(step: string, cause: unknown): unknown {
+  if (typeof DOMException === "undefined" || !(cause instanceof DOMException)) return cause;
+  return new Error(`${step} failed: ${formatErrorSummary(cause)}`, { cause });
 }

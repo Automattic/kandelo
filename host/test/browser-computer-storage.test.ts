@@ -6,6 +6,7 @@ import {
   browserComputersDirectory,
   browserJournalBelongsToComputer,
   browserPersistenceDirectory,
+  browserStorageStepFailure,
 } from "../src/browser-computer-storage";
 
 const id = "12345678-1234-1234-1234-123456789abc";
@@ -22,6 +23,16 @@ it("identifies a storage bootstrap failure and preserves its native cause withou
     cause,
   });
   expect(getDirectory).toHaveBeenCalledTimes(1);
+});
+
+it("names the interrupted storage step only for browser storage exceptions", () => {
+  const cause = new DOMException("The operation failed for an unknown transient reason (e.g. out of memory).", "UnknownError");
+  expect(browserStorageStepFailure("Removing spool-x", cause)).toMatchObject({
+    message: `Removing spool-x failed: UnknownError: ${cause.message}`,
+    cause,
+  });
+  const own = new Error("experimental persistence active binding is invalid");
+  expect(browserStorageStepFailure("Reading binding", own)).toBe(own);
 });
 
 it("uses computer-prefixed names and binds replacement journals to exactly one computer", () => {

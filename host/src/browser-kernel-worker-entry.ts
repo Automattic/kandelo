@@ -12,7 +12,7 @@ import { AudioActivityLatch } from "./audio/audio-activity-latch";
 import { markPcmFatalError, pcmControlWords, snapshotPcmTransport } from "./audio/pcm-transport";
 import { RemoteSegmentRuntime, handleRemoteNetworkMessage } from "./networking/remote-segment-runtime";
 import { OwnedJobs } from "./owned-jobs";
-import { formatHostErrorDiagnostic } from "./host-diagnostic";
+import { formatErrorSummary, formatHostErrorDiagnostic } from "./host-diagnostic";
 /**
  * Kernel Worker Entry Point — Dedicated web worker that hosts the
  * CentralizedKernelWorker and manages all process lifecycle.
@@ -3239,7 +3239,7 @@ async function handleExec(
                 error,
               );
             }
-            const message = error instanceof Error ? error.message : String(error);
+            const message = formatError(error);
             reportHostDiagnostic({
               pid,
               status: signalExitStatus(SIGSEGV),
@@ -3360,7 +3360,7 @@ async function handleExec(
         );
       }
 
-      const message = err instanceof Error ? err.message : String(err);
+      const message = formatError(err);
       try {
         reportHostDiagnostic({
           pid,
@@ -3528,7 +3528,7 @@ async function handleJoinExec(
         // Continue with best-effort process death below.
       }
       try { await retireInitiatingGeneration(); } catch { /* the death below still reports */ }
-      const message = err instanceof Error ? err.message : String(err);
+      const message = formatError(err);
       try {
         reportHostDiagnostic({
           pid,
@@ -3757,7 +3757,7 @@ async function handleLeaveExec(
         }
       }
       if (session.has(pid)) superseded?.restore();
-      const message = err instanceof Error ? err.message : String(err);
+      const message = formatError(err);
       try {
         reportHostDiagnostic({
           pid,
@@ -4059,7 +4059,7 @@ async function handleClone(
     }
     alloc = allocationState.value;
   } catch (e) {
-    const message = e instanceof Error ? e.message : String(e);
+    const message = formatError(e);
     reportHostDiagnostic({
       pid,
       source: "clone allocation",
@@ -5239,7 +5239,8 @@ async function performDestroy() {
     resolvedStore = undefined;
   } catch (error) {
     storageCleanupFailure = { error: storageCleanupFailure === null ? error
-      : new AggregateError([storageCleanupFailure.error, error], "kernel storage cleanup failed") };
+      : new AggregateError([storageCleanupFailure.error, error],
+        `kernel storage cleanup failed: ${formatErrorSummary(storageCleanupFailure.error)}; ${formatErrorSummary(error)}`) };
   }
   if (storageCleanupFailure !== null) throw storageCleanupFailure.error;
   initReady = false;
