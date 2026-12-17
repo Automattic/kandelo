@@ -139,14 +139,14 @@ describe("optional shell packages", () => {
     const entry = {
       name: "example-bundle", role: "lazy-archive", id: "example",
       resolverPath: "programs/wasm32/example.zip", mountPrefix: "/usr/",
-      requiredMember: "bin/example", requires: [],
+      requires: [],
     };
     writeFileSync(path, JSON.stringify({ schema: 1, packages: [entry] }));
     expect(readOptionalShellPackages(path)[0]).toMatchObject({ dependency: "example-bundle", id: "example" });
     for (const bad of [
       { ...entry, role: "lazy-file" },
       { ...entry, mountPrefix: "usr" },
-      { ...entry, requiredMember: "/bin/example" },
+      { ...entry, requiredMember: "bin/example" },
       { ...entry, extra: true },
       { ...entry, requires: ["Bad Name"] },
     ]) {

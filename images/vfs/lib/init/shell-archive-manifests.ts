@@ -9,7 +9,6 @@ export interface ShellLazyArchiveSpec {
   resolverPath: string;
   archiveUrl: string;
   mountPrefix: `/${string}`;
-  requiredMember: string;
   manifest?: ManifestArchive;
 }
 
@@ -21,7 +20,7 @@ function loadArchives(fragment: "archives" | "dev-archives" | "data"): ShellLazy
   const entries = readShellManifestFragment(fragment);
   validateManifestEntries(entries);
   return entries.map(entry => {
-    if (entry.kind !== "lazy-archive" || !entry.id || !entry.package || !entry.requiredMembers?.length) {
+    if (entry.kind !== "lazy-archive" || !entry.id || !entry.package) {
       throw new Error(`${entry.source} line ${entry.lineNumber}: expected a package-owned lazy archive with id=`);
     }
     const base = entry.base as `/${string}`; // The parser validates the absolute prefix.
@@ -31,7 +30,6 @@ function loadArchives(fragment: "archives" | "dev-archives" | "data"): ShellLazy
       resolverPath: lazyArchiveArtifact(entry),
       archiveUrl: entry.url,
       mountPrefix: base === "/" ? "/" : `${base}/`,
-      requiredMember: entry.requiredMembers[0],
       manifest: entry,
     };
   });

@@ -345,7 +345,7 @@ The shell's ordered sections live in
 `images/vfs/manifests/shell/shell.kandelo-manifest`. Use
 `artifact=` and `package=` on files and `target=` on symlinks. Add
 `lazy_url=` to defer a file. Use `archive` for resident ZIP contents and
-`lazy-archive` with `required=` for a deferred bundle. Deferred bundle
+`lazy-archive` for a deferred bundle. Deferred bundle
 registration records the size and digest from the built package output,
 which both hosts verify when downloading it. Keep locked dependency versions in
 `packages/registry/shell/package.toml`. The shell checks the recipe graph

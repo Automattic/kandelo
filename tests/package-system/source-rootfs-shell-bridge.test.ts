@@ -37,6 +37,7 @@ import { composeSourceRootfsDemoConfig, SOURCE_ROOTFS_KMS_PROFILES } from "../..
 import { machineMemoryGroup } from "../../web-libs/kandelo-session/src/machine-display";
 import { SHELL_LAZY_BINARY_SPECS, shellLazySpecDependency } from "../../images/vfs/lib/init/shell-program-manifests";
 import { SHELL_SESSION_PACKAGES } from "../../images/vfs/scripts/package-session-files";
+import { readShellContents } from "../../images/vfs/lib/init/shell-manifest-files";
 import {
   NCURSES_TERMINFO_RUNTIME_FILE,
   SHELL_CA_BUNDLE,
@@ -45,6 +46,7 @@ import {
   SHELL_LAZY_DATA_ARCHIVE_SPECS,
   SHELL_PROFILE_SCRIPT_PATHS,
   type ShellLazyArchiveResolver,
+  type ShellLazyArchiveSpec,
 } from "../../images/vfs/scripts/shell-lazy-archives";
 import {
   KANDELO_DEMO_CONFIG_PATH,
@@ -124,6 +126,22 @@ afterEach(() => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+/** The file each fixture archive carries: a standalone file's own name. */
+function fixtureMember(spec: ShellLazyArchiveSpec): string {
+  return spec.manifest?.member ?? `share/${spec.id}/primary`;
+}
+
+/** Members other shell manifest nodes name with archive_member=, by archive. */
+const NAMED_ARCHIVE_MEMBERS = readShellContents().flatMap(entry =>
+  entry.kind === "node" && entry.archiveMember ? [{ archive: entry.archiveMember, path: entry.path }] : []);
+
+/** The fixture files an archive must hold for the shell manifest to apply. */
+function namedMembers(spec: ShellLazyArchiveSpec): Record<string, Uint8Array> {
+  return Object.fromEntries(NAMED_ARCHIVE_MEMBERS
+    .filter(({ archive }) => archive === spec.archiveUrl)
+    .map(({ path }) => [path.slice(spec.mountPrefix.length), new TextEncoder().encode(`${spec.id} member`)]));
+}
 
 function tempRoot(): string {
   const root = mkdtempSync(join(tmpdir(), "kandelo-source-shell-"));
@@ -376,8 +394,9 @@ function fixturePaths(root: string) {
               "bin/harper-cli": [new TextEncoder().encode("harper-cli executable"), { os: 3, attrs: 0o100755 << 16 }] as [Uint8Array, { os: number; attrs: number }],
               "bin/harper-ls": [new TextEncoder().encode("harper-ls executable"), { os: 3, attrs: 0o100755 << 16 }] as [Uint8Array, { os: number; attrs: number }],
             } : {
-              [spec.requiredMember]: new TextEncoder().encode(`${spec.id} executable`),
+              [fixtureMember(spec)]: new TextEncoder().encode(`${spec.id} executable`),
             }),
+            ...namedMembers(spec),
             ...(spec.id === "node-native" ? {
               "bin/node": [new TextEncoder().encode("spidermonkey-node"), { os: 3, attrs: 0o120777 << 16 }],
             } : {}),
@@ -397,14 +416,14 @@ function fixturePaths(root: string) {
     "libexec/freeciv/server.wasm": [sdkFixture.ordinary, { os: 3, attrs: 0o100755 << 16 }],
   }));
   // WHY: populateTerminfoDatabase unpacks this eagerly (unlike the lazy
-  // archives above) and requires its one declared entry unconditionally.
+  // archives above) and refuses an archive with no files.
   writeFileSync(
     join(
       dependencyRoots.get(NCURSES_TERMINFO_RUNTIME_FILE.dependency)!,
       NCURSES_TERMINFO_RUNTIME_FILE.resolverPath.split("/").at(-1)!,
     ),
     zipSync({
-      [NCURSES_TERMINFO_RUNTIME_FILE.requiredEntry]: new TextEncoder().encode(
+      "share/terminfo/x/xterm-256color": new TextEncoder().encode(
         "ncurses terminfo fixture",
       ),
     }),
@@ -956,7 +975,8 @@ describe("canonical source-rootfs shell", () => {
     });
     expect(fs.stat("/usr/bin/php").mode & 0o777).toBe(0o755);
     expect(() => fs.lstat("/bin/php")).toThrow(/ENOENT/);
-    expect(fs.isPathDeferred("/usr/bin/composer")).toBe(true);
+    expect(composed.archives.map((archive) => archive.uri))
+      .toContain("kandelo-lazy:programs/wasm32/composer.zip");
     expect(() => fs.lstat("/bin/composer")).toThrow(/ENOENT/);
     // Each FFmpeg command keeps its guest path and executable mode. Its
     // deferred entry binds to the corresponding sealed Zstandard download.
@@ -969,8 +989,7 @@ describe("canonical source-rootfs shell", () => {
       expect(SHELL_LAZY_ARCHIVE_SPECS.find(spec => spec.id === id), id).toMatchObject({
         dependency: producer,
         resolverPath,
-        requiredMember: member,
-        manifest: { format: "zstd" },
+        manifest: { format: "zstd", member },
       });
       const archive = composed.archives.find(entry => entry.uri === uri);
       expect(archive, id).toBeDefined();
@@ -992,7 +1011,7 @@ describe("canonical source-rootfs shell", () => {
       ).toBe(true);
     }
     const nodeAssets = new Map(SHELL_LAZY_ARCHIVE_SPECS.filter(spec => spec.dependency === "node-browser-bundle")
-      .map(spec => [spec.requiredMember, composed.archives.find(archive => archive.uri === spec.archiveUrl)!.archiveId]));
+      .map(spec => [fixtureMember(spec), composed.archives.find(archive => archive.uri === spec.archiveUrl)!.archiveId]));
     expect(new Set(nodeAssets.values()).size).toBe(3);
     for (const [member, archiveId] of nodeAssets) {
       expect(composed.files.find(file => file.path === `/usr/${member}`)).toMatchObject({ archiveId });
@@ -1093,8 +1112,9 @@ describe("canonical source-rootfs shell", () => {
         : spec.id === "cursor-theme" ? paths.resolveArtifact(spec.resolverPath, spec.dependency)
         : spec.id === "xkeyboard-config" ? paths.xkeyboardConfigPath : paths.espeakNgDataPath;
       const bytes = readFileSync(source);
-      expect(fs.isPathDeferred(`${spec.mountPrefix}${spec.requiredMember}`)).toBe(true);
-      expect(composed.archives.find(({ uri }) => uri === spec.archiveUrl))
+      const archive = composed.archives.find(({ uri }) => uri === spec.archiveUrl);
+      expect(composed.files.some(file => file.archiveId === archive?.archiveId), spec.id).toBe(true);
+      expect(archive)
         .toMatchObject({
           bytes: bytes.byteLength,
           digest: new Uint8Array(createHash("sha256").update(bytes).digest()),
@@ -1347,11 +1367,7 @@ describe("canonical source-rootfs shell", () => {
       (archive) => archive.uri === "kandelo-lazy:programs/love/share/love-examples.zip",
     );
     expect(loveArchive).toBeDefined();
-    expect(composed.files).toContainEqual(expect.objectContaining({
-      path: "/usr/share/love/examples/main.lua",
-      sourcePath: "share/love/examples/main.lua",
-      archiveId: loveArchive!.archiveId,
-    }));
+    expect(composed.files.some((file) => file.archiveId === loveArchive!.archiveId)).toBe(true);
 
     expect(resolveDemoInit(demo!, "quake")).toEqual({
       shellCommand: "/usr/bin/quake",
@@ -1743,7 +1759,7 @@ describe("canonical source-rootfs shell", () => {
     // WHY: deferred symlinks must obey the layout even before their bytes
     // are fetched. A valid primary member cannot hide a forbidden alias.
     writeFileSync(paths.resolveArtifact(npmDocs.resolverPath, npmDocs.dependency), zipSync({
-      [npmDocs.requiredMember]: new TextEncoder().encode("npm manual fixture"),
+      "share/man/man1/npm.1": new TextEncoder().encode("npm manual fixture"),
       "local/lib/npm/man/man1/npm.1": [
         new TextEncoder().encode("../../../../../share/man/man1/npm.1"),
         { os: 3, attrs: 0o120777 << 16 },
@@ -2032,7 +2048,7 @@ describe("producer-owned shared-memory image outputs", () => {
       const malformed = zipSync({ "wrong.wasm": sdkFixture.grouped });
       const badPath = join(tempRoot(), "malformed.zip");
       writeFileSync(badPath, malformed);
-      expect(() => installSharedMemoryOutputs(fs, [{ ...output, archive: { ...output.archive, path: badPath, bytes: malformed.length, sha256: fixtureDigest(malformed) } }])).toThrow("must contain exactly one regular member program.wasm");
+      expect(() => installSharedMemoryOutputs(fs, [{ ...output, archive: { ...output.archive, path: badPath, bytes: malformed.length, sha256: fixtureDigest(malformed) } }])).toThrow("Invalid shared-memory package archive");
       expect(() => installSharedMemoryOutputs(fs, [output, { ...output, archive: { ...output.archive, sha256: "0".repeat(64) } }])).toThrow("Conflicting");
     } finally { fs.reset(); }
   });

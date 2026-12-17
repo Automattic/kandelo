@@ -35,15 +35,14 @@ export function readOptionalShellPackages(path = OPTIONAL_SHELL_PACKAGES): Optio
   const seen = new Set<string>();
   return packages.map((entry: Record<string, unknown>) => {
     const keys = Object.keys(entry).sort().join(",");
-    const { name, role, id, resolverPath, mountPrefix, requiredMember, requires } = entry;
+    const { name, role, id, resolverPath, mountPrefix, requires } = entry;
     if (
-      keys !== "id,mountPrefix,name,requiredMember,requires,resolverPath,role" ||
+      keys !== "id,mountPrefix,name,requires,resolverPath,role" ||
       typeof name !== "string" || !NAME.test(name) || seen.has(name) ||
       role !== "lazy-archive" ||
       typeof id !== "string" || !NAME.test(id) ||
       typeof resolverPath !== "string" || !/^programs\/wasm32\/[^/]+\.zip$/.test(resolverPath) ||
       typeof mountPrefix !== "string" || !/^\/([^/]+\/)*$/.test(mountPrefix) ||
-      typeof requiredMember !== "string" || requiredMember.length === 0 || requiredMember.startsWith("/") ||
       !Array.isArray(requires) || requires.some((dep) => typeof dep !== "string" || !NAME.test(dep))
     ) {
       throw new Error(`invalid optional shell package entry ${JSON.stringify(entry)}: ${path}`);
@@ -55,7 +54,6 @@ export function readOptionalShellPackages(path = OPTIONAL_SHELL_PACKAGES): Optio
       resolverPath,
       archiveUrl: shellLazyArchiveAddress(resolverPath),
       mountPrefix: mountPrefix as ShellLazyArchiveSpec["mountPrefix"],
-      requiredMember,
       requires: requires as string[],
     };
   });

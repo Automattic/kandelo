@@ -3,12 +3,11 @@
 // Grammar (one entry per non-blank, non-comment line):
 //
 //   <path>  <type>  <mode>  [<uid>]  [<gid>]  [key=value ...]
-//   archive  url=<path> [base=/prefix] [required=<member>[,<member>...]]
-//            [fmode=<octal>]
+//   archive  url=<path> [base=/prefix] [fmode=<octal>]
 //            [fmode_policy=fixed|preserve-executable|preserve]
 //            [dmode=<octal>] [uid=<n>] [gid=<n>]
 //   lazy-archive url=<address> [src=<artifact>] [base=/prefix]
-//                required=<member>[,<member>...] [format=zip|zstd]
+//                [format=zip|zstd member=<file>]
 //                [fmode=<octal>] [fmode_policy=fixed|preserve-executable|preserve]
 //                [dmode=<octal>] [uid=<n>] [gid=<n>]
 //
@@ -68,14 +67,14 @@
 //   base=<absolute mount prefix>       — defaults to "/"; must be absolute
 //   fmode=<octal>                      — file mode for archive entries (default 0644)
 //   fmode_policy=<policy>              — fixed, preserve-executable or preserve
-//   required=<member>[,<member>...]    — regular members the archive must contain
 //   dmode=<octal>                      — directory mode (default 0755)
 //   uid=<n>  gid=<n>                   — owner applied to all entries (default 0:0)
 //
 // Lazy archives are indexed from a local built artifact. src= defaults to
 // url= with the kandelo-lazy: prefix removed. ZIP permissions are preserved
-// unless fmode/dmode are supplied. A standalone zstd file takes exactly one
-// required member and defaults to mode 0755. Digests and sizes are computed
+// unless fmode/dmode are supplied. Every archive must contain a file or
+// symlink. A standalone zstd file names the file it decompresses to with
+// member=, relative to base=, and defaults to mode 0755. Digests and sizes are computed
 // from the exact bytes indexed at build time.
 //
 // Comments start with `#` and run to end of line. The `#` is only
@@ -138,7 +137,8 @@ export interface ManifestArchive {
   replaces?: string[];
   replacesArchive?: string;
   src?: string;
-  requiredMembers?: string[];
+  /** The file a `format=zstd` archive decompresses to, relative to `base`. */
+  member?: string;
   format?: "zip" | "zstd";
   dmode?: number;
   uid: number;
@@ -240,12 +240,11 @@ function parseArchive(
         if (kind !== "lazy-archive" || !value) throw err(lineNumber, sourcePath, "src= requires a lazy archive and a nonempty artifact path");
         archive.src = value;
         break;
-      case "required":
-        archive.requiredMembers = value.split(",");
-        if (new Set(archive.requiredMembers).size !== archive.requiredMembers.length ||
-            archive.requiredMembers.some((member) => !isRelativeArchivePath(member))) {
-          throw err(lineNumber, sourcePath, "required= must list unique canonical relative member paths");
+      case "member":
+        if (kind !== "lazy-archive" || !isRelativeArchivePath(value)) {
+          throw err(lineNumber, sourcePath, "member= requires a lazy archive and a canonical relative path");
         }
+        archive.member = value;
         break;
       case "format":
         if (kind !== "lazy-archive" || (value !== "zip" && value !== "zstd")) {
@@ -301,10 +300,9 @@ function parseArchive(
     );
   }
   if (kind === "lazy-archive") {
-    if (!archive.requiredMembers) throw err(lineNumber, sourcePath, "lazy-archive requires required=");
-    if (archive.format === "zstd" &&
-        (archive.requiredMembers.length !== 1 || !archive.url.endsWith(".zst"))) {
-      throw err(lineNumber, sourcePath, "format=zstd requires a .zst URL and exactly one required member");
+    const zstd = archive.format === "zstd";
+    if ((zstd && !archive.url.endsWith(".zst")) || zstd !== (archive.member !== undefined)) {
+      throw err(lineNumber, sourcePath, "format=zstd requires a .zst URL and member=, and only it takes member=");
     }
     if (archive.fmodePolicy === "preserve-executable" &&
         (archive.fmode === undefined || archive.format === "zstd")) {

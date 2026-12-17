@@ -51,7 +51,7 @@ it("parses replacement of an inherited lazy archive by an eager archive", () => 
   for (const line of [
     "archive url=new.zip replaces_archive=old.zip",
     "archive url=new.zip replaces_archive=kandelo-lazy:../old.zip",
-    `lazy-archive url=new.zip required=member replaces_archive=${old}`,
+    `lazy-archive url=new.zip replaces_archive=${old}`,
   ]) {
     expect(() => parseManifest(line)).toThrow("replaces_archive=");
   }
@@ -568,13 +568,13 @@ describe("manifest parser — directories, files, symlinks, devices", () => {
 });
 
 describe("package-backed manifest entries", () => {
-  it("parses a lazy archive with multiple required members and metadata", () => {
+  it("parses a lazy archive and its metadata", () => {
     expect(parseManifest(
       "lazy-archive url=https://example.test/tool.zip src=programs/tool.zip base=/usr " +
-      "required=bin/tool,share/help fmode=0750 dmode=0755 uid=3 gid=4 package=tool",
+      "fmode=0750 dmode=0755 uid=3 gid=4 package=tool",
     )).toMatchObject([{
       kind: "lazy-archive", url: "https://example.test/tool.zip", src: "programs/tool.zip",
-      base: "/usr", requiredMembers: ["bin/tool", "share/help"], fmode: 0o750,
+      base: "/usr", fmode: 0o750,
       dmode: 0o755, uid: 3, gid: 4, package: "tool",
     }]);
   });
@@ -590,15 +590,16 @@ describe("package-backed manifest entries", () => {
   });
 
   it.each([
-    ["lazy-archive url=app.zip", /requires required=/],
-    ["lazy-archive url=app.zip required=", /canonical relative/],
-    ["lazy-archive url=app.zip required=../x", /canonical relative/],
-    ["lazy-archive url=app.zip required=x,x", /unique/],
-    ["lazy-archive url=app.zip required=x url=other.zip", /duplicate/],
-    ["lazy-archive url=x.zst required=x,y format=zstd", /exactly one/],
-    ["lazy-archive url=x.zip required=x format=zstd", /\.zst URL/],
-    ["lazy-archive url=x.tar required=x format=tar", /format=/],
-    ["lazy-archive url=x.zip required=x lazy_sha256=123", /unknown archive field/],
+    ["lazy-archive url=app.zip required=x", /unknown archive field "required"/],
+    ["archive url=app.zip required=x", /unknown archive field "required"/],
+    ["lazy-archive url=app.zip url=other.zip", /duplicate/],
+    ["lazy-archive url=x.zst format=zstd", /member=/],
+    ["lazy-archive url=x.zst member=../x format=zstd", /canonical relative/],
+    ["lazy-archive url=x.zip member=x format=zstd", /\.zst URL/],
+    ["lazy-archive url=x.zip member=x", /only it takes member=/],
+    ["archive url=x.zip member=x", /requires a lazy archive/],
+    ["lazy-archive url=x.tar format=tar", /format=/],
+    ["lazy-archive url=x.zip lazy_sha256=123", /unknown archive field/],
     ["/bin/app f 0755 artifact=app src=other", /cannot be combined/],
     ["/bin/app l 0777 target=/bin/other artifact=app", /file or directory/],
     ["/bin/app f 0755 artifact=app package=../app", /invalid package/],

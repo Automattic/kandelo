@@ -692,7 +692,7 @@ mod tests {
             format!(
                 r#"{{"name": "{name}", "role": "lazy-archive", "id": "{name}",
                     "resolverPath": "programs/wasm32/{name}.zip", "mountPrefix": "/usr/",
-                    "requiredMember": "bin/{name}", "requires": [{requires}]}}"#
+                    "requires": [{requires}]}}"#
             )
         };
         OptionalPackages::parse(&format!(

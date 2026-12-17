@@ -1066,7 +1066,7 @@ mod tests {
             concat!(
                 "/etc d 0755\n",
                 "/etc/group f 0644 src=group\n",
-                "lazy-archive url=kandelo-lazy:game.zip base=/usr/bin required=game\n"
+                "lazy-archive url=kandelo-lazy:game.zip base=/usr/bin\n"
             ),
         )
         .unwrap();
@@ -1322,7 +1322,7 @@ mod tests {
                 "/bin/old f 0644 src=resident\n",
                 "/bin/overlay f 0644 src=resident\n",
                 "/bin/foreign l 0777 target=/tmp\n",
-                "lazy-archive url=kandelo-lazy:bundle.zst base=/bin required=base format=zstd\n",
+                "lazy-archive url=kandelo-lazy:bundle.zst base=/bin member=base format=zstd\n",
             ),
         )
         .unwrap();
@@ -1351,8 +1351,8 @@ mod tests {
                 "/bin/missing f 0755 package=skip artifact=missing\n",
                 "/bin/missing-dependency f 0755 package=keep requires=skip artifact=missing\n",
                 "# @section archives\n",
-                "lazy-archive url=kandelo-lazy:bundle.zst base=/bin required=overlay format=zstd package=keep replaces=/bin/overlay\n",
-                "lazy-archive url=kandelo-lazy:missing.zip base=/bin required=missing package=skip\n",
+                "lazy-archive url=kandelo-lazy:bundle.zst base=/bin member=overlay format=zstd package=keep replaces=/bin/overlay\n",
+                "lazy-archive url=kandelo-lazy:missing.zip base=/bin package=skip\n",
                 "# @section collision\n",
                 "/bin/new f 0644 src=resident replaces=/bin/new\n",
                 "# @section symlink-ancestor\n",
@@ -1860,7 +1860,7 @@ mod tests {
             &overlay,
             "/bin/program f 0755 artifact=program lazy_url=kandelo-lazy:program package=demo replaces=/bin/old-program\n\
              /bin/old-program l 0777 package=demo target=/bin/program\n\
-             lazy-archive url=kandelo-lazy:tools.zip base=/usr required=bin/tool package=demo",
+             lazy-archive url=kandelo-lazy:tools.zip base=/usr package=demo",
         )
         .unwrap();
         fs::write(
@@ -2055,8 +2055,8 @@ mod tests {
         fs::write(
             &base_manifest,
             concat!(
-                "lazy-archive url=kandelo-lazy:old.zip base=/usr/share required=first,second\n",
-                "lazy-archive url=kandelo-lazy:other.zip base=/usr/share required=unrelated\n",
+                "lazy-archive url=kandelo-lazy:old.zip base=/usr/share\n",
+                "lazy-archive url=kandelo-lazy:other.zip base=/usr/share\n",
             ),
         )
         .unwrap();
@@ -2117,9 +2117,12 @@ mod tests {
         apply().unwrap();
         fs::write(&overlay, format!("{replace}{first}{second}{replace}")).unwrap();
         assert!(matches!(apply(), Err(error) if error.contains("duplicate replacement")));
-        assert!(super::super::parse_entry(
-            "lazy-archive url=kandelo-lazy:new.zip required=first replaces_archive=kandelo-lazy:old.zip",
-            "fixture".into(),
-        ).is_err());
+        assert!(
+            super::super::parse_entry(
+                "lazy-archive url=kandelo-lazy:new.zip replaces_archive=kandelo-lazy:old.zip",
+                "fixture".into(),
+            )
+            .is_err()
+        );
     }
 }

@@ -1099,6 +1099,8 @@ describe("lazy manifest fragments", () => {
       writeFileSync(extra, fragment);
       const zip = zipSync({ "bin/tool": zipUnixFile("tool", 0o755), "share/data": zipUnixFile("data", 0o644) });
       writeFileSync(join(dir, "tool.zip"), zip);
+      writeFileSync(join(dir, "links.zip"), zipSync({ "bin/alias": zipSymlink(new TextEncoder().encode("tool")) }));
+      writeFileSync(join(dir, "dirs.zip"), zipSync({ "share/": new Uint8Array() }));
       writeFileSync(join(dir, "program.wasm"), "program");
       writeFileSync(join(dir, "program.zst"), zstdCompressSync("program"));
       const image = await buildImage({
@@ -1110,9 +1112,9 @@ describe("lazy manifest fragments", () => {
     }
   }
 
-  const archive = "lazy-archive url=kandelo-lazy:tool.zip base=/usr required=bin/tool,share/data";
+  const archive = "lazy-archive url=kandelo-lazy:tool.zip base=/usr";
 
-  it("records integrity, mode, ownership and all required members", async () => {
+  it("records integrity, mode, ownership and every member", async () => {
     const { fs, zip } = await buildWithFragment(archive + " fmode=0750 dmode=0751 uid=3 gid=4");
     for (const path of ["/usr/bin/tool", "/usr/share/data"]) {
       expect(fs.lstat(path)).toMatchObject({ deferred: true, mode: 0o100750, uid: 3, gid: 4 });
@@ -1135,14 +1137,22 @@ describe("lazy manifest fragments", () => {
 
   it("registers standalone compressed files as deferred members", async () => {
     const { fs } = await buildWithFragment(
-      "lazy-archive url=kandelo-lazy:program.zst base=/usr required=program format=zstd",
+      "lazy-archive url=kandelo-lazy:program.zst base=/usr member=program format=zstd",
     );
     expect(fs.lstat("/usr/program")).toMatchObject({ deferred: true, size: 7, mode: 0o100755 });
   });
 
-  it("requires each promised regular member", async () => {
-    await expect(buildWithFragment(archive.replace("share/data", "missing")))
-      .rejects.toThrow(/exactly one regular member missing/);
+  it("installs an archive that holds only symlinks", async () => {
+    const { fs } = await buildWithFragment(
+      archive + "\nlazy-archive url=kandelo-lazy:links.zip base=/usr",
+    );
+    expect(fs.readlink("/usr/bin/alias")).toBe("tool");
+    expect(fs.lstat("/usr/bin/tool")).toMatchObject({ deferred: true });
+  });
+
+  it("refuses an archive that holds only directories", async () => {
+    await expect(buildWithFragment("lazy-archive url=kandelo-lazy:dirs.zip base=/usr"))
+      .rejects.toThrow(/contains no files or symlinks/);
   });
 
   it("rejects lazy archive collisions across fragments", async () => {

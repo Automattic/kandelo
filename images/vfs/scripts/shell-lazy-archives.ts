@@ -67,7 +67,6 @@ function loadShellArchive(spec: ShellLazyArchiveSpec, resolveArtifact: ShellLazy
     kind: "lazy-archive",
     url: spec.archiveUrl,
     base: spec.mountPrefix.replace(/\/$/, "") || "/",
-    requiredMembers: [spec.requiredMember],
     format: spec.resolverPath.endsWith(".zst") ? "zstd" : "zip",
     fmodePolicy: "fixed",
     uid: 0,
@@ -206,7 +205,6 @@ const terminfo = SHELL_EAGER_ARCHIVES.find(entry => entry.id === "terminfo")!;
 export const NCURSES_TERMINFO_RUNTIME_FILE = {
   dependency: terminfo.package,
   resolverPath: terminfo.url,
-  requiredEntry: terminfo.requiredMembers![0],
 };
 
 export function populateTerminfoDatabase(
