@@ -659,6 +659,50 @@ int64_t kernel_heap_safepoint(void);
 /* Shared by this image's threads; any thread may store the host's answer. */
 static int64_t heap_safepoint_bound_ns = HEAP_SAFEPOINT_FIRST_BOUND_NS;
 
+#ifdef KANDELO_DIRECT_SYSCALLS
+/*
+ * Experimental in-thread kernel.
+ *
+ * The host passes the kernel instance this Worker owns, so the call runs the
+ * kernel's handler in this thread: no channel wake, no kernel Worker. The
+ * request is still the ordinary channel request written below; the kernel
+ * reads it from this channel and writes the result and any caught-signal
+ * record back into it. 0 means the result is in the channel. Any other
+ * value means "use the channel": the kernel refused before any side effect
+ * (WASM_POSIX_DIRECT_FALLBACK), or the call ended the process and the host
+ * must finish termination (WASM_POSIX_DIRECT_EXITED). Hosts without a direct
+ * kernel always answer WASM_POSIX_DIRECT_FALLBACK. The codes and the offered
+ * syscalls come from wasm_posix_shared::direct_entry via abi_constants.h.
+ *
+ * Built only with -DKANDELO_DIRECT_SYSCALLS: the default sysroot does not
+ * import this, so existing hosts and artifacts are unaffected.
+ */
+__attribute__((import_module("kernel"), import_name("kernel_direct_syscall")))
+int32_t kernel_direct_syscall(uint64_t chan);
+
+/* The call ended this process (a default signal action). The kernel Worker
+ * runs termination; this thread must not run guest code again. Park on the
+ * idle channel until the host retires it (any status change), then trap out
+ * of Wasm, as a retired channel wait does. */
+_Noreturn static void kandelo_direct_park_exited(void)
+{
+    int64_t bound = __atomic_load_n(&heap_safepoint_bound_ns, __ATOMIC_RELAXED);
+    for (;;) {
+        uintptr_t addr;
+        __asm__ volatile("global.get __channel_base\n" "local.set %0" : "=r"(addr));
+        int32_t *status = (int32_t *)(uintptr_t)(addr + CH_STATUS);
+        if (__c11_atomic_load((_Atomic int32_t *)status, __ATOMIC_SEQ_CST) != CH_IDLE)
+            __builtin_trap();
+        /* [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] bounded, as
+         * the channel wait is. */
+        if (__builtin_wasm_memory_atomic_wait32(status, CH_IDLE, bound > 0 ? bound : -1) == 2) {
+            bound = kernel_heap_safepoint();
+            __atomic_store_n(&heap_safepoint_bound_ns, bound, __ATOMIC_RELAXED);
+        }
+    }
+}
+#endif
+
 /*
  * Complete one ordinary guest-owned channel request after a host import that
  * performed channel work in JavaScript. Those host-owned completions leave
@@ -2009,6 +2053,18 @@ restart_wait_syscall:
     }
     *(uint32_t *)(uintptr_t)(base + CH_REQUEST_FLAGS) = request_flags;
 
+#ifdef KANDELO_DIRECT_SYSCALLS
+    {
+        int32_t direct = wasm_posix_direct_entry_offered((uint32_t)n)
+            ? kernel_direct_syscall((uint64_t)get_channel_base())
+            : WASM_POSIX_DIRECT_FALLBACK;
+        if (direct == WASM_POSIX_DIRECT_EXITED)
+            kandelo_direct_park_exited();
+        /* The result is already in the channel: skip the channel round trip. */
+        if (direct == WASM_POSIX_DIRECT_DONE)
+            goto direct_done;
+    }
+#endif
     /* Set status to PENDING and wake the kernel worker.
      * Use inline asm to read __channel_base directly from the wasm global,
      * bypassing any shadow stack spills that might be corrupted. */
@@ -2073,6 +2129,9 @@ restart_wait_syscall:
         __builtin_trap();
     }
 
+#ifdef KANDELO_DIRECT_SYSCALLS
+direct_done:
+#endif
     result = (long)*(int64_t *)(uintptr_t)(base + CH_RETURN);
     err = *(int32_t *)(uintptr_t)(base + CH_ERRNO);
 

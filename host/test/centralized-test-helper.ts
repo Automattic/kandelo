@@ -50,6 +50,7 @@ import type { MachineUsage, PlatformIO } from "../src/types";
 import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from "../src/memory-group-launch";
 import { nodeKgpuConfig } from "../src/kgpu-node";
 import type { KgpuHostStatus } from "../src/kgpu/kgpu-host";
+import type { DirectSyscallCount } from "../src/kernel-protocol-shared";
 import { groupedFixture, writeGroupedFixtureVariant } from "./support/grouped-fixture";
 
 export { groupedFixture } from "./support/grouped-fixture";
@@ -269,6 +270,10 @@ export interface RunProgramOptions {
    * the program exits, before the kernel worker is destroyed. Worker-thread
    * mode only. */
   captureGpuStatus?: boolean;
+  /** Read the in-thread kernel's per-syscall counters
+   * (`NodeKernelHost.getDirectSyscallCounts`) after the program exits.
+   * Worker-thread mode only. */
+  captureDirectSyscallCounts?: boolean;
   /** Observe process lifecycle events emitted by NodeKernelHost. Worker-thread mode only. */
   onProcessEvent?: (event: {
     kind: "spawn" | "exec" | "exit";
@@ -297,6 +302,8 @@ export interface RunProgramResult {
   /** `captureGpuStatus`: the GPU host's status after exit; null on a
    * machine without one. */
   gpuStatus?: KgpuHostStatus | null;
+  /** `captureDirectSyscallCounts`: null without a direct-entry kernel. */
+  directSyscallCounts?: DirectSyscallCount[] | null;
 }
 
 /**
@@ -459,6 +466,7 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
   let forkCountSamples: bigint[] | undefined;
   let kernelMemoryPages: number | undefined;
   let gpuStatus: KgpuHostStatus | null | undefined;
+  let directSyscallCounts: DirectSyscallCount[] | null | undefined;
   try {
     exitCode = await Promise.race([exitPromise, timeoutPromise]);
     if (options.captureGpuStatus || display) gpuStatus = await host.getGpuStatus();
@@ -483,6 +491,9 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     if (options.captureSpawnScratchStats) {
       kernelMemoryPages = await host.getKernelMemoryPages();
     }
+    if (options.captureDirectSyscallCounts) {
+      directSyscallCounts = await host.getDirectSyscallCounts();
+    }
   } finally {
     if (timeoutId !== undefined) clearTimeout(timeoutId);
     await host.destroy().catch(() => {});
@@ -505,6 +516,7 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     forkCountSamples,
     kernelMemoryPages,
     ...(options.captureGpuStatus ? { gpuStatus } : {}),
+    ...(options.captureDirectSyscallCounts ? { directSyscallCounts } : {}),
   };
 }
 

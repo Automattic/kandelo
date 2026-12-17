@@ -5,6 +5,11 @@ export const ABI_VERSION = 56 as const;
 export const ABI_CUSTOM_SECTION = "wasm-posix-abi" as const;
 export const ABI_KERNEL_EXPORT = "__abi_version" as const;
 
+/** kernel.kernel_direct_syscall results (wasm_posix_shared::direct_entry). */
+export const DIRECT_DONE = 0 as const;
+export const DIRECT_FALLBACK = 1 as const;
+export const DIRECT_EXITED = 2 as const;
+
 export const GL_QUERY_REPLY_MAGIC = 1196510259 as const;
 export const GL_IMAGE_MUTATION_LEGACY_REPLY_BYTES = 12 as const;
 export const GL_IMAGE_ATTACHMENT_CONTAINER_REPLY_BYTES = 16 as const;

@@ -91,6 +91,22 @@ export interface GetGpuStatusRequestMessage {
   requestId: number;
 }
 
+/** Read the in-thread kernel's per-syscall counters
+ * (`getDirectSyscallCounts`): for each syscall with at least one offer, how
+ * many calls ran directly and how many went back to the channel. `null`
+ * without a direct-entry kernel. Inspection only. */
+export interface GetDirectSyscallCountsRequestMessage {
+  type: "get_direct_syscall_counts";
+  requestId: number;
+}
+
+/** One syscall's in-thread kernel counters. */
+export interface DirectSyscallCount {
+  nr: number;
+  direct: number;
+  fallback: number;
+}
+
 /** Snapshot the kernel's process table. The kernel-worker forwards to
  * `CentralizedKernelWorker.enumProcs()`; the response carries `ProcessSnapshot[]`.
  * Used by Kandelo's Inspector → Procs tab. */

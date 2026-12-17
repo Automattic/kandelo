@@ -808,6 +808,8 @@ pub struct ParsedArgs {
     pub pic: bool,
     pub link_dl: bool,
     pub thread_slots: Option<i64>,
+    /// `--kandelo-direct-syscalls`: link the glue's in-thread kernel path.
+    pub direct_syscalls: bool,
     /// `--kandelo-fiction` selections, unvalidated (`crate::fictions`).
     pub fictions: Vec<String>,
     pub output_file: Option<String>,
@@ -869,6 +871,8 @@ pub fn parse_args(args: &[String]) -> Result<ParsedArgs> {
             result.pic = true;
         } else if arg == "-ldl" {
             result.link_dl = true;
+        } else if arg == DIRECT_SYSCALLS_FLAG {
+            result.direct_syscalls = true;
         } else if arg == "--kandelo-thread-slots" || arg == "--wasm-posix-thread-slots" {
             i += 1;
             result.thread_slots = Some(parse_thread_slot_declaration(
@@ -954,6 +958,16 @@ pub fn needs_linking(parsed: &ParsedArgs) -> bool {
 
 pub const THREAD_SLOT_USE_HOST_DEFAULT: i64 = -1;
 pub const THREAD_SLOT_NONE: i64 = 0;
+
+/// Links the glue's in-thread kernel path: eligible system calls first go to
+/// the process Worker's own kernel instance (`kernel.kernel_direct_syscall`)
+/// and use the channel when it refuses. Hosts without a direct-entry kernel
+/// always refuse, so such a program runs everywhere. Experimental; no
+/// package uses it yet.
+pub const DIRECT_SYSCALLS_FLAG: &str = "--kandelo-direct-syscalls";
+
+/// The glue define `DIRECT_SYSCALLS_FLAG` selects.
+pub const DIRECT_SYSCALLS_DEFINE: &str = "-DKANDELO_DIRECT_SYSCALLS";
 
 pub fn thread_slot_declaration_define(value: i64) -> String {
     format!("-DWASM_POSIX_THREAD_SLOT_DECL={value}")
