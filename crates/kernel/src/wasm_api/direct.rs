@@ -626,14 +626,20 @@ fn direct_syscall(nr: u32) -> bool {
     wasm_posix_shared::direct_entry::offered(nr)
 }
 
-/// Whether futex `op` is `FUTEX_WAKE` or `FUTEX_WAKE_BITSET`, with any
-/// private or clock flag.
-fn futex_wake(op: u32) -> bool {
+/// Whether futex `op` runs directly: `FUTEX_WAIT`, `FUTEX_WAKE`,
+/// `FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET`, with any private or clock
+/// flag. Requeue and wake-op stay on the channel.
+fn futex_direct(op: u32) -> bool {
+    const FUTEX_WAIT: u32 = 0;
     const FUTEX_WAKE: u32 = 1;
+    const FUTEX_WAIT_BITSET: u32 = 9;
     const FUTEX_WAKE_BITSET: u32 = 10;
     const FUTEX_PRIVATE_FLAG: u32 = 128;
     const FUTEX_CLOCK_REALTIME: u32 = 256;
-    matches!(op & !(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME), FUTEX_WAKE | FUTEX_WAKE_BITSET)
+    matches!(
+        op & !(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME),
+        FUTEX_WAIT | FUTEX_WAKE | FUTEX_WAIT_BITSET | FUTEX_WAKE_BITSET
+    )
 }
 
 /// What a descriptor refers to, for eligibility.
@@ -706,10 +712,9 @@ fn eligible(nr: u32, args: &[i64; 6], pid: u32, tid: u32, image: u64) -> Option<
         },
         SYS_CLOSE => (fd_kind(proc, args[0] as i32) != FdKind::Other).then_some(false),
         SYS_PREAD | SYS_PWRITE => (fd_kind(proc, args[0] as i32) == FdKind::KernelFile).then_some(true),
-        // FUTEX_WAKE[_BITSET] only: it completes kernel-owned parks and
-        // reads no guest memory (the address is only the wait key). A wait
-        // parks, which the direct entry does not do yet.
-        SYS_FUTEX => futex_wake(args[1] as u32).then_some(false),
+        // A wake completes kernel-owned parks; a wait parks in `wait_park`
+        // like the channel's, and its thread sleeps on its wake word.
+        SYS_FUTEX => futex_direct(args[1] as u32).then_some(false),
         SYS_LSEEK | SYS_LLSEEK | SYS_FSTAT => {
             matches!(fd_kind(proc, args[0] as i32), FdKind::KernelFile | FdKind::RootfsFile).then_some(false)
         }
@@ -903,6 +908,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         first: true,
         woke: false,
         retry_token: 0,
+        park: 0,
         outcome: Outcome::Done,
         ret: 0,
         errno: 0,
@@ -984,6 +990,8 @@ struct LockedStep<'a> {
     /// retry token the first EAGAIN created, exactly as the host retries a
     /// parked channel request; the token is released at the terminal result.
     retry_token: i64,
+    /// The `wait_park` generation this thread sleeps on (a futex wait), or 0.
+    park: u64,
     outcome: Outcome,
     ret: i64,
     errno: u32,
@@ -1013,6 +1021,10 @@ fn locked_step(s: &mut LockedStep) {
                 return;
             }
         }
+    }
+    if s.woke && s.park != 0 {
+        s.woke = false;
+        return park_woke(s);
     }
     if s.woke {
         s.woke = false;
@@ -1062,8 +1074,54 @@ fn locked_step(s: &mut LockedStep) {
             }
         }
     }
+    if nr == SYS_FUTEX && errno == wasm_posix_shared::wait_completion_wire::PARKED_ERRNO {
+        // The futex wait parked in `wait_park`, as on the channel. Claim the
+        // park: whatever ends it stores the result here and wakes this thread.
+        let generation = ret as u64;
+        if crate::wait_park::with(|parks| parks.claim_direct(generation)) {
+            // The kernel Worker's park timer must cover this deadline: its
+            // doorbell drain settles the parks and re-arms the timer.
+            ring_doorbell();
+        }
+        s.park = generation;
+        return park_sleep(s);
+    }
     s.release_token();
     finish(s, ret, errno)
+}
+
+/// Sleep on this thread's wake word until its claimed park is decided.
+fn park_sleep(s: &mut LockedStep) {
+    // SAFETY: as for a pipe sleep; the caller unregisters after the sleep.
+    unsafe { sleepq::register(s.t.pid.get(), s.t.tid.get(), WaitChannel::Park(s.park), &s.t.wake) };
+    s.t.sleeps.fetch_add(1, Ordering::Relaxed);
+    s.outcome = Outcome::Sleep;
+}
+
+/// A thread asleep on a claimed park woke: take the decided result, or end
+/// the wait itself for a signal or a cancellation (EINTR) or when the call
+/// is no longer eligible (the channel restarts the wait), or sleep again.
+fn park_woke(s: &mut LockedStep) {
+    let t = s.t;
+    let generation = s.park;
+    if let Some((value, _flags)) = crate::wait_park::with(|parks| parks.take_direct(generation)) {
+        s.park = 0;
+        return if value < 0 { finish(s, -1, (-value) as u32) } else { finish(s, value as i64, 0) };
+    }
+    let interrupted = signal_pending(t)
+        || (s.cancel_wake && t.cancel_requested.swap(0, Ordering::Relaxed) != 0);
+    if interrupted || eligible(s.nr, &s.args, t.pid.get(), t.tid.get(), t.image.get()).is_none() {
+        crate::wait_park::with(|parks| parks.withdraw_direct(generation));
+        s.park = 0;
+        if interrupted {
+            return finish(s, -1, Errno::EINTR as u32);
+        }
+        // Nothing observable happened: a futex wait compares again when the
+        // channel restarts it.
+        s.outcome = Outcome::Fallback;
+        return;
+    }
+    park_sleep(s);
 }
 
 /// The terminal part of a locked step: default signal actions, one caught
