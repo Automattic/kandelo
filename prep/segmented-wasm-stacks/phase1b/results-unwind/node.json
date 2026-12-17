@@ -1,0 +1,30 @@
+{
+  "host": "node",
+  "wasmSha256": "9f1e180487844c7c91173bdef79e0a2e31c2c6ac638e6afc236269f2838dfe3b",
+  "coreSha256": "ba8646deca24d55a0e5fc2a71394968ed49bac94954f374594a5dfb351b375a4",
+  "arch": "arm64",
+  "platform": "darwin",
+  "osRelease": "27.3.0",
+  "cpu": "Apple M3 Max",
+  "engine": {
+    "node": "v24.22.1",
+    "v8": "13.6.233.17-node.58",
+    "workerStackSizeMb": 32
+  },
+  "result": {
+    "raw": {
+      "unwind_ex@10": 1.3924350174350175,
+      "unwind_rt@10": 0.016917791417792732,
+      "unwind_one@10": 0.2882369567369578,
+      "unwind_ex@210": 24.652686853766635,
+      "unwind_rt@210": 0.2820787085883575,
+      "unwind_one@210": 5.067485228951268
+    },
+    "lines": [
+      "unwind_ex: 1.39 µs @10, 24.65 µs @210, per frame 116.3 ns",
+      "unwind_rt: 0.02 µs @10, 0.28 µs @210, per frame 1.3 ns",
+      "unwind_one: 0.29 µs @10, 5.07 µs @210, per frame 23.9 ns"
+    ]
+  },
+  "wallSeconds": 5.502
+}

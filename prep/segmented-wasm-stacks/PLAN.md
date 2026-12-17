@@ -26,8 +26,10 @@ engine stack, and restore the saved activations in segments as calls return.
 
 - Phase 0 (prototype): **done**, results below.
 - Phase 1 (deep dive): steps 1–2 (fork and exceptions across segments)
-  **done 2026-12-15**, results below. Steps 3–4 not started.
-- Phases 2–3: not started.
+  **done 2026-12-15**; steps 3–4 (Firefox overhead, byte-based budget)
+  and the unwind-transport measurement **done 2026-12-17**. Results below.
+- Phase 2 (design): draft below, under discussion. Not implemented.
+- Phase 3: not started.
 
 ## Phase 0: prototype (done 2026-12-13)
 
@@ -134,9 +136,9 @@ Steps, each with a standalone reproduction on all four hosts:
 1. Fork across segments: **done**, see below.
 2. A `try`/`catch` held by a saved activation and a throw from a later
    segment: **done**, see below.
-3. Find the cause of the Firefox overhead: not started.
+3. Find the cause of the Firefox overhead: **done**, see below.
 4. Prototype a remaining-stack measure in bytes, or justify a per-function
-   frame-cost estimate: not started.
+   frame-cost estimate: **done** (per-function estimate), see below.
 
 ### Steps 1–2: unified fork and exception prototype (done 2026-12-15)
 
@@ -238,6 +240,87 @@ WebKit's cold tier in a worker. This matches the cold depths in
 a call-count budget is only safe when it is far below the cold-tier limit
 for the largest frames.
 
+### Steps 3–4 and the unwind transport (done 2026-12-17)
+
+Base: `develop` @ 187ac46a90. Files: `phase1b/` (`gen.mjs` generates
+`probes.wat`; `unwind.wat`; harnesses `core.js`/`run.mjs` and
+`core2.js`/`run2.mjs`, derived from the Phase 1 driver). Same hosts and
+versions as Phase 1, same machine, dedicated Workers, Node workers with
+`stackSizeMb` 32.
+
+    cd prep/segmented-wasm-stacks/phase1b
+    node gen.mjs > probes.wat
+    ../../../scripts/dev-shell.sh wat2wasm --enable-exceptions probes.wat -o probes.wasm
+    ../../../scripts/dev-shell.sh wat2wasm --enable-exceptions unwind.wat -o unwind.wasm
+    ../../../scripts/dev-shell.sh node run.mjs results node chrome webkit firefox
+    ../../../scripts/dev-shell.sh node run2.mjs results-unwind node chrome webkit firefox
+
+wabt 1.0.41; `probes.wasm` sha256 02df230d…0367, `unwind.wasm` sha256
+9f1e1804…fe3b. Other worktrees were building during the runs (load average
+4–15), so absolute times are noisy; each comparison interleaves its
+variants in the same worker and the ratios repeated across three runs.
+
+**A stack overflow cannot be caught by Wasm.** On all four engines a
+`try_table (catch_all)` around an overflowing recursion does not catch it;
+it reaches JS as `RangeError` (V8, JavaScriptCore) or `InternalError: too
+much recursion` (SpiderMonkey), and the instance stays usable. So there is
+no zero-cost alternative to a budget check, and guest `catch (...)` cannot
+intercept an overflow today.
+
+**Frame cost depends on declared locals, so the budget must be in bytes.**
+Maximum depth of a one-parameter recursion with k extra i32 locals, either
+declared and unused ("dead") or live across the call:
+
+| Host | cold, k=0 / 8 / 32 / 128 (dead) | warm, k=0 (dead) | warm, k=128 (live) |
+|---|---|---|---|
+| Node (32 MB) | 520,610 / 260,304 / 104,121 / 30,623 | 1.4–2.1 M | 31,583 |
+| Chrome | 7,965 / 3,982 / 1,592 / 467 | 21–32 k | 481 |
+| WebKit | 1,239–1,314 / 812–943 / 515–573 / 177–180 | 12–31 k | **140** |
+| Firefox | 9,305 / 7,237 / 4,342 / 1,669 | 81,228 | 1,910 |
+
+Cold-tier depths are deterministic and repeat exactly; warm depths vary by
+run with how far the function tiered up. The cold tiers size frames from
+every declared local whether live or not. V8's Liftoff fits 64 bytes plus
+8 bytes per local exactly (Node's 32 MB: 520,610 × 64 B ≈ 32 MB), which
+puts Chrome's dedicated-worker stack at about 510 KB. JavaScriptCore and
+SpiderMonkey cold frames both fit about 28 local-sized slots plus one slot
+per local. WebKit's warm tier is worse than its cold tier for large frames:
+a function with 128 locals overflows at about 140 frames, so the Phase 0
+budget of 256 calls would overflow there.
+
+**Firefox overhead: function size, not the check.** SpiderMonkey's
+per-call time grows with the instrumented function's code size even when
+the added code never runs. Overhead against the plain function, median of
+15 interleaved trials, depth 100:
+
+| Variant | Node | Chrome | WebKit | Firefox |
+|---|---|---|---|---|
+| budget check + post-call state check (`post`) | +10% | +11% | +15% | +24% |
+| full segment code inline (`full`) | +11% | +13% | +17% | +155% |
+| full, save/restore moved to helper functions (`full_out`) | +5% | +4% | +22% | +45% |
+| 32 never-executed instructions inline (`pad32`) | +8% | +8% | +26% | +293% |
+| the same 32 in a separate function (`pad32_out`) | +8% | +8% | +12% | +25% |
+
+The cause inside SpiderMonkey is not confirmed (a size-based inlining
+limit for small recursive functions is the likely candidate). The design
+consequence is to keep generated save/restore code out of line.
+
+**Per-frame unwind cost rules out the current capture transport.** Today's
+capture saves a frame and rethrows the private unwind tag in every frame.
+Segment switching saves every frame beyond the first segment, so the
+per-frame cost is what matters:
+
+| Host | throw, catch, save, rethrow per frame | state check, save, return per frame | one uncaught throw, per frame passed |
+|---|---|---|---|
+| Node | 116 ns | 1.3 ns | 24 ns |
+| Chrome | 63 ns | 1.1 ns | 14 ns |
+| WebKit | 6,242 ns, growing with depth (9 µs at 10 frames, 1.26 ms at 210) | 1.0 ns | 65 ns |
+| Firefox | 2,893 ns | 1.9 ns | 10 ns |
+
+A one-million-frame recursion would spend seconds in tag-based capture on
+WebKit and Firefox. Segment unwinding must be return-based. Fork can keep
+the tag transport, which costs nothing on the normal path and runs rarely.
+
 ### What steps 1–2 establish, and what they do not
 
 Established, in a prototype, on Node, Chrome, WebKit and Firefox: a single
@@ -261,22 +344,72 @@ Not established:
 - Signals, `setjmp`/`longjmp` and pthreads (each thread needs its own save
   stack and segment state in shared memory).
 
-## Phase 2: design
+## Phase 2: design (draft for discussion, 2026-12-17)
 
-- One activation chain: make segment spills use the fork continuation frame
-  format so fork, signals, exceptions, `setjmp`/`longjmp` and threads see one
-  chain (`crates/fork-instrument`). Phase 1 showed this works in a
-  prototype by treating fork as a segment switch; decide whether the real
-  fork path should do the same.
-- Where switching state lives so a fork child inherits it: snapshotted
-  globals plus linear memory in the prototype (compare the earlier
-  fork-child `__stack_pointer` and `__tls_base` fixes).
-- A loud check that the save stack is empty when the root returns, since
-  lost segment state fails silently (Phase 1 negative control).
-- Which functions get the entry check, and its cost on ordinary code.
-- ABI impact: this changes the fork continuation contract, so it is ABI
-  surface. Expect an `ABI_VERSION` bump and a regenerated
-  `abi/snapshot.json` (`docs/abi-versioning.md`).
+Recommended:
+
+1. **A third capture kind in the combined instrumentation.** Today one pass
+   instruments a function once for fork and for guest-local continuations,
+   with a capture-kind global choosing where a capture stops and where
+   frames go. Add a segment kind to the same emitter, so a function on
+   both a fork path and a recursion cycle has one frame format, one resume
+   dispatch and one set of added locals. Alternatives considered: a
+   separate pre-pass that lowers segments to ordinary Wasm before the fork
+   pass (simpler boundary, but functions on both paths would be
+   instrumented twice, and every added local costs engine depth); fork as
+   a segment switch on a single chain (Phase 1 prototype; it would replace
+   the existing fork transport rather than reuse it).
+2. **Instrument recursion cycles only.** The segment kind applies to
+   functions in non-trivial strongly connected components of the call
+   graph (direct edges plus the existing conservative indirect-call
+   analysis). Frames between a segment root and a budget check are then
+   all members of the same component, so nothing else needs a frame.
+   Recursion that crosses a side-module boundary is not covered at first.
+3. **Entry check.** Each member compares two globals: the component that
+   owns the current segment root, and the remaining stack units. If the
+   caller is outside the component, the member runs itself under a new
+   segment root; if the units are below its own cost, it refuses the call
+   (stores its arguments) and starts a segment unwind. Exits restore the
+   units; catch landings restore them from a local saved at entry, because
+   frames left by a throw run no exit code.
+4. **Return-based segment unwind, guest-owned storage.** After each call
+   to a member, a state check branches to the function's existing capture
+   landing; for the segment kind the landing saves the frame with inline
+   stores into a per-thread save stack in guest memory and returns a
+   default value instead of throwing. No per-frame host import and no
+   exception. Save/restore code stays out of line where the emitter
+   allows (Firefox).
+5. **Rewind and delivery.** The segment root runs the refused call on a
+   fresh stack, then resumes the newest saved segment through the
+   existing switch dispatch. At the innermost saved call site the callee
+   delivers the refused call's result, or rethrows a caught exception with
+   `throw_ref` inside the caller's own `try_table`, so handlers and C++
+   cleanups in saved frames run. `setjmp`/`longjmp` uses Wasm EH and
+   follows the same path.
+6. **Budget in stack units.** The instrumenter computes each member's cost
+   from its parameters and declared locals with the cold-tier model above.
+   The host sets the worker's total units at instantiation: Node from
+   `stackSizeMb`, browsers from measured per-engine constants recorded in
+   `docs/browser-support.md`, with headroom for host JS frames and frames
+   outside the instrumented set. A nested segment root gets half of the
+   remaining units.
+7. **Fork.** A fork inside a segment is an ordinary fork capture: it
+   passes through segment roots (as it passes through `enter_v3`), the
+   child inherits the segment globals through the existing global
+   snapshot, and saved segments are guest memory that fork copies. A
+   segment capture stops at its segment root.
+8. **Threads.** Each pthread has its own instance, globals and save stack.
+9. **Loud failure.** A segment root traps if it returns with the segment
+   state not normal or the save stack not at its base.
+10. **Opt-in first.** Enable per program at link time (SDK option and
+    package field), measure real programs (the D compiler, CPython), then
+    decide whether it becomes the default.
+11. **ABI.** New instrumented-module contract and a host-set budget
+    global: `ABI_VERSION` bump and regenerated `abi/snapshot.json`.
+
+Open questions for the discussion: opt-in versus default; whether the
+first PR may leave cross-module recursion uncovered; the host budget
+contract (exported global versus import).
 
 ## Phase 3: implementation and validation
 
