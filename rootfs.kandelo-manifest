@@ -1,7 +1,7 @@
 # kandelo rootfs manifest.
 #
 # Grammar: <path>  <type>  <mode>  [<uid>]  [<gid>]  [key=value ...]
-# Types:   d dir, f file, l symlink, c char-device, b block-device
+# Types:   d dir, f file, l symlink. Images hold no device nodes.
 # Archive: archive  url=<path>  base=<prefix>  [fmode=] [dmode=] [uid=] [gid=]
 #
 # Files with type f and no src= pull content from images/rootfs/<path>.

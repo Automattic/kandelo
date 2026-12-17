@@ -17,6 +17,8 @@ mod artifact;
 mod compose;
 mod derived;
 mod eager_budget;
+pub(crate) mod edit;
+pub(crate) mod entries;
 mod image_tree;
 mod inherit;
 mod lazy_state;

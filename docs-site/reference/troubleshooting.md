@@ -30,8 +30,11 @@ Check:
 Inspect locally:
 
 ```bash
-node tools/mkrootfs/bin/mkrootfs.mjs inspect ./my-machine.kandelo-disk --metadata
+scripts/dev-shell.sh cargo xtask vfs-image describe ./my-machine.kandelo-disk --format table
 ```
+
+The first line is the image metadata, including its `kernelAbi`. An image
+built for another kernel ABI is refused with both ABI numbers; rebuild it.
 
 ## External Gallery Entry Does Not Appear
 
