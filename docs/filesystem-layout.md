@@ -220,7 +220,9 @@ ZIP modes are preserved by default for deferred archives. Use `fmode=`,
 `dmode=`, `uid=`, or `gid=` to override the defaults for newly installed
 members. Both forms accept `base=` as the mount prefix, which defaults to
 `/`. The comma-separated `required=` list is mandatory for a lazy archive.
-Each name must identify a regular member that the image can open lazily.
+Each name must identify a regular file or symlink member; it proves the
+archive is installed. Symlink members are written into the image, so
+following one opens its target, which loads lazily if deferred.
 `format=zstd` declares a standalone compressed file with one required member
 and a `.zst` address. The builder looks up a lazy archive by `src=` when
 specified, or by its address with the `kandelo-lazy:` prefix removed.

@@ -263,6 +263,10 @@ impl Member {
             MemberContent::ZipFile(_) | MemberContent::ZstdFile(_)
         )
     }
+
+    fn is_link(&self) -> bool {
+        matches!(self.content, MemberContent::Link(_))
+    }
 }
 
 pub(super) struct PlannedArchive<'a> {
@@ -448,11 +452,11 @@ fn open<'a>(
         let path = spec.path(name);
         let count = members
             .iter()
-            .filter(|m| m.is_regular() && m.path == path)
+            .filter(|m| (m.is_regular() || m.is_link()) && m.path == path)
             .count();
         if count != 1 {
             return Err(format!(
-                "requires exactly one regular member {name:?}, found {count}"
+                "requires exactly one regular or symlink member {name:?}, found {count}"
             ));
         }
     }
@@ -768,6 +772,56 @@ mod tests {
     }
 
     #[test]
+    fn accepts_a_symlink_as_a_required_lazy_member() {
+        let _image_state = super::super::lock_image_state_for_test();
+        let workspace = tempfile::tempdir().unwrap();
+        let repo = workspace.path();
+        fs::write(repo.join("bundle.zip"), zip_fixture()).unwrap();
+        let mut aliases = ZipWriter::new(Cursor::new(Vec::new()));
+        aliases
+            .add_symlink("bin/alias", "tool", SimpleFileOptions::default())
+            .unwrap();
+        fs::write(
+            repo.join("aliases.zip"),
+            aliases.finish().unwrap().into_inner(),
+        )
+        .unwrap();
+        let manifest = repo.join("image.kandelo-manifest");
+        fs::write(&manifest, concat!(
+            "/usr d 0755\n",
+            "lazy-archive url=kandelo-lazy:bundle.zip base=/usr required=bin/tool\n",
+            "lazy-archive url=kandelo-lazy:aliases.zip base=/usr required=bin/alias\n",
+        )).unwrap();
+        let entries = read_manifest(&[manifest.to_str().unwrap()]).unwrap();
+        let disk = build(
+            &entries,
+            repo,
+            repo,
+            4 << 20,
+            KANDELO_REFERENCE_EPOCH_MILLIS,
+            b"",
+        )
+        .unwrap();
+
+        rootfs::load_image_for_composition(disk.len() as u64, |request, dst| match request {
+            rootfs::ByteReq::Image { offset } => {
+                let bytes = disk.get(offset as usize..).ok_or(Errno::EIO)?;
+                let count = bytes.len().min(dst.len());
+                dst[..count].copy_from_slice(&bytes[..count]);
+                Ok(count)
+            }
+            _ => Err(Errno::EIO),
+        })
+        .unwrap();
+        // The link is resident; following it opens the deferred target.
+        let mut target = [0u8; 16];
+        let length = rootfs::readlink(b"/usr/bin/alias", &mut target).unwrap();
+        assert_eq!(&target[..length], b"tool");
+        assert!(rootfs::lazy_info(b"/usr/bin/tool").unwrap().0);
+        rootfs::reset();
+    }
+
+    #[test]
     fn refuses_archive_collisions_and_missing_members() {
         let workspace = tempfile::tempdir().unwrap();
         let repo = workspace.path();
@@ -780,7 +834,7 @@ mod tests {
             ("bin/tool", "collision at \"/usr/bin/tool\""),
             (
                 "bin/missing",
-                "requires exactly one regular member \"bin/missing\"",
+                "requires exactly one regular or symlink member \"bin/missing\"",
             ),
         ] {
             fs::write(
