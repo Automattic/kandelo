@@ -30,6 +30,7 @@ inputs = [
   "host/src/native-artifact-identity.ts",
   "web-libs/kandelo-session/src/session-dependencies.ts",
   "web-libs/kandelo-session/src/package-sessions.ts",
+  "web-libs/kandelo-session/src/machine-display.ts",
   "web-libs/kandelo-session/src/game-levels.ts",
   "packages/registry/lamp/sessions.json",
   "packages/registry/lamp/build-lamp.sh",

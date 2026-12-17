@@ -32,6 +32,7 @@ inputs = [
   "images/vfs/scripts/vfs-image-helpers.ts",
   "web-libs/kandelo-session/src/game-levels.ts",
   "web-libs/kandelo-session/src/package-sessions.ts",
+  "web-libs/kandelo-session/src/machine-display.ts",
   "web-libs/kandelo-session/src/session-dependencies.ts",
   "package.json",
   "package-lock.json",
