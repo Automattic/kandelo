@@ -1,4 +1,6 @@
-// Device-table-style manifest parser for mkrootfs.
+// Device-table-style manifest parser. The image builder is Rust
+// (`cargo xtask vfs-image`); these readers remain for TypeScript composition
+// scripts until they read manifests through `vfs-image entries`.
 //
 // Grammar (one entry per non-blank, non-comment line):
 //

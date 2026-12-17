@@ -15,7 +15,7 @@ package_archive_changed_files() {
     -e '^sdk/(bin|kandelo|src)/' \
     -e '^tools/xtask/Cargo\.toml$' \
     -e '^tools/xtask/src/(archive_stage|archive_stage_cli|build_deps|host_tool_probe|main|package_archive_name|package_matrix|pkg_manifest|publication_policy|source_extract|util)\.rs$' \
-    -e '^tools/mkrootfs/(bin|src)/' \
+    -e '^tools/mkrootfs/src/' \
     -e '^tools/mkrootfs/(package(-lock)?\.json|tsconfig\.json)$' \
     -e '^crates/fork-instrument/(Cargo\.toml|src/)' \
     -e '^crates/kandelo-cc/(Cargo\.toml|src/)' \

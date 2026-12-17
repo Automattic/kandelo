@@ -1244,7 +1244,7 @@ describe("KandeloImageFs", () => {
   it("carries a standalone lazy file's digest through to the image", () => {
     // The producer half of the kernel's verification, at the layer where the
     // hex the builders speak becomes the value the format stores. Covered here
-    // and not only through `tools/mkrootfs`, because a bridge tested solely by
+    // and not only through the image builders, because a bridge tested solely by
     // its callers is a bridge whose own failures look like theirs.
     const fs = KandeloImageFs.create();
     fs.mkdir("/usr", 0o755);

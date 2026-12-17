@@ -42,7 +42,7 @@ export interface VfsImageMetadata {
    * such as wasm-posix user programs. Omit for data-only images.
    */
   kernelAbi?: number;
-  /** Free-form builder id, e.g. "mkrootfs 0.1.0" or a package script name. */
+  /** Free-form builder id, e.g. "mkrootfs build" or a package script name. */
   createdBy?: string;
   /** Preserve forwards compatibility for future signed/provenance fields. */
   [key: string]: unknown;

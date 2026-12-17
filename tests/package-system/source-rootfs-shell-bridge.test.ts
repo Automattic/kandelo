@@ -663,7 +663,6 @@ describe("canonical source-rootfs shell", () => {
     expect(composer).toContain("resolver_artifacts: true");
     for (const forbidden of [
       "WASM_POSIX_BUILD_GIT_",
-      "prepare-build-tools.sh",
       "npm ci",
       "curl http",
       "wget http",
