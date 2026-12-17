@@ -2,8 +2,11 @@
 
 Status: confirmed on Playwright WebKit 26.5 (`webkit-2336`) in a page and
 on macOS 27.2.1's system JavaScriptCore 22625.2.8.11.9 (the framework
-Safari 27.2 loads) in its `jsc` shell. Playwright WebKit 26.6 and 27.2 do
-not reproduce it. A Safari page has not been run.
+Safari 27.2 loads) in its `jsc` shell. Playwright WebKit 26.6 and 27.2, and
+macOS 27.3's system JavaScriptCore 22626.1.17.11.6 (Safari 27.3), do not
+reproduce it. The probe has not been run in a Safari page, but a user's
+Safari reported this exact TypeError on 2026-12-17 when starting `sh` on
+kandelo.space.fast; their Safari version was not recorded.
 
 ## Defect
 
@@ -26,10 +29,12 @@ not part of that answer, so a module the engine has compiled must reflect.
 The affected builds add a `type` member to each descriptor (from the JS API
 type-reflection proposal), for example
 `{"module":"env","name":"x","kind":"table","type":{"minimum":1,"element":"funcref"}}`.
-The builds that do not throw return no `type` member at all. Every
-observation so far fits the throw coming from producing that member for an
-element type it cannot name, but WebKit's source has not been read to
-confirm it.
+The builds that do not throw return no `type` member at all. WebKit's
+current source matches: `createTypeReflectionObject` in
+`Source/JavaScriptCore/wasm/js/WebAssemblyModuleConstructor.cpp` builds
+that member and throws this TypeError when `Wasm::typeToJSAPIString`
+cannot name a table's element type or a function signature's parameter or
+result type.
 
 ## Why Kandelo is affected
 
@@ -60,7 +65,12 @@ Tagged sites:
   the kernel worker compiles.
 - `host/src/worker-main.ts`: the process worker registers the program
   module, each archived `dlopen` activation and each thread's module.
-- `host/src/dylink.ts`: side modules register their compiled bytes.
+- `host/src/dylink.ts`: side modules register their compiled bytes, and
+  `dylinkActivationOwnerRole` and `dylinkRefusesMapping` read a program's
+  imports through the registry. Those two checks were added in
+  4bfbc74945 (#1884) with direct `WebAssembly.Module.imports()` calls. On
+  an affected Safari, every fork-instrumented program then failed to start
+  with this TypeError, which is how the 2026-12-17 user report arose.
 - `host/src/fork-module-state.ts`: reads fork imports through the registry.
 
 Cost: one extra parse of the import and export sections per compiled
@@ -150,9 +160,10 @@ Not filed; reporting is human-only.
 - **Versions:** reproduces on macOS 27.2.1's system JavaScriptCore
   22625.2.8.11.9 (the Safari 27.2 framework) and Playwright WebKit 26.5
   (`webkit-2311`, `webkit-2336`). Does not reproduce on Playwright WebKit
-  26.6 (`webkit-2359`) or 27.2 (`webkit-2388`), which suggests WebKit's
-  development branch has already changed this. A report may only be needed
-  if the fix is not on its way to a Safari release.
+  26.6 (`webkit-2359`) or 27.2 (`webkit-2388`), or on macOS 27.3's system
+  JavaScriptCore 22626.1.17.11.6 (Safari 27.3). Safari 27.3 has the change,
+  so a report is likely unnecessary unless an older supported release
+  receives no fix.
 
 ## Removal criteria
 
