@@ -472,14 +472,6 @@ const ownershipSeeds: OwnershipSeed[] = [
     why: "The exact-ownership allocator creates and records only caller process memory, never kernel scratch.",
   },
   {
-    declaration:
-      "apps/browser-demos/pages/network/network-demo-worker.ts::createProcessMemory",
-    target: "return",
-    owner: "process-memory",
-    form: "memory",
-    why: "This diagnostic factory creates its guest process memory.",
-  },
-  {
     declaration: "host/src/kernel-worker.ts::ChannelInfo.memory",
     target: "value",
     owner: "process-memory",
@@ -1985,18 +1977,6 @@ const auditAllowances: AuditAllowance[] = [
     key: "scripts/node-core-survey/supplemental/test-kandelo-native-function-source.js::<module>::dynamic-code-contract::eval(probe)",
     disposition: "non-kernel",
     why: "The survey evaluates a fixed function-source probe in the test Node process to compare it with the same probe in the VM and Worker.",
-  },
-  {
-    key: 'apps/browser-demos/pages/network/network-demo-worker.ts::createProcessMemory::wasm-memory-authority::new WebAssembly.Memory({ initial: BigInt(initialPages) as unknown as number, maximum: BigInt(MAX_PAGES) as unknown as number, shared: true, address: "i64", } as WebAssembly.MemoryDescriptor)',
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "This memory64 branch creates only the diagnostic demo process's shared guest memory.",
-  },
-  {
-    key: "apps/browser-demos/pages/network/network-demo-worker.ts::createProcessMemory::wasm-memory-authority::new WebAssembly.Memory({ initial: initialPages, maximum: MAX_PAGES, shared: true, })",
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "This memory32 branch creates only the diagnostic demo process's shared guest memory.",
   },
   {
     key: "apps/browser-demos/public/terminate-atomics-worker.js::<module>::wasm-memory-authority::new WebAssembly.Memory({ initial: pages, maximum: 16384, shared: true })",

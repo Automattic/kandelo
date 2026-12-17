@@ -74,8 +74,8 @@ const requiredBrowserBinaryRelPaths = new Set(
 
 // The browser demos import the VFS product catalog through this virtual
 // module. It is populated only by the removed Pages-deployment product map;
-// in every normal build it resolves to `null`, and consumers (live-setup,
-// network-demo-worker) already treat `null` as "no scoped product loader".
+// in every normal build it resolves to `null`, and its consumer (live-setup)
+// already treats `null` as "no scoped product loader".
 const VFS_PRODUCTS_VIRTUAL_MODULE = "virtual:kandelo-pages-vfs-products";
 const RESOLVED_VFS_PRODUCTS_VIRTUAL_MODULE = `\0${VFS_PRODUCTS_VIRTUAL_MODULE}`;
 
@@ -874,12 +874,10 @@ function devCorsProxyMiddleware(): Plugin {
 const defaultDemoInputs = {
   main: path.resolve(__dirname, "index.html"),
   kandelo: path.resolve(__dirname, "pages/kandelo/index.html"),
-  network: path.resolve(__dirname, "pages/network/index.html"),
 };
 
 const demoInputs = {
   ...defaultDemoInputs,
-  "peer-network": path.resolve(__dirname, "pages/peer-network/index.html"),
   "sqlite-test": path.resolve(__dirname, "pages/sqlite-test/index.html"),
   benchmark: path.resolve(__dirname, "pages/benchmark/index.html"),
   "php-test": path.resolve(__dirname, "pages/php-test/index.html"),
@@ -895,11 +893,11 @@ function sourceOnlyDemoInputs<T extends Record<string, string>>(
 ): T {
   if (configuredSourceOnlyRoot === null) return selected;
   const unsupported = Object.keys(selected).filter(
-    (name) => !(name in defaultDemoInputs) && name !== "peer-network" && name !== "program-compatibility-test" && name !== "program-policy-test",
+    (name) => !(name in defaultDemoInputs) && name !== "program-compatibility-test" && name !== "program-policy-test",
   );
   if (unsupported.length > 0) {
     throw new Error(
-      "SourceOnly browser builds admit only the root main, kandelo, network, peer-network, program-compatibility-test, and program-policy-test inputs; " +
+      "SourceOnly browser builds admit only the root main, kandelo, program-compatibility-test, and program-policy-test inputs; " +
         `these inputs still depend on ambient build outputs: ${unsupported.join(", ")}`,
     );
   }

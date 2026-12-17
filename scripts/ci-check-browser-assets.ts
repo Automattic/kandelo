@@ -37,7 +37,6 @@ export function browserAssetImportsForPolicy(
       htmlEntryFiles: [
         "index.html",
         "pages/kandelo/index.html",
-        "pages/network/index.html",
       ],
     }).imports
     : browserBinariesImports(repoRoot);

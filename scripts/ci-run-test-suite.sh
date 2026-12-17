@@ -514,7 +514,6 @@ run_pages_shaped_browser_build() {
         for output in \
             index.html \
             pages/kandelo/index.html \
-            pages/network/index.html \
             service-worker.js
         do
             [ -f "$dist/$output" ] || {
