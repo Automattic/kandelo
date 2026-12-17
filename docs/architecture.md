@@ -5851,7 +5851,7 @@ atomically with the returned control data.
 
 Loopback addresses are scoped to one Kandelo machine, but not every socket path is machine-wide yet. IPv4 and IPv6 loopback TCP and AF_UNIX streams have explicit cross-process paths. IPv4 loopback unicast and IPv4 multicast have machine-wide cross-process delivery paths. IPv6 loopback datagrams and AF_UNIX datagrams remain process-local. Forked sockets retain their kernel-local bind reservations and local lookup targets, but host-backed UDP endpoint registrations are not yet shared or transferred between processes. AF_INET6 represents `sockaddr_in6`, supports `::`/`::1`, and models dual-stack wildcard stream-port reservation, but it has no external or virtual-network IPv6 transport and no IPv6 multicast delivery. AF_INET6 datagrams therefore report `IPV6_V6ONLY=1`; disabling it fails until dual-stack datagram routing exists.
 
-Routed virtual IPv4 addresses are explicit backend addresses. For example, the browser network lab attaches separate machines to addresses such as `10.88.0.2`, `10.88.0.3`, and `10.88.0.4`; traffic to `127.0.0.1` stays inside one machine, while traffic to those virtual addresses can cross machines through the backend.
+Routed virtual IPv4 addresses are explicit backend addresses. For example, a browser network session puts its host at `10.89.0.1` and each joining computer at another address in `10.89.0.0/24`; traffic to `127.0.0.1` stays inside one machine, while traffic to those virtual addresses can cross machines through the backend.
 
 libc resolves `localhost` inside the guest. It returns IPv4 and IPv6 loopback
 addresses according to the requested address family, even on an offline
@@ -5880,7 +5880,7 @@ bytes and is retired with its network connection.
 
 Normal TCP close is distinct from that abort path. Bytes queued by the closing endpoint drain before its FIN, and the peer drains those bytes before `recv` reports EOF. The in-kernel loopback and local virtual transports retain an orphaned receive sink that discards later peer sends until the peer closes its own write half; they do not invent a fixed number of successful writes after FIN. The Node backend uses `net.Socket` half-open state and `destroySoon()` so the operating system determines later reset timing after queued bytes and FIN. Explicit receive shutdown remains a refusal path. Enabled `SO_LINGER` is rejected until reset and timed-close modes can be carried coherently through every transport.
 
-This backend is used by `apps/browser-demos/pages/network/`, which boots multiple local machines and verifies UDP datagram delivery with `nc -u`, TCP stream delivery with `nc`, and HTTP over virtual TCP with `curl`.
+Browser network sessions build on this backend: each computer's kernel worker runs a `RemoteVirtualNetwork` (`host/src/networking/remote-segment.ts`), which keeps routing and endpoint state in a `LocalVirtualNetwork` and exchanges traffic with the other computers over WebRTC. Node.js tests (`host/test/virtual-network-e2e.test.ts`) attach several machines to one network and carry packaged Netcat UDP and TCP traffic between them.
 
 ### Node.js
 

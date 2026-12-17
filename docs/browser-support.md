@@ -315,13 +315,9 @@ pipe pair.
 - POSIX AF_INET TCP and UDP inside the kernel, including local loopback and virtual IPv4 machine-to-machine networking
 - Partial AF_INET6 streams and datagrams for `::`/`::1`; loopback streams have a cross-process path, while datagrams remain process-local, and neither provides external or virtual-network IPv6
 - IPv4 loopback unicast and multicast route between processes; IPv6 loopback and AF_UNIX datagrams remain process-local
-- `LocalVirtualNetwork` attaches multiple browser Kandelo machines to virtual IPv4 addresses in one browser session
+- `LocalVirtualNetwork` gives Kandelo machines virtual IPv4 addresses on a shared link; in the browser, network sessions carry that link between computers over WebRTC (see [network sessions](#purpose-checked-browser-peer-connections))
 - A page can use `BrowserKernel.serveHostTcp()` to accept its machine's guest TCP connections as Web streams. Each service is private to that machine. TCP connects to `192.0.2.1` require a service on the destination port. [Host TCP services](architecture.md#networking)
 - Browser networking backends preserve valid decimal one-, two-, three-, and four-component IPv4 forms, reject malformed/overflowing numeric forms, enforce ASCII host-label syntax and DNS length limits, and synthesize IPv4 addresses only for acceptable hostnames; they do not provide AF_INET6 DNS/transport
-- The network lab at `/pages/network/` is intended to run GNU Netcat (`nc`)
-  and `curl` against those virtual sockets. Its current browser verification is
-  deferred by the multi-kernel scheduling limitation documented below; the
-  equivalent packaged-netcat virtual-network path remains covered on Node.js.
 - Service worker cookie jar for session persistence (WordPress)
 - HTTPS response streaming applies backpressure when the guest stops reading.
   The TLS bridge keeps a bounded queue of unread records so a large response
@@ -4472,7 +4468,8 @@ binding-free static edge that would still evaluate the stripped entry.
 
 Optional php, SQLite, and benchmark inputs still depend on ambient build
 outputs and are therefore rejected under SourceOnly; the supported root build
-inputs are `main`, `kandelo`, and `network`.
+inputs are `main`, `kandelo`, `program-compatibility-test`, and
+`program-policy-test`.
 The configured SourceOnly root remains the only external filesystem root in
 Vite's allow list, and direct `/@fs/` requests for its members remain forbidden.
 Other pathname resolver APIs validate the named file and artifact policy
@@ -4506,18 +4503,6 @@ them, and flips complete on the kernel worker's timer vblanks.
 
 ### SharedArrayBuffer restrictions
 Chrome rejects SharedArrayBuffer-backed views in `TextDecoder.decode()` and `crypto.getRandomValues()`. Always copy to a temporary non-shared buffer first.
-
-### Network lab multi-kernel completion
-
-The `/pages/network/` demo currently has a browser-worker scheduling
-regression when two independent kernel instances run GNU Netcat concurrently.
-The UDP payload is delivered through `LocalVirtualNetwork` and appears in the
-receiver's stdout, but both process workers can stop making progress before
-exit; the subsequent TCP and curl scenarios therefore do not start. The
-Playwright scenario is marked as an explicit expected gap until the browser
-multi-kernel completion path is fixed. Node.js virtual-network tests continue
-to exercise packaged Netcat UDP and TCP traffic, so this limitation does not
-claim that browser completion is working based on Node-only evidence.
 
 ### No external raw sockets
 Browser sandboxing prevents Kandelo from listening on real network ports or opening raw TCP/UDP sockets to arbitrary external peers. Local loopback sockets and `LocalVirtualNetwork` listeners are virtual sockets inside the browser session, so Kandelo machines can still communicate with each other using POSIX UDP/TCP. Browser-facing HTTP server demos use a service worker to intercept HTTP requests and inject them as kernel TCP connections via the connection pump.
@@ -4581,9 +4566,7 @@ computer this computer's network address. A session admits up to 31 joiners;
 the host forwards their traffic in its dedicated kernel worker, and the panel
 lists the computers and addresses the worker reports. Booting another machine
 or leaving ends this computer's part in the session, and a host leaving ends
-it for everyone, with the reason shown. The bare `/pages/peer-network/` page
-connects machines it boots itself, with the same transport, and exercises it
-with guest `nc` UDP and a PHP/curl HTTP exchange. Multiplayer games use the
+it for everyone, with the reason shown. Multiplayer games use the
 packages' session activities in the Kandelo app instead.
 
 Both use `purpose: "network-activities-v2"` peer connections, including a

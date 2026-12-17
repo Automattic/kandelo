@@ -750,7 +750,6 @@ packages/registry/php/test/php-intl.test.ts	prepared-product
 packages/registry/php/test/php-pdo-column-metadata.test.ts	prepared-product
 packages/registry/posix-utils-lite/test/gencat.test.ts	prepared-product
 packages/registry/posix-utils-lite/test/getconf.test.ts	prepared-product
-packages/registry/posix-utils-lite/test/process-tools.test.ts	prepared-product
 packages/registry/rsvg-convert/test/rsvg-convert.test.ts	prepared-product
 packages/registry/ruby/test/bootsnap.test.ts	prepared-product
 packages/registry/ruby/test/fibers.test.ts	prepared-product
@@ -764,6 +763,7 @@ packages/registry/spidermonkey/test/spidermonkey-tls-source.test.ts	source-only
 packages/registry/spidermonkey/test/spidermonkey.test.ts	prepared-product
 packages/registry/termchat/test/termchat.test.ts	prepared-product
 packages/registry/tmux/test/tmux.test.ts	prepared-product
+packages/registry/toybox/test/applets.test.ts	prepared-product
 packages/registry/unzip/test/unzip.test.ts	prepared-product
 packages/registry/wordpress/test/php-sanity.test.ts	prepared-product
 packages/registry/wordpress/test/service-vfs-demo.test.ts	prepared-product

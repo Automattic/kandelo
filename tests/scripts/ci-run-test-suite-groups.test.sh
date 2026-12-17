@@ -208,12 +208,9 @@ if [ "${1:-}" = run ] && [ "${2:-}" = build ]; then
             printf 'cors=%s\n' "${VITE_CORS_PROXY_URL:-<unset>}"
         } > "$PRODUCTION_BUILD_CAPTURE"
     fi
-    mkdir -p \
-        dist/pages/kandelo \
-        dist/pages/network
+    mkdir -p dist/pages/kandelo
     : > dist/index.html
     : > dist/pages/kandelo/index.html
-    : > dist/pages/network/index.html
     : > dist/service-worker.js
 fi
 exit 0
@@ -319,6 +316,14 @@ cat > "$FIXTURE/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CARGO_CAPTURE"
 exit 0
+EOF
+
+# The cargo-workspace suite checks each direct-entry kernel's lock with this
+# script; record which kernel it was given.
+mkdir -p "$FIXTURE/tests/kernel-sync"
+cat > "$FIXTURE/tests/kernel-sync/direct-kernel-check.mjs" <<'EOF'
+import { appendFileSync } from "node:fs";
+appendFileSync(process.env.CARGO_CAPTURE, `direct-kernel-check ${process.argv.slice(2).join(" ")}\n`);
 EOF
 
 cat > "$FIXTURE/run.sh" <<'EOF'
@@ -447,7 +452,6 @@ check_premerge_browser_production_contract() {
     for output in \
         'index.html' \
         'pages/kandelo/index.html' \
-        'pages/network/index.html' \
         'service-worker.js'
     do
         grep -Fq -- "$output" <<<"$function_block" || return 1
@@ -966,6 +970,12 @@ grep -Fxq \
     "test --workspace --exclude xtask --target fixture-host" \
     "$CARGO_CAPTURE" || {
     echo "ci-run-test-suite.sh did not dispatch cargo-workspace" >&2
+    cat "$CARGO_CAPTURE" >&2
+    exit 1
+}
+direct_entry_kernel="$FIXTURE/target/direct-entry/wasm32-unknown-unknown/release/kandelo_kernel.wasm"
+[ "$(grep -Fxc "direct-kernel-check $direct_entry_kernel" "$CARGO_CAPTURE")" -eq 2 ] || {
+    echo "ci-run-test-suite.sh did not check both direct-entry kernels" >&2
     cat "$CARGO_CAPTURE" >&2
     exit 1
 }

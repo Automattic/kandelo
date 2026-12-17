@@ -353,6 +353,64 @@ test("computers join one hosted session from its link and talk over guest TCP", 
   }
 });
 
+/**
+ * Send one guest UDP datagram from `sender` to `destination`, where a guest
+ * `nc` on `receiver` listens on `port`. Sending repeats until the datagram
+ * arrives, because a datagram sent before the listener binds is dropped.
+ */
+async function udpArrives(receiver: Page, sender: Page, destination: string, port: number, message: string) {
+  const log = `/tmp/udp-${port}.txt`;
+  await runTerminalCommand(receiver, `nc -n -u -l -p ${port} > ${log} 2>&1 &`);
+  await expect.poll(async () => {
+    const sent = await runTerminalCommand(sender, `printf '${message}\\n' | nc -u -c ${destination} ${port}; echo sent=$?`);
+    if (!sent.output.includes("sent=0")) return sent.output;
+    return (await runTerminalCommand(receiver, `cat ${log}`)).output;
+  }, { timeout: 60_000 }).toContain(message);
+}
+
+test("guest UDP and HTTP cross the session between the host and its joiners", async ({ browser, page, browserName }) => {
+  test.skip(browserName !== "chromium", "the local ICE fixture uses Chromium's loopback candidate flag");
+  test.setTimeout(480_000);
+  const link = await host(page, "UDP and HTTP");
+  const first = await join(browser, link, "10.89.0.2");
+  const second = await join(browser, link, "10.89.0.3");
+  try {
+    await expect(members(page)).toHaveCount(3);
+    for (const each of [page, first.page, second.page]) await closePanel(each);
+
+    // Host and joiner in both directions, then joiner to joiner both ways
+    // through the hosting computer's forwarding.
+    await udpArrives(first.page, page, "peer-2", 9100, "udp host to joiner");
+    await udpArrives(page, first.page, "host", 9200, "udp joiner to host");
+    await udpArrives(second.page, first.page, "peer-3", 9400, "udp joiner to joiner");
+    await udpArrives(first.page, second.page, "peer-2", 9500, "udp joiner reply");
+
+    // The host serves HTTP with PHP's built-in server; a joiner fetches it
+    // with the packaged curl, and the server sees the joiner's address.
+    const served = await runTerminalCommand(page, [
+      "mkdir -p /tmp/www",
+      `printf '%s\\n' '<?php echo "HTTP from Kandelo; client=", $_SERVER["REMOTE_ADDR"], "\\n";' > /tmp/www/index.php`,
+      "php -n -S 0.0.0.0:18085 -t /tmp/www > /tmp/php-server.log 2>&1 &",
+      "echo $! > /tmp/php-server.pid",
+    ].join("\n"));
+    expect(served.exitCode).toBe(0);
+    // The command reports curl's status rather than failing, so polling
+    // can wait for the server to start listening.
+    const fetchFromHost = async () =>
+      (await runTerminalCommand(first.page, "curl -sS http://host:18085/ 2>&1; echo curl_exit=$?")).output;
+    await expect.poll(fetchFromHost, { timeout: 120_000 })
+      .toContain("HTTP from Kandelo; client=10.89.0.2");
+    expect((await runTerminalCommand(page, "cat /tmp/php-server.log")).output).toContain("[200]");
+
+    // Once the server stops, the joiner's connection is refused.
+    expect((await runTerminalCommand(page, "kill $(cat /tmp/php-server.pid)")).exitCode).toBe(0);
+    await expect.poll(fetchFromHost, { timeout: 30_000 }).toContain("curl_exit=7");
+  } finally {
+    await first.context.close();
+    await second.context.close();
+  }
+});
+
 test("a link to a session that does not exist fails visibly", async ({ page }) => {
   test.setTimeout(240_000);
   await page.goto("/?network=abcdefghijklmnopqrstuvwxyz&networkName=Gone", { waitUntil: "domcontentloaded" });
